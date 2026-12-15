@@ -121,10 +121,16 @@ fn lift_look_p(l : Lift) -> Double {
 /// One drawn on a flight's way (Node's `lift`): the node whose place and size it goes to (the new one: itself, or the
 /// one its old copy goes with), the node of the root's it is drawn over the rest of (the layer it is in), how far off
 /// that place and size it set out (across, down, wider, taller), how much of the way is left (1 → 0) and how far it is
-/// faded in (the new one) or not yet out (the old one), and the look it set out from.
+/// faded in (the new one) or not yet out (the old one), and the look it set out from. `top_gen`: the generation of the
+/// node at `top` as it was taken (a node made later at the same index is another layer); `top_watches`: of one flying
+/// back to the end that stays drawn over the layer it left (Tree::to_stays), each that held what moved there, from that
+/// layer down, and what it held as it set out (Tree::layer_kids, nothing perhaps), so that anything opened in any of
+/// them after is drawn over it; none for any other.
 struct Lift {
   follow : Int
   mut top : Int
+  mut top_gen : Int
+  mut top_watches : Option[Array[(NodeId, Array[NodeId])]]
   mut host : Int
   box : Bool
   mut kids_a : Double
@@ -208,7 +214,8 @@ struct Departure {
 
 ///|
 /// A flight under way: the new node, the old one's copy (none once let go), its start and length, how far along it is
-/// at each ms, the layer it is drawn over, and what ends it (its binding and its end on the timeline).
+/// at each ms, the layer it is drawn over, and what ends it (its binding and its end on the timeline). `after_gen`:
+/// drawn on the root (`host` 0), the generation of the root layer at `after` it is drawn after (-1 elsewhere).
 struct Flying {
   node : NodeId
   mut ghost : Option[NodeId]
@@ -220,6 +227,7 @@ struct Flying {
   mut along : (Double) -> Double
   mut host : Int
   mut after : Int
+  mut after_gen : Int
   mut stop : () -> Unit
   mut stop_end : () -> Unit
   far_of : Option[((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double]
@@ -299,6 +307,7 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
     // its id on its way back there at once, drawn nowhere while this one lives)
     if !n.motion.share_stays && (!first.v || !tree.in_change()) {
       tree.stays_flights_over(s)
+      tree.demote_layer_stays_flights(tree.top_node_of(at))
     }
     // (one that stays taking an id one that moves of lives under: drawn nowhere at once, whatever flight it was on (one
     // flying in, View::flies_in) over)
@@ -2024,12 +2033,15 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   // (one that moves made in this change, whatever it set out from (one of its id that moves made again in its place, one
   // stepped to from another id, one there at once): what stays of its id on its way back is there at once, that way
   // over, drawn nowhere while it lives (Tree::stays_flights_over))
+  // (and those of other ids flying back to theirs drawn over the root layer it is made in, the one they left, drawn
+  // under it from now on: what is opened there is over them, Tree::demote_layer_stays_flights)
   for a in made {
     if self.alive_id(a) && !self.nodes[a.at].motion.share_stays {
       match self.nodes[a.at].motion.share {
         Some(id) => self.stays_flights_over(id)
         Option::None => ()
       }
+      self.demote_layer_stays_flights(self.top_node_of(a.at))
     }
   }
   // (what each paired copy was let go of with, let go of only now: one of it going back to where its id stays takes its
@@ -2219,6 +2231,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     along: along,
     host: host,
     after: after,
+    after_gen: self.root_after_gen(host, after),
     stop: fn() { },
     stop_end: fn() { },
     far_of: far_of,
@@ -2234,6 +2247,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   self.nodes[to.at].motion_mut().lift = Some(Lift::{
     follow: to.at,
     top: top,
+    top_gen: self.gen_at(top),
+    top_watches: Option::None,
     host: host,
     box: box,
     kids_a: 1.0,
@@ -2259,6 +2274,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   g.motion_mut().lift = Some(Lift::{
     follow: to.at,
     top: top,
+    top_gen: self.gen_at(top),
+    top_watches: Option::None,
     host: host,
     box: box,
     kids_a: 1.0,
@@ -2415,7 +2432,7 @@ fn Tree::stays_flights_over(self : Tree, id : String) -> Unit {
 /// node's own root layer when flying across root layers, falling back to the staying node's layer if `l.top` is gone.
 fn Tree::lift_bounds(self : Tree, l : Lift) -> (Double, Double, Double, Double) {
   let st_top = self.top_node_of(l.follow)
-  if l.top >= 0 && l.top < self.nodes.length() && self.nodes[l.top].is_live() {
+  if l.top >= 0 && l.top < self.nodes.length() && self.nodes[l.top].is_live() && (l.top_gen < 0 || self.nodes[l.top].gen() == l.top_gen) {
     let (wx, wy, ww, wh) = self.placed_window(l.top)
     if l.top == st_top || st_top < 0 || st_top >= self.nodes.length() || !self.nodes[st_top].is_live() {
       (wx, wy, wx + ww, wy + wh)
@@ -2430,9 +2447,150 @@ fn Tree::lift_bounds(self : Tree, l : Lift) -> (Double, Double, Double, Double) 
 }
 
 ///|
-/// Whether `at` is a live root layer currently present in `self.root_layers()`.
-fn Tree::root_layer_alive(self : Tree, at : Int) -> Bool {
-  at > 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.root_layers().contains(at)
+/// Whether `at` is a live root layer currently present in `self.root_layers()`, of generation `gen` where one is said
+/// (>= 0): one let go of whose index a layer made since has taken is none.
+fn Tree::root_layer_alive(self : Tree, at : Int, gen~ : Int = -1) -> Bool {
+  at > 0 &&
+  at < self.nodes.length() &&
+  self.nodes[at].is_live() &&
+  (gen < 0 || self.nodes[at].gen() == gen) &&
+  self.root_layers().contains(at)
+}
+
+///|
+/// The generation of the node at `at` (-1 out of range).
+fn Tree::gen_at(self : Tree, at : Int) -> Int {
+  if at >= 0 && at < self.nodes.length() {
+    self.nodes[at].gen()
+  } else {
+    -1
+  }
+}
+
+///|
+/// Flying's `after_gen` of one drawn in `host` after `after`: the generation of that root layer where it is drawn on
+/// the root, -1 else.
+fn Tree::root_after_gen(self : Tree, host : Int, after : Int) -> Int {
+  if host == 0 && after > 0 {
+    self.gen_at(after)
+  } else {
+    -1
+  }
+}
+
+///|
+/// What layer `at` holds, through its slots (what View::show and View::pick make their branches in).
+fn Tree::layer_kids(self : Tree, at : Int) -> Array[NodeId] {
+  let out : Array[NodeId] = []
+  self.layer_kids_into(at, out)
+  out
+}
+
+fn Tree::layer_kids_into(self : Tree, at : Int, out : Array[NodeId]) -> Unit {
+  for k in self.nodes[at].kids() {
+    if self.nodes[k].slot() {
+      self.layer_kids_into(k, out)
+    } else {
+      out.push(NodeId::{ at: k, gen: self.nodes[k].gen() })
+    }
+  }
+}
+
+///|
+/// Whether layer `at` holds, through its slots, anything not in `had` (Tree::layer_kids as it was taken): something
+/// opened in it since.
+fn Tree::layer_gained(self : Tree, at : Int, had : Array[NodeId]) -> Bool {
+  for k in self.nodes[at].kids() {
+    let n = self.nodes[k]
+    if n.slot() {
+      if self.layer_gained(k, had) {
+        return true
+      }
+    } else if !had.contains(NodeId::{ at: k, gen: n.gen() }) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether flight `l`, one flying back to its end that stays, still is drawn over the root layer it left
+/// (Tree::to_stays): that layer the same one, live, and nothing opened in it since it set out; else it goes under what
+/// is there now.
+fn Tree::stays_over_layer(self : Tree, l : Lift) -> Bool {
+  self.root_layer_alive(l.top, gen=l.top_gen) && !self.stays_opened_over(l)
+}
+
+///|
+/// Whether anything was opened, since flight `l` flying back to its end that stays set out, in what held what moved in
+/// the layer it left (Lift's `top_watches`): one of those let go of since is none (what replaced it is new in what held
+/// it).
+fn Tree::stays_opened_over(self : Tree, l : Lift) -> Bool {
+  match l.top_watches {
+    Some(watches) => collections::arr_iter(watches).any(fn(w) { self.alive_id(w.0) && self.layer_gained(w.0.at, w.1) })
+    Option::None => false
+  }
+}
+
+///|
+/// Lift's `top_watches` of departure `d` flying back over root layer `over_top` it left: each live node that held it
+/// there (not slots), from `over_top` down to what it was let go of with (not that), and what each holds now.
+fn Tree::stays_watches(self : Tree, d : Departure, over_top : Int) -> Array[(NodeId, Array[NodeId])] {
+  let out : Array[(NodeId, Array[NodeId])] = []
+  let from = match collections::arr_search_by(d.chain, fn(c) { c == d.held }) {
+    Some(i) => i + 1
+    Option::None => 1
+  }
+  for i in from..<d.chain.length() {
+    let c = d.chain[i]
+    if c.at == 0 {
+      break
+    }
+    if c != d.node && self.alive_id(c) && !self.nodes[c.at].slot() {
+      out.push((c, self.layer_kids(c.at)))
+    }
+    if c.at == over_top {
+      break
+    }
+  }
+  out
+}
+
+///|
+/// Flight `f` (`l` its node's lift), one flying back to its end that stays, drawn in that end's own layer `st_top` from
+/// now on, no more over the root layer it left.
+fn Tree::stays_lowered(self : Tree, f : Flying, l : Lift, st_top : Int) -> Unit {
+  if f.host == 0 && f.after == l.top {
+    f.host = st_top
+    f.after = -1
+    f.after_gen = -1
+    l.host = st_top
+  }
+  l.top = st_top
+  l.top_gen = self.gen_at(st_top)
+  l.top_watches = Option::None
+}
+
+///|
+/// One that moves made (or said an id) in root layer `layer_top`: every one of another id flying back to its end that
+/// stays drawn over that layer (Tree::to_stays: the layer it left, its ground fading) drawn in its own layer from now
+/// on, under the one opened, its way going on.
+fn Tree::demote_layer_stays_flights(self : Tree, layer_top : Int) -> Unit {
+  guard layer_top > 0 && !self.flights.is_empty() else { return }
+  let mut moved = false
+  for f in self.flights {
+    guard self.alive_id(f.node) && self.nodes[f.node.at].motion.lift is Some(l) && l.stays is Some(e) && !e.at_start else {
+      continue
+    }
+    let st_top = self.top_node_of(f.node.at)
+    guard l.top == layer_top && l.top != st_top else { continue }
+    self.stays_lowered(f, l, st_top)
+    self.lift_marked(f.node.at)
+    moved = true
+  }
+  if moved {
+    self.lifted_order()
+  }
 }
 
 ///|
@@ -2466,36 +2624,59 @@ fn Tree::over_root_layer(self : Tree, d : Departure, to_top : Int) -> Int {
 }
 
 ///|
-/// Base `(host, after)` for a stays flight: anchored on root right after `l.top` when `l.top` is a live higher root
-/// layer, falling back to the staying node's own root layer if `l.top` is destroyed or detached.
+/// Base `(host, after)` for a stays flight: anchored on root right after `l.top` while that is the live higher root
+/// layer it left with nothing opened in it since (Tree::stays_over_layer), falling back to the staying node's own root
+/// layer once `l.top` is destroyed or detached (its index taken by another or not), or something opens in it.
 fn Tree::stays_base_host(self : Tree, node_at : Int, l : Lift) -> (Int, Int) {
   let st_top = self.top_node_of(node_at)
   if l.top != st_top {
-    if self.root_layer_alive(l.top) {
+    if self.stays_over_layer(l) {
       return (0, l.top)
     }
     l.top = st_top
+    l.top_gen = self.gen_at(st_top)
+    l.top_watches = Option::None
   }
   (st_top, -1)
 }
 
 ///|
-/// Falls back any cross-layer root-anchored flight whose departing root layer is no longer live or in `layers`.
+/// Falls back any cross-layer root-anchored flight whose departing root layer is no longer live or in `layers` (its
+/// index taken by a layer made since or not), or, of one flying back to its end that stays, has had something opened
+/// in it since (Tree::stays_over_layer).
 fn Tree::repair_lifted_root_hosts(self : Tree, layers : Array[Int]) -> Unit {
   for f in self.flights {
     if f.host != 0 || f.after <= 0 {
       continue
     }
-    if f.after < self.nodes.length() && self.nodes[f.after].is_live() && layers.contains(f.after) {
+    let held = f.after < self.nodes.length() &&
+    self.nodes[f.after].is_live() &&
+    (f.after_gen < 0 || self.nodes[f.after].gen() == f.after_gen) &&
+    layers.contains(f.after)
+    let opened_over = held &&
+    self.alive_id(f.node) &&
+    (match self.nodes[f.node.at].motion.lift {
+      Some(l) =>
+      match l.stays {
+        Some(e) =>
+        !e.at_start && l.top == f.after && self.stays_opened_over(l)
+        Option::None => false
+      }
+      Option::None => false
+    })
+    if held && !opened_over {
       continue
     }
     guard self.alive_id(f.node) else { continue }
     let st_top = self.top_node_of(f.node.at)
     f.host = st_top
     f.after = -1
+    f.after_gen = -1
     match self.nodes[f.node.at].motion.lift {
       Some(l) => {
         l.top = st_top
+        l.top_gen = self.gen_at(st_top)
+        l.top_watches = Option::None
         l.host = st_top
       }
       Option::None => ()
@@ -2506,6 +2687,7 @@ fn Tree::repair_lifted_root_hosts(self : Tree, layers : Array[Int]) -> Unit {
       match self.nodes[g.at].motion.lift {
         Some(l) => {
           l.top = st_top
+          l.top_gen = self.gen_at(st_top)
           l.host = st_top
         }
         Option::None => ()
@@ -2529,6 +2711,13 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
   let over_top = self.over_root_layer(d, self.top_node_of(st))
   if !self.fly_stays(to, d.from, d.look, e, over_top=over_top) {
     return false
+  }
+  // (drawn over that layer only till anything opens where what moved was: Tree::stays_opened_over)
+  if over_top > 0 {
+    match self.nodes[st].motion.lift {
+      Some(l) if l.top == over_top => l.top_watches = Some(self.stays_watches(d, over_top))
+      _ => ()
+    }
   }
   // (what moved told of the way back, before it is let go of)
   self.stays_told(d.node.at, st)
@@ -2687,6 +2876,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
     along: along,
     host: host,
     after: after,
+    after_gen: self.root_after_gen(host, after),
     stop: fn() { },
     stop_end: fn() { },
     far_of: far_of,
@@ -2709,6 +2899,8 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
   self.nodes[to.at].motion_mut().lift = Some(Lift::{
     follow: to.at,
     top: top,
+    top_gen: self.gen_at(top),
+    top_watches: Option::None,
     host: host,
     box: container,
     kids_a: 1.0,
@@ -2966,6 +3158,7 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
             if want_host != f.host || want_after != f.after {
               f.host = want_host
               f.after = want_after
+              f.after_gen = self.root_after_gen(want_host, want_after)
               l.host = want_host
               self.lifted_order()
             }
@@ -2973,7 +3166,7 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
           Option::None => {
             // (one drawn on the root over the root layer it set out from (Tree::paired): back over its own layer once
             // that one is gone, as the order made again would put it)
-            if f.host == 0 && f.after > 0 && !self.root_layer_alive(f.after) {
+            if f.host == 0 && f.after > 0 && !self.root_layer_alive(f.after, gen=f.after_gen) {
               self.repair_lifted_root_hosts(self.root_layers())
               self.lifted_order()
             }

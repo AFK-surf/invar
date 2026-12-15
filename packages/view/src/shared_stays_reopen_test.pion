@@ -255,6 +255,7 @@ test "stays: one closed and another opened in one change while that one's thumbn
   let open_b = signals::signal(false)
   let thumb_a : signals::Ref[Option[NodeId]] = ref_new(None)
   let thumb_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic_a : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
     root.box(fn(page : View) {
       page.width(400.0).height(300.0)
@@ -270,6 +271,7 @@ test "stays: one closed and another opened in one change while that one's thumbn
     root.box(fn(layer : View) {
       layer.over(true).stacked(1).width(400.0).height(300.0)
       layer.show(fn() { open_a.get() }, fn(p : View) {
+        pic_a.v = Some(p.id())
         p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("a", flight, with_stays=true)
       })
       layer.show(fn() { open_b.get() }, fn(p : View) {
@@ -287,8 +289,11 @@ test "stays: one closed and another opened in one change while that one's thumbn
   tree.frame(400.0, 300.0, now=320.0)
   open_a.set(true)
   tree.frame(400.0, 300.0, now=320.0)
+  // (a opened in the layer b's way back is drawn over: that way drawn under a from now on)
+  assert_drawn_under(tree, tb, [collections::opt_unwrap(pic_a.v)], "a opened")
   tree.frame(400.0, 300.0, now=340.0)
   debug_assert(tree.lifted_at(tb.at), "b's thumbnail flying back")
+  assert_drawn_under(tree, tb, [collections::opt_unwrap(pic_a.v)], "a open")
   // (a stepped to b in one change: neither flies, b's thumbnail drawn nowhere at once)
   signals::batch(fn() {
     open_a.set(false)
@@ -809,4 +814,285 @@ test "stays: a hidden thumbnail said to lead those flying in leads none of them"
   let ends = collections::opt_unwrap(tree.handle(sid.at).flight_ends_now())
   debug_assert((ends - 100.0).abs() < 0.5, "the one seen flies as long as its own way (100 ms), not the hidden lead's: ends at \{ends}")
   tree.dispose()
+}
+
+/// Where each of `ids` (those alive) is first and last drawn seen (alpha above nothing) in the last frame's order;
+/// (-1, -1) where not.
+fn drawn_span_of(tree : Tree, ids : Array[NodeId]) -> Array[(Int, Int)] {
+  let out : Array[(Int, Int)] = []
+  for _ in ids {
+    out.push((-1, -1))
+  }
+  let k : signals::Ref[Int] = ref_new(0)
+  tree.each_drawn_in_order(fn(_i : Int, _pflags : Int, c : Content, _x : Double, _y : Double, a : Double, _s : Double, _ux : Double, _uy : Double) -> Bool {
+    if a > 0.01 {
+      for j in 0..<ids.length() {
+        if ids[j] == c.id && tree.alive_id(ids[j]) {
+          out[j] = (if out[j].0 < 0 { k.v } else { out[j].0 }, k.v)
+        }
+      }
+    }
+    k.v = k.v + 1
+    false
+  })
+  out
+}
+
+/// Thumbnail `tb` drawn whole under every one of `over` in the last frame: its last draw before the first of each. All
+/// of them drawn seen, but where `seen_only`: then each that is drawn.
+fn assert_drawn_under(tree : Tree, tb : NodeId, over : Array[NodeId], label : String, seen_only~ : Bool = false) -> Unit {
+  let ids = [tb]
+  for o in over {
+    ids.push(o)
+  }
+  let at = drawn_span_of(tree, ids)
+  if !seen_only {
+    for j in 0..<at.length() {
+      debug_assert(at[j].0 >= 0, "\{label}: \{if j == 0 { "thumbnail" } else { "what opened (\{j})" }} not drawn")
+    }
+  }
+  guard at[0].1 >= 0 else { return }
+  for j in 1..<at.length() {
+    debug_assert(at[j].0 < 0 || at[0].1 < at[j].0, "\{label}: thumbnail drawn at \{at[0].1}, over what opened (at \{at[j].0})")
+  }
+}
+
+test "stays: b closed, a opened 80 ms on in the same layer that lives on: b's way back drawn under the layer and a" {
+  let flight = reopen_linear(200.0)
+  let open_a = signals::signal(false)
+  let open_b = signals::signal(false)
+  let thumb_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let layer_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic_a : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared("a", flight, stays=true)
+      })
+      page.box(fn(t : View) {
+        thumb_b.v = Some(t.id())
+        t.over(true).offset((20.0, 200.0)).width(60.0).height(40.0).ground(0xCC6633FFL).shared("b", flight, stays=true)
+      })
+    })
+    root.box(fn(layer : View) {
+      layer_id.v = Some(layer.id())
+      layer.over(true).stacked(1).width(400.0).height(300.0).ground(0x000000CCL)
+      layer.show(fn() { open_a.get() }, fn(p : View) {
+        pic_a.v = Some(p.id())
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("a", flight, with_stays=true)
+      })
+      layer.show(fn() { open_b.get() }, fn(p : View) {
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0xCC6633FFL).shared("b", flight, with_stays=true)
+      })
+    })
+  })
+  let tb = collections::opt_unwrap(thumb_b.v)
+  let layer = collections::opt_unwrap(layer_id.v)
+  tree.frame(400.0, 300.0, now=0.0)
+  open_b.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  open_b.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=380.0)
+  debug_assert(tree.lifted_at(tb.at), "b's thumbnail flying back")
+  open_a.set(true)
+  tree.frame(400.0, 300.0, now=380.0)
+  let pa = collections::opt_unwrap(pic_a.v)
+  debug_assert(tree.lifted_at(tb.at), "b's thumbnail stopped on its way back as a opened")
+  assert_drawn_under(tree, tb, [layer, pa], "a opened")
+  let mut flew = 0
+  for i in 1..<40 {
+    tree.frame(400.0, 300.0, now=380.0 + 16.0 * i.to_double())
+    if tree.lifted_at(tb.at) {
+      flew = flew + 1
+    }
+    assert_drawn_under(tree, tb, [layer, pa], "frame \{i}")
+  }
+  debug_assert(flew > 0, "b's thumbnail never flew on after a opened")
+  debug_assert(tree.flights.is_empty(), "flights left once all is over")
+  tree.dispose()
+}
+
+/// The layer opened over the page made anew for what is open (as a full-screen preview is), one for each of b (1), a
+/// (2) and a document that shares nothing (3): by one `root.pick` (`picked`, none at 0), else by a `root.show` of its
+/// own each, all leaving over 60 ms. b opened, closed, and 80 ms on `next` opened, its layer made in a node let go of
+/// meanwhile (its index taken again). Every frame b's way back is drawn under it.
+fn stays_new_layer_reopen_case(next : Int, picked : Bool) -> Unit {
+  let flight = reopen_linear(200.0)
+  let which = signals::signal(0)
+  let thumb_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let layer_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let layer_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let content : signals::Ref[Option[NodeId]] = ref_new(None)
+  let make = fn(v : View, k : Int) {
+    v.over(true).stacked(1).width(400.0).height(300.0).ground(0x000000CCL)
+    if k == 1 {
+      layer_b.v = Some(v.id())
+    } else {
+      layer_id.v = Some(v.id())
+    }
+    v.box(fn(p : View) {
+      if k != 1 {
+        content.v = Some(p.id())
+      }
+      p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0)
+      match k {
+        1 => p.ground(0xCC6633FFL).shared("b", flight, with_stays=true) |> ignore
+        2 => p.ground(0x3366CCFFL).shared("a", flight, with_stays=true) |> ignore
+        _ => p.ground(0xEEEEEEFFL) |> ignore
+      }
+    })
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared("a", flight, stays=true)
+      })
+      page.box(fn(t : View) {
+        thumb_b.v = Some(t.id())
+        t.over(true).offset((20.0, 200.0)).width(60.0).height(40.0).ground(0xCC6633FFL).shared("b", flight, stays=true)
+      })
+    })
+    if picked {
+      root.pick(fn() { which.get() }, fn(v : View, k : Int) {
+        if k == 0 {
+          v.over(true).width(0.0).height(0.0) |> ignore
+        } else {
+          make(v, k)
+        }
+      }, leave=60.0)
+    } else {
+      // (b's layer lives on as b closes (10), let go of as what is next opens in the same change)
+      root.show(fn() { which.get() == 1 || which.get() == 10 }, fn(v : View) {
+        layer_b.v = Some(v.id())
+        v.over(true).stacked(1).width(400.0).height(300.0).ground(0x000000CCL)
+        v.show(fn() { which.get() == 1 }, fn(p : View) {
+          p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0xCC6633FFL).shared("b", flight, with_stays=true) |> ignore
+        })
+      })
+      root.show(fn() { which.get() == next }, fn(v : View) { make(v, next) })
+    }
+  })
+  let label = "b -> \{next}, \{if picked { "picked" } else { "shown" }}"
+  let tb = collections::opt_unwrap(thumb_b.v)
+  tree.frame(400.0, 300.0, now=0.0)
+  which.set(1)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  let lb = collections::opt_unwrap(layer_b.v)
+  which.set(if picked { 0 } else { 10 })
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=380.0)
+  debug_assert(!picked || !tree.alive_id(lb), "\{label}: b's layer let go of")
+  debug_assert(tree.lifted_at(tb.at), "\{label}: b's thumbnail flying back")
+  which.set(next)
+  tree.frame(400.0, 300.0, now=380.0)
+  let layer = collections::opt_unwrap(layer_id.v)
+  let c = collections::opt_unwrap(content.v)
+  debug_assert(!tree.alive_id(lb) && layer.at == lb.at && layer.gen != lb.gen, "\{label}: the layer opened is not made in b's let go of (\{layer.at}/\{layer.gen}, b's \{lb.at}/\{lb.gen})")
+  debug_assert(tree.lifted_at(tb.at), "\{label}: b's thumbnail stopped on its way back")
+  // (a picked layer comes in over the 60 ms the one before leaves over: drawn under what of it is seen till then)
+  assert_drawn_under(tree, tb, [layer, c], "\{label} opened", seen_only=picked)
+  let mut flew = 0
+  for i in 1..<40 {
+    tree.frame(400.0, 300.0, now=380.0 + 16.0 * i.to_double())
+    if tree.lifted_at(tb.at) {
+      flew = flew + 1
+    }
+    assert_drawn_under(tree, tb, [layer, c], "\{label} frame \{i}", seen_only=picked && 16.0 * i.to_double() < 60.0)
+  }
+  debug_assert(flew > 0, "\{label}: b's thumbnail never flew on")
+  debug_assert(tree.flights.is_empty(), "\{label}: flights left once all is over")
+  tree.dispose()
+}
+
+test "stays: b closed in a layer made anew, a opened 80 ms on in another: b's way back drawn under it" {
+  stays_new_layer_reopen_case(2, false)
+  stays_new_layer_reopen_case(2, true)
+}
+
+test "stays: b closed in a layer made anew, a document opened 80 ms on in another: b's way back drawn under it" {
+  stays_new_layer_reopen_case(3, true)
+  stays_new_layer_reopen_case(3, false)
+}
+
+/// b opened in a layer of the root's that lives on (stacked(1)), its picture alone in it (in a box that lives on in it
+/// where `wrapped`, the document's too), closed, and 80 ms on a document that shares nothing opened there: every frame
+/// b's way back is drawn under the layer and the document.
+fn stays_doc_in_layer_case(wrapped : Bool) -> Unit {
+  let flight = reopen_linear(200.0)
+  let open_b = signals::signal(false)
+  let open_doc = signals::signal(false)
+  let thumb_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let layer_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let doc : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        thumb_b.v = Some(t.id())
+        t.over(true).offset((20.0, 200.0)).width(60.0).height(40.0).ground(0xCC6633FFL).shared("b", flight, stays=true)
+      })
+    })
+    root.box(fn(layer : View) {
+      layer_id.v = Some(layer.id())
+      layer.over(true).stacked(1).width(400.0).height(300.0).ground(0x000000CCL)
+      let fill = fn(v : View) {
+        v.show(fn() { open_b.get() }, fn(p : View) {
+          p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0xCC6633FFL).shared("b", flight, with_stays=true)
+          |> ignore
+        })
+        v.show(fn() { open_doc.get() }, fn(p : View) {
+          doc.v = Some(p.id())
+          p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0xEEEEEEFFL) |> ignore
+        })
+      }
+      if wrapped {
+        layer.box(fn(wrap : View) {
+          wrap.over(true).width(400.0).height(300.0)
+          fill(wrap)
+        })
+      } else {
+        fill(layer)
+      }
+    })
+  })
+  let label = if wrapped { "wrapped" } else { "alone" }
+  let tb = collections::opt_unwrap(thumb_b.v)
+  let layer = collections::opt_unwrap(layer_id.v)
+  tree.frame(400.0, 300.0, now=0.0)
+  open_b.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  open_b.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=380.0)
+  debug_assert(tree.lifted_at(tb.at), "b's thumbnail flying back")
+  open_doc.set(true)
+  tree.frame(400.0, 300.0, now=380.0)
+  let d = collections::opt_unwrap(doc.v)
+  debug_assert(tree.lifted_at(tb.at), "b's thumbnail stopped on its way back as the document opened")
+  assert_drawn_under(tree, tb, [layer, d], "\{label}: document opened")
+  let mut flew = 0
+  for i in 1..<40 {
+    tree.frame(400.0, 300.0, now=380.0 + 16.0 * i.to_double())
+    if tree.lifted_at(tb.at) {
+      flew = flew + 1
+    }
+    assert_drawn_under(tree, tb, [layer, d], "\{label}: frame \{i}")
+  }
+  debug_assert(flew > 0, "b's thumbnail never flew on after the document opened")
+  debug_assert(tree.flights.is_empty(), "flights left once all is over")
+  tree.dispose()
+}
+
+test "stays: b closed, leaving the layer that lives on empty, a document opened in it 80 ms on: b's way back drawn under it" {
+  stays_doc_in_layer_case(false)
+}
+
+test "stays: b closed in a box that lives on in its layer, a document opened in that box 80 ms on: b's way back drawn under it" {
+  stays_doc_in_layer_case(true)
 }
