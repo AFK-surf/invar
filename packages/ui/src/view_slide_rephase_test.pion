@@ -25,7 +25,7 @@ fn slide_blocks_with_glyphs() -> Array[ViewBlock] {
 fn slide_pending() -> Int {
   let mut n = 0
   for b in slide_blocks_with_glyphs() {
-    if b.rephase_pending {
+    if b.rephase_pending() {
       n = n + 1
     }
   }
@@ -208,7 +208,7 @@ fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, of
   t.frame(ms=16.0)
   debug_assert(slide_pending() == 0, "expected every block at its exact phase once at rest, \{slide_pending()} left")
   for b in slide_blocks_with_glyphs() {
-    debug_assert(b.ux == b.want_ux || ride_whole(b.want_ux - b.ux, 1.5), "expected the block at the phase it was asked for")
+    debug_assert(b.ux == b.want_ux() || ride_whole(b.want_ux() - b.ux, 1.5), "expected the block at the phase it was asked for")
   }
   let settled = t.drawn_glyphs()
   t.frame(ms=16.0)
@@ -465,7 +465,7 @@ test "a shot draws sliding words at their exact phase at once" {
   debug_assert(view_slide_deferrals.v == d0, "expected no block drawn off its phase in a shot")
   debug_assert(slide_pending() == 0, "expected no block owed its phase after a shot")
   for b in slide_blocks_with_glyphs() {
-    debug_assert(b.ux == b.want_ux, "expected the block taken at its phase in a shot")
+    debug_assert(b.ux == b.want_ux(), "expected the block taken at its phase in a shot")
   }
 }
 
@@ -1129,7 +1129,7 @@ test "blocks moved across and down waiting their turn at rest keep both where th
     frames = frames + 1
     for a in anchors {
       let (b, ux, uy) = a
-      if b.rephase_pending {
+      if b.rephase_pending() {
         waited = waited + 1
         debug_assert(b.ux == ux && b.uy == uy, "frame \{frames}: expected a block waiting its turn kept across and down where it was set, (\{ux}, \{uy}) then (\{b.ux}, \{b.uy})")
       } else {

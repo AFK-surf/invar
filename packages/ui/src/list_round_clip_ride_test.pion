@@ -169,7 +169,7 @@ fn rcr_list() -> Option[RideKept] {
   let mut out : Option[RideKept] = None
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(k) if k.group >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
+      Some(k) if k.group() >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
       _ => ()
     }
   }
@@ -320,7 +320,7 @@ fn rcr_compare(what : String, rows : Int, round : Bool, steps : Array[(RcrScene)
 test "a list in a rounded card is kept whole as one, its rows drawn again as kept as it scrolls" {
   let sc = rcr_scene(true, 0, true)
   match rcr_list() {
-    Some(k) => rcr_check(k.heads, "first frame: the list's rows kept by their headers")
+    Some(k) => rcr_check(k.heads(), "first frame: the list's rows kept by their headers")
     None => rcr_check(false, "first frame: the list in a rounded card kept whole as one")
   }
   rcr_check(!list_heads.is_empty(), "first frame: the list drawn by its header (kind 13)")
@@ -614,7 +614,7 @@ test "a kept row's picture that took its edge in, kept again moved inside anothe
   let mut tested = false
   for id in ride_kept.keys() {
     let k = collections::opt_unwrap(ride_kept.get(id))
-    if k.spots.is_empty() || k.spots[0].fuse.length() != fuse_size { continue }
+    if k.spots().is_empty() || k.spots()[0].fuse.length() != fuse_size { continue }
     let outer_id = collections::opt_unwrap(view_tree()).root().id()
     push_clip(0.0, 0.0, 400.0, 700.0)
     c.ninst = 0

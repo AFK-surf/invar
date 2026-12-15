@@ -47,7 +47,7 @@ fn rpl_list() -> Option[RideKept] {
   let mut out : Option[RideKept] = None
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(k) if k.group >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
+      Some(k) if k.group() >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
       _ => ()
     }
   }
@@ -59,7 +59,7 @@ fn rpl_list() -> Option[RideKept] {
 fn rpl_heads_sound(what : String) -> Unit {
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(k) if k.heads => {
+      Some(k) if k.heads() => {
         let m = k.inst.length() / inst_size
         for i in 0..<m {
           let b = i * inst_size
@@ -95,7 +95,7 @@ test "ride put out: a list's rows snapshot between frames let the list's group g
   t.frame_at(16.0)
   s.put(104.0)
   t.frame_at(32.0)
-  rpl_check(rpl_list() is Some(k) && k.heads, "the list kept whole as one, its rows by their headers")
+  rpl_check(rpl_list() is Some(k) && k.heads(), "the list kept whole as one, its rows by their headers")
   rpl_heads_sound("before the snapshot")
   // (a snapshot of the list's body: painted apart from the window's frame (shooting), each row kept anew there)
   match capture_node_snapshot(body_ref[0]) {
@@ -127,13 +127,13 @@ test "ride put out: a list's row let go alone lets the list kept with its header
     Some(k) => k
     None => abort("the list kept whole as one")
   }
-  rpl_check(k.heads, "the list holds its rows by their headers")
+  rpl_check(k.heads(), "the list holds its rows by their headers")
   // (a row whose group the list's names, let go by whatever lets it go (a look baked into it woke, its glyphs made
   // again, a snapshot or a frame painting it outside the list's group): the list let go with it)
   let mut row : Option[view::NodeId] = None
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(r) if !r.heads && r.group >= 0 && row is None => row = Some(id)
+      Some(r) if !r.heads() && r.group() >= 0 && row is None => row = Some(id)
       _ => ()
     }
   }
@@ -149,8 +149,8 @@ test "ride put out: a list's row let go alone lets the list kept with its header
   // group let go)
   t.frame_at(32.0)
   rpl_heads_sound("the frame after a row let go")
-  rpl_check(!ride_groups.contains(k.group), "the list's group let go with its row's")
-  rpl_check(rpl_list() is Some(k2) && k2.heads && k2.group != k.group, "the list kept anew, by a group of its own")
+  rpl_check(!ride_groups.contains(k.group()), "the list's group let go with its row's")
+  rpl_check(rpl_list() is Some(k2) && k2.heads() && k2.group() != k.group(), "the list kept anew, by a group of its own")
   let shown = rpl_shown(t)
   rpl_check(shown.contains("row1") && shown.contains("row10"), "the frame after a row let go: rows shown (\{shown.length()})")
   t.dispose()
@@ -173,14 +173,14 @@ test "ride put out: a list holding a header whose group went untold is drawn ane
   let mut row : Option[view::NodeId] = None
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(r) if !r.heads && r.group >= 0 && row is None => row = Some(id)
+      Some(r) if !r.heads() && r.group() >= 0 && row is None => row = Some(id)
       _ => ()
     }
   }
   match row {
     Some(id) => {
       match ride_kept.get(id) {
-        Some(r) => r.held_by = None
+        Some(r) => r.held = rk_held_none
         None => ()
       }
       ride_let_go(id)
@@ -188,10 +188,10 @@ test "ride put out: a list holding a header whose group went untold is drawn ane
     }
     None => rpl_check(false, "a row kept by a group")
   }
-  rpl_check(ride_groups.contains(k.group) && !ride_heads_live(k), "the list's header names a group let go, the list untold")
+  rpl_check(ride_groups.contains(k.group()) && !ride_heads_live(k), "the list's header names a group let go, the list untold")
   t.frame_at(32.0)
   rpl_heads_sound("the frame after a row let go untold")
-  rpl_check(rpl_list() is Some(k2) && k2.heads && k2.group != k.group, "the list kept anew, by a group of its own")
+  rpl_check(rpl_list() is Some(k2) && k2.heads() && k2.group() != k.group(), "the list kept anew, by a group of its own")
   let shown = rpl_shown(t)
   rpl_check(shown.contains("row1") && shown.contains("row10"), "the frame after a row let go untold: rows shown (\{shown.length()})")
   t.dispose()

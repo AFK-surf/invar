@@ -351,7 +351,7 @@ test "view skip at: an empty ride can be kept without a host group" {
   t.frame(ms=16.0)
   t.frame(ms=16.0)
   let kept = collections::opt_unwrap(ride_kept.get(ids[0]))
-  debug_assert(kept.out == 0 && kept.group < 0, "empty holder is retained without a group")
+  debug_assert(kept.out() == 0 && kept.group() < 0, "empty holder is retained without a group")
   t.dispose()
   view_skip_enabled.v = true
 }

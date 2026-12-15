@@ -847,7 +847,7 @@ fn hash_glyph_insts(a : FixedArray[Float], first : Int, n : Int, h0 : Int64, cnt
       let span_n = a[b + 14].to_double().to_int()
       match ride_groups.get(id) {
         Some(k) => {
-          let (h1, c1) = if k.heads {
+          let (h1, c1) = if k.heads() {
             let m = (k.inst.length() / inst_size)
             hash_glyph_insts(k.inst, 0, m, h, cnt, true, depth + 1)
           } else {

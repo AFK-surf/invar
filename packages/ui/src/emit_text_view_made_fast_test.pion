@@ -316,7 +316,7 @@ fn etf_contrast(kept_from_start : Bool) -> (Array[String], Bool, Bool) {
   let mut unowned_rows = false
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(k) if !k.owned => unowned_rows = true
+      Some(k) if !k.owned() => unowned_rows = true
       _ => ()
     }
   }
@@ -408,7 +408,7 @@ test "view_made: glyphs made as many as the words place, none for none, the shar
   let owned_blank = etf_block("   ", track=true)
   let owned_short = etf_block("Eng", track=true)
   etf_check(owned_blank.owned() && owned_short.owned(), "made while who drew what is kept")
-  etf_check(owned_short.cell_x0.length() == owned_short.inst.length() / inst_size, "a cell for each instance")
+  etf_check(owned_short.extra.cell_x0.length() == owned_short.inst.length() / inst_size, "a cell for each instance")
   etf_check(empty_cell_xs.is_empty(), "shared empty cells untouched")
 }
 

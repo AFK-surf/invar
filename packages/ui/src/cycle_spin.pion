@@ -272,7 +272,7 @@ fn spin_capture_gather(a : FixedArray[Float], b : Int, dx : Double, dy : Double,
       Some(k) => {
         let g = k.inst
         let m = g.length() / inst_size
-        let (i0, i1) = if k.heads { (0, m) } else {
+        let (i0, i1) = if k.heads() { (0, m) } else {
           let f = a[b + 13].to_double().to_int()
           (f, f + a[b + 14].to_double().to_int())
         }
@@ -593,7 +593,7 @@ fn inst_reaches(a : FixedArray[Float], b : Int, rx0 : Double, ry0 : Double, rx1 
       Some(k) => {
         let g = k.inst
         let m = g.length() / inst_size
-        let (i0, i1) = if k.heads { (0, m) } else {
+        let (i0, i1) = if k.heads() { (0, m) } else {
           let first = a[b + 13].to_double().to_int()
           (first, first + a[b + 14].to_double().to_int())
         }

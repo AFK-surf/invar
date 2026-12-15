@@ -1,0 +1,503 @@
+import "collections"
+import "signals"
+import "view"
+
+// A node's block (ViewBlock) is thirteen words, one 128-byte slab with its header; a row kept (RideKept) seventeen, one
+// 160-byte slab. What few have is in a part of its own (ViewBlockExtra 160 bytes, RideKeptExtra 192), shared and
+// never written where it holds the defaults; a sliding block's phases in another (ViewBlockSlide), made when first
+// written (where it is asked to be drawn from elsewhere than where it was set). A full struct literal is the size
+// guard: a field added or taken away fails to build here.
+
+fn vbr_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn vbr_same_bits(a : Double, b : Double) -> Bool {
+  a.to_bits() == b.to_bits()
+}
+
+///|
+/// Whether the shared parts hold their defaults, every field.
+fn vbr_sentinels_intact() -> Bool {
+  let e = no_view_block_extra
+  let s = no_view_block_slide
+  let r = no_ride_kept_extra
+  physical_equal(e.cell_x0, empty_cell_xs) &&
+  physical_equal(e.cell_x1, empty_cell_xs) &&
+  physical_equal(e.marks, empty_view_marks) &&
+  physical_equal(e.shapes, empty_unplaced_shapes) &&
+  e.glass_at == -1 &&
+  e.glass_layer == 0 &&
+  vbr_same_bits(e.glass_merge, 0.0) &&
+  vbr_same_bits(e.glass_break_gap, 0.0) &&
+  e.glass_material == Liquid &&
+  e.raw_glass is Option::None &&
+  e.cut_from == 0 &&
+  e.cut_to == 0 &&
+  vbr_same_bits(e.cut_l, 0.0) &&
+  vbr_same_bits(e.cut_r, 0.0) &&
+  physical_equal(e.glyph_color_locked, empty_view_marks) &&
+  e.ring_at == -1 &&
+  e.ring_count == 0 &&
+  empty_cell_xs.is_empty() &&
+  empty_view_marks.is_empty() &&
+  empty_unplaced_shapes.is_empty() &&
+  vbr_same_bits(s.want_ux, 0.0) &&
+  vbr_same_bits(s.want_uy, 0.0) &&
+  vbr_same_bits(s.want_at, -1.0) &&
+  vbr_same_bits(s.ahead_ux, 0.0) &&
+  vbr_same_bits(s.mid_x, 0.0) &&
+  vbr_same_bits(s.mid_y, 0.0) &&
+  vbr_same_bits(r.a, 1.0) &&
+  vbr_same_bits(r.zoom, 1.0) &&
+  vbr_same_bits(r.ax, 0.0) &&
+  vbr_same_bits(r.ay, 0.0) &&
+  physical_equal(r.spots, empty_ride_spots) &&
+  physical_equal(r.owners_o, empty_ride_ints) &&
+  physical_equal(r.owners_x0, empty_ride_doubles) &&
+  physical_equal(r.owners_x1, empty_ride_doubles) &&
+  physical_equal(r.owners_tat, empty_ride_ints) &&
+  physical_equal(r.owners_tgen, empty_ride_ints) &&
+  physical_equal(r.owners_mk, empty_ride_ints) &&
+  physical_equal(r.pictures, empty_ride_spots) &&
+  physical_equal(r.band_ats, empty_ride_ints) &&
+  physical_equal(r.glass_ats, empty_ride_ints) &&
+  r.out == 0 &&
+  r.glyphs == 0 &&
+  r.nodes == 0 &&
+  r.scrims == 0 &&
+  r.moves_union == 0 &&
+  empty_ride_ints.is_empty() &&
+  empty_ride_doubles.is_empty() &&
+  empty_ride_spots.is_empty()
+}
+
+fn vbr_blocks() -> Array[(view::NodeId, ViewBlock)] {
+  let out : Array[(view::NodeId, ViewBlock)] = []
+  for id in view_blocks.keys() {
+    match view_blocks.get(id) {
+      Some(b) => out.push((id, b))
+      Option::None => ()
+    }
+  }
+  out
+}
+
+fn vbr_rides() -> Array[RideKept] {
+  let out : Array[RideKept] = []
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) => out.push(k)
+      Option::None => ()
+    }
+  }
+  out
+}
+
+fn vbr_block_of(id : view::NodeId) -> ViewBlock {
+  match view_blocks.get(id) {
+    Some(b) => b
+    Option::None => panic("no block kept for node \{id.at}")
+  }
+}
+
+test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one named" {
+  let b = ViewBlock::{
+    inst: empty_view_inst,
+    glyphs: empty_unplaced_glyphs,
+    kept: empty_kept_glyphs,
+    scale: 1.0,
+    zoom: 1.0,
+    ux: 0.0,
+    uy: 0.0,
+    w: 0.0,
+    h: 0.0,
+    ground_n: 0,
+    bits: 0L,
+    extra: no_view_block_extra,
+    slide: no_view_block_slide,
+  }
+  vbr_check(b.ground_n == 0 && b.ring_at() == -1 && b.ring_count() == 0, "an empty block's counts")
+  vbr_check(b.glass_at() == -1 && !b.has_cut() && !b.has_shapes() && !b.owned(), "an empty block has none of the rare")
+  let e = ViewBlockExtra::{
+    cell_x0: empty_cell_xs,
+    cell_x1: empty_cell_xs,
+    marks: empty_view_marks,
+    shapes: empty_unplaced_shapes,
+    glass_at: -1,
+    glass_layer: 0,
+    glass_merge: 0.0,
+    glass_break_gap: 0.0,
+    glass_material: Liquid,
+    raw_glass: Option::None,
+    cut_from: 0,
+    cut_to: 0,
+    cut_l: 0.0,
+    cut_r: 0.0,
+    glyph_color_locked: empty_view_marks,
+    ring_at: -1,
+    ring_count: 0,
+  }
+  vbr_check(e.glass_at == no_view_block_extra.glass_at, "seventeen in the block's extra part")
+  let s = ViewBlockSlide::{ want_ux: 0.0, want_uy: 0.0, want_at: -1.0, ahead_ux: 0.0, mid_x: 0.0, mid_y: 0.0 }
+  vbr_check(vbr_same_bits(s.want_at, no_view_block_slide.want_at), "six in its slide part")
+  let k = RideKept::{
+    clip: FixedArray::make(clip_n, 0.0),
+    inst: empty_view_inst,
+    moves: FixedArray::make(0, 0),
+    kept: empty_ride_kept,
+    extra: no_ride_kept_extra,
+    x: 0.0,
+    y: 0.0,
+    ux: 0.0,
+    uy: 0.0,
+    scale: 1.0,
+    reach_x0: 0.0,
+    reach_y0: 0.0,
+    reach_x1: 0.0,
+    reach_y1: 0.0,
+    rev_group: 0L,
+    held: rk_held_none,
+    bits: 0L,
+  }
+  vbr_check(k.held_by() is Option::None && k.out() == 0 && k.group() == 0, "a row kept of nothing")
+  let r = RideKeptExtra::{
+    a: 1.0,
+    zoom: 1.0,
+    ax: 0.0,
+    ay: 0.0,
+    spots: empty_ride_spots,
+    owners_o: empty_ride_ints,
+    owners_x0: empty_ride_doubles,
+    owners_x1: empty_ride_doubles,
+    owners_tat: empty_ride_ints,
+    owners_tgen: empty_ride_ints,
+    owners_mk: empty_ride_ints,
+    pictures: empty_ride_spots,
+    band_ats: empty_ride_ints,
+    glass_ats: empty_ride_ints,
+    out: 0,
+    glyphs: 0,
+    nodes: 0,
+    scrims: 0,
+    moves_union: 0,
+  }
+  vbr_check(r.out == no_ride_kept_extra.out, "nineteen in a row kept's extra part")
+  vbr_check(vbr_sentinels_intact(), "the shared parts hold their defaults")
+}
+
+test "view block ride compact: plain boxes and words made with no part of their own, rows of a list kept with none" {
+  let keys : signals::Signal[Array[Int]] = signals::signal(collections::arr_makei(400, fn(i) { i }))
+  let scroll = view::Scroll::list()
+  let plain : Array[view::NodeId] = []
+  let t = Tester::tree(w=390.0, h=600.0, fn(root : view::View) {
+    root.box(fn(top : view::View) {
+      top.height(60.0).row(true)
+      for i in 0..<6 {
+        top.box(fn(v : view::View) {
+          plain.push(v.id())
+          v.width(50.0).height(40.0).ground(0x446688FFL).radius(6.0) |> ignore
+          if i % 2 == 0 {
+            v.words("Tab \{i}") |> ignore
+          }
+        })
+        |> ignore
+      }
+    })
+    |> ignore
+    root.box(fn(list : view::View) {
+      list.fill()
+      list.list_reused(
+        fn() { keys.get() },
+        fn(v : view::View, key : () -> Int) {
+          v.height(40.0).ground(0xF4F4F8FFL).words(view::Live::By(fn() { "Row \{key()}" })) |> ignore
+        },
+        scroll~,
+        est=40.0,
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(ms=16.0)
+  // (what the Tester drew keeping who drew what (its words-over audit, words_over_begin) made again as an app's frames
+  // make it, who drew what not kept)
+  inst_owners.track = false
+  view_blocks.clear()
+  ride_let_go_kept()
+  vbr_check(!inst_owners_kept(), "who drew what not kept")
+  for i in 0..<12 {
+    scroll.put((i + 1).to_double() * 40.0)
+    t.frame(ms=16.0)
+  }
+  t.frame(ms=16.0)
+  let blocks = vbr_blocks()
+  vbr_check(blocks.length() >= plain.length(), "blocks kept (\{blocks.length()})")
+  let mut glyph_blocks = 0
+  for p in blocks {
+    let (id, b) = p
+    let e = b.extra
+    vbr_check(physical_equal(b.extra, no_view_block_extra), "node \{id.at}: a plain block shares the extra part: cells \{!physical_equal(e.cell_x0, empty_cell_xs)} marks \{!physical_equal(e.marks, empty_view_marks)} shapes \{!physical_equal(e.shapes, empty_unplaced_shapes)} \{e.shapes.length()} glass \{e.glass_at} \{e.glass_layer} mat \{e.glass_material != Liquid} raw \{e.raw_glass is Some(_)} cut \{e.cut_from} \{e.cut_to} locked \{!physical_equal(e.glyph_color_locked, empty_view_marks)} counts \{b.has(vb_counts_extra)} \{e.ring_at} \{e.ring_count} w \{b.w}")
+    vbr_check(physical_equal(b.slide, no_view_block_slide), "node \{id.at}: a block at rest shares the slide part")
+    if !b.glyphs.is_empty() {
+      glyph_blocks = glyph_blocks + 1
+    }
+  }
+  vbr_check(glyph_blocks > 0, "words among the blocks")
+  for id in plain {
+    let b = vbr_block_of(id)
+    vbr_check(b.ground_n >= 1 && b.ring_at() == -1 && b.ring_count() == 0, "a plain box's ground counted in its bits")
+  }
+  let rides = vbr_rides()
+  let mut rows = 0
+  let mut held = 0
+  for k in rides {
+    if !k.heads() {
+      rows = rows + 1
+      vbr_check(physical_equal(k.extra, no_ride_kept_extra), "a plain row kept shares the extra part")
+      vbr_check(k.out() == k.inst.length() / inst_size && k.nodes() >= 1, "a plain row's counts in its bits")
+      if k.held_by() is Some(_) {
+        held = held + 1
+      }
+    }
+  }
+  vbr_check(rows > 0, "rows kept (\{rows})")
+  // (where the list is kept as one by its rows' headers, each row held by it: told in the row's own word, no part made)
+  let mut lists = 0
+  for k in rides {
+    if k.heads() {
+      lists = lists + 1
+    }
+  }
+  if lists > 0 {
+    vbr_check(held > 0, "rows held by the list kept as one")
+  }
+  vbr_check(vbr_sentinels_intact(), "the shared parts untouched by a frame")
+  t.dispose()
+}
+
+test "view block ride compact: ring in the bits, glass, a cut, shapes and who drew what in a part of their own" {
+  let ids : Array[view::NodeId] = []
+  let icon = paint::shape_of([([0.0, 0.0, 10.0, 0.0, 10.0, 10.0], true)], fill=0x112233FFL)
+  let t = Tester::tree(w=420.0, h=400.0, fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      ids.push(v.id())
+      v.width(160.0).height(32.0).ground(0x223344FFL).edge((2.0, 0xAABBCCFFL)).radius(6.0) |> ignore
+      // (its edge drawn over what it holds: a ring of its own, Ctx::view_made)
+      v.box(fn(c : view::View) { c.width(20.0).height(20.0).ground(0x99AA33FFL) |> ignore }) |> ignore
+    })
+    |> ignore
+    root.box(fn(v : view::View) {
+      ids.push(v.id())
+      v.width(120.0).height(40.0).glass(paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)) |> ignore
+    })
+    |> ignore
+    root.box(fn(v : view::View) {
+      ids.push(v.id())
+      // (narrower than its ellipsis: cut to its box, Ctx::view_made)
+      v.width(5.0).height(24.0).words("A line much wider than the box it is in", look=view::WordsLook::of(14.0, wrap=false)) |> ignore
+    })
+    |> ignore
+    root.box(fn(v : view::View) {
+      ids.push(v.id())
+      v.width(24.0).height(24.0).shapes([icon]) |> ignore
+    })
+    |> ignore
+  })
+  inst_owners.track = false
+  view_blocks.clear()
+  t.frame(ms=16.0)
+  let ring = vbr_block_of(ids[0])
+  vbr_check(ring.ring_at() >= 0 && ring.ring_count() >= 1, "the ring's instances told (\{ring.ring_at()}, \{ring.ring_count()})")
+  vbr_check(physical_equal(ring.extra, no_view_block_extra), "a ring alone in the bits, no part of its own")
+  let glass = vbr_block_of(ids[1])
+  vbr_check(glass.glass_at() >= 0 && !physical_equal(glass.extra, no_view_block_extra), "glass in a part of its own")
+  vbr_check(glass.extra.raw_glass is Some(_), "its glass as said")
+  let cut = vbr_block_of(ids[2])
+  vbr_check(cut.has_cut() && cut.cut_from() < cut.cut_to(), "a line cut short")
+  vbr_check(cut.extra.cut_r > cut.extra.cut_l, "what it cuts to across")
+  let shaped = vbr_block_of(ids[3])
+  vbr_check(shaped.has_shapes() && shaped.shapes().length() >= 1, "shapes in a part of their own")
+  // (who drew what kept: every block made again with cells of its own)
+  inst_owners.track = true
+  view_blocks.clear()
+  t.frame(ms=16.0)
+  for id in ids {
+    let b = vbr_block_of(id)
+    vbr_check(b.owned() && !physical_equal(b.extra, no_view_block_extra), "node \{id.at}: made owned")
+  }
+  inst_owners.track = false
+  vbr_check(vbr_sentinels_intact(), "the shared parts untouched")
+  t.dispose()
+}
+
+test "view block ride compact: counts past their bits, flags and phases written, the shared parts never" {
+  let inst = FixedArray::make(3 * inst_size, 0.0f)
+  inst[0] = 2.0f
+  inst[1] = 3.0f
+  inst[2] = 10.0f
+  inst[3] = 5.0f
+  inst[inst_size] = -4.0f
+  inst[inst_size + 1] = 1.0f
+  inst[inst_size + 2] = 3.0f
+  inst[inst_size + 3] = 1.0f
+  let b = view_block_new(inst~, scale=2.0, zoom=1.0, ux=0.5, ground_n=1, ring_at=1, ring_count=2, w=20.0, h=9.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())
+  vbr_check(physical_equal(b.extra, no_view_block_extra), "small counts in the bits")
+  vbr_check(b.ground_n == 1 && b.ring_at() == 1 && b.ring_count() == 2, "counts read back")
+  vbr_check(vbr_same_bits(b.want_ux(), 0.5) && vbr_same_bits(b.want_uy(), 0.0), "asked from where it was made")
+  vbr_check(physical_equal(b.slide, no_view_block_slide), "asked from where it was made: no slide part")
+  // (asked from where it was set: still none; set elsewhere with what it is asked from, none; asked from elsewhere: its
+  // own, from where it was set until then)
+  let at_rest = view_block_new(inst~, scale=1.0, zoom=1.0, ux=3.0, uy=2.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())
+  at_rest.set_want_ux(3.0)
+  at_rest.set_want_uy(2.0)
+  vbr_check(physical_equal(at_rest.slide, no_view_block_slide), "asked from where it was set: no slide part")
+  at_rest.ux = 5.0
+  at_rest.set_want_ux(5.0)
+  at_rest.uy = 6.0
+  at_rest.set_want_uy(6.0)
+  vbr_check(physical_equal(at_rest.slide, no_view_block_slide) && at_rest.want_ux() == 5.0 && at_rest.want_uy() == 6.0, "set again where asked: no slide part")
+  at_rest.set_want_uy(6.5)
+  vbr_check(!physical_equal(at_rest.slide, no_view_block_slide), "asked from elsewhere: its own slide part")
+  vbr_check(at_rest.want_ux() == 5.0 && at_rest.want_uy() == 6.5, "the other asked from where it was set")
+  at_rest.ux = 9.0
+  vbr_check(at_rest.want_ux() == 5.0, "once its own, asked from as said, not where it is set")
+  at_rest.set_want_ux(9.0)
+  vbr_check(at_rest.want_ux() == 9.0 && at_rest.want_uy() == 6.5, "written in its own part")
+  let (mx, my) = b.drawn_mid()
+  vbr_check(vbr_same_bits(mx, 4.0) && vbr_same_bits(my, 4.0), "its middle from its instances (\{mx}, \{my})")
+  // (each count at the most its bits hold, and one past)
+  let edge = view_block_new(inst~, scale=1.0, zoom=1.0, ux=0.0, ground_n=70000000, ring_at=vb_ring_at_most - 1, ring_count=vb_ring_count_most, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())
+  vbr_check(physical_equal(edge.extra, no_view_block_extra), "counts at their most in the bits")
+  vbr_check(edge.ground_n == 70000000 && edge.ring_at() == vb_ring_at_most - 1 && edge.ring_count() == vb_ring_count_most, "most read back")
+  for c in [(5, vb_ring_at_most + 7, 3), (0, vb_ring_at_most, 1), (0, 0, vb_ring_count_most + 1), (70000000, 123456, 99999)] {
+    let (g, ra, rc) = c
+    let big = view_block_new(inst~, scale=1.0, zoom=1.0, ux=0.0, ground_n=g, ring_at=ra, ring_count=rc, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())
+    vbr_check(!physical_equal(big.extra, no_view_block_extra) && big.has(vb_counts_extra), "past its bits: its own part (\{g})")
+    vbr_check(big.ground_n == g && big.ring_at() == ra && big.ring_count() == rc, "past its bits read back (\{g}, \{ra}, \{rc})")
+  }
+  // (flags said and cleared one by one, the counts untouched)
+  let all = [vb_dynamic_shapes, vb_shares, vb_solid, vb_glass_contrast, vb_edge_after, vb_edge_dashed, vb_rephase_pending, vb_rephase_waits, vb_ahead_asked]
+  for f in all {
+    b.say(f, true)
+    vbr_check(b.has(f) && b.ground_n == 1 && b.ring_at() == 1 && b.ring_count() == 2, "a flag said")
+  }
+  vbr_check(b.dynamic_shapes() && b.shares() && b.solid() && b.glass_contrast() && b.edge_after() && b.edge_dashed(), "flags read")
+  b.bits = b.bits & vb_slide_marks.lnot()
+  vbr_check(!b.rephase_pending() && !b.rephase_waits() && !b.ahead_asked() && b.edge_dashed(), "the slide's three cleared, the rest kept")
+  // (its slide part made as first written, the shared one never; its middle kept before its instances are written)
+  vbr_check(vbr_same_bits(b.want_at(), -1.0) && vbr_same_bits(b.ahead_ux(), 0.0), "the shared slide part's defaults")
+  b.set_want_at(7.25)
+  let own = b.slide
+  vbr_check(!physical_equal(own, no_view_block_slide) && vbr_same_bits(b.want_at(), 7.25), "its own slide part")
+  b.set_ahead_ux(-0.5)
+  vbr_check(physical_equal(b.slide, own) && vbr_same_bits(b.ahead_ux(), -0.5) && vbr_same_bits(b.want_at(), 7.25), "written in place")
+  b.keep_mid()
+  b.inst[2] = 30.0f
+  vbr_check(vbr_same_bits(b.drawn_mid_x(), 4.0) && vbr_same_bits(b.drawn_mid_y(), 4.0), "its middle as made, its instances written since")
+  vbr_check(view_inst_mid(b.inst).0 == 14.0, "worked out anew it would differ")
+  // (extra parts made only where one part is not the default: each said alone)
+  let one : Array[(String, ViewBlock)] = [
+    ("marks", view_block_new(inst~, marks=[0, 3, 0], scale=1.0, zoom=1.0, ux=0.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())),
+    ("glass_layer", view_block_new(inst~, glass_layer=1, scale=1.0, zoom=1.0, ux=0.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())),
+    ("glass_merge -0.0", view_block_new(inst~, glass_merge=-0.0, scale=1.0, zoom=1.0, ux=0.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())),
+    ("glass_material", view_block_new(inst~, glass_material=Frosted, scale=1.0, zoom=1.0, ux=0.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())),
+    ("glyph_color_locked", view_block_new(inst~, glyph_color_locked=[1], scale=1.0, zoom=1.0, ux=0.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())),
+    ("cut", view_block_new(inst~, cut_from=0, cut_to=2, cut_l=1.5, cut_r=9.0, scale=1.0, zoom=1.0, ux=0.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())),
+  ]
+  for p in one {
+    let (name, x) = p
+    vbr_check(!physical_equal(x.extra, no_view_block_extra), name + ": its own part")
+  }
+  vbr_check(vbr_same_bits(one[2].1.extra.glass_merge, -0.0), "-0.0 kept bit for bit")
+  vbr_check(one[5].1.has_cut() && vbr_same_bits(one[5].1.extra.cut_l, 1.5) && vbr_same_bits(one[5].1.extra.cut_r, 9.0), "a cut and what it cuts to")
+  let uncut = view_block_new(inst~, cut_l=1.5, cut_r=9.0, scale=1.0, zoom=1.0, ux=0.0, w=1.0, h=1.0, glyphs=UnplacedGlyphs::new(), kept=KeptGlyphs::new())
+  vbr_check(physical_equal(uncut.extra, no_view_block_extra), "what it would cut to, read only where it cuts: no part for it")
+  vbr_check(vbr_sentinels_intact(), "the shared parts untouched")
+}
+
+test "view block ride compact: a row kept packs its counts and flags, its holder written in its own word" {
+  let inst = FixedArray::make(4 * inst_size, 0.0f)
+  let clip = FixedArray::make(clip_n, 0.0)
+  let moves = FixedArray::make(4, 0)
+  let plain = ride_kept_new(rev=123456789, x=1.0, y=2.0, a=1.0, ux=3.0, uy=4.0, scale=2.0, zoom=1.0, glyphs=65535, owned=false, clip~, inst~, moves~, reach_x0=-1.0, reach_y0=-2.0, reach_x1=30.0, reach_y1=40.0, inside_x=true, inside_y=false, nodes=65535, kept=empty_ride_kept, group=-1, out=4, scrims=31, moves_union=0x3FFFF, has_outer_clip=true)
+  vbr_check(physical_equal(plain.extra, no_ride_kept_extra), "counts at their most in the bits")
+  vbr_check(plain.rev() == 123456789 && plain.group() == -1 && plain.glyphs() == 65535 && plain.nodes() == 65535, "rev, group, glyphs, nodes read back")
+  vbr_check(plain.scrims() == 31 && plain.moves_union() == 0x3FFFF && plain.out() == 4, "scrims, moves, out read back")
+  vbr_check(plain.inside_x() && !plain.inside_y() && plain.has_outer_clip() && plain.clips_match_e() && !plain.heads() && !plain.anew() && !plain.owned(), "flags read back")
+  vbr_check(plain.reach() == (-1.0, -2.0, 30.0, 40.0), "its reach")
+  vbr_check(vbr_same_bits(plain.a(), 1.0) && vbr_same_bits(plain.zoom(), 1.0) && vbr_same_bits(plain.ax(), 0.0), "the usual opacity, zoom, offset")
+  // (its holder: none, then a list's, its index and making whole whatever they are)
+  vbr_check(plain.held_by() is Option::None, "held by none")
+  for id in [view::NodeId::{ at: 0, gen: 0 }, view::NodeId::{ at: 7, gen: -3 }, view::NodeId::{ at: 0x7FFFFFFF, gen: 0x7FFFFFFF }, view::NodeId::{ at: 12, gen: -2147483648 }] {
+    plain.set_held_by(id)
+    vbr_check(plain.held_by() == Some(id), "held by \{id.at}/\{id.gen}")
+    vbr_check(physical_equal(plain.extra, no_ride_kept_extra), "its holder written in its own word, no part made")
+  }
+  // (each count one past its bits, and an opacity, zoom or offset not the usual, alone)
+  let past : Array[(String, RideKept)] = [
+    ("glyphs", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=65536, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+    ("nodes", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=70000, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+    ("scrims", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=32)),
+    ("glyphs -1", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=-1, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+    ("out", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=9, scrims=0)),
+    ("a", ride_kept_new(rev=1, x=0.0, y=0.0, a=0.5, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+    ("zoom", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.25, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+    ("ax -0.0", ride_kept_new(rev=1, x=0.0, y=0.0, ax=-0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+    ("ay", ride_kept_new(rev=1, x=0.0, y=0.0, ay=12.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+    ("glass_ats", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0, glass_ats=[2])),
+    ("band_ats", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0, band_ats=[1])),
+    ("owners", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=true, clip~, inst~, moves~, owners_o=[-1, 2, 3, 4], owners_x0=[0.0, 0.0, 0.0, 0.0], owners_x1=[1.0, 1.0, 1.0, 1.0], owners_tat=[5, 5, 5, 5], owners_tgen=[1, 1, 1, 1], owners_mk=[0, 0, 0, 3], inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
+  ]
+  for p in past {
+    let (name, k) = p
+    vbr_check(!physical_equal(k.extra, no_ride_kept_extra), name + ": its own part")
+    vbr_check(k.group() == 3 && k.rev() == 1, name + ": rev and group in their word")
+  }
+  vbr_check(past[0].1.glyphs() == 65536 && past[1].1.nodes() == 70000 && past[2].1.scrims() == 32 && past[3].1.glyphs() == -1, "counts past their bits read back")
+  vbr_check(past[4].1.out() == 9 && past[5].1.a() == 0.5 && past[6].1.zoom() == 1.25 && vbr_same_bits(past[7].1.ax(), -0.0) && past[8].1.ay() == 12.0, "the rest read back")
+  vbr_check(past[9].1.glass_ats() == [2] && past[10].1.band_ats() == [1] && past[11].1.owned() && past[11].1.extra.owners_mk == [0, 0, 0, 3], "parts read back")
+  // (an empty part made of its own read as the shared one: nothing is written into a row kept's parts)
+  let empty_own = ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, spots=[], pictures=[], band_ats=[], glass_ats=[], inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)
+  vbr_check(physical_equal(empty_own.extra, no_ride_kept_extra), "empty parts: the shared one")
+  // (made again as a test does, its holder none, the rest as it was)
+  let again = past[11].1.remade(anew=true)
+  vbr_check(again.anew() && again.owned() && again.extra.owners_o == [-1, 2, 3, 4] && again.held_by() is Option::None, "made again")
+  vbr_check(vbr_sentinels_intact(), "the shared parts untouched")
+}
+
+test "view block ride compact: words sliding take their own slide part, those at rest none" {
+  let w = signals::signal(300.0)
+  let words : Array[view::NodeId] = []
+  let t = Tester::tree(w=420.0, h=200.0, scale=1.5, fn(root : view::View) {
+    root.row(true)
+    root.box(fn(side : view::View) {
+      side.width(view::Live::By(fn() { Some(w.get()) })) |> ignore
+    })
+    |> ignore
+    root.box(fn(v : view::View) {
+      words.push(v.id())
+      v.fill().words("Sliding words, moved by half a pixel").words_centered(true) |> ignore
+    })
+    |> ignore
+  })
+  inst_owners.track = false
+  view_blocks.clear()
+  t.frame(ms=16.0)
+  let b0 = vbr_block_of(words[0])
+  vbr_check(physical_equal(b0.slide, no_view_block_slide), "at rest: the shared slide part")
+  for i in 0..<8 {
+    w.set(300.0 - (i + 1).to_double() / 3.0)
+    t.frame(ms=16.0)
+  }
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  let b = vbr_block_of(words[0])
+  vbr_check(!b.rephase_pending() && !b.rephase_waits(), "come to rest, taken at its phase")
+  vbr_check(physical_equal(b.extra, no_view_block_extra), "sliding words share the extra part")
+  vbr_check(vbr_sentinels_intact(), "the shared parts untouched by sliding")
+  t.dispose()
+}

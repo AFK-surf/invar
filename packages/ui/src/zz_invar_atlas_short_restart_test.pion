@@ -615,7 +615,7 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
   }
   match ride_kept.get(lid) {
     Option::Some(k) =>
-      ride_kept.put(lid, RideKept::{ ..k, anew: true, kept: empty_ride_kept })
+      ride_kept.put(lid, k.remade(anew=true, kept=empty_ride_kept))
     Option::None => panic("Scroll::list held container must be in ride_kept")
   }
   let heading_uvs : Array[(Int, Double, Double)] = []

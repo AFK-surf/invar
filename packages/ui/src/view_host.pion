@@ -325,59 +325,385 @@ let empty_shape_marks : Array[(Int, Int, Int)] = []
 /// they are composed, the node theirs (contrast.pion, words_over.pion).
 struct ViewBlock {
   inst : FixedArray[Float]
-  cell_x0 : Array[Double]
-  cell_x1 : Array[Double]
-  marks : Array[Int]
-  shapes : Array[UnplacedShape]
-  dynamic_shapes : Bool
-  glass_at : Int
-  glass_layer : Int
-  glass_merge : Double
-  glass_break_gap : Double
-  shares : Bool
-  solid : Bool
-  glass_material : GlassMaterial
-  glass_contrast : Bool
-  raw_glass : Option[paint::Glass]
+  glyphs : UnplacedGlyphs
+  mut kept : KeptGlyphs
   scale : Double
   zoom : Double
   mut ux : Double
-  drawn_mid_x : Double
-  drawn_mid_y : Double
-  ground_n : Int
-  edge_after : Bool
-  edge_dashed : Bool
-  ring_at : Int
-  ring_count : Int
-  cut_from : Int
-  cut_to : Int
-  // (what it cuts to across, from its left: its words' box, its content box, Tree::words_frame)
-  cut_l : Double
-  cut_r : Double
-  w : Double
-  h : Double
-  glyphs : UnplacedGlyphs
-  glyph_color_locked : Array[Int]
-  mut kept : KeptGlyphs
   // (the row its words' baseline was last set on the pixels from: their origin down (`uy` less what is carried), as
   // `ux` is across; while it slides its glyphs set on the pixels from (`ux`, `uy`) and moved on from there by just as
   // far as it moved, Ctx::view_drawn_at)
   mut uy : Double
+  w : Double
+  h : Double
+  // (how many of its instances, from the first, are its ground's: read by each blit, view_blit)
+  ground_n : Int
+  // (its yes/no's and small counts in one word: vb_* bits below, its ring's (`ring_at`, `ring_count`) from
+  // vb_ring_at_shift on; counts too big for their bits kept in `extra`, vb_counts_extra)
+  mut bits : Int64
+  // (what few blocks have: glass, a cut, shapes, marks, glyphs of a colour of their own, who drew what's cells; the
+  // shared `no_view_block_extra` where it has none of them, never written)
+  extra : ViewBlockExtra
+  // (what a block sliding keeps of its phases (view_glyph_phase_ok) and where its middle was as made, once its glyphs
+  // were taken at another phase (rephased): the shared `no_view_block_slide` until then, never written)
+  mut slide : ViewBlockSlide
+}
+
+///|
+/// A block's parts most blocks have none of (ViewBlock's `extra`): made only where one of them is not its default,
+/// never written once made.
+struct ViewBlockExtra {
+  cell_x0 : Array[Double]
+  cell_x1 : Array[Double]
+  marks : Array[Int]
+  shapes : Array[UnplacedShape]
+  glass_at : Int
+  glass_layer : Int
+  glass_merge : Double
+  glass_break_gap : Double
+  glass_material : GlassMaterial
+  raw_glass : Option[paint::Glass]
+  cut_from : Int
+  cut_to : Int
+  // (what it cuts to across, from its left: its words' box, its content box, Tree::words_frame; read only where it cuts,
+  // `cut_from` before `cut_to`)
+  cut_l : Double
+  cut_r : Double
+  glyph_color_locked : Array[Int]
+  // (its ring's counts where they are too big for ViewBlock's `bits`: vb_counts_extra)
+  ring_at : Int
+  ring_count : Int
+}
+
+///|
+/// A sliding block's own (ViewBlock's `slide`): made the first time it is written, never shared once made; where it is
+/// shared, its words were last asked to be drawn from where they were last set (`want_ux`, `want_uy` its `ux`, `uy`).
+struct ViewBlockSlide {
   // (where its words were last asked to be drawn from (their origin, `ux` and `uy` less what is carried), and whether
   // they are drawn still from (`ux`, `uy`) since: Ctx::view_glyph_phase_ok, a block sliding drawn from the glyphs it has)
   mut want_ux : Double
   mut want_uy : Double
-  mut rephase_pending : Bool
   // (the moment its words were first drawn from `want_ux` while it slid: a paint of the same moment again draws them as
   // that one did, Ctx::view_glyph_phase_ok)
   mut want_at : Double
-  // (drawn at its last phase as it waits its turn at rest, not as it slides: a frame asked for it, view_slide_owe)
-  mut rephase_waits : Bool
   // (its glyphs at the phase of `ahead_ux` asked ahead of a host that draws them off the frames' thread
-  // (paint_ahead_able) as it came to rest or waited its turn: once a frame has passed since, taken at that phase in the
-  // first frame with the share to spare, the host's work on them done or not, Ctx::view_glyph_phase_ok)
-  mut ahead_asked : Bool
+  // (paint_ahead_able) as it came to rest or waited its turn: Ctx::view_glyph_phase_ok)
   mut ahead_ux : Double
+  // (the middle of what it draws as it was made, kept as its glyphs are first taken at another phase (rephased) writes
+  // its instances: vb_mid_kept)
+  mut mid_x : Double
+  mut mid_y : Double
+}
+
+///|
+// invar-process-global: immutable shared empty sentinel
+let no_view_block_extra : ViewBlockExtra = ViewBlockExtra::{
+  cell_x0: empty_cell_xs,
+  cell_x1: empty_cell_xs,
+  marks: empty_view_marks,
+  shapes: empty_unplaced_shapes,
+  glass_at: -1,
+  glass_layer: 0,
+  glass_merge: 0.0,
+  glass_break_gap: 0.0,
+  glass_material: Liquid,
+  raw_glass: Option::None,
+  cut_from: 0,
+  cut_to: 0,
+  cut_l: 0.0,
+  cut_r: 0.0,
+  glyph_color_locked: empty_view_marks,
+  ring_at: -1,
+  ring_count: 0,
+}
+
+///|
+// invar-process-global: immutable shared empty sentinel
+let no_view_block_slide : ViewBlockSlide = ViewBlockSlide::{
+  want_ux: 0.0,
+  want_uy: 0.0,
+  want_at: -1.0,
+  ahead_ux: 0.0,
+  mid_x: 0.0,
+  mid_y: 0.0,
+}
+
+///|
+// ViewBlock's `bits`: its yes/no's, then its counts
+let vb_dynamic_shapes : Int64 = 0x1L
+let vb_shares : Int64 = 0x2L
+let vb_solid : Int64 = 0x4L
+let vb_glass_contrast : Int64 = 0x8L
+let vb_edge_after : Int64 = 0x10L
+let vb_edge_dashed : Int64 = 0x20L
+let vb_rephase_pending : Int64 = 0x40L
+let vb_rephase_waits : Int64 = 0x80L
+let vb_ahead_asked : Int64 = 0x100L
+// (its middle as made kept in `slide`, its instances written since: else worked out from them, vb_mid)
+let vb_mid_kept : Int64 = 0x200L
+// (its ring's counts in `extra`, too big for their bits)
+let vb_counts_extra : Int64 = 0x400L
+// (it cuts (`extra`'s `cut_from` before `cut_to`), has glass (`glass_at` >= 0), has shapes: told without `extra` read)
+let vb_has_cut : Int64 = 0x800L
+let vb_has_glass_at : Int64 = 0x1000L
+let vb_has_shapes : Int64 = 0x2000L
+// (it has a ring (`ring_at` or `ring_count` not their none): its counts read only then)
+let vb_has_ring : Int64 = 0x4000L
+// (the three a sliding block's phases clear at once)
+let vb_slide_marks : Int64 = 0x1C0L
+// (ring_at + 1 in bits 36..49, ring_count in 50..62)
+let vb_ring_at_shift : Int = 36
+let vb_ring_at_most : Int = 0x3FFF
+let vb_ring_count_shift : Int = 50
+let vb_ring_count_most : Int = 0x1FFF
+
+///|
+/// Block bits `bits` with its counts said: in their bits where they fit, else told kept in its extra part.
+fn vb_bits_counts(bits : Int64, ring_at : Int, ring_count : Int) -> Int64 {
+  let bits = if ring_at != -1 || ring_count != 0 { bits | vb_has_ring } else { bits }
+  if ring_at >= -1 && ring_at + 1 <= vb_ring_at_most && ring_count >= 0 && ring_count <= vb_ring_count_most {
+    bits | ((ring_at + 1).to_int64() << vb_ring_at_shift) | (ring_count.to_int64() << vb_ring_count_shift)
+  } else {
+    bits | vb_counts_extra
+  }
+}
+
+///|
+fn ViewBlock::has(self : ViewBlock, bit : Int64) -> Bool {
+  (self.bits & bit) != 0L
+}
+
+///|
+fn ViewBlock::say(self : ViewBlock, bit : Int64, v : Bool) -> Unit {
+  self.bits = if v { self.bits | bit } else { self.bits & bit.lnot() }
+}
+
+///|
+fn ViewBlock::ring_at(self : ViewBlock) -> Int {
+  if (self.bits & vb_counts_extra) != 0L {
+    self.extra.ring_at
+  } else {
+    ((self.bits >> vb_ring_at_shift) & vb_ring_at_most.to_int64()).to_int() - 1
+  }
+}
+
+///|
+fn ViewBlock::ring_count(self : ViewBlock) -> Int {
+  if (self.bits & vb_counts_extra) != 0L {
+    self.extra.ring_count
+  } else {
+    ((self.bits >> vb_ring_count_shift) & vb_ring_count_most.to_int64()).to_int()
+  }
+}
+
+///|
+fn ViewBlock::dynamic_shapes(self : ViewBlock) -> Bool {
+  self.has(vb_dynamic_shapes)
+}
+
+///|
+fn ViewBlock::shares(self : ViewBlock) -> Bool {
+  self.has(vb_shares)
+}
+
+///|
+fn ViewBlock::solid(self : ViewBlock) -> Bool {
+  self.has(vb_solid)
+}
+
+///|
+fn ViewBlock::glass_contrast(self : ViewBlock) -> Bool {
+  self.has(vb_glass_contrast)
+}
+
+///|
+fn ViewBlock::edge_after(self : ViewBlock) -> Bool {
+  self.has(vb_edge_after)
+}
+
+///|
+fn ViewBlock::edge_dashed(self : ViewBlock) -> Bool {
+  self.has(vb_edge_dashed)
+}
+
+///|
+fn ViewBlock::rephase_pending(self : ViewBlock) -> Bool {
+  self.has(vb_rephase_pending)
+}
+
+///|
+fn ViewBlock::rephase_waits(self : ViewBlock) -> Bool {
+  self.has(vb_rephase_waits)
+}
+
+///|
+fn ViewBlock::ahead_asked(self : ViewBlock) -> Bool {
+  self.has(vb_ahead_asked)
+}
+
+///|
+fn ViewBlock::has_cut(self : ViewBlock) -> Bool {
+  self.has(vb_has_cut)
+}
+
+///|
+fn ViewBlock::cut_from(self : ViewBlock) -> Int {
+  self.extra.cut_from
+}
+
+///|
+fn ViewBlock::cut_to(self : ViewBlock) -> Int {
+  self.extra.cut_to
+}
+
+///|
+fn ViewBlock::glass_at(self : ViewBlock) -> Int {
+  if self.has(vb_has_glass_at) { self.extra.glass_at } else { -1 }
+}
+
+///|
+fn ViewBlock::shapes(self : ViewBlock) -> Array[UnplacedShape] {
+  self.extra.shapes
+}
+
+///|
+fn ViewBlock::has_shapes(self : ViewBlock) -> Bool {
+  self.has(vb_has_shapes)
+}
+
+///|
+fn ViewBlock::marks(self : ViewBlock) -> Array[Int] {
+  self.extra.marks
+}
+
+///|
+fn ViewBlock::glyph_color_locked(self : ViewBlock) -> Array[Int] {
+  self.extra.glyph_color_locked
+}
+
+///|
+fn ViewBlock::want_at(self : ViewBlock) -> Double {
+  self.slide.want_at
+}
+
+///|
+fn ViewBlock::ahead_ux(self : ViewBlock) -> Double {
+  self.slide.ahead_ux
+}
+
+///|
+/// Its slide part its own, made where it shares the empty one (never written).
+fn ViewBlock::slide_own(self : ViewBlock) -> ViewBlockSlide {
+  let s = self.slide
+  if physical_equal(s, no_view_block_slide) {
+    // (asked from where it was last set until now: ViewBlock::want_ux, want_uy)
+    let own = ViewBlockSlide::{ ..no_view_block_slide, want_ux: self.ux, want_uy: self.uy }
+    self.slide = own
+    own
+  } else {
+    s
+  }
+}
+
+///|
+/// Where its words were last asked to be drawn from across: its slide part's, else where they were last set (`ux`).
+fn ViewBlock::want_ux(self : ViewBlock) -> Double {
+  let s = self.slide
+  if physical_equal(s, no_view_block_slide) { self.ux } else { s.want_ux }
+}
+
+///|
+/// Where its words were last asked to be drawn from down: its slide part's, else where they were last set (`uy`).
+fn ViewBlock::want_uy(self : ViewBlock) -> Double {
+  let s = self.slide
+  if physical_equal(s, no_view_block_slide) { self.uy } else { s.want_uy }
+}
+
+///|
+/// Its words asked to be drawn from `v` across: its slide part made only where that is not where they were last set
+/// (a block at rest asked from where it was set makes none).
+fn ViewBlock::set_want_ux(self : ViewBlock, v : Double) -> Unit {
+  if !physical_equal(self.slide, no_view_block_slide) {
+    self.slide.want_ux = v
+  } else if v.to_bits() != self.ux.to_bits() {
+    self.slide_own().want_ux = v
+  }
+}
+
+///|
+/// Its words asked to be drawn from `v` down, as set_want_ux.
+fn ViewBlock::set_want_uy(self : ViewBlock, v : Double) -> Unit {
+  if !physical_equal(self.slide, no_view_block_slide) {
+    self.slide.want_uy = v
+  } else if v.to_bits() != self.uy.to_bits() {
+    self.slide_own().want_uy = v
+  }
+}
+
+///|
+fn ViewBlock::set_want_at(self : ViewBlock, v : Double) -> Unit {
+  self.slide_own().want_at = v
+}
+
+///|
+fn ViewBlock::set_ahead_ux(self : ViewBlock, v : Double) -> Unit {
+  self.slide_own().ahead_ux = v
+}
+
+///|
+/// The middle of what block `self` draws as it was made (its instances' bounds): kept where its instances were written
+/// since (rephased, vb_mid_kept), else worked out from them as view_made did.
+fn ViewBlock::drawn_mid(self : ViewBlock) -> (Double, Double) {
+  if self.has(vb_mid_kept) {
+    (self.slide.mid_x, self.slide.mid_y)
+  } else {
+    view_inst_mid(self.inst)
+  }
+}
+
+///|
+fn ViewBlock::drawn_mid_x(self : ViewBlock) -> Double {
+  self.drawn_mid().0
+}
+
+///|
+fn ViewBlock::drawn_mid_y(self : ViewBlock) -> Double {
+  self.drawn_mid().1
+}
+
+///|
+/// Its middle as made kept before its instances are first written (rephased).
+fn ViewBlock::keep_mid(self : ViewBlock) -> Unit {
+  if !self.has(vb_mid_kept) {
+    let (mx, my) = view_inst_mid(self.inst)
+    let s = self.slide_own()
+    s.mid_x = mx
+    s.mid_y = my
+    self.bits = self.bits | vb_mid_kept
+  }
+}
+
+///|
+/// The middle of the bounds of instances `inst` (0, 0 for none), as view_made works it out.
+fn view_inst_mid(inst : FixedArray[Float]) -> (Double, Double) {
+  let n = inst.length() / inst_size
+  if n <= 0 {
+    return (0.0, 0.0)
+  }
+  let mut x0 = 1.0e30
+  let mut y0 = 1.0e30
+  let mut x1 = -1.0e30
+  let mut y1 = -1.0e30
+  for k in 0..<n {
+    let b = k * inst_size
+    let ix = inst[b].to_double()
+    let iy = inst[b + 1].to_double()
+    x0 = dmin(x0, ix)
+    y0 = dmin(y0, iy)
+    x1 = dmax(x1, ix + inst[b + 2].to_double())
+    y1 = dmax(y1, iy + inst[b + 3].to_double())
+  }
+  ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
 }
 
 ///|
@@ -385,7 +711,7 @@ struct ViewBlock {
 /// to inst_owners as it was made (a block made so holds cells of its own, empty or not; one made while nothing was kept
 /// holds the shared `empty_cell_xs`). One made while nothing was kept is made again for a frame that keeps it.
 fn ViewBlock::owned(self : ViewBlock) -> Bool {
-  !physical_equal(self.cell_x0, empty_cell_xs)
+  !physical_equal(self.extra.cell_x0, empty_cell_xs)
 }
 
 ///|
@@ -3048,8 +3374,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Some(k) => {
           let at = clip_top()
           let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
-          self.list_again(k, cid, (x - k.x) - k.ax, (y - k.y) - k.ay, s, sdx, sdy, hc)
-          view_paint_work.copied = view_paint_work.copied + k.nodes
+          self.list_again(k, cid, (x - k.x) - k.ax(), (y - k.y) - k.ay(), s, sdx, sdy, hc)
+          view_paint_work.copied = view_paint_work.copied + k.nodes()
           // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
           view_skip_spoil()
           return true
@@ -3157,7 +3483,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               }
             }
             self.ride_again(k, x - k.x, y - k.y)
-            view_paint_work.copied = view_paint_work.copied + k.nodes
+            view_paint_work.copied = view_paint_work.copied + k.nodes()
             // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
             view_skip_spoil()
             return true
@@ -3727,13 +4053,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if has_glass && !glass_drawn_solid_at(tree, node_at, true) {
         match view_blocks.get_at(cat, cgen) {
-          Option::Some(b) if b.glass_layer > 0 && b.glass_at >= 0 => {
+          Option::Some(b) if b.extra.glass_layer > 0 && b.glass_at() >= 0 => {
             ride_spoil()
             match list_riding.v {
               Some(l) => l.spoiled = true
               Option::None => ()
             }
-            let gi = k_block + b.glass_at
+            let gi = k_block + b.glass_at()
             if gi < self.ninst && self.inst[gi * inst_size + 5] == 6.0f && self.inst[gi * inst_size + 15] > 0.001f {
               let si = if gi + 1 < self.ninst && self.inst[(gi + 1) * inst_size + 5] == 2.0f { gi + 1 } else { -1 }
               let off = gi * inst_size
@@ -3753,7 +4079,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                 }
                 let slot_idx = glass_slots.length()
                 glass_slots.push(GlassSlot::{
-                  layer: b.glass_layer,
+                  layer: b.extra.glass_layer,
                   nav_scope: nav_scope,
                   id: cid,
                   glass_idx: gi,
@@ -3768,8 +4094,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                   cy0: cy0,
                   cx1: cx1,
                   cy1: cy1,
-                  merge_max: b.glass_merge,
-                  break_gap: b.glass_break_gap,
+                  merge_max: b.extra.glass_merge,
+                  break_gap: b.extra.glass_break_gap,
                 })
                 glass_open.push(slot_idx)
               }
@@ -4617,6 +4943,8 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   }
   let mut block_hit = false
   let i0 = self.ninst
+  // (the block drawn, its middle as made asked of it only where it turns about it, ViewBlock::drawn_mid)
+  // (the middle of what its block draws, where it is turned: ViewBlock::drawn_mid, asked only then)
   let mut drawn_mid_x = 0.0
   let mut drawn_mid_y = 0.0
   let mut ring_at = -1
@@ -4631,7 +4959,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     let slide_ok = s > 0.0 && turn == 0.0
     view_slide_deferred.v = false
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == paint_glass_material() && b.glass_contrast == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && b.edge_after == edge_after && b.edge_dashed == edge_dashed && (!inst_owners_kept() || b.owned()) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -4654,7 +4982,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
           Option::None
         }
         let slid_from = match slid_from {
-          Some(old) if !old.glyphs.is_empty() && old.scale == self.scale && (old.zoom - words_zoom.v).abs() < 1.0e-6 && (origin_x != old.want_ux || origin_y != old.want_uy || (old.rephase_pending && old.want_at == self.clock)) && (!view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) || !view_axis_whole(origin_y - old.uy, prev_scale, plain_glyphs, glyph_scale, old.scale)) => Some(old)
+          Some(old) if !old.glyphs.is_empty() && old.scale == self.scale && (old.zoom - words_zoom.v).abs() < 1.0e-6 && (origin_x != old.want_ux() || origin_y != old.want_uy() || (old.rephase_pending() && old.want_at() == self.clock)) && (!view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) || !view_axis_whole(origin_y - old.uy, prev_scale, plain_glyphs, glyph_scale, old.scale)) => Some(old)
           _ => Option::None
         }
         let prev_origin_x = glyph_origin_x.v
@@ -4682,17 +5010,17 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if dropped_glyph {
           ride_spoil()
           list_drawn_anew()
-        } else if view_blocks_enabled.v && !b.dynamic_shapes {
+        } else if view_blocks_enabled.v && (b.bits & vb_dynamic_shapes) == 0L {
           view_blocks.put(cid, b)
         }
         b.uy = origin_y
-        b.want_uy = origin_y
+        b.set_want_uy(origin_y)
         match slid_from {
           Some(old) if !b.glyphs.is_empty() => {
             b.uy = old.uy
-            b.want_ux = origin_x
-            b.want_uy = origin_y
-            b.want_at = self.clock
+            b.set_want_ux(origin_x)
+            b.set_want_uy(origin_y)
+            b.set_want_at(self.clock)
             view_slide_defer(b, origin_x, origin_y, waits=false)
           }
           _ => ()
@@ -4714,14 +5042,14 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     } else if !about_drawn_pre {
       x + cw / 2.0 * s
     } else {
-      x + block.drawn_mid_x * s
+      x + block.drawn_mid_x() * s
     }
     let post_py = if turn == 0.0 {
       0.0
     } else if !about_drawn_pre {
       y + ch / 2.0 * s
     } else {
-      y + block.drawn_mid_y * s
+      y + block.drawn_mid_y() * s
     }
     // (drawn from where it was last set on the pixels while it slides (view_slide_defer): its glyphs set on the columns
     // and rows of where they were (`ux`, `uy` less how far it moved), then moved by just as far as it moved, as one
@@ -4733,11 +5061,23 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       (ux, uy)
     }
     self.view_blit(cid, block, x, y, a, glyph_lx, glyph_ly, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
-    drawn_mid_x = block.drawn_mid_x
-    drawn_mid_y = block.drawn_mid_y
-    ring_at = block.ring_at
-    ring_count = block.ring_count
-    has_shapes = !block.shapes.is_empty()
+    if has_turn || turn != 0.0 {
+      let (mx, my) = block.drawn_mid()
+      drawn_mid_x = mx
+      drawn_mid_y = my
+    }
+    // (its bits read once: ViewBlock::ring_at, ring_count, has_shapes)
+    let bb = block.bits
+    if (bb & vb_has_ring) == 0L {
+      ()
+    } else if (bb & vb_counts_extra) != 0L {
+      ring_at = block.extra.ring_at
+      ring_count = block.extra.ring_count
+    } else {
+      ring_at = ((bb >> vb_ring_at_shift) & vb_ring_at_most.to_int64()).to_int() - 1
+      ring_count = ((bb >> vb_ring_count_shift) & vb_ring_count_most.to_int64()).to_int()
+    }
+    has_shapes = (bb & vb_has_shapes) != 0L
   } else {
     self.scale = prev_scale
     words_zoom.v = prev_zoom
@@ -5869,7 +6209,7 @@ fn glyphs_held_drawn() -> Unit {
       return false
     }
     match ride_kept.get(id) {
-      Option::Some(k) if !k.anew && tree.drawn_rev(id) <= k.rev => {
+      Option::Some(k) if !k.anew() && tree.drawn_rev(id) <= k.rev() => {
         for g in k.kept {
           glyphs_mark_drawn(g, sc)
         }
@@ -7075,25 +7415,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let n_made = self.ninst - start
   let len = n_made * inst_size
   let inst = if len == 0 { empty_view_inst } else { inst_copy(self.inst, start * inst_size, len) }
-  let mut drawn_mid_x = 0.0
-  let mut drawn_mid_y = 0.0
-  if n_made > 0 {
-    let mut x0 = 1.0e30
-    let mut y0 = 1.0e30
-    let mut x1 = -1.0e30
-    let mut y1 = -1.0e30
-    for k in 0..<n_made {
-      let b = k * inst_size
-      let ix = inst[b].to_double()
-      let iy = inst[b + 1].to_double()
-      x0 = dmin(x0, ix)
-      y0 = dmin(y0, iy)
-      x1 = dmax(x1, ix + inst[b + 2].to_double())
-      y1 = dmax(y1, iy + inst[b + 3].to_double())
-    }
-    drawn_mid_x = (x0 + x1) / 2.0
-    drawn_mid_y = (y0 + y1) / 2.0
-  }
+  // (the middle of what it draws: worked out from `inst` where it is asked, ViewBlock::drawn_mid)
   let mut cell_x0 : Array[Double] = empty_cell_xs
   let mut cell_x1 : Array[Double] = empty_cell_xs
   // (cells of its own wherever who drew what is kept, none placed or not: ViewBlock::owned)
@@ -7145,52 +7467,270 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     Some(g) => g.shares_capture
     Option::None => false
   }
+  // (made here, not by view_block_new, its parts moved into it as they are let go)
+  let has_cut = cut_from < cut_to
+  let ux = glyph_origin_x.v - glyphs_carried[0]
+  // (its bits as vb_bits_of tells them, and whether it needs an extra part as vb_extra_wanted does, worked out here
+  // where every block is made, no call for either)
+  let mut bits = 0L
+  if dynamic_shapes {
+    bits = bits | vb_dynamic_shapes
+  }
+  if shares {
+    bits = bits | vb_shares
+  }
+  if solid {
+    bits = bits | vb_solid
+  }
+  if glass_contrast {
+    bits = bits | vb_glass_contrast
+  }
+  if edge_after {
+    bits = bits | vb_edge_after
+  }
+  if edge_dashed {
+    bits = bits | vb_edge_dashed
+  }
+  if has_cut {
+    bits = bits | vb_has_cut
+  }
+  if glass_at >= 0 {
+    bits = bits | vb_has_glass_at
+  }
+  if !unplaced_shapes.is_empty() {
+    bits = bits | vb_has_shapes
+  }
+  if ring_at != -1 || ring_count != 0 {
+    bits = vb_bits_counts(bits, ring_at, ring_count)
+  }
+  let extra = if (bits & vb_counts_extra) != 0L ||
+  !physical_equal(cell_x0, empty_cell_xs) ||
+  !physical_equal(cell_x1, empty_cell_xs) ||
+  !physical_equal(marks, empty_view_marks) ||
+  !physical_equal(unplaced_shapes, empty_unplaced_shapes) ||
+  glass_at != -1 ||
+  glass_layer != 0 ||
+  glass_merge.to_bits() != 0L ||
+  glass_break_gap.to_bits() != 0L ||
+  glass_material != Liquid ||
+  raw_glass is Some(_) ||
+  cut_from != 0 ||
+  cut_to != 0 ||
+  !physical_equal(glyph_color_locked, empty_view_marks) {
+    ViewBlockExtra::{
+      cell_x0,
+      cell_x1,
+      marks,
+      shapes: unplaced_shapes,
+      glass_at,
+      glass_layer,
+      glass_merge,
+      glass_break_gap,
+      glass_material,
+      raw_glass,
+      cut_from,
+      cut_to,
+      cut_l: if has_cut { tx } else { 0.0 },
+      cut_r: if has_cut { tx + tw } else { 0.0 },
+      glyph_color_locked,
+      ring_at,
+      ring_count,
+    }
+  } else {
+    no_view_block_extra
+  }
   ViewBlock::{
     inst: inst,
-    cell_x0: cell_x0,
-    cell_x1: cell_x1,
-    marks: marks,
-    shapes: unplaced_shapes,
-    dynamic_shapes: dynamic_shapes,
-    glass_at: glass_at,
-    glass_layer: glass_layer,
-    glass_merge: glass_merge,
-    glass_break_gap: glass_break_gap,
-    shares: shares,
-    solid: solid,
-    glass_material: glass_material,
-    glass_contrast: glass_contrast,
-    raw_glass: raw_glass,
+    glyphs: glyphs,
+    kept: kept,
     scale: self.scale,
     zoom: words_zoom.v,
-    ux: glyph_origin_x.v - glyphs_carried[0],
+    ux: ux,
+    // (where its words are set down, as made: each block made set at its origin down as it is first drawn,
+    // view_drawn_at; asked from where set, `want_ux` and `want_uy` its own, no slide part)
     uy: 0.0,
-    want_ux: glyph_origin_x.v - glyphs_carried[0],
-    want_uy: 0.0,
-    rephase_pending: false,
-    want_at: -1.0,
-    rephase_waits: false,
-    ahead_asked: false,
-    ahead_ux: 0.0,
-    drawn_mid_x: drawn_mid_x,
-    drawn_mid_y: drawn_mid_y,
-    ground_n: ground_n,
-    edge_after: edge_after,
-    edge_dashed: edge_dashed,
-    ring_at: ring_at,
-    ring_count: ring_count,
-    cut_from: cut_from,
-    cut_to: cut_to,
-    cut_l: tx,
-    cut_r: tx + tw,
     w: cw,
     h: ch,
-    glyphs: glyphs,
-    glyph_color_locked: glyph_color_locked,
-    kept: kept,
+    ground_n: ground_n,
+    bits: bits,
+    extra: extra,
+    slide: no_view_block_slide,
   }
 }
 
+///|
+/// A block made of its parts (Ctx::view_made's): its yes/no's and counts packed in its `bits`, its parts few blocks have
+/// in an extra part of its own only where one of them is not the shared one's (no_view_block_extra), its slide part the
+/// shared one until written. Where it was last asked to be drawn from (`want_ux`) its `ux` unless said.
+fn view_block_new(
+  inst~ : FixedArray[Float],
+  cell_x0~ : Array[Double] = empty_cell_xs,
+  cell_x1~ : Array[Double] = empty_cell_xs,
+  marks~ : Array[Int] = empty_view_marks,
+  shapes~ : Array[UnplacedShape] = empty_unplaced_shapes,
+  dynamic_shapes~ : Bool = false,
+  glass_at~ : Int = -1,
+  glass_layer~ : Int = 0,
+  glass_merge~ : Double = 0.0,
+  glass_break_gap~ : Double = 0.0,
+  shares~ : Bool = false,
+  solid~ : Bool = false,
+  glass_material~ : GlassMaterial = Liquid,
+  glass_contrast~ : Bool = false,
+  raw_glass~ : Option[paint::Glass] = Option::None,
+  scale~ : Double,
+  zoom~ : Double,
+  ux~ : Double,
+  want_ux? : Double,
+  uy~ : Double = 0.0,
+  want_uy? : Double,
+  ground_n~ : Int = 0,
+  edge_after~ : Bool = false,
+  edge_dashed~ : Bool = false,
+  ring_at~ : Int = -1,
+  ring_count~ : Int = 0,
+  cut_from~ : Int = 0,
+  cut_to~ : Int = 0,
+  cut_l~ : Double = 0.0,
+  cut_r~ : Double = 0.0,
+  w~ : Double,
+  h~ : Double,
+  glyphs~ : UnplacedGlyphs,
+  glyph_color_locked~ : Array[Int] = empty_view_marks,
+  kept~ : KeptGlyphs,
+) -> ViewBlock {
+  let has_cut = cut_from < cut_to
+  let bits = vb_bits_of(dynamic_shapes, shares, solid, glass_contrast, edge_after, edge_dashed, has_cut, glass_at, !shapes.is_empty(), ring_at, ring_count)
+  let extra = if vb_extra_wanted(bits, cell_x0, cell_x1, marks, shapes, glass_at, glass_layer, glass_merge, glass_break_gap, glass_material, raw_glass is Some(_), cut_from, cut_to, glyph_color_locked) {
+    ViewBlockExtra::{
+      cell_x0,
+      cell_x1,
+      marks,
+      shapes,
+      glass_at,
+      glass_layer,
+      glass_merge,
+      glass_break_gap,
+      glass_material,
+      raw_glass,
+      cut_from,
+      cut_to,
+      cut_l: if has_cut { cut_l } else { 0.0 },
+      cut_r: if has_cut { cut_r } else { 0.0 },
+      glyph_color_locked,
+      ring_at,
+      ring_count,
+    }
+  } else {
+    no_view_block_extra
+  }
+  let made = ViewBlock::{
+    inst: inst,
+    glyphs: glyphs,
+    kept: kept,
+    scale: scale,
+    zoom: zoom,
+    ux: ux,
+    uy: uy,
+    w: w,
+    h: h,
+    ground_n: ground_n,
+    bits: bits,
+    extra: extra,
+    slide: no_view_block_slide,
+  }
+  match want_ux {
+    Some(v) => made.set_want_ux(v)
+    Option::None => ()
+  }
+  match want_uy {
+    Some(v) => made.set_want_uy(v)
+    Option::None => ()
+  }
+  made
+}
+
+///|
+/// A block's bits (ViewBlock's `bits`) from its yes/no's and its ring's counts.
+fn vb_bits_of(
+  dynamic_shapes : Bool,
+  shares : Bool,
+  solid : Bool,
+  glass_contrast : Bool,
+  edge_after : Bool,
+  edge_dashed : Bool,
+  has_cut : Bool,
+  glass_at : Int,
+  has_shapes : Bool,
+  ring_at : Int,
+  ring_count : Int,
+) -> Int64 {
+  let mut bits = 0L
+  if dynamic_shapes {
+    bits = bits | vb_dynamic_shapes
+  }
+  if shares {
+    bits = bits | vb_shares
+  }
+  if solid {
+    bits = bits | vb_solid
+  }
+  if glass_contrast {
+    bits = bits | vb_glass_contrast
+  }
+  if edge_after {
+    bits = bits | vb_edge_after
+  }
+  if edge_dashed {
+    bits = bits | vb_edge_dashed
+  }
+  if has_cut {
+    bits = bits | vb_has_cut
+  }
+  if glass_at >= 0 {
+    bits = bits | vb_has_glass_at
+  }
+  if has_shapes {
+    bits = bits | vb_has_shapes
+  }
+  vb_bits_counts(bits, ring_at, ring_count)
+}
+
+///|
+/// Whether a block with bits `bits` and these parts needs an extra part of its own (ViewBlockExtra): one of them not the
+/// shared one's (no_view_block_extra), or its ring's counts too big for its bits. What it cuts to across is told only
+/// where it cuts, the only place it is read (view_blit).
+fn vb_extra_wanted(
+  bits : Int64,
+  cell_x0 : Array[Double],
+  cell_x1 : Array[Double],
+  marks : Array[Int],
+  shapes : Array[UnplacedShape],
+  glass_at : Int,
+  glass_layer : Int,
+  glass_merge : Double,
+  glass_break_gap : Double,
+  glass_material : GlassMaterial,
+  has_raw_glass : Bool,
+  cut_from : Int,
+  cut_to : Int,
+  glyph_color_locked : Array[Int],
+) -> Bool {
+  (bits & vb_counts_extra) != 0L ||
+  !physical_equal(cell_x0, empty_cell_xs) ||
+  !physical_equal(cell_x1, empty_cell_xs) ||
+  !physical_equal(marks, empty_view_marks) ||
+  !physical_equal(shapes, empty_unplaced_shapes) ||
+  glass_at != -1 ||
+  glass_layer != 0 ||
+  glass_merge.to_bits() != 0L ||
+  glass_break_gap.to_bits() != 0L ||
+  glass_material != Liquid ||
+  has_raw_glass ||
+  cut_from != 0 ||
+  cut_to != 0 ||
+  !physical_equal(glyph_color_locked, empty_view_marks)
+}
 ///|
 /// Glyph `gl` of block `b` taken at `key` (another phase of it: view_rephase) and its slot written anew; None where it
 /// has nothing to draw now.
@@ -7199,6 +7739,8 @@ fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Op
   if g.gw <= 0.0 {
     return Option::None
   }
+  // (its middle as made kept before its instances are written: ViewBlock::drawn_mid)
+  b.keep_mid()
   let gls = b.glyphs
   let vp = i * 7
   let z = gls.vals[vp + 6]
@@ -7330,7 +7872,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         }
         // (a block sliding, drawn at the phase it keeps till it comes to rest (Ctx::view_glyph_phase_ok): nothing asked
         // ahead for the phase it passes through, only for the one it rests at)
-        if origin_x != b.want_ux || origin_y != b.want_uy || (view_slide_moving.v && b.rephase_pending && !b.rephase_waits && b.want_at == self.clock) {
+        if origin_x != b.want_ux() || origin_y != b.want_uy() || (view_slide_moving.v && b.rephase_pending() && !b.rephase_waits() && b.want_at() == self.clock) {
           return false
         }
         let gn = b.glyphs.length()
@@ -7550,10 +8092,8 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
         b.kept = a
       }
       b.ux = origin_x
-      b.want_ux = origin_x
-      b.rephase_pending = false
-      b.rephase_waits = false
-      b.ahead_asked = false
+      b.set_want_ux(origin_x)
+      b.bits = b.bits & vb_slide_marks.lnot()
     }
     return ok
   }
@@ -7572,10 +8112,8 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
   if ok {
     b.kept = next
     b.ux = origin_x
-    b.want_ux = origin_x
-    b.rephase_pending = false
-    b.rephase_waits = false
-    b.ahead_asked = false
+    b.set_want_ux(origin_x)
+    b.bits = b.bits & vb_slide_marks.lnot()
   }
   ok
 }
@@ -7653,8 +8191,8 @@ fn view_slide_ahead_flush() -> Unit {
 /// they drew is not to be kept), and the next frame's paint owed to it (view_slide_owe).
 fn view_slide_defer(b : ViewBlock, origin_x : Double, origin_y : Double, waits~ : Bool) -> Unit {
   view_slide_deferrals.v = view_slide_deferrals.v + 1
-  b.rephase_pending = true
-  b.rephase_waits = waits
+  b.say(vb_rephase_pending, true)
+  b.say(vb_rephase_waits, waits)
   view_slide_owe(b, origin_x, origin_y, waits~)
 }
 
@@ -7718,11 +8256,9 @@ fn view_slide_hand_settle() -> Unit {
 fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin_y : Double, base_sc : Double, plain : Bool, rigid : Bool, sc : Double, zoom : Double, slide : Bool) -> Bool {
   let x_whole = view_axis_whole(origin_x - b.ux, base_sc, plain, sc, b.scale)
   if x_whole && view_axis_whole(origin_y - b.uy, base_sc, plain, sc, b.scale) {
-    b.want_ux = origin_x
-    b.want_uy = origin_y
-    b.rephase_pending = false
-    b.rephase_waits = false
-    b.ahead_asked = false
+    b.set_want_ux(origin_x)
+    b.set_want_uy(origin_y)
+    b.bits = b.bits & vb_slide_marks.lnot()
     return true
   }
   if !rigid {
@@ -7737,9 +8273,9 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
   // (the Tester's reference paint of the same frame (looks_ref_pass): drawn as the frame's own paint drew it, nothing of
   // the block's state, the frame's share or what is owed touched)
   if looks_ref_pass.v {
-    if b.rephase_pending && b.want_ux == origin_x && b.want_uy == origin_y {
+    if b.rephase_pending() && b.want_ux() == origin_x && b.want_uy() == origin_y {
       // (what the frame's own paint owed, owed again as it owed it: this paint puts the paint's wakes back first)
-      view_slide_owe(b, origin_x, origin_y, waits=b.rephase_waits)
+      view_slide_owe(b, origin_x, origin_y, waits=b.rephase_waits())
       return true
     }
     return self.view_settle(b, origin_x, origin_y, x_whole, plain, sc, zoom)
@@ -7759,11 +8295,11 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
   // what holds them. Painted again at the moment it was first drawn so (an event's frame at the moment of the frame
   // before, a frame drawn again where it was owed): drawn as that paint drew it, not taken as come to rest, or what is
   // drawn at one moment would hang on how many times it was painted)
-  if view_slide_moving.v && (origin_x != b.want_ux || origin_y != b.want_uy || (b.rephase_pending && b.want_at == self.clock)) {
-    if origin_x != b.want_ux || origin_y != b.want_uy {
-      b.want_ux = origin_x
-      b.want_uy = origin_y
-      b.want_at = self.clock
+  if view_slide_moving.v && (origin_x != b.want_ux() || origin_y != b.want_uy() || (b.rephase_pending() && b.want_at() == self.clock)) {
+    if origin_x != b.want_ux() || origin_y != b.want_uy() {
+      b.set_want_ux(origin_x)
+      b.set_want_uy(origin_y)
+      b.set_want_at(self.clock)
     }
     view_slide_defer(b, origin_x, origin_y, waits=false)
     return true
@@ -7781,8 +8317,8 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
   }
   // (across and down together: its rows stay where they were set till its glyphs are taken at their phase, never set on
   // the pixels a frame before them as it waits its turn)
-  b.want_ux = origin_x
-  b.want_uy = origin_y
+  b.set_want_ux(origin_x)
+  b.set_want_uy(origin_y)
   let missing = view_rephase_missing(b, origin_x, sc, zoom)
   if missing == 0 {
     return self.view_settle(b, origin_x, origin_y, false, plain, sc, zoom)
@@ -7793,15 +8329,15 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
   // glyphs asked ahead and the frame after given to them, drawn at its last phase till then; asked once, it is taken
   // in the first frame with the share to spare, whatever the host has done by then, so it always comes to its phase)
   let ahead = paint_phase.v == 1 && paint_ahead_able()
-  let asked = b.ahead_asked && b.ahead_ux == origin_x
+  let asked = b.ahead_asked() && b.ahead_ux() == origin_x
   if spent + missing <= view_slide_budget || (spent == 0 && (asked || !ahead)) {
     view_slide_spent.v = spent + missing
     return self.view_settle(b, origin_x, origin_y, false, plain, sc, zoom)
   }
   if ahead {
     view_rephase_ask_ahead(b, origin_x, sc)
-    b.ahead_asked = true
-    b.ahead_ux = origin_x
+    b.say(vb_ahead_asked, true)
+    b.set_ahead_ux(origin_x)
   }
   view_slide_defer(b, origin_x, origin_y, waits=true)
   true
@@ -7830,7 +8366,7 @@ fn Ctx::view_settle(self : Ctx, b : ViewBlock, origin_x : Double, origin_y : Dou
   }
   if self.view_rephase_at(b, origin_x, sc, zoom) {
     b.uy = origin_y
-    b.want_uy = origin_y
+    b.set_want_uy(origin_y)
     return true
   }
   false
@@ -7841,11 +8377,9 @@ fn Ctx::view_settle(self : Ctx, b : ViewBlock, origin_x : Double, origin_y : Dou
 /// (`origin_x`, `origin_y`): its rows where they are now, nothing owed for it.
 fn view_settle_at(b : ViewBlock, origin_x : Double, origin_y : Double) -> Unit {
   b.uy = origin_y
-  b.want_ux = origin_x
-  b.want_uy = origin_y
-  b.rephase_pending = false
-  b.rephase_waits = false
-  b.ahead_asked = false
+  b.set_want_ux(origin_x)
+  b.set_want_uy(origin_y)
+  b.bits = b.bits & vb_slide_marks.lnot()
 }
 
 ///|
@@ -7881,7 +8415,10 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
 
   let block = made.inst
   let n = (block.length() / inst_size)
-  if made.ground_n == n && made.ground_n > 0 && (ground.dw != 0.0 || ground.dh != 0.0) && (made.w + ground.dw <= 0.0 || made.h + ground.dh <= 0.0) {
+  // (its bits read once: each of its yes/no's and counts told from them here, none asked of it again)
+  let mb = made.bits
+  let ground_n = made.ground_n
+  if ground_n == n && ground_n > 0 && (ground.dw != 0.0 || ground.dh != 0.0) && (made.w + ground.dw <= 0.0 || made.h + ground.dh <= 0.0) {
     return
   }
   while (self.ninst + n) * inst_size > self.inst.length() {
@@ -7892,7 +8429,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
   let s = self.inst
   let gls = made.glyphs
   let gl_len = gls.length()
-  let all_glyphs = gl_len == n && made.ground_n == 0
+  let all_glyphs = gl_len == n && ground_n == 0
   let k = clip_top()
   // (each instance's numbers written unchecked, every one composed each frame: the room for them grown above, the
   // clip's level whole)
@@ -7901,7 +8438,10 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     // (what it cuts to its own box (a line cut short: made.cut) clipped as a box of its own pushed within the clip it is
     // in: square where its corners are its own, round only at a corner it shares with that clip, that clip's curve kept
     // as its outer where it reaches in; not that clip's corners set on its own box's, which would cut its words round)
-    let has_cut = made.cut_from < made.cut_to
+    // (what it cuts and its glass from its extra part: the shared one's none (`cut_from` == `cut_to`, `glass_at` -1))
+    let cut_from = made.extra.cut_from
+    let cut_to = made.extra.cut_to
+    let has_cut = cut_from < cut_to
     // (its own ground's clip, where it is a container on its way: the one under its flight's cut, Tree::lift_casts_uncut)
     let k_ground = match lift_shadow_uncut.v {
       Some((sid, lk)) if sid == id => {
@@ -7912,7 +8452,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     let ink_r = glass_paint.ink_r
     let k_tier = clip_tier(k)
-    let need_frost = made.glass_at >= 0 && !paint_glass_solid() && glass_frost_said.v.untracked() > 0.0001
+    let glass_at = made.extra.glass_at
+    let need_frost = glass_at >= 0 && !paint_glass_solid() && glass_frost_said.v.untracked() > 0.0001
     let xf = x.to_float()
     let yf = y.to_float()
     if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost && k_tier == 0 {
@@ -8022,9 +8563,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     } else {
       let k_cut = if has_cut {
         push_clip_raw(
-          dmax(x + made.cut_l, clip_stack[k]),
+          dmax(x + made.extra.cut_l, clip_stack[k]),
           dmax(y, clip_stack[k + 1]),
-          dmin(x + made.cut_r, clip_stack[k + 2]),
+          dmin(x + made.extra.cut_r, clip_stack[k + 2]),
           dmin(y + made.h, clip_stack[k + 3]),
           0.0,
           0.0,
@@ -8045,7 +8586,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let ink_xf = glass_paint.ink_x.to_float()
       let ink_yf = glass_paint.ink_y.to_float()
       let ink_rf = ink_r.to_float()
-      let locked = made.glyph_color_locked
+      let locked = made.extra.glyph_color_locked
       let locked_len = locked.length()
       let mut lock_cur = 0
       let mut b = at
@@ -8100,8 +8641,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         if a != 1.0 && (kind == 0.0f || (kind == 2.0f && s[b + 12] >= -0.5f) || kind == 5.0f || kind == 6.0f || kind == 16.0f) {
           { s[b + 15] = s[b + 15] * af }
         }
-        if need_frost && i == made.glass_at && (kind == 5.0f || kind == 6.0f) {
-          match made.raw_glass {
+        if need_frost && i == glass_at && (kind == 5.0f || kind == 6.0f) {
+          match made.extra.raw_glass {
             Some(raw_gl) => {
               let eff = effective_glass(material_glass(raw_gl, paint_glass_material()), paint_glass_contrast())
               if kind == 6.0f {
@@ -8133,10 +8674,10 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         }
         let mut ck = k
         let mut tier = k_tier
-        if k_ground >= 0 && i < made.ground_n {
+        if k_ground >= 0 && i < ground_n {
           ck = k_ground
           tier = k_ground_tier
-        } else if i >= made.cut_from && i < made.cut_to {
+        } else if i >= cut_from && i < cut_to {
           ck = k_cut
           tier = k_cut_tier
         }
@@ -8311,7 +8852,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let gyf = gy.to_float()
       let gwf = gw.to_float()
       let ghf = gh.to_float()
-      for i in 0..<made.ground_n {
+      for i in 0..<ground_n {
         let b = at + i * inst_size
         s[b] = s[b] + gxf
         s[b + 1] = s[b + 1] + gyf
@@ -8333,23 +8874,23 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       // (each corner of each of its ground's instances, as corners_each writes them as they are emitted)
       // (each corner of each of its ground's instances, as corners_each writes them as they are emitted)
       Some((r0, r1, r2, r3)) =>
-      { for i in 0..<made.ground_n {
+      { for i in 0..<ground_n {
         self.corners_each(self.ninst + i, r0, r1, r2, r3)
       } }
       None => ()
     }
     // (its glass's capture, as the frame is composed here: what was drawn under it before it, wherever that is now)
-    if made.glass_at >= 0 {
-      self.glass_capture(self.ninst + made.glass_at, s[at + made.glass_at * inst_size + 5] == 6.0f, made.shares)
+    if glass_at >= 0 {
+      self.glass_capture(self.ninst + glass_at, s[at + glass_at * inst_size + 5] == 6.0f, (mb & vb_shares) != 0L)
     }
     // (who drew them, the node, each glyph's cell as made: kept with them wherever they are composed)
     if n > 0 && inst_owners_kept() {
       let base_k = self.ninst
       let id_at = id.at
       let id_gen = id.gen
-      let mcx0 = made.cell_x0
-      let mcx1 = made.cell_x1
-      let marks = made.marks
+      let mcx0 = made.extra.cell_x0
+      let mcx1 = made.extra.cell_x1
+      let marks = made.extra.marks
       let ncells = mcx0.length()
       let nmarks = marks.length()
       inst_owners.pad_to(base_k)
@@ -8390,8 +8931,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       }
     }
     self.ninst = self.ninst + n
-    if !made.shapes.is_empty() {
-      self.view_blit_shapes(id, at, made.shapes, x, y, self.scale, post_s=post_s, post_x=post_x, post_y=post_y, post_r=post_r, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
+    if (mb & vb_has_shapes) != 0L {
+      self.view_blit_shapes(id, at, made.extra.shapes, x, y, self.scale, post_s=post_s, post_x=post_x, post_y=post_y, post_r=post_r, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
     }
   } else { halt::saying("view_blit: no clip pushed", loc="view_host.pion:4019:23") }
 }
