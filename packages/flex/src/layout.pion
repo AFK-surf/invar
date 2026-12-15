@@ -2328,28 +2328,28 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // laid out at the height it was measured to come to before that height
   // was known (in this compute, at this width), nothing in it depending on
   // it: its items where that measure put them
-  let node_extra = node.extra
-  let pre = node_extra.pre
-  let mut fast = perform &&
-  pre_enabled.v &&
-  !((node.cache_meta & CACHE_DIRTY) != 0L) &&
-  (node_extra.pre_gen_line & LO32).to_int() == generation.v &&
-  pre.length() >= 6 &&
-  known(w0) &&
-  w0 == pre[0] &&
-  known(h0) &&
-  h0 == pre[2] &&
-  init_flow_len.to_double() == pre[4] &&
-  init_spill_gen.to_double() == pre[5]
-  if fast {
-    let mut flow_count = 0
-    for c in flow {
-      if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE {
-        flow_count = flow_count + 1
+  let mut fast = false
+  if perform && pre_enabled.v && (node.cache_meta & CACHE_DIRTY) == 0L && !physical_equal(node.extra, no_node_extra) {
+    let extra = node.extra
+    let pre = extra.pre
+    fast = (extra.pre_gen_line & LO32).to_int() == generation.v &&
+    pre.length() >= 6 &&
+    known(w0) &&
+    w0 == pre[0] &&
+    known(h0) &&
+    h0 == pre[2] &&
+    init_flow_len.to_double() == pre[4] &&
+    init_spill_gen.to_double() == pre[5]
+    if fast {
+      let mut flow_count = 0
+      for c in flow {
+        if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE {
+          flow_count = flow_count + 1
+        }
       }
-    }
-    if flow_count.to_double() != pre[3] || pre.length() < 6 + flow_count * 4 {
-      fast = false
+      if flow_count.to_double() != pre[3] || pre.length() < 6 + flow_count * 4 {
+        fast = false
+      }
     }
   }
   let mut fh = 0.0
@@ -2357,6 +2357,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // there, Style's gone_empty)
   let mut gone_cut = 0.0
   let fw = if fast {
+    let pre = node.extra.pre
     // (room for all of them first, as below: its arrays read once)
     pool.reserve(flow.length())
     let f = pool.f
@@ -3278,6 +3279,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // for that layout (the fast path above)
       // (its unsafe_get / unsafe_set within the 6 + 4 × count it has)
       let need = 6 + count * 4
+      let pre = node.extra.pre
       let pre = if pre.length() >= need {
         pre
       } else {
@@ -3784,35 +3786,70 @@ fn fit_item_width(item : FitItem) -> Double {
 }
 
 ///|
-fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : collections::Cell[Int], best_act : collections::Cell[Option[() -> Unit]]) -> Unit {
+// Keep the item itself: its active flag or candidate index is shared with the row.
+// A zero priority means no candidate. Later items win ties, including a row after its children.
+struct FitBest {
+  mut drop : Int
+  mut item : FitItem
+}
+
+///|
+fn fit_find_best(items : Array[FitItem], skip : Int, best : FitBest) -> Unit {
   for j, item in items {
     if j == skip {
       continue
     }
     match item {
       .FitLeaf(_, drop, active) =>
-      if active.v && drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
-        best_drop.v = drop
-        best_act.v = Some(fn() { active.v = false })
+      if active.v && drop > 0 && (best.drop == 0 || drop <= best.drop) {
+        best.drop = drop
+        best.item = item
       }
       .FitOneOf(_, _, _, _, _, cands_w, cands_drop, idx, _, _) =>
       if idx.v < cands_w.length() {
         let drop = cands_drop[idx.v]
-        if drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
-          best_drop.v = drop
-          best_act.v = Some(fn() { idx.v = idx.v + 1 })
+        if drop > 0 && (best.drop == 0 || drop <= best.drop) {
+          best.drop = drop
+          best.item = item
         }
       }
       .FitRow(_, _, _, _, _, _, more_idx, kids, drop, active) =>
       if active.v {
-        fit_find_best(kids, more_idx, best_drop, best_act)
-        if drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
-          best_drop.v = drop
-          best_act.v = Some(fn() { active.v = false })
+        fit_find_best(kids, more_idx, best)
+        if drop > 0 && (best.drop == 0 || drop <= best.drop) {
+          best.drop = drop
+          best.item = item
         }
       }
     }
   }
+}
+
+///|
+fn fit_step(items : Array[FitItem], skip : Int) -> Bool {
+  if items.is_empty() { return false }
+  let best = FitBest::{ drop: 0, item: items[0] }
+  fit_find_best(items, skip, best)
+  if best.drop == 0 { return false }
+  match best.item {
+    .FitLeaf(_, _, active) => active.v = false
+    .FitRow(_, _, _, _, _, _, _, _, _, active) => active.v = false
+    .FitOneOf(_, _, _, _, _, _, _, idx, _, _) => idx.v = idx.v + 1
+  }
+  true
+}
+
+///|
+fn fit_row_total(items : Array[FitItem], gap : Double) -> Double {
+  let mut sum = 0.0
+  let mut n = 0
+  for item in items {
+    if fit_item_active(item) {
+      sum = sum + fit_item_width(item)
+      n = n + 1
+    }
+  }
+  sum + (if n > 1 { gap * (n - 1).to_double() } else { 0.0 })
 }
 
 ///|
@@ -3851,46 +3888,27 @@ fn fit_flow(flow : Array[Node], row_flags : Int64, room : Double, gap : Double, 
     items.push(fit_item_build(c, cb_w, cb_h, undef))
     first_wanted.v = prev
   }
-  let row_total = fn() -> Double {
-    let mut sum = 0.0
-    let mut n = 0
-    for item in items {
-      if fit_item_active(item) {
-        sum = sum + fit_item_width(item)
-        n = n + 1
-      }
-    }
-    sum + (if n > 1 { gap * (n - 1).to_double() } else { 0.0 })
-  }
-  let mut total = row_total()
+  let mut total = fit_row_total(items, gap)
   if total > room + 0.01 {
     if more_idx >= 0 {
       match items[more_idx] {
         .FitLeaf(_, _, active) => active.v = true
         _ => ()
       }
-      total = row_total()
+      total = fit_row_total(items, gap)
     }
     let mut left = 0
     while total > room + 0.01 {
-      let best_drop = collections::cell(0)
-      let best_act : collections::Cell[Option[() -> Unit]] = collections::cell(Option::None)
-      fit_find_best(items, more_idx, best_drop, best_act)
-      match best_act.v {
-        Some(act) => {
-          act()
-          left = left + 1
-          total = row_total()
-        }
-        Option::None => break
-      }
+      if !fit_step(items, more_idx) { break }
+      left = left + 1
+      total = fit_row_total(items, gap)
     }
     if more_idx >= 0 && left == 0 {
       match items[more_idx] {
         .FitLeaf(_, _, active) => active.v = false
         _ => ()
       }
-      total = row_total()
+      total = fit_row_total(items, gap)
     }
   }
   let fits = total <= room + 0.01
@@ -4329,6 +4347,15 @@ fn least_hyp(k : Node, kb : Box) -> Double {
 }
 
 ///|
+fn fit_line_total(row_items : Array[FitItem], base_total : Double) -> Double {
+  let mut sum = base_total
+  for item in row_items {
+    sum = sum + fit_item_inner_width(item)
+  }
+  sum
+}
+
+///|
 /// A line's items `start`..`end` (pool's) with rows among them that leave out what they have not the room for, each as
 /// wide as what it keeps (FITS), where the line has not the room for all it holds (`room`, its gaps out): what those
 /// rows leave out chosen across the line as though their parts were one row's (fit_flow: the lowest `drop` first, of
@@ -4366,25 +4393,10 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
       first_wanted.v = item_prev
     }
   }
-  let line_total = fn() -> Double {
-    let mut sum = base_total
-    for item in row_items {
-      sum = sum + fit_item_inner_width(item)
-    }
-    sum
-  }
-  let mut total = line_total()
+  let mut total = fit_line_total(row_items, base_total)
   while total > room + 0.01 {
-    let best_drop = collections::cell(0)
-    let best_act : collections::Cell[Option[() -> Unit]] = collections::cell(Option::None)
-    fit_find_best(row_items, -1, best_drop, best_act)
-    match best_act.v {
-      Some(act) => {
-        act()
-        total = line_total()
-      }
-      Option::None => break
-    }
+    if !fit_step(row_items, -1) { break }
+    total = fit_line_total(row_items, base_total)
   }
   let fits = total <= room + 0.01
   let mut sum = 0.0
@@ -4956,6 +4968,21 @@ fn soft_floor(s : Style, min_w : Double) -> Double {
 }
 
 ///|
+// What each item above the cap gives up, stopping at its own minimum.
+fn soft_min_given(f : Array[Double], a : Int, b : Int, cap : Double) -> Double {
+  let mut g = 0.0
+  for k in a..<b {
+    let i = k * ITEM
+    let main = f[i + MAIN]
+    let lo = f[i + SOFT_MIN]
+    if known(lo) && lo < main && main > cap {
+      g = g + main - fmax(cap, lo)
+    }
+  }
+  g
+}
+
+///|
 /// Not CSS's: a row's items `a` until `b` still wider than `space` once resolve_flexible has given them their sizes
 /// (what never gives way kept at its min-width): those with a least of their own as a last resort (SOFT_MIN, below
 /// their size: words on one line that say not how they give, what holds them) come down to it, the widest first, all
@@ -4995,25 +5022,12 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
   if room < over - 0.01 {
     return
   }
-  // what comes down at a width `cap`: each above it to it, no lower than its least
-  let given = fn(cap : Double) {
-    let mut g = 0.0
-    for k in a..<b {
-      let i = k * ITEM
-      let main = f[i + MAIN]
-      let lo = f[i + SOFT_MIN]
-      if known(lo) && lo < main && main > cap {
-        g = g + main - fmax(cap, lo)
-      }
-    }
-    g
-  }
   // the widest the items may be, halved towards it
   let mut lo = 0.0
   let mut hi = widest
   for _ in 0..<60 {
     let mid = (lo + hi) / 2.0
-    if given(mid) > over {
+    if soft_min_given(f, a, b, mid) > over {
       lo = mid
     } else {
       hi = mid

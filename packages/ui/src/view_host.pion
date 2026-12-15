@@ -2944,14 +2944,35 @@ fn paint_walk_sticky_top_clear(st : ViewPaintScratch, by : view::NodeId) -> Bool
 }
 
 ///|
-// (the fast fades open closed, the innermost first, while `should_close` says so of the next: what it ran over
+enum PaintClose {
+  CloseAll
+  CloseInside
+  CloseOutside
+}
+
+///|
+fn paint_should_close(tree : view::Tree, mode : PaintClose, boundary : view::NodeId, id : view::NodeId, st : ViewPaintScratch, raised : Bool) -> Bool {
+  let ready = match mode {
+    .CloseAll => true
+    .CloseInside => tree.holds_in_order(boundary, id)
+    .CloseOutside => !tree.holds_in_order(id, boundary)
+  }
+  if !ready || !raised { return ready }
+  match st.raising {
+    Some((rid, _, _, _, _, _)) => id == rid || tree.holds_in_order(rid, id)
+    Option::None => false
+  }
+}
+
+///|
+// (the fast fades open closed, the innermost first, while paint_should_close says so: what it ran over
 // recorded on its particle flight)
-fn paint_walk_close_fast_fade_if(self : Ctx, st : ViewPaintScratch, should_close : (view::NodeId) -> Bool) -> Unit {
+fn paint_walk_close_fast_fade_if(self : Ctx, st : ViewPaintScratch, tree : view::Tree, mode : PaintClose, boundary : view::NodeId) -> Unit {
   let particling = st.particling
   let fast_fade_scopes = st.fast_fade_scopes
   while fast_fade_scopes.length() > 0 {
     let (p_idx, nid, fk0) = fast_fade_scopes[fast_fade_scopes.length() - 1]
-    if !should_close(nid) {
+    if !paint_should_close(tree, mode, boundary, nid, st, false) {
       break
     }
     fast_fade_scopes.pop()
@@ -2965,28 +2986,17 @@ fn paint_walk_close_fast_fade_if(self : Ctx, st : ViewPaintScratch, should_close
 }
 
 ///|
-fn paint_walk_close_fast_fade(self : Ctx, st : ViewPaintScratch, tree : view::Tree, next : Option[view::NodeId]) -> Unit {
-  if st.fast_fade_scopes.is_empty() { return }
-  paint_walk_close_fast_fade_if(self, st, fn(nid) {
-    match next {
-      Some(nx) => !tree.holds_in_order(nid, nx)
-      None => true
-    }
-  })
-}
-
-///|
 // Close ready `blurring`, `perspectiving`, and `particling` scopes in strict LIFO order
 // (deepest descendant first; for equal NodeId, inverse of push order: blur -> perspective -> particle),
 // closing any clips/rings/lenses/glass strictly inside each scope before finalizing it.
-fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : view::Tree, should_close : (view::NodeId) -> Bool) -> Unit {
+fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : view::Tree, mode : PaintClose, boundary : view::NodeId, raised : Bool) -> Unit {
   let blurring = st.blurring
   let perspectiving = st.perspectiving
   let particling = st.particling
   while true {
-    let has_b = !blurring.is_empty() && should_close(blurring[blurring.length() - 1].0)
-    let has_p = !perspectiving.is_empty() && should_close(perspectiving[perspectiving.length() - 1].id)
-    let has_k = !particling.is_empty() && should_close(particling[particling.length() - 1].id)
+    let has_b = !blurring.is_empty() && paint_should_close(tree, mode, boundary, blurring[blurring.length() - 1].0, st, raised)
+    let has_p = !perspectiving.is_empty() && paint_should_close(tree, mode, boundary, perspectiving[perspectiving.length() - 1].id, st, raised)
+    let has_k = !particling.is_empty() && paint_should_close(tree, mode, boundary, particling[particling.length() - 1].id, st, raised)
     if !has_b && !has_p && !has_k {
       break
     }
@@ -3181,15 +3191,7 @@ fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::
   let glass_open = st.glass_open
   let ring_buf = st.ring_buf
   if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
-    paint_walk_close_nested_effects(self, st, tree, fn(sid) {
-      if !tree.holds_in_order(l.id, sid) {
-        return false
-      }
-      match st.raising {
-        Some((rid, _, _, _, _, _)) => sid == rid || tree.holds_in_order(rid, sid)
-        Option::None => false
-      }
-    })
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, l.id, true)
   }
   if (st.rare_open & rm_raising) != 0 {
     match st.raising {
@@ -3201,7 +3203,7 @@ fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::
     }
   }
   if (st.rare_open & rm_nested_effects) != 0 {
-    paint_walk_close_nested_effects(self, st, tree, fn(sid) { tree.holds_in_order(l.id, sid) })
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, l.id, false)
   }
   let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
   let keep_r = if ring_buf.ids.length() > l.rings0 && ring_buf.ids[l.rings0] == l.id { l.rings0 + 1 } else { l.rings0 }
@@ -3568,10 +3570,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; the fast fades
       // inside it closed before that, as at a node, and only those: one round it stays open)
       if (st.rare_open & rm_fast_fade) != 0 {
-        paint_walk_close_fast_fade_if(self, st, fn(nid) { tree.holds_in_order(r.id, nid) })
+        paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
       }
       if (st.rare_open & rm_nested_effects) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, fn(sid) { tree.holds_in_order(r.id, sid) })
+        paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
       }
       while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
         clipping_out.truncate(clipping_out.length() - 1)
@@ -3587,18 +3589,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if (st.rare_open & (rm_fast_fade | rm_nested_effects | rm_raising)) != 0 {
       if (st.rare_open & rm_fast_fade) != 0 {
-        paint_walk_close_fast_fade(self, st, tree, Some(cid))
+        paint_walk_close_fast_fade_if(self, st, tree, .CloseOutside, cid)
       }
       if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, fn(sid) {
-          if tree.holds_in_order(sid, cid) {
-            return false
-          }
-          match st.raising {
-            Some((rid, _, _, _, _, _)) => sid == rid || tree.holds_in_order(rid, sid)
-            Option::None => false
-          }
-        })
+        paint_walk_close_nested_effects(self, st, tree, .CloseOutside, cid, true)
       }
       if (st.rare_open & rm_raising) != 0 {
         match st.raising {
@@ -3608,7 +3602,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         paint_walk_raise_close(self, st, tree, Some(cid))
       }
       if (st.rare_open & rm_nested_effects) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, fn(sid) { !tree.holds_in_order(sid, cid) })
+        paint_walk_close_nested_effects(self, st, tree, .CloseOutside, cid, false)
       }
     }
     if !clipping.is_empty() || !ring_buf.ids.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() ||
@@ -3939,9 +3933,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         ride_spoil()
         nav_scope_stack.clear()
         st.rare_open = st.rare_open & rm_nav_scope.lnot()
-        paint_walk_close_fast_fade(self, st, tree, Option::None)
+        paint_walk_close_fast_fade_if(self, st, tree, .CloseAll, view::NodeId::{ at: -1, gen: -1 })
         if (st.rare_open & rm_nested_effects) != 0 {
-          paint_walk_close_nested_effects(self, st, tree, fn(_) { true })
+          paint_walk_close_nested_effects(self, st, tree, .CloseAll, view::NodeId::{ at: -1, gen: -1 }, false)
         }
         paint_walk_close_all(self, st, tree)
         paint_walk_raise_close(self, st, tree, Option::None)
@@ -4196,7 +4190,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if has_glass || adaptive_ink || glass_paint.ink_r > 0.0 {
       if has_glass {
         let c = tree.paint_content_at(node_at)
-        match collections::opt_map(c.glass, fn(gl) { material_glass(gl, paint_glass_material()) }) {
+        let glass = match c.glass {
+          Some(gl) => Some(material_glass(gl, paint_glass_material()))
+          Option::None => Option::None
+        }
+        match glass {
           Some(gl) if gl.liquid && gl.adaptive && gl.strength > 0.001 && !paint_glass_solid() && bones == 0L => {
             if ink_stack.length() >= 1024 { st.oversized = true }
             ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
@@ -4982,10 +4980,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   view_skip_end()
   while riding_now() is Some(r) {
     if (st.rare_open & rm_fast_fade) != 0 {
-      paint_walk_close_fast_fade_if(self, st, fn(nid) { tree.holds_in_order(r.id, nid) })
+      paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
     }
     if (st.rare_open & rm_nested_effects) != 0 {
-      paint_walk_close_nested_effects(self, st, tree, fn(sid) { tree.holds_in_order(r.id, sid) })
+      paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
     }
     while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
       clipping_out.truncate(clipping_out.length() - 1)
@@ -5009,9 +5007,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     glass_paint.ink_r = or_
     glass_paint.ink_bare = ob
   }
-  paint_walk_close_fast_fade(self, st, tree, Option::None)
+  paint_walk_close_fast_fade_if(self, st, tree, .CloseAll, view::NodeId::{ at: -1, gen: -1 })
   if (st.rare_open & rm_nested_effects) != 0 {
-    paint_walk_close_nested_effects(self, st, tree, fn(_) { true })
+    paint_walk_close_nested_effects(self, st, tree, .CloseAll, view::NodeId::{ at: -1, gen: -1 }, false)
   }
   paint_walk_close_all(self, st, tree)
   if glass_slots.length() >= 2 {
@@ -6162,14 +6160,18 @@ fn resolve_ring(c : view::Content) -> (Double, Double, Int64) {
 }
 
 ///|
+fn ring_corner(r : Double, half : Double, s : Double, delta : Double) -> Double {
+  if r <= 0.0 { 0.0 } else { dmax(0.0, dmin(r, half) * s + delta) }
+}
+
+///|
 /// Corners of an outer ring instance `at` concentric with node `c`'s, `delta` past them (out for a ring round it).
 fn Ctx::outer_ring_corners(self : Ctx, c : view::Content, at : Int, delta : Double, s : Double) -> Unit {
   let half = dmin(c.w, c.h) / 2.0
-  let cr = fn(r : Double) { if r <= 0.0 { 0.0 } else { dmax(0.0, dmin(r, half) * s + delta) } }
   match c.corners {
-    Some((tl, tr, br, bl)) => self.corners_each(at, cr(tl), cr(tr), cr(br), cr(bl))
+    Some((tl, tr, br, bl)) => self.corners_each(at, ring_corner(tl, half, s, delta), ring_corner(tr, half, s, delta), ring_corner(br, half, s, delta), ring_corner(bl, half, s, delta))
     Option::None => {
-      let r = cr(c.radius)
+      let r = ring_corner(c.radius, half, s, delta)
       self.corners_each(at, r, r, r, r)
     }
   }
@@ -6291,7 +6293,6 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
   let first_at = self.ninst
   let mut count = 0
   let opaque_ring = (rc & 0xFFL) == 0xFFL
-  let apply_corners = fn(at : Int, delta : Double) { self.outer_ring_corners(c, at, delta, s) }
   if inset {
     let gap_px = dmax(0.0, rgap) * s
     let rw_px = rw * s
@@ -6299,14 +6300,14 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
       let seam = if opaque_ring { dmin(0.5, rw_px * 0.5) } else { 0.0 }
       let gw = dmin(gap_px + seam, half * s)
       self.emit_rect(x, y, c.w * s, c.h * s, 0.0, 0L, gw, gap_color, a)
-      apply_corners(self.ninst - 1, 0.0)
+      self.outer_ring_corners(c, self.ninst - 1, 0.0, s)
       count += 1
     }
     let iw = c.w * s - 2.0 * gap_px
     let ih = c.h * s - 2.0 * gap_px
     if iw > 0.0 && ih > 0.0 {
       self.emit_rect(x + gap_px, y + gap_px, iw, ih, 0.0, 0L, rw_px, rc, a)
-      apply_corners(self.ninst - 1, -gap_px)
+      self.outer_ring_corners(c, self.ninst - 1, -gap_px, s)
       count += 1
     }
   } else {
@@ -6316,7 +6317,7 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
       let seam = if opaque_ring { dmin(0.5, rw_px * 0.5) } else { 0.0 }
       let gout = gap_px + seam
       self.emit_rect(x - gout, y - gout, c.w * s + 2.0 * gout, c.h * s + 2.0 * gout, 0.0, 0L, gout, gap_color, a)
-      apply_corners(self.ninst - 1, gout)
+      self.outer_ring_corners(c, self.ninst - 1, gout, s)
       count += 1
     }
     // preserve negative-gap inset rings (ring/focus_ring (w, -g, c)) when ring_inset is false,
@@ -6326,7 +6327,7 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
     let oh = c.h * s + 2.0 * out
     if ow > 0.0 && oh > 0.0 {
       self.emit_rect(x - out, y - out, ow, oh, 0.0, 0L, rw_px, rc, a)
-      apply_corners(self.ninst - 1, out)
+      self.outer_ring_corners(c, self.ninst - 1, out, s)
       count += 1
     }
   }
@@ -6658,7 +6659,14 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
   let rows : Array[view::NodeId] = []
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Option::Some(k) if !arr_all(k.kept, fn(g) { glyphs_there(g, sc) }) => rows.push(id)
+      Option::Some(k) => {
+        for g in k.kept {
+          if !glyphs_there(g, sc) {
+            rows.push(id)
+            break
+          }
+        }
+      }
       _ => ()
     }
   }
@@ -7237,13 +7245,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     // above; faded or not, each pixel: the renderers' inverse of the ring drawn over it)
     let rw = ring_seam.0
     let half = dmin(cw, ch) / 2.0
-    let cr = fn(r : Double) { if r <= 0.0 { 0.0 } else { dmax(0.0, dmin(r, half) + rw) } }
     self.emit_rect(-rw, -rw, cw + 2.0 * rw, ch + 2.0 * rw, 0.0, ground_c, rw, 0L, 1.0)
     self.inst[(self.ninst - 1) * inst_size + 15] = -ring_seam.1.to_float()
     match corners {
-      Some((tl, tr, br, bl)) => self.corners_last_each(cr(tl), cr(tr), cr(br), cr(bl))
+      Some((tl, tr, br, bl)) => self.corners_last_each(ring_corner(tl, half, 1.0, rw), ring_corner(tr, half, 1.0, rw), ring_corner(br, half, 1.0, rw), ring_corner(bl, half, 1.0, rw))
       Option::None => {
-        let r = cr(radius)
+        let r = ring_corner(radius, half, 1.0, rw)
         self.corners_last_each(r, r, r, r)
       }
     }
@@ -7406,10 +7413,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
               break
             }
           }
-          if !rich_may_shape && lay.lines.length() > 1 {
+          // Single-line grounds need painting too, but never defer torn shapes.
+          let mut paint_grounds = held >= 0
+          if !paint_grounds || (!rich_may_shape && lay.lines.length() > 1) {
             for run in r.runs {
               if r.run_bg(run) != 0L {
-                rich_may_shape = true
+                paint_grounds = true
+                rich_may_shape = rich_may_shape || lay.lines.length() > 1
                 break
               }
             }
@@ -7435,12 +7445,22 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           words_zoom.v = saved_zoom
           // (a capsule's ground on its words where they are moved to their line's middle: `dy`, words_optical; a torn one
           // takes its slot here too, emit_shape_or_defer, so it lies under the marks and the pick as a plain one does)
-          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, mids, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult, ink_dy=dy)
+          if paint_grounds {
+            self.paint_run_grounds(r, lay, rx, ry, 1.0, held, Option::None, mids, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult, ink_dy=dy)
+          }
           // (what of it is marked, over its grounds, under what is picked of it and its words: View::runs_marks, each part its ground and
           // where it says so a line at its foot, each line of it where that line is drawn)
           // (a round mark's ground round its words' ink, as tall above it as below: mark_round_rect)
           let mark_size = view_sp(words_scale, c.words_look.size)
-          let mark_cjk = collections::arr_iter(c.runs_marks).any(fn(m) { m.round > 0.0 }) && words_cjk(lay.prep.text)
+          let mut mark_cjk = false
+          if !c.runs_marks.is_empty() {
+            for m in c.runs_marks {
+              if m.round > 0.0 {
+                mark_cjk = words_cjk(lay.prep.text)
+                break
+              }
+            }
+          }
           for m in c.runs_marks {
             if m.from < m.to {
               // (one unified inline-span painter: merges adjacent rects on the same line when rounded, rounds start/end caps as
