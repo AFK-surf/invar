@@ -889,76 +889,81 @@ static double now_ms(void) {
 // --part=k/N: the test in named segments (main()'s blocks, surface_age_test's runs), each run by exactly one of N
 // processes, which CI runs side by side on a runner's cores. Every process sets up its context and test framebuffer as
 // main() does, runs its segments in main()'s order and ends with the same checks. A segment's weight is what it took
-// on llvmpipe (LP_NUM_THREADS=1, GALLIVM_PERF=nopt) in ms: it only balances the parts. Each segment passes alone
-// (--part=k/SEG_COUNT runs the k-th by itself). No argument runs every segment, as before.
+// on llvmpipe (LP_NUM_THREADS=1, GALLIVM_PERF=nopt, its shader cache warm) in ms, the median of three runs: it only
+// balances the parts. Each segment passes alone (--part=k/SEG_COUNT runs the k-th by itself). No argument runs every
+// segment, as before.
 #define GLES_SEGS(X) \
   X(surface_thread, 0) \
   X(lazy_setup, 0) \
-  X(five_capture, 628) \
-  X(two_capture, 34) \
-  X(block_merged, 201) \
-  X(block_lens, 61) \
-  X(block_rotated, 32) \
-  X(lookahead_chain, 2368) \
-  X(plain_chain, 4397) \
-  X(cut_chain, 1078) \
-  X(parts_chain, 840) \
-  X(lens_parts, 514) \
-  X(unseen_glass, 103) \
-  X(parts_whole, 247) \
-  X(age_rotations, 5629) \
-  X(age_many_buffers, 8682) \
-  X(age_events, 2454) \
-  X(age_typing, 8739) \
-  X(age_unasked, 3805) \
-  X(block_native_view, 23) \
-  X(direct_slot_blur, 14) \
-  X(slot_pinning, 127) \
-  X(partial_redraw, 55) \
-  X(adaptive_polarity, 214) \
-  X(atlas_pages, 33) \
-  X(tab_wide_dispersion, 138) \
-  X(content_lens, 9) \
-  X(android_sleep_trim, 28) \
-  X(atlas_size_fallback, 9) \
-  X(lazy_first_frame, 310) \
-  X(bare_text_veil, 854) \
-  X(wave_h5, 4670) \
+  X(five_capture, 342) \
+  X(two_capture, 13) \
+  X(block_merged, 551) \
+  X(block_lens, 43) \
+  X(block_rotated, 13) \
+  X(lookahead_chain, 2064) \
+  X(plain_chain, 2671) \
+  X(cut_chain, 1003) \
+  X(parts_chain, 829) \
+  X(lens_parts, 406) \
+  X(unseen_glass, 151) \
+  X(parts_whole, 124) \
+  X(age_rotations, 2941) \
+  X(age_many_buffers, 6621) \
+  X(age_events, 1808) \
+  X(age_typing, 6628) \
+  X(age_unasked, 2947) \
+  X(block_native_view, 17) \
+  X(direct_slot_blur, 8) \
+  X(slot_pinning, 80) \
+  X(partial_redraw, 34) \
+  X(adaptive_polarity, 158) \
+  X(atlas_pages, 12) \
+  X(tab_wide_dispersion, 93) \
+  X(content_lens, 6) \
+  X(android_sleep_trim, 21) \
+  X(atlas_size_fallback, 3) \
+  X(lazy_first_frame, 292) \
+  X(bare_text_veil, 657) \
+  X(wave_h5, 3999) \
   X(trim_gpu_error, 0) \
-  X(rounded_clip_bands, 47) \
-  X(bands_border, 249) \
-  X(bands_shadow, 318) \
-  X(lens_cull, 51) \
-  X(gpu_stages, 686) \
-  X(chat_scroll_profile, 1248) \
-  X(under_floor, 176) \
-  X(main_floor, 330) \
-  X(shift_rest_guard, 19) \
-  X(shift_adversarial, 129) \
-  X(blur_fused, 126) \
-  X(prog_half, 1631) \
-  X(shift_ground, 159) \
-  X(shift_ground_reach, 33) \
+  X(rounded_clip_bands, 45) \
+  X(bands_border, 231) \
+  X(bands_shadow, 285) \
+  X(lens_cull, 34) \
+  X(gpu_stages, 526) \
+  X(chat_scroll_profile, 1001) \
+  X(under_floor, 110) \
+  X(main_floor, 1308) \
+  X(main_floor_shown_a, 5508) \
+  X(main_floor_shown_b, 5586) \
+  X(main_floor_shown_c, 3750) \
+  X(main_floor_order, 7775) \
+  X(shift_rest_guard, 14) \
+  X(shift_adversarial, 82) \
+  X(blur_fused, 90) \
+  X(prog_half, 798) \
+  X(shift_ground, 144) \
+  X(shift_ground_reach, 27) \
   X(floor_reads, 0) \
-  X(nav_exit_slide, 3942) \
-  X(glass_overlay_damage, 1247) \
+  X(nav_exit_slide, 2638) \
+  X(glass_overlay_damage, 267) \
   X(shape_atlas_quad, 1) \
   X(shape_kind11_gradient, 0) \
-  X(tiler_scroll_direct, 244) \
-  X(scroll_shift_review, 150) \
-  X(glass_topdown_height, 237) \
-  X(shift_trim, 444) \
-  X(scroll_density_1_0, 262) \
-  X(scroll_density_2_0, 801) \
-  X(scroll_density_3_0, 1752) \
-  X(scroll_density_3_6_0, 1399) \
-  X(scroll_density_2_1, 104) \
-  X(scroll_density_3_1, 143) \
-  X(scroll_density_3_6_1, 176) \
-  X(vertex_attrib_budget, 62) \
-  X(program_recovery, 3588) \
+  X(tiler_scroll_direct, 206) \
+  X(scroll_shift_review, 99) \
+  X(glass_topdown_height, 218) \
+  X(shift_trim, 363) \
+  X(scroll_density_1_0, 203) \
+  X(scroll_density_2_0, 500) \
+  X(scroll_density_3_0, 1244) \
+  X(scroll_density_3_6_0, 1665) \
+  X(scroll_density_2_1, 110) \
+  X(scroll_density_3_1, 129) \
+  X(scroll_density_3_6_1, 182) \
+  X(vertex_attrib_budget, 113) \
+  X(program_recovery, 2822) \
   X(frame_mail_quiet, 0) \
-  X(progs_ahead_gate, 170)
+  X(progs_ahead_gate, 168)
 
 enum {
 #define SEG_ID(name, ms) SEG_##name,
@@ -1049,7 +1054,9 @@ static int seg_leave(int id) {
   return 0;
 }
 
-#define SEG(name) for (int seg_on_ = seg_enter(SEG_##name); seg_on_; seg_on_ = seg_leave(SEG_##name))
+#define SEG(name) SEG_AT(SEG_##name)
+// a segment by its id: one block run as consecutive segments, one each (a loop over SEG_x + i)
+#define SEG_AT(id) for (int seg_id_ = (id), seg_on_ = seg_enter(seg_id_); seg_on_; seg_on_ = seg_leave(seg_id_))
 
 static void liquid_at(float *d, double x, double y, double w, double h, double radius, double tid, double cw, double ch,
                       int dark) {
@@ -1724,6 +1731,16 @@ static int same_as_cold(const float *sc, int n, int *blurs) {
 // `tint`: the page's ground and rows darkened by it (what is behind the capsules changed); `e_dx`: -62 moved right.
 // Returns the count.
 static int mf_cover_body(float *a, int cover, double cover_a, double tint, double e_dx, int l_dark, int *fl);
+// (the bare words of it sample the words' atlas from its corner, 2 * mf_w_hw x 12 texels: clear, as a context made
+// anew has it and as main_floor (h) leaves it. Other segments put a glyph there (atlas_pages, bare_text_veil,
+// lens_cull, ...): a segment drawing the page after main_floor clears it first, so it passes after any of them)
+static void mf_atlas_corner_clear(void) {
+  static const uint8_t zero[32 * 16];
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+  gl_atlas_sub(0, 0, 0, 32, 16, zero);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
 // (mf_cover_scene's capsule -62 merged (slot 23: a group of one), the cover's capsule's x, and the bare words' x and
 // half width (their box's middle at x + hw): as main_floor (m) moves them past the window's left edge)
 static int mf_e_merged;
@@ -10482,21 +10499,37 @@ int main(int argc, char **argv) {
       CHECK(on.passes == 1 && on.folds == 1 && on.skipped == FL1 + 1);
       MF_SAID("two floors, the earlier taken");
     }
-    // (l) frames on: the page drawn till its adaptive states rest, then (`chg` 1) its ground and rows gone dark for a
-    // frame (its capsules' states easing), or (`chg` 2) its first capsule moved 4 pt under the cover as it comes and the
-    // cover's capsule light as it (within MB_AD_MATCH_DIST of it: its slot to take, were it not kept), then covered 31
-    // frames (their states kept,
-    // easing paused: no frame asked for them, none taken by the cover's glass), then shown again as it last was, 61
-    // frames. Every frame as drawn with all of it (main_floor_off) to the byte at the cover's first frame and once the
-    // page rests again; at the page's first frame shown again too where nothing changed under the cover (else its
-    // capsules ease on from where they were: told)
-    // (m, chg 3..5) the same past the window's left edge, part of each still in it (its middle out): 3 the first
-    // capsule at x -17 moved to -21 as the cover comes, the cover's capsule light as it at x 20; 4 as 3, the capsule
-    // merged (a group of one); 5 the bare words at x -9, 16 pt wide, as the page goes dark (their state easing); 6 the
-    // first capsule wholly out of the window, 4 pt past its left edge (within glass_unseen's reach: captured, its state
-    // taken), the cover's capsule light at x -8; 7, 8 cold: the page never drawn before the cover (its states none
-    // yet: kept empty, made anew once shown), 8 with the capsule merged past the edge at x -22, the cover's at x 20
-    for (int chg = 0; chg < 9; chg++) {
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    over_other = saved_over;
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: main_floor ok\n");
+  }
+
+  // (l) frames on: the page drawn till its adaptive states rest, then (`chg` 1) its ground and rows gone dark for a
+  // frame (its capsules' states easing), or (`chg` 2) its first capsule moved 4 pt under the cover as it comes and the
+  // cover's capsule light as it (within MB_AD_MATCH_DIST of it: its slot to take, were it not kept), then covered 31
+  // frames (their states kept, easing paused: no frame asked for them, none taken by the cover's glass), then shown
+  // again as it last was, 61 frames. Every frame as drawn with all of it (main_floor_off) to the byte at the cover's first frame and once the
+  // page rests again; at the page's first frame shown again too where nothing changed under the cover (else its
+  // capsules ease on from where they were: told)
+  // (m, chg 3..5) the same past the window's left edge, part of each still in it (its middle out): 3 the first
+  // capsule at x -17 moved to -21 as the cover comes, the cover's capsule light as it at x 20; 4 as 3, the capsule
+  // merged (a group of one); 5 the bare words at x -9, 16 pt wide, as the page goes dark (their state easing); 6 the
+  // first capsule wholly out of the window, 4 pt past its left edge (within glass_unseen's reach: captured, its state
+  // taken), the cover's capsule light at x -8; 7, 8 cold: the page never drawn before the cover (its states none
+  // yet: kept empty, made anew once shown), 8 with the capsule merged past the edge at x -22, the cover's at x 20
+  // main_floor_shown_a .. _c: (l, m) three cases each (every case begins with glass, canvas and adaptive states
+  // forgotten)
+  for (int third = 0; third < 3; third++) SEG_AT(SEG_main_floor_shown_a + third) {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    int saved_over = over_other;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    mf_atlas_corner_clear();
+    for (int chg = 3 * third; chg < 3 * third + 3; chg++) {
       float pg[40 * MB_INST], pg2[40 * MB_INST], cv[40 * MB_INST];
       int cfl = -1, dummy = -1;
       int edge = chg == 3 || chg == 4 || chg == 8, cold = chg == 7 || chg == 8;
@@ -10583,6 +10616,21 @@ int main(int argc, char **argv) {
       else CHECK(md[1] <= 40);
       if (chg == 1 || chg == 5) CHECK(words_paused[1]);
     }
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    over_other = saved_over;
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: main_floor_shown_%c ok\n", 'a' + third);
+  }
+  // main_floor_order: (n) .. (p)
+  SEG(main_floor_order) {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    int saved_over = over_other;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    mf_atlas_corner_clear();
     // (n) drawn in part, the floor over the parts alone: a capsule's state and bare words' easing paused only where all
     // of what of them shows is within the parts; one showing past them (drawn there as it was) eases on, never paused
     {
@@ -10753,7 +10801,7 @@ int main(int argc, char **argv) {
     over_other = saved_over;
     cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
     glass_forget(); canvas_lost();
-    if (failed == f0) printf("gles_render: main_floor ok\n");
+    if (failed == f0) printf("gles_render: main_floor_order ok\n");
   }
 
   // shift_rest_guard: glass moved a fraction of a pixel with all under it shown from its slot while it is off the pixel
