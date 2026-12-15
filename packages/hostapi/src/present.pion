@@ -131,7 +131,9 @@ pub struct PresentSample {
 /// a hit, one drawn whole a miss), and the kept frame's reason (the span's last miss, else its last hit): its code
 /// (`last_reason`, 0 a hit, gles_render.h's MB_SP_*), what it was about (`last_sub`, a uint32 whole: the failed
 /// preconditions' bits, the age, the area in thousandths...), the buffer's age (`last_age`, -1 not asked) and how many
-/// of the run's frames the surface showed (`last_shown`). -1 each where the host does not say.
+/// of the run's frames the surface showed (`last_shown`); and the misses by reason (`miss_*`, gles_render.h's
+/// MB_SP_PRECOND..MB_SP_UNION_AREA in its order). -1 each where the host does not say (the reasons alone -1 where a
+/// host says the rest but not them: an older one).
 
 #derive(Eq)
 pub struct SurfacePart {
@@ -141,12 +143,78 @@ pub struct SurfacePart {
   pub last_sub : Int64
   pub last_age : Int
   pub last_shown : Int
+  pub miss_precond : Int
+  pub miss_bad_rect : Int
+  pub miss_inst_kind : Int
+  pub miss_cur_area : Int
+  pub miss_glass_plan : Int
+  pub miss_run_key : Int
+  pub miss_age_fail : Int
+  pub miss_age_range : Int
+  pub miss_hist_invalid : Int
+  pub miss_union_area : Int
 }
 
 ///|
 /// None of it said.
 pub fn SurfacePart::unknown() -> SurfacePart {
-  SurfacePart::{ hits: -1, misses: -1, last_reason: -1, last_sub: -1L, last_age: -1, last_shown: -1 }
+  SurfacePart::{
+    hits: -1,
+    misses: -1,
+    last_reason: -1,
+    last_sub: -1L,
+    last_age: -1,
+    last_shown: -1,
+    miss_precond: -1,
+    miss_bad_rect: -1,
+    miss_inst_kind: -1,
+    miss_cur_area: -1,
+    miss_glass_plan: -1,
+    miss_run_key: -1,
+    miss_age_fail: -1,
+    miss_age_range: -1,
+    miss_hist_invalid: -1,
+    miss_union_area: -1,
+  }
+}
+
+///|
+/// The misses by reason in gles_render.h's order (MB_SP_PRECOND..MB_SP_UNION_AREA), -1 each where not said.
+pub fn SurfacePart::miss_by_reason(self : SurfacePart) -> FixedArray[Int] {
+  [
+    self.miss_precond, self.miss_bad_rect, self.miss_inst_kind, self.miss_cur_area, self.miss_glass_plan,
+    self.miss_run_key, self.miss_age_fail, self.miss_age_range, self.miss_hist_invalid, self.miss_union_area,
+  ]
+}
+
+///|
+/// A count of two spans summed, -1 (unknown) only where neither said it.
+fn part_count_add(a : Int, b : Int) -> Int {
+  if a < 0 {
+    b
+  } else if b < 0 {
+    a
+  } else {
+    a + b
+  }
+}
+
+///|
+/// `p` with the misses by reason of `a` and `b` summed (part_count_add each).
+fn part_reasons_added(p : SurfacePart, a : SurfacePart, b : SurfacePart) -> SurfacePart {
+  {
+    ..p,
+    miss_precond: part_count_add(a.miss_precond, b.miss_precond),
+    miss_bad_rect: part_count_add(a.miss_bad_rect, b.miss_bad_rect),
+    miss_inst_kind: part_count_add(a.miss_inst_kind, b.miss_inst_kind),
+    miss_cur_area: part_count_add(a.miss_cur_area, b.miss_cur_area),
+    miss_glass_plan: part_count_add(a.miss_glass_plan, b.miss_glass_plan),
+    miss_run_key: part_count_add(a.miss_run_key, b.miss_run_key),
+    miss_age_fail: part_count_add(a.miss_age_fail, b.miss_age_fail),
+    miss_age_range: part_count_add(a.miss_age_range, b.miss_age_range),
+    miss_hist_invalid: part_count_add(a.miss_hist_invalid, b.miss_hist_invalid),
+    miss_union_area: part_count_add(a.miss_union_area, b.miss_union_area),
+  }
 }
 
 ///|
@@ -156,7 +224,7 @@ pub fn SurfacePart::known(self : SurfacePart) -> Bool {
 }
 
 ///|
-/// Two spans as one: the hits and misses summed; the last frame's the later one's where it said any, but a miss
+/// Two spans as one: the hits and misses summed, and the misses by reason (one unknown: the other's); the last frame's the later one's where it said any, but a miss
 /// is never covered by hits after it (`self` missed, `b` only hit: `self`'s miss kept, so a span's trailing hits do not
 /// hide why the frames before them were drawn whole).
 pub fn SurfacePart::add(self : SurfacePart, b : SurfacePart) -> SurfacePart {
@@ -169,17 +237,25 @@ pub fn SurfacePart::add(self : SurfacePart, b : SurfacePart) -> SurfacePart {
   let hits = self.hits + b.hits
   let misses = self.misses + b.misses
   if self.misses > 0 && b.misses == 0 {
-    return { ..self, hits, misses }
+    return part_reasons_added({ ..self, hits, misses }, self, b)
   }
-  { ..b, hits, misses }
+  part_reasons_added({ ..b, hits, misses }, self, b)
 }
 
 ///|
-/// The surface's part of a host's doubles from `at` (SurfacePart's order, 6 of them; unknown where `a` is shorter or
-/// they are -1).
+/// The surface's part of a host's doubles from `at` (SurfacePart's order, 6 of them, then the misses by reason's 10;
+/// unknown where `a` is shorter or they are -1, the reasons alone where only they are: an older host's 6).
 fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
   if a.length() < at + 6 || a[at] < 0.0 {
     return SurfacePart::unknown()
+  }
+  let said = a.length() >= at + 16 && a[at + 6] >= 0.0
+  let r = fn(i : Int) -> Int {
+    if said {
+      a[at + 6 + i].to_int()
+    } else {
+      -1
+    }
   }
   SurfacePart::{
     hits: a[at].to_int(),
@@ -188,6 +264,16 @@ fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
     last_sub: a[at + 3].to_int64(),
     last_age: a[at + 4].to_int(),
     last_shown: a[at + 5].to_int(),
+    miss_precond: r(0),
+    miss_bad_rect: r(1),
+    miss_inst_kind: r(2),
+    miss_cur_area: r(3),
+    miss_glass_plan: r(4),
+    miss_run_key: r(5),
+    miss_age_fail: r(6),
+    miss_age_range: r(7),
+    miss_hist_invalid: r(8),
+    miss_union_area: r(9),
   }
 }
 
@@ -456,9 +542,10 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
 /// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
 /// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames), then the surface's part's six (SurfacePart's
-/// order). A host that fills the twelve alone has its stages read as unknown, one that leaves the GPU's -1 (Apple's) its
-/// GPU stages and sums, one that leaves the last six -1 (every host but Android's) its surface's part.
-pub let present_sample_slots : Int = 59
+/// order) and its misses by reason's ten. A host that fills the twelve alone has its stages read as unknown, one that
+/// leaves the GPU's -1 (Apple's) its GPU stages and sums, one that leaves the last sixteen -1 (every host but
+/// Android's) its surface's part, one that fills 59 alone (an older Android host) its misses by reason.
+pub let present_sample_slots : Int = 69
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
