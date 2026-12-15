@@ -3255,7 +3255,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       s.at_foot()
     }) && signals::untracked(follows)
     let opens_then = !explicit && self.tree.opens_in_sight(v.at) &&
-    (match self.tree.nodes[v.at].input.said {
+    (match self.tree.nodes[v.at].interact.input.said {
       Some(said) => said.expanded == Some(false)
       Option::None => false
     })
@@ -6613,7 +6613,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   // (alone: its own way from there)
                   // (alone: its own way from there)
                   _ => {
-                    (m.motion.come_off)()
+                    (m.interact.motion.come_off)()
                     st.come_mut().come_group = None
                     // (on a way its page said: that way's length still, from where it now sets out; else a Move's)
                     st.come_mut().come_ends = match st.come_spec() {
@@ -6682,7 +6682,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     }
                     let st = m.flex.style
                     if st.come_to() >= 1.0 {
-                      (m.motion.come_off)()
+                      (m.interact.motion.come_off)()
                       m.motion_mut().come_off = w.at_moment(st.come_ends(), fn() { come_done(tree, w, m) })
                       tree.hand_at_end(st.come_ends())
                     } else if m.left_at() >= 0.0 {
@@ -7243,7 +7243,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let seen_from = fn(v : View) {
     let is_curtain = collections::opt_map_or(v.live(), false, fn(m) { m.flex.style.come_curtain() is Some(_) })
-    let is_uncut = collections::opt_map_or(v.live(), false, fn(m) { m.motion.come_uncut })
+    let is_uncut = collections::opt_map_or(v.live(), false, fn(m) { m.interact.motion.come_uncut })
     // (the same view already seen so: nothing to do; another made at its index since, or one let go, replaced)
     match collections::ordered_map_get_mapkey(seen_on_way, v.at) {
       Some((o, _, was_c, was_u)) if o.alive() && o.id() == v.id() =>
@@ -7364,8 +7364,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     match collections::ordered_map_get_mapkey(slot_views, k) {
       Some(sv) if sv.live() is Some(m) && m.left_at() >= 0.0 => {
         m.flex.set_style_come_curtain(Some((run, idx)))
-        (m.motion.come_off)()
-        if m.motion.is_owned() { m.motion.come_off = come_off_none }
+        (m.interact.motion.come_off)()
+        if m.interact.motion.is_owned() { m.interact.motion.come_off = come_off_none }
         if collections::arr_iter(ways).any(fn(w) { w.0.at == sv.at }) {
           let left = collections::arr_filter(ways, fn(w) { w.0.at != sv.at })
           ways.clear()
@@ -7466,7 +7466,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let m : collections::OrderedMap[Int, FlipInWas] = collections::ordered_map_new()
     // (and across, where each stood and how wide its ground was drawn, and how round, as the change came)
     let round_of = fn(c : Int, n : Node, w : Double, h : Double) {
-      let r = match n.motion.flip_round {
+      let r = match n.interact.motion.flip_round {
         Some(r) => r
         Option::None => self.tree.handle(c).corners_drawn()
       }
@@ -7474,7 +7474,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let m_cap_1 = m; let round_of_cap = round_of; let self_cap_2 = self; ()
     let root = self.tree.nodes[v.at]
-    let root_h = root.flex.height - root.motion.flip_in.1
+    let root_h = root.flex.height - root.interact.motion.flip_in.1
     m.set(v.at, FlipInWas::{
       gen: root.gen(),
       x: 0.0,
@@ -7738,7 +7738,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       !signals::untracked(fn() { s.at_foot() }) &&
       jumped_at.v != at {
         let scroll_node = self.tree.nodes[held_node.v]
-        match scroll_node.motion.scroll_shown {
+        match scroll_node.interact.motion.scroll_shown {
           Some((_, sy_shown)) => {
             let (_, sy_now) = self.tree.scroll_off_now(scroll_node)
             sy_now - sy_shown
@@ -10254,9 +10254,9 @@ fn view_scrolls_window_ids_walk_1(m_cap_1 : collections::OrderedMap[Int, FlipInW
     guard n.placed() else { continue }
     let y = base + n.flex.top + off_y(n)
     let x = base_x + n.flex.left + off_x(n)
-    let (_, g, o, _) = n.motion.flip_in
+    let (_, g, o, _) = n.interact.motion.flip_in
     let h = if o != 1.0 { n.flex.height * o } else { n.flex.height - g }
-    let w = n.flex.width - n.motion.flip_across.1
+    let w = n.flex.width - n.interact.motion.flip_across.1
     m_cap_1.set(c, FlipInWas::{ gen: n.gen(), x: x, y: y, h: h, w: w, r: round_of_cap(c, n, w, h) })
     if o == 1.0 {
       view_scrolls_window_ids_walk_1(m_cap_1, round_of_cap, self_cap_2, c, y, x)
@@ -10277,8 +10277,8 @@ fn view_scrolls_window_ids_walk_2(laid_anew_cap : Bool, m_cap_2 : collections::O
       view_scrolls_window_ids_walk_2(laid_anew_cap, m_cap_2, put_cap, self_cap_3, c, base, held, base_x, held_x)
       continue
     }
-    let y = base + n.flex.top + off_y(n) - n.motion.flip_in.0
-    let x = base_x + n.flex.left + off_x(n) - n.motion.flip_across.0
+    let y = base + n.flex.top + off_y(n) - n.interact.motion.flip_in.0
+    let x = base_x + n.flex.left + off_x(n) - n.interact.motion.flip_across.0
     let h = n.flex.height
     // (what a pick leaving makes for what it shows now (pick_leave.pion) is drawn coming by its place's way
     // itself, held_scaled: not grown and faded in again here, the two at once)

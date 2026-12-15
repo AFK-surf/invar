@@ -341,7 +341,7 @@ test "joined: drawn as a host draws it, its content kept between frames, round t
   }
   ignore(corners_of_first())
   ignore(corners_of_first())
-  jt_check(tree.nodes[kids[0].at].content(tree) is Some(_), "its content kept")
+  jt_check(tree.nodes[kids[0].at].content(tree, kids[0].at) is Some(_), "its content kept")
   jt_check(corners_of_first() == Some((7.0, 0.0, 0.0, 7.0)), "kept, round the corners given it")
   tree.dispose()
 }
@@ -619,7 +619,7 @@ test "between, joined: a holder let go, parked and retired or not, says nothing 
   let parked = parked_at[0]
   t.root().park(parked)
   parked.retire_parked()
-  jt_check(t.holder_specs.length() == 1 && !t.nodes[parked.at].input.bit(input_holder), "parked and retired: its spec gone")
+  jt_check(t.holder_specs.length() == 1 && !t.nodes[parked.at].interact.input.bit(input_holder), "parked and retired: its spec gone")
   t.drain_parked_garbage()
   // (a node holding nothing let go: the other holder kept)
   plain_on.set(false)

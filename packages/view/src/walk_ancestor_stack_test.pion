@@ -286,7 +286,7 @@ test "walk ancestor stack: a list's rows on the grid, grown rows' put taken back
   let rows_of = [row1.v, row1.v, row2.v]
   let ways : Array[(Double, Double, Double, Double)] = []
   for id in flips {
-    ways.push(tree.nodes[id.at].motion.flip_in)
+    ways.push(tree.nodes[id.at].interact.motion.flip_in)
     tree.nodes[id.at].set_flip_in((0.0, 0.0, 1.0, 0.0))
   }
   let still = was_collect(tree, offsets~)

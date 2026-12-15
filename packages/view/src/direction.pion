@@ -499,7 +499,7 @@ fn Tree::dir_is_rtl_at(self : Tree, at : Int, gen : Int) -> Bool {
 /// Whether it lays what it holds across, followed (what reads it worked out again as View::row says otherwise).
 fn View::row_now(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  let s = match n.input.extra.row_cell {
+  let s = match n.interact.input.extra.row_cell {
     Some(s) => s
     Option::None => {
       let s = signals::signal(
@@ -610,7 +610,7 @@ fn View::words_dir_follow(self : View) -> Unit {
   self.bind(.WordsDir, Live::By(fn() { self.dir_is_rtl() }), .Both, fn(rtl) {
     let n = self.tree.nodes[self.at]
     if n.look.words_rtl() != rtl {
-      n.set_look_words_rtl(self.tree, rtl)
+      n.set_look_words_rtl(self.tree, self.at, rtl)
       self.words_told()
     }
   })

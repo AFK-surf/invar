@@ -37,7 +37,7 @@ fn View::along_row_said(slot : View, along_row : Bool, at_once : Bool, kind : St
 fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
   let s = n.parent()
-  guard s >= 0 && self.nodes[s].slot() && self.nodes[s].input.bit(input_along_row) else { return false }
+  guard s >= 0 && self.nodes[s].slot() && self.nodes[s].interact.input.bit(input_along_row) else { return false }
   if n.flex.style.position() == flex::PositionType::Absolute || n.flex.style.grow > 0.0 {
     return false
   }

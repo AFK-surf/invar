@@ -15,7 +15,7 @@ fn Tree::on_own_way(self : Tree, q : Int, t : Double) -> Bool {
   if come_e == come_e && come_e > t {
     return true
   }
-  match n.motion.moved_ends {
+  match n.interact.motion.moved_ends {
     Some(ends) if ends(n.flex.width, n.flex.height) > t => return true
     _ => ()
   }
@@ -23,7 +23,7 @@ fn Tree::on_own_way(self : Tree, q : Int, t : Double) -> Bool {
     Some(ends) if signals::untracked(ends) > t => return true
     _ => ()
   }
-  if n.motion.lift is Some(_) {
+  if n.interact.motion.lift is Some(_) {
     for f in self.flights {
       if f.node.at == q && f.start + f.dur > t {
         return true

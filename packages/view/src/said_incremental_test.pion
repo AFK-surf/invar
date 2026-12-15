@@ -398,8 +398,8 @@ test "said_pass: a change of how a row is drawn alone goes through nothing read 
     f()
     d.tree.frame(1280.0, 4000.0, now=now)
     // (nothing of what is read out marked: the walk stops at the root)
-    debug_assert(d.tree.nodes[0].said_rev() <= d.tree.said_seen, "\{what}: the root marked as read out again")
-    debug_assert(d.tree.nodes[d.row_at[517]].own_rev() <= d.tree.said_seen, "\{what}: the row marked as all it holds read out again")
+    debug_assert(d.tree.said_tracked() && d.tree.said_rev_at(0) <= d.tree.said_seen, "\{what}: the root marked as read out again")
+    debug_assert(d.tree.own_rev_at(d.row_at[517]) <= d.tree.said_seen, "\{what}: the row marked as all it holds read out again")
     let inc = said_pass_matches_whole(d, what, now)
     debug_assert(inc.length() == 0, "\{what}: \{inc.length()} read out again, none should be: \{said_ats(inc) |> said_ints}")
     now = now + 16.0

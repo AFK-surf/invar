@@ -41,22 +41,24 @@ test "view node compact: each packed count of a node is written alone, the -1 de
   let n = t.nodes[held[0].at]
   compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1 && n.drag_said() == 0, "made")
   let at = held[0].at
-  compact_check(n.self_at() == at && n.draw_id() == held[0].id(), "its own index beside its inputs")
+  compact_check(n.draw_id_at(at) == held[0].id() && !n.has_inputs_in(), "its id at its index, holding no inputs")
   // (scroll_held is its extra input part's: -1 written where it has none makes none)
   n.set_scroll_held(-1)
-  compact_check(!n.input.is_owned() && !n.input.extra_owned(), "scroll_held -1 makes no input part")
+  compact_check(!n.interact.input.is_owned() && !n.interact.input.extra_owned(), "scroll_held -1 makes no input part")
   for v in compact_ints {
-    n.set_own_rev(0)
+    n.set_drawn_rev(0)
     n.set_walked_gen(-1)
-    n.set_own_rev(v)
-    compact_check(n.walked_gen() == -1 && n.own_rev() == v, "own_rev \{v} beside walked_gen -1")
+    n.set_drawn_rev(v)
+    compact_check(n.walked_gen() == -1 && n.drawn_rev() == v, "drawn_rev \{v} beside walked_gen -1")
     n.set_walked_gen(v)
-    compact_check(n.walked_gen() == v && n.own_rev() == v, "walked_gen \{v}")
+    compact_check(n.walked_gen() == v && n.drawn_rev() == v, "walked_gen \{v}")
+    n.set_drawn_rev(-1)
+    compact_check(n.walked_gen() == v && n.drawn_rev() == -1, "drawn_rev -1 beside walked_gen \{v}")
     n.set_scroll_held(-1)
     n.set_inputs_in(v)
-    compact_check(n.inputs_in() == v && n.scroll_held() == -1 && n.self_at() == at, "inputs_in \{v} beside self_at")
+    compact_check(n.inputs_in() == v && n.scroll_held() == -1 && n.has_inputs_in() == (v > 0), "inputs_in \{v}, its mark beside it")
     n.set_scroll_held(v)
-    compact_check(n.inputs_in() == v && n.scroll_held() == v && n.self_at() == at, "scroll_held \{v} apart from inputs_in")
+    compact_check(n.inputs_in() == v && n.scroll_held() == v && n.draw_id_at(at) == held[0].id(), "scroll_held \{v} apart from inputs_in")
     n.set_unwalked_from(-1)
     n.set_drag_said(v)
     compact_check(n.unwalked_from() == -1 && n.drag_said() == v, "drag_said \{v} beside unwalked_from -1")
@@ -64,27 +66,30 @@ test "view node compact: each packed count of a node is written alone, the -1 de
     // (any negative is none: -1 read back)
     let unwalked = if v < 0 { -1 } else { v }
     compact_check(n.unwalked_from() == unwalked && n.drag_said() == v, "unwalked_from \{v}")
-    n.set_said_rev(-1)
-    n.set_drawn_rev(v)
-    compact_check(n.drawn_rev() == v && n.said_rev() == -1, "drawn_rev \{v} beside said_rev -1")
-    n.set_said_rev(v)
-    compact_check(n.drawn_rev() == v && n.said_rev() == v, "said_rev \{v}")
-    n.set_words_rev(-1)
-    n.set_kids_rev(v)
-    compact_check(n.words_rev() == -1 && n.kids_rev() == v, "kids_rev \{v} beside words_rev -1")
-    n.set_words_rev(v)
-    compact_check(n.words_rev() == v && n.kids_rev() == v, "words_rev \{v}")
+    // (what is read out of it changed: its tree's side table, two counts to a word)
+    t.set_said_rev_at(at, -1)
+    t.set_own_rev_at(at, v)
+    compact_check(t.said_rev_at(at) == -1 && t.own_rev_at(at) == v, "own_rev \{v} beside said_rev -1")
+    t.set_said_rev_at(at, v)
+    compact_check(t.said_rev_at(at) == v && t.own_rev_at(at) == v, "said_rev \{v}")
+    t.set_words_rev_at(at, -1)
+    t.set_kids_rev_at(at, v)
+    compact_check(t.words_rev_at(at) == -1 && t.kids_rev_at(at) == v, "kids_rev \{v} beside words_rev -1")
+    t.set_words_rev_at(at, v)
+    compact_check(t.words_rev_at(at) == v && t.kids_rev_at(at) == v, "words_rev \{v}")
+    compact_check(t.said_rev_at(at) == v && t.own_rev_at(at) == v, "its other word kept")
   }
   n.set_walked_gen(-1)
-  n.set_own_rev(0)
+  t.set_own_rev_at(at, 0)
   n.set_inputs_in(0)
+  compact_check(!n.has_inputs_in(), "none held: its mark clear")
   n.set_scroll_held(-1)
   n.set_unwalked_from(-1)
   n.set_drag_said(0)
   n.set_drawn_rev(0)
-  n.set_said_rev(0)
-  n.set_words_rev(0)
-  n.set_kids_rev(0)
+  t.set_said_rev_at(at, 0)
+  t.set_words_rev_at(at, 0)
+  t.set_kids_rev_at(at, 0)
   t.dispose()
 }
 
@@ -127,9 +132,9 @@ test "view node compact: the one-bit marks past bit 21 are set and cleared alone
   n.set_inert(true)
   compact_check((n.draw_flags & all) == all, "every mark set")
   n.set_draw_flag(content_ready | content_seen | content_focused, true)
-  n.cache_content(t, n.materialize_content(0L, 0))
-  n.clear_content(t)
-  compact_check(n.content(t) is None && (n.draw_flags & content_flags) == 0L, "content cleared")
+  n.cache_content(t, held[0].at, n.materialize_content(held[0].at, 0L, 0))
+  n.clear_content(t, held[0].at)
+  compact_check(n.content(t, held[0].at) is None && (n.draw_flags & content_flags) == 0L, "content cleared")
   compact_check(
     n.leave_told() &&
     n.slot() &&
@@ -193,10 +198,12 @@ test "view node compact: the marks are counted where they were (out, inert, host
   n.set_inputs_in(3)
   n.set_unwalked_from(9)
   n.set_drawn_rev(5)
-  n.set_said_rev(6)
-  n.set_words_rev(7)
-  n.set_kids_rev(8)
-  n.set_own_rev(4)
+  // (what is read out of it tracked, as a screen reader asked: its revisions in its tree's side table)
+  t.said_tracking = true
+  t.set_said_rev_at(id.at, 6)
+  t.set_words_rev_at(id.at, 7)
+  t.set_kids_rev_at(id.at, 8)
+  t.set_own_rev_at(id.at, 4)
   shown.set(false)
   t.frame(200.0, 200.0, now=16.0)
   compact_check(!n.is_live(), "let go")
@@ -204,16 +211,25 @@ test "view node compact: the marks are counted where they were (out, inert, host
   shown.set(true)
   t.frame(200.0, 200.0, now=32.0)
   let again = ids[ids.length() - 1]
-  compact_check(again.at == id.at && again.gen != id.gen && n.draw_id() == again, "the same slot made again")
+  compact_check(again.at == id.at && again.gen != id.gen && n.draw_id_at(id.at) == again, "the same slot made again")
   compact_check(!n.out() && !n.inert() && !n.hosted() && !n.leave_told() && !n.coming() && !n.slot(), "marks wiped")
   compact_check(!n.boxes_due() && !n.look_due() && n.left_at() < 0.0, "due marks wiped")
-  compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1, "counts as made")
-  compact_check(n.self_at() == id.at && n.words == "old", "its own index kept, its words its new node's")
-  compact_check(n.content(t) is None && n.motion.scroll_off is None && n.drawn_box() == zero4 && n.owner() is None, "nothing of the old node")
+  compact_check(n.inputs_in() == 0 && !n.has_inputs_in() && n.scroll_held() == -1 && n.unwalked_from() == -1, "counts as made")
+  compact_check(
+    // (wiped as made: only what its new node was marked with since, none of its last node's 6, 7, 8 and 4)
+    t.said_revs < 4 &&
+    t.said_rev_at(id.at) <= t.said_revs &&
+    t.words_rev_at(id.at) <= t.said_revs &&
+    t.kids_rev_at(id.at) <= t.said_revs &&
+    t.own_rev_at(id.at) <= t.said_revs,
+    "what is read out of it as made",
+  )
+  compact_check(n.draw_id_at(id.at) == again && n.words == "old", "its id at its index, its words its new node's")
+  compact_check(n.content(t, id.at) is None && n.interact.motion.scroll_off is None && n.drawn_box() == zero4 && n.owner() is None, "nothing of the old node")
   compact_check(t.perf_aux().pressless_marks == pressless && t.perf_aux().wheel_block_marks == wheel, "nothing counted for the new one")
   t.dispose()
-  for k in t.nodes {
-    compact_check(!k.is_live() && k.owner() is None && k.content(t) is None, "a tree let go holds no scope and no content")
+  for i, k in t.nodes {
+    compact_check(!k.is_live() && k.owner() is None && k.content(t, i) is None, "a tree let go holds no scope and no content")
   }
   compact_check(shared_defaults_untouched(), "nothing shared written")
 }
@@ -251,7 +267,7 @@ test "view node compact: Tree::inputs_told_each drops what changed in place wher
   t.inputs_mark_within(b)
   t.inputs_told_each()
   compact_check(t.inputs_in.is_empty(), "the change told")
-  match t.nodes[b].input.extra.input_cell {
+  match t.nodes[b].interact.input.extra.input_cell {
     Some(s) => compact_check(!s.untracked(), "b told it takes no input")
     None => compact_check(false, "b's cell kept")
   }

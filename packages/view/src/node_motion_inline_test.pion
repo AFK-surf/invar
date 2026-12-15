@@ -30,7 +30,7 @@ fn nmi_same_s(a : Option[Double], b : Option[Double]) -> Bool {
 }
 
 fn nmi_unowned(n : Node) -> Bool {
-  !n.motion.is_owned() && physical_equal(n.motion, no_node_motion)
+  !n.interact.motion.is_owned() && physical_equal(n.interact.motion, no_node_motion)
 }
 
 fn nmi_node(make : (View) -> Unit) -> (Tree, Node) {
@@ -103,7 +103,7 @@ test "node motion inline: -0.0, NaN and any other value go to the motion part, r
   nmi_check(nmi_unowned(n) && n.shrink_said_pos(), "1.0 in the marks")
   for v in nmi_odd {
     n.set_shrink_said(Some(v))
-    nmi_check(n.motion.is_owned() && n.said_mode(node_shrink_said_shift) == 3, "shrink \{v}: kept in the motion part")
+    nmi_check(n.interact.motion.is_owned() && n.said_mode(node_shrink_said_shift) == 3, "shrink \{v}: kept in the motion part")
     nmi_check(nmi_same_s(n.shrink_said(), Some(v)), "shrink \{v} bit for bit")
     nmi_check(n.shrink_said_pos() == (v > 0.0), "shrink \{v} gives way")
     n.set_min_w_said(Some(Some(v)))
@@ -126,11 +126,11 @@ test "node motion inline: -0.0, NaN and any other value go to the motion part, r
     n.set_shrink_said(inline_shrinks[i])
     n.set_min_w_said(inline_ws[i])
     n.set_max_w_said(inline_ws[i])
-    nmi_check(n.motion.shrink_said is None && n.motion.min_w_said is None && n.motion.max_w_said is None, "\{i}: motion part cleared")
+    nmi_check(n.interact.motion.shrink_said is None && n.interact.motion.min_w_said is None && n.interact.motion.max_w_said is None, "\{i}: motion part cleared")
     nmi_check(nmi_same_s(n.shrink_said(), inline_shrinks[i]), "\{i}: shrink back")
     nmi_check(nmi_same_w(n.min_w_said(), inline_ws[i]) && nmi_same_w(n.max_w_said(), inline_ws[i]), "\{i}: widths back")
   }
-  nmi_check(n.motion.is_owned() && n.motion.holds_defaults(), "the motion part holds the defaults again")
+  nmi_check(n.interact.motion.is_owned() && n.interact.motion.holds_defaults(), "the motion part holds the defaults again")
   t.dispose()
 }
 

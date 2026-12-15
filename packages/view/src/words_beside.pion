@@ -224,6 +224,6 @@ fn Tree::words_over_padding(self : Tree, at : Int, n : Node, out : Array[String]
       }
       q = m.parent()
     }
-    check_across(Content::{ ..n.read_content(self), id, w: n.flex.width, h: n.flex.height }, out)
+    check_across(Content::{ ..n.read_content(self, at), id, w: n.flex.width, h: n.flex.height }, out)
   }
 }

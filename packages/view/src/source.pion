@@ -111,10 +111,10 @@ pub fn Tree::topmost_at(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, alpha, s, _, _) {
     if alpha > 0.01 {
       let n0 = self.nodes[node_at]
-      let cw = n0.drawn_w(self)
-      let ch = n0.drawn_h(self)
+      let cw = n0.drawn_w(self, node_at)
+      let ch = n0.drawn_h(self, node_at)
       if x >= cx && y >= cy && x < cx + cw * s && y < cy + ch * s && self.node_draws_at(node_at) {
-        found.v = Some(n0.drawn_id(self))
+        found.v = Some(n0.drawn_id(self, node_at))
       }
     }
     false
@@ -233,15 +233,15 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     let n = nodes[node_at]
     if alpha <= 0.01 ||
     n.hosted() ||
-    (n.points_only() && n.input.extra.hold_only is Option::None) ||
-    (n.input.on_press is Option::None && n.input.extra.on_drag is Option::None) ||
-    n.input.bit(input_as_ground) ||
+    (n.points_only() && n.interact.input.extra.hold_only is Option::None) ||
+    (n.interact.input.on_press is Option::None && n.interact.input.extra.on_drag is Option::None) ||
+    n.interact.input.bit(input_as_ground) ||
     self.pressless_at(node_at) {
       return false
     }
-    let (id, cw, ch) = match n.content(self) {
+    let (id, cw, ch) = match n.content(self, node_at) {
       Some(c) => (c.id, c.w, c.h)
-      None => (n.draw_id(), n.lw, n.lh)
+      None => (n.draw_id_at(node_at), n.lw, n.lh)
     }
     let b = (cx, cy, cx + cw * s, cy + ch * s)
     let (bx0, by0, bx1, by1) = self.input_bounds(id)

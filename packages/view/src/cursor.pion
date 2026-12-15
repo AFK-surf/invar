@@ -85,7 +85,7 @@ pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : Strin
   n.prop_stop(Prop::Cursor.ord())
   let set = fn(c : Option[Cursor]) {
     guard self.live() is Some(n) else { return }
-    if n.input.cursor() != c {
+    if n.interact.input.cursor() != c {
       n.set_cursor(c)
       // (a still pointer over it shown it anew at once, what hosts the tree told (Tree::on_cursor: ui's
       // view_cursor_tell): nothing drawn for a shape, no frame asked; what the host reads to tell it follows nothing
@@ -122,14 +122,14 @@ fn role_is_interactive(role : Role) -> Bool {
 pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
   guard self.alive_id(id) else { return Cursor::Arrow }
   let n = self.nodes[id.at]
-  match n.input.cursor() {
+  match n.interact.input.cursor() {
     Some(c) => c
     Option::None => {
-      let interactive_role = match n.input.said {
-        Some(s) if !n.input.bit(input_as_ground) => role_is_interactive(s.role)
+      let interactive_role = match n.interact.input.said {
+        Some(s) if !n.interact.input.bit(input_as_ground) => role_is_interactive(s.role)
         _ => false
       }
-      if (n.input.on_press is Some(_) || interactive_role) && !n.points_only() && self.takes_presses(id) {
+      if (n.interact.input.on_press is Some(_) || interactive_role) && !n.points_only() && self.takes_presses(id) {
         self.pressed_shape()
       } else {
         Cursor::Arrow
@@ -179,5 +179,5 @@ pub fn View::as_ground(self : View) -> View {
 ///|
 /// Whether node `id` is a ground, no control (View::as_ground); none gone is.
 pub fn Tree::is_ground(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].input.bit(input_as_ground)
+  self.alive_id(id) && self.nodes[id.at].interact.input.bit(input_as_ground)
 }

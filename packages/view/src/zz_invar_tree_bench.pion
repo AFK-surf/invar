@@ -163,7 +163,7 @@ fn tree_bench_paint(tree : Tree, cull : Bool, scalar~ : Bool = false) -> Int {
   let visit = fn(_ : Int, _ : Int, c : Content, _ : Double, y : Double, _ : Double, scale : Double, _ : Double, _ : Double) -> Bool {
     visited += 1
     let n = tree.nodes[c.id.at]
-    cull && n.input.on_press is Some(_) && (y + c.h * scale <= 0.0 || y >= 800.0)
+    cull && n.interact.input.on_press is Some(_) && (y + c.h * scale <= 0.0 || y >= 800.0)
   }
   if scalar {
     tree.each_drawn_paint_ord(visit, draws_at=fn(_, _, draws_any) { draws_any }, draws_rev=0, offsets=fn(_) { true })
@@ -207,7 +207,7 @@ bench "view content culled paint after a drawability change (scalar predicate)" 
   black_box(tree_bench_paint(tree, true, scalar=true))
   let mut row = 0
   for at in tree.order {
-    if tree.nodes[at].input.on_press is Some(_) {
+    if tree.nodes[at].interact.input.on_press is Some(_) {
       row = at
       break
     }
@@ -215,7 +215,7 @@ bench "view content culled paint after a drawability change (scalar predicate)" 
   let mut shaded = false
   bench_loop {
     shaded = !shaded
-    tree.nodes[row].set_look_ground(tree, if shaded { 0x102030ffL } else { 0L })
+    tree.nodes[row].set_look_ground(tree, row, if shaded { 0x102030ffL } else { 0L })
     tree.made_again(row)
     black_box(tree_bench_paint(tree, true, scalar=true))
   }
@@ -314,7 +314,7 @@ fn prune_fixture() -> Tree {
 }
 
 fn prune_row(tree : Tree, at : Int, y : Double) -> Bool {
-  y >= 250.0 && tree.nodes[at].input.on_press is Some(_)
+  y >= 250.0 && tree.nodes[at].interact.input.on_press is Some(_)
 }
 
 bench "view 42k hosted selection empty" {

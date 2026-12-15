@@ -25,7 +25,7 @@ pub enum DropOn {
 /// Shut where the one there is under a modal layer it is not in. None where nothing is.
 fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  match n.content(self) {
+  match n.content(self, at) {
     Some(c) => c.draws()
     Option::None => {
       let l = n.look
@@ -54,9 +54,9 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
   let found : signals::Ref[Option[DropOn]] = signals::ref_new(Option::None)
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, a, s, _, _) {
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id(self)
-    let cw = n0.drawn_w(self)
-    let ch = n0.drawn_h(self)
+    let cid = n0.drawn_id(self, node_at)
+    let cw = n0.drawn_w(self, node_at)
+    let ch = n0.drawn_h(self, node_at)
     if a <= 0.01 || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
       return false
     }
@@ -66,7 +66,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
     let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
     // (a gesture answering a hold alone, or what takes no press of itself (said to take none, a button's icon, a page
     // going back; leaving; not laid out; in its bones): as were it not there, as for a press, what is under it found)
-    if n.input.extra.hold_only is Some(_) || self.pressless_own_at(cid.at) {
+    if n.interact.input.extra.hold_only is Some(_) || self.pressless_own_at(cid.at) {
       return false
     }
     if n.hosted() {
@@ -78,7 +78,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
       } else if self.takes_here_mode(n, lx, ly, cw, ch, at, tracked=false) {
         found.v = Some(DropOn::OnOld(cid))
       }
-    } else if self.node_draws_at(node_at) || n.input.on_press is Some(_) || n.input.extra.on_drag is Some(_) {
+    } else if self.node_draws_at(node_at) || n.interact.input.on_press is Some(_) || n.interact.input.extra.on_drag is Some(_) {
       found.v = Some(if self.allows_at(cid.at) { DropOn::OnNode(cid) } else { DropOn::Shut(cid) })
     }
     false

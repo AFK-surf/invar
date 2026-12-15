@@ -645,7 +645,7 @@ fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
     Some(Some(w)) => Some(w)
     _ => None
   }
-  if ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within() {
+  if ((one_line || n.interact.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.interact.motion.max_w_within() {
     match said {
       Some(w) => .Within(w)
       None => .Pct(100.0)
@@ -664,7 +664,7 @@ fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
 fn vhz_ref_give_way(t : Tree, at : Int) -> flex::Dim {
   let n = t.nodes[at]
   match n.min_w_said() {
-    Some(Some(w)) => if n.motion.min_w_within() { .Within(w) } else { .Pt(w) }
+    Some(Some(w)) => if n.interact.motion.min_w_within() { .Within(w) } else { .Pt(w) }
     _ => .Auto
   }
 }

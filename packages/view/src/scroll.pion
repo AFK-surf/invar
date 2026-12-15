@@ -2209,7 +2209,7 @@ fn View::keyboard_cover(self : View) -> Double {
 /// Whether node `id` holds a page's list's rows (View::scrolls as a list, Scroll::list): each of what it holds is a row,
 /// whose place is the list's, moved as the list moves it (what grows above kept where it is drawn: Scroll::grew_above).
 pub fn Tree::holds_rows(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].input.bit(input_list_rows)
+  self.alive_id(id) && self.nodes[id.at].interact.input.bit(input_list_rows)
 }
 
 ///|
@@ -2340,7 +2340,7 @@ pub fn Tree::scrolls_now(self : Tree, id : NodeId) -> Bool {
   n.scroll_held() < self.nodes.length() &&
   self.nodes[n.scroll_held()].is_live() &&
   // (the way it scrolls alone: up and down, or across, Scroll::across)
-  (if n.motion.scroll_across() {
+  (if n.interact.motion.scroll_across() {
     self.nodes[n.scroll_held()].flex.width - n.flex.width
   } else {
     self.nodes[n.scroll_held()].flex.height - n.flex.height

@@ -15,13 +15,13 @@ fn targets_whole(t : Tree) -> Array[Target] {
       t.each_drawn_scaled(fn(c : Content, cx : Double, cy : Double, _o : Double, s : Double) {
         if t.finger_on(c, cx, cy, s, x, y, at, tracked=false) {
           let n = t.nodes[c.id.at]
-          if n.input.extra.on_drag is Some(_) && n.input.extra.claims is None {
+          if n.interact.input.extra.on_drag is Some(_) && n.interact.input.extra.claims is None {
             found.push(Target::Dragged(c.id))
-          } else if n.input.on_press is Some(_) {
+          } else if n.interact.input.on_press is Some(_) {
             found.push(Target::Pressed(c.id))
           } else if n.hosted() {
             found.push(Target::Hosted(c.id))
-          } else if n.input.bit(input_top_row) {
+          } else if n.interact.input.bit(input_top_row) {
             found.push(Target::TopRow(c.id))
           }
         }
@@ -59,7 +59,7 @@ fn assert_targets_eq(a : Array[Target], b : Array[Target], label : String) -> Un
 
 fn count_inputs_in(t : Tree, at : Int) -> Int {
   let n = t.nodes[at]
-  let mut c = if n.input.bit(input_inputs_own) { 1 } else { 0 }
+  let mut c = if n.interact.input.bit(input_inputs_own) { 1 } else { 0 }
   for k in n.kids() {
     c = c + count_inputs_in(t, k)
   }

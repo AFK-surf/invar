@@ -68,7 +68,7 @@ pub fn View::drawn_clear_while(self : View, by : View, into on : Live[Bool]) -> 
   let set = fn(v : Bool) {
     guard self.live() is Some(n) else { return }
     let now = if v { Some(by.id()) } else { Option::None }
-    if n.input.extra.drawn_clear != now {
+    if n.interact.input.extra.drawn_clear != now {
       self.tree.drawn_clear_set(n, now)
       // (drawn otherwise: painted again)
       self.tree.draws_rev = self.tree.draws_rev + 1

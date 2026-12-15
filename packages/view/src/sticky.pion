@@ -161,7 +161,7 @@ pub fn Tree::sticky_room_of(self : Tree, id : NodeId) -> Option[NodeId] {
   let mut j = n.parent()
   while j >= 0 {
     let jn = self.nodes[j]
-    if jn.motion.scroll_off is Some(_) {
+    if jn.interact.motion.scroll_off is Some(_) {
       let room = jn.parent()
       guard room >= 0 && self.nodes[room].is_live() else { return Option::None }
       return Some(NodeId::{ at: room, gen: self.nodes[room].gen() })
@@ -237,7 +237,7 @@ fn Tree::section_slot_of(self : Tree, at : Int, stop_at_scroll? : Bool) -> Optio
       Some((gen, held_at, key)) if gen == n.gen() => return Some((i, held_at, key))
       _ => ()
     }
-    if stop_at_scroll && n.motion.scroll_off is Some(_) {
+    if stop_at_scroll && n.interact.motion.scroll_off is Some(_) {
       return Option::None
     }
     i = n.parent()
@@ -358,7 +358,7 @@ fn Tree::sticky_dy_at(self : Tree, i : Int, at : Int, n : Node, y : Double, s : 
           _ => ()
         }
       }
-      if self.nodes[jat].motion.scroll_off is Some(_) {
+      if self.nodes[jat].interact.motion.scroll_off is Some(_) {
         break
       }
       j = self.order_holder[j]
@@ -398,7 +398,7 @@ fn Tree::sticky_dy_plain_arrays(self : Tree, i : Int, at : Int, n : Node, y : Do
         _ => ()
       }
     }
-    if self.nodes[jat].motion.scroll_off is Some(_) {
+    if self.nodes[jat].interact.motion.scroll_off is Some(_) {
       break
     }
     j = self.order_holder[j]
@@ -450,7 +450,7 @@ fn Tree::sticky_dy_plain_stack(
         _ => ()
       }
     }
-    if self.nodes[jat].motion.scroll_off is Some(_) {
+    if self.nodes[jat].interact.motion.scroll_off is Some(_) {
       break
     }
     j = self.order_holder[j]

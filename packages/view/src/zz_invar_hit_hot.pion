@@ -61,8 +61,8 @@ fn Tree::out_set(self : Tree, n : Node, v : Bool) -> Unit {
 ///|
 /// Node `n`'s `drawn_clear` (what it is drawn clear of, View::drawn_clear_of), counted.
 fn Tree::drawn_clear_set(self : Tree, n : Node, v : Option[NodeId]) -> Unit {
-  let old = n.input.extra.drawn_clear
-  if v is Some(_) || n.input.is_owned() {
+  let old = n.interact.input.extra.drawn_clear
+  if v is Some(_) || n.interact.input.is_owned() {
     n.set_drawn_clear(v)
   }
   if n.is_live() && old != v {
@@ -99,8 +99,8 @@ fn Tree::drawn_clear_none_of(self : Tree, by : NodeId) -> Bool {
 /// (0 to 3): it hosts an old view, lets a wheel through (View::wheel_passes), is a top row (View::moves_window).
 fn Node::wheel_block_marks(self : Node) -> Int {
   (if self.hosted() { 1 } else { 0 }) +
-  (if self.input.bit(input_wheel_passes) { 1 } else { 0 }) +
-  (if self.input.bit(input_top_row) { 1 } else { 0 })
+  (if self.interact.input.bit(input_wheel_passes) { 1 } else { 0 }) +
+  (if self.interact.input.bit(input_top_row) { 1 } else { 0 })
 }
 
 ///|
@@ -124,7 +124,7 @@ fn Tree::hosted_set(self : Tree, n : Node, v : Bool) -> Unit {
 ///|
 /// Node `n`'s input bit `b` (input_wheel_passes or input_top_row), counted.
 fn Tree::wheel_block_bit_set(self : Tree, n : Node, b : Int64, v : Bool) -> Unit {
-  let was = n.input.bit(b)
+  let was = n.interact.input.bit(b)
   if was == v {
     return
   }
@@ -149,15 +149,15 @@ fn Tree::wheel_plain_dfs_walks(self : Tree) -> Int {
 
 ///|
 /// Live node `n` about to die: its marks counted no more (they stay on it, read of a dead node as ever).
-fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
+fn Tree::hot_marks_dead(self : Tree, at : Int, n : Node) -> Unit {
   guard n.is_live() else { return }
   self.pressless_marks_add(-n.pressless_marks())
   self.wheel_block_marks_add(-n.wheel_block_marks())
-  if n.input.extra.drawn_clear is Some(_) {
-    drawn_clear_count(self.perf_aux(), n.input.extra.drawn_clear, -1)
+  if n.interact.input.extra.drawn_clear is Some(_) {
+    drawn_clear_count(self.perf_aux(), n.interact.input.extra.drawn_clear, -1)
   }
-  if n.input.extra.on_wheel is Some(_) {
-    self.wheel_node_dead(n.draw_id())
+  if n.interact.input.extra.on_wheel is Some(_) {
+    self.wheel_node_dead(n.draw_id_at(at))
   }
 }
 
@@ -169,10 +169,10 @@ fn Node::hot_marks_reborn(self : Node) -> Unit {
   self.set_inert(false)
   self.set_out(false)
   self.set_hosted(false)
-  if self.input.is_owned() {
-    if self.input.extra_owned() { self.input.extra.drawn_clear = Option::None }
-    self.input.set_bit(input_wheel_passes, false)
-    self.input.set_bit(input_top_row, false)
+  if self.interact.input.is_owned() {
+    if self.interact.input.extra_owned() { self.interact.input.extra.drawn_clear = Option::None }
+    self.interact.input.set_bit(input_wheel_passes, false)
+    self.interact.input.set_bit(input_top_row, false)
   }
 }
 
@@ -259,7 +259,7 @@ fn Tree::wheel_marks_now(self : Tree) -> Int {
   let mut w = 0
   for k in 0..<ws.length() {
     let id = ws[k]
-    guard self.alive_id(id) && (self.nodes[id.at].input.extra.on_wheel is Some(_) || self.wheel_sweep_has(id)) else { continue }
+    guard self.alive_id(id) && (self.nodes[id.at].interact.input.extra.on_wheel is Some(_) || self.wheel_sweep_has(id)) else { continue }
     { ws[w] = id }
     w = w + 1
     let mut i = id.at
