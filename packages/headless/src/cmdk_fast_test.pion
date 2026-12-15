@@ -1,0 +1,116 @@
+import "utf16"
+
+// Reference the original scalar and folding path, bypassing the rejection test.
+fn cmdk_reference_input(text : String) -> (Array[Int], Array[Int]) {
+  let raw : Array[Int] = []
+  let folded : Array[Int] = []
+  for ch in utf16::scalars(text) {
+    let c = ch.to_int()
+    raw.push(c)
+    folded.push(if c >= 65 && c <= 90 { c + 32 } else if score_space(c) { 32 } else { c })
+  }
+  (raw, folded)
+}
+
+fn cmdk_reference_score(words : String, query : String) -> Double {
+  let (s, ls) = cmdk_reference_input(words)
+  let (a, la) = cmdk_reference_input(query)
+  let memo = FixedArray::make((s.length() + 1) * (a.length() + 1), -1.0)
+  score_inner(s, a, ls, la, 0, 0, memo)
+}
+
+test "cmdk scalar folding and fast rejection agree bit for bit with unrestricted scoring" {
+  let samples = [
+    "", "a", "A", "Aa", "ab", "ba", "abb", "baa", "bba", "aba", "abc", "acb",
+    "a-b", "A B", "a\tb", "a b", "a　b", "a_b/c", "a b c", "汉字", "İi", "😀",
+    "a😀B", "😀😀", "\xED\xA0\x80", "\xED\xBF\xBF", "\xF0\x9F",
+  ]
+  for words in samples {
+    let (raw, folded) = score_decode(words)
+    let (original, expected) = cmdk_reference_input(words)
+    assert(raw == original && folded == expected, "scalar and case alignment")
+    for q in samples {
+      let reference = cmdk_reference_score(words, q)
+      assert(command_score(words, q).to_bits() == reference.to_bits(), "unrestricted score")
+      let joined = cmdk_reference_score(words + " B 😀", q)
+      assert(command_score(words, q, aliases=["B", "😀"]).to_bits() == joined.to_bits(), "aliases")
+      let keyword = cmdk_reference_score("B", q)
+      let best = if words == "" { 0.0 } else if keyword > reference { keyword } else { reference }
+      assert(cmdk_score(words, q, keywords=["B"]).to_bits() == best.to_bits(), "independent keyword")
+    }
+  }
+  assert(command_score("ab", "ba") > 0.0 && command_score("a", "aa") > 0.0, "transposition and double")
+  assert(cmdk_score("a", "", keywords=[""]) == 1.0, "empty keyword")
+  assert(command_score("", "", aliases=[""]) == penalty_not_complete, "alias separator")
+}
+
+test "cmdk hidden first member still orders tied groups, with exact rows and custom scores" {
+  let items = [
+    cmdk_item(0, "hide", group="A"),
+    cmdk_item(1, "hit", group="B"),
+    cmdk_item(2, "hit", group="A"),
+    cmdk_item(3, "hit", group="A"),
+    cmdk_item(4, "hit"),
+    cmdk_item(5, "hide", group="C"),
+    cmdk_item(6, "alias", group="D", keywords=["hit"]),
+  ]
+  let calls : Array[String] = []
+  let rows = cmdk_filter(items, " hit ", score=fn(w, q, ks) {
+    calls.push(w)
+    assert(q == " hit ", "untrimmed query")
+    if !ks.is_empty() { 2.0 } else if w == "hit" { 1.0 } else { 0.0 }
+  })
+  assert(calls == ["hide", "hit", "hit", "hit", "hit", "hide", "alias"], "one call per item")
+  let expected : Array[CmdkEntry[Int]] = [
+    CmdkEntry::Item(items[4], 1.0),
+    CmdkEntry::Separator("D"), CmdkEntry::Heading("D"), CmdkEntry::Item(items[6], 2.0),
+    CmdkEntry::Separator("A"), CmdkEntry::Heading("A"), CmdkEntry::Item(items[2], 1.0), CmdkEntry::Item(items[3], 1.0),
+    CmdkEntry::Separator("B"), CmdkEntry::Heading("B"), CmdkEntry::Item(items[1], 1.0),
+  ]
+  assert(rows == expected, "group maxima and ties")
+  assert(cmdk_keys(cmdk_filter(items, "hit")) == [4, 2, 3, 1, 6], "default keyword tie")
+  assert(cmdk_keys(cmdk_filter(items, "  ", score=fn(_w, _q, _ks) { 0.0 })) == [4, 0, 2, 3, 1, 5, 6], "blank")
+  assert(cmdk_filter(items, "zzz").is_empty(), "no rows")
+}
+
+test "cmdk many interleaved groups preserve item and group order" {
+  let items : Array[CmdkItem[Int]] = []
+  for i in 0..<512 {
+    let g = i % 128
+    items.push(cmdk_item(i, "match", group="group \{g}"))
+  }
+  let keys = cmdk_keys(cmdk_filter(items, "match"))
+  assert(keys.length() == 512, "all visible")
+  for i, k in keys {
+    assert(k == i / 4 + (i % 4) * 128, "stable group order")
+  }
+}
+
+test "cmdk navigation skips disabled items and groups and keeps fallback behavior" {
+  let rows = cmdk_filter([
+    cmdk_item(0, "zero", disabled=true),
+    cmdk_item(1, "one"),
+    cmdk_item(2, "two", group="A"),
+    cmdk_item(3, "three", group="A"),
+    cmdk_item(4, "four", group="B", disabled=true),
+    cmdk_item(5, "five", group="C", disabled=true),
+    cmdk_item(6, "six", group="C"),
+  ], "")
+  assert(cmdk_keys(rows) == [0, 1, 2, 3, 4, 5, 6], "keys include disabled")
+  assert(cmdk_first(rows) == Some(1) && cmdk_keep(rows, None) == Some(1), "first")
+  assert(cmdk_keep(rows, Some(4)) == Some(1) && cmdk_keep(rows, Some(3)) == Some(3), "keep")
+  assert(cmdk_move(rows, Some(3), CmdkMove::FirstItem) == Some(1), "home")
+  assert(cmdk_move(rows, None, CmdkMove::LastItem) == Some(6), "end")
+  assert(cmdk_move(rows, Some(2), CmdkMove::NextGroup) == Some(6), "skip disabled group")
+  assert(cmdk_move(rows, Some(6), CmdkMove::PrevGroup) == Some(2), "first in previous group")
+  assert(cmdk_move(rows, Some(4), CmdkMove::PrevGroup) == Some(2), "disabled selection")
+  assert(cmdk_move(rows, Some(1), CmdkMove::NextGroup) == Some(2), "ungrouped")
+  assert(cmdk_move(rows, Some(3), CmdkMove::PrevGroup) == Some(2), "fallback")
+  assert(cmdk_move(rows, Some(6), CmdkMove::NextItem) == Some(6), "no wrap")
+  assert(cmdk_move(rows, Some(6), CmdkMove::NextItem, wraps=true) == Some(1), "wrap")
+  assert(cmdk_move(rows, Some(1), CmdkMove::PrevItem, wraps=true) == Some(6), "backward wrap")
+  assert(cmdk_move(rows, Some(99), CmdkMove::PrevItem) == Some(6), "missing")
+  let disabled = cmdk_filter([cmdk_item(0, "", disabled=true)], "")
+  assert(cmdk_first(disabled) is None && cmdk_keep(disabled, Some(0)) is None, "none valid")
+  assert(cmdk_move(disabled, Some(9), CmdkMove::FirstItem) == Some(9), "unchanged")
+}
