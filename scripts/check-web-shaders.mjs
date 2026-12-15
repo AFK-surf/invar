@@ -506,9 +506,10 @@ function buildHtmlPage(programs) {
           upInst(withRclip(inst));
           gl.clearColor(200 / 255, 100 / 255, 50 / 255, 1.0);
           gl.clear(gl.COLOR_BUFFER_BIT);
-          gl.disable(gl.BLEND);
+          // (as host.js draws a hole: destination-out)
+          gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
-          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
           const buf = new Uint8Array(W * H * 4);
           gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
           return buf;
@@ -525,6 +526,67 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && maxDiff === 0 && near(center, [0, 0, 0, 0], 0) && near(corner, [200, 100, 50, 255], 2);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=9)==FS(-1)', ok, center, corner, maxDiff, glErrors: errs });
+      }
+
+      // 2b'. FS(ONE_KIND=9) hole corner antialiased on a white ground at 3x, a fractional place: alpha strictly between
+      // 0 and 255 where the curve crosses a pixel (not a 1-bit step), each pixel erased by as much as a black kind 0 box
+      // of the same rect and corners covers it (mb_sd_box: smooth, or circular where the radius is negative).
+      {
+        const S = 3;
+        const render = (progName, kind, rad) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W / S, H / S);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), S);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
+          const inst = new Float32Array(INST);
+          inst.set([0.3, 0.6, 20, 20], 0);
+          inst.set([rad, kind, 0, 0], 4);
+          inst.set([0, 0, 0, 1], 8);
+          inst.set([0, 0, 0, 1], 12);
+          inst.set([-1e9, -1e9, 1e9, 1e9], 16);
+          inst.set([rad, rad, rad, rad], 36);
+          upInst(withRclip(inst));
+          gl.clearColor(1, 1, 1, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          if (kind === 9) gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        for (const rad of [4, -4]) {
+          const hole = render('FS(ONE_KIND=9)', 9, rad);
+          const box = render('FS(ONE_KIND=0)', 0, rad);
+          let worst = 0, partial = 0;
+          for (let row = 0; row < H; row++) {
+            const yTop = H - 1 - row;
+            for (let x = 0; x < W; x++) {
+              const i = (row * W + x) * 4;
+              // (the box: black over white, its cover 255 less the white left; the hole: the alpha left, premultiplied)
+              worst = Math.max(worst, Math.abs(hole[i + 3] - box[i]), Math.abs(hole[i] - hole[i + 3]));
+              // (the corner, its straight edges' own pixel column 0 and row 1 (at 0.9 and 1.8) left out)
+              if (x >= 1 && yTop >= 2 && hole[i + 3] > 0 && hole[i + 3] < 255) partial++;
+            }
+          }
+          const midI = ((H - 1 - 14) * W + 14) * 4;
+          const mid = [hole[midI], hole[midI + 1], hole[midI + 2], hole[midI + 3]];
+          const errs = drainErr();
+          const ok = errs.length === 0 && worst <= 2 && partial >= 8 && near(mid, [0, 0, 0, 0], 0);
+          if (ok) drawPassed++;
+          drawChecks.push({ name: 'draw:FS(ONE_KIND=9) hole corner antialiased as a box (' + (rad < 0 ? 'circular' : 'smooth') + ') @3x',
+            ok, partial, worst, mid, glErrors: errs });
+        }
       }
 
       // 2c. FS(ONE_KIND=16) linear gradient bit-exact parity with FS(ONE_KIND=-1)
@@ -3124,6 +3186,43 @@ function buildHtmlPage(programs) {
           hostChecks.push({ name: 'host:layerRender_and_readRgba', ok, top, bot, rc, nRead, glErrors: errs });
         }
 
+        // H1b: H.viewPlace cuts a video element's corners a little inside its hole's curve (the hole: mb_sd_box, smooth
+        // where its radius is positive, circular where negative), a device pixel and a half from it, so wherever the
+        // hole lets the element through (its antialiased edge too) the element is there whole: no seam of what is
+        // under both between the canvas's edge and the element's
+        {
+          const vid = H.viewOpen(1, '');
+          const els = document.querySelectorAll('video');
+          const el = els.length ? els[els.length - 1] : null;
+          let ok = vid > 0 && !!el, radii = [], worst = Infinity;
+          if (ok) {
+            const w = 200, hh = 150, room = Math.min(w, hh) / 2;
+            const told = [24, 40, -24, 6];
+            H.viewPlace(vid, 10, 10, w, hh, 10, 10, 10 + w, 10 + hh, 1, ...told);
+            radii = el.style.borderRadius.split(' ').map((t) => parseFloat(t));
+            const gap = 1.5 / (window.devicePixelRatio || 1);
+            ok = radii.length === 4 && radii.every((r) => r >= 0);
+            for (let i = 0; ok && i < 4; i++) {
+              const r = Math.min(Math.abs(told[i]), room), rp = radii[i];
+              const sm = told[i] < 0 ? 0 : Math.min(Math.max((room - r) / (0.25 * r), 0), 1);
+              const n = 2 + 0.8284271247461903 * sm, R = Math.min(r * (1 + 0.25 * sm), room);
+              // (the hole's corner from the box's corner, and how far inside the element's circle each point of it is)
+              for (let j = 0; j <= 2000; j++) {
+                const th = Math.PI / 2 * j / 2000, c = Math.cos(th), sn = Math.sin(th);
+                const rho = R / Math.pow(Math.pow(c, n) + Math.pow(sn, n), 1 / n);
+                const x = R - rho * c, y = R - rho * sn;
+                if (x < rp && y < rp) worst = Math.min(worst, rp - Math.hypot(rp - x, rp - y) - gap);
+              }
+              // (round where the hole is, never more than the hole is)
+              ok = ok && rp > 0 && rp < r;
+            }
+            ok = ok && worst >= 0;
+            H.viewClose(vid);
+          }
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:viewPlace_corners_inside_hole', ok, radii, worst });
+        }
+
         // H2: H.layerRender sampling Layer 1 (full UV) verifies flipLayerUVs keeps top-down orientation
         {
           const buf = new Float64Array(INST);
@@ -3539,6 +3638,49 @@ function buildHtmlPage(programs) {
               scissorAfterEmpty,
               glErrors: errs,
             });
+            // A native view's hole (kind 9) drawn as a frame is, through host.js's own run of holes (drawRun between
+            // blendFunc(ZERO, ONE_MINUS_SRC_ALPHA) and back): its corner antialiased (alpha strictly between 0 and
+            // 255 where the curve crosses a pixel), its middle clear, and boxes after it blended as before (ONE,
+            // ONE_MINUS_SRC_ALPHA): a half-transparent red over the hole and over the white ground.
+            {
+              const hx = lpw * 0.1 + 0.3, hy = lph * 0.1 + 0.6, hw = lpw * 0.6, hh = lph * 0.6;
+              const rad = Math.min(hw, hh) * 0.4;
+              const frame = new Float64Array(3 * INST);
+              frame[0] = hx; frame[1] = hy; frame[2] = hw; frame[3] = hh; frame[4] = rad; frame[5] = 9;
+              frame[11] = 1; frame[18] = lpw; frame[19] = lph; frame[20] = 8388608 + 1;
+              frame[36] = frame[37] = frame[38] = frame[39] = rad;
+              const box = (i, x, y) => {
+                const o = i * INST;
+                frame[o] = x; frame[o + 1] = y; frame[o + 2] = lpw * 0.1; frame[o + 3] = lph * 0.1; frame[o + 5] = 0;
+                frame[o + 8] = 0.8; frame[o + 9] = 0.2; frame[o + 10] = 0.1; frame[o + 11] = 0.5;
+                frame[o + 18] = lpw; frame[o + 19] = lph;
+              };
+              box(1, hx + hw * 0.6, hy + hh * 0.4);
+              box(2, lpw * 0.85, lph * 0.85);
+              H.renderDirty(0, 0, -1, -1);
+              H.present(frame, 3, 1, 1, 1);
+              const px = new Uint8Array(cw * ch * 4);
+              hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+              hgl.readPixels(0, 0, cw, ch, hgl.RGBA, hgl.UNSIGNED_BYTE, px);
+              // (top down, in pixels)
+              const at = (x, y) => pxAt(px, cw, Math.floor(x * dpr), ch - 1 - Math.floor(y * dpr));
+              let partial = 0;
+              const x0 = Math.ceil(hx * dpr) + 1, y0 = Math.ceil(hy * dpr) + 1, reach = Math.ceil(rad * 1.3 * dpr);
+              for (let y = y0; y < y0 + reach; y++) {
+                for (let x = x0; x < x0 + reach; x++) {
+                  const a = pxAt(px, cw, x, ch - 1 - y)[3];
+                  if (a > 0 && a < 255) partial++;
+                }
+              }
+              const middle = at(hx + hw * 0.3, hy + hh * 0.5);
+              const overHole = at(hx + hw * 0.65, hy + hh * 0.45);
+              const overGround = at(lpw * 0.9, lph * 0.9);
+              const errs = drainHostErr();
+              const ok = errs.length === 0 && partial >= 8 && nearRgba(middle, [0, 0, 0, 0], 0) &&
+                nearRgba(overHole, [102, 26, 13, 128], 2) && nearRgba(overGround, [230, 153, 140, 255], 2);
+              if (ok) hostPassed++;
+              hostChecks.push({ name: 'host:present_hole_destination_out', ok, cw, ch, partial, middle, overHole, overGround, glErrors: errs });
+            }
             // A 30px fade sampled at 1/4 and 3/4. Change only the top edge, keeping the left linear.
             const frame = new Float64Array(INST);
             setRect(frame, 0, 0, 0, 52 / dpr, 52 / dpr, 1, 1, 1, 1);
@@ -3670,7 +3812,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 14,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 16,
       passed,
       total: programs.length,
       attribPassed,

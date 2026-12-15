@@ -3818,6 +3818,61 @@ static void vertex_attrib_budget_test(GLuint fb) {
       glDeleteTextures(1, &test_view_tex);
       test_view_tex = 0;
     }
+    // a native view's picture cut to its corners as a box of its rect and radius is (mb_sd_box: smooth for a positive
+    // radius, circular for a negative one), at a fractional place: a white picture over a black ground covers each
+    // pixel as a white kind 0 box of the same rect and corners does, its corner's curve crossing pixels partly covered;
+    // a box drawn after it the colour it is (the state after the hole as before)
+    {
+      static const uint8_t white[4] = {255, 255, 255, 255};
+      glGenTextures(1, &test_view_tex);
+      glBindTexture(GL_TEXTURE_2D, test_view_tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      test_view_tid = MB_VIEW_TEX + 6;
+      for (int circ = 0; circ < 2; circ++) {
+        float r = circ ? -20.0f : 20.0f;
+        unsigned char *px[2] = {NULL, NULL};
+        for (int k = 0; k < 2; k++) {
+          float sc[3 * MB_INST];
+          rect_at(sc, 0, 0, 150, 300, 0, 0.0, 0.0, 0.0, 0, 150.0, 300.0);
+          rect_at(sc + MB_INST, 10.3, 10.6, 100, 80, k == 0 ? 9 : 0, 1.0, 1.0, 1.0, k == 0 ? test_view_tid : 0, 150.0,
+                  300.0);
+          sc[MB_INST + 4] = r;
+          sc[MB_INST + 36] = sc[MB_INST + 37] = sc[MB_INST + 38] = sc[MB_INST + 39] = r;
+          sc[MB_INST + 12] = 0.0f; sc[MB_INST + 13] = 0.0f; sc[MB_INST + 14] = 1.0f; sc[MB_INST + 15] = 1.0f;
+          rect_at(sc + 2 * MB_INST, 20, 200, 40, 40, 0, 0.8, 0.2, 0.1, 0, 150.0, 300.0);
+          gl_present(sc, 3, 0.0, 0.0, 0.0);
+          draw_kept();
+          px[k] = pixels_of_fb(fb);
+        }
+        int partial = 0, worst = 0;
+        for (int y = 0; y < fb_h; y++)
+          for (int x = 0; x < fb_w; x++) {
+            const unsigned char *a = px[0] + ((size_t)y * fb_w + x) * 4, *b = px[1] + ((size_t)y * fb_w + x) * 4;
+            int d = abs((int)a[0] - (int)b[0]);
+            if (d > worst) worst = d;
+            // (the top left corner, top down: its square 20pt * 1.25 at 2x from 20.6, 21.2, its edges' own pixels out)
+            int yt = fb_h - 1 - y;
+            if (x >= 22 && x < 72 && yt >= 23 && yt < 73 && a[0] > 0 && a[0] < 255) partial++;
+          }
+        const unsigned char *mid = px[0] + ((size_t)(fb_h - 1 - 100) * fb_w + 120) * 4;
+        const unsigned char *box = px[0] + ((size_t)(fb_h - 1 - 440) * fb_w + 80) * 4;
+        printf("gles_render: view hole corner (%s) %d partly covered pixels in its corner, at most %d/255 off a box's, "
+               "middle %d, box after (%d,%d,%d)\n", circ ? "circular" : "smooth", partial, worst, mid[0], box[0], box[1],
+               box[2]);
+        CHECK(partial >= 30);
+        CHECK(worst <= 2);
+        CHECK(mid[0] == 255);
+        CHECK(abs((int)box[0] - 204) <= 1 && abs((int)box[1] - 51) <= 1 && abs((int)box[2] - 26) <= 1 && box[3] == 255);
+        free(px[0]);
+        free(px[1]);
+      }
+      CHECK(epoxy_glGetError() == GL_NO_ERROR && feedback_loops == 0);
+      test_view_tid = 0;
+      glDeleteTextures(1, &test_view_tex);
+      test_view_tex = 0;
+    }
     target_fb = was_fb;
     fb_w = was_w;
     fb_h = was_h;
