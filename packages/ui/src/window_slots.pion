@@ -630,6 +630,7 @@ fn window_gone(wid : Int) -> Unit {
   window_tree_unregister_wid(wid)
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)
+  clipboard_cancel_image_writes_for_window(wid)
   window_clear_ids.remove(wid)
   hostapi::window_backdrop_forget(wid)
   perspective_clear_window(wid)
@@ -654,6 +655,7 @@ fn window_gone(wid : Int) -> Unit {
 /// The host told window `wid` closed (the person closed it: an outside event, hostcall.pion's outside_window).
 fn window_closed_heard(wid : Int) -> Unit {
   snapshot_cancel_layer_reads_for_window(wid)
+  clipboard_cancel_image_writes_for_window(wid)
   if wid > 0 && windows_beside.contains(wid) {
     window_close_inner(wid, false, "window_closed_by_host")
   }

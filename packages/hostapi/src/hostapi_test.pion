@@ -2160,6 +2160,40 @@ test "clipboard_set_image_then: requires explicit confirmation hook, noop report
   set_host(Host::noop())
 }
 
+test "clipboard_begin_image_then: noop returns 0 without invoking done, wired hooks forward begin/finish/cancel" {
+  let told : Array[Bool] = []
+  let h = Host::noop()
+  set_host(h)
+  debug_assert(clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) }) == 0, "noop begin returns 0")
+  clipboard_finish_image(1, "PNG!".to_bytes())
+  clipboard_cancel_image(1)
+  debug_assert(told.is_empty(), "noop begin/finish/cancel never invokes done")
+
+  let finished : Array[(Int, Int)] = []
+  let cancelled : Array[Int] = []
+  let held : Array[(Bool) -> Unit] = []
+  h.clipboard_begin_image_then = Some(fn(done : (Bool) -> Unit) -> Int {
+    held.push(done)
+    held.length()
+  })
+  h.clipboard_finish_image = Some(fn(req_id : Int, data : Bytes) -> Unit {
+    finished.push((req_id, data.length()))
+  })
+  h.clipboard_cancel_image = Some(fn(req_id : Int) -> Unit {
+    cancelled.push(req_id)
+  })
+  let id1 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  let id2 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  debug_assert(id1 == 1 && id2 == 2, "wired begin returns positive ids")
+  clipboard_finish_image(id1, "PNG!".to_bytes())
+  clipboard_cancel_image(id2)
+  held[0](true)
+  debug_assert(finished.length() == 1 && finished[0] == (1, 4), "finish forwards id and bytes")
+  debug_assert(cancelled.length() == 1 && cancelled[0] == 2, "cancel forwards id")
+  debug_assert(told.length() == 1 && told[0], "done callback forwarded")
+  set_host(Host::noop())
+}
+
 test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed true unless a host says" {
   let previous = host()
   let h = Host::noop()

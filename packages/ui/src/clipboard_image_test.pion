@@ -298,3 +298,298 @@ test "clipboard_set_image and clipboard_set_image_then: the host's real answer, 
   vector_pictures.v = VecNone
   t.dispose()
 }
+
+///|
+test "clipboard_begin_image_then: native fallback path (PNG, SVG, empty, invalid, cancel, idempotency)" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("x"), look=view::words_plain)
+  })
+  let png = collections::bytes_from_array([
+    0x89.to_byte(), 0x50.to_byte(), 0x4E.to_byte(), 0x47.to_byte(),
+    0x0D.to_byte(), 0x0A.to_byte(), 0x1A.to_byte(), 0x0A.to_byte(),
+  ])
+  let told : Array[Bool] = []
+  // 1. Begin does not write until finish; finish writes PNG and delivers done(true) once on next frame.
+  let w1 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  clip_test_check(t.clipboard_writes() == 0, "fallback begin does not touch clipboard")
+  clip_test_check(told.is_empty(), "fallback begin does not invoke done")
+  w1.finish(png)
+  w1.finish(png)
+  w1.cancel()
+  // Note: cancel() after finish() before next frame suppresses done! Test idempotent finish first:
+  t.frame(ms=16.0)
+  clip_test_check(told.is_empty(), "cancel before frame suppresses done on fallback path")
+  clip_test_check(t.clipboard_writes() == 1, "repeated finish wrote only once")
+
+  let w1b = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w1b.finish(png)
+  w1b.finish(png)
+  clip_test_check(told.is_empty(), "not told before next frame")
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 1 && told[0], "fallback PNG finish delivers done(true) once")
+  w1b.finish(png)
+  w1b.cancel()
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 1, "repeated finish/cancel after delivery is a no-op")
+
+  // 2. SVG rasterized to PNG on finish; unrasterizable SVG and empty bytes deliver done(false).
+  set_vector_pictures(fn(_, _) {
+    Some((1, 1, FixedArray::from_array([0x10.to_byte(), 0x20.to_byte(), 0x30.to_byte(), 0xFF.to_byte()])))
+  })
+  let svg = clip_test_ascii("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>")
+  let w2 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w2.finish(svg, natural_side=1.0)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 2 && told[1], "fallback SVG finish delivers done(true)")
+
+  set_vector_pictures(fn(_, _) { Option::None })
+  let writes_before = t.clipboard_writes()
+  let w3 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w3.finish(svg)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 3 && !told[2], "fallback unrasterizable SVG delivers done(false)")
+  clip_test_check(t.clipboard_writes() == writes_before, "unrasterizable SVG never reaches host")
+
+  let w4 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w4.finish(collections::bytes_from_array([]))
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 4 && !told[3], "fallback empty bytes delivers done(false)")
+  clip_test_check(t.clipboard_writes() == writes_before, "empty bytes never reaches host")
+
+  // 3. Cancel before finish is completely silent and blocks subsequent finish.
+  let w5 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w5.cancel()
+  w5.cancel()
+  w5.finish(png)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 4, "cancel before finish is silent")
+  clip_test_check(t.clipboard_writes() == writes_before, "cancelled write never touches clipboard")
+
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
+  t.dispose()
+}
+
+///|
+test "clipboard_begin_image_then: deferred host hooks (begin/finish/cancel, SVG/empty reject, early reject, begin==0)" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("x"), look=view::words_plain)
+  })
+  let h = hostapi::host()
+  let prev_begin = h.clipboard_begin_image_then
+  let prev_finish = h.clipboard_finish_image
+  let prev_cancel = h.clipboard_cancel_image
+  let next_id : signals::Ref[Int] = signals::ref_new(0)
+  let return_zero : signals::Ref[Bool] = signals::ref_new(false)
+  let pending_cbs : Array[(Int, (Bool) -> Unit)] = []
+  let finished_log : Array[(Int, Bytes)] = []
+  let cancelled_log : Array[Int] = []
+
+  let settle_req = fn(req_id : Int, ok : Bool) {
+    for entry in pending_cbs {
+      if entry.0 == req_id {
+        (entry.1)(ok)
+      }
+    }
+  }
+
+  h.clipboard_begin_image_then = Some(fn(cb : (Bool) -> Unit) -> Int {
+    if return_zero.v {
+      return 0
+    }
+    next_id.v = next_id.v + 1
+    let id = next_id.v
+    pending_cbs.push((id, cb))
+    id
+  })
+  h.clipboard_finish_image = Some(fn(req_id : Int, data : Bytes) -> Unit {
+    finished_log.push((req_id, data))
+    if data.length() == 0 {
+      settle_req(req_id, false)
+    } else {
+      settle_req(req_id, true)
+    }
+  })
+  h.clipboard_cancel_image = Some(fn(req_id : Int) -> Unit {
+    cancelled_log.push(req_id)
+  })
+
+  let png = collections::bytes_from_array([
+    0x89.to_byte(), 0x50.to_byte(), 0x4E.to_byte(), 0x47.to_byte(),
+    0x0D.to_byte(), 0x0A.to_byte(), 0x1A.to_byte(), 0x0A.to_byte(),
+  ])
+  let told : Array[Bool] = []
+
+  // 1. Synchronous begin holds pending ticket; delayed finish delivers PNG and done(true) once.
+  let w1 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  clip_test_check(next_id.v == 1, "begin called synchronously")
+  t.frame(ms=16.0)
+  clip_test_check(!t.at_rest(), "not at rest while deferred write is pending")
+  clip_test_check(told.is_empty(), "done not fired before finish")
+  w1.finish(png)
+  w1.finish(png)
+  clip_test_check(finished_log.length() == 1 && finished_log[0].0 == 1 && finished_log[0].1 == png, "finish called once with PNG")
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 1 && told[0], "done(true) delivered on next frame")
+  clip_test_check(t.at_rest(), "at rest after delivery")
+
+  // 2. SVG rasterized to PNG; empty & unrasterizable SVG call finish(req_id, empty) to reject placeholder Promise.
+  set_vector_pictures(fn(_, _) {
+    Some((1, 1, FixedArray::from_array([0x10.to_byte(), 0x20.to_byte(), 0x30.to_byte(), 0xFF.to_byte()])))
+  })
+  let svg = clip_test_ascii("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>")
+  let w2 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w2.finish(svg, natural_side=1.0)
+  t.frame(ms=16.0)
+  clip_test_check(finished_log.length() == 2 && pixels::is_png(finished_log[1].1), "deferred SVG rasterized to PNG")
+  clip_test_check(told.length() == 2 && told[1], "deferred SVG delivered done(true)")
+
+  set_vector_pictures(fn(_, _) { Option::None })
+  let w3 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w3.finish(svg)
+  t.frame(ms=16.0)
+  clip_test_check(finished_log.length() == 3 && finished_log[2].1.length() == 0, "unrasterizable SVG passes empty bytes to reject JS promise")
+  clip_test_check(told.length() == 3 && !told[2], "unrasterizable SVG delivers done(false)")
+
+  let w4 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w4.finish(collections::bytes_from_array([]))
+  t.frame(ms=16.0)
+  clip_test_check(finished_log.length() == 4 && finished_log[3].1.length() == 0, "empty bytes passes empty bytes to reject JS promise")
+  clip_test_check(told.length() == 4 && !told[3], "empty bytes delivers done(false)")
+
+  // 3. Early reject before finish: done(false) delivered once, subsequent finish/cancel do not fire done again.
+  let w5 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  let id5 = next_id.v
+  settle_req(id5, false)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 5 && !told[4], "early reject delivers done(false) once")
+  w5.finish(png)
+  settle_req(id5, false)
+  w5.cancel()
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 5, "early reject + late finish/cancel never fires done twice")
+
+  // 4. Cancel calls cancel_fn, releases pending ticket, and suppresses any late callback.
+  let w6 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  let id6 = next_id.v
+  t.frame(ms=16.0)
+  clip_test_check(!t.at_rest(), "not at rest before cancel")
+  w6.cancel()
+  w6.cancel()
+  clip_test_check(cancelled_log.contains(id6), "cancel_fn called with req_id")
+  settle_req(id6, true)
+  w6.finish(png)
+  t.frame(ms=16.0)
+  clip_test_check(t.at_rest(), "cancel releases pending ticket")
+  clip_test_check(told.length() == 5, "cancelled deferred write never invokes done")
+
+  // 5. Synchronous unavailable (begin returns 0): finish -> done(false) on next frame, cancel -> silent.
+  return_zero.v = true
+  let writes_before = t.clipboard_writes()
+  let fin_before = finished_log.length()
+  let w7 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  clip_test_check(t.at_rest(), "begin returning 0 does not hold pending ticket")
+  w7.finish(png)
+  w7.finish(png)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 6 && !told[5], "begin==0 then finish delivers done(false) once")
+  clip_test_check(finished_log.length() == fin_before && t.clipboard_writes() == writes_before, "begin==0 never calls finish_fn or fallback clipboard")
+
+  let w8 = clipboard_begin_image_then(fn(ok : Bool) { told.push(ok) })
+  w8.cancel()
+  w8.finish(png)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 6, "begin==0 then cancel is silent")
+
+  h.clipboard_begin_image_then = prev_begin
+  h.clipboard_finish_image = prev_finish
+  h.clipboard_cancel_image = prev_cancel
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
+  t.dispose()
+}
+
+///|
+test "clipboard_begin_image_then: secondary window close cancels deferred/fallback/unavailable writes and restores at_rest" {
+  // 1. Deferred mode in child window: closing child window immediately cancels pending writes, frees tickets, restores at_rest.
+  let (t, w) = clip_two_windows()
+  let h = hostapi::host()
+  let prev_begin = h.clipboard_begin_image_then
+  let prev_finish = h.clipboard_finish_image
+  let prev_cancel = h.clipboard_cancel_image
+  let calls : Array[(Bool) -> Unit] = []
+  let cancelled : Array[Int] = []
+  let finished : Array[Int] = []
+  let writes : Array[ClipboardImageWrite] = []
+  let seen : Array[Int] = []
+  h.clipboard_begin_image_then = Some(fn(cb : (Bool) -> Unit) -> Int {
+    calls.push(cb)
+    calls.length()
+  })
+  h.clipboard_finish_image = Some(fn(id : Int, _ : Bytes) -> Unit { finished.push(id) })
+  h.clipboard_cancel_image = Some(fn(id : Int) -> Unit { cancelled.push(id) })
+  t.in_window(w, fn() {
+    for _ in 0..<3 {
+      writes.push(clipboard_begin_image_then(fn(_) { seen.push(window_now.now) }))
+    }
+  })
+  // Write 0 settles in window w (duplicate callback ignored); write 1 cancelled after callback before frame; write 2 stays pending.
+  calls[0](true)
+  calls[0](false)
+  calls[1](true)
+  writes[1].cancel()
+  t.frame(ms=16.0)
+  clip_test_check(seen.length() == 1 && seen[0] == w, "deferred callback delivered once in initiating window w")
+  clip_test_check(!t.at_rest(), "write 2 keeps app unsettled before window close")
+  t.close_window_beside(w)
+  clip_test_check(cancelled.contains(3), "closing child window immediately cancels pending deferred write 2")
+  t.frame(ms=16.0)
+  clip_test_check(clipboard_pending_tickets.is_empty() && t.at_rest(), "closing child window releases ticket and restores at_rest immediately")
+  // Late host callback or late finish from main window 0 is a no-op.
+  calls[2](false)
+  writes[2].finish("PNG!".to_bytes())
+  t.frame(ms=16.0)
+  clip_test_check(seen.length() == 1 && finished.is_empty() && t.at_rest(), "no late callback or finish after child window close")
+  h.clipboard_begin_image_then = prev_begin
+  h.clipboard_finish_image = prev_finish
+  h.clipboard_cancel_image = prev_cancel
+  t.dispose()
+
+  // 2. Fallback & Unavailable modes in child window: closing child window blocks late finish in main window 0 (zero writes, zero callbacks).
+  let (t2, w2) = clip_two_windows()
+  let h2 = hostapi::host()
+  let prev_b2 = h2.clipboard_begin_image_then
+  let prev_f2 = h2.clipboard_finish_image
+  let writes2 : Array[ClipboardImageWrite] = []
+  let seen2 : Array[(Int, Bool)] = []
+  t2.in_window(w2, fn() {
+    writes2.push(clipboard_begin_image_then(fn(ok) { seen2.push((window_now.now, ok)) }))
+    h2.clipboard_begin_image_then = Some(fn(_) { 0 })
+    h2.clipboard_finish_image = Some(fn(_, _) { () })
+    writes2.push(clipboard_begin_image_then(fn(ok) { seen2.push((window_now.now, ok)) }))
+  })
+  h2.clipboard_begin_image_then = prev_b2
+  h2.clipboard_finish_image = prev_f2
+  t2.close_window_beside(w2)
+  writes2[0].finish("PNG!".to_bytes())
+  writes2[1].finish("PNG!".to_bytes())
+  t2.frame(ms=16.0)
+  clip_test_check(seen2.is_empty(), "fallback/unavailable begin in closed child window never delivers done in main window")
+  clip_test_check(t2.clipboard_writes() == 0, "fallback finish after child window close never touches clipboard")
+  clip_test_check(t2.at_rest(), "at_rest remains true after closed-window finish")
+  t2.dispose()
+
+  // 3. Fallback begun in child window w, finished while main window 0 is current: delivered in child window w's frame.
+  let (t3, w3) = clip_two_windows()
+  let seen3 : Array[(Int, Bool)] = []
+  let w3_write : Array[ClipboardImageWrite] = []
+  t3.in_window(w3, fn() {
+    w3_write.push(clipboard_begin_image_then(fn(ok) { seen3.push((window_now.now, ok)) }))
+  })
+  // Now in main window 0, finish the write started in w3:
+  w3_write[0].finish("PNG!".to_bytes())
+  t3.frame(ms=16.0)
+  clip_test_check(seen3.length() == 1 && seen3[0] == (w3, true), "fallback write begun in w3 delivers done in w3's frame")
+  t3.dispose()
+}

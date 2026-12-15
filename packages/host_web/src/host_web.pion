@@ -97,9 +97,10 @@ extern "C" fn web_cb_app_state(st : Int) -> Unit = "web_app_state" {
 struct ClipSets {
   mut next : Int
   waiting : Array[(Int, (Bool) -> Unit)]
+  image_waits : Array[(Int, Int)]
 }
 
-let clip_sets : ClipSets = ClipSets::{ next: 0, waiting: [] }
+let clip_sets : ClipSets = ClipSets::{ next: 0, waiting: [], image_waits: [] }
 
 /// Keeps `done` until its write's answer comes: its id (from 1).
 fn clip_set_wait(done : (Bool) -> Unit) -> Int {
@@ -108,9 +109,54 @@ fn clip_set_wait(done : (Bool) -> Unit) -> Int {
   clip_sets.next
 }
 
+/// Drops a waiting slot silently without invoking `done`.
+fn clip_set_drop(id : Int) -> Unit {
+  let mut i = 0
+  while i < clip_sets.waiting.length() {
+    let (wid, _) = clip_sets.waiting[i]
+    if wid == id {
+      let last = clip_sets.waiting.length() - 1
+      clip_sets.waiting[i] = clip_sets.waiting[last]
+      let _ = clip_sets.waiting.pop()
+      return
+    }
+    i = i + 1
+  }
+}
+
+fn clip_image_wait_drop_by_wait(wait_id : Int) -> Unit {
+  let mut i = 0
+  while i < clip_sets.image_waits.length() {
+    let (_, wid) = clip_sets.image_waits[i]
+    if wid == wait_id {
+      let last = clip_sets.image_waits.length() - 1
+      clip_sets.image_waits[i] = clip_sets.image_waits[last]
+      let _ = clip_sets.image_waits.pop()
+      return
+    }
+    i = i + 1
+  }
+}
+
+fn clip_image_wait_take(req_id : Int) -> Int {
+  let mut i = 0
+  while i < clip_sets.image_waits.length() {
+    let (rid, wid) = clip_sets.image_waits[i]
+    if rid == req_id {
+      let last = clip_sets.image_waits.length() - 1
+      clip_sets.image_waits[i] = clip_sets.image_waits[last]
+      let _ = clip_sets.image_waits.pop()
+      return wid
+    }
+    i = i + 1
+  }
+  0
+}
+
 /// The answer of write `id` (`ok`: the browser took the words): its `done` told and let go; nothing for an id not
 /// waiting (told already, or never asked).
 fn clip_set_settle(id : Int, ok : Bool) -> Unit {
+  clip_image_wait_drop_by_wait(id)
   let mut i = 0
   while i < clip_sets.waiting.length() {
     let (wid, done) = clip_sets.waiting[i]
@@ -274,6 +320,9 @@ extern "C" fn mb_web_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "mb_web_cli
 extern "C" fn mb_web_clipboard_set_then(s : Ptr, s_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_then"
 extern "C" fn mb_web_clipboard_set_html_then(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_html_then"
 extern "C" fn mb_web_clipboard_image_then(data : Ptr, data_len : Int64, id : Int) -> Unit = "mb_web_clipboard_image_then"
+extern "C" fn mb_web_clipboard_image_begin(id : Int) -> Int = "mb_web_clipboard_image_begin"
+extern "C" fn mb_web_clipboard_image_finish(req_id : Int, data : Ptr, data_len : Int64) -> Unit = "mb_web_clipboard_image_finish"
+extern "C" fn mb_web_clipboard_image_cancel(req_id : Int) -> Unit = "mb_web_clipboard_image_cancel"
 extern "C" fn mb_web_clipboard_secret_then(s : Ptr, s_len : Int64, clear_ms : Double, id : Int) -> Unit = "mb_web_clipboard_secret_then"
 extern "C" fn mb_web_clipboard_secret_off() -> Unit = "mb_web_clipboard_secret_off"
 extern "C" fn mb_web_bench_mode() -> Int = "mb_web_bench_mode"
@@ -750,6 +799,30 @@ pub fn web_host() -> hostapi::Host {
   }
   h.clipboard_set_image_then = Some(fn(data : Bytes, done : (Bool) -> Unit) -> Unit {
     mb_web_clipboard_image_then(bytes_data_ptr(data), data.length().to_int64(), clip_set_wait(done))
+  })
+  h.clipboard_begin_image_then = Some(fn(done : (Bool) -> Unit) -> Int {
+    let wait_id = clip_set_wait(done)
+    let req_id = mb_web_clipboard_image_begin(wait_id)
+    if req_id <= 0 {
+      clip_set_drop(wait_id)
+      return 0
+    }
+    clip_sets.image_waits.push((req_id, wait_id))
+    req_id
+  })
+  h.clipboard_finish_image = Some(fn(req_id : Int, data : Bytes) -> Unit {
+    if req_id > 0 {
+      mb_web_clipboard_image_finish(req_id, bytes_data_ptr(data), data.length().to_int64())
+    }
+  })
+  h.clipboard_cancel_image = Some(fn(req_id : Int) -> Unit {
+    if req_id > 0 {
+      let wait_id = clip_image_wait_take(req_id)
+      if wait_id > 0 {
+        clip_set_drop(wait_id)
+      }
+      mb_web_clipboard_image_cancel(req_id)
+    }
   })
   h.cl_read = fn() -> Int { mb_web_cl_read() }
   h.cl_state = fn(id : Int) -> Int { mb_web_cl_state(id) }

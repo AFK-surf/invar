@@ -6,6 +6,11 @@
 import assert from "node:assert/strict";
 import { attachHostBridge } from "../web/pion_host_bridge.mjs";
 
+const unhandledRejections = [];
+process.on("unhandledRejection", (err) => {
+  unhandledRejections.push(err);
+});
+
 const mem = { buffer: new ArrayBuffer(1 << 16) };
 let top = 8;
 const put = (s) => {
@@ -542,21 +547,43 @@ await settle();
 assert.deepEqual(done.slice(-2), [[52, 0], [53, 0]], "host rejecting or answering not-true told false");
 delete globalThis.__mbhost.clipboardImageThen;
 
-// web/host.js's own clipboardImageThen (H.clipboardImageThen), lifted out of the page's host and run against a fake
-// browser: a PNG written as it is; another picture decoded and drawn into a PNG (handed to the write as a promise,
-// begun at once); false with no bytes, no API, an undecodable picture or a refused write.
+// web/host.js's own clipboardImageThen & deferred clipboardImageBegin/Finish/Cancel, lifted out of the page's host
+// and run against a fake browser: a PNG written as it is; another picture decoded and drawn into a PNG (handed to the
+// write as a promise, begun at once); deferred begin/finish/cancel/stop lifecycle; false with no bytes, no API, an
+// undecodable picture or a refused write.
 {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../web/host.js", import.meta.url), "utf8");
-  const start = src.indexOf("  H.clipboardImageThen = (bytes) => {");
-  assert.ok(start >= 0, "host.js defines H.clipboardImageThen");
-  const end = src.indexOf("\n  };\n", start);
-  assert.ok(end > start, "H.clipboardImageThen ends");
+  const start = src.indexOf("  function safeNavigatorClipboard() {");
+  assert.ok(start >= 0, "host.js defines safeNavigatorClipboard");
+  const cancelStart = src.indexOf("  H.clipboardImageCancel = (reqId) => {", start);
+  assert.ok(cancelStart > start, "host.js defines H.clipboardImageCancel");
+  const end = src.indexOf("\n  };\n", cancelStart);
+  assert.ok(end > cancelStart, "H.clipboardImageCancel ends");
   const body = src.slice(start, end + "\n  };\n".length);
-  const make = new Function("H", "navigator", "ClipboardItem", "createImageBitmap", "OffscreenCanvas", "document", body + "\nreturn H.clipboardImageThen;");
+  const makeHostClip = (H, navigator, ClipboardItem, createImageBitmap, OffscreenCanvas, document) => {
+    const fn = new Function(
+      "H", "navigator", "ClipboardItem", "createImageBitmap", "OffscreenCanvas", "document",
+      "let stopped = false;\n" + body + "\nreturn { setStopped(v) { stopped = v; }, clearPendingClipImages };",
+    );
+    return fn(H, navigator, ClipboardItem, createImageBitmap, OffscreenCanvas, document);
+  };
   const writes = [];
   let refuse = false;
-  const nav = { clipboard: { write: (items) => { writes.push(items); return refuse ? Promise.reject(new Error("no")) : Promise.all(Object.values(items[0].items).map((v) => Promise.resolve(v))).then(() => undefined); } } };
+  let syncThrow = false;
+  let writeControl = null;
+  const nav = {
+    clipboard: {
+      write: (items) => {
+        writes.push(items);
+        if (syncThrow) throw new Error("sync boom");
+        if (writeControl) return writeControl(items);
+        return refuse
+          ? Promise.reject(new Error("no"))
+          : Promise.all(Object.values(items[0].items).map((v) => Promise.resolve(v))).then(() => undefined);
+      },
+    },
+  };
   const drawn = [];
   class FakeCanvas {
     constructor(w, h) { this.w = w; this.h = h; }
@@ -569,7 +596,8 @@ delete globalThis.__mbhost.clipboardImageThen;
     return { width: 3, height: 2, close() {} };
   });
   const H = {};
-  const imageThen = make(H, nav, FakeItem, decode, FakeCanvas, undefined);
+  const ctrl = makeHostClip(H, nav, FakeItem, decode, FakeCanvas, undefined);
+  const imageThen = H.clipboardImageThen;
   assert.equal(await imageThen(Uint8Array.from(PNG)), true, "host.js: PNG taken");
   assert.equal(writes.at(-1)[0].items["image/png"].type, "image/png");
   assert.equal(writes.at(-1)[0].items["image/png"].size, PNG.length, "host.js: PNG written as it is");
@@ -583,9 +611,258 @@ delete globalThis.__mbhost.clipboardImageThen;
   refuse = true;
   assert.equal(await imageThen(Uint8Array.from(PNG)), false, "host.js: refused told false");
   refuse = false;
-  assert.equal(await make({}, {}, FakeItem, decode, FakeCanvas, undefined)(Uint8Array.from(PNG)), false, "host.js: no Clipboard API told false");
-  assert.equal(await make({}, nav, undefined, decode, FakeCanvas, undefined)(Uint8Array.from(PNG)), false, "host.js: no ClipboardItem told false");
-  assert.equal(await make({}, nav, FakeItem, undefined, FakeCanvas, undefined)(Uint8Array.from(JPEG)), false, "host.js: non-PNG with no decoder told false");
+  const HnoApi = {};
+  makeHostClip(HnoApi, {}, FakeItem, decode, FakeCanvas, undefined);
+  assert.equal(await HnoApi.clipboardImageThen(Uint8Array.from(PNG)), false, "host.js: no Clipboard API told false");
+  const HnoItem = {};
+  makeHostClip(HnoItem, nav, undefined, decode, FakeCanvas, undefined);
+  assert.equal(await HnoItem.clipboardImageThen(Uint8Array.from(PNG)), false, "host.js: no ClipboardItem told false");
+  const HnoDec = {};
+  makeHostClip(HnoDec, nav, FakeItem, undefined, FakeCanvas, undefined);
+  assert.equal(await HnoDec.clipboardImageThen(Uint8Array.from(JPEG)), false, "host.js: non-PNG with no decoder told false");
+
+  // Deferred clipboardImageBegin / Finish / Cancel / stop:
+  // 1. cl.write called synchronously inside begin, BEFORE finish; delayed PNG resolves onDone(true) once.
+  const bDone = [];
+  const wBefore = writes.length;
+  const r1 = H.clipboardImageBegin((ok) => bDone.push(["r1", ok]));
+  assert.ok(r1 > 0, "host.js begin returns positive reqId");
+  assert.equal(writes.length, wBefore + 1, "cl.write called synchronously in begin, before finish");
+  assert.ok(writes.at(-1)[0].items["image/png"] instanceof Promise, "begin passes placeholder Promise to ClipboardItem");
+  await settle();
+  assert.deepEqual(bDone, [], "not settled before finish");
+  H.clipboardImageFinish(r1, Uint8Array.from(PNG));
+  H.clipboardImageFinish(r1, Uint8Array.from(PNG));
+  await settle();
+  assert.deepEqual(bDone, [["r1", true]], "delayed PNG delivers onDone(true) once");
+
+  // 2. Delayed non-PNG (JPEG) converts via createImageBitmap + canvas and delivers onDone(true).
+  const r2 = H.clipboardImageBegin((ok) => bDone.push(["r2", ok]));
+  H.clipboardImageFinish(r2, Uint8Array.from(JPEG));
+  await settle();
+  assert.deepEqual(bDone.at(-1), ["r2", true], "delayed JPEG converted and delivered true");
+
+  // 3. Empty bytes and undecodable bytes reject placeholder Promise and deliver onDone(false).
+  const r3 = H.clipboardImageBegin((ok) => bDone.push(["r3", ok]));
+  H.clipboardImageFinish(r3, new Uint8Array(0));
+  const r4 = H.clipboardImageBegin((ok) => bDone.push(["r4", ok]));
+  H.clipboardImageFinish(r4, Uint8Array.from([1, 2, 3]));
+  await settle();
+  assert.deepEqual(bDone.slice(-2), [["r3", false], ["r4", false]], "empty/undecodable reject and report false");
+
+  // 4. Cancel is silent, rejects placeholder Promise so old image never lands, and suppresses subsequent finish.
+  const landed = [];
+  writeControl = (items) =>
+    Promise.resolve(items[0].items["image/png"]).then((blob) => { landed.push(blob.size); });
+  const r5 = H.clipboardImageBegin((ok) => bDone.push(["r5", ok]));
+  H.clipboardImageCancel(r5);
+  H.clipboardImageCancel(r5);
+  H.clipboardImageFinish(r5, Uint8Array.from(PNG));
+  await settle();
+  assert.equal(landed.length, 0, "cancelled write never lands on clipboard");
+  assert.equal(bDone.filter(([k]) => k === "r5").length, 0, "cancelled write never invokes onDone");
+
+  // 5. Rapid double-click race: begin #1, cancel #1, begin #2, finish #2, late finish #1 -> only #2 lands.
+  const r6 = H.clipboardImageBegin((ok) => bDone.push(["r6", ok]));
+  H.clipboardImageCancel(r6);
+  const r7 = H.clipboardImageBegin((ok) => bDone.push(["r7", ok]));
+  H.clipboardImageFinish(r7, Uint8Array.from(PNG));
+  H.clipboardImageFinish(r6, Uint8Array.from(PNG));
+  await settle();
+  assert.deepEqual(landed, [PNG.length], "only the active second write lands");
+  assert.equal(bDone.filter(([k]) => k === "r6").length, 0, "first cancelled write stays silent");
+  assert.deepEqual(bDone.at(-1), ["r7", true], "second write delivers true");
+  writeControl = null;
+
+  // 6. cl.write early reject before finish -> onDone(false) once, placeholder Promise rejected (P2-1).
+  let earlyBlobState = "pending";
+  writeControl = (items) => {
+    items[0].items["image/png"].then(() => { earlyBlobState = "resolved"; }, () => { earlyBlobState = "rejected"; });
+    return Promise.reject(new Error("refused"));
+  };
+  const r8 = H.clipboardImageBegin((ok) => bDone.push(["r8", ok]));
+  assert.ok(r8 > 0, "early async reject still returns reqId");
+  await settle();
+  assert.deepEqual(bDone.at(-1), ["r8", false], "early reject delivers onDone(false) once");
+  assert.equal(earlyBlobState, "rejected", "P2-1: early cl.write reject settles placeholder Promise as rejected");
+  H.clipboardImageFinish(r8, Uint8Array.from(PNG));
+  H.clipboardImageCancel(r8);
+  await settle();
+  assert.equal(bDone.filter(([k]) => k === "r8").length, 1, "early reject never fires onDone twice");
+  writeControl = null;
+
+  // 6b. P1-1: cancel during pending async transcode rejects old blobPromise so old image never overwrites new image.
+  {
+    let releaseDecode = null;
+    const slowDecode = () => new Promise((r) => { releaseDecode = r; });
+    const raceLanded = [];
+    const raceStates = [];
+    const raceNav = {
+      clipboard: {
+        write: (items) => {
+          const idx = raceStates.length;
+          raceStates.push("pending");
+          const p = items[0].items["image/png"];
+          p.then(() => { raceStates[idx] = "resolved"; }, () => { raceStates[idx] = "rejected"; });
+          return p.then((blob) => { raceLanded.push(blob.size === PNG.length ? "new" : "old"); });
+        },
+      },
+    };
+    class OldCanvas {
+      getContext() { return { drawImage() {} }; }
+      convertToBlob() { return Promise.resolve(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" })); }
+    }
+    const Hrace = {};
+    const raceCtrl = makeHostClip(Hrace, raceNav, FakeItem, slowDecode, OldCanvas, undefined);
+    const raceDone = [];
+    const a1 = Hrace.clipboardImageBegin((ok) => raceDone.push(["a1", ok]));
+    Hrace.clipboardImageFinish(a1, Uint8Array.from(JPEG));
+    assert.ok(releaseDecode, "async transcode started");
+    Hrace.clipboardImageCancel(a1);
+    const a2 = Hrace.clipboardImageBegin((ok) => raceDone.push(["a2", ok]));
+    Hrace.clipboardImageFinish(a2, Uint8Array.from(PNG));
+    releaseDecode({ width: 1, height: 1, close() {} });
+    await settle();
+    assert.deepEqual(raceStates, ["rejected", "resolved"], "P1-1: cancelled async transcode rejects old blobPromise");
+    assert.deepEqual(raceLanded, ["new"], "P1-1: only new image lands; old transcode never overwrites");
+    assert.deepEqual(raceDone, [["a2", true]], "P1-1: cancelled transcode never fires onDone");
+
+    // P1-1 with H.stop() during pending async transcode:
+    releaseDecode = null;
+    const a3 = Hrace.clipboardImageBegin((ok) => raceDone.push(["a3", ok]));
+    Hrace.clipboardImageFinish(a3, Uint8Array.from(JPEG));
+    assert.ok(releaseDecode, "async transcode started before stop");
+    raceCtrl.setStopped(true);
+    raceCtrl.clearPendingClipImages();
+    releaseDecode({ width: 1, height: 1, close() {} });
+    await settle();
+    assert.equal(raceStates[2], "rejected", "P1-1: H.stop() rejects in-flight async transcode blobPromise");
+    assert.deepEqual(raceLanded, ["new"], "P1-1: H.stop() prevents late transcode from landing");
+    assert.deepEqual(raceDone, [["a2", true]], "P1-1: H.stop() never fires onDone");
+  }
+
+  // 6c. P2-2: throwing navigator.clipboard getter returns false / 0 cleanly without throwing.
+  {
+    const throwNav = {};
+    Object.defineProperty(throwNav, "clipboard", {
+      get() { throw new Error("blocked"); },
+      configurable: true,
+    });
+    const Hthrow = {};
+    makeHostClip(Hthrow, throwNav, FakeItem, decode, FakeCanvas, undefined);
+    assert.equal(await Hthrow.clipboardImageThen(Uint8Array.from(PNG)), false, "P2-2: clipboardImageThen catches throwing getter");
+    assert.equal(Hthrow.clipboardImageBegin(() => {}), 0, "P2-2: clipboardImageBegin catches throwing getter");
+  }
+
+  // 7. cl.write synchronous throw -> returns 0, never fires onDone, zero unhandledRejection.
+  syncThrow = true;
+  const r9 = H.clipboardImageBegin((ok) => bDone.push(["r9", ok]));
+  assert.equal(r9, 0, "sync throw returns 0");
+  await settle();
+  assert.equal(bDone.filter(([k]) => k === "r9").length, 0, "sync throw never fires onDone");
+  syncThrow = false;
+
+  // 8. Missing Clipboard API / ClipboardItem -> returns 0.
+  assert.equal(HnoApi.clipboardImageBegin(() => bDone.push(["noapi", true])), 0, "no Clipboard API returns 0");
+  assert.equal(HnoItem.clipboardImageBegin(() => bDone.push(["noitem", true])), 0, "no ClipboardItem returns 0");
+
+  // 9. H.stop() cleanup rejects pending writes without invoking onDone (zero WASM re-entry), and blocks new begins.
+  const stopLanded = [];
+  writeControl = (items) =>
+    Promise.resolve(items[0].items["image/png"]).then((blob) => { stopLanded.push(blob.size); });
+  const r10 = H.clipboardImageBegin((ok) => bDone.push(["r10", ok]));
+  assert.ok(r10 > 0);
+  ctrl.setStopped(true);
+  ctrl.clearPendingClipImages();
+  H.clipboardImageFinish(r10, Uint8Array.from(PNG));
+  assert.equal(H.clipboardImageBegin(() => bDone.push(["r11", true])), 0, "begin after stop returns 0");
+  await settle();
+  assert.equal(stopLanded.length, 0, "stopped write never lands");
+  assert.equal(bDone.filter(([k]) => k === "r10" || k === "r11").length, 0, "H.stop never re-enters onDone");
+  writeControl = null;
+
+  // 10. Bridge wiring (pion_host_bridge.mjs): both delegated to H and direct fallback without H.
+  assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_image_begin, "function", "begin import attached");
+  assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_image_finish, "function", "finish import attached");
+  assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_image_cancel, "function", "cancel import attached");
+
+  const putBytes = (arr) => {
+    const u8 = Uint8Array.from(arr);
+    const p = top;
+    new Uint8Array(mem.buffer, p, u8.length).set(u8);
+    top += u8.length + 8;
+    return [BigInt(p), BigInt(u8.length)];
+  };
+
+  // Delegated through globalThis.__mbhost (using fresh non-stopped host clip)
+  const Hlive = {};
+  makeHostClip(Hlive, nav, FakeItem, decode, FakeCanvas, undefined);
+  globalThis.__mbhost.clipboardImageBegin = Hlive.clipboardImageBegin;
+  globalThis.__mbhost.clipboardImageFinish = Hlive.clipboardImageFinish;
+  globalThis.__mbhost.clipboardImageCancel = Hlive.clipboardImageCancel;
+  const br1 = bridge.mb_web_clipboard_image_begin(60);
+  assert.ok(br1 > 0, "bridge begin delegates to H and returns reqId");
+  bridge.mb_web_clipboard_image_finish(br1, ...putBytes(PNG));
+  await settle();
+  assert.deepEqual(done.at(-1), [60, 1], "bridge delegated deferred PNG resolves web_clipboard_set_done(60, 1)");
+
+  const br2 = bridge.mb_web_clipboard_image_begin(61);
+  bridge.mb_web_clipboard_image_cancel(br2);
+  bridge.mb_web_clipboard_image_finish(br2, ...putBytes(PNG));
+  await settle();
+  assert.equal(done.filter(([id]) => id === 61).length, 0, "bridge delegated cancel never calls web_clipboard_set_done");
+
+  syncThrow = true;
+  const br3 = bridge.mb_web_clipboard_image_begin(62);
+  assert.equal(br3, 0, "bridge delegated sync throw returns 0");
+  syncThrow = false;
+  await settle();
+  assert.equal(done.filter(([id]) => id === 62).length, 0, "bridge delegated 0 return never calls web_clipboard_set_done");
+
+  delete globalThis.__mbhost.clipboardImageBegin;
+  delete globalThis.__mbhost.clipboardImageFinish;
+  delete globalThis.__mbhost.clipboardImageCancel;
+
+  // Direct bridge fallback without H.clipboardImageBegin
+  setImageClipboard({});
+  imgWrite = (items) =>
+    Promise.all(Object.values(items[0].items).map((v) => Promise.resolve(v))).then(() => undefined);
+  const br4 = bridge.mb_web_clipboard_image_begin(63);
+  assert.ok(br4 > 0, "bridge direct fallback begin returns reqId");
+  bridge.mb_web_clipboard_image_finish(br4, ...putBytes(PNG));
+  await settle();
+  assert.deepEqual(done.at(-1), [63, 1], "bridge direct fallback PNG resolves true");
+
+  const br5 = bridge.mb_web_clipboard_image_begin(64);
+  bridge.mb_web_clipboard_image_finish(br5, ...putBytes([]));
+  await settle();
+  assert.deepEqual(done.at(-1), [64, 0], "bridge direct fallback empty bytes resolves false");
+
+  const br6 = bridge.mb_web_clipboard_image_begin(65);
+  bridge.mb_web_clipboard_image_cancel(br6);
+  await settle();
+  assert.equal(done.filter(([id]) => id === 65).length, 0, "bridge direct fallback cancel stays silent");
+
+  // P2-1 direct bridge fallback: early reject settles placeholder Promise.
+  let directEarlyState = "pending";
+  imgWrite = (items) => {
+    items[0].items["image/png"].then(() => { directEarlyState = "resolved"; }, () => { directEarlyState = "rejected"; });
+    return Promise.reject(new Error("refused"));
+  };
+  const br7 = bridge.mb_web_clipboard_image_begin(66);
+  assert.ok(br7 > 0);
+  await settle();
+  assert.equal(directEarlyState, "rejected", "P2-1: direct fallback early reject settles placeholder Promise");
+  assert.deepEqual(done.at(-1), [66, 0]);
+
+  // P2-2 direct bridge fallback: throwing navigator.clipboard getter returns 0 without throwing.
+  Object.defineProperty(globalThis, "navigator", {
+    value: { get clipboard() { throw new Error("blocked"); } },
+    configurable: true,
+  });
+  assert.equal(bridge.mb_web_clipboard_image_begin(67), 0, "P2-2: bridge direct fallback catches throwing clipboard getter");
 }
 
+await settle();
+assert.deepEqual(unhandledRejections, [], "zero unhandledRejection events across all clipboard tests");
 console.log("clipboard bridge: ok");

@@ -156,6 +156,7 @@ function createEnv({
   mockGpu = null,
   nullWebgpuContext = false,
   nullWebgl2 = false,
+  gpuGetterThrows = false,
 } = {}) {
   const rafs = [];
   const events = [];
@@ -346,6 +347,12 @@ function createEnv({
     getComputedStyle: () => ({ backgroundColor: '#ffffff' }),
     dispatchEvent(ev) { events.push(ev); return true; },
   };
+  if (gpuGetterThrows) {
+    Object.defineProperty(win.navigator, 'gpu', {
+      get() { throw new Error('blocked'); },
+      configurable: true,
+    });
+  }
   win.window = win;
 
   vm.runInNewContext(hostSource, win, { filename: 'web/host.js' });
@@ -1471,4 +1478,17 @@ test('PR4 perf: fromCache partial damage, multi-dirty render-pass coalescing, an
     assert.equal(destroyedDuringEncode, false, '520 alternating donor runs must not grow/destroy uboBuf mid-encode');
     env3.H.stop();
   }
+});
+
+test('safeNavigatorGpu: throwing navigator.gpu getter falls back cleanly to WebGL2 without throwing', async () => {
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', gpuGetterThrows: true });
+  assert.ok(env.H, 'host initialized even when navigator.gpu getter throws');
+  env.H.run('safe-gpu', () => {}, () => {}, () => {}, () => {}, () => {});
+  const ready = await env.H.ready;
+  await flushMicrotasks();
+  assert.equal(ready.backend, 'webgl2');
+  assert.equal(ready.fallbackReason, 'wgpu-unsupported');
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.currentCanvas(), env.initialCanvas, 'must reuse original #c');
+  env.H.stop();
 });

@@ -28,6 +28,9 @@ test "web_host populates desktop hostapi::Host platform and slots" {
   debug_assert(h.clipboard_set_then is Some(_), "clipboard_set_then must be wired")
   debug_assert(h.clipboard_set_secret_then is Some(_), "clipboard_set_secret_then must be wired")
   debug_assert(h.clipboard_set_image_then is Some(_), "clipboard_set_image_then must be wired")
+  debug_assert(h.clipboard_begin_image_then is Some(_), "clipboard_begin_image_then must be wired")
+  debug_assert(h.clipboard_finish_image is Some(_), "clipboard_finish_image must be wired")
+  debug_assert(h.clipboard_cancel_image is Some(_), "clipboard_cancel_image must be wired")
 }
 
 test "clipboard_set_then: each write's done told once by web_clipboard_set_done, then let go" {
@@ -46,4 +49,32 @@ test "clipboard_set_then: each write's done told once by web_clipboard_set_done,
   web_cb_clipboard_set_done(a, 0)
   web_cb_clipboard_set_done(0x3ffffff0, 1)
   debug_assert(told.length() == 2, "told once")
+}
+
+test "clipboard_begin_image_then wait slot cleanup: drop and cancel leave no leaked closures" {
+  let told : Array[Bool] = []
+  let before = clip_sets_waiting()
+  let w1 = clip_set_wait(fn(ok : Bool) { told.push(ok) })
+  debug_assert(clip_sets_waiting() == before + 1, "wait slot added")
+  clip_set_drop(w1)
+  debug_assert(clip_sets_waiting() == before, "clip_set_drop removes slot synchronously")
+  web_cb_clipboard_set_done(w1, 1)
+  debug_assert(told.is_empty(), "dropped wait slot never invokes done")
+
+  let w2 = clip_set_wait(fn(ok : Bool) { told.push(ok) })
+  clip_sets.image_waits.push((77, w2))
+  let taken = clip_image_wait_take(77)
+  debug_assert(taken == w2, "clip_image_wait_take finds wait_id for req_id")
+  clip_set_drop(taken)
+  debug_assert(clip_sets_waiting() == before, "cancel path drops wait slot")
+  debug_assert(clip_image_wait_take(77) == 0, "image_waits entry removed")
+  web_cb_clipboard_set_done(w2, 1)
+  debug_assert(told.is_empty(), "cancelled image wait never invokes done")
+
+  let w3 = clip_set_wait(fn(ok : Bool) { told.push(ok) })
+  clip_sets.image_waits.push((88, w3))
+  web_cb_clipboard_set_done(w3, 1)
+  debug_assert(told.length() == 1 && told[0], "normal settle invokes done once")
+  debug_assert(clip_sets_waiting() == before, "normal settle frees wait slot")
+  debug_assert(clip_image_wait_take(88) == 0, "normal settle also removes image_waits mapping")
 }

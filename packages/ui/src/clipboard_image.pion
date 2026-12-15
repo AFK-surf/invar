@@ -196,3 +196,269 @@ pub fn clipboard_set_image_then(data : Bytes, done : (Bool) -> Unit, natural_sid
     Option::None => clipboard_write_then(fn(cb) { cb(false) }, done)
   }
 }
+
+///|
+enum ClipboardImageWriteMode {
+  Deferred(Int, (Int, Bytes) -> Unit, Option[(Int) -> Unit])
+  Unavailable
+  Fallback
+}
+
+///|
+// invar-process-global: keyed by wid, cleaned on window close and app reset
+let clipboard_image_pending_writes : Array[(Int, Int, () -> Unit)] = []
+
+///|
+// invar-process-global: monotonic entry id for clipboard_image_pending_writes
+let clipboard_image_next_write_id : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+fn clipboard_image_register_write(wid : Int, cancel_fn : () -> Unit) -> Int {
+  clipboard_image_next_write_id.v = clipboard_image_next_write_id.v + 1
+  let id = clipboard_image_next_write_id.v
+  clipboard_image_pending_writes.push((id, wid, cancel_fn))
+  id
+}
+
+///|
+fn clipboard_image_unregister_write(entry_id : Int) -> Unit {
+  if entry_id <= 0 {
+    return
+  }
+  let mut i = 0
+  while i < clipboard_image_pending_writes.length() {
+    if clipboard_image_pending_writes[i].0 == entry_id {
+      let last = clipboard_image_pending_writes.length() - 1
+      clipboard_image_pending_writes[i] = clipboard_image_pending_writes[last]
+      let _ = clipboard_image_pending_writes.pop()
+      return
+    }
+    i = i + 1
+  }
+}
+
+///|
+fn clipboard_cancel_image_writes_for_window(wid : Int) -> Unit {
+  if clipboard_image_pending_writes.is_empty() {
+    return
+  }
+  let to_cancel : Array[() -> Unit] = []
+  let mut i = 0
+  while i < clipboard_image_pending_writes.length() {
+    if clipboard_image_pending_writes[i].1 == wid {
+      to_cancel.push(clipboard_image_pending_writes[i].2)
+      let last = clipboard_image_pending_writes.length() - 1
+      clipboard_image_pending_writes[i] = clipboard_image_pending_writes[last]
+      let _ = clipboard_image_pending_writes.pop()
+    } else {
+      i = i + 1
+    }
+  }
+  for f in to_cancel {
+    f()
+  }
+}
+
+///|
+fn clipboard_cancel_all_image_writes() -> Unit {
+  if clipboard_image_pending_writes.is_empty() {
+    return
+  }
+  let snap = clipboard_image_pending_writes.copy()
+  clipboard_image_pending_writes.clear()
+  for entry in snap {
+    (entry.2)()
+  }
+}
+
+///|
+/// A pending image clipboard write started by `clipboard_begin_image_then`.
+/// Complete it with `finish(data, natural_side?=...)` once image bytes are ready, or abort silently with `cancel()`.
+pub struct ClipboardImageWrite {
+  mode : ClipboardImageWriteMode
+  settled : signals::Ref[Bool]
+  cancelled : signals::Ref[Bool]
+  gone : () -> Bool
+  start_ticket : () -> Unit
+  schedule_done : (Bool) -> Unit
+  on_cancel : () -> Unit
+}
+
+///|
+/// Begins an image clipboard write synchronously inside a user gesture so browser hosts can reserve
+/// `navigator.clipboard.write([new ClipboardItem({ 'image/png': promise })])` before async image encoding finishes.
+/// Complete the returned handle with `finish(data, natural_side?=...)`, or abort silently with `cancel()`.
+/// On hosts without deferred clipboard hooks, `finish` degrades cleanly to `clipboard_set_image_then` while preserving
+/// the initiating window's lifetime and frame-boundary delivery.
+/// `done` is guaranteed to fire at most once on the asking window's next frame and never after `cancel()` or window close.
+pub fn clipboard_begin_image_then(done : (Bool) -> Unit) -> ClipboardImageWrite {
+  let settled : signals::Ref[Bool] = signals::ref_new(false)
+  let cancelled : signals::Ref[Bool] = signals::ref_new(false)
+  let done_fired : signals::Ref[Bool] = signals::ref_new(false)
+  let cb_fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook : signals::Ref[Int] = signals::ref_new(0)
+  let entry_id : signals::Ref[Int] = signals::ref_new(0)
+  let ticket_started : signals::Ref[Bool] = signals::ref_new(false)
+  let ticket_id : signals::Ref[Int] = signals::ref_new(0)
+  let ticket_ended : signals::Ref[Bool] = signals::ref_new(false)
+  let rt = runtime()
+  let epoch = ui_ctx_epoch.v
+  let wid = window_now.now
+  let gen = window_active_gen.v
+  let gone = fn() { ui_ctx_epoch.v != epoch || (wid > 0 && !window_gen_is(wid, gen)) }
+  let unregister = fn() {
+    if entry_id.v > 0 {
+      let id = entry_id.v
+      entry_id.v = 0
+      clipboard_image_unregister_write(id)
+    }
+  }
+  let start_ticket = fn() {
+    if !ticket_started.v {
+      ticket_started.v = true
+      ticket_ended.v = false
+      let t = rt.outside_start("the clipboard written")
+      ticket_id.v = t
+      clipboard_pending_tickets.push((t, ticket_ended))
+    }
+  }
+  let release_ticket = fn() {
+    if ticket_started.v && !ticket_ended.v {
+      ticket_ended.v = true
+      clipboard_drop_pending_ticket(ticket_id.v)
+      rt.outside_end(ticket_id.v, wake=false)
+    }
+  }
+  let schedule_done = fn(ok : Bool) {
+    if cb_fired.v || cancelled.v {
+      return
+    }
+    cb_fired.v = true
+    if gone() {
+      unregister()
+      release_ticket()
+      return
+    }
+    hook.v = on_before_frame(fn() {
+      if cancelled.v || gone() {
+        if hook.v > 0 {
+          remove_before_frame(hook.v)
+          hook.v = 0
+        }
+        unregister()
+        release_ticket()
+        return
+      }
+      if window_now.now != wid {
+        return
+      }
+      if hook.v > 0 {
+        remove_before_frame(hook.v)
+        hook.v = 0
+      }
+      unregister()
+      release_ticket()
+      if !done_fired.v {
+        done_fired.v = true
+        done(ok)
+      }
+    })
+    h_request_frame()
+  }
+  let cleanup_local = fn() {
+    if hook.v > 0 {
+      remove_before_frame(hook.v)
+      hook.v = 0
+    }
+    unregister()
+    release_ticket()
+  }
+  let h = hostapi::host()
+  let mode = match (h.clipboard_begin_image_then, h.clipboard_finish_image) {
+    (Some(begin_fn), Some(finish_fn)) => {
+      start_ticket()
+      let active : signals::Ref[Bool] = signals::ref_new(true)
+      let req_id = begin_fn(fn(ok : Bool) {
+        if !active.v {
+          return
+        }
+        schedule_done(ok)
+      })
+      if req_id <= 0 {
+        active.v = false
+        cleanup_local()
+        ticket_started.v = false
+        ClipboardImageWriteMode::Unavailable
+      } else {
+        ClipboardImageWriteMode::Deferred(req_id, finish_fn, h.clipboard_cancel_image)
+      }
+    }
+    _ => ClipboardImageWriteMode::Fallback
+  }
+  let w = ClipboardImageWrite::{
+    mode,
+    settled,
+    cancelled,
+    gone,
+    start_ticket,
+    schedule_done,
+    on_cancel: cleanup_local,
+  }
+  entry_id.v = clipboard_image_register_write(wid, fn() { w.cancel() })
+  w
+}
+
+///|
+/// Delivers image bytes to a pending `ClipboardImageWrite` (SVG rasterized to PNG identically to
+/// `clipboard_set_image_then`; empty or unrasterizable bytes reject the pending write and report `done(false)`).
+/// If the initiating window has already closed, silently cancels without writing or invoking `done`.
+/// Repeated calls after `finish` or `cancel` are no-ops.
+pub fn ClipboardImageWrite::finish(self : ClipboardImageWrite, data : Bytes, natural_side? : Double) -> Unit {
+  if self.settled.v || self.cancelled.v {
+    return
+  }
+  if (self.gone)() {
+    self.cancel()
+    return
+  }
+  self.settled.v = true
+  let natural_side = match natural_side { Some(v) => v, None => 0.0 }
+  match self.mode {
+    ClipboardImageWriteMode::Deferred(req_id, finish_fn, _) =>
+    match clipboard_image_payload(data, natural_side) {
+      Some(payload) => finish_fn(req_id, payload)
+      Option::None => finish_fn(req_id, collections::bytes_from_array([]))
+    }
+    ClipboardImageWriteMode::Unavailable => {
+      (self.start_ticket)()
+      (self.schedule_done)(false)
+    }
+    ClipboardImageWriteMode::Fallback => {
+      (self.start_ticket)()
+      match clipboard_image_payload(data, natural_side) {
+        Some(payload) => hostapi::clipboard_set_image_then(payload, self.schedule_done)
+        Option::None => (self.schedule_done)(false)
+      }
+    }
+  }
+}
+
+///|
+/// Silently aborts a pending `ClipboardImageWrite`. `done` is never invoked after `cancel()`.
+/// Repeated calls are no-ops.
+pub fn ClipboardImageWrite::cancel(self : ClipboardImageWrite) -> Unit {
+  if self.cancelled.v {
+    return
+  }
+  self.cancelled.v = true
+  self.settled.v = true
+  (self.on_cancel)()
+  match self.mode {
+    ClipboardImageWriteMode::Deferred(req_id, _, cancel_opt) =>
+    match cancel_opt {
+      Some(cancel_fn) => cancel_fn(req_id)
+      Option::None => ()
+    }
+    _ => ()
+  }
+}

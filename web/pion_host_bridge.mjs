@@ -120,6 +120,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     if (dead) return;
     dead = { error };
     try { console.error("invar: the app stopped: its Wasm instance threw, and nothing runs in it again", error); } catch {}
+    try { clearClipImagePending(); } catch {}
     try { const H = host(); if (H && H.stop) H.stop(); } catch {}
     try {
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
@@ -181,6 +182,23 @@ export function attachHostBridge(rt, perfHooks = {}) {
   let clipWriteSeq = 0;
   let clipSettledSeq = 0;
   const clipInFlight = new Set();
+  const clipImagePending = new Map();
+  let nextBridgeClipImageReq = 0;
+  const clearClipImagePending = () => {
+    if (!clipImagePending.size) return;
+    const entries = Array.from(clipImagePending.values());
+    clipImagePending.clear();
+    for (const entry of entries) {
+      if (entry.kind === "direct") {
+        entry.cancelled = true;
+        if (!entry.blobSettled) {
+          entry.blobSettled = true;
+          entry.rejectBlob(new Error("stopped"));
+        }
+      }
+      entry.settle(false, false);
+    }
+  };
   const hasNewerClipInFlight = (seq) => {
     for (const s of clipInFlight) {
       if (s > seq) return true;
@@ -2176,6 +2194,146 @@ export function attachHostBridge(rt, perfHooks = {}) {
           if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
         }
       });
+    },
+    // Deferred picture write begun synchronously inside a user gesture (@hostapi.clipboard_begin_image_then).
+    // Returns a positive request id when `navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })])`
+    // has been started, or 0 when unavailable / synchronously throwing (no `web_clipboard_set_done` fired).
+    mb_web_clipboard_image_begin(waitId) {
+      if (dead) return 0;
+      const id = waitId | 0;
+      const H = host();
+      clipWriteAttempt++;
+      const seq = ++clipWriteSeq;
+      clipInFlight.add(seq);
+      let settled = false;
+      const settle = (ok, notifyWasm) => {
+        if (settled) return;
+        settled = true;
+        finishClipWrite(seq, ok === true, () => {
+          secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
+        });
+        if (notifyWasm && id !== 0 && !dead) {
+          const exp = wasm();
+          if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id, ok === true ? 1 : 0);
+        }
+      };
+      const reqId = (nextBridgeClipImageReq = nextBridgeClipImageReq >= 0x3fffffff ? 1 : nextBridgeClipImageReq + 1);
+      if (H && typeof H.clipboardImageBegin === "function") {
+        let hostReq = 0;
+        try {
+          hostReq = H.clipboardImageBegin((ok) => {
+            clipImagePending.delete(reqId);
+            settle(ok === true, true);
+          }) | 0;
+        } catch (e) {
+          hostReq = 0;
+        }
+        if (hostReq <= 0) {
+          settle(false, false);
+          return 0;
+        }
+        if (!settled) {
+          clipImagePending.set(reqId, { kind: "host", hostReq, settle });
+        }
+        return reqId;
+      }
+      let cl = null;
+      let Item = null;
+      try {
+        const nav = typeof navigator !== "undefined" ? navigator : null;
+        cl = nav && nav.clipboard ? nav.clipboard : null;
+        Item = typeof ClipboardItem !== "undefined" ? ClipboardItem : null;
+      } catch (e) {
+        cl = null;
+        Item = null;
+      }
+      if (!cl || !cl.write || !Item) {
+        settle(false, false);
+        return 0;
+      }
+      let resolveBlob, rejectBlob;
+      const blobPromise = new Promise((res, rej) => { resolveBlob = res; rejectBlob = rej; });
+      blobPromise.catch(() => {});
+      let writePromise;
+      try {
+        writePromise = cl.write([new Item({ "image/png": blobPromise })]);
+      } catch (e) {
+        rejectBlob(e);
+        settle(false, false);
+        return 0;
+      }
+      const entry = { kind: "direct", resolveBlob, rejectBlob, blobSettled: false, cancelled: false, settle };
+      clipImagePending.set(reqId, entry);
+      const rejectUnsettled = (reason) => {
+        if (!entry.blobSettled) {
+          entry.blobSettled = true;
+          entry.rejectBlob(new Error(reason));
+        }
+      };
+      Promise.resolve(writePromise).then(
+        () => {
+          clipImagePending.delete(reqId);
+          rejectUnsettled("write settled early");
+          if (!entry.cancelled) settle(true, true);
+        },
+        () => {
+          clipImagePending.delete(reqId);
+          rejectUnsettled("write rejected");
+          if (!entry.cancelled) settle(false, true);
+        },
+      );
+      return reqId;
+    },
+    mb_web_clipboard_image_finish(reqId, dataPtr, dataLen) {
+      if (dead) return;
+      const id = reqId | 0;
+      const entry = clipImagePending.get(id);
+      if (!entry) return;
+      const bytes = u8Slice(dataPtr, dataLen);
+      if (entry.kind === "host") {
+        const H = host();
+        if (H && typeof H.stopped === "function" && H.stopped()) {
+          clipImagePending.delete(id);
+          entry.settle(false, false);
+          return;
+        }
+        if (H && typeof H.clipboardImageFinish === "function") {
+          H.clipboardImageFinish(entry.hostReq, bytes);
+        }
+        return;
+      }
+      if (entry.cancelled || entry.blobSettled) return;
+      entry.blobSettled = true;
+      const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
+        bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+      if (isPng) {
+        entry.resolveBlob(new Blob([bytes], { type: "image/png" }));
+      } else {
+        entry.rejectBlob(new Error("empty or non-png image"));
+      }
+    },
+    mb_web_clipboard_image_cancel(reqId) {
+      if (dead) return;
+      const id = reqId | 0;
+      const entry = clipImagePending.get(id);
+      if (!entry) return;
+      clipImagePending.delete(id);
+      if (entry.kind === "host") {
+        const H = host();
+        if (H && typeof H.clipboardImageCancel === "function") {
+          H.clipboardImageCancel(entry.hostReq);
+        }
+        entry.settle(false, false);
+        return;
+      }
+      entry.cancelled = true;
+      if (!entry.blobSettled) {
+        entry.blobSettled = true;
+        entry.rejectBlob(new Error("cancelled"));
+      }
+      entry.settle(false, false);
     },
     mb_web_cl_read() {
       const H = host();

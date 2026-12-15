@@ -224,6 +224,7 @@
     if (typeof H.micStop === 'function') H.micStop();
     // (what the pickers and drops still hold: let go, none of it read or told after)
     picksAllEnd();
+    if (typeof clearPendingClipImages === 'function') clearPendingClipImages();
     if (shotAt >= 0 && window.__shot === undefined) {
       const fail = 'app stopped after fatal error';
       const t = buildingFor >= 0 ? buildingFor : clock;
@@ -14314,43 +14315,159 @@ void main() {
   // browser decodes drawn once and written as PNG (the only picture type every browser's clipboard takes); false with
   // no bytes, no Clipboard API or ClipboardItem, a picture it cannot decode, or the write refused. The write begins at
   // once (within the press), the PNG of another picture handed to it as a promise.
-  H.clipboardImageThen = (bytes) => {
-    const cl = navigator.clipboard;
-    if (!bytes || !bytes.length || !cl || !cl.write || typeof ClipboardItem === 'undefined') return Promise.resolve(false);
-    try {
-      const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
-        bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
-      let png;
-      if (isPng) {
-        png = new Blob([bytes], { type: 'image/png' });
-      } else {
-        if (typeof createImageBitmap !== 'function') return Promise.resolve(false);
-        png = createImageBitmap(new Blob([bytes])).then((bmp) => {
-          try {
-            const w = bmp.width, h = bmp.height;
-            if (!(w > 0 && h > 0)) throw new Error('empty picture');
-            if (typeof OffscreenCanvas !== 'undefined') {
-              const c = new OffscreenCanvas(w, h);
-              const ctx = c.getContext('2d');
-              if (!ctx) throw new Error('no 2d context');
-              ctx.drawImage(bmp, 0, 0);
-              return c.convertToBlob({ type: 'image/png' });
-            }
-            const c = document.createElement('canvas');
-            c.width = w;
-            c.height = h;
-            const ctx = c.getContext('2d');
-            if (!ctx) throw new Error('no 2d context');
-            ctx.drawImage(bmp, 0, 0);
-            return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no PNG'))), 'image/png'));
-          } finally {
-            bmp.close?.();
-          }
-        });
+  function safeNavigatorClipboard() {
+    try { return typeof navigator !== 'undefined' ? navigator.clipboard : null; } catch { return null; }
+  }
+  function safeClipboardItemCtor() {
+    try { return typeof ClipboardItem !== 'undefined' ? ClipboardItem : null; } catch { return null; }
+  }
+  function bytesToPngBlob(bytes) {
+    if (!bytes || !bytes.length) return null;
+    const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
+      bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+    if (isPng) return new Blob([bytes], { type: 'image/png' });
+    if (typeof createImageBitmap !== 'function') return null;
+    return createImageBitmap(new Blob([bytes])).then((bmp) => {
+      try {
+        const w = bmp.width, h = bmp.height;
+        if (!(w > 0 && h > 0)) throw new Error('empty picture');
+        if (typeof OffscreenCanvas !== 'undefined') {
+          const c = new OffscreenCanvas(w, h);
+          const ctx = c.getContext('2d');
+          if (!ctx) throw new Error('no 2d context');
+          ctx.drawImage(bmp, 0, 0);
+          return c.convertToBlob({ type: 'image/png' });
+        }
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (!ctx) throw new Error('no 2d context');
+        ctx.drawImage(bmp, 0, 0);
+        return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no PNG'))), 'image/png'));
+      } finally {
+        bmp.close?.();
       }
-      return cl.write([new ClipboardItem({ 'image/png': png })]).then(() => true, () => false);
+    });
+  }
+  H.clipboardImageThen = (bytes) => {
+    const cl = safeNavigatorClipboard();
+    const Item = safeClipboardItemCtor();
+    if (!bytes || !bytes.length || !cl || !cl.write || !Item) return Promise.resolve(false);
+    try {
+      const png = bytesToPngBlob(bytes);
+      if (!png) return Promise.resolve(false);
+      return cl.write([new Item({ 'image/png': png })]).then(() => true, () => false);
     } catch (e) {
       return Promise.resolve(false);
+    }
+  };
+  let nextClipImageReq = 0;
+  const pendingClipImages = new Map();
+  function clearPendingClipImages() {
+    if (!pendingClipImages.size) return;
+    const entries = Array.from(pendingClipImages.values());
+    pendingClipImages.clear();
+    for (const entry of entries) {
+      entry.cancelled = true;
+      entry.onDone = null;
+      if (!entry.blobSettled) {
+        entry.blobSettled = true;
+        entry.rejectBlob(new Error('stopped'));
+      }
+    }
+  }
+  H.clipboardImageBegin = (onDone) => {
+    if (stopped) return 0;
+    const cl = safeNavigatorClipboard();
+    const Item = safeClipboardItemCtor();
+    if (!cl || !cl.write || !Item) return 0;
+    let resolveBlob, rejectBlob;
+    const blobPromise = new Promise((res, rej) => { resolveBlob = res; rejectBlob = rej; });
+    blobPromise.catch(() => {});
+    const reqId = (nextClipImageReq = nextClipImageReq >= 0x3fffffff ? 1 : nextClipImageReq + 1);
+    const entry = {
+      resolveBlob,
+      rejectBlob,
+      finishCalled: false,
+      blobSettled: false,
+      cancelled: false,
+      doneFired: false,
+      onDone: typeof onDone === 'function' ? onDone : null,
+    };
+    const fireDone = (ok) => {
+      if (entry.doneFired || entry.cancelled || stopped) return;
+      entry.doneFired = true;
+      pendingClipImages.delete(reqId);
+      if (!entry.blobSettled) {
+        entry.blobSettled = true;
+        entry.rejectBlob(new Error(ok ? 'write settled early' : 'write rejected'));
+      }
+      const cb = entry.onDone;
+      entry.onDone = null;
+      if (cb) cb(ok === true);
+    };
+    let writePromise;
+    try {
+      writePromise = cl.write([new Item({ 'image/png': blobPromise })]);
+    } catch (e) {
+      entry.cancelled = true;
+      entry.blobSettled = true;
+      entry.onDone = null;
+      rejectBlob(e);
+      return 0;
+    }
+    pendingClipImages.set(reqId, entry);
+    Promise.resolve(writePromise).then(
+      () => fireDone(true),
+      () => fireDone(false),
+    );
+    return reqId;
+  };
+  H.clipboardImageFinish = (reqId, bytes) => {
+    const entry = pendingClipImages.get(reqId);
+    if (!entry || entry.cancelled || entry.finishCalled || entry.blobSettled || stopped) return;
+    entry.finishCalled = true;
+    try {
+      const png = bytesToPngBlob(bytes);
+      if (!png) {
+        entry.blobSettled = true;
+        entry.rejectBlob(new Error('empty or invalid image'));
+        return;
+      }
+      if (typeof png.then === 'function') {
+        png.then(
+          (blob) => {
+            if (entry.cancelled || stopped || entry.blobSettled) return;
+            entry.blobSettled = true;
+            entry.resolveBlob(blob);
+          },
+          (err) => {
+            if (entry.cancelled || stopped || entry.blobSettled) return;
+            entry.blobSettled = true;
+            entry.rejectBlob(err);
+          },
+        );
+        return;
+      }
+      entry.blobSettled = true;
+      entry.resolveBlob(png);
+    } catch (e) {
+      if (!entry.blobSettled) {
+        entry.blobSettled = true;
+        entry.rejectBlob(e);
+      }
+    }
+  };
+  H.clipboardImageCancel = (reqId) => {
+    const entry = pendingClipImages.get(reqId);
+    if (!entry) return;
+    pendingClipImages.delete(reqId);
+    entry.cancelled = true;
+    entry.onDone = null;
+    if (!entry.blobSettled) {
+      entry.blobSettled = true;
+      entry.rejectBlob(new Error('cancelled'));
     }
   };
   // The floating text menu over words picked by a finger (@hostapi.text_menu: a field's, or the page's words a finger
@@ -18455,9 +18572,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
   }
 
+  function safeNavigatorGpu() {
+    try { return typeof navigator !== 'undefined' ? navigator.gpu : null; } catch { return null; }
+  }
+
   function startWgpuPreprobe() {
     if (wgpuPreprobe || fallbackLocked || stopped) return wgpuPreprobe;
-    if (typeof navigator === 'undefined' || !navigator.gpu || typeof navigator.gpu.requestAdapter !== 'function') {
+    const gpu = safeNavigatorGpu();
+    if (!gpu || typeof gpu.requestAdapter !== 'function') {
       return null;
     }
     const rawTo = Number(H.env('MBUI_WEBGPU_TIMEOUT_MS'));
@@ -18472,14 +18594,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     const corePromise = (async () => {
       let adapter = null;
       try {
-        adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
       } catch (e) {
         return { ok: false, reason: 'wgpu-adapter-error' };
       }
       if (token.cancelled || token.timedOut || stopped) return { ok: false, reason: 'wgpu-cancelled' };
       if (!adapter) {
         try {
-          adapter = await navigator.gpu.requestAdapter({});
+          adapter = await gpu.requestAdapter({});
         } catch (e) {
           return { ok: false, reason: 'wgpu-adapter-error' };
         }
@@ -18539,8 +18661,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         cleanupLate(device);
         return { ok: false, reason: 'wgpu-cancelled' };
       }
-      const surfFmt = typeof navigator.gpu.getPreferredCanvasFormat === 'function'
-        ? navigator.gpu.getPreferredCanvasFormat()
+      const surfFmt = typeof gpu.getPreferredCanvasFormat === 'function'
+        ? gpu.getPreferredCanvasFormat()
         : 'bgra8unorm';
       return { ok: true, adapter, device, coreMod, surfFmt };
     })();
@@ -22319,7 +22441,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           ? { backend: 'none', fallbackReason: 'stopped' }
           : { backend: activeBackendKind, fallbackReason: backendFallbackReason };
       }
-      if (typeof navigator === 'undefined' || !navigator.gpu || typeof navigator.gpu.requestAdapter !== 'function') {
+      const gpu = safeNavigatorGpu();
+      if (!gpu || typeof gpu.requestAdapter !== 'function') {
         const ok = fallbackToWebGL2('wgpu-unsupported', false);
         if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
         return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
@@ -22487,7 +22610,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     let wantWgpu = req === 'webgpu' && !fallbackLocked;
     let syncNoGpuFallback = false;
     if (wantWgpu) {
-      const hasNavGpu = typeof navigator !== 'undefined' && navigator.gpu && typeof navigator.gpu.requestAdapter === 'function';
+      const gpu = safeNavigatorGpu();
+      const hasNavGpu = !!(gpu && typeof gpu.requestAdapter === 'function');
       if (!hasNavGpu) {
         // Explicit WebGPU request without navigator.gpu: take synchronous WebGL2 fast path, preserving microtask order.
         fallbackLocked = true;
@@ -23415,7 +23539,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
   // Eagerly pre-probe WebGPU adapter/device/shaders at script evaluation when explicitly requested,
   // without touching <canvas> (so WebGL2 fallback remains lossless if WebGPU is unavailable).
-  if (requestedBackend() === 'webgpu' && !fallbackLocked && typeof navigator !== 'undefined' && navigator.gpu) {
+  if (requestedBackend() === 'webgpu' && !fallbackLocked && safeNavigatorGpu()) {
     startWgpuPreprobe();
   }
 

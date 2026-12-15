@@ -171,6 +171,7 @@ fn clipboard_drop_pending_ticket(ticket : Int) -> Unit {
 /// Releases outside tickets held by in-flight or queued clipboard writes when the root view is replaced (for example
 /// during `set_view_app`), so the new view is immediately `at_rest` even before a stale host callback arrives.
 fn clipboard_clear_pending_tickets() -> Unit {
+  clipboard_cancel_all_image_writes()
   if clipboard_pending_tickets.is_empty() {
     return
   }

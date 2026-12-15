@@ -124,6 +124,9 @@ pub struct Host {
   pub mut clipboard_gen : () -> Int64
   pub mut clipboard_set_files_then : (Array[String], (Bool) -> Unit, Int64) -> Unit
   pub mut clipboard_set_image_then : Option[(Bytes, (Bool) -> Unit) -> Unit]
+  pub mut clipboard_begin_image_then : Option[((Bool) -> Unit) -> Int]
+  pub mut clipboard_finish_image : Option[(Int, Bytes) -> Unit]
+  pub mut clipboard_cancel_image : Option[(Int) -> Unit]
   pub mut bench_mode : () -> Int
   pub mut set_outside : ((Int, Int, Int) -> Unit) -> Bool
   pub mut answers_by_frame : (Int) -> Bool
@@ -495,6 +498,9 @@ pub fn Host::noop() -> Host {
     clipboard_gen: fn() { -1L },
     clipboard_set_files_then: fn(_, done, _) { done(false) },
     clipboard_set_image_then: Option::None,
+    clipboard_begin_image_then: Option::None,
+    clipboard_finish_image: Option::None,
+    clipboard_cancel_image: Option::None,
     bench_mode: fn() { 0 },
     set_outside: fn(_) { false },
     answers_by_frame: fn(_) { false },
@@ -995,6 +1001,34 @@ pub fn Host::clipboard_set_image_then(self : Host, data : Bytes, done : (Bool) -
   match self.clipboard_set_image_then {
     Some(f) => f(data, done)
     Option::None => done(false)
+  }
+}
+
+///|
+/// Begins a deferred image clipboard write synchronously inside a user gesture (for browser ClipboardItem promises).
+/// Returns a positive request id when started, or 0 when unsupported / synchronously unavailable (without invoking `done`).
+pub fn Host::clipboard_begin_image_then(self : Host, done : (Bool) -> Unit) -> Int {
+  match self.clipboard_begin_image_then {
+    Some(f) => f(done)
+    Option::None => 0
+  }
+}
+
+///|
+/// Delivers encoded image bytes (or empty bytes to reject) for a deferred clipboard write started by `clipboard_begin_image_then`.
+pub fn Host::clipboard_finish_image(self : Host, req_id : Int, data : Bytes) -> Unit {
+  match self.clipboard_finish_image {
+    Some(f) => f(req_id, data)
+    Option::None => ()
+  }
+}
+
+///|
+/// Silently cancels a pending deferred image clipboard write without invoking its completion callback.
+pub fn Host::clipboard_cancel_image(self : Host, req_id : Int) -> Unit {
+  match self.clipboard_cancel_image {
+    Some(f) => f(req_id)
+    Option::None => ()
   }
 }
 
@@ -2129,6 +2163,24 @@ pub fn clipboard_set_image(data : Bytes) -> Unit {
 /// native hosts say it before this returns; a page says it later, as the browser's write settles.
 pub fn clipboard_set_image_then(data : Bytes, done : (Bool) -> Unit) -> Unit {
   current.v.clipboard_set_image_then(data, done)
+}
+
+///|
+/// Begins a deferred image clipboard write synchronously inside a user gesture.
+pub fn clipboard_begin_image_then(done : (Bool) -> Unit) -> Int {
+  current.v.clipboard_begin_image_then(done)
+}
+
+///|
+/// Delivers encoded image bytes (or empty bytes to reject) for a deferred image clipboard write.
+pub fn clipboard_finish_image(req_id : Int, data : Bytes) -> Unit {
+  current.v.clipboard_finish_image(req_id, data)
+}
+
+///|
+/// Silently cancels a pending deferred image clipboard write.
+pub fn clipboard_cancel_image(req_id : Int) -> Unit {
+  current.v.clipboard_cancel_image(req_id)
 }
 
 ///|
