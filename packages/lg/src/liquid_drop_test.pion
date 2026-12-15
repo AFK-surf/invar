@@ -1,0 +1,66 @@
+// lg's free-standing glass drop: one glass, none while it is under half a point, its side and corners following what
+// it is told (a round lens to a tile), its glass clear of the renderers' two traps (a wholly clear tint bends nothing,
+// no blur at all is blurred), and the labelled menu button's chevron.
+
+import "signals"
+import "ui"
+import "view"
+
+test "a drop is one glass that follows its side and corners, none under half a point" {
+  let side = signals::signal(0.0)
+  let r = signals::signal(0.0)
+  let got : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.ground(0x08090BFFL).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+    got.push(liquid_drop_node(root, fn() { side.get() }, fn() { r.get() }, fn() { "Drop" }))
+  }, w=400.0, h=400.0, theme=ui_theme)
+  t.frame(ms=16.0)
+  debug_assert(t.drawn_glass().length() == 0, "a drop of no size drew glass")
+  // a round lens: its corners half its side, however far past that it is told
+  side.set(60.0)
+  r.set(500.0)
+  t.frame(ms=16.0)
+  let (_, _, w, h) = got[0].laid_window_now()
+  debug_assert(w == 60.0 && h == 60.0, "the drop is \{w}x\{h}")
+  debug_assert(got[0].corners_said().0 == 30.0, "a round drop's corners are \{got[0].corners_said().0}")
+  debug_assert(t.drawn_glass().length() == 1, "\{t.drawn_glass().length()} glasses")
+  // a tile
+  side.set(168.0)
+  r.set(40.0)
+  t.frame(ms=16.0)
+  debug_assert(got[0].corners_said().0 == 40.0)
+  assert_no_nested_glass(t, label="drop")
+  debug_assert(t.semantics().length() > 0)
+  t.dispose()
+}
+
+test "a drop's glass keeps a veil to bend by and a blur drawn as asked" {
+  for v in [0.0, 0.01, 0.02, 0.1, 1.0] {
+    let g = liquid_drop_glass(168.0, true, veil=v)
+    let a = (g.tint & 255L).to_double() / 255.0
+    debug_assert(a >= 0.019 && a <= 0.31, "veil \{v} gives a tint alpha of \{a}")
+    debug_assert(g.blur >= 0.1, "its blur is \{g.blur}")
+    debug_assert(g.refraction > 0.0 && g.bezel > 0.0)
+  }
+  // (its veil's colour the ground's: near black when dark, near white when light)
+  debug_assert(((liquid_drop_glass(168.0, true).tint >> 8) & 0xFFFFFFL) < 0x202020L)
+  debug_assert(((liquid_drop_glass(168.0, false).tint >> 8) & 0xFFFFFFL) > 0xE0E0E0L)
+}
+
+test "a labelled menu button with a chevron shows it after its words" {
+  let open = signals::signal(false)
+  let got : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+    got.push(
+      liquid_menu_button_node(root, root, fn() { open.get() }, fn(o : Bool) { open.set(o) }, fn() { "Name" }, fn() { [LiquidMenuEntry::item(label="Size", on_select=fn() { () })] }, chevron=true),
+    )
+  }, w=300.0, h=200.0, theme=ui_theme)
+  t.frame(ms=16.0)
+  let (bx, _, bw, _) = got[0].laid_window_now()
+  match t.find("Name") {
+    Some((x, _)) => debug_assert(x < bx + bw - 14.0, "the words leave no room for the chevron")
+    None => panic("no Name")
+  }
+  t.dispose()
+}

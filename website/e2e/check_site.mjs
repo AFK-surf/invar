@@ -38,7 +38,7 @@ const { origin, send, next, on, evaluate, fail, pass } = await openBrowser({
 });
 
 // The bento's media (each but the hero's frames): never asked for by a page that has not scrolled.
-const BENTO = ['arc-showcase', 'invar-arc-light', 'invar-shadcn-light', 'pinshot-markup', 'screenreplay-', 'kitebar-', 'mujica-daw', 'kozo-editor', 'prismvr-', 'droppass-agents', 'glance-popup'];
+const BENTO = ['invar-arc-light', 'invar-shadcn-light', 'pinshot-markup', 'screenreplay-', 'kitebar-', 'mujica-daw', 'kozo-editor', 'prismvr-', 'droppass-agents', 'glance-popup'];
 // Every request the page sends, as it sends it (not only those that finished), since the last load.
 let asked = [];
 on('Network.requestWillBeSent', (p) => asked.push(p.request.url.split('/').pop()));
@@ -74,8 +74,8 @@ function colours(png) {
   return seen.size;
 }
 
-// The share of a screenshot's stage (its upper right: the scene, clear of the claim and the HUD) that is lit, not the
-// void: the live scene drawn, not a black canvas.
+// The share of a screenshot's hero round the glass drop (its middle band, where the field's cool glow and the drop are)
+// that is lit, not the bare ground: the field's shader and the drop drawn, not a black canvas.
 function stageLit(png) {
   const b = Buffer.from(png, 'base64');
   let o = 8, w = 0, h = 0, bpp = 4, idat = [];
@@ -103,7 +103,7 @@ function stageLit(png) {
     prev = row;
   }
   let lit = 0, all = 0;
-  for (let y = Math.floor(h * 0.1); y < h * 0.5; y += 7) for (let x = Math.floor(w * 0.5); x < w * 0.95; x += 5) {
+  for (let y = Math.floor(h * 0.2); y < h * 0.55; y += 7) for (let x = Math.floor(w * 0.42); x < w * 0.62; x += 5) {
     const i = x * bpp, r = rows[y];
     all++;
     if (Math.max(r[i], r[i + 1], r[i + 2]) >= 24) lit++;
@@ -142,13 +142,13 @@ async function firstScreen(w, h, mobile) {
   for (let waited = 1500; ; waited += 250) {
     shot = (await send('Page.captureScreenshot', { format: 'png' })).data;
     n = colours(shot);
-    // (the stage's scene drawn by its shader: most of it lit, not the void)
+    // (the field's glow and the drop drawn: a good part of the band round it lit, not the bare ground)
     share = mobile ? 1 : stageLit(shot);
-    if ((n >= 40 && share >= 0.5) || waited >= 6000) break;
+    if ((n >= 40 && share >= 0.25) || waited >= 6000) break;
     await sleep(250);
   }
   if (n < 40) fail(`${w}x${h}: the first frame is blank or flat (${n} colours)`);
-  if (share < 0.5) fail(`${w}x${h}: the stage's scene is not drawn (${(share * 100).toFixed(0)}% of it lit)`);
+  if (share < 0.25) fail(`${w}x${h}: the hero's field and drop are not drawn (${(share * 100).toFixed(0)}% of the band round them lit)`);
   const early = asked.filter((r) => BENTO.some((b) => r.startsWith(b)) || r.endsWith('.mp4'));
   if (early.length) fail(`${w}x${h}: the first screen asked for the bento's media: ${early.join(', ')}`);
   return { shot, colours: n, perf: await evaluate('window.__perf') };
@@ -178,11 +178,12 @@ await send('Fetch.enable', { patterns: [{ urlPattern: '*.mp4' }, { urlPattern: '
 async function desktopAndLanguage() {
   const desk = await firstScreen(1440, 900, false);
   mark('1. the desktop\'s first screen');
-  await click(1192, 33); // "中文": its button spans 1165..1219 (y 15..51) at 1440 wide, in the language island at 1440 wide (its own island, 8 points left of GitHub; site_test pins the bar)
+  await click(1190, 30); // "中文": its button's middle at 1440 wide, in the language island 8 points left of GitHub (site_test pins it)
   await sleep(900);
   const zh = (await send('Page.captureScreenshot', { format: 'png' })).data;
   if (zh === desk.shot) fail('a click on the language switch changed nothing');
-  await wheel(3);
+  // (the wall is under the hero and the two dark parts: scrolled down till its pictures are asked for)
+  await wheel(7);
   // (the playing player kept as it is seen playing: a soft decoder can pause it at a buffer or loop edge a round trip
   // later, so it is not looked for again)
   let played = await until(() => evaluate('(() => { const v = [...document.querySelectorAll("video")].find((v) => !v.paused && v.currentTime > 0); if (v) { window.__broken = v; return true; } return false })()'), 30000);
@@ -200,7 +201,7 @@ async function desktopAndLanguage() {
   if (askedFor('pinshot-markup-en')) fail('in Chinese the bento asked for its English picture');
   if (await evaluate('window.__fatal')) fail('invar:fatal on the desktop page');
   mark('1-2. desktop, the language, the bento near');
-  return `first frame ${desk.perf.navToFirstFrameMs} ms (1440x900, ${desk.colours} colours), 0 bento media before scrolling, Chinese pictures in Chinese, a playing clip once near, the stage's scene lit`;
+  return `first frame ${desk.perf.navToFirstFrameMs} ms (1440x900, ${desk.colours} colours), 0 bento media before scrolling, Chinese pictures in Chinese, a playing clip once near, the hero's field and drop lit`;
 }
 
 // 3-6. the players, reduced motion, and the two ways the start fails

@@ -25,7 +25,7 @@ fn main() -> Unit {
     start_at: ui::env("at"),
   }
   lg::set_dark(Some(true))
-  lg::set_accent(Some(ice_blue))
+  lg::set_accent(Some(accent))
   view::faults_stop.v = false
   ui::run("Invar | Native GPU UI. Zero WebView.", fn(root : view::View) { build_site(root, cfg) |> ignore }, theme=lg::ui_theme)
 }

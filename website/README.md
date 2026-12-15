@@ -4,17 +4,17 @@
 same retained GPU pipeline as the native hosts. No DOM widgets: the HTML only loads the app.
 
 ## Layout
-- `website/app/` — the site (`invar_site_app`): a floating `packages/lg` glass capsule over one full-height
-  `lg::PageShell` scroll. Its first screen is a live GPU stage with no card round it, four scenes switched from the HUD
-  at its lower right (`01 / 04 NOW PLAYING`): 01 obsidian silk lit by a prism (`ui::GpuPass::portable`, its
-  highlights split into their colours at grazing angles) under a draggable floating `lg` lens whose index magnifies
-  and splits what it lies over; 02 three live windows in `ui::perspective_3d`; 03 a 12×6 signal matrix (one node
-  redrawn in ice blue, the whole-tree sweep in amber); 04 the pixel gates' 2× Metal frame comparison (its pictures
-  fetched only once a scene shows them). The claim sits at its lower left in two tones. Then 01 the wall of ten shipped
-  apps in double hairline frames (pictures and clips fetched only as they near the screen, clips played by the
-  browser's own player in a native view, paused off screen) and 02 the agent handoff. Its `ui::Tester` suite lints the
-  shader for every backend, audits both layouts in every scene with `lg::assert_apple_ui` and drives every control.
-  (`shaders.pion`, `stage.pion`, `gallery.pion`)
+- `website/app/` — the site (`invar_site_app`): two small `packages/lg` glass islands over one full-height
+  `lg::PageShell` scroll (the page's own, `Scroll::list`: nothing faded at its ends). It opens dark: the first screen's
+  one moving thing is a drop of Liquid Glass (`lg::liquid_drop_node`) condensing over the mark and spreading into a
+  tile in about 1.2 s, over a quiet field of light (one `ui::GpuPass::portable`, drawn only as what it shows changes,
+  never on a clock of its own); then real controls (`lg` settings, a now-playing glass capsule over an album, a menu)
+  and one write redrawing one node (a slider beside a whole-tree redraw). It ends light, on one sheet of paper risen
+  over the ground: the wall of ten shipped apps (pictures and clips fetched only as they near the screen, clips played
+  by the browser's own player in a native view, paused off screen), the way in and the footer. Its `ui::Tester` suite
+  lints the shader for every backend, audits every part on a desktop and a phone in both languages with
+  `lg::assert_apple_ui`, drives every control and checks the field stays undrawn at rest.
+  (`hero.pion`, `shaders.pion`, `demos.pion`, `gallery.pion`, `media.pion`, `site.pion`)
 - `website/src/main.pion` — the bundler (`invar_site`): content-names every file the page loads into `assets/`
   (FNV-1a, `name.<8 hex>.ext`), writes `_headers` (`/assets/*` immutable for a year, the page `no-cache`), fills the
   loader in and copies the Studio beside it.
@@ -35,8 +35,7 @@ python3 scripts/invar web build --pkg packages/lg_web --out out/studio
 pionc run website -- website/dist --app-dir out/app --studio-dir out/studio --pion-url https://pion.run
 ```
 `--wasm <app.wasm>` (or `--app-wasm`) takes the app's `.wasm` from elsewhere; `--shell-only` writes the page and its
-media without the app (layout and copy checks). Deep links open a part or a scene: `?at=apps|handoff` (scrolled to), `?at=deck|signals|gates` (the stage's scenes 02 to 04),
-`?lang=zh`.
+media without the app (layout and copy checks). Deep links open a part: `?at=controls|signals|apps|start` (scrolled to), `?lang=zh`.
 
 Moving from the DOM site's bundler: `--wasm` now takes the site app's `.wasm` (it took `brand_rt.wasm`); `--web-rt` is
 gone (the runtime comes with `--app-dir`, minified there); `--phone-dir` is gone (the live phone is part of the app's own
