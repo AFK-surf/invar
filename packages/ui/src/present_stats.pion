@@ -232,16 +232,47 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
   // (the surface's part likewise, where the host says it: Android's GLES renderer)
   if self.surface_part.known() {
     let p = self.surface_part
-    o.set("surface_part", codec::Json::object(collections::ordered_map_from_array([
+    let sp = collections::ordered_map_from_array([
       ("hits", n(p.hits)),
       ("misses", n(p.misses)),
       ("last_reason", n(p.last_reason)),
       ("last_sub", codec::Json::number(p.last_sub.to_double())),
       ("last_age", n(p.last_age)),
       ("last_shown", n(p.last_shown)),
-    ])))
+    ])
+    // (the misses by reason, only the reasons that missed: none (unknown, or hits alone), and `surface_part` is as
+    // before them, to the byte)
+    let counts = p.miss_by_reason()
+    let by = collections::ordered_map_from_array([])
+    for i in 0..<counts.length() {
+      if counts[i] > 0 {
+        by.set(surface_part_reason_name(i), n(counts[i]))
+      }
+    }
+    if by.length() > 0 {
+      sp.set("miss_by_reason", codec::Json::object(by))
+    }
+    o.set("surface_part", codec::Json::object(sp))
   }
   codec::Json::object(o)
+}
+
+///|
+/// The misses by reason's names in PresentStats::json's `surface_part.miss_by_reason` (gles_render.h's
+/// MB_SP_PRECOND..MB_SP_UNION_AREA, hostapi::SurfacePart::miss_by_reason's order).
+fn surface_part_reason_name(i : Int) -> String {
+  match i {
+    0 => "precond"
+    1 => "bad_rect"
+    2 => "inst_kind"
+    3 => "cur_area"
+    4 => "glass_plan"
+    5 => "run_key"
+    6 => "age_fail"
+    7 => "age_range"
+    8 => "hist_invalid"
+    _ => "union_area"
+  }
 }
 
 ///|

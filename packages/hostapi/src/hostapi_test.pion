@@ -1845,7 +1845,7 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
 }
 
 test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buffer, -1 there or another host's leave it unknown" {
-  debug_assert(present_sample_slots == 59, "the slots a host fills: 59")
+  debug_assert(present_sample_slots == 69, "the slots a host fills: 69")
   // (a host's 53 slots, from before the surface's part: everything else read as before, it unknown)
   let old = FixedArray::make(53, 1.0)
   match PresentSample::of_slots(old) {
@@ -1929,6 +1929,146 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
   let hh = hit.add(hit2)
   debug_assert(hh.hits == 11 && hh.misses == 0 && hh.last_reason == 0 && hh.last_sub == 1L, "hit + hit: the later hit")
   debug_assert(hh.last_age == 3 && hh.last_shown == 5, "hit + hit: the later's age and shown")
+}
+
+test "present_sample: the misses by reason from slot 59 (Android's); an older host's 59 slots or -1 there leave them unknown" {
+  let reasons = fn(p : SurfacePart) -> Array[Int] {
+    let a : Array[Int] = []
+    let r = p.miss_by_reason()
+    for i in 0..<r.length() {
+      a.push(r[i])
+    }
+    a
+  }
+  let unknown10 : Array[Int] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+  // (an older Android host's 59 slots: the surface's part as before, its reasons unknown)
+  let old = FixedArray::make(59, -1.0)
+  for i in 0..<12 {
+    old[i] = 1.0
+  }
+  old[53] = 40.0
+  old[54] = 6.0
+  old[55] = 10.0
+  old[56] = 2.0
+  old[57] = -1.0
+  old[58] = 0.0
+  match PresentSample::of_slots(old) {
+    Some(s) => {
+      let p = s.surface_part
+      debug_assert(p.known() && p.hits == 40 && p.misses == 6 && p.last_reason == 10 && p.last_sub == 2L, "59 slots: the six as before")
+      debug_assert(reasons(p) == unknown10, "59 slots: the reasons unknown")
+    }
+    None => debug_assert(false, "59 slots read")
+  }
+  // (69 slots, the ten left -1 (a host that fills only the six): unknown likewise)
+  let all = FixedArray::make(present_sample_slots, -1.0)
+  for i in 0..<59 {
+    all[i] = old[i]
+  }
+  match PresentSample::of_slots(all) {
+    Some(s) => debug_assert(s.surface_part.known() && reasons(s.surface_part) == unknown10, "-1 at 59: the reasons unknown")
+    None => debug_assert(false, "69 slots read")
+  }
+  // (all 69, Android's: each reason at its own slot, in gles_render.h's order)
+  for i in 0..<10 {
+    all[59 + i] = (i * 10 + i + 1).to_double()
+  }
+  match PresentSample::of_slots(all) {
+    Some(s) => {
+      let p = s.surface_part
+      debug_assert(p.miss_precond == 1 && p.miss_bad_rect == 12 && p.miss_inst_kind == 23 && p.miss_cur_area == 34, "1..4")
+      debug_assert(p.miss_glass_plan == 45 && p.miss_run_key == 56 && p.miss_age_fail == 67 && p.miss_age_range == 78, "5..8")
+      debug_assert(p.miss_hist_invalid == 89 && p.miss_union_area == 100, "9..10")
+      debug_assert(reasons(p) == [1, 12, 23, 34, 45, 56, 67, 78, 89, 100], "miss_by_reason's order")
+      debug_assert(p.hits == 40 && p.misses == 6 && p.last_reason == 10, "the six as before")
+    }
+    None => debug_assert(false, "69 slots read")
+  }
+  // (a span of hits alone: its reasons a known 0, never unknown)
+  for i in 0..<10 {
+    all[59 + i] = 0.0
+  }
+  match PresentSample::of_slots(all) {
+    Some(s) => debug_assert(reasons(s.surface_part) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "hits alone: 0 each")
+    None => debug_assert(false, "69 slots read")
+  }
+  // (the six -1 (another host's): all unknown, the reasons with them, whatever the ten say)
+  all[53] = -1.0
+  all[59] = 5.0
+  match PresentSample::of_slots(all) {
+    Some(s) => debug_assert(s.surface_part == SurfacePart::unknown(), "the six unknown: the reasons with them")
+    None => debug_assert(false, "69 slots read")
+  }
+  // (present_sample_read: a host that fills 59 alone (the older Android's) leaves the ten -1 put there first)
+  let buf = FixedArray::make(present_sample_slots, 7.0)
+  match present_sample_read(buf, fn(b) {
+    for i in 0..<59 {
+      b[i] = 1.0
+    }
+    true
+  }) {
+    Some(s) => debug_assert(s.surface_part.known() && reasons(s.surface_part) == unknown10, "older host read: the reasons unknown")
+    None => debug_assert(false, "older host read")
+  }
+  // (summed: each reason added across spans, a miss kept over hits after it with the reasons still summed)
+  let miss = {
+    ..SurfacePart::unknown(),
+    hits: 0,
+    misses: 3,
+    last_reason: 1,
+    last_sub: 24L,
+    last_age: -1,
+    last_shown: 0,
+    miss_precond: 2,
+    miss_bad_rect: 0,
+    miss_inst_kind: 0,
+    miss_cur_area: 0,
+    miss_glass_plan: 0,
+    miss_run_key: 0,
+    miss_age_fail: 0,
+    miss_age_range: 0,
+    miss_hist_invalid: 0,
+    miss_union_area: 1,
+  }
+  let hit = {
+    ..SurfacePart::unknown(),
+    hits: 7,
+    misses: 0,
+    last_reason: 0,
+    last_sub: 2L,
+    last_age: 2,
+    last_shown: 3,
+    miss_precond: 0,
+    miss_bad_rect: 0,
+    miss_inst_kind: 0,
+    miss_cur_area: 0,
+    miss_glass_plan: 0,
+    miss_run_key: 0,
+    miss_age_fail: 0,
+    miss_age_range: 0,
+    miss_hist_invalid: 0,
+    miss_union_area: 0,
+  }
+  let kept = miss.add(hit)
+  debug_assert(kept.last_reason == 1 && kept.hits == 7 && kept.misses == 3, "miss + hit: the miss kept")
+  debug_assert(reasons(kept) == [2, 0, 0, 0, 0, 0, 0, 0, 0, 1], "miss + hit: the reasons summed")
+  // (a span whose reasons are said after one that missed: summed, in the miss-kept branch too)
+  let hit_late_reason = { ..hit, miss_precond: 4, miss_run_key: 3 }
+  let kept2 = miss.add(hit_late_reason)
+  debug_assert(kept2.last_reason == 1 && reasons(kept2) == [6, 0, 0, 0, 0, 3, 0, 0, 0, 1], "miss-kept branch: summed")
+  // (a later miss: summed, the later's last)
+  let miss2 = { ..miss, misses: 4, last_reason: 9, miss_precond: 1, miss_hist_invalid: 3, miss_union_area: 0 }
+  let both = miss.add(miss2)
+  debug_assert(both.last_reason == 9 && both.misses == 7, "miss + miss: the later")
+  debug_assert(reasons(both) == [3, 0, 0, 0, 0, 0, 0, 0, 3, 1], "miss + miss: summed")
+  // (unknown + known: the known's; an older host's span (the six known, the reasons -1) + a newer's: the newer's)
+  debug_assert(SurfacePart::unknown().add(miss) == miss && miss.add(SurfacePart::unknown()) == miss, "unknown adds nothing")
+  let older = { ..SurfacePart::unknown(), hits: 1, misses: 2, last_reason: 4, last_sub: 0L, last_age: 1, last_shown: 1 }
+  let mixed = older.add(miss)
+  debug_assert(mixed.hits == 1 && mixed.misses == 5 && reasons(mixed) == reasons(miss), "older + newer: the newer's reasons")
+  let mixed2 = miss.add(older)
+  debug_assert(reasons(mixed2) == reasons(miss) && mixed2.last_reason == 4, "newer + older: the newer's reasons, the later's last")
+  debug_assert(reasons(older.add(older)) == unknown10, "older + older: still unknown")
 }
 
 test "clipboard_set_image_then: requires explicit confirmation hook, noop reports false without writing" {

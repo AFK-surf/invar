@@ -1,6 +1,6 @@
-// surface_part's frames as @hostapi.present_sample says them (slots 53..58; android_host.c): the frames drawn as a part
-// of the surface alone (hits) and drawn whole (misses) since the app's thread last took them, and the last frame's
-// reason, sub, age and shown. Fed from gles_render.h's sp_diag counts, which only grow but are put back to 0 as a
+// surface_part's frames as @hostapi.present_sample says them (slots 53..58, and 59..68 the misses by reason;
+// android_host.c): the frames drawn as a part of the surface alone (hits) and drawn whole (misses) since the app's
+// thread last took them, the last frame's reason, sub, age and shown, and the misses of each reason. Fed from gles_render.h's sp_diag counts, which only grow but are put back to 0 as a
 // benchmark begins (gl_surface_part_diag_reset): what was seen of them is put back with them
 // (mb_sp_present_reset_seen, under the caller's lock with the reset itself), so each frame is counted once.
 // No lock of its own, no JNI: the caller holds its mutex round each call (packages/host/tests/android_sp_present_test.c).
@@ -13,7 +13,11 @@
 typedef struct {
   uint32_t seen_hits;
   uint32_t seen_misses;
+  // (sp_diag's miss_by_reason as last seen, [0] (MB_SP_HIT) unused; and the misses of reasons 1..10 since last taken,
+  // reason r at r - 1)
+  uint32_t seen_by_reason[11];
   double acc[6];
+  double acc_by_reason[10];
   int has;
 } MBSpPresent;
 
@@ -21,13 +25,27 @@ typedef struct {
 // sp_diag_record), and the last hit's (`hit_*`): what they gained since last seen added. The kept frame is a miss
 // wherever this span (since last taken) has one: a miss now writes its reason; hits alone after a miss in the span
 // leave that miss; a span of hits alone says the last hit (reason 0), never a miss from a span already taken.
+// `miss_by_reason` (11, sp_diag's: reasons 1..10, NULL where not said): what each reason gained since last seen added.
 static inline void mb_sp_present_note(MBSpPresent *p, uint32_t hits, uint32_t misses, int reason, uint32_t sub,
-                                      int age, int shown, uint32_t hit_sub, int hit_age, int hit_shown) {
+                                      int age, int shown, uint32_t hit_sub, int hit_age, int hit_shown,
+                                      const uint32_t *miss_by_reason) {
   uint32_t dh = hits - p->seen_hits;
   uint32_t dm = misses - p->seen_misses;
   p->seen_hits = hits;
   p->seen_misses = misses;
-  if (!dh && !dm) return;
+  int any_reason = 0;
+  if (miss_by_reason) {
+    for (int r = 1; r < 11; r++) {
+      uint32_t dr = miss_by_reason[r] - p->seen_by_reason[r];
+      p->seen_by_reason[r] = miss_by_reason[r];
+      p->acc_by_reason[r - 1] += (double)dr;
+      if (dr) any_reason = 1;
+    }
+  }
+  if (!dh && !dm) {
+    if (any_reason) p->has = 1;
+    return;
+  }
   p->acc[0] += (double)dh;
   p->acc[1] += (double)dm;
   if (dm) {
@@ -48,16 +66,23 @@ static inline void mb_sp_present_note(MBSpPresent *p, uint32_t hits, uint32_t mi
 static inline void mb_sp_present_reset_seen(MBSpPresent *p) {
   p->seen_hits = 0;
   p->seen_misses = 0;
+  memset(p->seen_by_reason, 0, sizeof p->seen_by_reason);
 }
 
-// what was added since the last taken into `out` (6), put back to none: 1, else 0 (nothing drawn since)
-static inline int mb_sp_present_take(MBSpPresent *p, double out[6]) {
+// what was added since the last taken into `out` (6) and the misses by reason into `reasons_out` (10, reasons 1..10;
+// NULL: let go of), put back to none: 1, else 0 (nothing drawn since, both left alone)
+static inline int mb_sp_present_take_ex(MBSpPresent *p, double out[6], double reasons_out[10]) {
   if (!p->has) return 0;
   memcpy(out, p->acc, sizeof p->acc);
+  if (reasons_out) memcpy(reasons_out, p->acc_by_reason, sizeof p->acc_by_reason);
   memset(p->acc, 0, sizeof p->acc);
+  memset(p->acc_by_reason, 0, sizeof p->acc_by_reason);
   p->has = 0;
   return 1;
 }
+
+// (the same, the misses by reason let go of)
+static inline int mb_sp_present_take(MBSpPresent *p, double out[6]) { return mb_sp_present_take_ex(p, out, NULL); }
 
 // The MBUI_PROBE log's own span (android_host.c's surface_part line), apart from present_sample's: the same notes,
 // said at the first hit since the counts were reset and then at most every 5 s, each line what its own span gained
