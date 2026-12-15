@@ -1636,13 +1636,11 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)
   bench_frame_ends()
   // Track consecutive quiet frames so Tester::frame only forces paint_watch_of().touch() on the first two frames
-  // of each quiet run (resetting immediately whenever anything changed or remained owed).
-  let c_after = g()
+  // after anything changed (resetting immediately whenever something did or remains owed). What only goes on by the
+  // clock (a motion, a wake, a frame asked for by a way under way) changes nothing of it: as on a host, its frames are
+  // painted for what their paint read, or of their looks alone, not painted again for the Tester's sake each frame.
   if frame_quiet.v &&
   built_why.v == "" &&
-  !c_after.motion_left &&
-  !c_after.wants_frame &&
-  c_after.frame_by is Option::None &&
   !paint_left() &&
   !layout_left() &&
   self.before is Option::None {

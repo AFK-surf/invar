@@ -281,3 +281,33 @@ test "quiet frame: Tester::unasked_faults preserves quiet_frames so the next fra
   qf_check(paints_alone.v == p + 1 && looks_frames.v == l + 1, "quiet frame 3 takes looks_frame: paints=\{paints_alone.v - p}, looks=\{looks_frames.v - l}")
   t.dispose()
 }
+
+test "quiet frame: frames of a motion with a moment waited for are painted no more by Tester::frame than as a host draws them" {
+  // (a box slid by its offset alone till 400 ms on, a moment waited for after it: each frame asks the next, nothing
+  // built or told; as a host has them, each of its looks alone)
+  let begin = signals::ref_new(1.0e12)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).ground(0xFF336699L) |> ignore
+      b.slides(fn(t) { if t < begin.v { 0.0 } else if t > begin.v + 400.0 { 200.0 } else { (t - begin.v) * 0.5 } }, fn() { begin.v + 400.0 }) |> ignore
+    }) |> ignore
+  })
+  let _ = t.frames(4, ms=16.0)
+  begin.v = t.time() + 16.0
+  match view_tree() {
+    Some(tr) => { let _ = tr.root().at_moment(begin.v + 600.0, fn() { () }) }
+    None => ()
+  }
+  t.stepped()
+  t.frame(ms=16.0)
+  let p0 = paints_alone.v
+  let l0 = looks_frames.v
+  for _ in 0..<20 {
+    t.frame(ms=16.0)
+  }
+  qf_check(
+    looks_frames.v - l0 >= 18 && paints_alone.v - p0 <= 2,
+    "a motion's frames: \{looks_frames.v - l0} of their looks alone, \{paints_alone.v - p0} painted alone",
+  )
+  t.dispose()
+}
