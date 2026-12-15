@@ -1,0 +1,1034 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { makeGl, inst } from './test-host-present-lib.mjs';
+import { attachHostBridge } from '../web/pion_host_bridge.mjs';
+
+const hostPath = new URL('../web/host.js', import.meta.url);
+const hostSource = readFileSync(hostPath, 'utf8');
+const bridgePath = new URL('../web/pion_host_bridge.mjs', import.meta.url);
+const bridgeSource = readFileSync(bridgePath, 'utf8');
+
+function flushMicrotasks(n = 8) {
+  let p = Promise.resolve();
+  for (let i = 0; i < n; i++) p = p.then(() => {});
+  return p;
+}
+
+function makeMockGpu({
+  adapterResult = 'ok',
+  adapterLimits = null,
+  deviceResult = 'ok',
+  deviceLimits = null,
+  shaderCompileError = false,
+  configureThrows = false,
+  scopeValidationError = null,
+  loseBeforeFrame = false,
+  delayDevicePromise = null,
+} = {}) {
+  let requestAdapterCalls = 0;
+  const destroyedDevices = [];
+  const createdDevices = [];
+  let triggerLost = null;
+
+  const defaultLimits = {
+    maxTextureDimension2D: 8192,
+    maxTextureArrayLayers: 256,
+    maxStorageBufferBindingSize: 128 * 1024 * 1024,
+    maxUniformBufferBindingSize: 65536,
+    maxBufferSize: 256 * 1024 * 1024,
+    minUniformBufferOffsetAlignment: 256,
+  };
+
+  function makeDevice() {
+    let lostResolve;
+    const lost = new Promise((r) => { lostResolve = r; });
+    triggerLost = (reason = 'unknown') => lostResolve({ reason, message: 'injected ' + reason });
+    const scopes = [];
+    const dev = {
+      limits: { ...defaultLimits, ...(deviceLimits || {}) },
+      lost,
+      destroyed: false,
+      destroy() {
+        if (!this.destroyed) {
+          this.destroyed = true;
+          destroyedDevices.push(this);
+          lostResolve({ reason: 'destroyed', message: 'destroyed' });
+        }
+      },
+      addEventListener() {},
+      pushErrorScope(filter) { scopes.push(filter); },
+      async popErrorScope() {
+        const filter = scopes.pop();
+        if (filter === 'validation' && scopeValidationError) {
+          return { message: scopeValidationError };
+        }
+        return null;
+      },
+      createShaderModule() {
+        return {
+          async getCompilationInfo() {
+            return {
+              messages: shaderCompileError ? [{ type: 'error', message: 'mock WGSL error' }] : [],
+            };
+          },
+        };
+      },
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipeline: () => ({}),
+      async createRenderPipelineAsync() { return {}; },
+      createTexture: () => ({
+        createView: () => ({}),
+        destroy() {},
+      }),
+      createBuffer: () => ({
+        destroy() {},
+        async mapAsync() {},
+        getMappedRange: () => new ArrayBuffer(256),
+        unmap() {},
+      }),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setViewport() {},
+          setScissorRect() {},
+          draw() {},
+          end() {},
+        }),
+        copyTextureToTexture() {},
+        copyTextureToBuffer() {},
+        finish: () => ({}),
+      }),
+      queue: {
+        writeBuffer() {},
+        writeTexture() {},
+        copyExternalImageToTexture() {},
+        submit() {
+          if (loseBeforeFrame && triggerLost) {
+            queueMicrotask(() => triggerLost('unknown'));
+          }
+        },
+      },
+    };
+    createdDevices.push(dev);
+    return dev;
+  }
+
+  const gpu = {
+    getPreferredCanvasFormat: () => 'bgra8unorm',
+    async requestAdapter() {
+      requestAdapterCalls++;
+      if (adapterResult === 'null') return null;
+      if (adapterResult === 'reject') throw new Error('adapter rejected');
+      return {
+        info: { vendor: 'mock', architecture: 'mock-arch', device: 'mock-gpu', description: 'Mock WebGPU' },
+        limits: { ...defaultLimits, ...(adapterLimits || {}) },
+        async requestDevice() {
+          if (delayDevicePromise) {
+            await delayDevicePromise;
+            return makeDevice();
+          }
+          if (deviceResult === 'reject') throw new Error('device rejected');
+          if (deviceResult === 'null') return null;
+          return makeDevice();
+        },
+      };
+    },
+  };
+
+  return {
+    gpu,
+    configureThrows,
+    get requestAdapterCalls() { return requestAdapterCalls; },
+    get destroyedDevices() { return destroyedDevices; },
+    get createdDevices() { return createdDevices; },
+    triggerLost: (reason = 'unknown') => { if (triggerLost) triggerLost(reason); },
+  };
+}
+
+function createEnv({
+  search = '?MBUI_WEB_BACKEND=webgpu',
+  mockGpu = null,
+  nullWebgpuContext = false,
+  nullWebgl2 = false,
+} = {}) {
+  const rafs = [];
+  const events = [];
+  const resizeObservers = [];
+  let now = 100;
+
+  const makeEl = (tag = 'div', id = '') => {
+    const el = {
+      tag,
+      id,
+      className: '',
+      style: { cssText: '' },
+      attributes: id ? [{ name: 'id', value: id }] : [],
+      children: [],
+      parentNode: null,
+      listeners: new Map(),
+      setAttribute(k, v) {
+        const s = String(v);
+        if (k === 'id') this.id = s;
+        if (k === 'class') this.className = s;
+        const idx = this.attributes.findIndex((a) => a.name === k);
+        if (idx >= 0) this.attributes[idx].value = s;
+        else this.attributes.push({ name: k, value: s });
+      },
+      getAttribute(k) {
+        const a = this.attributes.find((x) => x.name === k);
+        return a ? a.value : null;
+      },
+      hasAttribute(k) { return this.attributes.some((x) => x.name === k); },
+      removeAttribute(k) { this.attributes = this.attributes.filter((x) => x.name !== k); },
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      replaceChild(next, old) {
+        const idx = this.children.indexOf(old);
+        assert.ok(idx >= 0, 'replaceChild target must be in parent');
+        old.parentNode = null;
+        next.parentNode = this;
+        this.children[idx] = next;
+        return old;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      },
+      addEventListener(name, fn, opts) {
+        const entry = { fn, aborted: false };
+        if (opts && opts.signal) {
+          if (opts.signal.aborted) return;
+          opts.signal.addEventListener('abort', () => { entry.aborted = true; });
+        }
+        const list = this.listeners.get(name) || [];
+        list.push(entry);
+        this.listeners.set(name, list);
+      },
+      removeEventListener(name, fn) {
+        const list = this.listeners.get(name);
+        if (list) this.listeners.set(name, list.filter((e) => e.fn !== fn));
+      },
+      dispatch(name, ev = {}) {
+        const list = this.listeners.get(name) || [];
+        for (const entry of list) {
+          if (!entry.aborted) entry.fn(ev);
+        }
+      },
+    };
+    return el;
+  };
+
+  function makeCanvas(id = '') {
+    let lockedKind = null;
+    const c = makeEl('canvas', id);
+    c.width = 640;
+    c.height = 400;
+    c.setPointerCapture = () => {};
+    c.getBoundingClientRect = () => ({ width: 320, height: 200, left: 0, top: 0 });
+    c.getContext = (kind) => {
+      // Simulate real browser canvas context lock-in!
+      if (lockedKind && lockedKind !== kind) return null;
+      if (kind === 'webgpu') {
+        if (nullWebgpuContext || !mockGpu) return null;
+        lockedKind = 'webgpu';
+        return {
+          configure() {
+            if (mockGpu.configureThrows) throw new Error('configure failed');
+          },
+          unconfigure() {},
+          getCurrentTexture: () => ({ createView: () => ({}) }),
+        };
+      }
+      if (kind === 'webgl2') {
+        if (nullWebgl2) return null;
+        lockedKind = 'webgl2';
+        const base = makeGl(hostSource, false);
+        const g = base.gl;
+        let lost = false;
+        g.isContextLost = () => lost;
+        g._setLost = (v) => { lost = v; };
+        g.getParameter = (p) => {
+          if (p === g.MAX_TEXTURE_SIZE) return 8192;
+          if (p === g.MAX_ARRAY_TEXTURE_LAYERS) return 256;
+          return 'Mock WebGL2';
+        };
+        g.getExtension = () => null;
+        return g;
+      }
+      if (kind === '2d') {
+        return {
+          measureText: () => ({ width: 8 }),
+          drawImage() {},
+          getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        };
+      }
+      return null;
+    };
+    return c;
+  }
+
+  const body = makeEl('body');
+  const underMarker = makeEl('div', 'under-marker');
+  const initialCanvas = makeCanvas('c');
+  initialCanvas.className = 'main-canvas';
+  initialCanvas.style.cssText = 'position:fixed;inset:0;';
+  initialCanvas.setAttribute('data-role', 'stage');
+  const coverMarker = makeEl('div', 'cover-marker');
+  body.appendChild(underMarker);
+  body.appendChild(initialCanvas);
+  body.appendChild(coverMarker);
+  const ime = makeEl('textarea', 'ime');
+  body.appendChild(ime);
+
+  const document = {
+    title: 'test',
+    body,
+    head: makeEl('head'),
+    documentElement: makeEl('html'),
+    createElement: (tag) => (tag === 'canvas' ? makeCanvas() : makeEl(tag)),
+    getElementById: (id) => body.children.find((el) => el.id === id) || null,
+    addEventListener() {},
+  };
+
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = [];
+      this.disconnected = false;
+      resizeObservers.push(this);
+    }
+    observe(el) { this.observed.push(el); }
+    disconnect() { this.disconnected = true; }
+  }
+
+  const win = {
+    ...makeEl('window'),
+    document,
+    navigator: {
+      platform: 'MacIntel',
+      webdriver: false,
+      ...(mockGpu ? { gpu: mockGpu.gpu } : {}),
+    },
+    location: { search, href: `https://example.test/${search}` },
+    URLSearchParams,
+    Intl,
+    Blob,
+    AbortController,
+    CustomEvent: class CustomEvent {
+      constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+    },
+    ResizeObserver: MockResizeObserver,
+    devicePixelRatio: 2,
+    performance: { now: () => now },
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+    getComputedStyle: () => ({ backgroundColor: '#ffffff' }),
+    dispatchEvent(ev) { events.push(ev); return true; },
+  };
+  win.window = win;
+
+  vm.runInNewContext(hostSource, win, { filename: 'web/host.js' });
+  return {
+    H: win.__mbhost,
+    win,
+    body,
+    initialCanvas,
+    document,
+    rafs,
+    events,
+    resizeObservers,
+    currentCanvas: () => document.getElementById('c'),
+    countCanvasesById: (id) => body.children.filter((el) => el.id === id).length,
+    canvasIndex: () => body.children.indexOf(document.getElementById('c')),
+    underIndex: () => body.children.indexOf(underMarker),
+    coverIndex: () => body.children.indexOf(coverMarker),
+  };
+}
+
+function drawOneRect(H) {
+  const b = inst(10, 10, 60, 40, 0);
+  b[8] = 0.2; b[9] = 0.5; b[10] = 0.9; b[11] = 1;
+  H.present(b, 1, 1, 1, 1);
+}
+
+test('F1: missing navigator.gpu falls back to WebGL2 without replacing #c', async () => {
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: null });
+  let frameCalls = 0;
+  env.H.run('f1', () => { frameCalls++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+  const ready = await env.H.ready;
+  await flushMicrotasks();
+  assert.equal(ready.backend, 'webgl2');
+  assert.equal(ready.fallbackReason, 'wgpu-unsupported');
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.currentCanvas(), env.initialCanvas, 'must reuse original #c');
+  assert.equal(env.rafs.length, 1);
+  env.rafs.shift()(16);
+  assert.equal(frameCalls, 1);
+});
+
+test('F2: null adapter, rejected adapter, rejected device, and timeout + late device destroy', async () => {
+  // F2a: null adapter (tries high-performance then {})
+  {
+    const gpu = makeMockGpu({ adapterResult: 'null' });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f2-null', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-no-adapter');
+    assert.equal(gpu.requestAdapterCalls, 2);
+    assert.equal(env.currentCanvas(), env.initialCanvas);
+  }
+  // F2b: requestAdapter rejects
+  {
+    const gpu = makeMockGpu({ adapterResult: 'reject' });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f2-rej', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-adapter-error');
+    assert.equal(env.currentCanvas(), env.initialCanvas);
+  }
+  // F2c: requestDevice rejects
+  {
+    const gpu = makeMockGpu({ deviceResult: 'reject' });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f2-dev-rej', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-device-error');
+    assert.equal(env.currentCanvas(), env.initialCanvas);
+  }
+  // F2d: timeout + late-arriving device is immediately destroyed
+  {
+    let releaseLate;
+    const latePromise = new Promise((r) => { releaseLate = r; });
+    const gpu = makeMockGpu({ delayDevicePromise: latePromise });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=20', mockGpu: gpu });
+    env.H.run('f2-timeout', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-timeout');
+    assert.equal(env.currentCanvas(), env.initialCanvas);
+    releaseLate();
+    await flushMicrotasks(12);
+    assert.equal(gpu.destroyedDevices.length, 1, 'late-arriving device after timeout must be destroyed');
+  }
+});
+
+test('F3a: insufficient limits and WGSL compile error fall back without replacing #c', async () => {
+  {
+    const gpu = makeMockGpu({ adapterLimits: { maxTextureDimension2D: 2048 } });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f3a-lim', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-limits-insufficient');
+    assert.equal(env.currentCanvas(), env.initialCanvas);
+  }
+  {
+    const gpu = makeMockGpu({ shaderCompileError: true });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f3a-wgsl', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-shader-compile-error');
+    assert.equal(gpu.destroyedDevices.length, 1);
+    assert.equal(env.currentCanvas(), env.initialCanvas);
+  }
+});
+
+test('F3b: null webgpu context reuses #c; configure/scope/pre-frame-lost replaces #c; dual-backend stops cleanly', async () => {
+  // getContext('webgpu') === null -> reuse #c
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, nullWebgpuContext: true });
+    env.H.run('f3b-null-ctx', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-no-context');
+    assert.equal(env.currentCanvas(), env.initialCanvas);
+  }
+  // configure throws after getContext('webgpu') locked #c -> MUST replace #c in place
+  {
+    const gpu = makeMockGpu({ configureThrows: true });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f3b-cfg', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-configure-error');
+    const cur = env.currentCanvas();
+    assert.notEqual(cur, env.initialCanvas, 'locked canvas must be replaced');
+    assert.equal(env.countCanvasesById('c'), 1, 'zero duplicate #c');
+    assert.ok(env.underIndex() < env.canvasIndex() && env.canvasIndex() < env.coverIndex(), 'DOM z-order preserved');
+    assert.equal(cur.className, 'main-canvas');
+    assert.equal(cur.getAttribute('data-role'), 'stage');
+    assert.equal(env.resizeObservers[0].disconnected, true, 'old ResizeObserver must be disconnected');
+    assert.equal(env.resizeObservers.at(-1).observed[0], cur, 'new ResizeObserver must observe replacement canvas');
+  }
+  // async validation error scope -> MUST replace #c
+  {
+    const gpu = makeMockGpu({ scopeValidationError: 'mock validation failure' });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f3b-scope', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.match(ready.fallbackReason, /^wgpu-init-scope-error:/);
+    assert.notEqual(env.currentCanvas(), env.initialCanvas);
+  }
+  // device.lost before Frame 1 -> MUST replace #c
+  {
+    const gpu = makeMockGpu({ loseBeforeFrame: true });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('f3b-lost-pre', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.match(ready.fallbackReason, /^wgpu-lost-before-frame:/);
+    assert.notEqual(env.currentCanvas(), env.initialCanvas);
+  }
+  // Dual-backend failure (WebGPU + WebGL2 both unavailable) -> invar:fatal + stop, no loop
+  {
+    const gpu = makeMockGpu({ configureThrows: true });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, nullWebgl2: true });
+    env.H.run('f3b-dual-fail', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'none');
+    assert.equal(env.H.backendKind(), 'none');
+    assert.equal(env.H.stopped(), true);
+    assert.ok(env.events.some((e) => e.type === 'invar:fatal'), 'must dispatch invar:fatal');
+  }
+});
+
+test('F4: runtime device.lost replaces #c, recovers resources, rebinds input, ignores destroyed, and never loops back to WebGPU', async () => {
+  const gpu = makeMockGpu();
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+  const outsideEvents = [];
+  const resetSnapshots = [];
+  const pointerEvents = [];
+  env.H.setOutside((kind, id, state) => {
+    outsideEvents.push({ kind, id, state });
+    if (kind === 22) resetSnapshots.push({ backend: env.H.backendKind(), layerSupported: env.H.layerSupported() });
+  });
+  env.H.run(
+    'f4',
+    () => drawOneRect(env.H),
+    (kind, x, y, btn) => pointerEvents.push({ kind, x, y, btn }),
+    () => {},
+    () => {},
+    () => {},
+  );
+  const ready = await env.H.ready;
+  await flushMicrotasks(12);
+  assert.equal(ready.backend, 'webgpu');
+  assert.equal(env.H.backendKind(), 'webgpu');
+  assert.equal(env.H.atlasPages(false, 2), true);
+  assert.equal(env.H.atlasPagesNow(false), 2);
+
+  // Present first frame on WebGPU and await first-frame error-scope confirmation
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+  await flushMicrotasks(12);
+  assert.equal(env.H.isShaderWaiting(), false);
+
+  const adapterCallsBeforeLoss = gpu.requestAdapterCalls;
+  const oldCanvas = env.currentCanvas();
+
+  // Inject runtime device loss (reason: 'unknown')
+  gpu.triggerLost('unknown');
+  await flushMicrotasks(12);
+
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-device-lost:unknown');
+  const newCanvas = env.currentCanvas();
+  assert.notEqual(newCanvas, oldCanvas, 'must replace #c on runtime device loss');
+  assert.equal(env.countCanvasesById('c'), 1);
+  assert.equal(env.H.atlasPagesNow(false), 1, 'atlas pages reset to 1');
+  assert.equal(outsideEvents.filter((e) => e.kind === 22).length, 1, 'OUTSIDE_GPU_RESET emitted once');
+  assert.deepEqual(resetSnapshots, [{ backend: 'webgl2', layerSupported: 1 }], 'OUTSIDE_GPU_RESET must observe live webgl2 backend');
+  assert.ok(env.events.some((e) => e.type === 'invar:backend' && e.detail.backend === 'webgl2'));
+
+  // Old canvas listeners are dead; new canvas receives pointer events
+  oldCanvas.dispatch('pointermove', { clientX: 50, clientY: 50, pointerType: 'mouse', button: 0 });
+  assert.equal(pointerEvents.length, 0, 'aborted old canvas must not deliver input');
+  newCanvas.dispatch('pointermove', { clientX: 60, clientY: 70, pointerType: 'mouse', button: 0 });
+  assert.equal(pointerEvents.length, 1, 'replacement canvas must deliver input');
+
+  // Subsequent WebGL2 context lost/restored must stay on WebGL2 and never re-probe WebGPU
+  newCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  newCanvas.dispatch('webglcontextrestored', {});
+  await flushMicrotasks();
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(gpu.requestAdapterCalls, adapterCallsBeforeLoss, 'must never re-probe WebGPU after fallback');
+});
+
+test('F4b: intentional device.destroy() on H.stop() (reason: destroyed) does NOT trigger WebGL2 fallback', async () => {
+  const gpu = makeMockGpu();
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+  env.H.run('f4-stop', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(12);
+  assert.equal(env.H.backendKind(), 'webgpu');
+  env.H.stop();
+  await flushMicrotasks(12);
+  assert.equal(env.H.backendKind(), 'webgpu', 'H.stop() must not trigger fallback');
+  assert.equal(env.currentCanvas(), env.initialCanvas);
+});
+
+test('F5: ?MBUI_WEB_BACKEND=webgl2 makes 0 requestAdapter calls, early queries are safe, and bridge waits for addOnFirstPresented', async () => {
+  const gpu = makeMockGpu();
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgl2', mockGpu: gpu });
+  // Early synchronous queries before H.run
+  assert.equal(env.H.backendKind(), 'pending');
+  assert.equal(env.H.layerSupported(), 0);
+  assert.equal(env.H.atlasSize(false), 4096);
+  assert.ok(env.H.atlasPagesMost(false) >= 2);
+  assert.equal(env.H.isShaderWaiting(), false);
+  assert.equal(gpu.requestAdapterCalls, 0);
+
+  env.H.run('f5-wgl2', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(gpu.requestAdapterCalls, 0);
+
+  // Verify real pion_host_bridge.mjs defers onFirstFrame across lost GL context until restored present
+  let gl0 = null;
+  const origGetCtx = env.initialCanvas.getContext.bind(env.initialCanvas);
+  const bridgeEnv = createEnv({ search: '?MBUI_WEB_BACKEND=webgl2', mockGpu: gpu });
+  const bOrig = bridgeEnv.initialCanvas.getContext.bind(bridgeEnv.initialCanvas);
+  bridgeEnv.initialCanvas.getContext = (k, ...rest) => {
+    const r = bOrig(k, ...rest);
+    if (k === 'webgl2') gl0 = r;
+    return r;
+  };
+  const prevGlobalHost = globalThis.__mbhost;
+  globalThis.__mbhost = bridgeEnv.H;
+  try {
+    let firstFrameCount = 0;
+    const exp = { web_frame() { drawOneRect(bridgeEnv.H); } };
+    const rt = {
+      getMemory: () => ({ buffer: new ArrayBuffer(1024) }),
+      getExports: () => exp,
+      readUtf8: () => 'bridge-test',
+      imports: { pion_rt: {} },
+    };
+    const { bridge } = attachHostBridge(rt, { onFirstFrame: () => { firstFrameCount++; } });
+    bridge.mb_web_run(0n, 0n);
+    await flushMicrotasks(8);
+    gl0._setLost(true);
+    bridgeEnv.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+    bridgeEnv.rafs.shift()(16);
+    assert.equal(firstFrameCount, 0, 'lost context frame must not fire onFirstFrame');
+    gl0._setLost(false);
+    bridgeEnv.initialCanvas.dispatch('webglcontextrestored', {});
+    await flushMicrotasks(8);
+    bridgeEnv.rafs.shift()(32);
+    assert.equal(firstFrameCount, 1, 'restored first present must fire onFirstFrame once');
+    bridgeEnv.H.requestFrame();
+    bridgeEnv.rafs.shift()(48);
+    assert.equal(firstFrameCount, 1, 'subsequent frames must not re-fire onFirstFrame');
+    bridgeEnv.H.stop();
+  } finally {
+    globalThis.__mbhost = prevGlobalHost;
+  }
+});
+
+test('P0-1/P1-4: pipeline rejection, warmup loss, setup throw, and sync renderInit preemption', async () => {
+  // Pipeline rejection triggers fallback to WebGL2 cleanly
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createRenderPipelineAsync = async () => { throw new Error('pipe-reject'); };
+    let presented = 0;
+    env.H.addOnFirstPresented(() => presented++);
+    env.H.run('pipe-rej', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await flushMicrotasks(16);
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await flushMicrotasks(16);
+    while (env.rafs.length > 0) env.rafs.shift()(32);
+    await flushMicrotasks(8);
+    assert.equal(env.H.backendKind(), 'webgl2');
+    assert.match(env.H.backendInfo().fallbackReason, /^wgpu-pipeline-error:/);
+    assert.equal(presented, 1);
+    env.H.stop();
+  }
+  // Device lost while warming pipelines resolves renderInitAsync instead of hanging
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    gpu.createdDevices[0].createRenderPipelineAsync = () => gate;
+    const initP = env.H.renderInitAsync(64, 32, 1);
+    await flushMicrotasks(8);
+    gpu.triggerLost('unknown');
+    await flushMicrotasks(8);
+    release({});
+    const res = await initP;
+    assert.equal(res.backend, 'webgl2');
+    assert.equal(env.H.backendKind(), 'webgl2');
+    env.H.stop();
+  }
+  // createSampler throws inside createWebGPUBackend -> falls back cleanly, H.ready settles
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createSampler = () => { throw new Error('sampler-boom'); };
+    env.H.run('setup-throw', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(env.H.backendKind(), 'webgl2');
+    env.H.stop();
+  }
+  // Sync renderInit preempts in-flight renderInitAsync after canvas was locked
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    let releaseScope;
+    const scopeGate = new Promise((r) => { releaseScope = r; });
+    gpu.createdDevices[0].popErrorScope = async () => { await scopeGate; return null; };
+    const asyncP = env.H.renderInitAsync(64, 32, 1);
+    await flushMicrotasks(8);
+    env.H.renderInit(32, 32, 1);
+    assert.equal(env.H.backendKind(), 'webgl2');
+    assert.notEqual(env.currentCanvas(), env.initialCanvas, 'preempting locked canvas must replace #c');
+    releaseScope();
+    const res = await asyncP;
+    assert.equal(res.backend, 'webgl2');
+    assert.equal(gpu.createdDevices[0].destroyed, true);
+    env.H.stop();
+  }
+});
+
+test('P0-2/P1-5/P1-9: oversized canvas, instance limit, self-aliasing layer, and unsupported optical kinds', async () => {
+  const gpu = makeMockGpu({ deviceLimits: { maxStorageBufferBindingSize: 65536, maxTextureDimension2D: 4096 } });
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+  await env.H.renderInitAsync(64, 32, 1);
+  assert.equal(env.H.backendKind(), 'webgpu');
+
+  // Layer oversized, self-aliasing, instance limit, unsupported kind all return 0 without breaking valid layer
+  const validRect = inst(0, 0, 16, 16, 0);
+  validRect[8] = 1; validRect[11] = 1;
+  assert.equal(env.H.layerRender(5, 16, 16, 1, validRect, 1), 1);
+  assert.equal(env.H.layerRender(5, 8192, 16, 1, validRect, 1), 0, 'oversized layer rejected');
+  const selfRef = inst(0, 0, 16, 16, 4);
+  selfRef[20] = 12582912 + 5;
+  assert.equal(env.H.layerRender(5, 16, 16, 1, selfRef, 1), 0, 'self-sampling layer rejected');
+  const bigBuf = new Float64Array(300 * 64);
+  assert.equal(env.H.layerRender(5, 16, 16, 1, bigBuf, 300), 0, 'over-limit layer rejected');
+  for (const k of [5, 6, 8, 14, 15]) {
+    assert.equal(env.H.layerRender(5, 16, 16, 1, inst(0, 0, 16, 16, k), 1), 0, `unsupported kind ${k} rejected in layer`);
+  }
+
+  // Unsupported optical kind on main present triggers fallback to WebGL2 instead of silent drop
+  env.H.present(inst(0, 0, 32, 32, 5), 1, 1, 1, 1);
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-unsupported-kind:5');
+  env.H.stop();
+
+  // Dynamic oversized canvas on main present triggers fallback (never fires premature WebGPU first present)
+  const gpu2 = makeMockGpu({ deviceLimits: { maxTextureDimension2D: 4096 } });
+  const env2 = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu2 });
+  const firstBackends = [];
+  env2.H.addOnFirstPresented(() => firstBackends.push(env2.H.backendKind()));
+  await env2.H.renderInitAsync(64, 32, 1);
+  env2.currentCanvas().width = 9000;
+  drawOneRect(env2.H);
+  await flushMicrotasks(8);
+  assert.equal(env2.H.backendKind(), 'webgl2');
+  assert.ok(!firstBackends.includes('webgpu'), 'invalid oversized WebGPU frame must never fire onFirstPresented');
+  env2.H.stop();
+});
+
+test('P1-6/P1-7/P1-8: pending input/image/popup gating, multi-touch cancel, destroyed without stop, shot_at & refFrame', async () => {
+  // Pending keyboard & early MBRAWPRE image & refFrame
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    const raw = new Uint8Array([77, 66, 82, 65, 87, 80, 82, 69, 1, 0, 0, 0, 1, 0, 0, 0, 40, 50, 70, 255]);
+    const id = env.H.imageLoadBytes(raw, 0);
+    const keys = [];
+    env.H.run('early', () => drawOneRect(env.H), () => {}, () => {}, (...a) => keys.push(a), () => {});
+    env.win.dispatch('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', preventDefault() {} });
+    assert.equal(keys.length, 0, 'keyboard must be gated while pending');
+    assert.equal(env.H.windows(1, 0, '{}'), 0, 'popup open must be gated while pending');
+    await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(env.H.imageInfo(id, new Int32Array(4)), 1, 'early MBRAWPRE image must succeed after ready');
+    assert.equal(env.H.refFrame('snap'), true);
+    assert.doesNotThrow(() => drawOneRect(env.H), 'refFrame on WebGPU must not throw synchronously');
+    // Destroyed without H.stop() must NOT trigger fallback
+    gpu.triggerLost('destroyed');
+    await flushMicrotasks(8);
+    assert.equal(env.H.backendKind(), 'webgpu');
+    env.H.stop();
+  }
+  // Multi-touch pointerId cancel on F4
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    const ptrs = [];
+    env.H.run('touch-f4', () => drawOneRect(env.H), (...a) => ptrs.push(a), () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(12);
+    for (const pid of [8, 9]) {
+      env.currentCanvas().dispatch('pointerdown', { pointerId: pid, pointerType: 'touch', preventDefault() {}, clientX: 10, clientY: 12 });
+    }
+    gpu.triggerLost('unknown');
+    await flushMicrotasks(12);
+    const cancels = ptrs.filter((p) => p[0] === 13).map((p) => p[3]).sort((a, b) => a - b);
+    assert.deepEqual(cancels, [8, 9], 'must cancel each active touch pointerId individually');
+    env.H.stop();
+  }
+  // shot_at=0 does not finalize while pipelines are pending
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&shot_at=0', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createRenderPipelineAsync = () => new Promise(() => {});
+    env.H.run('shot-wait', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await flushMicrotasks(12);
+    if (env.rafs.length > 0) env.rafs.shift()(16);
+    assert.equal(env.win.__shot, undefined, 'shot_at must not settle while pipelines are pending');
+    env.H.stop();
+  }
+});
+
+test('R2 P1-B/P1-C/P2-1/P2-2: single-flight init, hanging requestDevice preemption, scope reject, unused prewarm failure, zero navigator.gpu getter touch', async () => {
+  // P1-B1: hanging requestDevice preempted by sync renderInit settles renderInitAsync immediately
+  {
+    const never = new Promise(() => {});
+    const gpu = makeMockGpu({ delayDevicePromise: never });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=5000', mockGpu: gpu });
+    const asyncP = env.H.renderInitAsync(64, 32, 1);
+    await flushMicrotasks(4);
+    env.H.renderInit(32, 32, 1);
+    const res = await asyncP;
+    assert.equal(res.backend, 'webgl2');
+    assert.equal(env.H.backendKind(), 'webgl2');
+    env.H.stop();
+  }
+  // P1-B2: concurrent double renderInitAsync shares single-flight init without destroying active device
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    const [r1, r2] = await Promise.all([env.H.renderInitAsync(64, 32, 1), env.H.renderInitAsync(64, 32, 1)]);
+    assert.equal(r1.backend, 'webgpu');
+    assert.equal(r2.backend, 'webgpu');
+    assert.equal(env.H.backendKind(), 'webgpu');
+    assert.equal(gpu.destroyedDevices.length, 0);
+    env.H.stop();
+  }
+  // P1-B3: H.stop() during warmup returns { backend: 'none', fallbackReason: 'stopped' }
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createRenderPipelineAsync = () => new Promise(() => {});
+    const initP = env.H.renderInitAsync(64, 32, 1);
+    await flushMicrotasks(8);
+    env.H.stop();
+    const res = await initP;
+    assert.equal(res.backend, 'none');
+    assert.equal(res.fallbackReason, 'stopped');
+  }
+  // P1-C: popErrorScope rejection on Frame 1 falls back to WebGL2 instead of hanging
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    let pops = 0;
+    const dev = gpu.createdDevices[0];
+    const origPop = dev.popErrorScope.bind(dev);
+    dev.popErrorScope = async () => {
+      pops++;
+      if (pops > 3) throw new Error('scope-rejected');
+      return origPop();
+    };
+    env.H.run('scope-rej', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(12);
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await flushMicrotasks(12);
+    assert.equal(env.H.backendKind(), 'webgl2');
+    assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-scope-rejected');
+    env.H.stop();
+  }
+  // P2-1: background prewarm failure on unused kind 18 does NOT kill active kind 0 WebGPU frame
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createRenderPipelineAsync = async (desc) => {
+      if (desc && desc.fragment && desc.fragment.constants && desc.fragment.constants.ONE_KIND === 18) {
+        throw new Error('unused-kind18-fail');
+      }
+      return {};
+    };
+    env.H.run('unused-prewarm', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(16);
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await flushMicrotasks(12);
+    assert.equal(env.H.backendKind(), 'webgpu', 'unused background prewarm failure must not trigger fallback');
+    env.H.stop();
+  }
+  // P2-2: default and explicit webgl2 make 0 reads of navigator.gpu getter
+  for (const search of ['', '?MBUI_WEB_BACKEND=webgl2']) {
+    let gpuGetterReads = 0;
+    const env = createEnv({ search, mockGpu: null });
+    Object.defineProperty(env.win.navigator, 'gpu', {
+      configurable: true,
+      get() { gpuGetterReads++; return undefined; },
+    });
+    env.H.run('no-gpu-touch', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    assert.equal(gpuGetterReads, 0, `search="${search}" must not read navigator.gpu getter`);
+    env.H.stop();
+  }
+});
+
+test('R3 P0: per-job pipeline timeout (retry hang falls back, unused kind 18 hang stays webgpu, offline kind 0 reject falls back)', async () => {
+  // 1. kind 0 prewarm reject + on-demand retry hang -> per-job timeout falls back to WebGL2
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=30', mockGpu: gpu });
+    await flushMicrotasks(8);
+    let k0Calls = 0;
+    gpu.createdDevices[0].createRenderPipelineAsync = async (desc) => {
+      const k = desc && desc.fragment && desc.fragment.constants ? desc.fragment.constants.ONE_KIND : -1;
+      const fmt = desc && desc.fragment && desc.fragment.targets && desc.fragment.targets[0] ? desc.fragment.targets[0].format : '';
+      if (k === 0 && fmt === 'bgra8unorm') {
+        k0Calls++;
+        if (k0Calls === 1) throw new Error('prewarm-k0-reject');
+        return new Promise(() => {}); // hang on retry
+      }
+      return {};
+    };
+    let presented = 0;
+    env.H.addOnFirstPresented(() => presented++);
+    env.H.run('k0-retry-hang', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(12);
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await new Promise((r) => setTimeout(r, 60));
+    while (env.rafs.length > 0) env.rafs.shift()(32);
+    await flushMicrotasks(8);
+    assert.equal(env.H.backendKind(), 'webgl2');
+    assert.match(env.H.backendInfo().fallbackReason, /^wgpu-pipeline-timeout:0:/);
+    assert.equal(presented, 1);
+    env.H.stop();
+  }
+  // 2. Reverse control: unused kind 18 hangs forever -> times out its own slot WITHOUT falling back active kind 0
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=30', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createRenderPipelineAsync = async (desc) => {
+      const k = desc && desc.fragment && desc.fragment.constants ? desc.fragment.constants.ONE_KIND : -1;
+      if (k === 18) return new Promise(() => {});
+      return {};
+    };
+    let presented = 0;
+    env.H.addOnFirstPresented(() => presented++);
+    env.H.run('unused-k18-hang', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(12);
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(env.H.backendKind(), 'webgpu', 'unused kind 18 timeout must not kill active WebGPU');
+    assert.equal(presented, 1);
+    env.H.stop();
+  }
+  // 3. Offline renderInitAsync with kind 0 rejected -> immediately falls back to WebGL2
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createRenderPipelineAsync = async (desc) => {
+      const k = desc && desc.fragment && desc.fragment.constants ? desc.fragment.constants.ONE_KIND : -1;
+      if (k === 0) throw new Error('offline-k0-reject');
+      return {};
+    };
+    const res = await env.H.renderInitAsync(64, 32, 1);
+    assert.equal(res.backend, 'webgl2');
+    assert.equal(env.H.backendKind(), 'webgl2');
+    env.H.stop();
+  }
+});
+
+test('shot_at advances when frame omits H.present(), and pauses only when H.present() returns deferred', async () => {
+  // 1. Frame callback does not call H.present(): shot_at must keep scheduling and finish at deadline
+  {
+    const env = createEnv({ search: '?shot_at=50' });
+    let frameCalls = 0;
+    env.H.run('shot-no-present', () => { frameCalls++; }, () => {}, () => {}, () => {}, () => {});
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(env.rafs.length > 0, 'initial shot frame scheduled');
+    env.rafs.shift()(16);
+    assert.ok(env.rafs.length > 0, 'next shot frame scheduled even when H.present() was not called');
+    let guard = 0;
+    while (!env.win.__shot && env.rafs.length > 0 && guard++ < 20) {
+      env.rafs.shift()(16 * (guard + 1));
+    }
+    assert.ok(env.win.__shot && env.win.__shot.t >= 50, 'shot_at completes without H.present()');
+    assert.ok(frameCalls >= 4);
+    env.H.stop();
+  }
+  // 2. H.present() returns 'deferred' (WebGPU kind 0 pipeline still compiling): shot_at pauses until ready
+  {
+    const releaseK0s = [];
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&shot_at=50', mockGpu: gpu });
+    await flushMicrotasks(8);
+    gpu.createdDevices[0].createRenderPipelineAsync = (desc) => {
+      const k = desc && desc.fragment && desc.fragment.constants ? desc.fragment.constants.ONE_KIND : -1;
+      if (k === 0) return new Promise((r) => { releaseK0s.push(() => r({})); });
+      return Promise.resolve({});
+    };
+    const statuses = [];
+    const origPresent = env.H.present;
+    env.H.present = (...args) => {
+      const s = origPresent(...args);
+      statuses.push(s);
+      return s;
+    };
+    env.H.run('shot-deferred', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(8);
+    assert.ok(env.rafs.length > 0, 'first WebGPU shot frame scheduled');
+    env.rafs.shift()(16);
+    assert.equal(statuses[statuses.length - 1], 'deferred', 'first frame must defer while kind 0 compiles');
+    assert.equal(env.rafs.length, 0, 'shot_at must pause scheduling while H.present() is deferred');
+    assert.equal(env.win.__shot, undefined, 'shot_at must not finish while deferred');
+    assert.ok(releaseK0s.length > 0, 'kind 0 pipeline compile was queued');
+    for (const fn of releaseK0s) fn();
+    await flushMicrotasks(12);
+    let guard = 0;
+    while (!env.win.__shot && env.rafs.length > 0 && guard++ < 20) {
+      env.rafs.shift()(16 * (guard + 1));
+    }
+    assert.ok(env.win.__shot && env.win.__shot.t >= 50, 'shot_at resumes and completes after pipeline ready');
+    env.H.stop();
+  }
+});
