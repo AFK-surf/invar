@@ -73,11 +73,19 @@ fn flip_steady_left(was : Array[Int], ks : Array[Int]) -> Bool {
     return false
   }
   let ks_set = flip_key_set(ks)
-  if !collections::arr_iter(was).any(fn(k) { !collections::ordered_map_contains_mapkey(ks_set, k) }) {
-    return false
+  let mut removed = false
+  for k in was {
+    if !collections::ordered_map_contains_mapkey(ks_set, k) {
+      removed = true
+      break
+    }
   }
+  guard removed else { return false }
   let was_set = flip_key_set(was)
-  !collections::arr_iter(ks).any(fn(k) { !collections::ordered_map_contains_mapkey(was_set, k) })
+  for k in ks {
+    if !collections::ordered_map_contains_mapkey(was_set, k) { return false }
+  }
+  true
 }
 
 ///|
@@ -86,7 +94,21 @@ fn flip_order_changed(was : Array[Int], ks : Array[Int], was_set : collections::
   if physical_equal(was, ks) {
     return false
   }
-  collections::arr_filter(was, fn(k) { collections::ordered_map_contains_mapkey(ks_set, k) }) != collections::arr_filter(ks, fn(k) { collections::ordered_map_contains_mapkey(was_set, k) })
+  // Compare the two subsequences in order, including repeated occurrences.
+  let mut j = 0
+  for k in was {
+    guard collections::ordered_map_contains_mapkey(ks_set, k) else { continue }
+    while j < ks.length() && !collections::ordered_map_contains_mapkey(was_set, ks[j]) {
+      j += 1
+    }
+    if j == ks.length() || ks[j] != k { return true }
+    j += 1
+  }
+  while j < ks.length() {
+    if collections::ordered_map_contains_mapkey(was_set, ks[j]) { return true }
+    j += 1
+  }
+  false
 }
 
 ///|
@@ -114,18 +136,17 @@ fn flip_tail_removed(was : Array[Int], ks : Array[Int]) -> Array[Int] {
   while kept_step > 0 && !collections::ordered_map_contains_mapkey(was_set, ks[kept_step - 1]) {
     kept_step = kept_step - 1
   }
-  let at_end = if kept_step > 0 {
-    let l = ks[kept_step - 1]
-    let i = collections::arr_search(was, l).unwrap_or(was.length() - 1)
-    ({ let src_2 = was; collections::array_slice_clamp(src_2, i + 1, src_2.length()) })
-  } else {
-    was
-  }
-  if at_end.is_empty() {
-    return []
-  }
+  let start = if kept_step > 0 {
+    collections::arr_search(was, ks[kept_step - 1]).unwrap_or(was.length() - 1) + 1
+  } else { 0 }
+  let removed : Array[Int] = []
+  guard start < was.length() else { return removed }
   let ks_set = flip_key_set(ks)
-  collections::arr_filter(at_end, fn(k) { !collections::ordered_map_contains_mapkey(ks_set, k) })
+  for i in start..<was.length() {
+    let k = was[i]
+    if !collections::ordered_map_contains_mapkey(ks_set, k) { removed.push(k) }
+  }
+  removed
 }
 
 ///|
