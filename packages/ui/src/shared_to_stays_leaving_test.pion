@@ -1,0 +1,205 @@
+// A picture that moves (View::shared with_stays) held inside a layer that leaves, closed so it flies back to the
+// thumbnail that stays: the Tester holds each frame to what working it out whole gives (check_looks, the boxes kept
+// against what each holds), in one window, in two side by side, and in a Tester made again after one let go of.
+
+import "signals"
+import "view"
+
+fn tsl_flight() -> view::Flight {
+  view::Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double {
+      // (eased out: slowing to rest, as a flight is asked to)
+      if t >= 200.0 { 1.0 } else if t <= 0.0 { 0.0 } else { let u = 1.0 - t / 200.0; 1.0 - u * u * u }
+    })
+  } }
+}
+
+/// A page with two thumbnails that stay (ids `tag`-a, `tag`-b); over it a layer leaving in 120 ms, holding a caption,
+/// a box with both pictures that move nested in a box of its own, and a sibling after them.
+fn tsl_tree(root : view::View, open : signals::Signal[Bool], tag : String) -> Unit {
+  let flight = tsl_flight()
+  root.box(fn(page : view::View) {
+    page.width(400.0).height(300.0)
+    for i in 0..<2 {
+      let id = tag + "-" + (if i == 0 { "a" } else { "b" })
+      page.box(fn(th : view::View) {
+        th.over(true).offset((20.0 + 70.0 * i.to_double(), 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared(id, flight, stays=true) |> ignore
+      })
+    }
+  })
+  root.show(fn() { open.get() }, fn(layer : view::View) {
+    layer.over(true).stacked(1).width(400.0).height(300.0).ground(0x000000FFL).gap(4.0)
+    layer.box(fn(caption : view::View) { caption.width(200.0).height(24.0) })
+    layer.box(fn(outer : view::View) {
+      outer.width(400.0).gap(4.0)
+      outer.box(fn(inner : view::View) {
+        inner.gap(4.0)
+        for i in 0..<2 {
+          let id = tag + "-" + (if i == 0 { "a" } else { "b" })
+          inner.box(fn(pic : view::View) {
+            pic.width(120.0).height(80.0).ground(0x3366CCFFL).shared(id, flight, with_stays=true) |> ignore
+          })
+        }
+      })
+      outer.box(fn(s : view::View) { s.width(100.0).height(20.0).ground(0x222222FFL) })
+    })
+  }, leave=120.0)
+}
+
+fn tsl_kept(label : String) -> Unit {
+  guard view_tree() is Some(tree) else { abort("missing tree") }
+  match tree.kept_said() {
+    Some(said) => debug_assert(false, "\{label}: \{said}")
+    None => ()
+  }
+}
+
+/// Where the sibling after the pictures is drawn in the last frame (seen at all): none where it is not.
+fn tsl_sibling(t : Tester) -> Option[(Double, Double)] {
+  for r in t.drawn_rects() {
+    let (x, y, _, _, color) = r
+    if color >> 8 == 0x222222L && (color & 255L) > 0L {
+      return Some((x, y))
+    }
+  }
+  None
+}
+
+/// Opened and closed `rounds` times, every frame 16 ms on, what is kept checked each frame (the Tester's own check
+/// too), the sibling after the pictures drawn where it was as they fly back; `beside` (a window's id), framed alongside
+/// with its own `open_beside` flipped the same way.
+fn tsl_rounds(t : Tester, open : signals::Signal[Bool], rounds : Int, label : String, beside? : (Int, signals::Signal[Bool])) -> Unit {
+  let sib : signals::Ref[Option[(Double, Double)]] = signals::ref_new(None)
+  let step = fn(l : String) {
+    t.frame(ms=16.0)
+    tsl_kept(l)
+    match (sib.v, tsl_sibling(t)) {
+      (Some(a), Some(b)) => debug_assert((a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01, "\{l}: sibling drawn at (\{b.0}, \{b.1}), was at (\{a.0}, \{a.1})")
+      _ => ()
+    }
+    match beside {
+      Some((wid, _)) => {
+        debug_assert(window_frame(wid, 400.0, 300.0, 2.0, t.time()), "\{l}: the window beside drew")
+        as_window(wid, fn() { tsl_kept(l + " beside") })
+      }
+      None => ()
+    }
+  }
+  for r in 0..<rounds {
+    open.set(true)
+    match beside {
+      Some((_, o)) => o.set(true)
+      None => ()
+    }
+    sib.v = None
+    for _ in 0..<20 {
+      step("\{label} round \{r} open")
+    }
+    sib.v = tsl_sibling(t)
+    debug_assert(sib.v is Some(_), "\{label} round \{r}: sibling drawn while open")
+    open.set(false)
+    match beside {
+      Some((_, o)) => o.set(false)
+      None => ()
+    }
+    for _ in 0..<30 {
+      step("\{label} round \{r} closing")
+    }
+  }
+}
+
+test "shared to_stays out of a leaving layer: every frame kept as worked out whole" {
+  let open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) { tsl_tree(root, open, "one") }, w=400.0, h=300.0, transitions_only=false)
+  t.check_looks(true)
+  t.draw()
+  tsl_rounds(t, open, 3, "one window")
+  t.dispose()
+}
+
+test "shared to_stays out of a leaving layer, the Tester's whole build off: every frame kept as worked out whole" {
+  let open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) { tsl_tree(root, open, "bare") }, w=400.0, h=300.0, transitions_only=false)
+  // (no whole build after each frame to put the boxes again: what the tree keeps is what a host draws by)
+  t.check_looks(false)
+  t.draw()
+  tsl_rounds(t, open, 3, "looks off")
+  t.dispose()
+}
+
+test "shared to_stays out of leaving layers in two windows side by side: each kept as worked out whole" {
+  let open = signals::signal(false)
+  let open_beside = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) { tsl_tree(root, open, "main") }, w=400.0, h=300.0, transitions_only=false, windows_beside=true)
+  t.check_looks(true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { tsl_tree(root, open_beside, "side") }
+  })
+  t.draw()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  tsl_rounds(t, open, 2, "two windows", beside=(wid, open_beside))
+  t.dispose()
+}
+
+test "shared to_stays out of a leaving layer: a Tester made again after one let go of starts clean" {
+  let open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) { tsl_tree(root, open, "first") }, w=400.0, h=300.0, transitions_only=false)
+  t.check_looks(true)
+  t.draw()
+  // (let go of in the middle of the way back, the layer still leaving)
+  open.set(true)
+  for _ in 0..<20 { t.frame(ms=16.0) }
+  open.set(false)
+  t.frame(ms=16.0)
+  tsl_kept("first, closing")
+  t.dispose()
+  let again = signals::signal(false)
+  let u = Tester::tree(fn(root : view::View) { tsl_tree(root, again, "second") }, w=400.0, h=300.0, transitions_only=false)
+  u.check_looks(true)
+  u.draw()
+  tsl_rounds(u, again, 2, "made again")
+  u.dispose()
+}
+
+test "shared to_stays out of a leaving layer opened again as it leaves: both pictures back, every frame kept" {
+  let open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) { tsl_tree(root, open, "again") }, w=400.0, h=300.0, transitions_only=false)
+  t.check_looks(true)
+  t.draw()
+  for round in 0..<3 {
+    open.set(true)
+    for _ in 0..<20 {
+      t.frame(ms=16.0)
+      tsl_kept("again \{round} open")
+    }
+    let sib = tsl_sibling(t)
+    // (closed, and opened again before it has left)
+    open.set(false)
+    t.frame(ms=16.0)
+    tsl_kept("again \{round} closed")
+    open.set(true)
+    for _ in 0..<30 {
+      t.frame(ms=16.0)
+      tsl_kept("again \{round} back")
+    }
+    debug_assert(tsl_sibling(t) == sib, "again \{round}: sibling drawn elsewhere once back")
+    // (the two pictures drawn whole where they are held, the thumbnails nowhere)
+    let mut big = 0
+    let mut small = 0
+    for r in t.drawn_rects() {
+      let (_, _, w, h, color) = r
+      if color >> 8 == 0x3366CCL && (color & 255L) > 250L {
+        if w > 100.0 && h > 70.0 { big = big + 1 } else { small = small + 1 }
+      }
+    }
+    debug_assert(big == 2 && small == 0, "again \{round}: \{big} pictures and \{small} thumbnails drawn once back")
+    open.set(false)
+    for _ in 0..<30 {
+      t.frame(ms=16.0)
+      tsl_kept("again \{round} gone")
+    }
+  }
+  t.dispose()
+}

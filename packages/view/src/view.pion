@@ -15589,6 +15589,8 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
   self.tree.comes_invalidate()
   // (it and what it holds told it is back: told anew as it next starts leaving)
   self.tree.tell_back(v.at)
+  // (what in it flew back to where its id stays as it left, drawn and of its id again: Tree::share_rest)
+  self.tree.shares_back_in(v.at)
   self.tree.said_marked(v.at, state=true, kids=true)
   told_going(n)
   // (beside its anchor again, where that is now: View::beside)
