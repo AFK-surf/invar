@@ -992,6 +992,8 @@ let next_finger_ends : Array[Option[FingerEnd]] = [Option::None, Option::None]
 
 let finger_ends : Array[Option[FingerEnd]] = [Option::None, Option::None]
 
+let finger_ends_rode : Array[Option[(view::NodeId, Double, Double)]] = [Option::None, Option::None]
+
 let finger_end_half : Double = 18.0
 
 let finger_knob_room : Double = 28.0

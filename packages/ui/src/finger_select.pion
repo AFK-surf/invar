@@ -43,13 +43,42 @@ fn finger_reset() -> Unit {
   for k in 0..<2 {
     next_finger_ends[k] = Option::None
     finger_ends[k] = Option::None
+    finger_ends_rode[k] = Option::None
   }
   finger_ends_done.v = false
 }
 
 ///|
+/// What the paragraph each handle was painted at is scrolled by, as it was painted: its node and how far what scrolls
+/// it by its offset alone (a page's list: Node's scroll_off) drew it off then (view::Tree::scroll_off_over). A frame of
+/// its looks alone moves the list's words, never a handle (painted over everything, in the window's terms).
+// kept across runs: as the last frame painted them, let go as a run begins (finger_reset)
+// moved to 00_init_order.pion: finger_ends_rode
+
+///|
+/// Whether a handle painted is over words a list has scrolled since by its offset alone (a fling's glide, a notch
+/// easing in) at `t`: the frame painted, so the handle goes with them, not left where it was.
+fn finger_ends_rode_off(t : Double) -> Bool {
+  guard view_app.v is Some(tree) else { return false }
+  for k in 0..<2 {
+    match finger_ends_rode[k] {
+      Some((id, x, y)) => {
+        let (nx, ny) = tree.scroll_off_over(id, t)
+        if nx != x || ny != y {
+          return true
+        }
+      }
+      Option::None => ()
+    }
+  }
+  false
+}
+
+///|
 /// What a finger picked let go: no word widened from, no handle held.
 fn finger_let_go() -> Unit {
+  finger_ends_rode[0] = Option::None
+  finger_ends_rode[1] = Option::None
   picked.word = None
   picked.handle = 0
   picked.grab_x = 0.0
@@ -404,6 +433,8 @@ fn Ctx::paint_finger_ends(self : Ctx) -> Unit {
   finger_ends_done.v = true
   next_finger_ends[0] = Option::None
   next_finger_ends[1] = Option::None
+  finger_ends_rode[0] = Option::None
+  finger_ends_rode[1] = Option::None
   if !picked.finger {
     return
   }
@@ -461,6 +492,23 @@ fn Ctx::paint_finger_ends(self : Ctx) -> Unit {
         same_end_cache = found
       }
       found
+    }
+    // (the paragraph as it is scrolled now, its handle drawn or not, out of sight with it too: a glide that brings it
+    // back into sight paints the frames it comes back in)
+    let rode_node = match on {
+      Some(t) if t.node is Some(_) => t.node
+      _ =>
+      match picked_shown.get(spot.base) {
+        Some((nid, _, _)) => Some(nid)
+        Option::None => Option::None
+      }
+    }
+    finger_ends_rode[k] = match (rode_node, view_app.v) {
+      (Some(nid), Some(tree)) => {
+        let (ox, oy) = tree.scroll_off_over(nid, self.clock)
+        Some((nid, ox, oy))
+      }
+      _ => Option::None
     }
     guard on is Some(t) else { continue }
     let rects = t.picked_rects()
