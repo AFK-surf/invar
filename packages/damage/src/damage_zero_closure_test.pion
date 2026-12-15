@@ -1,0 +1,245 @@
+// Compare the specialized walks with each_group, including the terminal
+// None visits and siblings following them.
+fn zc_glass_equal(a : Array[GlassBox], b : Array[GlassBox]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i, x in a {
+    let y = b[i]
+    if x.id != y.id || x.first != y.first || x.last != y.last || x.margin != y.margin || !ga_equal(x.box, y.box) {
+      return false
+    }
+  }
+  true
+}
+
+fn zc_walk(d : Damage, id : Int, n : Int, list : Int) -> Unit {
+  let a = ga_head(id, n)
+  let r = group_at(a, 0)
+  let clip = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let (prev, sa) = ld_pieces(1, 1.0, 0.0)
+  let (inst, sb) = ld_pieces(1, 2.0, 0.0)
+  debug_assert(d.row_kept([r], 0, list) == ld_ref_kept(d, r, list), "kept")
+  for still in [true, false] {
+    let same = ld_ref_same_pieces(d, prev, sa, 2, inst, sb, 2, r, list, still)
+    debug_assert(d.row_same_pieces(prev, sa, 2, inst, sb, 2, [r], 0, list, still) == same, "pieces")
+  }
+  let ref_keep = ShiftKeep::new()
+  let keep = ShiftKeep::new()
+  let expected = ld_ref_shift(d, r, f0, 2.0f, list, clip, 0.0, -2.0, 0.0, -4.0, 2.0, true, ref_keep)
+  let got = d.row_shift_verdict(r, f0, 2.0f, list, clip, 0.0, -2.0, 0.0, -4.0, 2.0, true, keep)
+  debug_assert(got == expected && ld_same_keep(keep, ref_keep), "shift verdict and kept corners")
+  for old in [true, false] {
+    debug_assert(d.row_known(r, list, old) == ld_ref_known(d, r, list, old), "known")
+    debug_assert(d.row_untold(r, list, old) == ld_ref_untold(d, r, list, old), "untold")
+    let reach_ref = Rect::none()
+    let flags : Array[Bool] = [true, true]
+    let glass : Array[GlassBox] = []
+    let layers : Array[Rect] = []
+    d.each_group(r, old, [], fn(info : Option[GroupInfo], at : GroupAt) {
+      match info {
+        None => {
+          reach_ref.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+          flags[0] = false
+          flags[1] = false
+        }
+        Some(g) => {
+          own_reach(g, at, reach_ref)
+          if g.fixed.unsafe_reach { flags[0] = false }
+          if g.fixed.unsafe_reach || g.fixed.has_rot || g.is_glass || !g.glass.is_empty() || !g.layers.is_empty() { flags[1] = false }
+          for p in g.layers {
+            layers.push(Rect::{ x0: p.x0 + at.dx, y0: p.y0 + at.dy, x1: p.x1 + at.dx, y1: p.y1 + at.dy })
+          }
+          let (lo, hi) = g.drawn(at)
+          for one in g.glass {
+            if one.at >= lo && one.at < hi {
+              let b = one.glass
+              let dest = glass_of(glass, b.id)
+              dest.first = 0
+              dest.last = 0
+              dest.margin = dmax(dest.margin, b.margin)
+              at.add(b.box, dest.box, cut=false)
+            }
+          }
+        }
+      }
+    })
+    let reach_now = Rect::none()
+    d.reach_of_at(r, reach_now, old)
+    debug_assert(ga_equal(reach_ref, reach_now), "reach of header")
+    let safe = d.shift_reach(a, 0, reach_now, 2.0, old~)
+    debug_assert(safe == flags[0] && (if safe { ga_equal(reach_ref, reach_now) } else { reach_now.empty() }), "shift reach")
+    debug_assert(d.underlay_trimmable(a, 0, old) == flags[1], "underlay")
+    let actual : Array[GlassBox] = []
+    d.group_glass(a, 0, actual, old)
+    debug_assert(zc_glass_equal(glass, actual), "frame glass")
+    actual.clear()
+    d.group_glass_at(r, 0, actual, old)
+    debug_assert(zc_glass_equal(glass, actual), "row glass")
+    let rects : Array[Rect] = []
+    d.group_layers(a, 0, rects, old)
+    debug_assert(layers.length() == rects.length(), "layer count")
+    for i, p in layers { debug_assert(ga_equal(p, rects[i]), "layer bounds and order") }
+  }
+}
+
+test "group walks agree at each depth, at cycles, and after an unknown sibling" {
+  let d = ld_groups()
+  d.group_set(20, cr_glass_group(20.0, 10.0, 40.0, 20.0), 1)
+  ld_holder(d, 60, [(61, 0.0)])
+  ld_holder(d, 61, [(60, 0.0)])
+  ld_holder(d, 62, [(999, 0.0), (20, 30.0), (14, 80.0), (20, 130.0), (14, 160.0)])
+  for id in [10, 13, 14, 16, 20, 52, 53, 55, 60, 61, 62, 999] {
+    zc_walk(d, id, 5, 100)
+    zc_walk(d, id, 1, id)
+  }
+  for leaf in [10, 14, 20] {
+    let mut id = leaf
+    for depth in 1..=(group_depth + 1) {
+      zc_walk(d, id, 1, 100)
+      ld_holder(d, 200 + depth, [(id, 1.0)])
+      id = 200 + depth
+    }
+  }
+  lr_next(d, od_frame(62, 5))
+  d.group_set(20, lr_row(15.0, 0.2), 1)
+  d.group_set(14, lr_row(10.0, 0.5), 1)
+  zc_walk(d, 62, 5, 100)
+}
+
+test "a stream needs repaint but a later missing group vetoes the shift" {
+  let d = ld_groups()
+  ld_holder(d, 63, [(12, 0.0), (999, 40.0)])
+  let clip = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  for n in [1, 2] {
+    let r = group_at(ga_head(63, n), 0)
+    let v = ld_ref_shift(d, r, f0, 2.0f, 100, clip, 0.0, -2.0, 0.0, -4.0, 2.0, true, ShiftKeep::new())
+    debug_assert(v == n, "first repaint, then veto")
+    zc_walk(d, 63, n, 100)
+  }
+}
+
+test "changed bands accumulate all drawn siblings when collecting bounds" {
+  let d = ld_groups()
+  ld_holder(d, 64, [(16, 10.0), (16, 200.0)])
+  let (prev, sa) = ld_pieces(1, 1.0, 0.0)
+  for value in [1.0f, 2.0f] {
+    let (inst, sb) = ld_pieces(1, value, 0.0)
+    blit_floats(ga_head(64, 4), 0, inst, 0, 64)
+    let bounds = Rect::none()
+    d.each_group(group_at(inst, 0), false, [], fn(info : Option[GroupInfo], at : GroupAt) {
+      match info {
+        None => ()
+        Some(g) => {
+          let (lo, hi) = g.drawn(at)
+          for b in g.bands {
+            if b.at >= lo && b.at < hi && !same_pieces(prev, sa, 2, inst, sb, 2, b.first, b.n) {
+              at.add(b.reach, bounds)
+            }
+          }
+        }
+      }
+    })
+    let actual = Rect::none()
+    let any = value != 1.0f
+    debug_assert(!any || (bounds.y0 < 40.0 && bounds.y1 > 200.0), "both bands drawn")
+    debug_assert(d.bands_changed(prev, sa, 2, inst, sb, 2, 0, None) == any, "existence")
+    debug_assert(d.bands_changed(prev, sa, 2, inst, sb, 2, 0, Some(actual)) == any && ga_equal(actual, bounds), "union")
+  }
+}
+
+// The unmatched instances are disjoint. Compare the complete set of
+// rectangles and their draw orders, including runs after the scratch grows.
+test "list own and frozen leaf edits reuse only temporary storage" {
+  let d = Damage::new()
+  lr_rows(d, [10])
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let a = od_box(20.0, 100.0, 10.0, 10.0, 0.1)
+  let b = od_box(120.0, 100.0, 10.0, 10.0, 0.2)
+  let c = od_box(220.0, 100.0, 10.0, 10.0, 0.3)
+  let e = od_box(320.0, 100.0, 10.0, 10.0, 0.4)
+  let row = od_row(10, 0.0)
+  let n = od_list(d, 80, [row, od_own(a), od_own(b)])
+  let m = od_list(d, 81, [row, od_own(c), od_own(b), od_own(e)])
+  let h = od_list(d, 82, [row, od_own(c), od_own(b)])
+  d.group_set(90, a, 1, moves=lr_moves(1), frozen=true)
+  d.group_set(91, c, 1, moves=lr_moves(1), frozen=true)
+  let frames = [ga_head(80, n), ga_head(81, m), ga_head(82, h)]
+  for pair in [(0, 1), (1, 0), (0, 2), (2, 1), (1, 2), (1, 0)] {
+    let parts : Array[Rect] = []
+    let orders : Array[Int] = []
+    let ok = d.list_diff_try(frames[pair.0], 1, 1, frames[pair.1], 1, 1, 0, 2.0, win, parts, orders, [], 7, false)
+    debug_assert(ok && d.shift() is None, "stationary list")
+    let expected : Array[FixedArray[Float]] = []
+    if pair.0 == 0 || pair.1 == 0 {
+      expected.push(a)
+      expected.push(c)
+    }
+    if pair.0 == 1 || pair.1 == 1 { expected.push(e) }
+    debug_assert(parts.length() == expected.length() && orders.length() == expected.length(), "all and only changed own instances")
+    for inst in expected {
+      let p = Rect::none()
+      reach(inst, 0, p)
+      let mut found = false
+      for i, q in parts {
+        if ga_equal(p, q) && orders[i] == 7 { found = true }
+      }
+      debug_assert(found, "own reach and order")
+    }
+    let leaf : Array[Rect] = []
+    let at : Array[Int] = []
+    debug_assert(d.leaf_row_diff_try(ld_row(d, 90, 0.0, 0.0), ld_row(d, 91, 0.0, 0.0), win, leaf, at, 9), "frozen leaf")
+    debug_assert(leaf.length() == 2 && at.length() == 2, "both leaf positions")
+    for i, inst in [a, c] {
+      let p = Rect::none()
+      reach(inst, 0, p)
+      debug_assert(ga_equal(leaf[i], p) && at[i] == 9, "leaf reach and order")
+    }
+  }
+}
+
+test "nested glass row repaint and exposed strip match the full list shift" {
+  let d = Damage::new()
+  lr_rows(d, [10, 11])
+  d.group_set(20, cr_glass_group(100.0, 10.0, 50.0, 20.0), 1)
+  ld_holder(d, 30, [(20, 0.0)])
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  for id in [70, 71] { ld_holder(d, id, [(10, 60.0), (30, 200.0), (11, 340.0)]) }
+  let a = ga_head(70, 3)
+  for dy in [-4.0, 6.0, -8.0] {
+    let b = ga_head(71, 3)
+    b[1] = dy.to_float()
+    let parts : Array[Rect] = []
+    let orders : Array[Int] = []
+    let glass : Array[GlassBox] = []
+    debug_assert(d.list_diff_try(a, 1, 1, b, 1, 1, 0, 2.0, win, parts, orders, glass, 7, true), "list accepted")
+    match d.shift() {
+      Some(s) => {
+        debug_assert(s.clip_x == 0.0 && s.clip_y == 0.0 && s.clip_w == 400.0 && s.clip_h == 600.0, "clip")
+        debug_assert(s.dx_px == 0 && s.dy_px == (dy * 2.0).to_int(), "pixel shift")
+      }
+      None => debug_assert(false, "shift expected")
+    }
+    let strip = if dy < 0.0 {
+      Rect::{ x0: 0.0, y0: 600.0 + dy, x1: 400.0, y1: 600.0 }
+    } else {
+      Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: dy }
+    }
+    let row = Rect::none()
+    let old = Rect::none()
+    d.each_group(group_at(a, 0), true, [], fn(info : Option[GroupInfo], at : GroupAt) {
+      match info {
+        Some(g) => if at.id == 20 {
+          own_reach(g, at, row)
+          for item in g.glass { at.add(item.glass.box, old, cut=false) }
+        }
+        None => ()
+      }
+    })
+    row.y0 += dy
+    row.y1 += dy
+    debug_assert(parts.length() == 2 && orders.length() == 2, "strip and repaint")
+    debug_assert(ga_equal(parts[0], strip) && orders[0] == 0, "strip first")
+    debug_assert(ga_equal(parts[1], row) && orders[1] == 7, "moved and current coincide")
+    debug_assert(glass.length() == 1 && ga_equal(glass[0].box, old) && glass[0].id == -5.0, "old glass before shift")
+    debug_assert(list_scratch.glass.is_empty(), "released after copying out")
+  }
+}
