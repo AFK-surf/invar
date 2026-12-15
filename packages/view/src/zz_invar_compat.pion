@@ -408,6 +408,36 @@ pub fn Live::of_some_double_optimistic(o : signals::Optimistic[Double]) -> Live[
 }
 
 #into
+pub fn Live::of_edge_pt(v : Double) -> Live[Edge] {
+  Live::Is(Edge::Pt(v))
+}
+
+#into
+pub fn Live::of_edge_pt_signal(s : signals::Signal[Double]) -> Live[Edge] {
+  Live::By(fn() -> Edge { Edge::Pt(s.get()) })
+}
+
+#into
+pub fn Live::of_edge_pt_read(s : signals::ReadSignal[Double]) -> Live[Edge] {
+  Live::By(fn() -> Edge { Edge::Pt(s.get()) })
+}
+
+#into
+pub fn Live::of_edge_pt_computed(c : signals::Computed[Double]) -> Live[Edge] {
+  Live::By(fn() -> Edge { Edge::Pt(c.get()) })
+}
+
+#into
+pub fn Live::of_edge_pt_derived(d : signals::DerivedSignal[Double]) -> Live[Edge] {
+  Live::By(fn() -> Edge { Edge::Pt(d.get()) })
+}
+
+#into
+pub fn Live::of_edge_pt_optimistic(o : signals::Optimistic[Double]) -> Live[Edge] {
+  Live::By(fn() -> Edge { Edge::Pt(o.get()) })
+}
+
+#into
 pub fn Live::of_some_bool(v : Bool) -> Live[Option[Bool]] {
   Live::Is(Some(v))
 }

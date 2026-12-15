@@ -24,14 +24,12 @@ fn canvas_finite(x : Double) -> Bool {
 pub fn Canvas(
   parent : view::View,
   draw~ : (Double, Double, paint::Pen) -> Unit,
-  width? : Double,
-  height? : Double,
+  into width? : view::Live[view::Edge],
+  into height? : view::Live[view::Edge],
   min_width? : Double,
   min_height? : Double,
   max_width? : Double,
   max_height? : Double,
-  width_share? : Double,
-  height_share? : Double,
   aspect? : Double,
   fill~ : Bool = false,
   grow? : Double,
@@ -58,32 +56,35 @@ pub fn Canvas(
         let h = match room.height() {
           Some(rh) => rh
           None => {
-            let mut fh = match height_share {
-              Some(_) =>
+            let aspect_fallback = fn() -> Double {
               match aspect {
                 Some(a) =>
                 if a > 0.0 && canvas_finite(a) {
                   let ah = w / a
-                  if ah > 0.0 && canvas_finite(ah) { ah } else { return [] }
+                  if ah > 0.0 && canvas_finite(ah) { ah } else { -1.0 }
                 } else {
-                  return []
+                  -1.0
                 }
                 None => 0.0
               }
-              None =>
-              match height {
-                Some(eh) => if eh > 0.0 && canvas_finite(eh) { eh } else { return [] }
-                None =>
-                match aspect {
-                  Some(a) =>
-                  if a > 0.0 && canvas_finite(a) {
-                    let ah = w / a
-                    if ah > 0.0 && canvas_finite(ah) { ah } else { return [] }
-                  } else {
-                    return []
-                  }
-                  None => 0.0
+            }
+            let mut fh = match height {
+              Some(view::Live::Is(view::Edge::Pt(eh))) =>
+              if eh > 0.0 && canvas_finite(eh) { eh } else { return [] }
+              Some(view::Live::By(f)) =>
+              match f() {
+                view::Edge::Pt(eh) =>
+                if eh > 0.0 && canvas_finite(eh) { eh } else { return [] }
+                view::Edge::Share(_) | view::Edge::Auto => {
+                  let ah = aspect_fallback()
+                  if ah < 0.0 { return [] }
+                  ah
                 }
+              }
+              Some(view::Live::Is(view::Edge::Share(_))) | Some(view::Live::Is(view::Edge::Auto)) | None => {
+                let ah = aspect_fallback()
+                if ah < 0.0 { return [] }
+                ah
               }
             }
             match max_height {
@@ -123,33 +124,19 @@ pub fn Canvas(
   if clip {
     outer.clip(loc=loc)
   }
-  match width_share {
-    Some(s) => {
-      outer.width_share(s, loc=loc)
+  match width {
+    Some(w) => {
+      outer.width_edge(w, loc=loc)
       ()
     }
-    None =>
-    match width {
-      Some(w) => {
-        outer.width(w, loc=loc)
-        ()
-      }
-      None => ()
-    }
+    None => ()
   }
-  match height_share {
-    Some(s) => {
-      outer.height_share(s, loc=loc)
+  match height {
+    Some(h) => {
+      outer.height_edge(h, loc=loc)
       ()
     }
-    None =>
-    match height {
-      Some(h) => {
-        outer.height(h, loc=loc)
-        ()
-      }
-      None => ()
-    }
+    None => ()
   }
   match min_width {
     Some(w) => {

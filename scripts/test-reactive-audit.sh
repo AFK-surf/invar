@@ -118,6 +118,41 @@ pub fn bad_jsx_into_live_write(root : view::View) -> Unit {
 }
 '
 
+# 1d. Positive E007: signal write inside unified JSX `width=>{...}` and `over=>{...}` closures
+add_error_case "e007_jsx_width_edge_live" "INVAR_E007_REACTIVE_WRITE:signals::Signal::set" '
+import "signals"
+import "ui"
+import "view"
+
+pub fn bad_jsx_width_edge_write(root : view::View) -> Unit {
+  let s = signals::signal(0.5)
+  <ui::Box
+    in={root}
+    width=>{
+      s.set(0.25)
+      .Share(0.5)
+    }
+  />
+}
+'
+
+add_error_case "e007_jsx_over_live" "INVAR_E007_REACTIVE_WRITE:signals::Signal::set" '
+import "signals"
+import "ui"
+import "view"
+
+pub fn bad_jsx_over_write(root : view::View) -> Unit {
+  let s = signals::signal(10.0)
+  <ui::Box
+    in={root}
+    over=>{
+      s.set(20.0)
+      (.Pt(10.0), .Pt(0.0), .Auto, .Auto)
+    }
+  />
+}
+'
+
 # 2a. Positive E008: capturing let mut variable
 add_error_case "e008_let_mut" "INVAR_E008_REACTIVE_MUT_CAPTURE:let mut count" '
 import "signals"
@@ -140,6 +175,29 @@ pub fn bad_jsx_into_live_let_mut(root : view::View) -> Unit {
   let mut weight_v = 400
   weight_v = weight_v + 100
   <ui::Text in={root} text="hi" weight=>{ weight_v } />
+}
+'
+
+# 2a3. Positive E008: capturing let mut inside unified JSX `width=>{...}` and `over=>{...}` closures
+add_error_case "e008_jsx_width_edge_let_mut" "INVAR_E008_REACTIVE_MUT_CAPTURE:let mut w_share" '
+import "ui"
+import "view"
+
+pub fn bad_jsx_width_edge_let_mut(root : view::View) -> Unit {
+  let mut w_share = 0.25
+  w_share = w_share + 0.25
+  <ui::Box in={root} width=>{ .Share(w_share) } />
+}
+'
+
+add_error_case "e008_jsx_over_let_mut" "INVAR_E008_REACTIVE_MUT_CAPTURE:let mut left_pt" '
+import "ui"
+import "view"
+
+pub fn bad_jsx_over_let_mut(root : view::View) -> Unit {
+  let mut left_pt = 8.0
+  left_pt = left_pt + 4.0
+  <ui::Box in={root} over=>{ (.Pt(left_pt), .Pt(0.0), .Auto, .Auto) } />
 }
 '
 
@@ -394,7 +452,14 @@ import "view"
 pub fn good_jsx_into_live(root : view::View) -> Unit {
   let color = signals::signal(0x112233FFL)
   let weight = signals::signal(600)
-  <ui::Box in={root} border_color=>{ color.get() }>
+  let share = signals::signal(0.5)
+  let left = signals::signal(12.0)
+  <ui::Box
+    in={root}
+    width=>{ .Share(share.get()) }
+    over=>{ (.Pt(left.get()), .Pt(0.0), .Auto, .Auto) }
+    border_color=>{ color.get() }
+  >
     <ui::Text text="ok" weight=>{ weight.get() } />
   </ui::Box>
 }
