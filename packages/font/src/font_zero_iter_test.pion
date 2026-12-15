@@ -1,0 +1,192 @@
+// Search the fixture's values in preference order, preserving insertion order within a tie.
+fn reference_query(db : FontDb, families : Array[Family], weight : Int, stretch : Int, style : FontStyle) -> Option[Int] {
+  let widths : Array[Int] = []
+  let weights : Array[Int] = [weight]
+  let styles = match style {
+    FontStyle::Normal => [FontStyle::Normal, FontStyle::Oblique, FontStyle::Italic]
+    FontStyle::Italic => [FontStyle::Italic, FontStyle::Oblique, FontStyle::Normal]
+    FontStyle::Oblique => [FontStyle::Oblique, FontStyle::Italic, FontStyle::Normal]
+  }
+  if weight >= 400 && weight < 450 {
+    weights.push(500)
+  } else if weight >= 450 && weight <= 500 {
+    weights.push(400)
+  }
+  let values = [100, 300, 400, 425, 475, 500, 700, 900]
+  for pass in 0..<2 {
+    let down = (stretch <= 5) == (pass == 0)
+    for i in 0..<9 {
+      let width = if down { 9 - i } else { i + 1 }
+      if (down && width <= stretch) || (!down && width >= stretch) {
+        widths.push(width)
+      }
+    }
+    let light = (weight <= 500) == (pass == 0)
+    for i in 0..<values.length() {
+      let w = if light { values[values.length() - i - 1] } else { values[i] }
+      if (light && w < weight) || (!light && w > weight) {
+        weights.push(w)
+      }
+    }
+  }
+  for family in families {
+    let candidates : Array[FaceInfo] = []
+    for face in db.faces() {
+      for entry in face.families {
+        if entry.0 == db.family_name(family) {
+          candidates.push(face)
+          break
+        }
+      }
+    }
+    if candidates.is_empty() {
+      continue
+    }
+    for width in widths {
+      for pref in styles {
+        for w in weights {
+          for face in candidates {
+            if face.stretch == width && face.style == pref && face.weight == w {
+              return Some(face.id)
+            }
+          }
+        }
+      }
+    }
+  }
+  None
+}
+
+fn fixture_db() -> FontDb {
+  let db = FontDb::new()
+  db.set_serif_family("Alias")
+  let styles = [FontStyle::Normal, FontStyle::Italic, FontStyle::Oblique]
+  let weights = [700, 400, 100, 500, 475, 425, 900, 300]
+  let widths = [7, 3, 5, 5]
+  for i in 0..<64 {
+    let group = i / 16
+    let width = widths[group]
+    let style = styles[(i / 8) % 3]
+    let names = if group < 2 { [("A", true), ("Alias", false)] } else { [("B", true)] }
+    if i % 8 != 1 {
+      names.push(("No400", false))
+    }
+    if i % 8 != 3 {
+      names.push(("No500", false))
+    }
+    db.faces().push(FaceInfo::{
+      id: 100 - i,
+      data: "".to_bytes(),
+      index: 0,
+      families: names,
+      post_script_name: "",
+      style: style,
+      weight: weights[i % 8],
+      stretch: width,
+      monospaced: false,
+    })
+  }
+  db
+}
+
+test "font matching follows family, stretch, style and weight preferences with stable ties" {
+  let db = fixture_db()
+  let families : Array[Array[Family]] = [
+    [], [Family::Named("missing")], [Family::Named("A")], [Family::Named("B")],
+    [Family::Named("missing"), Family::Serif, Family::Named("B")],
+    [Family::Named("B"), Family::Named("A")],
+    [Family::Named("No400")], [Family::Named("No500")],
+  ]
+  for names in families {
+    for width in 1..<10 {
+      for style in [FontStyle::Normal, FontStyle::Oblique, FontStyle::Italic] {
+        for w in [1, 100, 280, 399, 400, 401, 425, 449, 450, 451, 475, 499, 500, 501, 700, 899, 900, 1000] {
+          debug_assert(db.query(names, w, width, style) == reference_query(db, names, w, width, style), "face preference order")
+        }
+      }
+    }
+  }
+}
+
+fn gradient_data(format : Int) -> Array[Int] {
+  let data = [format, 0, 0, 16, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 100, 0, 0, 3]
+  if format == 8 {
+    data[8] = 0
+    data[9] = 0
+    data[10] = 64
+  }
+  for offset in [12288, 4096, 6144] {
+    push_u16(data, offset)
+    push_u16(data, offset / 2048)
+    push_u16(data, 16384)
+  }
+  data
+}
+
+fn sample_font(format : Int) -> Bytes {
+  let os2 = Array::make(96, 0)
+  os2[1] = 2
+  os2[87] = 101
+  os2[89] = 150
+  os2[27] = 7
+  os2[29] = 60
+  let post = Array::make(32, 0)
+  post[9] = 9
+  post[11] = 2
+  let fvar = [0, 1, 0, 0, 0, 16, 0, 2, 0, 1, 0, 20, 0, 0, 0, 0]
+  push_tag(fvar, "wght")
+  for w in [100, 400, 900] {
+    push_u32(fvar, w << 16)
+  }
+  push_u32(fvar, 256)
+  // One region with six different deltas at the positive peak.
+  let mvar = [0, 1, 0, 0, 0, 0, 0, 8, 0, 6, 0, 60]
+  for i, tag in ["cpht", "xhgt", "undo", "unds", "stro", "strs"] {
+    push_tag(mvar, tag)
+    push_u16(mvar, 0)
+    push_u16(mvar, i)
+  }
+  for v in [1, 0, 12, 1, 0, 22, 1, 1, 0, 16384, 16384, 6, 1, 1, 0, 1, 2, 3, 4, 5, 6] {
+    push_u16(mvar, v)
+  }
+  // Move to (-10, 20), then draw one relative cubic.
+  let cff = [1, 0, 4, 1, 0, 1, 1, 1, 2, 65, 0, 1, 1, 1, 3, 160, 17, 0, 0, 0, 0, 0, 1, 1, 1, 12,
+    129, 159, 21, 140, 141, 142, 143, 144, 145, 8, 14]
+  // One private point at index zero. Its delta propagates to the other point.
+  let gvar = [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 24, 0, 1, 0, 0, 0, 0, 0, 24, 0, 0, 0, 9,
+    0, 1, 0, 10, 0, 7, 160, 0, 64, 0, 1, 0, 0, 0, 5, 0, 7, 0]
+  build_sfnt("OTTO", [
+    ("gvar", gvar),
+    ("head", make_head(1000, false, 0, 0, 1000, 1000, 0)), ("maxp", make_maxp(1)),
+    ("OS/2", os2), ("post", post), ("MVAR", mvar), ("fvar", fvar), ("CFF ", cff), ("COLR", gradient_data(format)),
+  ])
+}
+
+test "variable metrics, cubic outlines and normalized color lines" {
+  for format in [4, 6, 8] {
+    guard Face::parse(sample_font(format), 0) is Some(face) else { debug_assert(false, "parse"); return }
+    let coords = face.coords([("wght", 900.0 as Float)])
+    debug_assert(coords[0] == 16384 && face.coords([("wght", 250.0 as Float)])[0] == -8192, "axis")
+    guard face.simple_deltas(0, [0, 10], [0, 20], [1], coords) is Some((dx, dy)) else { debug_assert(false, "deltas"); return }
+    debug_assert(dx[1] == (5 << 16) && dy[1] == (7 << 16), "untouched point")
+    let metrics = face.metrics(coords=coords)
+    debug_assert(metrics.cap_height == Some(151.0 as Float) && metrics.x_height == Some(103.0 as Float), "heights")
+    debug_assert(metrics.underline == Some((12.0 as Float, 6.0 as Float)), "underline")
+    debug_assert(metrics.strikeout == Some((65.0 as Float, 13.0 as Float)), "strikeout")
+    guard face.outline(0) is Some(path) else { debug_assert(false, "outline"); return }
+    debug_assert(path.length() == 3 && path[1] == PathCmd::CubicTo(-9.0 as Float, 22.0 as Float, -6.0 as Float, 26.0 as Float, -1.0 as Float, 32.0 as Float), "cubic")
+    guard face.table("COLR") is Some((p, _)) else { debug_assert(false, "table"); return }
+    let stops = match face.paint_brush(p) {
+      Some(Some(Brush::LinearGradient(_, _, _, _, line, _))) => line
+      Some(Some(Brush::RadialGradient(_, _, _, _, _, _, line, _))) => line
+      Some(Some(Brush::SweepGradient(_, _, _, _, line, _))) => line
+      _ => { debug_assert(false, "gradient"); return }
+    }
+    debug_assert(stops.length() == 3 && stops[0].offset == (0.0 as Float) && stops[2].offset == (1.0 as Float), "endpoints")
+    if format == 8 {
+      debug_assert(stops[0].palette_index == 6 && stops[1].offset == (0.75 as Float), "reversed sweep")
+    } else {
+      debug_assert(stops[0].palette_index == 2 && stops[1].offset == (0.25 as Float), "forward stops")
+    }
+  }
+}
