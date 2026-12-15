@@ -6977,9 +6977,49 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let k = clip_top()
           let from = self.ninst - start
           let center_in = words_align_in(c.words_center, c.words_rtl, tw)
-          // (its grounds under its words (code's, a label's), the lines through or under them over them: as an old view's
-          // paragraph's, Ctx::paint_rich's)
-          // (what of it is marked, under all of it and under what is picked of it: View::runs_marks, each part its ground and
+          // (bottom to top, as an old view's paragraph's, Ctx::paint_rich's: its runs' own grounds (code's, a label's, a
+          // pressed link's), then what of it is marked, then what of it is picked and Cmd-hovered, then its words and the
+          // lines through or under them: a highlight lies over an opaque code ground, never under it)
+          // (the link held, by its first run, its pressed ground under it alone: View::runs_pressed)
+          let held = c.runs_pressed
+          let mut rich_may_shape = false
+          for d in lay.drawings {
+            if d is Some(_) {
+              rich_may_shape = true
+              break
+            }
+          }
+          if !rich_may_shape && lay.line_h.length() > 1 {
+            for run in r.runs {
+              if r.run_bg(run) != 0L {
+                rich_may_shape = true
+                break
+              }
+            }
+          }
+          let rich_shapes : Option[Array[UnplacedShape]] = if rich_may_shape {
+            if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+              unplaced_shapes = []
+            }
+            Some(unplaced_shapes)
+          } else {
+            Option::None
+          }
+          let eff_base = if base_scale > 0.0 { base_scale } else { self.scale }
+          let ground_scale_mult = if eff_base > 0.0 { self.scale / eff_base } else { 1.0 }
+          let rich_scale_mult = if eff_base > 0.0 { glyph_scale / eff_base } else { 1.0 }
+          let saved_scale = self.scale
+          let saved_zoom = words_zoom.v
+          // (its capsules' inks' middles as its glyphs are made, once for its grounds, glyphs and lines alike)
+          self.scale = glyph_scale
+          words_zoom.v = glyph_zoom
+          let mids = self.rich_ink_mids(r, lay, colors, rx, center_in)
+          self.scale = saved_scale
+          words_zoom.v = saved_zoom
+          // (a capsule's ground on its words where they are moved to their line's middle: `dy`, words_optical; a torn one
+          // takes its slot here too, emit_shape_or_defer, so it lies under the marks and the pick as a plain one does)
+          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, mids, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult, ink_dy=dy)
+          // (what of it is marked, over its grounds, under what is picked of it and its words: View::runs_marks, each part its ground and
           // where it says so a line at its foot, each line of it where that line is drawn)
           // (a round mark's ground round its words' ink, as tall above it as below: mark_round_rect)
           let mark_size = view_sp(words_scale, c.words_look.size)
@@ -7024,56 +7064,20 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
               }
             }
           }
-          // (what of it is picked with the pointer, under all of it: View::runs_picked, as an old view's paragraph's)
+          // (what of it is picked with the pointer, over its grounds and marks, under its words: View::runs_picked, as an old
+          // view's paragraph's)
           let (pa, pb) = c.runs_picked
           if pa < pb {
             let sel_c = if c.runs_picked_ink != 0L { c.runs_picked_ink } else { desk.sel_color }
-            for rect in lay.rects(pa, pb) {
+            // (one ground a line, its corners a field's selection's: sel_line_rects, sel_line_round)
+            for rect in sel_line_rects(lay.rects(pa, pb)) {
               // (each line where it is drawn: in its middle where it stands so)
-              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, words_align_in(c.words_center, c.words_rtl, tw))
-              self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, 0.0, sel_c, 0.0, 0L, 1.0)
+              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, center_in)
+              self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, sel_line_round(rect.2, rect.3), sel_c, 0.0, 0L, 1.0)
             }
           }
-          // (Cmd-hover quick-pick highlight + underline: words_cmd_pick)
+          // (Cmd-hover quick-pick highlight + underline, over its grounds, under its words: words_cmd_pick)
           paint_cmd_hover(self, c, lay, center_in, ox=rx, oy=ry)
-          // (the link held, by its first run, its pressed ground under it alone: View::runs_pressed)
-          let held = c.runs_pressed
-          let mut rich_may_shape = false
-          for d in lay.drawings {
-            if d is Some(_) {
-              rich_may_shape = true
-              break
-            }
-          }
-          if !rich_may_shape && lay.line_h.length() > 1 {
-            for run in r.runs {
-              if r.run_bg(run) != 0L {
-                rich_may_shape = true
-                break
-              }
-            }
-          }
-          let rich_shapes : Option[Array[UnplacedShape]] = if rich_may_shape {
-            if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
-              unplaced_shapes = []
-            }
-            Some(unplaced_shapes)
-          } else {
-            Option::None
-          }
-          let eff_base = if base_scale > 0.0 { base_scale } else { self.scale }
-          let ground_scale_mult = if eff_base > 0.0 { self.scale / eff_base } else { 1.0 }
-          let rich_scale_mult = if eff_base > 0.0 { glyph_scale / eff_base } else { 1.0 }
-          let saved_scale = self.scale
-          let saved_zoom = words_zoom.v
-          // (its capsules' inks' middles as its glyphs are made, once for its grounds, glyphs and lines alike)
-          self.scale = glyph_scale
-          words_zoom.v = glyph_zoom
-          let mids = self.rich_ink_mids(r, lay, colors, rx, center_in)
-          self.scale = saved_scale
-          words_zoom.v = saved_zoom
-          // (a capsule's ground on its words where they are moved to their line's middle: `dy`, words_optical)
-          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, mids, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult, ink_dy=dy)
           // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
           let halo_at = self.halo_start(c.halo.0, c.halo.1)
           self.scale = glyph_scale

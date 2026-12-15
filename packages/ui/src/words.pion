@@ -206,7 +206,68 @@ fn Ctx::rich_nodes(self : Ctx, i : Int, out : Array[Int]) -> Unit {
 }
 
 ///|
-/// The selection drawn behind rich node `i`'s words this frame (paint_rich).
+/// A passage's rects (`RichLayout::rects`) as few as it is drawn in: pieces on one line that touch or overlap as one,
+/// so no corner rounds inside a run of it; pieces on a line apart (a direction change leaving words not picked between
+/// them, however narrow) kept apart, so what is not picked is not drawn picked. A line's pieces are those next to each
+/// other with its very top and height (`RichLayout::rects` gives each piece its line's `line_y` and `line_h`, a line
+/// after another): lines apart never meet, whatever their heights round to. Once through the pieces, a line's few in
+/// their order left to right.
+fn sel_line_rects(raw : Array[(Double, Double, Double, Double)]) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  let n = raw.length()
+  let mut i = 0
+  while i < n {
+    let (_, ly, _, lh) = raw[i]
+    // (its line's pieces: raw[i..e])
+    let mut e = i + 1
+    while e < n && raw[e].1 == ly && raw[e].3 == lh {
+      e = e + 1
+    }
+    if e == i + 1 {
+      out.push(raw[i])
+      i = e
+      continue
+    }
+    // (left to right in out's tail, then each one that reaches the last kept joined to it)
+    let at = out.length()
+    for k in i..<e {
+      let r = raw[k]
+      out.push(r)
+      let mut m = out.length() - 1
+      while m > at && out[m - 1].0 > r.0 {
+        out[m] = out[m - 1]
+        m = m - 1
+      }
+      out[m] = r
+    }
+    let mut kept = at
+    for k in (at + 1)..<out.length() {
+      let (x, _, w, _) = out[k]
+      let (kx, ky, kw, kh) = out[kept]
+      if x <= kx + kw + 1.0e-6 {
+        out[kept] = (kx, ky, dmax(kx + kw, x + w) - kx, kh)
+      } else {
+        kept = kept + 1
+        out[kept] = out[k]
+      }
+      }
+    while out.length() > kept + 1 {
+      out.pop() |> ignore
+    }
+    i = e
+  }
+  out
+}
+
+///|
+/// The corner of a line of words picked with the pointer: a field's selection's (2pt, editor.pion), no more than half
+/// the line's least side.
+fn sel_line_round(w : Double, h : Double) -> Double {
+  dmin(2.0, dmin(w, h) / 2.0)
+}
+
+///|
+/// The selection drawn over rich node `i`'s run grounds and behind its words this frame (paint_rich).
 fn Ctx::paint_selection(self : Ctx, i : Int, lay : RichLayout, ox : Double, oy : Double, alpha : Double) -> Unit {
   match words_sel.get(i) {
     Some((a, b, color, round, starts, ends)) => {
