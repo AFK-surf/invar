@@ -52,7 +52,7 @@ fn pt_rects(n : Node, out : Array[Double]) -> Unit {
   out.push(n.top)
   out.push(n.width)
   out.push(n.height)
-  for c in n.children {
+  for c in n.children_copy() {
     pt_rects(c, out)
   }
 }
@@ -274,8 +274,8 @@ test "pool trim: a long list laid out again each layout keeps its pool, let go o
   pt_all_trimmed("first")
   pt_check(pool_oversized.v, "looked over as the next ends")
   // laid out again (a row changed), layout after layout: made again once, then kept
-  let row = big.children[1500]
-  let leaf = row.children[0]
+  let row = big.kid_at(1500)
+  let leaf = row.kid_at(0)
   let mut f = pools[0].f
   for k in 0..<4 {
     leaf.style.set_width(Dim::Pt(41.0 + k.to_double()))
@@ -291,7 +291,7 @@ test "pool trim: a long list laid out again each layout keeps its pool, let go o
     pt_check(pool_oversized.v, "looked over as the next ends (\{k})")
   }
   let fresh = pt_list(3000)
-  fresh.children[1500].children[0].style.set_width(Dim::Pt(44.0))
+  fresh.kid_at(1500).kid_at(0).style.set_width(Dim::Pt(44.0))
   compute(fresh, round=false)
   pt_same(big, fresh, "laid out again")
   // a layout of nothing large: let go of

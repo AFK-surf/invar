@@ -28,7 +28,7 @@ fn f95_ref_round_layout(n : Node, abs_x : Double, abs_y : Double) -> Unit {
   let t = n.top.round()
   let w = (x + n.width).round() - x.round()
   let h = (y + n.height).round() - y.round()
-  for c in n.children {
+  for c in n.children_copy() {
     f95_ref_round_layout(c, x, y)
   }
   n.left = l
@@ -73,9 +73,9 @@ fn f95_assert_trees_bits_eq(a : Node, b : Node, tag : String) -> Unit {
   f95_bits_eq(a.top, b.top, tag + ".top")
   f95_bits_eq(a.width, b.width, tag + ".width")
   f95_bits_eq(a.height, b.height, tag + ".height")
-  f95_check(a.children.length() == b.children.length(), tag + ".children.len")
-  for i in 0..<a.children.length() {
-    f95_assert_trees_bits_eq(a.children[i], b.children[i], tag + "[\{i}]")
+  f95_check(a.kid_count() == b.kid_count(), tag + ".children.len")
+  for i in 0..<a.kid_count() {
+    f95_assert_trees_bits_eq(a.kid_at(i), b.kid_at(i), tag + "[\{i}]")
   }
 }
 
@@ -332,7 +332,7 @@ test "flex_fastpath: cached come_style refreshes after measure/gone_empty mutati
     compute(root, grid=g)
     if g > 0.0 {
       for i in 0..<3 {
-        let c = root.children[i]
+        let c = root.kid_at(i)
         let lx = (c.left * g).round() / g
         let ty = (c.top * g).round() / g
         f95_check((c.left - lx).abs() < 1.0e-9, "grid=\{g} child \{i} left on grid (\{c.left})")

@@ -34,7 +34,7 @@ fn lg_fill(n : Node) -> Node {
 /// Every box under `n` (itself too), depth first.
 fn lg_boxes(n : Node, out : Array[(Double, Double, Double, Double)]) -> Unit {
   out.push((n.left, n.top, n.width, n.height))
-  for c in n.children {
+  for c in n.children_copy() {
     lg_boxes(c, out)
   }
 }
@@ -159,7 +159,7 @@ test "relayout from a body laid out as asked comes out as a cold compute of the 
   rows[1][0] = 95.0
   rows[3][0] = 12.0
   let added = [33.0]
-  let col = body.children[0]
+  let col = body.kid_at(0)
   let leaf = lg_leaf(added)
   col.add(leaf)
   leaves[1].set_dirty(true)
@@ -174,7 +174,7 @@ test "relayout from a body laid out as asked comes out as a cold compute of the 
   // (the same tree laid out cold)
   let rows2 : Array[Array[Double]] = [[30.0], [95.0], [25.0], [12.0]]
   let (root2, _, body2, _, _) = lg_page(rows2, [20.0])
-  body2.children[0].add(lg_leaf([33.0]))
+  body2.kid_at(0).add(lg_leaf([33.0]))
   compute(root2, width=320.0, height=480.0, round=false)
   let want : Array[(Double, Double, Double, Double)] = []
   lg_boxes(root2, want)

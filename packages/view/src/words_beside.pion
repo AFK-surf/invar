@@ -102,7 +102,7 @@ pub fn Tree::words_beside_found(self : Tree) -> Array[(Int, String)] {
 /// What Tree::words_beside_faults says of node `at`: None where it holds nothing in its flow or is measured from nothing.
 fn Tree::words_beside_said(self : Tree, at : Int) -> Option[String] {
   let n = self.nodes[at]
-  if !n.is_live() || !n.flex.has_measure() || n.flex.room() || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
+  if !n.is_live() || !n.flex.has_measure() || n.flex.room() || !n.flex.has_kids() || !n.flex.holds_in_flow() {
     return Option::None
   }
   let id = NodeId::{ at: at, gen: n.gen() }

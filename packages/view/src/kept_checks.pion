@@ -215,7 +215,7 @@ fn Tree::boxes_kept_said(self : Tree) -> Option[String] {
       let k = if kid0_10 >= 0 { kid0_10 } else { kids_10[ki_10] }
       self.boxes(k, whole)
     }
-    let kept = n.flex.children
+    let kept = n.flex.children_copy()
     let same = kept.length() == whole.length() &&
     collections::arr_iter(kept).zip(collections::arr_iter(whole)).all(fn(p) { physical_equal(p.0, p.1) })
     if !same {

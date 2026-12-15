@@ -1966,18 +1966,32 @@ struct NodeExtra {
   mut first_line_mid : Double
   mut laid_grid : Double
   mut pre : Array[Double]
-  mut pre_gen : Int
+  // Two Ints: the compute its `pre` is of (low 32 bits, -1 none: NodeExtra::pre_gen) and its line in the parent where
+  // that is past what cache_meta's line bits hold (high: CACHE_LINE_BIG there, Node::line_laid).
+  mut pre_gen_line : Int64
+}
+
+///|
+/// The compute its `pre` is of (-1: none).
+fn NodeExtra::pre_gen(self : NodeExtra) -> Int {
+  (self.pre_gen_line & LO32).to_int()
+}
+
+///|
+fn NodeExtra::set_pre_gen(self : NodeExtra, v : Int) -> Unit {
+  self.pre_gen_line = (self.pre_gen_line & HI32) | (v.to_int64() & LO32)
 }
 
 ///|
 fn NodeExtra::new() -> NodeExtra {
-  NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen: -1 }
+  NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen_line: LO32 }
 }
 
 ///|
 /// A flex box. Kept small (one 128 B slab, 13 words): its measure hook is one reference (`no_measure_hook` where it has
-/// none, a `MeasureHook::ctx` shared by many), a leaf's children the shared empty `no_children` till one is added
-/// (Node::children_mut), its generations two to a word (`cache_gens`, `gens`, `marks`), its switches, `cache_used` and
+/// none, a `MeasureHook::ctx` shared by many), its children none (`kid0` None, `children` the shared empty
+/// `no_children`), one (`kid0`, no array) or an array of its own of two or more (`children`), its generations two to a
+/// word (`cache_gens`, `gens`), its switches, `cache_used`, whether it was hidden as last laid out, its line and
 /// `measure_tag` one Int64 (`cache_meta`), the sizes it was last laid out at (p_*) the first six slots of its `cache`
 /// (shared with every node laid out and measured alike: cache_store_p), and what only some keep (first-line metrics, a
 /// root's grid, a container's `pre`) in `extra`, the shared `no_node_extra` till one is written.
@@ -1985,8 +1999,9 @@ pub struct Node {
   // (Style::new, its own, for Node::new; the shared default_style or a style_intern for Node::new_shared, never
   // written: write it through Node::style_mut or a Node::set_style_<name>)
   pub mut style : Style
-  // (`no_children` till one is added: written only through Node::children_mut, Node::add)
-  pub mut children : Array[Node]
+  // (two or more children, its own array of them; else the shared `no_children`, never written: written only through
+  // Node::add and the Node kid methods, which keep it so)
+  priv mut children : Array[Node]
   priv mut measure_hook : MeasureHook
   pub mut left : Double
   pub mut top : Double
@@ -1996,11 +2011,12 @@ pub struct Node {
   // Not no_cache, its slots 0 to 5 are the p_* sizes it was last laid out at (Node::p_kw and the rest, 0.0 till laid
   // out), its measured entries after them, 8 slots each, `cache_used` of them)
   pub mut cache : FixedArray[Double]
-  // Each word stores two Ints. gens contains the generation in which
-  // the node was last laid out or kept. marks contains the generation
-  // in which it was hidden and its line in the parent (-1 if left out).
+  // Two Ints: the generation in which the node was last laid out (low 32 bits) or kept (high). Whether it was hidden as
+  // last laid out, and its line in the parent, are in cache_meta (CACHE_HIDDEN, CACHE_LINE_MASK).
   priv mut gens : Int64
-  priv mut marks : Int64
+  // (its one child where it holds exactly one, `children` then the shared `no_children`: none of a one-child container
+  // in an array; None where it holds none or two or more)
+  priv mut kid0 : Option[Node]
   // low 32 bits: cache_gen (the compute that last touched it); high: m_out_gen (the measure from outside that last
   // touched it). -1 each, never touched.
   priv mut cache_gens : Int64
@@ -2010,8 +2026,11 @@ pub struct Node {
   // (CACHE_DIRTY): Node::dirty. bit 3 (CACHE_ROOM): Node::room. bit 4 (CACHE_HOLDS_GONE): Node::holds_gone.
   // bits 5..12: how many of `cache`'s slots after its p_* are used (Node::cache_used). bit 13 (CACHE_OWNED): whether
   // `cache` is its own to write (Node::cache_owned), else no_cache or one shared by cache_intern, never written. bit 14
-  // (CACHE_P_HAD): whether a layout of it wrote its p_* sizes into `cache`. High 32 bits: measure_tag (what a shared
-  // measure hook is handed, -1 none).
+  // (CACHE_P_HAD): whether a layout of it wrote its p_* sizes into `cache`. bits 15 and 16: CACHE_P_MISSED and
+  // CACHE_M_MISSED. bit 17 (CACHE_HIDDEN): whether `display: none` left it out as it stood at the compute it was last
+  // laid out in (Node::laid_out_at). bit 18 (CACHE_HAS_KIDS): whether it holds any child (Node::has_kids). bits 19..31
+  // (CACHE_LINE_MASK): its line in the parent as last laid out (Node::line_laid: LINE_OUT left out, LINE_BIG one kept
+  // exactly in `extra`). High 32 bits: measure_tag (what a shared measure hook is handed, -1 none).
   priv mut cache_meta : Int64
   // (`no_node_extra` till a first-line metric, grid or `pre` is kept known: Node::extra_mut)
   priv mut extra : NodeExtra
@@ -2040,7 +2059,7 @@ fn Node::new_with(style : Style) -> Node {
     height: 0.0,
     cache: no_cache,
     gens: -1L,
-    marks: LO32,
+    kid0: Option::None,
     cache_gens: -1L,
     cache_meta: CACHE_TAG | CACHE_DIRTY,
     extra: no_node_extra,
@@ -2121,7 +2140,8 @@ pub fn Node::set_m_out_gen(self : Node, v : Int) -> Unit {
 ///|
 /// The compute() its `pre` is of (-1: none).
 pub fn Node::pre_gen(self : Node) -> Int {
-  self.extra.pre_gen
+  // (NodeExtra::pre_gen written out: inlined where other packages call it)
+  (self.extra.pre_gen_line & 0xFFFFFFFFL).to_int()
 }
 
 ///|
@@ -2132,9 +2152,9 @@ pub fn Node::set_pre_gen(self : Node, v : Int) -> Unit {
     if v == -1 {
       return
     }
-    self.extra_mut().pre_gen = v
+    self.extra_mut().set_pre_gen(v)
   } else {
-    e.pre_gen = v
+    e.set_pre_gen(v)
   }
 }
 
@@ -2143,7 +2163,7 @@ pub fn Node::set_pre_gen(self : Node, v : Int) -> Unit {
 fn Node::clear_pre_gen(self : Node) -> Unit {
   let e = self.extra
   if !physical_equal(e, no_node_extra) {
-    e.pre_gen = -1
+    e.pre_gen_line = e.pre_gen_line | LO32
   }
 }
 
@@ -2314,15 +2334,157 @@ fn Node::set_cache_owned(self : Node, v : Bool) -> Unit {
 }
 
 ///|
-/// Its children to write to: its own array, made the first time one is written where it held the shared `no_children`.
-pub fn Node::children_mut(self : Node) -> Array[Node] {
-  if physical_equal(self.children, no_children) {
-    let kids : Array[Node] = []
-    self.children = kids
-    kids
+/// How many children it holds.
+pub fn Node::kid_count(self : Node) -> Int {
+  if self.kid0 is Some(_) {
+    1
   } else {
-    self.children
+    self.children.length()
   }
+}
+
+///|
+/// Whether it holds any child.
+pub fn Node::has_kids(self : Node) -> Bool {
+  // (CACHE_HAS_KIDS as a literal: inlined where other packages call it)
+  (self.cache_meta & 0x40000L) != 0L
+}
+
+///|
+/// Its child at `i` (0 <= i < Node::kid_count).
+pub fn Node::kid_at(self : Node, i : Int) -> Node {
+  match self.kid0 {
+    Some(k) if i == 0 => k
+    _ => self.children[i]
+  }
+}
+
+///|
+/// Its children, an array of their own (for tests and what reads them all at once off the hot paths; none made of
+/// `children` itself, which no caller writes).
+pub fn Node::children_copy(self : Node) -> Array[Node] {
+  match self.kid0 {
+    Some(k) => [k]
+    Option::None => self.children.copy()
+  }
+}
+
+///|
+/// `child` added after its children (Node::add, without marking it holds one taking no room holding nothing: Style's
+/// gone_empty). One child is kept in `kid0`, no array made; a second makes the array of the two.
+pub fn Node::push_kid(self : Node, child : Node) -> Unit {
+  match self.kid0 {
+    Some(k) => {
+      // (room for four, as an empty array's first push makes: a third and a fourth pushed in place)
+      let kids : Array[Node] = Array::with_capacity(4)
+      kids.push(k)
+      kids.push(child)
+      self.children = kids
+      self.kid0 = Option::None
+    }
+    Option::None =>
+    if self.children.length() == 0 {
+      self.kid0 = Some(child)
+      self.cache_meta = self.cache_meta | CACHE_HAS_KIDS
+    } else {
+      self.children.push(child)
+    }
+  }
+}
+
+///|
+/// `child` put in among its children at `pos` (0 <= pos <= Node::kid_count), those from `pos` on each one later.
+pub fn Node::insert_kid(self : Node, pos : Int, child : Node) -> Unit {
+  match self.kid0 {
+    Some(k) => {
+      let kids : Array[Node] = Array::with_capacity(4)
+      if pos == 0 {
+        kids.push(child)
+        kids.push(k)
+      } else {
+        kids.push(k)
+        kids.push(child)
+      }
+      self.children = kids
+      self.kid0 = Option::None
+    }
+    Option::None =>
+    if self.children.length() == 0 {
+      self.kid0 = Some(child)
+      self.cache_meta = self.cache_meta | CACHE_HAS_KIDS
+    } else {
+      collections::arr_insert(self.children, pos, child)
+    }
+  }
+}
+
+///|
+/// Its child at `i` (0 <= i < Node::kid_count) made `child`.
+pub fn Node::set_kid(self : Node, i : Int, child : Node) -> Unit {
+  match self.kid0 {
+    Some(_) if i == 0 => self.kid0 = Some(child)
+    _ => self.children[i] = child
+  }
+}
+
+///|
+/// Where `c` is among its children (the same node, physical_equal), -1 not among them.
+pub fn Node::kid_index_of(self : Node, c : Node) -> Int {
+  match self.kid0 {
+    Some(k) => if physical_equal(k, c) { 0 } else { -1 }
+    Option::None => {
+      let kids = self.children
+      for i in 0..<kids.length() {
+        if physical_equal(kids[i], c) {
+          return i
+        }
+      }
+      -1
+    }
+  }
+}
+
+///|
+/// Its children made `all`, in order, as Node::children_cut(0) then Node::add of each (what takes no room holding
+/// nothing marked held: Style's gone_empty): none, one alone in `kid0`, or two or more in its own array, the one it had
+/// written in place (none made where it had one).
+pub fn Node::kids_put(self : Node, all : Array[Node]) -> Unit {
+  let n = all.length()
+  if n == 0 {
+    self.kid0 = Option::None
+    self.children = no_children
+    self.cache_meta = self.cache_meta & CACHE_HAS_KIDS_CLEAR
+    return
+  }
+  self.cache_meta = self.cache_meta | CACHE_HAS_KIDS
+  if n == 1 {
+    self.kid0 = Some(all[0])
+    self.children = no_children
+  } else {
+    self.kid0 = Option::None
+    let kids = self.children
+    if physical_equal(kids, no_children) {
+      self.children = all.copy()
+    } else {
+      kids.clear()
+      for c in all {
+        kids.push(c)
+      }
+    }
+  }
+  for c in all {
+    if c.style.gone_empty() {
+      self.cache_meta = self.cache_meta | CACHE_HOLDS_GONE
+    }
+  }
+}
+
+///|
+/// All its children let go of: none held, in `kid0` or an array (the shared `no_children` again).
+pub fn Node::clear_kids(self : Node) -> Unit {
+  self.kid0 = Option::None
+  self.children = no_children
+  self.cache_meta = self.cache_meta & CACHE_HAS_KIDS_CLEAR
 }
 
 ///|
@@ -2391,7 +2553,52 @@ pub fn Node::call_measure(self : Node, w : Double, wm : MeasureMode, h : Double,
 ///|
 /// Whether its row left it out as it was last laid out (Style's `drop`): laid out nowhere, of no size.
 pub fn Node::left_out(self : Node) -> Bool {
-  (self.marks >> 32).to_int() < 0
+  // (CACHE_LINE_MASK as a literal: inlined where other packages call it)
+  (self.cache_meta & 0xFFF80000L) == 0xFFF80000L
+}
+
+///|
+/// Which line of its holder's flow it was laid out on as last laid out (Node::laid_flow's): 0 the first (all of a holder
+/// that does not wrap), -1 left out by its row.
+pub fn Node::line_laid(self : Node) -> Int {
+  let f = (self.cache_meta >> CACHE_LINE_SHIFT).to_int() & CACHE_LINE_OUT
+  if f < CACHE_LINE_BIG {
+    f
+  } else if f == CACHE_LINE_OUT {
+    -1
+  } else {
+    (self.extra.pre_gen_line >> 32).to_int()
+  }
+}
+
+///|
+/// Its line in the parent made `v` (Node::line_laid): 0 to CACHE_LINE_BIG - 1 and -1 in cache_meta's line bits, any
+/// other kept exactly in its NodeExtra.
+fn Node::set_line(self : Node, v : Int) -> Unit {
+  let f = if v >= 0 && v < CACHE_LINE_BIG {
+    v
+  } else if v == -1 {
+    CACHE_LINE_OUT
+  } else {
+    let e = self.extra_mut()
+    e.pre_gen_line = (e.pre_gen_line & LO32) | (v.to_int64() << 32)
+    CACHE_LINE_BIG
+  }
+  self.cache_meta = (self.cache_meta & CACHE_LINE_CLEAR) | (f.to_int64() << CACHE_LINE_SHIFT)
+}
+
+///|
+/// Whether `display: none` left it out as it stood at the compute it was last laid out in (CACHE_HIDDEN).
+pub fn Node::hidden_as_laid(self : Node) -> Bool {
+  (self.cache_meta & CACHE_HIDDEN) != 0L
+}
+
+///|
+/// The compute it was last laid out in made `g` (Node::laid_out_at): laid out again, it is hidden as last laid out no
+/// more (CACHE_HIDDEN cleared; one `display: none` leaves out sets it again after).
+fn Node::set_laid_gen(self : Node, g : Int) -> Unit {
+  self.cache_meta = self.cache_meta & CACHE_HIDDEN_CLEAR
+  self.gens = (self.gens & HI32) | (g.to_int64() & LO32)
 }
 
 ///|
@@ -2422,27 +2629,58 @@ pub fn computes() -> Int {
 // moved to 00_init_order.pion: children_gone
 
 ///|
-/// Its children cut to their first `len`: those past that let go of (Array::release_unused).
+/// Its children cut to their first `len`: those past that let go of. Cut to one, that one is kept in `kid0` and the array
+/// let go of; to none, nothing is held (Node::clear_kids).
 pub fn Node::children_cut(self : Node, len : Int) -> Unit {
-  let kids = self.children
-  if len < kids.length() {
-    kids.truncate(len)
+  match self.kid0 {
+    Some(_) =>
+    if len <= 0 {
+      self.kid0 = Option::None
+      self.cache_meta = self.cache_meta & CACHE_HAS_KIDS_CLEAR
+    }
+    Option::None => {
+      let kids = self.children
+      if len >= kids.length() {
+        return
+      }
+      if len <= 0 {
+        self.children = no_children
+        self.cache_meta = self.cache_meta & CACHE_HAS_KIDS_CLEAR
+      } else if len == 1 {
+        self.kid0 = Some(kids[0])
+        self.children = no_children
+      } else {
+        kids.truncate(len)
+      }
+    }
   }
-  ()
 }
 
 ///|
-/// Its child at `i` taken out, those after it each one earlier, the slot past its end let go of (Node::children_cut).
+/// Its child at `i` taken out, those after it each one earlier (one left kept in `kid0`, the array let go of).
 pub fn Node::child_taken_out(self : Node, i : Int) -> Unit {
-  let kids = self.children
-  guard i >= 0 && i < kids.length() else { return }
-  collections::arr_remove(kids, i) |> ignore
-  ()
+  match self.kid0 {
+    Some(_) =>
+    if i == 0 {
+      self.kid0 = Option::None
+      self.cache_meta = self.cache_meta & CACHE_HAS_KIDS_CLEAR
+    }
+    Option::None => {
+      let kids = self.children
+      guard i >= 0 && i < kids.length() else { return }
+      if kids.length() == 2 {
+        self.kid0 = Some(kids[1 - i])
+        self.children = no_children
+      } else {
+        collections::arr_remove(kids, i) |> ignore
+      }
+    }
+  }
 }
 
 ///|
 pub fn Node::add(self : Node, child : Node) -> Unit {
-  self.children_mut().push(child)
+  self.push_kid(child)
   if child.style.gone_empty() {
     self.cache_meta = self.cache_meta | CACHE_HOLDS_GONE
   }

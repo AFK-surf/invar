@@ -1,7 +1,7 @@
 // flex::Node in one 128 B slab (13 words): the sizes it was last laid out at (p_*) the first six slots of its `cache`,
 // shared with every node laid out and measured alike (cache_store_p, cache_intern_with_p), its measure_tag the high
 // half of `cache_meta`, and `pre` with its pre_gen in the NodeExtra shared as `no_node_extra` by every node keeping
-// none.
+// none. Its one child, where it holds exactly one, in `kid0` (no array: flex_inline_kid0_test).
 
 fn n128_check(ok : Bool, msg : String) -> Unit {
   if !ok {
@@ -25,17 +25,17 @@ test "flex node 128: 13 words (a 128 B slab), NodeExtra 5 (a 64 B slab)" {
     height: 0.0,
     cache: no_cache,
     gens: -1L,
-    marks: LO32,
+    kid0: Option::None,
     cache_gens: -1L,
     cache_meta: CACHE_TAG | CACHE_DIRTY,
     extra: no_node_extra,
   }
-  let e = NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen: -1 }
+  let e = NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen_line: LO32 }
   let m = Node::new()
-  n128_check(n.cache_meta == m.cache_meta && n.gens == m.gens && n.marks == m.marks && n.cache_gens == m.cache_gens, "Node::new's words")
+  n128_check(n.cache_meta == m.cache_meta && n.gens == m.gens && m.kid0 is None && n.cache_gens == m.cache_gens, "Node::new's words")
   n128_check(physical_equal(m.cache, no_cache) && physical_equal(m.extra, no_node_extra), "Node::new shares the empty ones")
   n128_check(m.measure_tag() == -1 && m.pre_gen() == -1 && m.pre().length() == 0 && m.dirty(), "Node::new's defaults")
-  n128_check(e.pre_gen == no_node_extra.pre_gen && physical_equal(no_node_extra.pre, no_pre), "NodeExtra::new's")
+  n128_check(e.pre_gen() == no_node_extra.pre_gen() && physical_equal(no_node_extra.pre, no_pre), "NodeExtra::new's")
   for f in [m.p_kw(), m.p_kh(), m.p_cbw(), m.p_cbh(), m.p_w(), m.p_h()] {
     n128_check(f.to_bits() == 0L, "p_* 0.0 with no cache")
   }
@@ -108,7 +108,7 @@ test "flex node 128: pre_gen -1 makes no NodeExtra, a pre written keeps its own"
   n.clear_pre_gen()
   n128_check(physical_equal(n.extra, no_node_extra) && n.pre_gen() == -1, "-1: none made")
   n.set_pre_gen(5)
-  n128_check(n.has_own_extra() && n.pre_gen() == 5 && no_node_extra.pre_gen == -1, "5: its own")
+  n128_check(n.has_own_extra() && n.pre_gen() == 5 && no_node_extra.pre_gen() == -1, "5: its own")
   let e = n.extra
   n.set_pre_gen(-1)
   n128_check(physical_equal(n.extra, e) && n.pre_gen() == -1, "-1 again: in its own")
@@ -126,17 +126,17 @@ test "flex node 128: pre_gen -1 makes no NodeExtra, a pre written keeps its own"
   }
   root.add(col)
   compute(root, round=false)
-  n128_check(no_node_extra.pre_gen == -1 && no_node_extra.pre.length() == 0, "the shared one never written")
+  n128_check(no_node_extra.pre_gen() == -1 && no_node_extra.pre.length() == 0, "the shared one never written")
   let pre = col.pre()
   n128_check(col.has_own_extra() && pre.length() >= 6 + 3 * 4 && pre[3] == 3.0, "pre kept on its own: \{pre.length()}")
   n128_check(pre[0] == 50.0 && pre[2] == 33.0 && col.pre_gen() >= 0, "measured at: \{pre[0]} x \{pre[2]}")
-  for k in col.children {
+  for k in col.children_copy() {
     n128_check(!k.has_own_extra(), "leaves keep none")
   }
-  n128_check(col.children[2].top == 21.0 && col.height == 33.0, "laid out: \{col.children[2].top}, \{col.height}")
+  n128_check(col.kid_at(2).top == 21.0 && col.height == 33.0, "laid out: \{col.kid_at(2).top}, \{col.height}")
   // touched again: its pre_gen forgotten, where none is kept nothing written
   compute(root, round=false)
-  n128_check(col.children[2].top == 21.0 && no_node_extra.pre_gen == -1, "again")
+  n128_check(col.kid_at(2).top == 21.0 && no_node_extra.pre_gen() == -1, "again")
 }
 
 // A fixed `w` × 20 box in a 300 × 100 row of its own: (the row, the box).
@@ -338,7 +338,7 @@ fn row_caches_check(root : Node, msg : String) -> Unit {
     if !seen {
       uniq.push(n.cache)
     }
-    for k in n.children {
+    for k in n.children_copy() {
       stack.push(k)
     }
   }
@@ -370,9 +370,9 @@ test "flex node 128: 3,000 rows widened frame after frame share what they are la
     root.style.set_width_pt(320.0 + 7.0 * (f + 1).to_double())
     // (each node changed, as a window widened marks them: a compute with reuse lays each out again, as one without)
     root.set_dirty(true)
-    for row in root.children {
+    for row in root.children_copy() {
       row.set_dirty(true)
-      for k in row.children {
+      for k in row.children_copy() {
         k.set_dirty(true)
       }
     }
@@ -380,7 +380,7 @@ test "flex node 128: 3,000 rows widened frame after frame share what they are la
     let (owned, uniq) = n128_census(root)
     n128_check(owned <= 8 * (f + 1), "frame \{f}: \{owned} of their own")
     n128_check(uniq <= 24 + 8 * (f + 1), "frame \{f}: \{uniq} caches")
-    n128_check(root.children[7].children[1].width == 320.0 + 7.0 * (f + 1).to_double() - 8.0 - 16.0, "frame \{f}: laid out")
+    n128_check(root.kid_at(7).kid_at(1).width == 320.0 + 7.0 * (f + 1).to_double() - 8.0 - 16.0, "frame \{f}: laid out")
   }
   n128_check(shared_caches_intact(), "intact")
 }
@@ -406,7 +406,7 @@ fn n128_census(root : Node) -> (Int, Int) {
         uniq.push(n.cache)
       }
     }
-    for k in n.children {
+    for k in n.children_copy() {
       stack.push(k)
     }
   }

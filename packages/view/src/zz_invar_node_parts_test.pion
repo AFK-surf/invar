@@ -262,7 +262,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   debug_assert(physical_equal(n.interact.motion, no_node_motion) && physical_equal(n.life, no_node_life), "motion and life detached")
   debug_assert(physical_equal(n.kids_raw, no_kids) && t.kid0(id.at) < 0 && physical_equal(n.flex, dead_flex_cell.v), "children and flex released")
   debug_assert(n.content(t, id.at) is None && (n.draw_flags & content_flags) == 0L, "cache and admission state cleared")
-  debug_assert(flex_before.children.is_empty() && !flex_before.has_measure(), "old layout references severed")
+  debug_assert(!flex_before.has_kids() && !flex_before.has_measure(), "old layout references severed")
   let next = t.root().box(fn(box : View) { let _ = box.width(Is(Some(16.0))) })
   debug_assert(next.at == id.at && next.gen != id.gen && !v.alive(), "same slot, new generation")
   debug_assert(!physical_equal(n.flex, flex_before) && !physical_equal(n.flex, dead_flex_cell.v), "fresh independent flex box")
@@ -590,7 +590,7 @@ test "Tree::new holding_boxes preserves exact flex order across 200 direct sibli
   })
   t.frame(320.0, 2400.0, now=0.0)
   let root_n = t.nodes[0]
-  debug_assert(root_n.flex.children.length() == 200, "all 200 boxes flushed into root flex children")
+  debug_assert(root_n.flex.kid_count() == 200, "all 200 boxes flushed into root flex children")
   for i in 0..<200 {
     let n = t.nodes[ids[i].at]
     let want_y = i.to_double() * 10.0

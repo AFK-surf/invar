@@ -181,7 +181,8 @@ let no_children : Array[Node] = []
 let no_measure_hook : MeasureHook = MeasureHook::{ kind: 0, plain: Option::None, ctx: Option::None }
 
 // Node's `cache_meta` (an Int64): bit 0 p_content_sized, bit 1 p_ok, bit 2 dirty, bit 3 room, bit 4 holds_gone, bits
-// 5..12 cache_used (at most 8 * 16), bit 13 cache_owned, bit 14 p_had, bits 15 and 16 p_missed and m_missed; its high 32 bits the measure_tag (signed).
+// 5..12 cache_used (at most 8 * 16), bit 13 cache_owned, bit 14 p_had, bits 15 and 16 p_missed and m_missed, bit 17
+// hidden, bit 18 has_kids, bits 19..31 its line; its high 32 bits the measure_tag (signed).
 let CACHE_CONTENT_SIZED : Int64 = 1L
 let CACHE_P_OK : Int64 = 2L
 let CACHE_DIRTY : Int64 = 4L
@@ -201,15 +202,38 @@ let CACHE_P_HAD : Int64 = 1L << 14
 let CACHE_P_MISSED : Int64 = 1L << 15
 // As CACHE_P_MISSED, for a node measured again at other sizes (cache_store).
 let CACHE_M_MISSED : Int64 = 1L << 16
+// Whether `display: none` left it out (laid out nowhere, of no size) as it stood at the compute it was last laid out in
+// (Node::laid_out_at): its layout_flex leaves it as it is till it is laid out again (every write of laid_out_at clears
+// it: Node::set_laid_gen and the layouts written out).
+let CACHE_HIDDEN : Int64 = 1L << 17
+let CACHE_HIDDEN_CLEAR : Int64 = (1L << 17).lnot()
+// Whether it holds any child (in `kid0` or `children`: Node::has_kids), kept by every way of writing them: what lays it
+// out tells a leaf from the word it reads its switches from, neither `kid0` nor `children` read.
+let CACHE_HAS_KIDS : Int64 = 1L << 18
+let CACHE_HAS_KIDS_CLEAR : Int64 = (1L << 18).lnot()
+// Its line in the parent as last laid out (Node::line_laid), 13 bits: 0 to CACHE_LINE_BIG - 1 the line itself,
+// CACHE_LINE_OUT left out by its row (-1), CACHE_LINE_BIG one past those kept exactly in its NodeExtra (pre_gen_line's
+// high 32 bits).
+let CACHE_LINE_SHIFT : Int = 19
+let CACHE_LINE_OUT : Int = 0x1FFF
+let CACHE_LINE_BIG : Int = 0x1FFE
+let CACHE_LINE_MASK : Int64 = 0x1FFFL << 19
+let CACHE_LINE_CLEAR : Int64 = (0x1FFFL << 19).lnot()
 // The high 32 bits of `cache_meta`: the measure_tag (the high 32 bits of an Int64, as HI32 below).
 let CACHE_TAG : Int64 = -4294967296L
 // What emptying cache_used keeps of `cache_meta`: the switches, whether its cache is its own, holds p_* sizes and
 // missed, and the measure_tag.
-let CACHE_KEEP_UNUSED : Int64 = CACHE_FLAGS | CACHE_OWNED | CACHE_P_HAD | CACHE_P_MISSED | CACHE_M_MISSED | CACHE_TAG
+let CACHE_KEEP_UNUSED : Int64 = CACHE_FLAGS | CACHE_OWNED | CACHE_P_HAD | CACHE_P_MISSED | CACHE_M_MISSED | CACHE_HIDDEN |
+CACHE_HAS_KIDS |
+CACHE_LINE_MASK |
+CACHE_TAG
 // What a node's first visit in a compute (touch) keeps of `cache_meta` as it forgets what it kept: room, holds_gone,
 // whether its cache is its own and holds p_* sizes, the measure_tag, and its cache_used unless emptied too.
 let TOUCH_KEEP : Int64 = (CACHE_P_OK | CACHE_CONTENT_SIZED | CACHE_DIRTY).lnot()
 let TOUCH_KEEP_EMPTIED : Int64 = CACHE_ROOM | CACHE_HOLDS_GONE | CACHE_OWNED | CACHE_P_HAD | CACHE_P_MISSED | CACHE_M_MISSED |
+CACHE_HIDDEN |
+CACHE_HAS_KIDS |
+CACHE_LINE_MASK |
 CACHE_TAG
 // The slots at the start of a node's `cache` (one not no_cache) holding the sizes it was last laid out at
 // (p_kw, p_kh, p_cbw, p_cbh, p_w, p_h): its measured entries after them.
@@ -455,7 +479,7 @@ let step_margin_top : StyleStep = StyleStep::new()
 let step_margin_right : StyleStep = StyleStep::new()
 let step_margin_bottom : StyleStep = StyleStep::new()
 
-// The low 32 bits of an Int64, and its high (Node's `gens` and `marks`: two Ints each).
+// The low 32 bits of an Int64, and its high (Node's `gens` and `cache_gens`: two Ints each).
 let LO32 : Int64 = 0xFFFFFFFFL
 let HI32 : Int64 = LO32.lnot()
 

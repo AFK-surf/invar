@@ -105,7 +105,7 @@ test "first_line_at single-leaf wrapper fast path matches slow path bit-for-bit 
                   fl_eq_d(fast_root.height, slow_root.height, "root h (\{ctx})")
                   fl_eq_d(fast_title.top, slow_title.top, "title top (\{ctx})")
                   fl_eq_d(fast_wrap.top, slow_wrap.top, "wrap top (\{ctx})")
-                  fl_eq_d(fast_wrap.children[0].top, slow_wrap.children[0].top, "tag top (\{ctx})")
+                  fl_eq_d(fast_wrap.kid_at(0).top, slow_wrap.kid_at(0).top, "tag top (\{ctx})")
                   // Each of the 2 leaves is measured at most once on the fast path, and the wrapper skips
                   // `size_uncached` so cache-hit probes stay strictly below the slow path.
                   fl_check(fast_measured <= 2, "fast_measured=\{fast_measured} (\{ctx})")
@@ -160,7 +160,7 @@ test "first_line_at single-leaf wrapper on pixel grid matches on_grid and skips 
   fl_eq_d(fast_root.height, slow_root.height, "grid=2 root h")
   fl_eq_d(fast_title.top, slow_title.top, "grid=2 title top")
   fl_eq_d(fast_wrap.top, slow_wrap.top, "grid=2 wrap top")
-  fl_eq_d(fast_wrap.children[0].top, slow_wrap.children[0].top, "grid=2 tag top")
+  fl_eq_d(fast_wrap.kid_at(0).top, slow_wrap.kid_at(0).top, "grid=2 tag top")
   fl_check(
     fast_measured <= 2 && fast_measured <= slow_measured,
     "grid=2 fast_measured=\{fast_measured} vs slow=\{slow_measured}",

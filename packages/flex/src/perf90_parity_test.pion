@@ -447,9 +447,9 @@ test "perf90: layout_flex empty-leaf basis/perform shortcuts match reuse=true an
     f90_eq_d(ra[i], rb[i], "non-reuse vs reuse rect " + i.to_string())
   }
   // Verify relative inset and auto margin actually took effect.
-  let row_a = a.children[0]
-  f90_eq_d(row_a.children[2].top, 5.0, "inset_top applied")
-  f90_check(row_a.children[4].width == 30.0, "aspect leaf sized")
-  f90_eq_d(a.children[1].height, 28.0, "min_h == max_h col leaf")
-  f90_eq_d(a.children[1].top, 36.0, "inset_bottom applied")
+  let row_a = a.kid_at(0)
+  f90_eq_d(row_a.kid_at(2).top, 5.0, "inset_top applied")
+  f90_check(row_a.kid_at(4).width == 30.0, "aspect leaf sized")
+  f90_eq_d(a.kid_at(1).height, 28.0, "min_h == max_h col leaf")
+  f90_eq_d(a.kid_at(1).top, 36.0, "inset_bottom applied")
 }

@@ -4,7 +4,7 @@ fn dashboard_defaults(n : Node) -> Bool {
   if !physical_equal(n.style.come_style(), no_come_style) || !physical_equal(n.style.extra_dims, no_extra_dims) {
     return false
   }
-  for c in n.children {
+  for c in n.children_copy() {
     if !dashboard_defaults(c) { return false }
   }
   true
@@ -18,7 +18,7 @@ test "bench document is ~42k nodes and lays out" {
     match stack.pop() {
       Some(n) => {
         count = count + 1
-        for c in n.children {
+        for c in n.children_copy() {
           stack.push(c)
         }
       }
@@ -29,7 +29,7 @@ test "bench document is ~42k nodes and lays out" {
   debug_assert(dashboard_defaults(root), "all styles share their defaults after build")
   compute(root, width=1280.0, height=800.0)
   debug_assert(dashboard_defaults(root), "all styles share their defaults after layout")
-  let line = root.children[0].children[10]
+  let line = root.kid_at(0).kid_at(10)
   debug_assert(line.width == 1280.0, "line spans the scroller")
   debug_assert(line.height > 17.0, "line holds its words")
 }
