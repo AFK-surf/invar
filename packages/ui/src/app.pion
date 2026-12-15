@@ -205,6 +205,56 @@ pub fn after_frame(f : () -> Unit) -> Unit {
 }
 
 ///|
+/// As after_frame, at the same moment (the current frame's end, the current outside event's, or now), but as the first
+/// window whichever window it is told as: never dropped because the window it was told in has closed meanwhile. For
+/// what is of the app rather than of one window (closing another window: window_close_deferred).
+pub fn after_frame_app(f : () -> Unit) -> Unit {
+  // (the app it was told in: none run once that app is replaced (set_view_app) or reset, whatever ran before it)
+  let want_epoch = ui_ctx_epoch.v
+  // (in a frame of any window or an event: left for the outermost one's end, app_afters; a window's frame flags and
+  // frame_afters are that window's, and an event inside a frame ends in the middle of it)
+  if frame_depth.v > 0 || frame_running.v || in_frame.v || event_depth.v > 0 {
+    app_afters.push((want_epoch, f))
+  } else {
+    run_app_after(want_epoch, f)
+  }
+}
+
+///|
+/// One of after_frame_app's: as the first window, logically too (in_window(0, ...) lays aside the reactive context of
+/// a window beside it), and only for the app it was told in.
+fn run_app_after(want_epoch : Int, f : () -> Unit) -> Unit {
+  if ui_ctx_epoch.v != want_epoch {
+    return
+  }
+  in_window(0, fn() {
+    if ui_ctx_epoch.v == want_epoch {
+      f()
+    }
+  })
+}
+
+///|
+/// What after_frame_app left (app_afters), run as the outermost frame or event ends: at most 64 passes of what they
+/// tell in turn, as event_afters, the rest left for a frame asked for.
+fn app_afters_run() -> Unit {
+  let passes_most = 64
+  let mut passes = 0
+  while !app_afters.is_empty() && passes < passes_most {
+    passes = passes + 1
+    let pending = app_afters.copy()
+    app_afters.clear()
+    for item in pending {
+      let (want_epoch, f) = item
+      run_app_after(want_epoch, f)
+    }
+  }
+  if !app_afters.is_empty() {
+    h_request_frame()
+  }
+}
+
+///|
 /// What after_frame was told in events (event_afters), each as the window it was told as where that one is open still
 /// (dropped if that secondary window has closed since, never falling back to window 0): run as the outermost event
 /// ends between frames, or as a frame ends where the event was in one. As frame_afters, at most 64 passes of what they
@@ -276,8 +326,14 @@ fn frame_afters_run() -> Unit {
 /// A frame the host asks for: one segment of the window tree's meter, from the host's call to its return (frame_meter.pion).
 fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   let metered = frame_work_begun()
+  frame_depth.v += 1
   on_frame_body(w, h, scale, t)
+  frame_depth.v -= 1
   frame_work_ended(metered)
+  // (what after_frame_app was told in it: run now the outermost frame is over, never in a frame drawn inside it)
+  if frame_depth.v == 0 && event_depth.v == 0 && !app_afters.is_empty() {
+    app_afters_run()
+  }
 }
 
 ///|

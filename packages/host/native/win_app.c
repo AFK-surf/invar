@@ -202,6 +202,9 @@ typedef struct WinSlot {
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
       hidden_by_app, keep_cloaked;
+  // cloaked by DWM as Invar last set it (cloak): held or not, kept cloaked by the app (keep_cloaked) after its frame,
+  // closing; WindowFromPoint finds it all the same, so it passes the pointer through (win_slot_click_through)
+  int cloaked;
   // declarative per-region mouse hit-test state (hit_rects.h)
   MbHitRects hit_rects;
   int hit_cursor_inside;
@@ -505,6 +508,7 @@ static int win_sync_raw_mouse(void);
 static inline int win_hit_region(const WinSlot *s) { return s->hit_rects.active || s->corner_hit_r > 0.0; }
 static void win_hit_rects_refresh_slot(WinSlot *s);
 static void win_hit_rects_refresh_all(void);
+static void win_apply_ignores_mouse(WinSlot *s);
 static int first_held(void);
 static int first_said_done(int after, int show);
 // (how the first window is first shown where it was hidden as the run made it: minimized or zoomed as said before it
@@ -994,6 +998,37 @@ static void draw_frame(void) {
 static int window_held, window_shown, window_to_show;
 static int win0_reveal;
 
+// Window `s` hidden by the app: the first hidden (or to the tray) or still held out of sight till the app shows it,
+// one beside it hidden (window_set_visible false, op 9 to show it again).
+static int win_slot_hidden(const WinSlot *s) {
+  return s == &win_slots[0] ? (window_hidden || tray_hidden || (window_held && !window_shown)) : s->hidden_by_app;
+}
+
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 14
+#endif
+#ifndef DWM_CLOAKED_APP
+#define DWM_CLOAKED_APP 0x00000001
+#endif
+
+// Window `s` cloaked by DWM: held till its frame, or as Invar last cloaked it (`cloaked`). One no longer held whose
+// cloak the app may have taken off itself (keep_cloaked: by DWM directly) asked of DWM, its own cloak only (not the
+// shell's, another virtual desktop's), so that it is never left passing the pointer through once it is seen.
+static int win_slot_cloaked(WinSlot *s) {
+  if (s->held) return 1;
+  if (!s->cloaked || !s->h) return 0;
+  DWORD how = 0;
+  if (SUCCEEDED(DwmGetWindowAttribute(s->h, DWMWA_CLOAKED, &how, sizeof how)) && (how & DWM_CLOAKED_APP) == 0)
+    s->cloaked = 0;
+  return s->cloaked;
+}
+
+// Window `s` out of reach of the pointer whatever its click regions: said to ignore it, cloaked by DWM (held or kept
+// cloaked, which leaves it visible to WindowFromPoint), closing or hidden (win_backdrop.h mb_win_effective_ignores).
+static int win_slot_click_through(WinSlot *s) {
+  return mb_win_effective_ignores(s->ignores_mouse, win_slot_cloaked(s), s->closing, win_slot_hidden(s), 0, 0, 0);
+}
+
 // Whether the window being drawn waits, before its frame is built, for the frames it has in flight on the device
 // (mb_render_flight_full): not a window of a texture (none in flight of its own), nor one being sized (by the person,
 // or an embedded child's synchronous resize: each of its sizes drawn as it goes), nor a frame that must be presented
@@ -1058,7 +1093,13 @@ static void win_front_top_level(HWND h) {
   }
 }
 
-static int cloak(HWND h, BOOL on) { return SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on)); }
+static int cloak(HWND h, BOOL on) {
+  if (!SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on))) return 0;
+  // (what DWM took, kept by the window it is: the pointer passed through while cloaked, win_slot_click_through)
+  for (int k = 0; k < MB_WINS; k++)
+    if (h && win_slots[k].h == h) win_slots[k].cloaked = on ? 1 : 0;
+  return 1;
+}
 static int cloak_v(void *h, int on) { return cloak((HWND)h, on ? TRUE : FALSE); }
 
 // What each embedded surface asked of its root window's cloak, and every root Invar cloaked and has not seen
@@ -1124,6 +1165,8 @@ static void win_reshow_hold(WinSlot *s) {
     return;
   s->uncloak_retry_at = -1.0;
   if (s == &win_slots[0]) mb_win0_reveal_on_trim(&win0_reveal);
+  // (cloaked again: clicks pass through it till it is uncloaked, held_shown_now)
+  win_apply_ignores_mouse(s);
 }
 
 // After a window's hide: a hold still waiting for its frame let go of (and uncloaked unless the app keeps it so).
@@ -1147,7 +1190,13 @@ void mb_app_cancel_reveal(int wid) {
 }
 
 void mb_app_window_keep_cloaked(int wid, int on) {
-  if (wid >= 0 && wid < MB_WINS) win_slots[wid].keep_cloaked = on != 0;
+  if (wid < 0 || wid >= MB_WINS) return;
+  win_slots[wid].keep_cloaked = on != 0;
+  // (let go of: its cloak, should the app have taken it off itself, no longer passing the pointer through)
+  if (!on && win_slots[wid].h) {
+    win_hit_rects_refresh_slot(&win_slots[wid]);
+    (void)win_sync_raw_mouse();
+  }
 }
 
 // window center, hide, show-from-hidden, and close callback
@@ -1183,6 +1232,7 @@ void mb_host_window_hide(void) {
     if (how == MB_TRAY_HIDE_MINIMIZE) window_hidden = 0;
     ShowWindow(hwnd, how == MB_TRAY_HIDE_MINIMIZE ? SW_MINIMIZE : SW_HIDE);
     win_rehide_release(&win_slots[0]);
+    win_apply_ignores_mouse(&win_slots[0]);
     (void)win_sync_raw_mouse();
     tell_state();
   }
@@ -1204,7 +1254,6 @@ void mb_host_window_show(void) {
       cloak(hwnd, FALSE);
     }
     bring_back();
-    if (win_hit_region(&win_slots[0])) win_hit_rects_refresh_slot(&win_slots[0]);
     (void)win_sync_raw_mouse();
   }
 }
@@ -1219,8 +1268,11 @@ static void held_shown_now(void) {
     WinSlot *w = &win_slots[k];
     if (!w->h || w->held != 2 || w->closing) continue;
     if (w->hidden_by_app) ShowWindow(w->h, SW_HIDE);
+    int was_through = win_slot_click_through(w);
     int uncloaked = mb_win_held_shown_step(w->h, &w->held, w->keep_cloaked, now, &w->uncloak_retry_at, &w->paced_at,
                                            &w->paced_margin, cloak_v);
+    // (uncloaked, or let go of: its clicks taken again where it takes them)
+    if (uncloaked || was_through != win_slot_click_through(w)) win_hit_rects_refresh_slot(w);
     if (mb_win_front_take_on_uncloak(uncloaked, w->closing, w->hidden_by_app, &w->front_on_uncloak)) {
       win_front_top_level(w->h);
       tell_state();
@@ -1229,10 +1281,12 @@ static void held_shown_now(void) {
   // (the first: one decision, whatever holds it, win_reveal.h mb_win0_reveal_step)
   if (!hwnd) return;
   WinSlot *w0 = &win_slots[0];
+  int w0_was_through = win_slot_click_through(w0);
   int first_ready = mb_win_try_reveal_win0(&window_to_show, &window_shown, 1, w0->submitted_this);
   int w0_uncloaked = mb_win0_reveal_step(hwnd, &w0->held, &win0_reveal, first_ready, window_to_show && !window_shown,
                                          w0->closing, w0->keep_cloaked, now, &w0->uncloak_retry_at, &w0->paced_at,
                                          &w0->paced_margin, cloak_v);
+  if (w0_uncloaked || w0_was_through != win_slot_click_through(w0)) win_hit_rects_refresh_slot(w0);
   if (mb_win_front_take_on_uncloak(w0_uncloaked, w0->closing, window_hidden || tray_hidden, &w0->front_on_uncloak)) {
     win_front_top_level(hwnd);
     tell_state();
@@ -3339,6 +3393,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   mb_start_mark("renderer made");
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
+  // (held out of sight or hidden: clicks pass through it till it is shown, not taken by a window nobody sees)
+  win_apply_ignores_mouse(&win_slots[0]);
   if (!window_hidden) ShowWindow(hwnd, show);
   mb_start_mark(window_hidden || (window_held && !window_shown) ? "kept out of sight" : "shown");
   // (a first window kept hidden from the start draws no frame till it is shown: the views its tree opened made as the
@@ -4818,7 +4874,9 @@ static void win_apply_ignores_mouse(WinSlot *s) {
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
   LONG_PTR cur = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
   int drag_active = (s->mouse_captured_mask != 0 || s->right_down != 0 || GetCapture() == s->h) ? 1 : 0;
-  int eff = mb_hit_rects_effective_ignores(s->ignores_mouse, win_hit_region(s), s->hit_cursor_inside, drag_active);
+  // (held cloaked, closing or hidden: through whatever its regions, as the Mac's held window at alpha 0)
+  int eff = mb_win_effective_ignores(s->ignores_mouse, win_slot_cloaked(s), s->closing, win_slot_hidden(s),
+                                     win_hit_region(s), s->hit_cursor_inside, drag_active);
   int need_lwa = 0;
   uint32_t next_u = mb_win_ignores_mouse_ex_style(
       (uint32_t)cur, eff, &s->layered_by_ignores, s->no_redir, &need_lwa);
@@ -4830,7 +4888,8 @@ static void win_apply_ignores_mouse(WinSlot *s) {
     SetWindowPos(s->h, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
-  if (s->ignores_mouse && GetCapture() == s->h) {
+  // (out of reach whatever its regions: a capture let go of; a region's edge crossed never lets go of one)
+  if (win_slot_click_through(s) && GetCapture() == s->h) {
     s->mouse_captured_mask = 0;
     ReleaseCapture();
   }
@@ -5103,6 +5162,8 @@ static int win_open(moonbit_string_t what) {
   if (keep_warm) mb_render_set_keep_warm(wid, 1);
   drop_start(wid);
   w->held = cloak(h, TRUE) ? 1 : 0;
+  // (cloaked till its first frame, or opened hidden: clicks pass through it till it is shown, held_shown_now)
+  win_apply_ignores_mouse(w);
   ShowWindow(h, (!want_visible || no_activate) ? SW_SHOWNOACTIVATE : SW_SHOW);
   w->want_frame = 1;
   return wid;
@@ -5163,6 +5224,10 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         s->paced_at = -1.0;
         mb_non_mod_keys_clear(&s->phys_non_mod_keys);
         cloak(h, TRUE);
+        // (hidden and through at once: a cloaked window is still where WindowFromPoint looks, its WM_CLOSE to come)
+        ShowWindow(h, SW_HIDE);
+        win_apply_ignores_mouse(s);
+        (void)win_sync_raw_mouse();
         PostMessageW(h, WM_CLOSE, 0, 0);
       } else if (wid > 0 && wid < MB_WINS && !win_slot_live(&win_slots[wid]) && win_slots[wid].close_tell_pending) {
         win_slots[wid].close_tell_pending = 0;
@@ -5181,6 +5246,9 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       } else {
         SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
       }
+      // (shown: its clicks taken again where it takes them, whether it has click regions or none)
+      win_hit_rects_refresh_slot(s);
+      (void)win_sync_raw_mouse();
       s->want_frame = 1;
       tell_state();
       return took;
@@ -5618,6 +5686,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     win_restore_external_fg(s);
     ShowWindow(s->h, SW_HIDE);
     win_rehide_release(s);
+    win_apply_ignores_mouse(s);
     (void)win_sync_raw_mouse();
     tell_state();
     return;
@@ -5638,7 +5707,8 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     ShowWindow(s->h, IsIconic(s->h) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(s->h);
   }
-  if (win_hit_region(s)) win_hit_rects_refresh_slot(s);
+  // (shown: its clicks taken again where it takes them, whether it has click regions or none)
+  win_hit_rects_refresh_slot(s);
   (void)win_sync_raw_mouse();
   s->want_frame = 1;
   win_occlusion_schedule_check();

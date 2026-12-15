@@ -187,3 +187,351 @@ test "after_frame from the panel's key event and the layer tree's node both clos
   debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
   t.dispose()
 }
+
+fn after_app_two(t : Tester) -> (Int, Int) {
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let layer = window_open_here("layer")
+  let panel = window_open_here("panel")
+  window_frame(layer, 400.0, 300.0, 2.0, 10.0)
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  debug_assert(windows_open_here().length() == 2, "two open")
+  (layer, panel)
+}
+
+fn host_closes_of(t : Tester, wid : Int) -> Int {
+  let mut n = 0
+  for line in t.fake.lifecycle_log {
+    if line == "window_close_id:" + wid.to_string() { n = n + 1 }
+  }
+  n
+}
+
+// An event of the first window (a message between frames) leaves the layer's close for its end as the panel (a node of
+// the panel's tree) and closes the panel: the layer still closed as the event ends, though the window it was told as is
+// gone (after_frame's, told as the panel, is dropped with it there).
+test "window_close_deferred told as a window that closes first still closes as the event ends" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let ran_as : Array[Int] = []
+  view_event(fn() {
+    as_window(panel, fn() {
+      window_close_deferred(layer)
+      after_frame_app(fn() { ran_as.push(current_window_id()) })
+    })
+    window_close_here(panel)
+    debug_assert(windows_open_here().length() == 1, "the layer left for the event's end")
+  }, what="messages")
+  debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
+  debug_assert(ran_as.length() == 1 && ran_as[0] == 0, "after_frame_app ran once as the first window")
+  debug_assert(host_closes_of(t, layer) == 1, "the layer closed once")
+  t.dispose()
+}
+
+// The same from the panel's own key event, the panel closed at once in it.
+test "window_close_deferred from a window's key event that closes it first still closes as the event ends" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  in_host_window(fn() {
+    view_event(fn() {
+      window_close_here(panel)
+      window_close_deferred(layer)
+    }, what="key")
+  })
+  t.fake.window_at = back
+  debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
+  t.dispose()
+}
+
+// The same in a frame: told as the panel, the panel closed before the frame's end; the layer closed by then.
+test "window_close_deferred told as a window closed before the frame ends still closes by the frame's end" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let ran = signals::ref_new(0)
+  let hook = on_before_frame(fn() {
+    if ran.v == 0 {
+      ran.v = 1
+      as_window(panel, fn() {
+        window_close_deferred(layer)
+        after_frame_app(fn() { ran.v += 1 })
+      })
+      window_close_here(panel)
+    }
+  })
+  view_event(fn() { () }, what="messages")
+  t.frame()
+  remove_before_frame(hook)
+  debug_assert(ran.v == 2, "after_frame_app ran by the frame's end, ran \{ran.v}")
+  debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
+  t.dispose()
+}
+
+// Told twice, the target closed before the event ends and a new window opened under its id: the new one kept open,
+// the closed one not closed again.
+test "window_close_deferred never closes a window opened since under the same id" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  let reopened = signals::ref_new(0)
+  in_host_window(fn() {
+    view_event(fn() {
+      window_close_deferred(layer)
+      window_close_deferred(layer)
+      window_close_here(layer)
+      t.fake.window_ids = layer - 1
+      reopened.v = window_open_here("again")
+    }, what="key")
+  })
+  t.fake.window_at = back
+  debug_assert(reopened.v == layer, "opened again under the same id, \{reopened.v}")
+  debug_assert(window_shows(layer) == Some("again"), "the window opened since kept open")
+  debug_assert(host_closes_of(t, layer) == 1, "closed once, \{host_closes_of(t, layer)}")
+  // (a window not open: nothing told, nothing left to run)
+  window_close_deferred(panel + 100)
+  window_close_deferred(0)
+  debug_assert(windows_open_here().length() == 2, "the panel and the new one open")
+  t.dispose()
+}
+
+// Between frames and events it runs now, as the first window, and the window in place is put back after.
+test "window_close_deferred and after_frame_app run now between frames, as the first window" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let ran_as : Array[Int] = []
+  window_close_deferred(layer)
+  debug_assert(window_shows(layer).is_none(), "closed at once")
+  as_window(panel, fn() {
+    after_frame_app(fn() { ran_as.push(current_window_id()) })
+    debug_assert(current_window_id() == panel, "the panel in place again after")
+    window_close_deferred(panel)
+    debug_assert(window_shows(panel).is_none(), "the panel closed at once from its own context")
+  })
+  debug_assert(ran_as.length() == 1 && ran_as[0] == 0, "ran at once as the first window")
+  debug_assert(current_window_id() == 0, "the first in place after")
+  debug_assert(windows_open_here().length() == 0, "both closed")
+  t.frame()
+  t.dispose()
+}
+
+// In the first window's frame, as a window beside it (its own frame not running): left for that frame's end, never run
+// in the middle of it as if between frames; the layer closed and after_frame_app run as the first by the frame's end.
+test "window_close_deferred said as a beside window in the first window's frame closes by the frame's end" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let told = signals::ref_new(false)
+  let open_after_told = signals::ref_new(-1)
+  let ran_as : Array[Int] = []
+  let hook = on_before_frame(fn() {
+    if !told.v && current_window_id() == 0 {
+      told.v = true
+      as_window(panel, fn() {
+        window_close_deferred(layer)
+        after_frame_app(fn() { ran_as.push(current_window_id()) })
+      })
+      open_after_told.v = windows_open_here().length()
+    }
+  })
+  view_event(fn() { () }, what="messages")
+  t.frame()
+  remove_before_frame(hook)
+  debug_assert(told.v, "told in the first window's frame")
+  debug_assert(open_after_told.v == 2, "not closed in the middle of the frame, open then \{open_after_told.v}")
+  debug_assert(window_shows(layer).is_none() && window_shows(panel).is_some(), "the layer closed by the frame's end")
+  debug_assert(ran_as.length() == 1 && ran_as[0] == 0, "after_frame_app ran once as the first window")
+  t.dispose()
+}
+
+// Told in an event before the app is replaced (set_view_app), or before an after_frame_app that replaces it runs:
+// never run for the app that follows.
+test "after_frame_app told before the app is replaced never runs" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let ran = signals::ref_new(0)
+  view_event(fn() {
+    after_frame_app(fn() { ran.v += 1 })
+    set_view_app(fn(_root : view::View) { () })
+  }, what="messages")
+  debug_assert(ran.v == 0, "not run after set_view_app, ran \{ran.v}")
+  view_event(fn() {
+    after_frame_app(fn() { set_view_app(fn(_root : view::View) { () }) })
+    after_frame_app(fn() { ran.v += 1 })
+  }, what="messages")
+  debug_assert(ran.v == 0, "not run after an earlier one replaced the app, ran \{ran.v}")
+  view_event(fn() { after_frame_app(fn() { ran.v += 1 }) }, what="messages")
+  debug_assert(ran.v == 1, "the app's own runs, ran \{ran.v}")
+  t.dispose()
+}
+
+// Told as a window beside the first in the first's frame stats (its frame's own flags cleared by then): left for the
+// frame's end, not run in the hook.
+test "window_close_deferred said as a beside window in the first's frame stats closes by the frame's end" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let told = signals::ref_new(false)
+  let open_after_told = signals::ref_new(-1)
+  let id = on_frame_stats(fn(st : FrameStats) {
+    if !told.v && st.wid == 0 {
+      told.v = true
+      as_window(panel, fn() { window_close_deferred(layer) })
+      open_after_told.v = windows_open_here().length()
+    }
+  })
+  view_event(fn() { () }, what="messages")
+  t.frame()
+  remove_frame_stats(id)
+  debug_assert(told.v, "told in the first's frame stats")
+  debug_assert(open_after_told.v == 2, "not closed in the hook, open then \{open_after_told.v}")
+  debug_assert(window_shows(layer).is_none() && window_shows(panel).is_some(), "the layer closed by the frame's end")
+  t.dispose()
+}
+
+// An event of a window beside the first inside the first's frame (its own frame not running): what it leaves is not
+// run as that event ends, in the middle of the frame, but by the frame's end.
+test "window_close_deferred in a beside window's event inside the first's frame closes by the frame's end" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let told = signals::ref_new(false)
+  let open_after_told = signals::ref_new(-1)
+  let hook = on_before_frame(fn() {
+    if !told.v && current_window_id() == 0 {
+      told.v = true
+      as_window(panel, fn() { view_event(fn() { window_close_deferred(layer) }, what="key") })
+      open_after_told.v = windows_open_here().length()
+    }
+  })
+  view_event(fn() { () }, what="messages")
+  t.frame()
+  remove_before_frame(hook)
+  debug_assert(told.v, "told in the first's frame")
+  debug_assert(open_after_told.v == 2, "not closed as the inner event ended, open then \{open_after_told.v}")
+  debug_assert(window_shows(layer).is_none() && window_shows(panel).is_some(), "the layer closed by the frame's end")
+  t.dispose()
+}
+
+// A window beside the first drawn inside the first's frame (its frame inside the first's): what was told in the first's
+// frame waits for the first's to end, not for the inner frame's.
+test "window_close_deferred in the first's frame waits past a beside window's frame drawn inside it" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let told = signals::ref_new(false)
+  let open_after_inner = signals::ref_new(-1)
+  let hook = on_before_frame(fn() {
+    if !told.v && current_window_id() == 0 {
+      told.v = true
+      window_close_deferred(layer)
+      window_frame(panel, 400.0, 300.0, 2.0, 10.0) |> ignore
+      open_after_inner.v = windows_open_here().length()
+    }
+  })
+  view_event(fn() { () }, what="messages")
+  t.frame()
+  remove_before_frame(hook)
+  debug_assert(told.v, "told in the first's frame")
+  debug_assert(open_after_inner.v == 2, "not closed as the inner frame ended, open then \{open_after_inner.v}")
+  debug_assert(window_shows(layer).is_none() && window_shows(panel).is_some(), "the layer closed by the frame's end")
+  t.dispose()
+}
+
+// In the first's frame, a beside window's event: after_frame's keep their moment (as that event ends), after_frame_app's
+// wait for the first's frame to end.
+test "after_frame keeps its moment beside after_frame_app in a beside window's event inside the first's frame" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let told = signals::ref_new(false)
+  let after_ran_in_event = signals::ref_new(false)
+  let open_after_event = signals::ref_new(-1)
+  let hook = on_before_frame(fn() {
+    if !told.v && current_window_id() == 0 {
+      told.v = true
+      let ran = signals::ref_new(false)
+      as_window(panel, fn() {
+        view_event(fn() {
+          after_frame(fn() { ran.v = true })
+          window_close_deferred(layer)
+        }, what="key")
+      })
+      after_ran_in_event.v = ran.v
+      open_after_event.v = windows_open_here().length()
+    }
+  })
+  view_event(fn() { () }, what="messages")
+  t.frame()
+  remove_before_frame(hook)
+  debug_assert(after_ran_in_event.v, "after_frame ran as the panel's event ended")
+  debug_assert(open_after_event.v == 2, "the layer not closed as that event ended, open then \{open_after_event.v}")
+  debug_assert(window_shows(layer).is_none(), "the layer closed by the first's frame's end")
+  t.dispose()
+}
+
+// Told in a beside window's reactive effect that a write in the first re-runs between frames: run as the first window,
+// logically too.
+test "after_frame_app told in a beside window's effect runs as the first window" {
+  let shared = signals::signal(0)
+  let in_effect : Array[Int] = []
+  let ran_as : Array[(Int, Int)] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, what : String) {
+    fn(root : view::View) {
+      if what == "panel" {
+        let eff = signals::effect(fn() {
+          if shared.get() > 0 {
+            in_effect.push(reactive_window_id())
+            after_frame_app(fn() { ran_as.push((reactive_window_id(), current_window_id())) })
+          }
+        })
+        root.owns(eff) |> ignore
+      }
+    }
+  })
+  let panel = window_open_here("panel")
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0) |> ignore
+  t.frame()
+  shared.set(1)
+  debug_assert(in_effect.length() == 1 && in_effect[0] == panel, "the effect ran as the panel's")
+  debug_assert(ran_as.length() == 1, "ran once, \{ran_as.length()}")
+  debug_assert(ran_as[0].0 == 0 && ran_as[0].1 == 0, "as the first window, \{ran_as[0].0} \{ran_as[0].1}")
+  t.dispose()
+}
+
+// A Tester made anew while the old one's frame is still on the stack (in its after_drawn_frame): what the old one told
+// after_frame_app is dropped with it, the new one's runs once, and frame_depth follows the frames really under way.
+test "after_frame_app across a Tester made anew inside the old one's frame" {
+  let old_ran = signals::ref_new(0)
+  let new_ran = signals::ref_new(0)
+  let made = signals::ref_new(false)
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let fresh : Array[Tester] = []
+  let armed = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if armed.v && !made.v {
+      made.v = true
+      after_frame_app(fn() { old_ran.v += 1 })
+      after_drawn_frame(fn() {
+        let t2 = Tester::tree(fn(_root : view::View) { () })
+        let told = signals::ref_new(false)
+        on_before_frame(fn() {
+          if !told.v {
+            told.v = true
+            after_frame_app(fn() { new_ran.v += 1 })
+          }
+        }) |> ignore
+        t2.frame()
+        fresh.push(t2)
+      })
+    }
+  })
+  t.frame()
+  armed.v = true
+  // (the old one's frame driven as its host drives it: the Tester it was is not read again once the new one is made)
+  on_frame(400.0, 300.0, 2.0, t.fake.time + 16.0)
+  remove_before_frame(hook)
+  debug_assert(fresh.length() == 1, "the new Tester made")
+  debug_assert(old_ran.v == 0, "the old one's dropped, ran \{old_ran.v}")
+  debug_assert(new_ran.v == 1, "the new one's ran once, ran \{new_ran.v}")
+  debug_assert(frame_depth.v == 0, "no frame under way, frame_depth \{frame_depth.v}")
+  fresh[0].frame()
+  debug_assert(new_ran.v == 1 && frame_depth.v == 0, "still once, frame_depth \{frame_depth.v}")
+  fresh[0].dispose()
+}

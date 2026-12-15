@@ -3500,6 +3500,16 @@ let view_input_to : signals::Ref[Int] = signals::ref_new(-3)
 // invar-process-global: process-wide app/message/event/fiber state
 let event_depth : signals::Ref[Int] = signals::ref_new(0)
 
+// invar-process-global: how many frames are under way (app.pion on_frame), from their start to their afters' end,
+// whichever window is in place in them (frame_running and in_frame are a window's, in_frame cleared before the frame's
+// stats are told): what is left in one for all windows (event_afters) waits for its end.
+let frame_depth : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: what after_frame_app was told in a frame or an event, each with the app it was told in
+// (ui_ctx_epoch): run as the first window once the outermost frame or event is over (app.pion app_afters_run), a queue
+// of its own, so after_frame's and its event afters keep their moments.
+let app_afters : Array[(Int, () -> Unit)] = []
+
 let old_around : signals::Ref[Bool] = signals::ref_new(false)
 
 let old_hits : Array[OldHits] = []
