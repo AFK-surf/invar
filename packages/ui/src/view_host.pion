@@ -1008,9 +1008,10 @@ fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, w
   }
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_words_first_told(tl)
-  // (broken onto more lines than their own where the width ran out: as wide as it, as an old view's words are, leaf_size;
-  // cut after their last line, as those lines are)
-  (if width >= 0.0 && look.wrap && tl.lines.line_start.length() > 1 && soft_wrapped(tl) { width } else { tl.w }, tl.h)
+  // (as wide as their widest line, wrapped or not, as an old view's words are, leaf_size, but wrapped no wider than the
+  // width, though one thing kept whole is; cut after their last line, as those lines are; the tree's measure hook
+  // gives an Exactly width as it is)
+  (if width >= 0.0 && look.wrap { dmin(tl.w, width) } else { tl.w }, tl.h)
 }
 
 ///|
@@ -1318,8 +1319,8 @@ fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : 
   let lay = if runs_past(r, lay) { layout_rich(cut_rich(r, lay, w), w) } else { lay }
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_runs_first_told(lay)
-  // (broken where the width ran out: as wide as it, as leaf_size has an old view's)
-  (if width >= 0.0 && look.wrap && soft_wrapped_at(lay.line_end, lay.cu) { width } else { lay.w }, lay.h)
+  // (as wide as their widest line, wrapped or not, but wrapped no wider than the width, as leaf_size has an old view's)
+  (if width >= 0.0 && look.wrap { dmin(lay.w, width) } else { lay.w }, lay.h)
 }
 
 ///|
