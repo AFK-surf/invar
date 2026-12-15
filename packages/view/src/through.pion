@@ -102,7 +102,7 @@ fn Tree::target_under(self : Tree, id : NodeId, x : Double, y : Double) -> (Targ
       let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
       if n.interact.input.extra.on_drag is Some(_) {
         found.push(Target::Dragged(cid))
-      } else if n.interact.input.on_press is Some(_) {
+      } else if n.interact.input.has_on_press() {
         found.push(Target::Pressed(cid))
       } else if n.hosted() {
         found.push(Target::Hosted(cid))

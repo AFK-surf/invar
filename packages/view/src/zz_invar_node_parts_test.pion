@@ -24,7 +24,7 @@ test "node parts: a plain box makes no part, shares its look and kids, and reads
   debug_assert(!n.interact.input.is_owned() && !n.interact.motion.is_owned() && !n.life.owned(), "a plain box has no part of its own")
   debug_assert(!n.look.owned() && physical_equal(n.look, default_look), "a box that draws nothing shares default_look")
   debug_assert(physical_equal(n.kids_arr(), no_kids) && t.kid_count(held[0].at) == 0, "a leaf shares no_kids")
-  debug_assert(n.interact.input.on_press is Option::None && n.interact.motion.moved == (0.0, 0.0) && n.life.extra.fingers == 1, "defaults read through")
+  debug_assert(n.interact.input.lacks_on_press() && n.interact.motion.moved == (0.0, 0.0) && n.life.extra.fingers == 1, "defaults read through")
   debug_assert(t.kid0(0) == held[0].at && physical_equal(t.nodes[0].kids_arr(), no_kids), "a holder of one keeps it in its tree's column, no array of its own")
   debug_assert(shared_defaults_untouched(), "nothing shared written")
   t.dispose()
@@ -51,14 +51,14 @@ test "node parts: saying the default makes nothing, saying otherwise makes only 
   debug_assert(!a.look.owned(), "clips(false) makes no look of its own")
   let b = t.nodes[held[1].at]
   debug_assert(!b.look.owned() && b.look.ground == 0xff0000ffL && !physical_equal(b.look, default_look), "ground makes a shared look of that ground")
-  debug_assert(b.interact.input.is_owned() && b.interact.input.on_press is Some(_), "on_press makes an input part")
+  debug_assert(b.interact.input.is_owned() && b.interact.input.has_on_press(), "on_press makes an input part")
   debug_assert(!b.interact.motion.is_owned() && !b.life.owned(), "nothing else made")
   debug_assert(!b.look.image_part().owned, "no picture part without a picture")
   a.set_focusable(true)
   debug_assert(!a.interact.input.is_owned() && !a.interact_owned() && a.interact.input.bit(input_focusable), "setting a mark otherwise reads a shared part saying it")
   a.set_focusable(false)
   debug_assert(physical_equal(a.interact, no_node_interact), "and back to the default reads the defaults again")
-  debug_assert(default_look.ground == 0L && !no_node_input.bit(input_focusable) && no_node_input.on_press is Option::None, "shared untouched")
+  debug_assert(default_look.ground == 0L && !no_node_input.bit(input_focusable) && no_node_input.lacks_on_press(), "shared untouched")
   debug_assert(shared_defaults_untouched(), "nothing shared written")
   t.dispose()
 }
@@ -92,7 +92,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
   for id in again {
     let m = t.nodes[id.at]
     debug_assert(m.is_live() && !m.look.owned() && physical_equal(m.look, default_look), "its look shared again")
-    debug_assert(!m.interact.input.is_owned(), "input as new: owned \{m.interact.input.on_press is Some(_)} \{m.interact.input.within_cell is Some(_)} \{m.interact.input.bit(input_focusable)} \{m.draw_flag(node_structure_box)} \{m.draw_flag(node_structure_own)} \{m.draw_flag(node_words_as_said)} defaults=\{m.interact.input.holds_defaults()} at=\{id.at} first=\{at}")
+    debug_assert(!m.interact.input.is_owned(), "input as new: owned \{m.interact.input.has_on_press()} \{(m.interact.input.extra.within_slot != -1L)} \{m.interact.input.bit(input_focusable)} \{m.draw_flag(node_structure_box)} \{m.draw_flag(node_structure_own)} \{m.draw_flag(node_words_as_said)} defaults=\{m.interact.input.holds_defaults()} at=\{id.at} first=\{at}")
     debug_assert(!m.interact.motion.is_owned() && m.look.dx() == 0.0 && m.interact.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
     debug_assert(t.kid_count(id.at) == 0, "holds nothing yet")
   }
@@ -207,14 +207,14 @@ test "node parts: many lives of a slot in any order read as made anew each time"
           (m.words != "" && physical_equal(m.look, theme_ink_look)) ||
           (
             m.look.ground == 0x010203ffL &&
-            m.interact.input.on_press is Some(_) &&
+            m.interact.input.has_on_press() &&
             physical_equal(m.look.extra_part, default_look_extra)
           ),
           "a look not its own is the shared one",
         )
       }
       if !m.interact.input.is_owned() {
-        debug_assert(m.interact.input.on_press is Option::None, "no press left from a slot's last life")
+        debug_assert(m.interact.input.lacks_on_press(), "no press left from a slot's last life")
       }
       if !m.interact.motion.is_owned() {
         debug_assert(m.look.dx() == 0.0 || m.look.owned(), "no offset left from a slot's last life")

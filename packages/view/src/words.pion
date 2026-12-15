@@ -768,7 +768,8 @@ pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int 
     Option::None => {
       let c = signals::signal_by(signals::untracked(fn() { self.tree.piece_in(self.at, piece) }), same=view_eq_same)
       n.input_extra_mut().piece_cell = Some((c, piece))
-      if n.interact.input.within_cell is Option::None {
+      n.input_mut().set_bit(input_piece_asked, true)
+      if !n.interact.input.bit(input_within_asked) {
         self.tree.withins_at.push(self.at)
         self.tree.withins_at.push(n.gen())
       }

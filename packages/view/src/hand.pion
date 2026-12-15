@@ -11,6 +11,8 @@ import "signals"
 /// Every node read as pointed at and pressed (View::pointed, View::pointed_in, View::pressed: the cells that read them now, and any
 /// first read while it is so), `on`; or, `on` false, each as the hand has it (Tree's `pointed`, `pressing`).
 pub fn Tree::lit_all(self : Tree, on : Bool) -> Unit {
+  // (each cell's value before, where nothing follows it: signals::bool_slot_set)
+  let lit_was = self.lit_every
   self.lit_every = on
   // (one change, at one moment: what each node's cell wakes settled together once all are set, not a settle a node, the
   // tree laid out again for each: a screen of a dozen things the hand lights went past tester_passes' most)
@@ -21,17 +23,19 @@ pub fn Tree::lit_all(self : Tree, on : Bool) -> Unit {
       continue
     }
     let id = Some(NodeId::{ at: at, gen: n.gen() })
-    match n.interact.input.pointed_cell {
-      Some(s) => s.set(on || self.pointed == id)
-      Option::None => ()
+    let input = n.interact.input
+    if input.pointed_slot != -1L {
+      let pointed = self.pointed == id
+      signals::bool_slot_set(input.pointed_slot, on || pointed, lit_was || pointed)
     }
-    match n.interact.input.pressed_cell {
-      Some(s) => s.set(on || self.pressing == id)
-      Option::None => ()
+    if input.pressed_slot != -1L {
+      let pressing = self.pressing == id
+      signals::bool_slot_set(input.pressed_slot, on || pressing, lit_was || pressing)
     }
-    match n.interact.input.extra.pointed_in_cell {
-      Some(s) => s.set(on || self.pointed_within_at(at))
-      Option::None => ()
+    let pointed_in = input.extra.pointed_in_slot
+    if pointed_in != -1L {
+      let within = self.pointed_within_at(at)
+      signals::bool_slot_set(pointed_in, on || within, lit_was || within)
     }
   }
   self.press_shown_lit_all(on)
@@ -102,10 +106,10 @@ fn tree_hand_nodes_walk(out_cap : Array[HandNode], self_cap : Tree, at : Int, ho
     key: key,
     holder: holder,
     said: n.words,
-    lights: n.interact.input.pointed_cell is Some(_) ||
-    n.interact.input.pressed_cell is Some(_) ||
+    lights: n.interact.input.pointed_slot != -1L ||
+    n.interact.input.pressed_slot != -1L ||
     self_cap.press_shown_watched(NodeId::{ at: at, gen: n.gen() }) ||
-    n.interact.input.on_press is Some(_),
+    n.interact.input.has_on_press(),
     y: n.ly,
     w: n.lw,
     h: n.lh,

@@ -1,0 +1,86 @@
+// A 3,000-row list as apps write one (pionc bench, stripped from every other build): each row a holder that takes no
+// input itself around one pressable row (View::on_press) lit as the pointer is over it (View::pointed, read by its
+// ground), its label's words beside. Built, pointed across and pressed: what a pressable, pointed row costs to hold.
+
+import "signals"
+
+///|
+fn app3k_doc(rows : Int, presses : signals::Ref[Int]) -> (Tree, Array[View]) {
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(1280.0).height(800.0)
+    root.box(fn(col : View) {
+      for i in 0..<rows {
+        col.box(fn(wrap : View) {
+          wrap.pad(1.0).box(fn(r : View) {
+            held.push(r)
+            r.row(true).height(24.0).on_press(fn() { presses.v = presses.v + 1 })
+            r.ground(By(fn() { if r.pointed() { 0xE0E0E0FFL } else { 0xFFFFFFFFL } }))
+            r.box(fn(l : View) { l.words("row " + i.to_string()) })
+          })
+        })
+      }
+    })
+  })
+  tree.frame(1280.0, 800.0, now=0.0)
+  (tree, held)
+}
+
+///|
+bench "view app3k build 3000 pressable pointed rows" {
+  let presses = signals::ref_new(0)
+  bench_loop {
+    let (tree, held) = app3k_doc(3000, presses)
+    black_box(held.length())
+    tree.dispose()
+  }
+}
+
+///|
+bench "view app3k pointer across 300 rows" {
+  let presses = signals::ref_new(0)
+  let (tree, held) = app3k_doc(3000, presses)
+  let mut now = 16.0
+  bench_loop {
+    for k in 0..<300 {
+      tree.pointed_to(Some(held[(k * 7) % 3000].id()))
+    }
+    tree.pointed_to(None)
+    tree.frame(1280.0, 800.0, now=now)
+    now = now + 16.0
+    black_box(tree.nodes.length())
+  }
+  tree.dispose()
+}
+
+///|
+bench "view app3k press 300 rows" {
+  let presses = signals::ref_new(0)
+  let (tree, held) = app3k_doc(3000, presses)
+  bench_loop {
+    for k in 0..<300 {
+      held[(k * 11) % 3000].press()
+    }
+    black_box(presses.v)
+  }
+  tree.dispose()
+}
+
+///|
+// (the last tree built held to the end of the run, the one before it let go: what `--profile=alloc --retained` reads
+// live after the run is what 3,000 such rows hold)
+let app3k_kept : Array[Tree] = []
+
+///|
+bench "view app3k held 3000 rows live" {
+  let presses = signals::ref_new(0)
+  bench_loop {
+    for t in app3k_kept {
+      t.dispose()
+    }
+    app3k_kept.clear()
+    let (tree, held) = app3k_doc(3000, presses)
+    app3k_kept.push(tree)
+    black_box(held.length())
+  }
+}

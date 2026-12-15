@@ -129,7 +129,7 @@ pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
         Some(s) if !n.interact.input.bit(input_as_ground) => role_is_interactive(s.role)
         _ => false
       }
-      if (n.interact.input.on_press is Some(_) || interactive_role) && !n.points_only() && self.takes_presses(id) {
+      if (n.interact.input.has_on_press() || interactive_role) && !n.points_only() && self.takes_presses(id) {
         self.pressed_shape()
       } else {
         Cursor::Arrow

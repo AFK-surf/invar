@@ -6,7 +6,7 @@ import "collections"
 // A node (Tree::made) is one slab object of what every node reads as it is laid out, placed and drawn (Node). How it
 // looks (Look), and what few nodes have (its input, motion and life parts: NodeInput, NodeMotion, NodeLife), each start
 // as one value shared by every node that says nothing of them (`default_look`, `no_node_input`, ...), never written;
-// read straight through (`n.input.on_press`), and made the node's own the first time anything of them is written
+// read straight through (`n.input.said`), and made the node's own the first time anything of them is written
 // (Node::input_mut and the others, or Node's set_* where the value may be the default: no part is made to hold a
 // default). A shared one is not its own (`owned` false, or its mark unset): writing a default back is skipped where it
 // is not the node's own. The input and life parts keep what few of their nodes take in an extra part of their own,
@@ -1562,36 +1562,49 @@ fn Node::look_mut(self : Node) -> Look {
 }
 
 ///|
-/// What a node takes input with or answers to, as most nodes that take any do (presses, pointer and focus cells, keys,
-/// what it says it is), in one 128-byte slab object: made as first written. What few take (wheels, menus, steps, back
-/// and forward, drags, claims, what it is drawn beside or clear of, the system's hover tip, ...) is in its extra part
-/// (NodeInputExtra), shared (no_node_input_extra) till written.
+/// What a node takes input with or answers to, as most nodes that take any do (presses, whether it is pointed at,
+/// pressed, focused and shows it, what it says it is), in one 96-byte slab object: made as first written. Its press is
+/// a bare closure (`no_on_press` with input_has_on_press unset where it has none: no Option boxed per press), each
+/// yes-or-no cell a bool slot's handle (`signals::bool_slot_*`, held inline in its graph node: nothing made per cell),
+/// the keys that press it as it has the focus among its marks. What few take (keys, wheels, menus, steps, back and
+/// forward, drags, claims, what it is drawn beside or clear of, the system's hover tip, whether the pointer is within it,
+/// ...) is in its extra part (NodeInputExtra), shared (no_node_input_extra) till written.
 struct NodeInput {
   // (its marks of one bit each, input_*, and whether it is a node's own: input_owned, the sign bit, unset only in
   // `no_node_input`, read as the defaults of every node without one)
   mut bits : Int64
+  // (what it runs as it is pressed: no_on_press, input_has_on_press unset, where it has none)
+  mut on_press : () -> Unit
+  // (bool slots of View::pointed, View::pressed, View::focused and View::focus_shown: signals::bool_slot_unasked till
+  // read)
+  mut pointed_slot : Int64
+  mut pressed_slot : Int64
+  mut focused_slot : Int64
+  mut focus_shown_slot : Int64
   // (what it says it is: View::says)
   mut said : Option[Said]
   // (what View::says was given, and what View::says_over adds to it, in the order told: the two are bound as one)
   mut said_source : Option[Live[Option[Said]]]
-  mut on_press : Option[() -> Unit]
-  mut pressed_cell : Option[signals::Signal[Bool]]
-  mut pointed_cell : Option[signals::Signal[Bool]]
-  mut within_cell : Option[signals::Signal[Bool]]
-  mut focused_cell : Option[signals::Signal[Bool]]
-  mut focus_shown_cell : Option[signals::Signal[Bool]]
-  mut on_key : Option[(Key) -> Bool]
-  // priority key handler flag (View::on_key_first)
-  mut key_said : Int
-  mut focus_keys : Int
   // (what few nodes take: no_node_input_extra, shared, till written: Node::input_extra_mut)
   mut extra : NodeInputExtra
 }
 
 ///|
+/// What a node with no press of its own runs (never called: told apart by input_has_on_press).
+let no_on_press : () -> Unit = fn() { () }
+
+///|
 /// What few nodes take input with or answer to, shared by every input part that takes none of it
 /// (no_node_input_extra) till written.
 struct NodeInputExtra {
+  mut on_key : Option[(Key) -> Bool]
+  // priority key handler flag (View::on_key_first)
+  mut key_said : Int
+  // (the keys that press it as it has the focus, where they are none of focus_enter and focus_space alone:
+  // input_focus_keys_far)
+  mut focus_keys_far : Int
+  // (bool slot of View::pointer_within: signals::bool_slot_unasked till read; its value input_within_last)
+  mut within_slot : Int64
   mut said_overs : Option[Array[(Said) -> Said]]
   mut on_double_press : Option[() -> Unit]
   mut on_step : Option[(Int) -> Unit]
@@ -1608,7 +1621,8 @@ struct NodeInputExtra {
   mut ground_read : Int
   mut ground_over_read : Int
   mut on_pointer_moved : Option[() -> Unit]
-  mut pointed_in_cell : Option[signals::Signal[Bool]]
+  // (bool slot of View::pointed_in)
+  mut pointed_in_slot : Int64
   mut piece_cell : Option[(signals::Signal[Int], (Double, Double) -> Int)]
   mut said_cell : Option[signals::Signal[Int]]
   mut input_cell : Option[signals::Signal[Bool]]
@@ -1619,7 +1633,8 @@ struct NodeInputExtra {
   mut beside_slide : Option[() -> Option[(Double, Double, Double, Double, Double)]]
   mut beside_point : Option[(Double, Double)]
   mut beside_piece : Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]
-  mut focus_within_cell : Option[signals::Signal[Bool]]
+  // (bool slot of View::focus_within)
+  mut focus_within_slot : Int64
   mut row_cell : Option[signals::Signal[Bool]]
   mut size_cell : Option[signals::Signal[Option[(Double, Double)]]]
   mut tucked_under : Option[(Int, () -> Double)]
@@ -1645,6 +1660,10 @@ struct NodeInputExtra {
 ///|
 fn NodeInputExtra::new() -> NodeInputExtra {
   NodeInputExtra::{
+    on_key: Option::None,
+    key_said: 0,
+    focus_keys_far: 0,
+    within_slot: -1L,
     said_overs: Option::None,
     on_double_press: Option::None,
     on_step: Option::None,
@@ -1660,7 +1679,7 @@ fn NodeInputExtra::new() -> NodeInputExtra {
     ground_read: 0,
     ground_over_read: 0,
     on_pointer_moved: Option::None,
-    pointed_in_cell: Option::None,
+    pointed_in_slot: -1L,
     piece_cell: Option::None,
     said_cell: Option::None,
     input_cell: Option::None,
@@ -1670,7 +1689,7 @@ fn NodeInputExtra::new() -> NodeInputExtra {
     beside_slide: Option::None,
     beside_point: Option::None,
     beside_piece: Option::None,
-    focus_within_cell: Option::None,
+    focus_within_slot: -1L,
     row_cell: Option::None,
     size_cell: Option::None,
     tucked_under: Option::None,
@@ -1701,17 +1720,13 @@ let no_node_input_extra : NodeInputExtra = NodeInputExtra::new()
 fn NodeInput::new() -> NodeInput {
   NodeInput::{
     bits: input_focus_tab | input_owned,
+    on_press: no_on_press,
+    pointed_slot: -1L,
+    pressed_slot: -1L,
+    focused_slot: -1L,
+    focus_shown_slot: -1L,
     said: Option::None,
     said_source: Option::None,
-    on_press: Option::None,
-    pressed_cell: Option::None,
-    pointed_cell: Option::None,
-    within_cell: Option::None,
-    focused_cell: Option::None,
-    focus_shown_cell: Option::None,
-    on_key: Option::None,
-    key_said: 0,
-    focus_keys: 0,
     extra: no_node_input_extra,
   }
 }
@@ -1787,8 +1802,11 @@ fn Node::input_bits_interned(self : Node, bits : Int64) -> Unit {
   let i = self.interact
   if (i.held & interact_owned_mark) != 0L {
     i.input = static_input_intern(bits)
-  } else {
+  } else if i.held == 0L {
     self.interact = static_interact_intern(bits)
+  } else {
+    // (one of static_held_interact, holding some: its own made, the count kept, reading the shared input part)
+    self.interact_mut().input = static_input_intern(bits)
   }
 }
 
@@ -1802,7 +1820,8 @@ struct NodeInteract {
   mut motion : NodeMotion
   // (its count of inputs held (Node::inputs_in) times two, its low bit whether it is a node's own: unset in
   // `no_node_interact` and the shared ones of static_interact_intern, each reading a shared input part, no_node_motion
-  // and none held, so 0; one word, so the part stays three words, a 48 B slab with its 24 B header)
+  // and none held, so 0, and in those of static_held_interact, each reading the default parts and holding `k`, so
+  // `k << 1`; one word, so the part stays three words, a 48 B slab with its 24 B header)
   mut held : Int64
 }
 
@@ -1811,6 +1830,38 @@ let interact_owned_mark : Int64 = 1L
 
 // kept across runs: read as the defaults of every node without its own (never written: Node::interact_mut makes one)
 let no_node_interact : NodeInteract = NodeInteract::{ input: no_node_input, motion: no_node_motion, held: 0L }
+
+// (how many inputs a shared interact part of static_held_interact may say it holds: 0 .. 15)
+let static_held_count : Int = 16
+
+// invar-process-global: shared, never-written interact parts of the default input and motion parts holding `k`
+// inputs (Node::inputs_in), `k` 0 .. 15, the first `no_node_interact`: a holder of what takes input that takes none
+// itself, nor moves, reads one of these, nothing made (Node::set_inputs_in); Node::interact_mut makes its own from
+// one, its count kept.
+let static_held_interact : FixedArray[NodeInteract] = static_held_make(no_node_interact, no_node_input, no_node_motion)
+
+///|
+/// The table of static_held_interact, made once (from the shared parts it reads, named so each is made before it).
+fn static_held_make(none : NodeInteract, input : NodeInput, motion : NodeMotion) -> FixedArray[NodeInteract] {
+  let t = FixedArray::make(static_held_count, none)
+  for k in 1..<static_held_count {
+    t[k] = NodeInteract::{ input, motion, held: k.to_int64() << 1 }
+  }
+  t
+}
+
+///|
+/// Whether slot `k` of static_held_interact holds what it was made with.
+fn static_held_slot_intact(k : Int) -> Bool {
+  let i = static_held_interact[k]
+  if k == 0 {
+    return physical_equal(i, no_node_interact)
+  }
+  !physical_equal(i, no_node_interact) &&
+  physical_equal(i.input, no_node_input) &&
+  physical_equal(i.motion, no_node_motion) &&
+  i.held == k.to_int64() << 1
+}
 
 ///|
 /// Whether it is a node's own (not the shared `no_node_interact`, nor one of static_interact_intern's).
@@ -1954,6 +2005,11 @@ fn static_input_slot_intact(at : Int) -> Bool {
 /// Whether every slot of the intern table holds what it was made with, each set read where one was ever held: what a
 /// test's tree is held to as it is let go (shared_defaults_untouched).
 fn static_inputs_intact() -> Bool {
+  for k in 0..<static_held_count {
+    if !static_held_slot_intact(k) {
+      return false
+    }
+  }
   let m = static_input_sets_used[0]
   for g in 0..<64 {
     if ((m >> g) & 1L) != 0L && !static_input_set_intact(g) {
@@ -1972,6 +2028,27 @@ fn static_inputs_mend() -> Bool {
   let inputs = static_input_intern_cache
   let interacts = static_interact_intern_cache
   let mut mended = false
+  // (static_held_interact's, each put back in place: every node reading one reads it as made again)
+  let held = static_held_interact
+  for k in 0..<static_held_count {
+    if !static_held_slot_intact(k) {
+      if k == 0 {
+        held[0] = no_node_interact
+      } else {
+        let i = if physical_equal(held[k], no_node_interact) {
+          let made = NodeInteract::{ input: no_node_input, motion: no_node_motion, held: 0L }
+          held[k] = made
+          made
+        } else {
+          held[k]
+        }
+        i.input = no_node_input
+        i.motion = no_node_motion
+        i.held = k.to_int64() << 1
+      }
+      mended = true
+    }
+  }
   let mut used = 0L
   for at in 0..<256 {
     let input = inputs[at]
@@ -1983,7 +2060,7 @@ fn static_inputs_mend() -> Bool {
       }
       continue
     }
-    let key = input.bits & (input_owned | input_extra_own).lnot()
+    let key = input.bits & (input_owned | input_extra_own | input_not_marks).lnot()
     if !input.holds_marks_alone() || input.bits != key {
       input.mend_from(NodeInput::new())
       input.bits = key
@@ -2038,12 +2115,16 @@ fn Node::inputs_in(self : Node) -> Int {
 fn Node::set_inputs_in(self : Node, v : Int) -> Unit {
   let i = self.interact
   if (i.held & interact_owned_mark) == 0L {
-    // (none held and a shared part read: nothing made, its mark clear; one made keeps the shared input part read)
-    if v == 0 {
-      self.draw_flags = self.draw_flags & node_has_inputs_in.lnot()
-      return
+    // (a shared part read of the default input and motion parts: the shared one holding `v`, nothing made, where there
+    // is one (static_held_interact); else one made keeps the shared input part read)
+    if v >= 0 && v < static_held_count && physical_equal(i.input, no_node_input) && physical_equal(i.motion, no_node_motion) {
+      self.interact = static_held_interact[v]
+    } else if v == 0 && i.held == 0L {
+      // (none held and a shared part read: nothing made)
+      ()
+    } else {
+      self.interact_mut().held = (v.to_int64() << 1) | interact_owned_mark
     }
-    self.interact_mut().held = (v.to_int64() << 1) | interact_owned_mark
   } else {
     i.held = (v.to_int64() << 1) | interact_owned_mark
   }
@@ -2055,8 +2136,8 @@ fn Node::set_inputs_in(self : Node, v : Int) -> Unit {
 fn Node::add_inputs_in(self : Node, d : Int) -> Unit {
   let i = self.interact
   if (i.held & interact_owned_mark) == 0L {
-    // (a shared part holds none)
-    self.set_inputs_in(d)
+    // (a shared part: none held, or as many as static_held_interact's says)
+    self.set_inputs_in((i.held >> 1).to_int() + d)
     return
   }
   let held = i.held + (d.to_int64() << 1)
@@ -2926,41 +3007,31 @@ fn Node::props_mut(self : Node) -> Array[(Int, () -> Unit)] {
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   (self.bits & input_owned.lnot()) == input_focus_tab &&
-  self.key_said == 0 &&
-  self.said is Option::None &&
-  self.on_press is Option::None &&
-  self.on_key is Option::None &&
-  self.pressed_cell is Option::None &&
-  self.pointed_cell is Option::None &&
-  self.within_cell is Option::None &&
-  self.said_source is Option::None &&
-  self.focus_keys == 0 &&
-  self.focused_cell is Option::None &&
-  self.focus_shown_cell is Option::None &&
-  physical_equal(self.extra, no_node_input_extra)
+  self.holds_marks_alone()
 }
 
 ///|
 /// Whether it holds nothing but its marks (its bits, read apart): what a shared one of static_input_intern must hold,
 /// read only as the table is checked (static_inputs_intact), never as a layout begins.
 fn NodeInput::holds_marks_alone(self : NodeInput) -> Bool {
-  self.key_said == 0 &&
+  (self.bits & input_not_marks) == 0L &&
+  physical_equal(self.on_press, no_on_press) &&
+  self.pointed_slot == -1L &&
+  self.pressed_slot == -1L &&
+  self.focused_slot == -1L &&
+  self.focus_shown_slot == -1L &&
   self.said is Option::None &&
-  self.on_press is Option::None &&
-  self.on_key is Option::None &&
-  self.pressed_cell is Option::None &&
-  self.pointed_cell is Option::None &&
-  self.within_cell is Option::None &&
   self.said_source is Option::None &&
-  self.focus_keys == 0 &&
-  self.focused_cell is Option::None &&
-  self.focus_shown_cell is Option::None &&
   physical_equal(self.extra, no_node_input_extra)
 }
 
 ///|
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
+  self.on_key is Option::None &&
+  self.key_said == 0 &&
+  self.focus_keys_far == 0 &&
+  self.within_slot == -1L &&
   self.system_tip is Option::None &&
   self.on_double_press is Option::None &&
   self.on_step is Option::None &&
@@ -2976,7 +3047,7 @@ fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
   self.ground_read == 0 &&
   self.ground_over_read == 0 &&
   self.on_pointer_moved is Option::None &&
-  self.pointed_in_cell is Option::None &&
+  self.pointed_in_slot == -1L &&
   self.piece_cell is Option::None &&
   self.said_cell is Option::None &&
   self.said_overs is Option::None &&
@@ -2986,7 +3057,7 @@ fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
   self.beside_slide is Option::None &&
   self.beside_point is Option::None &&
   self.beside_piece is Option::None &&
-  self.focus_within_cell is Option::None &&
+  self.focus_within_slot == -1L &&
   self.row_cell is Option::None &&
   self.size_cell is Option::None &&
   self.tucked_under is Option::None &&
@@ -3422,10 +3493,10 @@ fn Node::set_wheel_said(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_key_said(self : Node, v : Int) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.key_said = v
+  if self.interact.input.extra_owned() {
+    self.interact.input.extra.key_said = v
   } else if v != 0 {
-    self.input_mut().key_said = v
+    self.input_extra_mut().key_said = v
   }
 }
 
@@ -3495,11 +3566,75 @@ fn Node::set_default_press(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+/// The keys that press it as it has the focus (focus_enter, focus_space: 0 .. 3, among its marks, an input part's own
+/// made for none of them where it has none: Node::set_input_bit), any other kept in its extra part.
 fn Node::set_focus_keys(self : Node, v : Int) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.focus_keys = v
-  } else if v != 0 {
-    self.input_mut().focus_keys = v
+  let input = self.interact.input
+  if v >= 0 && v <= 3 {
+    let next = (input.bits & (input_focus_keys_mask | input_focus_keys_far).lnot()) |
+    (v.to_int64() << input_focus_keys_shift)
+    if input.is_owned() {
+      input.bits = next
+      if input.extra_owned() {
+        input.extra.focus_keys_far = 0
+      }
+    } else if next != input.bits {
+      self.input_bits_interned(next)
+    }
+    return
+  }
+  let p = self.input_mut()
+  p.bits = (p.bits & input_focus_keys_mask.lnot()) | input_focus_keys_far
+  self.input_extra_mut().focus_keys_far = v
+}
+
+///|
+/// The keys that press it as it has the focus (Node::set_focus_keys).
+fn NodeInput::focus_keys(self : NodeInput) -> Int {
+  if (self.bits & input_focus_keys_far) != 0L {
+    self.extra.focus_keys_far
+  } else {
+    ((self.bits & input_focus_keys_mask) >> input_focus_keys_shift).to_int()
+  }
+}
+
+///|
+/// Whether it runs something as it is pressed (View::on_press): its on_press, else no_on_press.
+fn NodeInput::has_on_press(self : NodeInput) -> Bool {
+  (self.bits & input_has_on_press) != 0L
+}
+
+///|
+/// Whether it runs nothing as it is pressed (NodeInput::has_on_press).
+fn NodeInput::lacks_on_press(self : NodeInput) -> Bool {
+  (self.bits & input_has_on_press) == 0L
+}
+
+///|
+/// What it runs as it is pressed, where it runs anything (NodeInput::has_on_press).
+fn NodeInput::press_fn(self : NodeInput) -> Option[() -> Unit] {
+  if (self.bits & input_has_on_press) != 0L {
+    Some(self.on_press)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// What it runs as it is pressed said (View::on_press), held as it is: no Option made of it.
+fn Node::set_on_press(self : Node, f : () -> Unit) -> Unit {
+  let p = self.input_mut()
+  p.on_press = f
+  p.bits = p.bits | input_has_on_press
+}
+
+///|
+/// Nothing run as it is pressed (View::clear_on_press): none made where it has no input part of its own.
+fn Node::clear_on_press(self : Node) -> Unit {
+  let p = self.interact.input
+  if p.is_owned() {
+    p.on_press = no_on_press
+    p.bits = p.bits & input_has_on_press.lnot()
   }
 }
 
@@ -4752,6 +4887,23 @@ let input_extra_own : Int64 = 1L << 62
 // (the pointer's shape over it, View::cursor: 0 none, else Cursor::code + 1, in bits 42..45: NodeInput::cursor)
 let input_cursor_shift : Int = 42
 let input_cursor_mask : Int64 = 15L << 42
+// (whether it has a press of its own, NodeInput::has_on_press: set only in an input part of a node's own, beside its
+// on_press; never one of the marks above)
+let input_has_on_press : Int64 = 1L << 46
+// (the keys that press it as it has the focus, focus_enter and focus_space, in bits 47..48: NodeInput::focus_keys)
+let input_focus_keys_shift : Int = 47
+let input_focus_keys_mask : Int64 = 3L << 47
+// (the keys that press it are other than those two alone, kept in its extra part: NodeInputExtra::focus_keys_far)
+let input_focus_keys_far : Int64 = 1L << 49
+// (whether View::pointer_within was asked of it (NodeInputExtra::within_slot no more unasked) and View::pointer_piece
+// (NodeInputExtra::piece_cell), read as the pointer moves with no read of its extra part; set only in an input part of
+// a node's own, never one of the marks above)
+let input_within_asked : Int64 = 1L << 50
+let input_piece_asked : Int64 = 1L << 51
+// (where the two are, shifted down to bits 0 and 1, as the pointer's hot pass reads them: Tree::withins_told)
+let input_asks_shift : Int = 50
+// (what of its bits says what it holds beside them, never a mark a shared part says: NodeInput::holds_marks_alone)
+let input_not_marks : Int64 = input_has_on_press | input_focus_keys_far | input_within_asked | input_piece_asked
 
 ///|
 fn NodeInput::bit(self : NodeInput, b : Int64) -> Bool {
@@ -4819,23 +4971,23 @@ let shared_mended_hook : signals::Ref[(String) -> Unit] = signals::ref_new(fn(_s
 
 ///|
 fn NodeInput::mend_from(self : NodeInput, d : NodeInput) -> Unit {
-  self.key_said = d.key_said
   self.said = d.said
   self.said_source = d.said_source
   self.on_press = d.on_press
-  self.on_key = d.on_key
-  self.pressed_cell = d.pressed_cell
-  self.pointed_cell = d.pointed_cell
-  self.within_cell = d.within_cell
-  self.focus_keys = d.focus_keys
-  self.focused_cell = d.focused_cell
-  self.focus_shown_cell = d.focus_shown_cell
+  self.pointed_slot = d.pointed_slot
+  self.pressed_slot = d.pressed_slot
+  self.focused_slot = d.focused_slot
+  self.focus_shown_slot = d.focus_shown_slot
   self.bits = d.bits
   self.extra = d.extra
 }
 
 ///|
 fn NodeInputExtra::mend_from(self : NodeInputExtra, d : NodeInputExtra) -> Unit {
+  self.on_key = d.on_key
+  self.key_said = d.key_said
+  self.focus_keys_far = d.focus_keys_far
+  self.within_slot = d.within_slot
   self.said_overs = d.said_overs
   self.on_double_press = d.on_double_press
   self.on_step = d.on_step
@@ -4851,7 +5003,7 @@ fn NodeInputExtra::mend_from(self : NodeInputExtra, d : NodeInputExtra) -> Unit 
   self.ground_read = d.ground_read
   self.ground_over_read = d.ground_over_read
   self.on_pointer_moved = d.on_pointer_moved
-  self.pointed_in_cell = d.pointed_in_cell
+  self.pointed_in_slot = d.pointed_in_slot
   self.piece_cell = d.piece_cell
   self.said_cell = d.said_cell
   self.input_cell = d.input_cell
@@ -4861,7 +5013,7 @@ fn NodeInputExtra::mend_from(self : NodeInputExtra, d : NodeInputExtra) -> Unit 
   self.beside_slide = d.beside_slide
   self.beside_point = d.beside_point
   self.beside_piece = d.beside_piece
-  self.focus_within_cell = d.focus_within_cell
+  self.focus_within_slot = d.focus_within_slot
   self.row_cell = d.row_cell
   self.size_cell = d.size_cell
   self.tucked_under = d.tucked_under

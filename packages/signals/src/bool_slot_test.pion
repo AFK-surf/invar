@@ -1,0 +1,313 @@
+// Bool slots (bool_slot.pion) against `Signal[Bool]`: the same reads, writes, batches, causes and readers told, side by
+// side, with nothing made but the graph node (no `SignalState`, no update closure), let go of with its last reader.
+
+fn bs_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("bool slot: " + what)
+  }
+}
+
+// A bool slot's holder: its handle and its own value (the truth it is given back as `initial` / `prev`).
+struct BsHolder {
+  mut h : Int64
+  mut truth : Bool
+}
+
+fn bs_holder(v : Bool) -> BsHolder {
+  BsHolder::{ h: bool_slot_unasked, truth: v }
+}
+
+fn BsHolder::get(self : BsHolder) -> Bool {
+  self.h = bool_slot_ensure(self.h, self.truth)
+  bool_slot_read(self.h, self.truth)
+}
+
+fn BsHolder::set(self : BsHolder, v : Bool) -> Unit {
+  bool_slot_set(self.h, v, self.truth)
+  self.truth = v
+}
+
+///|
+test "bool slot: read and written as a Signal[Bool], its readers told alike" {
+  let s = signal(false)
+  let b = bs_holder(false)
+  let seen_s : Array[Bool] = []
+  let seen_b : Array[Bool] = []
+  let stop_s = effect(fn() { seen_s.push(s.get()) })
+  let nodes_before = live_node_count()
+  let stop_b = effect(fn() { seen_b.push(b.get()) })
+  bs_check(live_node_count() == nodes_before + 2, "an effect and the slot's node, nothing else")
+  bs_check(bool_slot_live(b.h) && bool_slot_watched(b.h), "a node of its own, followed")
+  let id = unpack_lo(b.h)
+  bs_check(physical_equal(g.node_update[id], no_update_fn), "no update closure")
+  bs_check(nd_kind(g.node_data, id) == kind_signal, "a signal's node")
+  for v in [true, true, false, true, false, false] {
+    let sets = sets_said()
+    s.set(v)
+    let s_sets = sets_said() - sets
+    let sets2 = sets_said()
+    b.set(v)
+    bs_check(sets_said() - sets2 == s_sets, "as many sets counted")
+    bs_check(seen_s == seen_b, "told alike")
+  }
+  bs_check(seen_b == [false, true, false, true, false], "told only as it changed")
+  bs_check(bool_slot_untracked(b.h, b.truth) == s.untracked(), "untracked alike")
+  stop_s()
+  stop_b()
+  bs_check(!bool_slot_live(b.h), "let go of with its last reader")
+  bs_check(live_node_count() == nodes_before - 2, "nothing left of it nor of the signal and its effect")
+}
+
+///|
+test "bool slot: a batch puts off what it tells till it ends; a read in it sees the value written" {
+  let b = bs_holder(false)
+  let s = signal(false)
+  let runs = [0, 0]
+  let stop = effect(fn() {
+    b.get()
+    runs[0] += 1
+  })
+  let stop2 = effect(fn() {
+    s.get()
+    runs[1] += 1
+  })
+  batch(fn() {
+    b.set(true)
+    s.set(true)
+    bs_check(runs == [1, 1], "nothing run in the batch")
+    bs_check(b.get() == s.get() && b.get(), "a read in the batch sees the value written")
+    b.set(false)
+    s.set(false)
+    b.set(true)
+    s.set(true)
+  })
+  bs_check(runs == [2, 2], "run once as the batch ends")
+  start_batch()
+  b.set(false)
+  b.set(true)
+  end_batch()
+  start_batch()
+  s.set(false)
+  s.set(true)
+  end_batch()
+  bs_check(runs[0] == runs[1], "written back as it was: run alike")
+  stop()
+  stop2()
+}
+
+///|
+test "bool slot: a diamond over it is glitch-free" {
+  let b = bs_holder(false)
+  let left = computed(fn(_) { b.get() })
+  let right = computed(fn(_) { !b.get() })
+  let sum_runs = [0]
+  let both = computed(fn(_) {
+    sum_runs[0] += 1
+    left.get() && right.get()
+  })
+  let seen : Array[Bool] = []
+  let stop = effect(fn() { seen.push(both.get()) })
+  b.set(true)
+  b.set(false)
+  bs_check(seen == [false], "never both at once")
+  bs_check(sum_runs[0] == 3, "worked out once a write")
+  stop()
+  bs_check(!bool_slot_live(b.h), "let go through the diamond")
+}
+
+///|
+test "bool slot: a cause written reaches what it tells, written the same too" {
+  let b = bs_holder(false)
+  let s = signal(false)
+  let seen_b : Array[Int] = []
+  let seen_s : Array[Int] = []
+  let stop = effect(fn() {
+    b.get()
+    seen_b.push(current_cause())
+  })
+  let stop2 = effect(fn() {
+    s.get()
+    seen_s.push(current_cause())
+  })
+  let c = next_cause()
+  with_cause(c, fn() {
+    b.set(true)
+    s.set(true)
+  })
+  bs_check(seen_b == seen_s && seen_b.length() == 2 && seen_b[1] == c, "the cause told")
+  let c2 = next_cause()
+  batch(fn() {
+    with_cause(c2, fn() {
+      b.set(false)
+      s.set(false)
+    })
+    with_cause(c2, fn() {
+      b.set(false)
+      s.set(false)
+    })
+  })
+  bs_check(seen_b == seen_s, "the same write in a batch told alike")
+  stop()
+  stop2()
+}
+
+///|
+test "bool slot: read with nothing following it makes nothing; let go, made again from its holder's value" {
+  let b = bs_holder(true)
+  let nodes = live_node_count()
+  bs_check(b.get() && b.h == bool_slot_asked && live_node_count() == nodes, "read untracked: asked, nothing made")
+  b.set(false)
+  bs_check(!b.get() && b.h == bool_slot_asked, "written with no node: its holder's value read")
+  let stop = effect(fn() { b.get() })
+  bs_check(bool_slot_live(b.h), "made as something follows it")
+  let first = b.h
+  stop()
+  bs_check(!bool_slot_live(first), "let go")
+  // (its slot taken by another node: the old handle stays dead)
+  let other = signal(1)
+  let stop_other = effect(fn() { other.get() })
+  bs_check(!bool_slot_live(first), "a slot taken again is no node of the old handle")
+  bool_slot_set(first, true, false)
+  bs_check(other.untracked() == 1, "a dead handle writes nothing into the slot's new node")
+  b.set(true)
+  let seen : Array[Bool] = []
+  let stop2 = effect(fn() { seen.push(b.get()) })
+  bs_check(seen == [true] && bool_slot_live(b.h) && b.h != first, "made again, reading its holder's value")
+  stop2()
+  stop_other()
+}
+
+///|
+test "bool slot: a computed reading it and read untracked brings it up to date as a signal's" {
+  let b = bs_holder(false)
+  let c = computed(fn(_) { if b.get() { 1 } else { 0 } })
+  let stop = effect(fn() { c.get() })
+  b.set(true)
+  bs_check(c.untracked() == 1, "up to date")
+  batch(fn() {
+    b.set(false)
+    bs_check(c.untracked() == 0, "read in a batch: worked out again")
+    bs_check(!bool_slot_untracked(b.h, b.truth), "its own value as written")
+  })
+  stop()
+}
+
+///|
+test "bool slot: handles and marks" {
+  bs_check(bool_slot_unasked == -1L && bool_slot_asked == -2L, "the two handles of no node")
+  bs_check(!bool_slot_live(bool_slot_unasked) && !bool_slot_live(bool_slot_asked), "neither lives")
+  bs_check(!bool_slot_read(bool_slot_asked, false) && bool_slot_read(bool_slot_unasked, true), "both read the holder's")
+  bs_check(
+    (meta_bool_inline & (meta_flags_mask | meta_kind_mask | meta_holds | meta_broadcast | meta_alive | meta_has_cleanup | meta_has_dispose)) ==
+    0L,
+    "the marks clear of every other of meta",
+  )
+  bs_check((meta_bool_cur | meta_bool_pend) == 0xC0000000L && meta_bool_inline == 1L << 29, "bits 29..31")
+  // (a signal's node made in the slot of a bool slot's let go of holds none of its marks)
+  let b = bs_holder(true)
+  let stop = effect(fn() { b.get() })
+  let id = unpack_lo(b.h)
+  stop()
+  let s = signal(false)
+  let stop2 = effect(fn() { s.get() })
+  let sid = s.state.meta.to_int()
+  bs_check(sid == id, "the same slot taken again")
+  bs_check((g.node_data[sid].meta & (meta_bool_inline | meta_bool_cur | meta_bool_pend)) == 0L, "no mark left")
+  s.set(true)
+  bs_check(s.untracked(), "a signal again")
+  stop2()
+}
+
+///|
+test "bool slot: a read's value taken before it is followed, its last reader let go and its slot taken again meanwhile" {
+  let b = bs_holder(true)
+  let stops : Array[() -> Unit] = []
+  stops.push(effect(fn() { b.get() }))
+  bs_check(bool_slot_live(b.h), "a node of its own")
+  let id = unpack_lo(b.h)
+  let taken : Array[Signal[Bool]] = []
+  let fired = [0]
+  // (told of the read with no reader: its one reader let go of, its slot taken by a signal holding false)
+  set_on_untracked_read(Some(fn(_n) {
+    if fired[0] == 0 {
+      fired[0] = 1
+      stops[0]()
+      let s = signal(false)
+      stops.push(effect(fn() { s.get() }))
+      taken.push(s)
+    }
+  }))
+  let v = bool_slot_read(b.h, false)
+  set_on_untracked_read(None)
+  bs_check(fired[0] == 1, "told as it was read")
+  bs_check(v, "its own value read, not the new node's")
+  bs_check(taken.length() == 1 && taken[0].state.meta.to_int() == id, "the slot taken again meanwhile")
+  bs_check(!bool_slot_live(b.h), "its handle dead after")
+  stops[1]()
+}
+
+///|
+test "bool slot: a handle whose gen has its sign bit set, or whose node is -1, is checked whole" {
+  // (a node past the arrays, a negative node with a gen, and a gen of its sign bit on a node that lives with another)
+  bs_check(!bool_slot_live(pack_i32_pair(1 << 30, 1)), "past the nodes")
+  bs_check(!bool_slot_live(pack_i32_pair(-1, 7)), "a negative node")
+  let b = bs_holder(false)
+  let stop = effect(fn() { b.get() })
+  let id = unpack_lo(b.h)
+  bs_check(!bool_slot_live(pack_i32_pair(id, -2147483648)), "a gen of its sign bit, not its own")
+  bs_check(bool_slot_live(pack_i32_pair(id, unpack_hi(b.h))), "its own")
+  stop()
+}
+
+///|
+test "bool slot: read_live reads a live node in one look-up, as bool_slot_read does; none where it has no node" {
+  bs_check(bool_slot_read_live(bool_slot_unasked) == -1 && bool_slot_read_live(bool_slot_asked) == -1, "no node: -1")
+  let b = bs_holder(false)
+  let s = signal(false)
+  let seen_b : Array[Bool] = []
+  let seen_s : Array[Bool] = []
+  let stop_s = effect(fn() { seen_s.push(s.get()) })
+  let stop_b = effect(fn() {
+    // (made once by its holder, read in one look-up after)
+    let live = bool_slot_read_live(b.h)
+    seen_b.push(if live >= 0 { live != 0 } else { b.get() })
+  })
+  let id = unpack_lo(b.h)
+  let nodes = live_node_count()
+  batch(fn() {
+    b.set(true)
+    s.set(true)
+    bs_check(bool_slot_read_live(b.h) == 1, "read in a batch: the value written")
+  })
+  b.set(false)
+  s.set(false)
+  bs_check(seen_b == seen_s, "told and read alike")
+  bs_check(live_node_count() == nodes && physical_equal(g.node_update[id], no_update_fn), "nothing made by reading")
+  stop_s()
+  stop_b()
+  bs_check(bool_slot_read_live(b.h) == -1, "let go: -1")
+}
+
+///|
+test "bool slot: read_live takes its value before it is followed, its slot taken again meanwhile" {
+  let b = bs_holder(true)
+  let stops : Array[() -> Unit] = []
+  stops.push(effect(fn() { b.get() }))
+  let id = unpack_lo(b.h)
+  let fired = [0]
+  let taken : Array[Signal[Bool]] = []
+  set_on_untracked_read(Some(fn(_n) {
+    if fired[0] == 0 {
+      fired[0] = 1
+      stops[0]()
+      let s = signal(false)
+      stops.push(effect(fn() { s.get() }))
+      taken.push(s)
+    }
+  }))
+  let v = bool_slot_read_live(b.h)
+  set_on_untracked_read(None)
+  bs_check(fired[0] == 1 && v == 1, "its own value, not the new node's")
+  bs_check(taken[0].state.meta.to_int() == id && bool_slot_read_live(b.h) == -1, "slot taken again, handle dead")
+  stops[1]()
+}

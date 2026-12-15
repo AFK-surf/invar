@@ -302,6 +302,10 @@ fn update_node(node_id : Int) -> Bool {
   let ndata = g.node_data
   let u = nd_update_fn(node_id)
   if physical_equal(u, no_update_fn) {
+    // (a bool slot's node holds its value inline: bool_slot.pion)
+    if (ndata[node_id].meta & meta_bool_inline) != 0L {
+      return bool_slot_update(node_id)
+    }
     nd_set_flags(ndata, node_id, flag_mutable)
     true
   } else {
