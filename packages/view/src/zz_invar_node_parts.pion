@@ -113,6 +113,11 @@ let node_words_inset : Int64 = 1L << 57
 // slot is let go and made again; bits 58 and 59)
 let node_layout_seen : Int64 = 1L << 58
 let node_kids_seek_seen : Int64 = 1L << 59
+// (how opaque it was last placed is not 1.0, kept in its motion part (Node::la); held, bit 60)
+let node_alpha_set : Int64 = 1L << 60
+// (moved off its holder in the middle of a walk: the compute it was moved at kept in its motion part
+// (Node::unwalked_from); held, bit 61)
+let node_unwalked : Int64 = 1L << 61
 // (it lives: made and not let go of yet, Node::is_live; bit 63, the word's sign, read as one compare with 0; never one
 // of the held flags, written only as it is made and as it dies)
 let node_live : Int64 = 1L << 63
@@ -120,7 +125,7 @@ let node_held_flags : Int64 = draw_has_off | node_words_as_said | node_structure
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
 node_no_box | node_spare_hidden | node_structure_over | node_shrink_said_mask | node_min_w_said_mask |
 node_max_w_said_mask | node_paint_map_mask | node_fades_said | node_runs_pick_owed | node_runs_pick_auto |
-node_words_inset | node_layout_seen | node_kids_seek_seen
+node_words_inset | node_layout_seen | node_kids_seek_seen | node_alpha_set | node_unwalked
 let content_flags : Int64 = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3L << content_clips_way_shift) | content_cached
 
@@ -360,20 +365,96 @@ fn Node::set_scroll_held(self : Node, v : Int) -> Unit {
   self.input_extra_mut().scroll_held = v
 }
 
+///|
+/// The compute it was moved off its holder in the middle of a walk at (Tree::walk places it from there), -1 for none:
+/// a mark read first, its motion part only where it was moved so (nothing followed by a walk of every other node).
 fn Node::unwalked_from(self : Node) -> Int {
-  unpack_lo(self.unwalked_drag)
+  if (self.draw_flags & node_unwalked) == 0L { -1 } else { unpack_lo(self.motion.unwalked_drag) }
 }
 
+///|
+/// Moved off at compute `v` (any negative: none, -1 read back, its motion part made for none).
 fn Node::set_unwalked_from(self : Node, v : Int) -> Unit {
-  self.unwalked_drag = pack_set_lo(self.unwalked_drag, v)
+  if v < 0 {
+    // (none kept already: nothing read past the mark)
+    if (self.draw_flags & node_unwalked) == 0L {
+      return
+    }
+    self.draw_flags = self.draw_flags & node_unwalked.lnot()
+    if self.motion.is_owned() {
+      self.motion.unwalked_drag = pack_set_lo(self.motion.unwalked_drag, -1)
+    }
+  } else {
+    let m = self.motion_mut()
+    m.unwalked_drag = pack_set_lo(m.unwalked_drag, v)
+    self.draw_flags = self.draw_flags | node_unwalked
+  }
 }
 
+///|
+/// How many times its on_drag was said and let go (0 where it never was): what a finger's hold keeps to know it is
+/// still the same saying (bound_still), in its motion part.
 fn Node::drag_said(self : Node) -> Int {
-  unpack_hi(self.unwalked_drag)
+  unpack_hi(self.motion.unwalked_drag)
 }
 
 fn Node::set_drag_said(self : Node, v : Int) -> Unit {
-  self.unwalked_drag = pack_set_hi(self.unwalked_drag, v)
+  if v == 0 && !self.motion.is_owned() {
+    return
+  }
+  let m = self.motion_mut()
+  m.unwalked_drag = pack_set_hi(m.unwalked_drag, v)
+}
+
+///|
+/// Its count of on_drag sayings told it is let go (a finger's hold of it no longer its own), where it ever had one:
+/// one that never said on_drag is left as it is, no motion part made for it.
+fn Node::drag_said_let_go(self : Node) -> Unit {
+  // (on_drag says itself into its motion part (View::on_drag): one of none never said it)
+  if self.motion.is_owned() && (self.drag_said() != 0 || self.input.extra.on_drag is Some(_)) {
+    self.set_drag_said(self.drag_said() + 1)
+  }
+}
+
+///|
+/// How opaque it was as it was last placed (Tree::place): 1.0 but where marked (node_alpha_set), then in its motion
+/// part.
+fn Node::la(self : Node) -> Double {
+  if (self.draw_flags & node_alpha_set) == 0L { 1.0 } else { self.motion.la }
+}
+
+///|
+/// How opaque it is placed: 1.0 (exactly, bit for bit) kept as its mark cleared, nothing made; any other in its motion
+/// part.
+fn Node::set_la(self : Node, a : Double) -> Unit {
+  if a.to_bits() == motion_one_bits {
+    // (opaque already: nothing read past the mark)
+    if (self.draw_flags & node_alpha_set) == 0L {
+      return
+    }
+    self.draw_flags = self.draw_flags & node_alpha_set.lnot()
+    if self.motion.is_owned() {
+      self.motion.la = 1.0
+    }
+  } else {
+    self.motion_mut().la = a
+    self.draw_flags = self.draw_flags | node_alpha_set
+  }
+}
+
+///|
+/// The scope it was made in (its life's: NodeLife::owner), None where none was made.
+fn Node::owner(self : Node) -> Option[signals::ReactiveNode] {
+  self.life.owner
+}
+
+///|
+/// Its scope said: one made kept in its life (made for it), none cleared only where it has a life of its own.
+fn Node::set_owner(self : Node, v : Option[signals::ReactiveNode]) -> Unit {
+  match v {
+    Some(_) => self.life_mut().owner = v
+    Option::None => if self.life.owned() { self.life.owner = Option::None }
+  }
 }
 
 fn Node::drawn_rev(self : Node) -> Int {
@@ -496,14 +577,67 @@ fn Node::content_ready(self : Node) -> Bool {
   self.draw_flag(content_ready)
 }
 
-fn Node::clear_content(self : Node) -> Unit {
+// A tree's cached content (Node::content) kept beside its nodes, not in them: pages of 256 slots, one made only as a
+// node in its range first keeps one, read by the node's index (page at >> 8, slot at & 255), only where the node's
+// content_cached mark is on (most nodes keep none: their slab is the smaller for it).
+let content_page_shift : Int = 8
+let content_page_slots : Int = 256
+
+///|
+/// The content cached in slot `at` (no mark read: Node::content reads its mark first).
+fn Tree::content_at(self : Tree, at : Int) -> Option[Content] {
+  let p = at >> content_page_shift
+  guard p < self.content_pages.length() else { return Option::None }
+  match self.content_pages[p] {
+    Some(page) => page[at & (content_page_slots - 1)]
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Content `c` cached in slot `at`, its page made as one is first kept in it.
+fn Tree::content_keep_at(self : Tree, at : Int, c : Content) -> Unit {
+  let p = at >> content_page_shift
+  while self.content_pages.length() <= p {
+    self.content_pages.push(Option::None)
+  }
+  let page = match self.content_pages[p] {
+    Some(page) => page
+    Option::None => {
+      let page : FixedArray[Option[Content]] = FixedArray::make(content_page_slots, Option::None)
+      self.content_pages[p] = Some(page)
+      page
+    }
+  }
+  page[at & (content_page_slots - 1)] = Some(c)
+}
+
+///|
+/// Slot `at` holds no content (its page, where made, kept).
+fn Tree::content_drop_at(self : Tree, at : Int) -> Unit {
+  let p = at >> content_page_shift
+  guard p < self.content_pages.length() else { return }
+  match self.content_pages[p] {
+    Some(page) => page[at & (content_page_slots - 1)] = Option::None
+    Option::None => ()
+  }
+}
+
+///|
+/// What it drew as last kept (Node::cache_content), None where none is: its mark read first, nothing else followed
+/// where it is off.
+fn Node::content(self : Node, t : Tree) -> Option[Content] {
+  if (self.draw_flags & content_cached) == 0L { Option::None } else { t.content_at(self.self_at()) }
+}
+
+fn Node::clear_content(self : Node, t : Tree) -> Unit {
   let flags = self.draw_flags
-  if (flags & content_cached) != 0L { self.content = Option::None }
+  if (flags & content_cached) != 0L { t.content_drop_at(self.self_at()) }
   if (flags & content_flags) != 0L { self.draw_flags = flags & content_flags.lnot() }
 }
 
-fn Node::cache_content(self : Node, content : Content) -> Unit {
-  self.content = Some(content)
+fn Node::cache_content(self : Node, t : Tree, content : Content) -> Unit {
+  t.content_keep_at(self.self_at(), content)
   self.draw_flags = self.draw_flags | content_cached
 }
 
@@ -514,22 +648,22 @@ fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
 
 ///|
 /// Committed `NodeId`, width, and height matching `Node::read_content()` without materializing a `Content` struct.
-fn Node::drawn_id(self : Node) -> NodeId {
-  match self.content {
+fn Node::drawn_id(self : Node, t : Tree) -> NodeId {
+  match self.content(t) {
     Some(c) => c.id
     Option::None => self.draw_id()
   }
 }
 
-fn Node::drawn_w(self : Node) -> Double {
-  match self.content {
+fn Node::drawn_w(self : Node, t : Tree) -> Double {
+  match self.content(t) {
     Some(c) => c.w
     Option::None => self.lw
   }
 }
 
-fn Node::drawn_h(self : Node) -> Double {
-  match self.content {
+fn Node::drawn_h(self : Node, t : Tree) -> Double {
+  match self.content(t) {
     Some(c) => c.h
     Option::None => self.lh
   }
@@ -611,8 +745,8 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
   }
 }
 
-fn Node::read_content(self : Node) -> Content {
-  match self.content {
+fn Node::read_content(self : Node, t : Tree) -> Content {
+  match self.content(t) {
     Some(c) => c
     None => self.materialize_content(0L, 0)
   }
@@ -620,11 +754,11 @@ fn Node::read_content(self : Node) -> Content {
 
 // Only a delivered draw counts toward admission. A predicate prepass, hit test, or isolated query
 // can inspect every node before a culled paint has a chance to skip them.
-fn Node::uncached_draw_content(self : Node, admit : Bool) -> Content {
+fn Node::uncached_draw_content(self : Node, t : Tree, admit : Bool) -> Content {
   let c = self.materialize_content(0L, 0)
   if admit {
     if self.draw_flag(content_seen) {
-      self.cache_content(c)
+      self.cache_content(t, c)
     } else {
       self.set_draw_flag(content_seen, true)
     }
@@ -632,51 +766,53 @@ fn Node::uncached_draw_content(self : Node, admit : Bool) -> Content {
   c
 }
 
-fn Node::peek_content(self : Node) -> Option[Content] {
-  if self.content_ready() { Some(self.read_content()) } else { Option::None }
+fn Node::peek_content(self : Node, t : Tree) -> Option[Content] {
+  if self.content_ready() { Some(self.read_content(t)) } else { Option::None }
 }
 
 // The look can change before the next placement pass. Retain the committed snapshot before the first
 // such write so that a synchronous drawn_of or corners_drawn still sees what was last committed.
-fn Node::preserve_content(self : Node) -> Unit {
-  if self.content_ready() && self.content is Option::None {
-    self.cache_content(self.materialize_content(0L, 0))
+fn Node::preserve_content(self : Node, t : Tree) -> Unit {
+  if self.content_ready() && (self.draw_flags & content_cached) == 0L {
+    self.cache_content(t, self.materialize_content(0L, 0))
   }
 }
 
 // read the scalar offset policy before considering a Content snapshot.
 fn Node::walk_scroll_offsets(
   self : Node,
+  t : Tree,
   at : Int,
   offsets : Option[(Content) -> Bool],
   offsets_at : Option[(Int, Int) -> Bool],
 ) -> Bool {
   guard self.content_ready() else { return true }
   if offsets_at is Some(check) { return check(at, self.gen()) }
-  if offsets is Some(check) { return check(self.read_content()) }
+  if offsets is Some(check) { return check(self.read_content(t)) }
   true
 }
 
 fn Node::skip_draw(
   self : Node,
+  t : Tree,
   skip : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
   ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double,
 ) -> Bool {
-  if self.draw_flag(content_cached) && self.content is Some(c) {
+  if self.content(t) is Some(c) {
     return skip(ord, flags, at, self.gen(), x, y, c.w, c.h, a, s)
   }
   skip(ord, flags, at, self.gen(), x, y, self.lw, self.lh, a, s)
 }
 
-fn Node::content_size(self : Node) -> (Double, Double) {
-  match self.content {
+fn Node::content_size(self : Node, t : Tree) -> (Double, Double) {
+  match self.content(t) {
     Some(c) => (c.w, c.h)
     None => (self.lw, self.lh)
   }
 }
 
-fn Node::image_mut(self : Node) -> LookImage {
-  self.preserve_content()
+fn Node::image_mut(self : Node, t : Tree) -> LookImage {
+  self.preserve_content(t)
   self.look_mut().image_mut()
 }
 
@@ -1128,6 +1264,7 @@ fn look_intern(
 /// write of how it looks does that changes a shared look's own fields (not its extra part: Node::look_mut).
 fn Node::look_share(
   self : Node,
+  t : Tree,
   ground : Int64,
   ink : Int64,
   words_look : WordsLook,
@@ -1136,16 +1273,16 @@ fn Node::look_share(
   radius : Double,
   alpha : Double,
 ) -> Unit {
-  self.preserve_content()
+  self.preserve_content(t)
   self.look = look_intern(ground, ink, words_look, edge, bits, radius, alpha)
 }
 
 ///|
 /// Its shared look with its yes-or-no bits as `bits` say (Node::look_share), where they differ.
-fn Node::look_share_bits(self : Node, bits : Int64) -> Unit {
+fn Node::look_share_bits(self : Node, t : Tree, bits : Int64) -> Unit {
   let l = self.look
   if bits != l.bits {
-    self.look_share(l.ground, l.ink, l.words_look, l.edge, bits, l.radius, l.alpha)
+    self.look_share(t, l.ground, l.ink, l.words_look, l.edge, bits, l.radius, l.alpha)
   }
 }
 
@@ -1455,6 +1592,12 @@ struct NodeMotion {
   // (how its offset is drawn as it scrolls, said only of what a scroll holds and of a bar's thumb, each with its
   // scroll_by in this part already: Node::scroll_off)
   mut scroll_off : Option[ScrollOff]
+  // (how opaque it was as it was last placed where that is not 1.0: read only under its node's node_alpha_set,
+  // Node::la)
+  mut la : Double
+  // (two 32-bit counts: the compute it was moved off its holder in the middle of a walk at, low (read only under its
+  // node's node_unwalked, Node::unwalked_from); how many times its on_drag was said and let go, high (Node::drag_said))
+  mut unwalked_drag : Int64
 }
 
 // NodeMotion's marks (motion_flags)
@@ -1465,6 +1608,8 @@ let motion_max_w_within : Int = 8
 let motion_scroll_across : Int = 16
 let motion_one_bits : Int64 = (1.0).to_bits()
 let motion_left_at_none_bits : Int64 = (-1.0).to_bits()
+// (no compute it was moved off at, its on_drag never said: NodeMotion's unwalked_drag as made)
+let motion_unwalked_drag_new : Int64 = pack_i32_pair(-1, 0)
 
 ///|
 /// Whether it is a node's own (not the shared `no_node_motion`).
@@ -1572,6 +1717,8 @@ fn NodeMotion::new() -> NodeMotion {
     drawn_box: zero4,
     left_at: -1.0,
     scroll_off: Option::None,
+    la: 1.0,
+    unwalked_drag: motion_unwalked_drag_new,
   }
 }
 
@@ -1713,18 +1860,19 @@ fn Node::max_w_said_has_value(self : Node) -> Bool {
 ///|
 /// What a node owns and runs as it is let go, and what it keeps from one life to the next in its slot: made as first
 /// written, kept as its slot is made again. Nine words (a 96 B slab): what most nodes with a life hold (one bound
-/// property, one drop) is kept here; what few hold is in its extra part, shared (no_node_life_extra) till written.
+/// property, one drop, the scope it was made in) is kept here; what few hold is in its extra part, shared
+/// (no_node_life_extra) till written.
 struct NodeLife {
-  // low half: bit 0 whether it is a node's own (false only in `no_node_life`, read as the defaults of every node
-  // without one), bits 1..31 the key of the next drop (drop_next); high half: the property its first binding is of
-  // (prop0_ord, -1 where none)
+  // bit 0 whether it is a node's own (false only in `no_node_life`, read as the defaults of every node without one);
+  // bits 1..8 the property its first binding is of, plus one (prop0_ord: 0 where none, ordinals 0..254 kept here);
+  // bits 9..35 the key of the next drop (drop_next, 27 bits); bits 36..63 the key of its first drop, plus one
+  // (drop0_key: 0 where none, 28 bits so every key drop_next hands out fits)
   mut meta : Int64
   // what stops its first property's binding, kept here rather than in `props` (bound_once_stop where none)
   mut prop0_stop : () -> Unit
-  // its first drop (View::owns), kept here rather than in `drops`: its key (-1 where none) and what it runs (come_off_none
-  // where none). Its key is less than every key in `drops` (a drop goes here only while `drops` is empty), so run first
-  // they run in the order kept (NodeLife::drops_run)
-  mut drop0_key : Int
+  // its first drop (View::owns), kept here rather than in `drops`: its key in `meta` (drop0_key, -1 where none) and
+  // what it runs (come_off_none where none). Its key is less than every key in `drops` (a drop goes here only while
+  // `drops` is empty), so run first they run in the order kept (NodeLife::drops_run)
   mut drop0_fn : () -> Unit
   // the drops after its first: made only once a second is kept while the first is
   mut drops : Array[(Int, () -> Unit)]
@@ -1734,6 +1882,9 @@ struct NodeLife {
   mut prop_mask_lo : Int64
   mut prop_mask_hi : Int64
   mut extra : NodeLifeExtra
+  // the scope it was made in (what its bindings and effects belong to: Tree::owner_maker_opt makes it as it is first
+  // asked), None till then; stopped and cleared as it is let go (Tree::let_go_at)
+  mut owner : Option[signals::ReactiveNode]
 }
 
 ///|
@@ -1778,26 +1929,37 @@ let no_node_life_extra : NodeLifeExtra = NodeLifeExtra::new()
 
 let node_life_owned_bit : Int64 = 1L
 
-// (owned, no drop key yet, no first property)
-let node_life_meta_new : Int64 = pack_i32_pair(1, -1)
+// NodeLife's meta: its owned bit, then its first property, its next drop key and its first drop's key, each plus one
+// where -1 means none (NodeLife::prop0_ord and the others)
+let node_life_prop0_shift : Int = 1
+let node_life_prop0_mask : Int64 = 0xFFL
+// (the greatest ordinal kept as its first property: one past it is bound in `props`, Node::prop_set)
+let node_life_prop0_max : Int = 254
+let node_life_drop_next_shift : Int = 9
+let node_life_drop_next_mask : Int64 = 0x7FFFFFFL
+let node_life_drop0_shift : Int = 36
+let node_life_drop0_mask : Int64 = 0xFFFFFFFL
+
+// (owned, no drop key yet, no first property, no first drop)
+let node_life_meta_new : Int64 = 1L
 
 ///|
 fn NodeLife::new() -> NodeLife {
   NodeLife::{
     meta: node_life_meta_new,
     prop0_stop: bound_once_stop,
-    drop0_key: -1,
     drop0_fn: come_off_none,
     drops: no_life_callbacks,
     props: no_life_callbacks,
     prop_mask_lo: 0L,
     prop_mask_hi: 0L,
     extra: no_node_life_extra,
+    owner: Option::None,
   }
 }
 
 // kept across runs: read as the defaults of every node without its own (never written: Node::life_mut makes one)
-let no_node_life : NodeLife = NodeLife::{ ..NodeLife::new(), meta: pack_i32_pair(0, -1) }
+let no_node_life : NodeLife = NodeLife::{ ..NodeLife::new(), meta: 0L }
 
 ///|
 /// Whether it is a node's own (false only in `no_node_life`).
@@ -1806,24 +1968,43 @@ fn NodeLife::owned(self : NodeLife) -> Bool {
 }
 
 ///|
-/// The key the next thing it lets go of as it goes is kept by (View::owns): never negative.
+/// The key the next thing it lets go of as it goes is kept by (View::owns): never negative, 27 bits (counted past
+/// 0x7FFFFFF it starts again from 0).
 fn NodeLife::drop_next(self : NodeLife) -> Int {
-  (unpack_lo(self.meta) >> 1) & 0x7FFFFFFF
+  ((self.meta >> node_life_drop_next_shift) & node_life_drop_next_mask).to_int()
 }
 
 fn NodeLife::set_drop_next(self : NodeLife, v : Int) -> Unit {
-  let lo = unpack_lo(self.meta)
-  self.meta = pack_set_lo(self.meta, (v << 1) | (lo & 1))
+  let field = node_life_drop_next_mask << node_life_drop_next_shift
+  self.meta = (self.meta & field.lnot()) |
+  ((v.to_int64() & node_life_drop_next_mask) << node_life_drop_next_shift)
 }
 
 ///|
 /// The property its first binding (prop0_stop) is of: -1 where none.
 fn NodeLife::prop0_ord(self : NodeLife) -> Int {
-  unpack_hi(self.meta)
+  ((self.meta >> node_life_prop0_shift) & node_life_prop0_mask).to_int() - 1
 }
 
+///|
+/// Its first property said: -1 for none, else an ordinal 0..node_life_prop0_max (a greater one is bound in `props`:
+/// Node::prop_set).
 fn NodeLife::set_prop0_ord(self : NodeLife, ord : Int) -> Unit {
-  self.meta = pack_set_hi(self.meta, ord)
+  let v = if ord < 0 || ord > node_life_prop0_max { 0L } else { (ord + 1).to_int64() }
+  let field = node_life_prop0_mask << node_life_prop0_shift
+  self.meta = (self.meta & field.lnot()) | (v << node_life_prop0_shift)
+}
+
+///|
+/// The key of its first drop: -1 where none (else a key drop_next handed out, 0..0x7FFFFFF).
+fn NodeLife::drop0_key(self : NodeLife) -> Int {
+  ((self.meta >> node_life_drop0_shift) & node_life_drop0_mask).to_int() - 1
+}
+
+fn NodeLife::set_drop0_key(self : NodeLife, key : Int) -> Unit {
+  let v = if key < 0 { 0L } else { (key.to_int64() + 1L) & node_life_drop0_mask }
+  let field = node_life_drop0_mask << node_life_drop0_shift
+  self.meta = (self.meta & field.lnot()) | (v << node_life_drop0_shift)
 }
 
 ///|
@@ -1881,8 +2062,8 @@ fn Node::drops_mut(self : Node) -> Array[(Int, () -> Unit)] {
 /// where that is free and none is kept after it (so they run in the order kept), else after the rest.
 fn Node::drop_push(self : Node, key : Int, f : () -> Unit) -> Unit {
   let l = self.life_mut()
-  if l.drop0_key < 0 && l.drops.is_empty() {
-    l.drop0_key = key
+  if l.drop0_key() < 0 && l.drops.is_empty() {
+    l.set_drop0_key(key)
     l.drop0_fn = f
   } else {
     self.drops_mut().push((key, f))
@@ -1892,8 +2073,8 @@ fn Node::drop_push(self : Node, key : Int, f : () -> Unit) -> Unit {
 ///|
 /// The drop kept by `key` let go of (none run): whether one was.
 fn NodeLife::drop_remove(self : NodeLife, key : Int) -> Bool {
-  if self.drop0_key == key && key >= 0 {
-    self.drop0_key = -1
+  if key >= 0 && self.drop0_key() == key {
+    self.set_drop0_key(-1)
     self.drop0_fn = come_off_none
     return true
   }
@@ -1909,13 +2090,13 @@ fn NodeLife::drop_remove(self : NodeLife, key : Int) -> Bool {
 ///|
 /// How many drops it keeps (its first and the rest).
 fn NodeLife::drops_count(self : NodeLife) -> Int {
-  self.drops.length() + (if self.drop0_key >= 0 { 1 } else { 0 })
+  self.drops.length() + (if self.drop0_key() >= 0 { 1 } else { 0 })
 }
 
 ///|
 /// Its drops run in the order kept (its first, then the rest); the life is let go of by then (Node::let_go_life).
 fn NodeLife::drops_run(self : NodeLife) -> Unit {
-  if self.drop0_key >= 0 {
+  if self.drop0_key() >= 0 {
     (self.drop0_fn)()
   }
   for d in self.drops { (d.1)() }
@@ -2086,13 +2267,16 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.drawn_box.2.to_bits() == 0L &&
   self.drawn_box.3.to_bits() == 0L &&
   self.left_at.to_bits() == motion_left_at_none_bits &&
-  self.scroll_off is Option::None
+  self.scroll_off is Option::None &&
+  self.la.to_bits() == motion_one_bits &&
+  self.unwalked_drag == motion_unwalked_drag_new
 }
 
 ///|
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
-  self.drop0_key == -1 &&
+  (self.meta & node_life_owned_bit.lnot()) == 0L &&
+  self.drop0_key() == -1 &&
   physical_equal(self.drop0_fn, come_off_none) &&
   self.drops.length() == 0 &&
   self.drop_next() == 0 &&
@@ -2101,7 +2285,8 @@ fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
   self.props.length() == 0 &&
   self.prop_mask_lo == 0L &&
   self.prop_mask_hi == 0L &&
-  physical_equal(self.extra, no_node_life_extra)
+  physical_equal(self.extra, no_node_life_extra) &&
+  self.owner is Option::None
 }
 
 ///|
@@ -2306,7 +2491,7 @@ fn shared_defaults_mended() -> String {
     // shared too, put back before the life that reads it)
     no_life_callbacks.truncate(0)
     no_node_life_extra.mend_from(NodeLifeExtra::new())
-    no_node_life.mend_from(NodeLife::{ ..NodeLife::new(), meta: pack_i32_pair(0, -1) })
+    no_node_life.mend_from(NodeLife::{ ..NodeLife::new(), meta: 0L })
     out.push("life")
   }
   if no_look_image.owned || !no_look_image.holds_defaults() {
@@ -3074,69 +3259,69 @@ fn Node::set_near_rest(self : Node, v : Double) -> Unit {
 // ---------------------------------------------------------------------------------------------------------------
 
 ///|
-fn Node::set_look_adaptive_ink(self : Node, v : Bool) -> Unit {
+fn Node::set_look_adaptive_ink(self : Node, t : Tree, v : Bool) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.adaptive_ink {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().adaptive_ink = v
   }
 }
 
 ///|
-fn Node::set_look_alpha(self : Node, v : Double) -> Unit {
+fn Node::set_look_alpha(self : Node, t : Tree, v : Double) -> Unit {
   let l = self.look
   if l.owned() {
     l.alpha = v
   } else if v.to_bits() != l.alpha.to_bits() {
     if v.to_bits() == look_alpha_one_bits || l.alpha.to_bits() == look_alpha_one_bits {
       // (opaque again, or made as opaque as it stays: shared)
-      self.look_share(l.ground, l.ink, l.words_look, l.edge, l.bits, l.radius, v)
+      self.look_share(t, l.ground, l.ink, l.words_look, l.edge, l.bits, l.radius, v)
     } else {
       // (from one part opaque to another, as it fades: its own, written in place each frame, no shared look made each)
-      self.preserve_content()
+      self.preserve_content(t)
       self.look_mut().alpha = v
     }
   }
 }
 
 ///|
-fn Node::set_look_blur(self : Node, v : Double) -> Unit {
+fn Node::set_look_blur(self : Node, t : Tree, v : Double) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.blur {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().blur = v
   }
 }
 
 ///|
-fn Node::set_look_ring_gap_color(self : Node, v : Int64) -> Unit {
+fn Node::set_look_ring_gap_color(self : Node, t : Tree, v : Int64) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring_gap_color {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().ring_gap_color = v
   }
 }
 
 ///|
-fn Node::set_look_ring_inset(self : Node, v : Bool) -> Unit {
+fn Node::set_look_ring_inset(self : Node, t : Tree, v : Bool) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring_inset {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().ring_inset = v
   }
 }
 
 ///|
-fn Node::set_look_group_alpha(self : Node, v : Double) -> Unit {
+fn Node::set_look_group_alpha(self : Node, t : Tree, v : Double) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.group_alpha {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().group_alpha = v
   }
 }
 
 ///|
-fn Node::set_look_clips(self : Node, v : Bool) -> Unit {
+fn Node::set_look_clips(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_clips(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_clips, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_clips, v))
   }
 }
 
@@ -3155,9 +3340,9 @@ fn Node::set_look_content_lens(self : Node, v : paint::ContentLens) -> Unit {
 }
 
 ///|
-fn Node::set_look_corners(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
+fn Node::set_look_corners(self : Node, t : Tree, v : Option[(Double, Double, Double, Double)]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
-    self.preserve_content()
+    self.preserve_content(t)
     let ext = self.look_mut().extra_mut()
     // (where what holds it gives it corners: its own kept apart, drawn again as it gives none)
     match ext.held {
@@ -3173,9 +3358,9 @@ fn Node::set_look_corners(self : Node, v : Option[(Double, Double, Double, Doubl
 }
 
 ///|
-fn Node::set_look_held_corners(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
+fn Node::set_look_held_corners(self : Node, t : Tree, v : Option[(Double, Double, Double, Double)]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
-    self.preserve_content()
+    self.preserve_content(t)
     let ext = self.look_mut().extra_mut()
     let h = ext.held_of()
     ext.held = Some(LookHeld::{ ..h, corners: v })
@@ -3187,9 +3372,9 @@ fn Node::set_look_held_corners(self : Node, v : Option[(Double, Double, Double, 
 }
 
 ///|
-fn Node::set_look_between_rects(self : Node, v : Array[paint::Rect]) -> Unit {
+fn Node::set_look_between_rects(self : Node, t : Tree, v : Array[paint::Rect]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
-    self.preserve_content()
+    self.preserve_content(t)
     let ext = self.look_mut().extra_mut()
     let h = ext.held_of()
     ext.held = Some(LookHeld::{ ..h, between_rects: v })
@@ -3257,20 +3442,20 @@ fn Node::set_look_dy(self : Node, v : Double) -> Unit {
 }
 
 ///|
-fn Node::set_look_edge(self : Node, v : (Double, Int64)) -> Unit {
+fn Node::set_look_edge(self : Node, t : Tree, v : (Double, Int64)) -> Unit {
   let l = self.look
   if l.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     l.edge = v
   } else if v.0.to_bits() != l.edge.0.to_bits() || v.1 != l.edge.1 {
-    self.look_share(l.ground, l.ink, l.words_look, v, l.bits, l.radius, l.alpha)
+    self.look_share(t, l.ground, l.ink, l.words_look, v, l.bits, l.radius, l.alpha)
   }
 }
 
 ///|
-fn Node::set_look_ellipsis_past(self : Node, v : Bool) -> Unit {
+fn Node::set_look_ellipsis_past(self : Node, t : Tree, v : Bool) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ellipsis_past {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().ellipsis_past = v
   }
 }
@@ -3300,37 +3485,37 @@ fn Node::set_look_fades_past_in(self : Node, v : Option[NodeId]) -> Unit {
 }
 
 ///|
-fn Node::set_look_focus_ring(self : Node, v : Option[(Double, Double, Int64)]) -> Unit {
+fn Node::set_look_focus_ring(self : Node, t : Tree, v : Option[(Double, Double, Int64)]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().focus_ring = v
   }
 }
 
 ///|
-fn Node::set_look_glass(self : Node, v : Option[paint::Glass]) -> Unit {
+fn Node::set_look_glass(self : Node, t : Tree, v : Option[paint::Glass]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().glass = v
   }
 }
 
 ///|
-fn Node::set_look_glyphs_said(self : Node, v : Int) -> Unit {
+fn Node::set_look_glyphs_said(self : Node, t : Tree, v : Int) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.glyphs_said {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().glyphs_said = v
   }
 }
 
 ///|
-fn Node::set_look_ground(self : Node, v : Int64) -> Unit {
+fn Node::set_look_ground(self : Node, t : Tree, v : Int64) -> Unit {
   let l = self.look
   if l.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     l.ground = v
   } else if v != l.ground {
-    self.look_share(v, l.ink, l.words_look, l.edge, l.bits, l.radius, l.alpha)
+    self.look_share(t, v, l.ink, l.words_look, l.edge, l.bits, l.radius, l.alpha)
   }
 }
 
@@ -3342,50 +3527,50 @@ fn Node::set_look_ground_drawn(self : Node, v : GroundShape) -> Unit {
 }
 
 ///|
-fn Node::set_look_ground_over(self : Node, v : Int64) -> Unit {
+fn Node::set_look_ground_over(self : Node, t : Tree, v : Int64) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.extra_part.ground_over = v
   } else if v != 0L {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().ground_over = v
   } else if self.look.owned() {
     // (as it was where its look was its own: its content kept, though nothing changes)
-    self.preserve_content()
+    self.preserve_content(t)
   }
 }
 
 ///|
-fn Node::set_look_halo(self : Node, v : (Double, Int64)) -> Unit {
+fn Node::set_look_halo(self : Node, t : Tree, v : (Double, Int64)) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.halo {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().halo = v
   }
 }
 
 ///|
-fn Node::set_look_ink(self : Node, v : Int64) -> Unit {
+fn Node::set_look_ink(self : Node, t : Tree, v : Int64) -> Unit {
   let l = self.look
   if l.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     l.ink = v
   } else if v != l.ink {
-    self.look_share(l.ground, v, l.words_look, l.edge, l.bits, l.radius, l.alpha)
+    self.look_share(t, l.ground, v, l.words_look, l.edge, l.bits, l.radius, l.alpha)
   }
 }
 
 ///|
-fn Node::set_look_lines(self : Node, v : Array[paint::Line]) -> Unit {
+fn Node::set_look_lines(self : Node, t : Tree, v : Array[paint::Line]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().lines = v
   }
 }
 
 ///|
-fn Node::set_look_picture(self : Node, v : Option[pixels::Vector]) -> Unit {
+fn Node::set_look_picture(self : Node, t : Tree, v : Option[pixels::Vector]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().picture = v
   }
 }
@@ -3398,20 +3583,20 @@ fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
 }
 
 ///|
-fn Node::set_look_radius(self : Node, v : Double) -> Unit {
+fn Node::set_look_radius(self : Node, t : Tree, v : Double) -> Unit {
   let l = self.look
   if l.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     l.radius = v
   } else if v.to_bits() != l.radius.to_bits() {
-    self.look_share(l.ground, l.ink, l.words_look, l.edge, l.bits, v, l.alpha)
+    self.look_share(t, l.ground, l.ink, l.words_look, l.edge, l.bits, v, l.alpha)
   }
 }
 
 ///|
-fn Node::set_look_rects(self : Node, v : Array[paint::Rect]) -> Unit {
+fn Node::set_look_rects(self : Node, t : Tree, v : Array[paint::Rect]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
-    self.preserve_content()
+    self.preserve_content(t)
     let ext = self.look_mut().extra_mut()
     // (where it draws lines between what it lays out: its own kept apart, the lines after them)
     match ext.held {
@@ -3425,17 +3610,17 @@ fn Node::set_look_rects(self : Node, v : Array[paint::Rect]) -> Unit {
 }
 
 ///|
-fn Node::set_look_ring(self : Node, v : (Double, Double, Int64)) -> Unit {
+fn Node::set_look_ring(self : Node, t : Tree, v : (Double, Double, Int64)) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().ring = v
   }
 }
 
 ///|
-fn Node::set_look_runs(self : Node, v : Array[text::Run]) -> Unit {
+fn Node::set_look_runs(self : Node, t : Tree, v : Array[text::Run]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().runs = v
   }
 }
@@ -3456,49 +3641,49 @@ fn runs_drawn_allowed(ext : LookExtra) -> Bool {
 }
 
 ///|
-fn Node::set_look_runs_drawn(self : Node, v : Option[Array[text::Run]]) -> Unit {
+fn Node::set_look_runs_drawn(self : Node, t : Tree, v : Option[Array[text::Run]]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().runs_drawn = v
   }
 }
 
 ///|
-fn Node::set_look_runs_look(self : Node, v : RunsLook) -> Unit {
+fn Node::set_look_runs_look(self : Node, t : Tree, v : RunsLook) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_look {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().runs_look = v
   }
 }
 
 ///|
-fn Node::set_look_runs_marks(self : Node, v : Array[RunsMark]) -> Unit {
+fn Node::set_look_runs_marks(self : Node, t : Tree, v : Array[RunsMark]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().runs_marks = v
   }
 }
 
 ///|
-fn Node::set_look_runs_picked(self : Node, v : (Int, Int)) -> Unit {
+fn Node::set_look_runs_picked(self : Node, t : Tree, v : (Int, Int)) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_picked {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().runs_picked = v
   }
 }
 
 ///|
-fn Node::set_look_runs_picked_ink(self : Node, v : Int64) -> Unit {
+fn Node::set_look_runs_picked_ink(self : Node, t : Tree, v : Int64) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_picked_ink {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().runs_picked_ink = v
   }
 }
 
 ///|
-fn Node::set_look_runs_pressed(self : Node, v : Int) -> Unit {
+fn Node::set_look_runs_pressed(self : Node, t : Tree, v : Int) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_pressed {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().runs_pressed = v
   }
 }
@@ -3532,17 +3717,17 @@ fn Node::set_look_scale_shift(self : Node, v : Double) -> Unit {
 }
 
 ///|
-fn Node::set_look_shadow(self : Node, v : (Double, Double, Int64)) -> Unit {
+fn Node::set_look_shadow(self : Node, t : Tree, v : (Double, Double, Int64)) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.shadow {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().shadow = v
   }
 }
 
 ///|
-fn Node::set_look_shapes(self : Node, v : Array[paint::Shape]) -> Unit {
+fn Node::set_look_shapes(self : Node, t : Tree, v : Array[paint::Shape]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().shapes = v
   }
 }
@@ -3569,54 +3754,54 @@ fn Node::set_look_sy(self : Node, v : Double) -> Unit {
 }
 
 ///|
-fn Node::set_look_tint(self : Node, v : Int64) -> Unit {
+fn Node::set_look_tint(self : Node, t : Tree, v : Int64) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.tint {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().tint = v
   }
 }
 
 ///|
-fn Node::set_look_turn(self : Node, v : Double) -> Unit {
+fn Node::set_look_turn(self : Node, t : Tree, v : Double) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.turn {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().turn = v
   }
 }
 
 ///|
-fn Node::set_look_turn_drawn(self : Node, v : Bool) -> Unit {
+fn Node::set_look_turn_drawn(self : Node, t : Tree, v : Bool) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.turn_drawn {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().turn_drawn = v
   }
 }
 
 ///|
-fn Node::set_look_words(self : Node, v : String) -> Unit {
+fn Node::set_look_words(self : Node, t : Tree, v : String) -> Unit {
   if self.words == v {
     return
   }
-  self.preserve_content()
+  self.preserve_content(t)
   self.words = v
 }
 
 ///|
-fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_breaks(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_breaks(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_words_breaks, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_words_breaks, v))
   }
 }
 
 ///|
-fn Node::set_look_words_inset(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_inset(self : Node, t : Tree, v : Bool) -> Unit {
   if self.draw_flag(node_words_inset) == v {
     return
   }
-  self.preserve_content()
+  self.preserve_content(t)
   // (kept in its flags, no Look made for it: written into its own Look only where it has one, Node::look_mut)
   self.set_draw_flag(node_words_inset, v)
   if self.look.owned() {
@@ -3632,107 +3817,107 @@ fn Node::words_framed(self : Node) -> Bool {
 }
 
 ///|
-fn Node::set_look_words_middle(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_middle(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_middle(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_words_middle, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_words_middle, v))
   }
 }
 
 ///|
-fn Node::set_look_words_rtl(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_rtl(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_rtl(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_words_rtl, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_words_rtl, v))
   }
 }
 
 ///|
-fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_center(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_center(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_words_center, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_words_center, v))
   }
 }
 
 ///|
-fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
+fn Node::set_look_words_drawn(self : Node, t : Tree, v : Option[String]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.extra_part.words_drawn = v
   } else if v is Some(_) {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look_mut().extra_mut().words_drawn = v
   } else if self.look.owned() {
     // (as it was where its look was its own: its content kept, though nothing changes)
-    self.preserve_content()
+    self.preserve_content(t)
   }
 }
 
 ///|
-fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
+fn Node::set_look_words_look(self : Node, t : Tree, v : WordsLook) -> Unit {
   let l = self.look
   if l.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     l.words_look = v
   } else if !words_look_eq(v, l.words_look) {
-    self.look_share(l.ground, l.ink, v, l.edge, l.bits, l.radius, l.alpha)
+    self.look_share(t, l.ground, l.ink, v, l.edge, l.bits, l.radius, l.alpha)
   }
 }
 
 ///|
-fn Node::set_look_words_trim(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_trim(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_trim(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_words_trim, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_words_trim, v))
   }
 }
 
 ///|
-fn Node::set_look_words_optical_ink(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_optical_ink(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_optical_ink(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_words_optical_ink, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_words_optical_ink, v))
   }
 }
 
 ///|
-fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
+fn Node::set_look_words_optical(self : Node, t : Tree, v : Bool) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_optical(v)
   } else {
-    self.look_share_bits(look_bits_with(self.look.bits, look_words_optical, v))
+    self.look_share_bits(t, look_bits_with(self.look.bits, look_words_optical, v))
   }
 }
 
 ///|
-fn Node::set_look_words_face(self : Node, v : Int) -> Unit {
+fn Node::set_look_words_face(self : Node, t : Tree, v : Int) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_face(v)
   } else {
-    self.look_share_bits(pack_set_hi(self.look.bits, v))
+    self.look_share_bits(t, pack_set_hi(self.look.bits, v))
   }
 }
 
 ///|
-fn Node::set_look_words_tabular(self : Node, v : Option[Bool]) -> Unit {
+fn Node::set_look_words_tabular(self : Node, t : Tree, v : Option[Bool]) -> Unit {
   if self.look.owned() {
-    self.preserve_content()
+    self.preserve_content(t)
     self.look.set_words_tabular(v)
   } else {
-    self.look_share_bits(look_bits_tabular(self.look.bits, v))
+    self.look_share_bits(t, look_bits_tabular(self.look.bits, v))
   }
 }
 
@@ -3973,19 +4158,21 @@ fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
   self.drawn_box = d.drawn_box
   self.left_at = d.left_at
   self.scroll_off = d.scroll_off
+  self.la = d.la
+  self.unwalked_drag = d.unwalked_drag
 }
 
 ///|
 fn NodeLife::mend_from(self : NodeLife, d : NodeLife) -> Unit {
   self.meta = d.meta
   self.prop0_stop = d.prop0_stop
-  self.drop0_key = d.drop0_key
   self.drop0_fn = d.drop0_fn
   self.drops = d.drops
   self.props = d.props
   self.prop_mask_lo = d.prop_mask_lo
   self.prop_mask_hi = d.prop_mask_hi
   self.extra = d.extra
+  self.owner = d.owner
 }
 
 ///|

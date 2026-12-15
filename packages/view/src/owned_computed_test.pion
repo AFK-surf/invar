@@ -30,7 +30,7 @@ test "owned computed: made and read untracked as a shown view is made, let go as
   })
   t.frame(200.0, 200.0, now=0.0)
   owned_computed_check(read == [2], "read as the view is made")
-  owned_computed_check(t.nodes[shown_ids[0].at].owner is Some(_), "the view's owner is made for the computed")
+  owned_computed_check(t.nodes[shown_ids[0].at].owner() is Some(_), "the view's owner is made for the computed")
   let with_view = (signals::live_node_count(), signals::live_link_count())
   shown.set(false)
   t.frame(200.0, 200.0, now=16.0)
@@ -56,7 +56,7 @@ test "owned computed: View::memo makes no owner for its view" {
     })
   })
   t.frame(200.0, 200.0, now=0.0)
-  owned_computed_check(t.nodes[ids[0].at].owner is None, "View::memo keeps its computed by hand: no owner made")
+  owned_computed_check(t.nodes[ids[0].at].owner() is None, "View::memo keeps its computed by hand: no owner made")
   t.dispose()
 }
 
@@ -72,6 +72,6 @@ test "owned computed: View::memo_by makes no owner for its view" {
     })
   })
   t.frame(200.0, 200.0, now=0.0)
-  owned_computed_check(t.nodes[ids[0].at].owner is None, "View::memo_by keeps its computed by hand: no owner made")
+  owned_computed_check(t.nodes[ids[0].at].owner() is None, "View::memo_by keeps its computed by hand: no owner made")
   t.dispose()
 }

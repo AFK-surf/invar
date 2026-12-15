@@ -40,17 +40,20 @@ test "bound nodelife compact: Bound and NodeLife are seven fields each (a litera
   }
   debug_assert(b.at() == -1 && b.pointer_pass() == -1 && b.flags == 0, "bound literal")
   let l : NodeLife = NodeLife::{
-    meta: pack_i32_pair(1, -1),
+    meta: node_life_meta_new,
     prop0_stop: bound_once_stop,
-    drop0_key: -1,
     drop0_fn: come_off_none,
     drops: no_life_callbacks,
     props: no_life_callbacks,
     prop_mask_lo: 0L,
     prop_mask_hi: 0L,
     extra: no_node_life_extra,
+    owner: Option::None,
   }
-  debug_assert(l.owned() && l.drop_next() == 0 && l.prop0_ord() == -1 && l.holds_defaults(), "life literal")
+  debug_assert(
+    l.owned() && l.drop_next() == 0 && l.prop0_ord() == -1 && l.drop0_key() == -1 && l.holds_defaults(),
+    "life literal",
+  )
 }
 
 test "bound nodelife compact: a binding's at and pointer pass round-trip apart, its seven flags too" {
@@ -100,27 +103,52 @@ test "bound nodelife compact: a binding's at and pointer pass round-trip apart, 
   debug_assert(bound_gone.at() == -1 && bound_gone.pointer_pass() == -1 && bound_gone.flags == 0, "bound_gone")
 }
 
-test "bound nodelife compact: a life's owned bit, drop key and first property round-trip apart" {
-  let ords = [-1, 0, 63, 64, 127, 200, bnc_int_max]
-  let drops = [0, 1, 2, 1000, 1073741823, bnc_int_max]
+test "bound nodelife compact: a life's owned bit, first property, next drop key and first drop key round-trip apart" {
+  let ords = [-1, 0, 1, 63, 64, 127, 128, 200, node_life_prop0_max]
+  let drops = [0, 1, 2, 1000, 0x3FFFFFF, 0x7FFFFFE, 0x7FFFFFF]
+  let keys = [-1, 0, 1, 77, 0x7FFFFFE, 0x7FFFFFF]
   for owned in [true, false] {
     for d in drops {
       for o in ords {
-        let l = NodeLife::new()
-        if !owned {
-          l.meta = pack_i32_pair(0, -1)
+        for k in keys {
+          let l = NodeLife::new()
+          if !owned {
+            l.meta = 0L
+          }
+          l.set_drop_next(d)
+          l.set_prop0_ord(o)
+          l.set_drop0_key(k)
+          debug_assert(
+            l.owned() == owned && l.drop_next() == d && l.prop0_ord() == o && l.drop0_key() == k,
+            "owned \{owned} drop \{d} ord \{o} key \{k}",
+          )
+          l.set_prop0_ord(-1)
+          debug_assert(
+            l.owned() == owned && l.drop_next() == d && l.prop0_ord() == -1 && l.drop0_key() == k,
+            "ord freed keeps the rest",
+          )
+          l.set_drop0_key(-1)
+          debug_assert(
+            l.owned() == owned && l.drop_next() == d && l.prop0_ord() == -1 && l.drop0_key() == -1,
+            "first drop freed keeps the rest",
+          )
+          l.set_drop_next(0)
+          debug_assert(l.owned() == owned && l.drop_next() == 0 && l.meta == (if owned { 1L } else { 0L }), "all reset")
         }
-        l.set_drop_next(d)
-        l.set_prop0_ord(o)
-        debug_assert(l.owned() == owned && l.drop_next() == d && l.prop0_ord() == o, "owned \{owned} drop \{d} ord \{o}")
-        l.set_prop0_ord(-1)
-        debug_assert(l.owned() == owned && l.drop_next() == d && l.prop0_ord() == -1, "ord freed keeps the rest")
-        l.set_drop_next(0)
-        debug_assert(l.owned() == owned && l.drop_next() == 0 && l.prop0_ord() == -1, "drop reset keeps the rest")
       }
     }
   }
+  // (counted past its 27 bits the next drop key starts again from 0, nothing spilled into the first drop's key)
+  let l = NodeLife::new()
+  l.set_drop0_key(5)
+  l.set_drop_next(0x7FFFFFF + 1)
+  debug_assert(l.drop_next() == 0 && l.drop0_key() == 5 && l.owned(), "drop_next wraps alone")
+  // (an ordinal past what the meta keeps is never taken as the first property: Node::prop_set binds it in `props`)
+  l.set_prop0_ord(node_life_prop0_max + 1)
+  debug_assert(l.prop0_ord() == -1 && l.drop0_key() == 5, "an ordinal past 254 kept as none")
+  debug_assert(no_node_life.meta == 0L && no_node_life.owner is None, "shared: nothing set")
   debug_assert(!no_node_life.owned() && no_node_life.prop0_ord() == -1 && no_node_life.drop_next() == 0, "shared")
+  debug_assert(no_node_life.drop0_key() == -1, "shared: no first drop")
 }
 
 test "bound nodelife compact: one bound property makes no props list and no extra part" {

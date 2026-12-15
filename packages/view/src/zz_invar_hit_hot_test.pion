@@ -677,8 +677,8 @@ test "zero-Content event walks and point_in_input_bounds match Content semantics
   debug_assert(t.claimers_at(50.0, 20.0).is_empty(), "claimers_at returns empty without claims")
   debug_assert(t.taken_over(clip_id.v).length() >= 1, "taken_over finds pressable child drawn after clip")
   // None of those event walks should have forced `n.content` caching on uncached nodes!
-  debug_assert(t.nodes[btn_id.v.at].content is Option::None, "event walks do not materialize/cache n.content")
-  debug_assert(t.nodes[ring_id.v.at].content is Option::None, "topmost_at/node_draws_at do not materialize/cache n.content")
+  debug_assert(t.nodes[btn_id.v.at].content(t) is Option::None, "event walks do not materialize/cache n.content")
+  debug_assert(t.nodes[ring_id.v.at].content(t) is Option::None, "topmost_at/node_draws_at do not materialize/cache n.content")
   t.dispose()
 }
 

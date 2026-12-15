@@ -325,26 +325,26 @@ pub struct NodeLook {
 }
 
 ///|
-/// A node of the pool: one 192-byte slab object, its one-bit marks in `draw_flags` (Node::slot and the others) and its
-/// counts two to a word (Node::inputs_in and the others: zz_invar_node_parts.pion).
+/// A node of the pool: one 160-byte slab object (17 words), its one-bit marks in `draw_flags` (Node::slot and the
+/// others) and its counts two to a word (Node::inputs_in and the others: zz_invar_node_parts.pion). What few nodes hold
+/// is kept apart: the scope it was made in in its life part (Node::owner), how opaque it was placed and where a walk
+/// left it in its motion part under a mark (Node::la, Node::unwalked_from), what it drew as last kept in its tree's
+/// pages (Node::content).
 pub struct Node {
   // (the index of what holds it low (-1: none), its generation high: pack_i32_pair, Node::gen and Node::parent)
   priv mut gen_parent : Int64
   priv mut flex : flex::Node
   priv mut look : Look
   priv mut kids_raw : Array[Int]
-  priv mut owner : Option[signals::ReactiveNode]
   // (two 32-bit counts to a word each, low then high: pack_i32_pair; here how many inputs it holds low, its own index in
   // the pool high, Node::self_at and Node::draw_id)
   priv mut inputs_self_at : Int64
-  priv mut unwalked_drag : Int64
   priv mut revs_ds : Int64
   priv mut revs_wk : Int64
   // (the layout (@flex.Node::laid_out_at) what it holds was last placed by, Tree::walk; and its own said revision)
   priv mut walked_own : Int64
   priv mut lx : Double
   priv mut ly : Double
-  priv mut la : Double
   priv mut lw : Double
   priv mut lh : Double
   // (whether it lives (Node::is_live) one of these marks: node_live)
@@ -352,7 +352,6 @@ pub struct Node {
   // (the words it draws: View::words, "" for none; kept here, not in its Look, so a node that only says words makes no
   // Look of its own)
   priv mut words : String
-  priv mut content : Option[Content]
   // what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
   // as its defaults until then (Node::input: no_node_input), so a node is one slab object of what every node reads;
   // where it is scaled about and how much (Node::ls, Node::lpx, Node::lpy), its drawn box (Node::drawn_box) and since
@@ -405,6 +404,8 @@ pub struct Tree {
   priv key_delegates : collections::OrderedMap[Int, (Int, Option[(Key) -> Bool], Array[(Int, (Key) -> Bool)])]
   priv mut next_key_delegate : Int
   mut nodes : Array[Node]
+  // (what its nodes drew as last kept, by index, in pages of 256 made as first written: Node::content)
+  priv content_pages : Array[Option[FixedArray[Option[Content]]]]
   mut free : Array[Int]
   looks_due : Array[Int]
   places_due : Array[Int]
@@ -1117,6 +1118,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     key_delegates: collections::ordered_map_new(),
     next_key_delegate: 0,
     nodes: [],
+    content_pages: [],
     free: [],
     looks_due: [],
     places_due: [],
@@ -1562,11 +1564,11 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     guard at >= 0 && at < maker_nodes.length() else { return Option::None }
     let n = maker_nodes[at]
     guard n.is_live() && n.gen() == gen else { return Option::None }
-    match n.owner {
+    match n.owner() {
       Some(o) => Some(o)
       Option::None => {
         let o = signals::scope_new()
-        n.owner = Some(o)
+        n.set_owner(Some(o))
         Some(o)
       }
     }
@@ -1640,12 +1642,11 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       n.set_look_due(false)
       n.set_place_due(false)
       n.set_placed(false)
-      n.set_unwalked_from(-1)
+      // (its walk and alpha marks wiped with the rest above, its motion part let go with it: Node::let_go_held)
       n.set_walked_gen(-1)
       self.out_set(n, false)
       n.lx = 0.0
       n.ly = 0.0
-      n.la = 1.0
       n.lw = 0.0
       n.lh = 0.0
       n.set_ls(1.0)
@@ -1666,20 +1667,16 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         flex: flex::Node::new_shared(),
         look: default_look,
         kids_raw: no_kids,
-        owner: Option::None,
         inputs_self_at: pack_i32_pair(0, self.nodes.length()),
-        unwalked_drag: pack_i32_pair(-1, 0),
         revs_ds: 0L,
         revs_wk: 0L,
         walked_own: pack_i32_pair(-1, 0),
         lx: 0.0,
         ly: 0.0,
-        la: 1.0,
         lw: 0.0,
         lh: 0.0,
         draw_flags: draw_box_stale | node_live,
         words: "",
-        content: Option::None,
         input: no_node_input,
         motion: no_node_motion,
         life: no_node_life,
@@ -1758,8 +1755,9 @@ fn Tree::owning_pop(self : Tree) -> Unit {
 /// Push node `n`'s owner onto the signal owner stack (lazy when `n.owner` is `None`).
 /// Encodes `(owner_depth << 1) | lazy_bit` to avoid tuple allocation.
 fn View::owning_enter_owner(self : View, n : Node) -> Int {
-  match n.owner {
-    Some(_) => signals::push_owner(n.owner) << 1
+  let owner = n.owner()
+  match owner {
+    Some(_) => signals::push_owner(owner) << 1
     Option::None => {
       let lazy_idx = self.tree.owning_push(self.at, self.gen)
       (signals::push_lazy_owner_opt(self.tree.owner_maker_opt, lazy_idx) << 1) | 1
@@ -2229,7 +2227,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layo
     let (ox, oy) = m.look.extra_part.drawn_off
     x = x + s * (m.lx + sx + ox + (1.0 - m.ls()) * m.lpx())
     y = y + s * (m.ly + sy + oy + (1.0 - m.ls()) * m.lpy())
-    a = a * m.la * (if k < chain.length() - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
+    a = a * m.la() * (if k < chain.length() - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
     s = s * m.ls()
     match m.motion.lift {
       Some(l) => {
@@ -2387,7 +2385,7 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
   // (what of the way up from each is known to hold no reader, by index: each looked at once, not for every node under it)
   let clear : Array[Bool] = Array::make(self.nodes.length(), false)
   self.each_drawn_nodes_in_order(fn(_, _, node_at, _, _, _, _, _, _) {
-    let cid = self.nodes[node_at].drawn_id()
+    let cid = self.nodes[node_at].drawn_id(self)
     let mut i = cid.at
     while !seen && i >= 0 && !clear[i] {
       if collections::ordered_map_contains_mapkey(self.resident_readers, i) && self.resident_visible(i) {
@@ -2794,6 +2792,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.untracked_read_log_clear()
   self.hold_log_clear()
   self.drawn_marks.clear()
+  // (what its nodes drew as last kept: no Content held past the tree)
+  self.content_pages.clear()
   // clear per-slot order revision, parked-slot, portal context-origin, parent-rev, and focus-within chain tables on dispose.
   self.slot_order_revs.clear()
   self.holder_specs.clear()
@@ -5378,7 +5378,7 @@ fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Doub
   n.flex.set_style_padding_pt(l, t, r, b)
   // (whether its words are set in less than its box, Look::words_framed: the one way a node of the tree is padded)
   let inset = l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0
-  n.set_look_words_inset(inset)
+  n.set_look_words_inset(self.tree, inset)
   if inset && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
     self.tree.words_padded_track(self.at)
   }
@@ -5965,7 +5965,7 @@ fn View::apply_clips(self : View, on : Bool, down : Bool) -> Unit {
   let n = self.tree.nodes[self.at]
   n.set_clips_said(on)
   n.set_clips_down(down)
-  n.set_look_clips(on || (n.coming() && !n.motion.come_uncut))
+  n.set_look_clips(self.tree, on || (n.coming() && !n.motion.come_uncut))
   self.tree.soft_min_applied(self.at)
 }
 
@@ -6195,9 +6195,9 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
         let o = order.v
         order.v = o + 1
         let n0 = self.nodes[node_at]
-        let cid = n0.drawn_id()
-        let cw = n0.drawn_w()
-        let ch = n0.drawn_h()
+        let cid = n0.drawn_id(self)
+        let cw = n0.drawn_w(self)
+        let ch = n0.drawn_h(self)
         let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
         if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=false) {
           let takes_own = !(n.points_only() || n.input.extra.hold_only is Some(_))
@@ -6514,7 +6514,7 @@ fn Tree::tucked_bound(self : Tree, tucked : (Int, () -> Double), b : (Double, Do
 
 pub fn View::words_centered(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsCentered, on, .Paint, fn(on) {
-    self.tree.nodes[self.at].set_look_words_center(on)
+    self.tree.nodes[self.at].set_look_words_center(self.tree, on)
     self.words_told()
   })
   self
@@ -6532,7 +6532,7 @@ pub fn View::words_middle(self : View, into on : Live[Bool], loc~ : String = "")
   self.bind(loc=loc, .WordsMiddle, on, .Paint, fn(on) {
     let n = self.tree.nodes[self.at]
     let was = n.look.words_middle()
-    n.set_look_words_middle(on)
+    n.set_look_words_middle(self.tree, on)
     if on && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
       self.tree.words_padded_track(self.at)
     }
@@ -6594,7 +6594,7 @@ pub fn Tree::words_frame(self : Tree, id : NodeId) -> (Double, Double, Double, D
 /// again, nothing laid out again; not View::clips.
 
 pub fn View::ellipsis_past(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .EllipsisPast, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_ellipsis_past(on) })
+  self.bind(loc=loc, .EllipsisPast, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_ellipsis_past(self.tree, on) })
   self
 }
 
@@ -6606,7 +6606,7 @@ pub fn View::ellipsis_past(self : View, into on : Live[Bool], loc~ : String = ""
 /// in it, its curves not cut again. Paint's.
 
 pub fn View::picture(self : View, into picture : Live[Option[pixels::Vector]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Picture, picture, .Paint, fn(p) { self.tree.nodes[self.at].set_look_picture(p) })
+  self.bind(loc=loc, .Picture, picture, .Paint, fn(p) { self.tree.nodes[self.at].set_look_picture(self.tree, p) })
   self
 }
 
@@ -6624,7 +6624,7 @@ pub fn View::ground(self : View, into ink : Live[Int64], loc~ : String = "") -> 
       }
       let mode = self.bind_is_begin(.Ground, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_ground(k)
+        self.tree.nodes[self.at].set_look_ground(self.tree, k)
         self.bind_is_finish(.Ground, .Paint, mode)
       }
       return self
@@ -6646,7 +6646,7 @@ pub fn View::ground(self : View, into ink : Live[Int64], loc~ : String = "") -> 
       } else {
         ink
       }
-      self.bind(loc=loc, .Ground, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ground(k) })
+      self.bind(loc=loc, .Ground, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ground(self.tree, k) })
     }
   }
   self
@@ -6684,7 +6684,7 @@ pub fn View::ground_over(self : View, into ink : Live[Int64], loc~ : String = ""
   } else {
     ink
   }
-  self.bind(loc=loc, .GroundOver, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ground_over(k) })
+  self.bind(loc=loc, .GroundOver, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ground_over(self.tree, k) })
   self
 }
 
@@ -6773,7 +6773,7 @@ pub fn Tree::lit_row_state(self : Tree, id : NodeId) -> (Bool, Bool, Bool) {
 /// they are drawn in (View::tint).
 
 pub fn View::shapes(self : View, into shapes : Live[Array[paint::Shape]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Shapes, shapes, .Paint, fn(s) { self.tree.nodes[self.at].set_look_shapes(s) })
+  self.bind(loc=loc, .Shapes, shapes, .Paint, fn(s) { self.tree.nodes[self.at].set_look_shapes(self.tree, s) })
   self
 }
 
@@ -6782,7 +6782,7 @@ pub fn View::shapes(self : View, into shapes : Live[Array[paint::Shape]], loc~ :
 /// their outlines worked out again.
 
 pub fn View::tint(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Tint, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_tint(k) })
+  self.bind(loc=loc, .Tint, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_tint(self.tree, k) })
   self
 }
 
@@ -6794,11 +6794,11 @@ pub fn View::radius(self : View, into r : Live[Double], loc~ : String = "") -> V
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Radius, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_radius(v)
+        self.tree.nodes[self.at].set_look_radius(self.tree, v)
         self.bind_is_finish(.Radius, .Paint, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Radius, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_radius(r) })
+    Live::By(_) => self.bind(loc=loc, .Radius, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_radius(self.tree, r) })
   }
   self
 }
@@ -6808,7 +6808,7 @@ pub fn View::radius(self : View, into r : Live[Double], loc~ : String = "") -> V
 /// may be four (@ui.Radius::Corners): its ground's, its glass's, its edge's and its cut's (View::clips): paint's.
 
 pub fn View::corners(self : View, into corners : Live[Option[(Double, Double, Double, Double)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Corners, corners, .Paint, fn(k) { self.tree.nodes[self.at].set_look_corners(k) })
+  self.bind(loc=loc, .Corners, corners, .Paint, fn(k) { self.tree.nodes[self.at].set_look_corners(self.tree, k) })
   self
 }
 
@@ -6831,7 +6831,7 @@ pub fn View::corners_said(self : View) -> (Double, Double, Double, Double) {
 /// once at that moment.
 pub fn View::corners_drawn(self : View) -> (Double, Double, Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
-  match n.content {
+  match n.content(self.tree) {
     Some(c) => c.corners.unwrap_or((c.radius, c.radius, c.radius, c.radius))
     None => self.corners_said()
   }
@@ -6843,7 +6843,7 @@ pub fn View::corners_drawn(self : View) -> (Double, Double, Double, Double) {
 
 pub fn View::edge(self : View, into e : Live[(Double, Int64)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Edge, e, .Paint, fn(e) {
-    self.tree.nodes[self.at].set_look_edge(e)
+    self.tree.nodes[self.at].set_look_edge(self.tree, e)
     self.tree.soft_min_applied(self.at)
   })
   self
@@ -7091,7 +7091,7 @@ pub fn Tree::magnifies_of(self : Tree, id : NodeId) -> Option[(Double, Double, D
 /// outside its clip, concentric with its own corners: paint's.
 
 pub fn View::ring(self : View, into r : Live[(Double, Double, Int64)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Ring, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_ring(r) })
+  self.bind(loc=loc, .Ring, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_ring(self.tree, r) })
   self
 }
 
@@ -7100,7 +7100,7 @@ pub fn View::ring(self : View, into r : Live[(Double, Double, Int64)], loc~ : St
 /// signal cell needed when said `Is(...)`; `width < 0` uses the host theme's `focus_w`, `focus_gap` and `focus`: paint's.
 
 pub fn View::focus_ring(self : View, into r : Live[Option[(Double, Double, Int64)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .FocusRing, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_focus_ring(r) })
+  self.bind(loc=loc, .FocusRing, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_focus_ring(self.tree, r) })
   self
 }
 
@@ -7115,7 +7115,7 @@ pub fn View::focus_ring_theme(self : View, loc~ : String = "") -> View {
 /// Optional solid fill colour (`0xRRGGBBAAL`, `0L` = transparent) for the concentric gap band between the node's
 /// edge and its `View::ring` / `View::focus_ring` stroke, giving WCAG dual-contrast focus rings over any surface.
 pub fn View::ring_gap_color(self : View, into color : Live[Int64], loc~ : String = "") -> View {
-  self.bind(loc=loc, .RingGapColor, color, .Paint, fn(c) { self.tree.nodes[self.at].set_look_ring_gap_color(c) })
+  self.bind(loc=loc, .RingGapColor, color, .Paint, fn(c) { self.tree.nodes[self.at].set_look_ring_gap_color(self.tree, c) })
   self
 }
 
@@ -7124,7 +7124,7 @@ pub fn View::ring_gap_color(self : View, into color : Live[Int64], loc~ : String
 /// own bounds instead of expanding outward, preventing tight parent clips (table rows, clipped lists) from cutting off
 /// focus rings.
 pub fn View::ring_inset(self : View, into inset : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .RingInset, inset, .Paint, fn(v) { self.tree.nodes[self.at].set_look_ring_inset(v) })
+  self.bind(loc=loc, .RingInset, inset, .Paint, fn(v) { self.tree.nodes[self.at].set_look_ring_inset(self.tree, v) })
   self
 }
 
@@ -7136,7 +7136,7 @@ pub fn View::ring_inset(self : View, into inset : Live[Bool], loc~ : String = ""
 /// done draws the frame again), which of the two decided then: paint's.
 
 pub fn View::image(self : View, into image : Live[Option[(String, String, Int)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, Prop::Image, image, .Paint, fn(i) { self.tree.nodes[self.at].image_mut().image = i })
+  self.bind(loc=loc, Prop::Image, image, .Paint, fn(i) { self.tree.nodes[self.at].image_mut(self.tree).image = i })
   self
 }
 
@@ -7145,7 +7145,7 @@ pub fn View::image(self : View, into image : Live[Option[(String, String, Int)]]
 /// for as tall (an old view's FitCover: a face, a mark put up); else, as said none, filling it; paint's.
 
 pub fn View::image_covers(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageCover, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_cover = on })
+  self.bind(loc=loc, .ImageCover, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut(self.tree).image_cover = on })
   self
 }
 
@@ -7156,7 +7156,7 @@ pub fn View::image_covers(self : View, into on : Live[Bool], loc~ : String = "")
 /// what the box shows of it, its box the picture drawn; None, as View::image_covers says. Said, it covers it whatever else is said. Paint's.
 
 pub fn View::image_covers_at(self : View, into at : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageCoverAt, at, .Paint, fn(at) { self.tree.nodes[self.at].image_mut().image_cover_at = at })
+  self.bind(loc=loc, .ImageCoverAt, at, .Paint, fn(at) { self.tree.nodes[self.at].image_mut(self.tree).image_cover_at = at })
   self
 }
 
@@ -7166,7 +7166,7 @@ pub fn View::image_covers_at(self : View, into at : Live[Option[(Double, Double)
 /// filling it; covering it said too, covering it. Paint's.
 
 pub fn View::image_contains(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageContain, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_contain = on })
+  self.bind(loc=loc, .ImageContain, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut(self.tree).image_contain = on })
   self
 }
 
@@ -7175,7 +7175,7 @@ pub fn View::image_contains(self : View, into on : Live[Bool], loc~ : String = "
 /// Ctx::image's `fade`), as it changes; else, as said none, there at once once it is; paint's.
 
 pub fn View::image_fades(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageFade, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_fade = on })
+  self.bind(loc=loc, .ImageFade, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut(self.tree).image_fade = on })
   self
 }
 
@@ -7185,7 +7185,7 @@ pub fn View::image_fades(self : View, into on : Live[Bool], loc~ : String = "") 
 /// where it goes, its decode for that room asked for as it sets out; paint's.
 
 pub fn View::image_for(self : View, into room : Live[(Double, Double)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageFor, room, .Paint, fn(r) { self.tree.nodes[self.at].image_mut().image_for = r })
+  self.bind(loc=loc, .ImageFor, room, .Paint, fn(r) { self.tree.nodes[self.at].image_mut(self.tree).image_for = r })
   self
 }
 
@@ -7197,7 +7197,7 @@ pub fn View::image_for(self : View, into room : Live[(Double, Double)], loc~ : S
 /// View::image_covers_at says so (a still of other proportions than the rect cut, never stretched to it). Paint's.
 
 pub fn View::image_in(self : View, into at : Live[Option[((Double, Double, Double, Double), Int64)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageIn, at, .Paint, fn(i) { self.tree.nodes[self.at].image_mut().image_in = i })
+  self.bind(loc=loc, .ImageIn, at, .Paint, fn(i) { self.tree.nodes[self.at].image_mut(self.tree).image_in = i })
   self
 }
 
@@ -7206,7 +7206,7 @@ pub fn View::image_in(self : View, into at : Live[Option[((Double, Double, Doubl
 /// What it frosts is what the frame drew under it, wherever it is composed (its capture told as the frame is).
 
 pub fn View::glass(self : View, into g : Live[Option[paint::Glass]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Glass, g, .Paint, fn(g) { self.tree.nodes[self.at].set_look_glass(g) })
+  self.bind(loc=loc, .Glass, g, .Paint, fn(g) { self.tree.nodes[self.at].set_look_glass(self.tree, g) })
   self
 }
 
@@ -7219,7 +7219,7 @@ pub fn View::glass(self : View, into g : Live[Option[paint::Glass]], loc~ : Stri
 ///   fill) to inherit the enclosing capsule's adaptive state while shielding descendants beneath an opaque ground.
 
 pub fn View::adaptive_ink(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .AdaptiveInk, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_adaptive_ink(on) })
+  self.bind(loc=loc, .AdaptiveInk, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_adaptive_ink(self.tree, on) })
   self
 }
 
@@ -7235,7 +7235,7 @@ pub fn View::alpha(self : View, into a : Live[Double], loc~ : String = "") -> Vi
       }
       let mode = self.bind_is_begin(Prop::Alpha, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_alpha(v)
+        self.tree.nodes[self.at].set_look_alpha(self.tree, v)
         self.bind_is_finish(Prop::Alpha, Phase::Place, mode)
       }
     }
@@ -7257,7 +7257,7 @@ pub fn View::alpha(self : View, into a : Live[Double], loc~ : String = "") -> Vi
           }
         }
         v
-      }), Phase::Place, fn(a) { self.tree.nodes[self.at].set_look_alpha(a) })
+      }), Phase::Place, fn(a) { self.tree.nodes[self.at].set_look_alpha(self.tree, a) })
     }
   }
   self
@@ -7416,7 +7416,7 @@ pub fn View::carries_until(self : View, ends : () -> Double) -> View {
 /// from its top left, each in its own colour and corner radii): paint's.
 
 pub fn View::rects(self : View, into rects : Live[Array[paint::Rect]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Rects, rects, .Paint, fn(r) { self.tree.nodes[self.at].set_look_rects(r) })
+  self.bind(loc=loc, .Rects, rects, .Paint, fn(r) { self.tree.nodes[self.at].set_look_rects(self.tree, r) })
   self
 }
 
@@ -7425,7 +7425,7 @@ pub fn View::rects(self : View, into rects : Live[Array[paint::Rect]], loc~ : St
 /// own colour, as far along as it says), as an old view's box draws them (Ctx::lines): paint's.
 
 pub fn View::lines(self : View, into lines : Live[Array[paint::Line]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Lines, lines, .Paint, fn(l) { self.tree.nodes[self.at].set_look_lines(l) })
+  self.bind(loc=loc, .Lines, lines, .Paint, fn(l) { self.tree.nodes[self.at].set_look_lines(self.tree, l) })
   self
 }
 
@@ -7441,8 +7441,8 @@ pub fn View::turn(self : View, into r : Live[Double], drawn? : Bool, loc~ : Stri
 
   self.bind(loc=loc, .Turn, r, .Place, fn(r) {
     let n = self.tree.nodes[self.at]
-    n.set_look_turn(r)
-    n.set_look_turn_drawn(drawn)
+    n.set_look_turn(self.tree, r)
+    n.set_look_turn_drawn(self.tree, drawn)
   })
   self
 }
@@ -9515,12 +9515,12 @@ fn View::apply_words(self : View, s : String) -> Unit {
   let tree = self.tree
   let at = self.at
   let nd = tree.nodes[at]
-  nd.set_look_words(s)
+  nd.set_look_words(self.tree, s)
   if nd.words_framed() && s != "" {
     tree.words_padded_track(at)
   }
   if !nd.look.extra_part.runs.is_empty() {
-    nd.set_look_runs(no_text_runs)
+    nd.set_look_runs(self.tree, no_text_runs)
   }
   // (on one line in a column: no wider than it, Tree::capped_applied)
   tree.capped_applied(at)
@@ -9575,25 +9575,25 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
 fn View::words_setup(self : View, n : Node, ink : Int64, look : WordsLook, optical : Bool, trim : Bool, optical_ink : Bool) -> Unit {
   let l = n.look
   if l.owned() {
-    n.set_look_ink(ink)
-    n.set_look_words_look(look)
+    n.set_look_ink(self.tree, ink)
+    n.set_look_words_look(self.tree, look)
     if optical {
-      n.set_look_words_optical(true)
+      n.set_look_words_optical(self.tree, true)
     }
     if trim {
-      n.set_look_words_trim(true)
+      n.set_look_words_trim(self.tree, true)
     }
     if optical_ink {
-      n.set_look_words_optical_ink(true)
+      n.set_look_words_optical_ink(self.tree, true)
     }
   } else if physical_equal(l, default_look) && physical_equal(look, words_plain) && !optical && !trim && !optical_ink {
     // (words at their defaults on a node that says nothing else of how it looks: the theme's ink one of the two shared
     // looks, as most words are, read with nothing hashed)
     if ink == ink_theme {
-      n.preserve_content()
+      n.preserve_content(self.tree)
       n.look = theme_ink_look
     } else if ink != 0L {
-      n.set_look_ink(ink)
+      n.set_look_ink(self.tree, ink)
     }
   } else {
     // (a shared look: its ink, words' look and marks taken as one, one look_intern for all of them)
@@ -9609,7 +9609,7 @@ fn View::words_setup(self : View, n : Node, ink : Int64, look : WordsLook, optic
     }
     let same_look = words_look_eq(look, l.words_look)
     if ink != l.ink || bits != l.bits || !same_look {
-      n.look_share(l.ground, ink, if same_look { l.words_look } else { look }, l.edge, bits, l.radius, l.alpha)
+      n.look_share(self.tree, l.ground, ink, if same_look { l.words_look } else { look }, l.edge, bits, l.radius, l.alpha)
     }
   }
   // (read right to left where its direction says so: View::dir)
@@ -9846,7 +9846,7 @@ fn View::runs_pick_owe(self : View, n : Node) -> Unit {
     return
   }
   if n.look.extra_part.runs_picked != (0, 0) {
-    n.set_look_runs_picked((0, 0))
+    n.set_look_runs_picked(self.tree, (0, 0))
     self.tree.bound_marked(self.at, .Paint, moves_hits=false)
   }
   n.set_draw_flag(node_runs_pick_auto, false)
@@ -9939,8 +9939,8 @@ fn View::apply_runs(self : View, rs : Array[text::Run]) -> Unit {
       sb.to_string()
     }
   }
-  nd.set_look_words(words)
-  nd.set_look_runs(rs)
+  nd.set_look_words(self.tree, words)
+  nd.set_look_runs(self.tree, rs)
   if nd.words_framed() && !rs.is_empty() {
     tree.words_padded_track(at)
   }
@@ -10326,9 +10326,9 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
   // Tree::wheel_marks_now), what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
   self.each_drawn_found_nodes_raw(fn(_, _, node_at, cx, cy, _, s, _, _) {
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id()
-    let cw = n0.drawn_w()
-    let ch = n0.drawn_h()
+    let cid = n0.drawn_id(self)
+    let cw = n0.drawn_w(self)
+    let ch = n0.drawn_h(self)
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false, wheel=true) {
       let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
       if n.input.extra.on_wheel is Some(_) ||
@@ -10794,9 +10794,9 @@ fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Nod
     let now = self.logic_said()
     self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, _, s, _, _) {
       let n0 = self.nodes[node_at]
-      let cid = n0.drawn_id()
-      let cw = n0.drawn_w()
-      let ch = n0.drawn_h()
+      let cid = n0.drawn_id(self)
+      let cw = n0.drawn_w(self)
+      let ch = n0.drawn_h(self)
       if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false) {
         let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
         if takes(cid.at) || n.input.extra.on_drag is Some(_) || n.input.on_press is Some(_) || n.input.bit(input_top_row) || n.hosted() {
@@ -11935,7 +11935,7 @@ fn Node::prop_set(self : Node, ord : Int, stop : () -> Unit) -> Unit {
   }
   // (the first bound kept in the life itself: no list, no pair made for a node of one binding)
   let life = self.life_mut()
-  if life.prop0_ord() < 0 {
+  if life.prop0_ord() < 0 && ord >= 0 && ord <= node_life_prop0_max {
     life.set_prop0_ord(ord)
     life.prop0_stop = stop
   } else {
@@ -12570,8 +12570,8 @@ pub fn View::owned_count(self : View) -> Int {
 ///|
 /// The last step before a dead slot enters the free list. Another live box can still hold a reference to the old flex
 /// box until its children are refreshed, so detach its measure and child references before releasing it.
-fn Node::let_go_held(self : Node) -> Unit {
-  self.clear_content()
+fn Node::let_go_held(self : Node, t : Tree) -> Unit {
+  self.clear_content(t)
   self.draw_flags = self.draw_flags & node_held_flags.lnot()
   self.words = ""
   if !physical_equal(self.look, default_look) { self.look = default_look }
@@ -12749,10 +12749,10 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  match n.owner {
+  match n.owner() {
     Some(o) => {
       signals::scope_stop(o)
-      n.owner = Option::None
+      n.set_owner(Option::None)
     }
     Option::None => ()
   }
@@ -12786,7 +12786,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.input.extra.bones != 0L { self.bones_set -= 1 }
   self.drawn_clear_set(n, Option::None)
   self.drag_ended_at(at)
-  n.set_drag_said(n.drag_said() + 1)
+  n.drag_said_let_go()
   // (held: let go of with it, nothing more told it, nothing of it handed to what is made in its place)
   match self.held {
     Some(h) if h.at == at && h.gen == gen => self.held_to(Option::None)
@@ -12813,7 +12813,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.turn_fast_nodes.remove(at)
     self.turn_fast_n = self.turn_fast_nodes.length()
   }
-  n.let_go_held()
+  n.let_go_held(self)
   if !self.flow_held_whole {
     self.flow_held_changed(at)
   }
@@ -12922,10 +12922,10 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  match n.owner {
+  match n.owner() {
     Some(o) => {
       signals::scope_stop(o)
-      n.owner = Option::None
+      n.set_owner(Option::None)
     }
     Option::None => ()
   }
@@ -13573,7 +13573,7 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
   let mut node_touched = has_hook || rest_bit_has(book.sig_bits, at)
   // 1. Pre-order freeze of reactive bindings on `at` (skipped for visible `covered` panes with `freeze_bindings=false`).
   if freeze_bindings {
-    match n.owner {
+    match n.owner() {
       Some(o) =>
       match signals::rest_opt(o, drop_holds=drop_holds) {
         Some(w) => {
@@ -15292,7 +15292,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     n.motion_mut().come_uncut = true
   }
   n.set_come_open_top(open_top)
-  n.set_look_clips(n.motion.clips_said || !n.motion.come_uncut)
+  n.set_look_clips(self.tree, n.motion.clips_said || !n.motion.come_uncut)
   (n.motion.come_off)()
   if n.motion.is_owned() { n.motion.come_off = come_off_none }
   let said = match n.motion.come_said {
@@ -15341,7 +15341,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       // again where it is placed, Tree::place)
       let clips = m.motion.clips_said || (m.coming() && !m.motion.come_uncut)
       if clips != m.look.clips() {
-        m.set_look_clips(clips)
+        m.set_look_clips(self.tree, clips)
         tree.look_marked_at(vat)
       }
       // (what draws its ground by how tall this shows: drawn again by it, View::shown_by)
@@ -15845,7 +15845,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   // (all of what it comes to, the gap before it whole: as its column lays it out from here, whether it is measured
   // again or laid out as it said it is)
   come.come_k = 1.0
-  m.set_look_clips(m.motion.clips_said)
+  m.set_look_clips(tree, m.motion.clips_said)
   // (what is drawn by the way (held_on_way, a pick's place held by it) told it is over: worked out again, whole, even
   // where it never read the clock, its end unmeasured as it was laid out nowhere)
   match m.motion.come_said {
@@ -16880,7 +16880,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     // clear quiet_cycles side-table entry on drain_parked_garbage
     self.quiet_cycles_clear_node(at)
     self.drawn_clear_set(n, Option::None)
-    n.set_drag_said(n.drag_said() + 1)
+    n.drag_said_let_go()
     self.key_delegates.remove(at)
     self.combobox_scope_revs.remove(at)
     if self.node_looks_n > 0 {
@@ -16891,7 +16891,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
       self.turn_fast_nodes.remove(at)
       self.turn_fast_n = self.turn_fast_nodes.length()
     }
-    n.let_go_held()
+    n.let_go_held(self)
     if !self.flow_held_whole {
       self.flow_held_changed(at)
     }
@@ -19172,7 +19172,7 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
     }
   }
   if shown != n.look.words_drawn() {
-    n.set_look_words_drawn(shown)
+    n.set_look_words_drawn(self, shown)
     self.look_marked_at(at)
   }
   let mut shown_runs : Option[Array[text::Run]] = Option::None
@@ -19235,7 +19235,7 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
     }
   }
   if shown_runs != n.look.extra_part.runs_drawn {
-    n.set_look_runs_drawn(shown_runs)
+    n.set_look_runs_drawn(self, shown_runs)
     self.sel_rev = self.sel_rev + 1
     self.look_marked_at(at)
   }
@@ -19338,7 +19338,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   let n_ls = n.ls()
   let n_lpx = n.lpx()
   let n_lpy = n.lpy()
-  let went = !n.placed() || x != n.lx || y != n.ly || a != n.la || s != n_ls || px != n_lpx || py != n_lpy || out != n.out()
+  let went = !n.placed() || x != n.lx || y != n.ly || a != n.la() || s != n_ls || px != n_lpx || py != n_lpy || out != n.out()
   // (first placed, or left out of its row or back in it: what holds it reads out another set, what it holds takes presses
   // otherwise: Tree::said_marked)
   let came = !n.placed() || out != n.out()
@@ -19366,7 +19366,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   !sized &&
   !came &&
   !overlay_moved &&
-  a == n.la &&
+  a == n.la() &&
   s == n_ls &&
   px == n_lpx &&
   py == n_lpy &&
@@ -19376,7 +19376,10 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   n.lx = x
   n.ly = y
   n.record_placed_overlay(n.motion.overlay_dx, n.motion.overlay_dy, w, h, px, py)
-  n.la = a
+  // (opaque and opaque before, as most are: nothing to write, no call made)
+  if a.to_bits() != motion_one_bits || (n.draw_flags & node_alpha_set) != 0L {
+    n.set_la(a)
+  }
   n.lw = w
   n.lh = h
   // (as big as laid out with no motion part of its own: about (0, 0) as said above, nothing to write)
@@ -19441,7 +19444,7 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   } else {
     1
   }
-  n.clear_content()
+  n.clear_content(self)
   n.draw_flags = n.draw_flags | content_ready | (clips_way.to_int64() << content_clips_way_shift)
   n.set_draw_flag(content_draws_any, draws)
   n.set_draw_flag(content_focused, focused)
@@ -19454,13 +19457,13 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
     Some(l) => {
       let base = n.materialize_content(bones, bone_as)
       // Route callbacks can query the tree while the flight geometry is being resolved.
-      n.cache_content(base)
+      n.cache_content(self, base)
       let lifted = self.lifted_content(n, l, base)
       guard n.is_live() && n.gen() == id.gen else { return }
-      n.cache_content(lifted)
+      n.cache_content(self, lifted)
     }
     None => {
-      if bones != 0L { n.cache_content(n.materialize_content(bones, bone_as)) }
+      if bones != 0L { n.cache_content(self, n.materialize_content(bones, bone_as)) }
       self.adapt_lifted_filler(at, n)
     }
   }
@@ -20222,7 +20225,7 @@ fn Tree::each_drawn_walk_dispatch(
     } else if drawing is Some(draws) {
       for let mut j = len - 1; j >= 0; j = j - 1 {
         let n = nodes[order[j]]
-        if n.content_ready() && draws(n.read_content()) {
+        if n.content_ready() && draws(n.read_content(self)) {
           next = j
         }
         { nd[j] = next }
@@ -20528,12 +20531,12 @@ fn Tree::each_drawn_walk_fast(
       x = x + d * n.lpx()
       y = y + d * n.lpy()
     }
-    let mut a = n.la
+    let mut a = n.la()
     if n.motion.scroll_off is Some(_) {
       if n.input.bit(input_list_rows) && rg > 0.0 {
         rows_at = i
       }
-      if n.walk_scroll_offsets(node_at, offsets, offsets_at) {
+      if n.walk_scroll_offsets(self, node_at, offsets, offsets_at) {
         let (sx, sy) = self.scroll_off_now(n)
         x = x + sx
         y = y + sy
@@ -20630,16 +20633,16 @@ fn Tree::each_drawn_walk_fast(
       } else {
         0
       }
-      if skip_at is Some(skip) && n.skip_draw(skip, i, pflags, node_at, x, y, a, s) {
+      if skip_at is Some(skip) && n.skip_draw(self, skip, i, pflags, node_at, x, y, a, s) {
         i = order_end[i]
         continue
       }
       let skip = if use_node {
         f_node(i, pflags, node_at, x, y, a, s, lx, ly)
       } else {
-        let c = match n.content {
+        let c = match n.content(self) {
           Some(c) => c
-          None => n.uncached_draw_content(admit)
+          None => n.uncached_draw_content(self, admit)
         }
         f_content(i, pflags, c, x, y, a, s, lx, ly)
       }
@@ -20768,14 +20771,14 @@ fn Tree::each_drawn_walk_full(
       x = x + d * n.lpx()
       y = y + d * n.lpy()
     }
-    let mut a = n.la
+    let mut a = n.la()
     // (as far as a column scrolls it now (Node's scroll_off), but where `offsets` says it is not: what it holds drawn
     // as it is placed in it, it drawn off as a whole by what hosts it, a page's list's header)
     if n.motion.scroll_off is Some(_) {
       if n.input.bit(input_list_rows) && rg > 0.0 {
         rows_at = i
       }
-      if n.walk_scroll_offsets(node_at, offsets, offsets_at) {
+      if n.walk_scroll_offsets(self, node_at, offsets, offsets_at) {
         let (sx, sy) = self.scroll_off_now(n)
         x = x + sx
         y = y + sy
@@ -20892,16 +20895,16 @@ fn Tree::each_drawn_walk_full(
       } else {
         0
       }
-      if skip_at is Some(skip) && n.skip_draw(skip, i, pflags, node_at, x, y, a, s) {
+      if skip_at is Some(skip) && n.skip_draw(self, skip, i, pflags, node_at, x, y, a, s) {
         i = order_end[i]
         continue
       }
       let skip = if use_node {
         f_node(i, pflags, node_at, x, y, a, s, lx, ly)
       } else {
-        let c = match n.content {
+        let c = match n.content(self) {
           Some(c) => c
-          None => n.uncached_draw_content(admit)
+          None => n.uncached_draw_content(self, admit)
         }
         f_content(i, pflags, c, x, y, a, s, lx, ly)
       }
@@ -20933,7 +20936,7 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
   guard self.alive_id(id) && id.at < self.order_of.length() else { return Option::None }
   let i = self.order_of[id.at]
   guard i >= 0 && i < self.order.length() else { return Option::None }
-  guard self.nodes[id.at].peek_content() is Some(c) else { return Option::None }
+  guard self.nodes[id.at].peek_content(self) is Some(c) else { return Option::None }
   guard self.drawn_one_into(id) else { return Option::None }
   Some((c, self.drawn_x, self.drawn_y, self.drawn_a, self.drawn_s, self.drawn_ux, self.drawn_uy, self.drawn_i))
 }
@@ -20949,11 +20952,11 @@ fn Tree::drawn_one_into(self : Tree, id : NodeId) -> Bool {
   let me = self.nodes[id.at]
   guard me.content_ready() else { return false }
   // (as big as Node::read_content says, none of it made: its kept content's, else as it is laid out)
-  let cw = match me.content {
+  let cw = match me.content(self) {
     Some(c) => c.w
     Option::None => me.lw
   }
-  let ch = match me.content {
+  let ch = match me.content(self) {
     Some(c) => c.h
     Option::None => me.lh
   }
@@ -21002,7 +21005,7 @@ fn Tree::drawn_one_into(self : Tree, id : NodeId) -> Bool {
     }
     let mut nx = n.lx + ox + (1.0 - n.ls()) * n.lpx()
     let mut ny = n.ly + oy + (1.0 - n.ls()) * n.lpy()
-    let mut na = n.la
+    let mut na = n.la()
     let mut ns = n.ls()
     let mut lx = n.lx
     let mut ly = n.ly
@@ -21322,6 +21325,7 @@ fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, 
 ///|
 /// Build `Drawn` directly from `Node` without allocating an intermediate `Content` struct when `n.content` is `None`.
 fn node_unfolded_with_turn(
+  t : Tree,
   n : Node,
   x : Double,
   y : Double,
@@ -21333,7 +21337,7 @@ fn node_unfolded_with_turn(
   turn : Double,
   turn_drawn : Bool,
 ) -> Drawn {
-  match n.content {
+  match n.content(t) {
     Some(c) => unfolded_with_turn(c, x, y, a, s, h, radius, corners, turn, turn_drawn)
     None => {
       let look = n.look
@@ -21435,7 +21439,7 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
     } else {
       (x, y, a)
     }
-    match n.content {
+    match n.content(self) {
       Some(c) => {
         let alive = n.is_live() && n.gen() == c.id.gen
         let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(c.id.at) } else { 0.0 }
@@ -21451,7 +21455,7 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
         let alive = n.is_live() && n.gen() == id.gen
         let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(id.at) } else { 0.0 }
         let dh = if cut > 0.0 { dmax(0.0, n.lh - cut) * s } else { n.lh * s }
-        out.push(node_unfolded_with_turn(n, x, y, a, s, dh, look.radius, ext.corners, ext.turn, ext.turn_drawn))
+        out.push(node_unfolded_with_turn(self, n, x, y, a, s, dh, look.radius, ext.corners, ext.turn, ext.turn_drawn))
       }
     }
     false
@@ -21512,7 +21516,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
     } else {
       (x, y, a)
     }
-    match n.content {
+    match n.content(self) {
       Some(c) => {
         let id = c.id
         let alive = n.is_live() && n.gen() == id.gen
@@ -21595,7 +21599,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
           Some(k) => if s == 1.0 { ext.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
           Option::None => Option::None
         }
-        let d = node_unfolded_with_turn(n, x, y, a, s, dh, look.radius * s, corners, turn, turn_drawn)
+        let d = node_unfolded_with_turn(self, n, x, y, a, s, dh, look.radius * s, corners, turn, turn_drawn)
         at_out[i] = out.length()
         out.push((d, if h >= 0 { at_out[h] } else { -1 }, self.presses_said(id.at)))
         match scales {
@@ -21632,7 +21636,7 @@ pub fn Tree::each_drawn_held_box(
     let holder = if h >= 0 { at_out[h] } else { -1 }
     at_out[i] = emitted
     emitted = emitted + 1
-    match n.content {
+    match n.content(self) {
       Some(c) => {
         let alive = n.is_live() && n.gen() == c.id.gen
         let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(c.id.at) } else { 0.0 }
@@ -21686,7 +21690,7 @@ pub fn Tree::each_drawn_scaled_box(
   self.each_drawn_nodes_in_order(
     fn(_, _, node_at, x, y, a, s, _, _) {
       let n = nodes[node_at]
-      match n.content {
+      match n.content(self) {
         Some(c) => f(c.id, x, y, c.w, c.h, a, s, c.hosted)
         None => f(n.draw_id(), x, y, n.lw, n.lh, a, s, n.hosted())
       }
@@ -21745,7 +21749,7 @@ pub fn Tree::each_drawn_audit_box(
     }
     // Short-circuit `words != ""` / `!runs.is_empty()` inline before calling helpers so
     // non-text container nodes avoid per-node function call overhead on hot audit walks.
-    match n.content {
+    match n.content(self) {
       Some(c) => {
         let has_text = c.bones == 0L && ((c.words != "" && text_has_non_blank(c.words)) || (!c.runs.is_empty() && runs_have_non_blank(c.runs)))
         f(c.id, x, y, c.w, c.h, a, s, c.hosted, has_text)
@@ -21786,7 +21790,7 @@ pub fn Tree::each_drawn_words_scaled(
     } else {
       (x, y, a)
     }
-    match n.content {
+    match n.content(self) {
       Some(c) => {
         if c.bones == 0L && (c.words != "" || extra_id(c.id)) {
           f(c.id, x, y, c.w, c.h, a, s, c.words, c.words_look, c.words_breaks)
@@ -21816,7 +21820,7 @@ pub fn Tree::each_drawn_id_hosted(
   self.each_drawn_nodes_in_order(
     fn(_, _, node_at, _, _, a, _, _, _) {
       let n = nodes[node_at]
-      match n.content {
+      match n.content(self) {
         Some(c) => f(c.id, a, c.hosted)
         None => f(n.draw_id(), a, n.hosted())
       }
@@ -21915,7 +21919,7 @@ pub fn Tree::laid_held(self : Tree) -> Array[(Drawn, Int, Bool)] {
 /// hosted in it against what holds it (ui's corners said Inner), not all of the tree made into nodes for the few.
 pub fn Tree::laid_held_toward(self : Tree, wanted : (Content) -> Bool) -> Array[(Drawn, Int, Bool)] {
   self.laid_held_toward_at(fn(at) {
-    match self.nodes[at].peek_content() {
+    match self.nodes[at].peek_content(self) {
       Some(c) => wanted(c)
       None => false
     }
@@ -22097,7 +22101,7 @@ pub fn Tree::drawn_of(self : Tree, id : NodeId, drawn? : Bool) -> Option[Drawn] 
   }
   let n = self.nodes[id.at]
   guard n.is_live() && n.gen() == id.gen && n.content_ready() && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
-  let content = n.read_content()
+  let content = n.read_content(self)
   let (x, y, a, s) = self.projected(id.at, drawn=drawn)
   Some(self.unfolded(content, x, y, a, s))
 }
@@ -22124,7 +22128,7 @@ pub fn Tree::drawn_bounds(self : Tree, id : NodeId, drawn? : Bool) -> Option[(Do
   let n = self.nodes[id.at]
   guard n.is_live() && n.gen() == id.gen && n.content_ready() && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
   let (x, y, _, s) = self.projected(id.at, drawn=drawn)
-  let (nw, nh) = match n.content {
+  let (nw, nh) = match n.content(self) {
     Some(c) => (c.w, c.h)
     Option::None => (n.lw, n.lh)
   }
@@ -22251,7 +22255,7 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
     let ovy = if for_beside { m.motion.placed_overlay_dy } else { 0.0 }
     x = x + s * (m.lx - ovx + sx + ox + (1.0 - ms) * m.lpx())
     y = y + s * (m.ly - ovy + sy + oy + (1.0 - ms) * m.lpy())
-    a = a * m.la * (if k < top - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
+    a = a * m.la() * (if k < top - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
     s = s * ms
     // (on a flight's way: where the flight has it, shared.pion)
     match m.motion.lift {
@@ -22435,7 +22439,7 @@ pub fn Tree::finger_areas(self : Tree, id : NodeId) -> FingerAreas {
   let none = InWindow([])
   guard self.alive_id(id) && !self.pressless_at(id.at) && self.nodes[id.at].content_ready() else { return none }
   let n = self.nodes[id.at]
-  let (w, h) = n.content_size()
+  let (w, h) = n.content_size(self)
   let (x, y, _, s) = self.projected(id.at)
   self.areas_of(n, x, y, w, h, s)
 }
@@ -22479,7 +22483,7 @@ pub fn Tree::taken_over(self : Tree, id : NodeId) -> Array[(Double, Double, Doub
   let past = signals::ref_new(false)
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, _, s, _, _) {
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id()
+    let cid = n0.drawn_id(self)
     if cid == id {
       past.v = true
       return false
@@ -22491,7 +22495,7 @@ pub fn Tree::taken_over(self : Tree, id : NodeId) -> Array[(Double, Double, Doub
     if n.hosted() || (n.input.on_press is Option::None && n.input.extra.on_drag is Option::None && !n.input.bit(input_top_row)) {
       return false
     }
-    match self.areas_of(n, cx, cy, n0.drawn_w(), n0.drawn_h(), s) {
+    match self.areas_of(n, cx, cy, n0.drawn_w(self), n0.drawn_h(self), s) {
       FingerAreas::InWindow(rs) => out.extend(rs)
       FingerAreas::AsItHosts => ()
     }
@@ -22689,9 +22693,9 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
     sc.order = o + 1
     self.work.found_walked = self.work.found_walked + 1
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id()
-    let cw = n0.drawn_w()
-    let ch = n0.drawn_h()
+    let cid = n0.drawn_id(self)
+    let cw = n0.drawn_w(self)
+    let ch = n0.drawn_h(self)
     let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
     // (a completely unseen node at rest lets presses pass through unless it explicitly opts in via View::takes_unseen)
     if a <= unseen_alpha && !n.input.bit(input_takes_unseen) && self.unseen_at_rest(cid.at) {
@@ -22889,9 +22893,9 @@ fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found_nodes_raw)
   self.each_drawn_found_nodes_raw(fn(_, _, node_at, cx, cy, a, s, _, _) {
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id()
-    let cw = n0.drawn_w()
-    let ch = n0.drawn_h()
+    let cid = n0.drawn_id(self)
+    let cw = n0.drawn_w(self)
+    let ch = n0.drawn_h(self)
     let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
     if a <= unseen_alpha && !n.input.bit(input_takes_unseen) && self.unseen_at_rest(cid.at) {
       return false
@@ -23948,7 +23952,7 @@ fn Tree::pointed_fallback_above(self : Tree, at : Int) -> Option[NodeId] {
       let takes = alone ||
       (m.input.extra.on_drag is Some(_) && m.input.extra.claims is Option::None && m.input.extra.hold_only is Option::None) ||
       m.input.on_press is Some(_)
-      if takes && m.peek_content() is Some(c) {
+      if takes && m.peek_content(self) is Some(c) {
         let (cx, cy, _, s) = self.projected(p)
         if self.finger_on(c, cx, cy, s, px, py, self.logic_said(), tracked=false) {
           let id : NodeId = NodeId::{ at: p, gen: m.gen() }

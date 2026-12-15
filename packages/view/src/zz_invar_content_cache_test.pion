@@ -28,12 +28,12 @@ test "content cache: first walk is transient, second admits, and a new commit in
   let v = children[0]
   let id = v.id()
   let n = t.nodes[id.at]
-  debug_assert(n.content_ready() && n.content is None, "placement commits without materializing")
+  debug_assert(n.content_ready() && n.content(t) is None, "placement commits without materializing")
   debug_assert(t.drawn_place(id) is Some(_), "committed placement is visible")
   debug_assert(checked_content(t.drawn_of(id)).words == "first", "drawn_of sees committed words")
   debug_assert(test_drawn_content(t, id).words == "first", "drawn_one sees committed words")
   debug_assert(t.words_within(id, fn(_) { "" }) == "first", "text reads committed words")
-  debug_assert(n.content is None && !n.draw_flag(content_seen), "isolated queries do not admit the node")
+  debug_assert(n.content(t) is None && !n.draw_flag(content_seen), "isolated queries do not admit the node")
 
   let first : Array[Content] = []
   t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
@@ -41,15 +41,15 @@ test "content cache: first walk is transient, second admits, and a new commit in
     false
   })
   debug_assert(first.length() == 1 && first[0].words == "first", "first walk delivers the snapshot")
-  debug_assert(n.content is None && n.draw_flag(content_seen), "first walk does not retain it")
+  debug_assert(n.content(t) is None && n.draw_flag(content_seen), "first walk does not retain it")
 
   t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
     if c.id == id { debug_assert(c == first[0], "next walk sees equal content") }
     false
   })
-  debug_assert(checked_content(n.content) == first[0], "second walk retains the snapshot")
+  debug_assert(checked_content(n.content(t)) == first[0], "second walk retains the snapshot")
   t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
-    if c.id == id { debug_assert(physical_equal(c, checked_content(n.content)), "third walk reuses the same object") }
+    if c.id == id { debug_assert(physical_equal(c, checked_content(n.content(t))), "third walk reuses the same object") }
     false
   })
 
@@ -57,7 +57,7 @@ test "content cache: first walk is transient, second admits, and a new commit in
   debug_assert(checked_content(t.drawn_of(id)).words == "first", "a write still exposes old words")
   debug_assert(v.corners_drawn() == (4.0, 4.0, 4.0, 4.0), "corners remain drawn at the old radius")
   t.frame(400.0, 300.0, now=16.0)
-  debug_assert(n.content is None && !n.draw_flag(content_seen), "the new commit resets admission")
+  debug_assert(n.content(t) is None && !n.draw_flag(content_seen), "the new commit resets admission")
   debug_assert(checked_content(t.drawn_of(id)).words == "second", "new words become drawable")
   debug_assert(v.corners_drawn() == (8.0, 8.0, 8.0, 8.0), "the new radius becomes drawable")
   debug_assert(first[0].words == "first" && first[0].radius == 4.0, "the old callback still owns an independent snapshot")
@@ -75,14 +75,14 @@ test "content cache: a write before admission preserves the committed look for a
   let v = children[0]
   let id = v.id()
   let n = t.nodes[id.at]
-  debug_assert(n.content is None, "no cache before the first write")
+  debug_assert(n.content(t) is None, "no cache before the first write")
   v.words(Is("new")).radius(Is(6.0)).image(Is(Some(("new.png", "", 0))))
   debug_assert(checked_content(t.drawn_of(id)).words == "old", "drawn_of retains old words until frame")
   debug_assert(t.words_within(id, fn(_) { "" }) == "old", "word query retains old words until frame")
   debug_assert(test_drawn_content(t, id).image == Some(("old.png", "", 0)), "image remains from the previous snapshot")
   debug_assert(v.corners_drawn() == (3.0, 3.0, 3.0, 3.0), "radius remains from the previous snapshot")
   t.frame(400.0, 300.0, now=16.0)
-  debug_assert(n.content is None, "the new frame invalidates the preserved object")
+  debug_assert(n.content(t) is None, "the new frame invalidates the preserved object")
   debug_assert(checked_content(t.drawn_of(id)).words == "new", "drawn_of exposes the next version")
   debug_assert(test_drawn_content(t, id).image == Some(("new.png", "", 0)), "image exposes the next version")
   t.dispose()
@@ -112,8 +112,8 @@ test "content cache: predicate and offset passes never admit skipped descendants
       offsets=fn(_) { true },
     )
   }
-  debug_assert(n.content is None && !n.draw_flag(content_seen), "predicate probes do not admit a culled descendant")
-  debug_assert(t.nodes[holder.at].content is Some(_), "the visited row root is admitted")
+  debug_assert(n.content(t) is None && !n.draw_flag(content_seen), "predicate probes do not admit a culled descendant")
+  debug_assert(t.nodes[holder.at].content(t) is Some(_), "the visited row root is admitted")
   t.dispose()
 }
 
@@ -136,11 +136,11 @@ test "content cache: prepaint, inspection, and wheel walks never admit content" 
     let mut visited = false
     t.each_drawn_found(fn(c, _, _, _, _) { if c.id == id { visited = true } }, 10.0, 10.0, wheels=true)
     debug_assert(visited, "the full wheel walk reached the row")
-    debug_assert(n.content is None && !n.draw_flag(content_seen), "inspection must not contribute to admission")
+    debug_assert(n.content(t) is None && !n.draw_flag(content_seen), "inspection must not contribute to admission")
   }
   hit_walk_whole.v = hit_was
   t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
-  debug_assert(n.content is None && n.draw_flag(content_seen), "the first actual paint is still transient")
+  debug_assert(n.content(t) is None && n.draw_flag(content_seen), "the first actual paint is still transient")
   t.dispose()
 }
 
@@ -174,7 +174,7 @@ test "content cache: scalar prepass matches committed metadata across predicate 
   )
   debug_assert(committed.length() > 0 && keys == committed && scalar == legacy, "scalar prepass has the same order and metadata as the legacy path")
   debug_assert(scalar.contains(label) && !scalar.contains(blank.id()), "the blank child is initially filtered")
-  debug_assert(t.nodes[label.at].content is None && !t.nodes[label.at].draw_flag(content_seen), "a scalar inspection does not admit")
+  debug_assert(t.nodes[label.at].content(t) is None && !t.nodes[label.at].draw_flag(content_seen), "a scalar inspection does not admit")
   blank.ground(Is(0xFFFFFFffL))
   t.frame(400.0, 300.0, now=16.0)
   let mut found = false
@@ -183,7 +183,7 @@ test "content cache: scalar prepass matches committed metadata across predicate 
     draws_at=fn(_, _, draws_any) { draws_any },
     draws_rev=7,
   )
-  debug_assert(found && t.nodes[blank.at].content is None, "a draws_any flip rescans with the same external revision and a first paint stays transient")
+  debug_assert(found && t.nodes[blank.at].content(t) is None, "a draws_any flip rescans with the same external revision and a first paint stays transient")
   t.dispose()
 }
 
@@ -206,7 +206,7 @@ test "content cache: focus, clipping, and bones keep their committed values" {
   let n = t.nodes[id.at]
   let rev = t.draws_any_rev
   let before = test_drawn_content(t, id)
-  debug_assert(n.content is None && !before.draws_any && before.ring.0 == 0.0, "unfocused node draws no ring")
+  debug_assert(n.content(t) is None && !before.draws_any && before.ring.0 == 0.0, "unfocused node draws no ring")
   debug_assert(before.clips && !before.clips_self && before.clips_way == 0, "clips down=false keeps the committed direction")
   let focused_now = t.focus_to(Some(id), visible=true)
   debug_assert(focused_now, "focus can be acquired")
@@ -225,7 +225,7 @@ test "content cache: focus, clipping, and bones keep their committed values" {
   debug_assert(child.bones == 0xAABBCCffL && child.bone_as == 2, "child in a whole parent has bone_as=2")
   parent.bones(Is(0L))
   t.frame(400.0, 300.0, now=48.0)
-  debug_assert(t.nodes[leaf.at].content is None, "leaving bones restores lazy content")
+  debug_assert(t.nodes[leaf.at].content(t) is None, "leaving bones restores lazy content")
   debug_assert(test_drawn_content(t, leaf).bones == 0L, "new snapshot has no inherited bones")
   t.dispose()
 }
@@ -242,16 +242,16 @@ test "content cache: hiding clears readiness and recycling cannot revive an old 
   let old = ids[0]
   t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
   t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
-  debug_assert(t.nodes[old.at].content is Some(_), "original lifetime is admitted")
+  debug_assert(t.nodes[old.at].content(t) is Some(_), "original lifetime is admitted")
   visible.set(false)
   t.frame(400.0, 300.0, now=16.0)
   debug_assert(t.drawn_place(old) is None && t.drawn_of(old) is None, "removed id cannot be drawn or placed")
-  debug_assert(!t.nodes[old.at].content_ready() && t.nodes[old.at].content is None, "removal clears readiness and the cache")
+  debug_assert(!t.nodes[old.at].content_ready() && t.nodes[old.at].content(t) is None, "removal clears readiness and the cache")
   visible.set(true)
   t.frame(400.0, 300.0, now=32.0)
   debug_assert(ids.length() == 2 && ids[0] != ids[1], "recreated node has a different handle")
   debug_assert(t.drawn_place(ids[1]) is Some(_) && t.drawn_of(old) is None, "new handle draws and old handle stays invalid")
-  debug_assert(t.nodes[ids[1].at].content is None, "new generation starts cold")
+  debug_assert(t.nodes[ids[1].at].content(t) is None, "new generation starts cold")
   t.dispose()
 }
 
@@ -273,12 +273,12 @@ test "look extra: ordinary text shares defaults and reverting cold fields preser
   b.look_mut() |> ignore
   a.set_look_fades((-1.0, -2.0, -3.0, -4.0), false)
   debug_assert(physical_equal(a.look.extra_part, default_look_extra), "disabled fades keep sharing cold defaults")
-  a.set_look_shadow((3.0, 2.0, 0xAABBCCffL))
-  a.set_look_blur(6.0)
+  a.set_look_shadow(t, (3.0, 2.0, 0xAABBCCffL))
+  a.set_look_blur(t, 6.0)
   debug_assert(a.look != b.look && !physical_equal(a.look.extra_part, default_look_extra), "cold writes make only the first look own its extra")
-  a.set_look_shadow((0.0, 0.0, 0L))
+  a.set_look_shadow(t, (0.0, 0.0, 0L))
   debug_assert(a.look != b.look, "blur still affects Eq after reverting shadow")
-  a.set_look_blur(0.0)
+  a.set_look_blur(t, 0.0)
   debug_assert(a.look == b.look, "allocation identity does not affect Eq when values match")
   debug_assert(shared_defaults_untouched(), "shared defaults stay unchanged")
   t.dispose()
@@ -377,7 +377,7 @@ test "content cache: drawn_of keeps its snapshot when a projection callback comm
     by: fn(_) {
       if once {
         once = false
-        n.set_look_words("after")
+        n.set_look_words(t, "after")
         t.made_again(id.at)
       }
       0.0
@@ -418,7 +418,7 @@ test "content cache: hosted selection skips the draw walk when empty and emits t
   debug_assert(hosted == mixed.laid_held_hosted_fresh(), "an uncached walk gives the same scene")
   for at in mixed.order {
     let n = mixed.nodes[at]
-    debug_assert(n.content is None && !n.draw_flag(content_seen), "selection and projection never admit content")
+    debug_assert(n.content(mixed) is None && !n.draw_flag(content_seen), "selection and projection never admit content")
   }
   mixed.dispose()
 }
@@ -438,7 +438,7 @@ test "content cache: scalar paint geometry and scroll opt-out match the full wal
   let child = listed[1].id()
   tree.nodes[scroll.at].set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { 57.0 } }))
   let n = tree.nodes[child.at]
-  n.cache_content(Content::{ ..n.read_content(), w: 73.0, h: 41.0 })
+  n.cache_content(tree, Content::{ ..n.read_content(tree), w: 73.0, h: 41.0 })
   let visit = fn(mode : Int, allow : Bool) {
     let scene : Array[(Int, Int, NodeId, Double, Double, Double, Double, Double, Double, Double, Double)] = []
     let take = fn(i : Int, flags : Int, c : Content, x : Double, y : Double, a : Double, s : Double, lx : Double, ly : Double) {
@@ -515,9 +515,9 @@ test "content cache: 42k viewport paint admits only the visible rows over two fr
       let n = tree.nodes[at]
       if n.content_ready() {
         if visible[at] {
-          debug_assert(n.draw_flag(content_seen) && (n.content is Some(_)) == (frame == 1), "visible nodes admit on their second visit")
+          debug_assert(n.draw_flag(content_seen) && (n.content(tree) is Some(_)) == (frame == 1), "visible nodes admit on their second visit")
         } else {
-          debug_assert(n.content is None && !n.draw_flag(content_seen), "skipped row roots and leaves never enter admission")
+          debug_assert(n.content(tree) is None && !n.draw_flag(content_seen), "skipped row roots and leaves never enter admission")
           rejected += 1
         }
       }
@@ -563,7 +563,7 @@ test "content cache: an uncommitted scroll node uses its default offset without 
     y
   }
   let still_y = collect_y(false, false)
-  parent.clear_content()
+  parent.clear_content(tree)
   for full in [false, true] {
     let displaced = collect_y(full, false)
     debug_assert(displaced == still_y + off, "the uncommitted holder still contributes its default offset")
@@ -599,11 +599,11 @@ test "content cache: scalar plain leaf check leaves admission untouched and reje
     t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false },
       skip_at=fn(_, _, at, gen, _, _, _, _, _, _) { t.plain_paint_leaf_at(at, gen) })
     let n = t.nodes[plain.at]
-    debug_assert(n.content is None && !n.draw_flag(content_seen), "plain leaf never enters admission")
+    debug_assert(n.content(t) is None && !n.draw_flag(content_seen), "plain leaf never enters admission")
   }
   for i in 1..<ids.length() {
     let id = ids[i]
-    debug_assert(t.nodes[id.at].content is Some(_), "special content reaches the paint visitor")
+    debug_assert(t.nodes[id.at].content(t) is Some(_), "special content reaches the paint visitor")
   }
   t.dispose()
 }

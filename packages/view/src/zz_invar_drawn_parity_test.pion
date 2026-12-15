@@ -367,7 +367,7 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
 
   // Phase A: all nodes uncached (n.content is None)
   for id in ids {
-    dp_assert(t.nodes[id.at].content is None, "Phase A expects uncached nodes")
+    dp_assert(t.nodes[id.at].content(t) is None, "Phase A expects uncached nodes")
   }
   dp_verify_tree(t, "uncached")
 
@@ -375,13 +375,13 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
   t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
   t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
   for id in ids {
-    dp_assert(t.nodes[id.at].content is Some(_), "Phase B expects cached nodes")
+    dp_assert(t.nodes[id.at].content(t) is Some(_), "Phase B expects cached nodes")
   }
   dp_verify_tree(t, "cached")
 
   // Phase C: mixed (invalidate half the nodes back to None, keep half Some, mutate live turn on cached node)
-  t.nodes[ids[0].at].content = None
-  t.nodes[ids[2].at].content = None
+  t.content_drop_at(ids[0].at)
+  t.content_drop_at(ids[2].at)
   t.nodes[ids[1].at].look_mut().extra_mut().turn = 0.25
   dp_verify_tree(t, "mixed")
 
@@ -546,9 +546,9 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
 
   // Phase A: non-bones nodes uncached (n.content is None), bones node has eager snapshot
   for i in [0, 1, 2, 4, 5] {
-    dp_assert(t.nodes[ids[i].at].content is None, "paint_at Phase A expects non-bones node uncached")
+    dp_assert(t.nodes[ids[i].at].content(t) is None, "paint_at Phase A expects non-bones node uncached")
   }
-  dp_assert(t.nodes[ids[3].at].content is Some(_), "paint_at Phase A expects bones node snapshot")
+  dp_assert(t.nodes[ids[3].at].content(t) is Some(_), "paint_at Phase A expects bones node snapshot")
   dp_verify_paint_nodes(t, ids, "uncached")
 
   // Verify each_drawn_paint_nodes_ord & each_drawn_words_nodes_ord match each_drawn_paint_ord without admitting n.content
@@ -563,7 +563,7 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
     false
   })
   for i in [0, 1, 2, 4, 5] {
-    dp_assert(t.nodes[ids[i].at].content is None, "zero-Content walks must not admit n.content")
+    dp_assert(t.nodes[ids[i].at].content(t) is None, "zero-Content walks must not admit n.content")
   }
   let content_walk : Array[(Int, Int, NodeId, Double, Double, Double, Double, Double, Double)] = []
   let content_words : Array[(Int, NodeId, Double, Double, Bool, Bool)] = []
@@ -581,7 +581,7 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
   // Phase B: cached (admit via second content walk)
   t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
   for id in ids {
-    dp_assert(t.nodes[id.at].content is Some(_), "paint_at Phase B expects cached")
+    dp_assert(t.nodes[id.at].content(t) is Some(_), "paint_at Phase B expects cached")
   }
   dp_verify_paint_nodes(t, ids, "cached")
 

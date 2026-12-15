@@ -111,10 +111,10 @@ pub fn Tree::topmost_at(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, alpha, s, _, _) {
     if alpha > 0.01 {
       let n0 = self.nodes[node_at]
-      let cw = n0.drawn_w()
-      let ch = n0.drawn_h()
+      let cw = n0.drawn_w(self)
+      let ch = n0.drawn_h(self)
       if x >= cx && y >= cy && x < cx + cw * s && y < cy + ch * s && self.node_draws_at(node_at) {
-        found.v = Some(n0.drawn_id())
+        found.v = Some(n0.drawn_id(self))
       }
     }
     false
@@ -239,7 +239,7 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     self.pressless_at(node_at) {
       return false
     }
-    let (id, cw, ch) = match n.content {
+    let (id, cw, ch) = match n.content(self) {
       Some(c) => (c.id, c.w, c.h)
       None => (n.draw_id(), n.lw, n.lh)
     }

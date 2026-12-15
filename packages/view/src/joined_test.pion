@@ -341,7 +341,7 @@ test "joined: drawn as a host draws it, its content kept between frames, round t
   }
   ignore(corners_of_first())
   ignore(corners_of_first())
-  jt_check(tree.nodes[kids[0].at].content is Some(_), "its content kept")
+  jt_check(tree.nodes[kids[0].at].content(tree) is Some(_), "its content kept")
   jt_check(corners_of_first() == Some((7.0, 0.0, 0.0, 7.0)), "kept, round the corners given it")
   tree.dispose()
 }

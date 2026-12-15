@@ -91,13 +91,13 @@ fn Tree::target_under(self : Tree, id : NodeId, x : Double, y : Double) -> (Targ
   let past = signals::ref_new(false)
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, _, s, _, _) {
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id()
+    let cid = n0.drawn_id(self)
     if past.v || self.holds(id, cid) {
       past.v = true
       return false
     }
-    let cw = n0.drawn_w()
-    let ch = n0.drawn_h()
+    let cw = n0.drawn_w(self)
+    let ch = n0.drawn_h(self)
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=false) {
       let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
       if n.input.extra.on_drag is Some(_) {

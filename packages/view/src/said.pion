@@ -830,7 +830,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       self.said_helds.set(at, self.said_held_seen(id, parent))
     }
     let rect = if n.content_ready() {
-      let (w, h) = n.content_size()
+      let (w, h) = n.content_size(self)
       (x, y, w * s, h * s)
     } else {
       (0.0, 0.0, 0.0, 0.0)
@@ -1008,7 +1008,7 @@ fn said_order_walk_fast(
       (0.0, 0.0, 0.0, 0.0)
     } else {
       if n.content_ready() {
-        let (w, h) = n.content_size()
+        let (w, h) = n.content_size(self)
         if cur_fast {
           if n.hosted() {
             (cur_x, cur_y, w * cur_s, h * cur_s)
@@ -1118,7 +1118,7 @@ fn words_within_walk_fast(
   let n = self.nodes[at]
   if can_draw && n.is_live() && n.content_ready() {
     // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
-    match n.content {
+    match n.content(self) {
       Some(c) => put(if c.words_breaks { c.words } else { set(c.words, c.words_look) })
       None => put(if n.look.words_breaks() { n.words } else { set(n.words, n.look.words_look) })
     }

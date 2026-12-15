@@ -28,9 +28,9 @@ test "node words inline: a node that only says words makes no Look, its words an
   let v = held[0]
   let n = t.nodes[v.at]
   inline_check(!n.look.owned() && physical_equal(n.look, theme_ink_look), "no Look of its own: the shared one in the theme's ink")
-  inline_check(n.read_content().ink == ink_theme && n.read_content().words_look == words_plain, "read as said")
-  inline_check(n.words == "hello" && n.read_content().words == "hello", "its words its node's")
-  inline_check(n.draw_id() == v.id() && n.read_content().id == v.id() && n.drawn_id() == v.id(), "its id its own")
+  inline_check(n.read_content(t).ink == ink_theme && n.read_content(t).words_look == words_plain, "read as said")
+  inline_check(n.words == "hello" && n.read_content(t).words == "hello", "its words its node's")
+  inline_check(n.draw_id() == v.id() && n.read_content(t).id == v.id() && n.drawn_id(t) == v.id(), "its id its own")
   inline_check(n.self_at() == v.at, "its own index")
   inline_check(default_look == Look::fresh() && theme_ink_look.ink == ink_theme && shared_defaults_untouched(), "nothing shared written")
   t.dispose()
@@ -48,8 +48,8 @@ test "node words inline: words with an ink or a look of their own write its Look
   let b = t.nodes[held[1].at]
   inline_check(!a.look.owned() && a.look.ink == 0x112233FFL && a.words == "inked", "ink in its shared Look, words beside it")
   inline_check(!b.look.owned() && b.look.words_look == look && b.words == "sized", "look in its shared Look, words beside it")
-  inline_check(a.read_content().words == "inked" && a.read_content().ink == 0x112233FFL, "content reads both")
-  inline_check(b.read_content().words == "sized" && b.read_content().words_look == look, "content reads both")
+  inline_check(a.read_content(t).words == "inked" && a.read_content(t).ink == 0x112233FFL, "content reads both")
+  inline_check(b.read_content(t).words == "sized" && b.read_content(t).words_look == look, "content reads both")
   inline_check(default_look == Look::fresh() && shared_defaults_untouched(), "nothing shared written")
   t.dispose()
 }
@@ -65,7 +65,7 @@ test "node words inline: words before or after a ground and a padding make the s
   })
   let c : Array[Content] = []
   for v in held {
-    c.push(t.nodes[v.at].read_content())
+    c.push(t.nodes[v.at].read_content(t))
   }
   inline_check(inline_same_but_id(c[0], c[1]) && c[0].words == "same" && c[0].ground == 0x445566FFL, "ground: either order")
   inline_check(inline_same_but_id(c[2], c[3]) && c[2].words == "same", "padding: either order")
@@ -84,11 +84,11 @@ test "node words inline: a drawn node's words written keep its drawn content, ol
   let v = held[0]
   let id = v.id()
   let n = t.nodes[v.at]
-  inline_check(n.content_ready() && n.content is None, "drawn, nothing kept yet")
+  inline_check(n.content_ready() && n.content(t) is None, "drawn, nothing kept yet")
   v.words(Is("first")) |> ignore
-  inline_check(n.content is None, "the same words: nothing kept")
+  inline_check(n.content(t) is None, "the same words: nothing kept")
   v.words(Is("second")) |> ignore
-  match n.content {
+  match n.content(t) {
     Some(c) => {
       inline_check(c.words == "first", "the drawn content keeps its old words")
       inline_check(c.id.at == id.at && c.id.gen == id.gen, "and its exact id")
@@ -96,9 +96,9 @@ test "node words inline: a drawn node's words written keep its drawn content, ol
     None => inline_check(false, "the drawn content kept")
   }
   inline_check(n.words == "second" && !n.look.owned(), "its new words its own, still no Look")
-  inline_check(n.drawn_id() == id, "drawn as it was")
+  inline_check(n.drawn_id(t) == id, "drawn as it was")
   t.frame(400.0, 300.0, now=16.0)
-  inline_check(n.read_content().words == "second" && n.read_content().id == id, "the next frame draws the new words")
+  inline_check(n.read_content(t).words == "second" && n.read_content(t).id == id, "the next frame draws the new words")
   t.dispose()
 }
 
@@ -167,12 +167,12 @@ test "node words inline: the theme's ink and none move between the two shared lo
   let t = inline_tree(fn(root : View) { root.box(fn(v : View) { held.push(v) }) |> ignore })
   let n = t.nodes[held[0].at]
   inline_check(physical_equal(n.look, default_look), "none said: default_look")
-  n.set_look_ink(ink_theme)
+  n.set_look_ink(t, ink_theme)
   inline_check(physical_equal(n.look, theme_ink_look) && n.look.ink == ink_theme, "the theme's ink: theme_ink_look")
-  n.set_look_ink(0L)
+  n.set_look_ink(t, 0L)
   inline_check(physical_equal(n.look, default_look), "none again: default_look")
-  n.set_look_ink(ink_theme)
-  n.set_look_ground(0x00FF00FFL)
+  n.set_look_ink(t, ink_theme)
+  n.set_look_ground(t, 0x00FF00FFL)
   inline_check(!n.look.owned() && n.look.ink == ink_theme && n.look.ground == 0x00FF00FFL, "a shared one made from the shared one it read")
   inline_check(!physical_equal(n.look, theme_ink_look) && theme_ink_look.ground == 0L, "the theme's untouched")
   held[0].let_go()

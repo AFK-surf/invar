@@ -610,7 +610,7 @@ fn View::words_dir_follow(self : View) -> Unit {
   self.bind(.WordsDir, Live::By(fn() { self.dir_is_rtl() }), .Both, fn(rtl) {
     let n = self.tree.nodes[self.at]
     if n.look.words_rtl() != rtl {
-      n.set_look_words_rtl(rtl)
+      n.set_look_words_rtl(self.tree, rtl)
       self.words_told()
     }
   })

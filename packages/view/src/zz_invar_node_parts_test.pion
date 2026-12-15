@@ -96,8 +96,10 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
     debug_assert(!m.motion.is_owned() && m.look.dx() == 0.0 && m.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
     debug_assert(m.kids().is_empty(), "holds nothing yet")
   }
+  // (it never said on_drag: let go with nothing counted, no motion part made for it; a hold kept from its last life
+  // is told apart by its generation, bound_still)
   if t.nodes[at].is_live() {
-    debug_assert(t.nodes[at].drag_said() > said, "drags said in the slot's last life counted on, not from 0")
+    debug_assert(said == 0 && t.nodes[at].drag_said() == 0, "a node that never said on_drag counts no drags")
   }
   debug_assert(shared_defaults_untouched(), "nothing shared written")
   t.dispose()
@@ -253,18 +255,18 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
     callbacks.push(1)
   }))
   for _ in 0..<2 { t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false }) }
-  debug_assert(n.content is Some(_) && n.look.owned() && n.motion.is_owned() && n.input.is_owned(), "old slot owns every part")
+  debug_assert(n.content(t) is Some(_) && n.look.owned() && n.motion.is_owned() && n.input.is_owned(), "old slot owns every part")
   t.root().drop(v)
   debug_assert(callbacks == [1, 2, 3], "property and drop callbacks run once in order under reentry")
   debug_assert(!n.is_live() && physical_equal(n.look, default_look) && physical_equal(n.input, no_node_input), "look and input detached")
   debug_assert(physical_equal(n.motion, no_node_motion) && physical_equal(n.life, no_node_life), "motion and life detached")
   debug_assert(physical_equal(n.kids_raw, no_kids) && physical_equal(n.flex, dead_flex_cell.v), "children and flex released")
-  debug_assert(n.content is None && (n.draw_flags & content_flags) == 0L, "cache and admission state cleared")
+  debug_assert(n.content(t) is None && (n.draw_flags & content_flags) == 0L, "cache and admission state cleared")
   debug_assert(flex_before.children.is_empty() && !flex_before.has_measure(), "old layout references severed")
   let next = t.root().box(fn(box : View) { let _ = box.width(Is(Some(16.0))) })
   debug_assert(next.at == id.at && next.gen != id.gen && !v.alive(), "same slot, new generation")
   debug_assert(!physical_equal(n.flex, flex_before) && !physical_equal(n.flex, dead_flex_cell.v), "fresh independent flex box")
-  debug_assert(physical_equal(n.life, no_node_life) && n.content is None, "reuse starts without old data")
+  debug_assert(physical_equal(n.life, no_node_life) && n.content(t) is None, "reuse starts without old data")
   t.frame(400.0, 300.0, now=16.0)
   t.dispose()
   debug_assert(shared_defaults_untouched(), "reentry and reuse never mutate the shared defaults")
@@ -416,17 +418,17 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
   })
   t.frame(400.0, 400.0, now=0.0)
   for id in static_ids {
-    debug_assert(t.nodes[id.at].owner is None, "static each row must not materialize signals scope")
+    debug_assert(t.nodes[id.at].owner() is None, "static each row must not materialize signals scope")
   }
   let rid = reactive_ids[0]
-  debug_assert(t.nodes[rid.at].owner is Some(_), "reactive node must materialize signals scope")
+  debug_assert(t.nodes[rid.at].owner() is Some(_), "reactive node must materialize signals scope")
   debug_assert(eff_runs[0] == 1, "effect ran once on mount")
   reactive_sig.set(2)
   t.frame(400.0, 400.0, now=16.0)
   debug_assert(eff_runs[0] == 2, "effect ran on signal update")
   shown.set(false)
   t.frame(400.0, 400.0, now=32.0)
-  debug_assert(t.nodes[rid.at].owner is None, "teardown stops and clears owner scope")
+  debug_assert(t.nodes[rid.at].owner() is None, "teardown stops and clears owner scope")
   reactive_sig.set(3)
   t.frame(400.0, 400.0, now=48.0)
   debug_assert(eff_runs[0] == 2, "stopped owner scope must not run effect after teardown")
@@ -454,7 +456,7 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
   let fresh = holder.box(fn(b : View) { let _ = b.width(Is(Some(20.0))) })
   debug_assert(
     !t.nodes[fresh.id().at].draw_flag(node_structure_own) && !t.nodes[fresh.id().at].draw_flag(node_structure_synced) &&
-    t.nodes[fresh.id().at].owner is None,
+    t.nodes[fresh.id().at].owner() is None,
     "reused slot starts with clean structure flags and lazy None owner",
   )
   t.frame(400.0, 400.0, now=72.0)
@@ -562,14 +564,14 @@ test "push_owner(None) inside lazy owning frame does not materialize outer lazy 
     let _ = c.height(Is(Some(40.0)))
   })
   t.frame(300.0, 200.0, now=16.0)
-  debug_assert(t.nodes[holder.id().at].owner is None, "holder starts with lazy None owner")
+  debug_assert(t.nodes[holder.id().at].owner() is None, "holder starts with lazy None owner")
   let started = [false]
   holder.owning(fn() {
     // View::comes uses signals::push_owner(None)/pop_owner internally; must not materialize holder's lazy owner.
     started[0] = holder.comes(child, 0.0, 1.0)
   })
   debug_assert(started[0], "comes must enter its animated path so push_owner(None) executes")
-  debug_assert(t.nodes[holder.id().at].owner is None, "comes inside lazy owning frame must keep outer owner None")
+  debug_assert(t.nodes[holder.id().at].owner() is None, "comes inside lazy owning frame must keep outer owner None")
   t.dispose()
 }
 
