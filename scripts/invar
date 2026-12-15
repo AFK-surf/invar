@@ -1241,7 +1241,41 @@ def cmd_check(args):
 # Subcommand 3: test
 # ---------------------------------------------------------------------------
 
+def _test_build_result(rc, data, out, err, expected):
+    data = data if isinstance(data, dict) else {}
+    packages = data.get("packages")
+    if not isinstance(packages, list) or not all(isinstance(n, str) for n in packages):
+        packages = []
+    missing = sorted(set(expected) - set(packages))
+    if rc or data.get("ok") is not True or data.get("no_run") is not True or missing:
+        detail = (err or out).strip()[-1200:]
+        if missing:
+            detail = f"missing packages: {', '.join(missing)}. {detail}"
+        return {"ok": False, "error": f"pionc test --no-run failed (rc={rc}): {detail}"}
+    # Keep binary paths, environment and test lists out of the build summary.
+    built = [b["package"] for b in data.get("binaries") or [] if isinstance(b, dict) and "package" in b]
+    return {"ok": True, "packages": packages, "built": data.get("built", built)}
+
+
+def _emit_test_build(args, results, start):
+    errors = [r["error"] for r in results if not r["ok"]]
+    packages = list(dict.fromkeys(n for r in results for n in r.get("packages", [])))
+    built = [b for r in results for b in r.get("built", [])]
+    ms = int((time.monotonic() - start) * 1000)
+    summary = {"ok": not errors, "no_run": True, "packages": packages, "built": built, "ms": ms}
+    if errors:
+        summary["error"] = "\n".join(errors)
+    if args.json:
+        emit_json(summary)
+    elif errors:
+        print(summary["error"], file=sys.stderr)
+    else:
+        print(f"invar test --no-run: built {len(built)} test binaries ({len(packages)} packages, {ms} ms)")
+    return 1 if errors else 0
+
+
 def cmd_test(args):
+    no_run = getattr(args, "no_run", False)
     excludes = list(getattr(args, "exclude", None) or [])
     if args.pkg and excludes:
         err = {"ok": False, "error": "--exclude leaves packages out of the workspace run: it cannot be given with --pkg"}
@@ -1300,6 +1334,8 @@ def cmd_test(args):
 
     if use_ws:
         cmd = [pionc["path"], "test", "--json"]
+        if no_run:
+            cmd.append("--no-run")
         for d in getattr(args, "define", None) or []:
             cmd += ["-D", d]
         if args.filter:
@@ -1308,14 +1344,20 @@ def cmd_test(args):
                 cmd.append("--allow-empty")
         if req_jobs > 0 and pionc.get("supports_jobs"):
             cmd += ["--jobs", str(req_jobs)]
-        for spec in excluded_specs:
-            cmd += ["--exclude", _read_pkg_manifest_name(os.path.realpath(resolve_pkg_dir(spec)))]
+        spec_to_dir = {spec: os.path.realpath(resolve_pkg_dir(spec)) for spec in pkgs}
+        spec_to_name = {spec: _read_pkg_manifest_name(spec_to_dir[spec]) for spec in pkgs}
+        if excluded_specs:
+            # Pion also selects members without tests. Exclude those roots so a
+            # small slice does not compile unrelated examples and native stubs.
+            for directory in sorted(ws_members - set(spec_to_dir.values())):
+                cmd += ["--exclude", _read_pkg_manifest_name(directory)]
         cmd.append(INVAR_ROOT)
 
         rc, out, err, _ws_ms = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
         data = _parse_json_tail(out)
-        spec_to_dir = {spec: os.path.realpath(resolve_pkg_dir(spec)) for spec in pkgs}
-        spec_to_name = {spec: _read_pkg_manifest_name(spec_to_dir[spec]) for spec in pkgs}
+        if no_run:
+            result = _test_build_result(rc, data, out, err, spec_to_name.values())
+            return _emit_test_build(args, [result], t_all)
 
         if isinstance(data, dict) and isinstance(data.get("tests"), list):
             by_name = {}
@@ -1440,6 +1482,8 @@ def cmd_test(args):
                     "error": f"package directory not found: {pdir}",
                 }
             cmd = [pionc["path"], "test", "--json"]
+            if no_run:
+                cmd.append("--no-run")
             for d in getattr(args, "define", None) or []:
                 cmd += ["-D", d]
             if use_only_pkg:
@@ -1458,6 +1502,8 @@ def cmd_test(args):
             rc, out, err, _ = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
             ms = int((time.monotonic() - t0) * 1000)
             data = _parse_json_tail(out)
+            if no_run:
+                return _test_build_result(rc, data, out, err, [_read_pkg_manifest_name(pdir)])
             if isinstance(data, dict) and "passed" in data and "failed" in data:
                 passed = int(data.get("passed", 0))
                 failed = int(data.get("failed", 0))
@@ -1491,6 +1537,10 @@ def cmd_test(args):
                 "elapsed_ms": ms,
                 "error": err_msg,
             }
+
+        if no_run:
+            with ThreadPoolExecutor(max_workers=outer_workers) as ex:
+                return _emit_test_build(args, list(ex.map(_test_one, pkgs)), t_all)
 
         by_idx = [None] * len(pkgs)
         if outer_workers <= 1:
@@ -9624,6 +9674,7 @@ def build_parser():
     sp.add_argument("-D", "--define", action="append", default=[], metavar="KEY=VALUE",
                     help="Forward -D KEY=VALUE to pionc test (repeatable): build-time switches such as MBUI_TEST_FPS=120")
     sp.add_argument("-j", "--jobs", type=int, default=0, help="Parallel worker count (0 = auto)")
+    sp.add_argument("--no-run", action="store_true", help="Build test binaries without running them")
     sp.add_argument("--with-deps", action="store_true", help="Also run transitive dependency tests for --pkg targets")
     sp.add_argument("--exclude", action="append", default=[], metavar="PKG",
                     help="Leave this workspace package's tests out of a whole-workspace run (repeatable; not with --pkg)")

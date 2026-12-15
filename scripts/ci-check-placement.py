@@ -160,9 +160,40 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     ci_jobs = jobs_of(workflows.get("ci.yml", ""))
     for job_name in ("macos-arm64", "macos-cas-seed"):
         job_text = "\n".join(ci_jobs.get(job_name, []))
-        if "python3 scripts/invar test --jobs 1 --pkg film --json" not in job_text:
-            errors.append(f"ci.yml:{job_name} must run film separately with one worker")
-        if job_name == "macos-arm64":
+        seed = job_name == "macos-cas-seed"
+        lines = [line.strip() for line in ci_jobs.get(job_name, [])]
+        warmup = 'python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" --json'
+        warm_pid = "CHILD" if seed else "WARMUP_PID"
+        # Require launches and PID captures before the first slice wait. A trailing
+        # ampersand alone does not prevent waiting for Stage 1 before starting film.
+        def position(prefix):
+            return next((i for i, line in enumerate(lines) if line.startswith(prefix)), -1)
+
+        start = position(warmup + " >")
+        ready = position(f'wait "${warm_pid}"')
+        if start < 0 or not lines[start].endswith(" &") or position(f"{warm_pid}=$!") != start + 1 or ready <= start:
+            errors.append(f"ci.yml:{job_name} must prewarm Stage 1 with --no-run and wait for it")
+        slices = {"stage1": '"${STAGE1_ARGS[@]}"', "film": "--pkg film", "rest": '"${REST_ARGS[@]}"'}
+        if seed:
+            del slices["stage1"]
+        else:
+            release = position('touch "$CI_JSON_DIR/native_cas.ready"')
+            if release <= ready:
+                errors.append(f"ci.yml:{job_name} must release native_cas.ready after warmup")
+            ready = release
+        launches = []
+        for part, args in slices.items():
+            prefix = "python3 scripts/invar test --no-run" if seed else f"timed_test {part} python3 scripts/invar test"
+            index = position(f"{prefix} --jobs 1 {args} --json >")
+            pid = "CHILD" if seed and part == "rest" else f"{part.upper()}_PID"
+            if (index <= ready or index < 0 or not lines[index].endswith(" &")
+                    or lines[index + 1:index + 2] != [f"{pid}=$!"]
+                    or position(f'wait "${pid}" || RC=$?') <= index):
+                errors.append(f"ci.yml:{job_name} must launch and wait for {part} with one worker")
+            launches.append(index)
+        if any(line.startswith("wait ") for line in lines[min(launches):max(launches)]):
+            errors.append(f"ci.yml:{job_name} must launch all test slices in parallel")
+        if not seed:
             verify = next((line for line in ci_jobs.get(job_name, []) if "ci-macos-pkgs.py --verify-json" in line), "")
             for part in ("stage1", "film", "rest"):
                 if f'"$CI_JSON_DIR/ws_test_{part}.json"' not in verify:
@@ -253,6 +284,14 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         if start < 0:
             problems.append(f"self-test: missing {job_name} job")
             continue
+        for jobs in (["2", "1 --pkg film", '1 "${REST_ARGS[@]}"'] if job_name == "macos-cas-seed" else ["2"]):
+            broken = ci_text[:start] + ci_text[start:].replace(f"--no-run --jobs {jobs}", f"--jobs {jobs}", 1)
+            cases.append((f"{job_name} --no-run --jobs {jobs} removed", {**workflows, "ci.yml": broken}))
+        if job_name == "macos-arm64":
+            broken = ci_text.replace('STAGE1_PID=$!', 'STAGE1_PID=$!\n            wait "$STAGE1_PID"', 1)
+            cases.append(("macOS Stage 1 serialized", {**workflows, "ci.yml": broken}))
+            broken = ci_text.replace('ws-test-stage1.err" &', 'ws-test-stage1.err"', 1)
+            cases.append(("macOS Stage 1 in foreground", {**workflows, "ci.yml": broken}))
         broken = ci_text[:start] + ci_text[start:].replace("--pkg film", "", 1)
         cases.append((f"{job_name} film removed", {**workflows, "ci.yml": broken}))
         for stage in ("stage1", "rest"):

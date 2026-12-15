@@ -983,6 +983,10 @@ print('OK: zero-match filter')
 #!/usr/bin/env bash
 if [ "${1:-}" = "test" ] && [ "${2:-}" = "--json" ]; then
   printf '%s\n' "$*" > "$FAKE_PIONC_ARGS_FILE"
+  if [[ " $* " == *" --no-run "* ]]; then
+    printf '{"ok":true,"no_run":true,"packages":["damage"],"binaries":[{"package":"damage"}]}\n'
+    exit 0
+  fi
   printf '{"ok": true, "passed": 1, "failed": 0, "tests": [{"pkg": "damage", "name": "t", "ok": true}]}\n'
   exit 0
 fi
@@ -1006,10 +1010,31 @@ import sys
 args = open(sys.argv[1]).read().split()
 assert args[:2] == ['test', '--json'], args
 ex = [args[i + 1] for i, a in enumerate(args) if a == '--exclude']
-assert ex == ['damage', 'jsx_app'], f'--exclude not forwarded by manifest name: {args!r}'
+import runpy
+cli = runpy.run_path(sys.argv[2])
+testable = {cli['_read_pkg_manifest_name'](cli['resolve_pkg_dir'](p)) for p in cli['discover_workspace_pkgs']('test')[0]}
+members = {cli['_read_pkg_manifest_name'](p) for p in cli['_parse_workspace_members']()}
+expected = (members - testable) | {'damage', 'jsx_app'}
+assert sorted(ex) == sorted(expected), f'wrong workspace exclusions: {ex!r}, expected {expected!r}'
 assert '--only-pkg' not in args, f'--exclude must stay one workspace call: {args!r}'
 print('OK: invar test --exclude forwards workspace excludes')
-" "$TMP/fake_pionc_ex_args.txt"
+" "$TMP/fake_pionc_ex_args.txt" "$INVAR"
+  # A partial build report must fail without retrying package by package.
+  (
+    export PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/build_args.txt"
+    "$INVAR" test --pkg damage --no-run --json > "$TMP/build_pkg.json"
+    rc=0
+    "$INVAR" test --exclude halt --no-run --json > "$TMP/build_ws.json" || rc=$?
+    [ "$rc" -eq 1 ] || { echo "FAIL: incomplete workspace build returned $rc" >&2; exit 1; }
+    assert_py "
+import json, sys
+pkg, ws = [json.load(open(p)) for p in sys.argv[1:3]]
+assert pkg['ok'] is True and pkg['no_run'] is True and pkg['built'] == ['damage'], pkg
+assert ws['ok'] is False and 'missing packages' in ws['error'], ws
+assert '--exclude' in open(sys.argv[3]).read().split(), 'unexpected per-package retry'
+print('OK: --no-run checks workspace coverage without fallback')
+" "$TMP/build_pkg.json" "$TMP/build_ws.json" "$FAKE_PIONC_ARGS_FILE"
+  )
   EX_RC=0
   "$INVAR" test --pkg damage --exclude halt --json > /dev/null 2>&1 || EX_RC=$?
   [ "$EX_RC" -eq 2 ] || { echo "FAIL: invar test --pkg with --exclude must exit 2 (got $EX_RC)" >&2; exit 1; }
