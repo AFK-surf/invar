@@ -198,6 +198,26 @@ test "the field is drawn only as what it shows changes: never on a clock of its 
   t.dispose()
 }
 
+test "the drop sits above the title but draws after the copy it can cross" {
+  for size in [(1200.0, 800.0), (390.0, 844.0)] {
+    let (w, h) = size
+    let (t, site) = open_site(w, h, cfg())
+    let tile = node(site, "drop")
+    let (x, y, side, _) = tile.laid_window_now()
+    let gap = top_of(site, "title") - y - side
+    let expected = if wide(site.root) { 40.0 } else { 32.0 }
+    debug_assert((x + side / 2.0 - w / 2.0).abs() < 1.0 && (gap - expected).abs() < 1.0, "tile at \{x}, gap \{gap}")
+    for key in ["title", "lede", "cta:start", "cta:github"] {
+      debug_assert(tile.tree.drawn_later(tile.id(), node(site, key).id()), "\{key} would paint over the glass")
+    }
+    t.set_a11y(true)
+    t.frame(ms=16.0)
+    let said = t.a11y_said()
+    debug_assert(said.contains("The Invar mark under a tile of Liquid Glass") && said.contains("Get started"), "missing hero labels")
+    t.dispose()
+  }
+}
+
 test "the drop is one glass, nothing glass in it, over the mark" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
   let (dx, dy, dw, dh) = node(site, "drop").laid_window_now()
