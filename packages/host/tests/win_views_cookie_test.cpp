@@ -5,7 +5,7 @@
 //   Part 2: Live Edge WebView2 Runtime E2E tests (0-tab persistent write/get/hostOnly vs .domain,
 //           overlapping skip_existing serialization, 0-side-effect get on nonexistent partition,
 //           0-tab ephemeral InPrivate anchor write/get/drop).
-//   Part 3: Deterministic DirectComposition doubles (a web view's solid backing under its content from its open:
+//   Part 3: Deterministic DirectComposition doubles (a native view's solid backing under its content from its open:
 //           made, drawn on a real WARP device at a surface's atlas offset, placed, recoloured, rebuilt, let go of).
 //   Part 4: A site's media capture requests on the same doubles (its settings read whole or refused, its pending
 //           asks answered once by view_tell 10, withdrawn and denied as it closes; a site's and a browser's told as
@@ -84,9 +84,13 @@ int mb_render_views_retrying(int wid) { return wid == 1 && g_side_retrying; }
 void mb_render_commit(void) { g_commits++; }
 void mb_render_commit_with_frame(void) { g_frame_commits++; }
 void mb_render_commit_soon(void) {}
-int mb_stream_layers_here(void) { return 0; }
-void mb_stream_attach(int, void *) {}
-void mb_stream_placed(int, double, double, double) {}
+static void *g_stream_content;
+static double g_stream_w, g_stream_h, g_stream_scale;
+int mb_stream_layers_here(void) { return g_stub_dcomp != NULL; }
+void mb_stream_attach(int, void *content) { g_stream_content = content; }
+void mb_stream_placed(int, double w, double h, double scale) {
+  g_stream_w = w, g_stream_h = h, g_stream_scale = scale;
+}
 void mb_post(const char *channel, const char *json, size_t len, const uint8_t *, size_t) {
   if (channel && !strcmp(channel, "system") && json) {
     g_posted_system.emplace_back(json, len);
@@ -1479,7 +1483,7 @@ static void test_live_webview2_e2e(void) {
   }
 }
 
-// ---- Part 3: a web view's solid backing, on DirectComposition doubles ----
+// ---- Part 3: a native view's solid backing, on DirectComposition doubles ----
 // Its visuals, clips, transforms and surfaces are doubles that keep what they were told; the one pixel of its backing
 // is drawn by win_views.cpp's own code with a real D3D11 context (WARP: no GPU) into a real texture at the offset the
 // surface's BeginDraw gives, as a surface in an atlas does, and read back.
@@ -1769,6 +1773,73 @@ static void check_backing(FakeVisual *root, View *v, uint32_t want, const char *
   CHECK(bg_pixel(s, s->off.x + 1, s->off.y) == 0);
 }
 
+// No decoder or swap chain: only the backing can fill the hole before the first picture.
+static void test_media_backing(int kind) {
+  FakeVisual side;
+  g_stub_wid = 1;
+  g_side_under = &side;
+  g_stub_device = g_bg_dev;
+  View *v;
+  if (kind == 1) {
+    v = new View;
+    v->vid = ++next_vid;
+    v->kind = v->wid = 1;
+    v->player = new WinPlayer;
+    v->player->video = true;
+    views[v->vid] = v;
+    win_player_create_layer(v);
+    stack(v);
+  } else {
+    U16Arg sid("7");
+    v = find(mb_host_view_open(4, sid.ptr()));
+  }
+  check_backing(&side, v, 0xFF000000u, kind == 1 ? "video before first frame" : "stream before first frame");
+  if (v) {
+    int vid = v->vid;
+    auto check_placed = [&] {
+      CHECK(v->box && v->bg_holder && v->bg_vis && v->content && v->bg_has_surf);
+      if (!v->box || !v->bg_holder || !v->bg_vis || !v->content) return;
+      FakeVisual *box = fv(v->box), *holder = fv(v->bg_holder), *content = fv(v->content);
+      CHECK(kid_of(&side, v->box) && kid_at(box, v->bg_holder) == 0 && kid_at(box, v->content) == 1);
+      CHECK(box->ox == 3 && box->oy == 6 && box->rect.right == 480 && box->rect.bottom == 270);
+      CHECK(holder->ox == -3 && holder->oy == -6 && holder->ox == content->ox && holder->oy == content->oy);
+      FakeScale *sc = static_cast<FakeScale *>(v->bg_scale.Get());
+      CHECK(sc && sc->sx == 489 && sc->sy == 282 && fv(v->bg_vis)->xf == sc);
+      FakeRectClip *rc = static_cast<FakeRectClip *>(v->round.Get());
+      CHECK(rc && rc->tlx == 12 && rc->bry == 6 && holder->clip == rc && content->clip == rc);
+      FakeSurface *s = bg_surface_of(v);
+      CHECK(s && bg_pixel(s, s->off.x, s->off.y) == 0xFF000000u);
+      if (kind == 1) {
+        CHECK(kid_of(content, v->player->pic) && !fv(v->player->pic)->content);
+      } else {
+        CHECK(g_stream_content == v->content.Get() && g_stream_w == 489 && g_stream_h == 282 && g_stream_scale == 1.5);
+      }
+    };
+    mb_host_view_place(vid, 0, 0, 326, 188, 2, 4, 322, 184, 8, 6, 4, 2, 1);
+    check_placed();
+    g_stub_wid = 0;
+    mb_views_device_lost();
+    CHECK(side.kids.empty() && !v->box && !v->content && !v->bg_vis && !v->bg_holder && !v->bg_scale &&
+          !v->bg_surf && !v->round && !v->bg_has_surf && !g_stream_content);
+    g_stream_w = g_stream_h = g_stream_scale = 0;
+    int commits = g_commits;
+    mb_views_device_restored();
+    CHECK(g_commits > commits);
+    check_placed();
+    g_stub_wid = 1;
+    FakeVisual *box = fv(v->box), *holder = fv(v->bg_holder), *bg = fv(v->bg_vis);
+    FakeSurface *surf = bg_surface_of(v);
+    mb_host_view_place(vid, 0, 0, 326, 188, 2, 4, 322, 184, 0, 0, 0, 0, 0);
+    CHECK(box && box->has_rect && box->rect.right == 0 && box->rect.bottom == 0);
+    mb_host_view_close(vid);
+    CHECK(!find(vid) && side.kids.empty() && !g_stream_content);
+    CHECK(box && !box->u.rc && holder && !holder->u.rc && bg && !bg->u.rc && surf && !surf->u.rc);
+  }
+  g_stub_wid = 0;
+  g_side_under = NULL;
+  g_stub_device = NULL;
+}
+
 // Rebuild the secondary window's player while the first window is current.
 // Only its layer is needed here. The device used by the removal check is real WARP.
 static void test_player_layers(FakeDComp &dcomp) {
@@ -1989,7 +2060,10 @@ static void test_native_view_backing(void) {
   for (int vid : opened) mb_host_view_close(vid);
   CHECK(root->kids.empty());
   CHECK(g_bg_held_over_end == 0 && g_bg_begins == g_bg_ends);
+  test_media_backing(1);
+  test_media_backing(4);
   test_player_layers(dcomp);
+  CHECK(g_bg_held_over_end == 0 && g_bg_begins == g_bg_ends);
 
   // (as it was: no device, no views, nothing told)
   g_stub_dcomp = g_stub_ctx = g_stub_under = NULL;
@@ -2678,7 +2752,7 @@ int main(void) {
   test_download_decisions();
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
-  printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (web view backing doubles)...\n", g_failed);
+  printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (native view backing doubles)...\n", g_failed);
   test_native_view_backing();
   printf("win_views_cookie_test: Part 3 done (failed=%d), running Part 4 (site media doubles)...\n", g_failed);
   test_site_media();
