@@ -90,7 +90,12 @@ fn tree_styled_walk(out_cap : Array[Styled], self_cap : Tree, at : Int) -> Unit 
     ground: l.ground,
     edge: if l.edge.0 > 0.0 { l.edge.1 } else { 0L },
   })
-  for kid in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_101 = self_cap.kid0(at)
+  let kids_101 = self_cap.nodes[at].kids_arr()
+  let kn_101 = if kid0_101 >= 0 { 1 } else { kids_101.length() }
+  for ki_101 in 0..<kn_101 {
+    let kid = if kid0_101 >= 0 { kid0_101 } else { kids_101[ki_101] }
     tree_styled_walk(out_cap, self_cap, kid)
   }
 }

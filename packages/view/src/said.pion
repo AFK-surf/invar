@@ -328,8 +328,13 @@ fn Tree::combobox_scope_bump_subtree(self : Tree, root : Int) -> Unit {
       continue
     }
     self.combobox_scope_bump(at)
-    for child in n.kids_raw {
-      stack.push(child)
+    let k0 = self.kid0(at)
+    if k0 >= 0 {
+      stack.push(k0)
+    } else {
+      for child in n.kids_arr() {
+        stack.push(child)
+      }
     }
   }
 }
@@ -1083,12 +1088,12 @@ fn said_order_walk_fast(
     }
   } else {
     let mut ki = 0
-    let klen = n.kids().length()
+    let klen = self.kid_count(at)
     while ki < klen {
       said_order_walk_fast(
         out,
         self,
-        n.kids()[ki],
+        self.kid_at(at, ki),
         next_parent,
         next_depth,
         hid,

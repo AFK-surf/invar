@@ -151,7 +151,12 @@ fn Tree::coming_under(self : Tree, k : Int, coming : Array[(Int, Double)]) -> Un
   if m.coming() && st.come_now() == st.come_now() {
     coming.push((k, st.come_now()))
   }
-  for c in m.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_8 = self.kid0(k)
+  let kids_8 = self.nodes[k].kids_arr()
+  let kn_8 = if kid0_8 >= 0 { 1 } else { kids_8.length() }
+  for ki_8 in 0..<kn_8 {
+    let c = if kid0_8 >= 0 { kid0_8 } else { kids_8[ki_8] }
     self.coming_under(c, coming)
   }
 }

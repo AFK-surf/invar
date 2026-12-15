@@ -282,7 +282,12 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
   if !n.is_live() {
     return
   }
-  for k in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_7 = self.kid0(at)
+  let kids_7 = self.nodes[at].kids_arr()
+  let kn_7 = if kid0_7 >= 0 { 1 } else { kids_7.length() }
+  for ki_7 in 0..<kn_7 {
+    let k = if kid0_7 >= 0 { kid0_7 } else { kids_7[ki_7] }
     todo.push(k)
   }
   // (one of no box, View::contents, or a slot: nothing of its own turned)

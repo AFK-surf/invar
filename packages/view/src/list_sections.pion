@@ -1116,7 +1116,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
         make_chrome(host, read_chrome)
       })
       self.chrome_v.v = Some(ch)
-      let kids = tree.nodes[self.list.at].kids()
+      let kids = tree.kids_of(self.list.at)
       match (collections::arr_search(kids, ch.at), collections::arr_search(kids, self.held_node.v)) {
         (Some(ci), Some(hi)) if ci > hi + 1 => {
           collections::arr_remove(kids, ci)

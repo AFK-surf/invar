@@ -3133,7 +3133,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // nothing, its box holder does)
       let lays = if up >= 0 && self.tree.nodes[up].slot() { self.tree.box_holder(up) } else { up }
       if found is Option::None && lays >= 0 && self.tree.nodes[lays].flex.style.direction() is .Column {
-        for c in self.tree.nodes[up].kids() {
+        // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+        let kid0_12 = self.tree.kid0(up)
+        let kids_12 = self.tree.nodes[up].kids_arr()
+        let kn_12 = if kid0_12 >= 0 { 1 } else { kids_12.length() }
+        for ki_12 in 0..<kn_12 {
+          let c = if kid0_12 >= 0 { kid0_12 } else { kids_12[ki_12] }
           if c == i.v {
             break
           }
@@ -6644,7 +6649,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 let below : Array[Int] = [held_node.v]
                 while below.length() > 0 {
                   let at = collections::opt_unwrap(below.pop())
-                  for kid in tree.nodes[at].kids() {
+                  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+                  let kid0_13 = tree.kid0(at)
+                  let kids_13 = tree.nodes[at].kids_arr()
+                  let kn_13 = if kid0_13 >= 0 { 1 } else { kids_13.length() }
+                  for ki_13 in 0..<kn_13 {
+                    let kid = if kid0_13 >= 0 { kid0_13 } else { kids_13[ki_13] }
                     let n = tree.nodes[kid]
                     if n.is_live() && n.coming() && n.flex.style.come_group() is Some(o) {
                       let mut in_groups = false
@@ -10244,7 +10254,12 @@ fn view_scrolls_window_ids_wait_old_move(laid_again_cap_1 : () -> Unit, one_move
 }
 
 fn view_scrolls_window_ids_walk_1(m_cap_1 : collections::OrderedMap[Int, FlipInWas], round_of_cap : (Int, Node, Double, Double) -> (Double, Double, Double, Double), self_cap_2 : View, i : Int, base : Double, base_x : Double) -> Unit {
-  for c in self_cap_2.tree.nodes[i].kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_14 = self_cap_2.tree.kid0(i)
+  let kids_14 = self_cap_2.tree.nodes[i].kids_arr()
+  let kn_14 = if kid0_14 >= 0 { 1 } else { kids_14.length() }
+  for ki_14 in 0..<kn_14 {
+    let c = if kid0_14 >= 0 { kid0_14 } else { kids_14[ki_14] }
     let n = self_cap_2.tree.nodes[c]
     guard n.is_live() else { continue }
     if n.slot() {
@@ -10270,7 +10285,12 @@ fn view_scrolls_window_ids_walk_2(laid_anew_cap : Bool, m_cap_2 : collections::O
   // to it (a notice's time under its pill as the pill opens))
   let down = self_cap_3.tree.nodes[i].flex.style.direction() is .Column
   let mut foot_off = 0.0
-  for c in self_cap_3.tree.nodes[i].kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_15 = self_cap_3.tree.kid0(i)
+  let kids_15 = self_cap_3.tree.nodes[i].kids_arr()
+  let kn_15 = if kid0_15 >= 0 { 1 } else { kids_15.length() }
+  for ki_15 in 0..<kn_15 {
+    let c = if kid0_15 >= 0 { kid0_15 } else { kids_15[ki_15] }
     let n = self_cap_3.tree.nodes[c]
     guard n.is_live() else { continue }
     if n.slot() {
@@ -10347,7 +10367,7 @@ fn view_scrolls_window_ids_walk_2(laid_anew_cap : Bool, m_cap_2 : collections::O
           if corners_near(to, b.r) { None } else { Some(b.r) }
         }
         let across = fn(amt : FlipInAmt) { { let base_5 : FlipInAmt = amt; FlipInAmt::{ gen: base_5.gen, dy: base_5.dy, g: base_5.g, sh: base_5.sh, come: base_5.come, dx: dxx - held_x, lw: lw, from_r: from_r } } }
-        let leaf = !collections::arr_iter(n.kids()).any(fn(x) { self_cap_3.tree.nodes[x].is_live() })
+        let leaf = !collections::arr_iter(self_cap_3.tree.kids_of(c)).any(fn(x) { self_cap_3.tree.nodes[x].is_live() })
         foot_off = d - held - (if grown.abs() > 0.5 { grown } else { 0.0 })
         if leaf && grown > 0.5 {
           // (a leaf grown: drawn as tall as it was, growing to as it rests on the way, as a ground alone (a

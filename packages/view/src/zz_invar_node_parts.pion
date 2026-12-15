@@ -778,28 +778,18 @@ struct KidsRemoval {
   removed : Array[Bool]
 }
 
-/// The ordered children as of this read. Interleaved tree reads and edits fall back to dense removal.
-fn Node::kids(self : Node) -> Array[Int] {
+/// Its children in their array, as of this read: none when it holds one (that one is its tree's `kid0s`, Tree::kid0),
+/// so every reader of what it holds asks its tree (Tree::kid_count, Tree::kid_at, Tree::kids_of). Interleaved tree
+/// reads and edits fall back to dense removal.
+fn Node::kids_arr(self : Node) -> Array[Int] {
   if self.life.extra.kids_removing is Some(_) { self.finish_kids_removal() }
   self.kids_raw
-}
-
-/// Its own kids to change (push, insert, remove), made the first time one is put in it.
-fn Node::kids_mut(self : Node) -> Array[Int] {
-  let kids = self.kids()
-  if physical_equal(kids, no_kids) {
-    let k : Array[Int] = []
-    self.kids_raw = k
-    k
-  } else {
-    kids
-  }
 }
 
 /// The keyed-removal pass can leave holes until the next read. Removal still takes effect at the original detach
 /// point. A callback that reads or mutates the children sees them compacted in their original order.
 fn Node::begin_kids_removal(self : Node) -> Unit {
-  let kids = self.kids()
+  let kids = self.kids_arr()
   let positions : collections::OrderedMap[Int, Int] = collections::ordered_map_new_cap(kids.length())
   for i, at in kids {
     positions.set(at, i)
@@ -819,10 +809,10 @@ fn Node::finish_kids_removal(self : Node) -> Unit {
       keep += 1
     }
   }
-  kids.truncate(keep)
+  if keep != kids.length() { kids.truncate(keep) }
 }
 
-fn Node::remove_kid(self : Node, at : Int) -> Unit {
+fn Node::remove_kid_arr(self : Node, at : Int) -> Unit {
   let kids = self.kids_raw
   match self.life.extra.kids_removing {
     Some(batch) => {
@@ -836,6 +826,139 @@ fn Node::remove_kid(self : Node, at : Int) -> Unit {
       }
     }
   }
+}
+
+///|
+/// Its one child while it holds exactly one, -1 otherwise: kept in the tree's column beside its nodes (`kid0s`), so a
+/// box holding one makes no array for it (`kids_raw` stays the shared `no_kids` then). A node holding two or more, or
+/// whose array was made to be changed (Tree::kids_mut_of), keeps them all in its array and -1 here.
+fn Tree::kid0(self : Tree, at : Int) -> Int {
+  self.kid0s[at]
+}
+
+///|
+/// How many it holds.
+fn Tree::kid_count(self : Tree, at : Int) -> Int {
+  if self.kid0s[at] >= 0 {
+    return 1
+  }
+  let n = self.nodes[at]
+  if n.life.extra.kids_removing is Some(_) { n.finish_kids_removal() }
+  n.kids_raw.length()
+}
+
+///|
+/// Whether it holds any.
+fn Tree::has_kids(self : Tree, at : Int) -> Bool {
+  self.kid_count(at) > 0
+}
+
+///|
+/// The `i`th it holds (`i` below Tree::kid_count).
+fn Tree::kid_at(self : Tree, at : Int, i : Int) -> Int {
+  let k0 = self.kid0s[at]
+  if k0 >= 0 {
+    return k0
+  }
+  let n = self.nodes[at]
+  if n.life.extra.kids_removing is Some(_) { n.finish_kids_removal() }
+  n.kids_raw[i]
+}
+
+///|
+/// Where `c` is among what it holds (None: not held by it).
+fn Tree::kid_index(self : Tree, at : Int, c : Int) -> Option[Int] {
+  let k0 = self.kid0s[at]
+  if k0 >= 0 {
+    return if k0 == c { Some(0) } else { None }
+  }
+  collections::arr_search(self.nodes[at].kids_arr(), c)
+}
+
+///|
+/// What it holds in order, to read only: its own array, or one made for this read when it holds one (a reader that
+/// goes over many nodes asks Tree::kid0 first and reads Node::kids_arr itself).
+fn Tree::kids_of(self : Tree, at : Int) -> Array[Int] {
+  let k0 = self.kid0s[at]
+  if k0 >= 0 {
+    return [k0]
+  }
+  let n = self.nodes[at]
+  if n.life.extra.kids_removing is Some(_) { n.finish_kids_removal() }
+  n.kids_raw
+}
+
+///|
+/// Its own array of what it holds to change (insert, reorder, splice), its one held moved into it, made the first time
+/// one is put in it.
+fn Tree::kids_mut_of(self : Tree, at : Int) -> Array[Int] {
+  let n = self.nodes[at]
+  if n.life.extra.kids_removing is Some(_) { n.finish_kids_removal() }
+  let kids = n.kids_raw
+  let k0 = self.kid0s[at]
+  if k0 >= 0 {
+    self.kid0s[at] = -1
+    let k : Array[Int] = Array::with_capacity(4)
+    k.push(k0)
+    n.kids_raw = k
+    k
+  } else if physical_equal(kids, no_kids) {
+    let k : Array[Int] = []
+    n.kids_raw = k
+    k
+  } else {
+    kids
+  }
+}
+
+///|
+/// One more held by node `n` at `at`, put last: the first one kept in the column (no array made), a second moving both
+/// into an array (made as large as a first push makes one, 4).
+fn Tree::add_kid(self : Tree, n : Node, at : Int, c : Int) -> Unit {
+  if n.life.extra.kids_removing is Some(_) { n.finish_kids_removal() }
+  let k0 = self.kid0s[at]
+  if k0 >= 0 {
+    self.kid0s[at] = -1
+    let k : Array[Int] = Array::with_capacity(4)
+    k.push(k0)
+    k.push(c)
+    n.kids_raw = k
+    return
+  }
+  let kids = n.kids_raw
+  if physical_equal(kids, no_kids) {
+    self.kid0s[at] = c
+  } else {
+    kids.push(c)
+  }
+}
+
+///|
+/// The held one at index `c` taken out of it (nothing if it holds no such): its one in the column cleared, or out of
+/// its array (marked only while a keyed removal is under way: Node::begin_kids_removal).
+fn Tree::remove_kid(self : Tree, at : Int, c : Int) -> Unit {
+  let k0 = self.kid0s[at]
+  if k0 >= 0 {
+    if k0 == c { self.kid0s[at] = -1 }
+    return
+  }
+  self.nodes[at].remove_kid_arr(c)
+}
+
+///|
+/// The held one at index `c` taken out of it now, a keyed removal under way finished first (its array compacted).
+fn Tree::remove_kid_now(self : Tree, at : Int, c : Int) -> Unit {
+  if self.kid0s[at] < 0 { self.nodes[at].kids_arr() |> ignore }
+  self.remove_kid(at, c)
+}
+
+///|
+/// Everything it holds taken out (the shared `no_kids` never written).
+fn Tree::clear_kids(self : Tree, at : Int) -> Unit {
+  self.kid0s[at] = -1
+  let n = self.nodes[at]
+  let kids = n.kids_arr()
+  if !kids.is_empty() { kids.clear() }
 }
 
 ///|

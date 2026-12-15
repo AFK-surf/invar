@@ -1260,7 +1260,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
 
   guard self.live() is Some(_) else { return self }
   // record sibling count before View::scrolls for Tree::scroll_faults
-  let prev_kids = self.tree.nodes[self.at].kids().length()
+  let prev_kids = self.tree.kid_count(self.at)
   if prev_kids > 0 {
     self.tree.nodes[self.at].set_scroll_had_siblings(prev_kids)
   }
@@ -1475,7 +1475,12 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         // (whether what lays it out is a column: a node of no box lays out nothing, its box holder does)
         let lays = if up >= 0 && tree.nodes[up].slot() { tree.box_holder(up) } else { up }
         if lays >= 0 && tree.nodes[lays].flex.style.direction() is .Column {
-          for c in tree.nodes[up].kids() {
+          // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+          let kid0_18 = tree.kid0(up)
+          let kids_18 = tree.nodes[up].kids_arr()
+          let kn_18 = if kid0_18 >= 0 { 1 } else { kids_18.length() }
+          for ki_18 in 0..<kn_18 {
+            let c = if kid0_18 >= 0 { kid0_18 } else { kids_18[ki_18] }
             if c == i {
               break
             }

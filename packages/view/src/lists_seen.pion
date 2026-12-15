@@ -208,7 +208,12 @@ fn Tree::come_set_out_in_cached(self : Tree, aux : PerfAux, ep : Int, at : Int, 
       }
     }
   }
-  for k in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_16 = self.kid0(at)
+  let kids_16 = self.nodes[at].kids_arr()
+  let kn_16 = if kid0_16 >= 0 { 1 } else { kids_16.length() }
+  for ki_16 in 0..<kn_16 {
+    let k = if kid0_16 >= 0 { kid0_16 } else { kids_16[ki_16] }
     let (c, kl) = self.come_set_out_in_cached(aux, ep, k, now)
     if c > out {
       out = c
@@ -309,7 +314,8 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     while q >= 0 && q < self.nodes.length() {
       let p = self.nodes[q].parent()
       if p >= 0 && p < self.nodes.length() {
-        let pkids = self.nodes[p].kids()
+        // (two or more held are all in its array: one held is in the column, none read here)
+        let pkids = self.nodes[p].kids_arr()
         if pkids.length() > 1 {
           for kid in pkids {
             if kid != q {

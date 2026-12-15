@@ -45,7 +45,7 @@ fn lu_slots(tree : Tree, list : NodeId) -> Array[(Int, Int)] {
   })
   let out : Array[(Int, Int)] = []
   guard holder >= 0 else { return out }
-  for k in tree.nodes[holder].kids() {
+  for k in tree.kids_of(holder) {
     match collections::ordered_map_get_mapkey(by_at, k) {
       Some(i) => out.push((k, i))
       Option::None => debug_assert(false, "a node in the rows' holder that is no row: \{k}")

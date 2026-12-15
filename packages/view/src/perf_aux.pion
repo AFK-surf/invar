@@ -786,8 +786,12 @@ fn Tree::paint_map_has(self : Tree, at : Int, bit : Int) -> Bool {
 }
 
 ///|
-fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, gap_col : Double) -> Bool {
-  for k in kids {
+fn Tree::estimate_row_before_fast(self : Tree, holder : Int, target : Int, gap_col : Double) -> Bool {
+  let k0 = self.kid0s[holder]
+  let kids = self.nodes[holder].kids_arr()
+  let kn = if k0 >= 0 { 1 } else { kids.length() }
+  for ki in 0..<kn {
+    let k = if k0 >= 0 { k0 } else { kids[ki] }
     if k == target {
       return true
     }
@@ -796,7 +800,7 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
       continue
     }
     if s.slot() {
-      if self.estimate_row_before_fast(s.kids(), target, gap_col) {
+      if self.estimate_row_before_fast(k, target, gap_col) {
         return true
       }
       continue
@@ -907,7 +911,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     let gap_col = if st.gap_col_kind() == flex::LEN_PT { st.gap_col_value() } else { 0.0 }
     est_row_acc.v = 0.0
     est_row_count.v = 0
-    if self.estimate_row_before_fast(m.kids(), at, gap_col) && est_row_count.v > 0 {
+    if self.estimate_row_before_fast(cur, at, gap_col) && est_row_count.v > 0 {
       x = x + est_row_acc.v + gap_col
     }
   }

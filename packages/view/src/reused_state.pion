@@ -258,7 +258,7 @@ fn Tree::reused_path(self : Tree, root : Int, at : Int) -> String {
   while i != root && i >= 0 && i < self.nodes.length() {
     let p = self.nodes[i].parent()
     guard p >= 0 else { break }
-    steps.push(collections::arr_search(self.nodes[p].kids(), i).unwrap_or(-1))
+    steps.push(self.kid_index(p, i).unwrap_or(-1))
     i = p
   }
   let b = StringBuilder()

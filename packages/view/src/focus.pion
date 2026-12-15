@@ -550,9 +550,8 @@ fn Tree::inputs_down(self : Tree, at : Int, above : Bool) -> Unit {
     Some(s) => s.set(!off)
     Option::None => ()
   }
-  let kids = n.kids()
-  for i in 0..<kids.length() {
-    self.inputs_down(kids[i], off)
+  for i in 0..<self.kid_count(at) {
+    self.inputs_down(self.kid_at(at, i), off)
   }
 }
 
@@ -567,9 +566,8 @@ fn Tree::inputs_each(self : Tree, at : Int) -> Unit {
     Some(s) => s.set(!self.pressless_at(at))
     Option::None => ()
   }
-  let kids = n.kids()
-  for i in 0..<kids.length() {
-    self.inputs_each(kids[i])
+  for i in 0..<self.kid_count(at) {
+    self.inputs_each(self.kid_at(at, i))
   }
 }
 
