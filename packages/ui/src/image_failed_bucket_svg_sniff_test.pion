@@ -1,0 +1,425 @@
+// A failed decode stops only the sizes it was asked at or below (image_entry_for_opts reads failure as pixels_for and
+// decode_state_now do): a failed small decode never leaves a bigger one coming forever, and a failed big one is not
+// asked again. Binary pictures whose metadata carries `<svg` are not taken for SVG (looks_like_svg).
+
+import "collections"
+import "hostapi"
+import "signals"
+import "pixels"
+import "view"
+
+fn fb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("image_failed_bucket_svg_sniff_test: " + msg)
+  }
+}
+
+/// How many decodes of `src` the host was asked for.
+fn fb_loads(t : Tester, src : String) -> Int {
+  let mut n = 0
+  for l in t.image_loads() {
+    if l.0 == src {
+      n = n + 1
+    }
+  }
+  n
+}
+
+/// The host id of `src`'s decode at `px`, 0 when there is none.
+fn fb_id_at(src : String, px : Int) -> Int {
+  match image_cache.get(src) {
+    Some(list) => {
+      for e in list {
+        if e.px == px {
+          return e.id
+        }
+      }
+    }
+    Option::None => ()
+  }
+  0
+}
+
+fn fb_pixels_str(p : ImagePixels) -> String {
+  match p {
+    ImagePixels::PixelsRead(w, h, _) => "read \{w}x\{h}"
+    ImagePixels::PixelsFailed => "failed"
+    ImagePixels::PixelsComing => "coming"
+  }
+}
+
+fn fb_read(p : ImagePixels, w : Int, h : Int) -> Bool {
+  match p {
+    ImagePixels::PixelsRead(pw, ph, out) => pw == w && ph == h && out.length() == w * h * 4
+    _ => false
+  }
+}
+
+/// A Tester whose host decodes only as the test says (Tester::finish), its root kept for tree_image_pixels.
+fn fb_tester(src : String, root : signals::Ref[Option[view::View]]) -> Tester {
+  Tester::tree(
+    fn(r : view::View) -> Unit { root.v = Some(r) },
+    images=[(src, 600, 400)],
+    w=400.0,
+    h=400.0,
+    scale=1.0,
+    finish=false,
+  )
+}
+
+fn fb_root(root : signals::Ref[Option[view::View]]) -> view::View {
+  match root.v {
+    Some(v) => v
+    Option::None => panic("image_failed_bucket_svg_sniff_test: no root")
+  }
+}
+
+/// 64 ready, 128 failed: what a picture shown small leaves before it is copied whole.
+fn fb_small_ready_mid_failed(t : Tester, src : String) -> Unit {
+  let c = t.ctx()
+  image_entry_for(src, 64.0, c.frame_no, c.clock) |> ignore
+  t.finish(1, fb_id_at(src, 64))
+  t.frame(ms=16.0)
+  let c = t.ctx()
+  image_entry_for(src, 128.0, c.frame_no, c.clock) |> ignore
+  t.finish(1, fb_id_at(src, 128), ok=false)
+  t.frame(ms=16.0)
+}
+
+test "failed bucket: a failed 128 decode does not stop a 4096 one, which is read once ready" {
+  let src = "thumb/fb-copy-ok.png"
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = fb_tester(src, root)
+  fb_small_ready_mid_failed(t, src)
+  let loads = fb_loads(t, src)
+  fb_assert(loads == 2, "64 and 128 asked, got \{loads}")
+  fb_assert(decode_state_now(src, 4096) == DecodeState::DecodeComing, "4096 coming before it is asked")
+  let follow = tree_image_pixels(fb_root(root), src, 4096)
+  fb_assert(fb_loads(t, src) == loads + 1, "4096 decode asked despite the failed 128")
+  fb_assert(fb_id_at(src, 4096) != 0, "4096 entry in the cache")
+  fb_assert(follow() is Option::None, "tree_image_pixels 4096: coming while it decodes")
+  // (asked again while it decodes: the one coming waited for, none more)
+  let p = t.ctx().image_pixels(src, 4096)
+  fb_assert(p == ImagePixels::PixelsComing, "image_pixels 4096 coming, got \{fb_pixels_str(p)}")
+  fb_assert(fb_loads(t, src) == loads + 1, "no second 4096 decode while one comes")
+  t.finish(1, fb_id_at(src, 4096))
+  t.frame(ms=16.0)
+  fb_assert(decode_state_now(src, 4096) == DecodeState::DecodeDone, "4096 done")
+  let p = t.ctx().image_pixels(src, 4096)
+  fb_assert(fb_read(p, 600, 400), "image_pixels 4096 read whole, got \{fb_pixels_str(p)}")
+  match follow() {
+    Some(p) => fb_assert(fb_read(p, 600, 400), "tree_image_pixels 4096 read, got \{fb_pixels_str(p)}")
+    Option::None => fb_assert(false, "tree_image_pixels 4096 still coming after its decode is ready")
+  }
+  // (the failed 128 still stops 128 and below: never asked again)
+  let c = t.ctx()
+  image_entry_for(src, 128.0, c.frame_no, c.clock) |> ignore
+  fb_assert(fb_loads(t, src) == loads + 1, "failed 128 not asked again")
+  t.dispose()
+}
+
+test "failed bucket: a 4096 decode that fails too is said failed once and never asked again" {
+  let src = "thumb/fb-copy-fail.png"
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = fb_tester(src, root)
+  fb_small_ready_mid_failed(t, src)
+  let follow = tree_image_pixels(fb_root(root), src, 4096)
+  let loads = fb_loads(t, src)
+  fb_assert(fb_id_at(src, 4096) != 0, "4096 decode asked")
+  t.finish(1, fb_id_at(src, 4096), ok=false)
+  t.frame(ms=16.0)
+  fb_assert(decode_state_now(src, 4096) == DecodeState::DecodeFailed, "4096 DecodeFailed")
+  fb_assert(decode_state(src, 4096).untracked() == DecodeState::DecodeFailed, "4096 followed state told failed")
+  match follow() {
+    Some(p) => fb_assert(p == ImagePixels::PixelsFailed, "tree_image_pixels 4096 failed, got \{fb_pixels_str(p)}")
+    Option::None => fb_assert(false, "tree_image_pixels 4096 coming forever after its decode failed")
+  }
+  for i in 0..<3 {
+    let c = t.ctx()
+    let p = c.image_pixels(src, 4096)
+    fb_assert(p == ImagePixels::PixelsFailed, "image_pixels 4096 #\{i} failed, got \{fb_pixels_str(p)}")
+    image_entry_for(src, 4096.0, c.frame_no, c.clock) |> ignore
+    image_entry_for(src, 2048.0, c.frame_no, c.clock) |> ignore
+    t.frame(ms=16.0)
+  }
+  fb_assert(fb_loads(t, src) == loads, "no decode asked again after 4096 failed")
+  t.dispose()
+}
+
+test "failed bucket: a failed 512 decode stops every size up to 512 (no retry storm)" {
+  let src = "thumb/fb-storm.png"
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = fb_tester(src, root)
+  let c = t.ctx()
+  image_entry_for(src, 512.0, c.frame_no, c.clock) |> ignore
+  t.finish(1, fb_id_at(src, 512), ok=false)
+  t.frame(ms=16.0)
+  let loads = fb_loads(t, src)
+  fb_assert(loads == 1, "one 512 decode asked")
+  for round in 0..<4 {
+    let c = t.ctx()
+    for px in [512, 300, 256, 128, 64] {
+      fb_assert(image_entry_for(src, px.to_double(), c.frame_no, c.clock) is Option::None, "\{px}: nothing to draw")
+      let p = c.image_pixels(src, px)
+      fb_assert(p == ImagePixels::PixelsFailed, "round \{round} \{px}: failed, got \{fb_pixels_str(p)}")
+      fb_assert(decode_state_now(src, bucket(px.to_double())) == DecodeState::DecodeFailed, "\{px}: DecodeFailed")
+    }
+    t.frame(ms=16.0)
+  }
+  fb_assert(fb_loads(t, src) == loads, "no decode asked again at or below 512")
+  // (a size above it: asked, once)
+  let c = t.ctx()
+  image_entry_for(src, 1024.0, c.frame_no, c.clock) |> ignore
+  image_entry_for(src, 1024.0, c.frame_no, c.clock) |> ignore
+  fb_assert(fb_loads(t, src) == loads + 1, "1024 asked once above the failed 512")
+  t.dispose()
+}
+
+test "failed bucket: a failed px 0 stand-in does not stop the new picture's decode" {
+  let key = "mem:fb/standin"
+  let t = Tester::new(fn(_) { () }, w=200.0, h=200.0, finish=false)
+  add_image(key, "old picture bytes".to_bytes())
+  let c = t.ctx()
+  image_entry_for(key, 256.0, c.frame_no, c.clock) |> ignore
+  let old_id = fb_id_at(key, 256)
+  t.finish(1, old_id)
+  t.frame(ms=16.0)
+  // (new bytes: the ready decode of the old ones kept as a px 0 stand-in)
+  add_image(key, "new picture bytes!".to_bytes())
+  fb_assert(fb_id_at(key, 0) == old_id, "old decode kept as px 0 stand-in")
+  // (the host then says the stand-in's texture is gone: failed, px 0)
+  t.fake.images.set(old_id, FakeImage::{ state: -1, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  match image_cache.get(key) {
+    Some(list) => image_done(key, list[0], t.ctx().clock)
+    Option::None => fb_assert(false, "stand-in let go of")
+  }
+  match image_cache.get(key) {
+    Some(list) => fb_assert(list.length() == 1 && list[0].px == 0 && list[0].state == -1, "failed px 0 stand-in kept")
+    Option::None => fb_assert(false, "cache let go of")
+  }
+  fb_assert(decode_state_now(key, 256) == DecodeState::DecodeComing, "256 coming with only a failed stand-in")
+  let before = t.image_loads().length()
+  let c = t.ctx()
+  image_entry_for(key, 256.0, c.frame_no, c.clock) |> ignore
+  fb_assert(t.image_loads().length() == before + 1, "new picture decoded despite the failed stand-in")
+  let new_id = fb_id_at(key, 256)
+  fb_assert(new_id != 0 && new_id != old_id, "a 256 decode of the new bytes")
+  t.finish(1, new_id)
+  t.frame(ms=16.0)
+  fb_assert(decode_state_now(key, 256) == DecodeState::DecodeDone, "256 done")
+  fb_assert(fb_id_at(key, 0) == 0, "stand-in let go of once the new decode is ready")
+  t.dispose()
+}
+
+test "failed bucket: a Tester starts without the last one's images, SVG keys or pixels" {
+  let src = "thumb/fb-isolation.png"
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = fb_tester(src, root)
+  fb_small_ready_mid_failed(t, src)
+  add_image("mem:fb/iso-svg", "<svg xmlns='http://www.w3.org/2000/svg'/>".to_bytes())
+  t.ctx().image_pixels(src, 64) |> ignore
+  fb_assert(image_svg_keys.contains("mem:fb/iso-svg"), "svg key set")
+  fb_assert(pixels_read.contains("64 \{src}"), "64 pixels read")
+  t.dispose()
+  let t2 = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  fb_assert(!image_cache.contains(src), "image_cache carried over")
+  fb_assert(image_svg_keys.length() == 0, "image_svg_keys carried over")
+  fb_assert(pixels_read.length() == 0, "pixels_read carried over")
+  t2.dispose()
+}
+
+// ---- looks_like_svg ----
+
+fn fb_bytes(parts : Array[Int]) -> Bytes {
+  let out : Array[Byte] = []
+  for p in parts {
+    out.push(p.to_byte())
+  }
+  collections::bytes_from_array(out)
+}
+
+fn fb_cat(a : Bytes, b : Bytes) -> Bytes {
+  let out : Array[Byte] = []
+  for i in 0..<a.length() {
+    out.push(a[i])
+  }
+  for i in 0..<b.length() {
+    out.push(b[i])
+  }
+  collections::bytes_from_array(out)
+}
+
+fn fb_text(s : String) -> Bytes {
+  let out : Array[Int] = []
+  for i in 0..<s.length() {
+    out.push(s[i].to_int())
+  }
+  fb_bytes(out)
+}
+
+fn fb_be32(n : Int) -> Array[Int] {
+  [(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+/// A PNG chunk (its CRC zeroed: never decoded here).
+fn fb_chunk(kind : String, body : Bytes) -> Bytes {
+  fb_cat(fb_cat(fb_bytes(fb_be32(body.length())), fb_text(kind)), fb_cat(body, fb_bytes([0, 0, 0, 0])))
+}
+
+/// A real PNG (2x1, opaque) with `<svg` in a tEXt and an iTXt chunk within its first 1024 bytes.
+fn fb_png_with_svg_text() -> Bytes {
+  let rgba = FixedArray::from_array([
+    0xFF.to_byte(), 0x00.to_byte(), 0x00.to_byte(), 0xFF.to_byte(),
+    0x00.to_byte(), 0xFF.to_byte(), 0x00.to_byte(), 0xFF.to_byte(),
+  ])
+  let png = match clipboard_encode_png(2, 1, rgba, false) {
+    Some(b) => b
+    Option::None => panic("image_failed_bucket_svg_sniff_test: PNG encode")
+  }
+  fb_assert(pixels::is_png(png), "encoded PNG")
+  // (8-byte signature, 25-byte IHDR chunk; then the text chunks before the rest)
+  let head : Array[Int] = []
+  for i in 0..<33 {
+    head.push(png[i].to_int())
+  }
+  let rest : Array[Int] = []
+  for i in 33..<png.length() {
+    rest.push(png[i].to_int())
+  }
+  let text = fb_chunk("tEXt", fb_cat(fb_text("Source"), fb_cat(fb_bytes([0]), fb_text("<svg xmlns='http://www.w3.org/2000/svg'/>"))))
+  let itxt = fb_chunk("iTXt", fb_cat(fb_text("XML:com.adobe.xmp"), fb_cat(fb_bytes([0, 0, 0, 0, 0]), fb_text("<svg><rect/></svg>"))))
+  let out = fb_cat(fb_cat(fb_bytes(head), text), fb_cat(itxt, fb_bytes(rest)))
+  fb_assert(out.length() < 1024, "PNG within the sniffed window")
+  out
+}
+
+fn fb_svg_tail() -> Bytes {
+  fb_text(" <svg xmlns='http://www.w3.org/2000/svg'/>")
+}
+
+test "looks_like_svg: binary pictures carrying <svg are not SVG" {
+  let png = fb_png_with_svg_text()
+  fb_assert(!looks_like_svg(png), "PNG with <svg in tEXt/iTXt")
+  let tail = fb_svg_tail()
+  let cases : Array[(String, Bytes)] = [
+    ("JPEG", fb_cat(fb_bytes([0xFF, 0xD8, 0xFF, 0xE0]), tail)),
+    ("GIF87a", fb_cat(fb_text("GIF87a"), tail)),
+    ("GIF89a", fb_cat(fb_text("GIF89a"), tail)),
+    ("WebP", fb_cat(fb_cat(fb_text("RIFF"), fb_text("abcd")), fb_cat(fb_text("WEBPVP8 "), tail))),
+    ("BMP", fb_cat(fb_text("BM"), tail)),
+    ("TIFF II", fb_cat(fb_bytes([0x49, 0x49, 0x2A, 0x00]), tail)),
+    ("TIFF MM", fb_cat(fb_bytes([0x4D, 0x4D, 0x00, 0x2A]), tail)),
+    ("AVIF", fb_cat(fb_cat(fb_bytes([0, 0, 0, 0x20]), fb_text("ftypavif")), tail)),
+    ("HEIC sized 24", fb_cat(fb_cat(fb_bytes([0, 0, 0, 0x18]), fb_text("ftypheic")), tail)),
+    ("ICO", fb_cat(fb_bytes([0x00, 0x00, 0x01, 0x00]), tail)),
+    ("CUR", fb_cat(fb_bytes([0x00, 0x00, 0x02, 0x00]), tail)),
+    ("PDF", fb_cat(fb_text("%PDF-1.7"), tail)),
+    ("MBRAWPRE", fb_cat(fb_text("MBRAWPRE"), tail)),
+    ("MBRAWBGA", fb_cat(fb_text("MBRAWBGA"), tail)),
+    ("NUL", fb_cat(fb_bytes([0x41, 0x00, 0x42]), tail)),
+    ("control 0x01", fb_cat(fb_bytes([0x01]), tail)),
+    ("control 0x1A", fb_cat(fb_text("xx"), fb_cat(fb_bytes([0x1A]), tail))),
+    ("control 0x1F", fb_cat(fb_bytes([0x1F]), tail)),
+  ]
+  for c in cases {
+    fb_assert(!looks_like_svg(c.1), "\{c.0} with <svg taken for SVG")
+  }
+}
+
+test "looks_like_svg: SVG and SVGZ still are" {
+  let bom_xml = fb_cat(
+    fb_bytes([0xEF, 0xBB, 0xBF]),
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\t<!-- 示意图：矢量 -->\n<svg xmlns='http://www.w3.org/2000/svg'></svg>".to_bytes(),
+  )
+  let cases : Array[(String, Bytes)] = [
+    ("bare", "<svg".to_bytes()),
+    ("self-closed", "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>".to_bytes()),
+    ("BOM + xml + comment", bom_xml),
+    ("svgz", fb_bytes([0x1F, 0x8B, 0x08, 0x00])),
+    ("svgz magic alone", fb_bytes([0x1F, 0x8B])),
+    ("comment with ftyp at 4", "<!--ftyp--><svg/>".to_bytes()),
+  ]
+  for c in cases {
+    fb_assert(looks_like_svg(c.1), "\{c.0} not taken for SVG")
+  }
+}
+
+test "looks_like_svg: short and boundary inputs" {
+  fb_assert(!looks_like_svg(fb_bytes([])), "empty")
+  fb_assert(!looks_like_svg(fb_text("<")), "1 byte")
+  fb_assert(!looks_like_svg(fb_text("<s")), "2 bytes")
+  fb_assert(!looks_like_svg(fb_text("<sv")), "3 bytes")
+  fb_assert(!looks_like_svg(fb_bytes([0x1F])), "half the gzip magic")
+  fb_assert(!looks_like_svg(fb_bytes([0x89, 0x50, 0x4E])), "a PNG signature cut short")
+  // (`<svg` ending exactly at byte 1024: seen; one byte later: past the window)
+  let pad = fn(n : Int) -> Bytes {
+    let out : Array[Int] = []
+    for _ in 0..<n {
+      out.push(32)
+    }
+    fb_bytes(out)
+  }
+  let at_edge = fb_cat(pad(1020), fb_text("<svg"))
+  fb_assert(at_edge.length() == 1024 && looks_like_svg(at_edge), "<svg in the last 4 bytes of 1024")
+  let past = fb_cat(pad(1021), fb_text("<svg"))
+  fb_assert(!looks_like_svg(past), "<svg past the first 1024 bytes")
+  fb_assert(!looks_like_svg(pad(1024)), "1024 spaces")
+  fb_assert(!looks_like_svg(pad(5000)), "5000 spaces")
+  // (a control byte after `<svg`: the SVG already seen)
+  fb_assert(looks_like_svg(fb_cat(fb_text("<svg/>"), fb_bytes([0, 1, 2]))), "binary after <svg")
+}
+
+test "clipboard_set_image passes a PNG carrying <svg through as it is" {
+  let t = Tester::new(fn(_) { () }, w=200.0, h=200.0)
+  let png = fb_png_with_svg_text()
+  let h = hostapi::host()
+  let prev = h.clipboard_set_image
+  let prev_then = h.clipboard_set_image_then
+  let got : Array[Bytes] = []
+  // (no vector renderer: an SVG could not be rasterized, so a PNG taken for one would not be written at all)
+  vector_pictures.v = VecNone
+  h.clipboard_set_image_then = Option::None
+  h.clipboard_set_image = fn(b) { got.push(b) }
+  fb_assert(clipboard_set_image(png, natural_side=2.0), "clipboard_set_image returns true")
+  fb_assert(got.length() == 1 && got[0] == png, "PNG bytes written as they are")
+  // (the confirmed hook too)
+  h.clipboard_set_image_then = Some(fn(b, done) {
+    got.push(b)
+    done(true)
+  })
+  fb_assert(clipboard_set_image(png, natural_side=2.0), "clipboard_set_image (then) returns true")
+  fb_assert(got.length() == 2 && got[1] == png, "PNG bytes written as they are (then)")
+  let told : Array[Bool] = []
+  clipboard_set_image_then(png, fn(ok) { told.push(ok) }, natural_side=2.0)
+  // (told on the asking window's next frame)
+  t.frame(ms=16.0)
+  fb_assert(told.length() == 1 && told[0], "clipboard_set_image_then told written")
+  fb_assert(got.length() == 3 && got[2] == png, "PNG bytes written as they are (clipboard_set_image_then)")
+  // (a vector renderer there: the PNG still not rasterized as an SVG)
+  set_vector_pictures_parsed(fn(_) { Some(fn(_) { Some((1, 1, FixedArray::make(4, 0xFF.to_byte()))) }) })
+  fb_assert(clipboard_set_image(png, natural_side=2.0), "with a renderer: true")
+  fb_assert(got.length() == 4 && got[3] == png, "with a renderer: PNG bytes as they are")
+  // (a real SVG, BOM and comment before it: rasterized)
+  let svg = fb_cat(fb_bytes([0xEF, 0xBB, 0xBF]), "<?xml version=\"1.0\"?><!-- 图 --><svg/>".to_bytes())
+  fb_assert(clipboard_set_image(svg, natural_side=1.0), "SVG rasterized: true")
+  fb_assert(got.length() == 5 && pixels::is_png(got[4]) && got[4] != svg, "SVG written as a PNG")
+  h.clipboard_set_image = prev
+  h.clipboard_set_image_then = prev_then
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
+  t.dispose()
+}
+
+test "add_image: a PNG carrying <svg is not kept as an SVG key" {
+  let t = Tester::new(fn(_) { () }, w=200.0, h=200.0)
+  let png = fb_png_with_svg_text()
+  add_image("mem:fb/png-svg-text", png)
+  fb_assert(!image_svg_keys.contains("mem:fb/png-svg-text"), "PNG in image_svg_keys")
+  fb_assert(!is_vector_image("mem:fb/png-svg-text"), "PNG drawn as a vector")
+  add_image("mem:fb/real-svg", "<svg xmlns='http://www.w3.org/2000/svg'/>".to_bytes())
+  fb_assert(image_svg_keys.contains("mem:fb/real-svg"), "SVG not in image_svg_keys")
+  // (the same key handed a PNG after an SVG: no longer an SVG key)
+  add_image("mem:fb/real-svg", png)
+  fb_assert(!image_svg_keys.contains("mem:fb/real-svg"), "SVG key kept after a PNG replaced it")
+  t.dispose()
+}
