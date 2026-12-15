@@ -1,6 +1,7 @@
-// The packed slot layouts of `system.pion`: `pack_i32_pair` halves never leak into each other, every `NodeSlot`,
-// `LinkSlot` and `WatchSlot` field reads back what was written to it alone, and a watch's causes are kept apart from
-// its slot (`GraphState::watch_causes`) only once it is told one.
+// The flat slot layouts of `system.pion`: `pack_i32_pair` halves never leak into each other, every field of a node,
+// link and watch slot reads back what was written to it alone, a slot is words of `GraphState`'s arrays and no object
+// of its own, and what a slot may go without (a watch's causes, a node's `cleanup` / `on_dispose`, a watch's `marked`
+// / `ctx_enter`) is held only with a bit of the slot set, never left behind for the next slot made there.
 
 fn cs_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -27,79 +28,112 @@ test "compact slots: pack_i32_pair round-trips every pair of edge values, halves
   cs_check(pack_i32_pair(0, 0) == 0L, "both halves 0 is zero")
 }
 
-test "compact slots: every NodeSlot field reads back alone" {
+test "compact slots: every node slot field reads back alone" {
+  let ndata = g.node_data
   let id = alloc_node(flag_mutable | flag_dirty, kind_computed, -1, no_update_fn)
-  let s = g.nodes[id]
-  let gen = s.gen()
-  cs_check(s.alive() && s.kind() == kind_computed && s.flags() == (flag_mutable | flag_dirty), "made as asked")
-  cs_check(s.watch_id() == -1 && s.deps() == -1 && s.deps_tail() == -1 && s.subs() == -1 && s.subs_tail() == -1,
+  let gen = nd_gen(ndata, id)
+  cs_check(nd_alive(ndata, id) && nd_kind(ndata, id) == kind_computed && nd_flags(ndata, id) == (flag_mutable | flag_dirty), "made as asked")
+  cs_check(nd_watch_id(ndata, id) == -1 && nd_deps(ndata, id) == -1 && nd_deps_tail(ndata, id) == -1 && nd_subs(ndata, id) == -1 && nd_subs_tail(ndata, id) == -1,
     "every index starts at -1")
-  cs_check(!s.holds() && !s.broadcast(), "neither holds nor broadcast")
-  s.set_watch_id(2147483647)
-  s.set_deps(-2147483648)
-  s.set_deps_tail(7)
-  s.set_subs(-1)
-  s.set_subs_tail(2147483647)
-  cs_check(s.gen() == gen && s.watch_id() == 2147483647, "watch_id leaves gen alone")
-  cs_check(s.deps() == -2147483648 && s.deps_tail() == 7, "deps and deps_tail apart")
-  cs_check(s.subs() == -1 && s.subs_tail() == 2147483647, "subs and subs_tail apart")
-  s.set_holds(true)
-  cs_check(s.holds() && !s.broadcast() && s.alive() && s.kind() == kind_computed, "holds alone")
-  s.set_broadcast(true)
-  cs_check(s.holds() && s.broadcast() && s.alive(), "broadcast alone")
+  cs_check(!nd_holds(ndata, id) && !nd_broadcast(ndata, id), "neither holds nor broadcast")
+  nd_set_watch_id(ndata, id, 2147483647)
+  nd_set_deps(ndata, id, -2147483648)
+  nd_set_deps_tail(ndata, id, 7)
+  nd_set_subs(ndata, id, -1)
+  nd_set_subs_tail(ndata, id, 2147483647)
+  cs_check(nd_gen(ndata, id) == gen && nd_watch_id(ndata, id) == 2147483647, "watch_id leaves gen alone")
+  cs_check(nd_deps(ndata, id) == -2147483648 && nd_deps_tail(ndata, id) == 7, "deps and deps_tail apart")
+  cs_check(nd_subs(ndata, id) == -1 && nd_subs_tail(ndata, id) == 2147483647, "subs and subs_tail apart")
+  nd_set_holds(ndata, id, true)
+  cs_check(nd_holds(ndata, id) && !nd_broadcast(ndata, id) && nd_alive(ndata, id) && nd_kind(ndata, id) == kind_computed, "holds alone")
+  nd_set_broadcast(ndata, id, true)
+  cs_check(nd_holds(ndata, id) && nd_broadcast(ndata, id) && nd_alive(ndata, id), "broadcast alone")
   // (every flag bit there is and more: kept to the low 16 bits, never into kind or the booleans)
-  s.set_flags(-1)
-  cs_check(s.flags() == 0xFFFF && s.kind() == kind_computed && s.holds() && s.broadcast() && s.alive(),
+  nd_set_flags(ndata, id, -1)
+  cs_check(nd_flags(ndata, id) == 0xFFFF && nd_kind(ndata, id) == kind_computed && nd_holds(ndata, id) && nd_broadcast(ndata, id) && nd_alive(ndata, id),
     "set_flags masked to its 16 bits")
-  s.clear_flags(flag_dirty | flag_pending)
-  cs_check(s.flags() == (0xFFFF ^ (flag_dirty | flag_pending)), "clear_flags clears only those")
-  s.set_flags(flag_none)
-  s.add_flags(flag_watching)
-  s.add_flags(flag_dispose_after_update)
-  cs_check(s.flags() == (flag_watching | flag_dispose_after_update) && s.kind() == kind_computed, "add_flags")
-  s.set_holds(false)
-  s.set_broadcast(false)
-  cs_check(!s.holds() && !s.broadcast() && s.alive() && s.flags() == (flag_watching | flag_dispose_after_update),
+  nd_clear_flags(ndata, id, flag_dirty | flag_pending)
+  cs_check(nd_flags(ndata, id) == (0xFFFF ^ (flag_dirty | flag_pending)), "clear_flags clears only those")
+  nd_set_flags(ndata, id, flag_none)
+  nd_add_flags(ndata, id, flag_watching)
+  nd_add_flags(ndata, id, flag_dispose_after_update)
+  cs_check(nd_flags(ndata, id) == (flag_watching | flag_dispose_after_update) && nd_kind(ndata, id) == kind_computed, "add_flags")
+  nd_set_holds(ndata, id, false)
+  nd_set_broadcast(ndata, id, false)
+  cs_check(!nd_holds(ndata, id) && !nd_broadcast(ndata, id) && nd_alive(ndata, id) && nd_flags(ndata, id) == (flag_watching | flag_dispose_after_update),
     "holds and broadcast cleared alone")
   let before = live_node_count()
   free_node(id)
   cs_check(live_node_count() == before - 1, "freed")
-  cs_check(!s.alive() && s.gen() == gen && s.kind() == kind_computed && s.flags() == flag_none, "free keeps gen, kind")
-  cs_check(!s.holds() && !s.broadcast() && s.watch_id() == -1 && s.deps() == -1 && s.subs_tail() == -1,
+  cs_check(!nd_alive(ndata, id) && nd_gen(ndata, id) == gen && nd_kind(ndata, id) == kind_computed && nd_flags(ndata, id) == flag_none, "free keeps gen, kind")
+  cs_check(!nd_holds(ndata, id) && !nd_broadcast(ndata, id) && nd_watch_id(ndata, id) == -1 && nd_deps(ndata, id) == -1 && nd_subs_tail(ndata, id) == -1,
     "free clears the rest")
   // (made again on the same slot: a new gen, nothing of the old one left)
   let again = alloc_node(flag_none, kind_watch, 5, no_update_fn)
   cs_check(again == id, "the freed slot is made again")
-  cs_check(s.gen() == gen + 1 && s.alive() && s.kind() == kind_watch && s.watch_id() == 5, "made again anew")
-  cs_check(s.deps() == -1 && s.deps_tail() == -1 && s.subs() == -1 && s.subs_tail() == -1 && s.flags() == flag_none,
+  cs_check(nd_gen(ndata, id) == gen + 1 && nd_alive(ndata, id) && nd_kind(ndata, id) == kind_watch && nd_watch_id(ndata, id) == 5, "made again anew")
+  cs_check(nd_deps(ndata, id) == -1 && nd_deps_tail(ndata, id) == -1 && nd_subs(ndata, id) == -1 && nd_subs_tail(ndata, id) == -1 && nd_flags(ndata, id) == flag_none,
     "made again with no edges")
   free_node(again)
 }
 
-test "compact slots: every LinkSlot field reads back alone, -1 ends a list" {
+fn cs_lk_set_version(d : Array[LinkVal], id : Int, v : Int) -> Unit {
+  let l = d[id]
+  d[id] = LinkVal::{ ..l, gen_ver: pack_set_hi(l.gen_ver, v) }
+}
+
+fn cs_lk_set_prev_sub(d : Array[LinkVal], id : Int, v : Int) -> Unit {
+  let l = d[id]
+  d[id] = LinkVal::{ ..l, sub_links: pack_set_lo(l.sub_links, v) }
+}
+
+fn cs_lk_set_next_sub(d : Array[LinkVal], id : Int, v : Int) -> Unit {
+  let l = d[id]
+  d[id] = LinkVal::{ ..l, sub_links: pack_set_hi(l.sub_links, v) }
+}
+
+fn cs_lk_set_prev_dep(d : Array[LinkVal], id : Int, v : Int) -> Unit {
+  let l = d[id]
+  d[id] = LinkVal::{ ..l, dep_links: pack_set_lo(l.dep_links, v) }
+}
+
+fn cs_lk_set_next_dep(d : Array[LinkVal], id : Int, v : Int) -> Unit {
+  let l = d[id]
+  d[id] = LinkVal::{ ..l, dep_links: pack_set_hi(l.dep_links, v) }
+}
+
+fn cs_set_gone(o : WatchSlot, v : Bool) -> Unit {
+  o.gen_flags = if v { o.gen_flags | watch_gone } else { o.gen_flags & bit_not64(watch_gone) }
+}
+
+fn cs_set_gen_flags(o : WatchSlot, v : Int64) -> Unit {
+  o.gen_flags = v
+}
+
+test "compact slots: every link slot field reads back alone, -1 ends a list" {
+  let ldata = g.link_data
   let id = alloc_link(2147483647, 3, 4, -1, 6, -2147483648)
-  let l = g.links[id]
-  let gen = l.gen()
-  cs_check(l.alive() && l.version() == 2147483647 && l.dep() == 3 && l.sub() == 4, "made as asked")
-  cs_check(l.prev_dep() == -1 && l.next_dep() == 6 && l.prev_sub() == -2147483648 && l.next_sub() == -1, "links")
-  l.set_version(-1)
-  cs_check(l.gen() == gen && l.version() == -1, "version leaves gen alone")
-  l.set_prev_sub(9)
-  l.set_next_sub(-1)
-  cs_check(l.prev_sub() == 9 && l.next_sub() == -1, "sub links apart")
-  l.set_next_sub(10)
-  cs_check(l.prev_sub() == 9 && l.next_sub() == 10, "next_sub leaves prev_sub alone")
-  l.set_prev_dep(11)
-  l.set_next_dep(-1)
-  cs_check(l.prev_dep() == 11 && l.next_dep() == -1 && l.dep() == 3 && l.sub() == 4, "dep links apart")
+  let gen = lk_gen(ldata, id)
+  cs_check(lk_alive(ldata, id) && lk_version(ldata, id) == 2147483647 && lk_dep(ldata, id) == 3 && lk_sub(ldata, id) == 4, "made as asked")
+  cs_check(lk_prev_dep(ldata, id) == -1 && lk_next_dep(ldata, id) == 6 && lk_prev_sub(ldata, id) == -2147483648 && lk_next_sub(ldata, id) == -1, "links")
+  cs_lk_set_version(ldata, id, -1)
+  cs_check(lk_gen(ldata, id) == gen && lk_version(ldata, id) == -1, "version leaves gen alone")
+  cs_lk_set_prev_sub(ldata, id, 9)
+  cs_lk_set_next_sub(ldata, id, -1)
+  cs_check(lk_prev_sub(ldata, id) == 9 && lk_next_sub(ldata, id) == -1, "sub links apart")
+  cs_lk_set_next_sub(ldata, id, 10)
+  cs_check(lk_prev_sub(ldata, id) == 9 && lk_next_sub(ldata, id) == 10, "next_sub leaves prev_sub alone")
+  cs_lk_set_prev_dep(ldata, id, 11)
+  cs_lk_set_next_dep(ldata, id, -1)
+  cs_check(lk_prev_dep(ldata, id) == 11 && lk_next_dep(ldata, id) == -1 && lk_dep(ldata, id) == 3 && lk_sub(ldata, id) == 4, "dep links apart")
   free_link(id)
-  cs_check(!l.alive() && l.gen() == gen, "free keeps gen")
-  cs_check(l.dep() == -1 && l.sub() == -1 && l.prev_dep() == -1 && l.next_dep() == -1 && l.prev_sub() == -1 &&
-    l.next_sub() == -1, "free clears every index")
+  cs_check(!lk_alive(ldata, id) && lk_gen(ldata, id) == gen, "free keeps gen")
+  cs_check(lk_dep(ldata, id) == -1 && lk_sub(ldata, id) == -1 && lk_prev_dep(ldata, id) == -1 && lk_next_dep(ldata, id) == -1 && lk_prev_sub(ldata, id) == -1 &&
+    lk_next_sub(ldata, id) == -1, "free clears every index")
   let again = alloc_link(1, 2, 3, 4, 5, 6)
-  cs_check(again == id && l.gen() == gen + 1 && l.alive() && l.version() == 1, "made again anew")
-  cs_check(l.dep() == 2 && l.sub() == 3 && l.prev_dep() == 4 && l.next_dep() == 5 && l.prev_sub() == 6 &&
-    l.next_sub() == -1, "made again with its own links")
+  cs_check(again == id && lk_gen(ldata, id) == gen + 1 && lk_alive(ldata, id) && lk_version(ldata, id) == 1, "made again anew")
+  cs_check(lk_dep(ldata, id) == 2 && lk_sub(ldata, id) == 3 && lk_prev_dep(ldata, id) == 4 && lk_next_dep(ldata, id) == 5 && lk_prev_sub(ldata, id) == 6 &&
+    lk_next_sub(ldata, id) == -1, "made again with its own links")
   free_link(again)
 }
 
@@ -182,6 +216,7 @@ test "compact slots: fan-out and subscribing or unsubscribing while told keep ev
 }
 
 test "compact slots: a computed retired by its lexical owner as it stops, then recycled" {
+  let ndata = g.node_data
   let src = signal(2)
   let held : Array[Computed[Int]] = []
   let stop = effect_scope(fn() -> Unit {
@@ -191,113 +226,113 @@ test "compact slots: a computed retired by its lexical owner as it stops, then r
   })
   let c = held[0]
   let id = c.state.node_id
-  cs_check(id >= 0 && g.nodes[id].alive() && g.nodes[id].kind() == kind_computed, "a live computed node")
-  let gen = g.nodes[id].gen()
+  cs_check(id >= 0 && nd_alive(ndata, id) && nd_kind(ndata, id) == kind_computed, "a live computed node")
+  let gen = nd_gen(ndata, id)
   stop()
   cs_check(c.state.retired, "retired as its owner stopped")
-  cs_check(c.state.node_id < 0 && (!g.nodes[id].alive() || g.nodes[id].gen() != gen), "its node let go")
+  cs_check(c.state.node_id < 0 && (!nd_alive(ndata, id) || nd_gen(ndata, id) != gen), "its node let go")
   // (read again: worked out anew, on whatever slot is free)
   src.set(5)
   cs_check(c.get() == 15, "a retired computed reads anew")
 }
 
 test "compact slots: a watch holds no causes entry until told a cause, copies hand out" {
+  let wdata = g.watches
   let w = watch(fn() { () })
   let wid = watch_live_id(w)
-  let own = g.watches[wid]
-  cs_check(!own.has_causes() && !g.watch_causes.contains(wid), "made with no causes entry")
-  cs_check(own.stale() && !own.gone() && !own.resting(), "made stale")
+  cs_check(!wt_has_causes(wdata[wid]) && !g.watch_causes.contains(wid), "made with no causes entry")
+  cs_check(wt_stale(wdata[wid]) && !wt_gone(wdata[wid]) && !wt_resting(wdata[wid]), "made stale")
   let s = signal(0)
   // (nothing set while it reads: still no entry)
   w.read(fn() { s.get() }) |> ignore
-  cs_check(!own.has_causes() && !own.stale(), "read with no cause makes no entry")
+  cs_check(!wt_has_causes(wdata[wid]) && !wt_stale(wdata[wid]), "read with no cause makes no entry")
   let out = w.set_as_read()
   cs_check(out.is_empty(), "an empty array")
   out.push("caller writes")
   cs_check(w.set_as_read().is_empty(), "writing what it handed out leaves the watch alone")
-  // (set while it reads: the cause kept in an entry of its own)
+  // (set while it reads: the cause kept in an entry of its wid)
   w.read(fn() {
     if s.get() == 0 {
       s.set(1, loc="cause-a")
     }
   })
-  cs_check(own.has_causes() && watch_causes_of(wid).set_by == ["cause-a"], "told its cause")
+  cs_check(wt_has_causes(wdata[wid]) && watch_causes_of(wid).set_by == ["cause-a"], "told its cause")
   let got = w.set_as_read()
   cs_check(got == ["cause-a"] && !physical_equal(got, watch_causes_of(wid).set_by), "a copy of its causes")
   got.push("x")
   cs_check(watch_causes_of(wid).set_by == ["cause-a"], "writing the copy leaves the watch alone")
   // (read again with no cause: its entry emptied, kept)
   w.read(fn() { s.get() }) |> ignore
-  cs_check(own.has_causes() && watch_causes_of(wid).set_by.is_empty(), "cleared, its entry kept")
+  cs_check(wt_has_causes(wdata[wid]) && watch_causes_of(wid).set_by.is_empty(), "cleared, its entry kept")
   cs_check(w.set_as_read().is_empty(), "nothing set as read")
   // (stopped: its entry let go of; made again on the same slot: none)
-  let wgen = own.gen()
+  let wgen = wt_gen(wdata[wid])
   w.stop()
-  cs_check(!own.has_causes() && !g.watch_causes.contains(wid) && own.gone(), "stopping lets its entry go")
+  cs_check(!wt_has_causes(wdata[wid]) && !g.watch_causes.contains(wid) && wt_gone(wdata[wid]), "stopping lets its entry go")
   let w2 = watch(fn() { () })
-  cs_check(watch_live_id(w2) == wid && own.gen() == wgen + 1, "the slot made again")
-  cs_check(!own.has_causes() && !g.watch_causes.contains(wid), "made again with no entry")
-  cs_check(own.stale() && !own.gone() && !own.resting(), "made again stale, not gone")
+  cs_check(watch_live_id(w2) == wid && wt_gen(wdata[wid]) == wgen + 1, "the slot made again")
+  cs_check(!wt_has_causes(wdata[wid]) && !g.watch_causes.contains(wid), "made again with no entry")
+  cs_check(wt_stale(wdata[wid]) && !wt_gone(wdata[wid]) && !wt_resting(wdata[wid]), "made again stale, not gone")
   w2.stop()
 }
 
 test "compact slots: marked_by kept in the causes entry, none made for no cause, let go as the slot is made again" {
+  let wdata = g.watches
   let s = signal(0)
   let w = watch(fn() { () })
   let wid = watch_live_id(w)
-  let own = g.watches[wid]
   w.read(fn() { s.get() }) |> ignore
   // (set with no cause: nothing written, no entry)
   s.set(1)
-  cs_check(!own.has_causes() && watch_marked_by(wid) == "", "no cause: no entry")
+  cs_check(!wt_has_causes(wdata[wid]) && watch_marked_by(wid) == "", "no cause: no entry")
   w.read(fn() { s.get() }) |> ignore
   // (marked by a cause: written in an entry, read back)
   batch(fn() {
     s.set(2, loc="cause-b")
-    cs_check(own.has_causes() && watch_marked_by(wid) == "cause-b", "marked_by kept: \{watch_marked_by(wid)}")
+    cs_check(wt_has_causes(g.watches[wid]) && watch_marked_by(wid) == "cause-b", "marked_by kept: \{watch_marked_by(wid)}")
   })
   // (told: cleared, the entry kept)
-  cs_check(own.has_causes() && watch_marked_by(wid) == "", "told: marked_by cleared")
+  cs_check(wt_has_causes(wdata[wid]) && watch_marked_by(wid) == "", "told: marked_by cleared")
   // (written by hand on a slot let go: the entry dropped as the slot is made again)
   watch_set_marked_by(wid, "x")
-  let wgen = own.gen()
+  let wgen = wt_gen(wdata[wid])
   w.stop()
-  cs_check(!own.has_causes() && !g.watch_causes.contains(wid), "stopped: let go of")
+  cs_check(!wt_has_causes(wdata[wid]) && !g.watch_causes.contains(wid), "stopped: let go of")
   let w2 = watch(fn() { () })
-  cs_check(watch_live_id(w2) == wid && own.gen() == wgen + 1 && !own.has_causes(), "made again with none")
+  cs_check(watch_live_id(w2) == wid && wt_gen(wdata[wid]) == wgen + 1 && !wt_has_causes(wdata[wid]), "made again with none")
   w2.stop()
 }
 
-test "compact slots: WatchSlot gen, stale, gone, resting, has_causes and use_event read back alone" {
+test "compact slots: watch slot gen, stale, gone, resting, has_causes and use_event read back alone" {
+  let wdata = g.watches
   let w = watch(fn() { () })
   let wid = watch_live_id(w)
-  let o = g.watches[wid]
-  let gen = o.gen()
-  o.set_stale(false)
-  o.set_gone(true)
-  cs_check(!o.stale() && o.gone() && !o.resting() && o.gen() == gen, "gone alone")
-  o.set_resting(true)
-  o.set_gone(false)
-  cs_check(!o.stale() && !o.gone() && o.resting() && o.gen() == gen, "resting alone")
-  o.set_stale(true)
-  o.set_resting(false)
-  cs_check(o.stale() && !o.gone() && !o.resting() && o.gen() == gen, "stale alone")
-  cs_check(!o.has_marked() && physical_equal(o.marked, no_node_cb), "made with nothing marked")
-  cs_check(!o.use_event() && physical_equal(o.on_event, no_watch_event) && !o.has_causes(), "made with no event")
+  let gen = wt_gen(wdata[wid])
+  wt_set_stale(wdata[wid], false)
+  cs_set_gone(wdata[wid], true)
+  cs_check(!wt_stale(wdata[wid]) && wt_gone(wdata[wid]) && !wt_resting(wdata[wid]) && wt_gen(wdata[wid]) == gen, "gone alone")
+  wt_set_resting(wdata[wid], true)
+  cs_set_gone(wdata[wid], false)
+  cs_check(!wt_stale(wdata[wid]) && !wt_gone(wdata[wid]) && wt_resting(wdata[wid]) && wt_gen(wdata[wid]) == gen, "resting alone")
+  wt_set_stale(wdata[wid], true)
+  wt_set_resting(wdata[wid], false)
+  cs_check(wt_stale(wdata[wid]) && !wt_gone(wdata[wid]) && !wt_resting(wdata[wid]) && wt_gen(wdata[wid]) == gen, "stale alone")
+  cs_check(!wt_has_marked(wdata[wid]) && physical_equal(g.watches[wid].marked, no_node_cb), "made with nothing marked")
+  cs_check(!wt_use_event(wdata[wid]) && physical_equal(g.watches[wid].on_event, no_watch_event) && !wt_has_causes(wdata[wid]), "made with no event")
   w.on_marked(fn() { () })
-  cs_check(o.has_marked() && !physical_equal(o.marked, no_node_cb) && o.stale() && o.gen() == gen, "has_marked alone")
-  o.gen_flags = o.gen_flags & bit_not64(watch_has_marked)
-  cs_check(!o.has_marked() && o.stale() && !o.gone() && o.gen() == gen, "has_marked cleared alone")
-  o.gen_flags = o.gen_flags | watch_has_causes
-  cs_check(o.has_causes() && !o.use_event() && !o.has_marked() && o.stale() && o.gen() == gen, "has_causes alone")
-  o.gen_flags = (o.gen_flags & bit_not64(watch_has_causes)) | watch_use_event
-  cs_check(o.use_event() && !o.has_causes() && !o.has_marked() && o.stale() && o.gen() == gen, "use_event alone")
-  o.gen_flags = o.gen_flags & bit_not64(watch_use_event)
+  cs_check(wt_has_marked(wdata[wid]) && !physical_equal(g.watches[wid].marked, no_node_cb) && wt_stale(wdata[wid]) && wt_gen(wdata[wid]) == gen, "has_marked alone")
+  cs_set_gen_flags(wdata[wid], wdata[wid].gen_flags & bit_not64(watch_has_marked))
+  cs_check(!wt_has_marked(wdata[wid]) && wt_stale(wdata[wid]) && !wt_gone(wdata[wid]) && wt_gen(wdata[wid]) == gen, "has_marked cleared alone")
+  cs_set_gen_flags(wdata[wid], wdata[wid].gen_flags | watch_has_causes)
+  cs_check(wt_has_causes(wdata[wid]) && !wt_use_event(wdata[wid]) && !wt_has_marked(wdata[wid]) && wt_stale(wdata[wid]) && wt_gen(wdata[wid]) == gen, "has_causes alone")
+  cs_set_gen_flags(wdata[wid], (wdata[wid].gen_flags & bit_not64(watch_has_causes)) | watch_use_event)
+  cs_check(wt_use_event(wdata[wid]) && !wt_has_causes(wdata[wid]) && !wt_has_marked(wdata[wid]) && wt_stale(wdata[wid]) && wt_gen(wdata[wid]) == gen, "use_event alone")
+  cs_set_gen_flags(wdata[wid], wdata[wid].gen_flags & bit_not64(watch_use_event))
   w.on_marked(fn() { () })
   w.stop()
-  cs_check(!o.has_marked() && physical_equal(o.marked, no_node_cb) && o.gone(), "stopped: nothing marked")
+  cs_check(!wt_has_marked(wdata[wid]) && physical_equal(g.watches[wid].marked, no_node_cb) && wt_gone(wdata[wid]), "stopped: nothing marked")
   let w2 = watch(fn() { () })
-  cs_check(watch_live_id(w2) == wid && !o.has_marked() && !o.gone(), "made again with nothing marked")
+  cs_check(watch_live_id(w2) == wid && !wt_has_marked(wdata[wid]) && !wt_gone(wdata[wid]), "made again with nothing marked")
   w2.stop()
 }
 
@@ -309,26 +344,38 @@ fn cs_broadcast(st : SignalState[Int]) -> Bool {
   (st.meta & signal_broadcast) != 0L
 }
 
-test "compact slots: NodeSlot 7 fields (80 B), WatchSlot 5 (64 B), Watch 1 (32 B), SignalState 5 (64 B), no Option boxed" {
-  // (spelled out whole: a field added or taken away fails to build here, as it moves the slab)
-  let n = NodeSlot::{
-    gen_watch: 1L,
-    deps_pair: -1L,
-    subs_pair: -1L,
-    meta: node_meta(flag_none, kind_scope),
-    update_fn: no_update_fn,
-    cleanup: no_node_cb,
-    on_dispose: no_node_cb,
+test "compact slots: a node is 32 B inline and 2 closures, a link 32 B inline, no object of either; a watch one object" {
+  let ndata = g.node_data
+  let wdata = g.watches
+  // (a node or link slot is one inline value of `GraphState`'s arrays, the node's closures in step beside it)
+  cs_check(g.node_data.length() == nd_count() && g.node_update.length() == nd_count(), "nodes: a value and a closure")
+  cs_check(g.node_cleanup.length() == nd_count(), "nodes: and a cleanup")
+  let n0 = nd_count()
+  let l0 = lk_count()
+  let w0 = wt_count()
+  let made : Array[Int] = []
+  let links : Array[Int] = []
+  for i in 0..<3 {
+    made.push(alloc_node(flag_none, kind_scope, -1, no_update_fn))
+    links.push(alloc_link(i, -1, -1, -1, -1, -1))
   }
-  cs_check(n.alive() && n.kind() == kind_scope && physical_equal(n.update_fn, no_update_fn), "a NodeSlot of 7")
-  let w = WatchSlot::{
-    gen_flags: 1L,
-    changed: no_node_cb,
-    marked: no_node_cb,
-    on_event: no_watch_event,
-    ctx_enter: ctx_no_enter,
+  cs_check(nd_count() <= n0 + 3 && g.node_cleanup.length() == nd_count(), "made nodes keep in step")
+  cs_check(lk_count() <= l0 + 3, "made links")
+  for id in made {
+    cs_check(nd_alive(ndata, id) && nd_kind(ndata, id) == kind_scope && physical_equal(nd_update_fn(id), no_update_fn), "a scope node")
+    cs_check(physical_equal(nd_cleanup(id), no_node_cb) && physical_equal(nd_on_dispose(id), no_node_cb), "no callbacks")
+    cs_check((nd_meta(ndata, id) & (meta_has_cleanup | meta_has_dispose)) == 0L, "no callback bits")
+    free_node(id)
   }
-  cs_check(w.gen() == 1 && physical_equal(w.changed, w.marked), "a WatchSlot of 5")
+  for id in links {
+    free_link(id)
+  }
+  let w = watch(fn() { () })
+  cs_check(wt_count() <= w0 + 1, "a watch: one slot")
+  let wid = watch_live_id(w)
+  cs_check(wt_gen(wdata[wid]) >= 1 && physical_equal(g.watches[wid].marked, no_node_cb), "a watch with nothing marked")
+  cs_check(!wt_has_marked(wdata[wid]) && physical_equal(wdata[wid].ctx_enter, ctx_no_enter), "no marked or context")
+  w.stop()
   let h = Watch::{ id_gen: pack_i32_pair(3, 7) }
   cs_check(h.node_id() == 3 && h.node_gen() == 7 && !h.is_none(), "a Watch of 1: node and gen apart")
   let hn = Watch::{ id_gen: pack_i32_pair(-1, 7) }
@@ -346,11 +393,10 @@ test "compact slots: NodeSlot 7 fields (80 B), WatchSlot 5 (64 B), Watch 1 (32 B
   cs_check(sig.state.meta.to_int() == -1 && physical_equal(sig.state.on_unwatched_cb, no_node_cb), "a new signal")
   let stop = effect(fn() -> Unit { sig.get() |> ignore })
   let id = sig.state.meta.to_int()
-  let slot = g.nodes[id]
-  cs_check(physical_equal(slot.cleanup, no_node_cb) && physical_equal(slot.on_dispose, no_node_cb), "followed")
-  cs_check(!physical_equal(slot.update_fn, no_update_fn), "followed: its one update closure")
+  cs_check(physical_equal(nd_cleanup(id), no_node_cb) && physical_equal(nd_on_dispose(id), no_node_cb), "followed")
+  cs_check(!physical_equal(nd_update_fn(id), no_update_fn), "followed: its one update closure")
   stop()
-  cs_check(!slot.alive() && physical_equal(slot.update_fn, no_update_fn) && physical_equal(slot.cleanup, no_node_cb),
+  cs_check(!nd_alive(ndata, id) && physical_equal(nd_update_fn(id), no_update_fn) && physical_equal(nd_cleanup(id), no_node_cb),
     "freed: nothing kept")
 }
 
@@ -378,4 +424,157 @@ test "compact slots: SignalState node_id, holds and broadcast read back alone" {
   st.meta = signal_meta_set_flag(st.meta, signal_holds, false)
   let b = broadcast_signal(0)
   cs_check(cs_broadcast(b.state) && !cs_holds(b.state) && b.state.meta.to_int() == -1, "broadcast_signal")
+}
+
+/// How many nodes hold a cleanup, each with its bit.
+fn cs_cleanups() -> Int {
+  let ndata = g.node_data
+  let mut n = 0
+  for id, f in g.node_cleanup {
+    let held = !physical_equal(f, no_node_cb)
+    cs_check(held == nd_has_cleanup(ndata, id), "a cleanup held only with its bit")
+    if held {
+      n += 1
+    }
+  }
+  n
+}
+
+/// How many watches hold an `on_marked`, each with its bit.
+fn cs_marked() -> Int {
+  let mut n = 0
+  for o in g.watches {
+    let held = !physical_equal(o.marked, no_node_cb)
+    cs_check(!held || wt_has_marked(o), "on_marked held only with its bit")
+    if held {
+      n += 1
+    }
+  }
+  n
+}
+
+/// How many watches hold a context (a gone one none).
+fn cs_ctx_enters() -> Int {
+  let mut n = 0
+  for o in g.watches {
+    let held = !physical_equal(o.ctx_enter, ctx_no_enter)
+    cs_check(!held || !wt_gone(o), "a context held only while it lives")
+    if held {
+      n += 1
+    }
+  }
+  n
+}
+
+test "compact slots: cleanup and on_dispose held by node only with their bits, taken once, let go as the slot is freed" {
+  let ndata = g.node_data
+  let id = alloc_node(flag_none, kind_scope, -1, no_update_fn)
+  let ran = ref_new(0)
+  let cb = fn() -> Unit { ran.v = ran.v + 1 }
+  let gone = fn() -> Unit { ran.v = ran.v + 10 }
+  nd_set_cleanup(id, cb)
+  nd_set_on_dispose(id, gone)
+  cs_check((nd_meta(ndata, id) & (meta_has_cleanup | meta_has_dispose)) == (meta_has_cleanup | meta_has_dispose), "both bits")
+  cs_check(physical_equal(nd_cleanup(id), cb) && physical_equal(nd_on_dispose(id), gone), "both read back")
+  cs_check(physical_equal(g.node_cleanup[id], cb) && g.node_disposes.contains(id), "both kept")
+  // (the bits sit above kind, alive, holds and broadcast and leave them alone, nor are they flags)
+  nd_set_flags(ndata, id, -1)
+  nd_set_flags(ndata, id, flag_none)
+  cs_check(nd_alive(ndata, id) && nd_kind(ndata, id) == kind_scope && !nd_holds(ndata, id) && !nd_broadcast(ndata, id), "bits apart from the rest")
+  cs_check(physical_equal(nd_cleanup(id), cb) && physical_equal(nd_on_dispose(id), gone), "kept through set_flags")
+  // (taken: run by whoever took it, gone from the node and its map)
+  let took = nd_take_cleanup(id)
+  took()
+  cs_check(ran.v == 1 && physical_equal(nd_cleanup(id), no_node_cb) && physical_equal(g.node_cleanup[id], no_node_cb), "taken once")
+  cs_check(physical_equal(nd_take_cleanup(id), no_node_cb), "nothing to take again")
+  nd_set_on_dispose(id, no_node_cb)
+  cs_check((nd_meta(ndata, id) & meta_has_dispose) == 0L && !g.node_disposes.contains(id), "on_dispose let go of")
+  // (freed with both hung: both let go of, none read on the slot made again)
+  nd_set_cleanup(id, cb)
+  nd_set_on_dispose(id, gone)
+  let gen = nd_gen(ndata, id)
+  free_node(id)
+  cs_check(physical_equal(g.node_cleanup[id], no_node_cb) && !g.node_disposes.contains(id), "freed: both let go of")
+  let again = alloc_node(flag_none, kind_scope, -1, no_update_fn)
+  cs_check(again == id && nd_gen(ndata, again) == gen + 1, "the slot made again")
+  cs_check(physical_equal(nd_cleanup(again), no_node_cb) && physical_equal(nd_on_dispose(again), no_node_cb), "none")
+  free_node(again)
+  cs_check(ran.v == 1, "nothing run but what was taken")
+}
+
+test "compact slots: effect_cleanup, on_cleanup and on_unwatched run once and leave no entry behind" {
+  let cleanups = cs_cleanups()
+  let s = signal(0)
+  let log : Array[String] = []
+  let stop = effect_cleanup(fn() {
+    let v = s.get()
+    fn() { log.push("cleanup \{v}") }
+  })
+  cs_check(cs_cleanups() == cleanups + 1, "an effect's cleanup kept")
+  s.set(1)
+  cs_check(log == ["cleanup 0"] && cs_cleanups() == cleanups + 1, "run once, the next one kept")
+  stop()
+  cs_check(log == ["cleanup 0", "cleanup 1"] && cs_cleanups() == cleanups, "stopped: run, let go of")
+  let scope_stop = effect_scope(fn() { on_cleanup(fn() { log.push("scope") }) })
+  cs_check(cs_cleanups() == cleanups + 1, "a scope's cleanup kept")
+  scope_stop()
+  cs_check(log.length() == 3 && log[2] == "scope" && cs_cleanups() == cleanups, "scope stopped")
+  let t = signal(0)
+  t.on_unwatched(fn() { log.push("unwatched") })
+  let follow = effect(fn() { t.get() |> ignore })
+  cs_check(cs_cleanups() == cleanups + 1, "followed: its on_unwatched hung on its node")
+  follow()
+  cs_check(log.length() == 4 && log[3] == "unwatched" && cs_cleanups() == cleanups, "unwatched: run, let go")
+  // (its slot made again by another, plain, node: nothing of it runs)
+  let plain = signal(0)
+  let again = effect(fn() { plain.get() |> ignore })
+  again()
+  cs_check(log.length() == 4 && cs_cleanups() == cleanups, "no cleanup carried over")
+}
+
+test "compact slots: marked and ctx_enter held by a watch while it lives, let go as it stops and its slot is made again" {
+  let wdata = g.watches
+  let marked = cs_marked()
+  let enters = cs_ctx_enters()
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let s = signal(0)
+  let told = ref_new(0)
+  let w = watch(fn() { told.v = told.v + 1 })
+  let wid = watch_live_id(w)
+  cs_check(physical_equal(wdata[wid].marked, no_node_cb) && physical_equal(wdata[wid].ctx_enter, ctx_no_enter), "made with neither")
+  let on_m = fn() { told.v = told.v + 100 }
+  w.on_marked(on_m)
+  cs_check(physical_equal(g.watches[wid].marked, on_m) && cs_marked() == marked + 1, "on_marked kept")
+  w.read(fn() { s.get() }) |> ignore
+  s.set(1)
+  cs_check(told.v == 101, "marked then changed: \{told.v}")
+  w.stop()
+  cs_check(physical_equal(g.watches[wid].marked, no_node_cb) && cs_marked() == marked, "stopped: let go")
+  // (a context captured: kept while it lives, let go as it stops, none on the slot made again without one)
+  let entered = ref_new(0)
+  let e0 = fn() -> (() -> Unit) {
+    entered.v = entered.v + 1
+    reactive_context_noop_leave
+  }
+  register_reactive_context(fn() { e0 })
+  let w2 = watch(fn() { () })
+  let wid2 = watch_live_id(w2)
+  cs_check(wid2 == wid && physical_equal(g.watches[wid2].ctx_enter, e0), "the slot made again, its context kept")
+  cs_check(cs_ctx_enters() == enters + 1 && physical_equal(g.watches[wid2].marked, no_node_cb), "no marked")
+  cs_check(w2.in_context(fn() { 3 }) == 3 && entered.v == 1, "entered")
+  w2.stop()
+  cs_check(physical_equal(g.watches[wid2].ctx_enter, ctx_no_enter) && cs_ctx_enters() == enters, "let go")
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let w3 = watch_events(fn(_m) { () })
+  let wid3 = watch_live_id(w3)
+  cs_check(wid3 == wid && wt_has_marked(wdata[wid3]) && physical_equal(g.watches[wid3].marked, no_node_cb), "watch_events: no on_marked of its own")
+  cs_check(physical_equal(g.watches[wid3].ctx_enter, ctx_no_enter) && cs_ctx_enters() == enters, "nor a context")
+  w3.stop()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
 }

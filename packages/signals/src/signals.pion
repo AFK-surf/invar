@@ -299,9 +299,10 @@ fn computed_extra_reading(node_id : Int) -> Bool {
 }
 
 fn update_node(node_id : Int) -> Bool {
-  let u = g.nodes[node_id].update_fn
+  let ndata = g.node_data
+  let u = nd_update_fn(node_id)
   if physical_equal(u, no_update_fn) {
-    g.nodes[node_id].set_flags(flag_mutable)
+    nd_set_flags(ndata, node_id, flag_mutable)
     true
   } else {
     u(node_id)
@@ -309,17 +310,17 @@ fn update_node(node_id : Int) -> Bool {
 }
 
 fn invoke_marked_if_alive(node_id : Int, node_gen : Int) -> Unit {
-  if node_id >= 0 && node_id < g.nodes.length() {
-    let slot = g.nodes[node_id]
-    if slot.alive() && slot.gen() == node_gen && slot.watch_id() >= 0 && slot.watch_id() < g.watches.length() {
-      let w = g.watches[slot.watch_id()]
-      let flags = w.gen_flags
-      if (flags & (watch_gone | watch_resting | watch_has_marked)) == watch_has_marked {
+  if node_id >= 0 && node_id < nd_count() {
+    let n = g.node_data[node_id]
+    let w = unpack_hi(n.gen_watch)
+    if meta_is_alive(n.meta) && unpack_lo(n.gen_watch) == node_gen && w >= 0 && w < wt_count() {
+      let o = g.watches[w]
+      if (o.gen_flags & (watch_gone | watch_resting | watch_has_marked)) == watch_has_marked {
         // (`on_marked`'s where one was hung, else `on_event(true)` for one of `watch_events`)
-        if (flags & watch_use_event) != 0L && physical_equal(w.marked, no_node_cb) {
-          (w.on_event)(true)
+        if wt_use_event(o) && physical_equal(o.marked, no_node_cb) {
+          (o.on_event)(true)
         } else {
-          (w.marked)()
+          (o.marked)()
         }
       }
     }
@@ -371,7 +372,9 @@ fn tag_queued_causes(start : Int, end : Int, cause : Int) -> Unit {
 }
 
 fn notify_node(first : Int) -> Unit {
-  if first < 0 || !g.nodes[first].alive() {
+  let ldata = g.link_data
+  let ndata = g.node_data
+  if first < 0 || !nd_alive(ndata, first) {
     return
   }
   let mut eff = first
@@ -379,43 +382,56 @@ fn notify_node(first : Int) -> Unit {
   let mut first_inserted = insert_index
   // (the cause being set, if any, written on each watch it marks below: nothing else runs meanwhile)
   let has_cause = g.setting.length() > 0
-  while eff >= 0 && g.nodes[eff].alive() {
-    let slot = g.nodes[eff]
-    let entry = (eff, slot.gen())
+  while eff >= 0 {
+    // (read once: only `watch_set_marked_by` below writes, and to the watch alone)
+    let n = ndata[eff]
+    if !meta_is_alive(n.meta) {
+      break
+    }
+    let eff_gen = unpack_lo(n.gen_watch)
+    let entry = (eff, eff_gen)
     if insert_index < g.queued.length() {
       g.queued[insert_index] = entry
     } else {
       g.queued.push(entry)
     }
     insert_index += 1
-    if slot.kind() == kind_watch && slot.watch_id() >= 0 {
-      let wid = slot.watch_id()
-      let w = g.watches[wid]
+    let wid = unpack_hi(n.gen_watch)
+    if meta_kind(n.meta) == kind_watch && wid >= 0 {
+      let o = g.watches[wid]
       // (none written for no cause where it holds none: nearly every watch, nothing looked up)
-      if has_cause || (w.gen_flags & watch_has_causes) != 0L {
+      if has_cause || wt_has_causes(o) {
         watch_set_marked_by(wid, g.setting)
       }
-      if !w.resting() && w.has_marked() {
+      if (o.gen_flags & (watch_resting | watch_has_marked)) == watch_has_marked {
         if g.marked_count == 0 {
           g.marked_first_id = eff
-          g.marked_first_gen = slot.gen()
+          g.marked_first_gen = eff_gen
         } else {
           g.marked_ids.push(eff)
-          g.marked_gens.push(slot.gen())
+          g.marked_gens.push(eff_gen)
         }
         g.marked_count += 1
       }
     }
-    slot.clear_flags(flag_watching)
-    if slot.subs() >= 0 && g.links[slot.subs()].alive() {
-      let next_eff = g.links[slot.subs()].sub()
-      if next_eff < 0 || !g.nodes[next_eff].alive() || (g.nodes[next_eff].flags() & flag_watching) == 0 {
-        break
-      }
-      eff = next_eff
-    } else {
+    ndata[eff] = NodeVal::{ ..n, meta: n.meta & bit_not64(flag_watching.to_int64()) }
+    let subs = unpack_lo(n.subs_pair)
+    if subs < 0 {
       break
     }
+    let sl = ldata[subs]
+    if !gv_alive(sl.gen_ver) {
+      break
+    }
+    let next_eff = unpack_hi(sl.dep_sub)
+    if next_eff < 0 {
+      break
+    }
+    let nn = ndata[next_eff].meta
+    if !meta_is_alive(nn) || (meta_flags(nn) & flag_watching) == 0 {
+      break
+    }
+    eff = next_eff
   }
   g.queued_length = insert_index
   if g.active_cause != 0 {
@@ -432,25 +448,27 @@ fn notify_node(first : Int) -> Unit {
 }
 
 fn unwatched_node(node_id : Int) -> Unit {
-  let slot = g.nodes[node_id]
-  let gen = slot.gen()
-  if slot.kind() == kind_computed {
-    if (slot.flags() & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
-      slot.add_flags(flag_unwatch_after_update)
+  let ndata = g.node_data
+  let n = ndata[node_id]
+  let gen = unpack_lo(n.gen_watch)
+  let kind = meta_kind(n.meta)
+  if kind == kind_computed {
+    if (meta_flags(n.meta) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
+      nd_add_flags(ndata, node_id, flag_unwatch_after_update)
     } else {
-      if slot.deps() >= 0 {
-        slot.set_flags(flag_mutable | flag_dirty)
+      if nd_deps(ndata, node_id) >= 0 {
+        nd_set_flags(ndata, node_id, flag_mutable | flag_dirty)
         dispose_all_deps_in_reverse(node_id)
       }
       release_node_slot(node_id, gen)
     }
-  } else if slot.kind() == kind_signal {
-    let f = slot.cleanup
+  } else if kind == kind_signal {
+    let f = nd_cleanup(node_id)
     if !physical_equal(f, no_node_cb) {
       untracked(f)
     }
     release_node_slot(node_id, gen)
-  } else if slot.kind() == kind_effect || (slot.kind() == kind_scope && !physical_equal(slot.cleanup, no_node_cb)) {
+  } else if kind == kind_effect || (kind == kind_scope && (n.meta & meta_has_cleanup) != 0L) {
     // (a scope carrying a cleanup is one `on_cleanup` or an owned computed hung on its owner: run as it goes)
     effect_oper(node_id)
   } else {
@@ -459,35 +477,37 @@ fn unwatched_node(node_id : Int) -> Unit {
 }
 
 fn finish_computed_read(node_id : Int) -> Unit {
-  let slot = g.nodes[node_id]
-  let gen = slot.gen()
-  if (slot.flags() & (flag_unwatch_after_update | flag_dispose_after_update)) == 0 {
+  let ndata = g.node_data
+  let n = ndata[node_id]
+  if (meta_flags(n.meta) & (flag_unwatch_after_update | flag_dispose_after_update)) == 0 {
     return
   }
-  if (slot.flags() & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
+  let gen = unpack_lo(n.gen_watch)
+  if (nd_flags(ndata, node_id) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
     return
   }
-  let unwatched_during_read = (slot.flags() & flag_unwatch_after_update) != 0
-  let disposed_during_read = (slot.flags() & flag_dispose_after_update) != 0
-  slot.clear_flags(flag_unwatch_after_update | flag_dispose_after_update)
-  if disposed_during_read || (unwatched_during_read && slot.subs() < 0) {
-    slot.set_flags(flag_mutable | flag_dirty)
+  let unwatched_during_read = (nd_flags(ndata, node_id) & flag_unwatch_after_update) != 0
+  let disposed_during_read = (nd_flags(ndata, node_id) & flag_dispose_after_update) != 0
+  nd_clear_flags(ndata, node_id, flag_unwatch_after_update | flag_dispose_after_update)
+  if disposed_during_read || (unwatched_during_read && nd_subs(ndata, node_id) < 0) {
+    nd_set_flags(ndata, node_id, flag_mutable | flag_dirty)
     dispose_all_deps_in_reverse(node_id)
   }
   if disposed_during_read {
-    let cb = slot.on_dispose
-    slot.on_dispose = no_node_cb
+    let cb = nd_on_dispose(node_id)
+    nd_set_on_dispose(node_id, no_node_cb)
     if !physical_equal(cb, no_node_cb) {
       cb()
     }
   }
-  if (disposed_during_read || unwatched_during_read) && g.nodes[node_id].alive() && g.nodes[node_id].gen() == gen {
+  if (disposed_during_read || unwatched_during_read) && nd_alive(ndata, node_id) && nd_gen(ndata, node_id) == gen {
     release_node_slot(node_id, gen)
   }
 }
 
 fn effect_like(dep : Int) -> Bool {
-  let k = g.nodes[dep].kind()
+  let ndata = g.node_data
+  let k = nd_kind(ndata, dep)
   k != kind_computed && k != kind_signal
 }
 
@@ -530,9 +550,10 @@ pub fn pop_untracked(prev : Int) -> Unit {
 }
 
 fn live_owner_pair(owner : Option[ReactiveNode]) -> (Int, Int) {
+  let ndata = g.node_data
   match owner {
     Some(n) =>
-    if n.id >= 0 && n.id < g.nodes.length() && g.nodes[n.id].alive() && g.nodes[n.id].gen() == n.gen {
+    if n.id >= 0 && n.id < nd_count() && nd_alive(ndata, n.id) && nd_gen(ndata, n.id) == n.gen {
       (n.id, n.gen)
     } else {
       (-1, 0)
@@ -543,8 +564,9 @@ fn live_owner_pair(owner : Option[ReactiveNode]) -> (Int, Int) {
 
 /// Materialize and return `g.owner` (node id, or `-1`), invoking `g.owner_maker` at most once if a lazy owner is installed.
 fn current_owner_id() -> Int {
+  let ndata = g.node_data
   if g.owner >= 0 {
-    if g.owner < g.nodes.length() && g.nodes[g.owner].alive() && g.nodes[g.owner].gen() == g.owner_gen {
+    if g.owner < nd_count() && nd_alive(ndata, g.owner) && nd_gen(ndata, g.owner) == g.owner_gen {
       return g.owner
     }
     g.owner = -1
@@ -591,8 +613,9 @@ pub fn scope_new() -> ReactiveNode {
 /// Stop a scope node created with `scope_new`.
 /// No-op if `e` is already stopped, recycled, or not a scope node.
 pub fn scope_stop(e : ReactiveNode) -> Unit {
-  if e.id >= 0 && e.id < g.nodes.length() && g.nodes[e.id].alive() && g.nodes[e.id].gen() == e.gen &&
-  g.nodes[e.id].kind() == kind_scope {
+  let ndata = g.node_data
+  if e.id >= 0 && e.id < nd_count() && nd_alive(ndata, e.id) && nd_gen(ndata, e.id) == e.gen &&
+  nd_kind(ndata, e.id) == kind_scope {
     effect_scope_oper(e.id)
   }
 }
@@ -702,10 +725,11 @@ fn owner_unblock(was : Bool) -> Unit {
 /// Hang `f` on `owner` as a child: run (untracked) when the owner is stopped or, an effect, runs again, in reverse
 /// order with its other children (child effects, scopes, watches, other cleanups).
 fn hang_cleanup(owner : Int, f : () -> Unit) -> Unit {
+  let ndata = g.node_data
   let id = alloc_node(flag_none, kind_scope, -1, no_update_fn)
-  g.nodes[id].cleanup = f
+  nd_set_cleanup(id, f)
   link_nodes(id, owner, 0)
-  g.nodes[owner].add_flags(flag_has_child_effect)
+  nd_add_flags(ndata, owner, flag_has_child_effect)
 }
 
 /// Run `f` when the current lexical owner (the running `effect`, the `effect_scope` being built, a `View` being made)
@@ -839,12 +863,24 @@ fn ensure_signal_slot[T](state : SignalState[T]) -> Int {
     }
     update_signal(nid, state)
   }
-  let id = alloc_node(flag_mutable, kind_signal, -1, upd)
-  let slot = g.nodes[id]
-  slot.cleanup = state.on_unwatched_cb
-  slot.set_holds((state.meta & signal_holds) != 0L)
-  slot.set_broadcast((state.meta & signal_broadcast) != 0L)
+  let id = signal_node_make(upd, state.meta, state.on_unwatched_cb)
   state.meta = pack_set_lo(state.meta, id)
+  id
+}
+
+/// A signal's node made (non-generic, for `ensure_signal_slot`): its update closure, its `on_unwatched` hung as its
+/// cleanup, holds and broadcast as its `meta` has them.
+fn signal_node_make(upd : (Int) -> Bool, meta : Int64, on_unwatched : () -> Unit) -> Int {
+  let id = alloc_node(flag_mutable, kind_signal, -1, upd)
+  if !physical_equal(on_unwatched, no_node_cb) {
+    nd_set_cleanup(id, on_unwatched)
+  }
+  let held = (meta & (signal_holds | signal_broadcast)) != 0L
+  if held {
+    let ndata = g.node_data
+    nd_set_holds(ndata, id, (meta & signal_holds) != 0L)
+    nd_set_broadcast(ndata, id, (meta & signal_broadcast) != 0L)
+  }
   id
 }
 
@@ -917,12 +953,11 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
   // (one closure: `upd(id)` brings it up to date, `upd(-1 - id)` forgets its node as `release_node_slot` lets it go)
   let upd : (Int) -> Bool = fn(nid : Int) -> Bool {
     if nid < 0 {
-      let s = g.nodes[-1 - nid]
       if state.retired {
         state.cached_clean = false
         state.ctx_enter = ctx_no_enter
       } else {
-        state.cached_clean = s.deps() < 0 && (s.flags() & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
+        state.cached_clean = nd_deps(g.node_data, (-1 - nid)) < 0 && (nd_flags(g.node_data, (-1 - nid)) & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
       }
       state.node_id = -1
       return false
@@ -930,9 +965,8 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
     update_computed(nid, state)
   }
   let id = alloc_node(init_flags, kind_computed, -1, upd)
-  let slot = g.nodes[id]
-  slot.set_holds(state.holds)
-  slot.set_broadcast(state.broadcast)
+  nd_set_holds(g.node_data, id, state.holds)
+  nd_set_broadcast(g.node_data, id, state.broadcast)
   state.node_id = id
   id
 }
@@ -1128,10 +1162,11 @@ fn wrap_effect_cleanup(cb : () -> Unit, ctx_enter : () -> (() -> Unit)) -> () ->
 /// `f` runs the effect and gives back its cleanup (`no_node_cb` where none): run at once here, then again by its
 /// `update_fn` (`run_effect`), inside the reactive context it was made in.
 fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
+  let ndata = g.node_data
   let ctx_enter = capture_reactive_enter()
   let run_again : (Int) -> Bool = if physical_equal(ctx_enter, ctx_no_enter) {
     fn(eid : Int) -> Bool {
-      g.nodes[eid].cleanup = f()
+      nd_set_cleanup(eid, f())
       false
     }
   } else {
@@ -1141,12 +1176,12 @@ fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
       if !physical_equal(leave, reactive_context_noop_leave) {
         leave()
       }
-      g.nodes[eid].cleanup = res
+      nd_set_cleanup(eid, res)
       false
     }
   }
   let e = alloc_node(flag_watching | flag_recursed_check, kind_effect, -1, run_again)
-  let gen = g.nodes[e].gen()
+  let gen = nd_gen(ndata, e)
   if g.computing > g.held_at {
     match effect_in_computed.v {
       Some(told) => told(loc)
@@ -1158,7 +1193,7 @@ fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
     None => ()
   }
   let parent = owner_now()
-  if parent >= 0 && g.nodes[parent].kind() == kind_watch {
+  if parent >= 0 && nd_kind(ndata, parent) == kind_watch {
     match effect_in_watch.v {
       Some(told) => told(loc)
       None => ()
@@ -1181,10 +1216,10 @@ fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
   g.active_sub = e
   if parent >= 0 {
     link_nodes(e, parent, 0)
-    g.nodes[parent].add_flags(flag_has_child_effect)
+    nd_add_flags(ndata, parent, flag_has_child_effect)
   }
   g.run_depth += 1
-  g.nodes[e].cleanup = wrap_effect_cleanup(f(), ctx_enter)
+  nd_set_cleanup(e, wrap_effect_cleanup(f(), ctx_enter))
   g.run_depth -= 1
   g.active_sub = prev_sub
   if has_lazy {
@@ -1199,27 +1234,27 @@ fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
     g.owner_arg = -1
   }
   g.lexical_owner_blocked = prev_blocked
-  if g.nodes[e].alive() && g.nodes[e].gen() == gen {
-    let slot = g.nodes[e]
-    if (slot.flags() & flag_dispose_after_update) != 0 {
-      slot.clear_flags(flag_recursed_check)
+  if nd_alive(ndata, e) && nd_gen(ndata, e) == gen {
+    if (nd_flags(ndata, e) & flag_dispose_after_update) != 0 {
+      nd_clear_flags(ndata, e, flag_recursed_check)
       effect_oper(e)
-    } else if (slot.flags() & flag_watching) != 0 {
-      slot.clear_flags(flag_recursed_check | flag_recursed | flag_dirty | flag_pending)
+    } else if (nd_flags(ndata, e) & flag_watching) != 0 {
+      nd_clear_flags(ndata, e, flag_recursed_check | flag_recursed | flag_dirty | flag_pending)
     } else {
-      slot.clear_flags(flag_recursed_check)
+      nd_clear_flags(ndata, e, flag_recursed_check)
     }
   }
   fn() -> Unit {
-    if g.nodes[e].alive() && g.nodes[e].gen() == gen {
+    if nd_alive(g.node_data, e) && nd_gen(g.node_data, e) == gen {
       effect_oper(e)
     }
   }
 }
 
 pub fn effect_scope(f : () -> Unit) -> () -> Unit {
+  let ndata = g.node_data
   let e = alloc_node(flag_mutable, kind_scope, -1, no_update_fn)
-  let gen = g.nodes[e].gen()
+  let gen = nd_gen(ndata, e)
   let parent = owner_now()
   let prev_sub = g.active_sub
   let prev_owner = g.owner
@@ -1238,7 +1273,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   g.active_sub = e
   if parent >= 0 {
     link_nodes(e, parent, 0)
-    g.nodes[parent].add_flags(flag_has_child_effect)
+    nd_add_flags(ndata, parent, flag_has_child_effect)
   }
   f()
   g.active_sub = prev_sub
@@ -1255,13 +1290,15 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   }
   g.lexical_owner_blocked = prev_blocked
   fn() -> Unit {
-    if g.nodes[e].alive() && g.nodes[e].gen() == gen {
+    if nd_alive(g.node_data, e) && nd_gen(g.node_data, e) == gen {
       effect_scope_oper(e)
     }
   }
 }
 
 pub fn trigger(f : () -> Unit) -> Unit {
+  let ldata = g.link_data
+  let ndata = g.node_data
   probe_note_write()
   let sub = alloc_node(flag_watching | flag_recursed_check, kind_trigger, -1, no_update_fn)
   let prev_sub = g.active_sub
@@ -1269,12 +1306,12 @@ pub fn trigger(f : () -> Unit) -> Unit {
   g.batch_depth += 1
   f()
   g.active_sub = prev_sub
-  g.nodes[sub].set_flags(flag_none)
-  let mut link_id = g.nodes[sub].deps()
+  nd_set_flags(ndata, sub, flag_none)
+  let mut link_id = nd_deps(ndata, sub)
   while link_id >= 0 {
-    let dep = g.links[link_id].dep()
+    let dep = lk_dep(ldata, link_id)
     link_id = unlink_edge(link_id, sub)
-    let subs = g.nodes[dep].subs()
+    let subs = nd_subs(ndata, dep)
     if subs >= 0 {
       propagate(subs, g.run_depth != 0)
       shallow_propagate(subs)
@@ -1291,45 +1328,51 @@ pub fn trigger(f : () -> Unit) -> Unit {
 /// resets deps/flags, bumps cycle/computing, and swaps `active_sub`. Returns `-2` if node died/regenerated,
 /// otherwise returns `prev_sub` (`>= -1`).
 fn computed_begin_update(c : Int) -> Int {
-  let c_gen = g.nodes[c].gen()
-  let first = g.nodes[c].flags()
+  let ldata = g.link_data
+  let ndata = g.node_data
+  let n0 = ndata[c]
+  let c_gen = unpack_lo(n0.gen_watch)
+  let first = meta_flags(n0.meta)
   // (nested in an update of `c` still under way: it reads on into that one's dependencies and child effects, which that
   // one lets go of at its end, never starting them again under it)
   let nested = (first & flag_recursed_check) != 0
   if !nested && (first & flag_has_child_effect) != 0 {
-    let mut link_id = g.nodes[c].deps_tail()
-    let mut link_gen = if link_id >= 0 { g.links[link_id].gen() } else { 0 }
-    while link_id >= 0 && g.nodes[c].alive() && g.nodes[c].gen() == c_gen &&
-    g.links[link_id].alive() && g.links[link_id].gen() == link_gen && g.links[link_id].sub() == c {
-      let prev = g.links[link_id].prev_dep()
-      let prev_gen = if prev >= 0 { g.links[prev].gen() } else { 0 }
-      if effect_like(g.links[link_id].dep()) {
+    let mut link_id = nd_deps_tail(ndata, c)
+    let mut link_gen = if link_id >= 0 { lk_gen(ldata, link_id) } else { 0 }
+    while link_id >= 0 && nd_alive(ndata, c) && nd_gen(ndata, c) == c_gen &&
+    lk_alive(ldata, link_id) && lk_gen(ldata, link_id) == link_gen && lk_sub(ldata, link_id) == c {
+      let prev = lk_prev_dep(ldata, link_id)
+      let prev_gen = if prev >= 0 { lk_gen(ldata, prev) } else { 0 }
+      if effect_like(lk_dep(ldata, link_id)) {
         let _ = unlink_edge(link_id, c)
         // (a cleanup that stopped an earlier child let go of the link before this one: from the end again)
-        if prev >= 0 && (!g.links[prev].alive() || g.links[prev].gen() != prev_gen || g.links[prev].sub() != c) {
-          let tail = if g.nodes[c].alive() { g.nodes[c].deps_tail() } else { -1 }
+        if prev >= 0 && (!lk_alive(ldata, prev) || lk_gen(ldata, prev) != prev_gen || lk_sub(ldata, prev) != c) {
+          let tail = if nd_alive(ndata, c) { nd_deps_tail(ndata, c) } else { -1 }
           link_id = tail
-          link_gen = if tail >= 0 { g.links[tail].gen() } else { 0 }
+          link_gen = if tail >= 0 { lk_gen(ldata, tail) } else { 0 }
           continue
         }
       }
       link_id = prev
       link_gen = prev_gen
     }
-    if !g.nodes[c].alive() || g.nodes[c].gen() != c_gen {
+    if !nd_alive(ndata, c) || nd_gen(ndata, c) != c_gen {
       return -2
     }
   }
-  if !nested {
-    g.nodes[c].set_deps_tail(-1)
-  }
-  let was = g.nodes[c].flags()
+  // (read once, written once: deps_tail -1 unless nested, and its flags)
+  let n = ndata[c]
+  let was = meta_flags(n.meta)
   // (a read of it from inside an update of it that this one is nested in is kept: told again at the end of this one)
   // (nested: its child effects are the outer one's, still to be let go of at the next update)
   let kept = flag_unwatch_after_update | flag_dispose_after_update | flag_read_mid_update |
   (if nested { flag_has_child_effect } else { 0 })
   let deferred = was & kept
-  g.nodes[c].set_flags(flag_mutable | flag_recursed_check | deferred)
+  ndata[c] = NodeVal::{
+    ..n,
+    deps_pair: if nested { n.deps_pair } else { pack_set_hi(n.deps_pair, -1) },
+    meta: meta_with_flags(n.meta, flag_mutable | flag_recursed_check | deferred),
+  }
   let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
   let probing = if g.active_sub == probe_sub_id { 2 } else { 0 }
   g.active_sub = c
@@ -1348,17 +1391,19 @@ fn computed_begin_update(c : Int) -> Int {
 /// outside it, flag_recursed_check is left on for that one and `c` is marked read: what this one works out is handed
 /// out before that one is done.
 fn computed_take_mid(c : Int, saved : Int) -> Int {
+  let ndata = g.node_data
   g.computing -= 1
   g.active_sub = if (saved & 2) != 0 { probe_sub_id } else { (saved >> 3) - 1 }
   owner_unblock((saved & 1) != 0)
-  let was = if (saved & flag_recursed_check) == 0 {
-    g.nodes[c].take_flags(flag_recursed_check | flag_read_mid_update)
+  let n = ndata[c]
+  let was = meta_flags(n.meta)
+  let meta = if (saved & flag_recursed_check) == 0 {
+    n.meta & bit_not64((flag_recursed_check | flag_read_mid_update).to_int64())
   } else {
-    let f = g.nodes[c].flags()
-    g.nodes[c].add_flags(flag_read_mid_update)
-    f
+    n.meta | flag_read_mid_update.to_int64()
   }
-  if (was & flag_read_mid_update) != 0 { g.nodes[c].gen() } else { -1 }
+  ndata[c] = NodeVal::{ ..n, meta: meta }
+  if (was & flag_read_mid_update) != 0 { unpack_lo(n.gen_watch) } else { -1 }
 }
 
 /// Whether `held` (what a computed held as its update ended, so what was read of it meanwhile) differs from `value`,
@@ -1376,7 +1421,8 @@ fn computed_held_differs[T](held : Option[T], old_value : Option[T], value : T, 
 /// `c` (of generation `c_gen`, still the node of its computed: not let go and its slot taken again meanwhile, as by its
 /// same) was read while its update was under way and may have been read as other than what it ended on: tell again.
 fn computed_mid_read_differs(c : Int, c_gen : Int, state_node_id : Int) -> Unit {
-  if state_node_id == c && g.nodes[c].alive() && g.nodes[c].gen() == c_gen {
+  let ndata = g.node_data
+  if state_node_id == c && nd_alive(ndata, c) && nd_gen(ndata, c) == c_gen {
     retell_mid_update_readers(c)
   }
 }
@@ -1420,12 +1466,13 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
 }
 
 fn record_batch_read_dirty(s : Int) -> Unit {
-  g.batch_read_dirty.set(s, g.nodes[s].gen())
+  let ndata = g.node_data
+  g.batch_read_dirty.set(s, nd_gen(ndata, s))
   g.has_batch_read_dirty = true
 }
 
 fn update_signal[T](s : Int, state : SignalState[T]) -> Bool {
-  g.nodes[s].set_flags(flag_mutable)
+  nd_set_flags(g.node_data, s, flag_mutable)
   if g.batch_depth > 0 {
     record_batch_read_dirty(s)
   }
@@ -1435,45 +1482,55 @@ fn update_signal[T](s : Int, state : SignalState[T]) -> Bool {
 }
 
 fn run_effect(e : Int) -> Unit {
-  if e < 0 || !g.nodes[e].alive() {
+  if e < 0 {
     return
   }
-  let e_gen = g.nodes[e].gen()
-  let flags = g.nodes[e].flags()
+  // (`n`: its node, read once here and again only after what may have changed it)
+  let ldata = g.link_data
+  let ndata = g.node_data
+  let n = ndata[e]
+  let meta = n.meta
+  if !meta_is_alive(meta) {
+    return
+  }
+  let e_gen = unpack_lo(n.gen_watch)
+  let flags = meta_flags(meta)
   if (flags & flag_dispose_after_update) != 0 {
     return
   }
   if (flags & flag_recursed_check) != 0 {
     // Still running on an outer frame; restore flag_watching cleared by notify_node so it stays subscribed.
-    g.nodes[e].set_flags(flags | flag_watching)
+    ndata[e] = NodeVal::{ ..n, meta: meta_with_flags(meta, flags | flag_watching) }
     return
   }
-  if g.nodes[e].kind() == kind_watch {
-    let wid = g.nodes[e].watch_id()
+  if meta_kind(meta) == kind_watch {
+    let wid = unpack_hi(n.gen_watch)
     if wid < 0 {
       return
     }
     let o = g.watches[wid]
-    if o.gone() {
+    let wflags = o.gen_flags
+    if (wflags & watch_gone) != 0L {
       return
     }
-    if o.resting() {
-      g.nodes[e].set_flags(flag_watching)
-      o.set_stale(true)
-      if o.has_causes() {
+    if (wflags & watch_resting) != 0L {
+      ndata[e] = NodeVal::{ ..n, meta: meta_with_flags(meta, flag_watching) }
+      o.gen_flags = wflags | watch_stale
+      if (wflags & watch_has_causes) != 0L {
         watch_set_marked_by(wid, "")
       }
       return
     }
     let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && check_dirty_settled(e))
-    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || o.gone() || g.nodes[e].watch_id() != wid {
+    let n2 = ndata[e]
+    if !meta_is_alive(n2.meta) || unpack_lo(n2.gen_watch) != e_gen || wt_gone(o) || unpack_hi(n2.gen_watch) != wid {
       return
     }
-    g.nodes[e].set_flags(flag_watching)
+    ndata[e] = NodeVal::{ ..n2, meta: meta_with_flags(n2.meta, flag_watching) }
     if dirty {
       let was_has = g.has_setting
       let was_set = g.setting
-      if !was_has && o.has_causes() {
+      if !was_has && wt_has_causes(o) {
         let by = watch_marked_by(wid)
         if by != "" {
           g.has_setting = true
@@ -1481,52 +1538,56 @@ fn run_effect(e : Int) -> Unit {
         }
       }
       g.effects_count += 1
-      watch_told(o)
+      watch_told(wid)
       g.has_setting = was_has
       g.setting = was_set
     }
-    if !o.gone() && o.has_causes() {
+    if !wt_gone(o) && wt_has_causes(o) {
       watch_set_marked_by(wid, "")
     }
     return
   }
   let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && check_dirty_settled(e))
-  if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || g.nodes[e].flags() == 0 {
+  let nn = ndata[e]
+  let now = nn.meta
+  if !meta_is_alive(now) || unpack_lo(nn.gen_watch) != e_gen || meta_flags(now) == 0 {
     return
   }
   if dirty {
-    if (g.nodes[e].flags() & flag_has_child_effect) != 0 {
-      let mut link_id = g.nodes[e].deps_tail()
-      let mut link_gen = if link_id >= 0 { g.links[link_id].gen() } else { 0 }
-      while link_id >= 0 && g.nodes[e].alive() && g.nodes[e].gen() == e_gen &&
-      g.links[link_id].alive() && g.links[link_id].gen() == link_gen && g.links[link_id].sub() == e {
-        let prev = g.links[link_id].prev_dep()
-        let prev_gen = if prev >= 0 { g.links[prev].gen() } else { 0 }
-        if effect_like(g.links[link_id].dep()) {
+    if (meta_flags(now) & flag_has_child_effect) != 0 {
+      let mut link_id = nd_deps_tail(ndata, e)
+      let mut link_gen = if link_id >= 0 { lk_gen(ldata, link_id) } else { 0 }
+      while link_id >= 0 && nd_alive(ndata, e) && nd_gen(ndata, e) == e_gen &&
+      lk_alive(ldata, link_id) && lk_gen(ldata, link_id) == link_gen && lk_sub(ldata, link_id) == e {
+        let prev = lk_prev_dep(ldata, link_id)
+        let prev_gen = if prev >= 0 { lk_gen(ldata, prev) } else { 0 }
+        if effect_like(lk_dep(ldata, link_id)) {
           let _ = unlink_edge(link_id, e)
           // (a cleanup that stopped an earlier child let go of the link before this one: from the end again)
-          if prev >= 0 && (!g.links[prev].alive() || g.links[prev].gen() != prev_gen || g.links[prev].sub() != e) {
-            let tail = if g.nodes[e].alive() { g.nodes[e].deps_tail() } else { -1 }
+          if prev >= 0 && (!lk_alive(ldata, prev) || lk_gen(ldata, prev) != prev_gen || lk_sub(ldata, prev) != e) {
+            let tail = if nd_alive(ndata, e) { nd_deps_tail(ndata, e) } else { -1 }
             link_id = tail
-            link_gen = if tail >= 0 { g.links[tail].gen() } else { 0 }
+            link_gen = if tail >= 0 { lk_gen(ldata, tail) } else { 0 }
             continue
           }
         }
         link_id = prev
         link_gen = prev_gen
       }
-      if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || g.nodes[e].flags() == 0 {
+      if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || nd_flags(ndata, e) == 0 {
         return
       }
     }
-    if !physical_equal(g.nodes[e].cleanup, no_node_cb) {
+    if nd_has_cleanup(ndata, e) {
       run_cleanup(e)
-      if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || g.nodes[e].flags() == 0 {
+      if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || nd_flags(ndata, e) == 0 {
         return
       }
     }
-    g.nodes[e].set_deps_tail(-1)
-    g.nodes[e].set_flags(flag_watching | flag_recursed_check)
+    // (deps_tail -1, watching and under way)
+    let n3 = ndata[e]
+    let run_meta = meta_with_flags(n3.meta, flag_watching | flag_recursed_check)
+    ndata[e] = NodeVal::{ ..n3, deps_pair: pack_set_hi(n3.deps_pair, -1), meta: run_meta }
     let prev_sub = g.active_sub
     let prev_owner = g.owner
     let prev_owner_gen = g.owner_gen
@@ -1544,9 +1605,9 @@ fn run_effect(e : Int) -> Unit {
     g.active_sub = e
     g.cycle += 1
     g.run_depth += 1
-    if g.nodes[e].kind() == kind_effect {
+    if meta_kind(run_meta) == kind_effect {
       g.effects_count += 1
-      let run_again = g.nodes[e].update_fn
+      let run_again = nd_update_fn(e)
       if physical_equal(run_again, no_update_fn) {
         halt::saying("an effect without its fn", loc="signals.pion")
       } else {
@@ -1567,31 +1628,38 @@ fn run_effect(e : Int) -> Unit {
       g.owner_arg = -1
     }
     g.lexical_owner_blocked = prev_blocked
-    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen {
+    let na = ndata[e]
+    let after = na.meta
+    if !meta_is_alive(after) || unpack_lo(na.gen_watch) != e_gen {
       return
     }
-    if (g.nodes[e].flags() & flag_dispose_after_update) != 0 {
-      g.nodes[e].clear_flags(flag_recursed_check)
+    let after_flags = meta_flags(after)
+    if (after_flags & flag_dispose_after_update) != 0 {
+      ndata[e] = NodeVal::{ ..na, meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check)) }
       effect_oper(e)
       return
     }
-    if (g.nodes[e].flags() & flag_watching) != 0 {
-      g.nodes[e].clear_flags(flag_recursed_check | flag_recursed | flag_dirty | flag_pending)
+    if (after_flags & flag_watching) != 0 {
+      ndata[e] = NodeVal::{
+        ..na,
+        meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check | flag_recursed | flag_dirty | flag_pending)),
+      }
     } else {
-      g.nodes[e].clear_flags(flag_recursed_check)
+      ndata[e] = NodeVal::{ ..na, meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check)) }
     }
     purge_deps(e)
-  } else if g.nodes[e].deps() >= 0 {
-    g.nodes[e].set_flags(flag_watching | (g.nodes[e].flags() & flag_has_child_effect))
+  } else if nd_deps(ndata, e) >= 0 {
+    nd_set_flags(ndata, e, flag_watching | (nd_flags(ndata, e) & flag_has_child_effect))
   }
 }
 
 fn flush_with_causes() -> Unit {
+  let ndata = g.node_data
   while g.notify_index < g.queued_length {
     let (eff, eff_gen) = g.queued[g.notify_index]
     g.queued[g.notify_index] = (-1, 0)
     g.notify_index += 1
-    if eff >= 0 && g.nodes[eff].alive() && g.nodes[eff].gen() == eff_gen {
+    if eff >= 0 && nd_alive(ndata, eff) && nd_gen(ndata, eff) == eff_gen {
       let entry_cause = if g.has_queued_causes {
         match g.queued_causes.get(eff) {
           Some((c_gen, c)) => {
@@ -1621,7 +1689,8 @@ fn flush() -> Unit {
       let (eff, eff_gen) = g.queued[g.notify_index]
       g.queued[g.notify_index] = (-1, 0)
       g.notify_index += 1
-      if eff >= 0 && g.nodes[eff].alive() && g.nodes[eff].gen() == eff_gen {
+      let ndata = g.node_data
+      if eff >= 0 && nd_alive(ndata, eff) && nd_gen(ndata, eff) == eff_gen {
         run_effect(eff)
       }
     }
@@ -1709,15 +1778,16 @@ fn check_dirty_settled(e : Int) -> Bool {
 /// than being taken as told already (it was pending as it was checked), and it is not queued again; a stop of it is put
 /// off till then. Found pending again, it is checked again: dirty only if what it reads did change.
 fn check_dirty_settled_res(e : Int) -> CheckDirty {
-  let e_gen = g.nodes[e].gen()
-  let alive = fn() { g.nodes[e].alive() && g.nodes[e].gen() == e_gen }
+  let ndata = g.node_data
+  let e_gen = nd_gen(ndata, e)
+  let alive = fn() { nd_alive(g.node_data, e) && nd_gen(g.node_data, e) == e_gen }
   // (stopped from what was put off: let go now, as run_effect lets go one stopped as it ran)
   let stopped = fn() {
-    if (g.nodes[e].flags() & flag_dispose_after_update) == 0 {
+    if (nd_flags(g.node_data, e) & flag_dispose_after_update) == 0 {
       return false
     }
-    g.nodes[e].clear_flags(flag_recursed_check)
-    if g.nodes[e].kind() == kind_watch {
+    nd_clear_flags(g.node_data, e, flag_recursed_check)
+    if nd_kind(g.node_data, e) == kind_watch {
       effect_scope_oper(e)
     } else {
       effect_oper(e)
@@ -1725,7 +1795,7 @@ fn check_dirty_settled_res(e : Int) -> CheckDirty {
     true
   }
   while true {
-    let res = if g.nodes[e].deps() >= 0 { check_dirty(g.nodes[e].deps(), e) } else { CheckDirty::Clean }
+    let res = if nd_deps(ndata, e) >= 0 { check_dirty(nd_deps(ndata, e), e) } else { CheckDirty::Clean }
     // (let go meanwhile: what was put off runs all the same, its slot, another's now perhaps, left alone)
     if !alive() {
       computed_afters_due()
@@ -1738,13 +1808,13 @@ fn check_dirty_settled_res(e : Int) -> CheckDirty {
     if res is CheckDirty::Dirty {
       // (found dirty: said so on it before what was put off runs, as check_dirty says it of no single reader of what it
       // brought up to date, so that one asking of it meanwhile (Watch::changed_now, a read out) finds it changed)
-      g.nodes[e].set_flags((g.nodes[e].flags() & bit_not(flag_pending)) | flag_recursed_check | flag_dirty)
+      nd_set_flags(ndata, e, (nd_flags(ndata, e) & bit_not(flag_pending)) | flag_recursed_check | flag_dirty)
       computed_afters_due()
       if !alive() || stopped() {
         return CheckDirty::Clean
       }
-      g.nodes[e].clear_flags(flag_recursed_check)
-      let flags = g.nodes[e].flags()
+      nd_clear_flags(ndata, e, flag_recursed_check)
+      let flags = nd_flags(ndata, e)
       if (flags & flag_dirty) != 0 {
         return CheckDirty::Dirty
       }
@@ -1754,19 +1824,19 @@ fn check_dirty_settled_res(e : Int) -> CheckDirty {
       }
       continue
     }
-    g.nodes[e].set_flags((g.nodes[e].flags() & bit_not(flag_pending | flag_recursed)) | flag_recursed_check)
+    nd_set_flags(ndata, e, (nd_flags(ndata, e) & bit_not(flag_pending | flag_recursed)) | flag_recursed_check)
     computed_afters_due()
     if !alive() || stopped() {
       return CheckDirty::Clean
     }
-    g.nodes[e].clear_flags(flag_recursed_check | flag_recursed)
-    let flags = g.nodes[e].flags()
+    nd_clear_flags(ndata, e, flag_recursed_check | flag_recursed)
+    let flags = nd_flags(ndata, e)
     if (flags & flag_dirty) != 0 {
       return CheckDirty::Dirty
     }
     // (told nothing: watching again, never left with no flags, which run_effect reads as let go)
     if (flags & flag_pending) == 0 {
-      g.nodes[e].set_flags(flag_watching | (flags & flag_has_child_effect))
+      nd_set_flags(ndata, e, flag_watching | (flags & flag_has_child_effect))
       return res
     }
   }
@@ -1809,40 +1879,45 @@ fn report_untracked_read(node_id : Int) -> Unit {
 }
 
 fn has_live_active_sub() -> Bool {
+  let ndata = g.node_data
   if g.active_sub < 0 {
     return g.active_sub == probe_sub_id
   }
-  g.nodes[g.active_sub].alive() && (g.nodes[g.active_sub].flags() & flag_dispose_after_update) == 0
+  nd_alive(ndata, g.active_sub) && (nd_flags(ndata, g.active_sub) & flag_dispose_after_update) == 0
 }
 
 /// Non-generic `flag_pending` resolution for `Computed::get[T]`.
 /// Returns `true` when the computed node is stale and must recompute.
 fn computed_check_pending(node_id : Int, node_gen : Int, state_node_id : Int) -> Bool {
-  match check_dirty(g.nodes[node_id].deps(), node_id) {
+  let ndata = g.node_data
+  match check_dirty(nd_deps(ndata, node_id), node_id) {
     CheckDirty::Dirty => true
     CheckDirty::HoldPending =>
-    state_node_id != node_id || !g.nodes[node_id].alive() || g.nodes[node_id].gen() != node_gen
+    state_node_id != node_id || !nd_alive(ndata, node_id) || nd_gen(ndata, node_id) != node_gen
     CheckDirty::Clean =>
-    if state_node_id != node_id || !g.nodes[node_id].alive() || g.nodes[node_id].gen() != node_gen {
+    if state_node_id != node_id || !nd_alive(ndata, node_id) || nd_gen(ndata, node_id) != node_gen {
       true
     } else {
-      g.nodes[node_id].clear_flags(flag_pending)
+      nd_clear_flags(ndata, node_id, flag_pending)
       false
     }
   }
 }
 
 fn computed_after_update(nid : Int, state_node_id : Int) -> Unit {
+  let ldata = g.link_data
+  let ndata = g.node_data
   if state_node_id == nid {
-    let subs = g.nodes[nid].subs()
-    if subs >= 0 && g.links[subs].alive() {
+    let subs = nd_subs(ndata, nid)
+    if subs >= 0 && lk_alive(ldata, subs) {
       shallow_propagate(subs)
     }
   }
 }
 
 fn computed_init_begin(node_id : Int) -> Int {
-  g.nodes[node_id].set_flags(flag_mutable | flag_recursed_check)
+  let ndata = g.node_data
+  nd_set_flags(ndata, node_id, flag_mutable | flag_recursed_check)
   let prev_sub = g.active_sub
   g.active_sub = node_id
   g.computing += 1
@@ -1854,15 +1929,17 @@ fn computed_init_begin(node_id : Int) -> Int {
 /// `node_id` if it was read meanwhile (only what an update of it nested in this one handed out can have been), else `-1`.
 /// finish_computed_read follows once the value is stored.
 fn computed_init_take_mid(node_id : Int, saved : Int) -> Int {
+  let ndata = g.node_data
   g.computing -= 1
   g.active_sub = (saved >> 1) - 1
   owner_unblock((saved & 1) != 0)
-  let was = g.nodes[node_id].take_flags(flag_recursed_check | flag_read_mid_update)
-  if (was & flag_read_mid_update) != 0 { g.nodes[node_id].gen() } else { -1 }
+  let was = nd_take_flags(ndata, node_id, flag_recursed_check | flag_read_mid_update)
+  if (was & flag_read_mid_update) != 0 { nd_gen(ndata, node_id) } else { -1 }
 }
 
 fn computed_unwatch_if_unused(node_id : Int) -> Unit {
-  if node_id >= 0 && g.nodes[node_id].subs() < 0 {
+  let ndata = g.node_data
+  if node_id >= 0 && nd_subs(ndata, node_id) < 0 {
     unwatched_node(node_id)
   }
 }
@@ -1902,9 +1979,11 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     }
   }
   let node_id = ensure_computed_slot(state)
-  let node_gen = g.nodes[node_id].gen()
+  let ndata = g.node_data
+  let cn = ndata[node_id]
+  let node_gen = unpack_lo(cn.gen_watch)
   let is_untracked = state.untracked_dispose && !has_sub
-  let flags = g.nodes[node_id].flags()
+  let flags = meta_flags(cn.meta)
   let stale = if (flags & flag_dirty) != 0 {
     true
   } else if (flags & flag_pending) != 0 {
@@ -1913,7 +1992,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     false
   }
   if stale {
-    let nid = if state.node_id == node_id && g.nodes[node_id].alive() && g.nodes[node_id].gen() == node_gen {
+    let nid = if state.node_id == node_id && nd_alive(ndata, node_id) && nd_gen(ndata, node_id) == node_gen {
       node_id
     } else {
       ensure_computed_slot(state)
@@ -1959,7 +2038,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   } else if (flags & flag_recursed_check) != 0 {
     // (read while its own update is under way, from inside it: the reader gets the old value, so it is told again if
     // the update changes it)
-    g.nodes[node_id].add_flags(flag_read_mid_update)
+    nd_add_flags(ndata, node_id, flag_read_mid_update)
   }
   if state.node_id >= 0 {
     track(state.node_id)
@@ -1992,7 +2071,8 @@ fn signal_report_untracked_unallocated() -> Unit {
 }
 
 fn signal_propagate_subs(node_id : Int) -> Unit {
-  let subs = g.nodes[node_id].subs()
+  let ndata = g.node_data
+  let subs = nd_subs(ndata, node_id)
   if subs >= 0 {
     shallow_propagate(subs)
   }
@@ -2008,7 +2088,7 @@ pub fn Signal::get[T](self : Signal[T]) -> T {
     return state.current
   }
   let node_id = if has_sub { ensure_signal_slot(state) } else { own }
-  if (g.nodes[node_id].flags() & flag_dirty) != 0 && update_signal(node_id, state) {
+  if (nd_flags(g.node_data, node_id) & flag_dirty) != 0 && update_signal(node_id, state) {
     signal_propagate_subs(node_id)
   }
   track(node_id)
@@ -2024,8 +2104,8 @@ pub fn Computed::made_at[T](self : Computed[T]) -> String {
 pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
   self.state.meta = signal_meta_set_flag(self.state.meta, signal_broadcast, on)
   let id = self.state.meta.to_int()
-  if id >= 0 && g.nodes[id].alive() {
-    g.nodes[id].set_broadcast(on)
+  if id >= 0 && nd_alive(g.node_data, id) {
+    nd_set_broadcast(g.node_data, id, on)
   }
 }
 
@@ -2035,8 +2115,8 @@ pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
 pub fn Computed::set_broadcast[T](self : Computed[T], on : Bool) -> Unit {
   self.state.broadcast = on
   let id = self.state.node_id
-  if id >= 0 && g.nodes[id].alive() {
-    g.nodes[id].set_broadcast(on)
+  if id >= 0 && nd_alive(g.node_data, id) {
+    nd_set_broadcast(g.node_data, id, on)
   }
 }
 
@@ -2054,9 +2134,10 @@ fn record_set(loc : String) -> Unit {
 }
 
 fn signal_set_same_cause(node_id : Int) -> Unit {
-  if (g.nodes[node_id].flags() & flag_dirty) != 0 ||
-  (g.has_batch_read_dirty && g.batch_read_dirty.get(node_id) == Some(g.nodes[node_id].gen())) {
-    let subs = g.nodes[node_id].subs()
+  let ndata = g.node_data
+  if (nd_flags(ndata, node_id) & flag_dirty) != 0 ||
+  (g.has_batch_read_dirty && g.batch_read_dirty.get(node_id) == Some(nd_gen(ndata, node_id))) {
+    let subs = nd_subs(ndata, node_id)
     if subs >= 0 {
       propagate_cause(subs)
     }
@@ -2078,8 +2159,7 @@ pub fn Signal::set_at[T](self : Signal[T], value : T, loc : String) -> Unit {
   }
   state.pending = value
   if changed {
-    g.nodes[node_id].set_flags(flag_mutable | flag_dirty)
-    tell_set(node_id, loc)
+    tell_changed(node_id, loc)
   } else if g.active_cause != 0 {
     signal_set_same_cause(node_id)
   }
@@ -2090,9 +2170,16 @@ pub fn Signal::update[T](self : Signal[T], f : (T) -> T, loc~ : String = "") -> 
   self.set(f(prev), loc=loc)
 }
 
+/// A signal set to a value not the same: marked dirty, its readers told (non-generic, for `Signal::set_at`).
+fn tell_changed(node_id : Int, loc : String) -> Unit {
+  nd_set_flags(g.node_data, node_id, flag_mutable | flag_dirty)
+  tell_set(node_id, loc)
+}
+
 fn tell_set(node_id : Int, loc : String) -> Unit {
+  let ndata = g.node_data
   record_set(loc)
-  let subs = g.nodes[node_id].subs()
+  let subs = nd_subs(ndata, node_id)
   if subs >= 0 {
     let was_has = g.has_setting
     let was_set = g.setting
@@ -2108,6 +2195,7 @@ fn tell_set(node_id : Int, loc : String) -> Unit {
 }
 
 fn track(dep : Int) -> Unit {
+  let ndata = g.node_data
   let sub = g.active_sub
   if sub < 0 {
     if sub == probe_sub_id {
@@ -2117,7 +2205,7 @@ fn track(dep : Int) -> Unit {
     }
     return
   }
-  if !g.nodes[sub].alive() || (g.nodes[sub].flags() & flag_dispose_after_update) != 0 {
+  if !nd_alive(ndata, sub) || (nd_flags(ndata, sub) & flag_dispose_after_update) != 0 {
     report_untracked_read(dep)
     return
   }
@@ -2126,24 +2214,25 @@ fn track(dep : Int) -> Unit {
 
 /// `dep` read by `sub` (a live reader): linked, or its link from the last read taken again.
 fn track_into(sub : Int, dep : Int) -> Unit {
-  let sub_slot = g.nodes[sub]
-  let tail = sub_slot.deps_tail()
-  if tail >= 0 {
-    let tail_link = g.links[tail]
-    if tail_link.dep() == dep {
+  // (on the hot path of every read: each link read once, the one taken again written back whole)
+  let ldata = g.link_data
+  let ndata = g.node_data
+  let sn = ndata[sub]
+  let tail = unpack_hi(sn.deps_pair)
+  let nd = if tail >= 0 {
+    let tl = ldata[tail]
+    if unpack_lo(tl.dep_sub) == dep {
       return
     }
-    let nd = tail_link.next_dep()
-    if nd >= 0 && g.links[nd].dep() == dep {
-      g.links[nd].set_version(g.cycle)
-      sub_slot.set_deps_tail(nd)
-      return
-    }
+    unpack_hi(tl.dep_links)
   } else {
-    let first = sub_slot.deps()
-    if first >= 0 && g.links[first].dep() == dep {
-      g.links[first].set_version(g.cycle)
-      sub_slot.set_deps_tail(first)
+    unpack_lo(sn.deps_pair)
+  }
+  if nd >= 0 {
+    let nl = ldata[nd]
+    if unpack_lo(nl.dep_sub) == dep {
+      ldata[nd] = LinkVal::{ ..nl, gen_ver: pack_set_hi(nl.gen_ver, g.cycle) }
+      ndata[sub] = NodeVal::{ ..sn, deps_pair: pack_set_hi(sn.deps_pair, nd) }
       return
     }
   }
@@ -2151,8 +2240,7 @@ fn track_into(sub : Int, dep : Int) -> Unit {
 }
 
 fn run_cleanup(e : Int) -> Unit {
-  let cb = g.nodes[e].cleanup
-  g.nodes[e].cleanup = no_node_cb
+  let cb = nd_take_cleanup(e)
   if !physical_equal(cb, no_node_cb) {
     let prev_sub = g.active_sub
     g.active_sub = -1
@@ -2164,8 +2252,7 @@ fn run_cleanup(e : Int) -> Unit {
 }
 
 fn effect_oper(e : Int) -> Unit {
-  let cb = g.nodes[e].cleanup
-  g.nodes[e].cleanup = no_node_cb
+  let cb = nd_take_cleanup(e)
   // (what its children's cleanups and its own make is hung on no outer owner)
   let was_blocked = owner_block()
   effect_scope_oper(e)
@@ -2179,88 +2266,114 @@ fn effect_oper(e : Int) -> Unit {
 }
 
 fn effect_scope_oper(e : Int) -> Unit {
-  if e < 0 || !g.nodes[e].alive() {
+  let ldata = g.link_data
+  let ndata = g.node_data
+  if e < 0 {
     return
   }
-  let e_gen = g.nodes[e].gen()
-  let kind = g.nodes[e].kind()
-  let defer_free = (g.nodes[e].flags() & flag_recursed_check) != 0
-  if kind == kind_watch && g.nodes[e].watch_id() >= 0 {
-    let wid = g.nodes[e].watch_id()
+  let n = ndata[e]
+  if !meta_is_alive(n.meta) {
+    return
+  }
+  let e_gen = unpack_lo(n.gen_watch)
+  let defer_free = (meta_flags(n.meta) & flag_recursed_check) != 0
+  let wid = unpack_hi(n.gen_watch)
+  if meta_kind(n.meta) == kind_watch && wid >= 0 {
     let o = g.watches[wid]
-    o.set_stale(true)
-    o.set_gone(true)
-    o.set_resting(false)
     if (o.gen_flags & watch_has_causes) != 0L {
       watch_drop_causes(wid)
     }
     o.changed = no_node_cb
     o.marked = no_node_cb
     o.on_event = no_watch_event
-    o.gen_flags = o.gen_flags & bit_not64(watch_has_marked | watch_use_event)
     o.ctx_enter = ctx_no_enter
+    // (stale and gone, not resting, nothing marked, held or told by event)
+    o.gen_flags = (o.gen_flags | watch_stale | watch_gone) & bit_not64(watch_resting | watch_has_marked | watch_use_event)
     if !defer_free {
-      g.nodes[e].set_watch_id(-1)
+      nd_set_watch_id(ndata, e, -1)
       g.free_watches.push(wid)
     }
   }
   if defer_free {
-    g.nodes[e].set_flags(flag_recursed_check | flag_dispose_after_update)
-    let subs = g.nodes[e].subs()
-    if subs >= 0 && g.links[subs].alive() {
-      let _ = unlink_edge(subs, g.links[subs].sub())
+    nd_set_flags(ndata, e, flag_recursed_check | flag_dispose_after_update)
+    let subs = nd_subs(ndata, e)
+    if subs >= 0 {
+      let sl = ldata[subs]
+      if gv_alive(sl.gen_ver) {
+        let _ = unlink_edge(subs, unpack_hi(sl.dep_sub))
+      }
     }
     return
   }
-  g.nodes[e].set_flags(flag_none)
+  nd_set_flags(ndata, e, flag_none)
   dispose_all_deps_in_reverse(e)
   // (stopped, and its slot made anew, by a cleanup of its own children: the new node is not this one)
-  if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen {
+  let n2 = ndata[e]
+  if !meta_is_alive(n2.meta) || unpack_lo(n2.gen_watch) != e_gen {
     return
   }
-  let subs = g.nodes[e].subs()
-  if subs >= 0 && g.links[subs].alive() {
-    let _ = unlink_edge(subs, g.links[subs].sub())
+  let subs = unpack_lo(n2.subs_pair)
+  if subs >= 0 {
+    let sl = ldata[subs]
+    if gv_alive(sl.gen_ver) {
+      let _ = unlink_edge(subs, unpack_hi(sl.dep_sub))
+    }
   }
   free_node(e)
 }
 
 fn dispose_all_deps_in_reverse(sub : Int) -> Unit {
-  if sub < 0 || !g.nodes[sub].alive() {
+  let ldata = g.link_data
+  let ndata = g.node_data
+  if sub < 0 || !nd_alive(ndata, sub) {
     return
   }
-  let gen = g.nodes[sub].gen()
-  while g.nodes[sub].alive() && g.nodes[sub].gen() == gen {
-    let slot = g.nodes[sub]
-    let mut last = if slot.deps_tail() >= 0 && g.links[slot.deps_tail()].alive() {
-      slot.deps_tail()
-    } else {
-      slot.deps()
-    }
-    while last >= 0 && g.links[last].alive() && g.links[last].next_dep() >= 0 && g.links[g.links[last].next_dep()].alive() {
-      last = g.links[last].next_dep()
-    }
-    if last < 0 || !g.links[last].alive() {
+  let gen = nd_gen(ndata, sub)
+  while true {
+    let n = ndata[sub]
+    if !meta_is_alive(n.meta) || unpack_lo(n.gen_watch) != gen {
       break
     }
-    slot.set_deps_tail(last)
+    let tail = unpack_hi(n.deps_pair)
+    let mut last = if tail >= 0 && lk_alive(ldata, tail) { tail } else { unpack_lo(n.deps_pair) }
+    if last < 0 || !lk_alive(ldata, last) {
+      break
+    }
+    // (on to the true end where the tail fell short of it)
+    while true {
+      let nd = lk_next_dep(ldata, last)
+      if nd < 0 || !lk_alive(ldata, nd) {
+        break
+      }
+      last = nd
+    }
+    if last != tail {
+      ndata[sub] = NodeVal::{ ..n, deps_pair: pack_set_hi(n.deps_pair, last) }
+    }
     let _ = unlink_edge(last, sub)
   }
 }
 
 fn purge_deps(sub : Int) -> Unit {
-  if sub < 0 || !g.nodes[sub].alive() {
+  let ldata = g.link_data
+  let ndata = g.node_data
+  if sub < 0 || !nd_alive(ndata, sub) {
     return
   }
-  let gen = g.nodes[sub].gen()
-  while g.nodes[sub].alive() && g.nodes[sub].gen() == gen {
-    let slot = g.nodes[sub]
-    let dep = if slot.deps_tail() >= 0 {
-      if g.links[slot.deps_tail()].alive() { g.links[slot.deps_tail()].next_dep() } else { -1 }
-    } else {
-      slot.deps()
+  let gen = nd_gen(ndata, sub)
+  while true {
+    let n = ndata[sub]
+    if !meta_is_alive(n.meta) || unpack_lo(n.gen_watch) != gen {
+      break
     }
-    if dep < 0 || !g.links[dep].alive() {
+    let tail = unpack_hi(n.deps_pair)
+    let dep = if tail >= 0 {
+      let tl = ldata[tail]
+      if gv_alive(tl.gen_ver) { unpack_hi(tl.dep_links) } else { -1 }
+    } else {
+      unpack_lo(n.deps_pair)
+    }
+    if dep < 0 || !lk_alive(ldata, dep) {
       break
     }
     let _ = unlink_edge(dep, sub)
@@ -2278,16 +2391,16 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
     self.state.ctx_enter = ctx_no_enter
     return
   }
-  if (g.nodes[node_id].flags() & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
-    g.nodes[node_id].add_flags(flag_dispose_after_update)
-    g.nodes[node_id].on_dispose = fn() -> Unit {
+  if (nd_flags(g.node_data, node_id) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
+    nd_add_flags(g.node_data, node_id, flag_dispose_after_update)
+    nd_set_on_dispose(node_id, fn() -> Unit {
       self.state.cached_clean = false
       self.state.ctx_enter = ctx_no_enter
-    }
+    })
   } else {
     self.state.ctx_enter = ctx_no_enter
-    g.nodes[node_id].on_dispose = no_node_cb
-    g.nodes[node_id].add_flags(flag_dirty)
+    nd_set_on_dispose(node_id, no_node_cb)
+    nd_add_flags(g.node_data, node_id, flag_dirty)
     unwatched_node(node_id)
   }
 }
@@ -2314,20 +2427,20 @@ pub fn Computed::retire[T](self : Computed[T]) -> Unit {
 }
 
 fn computed_retire_node(node_id : Int) -> Unit {
-  let slot = g.nodes[node_id]
-  if !slot.alive() || slot.kind() != kind_computed {
+  let ndata = g.node_data
+  if !nd_alive(ndata, node_id) || nd_kind(ndata, node_id) != kind_computed {
     return
   }
   // (while it works its value out, nothing yet: its reader may still come to follow it once the read ends, so it is let
   // go of as that read ends with nothing following it, Computed::get, Computed::reading)
-  if (slot.flags() & flag_recursed_check) == 0 && !computed_extra_reading(node_id) && slot.subs() < 0 {
+  if (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading(node_id) && nd_subs(ndata, node_id) < 0 {
     unwatched_node(node_id)
   }
 }
 
 pub fn Signal::watched[T](self : Signal[T]) -> Bool {
   let node_id = self.state.meta.to_int()
-  node_id >= 0 && g.nodes[node_id].subs() >= 0
+  node_id >= 0 && nd_subs(g.node_data, node_id) >= 0
 }
 
 pub fn Signal::read[T](self : Signal[T]) -> ReadSignal[T] {
@@ -2340,16 +2453,19 @@ pub fn Signal::watched_awake[T](self : Signal[T]) -> Bool {
 }
 
 fn has_awake_sub(node_id : Int, seen : Array[Int]) -> Bool {
-  let mut l = g.nodes[node_id].subs()
+  let ldata = g.link_data
+  let ndata = g.node_data
+  let wdata = g.watches
+  let mut l = nd_subs(ndata, node_id)
   while l >= 0 {
-    let s = g.links[l].sub()
-    l = g.links[l].next_sub()
-    let kind = g.nodes[s].kind()
+    let s = lk_sub(ldata, l)
+    l = lk_next_sub(ldata, l)
+    let kind = nd_kind(ndata, s)
     if kind == kind_effect {
       return true
-    } else if kind == kind_watch && g.nodes[s].watch_id() >= 0 {
-      let o = g.watches[g.nodes[s].watch_id()]
-      if !o.gone() && !o.resting() {
+    } else if kind == kind_watch && nd_watch_id(ndata, s) >= 0 {
+      let o = nd_watch_id(ndata, s)
+      if !wt_gone(wdata[o]) && !wt_resting(wdata[o]) {
         return true
       }
     } else if kind == kind_computed {
@@ -2376,14 +2492,14 @@ pub fn Signal::on_unwatched[T](self : Signal[T], f : () -> Unit) -> Unit {
   self.state.meta = signal_meta_set_flag(self.state.meta, signal_holds, true)
   let nid = self.state.meta.to_int()
   if nid >= 0 {
-    g.nodes[nid].cleanup = f
+    nd_set_cleanup(nid, f)
     holds_up(nid)
   }
 }
 
 pub fn Computed::watched[T](self : Computed[T]) -> Bool {
   let node_id = self.state.node_id
-  node_id >= 0 && g.nodes[node_id].subs() >= 0
+  node_id >= 0 && nd_subs(g.node_data, node_id) >= 0
 }
 
 pub fn Computed::read[T](self : Computed[T]) -> ReadSignal[T] {
@@ -2436,7 +2552,8 @@ pub fn Signal::toggle(self : Signal[Bool], loc~ : String = "") -> Unit {
 }
 
 fn release_unwatched_resource(node_id : Int) -> Unit {
-  if node_id >= 0 && g.nodes[node_id].alive() && g.nodes[node_id].holds() && g.nodes[node_id].subs() < 0 {
+  let ndata = g.node_data
+  if node_id >= 0 && nd_alive(ndata, node_id) && nd_holds(ndata, node_id) && nd_subs(ndata, node_id) < 0 {
     unwatched_node(node_id)
   }
 }
@@ -2466,8 +2583,8 @@ pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
     return
   }
   probe_note_write()
-  g.nodes[node_id].add_flags(flag_dirty)
-  let subs = g.nodes[node_id].subs()
+  nd_add_flags(g.node_data, node_id, flag_dirty)
+  let subs = nd_subs(g.node_data, node_id)
   if subs >= 0 {
     propagate(subs, g.run_depth != 0)
     if g.batch_depth == 0 {
@@ -2498,21 +2615,21 @@ pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
   if from_id < 0 {
     return
   }
-  let mut l = g.nodes[from_id].deps()
+  let mut l = nd_deps(g.node_data, from_id)
   if l < 0 {
     return
   }
   let to_id = ensure_computed_slot(to.state)
   while l >= 0 {
-    link_nodes(g.links[l].dep(), to_id, g.cycle)
-    l = g.links[l].next_dep()
+    link_nodes(lk_dep(g.link_data, l), to_id, g.cycle)
+    l = lk_next_dep(g.link_data, l)
   }
 }
 
 // ── Watch & rest ─────────────────────────────────────────────────────────────
 
 /// The watch slot of `w` while its node lives as `w`'s (-1 for none: `Watch::none()`, stopped, or its node made again).
-// (a node index once handed out stays in `g.nodes`, which never shrinks; a node's `watch_id` is -1 or a slot of
+// (a node index once handed out stays in `g.node_data`, which never shrinks; a node's `watch_id` is -1 or a slot of
 // `g.watches`: no bound checked beyond -1)
 fn watch_live_id(w : Watch) -> Int {
   let id_gen = w.id_gen
@@ -2520,8 +2637,9 @@ fn watch_live_id(w : Watch) -> Int {
   if nid < 0 {
     return -1
   }
-  let slot = g.nodes[nid]
-  if slot.alive() && slot.gen() == (id_gen >> 32).to_int() { slot.watch_id() } else { -1 }
+  // (its node read once: gen, watch_id and alive)
+  let n = g.node_data[nid]
+  if meta_is_alive(n.meta) && unpack_lo(n.gen_watch) == (id_gen >> 32).to_int() { unpack_hi(n.gen_watch) } else { -1 }
 }
 
 fn watch_alive(w : Watch) -> Bool {
@@ -2549,15 +2667,16 @@ pub fn Watch::is_none(self : Watch) -> Bool {
   self.id_gen.to_int() < 0
 }
 
-fn watch_told(o : WatchSlot) -> Unit {
-  if o.resting() {
-    o.set_stale(true)
+fn watch_told(wid : Int) -> Unit {
+  let o = g.watches[wid]
+  let flags = o.gen_flags
+  if (flags & watch_resting) != 0L {
+    o.gen_flags = flags | watch_stale
     return
   }
-  if !o.stale() {
-    o.set_stale(true)
+  if (flags & watch_stale) == 0L {
+    o.gen_flags = flags | watch_stale
     // (`changed` / `on_event` are the sentinels once gone, and only then; `on_event(false)` for one of `watch_events`)
-    let flags = o.gen_flags
     if (flags & watch_gone) == 0L {
       if (flags & watch_use_event) != 0L {
         (o.on_event)(false)
@@ -2571,14 +2690,15 @@ fn watch_told(o : WatchSlot) -> Unit {
 /// A watch slot made (again) with these callbacks and flags, its node and owner link made: the one way both `watch`
 /// and `watch_events` make theirs.
 fn watch_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64) -> Watch {
+  let ndata = g.node_data
   let ctx_enter = capture_reactive_enter()
   let wid = watch_slot_make(changed, on_event, flags, ctx_enter)
   let node_id = alloc_node(flag_none, kind_watch, wid, no_update_fn)
-  let node_gen = g.nodes[node_id].gen()
+  let node_gen = nd_gen(ndata, node_id)
   let owner = current_owner_id()
   if owner >= 0 {
     link_nodes(node_id, owner, 0)
-    g.nodes[owner].add_flags(flag_has_child_effect)
+    nd_add_flags(ndata, owner, flag_has_child_effect)
   }
   Watch::{ id_gen: pack_i32_pair(node_id, node_gen) }
 }
@@ -2593,22 +2713,22 @@ fn watch_slot_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int6
         watch_drop_causes(id)
       }
       // (stale, not gone, not resting)
-      o.gen_flags = ((o.gen() + 1).to_int64() & 0xFFFFFFFFL) | watch_stale | flags
-      o.changed = changed
-      o.marked = no_node_cb
-      o.on_event = on_event
-      o.ctx_enter = ctx_enter
+      o.gen_flags = ((unpack_lo(o.gen_flags) + 1).to_int64() & 0xFFFFFFFFL) | watch_stale | flags
+      // (stopped, it holds the sentinels: each written only where it is given another)
+      if !physical_equal(changed, no_node_cb) {
+        o.changed = changed
+      }
+      if !physical_equal(on_event, no_watch_event) {
+        o.on_event = on_event
+      }
+      if !physical_equal(ctx_enter, ctx_no_enter) {
+        o.ctx_enter = ctx_enter
+      }
       id
     }
     None => {
       let id = g.watches.length()
-      g.watches.push(WatchSlot::{
-        gen_flags: 1L | watch_stale | flags,
-        changed,
-        marked: no_node_cb,
-        on_event,
-        ctx_enter,
-      })
+      g.watches.push(WatchSlot::{ gen_flags: 1L | watch_stale | flags, changed, marked: no_node_cb, on_event, ctx_enter })
       id
     }
   }
@@ -2629,7 +2749,7 @@ pub fn watch_events(on_event : (Bool) -> Unit) -> Watch {
 /// Run `f` inside the reactive context captured when this `Watch` was created (no-op if stopped).
 pub fn Watch::in_context[T](self : Watch, f : () -> T) -> T {
   let wid = watch_live_id(self)
-  let enter = if wid < 0 { ctx_no_enter } else { watch_slot_enter(g.watches[wid]) }
+  let enter = if wid < 0 { ctx_no_enter } else { watch_slot_enter(wid) }
   if physical_equal(enter, ctx_no_enter) {
     f()
   } else {
@@ -2641,8 +2761,9 @@ pub fn Watch::in_context[T](self : Watch, f : () -> T) -> T {
 }
 
 /// The context `enter` of a watch slot (`ctx_no_enter` once gone): non-generic, for `Watch::in_context`.
-fn watch_slot_enter(own : WatchSlot) -> () -> (() -> Unit) {
-  if (own.gen_flags & watch_gone) != 0L { ctx_no_enter } else { own.ctx_enter }
+fn watch_slot_enter(own : Int) -> () -> (() -> Unit) {
+  let o = g.watches[own]
+  if (o.gen_flags & watch_gone) != 0L { ctx_no_enter } else { o.ctx_enter }
 }
 
 /// Non-generic entry for `Watch::read[T]`:
@@ -2656,12 +2777,13 @@ fn watch_read_enter(self : Watch) -> Int {
   if wid < 0 {
     return 0
   }
-  let own = g.watches[wid]
-  if own.gone() {
+  let o = g.watches[wid]
+  let flags = o.gen_flags
+  if (flags & watch_gone) != 0L {
     return 0
   }
-  let has_ctx = if physical_equal(own.ctx_enter, ctx_no_enter) { 0 } else { 1 }
-  if own.resting() {
+  let has_ctx = if physical_equal(o.ctx_enter, ctx_no_enter) { 0 } else { 1 }
+  if (flags & watch_resting) != 0L {
     return 1 + has_ctx
   }
   let e = self.node_id()
@@ -2669,10 +2791,18 @@ fn watch_read_enter(self : Watch) -> Int {
     g.watch_read_sets.clear()
   }
   g.watch_read_depth += 1
-  watch_clear_set_by(wid)
-  g.nodes[e].set_deps_tail(-1)
-  g.nodes[e].set_flags(flag_watching | flag_recursed_check)
-  own.set_stale(false)
+  if (flags & watch_has_causes) != 0L {
+    watch_clear_set_by(wid)
+  }
+  // (deps_tail -1, watching and under way; not stale)
+  let ndata = g.node_data
+  let n = ndata[e]
+  ndata[e] = NodeVal::{
+    ..n,
+    deps_pair: pack_set_hi(n.deps_pair, -1),
+    meta: meta_with_flags(n.meta, flag_watching | flag_recursed_check),
+  }
+  o.gen_flags = o.gen_flags & bit_not64(watch_stale)
   let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
   let probing = if g.active_sub == probe_sub_id { 2 } else { 0 }
   g.active_sub = e
@@ -2687,7 +2817,8 @@ fn watch_read_prev(code : Int) -> Int {
 
 // (only once `watch_read_enter` found it live, not gone: its node's slot read straight off it)
 fn watch_ctx_enter(self : Watch) -> () -> Unit {
-  let enter = g.watches[g.nodes[self.id_gen.to_int()].watch_id()].ctx_enter
+  let ndata = g.node_data
+  let enter = g.watches[nd_watch_id(ndata, self.id_gen.to_int())].ctx_enter
   if physical_equal(enter, ctx_no_enter) {
     reactive_context_noop_leave
   } else {
@@ -2702,41 +2833,42 @@ fn watch_ctx_leave(leave : () -> Unit) -> Unit {
 }
 
 fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
+  let ndata = g.node_data
+  let wdata = g.watches
   let e = self.id_gen.to_int()
   let e_gen = (self.id_gen >> 32).to_int()
   g.active_sub = prev_sub
   g.watch_read_depth -= 1
-  if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen {
+  if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen {
     return
   }
   // (a watch stopped while it read keeps its slot till here: `effect_scope_oper` defers that)
-  let wid = g.nodes[e].watch_id()
+  let wid = nd_watch_id(ndata, e)
   if wid < 0 {
-    g.nodes[e].clear_flags(flag_recursed_check)
+    nd_clear_flags(ndata, e, flag_recursed_check)
     return
   }
-  let own = g.watches[wid]
-  if (g.nodes[e].flags() & flag_dispose_after_update) != 0 || own.gone() {
-    g.nodes[e].clear_flags(flag_recursed_check)
+  if (nd_flags(ndata, e) & flag_dispose_after_update) != 0 || wt_gone(wdata[wid]) {
+    nd_clear_flags(ndata, e, flag_recursed_check)
     effect_scope_oper(e)
     return
   }
-  g.nodes[e].clear_flags(flag_recursed_check)
+  nd_clear_flags(ndata, e, flag_recursed_check)
   purge_deps(e)
-  if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
+  if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
     return
   }
-  if (g.nodes[e].flags() & (flag_dirty | flag_pending)) != 0 {
-    let dirty = (g.nodes[e].flags() & flag_dirty) != 0 || check_dirty_settled(e)
-    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
+  if (nd_flags(ndata, e) & (flag_dirty | flag_pending)) != 0 {
+    let dirty = (nd_flags(ndata, e) & flag_dirty) != 0 || check_dirty_settled(e)
+    if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
       return
     }
-    g.nodes[e].set_flags(flag_watching)
+    nd_set_flags(ndata, e, flag_watching)
     if dirty {
       for s in g.watch_read_sets {
         watch_push_set_by(wid, s)
       }
-      watch_told(own)
+      watch_told(wid)
     }
   }
 }
@@ -2771,8 +2903,9 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
 }
 
 pub fn Watch::set_as_read(self : Watch) -> Array[String] {
+  let wdata = g.watches
   let wid = watch_live_id(self)
-  if wid < 0 || !g.watches[wid].has_causes() {
+  if wid < 0 || !wt_has_causes(wdata[wid]) {
     return []
   }
   // (a copy: the caller may write to what it gets)
@@ -2783,26 +2916,29 @@ pub fn Watch::set_as_read(self : Watch) -> Array[String] {
 }
 
 pub fn Watch::changed_as_read(self : Watch) -> Bool {
+  let ndata = g.node_data
   if !watch_alive(self) {
     return false
   }
-  (g.nodes[self.node_id()].flags() & (flag_dirty | flag_pending)) != 0
+  (nd_flags(ndata, self.node_id()) & (flag_dirty | flag_pending)) != 0
 }
 
 pub fn Watch::is_stale(self : Watch) -> Bool {
+  let wdata = g.watches
   let wid = watch_live_id(self)
   if wid < 0 {
     return true
   }
-  g.watches[wid].stale()
+  wt_stale(wdata[wid])
 }
 
 pub fn Watch::touch(self : Watch) -> Unit {
+  let wdata = g.watches
   let wid = watch_live_id(self)
-  if wid < 0 || g.watches[wid].gone() {
+  if wid < 0 || wt_gone(wdata[wid]) {
     return
   }
-  g.watches[wid].set_stale(true)
+  wt_set_stale(wdata[wid], true)
 }
 
 ///|
@@ -2810,27 +2946,30 @@ pub fn Watch::touch(self : Watch) -> Unit {
 /// told it since: what it worked out then it works out for ever, nothing ever marks it again (one its caller may let go
 /// at once, keeping what it found).
 pub fn Watch::reads_nothing(self : Watch) -> Bool {
+  let ndata = g.node_data
+  let wdata = g.watches
   let wid = watch_live_id(self)
   if wid < 0 {
     return false
   }
-  let own = g.watches[wid]
-  !own.gone() && !own.resting() && !own.stale() && g.nodes[self.node_id()].deps() < 0 &&
-  (g.nodes[self.node_id()].flags() & (flag_dirty | flag_pending)) == 0
+  !wt_gone(wdata[wid]) && !wt_resting(wdata[wid]) && !wt_stale(wdata[wid]) && nd_deps(ndata, self.node_id()) < 0 &&
+  (nd_flags(ndata, self.node_id()) & (flag_dirty | flag_pending)) == 0
 }
 
 ///|
 pub fn Watch::gone(self : Watch) -> Bool {
+  let wdata = g.watches
   let wid = watch_live_id(self)
-  wid < 0 || g.watches[wid].gone()
+  wid < 0 || wt_gone(wdata[wid])
 }
 
 pub fn Watch::resting(self : Watch) -> Bool {
+  let wdata = g.watches
   let wid = watch_live_id(self)
   if wid < 0 {
     return false
   }
-  g.watches[wid].resting()
+  wt_resting(wdata[wid])
 }
 
 pub fn Watch::stop(self : Watch) -> Unit {
@@ -2840,16 +2979,17 @@ pub fn Watch::stop(self : Watch) -> Unit {
 }
 
 pub fn Watch::changed_now(self : Watch) -> Bool {
+  let ndata = g.node_data
+  let wdata = g.watches
   let wid = watch_live_id(self)
   if wid < 0 {
     return true
   }
-  let own = g.watches[wid]
-  if own.stale() {
+  if wt_stale(wdata[wid]) {
     return true
   }
   let e = self.node_id()
-  let flags = g.nodes[e].flags()
+  let flags = nd_flags(ndata, e)
   if (flags & flag_dirty) != 0 {
     return true
   }
@@ -2857,15 +2997,15 @@ pub fn Watch::changed_now(self : Watch) -> Bool {
     return false
   }
   let res = check_dirty_settled_res(e)
-  if !watch_alive(self) || own.gone() {
+  if !watch_alive(self) || wt_gone(wdata[wid]) {
     return true
   }
   // (told: the mark left on it, so that a check of it under way outside this one finds it, what it read brought up to
   // date by this one; what that check holds on it kept)
   if res is CheckDirty::Clean {
-    g.nodes[e].set_flags((g.nodes[e].flags() & bit_not(flag_pending)) | flag_watching)
+    nd_set_flags(ndata, e, (nd_flags(ndata, e) & bit_not(flag_pending)) | flag_watching)
   } else if res is CheckDirty::Dirty {
-    g.nodes[e].set_flags((g.nodes[e].flags() & bit_not(flag_pending)) | flag_dirty)
+    nd_set_flags(ndata, e, (nd_flags(ndata, e) & bit_not(flag_pending)) | flag_dirty)
   }
   res is CheckDirty::Dirty
 }
@@ -2874,12 +3014,15 @@ pub fn Watch::changed_now(self : Watch) -> Bool {
 /// `f` run as it is marked (in place of `on_event(true)` on one of `watch_events`).
 pub fn Watch::on_marked(self : Watch, f : () -> Unit) -> Unit {
   let wid = watch_live_id(self)
-  if wid < 0 || g.watches[wid].gone() {
+  if wid < 0 {
     return
   }
-  let w = g.watches[wid]
-  w.marked = f
-  w.gen_flags = w.gen_flags | watch_has_marked
+  let o = g.watches[wid]
+  if wt_gone(o) {
+    return
+  }
+  o.marked = f
+  o.gen_flags = o.gen_flags | watch_has_marked
 }
 
 /// Like `rest`, but returns `None` without allocating when `owner` (and its nested scopes) contains
@@ -2890,7 +3033,8 @@ pub fn rest_opt(owner : ReactiveNode, drop_holds~ : Bool = true) -> Option[() ->
 }
 
 pub fn rest_opt_with(owner : ReactiveNode, drop_holds : Bool) -> Option[() -> Unit] {
-  if owner.id < 0 || !g.nodes[owner.id].alive() || g.nodes[owner.id].gen() != owner.gen {
+  let ndata = g.node_data
+  if owner.id < 0 || !nd_alive(ndata, owner.id) || nd_gen(ndata, owner.id) != owner.gen {
     return Option::None
   }
   match rest_in_opt(owner.id, Option::None, drop_holds) {
@@ -2900,13 +3044,12 @@ pub fn rest_opt_with(owner : ReactiveNode, drop_holds : Bool) -> Option[() -> Un
       for entry in rested {
         let wid = entry.0
         let wgen = entry.1
-        let o = g.watches[wid]
-        if o.gen() == wgen && o.resting() {
-          o.set_resting(false)
-          if o.stale() && !o.gone() {
-            o.set_stale(false)
+        if wt_gen(g.watches[wid]) == wgen && wt_resting(g.watches[wid]) {
+          wt_set_resting(g.watches[wid], false)
+          if wt_stale(g.watches[wid]) && !wt_gone(g.watches[wid]) {
+            wt_set_stale(g.watches[wid], false)
             g.effects_count += 1
-            watch_told(o)
+            watch_told(wid)
           }
         }
       }
@@ -2926,29 +3069,31 @@ pub fn rest_with(owner : ReactiveNode, drop_holds : Bool) -> () -> Unit {
 }
 
 fn rest_in_opt(e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
+  let ldata = g.link_data
+  let ndata = g.node_data
+  let wdata = g.watches
   let mut acc = rested
-  let mut l = g.nodes[e].deps()
+  let mut l = nd_deps(ndata, e)
   while l >= 0 {
-    let d = g.links[l].dep()
-    l = g.links[l].next_dep()
-    let kind = g.nodes[d].kind()
-    if kind == kind_watch && g.nodes[d].watch_id() >= 0 {
-      let wid = g.nodes[d].watch_id()
-      let o = g.watches[wid]
-      if !o.gone() {
-        if !o.resting() {
-          if drop_holds && g.nodes[d].holds() {
+    let d = lk_dep(ldata, l)
+    l = lk_next_dep(ldata, l)
+    let kind = nd_kind(ndata, d)
+    if kind == kind_watch && nd_watch_id(ndata, d) >= 0 {
+      let wid = nd_watch_id(ndata, d)
+      if !wt_gone(wdata[wid]) {
+        if !wt_resting(wdata[wid]) {
+          if drop_holds && nd_holds(ndata, d) {
             dispose_all_deps_in_reverse(d)
-            o.set_stale(true)
+            wt_set_stale(wdata[wid], true)
           }
-          o.set_resting(true)
+          wt_set_resting(wdata[wid], true)
           match acc {
-            Some(arr) => arr.push((wid, o.gen()))
-            Option::None => acc = Some([(wid, o.gen())])
+            Some(arr) => arr.push((wid, wt_gen(wdata[wid])))
+            Option::None => acc = Some([(wid, wt_gen(wdata[wid]))])
           }
-        } else if drop_holds && g.nodes[d].holds() && g.nodes[d].deps() >= 0 {
+        } else if drop_holds && nd_holds(ndata, d) && nd_deps(ndata, d) >= 0 {
           dispose_all_deps_in_reverse(d)
-          o.set_stale(true)
+          wt_set_stale(wdata[wid], true)
         }
       }
     } else if kind == kind_scope {

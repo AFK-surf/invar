@@ -381,7 +381,7 @@ test "stress create and destroy 2000 scopes/effects/watches with zero leaked lin
 test "on-demand slot allocation and zero leak across Signal, Computed, DerivedSignal, Watch, effect_scope" {
   let base_nodes = live_node_count()
   let base_links = live_link_count()
-  let base_watches = g.watches.length()
+  let base_watches = wt_count()
 
   // Creating idle Signals, Computeds, and DerivedSignals allocates zero graph slots
   let idle_s = signal(10)
@@ -416,7 +416,7 @@ test "on-demand slot allocation and zero leak across Signal, Computed, DerivedSi
   }
   debug_assert(acc[0] > 0, "multi-round loop ran")
   // Watch slots must be reused via free_watches rather than growing linearly with 200 rounds
-  debug_assert(g.watches.length() <= base_watches + 4, "watch slots reused without unbounded growth")
+  debug_assert(wt_count() <= base_watches + 4, "watch slots reused without unbounded growth")
 
   // Stale Watch handle after watch_id reuse must stay gone and must not corrupt the new Watch
   let w1 = watch(fn() -> Unit { () })
@@ -522,7 +522,7 @@ test "edge cases: batch set then unwatch, re-subscribe, on_unwatched, computed_s
 test "adversarial: reentrant on_unwatched slot reuse must not kill newly allocated Watch (P1)" {
   let base_nodes = live_node_count()
   let base_links = live_link_count()
-  let base_watches = g.watches.length()
+  let base_watches = wt_count()
 
   let us = signal(1)
   let nested_done = [false]
@@ -563,7 +563,7 @@ test "adversarial: reentrant on_unwatched slot reuse must not kill newly allocat
   // Verify watch slots are reused cleanly
   let w3 = watch(fn() -> Unit { () })
   w3.stop()
-  debug_assert(g.watches.length() <= base_watches + 2, "free_watches reused after P1 probe")
+  debug_assert(wt_count() <= base_watches + 2, "free_watches reused after P1 probe")
 }
 
 test "adversarial: zero-dep Computed stays cached across unwatch/resubscribe until invalidated (P2-1)" {
@@ -1280,7 +1280,7 @@ test "parent effect and watch stay subscribed when child effect is notified duri
         None => ()
       }
     }
-    0 // unchanged so dirty stays false and check_dirty hits !g.links[link_id].alive
+    0 // unchanged so dirty stays false and check_dirty hits !lk_alive(g.link_data, link_id)
   })
   let mid = computed(fn(_p : Option[Int]) -> Int { leaf.get() })
   mid_box.item = Some(mid)
@@ -1404,10 +1404,10 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
   check(nested_ctx == 12 && ctx_val.v == 999, "outer Watch::read restores caller ctx")
   check(
     ctx_events.length() == 4 &&
-      ctx_events[0] == "enter:1" &&
-      ctx_events[1] == "enter:2" &&
-      ctx_events[2] == "leave:2" &&
-      ctx_events[3] == "leave:1",
+    ctx_events[0] == "enter:1" &&
+    ctx_events[1] == "enter:2" &&
+    ctx_events[2] == "leave:2" &&
+    ctx_events[3] == "leave:1",
     "nested enter/leave ordering",
   )
 

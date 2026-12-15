@@ -41,13 +41,13 @@ test "watch events: Watch::none() is a watch of nothing, every method a no-op on
 }
 
 test "watch events: changed (false) and marked (true) told through one closure, as watch + on_marked would" {
+  let wdata = g.watches
   let s = signal(0)
   let log : Array[String] = []
   let w = watch_events(fn(marked) { log.push(if marked { "marked" } else { "changed" }) })
   let wid = watch_live_id(w)
-  let o = g.watches[wid]
-  we_check(o.use_event() && o.has_marked(), "made using its event, marked hung")
-  we_check(physical_equal(o.changed, no_node_cb) && physical_equal(o.marked, no_node_cb), "no closure of its own")
+  we_check(wt_use_event(wdata[wid]) && wt_has_marked(wdata[wid]), "made using its event, marked hung")
+  we_check(physical_equal(g.watches[wid].changed, no_node_cb) && physical_equal(g.watches[wid].marked, no_node_cb), "no closure of its own")
   w.read(fn() { s.get() }) |> ignore
   s.set(1)
   we_check(log == ["marked", "changed"], "told: \{log.length()}")
@@ -71,12 +71,12 @@ test "watch events: changed (false) and marked (true) told through one closure, 
   w2.stop()
   // (stopped: its closure let go of, nothing told)
   w.stop()
-  we_check(physical_equal(o.on_event, no_watch_event) && !o.use_event() && !o.has_marked(), "let go of")
+  we_check(physical_equal(g.watches[wid].on_event, no_watch_event) && !wt_use_event(wdata[wid]) && !wt_has_marked(wdata[wid]), "let go of")
   log.clear()
   s.set(4)
   we_check(log.is_empty(), "stopped: told nothing")
   w.on_marked(fn() { log.push("late") })
-  we_check(physical_equal(o.marked, no_node_cb), "stopped: on_marked keeps nothing")
+  we_check(physical_equal(g.watches[wid].marked, no_node_cb), "stopped: on_marked keeps nothing")
 }
 
 test "watch events: on_marked hung after takes the place of on_event(true), changes still told by on_event" {
@@ -91,6 +91,7 @@ test "watch events: on_marked hung after takes the place of on_event(true), chan
 }
 
 test "watch events: let go with its owner, the slot made again as a plain watch tells by its own closures" {
+  let wdata = g.watches
   let s = signal(0)
   let log : Array[String] = []
   let made : Array[Watch] = []
@@ -101,17 +102,16 @@ test "watch events: let go with its owner, the slot made again as a plain watch 
   })
   let w = made[0]
   let wid = watch_live_id(w)
-  let o = g.watches[wid]
   s.set(1)
   we_check(log == ["m", "c"], "told while owned")
   stop()
-  we_check(w.gone() && physical_equal(o.on_event, no_watch_event) && !o.use_event(), "owner let go: closure let go")
+  we_check(w.gone() && physical_equal(g.watches[wid].on_event, no_watch_event) && !wt_use_event(wdata[wid]), "owner let go: closure let go")
   log.clear()
   s.set(2)
   we_check(log.is_empty(), "nothing told once let go")
   let plain : Array[String] = []
   let w2 = watch(fn() { plain.push("changed") })
-  we_check(watch_live_id(w2) == wid && !o.use_event() && !o.has_marked(), "made again as plain")
+  we_check(watch_live_id(w2) == wid && !wt_use_event(wdata[wid]) && !wt_has_marked(wdata[wid]), "made again as plain")
   w2.read(fn() { s.get() }) |> ignore
   s.set(3)
   we_check(plain == ["changed"] && log.is_empty(), "the plain one tells by its own")
