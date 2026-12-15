@@ -1,0 +1,14 @@
+// An end two ways say at one moment (Tree::hand_at_end_off): waited for till both call theirs off.
+
+test "view: an end said by two ways is waited for till both call theirs off" {
+  let t = Tree::new(fn(_ : View) { () })
+  let at = 500.0
+  let off_a = t.hand_at_end_off(at)
+  let off_b = t.hand_at_end_off(at)
+  debug_assert(t.ways_end() == at, "waited for: \{t.ways_end()}")
+  off_a()
+  off_a()
+  debug_assert(t.ways_end() == at, "the other still says it: \{t.ways_end()}")
+  off_b()
+  debug_assert(t.ways_end() < 0.0, "none says it: \{t.ways_end()}")
+}

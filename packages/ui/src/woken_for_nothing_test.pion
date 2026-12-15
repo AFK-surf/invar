@@ -1,0 +1,109 @@
+// A moment the app told the host to wake it at and waits for no more (one called off, a way stopped before its end):
+// the host lets the wake it was told go as a frame begins (as Apple's, Android's and the web's do), so a moment called
+// off with a change drawn brings no frame of its own, and a later one still comes.
+
+import "signals"
+import "view"
+
+test "ui: a moment called off before it comes has no frame drawn for it" {
+  let open = signals::signal(true)
+  let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let fired = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(Some(100.0)).height(Some(40.0)).ground(fn() { if open.get() { 0xFF0000FFL } else { 0xFFFFFFFFL } })
+        |> ignore
+        stop.v = b.at_moment(b.cause_at() + 400.0, fn() { fired.v = fired.v + 1 })
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=200.0,
+  )
+  // (the moment told the host as a frame ends, then called off with a change drawn)
+  let _ = t.frame_as_host()
+  (stop.v)()
+  open.set(false)
+  let mut drew = 0
+  let end = t.time() + 800.0
+  while t.time() < end {
+    if t.frame_as_host() {
+      drew = drew + 1
+    }
+  }
+  debug_assert(fired.v == 0, "called off: never run")
+  debug_assert(drew == 1, "the change drawn, the moment called off not: \{drew} frames")
+  t.dispose()
+}
+
+test "ui: a fling stopped by a finger before its end waits for no end and has no frame drawn there" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.scroll_box(fn(col : view::View) {
+        for i = 0; i < 60; i = i + 1 {
+          col.box(fn(r : view::View) { r.height(Some(44.0)).words("row \{i}") |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=600.0,
+    platform=1,
+  )
+  t.drag(160.0, 500.0, 160.0, 200.0, steps=4)
+  for _i = 0; _i < 6; _i = _i + 1 {
+    let _ = t.frame(ms=8.0)
+  }
+  let ways_end = fn() {
+    match view_app.v {
+      Some(tree) => tree.ways_end()
+      Option::None => -1.0
+    }
+  }
+  debug_assert(ways_end() > t.time(), "flung: its end ahead")
+  t.press_at(160.0, 300.0)
+  debug_assert(ways_end() < 0.0, "stopped by the finger: no end waited for: \{ways_end()}")
+  let mut late = 0
+  let end = t.time() + 4000.0
+  while t.time() < end {
+    if t.frame_as_host() {
+      late = late + 1
+    }
+  }
+  debug_assert(late == 0, "nothing drawn at the fling's planned end: \{late} frames after the press")
+  t.dispose()
+}
+
+test "ui: a moment called off for a later one still wakes the app at the later one" {
+  let fired = signals::ref_new(0)
+  let when = signals::signal(400.0)
+  let stops : Array[() -> Unit] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(Some(100.0)).height(Some(40.0)).ground(fn() { if when.get() > 500.0 { 0xFF0000FFL } else { 0xFFFFFFFFL } })
+        |> ignore
+        b.reacts(fn() { when.get() }, fn(ms : Double) {
+          for s in stops {
+            s()
+          }
+          stops.clear()
+          stops.push(b.at_moment(b.cause_at() + ms, fn() { fired.v = fired.v + 1 }))
+        })
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=200.0,
+  )
+  let _ = t.frame_as_host()
+  // (the first called off for one later still, with a change drawn)
+  when.set(600.0)
+  let end = t.time() + 1000.0
+  while t.time() < end {
+    let _ = t.frame_as_host()
+  }
+  debug_assert(fired.v == 1, "the later moment came: \{fired.v}")
+  t.dispose()
+}

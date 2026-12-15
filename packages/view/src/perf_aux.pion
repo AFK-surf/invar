@@ -103,6 +103,8 @@ struct PerfAux {
   // O(1) hand_ends max tracking for Tree::hand_at_end / Tree::ways_end (Perf-86)
   hand_ends_arr : Array[Double]
   mut hand_ends_max : Double
+  // each end waited for (Tree::hand_at_end_off): its moment, how many say it still, and its moment's live
+  hand_ends_said : Array[(Double, signals::Ref[Int], signals::Ref[Bool])]
   // drag handoff destination across modal layer opening (View::continue_drag_from)
   mut drag_destination : Option[NodeId]
   // floating margin items grouped by column owner (View::in_margin)
@@ -206,6 +208,7 @@ fn perf_aux_new() -> PerfAux {
     come_set_out_left: [],
     hand_ends_arr: [],
     hand_ends_max: -1.0,
+    hand_ends_said: [],
     drag_destination: Option::None,
     margin_items: collections::ordered_map_new(),
     pressless_marks: 0,
@@ -286,6 +289,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.come_set_out_left.clear()
   self.hand_ends_arr.clear()
   self.hand_ends_max = -1.0
+  self.hand_ends_said.clear()
   self.drag_destination = Option::None
   self.margin_items.clear()
   self.pressless_marks = 0
