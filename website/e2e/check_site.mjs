@@ -114,7 +114,12 @@ function stageLit(png) {
 const size = (w, h, mobile) => send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile });
 // (the page before let go first: about:blank, so that its `__invarReady` is never read for the new one's, its WebGL2
 // context and players gone before the next starts, and the new one's navigation committed before it is read)
-const leave = async () => { await send('Page.navigate', { url: 'about:blank' }); await sleep(50); };
+async function leave() {
+  const committed = next('Page.frameNavigated');
+  const { frameId } = await send('Page.navigate', { url: 'about:blank' });
+  const { frame } = await committed;
+  if (frame.parentId || frame.id !== frameId || frame.url !== 'about:blank') fail('expected the main frame to commit about:blank');
+}
 async function start(query = '') {
   await leave();
   asked = [];
@@ -239,13 +244,13 @@ async function playersAndFailures() {
   if (!await until(async () => askedFor('kitebar-poster'), 30000)) fail('with reduced motion the Kitebar poster was not shown');
   await sleep(800);
   if (asked.some((r) => r.endsWith('.mp4'))) fail(`with reduced motion a clip was fetched: ${asked.filter((r) => r.endsWith('.mp4')).join(', ')}`);
-  await send('Emulation.setEmulatedMedia', { features: [] });
-
   mark('4. reduced motion');
 
   // 5. a runtime module that does not load: its error and a Reload, not a stuck bar
   refuse = /^pion_host_bridge\.[0-9a-f]{8}\.mjs$/;
+  // Restoring motion on the wall would start video requests just as navigation cancels their interception.
   await leave();
+  await send('Emulation.setEmulatedMedia', { features: [] });
   asked = [];
   await send('Page.navigate', { url: `${origin}/index.html?broken=1` });
   const shown = await until(() => evaluate(`(() => { const b = document.getElementById("boot"), e = document.getElementById("boot-e"), r = b && b.querySelector("button");

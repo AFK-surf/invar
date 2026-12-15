@@ -263,6 +263,79 @@ test "the bar is two corners of small glass islands in the page's column, turnin
   }
 }
 
+test "the language selection fits the first frame and each resized bar" {
+  for zh in [false, true] {
+    let made : Array[Site] = []
+    let t = ui::Tester::tree(fn(root : view::View) { made.push(build_site(root, cfg(zh=zh, staged=true))) }, w=1440.0, h=800.0)
+    for width in [1440.0, 320.0, 359.0, 360.0, 900.0, 1440.0] {
+      if t.w != width { t.resize(width, 800.0) }
+      let (x, y, w, h) = node(made[0], if zh { "lang:zh" } else { "lang:en" }).laid_window_now()
+      let mut found = false
+      for r in t.drawn_rects() {
+        if r.4 == ((ink & 0xFFFFFF00L) | 0x1FL) && (r.0 - x).abs() < 0.6 && (r.1 - y).abs() < 0.6 && (r.2 - w).abs() < 0.6 && (r.3 - h).abs() < 0.6 {
+          found = true
+        }
+      }
+      debug_assert(found, "selection missed its label at \{width}, zh=\{zh}")
+    }
+    t.dispose()
+  }
+}
+
+test "one round language selection slides with both measured edges, even on reversal" {
+  for width in [1440.0, 320.0] {
+    let reduce = signals::signal(false)
+    let c = cfg()
+    let (t, site) = open_site(width, 800.0, SiteConfig::{ ..c, reduce_motion: fn() { reduce.get() } })
+    if width == 320.0 {
+      site.jump("apps")
+      settle(t)
+    }
+    let (ex, y, ew, h) = node(site, "lang:en").laid_window_now()
+    let (zx, _, zw, _) = node(site, "lang:zh").laid_window_now()
+    let wash = if width == 320.0 { paper_ink } else { ink }
+    let progress = fn() -> Double {
+      let mut count = 0
+      let mut k = 0.0
+      for rect in t.drawn_rect_corners() {
+        let (x, top, w, height, color, corners) = rect
+        if (top - y).abs() < 0.5 && (height - h).abs() < 0.5 && x >= ex - 0.5 && x < zx + zw - 0.5 && (color & 255L) != 0L {
+          count += 1
+          debug_assert(color == ((wash & 0xFFFFFF00L) | 0x1FL), "unexpected language fill \{color}")
+          let r = h / 2.0
+          debug_assert(corners == (r, r, r, r), "selection corners \{corners.0}")
+          k = (x - ex) / (zx - ex)
+          debug_assert(k >= -0.01 && k <= 1.01 && (w - ew - (zw - ew) * k).abs() < 0.6, "selection at \{k} width \{w}")
+        }
+      }
+      debug_assert(count == 1, "\{count} language fills at \{width}")
+      k
+    }
+    t.move_to(zx + zw / 2.0, y + h / 2.0)
+    debug_assert(progress().abs() < 0.01, "hover moved the selection")
+    let mut last = 0.0
+    for i in 0..<72 {
+      if i == 0 || i == 4 || i == 8 || i == 40 { site.zh.toggle() }
+      t.frame(ms=1000.0 / 60.0)
+      let k = progress()
+      debug_assert((k - last).abs() < 0.3, "jump at frame \{i}: \{last} to \{k}")
+      if i == 3 { debug_assert(k > 0.2 && k < 0.95, "no slide") }
+      if i == 7 { debug_assert(k < 0.5, "no reversal") }
+      if i == 39 { debug_assert(k > 0.99, "missed Chinese") }
+      last = k
+    }
+    debug_assert(last < 0.01, "missed English")
+    site.zh.set(true)
+    t.frame(ms=16.0)
+    reduce.set(true)
+    t.frame(ms=16.0)
+    debug_assert(progress() > 0.99, "did not settle with reduced motion")
+    tap_node(t, site, "lang:en")
+    debug_assert(progress() < 0.01, "slid with reduced motion")
+    t.dispose()
+  }
+}
+
 test "holding and dragging the language never puts glass in the island's glass" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
   let (zx, zy) = center(node(site, "lang:zh"))
