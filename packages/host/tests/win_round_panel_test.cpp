@@ -268,7 +268,7 @@ static void gpu_free(Gpu *g) {
 
 // A premultiplied composition swap chain on the panel (as win_render.cpp's composed chain), its ground cleared to a
 // translucent blue (premultiplied 0.2, 0.3, 0.45 at alpha 0.5) and presented.
-static int gpu_make(Gpu *g, HWND h, int pw, int ph, float radius) {
+static int gpu_make(Gpu *g, HWND h, int pw, int ph, float radius, const float *color = NULL) {
   memset(g, 0, sizeof *g);
   D3D_DRIVER_TYPE kinds[2] = {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
   HRESULT hr = E_FAIL;
@@ -332,7 +332,7 @@ static int gpu_make(Gpu *g, HWND h, int pw, int ph, float radius) {
     return 0;
   }
   float ground[4] = {0.2f, 0.3f, 0.45f, 0.5f};
-  g->ctx->ClearRenderTargetView(rtv, ground);
+  g->ctx->ClearRenderTargetView(rtv, color ? color : ground);
   rel(rtv);
   rel(back);
   if (FAILED(g->chain->Present(1, 0))) return 0;
@@ -521,6 +521,83 @@ static HRESULT enable_host_brush(HWND h) {
   return DwmSetWindowAttribute(h, MB_DWMWA_USE_HOSTBACKDROPBRUSH, &enable, sizeof enable);
 }
 
+#if defined(NTDDI_WIN10_CO) && NTDDI_VERSION >= NTDDI_WIN10_CO
+static_assert(MB_DWMWA_VISIBLE_FRAME_BORDER_THICKNESS == DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+              "visible frame border attribute");
+#endif
+
+static LRESULT CALLBACK inset_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_NCCALCSIZE && wp && !IsZoomed(h)) {
+    NCCALCSIZE_PARAMS *nc = (NCCALCSIZE_PARAMS *)lp;
+    LONG top = nc->rgrc[0].top;
+    DefWindowProcW(h, msg, wp, lp);
+    nc->rgrc[0].top = top;
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void test_inset_border(uint32_t build) {
+  WNDCLASSW wc = {};
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = L"InsetBorderTest";
+  wc.lpfnWndProc = inset_proc;
+  if (!RegisterClassW(&wc)) { CHECK(0, "register inset window"); return; }
+  HWND h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW,
+                           40, 40, 320, 240, NULL, NULL, wc.hInstance, NULL);
+  CHECK(h != NULL, "create inset window");
+  if (h) {
+    ShowWindow(h, SW_SHOWNOACTIVATE);
+    Gpu g = {};
+    const int want_w = 240, want_h = 120;
+    const float green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+    int ready = gpu_make(&g, h, want_w, want_h, 0, green);
+    CHECK(ready, "create inset composition visual");
+    for (int state = 0; state < 2; ++state) {
+      if (state) ShowWindow(h, SW_MAXIMIZE);
+      UINT border = 0;
+      HRESULT hr = DwmGetWindowAttribute(h, MB_DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, &border, sizeof border);
+      CHECK((IsZoomed(h) != 0) == (state != 0), "expected window state");
+      int px = mb_win_inset_top_border_px(1, 0, IsZoomed(h), 0, 0, ready, border, SUCCEEDED(hr));
+      if (build >= MB_WIN11_FIRST_BUILD) {
+        CHECK(SUCCEEDED(hr), "query visible border");
+        CHECK(state ? px == 0 : (border > 0 && border <= 16 && px == (int)border), "inset in physical pixels");
+      } else {
+        CHECK(px == 0, "no inset on older Windows builds");
+      }
+      if (!state && ready && build >= MB_WIN11_FIRST_BUILD) {
+        RECT frame = {0, 0, want_w, want_h}, rc = {};
+        CHECK(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(h)), "size inset frame");
+        frame.top = -px;
+        CHECK(SetWindowPos(h, HWND_TOPMOST, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+                           SWP_NOMOVE | SWP_NOACTIVATE), "place inset frame");
+        CHECK(GetClientRect(h, &rc) && rc.right == want_w && rc.bottom - px == want_h, "exact inset canvas size");
+      }
+      if (ready) CHECK(SUCCEEDED(g.visual->SetOffsetY((float)px)) && SUCCEEDED(g.dcomp->Commit()), "commit root offset");
+      if (!state && ready && build >= MB_WIN11_FIRST_BUILD) {
+        CHECK(SUCCEEDED(DwmFlush()), "flush inset frame");
+        pump_for(60);
+        POINT pt = {want_w / 2, px};
+        CHECK(ClientToScreen(h, &pt), "locate inset canvas");
+        Shot shot = {};
+        int captured = shot_take(&shot, pt.x, pt.y, 1, want_h);
+        CHECK(captured, "capture inset canvas");
+        if (captured) {
+          const int rows[] = {1, want_h - 2};
+          for (int y : rows) {
+            const uint8_t *rgb = shot.px + 4 * y;
+            CHECK(rgb[1] > 180 && rgb[1] > rgb[0] + 80 && rgb[1] > rgb[2] + 80, "green at inset canvas edge");
+          }
+        }
+        free(shot.px);
+      }
+    }
+    gpu_free(&g);
+    DestroyWindow(h);
+  }
+  UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
 int main(int argc, char **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if (argc == 7 && strcmp(argv[1], "--under") == 0) {
@@ -536,10 +613,6 @@ int main(int argc, char **argv) {
   uint32_t build = os_build();
   const char *req = getenv("INVAR_REQUIRE_ROUND_PANEL");
   int require = req && *req == '1';
-  if (!mb_win_backdrop_build_supported(10u, build, 0)) {
-    printf("win_round_panel: build %u has no system backdrop (before 22621): real panel skipped\n", build);
-    return failed;
-  }
   HDESK input_desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
   if (!input_desk) {
     printf("win_round_panel: no interactive desktop (err %lu): real panel skipped\n", GetLastError());
@@ -547,6 +620,11 @@ int main(int argc, char **argv) {
     return failed;
   }
   CloseDesktop(input_desk);
+  test_inset_border(build);
+  if (!mb_win_backdrop_build_supported(10u, build, 0)) {
+    printf("win_round_panel: build %u has no system backdrop (before 22621): real panel skipped\n", build);
+    return failed;
+  }
 
   // (placed at the work area's bottom right, away from the other tests' windows at the top left)
   RECT work;

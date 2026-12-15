@@ -26,6 +26,7 @@ typedef struct MBWinTip {
   HWND tip;            // the tooltip control (owned by the window; NULL: none made yet)
   HWND owner;          // the window it is made for (a control of another window, or of one gone, is made anew)
   int on;              // whether a tool is in the control now
+  int top_px;          // physical offset from the client origin to the canvas
   double box[4];       // its box in points (x, y, w, h), from the window's client top left
   double scale;        // the scale its pixels were worked out at
   wchar_t *text;       // its words (NUL-terminated), NULL none
@@ -33,12 +34,12 @@ typedef struct MBWinTip {
 } MBWinTip;
 
 // (the tool's box in the client area's pixels)
-static RECT mb_win_tip_rect(const double box[4], double scale) {
+static RECT mb_win_tip_rect(const double box[4], double scale, int top_px) {
   RECT r;
   r.left = (LONG)floor(box[0] * scale);
-  r.top = (LONG)floor(box[1] * scale);
+  r.top = (LONG)floor(box[1] * scale) + top_px;
   r.right = (LONG)ceil((box[0] + box[2]) * scale);
-  r.bottom = (LONG)ceil((box[1] + box[3]) * scale);
+  r.bottom = (LONG)ceil((box[1] + box[3]) * scale) + top_px;
   return r;
 }
 
@@ -82,7 +83,7 @@ static void mb_win_tip_relay_here(MBWinTip *t) {
   if (!t->on || !GetCursorPos(&p) || WindowFromPoint(p) != t->owner) return;
   POINT q = p;
   if (!ScreenToClient(t->owner, &q)) return;
-  RECT r = mb_win_tip_rect(t->box, t->scale);
+  RECT r = mb_win_tip_rect(t->box, t->scale, t->top_px);
   if (!PtInRect(&r, q)) return;
   MSG m;
   memset(&m, 0, sizeof m);
@@ -96,7 +97,7 @@ static void mb_win_tip_relay_here(MBWinTip *t) {
 
 // The window's tip from now on: `utf8` (`len` bytes; none or empty: none) over the box (points) at `scale`.
 static void mb_win_tip_set(MBWinTip *t, HWND owner, double scale, const char *utf8, int64_t len, double x, double y,
-                           double w, double h) {
+                           double w, double h, int top_px) {
   if (!owner) return;
   wchar_t *words = NULL;
   if (utf8 && len > 0 && w > 0 && h > 0) {
@@ -107,7 +108,7 @@ static void mb_win_tip_set(MBWinTip *t, HWND owner, double scale, const char *ut
     }
   }
   if (t->on && t->owner == owner && words && t->text && wcscmp(words, t->text) == 0 && t->box[0] == x &&
-      t->box[1] == y && t->box[2] == w && t->box[3] == h && t->scale == scale) {
+      t->box[1] == y && t->box[2] == w && t->box[3] == h && t->scale == scale && t->top_px == top_px) {
     free(words);
     return;
   }
@@ -123,9 +124,10 @@ static void mb_win_tip_set(MBWinTip *t, HWND owner, double scale, const char *ut
   if (!mb_win_tip_ready(t, owner)) return;
   t->box[0] = x, t->box[1] = y, t->box[2] = w, t->box[3] = h;
   t->scale = scale > 0 ? scale : 1;
+  t->top_px = top_px;
   TTTOOLINFOW ti;
   mb_win_tip_toolinfo(t, &ti);
-  ti.rect = mb_win_tip_rect(t->box, t->scale);
+  ti.rect = mb_win_tip_rect(t->box, t->scale, t->top_px);
   ti.lpszText = t->text;
   if (SendMessageW(t->tip, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
     t->on = 1;
@@ -142,12 +144,13 @@ static void mb_win_tip_free(MBWinTip *t) {
 }
 
 // The window's scale changed (WM_DPICHANGED): the tool's box put in its new pixels.
-static void mb_win_tip_rescale(MBWinTip *t, HWND owner, double scale) {
-  if (!t->on || t->owner != owner || !t->tip || !IsWindow(t->tip) || scale <= 0 || scale == t->scale) return;
+static void mb_win_tip_rescale(MBWinTip *t, HWND owner, double scale, int top_px) {
+  if (!t->on || t->owner != owner || !t->tip || !IsWindow(t->tip) || scale <= 0 || (scale == t->scale && top_px == t->top_px)) return;
+  t->top_px = top_px;
   t->scale = scale;
   TTTOOLINFOW ti;
   mb_win_tip_toolinfo(t, &ti);
-  ti.rect = mb_win_tip_rect(t->box, t->scale);
+  ti.rect = mb_win_tip_rect(t->box, t->scale, t->top_px);
   SendMessageW(t->tip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
 }
 

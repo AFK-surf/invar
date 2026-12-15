@@ -385,6 +385,7 @@ double mb_app_scale_for(int wid);
 // the window of the run in place now (0 the first: drawn, or handing input), its HWND; window `wid`'s HWND (NULL:
 // not open)
 int mb_app_wid(void);
+int mb_app_top_inset_px(int wid);
 void *mb_app_hwnd_now(void);
 void *mb_app_hwnd_of(int wid);
 // borderless transparent child-window helpers (consumed by the next win_open) and app-managed cloak/reveal

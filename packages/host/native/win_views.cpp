@@ -416,7 +416,7 @@ static void sync_hover_view(View *v) {
     return;
   }
   HWND top = WindowFromPoint(pt);
-  if (!top || GetAncestor(top, GA_ROOT) != hw || !ScreenToClient(hw, &pt) || view_at_in(v->wid, pt.x / s, pt.y / s) != v)
+  if (!top || GetAncestor(top, GA_ROOT) != hw || !ScreenToClient(hw, &pt) || view_at_in(v->wid, pt.x / s, (pt.y - mb_app_top_inset_px(v->wid)) / s) != v)
     clear_hover_view(v);
 }
 
@@ -4790,6 +4790,7 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
   POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
   if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) ScreenToClient((HWND)mb_app_hwnd_now(), &p);
   double s = scale_now();
+  p.y -= mb_app_top_inset_px(mb_app_wid());
   View *v = captured ? find(captured) : view_at(p.x / s, p.y / s);
   if (v && v->wid != mb_app_wid()) v = NULL;
   if (hovered && (!v || v->vid != hovered)) {

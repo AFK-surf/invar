@@ -318,6 +318,7 @@ struct ExtTexSlot {
 #define MB_STREAM_GLASS_MAX 16
 struct RenderWin {
   HWND target_hwnd;
+  int top_offset_px, top_offset_dirty;
   IDXGISwapChain1 *chain;
   ID3D11RenderTargetView *rtv;
   IDCompositionTarget *dtarget;
@@ -3719,8 +3720,9 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (no && *no && *no != L'0') return 0;
   RECT rc;
   GetClientRect(hwnd, &rc);
+  int ch = (int)rc.bottom - rw->top_offset_px;
   DXGI_SWAP_CHAIN_DESC1 sd =
-      win_composed_chain_desc(rc.right > 0 ? (UINT)rc.right : 1, rc.bottom > 0 ? (UINT)rc.bottom : 1);
+      win_composed_chain_desc(rc.right > 0 ? (UINT)rc.right : 1, ch > 0 ? (UINT)ch : 1);
   int made_device = !dcomp;
   HRESULT hr = dcomp ? S_OK : DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
   if (SUCCEEDED(hr)) hr = dcomp->CreateTargetForHwnd(hwnd, TRUE, &dtarget);
@@ -3735,9 +3737,11 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (SUCCEEDED(hr) && rw->corner_radius_px > 0.0f)
     hr = mb_win_panel_clip(dcomp, droot, &rw->dclip, fb_w > 0 ? fb_w : (int)sd.Width,
                            fb_h > 0 ? fb_h : (int)sd.Height, rw->corner_radius_px);
+  if (SUCCEEDED(hr) && rw->top_offset_px) hr = droot->SetOffsetY((float)rw->top_offset_px);
   if (SUCCEEDED(hr)) hr = dtarget->SetRoot(droot);
   if (SUCCEEDED(hr)) hr = dcomp->Commit();
   if (SUCCEEDED(hr)) {
+    rw->top_offset_dirty = 0;
     fb_w = (int)sd.Width;
     fb_h = (int)sd.Height;
     chain_w = (int)sd.Width;
@@ -5428,6 +5432,14 @@ int mb_render_clear_visual(int wid) {
     }
   }
   return ok;
+}
+
+void mb_render_set_top_offset(int px) {
+  if (px < 0) px = 0;
+  if (!rw || rw->top_offset_px == px) return;
+  rw->top_offset_px = px;
+  rw->top_offset_dirty = 1;
+  rw->swap_needs_full = 1;
 }
 
 void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
@@ -9628,6 +9640,10 @@ int mb_render_composed(int wid) {
 // Records whether the active RenderWin visibly presented (not occluded/failed).
 static int win_record_present_stats(HRESULT hr) {
   int visible_ok = SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED;
+  if (visible_ok && rw->top_offset_dirty && dcomp && droot) {
+    if (SUCCEEDED(droot->SetOffsetY((float)rw->top_offset_px)) && SUCCEEDED(dcomp->Commit()))
+      rw->top_offset_dirty = 0;
+  }
   rw->last_presented = visible_ok;
   return visible_ok;
 }
@@ -9902,7 +9918,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // Fast-path no-op present skip (flip+DComp only) OR zero-submit retry of an already-copied backbuffer
   // after DXGI_ERROR_WAS_STILL_DRAWING: check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
-  int can_noop_skip = (((flip_chain && dcomp && render_win_composed(rw)) || rw->external_tex) && !rw->swap_needs_full);
+  int can_noop_skip = (((flip_chain && dcomp && render_win_composed(rw)) || rw->external_tex) && !rw->swap_needs_full && !rw->top_offset_dirty);
   int can_pending_retry = (!rw->external_tex && rw->present_pending && canvas_ok && (flip_chain || dcomp) && rw->shown_stream_n == 0);
   int shown_streams_same = !rw->shown_streams;
   if (shown_streams_same) {
@@ -10916,7 +10932,7 @@ static void win_chain_size_and_reset(int clear_wait) {
   fb_w = fb_h = 0;
   RECT rc = {};
   GetClientRect(target_hwnd, &rc);
-  int pw = rc.right > 0 ? (int)rc.right : 1, ph = rc.bottom > 0 ? (int)rc.bottom : 1;
+  int pw = rc.right > 0 ? (int)rc.right : 1, ph = rc.bottom > rw->top_offset_px ? (int)rc.bottom - rw->top_offset_px : 1;
   mb_render_set_size(pw, ph, vw, vh, vscale);
   if (clear_wait) {
     rw->chain_wait_at = 0.0;
@@ -11135,7 +11151,7 @@ static int win_device_rebuild_ex(bool force_warp) {
               RECT rc = {};
               GetClientRect(h, &rc);
               int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
-              int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
+              int ph = rc.bottom > rw->top_offset_px ? (int)rc.bottom - rw->top_offset_px : (fb_h > 0 ? fb_h : 1);
               mb_render_set_size(pw, ph, vw, vh, vscale);
               rw->chain_wait_at = 0.0;
               rw->chain_wait_n = 0;
@@ -11737,6 +11753,10 @@ int mb_screen_snapshot(void *hwnd, const wchar_t *path) {
   POINT o = {0, 0};
   ClientToScreen((HWND)hwnd, &o);
   int w = rc.right, h = rc.bottom;
+  if (rw && target_hwnd == (HWND)hwnd && rw->top_offset_px > 0 && h > rw->top_offset_px) {
+    o.y += rw->top_offset_px;
+    h -= rw->top_offset_px;
+  }
   if (w <= 0 || h <= 0) return 0;
   HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
   BITMAPINFO bi = {};

@@ -66,6 +66,14 @@ static int test_cloak_track(void *h, int on) {
 }
 
 int main(void) {
+  const uint32_t borders[] = {0, 1, 2, 16, 17, UINT32_MAX};
+  for (unsigned flags = 0; flags < 128; ++flags) {
+    for (unsigned i = 0; i < sizeof borders / sizeof borders[0]; ++i) {
+      int px = mb_win_inset_top_border_px(flags & 1, flags & 2, flags & 4, flags & 8, flags & 16,
+                                          flags & 32, borders[i], flags & 64);
+      CHECK(px == (flags == (1 | 32 | 64) && borders[i] <= 16 ? (int)borders[i] : 0));
+    }
+  }
   mb_hotkey_spec s;
 
   // 1. Core CmdOrCtrl / modifier / alphanumeric / function / named navigation keys.

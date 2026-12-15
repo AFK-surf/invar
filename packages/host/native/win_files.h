@@ -703,7 +703,7 @@ static void drop_at(int wid, POINTL pt, double *x, double *y) {
   if (w->h) ScreenToClient(w->h, &p);
   double k = w->scale > 0 ? w->scale : 1;
   *x = p.x / k;
-  *y = p.y / k;
+  *y = (p.y - w->top_inset_px) / k;
 }
 
 static FORMATETC drop_files_format = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};

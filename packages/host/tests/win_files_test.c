@@ -31,6 +31,7 @@ enum { MB_OUTSIDE_PICK = 3 };
 typedef struct {
   HWND h;
   double scale;
+  int top_inset_px;
   int closing;
 } WinSlot;
 static WinSlot win_slots[MB_WINS];
@@ -360,6 +361,12 @@ int main(void) {
   LONG before_events = InterlockedCompareExchange(&g_picked_events, 0, 0);
   win_slots[0].h = NULL;
   win_slots[0].scale = 2.0;
+  win_slots[0].top_inset_px = 2;
+  POINTL inset_point = {50, 42};
+  double drop_x, drop_y;
+  drop_at(0, inset_point, &drop_x, &drop_y);
+  CHECK(drop_x == 25.0 && drop_y == 20.0);
+  win_slots[0].top_inset_px = 0;
   WinDropTarget *dt = &drop_targets[0];
   dt->iface.lpVtbl = &drop_vtbl;
   dt->wid = 0;

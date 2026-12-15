@@ -69,6 +69,7 @@ void *mb_app_hwnd(void) { return NULL; }
 void *mb_app_hwnd_now(void) { return NULL; }
 void *mb_app_hwnd_of(int) { return NULL; }
 double mb_app_scale(void) { return g_stub_wid == 1 ? 1.5 : 1.0; }
+int mb_app_top_inset_px(int) { return 0; }
 int mb_app_wid(void) { return g_stub_wid; }
 // (whether a press on the window in place gives it the keys: win_app.c's, a non-activating embedded surface's 0)
 static int g_stub_may_focus = 1;

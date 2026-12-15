@@ -1324,6 +1324,7 @@ static int run_warp_smoke(int pass) {
     // Case 4c: wide dark capsule (310x48, hx=155 >= 150) at scale=1.0 with 10x10 white patch at worst horizontal phase
     // swept across 5 vertical scroll positions -> every position lifts >= 235 (zero flicker)
     int patch_wide_min = 255;
+    mb_render_set_top_offset(2);
     mb_render_set_size(320, 240, 320.0, 240.0, 1.0);
     {
       const double scroll_ys[5] = {98.0, 106.0, 114.0, 122.0, 130.0};
@@ -1349,6 +1350,7 @@ static int run_warp_smoke(int pass) {
         if (v < patch_wide_min) patch_wide_min = v;
       }
     }
+    mb_render_set_top_offset(0);
     mb_render_set_size(320, 240, 160.0, 120.0, 2.0);
     // Case 5: overlapping same-center dark capsule (-64) then light capsule (-65) over white -> ad_cur_mask beats prefer_dark
     n = 0;
