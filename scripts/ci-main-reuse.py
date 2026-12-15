@@ -7,7 +7,10 @@ A push to main may skip a job only when ALL of the following hold:
      `conclusion == "success"` and `head_commit.tree_id == head_tree`.
      Fork PR runs are never trusted.
   3. In that PR run, the target job's status is `completed` and its
-     conclusion is strictly `success` (`skipped` never qualifies).
+     conclusion is strictly `success` (`skipped` never qualifies), and a job
+     that a pull request may run in part (macos-arm64 skips apple-native and
+     web-shaders-metal when no input of theirs changed) carries its
+     full-coverage step with conclusion `success`.
   4. `compare/{before}...{head}` is a forward (`status == "ahead"`) diff
      with non-zero `before` and `< 300` files, and neither `filename` nor
      `previous_filename` touches Tier 1 immediate-reseed paths: the workflow,
@@ -132,6 +135,12 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/pion.toml",
         "scripts/ci-win-relevant.py",
     ),
+}
+
+# Jobs a pull request run may cover only in part: such a run stands in for main's only when this step of the job
+# succeeded (ci.yml runs it only when every sub-task ran). Keep the names identical to ci.yml's step names.
+FULL_COVERAGE_STEPS: dict[str, str] = {
+    "macos-arm64": "Full macOS coverage (apple-native and web-shaders-metal ran)",
 }
 
 NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java"})
@@ -408,6 +417,22 @@ def extract_succeeded_jobs(jobs_payload: object) -> dict[str, dict] | None:
     return {name: job for name, job in completed.items() if job.get("conclusion") == "success"}
 
 
+def has_full_coverage(job_name: str, job_obj: dict) -> bool:
+    step_name = FULL_COVERAGE_STEPS.get(job_name)
+    if step_name is None:
+        return True
+    steps = job_obj.get("steps")
+    if not isinstance(steps, list):
+        return False
+    return any(
+        isinstance(st, dict)
+        and st.get("name") == step_name
+        and st.get("status") == "completed"
+        and st.get("conclusion") == "success"
+        for st in steps
+    )
+
+
 def extract_compare_paths(compare_payload: object) -> list[str] | None:
     if not isinstance(compare_payload, dict):
         return None
@@ -524,6 +549,8 @@ def evaluate_reuse(
     for job in candidates:
         if job not in pr_succeeded:
             decisions[job] = Decision(True, f"job did not succeed in PR run {pr_run_id}")
+        elif not has_full_coverage(job, pr_succeeded[job]):
+            decisions[job] = Decision(True, f"job ran only in part in PR run {pr_run_id} (no full-coverage step)")
         else:
             after_pr.append(job)
     if not after_pr:
@@ -659,6 +686,12 @@ def self_test() -> int:
             if d is None or d.run != want_run:
                 errors.append(f"{name} [{job}]: got {d}, expected run={want_run}")
 
+    def full_steps(job: str, conclusion: str = "success") -> list[dict]:
+        steps = [{"name": "Checkout invar", "status": "completed", "conclusion": "success"}]
+        if job in FULL_COVERAGE_STEPS:
+            steps.append({"name": FULL_COVERAGE_STEPS[job], "status": "completed", "conclusion": conclusion})
+        return steps
+
     def make_mock(
         *,
         workflow: str = "ci.yml",
@@ -699,7 +732,13 @@ def self_test() -> int:
         if pr_jobs is None:
             pr_jobs = {
                 "jobs": [
-                    {"name": j, "status": "completed", "conclusion": "success", "completed_at": iso_recent}
+                    {
+                        "name": j,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "completed_at": iso_recent,
+                        "steps": full_steps(j),
+                    }
                     for j in JOB_INVALIDATE
                 ]
             }
@@ -788,6 +827,55 @@ def self_test() -> int:
         ),
         {"win-shaders": False, "win-embed-smoke": False},
     )
+
+    # 1b. A PR macos-arm64 run that skipped apple-native or web-shaders-metal (its full-coverage step skipped or
+    # absent) must NOT stand in for main's; other jobs of the same run still may.
+    for label, mac_steps in (
+        ("pr-macos-partial-skipped-step", full_steps("macos-arm64", "skipped")),
+        ("pr-macos-partial-no-step", full_steps("linux-x86_64")),
+        ("pr-macos-partial-no-steps-field", None),
+    ):
+        mac_job: dict = {"name": "macos-arm64", "status": "completed", "conclusion": "success", "completed_at": iso_recent}
+        if mac_steps is not None:
+            mac_job["steps"] = mac_steps
+        expect(
+            label,
+            evaluate_reuse(
+                repo=repo,
+                workflow="ci.yml",
+                before=before,
+                head=head,
+                head_tree=tree,
+                jobs=["macos-arm64", "linux-x86_64"],
+                fetcher=make_mock(
+                    pr_jobs={
+                        "jobs": [
+                            mac_job,
+                            {
+                                "name": "linux-x86_64",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "completed_at": iso_recent,
+                                "steps": full_steps("linux-x86_64"),
+                            },
+                        ]
+                    }
+                ),
+                now_epoch=now,
+            ),
+            {"macos-arm64": True, "linux-x86_64": False},
+        )
+    workflow_text = ""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            workflow_text = f.read()
+    except OSError:
+        pass  # macos-gate's sparse checkout has no workflow file: the name check runs where it is present
+    if workflow_text:
+        for job, step_name in FULL_COVERAGE_STEPS.items():
+            if f"- name: {step_name}\n" not in workflow_text:
+                errors.append(f"ci.yml has no step named {step_name!r} for {job}")
 
     # 2. Skipped job in PR run must NOT qualify
     expect(

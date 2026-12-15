@@ -2,6 +2,20 @@
 """Which changed files only macos-arm64 can judge: a pull request touching any of them runs that job on every push.
 
   ci-macos-relevant.py < changed-paths      prints the paths that need macOS; exit 0 when there are any, 1 when none
+  ci-macos-relevant.py --pr-files < gh-output
+                                            reads `gh api --paginate repos/R/pulls/N/files` (one JSON array per
+                                            page) and prints, for macos-gate:
+                                              count=N             the files listed
+                                              failopen=REASON     non-empty when nothing may be skipped
+                                              macos=true|false    whether a file only macOS can judge is touched
+                                              hits=P1 P2 P3[ ...] the first of those
+                                              apple_native=true|false, web_shaders=true|false
+                                                                  whether the macos-arm64 run must run apple-native
+                                                                  (check-ios-host.sh) and web-shaders-metal
+                                                                  (check-web-shaders.mjs)
+                                            A renamed file counts under its old name too. An empty list, one of 3000
+                                            files or more (GitHub's cap: it may be cut) or a malformed record fails
+                                            open: failopen is set and every value is true.
   ci-macos-relevant.py --self-test          checks the rules on fixed examples
 
 A pull request that touches none of them runs macos-arm64 once, when it is labelled ci:macos (MERGING.md: with its
@@ -9,6 +23,7 @@ A pull request that touches none of them runs macos-arm64 once, when it is label
 learns of a macOS failure only at Ready.
 """
 import fnmatch
+import json
 import sys
 
 # What the macOS job builds or runs and no other job does: the Apple native host and its tests (everything under the
@@ -66,12 +81,179 @@ OTHER_PLATFORM = (
     "scripts/ci-install-linux-deps.sh",
     "scripts/ci-ccache-stats.sh",
 )
+# The inputs of apple-native (scripts/check-ios-host.sh): ci.yml's macOS NATIVE_HASH (the native host cache key) plus
+# the film files the script compiles and reads outside it, the scripts that drive it and the CI that decides the skip.
+# A pull request touching none of them runs apple-native only when main's native host cache for its exact NATIVE_HASH
+# is missing (ci.yml probes it), so a new compiler or SDK on the runner still builds and tests.
+APPLE_NATIVE = (
+    "packages/host/native/**",
+    "packages/host/compat/**",
+    "packages/host/tests/**",
+    "packages/hostapi/native/**",
+    "packages/film/native/**",
+    "packages/film/pion.toml",
+    "packages/film/src/film_native.pion",
+    "scripts/check-ios-host.sh",
+    "scripts/native-fingerprint.py",
+    "scripts/native-build-one.sh",
+    "scripts/test-native-incremental.sh",
+    "scripts/test-ios-edit-menu.sh",
+    "scripts/ci-macos-relevant.py",
+    ".github/workflows/ci.yml",
+    ".github/workflows/macos-ready.yml",
+)
+# Native files only another platform compiles: ci.yml's NATIVE_HASH excludes the same ones.
+APPLE_NATIVE_OTHER = (
+    "packages/host/native/linux.h",
+    "packages/host/native/linux_*",
+    "packages/host/native/gles_*",
+    "packages/host/native/win.h",
+    "packages/host/native/win_*",
+    "packages/host/native/android_*",
+    "packages/host/native/android/**",
+    "packages/host/tests/linux_*",
+    "packages/host/tests/gles_*",
+    "packages/host/tests/win_*",
+    "**/*.md",
+)
+# The inputs of web-shaders-metal (scripts/check-web-shaders.mjs reads web/host.js alone; the rest of web/ is kept on
+# it so a new import is never missed).
+WEB_SHADERS = (
+    "web/**",
+    "scripts/check-web-shaders.mjs",
+    "scripts/test-web-shaders-retry.mjs",
+    "scripts/ci-macos-relevant.py",
+    ".github/workflows/ci.yml",
+    ".github/workflows/macos-ready.yml",
+)
+
+
 def match(path, patterns):
     return any(fnmatch.fnmatchcase(path, p) for p in patterns)
 
 
 def needs_macos(path):
     return match(path, NEED) and not match(path, OTHER_PLATFORM)
+
+
+def needs_apple_native(path):
+    return match(path, APPLE_NATIVE) and not match(path, APPLE_NATIVE_OTHER)
+
+
+def needs_web_shaders(path):
+    return match(path, WEB_SHADERS) and not match(path, ("**/*.md",))
+
+
+def scopes(paths):
+    return {
+        "apple_native": any(needs_apple_native(p) for p in paths),
+        "web_shaders": any(needs_web_shaders(p) for p in paths),
+    }
+
+
+PR_FILES_CAP = 3000
+
+
+def parse_pr_files(text):
+    """Every page of `gh api --paginate`, concatenated: returns (record count, paths incl. previous names)."""
+    dec = json.JSONDecoder()
+    i, n = 0, len(text)
+    count = 0
+    paths = []
+    while True:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        page, i = dec.raw_decode(text, i)
+        if not isinstance(page, list):
+            raise ValueError("a page is not a JSON array")
+        for rec in page:
+            if not isinstance(rec, dict):
+                raise ValueError("a record is not an object")
+            fn = rec.get("filename")
+            if not isinstance(fn, str) or not fn.strip():
+                raise ValueError("a record has no filename")
+            count += 1
+            paths.append(fn.strip())
+            prev = rec.get("previous_filename")
+            if rec.get("status") == "renamed" and (not isinstance(prev, str) or not prev.strip()):
+                raise ValueError("a renamed record has no previous_filename")
+            if prev is not None:
+                if not isinstance(prev, str):
+                    raise ValueError("a previous_filename is not a string")
+                if prev.strip():
+                    paths.append(prev.strip())
+    return count, paths
+
+
+def pr_files_decision(text):
+    try:
+        count, paths = parse_pr_files(text)
+    except ValueError as exc:  # json.JSONDecodeError is a ValueError
+        count, paths, failopen = 0, [], f"changed files unparsable: {exc}"
+    else:
+        if count == 0:
+            failopen = "changed file list empty"
+        elif count >= PR_FILES_CAP:
+            failopen = f"{count} changed files (GitHub lists at most {PR_FILES_CAP})"
+        else:
+            failopen = ""
+    if failopen:
+        return {"count": count, "failopen": failopen, "macos": True, "hits": [], "apple_native": True, "web_shaders": True}
+    sc = scopes(paths)
+    hits = [p for p in paths if needs_macos(p)]
+    return {"count": count, "failopen": "", "macos": bool(hits), "hits": hits, **sc}
+
+
+def format_decision(d):
+    b = lambda v: "true" if v else "false"
+    hits = " ".join(d["hits"][:3]) + (" ..." if len(d["hits"]) > 3 else "")
+    return "\n".join([
+        f"count={d['count']}",
+        f"failopen={d['failopen']}",
+        f"macos={b(d['macos'])}",
+        f"hits={hits}",
+        f"apple_native={b(d['apple_native'])}",
+        f"web_shaders={b(d['web_shaders'])}",
+    ]) + "\n"
+
+
+def _rec(fn, prev=None):
+    r = {"filename": fn, "status": "renamed" if prev else "modified"}
+    if prev:
+        r["previous_filename"] = prev
+    return r
+
+
+# name: (gh output, want macos, want apple_native, want web_shaders, want failopen set)
+PR_FILES_SELF_TEST = {
+    "pion only": (json.dumps([_rec("packages/ui/src/view_host.pion")]), False, False, False, False),
+    "web shader edit": (json.dumps([_rec("web/host.js")]), True, False, True, False),
+    "web host.js renamed out of web/": (json.dumps([_rec("old/host.js", "web/host.js")]), True, False, True, False),
+    "film externs renamed away": (
+        json.dumps([_rec("old/film.pion", "packages/film/src/film_native.pion")]), True, True, False, False),
+    "native file renamed in": (json.dumps([_rec("packages/host/native/apple_x.m", "tmp/x.m")]), True, True, False, False),
+    "two pages": (
+        json.dumps([_rec("docs/a.md")]) + "\n" + json.dumps([_rec("packages/host/native/ios_app.m")]),
+        True, True, False, False),
+    "empty list": ("[]", True, True, True, True),
+    "empty output": ("", True, True, True, True),
+    "3000 docs, no macOS file": (json.dumps([_rec(f"docs/{i}.md") for i in range(PR_FILES_CAP)]), True, True, True, True),
+    "not json": ("<html>rate limited</html>", True, True, True, True),
+    "object not array": (json.dumps({"message": "Not Found"}), True, True, True, True),
+    "record without filename": (json.dumps([{"status": "added"}]), True, True, True, True),
+    "empty filename": (json.dumps([_rec("")]), True, True, True, True),
+    "renamed without previous_filename": (json.dumps([{"filename": "a.md", "status": "renamed"}]), True, True, True, True),
+    "renamed with null previous_filename": (
+        json.dumps([{"filename": "a.md", "status": "renamed", "previous_filename": None}]), True, True, True, True),
+    "renamed with empty previous_filename": (
+        json.dumps([{"filename": "a.md", "status": "renamed", "previous_filename": ""}]), True, True, True, True),
+    "renamed with blank previous_filename": (
+        json.dumps([{"filename": "a.md", "status": "renamed", "previous_filename": "  "}]), True, True, True, True),
+    "blank filename": (json.dumps([{"filename": "   "}]), True, True, True, True),
+    "non-string previous_filename": (json.dumps([{"filename": "a.md", "previous_filename": 7}]), True, True, True, True),
+}
 
 
 SELF_TEST = {
@@ -111,14 +293,74 @@ SELF_TEST = {
 }
 
 
+# path: (apple_native, web_shaders)
+SCOPE_SELF_TEST = {
+    "packages/ui/src/view_host.pion": (False, False),
+    "packages/lg/src/page_shell.pion": (False, False),
+    "packages/host/src/host.pion": (False, False),
+    "packages/hostapi/src/host.pion": (False, False),
+    "packages/host/native/mac_app.m": (True, False),
+    "packages/host/native/apple_render.m": (True, False),
+    "packages/host/native/pointer_kinds.h": (True, False),
+    "packages/host/native/egl_age.h": (True, False),
+    "packages/host/native/gles_render.h": (False, False),
+    "packages/host/native/win_render.cpp": (False, False),
+    "packages/host/native/android/Foo.java": (False, False),
+    "packages/host/native/README.md": (False, False),
+    "packages/host/tests/apple_idle_test.m": (True, False),
+    "packages/host/tests/win_idle_test.c": (False, False),
+    "packages/host/compat/pion_mb_compat.c": (True, False),
+    "packages/hostapi/native/wake_bridge.c": (True, False),
+    "packages/film/native/film_bridge.c": (True, False),
+    "packages/film/src/film_native.pion": (True, False),
+    "packages/film/src/film.pion": (False, False),
+    "scripts/check-ios-host.sh": (True, False),
+    "scripts/native-build-one.sh": (True, False),
+    "scripts/test-ios-edit-menu.sh": (True, False),
+    "web/host.js": (False, True),
+    "web/pion_host_bridge.mjs": (False, True),
+    "web/README.md": (False, False),
+    "scripts/check-web-shaders.mjs": (False, True),
+    "scripts/test-web-shaders-retry.mjs": (False, True),
+    "scripts/ci-macos-relevant.py": (True, True),
+    ".github/workflows/ci.yml": (True, True),
+    ".github/workflows/macos-ready.yml": (True, True),
+    ".github/workflows/win-shaders.yml": (False, False),
+    "scripts/ci-main-reuse.py": (False, False),
+}
+
+
 def main(argv):
     if argv[1:] == ["--self-test"]:
         bad = [f"{p}: {not want} (want {want})" for p, want in SELF_TEST.items() if needs_macos(p) != want]
+        bad += [
+            f"scopes {p}: {got} (want {want})"
+            for p, want in SCOPE_SELF_TEST.items()
+            if (got := (needs_apple_native(p), needs_web_shaders(p))) != want
+        ]
+        both = scopes(["packages/ui/src/a.pion", "web/host.js", "packages/host/native/ios_app.m"])
+        if both != {"apple_native": True, "web_shaders": True}:
+            bad.append(f"scopes of a mixed change: {both}")
+        if scopes([]) != {"apple_native": False, "web_shaders": False}:
+            bad.append("scopes of no change must be all false")
+        for name, (text, macos, apple, web, failopen) in PR_FILES_SELF_TEST.items():
+            d = pr_files_decision(text)
+            got = (d["macos"], d["apple_native"], d["web_shaders"], bool(d["failopen"]))
+            if got != (macos, apple, web, failopen):
+                bad.append(f"pr-files {name}: {got} (want {(macos, apple, web, failopen)})")
+            if "\n" in d["failopen"]:
+                bad.append(f"pr-files {name}: failopen spans lines")
         for b in bad:
             print(f"FAIL: {b}", file=sys.stderr)
         if not bad:
-            print(f"OK: ci-macos-relevant.py rules ({len(SELF_TEST)} paths)")
+            print(
+                f"OK: ci-macos-relevant.py rules ({len(SELF_TEST)} paths, {len(SCOPE_SELF_TEST)} scope paths,"
+                f" {len(PR_FILES_SELF_TEST)} pr-files cases)"
+            )
         return 1 if bad else 0
+    if argv[1:] == ["--pr-files"]:
+        sys.stdout.write(format_decision(pr_files_decision(sys.stdin.read())))
+        return 0
     hits = [p for p in (line.strip() for line in sys.stdin) if p and needs_macos(p)]
     for p in hits:
         print(p)
