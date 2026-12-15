@@ -1,4 +1,4 @@
-// Box / Row / Col's `border_color_by` (an edge's colour followed, before a `border_color` said once), and the face a
+// Box / Row / Col's `border_color` (`into view::Live[Int64]`: static, signal, or closure, at `border_width`), and the face a
 // subtree's words are set in (View::words_face) as the window's tree measures and draws them: plain words, words in
 // pieces (each piece's own face, code and `mono` kept), a field (a `mono` one kept).
 
@@ -58,25 +58,26 @@ fn wfb_hint_style(v : view::View, mono : Bool) -> Int {
   }.hint_style()
 }
 
-test "border_color_by: Box, Row and Col follow it, before border_color, at border_width" {
+test "border_color: Box, Row and Col support static, signal, and closure at border_width" {
   let ink = signals::signal(0xFF0000FFL)
   let made : Array[view::View] = []
   let t = Tester::tree(fn(root : view::View) {
     root.fill() |> ignore
-    Box(root, width=60.0, height=20.0, border_color=0x00FF00FFL, border_color_by=fn() { ink.get() }, border_width=2.0, ref_view=fn(v) { made.push(v) }) |> ignore
-    Row(root, width=60.0, height=20.0, border_color_by=fn() { ink.get() }, border_width=3.0, ref_view=fn(v) { made.push(v) }) |> ignore
-    Col(root, width=60.0, height=20.0, border_color_by=fn() { ink.get() }, ref_view=fn(v) { made.push(v) }) |> ignore
+    Box(root, width=60.0, height=20.0, border_color=fn() { ink.get() }, border_width=2.0, ref_view=fn(v) { made.push(v) }) |> ignore
+    Row(root, width=60.0, height=20.0, border_color=ink, border_width=3.0, ref_view=fn(v) { made.push(v) }) |> ignore
+    Col(root, width=60.0, height=20.0, border_color=fn() { ink.get() }, ref_view=fn(v) { made.push(v) }) |> ignore
     Box(root, width=60.0, height=20.0, border_color=0x00FF00FFL, ref_view=fn(v) { made.push(v) }) |> ignore
   }, w=300.0, h=200.0)
   t.frame(ms=16.0)
   wfb_check(made.length() == 4, "made \{made.length()}")
-  wfb_check(wfb_drawn(made[0]).edge == (2.0, 0xFF0000FFL), "Box: border_color_by before border_color")
-  wfb_check(wfb_drawn(made[1]).edge == (3.0, 0xFF0000FFL), "Row")
+  wfb_check(wfb_drawn(made[0]).edge == (2.0, 0xFF0000FFL), "Box: closure border_color at width 2")
+  wfb_check(wfb_drawn(made[1]).edge == (3.0, 0xFF0000FFL), "Row: signal border_color at width 3")
   wfb_check(wfb_drawn(made[2]).edge == (1.0, 0xFF0000FFL), "Col at the default width")
+  wfb_check(made[3].owned_count() == 0, "static border_color holds zero bindings")
   ink.set(0x0000FFFFL)
   t.frame(ms=16.0)
   wfb_check(wfb_drawn(made[0]).edge == (2.0, 0x0000FFFFL) && wfb_drawn(made[1]).edge.1 == 0x0000FFFFL && wfb_drawn(made[2]).edge.1 == 0x0000FFFFL, "followed")
-  wfb_check(wfb_drawn(made[3]).edge == (1.0, 0x00FF00FFL), "border_color alone as before")
+  wfb_check(wfb_drawn(made[3]).edge == (1.0, 0x00FF00FFL), "border_color static unchanged")
   t.dispose()
 }
 

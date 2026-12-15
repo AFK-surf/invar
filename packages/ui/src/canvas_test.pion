@@ -415,3 +415,81 @@ test "canvas: overridden height under height_share and non-finite height/aspect 
   debug_assert(nan_draws.v == 0, "NaN height must not call draw, got \{nan_draws.v}")
   debug_assert(inf_draws.v == 0, "overflow aspect (1e-307 -> +Inf) must not call draw, got \{inf_draws.v}")
 }
+
+///|
+test "canvas: bg and border_color support static, signal, and closure via into Live" {
+  let bg_sig = signals::signal(0x112233FFL)
+  let edge_sig = signals::signal(0xAA0000FFL)
+  let static_ref : signals::Ref[Option[view::View]] = ref_new(None)
+  let sig_ref : signals::Ref[Option[view::View]] = ref_new(None)
+  let fn_ref : signals::Ref[Option[view::View]] = ref_new(None)
+  let draw_noop = fn(w : Double, h : Double, pen : paint::Pen) {
+    pen.rect(0.0, 0.0, w, h)
+    pen.fill(0x223344FFL)
+  }
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      <Col in={root} fill gap={4.0}>
+        <Canvas
+          width={80.0}
+          height={40.0}
+          bg={0x010203FFL}
+          border_color={0x040506FFL}
+          border_width={2.0}
+          ref_view={fn(v : view::View) { static_ref.v = Some(v) }}
+          draw={draw_noop}
+        />
+        <Canvas
+          width={80.0}
+          height={40.0}
+          bg={bg_sig}
+          border_color={edge_sig}
+          border_width={3.0}
+          ref_view={fn(v : view::View) { sig_ref.v = Some(v) }}
+          draw={draw_noop}
+        />
+        <Canvas
+          width={80.0}
+          height={40.0}
+          bg=>{ bg_sig.get() }
+          border_color=>{ edge_sig.get() }
+          border_width={1.5}
+          ref_view={fn(v : view::View) { fn_ref.v = Some(v) }}
+          draw={draw_noop}
+        />
+      </Col>
+    },
+    w=300.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  guard view_tree() is Some(tr) && static_ref.v is Some(sv) && sig_ref.v is Some(gv) && fn_ref.v is Some(fv) else {
+    debug_assert(false, "canvas border_color refs missing")
+    t.dispose()
+    return
+  }
+  guard tr.drawn_of(sv.id()) is Some(sd) && tr.drawn_of(gv.id()) is Some(gd) && tr.drawn_of(fv.id()) is Some(fd) else {
+    debug_assert(false, "canvas boxes should be drawn")
+    t.dispose()
+    return
+  }
+  debug_assert(sd.ground == 0x010203FFL && sd.edge == (2.0, 0x040506FFL), "static canvas bg and border_color")
+  debug_assert(gd.ground == 0x112233FFL && gd.edge == (3.0, 0xAA0000FFL), "signal canvas bg and border_color initial")
+  debug_assert(fd.ground == 0x112233FFL && fd.edge == (1.5, 0xAA0000FFL), "closure canvas bg and border_color initial")
+  debug_assert(sv.owned_count() == 0, "static canvas border_color/bg holds zero outer bindings")
+
+  bg_sig.set(0x445566FFL)
+  edge_sig.set(0x00BB00FFL)
+  t.frame(ms=16.0)
+  guard tr.drawn_of(sv.id()) is Some(sd1) && tr.drawn_of(gv.id()) is Some(gd1) && tr.drawn_of(fv.id()) is Some(fd1) else {
+    debug_assert(false, "canvas boxes should remain drawn")
+    t.dispose()
+    return
+  }
+  debug_assert(sd1.ground == 0x010203FFL && sd1.edge == (2.0, 0x040506FFL), "static canvas unchanged")
+  debug_assert(gd1.ground == 0x445566FFL && gd1.edge == (3.0, 0x00BB00FFL), "signal canvas updated")
+  debug_assert(fd1.ground == 0x445566FFL && fd1.edge == (1.5, 0x00BB00FFL), "closure canvas updated")
+  t.dispose()
+}

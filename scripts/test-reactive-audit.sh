@@ -38,6 +38,7 @@ version = "0.1.0"
 [dependencies]
 signals = { path = "$ROOT_DIR/packages/signals" }
 view = { path = "$ROOT_DIR/packages/view" }
+ui = { path = "$ROOT_DIR/packages/ui" }
 EOF
   echo "$pdir"
 }
@@ -99,6 +100,24 @@ pub fn bad_transitive(root : view::View) -> Unit {
 }
 '
 
+# 1c. Positive E007: signal write inside JSX `into Live` prop closure
+add_error_case "e007_jsx_into_live" "INVAR_E007_REACTIVE_WRITE:signals::Signal::set" '
+import "signals"
+import "ui"
+import "view"
+
+pub fn bad_jsx_into_live_write(root : view::View) -> Unit {
+  let s = signals::signal(0)
+  <ui::Box
+    in={root}
+    border_color=>{
+      s.set(1)
+      0xFF0000FFL
+    }
+  />
+}
+'
+
 # 2a. Positive E008: capturing let mut variable
 add_error_case "e008_let_mut" "INVAR_E008_REACTIVE_MUT_CAPTURE:let mut count" '
 import "signals"
@@ -109,6 +128,18 @@ pub fn bad_let_mut() -> signals::Computed[Int] {
   signals::computed(fn(_prev : Option[Int]) -> Int {
     count
   })
+}
+'
+
+# 2a2. Positive E008: capturing let mut inside JSX `into Live` prop closure
+add_error_case "e008_jsx_into_live_let_mut" "INVAR_E008_REACTIVE_MUT_CAPTURE:let mut weight_v" '
+import "ui"
+import "view"
+
+pub fn bad_jsx_into_live_let_mut(root : view::View) -> Unit {
+  let mut weight_v = 400
+  weight_v = weight_v + 100
+  <ui::Text in={root} text="hi" weight=>{ weight_v } />
 }
 '
 
@@ -351,6 +382,21 @@ pub fn good_view(root : view::View) -> Unit {
         count.set(count.untracked() + 1)
       })
   })
+}
+'
+
+# 5b. Negative (clean): valid JSX `into Live` closures on ui::Box and ui::Text
+add_clean_case "neg_jsx_into_live_clean" '
+import "signals"
+import "ui"
+import "view"
+
+pub fn good_jsx_into_live(root : view::View) -> Unit {
+  let color = signals::signal(0x112233FFL)
+  let weight = signals::signal(600)
+  <ui::Box in={root} border_color=>{ color.get() }>
+    <ui::Text text="ok" weight=>{ weight.get() } />
+  </ui::Box>
 }
 '
 
