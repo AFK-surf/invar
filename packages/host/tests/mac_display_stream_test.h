@@ -78,7 +78,7 @@ static void test_display_stream(void) {
   });
   CFRelease(sample);
   wait_for_stream(&stream_frames, 1);
-  CHECK(layer_texs[@(layer)].mipmapLevelCount == 2);
+  CHECK(layer_tex_of(layer).mipmapLevelCount == 2);
   int32_t input = MB_LAYER_TEX + layer;
   uint8_t rgba[16] = {};
   CHECK(mb_host_shader_create(44, "float4 invar_frag(float2 uv) { return invar_tex0_lod(uv, 1.0); }", "", ""));
@@ -90,7 +90,7 @@ static void test_display_stream(void) {
   mac_stream_result(s, 2, 2);
   CHECK(!mac_stream_for_layer(layer) && stream_frames == 1 && stream_errors == 2);
   CHECK(mb_render_layer_upload_bgra(layer, 2, 2, rgba, 8));
-  CHECK(layer_texs[@(layer)].mipmapLevelCount == 1);
+  CHECK(layer_tex_of(layer).mipmapLevelCount == 1);
   mb_host_layer_destroy(layer);
   mb_render_set_layer_destroy_hook(NULL);
   if (before == failed) printf("apple_render_veil_test: display stream ok\n");

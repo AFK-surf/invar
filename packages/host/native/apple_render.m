@@ -29,11 +29,26 @@ static const int gpu_backoff_base_ms = 50;
 static const int gpu_backoff_max_ms = 1000;
 #endif
 
+// Each occupied slot owns one retain (or NULL for a texture not decoded yet). Moving slots
+// transfers ownership without touching the objects. A frame never moves after publication.
+typedef struct {
+  int key;
+  CFTypeRef value;
+} MBTexEntry;
+
+typedef struct {
+  MBTexEntry inline_entries[8], *heap;
+  size_t n, capacity;
+} MBFrameTexTable;
+
+#define MB_FRAME_TEX_TABLE 1
 #import "apple_metal_core.h"
 
 static id<MTLCommandQueue> queue;
 // offscreen physical-pixel tile layers (MB_LAYER_TEX + id)
-static NSMutableDictionary<NSNumber *, id<MTLTexture>> *layer_texs;
+static MBFrameTexTable layer_texs;
+// Destroy still invalidates slots after the last live layer has been removed.
+static int layer_table_used;
 @interface MBCustomShader : NSObject {
  @public
   id<MTLFunction> vert;
@@ -44,7 +59,57 @@ static NSMutableDictionary<NSNumber *, id<MTLTexture>> *layer_texs;
 @end
 @implementation MBCustomShader
 @end
-static NSMutableDictionary<NSNumber *, MBCustomShader *> *custom_shaders;
+static MBFrameTexTable custom_shaders;
+
+static const MBTexEntry *tex_find(const MBFrameTexTable *t, int key) {
+  const MBTexEntry *entries = t->heap ?: t->inline_entries;
+  for (size_t i = 0; i < t->n; i++)
+    if (entries[i].key == key) return &entries[i];
+  return NULL;
+}
+
+static id tex_get(const MBFrameTexTable *t, int key) {
+  const MBTexEntry *e = tex_find(t, key);
+  return e ? (__bridge id)e->value : nil;
+}
+
+static int tex_append(MBFrameTexTable *t, int key, id value) {
+  size_t cap = t->heap ? t->capacity : sizeof t->inline_entries / sizeof t->inline_entries[0];
+  if (t->n == cap) {
+    if (cap > SIZE_MAX / 2 / sizeof(MBTexEntry)) return 0;
+    int was_inline = !t->heap;
+    MBTexEntry *grown = realloc(t->heap, 2 * cap * sizeof *grown);
+    if (!grown) return 0;
+    if (was_inline) memcpy(grown, t->inline_entries, sizeof t->inline_entries);
+    t->heap = grown;
+    t->capacity = 2 * cap;
+  }
+  MBTexEntry *entries = t->heap ?: t->inline_entries;
+  entries[t->n++] = (MBTexEntry){key, CFBridgingRetain(value)};
+  return 1;
+}
+
+// Live tables only. A nil write removes the slot, unlike a missing texture in a snapshot.
+static int tex_set(MBFrameTexTable *t, int key, id value) {
+  MBTexEntry *entries = t->heap ?: t->inline_entries;
+  for (size_t i = 0; i < t->n; i++) {
+    if (entries[i].key != key) continue;
+    CFTypeRef old = entries[i].value;
+    if (value) entries[i].value = CFBridgingRetain(value);
+    else {
+      entries[i] = entries[--t->n];
+      if (!t->n && t->heap) {
+        free(t->heap);
+        t->heap = NULL;
+        t->capacity = 0;
+      }
+    }
+    if (old) CFRelease(old);
+    return 1;
+  }
+  return !value || tex_append(t, key, value);
+}
+
 static id<MTLBuffer> bufs[3];
 static size_t buf_cap[3];
 static int buf_i;
@@ -79,7 +144,7 @@ static dispatch_semaphore_t inflight;
   int through_n;
   float through_tid[MB_THROUGH];
   uint64_t atlas_seq;
-  NSMutableDictionary<NSNumber *, id> *texs;
+  MBFrameTexTable texs;
   // (how it was made, for what the screen does with it: present_settle.h. When it was handed over (the earliest of the
   // frames it took the place of), the display link's frame and the display's top rate as it was made, whether it
   // followed a frame that asked for the next (a motion going on), was paced on purpose, came from a timer standing in
@@ -196,6 +261,12 @@ static void pool_give(float *b, size_t cap) {
 @end
 
 @implementation MBFrame
+- (void)dealloc {
+  MBTexEntry *entries = texs.heap ?: texs.inline_entries;
+  for (size_t i = 0; i < texs.n; i++)
+    if (entries[i].value) CFRelease(entries[i].value);
+  free(texs.heap);
+}
 @end
 
 // Window `w`'s last frame `ib` (nil: none), the one it held let go of (given back to the pool if no frame holds it).
@@ -204,6 +275,7 @@ static void last_set(MBRenderWin *w, MBInstBuf *ib) {
   w->inst = ib ? ib->inst : NULL;
   w->cap = ib ? ib->cap : 0;
   w->last_buf = ib;
+  if (!ib) w->last_has_ext_tex = 0;
 }
 
 // Retry coalescing state kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
@@ -947,42 +1019,40 @@ void mb_host_glass_light_angle(double rad) {
 }
 
 static id<MTLTexture> layer_tex_of(int lid) {
-  if (lid <= 0 || !layer_texs) return nil;
-  return layer_texs[@(lid)];
+  return lid > 0 ? tex_get(&layer_texs, lid) : nil;
 }
 
-// The texture of picture, stream, or offscreen layer `tid` (> 0) for the frame being drawn (at_texs), nil where it has none yet.
-static id<MTLTexture> tex_of(int tid) {
-  if (tid <= 0) return nil;
-  if (at_texs) {
-    id t = at_texs[@(tid)];
-    return t == (id)NSNull.null ? nil : t;
-  }
+static id<MTLTexture> live_tex(int tid) {
   return tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
        : tid > MB_STREAM_TEX ? mb_stream_texture(tid - MB_STREAM_TEX)
        : mb_image_texture(tid);
 }
 
-// The textures of the pictures, streams, and layers `f` draws (`count` instances), looked up now (the main thread), for the
-// queue to draw them by: a picture's not decoded yet NSNull (drawn without it, encode_missing). Returns nil when no
-// instance references an external texture so plain rect/text/shadow frames allocate nothing.
-static NSMutableDictionary<NSNumber *, id> *frame_texs(const float *f, int32_t count) {
-  NSMutableDictionary<NSNumber *, id> *d = nil;
+// Neither a missing entry nor a captured nil may consult the main thread's live textures.
+static id<MTLTexture> tex_of(int tid) {
+  if (tid <= 0) return nil;
+  return at_texs ? tex_get(at_texs, tid) : live_tex(tid);
+}
+
+#ifdef MB_RENDER_TEST_HOOKS
+static int test_frame_tex_scans;
+#endif
+
+// Snapshot once on the main thread. A plain frame leaves the table empty, with no allocation.
+static void frame_texs(MBFrameTexTable *t, const float *f, int32_t count) {
+#ifdef MB_RENDER_TEST_HOOKS
+  test_frame_tex_scans++;
+#endif
   int last = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
     int tid = (int)b[20];
     if (tid <= 0 || tid == last || (int)(b[5] + 0.5f) == 9) continue;
     last = tid;
-    if (!d) d = [NSMutableDictionary new];
-    NSNumber *k = @(tid);
-    if (d[k]) continue;
-    id<MTLTexture> t = tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
-                     : tid > MB_STREAM_TEX ? mb_stream_texture(tid - MB_STREAM_TEX)
-                     : mb_image_texture(tid);
-    d[k] = t ?: (id)NSNull.null;
+    if (tex_find(t, tid)) continue;
+    // On allocation failure leave a nonempty snapshot. Missing entries draw as unavailable.
+    if (!tex_append(t, tid, live_tex(tid))) break;
   }
-  return d;
 }
 
 // What of the frame's pictures, streams and layers' textures (slot 20 above 0) the frame shows: only once its drawing
@@ -1102,7 +1172,7 @@ static float *next_room(int32_t count) {
 // with), read only from here (MBInstBuf): next_inst handed over whole, nothing copied, and the largest buffer the pool
 // keeps taken as the next (the last frame's before, once no frame waiting to be drawn holds it: two or three buffers
 // going round, none made). Returns the last frame's buffer, for the frame handed to be shown to hold.
-static MBInstBuf *keep_last(int32_t count, double r, double g, double b) {
+static MBInstBuf *keep_last(int32_t count, double r, double g, double b, int has_ext_tex) {
   MBInstBuf *ib = nil;
   if (next_inst) {
     ib = [MBInstBuf new];
@@ -1112,8 +1182,19 @@ static MBInstBuf *keep_last(int32_t count, double r, double g, double b) {
   last_set(rw, ib);
   next_inst = pool_take_existing(&next_cap);
   last_count = count;
+  rw->last_has_ext_tex = ib && count > 0 && has_ext_tex;
   last_bg[0] = r; last_bg[1] = g; last_bg[2] = b;
   return ib;
+}
+
+// Offscreen reads also replace the window's last buffer and may be followed by a settle step.
+static int32_t keep_offscreen(float *f, const float *inst, int32_t count, double r, double g, double b) {
+  uint32_t sf = 0;
+  count = frame_instances_scan(f, inst, count, 1, &sf);
+  int streams = 0, has_ext_tex = 0;
+  if (sf & MB_SCAN_POS_TEX) mb_scan_frame_tex(f, count, &streams, &has_ext_tex);
+  keep_last(count, r, g, b, has_ext_tex);
+  return count;
 }
 
 // Instances `f` (`count` of them) into the next buffer of the ring, and the frame's ground after them: a rect over all
@@ -1749,7 +1830,7 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
     glass_idle_frames = 0;
     read_tex = nil;
   }
-  at_texs = nil;
+  at_texs = NULL;
   at_through_n = 0;
   at_win = NULL;
   at_frame_no_glass = 0;
@@ -1874,7 +1955,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_w = fr->w;
   at_h = fr->h;
   at_scale = fr->scale;
-  at_texs = fr->texs;
+  at_texs = fr->texs.n ? &fr->texs : NULL;
   at_through_n = fr->through_n;
   at_win = w;
   at_frame_no_glass = !fr->glass;
@@ -2088,7 +2169,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   };
   mb_ps_acc_stages(&ps_acc, ms, period_s * 1000.0, fr->period_s * 1000.0, fr->fallback);
   if (check && checked > 0) check_part(cb, checked, w, fr, buf);
-  at_texs = nil;
+  at_texs = NULL;
   at_through_n = 0;
   return drawable != nil;
 }
@@ -2097,7 +2178,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
 static void present_job(MBRenderWin *w) {
   @autoreleasepool {
     os_unfair_lock_lock(&present_mu);
-    MBFrame *fr = w->pending;
+    __attribute__((objc_precise_lifetime)) MBFrame *fr = w->pending;
     w->pending = nil;
     w->queued = 0;
     if (fr && w->layer) atomic_store(&w->ad_drawing, 1);
@@ -2253,15 +2334,15 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
       int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
       fr->inst = NULL;
       if (with_views) mlayer.presentsWithTransaction = NO;
-      keep_last(count, r, g, b);
+      keep_last(count, r, g, b, has_ext_tex);
       shown_ok = had;
       result = had;
     }
   } else {
     result = 1;
-    fr->texs = has_ext_tex ? frame_texs(f, count) : nil;
+    if (has_ext_tex) frame_texs(&fr->texs, f, count);
     // (the frame's floats handed over as they are, the window's last frame's buffer, read only: nothing copied)
-    fr->buf = keep_last(count, r, g, b);
+    fr->buf = keep_last(count, r, g, b, has_ext_tex);
     fr->inst = fr->buf ? fr->buf->inst : NULL;
     shown_ok = 1;
     MBRenderWin *w = rw;
@@ -2384,7 +2465,7 @@ int mb_render_adaptive_step(int wid) {
     // (the last frame's buffer held, read only: nothing copied)
     fr->buf = w->last_buf;
     fr->inst = w->last_buf ? w->last_buf->inst : NULL;
-    fr->texs = frame_texs(w->inst, w->count);
+    if (w->last_has_ext_tex) frame_texs(&fr->texs, w->inst, w->count);
     __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
     os_unfair_lock_lock(&present_mu);
     if (settle_join_pending(w, &sd)) {
@@ -2432,7 +2513,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   at_w = sw;
   at_h = sh;
   at_scale = scale;
-  at_texs = nil;
+  at_texs = NULL;
   at_through_n = 0;
   at_win = ad_mode < 0 ? NULL : rw;
   double ad_dt = ad_mode > 0 ? ad_next_dt(at_win) : -1.0;
@@ -2539,8 +2620,7 @@ uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, do
     present_drain();
     float *f = next_room(count);
     if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
-    count = frame_instances(f, inst, count, 1);
-    keep_last(count, r, g, b);
+    keep_offscreen(f, inst, count, r, g, b);
     return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 1, pw, ph);
   }
 }
@@ -2555,8 +2635,7 @@ uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r
     present_drain();
     float *f = next_room(count);
     if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
-    count = frame_instances(f, inst, count, 1);
-    keep_last(count, r, g, b);
+    keep_offscreen(f, inst, count, r, g, b);
     static const double clear[3] = {0, 0, 0};
     return read_of(last_inst, last_count, transparent ? clear : last_bg, transparent ? 0 : 1, vw, vh, vscale, 0, pw,
                    ph);
@@ -2984,8 +3063,7 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
       if (inflight) dispatch_semaphore_signal(inflight);
       return;
     }
-    count = frame_instances(f, inst, count, 1);
-    keep_last(count, r, g, b);
+    count = keep_offscreen(f, inst, count, r, g, b);
     uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
     if (!atlas_flush(UINT64_MAX, 1)) {
       out[0] = out[1] = 0.0;
@@ -2995,7 +3073,7 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     at_w = vw;
     at_h = vh;
     at_scale = vscale;
-    at_texs = nil;
+    at_texs = NULL;
     at_through_n = 0;
     at_win = rw;
     double ad_dt = ad_next_dt(rw);
@@ -3093,9 +3171,8 @@ int32_t mb_host_layer_supported(void) {
 }
 
 static id<MTLTexture> layer_bgra(int32_t layer, int w, int h, BOOL mips) {
-  if (!layer_texs) layer_texs = [NSMutableDictionary new];
-  NSNumber *key = @(layer);
-  id<MTLTexture> tex = layer_texs[key];
+  layer_table_used = 1;
+  id<MTLTexture> tex = layer_tex_of(layer);
   mips = mips && (w > 1 || h > 1);
   if (tex && (int)tex.width == w && (int)tex.height == h && tex.pixelFormat == MTLPixelFormatBGRA8Unorm &&
       (tex.mipmapLevelCount > 1) == mips) return tex;
@@ -3104,7 +3181,7 @@ static id<MTLTexture> layer_bgra(int32_t layer, int w, int h, BOOL mips) {
   td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
   td.storageMode = MTLStorageModePrivate;
   tex = mb_new_tex(td);
-  if (tex) layer_texs[key] = tex;
+  if (tex && !tex_set(&layer_texs, layer, tex)) return nil;
   return tex;
 }
 
@@ -3149,13 +3226,13 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
     if (!tex) return 0;
     double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
-    NSDictionary<NSNumber *, id> *saved_texs = at_texs;
+    const MBFrameTexTable *saved_texs = at_texs;
     int saved_through_n = at_through_n;
     MBRenderWin *saved_win = at_win;
     at_w = (double)phys_w / scale;
     at_h = (double)phys_h / scale;
     at_scale = scale;
-    at_texs = nil;
+    at_texs = NULL;
     at_through_n = 0;
     // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the window's
     // state has them now, read only (encode's ad_dt -1, serial 0); any other layer stateless, a subtree's of the same
@@ -3257,13 +3334,13 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
       return 0;
     }
     double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
-    NSDictionary<NSNumber *, id> *saved_texs = at_texs;
+    const MBFrameTexTable *saved_texs = at_texs;
     int saved_through_n = at_through_n;
     MBRenderWin *saved_win = at_win;
     at_w = (double)pw / scale;
     at_h = (double)ph / scale;
     at_scale = scale;
-    at_texs = nil;
+    at_texs = NULL;
     at_through_n = 0;
     at_win = NULL;
     int n = frame_instances(tmp, inst, count, 0);
@@ -3370,9 +3447,9 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
 void mb_host_layer_destroy(int32_t layer_id) {
   if (layer_id <= 0) return;
   if (layer_destroy_hook) layer_destroy_hook(layer_id);
-  if (!layer_texs) return;
+  if (!layer_table_used) return;
   present_drain();
-  [layer_texs removeObjectForKey:@(layer_id)];
+  tex_set(&layer_texs, layer_id, nil);
   slots_invalidate_layer(layer_id);
   if (rw) shown_ok = 0;
 }
@@ -3380,11 +3457,11 @@ void mb_host_layer_destroy(int32_t layer_id) {
 int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len) {
   if (layer_id <= 0 || !out || max_len <= 0) return 0;
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
-  if (!dev || !queue || !layer_texs) return 0;
+  if (!dev || !queue || !layer_texs.n) return 0;
   int32_t written = 0;
   @autoreleasepool {
     present_drain();
-    id<MTLTexture> src = layer_texs[@(layer_id)];
+    id<MTLTexture> src = layer_tex_of(layer_id);
     if (!src) return 0;
     int w = (int)src.width;
     int h = (int)src.height;
@@ -3542,17 +3619,16 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
     sh->frag = ff;
     sh->pipe_u8 = custom_shader_pipe(sh, MTLPixelFormatBGRA8Unorm);
     if (!sh->pipe_u8) return 0;
-    if (!custom_shaders) custom_shaders = [NSMutableDictionary new];
     present_drain();
-    custom_shaders[@(shader_id)] = sh;
+    if (!tex_set(&custom_shaders, shader_id, sh)) return 0;
   }
   return 1;
 }
 
 void mb_host_shader_destroy(int32_t shader_id) {
-  if (shader_id <= 0 || !custom_shaders) return;
+  if (shader_id <= 0 || !custom_shaders.n) return;
   present_drain();
-  [custom_shaders removeObjectForKey:@(shader_id)];
+  tex_set(&custom_shaders, shader_id, nil);
 }
 
 int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t phys_w, int32_t phys_h,
@@ -3567,9 +3643,9 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     if (tex_ids[i] == target_tid) return 0;
   }
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
-  if (!dev || !queue || !custom_shaders) return 0;
+  if (!dev || !queue || !custom_shaders.n) return 0;
   @autoreleasepool {
-    MBCustomShader *sh = custom_shaders[@(shader_id)];
+    MBCustomShader *sh = tex_get(&custom_shaders, shader_id);
     if (!sh) return 0;
     int want_f16 = (flags & 1) != 0;
     MTLPixelFormat fmt = want_f16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
@@ -3581,9 +3657,8 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     if (!pipe) return 0;
 
     present_drain();
-    if (!layer_texs) layer_texs = [NSMutableDictionary new];
-    NSNumber *key = @(target_layer_id);
-    id<MTLTexture> dst = layer_texs[key];
+    layer_table_used = 1;
+    id<MTLTexture> dst = layer_tex_of(target_layer_id);
     BOOL mips = (flags & 2) && (phys_w > 1 || phys_h > 1);
     if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
         (dst.mipmapLevelCount > 1) != mips) {
@@ -3596,7 +3671,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
       td.storageMode = MTLStorageModePrivate;
       dst = mb_new_tex(td);
       if (!dst) return 0;
-      layer_texs[key] = dst;
+      if (!tex_set(&layer_texs, target_layer_id, dst)) return 0;
     }
 
     float ubuf[4 + 64];
@@ -3797,9 +3872,8 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
   @autoreleasepool {
     if (!apple_mesh_ensure_pipes()) return 0;
     present_drain();
-    if (!layer_texs) layer_texs = [NSMutableDictionary new];
-    NSNumber *key = @(target_layer_id);
-    id<MTLTexture> dst = layer_texs[key];
+    layer_table_used = 1;
+    id<MTLTexture> dst = layer_tex_of(target_layer_id);
     if (dst && dst.pixelFormat != MTLPixelFormatBGRA8Unorm) return 0;
     BOOL fresh = NO;
     if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h) {
@@ -3813,7 +3887,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
       td.storageMode = MTLStorageModePrivate;
       dst = mb_new_tex(td);
       if (!dst) return 0;
-      layer_texs[key] = dst;
+      if (!tex_set(&layer_texs, target_layer_id, dst)) return 0;
     }
 
     id<MTLBuffer> vbuf = nil;
