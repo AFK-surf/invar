@@ -12156,9 +12156,13 @@ fn Node::prop_stop(self : Node, ord : Int) -> Unit {
 
 ///|
 /// Its property `ord` (Prop::ord) said bound with nothing to stop (a binding set once: View::bind): its mark alone where
-/// the mask holds it (0..127), no stop kept, no list made.
+/// the mask holds it (0..127), no stop kept, no list made; a node with no life of its own shares the one saying its
+/// masks (static_life_intern), none made.
 fn Node::prop_mark_once(self : Node, ord : Int) -> Unit {
-  if ord >= 0 && ord < 64 {
+  if ord >= 0 && ord < 128 && (self.life.meta | self.life.prop_mask_lo | self.life.prop_mask_hi) == 0L {
+    // (no life of its own, nothing said bound: the shared life of this one property, found by its ordinal)
+    self.life = static_life_one(ord)
+  } else if ord >= 0 && ord < 64 {
     self.set_prop_mask_lo(self.life.prop_mask_lo | (1L << ord))
   } else if ord >= 64 && ord < 128 {
     self.set_prop_mask_hi(self.life.prop_mask_hi | (1L << (ord - 64)))
@@ -12911,13 +12915,15 @@ pub fn View::owned_count(self : View) -> Int {
 /// box until its children are refreshed, so detach its measure and child references before releasing it.
 fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
   self.clear_content(t, at)
-  self.draw_flags = self.draw_flags & node_held_flags.lnot()
+  // (its interact part let go whole below: its input, its motion and its count of inputs held with it, that count's mark
+  // too, wiped with the rest here)
+  self.draw_flags = self.draw_flags & (node_held_flags | node_has_inputs_in).lnot()
   self.words = ""
   if !physical_equal(self.look, default_look) { self.look = default_look }
-  // (its interact part let go whole: its input, its motion and its count of inputs held with it, that count's mark too)
-  self.draw_flags = self.draw_flags & node_has_inputs_in.lnot()
   if !physical_equal(self.interact, no_node_interact) { self.interact = no_node_interact }
-  if self.life.owned() { self.life = no_node_life }
+  // (its own, or one shared saying its properties bound: every life but no_node_life holds a meta not 0,
+  // node_life_static_meta)
+  if self.life.meta != 0L { self.life = no_node_life }
   self.kids_raw = no_kids
   let box = self.flex
   box.clear_measure()
@@ -12931,15 +12937,19 @@ fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
 /// Detach both lists before running callbacks. The slot stays dead until all callbacks have returned.
 fn Node::let_go_life(self : Node) -> Unit {
   let life = self.life
-  if life.owned() {
+  // (its own, or one shared saying only its properties bound (static_life_intern), nothing to stop or run: every life
+  // but no_node_life holds a meta not 0, node_life_static_meta)
+  if life.meta != 0L {
     self.life = no_node_life
-    // (its first binding taken out of the life before it is stopped: each stopped once)
-    if life.prop0_ord() >= 0 {
-      let s0 = life.take_prop0()
-      s0()
+    if life.owned() {
+      // (its first binding taken out of the life before it is stopped: each stopped once)
+      if life.prop0_ord() >= 0 {
+        let s0 = life.take_prop0()
+        s0()
+      }
+      for p in life.props { (p.1)() }
+      life.drops_run()
     }
-    for p in life.props { (p.1)() }
-    life.drops_run()
   }
 }
 

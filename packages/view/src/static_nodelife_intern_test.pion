@@ -1,0 +1,278 @@
+// A node whose bindings were each set once (Node::prop_mark_once) makes no life of its own: it shares the one saying
+// its masks (static_life_intern), never written; Node::life_mut makes its own from it, masks kept, as it is written.
+
+import "signals"
+
+fn snl_tree(make : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    make(root)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+// (a row as a long list's: its size and looks said by closures of constants, each set once)
+fn snl_row(b : View, i : Int) -> View {
+  b
+  .width(fn() { Some(300.0) })
+  .height(fn() { Some(20.0) })
+  .ground(fn() { if i % 2 == 0 { 0x111111FFL } else { 0x222222FFL } })
+}
+
+fn snl_shared(n : Node) -> Bool {
+  !n.life.owned() && !physical_equal(n.life, no_node_life) && n.life.holds_static()
+}
+
+test "static nodelife intern: 3,000 rows of constant bindings share one life, none made" {
+  let held : Array[View] = []
+  let singles : Array[View] = []
+  let t = snl_tree(fn(root : View) {
+    for i in 0..<3000 {
+      root.box(fn(b : View) {
+        held.push(b)
+        snl_row(b, i)
+      })
+    }
+    for _ in 0..<10 {
+      root.box(fn(b : View) {
+        singles.push(b)
+        b.width(fn() { Some(10.0) })
+      })
+    }
+  })
+  debug_assert(t.bindings_held() == 0, "nothing held (\{t.bindings_held()})")
+  let first = t.nodes[held[0].at].life
+  debug_assert(!first.owned() && first.holds_static(), "a shared life, not its own")
+  for v in held {
+    let n = t.nodes[v.at]
+    debug_assert(physical_equal(n.life, first), "every row the same life")
+    debug_assert(
+      n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Height.ord()) && n.prop_has(Prop::Ground.ord()),
+      "each said bound",
+    )
+    debug_assert(!n.prop_has(Prop::Alpha.ord()) && !n.prop_has(Prop::Grow.ord()), "nothing else")
+    debug_assert(n.flex.width == 300.0 && n.flex.height == 20.0, "laid out as said")
+  }
+  let mut in_table = 0
+  for i in 0..<static_life_intern_cache.length() {
+    if physical_equal(static_life_intern_cache[i], first) {
+      in_table += 1
+      debug_assert(static_life_set(first.prop_mask_lo, first.prop_mask_hi) == (i >> 2), "in the set its masks say")
+    }
+  }
+  debug_assert(in_table == 1, "once in the table (\{in_table})")
+  debug_assert(physical_equal(static_life_intern(first.prop_mask_lo, first.prop_mask_hi), first), "found again")
+  debug_assert(physical_equal(static_life_intern(0L, 0L), no_node_life), "none said: the default")
+  // (a node of one binding shares the life of that property alone, found by its ordinal)
+  let one = static_life_one(Prop::Width.ord())
+  debug_assert(one.holds_static() && static_life_fits(static_life_one_at + Prop::Width.ord(), one.prop_mask_lo, one.prop_mask_hi), "the life of one property")
+  debug_assert(physical_equal(static_life_intern_cache[static_life_one_at + Prop::Width.ord()], one), "kept by its ordinal")
+  for v in singles {
+    let n = t.nodes[v.at]
+    debug_assert(physical_equal(n.life, one) && n.prop_has(Prop::Width.ord()) && !n.prop_has(Prop::Height.ord()), "shared")
+  }
+  let past64 = static_life_one(64 + 3)
+  debug_assert(past64.prop_mask_lo == 0L && past64.prop_mask_hi == (1L << 3), "past 64 in the high mask")
+  debug_assert(physical_equal(static_life_one(64 + 3), past64), "found again")
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}
+
+test "static nodelife intern: one written makes its own with the masks it shared, its siblings untouched" {
+  let held : Array[View] = []
+  let ink = signals::signal(0x333333FFL)
+  let dropped = signals::ref_new(0)
+  let t = snl_tree(fn(root : View) {
+    for i in 0..<3 {
+      root.box(fn(b : View) {
+        held.push(b)
+        snl_row(b, i)
+      })
+    }
+  })
+  let n0 = t.nodes[held[0].at]
+  let n1 = t.nodes[held[1].at]
+  let n2 = t.nodes[held[2].at]
+  let shared = n0.life
+  let lo = shared.prop_mask_lo
+  let hi = shared.prop_mask_hi
+  debug_assert(snl_shared(n0) && physical_equal(n1.life, shared) && physical_equal(n2.life, shared), "all three share")
+  // (a binding that follows a signal: kept, so a life of its own made, the masks shared kept in it)
+  held[0].alpha(fn() { if ink.get() == 0L { 0.5 } else { 1.0 } })
+  debug_assert(n0.life.owned() && !physical_equal(n0.life, shared), "its own made")
+  debug_assert(
+    n0.prop_has(Prop::Width.ord()) &&
+    n0.prop_has(Prop::Height.ord()) &&
+    n0.prop_has(Prop::Ground.ord()) &&
+    n0.prop_has(Prop::Alpha.ord()),
+    "the masks shared kept, its own added",
+  )
+  // (what it lets go of as it goes: its own made, the masks kept)
+  held[1].owns(fn() { dropped.v = dropped.v + 1 })
+  debug_assert(n1.life.owned() && n1.life.drops_count() == 1, "its own made for a drop")
+  debug_assert(n1.prop_has(Prop::Width.ord()) && n1.prop_has(Prop::Ground.ord()), "the masks shared kept")
+  // (a drop key counted: its own made, the masks kept)
+  n2.set_drop_next(3)
+  debug_assert(n2.life.owned() && n2.life.drop_next() == 3 && n2.prop_has(Prop::Height.ord()), "kept for a key")
+  debug_assert(shared.prop_mask_lo == lo && shared.prop_mask_hi == hi && shared.holds_static(), "the shared one unwritten")
+  debug_assert(physical_equal(static_life_intern(lo, hi), shared), "still the one shared")
+  held[1].let_go()
+  debug_assert(dropped.v == 1, "its drop run once")
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}
+
+test "static nodelife intern: a bound property stopped shares the life of what is left, none left the default" {
+  let held : Array[View] = []
+  let t = snl_tree(fn(root : View) {
+    for i in 0..<2 {
+      root.box(fn(b : View) {
+        held.push(b)
+        snl_row(b, i)
+      })
+    }
+  })
+  let n = t.nodes[held[0].at]
+  let m = t.nodes[held[1].at]
+  let shared = n.life
+  n.prop_stop(Prop::Width.ord())
+  debug_assert(snl_shared(n) && !physical_equal(n.life, shared), "another shared life, none made")
+  debug_assert(!n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Height.ord()) && n.prop_has(Prop::Ground.ord()), "one off")
+  debug_assert(physical_equal(m.life, shared) && m.prop_has(Prop::Width.ord()), "the sibling still bound")
+  n.prop_stop(Prop::Width.ord())
+  debug_assert(!n.prop_has(Prop::Width.ord()), "stopped again: nothing")
+  n.prop_stop(Prop::Height.ord())
+  n.prop_stop(Prop::Ground.ord())
+  debug_assert(physical_equal(n.life, no_node_life), "none left: the default life")
+  debug_assert(!n.prop_has(Prop::Height.ord()) && !n.prop_has(Prop::Ground.ord()), "none said bound")
+  n.prop_mark_once(Prop::Ground.ord())
+  debug_assert(snl_shared(n) && n.prop_has(Prop::Ground.ord()) && !n.prop_has(Prop::Width.ord()), "marked again: shared")
+  n.prop_mark_once(Prop::Ground.ord())
+  debug_assert(snl_shared(n), "marked twice: the same")
+  debug_assert(shared.holds_static() && physical_equal(m.life, shared), "the first shared one unwritten")
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}
+
+test "static nodelife intern: let go and made again, a slot starts on the default life" {
+  let held : Array[View] = []
+  let roots : Array[View] = []
+  let t = snl_tree(fn(root : View) {
+    roots.push(root)
+    root.box(fn(b : View) {
+      held.push(b)
+      snl_row(b, 0)
+    })
+  })
+  let v = held[0]
+  let n = t.nodes[v.at]
+  debug_assert(snl_shared(n), "shared")
+  let shared = n.life
+  v.let_go()
+  debug_assert(physical_equal(n.life, no_node_life), "let go: the default life")
+  debug_assert(!n.prop_has(Prop::Width.ord()) && !n.prop_has(Prop::Ground.ord()), "nothing said bound")
+  roots[0].box(fn(b : View) {
+    held.push(b)
+    b.width(Is(Some(10.0)))
+  })
+  let w = held[held.length() - 1]
+  let m = t.nodes[w.at]
+  debug_assert(w.at == v.at, "the slot made again (\{w.at} vs \{v.at})")
+  debug_assert(!m.prop_has(Prop::Ground.ord()) && !m.prop_has(Prop::Height.ord()), "made again with no mark")
+  debug_assert(shared.holds_static(), "the shared one unwritten")
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}
+
+test "static nodelife intern: a shared life written is found and put back, one whose masks moved put out" {
+  let held : Array[View] = []
+  let t = snl_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      snl_row(b, 0)
+    })
+  })
+  let shared = t.nodes[held[0].at].life
+  t.dispose()
+  let mends = shared_mends.v
+  debug_assert(shared_defaults_intact() && static_lives_intact(), "intact before")
+  // (its other fields written: put back in place, its masks kept, still in the table)
+  shared.meta = 5L
+  shared.drop0_fn = fn() { }
+  debug_assert(!static_lives_intact() && !shared_defaults_untouched(), "a written shared life is found")
+  // (a layout reads one group as it begins: one written found within 64)
+  let mut found = 0
+  for _ in 0..<64 {
+    if !shared_defaults_intact() { found += 1 }
+  }
+  debug_assert(found == 1, "found by one layout's glance in 64 (\{found})")
+  let said = shared_defaults_mended()
+  debug_assert(said == "static life", "put back as a static life's (\{said})")
+  debug_assert(shared.holds_static() && !shared.owned(), "mended in place")
+  debug_assert(physical_equal(static_life_intern(shared.prop_mask_lo, shared.prop_mask_hi), shared), "still shared")
+  debug_assert(shared_defaults_intact() && static_lives_intact(), "intact again")
+  // (its masks written: out of the table, another made for those masks)
+  let lo = shared.prop_mask_lo
+  let hi = shared.prop_mask_hi
+  shared.prop_mask_lo = 0L
+  shared.prop_mask_hi = 0L
+  debug_assert(!static_lives_intact(), "a shared life saying nothing is found")
+  debug_assert(shared_defaults_mended() == "static life", "put back")
+  for i in 0..<static_life_intern_cache.length() {
+    debug_assert(!physical_equal(static_life_intern_cache[i], shared), "put out of the table")
+  }
+  let again = static_life_intern(lo, hi)
+  debug_assert(!physical_equal(again, shared) && again.holds_static(), "another made")
+  debug_assert(shared_defaults_intact() && static_lives_intact(), "intact again")
+  debug_assert(shared_defaults_mended() == "", "nothing more to put back")
+  shared_mends.v = mends
+}
+
+test "static nodelife intern: a property past the masks makes its own life, the masks kept" {
+  let held : Array[View] = []
+  let t = snl_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      snl_row(b, 0)
+    })
+  })
+  let n = t.nodes[held[0].at]
+  let shared = n.life
+  debug_assert(snl_shared(n), "shared")
+  let past = Prop::WordsMiddle.ord()
+  debug_assert(past >= 128, "past the masks (\{past})")
+  n.prop_mark_once(past)
+  debug_assert(n.life.owned() && n.prop_has(past), "its own made, bound past the masks")
+  debug_assert(n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Ground.ord()), "the masks kept")
+  debug_assert(shared.holds_static(), "the shared one unwritten")
+  n.prop_stop(past)
+  debug_assert(!n.prop_has(past) && n.prop_has(Prop::Height.ord()), "stopped, the rest kept")
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}
+
+test "static nodelife intern: drops kept from a shared life take keys never handed out again" {
+  let held : Array[View] = []
+  let t = snl_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      snl_row(b, 0)
+    })
+  })
+  let v = held[0]
+  let n = t.nodes[v.at]
+  debug_assert(snl_shared(n) && n.life.drop_next() == 1, "shared, its next key 1")
+  let first = signals::ref_new(0)
+  let second = signals::ref_new(0)
+  v.owns(fn() { first.v = first.v + 1 })
+  debug_assert(n.life.owned() && n.life.drop_next() == 2, "its own made, the next key past the one handed out")
+  debug_assert(n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Ground.ord()), "the masks kept")
+  let cancel = v.owns_while(fn() { second.v = second.v + 1 })
+  cancel()
+  debug_assert(n.life.drops_count() == 1, "the second let go of, the first kept")
+  v.let_go()
+  debug_assert(first.v == 1 && second.v == 0, "the first run once, the second never (\{first.v}, \{second.v})")
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}

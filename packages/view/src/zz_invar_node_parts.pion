@@ -1910,7 +1910,8 @@ fn Node::max_w_said_has_value(self : Node) -> Bool {
 /// property, one drop, the scope it was made in) is kept here; what few hold is in its extra part, shared
 /// (no_node_life_extra) till written.
 struct NodeLife {
-  // bit 0 whether it is a node's own (false only in `no_node_life`, read as the defaults of every node without one);
+  // bit 0 whether it is a node's own (false only in `no_node_life`, read as the defaults of every node without one, and
+  // the lives shared by static_life_intern that say only which properties are bound);
   // bits 1..8 the property its first binding is of, plus one (prop0_ord: 0 where none, ordinals 0..254 kept here);
   // bits 9..35 the key of the next drop (drop_next, 27 bits); bits 36..63 the key of its first drop, plus one
   // (drop0_key: 0 where none, 28 bits so every key drop_next hands out fits)
@@ -1990,6 +1991,11 @@ let node_life_drop0_mask : Int64 = 0xFFFFFFFL
 // (owned, no drop key yet, no first property, no first drop)
 let node_life_meta_new : Int64 = 1L
 
+// (a shared life saying only its properties bound, static_life_intern: not owned, no first property or drop, its next
+// drop key 1, so every life but no_node_life holds a meta not 0, read in one load as a node is let go: Node::let_go_life;
+// a node that keeps a drop makes its own, NodeLife::masked, its keys counted on from 1)
+let node_life_static_meta : Int64 = 1L << 9
+
 ///|
 fn NodeLife::new() -> NodeLife {
   NodeLife::{
@@ -2005,11 +2011,218 @@ fn NodeLife::new() -> NodeLife {
   }
 }
 
+///|
+/// A life of its own (NodeLife::new) saying properties `lo` / `hi` bound (Node::prop_has's masks), its meta `meta` (the
+/// shared one's it is made from, its next drop key kept: node_life_static_meta) said owned.
+fn NodeLife::masked(meta : Int64, lo : Int64, hi : Int64) -> NodeLife {
+  NodeLife::{
+    meta: meta | node_life_owned_bit,
+    prop0_stop: bound_once_stop,
+    drop0_fn: come_off_none,
+    drops: no_life_callbacks,
+    props: no_life_callbacks,
+    prop_mask_lo: lo,
+    prop_mask_hi: hi,
+    extra: no_node_life_extra,
+    owner: Option::None,
+  }
+}
+
 // kept across runs: read as the defaults of every node without its own (never written: Node::life_mut makes one)
 let no_node_life : NodeLife = NodeLife::{ ..NodeLife::new(), meta: 0L }
 
+// Intern table of shared lives that say only which properties are bound (static_life_intern, static_life_one): 256
+// fixed slots, never grows, empty slots no_node_life. Slots 0..127 are 32 sets of 4 ways (static_life_set), slots
+// 128..255 the lives of one property each, by its ordinal (a node's first set once: static_life_one). Every life in it
+// is shared and never written: not a node's own (node_life_static_meta), nothing to stop, drop or own, its masks alone
+// said (never both 0); Node::life_mut makes a node its own from it, masks kept, as it is written.
+let static_life_intern_cache : FixedArray[NodeLife] = FixedArray::make(256, no_node_life)
+
+// (which of static_life_intern_cache's 64 groups of 4 slots (its 32 sets, then 32 groups of one property's lives) ever
+// held a life, bit by group, only ever set but by static_lives_mend; then the group static_lives_glance reads next, so a
+// layout reads one group at most)
+let static_life_groups_used : FixedArray[Int64] = FixedArray::make(2, 0L)
+
+// (the first slot of the lives of one property in static_life_intern_cache)
+let static_life_one_at : Int = 128
+
 ///|
-/// Whether it is a node's own (false only in `no_node_life`).
+// Set of a shared life in static_life_intern_cache (0 .. 31), from its masks: each times an odd constant, summed, the
+// sum's high bits folded down and mixed once, the top 5 bits taken (no allocation).
+fn static_life_set(lo : Int64, hi : Int64) -> Int {
+  let h = lo * 0x9E3779B97F4A7C15L + hi * 0xC2B2AE3D27D4EB4FL
+  (((h ^ (h >> 31)) * 0x9E3779B97F4A7C15L) >> 59).to_int() & 31
+}
+
+///|
+/// A shared life saying properties `lo` / `hi` bound (static_life_intern_cache's), put in slot `at`, its group said used.
+fn static_life_made(at : Int, lo : Int64, hi : Int64) -> NodeLife {
+  let made = NodeLife::new()
+  made.meta = node_life_static_meta
+  made.prop_mask_lo = lo
+  made.prop_mask_hi = hi
+  let used = static_life_groups_used
+  used[0] = used[0] | (1L << (at >> 2))
+  static_life_intern_cache[at] = made
+  made
+}
+
+///|
+/// The one shared life saying properties `lo` / `hi` (Node::prop_has's masks) bound and nothing else (a node whose
+/// bindings were each set once: Node::prop_mark_once), while it stays in its set of static_life_intern_cache (a set's
+/// newest first, the oldest of 4 put out by a new one; one found is left where it is, so finding writes nothing);
+/// no_node_life where both are 0.
+fn static_life_intern(lo : Int64, hi : Int64) -> NodeLife {
+  if lo == 0L && hi == 0L {
+    return no_node_life
+  }
+  let base = static_life_set(lo, hi) << 2
+  // (the table read once: each read of a module's value is a load of its own)
+  let cache = static_life_intern_cache
+  let mut w = 0
+  while w < 4 {
+    let e = cache[base + w]
+    if e.prop_mask_lo == lo && e.prop_mask_hi == hi {
+      return e
+    }
+    w += 1
+  }
+  cache[base + 3] = cache[base + 2]
+  cache[base + 2] = cache[base + 1]
+  cache[base + 1] = cache[base]
+  static_life_made(base, lo, hi)
+}
+
+///|
+/// The one shared life saying property `ord` (0..127) bound and nothing else, found by its ordinal (no hash, no ways:
+/// a node's first binding set once, Node::prop_mark_once), made the first time it is asked and kept.
+fn static_life_one(ord : Int) -> NodeLife {
+  let e = static_life_intern_cache[static_life_one_at + ord]
+  // (an empty slot is no_node_life, its meta 0)
+  if e.meta != 0L {
+    return e
+  }
+  if ord < 64 {
+    static_life_made(static_life_one_at + ord, 1L << ord, 0L)
+  } else {
+    static_life_made(static_life_one_at + ord, 0L, 1L << (ord - 64))
+  }
+}
+
+///|
+/// Whether a shared life of static_life_intern_cache holds what it was made with: not owned, nothing to stop, drop or
+/// own, its masks not both 0 (static_lives_intact).
+fn NodeLife::holds_static(self : NodeLife) -> Bool {
+  self.meta == node_life_static_meta &&
+  physical_equal(self.drop0_fn, come_off_none) &&
+  physical_equal(self.prop0_stop, bound_once_stop) &&
+  physical_equal(self.drops, no_life_callbacks) &&
+  physical_equal(self.props, no_life_callbacks) &&
+  physical_equal(self.extra, no_node_life_extra) &&
+  self.owner is Option::None &&
+  (self.prop_mask_lo != 0L || self.prop_mask_hi != 0L)
+}
+
+///|
+/// Whether a shared life's masks `lo` / `hi` are what slot `at` of static_life_intern_cache holds: of its set, or of
+/// its one property.
+fn static_life_fits(at : Int, lo : Int64, hi : Int64) -> Bool {
+  if at < static_life_one_at {
+    return (lo != 0L || hi != 0L) && static_life_set(lo, hi) == (at >> 2)
+  }
+  let ord = at - static_life_one_at
+  if ord < 64 {
+    lo == (1L << ord) && hi == 0L
+  } else {
+    lo == 0L && hi == (1L << (ord - 64))
+  }
+}
+
+///|
+/// Whether every shared life in group `g` (4 slots) of static_life_intern_cache holds what it was made with, where its
+/// masks say (NodeLife::holds_static, static_life_fits).
+fn static_life_group_intact(g : Int) -> Bool {
+  let cache = static_life_intern_cache
+  // (read once: each read of a module's value is a load of its own)
+  let none = no_node_life
+  for w in 0..<4 {
+    let at = (g << 2) + w
+    let e = cache[at]
+    if !physical_equal(e, none) && (!e.holds_static() || !static_life_fits(at, e.prop_mask_lo, e.prop_mask_hi)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether every shared life of static_life_intern_cache holds what it was made with, each group read where one was
+/// ever held (static_life_groups_used): what a test's tree is held to as it is let go (shared_defaults_untouched).
+fn static_lives_intact() -> Bool {
+  let mut m = static_life_groups_used[0]
+  let mut g = 0
+  while m != 0L {
+    if (m & 1L) != 0L && !static_life_group_intact(g) {
+      return false
+    }
+    // (logical: the 64th group's bit is the sign)
+    m = (m >> 1) & 0x7FFFFFFFFFFFFFFFL
+    g += 1
+  }
+  true
+}
+
+///|
+/// static_lives_intact of one group a call, the next of the 64 each time (where one was ever held): what each layout
+/// reads as it begins (shared_defaults_intact), one group at most, so a written shared life is found within 64 layouts
+/// and put back (shared_defaults_mended, which reads them all).
+fn static_lives_glance() -> Bool {
+  let st = static_life_groups_used
+  let m = st[0]
+  if m == 0L {
+    return true
+  }
+  let g = st[1].to_int() & 63
+  st[1] = ((g + 1) & 63).to_int64()
+  ((m >> g) & 1L) == 0L || static_life_group_intact(g)
+}
+
+///|
+/// Each shared life of static_life_intern_cache found written put back (shared_defaults_mended): what it holds but its
+/// masks put back in place (every node that shares it reads nothing to stop, drop or own again), and one whose masks no
+/// more fit its slot (or say nothing) put out of the table, shared no more. Whether one was.
+fn static_lives_mend() -> Bool {
+  let cache = static_life_intern_cache
+  let mut mended = false
+  let mut used = 0L
+  for i in 0..<cache.length() {
+    let e = cache[i]
+    if physical_equal(e, no_node_life) {
+      continue
+    }
+    if !e.holds_static() {
+      e.mend_from(
+        NodeLife::{ ..NodeLife::new(), meta: node_life_static_meta, prop_mask_lo: e.prop_mask_lo, prop_mask_hi: e.prop_mask_hi },
+      )
+      mended = true
+    }
+    if static_life_fits(i, e.prop_mask_lo, e.prop_mask_hi) {
+      used = used | (1L << (i >> 2))
+    } else {
+      cache[i] = no_node_life
+      mended = true
+    }
+  }
+  // (the groups that hold one read again, every slot read here: none missed by static_lives_intact after)
+  if static_life_groups_used[0] != used {
+    static_life_groups_used[0] = used
+    mended = true
+  }
+  mended
+}
+
+///|
+/// Whether it is a node's own (false only in `no_node_life` and the shared lives of static_life_intern).
 fn NodeLife::owned(self : NodeLife) -> Bool {
   (self.meta & node_life_owned_bit) != 0L
 }
@@ -2079,7 +2292,9 @@ fn NodeLife::extra_mut(self : NodeLife) -> NodeLifeExtra {
 /// Its own life part to write into, made (from the defaults) the first time it is written.
 fn Node::life_mut(self : Node) -> NodeLife {
   if !self.life.owned() {
-    let p = NodeLife::new()
+    // (the shared one it read, no_node_life or one saying only its properties bound (static_life_intern): its masks
+    // and its next drop key (a key handed out from it, View::owns, never handed out again) kept in its own)
+    let p = NodeLife::masked(self.life.meta, self.life.prop_mask_lo, self.life.prop_mask_hi)
     self.life = p
     p
   } else {
@@ -2447,23 +2662,32 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
 /// Whether every value shared by the nodes that say nothing of it holds what it started with (nothing wrote into one):
 /// checked as each layout begins (Tree::laid_out), one that does not put back (shared_defaults_mended).
 fn shared_defaults_intact() -> Bool {
+  // (each shared part read once: each read of a module's value is a load of its own)
+  let input = no_node_input
+  let motion = no_node_motion
+  let life = no_node_life
+  let image = no_look_image
   no_kids.length() == 0 &&
   no_life_callbacks.length() == 0 &&
   no_shorter.length() == 0 &&
   no_overlay_slots.length() == 0 &&
   dead_flex_untouched() &&
   flex::default_style_intact() &&
-  !no_node_input.is_owned() &&
-  no_node_input.holds_defaults() &&
+  !input.is_owned() &&
+  input.holds_defaults() &&
   no_node_input_extra.holds_defaults() &&
-  !no_node_motion.is_owned() &&
-  no_node_motion.holds_defaults() &&
-  no_node_interact_intact() &&
-  !no_node_life.owned() &&
-  no_node_life.holds_defaults() &&
+  !motion.is_owned() &&
+  motion.holds_defaults() &&
+  // (no_node_interact_intact, of the parts read above)
+  physical_equal(no_node_interact.input, input) &&
+  physical_equal(no_node_interact.motion, motion) &&
+  no_node_interact.inputs_in == 0 &&
+  !life.owned() &&
+  life.holds_defaults() &&
   no_node_life_extra.holds_defaults() &&
-  !no_look_image.owned &&
-  no_look_image.holds_defaults() &&
+  static_lives_glance() &&
+  !image.owned &&
+  image.holds_defaults() &&
   default_look == pristine_look &&
   theme_ink_look_intact() &&
   default_look_extra.holds_defaults()
@@ -2497,7 +2721,7 @@ fn theme_ink_look_intact() -> Bool {
 /// shared_defaults_intact, and none was ever found written and put back (shared_defaults_mended): what a test's tree is
 /// held to as it is let go (Tree::dispose).
 fn shared_defaults_untouched() -> Bool {
-  shared_defaults_intact() && flex::shared_styles_intact() && shared_mends.v == 0
+  shared_defaults_intact() && static_lives_intact() && flex::shared_styles_intact() && shared_mends.v == 0
 }
 
 ///|
@@ -2551,6 +2775,9 @@ fn shared_defaults_mended() -> String {
     no_node_life_extra.mend_from(NodeLifeExtra::new())
     no_node_life.mend_from(NodeLife::{ ..NodeLife::new(), meta: 0L })
     out.push("life")
+  }
+  if static_lives_mend() {
+    out.push("static life")
   }
   if no_look_image.owned || !no_look_image.holds_defaults() {
     no_look_image.mend_from(LookImage::{ ..pristine_look_image_new(), owned: false })
@@ -3251,8 +3478,9 @@ fn Node::set_drop_next(self : Node, v : Int) -> Unit {
 fn Node::set_prop_mask_lo(self : Node, v : Int64) -> Unit {
   if self.life.owned() {
     self.life.prop_mask_lo = v
-  } else if v != 0L {
-    self.life_mut().prop_mask_lo = v
+  } else if v != self.life.prop_mask_lo {
+    // (a shared life never written: the one saying these masks shared in its place, none made where it is held)
+    self.life = static_life_intern(v, self.life.prop_mask_hi)
   }
 }
 
@@ -3260,8 +3488,9 @@ fn Node::set_prop_mask_lo(self : Node, v : Int64) -> Unit {
 fn Node::set_prop_mask_hi(self : Node, v : Int64) -> Unit {
   if self.life.owned() {
     self.life.prop_mask_hi = v
-  } else if v != 0L {
-    self.life_mut().prop_mask_hi = v
+  } else if v != self.life.prop_mask_hi {
+    // (a shared life never written: the one saying these masks shared in its place, none made where it is held)
+    self.life = static_life_intern(self.life.prop_mask_lo, v)
   }
 }
 
