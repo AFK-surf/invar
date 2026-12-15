@@ -3508,6 +3508,42 @@ let lift_shadow_uncut : signals::Ref[Option[(view::NodeId, Int)]] = signals::ref
 
 let view_paint_work : ViewPaintWork = ViewPaintWork::{ made: 0, copied: 0, handed: 0 }
 
+///|
+/// How many nodes the window's paint walk came to, counted on (tests: what a walk passes over).
+// invar-process-global: a count only ever read as a difference by tests, every window's walk counted
+let paint_nodes_walked : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// What a node hidden by an opacity of its own said 0 was walked whole as (its unseen words and pictures asked ahead):
+/// its making, what it drew (Tree::drawn_rev), where things were drawn (Tree::places_rev), where it was drawn then
+/// (x, y, at the scale `s`), the clip it was in (its square), the window's size and scale and the glyph atlas.
+#derive(Eq)
+struct AlphaZeroWalk {
+  gen : Int
+  drawn : Int
+  places : Int
+  x : Double
+  y : Double
+  s : Double
+  clip : (Double, Double, Double, Double)
+  window : (Double, Double, Double)
+  ahead : Bool
+  atlas : Int
+}
+
+///|
+/// Each node hidden by an opacity of its own said 0 whose all was walked, by its tree's phys id and its place
+/// (alpha_zero_key): passed over whole while it would be walked as it was (AlphaZeroWalk). Kept only from a walk that
+/// asked all it came to ahead within its frame's budget (alpha_zero_written).
+// invar-process-global: keyed by the tree's phys id, let go with the trees (view_forget) and the glyphs (glyphs_forget)
+let alpha_zero_walked : Map[Int64, AlphaZeroWalk] = Map::new()
+
+///|
+/// The nodes the walk under way kept as walked whole hidden at 0 (alpha_zero_walked): let go of again as it ends where
+/// its frame's budget for words asked ahead ran out (what of them it came to then may not all have been asked).
+// invar-process-global: written and read within one paint walk, emptied as each begins
+let alpha_zero_written : Array[Int64] = []
+
 let view_logic_at : signals::Ref[Double] = signals::ref_new(0.0)
 
 let view_window : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))

@@ -1202,6 +1202,8 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let start_epoch = ui_ctx_epoch.v
   // the viewport skip's measures let go with the trees they are of (zz_invar_view_skip.pion)
   view_skip_forget()
+  alpha_zero_walked.clear()
+  alpha_zero_written.clear()
   flat_why_on.v = false
   flat_why.clear()
   let old_tree = window_zero_tree.v
@@ -3218,6 +3220,26 @@ fn paint_layers_under(self : Ctx, st : ViewPaintScratch, root : Int, stack : Int
 }
 
 ///|
+/// Where alpha_zero_walked keeps node `at` of the tree `phys`.
+fn alpha_zero_key(phys : Int, at : Int) -> Int64 {
+  (phys.to_int64() << 32) | (at.to_int64() & 0xFFFFFFFFL)
+}
+
+///|
+/// What alpha_zero_walked kept of the tree `phys` let go of, with the tree.
+fn alpha_zero_let_go(phys : Int) -> Unit {
+  let gone : Array[Int64] = []
+  for key in alpha_zero_walked.keys() {
+    if (key >> 32).to_int() == phys {
+      gone.push(key)
+    }
+  }
+  for key in gone {
+    alpha_zero_walked.remove(key)
+  }
+}
+
+///|
 fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, l : ListRiding, next : Option[view::NodeId]) -> Unit {
   let clipping = st.clipping
   let clipping_out = st.clipping_out
@@ -3690,6 +3712,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // viewport subtree skip (zz_invar_view_skip.pion): what lies far past its clip, measured and unchanged,
   // passed over whole; never while anything flies or is raised out of a list (neither counts a change of what holds
   // it), nor on a frame drawing the rarer scopes whose instances move after they are drawn.
+  alpha_zero_written.clear()
   view_skip_begin(
     tree_phys_id,
     paint_rev,
@@ -3773,6 +3796,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let cat = cid.at
     let cgen = cid.gen
     close_before(cid)
+    paint_nodes_walked.v = paint_nodes_walked.v + 1
     if tree_sticks {
       match tree.sticky_room_of(cid) {
         Some(room) => {
@@ -3928,11 +3952,47 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (st.rare_open & rm_window_cull_block) == 0 &&
     !shooting.v &&
     revealing is Option::None
+    // (hidden by an opacity of its own, said and still (View::alpha 0, no look of its own nor cycle changing it, no
+    // reveal under way): nothing of it is drawn, nor pressed, till that opacity changes, which is told and painted
+    // again. Walked once all of it, its unseen words and pictures asked ahead, then passed over whole, none of what it
+    // holds walked (a sheet built and kept closed at 0), while what it draws, where things are drawn, the scale and
+    // the glyph atlas stay as they were then; a hit's walk, a shot's and a dry run's as ever)
+    // (inside no row nor list drawn whole as one, nothing flying: what those note of what it holds noted as ever)
+    if a <= 0.002 && dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !reveals && !cycle_mark &&
+    ridings.is_empty() &&
+    list_riding.v is Option::None &&
+    !tree.flies_now() &&
+    tree.alpha_own(cid) <= 0.002 &&
+    !tree.has_node_look(cat) {
+      let k = clip_top()
+      let now = AlphaZeroWalk::{
+        gen: cgen,
+        drawn: tree.drawn_rev(cid),
+        places: tree.places_rev(),
+        x,
+        y,
+        s,
+        clip: if k < 0 { (0.0, 0.0, 0.0, 0.0) } else { (clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]) },
+        window: (self.width, self.height, self.scale),
+        ahead: words_ahead_able(),
+        atlas: atlas_said.v.unwrap_or(-1),
+      }
+      let key = alpha_zero_key(tree_phys_id, cat)
+      if alpha_zero_walked.get(key) == Some(now) && !glyphs_lost.v {
+        // (nothing of it measured: what holds it measured anew, zz_invar_view_skip.pion)
+        view_skip_spoil()
+        return true
+      }
+      alpha_zero_walked.set(key, now)
+      alpha_zero_written.push(key)
+    }
     // A warm holder must cull the same nodes as a cold one. Never replay a row with a window-sized hole.
     if off_window && !ridings.is_empty() {
       ride_spoil()
     }
+    // (one hidden by its opacity is never kept as drawn: nothing of it is drawn, what it asks ahead asked as it is walked)
     if (st.rare_open & rm_ride_block) == 0 &&
+    a > 0.002 &&
     !off_window &&
     clip_out_top() < 0 &&
     (!has_clip_outs || tree.clip_out_of(cid) is Option::None) &&
@@ -5096,6 +5156,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   tree.section_pass_end(sec_pass)
   // what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
+  // (whether what was walked hidden at 0 had all its unseen words asked ahead: else walked again the next frame)
+  if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v {
+    if !hidden_words_budget_left(frame_serial.v) {
+      for key in alpha_zero_written {
+        alpha_zero_walked.remove(key)
+      }
+    }
+  }
   while riding_now() is Some(r) {
     if (st.rare_open & rm_fast_fade) != 0 {
       paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)

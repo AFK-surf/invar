@@ -1,0 +1,136 @@
+// A box hidden by an opacity of its own said 0 (a sheet built and kept closed), nothing changing that opacity by the
+// clock: nothing of what it holds walked as the window is painted; the frame its opacity comes back, all of it drawn.
+
+import "signals"
+import "view"
+
+test "alpha 0: a box hidden by its own opacity has none of what it holds walked; shown again, all of it drawn at once" {
+  let shown = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(sheet : view::View) {
+        sheet.width(300.0).height(400.0).ground(0xFFFFFFFFL).alpha(view::Live::By(fn() { shown.get() })) |> ignore
+        for i in 0..<100 {
+          sheet.box(fn(row : view::View) {
+            row.height(view::Live::Is(Some(20.0))).words(view::Live::Is("sheet row \{i}")) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    },
+    w=320.0,
+    h=480.0,
+  )
+  let _ = t.frames(3, ms=16.0)
+  t.stepped()
+  let w0 = paint_nodes_walked.v
+  t.frame(ms=16.0)
+  let hidden_walk = paint_nodes_walked.v - w0
+  debug_assert(hidden_walk < 20, "a frame painted whole walked \{hidden_walk} nodes, the sheet's 200 passed over")
+  // (its opacity back: drawn the frame it is told)
+  shown.set(1.0)
+  t.frame(ms=16.0)
+  let mut drawn = 0
+  for d in t.drawn() {
+    if d.words.starts_with("sheet row ") && d.alpha > 0.0 {
+      drawn = drawn + 1
+    }
+  }
+  debug_assert(drawn >= 20, "shown again: \{drawn} of its rows drawn")
+  debug_assert(t.shown_of("sheet row 0") is Some(_), "its first row shows")
+  // (and hidden again: passed over again)
+  shown.set(0.0)
+  t.frame(ms=16.0)
+  t.stepped()
+  let w1 = paint_nodes_walked.v
+  t.frame(ms=16.0)
+  debug_assert(paint_nodes_walked.v - w1 < 20, "hidden again: \{paint_nodes_walked.v - w1} nodes walked")
+  t.dispose()
+}
+
+test "alpha 0: a box faded in by a look of its own is walked while at 0, so its look shows it with nothing painted" {
+  let begin = signals::ref_new(1.0e12)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(sheet : view::View) {
+        sheet.width(300.0).height(400.0).ground(0xFFFFFFFFL)
+        .visual_look(alpha_only=true, fn(t : Double) {
+          if t < begin.v { (0.0, 0.0, 0.0, -1.0) } else { (1.0, 0.0, 0.0, 1.0e300) }
+        }) |> ignore
+        for i in 0..<10 {
+          sheet.box(fn(row : view::View) {
+            row.height(view::Live::Is(Some(20.0))).words(view::Live::Is("look row \{i}")) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    },
+    w=320.0,
+    h=480.0,
+  )
+  let _ = t.frames(3, ms=16.0)
+  begin.v = t.time() + 16.0
+  // (each frame compared by the Tester with the one drawn whole after it: what the look shows is all there)
+  let _ = t.frames(4, ms=16.0)
+  debug_assert(t.shown_of("look row 0") is Some(_), "its look shows it")
+  t.dispose()
+}
+
+test "alpha 0: a box hidden by its own opacity far below the window, scrolled near it, has its words asked ahead then" {
+  let asked : Array[Int] = []
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.scroll_box(fn(body : view::View) {
+        body.box(fn(gap : view::View) { gap.height(Some(4000.0)).width(Some(300.0)) |> ignore }) |> ignore
+        body.box(fn(sheet : view::View) {
+          sheet.alpha(0.0) |> ignore
+          sheet.box(fn(r : view::View) {
+            r.width(Some(300.0)).height(Some(30.0)).words("Far hidden sheet words", look=view::WordsLook::of(17.0, line=22.0)) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, scroll=scroll) |> ignore
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+  )
+  let _ = t.frames(3, ms=16.0)
+  debug_assert(asked.length() == 0, "far below the window: nothing asked ahead: \{asked.length()}")
+  // (scrolled near it: what it holds asked ahead the frames after, though nothing of it changed)
+  scroll.put(3900.0)
+  let _ = t.frames(3, ms=16.0)
+  fake_ahead.v = Option::None
+  debug_assert(asked.length() > 0, "scrolled near the window: its words asked ahead: \{asked.length()}")
+  t.dispose()
+}
+
+test "alpha 0: a hidden box of 60 rows has all their words asked ahead over three frames, then is passed over" {
+  let asked : Array[Int] = []
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(sheet : view::View) {
+        sheet.width(300.0).alpha(0.0) |> ignore
+        for i in 0..<60 {
+          sheet.box(fn(r : view::View) {
+            r.width(Some(300.0)).height(Some(3.0)).words("hidden row \{i}", look=view::WordsLook::of(2.0, line=3.0)) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    },
+    w=320.0,
+    h=480.0,
+    scale=3.0,
+  )
+  // (a frame's budget of them at a time; none cut off by its drawing kept as it was, empty)
+  let _ = t.frames(4, ms=16.0)
+  debug_assert(hidden_words_asked.length() >= 60 && asked.length() > 0, "all 60 rows' words asked ahead: \{hidden_words_asked.length()}")
+  t.stepped()
+  let w0 = paint_nodes_walked.v
+  t.frame(ms=16.0)
+  fake_ahead.v = Option::None
+  debug_assert(paint_nodes_walked.v - w0 < 20, "then passed over: \{paint_nodes_walked.v - w0} nodes walked")
+  t.dispose()
+}
