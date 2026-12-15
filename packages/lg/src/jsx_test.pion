@@ -196,3 +196,579 @@ test "jsx: single-prop into Live[T] + bare bool + backward-compat *_by" {
   debug_assert(clicks.v == 1, "Button with into disabled=Signal blocks press after set(true)")
   t.dispose()
 }
+
+test "jsx: renamed into Live[Bool] props (Checkbox.mixed, ComposerBar.can_send, NavPush.pushed, TabSearchDock.search_open)" {
+  // 1. ComposerBar.can_send: omitted falls back to field non-empty check
+  let f_default = ui::Field::new(text="")
+  let sent_default = ui::ref_new(0)
+  let t1 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <ComposerBar in={root} field={f_default} on_send=>{ sent_default.v = sent_default.v + 1 } />
+    },
+    w=420.0,
+    h=120.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t1.frame()
+  t1.tap_by_name("Send")
+  debug_assert(sent_default.v == 0, "ComposerBar omitted can_send disables Send when field is empty")
+  f_default.set("hello")
+  t1.frame()
+  t1.tap_by_name("Send")
+  debug_assert(sent_default.v == 1, "ComposerBar omitted can_send enables Send when field is non-empty")
+  t1.dispose()
+
+  // 2. ComposerBar.can_send: static false overrides non-empty field
+  let f_static = ui::Field::new(text="non-empty")
+  let sent_static = ui::ref_new(0)
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <ComposerBar in={root} field={f_static} can_send={false} on_send=>{ sent_static.v = sent_static.v + 1 } />
+    },
+    w=420.0,
+    h=120.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t2.frame()
+  t2.tap_by_name("Send")
+  debug_assert(sent_static.v == 0, "ComposerBar can_send={false} blocks Send even with non-empty field")
+  t2.dispose()
+
+  // 3. ComposerBar.can_send: signal and closure
+  let f_sig = ui::Field::new(text="ready")
+  let can_sig = signals::signal(false)
+  let sent_sig = ui::ref_new(0)
+  let t3 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <ComposerBar in={root} field={f_sig} can_send={can_sig} on_send=>{ sent_sig.v = sent_sig.v + 1 } />
+    },
+    w=420.0,
+    h=120.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t3.frame()
+  t3.tap_by_name("Send")
+  debug_assert(sent_sig.v == 0, "ComposerBar can_send={sig} false blocks Send")
+  can_sig.set(true)
+  t3.frame()
+  t3.tap_by_name("Send")
+  debug_assert(sent_sig.v == 1, "ComposerBar can_send={sig} true enables Send")
+  t3.dispose()
+
+  let f_cls = ui::Field::new(text="")
+  let can_cls = signals::signal(false)
+  let sent_cls = ui::ref_new(0)
+  let t4 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <ComposerBar in={root} field={f_cls} can_send=>{ can_cls.get() } on_send=>{ sent_cls.v = sent_cls.v + 1 } />
+    },
+    w=420.0,
+    h=120.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t4.frame()
+  t4.tap_by_name("Send")
+  debug_assert(sent_cls.v == 0, "ComposerBar can_send closure false blocks Send")
+  can_cls.set(true)
+  t4.frame()
+  t4.tap_by_name("Send")
+  debug_assert(sent_cls.v == 1, "ComposerBar can_send closure true enables Send")
+  t4.dispose()
+
+  // 4. Checkbox.mixed (static / signal / closure), NavPush.pushed (static / signal / closure),
+  //    and TabSearchDock.search_open (static / signal / closure)
+  let mixed_sig = signals::signal(false)
+  let pushed_sig = signals::signal(false)
+  let dock_sig = signals::signal(false)
+  let dock_tab = signals::signal(0)
+  let dock_f1 = ui::Field::new(text="")
+  let dock_f2 = ui::Field::new(text="")
+  let dock_f3 = ui::Field::new(text="")
+
+  let t5 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.pad_all(12.0).gap_px(10.0)
+      <Checkbox in={root} label="MixStatic" mixed />
+      <Checkbox in={root} label="MixSig" mixed={mixed_sig} />
+      <Checkbox in={root} label="MixClosure" mixed=>{ mixed_sig.get() } />
+      let _ = root.box(fn(np_wrap : view::View) -> Unit {
+        np_wrap.width(360.0).height(120.0)
+        <NavPush
+          in={np_wrap}
+          pushed={false}
+          base={fn(b : view::View) -> Unit { <ui::Text in={b} text="StaticBase" /> }}
+          detail={fn(d : view::View) -> Unit { <ui::Text in={d} text="StaticDetail" /> }}
+        />
+      })
+      let _ = root.box(fn(np_sig : view::View) -> Unit {
+        np_sig.width(360.0).height(120.0)
+        <NavPush
+          in={np_sig}
+          pushed={pushed_sig}
+          base={fn(b : view::View) -> Unit { <ui::Text in={b} text="SigBase" /> }}
+          detail={fn(d : view::View) -> Unit { <ui::Text in={d} text="SigDetail" /> }}
+        />
+      })
+      let _ = root.box(fn(np_cls : view::View) -> Unit {
+        np_cls.width(360.0).height(120.0)
+        <NavPush
+          in={np_cls}
+          pushed=>{ pushed_sig.get() }
+          base={fn(b : view::View) -> Unit { <ui::Text in={b} text="ClsBase" /> }}
+          detail={fn(d : view::View) -> Unit { <ui::Text in={d} text="ClsDetail" /> }}
+        />
+      })
+      <TabSearchDock
+        in={root}
+        labels={["One", "Two"]}
+        selected_by=>{ dock_tab.get() }
+        on_select={fn(i : Int) { dock_tab.set(i) }}
+        field={dock_f1}
+        search_open={false}
+        on_search_open={fn(_v : Bool) { () }}
+      />
+      <TabSearchDock
+        in={root}
+        labels={["One", "Two"]}
+        selected_by=>{ dock_tab.get() }
+        on_select={fn(i : Int) { dock_tab.set(i) }}
+        field={dock_f2}
+        search_open={dock_sig}
+        on_search_open={fn(v : Bool) { dock_sig.set(v) }}
+      />
+      <TabSearchDock
+        in={root}
+        labels={["One", "Two"]}
+        selected_by=>{ dock_tab.get() }
+        on_select={fn(i : Int) { dock_tab.set(i) }}
+        field={dock_f3}
+        search_open=>{ dock_sig.get() }
+        on_search_open={fn(v : Bool) { dock_sig.set(v) }}
+      />
+    },
+    w=420.0,
+    h=780.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t5.frame()
+  debug_assert(t5.find("SigBase").is_some(), "NavPush signal starts on base")
+  debug_assert(t5.find("ClsBase").is_some(), "NavPush closure starts on base")
+  mixed_sig.set(true)
+  pushed_sig.set(true)
+  dock_sig.set(true)
+  t5.frame(ms=16.0)
+  t5.frame(ms=300.0)
+  debug_assert(t5.find("SigDetail").is_some(), "NavPush signal pushed shows detail")
+  debug_assert(t5.find("ClsDetail").is_some(), "NavPush closure pushed shows detail")
+  t5.dispose()
+}
+
+test "jsx: ProgressBar and ProgressRing into Live[Option[Double]] and value_by precedence" {
+  let p_sig = signals::signal(0.25)
+  let p_by = signals::signal(0.80)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.pad_all(12.0).gap_px(10.0)
+      <ProgressBar in={root} label="Omitted" />
+      <ProgressBar in={root} value={0.50} label="Static" show_value />
+      <ProgressBar in={root} value={p_sig} label="Signal" show_value />
+      <ProgressBar in={root} value=>{ Some(p_sig.get()) } label="Closure" show_value />
+      <ProgressBar in={root} value={0.10} value_by=>{ Some(p_by.get()) } label="Compat" show_value />
+      <ProgressRing in={root} label="RingOmitted" />
+      <ProgressRing in={root} value={0.40} label="RingStatic" />
+      <ProgressRing in={root} value={p_sig} label="RingSignal" />
+      <ProgressRing in={root} value=>{ Some(p_sig.get()) } label="RingClosure" />
+      <ProgressRing in={root} value={0.10} value_by=>{ Some(p_by.get()) } label="RingCompat" />
+    },
+    w=420.0,
+    h=520.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t.frame()
+  debug_assert(t.find("50%").is_some(), "ProgressBar static value=0.50")
+  debug_assert(t.find("25%").is_some(), "ProgressBar signal/closure initial 25%")
+  debug_assert(t.find("80%").is_some(), "ProgressBar value_by takes precedence over value")
+
+  p_sig.set(0.60)
+  p_by.set(0.95)
+  t.frame()
+  debug_assert(t.find("60%").is_some(), "ProgressBar signal/closure updated to 60%")
+  debug_assert(t.find("95%").is_some(), "ProgressBar value_by updated to 95%")
+  t.dispose()
+}
+
+test "jsx: Theme.dark into Live[Bool], dark_by precedence, and zero static binding overhead" {
+  set_dark(Some(false))
+  let bool_sig = signals::signal(true)
+  let cls_sig = signals::signal(true)
+  let bool_overridden_sig = signals::signal(false)
+  let by_sig : signals::Signal[Option[Bool]] = signals::signal(Some(true))
+
+  let v_omitted : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let v_bare : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let v_false : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let v_sig : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let v_cls : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let v_by : signals::Ref[Option[view::View]] = ui::ref_new(None)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root} dark>
+        <Theme>
+          <ui::Box ref_view={fn(b : view::View) -> Unit { v_omitted.v = Some(b) }} />
+        </Theme>
+      </Theme>
+      <Theme in={root} dark>
+        <ui::Box ref_view={fn(b : view::View) -> Unit { v_bare.v = Some(b) }} />
+      </Theme>
+      <Theme in={root} dark={false}>
+        <ui::Box ref_view={fn(b : view::View) -> Unit { v_false.v = Some(b) }} />
+      </Theme>
+      <Theme in={root} dark={bool_sig}>
+        <ui::Box ref_view={fn(b : view::View) -> Unit { v_sig.v = Some(b) }} />
+      </Theme>
+      <Theme in={root} dark=>{ cls_sig.get() }>
+        <ui::Box ref_view={fn(b : view::View) -> Unit { v_cls.v = Some(b) }} />
+      </Theme>
+      <Theme in={root} dark={bool_overridden_sig} dark_by=>{ by_sig.get() }>
+        <ui::Box ref_view={fn(b : view::View) -> Unit { v_by.v = Some(b) }} />
+      </Theme>
+    },
+    w=320.0,
+    h=240.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t.frame()
+
+  guard v_omitted.v is Some(vo) && v_bare.v is Some(vb) && v_false.v is Some(vf) && v_sig.v is Some(vsig) && v_cls.v is Some(vcls) && v_by.v is Some(vby) else {
+    debug_assert(false, "missing Theme probe nodes")
+    t.dispose()
+    set_dark(None)
+    return
+  }
+  debug_assert(!is_dark_in(vo), "omitted <Theme> resets nested dark to global light")
+  debug_assert(is_dark_in(vb), "bare <Theme dark> resolves dark")
+  debug_assert(!is_dark_in(vf), "<Theme dark={false}> resolves light")
+  debug_assert(is_dark_in(vsig), "<Theme dark={bool_sig}> initial dark")
+  debug_assert(is_dark_in(vcls), "<Theme dark=>{...}> initial dark")
+  debug_assert(is_dark_in(vby), "<Theme dark={...} dark_by={...}> dark_by takes precedence")
+  debug_assert(!bool_overridden_sig.watched(), "overridden dark signal is not subscribed when dark_by is set")
+
+  // Omitted <Theme> tracks global set_dark bidirectionally (light -> dark -> light)
+  set_dark(Some(true))
+  t.frame()
+  debug_assert(is_dark_in(vo), "omitted <Theme> switches to dark when global set_dark(Some(true))")
+  set_dark(Some(false))
+  t.frame()
+  debug_assert(!is_dark_in(vo), "omitted <Theme> switches back to light when global set_dark(Some(false))")
+
+  // Signal[Bool] (true -> false -> true) and closure () -> Bool (true -> false)
+  bool_sig.set(false)
+  cls_sig.set(false)
+  by_sig.set(Some(false))
+  t.frame()
+  debug_assert(!is_dark_in(vsig), "<Theme dark={bool_sig}> updated to light")
+  debug_assert(!is_dark_in(vcls), "<Theme dark=>{...}> updated to light")
+  debug_assert(!is_dark_in(vby), "<Theme dark_by> updated to light")
+  debug_assert(!bool_overridden_sig.watched(), "overridden dark signal stays unwatched after dark_by update")
+
+  bool_sig.set(true)
+  t.frame()
+  debug_assert(is_dark_in(vsig), "<Theme dark={bool_sig}> updated back to dark")
+
+  // dark_by returning None falls back to global set_dark bidirectionally
+  by_sig.set(None)
+  set_dark(Some(true))
+  t.frame()
+  debug_assert(is_dark_in(vby), "<Theme dark_by> None follows global dark")
+  set_dark(Some(false))
+  t.frame()
+  debug_assert(!is_dark_in(vby), "<Theme dark_by> None follows global light")
+  debug_assert(!bool_overridden_sig.watched(), "overridden dark signal stays unwatched when dark_by returns None")
+  t.dispose()
+
+  // Zero static binding overhead: positive & negative controls via Tree::bindings_held()
+  // and signal-graph link count (`signals::live_link_count()` + `watched()`).
+  let dyn_s = signals::signal(true)
+  let t_omit = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root} />
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t_omit.frame()
+  let b_omit = match ui::view_tree() {
+    Some(tr) => tr.bindings_held()
+    None => -1
+  }
+  t_omit.dispose()
+
+  let t_stat = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root} dark />
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t_stat.frame()
+  let b_stat = match ui::view_tree() {
+    Some(tr) => tr.bindings_held()
+    None => -1
+  }
+  t_stat.dispose()
+
+  let t_stat_false = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root} dark={false} />
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t_stat_false.frame()
+  let b_stat_false = match ui::view_tree() {
+    Some(tr) => tr.bindings_held()
+    None => -1
+  }
+  t_stat_false.dispose()
+
+  debug_assert(b_omit == 0, "omitted <Theme> holds 0 tree bindings (got \{b_omit})")
+  debug_assert(b_stat == 0, "static <Theme dark> holds 0 tree bindings (got \{b_stat})")
+  debug_assert(b_stat_false == 0, "static <Theme dark={false}> holds 0 tree bindings (got \{b_stat_false})")
+
+  let l0_omit = signals::live_link_count()
+  let t_omit_child = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root}>
+        <ui::Box ref_view={fn(w : view::View) -> Unit {
+          let _ = w.words("Omit", look=words_at(14.0)).ink(fn() { colors_in(w).content })
+        }} />
+      </Theme>
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t_omit_child.frame()
+  let b_omit_child = match ui::view_tree() {
+    Some(tr) => tr.bindings_held()
+    None => -1
+  }
+  let dl_omit = signals::live_link_count() - l0_omit
+  let omit_watched = dyn_s.watched()
+  t_omit_child.dispose()
+
+  let l0_stat = signals::live_link_count()
+  let t_stat_child = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root} dark>
+        <ui::Box ref_view={fn(w : view::View) -> Unit {
+          let _ = w.words("Stat", look=words_at(14.0)).ink(fn() { colors_in(w).content })
+        }} />
+      </Theme>
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t_stat_child.frame()
+  let b_stat_child = match ui::view_tree() {
+    Some(tr) => tr.bindings_held()
+    None => -1
+  }
+  let dl_stat = signals::live_link_count() - l0_stat
+  let stat_watched = dyn_s.watched()
+  t_stat_child.dispose()
+
+  let l0_false = signals::live_link_count()
+  let t_false_child = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root} dark={false}>
+        <ui::Box ref_view={fn(w : view::View) -> Unit {
+          let _ = w.words("StatF", look=words_at(14.0)).ink(fn() { colors_in(w).content })
+        }} />
+      </Theme>
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t_false_child.frame()
+  let b_false_child = match ui::view_tree() {
+    Some(tr) => tr.bindings_held()
+    None => -1
+  }
+  let dl_false = signals::live_link_count() - l0_false
+  t_false_child.dispose()
+
+  let l0_dyn = signals::live_link_count()
+  let t_dyn_child = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      <Theme in={root} dark=>{ dyn_s.get() }>
+        <ui::Box ref_view={fn(w : view::View) -> Unit {
+          let _ = w.words("Dyn", look=words_at(14.0)).ink(fn() { colors_in(w).content })
+        }} />
+      </Theme>
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t_dyn_child.frame()
+  let b_dyn_child = match ui::view_tree() {
+    Some(tr) => tr.bindings_held()
+    None => -1
+  }
+  let dl_dyn = signals::live_link_count() - l0_dyn
+  let dyn_watched = dyn_s.watched()
+  t_dyn_child.dispose()
+  let dyn_after_dispose = dyn_s.watched()
+
+  debug_assert(b_omit_child == 1 && b_stat_child == 1 && b_false_child == 1 && b_dyn_child == 1, "only the child ink binding is held on tree")
+  debug_assert(!omit_watched && !stat_watched && dyn_watched && !dyn_after_dispose, "only dynamic <Theme dark=>{...}> watches dyn_s and releases on dispose")
+  debug_assert(dl_stat == dl_false, "static <Theme dark> and <Theme dark={false}> have equal signal links (\{dl_stat} vs \{dl_false})")
+  debug_assert(dl_dyn == dl_stat + 1, "dynamic <Theme dark=>{...}> adds exactly 1 signal link over static <Theme dark> (\{dl_dyn} vs \{dl_stat})")
+  debug_assert(dl_omit <= dl_stat + 1, "omitted <Theme> only links global dark_said when reading fallback (got \{dl_omit} vs \{dl_stat})")
+  set_dark(None)
+}
+
+test "jsx: 10 deduplicated components accept static and dynamic values on unified prop" {
+  let rem = signals::signal("DropA")
+  let aria = signals::signal("AriaA")
+  let cancel_txt = signals::signal("AbortA")
+  let toast_act = signals::signal("UndoA")
+  let sec_hdr = signals::signal("SecHdrA")
+  let sec_ftr = signals::signal("SecFtrA")
+  let lang_sig = signals::signal("pion")
+  let show_det = signals::signal(false)
+  let list_hdr = signals::signal("ListHdrA")
+  let list_ftr = signals::signal("ListFtrA")
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.pad_all(8.0).gap_px(8.0)
+      <Chip in={root} label="C1" on_remove=>{ () } remove_label="RemStatic" />
+      <Chip in={root} label="C2" on_remove=>{ () } remove_label=>{ rem.get() } />
+      <Checkbox in={root} label="K1" aria_label="AriaStatic" />
+      <Checkbox in={root} label="K2" aria_label=>{ aria.get() } />
+      <SurfaceSection in={root} header="StaticSH" footer="StaticSF">
+        <ui::Text text="S1" />
+      </SurfaceSection>
+      <SurfaceSection in={root} header=>{ sec_hdr.get() } footer=>{ sec_ftr.get() }>
+        <ui::Text text="S2" />
+      </SurfaceSection>
+      <CodeBlock in={root} code="fn f() {}" lang="rust" max_height={60.0} />
+      <CodeBlock in={root} code="fn g() {}" lang=>{ lang_sig.get() } max_height={60.0} />
+      let _ = root.box(fn(sp1 : view::View) -> Unit {
+        sp1.width(360.0).height(80.0)
+        <SplitShell
+          in={sp1}
+          show_detail={false}
+          sidebar={fn(s : view::View) -> Unit { <ui::Text in={s} text="SpStaticSide" /> }}
+          detail={fn(d : view::View) -> Unit { <ui::Text in={d} text="SpStaticDet" /> }}
+        />
+      })
+      let _ = root.box(fn(sp2 : view::View) -> Unit {
+        sp2.width(360.0).height(80.0)
+        <SplitShell
+          in={sp2}
+          show_detail=>{ show_det.get() }
+          sidebar={fn(s : view::View) -> Unit { <ui::Text in={s} text="SpDynSide" /> }}
+          detail={fn(d : view::View) -> Unit { <ui::Text in={d} text="SpDynDet" /> }}
+        />
+      })
+      <List
+        in={root}
+        rows={fn() { [LiquidListRow::new(title="Row1")] }}
+        header="StaticLH"
+        footer="StaticLF"
+      />
+      <List
+        in={root}
+        rows={fn() { [LiquidListRow::new(title="Row2")] }}
+        header=>{ list_hdr.get() }
+        footer=>{ list_ftr.get() }
+      />
+      <Toast
+        in={root}
+        visible_by=>{ true }
+        title="Notice1"
+        action_label="RetryStatic"
+        on_action=>{ () }
+      />
+      <Toast
+        in={root}
+        visible_by=>{ true }
+        title="Notice2"
+        action_label=>{ toast_act.get() }
+        on_action=>{ () }
+      />
+      <Dialog
+        in={root}
+        open_by=>{ true }
+        on_close=>{ () }
+        title="Dlg1"
+        text="Body1"
+        cancel="DismissStatic"
+      />
+      <Dialog
+        in={root}
+        open_by=>{ true }
+        on_close=>{ () }
+        title="Dlg2"
+        text="Body2"
+        cancel=>{ cancel_txt.get() }
+      />
+    },
+    w=420.0,
+    h=1400.0,
+    scale=1.0,
+    theme=ui_theme,
+  )
+  t.frame()
+  debug_assert(t.find("StaticSH").is_some() && t.find("StaticSF").is_some(), "SurfaceSection static header/footer")
+  debug_assert(t.find("SecHdrA").is_some() && t.find("SecFtrA").is_some(), "SurfaceSection dynamic header/footer")
+  debug_assert(t.find("rust").is_some() && t.find("pion").is_some(), "CodeBlock static and dynamic lang")
+  debug_assert(t.find("SpDynSide").is_some(), "SplitShell show_detail=false shows sidebar")
+  debug_assert(t.find("StaticLH").is_some() && t.find("StaticLF").is_some(), "List static header/footer")
+  debug_assert(t.find("ListHdrA").is_some() && t.find("ListFtrA").is_some(), "List dynamic header/footer")
+  debug_assert(t.find("RetryStatic").is_some() && t.find("UndoA").is_some(), "Toast static and dynamic action_label")
+  debug_assert(t.find("DismissStatic").is_some() && t.find("AbortA").is_some(), "Dialog static and dynamic cancel")
+
+  rem.set("DropB")
+  aria.set("AriaB")
+  cancel_txt.set("AbortB")
+  toast_act.set("UndoB")
+  sec_hdr.set("SecHdrB")
+  sec_ftr.set("SecFtrB")
+  lang_sig.set("wgsl")
+  show_det.set(true)
+  list_hdr.set("ListHdrB")
+  list_ftr.set("ListFtrB")
+  t.frame()
+  debug_assert(t.find("SecHdrB").is_some() && t.find("SecFtrB").is_some(), "SurfaceSection dynamic updated")
+  debug_assert(t.find("wgsl").is_some(), "CodeBlock dynamic lang updated")
+  debug_assert(t.find("SpDynDet").is_some(), "SplitShell show_detail=true shows detail")
+  debug_assert(t.find("ListHdrB").is_some() && t.find("ListFtrB").is_some(), "List dynamic header/footer updated")
+  debug_assert(t.find("UndoB").is_some(), "Toast dynamic action_label updated")
+  debug_assert(t.find("AbortB").is_some(), "Dialog dynamic cancel updated")
+  t.dispose()
+}
