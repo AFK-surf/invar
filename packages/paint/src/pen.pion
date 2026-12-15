@@ -1,0 +1,727 @@
+import "dmath"
+
+// Pure-Pion Canvas2D-style 2D path, gradient, and affine transform builder that discretizes into `Array[Shape]`.
+// Zero dependency on `ui`, `view`, or host backends: every shape produced renders identically across all hosts.
+
+///|
+/// 2×3 affine transform matrix:
+/// `x' = a * x + c * y + tx`
+/// `y' = b * x + d * y + ty`
+struct PenTransform {
+  a : Double
+  b : Double
+  c : Double
+  d : Double
+  tx : Double
+  ty : Double
+}
+
+///|
+/// Canvas2D-style 2D vector builder with a 2×3 affine transform stack, adaptive Bezier flattening,
+/// path primitives, solid/linear-gradient fills, and strokes.
+///
+/// Methods mutate the `Pen` in place and return `Unit` so drawing closures stay concise.
+/// Committed shapes are retrieved via `Pen::shapes()`.
+pub struct Pen {
+  priv committed : Array[Shape]
+  priv outlines : Array[(Array[Double], Bool)]
+  priv mut cur : Array[Double]
+  priv mut has_pt : Bool
+  priv mut need_move : Bool
+  priv mut cur_x : Double
+  priv mut cur_y : Double
+  priv mut sub_x0 : Double
+  priv mut sub_y0 : Double
+  priv mut xf : PenTransform
+  priv stack : Array[PenTransform]
+}
+
+///|
+fn pen_pi() -> Double {
+  Double::from_bits(0x400921fb54442d18L)
+}
+
+///|
+fn pen_finite(x : Double) -> Bool {
+  !dmath::is_nan(x) && !dmath::is_inf(x)
+}
+
+///|
+fn pen_transform_finite(m : PenTransform) -> Bool {
+  pen_finite(m.a) &&
+  pen_finite(m.b) &&
+  pen_finite(m.c) &&
+  pen_finite(m.d) &&
+  pen_finite(m.tx) &&
+  pen_finite(m.ty)
+}
+
+///|
+fn pen_identity() -> PenTransform {
+  PenTransform::{ a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }
+}
+
+///|
+/// Create an empty `Pen` with an identity transform and empty path.
+pub fn Pen::new() -> Pen {
+  Pen::{
+    committed: [],
+    outlines: [],
+    cur: [],
+    has_pt: false,
+    need_move: false,
+    cur_x: 0.0,
+    cur_y: 0.0,
+    sub_x0: 0.0,
+    sub_y0: 0.0,
+    xf: pen_identity(),
+    stack: [],
+  }
+}
+
+///|
+/// Return a copy of all committed `Shape` values emitted so far by `fill`, `fill_linear`, and `stroke`.
+pub fn Pen::shapes(self : Pen) -> Array[Shape] {
+  self.committed.copy()
+}
+
+///|
+fn Pen::apply(self : Pen, x : Double, y : Double) -> (Double, Double) {
+  let m = self.xf
+  (m.a * x + m.c * y + m.tx, m.b * x + m.d * y + m.ty)
+}
+
+///|
+fn Pen::max_scale(self : Pen) -> Double {
+  let m = self.xf
+  let sx = (m.a * m.a + m.b * m.b).sqrt()
+  let sy = (m.c * m.c + m.d * m.d).sqrt()
+  dmax(sx, sy)
+}
+
+///|
+fn Pen::rms_scale(self : Pen) -> Double {
+  let m = self.xf
+  (0.5 * (m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d)).sqrt()
+}
+
+///|
+/// Push the current 2×3 affine transform onto the transform stack.
+pub fn Pen::save(self : Pen) -> Unit {
+  self.stack.push(self.xf)
+}
+
+///|
+/// Pop the most recently saved 2×3 affine transform. Safe no-op when the stack is empty.
+pub fn Pen::restore(self : Pen) -> Unit {
+  if self.stack.is_empty() {
+    return
+  }
+  match self.stack.pop() {
+    Some(m) => self.xf = m
+    None => ()
+  }
+}
+
+///|
+/// Post-multiply the current transform by a translation `(dx, dy)`.
+pub fn Pen::translate(self : Pen, dx : Double, dy : Double) -> Unit {
+  if !pen_finite(dx) || !pen_finite(dy) {
+    return
+  }
+  let m = self.xf
+  let next = PenTransform::{
+    a: m.a,
+    b: m.b,
+    c: m.c,
+    d: m.d,
+    tx: m.a * dx + m.c * dy + m.tx,
+    ty: m.b * dx + m.d * dy + m.ty,
+  }
+  if pen_transform_finite(next) {
+    self.xf = next
+  }
+}
+
+///|
+/// Post-multiply the current transform by a scale `(sx, sy)`.
+pub fn Pen::scale(self : Pen, sx : Double, sy : Double) -> Unit {
+  if !pen_finite(sx) || !pen_finite(sy) {
+    return
+  }
+  let m = self.xf
+  let next = PenTransform::{
+    a: m.a * sx,
+    b: m.b * sx,
+    c: m.c * sy,
+    d: m.d * sy,
+    tx: m.tx,
+    ty: m.ty,
+  }
+  if pen_transform_finite(next) {
+    self.xf = next
+  }
+}
+
+///|
+/// Post-multiply the current transform by a clockwise rotation of `rad` radians (y-down screen coordinates).
+pub fn Pen::rotate(self : Pen, rad : Double) -> Unit {
+  if !pen_finite(rad) {
+    return
+  }
+  let cs = dmath::cos(rad)
+  let sn = dmath::sin(rad)
+  let m = self.xf
+  let next = PenTransform::{
+    a: m.a * cs + m.c * sn,
+    b: m.b * cs + m.d * sn,
+    c: -m.a * sn + m.c * cs,
+    d: -m.b * sn + m.d * cs,
+    tx: m.tx,
+    ty: m.ty,
+  }
+  if pen_transform_finite(next) {
+    self.xf = next
+  }
+}
+
+///|
+/// Clear the current uncommitted path (all subpaths and the current point).
+/// Previously committed shapes and the transform stack are preserved.
+pub fn Pen::begin(self : Pen) -> Unit {
+  self.outlines.clear()
+  self.cur = []
+  self.has_pt = false
+  self.need_move = false
+}
+
+///|
+fn Pen::flush_open(self : Pen) -> Unit {
+  if self.cur.length() >= 4 {
+    self.outlines.push((self.cur, false))
+  }
+  self.cur = []
+}
+
+///|
+fn Pen::ensure_subpath_started(self : Pen) -> Unit {
+  if self.need_move && self.has_pt {
+    self.cur = [self.cur_x, self.cur_y]
+    self.sub_x0 = self.cur_x
+    self.sub_y0 = self.cur_y
+    self.need_move = false
+  }
+}
+
+///|
+fn Pen::push_canvas_pt(self : Pen, x : Double, y : Double) -> Unit {
+  self.cur.push(x)
+  self.cur.push(y)
+  self.cur_x = x
+  self.cur_y = y
+}
+
+///|
+/// Start a new subpath at `(x, y)` transformed by the current matrix.
+pub fn Pen::move_to(self : Pen, x : Double, y : Double) -> Unit {
+  if !pen_finite(x) || !pen_finite(y) {
+    return
+  }
+  let (px, py) = self.apply(x, y)
+  if !pen_finite(px) || !pen_finite(py) {
+    return
+  }
+  self.flush_open()
+  self.cur = [px, py]
+  self.has_pt = true
+  self.need_move = false
+  self.cur_x = px
+  self.cur_y = py
+  self.sub_x0 = px
+  self.sub_y0 = py
+}
+
+///|
+/// Append a straight segment to `(x, y)`. Starts a new subpath if there is no current point.
+pub fn Pen::line_to(self : Pen, x : Double, y : Double) -> Unit {
+  if !pen_finite(x) || !pen_finite(y) {
+    return
+  }
+  if !self.has_pt {
+    self.move_to(x, y)
+    return
+  }
+  let (px, py) = self.apply(x, y)
+  if !pen_finite(px) || !pen_finite(py) {
+    return
+  }
+  self.ensure_subpath_started()
+  self.push_canvas_pt(px, py)
+}
+
+///|
+fn pen_mid(a : Double, b : Double) -> Double {
+  a * 0.5 + b * 0.5
+}
+
+///|
+fn pen_flatten_quad(
+  out : Array[Double],
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  x2 : Double,
+  y2 : Double,
+  depth : Int,
+) -> Unit {
+  // Exact quadratic midpoint deviation from chord: ||0.25 * P0 - 0.5 * P1 + 0.25 * P2|| <= 0.30pt (<= 0.35pt).
+  let dx = x0 * 0.25 + x2 * 0.25 - x1 * 0.5
+  let dy = y0 * 0.25 + y2 * 0.25 - y1 * 0.5
+  if depth >= 8 || dx * dx + dy * dy <= 0.09 {
+    out.push(x2)
+    out.push(y2)
+    return
+  }
+  let q0x = pen_mid(x0, x1)
+  let q0y = pen_mid(y0, y1)
+  let q1x = pen_mid(x1, x2)
+  let q1y = pen_mid(y1, y2)
+  let mx = pen_mid(q0x, q1x)
+  let my = pen_mid(q0y, q1y)
+  pen_flatten_quad(out, x0, y0, q0x, q0y, mx, my, depth + 1)
+  pen_flatten_quad(out, mx, my, q1x, q1y, x2, y2, depth + 1)
+}
+
+///|
+/// Append a quadratic Bezier curve with control point `(cx, cy)` and end point `(x, y)`,
+/// adaptively flattened in canvas space to flatness error `<= 0.30pt` (capped at 256 segments).
+pub fn Pen::quad_to(self : Pen, cx : Double, cy : Double, x : Double, y : Double) -> Unit {
+  if !pen_finite(cx) || !pen_finite(cy) || !pen_finite(x) || !pen_finite(y) {
+    return
+  }
+  if !self.has_pt {
+    self.move_to(cx, cy)
+    if !self.has_pt {
+      return
+    }
+  }
+  let x0 = self.cur_x
+  let y0 = self.cur_y
+  let (x1, y1) = self.apply(cx, cy)
+  let (x2, y2) = self.apply(x, y)
+  if !pen_finite(x1) || !pen_finite(y1) || !pen_finite(x2) || !pen_finite(y2) {
+    return
+  }
+  self.ensure_subpath_started()
+  pen_flatten_quad(self.cur, x0, y0, x1, y1, x2, y2, 0)
+  self.cur_x = x2
+  self.cur_y = y2
+}
+
+///|
+fn pen_flatten_cubic(
+  out : Array[Double],
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  x2 : Double,
+  y2 : Double,
+  x3 : Double,
+  y3 : Double,
+  depth : Int,
+) -> Unit {
+  // Exact upper bound: ||B(t) - L(t)|| <= max(||0.75*P1 - 0.5*P0 - 0.25*P3||, ||0.75*P2 - 0.5*P3 - 0.25*P0||).
+  // For tolerance 0.30pt (<= 0.35pt): 0.30^2 = 0.09.
+  let d1x = x1 * 0.75 - x0 * 0.5 - x3 * 0.25
+  let d1y = y1 * 0.75 - y0 * 0.5 - y3 * 0.25
+  let d2x = x2 * 0.75 - x3 * 0.5 - x0 * 0.25
+  let d2y = y2 * 0.75 - y3 * 0.5 - y0 * 0.25
+  let err = dmax(d1x * d1x + d1y * d1y, d2x * d2x + d2y * d2y)
+  if depth >= 8 || err <= 0.09 {
+    out.push(x3)
+    out.push(y3)
+    return
+  }
+  let p01x = pen_mid(x0, x1)
+  let p01y = pen_mid(y0, y1)
+  let p12x = pen_mid(x1, x2)
+  let p12y = pen_mid(y1, y2)
+  let p23x = pen_mid(x2, x3)
+  let p23y = pen_mid(y2, y3)
+  let q0x = pen_mid(p01x, p12x)
+  let q0y = pen_mid(p01y, p12y)
+  let q1x = pen_mid(p12x, p23x)
+  let q1y = pen_mid(p12y, p23y)
+  let mx = pen_mid(q0x, q1x)
+  let my = pen_mid(q0y, q1y)
+  pen_flatten_cubic(out, x0, y0, p01x, p01y, q0x, q0y, mx, my, depth + 1)
+  pen_flatten_cubic(out, mx, my, q1x, q1y, p23x, p23y, x3, y3, depth + 1)
+}
+
+///|
+/// Append a cubic Bezier curve with control points `(c1x, c1y)`, `(c2x, c2y)` and end point `(x, y)`,
+/// adaptively flattened in canvas space to flatness error `<= 0.30pt` (capped at 256 segments).
+pub fn Pen::cubic_to(
+  self : Pen,
+  c1x : Double,
+  c1y : Double,
+  c2x : Double,
+  c2y : Double,
+  x : Double,
+  y : Double,
+) -> Unit {
+  if !pen_finite(c1x) || !pen_finite(c1y) || !pen_finite(c2x) || !pen_finite(c2y) || !pen_finite(x) || !pen_finite(y) {
+    return
+  }
+  if !self.has_pt {
+    self.move_to(c1x, c1y)
+    if !self.has_pt {
+      return
+    }
+  }
+  let x0 = self.cur_x
+  let y0 = self.cur_y
+  let (x1, y1) = self.apply(c1x, c1y)
+  let (x2, y2) = self.apply(c2x, c2y)
+  let (x3, y3) = self.apply(x, y)
+  if !pen_finite(x1) || !pen_finite(y1) || !pen_finite(x2) || !pen_finite(y2) || !pen_finite(x3) || !pen_finite(y3) {
+    return
+  }
+  self.ensure_subpath_started()
+  pen_flatten_cubic(self.cur, x0, y0, x1, y1, x2, y2, x3, y3, 0)
+  self.cur_x = x3
+  self.cur_y = y3
+}
+
+///|
+/// Append a circular arc centered at `(cx, cy)` with radius `r`, from `start_rad` to `end_rad`
+/// (clockwise in y-down coordinates unless `ccw=true`). Connects from the current point with a straight
+/// segment if a subpath is open, or starts a new subpath at the arc start point.
+/// Safe no-op if `r <= 0` or any argument is non-finite.
+pub fn Pen::arc(
+  self : Pen,
+  cx : Double,
+  cy : Double,
+  r : Double,
+  start_rad : Double,
+  end_rad : Double,
+  ccw~ : Bool = false,
+) -> Unit {
+  if !pen_finite(cx) || !pen_finite(cy) || !pen_finite(r) || !pen_finite(start_rad) || !pen_finite(end_rad) || r <= 0.0 {
+    return
+  }
+  let two_pi = 2.0 * pen_pi()
+  let delta = end_rad - start_rad
+  let sweep = if !ccw {
+    if delta >= two_pi {
+      two_pi
+    } else if delta < 0.0 {
+      let k = (-delta / two_pi).ceil()
+      let s = delta + k * two_pi
+      if s <= 0.0 { two_pi } else { s }
+    } else {
+      delta
+    }
+  } else {
+    if -delta >= two_pi {
+      -two_pi
+    } else if delta > 0.0 {
+      let k = (delta / two_pi).ceil()
+      let s = delta - k * two_pi
+      if s >= 0.0 { -two_pi } else { s }
+    } else {
+      delta
+    }
+  }
+  let (sx, sy) = self.apply(cx + r * dmath::cos(start_rad), cy + r * dmath::sin(start_rad))
+  if !pen_finite(sx) || !pen_finite(sy) {
+    return
+  }
+  if !self.has_pt {
+    self.flush_open()
+    self.cur = [sx, sy]
+    self.has_pt = true
+    self.need_move = false
+    self.cur_x = sx
+    self.cur_y = sy
+    self.sub_x0 = sx
+    self.sub_y0 = sy
+  } else {
+    self.ensure_subpath_started()
+    if (sx - self.cur_x).abs() > 1.0e-9 || (sy - self.cur_y).abs() > 1.0e-9 {
+      self.push_canvas_pt(sx, sy)
+    }
+  }
+  let abs_sweep = sweep.abs()
+  if abs_sweep <= 1.0e-12 {
+    return
+  }
+  let eff_r = r * dmax(self.max_scale(), 1.0e-6)
+  let step = (8.0 * 0.25 / dmax(eff_r, 0.25)).sqrt()
+  let mut n = if !pen_finite(step) || step <= 0.0 { 512 } else { (abs_sweep / step).ceil().to_int() }
+  let min_n = if abs_sweep > pen_pi() { 8 } else { 1 }
+  if n < min_n {
+    n = min_n
+  }
+  if n > 512 {
+    n = 512
+  }
+  for i in 1..=n {
+    let a = start_rad + sweep * i.to_double() / n.to_double()
+    let (px, py) = self.apply(cx + r * dmath::cos(a), cy + r * dmath::sin(a))
+    if pen_finite(px) && pen_finite(py) {
+      self.push_canvas_pt(px, py)
+    }
+  }
+}
+
+///|
+/// Close the current subpath back to its starting point. Safe no-op if no subpath is open.
+pub fn Pen::close(self : Pen) -> Unit {
+  if self.cur.length() >= 4 {
+    self.outlines.push((self.cur, true))
+    self.cur = []
+    self.cur_x = self.sub_x0
+    self.cur_y = self.sub_y0
+    self.has_pt = true
+    self.need_move = true
+  } else if !self.cur.is_empty() {
+    self.cur = []
+    self.need_move = true
+  }
+}
+
+///|
+/// Append a closed axis-aligned rectangle `(x, y, w, h)` as an independent subpath.
+/// Safe no-op if `w <= 0`, `h <= 0`, or any argument is non-finite.
+pub fn Pen::rect(self : Pen, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  if !pen_finite(x) || !pen_finite(y) || !pen_finite(w) || !pen_finite(h) || w <= 0.0 || h <= 0.0 {
+    return
+  }
+  self.move_to(x, y)
+  self.line_to(x + w, y)
+  self.line_to(x + w, y + h)
+  self.line_to(x, y + h)
+  self.close()
+}
+
+///|
+/// Append a closed rounded rectangle `(x, y, w, h)` with corner radius `r` clamped to `[0, min(w, h) / 2]`.
+/// Safe no-op if `w <= 0`, `h <= 0`, or position/size is non-finite.
+pub fn Pen::round_rect(self : Pen, x : Double, y : Double, w : Double, h : Double, r : Double) -> Unit {
+  if !pen_finite(x) || !pen_finite(y) || !pen_finite(w) || !pen_finite(h) || w <= 0.0 || h <= 0.0 {
+    return
+  }
+  let rr = if pen_finite(r) { dclamp(r, 0.0, dmin(w, h) * 0.5) } else { 0.0 }
+  if rr <= 0.0 {
+    self.rect(x, y, w, h)
+    return
+  }
+  let pi = pen_pi()
+  let half_pi = pi * 0.5
+  self.move_to(x + rr, y)
+  self.line_to(x + w - rr, y)
+  self.arc(x + w - rr, y + rr, rr, -half_pi, 0.0)
+  self.line_to(x + w, y + h - rr)
+  self.arc(x + w - rr, y + h - rr, rr, 0.0, half_pi)
+  self.line_to(x + rr, y + h)
+  self.arc(x + rr, y + h - rr, rr, half_pi, pi)
+  self.line_to(x, y + rr)
+  self.arc(x + rr, y + rr, rr, pi, 1.5 * pi)
+  self.close()
+  // Align with HTML Canvas2D roundRect step 14: start a new subpath at the top-left corner `(x, y)`.
+  let (ox, oy) = self.apply(x, y)
+  if pen_finite(ox) && pen_finite(oy) {
+    self.cur_x = ox
+    self.cur_y = oy
+    self.sub_x0 = ox
+    self.sub_y0 = oy
+    self.has_pt = true
+    self.need_move = true
+  }
+}
+
+///|
+/// Append a closed ellipse centered at `(cx, cy)` with radii `(rx, ry)` as an independent subpath.
+/// Safe no-op if `rx <= 0`, `ry <= 0`, or any argument is non-finite.
+pub fn Pen::ellipse(self : Pen, cx : Double, cy : Double, rx : Double, ry : Double) -> Unit {
+  if !pen_finite(cx) || !pen_finite(cy) || !pen_finite(rx) || !pen_finite(ry) || rx <= 0.0 || ry <= 0.0 {
+    return
+  }
+  let two_pi = 2.0 * pen_pi()
+  let eff_r = dmax(rx, ry) * dmax(self.max_scale(), 1.0e-6)
+  let step = (8.0 * 0.25 / dmax(eff_r, 0.25)).sqrt()
+  let mut n = if !pen_finite(step) || step <= 0.0 { 512 } else { (two_pi / step).ceil().to_int() }
+  if n < 12 {
+    n = 12
+  }
+  if n > 512 {
+    n = 512
+  }
+  let pts : Array[Double] = []
+  for i in 0..<n {
+    let a = two_pi * i.to_double() / n.to_double()
+    let (px, py) = self.apply(cx + rx * dmath::cos(a), cy + ry * dmath::sin(a))
+    if !pen_finite(px) || !pen_finite(py) {
+      return
+    }
+    pts.push(px)
+    pts.push(py)
+  }
+  self.flush_open()
+  self.outlines.push((pts, true))
+  self.cur = []
+  self.cur_x = pts[0]
+  self.cur_y = pts[1]
+  self.sub_x0 = pts[0]
+  self.sub_y0 = pts[1]
+  self.has_pt = true
+  self.need_move = true
+}
+
+///|
+/// Append a closed circle centered at `(cx, cy)` with radius `r` as an independent subpath.
+/// Safe no-op if `r <= 0` or any argument is non-finite.
+pub fn Pen::circle(self : Pen, cx : Double, cy : Double, r : Double) -> Unit {
+  self.ellipse(cx, cy, r, r)
+}
+
+///|
+fn Pen::snapshot_outlines(self : Pen) -> Array[(Array[Double], Bool)] {
+  let out : Array[(Array[Double], Bool)] = []
+  for sub in self.outlines {
+    if sub.0.length() >= 4 {
+      out.push((sub.0.copy(), sub.1))
+    }
+  }
+  if self.cur.length() >= 4 {
+    out.push((self.cur.copy(), false))
+  }
+  out
+}
+
+///|
+/// Fill the current path with solid `color` (RRGGBBAA), without clearing the current path so a
+/// subsequent `stroke` can outline the same geometry. Safe no-op on empty path or `color == 0L`.
+pub fn Pen::fill(self : Pen, color : Int64, even_odd~ : Bool = false) -> Unit {
+  if color == 0L {
+    return
+  }
+  let subs = self.snapshot_outlines()
+  if subs.is_empty() {
+    return
+  }
+  self.committed.push(shape_of(subs, fill=color, even_odd=even_odd))
+}
+
+///|
+/// Fill the current path with a linear gradient directed from `(x0, y0)` to `(x1, y1)` in current
+/// user coordinates (transformed by the active affine matrix).
+///
+/// `Shape::fill_gradient` uses the GPU 2-stop `LinearGradient` (`angle`, `from`, `to`):
+/// - `stops` empty: safe no-op.
+/// - 1 stop or degenerate gradient vector: emits a solid fill with that stop's color.
+/// - 2+ stops: maps the lowest-offset stop to `from`, the highest-offset stop to `to`, and the
+///   transformed direction `(gx1 - gx0, gy1 - gy0)` to its CSS angle in degrees (`0` = up, `90` = right, `180` = down).
+///
+/// Preserves the current path so a subsequent `stroke` can outline the same geometry.
+pub fn Pen::fill_linear(
+  self : Pen,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  stops : Array[(Double, Int64)],
+  even_odd~ : Bool = false,
+) -> Unit {
+  if stops.is_empty() || !pen_finite(x0) || !pen_finite(y0) || !pen_finite(x1) || !pen_finite(y1) {
+    return
+  }
+  let subs = self.snapshot_outlines()
+  if subs.is_empty() {
+    return
+  }
+  let mut valid_count = 0
+  let mut min_t = 0.0
+  let mut from_col = 0L
+  let mut max_t = 0.0
+  let mut to_col = 0L
+  for s in stops {
+    if !pen_finite(s.0) {
+      continue
+    }
+    if valid_count == 0 {
+      min_t = s.0
+      from_col = s.1
+      max_t = s.0
+      to_col = s.1
+    } else {
+      if s.0 < min_t {
+        min_t = s.0
+        from_col = s.1
+      }
+      if s.0 >= max_t {
+        max_t = s.0
+        to_col = s.1
+      }
+    }
+    valid_count = valid_count + 1
+  }
+  if valid_count == 0 {
+    return
+  }
+  if valid_count == 1 || from_col == to_col {
+    if from_col != 0L {
+      self.committed.push(shape_of(subs, fill=from_col, even_odd=even_odd))
+    }
+    return
+  }
+  // Transform the direction vector by the linear 2×2 part directly so large translations never cancel precision.
+  let mut ux = x1 - x0
+  let mut uy = y1 - y0
+  if !pen_finite(ux) || !pen_finite(uy) {
+    ux = x1 * 0.5 - x0 * 0.5
+    uy = y1 * 0.5 - y0 * 0.5
+  }
+  let m = self.xf
+  let dx = m.a * ux + m.c * uy
+  let dy = m.b * ux + m.d * uy
+  if !pen_finite(dx) || !pen_finite(dy) {
+    return
+  }
+  let mag = dmax(dx.abs(), dy.abs())
+  if mag <= 1.0e-6 {
+    if from_col != 0L {
+      self.committed.push(shape_of(subs, fill=from_col, even_odd=even_odd))
+    }
+    return
+  }
+  let mut deg = dmath::atan2(dx, -dy) * 180.0 / pen_pi()
+  if deg < 0.0 {
+    deg = deg + 360.0
+  }
+  let grad = linear_gradient(from=from_col, to=to_col, angle=deg)
+  self.committed.push(shape_of(subs, fill_gradient=Some(grad), even_odd=even_odd))
+}
+
+///|
+/// Stroke the current path with `color` (RRGGBBAA) and logical stroke `width`.
+/// `width` is scaled by the RMS scale factor of the current affine matrix (`|s|` under uniform
+/// `scale(s, s)`, `1.0` under pure rotation/translation).
+/// Preserves the current path. Safe no-op on empty path, `color == 0L`, or `width <= 0`.
+pub fn Pen::stroke(self : Pen, color : Int64, width~ : Double = 1.0) -> Unit {
+  if color == 0L || !pen_finite(width) || width <= 0.0 {
+    return
+  }
+  let scaled_w = width * self.rms_scale()
+  if !pen_finite(scaled_w) || scaled_w <= 0.0 {
+    return
+  }
+  let subs = self.snapshot_outlines()
+  if subs.is_empty() {
+    return
+  }
+  self.committed.push(shape_of(subs, stroke=color, width=scaled_w))
+}
