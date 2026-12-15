@@ -155,7 +155,7 @@ test "emit_text_line: one line of glyphs matches the glyph-at-a-time loop in all
       }
     }
   }
-  etf_check(ascii.line_start.length() == 1 && cjk.line_start.length() == 1, "one line each")
+  etf_check(ascii.line_count() == 1 && cjk.line_count() == 1, "one line each")
   // who drew what kept, as a Tester checking contrast keeps it
   inst_owners.track = true
   inst_owners.tree_painting_at = 7
@@ -262,7 +262,7 @@ test "emit_text_line: glyph looks, spans, glass ink, halos, zoom, cut-outs and w
   etf_check(!etf_same_ints(cut.slots, plain.slots), "cut-out written into its glyphs")
   // (wrapped: its second line below its first)
   let wrapped = layout_text("Hello world again and again", 15.0, 400, 60.0, true)
-  etf_check(wrapped.line_start.length() > 1, "wrapped onto lines")
+  etf_check(wrapped.line_count() > 1, "wrapped onto lines")
   let w_fast = etf_emit(wrapped, 5.0, 20.0, 0x223344FFL, 1.0)
   let w_slow = etf_emit(wrapped, 5.0, 20.0, 0x223344FFL, 1.0, general=true)
   etf_check(etf_same_ints(w_fast.slots, w_slow.slots), "wrapped drawn by the loop")

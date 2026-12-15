@@ -1,0 +1,350 @@
+// TextCache's compact shapes and one-line layouts (Shaped's shaped_unit / ASCII `cu`, default_shaped_extra; TextLayout's
+// default_tl_lines): each read as the arrays it leaves out would have read, and every path that needs them given them.
+
+///|
+/// Each line's first cluster, as an array.
+fn TextLayout::line_start_all(self : TextLayout) -> Array[Int] {
+  self.line_starts_mapped(fn(c) { c })
+}
+
+///|
+/// The cluster after each line's last, as an array.
+fn TextLayout::line_end_all(self : TextLayout) -> Array[Int] {
+  self.line_ends_mapped(fn(c) { c })
+}
+
+///|
+/// Each line's width, as an array.
+fn TextLayout::line_w_all(self : TextLayout) -> Array[Double] {
+  let out = []
+  for l in 0..<self.line_count() {
+    out.push(self.line_w_of(l))
+  }
+  out
+}
+
+///|
+/// Each cluster's line, as an array.
+fn TextLayout::line_of_all(self : TextLayout) -> Array[Int] {
+  let out = []
+  for c in 0..<self.shaped.count() {
+    out.push(self.line_of_at(c))
+  }
+  out
+}
+
+///|
+fn tcc_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("text_cache_compact_test: " + msg)
+  }
+}
+
+///|
+fn tcc_bits(x : Double) -> Int64 {
+  x.reinterpret_as_int64()
+}
+
+///|
+/// `tl` held to the lines break_text_lines makes of its shape (laid out anew, every array made), bit for bit: its line
+/// count, each line's ends and width, each cluster's line and x, its width, and its glyph pens.
+fn tcc_same_as_lines(tag : String, tl : TextLayout, text : String, max_w : Double, wrap : Bool, indent~ : Double = 0.0, set~ : Array[WordsSet] = empty_words_set) -> Unit {
+  let s = tl.shaped
+  let n = s.count()
+  let xs = Array::make(n, 0.0)
+  let line_of = Array::make(n, 0)
+  let ls : Array[Int] = []
+  let le : Array[Int] = []
+  let lw : Array[Double] = []
+  let leads : Array[Double] = if wrap && !s.extra.lead.is_empty() && s.bidi() is Option::None { [] } else { empty_shape_doubles }
+  let lines = break_text_lines(s, text, max_w, indent, set, wrap, true, xs, line_of, leads, ls, le, lw)
+  let mut w = 0.0
+  for v in lw {
+    if v > w {
+      w = v
+    }
+  }
+  tcc_check(tl.line_count() == lines, tag + ": lines \{tl.line_count()} vs \{lines}")
+  for l in 0..<lines {
+    tcc_check(tl.line_start_of(l) == ls[l] && tl.line_end_of(l) == le[l], tag + ": line \{l}'s clusters")
+    tcc_check(tcc_bits(tl.line_w_of(l)) == tcc_bits(lw[l]), tag + ": line \{l}'s width \{tl.line_w_of(l)} vs \{lw[l]}")
+  }
+  tcc_check(tcc_bits(tl.w) == tcc_bits(w), tag + ": width \{tl.w} vs \{w}")
+  if s.bidi() is Option::None {
+    let mut x_cur = 0.0
+    let summed = tl.xs_raw.is_empty()
+    for c in 0..<n {
+      tcc_check(tl.line_of_at(c) == line_of[c], tag + ": cluster \{c}'s line")
+      tcc_check(tcc_bits(tl.x_at(c)) == tcc_bits(xs[c]), tag + ": cluster \{c}'s x \{tl.x_at(c)} vs \{xs[c]}")
+      if summed {
+        tcc_check(tcc_bits(x_cur) == tcc_bits(xs[c]), tag + ": cluster \{c}'s x added up")
+        x_cur = x_cur + s.adv[c]
+      }
+      tcc_check(tcc_bits(tl.adv_at(c)) == tcc_bits(s.adv[c] - sparse_at(leads, c)), tag + ": cluster \{c}'s cell")
+      tcc_check(
+        tcc_bits(tl.pen_x(c)) == tcc_bits(xs[c] + s.extra.pad + s.shift_at(c) - sparse_at(leads, c)),
+        tag + ": cluster \{c}'s pen",
+      )
+    }
+  }
+}
+
+///|
+/// Words laid out anew (nothing kept from before) at `max_w`, held to break_text_lines' lines; whether they came to one
+/// line kept in no array.
+fn tcc_lay(tag : String, text : String, max_w : Double, wrap : Bool, indent~ : Double = 0.0, set~ : Array[WordsSet] = empty_words_set) -> TextLayout {
+  clear_shapes()
+  let tl = layout_text(text, 15.0, 400, max_w, wrap, indent=indent, set=set)
+  tcc_same_as_lines(tag, tl, text, max_w, wrap, indent=indent, set=set)
+  tl
+}
+
+///|
+test "compact shapes: ASCII and CJK clusters one unit each keep no starts or lens, ASCII no first units either" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  clear_shapes()
+  let ascii = shape("Customer 12 Acme Corp", 15.0, 400)
+  tcc_check(ascii.unit() && ascii.starts_raw.is_empty() && ascii.lens_raw.is_empty(), "ASCII: no starts or lens")
+  tcc_check(ascii.cu_raw.is_empty(), "ASCII: no first units")
+  tcc_check(physical_equal(ascii.extra, default_shaped_extra), "ASCII: the shared extra")
+  for c in 0..<ascii.count() {
+    tcc_check(ascii.start_at(c) == c && ascii.len_at(c) == 1, "ASCII cluster \{c} at \{c}")
+    tcc_check(ascii.cu_at(c) == "Customer 12 Acme Corp".code_unit_at(c), "ASCII cluster \{c}'s unit")
+  }
+  let cjk = shape("中文排版测试", 15.0, 400)
+  tcc_check(cjk.unit() && cjk.starts_raw.is_empty() && cjk.lens_raw.is_empty(), "CJK: no starts or lens")
+  tcc_check(cjk.cu_raw.length() == cjk.count(), "CJK: its first units kept")
+  for c in 0..<cjk.count() {
+    tcc_check(cjk.cu_at(c) == utf16::code_unit_at("中文排版测试", c).to_int(), "CJK cluster \{c}'s unit")
+  }
+  // (each cluster of more than one unit, or not where its index is: every array kept)
+  for s in ["ok 😀 go", "e\u{0301}tude", "x\u{FE0F}y", "👍🏽 fine"] {
+    let sh = shape(s, 15.0, 400)
+    tcc_check(!sh.unit() && sh.starts_raw.length() == sh.count() && sh.lens_raw.length() == sh.count(), utf16::debug_quote(s) + ": starts and lens kept")
+    tcc_check(sh.cu_raw.length() == sh.count(), utf16::debug_quote(s) + ": first units kept")
+    let mut at = 0
+    for c in 0..<sh.count() {
+      tcc_check(sh.start_at(c) == at, utf16::debug_quote(s) + ": cluster \{c} where the last ended")
+      at = at + sh.len_at(c)
+    }
+    tcc_check(at == utf16::len(s), utf16::debug_quote(s) + ": the clusters cover it")
+  }
+  // (letter spacing: its pad in an extra of its own, the shared one's +0.0)
+  let spaced = shape("abc", 15.0, 400, spacing=2.0)
+  tcc_check(!physical_equal(spaced.extra, default_shaped_extra) && spaced.extra.pad == 1.0, "spaced: its own pad")
+  tcc_check(default_shaped_extra.pad.reinterpret_as_int64() == 0L, "the shared pad +0.0")
+  // (a ligature: its second letter drawn with its first, each still one unit where it was)
+  let lig = shape("a\u{E000}b", 15.0, 400)
+  tcc_check(lig.unit() && lig.count() == 3 && lig.keys[1] == -1 && lig.adv[0] == lig.adv[1], "a ligature: one unit each")
+  // (the empty words: nothing, a line of none)
+  let empty = tcc_lay("empty", "", 100.0, true)
+  tcc_check(empty.shaped.count() == 0 && empty.single() && empty.line_count() == 1 && empty.w == 0.0, "empty: one line of none")
+  tcc_check(empty.line_start_of(0) == 0 && empty.line_end_of(0) == 0 && empty.line_w_of(0) == 0.0, "empty: its line")
+  t.dispose()
+}
+
+///|
+test "compact shapes: right to left words keep every array, and are laid out, hit and selected as before" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  clear_shapes()
+  for s in ["abc שלום (x) def", "שלום עולם"] {
+    let sh = shape(s, 15.0, 400)
+    tcc_check(sh.bidi() is Some(_), utf16::debug_quote(s) + ": levels")
+    tcc_check(!sh.unit() && sh.starts_raw.length() == sh.count() && sh.cu_raw.length() == sh.count(), utf16::debug_quote(s) + ": arrays kept")
+    let tl = layout_text(s, 15.0, 400, 1.0e9, false)
+    tcc_check(!tl.single() && tl.xs_raw.length() == sh.count() && tl.lv().length() == sh.count(), utf16::debug_quote(s) + ": lines and levels kept")
+    // (each offset's caret and the offset at it: as the arrays read them)
+    for off in 0..=utf16::len(s) {
+      let (x, line) = tl.caret(off)
+      tcc_check(line == 0, "one line")
+      let back = tl.offset_at(x, tl.line_h / 2.0)
+      tcc_check(back >= 0 && back <= utf16::len(s), "an offset back")
+    }
+    let spans = text::visual_selection_spans(sh.starts_all(), sh.adv, tl.xs_all(), tl.lv(), sh.cu_all(), 0, sh.count(), 0, utf16::len(s))
+    tcc_check(!spans.is_empty(), utf16::debug_quote(s) + ": selected")
+  }
+  // (and words read right to left as a paragraph: View::dir)
+  let rtl = shape("abc", 15.0, 400, rtl=true)
+  tcc_check(rtl.bidi() is Some(_) && rtl.starts_raw.length() == 3 && rtl.cu_raw.length() == 3, "rtl paragraph: arrays kept")
+  t.dispose()
+}
+
+///|
+test "single-line layouts keep no arrays and read as break_text_lines' lines, bit for bit, every width, wrap or not" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  let texts = ["#10247", "Customer 47 Acme Corp", "$3713.19", "Hello  ", " lead", "中文排版测试", "Eng 中文 mix", "a b c d e f"]
+  for s in texts {
+    let whole = tcc_lay(utf16::debug_quote(s) + " unwrapped", s, 1.0e9, false)
+    tcc_check(whole.single() && whole.xs_raw.is_empty(), utf16::debug_quote(s) + ": one line kept in no array")
+    tcc_check(physical_equal(whole.lines, default_tl_lines), utf16::debug_quote(s) + ": the shared lines")
+    let full = whole.w
+    // (exactly as wide as it, a hair over, a hair under, at the edge break_text_lines measures by, and narrower)
+    for max_w in [full, full + 1.0, full - 0.01, full - 0.0100001, full - 0.009, full / 2.0, 1.0, 0.0] {
+      let tl = tcc_lay(utf16::debug_quote(s) + " in \{max_w}", s, max_w, true)
+      tcc_check(tl.single() == (tl.line_count() == 1 && tl.w > 0.0), utf16::debug_quote(s) + " in \{max_w}: no arrays iff one line")
+      let narrow = tcc_lay(utf16::debug_quote(s) + " unwrapped in \{max_w}", s, max_w, false)
+      tcc_check(narrow.single(), utf16::debug_quote(s) + ": not wrapped, one line")
+    }
+  }
+  // (one cluster wider than the room: it alone on its line, as break_text_lines leaves it)
+  let lone = tcc_lay("one cluster", "W", 1.0, true)
+  tcc_check(lone.single(), "one cluster on its line")
+  t.dispose()
+}
+
+///|
+test "words with a line break, set with an indent or in stretches of their own keep their lines in arrays" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  for s in ["abc\n", "abc\ndef", "abc\r\ndef", "a\u{2028}b", "x\u{0085}y", "\n"] {
+    let tl = tcc_lay(utf16::debug_quote(s), s, 1.0e9, true)
+    tcc_check(tl.shaped.has_nl() && !tl.single(), utf16::debug_quote(s) + ": lines in arrays")
+  }
+  let trailing = tcc_lay("abc\\n", "abc\n", 1.0e9, true)
+  tcc_check(trailing.line_count() == 2, "a line break at the end: a line after it")
+  let indented = tcc_lay("indent", "Customer 47", 1.0e9, true, indent=5.0)
+  tcc_check(!indented.single() && indented.x_at(0) == 5.0, "an indent: its lines in arrays")
+  let set = [WordsSet::{ from: 0, to: 3, weight: 700, style: 0, color: 0L, ground: 0L, strike: false, leads: false }]
+  let bold = tcc_lay("stretch", "Bold words", 1.0e9, true, set=set)
+  tcc_check(!bold.single(), "stretches of their own: lines in arrays")
+  t.dispose()
+}
+
+///|
+test "Chinese and Japanese words' spacing: what a line's end and a wrapped line's start leave out, as before" {
+  let t = edges_spaced()
+  for s in ["你好world", "测试（括号）abc", "通过。PR", "「引用」测试文字", "中文English混排，测试。"] {
+    let sh = shape(s, 15.0, 400)
+    let whole = tcc_lay(utf16::debug_quote(s), s, 1.0e9, true)
+    let full = whole.w
+    let mut x = 0.0
+    for c in 0..<sh.count() {
+      x = x + sh.adv[c]
+    }
+    for max_w in [1.0e9, full, x, x - 0.01, x - 1.0, full - 0.5, full / 2.0, 30.0, 10.0] {
+      tcc_lay(utf16::debug_quote(s) + " in \{max_w}", s, max_w, true) |> ignore
+    }
+  }
+  // (a closing mark's empty half left out where it ends the one line it fits only so)
+  let s = "测试（括号）"
+  let full = tcc_lay("closing", s, 1.0e9, true)
+  let mut sum = 0.0
+  for a in full.shaped.adv {
+    sum = sum + a
+  }
+  let tight = tcc_lay("closing tight", s, sum - 0.5, true)
+  tcc_check(tight.single() && tight.w < sum, "fits only without its last mark's empty half: \{tight.w} of \{sum}")
+  t.dispose()
+}
+
+///|
+test "kept layouts: the first on the shape itself, two more in an array made then, least recently used let go" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  clear_shapes()
+  let s = "Customer 47 Acme Corp"
+  let a = layout_text(s, 15.0, 400, 1.0e9, false, line=20.0)
+  let sh = a.shaped
+  tcc_check(sh.lay_count() == 1 && physical_equal(sh.lays_more, empty_kept_lays), "one kept, no array")
+  tcc_check(physical_equal(layout_text(s, 15.0, 400, 1.0e9, false, line=20.0), a), "found again")
+  let b = layout_text(s, 15.0, 400, 1.0e9, false, line=21.0)
+  let c = layout_text(s, 15.0, 400, 1.0e9, false, line=22.0)
+  tcc_check(sh.lay_count() == 3 && !physical_equal(sh.lays_more, empty_kept_lays), "three kept")
+  tcc_check(physical_equal(sh.lay_at(0).lay, c) && physical_equal(sh.lay_at(1).lay, b) && physical_equal(sh.lay_at(2).lay, a), "most recent first")
+  // (the oldest found again: first again, the others after it in their order)
+  tcc_check(physical_equal(layout_text(s, 15.0, 400, 1.0e9, false, line=20.0), a), "the oldest found again")
+  tcc_check(physical_equal(sh.lay_at(0).lay, a) && physical_equal(sh.lay_at(1).lay, c) && physical_equal(sh.lay_at(2).lay, b), "made the most recent")
+  // (a fourth: the least recently used let go)
+  let d = layout_text(s, 15.0, 400, 1.0e9, false, line=23.0)
+  tcc_check(sh.lay_count() == 3 && physical_equal(sh.lay_at(0).lay, d) && physical_equal(sh.lay_at(1).lay, a) && physical_equal(sh.lay_at(2).lay, c), "the least recent let go")
+  tcc_check(!physical_equal(layout_text(s, 15.0, 400, 1.0e9, false, line=21.0), b), "the one let go made anew")
+  // (each kept with its trim, wrap and what was drawn ahead, packed)
+  let k = sh.lay_at(0)
+  tcc_check(k.wrap() == false && k.trim() == false && k.line == 21.0, "its flags")
+  k.set_ahead(3.5, true, -7)
+  tcc_check(k.ahead_known() && k.ahead_zoomed() && k.ahead_moves() == -7 && k.ahead_ox == 3.5 && !k.wrap() && !k.trim(), "drawn ahead, packed")
+  let w = layout_text(s, 15.0, 400, 300.0, true, trim=true)
+  tcc_check(sh.lay_at(0).wrap() && sh.lay_at(0).trim() && physical_equal(sh.lay_at(0).lay, w), "wrapped and trimmed kept apart")
+  // (let go: none kept, no array, the shared one never written; its slot of TextCache's lay0 columns let go of what it
+  // kept and taken by the next shape that keeps a layout)
+  let slot = sh.lay0_id
+  sh.clear_lays()
+  tcc_check(sh.lay0_id == -1 && physical_equal(text_cache.lay0s.tl[slot], empty_text_layout), "its slot let go")
+  let other = layout_text("Another 9 Acme", 15.0, 400, 1.0e9, false)
+  tcc_check(other.shaped.lay0_id == slot && physical_equal(text_cache.lay0s.tl[slot], other), "the slot taken again")
+  tcc_check(empty_text_layout.shaped.lay0_id == -1 && no_lay0s.tl.is_empty(), "the sentinels unwritten")
+  tcc_check(sh.lay_count() == 0 && physical_equal(sh.lays_more, empty_kept_lays) && empty_kept_lays.is_empty(), "let go")
+  layout_text(s, 15.0, 400, 1.0e9, false, line=30.0) |> ignore
+  tcc_check(sh.lay_count() == 1 && physical_equal(sh.lays_more, empty_kept_lays), "one kept again")
+  t.dispose()
+}
+
+///|
+test "shared sentinels are never written: a shape's line breaks and a layout's x kept in its own" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  clear_shapes()
+  let s = "Customer 47 Acme Corp"
+  let sh = shape(s, 15.0, 400)
+  tcc_check(physical_equal(sh.extra, default_shaped_extra), "shared extra")
+  let brk = sh.breaks(s)
+  tcc_check(!physical_equal(sh.extra, default_shaped_extra) && physical_equal(sh.extra.brk, brk), "its own extra")
+  tcc_check(default_shaped_extra.brk.is_empty() && default_shaped_extra.trail.is_empty(), "the shared extra unwritten")
+  tcc_check(physical_equal(sh.breaks(s), brk), "line breaks computed once")
+  let other = shape("Acme Corp 47", 15.0, 400)
+  tcc_check(physical_equal(other.extra, default_shaped_extra), "another shape still shares it")
+  let tl = layout_text("Order 12", 15.0, 400, 1.0e9, false)
+  tcc_check(tl.single() && tl.xs_raw.is_empty(), "one line kept in no array")
+  let xs = tl.xs_all()
+  tcc_check(xs.length() == tl.shaped.count() && physical_equal(tl.xs_all(), xs), "x worked out once and kept")
+  for c in 0..<xs.length() {
+    tcc_check(tcc_bits(xs[c]) == tcc_bits(tl.x_at(c)), "x \{c}")
+  }
+  tcc_check(empty_shape_doubles.is_empty() && default_tl_lines.line_start.is_empty() && default_tl_lines.line_w.is_empty(), "the shared lines unwritten")
+  t.dispose()
+}
+
+///|
+test "one line kept in no array draws, slot for slot, what the same line with its x kept draws" {
+  let t = etf_tester()
+  for s in ["Eng $95,000 Ada Lovelace", "中文排版测试", "Customer 47 Acme Corp", "  spaced  out  "] {
+    let compact = layout_text(s, 15.0, 400, 1.0e9, false)
+    clear_shapes()
+    let kept = layout_text(s, 15.0, 400, 1.0e9, false)
+    kept.xs_all() |> ignore
+    tcc_check(compact.single() && compact.xs_raw.is_empty() && !kept.xs_raw.is_empty(), utf16::debug_quote(s) + ": one without x, one with")
+    // (runs kept as a Tester keeps them would work its x out and keep it: not here, the one line read as it is)
+    let runs_on = text_runs.on
+    text_runs.on = false
+    for general in [false, true] {
+      etf_emit(compact, 10.3, 20.0, 0x223344FFL, 1.0, general~) |> ignore
+      let a = etf_emit(compact, 10.3, 20.0, 0x223344FFL, 1.0, general~)
+      let b = etf_emit(kept, 10.3, 20.0, 0x223344FFL, 1.0, general~)
+      tcc_check(a.n == b.n && a.n > 0, utf16::debug_quote(s) + ": as many glyphs")
+      tcc_check(etf_same_ints(a.slots, b.slots), utf16::debug_quote(s) + ": " + etf_first_diff(a, b))
+      tcc_check(etf_same_doubles(a.unplaced_vals, b.unplaced_vals), utf16::debug_quote(s) + ": placed alike")
+    }
+    tcc_check(compact.xs_raw.is_empty(), utf16::debug_quote(s) + ": drawn with no x kept")
+    text_runs.on = runs_on
+    // (and its runs: where its first and last ink start, the one line's x worked out once and kept)
+    let ra : Array[TextRun] = []
+    let rb : Array[TextRun] = []
+    text_runs_into(ra, compact, 3.0, 4.0, fn(_) { 0.0 }, -1.0e9, 1.0e9)
+    text_runs_into(rb, kept, 3.0, 4.0, fn(_) { 0.0 }, -1.0e9, 1.0e9)
+    tcc_check(compact.xs_raw.length() == compact.shaped.count(), utf16::debug_quote(s) + ": runs keep its x")
+    tcc_check(ra.length() == rb.length(), "as many runs")
+    for i in 0..<ra.length() {
+      tcc_check(ra[i].text == rb[i].text && tcc_bits(ra[i].x0) == tcc_bits(rb[i].x0) && tcc_bits(ra[i].x1) == tcc_bits(rb[i].x1), "run \{i} alike")
+    }
+    // (carets, offsets and picks alike)
+    for off in 0..=utf16::len(s) {
+      let (x1, l1) = compact.caret(off)
+      let (x2, l2) = kept.caret(off)
+      tcc_check(tcc_bits(x1) == tcc_bits(x2) && l1 == l2, "caret \{off}")
+    }
+    let mut x = -3.0
+    while x < compact.w + 5.0 {
+      tcc_check(compact.offset_at(x, 1.0) == kept.offset_at(x, 1.0), "offset at \{x}")
+      tcc_check(compact.picked_at(x, 0, utf16::len(s)) == kept.picked_at(x, 0, utf16::len(s)), "picked at \{x}")
+      x = x + 0.7
+    }
+  }
+  etf_done(t)
+}

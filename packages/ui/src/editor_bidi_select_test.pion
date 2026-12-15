@@ -86,7 +86,7 @@ test "bidi editor: right to left words picked draw one box over all picked clust
   let (f, t) = bidi_keys_field(hebrew, 0)
   let (ox, oy, lh) = bidi_words_origin(f)
   let xs = match f.lines() {
-    Some(fl) => fl.layout.xs
+    Some(fl) => fl.layout.xs_all()
     Option::None => []
   }
   debug_assert(bidi_xs_eq(xs, [15.0, 10.0, 5.0, 0.0]), "RTL layout xs")
@@ -105,7 +105,7 @@ test "bidi editor: selection across RTL word edge draws two boxes leaving unsele
   let (f, t) = bidi_keys_field(mixed, 0)
   let (ox, oy, lh) = bidi_words_origin(f)
   let xs = match f.lines() {
-    Some(fl) => fl.layout.xs
+    Some(fl) => fl.layout.xs_all()
     Option::None => []
   }
   debug_assert(bidi_xs_eq(xs, [0.0, 5.0, 10.0, 25.0, 20.0, 15.0]), "mixed LTR/RTL layout xs")
@@ -125,7 +125,7 @@ test "bidi editor: selection across line break in mixed RTL text extends first l
   let (f, t) = bidi_keys_field(lines_txt, 0)
   let (ox, oy, lh) = bidi_words_origin(f)
   let w0 = match f.lines() {
-    Some(fl) => fl.layout.line_w[0]
+    Some(fl) => fl.layout.line_w_of(0)
     Option::None => 0.0
   }
   debug_assert(bidi_near(w0, 20.0), "first line width is 20")
@@ -144,7 +144,7 @@ test "bidi editor: long press on far half of word last letter on mixed RTL line 
   let (f, t) = bidi_android_field(words)
   let (ox, oy, lh) = bidi_words_origin(f)
   let xs = match f.lines() {
-    Some(fl) => fl.layout.xs
+    Some(fl) => fl.layout.xs_all()
     Option::None => []
   }
   debug_assert(bidi_xs_eq(xs, [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 35.0, 30.0]), "mixed hello + RTL layout xs")

@@ -149,8 +149,8 @@ test "mixed lines keep the paragraph's fallback ascent when only Latin fits on t
   let words = "Hello world \u{6B22}\u{8FCE}"
   let wide = layout_text(words, 14.0, 400, 400.0, true)
   let narrow = layout_text(words, 14.0, 400, 90.0, true)
-  debug_assert(wide.line_start.length() == 1, "wide should be 1 line")
-  debug_assert(opt_int_arr_eq(narrow.line_start, [0, 12]), "narrow line_start mismatch")
+  debug_assert(wide.line_count() == 1, "wide should be 1 line")
+  debug_assert(opt_int_arr_eq(narrow.line_start_all(), [0, 12]), "narrow line_start mismatch")
   debug_assert((wide.ascent - 17.0).abs() < 1.0e-6, "wide ascent mismatch")
   debug_assert((narrow.ascent - wide.ascent).abs() < 1.0e-6, "narrow ascent should match wide")
   debug_assert((narrow.line_h - wide.line_h).abs() < 1.0e-6, "narrow line_h should match wide")
@@ -172,14 +172,14 @@ test "counting lines during balance matches laying out every probe" {
       let laid = fn(w : Double) { layout_text(words, 12.0, 400, w, true) }
       let greedy = laid(width)
       let mut best = greedy
-      let lines = greedy.line_start.length()
+      let lines = greedy.line_count()
       if lines >= 2 {
         let mut lo = greedy.w / lines.to_double()
         let mut hi = greedy.w
         for _ in 0..<balance_steps {
           let mid = (lo + hi) / 2.0
           let probe = laid(mid)
-          if probe.line_start.length() == lines {
+          if probe.line_count() == lines {
             hi = mid
             best = probe
           } else {
@@ -192,10 +192,10 @@ test "counting lines during balance matches laying out every probe" {
       }
       greedy.shaped.clear_lays()
       let got = layout_words(words, 12.0, 400, width, true, balance=true, line=0.0, spacing=0.0, style=0)
-      debug_assert(opt_int_arr_eq(got.line_start, best.line_start), "balanced line_start mismatch")
-      debug_assert(opt_int_arr_eq(got.line_end, best.line_end), "balanced line_end mismatch")
-      debug_assert(opt_dbl_arr_eq(got.line_w, best.line_w), "balanced line_w mismatch")
-      debug_assert(opt_dbl_arr_eq(got.xs, best.xs), "balanced xs mismatch")
+      debug_assert(opt_int_arr_eq(got.line_start_all(), best.line_start_all()), "balanced line_start mismatch")
+      debug_assert(opt_int_arr_eq(got.line_end_all(), best.line_end_all()), "balanced line_end mismatch")
+      debug_assert(opt_dbl_arr_eq(got.line_w_all(), best.line_w_all()), "balanced line_w mismatch")
+      debug_assert(opt_dbl_arr_eq(got.xs_all(), best.xs_all()), "balanced xs mismatch")
       debug_assert((got.w - best.w).abs() < 1.0e-6 && (got.h - best.h).abs() < 1.0e-6, "balanced size mismatch")
     }
   }
@@ -213,7 +213,7 @@ test "three plain layouts stay cached and a hit moves ahead of the least recentl
   debug_assert(physical_equal(narrow, laid(25.0)), "narrow should stay cached")
   debug_assert(!physical_equal(medium, laid(40.0)), "LRU medium should have been evicted")
   clear_shapes()
-  debug_assert(wide.shaped.lays.is_empty(), "clear_shapes should release lays")
+  debug_assert(wide.shaped.lay_count() == 0, "clear_shapes should release lays")
 }
 
 test "cache thinning drops old frames while keeping recent and current entries" {
@@ -227,7 +227,7 @@ test "cache thinning drops old frames while keeping recent and current entries" 
   let now = rich_kept_of(opt_kept_rich([text::plain("now")]))
   rich_kept_thin()
   shapes_thin()
-  debug_assert(oldest.shaped.lays.is_empty(), "oldest shape lays should be cleared on eviction")
+  debug_assert(oldest.shaped.lay_count() == 0, "oldest shape lays should be cleared on eviction")
   debug_assert(physical_equal(shape("recent", 10.0, 400), recent_shape), "recent shape should be kept")
   debug_assert(physical_equal(rich_kept_of(recent.r), recent), "recent rich entry should be kept")
   debug_assert(physical_equal(rich_kept_of(now.r), now), "current-frame rich entry should be kept")
@@ -290,7 +290,7 @@ test "an ellipsis alone reuses its measurement and fitting words use none" {
   }
   debug_assert(physical_equal(ellipsized("hello", full, full.w, lay), full), "fitting words should return full layout directly")
   debug_assert(calls == 0, "fitting words should make 0 lay calls")
-  debug_assert(ellipsized("hello", full, 1.0, lay).text == "\u{2026}", "narrow width should return ellipsis")
+  debug_assert(ellipsized("hello", full, 1.0, lay).text() == "\u{2026}", "narrow width should return ellipsis")
   debug_assert(calls == 1, "ellipsis-only should reuse single dots measurement")
 }
 
@@ -329,7 +329,7 @@ test "explicit prewarming retries the shifted glyph phase at the same origin" {
   glyphs_ahead()
   let want = opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.pen_x(c) }, ox, 1.0, 1.0)
   debug_assert(want.length() >= 8, "expected at least 8 phased keys")
-  debug_assert(!opt_int_arr_eq(want, opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.xs[c] }, ox, 1.0, 1.0)), "pen_x keys must differ from unshifted xs keys")
+  debug_assert(!opt_int_arr_eq(want, opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.xs_all()[c] }, ox, 1.0, 1.0)), "pen_x keys must differ from unshifted xs keys")
   fake_ahead.v = Some(asked)
   words_ahead(words, look, ox, 1.0)
   words_ahead_flush()
@@ -348,7 +348,7 @@ test "text_runs_into uses pen_x for shifted leading bracket on wrapped line" {
   let runs : Array[TextRun] = []
   text_runs_into(runs, tl, 10.0, 0.0, fn(_) { 0.0 }, 0.0, 200.0)
   debug_assert(runs.length() >= 2, "expected wrapped lines for narrow width")
-  let second_first = tl.line_start[1]
+  let second_first = tl.line_start_of(1)
   debug_assert((runs[1].x0 - (10.0 + tl.pen_x(second_first))).abs() < 1.0e-6, "second line TextRun x0 should use pen_x")
 }
 

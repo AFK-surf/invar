@@ -198,7 +198,7 @@ fn tslf_samples() -> Array[String] {
   ]
 }
 
-test "scan_shape_info: the five flags, all-ASCII and the UTF-16 length match scan_shape_flags and utf16::len" {
+test "scan_shape_info: the five flags, all-ASCII, a line break and the UTF-16 length match scan_shape_flags, has_nl and utf16::len" {
   let check = fn(s : String) {
     let info = scan_shape_info(s)
     let flags = (info & 0x1FL).to_int()
@@ -213,7 +213,8 @@ test "scan_shape_info: the five flags, all-ASCII and the UTF-16 length match sca
       }
     }
     tslf_check(ascii == want_ascii, "all_ascii of \{utf16::debug_quote(s)}")
-    tslf_check((info & 0xC0L) == 0L, "bits 6..7 unused")
+    tslf_check(((info & shape_flag_nl.to_int64()) != 0L) == has_nl(s), "line break in \{utf16::debug_quote(s)}")
+    tslf_check((info & 0x80L) == 0L, "bit 7 unused")
   }
   for s in tslf_samples() {
     check(s)
@@ -308,9 +309,9 @@ test "shape: each cluster's first unit, starts and length as before, in order an
   let check = fn(s : String, tag : String) {
     let sh = shape(s, 15.0, 400)
     tslf_check(sh.len == utf16::len(s), tag + ": len")
-    tslf_check(sh.cu.length() == sh.starts.length(), tag + ": cu per cluster")
-    for i in 0..<sh.starts.length() {
-      tslf_check(sh.cu[i] == tslf_ref_cu(s, sh.starts[i]), tag + ": cu[\{i}] of \{utf16::debug_quote(s)}")
+    tslf_check(sh.cu_all().length() == sh.count(), tag + ": cu per cluster")
+    for i in 0..<sh.count() {
+      tslf_check(sh.cu_at(i) == tslf_ref_cu(s, sh.start_at(i)), tag + ": cu[\{i}] of \{utf16::debug_quote(s)}")
     }
   }
   let long_cjk = StringBuilder()
@@ -332,7 +333,7 @@ test "shape: each cluster's first unit, starts and length as before, in order an
   }
   check(long_cjk.to_string(), "companion long CJK")
   let mixed = shape("ab\u{4E2D}\u{6587}cd\u{20000}e", 15.0, 400)
-  tslf_check(mixed.len == 9 && mixed.starts[0] == 0 && mixed.starts[2] == 2, "companion mixed: Latin, Han, Ext-B runs")
+  tslf_check(mixed.len == 9 && mixed.start_at(0) == 0 && mixed.start_at(2) == 2, "companion mixed: Latin, Han, Ext-B runs")
   face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
   // a host that returns the clusters of simple non-ASCII words out of order, and one past the end
   let host = hostapi::host()
@@ -352,11 +353,11 @@ test "shape: each cluster's first unit, starts and length as before, in order an
   for s in ["x\u{00E9}y\u{20AC}z\u{2190}", "x\u{00E9}\u{00E8}\u{00FF}abc\u{2500}\u{2264}"] {
     tslf_check((scan_shape_flags(s) & shape_flag_simple) != 0, "simple words")
     let sh = shape(s, 15.0, 400)
-    tslf_check(sh.starts[0] == 2 && sh.starts[1] == 0, "the host's order kept")
-    for i in 0..<sh.starts.length() {
-      tslf_check(sh.cu[i] == tslf_ref_cu(s, sh.starts[i]), "out of order cu[\{i}] of \{utf16::debug_quote(s)}")
+    tslf_check(sh.start_at(0) == 2 && sh.start_at(1) == 0, "the host's order kept")
+    for i in 0..<sh.count() {
+      tslf_check(sh.cu_at(i) == tslf_ref_cu(s, sh.start_at(i)), "out of order cu[\{i}] of \{utf16::debug_quote(s)}")
     }
-    tslf_check(sh.cu[sh.cu.length() - 1] == 0, "past the end: 0")
+    tslf_check(sh.cu_at(sh.cu_all().length() - 1) == 0, "past the end: 0")
   }
   host.shape = shape_clusters
   t.dispose()
@@ -403,7 +404,7 @@ fn tslf_ref_line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, 
 fn tslf_ref_set(s : Shaped, size : Double, weight : Int, line : Double, trim : Bool, style : Int, ov : Option[view::CjkOverride]) -> (Double, Double, Double) {
   let (_, _, own_h) = font_metrics(size, weight)
   let eff_cjk = effective_cjk(style, ov)
-  let cjk = s.has_cjk
+  let cjk = s.has_cjk()
   let (asc, desc) = if eff_cjk is Some(_) {
     tslf_ref_line_metrics(size, weight, cjk, style=style, cjk_override=ov)
   } else {
@@ -472,7 +473,7 @@ test "layout_text: line height, ascent and height bit for bit as font_metrics + 
                       let tag = "comp=\{cf}/\{cs}/\{cw} web=\{web} px=\{whole} style=\{style} text=\{utf16::debug_quote(text)} size=\{size} line=\{line} trim=\{trim} scale=\{scale}"
                       tslf_check(tl.line_h.to_bits() == lh.to_bits(), tag + ": line_h \{tl.line_h} != \{lh}")
                       tslf_check(tl.ascent.to_bits() == asc.to_bits(), tag + ": ascent \{tl.ascent} != \{asc}")
-                      let h = tl.line_start.length().to_double() * lh + extra
+                      let h = tl.line_count().to_double() * lh + extra
                       tslf_check(tl.h.to_bits() == h.to_bits(), tag + ": h \{tl.h} != \{h}")
                       cases = cases + 1
                     }

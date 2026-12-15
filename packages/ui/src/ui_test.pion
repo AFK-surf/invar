@@ -2494,7 +2494,7 @@ test "56 ellipsize_text re-measures CJK full-width punctuation pairs and truncat
   }
   let cjk_tl = ellipsized(cjk_s, lay16(cjk_s, false), 104.0, lay16)
   debug_assert(cjk_tl.w <= 104.01, "re-measured ellipsized CJK width <= 104.0, got \{cjk_tl.w}")
-  debug_assert(cjk_tl.line_start.length() == 1, "ellipsized CJK stays on 1 line")
+  debug_assert(cjk_tl.line_count() == 1, "ellipsized CJK stays on 1 line")
   let lay14 = fn(s : String, wrap : Bool) -> TextLayout {
     layout_words(s, 14.0, 400, 50.0, wrap, balance=false, line=18.0, spacing=0.0, style=0)
   }
@@ -3465,8 +3465,8 @@ test "67 CJK kinsoku line-breaking keeps punctuation off forbidden edges and mat
     let (_mw, mh) = host_words_measure(txt, look, 40.0, 1.0)
     debug_assert(mh >= 40.0, "must wrap into >= 2 lines: \{txt}")
     let tl = layout_words(txt, 14.0, 400, 40.0, true, balance=false, line=20.0, spacing=0.0, style=0)
-    debug_assert(tl.line_start.length() >= 2, "layout_words wraps >= 2 lines for \{txt}")
-    let l2_cu = tl.shaped.cu[tl.line_start[1]]
+    debug_assert(tl.line_count() >= 2, "layout_words wraps >= 2 lines for \{txt}")
+    let l2_cu = tl.shaped.cu_at(tl.line_start_of(1))
     debug_assert(
       l2_cu != 0xFF0C && l2_cu != 0xFF1F && l2_cu != 0x3002 && l2_cu != 0xFF09,
       "forbidden line-start punct on line 2 for \{txt}: cu=\{l2_cu}",
@@ -3476,8 +3476,8 @@ test "67 CJK kinsoku line-breaking keeps punctuation off forbidden edges and mat
     let (_mw, mh) = host_words_measure(txt, look, 40.0, 1.0)
     debug_assert(mh >= 40.0, "must wrap into >= 2 lines: \{txt}")
     let tl = layout_words(txt, 14.0, 400, 40.0, true, balance=false, line=20.0, spacing=0.0, style=0)
-    debug_assert(tl.line_start.length() >= 2, "layout_words wraps >= 2 lines for \{txt}")
-    let l1_cu = tl.shaped.cu[tl.line_end[0] - 1]
+    debug_assert(tl.line_count() >= 2, "layout_words wraps >= 2 lines for \{txt}")
+    let l1_cu = tl.shaped.cu_at(tl.line_end_of(0) - 1)
     debug_assert(
       l1_cu != 0xFF08 && l1_cu != 0x3010 && l1_cu != 0x201C,
       "forbidden line-end punct on line 1 for \{txt}: cu=\{l1_cu}",
@@ -3803,10 +3803,10 @@ test "space overflow before kinsoku punctuation rewinds to prior legal break in 
   let look = view::WordsLook::{ ..view::words_plain, size: 16.0, line: 20.0, wrap: true }
   for txt in ["甲乙 ，丙", "甲乙丙 ，丁"] {
     let tl = layout_words(txt, 16.0, 400, 30.0, true, balance=false, line=20.0, spacing=0.0, style=0)
-    debug_assert(tl.line_start.length() == 3, "layout_words wraps \{txt} into 3 lines, got \{tl.line_start.length()}")
+    debug_assert(tl.line_count() == 3, "layout_words wraps \{txt} into 3 lines, got \{tl.line_count()}")
     let mut li = 0
-    while li < tl.line_start.length() {
-      let c0 = tl.shaped.cu[tl.line_start[li]]
+    while li < tl.line_count() {
+      let c0 = tl.shaped.cu_at(tl.line_start_of(li))
       debug_assert(c0 != 0xFF0C, "line \{li} of \"\{txt}\" must never start with fullwidth comma")
       li += 1
     }

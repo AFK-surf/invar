@@ -286,7 +286,7 @@ fn Ctx::frame_said_lines(self : Ctx) -> Array[String] {
     } else {
       " \"\{nd.text}\" color \{nd.color} font \{nd.font_size.to_string()} \{nd.weight} wrap \{nd.wrap} lines \{nd.max_lines}" +
       (if nd.kind == kind_text {
-        " \{some_text(collections::opt_map(nd.tl, fn(t) { "(\{t.text}, \{t.w.to_string()}, \{t.h.to_string()})" }))}"
+        " \{some_text(collections::opt_map(nd.tl, fn(t) { "(\{t.text()}, \{t.w.to_string()}, \{t.h.to_string()})" }))}"
       } else if nd.kind == kind_rich {
         " \{some_text(collections::opt_map(nd.rl, fn(r) { "(\{r.text}, \{list_text(r.line_w)}, \{list_text(r.line_y)})" }))}"
       } else {

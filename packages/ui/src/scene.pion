@@ -2022,23 +2022,31 @@ fn is_ascii_word(u : Int) -> Bool {
 /// so glyphs keep their own horizontal center.
 fn ink_short_word_centers(tl : TextLayout, keys : Array[Int]) -> (FixedArray[Double], FixedArray[Bool]) {
   let s = tl.shaped
-  let n = s.starts.length()
+  let n = s.count()
   let wcx = FixedArray::make(n, 0.0)
   let has = FixedArray::make(n, false)
+  // (one line kept in no array: each cluster's x the advances before it, added up as it goes; `x_i` cluster i's)
+  let summed = tl.xs_raw.is_empty()
+  let mut x_i = 0.0
   let mut i = 0
   while i < n {
-    if is_ascii_word(s.cu[i]) {
-      let line = tl.line_of[i]
+    if is_ascii_word(s.cu_at(i)) {
+      let line = tl.line_of_at(i)
       let mut j = i + 1
-      while j < n && tl.line_of[j] == line && is_ascii_word(s.cu[j]) {
+      while j < n && tl.line_of_at(j) == line && is_ascii_word(s.cu_at(j)) {
         j = j + 1
       }
       let mut vis = 0
       let mut x0 = 0.0
       let mut x1 = 0.0
+      let mut x_k = x_i
       for k in i..<j {
+        let xk = if summed { x_k } else { tl.xs_raw[k] }
+        if summed {
+          x_k = x_k + s.adv[k]
+        }
         if keys[k] >= 0 {
-          let lx0 = tl.xs[k]
+          let lx0 = xk
           let lx1 = lx0 + s.adv[k]
           if vis == 0 {
             x0 = lx0
@@ -2061,8 +2069,12 @@ fn ink_short_word_centers(tl : TextLayout, keys : Array[Int]) -> (FixedArray[Dou
           has[k] = true
         }
       }
+      x_i = x_k
       i = j
     } else {
+      if summed {
+        x_i = x_i + s.adv[i]
+      }
       i = i + 1
     }
   }
@@ -2080,7 +2092,7 @@ let empty_bool_fixed : FixedArray[Bool] = FixedArray::make(0, false)
 fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0, spans~ : Array[(Int, Int, Int64)] = empty_text_spans, font? : (Double, Int, Int, Double), unplaced~ : UnplacedGlyphs = empty_unplaced_glyphs) -> Unit {
 
   let s = tl.shaped
-  let n = s.starts.length()
+  let n = s.count()
   let k = clip_top()
   let cy0 = clip_stack[k + 1]
   let cy1 = clip_stack[k + 3]
@@ -2093,7 +2105,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   if zoom != 1.0 {
     match font {
       Some((size, weight, style, spacing)) =>
-        match zoomed_keys(tl.text, s, size, weight, style, spacing) {
+        match zoomed_keys(tl.text(), s, size, weight, style, spacing) {
           Some(big) => {
             keys = big
             z = zoom
@@ -2113,55 +2125,76 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   }
   if text_runs.on && inst_owners.tree_painting_at < 0 {
     keep_text_runs(tl, ox, oy, fn(line) {
-      if line < tl.line_w.length() {
-        words_line_dx(center_in, tl.line_w[line])
+      // (TextLayout::line_count, line_w_of: one line kept in no array as wide as the words)
+      if tl.lines.line_start.is_empty() {
+        if line < 1 { words_line_dx(center_in, tl.w) } else { 0.0 }
+      } else if line < tl.lines.line_start.length() {
+        words_line_dx(center_in, tl.lines.line_w[line])
       } else {
         0.0
       }
     }, cy0, cy1)
   }
   if paint_phase.v == 1 && n >= paint_ahead_min_batch && !rec_whole.v && glyph_look.v is Option::None && paint_ahead_able() {
+    // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+    let summed = tl.xs_raw.is_empty()
+    let mut x_cur = 0.0
     for c in 0..<n {
+      let xc = if summed { x_cur } else { tl.xs_raw[c] }
+      if summed {
+        x_cur = x_cur + s.adv[c]
+      }
       let base_key = keys[c]
       if base_key < 0 {
         continue
       }
-      let line = tl.line_of[c]
+      let line = tl.line_of_at(c)
       let top = oy + line.to_double() * tl.line_h
       if top > cy1 || top + tl.line_h < cy0 {
         continue
       }
-      let dx = if line < tl.line_w.length() {
-        words_line_dx(center_in, tl.line_w[line])
+      let dx = if line < tl.line_count() {
+        words_line_dx(center_in, tl.line_w_of(line))
       } else {
         0.0
       }
-      paint_ahead_push(glyph_sub(base_key, ox + dx + tl.pen_x(c), sc, z))
+      paint_ahead_push(glyph_sub(base_key, ox + dx + tl.pen_x_at(c, xc), sc, z))
     }
     paint_ahead_flush()
   }
   // (one line of glyphs each as laid out, in one ink, nothing of their own nor round them: Ctx::emit_text_line, the
   // same instances a glyph at a time below makes, made with what they share worked out once)
-  if n > 0 && k >= 0 && z == 1.0 && !mark_line && tl.line_start.length() == 1 && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
+  if n > 0 && k >= 0 && z == 1.0 && !mark_line && (tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1) && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
     self.emit_text_line(tl, keys, ox, oy, color, alpha, center_in, unplaced, k)
     return
   }
+  // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+  let summed = tl.xs_raw.is_empty()
+  // (TextLayout's readers, read in place: one line kept in no array (TextLayout::single), as wide as the words)
+  let one = tl.lines.line_start.is_empty()
+  let lines = if one { 1 } else { tl.lines.line_start.length() }
+  let pad = s.extra.pad
+  let mut x_cur = 0.0
   for c in 0..<n {
+    let xc = if summed { x_cur } else { tl.xs_raw[c] }
+    x_cur = x_cur + s.adv[c]
     let key = keys[c]
     if key < 0 {
       continue
     }
-    let line = tl.line_of[c]
+    // (TextLayout::pen_x)
+    let pen = xc + pad + sparse_at(s.extra.shift, c) - sparse_at(tl.lines.lead, c)
+    let line = if one { 0 } else { tl.lines.line_of[c] }
     let top = oy + line.to_double() * tl.line_h
     // (its own look, where what holds it says one: numbered whether or not it shows, Ctx::glyphs_by)
-    let adv = tl.adv_at(c)
+    let adv = s.adv[c] - sparse_at(tl.lines.lead, c)
     // centred or at the end: each line by what it leaves of the box (told to its glyphs' own look too)
-    let dx = if line < tl.line_w.length() {
-      words_line_dx(center_in, tl.line_w[line])
+    let dx = if line < lines {
+      words_line_dx(center_in, (if one { tl.w } else { tl.lines.line_w[line] }))
     } else {
       0.0
     }
-    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + adv / 2.0, adv, if line < tl.line_w.length() { tl.line_w[line] } else { 0.0 }, dx)
+    let own = glyph_next(ox + xc, top, tl.line_h, line, xc + adv / 2.0, adv, if line < lines { (if one { tl.w } else { tl.lines.line_w[line] }) } else { 0.0 }, dx)
     match own {
       Some(l) if l.alpha <= 0.002 => continue
       _ => ()
@@ -2171,9 +2204,9 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       continue
     }
     let base_key = key
-    let key = glyph_sub(base_key, ox + dx + tl.pen_x(c), sc, z)
+    let key = glyph_sub(base_key, ox + dx + pen, sc, z)
     if rec_whole.v {
-      if rec_glyph_early(key, sc / zoom, ox + tl.xs[c], top, ox + tl.xs[c] + s.adv[c], top + tl.line_h) {
+      if rec_glyph_early(key, sc / zoom, ox + xc, top, ox + xc + s.adv[c], top + tl.line_h) {
         rec_skip(top, top + tl.line_h)
         continue
       }
@@ -2187,7 +2220,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     let gw_raw = g.gw / z
     let mut gw = gw_raw
     let mut gh = g.gh / z
-    let mut gx = glyph_x(ox + dx + tl.pen_x(c), g.ox / z, sc, z=z)
+    let mut gx = glyph_x(ox + dx + pen, g.ox / z, sc, z=z)
     let mut gy = glyph_row(oy, line.to_double() * tl.line_h + tl.ascent, g.oy / z, sc)
     let adaptive = glass_paint.ink_r > 0.0 && !g.color
     // (the uniform scale is about its ink's middle; an extra horizontal scale is about its advance's middle, so a
@@ -2201,7 +2234,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     match own {
       Some(l) => {
         let ink_x = gx + gw * (1.0 - l.scale) / 2.0
-        let cell_x = ox + dx + tl.xs[c] + s.adv[c] / 2.0
+        let cell_x = ox + dx + xc + s.adv[c] / 2.0
         let x = if l.sx == 1.0 { ink_x } else { cell_x + (ink_x - cell_x) * l.sx }
         gx = x + l.dx
         gy = gy + gh * (1.0 - l.scale) / 2.0 + l.dy
@@ -2219,7 +2252,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     if !physical_equal(unplaced, empty_unplaced_glyphs) {
       unplaced.push(
         self.ninst,
-        ox + dx + tl.pen_x(c),
+        ox + dx + pen,
         g.ox / z,
         top + tl.ascent,
         g.oy / z,
@@ -2254,7 +2287,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
           let base_col = if spans.is_empty() {
           color
         } else {
-          span_color(spans, s.starts[c], color)
+          span_color(spans, s.start_at(c), color)
         }
           match saved_ink {
             Some(ink) => ink
@@ -2270,7 +2303,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     g.gw * (sc / zoom), g.gh * (sc / zoom))
     if !g.color {
       match g_color_right {
-        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + dx + tl.xs[c], adv, ga)
+        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + dx + xc, adv, ga)
         Option::None => ()
       }
     }
@@ -2290,8 +2323,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     }
     glyph_pushing.v = false
     if inst_owners_kept() {
-      let x0 = ox + dx + tl.xs[c] + s.pad
-      inst_cell(self.ninst - 1, gx, gw, x0, x0 + s.adv[c] - 2.0 * s.pad)
+      let x0 = ox + dx + xc + pad
+      inst_cell(self.ninst - 1, gx, gw, x0, x0 + s.adv[c] - 2.0 * pad)
     }
     if adaptive {
       let b = (self.ninst - 1) * inst_size
@@ -2318,7 +2351,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
 /// their ink, the clip) worked out once and each instance after the first starting as a copy of it.
 fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Double, oy : Double, color : Int64, alpha : Double, center_in : Double, unplaced : UnplacedGlyphs, k : Int) -> Unit {
   let s = tl.shaped
-  let n = s.starts.length()
+  let n = s.count()
   let top = oy + 0.0 * tl.line_h
   // (the line wholly above or below what cuts it: each glyph left out, as one at a time, left_out's)
   if top > clip_stack[k + 3] || top + tl.line_h < clip_stack[k + 1] {
@@ -2333,7 +2366,14 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
   }
   let sc = self.scale
   let sc_z = sc / words_zoom.v
-  let dx = if tl.line_w.length() > 0 { words_line_dx(center_in, tl.line_w[0]) } else { 0.0 }
+  // (TextLayout::line_count, line_w_of: one line kept in no array as wide as the words)
+  let dx = if tl.lines.line_start.is_empty() {
+    words_line_dx(center_in, tl.w)
+  } else if tl.lines.line_start.length() > 0 {
+    words_line_dx(center_in, tl.lines.line_w[0])
+  } else {
+    0.0
+  }
   let x_line = ox + dx
   let base = 0.0 * tl.line_h + tl.ascent
   let unplaced_base = top + tl.ascent
@@ -2355,12 +2395,20 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
     self.grow()
   }
   let mut first = -1
+  // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+  let summed = tl.xs_raw.is_empty()
+  let pad = s.extra.pad
+  let mut x_cur = 0.0
   for c in 0..<n {
+    let xc = if summed { x_cur } else { tl.xs_raw[c] }
+    if summed {
+      x_cur = x_cur + s.adv[c]
+    }
     let base_key = keys[c]
     if base_key < 0 {
       continue
     }
-    let pen = x_line + tl.pen_x(c)
+    let pen = x_line + (xc + pad + sparse_at(s.extra.shift, c) - sparse_at(tl.lines.lead, c))
     let g = glyph(glyph_sub(base_key, pen, sc, 1.0), sc_z)
     if g.gw <= 0.0 {
       continue
@@ -2424,8 +2472,8 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
     }
     self.ninst = i + 1
     if keep_owners {
-      let x0 = x_line + tl.xs[c] + s.pad
-      inst_cell(i, gx, g.gw, x0, x0 + s.adv[c] - 2.0 * s.pad)
+      let x0 = x_line + xc + pad
+      inst_cell(i, gx, g.gw, x0, x0 + s.adv[c] - 2.0 * pad)
     }
   }
 }

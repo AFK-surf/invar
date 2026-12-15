@@ -1825,9 +1825,9 @@ fn Ctx::paint_doc_block(
         for l in l0..=l1 {
           let ly = uy + l.to_double() * tl.line_h
           let past = l < l1 || trailing_nl
-          if tl.lv.length() > 0 {
-            let spans = text::visual_selection_spans(sh.starts, sh.adv, tl.xs, tl.lv, sh.cu, tl.line_start[l], tl.line_end[l], a, b)
-            let ends = tl.line_w[l]
+          if tl.lv().length() > 0 {
+            let spans = text::visual_selection_spans(sh.starts_all(), sh.adv, tl.xs_all(), tl.lv(), sh.cu_all(), tl.line_start_of(l), tl.line_end_of(l), a, b)
+            let ends = tl.line_w_of(l)
             let mut idx = 0
             while idx < spans.length() {
               let (sx, ex_raw) = spans[idx]
@@ -1841,9 +1841,9 @@ fn Ctx::paint_doc_block(
           } else {
             let sx = if l == l0 { x0 } else { 0.0 }
             let ex = if l == l1 {
-              if trailing_nl { tl.line_w[l] + 4.0 } else { x1 }
+              if trailing_nl { tl.line_w_of(l) + 4.0 } else { x1 }
             } else {
-              tl.line_w[l] + 4.0
+              tl.line_w_of(l) + 4.0
             }
             self.emit_rect(ux + sx, ly, dmax(ex - sx, 2.0), tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
           }
@@ -1868,8 +1868,8 @@ fn Ctx::paint_doc_block(
       let (x1, l1) = tl.caret(st_set.to)
       let inset = dmax(0.0, (tl.line_h - font_size * 1.35) / 2.0)
       for l in l0..=l1 {
-        let sx = if l == l0 { x0 } else if tl.line_end[l] > tl.line_start[l] { tl.xs[tl.line_start[l]] } else { 0.0 }
-        let ex = if l == l1 { x1 } else { tl.line_w[l] }
+        let sx = if l == l0 { x0 } else if tl.line_end_of(l) > tl.line_start_of(l) { tl.x_at(tl.line_start_of(l)) } else { 0.0 }
+        let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
         if ex > sx {
           self.emit_rect(ux + sx, uy + l.to_double() * tl.line_h + inset, ex - sx, tl.line_h - 2.0 * inset, 4.0, st_set.ground, 0.0, 0L, alpha)
         }
@@ -1896,8 +1896,8 @@ fn Ctx::paint_doc_block(
       let (x0, l0) = tl.caret(st_set.from)
       let (x1, l1) = tl.caret(st_set.to)
       for l in l0..=l1 {
-        let sx = if l == l0 { x0 } else if tl.line_end[l] > tl.line_start[l] { tl.xs[tl.line_start[l]] } else { 0.0 }
-        let ex = if l == l1 { x1 } else { tl.line_w[l] }
+        let sx = if l == l0 { x0 } else if tl.line_end_of(l) > tl.line_start_of(l) { tl.x_at(tl.line_start_of(l)) } else { 0.0 }
+        let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
         if ex > sx {
           let base = uy + l.to_double() * tl.line_h + tl.ascent
           self.emit_rect(ux + sx, glyph_y(base - font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
@@ -1912,7 +1912,7 @@ fn Ctx::paint_doc_block(
     let (x1, l1) = tl.caret(focus_off + ml)
     for l in l0..=l1 {
       let sx = if l == l0 { x0 } else { 0.0 }
-      let ex = if l == l1 { x1 } else { tl.line_w[l] }
+      let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
       self.emit_rect(ux + sx, uy + (l + 1).to_double() * tl.line_h - 3.0, dmax(ex - sx, 1.0), 1.5, 0.0, ink, 0.0, 0L, alpha)
     }
   }
@@ -3552,7 +3552,7 @@ fn doc_move_vertical(ds : DocSurface, dir : Int, doc_end : Bool, ext : Bool) -> 
         ds.pref_x = px
       }
       let target_line = cl + dir
-      if target_line >= 0 && target_line < tl.line_start.length() {
+      if target_line >= 0 && target_line < tl.line_count() {
         let (noff, _) = tl.offset_on(px - box_x, target_line)
         let dest = DocPos::new(cur.focus.block, doc_clamp_int(noff, 0, base_len))
         let next_sel = if ext { DocSelection::range(cur.anchor, dest) } else { DocSelection::caret(dest.block, dest.offset) }
@@ -3586,7 +3586,7 @@ fn doc_move_vertical(ds : DocSurface, dir : Int, doc_end : Bool, ext : Bool) -> 
       let (tbox_x, _, tbox_w, _) = doc_block_live_rect(tblk)
       let tl = doc_block_ensure_tl(tblk, tbox_w)
       let tlen = utf16::len((ds.model.block_text)(tk))
-      let target_line = if dir < 0 { imax(0, tl.line_start.length() - 1) } else { 0 }
+      let target_line = if dir < 0 { imax(0, tl.line_count() - 1) } else { 0 }
       let local_x = if px >= 0.0 { px - tbox_x } else { 0.0 }
       let (noff, _) = tl.offset_on(local_x, target_line)
       DocPos::new(tk, doc_clamp_int(noff, 0, tlen))

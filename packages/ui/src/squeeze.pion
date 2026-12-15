@@ -189,7 +189,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
           out.push((i, "\{self.named(i)}: its words cut to \{kept} characters (they need \{need.round().to_string()})"))
         } else if !self.squeeze_cut_said(i) {
           let shown = if b.kind == kind_text {
-            match b.tl { Some(tl) => tl.text; Option::None => "" }
+            match b.tl { Some(tl) => tl.text(); Option::None => "" }
           } else {
             match b.rl { Some(rl) => rl.text; Option::None => "" }
           }
@@ -400,8 +400,8 @@ fn Node::squeeze_kept(self : Node) -> Option[(Int, Double)] {
   match (self.tl, self.full, self.rcut, self.rl) {
     (Some(shown), Some(whole), _, _) if self.kind == kind_text => {
       let need = self.one_line_least_w()
-      if shown.text != whole.text && shown.text.ends_with("…") && !self.shorter.contains(shown.text) {
-        Some((shown.shaped.starts.length() - 1, need))
+      if shown.text() != whole.text() && shown.text().ends_with("…") && !self.shorter.contains(shown.text()) {
+        Some((shown.shaped.count() - 1, need))
       } else {
         Option::None
       }
@@ -434,7 +434,7 @@ fn FieldBox::hint_kept(self : FieldBox) -> Option[(Int, Double)] {
   if need <= self.w - self.pad_l - self.pad_r + squeeze_slack {
     return Option::None
   }
-  Some((self.hint_shown().shaped.starts.length() - 1, need))
+  Some((self.hint_shown().shaped.count() - 1, need))
 }
 
 ///|
@@ -558,7 +558,7 @@ fn Ctx::beside_said(self : Ctx, seen : Array[Bool]) -> Array[(Int, String)] {
     let b = self.nodes[i]
     guard b.kind == kind_text && b.text != "" && b.fw > 0.0 && seen[i] && !apart[i] else { continue }
     guard b.tl is Some(shown) else { continue }
-    let lines = shown.line_start.length()
+    let lines = shown.line_count()
     let wrapped = b.wrap && lines > 1
     let cut = !b.wrap &&
     (match b.full {
@@ -605,8 +605,8 @@ fn Ctx::beside_said(self : Ctx, seen : Array[Bool]) -> Array[(Int, String)] {
     let tl = layout_text(b.text, b.font_size, b.weight, alone, b.wrap, line=b.line_h, trim=b.line_trim, spacing=b.spacing, style=b.words_style())
     // (a note under a title beside a control across their middle takes the lines the row leaves it: sub_lines_beside;
     // not a letter or two left on a line of its own)
-    let left = utf16::len(b.text) - shown.line_start[lines - 1]
-    if wrapped && tl.line_start.length() == 1 && !(left >= squeeze_last_chars && self.sub_lines_beside(i)) {
+    let left = utf16::len(b.text) - shown.line_start_of(lines - 1)
+    if wrapped && tl.line_count() == 1 && !(left >= squeeze_last_chars && self.sub_lines_beside(i)) {
       out.push((i, "\{self.named(i)}: \{lines} lines for what shares their row (alone there, one: \{tl.w.round().to_string()} of \{alone.round().to_string()})"))
     } else if cut && tl.w <= alone + squeeze_slack {
       out.push((i, "\{self.named(i)}: cut short for what shares their row (alone there, whole: \{tl.w.round().to_string()} of \{alone.round().to_string()})"))

@@ -3072,6 +3072,7 @@ let text_cache : TextCache = TextCache::{
   too_much_sig: 0L,
   last_sig: 0L,
   sig_stable: false,
+  lay0s: Lay0Table::{ lay0: [], tl: [], free: [] },
   buf: FixedArray::make(4 * 8192, 0.0),
   part_buf: Option::None,
   seg_buf: Option::None,

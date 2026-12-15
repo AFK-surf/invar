@@ -1705,9 +1705,16 @@ pub fn Ctx::words_glyph_cells(self : Ctx, s : String, style : TextStyle, mono? :
 
   let line = self.words_line(s, style, mono)
   let cells : Array[(Double, Double)] = []
+  // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+  let summed = line.xs_raw.is_empty()
+  let mut x_cur = 0.0
   for i in 0..<line.shaped.keys.length() {
     if line.shaped.keys[i] >= 0 {
-      cells.push((line.xs[i] + line.shaped.adv[i] / 2.0, line.shaped.adv[i]))
+      let xc = if summed { x_cur } else { line.xs_raw[i] }
+      cells.push((xc + line.shaped.adv[i] / 2.0, line.shaped.adv[i]))
+    }
+    if summed {
+      x_cur = x_cur + line.shaped.adv[i]
     }
   }
   cells

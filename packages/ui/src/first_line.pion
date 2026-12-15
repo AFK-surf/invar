@@ -180,7 +180,7 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
         }
         let t = self.nodes[w]
         let (count, lh) = match t.tl {
-          Some(tl) if t.kind == kind_text && tl.line_h > 0.0 => (tl.line_start.length(), tl.line_h)
+          Some(tl) if t.kind == kind_text && tl.line_h > 0.0 => (tl.line_count(), tl.line_h)
           _ => (1, t.fh)
         }
         if lh <= 0.0 {

@@ -1010,7 +1010,7 @@ fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, w
   view_words_first_told(tl)
   // (broken onto more lines than their own where the width ran out: as wide as it, as an old view's words are, leaf_size;
   // cut after their last line, as those lines are)
-  (if width >= 0.0 && look.wrap && soft_wrapped(tl.line_end, tl.shaped.cu) { width } else { tl.w }, tl.h)
+  (if width >= 0.0 && look.wrap && tl.lines.line_start.length() > 1 && soft_wrapped(tl) { width } else { tl.w }, tl.h)
 }
 
 ///|
@@ -1035,9 +1035,16 @@ pub fn glyph_cells(words : String, look : view::WordsLook, scale : Double, mono?
     }
   } else {
     let tl = layout_words(view_words_set(words, view::WordsLook::{ ..look, wrap: false }, false), view_sp(scale, look.size), look.weight, 1.0e9, false, balance=false, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style())
+    // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+    let summed = tl.xs_raw.is_empty()
+    let mut x_cur = 0.0
     for i in 0..<tl.shaped.keys.length() {
       if tl.shaped.keys[i] >= 0 {
-        cells.push((tl.xs[i] + tl.shaped.adv[i] / 2.0, tl.shaped.adv[i]))
+        let xc = if summed { x_cur } else { tl.xs_raw[i] }
+        cells.push((xc + tl.shaped.adv[i] / 2.0, tl.shaped.adv[i]))
+      }
+      if summed {
+        x_cur = x_cur + tl.shaped.adv[i]
       }
     }
   }
@@ -1312,7 +1319,7 @@ fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : 
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_runs_first_told(lay)
   // (broken where the width ran out: as wide as it, as leaf_size has an old view's)
-  (if width >= 0.0 && look.wrap && soft_wrapped(lay.line_end, lay.cu) { width } else { lay.w }, lay.h)
+  (if width >= 0.0 && look.wrap && soft_wrapped_at(lay.line_end, lay.cu) { width } else { lay.w }, lay.h)
 }
 
 ///|
@@ -5925,7 +5932,7 @@ fn words_trim_box(size : Double, weight~ : Int = 400, style~ : Int = 0) -> (Doub
 /// View::words_trim) and stand on one line: its height and how far under its top their baseline is (words_trim_box);
 /// none where they wrap or come to more lines, measured and drawn by their lines as ever.
 fn words_trimmed(trim : Bool, look : view::WordsLook, tl : TextLayout, size : Double, style : Int) -> Option[(Double, Double)] {
-  if !trim || look.wrap || tl.line_start.length() != 1 || size <= 0.0 {
+  if !trim || look.wrap || tl.line_count() != 1 || size <= 0.0 {
     return Option::None
   }
   Some(words_trim_box(size, weight=look.weight, style=style))
@@ -5955,7 +5962,7 @@ fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, c
   if zoom != 1.0 {
     match font {
       Some((fsize, weight, style, spacing)) =>
-      match zoomed_keys(tl.text, s, fsize, weight, style, spacing) {
+      match zoomed_keys(tl.text(), s, fsize, weight, style, spacing) {
         Some(big) => {
           keys = big
           z = zoom
@@ -5965,19 +5972,26 @@ fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, c
       Option::None => ()
     }
   }
-  let dx_line = if tl.line_w.length() > 0 { words_line_dx(center_in, tl.line_w[0]) } else { 0.0 }
+  let dx_line = if tl.line_count() > 0 { words_line_dx(center_in, tl.line_w_of(0)) } else { 0.0 }
   let kept_was = glyphs_kept.v
   glyphs_kept.v = None
   let mut x0 = 1.0e18
   let mut x1 = -1.0e18
   // (each glyph's picture: its top, its height and its width)
   let boxes : Array[(Double, Double, Double)] = []
-  for c in 0..<s.starts.length() {
+  // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+  let summed = tl.xs_raw.is_empty()
+  let mut x_cur = 0.0
+  for c in 0..<s.count() {
+    let xc = if summed { x_cur } else { tl.xs_raw[c] }
+    if summed {
+      x_cur = x_cur + s.adv[c]
+    }
     let base_key = keys[c]
     if base_key < 0 {
       continue
     }
-    let pen = ox + dx_line + tl.pen_x(c)
+    let pen = ox + dx_line + tl.pen_x_at(c, xc)
     let g = glyph(glyph_sub(base_key, pen, sc, z), sc / zoom)
     if g.gw <= 0.0 || g.gh <= 0.0 {
       continue
@@ -6415,8 +6429,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           }
           let bone_in = words_align_in(pw_center, pw_rtl, tw)
           self.emit_bone_text(tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) {
-            if l < tl.line_w.length() {
-              words_line_dx(bone_in, tl.line_w[l])
+            if l < tl.line_count() {
+              words_line_dx(bone_in, tl.line_w_of(l))
             } else {
               0.0
             }
@@ -6627,7 +6641,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some((trim_h, base)) => ty + words_mid(th, trim_h, tmid) + base - tl.ascent
         Option::None => {
           // (not where its glyphs' own ink centres it: View::words_optical_ink's alone, its bound alone)
-          let dy = if !k.wrap && pw_optical && !pw_optical_ink && tl.line_start.length() == 1 {
+          let dy = if !k.wrap && pw_optical && !pw_optical_ink && tl.line_count() == 1 {
             optical_shift_y(shown, size, tl.ascent, tl.line_h, weight=k.weight, style=style)
           } else {
             0.0
@@ -6649,7 +6663,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       let emit_font = if words_zoom.v != 1.0 { Some((size, k.weight, style, spacing)) } else { Option::None }
       let center_in = words_align_in(pw_center, pw_rtl, tw)
       // (centred by its glyphs' own ink where it says so, View::words_optical_ink: as they are drawn here, at this scale)
-      let (ink_dx, ink_dy) = if pw_optical_ink && !k.wrap && tl.line_start.length() == 1 && tl.w <= tw + 0.5 {
+      let (ink_dx, ink_dy) = if pw_optical_ink && !k.wrap && tl.line_count() == 1 && tl.w <= tw + 0.5 {
         self.words_ink_shift(tl, tx, line_y, center_in, (tx, ty, tw, th), pw_center, size, font?=emit_font)
       } else {
         (0.0, 0.0)
@@ -6667,7 +6681,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         }
         placed
       } else {
-        tl.shaped.starts.length()
+        tl.shaped.count()
       }
       if has_text && n_gl > 0 {
         let cap = if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L { n_gl * 9 } else { n_gl }
@@ -7368,33 +7382,40 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       }
       let s_shaped = tl.shaped
       words_zoom.v = raster_zoom
-      let zoomed = zoomed_keys(tl.text, s_shaped, size, k.weight, style, spacing)
+      let zoomed = zoomed_keys(tl.text(), s_shaped, size, k.weight, style, spacing)
       words_zoom.v = zoom
       let (keys, z) = match zoomed {
         Some(big) => (big, raster_zoom)
         Option::None => (s_shaped.keys, 1.0)
       }
       let center_in = words_align_in(c.words_center, c.words_rtl, tw)
-      let n = s_shaped.starts.length()
+      let n = s_shaped.count()
+      // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+      let summed = tl.xs_raw.is_empty()
+      let mut x_cur = 0.0
       for i in 0..<n {
         if paint_ahead_buf.length() >= glyphs_ahead_most {
           break
+        }
+        let xc = if summed { x_cur } else { tl.xs_raw[i] }
+        if summed {
+          x_cur = x_cur + s_shaped.adv[i]
         }
         let base_key = keys[i]
         if base_key < 0 {
           continue
         }
-        let ln = tl.line_of[i]
+        let ln = tl.line_of_at(i)
         let top = y + (ty + words_mid(th, tl.h, tmid) + ln.to_double() * tl.line_h) * s
         if top > cy1 || top + tl.line_h * s < cy0 {
           continue
         }
-        let dx = if ln < tl.line_w.length() {
-          words_line_dx(center_in, tl.line_w[ln])
+        let dx = if ln < tl.line_count() {
+          words_line_dx(center_in, tl.line_w_of(ln))
         } else {
           0.0
         }
-        paint_ahead_push(glyph_sub_at(base_key, origin_x + tx + dx + tl.pen_x(i), raster_sc, z))
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + tx + dx + tl.pen_x_at(i, xc), raster_sc, z))
       }
     }
     false

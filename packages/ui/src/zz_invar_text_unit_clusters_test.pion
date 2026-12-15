@@ -110,14 +110,14 @@ test "scan_shape_flags bidi/joining flags and segmented non-joining grapheme pat
     let sh = shape(sample, 14.0, 400)
     let want_gb = text::graphemes(sample)
     if (scan_shape_flags(sample) & shape_flag_joining) == 0 {
-      debug_assert(sh.starts.length() == want_gb.length() - 1, "cluster count mismatch")
-      for i in 0..<sh.starts.length() {
-        debug_assert(sh.starts[i] == want_gb[i], "cluster start \{i} mismatch")
-        debug_assert(sh.lens[i] == want_gb[i + 1] - want_gb[i], "cluster len \{i} mismatch")
+      debug_assert(sh.count() == want_gb.length() - 1, "cluster count mismatch")
+      for i in 0..<sh.count() {
+        debug_assert(sh.start_at(i) == want_gb[i], "cluster start \{i} mismatch")
+        debug_assert(sh.len_at(i) == want_gb[i + 1] - want_gb[i], "cluster len \{i} mismatch")
       }
     }
     let want_bidi = text::bidi_mixed(sample)
-    debug_assert((sh.bidi is Some(_)) == (want_bidi is Some(_)), "bidi presence mismatch")
+    debug_assert((sh.bidi() is Some(_)) == (want_bidi is Some(_)), "bidi presence mismatch")
   }
 }
 

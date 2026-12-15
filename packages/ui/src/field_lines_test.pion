@@ -78,7 +78,7 @@ test "field_lines 02: soft-wrap caret_lines, upstream wrap boundary, and first_l
   f.put(long_msg, wrap_off, upstream=true)
   t.frame(ms=16.0)
   let line_count = match f.st.tl {
-    Some(tl) => tl.line_start.length()
+    Some(tl) => tl.line_count()
     Option::None => 0
   }
   field_lines_assert(line_count >= 3, "long_msg should wrap into >= 3 visual lines, got \{line_count}")
@@ -261,8 +261,8 @@ test "field_lines 04: field_rooms LRU cap (8), secret/look/sets layout, and run 
   let secret_tl = collections::opt_unwrap(secret_f.st.laid_as_now("你好世界"))
   // 4 CJK chars -> 4 bullet code points (UTF-16 len 4), NOT 12 UTF-8 byte bullets
   field_lines_assert(
-    utf16::len(secret_tl.text) == 4,
-    "secret laid_as_now must emit 1 bullet per UTF-16 unit (4), got \{utf16::len(secret_tl.text)}",
+    utf16::len(secret_tl.text()) == 4,
+    "secret laid_as_now must emit 1 bullet per UTF-16 unit (4), got \{utf16::len(secret_tl.text())}",
   )
 
   let calls_before = sets_called.v
