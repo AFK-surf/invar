@@ -1,0 +1,115 @@
+import "paint"
+import "view"
+
+test "paint scratch isolates nested frames and trims oversized storage" {
+  let outer = view_paint_borrow()
+  let id = view::NodeId::{ at: 1, gen: 2 }
+  outer.clipping.push(id)
+  outer.gpu_layers = 3
+  outer.rare_open = 4
+  outer.grouping = Some(id)
+  outer.lifting = Some((id, [], None))
+  outer.raising = Some((id, 0, (0.0, 0.0, 1.0, 1.0), (0.0, 1.0), [], []))
+  let inner = view_paint_borrow()
+  debug_assert(!physical_equal(outer, inner) && inner.clipping.is_empty(), "nested loan")
+  inner.glass_open.push(7)
+  view_paint_return(inner)
+  debug_assert(view_paint_scratch_in_use.v && outer.clipping == [id] && outer.glass_open.is_empty(), "outer loan intact")
+  let small = outer.clipping
+  let large = outer.painted_ids
+  for i in 0..<1025 { large.push(i) }
+  outer.ring_buf.slab = FixedArray::make(17 * inst_size, 0.0f)
+  view_paint_return(outer)
+  for i in 0..<3 {
+    let st = view_paint_borrow()
+    debug_assert(physical_equal(outer, st) && physical_equal(small, st.clipping) && st.clipping.is_empty(), "reuse")
+    debug_assert(!physical_equal(large, st.painted_ids) && st.painted_ids.is_empty(), "trim")
+    debug_assert(st.ring_buf.slab.length() <= inst_size * 16 && st.ring_buf.ids.is_empty(), "ring trim")
+    debug_assert(st.gpu_layers == 0 && st.rare_open == 0 && st.grouping is None && st.lifting is None && st.raising is None, "reset")
+    st.painted_ids.push(i)
+    view_paint_return(st)
+  }
+}
+
+test "paint scratch matches fresh ring glass blur layer and scrim instances" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel) {
+      panel.size(140.0, 90.0).clips(true).edge((2.0, 0x112233FFL)).blur(2.0)
+      panel.box(fn(child) {
+        child.size(80.0, 44.0).ground(0x99CCFFFFL).glass(Some(paint::Glass::frosted(blur=4.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL))).over_scrim(true)
+      })
+    })
+    root.box(fn(scrim) { scrim.over(true).scrim_under().ground(0x00000040L) })
+    old(root, fn(c) {
+      c.layer(fn() { c.box(w=.Px(16.0), h=.Px(12.0), bg=0xFF8800FFL, fn() { () }) })
+    }).size(96.0, 64.0)
+  }, w=240.0, h=240.0, scale=1.0, time=0.0)
+  t.check_looks(false)
+  t.draw()
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let drawn = old_drawn(tree)
+  debug_assert(drawn.length() == 1 && old_drawn_said(tree) == [drawn[0].0.id.at, drawn[0].0.id.gen, 1], "old island")
+  let outer = view_paint_borrow()
+  t.draw()
+  let count = g().ninst
+  let snapshot = FixedArray::make(count * inst_size, 0.0f)
+  g().inst.blit_to(snapshot, len=count * inst_size)
+  view_paint_return(outer)
+  for i in 0..<3 {
+    t.draw()
+    debug_assert(count > 0 && count == g().ninst && !view_paint_scratch_in_use.v, "same instance count")
+    for k in 0..<snapshot.length() {
+      debug_assert(snapshot[k] == g().inst[k], "same slot")
+    }
+  }
+  t.dispose()
+}
+
+test "paint scratch target key hits and misses on each window field" {
+  let t = Tester::tree(fn(root) { root.ground(0x001122FFL) })
+  t.draw()
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  debug_assert(physical_equal(old_drawn(tree), empty_old_drawn) && physical_equal(old_drawn_said(tree), empty_old_drawn_said), "empty islands")
+  let c = g()
+  c.view_targets(0, tree)
+  for k in 0..<6 {
+    let before = targets_finds.v
+    c.view_targets(0, tree)
+    debug_assert(targets_finds.v == before, "same key")
+    match k {
+      0 => targets_kept.key_build += 1
+      1 => targets_kept.key_commits += 1
+      2 => targets_kept.key_moves += 1
+      3 => targets_kept.key_drawn = [1]
+      4 => targets_kept.key_whole = !targets_kept.key_whole
+      _ => targets_kept.key_mouse = !targets_kept.key_mouse
+    }
+    c.view_targets(0, tree)
+    debug_assert(targets_finds.v == before + 1, "changed key")
+  }
+  t.dispose()
+}
+
+test "paint scratch rich phases match the per-cluster callback and reuse keys" {
+  let t = Tester::new(fn(_) { () })
+  t.draw()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  glyphs_ahead()
+  asked.clear()
+  let keys = [101, -1, 102, 101, 101]
+  let xs = [0.0, 1.0, 2.0, 3.25, 3.25]
+  let pre = [0.125, 0.0, -0.25, 0.25, 0.25]
+  let done = laid_ahead(keys, fn(i) { xs[i] + pre[i] })
+  let expected = glyphs_laid.copy()
+  glyphs_ahead()
+  let batch = asked.copy()
+  let storage = ahead_keys.v
+  asked.clear()
+  debug_assert(done && laid_ahead_rich(keys, xs, pre) && glyphs_laid == expected && !expected.is_empty(), "same phases")
+  glyphs_laid_flush()
+  debug_assert(batch == asked && physical_equal(storage, ahead_keys.v), "same batch and storage")
+  glyphs_ahead()
+  fake_ahead.v = None
+  t.dispose()
+}

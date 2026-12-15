@@ -702,7 +702,7 @@ fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
         e.ahead_moves != glyph_moves.v ||
         e.ahead_zoomed != zoomed ||
         (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, g().scale)) {
-          if laid_ahead(lay.keys, fn(c) { lay.xs[c] + lay.pre[c] }) {
+          if laid_ahead_rich(lay.keys, lay.xs, lay.pre) {
             e.ahead_known = true
             e.ahead_ox = measuring_origin_x.v
             e.ahead_zoomed = zoomed
@@ -715,7 +715,7 @@ fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
   }
   let lay = rich_lines(r, k.prep, max_w)
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, text.pion glyphs_ahead)
-  let complete = laid_ahead(lay.keys, fn(c) { lay.xs[c] + lay.pre[c] })
+  let complete = laid_ahead_rich(lay.keys, lay.xs, lay.pre)
   collections::arr_insert(k.lays, 0, KeptRichLay::{
     made: max_w,
     lay: lay,

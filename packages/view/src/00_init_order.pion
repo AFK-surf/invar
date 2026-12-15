@@ -400,3 +400,9 @@ let glyphs_hold_seq : signals::Ref[Int] = signals::ref_new(0)
 let prop_probe_nodes : signals::Ref[Array[Node]] = signals::ref_new([])
 let prop_probe_ords : signals::Ref[Array[Int]] = signals::ref_new([])
 let prop_probe_stopped : signals::Ref[Array[Bool]] = signals::ref_new([])
+
+// Read-only when borrowed by the paint walk.
+// invar-process-global: shared immutable empty paint result
+let empty_node_ids : Array[NodeId] = []
+// invar-process-global: shared immutable empty paint result
+let empty_raised_blocks : Array[(NodeId, NodeId)] = []
