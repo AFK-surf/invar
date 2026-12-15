@@ -1,0 +1,314 @@
+import "signals"
+
+fn prepend_range(first : Int, end : Int) -> Array[Int] {
+  let ks : Array[Int] = []
+  for i in first..<end {
+    ks.push(i)
+  }
+  ks
+}
+
+test "prepend and middle changes hash only unmatched list keys" {
+  let ids : ListKeys[ListProbeKey] = ListKeys::new()
+  let old : Array[ListProbeKey] = []
+  for i in 0..<3000 {
+    old.push(ListProbeKey::{ value: i, hashes: 0 })
+  }
+  let snapshot = ids.all(old)
+  for k in old {
+    k.hashes = 0
+  }
+  let page : Array[ListProbeKey] = []
+  for i in 3000..<3020 {
+    page.push(ListProbeKey::{ value: i, hashes: 0 })
+  }
+  page.extend(old)
+  let next = ids.all(page)
+  for k in old {
+    if k.hashes != 0 { panic("old suffix hashed") }
+  }
+  for i in 0..<20 {
+    if page[i].hashes == 0 || next[i] != i + 3000 {
+      panic("new key missed")
+    }
+  }
+  let middle : Array[ListProbeKey] = []
+  for i, k in page {
+    if i == 42 {
+      let other = ListProbeKey::{ value: 3022, hashes: 0 }
+      if other != k || other.value == k.value {
+        panic("probe equality")
+      }
+      middle.push(other)
+      middle.push(other)
+    }
+    middle.push(k)
+    k.hashes = 0
+  }
+  let inserted = ids.all(middle)
+  if inserted[42] != 3020 || inserted[43] != 3020 || ids.all(page) != next || snapshot != prepend_range(0, 3000) {
+    panic("middle insertion or deletion changed a snapshot")
+  }
+  for i, k in old {
+    if k.hashes != 0 || next[i + 20] != i {
+      panic("old key hashed or renumbered")
+    }
+  }
+  let same = ids.all(page)
+  if !physical_equal(same, ids.all(page)) {
+    panic("unchanged snapshot copied")
+  }
+}
+
+test "prepend index requires unique old positions and disjoint new keys" {
+  let idx = LaidIndex::new()
+  idx.set(1, 1)
+  if idx.can_shift([1, 1], [2, 1, 1]) {
+    panic("duplicate old positions must use the full move scan")
+  }
+  idx.set(2, 0)
+  if idx.can_shift([2, 1], [1, 2, 1]) || !idx.can_shift([2, 1], [3, 2, 1]) {
+    panic("prepend overlap")
+  }
+  idx.shift_all(1)
+  idx.set(3, 0)
+  let saved = idx.copy()
+  idx.shift_all(5)
+  idx.remove(2)
+  if saved.get(1) != Some(2) || saved.get(2) != Some(1) || idx.contains(2) || idx.get(3) != Some(5) {
+    panic("shifted snapshot")
+  }
+}
+
+test "offset column agrees with fresh layout across page growth and trims" {
+  for sliced in [false, true] {
+    let col : Column[Int] = Column::new()
+    let check = fn(keys : Array[Int], g : Double, whole : Bool, shift : Int) {
+      let fresh : Column[Int] = Column::new()
+      for c in [col, fresh] {
+        let rebuild = physical_equal(c, fresh) || whole
+        let p = c.refill(keys, g, whole=rebuild)
+        if !rebuild && c.shift != shift {
+          panic("unexpected retained range")
+        }
+        c.start_at(11.0)
+        c.set_gap(3.0)
+        if sliced {
+          c.update_gap_pre(p, fn(k) { k % 3 == 0 })
+        }
+        let end = if c.shift > 0 { c.shift } else if c.shift < 0 { 0 } else { keys.length() }
+        for i in p..<end {
+          c.put(i, (keys[i] % 7).to_double(), keys[i] % 2 == 0)
+        }
+        c.summed()
+      }
+      for i in 0..<col.cap {
+        if (i < col.head || i >= col.head + keys.length()) && col.sums[col.cap + i] != 0.0 {
+          panic("unused leaf")
+        }
+      }
+      let past = fn(y : Double) {
+        if col.first_past(y) != fresh.first_past(y) {
+          panic("wrong block at boundary")
+        }
+      }
+      past(-1.0)
+      past(11.0)
+      past(100000.0)
+      for i in 0..<keys.length() {
+        if col.top(i) != fresh.top(i) || col.top_summed(i) != fresh.top_summed(i) || col.h(i) != fresh.h(i) || col.known(i) != fresh.known(i) || col.gaps_before(i) != fresh.gaps_before(i) || col.has_gap_before(i) != fresh.has_gap_before(i) {
+          panic("offset column differs from full refill")
+        }
+        let foot = fresh.top(i) + fresh.h(i)
+        past(fresh.top(i))
+        past(foot - 0.01)
+        past(foot)
+        past(foot + 0.01)
+      }
+    }
+    check(prepend_range(320, 490), 1.0, false, 0)
+    for i in 1..=16 {
+      let sums = col.sums
+      let hot = col.head >= 20
+      check(prepend_range(320 - i * 20, 490), 1.0, false, 20)
+      if hot != physical_equal(sums, col.sums) {
+        panic("unexpected tree allocation")
+      }
+    }
+    check(prepend_range(35, 490), 1.0, false, -35)
+    check(prepend_range(35, 510), 1.0, false, 0)
+    check(prepend_range(35, 180), 1.0, false, 0)
+    let replacement = prepend_range(35, 180)
+    replacement[74] = 991
+    check(replacement, 1.0, false, 0)
+    check(replacement, 1.0, true, 0)
+    check(prepend_range(15, 180), 2.0, false, 0)
+    check(prepend_range(0, 180), 2.0, false, 15)
+    check(prepend_range(0, 900), 2.0, false, 0)
+    check(prepend_range(0, 800), 3.0, false, 0)
+    check([], 3.0, false, 0)
+  }
+}
+
+test "sliced pages retain bottom and middle anchors and invalidate estimates" {
+  for bottom in [true, false] {
+    let keys = signals::signal(prepend_range(80, 240))
+    let version = signals::signal(0)
+    let estimate = signals::signal(40.0)
+    let asked : Array[Int] = []
+    let came : Array[Int] = []
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(300.0).height(200.0)
+        p.scrolls_window(sc, fn() { keys.get() }, fn(_, _) { () },
+          slices=fn(_) { 2 },
+          make_slice=fn(slot, k, sl) {
+            slot.box(fn(b : View) {
+              b.height(40.0)
+              b.words("grow\{k * 2 + sl}")
+            })
+          },
+          est_by=fn() { estimate.get() },
+          est_of=fn(k) {
+            asked.push(k)
+            if k % 2 == 0 { Some(40.0) } else { None }
+          },
+          heights_version=fn() { version.get() },
+          place=place,
+          gap=4.0,
+          comes=fn(k) {
+            came.push(k)
+            false
+          },
+          at_once=false,
+        )
+      })
+    })
+    t.frame(300.0, 200.0, now=0.0)
+    sc.put(if bottom { sc.most() } else { 6300.0 })
+    t.frame(300.0, 200.0, now=16.0)
+    t.frame(300.0, 200.0, now=32.0)
+    let visible = fn() {
+      let out : Array[(Int, Double)] = []
+      for row in lwg_rows(t) {
+        if row.1 < 200.0 && row.1 + row.2 > 0.0 {
+          out.push((row.0, row.1))
+        }
+      }
+      out
+    }
+    let anchor = visible()
+    if anchor.is_empty() { panic("missing rows") }
+    for i in 1..=4 {
+      asked.clear()
+      came.clear()
+      let start = 80 - i * 20
+      keys.set(prepend_range(start, 240))
+      t.frame(300.0, 200.0, now=32.0 + i.to_double() * 16.0)
+      if visible() != anchor || came.length() != 40 {
+        panic("anchor moved or incorrect arrival count")
+      }
+      for k in asked {
+        if k >= start + 20 && k < 110 {
+          panic("unchanged offscreen estimate queried")
+        }
+      }
+    }
+    asked.clear()
+    estimate.set(41.0)
+    version.set(1)
+    t.frame(300.0, 200.0, now=112.0)
+    if !asked.contains(2) || place.span_between(1, 2) != Some(86.0) {
+      panic("stale estimate after prepend")
+    }
+    estimate.set(40.0)
+    t.frame(300.0, 200.0, now=128.0)
+    keys.set(prepend_range(20, 240))
+    t.frame(300.0, 200.0, now=144.0)
+    sc.put(0.0)
+    t.frame(300.0, 200.0, now=160.0)
+    t.frame(300.0, 200.0, now=176.0)
+    for k in 20..<240 {
+      for sl in 0..<2 {
+        if place.span_between(20, k, to_slice=sl) != Some(((k - 20) * 84 + sl * 40).to_double()) {
+          panic("wrong retained slice top")
+        }
+      }
+    }
+    for row in visible() {
+      if row.1 != ((row.0 / 2 - 20) * 84 + row.0 % 2 * 40).to_double() {
+        panic("wrong top after trim")
+      }
+    }
+    t.dispose()
+  }
+}
+
+test "prepend shifts an opening curtain including its offscreen tail" {
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal(prepend_range(0, 10))
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(300.0).height(200.0)
+      p.scrolls_window(sc, fn() { keys.get() }, fn(slot, k) {
+        slot.box(fn(b : View) {
+          b.height(40.0)
+          b.words("grow\{k}")
+        })
+      }, est=40.0, gap=16.0, place=place, flips=false, at_once=false, comes=fn(k) { k >= 100 })
+    })
+  }, time=fn() { clock.v })
+  place.set_curtain(fn(k) { k >= 100 })
+  t.frame(300.0, 200.0, now=0.0)
+  clock.v = 16.0
+  t.frame(300.0, 200.0, now=clock.v)
+  let more = [0, 1]
+  more.extend(prepend_range(100, 120))
+  more.extend(prepend_range(2, 10))
+  transition(fn() { keys.set(more) })
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 344.0, "opening")
+  let front = [55]
+  front.extend(more)
+  keys.set(front)
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 400.0, "retained tail")
+  clock.v = 3016.0
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 1520.0, "settled")
+  t.dispose()
+}
+
+test "duplicate prepends keep the last occurrence in the window index" {
+  let keys = signals::signal(prepend_range(0, 100))
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(200.0)
+      p.scrolls_window(sc, fn() { keys.get() }, fn(slot, _) {
+        slot.height(40.0)
+      }, est=40.0, place=place, at_once=true)
+    })
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  sc.put(sc.most())
+  t.frame(300.0, 200.0, now=16.0)
+  let repeated = [0]
+  repeated.extend(prepend_range(0, 100))
+  keys.set(repeated)
+  t.frame(300.0, 200.0, now=32.0)
+  let front = [101]
+  front.extend(repeated)
+  keys.set(front)
+  t.frame(300.0, 200.0, now=48.0)
+  if place.span_between(101, 0) != Some(80.0) || place.span_between(0, 1) != Some(40.0) {
+    panic("duplicate position")
+  }
+  t.dispose()
+}

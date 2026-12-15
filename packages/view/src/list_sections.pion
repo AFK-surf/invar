@@ -671,7 +671,7 @@ struct SectionWindowHost {
   keys : () -> Array[Int]
   laid_get : () -> Column[Int]
   laid_untracked : () -> Column[Int]
-  laid_at : collections::OrderedMap[Int, Int]
+  laid_at : LaidIndex
   places_of : signals::Ref[(Column[Int]) -> Places[Int]]
   sec_under_of : signals::Ref[() -> Double]
   laid_rev : signals::Ref[Int]
@@ -907,7 +907,7 @@ fn SectionWindowHost::solve_now(self : SectionWindowHost, all : Places[Int], x :
 ///|
 fn SectionWindowHost::solve_pin_x(self : SectionWindowHost, all : Places[Int], vh : Double, pk : Int, raw_proj_y : Double, r_j : Double, cur_tx : Double, was_pushed : Bool, pin_span0 : signals::Ref[Option[Double]]) -> Double {
   guard self.place_at.sections is Some(_) else { return cur_tx }
-  guard collections::ordered_map_get_mapkey(self.laid_at, pk) is Some(pi) && pi < all.length() else { return cur_tx }
+  guard self.laid_at.get(pk) is Some(pi) && pi < all.length() else { return cur_tx }
   let (heads, tail_idx) = self.indices_now(all)
   let mut sj = -1
   for j in 0..<heads.length() {
@@ -1036,7 +1036,7 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
           Some(j) => {
             let base_top = if self.pinned_sections.untracked().contains(k) && !slot_keys.untracked().contains(k) {
               let counted_all = Places::counted((self.laid_untracked)())
-              match collections::ordered_map_get_mapkey(self.laid_at, k) {
+              match self.laid_at.get(k) {
                 Some(i) if i < counted_all.length() => counted_all.top(i) + self.sec_off(counted_all, vh)
                 _ => solved.ps[j]
               }
