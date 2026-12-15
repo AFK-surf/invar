@@ -1,0 +1,117 @@
+// One laid out over the rest (View::over: absolute) takes no part in how big what holds it is nor in where the rest of
+// what that holds go: taken out, nothing is laid out again (a page a stack let go of, a sheet, a menu, a toast closed).
+// One in the flow taken out still lays what held it out again, beside one over the rest or not.
+
+///| A box sized by what it holds (no size of its own): two rows 20 tall in its flow, and, while `over_shown`, one laid
+///| out over all of it; a third row while `third`. What it made: the box, the second row.
+fn over_taken_tree(over_shown : signals::Signal[Bool], third : signals::Signal[Bool], held : signals::Ref[Option[View]], second : signals::Ref[Option[View]]) -> Tree {
+  Tree::new(fn(root : View) {
+    let _ = root.box(fn(holder : View) {
+      held.v = Some(holder)
+      holder.each(
+        fn() -> Array[Int] {
+          let ks = [0, 1]
+          if third.get() {
+            ks.push(2)
+          }
+          if over_shown.get() {
+            ks.push(9)
+          }
+          ks
+        },
+        fn(k : Int) -> Int { k },
+        fn(row : View, ks : signals::Signal[Int]) {
+          let k = ks.untracked()
+          if k == 9 {
+            let _ = row.over(Live::Is(true)).ground(Live::Is(0x22000000L))
+          } else {
+            let _ = row.height(Live::Is(Some(20.0))).ground(Live::Is(0xFFFFFFFFL))
+            if k == 1 {
+              second.v = Some(row)
+            }
+          }
+        },
+        at_once=true,
+      )
+    })
+  })
+}
+
+///|
+fn over_taken_said(p : (Double, Double, Double, Double)) -> String {
+  "(\{p.0}, \{p.1}, \{p.2}, \{p.3})"
+}
+
+///|
+fn over_taken_place(t : Tree, v : signals::Ref[Option[View]]) -> (Double, Double, Double, Double) {
+  match v.v {
+    Some(vw) =>
+    match t.drawn_of(vw.id()) {
+      Some(d) => (d.x, d.y, d.w, d.h)
+      None => (-1.0, -1.0, -1.0, -1.0)
+    }
+    None => (-1.0, -1.0, -1.0, -1.0)
+  }
+}
+
+test "over: one laid out over the rest taken out lays nothing out; what holds it and the rest stay where they were" {
+  let over_shown = signals::signal(true)
+  let third = signals::signal(false)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let second : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = over_taken_tree(over_shown, third, held, second)
+  let _ = t.frame(400.0, 300.0, now=0.0)
+  let holder_was = over_taken_place(t, held)
+  let second_was = over_taken_place(t, second)
+  debug_assert(holder_was.3 == 40.0 && second_was.1 == holder_was.1 + 20.0, "laid out: " + over_taken_said(holder_was) + ", " + over_taken_said(second_was))
+  let laid0 = t.work.laid
+  over_shown.set(false)
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.work.laid - laid0 == 0, "taking out one over the rest laid out \{t.work.laid - laid0} nodes")
+  debug_assert(over_taken_place(t, held) == holder_was, "what held it as it was: " + over_taken_said(over_taken_place(t, held)))
+  debug_assert(over_taken_place(t, second) == second_was, "the rest where they were: " + over_taken_said(over_taken_place(t, second)))
+  t.dispose()
+}
+
+test "over: one in the flow taken out beside one over the rest still lays what held it out again" {
+  let over_shown = signals::signal(true)
+  let third = signals::signal(true)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let second : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = over_taken_tree(over_shown, third, held, second)
+  let _ = t.frame(400.0, 300.0, now=0.0)
+  debug_assert(over_taken_place(t, held).3 == 60.0, "three rows: " + over_taken_said(over_taken_place(t, held)))
+  let laid0 = t.work.laid
+  third.set(false)
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.work.laid - laid0 > 0, "taking out a row in the flow lays what held it out again")
+  debug_assert(over_taken_place(t, held).3 == 40.0, "what held it as tall as the two rows left: " + over_taken_said(over_taken_place(t, held)))
+  t.dispose()
+}
+
+test "over: the last one over the rest taken out of a box that is nothing when it holds nothing makes it nothing" {
+  let over_shown = signals::signal(true)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let after : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    let _ = root.box(fn(holder : View) {
+      held.v = Some(holder)
+      let _ = holder.gone_empty(Live::Is(true)).pad(Live::Is(10.0))
+      holder.each(fn() -> Array[Int] { if over_shown.get() { [9] } else { [] } }, fn(k : Int) -> Int { k }, fn(row : View, _ks : signals::Signal[Int]) {
+        let _ = row.over(Live::Is(true)).width(Live::Is(Some(50.0))).height(Live::Is(Some(50.0))).ground(Live::Is(0x22000000L))
+      }, at_once=true)
+    })
+    let _ = root.box(fn(next : View) {
+      after.v = Some(next)
+      let _ = next.height(Live::Is(Some(20.0))).ground(Live::Is(0xFFFFFFFFL))
+    })
+  })
+  let _ = t.frame(400.0, 300.0, now=0.0)
+  let next_was = over_taken_place(t, after)
+  debug_assert(over_taken_place(t, held).3 == 20.0 && next_was.1 == 20.0, "holding one over the rest, padded: " + over_taken_said(over_taken_place(t, held)) + ", " + over_taken_said(next_was))
+  over_shown.set(false)
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  // (nothing now: no room, its padding gone with it, what comes after it up to the top)
+  debug_assert(over_taken_place(t, after).1 == 0.0, "what came after it moved up: " + over_taken_said(over_taken_place(t, after)))
+  t.dispose()
+}

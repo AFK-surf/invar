@@ -14002,7 +14002,17 @@ fn Tree::box_taken_out(self : Tree, h : Int, b : flex::Node) -> Bool {
   // (what it holds changed: as Tree::boxes_put has it, what a structure's bare box holds looked at again)
   self.soft_min_applied(h)
   self.structure_row_sync(h)
-  self.layout_marked_at(h, within=true)
+  // (one laid out over the rest (View::over: absolute) takes no part in how big `h` is nor in where the rest of what it
+  // holds go: taken out, nothing of `h` laid out again; what was drawn of it and found there go as it is let go. Not
+  // where `h` is nothing when it holds nothing (View::gone_empty) or a structure's box that made nothing: the last thing
+  // it held, over the rest or not, taken out makes it nothing, and what holds it laid out again)
+  let hs = self.nodes[h].flex.style
+  if b.style.position() is flex::PositionType::Absolute && !hs.gone_empty() && !hs.structural() {
+    self.hits_bump()
+    self.marked()
+  } else {
+    self.layout_marked_at(h, within=true)
+  }
   self.modals_marked()
   true
 }
