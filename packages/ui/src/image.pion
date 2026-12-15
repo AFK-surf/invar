@@ -563,13 +563,66 @@ fn looks_like_svg(data : Bytes) -> Bool {
   if data.length() >= 2 && data[0] == 31.to_byte() && data[1] == 139.to_byte() {
     return true
   }
+  // (a raster or container format's magic: binary, whatever text its metadata carries (a PNG's tEXt `<svg ...`))
+  if has_binary_image_magic(data) {
+    return false
+  }
   let n = if data.length() < 1024 { data.length() } else { 1024 }
-  for i in 0..<(n - 3) {
-    if data[i] == 60.to_byte() && data[i + 1] == 115.to_byte() && data[i + 2] == 118.to_byte() && data[i + 3] == 103.to_byte() {
+  for i in 0..<n {
+    let b = data[i].to_int()
+    // (a NUL or a control byte no text has, before any `<svg`: binary)
+    if b < 32 && b != 9 && b != 10 && b != 13 {
+      return false
+    }
+    if i + 3 < n && b == 60 && data[i + 1] == 115.to_byte() && data[i + 2] == 118.to_byte() && data[i + 3] == 103.to_byte() {
       return true
     }
   }
   false
+}
+
+///|
+/// Whether `data` starts as a binary picture or container does: PNG, JPEG, GIF, WebP, BMP, TIFF, ISO BMFF (HEIF,
+/// AVIF), ICO / CUR, PDF, or this runtime's raw RGBA (MBRAWPRE / MBRAWBGA). Compares bytes in place: allocates nothing.
+fn has_binary_image_magic(data : Bytes) -> Bool {
+  magic_at(data, 0, 4, 0x89, 0x50, 0x4E, 0x47) && magic_at(data, 4, 4, 0x0D, 0x0A, 0x1A, 0x0A) || // PNG
+  magic_at(data, 0, 3, 0xFF, 0xD8, 0xFF, 0) || // JPEG
+  magic_at(data, 0, 4, 0x47, 0x49, 0x46, 0x38) && (magic_at(data, 4, 2, 0x37, 0x61, 0, 0) || magic_at(data, 4, 2, 0x39, 0x61, 0, 0)) || // GIF87a / GIF89a
+  magic_at(data, 0, 4, 0x52, 0x49, 0x46, 0x46) && magic_at(data, 8, 4, 0x57, 0x45, 0x42, 0x50) || // RIFF....WEBP
+  magic_at(data, 0, 2, 0x42, 0x4D, 0, 0) || // BM
+  magic_at(data, 0, 4, 0x49, 0x49, 0x2A, 0x00) || // TIFF II*\0
+  magic_at(data, 0, 4, 0x4D, 0x4D, 0x00, 0x2A) || // TIFF MM\0*
+  is_iso_bmff(data) ||
+  magic_at(data, 0, 4, 0x00, 0x00, 0x01, 0x00) || // ICO
+  magic_at(data, 0, 4, 0x00, 0x00, 0x02, 0x00) || // CUR
+  magic_at(data, 0, 4, 0x25, 0x50, 0x44, 0x46) && magic_at(data, 4, 1, 0x2D, 0, 0, 0) || // %PDF-
+  magic_at(data, 0, 4, 0x4D, 0x42, 0x52, 0x41) && (magic_at(data, 4, 4, 0x57, 0x50, 0x52, 0x45) || magic_at(data, 4, 4, 0x57, 0x42, 0x47, 0x41)) // MBRAWPRE / MBRAWBGA
+}
+
+///|
+/// Whether the `n` (at most 4) bytes of `data` from `i` are `b0`, `b1`, `b2`, `b3` (the first `n` of them).
+fn magic_at(data : Bytes, i : Int, n : Int, b0 : Int, b1 : Int, b2 : Int, b3 : Int) -> Bool {
+  if i + n > data.length() {
+    return false
+  }
+  (n < 1 || data[i].to_int() == b0) &&
+  (n < 2 || data[i + 1].to_int() == b1) &&
+  (n < 3 || data[i + 2].to_int() == b2) &&
+  (n < 4 || data[i + 3].to_int() == b3)
+}
+
+///|
+/// An ISO BMFF file (HEIF, AVIF, MP4): `ftyp` at 4 after a box size a real one has (big-endian, 16 to 1024; or its top
+/// byte 0), so text such as `<!--ftyp-->` is not taken for one.
+fn is_iso_bmff(data : Bytes) -> Bool {
+  if !magic_at(data, 4, 4, 0x66, 0x74, 0x79, 0x70) {
+    return false
+  }
+  if data[0].to_int() == 0 {
+    return true
+  }
+  let size = (data[0].to_int() << 24) | (data[1].to_int() << 16) | (data[2].to_int() << 8) | data[3].to_int()
+  size >= 16 && size <= 1024
 }
 
 ///|
@@ -847,7 +900,11 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
       }
     }
     if e.state < 0 {
-      failed = true
+      // (a failed decode at least as big as this size: this size fails too, as pixels_for and decode_state_now read it;
+      // a smaller one, or a failed px 0 stand-in of what it showed before, says nothing of a bigger decode)
+      if e.px >= want {
+        failed = true
+      }
       continue
     }
     if e.state == 0 {
@@ -1409,15 +1466,17 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   // The failed pictures this frame actually needed (frame_failed_images). A good decode at the requested size makes
   // an older failed decode irrelevant; a smaller fallback does not stand in for the requested resolution.
   if !cached_only && !shooting.v {
+    let want = image_want_px(src, px)
     let needs_decode = match found {
-      Some(e) => !image_entry_serves(src, e, image_want_px(src, px))
+      Some(e) => !image_entry_serves(src, e, want)
       Option::None => true
     }
     if needs_decode {
       match image_cache.get(src) {
         Some(list) =>
         { for e in list {
-          if e.state < 0 && !frame_failed_images.contains(e.id) {
+          // (only a failure that stops this size's decode: a smaller one's, or a stand-in's, leaves it coming)
+          if e.state < 0 && e.px >= want && !frame_failed_images.contains(e.id) {
             frame_failed_images.push(e.id)
           }
         } }
