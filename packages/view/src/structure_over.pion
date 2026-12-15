@@ -62,13 +62,13 @@ fn Tree::structure_over_sync(self : Tree, x : Int) -> Bool {
   // (back in the flow where something is said of it since (View::mark_structure_own): what is said, View::over too, is
   // said of it after this, as it is of any box)
   nx.set_draw_flag(node_structure_over, due)
-  let s = nx.flex.style
+  let f = nx.flex
   let d : flex::Dim = if due { .Pt(0.0) } else { .Auto }
-  s.set_position(if due { .Absolute } else { .Relative })
-  s.set_inset_left(d)
-  s.set_inset_top(d)
-  s.set_inset_right(d)
-  s.set_inset_bottom(d)
+  f.set_style_position(if due { .Absolute } else { .Relative })
+  f.set_style_inset_left(d)
+  f.set_style_inset_top(d)
+  f.set_style_inset_right(d)
+  f.set_style_inset_bottom(d)
   if !self.flow_held_whole {
     self.flow_held_moved(x)
   }
@@ -105,7 +105,6 @@ fn Tree::structure_over_taken(self : Tree, at : Int) -> Unit {
   self.over_flip_kept(at, true)
   n.set_draw_flag(node_structure_over, false)
   n.set_draw_flag(node_structure_own, true)
-  let s = n.flex.style
-  s.set_inset_right(.Auto)
-  s.set_inset_bottom(.Auto)
+  n.flex.set_style_inset_right(.Auto)
+  n.flex.set_style_inset_bottom(.Auto)
 }

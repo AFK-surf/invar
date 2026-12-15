@@ -6581,7 +6581,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 m.flex.style.come_at() == cause else {
                   continue
                 }
-                let st = m.flex.style
+                let st = m.flex.style_mut()
                 let unit = h + col_gap
                 let take = dmax(dmin(unit, given), 0.0)
                 given = given - take
@@ -6707,7 +6707,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         match (row.live(), collections::ordered_map_get_mapkey(heights, k)) {
           (Some(m), Some(h)) => {
             took_room.remove(k)
-            let st = m.flex.style
+            let st = m.flex.style_mut()
             if m.coming() && h < r - 0.001 && st.come_from() > h {
               st.come_mut().come_from = h
               self.tree.layout_marked_at(row.at)
@@ -7228,7 +7228,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             v.bounds_input(Live::Is(false))
             v.hides(Live::Is(false))
             if v.live() is Some(m) {
-              m.flex.style.set_come_curtain(None)
+              m.flex.set_style_come_curtain(None)
             }
           }
         }
@@ -7363,7 +7363,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   curtain_rebind.v = fn(k, run, idx) {
     match collections::ordered_map_get_mapkey(slot_views, k) {
       Some(sv) if sv.live() is Some(m) && m.left_at() >= 0.0 => {
-        m.flex.style.set_come_curtain(Some((run, idx)))
+        m.flex.set_style_come_curtain(Some((run, idx)))
         (m.motion.come_off)()
         if m.motion.is_owned() { m.motion.come_off = come_off_none }
         if collections::arr_iter(ways).any(fn(w) { w.0.at == sv.at }) {
@@ -8888,7 +8888,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       match collections::ordered_map_get_mapkey(curtain_for_key, k) {
         Some((run, idx)) =>
         if row.live() is Some(m) {
-          m.flex.style.set_come_curtain(Some((run, idx)))
+          m.flex.set_style_come_curtain(Some((run, idx)))
         }
         Option::None => ()
       }
@@ -8922,9 +8922,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if gap_by is Some(_) || gap_static > 0.0 {
       held.gap(Live::By(fn() { laid.get().gap })) |> ignore
     }
-    let set_spacer_no_gap = fn(v : View, st : flex::Style, on : Bool) {
-      if st.no_gap() != on {
-        st.set_no_gap(on)
+    let set_spacer_no_gap = fn(v : View, on : Bool) {
+      let f = self.tree.nodes[v.at].flex
+      if f.style.no_gap() != on {
+        f.set_style_no_gap(on)
         self.tree.layout_marked_at(v.at)
       }
     }
@@ -9041,7 +9042,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Some(make_head) =>
       // (as tall as where its keys start, what the page builds in it at its top)
       held.box(fn(o) {
-        self.tree.nodes[o.at].flex.style.set_no_gap(true)
+        self.tree.nodes[o.at].flex.set_style_no_gap(true)
         o.height(Live::By(fn() { Some(head_tall.get()) })).shrink(Live::Is(0.0))
         o.box(fn(h) {
           h.shrink(Live::Is(0.0))
@@ -9055,8 +9056,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     // (over the slots, as tall as the blocks over them are counted: on the grid, as their tops are)
     held.box(fn(o) {
-      let st = self.tree.nodes[o.at].flex.style
-      st.set_no_gap(true)
+      self.tree.nodes[o.at].flex.set_style_no_gap(true)
       if from_end && head is Some(_) {
         o.grow(Live::Is(1.0)) |> ignore
       }
@@ -9083,7 +9083,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
       }
       if gap_by is Some(_) || gap_static > 0.0 {
-        o.reacts(fn() { top_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, st, on) }, at_start=true)
+        o.reacts(fn() { top_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, on) }, at_start=true)
       }
       o
       .height(Live::By(fn() { Some(top_spacer_state().1 + room_above()) }))
@@ -9320,7 +9320,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let slot_at = slot.at
       // Continuation slices of a multi-slice key sit flush under their preceding slice (gap applies between keys only).
       match slice_ends {
-        Some(ends) if ends(k).0 != k => self.tree.nodes[slot_at].flex.style.set_no_gap_before(true)
+        Some(ends) if ends(k).0 != k => self.tree.nodes[slot_at].flex.set_style_no_gap_before(true)
         _ => ()
       }
       // (its key's row: where a word in it is placed, View::row_place stops at it)
@@ -9664,8 +9664,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     })
     // (under the slots, as tall as the blocks under them are counted)
     held.box(fn(o) {
-      let st = self.tree.nodes[o.at].flex.style
-      st.set_no_gap(true)
+      self.tree.nodes[o.at].flex.set_style_no_gap(true)
       let bot_spacer_state = fn() -> (Bool, Double) {
         let all = laid.get()
         let foot = counted(all).foot()
@@ -9685,7 +9684,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
       }
       if gap_by is Some(_) || gap_static > 0.0 {
-        o.reacts(fn() { bot_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, st, on) }, at_start=true)
+        o.reacts(fn() { bot_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, on) }, at_start=true)
       }
       o
       .height(Live::By(fn() { Some(bot_spacer_state().1) }))
@@ -9699,7 +9698,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   match foot {
     Some(make_foot) =>
     self.box(fn(f) {
-      let fs = self.tree.nodes[f.at].flex.style
+      let fs = self.tree.nodes[f.at].flex.style_mut()
       fs.set_position(flex::PositionType::Absolute)
       if !self.tree.flow_held_whole {
         self.tree.flow_held_moved(f.at)

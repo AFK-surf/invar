@@ -18,7 +18,7 @@ test "compact style stays within the 13-field native 128-byte slab budget" {
   }
   debug_assert(physical_equal(s.come_style(), no_come_style), "128 bytes: 13 eight-byte slots plus a 24-byte header")
   let n = Style::new()
-  debug_assert(n.layout_flags == s.layout_flags && n.dim_kinds == s.dim_kinds, "new starts from the literal's words")
+  debug_assert(n.layout_flags == s.layout_flags && n.dim_kinds == (s.dim_kinds | STYLE_OWNED), "new starts from the literal's words, its own")
   debug_assert(n.display() == Display::Flex && n.position() == PositionType::Relative, "default display and position")
   debug_assert(n.direction() == FlexDirection::Column && n.wrap() == FlexWrap::NoWrap, "default direction and wrap")
   debug_assert(n.justify() == Align::FlexStart && n.align_items() == Align::Stretch, "default justify and align-items")
@@ -99,7 +99,7 @@ test "compact style defaults are isolated and reset clears every migrated field"
   shared_defaults_untouched(b)
   a.reset()
   debug_assert(physical_equal(a.come_style(), no_come_style), "reset releases private motion state")
-  debug_assert(a.dim_kinds == DIM_KINDS_DEFAULT, "reset restores all dimension kinds and flags")
+  debug_assert(a.dim_kinds == (DIM_KINDS_DEFAULT | STYLE_OWNED), "reset restores all dimension kinds and flags, its own kept")
   shared_defaults_untouched(a)
   // An old reference to a's private state must still be unable to update the defaults.
   come.come_k = 0.25
@@ -154,7 +154,7 @@ fn lf_others_hold(s : Style, skip : String) -> Unit {
   if skip != "stretch_past_max" { debug_assert(s.stretch_past_max(), "stretch_past_max untouched by " + skip) }
   if skip != "soft_min" { debug_assert(s.soft_min() == -1.0, "soft_min untouched by " + skip) }
   if skip != "drop" { debug_assert(s.drop() == -7, "drop untouched by " + skip) }
-  debug_assert(s.dim_kinds == DIM_KINDS_DEFAULT, "dimension kinds untouched by " + skip)
+  debug_assert((s.dim_kinds & STYLE_SHARED_DIM_MASK) == DIM_KINDS_DEFAULT, "dimension kinds untouched by " + skip)
 }
 
 fn lf_all_set() -> Style {

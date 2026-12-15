@@ -159,14 +159,13 @@ fn View::dir_box_now(self : View) -> Unit {
 /// logical sides its right and left; as it said them left to right.
 fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
   guard self.live() is Some(n) else { return }
-  let st = n.flex.style
-  let was_row = st.direction()
-  if rtl && st.direction() == flex::FlexDirection::Row {
-    st.set_direction(.RowReverse)
-  } else if !rtl && st.direction() == flex::FlexDirection::RowReverse {
-    st.set_direction(.Row)
+  let was_row = n.flex.style.direction()
+  if rtl && n.flex.style.direction() == flex::FlexDirection::Row {
+    n.flex.set_style_direction(.RowReverse)
+  } else if !rtl && n.flex.style.direction() == flex::FlexDirection::RowReverse {
+    n.flex.set_style_direction(.Row)
   }
-  if st.direction() != was_row {
+  if n.flex.style.direction() != was_row {
     self.tree.cuts_under(self.at)
   }
   let align = fn(a : Option[Along], none : flex::Align) -> flex::Align {
@@ -179,15 +178,15 @@ fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
   }
   match self.tree.dir_intents.get(self.at) {
     Some((g, d)) if g == self.gen => {
-      let column = !(st.direction() == flex::FlexDirection::Row || st.direction() == flex::FlexDirection::RowReverse)
+      let column = !(n.flex.style.direction() == flex::FlexDirection::Row || n.flex.style.direction() == flex::FlexDirection::RowReverse)
       match d.lines {
-        Some(a) => st.set_align_items(align(if rtl && column { along_mirrored(a) } else { a }, flex::Align::Stretch))
+        Some(a) => n.flex.set_style_align_items(align(if rtl && column { along_mirrored(a) } else { a }, flex::Align::Stretch))
         Option::None => ()
       }
       match d.lined {
         Some(a) => {
           let in_column = !signals::untracked(fn() { self.in_row() })
-          st.set_align_self(align(if rtl && in_column { along_mirrored(a) } else { a }, flex::Align::Auto))
+          n.flex.set_style_align_self(align(if rtl && in_column { along_mirrored(a) } else { a }, flex::Align::Auto))
         }
         Option::None => ()
       }

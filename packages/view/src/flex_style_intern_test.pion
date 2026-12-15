@@ -1,0 +1,115 @@
+// A view's nodes start on flex's shared default_style (flex::Node::new_shared) and set their layout through
+// flex::Node::set_style_<name>: rows said alike share one style, never written; a node that says something of its own
+// gets its own copy (flex::Node::style_mut), its siblings and every shared style untouched.
+
+fn fsi_tree(build : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    build(root)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+///|
+fn fsi_ats(vs : Array[View]) -> Array[Int] {
+  let out : Array[Int] = []
+  for v in vs {
+    out.push(v.at)
+  }
+  out
+}
+
+///|
+/// How many flex styles, each counted once, the live nodes at `ats` read.
+fn fsi_distinct(t : Tree, ats : Array[Int]) -> Int {
+  let seen : Array[flex::Style] = []
+  for at in ats {
+    let s = t.nodes[at].flex.style
+    let mut found = false
+    for o in seen {
+      if physical_equal(o, s) {
+        found = true
+        break
+      }
+    }
+    if !found {
+      seen.push(s)
+    }
+  }
+  seen.length()
+}
+
+test "flex style intern: rows said alike share one style, plain boxes the default, words leaves few" {
+  let rows : Array[View] = []
+  let plain : Array[View] = []
+  let leaves : Array[View] = []
+  let t = fsi_tree(fn(root : View) {
+    for i in 0..<500 {
+      root.box(fn(r : View) {
+        rows.push(r.row(Is(true)).pad(Is(4.0)).gap(Is(6.0)).wraps(Is(Some(2.0))).grow(Is(1.0)).width(Is(Some(320.0))))
+        r.box(fn(v : View) { leaves.push(v.words(Is("cell " + i.to_string()))) }) |> ignore
+        r.box(fn(v : View) { plain.push(v) }) |> ignore
+      })
+      |> ignore
+    }
+  })
+  let r0 = t.nodes[rows[0].at].flex.style
+  for v in rows {
+    let s = t.nodes[v.at].flex.style
+    debug_assert(!s.is_owned() && physical_equal(s, r0), "rows said alike: one shared style")
+  }
+  debug_assert(r0.direction() == flex::FlexDirection::Row && r0.wrap() == flex::FlexWrap::Wrap && r0.grow == 1.0, "row, wraps, grow")
+  debug_assert(r0.get_width() == flex::Dim::Pt(320.0) && r0.get_padding_left() == flex::Dim::Pt(4.0), "width and padding")
+  debug_assert(r0.get_gap_col() == flex::Dim::Pt(6.0) && r0.get_gap_row() == flex::Dim::Pt(2.0), "gap along, lines apart")
+  let plain_ats = fsi_ats(plain)
+  let leaf_ats = fsi_ats(leaves)
+  let row_ats = fsi_ats(rows)
+  let p_distinct = fsi_distinct(t, plain_ats)
+  let w_distinct = fsi_distinct(t, leaf_ats)
+  for at in plain_ats {
+    debug_assert(!t.nodes[at].flex.style.is_owned(), "a plain box writes no style of its own")
+  }
+  for at in leaf_ats {
+    debug_assert(!t.nodes[at].flex.style.is_owned(), "a words leaf writes no style of its own")
+  }
+  debug_assert(p_distinct <= 2 && w_distinct <= 2, "few styles for a thousand leaves (\{p_distinct}, \{w_distinct})")
+  debug_assert(fsi_distinct(t, row_ats) == 1, "one style for 500 rows")
+  debug_assert(shared_defaults_intact() && flex::shared_styles_intact(), "shared styles intact")
+  // (one row's margin and width its own: its siblings and the shared one as they were)
+  let own = rows[7]
+  own.margin(Is((3.0, 0.0, 0.0, 0.0))) |> ignore
+  own.width(Is(Some(200.0))) |> ignore
+  t.frame(400.0, 300.0, now=16.0)
+  let os = t.nodes[own.at].flex.style
+  debug_assert(os.is_owned() && os.get_margin_left() == flex::Dim::Pt(3.0) && os.get_width() == flex::Dim::Pt(200.0), "its own margin and width")
+  debug_assert(os.direction() == flex::FlexDirection::Row && os.get_padding_left() == flex::Dim::Pt(4.0), "the rest as shared")
+  debug_assert(physical_equal(t.nodes[rows[6].at].flex.style, r0) && physical_equal(t.nodes[rows[8].at].flex.style, r0), "siblings still share")
+  debug_assert(r0.get_margin_left() == flex::Dim::Pt(0.0) && r0.get_width() == flex::Dim::Pt(320.0) && !r0.is_owned(), "the shared one untouched")
+  debug_assert(t.nodes[rows[7].at].flex.width == 200.0 && t.nodes[rows[8].at].flex.width == 320.0, "laid out as said")
+  debug_assert(shared_defaults_intact() && flex::shared_styles_intact(), "shared styles intact after")
+  t.dispose()
+}
+
+test "flex style intern: a binding said anew writes the shared style no more than once, back to shared when said back" {
+  let w = signals::signal(120.0)
+  let boxes : Array[View] = []
+  let t = fsi_tree(fn(root : View) {
+    for _ in 0..<20 {
+      root.box(fn(v : View) { boxes.push(v.width(fn() { Some(w.get()) }).height(Is(Some(10.0)))) }) |> ignore
+    }
+  })
+  let s0 = t.nodes[boxes[0].at].flex.style
+  debug_assert(!s0.is_owned() && fsi_distinct(t, fsi_ats(boxes)) == 1, "shared at 120")
+  w.set(90.0)
+  t.frame(400.0, 300.0, now=16.0)
+  let s1 = t.nodes[boxes[0].at].flex.style
+  debug_assert(!s1.is_owned() && !physical_equal(s0, s1) && fsi_distinct(t, fsi_ats(boxes)) == 1, "shared at 90")
+  debug_assert(s0.get_width() == flex::Dim::Pt(120.0) && s1.get_width() == flex::Dim::Pt(90.0), "each as said, the old one untouched")
+  debug_assert(t.nodes[boxes[3].at].flex.width == 90.0, "laid out at 90")
+  w.set(120.0)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(t.nodes[boxes[0].at].flex.width == 120.0 && !t.nodes[boxes[0].at].flex.style.is_owned(), "back at 120, shared")
+  debug_assert(shared_defaults_intact() && flex::shared_styles_intact(), "shared styles intact")
+  t.dispose()
+}

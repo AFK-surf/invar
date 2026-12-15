@@ -803,7 +803,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
           _ => 0.0
         }
       }, fn(tuck) {
-        host.tree.nodes[held_at].flex.style.set_margin_bottom(.Pt(-tuck))
+        host.tree.nodes[held_at].flex.set_style_margin_bottom(.Pt(-tuck))
         host.tree.layout_marked_at(host.at)
       })
     }
@@ -1329,7 +1329,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   // (what it holds laid out as tall as it is, whatever room it has: its content's own height, as CSS's overflow scroll
   // has it)
-  self.tree.nodes[self.at].flex.style.set_overflow(flex::Overflow::Scroll)
+  self.tree.nodes[self.at].flex.set_style_overflow(flex::Overflow::Scroll)
   self.tree.soft_min_applied(self.at)
   // (a change in what it holds laid out from it, nothing above it, while what holds it gives it its size by none of what
   // it holds (flex's Node::laid_given): one as tall as what it holds (hugging it, up to a most) laid out with what holds

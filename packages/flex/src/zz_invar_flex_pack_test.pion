@@ -273,13 +273,13 @@ fn pack_assert_defaults(s : Style, except : Int, msg : String) -> Unit {
 test "pack: a new Style's lengths are Yoga's defaults, no ExtraDims of its own" {
   let s = Style::new()
   pack_assert_defaults(s, -1, "new")
-  debug_assert(s.dim_kinds == DIM_KINDS_DEFAULT, "default kinds word")
+  debug_assert(s.dim_kinds == (DIM_KINDS_DEFAULT | STYLE_OWNED) && s.is_owned(), "default kinds word, its own")
   debug_assert(physical_equal(s.extra_dims, no_extra_dims), "shares no_extra_dims")
   debug_assert(pack_dims().length() == 25, "25 lengths")
   // 25 slots of two bits: the last, gap_col, at bits 48 and 49
   debug_assert(DIM_GAP_COL == 24, "gap_col the last slot")
   debug_assert(s.gap_col_kind() == LEN_PT && kind_at(s.dim_kinds, DIM_GAP_COL) == LEN_PT, "gap_col default")
-  debug_assert((s.dim_kinds >> 50) == 0L, "nothing above bit 49")
+  debug_assert(((s.dim_kinds & STYLE_SHARED_DIM_MASK) >> 50) == 0L, "nothing above bit 49 but whose it is")
 }
 
 test "pack: each length set to each kind reads back as set, no other length touched" {

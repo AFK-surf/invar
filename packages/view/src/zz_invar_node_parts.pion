@@ -2225,6 +2225,7 @@ fn shared_defaults_intact() -> Bool {
   no_shorter.length() == 0 &&
   no_overlay_slots.length() == 0 &&
   dead_flex_untouched() &&
+  flex::default_style_intact() &&
   !no_node_input.is_owned() &&
   no_node_input.holds_defaults() &&
   no_node_input_extra.holds_defaults() &&
@@ -2260,7 +2261,7 @@ fn theme_ink_look_intact() -> Bool {
 /// shared_defaults_intact, and none was ever found written and put back (shared_defaults_mended): what a test's tree is
 /// held to as it is let go (Tree::dispose).
 fn shared_defaults_untouched() -> Bool {
-  shared_defaults_intact() && shared_mends.v == 0
+  shared_defaults_intact() && flex::shared_styles_intact() && shared_mends.v == 0
 }
 
 ///|
@@ -2277,6 +2278,9 @@ fn shared_defaults_mended() -> String {
   if !dead_flex_untouched() {
     dead_flex_cell.v = flex::Node::new()
     out.push("flex box")
+  }
+  if flex::shared_styles_mend() {
+    out.push("flex style")
   }
   if no_node_input.is_owned() || !no_node_input.holds_defaults() || !no_node_input_extra.holds_defaults() {
     // (its extra part one shared too, put back before the input part that reads it; the input part never its own)

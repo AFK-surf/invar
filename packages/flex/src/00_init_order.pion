@@ -241,6 +241,10 @@ let STYLE_BOX_SIZING : Int64 = 1L << 55
 let STYLE_NO_GAP : Int64 = 1L << 56
 let STYLE_NO_GAP_BEFORE : Int64 = 1L << 57
 let STYLE_GAP_FLAGS : Int64 = STYLE_NO_GAP | STYLE_NO_GAP_BEFORE
+// Whether a Style is its node's own to write (Style::new, Node::style_mut): clear on the shared default_style and
+// on every style_intern keeps, never written. Not a length or a layout flag: no mask the layout reads holds it.
+let STYLE_OWNED : Int64 = 1L << 58
+let STYLE_SHARED_DIM_MASK : Int64 = STYLE_OWNED.lnot()
 
 // Two-bit dimensions from min-width through border-bottom, plus high bits of
 // width and height (clear iff Auto or Pt), plus STYLE_BOX_SIZING (clear iff BorderBox).
@@ -331,6 +335,68 @@ let ALIGN_SELF_BASELINE : Int64 = 5L << LF_ALIGN_SELF
 let ALIGN_SELF_FIRST_LINE_CENTER : Int64 = 6L << LF_ALIGN_SELF
 let LFM_ALIGN_CONTENT : Int64 = 15L << LF_ALIGN_CONTENT
 let ALIGN_CONTENT_STRETCH : Int64 = 4L << LF_ALIGN_CONTENT
+
+// The style of every node made with Node::new_shared that has set nothing: Style::new's values, not owned. Never
+// written (Node::style_mut gives a node its own copy first).
+let default_style : Style = Style::{
+  dim_kinds: DIM_KINDS_DEFAULT,
+  layout_flags: LAYOUT_FLAGS_DEFAULT,
+  extra_dims: no_extra_dims,
+  grow: 0.0,
+  shrink: 0.0,
+  width_v: 0.0,
+  height_v: 0.0,
+  padding_left_v: 0.0,
+  padding_top_v: 0.0,
+  padding_right_v: 0.0,
+  padding_bottom_v: 0.0,
+  gap_row_v: 0.0,
+  gap_col_v: 0.0,
+}
+
+// Shared styles other than default_style (style_intern): 64 sets of 4 ways, each a Style not owned and on
+// no_extra_dims, never written; default_style in a way not yet filled.
+let style_intern_cache : FixedArray[Style] = FixedArray::make(256, default_style)
+
+// What Node::set_style_<name> writes in place of a shared style to see what it would hold (scratch_of): never shared,
+// left on its own ExtraDims only within Node::restyle.
+let style_scratch : Style = Style::new()
+
+// How many times a node's style was replaced by another (Node::restyle, Node::style_mut): what a layout holding a
+// node's style across a call that may write it (a measure, an item's own layout) compares to know to read it anew.
+let style_restyles : collections::Cell[Int] = collections::cell(0)
+
+// default_style but for its soft least size, -1 (Node::style_soft_min_to): what most of a view's boxes are, made
+// once. Never written.
+let default_soft_none_style : Style = Style::{
+  dim_kinds: DIM_KINDS_DEFAULT,
+  layout_flags: (LAYOUT_FLAGS_DEFAULT & LF_SOFT_MIN_KEEP) | LF_SOFT_MIN_NONE,
+  extra_dims: no_extra_dims,
+  grow: 0.0,
+  shrink: 0.0,
+  width_v: 0.0,
+  height_v: 0.0,
+  padding_left_v: 0.0,
+  padding_top_v: 0.0,
+  padding_right_v: 0.0,
+  padding_bottom_v: 0.0,
+  gap_row_v: 0.0,
+  gap_col_v: 0.0,
+}
+
+// What each of the most said Node::set_style_<name> last did to a shared style (StyleStep).
+let step_soft_min_to : StyleStep = StyleStep::new()
+let step_direction : StyleStep = StyleStep::new()
+let step_wrap : StyleStep = StyleStep::new()
+let step_padding_pt : StyleStep = StyleStep::new()
+let step_gap_pt : StyleStep = StyleStep::new()
+let step_gap_row_raw : StyleStep = StyleStep::new()
+let step_width_pt : StyleStep = StyleStep::new()
+let step_height_pt : StyleStep = StyleStep::new()
+let step_min_width_raw : StyleStep = StyleStep::new()
+let step_max_width_raw : StyleStep = StyleStep::new()
+let step_grow : StyleStep = StyleStep::new()
+let step_shrink : StyleStep = StyleStep::new()
 
 // The low 32 bits of an Int64, and its high (Node's `gens` and `marks`: two Ints each).
 let LO32 : Int64 = 0xFFFFFFFFL

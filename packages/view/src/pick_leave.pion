@@ -298,7 +298,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         let change = changes.v
         // (laid out again where it rested holding nothing: its way from nothing)
         if p.live() is Some(n) && n.flex.style.display() == flex::Display::DisplayNone {
-          n.flex.style.set_display(flex::Display::Flex)
+          n.flex.set_style_display(flex::Display::Flex)
           if !tree.flow_held_whole {
             tree.flow_held_moved(p.at)
           }
@@ -318,7 +318,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           if p.live() is Some(m) && m.coming() {
             (m.motion.come_off)()
             // (its way over now, not at the end it had: come_done waits for that end otherwise)
-            m.flex.style.come_mut().come_ends = tree.cause_now()
+            m.flex.style_mut().come_mut().come_ends = tree.cause_now()
             // invalidate comes_end_flow cache on come_ends update
             tree.comes_invalidate()
             come_done(tree, p, m)
@@ -327,7 +327,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           let now = fader(p, k, -1.0 / 0.0)
           had.v = Some((k, now))
           if now.none && p.live() is Some(n) {
-            n.flex.style.set_display(flex::Display::DisplayNone)
+            n.flex.set_style_display(flex::Display::DisplayNone)
             if !tree.flow_held_whole {
               tree.flow_held_moved(p.at)
             }
@@ -371,7 +371,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           let (was_x, was_y, _, _) = p.laid_window_now()
           // (and as big as it was laid, out of the flow: not shrunk to what it holds, a ground stretched across its place
           // or words centred in it drawn where and as big as they were till it is gone)
-          let st = laid.style
+          let st = laid.style_mut()
           if laid.width == laid.width && laid.height == laid.height {
             st.set_width(.Pt(laid.width))
             st.set_height(.Pt(laid.height))
@@ -415,9 +415,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
               let (fading, f_row, f_was_x, f_was_y, _) = e
               if fading.live() is Some(f) {
                 if f_row {
-                  f.flex.style.set_inset_top(.Pt(f_was_y - now_y))
+                  f.flex.set_style_inset_top(.Pt(f_was_y - now_y))
                 } else {
-                  f.flex.style.set_inset_left(.Pt(f_was_x - now_x))
+                  f.flex.set_style_inset_left(.Pt(f_was_x - now_x))
                 }
                 tree.layout_marked_at(fading.at)
               }
@@ -455,7 +455,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           guard now.none else { return }
           p.at_moment(ends, fn() {
             guard changes.v == change && p.live() is Some(n) && !n.coming() else { return }
-            n.flex.style.set_display(flex::Display::DisplayNone)
+            n.flex.set_style_display(flex::Display::DisplayNone)
             if !tree.flow_held_whole {
               tree.flow_held_moved(p.at)
             }
@@ -482,7 +482,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           signals::after_flush(fn() {
             tree.pick_waits.remove(p.at)
             guard p.live() is Some(m) && m.coming() && now.fader.alive() else { return }
-            let st = m.flex.style
+            let st = m.flex.style_mut()
             guard st.come_at() == at else { return }
             tree.measured_now()
             if in_list {
@@ -534,7 +534,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         place.v = Some(p)
         // (made with nothing in it: laid out nowhere, as a show's that is not there)
         if made.v is Some(s) && s.none && p.live() is Some(n) {
-          n.flex.style.set_display(flex::Display::DisplayNone)
+          n.flex.set_style_display(flex::Display::DisplayNone)
           if !tree.flow_held_whole {
             tree.flow_held_moved(p.at)
           }
