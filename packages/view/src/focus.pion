@@ -45,7 +45,7 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
   n.prop_stop(Prop::Focusable.ord())
   // (its `tab` the last said of Tab's stop on it: View::tab_stop said before let go of)
   n.prop_stop(Prop::TabStop.ord())
-  if n.interact.input.is_owned() { n.interact.input.set_bit(input_tab_by_stop, false) }
+  if (n.interact.input.bits & input_tab_by_stop) != 0L { n.set_input_bit(input_tab_by_stop, false) }
   // (`tell`: said by this call, not as what a binding read changed (Tree::structured marks the tree for that):
   // what is read out of it told by the frame then owed, where it changed)
   let set = fn(on : Bool, tell : Bool) {
@@ -793,7 +793,7 @@ pub fn View::tab_stop(self : View, into on : Live[Bool]) -> View {
     return self
   }
   n.prop_stop(Prop::TabStop.ord())
-  n.input_mut().set_bit(input_tab_by_stop, true)
+  n.set_input_bit(input_tab_by_stop, true)
   let set = fn(v : Bool, tell : Bool) {
     guard self.live() is Some(n) else { return }
     let was = n.interact.input.bit(input_focus_tab)

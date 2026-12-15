@@ -1199,7 +1199,7 @@ pub fn Tree::measuring_origin_known(self : Tree) -> Bool {
 /// A last-resort ellipsis is intended without changing the words' layout sizing (as Ctx::text's allow_ellipsis).
 
 pub fn View::allow_ellipsis(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .AllowEllipsis, on, Phase::Said, fn(v) { self.tree.nodes[self.at].input_mut().set_bit(input_allow_ellipsis, v) })
+  self.bind(loc=loc, .AllowEllipsis, on, Phase::Said, fn(v) { self.tree.nodes[self.at].set_input_bit(input_allow_ellipsis, v) })
   self
 }
 
@@ -1210,7 +1210,7 @@ pub fn View::allow_ellipsis(self : View, into on : Live[Bool], loc~ : String = "
 /// tail ellipsis) whenever runs_marks, non-empty runs_picked, or any linked run is present so offsets stay aligned.
 
 pub fn View::cut_middle(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .CutMiddle, on, .Layout, fn(v) { self.tree.nodes[self.at].input_mut().set_bit(input_cut_middle, v) })
+  self.bind(loc=loc, .CutMiddle, on, .Layout, fn(v) { self.tree.nodes[self.at].set_input_bit(input_cut_middle, v) })
   self
 }
 
@@ -1256,7 +1256,8 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
 }
 
 fn View::apply_shrink(self : View, s : Double) -> Unit {
-  if self.tree.nodes[self.at].interact.input.is_owned() { self.tree.nodes[self.at].interact.input.set_bit(input_cut, false) }
+  let n = self.tree.nodes[self.at]
+  if (n.interact.input.bits & input_cut) != 0L { n.set_input_bit(input_cut, false) }
   self.tree.nodes[self.at].set_shrink_said(Some(s))
   self.tree.give_way_applied(self.at)
   // (no longer held to its column's width as cut short: Tree::capped_applied)
@@ -1734,7 +1735,7 @@ pub fn View::points(self : View, into on : Live[Bool]) -> View {
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     if !n.interact.input.bit(input_points_said) {
-      n.input_mut().set_bit(input_points_said, true)
+      n.set_input_bit(input_points_said, true)
       self.tree.hits_bump()
     }
     if n.interact.input.bit(input_points) != on {

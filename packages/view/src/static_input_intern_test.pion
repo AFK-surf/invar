@@ -1,0 +1,325 @@
+// A node that says only marks of input (View::allow_ellipsis, cut_middle, points, lays_out_alone, cursor, focusable,
+// ...) makes no input or interact part of its own: it reads the one shared input part saying those marks and the one
+// shared interact part reading it (static_input_intern, static_interact_intern), made once and kept in a table of 256
+// slots. A node made its own (a press, a count of inputs held, a motion) keeps every mark and the pointer's shape it
+// read, the shared parts never written. Tree::soft_min_applied_kids reads what a node holds in place, through slots.
+
+import "signals"
+
+fn sii_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+///|
+fn sii_tree(count : Int, held : Array[View]) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(400.0)
+    for _i in 0..<count {
+      let _ = root.box(fn(b : View) {
+        held.push(b)
+        b.height(20.0)
+      })
+    }
+  })
+  t.frame(400.0, 400.0, now=0.0)
+  t
+}
+
+///|
+test "static input intern: marks and a pointer's shape alone make no part, one shared part read by all saying them" {
+  let held : Array[View] = []
+  let t = sii_tree(4, held)
+  let a = t.nodes[held[0].at]
+  let b = t.nodes[held[1].at]
+  a.set_input_bit(input_allow_ellipsis, true)
+  sii_check(!a.interact_owned() && !a.interact.input.is_owned(), "a mark: no part of its own")
+  sii_check(a.interact.input.bit(input_allow_ellipsis) && a.interact.input.bit(input_focus_tab), "the mark read, the defaults kept")
+  sii_check(physical_equal(a.interact, static_interact_intern(input_focus_tab | input_allow_ellipsis)), "the shared part")
+  sii_check(physical_equal(a.interact.input, static_input_intern(input_focus_tab | input_allow_ellipsis)), "its input")
+  sii_check(physical_equal(a.interact.motion, no_node_motion) && a.inputs_in() == 0, "no motion, none held")
+  // (a second node saying the same: the very same parts)
+  b.set_input_bit(input_allow_ellipsis, true)
+  sii_check(physical_equal(a.interact, b.interact), "two nodes saying one mark share one part")
+  // (the same mark said again: nothing done)
+  let before = a.interact
+  a.set_input_bit(input_allow_ellipsis, true)
+  sii_check(physical_equal(a.interact, before), "said again: the same part")
+  // (the pointer's shape: kept in the marks, shared the same way)
+  a.set_input_cursor(Some(Cursor::Hand))
+  b.set_cursor(Some(Cursor::Hand))
+  sii_check(physical_equal(a.interact, b.interact) && !a.interact_owned(), "a shape: one shared part")
+  sii_check(a.interact.input.cursor() == Some(Cursor::Hand) && a.interact.input.bit(input_allow_ellipsis), "shape and mark")
+  // (the wrappers that set a mark: no part either)
+  let c = t.nodes[held[2].at]
+  c.set_focusable(true)
+  c.set_points(true)
+  c.set_bounds_input(true)
+  c.set_focus_tab(false)
+  sii_check(!c.interact_owned() && !c.interact.input.is_owned(), "four marks: no part of its own")
+  sii_check(c.interact.input.bit(input_focusable) && c.interact.input.bit(input_points), "focusable, points")
+  sii_check(c.interact.input.bit(input_bounds_input) && !c.interact.input.bit(input_focus_tab), "bounds, no tab")
+  sii_check(no_node_interact_intact() && no_node_input.holds_defaults(), "the defaults untouched")
+  sii_check(static_inputs_intact() && shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+///|
+test "static input intern: marks cleared one by one, the defaults alone read no_node_interact again" {
+  let held : Array[View] = []
+  let t = sii_tree(2, held)
+  let n = t.nodes[held[0].at]
+  let marks = [input_cut_middle, input_points, input_alone, input_said_hidden, input_size_seen, input_list_rows]
+  let seen : Array[NodeInteract] = []
+  for m in marks {
+    n.set_input_bit(m, true)
+    sii_check(!n.interact_owned() && n.interact.input.bit(m), "set: shared")
+    for s in seen {
+      sii_check(!physical_equal(s, n.interact), "each set of marks its own shared part")
+    }
+    seen.push(n.interact)
+  }
+  n.set_input_cursor(Some(Cursor::IBeam))
+  sii_check(n.interact.input.cursor() == Some(Cursor::IBeam), "the shape too")
+  for m in marks {
+    n.set_input_bit(m, false)
+    sii_check(!n.interact.input.bit(m) && !n.interact_owned(), "cleared: still shared")
+  }
+  sii_check(!physical_equal(n.interact, no_node_interact), "the shape left: a shared part")
+  n.set_input_cursor(None)
+  sii_check(physical_equal(n.interact, no_node_interact), "nothing left: the defaults")
+  // (focus_tab cleared then set back: the defaults again)
+  n.set_focus_tab(false)
+  sii_check(!physical_equal(n.interact, no_node_interact) && !n.interact.input.bit(input_focus_tab), "tab off")
+  n.set_focus_tab(true)
+  sii_check(physical_equal(n.interact, no_node_interact), "tab on: the defaults")
+  sii_check(physical_equal(static_interact_intern(input_focus_tab), no_node_interact), "defaults asked: the defaults")
+  sii_check(physical_equal(static_input_intern(input_focus_tab | input_owned), no_node_input), "owned mark not a key")
+  sii_check(static_inputs_intact() && shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+///|
+test "static input intern: a shared part made a node's own keeps every mark and shape, the shared ones untouched" {
+  let held : Array[View] = []
+  let t = sii_tree(4, held)
+  let a = t.nodes[held[0].at]
+  let b = t.nodes[held[1].at]
+  let marks = input_focus_tab | input_allow_ellipsis | input_points | input_focusable
+  for n in [a, b] {
+    n.set_input_bit(input_allow_ellipsis, true)
+    n.set_input_bit(input_points, true)
+    n.set_input_bit(input_focusable, true)
+    n.set_input_cursor(Some(Cursor::Grab))
+  }
+  let shared = a.interact
+  let shared_input = a.interact.input
+  sii_check(physical_equal(b.interact, shared), "both read one shared part")
+  // (a count of inputs held: its own interact part, the shared input part read on)
+  a.set_inputs_in(1)
+  sii_check(a.interact_owned() && a.has_inputs_in() && a.inputs_in() == 1, "its own part, counted")
+  sii_check(physical_equal(a.interact.input, shared_input) && !a.interact.input.is_owned(), "the shared input read on")
+  sii_check(!shared.owned() && shared.inputs_in() == 0 && physical_equal(b.interact, shared), "the shared part untouched")
+  // (a mark set on a node with its own interact part: the shared input part saying them, its part kept)
+  let part = a.interact
+  a.set_input_bit(input_cut_middle, true)
+  sii_check(physical_equal(a.interact, part) && !a.interact.input.is_owned(), "its part kept, input shared")
+  sii_check(physical_equal(a.interact.input, static_input_intern(marks | input_cut_middle | (input_cursor_code(Some(Cursor::Grab)) << input_cursor_shift))), "the shared input saying them")
+  a.set_input_bit(input_cut_middle, false)
+  sii_check(physical_equal(a.interact.input, shared_input), "cleared: the first shared input again")
+  // (a press: its own input part, every mark and the shape kept)
+  a.input_mut().on_press = Some(fn() { () })
+  sii_check(a.interact.input.is_owned() && physical_equal(a.interact, part), "its own input in its own part")
+  sii_check((a.interact.input.bits & input_owned.lnot()) == shared_input.bits, "bits kept")
+  sii_check(a.interact.input.cursor() == Some(Cursor::Grab) && a.interact.input.bit(input_points), "shape and points kept")
+  sii_check(a.interact.input.bit(input_focusable) && a.interact.input.bit(input_allow_ellipsis), "focusable, ellipsis kept")
+  sii_check(a.interact.input.bit(input_focus_tab) && a.inputs_in() == 1, "tab and count kept")
+  // (its own written: nothing shared reads it)
+  a.set_input_bit(input_points, false)
+  sii_check(!a.interact.input.bit(input_points) && shared_input.bit(input_points) && b.interact.input.bit(input_points), "own written alone")
+  sii_check(shared_input.on_press is None && shared_input.holds_marks_alone() && !shared_input.is_owned(), "shared input untouched")
+  // (a motion on another reading the shared part: its own interact part, the shared input read on)
+  let c = t.nodes[held[2].at]
+  c.set_input_bit(input_alone, true)
+  let c_input = c.interact.input
+  c.set_la(0.5)
+  sii_check(c.interact_owned() && c.interact.motion.is_owned() && physical_equal(c.interact.input, c_input), "motion: input shared")
+  c.input_mut().said = Some(said(Role::Button, label="c"))
+  sii_check(c.interact.input.is_owned() && c.interact.input.bit(input_alone), "said: its own input, its mark kept")
+  sii_check(c_input.said is None && !c_input.is_owned(), "shared input untouched")
+  // (the default count written to a shared part: nothing made)
+  let d = t.nodes[held[3].at]
+  d.set_input_bit(input_alone, true)
+  let d_part = d.interact
+  d.set_inputs_in(0)
+  d.add_inputs_in(0)
+  sii_check(physical_equal(d.interact, d_part) && !d.has_inputs_in(), "none held: nothing made")
+  d.add_inputs_in(2)
+  sii_check(d.interact_owned() && d.inputs_in() == 2 && physical_equal(d.interact.input, c_input), "added: its own part")
+  a.set_inputs_in(0)
+  d.set_inputs_in(0)
+  sii_check(static_inputs_intact() && shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+///|
+test "static input intern: a node let go reads the defaults again, the shared parts whole" {
+  let shown = signals::signal(true)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(400.0)
+    root.show(fn() { shown.get() }, fn(s : View) {
+      for i in 0..<3 {
+        let _ = s.box(fn(b : View) {
+          held.push(b)
+          b.height(20.0).cursor(Some(Cursor::Hand))
+          let _ = b.words("row \{i}").allow_ellipsis(true).cut_middle(true)
+        })
+      }
+    }, at_once=true)
+  })
+  t.frame(400.0, 400.0, now=0.0)
+  let rows : Array[Node] = []
+  for v in held {
+    rows.push(t.nodes[v.at])
+  }
+  for n in rows {
+    sii_check(!n.interact_owned() && n.interact.input.cursor() == Some(Cursor::Hand), "a shape alone: shared")
+    sii_check(n.interact.input.bit(input_allow_ellipsis) && n.interact.input.bit(input_cut_middle), "marks read")
+  }
+  sii_check(physical_equal(rows[0].interact, rows[1].interact) && physical_equal(rows[1].interact, rows[2].interact), "one part")
+  let part = rows[0].interact
+  shown.set(false)
+  t.frame(400.0, 400.0, now=16.0)
+  for n in rows {
+    sii_check(!n.is_live() && physical_equal(n.interact, no_node_interact), "let go: the defaults")
+  }
+  sii_check(!part.owned() && part.input.cursor() == Some(Cursor::Hand) && part.input.holds_marks_alone(), "the shared part whole")
+  sii_check(static_inputs_intact() && no_node_interact_intact(), "the table and the defaults whole")
+  shown.set(true)
+  t.frame(400.0, 400.0, now=32.0)
+  let again = t.nodes[held[3].at]
+  sii_check(physical_equal(again.interact, part), "made again: the same shared part")
+  t.dispose()
+  sii_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "static input intern: a shared part found written is put back in place, by name" {
+  let held : Array[View] = []
+  let t = sii_tree(1, held)
+  let n = t.nodes[held[0].at]
+  n.set_input_bit(input_modal, true)
+  let part = n.interact
+  let input = part.input
+  let mends = shared_mends.v
+  input.on_press = Some(fn() { () })
+  part.held = 4L
+  sii_check(!static_inputs_intact(), "found")
+  sii_check(shared_defaults_mended() == "static inputs", "put back by name")
+  sii_check(input.on_press is None && part.held == 0L && input.bit(input_modal), "in place, its marks kept")
+  sii_check(physical_equal(n.interact, part) && static_inputs_intact(), "read on, whole")
+  // (one whose marks no more fit its set: put out of the table, shared no more)
+  input.bits = input_focus_tab
+  sii_check(!static_inputs_intact() && shared_defaults_mended() == "static inputs", "out of place found")
+  sii_check(static_inputs_intact() && !physical_equal(static_interact_intern(input_focus_tab | input_modal), part), "put out")
+  shared_mends.v = mends
+  t.dispose()
+}
+
+///|
+// What Tree::soft_min_applied_kids recomputed before (its kids gathered into an array, through each slot).
+fn sii_ref_kids(t : Tree, at : Int, out : Array[Int], slots : Array[Int]) -> Unit {
+  let kid0 = t.kid0(at)
+  let kids = t.nodes[at].kids_arr()
+  let kn = if kid0 >= 0 { 1 } else { kids.length() }
+  for i in 0..<kn {
+    let k = if kid0 >= 0 { kid0 } else { kids[i] }
+    let nk = t.nodes[k]
+    if !nk.is_live() {
+      continue
+    }
+    if nk.slot() {
+      slots.push(k)
+      sii_ref_kids(t, k, out, slots)
+    } else {
+      out.push(k)
+    }
+  }
+}
+
+///|
+fn sii_mark_all(t : Tree, v : Double) -> Unit {
+  for n in t.nodes {
+    if n.is_live() {
+      n.flex.style_soft_min_to(v) |> ignore
+    }
+  }
+}
+
+///|
+test "static input intern: soft_min_applied_kids recomputes what a node holds through slots, one or many, and no more" {
+  let on = signals::signal(true)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(400.0)
+    // (many held, two of them through nested slots)
+    let _ = root.box(fn(p : View) {
+      held.push(p)
+      let _ = p.box(fn(a : View) { let _ = a.words("a") })
+      p.show(fn() { on.get() }, fn(s : View) {
+        s.show(fn() { on.get() }, fn(s2 : View) { let _ = s2.box(fn(c : View) { let _ = c.words("c") }) }, contents=true)
+        let _ = s.box(fn(b : View) {
+          let _ = b.box(fn(g : View) { let _ = g.words("grandchild") })
+        })
+      }, contents=true)
+      let _ = p.box(fn(d : View) { let _ = d.words("d") })
+    })
+    // (one held, in the tree's column)
+    let _ = root.box(fn(q : View) {
+      held.push(q)
+      let _ = q.box(fn(e : View) { let _ = e.words("e") })
+    })
+    // (one held through a slot alone)
+    let _ = root.box(fn(r : View) {
+      held.push(r)
+      r.show(fn() { on.get() }, fn(s : View) { let _ = s.box(fn(f : View) { let _ = f.words("f") }) }, at_once=true)
+    })
+  })
+  t.frame(400.0, 400.0, now=0.0)
+  let sentinel = 4321.0
+  let mut slots_seen = 0
+  let mut nested = 0
+  for h in held {
+    let want : Array[Int] = []
+    let slots : Array[Int] = []
+    sii_ref_kids(t, h.at, want, slots)
+    slots_seen += slots.length()
+    if h.at == held[0].at {
+      nested = slots.length()
+    }
+    sii_mark_all(t, sentinel)
+    t.soft_min_applied_kids(h.at)
+    for i in 0..<t.nodes.length() {
+      let n = t.nodes[i]
+      if !n.is_live() {
+        continue
+      }
+      let kid = want.contains(i)
+      let touched = !n.flex.style.soft_min_is(sentinel)
+      sii_check(kid == touched, "node \{i} under \{h.at}: held \{kid}, recomputed \{touched}")
+    }
+    sii_check(want.length() > 0, "something held")
+  }
+  sii_check(slots_seen >= 3, "slots passed through: \{slots_seen}")
+  sii_check(nested >= 2, "a slot within a slot passed through: \{nested}")
+  // (made pressable: each it holds, through its slots, no longer eligible)
+  sii_mark_all(t, sentinel)
+  let p = held[0]
+  p.on_press(fn() { () })
+  let want : Array[Int] = []
+  sii_ref_kids(t, p.at, want, [])
+  for k in want {
+    sii_check(t.nodes[k].flex.style.soft_min_is(Double::from_bits(0x7ff8000000000000L)), "pressable holder: \{k} ineligible")
+  }
+  t.dispose()
+}

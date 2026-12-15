@@ -689,7 +689,7 @@ pub fn Tree::group_alpha_of(self : Tree, id : NodeId) -> Double {
 pub fn View::on_key_first(self : View, f : (Key) -> Bool) -> View {
   self.on_key(f)
   match self.live() {
-    Some(n) => n.input_mut().set_bit(input_key_first, true)
+    Some(n) => n.set_input_bit(input_key_first, true)
     _ => ()
   }
   self

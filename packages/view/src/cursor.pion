@@ -172,7 +172,7 @@ pub fn View::as_ground(self : View) -> View {
   if n.draw_flag(node_no_box) && self.no_box_refused("View::as_ground") {
     return self
   }
-  n.input_mut().set_bit(input_as_ground, true)
+  n.set_input_bit(input_as_ground, true)
   self
 }
 

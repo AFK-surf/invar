@@ -128,7 +128,7 @@ fn Tree::wheel_block_bit_set(self : Tree, n : Node, b : Int64, v : Bool) -> Unit
   if was == v {
     return
   }
-  n.input_mut().set_bit(b, v)
+  n.set_input_bit(b, v)
   if n.is_live() {
     self.wheel_block_marks_add(if was { -1 } else { 1 })
   }
@@ -173,6 +173,10 @@ fn Node::hot_marks_reborn(self : Node) -> Unit {
     if self.interact.input.extra_owned() { self.interact.input.extra.drawn_clear = Option::None }
     self.interact.input.set_bit(input_wheel_passes, false)
     self.interact.input.set_bit(input_top_row, false)
+  } else if (self.interact.input.bits & (input_wheel_passes | input_top_row)) != 0L {
+    // (a shared part saying either: the one saying neither read)
+    self.set_input_bit(input_wheel_passes, false)
+    self.set_input_bit(input_top_row, false)
   }
 }
 

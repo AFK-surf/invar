@@ -99,7 +99,7 @@ fn transition_marks_left() -> Bool {
 pub fn View::transitions_only(self : View) -> View {
   guard self.live() is Some(n) else { return self }
   if !n.interact.input.bit(input_transitions_only) {
-    n.input_mut().set_bit(input_transitions_only, true)
+    n.set_input_bit(input_transitions_only, true)
     self.tree.transitions_only_set += 1
   }
   self
