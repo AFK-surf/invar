@@ -12,6 +12,7 @@
 #define _GNU_SOURCE  // (glibc's writer-first rwlock: fc_lock)
 #endif
 #include <cairo.h>
+#include <cairo-ft.h>
 #include "glyph_trim.h"
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
@@ -20,6 +21,7 @@
 #include <math.h>
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
+#include <pango/pangoft2.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -744,7 +746,7 @@ typedef struct {
 // where the faces changed since it last shaped and its keys emptied where they or the faces did (its cached epochs),
 // let go of as the thread ends.
 typedef struct linux_shape_ctx {
-  PangoFontMap *fontmap;  // (off the frames' thread) its own map and context
+  PangoFontMap *fontmap;  // (off the frames' thread) its own map (PangoFT2's: shape_font_map_new) and context
   PangoContext *pctx;
   cluster *cs;
   int n_cs, cs_cap;
@@ -758,6 +760,7 @@ typedef struct linux_shape_ctx {
   // found it no longer held
   const shape_guard *guard;
   int aborted;
+  int missing;  // (shape_clusters) a glyph no face has (PANGO_GLYPH_UNKNOWN_FLAG) among its clusters
   int cached_face_epoch, cached_sweep_epoch;
 } linux_shape_ctx;
 static linux_shape_ctx main_ctx;
@@ -949,6 +952,7 @@ static int run_clusters(linux_shape_ctx *c, PangoGlyphItem *run) {
   PangoGlyphString *g = run->glyphs;
   int first = c->n_cs;
   for (int i = 0; i < g->num_glyphs; i++) {
+    if (g->glyphs[i].glyph & PANGO_GLYPH_UNKNOWN_FLAG) c->missing = 1;
     int at = item->offset + g->log_clusters[i];
     int k = c->n_cs - 1;
     while (k >= first && c->cs[k].start != at) k--;
@@ -978,6 +982,7 @@ static int shape_clusters(linux_shape_ctx *c, PangoContext *pc, const face_pick 
   PangoLayout *l = layout_with(pc, fp, t->s, t->n, size, weight, style);
   int ok = 1;
   c->n_cs = 0;
+  c->missing = 0;
   for (GSList *line = pango_layout_get_lines_readonly(l); line && ok; line = line->next)
     for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r && ok; r = r->next) ok = run_clusters(c, r->data);
   g_object_unref(l);
@@ -1381,6 +1386,37 @@ int32_t mb_host_ref_frame(moonbit_string_t name) {
 
 // ---- text shaped off the frames' thread (hostapi::shape_detached: a ui::Worker's, ui::RichPrewarmer) ----
 
+// (its patterns given the options context_new gives PangoCairo's, cairo_ft_font_options_substitute setting an
+// FcPattern's values alone, no face: a pattern matched and set as on the frames' thread)
+static void shape_substitute(FcPattern *p, gpointer data) {
+  (void)data;
+  cairo_font_options_t *o = cairo_font_options_create();
+  cairo_font_options_set_antialias(o, CAIRO_ANTIALIAS_GRAY);
+  cairo_font_options_set_hint_style(o, CAIRO_HINT_STYLE_NONE);
+  cairo_font_options_set_hint_metrics(o, CAIRO_HINT_METRICS_OFF);
+  cairo_ft_font_options_substitute(o, p);
+  cairo_font_options_destroy(o);
+}
+
+// A thread's own Pango map to shape in off the frames' thread: PangoFT2's, not PangoCairo's. Both are fontconfig's
+// (PangoFcFontMap) and shape with HarfBuzz, so the clusters and advances are the same to the bit (detached_parity), at
+// cairo's resolution (96 dpi, PangoFT2's own is 72); but a PangoCairo font opens its face in cairo's FreeType backend,
+// one for the whole process, which keeps at most 10 faces open and closes one it finds unlocked to open another,
+// reading that face's lock count without its lock: with more than 10 font files in use, a face the frames' thread has
+// just locked to draw a glyph (rasterize) another thread may close under it (FT_Done_Face; cairo MR !81, never merged).
+// PangoFT2 asks no cairo (its faces in a FreeType library of the map's own), so only the frames' thread opens and
+// closes cairo's faces (detached_many_files). Only a glyph no face has is not as wide in both (its hex box:
+// PangoCairo's measured by cairo): text with one is left to the frames' thread (mb_host_shape_detached's -1).
+static PangoFontMap *shape_font_map_new(void) {
+  PangoFontMap *fm = pango_ft2_font_map_new();
+  if (!fm) return NULL;
+  pango_ft2_font_map_set_resolution(PANGO_FT2_FONT_MAP(fm), 96, 96);
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  pango_ft2_font_map_set_default_substitute(PANGO_FT2_FONT_MAP(fm), shape_substitute, NULL, NULL);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  return fm;
+}
+
 // (fc_lock read) a thread's own Pango map and context let go of
 static void shape_ctx_pango_free(linux_shape_ctx *c) {
   if (c->pctx) g_object_unref(c->pctx);
@@ -1442,7 +1478,8 @@ int32_t mb_host_shape_detached_able(void) { return 1; }
 // steps in this thread's own Pango context, keyed in the shared table): its clusters (start, length, advance, key) in
 // `out`, `out_cap` doubles (at most out_cap / 4 clusters); 0 for no text; -1 where `out` holds no cluster, or the
 // glyphs' generation is not `expected_gen` as it begins, or the faces, the keys or the generation moved on before it
-// ended (no key of the faces or table it began with is put in a table the frames' thread made since).
+// ended (no key of the faces or table it began with is put in a table the frames' thread made since), or a glyph of
+// the text is in no face (shape_font_map_new).
 int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
                                int32_t out_cap, int32_t expected_gen) {
   if (!out || out_cap < 4) return -1;
@@ -1475,10 +1512,12 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
   }
   if (fp.latin_of[0]) latin_family(fp.latin_of, fp.family, sizeof fp.family);
   if (!c->pctx) {
-    c->fontmap = pango_cairo_font_map_new();
+    c->fontmap = shape_font_map_new();
     c->pctx = c->fontmap ? context_new(c->fontmap) : NULL;
   }
-  int shaped = c->pctx && shape_clusters(c, c->pctx, &fp, &t, size, weight, style);
+  // (a glyph no face has, drawn as its hex box, is as wide as PangoCairo's box, which asks cairo: not shaped here, so
+  // shaped on the frames' thread)
+  int shaped = c->pctx && shape_clusters(c, c->pctx, &fp, &t, size, weight, style) && !c->missing;
   pthread_rwlock_unlock(&fc_lock);
   if (c->cached_sweep_epoch != g.sweep_epoch) {
     local_clear(c);
