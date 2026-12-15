@@ -2943,6 +2943,13 @@ static void test_atlas_flush_and_gpu_time(void) {
   }
 }
 
+// A DWM cloak as win_app.c's cloak keeps it (`cloaked`): what was last taken.
+static int ignores_cloaked;
+static int ignores_cloak_track(void *, int on) {
+  ignores_cloaked = on != 0;
+  return 1;
+}
+
 static void test_hit_rects_and_ignores_style(void) {
   int f0 = failed;
   MbHitRects hr;
@@ -3015,6 +3022,59 @@ static void test_hit_rects_and_ignores_style(void) {
   CHECK(mb_hit_rects_set(&hr, NULL, 0) == 1 && hr.active == 0 && hr.n == 0);
   CHECK(mb_hit_rects_effective_ignores(0, hr.active, 0, 0) == 0);
   CHECK(mb_hit_rects_effective_ignores(1, hr.active, 1, 1) == 1);
+
+  // Held (DWM-cloaked), closing or hidden by the app: through whatever its regions (pointer inside, a press held),
+  // and back to its regions once uncloaked / shown (mb_win_effective_ignores, win_app.c win_apply_ignores_mouse)
+  {
+    double one[4] = {20.0, 20.0, 40.0, 40.0};
+    CHECK(mb_hit_rects_set(&hr, one, 1) == 1 && hr.active == 1);
+    int in = mb_hit_rects_contains(&hr, 30.0, 30.0);
+    CHECK(in == 1);
+    for (int which = 0; which < 3; which++) {
+      int held = which == 0, closing = which == 1, hidden = which == 2;
+      CHECK(mb_win_effective_ignores(0, held, closing, hidden, hr.active, in, 1) == 1);
+      CHECK(mb_win_effective_ignores(0, held, closing, hidden, 0, 0, 0) == 1);
+      for (int no_redir = 0; no_redir < 2; no_redir++) {
+        int own = 0, lwa = -1;
+        uint32_t base = no_redir ? 0x00200000u : 0u;  // WS_EX_NOREDIRECTIONBITMAP or a GDI-redirected window
+        uint32_t x = mb_win_ignores_mouse_ex_style(base, mb_win_effective_ignores(0, held, closing, hidden, hr.active,
+                                                                                  in, 1),
+                                                   &own, no_redir, &lwa);
+        CHECK(x == (base | MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT) && own == 1 && lwa == !no_redir);
+        // uncloaked with its regions, the pointer inside: clickable, the layered bit it added gone
+        x = mb_win_ignores_mouse_ex_style(x, mb_win_effective_ignores(0, 0, 0, 0, hr.active, in, 0), &own, no_redir,
+                                          &lwa);
+        CHECK(x == base && own == 0);
+        // the pointer outside its regions: through again by the regions' rule
+        CHECK(mb_win_effective_ignores(0, 0, 0, 0, hr.active, mb_hit_rects_contains(&hr, 5.0, 5.0), 0) == 1);
+        // held again with no regions, then shown: clickable everywhere
+        x = mb_win_ignores_mouse_ex_style(x, mb_win_effective_ignores(0, held, closing, hidden, 0, 0, 0), &own,
+                                          no_redir, &lwa);
+        CHECK(x == (base | MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT) && own == 1);
+        x = mb_win_ignores_mouse_ex_style(x, mb_win_effective_ignores(0, 0, 0, 0, 0, 0, 0), &own, no_redir, &lwa);
+        CHECK(x == base && own == 0);
+      }
+    }
+  }
+
+  // Kept cloaked by the app (keep_cloaked): `held` let go after its frame with no uncloak, still through (held ||
+  // cloaked, win_app.c win_slot_cloaked) till the cloak is taken off
+  {
+    int held = 2, own = 0, lwa = 0;
+    double retry = -1.0, paced = -1.0, margin = 0.0;
+    ignores_cloaked = 1;
+    uint32_t x = mb_win_ignores_mouse_ex_style(0x00200000u, mb_win_effective_ignores(0, 1, 0, 0, 0, 0, 0), &own, 1,
+                                               &lwa);
+    CHECK(mb_win_held_shown_step((void *)1, &held, 1, 0.0, &retry, &paced, &margin, ignores_cloak_track) == 0);
+    CHECK(held == 0 && ignores_cloaked == 1);
+    x = mb_win_ignores_mouse_ex_style(x, mb_win_effective_ignores(0, held || ignores_cloaked, 0, 0, 0, 0, 0), &own, 1,
+                                      &lwa);
+    CHECK((x & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+    ignores_cloak_track(NULL, 0);
+    x = mb_win_ignores_mouse_ex_style(x, mb_win_effective_ignores(0, held || ignores_cloaked, 0, 0, 0, 0, 0), &own, 1,
+                                      &lwa);
+    CHECK(x == 0x00200000u && own == 0);
+  }
 
   mb_hit_rects_free(&hr);
   if (failed == f0) printf("win_vbuf: hit_rects and ignores style ok\n");

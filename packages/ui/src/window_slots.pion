@@ -446,6 +446,26 @@ pub fn window_close_here(wid : Int) -> Unit {
 }
 
 ///|
+/// Window `wid` beside the first closed as the current frame or outside event ends (now between them), whichever
+/// window this is told in: kept should that window close first (after_frame_app). Only the window open now as `wid`
+/// is closed: none if it has closed meanwhile, never another opened since under the same id; told again, once.
+pub fn window_close_deferred(wid : Int) -> Unit {
+  if wid <= 0 {
+    return
+  }
+  // (the window open now as `wid`: none, nothing to close, so none opened later under that id is)
+  let want_gen = match window_live_gen.get(wid) {
+    Some(g) => g
+    None => return
+  }
+  after_frame_app(fn() {
+    if windows_beside.contains(wid) && window_gen_is(wid, want_gen) {
+      window_close_here(wid)
+    }
+  })
+}
+
+///|
 /// The first window's tree (view_made_now's, as window 0 makes it): what a node's tree is matched by in_tree_window.
 // kept across runs: put back by view_forget
 // moved to 00_init_order.pion: window_zero_tree

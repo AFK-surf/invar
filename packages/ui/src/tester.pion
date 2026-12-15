@@ -138,6 +138,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   frame_afters_run()
   frame_afters.v = []
   event_afters.clear()
+  app_afters.clear()
   // (what waited for a frame drawn that never came: none of this run's)
   drawn_frame_afters.v = []
   the_ctx.v.let_go()
@@ -1238,6 +1239,7 @@ fn Tester::window_unasked_here(self : Tester, at : Double) -> Bool {
   !c.wants_frame &&
   !(c.waited_at() >= 0.0 && c.waited_at() <= hair) &&
   frame_afters.v.is_empty() &&
+  app_afters.is_empty() &&
   drawn_frame_afters.v.is_empty() &&
   outside_events.v == outside_seen.v &&
   hand.typed.untracked() == typed_seen.v &&

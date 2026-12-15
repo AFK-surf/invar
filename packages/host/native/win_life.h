@@ -904,6 +904,9 @@ static void bring_back(void) {
   // (the first's frame, whichever window is in place as it is brought back: a window beside it may ask it)
   win_slots[0].occluded = 0;
   win_slots[0].want_frame = 1;
+  // (shown: its clicks taken again where it takes them, or through while still held cloaked, held_shown_now)
+  win_hit_rects_refresh_slot(&win_slots[0]);
+  (void)win_sync_raw_mouse();
   win_occlusion_schedule_check();
   tell_state();
 }
@@ -956,6 +959,8 @@ static int put_away(void) {
   win_rehide_release(&win_slots[0]);
   if (!put_away_at) put_away_at = GetTickCount64();
   tray_hidden = 1;
+  win_apply_ignores_mouse(&win_slots[0]);
+  (void)win_sync_raw_mouse();
   tell_state();
   return 1;
 }
@@ -1744,6 +1749,8 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
         ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
         window_hidden = 0;
         tray_hidden = 0;
+        win_hit_rects_refresh_slot(&win_slots[0]);
+        (void)win_sync_raw_mouse();
         tell_state();
       }
       break;
@@ -2461,6 +2468,8 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
       window_hidden = 0;
       tray_hidden = 0;
+      win_hit_rects_refresh_slot(&win_slots[0]);
+      (void)win_sync_raw_mouse();
       tell_state();
     }
     return 0;

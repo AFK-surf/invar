@@ -111,6 +111,20 @@ static inline int mb_win_backdrop_frame_margin(int no_redir, int active) {
   return active ? -1 : 0;
 }
 
+// Whether a top-level window passes the pointer through (`mb_win_ignores_mouse_ex_style`'s `ignores`). Said to
+// (`explicit_ignores`), or out of sight yet where Win32's WindowFromPoint still finds it: cloaked by DWM till its
+// frame is on the screen (`held`: DWMWA_CLOAK hides only what is composed, IsWindowVisible stays TRUE), `closing`
+// (cloaked, its WM_CLOSE to come) or hidden by the app; none of these taken back by a press held or the pointer inside
+// a click region. Otherwise its click regions decide (`hit_rect_mode`, as hit_rects.h mb_hit_rects_effective_ignores):
+// a press or drag under way keeps it, else the pointer inside one.
+static inline int mb_win_effective_ignores(int explicit_ignores, int held, int closing, int hidden_by_app,
+                                           int hit_rect_mode, int cursor_inside, int drag_active) {
+  if (explicit_ignores || held || closing || hidden_by_app) return 1;
+  if (!hit_rect_mode) return 0;
+  if (drag_active) return 0;
+  return cursor_inside ? 0 : 1;
+}
+
 // Computes updated WS_EX_LAYERED / WS_EX_TRANSPARENT bits when toggling Win32 click-through
 // (`ignoresMouseEvents`) on a top-level window. Cross-process click-through requires BOTH
 // WS_EX_LAYERED and WS_EX_TRANSPARENT; when WS_EX_LAYERED is added here on a GDI-redirected

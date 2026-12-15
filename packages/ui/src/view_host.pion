@@ -9807,6 +9807,10 @@ fn view_event_said(
       glyphs_ahead()
     }
   }
+  // (what after_frame_app was told: as the outermost event ends outside any frame, app.pion app_afters_run)
+  if event_depth.v == 0 && frame_depth.v == 0 && !frame_running.v && !app_afters.is_empty() {
+    app_afters_run()
+  }
   frame_meter_close(metered)
   if journaled {
     journal_event(what, start, c0=c0)

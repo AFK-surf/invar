@@ -57,6 +57,14 @@ static int test_cloak_fail(void *h, int on) {
   return 0;
 }
 
+// A DWM cloak as win_app.c's cloak keeps it (`cloaked`): what was last taken.
+static int test_cloaked;
+static int test_cloak_track(void *h, int on) {
+  (void)h;
+  test_cloaked = on != 0;
+  return 1;
+}
+
 int main(void) {
   mb_hotkey_spec s;
 
@@ -588,6 +596,83 @@ int main(void) {
     ex = mb_win_ignores_mouse_ex_style(ex, 0, &owned, 0, &need_lwa);
     CHECK(ex == (MB_WIN_EX_LAYERED | MB_WIN_EX_TOPMOST));
     CHECK(owned == 0 && need_lwa == 0);
+  }
+
+  // 5b. Held (DWM-cloaked), closing or hidden windows pass the pointer through whatever their click regions, and take it
+  // back once uncloaked or shown (win_backdrop.h mb_win_effective_ignores, win_app.c win_apply_ignores_mouse).
+  {
+    // each of held / closing / hidden alone forces click-through, even with the pointer inside a click region and a
+    // press held (which would otherwise keep the window clickable)
+    for (int which = 0; which < 3; which++) {
+      int held = which == 0, closing = which == 1, hidden = which == 2;
+      for (int region = 0; region < 2; region++)
+        for (int inside = 0; inside < 2; inside++)
+          for (int drag = 0; drag < 2; drag++)
+            CHECK(mb_win_effective_ignores(0, held, closing, hidden, region, inside, drag) == 1);
+      for (int no_redir = 0; no_redir < 2; no_redir++) {
+        int owned = 0, need_lwa = -1;
+        uint32_t base = no_redir ? MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW : MB_WIN_EX_TOOLWINDOW;
+        uint32_t ex = mb_win_ignores_mouse_ex_style(base, mb_win_effective_ignores(0, held, closing, hidden, 1, 1, 1),
+                                                    &owned, no_redir, &need_lwa);
+        CHECK(ex == (base | MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+        CHECK(owned == 1 && need_lwa == !no_redir);
+        // uncloaked / shown, no click regions: WS_EX_TRANSPARENT and the WS_EX_LAYERED it added both gone
+        ex = mb_win_ignores_mouse_ex_style(ex, mb_win_effective_ignores(0, 0, 0, 0, 0, 0, 0), &owned, no_redir,
+                                           &need_lwa);
+        CHECK(ex == base && owned == 0 && need_lwa == 0);
+        // held again, then shown with click regions: the pointer inside (or a press held) takes it, outside passes it
+        ex = mb_win_ignores_mouse_ex_style(ex, mb_win_effective_ignores(0, held, closing, hidden, 1, 1, 0), &owned,
+                                           no_redir, &need_lwa);
+        CHECK(ex == (base | MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+        ex = mb_win_ignores_mouse_ex_style(ex, mb_win_effective_ignores(0, 0, 0, 0, 1, 1, 0), &owned, no_redir,
+                                           &need_lwa);
+        CHECK(ex == base && owned == 0);
+        CHECK(mb_win_effective_ignores(0, 0, 0, 0, 1, 0, 0) == 1);
+        CHECK(mb_win_effective_ignores(0, 0, 0, 0, 1, 0, 1) == 0);
+        // a WS_EX_LAYERED it did not add is kept through hold and show
+        owned = 0;
+        ex = mb_win_ignores_mouse_ex_style(base | MB_WIN_EX_LAYERED,
+                                           mb_win_effective_ignores(0, held, closing, hidden, 0, 0, 0), &owned,
+                                           no_redir, &need_lwa);
+        CHECK(ex == (base | MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT) && owned == 0 && need_lwa == 0);
+        ex = mb_win_ignores_mouse_ex_style(ex, mb_win_effective_ignores(0, 0, 0, 0, 0, 0, 0), &owned, no_redir,
+                                           &need_lwa);
+        CHECK(ex == (base | MB_WIN_EX_LAYERED) && owned == 0);
+      }
+    }
+    // kept cloaked by the app (keep_cloaked): its held frame lets `held` go with no uncloak, the window still cloaked
+    // (win_app.c win_slot_cloaked: held || cloaked) keeps passing the pointer through; once uncloaked it takes it again
+    {
+      int held = 2, owned = 0, need_lwa = 0;
+      double retry = -1.0, paced = -1.0, margin = 0.0;
+      test_cloaked = 1;
+      uint32_t ex = mb_win_ignores_mouse_ex_style(MB_WIN_EX_NOREDIRECTIONBITMAP,
+                                                  mb_win_effective_ignores(0, held || test_cloaked, 0, 0, 1, 1, 0),
+                                                  &owned, 1, &need_lwa);
+      CHECK(mb_win_held_shown_step((void *)1, &held, 1, 0.0, &retry, &paced, &margin, test_cloak_track) == 0);
+      CHECK(held == 0 && test_cloaked == 1);
+      CHECK(mb_win_effective_ignores(0, held || test_cloaked, 0, 0, 1, 1, 1) == 1);
+      ex = mb_win_ignores_mouse_ex_style(ex, mb_win_effective_ignores(0, held || test_cloaked, 0, 0, 1, 1, 0), &owned,
+                                         1, &need_lwa);
+      CHECK((ex & (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT)) == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+      (void)test_cloak_track(NULL, 0);
+      ex = mb_win_ignores_mouse_ex_style(ex, mb_win_effective_ignores(0, held || test_cloaked, 0, 0, 1, 1, 0), &owned,
+                                         1, &need_lwa);
+      CHECK(ex == MB_WIN_EX_NOREDIRECTIONBITMAP && owned == 0);
+      // not kept cloaked: its held frame uncloaks it, held and cloaked both let go at once
+      held = 2;
+      test_cloaked = 1;
+      CHECK(mb_win_held_shown_step((void *)1, &held, 0, 0.0, &retry, &paced, &margin, test_cloak_track) == 1);
+      CHECK(held == 0 && test_cloaked == 0);
+      CHECK(mb_win_effective_ignores(0, held || test_cloaked, 0, 0, 0, 0, 0) == 0);
+    }
+    // none of them: as hit_rects.h's rule, explicit ignores first
+    for (int e = 0; e < 2; e++)
+      for (int region = 0; region < 2; region++)
+        for (int inside = 0; inside < 2; inside++)
+          for (int drag = 0; drag < 2; drag++)
+            CHECK(mb_win_effective_ignores(e, 0, 0, 0, region, inside, drag) ==
+                  mb_hit_rects_effective_ignores(e, region, inside, drag));
   }
 
   // 6. Display backdrop capture pure-C sizing, BGRA opaque/downscale, and in-flight cancellation (display_capture_math.h).
