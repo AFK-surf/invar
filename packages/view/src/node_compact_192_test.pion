@@ -1,4 +1,4 @@
-// view::Node in one 192-byte slab object (21 words): its generation and what holds it in one word (`gen_parent`),
+// view::Node in one 160-byte slab object (17 words): its generation and what holds it in one word (`gen_parent`),
 // whether it lives one of its marks (`node_live`), and what few nodes have (where it was scaled about and how much, its
 // drawn box, since when it is leaving, how its offset scrolls) in its motion part, made only as a value other than the
 // default is written.
@@ -111,7 +111,7 @@ test "node compact 192: live is a mark of its own, kept apart from every other m
   c192_check(n.draw_flags == was, "set live again: as it was")
   // (what clears content's marks and a dead slot's held marks keeps it)
   n.draw_flags = n.draw_flags | content_flags | node_held_flags
-  n.clear_content()
+  n.clear_content(t)
   c192_check(n.is_live(), "content cleared: still live")
   n.draw_flags = n.draw_flags & node_held_flags.lnot()
   c192_check(n.is_live(), "held marks cleared: still live")
@@ -180,7 +180,7 @@ test "node compact 192: leaving counted once; its motion part let go with it, th
   c192_check(t.perf_aux().pressless_marks == marks + 1, "leaving again: not counted twice")
   t.left_at_set(n, -1.0)
   c192_check(n.left_at() == -1.0 && t.perf_aux().pressless_marks == marks, "back: uncounted")
-  n.let_go_held()
+  n.let_go_held(t)
   c192_check(!n.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "let go: the shared defaults read")
   t.dispose()
   c192_check(shared_defaults_untouched(), "nothing shared written")

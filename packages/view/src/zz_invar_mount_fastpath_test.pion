@@ -146,7 +146,7 @@ test "mount fastpath: shared words measure_ctx, words_runs clearing, NodeLife la
   let stop_leave = b.on_leaving_while(fn() { () })
   let stop_back = b.on_back_while(fn() { () })
   // (its one drop kept inline in its life: no drops array made, the sentinel left as it is)
-  debug_assert(nb.life.drop0_key >= 0 && physical_equal(nb.life.drops, no_life_callbacks), "first drop kept inline")
+  debug_assert(nb.life.drop0_key() >= 0 && physical_equal(nb.life.drops, no_life_callbacks), "first drop kept inline")
   let _ = b.owns(fn() { drop_ran[0] += 1 })
   debug_assert(!physical_equal(nb.life.drops, no_life_callbacks), "drops_mut detaches from sentinel")
   debug_assert(!physical_equal(nb.life.extra.leavings, no_life_callbacks), "leavings_mut detaches from sentinel")

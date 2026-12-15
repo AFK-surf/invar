@@ -25,7 +25,7 @@ pub enum DropOn {
 /// Shut where the one there is under a modal layer it is not in. None where nothing is.
 fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  match n.content {
+  match n.content(self) {
     Some(c) => c.draws()
     Option::None => {
       let l = n.look
@@ -54,9 +54,9 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
   let found : signals::Ref[Option[DropOn]] = signals::ref_new(Option::None)
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, a, s, _, _) {
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id()
-    let cw = n0.drawn_w()
-    let ch = n0.drawn_h()
+    let cid = n0.drawn_id(self)
+    let cw = n0.drawn_w(self)
+    let ch = n0.drawn_h(self)
     if a <= 0.01 || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
       return false
     }

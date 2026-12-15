@@ -258,7 +258,7 @@ pub fn View::runs_look(self : View, into look : Live[RunsLook], loc~ : String = 
 fn View::runs_set_apply(self : View, code_scale : Double, words : Bool, cjk : Option[CjkOverride], code_cjk : Option[CjkOverride]) -> Unit {
   let n = self.tree.nodes[self.at]
   let l = n.look.extra_part.runs_look
-  n.set_look_runs_look(RunsLook::{ ..l, code_scale, words, cjk, code_cjk })
+  n.set_look_runs_look(self.tree, RunsLook::{ ..l, code_scale, words, cjk, code_cjk })
   // (how its words are set said: what follows it told, once this is)
   self.words_told()
 }
@@ -268,7 +268,7 @@ fn View::runs_set_apply(self : View, code_scale : Double, words : Bool, cjk : Op
 fn View::runs_ink_apply(self : View, link : Int64, pressed : Int64, code_ink : Int64, code_ground : Int64) -> Unit {
   let n = self.tree.nodes[self.at]
   let l = n.look.extra_part.runs_look
-  n.set_look_runs_look(RunsLook::{ ..l, link, pressed, code_ink, code_ground })
+  n.set_look_runs_look(self.tree, RunsLook::{ ..l, link, pressed, code_ink, code_ground })
   // (code's ground come or gone is its sizes' too (RunsSet's, told before this is written): told again once it is,
   // what follows it reading both as they are now; another colour alone, nothing of how they are laid out)
   if (l.code_ground != 0L) != (code_ground != 0L) {
@@ -286,14 +286,14 @@ pub fn View::runs_pressed(self : View, into k : Live[Int], loc~ : String = "") -
     Live::Is(v) => {
       let mode = self.bind_is_begin(.RunsPressed, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_runs_pressed(v)
+        self.tree.nodes[self.at].set_look_runs_pressed(self.tree, v)
         self.bind_is_finish(.RunsPressed, .Paint, mode)
       }
     }
     Live::By(_) => {
       let tree = self.tree
       let at = self.at
-      self.bind(loc=loc, .RunsPressed, k, .Paint, fn(v) { tree.nodes[at].set_look_runs_pressed(v) })
+      self.bind(loc=loc, .RunsPressed, k, .Paint, fn(v) { tree.nodes[at].set_look_runs_pressed(self.tree, v) })
     }
   }
   self
@@ -313,14 +313,14 @@ pub fn View::runs_picked(self : View, into span : Live[(Int, Int)], loc~ : Strin
       if mode != 0 {
         let n = self.tree.nodes[self.at]
         n.set_draw_flag(node_runs_pick_owed | node_runs_pick_auto, false)
-        n.set_look_runs_picked(v)
+        n.set_look_runs_picked(self.tree, v)
         self.bind_is_finish(.RunsPicked, .Paint, mode)
       }
     }
     Live::By(_) => {
       let tree = self.tree
       let at = self.at
-      self.bind(loc=loc, .RunsPicked, span, .Paint, fn(v) { tree.nodes[at].set_look_runs_picked(v) })
+      self.bind(loc=loc, .RunsPicked, span, .Paint, fn(v) { tree.nodes[at].set_look_runs_picked(self.tree, v) })
       match self.live() {
         Some(n) if n.prop_has(Prop::RunsPicked.ord()) => n.set_draw_flag(node_runs_pick_owed | node_runs_pick_auto, false)
         _ => ()
@@ -340,14 +340,14 @@ pub fn View::runs_picked_ink(self : View, into ink : Live[Int64], loc~ : String 
     Live::Is(v) => {
       let mode = self.bind_is_begin(.RunsPickedInk, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_runs_picked_ink(v)
+        self.tree.nodes[self.at].set_look_runs_picked_ink(self.tree, v)
         self.bind_is_finish(.RunsPickedInk, .Paint, mode)
       }
     }
     Live::By(_) => {
       let tree = self.tree
       let at = self.at
-      self.bind(loc=loc, .RunsPickedInk, ink, .Paint, fn(v) { tree.nodes[at].set_look_runs_picked_ink(v) })
+      self.bind(loc=loc, .RunsPickedInk, ink, .Paint, fn(v) { tree.nodes[at].set_look_runs_picked_ink(self.tree, v) })
     }
   }
   self
@@ -382,14 +382,14 @@ pub fn View::runs_marks(self : View, into marks : Live[Array[RunsMark]], loc~ : 
     Live::Is(v) => {
       let mode = self.bind_is_begin(.RunsMarks, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_runs_marks(v)
+        self.tree.nodes[self.at].set_look_runs_marks(self.tree, v)
         self.bind_is_finish(.RunsMarks, .Paint, mode)
       }
     }
     Live::By(_) => {
       let tree = self.tree
       let at = self.at
-      self.bind(loc=loc, .RunsMarks, marks, .Paint, fn(v) { tree.nodes[at].set_look_runs_marks(v) })
+      self.bind(loc=loc, .RunsMarks, marks, .Paint, fn(v) { tree.nodes[at].set_look_runs_marks(self.tree, v) })
     }
   }
   self
@@ -899,7 +899,7 @@ pub fn Tree::words_ink_again(self : Tree) -> Unit {
 /// The ink its words are drawn in, as it changes (a theme's, a state's): paint's.
 
 pub fn View::ink(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Ink, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ink(k) })
+  self.bind(loc=loc, .Ink, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ink(self.tree, k) })
   self
 }
 
@@ -908,7 +908,7 @@ pub fn View::ink(self : View, into ink : Live[Int64], loc~ : String = "") -> Vie
 /// blur: none), as it changes: paint's.
 
 pub fn View::shadow(self : View, into cast : Live[(Double, Double, Int64)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Shadow, cast, .Paint, fn(c) { self.tree.nodes[self.at].set_look_shadow(c) })
+  self.bind(loc=loc, .Shadow, cast, .Paint, fn(c) { self.tree.nodes[self.at].set_look_shadow(self.tree, c) })
   self
 }
 
@@ -923,7 +923,7 @@ pub fn View::shadow(self : View, into cast : Live[(Double, Double, Int64)], loc~
 /// A property of its own, not WordsLook's, as View::words_breaks is.
 
 pub fn View::words_halo(self : View, into halo : Live[(Double, Int64)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WordsHalo, halo, .Paint, fn(h) { self.tree.nodes[self.at].set_look_halo(h) })
+  self.bind(loc=loc, .WordsHalo, halo, .Paint, fn(h) { self.tree.nodes[self.at].set_look_halo(self.tree, h) })
   self
 }
 
@@ -1050,7 +1050,7 @@ pub fn View::max_height(self : View, into h : Live[Option[Double]], loc~ : Strin
 pub fn View::words_look(self : View, into look : Live[WordsLook], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsLook, look, .Both, fn(k) {
     let n = self.tree.nodes[self.at]
-    n.set_look_words_look(k)
+    n.set_look_words_look(self.tree, k)
     // (on one line or not: held to its column's width or not)
     self.tree.capped_applied(self.at)
     // (cut short: what of them is kept, as they look now)
@@ -1078,7 +1078,7 @@ pub fn View::words_look(self : View, into look : Live[WordsLook], loc~ : String 
 
 pub fn View::words_breaks(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsBreaks, on, .Both, fn(on) {
-    self.tree.nodes[self.at].set_look_words_breaks(on)
+    self.tree.nodes[self.at].set_look_words_breaks(self.tree, on)
     // (how its words are set said: what follows it told, once this is)
     self.words_told()
   })
@@ -1097,7 +1097,7 @@ pub fn View::words_breaks_now(self : View) -> Bool {
 /// onto the line box midpoint, while keeping CJK balanced), as it changes: paint only, no layout change.
 
 pub fn View::words_optical(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WordsOptical, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_words_optical(on) })
+  self.bind(loc=loc, .WordsOptical, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_words_optical(self.tree, on) })
   self
 }
 
@@ -1110,7 +1110,7 @@ pub fn View::words_optical(self : View, into on : Live[Bool], loc~ : String = ""
 /// paint's. Where it says so its words are centred by this and not by View::words_optical.
 pub fn View::words_trim(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsTrim, on, .Both, fn(on) {
-    self.tree.nodes[self.at].set_look_words_trim(on)
+    self.tree.nodes[self.at].set_look_words_trim(self.tree, on)
     self.words_told()
   })
   self
@@ -1134,7 +1134,7 @@ pub fn View::words_trim_now(self : View) -> Bool {
 /// read as they are drawn). Words that wrap, or come to more than one line, are drawn as ever. Where it says so its
 /// words are centred by this and not by View::words_optical or View::words_trim (which still sets its height).
 pub fn View::words_optical_ink(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WordsOpticalInk, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_words_optical_ink(on) })
+  self.bind(loc=loc, .WordsOpticalInk, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_words_optical_ink(self.tree, on) })
   self
 }
 
@@ -1151,7 +1151,7 @@ pub fn Tree::measuring_trim(self : Tree) -> Bool {
 
 pub fn View::words_tabular(self : View, into on : Live[Option[Bool]], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsTabular, on, .Both, fn(on) {
-    self.tree.nodes[self.at].set_look_words_tabular(on)
+    self.tree.nodes[self.at].set_look_words_tabular(self.tree, on)
     self.words_told()
   })
   self
@@ -1858,7 +1858,7 @@ pub fn View::glyphs_by[T : Eq](self : View, into state : Live[T], f : (T, GlyphA
     let n = self.tree.nodes[self.at]
     n.motion_mut().glyphs_fn = Some(fn(at) { f(s, at) })
     // (what it draws is another as this is: its words made again, Content's `glyphs_said`)
-    n.set_look_glyphs_said(n.look.extra_part.glyphs_said + 1)
+    n.set_look_glyphs_said(self.tree, n.look.extra_part.glyphs_said + 1)
   })
   self
 }
@@ -1880,7 +1880,7 @@ pub fn View::glyphs_by_some[T : Eq](self : View, into state : Live[Option[T]], f
         n.motion_mut().glyphs_fn = Option::None
       }
     }
-    n.set_look_glyphs_said(n.look.extra_part.glyphs_said + 1)
+    n.set_look_glyphs_said(self.tree, n.look.extra_part.glyphs_said + 1)
   })
   self
 }
@@ -1933,7 +1933,7 @@ pub fn View::glyphs_clear(self : View) -> View {
   let cleared = n.motion.glyphs_fn is Some(_)
   if cleared {
     n.motion_mut().glyphs_fn = Option::None
-    n.set_look_glyphs_said(n.look.extra_part.glyphs_said + 1)
+    n.set_look_glyphs_said(self.tree, n.look.extra_part.glyphs_said + 1)
   }
   n.prop_stop(Prop::GlyphsBy.ord())
   if cleared && n.is_live() && n.gen() == self.gen {

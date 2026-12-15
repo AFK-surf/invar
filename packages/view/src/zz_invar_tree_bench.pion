@@ -215,7 +215,7 @@ bench "view content culled paint after a drawability change (scalar predicate)" 
   let mut shaded = false
   bench_loop {
     shaded = !shaded
-    tree.nodes[row].set_look_ground(if shaded { 0x102030ffL } else { 0L })
+    tree.nodes[row].set_look_ground(tree, if shaded { 0x102030ffL } else { 0L })
     tree.made_again(row)
     black_box(tree_bench_paint(tree, true, scalar=true))
   }

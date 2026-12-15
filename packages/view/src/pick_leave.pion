@@ -138,7 +138,7 @@ fn held_on_way(v : View, going : Bool) -> Unit {
   let tree = v.tree
   let at = tree.cause_now()
   n.motion_mut().come_uncut = true
-  n.set_look_clips(n.motion.clips_said)
+  n.set_look_clips(tree, n.motion.clips_said)
   // (worked out again once the change's layout has measured where it goes)
   let told = signals::signal(0, same=fn(a, b) { a == b })
   let share = fn() {

@@ -56,9 +56,9 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
     let o = order.v
     order.v = o + 1
     let n0 = self.nodes[node_at]
-    let cid = n0.drawn_id()
-    let cw = n0.drawn_w()
-    let ch = n0.drawn_h()
+    let cid = n0.drawn_id(self)
+    let cw = n0.drawn_w(self)
+    let ch = n0.drawn_h(self)
     let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false) {
       match n.input.extra.hold_only {

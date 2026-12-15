@@ -193,7 +193,7 @@ fn View::words_face_followed(self : View, loc : String) -> Unit {
   }
   self.bind(loc=loc, .WordsFace, Live::By(fn() { self.words_face_now().unwrap_or(0) }), .Both, fn(f) {
     if self.tree.nodes[self.at].look.words_face() != f {
-      self.tree.nodes[self.at].set_look_words_face(f)
+      self.tree.nodes[self.at].set_look_words_face(self.tree, f)
       self.words_told()
       if self.tree.nodes[self.at].motion.shorter.length() > 0 {
         self.tree.give_way_applied(self.at)

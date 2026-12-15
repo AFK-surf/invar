@@ -69,9 +69,9 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
   self.each_drawn_nodes_in_order(
     fn(_, _, node_at, cx, cy, a, s, _, _) {
       let n0 = self.nodes[node_at]
-      let cid = n0.drawn_id()
-      let cw = n0.drawn_w()
-      let ch = n0.drawn_h()
+      let cid = n0.drawn_id(self)
+      let cw = n0.drawn_w(self)
+      let ch = n0.drawn_h(self)
       if a <= 0.01 || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
         return false
       }
@@ -106,7 +106,7 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
     match n.input.extra.system_tip {
       Some(t) => {
         let (bx, by, _, s) = self.projected(at)
-        return Some((t, bx, by, n.drawn_w() * s, n.drawn_h() * s))
+        return Some((t, bx, by, n.drawn_w(self) * s, n.drawn_h(self) * s))
       }
       Option::None => ()
     }

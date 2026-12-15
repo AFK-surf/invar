@@ -11,7 +11,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
   guard self.alive_id(id) && id.at < self.order_of.length() else { return Option::None }
   let i = self.order_of[id.at]
   guard i >= 0 && i < self.order.length() else { return Option::None }
-  guard self.nodes[id.at].peek_content() is Some(c) else { return Option::None }
+  guard self.nodes[id.at].peek_content(self) is Some(c) else { return Option::None }
   // (where each of the path is drawn, by its place in the order: what a mark in it is carried by, Tree::mark_on_flight)
   let path_drawn : collections::OrderedMap[Int, (Double, Double, Double)] = collections::ordered_map_new()
   let path = self.drawn_path
@@ -45,7 +45,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
     }
     let mut nx = n.lx + ox + (1.0 - n.ls()) * n.lpx()
     let mut ny = n.ly + oy + (1.0 - n.ls()) * n.lpy()
-    let mut na = n.la
+    let mut na = n.la()
     let mut ns = n.ls()
     let mut lx = n.lx
     let mut ly = n.ly

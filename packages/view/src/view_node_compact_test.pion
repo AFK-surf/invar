@@ -61,7 +61,9 @@ test "view node compact: each packed count of a node is written alone, the -1 de
     n.set_drag_said(v)
     compact_check(n.unwalked_from() == -1 && n.drag_said() == v, "drag_said \{v} beside unwalked_from -1")
     n.set_unwalked_from(v)
-    compact_check(n.unwalked_from() == v && n.drag_said() == v, "unwalked_from \{v}")
+    // (any negative is none: -1 read back)
+    let unwalked = if v < 0 { -1 } else { v }
+    compact_check(n.unwalked_from() == unwalked && n.drag_said() == v, "unwalked_from \{v}")
     n.set_said_rev(-1)
     n.set_drawn_rev(v)
     compact_check(n.drawn_rev() == v && n.said_rev() == -1, "drawn_rev \{v} beside said_rev -1")
@@ -125,9 +127,9 @@ test "view node compact: the one-bit marks past bit 21 are set and cleared alone
   n.set_inert(true)
   compact_check((n.draw_flags & all) == all, "every mark set")
   n.set_draw_flag(content_ready | content_seen | content_focused, true)
-  n.cache_content(n.materialize_content(0L, 0))
-  n.clear_content()
-  compact_check(n.content is None && (n.draw_flags & content_flags) == 0L, "content cleared")
+  n.cache_content(t, n.materialize_content(0L, 0))
+  n.clear_content(t)
+  compact_check(n.content(t) is None && (n.draw_flags & content_flags) == 0L, "content cleared")
   compact_check(
     n.leave_told() &&
     n.slot() &&
@@ -207,11 +209,11 @@ test "view node compact: the marks are counted where they were (out, inert, host
   compact_check(!n.boxes_due() && !n.look_due() && n.left_at() < 0.0, "due marks wiped")
   compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1, "counts as made")
   compact_check(n.self_at() == id.at && n.words == "old", "its own index kept, its words its new node's")
-  compact_check(n.content is None && n.motion.scroll_off is None && n.drawn_box() == zero4 && n.owner is None, "nothing of the old node")
+  compact_check(n.content(t) is None && n.motion.scroll_off is None && n.drawn_box() == zero4 && n.owner() is None, "nothing of the old node")
   compact_check(t.perf_aux().pressless_marks == pressless && t.perf_aux().wheel_block_marks == wheel, "nothing counted for the new one")
   t.dispose()
   for k in t.nodes {
-    compact_check(!k.is_live() && k.owner is None && k.content is None, "a tree let go holds no scope and no content")
+    compact_check(!k.is_live() && k.owner() is None && k.content(t) is None, "a tree let go holds no scope and no content")
   }
   compact_check(shared_defaults_untouched(), "nothing shared written")
 }

@@ -328,7 +328,7 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
     drawn_text_for(0xFF334455L) == "/Users/li\u{2026}/document_layout_node.pion",
     "t.drawn() fast path must surface runs_drawn",
   )
-  let c_single = t.nodes[single_at].read_content()
+  let c_single = t.nodes[single_at].read_content(t)
   check(
     c_single.runs.length() == 1 && c_single.runs[0].text == "/Users/li\u{2026}/document_layout_node.pion",
     "read_content must surface runs_drawn",
@@ -374,7 +374,7 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
     "active runs_marks must surface original runs in t.drawn() without relayout",
   )
   check(
-    t.nodes[single_at].read_content().runs[0].text == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
+    t.nodes[single_at].read_content(t).runs[0].text == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
     "active runs_marks must surface original runs in read_content() without relayout",
   )
   check(t.words_cut_at(single_at), "words_cut_at remains true via overflow measurement when runs_marks falls back")
@@ -393,7 +393,7 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
     "active runs_picked must surface original runs in t.drawn()",
   )
   check(
-    t.nodes[single_at].read_content().runs[0].text == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
+    t.nodes[single_at].read_content(t).runs[0].text == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
     "active runs_picked must surface original runs in read_content()",
   )
   picked_sig.set((0, 0))

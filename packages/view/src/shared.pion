@@ -3071,14 +3071,14 @@ fn Tree::adapt_lifted_filler(self : Tree, at : Int, filler : Node) -> Unit {
       Some(l) => {
         if l.box || (l.particle && l.t_lin > 0.001 && l.t_lin < 0.999) { return }
         let gen = filler.gen()
-        let base = filler.read_content()
+        let base = filler.read_content(self)
         // Keep the base version visible to callbacks until the flight's size is known.
-        filler.cache_content(base)
+        filler.cache_content(self, base)
         let (_, _, w, hh) = self.lift_rect(l)
         guard filler.is_live() && filler.gen() == gen else { return }
         let s = lift_scale(h, l, w)
         if s > 0.0 {
-          filler.cache_content(lifted_filler_content(filler, base, w / s, hh / s))
+          filler.cache_content(self, lifted_filler_content(filler, base, w / s, hh / s))
         }
         return
       }

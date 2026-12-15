@@ -199,7 +199,7 @@ test "node input compact 128: defaults written back make no part; any other valu
     c128_check(m.input.is_owned() && m.input.extra_owned() && (w.2)(m), w.0 + ": both made and read back")
     c128_check(m.input.holds_defaults() == false && !m.input.extra.holds_defaults(), w.0 + ": not the defaults")
     c128_check(no_node_input_extra.holds_defaults() && no_node_input.holds_defaults(), w.0 + ": shared ones untouched")
-    m.let_go_held()
+    m.let_go_held(t)
     c128_check(physical_equal(m.input, no_node_input), w.0 + ": let go, the shared part read again")
     c128_check(m.input.extra.holds_defaults() && physical_equal(m.input.extra, no_node_input_extra), w.0 + ": defaults")
     u.dispose()

@@ -514,7 +514,7 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
 /// Gaussian blur standard deviation in points applied to this node and its subtree.
 pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .Blur, radius, .Paint, fn(r) {
-    self.tree.nodes[self.at].set_look_blur(if r > 0.0 { r } else { 0.0 })
+    self.tree.nodes[self.at].set_look_blur(self.tree, if r > 0.0 { r } else { 0.0 })
   })
   self
 }
@@ -527,7 +527,7 @@ pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -
 pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(a) {
     let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }
-    self.tree.nodes[self.at].set_look_group_alpha(clamped)
+    self.tree.nodes[self.at].set_look_group_alpha(self.tree, clamped)
   })
   self
 }
@@ -2159,7 +2159,7 @@ pub fn PaintNode::of_content(c : Content) -> PaintNode {
 fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -> Bool {
   let n = self.nodes[at]
   p.at = at
-  match n.content {
+  match n.content(self) {
     Some(c) => {
       p.id = c.id
       p.w = c.w
@@ -2310,7 +2310,7 @@ pub fn PaintWords::new() -> PaintWords {
 /// `Content` struct (respecting `n.content` if a snapshot is already cached).
 pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
   let n = self.nodes[at]
-  match n.content {
+  match n.content(self) {
     Some(c) => {
       pw.words = c.words
       pw.words_drawn = c.words_drawn
@@ -2389,7 +2389,7 @@ pub fn Tree::each_drawn_words_nodes_ord(
   self.each_drawn_nodes_in_order(
     fn(ord, _, at, x, y, a, s, _, _) {
       let n = self.nodes[at]
-      match n.content {
+      match n.content(self) {
         Some(c) => f(ord, at, c.id, c.w, c.h, c.clips, !c.runs.is_empty(), x, y, a, s)
         Option::None => {
           let ext = n.look.extra_part
@@ -2407,7 +2407,7 @@ pub fn Tree::each_drawn_words_nodes_ord(
 /// `edge_after` check in `Ctx::view_drawn`, called only when `p.edge_w > 0.0`).
 pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> Bool {
   let n = self.nodes[at]
-  match n.content {
+  match n.content(self) {
     Some(c) =>
     c.edge.0 > 0.0 && (
       self.holds_drawn(c.id) ||
@@ -2444,7 +2444,7 @@ pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> B
 /// Return the committed `Content` snapshot for `node_at`, materializing it on demand without forcing
 /// redundant `n.content` retention when the caller caches rendered output in `view_blocks`.
 pub fn Tree::paint_content_at(self : Tree, at : Int) -> Content {
-  self.nodes[at].read_content()
+  self.nodes[at].read_content(self)
 }
 
 // ── Idle wakeup elimination: quiet_cycles, wake_from windows, node_cycles ──
