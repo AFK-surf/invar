@@ -7,13 +7,16 @@ import "view"
 
 /// Build a native-style parallax navigation stack bound to `controller`.
 ///
-/// - Only the top page is laid out, painted, and interactive at rest; deeper pages are parked
-///   (preserving widget and signal state without drawing or intercepting clicks).
+/// - Only the top page is painted and interactive at rest; the one under it stays laid out off the stage (drawn
+///   nowhere, hidden from what reads the window out, taking no presses: what a pop or a swipe back slides in, nothing
+///   laid out for it as it begins or as a push settles), deeper pages are parked (preserving widget and signal state
+///   without drawing or intercepting clicks).
 /// - During push, pop, or interactive swipe-back, the top two pages are mounted with foreground
 ///   `x = width * progress`, background `-30% * width * (1 - progress)` parallax, and a smooth
-///   background scrim (`alpha = 0.14 * (1 - progress)`). The pages are placed by the clock as they are drawn
-///   (`View::moved_by`) and the scrim and edge hairline faded by their looks (`View::visual_look`), both kept laid out:
-///   a slide's frames lay nothing out and run no binding but the two pages' places.
+///   background scrim (`alpha = 0.14 * (1 - progress)`). The pages slide as a column is scrolled, by their offsets
+///   alone (`View::slides`: each drawn whole as one and moved by its header where the host keeps groups), and the
+///   scrim and edge hairline fade by their looks (`View::visual_look`): a slide's frames are of their looks alone,
+///   nothing built, laid out or painted.
 /// - When `edge_swipe_back` is true, dragging rightward from the left edge (`<= 28pt`) claims
 ///   horizontal gestures via `View::claims` + `View::on_drag`, committing pop if `progress >= 0.42`
 ///   or `vx >= 500 pt/s`, else springing smoothly back.
@@ -35,11 +38,11 @@ pub fn nav_stack[T](
       }
       let is_esc = k.code == ui::key_escape && k.mods == 0 && !ui::field_has_focus()
       let is_cmd_bracket = k.code == ui::key_of_char('[') &&
-        (k.mods & ui::mod_cmd) != 0 &&
-        (k.mods & (ui::mod_ctrl | ui::mod_alt)) == 0
+      (k.mods & ui::mod_cmd) != 0 &&
+      (k.mods & (ui::mod_ctrl | ui::mod_alt)) == 0
       let is_alt_left = k.code == ui::key_code_left &&
-        (k.mods & ui::mod_alt) != 0 &&
-        (k.mods & (ui::mod_cmd | ui::mod_ctrl | ui::mod_shift_key)) == 0
+      (k.mods & ui::mod_alt) != 0 &&
+      (k.mods & (ui::mod_cmd | ui::mod_ctrl | ui::mod_shift_key)) == 0
       if is_esc || is_cmd_bracket || is_alt_left {
         controller.pop()
       } else {
@@ -84,10 +87,23 @@ pub fn nav_stack[T](
         .over(view::Live::Is(true), loc=loc)
         .clip(loc=loc)
         .presses(view::Live::By(fn() { controller.page_takes_presses(serial) }))
-        .moved_by(
-          fn(w : Double, _h : Double, t : Double) { (w * controller.page_shift_at(serial, t), 0.0) },
-          fn(_w : Double, _h : Double) { controller.motion_ends_at() },
-          loc=loc,
+        .hides(view::Live::By(fn() { controller.is_offstage(serial) }))
+        .alpha(view::Live::By(fn() { if controller.is_offstage(serial) { 0.0 } else { 1.0 } }))
+        // (slid as a column is scrolled, by its offset alone: nothing laid out or painted again on the way, drawn by what
+        // hosts the tree moved as one where it keeps groups; its width told from here on, read as it is drawn, where
+        // asking first there would find none yet)
+        let _ = signals::untracked(fn() { page_box.laid_size_told() })
+        let _ = page_box.slides(
+          fn(t : Double) {
+            let w = match page_box.laid_size_told() {
+              Some((w, _)) => w
+              None => 0.0
+            }
+            w * controller.page_shift_at(serial, t)
+          },
+          // (kept off the stage, it stays where it is: no end to wait for)
+          fn() { if controller.is_offstage(serial) { -1.0 } else { controller.motion_ends_at() } },
+          sliding=fn() { controller.page_slides(serial) },
         )
         match controller.find_entry(serial) {
           Some(entry) => {

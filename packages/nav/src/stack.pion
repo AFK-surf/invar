@@ -523,12 +523,50 @@ fn NavController::active_pair[T](self : NavController[T]) -> (Int, Option[Int]) 
   }
 }
 
-/// Serials currently mounted in paint order (background first, foreground second).
-/// At rest, only the top page is visible; during transitions/drags, top-2 pages are visible.
+/// The page kept laid out off the stage, under what is shown (None: none): at rest the one under the top, what a pop
+/// or a swipe back slides in, and while a pop goes the one under the page it reveals, what is under the top once it
+/// settles. Kept so its layout is there as it comes (none laid out as a pop begins or settles); drawn a whole width
+/// off the window (culled), taking no presses and hidden from what reads the window out. Deeper pages are parked.
+fn NavController::offstage[T](self : NavController[T]) -> Option[Int] {
+  let n = self.items.length()
+  match self.leaving {
+    Some(_) => if n > 1 { Some(self.items[n - 2].serial) } else { None }
+    None =>
+    if self.mode == NavMode::Idle && n > 1 {
+      Some(self.items[n - 2].serial)
+    } else {
+      None
+    }
+  }
+}
+
+/// Whether page `serial` is the one kept laid out off the stage (NavController::offstage).
+fn NavController::is_offstage[T](self : NavController[T], serial : Int) -> Bool {
+  let _ = self.ver.get()
+  match self.offstage() {
+    Some(o) => o == serial
+    None => false
+  }
+}
+
+/// Whether page `serial` is drawn off where it is laid out (View::slides' `sliding`): while a push, a pop or a swipe goes,
+/// and while it is kept off the stage; the top at rest is drawn where it is, what it holds never inside one drawn whole.
+fn NavController::page_slides[T](self : NavController[T], serial : Int) -> Bool {
+  let _ = self.ver.get()
+  self.mode != NavMode::Idle || self.is_offstage(serial)
+}
+
+/// Serials currently mounted in paint order (the one kept off the stage first, then background, then foreground).
+/// At rest the top page is shown and the one under it kept laid out off the stage; during transitions and drags the
+/// top two are shown (and while a pop goes, the one under them kept off the stage).
 fn NavController::visible_serials[T](self : NavController[T]) -> Array[Int] {
   let _ = self.ver.get()
   let (fg, bg) = self.active_pair()
   let out : Array[Int] = []
+  match self.offstage() {
+    Some(o) if o != fg => out.push(o)
+    _ => ()
+  }
   match bg {
     Some(b) if b >= 0 && b != fg => out.push(b)
     _ => ()
@@ -541,17 +579,11 @@ fn NavController::visible_serials[T](self : NavController[T]) -> Array[Int] {
 
 /// Serials kept parked (detached from layout/paint/input, preserving subtree state) while deeper in the stack.
 fn NavController::parked_serials[T](self : NavController[T]) -> Array[Int] {
-  let _ = self.ver.get()
-  let (fg, bg) = self.active_pair()
+  let shown = self.visible_serials()
   let out : Array[Int] = []
   for it in self.items {
-    let s = it.serial
-    let is_bg = match bg {
-      Some(b) => b == s
-      None => false
-    }
-    if s != fg && !is_bg {
-      out.push(s)
+    if !shown.contains(it.serial) {
+      out.push(it.serial)
     }
   }
   out
@@ -594,11 +626,11 @@ fn NavController::page_takes_presses[T](self : NavController[T], serial : Int) -
   self.items[n - 1].serial == serial
 }
 
-/// How far page `serial` is moved across, in its own widths, at moment `t` (what places it: View::moved_by's).
+/// How far page `serial` is moved across, in its own widths, at moment `t` (what slides it: View::slides' offset).
 fn NavController::page_shift_at[T](self : NavController[T], serial : Int, t : Double) -> Double {
   let _ = self.ver.get()
   if self.mode == NavMode::Idle {
-    return 0.0
+    return if self.is_offstage(serial) { -1.0 } else { 0.0 }
   }
   let (fg, bg) = self.active_pair()
   let p = match self.mode {
@@ -610,7 +642,8 @@ fn NavController::page_shift_at[T](self : NavController[T], serial : Int, t : Do
   } else {
     match bg {
       Some(b) if b == serial => background_shift_x(p, parallax=self.transition.parallax)
-      _ => 0.0
+      // (kept off the stage: a whole width off the window, drawn nowhere)
+      _ => if self.is_offstage(serial) { -1.0 } else { 0.0 }
     }
   }
 }

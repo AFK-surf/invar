@@ -3446,7 +3446,132 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // it is; what holds it drawn as gone through, none of it kept or drawn whole as one meanwhile. None on a list with none:
   // one look at an empty array. Not where the walk finds what is pressed: paint's alone)
   let raised = if dr.mode == mode_hits { no_hit_raised } else { tree.raised_blocks_for_paint() }
+  // (what was open for what the walk has left, closed as it comes to node `cid`: each drawn whole as one that does not
+  // hold it ended, then each scope round what came before it. Done as the walk comes to each node, and first as it is
+  // asked whether what scrolls by its offset alone is drawn whole as one (`offsets`), so that is judged by what holds
+  // it alone, not by what was left open of a node before it; done again, nothing more is closed)
+  let close_before = fn(cid : view::NodeId) -> Unit {
+    // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
+    // before anything round it is closed)
+    while riding_now() is Some(r) && !tree.holds_in_order(r.id, cid) {
+      // (a blur, perspective or particle scope opened inside it (which spoils it) closed first, before its clips and
+      // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; the fast fades
+      // inside it closed before that, as at a node, and only those: one round it stays open)
+      if (st.rare_open & rm_fast_fade) != 0 {
+        paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
+      }
+      if (st.rare_open & rm_nested_effects) != 0 {
+        paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
+      }
+      while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
+        clipping_out.truncate(clipping_out.length() - 1)
+        pop_clip_out()
+      }
+      paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
+      self.ride_end()
+    }
+    // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
+    match list_riding.v {
+      Some(l) if !tree.holds_in_order(l.id, cid) => paint_walk_close_list_riding(self, st, tree, l, Some(cid))
+      _ => ()
+    }
+    if (st.rare_open & (rm_fast_fade | rm_nested_effects | rm_raising)) != 0 {
+      if (st.rare_open & rm_fast_fade) != 0 {
+        paint_walk_close_fast_fade_if(self, st, tree, .CloseOutside, cid)
+      }
+      if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
+        paint_walk_close_nested_effects(self, st, tree, .CloseOutside, cid, true)
+      }
+      if (st.rare_open & rm_raising) != 0 {
+        match st.raising {
+          Some((rid, _, _, _, _, _)) if !tree.holds_in_order(rid, cid) => paint_walk_close_scopes_inside(self, st, tree, rid)
+          _ => ()
+        }
+        paint_walk_raise_close(self, st, tree, Some(cid))
+      }
+      if (st.rare_open & rm_nested_effects) != 0 {
+        paint_walk_close_nested_effects(self, st, tree, .CloseOutside, cid, false)
+      }
+    }
+    if !clipping.is_empty() || !ring_buf.ids.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() ||
+    !clipping_out.is_empty() {
+      paint_walk_close_to_node(self, st, tree, cid)
+    }
+    if st.rare_open != 0 {
+      let ro = st.rare_open
+      if (ro & rm_fading) != 0 {
+        while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, cid) {
+          fading.pop()
+        }
+        if fading.is_empty() {
+          st.rare_open = st.rare_open & rm_fading.lnot()
+        }
+      }
+      if (ro & rm_stretching) != 0 {
+        while stretching.length() > 0 && !tree.holds_in_order(stretching[stretching.length() - 1].0, cid) {
+          stretching.pop()
+        }
+        if stretching.is_empty() {
+          st.rare_open = st.rare_open & rm_stretching.lnot()
+        }
+      }
+      if (ro & rm_unveiling) != 0 {
+        while unveiling.length() > 0 && !tree.holds_in_order(unveiling[unveiling.length() - 1].id, cid) {
+          unveiling.pop()
+        }
+        if unveiling.is_empty() {
+          st.rare_open = st.rare_open & rm_unveiling.lnot()
+        }
+      }
+      if (ro & rm_ink) != 0 {
+        while ink_stack.length() > 0 && !tree.holds_in_order(ink_stack[ink_stack.length() - 1].0, cid) {
+          let (_, ox, oy, or_, ob) = collections::opt_unwrap(ink_stack.pop())
+          glass_paint.ink_x = ox
+          glass_paint.ink_y = oy
+          glass_paint.ink_r = or_
+          glass_paint.ink_bare = ob
+        }
+        if ink_stack.is_empty() {
+          st.rare_open = st.rare_open & rm_ink.lnot()
+        }
+      }
+      if (ro & rm_nav_clip) != 0 {
+        while nav_clipping.length() > 0 && !tree.holds_in_order(nav_clipping[nav_clipping.length() - 1].0, cid) {
+          let (_, cut_l, cut_r, runs0) = collections::opt_unwrap(nav_clipping.pop())
+          paint_walk_nav_clip_trim(runs0, cut_l, cut_r)
+        }
+        if nav_clipping.is_empty() {
+          st.rare_open = st.rare_open & rm_nav_clip.lnot()
+        }
+      }
+      if (ro & rm_nav_scope) != 0 {
+        while nav_scope_stack.length() > 0 && !tree.holds_in_order(nav_scope_stack[nav_scope_stack.length() - 1].0, cid) {
+          nav_scope_stack.pop()
+        }
+        if nav_scope_stack.is_empty() {
+          st.rare_open = st.rare_open & rm_nav_scope.lnot()
+        }
+      }
+      if (ro & rm_lifting) != 0 {
+        while lifting_flights.length() > 0 && !tree.holds_in_order(lifting_flights[lifting_flights.length() - 1], cid) {
+          lifting_flights.pop()
+        }
+        if lifting_flights.is_empty() {
+          st.rare_open = st.rare_open & rm_lifting.lnot()
+        }
+      }
+      if (ro & rm_sticky_room) != 0 {
+        while sticky_rooms.length() > 0 && !tree.holds_in_order(sticky_rooms[sticky_rooms.length() - 1].0, cid) {
+          sticky_rooms.pop()
+        }
+        if sticky_rooms.is_empty() {
+          st.rare_open = st.rare_open & rm_sticky_room.lnot()
+        }
+      }
+    }
+  }
   let offsets = fn(c : view::Content) -> Bool {
+    close_before(c.id)
     // what holds a column scrolled by its offset alone moves with the clock: never passed over whole
     // (zz_invar_view_skip.pion)
     if view_skip_active.v {
@@ -3461,8 +3586,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     clip_out_top() < 0
     // (what holds others being drawn to be kept round it let be: it moves as nothing of theirs tells)
     ride_holder_out()
+    // (one drawn at no opacity of its own, a page kept off the stage: drawn moved, never kept as one for nothing)
     let whole = ridings.is_empty() &&
     list_riding.v is Option::None &&
+    tree.alpha_own(c.id) > 0.002 &&
     st.grouping is Option::None &&
     // Layer bounds and particle transforms need each instance in place, moved and clipped.
     (st.rare_open & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling)) == 0 &&
@@ -3513,6 +3640,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         if tree.scale_own(c.id) != 1.0 {
           why.push("drawn scaled")
+        }
+        if tree.alpha_own(c.id) <= 0.002 {
+          why.push("drawn at no opacity")
         }
         if (st.rare_open & rm_window_cull_block) == 0 && clip_off_window(k, self.width, self.height) {
           why.push("its clip empty or off the window")
@@ -3642,124 +3772,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let cid = p.id
     let cat = cid.at
     let cgen = cid.gen
-    // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
-    // before anything round it is closed)
-    while riding_now() is Some(r) && !tree.holds_in_order(r.id, cid) {
-      // (a blur, perspective or particle scope opened inside it (which spoils it) closed first, before its clips and
-      // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; the fast fades
-      // inside it closed before that, as at a node, and only those: one round it stays open)
-      if (st.rare_open & rm_fast_fade) != 0 {
-        paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
-      }
-      if (st.rare_open & rm_nested_effects) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
-      }
-      while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-        clipping_out.truncate(clipping_out.length() - 1)
-        pop_clip_out()
-      }
-      paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-      self.ride_end()
-    }
-    // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
-    match list_riding.v {
-      Some(l) if !tree.holds_in_order(l.id, cid) => paint_walk_close_list_riding(self, st, tree, l, Some(cid))
-      _ => ()
-    }
-    if (st.rare_open & (rm_fast_fade | rm_nested_effects | rm_raising)) != 0 {
-      if (st.rare_open & rm_fast_fade) != 0 {
-        paint_walk_close_fast_fade_if(self, st, tree, .CloseOutside, cid)
-      }
-      if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, .CloseOutside, cid, true)
-      }
-      if (st.rare_open & rm_raising) != 0 {
-        match st.raising {
-          Some((rid, _, _, _, _, _)) if !tree.holds_in_order(rid, cid) => paint_walk_close_scopes_inside(self, st, tree, rid)
-          _ => ()
-        }
-        paint_walk_raise_close(self, st, tree, Some(cid))
-      }
-      if (st.rare_open & rm_nested_effects) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, .CloseOutside, cid, false)
-      }
-    }
-    if !clipping.is_empty() || !ring_buf.ids.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() ||
-    !clipping_out.is_empty() {
-      paint_walk_close_to_node(self, st, tree, cid)
-    }
-    if st.rare_open != 0 {
-      let ro = st.rare_open
-      if (ro & rm_fading) != 0 {
-        while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, cid) {
-          fading.pop()
-        }
-        if fading.is_empty() {
-          st.rare_open = st.rare_open & rm_fading.lnot()
-        }
-      }
-      if (ro & rm_stretching) != 0 {
-        while stretching.length() > 0 && !tree.holds_in_order(stretching[stretching.length() - 1].0, cid) {
-          stretching.pop()
-        }
-        if stretching.is_empty() {
-          st.rare_open = st.rare_open & rm_stretching.lnot()
-        }
-      }
-      if (ro & rm_unveiling) != 0 {
-        while unveiling.length() > 0 && !tree.holds_in_order(unveiling[unveiling.length() - 1].id, cid) {
-          unveiling.pop()
-        }
-        if unveiling.is_empty() {
-          st.rare_open = st.rare_open & rm_unveiling.lnot()
-        }
-      }
-      if (ro & rm_ink) != 0 {
-        while ink_stack.length() > 0 && !tree.holds_in_order(ink_stack[ink_stack.length() - 1].0, cid) {
-          let (_, ox, oy, or_, ob) = collections::opt_unwrap(ink_stack.pop())
-          glass_paint.ink_x = ox
-          glass_paint.ink_y = oy
-          glass_paint.ink_r = or_
-          glass_paint.ink_bare = ob
-        }
-        if ink_stack.is_empty() {
-          st.rare_open = st.rare_open & rm_ink.lnot()
-        }
-      }
-      if (ro & rm_nav_clip) != 0 {
-        while nav_clipping.length() > 0 && !tree.holds_in_order(nav_clipping[nav_clipping.length() - 1].0, cid) {
-          let (_, cut_l, cut_r, runs0) = collections::opt_unwrap(nav_clipping.pop())
-          paint_walk_nav_clip_trim(runs0, cut_l, cut_r)
-        }
-        if nav_clipping.is_empty() {
-          st.rare_open = st.rare_open & rm_nav_clip.lnot()
-        }
-      }
-      if (ro & rm_nav_scope) != 0 {
-        while nav_scope_stack.length() > 0 && !tree.holds_in_order(nav_scope_stack[nav_scope_stack.length() - 1].0, cid) {
-          nav_scope_stack.pop()
-        }
-        if nav_scope_stack.is_empty() {
-          st.rare_open = st.rare_open & rm_nav_scope.lnot()
-        }
-      }
-      if (ro & rm_lifting) != 0 {
-        while lifting_flights.length() > 0 && !tree.holds_in_order(lifting_flights[lifting_flights.length() - 1], cid) {
-          lifting_flights.pop()
-        }
-        if lifting_flights.is_empty() {
-          st.rare_open = st.rare_open & rm_lifting.lnot()
-        }
-      }
-      if (ro & rm_sticky_room) != 0 {
-        while sticky_rooms.length() > 0 && !tree.holds_in_order(sticky_rooms[sticky_rooms.length() - 1].0, cid) {
-          sticky_rooms.pop()
-        }
-        if sticky_rooms.is_empty() {
-          st.rare_open = st.rare_open & rm_sticky_room.lnot()
-        }
-      }
-    }
+    close_before(cid)
     if tree_sticks {
       match tree.sticky_room_of(cid) {
         Some(room) => {

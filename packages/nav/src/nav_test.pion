@@ -14,7 +14,8 @@ fn nav_approx(a : Double, b : Double, eps : Double) -> Bool {
 
 fn find_word_x(t : ui::Tester, text : String) -> Option[Double] {
   for d in t.drawn() {
-    if d.words == text {
+    // (on the window: the page under the top at rest is kept laid out a whole width off it, NavController::offstage)
+    if d.words == text && d.x + d.w > 0.0 {
       return Some(d.x)
     }
   }
@@ -379,5 +380,70 @@ test "keyboard_back_shortcuts_and_navigation_region_semantics" {
   debug_assert(ctrl.depth() == 2, "Esc while field focused must not pop nav_stack")
 
   ui::set_reduced_motion(Some(false))
+  t.dispose()
+}
+
+test "offstage: the page under the top at rest is laid out a whole width off the window, found by no press, read out by nothing" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("home", "Home")
+  let home_clicks = ui::ref_new(0)
+  let detail_clicks = ui::ref_new(0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        let _ = page.ground(view::Live::Is(0xFFFFFFFFL))
+        let _ = page.box(fn(btn : view::View) {
+          let _ = btn
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(60.0)))
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label=entry.route + " button"))))
+          .on_press(fn() {
+            if entry.key == "home" {
+              home_clicks.v = home_clicks.v + 1
+            } else {
+              detail_clicks.v = detail_clicks.v + 1
+            }
+          })
+          let _ = btn.words(view::Live::Is(entry.route), look=view::words_plain)
+        })
+      })
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t.frame(ms=16.0)
+  ctrl.push("detail", "Detail")
+  t.run_shown(1200.0)
+  debug_assert(ctrl.mode() == NavMode::Idle && ctrl.depth() == 2, "settled two deep")
+  // (laid out, its words where the walk puts them: all of them left of the window)
+  let mut home_seen = false
+  for d in t.drawn() {
+    if d.words == "Home" {
+      home_seen = true
+      debug_assert(d.x + d.w <= 0.0, "Home's words a whole width off the window: x \{d.x}, w \{d.w}")
+    }
+  }
+  debug_assert(home_seen, "the page under the top still laid out")
+  // (drawn moved where it is, its own walk's places a whole width left, never kept as one group with its header
+  // putting it back: nothing of it in the window's terms 0..w for what works ahead near the window)
+  t.stepped()
+  let _ = t.scroll_shift_count(fn() { t.frame(ms=16.0) })
+  debug_assert(
+    t.scroll_shift_blocks().join("; ").contains("drawn at no opacity"),
+    "the page off the stage drawn moved, not as one group: " + t.scroll_shift_blocks().join("; "),
+  )
+  t.tap(50.0, 20.0)
+  debug_assert(detail_clicks.v == 1 && home_clicks.v == 0, "the press found the top page alone: \{detail_clicks.v}, \{home_clicks.v}")
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let read = t.a11y_dump()
+  debug_assert(read.contains("Detail button") && !read.contains("Home button"), "read out: the top page alone: " + read)
+  // (a pop takes it in at once, where the press finds it once it settles)
+  debug_assert(ctrl.pop(), "pop")
+  t.run_shown(1200.0)
+  t.tap(50.0, 20.0)
+  debug_assert(home_clicks.v == 1, "Home pressed once back on top")
+  debug_assert(t.a11y_dump().contains("Home button"), "Home read out once back on top")
   t.dispose()
 }

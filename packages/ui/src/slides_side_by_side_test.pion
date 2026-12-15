@@ -1,0 +1,119 @@
+// Two boxes side by side each slid by its offset alone (View::slides, a stack's two pages as one covers the other):
+// each drawn whole as one and moved by its header, the second not taken as inside the first (whose drawing is all
+// done as the walk comes to the second), every frame of their slide of its looks alone, each compared with the frame
+// drawn whole after it.
+
+///| Two boxes slid side by side, the first holding last of all `tail` (0: nothing more, 1: a box cut to rounded
+///| corners, 2: a column that fades at its ends): how many frames their slide took as a host draws them, how many were
+///| of their looks alone, and why each column of them was painted anew where one was.
+fn slides_side_by_side(tail : Int) -> (Int, Int, Array[String]) {
+  // (when they begin: set once the window is drawn)
+  let begin = signals::ref_new(1.0e12)
+  // (the second come later, as a page pushed)
+  let pages = signals::signal(1)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(stack : view::View) {
+        let _ = stack.fill().clip()
+        stack.each(fn() -> Array[Int] { if pages.get() > 1 { [0, 1] } else { [0] } }, fn(k : Int) -> Int { k }, fn(page : view::View, ks : signals::Signal[Int]) {
+          let k = ks.untracked()
+          let _ = page.over(view::Live::Is(true)).clip()
+          let _ = page.slides(
+            fn(t : Double) {
+              let t0 = begin.v
+              let d = if k == 0 { -120.0 } else { 390.0 }
+              if t < t0 {
+                0.0
+              } else if t > t0 + 400.0 {
+                d
+              } else {
+                d * (t - t0) / 400.0
+              }
+            },
+            fn() { begin.v + 400.0 },
+          )
+          let _ = page.box(fn(content : view::View) {
+            let _ = content.fill().ground(view::Live::Is(0xFFFFFFFFL))
+            for i = 0; i < 6; i = i + 1 {
+              let _ = content.box(fn(row : view::View) {
+                let _ = row.height(view::Live::Is(Some(44.0)))
+                let _ = row.words(view::Live::Is("page \{k} row \{i}"), look=view::words_plain)
+              })
+            }
+          })
+          // (a scrim over all it holds, as a page under another has)
+          let _ = page.box(fn(scrim : view::View) {
+            let _ = scrim
+            .over(view::Live::Is(true))
+            .presses(view::Live::Is(false))
+            .ground(view::Live::Is(0x22000000L))
+            .visual_look(alpha_only=true, fn(t : Double) { (if t < begin.v + 400.0 { 0.5 } else { 1.0 }, 0.0, 0.0, if t < begin.v + 400.0 { -1.0 } else { 1.0e300 }) })
+          })
+          // (what the first holds last of all, open as the walk leaves it for the second)
+          if k == 0 && tail == 1 {
+            let _ = page.box(fn(card : view::View) {
+              card.width(200.0).height(120.0).r(12.0).clips(view::Live::Is(true)).ground(view::Live::Is(0xFFDDE6F0L)) |> ignore
+              card.box(fn(inner : view::View) { inner.words(view::Live::Is("in the card")) |> ignore }) |> ignore
+            })
+          } else if k == 0 && tail == 2 {
+            let _ = page.box(fn(holder : view::View) {
+              holder.width(200.0).height(160.0).shrink(0.0) |> ignore
+              holder.scroll_box(fn(body : view::View) {
+                for i = 0; i < 20; i = i + 1 {
+                  body.box(fn(row : view::View) { row.height(view::Live::Is(Some(30.0))).words(view::Live::Is("faded \{i}")) |> ignore }) |> ignore
+                }
+              }, scroll=view::Scroll::new()) |> ignore
+            })
+          }
+        }, at_once=true)
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+  let _ = t.frames(4, ms=16.0)
+  let t0 = t.time() + 16.0
+  begin.v = t0
+  pages.set(2)
+  let mut frames = 0
+  let mut looks = 0
+  let mut blocks : Array[String] = []
+  while t.time() < t0 + 400.0 {
+    let was = t.looks_alone()
+    let mut drew = false
+    let _ = t.scroll_shift_count(fn() { drew = t.frame_as_host() })
+    if !drew {
+      continue
+    }
+    for b in t.scroll_shift_blocks() {
+      if !blocks.contains(b) {
+        blocks.push(b)
+      }
+    }
+    frames = frames + 1
+    if t.looks_alone() > was {
+      looks = looks + 1
+    }
+  }
+  t.dispose()
+  (frames, looks, blocks)
+}
+
+test "slides: two boxes side by side, each slid by its offset alone, both moved by their headers frame by frame" {
+  let (frames, looks, blocks) = slides_side_by_side(0)
+  debug_assert(blocks.is_empty(), "each box drawn whole as one: " + blocks.join("; "))
+  // (all but the one built whole as they were told to begin)
+  debug_assert(frames > 20 && looks >= frames - 1, "\{looks} of \{frames} frames of their looks alone")
+}
+
+test "slides: the first box holding last a box cut to rounded corners, the second still drawn whole as one" {
+  let (frames, looks, blocks) = slides_side_by_side(1)
+  debug_assert(blocks.is_empty(), "each box drawn whole as one: " + blocks.join("; "))
+  debug_assert(frames > 20 && looks >= frames - 1, "\{looks} of \{frames} frames of their looks alone")
+}
+
+test "slides: the first box holding last a column that fades at its ends, the second still drawn whole as one" {
+  let (frames, looks, _) = slides_side_by_side(2)
+  // (the fading column in the first drawn moved with it: what the first leaves open is no reason for the second)
+  debug_assert(frames > 20 && looks >= frames - 1, "\{looks} of \{frames} frames of their looks alone")
+}

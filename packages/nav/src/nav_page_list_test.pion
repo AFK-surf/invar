@@ -1,0 +1,55 @@
+// A page pushed and at rest is drawn where it is laid out, nothing round it drawn whole as one (View::slides'
+// `sliding`): a list it holds keeps its own group, scrolled by the host's shift of what it drew (the walk passing over
+// what is far off at rest: zz_invar_view_skip_test.pion).
+
+import "paint"
+import "ui"
+import "view"
+
+test "nav: a list on a page pushed and at rest scrolls by the host's shift" {
+  ui::set_reduced_motion(Some(false))
+  let sc = view::Scroll::list()
+  let ctrl = NavController::new("home", "Home")
+  let t = ui::Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+      let _ = page.ground(view::Live::Is(0xFFFFFFFFL))
+      if entry.key == "list" {
+        let _ = page.box(fn(panel : view::View) {
+          panel.width(320.0).height(480.0).shrink(0.0).clips(true) |> ignore
+          panel.scrolls(sc, fn(held : view::View) {
+            held.as_col().gap(8.0).pad(12.0) |> ignore
+            for i in 0..<120 {
+              held.box(fn(row : view::View) {
+                row.width(296.0).height(44.0).shrink(0.0).ground(if i % 2 == 0 { 0xFFE8EEF5L } else { 0xFFDCE6F2L }) |> ignore
+                row.box(fn(cell : view::View) { cell.words(view::Live::Is("row \{i}")) |> ignore }) |> ignore
+              }) |> ignore
+            }
+          }) |> ignore
+        })
+      }
+    })
+  })
+  t.draw()
+  ctrl.push("list", "List")
+  let mut now = 16.0
+  while ctrl.mode() != NavMode::Idle && now < 3000.0 {
+    t.frame_at(now)
+    now = now + 16.0
+  }
+  debug_assert(ctrl.mode() == NavMode::Idle, "the push settles")
+  t.frame_at(now)
+  now = now + 16.0
+  sc.put(10.0)
+  t.frame_at(now)
+  now = now + 16.0
+  t.assert_scroll_shift(fn() {
+    sc.put(60.0)
+    t.frame_at(now)
+  }, label="a list on a page pushed and at rest")
+  debug_assert(t.scroll_shift_blocks().is_empty(), "no column painted anew: " + t.scroll_shift_blocks().join("; "))
+  t.dispose()
+}

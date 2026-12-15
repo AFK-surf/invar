@@ -209,6 +209,8 @@ fn scroll_off_untracked(f : (Double) -> Double, t : Double) -> Double {
 struct ScrollOff {
   by : (Double) -> Double
   across : Bool
+  // (when it is at rest from, said where nothing else says it, a column's Scroll: View::slides; -1 at rest)
+  till : Option[() -> Double]
 }
 
 ///|
