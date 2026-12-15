@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Decide whether push:main CI jobs can reuse an identical-tree same-repo PR run.
+"""Decide whether push:main CI jobs can reuse prior green runs.
 
-A push to main may skip a job only when ALL of the following hold:
+A push to main may skip a job in either of two ways:
+
+Path A — identical-tree same-repo PR reuse (all workflows/jobs):
   1. Local `git rev-parse HEAD^{tree}` yields a valid 40-char Git tree SHA.
   2. A completed same-repo pull_request run of the same workflow has
      `conclusion == "success"` and `head_commit.tree_id == head_tree`.
@@ -22,6 +24,16 @@ A push to main may skip a job only when ALL of the following hold:
      completed `push` run on `main` within the last 2 hours (7200s)
      actually executed the job with `conclusion == "success"` (non-skipped),
      inspecting at most the 4 most recent main runs within that window.
+
+Path B — unchanged-input main baseline reuse (PURE_NATIVE_JOBS in ci.yml only):
+  When macos-native or linux-native still needs to run after Path A (for example
+  because a rebase merge changed the tree SHA or the PR skipped/partially ran
+  the native job), inspect up to 12 recent push:main runs within 2 hours to find
+  the newest non-skipped run of that job. If that first non-skipped run
+  completed with `conclusion == "success"`, passed its full-coverage step,
+  finished within 2 hours, has a valid 40-char `head_sha`, and
+  `compare/{baseline_sha}...{head}` (`ahead` or `identical`, `< 300` files)
+  touches no path matching `path_invalidates_job`, the job may be skipped.
 
 Any error, timeout, missing field, or unmet condition fails open (`true`).
 """
@@ -48,6 +60,22 @@ PER_REQUEST_MAX_TIMEOUT_S = 5.0
 PR_RUN_MAX_AGE_S = 86400  # 24 hours
 MAIN_CACHE_MAX_AGE_S = 7200  # 2 hours
 MAX_MAIN_RUNS_TO_INSPECT = 4
+MAX_NATIVE_MAIN_RUNS_TO_INSPECT = 12
+PURE_NATIVE_JOBS = frozenset({"macos-native", "linux-native"})
+
+# Windows-prefixed headers under packages/host/native/ that are also compiled by
+# cross-platform native host tests on macOS and Linux (e.g. hotkey_and_single_instance_test.c,
+# browser_settings_test.c).
+NATIVE_TEST_WIN_HEADERS = frozenset({
+    "win_backdrop.h",
+    "win_chain_wait.h",
+    "win_closing.h",
+    "win_cookie_buf.h",
+    "win_fg_take.h",
+    "win_flight.h",
+    "win_key_trace.h",
+    "win_reveal.h",
+})
 
 COMMON_INVALIDATE = (
     ".pion-rev",
@@ -139,6 +167,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-install-linux-deps.sh",
         "scripts/ci-linux-mesa-env.sh",
         "scripts/ci-linux-relevant.py",
+        "scripts/ci-ccache-stats.sh",
         "packages/hostapi/native/**",
         "packages/host/compat/**",
         "packages/host/pion.toml",
@@ -328,16 +357,24 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
             return True
     if job in CORE_CAS_JOBS and is_core_cas_path(norm):
         return True
-    # Native test binaries are cached only by linux-native. Include the Windows headers
-    # these tests compile too (ci-linux-relevant.py's Linux hash adds them back).
+    # Native test binaries are cached by macos-native and linux-native. Include the Windows
+    # headers compiled by cross-platform native tests too.
+    if job == "macos-native":
+        if norm.startswith("packages/host/tests/"):
+            rel_test = norm.split("/", 3)[3]
+            if rel_test.lower().endswith(".md"):
+                return False
+            return not rel_test.startswith(("linux_", "win_", "gles_", "android_"))
+        if norm.startswith("packages/host/native/win_") and norm.endswith(".h"):
+            return norm.rsplit("/", 1)[1] in NATIVE_TEST_WIN_HEADERS
     if job == "linux-native":
         if norm.startswith("packages/host/tests/"):
-            return not norm.split("/", 3)[3].startswith(("apple_", "mac_", "ios_", "win_"))
+            rel_test = norm.split("/", 3)[3]
+            if rel_test.lower().endswith(".md"):
+                return False
+            return not rel_test.startswith(("apple_", "mac_", "ios_", "win_"))
         if norm.startswith("packages/host/native/win_") and norm.endswith(".h"):
-            return norm.rsplit("/", 1)[1] in {
-                "win_backdrop.h", "win_chain_wait.h", "win_closing.h", "win_cookie_buf.h",
-                "win_fg_take.h", "win_flight.h", "win_key_trace.h", "win_reveal.h",
-            }
+            return norm.rsplit("/", 1)[1] in NATIVE_TEST_WIN_HEADERS
     if job in native_path_jobs(norm):
         return True
     return False
@@ -493,10 +530,11 @@ def has_full_coverage(job_name: str, job_obj: dict) -> bool:
     )
 
 
-def extract_compare_paths(compare_payload: object) -> list[str] | None:
+def extract_compare_paths(compare_payload: object, *, allow_identical: bool = False) -> list[str] | None:
     if not isinstance(compare_payload, dict):
         return None
-    if compare_payload.get("status") != "ahead":
+    allowed = ("ahead", "identical") if allow_identical else ("ahead",)
+    if compare_payload.get("status") not in allowed:
         return None
     files = compare_payload.get("files")
     if not isinstance(files, list) or len(files) >= 300:
@@ -554,175 +592,314 @@ def evaluate_reuse(
     if not candidates:
         return decisions
 
-    # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
-    try:
-        pr_runs = fetcher(
-            f"repos/{repo}/actions/workflows/{workflow}/runs"
-            "?event=pull_request&status=completed&per_page=25"
-        )
-    except Exception as exc:
-        return {**decisions, **{j: Decision(True, f"PR runs query failed: {exc}") for j in candidates}}
+    main_runs_fetched = False
+    main_runs_list: list[dict] | None = None
+    main_runs_err: str | None = None
+    main_jobs_cache: dict[int, tuple[dict[str, dict] | None, str | None]] = {}
+    compare_cache: dict[str, tuple[object | None, str | None]] = {}
 
-    pr_match = find_matching_pr_run(pr_runs, repo, head_tree, now)
-    if pr_match is None:
-        return {
-            **decisions,
-            **{j: Decision(True, f"no fresh same-repo green PR run matches tree {head_tree[:12]}") for j in candidates},
-        }
-    pr_run_id, pr_head_sha = pr_match
-
-    # Step 1b: verify the PR targets main (same repo) and before is an ancestor of pr_head_sha so the PR's
-    # synthetic merge(main, pr_head_sha) tested the exact tree of pr_head_sha.
-    try:
-        pr_pulls_payload = fetcher(f"repos/{repo}/commits/{pr_head_sha}/pulls")
-    except Exception as exc:
-        return {**decisions, **{j: Decision(True, f"PR commit pulls query failed: {exc}") for j in candidates}}
-
-    if not has_same_repo_main_base_pr(pr_pulls_payload, repo):
-        return {
-            **decisions,
-            **{j: Decision(True, f"PR run {pr_run_id} head {pr_head_sha[:12]} has no same-repo main-base PR") for j in candidates},
-        }
-
-    try:
-        pr_ancestry_payload = fetcher(f"repos/{repo}/compare/{before}...{pr_head_sha}")
-    except Exception as exc:
-        return {**decisions, **{j: Decision(True, f"PR ancestry compare failed: {exc}") for j in candidates}}
-
-    if not isinstance(pr_ancestry_payload, dict) or pr_ancestry_payload.get("status") not in ("ahead", "identical"):
-        return {
-            **decisions,
-            **{j: Decision(True, f"before {before[:12]} is not an ancestor of PR head {pr_head_sha[:12]}") for j in candidates},
-        }
-
-    # Step 2: verify each candidate job strictly succeeded (not skipped) in that PR run.
-    try:
-        pr_jobs_payload = fetcher(f"repos/{repo}/actions/runs/{pr_run_id}/jobs?per_page=30")
-    except Exception as exc:
-        return {**decisions, **{j: Decision(True, f"PR jobs query failed: {exc}") for j in candidates}}
-
-    pr_succeeded = extract_succeeded_jobs(pr_jobs_payload)
-    if pr_succeeded is None:
-        return {**decisions, **{j: Decision(True, "PR jobs payload malformed") for j in candidates}}
-
-    after_pr: list[str] = []
-    for job in candidates:
-        if job not in pr_succeeded:
-            decisions[job] = Decision(True, f"job did not succeed in PR run {pr_run_id}")
-        elif not has_full_coverage(job, pr_succeeded[job]):
-            decisions[job] = Decision(True, f"job ran only in part in PR run {pr_run_id} (no full-coverage step)")
-        else:
-            after_pr.append(job)
-    if not after_pr:
-        return decisions
-
-    # Step 3: inspect compare/{before}...{head} for cache-key / core CAS warmup paths.
-    try:
-        compare_payload = fetcher(f"repos/{repo}/compare/{before}...{head}")
-    except Exception as exc:
-        return {**decisions, **{j: Decision(True, f"compare query failed: {exc}") for j in after_pr}}
-
-    touched_paths = extract_compare_paths(compare_payload)
-    if touched_paths is None:
-        return {
-            **decisions,
-            **{j: Decision(True, "compare not ahead or >=300 files or malformed") for j in after_pr},
-        }
-
-    need_freshness: list[str] = []
-    for job in after_pr:
-        hit = next((p for p in touched_paths if path_invalidates_job(job, workflow, p)), None)
-        if hit is not None:
-            decisions[job] = Decision(True, f"diff touches cache/core path {hit}")
-        elif job in NO_ROLLING_CACHE_JOBS:
-            decisions[job] = Decision(
-                False,
-                f"reused tree {head_tree[:12]} from PR run {pr_run_id} (no rolling cache)",
-            )
-        else:
-            need_freshness.append(job)
-
-    if not need_freshness:
-        return decisions
-
-    # Step 4: verify rolling main cache freshness (<= 2h) by checking up to 4 recent main runs.
-    try:
-        main_runs_payload = fetcher(
-            f"repos/{repo}/actions/workflows/{workflow}/runs"
-            "?event=push&branch=main&status=completed&per_page=15"
-        )
-    except Exception as exc:
-        return {**decisions, **{j: Decision(True, f"main runs query failed: {exc}") for j in need_freshness}}
-
-    if not isinstance(main_runs_payload, dict) or not isinstance(main_runs_payload.get("workflow_runs"), list):
-        return {**decisions, **{j: Decision(True, "main runs payload malformed") for j in need_freshness}}
-
-    recent_main_ids: list[int] = []
-    for run in main_runs_payload["workflow_runs"]:
-        if not isinstance(run, dict):
-            continue
-        if run.get("event") != "push" or run.get("status") != "completed":
-            continue
-        branch = run.get("head_branch")
-        if branch is not None and branch != "main":
-            continue
-        run_id = run.get("id")
-        if not isinstance(run_id, int) or run_id <= 0:
-            continue
-        if current_run_id is not None and run_id == current_run_id:
-            continue
-        ts = parse_iso8601(run.get("created_at") or run.get("updated_at"))
-        if ts is None:
-            continue
-        age_s = now - ts
-        if age_s > MAIN_CACHE_MAX_AGE_S:
-            continue
-        recent_main_ids.append(run_id)
-        if len(recent_main_ids) >= MAX_MAIN_RUNS_TO_INSPECT:
-            break
-
-    unresolved = list(need_freshness)
-    for main_run_id in recent_main_ids:
-        if not unresolved:
-            break
-        try:
-            main_jobs_payload = fetcher(f"repos/{repo}/actions/runs/{main_run_id}/jobs?per_page=30")
-        except Exception as exc:
-            for job in unresolved:
-                decisions[job] = Decision(True, f"main run {main_run_id} jobs query failed: {exc}")
-            unresolved = []
-            break
-        main_completed = extract_completed_jobs(main_jobs_payload)
-        if main_completed is None:
-            for job in unresolved:
-                decisions[job] = Decision(True, f"main run {main_run_id} jobs payload malformed")
-            unresolved = []
-            break
-        still_unresolved: list[str] = []
-        for job in unresolved:
-            job_obj = main_completed.get(job)
-            if job_obj is None or job_obj.get("conclusion") == "skipped":
-                still_unresolved.append(job)
-                continue
-            conclusion = job_obj.get("conclusion")
-            if conclusion != "success":
-                decisions[job] = Decision(
-                    True,
-                    f"latest non-skipped main run {main_run_id} ended with {conclusion}",
+    def get_main_runs() -> tuple[list[dict] | None, str | None]:
+        nonlocal main_runs_fetched, main_runs_list, main_runs_err
+        if not main_runs_fetched:
+            main_runs_fetched = True
+            try:
+                payload = fetcher(
+                    f"repos/{repo}/actions/workflows/{workflow}/runs"
+                    "?event=push&branch=main&status=completed&per_page=20"
                 )
-                continue
-            comp_ts = parse_iso8601(job_obj.get("completed_at"))
-            if comp_ts is not None and (now - comp_ts) > MAIN_CACHE_MAX_AGE_S:
-                still_unresolved.append(job)
-                continue
-            decisions[job] = Decision(
-                False,
-                f"reused tree {head_tree[:12]} from PR run {pr_run_id}; fresh main run {main_run_id}",
-            )
-        unresolved = still_unresolved
+            except Exception as exc:
+                main_runs_err = f"main runs query failed: {exc}"
+            else:
+                if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+                    main_runs_err = "main runs payload malformed"
+                else:
+                    main_runs_list = payload["workflow_runs"]
+        return main_runs_list, main_runs_err
 
-    for job in unresolved:
-        decisions[job] = Decision(True, "no fresh (<2h) non-skipped main success for rolling cache")
+    def collect_recent_main_runs(workflow_runs: list[dict], limit: int) -> list[tuple[int, object]]:
+        recent: list[tuple[int, object]] = []
+        for run in workflow_runs:
+            if not isinstance(run, dict):
+                continue
+            if run.get("event") != "push" or run.get("status") != "completed":
+                continue
+            branch = run.get("head_branch")
+            if branch is not None and branch != "main":
+                continue
+            run_id = run.get("id")
+            if not isinstance(run_id, int) or run_id <= 0:
+                continue
+            if current_run_id is not None and run_id == current_run_id:
+                continue
+            ts = parse_iso8601(run.get("created_at") or run.get("updated_at"))
+            if ts is None:
+                continue
+            if (now - ts) > MAIN_CACHE_MAX_AGE_S:
+                continue
+            recent.append((run_id, run.get("head_sha")))
+            if len(recent) >= limit:
+                break
+        return recent
+
+    def get_main_completed_jobs(main_run_id: int) -> tuple[dict[str, dict] | None, str | None]:
+        cached = main_jobs_cache.get(main_run_id)
+        if cached is not None:
+            return cached
+        try:
+            payload = fetcher(f"repos/{repo}/actions/runs/{main_run_id}/jobs?per_page=30")
+        except Exception as exc:
+            res: tuple[dict[str, dict] | None, str | None] = (
+                None,
+                f"main run {main_run_id} jobs query failed: {exc}",
+            )
+        else:
+            completed = extract_completed_jobs(payload)
+            if completed is None:
+                res = (None, f"main run {main_run_id} jobs payload malformed")
+            else:
+                res = (completed, None)
+        main_jobs_cache[main_run_id] = res
+        return res
+
+    def get_compare_payload(base_sha: str) -> tuple[object | None, str | None]:
+        key = base_sha.lower()
+        cached = compare_cache.get(key)
+        if cached is not None:
+            return cached
+        try:
+            payload = fetcher(f"repos/{repo}/compare/{base_sha}...{head}")
+        except Exception as exc:
+            res: tuple[object | None, str | None] = (None, str(exc))
+        else:
+            res = (payload, None)
+        compare_cache[key] = res
+        return res
+
+    def run_pr_exact_tree_reuse() -> None:
+        # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
+        try:
+            pr_runs = fetcher(
+                f"repos/{repo}/actions/workflows/{workflow}/runs"
+                "?event=pull_request&status=completed&per_page=25"
+            )
+        except Exception as exc:
+            for j in candidates:
+                decisions[j] = Decision(True, f"PR runs query failed: {exc}")
+            return
+
+        pr_match = find_matching_pr_run(pr_runs, repo, head_tree, now)
+        if pr_match is None:
+            for j in candidates:
+                decisions[j] = Decision(True, f"no fresh same-repo green PR run matches tree {head_tree[:12]}")
+            return
+        pr_run_id, pr_head_sha = pr_match
+
+        # Step 1b: verify the PR targets main (same repo) and before is an ancestor of pr_head_sha so the PR's
+        # synthetic merge(main, pr_head_sha) tested the exact tree of pr_head_sha.
+        try:
+            pr_pulls_payload = fetcher(f"repos/{repo}/commits/{pr_head_sha}/pulls")
+        except Exception as exc:
+            for j in candidates:
+                decisions[j] = Decision(True, f"PR commit pulls query failed: {exc}")
+            return
+
+        if not has_same_repo_main_base_pr(pr_pulls_payload, repo):
+            for j in candidates:
+                decisions[j] = Decision(
+                    True,
+                    f"PR run {pr_run_id} head {pr_head_sha[:12]} has no same-repo main-base PR",
+                )
+            return
+
+        try:
+            pr_ancestry_payload = fetcher(f"repos/{repo}/compare/{before}...{pr_head_sha}")
+        except Exception as exc:
+            for j in candidates:
+                decisions[j] = Decision(True, f"PR ancestry compare failed: {exc}")
+            return
+
+        if not isinstance(pr_ancestry_payload, dict) or pr_ancestry_payload.get("status") not in ("ahead", "identical"):
+            for j in candidates:
+                decisions[j] = Decision(
+                    True,
+                    f"before {before[:12]} is not an ancestor of PR head {pr_head_sha[:12]}",
+                )
+            return
+
+        # Step 2: verify each candidate job strictly succeeded (not skipped) in that PR run.
+        try:
+            pr_jobs_payload = fetcher(f"repos/{repo}/actions/runs/{pr_run_id}/jobs?per_page=30")
+        except Exception as exc:
+            for j in candidates:
+                decisions[j] = Decision(True, f"PR jobs query failed: {exc}")
+            return
+
+        pr_succeeded = extract_succeeded_jobs(pr_jobs_payload)
+        if pr_succeeded is None:
+            for j in candidates:
+                decisions[j] = Decision(True, "PR jobs payload malformed")
+            return
+
+        after_pr: list[str] = []
+        for job in candidates:
+            if job not in pr_succeeded:
+                decisions[job] = Decision(True, f"job did not succeed in PR run {pr_run_id}")
+            elif not has_full_coverage(job, pr_succeeded[job]):
+                decisions[job] = Decision(True, f"job ran only in part in PR run {pr_run_id} (no full-coverage step)")
+            else:
+                after_pr.append(job)
+        if not after_pr:
+            return
+
+        # Step 3: inspect compare/{before}...{head} for cache-key / core CAS warmup paths.
+        compare_payload, compare_err = get_compare_payload(before)
+        if compare_err is not None:
+            for j in after_pr:
+                decisions[j] = Decision(True, f"compare query failed: {compare_err}")
+            return
+
+        touched_paths = extract_compare_paths(compare_payload)
+        if touched_paths is None:
+            for j in after_pr:
+                decisions[j] = Decision(True, "compare not ahead or >=300 files or malformed")
+            return
+
+        need_freshness: list[str] = []
+        for job in after_pr:
+            hit = next((p for p in touched_paths if path_invalidates_job(job, workflow, p)), None)
+            if hit is not None:
+                decisions[job] = Decision(True, f"diff touches cache/core path {hit}")
+            elif job in NO_ROLLING_CACHE_JOBS:
+                decisions[job] = Decision(
+                    False,
+                    f"reused tree {head_tree[:12]} from PR run {pr_run_id} (no rolling cache)",
+                )
+            else:
+                need_freshness.append(job)
+
+        if not need_freshness:
+            return
+
+        # Step 4: verify rolling main cache freshness (<= 2h) by checking up to 4 recent main runs.
+        workflow_runs, err = get_main_runs()
+        if workflow_runs is None:
+            for j in need_freshness:
+                decisions[j] = Decision(True, err or "main runs unavailable")
+            return
+
+        recent_main_runs = collect_recent_main_runs(workflow_runs, MAX_MAIN_RUNS_TO_INSPECT)
+        unresolved = list(need_freshness)
+        for main_run_id, _ in recent_main_runs:
+            if not unresolved:
+                break
+            main_completed, jerr = get_main_completed_jobs(main_run_id)
+            if main_completed is None:
+                for job in unresolved:
+                    decisions[job] = Decision(True, jerr or f"main run {main_run_id} jobs unavailable")
+                unresolved = []
+                break
+            still_unresolved: list[str] = []
+            for job in unresolved:
+                job_obj = main_completed.get(job)
+                if job_obj is None or job_obj.get("conclusion") == "skipped":
+                    still_unresolved.append(job)
+                    continue
+                conclusion = job_obj.get("conclusion")
+                if conclusion != "success":
+                    decisions[job] = Decision(
+                        True,
+                        f"latest non-skipped main run {main_run_id} ended with {conclusion}",
+                    )
+                    continue
+                comp_ts = parse_iso8601(job_obj.get("completed_at"))
+                if comp_ts is not None and (now - comp_ts) > MAIN_CACHE_MAX_AGE_S:
+                    still_unresolved.append(job)
+                    continue
+                decisions[job] = Decision(
+                    False,
+                    f"reused tree {head_tree[:12]} from PR run {pr_run_id}; fresh main run {main_run_id}",
+                )
+            unresolved = still_unresolved
+
+        for job in unresolved:
+            decisions[job] = Decision(True, "no fresh (<2h) non-skipped main success for rolling cache")
+
+    run_pr_exact_tree_reuse()
+
+    # Step 5: For pure native jobs in ci.yml that still need to run after PR exact-tree reuse,
+    # skip if no native inputs changed since the newest fresh (<= 2h) green full-coverage push:main run.
+    if workflow == "ci.yml":
+        native_unresolved = [j for j in candidates if j in PURE_NATIVE_JOBS and decisions[j].run]
+        if native_unresolved:
+            workflow_runs, err = get_main_runs()
+            if workflow_runs is not None:
+                recent_native_runs = collect_recent_main_runs(workflow_runs, MAX_NATIVE_MAIN_RUNS_TO_INSPECT)
+                baselines: dict[str, tuple[int, str]] = {}
+                for main_run_id, raw_head_sha in recent_native_runs:
+                    if not native_unresolved:
+                        break
+                    main_completed, jerr = get_main_completed_jobs(main_run_id)
+                    if main_completed is None:
+                        for job in native_unresolved:
+                            decisions[job] = Decision(True, jerr or f"main run {main_run_id} jobs unavailable")
+                        native_unresolved = []
+                        break
+                    still_unresolved: list[str] = []
+                    for job in native_unresolved:
+                        job_obj = main_completed.get(job)
+                        if job_obj is None or job_obj.get("conclusion") == "skipped":
+                            still_unresolved.append(job)
+                            continue
+                        conclusion = job_obj.get("conclusion")
+                        if job_obj.get("status") != "completed" or conclusion != "success":
+                            decisions[job] = Decision(
+                                True,
+                                f"latest non-skipped main run {main_run_id} ended with {conclusion}",
+                            )
+                            continue
+                        if not has_full_coverage(job, job_obj):
+                            decisions[job] = Decision(
+                                True,
+                                f"latest non-skipped main run {main_run_id} lacked full-coverage step",
+                            )
+                            continue
+                        comp_ts = parse_iso8601(job_obj.get("completed_at"))
+                        if comp_ts is None or (now - comp_ts) > MAIN_CACHE_MAX_AGE_S:
+                            decisions[job] = Decision(
+                                True,
+                                f"latest non-skipped main run {main_run_id} completed_at missing or >2h old",
+                            )
+                            continue
+                        if not is_valid_sha(raw_head_sha):
+                            decisions[job] = Decision(
+                                True,
+                                f"latest non-skipped main run {main_run_id} has invalid head_sha",
+                            )
+                            continue
+                        assert isinstance(raw_head_sha, str)
+                        baselines[job] = (main_run_id, raw_head_sha.lower())
+                    native_unresolved = still_unresolved
+
+                for job, (rid, baseline_sha) in baselines.items():
+                    cmp_payload, cmp_err = get_compare_payload(baseline_sha)
+                    if cmp_err is not None:
+                        decisions[job] = Decision(True, f"compare since green main run {rid} failed: {cmp_err}")
+                        continue
+                    cmp_paths = extract_compare_paths(cmp_payload, allow_identical=True)
+                    if cmp_paths is None:
+                        decisions[job] = Decision(
+                            True,
+                            f"compare since green main run {rid} not ahead/identical or >=300 files or malformed",
+                        )
+                        continue
+                    hit = next((p for p in cmp_paths if path_invalidates_job(job, workflow, p)), None)
+                    if hit is None:
+                        decisions[job] = Decision(
+                            False,
+                            f"no {job} inputs changed since fresh full-coverage main run {rid} ({baseline_sha[:12]})",
+                        )
+                    else:
+                        decisions[job] = Decision(True, f"diff since green main run {rid} touches {hit}")
 
     return decisions
 
@@ -760,9 +937,11 @@ def self_test() -> int:
         pr_ancestry: object = None,
         pr_jobs: object = None,
         compare: object = None,
+        compare_by_base: dict[str, object] | None = None,
         main_runs: object = None,
         main_jobs_by_id: dict[int, object] | None = None,
         fail_on: str | None = None,
+        calls_out: list[str] | None = None,
     ) -> Callable[[str], object]:
         if pr_runs is None:
             pr_runs = {
@@ -832,6 +1011,8 @@ def self_test() -> int:
             }
 
         def fetcher(path: str) -> object:
+            if calls_out is not None:
+                calls_out.append(path)
             if fail_on and fail_on in path:
                 raise ApiError(f"simulated timeout on {path}")
             if f"workflows/{workflow}/runs?event=pull_request" in path:
@@ -844,6 +1025,10 @@ def self_test() -> int:
                 return pr_ancestry
             if "runs/101/jobs" in path:
                 return pr_jobs
+            if compare_by_base is not None:
+                for base_sha, payload in compare_by_base.items():
+                    if f"compare/{base_sha}..." in path:
+                        return payload
             if "compare/" in path:
                 return compare
             for run_id, payload in main_jobs_by_id.items():
@@ -1188,7 +1373,10 @@ def self_test() -> int:
         ("ci.yml", "scripts/ci-linux-mesa-env.sh", ["linux-native", "linux-x86_64"], True),
         ("ci.yml", "scripts/check-linux-host.sh", ["linux-x86_64"], False),
         ("ci.yml", "packages/flex/src/layout.pion", ["linux-native"], False),
-        ("ci.yml", "packages/host/native/win_backdrop.h", ["linux-native"], True),
+        ("ci.yml", "packages/host/native/win_backdrop.h", ["macos-native", "linux-native"], True),
+        ("ci.yml", "packages/host/native/win_backdrop.h", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "scripts/ci-ccache-stats.sh", ["linux-native"], True),
+        ("ci.yml", "scripts/ci-ccache-stats.sh", ["macos-native", "macos-arm64"], False),
         ("ci.yml", "scripts/check-linux-host.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
         ("ci.yml", "scripts/ci-install-linux-deps.sh", ["linux-native", "linux-x86_64"], True),
         ("ci.yml", "scripts/ci-install-linux-deps.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
@@ -1243,13 +1431,20 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/view/src/view_wbtest.pion", all_win_jobs, False),
         ("ci.yml", "packages/flex/src/tests/layout_helper.pion", all_ci_jobs, False),
         ("ci.yml", "packages/paint/tests/paint_test.pion", all_ci_jobs, False),
-        # Only linux-native reseeds its cache for Linux host test changes.
-        ("ci.yml", "packages/host/tests/apple_render_atlas_test.m", all_ci_jobs, False),
+        # macos-native and linux-native invalidate on their respective packages/host/tests/** files.
+        ("ci.yml", "packages/host/tests/apple_render_atlas_test.m", ["macos-native"], True),
+        ("ci.yml", "packages/host/tests/apple_render_atlas_test.m", [j for j in all_ci_jobs if j != "macos-native"], False),
         ("win-shaders.yml", "packages/host/tests/apple_render_atlas_test.m", all_win_jobs, False),
+        ("ci.yml", "packages/host/tests/hotkey_and_single_instance_test.c", ["macos-native", "linux-native"], True),
+        ("ci.yml", "packages/host/tests/hotkey_and_single_instance_test.c", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "packages/host/tests/linux_idle_test.c", ["linux-native"], True),
+        ("ci.yml", "packages/host/tests/linux_idle_test.c", ["macos-native", "macos-arm64", "linux-x86_64"], False),
+        ("ci.yml", "packages/host/tests/android_host_test.c", ["macos-native"], False),
+        ("ci.yml", "packages/host/tests/README.md", all_ci_jobs, False),
         ("ci.yml", "packages/host/tests/win_render_test.cpp", all_ci_jobs, False),
         ("win-shaders.yml", "packages/host/tests/win_render_test.cpp", all_win_jobs, False),
         ("ci.yml", "packages/host/tests/gles_render_test.c", ["linux-native"], True),
-        ("ci.yml", "packages/host/tests/gles_render_test.c", ["linux-x86_64", "linux-web-android"], False),
+        ("ci.yml", "packages/host/tests/gles_render_test.c", ["macos-native", "linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "packages/film/tests/win_film_bridge_test.c", all_ci_jobs, False),
         ("win-shaders.yml", "packages/film/tests/win_film_bridge_test.c", all_win_jobs, False),
         # packages/host/native/ platform isolation.
@@ -1631,11 +1826,373 @@ def self_test() -> int:
         call_kwargs.update(kwargs)
         expect(label, evaluate_reuse(**call_kwargs), {"macos-arm64": True})
 
+    # 10. Pure native jobs (macos-native, linux-native in ci.yml) reuse fresh full-coverage main baseline
+    # when no native inputs changed since that baseline.
+    base_sha = "4" * 40
+    base_sha_older = "5" * 40
+
+    def native_main_run(rid: int, sha: object = base_sha, ts: str = iso_recent) -> dict:
+        return {
+            "id": rid,
+            "event": "push",
+            "head_branch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": ts,
+            "updated_at": ts,
+            "head_sha": sha,
+        }
+
+    def native_main_job(
+        name: str,
+        *,
+        conclusion: str = "success",
+        completed_at: str | None = iso_recent,
+        with_full_step: bool = True,
+        step_conclusion: str = "success",
+    ) -> dict:
+        j: dict = {"name": name, "status": "completed", "conclusion": conclusion}
+        if completed_at is not None:
+            j["completed_at"] = completed_at
+        if with_full_step:
+            j["steps"] = full_steps(name, step_conclusion)
+        return j
+
+    # 10a. Rebase merge (no PR tree match) + zero native changes since fresh full-coverage main baseline
+    # => macos-native=False, linux-native=False, non-native jobs stay True; compare is deduplicated.
+    dedup_calls: list[str] = []
+    expect(
+        "native-rebase-no-pr-match-unchanged",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree="b" * 40,  # does not match PR tree
+            jobs=["macos-arm64", "macos-smoke", "macos-native", "linux-native", "linux-x86_64"],
+            fetcher=make_mock(
+                main_runs={"workflow_runs": [native_main_run(501, base_sha)]},
+                main_jobs_by_id={
+                    501: {
+                        "jobs": [
+                            native_main_job("macos-native"),
+                            native_main_job("linux-native"),
+                            native_main_job("macos-arm64", with_full_step=False),
+                            native_main_job("linux-x86_64", with_full_step=False),
+                        ]
+                    }
+                },
+                compare_by_base={
+                    base_sha: {"status": "ahead", "files": [{"filename": "packages/ui/src/view_host.pion"}]}
+                },
+                calls_out=dedup_calls,
+            ),
+            now_epoch=now,
+        ),
+        {
+            "macos-arm64": True,
+            "macos-smoke": True,
+            "macos-native": False,
+            "linux-native": False,
+            "linux-x86_64": True,
+        },
+    )
+    compare_calls = [c for c in dedup_calls if f"compare/{base_sha}..." in c]
+    if len(compare_calls) != 1:
+        errors.append(f"native-compare-dedup: expected 1 compare call for {base_sha[:12]}, got {len(compare_calls)}")
+
+    # 10b. Exact PR tree match, but PR skipped/partially ran native jobs + fresh full-coverage main baseline
+    # with zero native changes => macos-native=False, linux-native=False (while non-native jobs reuse PR).
+    expect(
+        "native-pr-skipped-or-partial-main-unchanged",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-arm64", "macos-native", "linux-x86_64", "linux-native"],
+            fetcher=make_mock(
+                pr_jobs={
+                    "jobs": [
+                        {"name": "macos-arm64", "status": "completed", "conclusion": "success", "completed_at": iso_recent},
+                        {"name": "macos-native", "status": "completed", "conclusion": "skipped", "completed_at": iso_recent},
+                        {"name": "linux-x86_64", "status": "completed", "conclusion": "success", "completed_at": iso_recent},
+                        {
+                            "name": "linux-native",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "completed_at": iso_recent,
+                            "steps": full_steps("linux-native", "skipped"),
+                        },
+                    ]
+                },
+                main_runs={"workflow_runs": [native_main_run(502, base_sha)]},
+                main_jobs_by_id={
+                    502: {
+                        "jobs": [
+                            native_main_job("macos-arm64", with_full_step=False),
+                            native_main_job("macos-native"),
+                            native_main_job("linux-x86_64", with_full_step=False),
+                            native_main_job("linux-native"),
+                        ]
+                    }
+                },
+                compare_by_base={
+                    base_sha: {"status": "ahead", "files": [{"filename": "packages/lg/src/button.pion"}]}
+                },
+            ),
+            now_epoch=now,
+        ),
+        {"macos-arm64": False, "macos-native": False, "linux-x86_64": False, "linux-native": False},
+    )
+
+    # 10c. Diff since green main baseline touches platform-specific native paths (including previous_filename)
+    # => affected platform runs (True), unaffected platform skips (False).
+    for label, files, want_mac, want_linux in (
+        ("native-diff-apple-test", [{"filename": "packages/host/tests/apple_idle_test.m"}], True, False),
+        ("native-diff-gles-test", [{"filename": "packages/host/tests/gles_render_test.c"}], False, True),
+        ("native-diff-web-host", [{"filename": "web/host.js"}], True, False),
+        ("native-diff-check-linux", [{"filename": "scripts/check-linux-host.sh"}], False, True),
+        (
+            "native-diff-rename-prev-mac",
+            [{"filename": "docs/moved.txt", "previous_filename": "packages/host/tests/apple_spin_test.m"}],
+            True,
+            False,
+        ),
+        (
+            "native-diff-rename-prev-linux",
+            [{"filename": "docs/moved.txt", "previous_filename": "scripts/check-linux-host.sh"}],
+            False,
+            True,
+        ),
+        ("native-diff-shared-win-hdr", [{"filename": "packages/host/native/win_backdrop.h"}], True, True),
+        ("native-diff-identical", [], False, False),
+    ):
+        status = "identical" if not files else "ahead"
+        expect(
+            label,
+            evaluate_reuse(
+                repo=repo,
+                workflow="ci.yml",
+                before=before,
+                head=head,
+                head_tree="b" * 40,
+                jobs=["macos-native", "linux-native"],
+                fetcher=make_mock(
+                    main_runs={"workflow_runs": [native_main_run(503, base_sha)]},
+                    main_jobs_by_id={
+                        503: {"jobs": [native_main_job("macos-native"), native_main_job("linux-native")]}
+                    },
+                    compare_by_base={base_sha: {"status": status, "files": files}},
+                ),
+                now_epoch=now,
+            ),
+            {"macos-native": want_mac, "linux-native": want_linux},
+        )
+
+    # 10d. Multiple skipped push:main runs in between are traversed up to MAX_NATIVE_MAIN_RUNS_TO_INSPECT (12).
+    runs_12 = [native_main_run(600 + i, base_sha if i == 11 else base_sha_older) for i in range(12)]
+    jobs_12 = {
+        600 + i: {
+            "jobs": [
+                native_main_job("macos-native", conclusion="success" if i == 11 else "skipped"),
+                native_main_job("linux-native", conclusion="success" if i == 5 else "skipped"),
+            ]
+        }
+        for i in range(12)
+    }
+    expect(
+        "native-traverse-skipped-within-12",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree="b" * 40,
+            jobs=["macos-native", "linux-native"],
+            fetcher=make_mock(
+                main_runs={"workflow_runs": runs_12},
+                main_jobs_by_id=jobs_12,
+                compare_by_base={
+                    base_sha: {"status": "ahead", "files": [{"filename": "packages/ui/src/a.pion"}]},
+                    base_sha_older: {"status": "ahead", "files": [{"filename": "packages/ui/src/a.pion"}]},
+                },
+            ),
+            now_epoch=now,
+        ),
+        {"macos-native": False, "linux-native": False},
+    )
+    runs_13 = [native_main_run(620 + i, base_sha) for i in range(13)]
+    jobs_13 = {
+        620 + i: {"jobs": [native_main_job("macos-native", conclusion="success" if i == 12 else "skipped")]}
+        for i in range(13)
+    }
+    expect(
+        "native-traverse-bounded-to-12",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree="b" * 40,
+            jobs=["macos-native"],
+            fetcher=make_mock(
+                main_runs={"workflow_runs": runs_13},
+                main_jobs_by_id=jobs_13,
+                compare_by_base={base_sha: {"status": "ahead", "files": [{"filename": "README.md"}]}},
+            ),
+            now_epoch=now,
+        ),
+        {"macos-native": True},
+    )
+
+    # 10e. Fail-open conditions on main baseline: latest non-skipped failed (must NOT look past it to older green),
+    # missing full-coverage step, stale (>2h) or missing completed_at, invalid head_sha, compare error / >=300 / diverged.
+    for label, mock_kwargs in (
+        (
+            "native-latest-non-skipped-failed",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(701, base_sha), native_main_run(702, base_sha_older)]},
+                "main_jobs_by_id": {
+                    701: {"jobs": [native_main_job("macos-native", conclusion="failure")]},
+                    702: {"jobs": [native_main_job("macos-native", conclusion="success")]},
+                },
+            },
+        ),
+        (
+            "native-missing-full-coverage-step",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(703, base_sha), native_main_run(704, base_sha_older)]},
+                "main_jobs_by_id": {
+                    703: {"jobs": [native_main_job("macos-native", with_full_step=False)]},
+                    704: {"jobs": [native_main_job("macos-native", with_full_step=True)]},
+                },
+            },
+        ),
+        (
+            "native-full-coverage-step-skipped",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(705, base_sha)]},
+                "main_jobs_by_id": {705: {"jobs": [native_main_job("macos-native", step_conclusion="skipped")]}},
+            },
+        ),
+        (
+            "native-stale-run-over-2h",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(706, base_sha, ts=iso_stale)]},
+                "main_jobs_by_id": {706: {"jobs": [native_main_job("macos-native", completed_at=iso_stale)]}},
+            },
+        ),
+        (
+            "native-stale-job-completed-at",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(707, base_sha, ts=iso_recent)]},
+                "main_jobs_by_id": {707: {"jobs": [native_main_job("macos-native", completed_at=iso_stale)]}},
+            },
+        ),
+        (
+            "native-missing-completed-at",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(708, base_sha)]},
+                "main_jobs_by_id": {708: {"jobs": [native_main_job("macos-native", completed_at=None)]}},
+            },
+        ),
+        (
+            "native-invalid-head-sha",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(709, "not-a-sha")]},
+                "main_jobs_by_id": {709: {"jobs": [native_main_job("macos-native")]}},
+            },
+        ),
+        (
+            "native-compare-api-error",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(710, base_sha)]},
+                "main_jobs_by_id": {710: {"jobs": [native_main_job("macos-native")]}},
+                "fail_on": f"compare/{base_sha}",
+            },
+        ),
+        (
+            "native-compare-300-files",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(711, base_sha)]},
+                "main_jobs_by_id": {711: {"jobs": [native_main_job("macos-native")]}},
+                "compare_by_base": {
+                    base_sha: {"status": "ahead", "files": [{"filename": f"docs/f{i}.md"} for i in range(300)]}
+                },
+            },
+        ),
+        (
+            "native-compare-diverged",
+            {
+                "main_runs": {"workflow_runs": [native_main_run(712, base_sha)]},
+                "main_jobs_by_id": {712: {"jobs": [native_main_job("macos-native")]}},
+                "compare_by_base": {base_sha: {"status": "diverged", "files": [{"filename": "README.md"}]}},
+            },
+        ),
+    ):
+        expect(
+            label,
+            evaluate_reuse(
+                repo=repo,
+                workflow="ci.yml",
+                before=before,
+                head=head,
+                head_tree="b" * 40,
+                jobs=["macos-native"],
+                fetcher=make_mock(**mock_kwargs),
+                now_epoch=now,
+            ),
+            {"macos-native": True},
+        )
+
+    # 10f. Structural closure guard (when full repo checkout is present; skipped in sparse checkout):
+    # every source & local #include/#import compiled by check-ios-host.sh / check-linux-host.sh must
+    # invalidate macos-native / linux-native respectively.
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for script_rel, job_name in (
+        ("scripts/check-ios-host.sh", "macos-native"),
+        ("scripts/check-linux-host.sh", "linux-native"),
+    ):
+        script_path = os.path.join(repo_root, script_rel)
+        if not os.path.isfile(script_path):
+            continue
+        with open(script_path, encoding="utf-8") as f:
+            script_text = f.read()
+        roots = sorted(
+            {
+                m
+                for m in re.findall(r"packages/[A-Za-z0-9_/.-]+\.(?:c|cc|cpp|m|mm)\b", script_text)
+                if os.path.isfile(os.path.join(repo_root, m))
+            }
+        )
+        inc_dirs = sorted(set(re.findall(r"-I(packages/[A-Za-z0-9_/.-]+)", script_text)))
+        inc_re = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]*"([^"]+)"', re.M)
+        seen: set[str] = set()
+        todo = list(roots)
+        while todo:
+            rel = todo.pop()
+            if rel in seen:
+                continue
+            seen.add(rel)
+            with open(os.path.join(repo_root, rel), encoding="utf-8", errors="replace") as sf:
+                src_text = sf.read()
+            for inc_name in inc_re.findall(src_text):
+                for d in (os.path.dirname(rel), *inc_dirs):
+                    cand = os.path.normpath(os.path.join(d, inc_name)).replace(os.sep, "/")
+                    if os.path.isfile(os.path.join(repo_root, cand)):
+                        todo.append(cand)
+                        break
+        for p in sorted(seen):
+            if not path_invalidates_job(job_name, "ci.yml", p):
+                errors.append(f"{job_name} closure: {p} (from {script_rel}) does not invalidate {job_name}")
+
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 20} scenarios)")
+    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 42} scenarios)")
     return 0
 
 
