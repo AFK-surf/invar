@@ -3243,6 +3243,16 @@ fn dmin(a : Double, b : Double) -> Double {
 }
 
 fn Damage::clone_state(self : Damage) -> Damage {
+  // Copy the map: stale_clear clears it in place as the current window draws on.
+  let stale : Map[Int, Option[GroupInfo]] = Map::new()
+  if self.stale.length() > 0 {
+    for id in self.stale.keys() {
+      match self.stale.get(id) {
+        Some(prev) => stale.set(id, prev)
+        None => ()
+      }
+    }
+  }
   Damage::{
     prev: self.prev,
     n: self.n,
@@ -3258,7 +3268,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     seen: if self.seen.is_empty() { [] } else { self.seen.copy() },
     telling: self.telling,
     groups: self.groups,
-    stale: self.stale,
+    stale,
     groups_glass_n: self.groups_glass_n,
     groups_layers_n: self.groups_layers_n,
     stale_glass_n: self.stale_glass_n,

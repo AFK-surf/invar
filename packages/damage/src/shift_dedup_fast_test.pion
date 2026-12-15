@@ -1,0 +1,129 @@
+fn shift_check(ok : Bool, msg : String) -> Unit {
+  if !ok { halt::saying(msg, loc="shift_dedup_fast_test.pion") }
+}
+
+test "shift: one baseline, unique moving edges and sorted long runs" {
+  let empty = ShiftNote::new()
+  shift_check(physical_equal(empty.px, empty.py) && physical_equal(empty.mx, empty.my) && physical_equal(empty.px, empty.mx), "shared empty")
+  let a = FixedArray::make(100 * inst_size, 0.0f)
+  for i in 0..<100 {
+    ss_rect(a, i, ((i * 7) % 25).to_double(), 12.0, 6.0, 10.0)
+    a[i * inst_size + 5] = 1.0f
+  }
+  let f = group_info(a, 100, moves=ss_moves_all(100)).fixed
+  shift_check(f.py.length() == 1 && f.py[0] == 12.0f && f.px.length() == 25, "glyphs")
+  shift_check(f.mx.length() == 2 && f.my.length() == 2, "edges")
+  for i in 0..<25 { shift_check(f.px[i] == Float::from_int(i), "sorted") }
+  let nan = Float::from_bits(0x7fc00000)
+  let inf = Float::from_bits(0x7f800000)
+  let mut values = empty_shift_floats
+  for v in [-0.0f, 0.0f, nan, nan, inf, -inf, nan] {
+    values = shift_push_coord(values, v)
+  }
+  shift_check(values.length() == 4, "small non-finite set")
+  for i in 0..<100 {
+    values = shift_push_coord(values, Float::from_int(i % 31))
+    values = shift_push_coord(values, nan)
+  }
+  shift_dedup_sorted(values)
+  shift_check(values.length() == 34 && values[0] == -inf && values[32] == inf && values[33] != values[33], "long non-finite set")
+  for i in 0..<31 { shift_check(values[i + 1] == Float::from_int(i), "long set") }
+  shift_check(empty.px.is_empty() && empty_shift_floats.is_empty(), "empty untouched")
+}
+
+fn shift_compare(c : Float, old : Float, next : Float, delta : Double, pixels : Double, scale : Double) -> Unit {
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let want = shift_coord_fits(c, old, next, delta, pixels, scale, exact, false)
+  shift_check(shift_positions_fit([c], old, next, delta, pixels, scale, exact) == want, "pixel rounding")
+}
+
+test "shift: soft position fast path agrees with scalar pixel rounding" {
+  // A rounded reciprocal can multiply back to one even at non-binary scales.
+  shift_compare(-2.6796875f, f0, 3.828125f, 3.828125, 5.0, 64.0 / 49.0)
+  let inf = Float::from_bits(0x7f800000)
+  let sub = Float::from_bits(1)
+  let below = Float::from_bits(0x3effffff)
+  let above = Float::from_bits(0x3f000001)
+  let edges = [f0, -0.0f, sub, -sub, below, -below, 0.5f, -0.5f, above, -above, 999999.5f, -1000000.0f, 1.0e20f, -1.0e20f, inf, -inf, Float::from_bits(0x7fc00000)]
+  let mut seed = 17
+  for scale in [1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 1.5, 2.5, 3.077, 64.0 / 49.0] {
+    for c in edges {
+      for px in [-1000000.0, -999999.0, -1.0, 0.0, 0.5, 1.0, 999999.0, 1000000.0] {
+        let d = px / scale
+        shift_compare(c, f0, d.to_float(), d, px, scale)
+        shift_compare((c.to_double() / scale).to_float(), f0, d.to_float(), d, px, scale)
+      }
+    }
+    for i in 0..<10000 {
+      seed = (seed.to_int64() * 16807L % 2147483647L).to_int()
+      let c = if i % 3 == 0 { Float::from_bits(seed) } else { ((seed % 8000000 - 4000000).to_double() / 16.0).to_float() }
+      seed = (seed.to_int64() * 48271L % 2147483647L).to_int()
+      let old = ((seed % 8192 - 4096).to_double() / 16.0).to_float()
+      let px = (seed % 1024 - 512).to_double()
+      let d = px / scale
+      let next = old + d.to_float()
+      shift_compare(c, old, next, d, if i % 17 == 0 { px + 1.0 } else { px }, scale)
+    }
+  }
+}
+
+test "group: first writes detach all seven shared empty values" {
+  let a = FixedArray::make(6 * inst_size, f0)
+  for i in 0..<6 { ss_rect(a, i, 5.0, 5.0, 10.0, 10.0) }
+  let e = group_info(a, 1)
+  let other = group_info(a, 1)
+  shift_check(!physical_equal(e.own, other.own), "own rect")
+  shift_check(physical_equal(e.local_rot, empty_group_rect) && physical_equal(e.fixed_rot, empty_fixed_rot), "rotation defaults")
+  shift_check(physical_equal(e.glass, empty_group_glass) && physical_equal(e.layers, empty_group_rects) && physical_equal(e.bands, empty_group_bands), "effect defaults")
+  shift_check(physical_equal(e.items, empty_group_items) && physical_equal(e.heads, empty_group_ats), "header defaults")
+  a[5] = 1.0f
+  a[32] = 0.5f
+  a[inst_size + 5] = 1.0f
+  a[inst_size + 32] = 0.5f
+  a[2 * inst_size + 5] = 5.0f
+  a[2 * inst_size + 20] = -1.0f
+  a[3 * inst_size + 5] = 14.0f
+  a[4 * inst_size + 5] = 11.0f
+  a[4 * inst_size + 13] = 1.0f
+  ss_head(a, 5, 12, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
+  let moves = FixedArray::make(6, 0)
+  moves[0] = 256
+  for _ in 0..<2 {
+    let g = group_info(a, 6, moves~)
+    shift_check(!g.local_rot.empty() && g.fixed_rot.length() == 1, "rotations")
+    shift_check(g.glass.length() == 1 && g.layers.length() == 1 && g.bands.length() == 1, "effects")
+    shift_check(g.items.length() == 2 && g.heads.length() == 1, "header")
+    shift_check(e.local_rot.empty() && e.fixed_rot.is_empty() && e.glass.is_empty() && e.layers.is_empty() && e.bands.is_empty() && e.items.is_empty() && e.heads.is_empty(), "empty group unchanged")
+  }
+}
+
+test "group: stale keeps small maps and releases large ones" {
+  let d = Damage::new()
+  for n in [0, 1, 1024, 1025] {
+    let before = d.stale
+    for i in 0..<n { d.stale.set(i, None) }
+    d.stale_glass_n = 1
+    d.stale_layers_n = 2
+    d.stale_clear()
+    shift_check(d.stale.length() == 0 && d.stale_glass_n == 0 && d.stale_layers_n == 0, "cleared")
+    shift_check(physical_equal(before, d.stale) == (n <= 1024), "reuse threshold")
+  }
+}
+
+test "group: window_take keeps stale entries and counts across an in-place clear" {
+  let d = Damage::new()
+  let a = mk_frame([(0.0, 0.0, 80.0, 80.0, 14), (5.0, 5.0, 40.0, 40.0, 6), (0.0, 0.0, 80.0, 80.0, 15)])
+  a[inst_size + 20] = -5.0f
+  d.group_set(1, a, 3)
+  gd_next(d, gd_frame([(1, 0, 3, 0.0, 0.0)]))
+  d.group_drop(1)
+  d.group_set(2, mg_dot(10.0, 10.0), 1)
+  shift_check(d.stale.length() == 2 && d.stale_glass_n == 1 && d.stale_layers_n == 1 && mg_counts_ok(d), "before take")
+  let restore = d.window_take()
+  let before = d.stale
+  gd_next(d, gd_frame([(2, 0, 1, 0.0, 0.0)]))
+  shift_check(physical_equal(before, d.stale) && before.length() == 0 && mg_counts_ok(d), "cleared in place")
+  restore()
+  shift_check(d.stale.length() == 2 && d.stale.get(1) is Some(Some(_)) && d.stale.get(2) is Some(None), "restored stale entries")
+  shift_check(d.stale_glass_n == 1 && d.stale_layers_n == 1 && mg_counts_ok(d), "restored stale counts")
+}

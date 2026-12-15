@@ -55,11 +55,99 @@ struct ShiftNote {
   mut cx1 : Double
   mut cy1 : Double
   /// Leaf instance positions (x, y), checked for Float32 rounding drift.
-  px : Array[Float]
-  py : Array[Float]
+  mut px : Array[Float]
+  mut py : Array[Float]
   /// Clip edges that move with the header (inner 16..19 and outer 40..43), checked for Float32 drift and pixel-center proximity.
-  mx : Array[Float]
-  my : Array[Float]
+  mut mx : Array[Float]
+  mut my : Array[Float]
+}
+
+// Never write to this shared array. The first coordinate owns its storage.
+let empty_shift_floats : Array[Float] = []
+
+fn shift_push_coord(a : Array[Float], v : Float) -> Array[Float] {
+  if physical_equal(a, empty_shift_floats) { return [v] }
+  shift_append_coord(a, v)
+  a
+}
+
+// On the glyph hot path the array is already owned. Avoid assigning
+// it back to the same field (and two reference count changes) each time.
+fn shift_append_coord(a : Array[Float], v : Float) -> Unit {
+  let n = a.length()
+  if n > 0 {
+    let last = a[n - 1]
+    if last == v || (v != v && last != last) { return }
+    if n <= 16 {
+      for i in 0..<(n - 1) {
+        let x = a[i]
+        if x == v || (v != v && x != x) { return }
+      }
+    }
+  }
+  a.push(v)
+}
+
+// Sift a max heap of non-NaNs, bounded work even for adversarial instance order.
+fn shift_sift(a : Array[Float], root : Int, n : Int) -> Unit {
+  let v = a[root]
+  let mut i = root
+  while i < n / 2 {
+    let mut j = 2 * i + 1
+    if j + 1 < n && a[j + 1] > a[j] { j += 1 }
+    if v >= a[j] { break }
+    a[i] = a[j]
+    i = j
+  }
+  a[i] = v
+}
+
+// Small sets were deduplicated on insertion. Already increasing glyph runs
+// need only one pass. Keep a NaN witness: dropping it could admit a shift.
+fn shift_dedup_sorted(a : Array[Float]) -> Unit {
+  let size = a.length()
+  if size <= 16 { return }
+  let mut n = 0
+  let mut nan = f0
+  let mut ordered = true
+  for i in 0..<size {
+    let v = a[i]
+    if v != v {
+      nan = v
+    } else {
+      if n > 0 && a[n - 1] >= v { ordered = false }
+      if i != n { a[n] = v }
+      n += 1
+    }
+  }
+  if !ordered {
+    let mut j = n / 2
+    while j > 0 {
+      j -= 1
+      shift_sift(a, j, n)
+    }
+    j = n
+    while j > 1 {
+      j -= 1
+      let top = a[0]
+      a[0] = a[j]
+      a[j] = top
+      shift_sift(a, 0, j)
+    }
+    let mut end = 1
+    for i in 1..<n {
+      if a[i] != a[end - 1] {
+        a[end] = a[i]
+        end += 1
+      }
+    }
+    n = end
+  }
+  if nan != nan {
+    a[n] = nan
+    n += 1
+  }
+  if n < size { a.truncate(n) }
 }
 
 fn ShiftNote::new() -> ShiftNote {
@@ -76,10 +164,10 @@ fn ShiftNote::new() -> ShiftNote {
     cy0: -1.0e18,
     cx1: 1.0e18,
     cy1: 1.0e18,
-    px: [],
-    py: [],
-    mx: [],
-    my: [],
+    px: empty_shift_floats,
+    py: empty_shift_floats,
+    mx: empty_shift_floats,
+    my: empty_shift_floats,
   }
 }
 
@@ -89,8 +177,16 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if kind == 12 || kind == 13 {
     return
   }
-  self.px.push(a[o])
-  self.py.push(a[o + 1])
+  // Both position arrays start together on the first leaf.
+  if self.px.is_empty() {
+    self.px = shift_push_coord(self.px, a[o])
+    self.py = shift_push_coord(self.py, a[o + 1])
+  } else {
+    shift_append_coord(self.px, a[o])
+    if self.py[self.py.length() - 1] != a[o + 1] {
+      shift_append_coord(self.py, a[o + 1])
+    }
+  }
   if a[o + 20].to_double() >= stream_tex_base {
     self.live = true
   }
@@ -104,93 +200,115 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     self.unsafe_reach = true
   }
   // Match corner_sl.h mb_sd_clip max curve reach: circular (s < 0) => 1.0x, s >= 1 => 1.25x, 0 <= s < 1 => 1.75x.
-  for j in 0..<4 {
-    let r = a[o + 24 + j].to_double().abs()
-    if r > 0.0 {
-      let s = a[o + 28 + j].to_double()
-      let mult = if s < 0.0 { 1.0 } else if s >= 1.0 { 1.25 } else { 1.75 }
-      self.round = dmax(self.round, r * mult)
+  let inner = a[o + 24] != f0 || a[o + 25] != f0 || a[o + 26] != f0 || a[o + 27] != f0
+  if inner {
+    for j in 0..<4 {
+      let r = a[o + 24 + j].to_double().abs()
+      if r > 0.0 {
+        let s = a[o + 28 + j].to_double()
+        let mult = if s < 0.0 { 1.0 } else if s >= 1.0 { 1.25 } else { 1.75 }
+        self.round = dmax(self.round, r * mult)
+      }
     }
-    let or = a[o + 44 + j].to_double().abs()
-    if or > 0.0 {
-      let os = a[o + 48 + j].to_double()
-      let omult = if os < 0.0 { 1.0 } else if os >= 1.0 { 1.25 } else { 1.75 }
-      self.round = dmax(self.round, or * omult)
+  }
+  if a[o + 44] != f0 || a[o + 45] != f0 || a[o + 46] != f0 || a[o + 47] != f0 {
+    for j in 0..<4 {
+      let or = a[o + 44 + j].to_double().abs()
+      if or > 0.0 {
+        let os = a[o + 48 + j].to_double()
+        let omult = if os < 0.0 { 1.0 } else if os >= 1.0 { 1.25 } else { 1.75 }
+        self.round = dmax(self.round, or * omult)
+      }
     }
   }
   self.edges(a, o + 16, m)
   if a[o + 40] != f0 || a[o + 41] != f0 || a[o + 42] != f0 || a[o + 43] != f0 {
     self.edges(a, o + 40, m / 16)
   }
-  if a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0 {
+  if inner && (a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0) {
     self.edges(a, o + 60, m / 16384)
   }
   if kind == 17 {
     return
   }
-  if a[o + 53] != f0 && (m & 512) != 0 {
-    if a[o + 53].to_double().abs() < 1.0 {
-      self.my.push(a[o + 52])
+  if a[o + 53] != f0 {
+    if (m & 512) != 0 {
+      if a[o + 53].to_double().abs() < 1.0 {
+        self.my = shift_push_coord(self.my, a[o + 52])
+      } else {
+        self.py = shift_push_coord(self.py, a[o + 52])
+      }
     } else {
-      self.py.push(a[o + 52])
+      self.cy0 = dmax(self.cy0, a[o + 52].to_double() + a[o + 53].to_double().abs())
     }
   }
-  if a[o + 55] != f0 && (m & 1024) != 0 {
-    if a[o + 55].to_double().abs() < 1.0 {
-      self.my.push(a[o + 54])
+  if a[o + 55] != f0 {
+    if (m & 1024) != 0 {
+      if a[o + 55].to_double().abs() < 1.0 {
+        self.my = shift_push_coord(self.my, a[o + 54])
+      } else {
+        self.py = shift_push_coord(self.py, a[o + 54])
+      }
     } else {
-      self.py.push(a[o + 54])
+      self.cy1 = dmin(self.cy1, a[o + 54].to_double() - a[o + 55].to_double().abs())
     }
   }
-  if a[o + 57] != f0 && (m & 2048) != 0 {
-    if a[o + 57].to_double().abs() < 1.0 {
-      self.mx.push(a[o + 56])
+  if a[o + 57] != f0 {
+    if (m & 2048) != 0 {
+      if a[o + 57].to_double().abs() < 1.0 {
+        self.mx = shift_push_coord(self.mx, a[o + 56])
+      } else {
+        self.px = shift_push_coord(self.px, a[o + 56])
+      }
     } else {
-      self.px.push(a[o + 56])
+      self.cx0 = dmax(self.cx0, a[o + 56].to_double() + a[o + 57].to_double().abs())
     }
   }
-  if a[o + 59] != f0 && (m & 4096) != 0 {
-    if a[o + 59].to_double().abs() < 1.0 {
-      self.mx.push(a[o + 58])
+  if a[o + 59] != f0 {
+    if (m & 4096) != 0 {
+      if a[o + 59].to_double().abs() < 1.0 {
+        self.mx = shift_push_coord(self.mx, a[o + 58])
+      } else {
+        self.px = shift_push_coord(self.px, a[o + 58])
+      }
     } else {
-      self.px.push(a[o + 58])
+      self.cx1 = dmin(self.cx1, a[o + 58].to_double() - a[o + 59].to_double().abs())
     }
-  }
-  if a[o + 53] != f0 && (m & 512) == 0 {
-    self.cy0 = dmax(self.cy0, a[o + 52].to_double() + a[o + 53].to_double().abs())
-  }
-  if a[o + 55] != f0 && (m & 1024) == 0 {
-    self.cy1 = dmin(self.cy1, a[o + 54].to_double() - a[o + 55].to_double().abs())
-  }
-  if a[o + 57] != f0 && (m & 2048) == 0 {
-    self.cx0 = dmax(self.cx0, a[o + 56].to_double() + a[o + 57].to_double().abs())
-  }
-  if a[o + 59] != f0 && (m & 4096) == 0 {
-    self.cx1 = dmin(self.cx1, a[o + 58].to_double() - a[o + 59].to_double().abs())
   }
 }
 
 /// A clip at `at` of `a` (x0 y0 x1 y1), its edges moving by bits `m` (1 x0, 2 y0, 4 x1, 8 y1).
 fn ShiftNote::edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int) -> Unit {
+  // Adjacent glyphs commonly share all four moving edges.
+  if (m & 15) == 15 {
+    if self.mx.length() == 2 && self.my.length() == 2 &&
+    self.mx[0] == a[at] && self.my[0] == a[at + 1] &&
+    self.mx[1] == a[at + 2] && self.my[1] == a[at + 3] { return }
+    if self.mx.is_empty() && self.my.is_empty() && a[at] < a[at + 2] && a[at + 1] < a[at + 3] {
+      self.mx = [a[at], a[at + 2]]
+      self.my = [a[at + 1], a[at + 3]]
+      return
+    }
+  }
   if (m & 1) == 0 {
     self.fx0 = dmax(self.fx0, a[at].to_double())
   } else {
-    self.mx.push(a[at])
+    self.mx = shift_push_coord(self.mx, a[at])
   }
   if (m & 2) == 0 {
     self.fy0 = dmax(self.fy0, a[at + 1].to_double())
   } else {
-    self.my.push(a[at + 1])
+    self.my = shift_push_coord(self.my, a[at + 1])
   }
   if (m & 4) == 0 {
     self.fx1 = dmin(self.fx1, a[at + 2].to_double())
   } else {
-    self.mx.push(a[at + 2])
+    self.mx = shift_push_coord(self.mx, a[at + 2])
   }
   if (m & 8) == 0 {
     self.fy1 = dmin(self.fy1, a[at + 3].to_double())
   } else {
-    self.my.push(a[at + 3])
+    self.my = shift_push_coord(self.my, a[at + 3])
   }
 }
 
@@ -675,6 +793,31 @@ fn shift_fits_from(
   shift_fits_scalars(g, at.dx.to_float(), at.dy.to_float(), old_x, old_y, !at.cut || at.clip_holds(clip), clip, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
 }
 
+// The rounded reciprocal test alone also accepts e.g. 64/49. Only
+// binary shifts preserve the half-pixel boundary. In this range Float32
+// positions have ample Double precision at every such boundary.
+fn shift_positions_fit(
+  coords : Array[Float], old_off : Float, new_off : Float, delta : Double,
+  pixels : Double, scale : Double, exact_scale : Bool,
+) -> Bool {
+  if exact_scale && (scale == 1.0 || scale == 2.0 || scale == 4.0 || scale == 8.0 || scale == 16.0) &&
+  delta * scale == pixels && pixels.abs() < 1.0e6 && pixels.floor() == pixels {
+    for c in coords {
+      let old_c = (c + old_off).to_double()
+      let new_c = (c + new_off).to_double()
+      if new_c != old_c + delta { return false }
+      if old_c.abs() >= 1.0e6 && !shift_coord_fits(c, old_off, new_off, delta, pixels, scale, exact_scale, false) {
+        return false
+      }
+    }
+  } else {
+    for c in coords {
+      if !shift_coord_fits(c, old_off, new_off, delta, pixels, scale, exact_scale, false) { return false }
+    }
+  }
+  true
+}
+
 fn shift_fits_scalars(
   g : GroupInfo,
   new_x : Float,
@@ -708,30 +851,24 @@ fn shift_fits_scalars(
   }
   // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
   if dx != 0.0 && fit {
-    for c in f.px {
-      if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, false) {
-        fit = false
-        break
-      }
-    }
-    for c in f.mx {
-      if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true) {
-        fit = false
-        break
+    fit = shift_positions_fit(f.px, old_x, new_x, dx, dx_px, scale, exact_scale)
+    if fit {
+      for c in f.mx {
+        if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true) {
+          fit = false
+          break
+        }
       }
     }
   }
   if dy != 0.0 && fit {
-    for c in f.py {
-      if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, false) {
-        fit = false
-        break
-      }
-    }
-    for c in f.my {
-      if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {
-        fit = false
-        break
+    fit = shift_positions_fit(f.py, old_y, new_y, dy, dy_px, scale, exact_scale)
+    if fit {
+      for c in f.my {
+        if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {
+          fit = false
+          break
+        }
       }
     }
   }
