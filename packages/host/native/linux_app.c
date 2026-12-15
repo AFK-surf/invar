@@ -32,6 +32,7 @@
 #include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 #include "linux_launch.h"
 #include "locale_parse.h"
+#include "scroll_phase.h"
 #include "linux_frame_math.h"
 #include "linux_wayland_layer.h"
 #include "non_mod_keys.h"
@@ -1203,7 +1204,8 @@ static void area_point(GdkEvent *ev, double *x, double *y) {
 }
 
 // A wheel's notch: 53 points, as a browser on Linux scrolls by one (Chromium's three lines), eased in by the app
-// (phase 4); a touchpad's as it comes, in the surface's points (phase 1, the fingers on it).
+// (phase 4); a touchpad's as it comes, in the surface's points (phase 1, the fingers on it; 2 as they lift); another
+// smooth source's (a TrackPoint's) so too, saying nothing of its ends (phase 0).
 #define NOTCH 53.333
 
 static void scroll(GdkEvent *ev, double x, double y) {
@@ -1214,7 +1216,12 @@ static void scroll(GdkEvent *ev, double x, double y) {
   if (d == GDK_SCROLL_SMOOTH) {
     gdk_scroll_event_get_deltas(ev, &dx, &dy);
     if (gdk_scroll_event_get_unit(ev) == GDK_SCROLL_UNIT_SURFACE) {
-      phase = 1;
+      // (a touchpad's fingers moving, phase 1, as only a touchpad is sure to say their lift: a stop with no delta of its
+      // own, phase 2; another smooth source (a TrackPoint, a continuous wheel) may never say one: phase 0, its end the
+      // wheel resting)
+      GdkDevice *dev = gdk_event_get_device(ev);
+      int touchpad = dev && gdk_device_get_source(dev) == GDK_SOURCE_TOUCHPAD;
+      phase = mb_scroll_phase(gdk_scroll_event_is_stop(ev), touchpad);
     } else {
       dx *= NOTCH;
       dy *= NOTCH;
@@ -1228,7 +1235,7 @@ static void scroll(GdkEvent *ev, double x, double y) {
     dx = dy;
     dy = 0;
   }
-  if (dx != 0 || dy != 0) mb_cb.wheel(win_active, x, y, dx, dy, phase | (mods << 4));
+  if (dx != 0 || dy != 0 || phase == 2) mb_cb.wheel(win_active, x, y, dx, dy, phase | (mods << 4));
 }
 
 // The touches, each by its sequence (the same from its begin to its end), given an id of its own while it lasts (its

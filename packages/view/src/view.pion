@@ -767,6 +767,9 @@ pub struct Tree {
   priv mut wheel_plain_wheels : Int
   // (how many wheels walked the tree for what is under them: Tree::wheel_at, what its tests count)
   priv mut wheel_walks : Int
+  // (what of it says it takes a burst of the wheel along one way (View::on_wheel_sweep), and the one burst under way:
+  // None till the first says so, and again once none does, nothing asked of a wheel then: wheel_sweep.pion)
+  priv mut wheel_sweep : Option[WheelSweeps]
   mut unsettled_clean : Bool
   mut settling_unsettled : Bool
   mut answer_unsettled : Bool
@@ -1402,6 +1405,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     wheel_plain_inputs_rev: -1,
     wheel_plain_wheels: -1,
     wheel_walks: 0,
+    wheel_sweep: Option::None,
     unsettled_clean: false,
     settling_unsettled: false,
     answer_unsettled: false,
@@ -2762,6 +2766,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.wheel_hit_valid = false
   self.wheel_plain = false
   self.wheel_plain_took = NodeId::{ at: -1, gen: 0 }
+  self.wheel_sweep_forget()
   self.unsettled_clean = false
   self.answer_unsettled = false
   self.rest_book_clear()
@@ -8961,6 +8966,7 @@ pub fn View::presses(self : View, into on : Live[Bool]) -> View {
       self.tree.focus_lost_in(self.at)
       self.tree.back_lost_in(self.at)
       self.tree.forward_lost_in(self.at)
+      self.tree.wheel_sweep_lost_in(self.at)
     }
     // (what hosts it holds in it told, at this cause, once the change is committed whole: Tree::on_modals)
     self.tree.modals_told(within=self.at)
@@ -9480,6 +9486,11 @@ fn Tree::modals_now(self : Tree) -> Unit {
       Some((f, _)) if !self.allows(f) => self.forward_lost_in(0)
       _ => ()
     }
+  }
+  // (a sweep of the wheel under way on what a modal layer now keeps from input, or what takes no press: called off now,
+  // no sample of it waited for, wheel_sweep.pion)
+  if self.wheel_sweep is Some(_) {
+    self.wheel_sweep_check_eligible()
   }
   // (whether each node asked takes input now told it, at this cause: View::takes_input)
   self.inputs_told()
@@ -10449,7 +10460,8 @@ pub fn View::wheel_passes(self : View) -> View {
 /// it was said then, only while it still is so (one asked before may have let it go, said anew, or its index another's
 /// since). True where it was the tree's: one was asked (took it, or none did: nothing moves by it, nothing under what
 /// is drawn there asked); none where none was (nothing there takes the wheel, nor hosts an old view: what is under it
-/// the old frame's, as ever; or the tree is gone).
+/// the old frame's, as ever; or the tree is gone). `sweep_only`: only a sweep holding the burst asked (its samples, its
+/// lift, the momentum after it: View::on_wheel_sweep), true where it took it, nothing else asked.
 ///|
 /// The last wheel a tree was asked of (Tree::wheel_at): the node found under it and the one that took it (its
 /// `on_wheel`, or the old view it hosts), each by its place and generation (-1: none). What a scripted run says of its
@@ -10468,7 +10480,7 @@ pub struct WheelLast {
 // moved to 00_init_order.pion: wheel_last
 
 ///|
-pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, at : Double, old? : (NodeId) -> Bool, there? : (NodeId) -> Bool) -> Bool {
+pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, at : Double, old? : (NodeId) -> Bool, there? : (NodeId) -> Bool, sweep_only~ : Bool = false) -> Bool {
   let old = match old { Some(v) => v, None => wheel_no_old }
   let there = match there { Some(v) => v, None => wheel_any_there }
 
@@ -10488,11 +10500,11 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
     signals::start_batch()
     let theirs = if signals::untracked_depth() > 0 {
       let was_sub = signals::push_untracked()
-      let r = self.wheel_at_body(x, y, dx, dy, mods, t, old, there)
+      let r = self.wheel_at_body(x, y, dx, dy, mods, t, old, there, sweep_only~)
       signals::pop_untracked(was_sub)
       r
     } else {
-      signals::untracked(fn() { self.wheel_at_body(x, y, dx, dy, mods, t, old, there) })
+      signals::untracked(fn() { self.wheel_at_body(x, y, dx, dy, mods, t, old, there, sweep_only~) })
     }
     signals::end_batch()
     self.hits_batch_next()
@@ -10502,7 +10514,7 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
     return theirs
   }
   let theirs = signals::ref_new(false)
-  self.event(t, fn() { theirs.v = self.wheel_at_body(x, y, dx, dy, mods, t, old, there) })
+  self.event(t, fn() { theirs.v = self.wheel_at_body(x, y, dx, dy, mods, t, old, there, sweep_only~) })
   theirs.v
 }
 
@@ -10547,16 +10559,27 @@ fn wheel_asked(f : (Wheel) -> Bool, w : Wheel) -> Bool {
 
 ///|
 /// What Tree::wheel_at does as of `t`, in its event: true where the wheel was the tree's.
-fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, t : Double, old : (NodeId) -> Bool, there : (NodeId) -> Bool) -> Bool {
+fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, t : Double, old : (NodeId) -> Bool, there : (NodeId) -> Bool, sweep_only~ : Bool = false) -> Bool {
   let mut theirs = false
   // (where things are as of then, what the change under way set before it counted: Tree::asked_at's; a sample of a
   // wheel burst taken unlaid finds things where the last frame laid them, as a scrolling hold's move does)
   if !self.moves_unlaid {
     self.laid_now(via=7)
   }
+  // (a burst of the wheel taken along one way, or spent so: its, before anything else is asked, wheel_sweep.pion)
+  if self.wheel_sweep is Some(sw) && self.wheel_sweep_first(sw, dx, dy, mods, t) {
+    return true
+  }
+  // (only what a sweep holds asked: what the old frame put over the point takes the rest, ui's view_wheel)
+  if sweep_only {
+    return false
+  }
   // (a sample of a burst at the point the last walk found: what took that one asked again first, no walk made)
   let declined = match self.wheel_hit_fast(x, y, dx, dy, mods, t) {
-    WheelFast::Took => return true
+    WheelFast::Took => {
+      self.wheel_sweep_other_took(dx, dy, mods)
+      return true
+    }
     WheelFast::Declined(id) => {
       theirs = true
       id
@@ -10580,7 +10603,8 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
       n.input.extra.on_drag is Some(_) ||
       n.input.on_press is Some(_) ||
       n.input.bit(input_top_row) ||
-      (n.hosted() && signals::untracked(fn() { there(cid) })) {
+      (n.hosted() && signals::untracked(fn() { there(cid) })) ||
+      (self.wheel_sweep is Some(_) && self.wheel_sweep_has(cid)) {
         hits.push(cid)
       }
     }
@@ -10641,28 +10665,47 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
           wheel_last.took_at = id.at
           wheel_last.took_gen = id.gen
           took = true
+          self.wheel_sweep_other_took(dx, dy, mods)
           break
         }
       }
-      guard n.input.extra.wheel_said == said && n.input.extra.on_wheel is Some(f) else { continue }
-      theirs = true
       // (what declined this wheel already, asked first: Tree::wheel_hit_fast)
-      if id == declined {
-        continue
-      }
-      let (nx, ny, ns) = self.placed(id.at)
-      if wheel_asked(f, Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height }) {
-        wheel_last.took_at = id.at
-        wheel_last.took_gen = id.gen
-        took = true
-        if self.nodes[0].is_live() && hit == found_top {
-          self.wheel_hit_keep(x, y, hits, hit, id)
+      if n.input.extra.wheel_said == said && n.input.extra.on_wheel is Some(f) && id != declined {
+        theirs = true
+        let (nx, ny, ns) = self.placed(id.at)
+        if wheel_asked(f, Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height }) {
+          wheel_last.took_at = id.at
+          wheel_last.took_gen = id.gen
+          took = true
+          if self.nodes[0].is_live() && hit == found_top {
+            self.wheel_hit_keep(x, y, hits, hit, id)
+          }
+          self.wheel_sweep_other_took(dx, dy, mods)
+          break
         }
-        break
+      } else if n.input.extra.wheel_said == said && n.input.extra.on_wheel is Some(_) {
+        theirs = true
+      }
+      // (a burst along one way said of it, what it holds having declined this sample: wheel_sweep.pion)
+      if self.wheel_sweep is Some(sw) {
+        let asked = self.wheel_sweep_ask(sw, id, dx, dy, mods, t)
+        if asked > 0 {
+          theirs = true
+        }
+        if asked == 2 {
+          wheel_last.took_at = id.at
+          wheel_last.took_gen = id.gen
+          took = true
+          break
+        }
       }
     }
     guard !took && through is Some(p) else { break }
     passed.push(p)
+  }
+  // (none took it where a sweep declined it: the burst no sweep's, wheel_sweep.pion)
+  if wheel_last.took_at < 0 && self.wheel_sweep is Some(_) {
+    self.wheel_sweep_none_took(dx, dy)
   }
   theirs
 }
@@ -10795,7 +10838,7 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
     let ws = aux.wheel_nodes
     for k in 0..<ws.length() {
       let w = ws[k]
-      if w != took && self.alive_id(w) && self.nodes[w.at].input.extra.on_wheel is Some(_) && self.holds_at(took.at, w.at) {
+      if w != took && self.alive_id(w) && (self.nodes[w.at].input.extra.on_wheel is Some(_) || self.wheel_sweep_has(w)) && self.holds_at(took.at, w.at) {
         plain = false
         break
       }
@@ -10815,6 +10858,7 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
     guard m.is_live() else { continue }
     if m.hosted() ||
     m.input.extra.on_wheel is Some(_) ||
+    self.wheel_sweep_has(NodeId::{ at, gen: m.gen() }) ||
     m.input.bit(input_wheel_passes) ||
     m.input.bit(input_top_row) {
       plain = false
@@ -12923,6 +12967,11 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     }
   }
   guard n.is_live() && n.gen() == gen else { return }
+  // (a burst of the wheel it took along one way ended, called off, as it goes: wheel_sweep.pion)
+  if self.wheel_sweep is Some(sw) {
+    self.wheel_sweep_let_go(sw, at, gen)
+    guard n.is_live() && n.gen() == gen else { return }
+  }
   // (on a flight's way, or one of an id: that flight over, its id counted no more, shared.pion)
   self.share_let_go(at)
   guard n.is_live() && n.gen() == gen else { return }
@@ -13693,6 +13742,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   self.tree.focus_lost_in(v.at)
   self.tree.back_lost_in(v.at)
   self.tree.forward_lost_in(v.at)
+  self.tree.wheel_sweep_lost_in(v.at)
   // (re-verify parent link after signals above: a reaction may have already detached or let go of `v` or `self`)
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent() == self.at else {
     answering(fn() { wake() })
@@ -15380,6 +15430,7 @@ fn View::leave(self : View, v : View, ms : Double) -> Unit {
   self.tree.focus_lost_in(v.at)
   self.tree.back_lost_in(v.at)
   self.tree.forward_lost_in(v.at)
+  self.tree.wheel_sweep_lost_in(v.at)
   self.tree.modals_told(within=v.at)
   self.tree.due_leaving(v.id())
   // (one of an id in it: what may fly from it as the change is committed whole, shared.pion)

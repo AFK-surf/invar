@@ -8132,6 +8132,11 @@ fn view_wheel(
   }
   // (what the old frame put at its root is its targets', whatever old views there are: old_root_hit)
   if old_root_hit(c, x, y, pressed=false) {
+    // (a sweep of the tree's holding the burst first: its samples, its lift and the momentum after it its own, wherever
+    // they come, View::on_wheel_sweep)
+    if tree.wheel_sweep_held() {
+      return tree.wheel_at(x, y, dx, dy, mods, at, sweep_only=true)
+    }
     return false
   }
   // (no old view's targets, nor bars, in the window: nothing of one is there for the wheel, old_wheel_there; nothing
@@ -9862,6 +9867,34 @@ fn view_hold_lost() -> Unit {
       view_slide_hand_settle()
     }
     _ => ()
+  }
+}
+
+///|
+/// The app's state `s` told (app_state_taken, as the app's or any one window's changes): each window not the key
+/// window of the app in front (@hostapi.window_state_id's 2; the app's `s` where the host does not tell its windows
+/// apart) has a sweep of the wheel its tree is deciding or under way called off, told once (View::on_wheel_sweep); the
+/// window in front keeps its own.
+fn view_sweeps_lost(s : Int) -> Unit {
+  let lose = fn(wid : Int) {
+    let ws = hostapi::window_state_id(wid)
+    let front = if (ws & 8) != 0 { (ws & 2) != 0 && (s & 2) != 0 } else { (s & 2) != 0 }
+    guard !front else { return }
+    match view_app.v {
+      Some(tree) if tree.wheel_sweep_live() => tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
+      _ => ()
+    }
+  }
+  if windows_beside.is_empty() {
+    lose(0)
+    return
+  }
+  as_window(0, fn() { lose(0) })
+  // (one closed by what a sweep's end did: let be)
+  for w in windows_open_here() {
+    if windows_beside.contains(w.0) {
+      as_window(w.0, fn() { lose(w.0) })
+    }
   }
 }
 

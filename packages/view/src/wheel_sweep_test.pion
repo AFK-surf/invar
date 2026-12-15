@@ -1,0 +1,716 @@
+// ---------------------------------------------------------------------------------------------------------------
+// A burst of the wheel along one way taken by what holds what scrolls (View::on_wheel_sweep): decided on its first
+// samples, what it holds asked first; once begun, every sample its own, up and down too, nothing under it moved; ended
+// as the fingers lift or the momentum begins (the momentum after it spent, its own), or still_ms after its last sample
+// where neither is said; called off (lifted false) as its node is let go of, kept from input, or its tree let go of.
+// ---------------------------------------------------------------------------------------------------------------
+
+struct WsRig {
+  tree : Tree
+  log : Array[String]
+  pager : signals::Ref[NodeId]
+  pager_view : signals::Ref[Option[View]]
+  inner : Scroll
+  shown : signals::Signal[Bool]
+  layer : signals::Signal[Bool]
+  pressing : signals::Signal[Bool]
+  take : signals::Ref[Bool]
+}
+
+// (a pager 300 x 300 at the window's corner saying a sweep along `across`, holding a column that scrolls up and down,
+// or across where `inner_across`; a modal layer over all of it once `layer`)
+fn ws_rig(across~ : Bool = true, inner_across~ : Bool = false, slop~ : Double = 10.0) -> WsRig {
+  let log : Array[String] = []
+  let pager = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let pager_view : signals::Ref[Option[View]] = signals::ref_new(None)
+  let inner = if inner_across { Scroll::across() } else { Scroll::new() }
+  let shown = signals::signal(true)
+  let layer = signals::signal(false)
+  let pressing = signals::signal(true)
+  let take = signals::ref_new(true)
+  let t = Tree::new(
+    fn(root : View) {
+      root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+      root.show(fn() { shown.get() }, fn(host : View) {
+        let _ = host.box(fn(p : View) {
+          pager.v = p.id()
+          pager_view.v = Some(p)
+          let _ = p
+          .width(Is(Some(300.0)))
+          .height(Is(Some(300.0)))
+          .presses(Live::By(fn() { pressing.get() }))
+          .on_wheel_sweep(
+            across~,
+            slop~,
+            fn(d) {
+              log.push("began \{d}")
+              take.v
+            },
+            fn(d, _) { log.push("moved \{d}") },
+            fn(v, lifted) { log.push("ended \{v.round()} \{lifted}") },
+          )
+          let _ = p.box(fn(col : View) {
+            let _ = col
+            .width(Is(Some(300.0)))
+            .height(Is(Some(300.0)))
+            .scrolls(inner, fn(held : View) {
+              if inner_across {
+                held.row(Is(true))
+              }
+              for _ in 0..<40 {
+                held.box(fn(r : View) {
+                  if inner_across {
+                    r.width(Is(Some(30.0))).height(Is(Some(300.0))).on_press(fn() { () }) |> ignore
+                  } else {
+                    r.height(Is(Some(30.0))).on_press(fn() { () }) |> ignore
+                  }
+                })
+              }
+            })
+          })
+        })
+      })
+      root.show(fn() { layer.get() }, fn(host : View) {
+        let _ = host.box(fn(m : View) {
+          let _ = m.over_at(Is((Some(0.0), Some(0.0), None, None))).width(Is(Some(400.0))).height(Is(Some(400.0))).modal(Is(true))
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(400.0, 400.0, now=0.0)
+  WsRig::{ tree: t, log, pager, pager_view, inner, shown, layer, pressing, take }
+}
+
+fn ws_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("wheel_sweep_test: " + what)
+  }
+}
+
+fn WsRig::wheel(self : WsRig, dx : Double, dy : Double, mods : Int, at : Double) -> Bool {
+  self.tree.wheel_at(100.0, 100.0, dx, dy, mods, at)
+}
+
+fn WsRig::took_pager(self : WsRig) -> Bool {
+  wheel_last.took_at == self.pager.v.at && wheel_last.took_gen == self.pager.v.gen
+}
+
+fn WsRig::said(self : WsRig) -> String {
+  self.log.join(" | ")
+}
+
+fn ws_count(log : Array[String], prefix : String) -> Int {
+  let mut n = 0
+  for l in log {
+    if l.index_of(prefix) == 0 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "a sweep across over a column: decided past the slop, every sample its, up and down too, lifted, its momentum spent" {
+  let r = ws_rig()
+  ws_check(r.tree.wheel_sweep_said() == "still", "said: \{r.tree.wheel_sweep_said()}")
+  // (short of the slop: the sweep's, deciding, nothing told)
+  r.wheel(-4.0, 0.0, 0, 10.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "deciding" && r.took_pager() && r.log.length() == 0, "deciding: \{r.said()}")
+  // (past it, a little up as well: begun with how far it went, moved by it)
+  r.wheel(-8.0, 1.0, 0, 18.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "active" && r.took_pager(), "active: \{r.tree.wheel_sweep_said()}")
+  ws_check(r.said() == "began -12 | moved -12", "began: \{r.said()}")
+  // (a hand never sweeps straight: up and down more than across, still the sweep's, the column under it unmoved)
+  r.wheel(-2.0, 6.0, 0, 26.0) |> ignore
+  r.wheel(-1.0, -9.0, 0, 34.0) |> ignore
+  r.wheel(0.0, 14.0, 0, 42.0) |> ignore
+  r.wheel(-10.0, 0.0, 0, 50.0) |> ignore
+  ws_check(r.took_pager() && r.inner.at(r.tree) == 0.0, "column moved by a sweep's sample: \{r.inner.at(r.tree)}")
+  ws_check(r.said() == "began -12 | moved -12 | moved -2 | moved -1 | moved -10", "moves: \{r.said()}")
+  // (lifted: ended at once, as fast as the last three samples went: -11 over 24 ms)
+  r.wheel(0.0, 0.0, wheel_lift, 52.0) |> ignore
+  ws_check(r.log[r.log.length() - 1] == "ended -458 true", "lifted: \{r.said()}")
+  ws_check(r.tree.wheel_sweep_said() == "spent" && r.took_pager(), "spent: \{r.tree.wheel_sweep_said()}")
+  // (its momentum, up and down more than across: spent, the column unmoved, nothing told)
+  let n = r.log.length()
+  r.wheel(-5.0, 7.0, wheel_momentum, 60.0) |> ignore
+  ws_check(r.took_pager(), "momentum taken by the spent sweep")
+  r.wheel(-3.0, 9.0, wheel_momentum, 68.0) |> ignore
+  r.wheel(-1.0, 12.0, wheel_momentum, 76.0) |> ignore
+  ws_check(r.log.length() == n && r.inner.at(r.tree) == 0.0, "momentum leaked: \{r.said()} column \{r.inner.at(r.tree)}")
+  ws_check(ws_count(r.log, "began") == 1 && ws_count(r.log, "ended") == 1, "once each: \{r.said()}")
+  // (fingers set down again: another burst, up and down: the column's)
+  r.wheel(0.0, 0.0, wheel_touch, 80.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "still", "touched: \{r.tree.wheel_sweep_said()}")
+  r.wheel(0.0, 30.0, 0, 88.0) |> ignore
+  ws_check(r.inner.at(r.tree) > 0.0 && !r.took_pager(), "the column scrolled: \{r.inner.at(r.tree)}")
+  ws_check(r.tree.wheel_sweep_said() == "theirs", "theirs: \{r.tree.wheel_sweep_said()}")
+  // (across in the same burst: still the column's burst, the sweep not begun)
+  r.wheel(-30.0, 0.0, 0, 96.0) |> ignore
+  ws_check(ws_count(r.log, "began") == 1 && !r.took_pager(), "a burst begun up and down stays theirs: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "fingers set down not moved decide nothing; a lift short of the slop ends nothing" {
+  let r = ws_rig()
+  r.wheel(0.0, 0.0, wheel_touch, 10.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "still" && !r.took_pager(), "touch: \{r.tree.wheel_sweep_said()}")
+  r.wheel(-6.0, 0.0, 0, 18.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "deciding", "deciding: \{r.tree.wheel_sweep_said()}")
+  // (lifted short of the slop: no sweep, nothing told; the lift passes on)
+  r.wheel(0.0, 0.0, wheel_lift, 20.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "still" && r.log.length() == 0, "lift short: \{r.said()}")
+  // (fingers again right after: a burst anew, decided anew)
+  r.wheel(-6.0, 0.0, 0, 28.0) |> ignore
+  r.wheel(-6.0, 0.0, 0, 36.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12", "anew: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "a row that scrolls across is asked first: the sweep takes nothing of a burst it moves, then what it declines anew" {
+  let r = ws_rig(inner_across=true)
+  // (toward the row's end: the row's, all of the burst)
+  r.wheel(8.0, 0.0, 0, 10.0) |> ignore
+  r.wheel(8.0, 0.0, 0, 18.0) |> ignore
+  ws_check(r.inner.at(r.tree) == 16.0 && !r.took_pager(), "the row took it: \{r.inner.at(r.tree)}")
+  ws_check(r.tree.wheel_sweep_said() == "theirs" && r.log.length() == 0, "theirs: \{r.said()}")
+  // (back to its start in the same burst, then past it: the row declines, the burst still not the sweep's)
+  r.wheel(-16.0, 0.0, 0, 26.0) |> ignore
+  r.wheel(-20.0, 0.0, 0, 34.0) |> ignore
+  ws_check(r.log.length() == 0, "the sweep took a burst the row moved: \{r.said()}")
+  // (a burst anew toward its start, still: the row declines it, the sweep's)
+  r.wheel(-6.0, 0.0, 0, 400.0) |> ignore
+  r.wheel(-6.0, 0.0, 0, 408.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12" && r.took_pager() && r.inner.at(r.tree) == 0.0, "anew: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "began false: none of the burst the sweep's, the column under it scrolled as ever" {
+  let r = ws_rig()
+  r.take.v = false
+  r.wheel(-6.0, 0.0, 0, 10.0) |> ignore
+  r.wheel(-6.0, 0.0, 0, 18.0) |> ignore
+  ws_check(r.said() == "began -12" && r.tree.wheel_sweep_said() == "theirs" && !r.took_pager(), "declined: \{r.said()}")
+  r.wheel(-20.0, 0.0, 0, 26.0) |> ignore
+  r.wheel(0.0, 20.0, 0, 34.0) |> ignore
+  ws_check(r.log.length() == 1 && r.inner.at(r.tree) == 20.0, "the rest theirs: \{r.said()} \{r.inner.at(r.tree)}")
+  r.tree.dispose()
+}
+
+test "no lift said (a browser's page): ended still_ms after the last sample, at that moment, whatever samples came" {
+  let r = ws_rig()
+  r.wheel(-6.0, 0.0, 0, 10.0) |> ignore
+  r.wheel(-6.0, 0.0, 0, 18.0) |> ignore
+  r.wheel(-6.0, 0.0, 0, 26.0) |> ignore
+  r.tree.frame(400.0, 400.0, now=26.0 + 100.0)
+  ws_check(ws_count(r.log, "ended") == 0, "ended early: \{r.said()}")
+  r.tree.frame(400.0, 400.0, now=26.0 + 121.0)
+  ws_check(r.log[r.log.length() - 1] == "ended 0 true" && r.tree.wheel_sweep_said() == "still", "timed out: \{r.said()}")
+  // (a sample after it: a burst anew)
+  r.wheel(-6.0, 0.0, 0, 400.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "deciding" && ws_count(r.log, "ended") == 1, "anew: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "called off: the node let go of, a modal layer over it, said to take no press, the tree let go of" {
+  // (let go of as it goes: called off once, no wait of it left)
+  let r = ws_rig()
+  r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "active", "active")
+  r.shown.set(false)
+  // (leaving: called off as it begins to leave, the rest of the fingers' moves nobody's, the column's none of them)
+  r.tree.frame(400.0, 400.0, now=20.0)
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false" && r.tree.wheel_sweep_said() == "spent", "leaving: \{r.said()}")
+  r.wheel(0.0, 24.0, 0, 24.0) |> ignore
+  ws_check(!r.took_pager() && r.inner.at(r.tree) == 0.0, "the rest of the burst leaked")
+  r.tree.frame(400.0, 400.0, now=2000.0)
+  ws_check(!r.tree.alive_id(r.pager.v) && r.tree.wheel_sweep_said() == "spent", "spent kept past its node: \{r.tree.wheel_sweep_said()}")
+  // (a burst anew: none said any more, nothing kept)
+  r.wheel(-12.0, 0.0, 0, 2010.0) |> ignore
+  ws_check(ws_count(r.log, "ended") == 1 && r.tree.wheel_sweep_said() == "none", "ended again: \{r.said()} \{r.tree.wheel_sweep_said()}")
+  r.tree.dispose()
+  // (let go of at once as it goes: called off there, once, the tree asking nothing of a sweep after it)
+  let g = ws_rig()
+  g.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  match g.pager_view.v {
+    Some(v) => v.let_go()
+    None => ()
+  }
+  ws_check(g.said() == "began -12 | moved -12 | ended 0 false" && g.tree.wheel_sweep_said() == "spent", "let go: \{g.said()}")
+  g.tree.frame(400.0, 400.0, now=2000.0)
+  g.wheel(-12.0, 0.0, 0, 2010.0) |> ignore
+  ws_check(ws_count(g.log, "ended") == 1 && ws_count(g.log, "began") == 1 && g.tree.wheel_sweep_said() == "none", "after let go: \{g.said()}")
+  g.tree.dispose()
+  // (leaving with no sample after: its wait calls it off, once)
+  let l = ws_rig()
+  l.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  l.shown.set(false)
+  l.tree.frame(400.0, 400.0, now=2000.0)
+  ws_check(l.said() == "began -12 | moved -12 | ended 0 false" && l.tree.wheel_sweep_said() == "spent", "leaving: \{l.said()}")
+  l.tree.dispose()
+  // (a modal layer opened over it: called off as it opens, the next sample nobody's)
+  let m = ws_rig()
+  m.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  m.layer.set(true)
+  m.tree.frame(400.0, 400.0, now=12.0)
+  m.wheel(-4.0, 0.0, 0, 18.0) |> ignore
+  ws_check(m.said() == "began -12 | moved -12 | ended 0 false" && !m.took_pager(), "modal: \{m.said()}")
+  m.tree.frame(400.0, 400.0, now=500.0)
+  ws_check(ws_count(m.log, "ended") == 1, "no wait left: \{m.said()}")
+  m.tree.dispose()
+  // (a modal layer opened and no sample after: its wait calls it off)
+  let w = ws_rig()
+  w.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  w.layer.set(true)
+  w.tree.frame(400.0, 400.0, now=200.0)
+  ws_check(w.said() == "began -12 | moved -12 | ended 0 false", "modal wait: \{w.said()}")
+  w.tree.dispose()
+  // (said to take no press)
+  let p = ws_rig()
+  p.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  p.pressing.set(false)
+  p.tree.frame(400.0, 400.0, now=12.0)
+  p.wheel(-4.0, 0.0, 0, 18.0) |> ignore
+  ws_check(p.said() == "began -12 | moved -12 | ended 0 false", "pressless: \{p.said()}")
+  p.tree.dispose()
+  // (the tree let go of: called off once)
+  let d = ws_rig()
+  d.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  d.tree.dispose()
+  ws_check(d.said() == "began -12 | moved -12 | ended 0 false", "disposed: \{d.said()}")
+  ws_check(d.tree.wheel_sweep_said() == "none", "nothing kept")
+}
+
+test "an ended that asks the tree again is told once, the burst put away before it" {
+  let log : Array[String] = []
+  let again = signals::ref_new(0)
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+      let _ = root.box(fn(p : View) {
+        let _ = p
+        .width(Is(Some(300.0)))
+        .height(Is(Some(300.0)))
+        .on_wheel_sweep(fn(_) { true }, fn(d, _) { log.push("moved \{d}") }, fn(v, lifted) {
+          log.push("ended \{v.round()} \{lifted}")
+          // (another sample asked as it is told: a burst anew, nothing ended twice)
+          if again.v == 0 {
+            again.v = 1
+            match tree_ref.v {
+              Some(tr) => tr.wheel_at(100.0, 100.0, -3.0, 0.0, 0, 60.0) |> ignore
+              None => ()
+            }
+          }
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  tree_ref.v = Some(t)
+  t.frame(400.0, 400.0, now=0.0)
+  t.wheel_at(100.0, 100.0, -12.0, 0.0, 0, 10.0) |> ignore
+  t.wheel_at(100.0, 100.0, 0.0, 0.0, wheel_lift, 12.0) |> ignore
+  ws_check(ws_count(log, "ended") == 1 && t.wheel_sweep_said() == "deciding", "once, the sample asked in it a burst anew: \{log.join(" | ")} \{t.wheel_sweep_said()}")
+  t.dispose()
+  ws_check(ws_count(log, "ended") == 1, "disposed spent: nothing more told: \{log.join(" | ")}")
+}
+
+test "a key held, a notch, a pinch: never a sweep; one under way called off by them" {
+  let r = ws_rig()
+  for mods in [1, 8, wheel_notch, wheel_pinch | 2] {
+    r.wheel(-30.0, 0.0, mods, 10.0) |> ignore
+    ws_check(r.log.length() == 0 && r.tree.wheel_sweep_said() == "still" && !r.took_pager(), "mods \{mods}: \{r.said()}")
+  }
+  r.wheel(-12.0, 0.0, 0, 20.0) |> ignore
+  r.wheel(-12.0, 0.0, wheel_notch, 28.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false", "called off: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "a sweep up and down: its way dy, a column scrolling up and down under it asked first" {
+  let r = ws_rig(across=false, inner_across=true)
+  // (up and down where the row scrolls across: the row declines, the sweep's)
+  r.wheel(0.0, 6.0, 0, 10.0) |> ignore
+  r.wheel(1.0, 6.0, 0, 18.0) |> ignore
+  r.wheel(9.0, 2.0, 0, 26.0) |> ignore
+  ws_check(r.said() == "began 12 | moved 12 | moved 2", "down: \{r.said()}")
+  ws_check(r.inner.at(r.tree) == 0.0, "the row moved: \{r.inner.at(r.tree)}")
+  r.tree.dispose()
+}
+
+test "no sweep said, or none any more: nothing of it kept, nothing asked" {
+  let r = ws_rig()
+  r.shown.set(false)
+  r.tree.frame(400.0, 400.0, now=10.0)
+  r.tree.frame(400.0, 400.0, now=2000.0)
+  ws_check(r.tree.wheel_sweep_said() == "none", "none: \{r.tree.wheel_sweep_said()}")
+  r.wheel(-30.0, 0.0, 0, 2010.0) |> ignore
+  ws_check(r.log.length() == 0 && r.tree.wheel_sweep_said() == "none", "asked: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "a sweep's burst up or down first, nothing under it moving by it: none of the burst the sweep's" {
+  let r = ws_rig()
+  // (toward the top of a column at its top: the column declines, the sweep sees it up more than across)
+  r.wheel(-1.0, -8.0, 0, 10.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "theirs" && !r.took_pager(), "theirs: \{r.tree.wheel_sweep_said()}")
+  r.wheel(-20.0, 0.0, 0, 18.0) |> ignore
+  r.wheel(-20.0, 0.0, 0, 26.0) |> ignore
+  ws_check(r.log.length() == 0 && !r.took_pager(), "began in a burst begun up and down: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "fingers set down anew with no lift said: the sweep under way called off, not let go" {
+  let r = ws_rig()
+  r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+  r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  r.wheel(-8.0, 0.0, 0, 18.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_touch, 26.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | moved -8 | ended 0 false", "touch anew: \{r.said()}")
+  ws_check(r.tree.wheel_sweep_said() == "still", "anew: \{r.tree.wheel_sweep_said()}")
+  r.tree.dispose()
+}
+
+test "the momentum after a lift is the spent sweep's however late it comes, and after its node is let go of" {
+  // (lifted, then the momentum more than still_ms after: still the sweep's, the column under it unmoved)
+  let r = ws_rig()
+  r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 18.0) |> ignore
+  r.wheel(0.0, 24.0, wheel_momentum, 139.0) |> ignore
+  r.wheel(0.0, 24.0, wheel_momentum, 400.0) |> ignore
+  ws_check(r.inner.at(r.tree) == 0.0 && r.took_pager(), "late momentum leaked: \{r.inner.at(r.tree)}")
+  ws_check(r.tree.wheel_sweep_said() == "spent", "spent: \{r.tree.wheel_sweep_said()}")
+  // (fingers again: Spent no more, the column's)
+  r.wheel(0.0, 0.0, wheel_touch, 500.0) |> ignore
+  r.wheel(0.0, 24.0, 0, 508.0) |> ignore
+  ws_check(r.inner.at(r.tree) == 24.0, "fingers after: \{r.inner.at(r.tree)}")
+  r.tree.dispose()
+  // (its node let go of as it ends: the momentum after it nobody's, none of it what is under it)
+  let delivered = signals::ref_new(0.0)
+  let owner : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.size(400.0, 400.0).on_wheel_moves(fn(w) {
+        if (w.mods & wheel_momentum) != 0 {
+          delivered.v = delivered.v + w.dy
+          true
+        } else {
+          false
+        }
+      })
+      root.box(fn(p : View) {
+        owner.v = Some(p)
+        p.size(300.0, 300.0).on_wheel_sweep(fn(_) { true }, fn(_, _) { () }, fn(_, lifted) {
+          if lifted && owner.v is Some(v) {
+            v.let_go()
+          }
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(400.0, 400.0, now=0.0)
+  t.wheel_at(100.0, 100.0, -12.0, 0.0, 0, 10.0) |> ignore
+  t.wheel_at(100.0, 100.0, 0.0, 0.0, wheel_lift, 18.0) |> ignore
+  ws_check(t.wheel_sweep_said() == "spent", "spent with its node gone: \{t.wheel_sweep_said()}")
+  t.wheel_at(100.0, 100.0, 0.0, 24.0, wheel_momentum, 26.0) |> ignore
+  t.wheel_at(100.0, 100.0, 0.0, 24.0, wheel_momentum, 200.0) |> ignore
+  ws_check(delivered.v == 0.0, "momentum leaked to what is under it: \{delivered.v}")
+  // (fingers again: the burst over, nothing of a sweep kept)
+  t.wheel_at(100.0, 100.0, 0.0, 0.0, wheel_touch, 300.0) |> ignore
+  ws_check(t.wheel_sweep_said() == "none", "kept: \{t.wheel_sweep_said()}")
+  t.dispose()
+}
+
+test "fingers set down then resting past still_ms: not let go till they lift" {
+  let r = ws_rig()
+  r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+  r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  r.tree.frame(400.0, 400.0, now=160.0)
+  ws_check(r.said() == "began -12 | moved -12" && r.tree.wheel_sweep_said() == "active", "rested: \{r.said()}")
+  r.wheel(-8.0, 0.0, 0, 170.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 178.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | moved -8 | ended -50 true", "lifted: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "parked as it goes: called off once, nothing more of the burst its" {
+  let log : Array[String] = []
+  let owner : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.size(400.0, 400.0)
+      root.box(fn(p : View) {
+        owner.v = Some(p)
+        p.size(300.0, 300.0).on_wheel_sweep(fn(_) { true }, fn(d, _) { log.push("moved \{d}") }, fn(v, lifted) {
+          log.push("ended \{v.round()} \{lifted}")
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(400.0, 400.0, now=0.0)
+  t.wheel_at(100.0, 100.0, -12.0, 0.0, 0, 10.0) |> ignore
+  let mut wake = fn() { () }
+  if owner.v is Some(p) {
+    wake = t.root().park(p)
+  }
+  ws_check(log.join(" | ") == "moved -12 | ended 0 false", "parked: \{log.join(" | ")}")
+  t.wheel_at(100.0, 100.0, -8.0, 0.0, 0, 18.0) |> ignore
+  t.wheel_at(100.0, 100.0, 0.0, 0.0, wheel_lift, 26.0) |> ignore
+  t.frame(400.0, 400.0, now=500.0)
+  ws_check(log.join(" | ") == "moved -12 | ended 0 false", "after parking: \{log.join(" | ")}")
+  wake()
+  t.dispose()
+}
+
+test "fingers set down taken by an on_wheel decide nothing of the burst" {
+  let r = ws_rig()
+  r.tree.root().on_wheel_moves(fn(w) { (w.mods & wheel_touch) != 0 }) |> ignore
+  r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+  r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12", "touch taken: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "a began that begins another burst in it: the other one left as it is" {
+  let log : Array[String] = []
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.size(400.0, 400.0).on_wheel_sweep(
+        fn(d) {
+          log.push("began \{d}")
+          if tree_ref.v is Some(tr) {
+            tr.wheel_at(100.0, 100.0, 0.0, 0.0, wheel_touch, 18.0) |> ignore
+            tr.wheel_at(100.0, 100.0, -4.0, 0.0, 0, 26.0) |> ignore
+          }
+          true
+        },
+        fn(d, _) { log.push("moved \{d}") },
+        fn(_, _) { () },
+      )
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  tree_ref.v = Some(t)
+  t.frame(400.0, 400.0, now=0.0)
+  t.wheel_at(100.0, 100.0, -12.0, 0.0, 0, 10.0) |> ignore
+  ws_check(t.wheel_sweep_said() == "deciding" && log.join(" | ") == "began -12", "\{t.wheel_sweep_said()}: \{log.join(" | ")}")
+  t.dispose()
+}
+
+// (a sweep `outer_across` holding one `inner_across` that says `inner_takes` as it begins, both logged)
+fn ws_nested(outer_across : Bool, inner_across : Bool, inner_takes : Bool, log : Array[String]) -> Tree {
+  let t = Tree::new(
+    fn(root : View) {
+      root.size(400.0, 400.0)
+      root.box(fn(o : View) {
+        o.size(400.0, 400.0).on_wheel_sweep(
+          across=outer_across,
+          fn(d) {
+            log.push("outer began \{d}")
+            true
+          },
+          fn(d, _) { log.push("outer moved \{d}") },
+          fn(_, l) { log.push("outer ended \{l}") },
+        )
+        o.box(fn(i : View) {
+          i.size(300.0, 300.0).on_wheel_sweep(
+            across=inner_across,
+            fn(d) {
+              log.push("inner began \{d}")
+              inner_takes
+            },
+            fn(d, _) { log.push("inner moved \{d}") },
+            fn(_, l) { log.push("inner ended \{l}") },
+          )
+          |> ignore
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(400.0, 400.0, now=0.0)
+  t
+}
+
+test "sweeps inside sweeps: what the inner one declines the outer one is asked of" {
+  // (the inner across, the outer up and down: a burst down the outer's)
+  let a : Array[String] = []
+  let t = ws_nested(false, true, true, a)
+  t.wheel_at(100.0, 100.0, 1.0, 6.0, 0, 10.0) |> ignore
+  t.wheel_at(100.0, 100.0, 0.0, 6.0, 0, 18.0) |> ignore
+  ws_check(a.join(" | ") == "outer began 12 | outer moved 12", "down: \{a.join(" | ")}")
+  t.dispose()
+  // (both across, the inner's began false: the outer's)
+  let b : Array[String] = []
+  let u = ws_nested(true, true, false, b)
+  u.wheel_at(100.0, 100.0, -6.0, 0.0, 0, 10.0) |> ignore
+  u.wheel_at(100.0, 100.0, -6.0, 0.0, 0, 18.0) |> ignore
+  // (declined by the inner past its slop: the outer deciding from that sample, past its own the next)
+  ws_check(b.join(" | ") == "inner began -12" && u.wheel_sweep_said() == "deciding", "inner declined: \{b.join(" | ")}")
+  u.wheel_at(100.0, 100.0, -6.0, 0.0, 0, 26.0) |> ignore
+  ws_check(b.join(" | ") == "inner began -12 | outer began -12 | outer moved -12", "outer's: \{b.join(" | ")}")
+  u.wheel_at(100.0, 100.0, -3.0, 0.0, 0, 34.0) |> ignore
+  ws_check(b.join(" | ") == "inner began -12 | outer began -12 | outer moved -12 | outer moved -3", "outer's on: \{b.join(" | ")}")
+  u.dispose()
+  // (both across, the burst up and down: neither's, the rest of it neither's)
+  let c : Array[String] = []
+  let v = ws_nested(true, true, true, c)
+  v.wheel_at(100.0, 100.0, 0.0, 8.0, 0, 10.0) |> ignore
+  ws_check(v.wheel_sweep_said() == "theirs", "up and down: \{v.wheel_sweep_said()}")
+  v.wheel_at(100.0, 100.0, -20.0, 0.0, 0, 18.0) |> ignore
+  ws_check(c.length() == 0, "neither: \{c.join(" | ")}")
+  v.dispose()
+}
+
+test "a modal layer over a sweep begun by the fingers set down: called off as it opens, no sample waited for" {
+  let r = ws_rig()
+  r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+  r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  r.layer.set(true)
+  r.tree.frame(400.0, 400.0, now=20.0)
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false", "covered: \{r.said()}")
+  r.tree.frame(400.0, 400.0, now=1000.0)
+  ws_check(ws_count(r.log, "ended") == 1, "once: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "a sweep called off as the fingers go on: their lift and momentum nobody's, what is under it none of them" {
+  // (said to take no press, then a handler under it taking momentum)
+  for way in [0, 1, 2] {
+    let r = ws_rig()
+    r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+    r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+    match way {
+      0 => r.pressing.set(false)
+      1 => r.layer.set(true)
+      _ =>
+      match r.pager_view.v {
+        Some(v) => v.let_go()
+        None => ()
+      }
+    }
+    r.tree.frame(400.0, 400.0, now=12.0)
+    let count = signals::ref_new(0.0)
+    r.tree.root().on_wheel_moves(fn(w) {
+      if (w.mods & (wheel_momentum | wheel_lift)) != 0 || w.dy != 0.0 {
+        count.v = count.v + w.dy.abs() + 1.0
+        true
+      } else {
+        false
+      }
+    })
+    |> ignore
+    r.wheel(0.0, 6.0, 0, 14.0) |> ignore
+    r.wheel(0.0, 0.0, wheel_lift, 18.0) |> ignore
+    r.wheel(0.0, 24.0, wheel_momentum, 26.0) |> ignore
+    r.wheel(0.0, 24.0, wheel_momentum, 300.0) |> ignore
+    ws_check(count.v == 0.0 && r.inner.at(r.tree) == 0.0, "way \{way}: the rest leaked \{count.v}: \{r.said()}")
+    ws_check(r.said() == "began -12 | moved -12 | ended 0 false", "way \{way}: \{r.said()}")
+    // (fingers set down anew, nothing over it: theirs again)
+    r.layer.set(false)
+    r.tree.frame(400.0, 400.0, now=390.0)
+    r.wheel(0.0, 0.0, wheel_touch, 400.0) |> ignore
+    r.wheel(0.0, 6.0, 0, 408.0) |> ignore
+    ws_check(count.v > 0.0 || r.inner.at(r.tree) > 0.0, "way \{way}: the next burst not taken")
+    r.tree.dispose()
+  }
+}
+
+test "fingers said moving (a host that says their lift): resting past still_ms, not let go till they lift" {
+  let r = ws_rig()
+  r.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  r.tree.frame(400.0, 400.0, now=160.0)
+  ws_check(r.said() == "began -12 | moved -12" && r.tree.wheel_sweep_said() == "active", "rested: \{r.said()}")
+  r.wheel(-8.0, 0.0, wheel_fingers, 170.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 178.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | moved -8 | ended -50 true", "lifted: \{r.said()}")
+  // (fingers again after the lift: a burst anew, decided anew)
+  r.wheel(-12.0, 0.0, wheel_fingers, 200.0) |> ignore
+  ws_check(ws_count(r.log, "began") == 2, "anew: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "fingers said moving after a notch: their lift still ends what they begin, the wheel resting does not" {
+  let r = ws_rig()
+  r.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  r.wheel(-10.0, 0.0, wheel_notch, 18.0) |> ignore
+  r.wheel(-16.0, 0.0, wheel_fingers, 26.0) |> ignore
+  r.tree.frame(400.0, 400.0, now=200.0)
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false | began -16 | moved -16", "rested: \{r.said()}")
+  r.wheel(0.0, 0.0, wheel_lift, 210.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false | began -16 | moved -16 | ended 0 true", "lifted: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "the window behind: a burst whose fingers were said set down stays spent however long, one said only to lift does not" {
+  // (set down said (a Mac's): what they do after, however long, nobody's till they are set down anew)
+  let r = ws_rig()
+  r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+  r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+  r.tree.event(12.0, fn() { r.tree.wheel_sweep_lost() })
+  r.wheel(-16.0, 0.0, wheel_fingers, 170.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 178.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false" && r.tree.wheel_sweep_said() == "spent", "set down said: \{r.said()}")
+  r.wheel(0.0, 0.0, wheel_touch, 300.0) |> ignore
+  r.wheel(-12.0, 0.0, 0, 308.0) |> ignore
+  ws_check(ws_count(r.log, "began") == 2, "set down anew: \{r.said()}")
+  r.tree.dispose()
+  // (only their lift said (GTK's, which a window behind may not be told): a burst anew once the wheel rested)
+  let g = ws_rig()
+  g.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  g.tree.event(12.0, fn() { g.tree.wheel_sweep_lost() })
+  g.wheel(-16.0, 0.0, wheel_fingers, 170.0) |> ignore
+  ws_check(g.said() == "began -12 | moved -12 | ended 0 false | began -16 | moved -16", "lift said only: \{g.said()}")
+  g.tree.dispose()
+}
+
+test "fingers said moving after a burst that said nothing of its ends (another device's): a burst of their own" {
+  // (Still, Deciding, Active: none of the first device's moves counted, their lift ends it, the wheel resting does not)
+  for way in [0, 1, 2] {
+    let r = ws_rig()
+    match way {
+      0 => ()
+      1 => r.wheel(-4.0, 0.0, 0, 10.0) |> ignore
+      _ => r.wheel(-12.0, 0.0, 0, 10.0) |> ignore
+    }
+    let before = r.said()
+    r.wheel(-12.0, 0.0, wheel_fingers, 18.0) |> ignore
+    let anew = if way == 2 { before + " | ended 0 false | began -12 | moved -12" } else { "began -12 | moved -12" }
+    ws_check(r.said() == anew, "way \{way}: \{r.said()}")
+    r.tree.frame(400.0, 400.0, now=200.0)
+    ws_check(r.said() == anew && r.tree.wheel_sweep_said() == "active", "way \{way}: rested: \{r.said()}")
+    r.wheel(0.0, 0.0, wheel_lift, 210.0) |> ignore
+    ws_check(r.said() == anew + " | ended 0 true", "way \{way}: lifted: \{r.said()}")
+    r.tree.dispose()
+  }
+}
+
+test "a burst saying nothing of its ends called off, then fingers said moving: theirs anew, not spent" {
+  let r = ws_rig()
+  r.wheel(-15.0, 0.0, 0, 10.0) |> ignore
+  r.pressing.set(false)
+  r.tree.frame(400.0, 400.0, now=12.0)
+  r.pressing.set(true)
+  r.tree.frame(400.0, 400.0, now=14.0)
+  r.wheel(-12.0, 0.0, wheel_fingers, 18.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 26.0) |> ignore
+  ws_check(r.said() == "began -15 | moved -15 | ended 0 false | began -12 | moved -12 | ended 0 true", "anew: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "GTK's fingers with the window behind: the same fingers spent, new ones after the wheel rested theirs" {
+  let r = ws_rig()
+  r.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  r.tree.event(12.0, fn() { r.tree.wheel_sweep_lost() })
+  r.wheel(-16.0, 0.0, wheel_fingers, 18.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false" && r.tree.wheel_sweep_said() == "spent", "same fingers: \{r.said()}")
+  r.wheel(-16.0, 0.0, wheel_fingers, 170.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 178.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false | began -16 | moved -16 | ended 0 true", "anew: \{r.said()}")
+  r.tree.dispose()
+}

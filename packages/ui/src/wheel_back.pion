@@ -7,8 +7,9 @@
 // than up or down) with nothing under it taking the wheel across, follows the fingers (and the momentum after them,
 // which a page cannot tell from them) while it goes on, and is let go wheel_back_still_ms after its last wheel, at that
 // moment, on the window's tree's timeline (View::at_moment), whatever frames are drawn. Where the host says its
-// momentum (a Mac's, phase 3), it is let go as the momentum begins: the fingers lifted then, as fast as they went. A
-// mouse's notches (phase 4) and a wheel with a key held are never one.
+// momentum (a Mac's, phase 3), it is let go as the momentum begins: the fingers lifted then, as fast as they went; where
+// it says the fingers lifted (phase 2: a Mac's, GTK's), there and then, and where it says them set down (phase 5),
+// another burst begins. A mouse's notches (phase 4) and a wheel with a key held are never one.
 
 ///|
 /// How far (points) the wheel goes across in a burst before it is a swipe back or forward: more than a hand's tremble on
@@ -92,9 +93,10 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
   let kind = phase % 16
   let mods = phase / 16
   let prev_last = s.last
-  // (a burst over once the wheel was still, or once fingers (kind 1) touch down after momentum (kind 3): what comes
-  // now begins another; a swipe not let go by then, its tree gone meanwhile, let go now)
-  if t - s.last >= wheel_back_still_ms || (kind == 1 && s.last_kind == 3) {
+  // (a burst over once the wheel was still, once fingers (kind 1) move after momentum (kind 3) or a lift (kind 2), or
+  // once they are set down (kind 5): what comes now begins another; a swipe not let go by then, its tree gone
+  // meanwhile, let go now)
+  if t - s.last >= wheel_back_still_ms || (kind == 1 && (s.last_kind == 3 || s.last_kind == 2)) || kind == 5 {
     if s.sweep == WheelSweep::Back {
       (s.let_go)()
       c.back_gesture(2, s.x0 + s.across, t) |> ignore
@@ -112,8 +114,8 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
       s.across = dmax(0.0, s.across - dx)
       wheel_back_said(x, y, dx, dy, phase)
       c.back_gesture(1, s.x0 + s.across, t)
-      // (its momentum begun: the fingers lifted, let go there, as fast as they went)
-      if kind == 3 {
+      // (its momentum begun, or the fingers lifted (2): let go there, as fast as they went, no wait)
+      if kind == 3 || kind == 2 {
         s.sweep = .Spent
         c.back_gesture(2, s.x0 + s.across, t) |> ignore
       } else if kind == 0 && wheel_back_fell(s, dx, t - prev_last) {
@@ -129,7 +131,7 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
       s.across = dmax(0.0, s.across + dx)
       wheel_back_said(x, y, dx, dy, phase)
       c.forward_gesture(1, s.x0 + s.across, t)
-      if kind == 3 {
+      if kind == 3 || kind == 2 {
         s.sweep = .Spent
         c.forward_gesture(2, s.x0 + s.across, t) |> ignore
       } else if kind == 0 && wheel_back_fell(s, dx, t - prev_last) {
@@ -146,6 +148,15 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
     }
     .Theirs => false
     .Still | .Deciding => {
+      // (the fingers set down, not moved yet: nothing to decide by, what is under them told; lifted short of the slop:
+      // none of it a swipe, the lift told as ever)
+      if kind == 5 && dx == 0.0 && dy == 0.0 {
+        return false
+      }
+      if kind == 2 {
+        s.sweep = .Still
+        return false
+      }
       if s.sweep == .Still {
         s.sx = 0.0
         // (a mouse's notch, a key held, or momentum with no fingers before it here: never a swipe)

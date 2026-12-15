@@ -2886,8 +2886,10 @@ fn on_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Un
   zoom_wheel_kept.v = false
   // (a trackpad's or a smooth wheel's sample, neither a notch nor a pinch: what scrolled by the one before it at this
   // point, no frame between, goes on with it, taken unlaid where the last frame laid things and its settling left to
-  // the next frame, as a scrolling finger's move is: Tree::wheel_burst_ready)
-  let continuous = phase % 16 != 4 && ((phase / 16) & wheel_mod_pinch) == 0
+  // the next frame, as a scrolling finger's move is: Tree::wheel_burst_ready; the fingers lifted (2) or set down (5) go
+  // on with none, a burst over or begun)
+  let kind = phase % 16
+  let continuous = kind != 4 && kind != 2 && kind != 5 && ((phase / 16) & wheel_mod_pinch) == 0
   let continuing = continuous &&
   (match view_app.v {
     Some(tree) => tree.wheel_burst_ready(x, y)
@@ -2956,6 +2958,12 @@ fn wheel_routed(
   // coasting after fingers lift said so as well)
   let notch = if phase % 16 == 4 { view::wheel_notch } else { 0 }
   let momentum = if phase % 16 == 3 { view::wheel_momentum } else { 0 }
+  // (a trackpad's fingers lifted or set down, said so: what a sweep of the wheel ends or begins anew at,
+  // View::on_wheel_sweep)
+  let lift = if phase % 16 == 2 { view::wheel_lift } else { 0 }
+  let touch = if phase % 16 == 5 { view::wheel_touch } else { 0 }
+  // (the fingers said moving (1), as a host that says their lift says them: not a pinch, said as a wheel)
+  let fingers = if phase % 16 == 1 && (mods & wheel_mod_pinch) == 0 { view::wheel_fingers } else { 0 }
   wheel_old_target.v = 0
   // (over a node of the window's tree's that takes the wheel, or what holds it: its, at the wheel's own moment, where it
   // is then; no input of the old view's: taped alone. Over an old view hosted in it, what of that old view's is there
@@ -2964,7 +2972,7 @@ fn wheel_routed(
   // the old frame's, as ever. No old view hosted in the tree: none of theirs to ask)
   // (the tree brought to the wheel's moment as its event began: on_wheel's)
   let (routed, old_took) = if old_hits.is_empty() {
-    (view_wheel(x, y, dx, dy, mods | notch | momentum, unlaid~, brought=true), false)
+    (view_wheel(x, y, dx, dy, mods | notch | momentum | lift | touch | fingers, unlaid~, brought=true), false)
   } else {
     let old_took = signals::ref_new(false)
     let old = fn(island : view::NodeId) {
@@ -2973,7 +2981,7 @@ fn wheel_routed(
       old_wheel(x, y, dx, dy, phase, for_back=for_back, island=Some(island))
       true
     }
-    let routed = view_wheel(x, y, dx, dy, mods | notch | momentum, old=old, unlaid~, brought=true)
+    let routed = view_wheel(x, y, dx, dy, mods | notch | momentum | lift | touch | fingers, old=old, unlaid~, brought=true)
     (routed, old_took.v)
   }
   if routed {
@@ -3706,6 +3714,8 @@ fn app_state_taken(s : Int) -> Unit {
   // (each window's own first: the host tells the app's state again as only which window is shown or in front changes,
   // the app's the same, window_state.pion)
   window_states_refresh()
+  // (a sweep of the wheel in a window no longer in front called off, the app's state the same or not)
+  view_sweeps_lost(s)
   if s == app_state.v {
     return
   }

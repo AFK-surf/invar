@@ -1,0 +1,672 @@
+// A burst of the wheel taken along one way by what holds it (View::on_wheel_sweep): a pager's pages swept by two fingers
+// across a trackpad, a card swiped aside. What it holds that moves by the wheel is asked first, as ever (a column
+// scrolling up and down, a row scrolling across not at its end): only where none takes the sample does the sweep see it.
+// It decides on the burst's first samples: up or down more than across (for one across), all of the burst is what holds
+// it's or under it's; across past `slop`, `began` asked whether it is the sweep's. Once it is, every sample of the burst
+// is the sweep's alone, up or down as well (a hand never sweeps quite straight), till the fingers lift (wheel_lift), the
+// momentum after them begins (wheel_momentum) or the wheel is still `still_ms` (a host that says neither: a browser's
+// page; a burst begun by the fingers set down (wheel_touch) waits for them to lift, however long they rest): then
+// ended, as fast as the last samples went, and the momentum after it the sweep's still, spent, whatever becomes of the
+// node, till fingers move again. A node let go of, parked, kept from input (Tree::wheelless_at), its window no longer in
+// front (Tree::wheel_sweep_lost), fingers set down anew with no lift said, or a tree let go of as it goes ends it called
+// off (`lifted` false). Sweeps inside sweeps: what one declines (the other way, `began` false) the one holding it is
+// asked of.
+//
+// The tree keeps all of it (Tree's `wheel_sweep`): none till a node says one, nothing asked of a wheel then.
+
+///|
+/// What a node said of a burst along one way (View::on_wheel_sweep), by its place: its generation and what it says.
+struct WheelSweepReg {
+  gen : Int
+  across : Bool
+  slop : Double
+  still_ms : Double
+  began : (Double) -> Bool
+  moved : (Double, Double) -> Unit
+  ended : (Double, Bool) -> Unit
+}
+
+///|
+/// What the burst under way is to the sweeps (WheelSweeps' `state`).
+#derive(Eq)
+enum WheelSweepState {
+  // (nothing yet of this burst)
+  Still
+  // (gone along the way of one, short of its slop: its, nothing else asked)
+  Deciding
+  // (one's: every sample its)
+  Active
+  // (one's, ended: what comes after it in this burst (momentum, the lift) its, nothing done by it)
+  Spent
+  // (another's, or the wrong way: none of the sweeps')
+  Theirs
+}
+
+///|
+/// The sweeps said of a tree's nodes and the one burst under way.
+struct WheelSweeps {
+  regs : collections::OrderedMap[Int, WheelSweepReg]
+  mut state : WheelSweepState
+  // (the node it is Deciding, Active or Spent for; none once a Spent one's node is let go of)
+  mut target : NodeId
+  mut accum : Double
+  mut last_at : Double
+  // (what the last sample was: wheel_sweep_kind)
+  mut last_kind : Int
+  mut still_ms : Double
+  // (what the host says of the burst's ends, as it began: 0 neither (a browser's page, a TrackPoint, a host that does
+  // not say: it ends as the wheel rests still_ms); 1 its end alone (the fingers said moving, wheel_fingers: GTK's
+  // touchpad, a stop as they lift); 2 both (the fingers said set down, wheel_touch: a Mac's trackpad). Said at all, it
+  // ends as they lift or are set down anew, never by the wheel resting. Written only as a burst begins)
+  mut burst_src : Int
+  // (its window went behind as it went on, its host saying its end alone (1): that end, a window behind may never be
+  // told, so it ends as the wheel rests as well)
+  mut blur_lost : Bool
+  // (a sweep the sample was asked of declined it (the other way, `began` false): none taking it, the burst no sweep's)
+  mut refused : Bool
+  // (the last three samples along its way and the time each took, for how fast it went as it ended)
+  win_d : FixedArray[Double]
+  win_dt : FixedArray[Double]
+  mut win_n : Int
+  mut win_at : Int
+  mut move_at : Double
+  // (counted each time one is asked to begin, taken or ended: a wait or a `began` of one before it does nothing)
+  mut serial : Int
+  mut cancel : () -> Unit
+}
+
+///|
+/// How long (ms) after the last sample along its way the fingers lifting say it was held still: it ends at no speed.
+pub let wheel_sweep_rest_ms : Double = 50.0
+
+///|
+let wheel_sweep_none : NodeId = NodeId::{ at: -1, gen: 0 }
+
+///|
+fn wheel_sweep_never() -> Unit {
+  ()
+}
+
+///|
+/// What a sample is to a burst: 0 the fingers moving (or a host that does not say), 1 momentum, 2 the fingers lifted, 3
+/// the fingers set down.
+fn wheel_sweep_kind(mods : Int) -> Int {
+  if (mods & wheel_momentum) != 0 {
+    1
+  } else if (mods & wheel_lift) != 0 {
+    2
+  } else if (mods & wheel_touch) != 0 {
+    3
+  } else {
+    0
+  }
+}
+
+///|
+/// Whether a sample is never a sweep's: a key held, a pinch, a mouse's notch.
+fn wheel_sweep_kept_out(mods : Int) -> Bool {
+  (mods & (31 | wheel_notch)) != 0
+}
+
+///|
+/// `f` run outside any tracking: by the raw subscriber where tracking is off already (in an event), else as
+/// signals::untracked takes it.
+fn wheel_sweep_told(f : () -> Unit) -> Unit {
+  if signals::untracked_depth() > 0 {
+    let was_sub = signals::push_untracked()
+    f()
+    signals::pop_untracked(was_sub)
+  } else {
+    signals::untracked(f)
+  }
+}
+
+///|
+/// A burst of the wheel along one way is this node's, where nothing it holds moves by it (View::on_wheel_sweep):
+/// `across` the way it goes (the wheel's `dx`; else its `dy`), each number the wheel's own way (as Wheel says it, never
+/// turned). Once the burst has gone `slop` (points) that way, more that way than the other, `began` is asked with how far
+/// it went: true, it is the sweep's, `moved` told that and each sample after it (how far, at its moment), up or down
+/// as well, nothing under it told any of it; false, none of this burst is (a sweep holding this one asked instead).
+/// `ended` once it is over: how fast it went as it ended (points a second, its way) and whether it ended as the hand let
+/// it go (`lifted`: the fingers lifted, the momentum begun, the wheel still `still_ms` where the host says no lift) or
+/// was called off (false: the node let go of, parked or kept from input, its window no longer in front, fingers set down
+/// anew with no lift said, a key held, a notch or a pinch). The momentum after it is its own still, doing nothing.
+pub fn View::on_wheel_sweep(
+  self : View,
+  across~ : Bool = true,
+  slop~ : Double = 10.0,
+  still_ms~ : Double = 120.0,
+  began : (Double) -> Bool,
+  moved : (Double, Double) -> Unit,
+  ended : (Double, Bool) -> Unit,
+) -> View {
+  if self.no_box_refused("View::on_wheel_sweep") {
+    return self
+  }
+  guard self.live() is Some(_) else { return self }
+  let tree = self.tree
+  let id = self.id()
+  let sw = match tree.wheel_sweep {
+    Some(sw) => sw
+    Option::None => {
+      let sw = WheelSweeps::{
+        regs: collections::ordered_map_new(),
+        state: .Still,
+        target: wheel_sweep_none,
+        accum: 0.0,
+        last_at: -1.0e18,
+        last_kind: 0,
+        still_ms,
+        burst_src: 0,
+        blur_lost: false,
+        refused: false,
+        win_d: FixedArray::make(3, 0.0),
+        win_dt: FixedArray::make(3, 0.0),
+        win_n: 0,
+        win_at: 0,
+        move_at: -1.0e18,
+        serial: 0,
+        cancel: wheel_sweep_never,
+      }
+      tree.wheel_sweep = Some(sw)
+      sw
+    }
+  }
+  sw.regs.set(id.at, WheelSweepReg::{ gen: id.gen, across, slop, still_ms, began, moved, ended })
+  // (known to a wheel's walk as one that takes it, Tree::wheel_marks_now; what was kept of the last walk not reused)
+  tree.wheel_node_said(id)
+  tree.wheel_hit_valid = false
+  tree.wheel_plain_took = wheel_sweep_none
+  self
+}
+
+///|
+/// Whether node `id` says a sweep (View::on_wheel_sweep).
+fn Tree::wheel_sweep_has(self : Tree, id : NodeId) -> Bool {
+  match self.wheel_sweep {
+    Some(sw) =>
+    match sw.regs.get(id.at) {
+      Some(r) => r.gen == id.gen
+      Option::None => false
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// What node `id` says of a sweep, while it is live and says it.
+fn Tree::wheel_sweep_reg(self : Tree, sw : WheelSweeps, id : NodeId) -> Option[WheelSweepReg] {
+  guard id.at >= 0 && self.alive_id(id) else { return Option::None }
+  match sw.regs.get(id.at) {
+    Some(r) if r.gen == id.gen => Some(r)
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether node `at` is held, up to the root, by the tree (not parked: View::park).
+fn Tree::wheel_sweep_attached(self : Tree, at : Int) -> Bool {
+  let mut i = at
+  while i > 0 {
+    i = self.nodes[i].parent()
+  }
+  i == 0
+}
+
+///|
+/// Whether node `at` is `within` or held by it.
+fn Tree::wheel_sweep_within(self : Tree, at : Int, within : Int) -> Bool {
+  let mut i = at
+  while i >= 0 {
+    if i == within {
+      return true
+    }
+    i = self.nodes[i].parent()
+  }
+  false
+}
+
+///|
+/// A sample along the way of the burst, `dt` after the one before.
+fn WheelSweeps::sample(self : WheelSweeps, d : Double, t : Double) -> Unit {
+  self.win_d[self.win_at] = d
+  self.win_dt[self.win_at] = dmax(0.0, t - self.move_at)
+  self.win_at = (self.win_at + 1) % 3
+  if self.win_n < 3 {
+    self.win_n = self.win_n + 1
+  }
+  self.move_at = t
+}
+
+///|
+/// Whether the burst ends as the wheel rests (still_ms): its host says nothing of its ends, or said only its end and its
+/// window went behind as it went on.
+fn WheelSweeps::still_ends(self : WheelSweeps) -> Bool {
+  self.burst_src == 0 || self.blur_lost
+}
+
+///|
+/// How fast (points a second) the last samples along its way went, as of `t`: none where it was held still since.
+fn WheelSweeps::speed(self : WheelSweeps, t : Double) -> Double {
+  guard self.win_n > 0 && t - self.move_at <= wheel_sweep_rest_ms else { return 0.0 }
+  let mut d = 0.0
+  let mut dt = 0.0
+  for i in 0..<self.win_n {
+    d = d + self.win_d[i]
+    dt = dt + self.win_dt[i]
+  }
+  if dt <= 0.0 {
+    0.0
+  } else {
+    d / dt * 1000.0
+  }
+}
+
+///|
+/// The burst back to nothing yet, its wait called off (whether its fingers were said set down is the burst's: kept).
+fn WheelSweeps::still(self : WheelSweeps) -> Unit {
+  (self.cancel)()
+  self.cancel = wheel_sweep_never
+  self.serial = self.serial + 1
+  self.state = .Still
+  self.target = wheel_sweep_none
+  self.accum = 0.0
+  self.win_n = 0
+  self.win_at = 0
+}
+
+///|
+/// Nothing of a sweep left to keep (none said, no burst under way): the tree back to asking nothing of a wheel.
+fn Tree::wheel_sweep_idle(self : Tree, sw : WheelSweeps) -> Unit {
+  guard sw.regs.is_empty() && sw.state == .Still else { return }
+  match self.wheel_sweep {
+    Some(now) if physical_equal(now, sw) => {
+      (sw.cancel)()
+      sw.cancel = wheel_sweep_never
+      self.wheel_sweep = Option::None
+    }
+    _ => ()
+  }
+}
+
+///|
+/// The sweep under way ended (`v` how fast, `lifted` as View::on_wheel_sweep says): all of it put away first, `spent`
+/// keeping the node so what comes after it in the burst is its, then told.
+fn Tree::wheel_sweep_end(self : Tree, sw : WheelSweeps, v : Double, lifted : Bool, spent~ : Bool = false) -> Unit {
+  let target = sw.target
+  let reg = self.wheel_sweep_reg(sw, target)
+  sw.still()
+  if spent {
+    sw.state = .Spent
+    sw.target = target
+  }
+  self.wheel_sweep_idle(sw)
+  match reg {
+    Some(r) => wheel_sweep_told(fn() { (r.ended)(v, lifted) })
+    Option::None => ()
+  }
+}
+
+///|
+/// The sweep under way called off (its node let go of, parked, kept from input, its window behind): put away, the rest
+/// of the burst (the lift, the momentum after it) spent and nobody's, then told once (`lifted` false). Fingers set down
+/// or moving anew end that.
+fn Tree::wheel_sweep_cancel(self : Tree, sw : WheelSweeps, reg~ : Option[WheelSweepReg] = Option::None) -> Unit {
+  let reg = match reg {
+    Some(r) => Some(r)
+    Option::None => self.wheel_sweep_reg(sw, sw.target)
+  }
+  sw.still()
+  sw.state = .Spent
+  match reg {
+    Some(r) => wheel_sweep_told(fn() { (r.ended)(0.0, false) })
+    Option::None => ()
+  }
+}
+
+///|
+/// The sweep under way waited for: ended still_ms after its last sample at `t`, unless another comes first. A burst
+/// begun by the fingers set down is not: they say when they lift.
+fn Tree::wheel_sweep_wait(self : Tree, sw : WheelSweeps, t : Double) -> Unit {
+  (sw.cancel)()
+  sw.cancel = wheel_sweep_never
+  guard sw.still_ends() else { return }
+  let serial = sw.serial
+  let root = self.root()
+  sw.cancel = root.at_moment(t + sw.still_ms, fn() {
+    sw.cancel = wheel_sweep_never
+    guard self.wheel_sweep is Some(now) && physical_equal(now, sw) && sw.serial == serial && sw.state == .Active else {
+      return
+    }
+    if self.wheel_sweep_eligible(sw.target) {
+      self.wheel_sweep_end(sw, 0.0, true)
+    } else {
+      self.wheel_sweep_cancel(sw)
+    }
+  })
+}
+
+///|
+/// A sample a sweep's burst took said taken (Tree::wheel_last): by its node, or by the tree's root where that is gone
+/// or the burst is nobody's (called off), so that nothing outside the tree (a window's back swipe, an old view) takes
+/// it either.
+fn Tree::wheel_sweep_took(self : Tree, target : NodeId) -> Unit {
+  let id = if self.alive_id(target) {
+    target
+  } else if self.nodes.length() > 0 && self.nodes[0].is_live() {
+    NodeId::{ at: 0, gen: self.nodes[0].gen() }
+  } else {
+    return
+  }
+  wheel_last.found_at = id.at
+  wheel_last.found_gen = id.gen
+  wheel_last.took_at = id.at
+  wheel_last.took_gen = id.gen
+}
+
+///|
+/// A sample of the wheel (`dx`, `dy`, `mods` as Tree::wheel_at says them, at `t`) as the burst under way takes it, before
+/// anything is asked of it: true where it is the sweep's (Active, or Spent: its momentum or lift), told as the node's.
+/// A burst begun anew (fingers set down; fingers again after momentum or a lift; the wheel still since its last, where
+/// the fingers were not said set down) or a sample no sweep takes (a key held, a pinch, a notch) ends what was under way
+/// first: called off, but where the wheel was still (the lift a host does not say).
+fn Tree::wheel_sweep_first(self : Tree, sw : WheelSweeps, dx : Double, dy : Double, mods : Int, t : Double) -> Bool {
+  ignore(dx)
+  ignore(dy)
+  sw.refused = false
+  let kind = wheel_sweep_kind(mods)
+  let kept_out = wheel_sweep_kept_out(mods)
+  // (the momentum and lift after one ended: its, however long since, whatever became of its node; and, after one called
+  // off as the fingers went on, the rest of their moves till they lift or the wheel rests)
+  let gap = sw.still_ends() && t - sw.last_at >= sw.still_ms
+  // (fingers said moving where the burst said nothing of its ends: another device's, a burst of their own)
+  let fingers_anew = kind == 0 && sw.burst_src == 0 && (mods & wheel_fingers) != 0
+  if sw.state == .Spent &&
+  !kept_out &&
+  !fingers_anew &&
+  (kind == 1 || kind == 2 || (kind == 0 && sw.last_kind == 0 && !gap)) {
+    sw.last_at = t
+    sw.last_kind = kind
+    self.wheel_sweep_took(sw.target)
+    return true
+  }
+  let anew = kind == 3 || gap || fingers_anew || ((sw.last_kind == 1 || sw.last_kind == 2) && kind == 0)
+  sw.last_at = t
+  sw.last_kind = kind
+  if anew || kept_out {
+    let next_phase = if kept_out {
+      0
+    } else if kind == 3 {
+      2
+    } else if (mods & wheel_fingers) != 0 {
+      1
+    } else {
+      0
+    }
+    if sw.state == .Active {
+      // (the wheel still since: let go then, unsaid; fingers set down anew or said moving anew, or a sample no sweep
+      // takes: called off)
+      let lifted = !kept_out && kind != 3 && !fingers_anew
+      let v = if lifted { sw.speed(t) } else { 0.0 }
+      let target = sw.target
+      let reg = self.wheel_sweep_reg(sw, target)
+      sw.still()
+      sw.burst_src = next_phase
+      sw.blur_lost = false
+      self.wheel_sweep_idle(sw)
+      match reg {
+        Some(r) => wheel_sweep_told(fn() { (r.ended)(v, lifted) })
+        Option::None => ()
+      }
+    } else {
+      sw.still()
+      sw.burst_src = next_phase
+      sw.blur_lost = false
+      self.wheel_sweep_idle(sw)
+    }
+    return false
+  }
+  match sw.state {
+    .Active => {
+      let target = sw.target
+      guard self.wheel_sweep_reg(sw, target) is Some(r) && self.wheel_sweep_eligible(target) else {
+        // (its node kept from input since: called off, the rest of the burst nobody's)
+        self.wheel_sweep_cancel(sw)
+        self.wheel_sweep_took(wheel_sweep_none)
+        return true
+      }
+      wheel_last.found_at = target.at
+      wheel_last.found_gen = target.gen
+      wheel_last.took_at = target.at
+      wheel_last.took_gen = target.gen
+      if kind == 1 || kind == 2 {
+        // (the fingers lifted, or the momentum after them begun: ended as fast as they went, the rest of it spent)
+        self.wheel_sweep_end(sw, sw.speed(t), true, spent=true)
+        return true
+      }
+      self.wheel_hit_valid = false
+      let d = if r.across { dx } else { dy }
+      sw.sample(d, t)
+      self.wheel_sweep_wait(sw, t)
+      if d != 0.0 {
+        wheel_sweep_told(fn() { (r.moved)(d, t) })
+      }
+      true
+    }
+    .Spent => {
+      // (fingers again with nothing said between: Spent no more)
+      sw.still()
+      self.wheel_sweep_idle(sw)
+      false
+    }
+    .Deciding if kind != 0 => {
+      // (lifted, or coasting, short of the slop: none of it a sweep, what comes after the lift a burst anew)
+      sw.still()
+      if kind == 1 {
+        sw.state = .Theirs
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+/// A sample of the wheel some other node took (its own `on_wheel`, or an old view it hosts): a burst not yet a sweep's,
+/// none of it is. Fingers set down and not moved decide nothing, whoever is told of them.
+fn Tree::wheel_sweep_other_took(self : Tree, dx : Double, dy : Double, mods : Int) -> Unit {
+  guard self.wheel_sweep is Some(sw) else { return }
+  guard !wheel_sweep_kept_out(mods) && (sw.state == .Still || sw.state == .Deciding) else { return }
+  let kind = wheel_sweep_kind(mods)
+  guard kind == 0 || kind == 3 else { return }
+  guard !(kind == 3 && dx == 0.0 && dy == 0.0) else { return }
+  sw.still()
+  sw.state = .Theirs
+}
+
+///|
+/// The walk of a sample ended with nothing taking it (Tree::wheel_at): where a sweep declined it, along no way but the
+/// other or with `began` false, and none holding it took it, the burst is no sweep's.
+fn Tree::wheel_sweep_none_took(self : Tree, dx : Double, dy : Double) -> Unit {
+  guard self.wheel_sweep is Some(sw) else { return }
+  guard sw.refused && sw.state == .Still && (dx != 0.0 || dy != 0.0) else { return }
+  sw.state = .Theirs
+}
+
+///|
+/// Node `id` asked of a sample its own `on_wheel` and what it holds declined, where it says a sweep: 0 it says none (or
+/// the burst is not one it may take), 1 asked but not taken (what holds it asked next), 2 taken (Deciding, or begun and
+/// moved).
+fn Tree::wheel_sweep_ask(self : Tree, sw : WheelSweeps, id : NodeId, dx : Double, dy : Double, mods : Int, t : Double) -> Int {
+  guard sw.regs.get(id.at) is Some(r) && r.gen == id.gen else { return 0 }
+  guard !wheel_sweep_kept_out(mods) else { return 0 }
+  let kind = wheel_sweep_kind(mods)
+  guard kind == 0 || kind == 3 else { return 0 }
+  match sw.state {
+    .Still => ()
+    .Deciding if sw.target == id => ()
+    _ => return 0
+  }
+  let (p, q) = if r.across { (dx, dy) } else { (dy, dx) }
+  // (fingers set down, not moved: nothing to decide by yet)
+  if p == 0.0 && q == 0.0 {
+    return 1
+  }
+  // (the other way as much as its: not this one's; one holding it may take it)
+  if q.abs() >= p.abs() {
+    sw.still()
+    sw.refused = true
+    return 1
+  }
+  if sw.state == .Still {
+    sw.win_n = 0
+    sw.win_at = 0
+    sw.move_at = t
+    sw.accum = 0.0
+  } else {
+    sw.sample(p, t)
+  }
+  sw.state = .Deciding
+  sw.target = id
+  sw.still_ms = r.still_ms
+  sw.accum = sw.accum + p
+  guard sw.accum.abs() >= r.slop else { return 2 }
+  let a = sw.accum
+  // (this burst's own asking: what `began` did (another burst begun in it, the node let go of) seen by its count)
+  sw.serial = sw.serial + 1
+  let s0 = sw.serial
+  let ok = signals::ref_new(false)
+  wheel_sweep_told(fn() { ok.v = (r.began)(a) })
+  if sw.serial != s0 {
+    return if ok.v { 2 } else { 1 }
+  }
+  guard ok.v && self.wheel_sweep_reg(sw, id) is Some(_) else {
+    sw.still()
+    sw.refused = true
+    return 1
+  }
+  sw.state = .Active
+  self.wheel_hit_valid = false
+  self.wheel_sweep_wait(sw, t)
+  wheel_sweep_told(fn() { (r.moved)(a, t) })
+  2
+}
+
+///|
+/// Node `at` (of generation `gen`) let go of: what it said of a sweep forgotten, a sweep of its under way put away first
+/// and then told it was called off (no wait of it left); a spent one's momentum still its own, nobody's now. The tree
+/// back to asking nothing once none says one and no burst is under way.
+fn Tree::wheel_sweep_let_go(self : Tree, sw : WheelSweeps, at : Int, gen : Int) -> Unit {
+  guard sw.regs.get(at) is Some(r) && r.gen == gen else { return }
+  collections::ordered_map_let_go(sw.regs, at)
+  let mine = sw.target.at == at && sw.target.gen == gen
+  if mine {
+    match sw.state {
+      .Spent => sw.target = wheel_sweep_none
+      .Active => {
+        self.wheel_sweep_cancel(sw, reg=Some(r))
+        return
+      }
+      _ => sw.still()
+    }
+  }
+  self.wheel_sweep_idle(sw)
+}
+
+///|
+/// A sweep under way called off: Active, its `ended` told (`lifted` false); Deciding or another's, the burst over; a
+/// spent one's momentum still its own.
+fn Tree::wheel_sweep_call_off(self : Tree, sw : WheelSweeps) -> Unit {
+  match sw.state {
+    .Active => self.wheel_sweep_cancel(sw)
+    .Deciding | .Theirs => {
+      sw.still()
+      self.wheel_sweep_idle(sw)
+    }
+    _ => ()
+  }
+}
+
+///|
+/// The window no longer in front (ui's app_state_taken): a sweep under way called off, told once (`lifted` false); the
+/// rest of the burst still its own. One whose host says only its end (GTK's stop, which a window behind may never be
+/// told) ends as the wheel rests from here on; one whose host says the fingers set down too (a Mac's) is spent till
+/// they are set down anew, whatever they do meanwhile. Run in an event of the tree's.
+pub fn Tree::wheel_sweep_lost(self : Tree) -> Unit {
+  guard self.wheel_sweep is Some(sw) else { return }
+  if sw.burst_src == 1 {
+    sw.blur_lost = true
+  }
+  self.wheel_sweep_call_off(sw)
+}
+
+///|
+/// Whether node `id` may still take the sweep it holds: live, held by the tree, nothing keeping it from input.
+fn Tree::wheel_sweep_eligible(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && self.wheel_sweep_attached(id.at) && !self.wheelless_at(id.at)
+}
+
+///|
+/// A modal layer opened or closed, a node said to take no press or not (Tree::modals_now): a sweep decided or under way
+/// on what no longer may take it called off now, no sample after it waited for.
+fn Tree::wheel_sweep_check_eligible(self : Tree) -> Unit {
+  guard self.wheel_sweep is Some(sw) else { return }
+  guard sw.state == .Active || sw.state == .Deciding else { return }
+  guard !self.wheel_sweep_eligible(sw.target) else { return }
+  self.wheel_sweep_call_off(sw)
+}
+
+///|
+/// Whether a sweep is being decided or under way: what its window no longer in front calls off (Tree::wheel_sweep_lost).
+pub fn Tree::wheel_sweep_live(self : Tree) -> Bool {
+  match self.wheel_sweep {
+    Some(sw) => sw.state == .Active || sw.state == .Deciding
+    Option::None => false
+  }
+}
+
+///|
+/// Whether a sweep holds the burst (under way, or spent: the momentum after it): what of it comes is its, whatever the
+/// old frame put over where it comes (ui's view_wheel, Tree::wheel_at's `sweep_only`).
+pub fn Tree::wheel_sweep_held(self : Tree) -> Bool {
+  match self.wheel_sweep {
+    Some(sw) => sw.state == .Active || sw.state == .Spent
+    Option::None => false
+  }
+}
+
+///|
+/// What node `at` holds parked, leaving or taking no press (View::park, its leaving, View::presses): a sweep of anything
+/// in it under way called off, told once.
+fn Tree::wheel_sweep_lost_in(self : Tree, at : Int) -> Unit {
+  guard self.wheel_sweep is Some(sw) else { return }
+  guard (sw.state == .Active || sw.state == .Deciding) && sw.target.at >= 0 && self.alive_id(sw.target) else { return }
+  guard self.wheel_sweep_within(sw.target.at, at) else { return }
+  self.wheel_sweep_call_off(sw)
+}
+
+///|
+/// The tree let go of: no wait of a sweep left, nothing of one kept (Tree::let_go_kept).
+fn Tree::wheel_sweep_forget(self : Tree) -> Unit {
+  match self.wheel_sweep {
+    Some(sw) => sw.still()
+    Option::None => ()
+  }
+  self.wheel_sweep = Option::None
+}
+
+///|
+/// For tests: what the burst under way is to the sweeps ("none" where nothing of one is kept).
+fn Tree::wheel_sweep_said(self : Tree) -> String {
+  match self.wheel_sweep {
+    Some(sw) =>
+    match sw.state {
+      .Still => "still"
+      .Deciding => "deciding"
+      .Active => "active"
+      .Spent => "spent"
+      .Theirs => "theirs"
+    }
+    Option::None => "none"
+  }
+}

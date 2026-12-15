@@ -2217,11 +2217,22 @@ static NSCursor *cursor_of(int kind) {
   BOOL precise = e.hasPreciseScrollingDeltas;
   double dy = precise ? e.scrollingDeltaY : e.scrollingDeltaY * 40.0;
   double dx = precise ? e.scrollingDeltaX : e.scrollingDeltaX * 40.0;
-  int phase = !precise ? 4 : e.momentumPhase != NSEventPhaseNone ? 3 : (e.phase != NSEventPhaseNone ? 1 : 0);
+  // (phase: 4 a mouse's notch, 3 momentum after the fingers, 2 the fingers lifted or called off, 5 the fingers set down
+  // (or resting, not moved yet), 1 the fingers moving, 0 none said)
+  int phase = !precise                                                     ? 4
+              : e.momentumPhase != NSEventPhaseNone                        ? 3
+              : (e.phase & (NSEventPhaseEnded | NSEventPhaseCancelled))    ? 2
+              : (e.phase & (NSEventPhaseBegan | NSEventPhaseMayBegin))     ? 5
+              : e.phase != NSEventPhaseNone                                ? 1
+                                                                           : 0;
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+  // (the event's own time, as a pointer's: how fast a sweep went is by the samples' times, not their callbacks')
+  double prev_event_time = event_time;
+  event_time = e.timestamp * 1000.0;
   mb_cb.wheel(wid, p.x, p.y, -dx, -dy, phase | (mods << 4));
+  event_time = prev_event_time;
 }
 // a trackpad's pinch: a wheel with ⌃ held and marked a pinch (ui's wheel_mod_pinch), as a browser gives one: a
 // picture zooms by it (its magnification as a hundredth of a wheel's point each way), no list scrolls
@@ -2229,7 +2240,10 @@ static NSCursor *cursor_of(int kind) {
   int wid = view_wid(self);
   if (wid < 0) return;
   NSPoint p = [self pt:e];
+  double prev_event_time = event_time;
+  event_time = e.timestamp * 1000.0;
   mb_cb.wheel(wid, p.x, p.y, 0, -e.magnification * 100.0, 1 | ((2 | 16) << 4));
+  event_time = prev_event_time;
 }
 
 // ---- keys ----
