@@ -4123,6 +4123,25 @@ static void test_mac_embed_prepresent(void) {
   [v drawFrame];
   CHECK(!v.layer.hidden && !slot.visualCleared && !ml.presentsWithTransaction);
   hw.mockVisible = NO;
+  // 6c. drawn CAMetalLayer replaced on clear_visual so Core Animation drops the front IOSurface immediately,
+  //     preserving corner/opacity properties and tracking view resize afterwards.
+  {
+    CAMetalLayer *drawn_ml = (CAMetalLayer *)v.layer;
+    drawn_ml.drawableSize = CGSizeMake(1440, 840);
+    drawn_ml.opaque = NO;
+    drawn_ml.cornerRadius = 12.0;
+    drawn_ml.masksToBounds = YES;
+    CHECK(mb_embed_clear_visual(wid) == 1);
+    CAMetalLayer *fresh_ml = (CAMetalLayer *)v.layer;
+    CHECK(fresh_ml != drawn_ml && fresh_ml.hidden);
+    CHECK(CGSizeEqualToSize(fresh_ml.drawableSize, CGSizeMake(1, 1)));
+    CHECK(!fresh_ml.opaque && fresh_ml.cornerRadius == 12.0 && fresh_ml.masksToBounds);
+    NSSize prev_sz = v.frame.size;
+    [v setFrameSize:NSMakeSize(320, 220)];
+    CHECK(NSEqualRects(NSRectFromCGRect(fresh_ml.frame), v.bounds));
+    [v setFrameSize:prev_sz];
+    CHECK(mb_embed_present_now_ex(wid, 0) == 1 && !fresh_ml.hidden && !slot.visualCleared);
+  }
 
   // 7. inside the app's frame: a present and a clear refused, a bounds set taken; the outer present's own result kept
   pp_mode = 1;

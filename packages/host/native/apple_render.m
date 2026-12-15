@@ -5092,7 +5092,7 @@ static void slots_drop_textures(void) {
   }
 }
 
-static void glass_free(void) {
+static void glass_free_shared(void) {
   for (int j = 0; j < 4; j++) lv[j] = nil;
   ltmp = nil;
   gtex = nil;
@@ -5106,6 +5106,11 @@ static void glass_free(void) {
     slots[i].under_cap = slots[i].under_n = 0;
   }
   lv_w = lv_h = 0;
+  slots_invalidate();
+}
+
+static void glass_free(void) {
+  glass_free_shared();
   for (int i = 0; i < MB_WINS; i++) {
     render_wins[i].ad_tex[0] = nil;
     render_wins[i].ad_tex[1] = nil;
@@ -7936,6 +7941,32 @@ void mb_render_trim_window(void) {
   [CATransaction setDisableActions:YES];
   mlayer.drawableSize = CGSizeMake(1, 1);
   [CATransaction commit];
+  // Release shared glass/blur scratch pyramids and transient ring buffers when no remaining visible
+  // window is actively using adaptive glass at this size (e.g. a full-window overlay hiding while a
+  // narrower static sidebar stays shown at 0 Hz, where frame-based glass_idle_tick never advances).
+  int cur_wid = (int)(rw - render_wins);
+  int max_vis_w = 0, max_vis_h = 0, any_vis_adaptive = 0;
+  for (int i = 0; i < MB_WINS; i++) {
+    if (i == cur_wid) continue;
+    CAMetalLayer *ol = render_wins[i].layer;
+    if (!ol || CGSizeEqualToSize(ol.drawableSize, CGSizeMake(1, 1))) continue;
+    int ow = (int)lround(ol.drawableSize.width);
+    int oh = (int)lround(ol.drawableSize.height);
+    if (ow > max_vis_w) max_vis_w = ow;
+    if (oh > max_vis_h) max_vis_h = oh;
+    if (atomic_load(&render_wins[i].ad_settling) || atomic_load(&render_wins[i].ad_has_adaptive))
+      any_vis_adaptive = 1;
+  }
+  if (!any_vis_adaptive || lv_w > max_vis_w || lv_h > max_vis_h || bl_w > max_vis_w || bl_h > max_vis_h) {
+    glass_free_shared();
+    glass_idle_frames = 0;
+    read_tex = nil;
+    for (int j = 0; j < 3; j++) {
+      bufs[j] = nil;
+      buf_cap[j] = 0;
+    }
+    pool_drop();
+  }
 }
 
 // iOS background entry: block new drawable acquisitions/command buffers immediately so no background-rejected command
