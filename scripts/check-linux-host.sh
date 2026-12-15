@@ -103,6 +103,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/embed_flags_test" ] \
   && [ -x "$OUT_DIR/first_window_test" ] \
   && [ -x "$OUT_DIR/locale_parse_test" ] \
+  && [ -x "$OUT_DIR/scroll_phase_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
   && [ -x "$OUT_DIR/linux_idle_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
@@ -503,6 +504,12 @@ PID_GROUPS=$!
       -std=c99 -O2 -Wall -Wextra -Wcomment -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/locale_parse_test"
+  echo "==> a smooth scroll's phase: a touchpad's fingers and stop, another source's none (scroll_phase.h) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    cc_link "$CC" packages/host/tests/scroll_phase_test.c "$OUT_DIR/scroll_phase_test" \
+      -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
+  fi
+  run_t "$OUT_DIR/scroll_phase_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/browser_settings_test.c "$OUT_DIR/browser_settings_test" \

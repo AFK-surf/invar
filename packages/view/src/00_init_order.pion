@@ -101,6 +101,17 @@ pub let wheel_pinch : Int = 16
 
 pub let wheel_momentum : Int = 64
 
+// (a trackpad's fingers lifted or called off, said with no delta of their own: what a sweep of the wheel ends at;
+// View::on_wheel_sweep)
+pub let wheel_lift : Int = 128
+
+// (a trackpad's fingers set down (or resting on it, not moved yet): a burst of the wheel begun anew)
+pub let wheel_touch : Int = 256
+
+// (a trackpad's fingers said moving on it (a host that says when they lift: a Mac's, GTK's), not a wheel that says
+// nothing of them (a browser's page): a burst of them ends as they lift, not as the wheel rests)
+pub let wheel_fingers : Int = 512
+
 pub let row_gone_at : Double = 0.5
 
 let list_item_lent : Lent[ListItemLent] = Lent::new()

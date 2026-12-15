@@ -326,7 +326,7 @@ fn eh_run(taped : Bool) -> (Array[String], Array[String]) {
     left.push(what + ": " + eh_left(counts))
   }
   // wheels: the tree's list (fingers, moved, coasting, a notch, none), the root overlay's place, the old view's, nothing
-  for w in [(1, -12.0), (2, -30.0), (2, -18.0), (3, -9.0), (4, -40.0), (0, -10.0)] {
+  for w in [(1, -12.0), (1, -30.0), (2, -18.0), (3, -9.0), (4, -40.0), (0, -10.0)] {
     step("wheel list \{w.0}", fn() { finger_wheel(100.0, 60.0, 0.0, w.1, w.0) })
   }
   step("wheel cover", fn() { finger_wheel(350.0, 20.0, 0.0, -10.0, 0) })
@@ -448,7 +448,7 @@ fn eh_swipe_run(taped : Bool) -> (Array[String], Array[String]) {
   // 1. fingers swept right, back taken past the slop, followed, let go wheel_back_still_ms after the last
   wheel(-2.0, 0.0, 1)
   for _ in 0..<5 {
-    wheel(-6.0, 0.5, 2)
+    wheel(-6.0, 0.5, 1)
   }
   t.frame(ms=16.0)
   t.advance(wheel_back_still_ms - 20.0)
@@ -462,15 +462,15 @@ fn eh_swipe_run(taped : Bool) -> (Array[String], Array[String]) {
   t.advance(300.0)
   wheel(-3.0, 0.0, 1)
   for _ in 0..<4 {
-    wheel(-8.0, 0.0, 2)
+    wheel(-8.0, 0.0, 1)
   }
   wheel(-12.0, 0.0, 3)
   wheel(-10.0, 0.0, 3)
   // 3. fingers down again right after momentum: another burst; up and down more than across, theirs
   mount()
   wheel(-1.0, 0.0, 1)
-  wheel(-2.0, -20.0, 2)
-  wheel(-30.0, 0.0, 2)
+  wheel(-2.0, -20.0, 1)
+  wheel(-30.0, 0.0, 1)
   t.frame(ms=16.0)
   mount()
   // 4. a browser's wheels (phase 0): taken, followed, let go as its speed falls
@@ -496,7 +496,7 @@ fn eh_swipe_run(taped : Bool) -> (Array[String], Array[String]) {
     t2.start_tape()
   }
   let counts = signals::ref_new((outside_said.untracked(), outside_events.v))
-  for w in [(-2.0, 1), (-8.0, 2), (-8.0, 2), (-8.0, 2), (-12.0, 3), (-6.0, 3)] {
+  for w in [(-2.0, 1), (-8.0, 1), (-8.0, 1), (-8.0, 1), (-12.0, 3), (-6.0, 3)] {
     t2.advance(8.0)
     t2.fake.event_at = t2.time()
     finger_wheel(200.0, 400.0, w.0, 0.0, w.1)
@@ -565,7 +565,7 @@ test "view_wheel: a root overlay of the old frame's still stops the wheel where 
 fn eh_want_left() -> Array[String] {
   [
     "wheel list 1: since=false taken=false said+0 outside+0 to=-3 went=1",
-    "wheel list 2: since=false taken=false said+0 outside+0 to=-3 went=1",
+    "wheel list 1: since=false taken=false said+0 outside+0 to=-3 went=1",
     "wheel list 2: since=false taken=false said+0 outside+0 to=-3 went=1",
     "wheel list 3: since=false taken=false said+0 outside+0 to=-3 went=1",
     "wheel list 4: since=false taken=false said+0 outside+0 to=-3 went=1",
@@ -612,7 +612,7 @@ fn eh_want_left() -> Array[String] {
 fn eh_want_inputs() -> Array[String] {
   [
     "INPUT {\"k\":\"wheel\",\"t\":10004,\"a\":[100,60,0,-12,1]}",
-    "INPUT {\"k\":\"wheel\",\"t\":10008,\"a\":[100,60,0,-30,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10008,\"a\":[100,60,0,-30,1]}",
     "INPUT {\"k\":\"wheel\",\"t\":10012,\"a\":[100,60,0,-18,2]}",
     "INPUT {\"k\":\"wheel\",\"t\":10016,\"a\":[100,60,0,-9,3]}",
     "INPUT {\"k\":\"wheel\",\"t\":10020,\"a\":[100,60,0,-40,4]}",
@@ -659,23 +659,23 @@ fn eh_want_inputs() -> Array[String] {
 fn eh_want_swipe() -> Array[String] {
   [
     "wheel -2,0 1: deciding sx=-2 across=0 count=0 mode=0 p=0 depth=2 went=3 t=1024.6666666666665",
-    "wheel -6,0.5 2: deciding sx=-8 across=0 count=0 mode=0 p=0 depth=2 went=3 t=1032.6666666666665",
-    "wheel -6,0.5 2: back sx=-14 across=14 count=0 mode=3 p=0.035 depth=2 went=3 t=1040.6666666666665",
-    "wheel -6,0.5 2: back sx=-14 across=20 count=0 mode=3 p=0.05 depth=2 went=3 t=1048.6666666666665",
-    "wheel -6,0.5 2: back sx=-14 across=26 count=0 mode=3 p=0.065 depth=2 went=3 t=1056.6666666666665",
-    "wheel -6,0.5 2: back sx=-14 across=32 count=0 mode=3 p=0.08 depth=2 went=3 t=1064.6666666666665",
+    "wheel -6,0.5 1: deciding sx=-8 across=0 count=0 mode=0 p=0 depth=2 went=3 t=1032.6666666666665",
+    "wheel -6,0.5 1: back sx=-14 across=14 count=0 mode=3 p=0.035 depth=2 went=3 t=1040.6666666666665",
+    "wheel -6,0.5 1: back sx=-14 across=20 count=0 mode=3 p=0.05 depth=2 went=3 t=1048.6666666666665",
+    "wheel -6,0.5 1: back sx=-14 across=26 count=0 mode=3 p=0.065 depth=2 went=3 t=1056.6666666666665",
+    "wheel -6,0.5 1: back sx=-14 across=32 count=0 mode=3 p=0.08 depth=2 went=3 t=1064.6666666666665",
     "before still: back sx=-14 across=32 count=0 mode=3 p=0.08 depth=2 went=3 t=1180.6666666666665",
     "after still: still sx=-14 across=32 count=0 mode=4 p=0.08 depth=2 went=3 t=1242.6666666666665",
     "wheel -3,0 1: deciding sx=-3 across=32 count=0 mode=0 p=0 depth=2 went=3 t=1550.6666666666665",
-    "wheel -8,0 2: back sx=-11 across=11 count=0 mode=3 p=0.028 depth=2 went=3 t=1558.6666666666665",
-    "wheel -8,0 2: back sx=-11 across=19 count=0 mode=3 p=0.048 depth=2 went=3 t=1566.6666666666665",
-    "wheel -8,0 2: back sx=-11 across=27 count=0 mode=3 p=0.068 depth=2 went=3 t=1574.6666666666665",
-    "wheel -8,0 2: back sx=-11 across=35 count=0 mode=3 p=0.088 depth=2 went=3 t=1582.6666666666665",
+    "wheel -8,0 1: back sx=-11 across=11 count=0 mode=3 p=0.028 depth=2 went=3 t=1558.6666666666665",
+    "wheel -8,0 1: back sx=-11 across=19 count=0 mode=3 p=0.048 depth=2 went=3 t=1566.6666666666665",
+    "wheel -8,0 1: back sx=-11 across=27 count=0 mode=3 p=0.068 depth=2 went=3 t=1574.6666666666665",
+    "wheel -8,0 1: back sx=-11 across=35 count=0 mode=3 p=0.088 depth=2 went=3 t=1582.6666666666665",
     "wheel -12,0 3: spent sx=-11 across=47 count=0 mode=2 p=0.118 depth=1 went=3 t=1590.6666666666665",
     "wheel -10,0 3: spent sx=-11 across=47 count=0 mode=2 p=0.118 depth=1 went=3 t=1598.6666666666665",
     "wheel -1,0 1: deciding sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1606.6666666666665",
-    "wheel -2,-20 2: theirs sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1614.6666666666665",
-    "wheel -30,0 2: theirs sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1622.6666666666665",
+    "wheel -2,-20 1: theirs sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1614.6666666666665",
+    "wheel -30,0 1: theirs sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1622.6666666666665",
     "wheel -4,0 0: deciding sx=-4 across=47 count=0 mode=0 p=0 depth=2 went=3 t=2046.6666666666665",
     "wheel -12,0 0: back sx=-16 across=16 count=0 mode=3 p=0.04 depth=2 went=3 t=2054.6666666666665",
     "wheel -30,0 0: back sx=-16 across=46 count=1 mode=3 p=0.115 depth=2 went=3 t=2062.6666666666665",
@@ -689,9 +689,9 @@ fn eh_want_swipe() -> Array[String] {
     "wheel -1,0 0: spent sx=-16 across=198 count=6 mode=2 p=0.495 depth=1 went=3 t=2126.6666666666665",
     "end: spent sx=-16 across=198 count=6 mode=2 p=0.495 depth=1 went=3 t=2358.6666666666665",
     "old wheel -2 1: deciding across=0 mode=0 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
-    "old wheel -8 2: deciding across=0 mode=0 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
-    "old wheel -8 2: back across=18 mode=3 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
-    "old wheel -8 2: back across=26 mode=3 depth=2 since=true taken=false said+0 outside+0 to=-1 went=3",
+    "old wheel -8 1: deciding across=0 mode=0 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
+    "old wheel -8 1: back across=18 mode=3 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
+    "old wheel -8 1: back across=26 mode=3 depth=2 since=true taken=false said+0 outside+0 to=-1 went=3",
     "old wheel -12 3: spent across=38 mode=4 depth=2 since=true taken=false said+1 outside+0 to=-1 went=3",
     "old wheel -6 3: spent across=38 mode=4 depth=2 since=true taken=false said+0 outside+0 to=-1 went=3",
   ]
@@ -700,21 +700,21 @@ fn eh_want_swipe() -> Array[String] {
 fn eh_want_swipe_inputs() -> Array[String] {
   [
     "INPUT {\"k\":\"wheel\",\"t\":1024.6666666666665,\"a\":[200,400,-2,0,1]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1032.6666666666665,\"a\":[200,400,-6,0.5,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1040.6666666666665,\"a\":[200,400,-6,0.5,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1048.6666666666665,\"a\":[200,400,-6,0.5,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1056.6666666666665,\"a\":[200,400,-6,0.5,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1064.6666666666665,\"a\":[200,400,-6,0.5,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1032.6666666666665,\"a\":[200,400,-6,0.5,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1040.6666666666665,\"a\":[200,400,-6,0.5,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1048.6666666666665,\"a\":[200,400,-6,0.5,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1056.6666666666665,\"a\":[200,400,-6,0.5,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1064.6666666666665,\"a\":[200,400,-6,0.5,1]}",
     "INPUT {\"k\":\"wheel\",\"t\":1550.6666666666665,\"a\":[200,400,-3,0,1]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1558.6666666666665,\"a\":[200,400,-8,0,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1566.6666666666665,\"a\":[200,400,-8,0,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1574.6666666666665,\"a\":[200,400,-8,0,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1582.6666666666665,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1558.6666666666665,\"a\":[200,400,-8,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1566.6666666666665,\"a\":[200,400,-8,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1574.6666666666665,\"a\":[200,400,-8,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1582.6666666666665,\"a\":[200,400,-8,0,1]}",
     "INPUT {\"k\":\"wheel\",\"t\":1590.6666666666665,\"a\":[200,400,-12,0,3]}",
     "INPUT {\"k\":\"wheel\",\"t\":1598.6666666666665,\"a\":[200,400,-10,0,3]}",
     "INPUT {\"k\":\"wheel\",\"t\":1606.6666666666665,\"a\":[200,400,-1,0,1]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1614.6666666666665,\"a\":[200,400,-2,-20,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1622.6666666666665,\"a\":[200,400,-30,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1614.6666666666665,\"a\":[200,400,-2,-20,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1622.6666666666665,\"a\":[200,400,-30,0,1]}",
     "INPUT {\"k\":\"wheel\",\"t\":2046.6666666666665,\"a\":[200,400,-4,0,0]}",
     "INPUT {\"k\":\"wheel\",\"t\":2054.6666666666665,\"a\":[200,400,-12,0,0]}",
     "INPUT {\"k\":\"wheel\",\"t\":2062.6666666666665,\"a\":[200,400,-30,0,0]}",
@@ -727,10 +727,307 @@ fn eh_want_swipe_inputs() -> Array[String] {
     "INPUT {\"k\":\"wheel\",\"t\":2118.6666666666665,\"a\":[200,400,-3,0,0]}",
     "INPUT {\"k\":\"wheel\",\"t\":2126.6666666666665,\"a\":[200,400,-1,0,0]}",
     "INPUT {\"k\":\"wheel\",\"t\":1041.3333333333333,\"a\":[200,400,-2,0,1]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1049.3333333333333,\"a\":[200,400,-8,0,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1057.3333333333333,\"a\":[200,400,-8,0,2]}",
-    "INPUT {\"k\":\"wheel\",\"t\":1065.3333333333333,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1049.3333333333333,\"a\":[200,400,-8,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1057.3333333333333,\"a\":[200,400,-8,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1065.3333333333333,\"a\":[200,400,-8,0,1]}",
     "INPUT {\"k\":\"wheel\",\"t\":1073.3333333333333,\"a\":[200,400,-12,0,3]}",
     "INPUT {\"k\":\"wheel\",\"t\":1081.3333333333333,\"a\":[200,400,-6,0,3]}",
   ]
+}
+
+// A stack of the tree's pages to go back from (Nav::backs_over), with a pager over it saying a sweep across where
+// `pager`: what the window's back swipe and the pager's sweep each make of a trackpad's lift (2) and touch (5).
+fn eh_lift_rig(pager : Bool, log : Array[String]) -> (Tester, Nav[String], () -> Unit) {
+  let nav = Nav::new("home")
+  nav.push("chat")
+  nav.settle()
+  let t = Tester::new(fn(_c) { }, w=400.0, h=800.0)
+  t.check_looks(false)
+  let mount = fn() {
+    nav.settle()
+    if nav.depth() < 2 {
+      nav.push("chat")
+      nav.settle()
+    }
+    let serial = nav.pages[1].serial
+    set_view_app(fn(root : view::View) {
+      root.box(fn(m : view::View) {
+        m.width(400.0).height(800.0)
+        nav.backs_over(m, serial, 20.0, fn() { })
+        if pager {
+          m.box(fn(p : view::View) {
+            p
+            .over_xy(0.0, 0.0)
+            .size(400.0, 800.0)
+            .on_wheel_sweep(
+              fn(d) {
+                log.push("began \{d}")
+                true
+              },
+              fn(d, _) { log.push("moved \{d}") },
+              fn(v, lifted) { log.push("ended \{v.round()} \{lifted}") },
+            )
+            |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    t.draw()
+  }
+  mount()
+  (t, nav, mount)
+}
+
+fn eh_lift_wheel(t : Tester, dx : Double, dy : Double, phase : Int) -> Unit {
+  t.advance(8.0)
+  t.fake.event_at = t.time()
+  finger_wheel(200.0, 400.0, dx, dy, phase)
+  t.fake.event_at = -1.0
+}
+
+///|
+test "wheel_back_take: fingers set down (5) decide nothing and eat nothing; lifted (2) the swipe is let go at once" {
+  let (t, nav, _) = eh_lift_rig(false, [])
+  t.advance(300.0)
+  // (set down, not moved: nothing decided, the swipe after it taken as ever)
+  eh_lift_wheel(t, 0.0, 0.0, 5)
+  eh_check(wheel_back.v.sweep == .Still, "touch: \{eh_sweep(wheel_back.v.sweep)}")
+  eh_lift_wheel(t, -2.0, 0.0, 1)
+  for _ in 0..<5 {
+    eh_lift_wheel(t, -6.0, 0.5, 1)
+  }
+  eh_check(wheel_back.v.sweep == WheelSweep::Back && nav.mode == 3, "back after a touch: \{eh_sweep(wheel_back.v.sweep)} mode=\{nav.mode}")
+  // (lifted: let go there and then, no wheel_back_still_ms waited)
+  eh_lift_wheel(t, 0.0, 0.0, 2)
+  eh_check(wheel_back.v.sweep == .Spent && nav.mode != 3, "lifted: \{eh_sweep(wheel_back.v.sweep)} mode=\{nav.mode}")
+  // (the momentum after the lift: the spent swipe's, nothing more of it)
+  let mode = nav.mode
+  eh_lift_wheel(t, -10.0, 0.0, 3)
+  eh_check(wheel_back.v.sweep == .Spent && nav.mode == mode, "momentum after lift: \{eh_sweep(wheel_back.v.sweep)} mode=\{nav.mode}")
+  // (fingers set down again: another burst, short of the slop, lifted: none of it a swipe)
+  eh_lift_wheel(t, 0.0, 0.0, 5)
+  eh_check(wheel_back.v.sweep == .Still, "touch anew: \{eh_sweep(wheel_back.v.sweep)}")
+  eh_lift_wheel(t, -3.0, 0.0, 1)
+  eh_lift_wheel(t, 0.0, 0.0, 2)
+  eh_check(wheel_back.v.sweep == .Still, "lifted short: \{eh_sweep(wheel_back.v.sweep)}")
+  t.dispose()
+}
+
+///|
+test "on_wheel_sweep over the window's back swipe: the tree's sweep takes the burst, back never begins, lifted ends it" {
+  let log : Array[String] = []
+  let (t, nav, _) = eh_lift_rig(true, log)
+  t.advance(300.0)
+  eh_lift_wheel(t, 0.0, 0.0, 5)
+  eh_lift_wheel(t, -4.0, 0.0, 1)
+  eh_check(wheel_back.v.sweep == .Theirs, "the tree's sweep deciding took it: \{eh_sweep(wheel_back.v.sweep)}")
+  for _ in 0..<4 {
+    eh_lift_wheel(t, -6.0, 0.5, 1)
+  }
+  eh_check(nav.mode == 0 && nav.depth() == 2, "back began under a sweep: mode=\{nav.mode} depth=\{nav.depth()}")
+  eh_check(log.length() > 0 && log[0] == "began -10" && log[1] == "moved -10", "sweep: \{log.join(" | ")}")
+  eh_lift_wheel(t, 0.0, 0.0, 2)
+  eh_check(log[log.length() - 1] == "ended -750 true", "lifted: \{log.join(" | ")}")
+  eh_lift_wheel(t, -12.0, 0.0, 3)
+  eh_check(nav.mode == 0 && nav.depth() == 2 && log.length() == 6, "momentum spent: mode=\{nav.mode} \{log.join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "view_wheel phase: fingers set down (5), moving (1) and lifted (2) said as wheel_touch, wheel_fingers, wheel_lift" {
+  let seen : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.size(400.0, 300.0).on_wheel_moves(fn(w : view::Wheel) -> Bool {
+        seen.push(w.mods)
+        false
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0)
+  t.advance(300.0)
+  for p in [(5, 0.0), (1, 12.0), (2, 0.0), (3, 8.0)] {
+    t.advance(8.0)
+    t.wheel_phase(200.0, 150.0, p.1, p.0)
+  }
+  eh_check(seen.length() == 4, "told \{seen.length()} of 4")
+  eh_check(seen[0] == view::wheel_touch, "5: \{seen[0]}")
+  eh_check(seen[1] == view::wheel_fingers, "1: \{seen[1]}")
+  eh_check(seen[2] == view::wheel_lift, "2: \{seen[2]}")
+  eh_check(seen[3] == view::wheel_momentum, "3: \{seen[3]}")
+  t.dispose()
+}
+
+///|
+test "on_wheel_sweep: the window no longer in front calls off the sweep under way, told once" {
+  let log : Array[String] = []
+  let (t, _, _) = eh_lift_rig(true, log)
+  t.advance(300.0)
+  eh_lift_wheel(t, 0.0, 0.0, 5)
+  eh_lift_wheel(t, -12.0, 0.0, 1)
+  eh_check(log.join(" | ") == "began -12 | moved -12", "begun: \{log.join(" | ")}")
+  t.app_state(true, false)
+  t.advance(150.0)
+  t.draw()
+  eh_check(log.join(" | ") == "began -12 | moved -12 | ended 0 false", "app behind: \{log.join(" | ")}")
+  // (its lift come after: nothing more)
+  eh_lift_wheel(t, 0.0, 0.0, 2)
+  eh_check(log.length() == 3, "after: \{log.join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "on_wheel_sweep: the key window moving to another calls off that window's sweep, the other's kept" {
+  let logs : Array[Array[String]] = [[], []]
+  let pager = fn(root : view::View, log : Array[String]) {
+    root.box(fn(p : view::View) {
+      p
+      .over_xy(0.0, 0.0)
+      .size(300.0, 300.0)
+      .on_wheel_sweep(fn(_) { true }, fn(d, _) { log.push("moved \{d}") }, fn(v, lifted) {
+        log.push("ended \{v.round()} \{lifted}")
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+  let t = Tester::tree(fn(root : view::View) { pager(root, logs[0]) }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { pager(root, logs[1]) } })
+  let w1 = window_open_here("beside")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.advance(300.0)
+  finger_wheel(100.0, 100.0, -12.0, 0.0, 1)
+  t.in_window(w1, fn() { finger_wheel(100.0, 100.0, -12.0, 0.0, 1) })
+  eh_check(logs[0].join(" | ") == "moved -12" && logs[1].join(" | ") == "moved -12", "both begun: \{logs[0].join(" | ")} / \{logs[1].join(" | ")}")
+  // (the one beside the key window now: the first's called off, its own kept)
+  t.set_window_state(w1, true, true)
+  t.draw()
+  eh_check(logs[0].join(" | ") == "moved -12 | ended 0 false", "first: \{logs[0].join(" | ")}")
+  eh_check(logs[1].join(" | ") == "moved -12", "beside kept: \{logs[1].join(" | ")}")
+  window_close_here(w1)
+  t.dispose()
+}
+
+///|
+test "on_wheel_sweep: its lift and momentum under what the old frame put over the window are the sweep's" {
+  let log : Array[String] = []
+  let t = Tester::new(
+    fn(c) {
+      c.overlay("cover", fn() {
+        let id = c.id("cover")
+        c.box(id=id, left=0.0, top=0.0, w=.Px(100.0), h=.Px(40.0), taps=true, fn() { }) |> ignore
+        c.on_press(id, fn() { })
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=120.0,
+    tree=fn(root) {
+      root.box(fn(e) {
+        e
+        .over_xy(0.0, 0.0)
+        .size(200.0, 120.0)
+        .on_wheel_sweep(
+          fn(d) {
+            log.push("began \{d}")
+            true
+          },
+          fn(d, _) { log.push("moved \{d}") },
+          fn(v, lifted) { log.push("ended \{v.round()} \{lifted}") },
+        )
+        |> ignore
+      })
+    },
+  )
+  t.check_looks(false)
+  t.frame()
+  t.advance(8.0)
+  finger_wheel(150.0, 80.0, -12.0, 0.0, 1)
+  t.advance(8.0)
+  finger_wheel(50.0, 20.0, -6.0, 0.0, 1)
+  t.advance(8.0)
+  finger_wheel(50.0, 20.0, 0.0, 0.0, 2)
+  eh_check(log.join(" | ") == "began -12 | moved -12 | moved -6 | ended -750 true", "under the cover: \{log.join(" | ")}")
+  t.advance(8.0)
+  finger_wheel(50.0, 20.0, -9.0, 0.0, 3)
+  eh_check(view::wheel_last.took_at >= 0 && log.length() == 4, "momentum the spent sweep's: \{log.join(" | ")}")
+  t.advance(150.0)
+  t.draw()
+  eh_check(log.length() == 4, "nothing more: \{log.join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "on_wheel_sweep: how fast it went by the samples' own times, not when they were handed on" {
+  let log : Array[String] = []
+  let (t, _, _) = eh_lift_rig(true, log)
+  t.advance(50.0)
+  let now = t.time()
+  for sample in [(now - 24.0, 0.0, 5), (now - 16.0, -12.0, 1), (now - 8.0, -8.0, 1), (now, 0.0, 2)] {
+    t.fake.event_at = sample.0
+    finger_wheel(200.0, 400.0, sample.1, 0.0, sample.2)
+  }
+  let timed = log.join(" | ")
+  log.clear()
+  t.fake.event_at = -1.0
+  for sample in [(0.0, 5), (-12.0, 1), (-8.0, 1), (0.0, 2)] {
+    finger_wheel(200.0, 400.0, sample.0, 0.0, sample.1)
+  }
+  let untimed = log.join(" | ")
+  t.dispose()
+  eh_check(timed == "began -12 | moved -12 | moved -8 | ended -1000 true", "timed: \{timed}")
+  eh_check(untimed == "began -12 | moved -12 | moved -8 | ended 0 true", "one moment: \{untimed}")
+}
+
+///|
+test "on_wheel_sweep: GTK's fingers (1, its stop 2) resting past still_ms go on, let go as they lift" {
+  let log : Array[String] = []
+  let (t, _, _) = eh_lift_rig(true, log)
+  eh_lift_wheel(t, -12.0, 0.0, 1)
+  t.advance(150.0)
+  t.draw()
+  eh_check(log.join(" | ") == "began -12 | moved -12", "rested: \{log.join(" | ")}")
+  eh_lift_wheel(t, -8.0, 0.0, 1)
+  eh_lift_wheel(t, 0.0, 0.0, 2)
+  eh_check(log.join(" | ") == "began -12 | moved -12 | moved -8 | ended -51 true", "lifted: \{log.join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "on_wheel_sweep: a Mac's touch, the window behind and back: the same fingers' moves and lift nobody's" {
+  let log : Array[String] = []
+  let (t, nav, _) = eh_lift_rig(true, log)
+  t.app_state(true, true)
+  eh_lift_wheel(t, 0.0, 0.0, 5)
+  eh_lift_wheel(t, -12.0, 0.0, 1)
+  t.app_state(true, false)
+  t.advance(150.0)
+  t.app_state(true, true)
+  eh_lift_wheel(t, -16.0, 0.0, 1)
+  eh_lift_wheel(t, 0.0, 0.0, 2)
+  eh_check(log.join(" | ") == "began -12 | moved -12 | ended 0 false", "same fingers: \{log.join(" | ")}")
+  eh_check(nav.mode == 0 && nav.depth() == 2, "back taken by the spent fingers: mode=\{nav.mode}")
+  // (set down anew: a sweep again)
+  eh_lift_wheel(t, 0.0, 0.0, 5)
+  eh_lift_wheel(t, -12.0, 0.0, 1)
+  eh_check(log.join(" | ") == "began -12 | moved -12 | ended 0 false | began -12 | moved -12", "anew: \{log.join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "on_wheel_sweep: GTK's fingers, the window behind and back: new fingers after the rest taken anew" {
+  let log : Array[String] = []
+  let (t, _, _) = eh_lift_rig(true, log)
+  t.app_state(true, true)
+  eh_lift_wheel(t, -12.0, 0.0, 1)
+  t.app_state(true, false)
+  t.advance(150.0)
+  t.app_state(true, true)
+  eh_lift_wheel(t, -16.0, 0.0, 1)
+  eh_check(log.join(" | ") == "began -12 | moved -12 | ended 0 false | began -16 | moved -16", "GTK: \{log.join(" | ")}")
+  t.dispose()
 }

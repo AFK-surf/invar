@@ -259,7 +259,7 @@ fn Tree::wheel_marks_now(self : Tree) -> Int {
   let mut w = 0
   for k in 0..<ws.length() {
     let id = ws[k]
-    guard self.alive_id(id) && self.nodes[id.at].input.extra.on_wheel is Some(_) else { continue }
+    guard self.alive_id(id) && (self.nodes[id.at].input.extra.on_wheel is Some(_) || self.wheel_sweep_has(id)) else { continue }
     { ws[w] = id }
     w = w + 1
     let mut i = id.at
