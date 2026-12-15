@@ -227,7 +227,7 @@ test "slot callbacks: watch changed and marked run while it follows, nothing kep
   w.read(fn() { s.get() }) |> ignore
   s.set(1)
   scb_check(log.contains("changed") && log.contains("marked"), "told: \{scb_join(log)}")
-  let o = g.watches[w.watch_id]
+  let o = g.watches[watch_live_id(w)]
   w.stop()
   scb_check(physical_equal(o.changed, no_node_cb) && physical_equal(o.marked, no_node_cb), "callbacks let go of")
   scb_check(physical_equal(o.ctx_enter, ctx_no_enter), "context let go of")

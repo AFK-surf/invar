@@ -54,10 +54,11 @@ test "ref: works inside signal_ref and signal_by without Eq impl" {
 test "watch: stopped watch releases captured reactive context" {
   register_reactive_context(fn() { fn() { fn() { () } } })
   let w = watch(fn() { () })
+  let wid = watch_live_id(w)
   let _ = w.read(fn() { 1 })
   w.stop()
   debug_assert(w.gone(), "watch is stopped")
-  debug_assert(physical_equal(g.watches[w.watch_id].ctx_enter, ctx_no_enter), "stopped watch slot must release captured context")
+  debug_assert(physical_equal(g.watches[wid].ctx_enter, ctx_no_enter), "stopped watch slot must release captured context")
 }
 
 test "computed: deferred disposal releases captured reactive context" {

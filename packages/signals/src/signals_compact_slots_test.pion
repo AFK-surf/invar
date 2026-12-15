@@ -1,6 +1,6 @@
 // The packed slot layouts of `system.pion`: `pack_i32_pair` halves never leak into each other, every `NodeSlot`,
-// `LinkSlot` and `WatchSlot` field reads back what was written to it alone, and `WatchSlot::set_by` shares
-// `no_watch_set_by` until it is told a cause.
+// `LinkSlot` and `WatchSlot` field reads back what was written to it alone, and a watch's causes are kept apart from
+// its slot (`GraphState::watch_causes`) only once it is told one.
 
 fn cs_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -201,51 +201,77 @@ test "compact slots: a computed retired by its lexical owner as it stops, then r
   cs_check(c.get() == 15, "a retired computed reads anew")
 }
 
-test "compact slots: a watch shares the empty set_by until told a cause, copies hand out" {
+test "compact slots: a watch holds no causes entry until told a cause, copies hand out" {
   let w = watch(fn() { () })
-  let own = g.watches[w.watch_id]
-  cs_check(physical_equal(own.set_by, no_watch_set_by), "made sharing the empty set_by")
+  let wid = watch_live_id(w)
+  let own = g.watches[wid]
+  cs_check(!own.has_causes() && !g.watch_causes.contains(wid), "made with no causes entry")
   cs_check(own.stale() && !own.gone() && !own.resting(), "made stale")
   let s = signal(0)
-  // (nothing set while it reads: the shared one kept)
+  // (nothing set while it reads: still no entry)
   w.read(fn() { s.get() }) |> ignore
-  cs_check(physical_equal(own.set_by, no_watch_set_by) && !own.stale(), "read with no cause keeps it shared")
+  cs_check(!own.has_causes() && !own.stale(), "read with no cause makes no entry")
   let out = w.set_as_read()
-  cs_check(out.is_empty() && !physical_equal(out, no_watch_set_by), "an empty copy, never the shared one")
+  cs_check(out.is_empty(), "an empty array")
   out.push("caller writes")
-  cs_check(no_watch_set_by.is_empty(), "writing what it handed out leaves the shared one empty")
-  // (set while it reads: the cause copied onto an array of its own)
+  cs_check(w.set_as_read().is_empty(), "writing what it handed out leaves the watch alone")
+  // (set while it reads: the cause kept in an entry of its own)
   w.read(fn() {
     if s.get() == 0 {
       s.set(1, loc="cause-a")
     }
   })
-  cs_check(!physical_equal(own.set_by, no_watch_set_by) && own.set_by == ["cause-a"], "told its cause")
-  cs_check(no_watch_set_by.is_empty(), "the shared one untouched")
+  cs_check(own.has_causes() && watch_causes_of(wid).set_by == ["cause-a"], "told its cause")
   let got = w.set_as_read()
-  cs_check(got == ["cause-a"] && !physical_equal(got, own.set_by), "a copy of its causes")
+  cs_check(got == ["cause-a"] && !physical_equal(got, watch_causes_of(wid).set_by), "a copy of its causes")
   got.push("x")
-  cs_check(own.set_by == ["cause-a"], "writing the copy leaves the watch alone")
-  // (read again with no cause: its own array emptied, kept)
+  cs_check(watch_causes_of(wid).set_by == ["cause-a"], "writing the copy leaves the watch alone")
+  // (read again with no cause: its entry emptied, kept)
   w.read(fn() { s.get() }) |> ignore
-  cs_check(own.set_by.is_empty() && !physical_equal(own.set_by, no_watch_set_by), "cleared, its own kept")
+  cs_check(own.has_causes() && watch_causes_of(wid).set_by.is_empty(), "cleared, its entry kept")
   cs_check(w.set_as_read().is_empty(), "nothing set as read")
-  // (stopped: handed back for the shared one; made again on the same slot: still shared)
-  let wid = w.watch_id
+  // (stopped: its entry let go of; made again on the same slot: none)
   let wgen = own.gen()
   w.stop()
-  cs_check(physical_equal(own.set_by, no_watch_set_by) && own.gone(), "stopping hands it back")
+  cs_check(!own.has_causes() && !g.watch_causes.contains(wid) && own.gone(), "stopping lets its entry go")
   let w2 = watch(fn() { () })
-  cs_check(w2.watch_id == wid && own.gen() == wgen + 1, "the slot made again")
-  cs_check(physical_equal(own.set_by, no_watch_set_by), "made again sharing the empty set_by")
+  cs_check(watch_live_id(w2) == wid && own.gen() == wgen + 1, "the slot made again")
+  cs_check(!own.has_causes() && !g.watch_causes.contains(wid), "made again with no entry")
   cs_check(own.stale() && !own.gone() && !own.resting(), "made again stale, not gone")
   w2.stop()
-  cs_check(no_watch_set_by.is_empty(), "the shared one still empty")
 }
 
-test "compact slots: WatchSlot gen, stale, gone and resting read back alone" {
+test "compact slots: marked_by kept in the causes entry, none made for no cause, let go as the slot is made again" {
+  let s = signal(0)
   let w = watch(fn() { () })
-  let o = g.watches[w.watch_id]
+  let wid = watch_live_id(w)
+  let own = g.watches[wid]
+  w.read(fn() { s.get() }) |> ignore
+  // (set with no cause: nothing written, no entry)
+  s.set(1)
+  cs_check(!own.has_causes() && watch_marked_by(wid) == "", "no cause: no entry")
+  w.read(fn() { s.get() }) |> ignore
+  // (marked by a cause: written in an entry, read back)
+  batch(fn() {
+    s.set(2, loc="cause-b")
+    cs_check(own.has_causes() && watch_marked_by(wid) == "cause-b", "marked_by kept: \{watch_marked_by(wid)}")
+  })
+  // (told: cleared, the entry kept)
+  cs_check(own.has_causes() && watch_marked_by(wid) == "", "told: marked_by cleared")
+  // (written by hand on a slot let go: the entry dropped as the slot is made again)
+  watch_set_marked_by(wid, "x")
+  let wgen = own.gen()
+  w.stop()
+  cs_check(!own.has_causes() && !g.watch_causes.contains(wid), "stopped: let go of")
+  let w2 = watch(fn() { () })
+  cs_check(watch_live_id(w2) == wid && own.gen() == wgen + 1 && !own.has_causes(), "made again with none")
+  w2.stop()
+}
+
+test "compact slots: WatchSlot gen, stale, gone, resting, has_causes and use_event read back alone" {
+  let w = watch(fn() { () })
+  let wid = watch_live_id(w)
+  let o = g.watches[wid]
   let gen = o.gen()
   o.set_stale(false)
   o.set_gone(true)
@@ -257,15 +283,21 @@ test "compact slots: WatchSlot gen, stale, gone and resting read back alone" {
   o.set_resting(false)
   cs_check(o.stale() && !o.gone() && !o.resting() && o.gen() == gen, "stale alone")
   cs_check(!o.has_marked() && physical_equal(o.marked, no_node_cb), "made with nothing marked")
+  cs_check(!o.use_event() && physical_equal(o.on_event, no_watch_event) && !o.has_causes(), "made with no event")
   w.on_marked(fn() { () })
   cs_check(o.has_marked() && !physical_equal(o.marked, no_node_cb) && o.stale() && o.gen() == gen, "has_marked alone")
   o.gen_flags = o.gen_flags & bit_not64(watch_has_marked)
   cs_check(!o.has_marked() && o.stale() && !o.gone() && o.gen() == gen, "has_marked cleared alone")
+  o.gen_flags = o.gen_flags | watch_has_causes
+  cs_check(o.has_causes() && !o.use_event() && !o.has_marked() && o.stale() && o.gen() == gen, "has_causes alone")
+  o.gen_flags = (o.gen_flags & bit_not64(watch_has_causes)) | watch_use_event
+  cs_check(o.use_event() && !o.has_causes() && !o.has_marked() && o.stale() && o.gen() == gen, "use_event alone")
+  o.gen_flags = o.gen_flags & bit_not64(watch_use_event)
   w.on_marked(fn() { () })
   w.stop()
   cs_check(!o.has_marked() && physical_equal(o.marked, no_node_cb) && o.gone(), "stopped: nothing marked")
   let w2 = watch(fn() { () })
-  cs_check(w2.watch_id == w.watch_id && !o.has_marked() && !o.gone(), "made again with nothing marked")
+  cs_check(watch_live_id(w2) == wid && !o.has_marked() && !o.gone(), "made again with nothing marked")
   w2.stop()
 }
 
@@ -277,7 +309,7 @@ fn cs_broadcast(st : SignalState[Int]) -> Bool {
   (st.meta & signal_broadcast) != 0L
 }
 
-test "compact slots: NodeSlot 7 fields (80 B), WatchSlot 6 (80 B), SignalState 5 (64 B), no Option boxed in them" {
+test "compact slots: NodeSlot 7 fields (80 B), WatchSlot 5 (64 B), Watch 1 (32 B), SignalState 5 (64 B), no Option boxed" {
   // (spelled out whole: a field added or taken away fails to build here, as it moves the slab)
   let n = NodeSlot::{
     gen_watch: 1L,
@@ -293,11 +325,14 @@ test "compact slots: NodeSlot 7 fields (80 B), WatchSlot 6 (80 B), SignalState 5
     gen_flags: 1L,
     changed: no_node_cb,
     marked: no_node_cb,
-    marked_by: "",
-    set_by: no_watch_set_by,
+    on_event: no_watch_event,
     ctx_enter: ctx_no_enter,
   }
-  cs_check(w.gen() == 1 && physical_equal(w.changed, w.marked), "a WatchSlot of 6")
+  cs_check(w.gen() == 1 && physical_equal(w.changed, w.marked), "a WatchSlot of 5")
+  let h = Watch::{ id_gen: pack_i32_pair(3, 7) }
+  cs_check(h.node_id() == 3 && h.node_gen() == 7 && !h.is_none(), "a Watch of 1: node and gen apart")
+  let hn = Watch::{ id_gen: pack_i32_pair(-1, 7) }
+  cs_check(hn.is_none() && Watch::none().is_none() && physical_equal(Watch::none(), Watch::none()), "none shared")
   let s : SignalState[Int] = SignalState::{
     current: 1,
     pending: 1,

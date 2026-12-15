@@ -35,10 +35,10 @@ test "bound nodelife compact: Bound and NodeLife are seven fields each (a litera
     told_at: -1.0,
     answered_at: -1.0,
     moved: [],
-    watch: Option::None,
+    watch: signals::Watch::none(),
     run: fn() { },
   }
-  debug_assert(b.at() == -1 && b.pointer_pass() == -1 && b.flags == 0, "bound literal")
+  debug_assert(b.at() == -1 && b.pointer_pass() == -1 && b.flags == 0 && b.watch.is_none(), "bound literal, its watch bare")
   let l : NodeLife = NodeLife::{
     meta: node_life_meta_new,
     prop0_stop: bound_once_stop,

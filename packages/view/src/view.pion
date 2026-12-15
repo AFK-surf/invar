@@ -903,7 +903,8 @@ pub struct Bound {
   priv mut told_at : Double
   priv mut answered_at : Double
   priv mut moved : Array[Int]
-  priv mut watch : Option[signals::Watch]
+  // (`signals::Watch::none()` before it is made and once let go: no Option boxed per binding)
+  priv mut watch : signals::Watch
   priv mut run : () -> Unit
 }
 
@@ -924,7 +925,7 @@ fn Bound::live_at(at : Int, moves_hits : Bool, may_draw : Bool) -> Bound {
     told_at: -1.0,
     answered_at: -1.0,
     moved: empty_transition_scopes,
-    watch: Option::None,
+    watch: signals::Watch::none(),
     run: bound_runs_not,
   }
 }
@@ -3890,62 +3891,75 @@ fn Tree::room_some(self : Tree) -> Option[signals::Signal[(Double, Double)]] {
 }
 
 ///|
-/// Initialize `b.watch` with non-generic `notify` and `on_marked` closures so generic `Tree::queued[T]` and
-/// `View::bind[T]` do not monomorphize these closures per `T`.
+/// What a binding's watch does as what it read is told changed (Tree::bound_init): queued for the next frame.
+fn Tree::bound_on_changed(self : Tree, b : Bound) -> Unit {
+  if b.live() && !b.queued() {
+    self.pointer_binding_changed(b)
+    b.set_queued(true)
+    // (when what it read was told changed: its cause's moment, whatever frame works it out)
+    b.told_at = if self.handing {
+      // (what the hand worked out again tells, of the moment it was worked out at: Tree::hand_now)
+      self.hand_at
+    } else {
+      match self.time {
+        Some(f) => f()
+        Option::None => self.logic
+      }
+    }
+    b.set_by_clock(self.ticking || self.laying || self.handing)
+    self.bindings_due.push(b)
+    self.marked()
+    // (where things stand once the change that told it is told whole, a frame drawn after or none: placed then, where
+    // something asks, View::laid_before_causes)
+    self.settle_after_change(b.told_at)
+  }
+}
+
+///|
+/// What a binding's watch does as it is marked (Tree::bound_init): what it is marked within kept, pulled where asked.
+fn Tree::bound_on_marked(self : Tree, b : Bound) -> Unit {
+  let told = if b.live() { transition_marked() } else { empty_transition_scopes }
+  if !told.is_empty() {
+    b.moved = collections::arr_concat(b.moved, told)
+  } else if !self.standing && !self.laying {
+    self.unsettled_clean = false
+  }
+  // (marked as an answer writes what it read: what it sets as it runs is the answer's)
+  // (or, where only a transition moves its node, outside one, by no clock: its change at once, transition.pion)
+  if b.live() &&
+  (answering_now() ||
+    (b.at() >= 0 && !(self.ticking || (self.laying && !self.settling_unsettled) || self.handing) && !self.transition_gate(b.at()))) {
+    b.set_answered(true)
+    b.answered_at = -1.0
+  }
+  if b.live() && answering_depth.v > 0 && answer_held.v.is_empty() {
+    self.answer_unsettled = true
+  }
+  if b.live() && !b.marked() {
+    if !b.queued() {
+      b.set_by_clock(self.ticking || self.laying || self.handing)
+    }
+    b.set_marked(true)
+    self.pulls_marked.push(b)
+  }
+}
+
+///|
+/// Initialize `b.watch` with one non-generic closure told both its changes and its marks (`signals::watch_events`),
+/// so generic `Tree::queued[T]` and `View::bind[T]` do not monomorphize it per `T`, one closure a binding, not two.
 fn Tree::bound_init(self : Tree, b : Bound) -> signals::Watch {
   // bind watch inside owner tree room scope
   let room_at_make = current_tree_room_ref.v
   current_tree_room_ref.v = self.room_some()
-  let w = signals::watch(fn() {
-    if b.live() && !b.queued() {
-      self.pointer_binding_changed(b)
-      b.set_queued(true)
-      // (when what it read was told changed: its cause's moment, whatever frame works it out)
-      b.told_at = if self.handing {
-        // (what the hand worked out again tells, of the moment it was worked out at: Tree::hand_now)
-        self.hand_at
-      } else {
-        match self.time {
-          Some(f) => f()
-          Option::None => self.logic
-        }
-      }
-      b.set_by_clock(self.ticking || self.laying || self.handing)
-      self.bindings_due.push(b)
-      self.marked()
-      // (where things stand once the change that told it is told whole, a frame drawn after or none: placed then, where
-      // something asks, View::laid_before_causes)
-      self.settle_after_change(b.told_at)
+  let w = signals::watch_events(fn(marked) {
+    if marked {
+      self.bound_on_marked(b)
+    } else {
+      self.bound_on_changed(b)
     }
   })
   current_tree_room_ref.v = room_at_make
-  w.on_marked(fn() {
-    let told = if b.live() { transition_marked() } else { empty_transition_scopes }
-    if !told.is_empty() {
-      b.moved = collections::arr_concat(b.moved, told)
-    } else if !self.standing && !self.laying {
-      self.unsettled_clean = false
-    }
-    // (marked as an answer writes what it read: what it sets as it runs is the answer's)
-    // (or, where only a transition moves its node, outside one, by no clock: its change at once, transition.pion)
-    if b.live() &&
-    (answering_now() ||
-      (b.at() >= 0 && !(self.ticking || (self.laying && !self.settling_unsettled) || self.handing) && !self.transition_gate(b.at()))) {
-      b.set_answered(true)
-      b.answered_at = -1.0
-    }
-    if b.live() && answering_depth.v > 0 && answer_held.v.is_empty() {
-      self.answer_unsettled = true
-    }
-    if b.live() && !b.marked() {
-      if !b.queued() {
-        b.set_by_clock(self.ticking || self.laying || self.handing)
-      }
-      b.set_marked(true)
-      self.pulls_marked.push(b)
-    }
-  })
-  b.watch = Some(w)
+  b.watch = w
   w
 }
 
@@ -3956,13 +3970,11 @@ fn Tree::bound_stop_fn(self : Tree, b : Bound) -> () -> Unit {
     if b.live() {
       b.set_live(false)
       b.run = bound_runs_not
-      match b.watch {
-        Some(w) => {
-          b.watch = Option::None
-          self.bindings = self.bindings - 1
-          w.stop()
-        }
-        Option::None => ()
+      let w = b.watch
+      if !w.is_none() {
+        b.watch = signals::Watch::none()
+        self.bindings = self.bindings - 1
+        w.stop()
       }
     }
   }
@@ -4084,17 +4096,15 @@ fn Tree::pull(self : Tree) -> Unit {
     self.pulls_marked.clear()
     ()
     for b in marked {
-      match b.watch {
-        Some(w) if b.live() && b.marked() => {
-          self.work.pulled = self.work.pulled + 1
-          if w.changed_now() {
-            (b.run)()
-          } else {
-            b.set_marked(false)
-            b.moved = empty_transition_scopes
-          }
+      let w = b.watch
+      if !w.is_none() && b.live() && b.marked() {
+        self.work.pulled = self.work.pulled + 1
+        if w.changed_now() {
+          (b.run)()
+        } else {
+          b.set_marked(false)
+          b.moved = empty_transition_scopes
         }
-        _ => ()
       }
     }
   }
@@ -4115,16 +4125,19 @@ struct StructuredVal[T] {
 }
 
 // A structure's binding (Tree::structured_by) in one 80 B slab (seven words): what it reads and does and the tree it is
-// of kept here, its four yes/no states in one word, so each callback it hangs on its watch captures this alone.
+// of kept here, its four yes/no states in one word, so the one callback it hangs on its watch captures this alone. Its
+// watch bare (`signals::Watch::none()` once stopped: no Option boxed); the node of a View::reacts it does `then` as
+// (`react_at`, -1 for none, and `react_gen`) packed beside `flags` and `last`, so no closure wraps `then` for it.
 struct StructuredState {
   tree : Tree
   mut read : () -> Int
   mut then : (Int) -> Unit
-  mut watch : Option[signals::Watch]
+  mut watch : signals::Watch
   mut moved : Array[Int]
-  mut last : Int
-  // bit 0 live, bit 1 has_last, bit 2 queued, bit 3 draws
-  mut flags : Int
+  // low half: last (what `read` came out as last); high half: react_gen
+  mut last_gen : Int64
+  // low half: flags (bit 0 live, bit 1 has_last, bit 2 queued, bit 3 draws); high half: react_at
+  mut flags_at : Int64
 }
 
 let structured_live : Int = 1
@@ -4144,16 +4157,62 @@ fn structured_then_none(_v : Int) -> Unit {
   ()
 }
 
+fn StructuredState::flags(self : StructuredState) -> Int {
+  unpack_lo(self.flags_at)
+}
+
+fn StructuredState::set_flags(self : StructuredState, v : Int) -> Unit {
+  self.flags_at = pack_set_lo(self.flags_at, v)
+}
+
 fn StructuredState::flag(self : StructuredState, f : Int) -> Bool {
-  (self.flags & f) != 0
+  (self.flags() & f) != 0
 }
 
 fn StructuredState::set_flag(self : StructuredState, f : Int, on : Bool) -> Unit {
-  self.flags = if on { self.flags | f } else { self.flags & (-1 ^ f) }
+  let flags = self.flags()
+  self.set_flags(if on { flags | f } else { flags & (-1 ^ f) })
 }
 
 fn StructuredState::live(self : StructuredState) -> Bool {
-  (self.flags & structured_live) != 0
+  (self.flags() & structured_live) != 0
+}
+
+fn StructuredState::last(self : StructuredState) -> Int {
+  unpack_lo(self.last_gen)
+}
+
+fn StructuredState::set_last(self : StructuredState, v : Int) -> Unit {
+  self.last_gen = pack_set_lo(self.last_gen, v)
+}
+
+///|
+/// The node of the View::reacts it does `then` as (-1 for none: `then` done bare).
+fn StructuredState::react_at(self : StructuredState) -> Int {
+  unpack_hi(self.flags_at)
+}
+
+fn StructuredState::react_gen(self : StructuredState) -> Int {
+  unpack_hi(self.last_gen)
+}
+
+///|
+/// `then` (its `then` as the change was read: one stopped meanwhile does what it did) done with `v`: bare, or for a
+/// View::reacts as that node's, as View::reacts would wrap it (in the window acted in, owned by its node's scope, held
+/// as its answer where one is): no closure made per reaction for it.
+fn StructuredState::invoke_then(self : StructuredState, then : (Int) -> Unit, v : Int) -> Unit {
+  let at = self.react_at()
+  if at < 0 {
+    then(v)
+    return
+  }
+  // (each closure capturing `self` for its tree and node, not each of them: as small as the wrapper's were)
+  let st = self
+  run_in_window_action_hook(fn() {
+    View::{ tree: st.tree, at: st.react_at(), gen: st.react_gen() }.owning(fn() {
+      st.tree.with_answer_held(st.react_at(), fn() { then(v) })
+    })
+  })
 }
 
 ///|
@@ -4163,7 +4222,15 @@ fn StructuredState::live(self : StructuredState) -> Bool {
 /// by that moment let go first. Layout, words and paint of what it makes wait for the frame. Run now with the target
 /// it starts at, unless not `at_start` (as of its changes alone). What stops it.
 /// A frame asked for each change, unless not `draws` (what it sets draws nothing: a pointer's shape, View::cursor).
-fn Tree::structured[T : Eq](self : Tree, read : () -> T, then : (T) -> Unit, at_start? : Bool, draws? : Bool) -> () -> Unit {
+fn Tree::structured[T : Eq](
+  self : Tree,
+  read : () -> T,
+  then : (T) -> Unit,
+  at_start? : Bool,
+  draws? : Bool,
+  react_at~ : Int = -1,
+  react_gen~ : Int = 0,
+) -> () -> Unit {
   let at_start = at_start.unwrap_or(true)
   let draws = draws.unwrap_or(true)
 
@@ -4185,7 +4252,7 @@ fn Tree::structured[T : Eq](self : Tree, read : () -> T, then : (T) -> Unit, at_
   }, fn(_) {
     guard cell.last is Some(v) else { return }
     then(v)
-  }, at_start=at_start, draws=draws)
+  }, at_start=at_start, draws=draws, react_at=react_at, react_gen=react_gen)
 }
 
 ///|
@@ -4194,25 +4261,26 @@ fn Tree::structured[T : Eq](self : Tree, read : () -> T, then : (T) -> Unit, at_
 fn StructuredState::settle(self : StructuredState) -> Unit {
   let st = self
   st.set_flag(structured_queued, false)
-  guard st.live() && st.watch is Some(w) else { return }
+  let w = st.watch
+  guard st.live() && !w.is_none() else { return }
   let tree = st.tree
   guard !tree.gone else { return }
   tree.at_cause(fn() {
     guard st.live() else { return false }
     let prev_room = current_tree_room_ref.v
-    current_tree_room_ref.v = Some(tree.room)
+    current_tree_room_ref.v = tree.room_some()
     let v = w.read(st.read)
     // (settled as an answer: what it was marked within is done with)
     st.moved = empty_transition_scopes
-    let out = if !st.flag(structured_has_last) || st.last != v {
+    let out = if !st.flag(structured_has_last) || st.last() != v {
       st.set_flag(structured_has_last, true)
-      st.last = v
+      st.set_last(v)
       if st.live() {
         let then = st.then
         tree.structure_done(fn() {
           let was = answered.v
           answered.v = true
-          w.in_context(fn() { then(v) })
+          w.in_context(fn() { st.invoke_then(then, v) })
           answered.v = was
         })
       }
@@ -4229,7 +4297,8 @@ fn StructuredState::settle(self : StructuredState) -> Unit {
 /// What its watch does as what it read is told changed (Tree::structured_by).
 fn StructuredState::on_changed(self : StructuredState) -> Unit {
   let st = self
-  guard st.live() && st.watch is Some(w) else { return }
+  let w = st.watch
+  guard st.live() && !w.is_none() else { return }
   let tree = st.tree
   // (the tree let go, or being so (Tree::dispose: what its nodes' going writes tells the watches of those not let go
   // yet): nothing more made in it. What one made then was held by a node already gone, so never let go, its
@@ -4243,20 +4312,20 @@ fn StructuredState::on_changed(self : StructuredState) -> Unit {
     // (still bound once what was due by then is settled: one let go then reads nothing more, follows nothing again)
     guard st.live() else { return false }
     let prev_room = current_tree_room_ref.v
-    current_tree_room_ref.v = Some(tree.room)
+    current_tree_room_ref.v = tree.room_some()
     let v = w.read(st.read)
     // (what this read was marked within is its own, whether it changes what is made or not: never left for a later run)
     let scopes = st.moved
     st.moved = empty_transition_scopes
-    let out = if !st.flag(structured_has_last) || st.last != v {
+    let out = if !st.flag(structured_has_last) || st.last() != v {
       st.set_flag(structured_has_last, true)
-      st.last = v
+      st.set_last(v)
       if st.live() {
         let then = st.then
         tree.structure_done(fn() {
           let was = answered.v
           answered.v = was || quiet
-          transition_again(scopes, fn() { w.in_context(fn() { then(v) }) })
+          transition_again(scopes, fn() { w.in_context(fn() { st.invoke_then(then, v) }) })
           answered.v = was
         })
       }
@@ -4299,41 +4368,53 @@ fn StructuredState::stop(self : StructuredState) -> Unit {
   let st = self
   st.set_flag(structured_live, false)
   let w = st.watch
-  st.watch = Option::None
+  st.watch = signals::Watch::none()
   st.read = structured_read_none
   st.then = structured_then_none
-  match w {
-    Some(w) => w.stop()
-    Option::None => ()
+  if !w.is_none() {
+    w.stop()
   }
 }
 
 ///|
 /// Tree::structured's work, of what is read counted by its changes
-fn Tree::structured_by(self : Tree, read : () -> Int, then : (Int) -> Unit, at_start~ : Bool, draws~ : Bool) -> () -> Unit {
+fn Tree::structured_by(
+  self : Tree,
+  read : () -> Int,
+  then : (Int) -> Unit,
+  at_start~ : Bool,
+  draws~ : Bool,
+  react_at~ : Int = -1,
+  react_gen~ : Int = 0,
+) -> () -> Unit {
   let st : StructuredState = StructuredState::{
     tree: self,
     read: read,
     then: then,
-    watch: Option::None,
+    watch: signals::Watch::none(),
     moved: empty_transition_scopes,
-    last: 0,
-    flags: structured_live | (if draws { structured_draws } else { 0 }),
+    last_gen: pack_i32_pair(0, react_gen),
+    flags_at: pack_i32_pair(structured_live | (if draws { structured_draws } else { 0 }), react_at),
   }
   // bind structured_by watch & callbacks inside owner tree room scope
   let room_at_make = current_tree_room_ref.v
-  current_tree_room_ref.v = Some(self.room)
-  let w = signals::watch(fn() { st.on_changed() })
+  current_tree_room_ref.v = self.room_some()
+  // (one closure told both its changes and its marks: marked as it is told by an answer, settled as that ends)
+  let w = signals::watch_events(fn(marked) {
+    if marked {
+      st.on_marked()
+    } else {
+      st.on_changed()
+    }
+  })
   current_tree_room_ref.v = room_at_make
-  st.watch = Some(w)
-  // (marked as it is told by an answer: settled as that ends; closure created lazily only when marked during an answer)
-  w.on_marked(fn() { st.on_marked() })
+  st.watch = w
   let prev_room_init = current_tree_room_ref.v
-  current_tree_room_ref.v = Some(self.room)
+  current_tree_room_ref.v = self.room_some()
   let v = w.read(read)
   current_tree_room_ref.v = prev_room_init
   st.set_flag(structured_has_last, true)
-  st.last = v
+  st.set_last(v)
   let stop = fn() { st.stop() }
   if !at_start {
     return stop
@@ -4344,8 +4425,8 @@ fn Tree::structured_by(self : Tree, read : () -> Int, then : (Int) -> Unit, at_s
   cause_open.v += 1
   signals::start_batch()
   let prev_room_start = current_tree_room_ref.v
-  current_tree_room_ref.v = Some(self.room)
-  self.structure_done(fn() { w.in_context(fn() { then(v) }) })
+  current_tree_room_ref.v = self.room_some()
+  self.structure_done(fn() { w.in_context(fn() { st.invoke_then(then, v) }) })
   current_tree_room_ref.v = prev_room_start
   signals::end_batch()
   cause_open.v -= 1
@@ -8594,7 +8675,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
         self.alone_pass = self.alone_pass + 1
       }
       let prev_room = current_tree_room_ref.v
-      current_tree_room_ref.v = Some(self.room)
+      current_tree_room_ref.v = self.room_some()
       let g = flex::computes() + 1
       self.alone_laid_out()
       if !self.nodes[0].is_live() {
@@ -23599,7 +23680,9 @@ pub fn View::reacts[T : Eq](self : View, read : () -> T, f : (T) -> Unit, at_sta
   // (made, and done each time, owned by the node's scope: what it makes let go with the node, its watch none of what
   // was running as it was said, whose running again would let it go)
   self.owning(fn() {
-    let stop = self.tree.structured(read, fn(v) { run_in_window_action_hook(fn() { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }) }, at_start=at_start)
+    // (done as the node's, in the window acted in, held as its answer where one is: StructuredState::invoke_then, no
+    // closure wrapping `f` for it)
+    let stop = self.tree.structured(read, f, at_start=at_start, react_at=self.at, react_gen=self.gen)
     self.owns(stop) |> ignore
   })
 }
@@ -23612,7 +23695,9 @@ pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, 
   let at_start = at_start.unwrap_or(true)
   let out : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   self.owning(fn() {
-    let stop = self.tree.structured(read, fn(v) { run_in_window_action_hook(fn() { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }) }, at_start=at_start)
+    // (done as the node's, in the window acted in, held as its answer where one is: StructuredState::invoke_then, no
+    // closure wrapping `f` for it)
+    let stop = self.tree.structured(read, f, at_start=at_start, react_at=self.at, react_gen=self.gen)
     let live = signals::ref_new(true)
     let unkeep = self.owns_while(fn() {
       if live.v {
@@ -24162,9 +24247,9 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
     self.point_bound is Some(b) &&
     self.point_follow is Some(f) &&
     b.live() &&
-    b.watch is Some(w) &&
-    !w.gone() &&
-    !w.resting() {
+    !b.watch.is_none() &&
+    !b.watch.gone() &&
+    !b.watch.resting() {
       self.point_said = self.point_said + 1
       self.point_found_none()
       self.points_hover = Option::None
@@ -24764,10 +24849,10 @@ fn Tree::point_kept_clean(self : Tree) -> Bool {
   match self.point_bound {
     Some(b) =>
     b.live() && !b.queued() && !b.marked() &&
-    (match b.watch {
-      Some(w) => !w.gone() && !w.is_stale() && !w.changed_as_read()
-      Option::None => false
-    })
+    !b.watch.is_none() &&
+    !b.watch.gone() &&
+    !b.watch.is_stale() &&
+    !b.watch.changed_as_read()
     Option::None => false
   }
 }
