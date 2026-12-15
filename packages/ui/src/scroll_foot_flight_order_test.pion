@@ -6,6 +6,7 @@ import "view"
 let foot_ink : Int64 = 0x1F2124FFL
 let send_ink : Int64 = 0x3E58F7FFL
 let tail_ink : Int64 = 0x3250DCFFL
+let capsule_ink : Int64 = 0x168B67FFL
 let viewer_ink : Int64 = 0xCC7733FFL
 
 fn foot_rect(t : Tester, ink : Int64) -> (Int, Double) {
@@ -42,7 +43,7 @@ struct FootCase {
   shown : signals::Signal[Bool]
 }
 
-fn foot_send(particle~ : Bool = false, box~ : Bool = false, flips~ : Bool = true, short~ : Bool = false, viewer~ : Bool = false, glide~ : Bool = false) -> FootCase {
+fn foot_send(particle~ : Bool = false, box~ : Bool = false, flips~ : Bool = true, short~ : Bool = false, viewer~ : Bool = false, glide~ : Bool = false, strip~ : Bool = false) -> FootCase {
   let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   let scroll = view::Scroll::list()
   let place : view::ListPlace[Int] = view::ListPlace::new()
@@ -63,9 +64,16 @@ fn foot_send(particle~ : Bool = false, box~ : Bool = false, flips~ : Bool = true
         foot=fn(f) {
           f.box(fn(gap) {
             gap.height(12.0)
+            if strip { gap.width(100.0).radius(6.0).ground(capsule_ink) }
             // Defer list placement until after the flight has claimed its row.
             if short { gap.hosted() }
           })
+          if strip {
+            f.box(fn(rail) {
+              rail.over(true, edges=(Option::None, Some(-240.0), Some(0.0), Option::None))
+              .width(4.0).height(240.0).ground(0x787878FFL)
+            })
+          }
           f.box(fn(comp) { comp.width(380.0).height(88.0).ground(foot_ink) })
         },
         fn(slot, k) {
@@ -144,16 +152,40 @@ test "scroll_foot: wheel lowers a send and its row during launch" {
 test "scroll_foot: sending from history keeps the launch above the foot during to_end" {
   let c = foot_send(glide=true)
   foot_order(c.t, true, 1)
-  let top = 400.0 - c.scroll.foot_hides_now()
+  let foot_box_top = 400.0 - c.scroll.foot_tall()
+  let hides_top = 400.0 - c.scroll.foot_hides_now()
   for _ in 0..<40 {
     c.t.frame(ms=16.0)
-    if foot_rect(c.t, tail_ink).1 <= top {
+    if foot_rect(c.t, send_ink).1 <= foot_box_top + 0.001 && foot_rect(c.t, tail_ink).1 <= hides_top + 0.001 {
       foot_order(c.t, false, 0)
       return
     }
     foot_order(c.t, true, 1)
   }
   abort("send did not clear the foot")
+}
+
+test "scroll_foot: a send clears the capsule strip without waiting for the side rail" {
+  let c = foot_send(glide=true, strip=true)
+  let foot_box_top = 400.0 - c.scroll.foot_tall()
+  let hides_top = 400.0 - c.scroll.foot_hides_now()
+  let mut crossed = false
+  for _ in 0..<40 {
+    let (bubble, body) = foot_rect(c.t, send_ink)
+    let capsule = foot_rect(c.t, capsule_ink).0
+    let tail = foot_rect(c.t, tail_ink).1
+    if body <= foot_box_top + 0.001 && tail <= hides_top + 0.001 {
+      debug_assert(crossed, "missed the strip with the tail clear")
+      debug_assert(bubble < capsule, "send still above capsule")
+      foot_order(c.t, false, 0)
+      return
+    }
+    if tail <= hides_top + 0.001 { crossed = true }
+    debug_assert(bubble > capsule, "send behind capsule at body \{body}, tail \{tail}")
+    foot_order(c.t, true, 1)
+    c.t.frame(ms=16.0)
+  }
+  abort("send did not clear the capsule strip")
 }
 
 test "scroll_foot: a wheel interrupting to_end lowers the launch on that frame" {
