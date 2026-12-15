@@ -131,6 +131,19 @@ test "make-delta of a nested tree lists files in byte order and applies back" {
   let _ = updater_sys::rm_rf(root)
 }
 
+// The applier's checks on a delta `make_delta_bytes` wrote: old size and digest (with no inflate ranges it covers the
+// raw input), made size, and every reconstructed byte.
+fn verify_made_delta(old : Bytes, new_data : Bytes, delta : Bytes) -> Result[String, String] {
+  match updater_pkg::apply_delta_bytes(old, delta, expected_made_size=new_data.length().to_int64()) {
+    Ok(made) => if made != new_data { return Err("the delta made reconstructs different bytes") }
+    Err(e) => return Err("the delta made does not apply back: " + e.to_string())
+  }
+  match updater_pkg::parse_delta_header(delta) {
+    Ok(h) => if h.inflate.length() == 0 { Ok(h.old_sha256) } else { Err("unexpected inflate ranges in generated delta") }
+    Err(e) => Err(e.to_string())
+  }
+}
+
 test "make-delta reports raw digests and rejects a changed base or a misplaced target byte" {
   let root = make_temp_root("delta-digests")
   let out = join_path(root, "checked.sfdelta")
@@ -143,6 +156,7 @@ test "make-delta reports raw digests and rejects a changed base or a misplaced t
       debug_assert(m.old_sha256 == crypto::sha256_hex(old), "raw old digest")
       debug_assert(m.new_sha256 == crypto::sha256_hex(target), "artifact digest")
       debug_assert(m.delta_sha256 == crypto::sha256_hex(delta), "written delta digest")
+      debug_assert(verify_made_delta(old, target, delta) == Ok(m.old_sha256), "delta applies back")
       debug_assert(verify_made_delta("abcd!".to_bytes(), target, delta).is_err(), "changed old bytes")
       debug_assert(verify_made_delta(old, "abcYX".to_bytes(), delta).is_err(), "same size, swapped bytes")
       debug_assert(verify_made_delta(old, "abcX".to_bytes(), delta).is_err(), "wrong target size")
