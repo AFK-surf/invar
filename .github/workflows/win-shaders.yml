@@ -117,12 +117,24 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     steps:
-      - name: Record job start & runner fingerprint
+      - name: Record job start, runner fingerprint & disable Defender real-time scan
         id: win-env
         shell: pwsh
         run: |
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
+          # compilers write and in every test .exe start. Exclude the build, cache and toolchain trees and turn the
+          # scan off; best effort, logged, never fails the job.
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
+            $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
+            'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ }
+          $excluded = 0
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; $excluded = $paths.Count } catch { Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          $rtp = try { if ((Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' } } catch { "unknown ($($_.Exception.Message))" }
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms"
           $os = if ($env:ImageOS) { $env:ImageOS } else { 'windows' }
           $ver = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
           $fp = ("$os-$ver" -replace '[^A-Za-z0-9._-]', '-')
@@ -513,6 +525,7 @@ jobs:
         # its tests too, so the next run is warm.
         if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.build.outputs.built == 'true'
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -917,11 +930,23 @@ jobs:
     env:
       PION_SHA: 7f48b0a8e9f928e2113240dda13ac2cf67b6d0f1
     steps:
-      - name: Record job start
+      - name: Record job start & disable Defender real-time scan
         shell: pwsh
         run: |
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
+          # compilers write and in every test .exe start. Exclude the build, cache and toolchain trees and turn the
+          # scan off; best effort, logged, never fails the job.
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
+            $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
+            'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ }
+          $excluded = 0
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; $excluded = $paths.Count } catch { Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          $rtp = try { if ((Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' } } catch { "unknown ($($_.Exception.Message))" }
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms"
 
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -1289,10 +1314,26 @@ jobs:
           Write-Host "WIN_UPDATER_E2E_CHAIN_B_OK (rolled back to 101, quarantined 102, reopened 101, user file preserved)"
           exit 0
 
+      - name: Check CAS save budget
+        # The save below is optional: a slow upload (88s on #49534955017) must not run a job whose tests all passed
+        # into the 180s cap. Save only with at least 65s left before the 170s mark (the save may take its full 60s).
+        id: embed-cas-budget
+        if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          rem=$(( JOB_START_EPOCH + 170 - $(date +%s) ))
+          if [ "$rem" -ge 65 ] && [ -n "$(ls -A "$RUNNER_TEMP/pion-cas" 2>/dev/null)" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Windows Pion CAS save: ${rem}s left before the 170s mark (need 65s) or CAS empty"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Save Windows Pion CAS cache
         id: embed-cas-save
-        if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' && steps.embed-cas-budget.outputs.ok == 'true'
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
