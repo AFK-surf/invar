@@ -1,0 +1,30 @@
+[package]
+name = "host_remote"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+hostapi = { path = "../hostapi" }
+ui = { path = "../ui" }
+
+[targets]
+"src/remote_test.pion" = ["macos"]
+"src/unsupported_test.pion" = ["linux", "windows", "ios", "android", "wasm"]
+"src/remote.pion" = ["macos"]
+"src/unsupported.pion" = ["linux", "windows", "ios", "android", "wasm"]
+
+[link.macos]
+c_sources = [
+  "../host/remote/iv_host.c",
+  "../host/remote/iv_mac.m",
+  "../host/wire/iv_wire.c",
+  "../host/native/apple_text.m",
+  "../host/compat/pion_mb_compat.c",
+  "native/remote.m",
+]
+cc_flags = ["-fobjc-arc", "-fno-autolink", "-fvisibility=hidden", "-O2", "-I../host/compat", "-I../host/native"]
+flags = ["-Wl,-dead_strip"]
+frameworks = ["Foundation", "AppKit", "CoreText", "CoreGraphics", "ImageIO", "CoreFoundation"]
+
+[link.test.macos]
+c_sources = ["tests/contract.m"]

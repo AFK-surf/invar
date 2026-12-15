@@ -1,0 +1,12 @@
+[package]
+name = "remote_guest"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+host_remote = { path = "../.." }
+hostapi = { path = "../../../hostapi" }
+signals = { path = "../../../signals" }
+ui = { path = "../../../ui" }
+view = { path = "../../../view" }
+paint = { path = "../../../paint" }

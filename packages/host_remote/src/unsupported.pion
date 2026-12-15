@@ -1,0 +1,2 @@
+pub fn available() -> Bool { false }
+pub fn install() -> Unit { () }

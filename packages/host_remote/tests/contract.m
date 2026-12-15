@@ -1,0 +1,58 @@
+#import <AppKit/AppKit.h>
+#include "../native/iv_remote.h"
+
+static iv_gpu_lease leases[10];
+static int count, wakes;
+static void wake(void *ctx) { ++wakes; }
+static int packet(void *ctx, const iv_gpu_lease *lease, const uint8_t *data, size_t size) {
+  if (count >= 10 || !size) return 0;
+  leases[count++] = *lease;
+  return 1;
+}
+
+int ivr_exercise(void) {
+  @autoreleasepool {
+    iv_remote_sink config = {sizeof(config), IV_WIRE_V1, NULL, wake, packet, NULL};
+    NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 80)];
+    void *p = (__bridge void *)parent;
+    if (iv_remote_configure(&config, 1) != IV_OK || iv_remote_attach(p, "First", 0) != 1) return 0;
+    double t = NSProcessInfo.processInfo.systemUptime * 1000;
+    for (int i = 0; i < IV_SLOTS; i++) {
+      iv_remote_request(1);
+      if (iv_remote_tick(t++) != IV_OK || count != i + 1 || leases[i].slot != i) return 0;
+    }
+    uint64_t ticket = iv_remote_request(1);
+    if (!ticket || iv_remote_tick(t++) != IV_OK || count != IV_SLOTS) return 0;
+    int before = wakes;
+    iv_remote_retire(&leases[0], IV_HIDDEN);
+    if (wakes == before || iv_remote_tick(t++) != IV_OK || count != IV_SLOTS + 1) return 0;
+    iv_remote_presented(&leases[0]);
+    if (iv_remote_take(1)) return 0;
+    iv_remote_presented(&leases[IV_SLOTS]);
+    if (iv_remote_take(1) != ticket || iv_remote_take(1)) return 0;
+    iv_remote_retire(&leases[1], IV_RELEASED);
+    iv_remote_retire(&leases[2], IV_RELEASED);
+    iv_remote_retire(&leases[IV_SLOTS], IV_RELEASED);
+    ticket = iv_remote_request(1);
+    if (iv_remote_tick(t++) != IV_OK) return 0;
+    iv_remote_invalidate(1);
+    if (iv_remote_tick(t++) != IV_OK || count != IV_SLOTS + 3) return 0;
+    iv_remote_retire(&leases[count - 2], IV_CANCELED);
+    iv_remote_presented(&leases[count - 1]);
+    if (iv_remote_take(1)) return 0;
+    iv_remote_retire(&leases[count - 1], IV_HIDDEN);
+    if (iv_remote_tick(t++) != IV_OK || count != IV_SLOTS + 4) return 0;
+    iv_remote_presented(&leases[count - 1]);
+    if (iv_remote_take(1) != ticket) return 0;
+    iv_remote_detach(1);
+    if (iv_remote_attach(p, "Again", 1) != 1 || iv_remote_attach(p, "Second", 0) != 2) return 0;
+    int at = count;
+    if (iv_remote_tick(t++) != IV_OK || count != at + 2 || leases[at].surface == leases[at + 1].surface) return 0;
+    iv_remote_detach(1);
+    iv_remote_retire(&leases[1], IV_CANCELED);
+    iv_remote_request(2);
+    if (iv_remote_tick(t++) != IV_OK || leases[count - 1].surface != 2) return 0;
+    iv_remote_detach(2);
+    return parent.subviews.count == 0;
+  }
+}

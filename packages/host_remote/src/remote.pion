@@ -1,0 +1,211 @@
+import "hostapi"
+import "ui"
+
+struct Callbacks {
+  mut frame : (Int, Double, Double, Double, Double) -> Unit
+  mut pointer : (Int, Int, Double, Double, Int) -> Unit
+  mut wheel : (Int, Double, Double, Double, Double, Int) -> Unit
+  mut key : (Int, Int, Int) -> Unit
+  mut text : (Int, Int, String, Int, Int) -> Unit
+  mut outside : (Int, Int, Int) -> Unit
+  mut state : (Int) -> Unit
+  mut started : Bool
+}
+
+let cb : Callbacks = Callbacks::{
+  frame: fn(_, _, _, _, _) { () },
+  pointer: fn(_, _, _, _, _) { () },
+  wheel: fn(_, _, _, _, _, _) { () },
+  key: fn(_, _, _) { () },
+  text: fn(_, _, _, _, _) { () },
+  outside: fn(_, _, _) { () },
+  state: fn(_) { () },
+  started: false,
+}
+
+extern "C" fn frame(id : Int, w : Double, h : Double, s : Double, t : Double) -> Unit = "ivr_frame" {
+  (cb.frame)(id, w, h, s, t)
+}
+
+extern "C" fn pointer(id : Int, k : Int, x : Double, y : Double, b : Int) -> Unit = "ivr_pointer" {
+  (cb.pointer)(id, k, x, y, b)
+}
+
+extern "C" fn wheel(id : Int, x : Double, y : Double, dx : Double, dy : Double, p : Int) -> Unit = "ivr_wheel" {
+  (cb.wheel)(id, x, y, dx, dy, p)
+}
+
+extern "C" fn key(id : Int, k : Int, m : Int) -> Unit = "ivr_key" { (cb.key)(id, k, m) }
+
+extern "C" fn text(id : Int, k : Int, p : Ptr, n : Int, a : Int, b : Int) -> Unit = "ivr_text" {
+  (cb.text)(id, k, if n > 0 { bytes_from_ptr(p, n).to_string() } else { "" }, a, b)
+}
+
+extern "C" fn outside(k : Int, id : Int, st : Int) -> Unit = "ivr_outside" { (cb.outside)(k, id, st) }
+extern "C" fn state(st : Int) -> Unit = "ivr_state" { (cb.state)(st) }
+
+pub fn available() -> Bool { true }
+
+pub extern "C" fn configure(sink : Ptr, epoch : Int64) -> Int = "iv_remote_configure"
+pub extern "C" fn restart(epoch : Int64) -> Int = "iv_remote_restart"
+pub extern "C" fn resize(id : Int, w : Double, h : Double, scale : Double) -> Int = "iv_remote_resize"
+pub extern "C" fn tick(now_ms : Double) -> Int = "iv_remote_tick"
+pub extern "C" fn request(id : Int) -> Int64 = "iv_remote_request"
+pub extern "C" fn take(id : Int) -> Int64 = "iv_remote_take"
+pub extern "C" fn cancel(id : Int, ticket : Int64) -> Unit = "iv_remote_cancel"
+pub extern "C" fn presented(lease : Ptr) -> Unit = "iv_remote_presented"
+pub extern "C" fn retire(lease : Ptr, outcome : Int) -> Unit = "iv_remote_retire"
+pub extern "C" fn invalidate(id : Int) -> Unit = "iv_remote_invalidate"
+pub extern "C" fn abort_frame(id : Int) -> Unit = "iv_remote_abort"
+
+extern "C" fn attach_native(parent : Ptr, clear : Int, flags : Int) -> Int = "ivr_attach"
+extern "C" fn detach(id : Int) -> Unit = "ivr_detach"
+extern "C" fn flags(id : Int, bits : Int) -> Unit = "iv_remote_flags"
+extern "C" fn surface_view(id : Int) -> Ptr = "iv_remote_view"
+extern "C" fn now() -> Double = "ivr_now"
+extern "C" fn wall() -> Double = "ivr_wall"
+extern "C" fn event_time() -> Double = "ivr_event_time"
+extern "C" fn mods() -> Int = "ivr_mods"
+extern "C" fn current() -> Int = "ivr_current"
+extern "C" fn window_state(id : Int) -> Int = "ivr_window_state"
+extern "C" fn request_all() -> Unit = "ivr_request_all"
+extern "C" fn request_here() -> Unit = "ivr_request_here"
+extern "C" fn wake_ptr() -> Ptr = "ivr_wake_ptr"
+extern "C" fn wake_after(ms : Double) -> Unit = "ivr_wake_after"
+extern "C" fn dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "ivr_dirty"
+extern "C" fn present(p : Ptr, n : Int, r : Double, g : Double, b : Double) -> Unit = "ivr_present"
+extern "C" fn groups_here() -> Int = "mb_host_groups_here"
+extern "C" fn group_set(id : Int, p : Ptr, moves : Ptr, n : Int) -> Unit = "mb_host_group_set"
+extern "C" fn group_drop(id : Int) -> Unit = "mb_host_group_drop"
+extern "C" fn ime(on : Int, x : Double, y : Double, w : Double, h : Double, p : Ptr, n : Int, a : Int, b : Int) -> Unit = "ivr_ime"
+extern "C" fn ax_enabled() -> Int = "ivr_ax_enabled"
+extern "C" fn ax_tree(p : Ptr, n : Int) -> Unit = "ivr_ax_tree"
+extern "C" fn ax_count() -> Int = "ivr_ax_count"
+extern "C" fn ax_next() -> Ptr = "ivr_ax_next"
+extern "C" fn image_load(p : Ptr, n : Int, max_px : Int) -> Int = "ivr_image_load"
+extern "C" fn image_info(id : Int, p : Ptr) -> Int = "ivr_image_info"
+extern "C" fn image_free(id : Int) -> Unit = "ivr_image_free"
+extern "C" fn image_pixels(id : Int, p : Ptr, n : Int) -> Int = "ivr_image_pixels"
+
+extern "C" fn metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics"
+extern "C" fn base(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics_base"
+extern "C" fn cap(size : Double, weight : Int, style : Int) -> Double = "mb_host_font_cap_height"
+extern "C" fn shape(p : Ptr, n : Int64, size : Double, weight : Int, style : Int, out : Ptr, len : Int) -> Int = "pion_host_shape"
+extern "C" fn text_key(p : Ptr, n : Int64, size : Double, weight : Int, style : Int) -> Int = "pion_host_text_key"
+extern "C" fn detached() -> Ptr = "mb_host_shape_detached_ptr"
+extern "C" fn glyph(key : Int, out : Ptr) -> Unit = "mb_host_glyph"
+extern "C" fn glyph_put(key : Int, x : Int, y : Int) -> Unit = "mb_host_glyph_put"
+extern "C" fn picture(key : Int, out : Ptr, n : Int) -> Int = "pion_host_glyph_picture"
+extern "C" fn cover(x : Int, y : Int, w : Int, h : Int, px : Ptr, n : Int) -> Int = "pion_host_atlas_put"
+extern "C" fn side(color : Int) -> Int = "mb_host_atlas_size"
+extern "C" fn pages(color : Int) -> Int = "mb_host_atlas_pages_now"
+extern "C" fn ahead(keys : Ptr, n : Int) -> Unit = "pion_host_glyphs_ahead"
+extern "C" fn generation() -> Int = "mb_host_atlas_generation"
+extern "C" fn face_bytes(id : Int, data : Ptr, n : Int64, weight : Int) -> Int = "pion_host_face_add_bytes"
+extern "C" fn face_family(id : Int, p : Ptr, n : Int64) -> Int = "pion_host_face_add_family"
+extern "C" fn face_clear(id : Int) -> Unit = "mb_host_face_clear"
+extern "C" fn ligatures(id : Int, on : Int) -> Unit = "pion_host_face_set_ligatures"
+extern "C" fn autospace(on : Int) -> Unit = "mb_host_set_host_autospace"
+
+fn bit(value : Bool) -> Int { if value { 1 } else { 0 } }
+
+fn attach(parent : Ptr, clear : Int, bits : Int) -> Int {
+  if cb.started { attach_native(parent, clear, bits) } else { -1 }
+}
+
+pub fn install() -> Unit {
+  let h = hostapi::Host::noop()
+  let ext = hostapi::HostExt::noop()
+  h.embed_start = Some(fn(f, p, w, k, t) {
+    cb.frame = f
+    cb.pointer = p
+    cb.wheel = w
+    cb.key = k
+    cb.text = t
+    cb.started = true
+  })
+  h.embed_attach = Some(fn(p, c) { attach(p, c, 0) })
+  h.embed_attach_ex = Some(attach)
+  h.embed_set_flags = Some(flags)
+  h.embed_detach = Some(detach)
+  h.embed_view = Some(surface_view)
+  h.embed_container = Some(surface_view)
+  h.embed_tick = Some(fn() { tick(now()) |> ignore })
+  h.set_outside = fn(f) { cb.outside = f; true }
+  h.set_app_state = fn(f) { cb.state = f }
+  h.window_current = current
+  h.windows_in_process = fn() { true }
+  h.window_state_id = Some(window_state)
+  h.now = now
+  h.wall_ms = wall
+  h.event_time = event_time
+  h.mods_held = mods
+  h.keyboard = fn() { 1 }
+  h.native_pointing = fn() { 2 }
+  h.request_frame = request_all
+  h.request_frame_here = Some(request_here)
+  h.request_frame_on = Some(request_here)
+  h.wake_after = wake_after
+  h.font_metrics = fn(s, w, t, out) { if out.length() >= 6 { metrics(s, w, t, array_data_ptr(out)) } }
+  h.font_metrics_base = Some(fn(s, w, t, out) { if out.length() >= 6 { base(s, w, t, array_data_ptr(out)) } })
+  h.font_cap_height = Some(cap)
+  h.shape = fn(v, s, w, t, out) {
+    shape(str_data_ptr(v), v.length().to_int64(), s, w, t, array_data_ptr(out), out.length())
+  }
+  h.text_key = fn(v, s, w, t) { text_key(str_data_ptr(v), v.length().to_int64(), s, w, t) }
+  h.glyph = fn(k, out) { if out.length() >= 7 { glyph(k, array_data_ptr(out)) } }
+  h.glyph_put = glyph_put
+  h.glyph_picture = fn(k, out) { picture(k, array_data_ptr(out), out.length()) != 0 }
+  h.atlas_put_cover = fn(x, y, w, height, px) { cover(x, y, w, height, array_data_ptr(px), px.length()) != 0 }
+  h.atlas_size = fn(c) { side(bit(c)) }
+  h.atlas_generation = generation
+  h.glyphs_ahead_able = fn() { true }
+  h.glyphs_ahead = fn(keys, n) { if n > 0 && n <= keys.length() { ahead(array_data_ptr(keys), n) } }
+  h.face_add_bytes = fn(id, data, w) { face_bytes(id, bytes_data_ptr(data), data.length().to_int64(), w) != 0 }
+  h.face_add_family = fn(id, v) { face_family(id, str_data_ptr(v), v.length().to_int64()) != 0 }
+  h.face_clear = face_clear
+  h.face_set_ligatures = fn(id, on) { ligatures(id, bit(on)) }
+  h.set_host_autospace = fn(on) { autospace(bit(on)) }
+  ext.atlas_pages_now = fn(c) { pages(bit(c)) }
+  ext.atlas_pages_most = ext.atlas_pages_now
+  ext.atlas_pages = fn(c, n) { n > 0 && n <= pages(bit(c)) }
+  ext.atlas_initial_size = h.atlas_size
+  h.rn_dirty = dirty
+  h.present = fn(buf, n, r, g, b) {
+    if n >= 0 && n <= buf.length() / 64 { present(array_data_ptr(buf), n, r, g, b) }
+  }
+  h.groups_here = fn() { groups_here() != 0 }
+  h.group_set = fn(id, buf, moves, n) {
+    if n >= 0 && n <= moves.length() && n <= buf.length() / 64 {
+      group_set(id, array_data_ptr(buf), array_data_ptr(moves), n)
+    }
+  }
+  h.group_drop = group_drop
+  h.image_load_bytes = fn(data, px) { image_load(bytes_data_ptr(data), data.length(), px) }
+  h.image_info = fn(id, out) { if out.length() >= 4 { image_info(id, array_data_ptr(out)) } else { -1 } }
+  h.image_free = image_free
+  h.image_pixels = fn(id, out) { image_pixels(id, array_data_ptr(out), out.length()) != 0 }
+  h.set_ime = fn(on, x, y, w, height, v, a, b) {
+    ime(bit(on), x, y, w, height, str_data_ptr(v), v.length(), a, b)
+  }
+  h.a11y_on = fn() { ax_enabled() != 0 }
+  h.a11y_tree = fn(v) { ax_tree(str_data_ptr(v), v.length()) }
+  h.post_take = ax_count
+  h.post_next = fn() {
+    let p = ax_next()
+    if ptr_is_null(p) { None } else { Some((hostapi::a11y_channel, cstr_to_str(p), "".to_bytes())) }
+  }
+  hostapi::set_host(h)
+  hostapi::set_host_ext(ext)
+  hostapi::set_native_wake(wake_ptr())
+  hostapi::set_native_shape(detached())
+}
+
+pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> Int {
+  if !cb.started || ptr_is_null(parent) { return -1 }
+  ui::embed_attach(parent, if ptr_is_null(label) { "" } else { cstr_to_str(label) }, clear_bg=clear != 0)
+}
+
+pub extern "C" fn iv_remote_detach(id : Int) -> Unit {
+  ui::embed_detach(id)
+}

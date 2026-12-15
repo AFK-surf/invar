@@ -1,0 +1,9 @@
+import "hostapi"
+
+test "unavailable remote host leaves the active host intact" {
+  let h = hostapi::Host::noop()
+  h.now = fn() { 42.0 }
+  hostapi::set_host(h)
+  install()
+  if available() || hostapi::now() != 42.0 { panic("unexpected remote host") }
+}
