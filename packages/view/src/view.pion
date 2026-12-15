@@ -6436,7 +6436,11 @@ fn View::apply_clips(self : View, on : Bool, down : Bool) -> Unit {
 /// finger or the pointer is taken is as it was (what is past it still takes them), unlike an old view's clip. `down`:
 /// cut at its top and its foot alone, open across (Content::clips_way 1): a block of a page's list cut to its room down
 /// its column as it goes on the list's way, what of it is moved past its sides (a column on its way to another width,
-/// what stands at its right with the edge drawn) drawn there.
+/// what stands at its right with the edge drawn) drawn there. Cut on all four sides (not `down`, no content lens
+/// over it), it cuts to its ground as drawn (View::ground_drawn), so a box shown growing or shrinking by its drawn
+/// ground alone (a card opening to a height laid out at once, its ground eased there) cuts what it holds with it as it
+/// goes, nothing laid out on the way. View::clips_past moves the same foot as well, the two added: ease a height by
+/// one of them, not both.
 
 pub fn View::clips(self : View, into on : Live[Bool], down? : Bool, loc~ : String = "") -> View {
   let down = down.unwrap_or(false)
@@ -8470,7 +8474,10 @@ pub fn GroundShape::reshaped(self : GroundShape) -> Bool {
 /// How its own ground is drawn other than as it is laid out (GroundShape: off, bigger, rounder; points, from its top
 /// left), as it changes: all of its ground (its shadow, its glass, its fill, its edge), as a shape going on its own; not
 /// what it holds, which is where its layout puts it (each said to go itself); pressed where it is laid out (a thing
-/// changing shape for its cause: @motion's Moves::reshapes). Place's: nothing of it made again.
+/// changing shape for its cause: @motion's Moves::reshapes). Place's: nothing of it made again. Where it clips on all
+/// four sides (View::clips, not `down`, no content lens) what it holds is cut to that shape too: a clip eased without
+/// laying anything out (a card's height eased to where it was laid out at once: `dh` from the old height less the new
+/// to 0), View::clips_past's added to it at the foot.
 
 pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroundDrawn, d, .Place, fn(d) { self.tree.nodes[self.at].set_look_ground_drawn(d) })

@@ -1,0 +1,47 @@
+// A clipping box's drawn ground (View::ground_drawn) eased: what it holds cut to it as it goes, its fill and its cut
+// the same each frame, nothing laid out on the way (a card opening to a height laid out at once).
+
+import "signals"
+import "view"
+
+test "ui: a clipping card's height eased by its drawn ground cuts what it holds with it, nothing laid out" {
+  let short = signals::signal(60.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card.width(Some(300.0)).ground(0xEEEEEEFFL).radius(16.0).clips(true)
+        card.ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: -short.get(), corners: None } })
+        for i = 0; i < 4; i = i + 1 {
+          card.box(fn(r : view::View) { r.height(Some(30.0)).words("line \{i}") |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=300.0,
+  )
+  t.tree_frames_from_now()
+  let mut eased = 60.0
+  while eased > 0.0 {
+    eased = eased - 7.5
+    short.set(if eased < 0.0 { 0.0 } else { eased })
+    let _ = t.frame(ms=16.0)
+    let w = t.tree_frames()
+    debug_assert(w[w.length() - 1].laid == 0, "nothing laid out as the card's ground eases: \{w[w.length() - 1].laid}")
+    let c = g()
+    let mut ground_h = -1.0
+    let mut cut_foot = -1.0
+    for q in 0..<c.ninst {
+      let b = q * inst_size
+      if c.inst[b + 5] == 0.0f && c.inst[b + 2] >= 299.0f {
+        ground_h = c.inst[b + 3].to_double()
+      } else if c.inst[b + 5] != 0.0f && c.inst[b + 19] > 0.0f {
+        cut_foot = c.inst[b + 19].to_double()
+      }
+    }
+    let want = 120.0 - short.get()
+    debug_assert(ground_h == want, "its fill as tall as eased: \{ground_h} for \{want}")
+    debug_assert(cut_foot >= 0.0 && (cut_foot - want).abs() <= 1.0, "what it holds cut at its fill's foot: \{cut_foot} for \{want}")
+  }
+  t.dispose()
+}
