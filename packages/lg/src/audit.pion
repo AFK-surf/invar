@@ -1,10 +1,11 @@
 // Public Liquid Glass and Apple Two-Layer UI audit gates for downstream apps and component tests.
-// Enforces Law 1 (Solid Content Layer vs. Floating Liquid Glass Chrome), Law 2 (Hard Zero Glass-on-Glass
+// Enforces Law 1 (Solid Content Layer vs. Floating Liquid Glass Chrome), Law 2 (Glass Overlap
 // Invariant), scroll hygiene, and UI craft invariants.
 
 import "ui"
 
 /// Count how many `Glass::liquid` (`kind == 6`) rectangles were drawn in the latest frame.
+/// Includes transient control droplets as well as static surfaces.
 pub fn count_liquid_glass(t : ui::Tester) -> Int {
   let gs = t.drawn_glass()
   let mut n = 0
@@ -17,11 +18,11 @@ pub fn count_liquid_glass(t : ui::Tester) -> Int {
 }
 
 /// Audit the latest drawn frame for Liquid Glass invariant violations:
-/// 1. Any pair of `kind == 6` (`Glass::liquid`) rectangles that overlap or nest beyond
-///    the `0.5 pt` edge tolerance with overlap area `> 1.0 pt^2`.
+/// 1. Two static liquid surfaces or two transient droplets that overlap or nest beyond
+///    the `0.5 pt` edge tolerance with overlap area `> 1.0 pt^2`. A pressed control may lift a droplet over static glass.
 /// 2. Content-layer Liquid Glass misuse (unless `allow_large_overlay=true`):
-///    - total `kind == 6` glass coverage exceeding `max_glass_coverage` of viewport area (default 45%), or
-///    - any single glass rectangle wider than 65% and taller than 55% of the viewport.
+///    - total static liquid glass coverage exceeding `max_glass_coverage` of viewport area (default 45%), or
+///    - any single static liquid glass rectangle wider than 65% and taller than 55% of the viewport.
 /// 3. Any `t.unasked_faults()` reported by `ui::Tester`.
 ///
 /// Returns an empty array when all checks pass.
@@ -33,6 +34,7 @@ pub fn audit_glass(
 ) -> Array[String] {
   let faults : Array[String] = []
   let gs = t.drawn_glass()
+  let roles = t.drawn_glass_droplet_roles()
   let vw = t.width()
   let vh = t.height()
   let vp_area = vw * vh
@@ -41,7 +43,8 @@ pub fn audit_glass(
   while i < gs.length() {
     let a = gs[i]
     if a.4 == 6 {
-      if !allow_large_overlay && vp_area > 1.0 && a.2 > 0.0 && a.3 > 0.0 {
+      let is_static = roles[i] == 0
+      if is_static && !allow_large_overlay && vp_area > 1.0 && a.2 > 0.0 && a.3 > 0.0 {
         let cx0 = if a.0 > 0.0 { a.0 } else { 0.0 }
         let cy0 = if a.1 > 0.0 { a.1 } else { 0.0 }
         let cx1 = if a.0 + a.2 < vw { a.0 + a.2 } else { vw }
@@ -60,7 +63,7 @@ pub fn audit_glass(
       let mut j = i + 1
       while j < gs.length() {
         let b = gs[j]
-        if b.4 == 6 {
+        if b.4 == 6 && is_static == (roles[j] == 0) {
           let ox0 = if a.0 > b.0 { a.0 } else { b.0 }
           let oy0 = if a.1 > b.1 { a.1 } else { b.1 }
           let ax1 = a.0 + a.2
@@ -130,7 +133,7 @@ pub fn apple_audit_policy() -> ui::AuditPolicy {
 }
 
 /// One-stop Apple Two-Layer UI audit gate, for UIs built on `lg`:
-/// 1. `assert_no_nested_glass` (zero overlapping/nested glass + content-layer coverage guard + zero unasked faults)
+/// 1. `assert_no_nested_glass` (glass overlap and static coverage checks + zero unasked faults)
 /// 2. `t.assert_scrollable` (zero silent-non-scrolling faults)
 /// 3. `t.assert_audit_with(apple_audit_policy())`: the style-agnostic `t.assert_ui_craft` gates (first-line alignment,
 ///    corner clearance, hit-target, and overflow) plus concentric corners

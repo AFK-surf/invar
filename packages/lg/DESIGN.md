@@ -55,7 +55,7 @@ At rest (non-dragged steady state):
 - **Allowed exceptions**:
   1. **Transient modal/anchored overlays** (`Sheet`, `Dialog`, `ActionSheet`, `Menu`, `Popover`, `Tooltip`, `Drawer`) floating temporarily above the scene — pass `allow_large_overlay=true` when auditing full-screen modal viewports, and ensure **zero child `paint::Glass::liquid` rectangles exist inside the overlay panel itself**.
   2. **Intentional capillary fusion pairs** (`LiquidMerge` bonded droplet + capsule, which share a smooth-min merge pass).
-  3. **Active press/drag loupe transitions** (`p > 0.001` while a finger holds `liquid_segmented_node` or `liquid_bottom_tabs_node`).
+  3. **Active press/drag loupes**. A transient droplet (encoded role > 0) may overlap static glass and is excluded from both coverage checks. Two droplets may never overlap, even with different roles. Static pairs remain subject to the overlap check throughout the interaction.
 - **Enforcement**: Automated `lg::audit_glass`, `lg::assert_no_nested_glass`, and one-stop `lg::assert_apple_ui` gates exported from `packages/lg/src/audit.pion`.
 
 ---
