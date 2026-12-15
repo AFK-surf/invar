@@ -1,4 +1,3 @@
-import "collections"
 import "signals"
 
 // What an answer tells is no cause of a way (a way sets out only for a
@@ -202,7 +201,12 @@ fn answering_end() -> Unit {
       } else {
         let trees : Array[Tree] = []
         for d in due {
-          if !collections::arr_iter(trees).any(fn(t) { physical_equal(t, d.0) }) {
+          let mut seen = false
+          for t in trees {
+            if physical_equal(t, d.0) { seen = true
+              break }
+          }
+          if !seen {
             trees.push(d.0)
           }
         }

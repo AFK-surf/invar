@@ -133,7 +133,7 @@ fn WhenParse::one(self : WhenParse) -> Option[KeyWhen] {
   match self.peek() {
     "!" => {
       self.at += 1
-      collections::opt_map(self.one(), fn(w) { KeyWhen::Not(w) })
+      match self.one() { Some(w) => Some(KeyWhen::Not(w)), None => None }
     }
     "(" => {
       self.at += 1
@@ -251,7 +251,8 @@ struct KeyNode {
   contexts : Array[String]
   actions : Array[(String, (ActionAt) -> Bool, () -> Bool)]
   said_contexts : Array[String]
-  said_actions : Array[(String, (ActionAt) -> Bool, () -> Bool)]
+  mut reading_said : Bool
+  mut said_actions : Array[(String, (ActionAt) -> Bool, () -> Bool)]
 }
 
 ///|
@@ -286,7 +287,7 @@ fn View::key_node(self : View) -> Option[KeyNode] {
   match collections::ordered_map_get_mapkey(book.nodes, self.at) {
     Some(k) if k.gen == self.gen => Some(k)
     _ => {
-      let k : KeyNode = KeyNode::{ gen: self.gen, contexts: [], actions: [], said_contexts: [], said_actions: [] }
+      let k : KeyNode = KeyNode::{ gen: self.gen, contexts: [], actions: [], said_contexts: [], reading_said: false, said_actions: [] }
       book.nodes.set(self.at, k)
       let (at, gen) = (self.at, self.gen)
       self.owns(fn() {
@@ -444,15 +445,23 @@ fn Tree::key_has(self : Tree, at : Int, facts : Array[String], name : String) ->
 fn Tree::action_at(self : Tree, at : Int, action : String) -> Array[(ActionAt) -> Bool] {
   match collections::ordered_map_get_mapkey(self.keyed.nodes, at) {
     Some(k) => {
-      let all = k.actions.copy()
-      all.extend(k.said_actions)
-      collections::arr_filter_map(all, fn(a) {
-        if a.0 == action && signals::untracked(a.2) {
-          Some(a.1)
-        } else {
-          Option::None
-        }
-      })
+      // Both lists only grow in place. Snapshot their bounds before any can callback runs.
+      let said = k.said_actions
+      let n = k.actions.length()
+      let m = said.length()
+      let out : Array[(ActionAt) -> Bool] = []
+      let reading = k.reading_said
+      if m > 0 { k.reading_said = true }
+      for i in 0..<n {
+        let a = k.actions[i]
+        if a.0 == action && signals::untracked(a.2) { out.push(a.1) }
+      }
+      for i in 0..<m {
+        let a = said[i]
+        if a.0 == action && signals::untracked(a.2) { out.push(a.1) }
+      }
+      k.reading_said = reading
+      out
     }
     Option::None => []
   }
@@ -546,8 +555,8 @@ fn Tree::stroke_now(
         let bd = pass[b]
         b = b - 1
         guard (!single_scoped || key_when_scoped(bd.when)) &&
-          bd.keys == keys &&
-          bd.when.holds(fn(name) { self.key_has(i, facts, name) }) else { continue }
+        bd.keys == keys &&
+        bd.when.holds(fn(name) { self.key_has(i, facts, name) }) else { continue }
         for f in self.action_at(i, bd.action) {
           guard self.nodes[i].is_live() else { break }
           // (dispatched to it: what a person acted on where it takes them, Tree::with_acted_bool)
@@ -729,7 +738,8 @@ pub fn Tree::keys_said(self : Tree, id : NodeId, anew? : Bool, context? : String
   }
   if anew {
     k.said_contexts.clear()
-    k.said_actions.clear()
+    // A can callback may rebuild these while action_at still reads the old prefix.
+    if k.reading_said { k.said_actions = [] } else { k.said_actions.clear() }
   }
   match context {
     Some(name) if !k.said_contexts.contains(name) => k.said_contexts.push(name)

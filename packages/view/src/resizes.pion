@@ -2,6 +2,18 @@ import "flex"
 import "collections"
 import "signals"
 
+///|
+fn remove_follower(fs : Array[Int], me : Int) -> Unit {
+  let mut kept = 0
+  for i, f in fs {
+    if f != me {
+      if kept != i { fs[kept] = f }
+      kept += 1
+    }
+  }
+  while fs.length() > kept { fs.pop() }
+}
+
 // A height change declared makes its way (View::resizes): said on a node in a handler, its coming out another height
 // in the change that handler commits is for that change's cause. From as tall as it was laid out last (or as tall as
 // its way had it then, on a way already: its place and speed going on) to as tall as it comes out, that change's
@@ -117,13 +129,8 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
     tree.paint_map_clear(me, paint_map_shown_by)
     match collections::ordered_map_get_mapkey(tree.shown_followers, them) {
       Some(fs) => {
-        let left = collections::arr_filter(fs, fn(f) { f != me })
-        if left.is_empty() {
-          tree.shown_followers.remove(them)
-        } else {
-          fs.clear()
-          fs.extend(left)
-        }
+        remove_follower(fs, me)
+        if fs.is_empty() { tree.shown_followers.remove(them) }
       }
       Option::None => ()
     }
@@ -154,13 +161,8 @@ pub fn View::ground_by_placed(self : View, of : View) -> View {
   self.owns(fn() {
     match collections::ordered_map_get_mapkey(tree.placed_followers, them) {
       Some(fs) => {
-        let left = collections::arr_filter(fs, fn(f) { f != me })
-        if left.is_empty() {
-          tree.placed_followers.remove(them)
-        } else {
-          fs.clear()
-          fs.extend(left)
-        }
+        remove_follower(fs, me)
+        if fs.is_empty() { tree.placed_followers.remove(them) }
       }
       Option::None => ()
     }

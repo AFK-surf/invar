@@ -93,7 +93,7 @@ pub fn ListPlace::wake[K](self : ListPlace[K]) -> Unit {
 /// it, what it has in sight as it is counted now; none before its first layout.
 pub fn ListPlace::sight_now[K](self : ListPlace[K]) -> Option[Sight[K]] {
   let now = if self.at.sight_fns.is_empty() { (self.at.sight_of)() } else { self.at.sight }
-  collections::opt_map(now, fn(s) { s.keyed(self.ids, self.slices) })
+  match now { Some(s) => Some(s.keyed(self.ids, self.slices)), None => None }
 }
 
 ///|
@@ -101,7 +101,7 @@ pub fn ListPlace::sight_now[K](self : ListPlace[K]) -> Option[Sight[K]] {
 /// (`on_sight` and `sight_now` tell where that leaves it, at its end): for what records where the reader left the list
 /// as they leave it mid-glide, never for what is made or bound. None before its first layout or once it is let go.
 pub fn ListPlace::sight_live[K](self : ListPlace[K]) -> Option[Sight[K]] {
-  collections::opt_map((self.at.sight_of)(), fn(s) { s.keyed(self.ids, self.slices) })
+  match (self.at.sight_of)() { Some(s) => Some(s.keyed(self.ids, self.slices)), None => None }
 }
 
 ///|
@@ -132,8 +132,8 @@ fn Sight::keyed[K](self : Sight[Int], ids : ListKeys[K], sl : SliceIds) -> Sight
     tall: self.tall,
     last: ids.key(sl.kid_of(self.last)),
     last_slice: sl.slice_of(self.last),
-    whole: collections::opt_map(self.whole, fn(i) { ids.key(sl.kid_of(i)) }),
-    whole_slice: collections::opt_map_or(self.whole, 0, fn(i) { sl.slice_of(i) }),
+    whole: match self.whole { Some(i) => Some(ids.key(sl.kid_of(i))), None => None },
+    whole_slice: match self.whole { Some(i) => sl.slice_of(i), None => 0 },
     from_top: self.from_top,
     from_foot: self.from_foot,
     shows: self.shows,

@@ -1,5 +1,4 @@
 import "flex"
-import "collections"
 
 // What a go-to brings in a page's list's block (View::sought): the piece of a node in it that is what was meant (a
 // search's match, a quoted passage), marked by the node as it is made. Asked to bring the block with it
@@ -64,19 +63,17 @@ fn Tree::width_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     let ks = self.nodes[k].flex.style
     let mut kw = if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) {
       if ks.grow > 0.0 {
-        let items = collections::arr_filter(self.column_items(holder), fn(o) {
-          let os = self.nodes[o].flex.style
-          self.nodes[o].is_live() &&
-          os.display() != flex::Display::DisplayNone &&
-          !(os.position() is flex::PositionType::Absolute)
-        })
         let mut others = 0.0
-        for o in items {
+        let mut count = 0
+        for o in self.column_items(holder) {
+          let os = self.nodes[o].flex.style
+          guard self.nodes[o].is_live() && os.display() != flex::Display::DisplayNone && !(os.position() is flex::PositionType::Absolute) else { continue }
+          count += 1
           if o != k {
             others = others + self.measured_width_of(self.nodes[o].flex, 0.0 / 0.0) + side(o)
           }
         }
-        let gaps = pt(ps.gap_col_kind(), ps.gap_col_value()) * (items.length() - 1).to_double()
+        let gaps = pt(ps.gap_col_kind(), ps.gap_col_value()) * (count - 1).to_double()
         room - others - gaps - side(k)
       } else {
         dmin(self.measured_width_of(self.nodes[k].flex, 0.0 / 0.0), room - side(k))

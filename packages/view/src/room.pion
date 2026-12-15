@@ -1,6 +1,5 @@
 import "flex"
 import "halt"
-import "collections"
 import "signals"
 
 // What is made by the room it is given (View::by_room), Flutter's LayoutBuilder: as the layout comes to a node, what
@@ -211,9 +210,14 @@ pub fn Room::tall(self : Room, v : View) -> Double {
 /// What is measured in it, each measured at width `w` and told, what reads it made and said by that; then measured
 /// again, each the same (what reads how tall it is changes nothing in it). Those let go forgotten.
 fn Room::measure(self : Room, w : Double) -> Unit {
-  let live = collections::arr_filter(self.measured, fn(m) { m.0.alive() })
-  self.measured.clear()
-  self.measured.extend(live)
+  let mut kept = 0
+  for i, m in self.measured {
+    if m.0.alive() {
+      if kept != i { self.measured[kept] = m }
+      kept += 1
+    }
+  }
+  while self.measured.length() > kept { self.measured.pop() }
   let mut i = 0
   let marks = self.tree.room_marks
   // (one asked as those read are made is measured as it is asked: those after it too)
@@ -274,18 +278,16 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     if p >= 0 && p != top && !self.nodes[i].slot() {
       let ps = self.nodes[p].flex.style
       if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) && s.grow > 0.0 {
-        let items = collections::arr_filter(self.column_items(p), fn(o) {
+        let mut count = 0
+        for o in self.column_items(p) {
           let os = self.nodes[o].flex.style
-          self.nodes[o].is_live() &&
-          os.display() != flex::Display::DisplayNone &&
-          !(os.position() is flex::PositionType::Absolute)
-        })
-        for o in items {
+          guard self.nodes[o].is_live() && os.display() != flex::Display::DisplayNone && !(os.position() is flex::PositionType::Absolute) else { continue }
+          count += 1
           if o != i {
             across = across + self.measured_width_of(self.nodes[o].flex, 0.0 / 0.0) + side(o)
           }
         }
-        across = across + pt(ps.gap_col_kind(), ps.gap_col_value()) * (items.length() - 1).to_double()
+        across = across + pt(ps.gap_col_kind(), ps.gap_col_value()) * (count - 1).to_double()
       }
     }
     i = p
