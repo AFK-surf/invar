@@ -509,7 +509,7 @@ fn rich_pill_cut(r : Rich, p : RichPrep, k : Int, k_end : Int, max_w : Double, l
   let size = p.run_size[t]
   let style = r.run_style(run)
   let s = shape("…", size, r.run_weight(run), style=style, spacing=r.spacing, cjk_override=r.run_cjk_override(run, style))
-  let ell_ok = s.starts.length() == 1 && s.keys[0] >= 0
+  let ell_ok = s.count() == 1 && s.keys[0] >= 0
   // (the capsule's end room, on its last cluster: on what is left last of it where that goes)
   let end_room = r.run_pill_edges(k_end, p.run_size[k_end]).1
   // the title cut to fit `room` with `after` after its ellipsis: the edits, or None where one cluster does not fit
@@ -529,7 +529,7 @@ fn rich_pill_cut(r : Rich, p : RichPrep, k : Int, k_end : Int, max_w : Double, l
     while e > tc0 + 1 && p.cu[e - 1] == 32 {
       e = e - 1
     }
-    let out : Array[(Int, Double, Double, Int)] = [(e, ell, s.pad + s.shift_at(0), s.keys[0])]
+    let out : Array[(Int, Double, Double, Int)] = [(e, ell, s.extra.pad + s.shift_at(0), s.keys[0])]
     for c in (e + 1)..<tc1 {
       out.push((c, 0.0, 0.0, -1))
     }
@@ -1413,10 +1413,10 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     let spaced = rich_spaced_run_eligible(r, run, style)
     let sample = if spaced { rich_stop_context(r, k) } else { run.text }
     let s = shape(sample, size, weight, style=style, spacing=r.spacing, cjk_override=ov)
-    if !s.simple {
+    if !s.simple() {
       all_simple_ltr = false
     }
-    if s.bidi is Some(_) {
+    if s.bidi() is Some(_) {
       pieces_bidi = true
     }
     let run_cjk = if cjk { words_cjk(run.text) } else { false }
@@ -1444,19 +1444,19 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     run_ldesc.push(ldesc)
     run_extra.push(rx_val)
     run_c0.push(starts.length())
-    let count = s.starts.length()
+    let count = s.count()
     // Leave the context character to its own run (including its font, key and link).
-    let n = if count > 0 && s.starts[count - 1] == utf16::len(run.text) { count - 1 } else { count }
+    let n = if count > 0 && s.start_at(count - 1) == utf16::len(run.text) { count - 1 } else { count }
     let (room, after) = r.run_room(run, size)
     let (left_room, right_room) = r.run_pill_edges(k, size)
     let bare_code = !spaced && rich_bare_code_eligible(r, run)
     let d = starts.length()
     let off_now : Int = off
     for i in 0..<n {
-      starts.push(s.starts[i] + off_now)
-      lens.push(s.lens[i])
+      starts.push(s.start_at(i) + off_now)
+      lens.push(s.len_at(i))
       let mut adv_i : Double = s.adv[i]
-      let mut pad_i : Double = s.pad + s.shift_at(i)
+      let mut pad_i : Double = s.extra.pad + s.shift_at(i)
       if i == 0 {
         adv_i = adv_i + left_room
         pad_i = pad_i + left_room
@@ -1467,12 +1467,12 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
       adv.push(adv_i)
       pre.push(pad_i)
       keys.push(s.keys[i])
-      cu.push(s.cu[i])
+      cu.push(s.cu_at(i))
       run_of.push(k)
     }
     // (what a line's edge leaves out of its clusters, where no ground is round them)
     if room == 0.0 && after == 0.0 {
-      for i, v in s.trail {
+      for i, v in s.extra.trail {
         if i >= n {
           break
         }
@@ -1480,7 +1480,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
           sparse_put(trail, d + i, v)
         }
       }
-      for i, v in s.lead {
+      for i, v in s.extra.lead {
         if i >= n {
           break
         }
@@ -1492,7 +1492,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     if n > 0 {
       match spaced_before {
         Some((c, before, before_size, before_code)) if spaced || (bare_code && !before_code) =>
-        if spaced_pair(before, s.cu[0]) {
+        if spaced_pair(before, s.cu_at(0)) {
           if spaced_now() != hostapi::words_spaced_none {
             // (code keeps its grid: the eighth after it, of the words' size)
             let gap = (if before_code { size } else { before_size }) * 0.125
@@ -1503,12 +1503,12 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         !before_code &&
         spaced_mark(before) != 0 &&
         spaced_now() != hostapi::words_spaced_none {
-          rich_marks_meet(adv, pre, trail, lead, c, before, d, s.cu[0])
+          rich_marks_meet(adv, pre, trail, lead, c, before, d, s.cu_at(0))
         }
         _ => ()
       }
       spaced_before = if spaced || bare_code {
-        Some((starts.length() - 1, s.cu[n - 1], size, bare_code))
+        Some((starts.length() - 1, s.cu_at(n - 1), size, bare_code))
       } else {
         None
       }
@@ -1635,7 +1635,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         let s = shape(chunk, size, weight, style=style, spacing=r.spacing, cjk_override=batch_ov)
         let batch_c0 = Array::make(count, 0)
         let batch_c1 = Array::make(count, 0)
-        let m = s.starts.length()
+        let m = s.count()
         let mut ci = 0
         let mut aligned = true
         for j in 0..<count {
@@ -1643,18 +1643,18 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
           let le = local_end[j]
           batch_c0[j] = ci
           if ls < le {
-            if ci >= m || s.starts[ci] != ls {
+            if ci >= m || s.start_at(ci) != ls {
               aligned = false
               break
             }
-            while ci < m && s.starts[ci] < le {
-              if s.starts[ci] + s.lens[ci] > le {
+            while ci < m && s.start_at(ci) < le {
+              if s.start_at(ci) + s.len_at(ci) > le {
                 aligned = false
                 break
               }
               ci = ci + 1
             }
-            if !aligned || ci == batch_c0[j] || s.starts[ci - 1] + s.lens[ci - 1] != le {
+            if !aligned || ci == batch_c0[j] || s.start_at(ci - 1) + s.len_at(ci - 1) != le {
               aligned = false
               break
             }
@@ -1665,10 +1665,10 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
           aligned = false
         }
         if aligned {
-          if !s.simple {
+          if !s.simple() {
             all_simple_ltr = false
           }
-          if s.bidi is Some(_) {
+          if s.bidi() is Some(_) {
             pieces_bidi = true
           }
           let batch_cjk_enlarged = match effective_cjk(style, batch_ov) {
@@ -1715,12 +1715,12 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
             run_extra.push(rx_val)
             run_c0.push(starts.length())
             for c in batch_c0[j]..<batch_c1[j] {
-              starts.push(s.starts[c] + off)
-              lens.push(s.lens[c])
+              starts.push(s.start_at(c) + off)
+              lens.push(s.len_at(c))
               adv.push(s.adv[c])
-              pre.push(s.pad + s.shift_at(c))
+              pre.push(s.extra.pad + s.shift_at(c))
               keys.push(s.keys[c])
-              cu.push(s.cu[c])
+              cu.push(s.cu_at(c))
               run_of.push(rk)
             }
             run_c1.push(starts.length())
@@ -1877,10 +1877,10 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
   } else {
     set_line(line_one, a, d, sc, px, cjk_fit=fit)
   }
-  let n = s.starts.length()
+  let n = s.count()
   let (room, after) = r.run_room(run, size)
-  let pre = Array::make(n, s.pad)
-  for i, shift in s.shift {
+  let pre = Array::make(n, s.extra.pad)
+  for i, shift in s.extra.shift {
     pre[i] = pre[i] + shift
   }
   let adv = if n > 0 && (room != 0.0 || after != 0.0) {
@@ -1907,21 +1907,21 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
     drawing_strokes: [],
     run_trails: [],
     run_held: [],
-    starts: s.starts,
-    lens: s.lens,
+    starts: s.starts_all(),
+    lens: s.lens_all(),
     adv: adv,
     pre: pre,
     keys: s.keys,
-    cu: s.cu,
+    cu: s.cu_all(),
     brk: [],
     run_of: Array::make(n, 0),
-    trail: if room == 0.0 && after == 0.0 { s.trail } else { [] },
-    lead: if room == 0.0 && after == 0.0 { s.lead } else { [] },
+    trail: if room == 0.0 && after == 0.0 { s.extra.trail } else { [] },
+    lead: if room == 0.0 && after == 0.0 { s.extra.lead } else { [] },
     len: utf16::len(run.text),
     base_asc: base_asc,
     base_desc: base_desc,
     extra: extra,
-    bidi: s.bidi,
+    bidi: s.bidi(),
     one_shape: Some(s),
   }
 }

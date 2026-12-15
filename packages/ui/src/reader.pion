@@ -83,7 +83,7 @@ fn block_len(b : Block) -> Int {
 ///|
 fn has_cjk(s : Shaped, a : Int, b : Int) -> Bool {
   for c in a..<b {
-    if s.cu[c] >= 0x2E80 {
+    if s.cu_at(c) >= 0x2E80 {
       return true
     }
   }
@@ -129,7 +129,7 @@ pub fn paginate(blocks : Array[Block], width : Double, height : Double, style? :
         let indent = if heading { 0.0 } else { st.indent * st.size }
         let tl = layout_text(text, size, if heading { st.heading_weight } else { 400 }, inner_w, true, indent=indent, line=if st.line > 0.0 { size * st.line } else { 0.0 })
         let lh = if st.line > 0.0 { tl.line_h } else { tl.line_h + st.leading }
-        let lines = tl.line_start.length()
+        let lines = tl.line_count()
         let s = tl.shaped
         // with lines set by the size, a heading has room above it (1.2em)
         // unless it starts the page, and 0.6em under it
@@ -141,8 +141,8 @@ pub fn paginate(blocks : Array[Block], width : Double, height : Double, style? :
             let (a, _) = tl.line_range(li)
             new_page(base[bi] + a)
           }
-          let a = tl.line_start[li]
-          let e = tl.line_end[li]
+          let a = tl.line_start_of(li)
+          let e = tl.line_end_of(li)
           // stretched to the margins unless it ends its paragraph or a
           // hard break
           let last = li == lines - 1 || (e > a && s.hard_end(e - 1))
@@ -269,10 +269,10 @@ fn Ctx::paint_page(self : Ctx, n : Node, alpha : Double) -> Unit {
     match it {
       PageItem::Line(_, tl, li, x0, y, stretch) => {
         let s = tl.shaped
-        let a = tl.line_start[li]
-        let mut e = tl.line_end[li]
+        let a = tl.line_start_of(li)
+        let mut e = tl.line_end_of(li)
         // trailing spaces and the line's break don't count
-        while e > a && (s.cu[e - 1] == 32 || is_nl(s.cu[e - 1])) {
+        while e > a && (s.cu_at(e - 1) == 32 || is_nl(s.cu_at(e - 1))) {
           e = e - 1
         }
         // stretching: between every two clusters for Chinese and Japanese,
@@ -281,21 +281,28 @@ fn Ctx::paint_page(self : Ctx, n : Node, alpha : Double) -> Unit {
         let mut gaps = 0
         if stretch {
           for c in a..<(e - 1) {
-            if cjk || s.cu[c] == 32 {
+            if cjk || s.cu_at(c) == 32 {
               gaps = gaps + 1
             }
           }
         }
         let extra = if stretch && gaps > 0 {
-          (inner_w - tl.line_w[li]) / gaps.to_double()
+          (inner_w - tl.line_w_of(li)) / gaps.to_double()
         } else {
           0.0
         }
         let mut shift = 0.0
+        // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+        let summed = tl.xs_raw.is_empty()
+        let mut x_cur = if summed { tl.x_at(a) } else { 0.0 }
         for c in a..<e {
+          let xc = if summed { x_cur } else { tl.xs_raw[c] }
+          if summed {
+            x_cur = x_cur + s.adv[c]
+          }
           let key = s.keys[c]
           if key >= 0 {
-            let pen = ox + x0 + tl.pen_x(c) + shift
+            let pen = ox + x0 + tl.pen_x_at(c, xc) + shift
             let key = glyph_sub(key, pen, sc, 1.0)
             let gl = glyph(key, sc)
             if gl.gw > 0.0 {
@@ -304,7 +311,7 @@ fn Ctx::paint_page(self : Ctx, n : Node, alpha : Double) -> Unit {
               self.push_inst(gx, gy, gl.gw, gl.gh, 0.0, if gl.color { 3.0 } else { 1.0 }, 0.0, 0.0, if gl.color { 0xFFFFFFFFL } else { st.color }, alpha, gl.u, gl.v, gl.gw * sc, gl.gh * sc)
             }
           }
-          if cjk || s.cu[c] == 32 {
+          if cjk || s.cu_at(c) == 32 {
             shift = shift + extra
           }
         }

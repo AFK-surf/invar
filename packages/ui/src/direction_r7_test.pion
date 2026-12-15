@@ -177,7 +177,7 @@ fn a6_piece(split : Bool, rtl : Bool) -> Unit {
   let slow = rich_lines(r,rich_prep(r,one=false),200.0)
   let plain = view_words_drawn_layout("abc.", look, 1.0, 200.0, false, None, rtl=rtl)
   t.dispose()
-  dw_check((x < y) == rtl && fast.xs[3] == slow.xs[3], "split=\{split} rtl=\{rtl} x(dot/a)=\{x}/\{y} lv=\{fast.lv.length()} fast=\{fast.xs[3]} slow=\{slow.xs[3]} plain=\{plain.xs[3]}")
+  dw_check((x < y) == rtl && fast.xs[3] == slow.xs[3], "split=\{split} rtl=\{rtl} x(dot/a)=\{x}/\{y} lv=\{fast.lv.length()} fast=\{fast.xs[3]} slow=\{slow.xs[3]} plain=\{plain.xs_all()[3]}")
 }
 test "direction r7: one run right to left, laid out fast and slow alike, the dot at its left" { a6_piece(false,true) }
 test "direction r7: two runs right to left, the dot at its left" { a6_piece(true,true) }
@@ -194,7 +194,7 @@ fn a6_mirror(rtl : Bool) -> Unit {
   let a = lay.keys[3]
   let b = plain.shaped.keys[3]
   clear_shapes()
-  dw_check(a == b, "rtl=\{rtl} level=\{level} rich=\{a} plain=\{b} x=\{lay.xs[3]}/\{plain.xs[3]}")
+  dw_check(a == b, "rtl=\{rtl} level=\{level} rich=\{a} plain=\{b} x=\{lay.xs[3]}/\{plain.xs_all()[3]}")
 }
 test "direction r7: a bracket in a run of its own, right to left, keyed as plain words" { a6_mirror(true) }
 test "direction r7: a bracket in a run of its own, left to right, keyed as plain words" { a6_mirror(false) }
@@ -208,9 +208,9 @@ test "direction r7: both directions thinned, refilled and cleared in one cache" 
   let c = f(true)
   shapes_thin()
   let (ltr,rtl,_,_) = r6_kept()
-  dw_check(physical_equal(a,c) && ltr==0 && rtl==1 && text_cache.shaped==1 && b.shaped.lays.length()==0, "thin")
+  dw_check(physical_equal(a,c) && ltr==0 && rtl==1 && text_cache.shaped==1 && b.shaped.lay_count()==0, "thin")
   let d = f(false)
   dw_check(!physical_equal(d,b) && physical_equal(a,f(true)) && text_cache.shaped==2,"refill")
   clear_shapes()
-  dw_check(a.shaped.lays.length()==0 && d.shaped.lays.length()==0 && text_cache.shaped==0,"clear")
+  dw_check(a.shaped.lay_count()==0 && d.shaped.lay_count()==0 && text_cache.shaped==0,"clear")
 }

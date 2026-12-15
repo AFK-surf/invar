@@ -76,10 +76,14 @@ fn Ctx::paint_bone_text(self : Ctx, n : Node, tl : TextLayout, ox : Double, oy :
 /// (paint_bone_text) and a node of the window's tree's (view_host's view_made).
 fn Ctx::emit_bone_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, dx : (Int) -> Double, size : Double, color : Int64, alpha : Double) -> Unit {
   let s = tl.shaped
+  // (each cluster's first unit read from the words where the shape keeps none: Shaped::cu_at)
+  let n = s.count()
+  let ascii = s.cu_raw.is_empty()
+  let summed = tl.xs_raw.is_empty()
   let k = clip_top()
   let cy0 = clip_stack[k + 1]
   let cy1 = clip_stack[k + 3]
-  for l in 0..<tl.line_start.length() {
+  for l in 0..<tl.line_count() {
     let top = oy + l.to_double() * tl.line_h
     if top > cy1 || top + tl.line_h < cy0 {
       left_out()
@@ -90,8 +94,8 @@ fn Ctx::emit_bone_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, dx
     }
     let mut first = -1
     let mut last = -1
-    for c in tl.line_start[l]..<tl.line_end[l] {
-      if c < s.cu.length() && !run_space(s.cu[c]) {
+    for c in tl.line_start_of(l)..<tl.line_end_of(l) {
+      if c < n && !run_space(if ascii { s.text.code_unit_at(c) } else { s.cu_raw[c] }) {
         if first < 0 {
           first = c
         }
@@ -101,8 +105,25 @@ fn Ctx::emit_bone_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, dx
     if first < 0 {
       continue
     }
+    // (where its first and last start: one line kept in no array, the advances before each added up in order)
+    let mut x_first = 0.0
+    let mut x_last = 0.0
+    if summed {
+      let mut x = 0.0
+      for c in 0..<first {
+        x = x + s.adv[c]
+      }
+      x_first = x
+      for c in first..<last {
+        x = x + s.adv[c]
+      }
+      x_last = x
+    } else {
+      x_first = tl.xs_raw[first]
+      x_last = tl.xs_raw[last]
+    }
     let x = ox + dx(l)
-    self.emit_bone_line(x + tl.pen_x(first), x + tl.xs[last] + s.adv[last] - s.pad, top, tl.line_h, size, color, alpha)
+    self.emit_bone_line(x + tl.pen_x_at(first, x_first), x + x_last + s.adv[last] - s.extra.pad, top, tl.line_h, size, color, alpha)
   }
   if rec_whole.v {
     rec_line(self.ninst, 0.0, -1.0)
@@ -209,8 +230,8 @@ fn Ctx::paint_bones_of(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
       Some(tl) => {
         let room = dmax(n.fw - n.pad_l - n.pad_r, 0.0)
         self.paint_bone_text(n, tl, n.x + n.pad_l, n.y + n.pad_t, fn(line) {
-          if n.center && line < tl.line_w.length() {
-            dmax((room - tl.line_w[line]) / 2.0, 0.0)
+          if n.center && line < tl.line_count() {
+            dmax((room - tl.line_w_of(line)) / 2.0, 0.0)
           } else {
             0.0
           }

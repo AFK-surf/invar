@@ -2311,17 +2311,17 @@ pub fn FieldLines::line_h(self : FieldLines) -> Double {
 pub fn Field::lines(self : Field) -> Option[FieldLines] {
   let st = self.st
   guard st.tl is Some(tl) else { return Option::None }
-  let n = tl.shaped.starts.length()
-  let at = fn(c : Int) { if c < n { tl.shaped.starts[c] } else { utf16::len(tl.text) } }
+  let n = tl.shaped.count()
+  let at = fn(c : Int) { if c < n { tl.shaped.start_at(c) } else { utf16::len(tl.text()) } }
   let (x, y, _, _) = st.drawn_box(st.ox, st.oy, 0.0, 0.0)
   let scale = match st.drawn_now() {
     Some((_, _, _, _, s)) => s
     Option::None => 1.0
   }
   Some(FieldLines::{
-    text: tl.text,
-    starts: collections::arr_map(tl.line_start, at),
-    ends: collections::arr_map(tl.line_end, at),
+    text: tl.text(),
+    starts: tl.line_starts_mapped(at),
+    ends: tl.line_ends_mapped(at),
     room: st.drawn_box(st.room_x, st.room_y, st.room_w, st.room_h),
     layout: tl,
     x: x,

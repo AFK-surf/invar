@@ -36,7 +36,7 @@ test "direction r6: the first words right to left shape nothing left to right, a
   let (ltr, rtl, _, rtl_fonts) = r6_kept()
   r6_check(ltr == 0 && rtl == 1 && rtl_fonts == 1, "only right to left kept: \{ltr} \{rtl} \{rtl_fonts}")
   r6_check(text_cache.shaped == 1, "counted: \{text_cache.shaped}")
-  r6_check(tl.shaped.bidi is Some(_), "its levels from a paragraph right to left")
+  r6_check(tl.shaped.bidi() is Some(_), "its levels from a paragraph right to left")
   clear_shapes()
 }
 
@@ -73,12 +73,12 @@ test "direction r6: wrapped right to left, each width its own lines, let go with
   let words = "abc שלום עולם def ghi"
   let wide = layout_text(words, 16.0, 400, 400.0, true, rtl=true)
   let narrow = layout_text(words, 16.0, 400, 50.0, true, rtl=true)
-  r6_check(narrow.line_w.length() > wide.line_w.length() && wide.line_w.length() == 1, "more lines narrower: \{wide.line_w.length()} \{narrow.line_w.length()}")
-  r6_check(physical_equal(wide.shaped, narrow.shaped) && wide.shaped.lays.length() == 2, "one shape, two layouts: \{wide.shaped.lays.length()}")
+  r6_check(narrow.line_count() > wide.line_count() && wide.line_count() == 1, "more lines narrower: \{wide.line_count()} \{narrow.line_count()}")
+  r6_check(physical_equal(wide.shaped, narrow.shaped) && wide.shaped.lay_count() == 2, "one shape, two layouts: \{wide.shaped.lay_count()}")
   let again = layout_text(words, 16.0, 400, 50.0, true, rtl=true)
   r6_check(physical_equal(again, narrow), "the narrow layout found again")
   clear_shapes()
-  r6_check(wide.shaped.lays.length() == 0, "let go: \{wide.shaped.lays.length()}")
+  r6_check(wide.shaped.lay_count() == 0, "let go: \{wide.shaped.lay_count()}")
 }
 
 test "direction r6: a face let go takes its words right to left with it, and only those" {
@@ -93,7 +93,7 @@ test "direction r6: a face let go takes its words right to left with it, and onl
   r6_check(ltr0 == 1 && rtl0 == 2, "before: \{ltr0} \{rtl0}")
   forget_words_for_face(face)
   let (ltr1, rtl1, _, _) = r6_kept()
-  r6_check(ltr1 == 0 && rtl1 == 1 && a.shaped.lays.length() == 0, "the face's gone, either way, the other kept: \{ltr1} \{rtl1} \{a.shaped.lays.length()}")
+  r6_check(ltr1 == 0 && rtl1 == 1 && a.shaped.lay_count() == 0, "the face's gone, either way, the other kept: \{ltr1} \{rtl1} \{a.shaped.lay_count()}")
   clear_shapes()
 }
 
@@ -107,7 +107,7 @@ fn twin5_clear(rtl : Bool, thin : Bool) -> Unit {
   let first = lay(100.0)
   let _ = lay(37.0)
   let _ = lay(21.0)
-  let count = first.shaped.lays.length()
+  let count = first.shaped.lay_count()
   if thin {
     text_frame()
     let _ = shape("recent5", 16.0, 400)
@@ -116,9 +116,9 @@ fn twin5_clear(rtl : Bool, thin : Bool) -> Unit {
   } else {
     clear_shapes()
   }
-  let left = first.shaped.lays.length()
+  let left = first.shaped.lay_count()
   let same = physical_equal(first.shaped, lay(100.0).shaped)
-  let back = if left > 0 { physical_equal(first.shaped.lays[0].lay.shaped, first.shaped) } else { false }
+  let back = if left > 0 { physical_equal(first.shaped.lay_at(0).lay.shaped, first.shaped) } else { false }
   first.shaped.clear_lays()
   clear_shapes()
   debug_assert(count == 3 && !same && left == 0,"rtl=\{rtl} thin=\{thin} before=\{count} after=\{left} same_after_relookup=\{same} back_edge=\{back}")
@@ -157,7 +157,7 @@ fn face5(rtl : Bool) -> Unit {
   let a = f()
   let face = hostapi::face_of_style(0)
   forget_words_for_face(face)
-  let left = a.shaped.lays.length()
+  let left = a.shaped.lay_count()
   let again = f()
   let stale = physical_equal(a.shaped,again.shaped)
   a.shaped.clear_lays()

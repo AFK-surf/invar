@@ -42,7 +42,7 @@ fn Node::text_layout(self : Node, max_w : Double) -> TextLayout {
     layout_text(self.text, self.font_size, self.weight, w, self.wrap, line=self.line_h, trim=self.line_trim, spacing=self.spacing, style=self.words_style())
   }
   let tl = laid(max_w)
-  self.full_cut = self.wrap && self.max_lines > 0 && tl.line_start.length() > self.max_lines
+  self.full_cut = self.wrap && self.max_lines > 0 && tl.line_count() > self.max_lines
   let tl = if self.full_cut {
     cut_to_lines(self, tl, max_w)
   } else if self.balance && self.wrap {
@@ -62,18 +62,18 @@ fn Node::text_layout(self : Node, max_w : Double) -> TextLayout {
 /// at most. Their lines come out more even, a short last one drawn in toward the others; a word longer than a line or a
 /// line break said in the words may still leave one short. On one line, as they are.
 fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
-  let lines = tl.line_start.length()
+  let lines = tl.line_count()
   if lines < 2 {
     return tl
   }
   let mut lo = tl.w / lines.to_double()
   let mut hi = tl.w
   // A paragraph with only hard breaks may not have needed its soft break table yet.
-  tl.shaped.breaks(tl.text)
+  tl.shaped.breaks(tl.text())
   let set : Array[WordsSet] = []
   for _ in 0..<balance_steps {
     let mid = (lo + hi) / 2.0
-    if count_text_lines(tl.shaped, tl.text, mid, 0.0, set) == lines {
+    if count_text_lines(tl.shaped, tl.text(), mid, 0.0, set) == lines {
       hi = mid
     } else {
       lo = mid
@@ -92,7 +92,7 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
 fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, keep_tabular~ : Bool = false, rtl~ : Bool = false) -> TextLayout {
   let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular, rtl=rtl)
   // (cut after their last line where they say how many they are drawn on, unbalanced: Node::text_layout's)
-  if max_lines > 0 && wrap && tl.line_start.length() > max_lines {
+  if max_lines > 0 && wrap && tl.line_count() > max_lines {
     lines_cut(text, tl, w, max_lines, fn(s, w, wrap, keep) {
       layout_text(s, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular || keep, rtl=rtl)
     })
@@ -167,11 +167,17 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
   let dots = lay("…", false)
   let room = w - dots.w
   let mut end = 0
-  while end < shaped.starts.length() && tl.xs[end] + shaped.adv[end] <= room {
+  // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
+  let summed = tl.xs_raw.is_empty()
+  let mut x_cur = 0.0
+  while end < shaped.count() && (if summed { x_cur } else { tl.xs_raw[end] }) + shaped.adv[end] <= room {
+    if summed {
+      x_cur = x_cur + shaped.adv[end]
+    }
     end = end + 1
   }
   // no space left before the dots
-  while end > 0 && shaped.cu[end - 1] == 32 {
+  while end > 0 && shaped.cu_at(end - 1) == 32 {
     end = end - 1
   }
   let keep_tabular = has_digit(s)
@@ -179,7 +185,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
     if end == 0 {
       return if keep_tabular { lay("…", true) } else { dots }
     }
-    let cut = if end < shaped.starts.length() { shaped.starts[end] } else { shaped.len }
+    let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len }
     lay(utf16::exact_view(s, end=cut) + "…", keep_tabular)
   }
   let mut out = cut_at(end)
@@ -187,7 +193,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
   // before another, words_spaced_in, e.g. adjacent CJK punctuation cut after the opener: a cluster fewer until it fits)
   while out.w > w + 0.5 && end > 0 {
     end = end - 1
-    while end > 0 && shaped.cu[end - 1] == 32 {
+    while end > 0 && shaped.cu_at(end - 1) == 32 {
       end = end - 1
     }
     out = cut_at(end)
@@ -213,23 +219,23 @@ fn cut_to_lines(n : Node, tl : TextLayout, w : Double) -> TextLayout {
 /// View::words' WordsLook `max_lines`), `lay` laying words out as they are set (in a width, wrapped or not).
 fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (String, Double, Bool, Bool) -> TextLayout) -> TextLayout {
   let s = tl.shaped
-  let count = s.starts.length()
-  let a = tl.line_start[most - 1]
+  let count = s.count()
+  let a = tl.line_start_of(most - 1)
   let dots = lay("…", 1.0e9, false, false)
   let room = w - dots.w
   let mut x = 0.0
   let mut end = a
-  while end < count && !is_nl(s.cu[end]) && x + s.adv[end] <= room + 0.01 {
+  while end < count && !is_nl(s.cu_at(end)) && x + s.adv[end] <= room + 0.01 {
     x = x + s.adv[end]
     end = end + 1
   }
   // no space left before the dots
-  while end > a && s.cu[end - 1] == 32 {
+  while end > a && s.cu_at(end - 1) == 32 {
     end = end - 1
   }
   let keep_tabular = has_digit(text)
   let cut_at = fn(end : Int) {
-    let cut = if end < count { s.starts[end] } else { s.len }
+    let cut = if end < count { s.start_at(end) } else { s.len }
     lay(utf16::exact_view(text, end=cut) + "…", w, true, keep_tabular)
   }
   let mut out = cut_at(end)
@@ -237,7 +243,7 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
   // than before the dots, words_spaced_in): wrapped onto a line more, or past `w`; a cluster fewer until it fits)
   while end > a && lines_over(out, most, w) {
     end = end - 1
-    while end > a && s.cu[end - 1] == 32 {
+    while end > a && s.cu_at(end - 1) == 32 {
       end = end - 1
     }
     out = cut_at(end)
@@ -248,8 +254,8 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
 ///|
 /// Whether wrapped words laid out as `tl` come to more than `most` lines, or their last is wider than `w`.
 fn lines_over(tl : TextLayout, most : Int, w : Double) -> Bool {
-  let n = tl.line_start.length()
-  n > most || (n > 0 && tl.line_w[n - 1] > w + 0.5)
+  let n = tl.line_count()
+  n > most || (n > 0 && tl.line_w_of(n - 1) > w + 0.5)
 }
 
 ///|
@@ -287,10 +293,29 @@ fn Node::one_line_least_w(self : Node) -> Double {
 ///|
 /// Whether lines ending at `line_end` (clusters, whose first code units are `cu`) were broken where the width ran out,
 /// not only at the words' own new lines.
-fn soft_wrapped(line_end : Array[Int], cu : Array[Int]) -> Bool {
+fn soft_wrapped_at(line_end : Array[Int], cu : Array[Int]) -> Bool {
   for l in 0..<(line_end.length() - 1) {
     let e = line_end[l]
     if e <= 0 || e > cu.length() || !is_nl(cu[e - 1]) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether `tl`'s lines were broken where the width ran out, not only at the words' own new lines.
+fn soft_wrapped(tl : TextLayout) -> Bool {
+  // (one line kept in no array, TextLayout::single, or one in arrays: none broken)
+  let lines = tl.lines.line_start.length()
+  if lines <= 1 {
+    return false
+  }
+  let s = tl.shaped
+  let n = s.count()
+  for l in 0..<(lines - 1) {
+    let e = tl.line_end_of(l)
+    if e <= 0 || e > n || !is_nl(s.cu_at(e - 1)) {
       return true
     }
   }
@@ -312,13 +337,13 @@ fn leaf_size(n : Node, w : Double, wm : flex::MeasureMode, h : Double, hm : flex
       tl
     }
     view_words_first_told(tl)
-    (if wm == .Exactly || (wm == .AtMost && n.wrap && soft_wrapped(tl.line_end, tl.shaped.cu)) { w } else { tl.w }, tl.h)
+    (if wm == .Exactly || (wm == .AtMost && n.wrap && tl.lines.line_start.length() > 1 && soft_wrapped(tl)) { w } else { tl.w }, tl.h)
   } else if n.kind == kind_rich {
     // (on one line, as wide as it is, as Ctx::text's words: cut, where it is, as it is placed narrower)
     match n.rich_layout(if n.wrap { max_w } else { 1.0e9 }) {
       Some(rl) => {
         view_runs_first_told(rl)
-        (if wm == .Exactly || (wm == .AtMost && n.wrap && soft_wrapped(rl.line_end, rl.cu)) { w } else { rl.w }, rl.h)
+        (if wm == .Exactly || (wm == .AtMost && n.wrap && soft_wrapped_at(rl.line_end, rl.cu)) { w } else { rl.w }, rl.h)
       }
       Option::None => (0.0, 0.0)
     }

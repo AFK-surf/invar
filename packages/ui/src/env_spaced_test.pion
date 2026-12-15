@@ -69,9 +69,9 @@ test "a run's spacing is the Tester's before its first frame: a closing mark end
   let lines_of = fn() -> Array[String] {
     let tl = layout_text("一二三。四五", 16.0, 400, 56.0, true)
     let out : Array[String] = []
-    for l in 0..<tl.line_start.length() {
+    for l in 0..<tl.line_count() {
       let (a, b) = tl.line_range(l)
-      out.push(utf16::substr(tl.text, start=a, end=b))
+      out.push(utf16::substr(tl.text(), start=a, end=b))
     }
     out
   }

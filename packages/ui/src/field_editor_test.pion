@@ -19,7 +19,7 @@ test "field_editor 01: multiline wrap, Up/Down preferred_x, and real measure_tex
   fld.pick(5, 5)
   t.frame(ms=16.0)
   let line_count = match fld.st.tl {
-    Some(tl) => tl.line_start.length()
+    Some(tl) => tl.line_count()
     None => 0
   }
   debug_assert(line_count >= 4, "95pt wrap breaks multi-paragraph text into >= 4 lines, got \{line_count}")

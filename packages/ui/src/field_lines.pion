@@ -136,9 +136,9 @@ pub fn Field::caret_lines(self : Field) -> (Bool, Bool) {
   let n = utf16::len(t)
   let off = imin(imax(st.caret, 0), n)
   match st.tl {
-    Some(tl) if tl.text == st.shown() => {
+    Some(tl) if tl.text() == st.shown() => {
       let (_, line) = st.place_of(tl, off)
-      (line <= 0, line >= tl.line_start.length() - 1)
+      (line <= 0, line >= tl.line_count() - 1)
     }
     _ => {
       let mut before = false
@@ -166,7 +166,7 @@ pub fn Field::caret_lines(self : Field) -> (Bool, Bool) {
 /// before its line break where one ends it. By the line breaks alone where it has not been laid out.
 pub fn Field::first_line_end(self : Field, text : String) -> (Int, Bool) {
   match self.st.laid_as_now(text) {
-    Some(tl) if tl.line_start.length() > 0 => tl.line_end_at(0, false, 1)
+    Some(tl) if tl.line_count() > 0 => tl.line_end_at(0, false, 1)
     _ => (paragraph_end(text, 0, 1), false)
   }
 }

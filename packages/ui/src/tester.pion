@@ -2341,7 +2341,7 @@ fn dump_node(sb : StringBuilder, i : Int, depth : Int) -> Unit {
   sb.write_string("\{kind} \{r(n.x)},\{r(n.y)} \{r(n.fw)}x\{r(n.fh)}")
   if n.kind == kind_text {
     let lines = match n.tl {
-      Some(tl) => tl.line_start.length()
+      Some(tl) => tl.line_count()
       Option::None => 0
     }
     sb.write_string(" \{utf16::escape(n.text)} lines=\{lines}")
@@ -2637,9 +2637,9 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
     if n.bones == 0L && n.kind == kind_text && n.text.contains(s) {
       match n.tl {
         Some(tl) =>
-        return collections::arr_makei(tl.line_start.length(), fn(l) {
+        return collections::arr_makei(tl.line_count(), fn(l) {
           let (a, b) = tl.line_range(l)
-          utf16::substr(tl.text, start=a, end=b)
+          utf16::substr(tl.text(), start=a, end=b)
         })
         Option::None => ()
       }
@@ -2694,9 +2694,9 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
         // (as they are drawn: wrapped in its words' box, or cut to it ending in an ellipsis)
         let tl = view_words_drawn_layout(shown, d.words_look, tree.words_scale_of(d.id), tw, d.words_breaks, d.words_tabular, rtl=d.words_rtl, face=d.words_face)
         found.v = Some(
-          collections::arr_makei(tl.line_start.length(), fn(l) {
+          collections::arr_makei(tl.line_count(), fn(l) {
             let (a, b) = tl.line_range(l)
-            utf16::substr(tl.text, start=a, end=b)
+            utf16::substr(tl.text(), start=a, end=b)
           }),
         )
       })

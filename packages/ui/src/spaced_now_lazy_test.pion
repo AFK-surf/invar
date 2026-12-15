@@ -95,7 +95,7 @@ test "words that are never spaced never ask the host who spaces words, in any mo
     lazy_tester(mode, asked)
     for s in ["Overview", "$84,611", "Order #10217", "Hello, World", "line one\nline two", "a\tb 12:30"] {
       let shaped = shape(s, 16.0, 400)
-      lazy_check(shaped.trail.is_empty() && shaped.lead.is_empty(), "\{s} has no spacing in mode \{mode}")
+      lazy_check(shaped.extra.trail.is_empty() && shaped.extra.lead.is_empty(), "\{s} has no spacing in mode \{mode}")
       shape(s, 16.0, 600, style=hostapi::style_tabular)
       layout_text(s, 16.0, 400, 40.0, true) |> ignore
     }
@@ -127,8 +127,8 @@ test "words that may be spaced ask once a run, and are spaced as before in each 
     lazy_check(asked.v == 1, "CJK words asked \{asked.v} times in mode \{mode}")
     lazy_check(lazy_eq(s.adv, want_adv[mode]), "你好world adv in mode \{mode}: \{lazy_arr(s.adv)}")
     lazy_check(
-      if mode == 0 { lazy_eq(s.trail, [0.0, 2.0]) } else { s.trail.is_empty() } && s.lead.is_empty(),
-      "你好world trail in mode \{mode}: \{lazy_arr(s.trail)}",
+      if mode == 0 { lazy_eq(s.extra.trail, [0.0, 2.0]) } else { s.extra.trail.is_empty() } && s.extra.lead.is_empty(),
+      "你好world trail in mode \{mode}: \{lazy_arr(s.extra.trail)}",
     )
     for w in ["通过。PR", "（测试）", "a\u{201C}b\u{201D}", "かなkana"] {
       shape(w, 16.0, 400) |> ignore
@@ -140,20 +140,20 @@ test "words that may be spaced ask once a run, and are spaced as before in each 
     let quoted = shape("a\u{201C}b\u{201D}", 16.0, 400)
     lazy_check(lazy_eq(stop.adv, [16.0, 16.0, 16.0, 8.0, 8.0]), "通过。PR adv in mode \{mode}: \{lazy_arr(stop.adv)}")
     lazy_check(lazy_eq(paren.adv, [16.0, 16.0, 16.0, 16.0]), "（测试） adv in mode \{mode}: \{lazy_arr(paren.adv)}")
-    lazy_check(lazy_eq(quoted.adv, [8.0, 8.0, 8.0, 8.0]) && quoted.trail.is_empty() && quoted.lead.is_empty(), "a“b” in mode \{mode}: \{lazy_arr(quoted.adv)}")
-    lazy_check(stop.shift.is_empty() && paren.shift.is_empty() && s.shift.is_empty(), "nothing shifted in mode \{mode}")
+    lazy_check(lazy_eq(quoted.adv, [8.0, 8.0, 8.0, 8.0]) && quoted.extra.trail.is_empty() && quoted.extra.lead.is_empty(), "a“b” in mode \{mode}: \{lazy_arr(quoted.adv)}")
+    lazy_check(stop.extra.shift.is_empty() && paren.extra.shift.is_empty() && s.extra.shift.is_empty(), "nothing shifted in mode \{mode}")
     if mode == 2 {
-      lazy_check(paren.lead.is_empty() && paren.trail.is_empty() && stop.trail.is_empty(), "nothing spaced where nobody spaces")
+      lazy_check(paren.extra.lead.is_empty() && paren.extra.trail.is_empty() && stop.extra.trail.is_empty(), "nothing spaced where nobody spaces")
     } else {
-      lazy_check(lazy_eq(stop.trail, [0.0, 0.0, 8.0]), "通过。PR trail in mode \{mode}: \{lazy_arr(stop.trail)}")
-      lazy_check(lazy_eq(paren.trail, [0.0, 0.0, 0.0, 8.0]) && lazy_eq(paren.lead, [8.0]), "（测试） trail and lead in mode \{mode}")
+      lazy_check(lazy_eq(stop.extra.trail, [0.0, 0.0, 8.0]), "通过。PR trail in mode \{mode}: \{lazy_arr(stop.extra.trail)}")
+      lazy_check(lazy_eq(paren.extra.trail, [0.0, 0.0, 0.0, 8.0]) && lazy_eq(paren.extra.lead, [8.0]), "（测试） trail and lead in mode \{mode}")
     }
     // where nobody is kept, as a run starts again: the same answer, asked once more
     clear_shapes()
     lazy_check(spaced_said.v is Option::None, "clear_shapes forgets who spaces words")
     let again = shape("你好world", 16.0, 400)
     lazy_check(asked.v == 2 && lazy_eq(again.adv, want_adv[mode]), "asked again after clear_shapes in mode \{mode}")
-    lazy_check(lazy_eq(again.trail, s.trail) && lazy_eq(again.lead, s.lead) && lazy_eq(again.shift, s.shift), "same spacing after clear_shapes in mode \{mode}")
+    lazy_check(lazy_eq(again.extra.trail, s.extra.trail) && lazy_eq(again.extra.lead, s.extra.lead) && lazy_eq(again.extra.shift, s.extra.shift), "same spacing after clear_shapes in mode \{mode}")
   }
 }
 
