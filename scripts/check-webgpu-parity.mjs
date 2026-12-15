@@ -1566,6 +1566,43 @@ function buildHarnessHtml() {
       if (!pass) { report.ok = false; report.errors.push('E15 failed: ' + JSON.stringify({ resEmpty, resDisjoint })); }
     }
 
+    // E16: glyph straddling the straight edge of a rounded clip (a_clip wider than a_rclip, rc > 0, rs = 1).
+    // plainClip() returns true away from corners, so WebGPU must require strict containment inside a_rclip
+    // before routing to WGPU_GLYPH_WGSL / SHORT_CLIP=true; otherwise pixels leak outside a_rclip.
+    {
+      const solid16 = new Uint8Array(16 * 16 * 4);
+      solid16.fill(255);
+      Hgpu.atlasPut(0, 0, 16, 16, solid16);
+      Hgl.atlasPut(0, 0, 16, 16, solid16);
+      const makeClippedGlyph = (x, y, w, h, r, gCol, bCol) => {
+        const g = makeInst(x, y, w, h, 1);
+        g[8] = r; g[9] = gCol; g[10] = bCol; g[11] = 1;
+        g[12] = 0; g[13] = 0; g[14] = 16; g[15] = 16;
+        g[16] = 0; g[17] = 0; g[18] = W; g[19] = Hh;
+        g[24] = 12; g[25] = 12; g[26] = 12; g[27] = 12;
+        g[28] = 1; g[29] = 1; g[30] = 1; g[31] = 1;
+        g[60] = 10; g[61] = 30; g[62] = 118; g[63] = 118;
+        return g;
+      };
+      const gEdge = makeClippedGlyph(50, 20, 20, 24, 0.9, 0.15, 0.15);
+      const gInside = makeClippedGlyph(50, 56, 20, 20, 0.15, 0.2, 0.85);
+      const s = pack(makeRect(0, 0, W, Hh, 0.96, 0.96, 0.98, 1), gEdge, gInside);
+      Hgl.present(s.buf, s.n, 0, 0, 0);
+      const pxL = Hgl.renderPixels();
+      Hgpu.present(s.buf, s.n, 0, 0, 0);
+      const pxG = await Hgpu.renderPixelsAsync();
+      const d = diffPixels(pxG, pxL);
+      const pxAbove = pxG ? pxAt(pxG.px, pxG.w, 60 * 2, 24 * 2) : null;
+      const pxEdgeIn = pxG ? pxAt(pxG.px, pxG.w, 60 * 2, 36 * 2) : null;
+      const pxCtrl = pxG ? pxAt(pxG.px, pxG.w, 60 * 2, 66 * 2) : null;
+      const clippedOk = !!pxAbove && pxAbove[0] > 230 && pxAbove[1] > 230 && pxAbove[2] > 230;
+      const redOk = !!pxEdgeIn && pxEdgeIn[0] > 200 && pxEdgeIn[1] < 60 && pxEdgeIn[2] < 60;
+      const blueOk = !!pxCtrl && pxCtrl[2] > 180 && pxCtrl[0] < 60;
+      const pass = d.diffPixels === 0 && clippedOk && redOk && blueOk && Hgpu.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E16_glyph_on_rclip_straight_edge', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('E16 failed: ' + JSON.stringify({ d, pxAbove, pxEdgeIn, pxCtrl })); }
+    }
+
     report.uncapturedErrors.push(...wGpu.__uncaptured);
     report.hostLogs = wGpu.__hostLogs.slice();
     report.fallbackReason = Hgpu.backendInfo().fallbackReason;

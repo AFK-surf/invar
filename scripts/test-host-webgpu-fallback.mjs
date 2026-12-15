@@ -1189,3 +1189,286 @@ test('shot_at advances when frame omits H.present(), and pauses only when H.pres
     env.H.stop();
   }
 });
+
+test('PR4 perf: fromCache partial damage, multi-dirty render-pass coalescing, and CPU cutPt culling', async () => {
+  const passLog = [];
+  const gpu = makeMockGpu();
+  const origRequestAdapter = gpu.gpu.requestAdapter;
+  gpu.gpu.requestAdapter = async (opts) => {
+    const adapter = await origRequestAdapter(opts);
+    if (!adapter) return adapter;
+    const origReqDev = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async (dOpts) => {
+      const dev = await origReqDev(dOpts);
+      dev.createBuffer = (bDesc) => {
+        const sz = Math.max(256, (bDesc && bDesc.size) || 256);
+        return {
+          destroy() {},
+          async mapAsync() {},
+          getMappedRange: () => new ArrayBuffer(sz),
+          unmap() {},
+        };
+      };
+      const origCreateEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origCreateEnc();
+        enc.beginRenderPass = (desc) => {
+          const rec = {
+            loadOp: desc.colorAttachments[0].loadOp,
+            scissors: [],
+            draws: [],
+          };
+          passLog.push(rec);
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            setViewport() {},
+            setScissorRect(x, y, w, h) { rec.scissors.push([x, y, w, h]); },
+            draw(vc, ic, fv, fi) { rec.draws.push({ vc, ic, fv, fi }); },
+            setVertexBuffer() {},
+            setIndexBuffer() {},
+            drawIndexed() {},
+            end() {},
+          };
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return adapter;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+  await env.H.renderInitAsync(300, 200, 2);
+  await flushMicrotasks(12);
+  assert.equal(env.H.backendKind(), 'webgpu');
+
+  // Build 3 rects in distinct non-overlapping regions on a 300x200 (600x400 px @ 2x) canvas:
+  // inst 0: top-left (10,10, 40,40), inst 1: bottom-right (240,140, 40,40), inst 2: middle (120,80, 40,40).
+  const frameBuf = new Float32Array(3 * 64);
+  const putRect = (idx, x, y, w, h) => {
+    const b = idx * 64;
+    frameBuf[b + 0] = x; frameBuf[b + 1] = y; frameBuf[b + 2] = w; frameBuf[b + 3] = h;
+    frameBuf[b + 5] = 0;
+    frameBuf[b + 8] = 0.2 + idx * 0.2; frameBuf[b + 9] = 0.4; frameBuf[b + 10] = 0.6; frameBuf[b + 11] = 1.0;
+    frameBuf[b + 16] = 0; frameBuf[b + 17] = 0; frameBuf[b + 18] = 300; frameBuf[b + 19] = 200;
+  };
+  putRect(0, 10, 10, 40, 40);
+  putRect(1, 240, 140, 40, 40);
+  putRect(2, 120, 80, 40, 40);
+
+  // Frame 1: initial full present builds cv cleanly.
+  passLog.length = 0;
+  env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+  await flushMicrotasks(8);
+  assert.equal(passLog.length, 1, 'initial full present must open 1 pass');
+  assert.equal(passLog[0].loadOp, 'clear', 'initial full present must clear cv');
+  const px = await env.H.renderPixelsAsync();
+  assert.ok(px && px.w === 600 && px.h === 400, 'renderPixelsAsync must read materialized cv cleanly');
+
+  // Frame 2: two disjoint dirty rects (top-left and bottom-right).
+  // Both regions must coalesce into ONE beginRenderPass(loadOp='load') with 2 scissor switches,
+  // and CPU cutPt culling must skip runs that do not hit a region.
+  passLog.length = 0;
+  // Use 2 different kinds so each rect is its own run (inst 0 kind=0, inst 1 kind=16, inst 2 kind=10).
+  frameBuf[1 * 64 + 5] = 16; frameBuf[1 * 64 + 21] = 1;
+  frameBuf[2 * 64 + 5] = 10; frameBuf[2 * 64 + 4] = 2; frameBuf[2 * 64 + 12] = 0; frameBuf[2 * 64 + 13] = 0; frameBuf[2 * 64 + 14] = 1; frameBuf[2 * 64 + 15] = 1;
+  env.H.renderDirty(10, 10, 40, 40);
+  env.H.renderDirty(240, 140, 40, 40);
+  env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+  await flushMicrotasks(8);
+  assert.equal(passLog.length, 1, 'two disjoint dirty regions must coalesce into a single RenderPass');
+  assert.equal(passLog[0].loadOp, 'load', 'partial dirty update must use loadOp=load');
+  assert.ok(passLog[0].scissors.length >= 2, 'coalesced pass must switch scissor rect per dirty region');
+  // inst 2 (middle 120,80,40,40) does not intersect either dirty rect -> must be culled (fi=2 never drawn).
+  const drawnFirstInsts = passLog[0].draws.map((d) => d.fi);
+  assert.ok(drawnFirstInsts.includes(0), 'top-left inst 0 must be drawn');
+  assert.ok(drawnFirstInsts.includes(1), 'bottom-right inst 1 must be drawn');
+  assert.ok(!drawnFirstInsts.includes(2), 'non-intersecting middle inst 2 must be culled by cutPt');
+
+  // Frame 3: missing LAYER_TEX outside dirty rect must NOT be culled by cutPt so missing=true persists
+  // and the subsequent empty-dirty frame does NOT return 'quiet'.
+  {
+    const bufMissing = new Float32Array(2 * 64);
+    // inst 0: normal rect in top-left (inside dirty rect)
+    bufMissing[0] = 10; bufMissing[1] = 10; bufMissing[2] = 40; bufMissing[3] = 40;
+    bufMissing[5] = 0; bufMissing[8] = 0.2; bufMissing[9] = 0.4; bufMissing[10] = 0.6; bufMissing[11] = 1;
+    bufMissing[16] = 0; bufMissing[17] = 0; bufMissing[18] = 300; bufMissing[19] = 200;
+    // inst 1: missing LAYER_TEX (12582912 + 77) in bottom-right (OUTSIDE top-left dirty rect)
+    const b1 = 64;
+    bufMissing[b1 + 0] = 240; bufMissing[b1 + 1] = 140; bufMissing[b1 + 2] = 40; bufMissing[b1 + 3] = 40;
+    bufMissing[b1 + 5] = 4; bufMissing[b1 + 8] = 1; bufMissing[b1 + 9] = 1; bufMissing[b1 + 10] = 1; bufMissing[b1 + 11] = 1;
+    bufMissing[b1 + 12] = 0; bufMissing[b1 + 13] = 0; bufMissing[b1 + 14] = 1; bufMissing[b1 + 15] = 1;
+    bufMissing[b1 + 16] = 0; bufMissing[b1 + 17] = 0; bufMissing[b1 + 18] = 300; bufMissing[b1 + 19] = 200;
+    bufMissing[b1 + 20] = 12582912 + 77;
+    env.H.renderDirty(10, 10, 40, 40);
+    env.H.present(bufMissing, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(8);
+    // Next frame with empty dirty must NOT return 'quiet' because inst 1 was a missing LAYER_TEX.
+    passLog.length = 0;
+    env.H.renderDirty(0, 0, 0, 0);
+    env.H.present(bufMissing, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(8);
+    assert.ok(passLog.length >= 1, 'missing LAYER_TEX outside dirty rect must keep missing=true so next empty-dirty frame redraws instead of quiet');
+  }
+
+  env.H.stop();
+
+  // P1-1 regression: scheduleAdRaf -> presentFromCache must stop immediately when settling glass/veil is removed
+  // via partial dirty update, while continuing to settle when kept.
+  {
+    let submits = 0;
+    const gpu2 = makeMockGpu();
+    const origRA2 = gpu2.gpu.requestAdapter;
+    gpu2.gpu.requestAdapter = async (opts) => {
+      const adapter = await origRA2(opts);
+      if (!adapter) return adapter;
+      const origRD = adapter.requestDevice.bind(adapter);
+      adapter.requestDevice = async (dOpts) => {
+        const dev = await origRD(dOpts);
+        const origSub = dev.queue.submit.bind(dev.queue);
+        dev.queue.submit = (cmds) => { submits++; return origSub(cmds); };
+        return dev;
+      };
+      return adapter;
+    };
+    const env2 = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu2 });
+    const makeGlassScene = (bgR, withGlass) => {
+      const n = withGlass ? 2 : 1;
+      const buf = new Float32Array(n * 64);
+      buf[0] = 0; buf[1] = 0; buf[2] = 300; buf[3] = 200;
+      buf[5] = 0; buf[8] = bgR; buf[9] = bgR; buf[10] = bgR; buf[11] = 1;
+      buf[16] = 0; buf[17] = 0; buf[18] = 300; buf[19] = 200;
+      if (withGlass) {
+        const b = 64;
+        buf[b + 0] = 20; buf[b + 1] = 20; buf[b + 2] = 100; buf[b + 3] = 40;
+        buf[b + 4] = 12; buf[b + 5] = 6; buf[b + 7] = 6;
+        buf[b + 8] = 0.9; buf[b + 9] = 0.9; buf[b + 10] = 0.92; buf[b + 11] = 0.5;
+        buf[b + 14] = -1; // adaptive glass
+        buf[b + 16] = 0; buf[b + 17] = 0; buf[b + 18] = 300; buf[b + 19] = 200;
+        buf[b + 20] = -1;
+        buf[b + 36] = 12; buf[b + 37] = 12; buf[b + 38] = 12; buf[b + 39] = 12;
+      }
+      return { buf, n };
+    };
+    let sceneMode = 'darkGlass';
+    let sendDirty = null;
+    env2.H.run('ad-remove', () => {
+      const s = sceneMode === 'darkGlass'
+        ? makeGlassScene(0.05, true)
+        : sceneMode === 'lightGlass'
+          ? makeGlassScene(0.95, true)
+          : makeGlassScene(0.95, false);
+      if (sendDirty) { env2.H.renderDirty(...sendDirty); sendDirty = null; }
+      env2.H.present(s.buf, s.n, 0, 0, 0);
+    }, () => {}, () => {}, () => {}, () => {});
+    await env2.H.ready;
+    await flushMicrotasks(20);
+    const drainRafs = (ts) => {
+      const batch = env2.rafs.splice(0);
+      for (const fn of batch) fn(ts);
+    };
+    // Warm all needed pipelines and draw initial darkGlass frame (frame 1 -> directSwap, then frame 2 -> lightGlass triggers adSettling)
+    drainRafs(16);
+    await flushMicrotasks(20);
+    drainRafs(32);
+    await flushMicrotasks(20);
+    sceneMode = 'lightGlass';
+    env2.H.requestFrame();
+    drainRafs(48);
+    await flushMicrotasks(20);
+    // Drive 1 scheduleAdRaf frame while glass is still present -> builds cv and keeps settling
+    assert.ok(env2.rafs.length > 0, 'lightGlass backdrop change must schedule adaptive settle rAF');
+    const keptSubmitsBefore = submits;
+    drainRafs(64);
+    await flushMicrotasks(12);
+    assert.ok(submits > keptSubmitsBefore, 'kept settling glass must submit via presentFromCache');
+    // Now remove the glass via partial dirty update -> settling slot must retire immediately, zero infinite rAF loop!
+    sceneMode = 'lightNoGlass';
+    sendDirty = [16, 16, 110, 50];
+    env2.H.requestFrame();
+    drainRafs(80);
+    await flushMicrotasks(12);
+    const afterRemoveSubmits = submits;
+    for (let step = 0; step < 10 && env2.rafs.length > 0; step++) {
+      drainRafs(96 + step * 16);
+      await flushMicrotasks(8);
+    }
+    assert.equal(submits, afterRemoveSubmits, 'removing settling glass via partial dirty must retire slot and stop scheduleAdRaf immediately');
+    env2.H.stop();
+  }
+
+  // P1-2 regression: 510+ alternating non-glass adaptive instances across two glass donors must pre-allocate
+  // UBO capacity in tryAllocCapacities without destroying a bound uboBuf mid-encode.
+  {
+    let destroyedDuringEncode = false;
+    let encodingNow = false;
+    let submits3 = 0;
+    const gpu3 = makeMockGpu();
+    const origRA3 = gpu3.gpu.requestAdapter;
+    gpu3.gpu.requestAdapter = async (opts) => {
+      const adapter = await origRA3(opts);
+      if (!adapter) return adapter;
+      const origRD = adapter.requestDevice.bind(adapter);
+      adapter.requestDevice = async (dOpts) => {
+        const dev = await origRD(dOpts);
+        const origCB = dev.createBuffer.bind(dev);
+        dev.createBuffer = (bDesc) => {
+          const buf = origCB(bDesc);
+          const origDest = buf.destroy.bind(buf);
+          buf.destroy = () => {
+            if (encodingNow && bDesc && (bDesc.usage & 0x0040)) destroyedDuringEncode = true;
+            return origDest();
+          };
+          return buf;
+        };
+        const origCE = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          encodingNow = true;
+          const enc = origCE();
+          const origFin = enc.finish.bind(enc);
+          enc.finish = () => { encodingNow = false; return origFin(); };
+          return enc;
+        };
+        const origSub = dev.queue.submit.bind(dev.queue);
+        dev.queue.submit = (cmds) => { submits3++; return origSub(cmds); };
+        return dev;
+      };
+      return adapter;
+    };
+    const env3 = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu3 });
+    await env3.H.renderInitAsync(400, 200, 1);
+    await flushMicrotasks(16);
+    const N = 2 + 520;
+    const buf = new Float32Array(N * 64);
+    // Left progressive frosted glass donor (tid=-1, slots [6,11,15,22]=[1,0,1,-1]) + Right liquid glass donor (tid=-2)
+    const putGlass = (idx, x, tid, kind) => {
+      const b = idx * 64;
+      buf[b + 0] = x; buf[b + 1] = 0; buf[b + 2] = 190; buf[b + 3] = 200;
+      buf[b + 5] = kind; buf[b + 7] = 6; buf[b + 8] = 0.8; buf[b + 9] = 0.8; buf[b + 10] = 0.85; buf[b + 11] = 0.4;
+      buf[b + 16] = 0; buf[b + 17] = 0; buf[b + 18] = 400; buf[b + 19] = 200;
+      buf[b + 20] = tid;
+    };
+    putGlass(0, 0, -1, 5);
+    buf[6] = 1; buf[11] = 0; buf[15] = 1; buf[22] = -1;
+    putGlass(1, 210, -2, 6);
+    for (let i = 0; i < 520; i++) {
+      const b = (2 + i) * 64;
+      buf[b + 0] = (i % 2 === 0) ? 20 : 230;
+      buf[b + 1] = 20; buf[b + 2] = 20; buf[b + 3] = 20;
+      buf[b + 4] = 2; buf[b + 5] = 10;
+      buf[b + 8] = 0.1; buf[b + 9] = 0.1; buf[b + 10] = 0.1; buf[b + 11] = 1;
+      buf[b + 12] = 0; buf[b + 13] = 0; buf[b + 14] = 1; buf[b + 15] = 1;
+      buf[b + 16] = 0; buf[b + 17] = 0; buf[b + 18] = 400; buf[b + 19] = 200;
+      buf[b + 23] = -8; // bare adaptive ink -> alternates donor -1 / -2
+    }
+    const submitsBefore = submits3;
+    env3.H.present(buf, N, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    env3.H.present(buf, N, 0.1, 0.1, 0.1);
+    await flushMicrotasks(12);
+    assert.ok(submits3 > submitsBefore, '520 alternating donor frame must actually encode and submit');
+    assert.equal(destroyedDuringEncode, false, '520 alternating donor runs must not grow/destroy uboBuf mid-encode');
+    env3.H.stop();
+  }
+});
