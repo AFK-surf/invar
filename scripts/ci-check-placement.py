@@ -34,6 +34,9 @@ COMMANDS = {
     "site-e2e": re.compile(r"website/run_e2e\.sh\b"),
     "reactive-audit": re.compile(r"scripts/test-reactive-audit\.sh\b"),
     "web-fail-stop": re.compile(r"scripts/test-web-fail-stop\.mjs\b"),
+    # Exclude the quoted hashFiles input and count the main-only build separately.
+    "apple-native": re.compile(r"bash scripts/check-ios-host\.sh\b(?!.*--build-only)"),
+    "apple-native-build": re.compile(r"bash scripts/check-ios-host\.sh\b.*--build-only"),
     "web-shaders": re.compile(r"scripts/check-web-shaders\.mjs\b"),
     "android-static": re.compile(r"scripts/check-android-host\.sh\b"),
     # linux-x86_64's workspace unit tests: two stages (scripts/ci-linux-pkgs.py) and the check of their union.
@@ -50,7 +53,9 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "site-e2e": "ci.yml:linux-web-android",
     "reactive-audit": "ci.yml:linux-web-android",
     "web-fail-stop": "ci.yml:linux-web-android",
-    "web-shaders": ("ci.yml:linux-static-js-java", "ci.yml:macos-arm64"),
+    "web-shaders": ("ci.yml:linux-static-js-java", "ci.yml:macos-native"),
+    "apple-native": "ci.yml:macos-native",
+    "apple-native-build": "ci.yml:macos-native",
     "android-static": "ci.yml:linux-static-js-java",
     "ws-test-linux-stage1": "ci.yml:linux-x86_64",
     "ws-test-linux-stage2": "ci.yml:linux-x86_64",
@@ -155,7 +160,7 @@ def script_gate_errors(script: str) -> list[str]:
 
 
 def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
-    """Require both macOS jobs to use native workspace exclusions for both stages."""
+    """Require both macOS Pion jobs to use native workspace exclusions for both stages."""
     errors: list[str] = []
     ci_jobs = jobs_of(workflows.get("ci.yml", ""))
     for job_name in ("macos-arm64", "macos-cas-seed"):
@@ -320,6 +325,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         ("android-static", "scripts/check-android-host.sh", "  linux-web-android:\n", "linux-web-android"),
         ("reactive-audit", "scripts/test-reactive-audit.sh", "  linux-static-js-java:\n", "linux-static-js-java"),
         ("web-fail-stop", "scripts/test-web-fail-stop.mjs", "  linux-static-js-java:\n", "linux-static-js-java"),
+        ("apple-native", 'bash scripts/check-ios-host.sh "$', "  macos-arm64:\n", "macos-arm64"),
         ("web-shaders", "node scripts/check-web-shaders.mjs &", "  linux-web-android:\n", "linux-web-android"),
     ]
     for check_name, needle, target_marker, target_job in misplace_specs:

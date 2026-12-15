@@ -7,8 +7,9 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
      and add the label `ci:macos`. A pull request runs `macos-arm64` on every push only when it touches what only
      macOS judges (`scripts/ci-macos-relevant.py`); the label runs it on the head and on every push after. Put on before
      a push, that push's run reads it; put on while the head's CI run is going or after it ended, the `macOS on Ready`
-     workflow re-runs the run's `macos-gate`, and with it `macos-arm64`, in that same run once it has ended (nothing
-     else runs again). Until then `ci-wait.sh` can say all passed with `macos-arm64` skipped: it must pass on the head
+     workflow re-runs the run's `macos-gate`, and with it `macos-arm64`, in that same run once it has ended.
+     The dependent `macos-native` job still runs only for Apple native or Web shader inputs, regardless of the label.
+     Until then `ci-wait.sh` can say all passed with `macos-arm64` skipped: it must pass on the head
      being cleared, and a head where it was skipped is not cleared. A pull request from a fork gets a read-only token: labelled
      while its run goes, the run's end re-runs macOS all the same; labelled after, the maintainer re-runs `macos-gate`
      on the run's page.

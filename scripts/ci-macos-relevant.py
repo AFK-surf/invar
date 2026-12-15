@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which changed files only macos-arm64 can judge: a pull request touching any of them runs that job on every push.
+"""Select macos-arm64 and the two macos-native checks independently from pull request files.
 
   ci-macos-relevant.py < changed-paths      prints the paths that need macOS; exit 0 when there are any, 1 when none
   ci-macos-relevant.py --pr-files < gh-output
@@ -10,7 +10,7 @@
                                               macos=true|false    whether a file only macOS can judge is touched
                                               hits=P1 P2 P3[ ...] the first of those
                                               apple_native=true|false, web_shaders=true|false
-                                                                  whether the macos-arm64 run must run apple-native
+                                                                  whether macos-native must run apple-native
                                                                   (check-ios-host.sh) and web-shaders-metal
                                                                   (check-web-shaders.mjs)
                                             A renamed file counts under its old name too. An empty list, one of 3000
@@ -18,7 +18,7 @@
                                             open: failopen is set and every value is true.
   ci-macos-relevant.py --self-test          checks the rules on fixed examples
 
-A pull request that touches none of them runs macos-arm64 once, when it is labelled ci:macos (MERGING.md: with its
+A pull request that touches no NEED input runs macos-arm64 once, when it is labelled ci:macos (MERGING.md: with its
 `Ready for main:` comment) and on every push after that. The list errs wide: a file left off it means the author
 learns of a macOS failure only at Ready.
 """
@@ -26,12 +26,12 @@ import fnmatch
 import json
 import sys
 
-# What the macOS job builds or runs and no other job does: the Apple native host and its tests (everything under the
+# What the macOS jobs alone build or run: the Apple native host and its tests (everything under the
 # native directories but what only another platform reads), web/host.js's shaders (compiled under Metal by
 # web-shaders-metal), shader_source's GLSL-to-MSL translation (its MSL is compiled by Metal on macOS alone: Linux
 # compiles the GLSL), film's offscreen pictures, the host packages' Pion side (a hostapi function every native host
 # must implement fails to link on macOS alone when mac_app.m lacks it), the apps and templates linked with
-# [link.macos], and the scripts and workflow of the job itself. glass and paint are not on it: what they change reaches
+# [link.macos], and the scripts and workflow of those jobs. glass and paint are not on it: what they change reaches
 # the GPU as instances that the Linux job's GLES film tests draw too, and over the two weeks to 2026-12-11 no pull
 # request was red on macOS alone through them (of 9 runs red on macOS alone, 8 touched a file on this list, the 9th
 # was a flaky tray-panel test).
@@ -83,8 +83,8 @@ OTHER_PLATFORM = (
 )
 # The inputs of apple-native (scripts/check-ios-host.sh): ci.yml's macOS NATIVE_HASH (the native host cache key) plus
 # the film files the script compiles and reads outside it, the scripts that drive it and the CI that decides the skip.
-# A pull request touching none of them runs apple-native only when main's native host cache for its exact NATIVE_HASH
-# is missing (ci.yml probes it), so a new compiler or SDK on the runner still builds and tests.
+# PRs touching neither set skip macos-native entirely. A web-only PR also runs apple-native if the probe
+# misses main's native host cache for its exact NATIVE_HASH, compiler and SDKs.
 APPLE_NATIVE = (
     "packages/host/native/**",
     "packages/host/compat/**",

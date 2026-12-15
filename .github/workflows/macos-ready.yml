@@ -4,8 +4,8 @@ name: macOS on Ready
 # The rest run it once labelled ci:macos (MERGING.md: with the `Ready for main:` comment). ci.yml's macos-gate reads
 # the label itself, so a label put on before a push needs nothing here. A label put on after the gate decided is
 # taken up here: this re-runs the macos-gate job of the head's CI run, which then sees the label and runs macos-arm64
-# in that same run. Only those jobs run again (a re-run takes a job and the jobs that need it): the Linux jobs'
-# results on that head stay as they are. A run can be re-run only once it has ended, so:
+# in that same run. The re-run includes dependent jobs: macos-native still follows changed files alone.
+# Linux results on that head stay as they are. A run can be re-run only once it has ended, so:
 #   - labelled while the CI run is going: nothing to do yet; the run's end (workflow_run below) re-runs it then;
 #   - labelled after it ended: re-run now.
 # The label is taken on `pull_request` (GitHub disallows `pull_request_target` on public repositories by default): a
