@@ -2,7 +2,7 @@
 // - `make-delta`: an `SFDELTA1` delta from an installed tree (or one old file) to the next release's raw package,
 //   checked by applying it before it is written.
 // - `sign-manifest`: a release payload signed with an Ed25519 seed into the feed `verify-manifest` accepts.
-// Both are thin layers over `updater_pkg` (`encode_delta_bytes` / `apply_delta_bytes`, `sign_canonical_payload` /
+// Both are thin layers over `updater_pkg` (`encode_verified_delta_bytes` / `parse_delta_header`, `sign_canonical_payload` /
 // `verify_envelope`): the wire formats live there, never here.
 
 import "codec"
@@ -275,18 +275,6 @@ pub fn delta_tree_files(old_dir : String, listed : Array[String]) -> Result[(Arr
   Ok((files, skipped))
 }
 
-// apply_delta_bytes verifies the old size and digest. With no inflate ranges that digest covers the raw input.
-fn verify_made_delta(old : Bytes, new_data : Bytes, delta : Bytes) -> Result[String, String] {
-  match updater_pkg::apply_delta_bytes(old, delta, expected_made_size=new_data.length().to_int64()) {
-    Ok(made) => if made != new_data { return Err("the delta made reconstructs different bytes") }
-    Err(e) => return Err("the delta made does not apply back: " + e.to_string())
-  }
-  match updater_pkg::parse_delta_header(delta) {
-    Ok(h) => if h.inflate.length() == 0 { Ok(h.old_sha256) } else { Err("unexpected inflate ranges in generated delta") }
-    Err(e) => Err(e.to_string())
-  }
-}
-
 /// Encodes the delta from `old` (the old files laid end to end, named by `files`, each `file_sizes[i]` bytes long) to
 /// `new_data`, applies it back to be sure it makes `new_data`, and writes it to `out` atomically. With `file_sizes` the
 /// encoder first matches whole old files found unchanged in `new_data`; `[]` (one blob, as `--old-file`) skips that.
@@ -299,12 +287,17 @@ pub fn make_delta_bytes(
   chunk_size~ : Int = updater_pkg::DELTA_CHUNK,
   level~ : Int = 6,
 ) -> Result[DeltaMade, String] {
+  // The verified encoder replays the delta against `old` with the digest it hashed while encoding and compares every
+  // reconstructed byte with `new_data`. With no inflate ranges the header digest covers the raw input.
   let delta = match
-  updater_pkg::encode_delta_bytes(old, new_data, files=files, file_sizes=file_sizes, chunk_size=chunk_size, level=level) {
+  updater_pkg::encode_verified_delta_bytes(old, new_data, files=files, file_sizes=file_sizes, chunk_size=chunk_size, level=level) {
     Ok(d) => d
     Err(e) => return Err(e.to_string())
   }
-  let old_sha = verify_made_delta(old, new_data, delta)?
+  let old_sha = match updater_pkg::parse_delta_header(delta) {
+    Ok(h) => if h.inflate.length() == 0 { h.old_sha256 } else { return Err("unexpected inflate ranges in generated delta") }
+    Err(e) => return Err(e.to_string())
+  }
   if !updater_sys::write_file_atomic(out, delta) {
     return Err("cannot write " + out)
   }
