@@ -471,7 +471,8 @@ jobs:
           key: ${{ steps.pion-env.outputs.cstub_key }}
           restore-keys: |
             ${{ steps.pion-env.outputs.cstub_prefix }}-
-          lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
+          # Partial and seed archives (even full seeds) may lack native stubs.
+          lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
 
       - name: Run doctor, unit tests, Metal CLI, MT stress & JSX build (pipelined)
         run: |
@@ -1270,7 +1271,9 @@ jobs:
         env:
           PION_CAS_TRIM_DROP_SSA: "1"
           PION_CAS_TRIM_DROP_BIN: "1"
-          PION_CAS_TRIM_USED_SINCE: ${{ steps.seed.outputs.kind == 'full' && env.JOB_START_EPOCH || '' }}
+          # Even a full seed runs only ws-test --no-run. Filtering by last use
+          # would evict cstubs and objects for cli-macos-native, embed-host,
+          # jsx-build and mt-stress. Keep orphan cleanup and the size cap.
           PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-trim-cas.py

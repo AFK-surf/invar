@@ -4,6 +4,7 @@
 import contextlib
 import io
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -19,6 +20,29 @@ def load(script):
 
 trim = load("ci-trim-cas.py")
 partial = load("ci-prepare-partial-cas.py")
+
+
+class MacosCacheTests(unittest.TestCase):
+    def step(self, job, name):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+        jobs_of = runpy.run_path(str(Path(__file__).with_name("ci-check-placement.py")))["jobs_of"]
+        lines = jobs_of(workflow.read_text())[job]
+        steps = re.split(r"^      - ", "\n".join(lines), flags=re.MULTILINE)
+        matches = [step for step in steps if step.startswith("name: " + name)]
+        self.assertEqual(len(matches), 1, (job, name))
+        return matches[0]
+
+    def test_seed_preserves_objects_outside_workspace_tests(self):
+        step = self.step("macos-cas-seed", "Trim pion CAS")
+        self.assertNotIn("PION_CAS_TRIM_USED_SINCE", step)
+
+    def test_only_non_seed_full_cache_skips_cstub_download(self):
+        step = self.step("macos-arm64", "Restore pion cstub cache")
+        lookup = [line.strip() for line in step.splitlines() if line.strip().startswith("lookup-only:")]
+        self.assertEqual(lookup, [
+            "lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && "
+            "!contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}"
+        ])
 
 
 class TrimTests(unittest.TestCase):
