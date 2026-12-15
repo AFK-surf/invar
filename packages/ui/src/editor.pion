@@ -2643,19 +2643,21 @@ fn Ctx::paint_field(
   }
   if focused && !floating && (a == b || ml > 0) {
     let since = self.clock - st.blink0
-    let (phase, next) = periods_at(self.clock, st.blink0, caret_blink())
-    // blinking till caret_blinks_for_ms, then shown at rest
+    // blinking till caret_blinks_for_ms, then shown at rest: each blink a look by the clock (Ctx::blink_look), the
+    // field painted again only as it comes to rest
     let resting = since >= caret_blinks_for_ms
     if !resting {
-      self.wake_at_time(dmin(next, st.blink0 + caret_blinks_for_ms), later=true)
+      self.wake_at_time(st.blink0 + caret_blinks_for_ms, later=true)
     }
-    if resting || phase % 2 == 0 {
-      let (x, y, w, h) = st.caret_box(tl, fb, st.display_caret())
-      // on whole pixels across: at 150% a caret on a half pixel is smeared over one column more, and where it starts at
-      // the field's clip, that column's centre is on the clip's edge, kept on some rows and cut on others
-      let x = on_pixels(x, self.scale)
-      let w = on_pixels(w, self.scale)
-      self.emit_rect(x, y, w, h, w / 2.0, st.caret_color, 0.0, 0L, alpha)
+    let (x, y, w, h) = st.caret_box(tl, fb, st.display_caret())
+    // on whole pixels across: at 150% a caret on a half pixel is smeared over one column more, and where it starts at
+    // the field's clip, that column's centre is on the clip's edge, kept on some rows and cut on others
+    let x = on_pixels(x, self.scale)
+    let w = on_pixels(w, self.scale)
+    let i0 = self.ninst
+    self.emit_rect(x, y, w, h, w / 2.0, st.caret_color, 0.0, 0L, alpha)
+    if !resting {
+      self.blink_look(i0, st.blink0, caret_blink(), loc="caret")
     }
   }
   // where its words go on past an edge (scrolled up, down, along), they fade out towards it, as far as they go on (a

@@ -1,0 +1,77 @@
+// A focused field's caret blinks by a look by the clock (Ctx::blink_look): each turn a frame of the looks alone,
+// nothing built, laid out or painted, the window's other marks as they were.
+
+import "view"
+
+///| The caret's opacity as the last frame drew it (a thin full-line rect), -1 where none is drawn.
+fn caret_blink_drawn() -> Double {
+  let c = g()
+  let mut seen = -1.0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 0.0f && c.inst[b + 2] <= 2.0f && c.inst[b + 3] >= 10.0f {
+      seen = c.inst[b + 11].to_double()
+    }
+  }
+  seen
+}
+
+test "ui: a focused field's caret blinks by its look, each turn a frame of the looks alone, nothing painted" {
+  let f = Field::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        b.width(view::Live::Is(Some(140.0)))
+        let _ = field(b, f, max_lines=4, font_size=15.0, line=22.0, label="Composer")
+      })
+      for i = 0; i < 30; i = i + 1 {
+        let _ = root.box(fn(r : view::View) {
+          let _ = r.height(view::Live::Is(Some(20.0))).words(view::Live::Is("row \{i}"), look=view::words_plain)
+        })
+      }
+    },
+    w=300.0,
+    h=700.0,
+  )
+  f.focus()
+  t.type_text("hello")
+  let _ = t.frame(ms=16.0)
+  let alone0 = t.looks_alone()
+  let shown : Array[Double] = []
+  let end = t.time() + 2000.0
+  let mut drew = 0
+  while t.time() < end {
+    if t.frame_as_host() {
+      drew = drew + 1
+      debug_assert(
+        t.built_why() == "" && t.painted_why() == "",
+        "blink frame at \{t.time()}: built (\{t.built_why()}) or painted (\{t.painted_why()}), not of its looks alone",
+      )
+      shown.push(caret_blink_drawn())
+    }
+  }
+  debug_assert(drew >= 3 && t.looks_alone() - alone0 == drew, "\{drew} blink frames, \{t.looks_alone() - alone0} of the looks alone")
+  for i = 1; i < shown.length(); i = i + 1 {
+    debug_assert(
+      (shown[i] == 0.0 || shown[i] == 1.0) && shown[i] != shown[i - 1],
+      "the caret shown and hidden in turn: \{shown[i - 1]} then \{shown[i]}",
+    )
+  }
+  debug_assert(t.cycles().length() == 0, "a blink is no cycle (it ends): \{t.cycles().length()}")
+  // (typed in a hidden half: shown at once, its blinks begun again)
+  let mut hidden = false
+  for _i = 0; _i < 40 && !hidden; _i = _i + 1 {
+    if t.frame_as_host() {
+      hidden = caret_blink_drawn() == 0.0
+    }
+  }
+  debug_assert(hidden, "a hidden half reached")
+  t.type_text("!")
+  let _ = t.frame(ms=16.0)
+  debug_assert(caret_blink_drawn() == 1.0, "shown at once as it is typed in: \{caret_blink_drawn()}")
+  // (past its blinks (caret_blinks_for_ms): shown, nothing more asked of the clock)
+  t.run_for(caret_blinks_for_ms + 2000.0)
+  debug_assert(caret_blink_drawn() == 1.0, "the caret shown at rest")
+  debug_assert(t.wanted_after() > 1.0e12, "nothing waited for at rest: \{t.wanted_after()}")
+  t.dispose()
+}

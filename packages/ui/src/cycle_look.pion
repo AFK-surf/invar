@@ -33,6 +33,10 @@ struct CycleLook {
   loc : String
   // a whole turn each period that the compositor may turn instead (cycle_spin): 1 clockwise, -1 not, 0 none
   spin_dir : Int
+  // a mark shown and hidden in turn (Ctx::blink_look): from `blink_from`, `blink_half` ms each way (0: none), each
+  // turn's moment its next step; its phase 0 shown, 0.5 hidden
+  blink_from : Double
+  blink_half : Double
 }
 
 ///|
@@ -61,7 +65,7 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
     return
   }
   self.tick_said(true, period, loc, node=i)
-  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0, spin_dir: 0 })
+  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0, spin_dir: 0, blink_from: 0.0, blink_half: 0.0 })
 }
 
 ///|
@@ -134,8 +138,33 @@ fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Lo
       }
     })
   }
-  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from, spin_dir }))
+  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from, spin_dir, blink_from: 0.0, blink_half: 0.0 }))
   tree.repaint_node(id)
+}
+
+///|
+/// The instances drawn from `i0` on (a caret) shown and hidden in turn from `from`, `half` ms each way: a look by the
+/// clock, so each turn is a frame of the looks alone (nothing built, laid out or painted), woken at the turn's moment,
+/// not a frame painting the window again. Shown in its first half, as `periods_at(now, from, half)` counts them.
+fn Ctx::blink_look(self : Ctx, i0 : Int, from : Double, half : Double, loc~ : String = "") -> Unit {
+  if half <= 0.0 || i0 >= self.ninst {
+    return
+  }
+  let cy = CycleLook::{
+    period: 2.0 * half,
+    resident: false,
+    held: false,
+    same_box: true,
+    pure_turn: false,
+    node: None,
+    wake_from: 0.0,
+    look: fn(p) { if p < 0.25 { look() } else { look(alpha=0.0) } },
+    loc,
+    spin_dir: 0,
+    blink_from: from,
+    blink_half: half,
+  }
+  ignore(cycle_tag(self.inst, i0, self.ninst, cy, scale=self.scale))
 }
 
 ///|
@@ -277,6 +306,12 @@ fn CycleLook::at(self : CycleLook, now : Double) -> (Double, Double) {
   // (a frame measured for contrast: each loop at its start: contrast.pion)
   if inst_owners.on || (self.held && reduced_motion()) {
     return (0.0, Double::from_bits(0x7ff0000000000000L))
+  }
+  // (a blink: which half it is in and when the next begins, as periods_at says them, the same arithmetic a paint
+  // deciding it would use)
+  if self.blink_half > 0.0 {
+    let (n, next) = periods_at(now, self.blink_from, self.blink_half)
+    return (if n % 2 == 0 { 0.0 } else { 0.5 }, next)
   }
   match self.node {
     Some(node) if !node.cycle_visible() || !app_visible() => return (0.0, Double::from_bits(0x7ff0000000000000L))
@@ -483,7 +518,8 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
         let (f, next) = cy.at(self.clock)
         let l = (cy.look)(f)
         looks.set(tag, l)
-        if !collections::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == cy.loc.to_string() }) {
+        // (a blink ends: not said as a cycle, which never ends while shown, Tester::cycles)
+        if cy.blink_half <= 0.0 && !collections::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == cy.loc.to_string() }) {
           self.cycles.push((cy.period, cy.loc))
         }
         if next != Double::from_bits(0x7ff0000000000000L) && !cy.can_enter(bounds, l) {

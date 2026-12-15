@@ -1920,10 +1920,11 @@ fn Ctx::paint_doc_block(
   // 4. Blinking caret (ONLY on the single active focus block; zero idle wakeups on all other blocks).
   if has_caret {
     let since = self.clock - ds.blink0
-    let (phase, next) = periods_at(self.clock, ds.blink0, caret_blink())
+    // (each blink a look by the clock, Ctx::blink_look: the block painted again only as it comes to rest; a block with
+    // its caret is never kept, cache_eligible's)
     let resting = since >= caret_blinks_for_ms
     if !resting {
-      self.wake_at_time(dmin(next, ds.blink0 + caret_blinks_for_ms), later=true)
+      self.wake_at_time(ds.blink0 + caret_blinks_for_ms, later=true)
     }
     let caret_off = focus_off + (if has_marked { ds.marked_caret } else { 0 })
     let (cx, cl) = tl.caret(caret_off)
@@ -1931,10 +1932,12 @@ fn Ctx::paint_doc_block(
     ds.last_ime_x = ux + cx
     ds.last_ime_y = cy
     ds.last_ime_h = tl.line_h
-    if resting || phase % 2 == 0 {
-      let px_x = on_pixels(ux + cx, self.scale)
-      let px_w = on_pixels(caret_w, self.scale)
-      self.emit_rect(px_x, cy, px_w, tl.line_h, px_w / 2.0, caret_color, 0.0, 0L, alpha)
+    let px_x = on_pixels(ux + cx, self.scale)
+    let px_w = on_pixels(caret_w, self.scale)
+    let c0 = self.ninst
+    self.emit_rect(px_x, cy, px_w, tl.line_h, px_w / 2.0, caret_color, 0.0, 0L, alpha)
+    if !resting {
+      self.blink_look(c0, ds.blink0, caret_blink(), loc="caret")
     }
   }
 
