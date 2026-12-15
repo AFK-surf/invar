@@ -3421,17 +3421,19 @@ fn Tree::lower_cleared_flight(self : Tree, f : Flying, l : Lift) -> Unit {
   collections::ordered_map_get_mapkey(self.scrolls_at, f.host) is Some(sc) && !sc.across && sc.foot_at >= 0 else { return }
   if signals::untracked(fn() { sc.at_foot_now() || sc.glides_to_foot() }) {
     guard !l.particle && l.t_lin > 0.0 else { return }
+    // The clear strip may hold floating controls. Only the overhang can enter it.
+    let foot_box_top = self.placed_window(sc.foot_at).1
     let hides = signals::untracked(fn() { sc.foot_hides_now() })
-    let foot_top = if hides > 0.0 {
+    let hang_top = if hides > 0.0 {
       let (_, sy, _, sh) = self.placed_window(f.host)
-      sy + sh - hides
+      dmax(foot_box_top, sy + sh - hides)
     } else {
-      self.placed_window(sc.foot_at).1
+      foot_box_top
     }
     let (_, ly, _, lh) = self.lift_rect(l)
-    guard ly + lh <= foot_top else { return }
+    guard ly + lh <= foot_box_top + 0.001 else { return }
     let hang_bottom = if l.box { l.hang.3 } else { self.hang_of(f.node.at).3 }
-    guard ly + lh + hang_bottom <= foot_top else { return }
+    guard ly + lh + hang_bottom <= hang_top + 0.001 else { return }
   }
   f.after = held
   self.lifted_order()
