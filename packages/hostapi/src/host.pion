@@ -1384,7 +1384,12 @@ pub fn set_badge(n : Int) -> Unit {
 /// system's list of windows too, `"role": "actions"` one of the app's actions only (their keys never taken by the
 /// menu), `"role": "tray"` the app's menu bar / notification area / StatusNotifierItem icon across macOS, Windows, and
 /// Linux (its items' roles `show`, the window brought back, and `quit`; optional `"symbol"`, `"title"`, `"tooltip"` on
-/// macOS; and `"left": "event"` to suppress the native primary-click menu/restore and emit `{"tray_activate": {...}}`
+/// macOS, and its own icon there: `"icon_png"` (a PNG, base64, a `data:` prefix allowed) or else `"icon_path"` (an
+/// image file, read off the main thread: the fallback shown till it is), drawn 18 points high (1 to 64 points wide)
+/// with every pixel of a 2x / 3x original kept, a template tinted by the menu bar unless `"template": false`; one that
+/// makes no whole image of that size falls back to `"symbol"`, then `"title"`, then the app's icon; a `"title"` is
+/// written beside an icon unless `"show_title": false`, where it names the menu only; and
+/// `"left": "event"` to suppress the native primary-click menu/restore and emit `{"tray_activate": {...}}`
 /// on `system_channel` with the tray icon's unified top-left logical screen rect, work area, and scale — parsed via
 /// `system_tray_activate`, paired with `system_window_blur` for custom tray popovers, while secondary/right click still
 /// pops `items` when non-empty; with `"right": "event"` beside it, on macOS and Windows a secondary click (right click,

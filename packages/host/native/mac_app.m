@@ -225,6 +225,12 @@ static NSView *the_box;
 @property(nonatomic) BOOL hitDragActive;
 @property(nonatomic) BOOL wantsKeyNoActivate;
 @property(nonatomic) BOOL excludeFromCapture;
+// a click outside it said as its blur (its spec's "dismissOnOutsideClick": 1 yes, 0 no, -1 not said: yes for a
+// non-activating panel), mac_outside_click: watched while it is shown (outsideArmed), the blur said once till it is
+// shown or focused again (blurSaid; the resign key AppKit may post after, as the app hides it, said no more)
+@property(nonatomic) int outsideDismiss;
+@property(nonatomic) BOOL outsideArmed;
+@property(nonatomic) BOOL blurSaid;
 @property(nonatomic) BOOL hiddenByApp;
 // Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
 // occlusion notification, so the immediate reveal frame draws even before WindowServer posts async occlusionState.
@@ -3589,14 +3595,159 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   mac_hit_rects_sync_monitors();
 }
 
+// ---- A click outside a focused panel said as its blur (window_open_id's "dismissOnOutsideClick") ----
+// A non-activating panel (NSWindowStyleMaskNonactivatingPanel) made key while the app is in the background stays the
+// app's key window when the user clicks another app, the desktop or the menu bar elsewhere: the app is not active, so
+// AppKit has nothing to resign and posts no NSWindowDidResignKeyNotification, and {"window_blur"} never comes; one
+// never made key gets no blur at all. While such a panel is shown (outsideArmed: shown, or made key by
+// focus_no_activate or AppKit; "dismissOnOutsideClick": true does the same for any window), mouse-down monitors (the other apps' clicks: global; the app's own: local) watch for
+// a click off it (mac_outside_click_is_inside).
+// Such a click resigns its key and says {"window_blur": wid} once (blurSaid: the resign key that follows, or AppKit's
+// as the app then hides it, says none more); nothing is hidden or closed here, the app closes it as it likes. A click in
+// the panel itself, in a window of its own (a child window), or on the tray icon (which opens and closes it itself) is
+// not outside. The monitors are there only while some panel is watched, removed with the last of them.
+static id mac_outside_global_monitor = nil;
+static id mac_outside_local_monitor = nil;
+static NSWindow *mac_tray_button_window(void);
+static void say_system(NSDictionary *said);
+
+static BOOL mac_outside_eligible(MBWinSlot *slot) {
+  if (!slot || !slot.win || slot.embedded || slot.outsideDismiss == 0) return NO;
+  return slot.outsideDismiss == 1 || (slot.panel && slot.noActivate);
+}
+
+static BOOL mac_outside_watched(MBWinSlot *slot) {
+  return mac_outside_eligible(slot) && !slot.hiddenByApp && slot.win.isVisible && (slot.outsideArmed || slot.blurSaid);
+}
+
+// Whether a click at `pt` (screen, Cocoa coordinates), landing in the app's own window `ewin` (nil: another app's, or
+// none), is the panel's own: not outside it.
+static BOOL mac_outside_click_in_own_window(MBWinSlot *slot, NSWindow *ewin) {
+  for (NSWindow *e = ewin; e; e = e.parentWindow)
+    if (e == slot.win) return YES;
+  return NO;
+}
+
+// Inside: the panel or a window of its own, or the tray icon. Outside: another app's click (the global monitor's:
+// AppKit gives it only clicks sent to other apps, so one there went to a window over the panel, or through it), any
+// other window of the app's (one over the panel's frame too); while the panel lets clicks through
+// (window_set_ignores_mouse, or its click regions' outside under the pointer), wherever. A click of the app's own with
+// no window (the local monitor's) in its frame where it takes clicks (in a click region where it has them) is its own.
+static BOOL mac_outside_click_is_inside(MBWinSlot *slot, NSPoint pt, NSWindow *ewin, BOOL global) {
+  NSWindow *w = slot.win;
+  if (global) return NO;
+  if (mac_outside_click_in_own_window(slot, ewin)) return YES;
+  if (ewin && ewin == mac_tray_button_window()) return YES;
+  if (ewin || slot.ignoresMouseEvents || w.ignoresMouseEvents) return NO;
+  if (!NSPointInRect(pt, w.frame)) return NO;
+  if (!slot->hitRects.active) return YES;
+  NSPoint winPt = [w convertPointFromScreen:pt];
+  NSPoint viewPt = slot.view ? [slot.view convertPoint:winPt fromView:nil] : winPt;
+  return mb_hit_rects_contains(&slot->hitRects, viewPt.x, viewPt.y) ? YES : NO;
+}
+
+static void mac_outside_sync_monitors(void);
+
+// Its blur said, once: for a window watched for a click outside (mac_outside_eligible), whichever comes first of such a
+// click and AppKit's resign key says it, the other nothing, till it is shown or focused again (mac_outside_arm); for
+// any other window, as AppKit resigns its key, each time. Whether it was said now.
+static BOOL mac_outside_say_blur(MBWinSlot *slot, int32_t wid) {
+  if (slot && mac_outside_eligible(slot)) {
+    if (slot.blurSaid) return NO;
+    slot.blurSaid = YES;
+    slot.outsideArmed = NO;
+    mac_outside_sync_monitors();
+  }
+  say_system(@{@"window_blur" : @(wid)});
+  return YES;
+}
+
+// One mouse down at `pt` (screen, Cocoa coordinates): another app's (`global`, the global monitor's) or the app's own
+// in its window `ewin` (nil: none).
+static void mac_outside_click(NSPoint pt, NSWindow *ewin, BOOL global) {
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    if (!mac_outside_eligible(slot)) return;
+    if (slot.hiddenByApp || !slot.win.isVisible) {
+      slot.outsideArmed = NO;
+      return;
+    }
+    if (mac_outside_click_is_inside(slot, pt, ewin, global)) {
+      // (clicked again after its blur: focused again, though AppKit, the panel still its key window, says nothing)
+      if (slot.blurSaid && mac_outside_click_in_own_window(slot, ewin)) {
+        slot.blurSaid = NO;
+        slot.outsideArmed = YES;
+      }
+      return;
+    }
+    if (!slot.outsideArmed) return;
+    // (said before AppKit hears of it: the resign key below, and one AppKit posts later as the app hides the panel,
+    // find it said)
+    if (mac_outside_say_blur(slot, k.intValue) && win_slots[k] == slot && slot.win.isKeyWindow)
+      [slot.win resignKeyWindow];
+  });
+  mac_outside_sync_monitors();
+}
+
+static NSPoint mac_outside_event_point(NSEvent *e) {
+  return e.window ? [e.window convertPointToScreen:e.locationInWindow] : e.locationInWindow;
+}
+
+static void mac_outside_sync_monitors(void) {
+  __block BOOL need = NO;
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (mac_outside_watched(slot)) need = YES;
+  });
+  const NSEventMask downs = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
+  if (need) {
+    if (!mac_outside_global_monitor)
+      mac_outside_global_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:downs
+                                                                          handler:^(NSEvent *e) {
+                                                                            mac_outside_click(mac_outside_event_point(e), nil, YES);
+                                                                          }];
+    if (!mac_outside_local_monitor)
+      mac_outside_local_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:downs
+                                                                        handler:^NSEvent *(NSEvent *e) {
+                                                                          mac_outside_click(mac_outside_event_point(e), e.window, NO);
+                                                                          return e;
+                                                                        }];
+  } else {
+    if (mac_outside_global_monitor) {
+      [NSEvent removeMonitor:mac_outside_global_monitor];
+      mac_outside_global_monitor = nil;
+    }
+    if (mac_outside_local_monitor) {
+      [NSEvent removeMonitor:mac_outside_local_monitor];
+      mac_outside_local_monitor = nil;
+    }
+  }
+}
+
+// Shown or focused (made key): watched for a click outside, its blur not said yet.
+static void mac_outside_arm(MBWinSlot *slot) {
+  if (!mac_outside_eligible(slot)) return;
+  slot.outsideArmed = YES;
+  slot.blurSaid = NO;
+  mac_outside_sync_monitors();
+}
+
+// Hidden or closed: watched no more. A blur said stays said (blurSaid, till it is shown or focused again): the resign
+// key AppKit posts late, after the app has hidden it on that blur, says none more.
+static void mac_outside_disarm(MBWinSlot *slot) {
+  if (slot) slot.outsideArmed = NO;
+  mac_outside_sync_monitors();
+}
+
 // Whether window `wid` is kept out of what is captured of the screen (@hostapi.window_set_exclude_from_capture: as
 // window_open_id's "excludeFromCapture", at any time): its sharing none, or read only again as AppKit makes a window,
 // and display_capture_* leaving it out (excludeFromCapture). The first window's said before mb_host_run makes it: kept
 // (first_exclude_capture_said) and put as it is made, before it is shown. 0 for an embedded view or no window.
 static int first_exclude_capture_said = -1;  // -1 nothing said
+static void mac_streams_refilter(void);
 static void mac_apply_exclude_capture(MBWinSlot *slot, BOOL exclude) {
   slot.excludeFromCapture = exclude;
   slot.win.sharingType = exclude ? NSWindowSharingNone : NSWindowSharingReadOnly;
+  mac_streams_refilter();
 }
 int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
   if (wid < 0) return 0;
@@ -3623,6 +3774,27 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
 }
 
 #import "mac_display_stream.h"
+
+// The windows of the app a display stream owned by window `owner` still sees (mac_stream_keep): each of its windows
+// AppKit has numbered but those kept out of capture (excludeFromCapture, or any other window whose sharing is none),
+// the owner's own (an overlay showing the stream never sees itself) and the run's own closed. Windows of the app's not
+// given here (one opened after) stay out of the stream until mac_streams_refilter gives them.
+static NSSet<NSNumber *> *mac_stream_kept_windows(int32_t owner) {
+  NSMutableSet<NSNumber *> *kept = [NSMutableSet set];
+  NSMutableSet<NSNumber *> *out = [NSMutableSet set];
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    if (slot.win && slot.win.windowNumber > 0 && (slot.excludeFromCapture || k.intValue == owner))
+      [out addObject:@(slot.win.windowNumber)];
+  });
+  for (NSWindow *w in NSApp.windows) {
+    if (w.windowNumber <= 0 || w.sharingType == NSWindowSharingNone) continue;
+    // (a window of the run's own whose slot is gone: closing, or closed and not yet let go)
+    if (([w isKindOfClass:MBWindow.class] || [w isKindOfClass:MBPanel.class]) && !slot_of_window(w)) continue;
+    NSNumber *n = @(w.windowNumber);
+    if (![out containsObject:n]) [kept addObject:n];
+  }
+  return kept;
+}
 
 // Runtime-loaded ScreenCaptureKit protocols (zero link-time ScreenCaptureKit.framework dependency;
 // compiles cleanly with -mmacosx-version-min=13.0 and runs single-frame capture on macOS 14.0+).
@@ -3670,6 +3842,7 @@ int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t
   int32_t owner = wid < 0 ? win_active : wid;
   if (!win_slot_of(owner).win) return 0;
   if (!mb_host_layer_supported()) return 0;
+  mac_stream_keep = mac_stream_kept_windows;
   NSScreen *screen = wid < 0 ? mac_screen_at_cursor() : mac_screen_for_wid(wid);
   CGDirectDisplayID did = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
   if (!did) return 0;
@@ -3883,6 +4056,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     mb_views_set_window_visible(wid, 0);
     hide_window_safely(slot.win, slot, NO);
     mac_hit_rects_sync_monitors();
+    mac_outside_disarm(slot);
     return;
   }
   slot.hiddenByApp = NO;
@@ -3920,6 +4094,8 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   }
   if (!slot.embedded && slot->hitRects.active) mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
   mac_hit_rects_sync_monitors();
+  mac_outside_arm(slot);
+  mac_streams_refilter();
   [slot.view requestFrame];
   tell_state();
 }
@@ -3933,6 +4109,7 @@ static void window_shown_now(void) {
   if (slot0) mac_apply_slot_mouse_passthrough(slot0, [NSEvent mouseLocation]);
   else w.ignoresMouseEvents = NO;
   w.alphaValue = 1;
+  mac_streams_refilter();
 }
 
 // Whether the window's buttons are in the app's top row now (an inset window, not full screen nor going there).
@@ -4471,6 +4648,8 @@ static void win_closed(int wid) {
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
   mac_hit_rects_sync_monitors();
+  mac_outside_disarm(nil);
+  mac_streams_refilter();
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
   wake_recount();
   wake_rearm();
@@ -4634,11 +4813,14 @@ static int win_open(NSString *what) {
   slot.noActivate = no_activate;
   slot.ignoresMouseEvents = ignores_mouse;
   slot.excludeFromCapture = exclude_capture;
+  id outside = spec[@"dismissOnOutsideClick"];
+  slot.outsideDismiss = [outside isKindOfClass:NSNumber.class] ? ([outside boolValue] ? 1 : 0) : -1;
   slot.hiddenByApp = !want_visible;
   static int opened;
   slot.opened = ++opened;
   win_slot_set(wid, slot);
   mac_apply_slot_round(slot);
+  mac_streams_refilter();
   if (step_down) mac_ensure_resign_observers();
   mac_apply_slot_level(slot);
   making_inset = -1;
@@ -4700,7 +4882,14 @@ static int win_open(NSString *what) {
                                                                               BOOL became = [n.name isEqualToString:NSWindowDidBecomeKeyNotification];
                                                                               window_modifiers(wid, became);
                                                                               tell_state();
-                                                                              if (!became) say_system(@{@"window_blur" : @(wid)});
+                                                                              MBWinSlot *ks = win_slot_of(wid);
+                                                                              if (ks.win != n.object) ks = nil;
+                                                                              if (became) {
+                                                                                mac_outside_arm(ks);
+                                                                                return;
+                                                                              }
+                                                                              // (once: not again where a click outside said it, nor twice)
+                                                                              mac_outside_say_blur(ks, wid);
                                                                             }]];
   [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                                               object:w queue:nil
@@ -4807,6 +4996,8 @@ static void held_shown(MBView *v) {
   } else {
     [w makeKeyAndOrderFront:nil];
   }
+  if (slot) mac_outside_arm(slot);
+  mac_streams_refilter();
   tell_state();
 }
 
@@ -4876,6 +5067,9 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
     [slot.win makeKeyWindow];
     if (mac_slot_may_focus(slot)) [slot.win makeFirstResponder:slot.view];
   }
+  // (focused: a click outside it its blur, though AppKit, the app in the background, may never resign its key)
+  mac_outside_arm(slot);
+  mac_streams_refilter();
   [slot.view requestFrame];
   tell_state();
   return 1;
@@ -5355,6 +5549,7 @@ static void bring_slot_front(MBWinSlot *slot) {
     put_away_at = 0;
   }
   clear_stale_sleep_if_active(slot.win);
+  mac_streams_refilter();
   // (its frame asked for now: its link woken as it is brought out, not when the window server says it is uncovered)
   [slot.view requestFrame];
   tell_state();
@@ -5398,6 +5593,7 @@ static void bring_back(void) {
     put_away_at = 0;
   }
   clear_stale_sleep_if_active(w);
+  mac_streams_refilter();
   // (its frame asked for now: its link woken as it is brought out, not when the window server says it is uncovered)
   [(win_slot_of(0).view ?: the_view) requestFrame];
   tell_state();
@@ -5472,6 +5668,7 @@ static void bring_back(void) {
     say_system(@{@"menu" : item.representedObject, @"wid" : @(key_wid())});
 }
 static NSStatusItem *tray_item;
+static NSWindow *mac_tray_button_window(void) { return tray_item.button.window; }
 static NSMenu *made_tray_menu;
 static BOOL tray_left_event;
 // (`"right": "event"` beside it: a secondary click (right, Ctrl-click) is the app's too, said as a click; else `items` pop)
@@ -5750,6 +5947,147 @@ static NSString *tray_base_title;
 static NSString *tray_top_line;
 static NSString *tray_bottom_line;
 
+// The tray icon's own picture (the tray menu's "icon_png": a PNG, base64, a `data:` URL's prefix allowed; else its
+// "icon_path": an image file, `~` its owner's home), first of the two that makes an image; nil where neither does (the
+// tray then as without either: "symbol", "title", the app's icon). As the menu bar has it: 18 points high (wide by its
+// own proportions), every pixel rep kept as it is (a 2x / 3x original drawn sharp, not scaled down to 18 pixels), and a
+// template, tinted by the bar as the system's symbols are, unless "template": false (drawn in its own colours).
+// What makes an image (tray_icon_image): bytes ImageIO reads, whole (a PNG to its IEND, a JPEG to its end marker:
+// ImageIO itself draws a cut file, the missing rows blank), of 1 to 2048 pixels each way, whose 18-point-high picture
+// is 1 to 64 points wide; files of at most 4 MB.
+enum { TRAY_ICON_MAX_PIXELS = 2048, TRAY_ICON_MAX_BYTES = 4 << 20 };
+static const double tray_icon_height = 18.0, tray_icon_max_width = 64.0;
+
+// Whether `data` that says it is a PNG or a JPEG is one whole: a PNG's chunks, IHDR first, each within the bytes, to
+// IEND at the very end; a JPEG ending with its end marker. Other formats: as ImageIO finds them.
+static BOOL tray_icon_whole(NSData *data) {
+  const uint8_t *b = data.bytes;
+  NSUInteger n = data.length;
+  static const uint8_t png[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  if (n >= 8 && !memcmp(b, png, 8)) {
+    NSUInteger at = 8;
+    for (int i = 0;; i++) {
+      if (n - at < 12) return NO;
+      uint64_t len = ((uint64_t)b[at] << 24) | ((uint64_t)b[at + 1] << 16) | ((uint64_t)b[at + 2] << 8) | b[at + 3];
+      if (len > n - at - 12) return NO;
+      const uint8_t *type = b + at + 4;
+      if (i == 0 && memcmp(type, "IHDR", 4)) return NO;
+      at += 12 + (NSUInteger)len;
+      if (!memcmp(type, "IEND", 4)) return at == n;
+    }
+  }
+  if (n >= 2 && b[0] == 0xff && b[1] == 0xd8) return n >= 4 && b[n - 2] == 0xff && b[n - 1] == 0xd9;
+  return YES;
+}
+
+static NSImage *tray_icon_image(NSData *data) {
+  if (!data.length || data.length > TRAY_ICON_MAX_BYTES || !tray_icon_whole(data)) return nil;
+  CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+  if (!src) return nil;
+  BOOL whole = CGImageSourceGetStatus(src) == kCGImageStatusComplete && CGImageSourceGetCount(src) > 0 &&
+               CGImageSourceGetStatusAtIndex(src, 0) == kCGImageStatusComplete;
+  NSDictionary *props = whole ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
+  CFRelease(src);
+  double pw = [props[(__bridge NSString *)kCGImagePropertyPixelWidth] doubleValue];
+  double ph = [props[(__bridge NSString *)kCGImagePropertyPixelHeight] doubleValue];
+  if (!(pw >= 1 && ph >= 1 && pw <= TRAY_ICON_MAX_PIXELS && ph <= TRAY_ICON_MAX_PIXELS)) return nil;
+  double w = round(tray_icon_height * pw / ph * 2.0) / 2.0;
+  if (!(w >= 1.0 && w <= tray_icon_max_width)) return nil;
+  // (decoded now, every pixel: a damaged stream (its chunks whole, its compressed rows not) decodes to nothing)
+  src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+  CGImageRef cg = src ? CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef) @{
+    (__bridge NSString *)kCGImageSourceShouldCacheImmediately : @YES
+  }) : NULL;
+  if (src) CFRelease(src);
+  CFDataRef pixels = cg ? CGDataProviderCopyData(CGImageGetDataProvider(cg)) : NULL;
+  BOOL decoded = pixels && CFDataGetLength(pixels) > 0 && CGImageGetWidth(cg) == (size_t)pw &&
+                 CGImageGetHeight(cg) == (size_t)ph;
+  if (pixels) CFRelease(pixels);
+  NSBitmapImageRep *rep = decoded ? [[NSBitmapImageRep alloc] initWithCGImage:cg] : nil;
+  if (cg) CGImageRelease(cg);
+  if (!rep) return nil;
+  NSSize size = NSMakeSize(w, tray_icon_height);
+  rep.size = size;
+  NSImage *img = [[NSImage alloc] initWithSize:size];
+  [img addRepresentation:rep];
+  return img;
+}
+
+// The tray's "icon_png" as an image (tray_icon_image), nil where it gives none. Decoded where it is given: bytes
+// already in memory, nothing read.
+static NSImage *tray_png_image(NSDictionary *mac_tray) {
+  id png = mac_tray[@"icon_png"];
+  if (![png isKindOfClass:NSString.class] || ![png length]) return nil;
+  NSString *b64 = png;
+  NSRange sep = [b64 rangeOfString:@","];
+  if ([b64 hasPrefix:@"data:"]) b64 = sep.location != NSNotFound ? [b64 substringFromIndex:NSMaxRange(sep)] : @"";
+  return tray_icon_image([[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters]);
+}
+
+// The tray's "icon_path" read and decoded off the main thread (a file of at most 4 MB) each time the tray is given
+// with it (given again alike too: the file may have changed), `tray_gen` the tray given now, to which an image read
+// for one given before comes too late. The image last read kept by its path and bytes (tray_path_*): shown at once
+// while it is read again, so nothing flickers, and nothing done where the bytes are the same; where the file now
+// makes none, let go, the fallback shown. tray_path_settled: the tray (its tray_gen) whose read has come back.
+static uint64_t tray_gen, tray_path_settled;
+static NSString *tray_path_read;
+static NSImage *tray_path_image;
+static NSData *tray_path_bytes;
+
+static void tray_set_button(NSDictionary *mac_tray, NSImage *custom);
+
+static NSImage *tray_dressed(NSImage *img, NSDictionary *mac_tray, NSString *description) {
+  if (!img) return nil;
+  img = [img copy];
+  img.template = ![mac_tray[@"template"] isEqual:@NO];
+  if (description.length) img.accessibilityDescription = description;
+  return img;
+}
+
+static void tray_read_path(NSDictionary *mac_tray, NSString *path, uint64_t gen) {
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSImage *img = nil;
+    NSData *data = nil;
+    NSString *file = [path stringByExpandingTildeInPath];
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:file];
+    if (fh) {
+      data = [fh readDataUpToLength:TRAY_ICON_MAX_BYTES + 1 error:NULL];
+      [fh closeAndReturnError:NULL];
+      img = tray_icon_image(data);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (gen != tray_gen || !tray_item) return;
+      tray_path_settled = gen;
+      BOOL had = [path isEqualToString:tray_path_read ?: @""];
+      if (!img) {
+        tray_path_read = nil;
+        tray_path_image = nil;
+        tray_path_bytes = nil;
+        // (the image read before for it, shown till now: the fallback instead)
+        if (had) tray_set_button(mac_tray, nil);
+        return;
+      }
+      if (had && [data isEqualToData:tray_path_bytes]) return;
+      tray_path_read = path;
+      tray_path_image = img;
+      tray_path_bytes = data;
+      tray_set_button(mac_tray, img);
+    });
+  });
+}
+
+// The tray given again just as it was (menu_setup_again): its "icon_path" (where its "icon_png" gives no image) read
+// again, the file may have changed.
+static void tray_read_again(NSArray *menus) {
+  for (NSDictionary *m in menus) {
+    if (![m isKindOfClass:NSDictionary.class] || ![m[@"role"] isEqual:@"tray"] || ![m[@"macos"] isEqual:@YES]) continue;
+    id path = m[@"icon_path"];
+    if (tray_item && [path isKindOfClass:NSString.class] && [path length] && !tray_png_image(m))
+      tray_read_path(m, path, ++tray_gen);
+    return;
+  }
+}
+
 static void tray_draw_lines(NSStatusBarButton *button, NSString *top, NSString *bottom) {
   NSImage *icon = tray_base_image;
   const CGFloat height = 22.0, line_height = 11.0, text_width = 56.0;
@@ -5757,18 +6095,27 @@ static void tray_draw_lines(NSStatusBarButton *button, NSString *top, NSString *
   CGFloat text_x = icon ? ceil(icon_size.width) + 3.0 : 0;
   NSSize size = NSMakeSize(text_x + text_width, height);
   // (the lines' look is the same each time they are drawn, a second's numbers over and over: made once)
-  static NSDictionary *attributes;
+  // (black in a template, tinted by the bar; beside an icon in its own colours, the bar's own text colour as drawn)
+  static NSDictionary *template_attributes, *colour_attributes;
   static dispatch_once_t attributes_made;
   dispatch_once(&attributes_made, ^{
     NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
     paragraph.alignment = NSTextAlignmentRight;
     paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
-    attributes = @{
-      NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:9.0 weight:NSFontWeightMedium],
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:9.0 weight:NSFontWeightMedium];
+    template_attributes = @{
+      NSFontAttributeName : font,
       NSForegroundColorAttributeName : NSColor.blackColor,
       NSParagraphStyleAttributeName : [paragraph copy],
     };
+    colour_attributes = @{
+      NSFontAttributeName : font,
+      NSForegroundColorAttributeName : NSColor.labelColor,
+      NSParagraphStyleAttributeName : [paragraph copy],
+    };
   });
+  BOOL tinted = icon ? icon.isTemplate : YES;
+  NSDictionary *attributes = tinted ? template_attributes : colour_attributes;
   NSImage *image = [NSImage imageWithSize:size flipped:YES drawingHandler:^BOOL(NSRect rect) {
     (void)rect;
     [icon drawInRect:NSMakeRect(0, (height - icon_size.height) / 2, icon_size.width, icon_size.height)
@@ -5778,7 +6125,8 @@ static void tray_draw_lines(NSStatusBarButton *button, NSString *top, NSString *
     [bottom drawWithRect:NSMakeRect(text_x, line_height, text_width, line_height) options:options attributes:attributes];
     return YES;
   }];
-  image.template = YES;
+  // (an icon in its own colours ("template": false) drawn so still, the lines with it then not tinted either)
+  image.template = tinted;
   button.title = @"";
   button.image = image;
 }
@@ -5855,13 +6203,56 @@ static BOOL menu_setup_again(NSArray *menus, NSArray *shape) {
   return !made_tray_menu && !made_tray_items && !tray_item;
 }
 
+// The tray icon's button as `mac_tray` says, its own picture `custom` (nil none: "symbol", "title", the app's icon).
+static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
+  NSStatusBarButton *btn = tray_item.button;
+  if (!btn) return;
+  btn.image = nil;
+  btn.title = @"";
+  btn.toolTip = nil;
+  NSString *symbol = [mac_tray[@"symbol"] isKindOfClass:NSString.class] ? mac_tray[@"symbol"] : nil;
+  NSString *t_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : nil;
+  NSString *tooltip = [mac_tray[@"tooltip"] isKindOfClass:NSString.class] ? mac_tray[@"tooltip"] : nil;
+  if (tooltip.length) btn.toolTip = tooltip;
+  btn.image = tray_dressed(custom, mac_tray, tooltip ?: t_title);
+  if (!btn.image && symbol.length) {
+    if (@available(macOS 11.0, *)) {
+      NSImage *img = [NSImage imageWithSystemSymbolName:symbol
+                               accessibilityDescription:tooltip ?: t_title ?: @""];
+      if (img) {
+        img.template = YES;
+        btn.image = img;
+      }
+    }
+  }
+  // (the title beside the icon unless "show_title": false, where it names the menu only; with no icon, always)
+  if (t_title.length && !(btn.image && [mac_tray[@"show_title"] isEqual:@NO])) btn.title = t_title;
+  if (!btn.image && !btn.title.length) {
+    NSImage *icon = [NSApp.applicationIconImage copy];
+    if (icon) {
+      icon.size = NSMakeSize(18, 18);
+      icon.template = YES;
+      btn.image = icon;
+    } else {
+      NSString *name = NSRunningApplication.currentApplication.localizedName ?: @"";
+      btn.title = name.length ? [name substringToIndex:1] : @"•";
+    }
+  }
+  tray_base_image = btn.image;
+  tray_base_title = btn.title;
+  if (tray_top_line.length || tray_bottom_line.length) tray_draw_lines(btn, tray_top_line, tray_bottom_line);
+}
+
 void mb_host_menu_setup(moonbit_string_t json_s) {
   [NSApplication sharedApplication];
   NSData *d = [mb_ns_from_string(json_s) dataUsingEncoding:NSUTF8StringEncoding];
   NSArray *menus = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
   if (![menus isKindOfClass:NSArray.class]) return;
   NSArray *shape = menu_shape(menus);
-  if (menu_setup_again(menus, shape)) return;
+  if (menu_setup_again(menus, shape)) {
+    tray_read_again(menus);
+    return;
+  }
   made_shape = shape;
   NSMenu *bar = [NSMenu new];
   NSDictionary *mac_tray = nil;
@@ -5909,40 +6300,16 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       tray_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     }
     NSStatusBarButton *btn = tray_item.button;
-    if (btn) {
-      btn.image = nil;
-      btn.title = @"";
-      btn.toolTip = nil;
-      NSString *symbol = [mac_tray[@"symbol"] isKindOfClass:NSString.class] ? mac_tray[@"symbol"] : nil;
-      NSString *t_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : nil;
-      NSString *tooltip = [mac_tray[@"tooltip"] isKindOfClass:NSString.class] ? mac_tray[@"tooltip"] : nil;
-      if (tooltip.length) btn.toolTip = tooltip;
-      if (symbol.length) {
-        if (@available(macOS 11.0, *)) {
-          NSImage *img = [NSImage imageWithSystemSymbolName:symbol
-                                   accessibilityDescription:tooltip ?: t_title ?: @""];
-          if (img) {
-            img.template = YES;
-            btn.image = img;
-          }
-        }
-      }
-      if (t_title.length) btn.title = t_title;
-      if (!btn.image && !btn.title.length) {
-        NSImage *icon = [NSApp.applicationIconImage copy];
-        if (icon) {
-          icon.size = NSMakeSize(18, 18);
-          icon.template = YES;
-          btn.image = icon;
-        } else {
-          NSString *name = NSRunningApplication.currentApplication.localizedName ?: @"";
-          btn.title = name.length ? [name substringToIndex:1] : @"•";
-        }
-      }
-      tray_base_image = btn.image;
-      tray_base_title = btn.title;
-      if (tray_top_line.length || tray_bottom_line.length) tray_draw_lines(btn, tray_top_line, tray_bottom_line);
+    // (the icon: "icon_png" decoded here; else "icon_path", the image read before for it, or read now, shown as it
+    // comes, with "symbol" / "title" / the app's icon till then and where it gives none)
+    uint64_t gen = ++tray_gen;
+    NSImage *custom = tray_png_image(mac_tray);
+    id path = mac_tray[@"icon_path"];
+    if (!custom && [path isKindOfClass:NSString.class] && [path length]) {
+      if ([path isEqualToString:tray_path_read ?: @""]) custom = tray_path_image;
+      tray_read_path(mac_tray, path, gen);
     }
+    tray_set_button(mac_tray, custom);
     NSString *m_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : @"";
     NSMenu *tmenu = [[NSMenu alloc] initWithTitle:m_title];
     tmenu.autoenablesItems = NO;
@@ -5986,6 +6353,10 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     mac_tray_promote();
     tray_base_image = nil;
     tray_base_title = nil;
+    tray_gen++;
+    tray_path_read = nil;
+    tray_path_image = nil;
+    tray_path_bytes = nil;
     tray_top_line = nil;
     tray_bottom_line = nil;
   }
@@ -6695,6 +7066,8 @@ void mb_embed_detach(int32_t wid) {
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
   mac_hit_rects_sync_monitors();
+  mac_outside_disarm(nil);
+  mac_streams_refilter();
   // (its wake gone with it, as a window closed's: the run's the earliest of those left, so a frame of a window that
   // asked for none may leave it as it is: drawFrameHere)
   wake_recount();
