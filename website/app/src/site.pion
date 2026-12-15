@@ -394,8 +394,9 @@ pub fn top_bar(site : Site, root : view::View) -> Unit {
               fn(v : Bool) { zh.set(v) },
               fn(pair : view::View, rg : headless::RadioGroup[Bool]) {
                 pair.row(true).gap(0.0).lines_up(Some(view::Along::Middle))
-                lang_choice(site, pair, rg, "lang:en", "EN", false, fg)
-                lang_choice(site, pair, rg, "lang:zh", "中文", true, fg)
+                let en = lang_choice(site, pair, rg, "lang:en", "EN", false, fg)
+                let cn = lang_choice(site, pair, rg, "lang:zh", "中文", true, fg)
+                lang_selection(site, pair, en, cn, fg)
               },
             ),
           )
@@ -421,10 +422,46 @@ pub fn top_bar(site : Site, root : view::View) -> Unit {
 }
 
 ///|
-/// One of the language island's two choices: flat words (no glass of their own, so pressing or dragging never puts
-/// glass in the island's glass) on a quiet neutral wash when chosen, a lighter one under the pointer, and the focus
-/// ring where the keyboard is.
-fn lang_choice(site : Site, parent : view::View, rg : headless::RadioGroup[Bool], key : String, label : String, zh : Bool, fg : () -> Int64) -> Unit {
+/// One wash behind both labels. Use the segmented control's spring and NodeWay so a reversal keeps its
+/// velocity and reducing motion can put it straight at rest, even halfway through a switch.
+fn lang_selection(site : Site, pair : view::View, en : view::View, cn : view::View, fg : () -> Int64) -> Unit {
+  // The strip can move while one end stays put (a font settling in a right-aligned bar).
+  let spans = signals::signal((0.0, 0.0, 0.0, 0.0))
+  let measure = fn(_x : Double, _y : Double, _w : Double, _h : Double) {
+    let origin = pair.rect().0
+    let (x0, _, w0, _) = en.rect()
+    let (x1, _, w1, _) = cn.rect()
+    spans.set((x0 - origin, w0, x1 - origin, w1))
+  }
+  for item in [pair, en, cn] {
+    item.on_layout(measure) |> ignore
+  }
+  let zh = site.zh
+  let reduced = site.cfg.reduce_motion
+  let target = fn() { if zh.get() { 1.0 } else { 0.0 } }
+  let slide = motion::NodeWay::new(signals::untracked(target))
+  pair.reacts(fn() { (target(), reduced()) }, fn(state) {
+    let (to, reduce) = state
+    if reduce {
+      slide.put(to)
+    } else {
+      slide.go(pair, to, motion::spring(ratio=1.0, stiffness=1000.0, threshold=0.001), marks_turn=true)
+    }
+  }, at_start=false)
+  pair.rects(fn() {
+    let (x0, w0, x1, w1) = spans.get()
+    if w0 <= 0.0 || w1 <= 0.0 { return [] }
+    let k = slide.shown(pair)
+    let h = island_h - 4.0
+    let r = h / 2.0
+    let wash = (fg() & 0xFFFFFF00L) | 0x1FL
+    [paint::rect(x0 + (x1 - x0) * k, 0.0, w0 + (w1 - w0) * k, h, color=wash, corners=(r, r, r, r))]
+  })
+}
+
+///|
+/// The radios own hit testing, focus and text feedback. Hovering never paints another capsule.
+fn lang_choice(site : Site, parent : view::View, rg : headless::RadioGroup[Bool], key : String, label : String, zh : Bool, fg : () -> Int64) -> view::View {
   let b = rg.item(parent, fn() { zh }, fn() { label }, fn(c : view::View, it : headless::RadioItem) {
     let h = island_h - 4.0
     c
@@ -434,14 +471,15 @@ fn lang_choice(site : Site, parent : view::View, rg : headless::RadioGroup[Bool]
     .lines_up(Some(view::Along::Middle))
     .lies_along(view::Lies::Middle)
     .cursor(Some(view::Cursor::Hand))
-    .ground(fn() {
-      let wash = fg() & 0xFFFFFF00L
-      if it.chosen() { wash | 0x1FL } else if it.pressed() { wash | 0x18L } else if it.hovered() { wash | 0x0FL } else { 0x00000000L }
-    })
     .edge(fn() { if it.focus_shown() { (2.0, accent) } else { (0.0, 0x00000000L) } })
-    words(c, fn() { label }, t_body, weight=500, lines=1, color=fg) |> ignore
+    let color = fn() {
+      let alpha = if it.pressed() { 0xA0L } else if it.chosen() || it.hovered() { 0xFFL } else { 0xDBL }
+      (fg() & 0xFFFFFF00L) | alpha
+    }
+    words(c, fn() { label }, t_body, weight=500, lines=1, color=color) |> ignore
   })
   site.anchor(key, b)
+  b
 }
 
 ///|
