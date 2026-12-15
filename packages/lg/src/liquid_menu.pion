@@ -693,14 +693,14 @@ pub fn liquid_menu_button_node(
       // (a labelled button that opens a menu of choices says so: a small chevron after its words)
       if chevron {
         // (the select's own chevron: one stroke, no icon table)
-        let _ = bx.box(fn(ch : view::View) -> Unit {
+        bx.box(fn(ch : view::View) -> Unit {
           ch
-          .width(view::Live::Is(Some(ovl_select_chevron)))
-          .height(view::Live::Is(Some(ovl_select_chevron)))
-          .shrink(view::Live::Is(0.0))
-          .points(view::Live::Is(false))
-          .shapes(view::Live::By(fn() { ovl_chevron_down_shapes(ovl_select_chevron, face_ink()) }))
-        })
+          .width(Some(ovl_select_chevron))
+          .height(Some(ovl_select_chevron))
+          .shrink(0.0)
+          .points(false)
+          .shapes(fn() { ovl_chevron_down_shapes(ovl_select_chevron, face_ink()) })
+        }) |> ignore
       }
     } else {
       match icon {

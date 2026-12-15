@@ -215,7 +215,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 五、光学物理原语与动效控制器（Optical Physics & Motion）
 
 - `liquid_drop_node` / `liquid_drop_glass`：独立透明玻璃块（官网首屏的玻璃砖）：`side()` / `radius()` 随信号变化，圆形透镜到圆角方块连续过渡；画在它之前的内容（如 logo）从平面原样透出，只有厚边折射与色散；参数 `rim_light`（顶边高光）、`lip`（内沿唇边）、`shadow`（砖下淡投影）、`veil`、`refraction`。默认值避开渲染器两个行为：clear 玻璃的折射随 tint alpha 增大，为 0 时完全不折射、低于约 0.06 时只在最边缘弯几个点（`veil` 默认 0.07，最小 0.02）；blur 小于 0.1 时宿主强制 1.2pt 模糊（固定 0.1）。
-- - `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`dark_ctx` / `provide_dark` / `provide_dark_by` / `theme_node` / `<lg::Theme>`（同时传 `dark` 与 `dark_by` 时 `dark_by` 优先；都省略则重置回全局 `set_dark`）/ `is_dark_in` / `colors_in` / `colors_for` / `surface_in` / `surface_for` / `set_dark` / `is_dark` / `set_accent` / `accent_override_now` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
+- `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`dark_ctx` / `provide_dark` / `provide_dark_by` / `theme_node` / `<lg::Theme>`（同时传 `dark` 与 `dark_by` 时 `dark_by` 优先；都省略则重置回全局 `set_dark`）/ `is_dark_in` / `colors_in` / `colors_for` / `surface_in` / `surface_for` / `set_dark` / `is_dark` / `set_accent` / `accent_override_now` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
 
 ---
 

@@ -90,8 +90,9 @@ pub fn wall_columns(items : Array[ShowItem], n : Int) -> Array[Array[Int]] {
 
 pub let clone_cli : String = "git clone https://github.com/AFK-surf/invar"
 pub let install_cli : String = "cd invar && bash scripts/install.sh"
-pub let new_cli : String = "invar new my_app --template jsx-app"
-pub let dev_cli : String = "cd my_app && invar web dev"
+// (run in the clone: the web app made there, its page built and served; tried as written, it shows my_app)
+pub let new_cli : String = "invar new my_app --template web-app"
+pub let dev_cli : String = "invar web dev --pkg my_app"
 
 ///|
 /// A part's head on the paper or the ground: its title (20) and one line (15).
@@ -202,12 +203,13 @@ fn wall_card(site : Site, parent : view::View, item : ShowItem, fit~ : Bool) -> 
       card.box(fn(t : view::View) {
         t.width_share(1.0).gap(2.0).points(false)
         t.box(fn(head : view::View) {
-          head.row(true).width_share(1.0).gap(12.0).lines_up(Some(view::Along::Middle))
+          // (the name and the platforms on one line of the name's height, their baselines together)
+          head.row(true).width_share(1.0).gap(12.0).lines_up(Some(view::Along::Start))
           head.box(fn(n : view::View) {
             n.grow(1.0).shrink(1.0).min_width(Some(0.0))
             words(n, fn() { item.name }, t_body, weight=500, lines=1, color=fn() { paper_ink }) |> ignore
           })
-          words(head, fn() { if zh.get() { item.plat_zh } else { item.plat_en } }, t_small, lines=1, color=fn() { paper_ink_3 }) |> ignore
+          words(head, fn() { if zh.get() { item.plat_zh } else { item.plat_en } }, t_small, lines=1, leading=(t_body * 1.45).round() / t_small, color=fn() { paper_ink_2 }) |> ignore
         })
         words(t, fn() { if zh.get() { item.zh } else { item.en } }, t_body, lines=2, leading=1.5, color=fn() { paper_ink_2 }) |> ignore
       })
@@ -248,6 +250,16 @@ pub fn start(site : Site, parent : view::View) -> Unit {
       )
       space(col, fn() { 32.0 })
       code_card(site, col)
+      space(col, fn() { 8.0 })
+      words(
+        col,
+        site.tr(
+          "Needs the Pion compiler: put pionc on your PATH or name it in PIONC; invar doctor checks.",
+          "需要 Pion 编译器：把 pionc 放进 PATH，或用 PIONC 指定；invar doctor 会检查。",
+        ),
+        t_small,
+        color=fn() { paper_ink_2 },
+      ) |> ignore
       space(col, fn() { 20.0 })
       col.box(fn(links : view::View) {
         links.row(true).gap(24.0).wrap_on(line_gap=4.0)
@@ -330,8 +342,8 @@ fn footer(site : Site, parent : view::View) -> Unit {
       row.width_share(1.0).row(true).gap(16.0).lines_up(Some(view::Along::Middle)).padding((0.0, 20.0, 0.0, 32.0))
       row.box(fn(id : view::View) {
         id.row(true).gap(8.0).lines_up(Some(view::Along::Middle)).grow(1.0)
-        mark(id, 16.0, color=paper_ink_3) |> ignore
-        words(id, fn() { "Invar" }, t_small, lines=1, color=fn() { paper_ink_3 }) |> ignore
+        mark(id, 16.0, color=paper_ink_2) |> ignore
+        words(id, fn() { "Invar" }, t_small, lines=1, color=fn() { paper_ink_2 }) |> ignore
       })
       foot_link(site, row, "foot:license", fn() { "MIT License" }, "https://github.com/AFK-surf/invar/blob/main/LICENSE")
       foot_link(site, row, "foot:github", fn() { "GitHub" }, "https://github.com/AFK-surf/invar")
@@ -340,14 +352,14 @@ fn footer(site : Site, parent : view::View) -> Unit {
 }
 
 ///|
-/// A footer link: 13 point words in the paper's faintest ink, its own ink under the pointer.
+/// A footer link: 13 point words in the paper's second ink (4.5 : 1 on it), its own ink under the pointer.
 fn foot_link(site : Site, parent : view::View, key : String, label : () -> String, url : String) -> Unit {
   site.anchor(
     key,
     headless::button(parent, label, fn(_v : view::View) { site.open(url) }, fn(b : view::View, s : headless::Button) {
       b.row(true).height(Some(36.0)).lines_up(Some(view::Along::Middle)).cursor(Some(view::Cursor::Hand)).radius(6.0)
       b.edge(fn() { if s.focus_shown() { (2.0, accent) } else { (0.0, 0x00000000L) } })
-      words(b, label, t_small, lines=1, color=fn() { if b.pointed_in() { paper_ink } else { paper_ink_3 } }) |> ignore
+      words(b, label, t_small, lines=1, color=fn() { if b.pointed_in() { paper_ink } else { paper_ink_2 } }) |> ignore
     }),
   )
 }

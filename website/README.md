@@ -7,9 +7,11 @@ same retained GPU pipeline as the native hosts. No DOM widgets: the HTML only lo
 - `website/app/` — the site (`invar_site_app`): two small `packages/lg` glass islands over one full-height
   `lg::PageShell` scroll (the page's own, `Scroll::list`: nothing faded at its ends). It opens dark: the first screen's
   one moving thing is a drop of Liquid Glass (`lg::liquid_drop_node`) condensing over the mark and spreading into a
-  tile in about 1.2 s, over a quiet field of light (one `ui::GpuPass::portable`, drawn only as what it shows changes,
-  never on a clock of its own); then real controls (`lg` settings, a now-playing glass capsule over an album, a menu)
-  and one write redrawing one node (a slider beside a whole-tree redraw). It ends light, on one sheet of paper risen
+  tile in about 1.2 s, over a quiet field of light, a cool glow and a fine grid of pixels its thick edge plainly bends
+  (one `ui::GpuPass::portable`, drawn only as what it shows changes, never on a clock of its own); the drop leans after
+  the pointer and follows a hand that drags it, going back on a spring. Then real controls (`lg` settings, a
+  now-playing glass capsule over an album, a menu: one group where the window holds it, else one over the next) and
+  one write redrawing one node (a slider beside a picture of a whole-tree redraw). It ends light, on one sheet of paper risen
   over the ground: the wall of ten shipped apps (pictures and clips fetched only as they near the screen, clips played
   by the browser's own player in a native view, paused off screen), the way in and the footer. Its `ui::Tester` suite
   lints the shader for every backend, audits every part on a desktop and a phone in both languages with
@@ -35,11 +37,12 @@ python3 scripts/invar web build --pkg packages/lg_web --out out/studio
 pionc run website -- website/dist --app-dir out/app --studio-dir out/studio --pion-url https://pion.run
 ```
 `--wasm <app.wasm>` (or `--app-wasm`) takes the app's `.wasm` from elsewhere; `--shell-only` writes the page and its
-media without the app (layout and copy checks). Deep links open a part: `?at=controls|signals|apps|start` (scrolled to), `?lang=zh`.
+media without the app (layout and copy checks). Deep links open a part: `?at=controls|signals|apps|start` (scrolled to;
+`?at=handoff`, the old page's name for the way in, goes to `start`), `?lang=zh`.
 
 Moving from the DOM site's bundler: `--wasm` now takes the site app's `.wasm` (it took `brand_rt.wasm`); `--web-rt` is
-gone (the runtime comes with `--app-dir`, minified there); `--phone-dir` is gone (the live phone is part of the app's own
-tree). `--studio-dir`, `--pion-url`, `--studio-url`, `--src` and `--shell-only` are as they were.
+gone (the runtime comes with `--app-dir`, minified there); `--phone-dir` is gone (the phone demo is a standalone app of its
+own, `website/phone_demo`, not part of the site). `--studio-dir`, `--pion-url`, `--studio-url`, `--src` and `--shell-only` are as they were.
 
 ## Verify
 ```sh

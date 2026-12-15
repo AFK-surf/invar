@@ -112,10 +112,8 @@ pub struct Site {
   pub playing : signals::Signal[Bool]
   pub menu_open : signals::Signal[Bool]
   pub menu_pick : signals::Signal[Int]
-  // the signals: the slider's value 0..1, and how many nodes each side redrew last
+  // the signals: the slider's value 0..1
   pub level : signals::Signal[Double]
-  pub redrawn_one : signals::Signal[Int]
-  pub redrawn_all : signals::Signal[Int]
   // how many writes the signals' slider has had (each sweeps the whole-tree grid)
   pub writes : signals::Signal[Int]
   // how many times the hero's field of light has been drawn (it is drawn only as what it shows changes)
@@ -267,6 +265,9 @@ pub fn build_site(root : view::View, cfg : SiteConfig) -> Site {
     pending: signals::ref_new(
       if cfg.start_at == "controls" || cfg.start_at == "signals" || cfg.start_at == "apps" || cfg.start_at == "start" {
         Some((cfg.start_at, false, 0.0))
+      } else if cfg.start_at == "handoff" {
+        // (the old page's last part's name: the way in now)
+        Some(("start", false, 0.0))
       } else {
         None
       },
@@ -275,12 +276,11 @@ pub fn build_site(root : view::View, cfg : SiteConfig) -> Site {
     brightness: signals::signal(0.64),
     true_tone: signals::signal(true),
     appearance: signals::signal(1),
-    playing: signals::signal(true),
+    // (the album plays by itself only where motion is not reduced; a press plays it all the same)
+    playing: signals::signal(!signals::untracked(cfg.reduce_motion)),
     menu_open: signals::signal(false),
     menu_pick: signals::signal(0),
     level: signals::signal(0.5),
-    redrawn_one: signals::signal(1),
-    redrawn_all: signals::signal(72),
     field_draws: signals::ref_new(0),
     writes: signals::signal(0),
   }
