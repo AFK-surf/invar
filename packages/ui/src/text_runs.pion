@@ -99,7 +99,8 @@ fn text_runs_into(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Doubl
     let x_last = tl.xs_raw[last]
     // (Shaped::start_at, len_at: one unit each, the k-th at offset k, where the shape keeps no starts)
     let a = if s.starts_raw.is_empty() { first } else { s.starts_raw[first] }
-    let b = if s.starts_raw.is_empty() { last + 1 } else { s.starts_raw[last] + s.lens_raw[last] }
+    // (to the end of the words an inline replacement shows where it ends the line, Shaped::end_at)
+    let b = if s.starts_raw.is_empty() { last + 1 } else if s.has_inl() { s.end_at(last) } else { s.starts_raw[last] + s.lens_raw[last] }
     let x = ox + dx(l)
     out.push(TextRun::{
       text: utf16::substr(s.text, start=a, end=b),

@@ -1,4 +1,5 @@
 import "halt"
+import "hostapi"
 import "collections"
 import "paint"
 import "view"
@@ -2102,7 +2103,10 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   let zoom = words_zoom.v
   let mut keys = s.keys
   let mut z = 1.0
-  if zoom != 1.0 {
+  // (clusters a field's inline replacements put in its words' place: ShapedInl, not shaped again larger)
+  let inl = s.extra.inl
+  let has_inl = !inl.draw.is_empty()
+  if zoom != 1.0 && !has_inl {
     match font {
       Some((size, weight, style, spacing)) =>
         match zoomed_keys(tl.text(), s, size, weight, style, spacing) {
@@ -2164,7 +2168,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   }
   // (one line of glyphs each as laid out, in one ink, nothing of their own nor round them: Ctx::emit_text_line, the
   // same instances a glyph at a time below makes, made with what they share worked out once)
-  if n > 0 && k >= 0 && z == 1.0 && !mark_line && (tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1) && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
+  if n > 0 && k >= 0 && z == 1.0 && !mark_line && !has_inl && (tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1) && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
     self.emit_text_line(tl, keys, ox, oy, color, alpha, center_in, unplaced, k)
     return
   }
@@ -2180,6 +2184,23 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     x_cur = x_cur + s.adv[c]
     let key = keys[c]
     if key < 0 {
+      if key == -2 && has_inl && inl.draw[c] >= 0 {
+        let line = if one { 0 } else { tl.lines.line_of[c] }
+        let dx = if line < lines {
+          words_line_dx(center_in, (if one { tl.w } else { tl.lines.line_w[line] }))
+        } else {
+          0.0
+        }
+        let ink = inl.ink[c]
+        let base_col = if ink != 0L {
+          ink
+        } else if spans.is_empty() {
+          color
+        } else {
+          span_color(spans, s.start_at(c), color)
+        }
+        self.emit_inline_drawing(inl, inl.draw[c], ox + dx + xc, oy + line.to_double() * tl.line_h + tl.ascent, base_col, alpha, cy0, cy1)
+      }
       continue
     }
     // (TextLayout::pen_x)
@@ -2284,7 +2305,9 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       match g_color {
         Some(oc) => oc
         Option::None => {
-          let base_col = if spans.is_empty() {
+          let base_col = if has_inl && inl.ink[c] != 0L {
+            inl.ink[c]
+          } else if spans.is_empty() {
           color
         } else {
           span_color(spans, s.start_at(c), color)
@@ -2339,6 +2362,44 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   }
   if rec_whole.v {
     rec_line(self.ninst, 0.0, -1.0)
+  }
+}
+
+///|
+/// Drawing `d` of a field's inline replacements (ShapedInl's `drawings` and `strokes`) at `x` along its line, its
+/// baseline on the line's (`base`), in `color` (the ink what is painted says over it, Ctx::push_inst), as a paragraph's
+/// drawing is (Ctx::emit_rich_glyphs_each): left out where it is wholly outside the clip's `cy0`..`cy1`.
+fn Ctx::emit_inline_drawing(self : Ctx, inl : ShapedInl, d : Int, x : Double, base : Double, color : Int64, alpha : Double, cy0 : Double, cy1 : Double) -> Unit {
+  let dr = inl.drawings[d]
+  let strokes = inl.strokes[d]
+  let y = base - dr.baseline
+  let mut max_hw = 0.0
+  for sk in strokes {
+    let hw = sk.width * 0.5
+    if hw > max_hw {
+      max_hw = hw
+    }
+  }
+  if y - max_hw > cy1 || y + dr.height + max_hw < cy0 {
+    left_out()
+    return
+  }
+  if rec_whole.v {
+    rec_line(self.ninst, y - max_hw, dr.height + 2.0 * max_hw)
+  }
+  for path in dr.paths {
+    self.emit_shape_or_defer(x, y, path, true, 0.0, false, color, alpha, Option::None, 0, snap_phase=true)
+  }
+  for sk in strokes {
+    let stroke_color = if sk.color != 0L { sk.color } else { color }
+    if (stroke_color & 0xFFL) != 0L {
+      self.emit_shape_or_defer(x, y, sk.outlines, false, sk.width * 0.5, false, stroke_color, alpha, Option::None, 0, snap_phase=true)
+    }
+  }
+  // (its own words' glyphs, as a paragraph's drawing's are)
+  for word in dr.words {
+    let tl = layout_text(word.0, word.3, 400, 100000.0, false, style=hostapi::style_serif)
+    self.emit_text(tl, x + word.1, y + word.2 - tl.ascent, color, alpha, font=(word.3, 400, hostapi::style_serif, 0.0))
   }
 }
 

@@ -1,0 +1,440 @@
+// Field::inlines: stretches of a field's words drawn as other runs (an inline drawing, words such as "+1 ") while its
+// words, caret, selection, copy, undo and composition stay its own. The fake host shapes Latin half an em wide and
+// CJK a full em, so every width below is worked out by hand.
+
+import "halt"
+import "signals"
+import "text"
+import "view"
+
+///|
+fn fi_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_field_inlines_test: " + msg, loc="zz_invar_field_inlines_test.pion")
+  }
+}
+
+///|
+/// The instances drawn of kind `kind` (11 a shape, 1 a glyph, 0 a rect), from `x0` on to before `x1`.
+fn fi_kind(t : Tester, kind : Double, x0? : Double, x1? : Double) -> Array[Array[Double]] {
+  let x0 = x0.unwrap_or(-1.0e9)
+  let x1 = x1.unwrap_or(1.0e9)
+  let out : Array[Array[Double]] = []
+  for i in t.drawn_instances() {
+    if i[5] == kind && i[0] >= x0 && i[0] < x1 {
+      out.push(i)
+    }
+  }
+  out
+}
+
+///|
+fn fi_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.01
+}
+
+///|
+/// A square drawing one em wide and tall, its baseline at 0.8 em.
+fn fi_icon() -> text::Run {
+  text::span("", drawing=Some(text::InlineDrawing::{
+    width: 1.0,
+    height: 1.0,
+    baseline: 0.8,
+    paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], true)]],
+    words: [],
+  }), color=0x0A84FFFFL)
+}
+
+///|
+fn fi_plus() -> text::Run {
+  text::span("+1 ", scale=0.8, weight=500, color=0xFF3B30FFL)
+}
+
+///|
+fn fi_inline(from : Int, to : Int, runs : Array[text::Run], hold_after? : Bool) -> WordsInline {
+  WordsInline::{ from, to, runs, hold_after: hold_after.unwrap_or(false) }
+}
+
+///|
+fn fi_tl(fld : Field) -> TextLayout {
+  match fld.st.tl {
+    Some(tl) => tl
+    Option::None => {
+      fi_check(false, "field never laid out")
+      abort("unreachable")
+    }
+  }
+}
+
+///|
+test "field_inlines 01: one drawing and one drawing + \"+1 \" measured, caret before/after, hit halves, selection" {
+  // "@Alice hi": 9 Latin letters at 20 pt, 10 each.
+  let two = Field::new(text="@Alice hi")
+  two.inlines(fn(_s) { [fi_inline(0, 1, [fi_icon(), fi_plus()])] })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, two, font_size=20.0, max_lines=1, label="Msg")
+  })
+  let plain = Field::new(text="@Alice hi")
+  let (pw, _) = plain.size_at(Option::None, font_size=20.0, max_lines=1)
+  fi_check(fi_near(pw, 90.0), "plain width 90, got \{pw}")
+  let one = Field::new(text="@Alice hi")
+  one.inlines(fn(_s) { [fi_inline(0, 1, [fi_icon()])] })
+  let (w1, h1) = one.size_at(Option::None, font_size=20.0, max_lines=1)
+  let (_, ph) = plain.size_at(Option::None, font_size=20.0, max_lines=1)
+  fi_check(fi_near(w1, 100.0), "the '@' (10) shown as a drawing 1 em wide (20): 100, got \{w1}")
+  fi_check(fi_near(h1, ph), "as tall as plain: \{h1} vs \{ph}")
+  let (w2, _) = two.size_at(Option::None, font_size=20.0, max_lines=1)
+  // icon 20 + "+1 " at 0.8 (16 pt, 8 each) 24 + "Alice hi" 80
+  fi_check(fi_near(w2, 124.0), "drawing + \"+1 \": 124, got \{w2}")
+  two.focus()
+  t.frame(ms=16.0)
+  let tl = fi_tl(two)
+  fi_check(tl.caret(0) == (0.0, 0), "caret(from) at the drawing's left edge, got \{tl.caret(0).0}")
+  fi_check(fi_near(tl.caret(1).0, 44.0), "caret(to) at \"+1 \"'s right edge 44, got \{tl.caret(1).0}")
+  fi_check(fi_near(tl.caret(2).0, 54.0), "caret after 'A' 54, got \{tl.caret(2).0}")
+  fi_check(fi_near(tl.caret(9).0, 124.0), "caret at the end 124, got \{tl.caret(9).0}")
+  // the replacement one cell 44 wide: its left half before it, its right half after it
+  fi_check(tl.offset_at(5.0, 1.0) == 0, "left of the drawing: 0")
+  fi_check(tl.offset_at(21.0, 1.0) == 0, "left half of the replacement (the drawing's right half): 0")
+  fi_check(tl.offset_at(23.0, 1.0) == 1, "right half of the replacement (in \"+1 \"): 1")
+  fi_check(tl.offset_at(43.0, 1.0) == 1, "end of \"+1 \": 1")
+  fi_check(tl.offset_at(50.0, 1.0) == 2, "past 'A''s middle: 2")
+  // a press on the replacement's right half puts the caret after it
+  let st = two.st
+  t.press_at(st.ox + 30.0, st.oy + tl.line_h / 2.0)
+  fi_check(two.selection() == (1, 1), "press on its right half: caret 1, got \{two.selection().0}")
+  t.frame(ms=500.0)
+  t.press_at(st.ox + 4.0, st.oy + tl.line_h / 2.0)
+  fi_check(two.selection() == (0, 0), "press on its left half: caret 0, got \{two.selection().0}")
+  // what is picked from its start to past the title covers the drawing, "+1 " and the title
+  two.pick(0, 6)
+  t.frame(ms=16.0)
+  let tl = fi_tl(two)
+  let (x0, l0) = st.place_of(tl, 0)
+  let (x1, l1) = st.place_of(tl, 6)
+  fi_check(l0 == 0 && l1 == 0 && fi_near(x0, 0.0) && fi_near(x1, 94.0), "selection 0..94 on one line, got \{x0}..\{x1}")
+  let mut covered = false
+  for i in t.drawn_instances() {
+    if i[5] == 0.0 && fi_near(i[0], st.ox) && fi_near(i[2], 94.0) {
+      covered = true
+    }
+  }
+  fi_check(covered, "a selection rect from the drawing's left to the title's end drawn")
+  t.dispose()
+}
+
+///|
+test "field_inlines 02: the drawing drawn as a shape on the baseline, \"+1 \" as glyphs, nothing over the field's clip" {
+  let fld = Field::new(text="@Alice hi")
+  fld.inlines(fn(_s) { [fi_inline(0, 1, [fi_icon(), fi_plus()])] })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, font_size=20.0, max_lines=1, label="Msg")
+  })
+  t.frame(ms=16.0)
+  let st = fld.st
+  let tl = fi_tl(fld)
+  let shapes = fi_kind(t, 11.0)
+  fi_check(shapes.length() == 1, "one shape drawn (the drawing), got \{shapes.length()}")
+  let s = shapes[0]
+  fi_check((s[0] - st.ox).abs() <= 1.0, "drawing at the field's words' left \{st.ox}, got \{s[0]}")
+  // its baseline (0.8 em = 16 down from its top) on the line's
+  fi_check((s[1] + 16.0 - st.oy - tl.ascent).abs() <= 1.0, "drawing's baseline on the line's: top \{s[1]} + 16 vs \{st.oy + tl.ascent}")
+  fi_check((s[2] - 20.0).abs() <= 1.0 && (s[3] - 20.0).abs() <= 1.0, "drawing 20 x 20, got \{s[2]} x \{s[3]}")
+  // 9 glyphs: "+1" (the space has no ink drawn in the fake host or does: count those past the drawing) and "Alice hi"
+  let in_plus = fi_kind(t, 1.0, x0=st.ox + 19.0, x1=st.ox + 44.0)
+  fi_check(in_plus.length() >= 2, "\"+1\" drawn as glyphs between 20 and 44, got \{in_plus.length()}")
+  for g in in_plus {
+    fi_check(g[8] > 0.9 && g[9] < 0.4 && g[10] < 0.4, "\"+1\" in its run's red, got \{g[8]} \{g[9]} \{g[10]}")
+  }
+  fi_check(s[8] < 0.2 && s[10] > 0.9, "the drawing in its run's blue, got \{s[8]} \{s[10]}")
+  // "Alice hi" in the field's ink, not the runs'
+  for g in fi_kind(t, 1.0, x0=st.ox + 44.0) {
+    fi_check(!(g[8] > 0.9 && g[9] < 0.4), "the title not in \"+1\"'s red")
+  }
+  // the same words without inlines draw no shape
+  fld.inlines(fn(_s) { [] })
+  t.frame(ms=16.0)
+  fi_check(fi_kind(t, 11.0).is_empty(), "no shape once it shows none")
+  t.dispose()
+}
+
+///|
+test "field_inlines 03: AtomicSpan, backspace deletes the whole span, copy gives the words, undo restores" {
+  let fld = Field::new()
+  fld.set("@Alice hi", spans=[AtomicSpan::new(0, 6, 7)])
+  fld.inlines(fn(_s) {
+    let out : Array[WordsInline] = []
+    for sp in fld.spans() {
+      out.push(fi_inline(sp.start, sp.start + 1, [fi_icon()], hold_after=true))
+    }
+    out
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, font_size=20.0, max_lines=1, label="Msg")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+  fi_check(fld.st.inlines_shown().length() == 1, "one inline shown")
+  fld.pick(0, 6)
+  t.key(key_of_char('c'), mods=mod_cmd)
+  fi_check(t.clipboard() == "@Alice", "copy gives the words, not what shows, got \{t.clipboard()}")
+  fld.pick(6, 6)
+  t.backspace()
+  fi_check(fld.text() == " hi", "backspace deleted the whole span, got \{fld.text()}")
+  fi_check(fld.st.inlines_shown().is_empty(), "no inline once its span is gone")
+  t.frame(ms=16.0)
+  fi_check(fi_near(fi_tl(fld).w, 30.0), "plain again: 30, got \{fi_tl(fld).w}")
+  t.key(key_of_char('z'), mods=mod_cmd)
+  fi_check(fld.text() == "@Alice hi" && fld.spans() == [AtomicSpan::new(0, 6, 7)], "undo restored words and span")
+  t.frame(ms=16.0)
+  fi_check(fi_near(fi_tl(fld).w, 100.0), "the drawing back: 100, got \{fi_tl(fld).w}")
+  t.dispose()
+}
+
+///|
+test "field_inlines 04: composing before, within and after a replacement; bad stretches left out" {
+  let fld = Field::new(text="ab@Cd")
+  fld.inlines(fn(_s) { [fi_inline(2, 4, [fi_icon()])] })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, font_size=20.0, max_lines=1, label="Msg")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+  // before it: moved along by what is composed
+  fld.pick(1, 1)
+  t.compose("xy")
+  let shown = fld.st.inlines_shown()
+  fi_check(shown.length() == 1 && shown[0].from == 4 && shown[0].to == 6, "moved to 4..6, got \{shown.length()}")
+  fi_check(fld.st.shown() == "axyb@Cd", "words shown with the composition")
+  let tl = fi_tl(fld)
+  fi_check(fi_near(tl.caret(4).0, 40.0) && fi_near(tl.caret(6).0, 60.0), "drawing between 40 and 60 while composing")
+  t.compose("")
+  // within it: shown as its words while they are composed in
+  fld.pick(3, 3)
+  t.compose("z")
+  fi_check(fld.st.inlines_shown().is_empty(), "one the composition is in shows its words")
+  t.frame(ms=16.0)
+  fi_check(fi_near(fi_tl(fld).w, 60.0), "6 plain letters: 60, got \{fi_tl(fld).w}")
+  t.compose("")
+  // after it: as it is
+  fld.pick(5, 5)
+  t.compose("q")
+  let shown = fld.st.inlines_shown()
+  fi_check(shown.length() == 1 && shown[0].from == 2 && shown[0].to == 4, "after it: unmoved")
+  t.compose("")
+  // bad stretches: past the end, empty, backwards, overlapping, out of order, showing nothing
+  let icon = fi_icon()
+  let fit = words_inlines_fit(
+    [
+      fi_inline(5, 9, [icon]),
+      fi_inline(3, 3, [icon]),
+      fi_inline(4, 2, [icon]),
+      fi_inline(0, 2, [icon]),
+      fi_inline(1, 3, [icon]),
+      fi_inline(-1, 1, [icon]),
+      fi_inline(3, 4, []),
+      fi_inline(4, 5, [text::span("")]),
+      fi_inline(2, 3, [icon]),
+    ],
+    6,
+  )
+  fi_check(fit.length() == 2 && fit[0].from == 0 && fit[0].to == 2 && fit[1].from == 2 && fit[1].to == 3, "kept 0..2 and 2..3, got \{fit.length()}")
+  let good = [fi_inline(0, 1, [icon]), fi_inline(2, 3, [icon])]
+  fi_check(physical_equal(words_inlines_fit(good, 6), good), "fitting ones kept as given, nothing made")
+  fi_check(physical_equal(words_inlines_fit([], 6), empty_words_inlines), "none: the shared empty")
+  // a secret shows none
+  let sec = Field::new(text="@a")
+  sec.inlines(fn(_s) { [fi_inline(0, 1, [icon])] })
+  sec.st.secret = true
+  fi_check(physical_equal(sec.st.inlines_shown(), empty_words_inlines), "a secret's: the shared empty")
+  // laid out with them all: nothing out of range
+  let tl = layout_text("ab@Cd", 20.0, 400, 1000.0, false, inl=words_inlines_fit([fi_inline(1, 3, [icon, text::span(""), fi_plus()])], 5))
+  fi_check(fi_near(tl.w, 30.0 + 20.0 + 24.0), "an empty words run left out: 74, got \{tl.w}")
+  // the words a replacement at the end shows end where it does, whichever of its clusters is asked (text runs read so)
+  let s = tl.shaped
+  for c in 1..<s.count() - 2 {
+    fi_check(s.end_at(c) == 3, "cluster \{c} of the replacement ends at 3, got \{s.end_at(c)}")
+  }
+  fi_check(s.end_at(0) == 1 && s.end_at(s.count() - 1) == 5, "plain clusters end as before")
+  t.dispose()
+}
+
+///|
+test "field_inlines 05: hold_after keeps the drawing with what follows (CJK and Latin), none broken within, narrow ends" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let icon = fi_icon()
+  // "一二@张三": 一二 40, @ shown 20 wide, 张 20: 80 > 70, a break allowed before 张
+  let free = layout_text("一二@张三", 20.0, 400, 70.0, true, inl=[fi_inline(2, 3, [icon])])
+  let held = layout_text("一二@张三", 20.0, 400, 70.0, true, inl=[fi_inline(2, 3, [icon], hold_after=true)])
+  fi_check(free.line_of_at(2) == 0 && free.line_of_at(3) == 1, "not held: the drawing left at the line's end")
+  fi_check(held.line_of_at(2) == 1 && held.line_of_at(3) == 1, "held: the drawing goes on with 张, got \{held.line_of_at(2)} \{held.line_of_at(3)}")
+  fi_check(held.caret(2) == (0.0, 1), "caret before the drawing at the next line's start")
+  // within one replacement no line is broken, however narrow
+  let tl = layout_text("x@Bob", 20.0, 400, 30.0, true, inl=[fi_inline(1, 2, [icon, fi_plus()], hold_after=true)])
+  let line = tl.line_of_at(1)
+  for c in 1..<5 {
+    fi_check(tl.line_of_at(c) == line, "replacement cluster \{c} on line \{line}")
+  }
+  fi_check(tl.line_of_at(5) == line, "'B' held to it")
+  // Latin with nowhere to break, narrower than one cluster: done, every cluster on some line, the drawing with 'b'
+  let narrow = layout_text("abcdefghij", 20.0, 400, 1.0, true, inl=[fi_inline(0, 1, [icon, fi_plus()], hold_after=true), fi_inline(5, 6, [icon])])
+  fi_check(narrow.line_count() >= 2, "broken somewhere, got \{narrow.line_count()} lines")
+  fi_check(narrow.line_of_at(0) == narrow.line_of_at(4), "the drawing and 'b' together")
+  let zero = layout_text("@@@@", 20.0, 400, 0.0, true, inl=[fi_inline(0, 1, [icon], hold_after=true), fi_inline(1, 2, [icon], hold_after=true), fi_inline(2, 3, [icon], hold_after=true), fi_inline(3, 4, [icon], hold_after=true)])
+  fi_check(zero.line_count() == 1, "all held together on one line, got \{zero.line_count()}")
+  t.dispose()
+}
+
+///|
+test "field_inlines 06: what the inlines read lays it out again; FieldPaintCache left out; other fields unaffected" {
+  let n = signals::signal(1)
+  let fld = Field::new(text="@Alice hi")
+  let other = Field::new(text="@Alice hi")
+  fld.inlines(fn(_s) {
+    let runs = [fi_icon()]
+    if n.get() > 1 {
+      runs.push(text::span("+\{n.get() - 1} ", scale=0.8))
+    }
+    [fi_inline(0, 1, runs)]
+  })
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    ids.push(field(root, fld, font_size=20.0, max_lines=1, label="A").id())
+    ids.push(field(root, other, font_size=20.0, max_lines=1, label="B").id())
+  }, w=360.0, h=200.0)
+  t.draw()
+  t.draw()
+  fi_check(fi_near(fi_tl(fld).w, 100.0), "one drawing: 100, got \{fi_tl(fld).w}")
+  fi_check(fi_near(fi_tl(other).w, 90.0), "the other field's same words plain: 90, got \{fi_tl(other).w}")
+  let rev0 = match tree_fields.get(ids[0]) {
+    Some(tf) => {
+      fi_check(tf.paint_cache is Option::None, "a field with inlines keeps no paint cache")
+      tf.measured_rev
+    }
+    Option::None => abort("no tree field")
+  }
+  match tree_fields.get(ids[1]) {
+    Some(tf) => fi_check(tf.paint_cache is Some(_), "the plain one keeps its cache")
+    Option::None => abort("no tree field")
+  }
+  n.set(3)
+  t.draw()
+  fi_check(fi_near(fi_tl(fld).w, 124.0), "\"+2 \" added: 124, got \{fi_tl(fld).w}")
+  match tree_fields.get(ids[0]) {
+    Some(tf) => fi_check(tf.measured_rev > rev0, "measured again as what it reads changed")
+    Option::None => ()
+  }
+  // a cached plain field given inlines: drawn anew with its drawing, not from what was kept
+  let shapes_before = fi_kind(t, 11.0).length()
+  other.inlines(fn(_s) { [fi_inline(0, 1, [fi_icon()])] })
+  t.draw()
+  let shapes_after = fi_kind(t, 11.0).length()
+  fi_check(shapes_after == shapes_before + 1, "its drawing drawn: \{shapes_before} -> \{shapes_after}")
+  match tree_fields.get(ids[1]) {
+    Some(tf) => fi_check(tf.paint_cache is Option::None, "its old cache let go")
+    Option::None => ()
+  }
+  t.dispose()
+  // a new tree after reset: the same words laid out plain where none are said
+  let again = Field::new(text="@Alice hi")
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = field(root, again, font_size=20.0, max_lines=1, label="C")
+  })
+  t2.draw()
+  fi_check(fi_near(fi_tl(again).w, 90.0), "after reset, plain: 90, got \{fi_tl(again).w}")
+  t2.dispose()
+}
+
+///|
+test "field_inlines 07: a long word held after a drawing still wraps past what holds it" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let tl = layout_text("aBcccccccc", 20.0, 400, 40.0, true, inl=[fi_inline(0, 1, [fi_icon()], hold_after=true)])
+  fi_check(tl.w <= 40.01, "wrap width=\{tl.w} lines=\{tl.line_count()}")
+  fi_check(tl.line_of_at(0) == tl.line_of_at(1), "the drawing still with 'B'")
+  // held through the whole of what overflows: the line goes on until it may break, then breaks
+  let all = layout_text("aBcccccccc", 20.0, 400, 25.0, true, inl=[fi_inline(0, 1, [fi_icon(), fi_plus()], hold_after=true)])
+  fi_check(all.line_of_at(0) == all.line_of_at(4) && all.line_count() >= 2, "held run kept whole, the rest wrapped: \{all.line_count()} lines")
+  t.dispose()
+}
+
+///|
+test "field_inlines 08: runs changed in place by the caller are not taken for those shaped before" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let runs = [fi_icon()]
+  let a = layout_text("@m", 20.0, 400, 500.0, false, inl=[fi_inline(0, 1, runs)])
+  runs.push(fi_plus())
+  let b = layout_text("@m", 20.0, 400, 500.0, false, inl=[fi_inline(0, 1, runs)])
+  fi_check(fi_near(b.w, 54.0), "cache old=\{a.w} new=\{b.w}")
+  t.dispose()
+}
+
+///|
+test "field_inlines 09: two replacements side by side, each its own cell" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let tl = layout_text("@@y", 20.0, 400, 500.0, false, inl=[fi_inline(0,1,[fi_icon(),fi_plus()]),fi_inline(1,2,[fi_icon()])])
+  fi_check(tl.offset_at(45.0,1.0)==1 && tl.offset_at(55.0,1.0)==2 && fi_near(tl.caret(2).0,64.0), "adjacent")
+  t.dispose()
+}
+
+///|
+test "field_inlines 10: with sets across it, a look, a scaled drawing with strokes" {
+  let fld = Field::new(text="a@bcd")
+  fld.sets(fn(_s) { [WordsSet::{ from: 1, to: 2, weight: 700, style: 0, color: 0xFF0000FFL, ground: 0L, strike: false, leads: false }, WordsSet::{ from: 2, to: 4, weight: 600, style: 0, color: 0L, ground: 0L, strike: false, leads: false }] })
+  let r = text::span("", drawing=fi_icon().drawing, scale=0.5, drawing_strokes=[text::inline_stroke([([0.0,0.0,1.0,1.0],false)],0.1,color=0x00FF00FFL)])
+  fld.inlines(fn(_s) { [fi_inline(1,3,[r,fi_plus()])] })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, font_size=20.0, max_lines=1, label="Msg", look=fn(_s) { ("A@BCD", [(0,5,0x0000FFFFL)]) })
+  })
+  t.draw()
+  let tl = fi_tl(fld)
+  fi_check(fi_near(tl.w,64.0) && fi_near(tl.caret(3).0,44.0), "combo width=\{tl.w}")
+  let sh = fi_kind(t,11.0)
+  fi_check(sh.length()==2, "shapes=\{sh.length()}")
+  fi_check(sh[0][8]>0.9 && sh[1][9]>0.9 && (sh[0][2]-10.0).abs()<=1.0, "combo ink and scale")
+  t.dispose()
+}
+
+///|
+test "field_inlines 11: right-to-left words fall back to the plain shape" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let tl = layout_text("@שלום",20.0,400,300.0,false,inl=[fi_inline(0,1,[fi_icon()])])
+  fi_check(!tl.shaped.has_inl(), "no fallback")
+  t.dispose()
+}
+
+///|
+test "field_inlines 12: inlines a closure gives again changed in place are measured anew as what it reads changes" {
+  let n = signals::signal(0)
+  let kept : Array[WordsInline] = [fi_inline(0, 1, [fi_icon()])]
+  let fld = Field::new(text="@Alice hi")
+  fld.inlines(fn(_s) {
+    n.get() |> ignore
+    kept
+  })
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(110.0) |> ignore
+      ids.push(field(b, fld, font_size=20.0, max_lines=3, label="A").id())
+    })
+  }, w=360.0, h=200.0)
+  t.draw()
+  // (its node as tall as its words measure, 110 wide: one line, then two)
+  let room0 = fld.st.room_h
+  let w0 = fld.size_at(Option::None, font_size=20.0, max_lines=1).0
+  fi_check(fi_near(w0, 100.0), "one drawing: 100, got \{w0}")
+  let rev0 = match tree_fields.get(ids[0]) {
+    Some(tf) => tf.measured_rev
+    Option::None => abort("no tree field")
+  }
+  kept[0].runs.push(fi_plus())
+  n.set(1)
+  t.draw()
+  fi_check(fi_tl(fld).line_count() == 2, "the run pushed in place shows, wrapped: \{fi_tl(fld).line_count()} lines")
+  fi_check(fld.st.room_h > room0 + 10.0, "its node measured a line taller: \{room0} -> \{fld.st.room_h}")
+  match tree_fields.get(ids[0]) {
+    Some(tf) => fi_check(tf.measured_rev > rev0, "measured again")
+    Option::None => ()
+  }
+  t.dispose()
+}
