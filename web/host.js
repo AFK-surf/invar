@@ -217,6 +217,7 @@
     // (clearLayerReadReqs(false)), unlike live-instance recovery in fallbackToWebGL2 /
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
+    for (const v of views.values()) if (v.kind === 1) freeVideoPicture(v);
     if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
     if (pendingRaf) cancelAnimationFrame(pendingRaf);
     pending = false;
@@ -5764,7 +5765,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     adRaf = raf(() => {
       inWin(wid, () => {
         adRaf = 0;
-        if (!adSettling || lastN <= 0) return;
+        if (stopped || (!adSettling && !videoPending()) || lastN <= 0) return;
         if (shaderWaitRaf || shaderDeferred) return;
         if (wid === 0 ? pending : wins[wid]?.pending) {
           scheduleAdRaf(wid);
@@ -5946,7 +5947,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       markShaderWaitHidden();
       pauseColdDraws();
       trimRender();
-    } else resumeColdDraws();
+    } else {
+      resumeColdDraws();
+      for (const v of views.values()) if (v.kind === 1 && v.doc === document && v.videoDirty) videoChanged(v);
+    }
   });
   document.addEventListener('freeze', () => {
     pageFrozen = true;
@@ -6378,6 +6382,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let q = 0; q < ix.holesN; q++) {
         const i = ix.holes[q];
         if (i >= start) break;
+        if (ix.kind[i] !== 9) continue; // This video is a picture during the draw.
         const b = i * INST;
         const hx0 = Math.max(f32[b], f32[b + 16]), hy0 = Math.max(f32[b + 1], f32[b + 17]);
         const hx1 = Math.min(f32[b] + f32[b + 2], f32[b + 18]), hy1 = Math.min(f32[b + 1] + f32[b + 3], f32[b + 19]);
@@ -7706,6 +7711,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function texSourceOf(tid) {
     return tid > LAYER_TEX
       ? layers.get(tid - LAYER_TEX)
+      : tid > VIEW_TEX ? views.get(tid - VIEW_TEX)
       : tid > STREAM_TEX
         ? streams.get(tid - STREAM_TEX)
         : tid
@@ -9451,8 +9457,11 @@ void main() {
   // (scheduleShaderWait): f32 and what the GPU holds of it (frameUpload) as they are, nothing copied or uploaded again.
   // Returns true if the frame was drawn, or false if deferred waiting for off-thread shader compilation.
   function presentCached(fromCache = false) {
-    const n = lastN, r = lastR, g = lastG, b = lastB;
     if (fromCache && !lastKept) return false;
+    return withVideoPictures(lastN, () => drawCached(fromCache));
+  }
+  function drawCached(fromCache) {
+    const n = lastN, r = lastR, g = lastG, b = lastB;
     if (winActive === 0 && coldDraws === undefined && n > 0 && refFrameName === null) {
       coldDraws = detectColdDraws();
     }
@@ -9784,7 +9793,7 @@ void main() {
       cv.w === canvas.width && cv.h === canvas.height;
   }
   function presentQuiet() {
-    if (!toldUnchanged() || adSettling) return false;
+    if (!toldUnchanged() || adSettling || videoPending()) return false;
     if (shotAt >= 0 || rendering || refFrameName !== null) return false;
     dirtyTold = false;
     return true;
@@ -10143,7 +10152,7 @@ void main() {
           }
           let ct = standTex, cmips = 1;
           if (ctid > STREAM_TEX) {
-            const st = streams.get(ctid - STREAM_TEX);
+            const st = texSourceOf(ctid);
             if (!st || !st.tex) { cs = ce; continue; }
             ct = st.tex;
           } else if (ctid > 0) {
@@ -10309,7 +10318,8 @@ void main() {
       // view's (src/hostapi/host.mbt view_tex_base + its id), the element under the canvas here
       // (in a window beside the page, its own texture of each: slotTex)
       const im = h ? null : texSourceOf(tid);
-      const tex = !im || !im.tex ? null : winActive === 0 ? im.tex : slotTex(wins[winActive], tid, im);
+      const local = winActive === 0 || (tid > VIEW_TEX && tid <= LAYER_TEX);
+      const tex = !im || !im.tex ? null : local ? im.tex : slotTex(wins[winActive], tid, im);
       if (!h && tid > STREAM_TEX && !tex) {
         if (tid > LAYER_TEX) drewMissing = true;
         unswapDonor();
@@ -10351,6 +10361,128 @@ void main() {
   // H.siteFrame for a site where the page has one (a host of its own, whose service worker hands every request of the
   // site's page here over a port: the preview bridge defines the messages).
   const views = new Map();
+  // NativeView::video and its hole share the view_tex_base + id assigned by ui.
+  // Only a hole sampled by a later capture needs a GPU picture. Use the picture
+  // primitive in that exact draw position, including the hole's UVs and clips.
+  const VIEW_TEX = 8388608;
+  function freeVideoPicture(v) {
+    if (v.inPicture && !stopped) inWin(v.wid, () => {
+      uploadedFor = startNeededGen = -1;
+      dirtyWhole = true;
+    });
+    if (v.tex) v.context.deleteTexture(v.tex);
+    if (v.wgpuTex) v.wgpuTex.destroy();
+    v.tex = v.context = v.wgpuTex = v.wgpuView = null;
+    v.videoRect = null;
+    v.inPicture = v.videoValid = false;
+  }
+  function videoChanged(v) {
+    if (v.videoDenied) return;
+    v.videoDirty = true;
+    if (v.videoRect && !stopped && !v.doc.hidden) inWin(v.wid, () => scheduleAdRaf(v.wid));
+  }
+  function videoPending() {
+    for (const v of views.values()) {
+      if (v.wid === winActive && v.videoRect && v.videoDirty && !v.doc.hidden) return true;
+    }
+    return false;
+  }
+  function uploadVideo(v) {
+    const el = v.el, w = el.videoWidth, h = el.videoHeight;
+    if (el.readyState < 2 || !w || !h || el.error || v.doc.hidden) return false;
+    if (v.videoDenied) return false;
+    const gpu = isWgpuActive();
+    if (gpu ? v.wgpuView : v.tex && v.context === gl && v.glGen === glGen) {
+      if (!v.videoDirty) return v.videoValid;
+    }
+    try {
+      if (gpu) {
+        if (!wgpuUploadStream(v, el)) return false;
+      } else {
+        if (!gl || gl.isContextLost() || w > maxTex2d || h > maxTex2d) return false;
+        gl.activeTexture(gl.TEXTURE1);
+        if (!v.tex || v.context !== gl || v.glGen !== glGen) {
+          if (v.tex) v.context.deleteTexture(v.tex);
+          v.context = gl;
+          v.glGen = glGen;
+          v.tex = newTex();
+          if (!v.tex) return false;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, v.tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el);
+      }
+    } catch (err) {
+      if (err?.name === 'SecurityError') v.videoDenied = true;
+      return false;
+    }
+    streamShows++;
+    return true;
+  }
+  function withVideoPictures(n, draw) {
+    if (!views.size) return draw();
+    curW = canvas.width; curH = canvas.height; curScale = dpr;
+    const ix = frameIndex(n), promoted = [], arr = f32;
+    for (const v of views.values()) {
+      if (v.kind === 1 && v.wid === winActive) v.sampled = false;
+    }
+    for (let q = 0; q < ix.holesN; q++) {
+      const i = ix.holes[q], b = i * INST;
+      const v = views.get(arr[b + 20] - VIEW_TEX);
+      if (!v || v.kind !== 1 || v.wid !== winActive || v.clip.style.display === 'none') continue;
+      const x = Math.max(0, arr[b], arr[b + 16]), y = Math.max(0, arr[b + 1], arr[b + 17]);
+      const r = Math.min(curW / dpr, arr[b] + arr[b + 2], arr[b + 18]);
+      const bot = Math.min(curH / dpr, arr[b + 1] + arr[b + 3], arr[b + 19]);
+      if (r <= x || bot <= y) continue;
+      for (const [tid, at] of ix.tidAt) {
+        if (at[0] <= i || (ix.kind[at[0]] !== 5 && ix.kind[at[0]] !== 6)) continue;
+        const g = captureExt(ix, tid, n, dpr, null);
+        if (!g || r <= g[0] || x >= g[2] || bot <= g[1] || y >= g[3]) continue;
+        const was = v.videoRect, shown = !!v.inPicture;
+        v.sampled = true;
+        v.videoRect = [x, y, r - x, bot - y];
+        v.inPicture = v.videoValid = uploadVideo(v);
+        // A cached present can cross the hole/picture boundary without a new
+        // instance buffer from the app. Re-select shaders and upload the new kind.
+        if (shown !== v.inPicture) {
+          uploadedFor = startNeededGen = -1;
+          if (!v.inPicture) streamShows++;
+        }
+        if (dirtyTold && !dirtyWhole && (shown !== v.inPicture || (v.inPicture && v.videoDirty))) {
+          dirty.push(v.videoRect);
+          if (was && shiftHas) dirty.push(was);
+        }
+        v.videoDirty = v.doc.hidden;
+        if (v.inPicture) promoted.push(i);
+        break;
+      }
+    }
+    for (const v of views.values()) {
+      if (v.wid !== winActive || !v.videoRect || v.sampled) continue;
+      if (v.inPicture) {
+        uploadedFor = startNeededGen = -1;
+        streamShows++;
+      }
+      if (v.inPicture && dirtyTold && !dirtyWhole) {
+        const [x, y, w, h] = v.videoRect;
+        dirty.push(v.videoRect);
+        if (shiftHas) dirty.push([x + shiftDxPx / dpr, y + shiftDyPx / dpr, w, h]);
+      }
+      v.videoRect = null;
+      v.inPicture = false;
+    }
+    if (!promoted.length) return draw();
+    // A picture and a hole have the same reachBox. Keep the frame index,
+    // including the original list of holes, across cached video frames.
+    for (const i of promoted) ix.kind[i] = arr[i * INST + 5] = 4;
+    try { return draw(); }
+    finally {
+      for (const i of promoted) {
+        arr[i * INST + 5] = 9;
+        if (ix.f32 === arr) ix.kind[i] = 9;
+      }
+    }
+  }
+
   let nextZ = 0;  // the z-index the next view raised takes (view_tell 5); one opened goes over those before it
   let nextView = 0, viewLayer = null;
   function layer() {
@@ -10565,6 +10697,9 @@ void main() {
     if (kind === 1) {
       const el = mk('video');
       el.playsInline = true;
+      for (const event of ['loadeddata', 'seeked', 'emptied', 'error', 'resize']) {
+        el.addEventListener(event, () => videoChanged(v));
+      }
       el.style.cssText = 'position:absolute;object-fit:fill';
       el.addEventListener('loadedmetadata', () => {
         v.state = 1;
@@ -10597,16 +10732,19 @@ void main() {
         stood(id);
       });
       let going = false;
-      const frame = () => {
-        if (stopped) { going = false; return; }
+      const frame = (_, meta) => {
+        v.frameRequest = null;
+        if (stopped || !views.has(id)) { going = false; return; }
+        const stamp = meta ? meta.presentedFrames : el.getVideoPlaybackQuality?.().totalVideoFrames ?? el.currentTime;
+        if (stamp !== v.frameStamp) { v.frameStamp = stamp; videoChanged(v); }
         stood(id);
         if (!stopped && !el.paused && !el.ended && views.has(id)) go();
         else going = false;
       };
       const go = () => {
         if (stopped) { going = false; return; }
-        return el.videoWidth && el.requestVideoFrameCallback ? el.requestVideoFrameCallback(frame)
-          : requestAnimationFrame(frame);
+        if (el.videoWidth && el.requestVideoFrameCallback) v.frameRequest = el.requestVideoFrameCallback(frame);
+        else requestAnimationFrame(frame);
       };
       el.addEventListener('playing', () => { if (!stopped && !going) { going = true; go(); } });
       v.el = el;
@@ -10675,6 +10813,7 @@ void main() {
     const here = layer();
     if (v.layer !== here) {
       const from = v.wid || 0;
+      if (v.kind === 1) freeVideoPicture(v);
       v.wid = winActive;
       v.layer = here;
       if (v.doc !== doc) {
@@ -10691,6 +10830,7 @@ void main() {
       here.appendChild(v.clip);
       if (from !== winActive) siteFor(from);
     }
+    if (v.kind === 1 && !shown && v.inPicture) videoChanged(v);
     Object.assign(v.clip.style, { left: cx0 + 'px', top: cy0 + 'px', width: Math.max(0, cx1 - cx0) + 'px',
       height: Math.max(0, cy1 - cy0) + 'px', display: shown ? 'block' : 'none' });
     // (its corners round, each its own (top left, then round it), as the hole the app paints for it, but cut a little
@@ -10743,7 +10883,12 @@ void main() {
     const v = views.get(id);
     if (!v) return;
     views.delete(id);
-    if (v.kind === 1) { v.el.pause(); if (v.url) URL.revokeObjectURL(v.url); }
+    if (v.kind === 1) {
+      if (v.frameRequest != null) v.el.cancelVideoFrameCallback?.(v.frameRequest);
+      freeVideoPicture(v);
+      v.el.pause();
+      if (v.url) URL.revokeObjectURL(v.url);
+    }
     if (v.kind === 3 && v.port) v.port.close();
     v.clip.remove();
     siteFor(v.wid || 0);
@@ -10884,6 +11029,7 @@ void main() {
     if (total >= 0) v.total = total;
     if (more) return;
     if (r.got > 0 && (v.total < 0 || v.have < v.total)) return v.ask(v.have);
+    v.videoDenied = false;
     v.url = URL.createObjectURL(new Blob(v.parts, { type: v.type }));
     // (the Blob holds the bytes now: the parts let go of, not kept twice)
     v.parts.length = 0;
@@ -18775,6 +18921,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     for (const im of images.values()) {
       if (im && im.wgpuTex) { try { im.wgpuTex.destroy(); } catch {} im.wgpuTex = null; im.wgpuView = null; }
     }
+    for (const v of views.values()) if (v.wgpuTex) freeVideoPicture(v);
     for (const s of streams.values()) {
       if (s && s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} s.wgpuTex = null; s.wgpuView = null; }
     }
@@ -18906,13 +19053,15 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
   }
 
-  function wgpuUploadStream(s) {
+  function wgpuUploadStream(s, video = null) {
     const st = wgpuState;
-    if (!st || st.lost || !s || !s.shown) return;
-    const src = s.shown;
-    const w = (src.displayWidth || src.codedWidth || src.width || 0) | 0;
-    const h = (src.displayHeight || src.codedHeight || src.height || 0) | 0;
+    if (!st || st.lost || !s) return false;
+    const src = video || s.shown;
+    if (!src) return false;
+    const w = (src.videoWidth || src.displayWidth || src.codedWidth || src.width || 0) | 0;
+    const h = (src.videoHeight || src.displayHeight || src.codedHeight || src.height || 0) | 0;
     if (!(w > 0 && h > 0)) return;
+    if (video && Math.max(w, h) > st.device.limits.maxTextureDimension2D) return false;
     if (!s.wgpuTex || s.wgpuW !== w || s.wgpuH !== h) {
       if (s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} }
       s.wgpuTex = st.device.createTexture({
@@ -18930,8 +19079,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         { texture: s.wgpuTex, premultipliedAlpha: true },
         [w, h]
       );
-      invalidateWgpuSurfaces(true);
-    } catch {}
+      if (!video) invalidateWgpuSurfaces(true);
+      return true;
+    } catch (err) {
+      if (video) throw err;
+      return false;
+    }
   }
 
   function wgpuPutGlyph(x, y, img) {
@@ -21484,10 +21637,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
       const haveSurface = (wgpuWin.cv && wgpuWin.cvOk && wgpuWin.cv.w === W && wgpuWin.cv.h === Hh) ||
         (wgpuWin.swapOk && wgpuWin.swapW === W && wgpuWin.swapH === Hh);
-      let scan = null;
       if (!fromCache) {
         adToldSame = dirtyTold && !dirtyWhole && !shiftHas && dirty.length === 0 && !missing && haveSurface;
-        const quiet = adToldSame && !adSettling && shotAt < 0 && !rendering && refFrameName === null;
+        const quiet = adToldSame && !adSettling && !videoPending() && shotAt < 0 && !rendering && refFrameName === null;
         if (quiet) {
           adToldSame = false;
           dirtyTold = false;
@@ -21501,11 +21653,6 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (typeof buf.subarray === 'function') f32.set(buf.subarray(0, len), 0);
         else for (let i = 0; i < len; i++) f32[i] = buf[i];
         f32Gen++;
-        // WebGPU is canonical top-left: do NOT call flipLayerUVs.
-        scan = prescanFrame(f32, n, surfFmt);
-        if (scan.unsupKind >= 0) {
-          return wgpuFallbackAndMaybeReplay('wgpu-unsupported-kind:' + scan.unsupKind, buf, n, r, g, b);
-        }
         f32.fill(0, len, len + INST);
         f32[len] = -16; f32[len + 1] = -16; f32[len + 2] = cssW + 32; f32[len + 3] = cssH + 32;
         f32[len + 8] = r; f32[len + 9] = g; f32[len + 10] = b; f32[len + 11] = 1;
@@ -21514,9 +21661,15 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       } else {
         if (!lastKept) return 'deferred';
         n = lastN; r = lastR; g = lastG; b = lastB;
-        scan = prescanFrame(f32, n, surfFmt);
       }
+      return withVideoPictures(n, () => drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface));
+    }
 
+    function drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface) {
+      const scan = prescanFrame(f32, n, surfFmt);
+      if (scan.unsupKind >= 0) {
+        return wgpuFallbackAndMaybeReplay('wgpu-unsupported-kind:' + scan.unsupKind, buf, n, r, g, b);
+      }
       if (!scan.ready) {
         dirtyWhole = true;
         wgpuWin.cvOk = false;
@@ -22988,6 +23141,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     // one, H.viewPlace)
     for (const v of views.values()) {
       if (v.wid !== s.wid) continue;
+      if (v.kind === 1) freeVideoPicture(v);
       v.clip.remove();
       v.layer = null;
       v.seen = null;

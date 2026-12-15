@@ -733,3 +733,126 @@ for (const [what, opts, sec] of [['adaptive glass', { adaptive: true }, 420], ['
       `settled again from the frame the stream showed (last eased frame at ${last} ms)`);
   });
 }
+
+const videoScene = (...rows) => ({ buf: Float64Array.from(rows.flatMap(r => [...r])), n: rows.length });
+function videoFixture() {
+  const { H, gl, win, rafs } = makeHost({ shadow: true });
+  const doc = win.document, create = doc.createElement;
+  doc.body.insertBefore = () => {};
+  win.TextEncoder = TextEncoder;
+  let callback;
+  const video = Object.assign(create(), { videoWidth: 160, videoHeight: 90, readyState: 4,
+    paused: true, currentTime: 0, buffered: [], pause() {}, requestVideoFrameCallback(f) { callback = f; } });
+  doc.createElement = tag => tag === 'video' ? video : create(tag);
+  const id = H.viewOpen(1, 'video/mp4');
+  H.log = null;
+  H.viewPlace(id, 0, -10, 160, 90, 0, 0, 160, 80, true);
+  const hole = inst(0, 0, 160, 80, 9, 8388608 + id);
+  hole[13] = 1 / 9; hole[14] = 1; hole[15] = 8 / 9;
+  hole[36] = 9; hole[37] = -12;
+  const glass = liquid(40, 20, 80, 40, -1);
+  const frame = videoScene(hole, glass);
+  gl.recording(true);
+  const fire = name => video.listeners.get(name).forEach(fn => fn());
+  const tick = () => rafs.splice(0).forEach(f => f(16));
+  const uploads = () => gl.ops.filter(op => op[0] === 'texImage2D' && op.at(-1) === video).length;
+  const step = presentedFrames => callback(0, { presentedFrames });
+  return { H, gl, video, id, hole, glass, frame, fire, step, tick, uploads };
+}
+
+test('only a visible video behind a later capture becomes its picture, preserving UVs and corners', () => {
+  const { H, gl, id, hole, glass, frame, uploads } = videoFixture();
+  const page = H.viewOpen(2, '<p>Page</p>');
+  const other = hole.slice(); other[20] = 8388608 + page;
+  const clipped = hole.slice(); clipped[16] = 158;
+  for (const f of [videoScene(hole), videoScene(glass, hole), videoScene(clipped, glass), videoScene(other, glass),
+    videoScene(hole, liquid(300, 60, 80, 40, -1))]) presentDamaged(H, f);
+  assert.equal(uploads(), 0);
+  presentDamaged(H, frame);
+  assert.equal(uploads(), 1);
+  assert.equal(frame.buf[5], 9);
+  const expected = Float32Array.from(hole); expected[5] = 4;
+  assert.deepEqual(gl.held.inst.slice(0, INST), expected);
+  presentDamaged(H, frame, [[300, 300, 4, 4]]);
+  presentQuiet(H, frame);
+  assert.equal(uploads(), 1);
+  const frost = glass.slice(); frost[5] = 5;
+  presentDamaged(H, videoScene(hole, frost));
+  assert.equal(gl.held.inst[5], 4);
+  assert.equal(uploads(), 1);
+  H.viewClose(id);
+  assert.ok(gl.ops.some(op => op[0] === 'deleteTexture'));
+});
+
+test('new decoded frames redraw the cached scene without another app present, even when stood is unchanged', () => {
+  const { H, gl, video, frame, hole, fire, step, tick, uploads } = videoFixture();
+  video.readyState = 1;
+  presentDamaged(H, frame);
+  assert.equal(gl.held.inst[5], 9);
+  video.readyState = 4;
+  fire('loadeddata'); tick(); tick();
+  assert.equal(uploads(), 1);
+  assert.equal(gl.held.inst[5], 4);
+  video.paused = false;
+  fire('playing');
+  step(10); tick(); tick();
+  assert.equal(uploads(), 2);
+  step(10); tick();
+  assert.equal(uploads(), 2);
+  step(11); step(12); tick(); tick();
+  assert.equal(uploads(), 3);
+  presentDamaged(H, videoScene(hole), [[400, 400, 1, 1]]);
+  assert.equal(gl.held.inst[5], 9);
+  step(13); tick(); tick();
+  assert.equal(uploads(), 3);
+  presentDamaged(H, frame, [[400, 400, 1, 1]]);
+  assert.equal(uploads(), 4);
+});
+
+test('failed video upload leaves a hole on cached draws and recovers on the next seek', () => {
+  const { H, gl, video, frame, fire, tick, uploads } = videoFixture();
+  presentDamaged(H, frame);
+  const upload = gl.gl.texImage2D;
+  let failures = 0;
+  gl.gl.texImage2D = (...args) => {
+    if (args.at(-1) === video) { failures++; throw new Error('unavailable'); }
+    upload(...args);
+  };
+  fire('seeked'); tick(); tick();
+  assert.equal(gl.held.inst[5], 9);
+  tick(); tick();
+  presentDamaged(H, frame);
+  assert.equal(gl.held.inst[5], 9);
+  assert.equal(failures, 1);
+  gl.gl.texImage2D = upload;
+  fire('seeked'); tick(); tick();
+  assert.equal(gl.held.inst[5], 4);
+  assert.equal(uploads(), 2);
+});
+
+test('hiding a playing view removes its cached picture without waiting for another app frame', () => {
+  const { H, gl, frame, id, tick, uploads } = videoFixture();
+  presentDamaged(H, frame);
+  H.viewPlace(id, 0, 0, 160, 90, 0, 0, 0, 0, false);
+  tick(); tick();
+  assert.equal(gl.held.inst[5], 9);
+  assert.equal(uploads(), 1);
+});
+
+test('a permanently denied video stays a hole across subsequent decoded frames', () => {
+  const { H, gl, video, frame, step, fire, tick } = videoFixture();
+  const upload = gl.gl.texImage2D;
+  let attempts = 0;
+  gl.gl.texImage2D = (...args) => {
+    if (args.at(-1) === video) { attempts++; throw new DOMException('Not permitted', 'SecurityError'); }
+    upload(...args);
+  };
+  presentDamaged(H, frame);
+  video.paused = false;
+  fire('playing');
+  step(1); tick(); tick();
+  step(2); tick();
+  presentDamaged(H, frame);
+  assert.equal(attempts, 1);
+  assert.equal(gl.held.inst[5], 9);
+});
