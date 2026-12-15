@@ -75,7 +75,7 @@ fn Tree::holder_spec(self : Tree, at : Int) -> HolderSpec {
       let h = HolderSpec::{ gen, between: Option::None, joined: Option::None, cornered: [], due: false, told: 0, worked: 0, laid: [], boxes: [], row: false, said: -1 }
       self.holder_specs.set(at, h)
       self.holders_any = true
-      self.nodes[at].input_mut().set_bit(input_holder, true)
+      self.nodes[at].set_input_bit(input_holder, true)
       h
     }
   }
@@ -260,9 +260,7 @@ fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Ar
 fn Tree::holder_let_go(self : Tree, at : Int) -> Unit {
   self.holder_specs.remove(at)
   let n = self.nodes[at]
-  if n.interact.input.is_owned() {
-    n.interact.input.set_bit(input_holder, false)
-  }
+  if (n.interact.input.bits & input_holder) != 0L { n.set_input_bit(input_holder, false) }
   self.holders_any = !self.holder_specs.is_empty()
 }
 

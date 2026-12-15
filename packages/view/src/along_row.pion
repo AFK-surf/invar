@@ -17,7 +17,7 @@ fn View::along_row_said(slot : View, along_row : Bool, at_once : Bool, kind : St
     slot.fault("View::\{kind} at \{loc}: along_row=true and at_once=true said together (along a row it makes its way; at once it makes none)")
     return
   }
-  n.input_mut().set_bit(input_along_row, true)
+  n.set_input_bit(input_along_row, true)
   signals::after_flush(fn() {
     guard slot.live() is Some(_) else { return }
     let p = slot.tree.column_of(slot.at)

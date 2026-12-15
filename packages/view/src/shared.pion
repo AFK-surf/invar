@@ -2168,7 +2168,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   // counted (zz_invar_hit_hot.pion)
   self.inert_set(g, true)
   self.modals_told(within=ghost)
-  g.input_mut().set_bit(input_said_hidden, true)
+  g.set_input_bit(input_said_hidden, true)
   match g.interact.motion.share {
     Some(id) => {
       self.share_counted(ghost, id, -1)
@@ -4055,7 +4055,7 @@ fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> 
   guard self.nodes[at].is_live() else { return }
   let n = self.nodes[at]
   let st = n.flex.style_mut()
-  n.input_mut().set_bit(input_list_key_way, true)
+  n.set_input_bit(input_list_key_way, true)
   st.come_mut().come_spec = Some(way)
   self.come_ways_lead.set(at, way)
   match st.come_group() {

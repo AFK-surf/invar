@@ -138,7 +138,18 @@ test "node input compact 128: 1,000 pressed, pointed, focused, said, keyed, shap
   c128_check(rows == 1000, "1,000 rows: \{rows}")
   let (inputs, extras) = c128_owned(t)
   // (the scroller alone takes what few do: its wheel, its drags, what it claims)
-  c128_check(inputs >= 2000 && extras == 1, "an input part each row and words, no extra part but the scroller's: \{inputs} \{extras}")
+  c128_check(inputs == 1001 && extras == 1, "an input part each row and the scroller's, no extra part but the scroller's: \{inputs} \{extras}")
+  // (the words saying only a mark, allow_ellipsis: each reading the one shared part saying it, nothing made)
+  let ellipsis = static_interact_intern(input_focus_tab | input_allow_ellipsis)
+  let mut words = 0
+  for i in 0..<t.nodes.length() {
+    let n = t.nodes[i]
+    if n.is_live() && n.interact.input.bit(input_allow_ellipsis) {
+      words += 1
+      c128_check(physical_equal(n.interact, ellipsis) && !n.interact.input.is_owned(), "words \{i}: the shared part")
+    }
+  }
+  c128_check(words == 1000, "1,000 words: \{words}")
   t.dispose()
   c128_check(shared_defaults_untouched(), "nothing shared written")
 }

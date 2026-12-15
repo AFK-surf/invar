@@ -70,7 +70,7 @@ test "view node 128: Node is 13 words, NodeInteract 3, NodeLife 9 and NodeMotion
   }
   v160_check(n.drawn_rev() == 0 && n.walked_gen() == -1 && n.inputs_in() == 0 && !n.has_inputs_in(), "its packed counts")
   v160_check(physical_equal(n.interact.input, no_node_input) && physical_equal(n.interact.motion, no_node_motion), "read through the shared part")
-  let i : NodeInteract = NodeInteract::{ input: no_node_input, motion: no_node_motion, inputs_in: 0 }
+  let i : NodeInteract = NodeInteract::{ input: no_node_input, motion: no_node_motion, held: 0L }
   v160_check(!physical_equal(i, no_node_interact) && no_node_interact_intact(), "an interact literal, the shared one intact")
   v160_check(n.la() == 1.0 && n.unwalked_from() == -1 && n.drag_said() == 0 && n.owner() is None, "a literal's defaults")
   let l : NodeLife = NodeLife::{
@@ -459,9 +459,9 @@ test "view node 128: a plain node reads the shared interact part, none made for 
 ///|
 test "view node 128: the shared interact part found written is put back, by name" {
   let mends = shared_mends.v
-  no_node_interact.inputs_in = 3
+  no_node_interact.held = 6L
   v160_check(!shared_defaults_intact(), "its count found")
-  v160_check(shared_defaults_mended() == "interact" && no_node_interact.inputs_in == 0, "put back")
+  v160_check(shared_defaults_mended() == "interact" && no_node_interact.held == 0L, "put back")
   no_node_interact.input = NodeInput::new()
   v160_check(!shared_defaults_intact(), "its own input part found")
   v160_check(shared_defaults_mended() == "interact" && physical_equal(no_node_interact.input, no_node_input), "put back")

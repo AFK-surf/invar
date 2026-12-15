@@ -1737,11 +1737,58 @@ fn NodeInput::extra_owned(self : NodeInput) -> Bool {
 fn Node::input_mut(self : Node) -> NodeInput {
   let i = self.interact
   if !i.input.is_owned() {
+    // (its marks and pointer's shape kept: the shared part read may be one of static_input_intern's, saying some)
     let p = NodeInput::new()
+    p.bits = i.input.bits | input_owned
     self.interact_mut().input = p
     p
   } else {
     i.input
+  }
+}
+
+///|
+/// Its input mark `bit` set to `v`: in its own input part where it has one; else, the part it reads shared, the shared
+/// one saying its marks as they then are (static_input_intern), nothing made (its interact part too where it has none
+/// of its own: static_interact_intern).
+fn Node::set_input_bit(self : Node, bit : Int64, v : Bool) -> Unit {
+  let input = self.interact.input
+  if input.is_owned() {
+    input.set_bit(bit, v)
+    return
+  }
+  let cur = input.bits
+  let next = if v { cur | bit } else { cur & bit.lnot() }
+  if next != cur {
+    self.input_bits_interned(next)
+  }
+}
+
+///|
+/// The pointer's shape over it said (View::cursor): in its own input part where it has one, else as
+/// Node::set_input_bit.
+fn Node::set_input_cursor(self : Node, v : Option[Cursor]) -> Unit {
+  let input = self.interact.input
+  if input.is_owned() {
+    input.set_cursor(v)
+    return
+  }
+  let cur = input.bits
+  let next = (cur & input_cursor_mask.lnot()) | (input_cursor_code(v) << input_cursor_shift)
+  if next != cur {
+    self.input_bits_interned(next)
+  }
+}
+
+///|
+/// A node with no input part of its own made to read the shared one saying marks `bits` (Node::set_input_bit): its
+/// interact part swapped whole where that is shared too (none held, no motion of its own).
+fn Node::input_bits_interned(self : Node, bits : Int64) -> Unit {
+  let i = self.interact
+  if (i.held & interact_owned_mark) != 0L {
+    i.input = static_input_intern(bits)
+  } else {
+    self.interact = static_interact_intern(bits)
   }
 }
 
@@ -1753,30 +1800,220 @@ fn Node::input_mut(self : Node) -> NodeInput {
 struct NodeInteract {
   mut input : NodeInput
   mut motion : NodeMotion
-  mut inputs_in : Int
+  // (its count of inputs held (Node::inputs_in) times two, its low bit whether it is a node's own: unset in
+  // `no_node_interact` and the shared ones of static_interact_intern, each reading a shared input part, no_node_motion
+  // and none held, so 0; one word, so the part stays three words, a 48 B slab with its 24 B header)
+  mut held : Int64
 }
+
+// (NodeInteract::held's mark of a node's own)
+let interact_owned_mark : Int64 = 1L
 
 // kept across runs: read as the defaults of every node without its own (never written: Node::interact_mut makes one)
-let no_node_interact : NodeInteract = NodeInteract::{ input: no_node_input, motion: no_node_motion, inputs_in: 0 }
+let no_node_interact : NodeInteract = NodeInteract::{ input: no_node_input, motion: no_node_motion, held: 0L }
 
 ///|
-/// Whether its interact part is its own (not the shared `no_node_interact`).
-fn Node::interact_owned(self : Node) -> Bool {
-  !physical_equal(self.interact, no_node_interact)
+/// Whether it is a node's own (not the shared `no_node_interact`, nor one of static_interact_intern's).
+fn NodeInteract::owned(self : NodeInteract) -> Bool {
+  (self.held & interact_owned_mark) != 0L
 }
 
 ///|
-/// Its own interact part to write into, made (its input and motion parts still the shared ones) the first time it is
-/// written.
+/// Its count of inputs held (Node::inputs_in).
+fn NodeInteract::inputs_in(self : NodeInteract) -> Int {
+  (self.held >> 1).to_int()
+}
+
+///|
+/// Whether its interact part is its own (not the shared `no_node_interact`, nor one of static_interact_intern's).
+fn Node::interact_owned(self : Node) -> Bool {
+  self.interact.owned()
+}
+
+///|
+/// Its own interact part to write into, made (its input and motion parts still the ones it read, shared) the first time
+/// it is written.
 fn Node::interact_mut(self : Node) -> NodeInteract {
   let i = self.interact
-  if physical_equal(i, no_node_interact) {
-    let p = NodeInteract::{ input: no_node_input, motion: no_node_motion, inputs_in: 0 }
+  if (i.held & interact_owned_mark) == 0L {
+    let p = NodeInteract::{ input: i.input, motion: i.motion, held: i.held | interact_owned_mark }
     self.interact = p
     p
   } else {
     i
   }
+}
+
+// Intern table of shared input parts that say only marks and a pointer's shape (static_input_intern), each paired with
+// a shared interact part reading it (static_interact_intern): 256 fixed slots, 64 sets of 4 ways, never grows, empty
+// slots no_node_input / no_node_interact. Every part in it is shared and never written: its input part not a node's
+// own, its extra part the shared one, nothing but its marks said; its interact part not a node's own, none held, no
+// motion of its own. Node::input_mut and Node::interact_mut make a node its own from them, marks kept, as it is
+// written.
+let static_input_intern_cache : FixedArray[NodeInput] = FixedArray::make(256, no_node_input)
+let static_interact_intern_cache : FixedArray[NodeInteract] = FixedArray::make(256, no_node_interact)
+
+// (which of the table's 64 sets ever held a part, bit by set, only ever set but by static_inputs_mend: what
+// static_inputs_intact reads, as a test's tree is let go, not as each layout begins, which reads nothing of the table)
+let static_input_sets_used : FixedArray[Int64] = FixedArray::make(1, 0L)
+
+///|
+// Set of a shared input part in static_input_intern_cache (0 .. 63), from its marks: times an odd constant, its high
+// bits folded down and mixed once, the top 6 bits taken (no allocation).
+fn static_input_set(bits : Int64) -> Int {
+  let h = bits * 0x9E3779B97F4A7C15L
+  (((h ^ (h >> 31)) * 0xC2B2AE3D27D4EB4FL) >> 58).to_int() & 63
+}
+
+///|
+/// The slot of static_input_intern_cache holding the shared input part saying marks `key` (what of its bits says
+/// neither owned nor extra_own, not the defaults alone), made there if none (a set's newest first, the oldest of 4 put
+/// out by a new one, a node still reading it reading it on, unshared; one found is left where it is, so finding writes
+/// nothing).
+fn static_input_slot(key : Int64) -> Int {
+  let base = static_input_set(key) << 2
+  // (the table read once: each read of a module's value is a load of its own)
+  let inputs = static_input_intern_cache
+  let mut w = 0
+  while w < 4 {
+    if inputs[base + w].bits == key {
+      return base + w
+    }
+    w += 1
+  }
+  let interacts = static_interact_intern_cache
+  inputs[base + 3] = inputs[base + 2]
+  inputs[base + 2] = inputs[base + 1]
+  inputs[base + 1] = inputs[base]
+  interacts[base + 3] = interacts[base + 2]
+  interacts[base + 2] = interacts[base + 1]
+  interacts[base + 1] = interacts[base]
+  let input = NodeInput::new()
+  input.bits = key
+  inputs[base] = input
+  interacts[base] = NodeInteract::{ input, motion: no_node_motion, held: 0L }
+  let used = static_input_sets_used
+  used[0] = used[0] | (1L << (base >> 2))
+  base
+}
+
+///|
+/// The one shared input part saying marks `bits` (its owned and extra_own marks aside) and nothing else
+/// (Node::set_input_bit), while it stays in its set of static_input_intern_cache; no_node_input for the defaults.
+fn static_input_intern(bits : Int64) -> NodeInput {
+  let key = bits & (input_owned | input_extra_own).lnot()
+  if key == input_focus_tab {
+    return no_node_input
+  }
+  static_input_intern_cache[static_input_slot(key)]
+}
+
+///|
+/// The one shared interact part reading the shared input part saying marks `bits` (static_input_intern), none held and
+/// no motion of its own; no_node_interact for the defaults.
+fn static_interact_intern(bits : Int64) -> NodeInteract {
+  let key = bits & (input_owned | input_extra_own).lnot()
+  if key == input_focus_tab {
+    return no_node_interact
+  }
+  static_interact_intern_cache[static_input_slot(key)]
+}
+
+///|
+/// Whether set `g` (4 slots) of the intern table holds what it was made with (static_inputs_intact): each slot empty,
+/// or a shared input part saying only marks that fit its set, read by the shared interact part beside it, none held, no
+/// motion.
+fn static_input_set_intact(g : Int) -> Bool {
+  for w in 0..<4 {
+    if !static_input_slot_intact((g << 2) + w) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether slot `at` of the intern table holds what it was made with (static_input_set_intact).
+fn static_input_slot_intact(at : Int) -> Bool {
+  let input = static_input_intern_cache[at]
+  let interact = static_interact_intern_cache[at]
+  if physical_equal(input, no_node_input) {
+    return physical_equal(interact, no_node_interact)
+  }
+  let key = input.bits
+  interact.held == 0L &&
+  physical_equal(interact.input, input) &&
+  physical_equal(interact.motion, no_node_motion) &&
+  (key & (input_owned | input_extra_own)) == 0L &&
+  key != input_focus_tab &&
+  static_input_set(key) == (at >> 2) &&
+  input.holds_marks_alone()
+}
+
+///|
+/// Whether every slot of the intern table holds what it was made with, each set read where one was ever held: what a
+/// test's tree is held to as it is let go (shared_defaults_untouched).
+fn static_inputs_intact() -> Bool {
+  let m = static_input_sets_used[0]
+  for g in 0..<64 {
+    if ((m >> g) & 1L) != 0L && !static_input_set_intact(g) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Each slot of the intern table found written put back (shared_defaults_mended): its input part holding its marks
+/// alone again and its interact part reading it, none held, in place (every node that shares them reads them as made
+/// again), and one whose marks no more fit its set (or say the defaults alone) put out of the table, shared no more.
+/// Whether one was.
+fn static_inputs_mend() -> Bool {
+  let inputs = static_input_intern_cache
+  let interacts = static_interact_intern_cache
+  let mut mended = false
+  let mut used = 0L
+  for at in 0..<256 {
+    let input = inputs[at]
+    let interact = interacts[at]
+    if physical_equal(input, no_node_input) {
+      if !physical_equal(interact, no_node_interact) {
+        interacts[at] = no_node_interact
+        mended = true
+      }
+      continue
+    }
+    let key = input.bits & (input_owned | input_extra_own).lnot()
+    if !input.holds_marks_alone() || input.bits != key {
+      input.mend_from(NodeInput::new())
+      input.bits = key
+      mended = true
+    }
+    if physical_equal(interact, no_node_interact) {
+      // (the defaults never written here: a part of its own made beside it)
+      interacts[at] = NodeInteract::{ input, motion: no_node_motion, held: 0L }
+      mended = true
+    } else if interact.held != 0L ||
+    !physical_equal(interact.input, input) ||
+    !physical_equal(interact.motion, no_node_motion) {
+      interact.input = input
+      interact.motion = no_node_motion
+      interact.held = 0L
+      mended = true
+    }
+    if key != input_focus_tab && static_input_set(key) == (at >> 2) {
+      used = used | (1L << (at >> 2))
+    } else {
+      inputs[at] = no_node_input
+      interacts[at] = no_node_interact
+      mended = true
+    }
+  }
+  if static_input_sets_used[0] != used {
+    static_input_sets_used[0] = used
+    mended = true
+  }
+  mended
 }
 
 ///|
@@ -1795,20 +2032,20 @@ fn Node::motion(self : Node) -> NodeMotion {
 /// How many of what it holds (it included) take input, a count kept up as they come and go (Tree::inputs_count), mirrored
 /// in its marks (node_has_inputs_in) so what looks for inputs reads one word it already holds.
 fn Node::inputs_in(self : Node) -> Int {
-  self.interact.inputs_in
+  (self.interact.held >> 1).to_int()
 }
 
 fn Node::set_inputs_in(self : Node, v : Int) -> Unit {
   let i = self.interact
-  if physical_equal(i, no_node_interact) {
-    // (none held and the shared part read: nothing made, its mark clear)
+  if (i.held & interact_owned_mark) == 0L {
+    // (none held and a shared part read: nothing made, its mark clear; one made keeps the shared input part read)
     if v == 0 {
       self.draw_flags = self.draw_flags & node_has_inputs_in.lnot()
       return
     }
-    self.interact_mut().inputs_in = v
+    self.interact_mut().held = (v.to_int64() << 1) | interact_owned_mark
   } else {
-    i.inputs_in = v
+    i.held = (v.to_int64() << 1) | interact_owned_mark
   }
   self.draw_flags = if v > 0 { self.draw_flags | node_has_inputs_in } else { self.draw_flags & node_has_inputs_in.lnot() }
 }
@@ -1817,12 +2054,14 @@ fn Node::set_inputs_in(self : Node, v : Int) -> Unit {
 /// Its count of inputs held moved by `d` (Tree::inputs_count): its interact part read once.
 fn Node::add_inputs_in(self : Node, d : Int) -> Unit {
   let i = self.interact
-  if physical_equal(i, no_node_interact) {
+  if (i.held & interact_owned_mark) == 0L {
+    // (a shared part holds none)
     self.set_inputs_in(d)
     return
   }
-  let v = i.inputs_in + d
-  i.inputs_in = v
+  let held = i.held + (d.to_int64() << 1)
+  i.held = held
+  let v = (held >> 1).to_int()
   self.draw_flags = if v > 0 { self.draw_flags | node_has_inputs_in } else { self.draw_flags & node_has_inputs_in.lnot() }
 }
 
@@ -2702,6 +2941,24 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
 }
 
 ///|
+/// Whether it holds nothing but its marks (its bits, read apart): what a shared one of static_input_intern must hold,
+/// read only as the table is checked (static_inputs_intact), never as a layout begins.
+fn NodeInput::holds_marks_alone(self : NodeInput) -> Bool {
+  self.key_said == 0 &&
+  self.said is Option::None &&
+  self.on_press is Option::None &&
+  self.on_key is Option::None &&
+  self.pressed_cell is Option::None &&
+  self.pointed_cell is Option::None &&
+  self.within_cell is Option::None &&
+  self.said_source is Option::None &&
+  self.focus_keys == 0 &&
+  self.focused_cell is Option::None &&
+  self.focus_shown_cell is Option::None &&
+  physical_equal(self.extra, no_node_input_extra)
+}
+
+///|
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
   self.system_tip is Option::None &&
@@ -2967,7 +3224,7 @@ fn shared_defaults_intact() -> Bool {
   // (no_node_interact_intact, of the parts read above)
   physical_equal(no_node_interact.input, input) &&
   physical_equal(no_node_interact.motion, motion) &&
-  no_node_interact.inputs_in == 0 &&
+  no_node_interact.held == 0L &&
   !life.owned() &&
   life.holds_defaults() &&
   no_node_life_extra.holds_defaults() &&
@@ -2986,7 +3243,7 @@ fn shared_defaults_intact() -> Bool {
 fn no_node_interact_intact() -> Bool {
   physical_equal(no_node_interact.input, no_node_input) &&
   physical_equal(no_node_interact.motion, no_node_motion) &&
-  no_node_interact.inputs_in == 0
+  no_node_interact.held == 0L
 }
 
 ///|
@@ -3025,7 +3282,11 @@ fn theme_ink_look_intact() -> Bool {
 /// shared_defaults_intact, and none was ever found written and put back (shared_defaults_mended): what a test's tree is
 /// held to as it is let go (Tree::dispose).
 fn shared_defaults_untouched() -> Bool {
-  shared_defaults_intact() && static_lives_intact() && flex::shared_styles_intact() && shared_mends.v == 0
+  shared_defaults_intact() &&
+  static_lives_intact() &&
+  static_inputs_intact() &&
+  flex::shared_styles_intact() &&
+  shared_mends.v == 0
 }
 
 ///|
@@ -3066,8 +3327,11 @@ fn shared_defaults_mended() -> String {
     // (its input and motion parts the shared ones, of none held: as it was made, its parts mended above)
     no_node_interact.input = no_node_input
     no_node_interact.motion = no_node_motion
-    no_node_interact.inputs_in = 0
+    no_node_interact.held = 0L
     out.push("interact")
+  }
+  if static_inputs_mend() {
+    out.push("static inputs")
   }
   if no_node_life.owned() ||
   !no_node_life.holds_defaults() ||
@@ -3144,11 +3408,7 @@ fn Node::set_said(self : Node, v : Option[Said]) -> Unit {
 
 ///|
 fn Node::set_moves_window(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_moves_window, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_moves_window, v)
-  }
+  self.set_input_bit(input_moves_window, v)
 }
 
 ///|
@@ -3198,20 +3458,12 @@ fn Node::set_ground_over_read(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_focusable(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_focusable, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_focusable, v)
-  }
+  self.set_input_bit(input_focusable, v)
 }
 
 ///|
 fn Node::set_cursor(self : Node, v : Option[Cursor]) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_cursor(v)
-  } else if v is Some(_) {
-    self.input_mut().set_cursor(v)
-  }
+  self.set_input_cursor(v)
 }
 
 ///|
@@ -3225,11 +3477,7 @@ fn Node::set_system_tip(self : Node, v : Option[String]) -> Unit {
 
 ///|
 fn Node::set_beside_unplaced(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_beside_unplaced, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_beside_unplaced, v)
-  }
+  self.set_input_bit(input_beside_unplaced, v)
 }
 
 ///|
@@ -3243,11 +3491,7 @@ fn Node::set_beside_piece(self : Node, v : Option[(Double, Double) -> Option[(Do
 
 ///|
 fn Node::set_default_press(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_default_press, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_default_press, v)
-  }
+  self.set_input_bit(input_default_press, v)
 }
 
 ///|
@@ -3261,20 +3505,12 @@ fn Node::set_focus_keys(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_focus_tab(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_focus_tab, v)
-  } else if v != true {
-    self.input_mut().set_bit(input_focus_tab, v)
-  }
+  self.set_input_bit(input_focus_tab, v)
 }
 
 ///|
 fn Node::set_bounds_input(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_bounds_input, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_bounds_input, v)
-  }
+  self.set_input_bit(input_bounds_input, v)
 }
 
 ///|
@@ -3297,47 +3533,27 @@ fn Node::set_bar_near(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_bar_across(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_bar_across, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_bar_across, v)
-  }
+  self.set_input_bit(input_bar_across, v)
 }
 
 ///|
 fn Node::set_points(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_points, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_points, v)
-  }
+  self.set_input_bit(input_points, v)
 }
 
 ///|
 fn Node::set_takes_unseen(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_takes_unseen, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_takes_unseen, v)
-  }
+  self.set_input_bit(input_takes_unseen, v)
 }
 
 ///|
 fn Node::set_inputs_own(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_inputs_own, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_inputs_own, v)
-  }
+  self.set_input_bit(input_inputs_own, v)
 }
 
 ///|
 fn Node::set_shows_across(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_shows_across, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_shows_across, v)
-  }
+  self.set_input_bit(input_shows_across, v)
 }
 
 ///|
@@ -3369,20 +3585,12 @@ fn Node::set_claims_said(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_yields(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_yields, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_yields, v)
-  }
+  self.set_input_bit(input_yields, v)
 }
 
 ///|
 fn Node::set_claims_scroll(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_claims_scroll, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_claims_scroll, v)
-  }
+  self.set_input_bit(input_claims_scroll, v)
 }
 
 ///|
@@ -3396,65 +3604,37 @@ fn Node::set_claims_for(self : Node, v : Option[NodeId]) -> Unit {
 
 ///|
 fn Node::set_drags_whole(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_drags_whole, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_drags_whole, v)
-  }
+  self.set_input_bit(input_drags_whole, v)
 }
 
 ///|
 fn Node::set_drag_captures(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_drag_captures, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_drag_captures, v)
-  }
+  self.set_input_bit(input_drag_captures, v)
 }
 
 ///|
 fn Node::set_behind(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_behind, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_behind, v)
-  }
+  self.set_input_bit(input_behind, v)
 }
 
 ///|
 fn Node::set_bone_whole(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_bone_whole, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_bone_whole, v)
-  }
+  self.set_input_bit(input_bone_whole, v)
 }
 
 ///|
 fn Node::set_cut(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_cut, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_cut, v)
-  }
+  self.set_input_bit(input_cut, v)
 }
 
 ///|
 fn Node::set_modal(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_modal, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_modal, v)
-  }
+  self.set_input_bit(input_modal, v)
 }
 
 ///|
 fn Node::set_over_all(self : Node, v : Bool) -> Unit {
-  if self.interact.input.is_owned() {
-    self.interact.input.set_bit(input_over_all, v)
-  } else if v != false {
-    self.input_mut().set_bit(input_over_all, v)
-  }
+  self.set_input_bit(input_over_all, v)
 }
 
 ///|
@@ -4604,11 +4784,16 @@ fn NodeInput::cursor(self : NodeInput) -> Option[Cursor] {
 
 ///|
 fn NodeInput::set_cursor(self : NodeInput, v : Option[Cursor]) -> Unit {
-  let code = match v {
+  self.bits = (self.bits & input_cursor_mask.lnot()) | (input_cursor_code(v) << input_cursor_shift)
+}
+
+///|
+/// The pointer's shape `v` as kept in an input part's bits, before its shift: 0 none, else Cursor::code + 1.
+fn input_cursor_code(v : Option[Cursor]) -> Int64 {
+  match v {
     Some(c) => (c.code() + 1).to_int64()
     Option::None => 0L
   }
-  self.bits = (self.bits & input_cursor_mask.lnot()) | (code << input_cursor_shift)
 }
 
 ///|
