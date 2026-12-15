@@ -77,8 +77,8 @@ fn dp_ref_drawn(tree : Tree) -> Array[Drawn] {
     let alive = tree.alive_id(c.id)
     let cut = if alive && tree.nodes[c.id.at].interact.motion.flip_in.1 > 0.0 { tree.grown_cut_at(c.id.at) } else { 0.0 }
     let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-    let turn = if alive { tree.nodes[c.id.at].look.extra_part.turn } else { c.turn }
-    let turn_drawn = if alive { tree.nodes[c.id.at].look.extra_part.turn_drawn } else { c.turn_drawn }
+    let turn = if alive { tree.nodes[c.id.at].look.extra_part.xform.turn } else { c.turn }
+    let turn_drawn = if alive { tree.nodes[c.id.at].look.extra_part.xform.turn_drawn } else { c.turn_drawn }
     out.push(unfolded_with_turn(c, x, y, a, s, dh, c.radius, c.corners, turn, turn_drawn))
     false
   })
@@ -108,8 +108,8 @@ fn dp_ref_drawn_held(
     let alive = tree.alive_id(c.id)
     let cut = if alive && tree.nodes[c.id.at].interact.motion.flip_in.1 > 0.0 { tree.grown_cut_at(c.id.at) } else { 0.0 }
     let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-    let turn = if alive { tree.nodes[c.id.at].look.extra_part.turn } else { c.turn }
-    let turn_drawn = if alive { tree.nodes[c.id.at].look.extra_part.turn_drawn } else { c.turn_drawn }
+    let turn = if alive { tree.nodes[c.id.at].look.extra_part.xform.turn } else { c.turn }
+    let turn_drawn = if alive { tree.nodes[c.id.at].look.extra_part.xform.turn_drawn } else { c.turn_drawn }
     let dw = c.w * s
     if culling {
       let mut ch_i = tree.order_holder[i]
@@ -382,7 +382,7 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
   // Phase C: mixed (invalidate half the nodes back to None, keep half Some, mutate live turn on cached node)
   t.content_drop_at(ids[0].at)
   t.content_drop_at(ids[2].at)
-  t.nodes[ids[1].at].look_mut().extra_mut().turn = 0.25
+  t.nodes[ids[1].at].look_mut().xform_mut().turn = 0.25
   dp_verify_tree(t, "mixed")
 
   // Phase D: node_reach vs content_reach bit-exact parity on every node with turn != 0 and turn == 0

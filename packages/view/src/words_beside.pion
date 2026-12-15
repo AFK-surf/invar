@@ -215,7 +215,7 @@ fn Tree::words_over_padding(self : Tree, at : Int, n : Node, out : Array[String]
     )
     return
   }
-  if (l > 0.0 || r > 0.0) && !n.look.extra_part.ellipsis_past {
+  if (l > 0.0 || r > 0.0) && !n.look.extra_part.rare.ellipsis_past {
     let mut q = at
     while q >= 0 && q < self.nodes.length() {
       let m = self.nodes[q]

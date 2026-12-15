@@ -692,11 +692,15 @@ fn Node::scaled_at(self : Node, w : Double, h : Double, px : Double, py : Double
   let (_, _, fo, _) = self.interact.motion.flip_in
   // compose morph_overlay scale
   let ov_s = if with_overlay { self.interact.motion.overlay_scale } else { 1.0 }
+  // (a shared look, as on most nodes, holds the untouched transform: scale 1, no most it shifts; Look::pivot_drawn)
+  if !self.look.owned() {
+    return ov_s * fo
+  }
   let s = self.look.scale() * ov_s * fo
-  let most = self.look.extra_part.scale_shift
+  let most = self.look.extra_part.xform.scale_shift
   if most > 0.0 && fo == 1.0 && s != 1.0 {
     let far = dmax(dmax(px, w - px), dmax(py, h - py))
-    let peak = dmax(self.look.extra_part.scale_peak, (s - 1.0).abs())
+    let peak = dmax(self.look.extra_part.xform.scale_peak, (s - 1.0).abs())
     if far > 0.0 && far * peak > most {
       return 1.0 + (s - 1.0) * (most / (far * peak))
     }
@@ -897,7 +901,7 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
     if !n.is_live() {
       continue
     }
-    let rl = n.look.extra_part.runs_look
+    let rl = n.look.extra_part.rare.runs_look
     let mut hit = n.look.words_face() == face
     if !hit {
       match rl.cjk {
@@ -965,7 +969,7 @@ pub fn View::drawn_as(self : View, into name : Live[String], loc~ : String = "")
 /// What node `id` draws called by name (View::drawn_as; "" none, or no live node).
 pub fn Tree::drawn_name(self : Tree, id : NodeId) -> String {
   if self.alive_id(id) {
-    self.nodes[id.at].look.extra_part.drawn_as
+    self.nodes[id.at].look.extra_part.rare.drawn_as
   } else {
     ""
   }

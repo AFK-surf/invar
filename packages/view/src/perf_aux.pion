@@ -1017,7 +1017,7 @@ fn Tree::node_paint_flags_fast(
   flying : Bool,
 ) -> Int {
   let mut flags = 0
-  if look.extra_part.turn != 0.0 || n.prop_has(Prop::Turn.ord()) {
+  if look.extra_part.xform.turn != 0.0 || n.prop_has(Prop::Turn.ord()) {
     flags = flags | PAINT_TURN
   }
   let fi1 = n.interact.motion.flip_in.1
@@ -1027,11 +1027,11 @@ fn Tree::node_paint_flags_fast(
       flags = flags | PAINT_GROWN_CUT
     }
   } else if ((map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at)) ||
-  look.extra_part.ground_drawn.dx != 0.0 ||
-  look.extra_part.ground_drawn.dy != 0.0 ||
-  look.extra_part.ground_drawn.dw != 0.0 ||
-  look.extra_part.ground_drawn.dh != 0.0 ||
-  look.extra_part.ground_drawn.corners is Some(_) ||
+  look.extra_part.xform.ground_drawn.dx != 0.0 ||
+  look.extra_part.xform.ground_drawn.dy != 0.0 ||
+  look.extra_part.xform.ground_drawn.dw != 0.0 ||
+  look.extra_part.xform.ground_drawn.dh != 0.0 ||
+  look.extra_part.xform.ground_drawn.corners is Some(_) ||
   n.interact.motion.overlay_ground_drawn is Some(_) ||
   n.interact.motion.overlay_ground_drawn_fn is Some(_) ||
   n.interact.motion.flip_across.1 != 0.0 ||
@@ -1042,17 +1042,17 @@ fn Tree::node_paint_flags_fast(
   if has_lift {
     flags = flags | PAINT_LIFT
   }
-  if look.extra_part.content_lens.blur > 0.05 || look.extra_part.content_lens.refraction > 0.05 {
+  if look.extra_part.rare.content_lens.blur > 0.05 || look.extra_part.rare.content_lens.refraction > 0.05 {
     flags = flags | PAINT_LENS
   }
-  if look.extra_part.cut_soft ||
-  look.extra_part.fades.0 > 0.0 ||
-  look.extra_part.fades.1 > 0.0 ||
-  look.extra_part.fades.2 > 0.0 ||
-  look.extra_part.fades.3 > 0.0 {
+  if look.extra_part.rare.cut_soft ||
+  look.extra_part.rare.fades.0 > 0.0 ||
+  look.extra_part.rare.fades.1 > 0.0 ||
+  look.extra_part.rare.fades.2 > 0.0 ||
+  look.extra_part.rare.fades.3 > 0.0 {
     flags = flags | PAINT_FADES_OR_SOFT
   }
-  if look.extra_part.stretch != 0.0 {
+  if look.extra_part.xform.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
   if look.extra_part.group_alpha < 1.0 {

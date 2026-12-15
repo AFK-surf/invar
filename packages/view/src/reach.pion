@@ -112,7 +112,7 @@ fn Tree::fades_ramp_at(self : Tree, id : NodeId, x : Double, y : Double) -> Doub
   let mut p = self.nodes[id.at].parent()
   while p >= 0 {
     let anc = self.nodes[p]
-    let (fl, ft, fr, fb) = anc.look.extra_part.fades
+    let (fl, ft, fr, fb) = anc.look.extra_part.rare.fades
     if fl > 0.0 || ft > 0.0 || fr > 0.0 || fb > 0.0 {
       return self.projected_fades_at(id, x, y)
     }
@@ -161,12 +161,12 @@ fn Tree::projected_fades_at(self : Tree, id : NodeId, x : Double, y : Double) ->
         let limit = dmin(scroll_soft_most, h / 2.0)
         (0.0, dclamp(over_top, 0.0, limit), 0.0, dclamp(over_foot, 0.0, limit))
       }
-      None => extra.fades
+      None => extra.rare.fades
     }
     // (held at a top in it: none of its fade towards its top, as it is drawn: Tree::sticky_top_clear_of)
     let t = if t > 0.0 && self.sticky_top_clear_of(id, by) { 0.0 } else { t }
     if (l > 0.0 || t > 0.0 || r > 0.0 || b > 0.0) && !self.drawn_clear_of(id, by) {
-      let smooth = extra.fades_smooth && !extra.cut_soft && !prog_glass
+      let smooth = extra.rare.fades_smooth && !extra.rare.cut_soft && !prog_glass
       let (ax, ay, _, s) = self.projected(p, drawn=true)
       if s > 0.0 {
         let past = if n.look.clips() && !n.draw_flag(content_clips_self) { self.clips_past_of(by) } else { 0.0 }
