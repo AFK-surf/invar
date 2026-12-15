@@ -621,6 +621,7 @@ fn window_gone(wid : Int) -> Unit {
         key_down_target_by_tree.remove(r.tree_id())
       }
       view_skip_let_go(t.phys_id())
+      alpha_zero_let_go(t.phys_id())
     }
     None => ()
   }

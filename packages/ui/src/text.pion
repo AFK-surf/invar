@@ -1067,6 +1067,8 @@ enum AtlasResetReason {
 /// atlas started over in the window's summary (HangSummary::glyph_resets), and of `reason`
 /// (HangSummary::atlas_reset_reasons).
 fn glyphs_forget(told~ : Bool = true, reason~ : AtlasResetReason = Other) -> Unit {
+  // (what was walked hidden at 0 walked again: its unseen words asked ahead anew)
+  alpha_zero_walked.clear()
   text_cache.forget_gen += 1
   // (the atlas started over, told the window's summary: journal_atlas_resets, and what started it over)
   if told {
