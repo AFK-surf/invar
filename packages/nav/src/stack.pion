@@ -594,57 +594,55 @@ fn NavController::page_takes_presses[T](self : NavController[T], serial : Int) -
   self.items[n - 1].serial == serial
 }
 
-fn NavController::live_progress_on[T](self : NavController[T], v : view::View) -> Double {
-  let _ = self.ver.get()
-  match self.mode {
-    NavMode::Idle => 0.0
-    NavMode::Dragging => clamp_unit(self.drag_progress.get())
-    NavMode::Pushing | NavMode::Popping | NavMode::Cancelling => clamp_unit(self.way.shown_on(v))
-  }
-}
-
-fn NavController::page_shift_on[T](
-  self : NavController[T],
-  serial : Int,
-  v : view::View,
-) -> (Double, Double) {
+/// How far page `serial` is moved across, in its own widths, at moment `t` (what places it: View::moved_by's).
+fn NavController::page_shift_at[T](self : NavController[T], serial : Int, t : Double) -> Double {
   let _ = self.ver.get()
   if self.mode == NavMode::Idle {
-    return (0.0, 0.0)
+    return 0.0
   }
   let (fg, bg) = self.active_pair()
+  let p = match self.mode {
+    NavMode::Dragging => clamp_unit(self.drag_progress.get())
+    _ => clamp_unit(self.way.value_at(t))
+  }
   if serial == fg {
-    let p = self.live_progress_on(v)
-    (foreground_shift_x(p), 0.0)
+    foreground_shift_x(p)
   } else {
     match bg {
-      Some(b) if b == serial => {
-        let p = self.live_progress_on(v)
-        (background_shift_x(p, parallax=self.transition.parallax), 0.0)
-      }
-      _ => (0.0, 0.0)
+      Some(b) if b == serial => background_shift_x(p, parallax=self.transition.parallax)
+      _ => 0.0
     }
   }
 }
 
-fn NavController::scrim_ink_on[T](self : NavController[T], serial : Int, v : view::View) -> Int64 {
-  if !self.is_background(serial) {
-    return 0L
+/// The progress a look drawn at moment `t` reads (untracked: a look is asked each frame it is drawn), and whether it
+/// still moves then.
+fn NavController::look_progress_at[T](self : NavController[T], t : Double) -> (Double, Bool) {
+  match self.mode {
+    NavMode::Idle => (0.0, false)
+    NavMode::Dragging => (clamp_unit(self.drag_progress.untracked()), false)
+    NavMode::Pushing | NavMode::Popping | NavMode::Cancelling =>
+    (clamp_unit(self.way.value_at(t)), t < self.way.ends_at())
   }
-  let p = self.live_progress_on(v)
-  scrim_ink(scrim_alpha(p, max_alpha=self.transition.scrim_max))
 }
 
-fn NavController::edge_hairline_ink_on[T](
-  self : NavController[T],
-  serial : Int,
-  v : view::View,
-) -> Int64 {
-  if !self.is_foreground_moving(serial) {
-    return 0L
+/// The scrim's look over page `serial` at moment `t` (View::visual_look's: its full ink scaled to the scrim's alpha).
+fn NavController::scrim_look_at[T](self : NavController[T], serial : Int, t : Double) -> (Double, Double, Double, Double) {
+  if !signals::untracked(fn() { self.is_background(serial) }) || self.transition.scrim_max <= 0.0 {
+    return (0.0, 0.0, 0.0, 1.0e300)
   }
-  let p = self.live_progress_on(v)
-  edge_hairline_ink(p)
+  let (p, moving) = self.look_progress_at(t)
+  let a = scrim_alpha(p, max_alpha=self.transition.scrim_max) / self.transition.scrim_max
+  (a, 0.0, 0.0, if moving { -1.0 } else { 1.0e300 })
+}
+
+/// The leading-edge hairline's look on page `serial` at moment `t` (its ink at rest scaled as it fades in).
+fn NavController::edge_look_at[T](self : NavController[T], serial : Int, t : Double) -> (Double, Double, Double, Double) {
+  if !signals::untracked(fn() { self.is_foreground_moving(serial) }) {
+    return (0.0, 0.0, 0.0, 1.0e300)
+  }
+  let (p, moving) = self.look_progress_at(t)
+  (1.0 - p, 0.0, 0.0, if moving { -1.0 } else { 1.0e300 })
 }
 
 fn NavController::motion_ends_at[T](self : NavController[T]) -> Double {

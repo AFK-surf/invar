@@ -11,7 +11,9 @@ import "view"
 ///   (preserving widget and signal state without drawing or intercepting clicks).
 /// - During push, pop, or interactive swipe-back, the top two pages are mounted with foreground
 ///   `x = width * progress`, background `-30% * width * (1 - progress)` parallax, and a smooth
-///   background scrim (`alpha = 0.14 * (1 - progress)`).
+///   background scrim (`alpha = 0.14 * (1 - progress)`). The pages are placed by the clock as they are drawn
+///   (`View::moved_by`) and the scrim and edge hairline faded by their looks (`View::visual_look`), both kept laid out:
+///   a slide's frames lay nothing out and run no binding but the two pages' places.
 /// - When `edge_swipe_back` is true, dragging rightward from the left edge (`<= 28pt`) claims
 ///   horizontal gestures via `View::claims` + `View::on_drag`, committing pop if `progress >= 0.42`
 ///   or `vx >= 500 pt/s`, else springing smoothly back.
@@ -82,9 +84,9 @@ pub fn nav_stack[T](
         .over(view::Live::Is(true), loc=loc)
         .clip(loc=loc)
         .presses(view::Live::By(fn() { controller.page_takes_presses(serial) }))
-        .shift(
-          view::Live::By(fn() { controller.page_shift_on(serial, page_box) }),
-          ends=fn() { controller.motion_ends_at() },
+        .moved_by(
+          fn(w : Double, _h : Double, t : Double) { (w * controller.page_shift_at(serial, t), 0.0) },
+          fn(_w : Double, _h : Double) { controller.motion_ends_at() },
           loc=loc,
         )
         match controller.find_entry(serial) {
@@ -101,8 +103,13 @@ pub fn nav_stack[T](
           let _ = scrim_v
           .over(view::Live::Is(true), loc=loc)
           .presses(view::Live::Is(false))
-          .laid_nowhere(view::Live::By(fn() { !controller.is_background(serial) }), loc=loc)
-          .ground(view::Live::By(fn() { controller.scrim_ink_on(serial, scrim_v) }), loc=loc)
+          .ground(
+            view::Live::By(fn() {
+              if controller.is_background(serial) { scrim_ink(controller.transition.scrim_max) } else { 0L }
+            }),
+            loc=loc,
+          )
+          .visual_look(alpha_only=true, fn(t : Double) { controller.scrim_look_at(serial, t) })
         })
         // Foreground leading-edge 1pt hairline separation while sliding.
         if controller.transition.edge_shadow {
@@ -115,14 +122,13 @@ pub fn nav_stack[T](
             )
             .width(view::Live::Is(Some(1.0)), loc=loc)
             .presses(view::Live::Is(false))
-            .laid_nowhere(
-              view::Live::By(fn() { !controller.is_foreground_moving(serial) }),
-              loc=loc,
-            )
             .ground(
-              view::Live::By(fn() { controller.edge_hairline_ink_on(serial, edge_v) }),
+              view::Live::By(fn() {
+                if controller.is_foreground_moving(serial) { edge_hairline_ink(0.0) } else { 0L }
+              }),
               loc=loc,
             )
+            .visual_look(alpha_only=true, fn(t : Double) { controller.edge_look_at(serial, t) })
           })
         }
       },

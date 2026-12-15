@@ -1,0 +1,77 @@
+// What a push costs each frame it slides: its pages placed by the clock as they are drawn (View::moved_by) and the
+// scrim and edge faded by their looks (View::visual_look), nothing laid out on the way nor as it settles but the page
+// it parks.
+
+import "ui"
+import "view"
+
+///| A stack of two-word pages 390 by 844, twelve rows each.
+fn nav_slide_tester(ctrl : NavController[String]) -> ui::Tester {
+  ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        let _ = page.ground(view::Live::Is(0xFFFFFFFFL))
+        for i = 0; i < 12; i = i + 1 {
+          let _ = page.box(fn(row : view::View) {
+            let _ = row.height(view::Live::Is(Some(44.0)))
+            let _ = row.words(view::Live::Is(entry.route + " row \{i}"), look=view::words_plain)
+          })
+        }
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+}
+
+///| How opaque the scrim is drawn over the window (its ink's alpha times the look's), -1 where none is drawn.
+fn nav_slide_scrim(t : ui::Tester, ctrl : NavController[String]) -> Double {
+  let ink = scrim_ink(ctrl.transition.scrim_max)
+  for d in t.drawn() {
+    if d.ground == ink && d.w >= 389.0 && d.h >= 843.0 && d.alpha > 0.0 {
+      return d.alpha * ctrl.transition.scrim_max
+    }
+  }
+  -1.0
+}
+
+test "nav: a push's frames each read the two pages' places alone and lay nothing out; its settle lays out only the page it parks" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("home", "Home")
+  let t = nav_slide_tester(ctrl)
+  let _ = t.frames(10, ms=16.0)
+  t.tree_frames_from_now()
+  ctrl.push("detail", "Detail")
+  let _ = t.frame(ms=16.0)
+  let mut scrims : Array[Double] = []
+  let mut frames = 0
+  while ctrl.mode() != NavMode::Idle && frames < 120 {
+    let _ = t.frame(ms=16.0)
+    frames = frames + 1
+    if ctrl.mode() != NavMode::Idle {
+      scrims.push(nav_slide_scrim(t, ctrl))
+    }
+  }
+  debug_assert(frames > 10 && ctrl.mode() == NavMode::Idle, "the push settles: \{frames} frames")
+  let work = t.tree_frames()
+  // (work[0]: the push's frame, building the page; the last: the settle)
+  for i = 1; i < work.length() - 1; i = i + 1 {
+    let w = work[i]
+    debug_assert(
+      w.made == 0 && w.laid == 0 && w.bindings <= 2,
+      "frame \{i} of the slide: \{w.made} made, \{w.laid} laid out, \{w.bindings} bindings run (the two pages' places)",
+    )
+  }
+  let last = work[work.length() - 1]
+  debug_assert(last.laid <= 2, "the settle lays out \{last.laid} nodes (the scrim and edge stay laid out)")
+  // (the scrim drawn over the page under, deepening as the page comes in, then gone)
+  debug_assert(scrims.length() > 5, "scrim sampled")
+  debug_assert(scrims[0] > 0.0 && scrims[0] < ctrl.transition.scrim_max, "scrim drawn part way at first: \{scrims[0]}")
+  for i = 1; i < scrims.length(); i = i + 1 {
+    debug_assert(scrims[i] >= scrims[i - 1] - 1.0e-6, "the scrim only deepens: \{scrims[i - 1]} then \{scrims[i]}")
+  }
+  debug_assert(nav_slide_scrim(t, ctrl) < 0.0, "no scrim drawn at rest")
+  debug_assert(t.unasked_faults().length() == 0, "no frame unasked for")
+  debug_assert(t.idle_said().is_none(), "idle after the push")
+  t.dispose()
+}
