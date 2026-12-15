@@ -2634,13 +2634,23 @@ static int age_content(char mode, int i, double x, double y, double px, double p
   return n;
 }
 
+// (age_sequence's last enabled pass: each frame's surface_part miss for want of history ('R', MB_SP_AGE_RANGE counted
+// in miss_by_reason) or not ('-'), and the misses counted by reason over it)
+static char age_range_at[65];
+static uint32_t age_seq_misses[11];
+#define AGE_BUFFERS 9
+
 static void age_sequence(const GLuint *fb, const char *order, const char *events, const char *expected, int glass,
                          char mode) {
   unsigned char *cold[64];
   int frames = (int)strlen(order);
   CHECK(frames <= 64 && strlen(expected) == strlen(order) && (!events || strlen(events) == strlen(order)));
+  for (int i = 0; i < frames; i++) CHECK(order[i] >= '0' && order[i] < '0' + AGE_BUFFERS);
+  memset(age_range_at, 0, sizeof age_range_at);
+  memset(age_seq_misses, 0, sizeof age_seq_misses);
   for (int pass = 0; pass <= 2; pass++) {
-    int last[4] = {-1, -1, -1, -1}, view_gen = 1;
+    int last[AGE_BUFFERS], view_gen = 1;
+    for (int k = 0; k < AGE_BUFFERS; k++) last[k] = -1;
     int hits = 0, draws = 0, programs = 0, blits = 0, binds = 0, captures = 0, canvas = 0, damages = 0;
     double area = 0.0, hit_area = 0.0;
     double px = 80, py = 257;
@@ -2727,8 +2737,25 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       dmg_calls = dmg_bad = dmg_n = 0;
       dmg_q0 = age_queries;
       int before = blurs_made, q = age_queries;
+      MBGlSurfacePartDiag d0, d1;
+      gl_surface_part_diag_take(&d0);
       gl_present_window_damage(op == 'Z' ? 0 : view_gen, pass == 2 && op != '-' ? query_age : NULL,
                                pass == 2 ? spy_set_damage : NULL);
+      gl_surface_part_diag_take(&d1);
+      // (at most one outcome a frame, each miss counted under its reason alone, a hit under none)
+      {
+        uint32_t by = 0;
+        for (int k = 0; k < 11; k++) {
+          CHECK(d1.miss_by_reason[k] >= d0.miss_by_reason[k]);
+          by += d1.miss_by_reason[k] - d0.miss_by_reason[k];
+          if (pass == 2) age_seq_misses[k] += d1.miss_by_reason[k] - d0.miss_by_reason[k];
+        }
+        CHECK(d1.miss_by_reason[MB_SP_HIT] == 0);
+        CHECK(by == d1.misses - d0.misses && by + (d1.hits - d0.hits) <= 1);
+        if (by) CHECK(d1.miss_by_reason[d1.last_reason] == d0.miss_by_reason[d1.last_reason] + 1);
+        if (pass == 2)
+          age_range_at[i] = d1.miss_by_reason[MB_SP_AGE_RANGE] != d0.miss_by_reason[MB_SP_AGE_RANGE] ? 'R' : '-';
+      }
       if (op == 'Q') {
         CHECK(mb_render_take_gpu_error() == 1);
         CHECK(!gl_solid_step(1, 2, 0)); // recovery invalidates the captures and requires a full draw
@@ -2782,9 +2809,10 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
     }
     if (!pass) continue;
     printf("gles_render_test: simulated_age mode=%c order=%s events=%s enabled=%d at=%s hits=%d/%d queries=%d damages=%d "
-           "target_px=%.0f/%d hit_px=%.0f canvas=%d blits=%d blurs=%d draws=%d programs=%d binds=%d\n",
+           "target_px=%.0f/%d hit_px=%.0f canvas=%d blits=%d blurs=%d draws=%d programs=%d binds=%d age_range=%s\n",
            mode, order, events ? events : "caret", pass == 2, got_at, hits, frames, age_queries, damages, area,
-           frames * fb_w * fb_h, hit_area, canvas, blits, captures, draws, programs, binds);
+           frames * fb_w * fb_h, hit_area, canvas, blits, captures, draws, programs, binds,
+           pass == 2 ? age_range_at : "-");
   }
 }
 
@@ -2915,13 +2943,13 @@ static void surface_part_gate_fixes_test(const GLuint *fb) {
 }
 
 static void surface_age_test(void) {
-  GLuint fb[4], tex[4], saved = target_fb;
+  GLuint fb[AGE_BUFFERS], tex[AGE_BUFFERS], saved = target_fb;
   int saved_off = offscreen;
   offscreen = 0;
   gl_parts_whole = 1;
-  glGenFramebuffers(4, fb);
-  glGenTextures(4, tex);
-  for (int i = 0; i < 4; i++) {
+  glGenFramebuffers(AGE_BUFFERS, fb);
+  glGenTextures(AGE_BUFFERS, tex);
+  for (int i = 0; i < AGE_BUFFERS; i++) {
     glBindTexture(GL_TEXTURE_2D, tex[i]);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
     glBindFramebuffer(GL_FRAMEBUFFER, fb[i]);
@@ -2933,8 +2961,30 @@ static void surface_age_test(void) {
   age_sequence(fb, "010101010101", NULL, "..++++++++++", 1, '.');
   age_sequence(fb, "012012012012", NULL, "...+++++++++", 1, '.');
   age_sequence(fb, "012301230123", NULL, "....++++++++", 1, '.');
-  // Rotation changes, including age 1, an age >4 and too little fresh history immediately afterwards.
-  age_sequence(fb, "0123012301122211111100111", NULL, "....+++++++.++++++++.++++", 1, '.');
+  // Rotation changes, including age 1, an age of 5 (within SURFACE_HIST_MAX: repaired in part), and an age of 12
+  // (beyond it: drawn whole, MB_SP_AGE_RANGE) with the run going on at once after it.
+  age_sequence(fb, "0123012301122211111100111", NULL, "....++++++++++++++++.++++", 1, '.');
+  CHECK(!strcmp(age_range_at, "-RRR----------------R----"));
+  // Five and eight buffers in turn, as 120 Hz EGL swapchains of 5+ buffers give: each buffer's age 5 or 8 every frame,
+  // repaired in part once the run holds that many frames (and byte-for-byte as drawn whole).
+  age_sequence(fb, "012340123401234", NULL, ".....++++++++++", 1, '.');
+  CHECK(!strcmp(age_range_at, "-RRRR----------"));
+  age_sequence(fb, "012340123401234012340123401234", NULL, ".....+++++++++++++++++++++++++", 1, 'c');
+  age_sequence(fb, "0123456701234567", NULL, "........++++++++", 1, '.');
+  CHECK(!strcmp(age_range_at, "-RRRRRRR--------"));
+  age_sequence(fb, "012345670123456701234567", NULL, "........++++++++++++++++", 1, 'm');
+  // Nine buffers: an age of 9 is beyond the history kept, every frame drawn whole and counted as MB_SP_AGE_RANGE (the
+  // first, glass not yet planned, as MB_SP_GLASS_PLAN; the eight after it, of age 0, as MB_SP_AGE_RANGE too); the run
+  // kept all along, so two buffers in turn after it repair in part at once.
+  age_sequence(fb, "012345678012345678", NULL, "..................", 1, '.');
+  CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR"));
+  CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1);
+  for (int k = 0; k < 11; k++)
+    if (k != MB_SP_AGE_RANGE && k != MB_SP_GLASS_PLAN) CHECK(age_seq_misses[k] == 0);
+  age_sequence(fb, "01234567801234567878787878", NULL, "..................++++++++", 1, '.');
+  CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR--------"));
+  CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1 &&
+        age_seq_misses[MB_SP_HIT] == 0);
   age_sequence(fb, "000000000000", "...0..-..G..", ".++.++..+.++", 1, '.');
   // A moved rectangle, a changed ground or light, the left edge and keyboard overlap.
   age_sequence(fb, "000000000000000000000", "...MM.EE.B..L..K..S..", ".++++++++..+..+..+..+", 0, '.');
@@ -2973,8 +3023,8 @@ static void surface_age_test(void) {
   surface_forget();
   glass_forget();
   canvas_invalidate();
-  glDeleteFramebuffers(4, fb);
-  glDeleteTextures(4, tex);
+  glDeleteFramebuffers(AGE_BUFFERS, fb);
+  glDeleteTextures(AGE_BUFFERS, tex);
   glBindFramebuffer(GL_FRAMEBUFFER, saved);
   target_fb = saved;
   gl_parts_whole = 0;
@@ -9296,7 +9346,42 @@ int main(void) {
       CHECK(sp_diag.hits == 3 && sp_diag.misses == 2);
       CHECK(sp_diag.last_reason == MB_SP_AGE_RANGE && sp_diag.last_sub == 5u && sp_diag.last_age == 5 &&
             sp_diag.last_shown == 2);
+      // (misses counted by reason: a hit under none, a reason out of range counted a miss under none and nothing
+      // written past the counts; all put back to 0 by gl_surface_part_diag_reset)
       gl_surface_part_diag_reset();
+      sp_diag_record(MB_SP_AGE_RANGE, 5u, 5, 4);
+      sp_diag_record(MB_SP_AGE_RANGE, 9u, 9, 8);
+      sp_diag_record(MB_SP_UNION_AREA, 1u, 3, 8);
+      sp_diag_record(MB_SP_PRECOND, MB_SP_PRE_NO_AGE, -1, 0);
+      sp_diag_record(MB_SP_HIT, 2u, 2, 8);
+      {
+        MBGlSurfacePartDiag pd;
+        gl_surface_part_diag_take(&pd);
+        CHECK(pd.hits == 1 && pd.misses == 4);
+        CHECK(pd.miss_by_reason[MB_SP_HIT] == 0 && pd.miss_by_reason[MB_SP_AGE_RANGE] == 2 &&
+              pd.miss_by_reason[MB_SP_UNION_AREA] == 1 && pd.miss_by_reason[MB_SP_PRECOND] == 1);
+        uint32_t by = 0;
+        for (int k = 0; k < 11; k++) by += pd.miss_by_reason[k];
+        CHECK(by == pd.misses);
+        CHECK(pd.last_reason == MB_SP_PRECOND);
+      }
+      {
+        // (reasons out of range: misses, counted under none, the counts and last_* past them untouched)
+        sp_diag_record(-1, 0u, -1, 0);
+        sp_diag_record(11, 0u, -1, 0);
+        sp_diag_record(1000, 0u, -1, 0);
+        CHECK(sp_diag.misses == 7 && sp_diag.hits == 1 && sp_diag.last_reason == 1000);
+        uint32_t by = 0;
+        for (int k = 0; k < 11; k++) by += sp_diag.miss_by_reason[k];
+        CHECK(by == 4 && sp_diag.miss_by_reason[MB_SP_HIT] == 0 && sp_diag.miss_by_reason[MB_SP_UNION_AREA] == 1);
+      }
+      gl_surface_part_diag_reset();
+      {
+        MBGlSurfacePartDiag pd;
+        gl_surface_part_diag_take(&pd);
+        for (int k = 0; k < 11; k++) CHECK(pd.miss_by_reason[k] == 0);
+        CHECK(pd.hits == 0 && pd.misses == 0);
+      }
       sp_diag_record(MB_SP_HIT, 1u, 1, 2);
       sp_diag_record(MB_SP_HIT, 4u, 2, 3);
       CHECK(sp_diag.hits == 2 && sp_diag.misses == 0);

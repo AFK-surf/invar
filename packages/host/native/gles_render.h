@@ -2977,11 +2977,12 @@ static GLuint target_fb;
 static int fb0_ok_w = -1, fb0_ok_h = -1;
 // the parts of a frame that differ from the one before it (points: x, y, w, h), at most this many
 #define MB_PARTS 8
-// The surface's buffers a frame drawn straight onto it can repair in part (buffer age 1 to 4): what each of the frames
+// The surface's buffers a frame drawn straight onto it can repair in part (buffer age 1 to 8): what each of the frames
 // swapped last changed against the one before it, the newest at `hist_head`. A record `partial` holds its parts; one
 // `full` was drawn whole and only starts the run (what it changed is not known). `shown` records are good: those of
-// the frames swapped since the run began, each against the same surface and ground (`key`).
-#define SURFACE_HIST_MAX 4
+// the frames swapped since the run began, each against the same surface and ground (`key`). (8, not 4: 120 Hz EGL
+// swapchains of 5 buffers and more say an age of 5 frame after frame, each then drawn whole were the run kept shorter.)
+#define SURFACE_HIST_MAX 8
 enum { SURFACE_HIST_NONE, SURFACE_HIST_PARTIAL, SURFACE_HIST_FULL };
 typedef struct {
   int valid, n;
@@ -10195,6 +10196,8 @@ typedef struct {
   uint32_t last_sub;
   int last_age;
   int last_shown;
+  // (the misses by reason, MB_SP_PRECOND..MB_SP_UNION_AREA; [MB_SP_HIT] stays 0)
+  uint32_t miss_by_reason[11];
 } MBGlSurfacePartDiag;
 
 // The last hit's sub, age and shown, kept apart from sp_diag's last_* (which keep the last miss once there is one):
@@ -10228,6 +10231,7 @@ static inline void sp_diag_record(int reason, uint32_t sub, int age, int shown) 
     if (sp_diag.misses) return;
   } else {
     sp_diag.misses++;
+    if (reason > 0 && reason < 11) sp_diag.miss_by_reason[reason]++;
   }
   sp_diag.last_reason = reason;
   sp_diag.last_sub = sub;
