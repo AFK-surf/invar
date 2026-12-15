@@ -1,0 +1,165 @@
+// View::reacts with no closure wrapping its `f`: the node it is the node's of kept in its StructuredState (react_at /
+// react_gen), `then` done through StructuredState::invoke_then as the wrapper did it, layer by layer (in the window
+// acted in, owned by the node's scope, held as its answer where one is), the node's gen checked, and its watch made
+// by one closure (`signals::watch_events`), the binding's watch bare.
+
+import "signals"
+
+fn ruw_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("reacts_unwrapped_test: " + msg, loc="reacts_unwrapped_test.pion")
+  }
+}
+
+fn ruw_join(xs : Array[String]) -> String {
+  let mut out = ""
+  for i, x in xs {
+    out = out + (if i > 0 { "," } else { "" }) + x
+  }
+  out
+}
+
+test "reacts unwrapped: f done inside the window hook, owned by its node's scope, once per change, none once let go" {
+  let n = signals::signal(0)
+  let shown = signals::signal(true)
+  let log : Array[String] = []
+  let runs = signals::ref_new(0)
+  let hook_was = window_action_hook.v
+  window_action_hook.v = fn(f : () -> Unit) {
+    log.push("hook>")
+    f()
+    log.push("<hook")
+  }
+  let t = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    root.show(fn() { shown.get() }, fn(c : View) {
+      c.width(10.0).height(10.0)
+      c.reacts(fn() { n.get() }, fn(v) {
+        log.push("f\{v}")
+        // (made under the owner it is done under: the node's scope, let go with it)
+        if v == 0 {
+          signals::effect(fn() {
+            n.get() |> ignore
+            runs.v = runs.v + 1
+          })
+          |> ignore
+        }
+      })
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  ruw_check(ruw_join(log) == "hook>,f0,<hook", "at start: \{ruw_join(log)}")
+  ruw_check(runs.v == 1, "its effect made: \{runs.v}")
+  log.clear()
+  n.set(1)
+  t.frame(100.0, 100.0, now=16.0)
+  ruw_check(ruw_join(log) == "hook>,f1,<hook", "changed: \{ruw_join(log)}")
+  ruw_check(runs.v == 2, "its effect live: \{runs.v}")
+  log.clear()
+  // (the same value: nothing done)
+  n.set(1)
+  t.frame(100.0, 100.0, now=32.0)
+  ruw_check(log.is_empty(), "unchanged: \{ruw_join(log)}")
+  // (the node let go: what f made let go with it, f done no more)
+  shown.set(false)
+  t.frame(100.0, 100.0, now=48.0)
+  t.frame(100.0, 100.0, now=2000.0)
+  let before = runs.v
+  log.clear()
+  n.set(2)
+  t.frame(100.0, 100.0, now=2016.0)
+  ruw_check(log.is_empty(), "done no more: \{ruw_join(log)}")
+  ruw_check(runs.v == before, "its effect let go with the node: \{before} -> \{runs.v}")
+  window_action_hook.v = hook_was
+  t.dispose()
+}
+
+test "reacts unwrapped: reacts_while stops on call, as the node goes, f done as the node's" {
+  let n = signals::signal(0)
+  let seen : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    root.box(fn(c : View) {
+      c.width(10.0).height(10.0)
+      stops.push(c.reacts_while(fn() { n.get() }, fn(v) { seen.push(v) }, at_start=false))
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  ruw_check(seen.is_empty(), "not at start")
+  n.set(1)
+  t.frame(100.0, 100.0, now=16.0)
+  ruw_check(seen == [1], "changed: \{seen.length()}")
+  stops[0]()
+  n.set(2)
+  t.frame(100.0, 100.0, now=32.0)
+  ruw_check(seen == [1], "stopped: \{seen.length()}")
+  t.dispose()
+}
+
+test "reacts unwrapped: invoke_then checks the node's gen, holds its answer, bare where it is no node's" {
+  let got : Array[String] = []
+  let views : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    root.box(fn(c : View) {
+      c.width(10.0).height(10.0)
+      views.push(c)
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let c = views[0]
+  let hook_runs = signals::ref_new(0)
+  let hook_was = window_action_hook.v
+  window_action_hook.v = fn(f : () -> Unit) {
+    hook_runs.v = hook_runs.v + 1
+    f()
+  }
+  let then = fn(v : Int) { got.push("\{v}:\{answered.v}") }
+  let st_of = fn(at : Int, gen : Int) -> StructuredState {
+    StructuredState::{
+      tree: t,
+      read: structured_read_none,
+      then,
+      watch: signals::Watch::none(),
+      moved: empty_transition_scopes,
+      last_gen: pack_i32_pair(0, gen),
+      flags_at: pack_i32_pair(structured_live, at),
+    }
+  }
+  // (its node, live: done in the hook, as the node's)
+  st_of(c.at, c.gen).invoke_then(then, 1)
+  ruw_check(ruw_join(got) == "1:false" && hook_runs.v == 1, "its node: \{ruw_join(got)}")
+  // (the node's answer held: done answered)
+  let held_was = answer_held.v
+  answer_held.v = [(t.phys_id, c.at)]
+  st_of(c.at, c.gen).invoke_then(then, 2)
+  answer_held.v = held_was
+  ruw_check(ruw_join(got) == "1:false,2:true", "held: \{ruw_join(got)}")
+  // (another gen at its index: in the hook, but not done, as View::owning does for a node let go)
+  st_of(c.at, c.gen + 1).invoke_then(then, 3)
+  ruw_check(ruw_join(got) == "1:false,2:true" && hook_runs.v == 3, "another gen: \{ruw_join(got)}")
+  // (no node: done bare, no hook)
+  st_of(-1, 0).invoke_then(then, 4)
+  ruw_check(ruw_join(got) == "1:false,2:true,4:false" && hook_runs.v == 3, "bare: \{ruw_join(got)}")
+  window_action_hook.v = hook_was
+  t.dispose()
+}
+
+test "reacts unwrapped: a structure's and a binding's watch are made by one closure, bare, let go of once stopped" {
+  let n = signals::signal(0)
+  let stops : Array[() -> Unit] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    stops.push(root.tree.watch_structured(fn() { n.get() }, fn(_v) { () }))
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let b = Bound::live_at(-1, false, false)
+  let w = t.bound_init(b)
+  t.bindings = t.bindings + 1
+  ruw_check(!w.is_none() && physical_equal(b.watch, w) && !w.gone(), "the binding holds its watch bare")
+  (t.bound_stop_fn(b))()
+  ruw_check(b.watch.is_none() && w.gone(), "stopped: none held, its watch gone")
+  stops[0]()
+  t.dispose()
+}

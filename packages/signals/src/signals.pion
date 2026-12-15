@@ -280,11 +280,14 @@ pub struct Computed[T] {
   state : ComputedState[T]
 }
 
+// One word, a 32 B slab: its node and that node's gen (`pack_i32_pair(node_id, node_gen)`), its watch slot read off the
+// node while that lives (`watch_live_id`). `Watch::none()` (node -1) is a watch of nothing: every method a no-op on it.
 pub struct Watch {
-  node_id : Int
-  node_gen : Int
-  watch_id : Int
+  priv id_gen : Int64
 }
+
+/// The one `Watch::none()`, shared: nothing made for it.
+let no_watch : Watch = Watch::{ id_gen: -1L }
 
 fn computed_extra_reading(node_id : Int) -> Bool {
   for entry in g.computed_extra_reads {
@@ -310,8 +313,14 @@ fn invoke_marked_if_alive(node_id : Int, node_gen : Int) -> Unit {
     let slot = g.nodes[node_id]
     if slot.alive() && slot.gen() == node_gen && slot.watch_id() >= 0 && slot.watch_id() < g.watches.length() {
       let w = g.watches[slot.watch_id()]
-      if !w.gone() && !w.resting() && w.has_marked() {
-        (w.marked)()
+      let flags = w.gen_flags
+      if (flags & (watch_gone | watch_resting | watch_has_marked)) == watch_has_marked {
+        // (`on_marked`'s where one was hung, else `on_event(true)` for one of `watch_events`)
+        if (flags & watch_use_event) != 0L && physical_equal(w.marked, no_node_cb) {
+          (w.on_event)(true)
+        } else {
+          (w.marked)()
+        }
       }
     }
   }
@@ -368,6 +377,8 @@ fn notify_node(first : Int) -> Unit {
   let mut eff = first
   let mut insert_index = g.queued_length
   let mut first_inserted = insert_index
+  // (the cause being set, if any, written on each watch it marks below: nothing else runs meanwhile)
+  let has_cause = g.setting.length() > 0
   while eff >= 0 && g.nodes[eff].alive() {
     let slot = g.nodes[eff]
     let entry = (eff, slot.gen())
@@ -378,8 +389,12 @@ fn notify_node(first : Int) -> Unit {
     }
     insert_index += 1
     if slot.kind() == kind_watch && slot.watch_id() >= 0 {
-      let w = g.watches[slot.watch_id()]
-      w.marked_by = g.setting
+      let wid = slot.watch_id()
+      let w = g.watches[wid]
+      // (none written for no cause where it holds none: nearly every watch, nothing looked up)
+      if has_cause || (w.gen_flags & watch_has_causes) != 0L {
+        watch_set_marked_by(wid, g.setting)
+      }
       if !w.resting() && w.has_marked() {
         if g.marked_count == 0 {
           g.marked_first_id = eff
@@ -1427,7 +1442,9 @@ fn run_effect(e : Int) -> Unit {
     if o.resting() {
       g.nodes[e].set_flags(flag_watching)
       o.set_stale(true)
-      o.marked_by = ""
+      if o.has_causes() {
+        watch_set_marked_by(wid, "")
+      }
       return
     }
     let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && check_dirty_settled(e))
@@ -1438,17 +1455,20 @@ fn run_effect(e : Int) -> Unit {
     if dirty {
       let was_has = g.has_setting
       let was_set = g.setting
-      if !was_has && o.marked_by != "" {
-        g.has_setting = true
-        g.setting = o.marked_by
+      if !was_has && o.has_causes() {
+        let by = watch_marked_by(wid)
+        if by != "" {
+          g.has_setting = true
+          g.setting = by
+        }
       }
       g.effects_count += 1
       watch_told(o)
       g.has_setting = was_has
       g.setting = was_set
     }
-    if !o.gone() {
-      o.marked_by = ""
+    if !o.gone() && o.has_causes() {
+      watch_set_marked_by(wid, "")
     }
     return
   }
@@ -2136,11 +2156,13 @@ fn effect_scope_oper(e : Int) -> Unit {
     o.set_stale(true)
     o.set_gone(true)
     o.set_resting(false)
-    o.marked_by = ""
-    o.set_by = no_watch_set_by
+    if (o.gen_flags & watch_has_causes) != 0L {
+      watch_drop_causes(wid)
+    }
     o.changed = no_node_cb
     o.marked = no_node_cb
-    o.gen_flags = o.gen_flags & bit_not64(watch_has_marked)
+    o.on_event = no_watch_event
+    o.gen_flags = o.gen_flags & bit_not64(watch_has_marked | watch_use_event)
     o.ctx_enter = ctx_no_enter
     if !defer_free {
       g.nodes[e].set_watch_id(-1)
@@ -2453,8 +2475,42 @@ pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
 
 // ── Watch & rest ─────────────────────────────────────────────────────────────
 
+/// The watch slot of `w` while its node lives as `w`'s (-1 for none: `Watch::none()`, stopped, or its node made again).
+// (a node index once handed out stays in `g.nodes`, which never shrinks; a node's `watch_id` is -1 or a slot of
+// `g.watches`: no bound checked beyond -1)
+fn watch_live_id(w : Watch) -> Int {
+  let id_gen = w.id_gen
+  let nid = id_gen.to_int()
+  if nid < 0 {
+    return -1
+  }
+  let slot = g.nodes[nid]
+  if slot.alive() && slot.gen() == (id_gen >> 32).to_int() { slot.watch_id() } else { -1 }
+}
+
 fn watch_alive(w : Watch) -> Bool {
-  g.nodes[w.node_id].alive() && g.nodes[w.node_id].gen() == w.node_gen
+  watch_live_id(w) >= 0
+}
+
+fn Watch::node_id(self : Watch) -> Int {
+  self.id_gen.to_int()
+}
+
+fn Watch::node_gen(self : Watch) -> Int {
+  (self.id_gen >> 32).to_int()
+}
+
+///|
+/// A watch of nothing (shared, nothing made): every method a no-op on it, as on one stopped. In place of an
+/// `Option[Watch]` where one is held, no box made for it.
+pub fn Watch::none() -> Watch {
+  no_watch
+}
+
+///|
+/// Whether it is `Watch::none()` (any watch of nothing), not whether it is stopped (`Watch::gone`).
+pub fn Watch::is_none(self : Watch) -> Bool {
+  self.id_gen.to_int() < 0
 }
 
 fn watch_told(o : WatchSlot) -> Unit {
@@ -2464,35 +2520,44 @@ fn watch_told(o : WatchSlot) -> Unit {
   }
   if !o.stale() {
     o.set_stale(true)
-    // (`changed` is `no_node_cb` once gone, and only then)
-    if !o.gone() {
-      (o.changed)()
+    // (`changed` / `on_event` are the sentinels once gone, and only then; `on_event(false)` for one of `watch_events`)
+    let flags = o.gen_flags
+    if (flags & watch_gone) == 0L {
+      if (flags & watch_use_event) != 0L {
+        (o.on_event)(false)
+      } else {
+        (o.changed)()
+      }
     }
   }
 }
 
-pub fn watch(changed : () -> Unit) -> Watch {
+/// A watch slot made (again) with these callbacks and flags, its node and owner link made: the one way both `watch`
+/// and `watch_events` make theirs.
+fn watch_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64) -> Watch {
   let ctx_enter = capture_reactive_enter()
   let wid = match g.free_watches.pop() {
     Some(id) => {
       let o = g.watches[id]
+      // (what it was told before stopped, its entry let go of there: none left here but by hand)
+      if (o.gen_flags & watch_has_causes) != 0L {
+        watch_drop_causes(id)
+      }
       // (stale, not gone, not resting)
-      o.gen_flags = ((o.gen() + 1).to_int64() & 0xFFFFFFFFL) | watch_stale
+      o.gen_flags = ((o.gen() + 1).to_int64() & 0xFFFFFFFFL) | watch_stale | flags
       o.changed = changed
       o.marked = no_node_cb
-      o.marked_by = ""
-      o.set_by = no_watch_set_by
+      o.on_event = on_event
       o.ctx_enter = ctx_enter
       id
     }
     None => {
       let id = g.watches.length()
       g.watches.push(WatchSlot::{
-        gen_flags: 1L | watch_stale,
+        gen_flags: 1L | watch_stale | flags,
         changed,
         marked: no_node_cb,
-        marked_by: "",
-        set_by: no_watch_set_by,
+        on_event,
         ctx_enter,
       })
       id
@@ -2505,26 +2570,38 @@ pub fn watch(changed : () -> Unit) -> Watch {
     link_nodes(node_id, owner, 0)
     g.nodes[owner].add_flags(flag_has_child_effect)
   }
-  Watch::{ node_id, node_gen, watch_id: wid }
+  Watch::{ id_gen: pack_i32_pair(node_id, node_gen) }
+}
+
+pub fn watch(changed : () -> Unit) -> Watch {
+  watch_make(changed, no_watch_event, 0L)
+}
+
+///|
+/// As `watch` with `on_marked` hung on it, the two told through one closure: `on_event(false)` as what it read is told
+/// changed (`watch`'s `changed`), `on_event(true)` as it is marked (`Watch::on_marked`'s). One closure for the two,
+/// where its maker would hang one of each. `on_marked` hung on it after takes the place of `on_event(true)`.
+pub fn watch_events(on_event : (Bool) -> Unit) -> Watch {
+  watch_make(no_node_cb, on_event, watch_has_marked | watch_use_event)
 }
 
 /// Run `f` inside the reactive context captured when this `Watch` was created (no-op if stopped).
 pub fn Watch::in_context[T](self : Watch, f : () -> T) -> T {
-  if !watch_alive(self) {
-    return f()
-  }
-  let own = g.watches[self.watch_id]
-  if own.gone() {
-    return f()
-  }
-  if physical_equal(own.ctx_enter, ctx_no_enter) {
+  let wid = watch_live_id(self)
+  let enter = if wid < 0 { ctx_no_enter } else { watch_slot_enter(g.watches[wid]) }
+  if physical_equal(enter, ctx_no_enter) {
     f()
   } else {
-    let leave = (own.ctx_enter)()
+    let leave = enter()
     let out = f()
     leave()
     out
   }
+}
+
+/// The context `enter` of a watch slot (`ctx_no_enter` once gone): non-generic, for `Watch::in_context`.
+fn watch_slot_enter(own : WatchSlot) -> () -> (() -> Unit) {
+  if (own.gen_flags & watch_gone) != 0L { ctx_no_enter } else { own.ctx_enter }
 }
 
 /// Non-generic entry for `Watch::read[T]`:
@@ -2533,10 +2610,11 @@ pub fn Watch::in_context[T](self : Watch, f : () -> T) -> T {
 /// - `2`: resting, has context (caller enters watch context, runs `untracked(f)`, leaves context)
 /// - `>= 4`: active watch read started; `has_ctx = (code & 1) != 0`, `prev_sub = ((code - 4) >> 1) - 1`.
 fn watch_read_enter(self : Watch) -> Int {
-  if !watch_alive(self) {
+  let wid = watch_live_id(self)
+  if wid < 0 {
     return 0
   }
-  let own = g.watches[self.watch_id]
+  let own = g.watches[wid]
   if own.gone() {
     return 0
   }
@@ -2544,12 +2622,12 @@ fn watch_read_enter(self : Watch) -> Int {
   if own.resting() {
     return 1 + has_ctx
   }
-  let e = self.node_id
+  let e = self.node_id()
   if g.watch_read_depth == 0 {
     g.watch_read_sets.clear()
   }
   g.watch_read_depth += 1
-  own.clear_set_by()
+  watch_clear_set_by(wid)
   g.nodes[e].set_deps_tail(-1)
   g.nodes[e].set_flags(flag_watching | flag_recursed_check)
   own.set_stale(false)
@@ -2559,8 +2637,9 @@ fn watch_read_enter(self : Watch) -> Int {
   4 + ((prev_sub + 1) << 1) + has_ctx
 }
 
+// (only once `watch_read_enter` found it live, not gone: its node's slot read straight off it)
 fn watch_ctx_enter(self : Watch) -> () -> Unit {
-  let enter = g.watches[self.watch_id].ctx_enter
+  let enter = g.watches[g.nodes[self.id_gen.to_int()].watch_id()].ctx_enter
   if physical_equal(enter, ctx_no_enter) {
     reactive_context_noop_leave
   } else {
@@ -2575,13 +2654,20 @@ fn watch_ctx_leave(leave : () -> Unit) -> Unit {
 }
 
 fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
-  let e = self.node_id
-  let own = g.watches[self.watch_id]
+  let e = self.id_gen.to_int()
+  let e_gen = (self.id_gen >> 32).to_int()
   g.active_sub = prev_sub
   g.watch_read_depth -= 1
-  if !g.nodes[e].alive() || g.nodes[e].gen() != self.node_gen {
+  if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen {
     return
   }
+  // (a watch stopped while it read keeps its slot till here: `effect_scope_oper` defers that)
+  let wid = g.nodes[e].watch_id()
+  if wid < 0 {
+    g.nodes[e].clear_flags(flag_recursed_check)
+    return
+  }
+  let own = g.watches[wid]
   if (g.nodes[e].flags() & flag_dispose_after_update) != 0 || own.gone() {
     g.nodes[e].clear_flags(flag_recursed_check)
     effect_scope_oper(e)
@@ -2589,18 +2675,18 @@ fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
   }
   g.nodes[e].clear_flags(flag_recursed_check)
   purge_deps(e)
-  if !watch_alive(self) || own.gone() {
+  if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
     return
   }
   if (g.nodes[e].flags() & (flag_dirty | flag_pending)) != 0 {
     let dirty = (g.nodes[e].flags() & flag_dirty) != 0 || check_dirty_settled(e)
-    if !watch_alive(self) || own.gone() {
+    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
       return
     }
     g.nodes[e].set_flags(flag_watching)
     if dirty {
       for s in g.watch_read_sets {
-        own.push_set_by(s)
+        watch_push_set_by(wid, s)
       }
       watch_told(own)
     }
@@ -2637,15 +2723,14 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
 }
 
 pub fn Watch::set_as_read(self : Watch) -> Array[String] {
-  if !watch_alive(self) {
+  let wid = watch_live_id(self)
+  if wid < 0 || !g.watches[wid].has_causes() {
     return []
   }
-  // (never the shared `no_watch_set_by`: the caller may write to what it gets)
-  let set_by = g.watches[self.watch_id].set_by
-  if set_by.is_empty() {
-    []
-  } else {
-    set_by.copy()
+  // (a copy: the caller may write to what it gets)
+  match g.watch_causes.get(wid) {
+    Some(c) => if c.set_by.is_empty() { [] } else { c.set_by.copy() }
+    None => []
   }
 }
 
@@ -2653,21 +2738,23 @@ pub fn Watch::changed_as_read(self : Watch) -> Bool {
   if !watch_alive(self) {
     return false
   }
-  (g.nodes[self.node_id].flags() & (flag_dirty | flag_pending)) != 0
+  (g.nodes[self.node_id()].flags() & (flag_dirty | flag_pending)) != 0
 }
 
 pub fn Watch::is_stale(self : Watch) -> Bool {
-  if !watch_alive(self) {
+  let wid = watch_live_id(self)
+  if wid < 0 {
     return true
   }
-  g.watches[self.watch_id].stale()
+  g.watches[wid].stale()
 }
 
 pub fn Watch::touch(self : Watch) -> Unit {
-  if !watch_alive(self) || g.watches[self.watch_id].gone() {
+  let wid = watch_live_id(self)
+  if wid < 0 || g.watches[wid].gone() {
     return
   }
-  g.watches[self.watch_id].set_stale(true)
+  g.watches[wid].set_stale(true)
 }
 
 ///|
@@ -2675,41 +2762,45 @@ pub fn Watch::touch(self : Watch) -> Unit {
 /// told it since: what it worked out then it works out for ever, nothing ever marks it again (one its caller may let go
 /// at once, keeping what it found).
 pub fn Watch::reads_nothing(self : Watch) -> Bool {
-  if !watch_alive(self) {
+  let wid = watch_live_id(self)
+  if wid < 0 {
     return false
   }
-  let own = g.watches[self.watch_id]
-  !own.gone() && !own.resting() && !own.stale() && g.nodes[self.node_id].deps() < 0 &&
-  (g.nodes[self.node_id].flags() & (flag_dirty | flag_pending)) == 0
+  let own = g.watches[wid]
+  !own.gone() && !own.resting() && !own.stale() && g.nodes[self.node_id()].deps() < 0 &&
+  (g.nodes[self.node_id()].flags() & (flag_dirty | flag_pending)) == 0
 }
 
 ///|
 pub fn Watch::gone(self : Watch) -> Bool {
-  !watch_alive(self) || g.watches[self.watch_id].gone()
+  let wid = watch_live_id(self)
+  wid < 0 || g.watches[wid].gone()
 }
 
 pub fn Watch::resting(self : Watch) -> Bool {
-  if !watch_alive(self) {
+  let wid = watch_live_id(self)
+  if wid < 0 {
     return false
   }
-  g.watches[self.watch_id].resting()
+  g.watches[wid].resting()
 }
 
 pub fn Watch::stop(self : Watch) -> Unit {
   if watch_alive(self) {
-    effect_scope_oper(self.node_id)
+    effect_scope_oper(self.node_id())
   }
 }
 
 pub fn Watch::changed_now(self : Watch) -> Bool {
-  if !watch_alive(self) {
+  let wid = watch_live_id(self)
+  if wid < 0 {
     return true
   }
-  let own = g.watches[self.watch_id]
+  let own = g.watches[wid]
   if own.stale() {
     return true
   }
-  let e = self.node_id
+  let e = self.node_id()
   let flags = g.nodes[e].flags()
   if (flags & flag_dirty) != 0 {
     return true
@@ -2731,11 +2822,14 @@ pub fn Watch::changed_now(self : Watch) -> Bool {
   res is CheckDirty::Dirty
 }
 
+///|
+/// `f` run as it is marked (in place of `on_event(true)` on one of `watch_events`).
 pub fn Watch::on_marked(self : Watch, f : () -> Unit) -> Unit {
-  if !watch_alive(self) || g.watches[self.watch_id].gone() {
+  let wid = watch_live_id(self)
+  if wid < 0 || g.watches[wid].gone() {
     return
   }
-  let w = g.watches[self.watch_id]
+  let w = g.watches[wid]
   w.marked = f
   w.gen_flags = w.gen_flags | watch_has_marked
 }

@@ -275,7 +275,7 @@ let bound_gone : Bound = Bound::{
   told_at: -1.0,
   answered_at: -1.0,
   moved: [],
-  watch: Option::None,
+  watch: signals::Watch::none(),
   run: fn() { },
 }
 

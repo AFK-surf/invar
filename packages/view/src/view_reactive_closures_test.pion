@@ -1,6 +1,7 @@
 // What a tree's reactive context costs and holds: the hook hands every Computed / Effect / Watch made in one tree's
 // room one cached `enter` (never another tree's, let go of with the tree); a structure's binding (StructuredState) is
-// seven words, an 80 B slab, its four yes/no states in one word, stopped it holds nothing of what it reads and does;
+// seven words, an 80 B slab, its four yes/no states in one word beside react_at, its last beside react_gen, its watch
+// bare (no Option), stopped it holds nothing of what it reads and does;
 // a signal compared by plain `==` is given `view_eq_same`, a function, not a closure.
 
 import "signals"
@@ -32,27 +33,40 @@ test "view reactive closures: StructuredState is seven fields (a literal naming 
     tree: t,
     read: structured_read_none,
     then: structured_then_none,
-    watch: Option::None,
+    watch: signals::Watch::none(),
     moved: empty_transition_scopes,
-    last: 0,
-    flags: 0,
+    last_gen: pack_i32_pair(0, 0),
+    flags_at: pack_i32_pair(0, -1),
   }
   let all = [structured_live, structured_has_last, structured_queued, structured_draws]
   for i, f in all {
     vrc_check(f == 1 << i, "flag \{i} its own bit")
-    st.flags = 0
+    st.set_flags(0)
     st.set_flag(f, true)
     for j, g in all {
       vrc_check(st.flag(g) == (i == j), "flag \{i} set alone: \{j}")
     }
-    st.flags = 15
+    st.set_flags(15)
     st.set_flag(f, false)
     for j, g in all {
       vrc_check(st.flag(g) == (i != j), "flag \{i} cleared alone: \{j}")
     }
   }
-  st.flags = structured_live
+  st.set_flags(structured_live)
   vrc_check(st.live(), "live")
+  // (flags and last apart from react_at and react_gen, every edge value)
+  for at in [-1, 0, 7, 2147483647] {
+    for gen in [-2147483648, -1, 0, 9] {
+      st.flags_at = pack_i32_pair(15, at)
+      st.last_gen = pack_i32_pair(-5, gen)
+      vrc_check(st.flags() == 15 && st.react_at() == at, "flags beside react_at \{at}")
+      vrc_check(st.last() == -5 && st.react_gen() == gen, "last beside react_gen \{gen}")
+      st.set_flag(structured_queued, false)
+      st.set_last(2147483647)
+      vrc_check(st.flags() == 11 && st.react_at() == at && st.last() == 2147483647 && st.react_gen() == gen,
+        "written alone: \{at} / \{gen}")
+    }
+  }
   t.dispose()
 }
 
@@ -89,18 +103,19 @@ test "view reactive closures: a structure's own state after stop: not live, no w
     tree: t,
     read: read,
     then: fn(_v) { () },
-    watch: Some(signals::watch(fn() { () })),
+    watch: signals::watch(fn() { () }),
     moved: empty_transition_scopes,
-    last: 0,
-    flags: structured_live | structured_draws,
+    last_gen: pack_i32_pair(0, 0),
+    flags_at: pack_i32_pair(structured_live | structured_draws, -1),
   }
+  let w = st.watch
   st.stop()
-  vrc_check(!st.live() && st.watch is None, "stopped: not live, no watch")
+  vrc_check(!st.live() && st.watch.is_none() && w.gone(), "stopped: not live, no watch, its watch stopped")
   vrc_check(st.flag(structured_draws), "draws kept")
   vrc_check(physical_equal(st.read, structured_read_none), "read let go of")
   vrc_check(physical_equal(st.then, structured_then_none), "then let go of")
   st.stop()
-  vrc_check(!st.live() && st.watch is None, "stopped twice")
+  vrc_check(!st.live() && st.watch.is_none(), "stopped twice")
   t.dispose()
 }
 

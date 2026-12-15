@@ -1,0 +1,139 @@
+// `Watch::none()` (a watch of nothing, every method a no-op on it, never an index -1 read) and `watch_events` (one
+// closure told both of a watch's changes and of its marks, let go of as it stops).
+
+fn we_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "watch events: Watch::none() is a watch of nothing, every method a no-op on it" {
+  let w = Watch::none()
+  we_check(w.is_none() && physical_equal(w, Watch::none()), "none, shared")
+  we_check(watch_live_id(w) == -1 && !watch_alive(w), "no slot read for it")
+  let before_nodes = live_node_count()
+  w.stop()
+  we_check(w.is_stale(), "is_stale: as one stopped")
+  we_check(w.read(fn() { 41 + 1 }) == 42, "read: f run untracked")
+  we_check(w.in_context(fn() { 7 }) == 7, "in_context: f run")
+  let marked = ref_new(0)
+  w.on_marked(fn() { marked.v = marked.v + 1 })
+  w.touch()
+  we_check(w.gone(), "gone")
+  we_check(!w.resting(), "not resting")
+  we_check(!w.reads_nothing(), "reads_nothing: false")
+  we_check(w.changed_now(), "changed_now: as one stopped")
+  we_check(!w.changed_as_read(), "changed_as_read: false")
+  we_check(w.set_as_read().is_empty(), "set_as_read: empty")
+  we_check(marked.v == 0 && live_node_count() == before_nodes, "nothing made, nothing run")
+  // (one made and stopped is not none, though gone)
+  let made = watch(fn() { () })
+  we_check(!made.is_none() && !made.gone(), "a made watch is not none")
+  made.stop()
+  we_check(!made.is_none() && made.gone(), "a stopped one: gone, still not none")
+  // (its node made again as another's: the old handle reads none of the new one's slot)
+  let other = watch(fn() { () })
+  we_check(made.gone() && made.is_stale() && !other.gone(), "a stale handle stays gone")
+  made.touch()
+  made.stop()
+  we_check(!other.gone(), "a stale handle's stop leaves the new one alone")
+  other.stop()
+}
+
+test "watch events: changed (false) and marked (true) told through one closure, as watch + on_marked would" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let w = watch_events(fn(marked) { log.push(if marked { "marked" } else { "changed" }) })
+  let wid = watch_live_id(w)
+  let o = g.watches[wid]
+  we_check(o.use_event() && o.has_marked(), "made using its event, marked hung")
+  we_check(physical_equal(o.changed, no_node_cb) && physical_equal(o.marked, no_node_cb), "no closure of its own")
+  w.read(fn() { s.get() }) |> ignore
+  s.set(1)
+  we_check(log == ["marked", "changed"], "told: \{log.length()}")
+  log.clear()
+  // (in a batch: marked as it is set, changed as it ends)
+  w.read(fn() { s.get() }) |> ignore
+  batch(fn() {
+    s.set(2)
+    we_check(log == ["marked"], "marked in the batch")
+  })
+  we_check(log == ["marked", "changed"], "changed as it ends")
+  // (the same, told by watch + on_marked)
+  let log2 : Array[String] = []
+  let w2 = watch(fn() { log2.push("changed") })
+  w2.on_marked(fn() { log2.push("marked") })
+  w2.read(fn() { s.get() }) |> ignore
+  log.clear()
+  w.read(fn() { s.get() }) |> ignore
+  s.set(3)
+  we_check(log == log2, "as watch + on_marked: \{log.length()} / \{log2.length()}")
+  w2.stop()
+  // (stopped: its closure let go of, nothing told)
+  w.stop()
+  we_check(physical_equal(o.on_event, no_watch_event) && !o.use_event() && !o.has_marked(), "let go of")
+  log.clear()
+  s.set(4)
+  we_check(log.is_empty(), "stopped: told nothing")
+  w.on_marked(fn() { log.push("late") })
+  we_check(physical_equal(o.marked, no_node_cb), "stopped: on_marked keeps nothing")
+}
+
+test "watch events: on_marked hung after takes the place of on_event(true), changes still told by on_event" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let w = watch_events(fn(marked) { log.push(if marked { "event-marked" } else { "event-changed" }) })
+  w.on_marked(fn() { log.push("hung-marked") })
+  w.read(fn() { s.get() }) |> ignore
+  s.set(1)
+  we_check(log == ["hung-marked", "event-changed"], "hung marked, event changed: \{log.length()}")
+  w.stop()
+}
+
+test "watch events: let go with its owner, the slot made again as a plain watch tells by its own closures" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let made : Array[Watch] = []
+  let stop = effect_scope(fn() {
+    let w = watch_events(fn(marked) { log.push(if marked { "m" } else { "c" }) })
+    w.read(fn() { s.get() }) |> ignore
+    made.push(w)
+  })
+  let w = made[0]
+  let wid = watch_live_id(w)
+  let o = g.watches[wid]
+  s.set(1)
+  we_check(log == ["m", "c"], "told while owned")
+  stop()
+  we_check(w.gone() && physical_equal(o.on_event, no_watch_event) && !o.use_event(), "owner let go: closure let go")
+  log.clear()
+  s.set(2)
+  we_check(log.is_empty(), "nothing told once let go")
+  let plain : Array[String] = []
+  let w2 = watch(fn() { plain.push("changed") })
+  we_check(watch_live_id(w2) == wid && !o.use_event() && !o.has_marked(), "made again as plain")
+  w2.read(fn() { s.get() }) |> ignore
+  s.set(3)
+  we_check(plain == ["changed"] && log.is_empty(), "the plain one tells by its own")
+  w2.stop()
+}
+
+test "watch events: a watch stopped by its own event as it is told lets go once, its slot free once" {
+  let s = signal(0)
+  let told = ref_new(0)
+  let holder : Array[Watch] = []
+  let w = watch_events(fn(marked) {
+    told.v = told.v + 1
+    if !marked {
+      holder[0].stop()
+    }
+  })
+  holder.push(w)
+  w.read(fn() { s.get() }) |> ignore
+  let free_before = g.free_watches.length()
+  s.set(1)
+  we_check(told.v == 2 && w.gone(), "told, stopped")
+  we_check(g.free_watches.length() == free_before + 1, "freed once")
+  s.set(2)
+  we_check(told.v == 2, "told nothing more")
+}

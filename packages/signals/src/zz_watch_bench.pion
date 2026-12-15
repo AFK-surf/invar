@@ -1,0 +1,49 @@
+// What a watch costs to make, tell and let go: 1k signals each followed by a watch told both of its changes and its
+// marks, by two closures (`watch` + `on_marked`) or one (`watch_events`), each set once, then all stopped.
+
+///|
+bench "signals 1k sig+watch" {
+  bench_loop {
+    let told = ref_new(0)
+    let sigs : Array[Signal[Int]] = Array::with_capacity(1000)
+    let ws : Array[Watch] = Array::with_capacity(1000)
+    for i in 0..<1000 {
+      let s = signal(i)
+      let w = watch(fn() { told.v = told.v + 1 })
+      w.on_marked(fn() { told.v = told.v + 2 })
+      w.read(fn() { s.get() }) |> ignore
+      sigs.push(s)
+      ws.push(w)
+    }
+    for i, s in sigs {
+      s.set(i + 1)
+    }
+    for w in ws {
+      w.stop()
+    }
+    black_box(told.v)
+  }
+}
+
+///|
+bench "signals 1k sig+watch_events" {
+  bench_loop {
+    let told = ref_new(0)
+    let sigs : Array[Signal[Int]] = Array::with_capacity(1000)
+    let ws : Array[Watch] = Array::with_capacity(1000)
+    for i in 0..<1000 {
+      let s = signal(i)
+      let w = watch_events(fn(marked) { told.v = told.v + (if marked { 2 } else { 1 }) })
+      w.read(fn() { s.get() }) |> ignore
+      sigs.push(s)
+      ws.push(w)
+    }
+    for i, s in sigs {
+      s.set(i + 1)
+    }
+    for w in ws {
+      w.stop()
+    }
+    black_box(told.v)
+  }
+}
