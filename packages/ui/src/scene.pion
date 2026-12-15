@@ -2128,16 +2128,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     has_word_cx = hwc
   }
   if text_runs.on && inst_owners.tree_painting_at < 0 {
-    keep_text_runs(tl, ox, oy, fn(line) {
-      // (TextLayout::line_count, line_w_of: one line kept in no array as wide as the words)
-      if tl.lines.line_start.is_empty() {
-        if line < 1 { words_line_dx(center_in, tl.w) } else { 0.0 }
-      } else if line < tl.lines.line_start.length() {
-        words_line_dx(center_in, tl.lines.line_w[line])
-      } else {
-        0.0
-      }
-    }, cy0, cy1)
+    keep_text_runs(tl, ox, oy, center_in, cy0, cy1)
   }
   if paint_phase.v == 1 && n >= paint_ahead_min_batch && !rec_whole.v && glyph_look.v is Option::None && paint_ahead_able() {
     // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
