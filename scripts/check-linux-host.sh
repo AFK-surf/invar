@@ -143,6 +143,8 @@ cleanup_bg() {
     wait "$PID_PARITY" 2>/dev/null || true
   fi
   if [ -n "${PID_GLES:-}" ] && [ "$GLES_WAITED" -eq 0 ]; then
+    # (a run given up stops gles_render_test's parts rather than waiting them out)
+    [ "$rc" -eq 0 ] || kill "$PID_GLES" 2>/dev/null || true
     wait "$PID_GLES" 2>/dev/null || true
   fi
   return "$rc"
@@ -159,8 +161,17 @@ if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
   PID_PARITY=$!
 fi
 
-# gles_render_test is the longest single-core llvmpipe test (~25-33s) and does not link against
-# libinvar_host_linux.a; start it before the 11-file archive build so cache misses overlap both.
+# gles_render_test is the longest single-core llvmpipe test and does not link against libinvar_host_linux.a; start it
+# before the 11-file archive build so cache misses overlap both. Built once, it runs as INVAR_GLES_TEST_SHARDS (3)
+# processes side by side (--part=k/N: every segment of it in exactly one), each llvmpipe on one thread: on 4 cores
+# one process took 92 s, three 34 s, the CPU seconds all told the same.
+GLES_SHARDS="${INVAR_GLES_TEST_SHARDS:-3}"
+case "$GLES_SHARDS" in
+  '' | *[!0-9]* | 0*)
+    echo "INVAR_GLES_TEST_SHARDS must be a whole number from 1: $GLES_SHARDS" >&2
+    exit 2
+    ;;
+esac
 if [ "$REUSE_OK" -ne 1 ]; then
   rm -rf "$TEST_OBJ_DIR"
   mkdir -p "$TEST_OBJ_DIR"
@@ -178,7 +189,64 @@ fi
       -Ipackages/host/compat -Ipackages/host/native $EPOXY_ZLIB_CFLAGS \
       -- $EPOXY_ZLIB_LIBS -lm
   fi
-  run_t env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$OUT_DIR/gles_render_test"
+  if [ "$BUILD_ONLY" = "1" ]; then
+    echo "  BUILT  (not run: --build-only) $OUT_DIR/gles_render_test (--part=1..$GLES_SHARDS/$GLES_SHARDS)"
+    exit 0
+  fi
+  GLES_RUN=(env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}"
+    "$OUT_DIR/gles_render_test")
+  # (a count of parts the program cannot make refused before any is started)
+  if ! "$OUT_DIR/gles_render_test" --list-parts="$GLES_SHARDS" > /dev/null; then
+    echo "ERROR: INVAR_GLES_TEST_SHARDS=$GLES_SHARDS: gles_render_test cannot run in that many parts" >&2
+    exit 2
+  fi
+  # Each part a process of its own (on a core of its own), a child of this shell: stopping it stops and reaps every
+  # one it started, those it has not yet noted too (jobs -p).
+  stop_shards() {
+    local p
+    for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done
+    wait 2>/dev/null || true
+  }
+  trap 'stop_shards; exit 130' INT TERM
+  declare -A SHARD_OF=()
+  S0=$SECONDS
+  for k in $(seq 1 "$GLES_SHARDS"); do
+    PART_ARGS=()
+    [ "$GLES_SHARDS" -eq 1 ] || PART_ARGS=(--part="$k/$GLES_SHARDS")
+    "${GLES_RUN[@]}" "${PART_ARGS[@]}" > "$TEST_LOG_DIR/gles_render_test.$k.log" 2>&1 &
+    SHARD_OF[$!]=$k
+  done
+  # (as each ends, its time: bash 5.1's wait -n -p; an older bash waits for them in turn)
+  SHARD_FAIL=0
+  while [ "${#SHARD_OF[@]}" -gt 0 ]; do
+    rc=0
+    if [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; then
+      DONE_PID=""
+      wait -n -p DONE_PID "${!SHARD_OF[@]}" || rc=$?
+    else
+      for DONE_PID in "${!SHARD_OF[@]}"; do break; done
+      wait "$DONE_PID" || rc=$?
+    fi
+    if [ -z "$DONE_PID" ] || [ -z "${SHARD_OF[$DONE_PID]:-}" ]; then
+      echo "ERROR: gles_render_test: lost track of its parts (wait rc=$rc)" >&2
+      SHARD_FAIL=1
+      break
+    fi
+    k="${SHARD_OF[$DONE_PID]}"
+    unset "SHARD_OF[$DONE_PID]"
+    T=$((SECONDS - S0))
+    echo "  [timing] gles_render_test ($k/$GLES_SHARDS): ${T}s rc=$rc" >> "$TEST_LOG_DIR/gles_render_test.$k.log"
+    [ "$rc" -eq 0 ] || SHARD_FAIL=1
+  done
+  trap - INT TERM
+  for k in $(seq 1 "$GLES_SHARDS"); do
+    [ "$GLES_SHARDS" -eq 1 ] || echo "  -- gles_render_test --part=$k/$GLES_SHARDS"
+    cat "$TEST_LOG_DIR/gles_render_test.$k.log"
+  done
+  if [ "$SHARD_FAIL" -ne 0 ]; then
+    echo "ERROR: gles_render_test failed" >&2
+    exit 1
+  fi
   echo "  [timing] gles_render_test: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
 PID_GLES=$!
