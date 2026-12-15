@@ -1,4 +1,5 @@
 import "collections"
+import "signals"
 import "utf16"
 import "text"
 import "view"
@@ -130,7 +131,7 @@ fn copied_between[T](parts : Array[T], picked : (T) -> Bool, words : (T) -> (Opt
 ///|
 /// What is picked with the pointer of the window's tree's words as HTML (copied_html), each paragraph's shape what the
 /// part showing it says (words_shaped) and its pieces its runs'; "" where none of it is shaped.
-fn picked_html() -> String {
+pub fn picked_html() -> String {
   if picked.all is Some((_, _, html)) {
     return html
   }
@@ -139,28 +140,66 @@ fn picked_html() -> String {
   let parts : Array[CopiedPart] = []
   for e in spans {
     let (k, s) = e
-    let v = match (view_app.v, picked_shown.get(k)) {
-      (Some(tree), Some((id, _, _))) => tree.view_of(id)
+    // (the node showing it now, only while it is still that paragraph in that scope and shows the words picked: a node
+    // updated in place or a row reused for other words of the same length gives none of its own, what was picked goes)
+    let live = match (view_app.v, picked_shown.get(k)) {
+      (Some(tree), Some((id, _, sc))) =>
+      match tree.view_of(id) {
+        Some(v) => {
+          let rs = v.runs_set_now().0
+          if !rs.is_empty() &&
+          v.lent(words_picks) == Some(sc) &&
+          signals::untracked(fn() { tree_key(v) }) == k &&
+          runs_words(rs) == s.text {
+            Some((v, rs))
+          } else {
+            None
+          }
+        }
+        None => None
+      }
       _ => None
     }
-    let shape = match v {
-      Some(v) =>
-      match collections::opt_map(v.lent(words_shapes), fn(f) { f() }) {
-        Some(sh) => Some(sh)
-        None => s.shape
+    let (shape, runs) = match live {
+      Some((v, rs)) => {
+        let shape = match collections::opt_map(v.lent(words_shapes), fn(f) { f() }) {
+          Some(sh) => Some(sh)
+          None => s.shape
+        }
+        (shape, rs)
       }
-      None => s.shape
-    }
-    let runs = match v {
-      Some(v) => {
-        let rs = v.runs_set_now().0
-        if rs.is_empty() { s.runs } else { rs }
-      }
-      None => s.runs
+      None => (s.shape, s.runs)
     }
     parts.push(CopiedPart::{ shape: shape, runs: runs, text: s.text, a: s.a, b: s.b })
   }
   copied_html(parts)
+}
+
+///|
+/// The words of runs `rs`, joined.
+fn runs_words(rs : Array[text::Run]) -> String {
+  let sb = StringBuilder()
+  for r in rs {
+    sb.write_string(r.text)
+  }
+  sb.to_string()
+}
+
+///|
+/// What is picked as HTML (picked_html) if the selection belongs to the scope covering window point `(x, y)` (or an old
+/// view), as picked_words_at says of its words; `""` if it belongs to a different visible scope.
+pub fn picked_html_at(x : Double, y : Double) -> String {
+  match picked.layer {
+    .TreeScope(_, within) => {
+      guard view_app.v is Some(tree) else { return "" }
+      if tree_in_scope(tree, within, x, y) {
+        picked_html()
+      } else {
+        ""
+      }
+    }
+    .OldLayer(_) => picked_html()
+  }
 }
 
 ///|
