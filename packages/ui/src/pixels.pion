@@ -18,8 +18,8 @@ pub enum ImagePixels {
 
 ///|
 /// What was read back of an image (pixels_for's): its pixels, its source, when it was last asked for (the frame, and
-/// the count of asks then: which was asked longest ago), how many bytes its pixels are; the long side asked for (its
-/// bucket), and whether it failed as no decode of that size could be made (not as the host could not read one back):
+/// the count of asks then: which was asked longest ago), how many bytes its pixels are; the target long side
+/// (image_want_px), and whether it failed as no decode of that size could be made (not as the host could not read one back):
 /// what a decode ready later may answer instead (pixels_clear_decode_failed).
 struct PixelsKept {
   pixels : ImagePixels
@@ -32,7 +32,7 @@ struct PixelsKept {
 }
 
 ///|
-/// Read back, by the long side asked for and the source ("BUCKET SRC").
+/// Read back, by the long side asked for and the source ("WANT SRC").
 // moved to 00_init_order.pion: pixels_read
 
 ///|
@@ -163,8 +163,8 @@ fn pixels_reset() -> Unit {
 }
 
 ///|
-/// The pixels of the image at `src` (a path, an http(s) URL, a key given to image_bytes) decoded to at most `px` on its
-/// long side (a larger original made smaller; a smaller one as it is): coming until it is decoded, a frame asked for
+/// The pixels of the image at `src` (a path, an http(s) URL, a key given to image_bytes) decoded at the tier for `px`
+/// on its long side (a larger original made smaller; a smaller one as it is): coming until it is decoded, a frame asked for
 /// as it is.
 pub fn Ctx::image_pixels(self : Ctx, src : String, px : Int) -> ImagePixels {
   pixels_for(src, px, self.frame_no, self.clock)
@@ -174,7 +174,7 @@ pub fn Ctx::image_pixels(self : Ctx, src : String, px : Int) -> ImagePixels {
 /// Ctx::image_pixels's, by whoever asks (image_entry_for's `used` and `at`): one decoder, one read back, for an old
 /// view's build and a node alike.
 fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
-  let want = bucket(px.to_double())
+  let want = image_want_px(src, px.to_double())
   let key = "\{want} \{src}"
   pixels_asks.v = pixels_asks.v + 1
   match pixels_read.get(key) {
@@ -229,7 +229,7 @@ fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
 }
 
 ///|
-/// The pixels of the image at `src` decoded to at most `px` on its long side (Ctx::image_pixels's), for node `v` of the
+/// The pixels of the image at `src` decoded at the tier for `px` on its long side (Ctx::image_pixels's), for node `v` of the
 /// window's tree, as it is made: its decode asked for then, at `v`'s moment (View::logic_at), as Ctx::image_pixels asks
 /// it (the same decoder, the same pixels read back once and kept). None while it is coming; then its pixels (or
 /// PixelsFailed: it did not decode, or cannot be read back here), set as what it waits on comes to hold: its decode to
@@ -237,7 +237,6 @@ fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
 /// (add_image). Nothing asked again till then. Read where `v` binds or reacts to it, followed. Another `px`, another
 /// decode, another value.
 pub fn tree_image_pixels(v : view::View, src : String, px : Int) -> () -> Option[ImagePixels] {
-  let want = bucket(px.to_double())
   let asked = fn() {
     match pixels_for(src, px, g().frame_no, v.logic_at()) {
       ImagePixels::PixelsComing => None
@@ -248,10 +247,13 @@ pub fn tree_image_pixels(v : view::View, src : String, px : Int) -> () -> Option
   let said = image_said(src)
   let bytes = said.bytes
   let decodes = said.decodes
-  let state = decode_state(src, want)
   // (asked again as what it waits on comes to hold or refreshes; keeps previous value during re-decode to avoid flicker,
   //  and propagates updated PixelsRead / PixelsFailed to every subscriber sharing pixels_read[key])
-  v.reacts(fn() { (bytes.get(), decodes.get(), state.get()) }, fn(_) {
+  v.reacts(fn() {
+    // Bytes arriving later can turn a bucketed request into an exact SVG size.
+    let st = decode_state(src, image_want_px(src, px.to_double())).get()
+    (bytes.get(), decodes.get(), st)
+  }, fn(_) {
     match asked() {
       Some(p) =>
       if got.untracked() != Some(p) {
