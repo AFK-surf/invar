@@ -1,0 +1,79 @@
+import "signals"
+import "view"
+
+// A host's frame paint solves a section-stacking list once for all of it (view::Tree::section_pass_begin round
+// Tree::sticks_drawn and the paint's walk), not again at each heading it places, asks the clip of or asks whether it
+// holds a displaced one.
+
+///|
+/// Whether a pass of the drawn is under way in the window's tree now.
+fn spp_in_pass() -> Bool {
+  match view_tree() {
+    Some(tr) => tr.section_pass_now() != 0
+    Option::None => false
+  }
+}
+
+test "section paint pass: a grouped list's paint reads its sections once" {
+  let keys : Array[Int] = []
+  for i in 0..<200 {
+    keys.push(i)
+  }
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  // (read in a paint's pass, and in all)
+  let edge_reads = signals::ref_new((0, 0))
+  let rows_reads = signals::ref_new((0, 0))
+  let count = fn(r : signals::Ref[(Int, Int)]) {
+    let (in_pass, all) = r.v
+    r.v = (if spp_in_pass() { in_pass + 1 } else { in_pass }, all + 1)
+  }
+  place.set_sections(fn(k) { k % 10 == 0 }, top_edge=fn() {
+    count(edge_reads)
+    48.0
+  }, bottom_edge=fn() {
+    count(edge_reads)
+    24.0
+  }, rows=fn() {
+    count(rows_reads)
+    (2, 1)
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(390.0).height(844.0)
+        p.scrolls_window(sc, fn() { keys }, fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            if k % 10 == 0 {
+              b.sticky_section()
+              b.height(32.0).ground(0xDDEEF5FFL)
+            } else {
+              b.height(56.0)
+            }
+            b.box(fn(inner : view::View) {
+              inner.height(20.0).words("row \{k}")
+            })
+          })
+        }, est=56.0, place=place, at_once=true)
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+  t.check_looks(false)
+  t.draw()
+  for x in [301.0, 977.3, 2210.0, 4113.7] {
+    sc.put(x)
+    t.draw()
+    let (r_in, r_all) = rows_reads.v
+    let (e_in, _) = edge_reads.v
+    t.draw()
+    let (r_in2, r_all2) = rows_reads.v
+    let (e_in2, _) = edge_reads.v
+    // (the paint's pass: the solve once, its rows and edges read once each, its clips' edges once each)
+    debug_assert(r_in2 - r_in == 1, "a paint read rows \{r_in2 - r_in} times at \{x}")
+    debug_assert(e_in2 - e_in <= 4 && e_in2 - e_in >= 2, "a paint read edges \{e_in2 - e_in} times at \{x}")
+    debug_assert(r_all2 - r_all < 30, "a frame read rows \{r_all2 - r_all} times at \{x}")
+  }
+  t.dispose()
+}

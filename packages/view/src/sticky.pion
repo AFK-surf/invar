@@ -233,9 +233,12 @@ fn Tree::section_slot_of(self : Tree, at : Int, stop_at_scroll? : Bool) -> Optio
     if !n.is_live() {
       return Option::None
     }
-    match collections::ordered_map_get_mapkey(self.section_slots, i) {
-      Some((gen, held_at, key)) if gen == n.gen() => return Some((i, held_at, key))
-      _ => ()
+    // (only a node marked a slot (paint_map_section_slot, set and cleared with each entry) looked up)
+    if n.paint_map_has(paint_map_section_slot) {
+      match collections::ordered_map_get_mapkey(self.section_slots, i) {
+        Some((gen, held_at, key)) if gen == n.gen() => return Some((i, held_at, key))
+        _ => ()
+      }
     }
     if stop_at_scroll && n.interact.motion.scroll_off is Some(_) {
       return Option::None

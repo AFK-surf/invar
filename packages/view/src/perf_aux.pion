@@ -147,6 +147,10 @@ struct PerfAux {
   mut target_last_from_near : Bool
   // nodes that have both words/runs and words_framed (padding or words_middle), lazily pruned on audit
   mut words_padded : Option[collections::OrderedMap[Int, Bool]]
+  // the pass of the drawn a section-stacking list's solve is kept for (Tree::section_pass_begin): `section_pass` the one
+  // now (0: none, each solve worked out anew), from `section_pass_seq`, never the same twice
+  mut section_pass_seq : Int
+  mut section_pass : Int
   // cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
   mut cleared : Bool
 }
@@ -223,6 +227,8 @@ fn perf_aux_new() -> PerfAux {
     target_scratch_busy: false,
     target_last_from_near: false,
     words_padded: Option::None,
+    section_pass_seq: 0,
+    section_pass: 0,
     cleared: false,
   }
 }
@@ -299,6 +305,40 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.target_scratch_busy = false
   self.target_last_from_near = false
   self.words_padded = Option::None
+  self.section_pass = 0
+}
+
+///|
+/// Begin a pass of the drawn that only reads (a host's frame paint): each section-stacking list's solve worked out once
+/// for all of it (`SectionWindowHost`'s walk cache), not again at each heading it places, each heading's clip asks for
+/// or Tree::sticks_drawn looks at, as long as no signal is set and nothing it was worked out from changes. Each begun
+/// gets a pass of its own (one begun inside another too), the one it was begun in given back as it ends. Where no list
+/// stacks sections: none begun, -1. Pair each with Tree::section_pass_end of what it gave; a walk not begun so (each
+/// `each_drawn_*` of a caller's own) keeps nothing, each solve worked out anew.
+pub fn Tree::section_pass_begin(self : Tree) -> Int {
+  if self.section_lists.is_empty() {
+    return -1
+  }
+  let aux = self.perf
+  let prev = aux.section_pass
+  let next = aux.section_pass_seq + 1
+  aux.section_pass_seq = if next > 0 { next } else { 1 }
+  aux.section_pass = aux.section_pass_seq
+  prev
+}
+
+///|
+/// End what Tree::section_pass_begin began (`prev`: what it gave), the pass it was begun in (none: 0) given back.
+pub fn Tree::section_pass_end(self : Tree, prev : Int) -> Unit {
+  if prev >= 0 {
+    self.perf.section_pass = prev
+  }
+}
+
+///|
+/// The pass of the drawn a section-stacking list's solve is kept for now (Tree::section_pass_begin; 0: none).
+pub fn Tree::section_pass_now(self : Tree) -> Int {
+  self.perf.section_pass
 }
 
 ///|

@@ -687,6 +687,122 @@ struct SectionWindowHost {
   sec_cache : signals::Ref[Option[(Int, Int, Bool, Double, Double, Double, Double, Double, Double, Int, Int, Double, Double, SectionSolved)]]
   hooks_attached : signals::Ref[Bool]
   chrome_v : signals::Ref[Option[View]]
+  // (the solve the pass of the drawn under way found (Tree::section_pass_begin), taken up again for each heading it
+  // places as long as nothing it was worked out from changed; and the edges its clip read in it)
+  walk_kept : signals::Ref[Option[SectionWalkKept]]
+  walk_edges : signals::Ref[Option[SectionWalkEdges]]
+}
+
+///|
+/// A list's section solve kept for one walk of the drawn (Tree::section_pass_now), with all it was worked out from that
+/// can change as the walk goes on: any signal set since (signals::sets_said), what is laid out, its keys, its sections
+/// said, where it is scrolled to, how tall it shows, the clock and the moment of logic, and the grid.
+struct SectionWalkKept {
+  pass : Int
+  sets : Int
+  lrev : Int
+  krev : Int
+  srev : Int
+  x : Double
+  vh : Double
+  clock : Double
+  logic : Double
+  grid : Double
+  solved : SectionSolved
+}
+
+///|
+/// A list's section clip edges (`top_edge`, `bottom_edge`, at least 0) kept for one walk of the drawn.
+struct SectionWalkEdges {
+  pass : Int
+  sets : Int
+  srev : Int
+  top : Double
+  bottom : Double
+}
+
+///|
+fn SectionWindowHost::srev_now(self : SectionWindowHost) -> Int {
+  self.place_at.sections_rev + self.sec_config_rev.v
+}
+
+///|
+/// The section solve of the list as the walk of the drawn under way places it (`x`: where it is scrolled to, `vh`: how
+/// tall it shows), the one kept for that walk where nothing it was worked out from changed since (none kept outside a
+/// walk: each worked out anew, as anything it reads may have changed).
+fn SectionWindowHost::solve_in_pass(self : SectionWindowHost, x : Double, vh : Double) -> SectionSolved {
+  let tree = self.list.tree
+  let pass = tree.section_pass_now()
+  let g = if tree.rows_grid > 0.0 { tree.rows_grid } else { tree.pixel_grid }
+  if pass != 0 {
+    match self.walk_kept.v {
+      Some(k) if k.pass == pass &&
+      k.sets == signals::sets_said() &&
+      k.lrev == self.laid_rev.v &&
+      k.krev == self.keys_rev.v &&
+      k.srev == self.srev_now() &&
+      k.x == x &&
+      k.vh == vh &&
+      k.clock == tree.clock.untracked() &&
+      k.logic == tree.logic_said() &&
+      k.grid == g &&
+      self.kept_solve_is(k.solved) => return k.solved
+      _ => ()
+    }
+  }
+  // (kept only where no signal was set as it was worked out: one set by what it read read again at the next ask)
+  let sets = signals::sets_said()
+  let all = (self.places_of.v)((self.laid_untracked)())
+  let solved = self.solve_now(all, x, vh)
+  if pass != 0 && signals::sets_said() == sets {
+    self.walk_kept.v = Some(SectionWalkKept::{
+      pass: pass,
+      sets: sets,
+      lrev: self.laid_rev.v,
+      krev: self.keys_rev.v,
+      srev: self.srev_now(),
+      x: x,
+      vh: vh,
+      clock: tree.clock.untracked(),
+      logic: tree.logic_said(),
+      grid: g,
+      solved: solved,
+    })
+  }
+  solved
+}
+
+///|
+/// Whether `solved` is still the solve the list keeps (`sec_cache`): none kept, or another, where anything let it go
+/// (what it is laid out from, its sections or their members changed) since.
+fn SectionWindowHost::kept_solve_is(self : SectionWindowHost, solved : SectionSolved) -> Bool {
+  match self.sec_cache.v {
+    Some((_, _, _, _, _, _, _, _, _, _, _, _, _, kept)) => physical_equal(kept, solved)
+    Option::None => false
+  }
+}
+
+///|
+/// The section clip edges `(top_edge, bottom_edge)`, each at least 0, as `sec` says them now: read once for the walk of
+/// the drawn under way where no signal was set and no sections said since.
+fn SectionWindowHost::edges_in_pass(self : SectionWindowHost, sec : SectionConfig) -> (Double, Double) {
+  let pass = self.list.tree.section_pass_now()
+  let srev = self.srev_now()
+  if pass != 0 {
+    match self.walk_edges.v {
+      Some(e) if e.pass == pass && e.sets == signals::sets_said() && e.srev == srev => return (e.top, e.bottom)
+      _ => ()
+    }
+  }
+  let sets = signals::sets_said()
+  let prev = signals::start_untracked()
+  let te = dmax(0.0, (sec.top_edge)())
+  let be = dmax(0.0, (sec.bottom_edge)())
+  signals::end_untracked(prev)
+  if pass != 0 && signals::sets_said() == sets {
+    self.walk_edges.v = Some(SectionWalkEdges::{ pass: pass, sets: sets, srev: srev, top: te, bottom: be })
+  }
+  (te, be)
 }
 
 ///|
@@ -715,9 +831,10 @@ fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -
   let n = all.length()
   let heads : Array[Int] = []
   self.sec_head_set.clear()
+  let prev = signals::start_untracked()
   for i in 0..<n {
     let k = all.key(i)
-    if signals::untracked(fn() { (sec.head)(k) }) {
+    if (sec.head)(k) {
       heads.push(i)
       self.sec_head_set.set(k, true)
     }
@@ -726,12 +843,13 @@ fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -
   if !heads.is_empty() {
     let last_sec_idx = heads[heads.length() - 1]
     for t in (last_sec_idx + 1)..<n {
-      if signals::untracked(fn() { (sec.tail)(all.key(t)) }) {
+      if (sec.tail)(all.key(t)) {
         tail_idx = t
         break
       }
     }
   }
+  signals::end_untracked(prev)
   self.sec_index_cache.v = Some((krev, srev, heads, tail_idx))
   (heads, tail_idx)
 }
@@ -739,16 +857,23 @@ fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -
 ///|
 fn SectionWindowHost::solve_now(self : SectionWindowHost, all : Places[Int], x : Double, vh : Double) -> SectionSolved {
   guard self.place_at.sections is Some(sec) else { return SectionSolved::empty(0.0, 0.0) }
-  let (te, be, part_1) = signals::untracked(fn() { ((sec.top_edge)(), (sec.bottom_edge)(), (sec.rows)()) }); let (tc, bc) = part_1
+  let prev = signals::start_untracked()
+  let te = (sec.top_edge)()
+  let be = (sec.bottom_edge)()
+  let (tc, bc) = (sec.rows)()
+  signals::end_untracked(prev)
   let off = self.sec_off(all, vh)
   let lrev = self.laid_rev.v
   let srev = self.place_at.sections_rev + self.sec_config_rev.v
   let static_places = all.froms.is_empty() && all.tail_spans.is_empty()
   let tree = self.list.tree
-  let (drawn_t, logic_t) = if static_places {
-    (-1.0, -1.0)
-  } else {
-    signals::untracked(fn() { (tree.drawn_said(), tree.logic_said()) })
+  let mut drawn_t = -1.0
+  let mut logic_t = -1.0
+  if !static_places {
+    let prev_t = signals::start_untracked()
+    drawn_t = tree.drawn_said()
+    logic_t = tree.logic_said()
+    signals::end_untracked(prev_t)
   }
   let g = if tree.rows_grid > 0.0 { tree.rows_grid } else { tree.pixel_grid }
   match self.sec_cache.v {
@@ -839,7 +964,9 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
   let tree = self.list.tree
   let stacking = match self.place_at.sections {
     Some(sec) => {
-      let (tc, bc) = signals::untracked(sec.rows)
+      let prev = signals::start_untracked()
+      let (tc, bc) = (sec.rows)()
+      signals::end_untracked(prev)
       tc > 0 || bc > 0
     }
     Option::None => false
@@ -898,10 +1025,9 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
       }
     }
     let solve_for_walk = fn() {
-      let all = (self.places_of.v)((self.laid_untracked)())
       let vh = list_vh_now()
       let x = -tree.scroll_off_y_now(tree.nodes[held_at])
-      (self.solve_now(all, x, vh), vh)
+      (self.solve_in_pass(x, vh), vh)
     }
     tree.section_lists.set(held_at, SectionListHooks::{
       dy_of: fn(k, oy) {
@@ -945,8 +1071,7 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
         guard self.place_at.sections is Some(sec) else { return Option::None }
         let (lx, ly, _, ls) = tree.projected(list_at, drawn=true)
         let ln = tree.nodes[list_at]
-        let te = dmax(0.0, signals::untracked(sec.top_edge))
-        let be = dmax(0.0, signals::untracked(sec.bottom_edge))
+        let (te, be) = self.edges_in_pass(sec)
         let g = if tree.rows_grid > 0.0 { tree.rows_grid } else { tree.pixel_grid }
         let te_q = if g > 0.0 { (te * g).round() / g } else { te }
         let bot_y = dmax(te, ln.lh - be)
