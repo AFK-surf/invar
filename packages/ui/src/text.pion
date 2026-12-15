@@ -76,8 +76,11 @@ fn KeptTextLay::set_ahead(self : KeptTextLay, ox : Double, zoomed : Bool, moves 
 ///|
 /// What few shapes have: a paragraph's levels where it reads right to left, its line breaks once computed, and where
 /// its glyphs are placed or spaced otherwise than by their advances (see Shaped). Most shapes share
-/// default_shaped_extra, never written: Shaped::breaks gives a shape its own before it keeps its line breaks.
+/// no_shaped_extra, never written. A shape gets its own before keeping breaks or a second layout.
 struct ShapedExtra {
+  starts_raw : Array[Int]
+  lens_raw : Array[Int]
+  mut lays_more : Array[KeptTextLay]
   // half its letter spacing: where each cluster's piece is drawn from its cell's start (shape's `spacing`)
   pad : Double
   bidi : Option[text::Bidi]
@@ -144,31 +147,46 @@ let shaped_has_nl : Int = 8
 /// The clusters of a string: where each starts and how long it is (UTF-16 units; both left empty where each is one
 /// unit, the k-th at offset k: shaped_unit), its advance, its glyph's key, its first UTF-16 unit (`cu`; left empty
 /// where it is the string's ASCII byte at that offset), and the layouts made of it (most recently used first: its
-/// slot of TextCache's lay0 columns, `lay0_id`, -1 for none; then `lays_more`). Thirteen words, one 128 B slab with its
+/// slot of TextCache's lay0 columns, `lay0_id`, -1 for none; then `lays_more`). Seven words, one 80 B slab with its
 /// header: its length and flags in one (`len_flags`), and its advances added up in order once asked for (`one_w`:
 /// Shaped::one_line_w).
 pub struct Shaped {
   priv text : String
-  priv starts_raw : Array[Int]
-  priv lens_raw : Array[Int]
   priv adv : Array[Double]
+  // n = adv.length(). Glyph keys in [0,n), then first UTF-16 units in [n,2n) unless the ASCII bytes suffice.
   priv keys : Array[Int]
-  priv cu_raw : Array[Int]
   priv mut extra : ShapedExtra
-  priv mut lay0_id : Int
-  // (TextCache's lay0s, reached without reading TextCache)
-  priv lay0s : Lay0Table
-  priv mut lays_more : Array[KeptTextLay]
+  // Signed slot (-1 if none) in the low half, last frame used in the high half.
+  priv mut lay0_used : Int64
   // (len in the high half; flags in bits 0..3; above them how its glyphs were drawn ahead with no layout kept:
   // Shaped::ahead_made, ahead_still)
   priv mut len_flags : Int64
-  priv mut used : Int
   // (Shaped::one_line_w's: -2.0 not added up yet, -1.0 an advance below 0 or not a number)
   priv mut one_w : Double
 }
 
 ///|
 let shaped_lo32 : Int64 = 0xFFFFFFFFL
+
+///|
+fn Shaped::lay0_id(self : Shaped) -> Int {
+  self.lay0_used.to_int()
+}
+
+///|
+fn Shaped::used(self : Shaped) -> Int {
+  (self.lay0_used >> 32).to_int()
+}
+
+///|
+fn Shaped::set_lay0(self : Shaped, id : Int) -> Unit {
+  self.lay0_used = (self.lay0_used & shaped_lo32.lnot()) | (id.to_int64() & shaped_lo32)
+}
+
+///|
+fn Shaped::set_used(self : Shaped, frame : Int) -> Unit {
+  self.lay0_used = (frame.to_int64() << 32) | (self.lay0_used & shaped_lo32)
+}
 
 ///|
 /// How many UTF-16 units its words are.
@@ -237,25 +255,26 @@ fn Shaped::set_ahead(self : Shaped, known : Bool, zoomed : Bool) -> Unit {
 ///|
 /// How many clusters.
 fn Shaped::count(self : Shaped) -> Int {
-  self.keys.length()
+  self.adv.length()
 }
 
 ///|
 /// Where cluster `c` starts (UTF-16 offset).
 fn Shaped::start_at(self : Shaped, c : Int) -> Int {
-  if self.starts_raw.is_empty() { c } else { self.starts_raw[c] }
+  if self.extra.starts_raw.is_empty() { c } else { self.extra.starts_raw[c] }
 }
 
 ///|
 /// How many UTF-16 units cluster `c` is.
 fn Shaped::len_at(self : Shaped, c : Int) -> Int {
-  if self.lens_raw.is_empty() { 1 } else { self.lens_raw[c] }
+  if self.extra.lens_raw.is_empty() { 1 } else { self.extra.lens_raw[c] }
 }
 
 ///|
 /// Cluster `c`'s first UTF-16 unit.
 fn Shaped::cu_at(self : Shaped, c : Int) -> Int {
-  if self.cu_raw.is_empty() { self.text.code_unit_at(c) } else { self.cu_raw[c] }
+  let n = self.adv.length()
+  if self.keys.length() == n { self.text.code_unit_at(c) } else { self.keys[n + c] }
 }
 
 ///|
@@ -288,10 +307,10 @@ fn Shaped::bidi(self : Shaped) -> Option[text::Bidi] {
 ///|
 /// Where each cluster starts, an array of its own where the shape keeps none (shaped_unit).
 fn Shaped::starts_all(self : Shaped) -> Array[Int] {
-  if !self.starts_raw.is_empty() || self.keys.is_empty() {
-    return self.starts_raw
+  if !self.extra.starts_raw.is_empty() || self.adv.is_empty() {
+    return self.extra.starts_raw
   }
-  let n = self.keys.length()
+  let n = self.adv.length()
   let a = Array::with_capacity(n)
   for c in 0..<n {
     a.push(c)
@@ -302,22 +321,34 @@ fn Shaped::starts_all(self : Shaped) -> Array[Int] {
 ///|
 /// How long each cluster is, an array of its own where the shape keeps none (shaped_unit).
 fn Shaped::lens_all(self : Shaped) -> Array[Int] {
-  if !self.lens_raw.is_empty() || self.keys.is_empty() {
-    return self.lens_raw
+  if !self.extra.lens_raw.is_empty() || self.adv.is_empty() {
+    return self.extra.lens_raw
   }
-  Array::make(self.keys.length(), 1)
+  Array::make(self.adv.length(), 1)
 }
 
 ///|
-/// Each cluster's first UTF-16 unit, an array of its own where the shape keeps none.
-fn Shaped::cu_all(self : Shaped) -> Array[Int] {
-  if !self.cu_raw.is_empty() || self.keys.is_empty() {
-    return self.cu_raw
+/// The glyph keys alone, for consumers that iterate the whole array.
+fn Shaped::keys_all(self : Shaped) -> Array[Int] {
+  let n = self.count()
+  if self.keys.length() == n {
+    return self.keys
   }
-  let n = self.keys.length()
-  let a = Array::with_capacity(n)
+  let a = Array::make(n, 0)
   for c in 0..<n {
-    a.push(self.text.code_unit_at(c))
+    a[c] = self.keys[c]
+  }
+  a
+}
+
+///|
+/// Each cluster's first UTF-16 unit, for bidi and selection.
+fn Shaped::cu_all(self : Shaped) -> Array[Int] {
+  let n = self.count()
+  let a = Array::make(n, 0)
+  let ascii = self.keys.length() == n
+  for c in 0..<n {
+    a[c] = if ascii { self.text.code_unit_at(c) } else { self.keys[n + c] }
   }
   a
 }
@@ -341,33 +372,33 @@ fn Shaped::lead_at(self : Shaped, c : Int) -> Double {
 ///|
 /// How many layouts are kept on it.
 fn Shaped::lay_count(self : Shaped) -> Int {
-  if self.lay0_id < 0 { 0 } else { 1 + self.lays_more.length() }
+  if self.lay0_id() < 0 { 0 } else { 1 + self.extra.lays_more.length() }
 }
 
 ///|
 /// The `i`-th layout kept on it, most recently used first (the first read out of its slot).
 fn Shaped::lay_at(self : Shaped, i : Int) -> KeptTextLay {
   if i == 0 {
-    let id = self.lay0_id
+    let id = self.lay0_id()
     if id < 0 {
       panic("no layout kept")
     }
-    let c = self.lay0s
+    let c = text_cache.lay0s
     let e = c.lay0[id]
     return KeptTextLay::{ max_w: e.max_w, line: e.line, lay: c.tl[id], ahead_ox: e.ahead_ox, flags: e.flags }
   }
-  self.lays_more[i - 1]
+  self.extra.lays_more[i - 1]
 }
 
 ///|
 /// `k` put in its slot (one taken for it where it has none), the layout it keeps first.
 fn Shaped::lay0_put(self : Shaped, k : KeptTextLay) -> Unit {
-  let c = self.lay0s
+  let c = text_cache.lay0s
   let e = Lay0::{ max_w: k.max_w, line: k.line, w: k.lay.w, ahead_ox: k.ahead_ox, flags: k.flags }
-  let mut id = self.lay0_id
+  let mut id = self.lay0_id()
   if id < 0 {
     if c.free.is_empty() {
-      self.lay0_id = c.tl.length()
+      self.set_lay0(c.tl.length())
       c.lay0.push(e)
       c.tl.push(k.lay)
       return
@@ -376,7 +407,7 @@ fn Shaped::lay0_put(self : Shaped, k : KeptTextLay) -> Unit {
       Some(f) => f
       Option::None => 0
     }
-    self.lay0_id = id
+    self.set_lay0(id)
   }
   c.lay0[id] = e
   c.tl[id] = k.lay
@@ -389,23 +420,27 @@ fn Shaped::lay_touch(self : Shaped, i : Int) -> Unit {
     return
   }
   let first = self.lay_at(0)
-  let k = collections::arr_remove(self.lays_more, i - 1)
-  collections::arr_insert(self.lays_more, 0, first)
+  let k = collections::arr_remove(self.extra.lays_more, i - 1)
+  collections::arr_insert(self.extra.lays_more, 0, first)
   self.lay0_put(k)
 }
 
 ///|
 /// `k` kept on it, the most recently used, the least recently used let go past three.
 fn Shaped::lay_keep(self : Shaped, k : KeptTextLay) -> Unit {
-  if self.lay0_id >= 0 {
+  if self.lay0_id() >= 0 {
     let first = self.lay_at(0)
-    if physical_equal(self.lays_more, empty_kept_lays) {
-      self.lays_more = Array::with_capacity(2)
+    if physical_equal(self.extra.lays_more, empty_kept_lays) {
+      if physical_equal(self.extra, no_shaped_extra) {
+        self.extra = ShapedExtra::{ ..no_shaped_extra, lays_more: Array::with_capacity(2) }
+      } else {
+        self.extra.lays_more = Array::with_capacity(2)
+      }
     }
-    if self.lays_more.length() == 2 {
-      self.lays_more.pop() |> ignore
+    if self.extra.lays_more.length() == 2 {
+      self.extra.lays_more.pop()
     }
-    collections::arr_insert(self.lays_more, 0, first)
+    collections::arr_insert(self.extra.lays_more, 0, first)
   }
   self.lay0_put(k)
 }
@@ -454,7 +489,10 @@ let no_shaped_inl : ShapedInl = ShapedInl::{ draw: [], drawings: [], strokes: []
 // invar-process-global: immutable shared empty sentinel
 let empty_kept_lays : Array[KeptTextLay] = []
 // invar-process-global: immutable shared empty sentinel
-let default_shaped_extra : ShapedExtra = ShapedExtra::{
+let no_shaped_extra : ShapedExtra = ShapedExtra::{
+  starts_raw: empty_shape_ints,
+  lens_raw: empty_shape_ints,
+  lays_more: empty_kept_lays,
   pad: 0.0,
   bidi: Option::None,
   brk: empty_shape_ints,
@@ -463,22 +501,14 @@ let default_shaped_extra : ShapedExtra = ShapedExtra::{
   lead: empty_shape_doubles,
   inl: no_shaped_inl,
 }
-// invar-process-global: immutable shared empty sentinel (empty_shaped's, never written: it keeps no layout)
-let no_lay0s : Lay0Table = Lay0Table::{ lay0: [], tl: [], free: [] }
 // invar-process-global: immutable shared empty sentinel
 let empty_shaped : Shaped = Shaped::{
   text: "",
-  starts_raw: empty_shape_ints,
-  lens_raw: empty_shape_ints,
   adv: empty_shape_doubles,
   keys: empty_shape_ints,
-  cu_raw: empty_shape_ints,
-  extra: default_shaped_extra,
-  lay0_id: -1,
-  lays_more: empty_kept_lays,
-  lay0s: no_lay0s,
+  extra: no_shaped_extra,
+  lay0_used: shaped_lo32,
   len_flags: 0L,
-  used: 0,
   one_w: 0.0,
 }
 // invar-process-global: immutable shared empty sentinel (what a let go slot of TextCache's lay0 columns holds)
@@ -516,17 +546,17 @@ fn sparse_put(a : Array[Double], c : Int, v : Double) -> Unit {
 ///|
 /// Release the backing slots too. Each cached layout refers to this shape.
 fn Shaped::clear_lays(self : Shaped) -> Unit {
-  let id = self.lay0_id
+  let id = self.lay0_id()
   if id >= 0 {
     // (its slot let go of what it kept, and free for another shape's)
-    let c = self.lay0s
+    let c = text_cache.lay0s
     c.tl[id] = empty_text_layout
     c.free.push(id)
-    self.lay0_id = -1
+    self.set_lay0(-1)
   }
-  if !physical_equal(self.lays_more, empty_kept_lays) {
-    self.lays_more.clear()
-    self.lays_more = empty_kept_lays
+  if !physical_equal(self.extra.lays_more, empty_kept_lays) {
+    self.extra.lays_more.clear()
+    self.extra.lays_more = empty_kept_lays
   }
   // (and how its glyphs were drawn ahead with none kept)
   if (self.len_flags & shaped_ahead_made) != 0L {
@@ -801,7 +831,7 @@ struct TextCache {
   mut too_much_sig : Int64
   mut last_sig : Int64
   mut sig_stable : Bool
-  // each shape's most recently used layout (Shaped::lay0_id: its slot; Shaped::lay0s, this)
+  // each shape's most recently used layout (Shaped::lay0_id: its slot)
   lay0s : Lay0Table
   buf : FixedArray[Double]
   mut part_buf : Option[FixedArray[Double]]
@@ -1291,20 +1321,20 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
     return Option::None
   }
   let big = shape(text, size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override)
-  if big.keys.length() != s.keys.length() {
+  if big.count() != s.count() {
     return Option::None
   }
   // (each mirrored character as `s`'s paragraph reads it, L4: its levels, not those of the words shaped again here)
   match s.bidi() {
     Some(bd) => {
-      let keys = big.keys.copy()
+      let keys = if big.keys.length() == big.count() { big.keys.copy() } else { big.keys_all() }
       bidi_mirror_keys(text, bd, s.starts_all(), s.lens_all(), keys, fn(_, c) {
         let one = shape(c.unsafe_to_char().to_string(), size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override)
-        if one.keys.length() == 1 { one.keys[0] } else { -1 }
+        if one.count() == 1 { one.keys[0] } else { -1 }
       })
       Some(keys)
     }
-    Option::None => Some(big.keys)
+    Option::None => Some(big.keys_all())
   }
 }
 
@@ -1736,9 +1766,9 @@ fn shapes_thin() -> Unit {
   let mut newest = -1
   for f in text_cache.fonts {
     { let iter_4 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_4.next)() { Some((_, s)) => {
-      if s.used < now {
-        oldest = imin(oldest, s.used)
-        newest = imax(newest, s.used)
+      if s.used() < now {
+        oldest = imin(oldest, s.used())
+        newest = imax(newest, s.used())
       }
     }, None => break } } }
   }
@@ -1750,7 +1780,7 @@ fn shapes_thin() -> Unit {
   for f in text_cache.fonts {
     let gone : Array[String] = []
     { let iter_5 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_5.next)() { Some((t, s)) => {
-      if s.used <= cut {
+      if s.used() <= cut {
         s.clear_lays()
         gone.push(t)
       }
@@ -2576,7 +2606,7 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
   let brk = Array::make(n, 0)
   if n > 1 {
     let b = text::line_breaks(text)
-    let starts = self.starts_raw
+    let starts = self.extra.starts_raw
     let unit = starts.is_empty()
     for k in 1..<n {
       brk[k] = b[if unit { k } else { starts[k] }]
@@ -2591,9 +2621,9 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
       }
     }
   }
-  // (default_shaped_extra is every other shape's too, never written: this one's own first)
-  if physical_equal(extra, default_shaped_extra) {
-    self.extra = ShapedExtra::{ pad: extra.pad, bidi: extra.bidi, brk: brk, shift: extra.shift, trail: extra.trail, lead: extra.lead, inl: extra.inl }
+  // (no_shaped_extra is every other shape's too, never written: this one's own first)
+  if physical_equal(extra, no_shaped_extra) {
+    self.extra = ShapedExtra::{ ..extra, brk: brk }
   } else {
     extra.brk = brk
   }
@@ -2858,7 +2888,7 @@ fn ascii_units(text : String, k : Int, m : Int) -> Array[Int] {
 ///|
 /// A shape of `text` kept as compactly as what it holds lets it be: no `starts` or `lens` where each cluster is one
 /// UTF-16 unit, the k-th at offset k, left to right (shaped_unit); no `cu` where those units are the text's ASCII bytes;
-/// default_shaped_extra where it has no levels, line breaks, glyph shifts or spacing of its own.
+/// no_shaped_extra where it has no levels, line breaks, glyph shifts or spacing of its own.
 fn shaped_make(
   text : String,
   starts : Array[Int],
@@ -2878,11 +2908,11 @@ fn shaped_make(
   has_nl : Bool,
   inl~ : ShapedInl = no_shaped_inl,
 ) -> Shaped {
-  let n = keys.length()
+  let n = adv.length()
   // (`starts` and `lens` not made: each cluster one unit, the k-th at offset k; `cu` not made: and each one's unit the
   // words' ASCII byte there; as shape() leaves them)
   let unit_given = starts.is_empty() && n > 0
-  let ascii_given = cu.is_empty() && n > 0
+  let ascii_given = cu.is_empty() && keys.length() == n && n > 0
   // (right to left, its clusters' places kept as they are: every path that reorders them reads the arrays)
   let mut unit = unit_given || (bd is Option::None && n == len)
   if unit && !unit_given {
@@ -2894,7 +2924,7 @@ fn shaped_make(
     }
   }
   // (as many UTF-8 bytes as UTF-16 units: all ASCII, each cluster's unit its byte)
-  let mut ascii = ascii_given || (unit && n == text.length())
+  let mut ascii = ascii_given || (unit && n == text.length() && keys.length() == n)
   if ascii && !ascii_given {
     for k in 0..<n {
       if cu[k] != text.code_unit_at(k) {
@@ -2903,17 +2933,27 @@ fn shaped_make(
       }
     }
   }
-  // (no letter spacing: a pad of +0.0, bit for bit, as default_shaped_extra's)
-  let extra = if pad.reinterpret_as_int64() == 0L &&
+  // Simple non-ASCII words already have their units in the tail. Merged and inline clusters are
+  // built in separate arrays until their final count is known.
+  if !ascii && keys.length() == n {
+    keys.extend(cu)
+  }
+  // (no letter spacing: a pad of +0.0, bit for bit, as no_shaped_extra's)
+  let extra = if unit && pad.reinterpret_as_int64() == 0L &&
   bd is Option::None &&
   brk.is_empty() &&
   shift.is_empty() &&
   trail.is_empty() &&
   lead.is_empty() &&
   physical_equal(inl, no_shaped_inl) {
-    default_shaped_extra
+    no_shaped_extra
   } else {
-    ShapedExtra::{ pad: pad, bidi: bd, brk: brk, shift: shift, trail: trail, lead: lead, inl: inl }
+    ShapedExtra::{
+      starts_raw: if unit { empty_shape_ints } else { starts },
+      lens_raw: if unit { empty_shape_ints } else { lens },
+      lays_more: empty_kept_lays,
+      pad: pad, bidi: bd, brk: brk, shift: shift, trail: trail, lead: lead, inl: inl,
+    }
   }
   let flags = (if simple { shaped_simple } else { 0 }) |
   (if has_cjk { shaped_has_cjk } else { 0 }) |
@@ -2921,17 +2961,11 @@ fn shaped_make(
   (if has_nl { shaped_has_nl } else { 0 })
   Shaped::{
     text: text,
-    starts_raw: if unit { empty_shape_ints } else { starts },
-    lens_raw: if unit { empty_shape_ints } else { lens },
     adv: adv,
     keys: keys,
-    cu_raw: if ascii { empty_shape_ints } else { cu },
     extra: extra,
-    lay0_id: -1,
-    lays_more: empty_kept_lays,
-    lay0s: text_cache.lay0s,
+    lay0_used: (text_cache.frame.to_int64() << 32) | shaped_lo32,
     len_flags: (len.to_int64() << 32) | (flags.to_int64() & shaped_lo32),
-    used: text_cache.frame,
     one_w: -2.0,
   }
 }
@@ -2968,7 +3002,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
   let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl)
   match shapes.get(text) {
     Some(s) => {
-      s.used = text_cache.frame
+      s.set_used(text_cache.frame)
       s
     }
     Option::None => shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale)
@@ -3145,19 +3179,19 @@ fn shape_made(
                 if text_cache.seg_shaped > seg_shapes_most {
                   seg_shapes_thin()
                 }
-                let c_starts : Array[Int] = Array::with_capacity(sm)
-                let c_lens : Array[Int] = Array::with_capacity(sm)
-                let c_adv : Array[Double] = Array::with_capacity(sm)
-                let c_keys : Array[Int] = Array::with_capacity(sm)
+                let c_starts = Array::make(sm, 0)
+                let c_lens = Array::make(sm, 0)
+                let c_adv = Array::make(sm, 0.0)
+                let c_keys = Array::make(sm, 0)
                 for j in 0..<sm {
                   let st = seg_buf[j * 4].to_int()
                   let ln = seg_buf[j * 4 + 1].to_int()
                   let ad = seg_buf[j * 4 + 2]
                   let ky = seg_buf[j * 4 + 3].to_int()
-                  c_starts.push(st)
-                  c_lens.push(ln)
-                  c_adv.push(ad)
-                  c_keys.push(ky)
+                  c_starts[j] = st
+                  c_lens[j] = ln
+                  c_adv[j] = ad
+                  c_keys[j] = ky
                   if k < cap {
                     out[k * 4] = (st + sa).to_double()
                     out[k * 4 + 1] = ln.to_double()
@@ -3252,8 +3286,11 @@ fn shape_made(
   let mut ascii_cu = false
   let mut starts : Array[Int] = empty_shape_ints
   let mut lens : Array[Int] = empty_shape_ints
-  let adv : Array[Double] = Array::with_capacity(m)
-  let keys : Array[Int] = Array::with_capacity(m)
+  // For simple words the host gives the final cluster indices. Remember the first ligature
+  // continuation as the keys are copied, so ordinary words need no second scan.
+  let mut first_ligature = if simple { m } else { 0 }
+  let adv = if simple { Array::make(m, 0.0) } else { Array::with_capacity(m) }
+  let mut keys : Array[Int] = empty_shape_ints
   let mut cu : Array[Int] = empty_shape_ints
   let cjk_flags : Array[Bool] = if has_cjk_flags { Array::with_capacity(m) } else { empty_shape_bools }
   if simple {
@@ -3272,23 +3309,25 @@ fn shape_made(
       starts = Array::with_capacity(m)
       lens = Array::with_capacity(m)
     }
-    if !ascii_cu {
-      cu = Array::with_capacity(m)
-    }
+    keys = Array::make(if ascii_cu { m } else { 2 * m }, 0)
     for i in 0..<m {
       let st = out[i * 4].to_int()
       if !unit {
         starts.push(st)
         lens.push(out[i * 4 + 1].to_int())
       }
-      adv.push(out[i * 4 + 2])
-      keys.push(out[i * 4 + 3].to_int())
+      adv[i] = out[i * 4 + 2]
+      let key = out[i * 4 + 3].to_int()
+      keys[i] = key
+      if key == -2 && i < first_ligature {
+        first_ligature = i
+      }
       if !ascii_cu {
-        cu.push(if all_ascii {
+        keys[m + i] = if all_ascii {
           if st < u16_len { text.code_unit_at(st) } else { 0 }
         } else {
           u16_unit_at(text, st, u16_len, mut p8, mut p16)
-        })
+        }
       }
       if has_cjk_flags {
         cjk_flags.push(out_cjk[i])
@@ -3298,6 +3337,7 @@ fn shape_made(
     starts = Array::with_capacity(m)
     lens = Array::with_capacity(m)
     cu = Array::with_capacity(m)
+    keys = Array::with_capacity(m)
     let key_for = fn(sub : String, is_c : Bool) -> Int {
       if is_c {
         h_text_key(sub, cjk_size, cjk_weight, cjk_style)
@@ -3313,6 +3353,7 @@ fn shape_made(
     starts = Array::with_capacity(m)
     lens = Array::with_capacity(m)
     cu = Array::with_capacity(m)
+    keys = Array::with_capacity(m)
     let key_for = fn(sub : String, is_c : Bool) -> Int {
       if is_c {
         h_text_key(sub, cjk_size, cjk_weight, cjk_style)
@@ -3376,22 +3417,22 @@ fn shape_made(
   }
   // ligatures: a cluster the shaper drew as part of the one before it (-2 from the host) has that one's piece
   // drawn over it; the piece, the whole ligature, is the first's, the advance shared out evenly
-  let mut c = 0
-  while c < keys.length() {
+  let mut c = first_ligature
+  while c < adv.length() {
     if keys[c] != -2 {
       c = c + 1
       continue
     }
     let u = c - 1
     let mut e = c
-    while e < keys.length() && keys[e] == -2 {
+    while e < adv.length() && keys[e] == -2 {
       e = e + 1
     }
     // (where clusters were not made: made now, their pieces read from them)
     if unit {
       unit = false
-      starts = unit_starts(keys.length(), keys.length())
-      lens = unit_lens(keys.length(), keys.length())
+      starts = unit_starts(adv.length(), adv.length())
+      lens = unit_lens(adv.length(), adv.length())
     }
     if u < 0 || keys[u] < 0 {
       for k in c..<e {
@@ -3417,10 +3458,10 @@ fn shape_made(
     }
     c = e
   }
-  let n = keys.length()
+  let n = adv.length()
   if spacing != 0.0 {
     for k in 0..<n {
-      if !is_nl(if ascii_cu { text.code_unit_at(k) } else { cu[k] }) {
+      if !is_nl(if ascii_cu { text.code_unit_at(k) } else if simple { keys[n + k] } else { cu[k] }) {
         adv[k] = adv[k] + spacing
       }
     }
@@ -3477,7 +3518,8 @@ fn shape_made(
   view::meter_add(view::WorkCount::ShapeClusters, n)
   // its glyphs not drawn yet: drawn ahead unless this frame draws them (glyphs_ahead)
   if hostapi::glyphs_ahead_able() {
-    for k in keys {
+    for i in 0..<n {
+      let k = keys[i]
       if k >= 0 && text_cache.fresh.length() < glyphs_ahead_most && !glyph_drawn_any_sub(k) {
         text_cache.fresh.push(k)
       }
@@ -3840,7 +3882,7 @@ fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let summed = tl.xs_raw.is_empty()
   let mut x_cur = 0.0
-  for c in 0..<keys.length() {
+  for c in 0..<tl.shaped.adv.length() {
     if glyphs_laid.length() >= glyphs_ahead_most {
       complete = false
       break
@@ -3872,7 +3914,7 @@ fn laid_ahead_single(s : Shaped) -> Bool {
   let pad = s.extra.pad
   let mut complete = true
   let mut x_cur = 0.0
-  for c in 0..<keys.length() {
+  for c in 0..<s.adv.length() {
     if glyphs_laid.length() >= glyphs_ahead_most {
       complete = false
       break
@@ -4895,7 +4937,7 @@ fn break_text_lines(
   let n = s.count()
   // (what it reads of `s` cluster by cluster, read once: Shaped::cu_at, trail_at, lead_at, its line breaks as
   // Shaped::breaks keeps them; no cluster ends a line by itself where none is a line terminator, Shaped::has_nl)
-  let ascii = s.cu_raw.is_empty()
+  let ascii = s.keys.length() == n
   let ltr = s.extra.bidi is Option::None
   let nl = s.has_nl()
   let mut lines = 0
@@ -4908,7 +4950,7 @@ fn break_text_lines(
   // (whether the line being set goes on from the one before it, wrapped)
   let mut wrapped = false
   while i < n {
-    let c = if ascii { s.text.code_unit_at(i) } else { s.cu_raw[i] }
+    let c = if ascii { s.text.code_unit_at(i) } else { s.keys[n + i] }
     if nl && s.hard_end(i) {
       if collect {
         xs[i] = x
@@ -5038,11 +5080,11 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
   // greedy wrapping gives the same lines in any width from the widest
   // line up to the one they were made in (as Node::text_layout)
   if indent == 0.0 {
-    let id = s.lay0_id
+    let id = s.lay0_id()
     if id >= 0 {
       // (trim and wrap as kept_text_lay_flags packs them)
       let want = (if trim { 1L } else { 0L }) | (if wrap { 2L } else { 0L })
-      let c = s.lay0s
+      let c = text_cache.lay0s
       let e = c.lay0[id]
       if e.line == line && (e.flags & 3L) == want &&
       (!wrap || max_w == e.max_w ||
@@ -5066,7 +5108,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
         }
         return tl
       }
-      let more = s.lays_more
+      let more = s.extra.lays_more
       for i in 0..<more.length() {
         let kept = more[i]
         if kept.line == line && (kept.flags & 3L) == want &&
@@ -5074,7 +5116,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
           (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
           s.lay_touch(i + 1)
           if measuring_origin_known.v && paint_phase.v != 1 {
-            lay0_ahead(s.lay0s, s.keys, s.lay0_id, kept.lay, s.lay0s.lay0[s.lay0_id])
+            lay0_ahead(c, s.keys, id, kept.lay, c.lay0[id])
           }
           return kept.lay
         }
@@ -5091,10 +5133,10 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
 /// (words_measured): layout_text finds its kept layouts the same inline, no call on its every hit
 /// (measure_words_fast_test holds the two to the same layouts).
 fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double, trim : Bool) -> TextLayout {
-  let id = s.lay0_id
+  let id = s.lay0_id()
   // (trim and wrap as kept_text_lay_flags packs them)
   let want = (if trim { 1L } else { 0L }) | (if wrap { 2L } else { 0L })
-  let c = s.lay0s
+  let c = text_cache.lay0s
   let e = c.lay0[id]
   if e.line == line && (e.flags & 3L) == want &&
   (!wrap || max_w == e.max_w ||
@@ -5118,7 +5160,7 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
     }
     return tl
   }
-  let more = s.lays_more
+  let more = s.extra.lays_more
   for i in 0..<more.length() {
     let kept = more[i]
     if kept.line == line && (kept.flags & 3L) == want &&
@@ -5126,7 +5168,7 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
       (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
       s.lay_touch(i + 1)
       if measuring_origin_known.v && paint_phase.v != 1 {
-        lay0_ahead(s.lay0s, s.keys, s.lay0_id, kept.lay, s.lay0s.lay0[s.lay0_id])
+        lay0_ahead(c, s.keys, id, kept.lay, c.lay0[id])
       }
       return kept.lay
     }
@@ -5145,7 +5187,7 @@ fn x_one_line(s : Shaped, max_w : Double, wrap : Bool) -> Double {
   if (s.flags() & shaped_has_nl) != 0 || s.extra.bidi is Some(_) {
     return -1.0
   }
-  let n = s.keys.length()
+  let n = s.adv.length()
   if n == 0 {
     return 0.0
   }
@@ -5164,13 +5206,13 @@ fn x_one_line(s : Shaped, max_w : Double, wrap : Bool) -> Double {
     }
   } else {
     let lim = max_w + 0.01
-    let ascii = s.cu_raw.is_empty()
+    let ascii = s.keys.length() == n
     // (with no room left out of any cluster's end, break_text_lines' x + a - 0.0 compared as x + a is)
     for i in 0..<n {
       let a = s.adv[i]
       if i > 0 &&
       (if trailed { x + a - sparse_at(trail, i) } else { x + a }) > lim &&
-      (if ascii { s.text.code_unit_at(i) } else { s.cu_raw[i] }) != 32 {
+      (if ascii { s.text.code_unit_at(i) } else { s.keys[n + i] }) != 32 {
         return -1.0
       }
       x = x + a
@@ -5291,7 +5333,7 @@ fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap :
   let s = shape(text, size, weight, style=style, spacing=spacing)
   // (none of its advances below 0: a layout kept in one width serves a narrower one only where its words would fit it,
   // layout_text's, as they do here)
-  if s.lay0_id < 0 && s.one_line_w() >= 0.0 {
+  if s.lay0_id() < 0 && s.one_line_w() >= 0.0 {
     let one_w = x_one_line(s, w, wrap)
     // (one line: none cut after it, none balanced: layout_words' tl as layout_text made it; its glyphs drawn ahead as a
     // kept layout's are, layout_text_made's then lay0_ahead's on each hit: the first time, and again where measured from
@@ -5314,7 +5356,7 @@ fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap :
     }
   }
   // (layout_text's, shaped already)
-  let kept = if s.lay0_id >= 0 { lay_kept(s, true, w, wrap, line, false) } else { empty_text_layout }
+  let kept = if s.lay0_id() >= 0 { lay_kept(s, true, w, wrap, line, false) } else { empty_text_layout }
   let tl = if !physical_equal(kept, empty_text_layout) {
     kept
   } else {
@@ -5440,7 +5482,7 @@ fn layout_text_made(
   let same = single &&
   indent == 0.0 &&
   set.is_empty() &&
-  s.lay0_id < 0 &&
+  s.lay0_id() < 0 &&
   (zoomed || ahead_origin_exact_int()) &&
   s.ahead_same_phase(zoomed)
   let still = same && (s.len_flags & shaped_ahead_known) != 0L

@@ -516,7 +516,7 @@ fn rft_para() -> Rich {
 fn rft_colour_glyphs() -> Unit {
   // (the fake host has no colour atlas: its colour glyph put in the cache as a host's colour atlas holds one, at every
   // phase across)
-  for key in shape("\u{1F600}", 15.0, 400).keys {
+  for key in shape("\u{1F600}", 15.0, 400).keys_all() {
     if key >= 0 {
       for p in 0..<4 {
         text_cache.glyphs.set(

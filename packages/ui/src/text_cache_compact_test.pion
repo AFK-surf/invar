@@ -1,4 +1,4 @@
-// TextCache's compact shapes and one-line layouts (Shaped's shaped_unit / ASCII `cu`, default_shaped_extra; TextLayout's
+// TextCache's compact shapes and one-line layouts (Shaped's shaped_unit / ASCII `cu`, no_shaped_extra; TextLayout's
 // default_tl_lines): each read as the arrays it leaves out would have read, and every path that needs them given them.
 
 ///|
@@ -104,26 +104,31 @@ test "compact shapes: ASCII and CJK clusters one unit each keep no starts or len
   let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
   clear_shapes()
   let ascii = shape("Customer 12 Acme Corp", 15.0, 400)
-  tcc_check(ascii.unit() && ascii.starts_raw.is_empty() && ascii.lens_raw.is_empty(), "ASCII: no starts or lens")
-  tcc_check(ascii.cu_raw.is_empty(), "ASCII: no first units")
-  tcc_check(physical_equal(ascii.extra, default_shaped_extra), "ASCII: the shared extra")
+  tcc_check(ascii.unit() && ascii.extra.starts_raw.is_empty() && ascii.extra.lens_raw.is_empty(), "ASCII: no starts or lens")
+  tcc_check(ascii.keys.length() == ascii.count(), "ASCII: no first units")
+  tcc_check(physical_equal(ascii.extra, no_shaped_extra), "ASCII: the shared extra")
   for c in 0..<ascii.count() {
     tcc_check(ascii.start_at(c) == c && ascii.len_at(c) == 1, "ASCII cluster \{c} at \{c}")
     tcc_check(ascii.cu_at(c) == "Customer 12 Acme Corp".code_unit_at(c), "ASCII cluster \{c}'s unit")
   }
   let cjk = shape("中文排版测试", 15.0, 400)
-  tcc_check(cjk.unit() && cjk.starts_raw.is_empty() && cjk.lens_raw.is_empty(), "CJK: no starts or lens")
-  tcc_check(cjk.cu_raw.length() == cjk.count(), "CJK: its first units kept")
+  tcc_check(cjk.unit() && cjk.extra.starts_raw.is_empty() && cjk.extra.lens_raw.is_empty(), "CJK: no starts or lens")
+  tcc_check(physical_equal(cjk.extra, no_shaped_extra) && cjk.keys.length() == 2 * cjk.count(), "CJK: its first units kept")
   for c in 0..<cjk.count() {
     tcc_check(cjk.cu_at(c) == utf16::code_unit_at("中文排版测试", c).to_int(), "CJK cluster \{c}'s unit")
   }
   // (each cluster of more than one unit, or not where its index is: every array kept)
   for s in ["ok 😀 go", "e\u{0301}tude", "x\u{FE0F}y", "👍🏽 fine"] {
     let sh = shape(s, 15.0, 400)
-    tcc_check(!sh.unit() && sh.starts_raw.length() == sh.count() && sh.lens_raw.length() == sh.count(), utf16::debug_quote(s) + ": starts and lens kept")
-    tcc_check(sh.cu_raw.length() == sh.count(), utf16::debug_quote(s) + ": first units kept")
+    tcc_check(!sh.unit() && sh.extra.starts_raw.length() == sh.count() && sh.extra.lens_raw.length() == sh.count(), utf16::debug_quote(s) + ": starts and lens kept")
+    tcc_check(sh.keys.length() == 2 * sh.count(), utf16::debug_quote(s) + ": first units kept")
+    let starts = sh.starts_all()
+    let lens = sh.lens_all()
+    let cu = sh.cu_all()
     let mut at = 0
     for c in 0..<sh.count() {
+      tcc_check(starts[c] == sh.extra.starts_raw[c] && lens[c] == sh.extra.lens_raw[c], "cluster bounds")
+      tcc_check(cu[c] == utf16::code_unit_at(s, at).to_int(), "cluster unit")
       tcc_check(sh.start_at(c) == at, utf16::debug_quote(s) + ": cluster \{c} where the last ended")
       at = at + sh.len_at(c)
     }
@@ -131,11 +136,14 @@ test "compact shapes: ASCII and CJK clusters one unit each keep no starts or len
   }
   // (letter spacing: its pad in an extra of its own, the shared one's +0.0)
   let spaced = shape("abc", 15.0, 400, spacing=2.0)
-  tcc_check(!physical_equal(spaced.extra, default_shaped_extra) && spaced.extra.pad == 1.0, "spaced: its own pad")
-  tcc_check(default_shaped_extra.pad.reinterpret_as_int64() == 0L, "the shared pad +0.0")
+  tcc_check(!physical_equal(spaced.extra, no_shaped_extra) && spaced.extra.pad == 1.0, "spaced: its own pad")
+  tcc_check(no_shaped_extra.pad.reinterpret_as_int64() == 0L, "the shared pad +0.0")
   // (a ligature: its second letter drawn with its first, each still one unit where it was)
   let lig = shape("a\u{E000}b", 15.0, 400)
   tcc_check(lig.unit() && lig.count() == 3 && lig.keys[1] == -1 && lig.adv[0] == lig.adv[1], "a ligature: one unit each")
+  let pair = shape("a\u{E000}b\u{E000}", 15.0, 400)
+  tcc_check(pair.count() == 4 && pair.keys[1] == -1 && pair.keys[3] == -1, "both ligatures processed")
+  tcc_check(pair.cu_at(1) == 0xE000 && pair.cu_at(3) == 0xE000, "ligatures preserve units")
   // (the empty words: nothing, a line of none)
   let empty = tcc_lay("empty", "", 100.0, true)
   tcc_check(empty.shaped.count() == 0 && empty.single() && empty.line_count() == 1 && empty.w == 0.0, "empty: one line of none")
@@ -150,7 +158,7 @@ test "compact shapes: right to left words keep every array, and are laid out, hi
   for s in ["abc שלום (x) def", "שלום עולם"] {
     let sh = shape(s, 15.0, 400)
     tcc_check(sh.bidi() is Some(_), utf16::debug_quote(s) + ": levels")
-    tcc_check(!sh.unit() && sh.starts_raw.length() == sh.count() && sh.cu_raw.length() == sh.count(), utf16::debug_quote(s) + ": arrays kept")
+    tcc_check(!sh.unit() && sh.extra.starts_raw.length() == sh.count() && sh.keys.length() == 2 * sh.count(), utf16::debug_quote(s) + ": arrays kept")
     let tl = layout_text(s, 15.0, 400, 1.0e9, false)
     tcc_check(!tl.single() && tl.xs_raw.length() == sh.count() && tl.lv().length() == sh.count(), utf16::debug_quote(s) + ": lines and levels kept")
     // (each offset's caret and the offset at it: as the arrays read them)
@@ -161,11 +169,16 @@ test "compact shapes: right to left words keep every array, and are laid out, hi
       tcc_check(back >= 0 && back <= utf16::len(s), "an offset back")
     }
     let spans = text::visual_selection_spans(sh.starts_all(), sh.adv, tl.xs_all(), tl.lv(), sh.cu_all(), 0, sh.count(), 0, utf16::len(s))
-    tcc_check(!spans.is_empty(), utf16::debug_quote(s) + ": selected")
+    let units = Array::make(sh.count(), 0)
+    for c in 0..<sh.count() {
+      units[c] = utf16::code_unit_at(s, sh.start_at(c)).to_int()
+    }
+    let expected = text::visual_selection_spans(sh.extra.starts_raw, sh.adv, tl.xs_all(), tl.lv(), units, 0, sh.count(), 0, utf16::len(s))
+    tcc_check(!spans.is_empty() && spans == expected, utf16::debug_quote(s) + ": selected")
   }
   // (and words read right to left as a paragraph: View::dir)
   let rtl = shape("abc", 15.0, 400, rtl=true)
-  tcc_check(rtl.bidi() is Some(_) && rtl.starts_raw.length() == 3 && rtl.cu_raw.length() == 3, "rtl paragraph: arrays kept")
+  tcc_check(rtl.bidi() is Some(_) && rtl.extra.starts_raw.length() == 3 && rtl.keys.length() == 6, "rtl paragraph: arrays kept")
   t.dispose()
 }
 
@@ -243,11 +256,15 @@ test "kept layouts: the first on the shape itself, two more in an array made the
   let s = "Customer 47 Acme Corp"
   let a = layout_text(s, 15.0, 400, 1.0e9, false, line=20.0)
   let sh = a.shaped
-  tcc_check(sh.lay_count() == 1 && physical_equal(sh.lays_more, empty_kept_lays), "one kept, no array")
+  tcc_check(sh.lay_count() == 1 && physical_equal(sh.extra.lays_more, empty_kept_lays), "one kept, no array")
   tcc_check(physical_equal(layout_text(s, 15.0, 400, 1.0e9, false, line=20.0), a), "found again")
+  tcc_check(physical_equal(sh.extra, no_shaped_extra), "one layout still shares the extra")
   let b = layout_text(s, 15.0, 400, 1.0e9, false, line=21.0)
+  tcc_check(!physical_equal(sh.extra, no_shaped_extra) && physical_equal(no_shaped_extra.lays_more, empty_kept_lays), "second layout copies the extra")
+  let breaks = sh.breaks(s)
+  tcc_check(sh.lay_count() == 2 && no_shaped_extra.brk.is_empty(), "breaks preserve both layouts")
   let c = layout_text(s, 15.0, 400, 1.0e9, false, line=22.0)
-  tcc_check(sh.lay_count() == 3 && !physical_equal(sh.lays_more, empty_kept_lays), "three kept")
+  tcc_check(sh.lay_count() == 3 && !physical_equal(sh.extra.lays_more, empty_kept_lays), "three kept")
   tcc_check(physical_equal(sh.lay_at(0).lay, c) && physical_equal(sh.lay_at(1).lay, b) && physical_equal(sh.lay_at(2).lay, a), "most recent first")
   // (the oldest found again: first again, the others after it in their order)
   tcc_check(physical_equal(layout_text(s, 15.0, 400, 1.0e9, false, line=20.0), a), "the oldest found again")
@@ -265,15 +282,16 @@ test "kept layouts: the first on the shape itself, two more in an array made the
   tcc_check(sh.lay_at(0).wrap() && sh.lay_at(0).trim() && physical_equal(sh.lay_at(0).lay, w), "wrapped and trimmed kept apart")
   // (let go: none kept, no array, the shared one never written; its slot of TextCache's lay0 columns let go of what it
   // kept and taken by the next shape that keeps a layout)
-  let slot = sh.lay0_id
+  let slot = sh.lay0_id()
   sh.clear_lays()
-  tcc_check(sh.lay0_id == -1 && physical_equal(text_cache.lay0s.tl[slot], empty_text_layout), "its slot let go")
+  tcc_check(sh.lay0_id() == -1 && physical_equal(text_cache.lay0s.tl[slot], empty_text_layout), "its slot let go")
   let other = layout_text("Another 9 Acme", 15.0, 400, 1.0e9, false)
-  tcc_check(other.shaped.lay0_id == slot && physical_equal(text_cache.lay0s.tl[slot], other), "the slot taken again")
-  tcc_check(empty_text_layout.shaped.lay0_id == -1 && no_lay0s.tl.is_empty(), "the sentinels unwritten")
-  tcc_check(sh.lay_count() == 0 && physical_equal(sh.lays_more, empty_kept_lays) && empty_kept_lays.is_empty(), "let go")
-  layout_text(s, 15.0, 400, 1.0e9, false, line=30.0) |> ignore
-  tcc_check(sh.lay_count() == 1 && physical_equal(sh.lays_more, empty_kept_lays), "one kept again")
+  tcc_check(other.shaped.lay0_id() == slot && physical_equal(text_cache.lay0s.tl[slot], other), "the slot taken again")
+  tcc_check(empty_text_layout.shaped.lay0_id() == -1 && physical_equal(empty_shaped.extra, no_shaped_extra), "the sentinels unwritten")
+  tcc_check(sh.lay_count() == 0 && physical_equal(sh.extra.lays_more, empty_kept_lays) && empty_kept_lays.is_empty(), "let go")
+  layout_text(s, 15.0, 400, 1.0e9, false, line=30.0)
+  tcc_check(sh.lay_count() == 1 && physical_equal(sh.extra.lays_more, empty_kept_lays), "one kept again")
+  tcc_check(physical_equal(sh.extra.brk, breaks) && no_shaped_extra.lays_more.is_empty(), "reused without losing breaks")
   t.dispose()
 }
 
@@ -283,13 +301,13 @@ test "shared sentinels are never written: a shape's line breaks and a layout's x
   clear_shapes()
   let s = "Customer 47 Acme Corp"
   let sh = shape(s, 15.0, 400)
-  tcc_check(physical_equal(sh.extra, default_shaped_extra), "shared extra")
+  tcc_check(physical_equal(sh.extra, no_shaped_extra), "shared extra")
   let brk = sh.breaks(s)
-  tcc_check(!physical_equal(sh.extra, default_shaped_extra) && physical_equal(sh.extra.brk, brk), "its own extra")
-  tcc_check(default_shaped_extra.brk.is_empty() && default_shaped_extra.trail.is_empty(), "the shared extra unwritten")
+  tcc_check(!physical_equal(sh.extra, no_shaped_extra) && physical_equal(sh.extra.brk, brk), "its own extra")
+  tcc_check(no_shaped_extra.brk.is_empty() && no_shaped_extra.trail.is_empty(), "the shared extra unwritten")
   tcc_check(physical_equal(sh.breaks(s), brk), "line breaks computed once")
   let other = shape("Acme Corp 47", 15.0, 400)
-  tcc_check(physical_equal(other.extra, default_shaped_extra), "another shape still shares it")
+  tcc_check(physical_equal(other.extra, no_shaped_extra), "another shape still shares it")
   let tl = layout_text("Order 12", 15.0, 400, 1.0e9, false)
   tcc_check(tl.single() && tl.xs_raw.is_empty(), "one line kept in no array")
   let xs = tl.xs_all()
@@ -347,4 +365,25 @@ test "one line kept in no array draws, slot for slot, what the same line with it
     }
   }
   etf_done(t)
+}
+
+///|
+test "compact shapes: mixed runs reuse the CJK and Latin segments without drawing their units" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  clear_shapes()
+  tcc_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "install CJK companion")
+  let ov = view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 }
+  let a = shape("A中", 15.0, 400, style=hostapi::style_mono, cjk_override=Some(ov))
+  let kept = text_cache.seg_shaped
+  t.fake.shape_log.clear()
+  let b = shape("中A", 15.0, 400, style=hostapi::style_mono, cjk_override=Some(ov))
+  tcc_check(kept == 2 && text_cache.seg_shaped == kept && t.fake.shape_log.is_empty(), "two cached segments reused")
+  tcc_check(a.count() == 2 && b.count() == 2 && a.keys_all().length() == 2 && b.keys_all().length() == 2, "glyphs only")
+  for i in 0..<2 {
+    let one = shape(if i == 0 { "A" } else { "中" }, 15.0, 400, style=hostapi::style_mono, cjk_override=Some(ov))
+    tcc_check(a.keys[i] == one.keys[0] && b.keys[1 - i] == one.keys[0], "cached glyph")
+    tcc_check(a.adv[i] == one.adv[0] && b.adv[1 - i] == one.adv[0], "cached advance")
+    tcc_check(a.cu_at(i) == one.cu_at(0) && b.cu_at(1 - i) == one.cu_at(0), "cached unit")
+  }
+  t.dispose()
 }

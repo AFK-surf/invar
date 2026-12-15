@@ -1381,7 +1381,7 @@ pub fn glyph_cells(words : String, look : view::WordsLook, scale : Double, mono?
     // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
     let summed = tl.xs_raw.is_empty()
     let mut x_cur = 0.0
-    for i in 0..<tl.shaped.keys.length() {
+    for i in 0..<tl.shaped.count() {
       if tl.shaped.keys[i] >= 0 {
         let xc = if summed { x_cur } else { tl.xs_raw[i] }
         cells.push((xc + tl.shaped.adv[i] / 2.0, tl.shaped.adv[i]))
@@ -7225,8 +7225,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       // again for each of its edge's eight ways)
       let n_gl = if emit_font is Option::None {
         let mut placed = 0
-        for key in t_shaped.keys {
-          if key >= 0 {
+        for i in 0..<t_shaped.count() {
+          if t_shaped.keys[i] >= 0 {
             placed = placed + 1
           }
         }
@@ -8232,7 +8232,7 @@ fn view_words_one_line_shaped(words : String, k : view::WordsLook, size : Double
   // (where drawn ahead on this host: with a layout kept of them, laid out as layout_words lays it out, its kept one
   // checked and drawn ahead as it does; else drawn ahead as one line at the zoom drawn at, as words_measured draws it)
   if laid_ahead_enabled() {
-    if s.lay0_id >= 0 || !shaped_one_line_ahead(s, words_zoom.v != 1.0) {
+    if s.lay0_id() >= 0 || !shaped_one_line_ahead(s, words_zoom.v != 1.0) {
       return empty_shaped
     }
   }

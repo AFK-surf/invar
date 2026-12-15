@@ -145,7 +145,7 @@ test "emit_text_line: one line of glyphs matches the glyph-at-a-time loop in all
   let emoji = layout_text("ok 😀 go", 15.0, 400, 1.0e9, false)
   // (the fake host has no colour atlas: its colour glyph put in the cache as a host's colour atlas holds one, at every
   // phase across)
-  for key in emoji.shaped.keys {
+  for key in emoji.shaped.keys_all() {
     if key >= 0x80 {
       for p in 0..<4 {
         text_cache.glyphs.set(

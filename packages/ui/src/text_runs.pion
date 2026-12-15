@@ -55,9 +55,9 @@ fn text_runs_into(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Doubl
   // (what TextLayout's and Shaped's readers give, read in place: one line kept in no array (TextLayout::single), each
   // cluster's first unit read from the words where the shape keeps none (Shaped::cu_at), one unit each, the k-th at
   // offset k, where it keeps no starts (Shaped::start_at))
-  let n = s.keys.length()
+  let n = s.adv.length()
   let one = tl.lines.line_start.is_empty()
-  let ascii = s.cu_raw.is_empty()
+  let ascii = s.keys.length() == n
   // (one line kept in no array: its x worked out once and kept on it, TextLayout::xs_all, as runs are read frame after
   // frame where they are kept)
   if n > 0 && tl.xs_raw.is_empty() {
@@ -84,7 +84,7 @@ fn text_runs_into(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Doubl
       }
     } else {
       for c in from..<to {
-        if c < n && !run_space(s.cu_raw[c]) {
+        if c < n && !run_space(s.keys[n + c]) {
           if first < 0 {
             first = c
           }
@@ -98,9 +98,9 @@ fn text_runs_into(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Doubl
     let x_first = tl.xs_raw[first]
     let x_last = tl.xs_raw[last]
     // (Shaped::start_at, len_at: one unit each, the k-th at offset k, where the shape keeps no starts)
-    let a = if s.starts_raw.is_empty() { first } else { s.starts_raw[first] }
+    let a = if s.extra.starts_raw.is_empty() { first } else { s.extra.starts_raw[first] }
     // (to the end of the words an inline replacement shows where it ends the line, Shaped::end_at)
-    let b = if s.starts_raw.is_empty() { last + 1 } else if s.has_inl() { s.end_at(last) } else { s.starts_raw[last] + s.lens_raw[last] }
+    let b = if s.extra.starts_raw.is_empty() { last + 1 } else if s.has_inl() { s.end_at(last) } else { s.extra.starts_raw[last] + s.extra.lens_raw[last] }
     let x = ox + dx(l)
     out.push(TextRun::{
       text: utf16::substr(s.text, start=a, end=b),

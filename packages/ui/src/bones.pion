@@ -78,7 +78,7 @@ fn Ctx::emit_bone_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, dx
   let s = tl.shaped
   // (each cluster's first unit read from the words where the shape keeps none: Shaped::cu_at)
   let n = s.count()
-  let ascii = s.cu_raw.is_empty()
+  let ascii = s.keys.length() == n
   let summed = tl.xs_raw.is_empty()
   let k = clip_top()
   let cy0 = clip_stack[k + 1]
@@ -95,7 +95,7 @@ fn Ctx::emit_bone_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, dx
     let mut first = -1
     let mut last = -1
     for c in tl.line_start_of(l)..<tl.line_end_of(l) {
-      if c < n && !run_space(if ascii { s.text.code_unit_at(c) } else { s.cu_raw[c] }) {
+      if c < n && !run_space(if ascii { s.text.code_unit_at(c) } else { s.keys[n + c] }) {
         if first < 0 {
           first = c
         }
