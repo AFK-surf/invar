@@ -1837,7 +1837,9 @@ static void test_shared_glass_binding(int kind) {
   at_w = W; at_h = H; at_scale = 2;
   ensure_canvas(rw, W * 2, H * 2);
   slots_invalidate();
-  at_texs = @{@1: stand_tex};
+  __attribute__((objc_precise_lifetime)) MBFrame *snapshot = [MBFrame new];
+  CHECK(tex_append(&snapshot->texs, 1, stand_tex));
+  at_texs = &snapshot->texs;
   Scene s = {.W = W, .H = H};
   page(&s, 0, 0.96);
   frosted(&s, 55, 145, 190, 40, 3, -1);
@@ -1868,7 +1870,7 @@ static void test_shared_glass_binding(int kind) {
       CHECK(sc.width == (kind == 4 ? 14 : 210) && sc.height == (kind == 4 ? 46 : 90));
     }
   }
-  at_texs = nil;
+  at_texs = NULL;
   free(s.d);
 }
 
@@ -2327,7 +2329,10 @@ static void test_enc_state_tracking(void) {
   for (int i = 0; i < 16; i++) { rpx[i] = 0xff0000ffu; gpx[i] = 0xff00ff00u; }
   [red replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:rpx bytesPerRow:16];
   [green replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:gpx bytesPerRow:16];
-  at_texs = @{@1: red, @2: green};
+  __attribute__((objc_precise_lifetime)) MBFrame *snapshot = [MBFrame new];
+  CHECK(tex_append(&snapshot->texs, 1, red));
+  CHECK(tex_append(&snapshot->texs, 2, green));
+  at_texs = &snapshot->texs;
   Scene m = {.W = W, .H = H};
   add(&m, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);  // (the clear colour, the page: left out, a redundant clear)
   for (int j = 0; j < 3; j++) add(&m, 20 + j * 9, 20, 7, 12, 1, 0.1, 0.1, 0.1, 0);
@@ -2459,7 +2464,7 @@ static void test_enc_state_tracking(void) {
     free(g1.d);
   }
 
-  at_texs = nil;
+  at_texs = NULL;
   at_frame_no_glass = saved_no_glass;
   at_frame_no_veil = saved_no_veil;
   free(s.d);
@@ -2680,7 +2685,9 @@ static void test_fast_ui_coalesce_parity(void) {
     uint32_t rpx[16];
     for (int i = 0; i < 16; i++) rpx[i] = 0xff0000ffu;
     [red replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:rpx bytesPerRow:16];
-    at_texs = @{@1: red};
+    __attribute__((objc_precise_lifetime)) MBFrame *snapshot = [MBFrame new];
+    CHECK(tex_append(&snapshot->texs, 1, red));
+    at_texs = &snapshot->texs;
     Scene b0 = {.W = W, .H = H}, b1 = {.W = W, .H = H};
     for (int tick = 0; tick <= 1; tick++) {
       Scene *t = tick ? &b1 : &b0;
@@ -2727,7 +2734,7 @@ static void test_fast_ui_coalesce_parity(void) {
     printf("apple_render_batch_test: fast_ui 2 parts: pipe %ld/%ld banded %ld/%ld (kept/plain) diff=0\n", kc.pipe,
            pc.pipe, kc.banded, pc.banded);
     free(r0.d);
-    at_texs = nil;
+    at_texs = NULL;
     free(b0.d);
     free(b1.d);
   }
@@ -3252,15 +3259,71 @@ static void test_presented_receipt(CAMetalLayer *layer, CAMetalLayer *layer2) {
   if (failed == f0) printf("apple_render_batch_test: presented_receipt ok\n");
 }
 
+static void test_texture_tables(void) {
+  int f0 = failed;
+  present_drain();
+  const MBFrameTexTable *saved = at_texs;
+  // An absent key and a captured nil stay missing even when both become available.
+  const int base = 91000;
+  float data[48 * MB_INST] = {0};
+  for (int k = 0; k < 64; k++) {
+    int n = k % 2 ? 24 : 8;
+    __weak NSObject *weak = nil;
+    @autoreleasepool {
+      __attribute__((objc_precise_lifetime)) MBFrame *fr = [MBFrame new];
+      NSObject *token = [NSObject new];
+      weak = token;
+      for (int i = 0; i < n; i++) {
+        data[i * MB_INST + 20] = data[(i + n) * MB_INST + 20] = MB_LAYER_TEX + base + i;
+        if (i) CHECK(tex_set(&layer_texs, base + i, token));
+      }
+      frame_texs(&fr->texs, data, n * 2);
+      CHECK(fr->texs.n == (size_t)n && !!fr->texs.heap == (n > 8));
+      CHECK(tex_find(&fr->texs, MB_LAYER_TEX + base));
+      CHECK(tex_set(&layer_texs, base, stand_tex));
+      CHECK(tex_set(&layer_texs, base + n, stand_tex));
+      CHECK(layer_tex_of(base) && layer_tex_of(base + n));
+      at_texs = &fr->texs;
+      CHECK(!tex_of(MB_LAYER_TEX + base) && !tex_of(MB_LAYER_TEX + base + n));
+      for (int i = n; i >= 0; i--) tex_set(&layer_texs, base + i, nil);
+      token = nil;
+      CHECK(weak != nil);
+      for (int i = 1; i < n; i++) CHECK((id)tex_of(MB_LAYER_TEX + base + i) == weak);
+      at_texs = saved;
+    }
+    CHECK(weak == nil);
+  }
+
+  MBCustomShader *a = [MBCustomShader new], *b = [MBCustomShader new];
+  for (int i = 0; i < 32; i++) {
+    int key = INT_MAX - ((i * 13) % 32) * 1009;
+    CHECK(tex_set(&layer_texs, key, stand_tex));
+    CHECK(tex_set(&custom_shaders, key, a));
+  }
+  for (int i = 0; i < 32; i++) {
+    int key = INT_MAX - ((i * 7) % 32) * 1009;
+    CHECK(layer_tex_of(key) == stand_tex && tex_get(&custom_shaders, key) == a);
+    CHECK(tex_set(&layer_texs, key, test_dark_pic));
+    CHECK(tex_set(&custom_shaders, key, b));
+    CHECK(layer_tex_of(key) == test_dark_pic && tex_get(&custom_shaders, key) == b);
+    tex_set(&layer_texs, key, nil);
+    tex_set(&custom_shaders, key, nil);
+    CHECK(!layer_tex_of(key) && !tex_get(&custom_shaders, key));
+  }
+  if (failed == f0) printf("apple_render_batch_test: texture_tables ok\n");
+}
+
 static void test_frame_texs_and_scan_fast_paths(void) {
   int f0 = failed;
-  // 1. Plain rect/text frame (all b[20] <= 0): frame_texs returns nil (zero allocation) and tex_of(0/-1) returns nil.
+  // 1. Plain rect/text frame (all b[20] <= 0): frame_texs leaves an empty table (zero allocation) and tex_of(0/-1) returns nil.
   Scene s = {.W = 400, .H = 300};
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
   add(&s, 20, 20, 120, 24, 1, 0.1, 0.1, 0.1, 0);
-  CHECK(frame_texs(s.d, s.n) == nil);
-  NSDictionary<NSNumber *, id> *saved_texs = at_texs;
-  at_texs = nil;
+  __attribute__((objc_precise_lifetime)) MBFrame *snapshot = [MBFrame new];
+  frame_texs(&snapshot->texs, s.d, s.n);
+  CHECK(snapshot->texs.n == 0 && !snapshot->texs.heap);
+  const MBFrameTexTable *saved_texs = at_texs;
+  at_texs = NULL;
   CHECK(tex_of(0) == nil);
   CHECK(tex_of(-1) == nil);
   int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1, has_veil = -1;
@@ -3271,7 +3334,8 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   s.n = 0;
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
   add(&s, 10, 10, 100, 80, 9, 0, 0, 0, 99);
-  CHECK(frame_texs(s.d, s.n) == nil);
+  frame_texs(&snapshot->texs, s.d, s.n);
+  CHECK(snapshot->texs.n == 0 && !snapshot->texs.heap);
   mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
   CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0 && has_veil == 0);
 
@@ -3285,16 +3349,17 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
   mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
   CHECK(glass == 1 && has_ad == 1 && streams == 1 && has_ext_tex == 1 && has_veil == 0);
-  NSMutableDictionary<NSNumber *, id> *d = frame_texs(s.d, s.n);
-  CHECK(d != nil);
-  CHECK(d.count == 3);
-  CHECK(d[@(7)] != nil);
-  CHECK(d[@(MB_STREAM_TEX + 3)] != nil);
-  CHECK(d[@(MB_LAYER_TEX + 2)] != nil);
-  CHECK(d[@(99)] == nil);
-  CHECK(d[@(-1)] == nil);
-  CHECK(d[@(0)] == nil);
-  // With non-nil at_texs, tex_of(0) and tex_of(-1) still short-circuit to nil.
+  MBFrameTexTable *d = &snapshot->texs;
+  frame_texs(d, s.d, s.n);
+  CHECK(d != NULL);
+  CHECK(d->n == 3 && !d->heap);
+  CHECK(tex_find(d, 7));
+  CHECK(tex_find(d, MB_STREAM_TEX + 3));
+  CHECK(tex_find(d, MB_LAYER_TEX + 2));
+  CHECK(!tex_find(d, 99));
+  CHECK(!tex_find(d, -1));
+  CHECK(!tex_find(d, 0));
+  // With a snapshot, tex_of(0) and tex_of(-1) still short-circuit to nil.
   at_texs = d;
   CHECK(tex_of(0) == nil);
   CHECK(tex_of(-1) == nil);
@@ -3792,11 +3857,14 @@ static void test_inst_buf_zero_copy(CAMetalLayer *layer) {
   MBDirty was_sd = rw->ad_settle_dirty;
   rw->ad_settle_dirty = (MBDirty){.told = 1, .whole = 1};
   os_unfair_lock_unlock(&present_mu);
+  CHECK(!rw->last_has_ext_tex);
+  int scans = test_frame_tex_scans;
   CHECK(mb_render_adaptive_step(wid) == 1);
   os_unfair_lock_lock(&present_mu);
   MBFrame *st = rw->pending;
   os_unfair_lock_unlock(&present_mu);
   CHECK(st && st->is_settle && st->buf == rw->last_buf && st->inst == last_inst);
+  CHECK(st && !st->texs.n && !st->texs.heap && test_frame_tex_scans == scans);
   st = nil;
   dispatch_semaphore_signal(gate);
   present_drain();
@@ -3807,6 +3875,37 @@ static void test_inst_buf_zero_copy(CAMetalLayer *layer) {
   os_unfair_lock_unlock(&present_mu);
   CHECK(memcmp(copy, last_inst, bytes) == 0);
   free(copy);
+
+  // The last buffer now has a picture. A settle frame must capture it again.
+  add(&s, 20, 20, 24, 24, 3, 1, 1, 1, 42);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+  present_drain();
+  CHECK(rw->last_has_ext_tex && test_dark_pic);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_signal(entered);
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  dispatch_semaphore_wait(entered, DISPATCH_TIME_FOREVER);
+  atomic_store(&rw->ad_settling, 1);
+  os_unfair_lock_lock(&present_mu);
+  rw->ad_settle_dirty = (MBDirty){.told = 1, .whole = 1};
+  os_unfair_lock_unlock(&present_mu);
+  scans = test_frame_tex_scans;
+  CHECK(mb_render_adaptive_step(wid) == 1);
+  os_unfair_lock_lock(&present_mu);
+  st = rw->pending;
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(st && st->is_settle && test_frame_tex_scans == scans + 1);
+  CHECK(st && st->texs.n == 1 && tex_get(&st->texs, 42) == test_dark_pic);
+  st = nil;
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+  atomic_store(&rw->ad_settling, 0);
+  os_unfair_lock_lock(&present_mu);
+  rw->ad_settle_dirty = was_sd;
+  os_unfair_lock_unlock(&present_mu);
 
   // 5. memory out with no buffer to hand: nothing drawn, the last frame as it was; then drawn again
   free(next_inst);
@@ -3834,6 +3933,7 @@ static void test_inst_buf_zero_copy(CAMetalLayer *layer) {
   const float *last_ptr = last_inst;
   last_set(rw, nil);
   CHECK(last == nil && last_inst == NULL && rw->cap == 0);
+  CHECK(!rw->last_has_ext_tex);
   in_pool = 0;
   os_unfair_lock_lock(&present_mu);
   for (int i = 0; i < MB_POOL; i++) in_pool |= pool_bufs[i] == last_ptr;
@@ -4067,6 +4167,7 @@ int main(void) {
     test_fast_ui_coalesce_parity();
     test_text_polarity_gamma();
     test_copy_rect_render_discard_load_action();
+    test_texture_tables();
     test_frame_texs_and_scan_fast_paths();
     test_next_room_geometric();
     test_scan_holes_and_frost(layer);

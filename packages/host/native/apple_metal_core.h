@@ -134,7 +134,7 @@ typedef struct {
   atomic_int ad_rb_busy[MB_AD_RB_N];
   int ad_rb_i, ad_rb_cur;
   uint32_t ad_track_mask;
-  int last_through_n;
+  int last_through_n, last_has_ext_tex;
   float last_through_tid[MB_THROUGH];
   // whether its last frame with a hole told the views frosts (glass_through): a frame with no hole lets them go only then
   int had_frost;
@@ -183,9 +183,12 @@ static double ad_fixed_dt = 0.0;
 // The size, in points, and the pixels a point of the frame being drawn (encode and what it draws by): its MBFrame's on
 // present_q, the window's or a picture's own (read_of) on the main thread.
 static double at_w = 800, at_h = 600, at_scale = 2;
-// The textures of its pictures and streams as its MBFrame found them (frame_texs; NSNull none yet), or nil: looked up
-// as it is drawn (the main thread's own drawing).
+// The host borrows its frame's snapshot while drawing. The remote renderer supplies its own dictionary.
+#ifdef MB_FRAME_TEX_TABLE
+static const MBFrameTexTable *at_texs;
+#else
 static NSDictionary<NSNumber *, id> *at_texs;
+#endif
 
 static NSString *shader_src = @
 "#include <metal_stdlib>\n"
@@ -2641,7 +2644,6 @@ static id<MTLRenderPipelineState> kind_pipe(id<MTLRenderPipelineState> p, int ki
 
 
 static id<MTLTexture> tex_of(int tid);
-static id<MTLTexture> layer_tex_of(int lid);
 
 #ifndef MB_CORE_ENCODER
 #define MB_CORE_ENCODER(e) (e)
@@ -4314,7 +4316,6 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 // the capture's rectangle, plus the frame's referenced shapes' pieces (from `pieces` on). 0 when a stream or a native
 // view's hole is among them.
 static const int *active_donor_of(void);
-static id<MTLTexture> layer_tex_of(int lid);
 static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m, int tw, int th) {
   float sc = (float)at_scale;
   float dep[4] = {(float)m->px0 / sc, (float)m->py0 / sc, (float)(m->px0 + m->w) / sc,
@@ -4433,7 +4434,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           const float *bj = f + (size_t)j * MB_INST;
           int32_t jtid = (int32_t)bj[20];
           if (jtid > MB_LAYER_TEX) {
-            if (!layer_tex_of(jtid - MB_LAYER_TEX)) return 0;
+            if (!tex_of(jtid)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
           memcpy(under_now + off, bj, MB_INST * sizeof(float));
           off += MB_INST;
@@ -4455,7 +4456,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     if (!hit) continue;
     int32_t itid = (int32_t)tid;
     if (itid > MB_LAYER_TEX) {
-      if (!layer_tex_of(itid - MB_LAYER_TEX)) return 0;
+      if (!tex_of(itid)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
     memcpy(under_now + off, f + (size_t)i * MB_INST, MB_INST * sizeof(float));
     off += MB_INST;

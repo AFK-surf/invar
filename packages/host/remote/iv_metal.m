@@ -24,7 +24,6 @@ static inline id checked_encoder(id encoder) {
 _Static_assert(IV_INSTANCE_FLOATS == MB_INST && MB_GROUP_INST == MB_INST, "instance layout");
 
 static id<MTLTexture> tex_of(int tid) { return at_texs[@(tid)]; }
-static id<MTLTexture> layer_tex_of(int lid) { return tex_of(lid + MB_LAYER_TEX); }
 
 typedef NSMutableDictionary<NSNumber *, id<MTLTexture>> IVTextures;
 typedef NSHashTable<id<MTLTexture>> IVUses;
