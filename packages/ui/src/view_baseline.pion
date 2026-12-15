@@ -29,7 +29,7 @@ fn view_trimmed_first_told(base : Double, h : Double) -> Unit {
 /// A node's words in pieces laid out as `lay` (view_runs_measure_set, as they are drawn): their first line's, told;
 /// none where they come to no line.
 fn view_runs_first_told(lay : RichLayout) -> Unit {
-  if lay.line_y.length() > 0 {
-    flex::first_line_told(lay.line_y[0] + lay.line_base[0], lay.line_y[0] + lay.line_h[0] / 2.0)
+  if lay.lines.length() > 0 {
+    flex::first_line_told(lay.lines[0].y + lay.lines[0].base, lay.lines[0].y + lay.lines[0].h / 2.0)
   }
 }

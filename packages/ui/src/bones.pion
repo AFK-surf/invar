@@ -145,19 +145,19 @@ fn Ctx::emit_bone_rich(self : Ctx, lay : RichLayout, ox : Double, oy : Double, s
   let k = clip_top()
   let cy0 = clip_stack[k + 1]
   let cy1 = clip_stack[k + 3]
-  for l in 0..<lay.line_start.length() {
-    let top = oy + lay.line_y[l]
-    if top > cy1 || top + lay.line_h[l] < cy0 {
+  for l in 0..<lay.lines.length() {
+    let top = oy + lay.lines[l].y
+    if top > cy1 || top + lay.lines[l].h < cy0 {
       left_out()
       continue
     }
     if rec_whole.v {
-      rec_line(self.ninst, top, lay.line_h[l])
+      rec_line(self.ninst, top, lay.lines[l].h)
     }
     let mut first = -1
     let mut last = -1
-    for c in lay.line_start[l]..<lay.line_end[l] {
-      if c < lay.cu.length() && !run_space(lay.cu[c]) {
+    for c in lay.lines[l].start..<lay.lines[l].end {
+      if c < lay.prep.cu.length() && !run_space(lay.prep.cu[c]) {
         if first < 0 {
           first = c
         }
@@ -168,10 +168,10 @@ fn Ctx::emit_bone_rich(self : Ctx, lay : RichLayout, ox : Double, oy : Double, s
       continue
     }
     let (x0, x1) = lay.span_x(first, last + 1)
-    let run = lay.run_of[first]
-    let size = if run >= 0 && run < lay.run_size.length() { lay.run_size[run] } else { size }
+    let run = lay.run_of_at(first)
+    let size = if run >= 0 && run < lay.prep.runs.length() { lay.prep.runs[run].size } else { size }
     let x = rich_line_x(lay, l, ox, center_in)
-    self.emit_bone_line(x + x0 + lay.pre[first], x + x1, top, lay.line_h[l], size, color, alpha)
+    self.emit_bone_line(x + x0 + lay.pre_at(first), x + x1, top, lay.lines[l].h, size, color, alpha)
   }
   if rec_whole.v {
     rec_line(self.ninst, 0.0, -1.0)

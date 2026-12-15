@@ -601,9 +601,9 @@ fn tree_select_all(scope_ : view::NodeId, finger? : Bool) -> Bool {
   let finger = finger.unwrap_or(false)
   select_all_failed.v.set(Option::None)
   guard view_app.v is Some(tree) &&
-    select_all_scopes.get(scope_) is Some(d) &&
-    tree_scope_live(scope_) &&
-    tree.allows(scope_) else {
+  select_all_scopes.get(scope_) is Some(d) &&
+  tree_scope_live(scope_) &&
+  tree.allows(scope_) else {
     select_all_owed.v.set(Option::None)
     return false
   }
@@ -713,8 +713,8 @@ fn sel_target_boxes(
     guard cw <= 0.0 && x1 == x0 && y1 > y0 && bx1 > bx0 && x >= bx0 && x < bx1 else { return Option::None }
     for r in runs {
       if r.text != "" {
-    return Option::None
-  }
+        return Option::None
+      }
     }
   }
   Some((x0, y0, x1, y1, hx0, hy0, hx1, hy1))
@@ -750,7 +750,7 @@ fn sel_target_of(
     at: place,
     row_depth: row_depth,
     lay: lay,
-    text: lay.text,
+    text: lay.prep.text,
     ox: x + tx * s,
     oy: y + (ty + words_mid(th, lay.h, tmid)) * s,
     x0: x0,
@@ -787,7 +787,7 @@ fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTa
     return (false, Option::None)
   }
   guard v.lent(words_picks) == Some(sc) &&
-    collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) else {
+  collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) else {
     return (false, Option::None)
   }
   guard tree.drawn_one(nid) is Some((c, x, y, a, s, _, _, _)) else { return (false, Option::None) }
@@ -987,12 +987,12 @@ fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
     }
     // (as the whole walk asked each, the same tests in the same order)
     if has_runs && a > 0.0 && tree.allows(cid) &&
-      !(x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s) {
+    !(x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s) {
       let (bx0, by0, bx1, by1) = tree.seen_bounds(cid)
       if !(x < bx0 || y < by0 || x >= bx1 || y >= by1) {
         match tree.view_of(cid) {
           Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
-            found.v = true
+          found.v = true
           _ => ()
         }
       }
@@ -1231,21 +1231,21 @@ fn tree_finger_down(tree : view::Tree, x : Double, y : Double, at : Double) -> U
         tree.drag_at(id, view::DragIs::Off, x, y, view_moment(), finger=view_fingers[0]) |> ignore
         Some(.Nowhere) => ()
         // (an old view under them held it, the words of the tree's that take no press drawn over it there (a page's
- // messages over 's shell): its press called off, as a hold of the old frame's own on words it drew is its)
+        // messages over 's shell): its press called off, as a hold of the old frame's own on words it drew is its)
         // (an old view under them held it, the words of the tree's that take no press drawn over it there (a page's
- // messages over 's shell): its press called off, as a hold of the old frame's own on words it drew is its)
+        // messages over 's shell): its press called off, as a hold of the old frame's own on words it drew is its)
         Some(ViewHeld::Old(_, _)) if words is Some(t) && tree_words_over(tree, t, x, y) => g().press_called_off(x, y, at)
         // (a cover held over them whose still hold goes through to what lies under it (View::gesture's `through`: the
- // page beside 's sidebar), which nothing of the tree's under it took: its hold ended, as one handed through
+        // page beside 's sidebar), which nothing of the tree's under it took: its hold ended, as one handed through
         // is, the words under it the hold's)
         // (a cover held over them whose still hold goes through to what lies under it (View::gesture's `through`: the
- // page beside 's sidebar), which nothing of the tree's under it took: its hold ended, as one handed through
+        // page beside 's sidebar), which nothing of the tree's under it took: its hold ended, as one handed through
         // is, the words under it the hold's)
         Some(.Dragging(id)) if words is Some(_) && tree.hold_goes_through(id) =>
         tree.drag_at(id, view::DragIs::Off, x, y, view_moment(), finger=view_fingers[0]) |> ignore
- // under words picked
+        // under words picked
         // with the pointer: the hold the words', the ground's press called off, no tap as it is let go)
- // under words picked
+        // under words picked
         // with the pointer: the hold the words', the ground's press called off, no tap as it is let go)
         Some(ViewHeld::Node(id)) if words is Some(_) && tree.is_ground(id) => tree.hold_lost_in(id.at)
         // (a node's own press, its own hold: its)

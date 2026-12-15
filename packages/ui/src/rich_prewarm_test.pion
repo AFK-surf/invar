@@ -45,19 +45,19 @@ fn rpw_same(name : String, a : RichLayout, b : RichLayout) -> Unit {
   rpw_check(a.w.reinterpret_as_int64() == b.w.reinterpret_as_int64(), "\{name}: w \{a.w} vs \{b.w}")
   rpw_check(a.h.reinterpret_as_int64() == b.h.reinterpret_as_int64(), "\{name}: h \{a.h} vs \{b.h}")
   rpw_check(a.line_count() == b.line_count(), "\{name}: line_count \{a.line_count()} vs \{b.line_count()}")
-  rpw_check(a.text == b.text, "\{name}: text")
+  rpw_check(a.prep.text == b.prep.text, "\{name}: text")
   rpw_check(rpw_dbl_eq(a.xs, b.xs), "\{name}: xs")
-  rpw_check(rpw_dbl_eq(a.line_y, b.line_y), "\{name}: line_y")
-  rpw_check(rpw_dbl_eq(a.line_h, b.line_h), "\{name}: line_h")
-  rpw_check(rpw_dbl_eq(a.line_w, b.line_w), "\{name}: line_w")
-  rpw_check(rpw_dbl_eq(a.line_base, b.line_base), "\{name}: line_base")
+  rpw_check(rpw_dbl_eq(collections::arr_map(a.lines, fn(l) { l.y }), collections::arr_map(b.lines, fn(l) { l.y })), "\{name}: line_y")
+  rpw_check(rpw_dbl_eq(collections::arr_map(a.lines, fn(l) { l.h }), collections::arr_map(b.lines, fn(l) { l.h })), "\{name}: line_h")
+  rpw_check(rpw_dbl_eq(collections::arr_map(a.lines, fn(l) { l.w }), collections::arr_map(b.lines, fn(l) { l.w })), "\{name}: line_w")
+  rpw_check(rpw_dbl_eq(collections::arr_map(a.lines, fn(l) { l.base }), collections::arr_map(b.lines, fn(l) { l.base })), "\{name}: line_base")
   rpw_check(rpw_dbl_eq(a.adv, b.adv), "\{name}: adv")
   rpw_check(rpw_dbl_eq(a.pre, b.pre), "\{name}: pre")
   rpw_check(rpw_int_eq(a.keys, b.keys), "\{name}: keys")
-  rpw_check(rpw_int_eq(a.starts, b.starts), "\{name}: starts")
-  rpw_check(rpw_int_eq(a.lens, b.lens), "\{name}: lens")
-  rpw_check(rpw_int_eq(a.line_start, b.line_start), "\{name}: line_start")
-  rpw_check(rpw_int_eq(a.line_end, b.line_end), "\{name}: line_end")
+  rpw_check(rpw_int_eq(a.prep.starts, b.prep.starts), "\{name}: starts")
+  rpw_check(rpw_int_eq(a.prep.lens, b.prep.lens), "\{name}: lens")
+  rpw_check(rpw_int_eq(collections::arr_map(a.lines, fn(l) { l.start }), collections::arr_map(b.lines, fn(l) { l.start })), "\{name}: line_start")
+  rpw_check(rpw_int_eq(collections::arr_map(a.lines, fn(l) { l.end }), collections::arr_map(b.lines, fn(l) { l.end })), "\{name}: line_end")
   rpw_check(rpw_int_eq(a.lv, b.lv), "\{name}: lv")
 }
 
@@ -931,7 +931,8 @@ fn rpw_phases(spec : RichPrewarmSpec, asked : Array[Int], x : Double) -> Unit {
   let expected : Array[Int] = []
   for i, key in lay.keys {
     if key >= 0 {
-      expected.push(glyph_sub_at(key, x + lay.xs[i] + lay.pre[i], 3.077, 1.0))
+      let pre_i = if lay.pre.is_empty() { 0.0 } else { lay.pre[i] }
+      expected.push(glyph_sub_at(key, x + lay.xs[i] + pre_i, 3.077, 1.0))
     }
   }
   rpw_check(!expected.is_empty() && rpw_int_eq(asked, expected), "each glyph and its quarter-pixel phase at \{x}: \{asked.length()} of \{expected.length()}")

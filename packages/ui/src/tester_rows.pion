@@ -280,7 +280,7 @@ fn Ctx::frame_said_lines(self : Ctx) -> Array[String] {
     let words = if nd.kind == kind_image {
       " \"\{nd.text}\" still \{nd.still} fade \{nd.fade}"
     } else if nd.kind == kind_rich {
-      " \"\{nd.text}\" \{some_text(collections::opt_map(nd.rl, fn(r) { "(\{r.text}, \{list_text(r.line_w)}, \{list_text(r.line_y)})" }))}"
+      " \"\{nd.text}\" \{some_text(collections::opt_map(nd.rl, fn(r) { "(\{r.prep.text}, \{list_text(collections::arr_map(r.lines, fn(l) { l.w }))}, \{list_text(collections::arr_map(r.lines, fn(l) { l.y }))})" }))}"
     } else if nd.kind != kind_text && nd.kind != kind_editor {
       ""
     } else {
@@ -288,7 +288,7 @@ fn Ctx::frame_said_lines(self : Ctx) -> Array[String] {
       (if nd.kind == kind_text {
         " \{some_text(collections::opt_map(nd.tl, fn(t) { "(\{t.text()}, \{t.w.to_string()}, \{t.h.to_string()})" }))}"
       } else if nd.kind == kind_rich {
-        " \{some_text(collections::opt_map(nd.rl, fn(r) { "(\{r.text}, \{list_text(r.line_w)}, \{list_text(r.line_y)})" }))}"
+        " \{some_text(collections::opt_map(nd.rl, fn(r) { "(\{r.prep.text}, \{list_text(collections::arr_map(r.lines, fn(l) { l.w }))}, \{list_text(collections::arr_map(r.lines, fn(l) { l.y }))})" }))}"
       } else {
         ""
       })

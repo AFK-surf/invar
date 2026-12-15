@@ -119,7 +119,7 @@ fn Ctx::words_after_layout(self : Ctx) -> Unit {
             sb.write_char('\n')
           }
           let start = utf16::len(sb.to_string())
-          sb.write_string(rl.text)
+          sb.write_string(rl.prep.text)
           pieces.push(WordsPiece::{
             layout: rl,
             x: n.x + n.pad_l,
@@ -130,9 +130,9 @@ fn Ctx::words_after_layout(self : Ctx) -> Unit {
           })
           if m.a < m.b {
             let la = imax(m.a - start, 0)
-            let lb = imin(m.b - start, utf16::len(rl.text))
+            let lb = imin(m.b - start, utf16::len(rl.prep.text))
             if la < lb {
-              words_sel.set(i, (la, lb, m.color, m.round, m.a >= start, m.b <= start + utf16::len(rl.text)))
+              words_sel.set(i, (la, lb, m.color, m.round, m.a >= start, m.b <= start + utf16::len(rl.prep.text)))
             }
           }
         }
@@ -250,7 +250,7 @@ fn sel_line_rects(raw : Array[(Double, Double, Double, Double)]) -> Array[(Doubl
         kept = kept + 1
         out[kept] = out[k]
       }
-      }
+    }
     while out.length() > kept + 1 {
       out.pop() |> ignore
     }
@@ -333,7 +333,7 @@ pub fn Words::offset_at(self : Words, x : Double, y : Double) -> Int {
   match hit {
     Some(p) => {
       let off = p.layout.offset_at(x - p.x, y - p.y)
-      p.start + imax(0, imin(off, utf16::len(p.layout.text)))
+      p.start + imax(0, imin(off, utf16::len(p.layout.prep.text)))
     }
     Option::None => {
       for p in self.pieces {
@@ -352,7 +352,7 @@ pub fn Words::rects(self : Words, a : Int, b : Int) -> Array[(Double, Double, Do
   let out = []
   for p in self.pieces {
     let la = imax(a - p.start, 0)
-    let lb = imin(b - p.start, utf16::len(p.layout.text))
+    let lb = imin(b - p.start, utf16::len(p.layout.prep.text))
     if la < lb {
       for r in p.layout.rects(la, lb) {
         out.push((p.x + r.0, p.y + r.1, r.2, r.3))
@@ -383,13 +383,13 @@ pub fn Words::clamp_start(self : Words, at : Int, end : Int) -> Option[Int] {
   let mut contains_at_s = -1
   let mut has_at_or_after = false
   for p in self.pieces {
-    let n = p.layout.starts.length()
+    let n = p.layout.prep.starts.length()
     let mut c = 0
     while c < n {
-      if !is_nl(p.layout.cu[c]) && p.layout.lens[c] > 0 {
-        let s = p.start + p.layout.starts[c]
+      if !is_nl(p.layout.prep.cu[c]) && p.layout.prep.lens[c] > 0 {
+        let s = p.start + p.layout.prep.starts[c]
         if s < end {
-          let e = s + p.layout.lens[c]
+          let e = s + p.layout.prep.lens[c]
           if s > last_s {
             last_s = s
           }
@@ -428,13 +428,13 @@ pub fn Words::clamp_end(self : Words, start : Int, at : Int) -> Option[Int] {
   let mut contains_at_e = -1
   let mut has_before_at = false
   for p in self.pieces {
-    let n = p.layout.starts.length()
+    let n = p.layout.prep.starts.length()
     let mut c = 0
     while c < n {
-      if !is_nl(p.layout.cu[c]) && p.layout.lens[c] > 0 {
-        let s = p.start + p.layout.starts[c]
+      if !is_nl(p.layout.prep.cu[c]) && p.layout.prep.lens[c] > 0 {
+        let s = p.start + p.layout.prep.starts[c]
         if s >= start {
-          let e = s + p.layout.lens[c]
+          let e = s + p.layout.prep.lens[c]
           if first_e < 0 || s < best_s {
             best_s = s
             first_e = e

@@ -122,9 +122,12 @@ test "opening brackets keep ink, carets and selection in the same cells" {
     let lay = layout_rich(r, 200.0)
     debug_assert(opt_dbl_arr_eq(lay.adv, advances), "rich advances mismatch")
     debug_assert((lay.rects(0, 1)[0].2 - 16.0).abs() < 1.0e-6, "rich first bracket rect width mismatch")
-    debug_assert(opt_dbl_arr_eq(lay.pre, rich_prep(r, one=false).pre), "rich one vs multi pre mismatch")
+    let multi = rich_prep(r, one=false)
+    for c in 0..<lay.adv.length() {
+      debug_assert((lay.pre_at(c) - multi.pre_at(c)).abs() < 1.0e-6, "rich one vs multi pre mismatch")
+    }
     for c, pen in pens {
-      debug_assert((lay.xs[c] + lay.pre[c] - pen).abs() < 1.0e-6, "rich pen position mismatch")
+      debug_assert((lay.xs[c] + lay.pre_at(c) - pen).abs() < 1.0e-6, "rich pen position mismatch")
     }
   }
 }

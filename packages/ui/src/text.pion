@@ -3877,6 +3877,7 @@ fn laid_ahead_rich(keys : Array[Int], xs : Array[Double], pre : Array[Double]) -
   let sc = g().scale
   let z = words_zoom.v
   let ox = measuring_origin_x.v
+  let has_pre = !pre.is_empty()
   let mut complete = true
   for c in 0..<keys.length() {
     if glyphs_laid.length() >= glyphs_ahead_most {
@@ -3885,7 +3886,8 @@ fn laid_ahead_rich(keys : Array[Int], xs : Array[Double], pre : Array[Double]) -
     }
     let k = keys[c]
     if k >= 0 {
-      laid_ahead_enqueue(k, xs[c] + pre[c], ox, sc, z)
+      let pen = if has_pre { xs[c] + pre[c] } else { xs[c] }
+      laid_ahead_enqueue(k, pen, ox, sc, z)
     }
   }
   laid_ahead_finish()

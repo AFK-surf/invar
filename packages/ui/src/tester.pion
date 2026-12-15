@@ -2348,7 +2348,7 @@ fn dump_node(sb : StringBuilder, i : Int, depth : Int) -> Unit {
   }
   if n.kind == kind_rich {
     let lines = match n.rl {
-      Some(rl) => rl.line_start.length()
+      Some(rl) => rl.lines.length()
       Option::None => 0
     }
     sb.write_string(" \{utf16::escape(n.text)} lines=\{lines}")
@@ -2649,7 +2649,7 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
         Some(rl) =>
         return collections::arr_makei(rl.line_count(), fn(l) {
           let (a, b) = rl.line_range(l)
-          utf16::substr(rl.text, start=a, end=b)
+          utf16::substr(rl.prep.text, start=a, end=b)
         })
         Option::None => ()
       }
@@ -2681,7 +2681,7 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
           found.v = Some(
             collections::arr_makei(lay.line_count(), fn(l) {
               let (a, b) = lay.line_range(l)
-              utf16::substr(lay.text, start=a, end=b)
+              utf16::substr(lay.prep.text, start=a, end=b)
             }),
           )
           return
@@ -3595,7 +3595,7 @@ pub fn Tester::rich_of(self : Tester, s : String) -> Option[(RichLayout, Double,
         // (set in its content box, in its middle where it says so: view_made's)
         let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
         let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
-        if lay.text.contains(s) {
+        if lay.prep.text.contains(s) {
           let oy = ty + words_mid(th, lay.h, tmid)
           // (where it is drawn in the window, as Tree::drawn_of has it: a page's list's rows' too)
           found.v = Some(
@@ -3636,7 +3636,7 @@ pub fn Tester::run_rects(self : Tester, s : String) -> Array[(Double, Double, Do
   self.reads_own()
   match old_rich_of(s) {
     Some((rl, x, y)) =>
-    match utf16::find(rl.text, s) {
+    match utf16::find(rl.prep.text, s) {
       Some(a) =>
       collections::arr_map(rl
         .rects(a, a + utf16::len(s)), fn(r) { (r.0 + x, r.1 + y, r.2, r.3) })
@@ -3662,7 +3662,7 @@ fn tree_run_rects(s : String) -> Array[(Double, Double, Double, Double)] {
     let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
     let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
     let oy = ty + words_mid(th, lay.h, tmid)
-    match utf16::find(lay.text, s) {
+    match utf16::find(lay.prep.text, s) {
       Some(i) =>
       { for r in lay.rects(i, i + utf16::len(s)) {
         // (each line where it is drawn: in the middle of the node where it says so, view_host's picked rects')

@@ -66,11 +66,11 @@ test "a full stop before a Latin link has its in-line native advance, including 
     w5b_ui_check((p.adv[2] - 10.0).abs() < 1.0e-6, tag + ": full stop advance should be 10.0, got=\{p.adv[2]}")
     w5b_ui_check(w5b_dbl_arr_eq(p.adv, joined.adv), tag + ": split runs adv must match joined shape")
     w5b_ui_check(p.text == "\u{901A}\u{8FC7}\u{3002}PR #101", tag + ": p.text mismatch")
-    w5b_ui_check(p.run_c0[2] == 3, tag + ": link run_c0 must start at 3")
-    w5b_ui_check(p.run_of[3] == 2, tag + ": cluster 3 must belong to link run 2")
+    w5b_ui_check(p.runs[2].c0 == 3, tag + ": link run_c0 must start at 3")
+    w5b_ui_check(p.run_of_at(3) == 2, tag + ": cluster 3 must belong to link run 2")
     let wrap = rich_lines(r, p, 25.0)
-    w5b_ui_check(wrap.line_start[1] == 3, tag + ": wrap line 1 must start at 3")
-    w5b_ui_check((wrap.line_w[0] - 25.0).abs() < 1.0e-6, tag + ": wrap line 0 width must be 25.0")
+    w5b_ui_check(wrap.lines[1].start == 3, tag + ": wrap line 1 must start at 3")
+    w5b_ui_check((wrap.lines[0].w - 25.0).abs() < 1.0e-6, tag + ": wrap line 0 width must be 25.0")
     w5b_ui_check((shape("\u{901A}\u{8FC7}\u{3002}", 10.0, 400).adv[2] - 5.0).abs() < 1.0e-6, tag + ": standalone trailing full stop stays 5.0")
   }
   check("plain")
@@ -96,9 +96,9 @@ test "a full stop keeps its inline width before CJK words and symbols in links" 
     let p = rich_prep(r)
     w5b_ui_check((p.adv[2] - 10.0).abs() < 1.0e-6, tag + " " + label + ": full stop adv should be 10.0, got=\{p.adv[2]}")
     w5b_ui_check(p.text == text_str, tag + " " + label + ": p.text mismatch")
-    w5b_ui_check(p.run_c0[1] == 3, tag + " " + label + ": link run_c0 must start at 3")
+    w5b_ui_check(p.runs[1].c0 == 3, tag + " " + label + ": link run_c0 must start at 3")
     w5b_ui_check(p.starts[3] == 3, tag + " " + label + ": link cluster start must be 3")
-    w5b_ui_check(p.run_of[3] == 1, tag + " " + label + ": cluster 3 must belong to link run 1")
+    w5b_ui_check(p.run_of_at(3) == 1, tag + " " + label + ": cluster 3 must belong to link run 1")
     let joined = shape(text_str, 10.0, 400)
     w5b_ui_check(w5b_int_arr_eq(p.lens, joined.lens_all()), tag + " " + label + ": p.lens must match joined")
     w5b_ui_check(w5b_dbl_arr_eq(p.adv, joined.adv), tag + " " + label + ": p.adv must match joined")
@@ -108,12 +108,12 @@ test "a full stop keeps its inline width before CJK words and symbols in links" 
     let (owner, sx, _, ex, _) = links[0]
     w5b_ui_check(owner == 1, tag + " " + label + ": link owner must be 1")
     w5b_ui_check((sx - 30.0).abs() < 1.0e-6, tag + " " + label + ": link start x must be 30.0, got=\{sx}")
-    w5b_ui_check((ex - line.line_w[0]).abs() < 1.0e-6, tag + " " + label + ": link end x must match line_w[0]")
+    w5b_ui_check((ex - line.lines[0].w).abs() < 1.0e-6, tag + " " + label + ": link end x must match line_w[0]")
     w5b_ui_check(line.offset_at(sx, 0.0) == 3, tag + " " + label + ": offset_at(sx) must be 3")
     w5b_ui_check(line.run_at(3) == 1, tag + " " + label + ": run_at(3) must be 1")
     let wrapped = rich_lines(r, p, 25.0)
-    w5b_ui_check(wrapped.line_start[1] == 3, tag + " " + label + ": wrapped line 1 must start at 3")
-    w5b_ui_check((wrapped.line_w[0] - 25.0).abs() < 1.0e-6, tag + " " + label + ": wrapped line 0 width must be 25.0")
+    w5b_ui_check(wrapped.lines[1].start == 3, tag + " " + label + ": wrapped line 1 must start at 3")
+    w5b_ui_check((wrapped.lines[0].w - 25.0).abs() < 1.0e-6, tag + " " + label + ": wrapped line 0 width must be 25.0")
   }
   for companion in [false, true] {
     if companion {
@@ -128,7 +128,7 @@ test "a full stop keeps its inline width before CJK words and symbols in links" 
   let combining = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link("\u{0301}a", "pr")])
   let sep = rich_prep(combining)
   w5b_ui_check(sep.lens[2] == 1, "combining mark must not merge into full stop cluster")
-  w5b_ui_check(sep.starts[sep.run_c0[1]] == 3, "combining mark link must start at offset 3")
+  w5b_ui_check(sep.starts[sep.runs[1].c0] == 3, "combining mark link must start at offset 3")
   for newline in ["\n", "\r\n", "\u{2028}"] {
     let r = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link(newline + "PR", "pr")])
     w5b_ui_check((rich_prep(r).adv[2] - 5.0).abs() < 1.0e-6, "newline link must keep trailing stop adv 5.0")
@@ -147,8 +147,8 @@ test "reshaping wide ambiguous marks keeps the context after a full stop" {
     w5b_dbl_arr_eq(p.adv, shape("A\u{2026}B\u{901A}\u{8FC7}\u{3002}PR", 10.0, 400).adv),
     "rich_prep adv must match joined shape after ambiguous-mark reshape",
   )
-  w5b_ui_check(p.run_c0[1] == 6, "link run_c0 must be 6")
-  w5b_ui_check(p.run_of[6] == 1, "cluster 6 must belong to link run 1")
+  w5b_ui_check(p.runs[1].c0 == 6, "link run_c0 must be 6")
+  w5b_ui_check(p.run_of_at(6) == 1, "cluster 6 must belong to link run 1")
   w5b_ui_check(p.starts[6] == 6, "cluster 6 start must be 6")
   w5b_ui_check(
     (shape("A\u{2026}B\u{901A}\u{8FC7}\u{3002}", 10.0, 400).adv[5] - 5.0).abs() < 1.0e-6,
@@ -212,15 +212,15 @@ test "stripped context punctuation does not leak trail or lead onto the next ric
   w5b_ui_check(w5b_int_arr_eq(p.starts, joined.starts_all()), "closing-quote starts mismatch")
   w5b_ui_check(w5b_int_arr_eq(p.lens, joined.lens_all()), "closing-quote lens mismatch")
   w5b_ui_check(w5b_dbl_arr_eq(p.adv, joined.adv), "closing-quote adv mismatch")
-  w5b_ui_check(w5b_dbl_arr_eq(p.trail, joined.extra.trail), "closing-quote trail mismatch")
-  w5b_ui_check(w5b_dbl_arr_eq(p.lead, joined.extra.lead), "closing-quote lead mismatch")
-  w5b_ui_check(sparse_at(p.trail, 3).abs() < 1.0e-6, "closing-quote trail at index 3 must be 0.0")
+  w5b_ui_check(w5b_dbl_arr_eq(p.trail(), joined.extra.trail), "closing-quote trail mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p.lead(), joined.extra.lead), "closing-quote lead mismatch")
+  w5b_ui_check(sparse_at(p.trail(), 3).abs() < 1.0e-6, "closing-quote trail at index 3 must be 0.0")
   let wrap = rich_lines(r, p, 25.0)
   let single = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}\u{300D}\u{FF0C}")])
   let single_wrap = rich_lines(single, rich_prep(single), 25.0)
-  w5b_ui_check(wrap.line_start[1] < 4, "closing-quote wrap line_start[1] must be < 4")
-  w5b_ui_check(w5b_int_arr_eq(wrap.line_start, single_wrap.line_start), "closing-quote wrap line_start mismatch")
-  w5b_ui_check(w5b_dbl_arr_eq(wrap.line_w, single_wrap.line_w), "closing-quote wrap line_w mismatch")
+  w5b_ui_check(wrap.lines[1].start < 4, "closing-quote wrap line_start[1] must be < 4")
+  w5b_ui_check(w5b_int_arr_eq(collections::arr_map(wrap.lines, fn(l) { l.start }), collections::arr_map(single_wrap.lines, fn(l) { l.start })), "closing-quote wrap line_start mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(collections::arr_map(wrap.lines, fn(l) { l.w }), collections::arr_map(single_wrap.lines, fn(l) { l.w })), "closing-quote wrap line_w mismatch")
 
   let r2 = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link("\u{FF08}\u{6CE8}\u{FF09}", "pr")])
   let p2 = rich_prep(r2)
@@ -228,8 +228,8 @@ test "stripped context punctuation does not leak trail or lead onto the next ric
   w5b_ui_check(w5b_int_arr_eq(p2.starts, joined2.starts_all()), "opening-paren starts mismatch")
   w5b_ui_check(w5b_int_arr_eq(p2.lens, joined2.lens_all()), "opening-paren lens mismatch")
   w5b_ui_check(w5b_dbl_arr_eq(p2.adv, joined2.adv), "opening-paren adv mismatch")
-  w5b_ui_check(w5b_dbl_arr_eq(p2.trail, joined2.extra.trail), "opening-paren trail mismatch")
-  w5b_ui_check(w5b_dbl_arr_eq(p2.lead, joined2.extra.lead), "opening-paren lead mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p2.trail(), joined2.extra.trail), "opening-paren trail mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p2.lead(), joined2.extra.lead), "opening-paren lead mismatch")
   restore()
 }
 

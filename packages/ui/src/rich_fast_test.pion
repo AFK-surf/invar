@@ -100,11 +100,11 @@ fn rft_ref_prep(r : Rich) -> Array[Double] {
 fn rft_prep_numbers(p : RichPrep, one : Bool) -> Array[Double] {
   let out = [p.base_asc, p.base_desc, p.extra]
   if one {
-    out.push(p.run_a[0])
-    out.push(p.run_d[0])
-    out.push(p.run_lasc[0])
-    out.push(p.run_ldesc[0])
-    out.push(p.run_extra[0])
+    out.push(p.runs[0].a)
+    out.push(p.runs[0].d)
+    out.push(p.runs[0].lasc)
+    out.push(p.runs[0].ldesc)
+    out.push(p.runs[0].extra)
   }
   out
 }
@@ -399,7 +399,7 @@ fn rft_emit(r : Rich, lay : RichLayout, ox : Double, oy : Double, alpha : Double
   let unplaced = if track { Some(un) } else { Option::None }
   if each {
     let zoom = words_zoom.v
-    c.emit_rich_glyphs_each(r, lay, ox, oy, colors, alpha, cy0, cy1, unplaced, center_in, Option::None, 0, Option::None, zoom, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.run_size, c.rich_ink_mids(r, lay, colors, ox, center_in)))
+    c.emit_rich_glyphs_each(r, lay, ox, oy, colors, alpha, cy0, cy1, unplaced, center_in, Option::None, 0, Option::None, zoom, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.prep.runs, c.rich_ink_mids(r, lay, colors, ox, center_in)))
   } else {
     match unplaced {
       Some(u) => c.emit_rich_glyphs(r, lay, ox, oy, colors, alpha, cy0, cy1, unplaced=u, center_in=center_in)
@@ -533,8 +533,8 @@ test "rich_fast: emit_rich_glyphs' plain run matches the glyph-at-a-time loop in
   let r = rft_para()
   let lay = layout_rich(r, 180.0)
   rft_colour_glyphs()
-  rft_check(lay.line_y.length() >= 4, "several lines: \{lay.line_y.length()}")
-  rft_check(rich_glyphs_plain(lay, words_zoom.v, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.run_size, no_ink_mids)), "the plain run taken")
+  rft_check(lay.lines.length() >= 4, "several lines: \{lay.lines.length()}")
+  rft_check(rich_glyphs_plain(lay, words_zoom.v, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.prep.runs, no_ink_mids)), "the plain run taken")
   // who drew what kept, as a Tester checking contrast keeps it
   inst_owners.track = true
   inst_owners.tree_painting_at = 7
@@ -604,8 +604,8 @@ test "rich_fast: whatever a glyph may be given beyond its place goes the glyph-a
   let r = rft_para()
   let lay = layout_rich(r, 180.0)
   let zoomed = rich_zoomed_keys(r, lay)
-  let rises = rich_pill_rises(r, lay.run_size, no_ink_mids)
-  let plain = fn() { rich_glyphs_plain(lay, words_zoom.v, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.run_size, no_ink_mids)) }
+  let rises = rich_pill_rises(r, lay.prep.runs, no_ink_mids)
+  let plain = fn() { rich_glyphs_plain(lay, words_zoom.v, rich_zoomed_keys(r, lay), rich_pill_rises(r, lay.prep.runs, no_ink_mids)) }
   rft_check(plain(), "plain to start with")
   // an ink worked out for what is painted
   ink_now.v = Some(0x00AA55FFL)
@@ -659,7 +659,7 @@ test "rich_fast: whatever a glyph may be given beyond its place goes the glyph-a
   ]
   let pill = rft_rich(pill_runs)
   let pill_lay = layout_rich(pill, 300.0)
-  let pill_rises = rich_pill_rises(pill, pill_lay.run_size, no_ink_mids)
+  let pill_rises = rich_pill_rises(pill, pill_lay.prep.runs, no_ink_mids)
   rft_check(!pill_rises.is_empty(), "the capsule's runs raised")
   rft_check(!rich_glyphs_plain(pill_lay, 1.0, Option::None, pill_rises), "pill")
   rft_parity("pill", pill, pill_lay, 3.0, 20.0, 1.0, 0.0, 400.0) |> ignore
