@@ -3656,6 +3656,71 @@ static void test_inst_buf_zero_copy(CAMetalLayer *layer) {
   if (failed == f0) printf("apple_render_batch_test: inst_buf_zero_copy ok (%d buffers going round)\n", nseen);
 }
 
+// A native view's hole (kind 9) on an opaque white ground: its corners antialiased (alpha strictly between 0 and 255
+// where the curve crosses a pixel, not a 1-bit step), cut by the very curve a box of its radius draws (mb_sd_box: the
+// smooth corner, or a circular one where its radius is negative), every pixel of it erased by as much as a black box
+// of that rect and radius covers it (hopipe: destination-out); none of it outside its rect, all of it inside.
+static void test_hole_corner_cover(void) {
+  int f0 = failed;
+  glass_free();
+  mb_render_init_offscreen(200, 160, 3);
+  mb_render_adaptive_reset();
+  for (int circ = 0; circ < 2; circ++) {
+    float r = circ ? -24.0f : 24.0f;
+    uint8_t *px[2] = {NULL, NULL};
+    int w[2] = {0, 0}, h[2] = {0, 0};
+    for (int k = 0; k < 2; k++) {
+      Scene s = {.W = 200, .H = 160};
+      add(&s, 0, 0, 200, 160, 0, 1, 1, 1, 0);
+      // (k 0: the hole; k 1: a black box of the same rect and corners)
+      float *d = k == 0 ? add(&s, 30.3, 20.6, 130, 110, 9, 0, 0, 0, MB_VIEW_TEX + 3)
+                        : add(&s, 30.3, 20.6, 130, 110, 0, 0, 0, 0, 0);
+      d[4] = r;
+      d[36] = d[37] = d[38] = d[39] = r;
+      double tm[2];
+      mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+      px[k] = read_texture(off_target, &w[k], &h[k]);
+      free(s.d);
+    }
+    CHECK(px[0] && px[1] && w[0] == 600 && h[0] == 480 && w[1] == w[0] && h[1] == h[0]);
+    if (!px[0] || !px[1] || w[0] != w[1] || h[0] != h[1]) {
+      free(px[0]);
+      free(px[1]);
+      continue;
+    }
+    int W = w[0];
+    const uint8_t *hole = px[0], *box = px[1];
+    // its middle erased whole, the white ground far from it untouched
+    const uint8_t *mid = hole + ((size_t)(75 * 3) * W + (size_t)(95 * 3)) * 4;
+    CHECK(mid[0] == 0 && mid[1] == 0 && mid[2] == 0 && mid[3] == 0);
+    const uint8_t *far = hole + ((size_t)(5 * 3) * W + (size_t)(5 * 3)) * 4;
+    CHECK(far[0] == 255 && far[1] == 255 && far[2] == 255 && far[3] == 255);
+    int partial = 0, worst = 0;
+    for (int y = 0; y < h[0]; y++) {
+      for (int x = 0; x < W; x++) {
+        const uint8_t *a = hole + ((size_t)y * W + x) * 4, *b = box + ((size_t)y * W + x) * 4;
+        // (the box: black over white, so its cover is 255 less what is left of white; the hole: what alpha is left)
+        int dd = abs((int)a[3] - (int)b[0]);
+        if (dd > worst) worst = dd;
+        // (premultiplied: what is left of white, as much as alpha left)
+        int dc = abs((int)a[0] - (int)a[3]);
+        if (dc > worst) worst = dc;
+        // in the top left corner's square (24pt of radius, 1.25 of it for a smooth corner's reach: 90 pixels at 3x
+        // from its edges at 90.9, 61.8), its straight edges' own pixels (the rect's fractional place) left out
+        if (x >= 94 && x < 181 && y >= 65 && y < 152 && a[3] > 0 && a[3] < 255) partial++;
+      }
+    }
+    // the corner's curve crosses some 70 pixels at 3x (its quarter turn about 113 px long): each partly covered
+    CHECK(partial >= 40);
+    CHECK(worst <= 2);
+    printf("apple_render_batch_test: hole corner (%s) %d partly erased pixels in its corner, at most %d/255 off a "
+           "box's cover\n", circ ? "circular" : "smooth", partial, worst);
+    free(px[0]);
+    free(px[1]);
+  }
+  if (failed == f0) printf("apple_render_batch_test: hole corner cover ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -3692,6 +3757,7 @@ int main(void) {
     test_long_run();
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();
+    test_hole_corner_cover();
     test_next_room_oom();
     test_partial_check_current_frame(layer, 0);
     test_partial_check_current_frame(layer, 1);

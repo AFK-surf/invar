@@ -354,7 +354,7 @@ static const char *VS =
     "  int kind = int(a_p.y + 0.5);\n"
     "  bool merged_liquid = kind == 6 && a_pad.w > 0.0;\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;\n"
-    "  float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
+    "  float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));\n"
     "  vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);\n"
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (v_pos), its clip\n"
@@ -856,7 +856,8 @@ static const char *FS =
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));\n"
     "  // where a native view shows: its picture (NativeViews.Picture), the part of it c2 says, cut to its corners\n"
     "#if MB_HAS(9)\n"
-    "  if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - v_rect.xy - hh, v_rr)), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; float a = clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw; if (uv.y < 0.0 || uv.y > 1.0) discard; o = texture(u_img, uv) * a; return; }\n"
+    "  // (its corners a box's own: mb_sd_box, smooth or circular, as the other hosts' holes)\n"
+    "  if (kind == 9) { vec2 hh = v_rect.zw * 0.5; vec2 hq = p - v_rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, v_rr), 1.0 + 2.0 / u_scale) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw; if (uv.y < 0.0 || uv.y > 1.0) discard; o = texture(u_img, uv) * a; return; }\n"
     "#endif\n"
     "  vec4 col = v_color;\n"
     "#if MB_HAS(18)\n"
@@ -7899,8 +7900,9 @@ static int grab_in_any_rect(const Grab *m, const int (*rects)[4], int n_rects) {
 }
 
 // Conservative CPU scissor test for non-glass instance `b` against top-down pixel rect [rx0, ry0, rx1, ry1): as far as
-// the vertex shader grows it (kind 2 a shadow's blur, kinds 0/4/5/8 1pt of edge, a tail's or a droplet's reach), within
-// its clip (16..19) and its outer clip (40..43, where 44..47 say it has one), every turned one (32) kept, 2px spare.
+// the vertex shader grows it (kind 2 a shadow's blur, kinds 0/4/5/8/9/16 1pt of edge, a tail's or a droplet's reach),
+// within its clip (16..19) and its outer clip (40..43, where 44..47 say it has one), every turned one (32) kept, 2px
+// spare.
 static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0, int rx1, int ry1) {
   int kind = (int)(b[5] + 0.5f);
   if (kind == 12) return 0;
@@ -7909,7 +7911,7 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
              : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
              : tail_05 ? 9.0f
-             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0f : 0.0f);
+             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0f : 0.0f);
   float x0 = fminf(b[0], b[0] + b[2]) - grow;
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;

@@ -792,7 +792,7 @@ ${makeVSBody('', '')}`;
     #endif` : dynamicKind}
     bool merged_liquid = kind == 6 && a_pad.w > 0.0;
     bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;
-    float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));
+    float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));
     vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);
     if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
     // turned (scene.mbt 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
@@ -1934,7 +1934,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   void shade(vec2 p, float fade_r, float cover) {
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     #if ONE_KIND < 0 || ONE_KIND == 9
-    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - v_rect.xy - hh, v_rr)), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
+    // a native view's hole: covered as a box's own edge (mb_sd_box: its smooth or circular corners), erased by that
+    // cover (drawn destination-out), so its edge meets the element under the canvas without steps
+    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; vec2 hq = p - v_rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, v_rr), 1.0 + 2.0 / u_scale) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; o = vec4(0.0, 0.0, 0.0, a); return; }
     #endif
     vec4 col = v_color;
     #if ONE_KIND < 0 || ONE_KIND == 18
@@ -9276,7 +9278,7 @@ void main() {
     donorPinnedSlots.clear();
     // one draw per run of instances showing the same image (slot 20) of one kind (its program: useProg), or sharing
     // one capture of glass (negative); WebGL has no base instance, so u_base_inst says where the run starts
-    // (and per run of holes, kind 9: written transparent with no blending, where a native view shows)
+    // (and per run of holes, kind 9: blended destination-out, their cover taken out where a native view shows)
     let start = 0, bound = 0, shows = false, levelsSized = false;
     if (clearA >= 1 && sc > 0) {
       const cw = tw / sc, ch = th / sc;
@@ -9697,9 +9699,11 @@ void main() {
       gl.bindTexture(gl.TEXTURE_2D, tex || standTex);
       if (!simple) setImgMips(tex && tid > 0 && tid <= STREAM_TEX && im && im.mips ? im.mips : 1);
       if (h) {
-        gl.disable(gl.BLEND);
-        drawRun(start, end - start);
+        // destination-out: the hole's cover taken out of what is under it (its antialiased edge too)
         gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+        drawRun(start, end - start);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       } else if (tid === 0) {
         drawBanded(start, end, n);
       } else {
@@ -10067,10 +10071,27 @@ void main() {
     }
     Object.assign(v.clip.style, { left: cx0 + 'px', top: cy0 + 'px', width: Math.max(0, cx1 - cx0) + 'px',
       height: Math.max(0, cy1 - cy0) + 'px', display: shown ? 'block' : 'none' });
-    // (its corners round, each its own (top left, then round it), as the hole the app paints for it: the element cut
-    // to them, what it shows with it)
-    const cap = Math.max(0, Math.min(w, h) / 2);
-    const rs = [r0, r1, r2, r3].map((k) => (k < 0 ? Math.min(-k, cap) : Math.max(0, k))), round = rs.some((k) => k > 0);
+    // (its corners round, each its own (top left, then round it), as the hole the app paints for it, but cut a little
+    // inside that hole's curve: wherever the hole lets any of the element through (its antialiased edge too) the element
+    // is there whole, so the page's ground under it never shows between the two. Not to the hole's own curve: two
+    // edges antialiased each on its own over the same pixels let a quarter of what is under both through, a grey seam
+    // on a dark picture. So a circle (all CSS has) inside the corner (mb_sd_box: smooth, or circular where the radius is
+    // negative), a device pixel and a half from it: the element's edge whole before the hole's starts.)
+    const cap = Math.max(0, Math.min(w, h) / 2), gap = 1.5 / (dpr || 1);
+    const inside = (k) => {
+      const r = Math.min(Math.abs(k), cap);
+      if (!(r > 0)) return 0;
+      // (how smooth it is: mb_smoothness, and the curve |x|^n + |y|^n = R^n about its centre: corner.sl)
+      const sm = k < 0 ? 0 : Math.min(Math.max((cap - r) / (0.25 * r), 0), 1);
+      const n = 2 + 0.8284271247461903 * sm, R = Math.min(r * (1 + 0.25 * sm), cap);
+      // a circle the gap inside the curve where it is furthest into the corner (its diagonal: the curve sqrt 2 R
+      // (1 - 2^(-1/n)) from the box's corner, a circle of r' (sqrt 2 - 1) r'; 0.5% spare, the most the curve is further
+      // in elsewhere: 0.05%), and drawn in by the gap where the two near the edge (1.5 sqrt(gap / r) of r): held to the
+      // exact curve over smoothness 0 to 1, radii 2 to 1000 and 1x to 4x, never nearer it than the gap
+      const diag = (Math.SQRT2 * R * (1 - 2 ** (-1 / n)) * 0.995 - gap) / (Math.SQRT2 - 1);
+      return Math.max(0, Math.min(diag, r * (1 - 1.5 * Math.sqrt(gap / r))));
+    };
+    const rs = [r0, r1, r2, r3].map(inside), round = rs.some((k) => k > 0);
     // (a site laid out at its rect over its scale and drawn at it: view_control 8)
     const k = v.scale || 1;
     Object.assign(v.el.style, { left: x - cx0 + 'px', top: y - cy0 + 'px', width: w / k + 'px', height: h / k + 'px',

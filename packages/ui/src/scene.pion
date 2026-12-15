@@ -45,7 +45,7 @@ import "view"
 // emit_inset_shadow), 3 color glyph, 4 image (12-15 its
 // uv rect, 0-1), 5 frosted glass, 6 liquid glass, 7 a glyph in liquid glass
 // inked by what is under it (glass.pion), 9 a hole where a native view shows
-// (written transparent, without blending: native.pion), 10 a piece of a line
+// (its cover taken out, destination-out: native.pion), 10 a piece of a line
 // (line.pion: 4 half its width; 12-15 its ends, x0 y0 x1 y1 as shares of its
 // rect, so that what moves or scales the rect takes its ends along; its ends
 // round), 11 a band of a shape (shape.pion: 4 half its stroke's width, 0 a

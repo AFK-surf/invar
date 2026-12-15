@@ -916,6 +916,47 @@ static int run_v8_v9_2d_roi(void) {
       ok &= v12_ok;
     }
 
+    // V12-Hole-Corner-Cover: a native view's hole (kind 9) on an opaque white ground, at a fractional place at 3x, its
+    // corners antialiased (alpha strictly between 0 and 255 where the curve crosses a pixel, not a 1-bit step), cut by
+    // the very curve a box of its radius draws (mb_sd_box: smooth, or circular where the radius is negative), every
+    // pixel erased by as much as a black box of that rect and radius covers it (blend_hole: destination-out).
+    {
+      static uint8_t hbuf[600 * 480 * 4], bbuf[600 * 480 * 4];
+      int hc_ok = 1;
+      for (int circ = 0; circ < 2; circ++) {
+        double rad = circ ? -24.0 : 24.0;
+        int np = 0;
+        push_inst(inst, &np, 30.3, 20.6, 130.0, 110.0, rad, 9.0, 0.0, 0.0,
+                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
+        if (!render_rgba(inst, np, 1.0, 1.0, 1.0, 3.0, 600, 480, hbuf)) return 0;
+        np = 0;
+        push_inst(inst, &np, 30.3, 20.6, 130.0, 110.0, rad, 0.0, 0.0, 0.0,
+                  0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        if (!render_rgba(inst, np, 1.0, 1.0, 1.0, 3.0, 600, 480, bbuf)) return 0;
+        const uint8_t *mid = hbuf + ((size_t)225 * 600 + 285) * 4, *ground = hbuf + ((size_t)15 * 600 + 15) * 4;
+        int ends_ok = mid[0] == 0 && mid[1] == 0 && mid[2] == 0 && mid[3] == 0 &&
+                      ground[0] == 255 && ground[1] == 255 && ground[2] == 255 && ground[3] == 255;
+        int partial = 0, worst = 0;
+        for (int y = 0; y < 480; y++) {
+          for (int x = 0; x < 600; x++) {
+            const uint8_t *a = hbuf + ((size_t)y * 600 + x) * 4, *b = bbuf + ((size_t)y * 600 + x) * 4;
+            // (the box: black over white, its cover 255 less the white left; the hole: the alpha left, premultiplied)
+            int dd = abs((int)a[3] - (int)b[0]), dc = abs((int)a[0] - (int)a[3]);
+            if (dd > worst) worst = dd;
+            if (dc > worst) worst = dc;
+            // (the top left corner's square, its straight edges' own pixels at 90.9 and 61.8 left out)
+            if (x >= 94 && x < 181 && y >= 65 && y < 152 && a[3] > 0 && a[3] < 255) partial++;
+          }
+        }
+        int one_ok = ends_ok && partial >= 40 && worst <= 2;
+        printf("  [%s] V12-Hole-Corner-Cover (%s): %d partly erased pixels in its corner, at most %d/255 off a box's "
+               "cover, middle a=%d, ground a=%d\n",
+               one_ok ? "PASS" : "FAIL", circ ? "circular" : "smooth", partial, worst, (int)mid[3], (int)ground[3]);
+        hc_ok &= one_ok;
+      }
+      ok &= hc_ok;
+    }
+
     // V12-Through-Hole-Adaptive-Ink: Stateless render_rgba (ad_mode = -1) verifies unslotted same-polarity fallback
     // (light glass + dark ink over hole, stage, and 70% scrim) plus Dark Regular glass soft edge over kind == 9 hole.
     {

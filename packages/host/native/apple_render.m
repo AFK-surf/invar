@@ -30,8 +30,10 @@ static id<MTLRenderPipelineState> rpipe_rect_off;
 // is_fast_ui_inst); nil where it did not compile: each drawn by its own kind's, as before
 static id<MTLRenderPipelineState> rpipe_ui;
 static id<MTLRenderPipelineState> rpipe_ui_off;
-// holes for native views (kind 9): written, not blended
+// the frame's ground in a part drawn again (ring_put's instance after the frame's): written, not blended
 static id<MTLRenderPipelineState> hpipe;
+// holes for native views (kind 9): destination-out, the hole's cover taken out of what is under it
+static id<MTLRenderPipelineState> hopipe;
 // a ground's flat middle (bands.h mb_pieces)
 static id<MTLRenderPipelineState> fpipe;
 // offscreen physical-pixel tile layers (MB_LAYER_TEX + id)
@@ -833,7 +835,7 @@ static NSString *shader_src = @
 "  int kind = int(I.p.y + 0.5);\n"
 "  bool merged_liquid = kind == 6 && I.pad.w > 0.0;\n"
 "  bool tail_05 = (kind == 0 || kind == 5) && I.pad.w < -0.5 && I.pad.w > -2.5 && I.pad.y == 0.0 && I.pad.z == 0.0;\n"
-"  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pad.w <= 0.0) ? ((I.pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
+"  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pad.w <= 0.0) ? ((I.pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));\n"
 "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
 "  if (merged_liquid) pos = mix(g.gb.xy, g.gb.zw, corner);\n"
 "  // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from in.pos.xy\n"
@@ -2338,7 +2340,9 @@ MB_CORNER_SL
 "  } else if ((kind == 0 && I.pad.w >= 0.0) || kind == 5) {\n"
 "    d = notch_cut(d, p, I.rect, I.pad);\n"
 "  }\n"
-"  if (kind == 9) { float rr = min(abs(rad), min(hs.x, hs.y)); float2 q = abs(p - c) - hs + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard_fragment(); return (float4(0.0)) * cover; }\n"
+"  // a native view's hole: covered as a box's own edge (its smooth or circular corners, d above), erased by that\n"
+"  // cover (hopipe: destination-out), so its edge meets the view under it without steps\n"
+"  if (kind == 9) { float a = clamp(0.5 - d * u.scale, 0.0, 1.0); if (a <= 0.0) discard_fragment(); return float4(0.0, 0.0, 0.0, a) * cover; }\n"
 "  if (kind == 4) {\n"
 "    constexpr sampler si(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
 "    float2 uv = I.c2.xy + clamp((p - I.rect.xy) / I.rect.zw, 0.0, 1.0) * I.c2.zw;\n"
@@ -2880,8 +2884,9 @@ MB_CORNER_SL
 "}\n";
 
 // What draws by `frag` only instances of one kind (`kind`; -1 any).
-static id<MTLRenderPipelineState> make_pipe(id<MTLLibrary> lib, MTLPixelFormat fmt, BOOL blend, NSString *frag,
-                                            int kind) {
+// (src: what the source's colour and alpha are blended by; One premultiplied over, Zero destination-out)
+static id<MTLRenderPipelineState> make_pipe_src(id<MTLLibrary> lib, MTLPixelFormat fmt, BOOL blend, NSString *frag,
+                                                int kind, MTLBlendFactor src) {
   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
   MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
   [cv setConstantValue:&kind type:MTLDataTypeInt atIndex:0];
@@ -2893,14 +2898,18 @@ static id<MTLRenderPipelineState> make_pipe(id<MTLLibrary> lib, MTLPixelFormat f
   if (!d.fragmentFunction) NSLog(@"%@ %d: %@", frag, kind, ferr);
   d.colorAttachments[0].pixelFormat = fmt;
   d.colorAttachments[0].blendingEnabled = blend;
-  d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-  d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+  d.colorAttachments[0].sourceRGBBlendFactor = src;
+  d.colorAttachments[0].sourceAlphaBlendFactor = src;
   d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
   d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
   NSError *err = nil;
   id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&err];
   if (!p) NSLog(@"pipeline: %@", err);
   return p;
+}
+static id<MTLRenderPipelineState> make_pipe(id<MTLLibrary> lib, MTLPixelFormat fmt, BOOL blend, NSString *frag,
+                                            int kind) {
+  return make_pipe_src(lib, fmt, blend, frag, kind, MTLBlendFactorOne);
 }
 
 // What draws a list's rects and words alike (vfast_ui, ffast_ui: no kind fixed), blended as make_pipe's; nil, said, where
@@ -3081,6 +3090,7 @@ static void prepare_gpu(void) {
   shader_lib = lib;
   mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1);
   hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1);
+  hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero);
   fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1);
   rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1);
   rpipe_off = mpipe;
@@ -6496,7 +6506,7 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
 }
 
 // Conservative CPU scissor test for non-glass instance `b` against top-down pixel rect [rx0, ry0, rx1, ry1): as far as
-// the vertex shader grows it (kind 2 a shadow's blur, kinds 0/4/5/8/16 1pt of edge, a tail's or a droplet's reach),
+// the vertex shader grows it (kind 2 a shadow's blur, kinds 0/4/5/8/9/16 1pt of edge, a tail's or a droplet's reach),
 // within its clip (16..19) and outer clip (40..43, where 44..47 say it has one), every rotated (32) or perspective
 // quad (kind 17) kept, 2px spare. Conservative: a false 1 only draws in vain.
 #define MB_CULL_SPLIT_GAP 16
@@ -6508,7 +6518,7 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
              : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
              : tail_05 ? 9.0f
-             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0f : 0.0f);
+             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0f : 0.0f);
   float x0 = fminf(b[0], b[0] + b[2]) - grow;
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;
@@ -6757,7 +6767,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     int ry1 = sc_on ? (int)(sc.y + sc.height) : th;
     // one draw per run of instances showing the same image (slot 20; 0:
     // none, the atlas stands in) of one kind (its pipeline: kind_pipe), or sharing one capture of glass (negative),
-    // and holes for native views (kind 9) apart, unblended. Glass over a hole
+    // and holes for native views (kind 9) apart, destination-out. Glass over a hole
     // sees the hole (the canvas only, not the view under it).
     int32_t start = first_start;
     int bound = 0, shows = 0;
@@ -7292,7 +7302,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       }
     }
     id<MTLRenderPipelineState> kp = fast_ui ? ui_pipe : (simple ? rect_pipe : (own ? kind_pipe(p, kind) : p));
-    enc_pipe(&es, hole ? hpipe : kp);
+    enc_pipe(&es, hole ? hopipe : kp);
     // (a run of one kind of its own other than rects (0) and shadows (2) has nothing drawn in strips: bands.h
     // mb_band_kind; a hole neither, nor a run of rpipe_ui's of words alone)
     int no_band = hole || (fast_ui && !fast_has_rect) || (own && kind != 0 && kind != 2 && !MB_ENC_PLAIN);

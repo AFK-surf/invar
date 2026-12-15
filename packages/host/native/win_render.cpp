@@ -3,7 +3,7 @@
 // Without a usable GPU (CI) the device is WARP.
 // The canvas is a composition swap chain with alpha in a DirectComposition
 // tree, over a visual the native views (win_views.cpp) go in: they show through
-// the holes the app paints (kind 9, written transparent without blending), as
+// the holes the app paints (kind 9, taken out destination-out by their cover), as
 // on the other hosts. Where DirectComposition cannot be had, the swap chain is
 // the window's own and there are no native views.
 #ifndef WIN32_LEAN_AND_MEAN
@@ -251,7 +251,7 @@ static ID3D11ShaderResourceView *atlas_srv;
 static ID3D11Texture2D *stand_tex;
 static ID3D11ShaderResourceView *stand_srv;
 static ID3D11SamplerState *sampler;
-static ID3D11BlendState *blend, *blend_under;
+static ID3D11BlendState *blend, *blend_under, *blend_hole;
 // the composition's device, the windows' (NULL: each swap chain is its window's own)
 static IDCompositionDevice *dcomp;
 // what makes a window's swap chain, kept for the windows of the run opened after the first (mb_render_open)
@@ -882,7 +882,7 @@ static const char *shader_src =
     "  int kind = int(I.p.y + 0.5);\n"
     "  bool merged_liquid = kind == 6 && I.pd.w > 0.0;\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
-    "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
+    "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));\n"
     "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
@@ -1400,7 +1400,9 @@ static const char *shader_src =
     "      if (cover <= 0.0) discard;\n"
     "    }\n"
     "  }\n"
-    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(abs(mb_corner_of(p - I.rect.xy - hh, I.rr)), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
+    "  // a native view's hole: covered as a box's own edge (mb_sd_box: its smooth or circular corners), erased by that\n"
+    "  // cover (blend_hole: destination-out), so its edge meets the view under it without steps\n"
+    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float2 hq = p - I.rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, I.rr), 1.0 + 2.0 / scale) * scale, 0.0, 1.0); if (a <= 0.0) discard; return float4(0.0, 0.0, 0.0, a) * cover; }\n"
     "  float4 col = I.color;\n"
     "  if (kind == 18) {\n"
     "    float2 lp = p - I.rect.xy;\n"
@@ -4953,6 +4955,7 @@ static void release_pipeline(void) {
   if (raster_cut) { raster_cut->Release(); raster_cut = NULL; }
   if (raster) { raster->Release(); raster = NULL; }
   if (blend_under) { blend_under->Release(); blend_under = NULL; }
+  if (blend_hole) { blend_hole->Release(); blend_hole = NULL; }
   if (blend) { blend->Release(); blend = NULL; }
   if (sampler) { sampler->Release(); sampler = NULL; }
   if (atlas_srv) { atlas_srv->Release(); atlas_srv = NULL; }
@@ -5205,6 +5208,16 @@ static bool make_pipeline(void) {
   bu.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
   if (FAILED(dev->CreateBlendState(&bdu, &blend_under))) blend_under = NULL;
 
+  // Porter-Duff DST_OUT: a native view's hole (kind 9) takes its cover out of what is under it, its edge antialiased
+  D3D11_BLEND_DESC bdh = {};
+  D3D11_RENDER_TARGET_BLEND_DESC &bh = bdh.RenderTarget[0];
+  bh.BlendEnable = TRUE;
+  bh.SrcBlend = bh.SrcBlendAlpha = D3D11_BLEND_ZERO;
+  bh.DestBlend = bh.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+  bh.BlendOp = bh.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+  bh.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  HRESULT hr_bh = dev->CreateBlendState(&bdh, &blend_hole);
+
   D3D11_RASTERIZER_DESC rd = {};
   rd.FillMode = D3D11_FILL_SOLID;
   rd.CullMode = D3D11_CULL_NONE;
@@ -5213,7 +5226,7 @@ static bool make_pipeline(void) {
   // (a part drawn again: cut to it)
   rd.ScissorEnable = TRUE;
   HRESULT hr_rc = dev->CreateRasterizerState(&rd, &raster_cut);
-  if (FAILED(hr_smp) || !sampler || FAILED(hr_bl) || !blend || FAILED(hr_rs) || !raster || FAILED(hr_rc) || !raster_cut) {
+  if (FAILED(hr_smp) || !sampler || FAILED(hr_bl) || !blend || FAILED(hr_bh) || !blend_hole || FAILED(hr_rs) || !raster || FAILED(hr_rc) || !raster_cut) {
     fprintf(stderr, "win_render: sampler/blend/rasterizer state creation failed\n");
     release_pipeline();
     return false;
@@ -8290,7 +8303,7 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
              : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
              : tail_05 ? 9.0f
-             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0f : 0.0f);
+             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0f : 0.0f);
   float x0 = fminf(b[0], b[0] + b[2]) - grow;
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;
@@ -8633,7 +8646,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         start = end;
         continue;
       }
-      // holes for native views (kind 9) apart, written without blending: transparent there
+      // holes for native views (kind 9) apart, blended destination-out (blend_hole): transparent there
       int kind = kind0, hole = kind == 9, own = has_own_ps(kind);
       if (kind == 8) {
         int32_t child_n = (int32_t)(f[start * MB_INST + 12] + 0.5f);
@@ -8875,7 +8888,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       if (!cut_on) {
         ctx->PSSetShaderResources(1, 1, t ? &t : &stand_srv);
         ctx->PSSetShader(run, NULL, 0);
-        if (hole) ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+        if (hole) ctx->OMSetBlendState(blend_hole, NULL, 0xffffffff);
         if (hole) ctx->DrawInstanced(6, (UINT)(end - start), 0, (UINT)start);
         else draw_banded(f, start, end, count, pw, ph, run);
         encode_inst_submitted += end - start;
@@ -8902,7 +8915,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           if (!bound_run) {
             ctx->PSSetShaderResources(1, 1, t ? &t : &stand_srv);
             ctx->PSSetShader(run, NULL, 0);
-            if (hole) ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+            if (hole) ctx->OMSetBlendState(blend_hole, NULL, 0xffffffff);
             bound_run = 1;
           }
           if (hole) ctx->DrawInstanced(6, (UINT)(hi - lo), 0, (UINT)lo);
