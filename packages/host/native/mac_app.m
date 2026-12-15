@@ -2266,7 +2266,7 @@ static NSCursor *cursor_of(int kind) {
 }
 
 // A key with ⌘ is the view's first, as it was before the app had a menu bar (the app's shortcuts, a field's editing
-// keys, a key catcher's): only those the menu bar keeps for the system go on to it (⌘Q, ⌘W, ⌘H, ⌥⌘H, ⌘M, ⌃⌘F).
+// keys, a key catcher's): system shortcuts go on to AppKit (window cycling, ⌘Q, ⌘W, ⌘H, ⌥⌘H, ⌘M, ⌃⌘F).
 // The menu first offers ⌘W to the app (mac_menu_keys.h); with no menu bar they come back here as keys (keyDown).
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
   MB_VIEW_IN(NO);
@@ -2300,13 +2300,16 @@ static NSCursor *cursor_of(int kind) {
     [self keyDown:e];
     return YES;
   }
-  // Only a remote-screen key catcher (mode >= 2) keeps ⌘W; a terminal catcher (mode 1) still lets ⌘W close its panel/window.
-  BOOL catchClose = self.keyCatching >= 2 && self.imeActive && self.markedLen == 0;
-  BOOL system = (m == cmd && ([c isEqualToString:@"q"] || (!catchClose && [c isEqualToString:@"w"]) ||
+  // Only a remote screen (mode >= 2) keeps the window shortcuts. A terminal (mode 1) lets AppKit handle them.
+  BOOL remoteKeys = self.keyCatching >= 2 && self.imeActive && self.markedLen == 0;
+  BOOL system = (m == cmd && ([c isEqualToString:@"q"] || (!remoteKeys && [c isEqualToString:@"w"]) ||
                               [c isEqualToString:@"h"] || [c isEqualToString:@"m"])) ||
                 (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
                 (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
-  if (system && NSApp.mainMenu) {
+  // AppKit handles window cycling after key equivalents, even without a menu bar.
+  BOOL cycle = !remoteKeys && (m == cmd || m == (cmd | NSEventModifierFlagShift)) &&
+               ([c isEqualToString:@"`"] || [c isEqualToString:@"~"]);
+  if (cycle || (system && NSApp.mainMenu)) {
     if (!mb_mac_keycode_is_modifier(e.keyCode)) (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
     return NO;
   }

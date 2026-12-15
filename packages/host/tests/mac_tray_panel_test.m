@@ -8749,6 +8749,17 @@ int main(int argc, char **argv) {
       [w0 makeFirstResponder:v0];
       [NSApp activateIgnoringOtherApps:YES];
 
+      // AppKit cycles windows only after the first responder declines the shortcut.
+      CHECK(w0.firstResponder == v0);
+      for (int reverse = 0; reverse <= 1; reverse++) {
+        NSEventModifierFlags flags = NSEventModifierFlagCommand | (reverse ? NSEventModifierFlagShift : 0);
+        NSString *key = reverse ? @"~" : @"`";
+        NSEvent *cycle = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
+                                         timestamp:1.69 windowNumber:w0.windowNumber context:nil characters:key
+                       charactersIgnoringModifiers:key isARepeat:NO keyCode:50];
+        CHECK(![v0 performKeyEquivalent:cycle]);
+      }
+
       NSEvent *e_app_cmd_k_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                                  location:NSZeroPoint
                                             modifierFlags:NSEventModifierFlagCommand
