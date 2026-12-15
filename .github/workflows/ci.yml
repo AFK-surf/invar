@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 882a27585c8a125de976f8fba069e6d8af0c3e0b
+  PION_SHA: 7f48b0a8e9f928e2113240dda13ac2cf67b6d0f1
 
 jobs:
   macos-gate:

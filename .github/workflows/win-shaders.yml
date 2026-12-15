@@ -915,7 +915,7 @@ jobs:
       contents: read
       actions: write # Prune older main caches
     env:
-      PION_SHA: 882a27585c8a125de976f8fba069e6d8af0c3e0b
+      PION_SHA: 7f48b0a8e9f928e2113240dda13ac2cf67b6d0f1
     steps:
       - name: Record job start
         shell: pwsh
@@ -1099,8 +1099,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/pion-cas
           key: invar-win-embed-cas-v2-${{ env.PION_SHA }}-${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'packages/**/*.pion', 'packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/tools/fetch-webview2.sh', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c', 'examples/embed_host/guest/**') }}
+          # The bare prefix carries the compiler-independent obj/cstub_*.o (keyed by C compiler, SDK and sources)
+          # across a PION_SHA bump; Pion units and pion_rt_msvc_ objects hash the compiler/runtime, so never mix.
           restore-keys: |
             invar-win-embed-cas-v2-${{ env.PION_SHA }}-
+            invar-win-embed-cas-v2-
 
       - name: Build real embed_guest.dll with pinned Pion and run host_win.exe E2E
         shell: cmd
@@ -1114,6 +1117,7 @@ jobs:
           if not exist "%CD%\.pion\runtime\pion_rt.c" (echo missing .pion\runtime\pion_rt.c & exit /b 1)
           set "CPATH=%CD%\.pion\runtime"
           set "PION_CACHE_DIR=%RUNNER_TEMP%\pion-cas"
+          set "PION_CACHE_MAX_MB=1024"
           mkdir build_win_embed 2>nul
           "%PIONC%" build --no-main --emit-cdylib build_win_embed\embed_guest.dll examples\embed_host\guest
           if errorlevel 1 exit /b 1
@@ -1157,6 +1161,7 @@ jobs:
           $env:PION_RT_LIB = ""
           $env:CPATH = "$root\.pion\runtime"
           $env:PION_CACHE_DIR = "$env:RUNNER_TEMP\pion-cas"
+          $env:PION_CACHE_MAX_MB = "1024"
           $work = "$root\build_win_embed\updater_e2e"
           if (Test-Path $work) { Remove-Item -Recurse -Force $work }
           New-Item -ItemType Directory -Force -Path $work | Out-Null
