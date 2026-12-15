@@ -10785,7 +10785,9 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
 // known) is what this frame changes against the frame swapped last, recorded once it is swapped (gl_present_surface),
 // whether or not it is drawn in part. All it checks without the run (the glass's captures too) before the age is asked.
 // An age below 0 (`*age_failed`): the surface could not say, or is not the one the run was drawn on: nothing recorded.
-#define SURFACE_PART_MAX_AREA 0.25
+// The share of the view drawn in part at most (what this frame changed, and all it repairs): on a tiler a part's passes
+// load and store only the tiles they touch, still well under a whole frame's traffic at nearly half the view.
+#define SURFACE_PART_MAX_AREA 0.45
 static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, const double state[9],
                         double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed) {
   *inc_n = 0;

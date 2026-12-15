@@ -912,6 +912,7 @@ static double now_ms(void) {
   X(age_events, 1808) \
   X(age_typing, 6628) \
   X(age_unasked, 2947) \
+  X(age_large_change, 1200) \
   X(block_native_view, 17) \
   X(direct_slot_blur, 8) \
   X(slot_pinning, 80) \
@@ -3013,6 +3014,12 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
   for (int i = 0; i < frames; i++) CHECK(order[i] >= '0' && order[i] < '0' + AGE_BUFFERS);
   memset(age_range_at, 0, sizeof age_range_at);
   memset(age_seq_misses, 0, sizeof age_seq_misses);
+  // (the frame changing much of the view ('H', 'W', 'b', 'g'): what it covers drawn anew from it on, so a buffer left
+  // unrepaired there shows)
+  int big_at = -1;
+  char big_op = 0;
+  for (int i = 0; events && i < frames && big_at < 0; i++)
+    if (strchr("HWbg", events[i])) big_at = i, big_op = events[i];
   for (int pass = 0; pass <= 2; pass++) {
     int last[AGE_BUFFERS], view_gen = 1;
     for (int k = 0; k < AGE_BUFFERS; k++) last[k] = -1;
@@ -3037,11 +3044,16 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       double y = op == 'K' ? 252 : 257;
       double h = op == 'K' ? 270 : 300;
       double scale = op == 'S' ? 2.25 : 2;
-      double r = op == 'B' ? 0.1 : 0.97;
+      double r = op == 'B' || op == 'b' ? 0.1 : 0.97;
       over_other = op == 'O';
       gl_set_glass_light_angle(op == 'L' ? 0.5 : 0);
       float sc[160 * MB_INST];
       int n = glass ? plain_chain_scene(sc, 0, 0, 0) : 0;
+      if (big_at >= 0 && i >= big_at) {
+        if (big_op == 'H') rect_at(sc + n++ * MB_INST, 0, 160, 150, 105, 0, 0.85, 0.30, 0.20, 0, 150, h);
+        // (short of the caret drawn at y 257 in mode '.', so the part round it still loads what the buffer holds)
+        else rect_at(sc + n++ * MB_INST, 0, 150, 150, 100, 0, 0.20, 0.60, 0.30, 0, 150, h);
+      }
       if (op == 'V' || op == 'P')
         rect_at(sc + n++ * MB_INST, 10, 10, 8, 8, op == 'V' ? 9 : 4, 1, 1, 1, op == 'V' ? MB_VIEW_TEX + 1 : 7, 150, h);
       if (op == 'N') {
@@ -3074,14 +3086,16 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       if (op == 'A') fm_shown(0); // reactivated
       if (op == 'C') gl_surface_told();
       if (op == 'T') mb_render_trim();
-      if (op == 'G') glass_forget();
+      if (op == 'G' || op == 'g') glass_forget();
       if (op == 'Y') view_gen++;
       if (op == 'U') __atomic_store_n(&veil_settling, 1, __ATOMIC_RELEASE); // previous frame still easing
       if (op == 'Q') gl_record_oom();
       if (op == 'F') fm_said_shift(0, 0, 150, h, 0, -2);
       if (op == '2') fm_said(1, 1, 2, 2);
-      // (a quarter of the view and more: drawn whole)
-      if (op == 'W') fm_said(0, 160, 150, 120);
+      // (more than SURFACE_PART_MAX_AREA of the view, half of it: drawn whole; 'H', over a third of it, within it)
+      // ('b', 'g': as much with the ground changed, or the glass's captures forgotten, too)
+      if (op == 'W' || op == 'b' || op == 'g') fm_said(0, 150, 150, 150);
+      if (op == 'H') fm_said(0, 160, 150, 105);
       // (the extra instance of a frame, and where it was the frame after)
       if (strchr("VPN", op) || (strchr("VPN", was_op) && i)) fm_said(10, 10, 10, 10);
       n = age_content(mode, i, x, y, px, py, sc, n, h);
@@ -3150,17 +3164,23 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
         CHECK(!st.fb_blits && !st.blurs && !canvas_ok && !st.invalidates && st.ops[PC_TARGET][PO_LOAD] >= 1);
         double part = 0.0;
         for (int k = 0; k < dmg_n; k++) part += (double)dmg_rects[k][2] * dmg_rects[k][3];
-        CHECK(part <= 0.31 * fb_w * fb_h);
+        // (of what shows: within 0.31 of it where little changed, within SURFACE_PART_MAX_AREA, and the pixel round each
+        // part, from a frame changing much of it within that ('H') through the three after it, which repair it with theirs)
+        int large = big_op == 'H' && i >= big_at && i <= big_at + 3;
+        CHECK(part <= (large ? SURFACE_PART_MAX_AREA + 0.05 : 0.31) * fb_w * vhp);
         hit_area += part;
         area += part;
         damages += dmg_n;
       } else {
         area += (double)fb_w * fb_h;
       }
-      if (canvas_ok || strchr("WSPVONZUQG", op)) CHECK(age_queries == q);
+      if (canvas_ok || strchr("WSPVONZUQGbg", op)) CHECK(age_queries == q);
       // (a scroll on a tiler drawn whole straight onto the surface: no canvas, the run kept for the next frame)
       CHECK(!canvas_ok);
       if (op == 'F' && pass == 2) CHECK(surface_run.shown == 1);
+      // (a frame whose ground changed, or whose glass could not be planned, begins the run again however much it
+      // changed: what it changed against the frame before is not known)
+      if (strchr("Bbg", op) && pass == 2) CHECK(surface_run.shown == 1);
       hits += hit;
       got_at[i] = hit ? '+' : '.';
       binds += st.fb_binds; blits += st.fb_blits; captures += st.blurs;
@@ -3394,6 +3414,25 @@ static void surface_age_test(void) {
     // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
     age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
     surface_part_gate_fixes_test(fb);
+  }
+  SEG(age_large_change) {
+    // Four buffers while typing: a frame changing over a third of the view (within SURFACE_PART_MAX_AREA) drawn in part
+    // at once, and the three after it too, what they repair (its change and theirs) still within it.
+    age_sequence(fb, "012301230123012301230123", ".........H..............", "....++++++++++++++++++++", 1, 'c');
+    CHECK(!strcmp(age_range_at, "-RRR--------------------") && age_seq_misses[MB_SP_CUR_AREA] == 0);
+    // Half the view: drawn whole, and so is each of the three after it, whose buffer lacks that frame's change too; the
+    // fourth, whose buffer holds that frame, drawn in part.
+    age_sequence(fb, "012301230123012301230123", ".........W..............", "....+++++....+++++++++++", 1, 'c');
+    CHECK(age_seq_misses[MB_SP_CUR_AREA] == 1);
+    CHECK(!strcmp(age_range_at, "-RRR------RRR-----------"));
+    // As much with the ground changed (the frame after it changing it back; no glass, which eases after a ground change
+    // through frames of its own), or the glass's captures forgotten: the run begun again, never built on.
+    // (MB_SP_RUN_KEY twice: the first frame, with no glass to plan, has no run yet; the frame changing the ground back)
+    age_sequence(fb, "012301230123012301230123", ".........b..............", "....+++++.....++++++++++", 0, 'c');
+    CHECK(!strcmp(age_range_at, "-RRR-------RRR----------") && age_seq_misses[MB_SP_CUR_AREA] == 1 &&
+          age_seq_misses[MB_SP_RUN_KEY] == 2);
+    age_sequence(fb, "012301230123012301230123", ".........g..............", "....+++++....+++++++++++", 1, 'c');
+    CHECK(!strcmp(age_range_at, "-RRR------RRR-----------") && age_seq_misses[MB_SP_CUR_AREA] == 1);
   }
   surface_forget();
   glass_forget();
