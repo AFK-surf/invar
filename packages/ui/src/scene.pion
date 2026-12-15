@@ -1345,6 +1345,7 @@ fn pop_clip() -> Unit {
   // (cut, not popped: a Double or Bool popped comes boxed in its Option, an allocation each)
   let len = clip_stack.length() - clip_n
   clip_stack.truncate(if len < 0 { 0 } else { len })
+  clip_off_forget()
   let depth = clip_stack.length() / clip_n
   if clip_window.length() > depth {
     clip_window.truncate(depth)

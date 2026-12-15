@@ -53,3 +53,52 @@ fn view_box_outside_clip_at(p : view::PaintNode, x : Double, y : Double, s : Dou
   }
   x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
 }
+
+/// Returns whether the clip at `k` lies wholly outside the window `(0, 0, w, h)` or is empty (never for no clip nor a
+/// window of no size).
+fn clip_off_window(k : Int, w : Double, h : Double) -> Bool {
+  if k < 0 || !(w > 0.0 && h > 0.0) {
+    return false
+  }
+  let x0 = clip_stack[k]
+  let y0 = clip_stack[k + 1]
+  let x1 = clip_stack[k + 2]
+  let y1 = clip_stack[k + 3]
+  x1 <= x0 || y1 <= y0 || x0 >= w || y0 >= h || x1 <= 0.0 || y1 <= 0.0
+}
+
+///|
+/// Whether a node drawn at `(x, y)`, `w` by `h`, in the clip at the top of clip_stack lies off the window `(0, 0, ww,
+/// wh)` (clip_top_off_window): its clip wholly outside the window; or empty, the node's own box wholly outside it. An
+/// empty clip says nothing of where it is (the window's own clip cut it to `(0, 0, -1, -1)` as it cut a page slid off
+/// to the left, or the box holding it is of no size yet: a band about to open, its picture asked for and drawn as
+/// before), so the node's box is asked then.
+fn node_off_window(x : Double, y : Double, w : Double, h : Double, ww : Double, wh : Double) -> Bool {
+  if !clip_top_off_window(ww, wh) {
+    return false
+  }
+  let k = clip_top()
+  if !(clip_stack[k + 2] <= clip_stack[k] || clip_stack[k + 3] <= clip_stack[k + 1]) {
+    return true
+  }
+  x >= ww || y >= wh || x + w <= 0.0 || y + h <= 0.0
+}
+
+///|
+/// clip_off_window for the clip at the top of clip_stack, found once till that clip is gone or changed where it is
+/// (clip_off_forget).
+fn clip_top_off_window(w : Double, h : Double) -> Bool {
+  let k = clip_top()
+  if k != clip_off_k.v {
+    clip_off_v.v = clip_off_window(k, w, h)
+    clip_off_k.v = k
+  }
+  clip_off_v.v
+}
+
+///|
+/// Forgets what clip_top_off_window found: as a clip is popped, changed where it is, or the window's size may differ
+/// (each paint begins so).
+fn clip_off_forget() -> Unit {
+  clip_off_k.v = -2
+}
