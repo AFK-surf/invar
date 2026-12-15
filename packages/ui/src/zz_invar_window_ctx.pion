@@ -1190,6 +1190,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     evict_window_instance(live_gen)
   }
   snapshot_clear_window(wid)
+  clipboard_cancel_image_writes_for_window(wid)
   window_clear_ids.remove(wid)
   hostapi::window_backdrop_forget(wid)
   perspective_clear_window(wid)
