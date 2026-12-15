@@ -1,0 +1,913 @@
+import "utf16"
+import "view"
+
+// Words measured as the tree measures them (view_words_measure_set: words_measured) where they stand on one line and
+// no layout of them is kept: no TextLayout made, none kept in TextCache's lay0 columns, every number told bit for bit
+// what layout_words' layout gives, and their glyphs handed ahead as it hands them. Shaped thirteen words (a 128 B slab),
+// its length and flags packed in one word, its advances' sum (Shaped::one_line_w, added up once asked for) the one line's width. Over the
+// fake host.
+
+///|
+fn mwf_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("measure_words_fast_test: " + msg)
+  }
+}
+
+///|
+fn mwf_join(a : Array[Double], b : Array[Double]) -> Array[Double] {
+  let out = a.copy()
+  for x in b {
+    out.push(x)
+  }
+  out
+}
+
+///|
+fn mwf_same(a : Double, b : Double) -> Bool {
+  a.to_bits() == b.to_bits()
+}
+
+///|
+/// layout_text_made's one-line width before x_one_line (each advance added up in order, cluster by cluster, every
+/// time), as it was: -1.0 where it was not one line.
+fn mwf_ref_one_line(s : Shaped, max_w : Double, wrap : Bool) -> Double {
+  if !(s.bidi() is Option::None && !s.has_nl()) {
+    return -1.0
+  }
+  let n = s.count()
+  let mut x = 0.0
+  if wrap {
+    let ascii = s.cu_raw.is_empty()
+    let lim = max_w + 0.01
+    let trailed = !s.extra.trail.is_empty()
+    for i in 0..<n {
+      let a = s.adv[i]
+      if i > 0 &&
+      (if trailed { x + a - sparse_at(s.extra.trail, i) } else { x + a }) > lim &&
+      (if ascii { s.text.code_unit_at(i) } else { s.cu_raw[i] }) != 32 {
+        return -1.0
+      }
+      x = x + a
+    }
+  } else {
+    for i in 0..<n {
+      x = x + s.adv[i]
+    }
+  }
+  if n == 0 {
+    return 0.0
+  }
+  let t = sparse_at(s.extra.trail, n - 1)
+  let one_w = if t != 0.0 && wrap && x > max_w + 0.01 { x - t } else { x }
+  if one_w > 0.0 { one_w } else { -1.0 }
+}
+
+///|
+/// view_words_measure_set before words_measured: layout_words' layout read, as it was.
+fn mwf_ref_measure_set(words : String, look : view::WordsLook, width : Double, scale : Double, trim : Bool) -> (Double, Double, Double, Double) {
+  let style = view_words_style_for(Option::None, look, face=0)
+  let size = view_sp(scale, look.size)
+  let tl = layout_words(view_words_set(words, look, false), size, look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=style, max_lines=look.max_lines)
+  match words_trimmed(trim, look, tl, size, style) {
+    Some((trim_h, base)) => return (tl.w, trim_h, base, trim_h / 2.0)
+    Option::None => ()
+  }
+  (if width >= 0.0 && look.wrap { dmin(tl.w, width) } else { tl.w }, tl.h, tl.ascent, tl.line_h / 2.0)
+}
+
+///|
+/// What words_measured tells (as view_words_measure_set tells it), in the terms of mwf_ref_measure_set.
+fn mwf_measure_set(words : String, look : view::WordsLook, width : Double, scale : Double, trim : Bool) -> (Double, Double, Double, Double) {
+  let style = view_words_style_for(Option::None, look, face=0)
+  let size = view_sp(scale, look.size)
+  let m = words_measured(view_words_set(words, look, false), size, look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=style, max_lines=look.max_lines)
+  match words_trimmed_lines(trim, look, m.lines, size, style) {
+    Some((trim_h, base)) => return (m.w, trim_h, base, trim_h / 2.0)
+    Option::None => ()
+  }
+  (if width >= 0.0 && look.wrap { dmin(m.w, width) } else { m.w }, m.h, m.ascent, m.line_h / 2.0)
+}
+
+///|
+/// The shape words_measured shapes `words` into, its layouts let go: none kept, as a row's words measured first.
+fn mwf_fresh(words : String, look : view::WordsLook, scale : Double) -> Shaped {
+  let style = view_words_style_for(Option::None, look, face=0)
+  let s = shape(view_words_set(words, look, false), view_sp(scale, look.size), look.weight, style=style, spacing=view_spacing(scale, look))
+  s.clear_lays()
+  s
+}
+
+///|
+let mwf_words : Array[String] = [
+  "", "Hi", "Hello world", "Hello world   ", "Order 1234567890 shipped", "fi fl ffi", "中文字体测试", "混合 Mixed 文字 text 123",
+  "「引号」与（括号）。", "שלום עולם", "مرحبا بالعالم", "Line one\nLine two", "A", " ", "   lead", "tab\there", "emoji 😀 ok",
+  "The quick brown fox jumps over the lazy dog", "x̃ combining ẽ marks", "超长的一行中文文字用来测试临界宽度时是否换行",
+]
+
+///|
+test "measure words fast: Shaped is thirteen words, its length and flags packed losslessly" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
+  // (a full struct literal is the size guard: a field added fails to build here; thirteen words and the 24 B header,
+  // 128 B, the 128 B slab)
+  let s = Shaped::{
+    text: "",
+    starts_raw: empty_shape_ints,
+    lens_raw: empty_shape_ints,
+    adv: empty_shape_doubles,
+    keys: empty_shape_ints,
+    cu_raw: empty_shape_ints,
+    extra: default_shaped_extra,
+    lay0_id: -1,
+    lay0s: no_lay0s,
+    lays_more: empty_kept_lays,
+    len_flags: 0L,
+    used: 0,
+    one_w: 0.0,
+  }
+  mwf_check(s.lay0_id == -1 && s.used == 0 && s.len() == 0 && s.flags() == 0, "empty")
+  for len in [0, 1, 4096, 2147483647, -1] {
+    for fl in [0, 1, 15, shaped_unit | shaped_has_nl] {
+      let p = Shaped::{ ..s, len_flags: (len.to_int64() << 32) | (fl.to_int64() & shaped_lo32) }
+      mwf_check(p.len() == len && p.flags() == fl, "len \{len}, flags \{fl}")
+    }
+  }
+  // (shaped: its length its words', its sum its advances' in order, the shared empty one untouched)
+  for w in mwf_words {
+    let sh = shape(w, 15.0, 400)
+    let mut x = 0.0
+    for a in sh.adv {
+      x = x + a
+    }
+    mwf_check(sh.len() == w.length() || sh.len() == utf16::len(w), "\{w}: len")
+    mwf_check(mwf_same(sh.one_w, -2.0), "\{w}: not added up till asked")
+    mwf_check(mwf_same(sh.one_line_w(), x) && mwf_same(sh.one_w, x), "\{w}: one_line_w")
+    mwf_check(sh.used == text_cache.frame, "\{w}: used")
+  }
+  mwf_check(empty_shaped.lay0_id == -1 && empty_shaped.len() == 0 && mwf_same(empty_shaped.one_w, 0.0), "empty_shaped")
+  t.dispose()
+}
+
+///|
+test "measure words fast: x_one_line is the one-line width laid out cluster by cluster, bit for bit" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
+  let widths : Array[Double] = [1.0e9, 400.0, 120.0, 60.0, 30.0, 1.0, 0.0, -5.0]
+  for w in mwf_words {
+    for spacing in [0.0, 0.5, -0.4] {
+      let s = shape(w, 15.0, 400, spacing=spacing)
+      let ow = s.one_line_w()
+      let exact = [ow, ow - 0.01, ow - 0.02, ow - 0.005]
+      for mw in mwf_join(widths, exact) {
+        for wrap in [false, true] {
+          let a = x_one_line(s, mw, wrap)
+          let b = mwf_ref_one_line(s, mw, wrap)
+          mwf_check(mwf_same(a, b), "\{w} spacing \{spacing} in \{mw} wrap \{wrap}: \{a} vs \{b}")
+        }
+      }
+    }
+  }
+  // (an advance below 0 or trailing room: read cluster by cluster, never off the sum)
+  let s = shape("Hello world", 15.0, 400)
+  let neg = Shaped::{ ..s, adv: [10.0, 10.0, 10.0, -25.0, 10.0], keys: [1, 2, 3, 4, 5], len_flags: 5L << 32, one_w: -2.0, text: "abcde" }
+  for mw in [14.0, 15.0, 16.0, 29.0, 30.0, 31.0] {
+    for wrap in [true, false] {
+      mwf_check(mwf_same(x_one_line(neg, mw, wrap), mwf_ref_one_line(neg, mw, wrap)), "below 0 in \{mw}")
+    }
+  }
+  mwf_check(mwf_same(neg.one_w, -1.0), "below 0: not read off its sum")
+  t.dispose()
+}
+
+///|
+test "measure words fast: what is told is layout_words' bit for bit, with no layout made or kept" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
+  let plain = view::words_plain
+  let looks : Array[view::WordsLook] = [
+    plain,
+    view::WordsLook::{ ..plain, wrap: false },
+    view::WordsLook::{ ..plain, balance: true },
+    view::WordsLook::{ ..plain, max_lines: 1 },
+    view::WordsLook::{ ..plain, max_lines: 2 },
+    view::WordsLook::{ ..plain, line: 31.0 },
+    view::WordsLook::{ ..plain, line: 9.0 },
+    view::WordsLook::{ ..plain, size: 11.0, weight: 700 },
+    view::WordsLook::{ ..plain, tracking: view::Spacing::Points(0.6) },
+    view::WordsLook::{ ..plain, tabular: Some(true) },
+    view::WordsLook::{ ..plain, wrap: false, size: 22.0 },
+  ]
+  let widths : Array[Double] = [-1.0, 400.0, 90.0, 40.0, 12.0]
+  let was_web = web_lines.v
+  let mut served = 0
+  let mut not_served = 0
+  for web in [false, true] {
+    set_web_lines(web)
+    for scale in [1.0, 1.25] {
+      for look in looks {
+        for words in mwf_words {
+          let s0 = shape(view_words_set(words, look, false), view_sp(scale, look.size), look.weight, style=view_words_style_for(Option::None, look, face=0), spacing=view_spacing(scale, look))
+          let ow = s0.one_line_w()
+          let exact = [ow, ow - 0.01, ow - 0.011]
+          for width in mwf_join(widths, exact) {
+            for trim in [false, true] {
+              let tag = "\{words} web \{web} scale \{scale} look \{look.size}/\{look.wrap}/\{look.balance}/\{look.max_lines}/\{look.line} in \{width} trim \{trim}"
+              let s = mwf_fresh(words, look, scale)
+              let tables = text_cache.lay0s.tl.length()
+              let free = text_cache.lay0s.free.length()
+              let (w, h, base, mid) = mwf_measure_set(words, look, width, scale, trim)
+              let one = s.one_line_w() >= 0.0 && x_one_line(s, if width < 0.0 { 1.0e9 } else { width }, look.wrap) >= 0.0
+              if one {
+                served = served + 1
+              } else {
+                not_served = not_served + 1
+              }
+              if one {
+                mwf_check(s.lay0_id == -1 && text_cache.lay0s.tl.length() == tables && text_cache.lay0s.free.length() == free, tag + ": a layout kept")
+              }
+              mwf_fresh(words, look, scale)
+              let (rw, rh, rbase, rmid) = mwf_ref_measure_set(words, look, width, scale, trim)
+              mwf_check(mwf_same(w, rw) && mwf_same(h, rh), tag + ": \{w} x \{h}, layout_words \{rw} x \{rh}")
+              mwf_check(mwf_same(base, rbase) && mwf_same(mid, rmid), tag + ": first line \{base}/\{mid}, layout_words \{rbase}/\{rmid}")
+              // (with a layout kept now: read off it, the same)
+              let (kw, kh, kbase, kmid) = mwf_measure_set(words, look, width, scale, trim)
+              mwf_check(mwf_same(kw, rw) && mwf_same(kh, rh) && mwf_same(kbase, rbase) && mwf_same(kmid, rmid), tag + ": kept")
+            }
+          }
+        }
+      }
+    }
+  }
+  set_web_lines(was_web)
+  mwf_check(served > 1000 && not_served > 1000, "both ways taken: \{served} on one line, \{not_served} not")
+  t.dispose()
+}
+
+///|
+test "measure words fast: a thousand rows measured keep no layout, the one drawn keeps its own" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
+  let look = view::words_plain
+  let tables = text_cache.lay0s.tl.length()
+  let free = text_cache.lay0s.free.length()
+  for i in 0..<1000 {
+    let words = "Row \{i} of the list"
+    let (w, h) = view_words_measure_set(words, look, false, 300.0, 1.0)
+    mwf_check(w > 0.0 && h > 0.0, "row \{i} measured")
+    let s = shape(words, view_sp(1.0, look.size), look.weight, style=view_words_style_for(Option::None, look, face=0))
+    mwf_check(s.lay0_id == -1, "row \{i}: no layout kept")
+    // (no glyphs drawn ahead on this host: nothing of it kept)
+    mwf_check(!s.ahead_made(), "row \{i}: nothing drawn ahead kept")
+  }
+  mwf_check(text_cache.lay0s.tl.length() == tables && text_cache.lay0s.free.length() == free, "no slot taken")
+  // (drawn: laid out, kept in a slot of its own, and measured again off it)
+  let words = "Row 7 of the list"
+  let (w, h) = view_words_measure_set(words, look, false, 300.0, 1.0)
+  let tl = view_words_drawn_layout(words, look, 1.0, 300.0, false, Option::None)
+  let s = tl.shaped
+  mwf_check(s.lay0_id >= 0 && s.lay_count() == 1, "drawn: kept")
+  let (w2, h2) = view_words_measure_set(words, look, false, 300.0, 1.0)
+  mwf_check(mwf_same(w, w2) && mwf_same(h, h2) && mwf_same(w, tl.w) && mwf_same(h, tl.h), "drawn: the same")
+  t.dispose()
+}
+
+///|
+test "measure words fast: glyphs handed ahead as layout_words hands them" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let look = view::words_plain
+  let mut queued = 0
+  for zoom in [1.0, 1.5] {
+    words_zoom.v = zoom
+    for ox in [0.0, 3.25, 7.5] {
+      measuring_origin_x.v = ox
+      for spacing in [0.0, 0.75] {
+        let look = view::WordsLook::{ ..look, tracking: view::Spacing::Points(spacing), wrap: false }
+        for words in mwf_words {
+          let tag = "\{words} zoom \{zoom} at \{ox} spacing \{spacing}"
+          mwf_fresh(words, look, 1.0)
+          glyphs_laid.clear()
+          view_words_measure_set(words, look, false, -1.0, 1.0)
+          let fast = glyphs_laid.copy()
+          let s = mwf_fresh(words, look, 1.0)
+          glyphs_laid.clear()
+          let tl = layout_words(view_words_set(words, look, false), view_sp(1.0, look.size), look.weight, 1.0e9, false, balance=false, line=view_line(1.0, look), spacing=view_spacing(1.0, look), style=view_words_style_for(Option::None, look, face=0))
+          let made = glyphs_laid.copy()
+          queued = queued + made.length()
+          mwf_check(fast == made, tag + ": \{fast.length()} vs \{made.length()} queued")
+          if tl.single() {
+            glyphs_laid.clear()
+            let a = laid_ahead_single(s)
+            let one = glyphs_laid.copy()
+            glyphs_laid.clear()
+            let b = laid_ahead_layout(s.keys, tl)
+            mwf_check(a == b && one == glyphs_laid, tag + ": laid_ahead_single vs laid_ahead_layout")
+          }
+          glyphs_laid.clear()
+        }
+      }
+    }
+  }
+  mwf_check(queued > 100, "glyphs queued: \{queued}")
+  words_zoom.v = 1.0
+  measuring_origin_x.v = 0.0
+  fake_ahead.v = Option::None
+  t.dispose()
+}
+
+///|
+test "measure words fast: lay_kept finds what layout_text finds kept" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
+  let words = "The quick brown fox jumps over the lazy dog"
+  let s = shape(words, 15.0, 400)
+  s.clear_lays()
+  // (three kept: the slot and two more, each wrapped in its own width or on one line)
+  let made : Array[TextLayout] = []
+  let mws : Array[Double] = [120.0, 1.0e9, 200.0, 119.0, 500.0, 120.0]
+  let wraps : Array[Bool] = [true, false, true, true, true, true]
+  let lines : Array[Double] = [0.0, 0.0, 21.0, 0.0, 0.0, 9.0]
+  for i in 0..<3 {
+    made.push(layout_text(words, 15.0, 400, mws[i], wraps[i], line=lines[i]))
+  }
+  mwf_check(s.lay_count() == 3, "three kept")
+  let mut kept = 0
+  for i in 0..<mws.length() {
+    let (mw, wrap, line) = (mws[i], wraps[i], lines[i])
+    let k = lay_kept(s, true, mw, wrap, line, false)
+    let tl = layout_text(words, 15.0, 400, mw, wrap, line=line)
+    if !physical_equal(k, empty_text_layout) {
+      kept = kept + 1
+      mwf_check(physical_equal(k, tl), "\{mw} \{wrap} \{line}: kept the same")
+    } else {
+      let mut fresh = true
+      for m in made {
+        if physical_equal(m, tl) {
+          fresh = false
+        }
+      }
+      mwf_check(fresh, "\{mw} \{wrap} \{line}: made anew by layout_text too")
+    }
+  }
+  mwf_check(kept >= 4, "kept found: \{kept}")
+  t.dispose()
+}
+
+///|
+/// What `words` measure (words_measured) or are laid out as (layout_words) in `w`, wrapped: one measure of a run of
+/// them, as the tree measures them.
+fn mwf_seq_step(words : String, spacing : Double, w : Double, fast : Bool) -> (Double, Double, Int) {
+  if fast {
+    let m = words_measured(words, 20.0, 400, w, true, balance=false, line=0.0, spacing=spacing, style=0)
+    (m.w, m.h, m.lines)
+  } else {
+    let tl = layout_words(words, 20.0, 400, w, true, balance=false, line=0.0, spacing=spacing, style=0)
+    (tl.w, tl.h, tl.line_count())
+  }
+}
+
+///|
+test "measure words fast: measured again and again in other widths as layout_words, kept layouts and all" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
+  let words_all : Array[String] = ["AB\u{200B}", "Hello world", "Hello world   ", "「引号」与（括号）。", "中文字体测试", "fi fl ffi"]
+  for words in words_all {
+    for spacing in [0.0, -1.0, 0.5] {
+      let s = shape(words, 20.0, 400, spacing=spacing)
+      let ow = s.one_line_w()
+      let full = if ow >= 0.0 { ow } else { 17.0 }
+      // (wider first, then narrower to just under its width, wider again, and drawn between)
+      let widths : Array[Double] = [100.0, full, full - 0.005, full - 0.011, full - 1.0, 300.0, full + 0.01, full - 0.01, 17.0, 18.0]
+      let got : Array[(Double, Double, Int)] = []
+      s.clear_lays()
+      for i in 0..<widths.length() {
+        got.push(mwf_seq_step(words, spacing, widths[i], true))
+        if i == 4 {
+          // (drawn: laid out as it is drawn, then measured again)
+          layout_words(words, 20.0, 400, widths[i], true, balance=false, line=0.0, spacing=spacing, style=0)
+        }
+      }
+      s.clear_lays()
+      for i in 0..<widths.length() {
+        let (rw, rh, rl) = mwf_seq_step(words, spacing, widths[i], false)
+        if i == 4 {
+          layout_words(words, 20.0, 400, widths[i], true, balance=false, line=0.0, spacing=spacing, style=0)
+        }
+        let (w, h, l) = got[i]
+        mwf_check(mwf_same(w, rw) && mwf_same(h, rh) && l == rl, "\{words} spacing \{spacing}, step \{i} in \{widths[i]}: \{w} x \{h} on \{l}, layout_words \{rw} x \{rh} on \{rl}")
+      }
+    }
+  }
+  // (an advance below 0: never measured with no layout kept)
+  let neg = shape("AB\u{200B}", 20.0, 400, spacing=-1.0)
+  neg.clear_lays()
+  if neg.one_line_w() < 0.0 {
+    words_measured("AB\u{200B}", 20.0, 400, 100.0, true, balance=false, line=0.0, spacing=-1.0, style=0)
+    mwf_check(neg.lay0_id >= 0, "an advance below 0: laid out and kept")
+  }
+  t.dispose()
+}
+
+///|
+/// How many glyphs one step drew ahead: `fast` measured by words_measured, else laid out by layout_words, each in
+/// 1e9 on one line; `draw` laid out by layout_words in 300 after it.
+fn mwf_ahead_step(words : String, fast : Bool, draw : Bool) -> Int {
+  glyphs_laid.clear()
+  let w = if fast {
+    words_measured(words, 15.0, 400, 1.0e9, false, balance=false, line=0.0, spacing=0.0, style=0).w
+  } else {
+    layout_words(words, 15.0, 400, 1.0e9, false, balance=false, line=0.0, spacing=0.0, style=0).w
+  }
+  mwf_check(w > 0.0, "\{words}: measured")
+  if draw {
+    layout_words(words, 15.0, 400, 1.0e9, false, balance=false, line=0.0, spacing=0.0, style=0)
+  }
+  let n = glyphs_laid.length()
+  glyphs_laid.clear()
+  n
+}
+
+///|
+test "measure words fast: glyphs drawn ahead once, as a kept layout draws them, measured again or drawn" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  fake_ahead.v = Some([])
+  let words = "Order 42 shipped"
+  let moves0 = glyph_moves.v
+  // (origin known or not; at whole points, at none (3.3), back; zoomed; the glyphs moved; drawn between)
+  let known : Array[Bool] = [true, true, true, true, true, true, true, true, true, true, false, false, true]
+  let oxs : Array[Double] = [0.0, 0.0, 2.0, 3.3, 3.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 0.0]
+  let zooms : Array[Double] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0]
+  let moved : Array[Bool] = [false, false, false, false, false, false, false, false, true, false, false, false, false]
+  let draws : Array[Bool] = [false, false, true, false, true, true, false, true, false, true, false, true, true]
+  for first_known in [true, false] {
+    let counts : Array[Array[Int]] = []
+    for fast in [true, false] {
+      let s = shape(words, 15.0, 400)
+      s.clear_lays()
+      glyph_moves.v = moves0
+      let c : Array[Int] = []
+      for i in 0..<oxs.length() {
+        measuring_origin_known.v = if i == 0 { first_known } else { known[i] }
+        measuring_origin_x.v = oxs[i]
+        words_zoom.v = zooms[i]
+        if moved[i] {
+          glyph_moves.v = glyph_moves.v + 1
+        }
+        c.push(mwf_ahead_step(words, fast, draws[i]))
+      }
+      counts.push(c)
+    }
+    for i in 0..<oxs.length() {
+      mwf_check(counts[0][i] == counts[1][i], "first known \{first_known}, step \{i}: \{counts[0][i]} drawn ahead, layout_words \{counts[1][i]}")
+    }
+    // (measured again where nothing changed, and drawn there: none drawn again)
+    if first_known {
+      mwf_check(counts[0][0] > 0 && counts[0][1] == 0 && counts[0][2] == 0, "first known: once")
+    } else {
+      mwf_check(counts[0][0] > 0 && counts[0][1] > 0 && counts[0][2] == 0, "first unknown: again once known")
+    }
+  }
+  glyph_moves.v = moves0
+  measuring_origin_known.v = false
+  measuring_origin_x.v = 0.0
+  words_zoom.v = 1.0
+  fake_ahead.v = Option::None
+  t.dispose()
+}
+
+///|
+/// One step of mwf_ahead_run: what it does (0: measured, words_measured where `fast` else layout_words; 1: laid out by
+/// layout_words as drawn; 2: laid out by layout_words at another line; 3: wrapped in 200; 4: wrapped onto more lines in
+/// 40), from where (`known`, `ox`),
+/// zoomed or not, in the paint phase or not, the glyphs moved first or not, glyphs drawn ahead on the host or not.
+struct MwfStep {
+  op : Int
+  known : Bool
+  ox : Double
+  zoom : Double
+  paint : Bool
+  moved : Bool
+  able : Bool
+}
+
+///|
+fn mwf_step(op : Int, known? : Bool, ox? : Double, zoom? : Double, paint? : Bool, moved? : Bool, able? : Bool) -> MwfStep {
+  MwfStep::{
+    op,
+    known: known.unwrap_or(true),
+    ox: ox.unwrap_or(0.0),
+    zoom: zoom.unwrap_or(1.0),
+    paint: paint.unwrap_or(false),
+    moved: moved.unwrap_or(false),
+    able: able.unwrap_or(true),
+  }
+}
+
+///|
+/// How many glyphs each step drew ahead, from no layout kept and nothing drawn ahead, measured by words_measured
+/// (`fast`) or as layout_words measured them, the glyphs' moves starting at `moves0`.
+fn mwf_ahead_keys(words : String, steps : Array[MwfStep], fast : Bool, moves0 : Int) -> Array[Array[Int]] {
+  let s = shape(words, 15.0, 400)
+  s.clear_lays()
+  glyph_moves.v = moves0
+  let out : Array[Array[Int]] = []
+  for st in steps {
+    measuring_origin_known.v = st.known
+    measuring_origin_x.v = st.ox
+    words_zoom.v = st.zoom
+    paint_phase.v = if st.paint { 1 } else { 0 }
+    fake_ahead.v = if st.able { Some([]) } else { Option::None }
+    if st.moved {
+      glyph_moves.v = glyph_moves.v + 1
+    }
+    glyphs_laid.clear()
+    let w = if st.op == 0 && fast {
+      words_measured(words, 15.0, 400, 1.0e9, false, balance=false, line=0.0, spacing=0.0, style=0).w
+    } else if st.op == 2 {
+      layout_words(words, 15.0, 400, 1.0e9, false, balance=false, line=21.0, spacing=0.0, style=0).w
+    } else if st.op == 3 {
+      layout_words(words, 15.0, 400, 200.0, true, balance=false, line=0.0, spacing=0.0, style=0).w
+    } else if st.op == 4 {
+      layout_words(words, 15.0, 400, 40.0, true, balance=false, line=0.0, spacing=0.0, style=0).w
+    } else {
+      layout_words(words, 15.0, 400, 1.0e9, false, balance=false, line=0.0, spacing=0.0, style=0).w
+    }
+    mwf_check(w > 0.0, "\{words}: measured")
+    out.push(glyphs_laid.copy())
+    glyphs_laid.clear()
+  }
+  paint_phase.v = 0
+  measuring_origin_known.v = false
+  measuring_origin_x.v = 0.0
+  words_zoom.v = 1.0
+  fake_ahead.v = Option::None
+  out
+}
+
+///|
+/// mwf_ahead_keys' counts: how many glyphs each step drew ahead.
+fn mwf_ahead_run(words : String, steps : Array[MwfStep], fast : Bool, moves0 : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for k in mwf_ahead_keys(words, steps, fast, moves0) {
+    out.push(k.length())
+  }
+  out
+}
+
+///|
+/// mwf_ahead_keys' for words_measured and for layout_words: the same glyphs at the same phases, step by step.
+fn mwf_ahead_keys_same(label : String, steps : Array[MwfStep]) -> Array[Array[Int]] {
+  let was = glyph_moves.v
+  let fast = mwf_ahead_keys("Order 42 shipped", steps, true, was)
+  let base = mwf_ahead_keys("Order 42 shipped", steps, false, was)
+  glyph_moves.v = was
+  for i in 0..<steps.length() {
+    mwf_check(fast[i] == base[i], "\{label}, step \{i}: \{fast[i].length()} keys drawn ahead, layout_words \{base[i].length()}")
+  }
+  fast
+}
+
+///|
+/// mwf_ahead_run's counts for words_measured and for layout_words: the same, step by step.
+fn mwf_ahead_same(label : String, steps : Array[MwfStep], moves0? : Int) -> Array[Int] {
+  let moves0 = moves0.unwrap_or(glyph_moves.v)
+  let was = glyph_moves.v
+  let fast = mwf_ahead_run("Order 42 shipped", steps, true, moves0)
+  let base = mwf_ahead_run("Order 42 shipped", steps, false, moves0)
+  glyph_moves.v = was
+  for i in 0..<steps.length() {
+    mwf_check(fast[i] == base[i], "\{label}, step \{i}: \{fast[i]} drawn ahead, layout_words \{base[i]}")
+  }
+  fast
+}
+
+///|
+test "measure words fast: drawn ahead as layout_words draws them, the host's ahead off then on" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  let c = mwf_ahead_same("off then on", [mwf_step(0, able=false), mwf_step(0), mwf_step(0), mwf_step(1)])
+  mwf_check(c[0] == 0 && c[1] > 0 && c[2] == 0 && c[3] == 0, "off then on: \{mwf_counts(c)}")
+  t.dispose()
+}
+
+///|
+test "measure words fast: drawn ahead once, then laid out from no known origin or while painting, then measured" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  let c = mwf_ahead_same("unknown between", [mwf_step(0), mwf_step(1, known=false), mwf_step(0)])
+  mwf_check(c[0] > 0 && c[1] == 0 && c[2] == 0, "unknown between: \{mwf_counts(c)}")
+  let p = mwf_ahead_same("painting between", [mwf_step(0), mwf_step(1, paint=true), mwf_step(0), mwf_step(1)])
+  mwf_check(p[0] > 0 && p[1] == 0 && p[2] == 0 && p[3] == 0, "painting between: \{mwf_counts(p)}")
+  t.dispose()
+}
+
+///|
+test "measure words fast: at scale 3 from 1 point and from 4/3, as a kept layout tells them apart" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=3.0)
+  mwf_ahead_same("scale 3", [mwf_step(0, ox=1.0), mwf_step(0, ox=4.0 / 3.0), mwf_step(0, ox=1.0), mwf_step(1, ox=2.0), mwf_step(0, ox=4.0 / 3.0)])
+  // (from 4/3: not a whole number of points, so where its glyphs fall is kept exactly, in a kept layout)
+  let s = shape("Order 42 shipped", 15.0, 400)
+  s.clear_lays()
+  measuring_origin_known.v = true
+  measuring_origin_x.v = 4.0 / 3.0
+  fake_ahead.v = Some([])
+  words_measured("Order 42 shipped", 15.0, 400, 1.0e9, false, balance=false, line=0.0, spacing=0.0, style=0)
+  mwf_check(s.lay0_id >= 0, "from 4/3 at scale 3: laid out and kept")
+  measuring_origin_known.v = false
+  measuring_origin_x.v = 0.0
+  fake_ahead.v = Option::None
+  t.dispose()
+}
+
+///|
+test "measure words fast: more glyph moves than its bits keep, laid out and kept" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  let c = mwf_ahead_same("moves past", [mwf_step(0), mwf_step(0), mwf_step(1)], moves0=0x2000000)
+  mwf_check(c[0] > 0 && c[1] == 0 && c[2] == 0, "moves past: \{mwf_counts(c)}")
+  t.dispose()
+}
+
+///|
+test "measure words fast: with a layout kept, another line or wrap laid out draws ahead as layout_words does" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  // (kept first on more lines: then on one at another line, drawn ahead as layout_words draws them, the shape's own
+  // told no more; drawn as it was measured, the one measured never kept, once more; then as layout_words)
+  let lines : Array[MwfStep] = [mwf_step(0), mwf_step(4), mwf_step(2), mwf_step(1), mwf_step(0)]
+  let was = glyph_moves.v
+  let fast = mwf_ahead_run("Order 42 shipped", lines, true, was)
+  let base = mwf_ahead_run("Order 42 shipped", lines, false, was)
+  glyph_moves.v = was
+  for i in 0..<lines.length() {
+    let ok = if i == 3 { fast[i] == fast[0] && base[i] == 0 } else { fast[i] == base[i] }
+    mwf_check(ok && fast[2] > 0, "lines then one, step \{i}: \{mwf_counts(fast)} vs \{mwf_counts(base)}")
+  }
+  mwf_ahead_same("kept then others", [mwf_step(0), mwf_step(1), mwf_step(2), mwf_step(3), mwf_step(2, moved=true), mwf_step(0, zoom=1.5), mwf_step(3, known=false)])
+  // (measured, then laid out at another line before any layout is kept: its glyphs fall where they did, drawn ahead
+  // already, none again, where layout_words, keeping none to match, draws them again; from then on what is kept is a
+  // kept layout's, the one measured never kept, so drawn as it was measured it draws them once more: in all, no more
+  // than once more than layout_words)
+  let others : Array[MwfStep] = [mwf_step(0), mwf_step(2), mwf_step(3), mwf_step(1), mwf_step(0), mwf_step(2, moved=true)]
+  let was = glyph_moves.v
+  let fast = mwf_ahead_run("Order 42 shipped", others, true, was)
+  let base = mwf_ahead_run("Order 42 shipped", others, false, was)
+  glyph_moves.v = was
+  let mut fast_all = 0
+  let mut base_all = 0
+  for i in 0..<others.length() {
+    fast_all = fast_all + fast[i]
+    base_all = base_all + base[i]
+  }
+  mwf_check(fast[0] > 0 && fast[0] == base[0] && fast[1] == 0 && base[1] == fast[0] && fast_all <= base_all + fast[0], "others first: \{mwf_counts(fast)} vs \{mwf_counts(base)}")
+  t.dispose()
+}
+
+///|
+fn mwf_counts(c : Array[Int]) -> String {
+  let mut out = ""
+  for n in c {
+    out = out + " \{n}"
+  }
+  out
+}
+
+///|
+test "measure words fast: zoomed, then at another line from no known origin, the glyphs at their new phases" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=3.0)
+  let k = mwf_ahead_keys_same("zoomed then unknown", [mwf_step(0, zoom=1.5), mwf_step(2, known=false)])
+  mwf_check(k[0].length() > 0 && k[1].length() > 0, "zoomed then unknown: drawn ahead again at their phases")
+  t.dispose()
+}
+
+///|
+test "measure words fast: measured, then the glyphs moved and laid out from no known origin, drawn ahead anew" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  let k = mwf_ahead_keys_same("moved then unknown", [mwf_step(0), mwf_step(2, known=false, moved=true)])
+  mwf_check(k[0].length() > 0 && k[1].length() > 0, "moved then unknown: drawn ahead anew")
+  t.dispose()
+}
+
+///|
+test "measure words fast: at scale 3 drawn from 1 point, then measured from 4/3, as a kept layout tells them apart" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=3.0)
+  let k = mwf_ahead_keys_same("1 then 4/3", [mwf_step(0, ox=1.0), mwf_step(1, ox=1.0), mwf_step(0, ox=4.0 / 3.0)])
+  mwf_check(k[0].length() > 0 && k[1].length() == 0, "1 then 4/3: \{k[2].length()} at 4/3")
+  t.dispose()
+}
+
+///|
+test "measure words fast: from a quarter point while painting, then from no known origin, and back the other way" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=2.0)
+  mwf_ahead_keys_same("quarter painting then unknown", [mwf_step(0, ox=0.25, paint=true), mwf_step(2, known=false)])
+  mwf_ahead_keys_same("measured then quarter painting", [mwf_step(0), mwf_step(2, ox=0.25, paint=true)])
+  t.dispose()
+}
+
+///|
+/// What a frame of the tree `build` makes drawn at `scale` on `platform`: every instance's slots as bits, then where
+/// its words' line was laid out (TextLayout made) and how many layouts TextCache keeps; `one_line` its nodes' one
+/// line of words drawn with none laid out (Ctx::view_made) or not.
+fn mwf_frame(build : (view::View) -> Unit, one_line : Bool, scale~ : Double = 2.0, platform~ : Int = 0) -> (Array[Int], Int) {
+  view_words_one_line.v = one_line
+  clear_shapes()
+  let tables = text_cache.lay0s.tl.length() - text_cache.lay0s.free.length()
+  let t = Tester::tree(build, w=1200.0, h=240.0, scale=scale, platform=platform)
+  t.draw()
+  let c = g()
+  let out : Array[Int] = []
+  for i in 0..<(c.ninst * inst_size) {
+    out.push(c.inst[i].reinterpret_as_int())
+  }
+  let kept = text_cache.lay0s.tl.length() - text_cache.lay0s.free.length() - tables
+  t.dispose()
+  view_words_one_line.v = true
+  (out, kept)
+}
+
+///|
+let mwf_long : String = "A single line of words long enough to be asked for ahead while painting, glyph by glyph, 0123456789"
+
+///|
+/// One node's words, in a box of their own, as `set` says.
+fn mwf_words_tree(words : String, set : (view::View) -> Unit, w? : Double) -> (view::View) -> Unit {
+  let w = w.unwrap_or(300.0)
+  fn(root : view::View) {
+    root.as_col().pad(8.0)
+    root.box(fn(b : view::View) {
+      b.width(w)
+      set(b.words(words))
+    })
+    ()
+  }
+}
+
+///|
+test "measure words fast: a node's one line drawn with no layout made, slot for slot as laid out, and none kept" {
+  let cases : Array[(String, (view::View) -> Unit)] = [
+    ("plain", mwf_words_tree("Order 42 shipped", fn(_v) { () })),
+    ("centred", mwf_words_tree("Order 42 shipped", fn(v) {
+      v.words_centered(true)
+      ()
+    })),
+    ("trimmed", mwf_words_tree("Order 42 shipped", fn(v) {
+      v.words_trim(true)
+      ()
+    })),
+    ("optical", mwf_words_tree("Order 42 shipped", fn(v) {
+      v.words_optical(true)
+      ()
+    })),
+    ("edge", mwf_words_tree("Order 42 shipped", fn(v) {
+      v.words_edge((1.5, 0xFFFFFFFFL))
+      ()
+    })),
+    ("long", mwf_words_tree(mwf_long, fn(_v) { () }, w=1100.0)),
+    ("cjk", mwf_words_tree("中文字体测试 mixed", fn(_v) { () })),
+    (
+      "long, letters spaced",
+      fn(root : view::View) {
+        root.as_col().pad(8.0)
+        root.box(fn(b : view::View) {
+          b.width(1100.0)
+          b.words(mwf_long, look=view::WordsLook::{ ..view::words_plain, tracking: view::Spacing::Points(0.75) })
+          ()
+        })
+        ()
+      },
+    ),
+  ]
+  for platform in [0, 3] {
+    for scale in [1.0, 2.0, 3.0] {
+      for cs in cases {
+        let (what, build) = cs
+        let tag = "\{what} on \{platform} at \{scale}"
+        let asked_fast : Array[Int] = []
+        let asked_slow : Array[Int] = []
+        fake_ahead.v = if platform == 3 { Some(asked_fast) } else { Option::None }
+        let (fast, kept_fast) = mwf_frame(build, true, scale=scale, platform=platform)
+        fake_ahead.v = if platform == 3 { Some(asked_slow) } else { Option::None }
+        let (slow, kept_slow) = mwf_frame(build, false, scale=scale, platform=platform)
+        fake_ahead.v = Option::None
+        // (its glyphs asked for ahead, painting or laying out, alike)
+        mwf_check(asked_fast == asked_slow, tag + ": \{asked_fast.length()} asked ahead, laid out \{asked_slow.length()}")
+        if platform == 3 && what.starts_with("long") {
+          mwf_check(asked_fast.length() > 0, tag + ": asked ahead")
+        }
+        mwf_check(kept_slow > 0, tag + ": laid out, \{kept_slow} kept")
+        mwf_check(fast.length() == slow.length() && fast.length() > 0, tag + ": \{fast.length() / inst_size} instances, laid out \{slow.length() / inst_size}")
+        for i in 0..<fast.length() {
+          mwf_check(fast[i] == slow[i], tag + ": instance \{i / inst_size} slot \{i % inst_size}: \{fast[i]} vs \{slow[i]}")
+        }
+        mwf_check(kept_fast == 0, tag + ": \{kept_fast} layouts kept")
+      }
+    }
+  }
+}
+
+///|
+test "measure words fast: a line of words changed thirty times, measured and drawn each frame, none laid out" {
+  let words = signals::signal("KPI 0")
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().pad(8.0)
+    root.box(fn(b : view::View) {
+      b.words(words)
+      ()
+    })
+    ()
+  }, w=360.0, h=120.0, scale=2.0)
+  t.draw()
+  let tables = text_cache.lay0s.tl.length() - text_cache.lay0s.free.length()
+  for i in 1..<31 {
+    words.set("KPI \{i * 37}")
+    t.draw()
+    let s = shape("KPI \{i * 37}", view_sp(1.0, view::words_plain.size), view::words_plain.weight, style=view_words_style_for(Option::None, view::words_plain, face=0))
+    mwf_check(s.lay0_id == -1, "update \{i}: none laid out")
+    // (its font's lines as set once: no line set again)
+    mwf_check(text_cache.last_font is Some(f) && f.line_memo.known, "update \{i}: its font's line kept")
+  }
+  mwf_check(text_cache.lay0s.tl.length() - text_cache.lay0s.free.length() == tables, "no layout kept")
+  t.dispose()
+}
+
+///|
+/// The glyphs each step drew ahead of "AB" (15 points, weight 400), from no shape kept, at scale 3 on platform 0 with
+/// glyphs drawn ahead: a step `(op, w, zoom, paint)` laid out by layout_words in `w` wrapped (op 0), measured (op 1) or
+/// drawn as Ctx::view_made draws a node's words (op 2), from origin 0. `mode` 0: measured by words_measured, drawn as
+/// its one line with none laid out (view_words_one_line_shaped); 1: both by layout_words; 2: measured by
+/// words_measured, drawn by layout_words (glyphs drawn ahead as measured with no layout kept, then as laid out).
+fn mwf_view_ahead_keys(steps : Array[(Int, Double, Double, Bool)], mode : Int) -> Array[Array[Int]] {
+  clear_shapes()
+  let look = view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 400, wrap: true }
+  fake_ahead.v = Some([])
+  measuring_origin_known.v = true
+  measuring_origin_x.v = 0.0
+  let out : Array[Array[Int]] = []
+  for st in steps {
+    let (op, w, zoom, paint) = st
+    words_zoom.v = zoom
+    paint_phase.v = if paint { 1 } else { 0 }
+    glyphs_laid.clear()
+    let mw = if op == 1 && mode != 1 {
+      words_measured("AB", 15.0, 400, w, true, balance=false, line=0.0, spacing=0.0, style=0).w
+    } else if op == 2 && mode == 0 {
+      let one = view_words_one_line_shaped("AB", look, 15.0, 0, 0.0, w)
+      if physical_equal(one, empty_shaped) {
+        layout_words("AB", 15.0, 400, w, true, balance=false, line=0.0, spacing=0.0, style=0).w
+      } else {
+        one.one_line_w()
+      }
+    } else {
+      layout_words("AB", 15.0, 400, w, true, balance=false, line=0.0, spacing=0.0, style=0).w
+    }
+    mwf_check(mw > 0.0, "AB: laid out")
+    out.push(glyphs_laid.copy())
+    glyphs_laid.clear()
+  }
+  paint_phase.v = 0
+  measuring_origin_known.v = false
+  words_zoom.v = 1.0
+  fake_ahead.v = Option::None
+  out
+}
+
+///|
+/// mwf_view_ahead_keys' in `mode` and in `base`: the same glyphs at the same phases, step by step.
+fn mwf_view_ahead_same(
+  label : String,
+  steps : Array[(Int, Double, Double, Bool)],
+  mode~ : Int = 0,
+  base~ : Int = 1,
+) -> Array[Array[Int]] {
+  let got = mwf_view_ahead_keys(steps, mode)
+  let want = mwf_view_ahead_keys(steps, base)
+  for i in 0..<steps.length() {
+    mwf_check(got[i] == want[i], "\{label}, step \{i}: \{got[i].length()} keys drawn ahead, against \{want[i].length()}")
+  }
+  got
+}
+
+///|
+test "measure words fast: kept on two lines, then drawn on one while painting, drawn ahead as layout_words draws it" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=3.0, platform=0)
+  let k = mwf_view_ahead_same("two lines then one", [(0, 8.0, 1.0, false), (2, 100.0, 1.0, true)])
+  mwf_check(k[0].length() > 0 && k[1].length() > 0, "two lines then one: drawn ahead again on one line")
+  t.dispose()
+}
+
+///|
+test "measure words fast: measured, then drawn zoomed between the glyphs' zoom steps, and back the other way" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=3.0, platform=0)
+  // (measured with no layout kept, then drawn at 1.05 while painting: drawn ahead as layout_words draws it after
+  // words_measured; not painting, and zoomed first then measured, as layout_words throughout)
+  let k = mwf_view_ahead_same("measured then zoomed, painting", [(1, 100.0, 1.0, false), (2, 100.0, 1.05, true)], base=2)
+  mwf_check(k[0].length() > 0, "measured then zoomed: drawn ahead")
+  let k = mwf_view_ahead_same("measured then zoomed", [(1, 100.0, 1.0, false), (2, 100.0, 1.05, false)])
+  mwf_check(k[0].length() > 0, "measured then zoomed: drawn ahead")
+  for paint in [false, true] {
+    mwf_view_ahead_same("zoomed then measured, painting \{paint}", [(2, 100.0, 1.05, paint), (1, 100.0, 1.0, false)])
+  }
+  t.dispose()
+}
+
+///|
+test "measure words fast: measured narrower, then drawn wider and zoomed while painting, its new glyphs drawn ahead" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0, scale=3.0, platform=0)
+  let steps = [(1, 50.0, 1.0, false), (2, 100.0, 1.05, true)]
+  mwf_view_ahead_same("wider zoomed paint: layout_words", steps, mode=1, base=2)
+  let k = mwf_view_ahead_same("wider zoomed paint", steps, base=2)
+  mwf_check(k[0].length() > 0 && k[1].length() > 0, "wider zoomed paint: drawn ahead at both")
+  t.dispose()
+}

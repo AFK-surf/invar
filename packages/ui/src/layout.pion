@@ -91,6 +91,16 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
 /// else broken by balanced where `balance` says, else as layout_text breaks them.
 fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, keep_tabular~ : Bool = false, rtl~ : Bool = false) -> TextLayout {
   let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular, rtl=rtl)
+  // (neither cut nor balanced unless wrapped: layout_words_cut's, without its call)
+  if !wrap || (max_lines <= 0 && !balance) {
+    return tl
+  }
+  layout_words_cut(tl, text, size, weight, w, wrap, balance, line, trim, spacing, style, max_lines, keep_tabular, rtl)
+}
+
+///|
+/// layout_words' once layout_text has laid its words out (`tl`): cut after their `max_lines`th line, or balanced.
+fn layout_words_cut(tl : TextLayout, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, line : Double, trim : Bool, spacing : Double, style : Int, max_lines : Int, keep_tabular : Bool, rtl : Bool) -> TextLayout {
   // (cut after their last line where they say how many they are drawn on, unbalanced: Node::text_layout's)
   if max_lines > 0 && wrap && tl.line_count() > max_lines {
     lines_cut(text, tl, w, max_lines, fn(s, w, wrap, keep) {
@@ -185,7 +195,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
     if end == 0 {
       return if keep_tabular { lay("…", true) } else { dots }
     }
-    let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len }
+    let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len() }
     lay(utf16::exact_view(s, end=cut) + "…", keep_tabular)
   }
   let mut out = cut_at(end)
@@ -235,7 +245,7 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
   }
   let keep_tabular = has_digit(text)
   let cut_at = fn(end : Int) {
-    let cut = if end < count { s.start_at(end) } else { s.len }
+    let cut = if end < count { s.start_at(end) } else { s.len() }
     lay(utf16::exact_view(text, end=cut) + "…", w, true, keep_tabular)
   }
   let mut out = cut_at(end)

@@ -12,6 +12,13 @@ fn view_words_first_told(tl : TextLayout) -> Unit {
 }
 
 ///|
+/// A node's words whose first line's baseline is `ascent` under their top, that line `line_h` tall (words_measured):
+/// their first line's, told.
+fn view_words_first_told_at(ascent : Double, line_h : Double) -> Unit {
+  flex::first_line_told(ascent, line_h / 2.0)
+}
+
+///|
 /// A node's one line of words trimmed to the box of its ink (View::words_trim), `h` tall, its baseline `base` under its
 /// top: its first line's, told.
 fn view_trimmed_first_told(base : Double, h : Double) -> Unit {
