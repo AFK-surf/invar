@@ -9,7 +9,7 @@ A push to main may skip a job only when ALL of the following hold:
   3. In that PR run, the target job's status is `completed` and its
      conclusion is strictly `success` (`skipped` never qualifies), and a job
      that a pull request may run in part (macos-native skips apple-native and
-     web-shaders-metal, linux-x86_64 linux-host or gles_render_test, when no
+     web-shaders-metal, linux-native skips linux-host or gles_render_test, when no
      input of theirs changed) carries its
      full-coverage step with conclusion `success`.
   4. `compare/{before}...{head}` is a forward (`status == "ahead"`) diff
@@ -85,6 +85,7 @@ CORE_CAS_JOBS = frozenset({
 })
 
 ALL_NATIVE_JOBS = frozenset({
+    "linux-native",
     "macos-native",
     "macos-arm64",
     "linux-x86_64",
@@ -122,11 +123,19 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/compat/**",
         "packages/host/pion.toml",
     ),
-    "linux-x86_64": (
+    "linux-native": (
         "scripts/check-linux-host.sh",
         "scripts/ci-install-linux-deps.sh",
-        "scripts/ci-bootstrap-pion-linux.sh",
+        "scripts/ci-linux-mesa-env.sh",
         "scripts/ci-linux-relevant.py",
+        "packages/hostapi/native/**",
+        "packages/host/compat/**",
+        "packages/host/pion.toml",
+    ),
+    "linux-x86_64": (
+        "scripts/ci-install-linux-deps.sh",
+        "scripts/ci-linux-mesa-env.sh",
+        "scripts/ci-bootstrap-pion-linux.sh",
         "scripts/ci-linux-pkgs.py",
         "packages/host/compat/**",
         "packages/host/pion.toml",
@@ -159,7 +168,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
 # succeeded (ci.yml runs it only when every sub-task ran). Keep the names identical to ci.yml's step names.
 FULL_COVERAGE_STEPS: dict[str, str] = {
     "macos-native": "Full macOS native coverage (apple-native and web-shaders-metal ran)",
-    "linux-x86_64": "Full Linux coverage (linux-host and gles_render_test ran)",
+    "linux-native": "Full Linux coverage (linux-host and gles_render_test ran)",
 }
 
 NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java"})
@@ -268,14 +277,14 @@ def native_path_jobs(norm: str) -> frozenset[str]:
     ):
         return frozenset({"win-shaders", "win-embed-smoke"})
     if rel.startswith("gles_"):
-        return frozenset({"linux-x86_64", "linux-web-android"})
+        return frozenset({"linux-native", "linux-x86_64", "linux-web-android"})
     if rel.startswith("egl_"):
-        return frozenset({"linux-x86_64", "linux-web-android", "macos-arm64", "macos-native"})
+        return frozenset({"linux-native", "linux-x86_64", "linux-web-android", "macos-arm64", "macos-native"})
     if (
         rel == "linux.h"
         or rel.startswith(("linux_", "gtk_", "wayland_", "x11_"))
     ):
-        return frozenset({"linux-x86_64"})
+        return frozenset({"linux-native", "linux-x86_64"})
     if rel.startswith(("android_", "android/", "jni_", "web_", "wasm_")):
         return frozenset({"linux-web-android"})
     # Cross-platform shared headers/shaders/sources fail open to all native jobs.
@@ -297,6 +306,16 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
             return True
     if job in CORE_CAS_JOBS and is_core_cas_path(norm):
         return True
+    # Native test binaries are cached only by linux-native. Include the Windows headers
+    # these tests compile too (ci-linux-relevant.py's Linux hash adds them back).
+    if job == "linux-native":
+        if norm.startswith("packages/host/tests/"):
+            return not norm.split("/", 3)[3].startswith(("apple_", "mac_", "ios_", "win_"))
+        if norm.startswith("packages/host/native/win_") and norm.endswith(".h"):
+            return norm.rsplit("/", 1)[1] in {
+                "win_backdrop.h", "win_chain_wait.h", "win_closing.h", "win_cookie_buf.h",
+                "win_fg_take.h", "win_flight.h", "win_key_trace.h", "win_reveal.h",
+            }
     if job in native_path_jobs(norm):
         return True
     return False
@@ -821,13 +840,14 @@ def self_test() -> int:
             before=before,
             head=head,
             head_tree=tree,
-            jobs=["macos-arm64", "macos-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
+            jobs=["macos-arm64", "macos-native", "linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
             fetcher=make_mock(workflow="ci.yml"),
             now_epoch=now,
         ),
         {
             "macos-arm64": False,
             "macos-native": False,
+            "linux-native": False,
             "linux-x86_64": False,
             "linux-web-android": False,
             "linux-static-js-java": False,
@@ -885,14 +905,14 @@ def self_test() -> int:
             ),
             {"macos-native": True, "linux-x86_64": False},
         )
-    # 1c. A PR linux-x86_64 run that skipped linux-host or gles_render_test (its full-coverage step skipped or
-    # absent) must NOT stand in for main's.
+    # 1c. A PR linux-native run that skipped linux-host or gles_render_test (its full-coverage step skipped or
+    # absent) must NOT stand in for main's. The workspace job remains independently reusable.
     for label, lx_steps in (
-        ("pr-linux-partial-skipped-step", full_steps("linux-x86_64", "skipped")),
-        ("pr-linux-partial-no-step", full_steps("macos-arm64")),
+        ("pr-linux-partial-skipped-step", full_steps("linux-native", "skipped")),
+        ("pr-linux-partial-no-step", full_steps("linux-x86_64")),
         ("pr-linux-partial-no-steps-field", None),
     ):
-        lx_job: dict = {"name": "linux-x86_64", "status": "completed", "conclusion": "success", "completed_at": iso_recent}
+        lx_job: dict = {"name": "linux-native", "status": "completed", "conclusion": "success", "completed_at": iso_recent}
         if lx_steps is not None:
             lx_job["steps"] = lx_steps
         expect(
@@ -903,24 +923,23 @@ def self_test() -> int:
                 before=before,
                 head=head,
                 head_tree=tree,
-                jobs=["macos-arm64", "linux-x86_64"],
+                jobs=["linux-x86_64", "linux-native"],
                 fetcher=make_mock(
                     pr_jobs={
                         "jobs": [
                             lx_job,
                             {
-                                "name": "macos-arm64",
+                                "name": "linux-x86_64",
                                 "status": "completed",
                                 "conclusion": "success",
                                 "completed_at": iso_recent,
-                                "steps": full_steps("macos-arm64"),
                             },
                         ]
                     }
                 ),
                 now_epoch=now,
             ),
-            {"macos-arm64": False, "linux-x86_64": True},
+            {"linux-x86_64": False, "linux-native": True},
         )
     workflow_text = ""
     try:
@@ -931,7 +950,8 @@ def self_test() -> int:
         pass  # macos-gate's sparse checkout has no workflow file: the name check runs where it is present
     if workflow_text:
         for job, step_name in FULL_COVERAGE_STEPS.items():
-            if f"- name: {step_name}\n" not in workflow_text:
+            body = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
+            if not body or f"- name: {step_name}\n" not in body.group(1):
                 errors.append(f"ci.yml has no step named {step_name!r} for {job}")
 
     # 2. Skipped job in PR run must NOT qualify
@@ -1110,7 +1130,7 @@ def self_test() -> int:
     )
 
     # 5. Per-job and common invalidation paths (Tier 1 vs Tier 2 + native platform isolation)
-    all_ci_jobs = ["macos-arm64", "macos-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"]
+    all_ci_jobs = ["macos-arm64", "macos-native", "linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"]
     all_win_jobs = ["win-shaders", "win-embed-smoke"]
     invalidation_cases = [
         # Common toolchain / workflow / cache scripts invalidate all jobs in the workflow.
@@ -1139,9 +1159,14 @@ def self_test() -> int:
         ("ci.yml", "packages/film/native/film_bridge.c", ["macos-native"], True),
         ("ci.yml", "packages/view/src/view.pion", ["macos-native"], False),
         ("ci.yml", "packages/signals/src/signal.pion", ["macos-native"], False),
-        ("ci.yml", "scripts/check-linux-host.sh", ["linux-x86_64"], True),
+        ("ci.yml", "scripts/check-linux-host.sh", ["linux-native"], True),
+        ("ci.yml", "scripts/ci-linux-relevant.py", ["linux-native"], True),
+        ("ci.yml", "scripts/ci-linux-mesa-env.sh", ["linux-native", "linux-x86_64"], True),
+        ("ci.yml", "scripts/check-linux-host.sh", ["linux-x86_64"], False),
+        ("ci.yml", "packages/flex/src/layout.pion", ["linux-native"], False),
+        ("ci.yml", "packages/host/native/win_backdrop.h", ["linux-native"], True),
         ("ci.yml", "scripts/check-linux-host.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
-        ("ci.yml", "scripts/ci-install-linux-deps.sh", ["linux-x86_64"], True),
+        ("ci.yml", "scripts/ci-install-linux-deps.sh", ["linux-native", "linux-x86_64"], True),
         ("ci.yml", "scripts/ci-install-linux-deps.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
         ("ci.yml", "scripts/ci-bootstrap-pion-linux.sh", ["linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "scripts/ci-bootstrap-pion-linux.sh", ["macos-arm64", "linux-static-js-java"], False),
@@ -1176,7 +1201,7 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-embed-smoke"], True),
         ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-shaders"], False),
         ("ci.yml", "packages/hostapi/src/host.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/hostapi/native/wake_bridge.c", ["macos-arm64", "macos-native", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/hostapi/native/wake_bridge.c", ["macos-arm64", "macos-native", "linux-native", "linux-x86_64", "linux-web-android"], True),
         ("win-shaders.yml", "packages/hostapi/native/wake_bridge.c", ["win-embed-smoke"], True),
         ("ci.yml", "packages/view/src/view.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/view/pion.toml", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
@@ -1189,12 +1214,13 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/view/src/view_wbtest.pion", all_win_jobs, False),
         ("ci.yml", "packages/flex/src/tests/layout_helper.pion", all_ci_jobs, False),
         ("ci.yml", "packages/paint/tests/paint_test.pion", all_ci_jobs, False),
-        # Native tests (packages/host/tests/**, packages/film/tests/**) NEVER trigger any job.
+        # Only linux-native reseeds its cache for Linux host test changes.
         ("ci.yml", "packages/host/tests/apple_render_atlas_test.m", all_ci_jobs, False),
         ("win-shaders.yml", "packages/host/tests/apple_render_atlas_test.m", all_win_jobs, False),
         ("ci.yml", "packages/host/tests/win_render_test.cpp", all_ci_jobs, False),
         ("win-shaders.yml", "packages/host/tests/win_render_test.cpp", all_win_jobs, False),
-        ("ci.yml", "packages/host/tests/gles_render_test.c", all_ci_jobs, False),
+        ("ci.yml", "packages/host/tests/gles_render_test.c", ["linux-native"], True),
+        ("ci.yml", "packages/host/tests/gles_render_test.c", ["linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "packages/film/tests/win_film_bridge_test.c", all_ci_jobs, False),
         ("win-shaders.yml", "packages/film/tests/win_film_bridge_test.c", all_win_jobs, False),
         # packages/host/native/ platform isolation.
@@ -1210,13 +1236,13 @@ def self_test() -> int:
         ("win-shaders.yml", "Packages/Host/Native/WIN_RENDER.CPP", all_win_jobs, True),
         ("ci.yml", "packages/host/native/win_app.c", all_ci_jobs, False),
         ("ci.yml", "packages/host/native/win_render.h", all_ci_jobs, False),
-        ("ci.yml", "packages/host/native/gles_render.h", ["linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/host/native/gles_render.h", ["linux-native", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/host/native/gles_render.h", ["macos-arm64", "linux-static-js-java"], False),
         ("win-shaders.yml", "packages/host/native/gles_render.h", all_win_jobs, False),
-        ("ci.yml", "packages/host/native/egl_age.h", ["linux-x86_64", "linux-web-android", "macos-arm64", "macos-native"], True),
+        ("ci.yml", "packages/host/native/egl_age.h", ["linux-native", "linux-x86_64", "linux-web-android", "macos-arm64", "macos-native"], True),
         ("ci.yml", "packages/host/native/egl_age.h", ["linux-static-js-java"], False),
         ("win-shaders.yml", "packages/host/native/egl_age.h", all_win_jobs, False),
-        ("ci.yml", "packages/host/native/linux_app.c", ["linux-x86_64"], True),
+        ("ci.yml", "packages/host/native/linux_app.c", ["linux-native", "linux-x86_64"], True),
         ("ci.yml", "packages/host/native/linux_app.c", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
         ("win-shaders.yml", "packages/host/native/linux_app.c", all_win_jobs, False),
         ("ci.yml", "packages/host/native/android_host.c", ["linux-web-android"], True),

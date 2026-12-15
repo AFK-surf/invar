@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Which parts of linux-x86_64's native host check a pull request's changed files can reach.
+"""Which parts of linux-native's native host check a pull request's changed files can reach.
 
   ci-linux-relevant.py --pr-files < gh-output
                                             reads `gh api --paginate repos/R/pulls/N/files` (one JSON array per
-                                            page) and prints, for linux-x86_64's scope step:
+                                            page) and prints, for linux-native's scope step:
                                               count=N             the files listed
                                               failopen=REASON     non-empty when nothing may be skipped
                                               linux_native=true|false
@@ -18,8 +18,8 @@
   ci-linux-relevant.py --self-test          checks the rules on fixed examples and that every file gles_render_test
                                             compiles (its local #include closure) is on GLES_RENDER
 
-linux-x86_64 skips the Linux native host check on a pull request only when linux_native is false AND main's native
-host cache holds this exact NATIVE_HASH (main built and ran every test of it); it passes --skip-gles when
+linux-native skips the Linux native host check on a pull request only when linux_native is false AND main's native
+host cache holds this exact NATIVE_HASH (main built all the test binaries); it passes --skip-gles when
 gles_render is false. push:main never skips anything. The lists err wide, as ci-macos-relevant.py's do.
 """
 import json
@@ -60,10 +60,11 @@ LINUX_NATIVE_HASH = (
     "packages/host/native/win_key_trace.h",
     "packages/host/native/win_reveal.h",
 )
-# The other inputs of scripts/check-linux-host.sh as linux-x86_64 runs it (--skip-workspace-pion-tests
+# The other inputs of scripts/check-linux-host.sh as linux-native runs it (--skip-workspace-pion-tests
 # --skip-damage-parity): the manifest the script greps, and the CI that decides the skip.
 LINUX_NATIVE_EXTRA = (
     "packages/host/pion.toml",
+    "scripts/ci-linux-mesa-env.sh",
     "scripts/ci-linux-relevant.py",
     ".github/workflows/ci.yml",
 )
@@ -88,6 +89,7 @@ GLES_RENDER = (
     "packages/host/compat/**",
     "scripts/check-linux-host.sh",
     "scripts/ci-install-linux-deps.sh",
+    "scripts/ci-linux-mesa-env.sh",
     "scripts/ci-linux-relevant.py",
     ".github/workflows/ci.yml",
 )
@@ -352,6 +354,7 @@ SELF_TEST = {
     "packages/host/compat/moonbit.h": (True, True),
     "packages/host/compat/pion_mb_compat.c": (True, True),
     "scripts/check-linux-host.sh": (True, True),
+    "scripts/ci-linux-mesa-env.sh": (True, True),
     "scripts/ci-linux-relevant.py": (True, True),
     ".github/workflows/ci.yml": (True, True),
     "packages/host/native/README.md": (False, False),
@@ -441,9 +444,11 @@ def self_test(root):
     if len(closure) < len(GLES_ROOTS) + 5:
         bad.append(f"gles include closure suspiciously small: {closure}")
     # ci.yml's Linux NATIVE_HASH is exactly LINUX_NATIVE_HASH (the skip trusts main's cache under that key).
-    got = workflow_hash_patterns(root, "linux-x86_64", "NATIVE_HASH")
+    if workflow_hash_patterns(root, "linux-x86_64", "NATIVE_HASH") is not None:
+        bad.append("ci.yml linux-x86_64 still computes NATIVE_HASH")
+    got = workflow_hash_patterns(root, "linux-native", "NATIVE_HASH")
     if got != LINUX_NATIVE_HASH:
-        bad.append(f"ci.yml linux-x86_64 NATIVE_HASH differs from LINUX_NATIVE_HASH: {got}")
+        bad.append(f"ci.yml linux-native NATIVE_HASH differs from LINUX_NATIVE_HASH: {got}")
     # Every file check-linux-host.sh compiles (and every local header those include) is a Linux native input and is
     # in NATIVE_HASH: a skipped linux-host or a reused cached test program can then never hide a change to it.
     roots, host_files, unresolved = linux_host_closure(root)
