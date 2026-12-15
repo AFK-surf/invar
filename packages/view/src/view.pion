@@ -20591,6 +20591,13 @@ pub fn Tree::take_scrolled_nodes(self : Tree) -> Array[NodeId] {
 }
 
 ///|
+/// For the paint walk only. Borrow the empty result read-only, keeping the public snapshot independent.
+pub fn Tree::take_scrolled_nodes_for_paint(self : Tree) -> Array[NodeId] {
+  if self.scrolled_ats.is_empty() { return empty_node_ids }
+  self.take_scrolled_nodes()
+}
+
+///|
 /// Node `at` changed how it is drawn in its place (its content, where it is in what holds it, how opaque or big, what
 /// it holds: one come, gone, moved among them): it and each that holds it marked with the count of changes now, what
 /// is drawn of each no longer what it was (Tree::drawn_rev). And what is read out of it marked so (Tree::said_marked):
@@ -26161,6 +26168,13 @@ pub fn Tree::raised_blocks(self : Tree) -> Array[(NodeId, NodeId)] {
     }
   })
   out
+}
+
+///|
+/// For the paint walk only. Borrow the empty result read-only, keeping the public snapshot independent.
+pub fn Tree::raised_blocks_for_paint(self : Tree) -> Array[(NodeId, NodeId)] {
+  if self.list_raised.is_empty() { return empty_raised_blocks }
+  self.raised_blocks()
 }
 
 ///|

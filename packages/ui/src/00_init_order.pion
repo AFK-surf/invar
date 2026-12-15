@@ -2888,9 +2888,19 @@ let system_size_class_now : signals::Signal[Option[SystemSizeClass]] = signals::
 // invar-process-global: process-wide shared runtime state
 let system_fold_now : signals::Signal[SystemFold] = signals::signal(SystemFold::{ hinge: .NoHinge, divisions: [] }, same=fn(a, b) { a == b })
 
+// invar-process-global: shared immutable empty paint result
+let empty_old_drawn : Array[(view::Content, Double, Double, Double, Double, Double, Double, Int)] = []
+// invar-process-global: shared immutable empty paint result
+let empty_old_drawn_said : Array[Int] = []
+
 let targets_kept : TargetsKept = TargetsKept::{
   found: false,
-  key: (0, 0, 0, [], false, false),
+  key_build: 0,
+  key_commits: 0,
+  key_moves: 0,
+  key_drawn: empty_old_drawn_said,
+  key_whole: false,
+  key_mouse: false,
   stale: true,
   watch: Option::None,
   layers_from: 0,
@@ -3844,3 +3854,33 @@ let looks_ref_seq : signals::Ref[Int] = signals::ref_new(0)
 let empty_spans : Array[AtomicSpan] = []
 // invar-process-global: immutable shared empty sentinel
 let empty_edit_ops : Array[(Int, Int, String)] = []
+
+// invar-process-global: shared immutable empty paint result
+let ahead_keys_empty : FixedArray[Int] = []
+// invar-process-global: render-thread scratch, isolated during nested calls and reset on return
+let ahead_keys : signals::Ref[FixedArray[Int]] = signals::ref_new(ahead_keys_empty)
+// invar-process-global: render-thread scratch, isolated during nested calls and reset on return
+let ahead_asked : signals::Ref[collections::OrderedMap[Int, Bool]] = signals::ref_new(collections::ordered_map_new())
+// invar-process-global: shared immutable empty paint result
+let no_hit_raised : Array[(view::NodeId, view::NodeId)] = []
+
+// invar-process-global: render-thread scratch, isolated during nested calls and reset on return
+let view_paint_scratch : ViewPaintScratch = ViewPaintScratch::new()
+// invar-process-global: render-thread scratch, isolated during nested calls and reset on return
+let view_paint_scratch_in_use : signals::Ref[Bool] = signals::ref_new(false)
+let rm_fast_fade : Int = 1
+let rm_particling : Int = 2
+let rm_raising : Int = 4
+let rm_fading : Int = 8
+let rm_stretching : Int = 16
+let rm_unveiling : Int = 32
+let rm_ink : Int = 64
+let rm_nav_clip : Int = 128
+let rm_nav_scope : Int = 256
+let rm_blurring : Int = 512
+let rm_perspectiving : Int = 1024
+let rm_lifting : Int = 2048
+let rm_sticky_room : Int = 4096
+let rm_ride_block : Int = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting
+let rm_cull_block : Int = rm_stretching | rm_particling | rm_perspectiving
+let rm_nested_effects : Int = rm_blurring | rm_perspectiving | rm_particling

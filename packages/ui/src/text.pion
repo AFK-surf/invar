@@ -3870,6 +3870,29 @@ fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
 }
 
 ///|
+fn laid_ahead_rich(keys : Array[Int], xs : Array[Double], pre : Array[Double]) -> Bool {
+  if !laid_ahead_enabled() {
+    return false
+  }
+  let sc = g().scale
+  let z = words_zoom.v
+  let ox = measuring_origin_x.v
+  let mut complete = true
+  for c in 0..<keys.length() {
+    if glyphs_laid.length() >= glyphs_ahead_most {
+      complete = false
+      break
+    }
+    let k = keys[c]
+    if k >= 0 {
+      laid_ahead_enqueue(k, xs[c] + pre[c], ox, sc, z)
+    }
+  }
+  laid_ahead_finish()
+  complete
+}
+
+///|
 /// Zero-closure twin of `laid_ahead` for `TextLayout::pen_x`, avoiding per-call closure allocation in `layout_text` and `words_ahead`.
 fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
   if !laid_ahead_enabled() {
@@ -4011,7 +4034,7 @@ fn glyphs_laid_flush() -> Unit {
   if laid.is_empty() {
     return
   }
-  let keys = FixedArray::make(laid.length(), 0)
+  let keys = ahead_keys_take(laid.length())
   let mut n = 0
   for k in laid {
     let base = k & 0x03FFFFFF
@@ -4027,6 +4050,7 @@ fn glyphs_laid_flush() -> Unit {
     paint_ahead_need_scan.v = true
     h_glyphs_ahead(keys, n)
   }
+  if keys.length() <= 1024 { ahead_keys.v = keys }
 }
 
 ///|
@@ -4064,10 +4088,10 @@ fn glyphs_ahead() -> Unit {
     }
     return
   }
-  let keys = FixedArray::make(fresh.length() + laid.length(), 0)
+  let keys = ahead_keys_take(fresh.length() + laid.length())
   let mut n = 0
   // (each key once; a glyph laid out at a phase not asked again at phase 0 for having been shaped)
-  let asked : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let asked = ahead_asked.v
   for k in laid {
     let base = k & 0x03FFFFFF
     if !glyphs_ahead_laid_keys.contains(k) && !asked.contains(k) && !text_cache.glyphs.contains(k) {
@@ -4084,6 +4108,11 @@ fn glyphs_ahead() -> Unit {
       n = n + 1
     }
   }
+  if asked.length() > 1024 {
+    ahead_asked.v = collections::ordered_map_new()
+  } else if !asked.is_empty() {
+    asked.clear()
+  }
   fresh.clear()
   laid.clear()
   if !glyphs_ahead_laid_keys.is_empty() {
@@ -4096,6 +4125,16 @@ fn glyphs_ahead() -> Unit {
     paint_ahead_need_scan.v = true
     h_glyphs_ahead(keys, n)
   }
+  if keys.length() <= 1024 { ahead_keys.v = keys }
+}
+
+///|
+/// Native hosts copy or decode the first n keys synchronously. Leave the slot empty
+/// through the host call so a nested flush cannot overwrite the outer batch.
+fn ahead_keys_take(n : Int) -> FixedArray[Int] {
+  let keys = ahead_keys.v
+  ahead_keys.v = ahead_keys_empty
+  if keys.length() >= n { keys } else { FixedArray::make(n, 0) }
 }
 
 ///|

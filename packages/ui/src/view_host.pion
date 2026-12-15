@@ -2099,6 +2099,7 @@ fn old_place(tree : view::Tree) -> Unit {
 /// The old views hosted in `tree` as the scene's walk finds them (Tree::drawn_one), in its order: found each where it is,
 /// not all of the tree gone through for the few.
 fn old_drawn(tree : view::Tree) -> Array[(view::Content, Double, Double, Double, Double, Double, Double, Int)] {
+  if old_islands.is_empty() { return empty_old_drawn }
   let found : Array[(view::Content, Double, Double, Double, Double, Double, Double, Int)] = []
   for o in old_islands {
     match tree.drawn_one(o.id) {
@@ -2360,6 +2361,775 @@ fn old_frame(c : Ctx) -> Unit {
 }
 
 ///|
+/// One render-thread loan. Reentrant paint owns a separate set of stacks.
+struct ViewPaintScratch {
+  mut ring_buf : RingBuf
+  mut oversized : Bool
+  mut clipping : Array[view::NodeId]
+  mut clipping_out : Array[view::NodeId]
+  mut glass_slots : Array[GlassSlot]
+  mut glass_open : Array[Int]
+  mut lens_open : Array[(view::NodeId, Int)]
+  mut nav_scope_stack : Array[(view::NodeId, Int)]
+  mut blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)]
+  mut lifting_flights : Array[view::NodeId]
+  mut perspectiving : Array[PerspectiveAt]
+  mut fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double), Bool)]
+  mut sticky_rooms : Array[(view::NodeId, view::NodeId)]
+  mut stretching : Array[(view::NodeId, Double, Double, Double, Double, Double, Int, Int, Int)]
+  mut unveiling : Array[RevealAt]
+  mut particling : Array[ParticleAt]
+  mut fast_fade_scopes : Array[(Int, view::NodeId, Int)]
+  mut ink_stack : Array[(view::NodeId, Double, Double, Double, Bool)]
+  mut nav_clipping : Array[(view::NodeId, Double, Double, Int)]
+  mut tree_over_scrim_y : Array[(Double, Double)]
+  mut tree_over_scrim_ids : Array[view::NodeId]
+  mut tree_over_scrim_blurs : Array[Array[(view::NodeId, Double, Double, Double, Double, Double, Double)]]
+  mut tree_over_scrim_lens : Array[Array[(view::NodeId, FixedArray[Float])]]
+  mut painted_ids : Array[Int]
+  mut gpu_layers : Int
+  mut rare_open : Int
+  mut raising : Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Float])])]
+  mut lifting : Option[(view::NodeId, Array[(Int, Int)], Option[(view::NodeId, Int)])]
+  mut grouping : Option[view::NodeId]
+}
+
+///|
+fn ViewPaintScratch::new() -> ViewPaintScratch {
+  ViewPaintScratch::{
+    ring_buf: RingBuf::new(),
+    oversized: false,
+    clipping: [],
+    clipping_out: [],
+    glass_slots: [],
+    glass_open: [],
+    lens_open: [],
+    nav_scope_stack: [],
+    blurring: [],
+    lifting_flights: [],
+    perspectiving: [],
+    fading: [],
+    sticky_rooms: [],
+    stretching: [],
+    unveiling: [],
+    particling: [],
+    fast_fade_scopes: [],
+    ink_stack: [],
+    nav_clipping: [],
+    tree_over_scrim_y: [],
+    tree_over_scrim_ids: [],
+    tree_over_scrim_blurs: [],
+    tree_over_scrim_lens: [],
+    painted_ids: [],
+    gpu_layers: 0,
+    rare_open: 0,
+    raising: None,
+    lifting: None,
+    grouping: None,
+  }
+}
+
+///|
+fn ViewPaintScratch::reset(self : ViewPaintScratch) -> Unit {
+  if self.ring_buf.slab.length() > inst_size * 16 || !self.ring_buf.ids.is_empty() {
+    self.ring_buf = RingBuf::new()
+  }
+  if self.oversized || self.clipping.length() > 1024 {
+    self.clipping = []
+  } else if !self.clipping.is_empty() {
+    self.clipping.clear()
+  }
+  if self.oversized || self.clipping_out.length() > 1024 {
+    self.clipping_out = []
+  } else if !self.clipping_out.is_empty() {
+    self.clipping_out.clear()
+  }
+  if self.oversized || self.glass_slots.length() > 1024 {
+    self.glass_slots = []
+  } else if !self.glass_slots.is_empty() {
+    self.glass_slots.clear()
+  }
+  if self.oversized || self.glass_open.length() > 1024 {
+    self.glass_open = []
+  } else if !self.glass_open.is_empty() {
+    self.glass_open.clear()
+  }
+  if self.oversized || self.lens_open.length() > 1024 {
+    self.lens_open = []
+  } else if !self.lens_open.is_empty() {
+    self.lens_open.clear()
+  }
+  if self.oversized || self.nav_scope_stack.length() > 1024 {
+    self.nav_scope_stack = []
+  } else if !self.nav_scope_stack.is_empty() {
+    self.nav_scope_stack.clear()
+  }
+  if self.oversized || self.blurring.length() > 1024 {
+    self.blurring = []
+  } else if !self.blurring.is_empty() {
+    self.blurring.clear()
+  }
+  if self.oversized || self.lifting_flights.length() > 1024 {
+    self.lifting_flights = []
+  } else if !self.lifting_flights.is_empty() {
+    self.lifting_flights.clear()
+  }
+  if self.oversized || self.perspectiving.length() > 1024 {
+    self.perspectiving = []
+  } else if !self.perspectiving.is_empty() {
+    self.perspectiving.clear()
+  }
+  if self.oversized || self.fading.length() > 1024 {
+    self.fading = []
+  } else if !self.fading.is_empty() {
+    self.fading.clear()
+  }
+  if self.oversized || self.sticky_rooms.length() > 1024 {
+    self.sticky_rooms = []
+  } else if !self.sticky_rooms.is_empty() {
+    self.sticky_rooms.clear()
+  }
+  if self.oversized || self.stretching.length() > 1024 {
+    self.stretching = []
+  } else if !self.stretching.is_empty() {
+    self.stretching.clear()
+  }
+  if self.oversized || self.unveiling.length() > 1024 {
+    self.unveiling = []
+  } else if !self.unveiling.is_empty() {
+    self.unveiling.clear()
+  }
+  if self.oversized || self.particling.length() > 1024 {
+    self.particling = []
+  } else if !self.particling.is_empty() {
+    self.particling.clear()
+  }
+  if self.oversized || self.fast_fade_scopes.length() > 1024 {
+    self.fast_fade_scopes = []
+  } else if !self.fast_fade_scopes.is_empty() {
+    self.fast_fade_scopes.clear()
+  }
+  if self.oversized || self.ink_stack.length() > 1024 {
+    self.ink_stack = []
+  } else if !self.ink_stack.is_empty() {
+    self.ink_stack.clear()
+  }
+  if self.oversized || self.nav_clipping.length() > 1024 {
+    self.nav_clipping = []
+  } else if !self.nav_clipping.is_empty() {
+    self.nav_clipping.clear()
+  }
+  if self.oversized || self.tree_over_scrim_y.length() > 1024 {
+    self.tree_over_scrim_y = []
+  } else if !self.tree_over_scrim_y.is_empty() {
+    self.tree_over_scrim_y.clear()
+  }
+  if self.oversized || self.tree_over_scrim_ids.length() > 1024 {
+    self.tree_over_scrim_ids = []
+  } else if !self.tree_over_scrim_ids.is_empty() {
+    self.tree_over_scrim_ids.clear()
+  }
+  if self.oversized || self.tree_over_scrim_blurs.length() > 1024 {
+    self.tree_over_scrim_blurs = []
+  } else if !self.tree_over_scrim_blurs.is_empty() {
+    self.tree_over_scrim_blurs.clear()
+  }
+  if self.oversized || self.tree_over_scrim_lens.length() > 1024 {
+    self.tree_over_scrim_lens = []
+  } else if !self.tree_over_scrim_lens.is_empty() {
+    self.tree_over_scrim_lens.clear()
+  }
+  if self.oversized || self.painted_ids.length() > 1024 {
+    self.painted_ids = []
+  } else if !self.painted_ids.is_empty() {
+    self.painted_ids.clear()
+  }
+  self.gpu_layers = 0
+  self.rare_open = 0
+  self.raising = None
+  self.lifting = None
+  self.grouping = None
+  self.oversized = false
+}
+
+///|
+fn view_paint_borrow() -> ViewPaintScratch {
+  if view_paint_scratch_in_use.v { return ViewPaintScratch::new() }
+  view_paint_scratch_in_use.v = true
+  view_paint_scratch
+}
+
+///|
+fn view_paint_return(st : ViewPaintScratch) -> Unit {
+  st.reset()
+  if physical_equal(st, view_paint_scratch) { view_paint_scratch_in_use.v = false }
+}
+
+///|
+fn paint_walk_emit_blur_marker(self : Ctx, kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) -> Unit {
+  let idx = self.ninst
+  let need = (idx + 1) * inst_size
+  if need > self.inst.length() {
+    let mut cap = if self.inst.length() > 0 { self.inst.length() * 2 } else { inst_size * 16 }
+    while cap < need { cap = cap * 2 }
+    let grown = FixedArray::make(cap, 0.0f)
+    if idx > 0 { self.inst.blit_to(grown, len=idx * inst_size) }
+    self.inst = grown
+  }
+  let b = idx * inst_size
+  for j in 0..<inst_size { self.inst[b + j] = 0.0f }
+  self.inst[b] = bx.to_float()
+  self.inst[b + 1] = by.to_float()
+  self.inst[b + 2] = bw.to_float()
+  self.inst[b + 3] = bh.to_float()
+  self.inst[b + 5] = kind.to_float()
+  if sigma < 0.0 {
+    self.inst[b + 6] = 1.0f
+    self.inst[b + 7] = 0.0f
+  } else {
+    self.inst[b + 6] = 0.0f
+    self.inst[b + 7] = sigma.to_float()
+  }
+  self.inst[b + 8] = 1.0f
+  self.inst[b + 9] = 1.0f
+  self.inst[b + 10] = 1.0f
+  self.inst[b + 11] = alpha.to_float()
+  // (a marker draws nothing of a node's: what was kept of the instance here before let go; a push's own node is kept
+  // by its caller, inst_layer_owned)
+  inst_owned_by_none(idx)
+  let ck = clip_top()
+  if ck >= 0 {
+    self.inst[b + 16] = clip_stack[ck].to_float()
+    self.inst[b + 17] = clip_stack[ck + 1].to_float()
+    self.inst[b + 18] = clip_stack[ck + 2].to_float()
+    self.inst[b + 19] = clip_stack[ck + 3].to_float()
+    self.inst[b + 24] = clip_stack[ck + 4].to_float()
+    self.inst[b + 25] = clip_stack[ck + 5].to_float()
+    self.inst[b + 26] = clip_stack[ck + 6].to_float()
+    self.inst[b + 27] = clip_stack[ck + 7].to_float()
+    self.inst[b + 28] = clip_stack[ck + 8].to_float()
+    self.inst[b + 29] = clip_stack[ck + 9].to_float()
+    self.inst[b + 30] = clip_stack[ck + 10].to_float()
+    self.inst[b + 31] = clip_stack[ck + 11].to_float()
+    for j in 0..<12 {
+      self.inst[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
+    }
+    for j in 0..<4 {
+      self.inst[b + 60 + j] = clip_stack[ck + 24 + j].to_float()
+    }
+  }
+  self.ninst = idx + 1
+}
+
+///|
+fn paint_walk_take_ring(self : Ctx, st : ViewPaintScratch, cid : view::NodeId, k : Int, fold : Int) -> Unit {
+  let lens_open = st.lens_open
+  let blurring = st.blurring
+  let ring_buf = st.ring_buf
+  self.view_ring_take_into(ring_buf, cid, k, fold=fold)
+  let mut li = 0
+  while li < lens_open.length() {
+    let (lid, hidx) = lens_open[li]
+    if hidx > k {
+      lens_open[li] = (lid, hidx - 1)
+    }
+    li = li + 1
+  }
+  // Defensive guard if a blur push marker is ever emitted after a ring before take_ring.
+  let mut bi = 0
+  while bi < blurring.length() {
+    let b = blurring[bi]
+    if b.7 > k {
+      blurring[bi] = (b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7 - 1, b.8, b.9)
+    }
+    bi = bi + 1
+  }
+}
+
+///|
+fn paint_walk_close_lens_top(self : Ctx, st : ViewPaintScratch) -> Unit {
+  let lens_open = st.lens_open
+  let last = lens_open.length() - 1
+  let (_, hdr_idx) = lens_open[last]
+  lens_open.truncate(last)
+  let child_n = self.ninst - hdr_idx - 1
+  if child_n > 0 {
+    self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
+  } else {
+    self.inst[hdr_idx * inst_size + 12] = 0.0f
+    self.inst[hdr_idx * inst_size + 11] = 0.0f
+  }
+}
+
+///|
+// (what was open and holds not `next` closed, the innermost first: a clip popped, an edge drawn)
+fn paint_walk_close_to_node(self : Ctx, st : ViewPaintScratch, tree : view::Tree, next : view::NodeId) -> Unit {
+  let clipping = st.clipping
+  let clipping_out = st.clipping_out
+  let glass_slots = st.glass_slots
+  let glass_open = st.glass_open
+  let lens_open = st.lens_open
+  let ring_buf = st.ring_buf
+  // (each stack's top still open to `next`: nothing to close, asked before the loop below, as it is
+  // for nearly every node drawn; avoids Option[NodeId] and 3 predicate closure allocations per close)
+  if (clipping.is_empty() || tree.holds_in_order(clipping[clipping.length() - 1], next)) &&
+  (lens_open.is_empty() || tree.holds_in_order(lens_open[lens_open.length() - 1].0, next)) &&
+  (ring_buf.ids.is_empty() || tree.holds_in_order(ring_buf.ids[ring_buf.ids.length() - 1], next)) &&
+  (clipping_out.is_empty() || tree.holds_in_order(clipping_out[clipping_out.length() - 1], next)) &&
+  (glass_open.is_empty() || tree.holds_in_order(glass_slots[glass_open[glass_open.length() - 1]].id, next)) {
+    return
+  }
+  while true {
+    let cn = clipping.length()
+    let ln = lens_open.length()
+    let rn = ring_buf.ids.length()
+    let clip_out = cn > 0 && !tree.holds_in_order(clipping[cn - 1], next)
+    let lens_out = ln > 0 && !tree.holds_in_order(lens_open[ln - 1].0, next)
+    let ring_out = rn > 0 && !tree.holds_in_order(ring_buf.ids[rn - 1], next)
+    if !clip_out && !lens_out && !ring_out {
+      break
+    }
+    // (the inner of the three first: a node's own clip and content_lens before its own edge/outer ring,
+    // while a deeper child's ring still closes inside its parent's content_lens)
+    let clip_first = clip_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
+    (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
+    let lens_first = !clip_first && lens_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
+    if clip_first {
+      clipping.truncate(cn - 1)
+      pop_clip()
+    } else if lens_first {
+      paint_walk_close_lens_top(self, st)
+    } else {
+      self.view_ring_pop_put(ring_buf)
+    }
+  }
+  while clipping_out.length() > 0 && !tree.holds_in_order(clipping_out[clipping_out.length() - 1], next) {
+    clipping_out.truncate(clipping_out.length() - 1)
+    pop_clip_out()
+  }
+  while glass_open.length() > 0 && !tree.holds_in_order(glass_slots[glass_open[glass_open.length() - 1]].id, next) {
+    let glast = glass_open.length() - 1
+    let idx = glass_open[glast]
+    glass_open.truncate(glast)
+    glass_slots[idx].sub_end = self.ninst
+  }
+}
+
+///|
+fn paint_walk_close_all(self : Ctx, st : ViewPaintScratch, tree : view::Tree) -> Unit {
+  let clipping = st.clipping
+  let clipping_out = st.clipping_out
+  let glass_slots = st.glass_slots
+  let glass_open = st.glass_open
+  let lens_open = st.lens_open
+  let ring_buf = st.ring_buf
+  while true {
+    let cn = clipping.length()
+    let ln = lens_open.length()
+    let rn = ring_buf.ids.length()
+    if cn == 0 && ln == 0 && rn == 0 {
+      break
+    }
+    let clip_out = cn > 0
+    let lens_out = ln > 0
+    let ring_out = rn > 0
+    let clip_first = clip_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
+    (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
+    let lens_first = !clip_first && lens_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
+    if clip_first {
+      clipping.truncate(cn - 1)
+      pop_clip()
+    } else if lens_first {
+      paint_walk_close_lens_top(self, st)
+    } else {
+      self.view_ring_pop_put(ring_buf)
+    }
+  }
+  while clipping_out.length() > 0 {
+    clipping_out.truncate(clipping_out.length() - 1)
+    pop_clip_out()
+  }
+  while glass_open.length() > 0 {
+    let glast = glass_open.length() - 1
+    let idx = glass_open[glast]
+    glass_open.truncate(glast)
+    glass_slots[idx].sub_end = self.ninst
+  }
+}
+
+///|
+fn paint_walk_close_scopes_inside(self : Ctx, st : ViewPaintScratch, tree : view::Tree, owner : view::NodeId) -> Unit {
+  let clipping = st.clipping
+  let clipping_out = st.clipping_out
+  let glass_slots = st.glass_slots
+  let glass_open = st.glass_open
+  let lens_open = st.lens_open
+  let ring_buf = st.ring_buf
+  while true {
+    let cn = clipping.length()
+    let ln = lens_open.length()
+    let rn = ring_buf.ids.length()
+    let clip_out = cn > 0 && tree.holds_in_order(owner, clipping[cn - 1])
+    let lens_out = ln > 0 && tree.holds_in_order(owner, lens_open[ln - 1].0)
+    let ring_out = rn > 0 && tree.holds_in_order(owner, ring_buf.ids[rn - 1])
+    if !clip_out && !lens_out && !ring_out {
+      break
+    }
+    let clip_first = clip_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
+    (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
+    let lens_first = !clip_first && lens_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
+    if clip_first {
+      clipping.truncate(cn - 1)
+      pop_clip()
+    } else if lens_first {
+      paint_walk_close_lens_top(self, st)
+    } else {
+      self.view_ring_pop_put(ring_buf)
+    }
+  }
+  while clipping_out.length() > 0 && tree.holds_in_order(owner, clipping_out[clipping_out.length() - 1]) {
+    clipping_out.truncate(clipping_out.length() - 1)
+    pop_clip_out()
+  }
+  while glass_open.length() > 0 && tree.holds_in_order(owner, glass_slots[glass_open[glass_open.length() - 1]].id) {
+    let glast = glass_open.length() - 1
+    let idx = glass_open[glast]
+    glass_open.truncate(glast)
+    glass_slots[idx].sub_end = self.ninst
+  }
+}
+
+///|
+// (what was opened since there were `c0` clips and `r0` edges open closed, along with any lenses inside `owner`,
+// the innermost first: a row being drawn ended, Ctx::ride_end)
+fn paint_walk_close_down(self : Ctx, st : ViewPaintScratch, tree : view::Tree, owner : view::NodeId, c0 : Int, r0 : Int) -> Unit {
+  let clipping = st.clipping
+  let lens_open = st.lens_open
+  let ring_buf = st.ring_buf
+  while true {
+    let cn = clipping.length()
+    let ln = lens_open.length()
+    let rn = ring_buf.ids.length()
+    let clip_out = cn > c0
+    let lens_out = ln > 0 && tree.holds_in_order(owner, lens_open[ln - 1].0)
+    let ring_out = rn > r0
+    if !clip_out && !lens_out && !ring_out {
+      break
+    }
+    let clip_first = clip_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
+    (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
+    let lens_first = !clip_first && lens_out &&
+    (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
+    if clip_first {
+      clipping.truncate(cn - 1)
+      pop_clip()
+    } else if lens_first {
+      paint_walk_close_lens_top(self, st)
+    } else {
+      self.view_ring_pop_put(ring_buf)
+    }
+  }
+}
+
+///|
+fn paint_walk_sticky_top_clear(st : ViewPaintScratch, by : view::NodeId) -> Bool {
+  let sticky_rooms = st.sticky_rooms
+  if (st.rare_open & rm_sticky_room) == 0 {
+    return false
+  }
+  for e in sticky_rooms {
+    if e.1 == by {
+      return true
+    }
+  }
+  false
+}
+
+///|
+// (the fast fades open closed, the innermost first, while `should_close` says so of the next: what it ran over
+// recorded on its particle flight)
+fn paint_walk_close_fast_fade_if(self : Ctx, st : ViewPaintScratch, should_close : (view::NodeId) -> Bool) -> Unit {
+  let particling = st.particling
+  let fast_fade_scopes = st.fast_fade_scopes
+  while fast_fade_scopes.length() > 0 {
+    let (p_idx, nid, fk0) = fast_fade_scopes[fast_fade_scopes.length() - 1]
+    if !should_close(nid) {
+      break
+    }
+    fast_fade_scopes.pop()
+    if p_idx < particling.length() && self.ninst > fk0 {
+      particling[p_idx].fast_fade.push((fk0, self.ninst))
+    }
+  }
+  if fast_fade_scopes.is_empty() {
+    st.rare_open = st.rare_open & rm_fast_fade.lnot()
+  }
+}
+
+///|
+fn paint_walk_close_fast_fade(self : Ctx, st : ViewPaintScratch, tree : view::Tree, next : Option[view::NodeId]) -> Unit {
+  if st.fast_fade_scopes.is_empty() { return }
+  paint_walk_close_fast_fade_if(self, st, fn(nid) {
+    match next {
+      Some(nx) => !tree.holds_in_order(nid, nx)
+      None => true
+    }
+  })
+}
+
+///|
+// Close ready `blurring`, `perspectiving`, and `particling` scopes in strict LIFO order
+// (deepest descendant first; for equal NodeId, inverse of push order: blur -> perspective -> particle),
+// closing any clips/rings/lenses/glass strictly inside each scope before finalizing it.
+fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : view::Tree, should_close : (view::NodeId) -> Bool) -> Unit {
+  let blurring = st.blurring
+  let perspectiving = st.perspectiving
+  let particling = st.particling
+  while true {
+    let has_b = !blurring.is_empty() && should_close(blurring[blurring.length() - 1].0)
+    let has_p = !perspectiving.is_empty() && should_close(perspectiving[perspectiving.length() - 1].id)
+    let has_k = !particling.is_empty() && should_close(particling[particling.length() - 1].id)
+    if !has_b && !has_p && !has_k {
+      break
+    }
+    let mut pick = 0
+    if has_b {
+      let bid = blurring[blurring.length() - 1].0
+      let p_strictly_inside = has_p && perspectiving[perspectiving.length() - 1].id != bid && tree.holds_in_order(bid, perspectiving[perspectiving.length() - 1].id)
+      let k_strictly_inside = has_k && particling[particling.length() - 1].id != bid && tree.holds_in_order(bid, particling[particling.length() - 1].id)
+      if !p_strictly_inside && !k_strictly_inside {
+        pick = 1
+      }
+    }
+    if pick == 0 && has_p {
+      let pid = perspectiving[perspectiving.length() - 1].id
+      let b_inside = has_b && tree.holds_in_order(pid, blurring[blurring.length() - 1].0)
+      let k_strictly_inside = has_k && particling[particling.length() - 1].id != pid && tree.holds_in_order(pid, particling[particling.length() - 1].id)
+      if !b_inside && !k_strictly_inside {
+        pick = 2
+      }
+    }
+    if pick == 0 && has_k {
+      pick = 3
+    }
+    if pick == 1 {
+      let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = collections::opt_unwrap(blurring.pop())
+      paint_walk_close_scopes_inside(self, st, tree, bid)
+      if push_idx >= 0 {
+        st.gpu_layers -= 1
+        let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
+        paint_walk_emit_blur_marker(self, 15.0, ux, uy, uw, uh, sigma, ba)
+      }
+    } else if pick == 2 {
+      let at = collections::opt_unwrap(perspectiving.pop())
+      paint_walk_close_scopes_inside(self, st, tree, at.id)
+      self.perspective_apply(at, self.ninst)
+    } else {
+      let at = collections::opt_unwrap(particling.pop())
+      paint_walk_close_scopes_inside(self, st, tree, at.id)
+      self.particle_apply(at, at.k0, self.ninst)
+    }
+  }
+  if blurring.is_empty() {
+    st.rare_open = st.rare_open & rm_blurring.lnot()
+  }
+  if perspectiving.is_empty() {
+    st.rare_open = st.rare_open & rm_perspectiving.lnot()
+  }
+  if particling.is_empty() {
+    st.rare_open = st.rare_open & rm_particling.lnot()
+  }
+}
+
+///|
+fn paint_walk_nav_clip_trim(runs0 : Int, cut_l : Double, cut_r : Double) -> Unit {
+  if !text_runs.on || runs0 >= text_runs.runs.length() {
+    return
+  }
+  let mut dst = runs0
+  for i in runs0..<text_runs.runs.length() {
+    let r = text_runs.runs[i]
+    let rx0 = dmax(r.x0, cut_l)
+    let rx1 = dmin(r.x1, cut_r)
+    if rx1 > rx0 {
+      text_runs.runs[dst] = TextRun::{ ..r, x0: rx0, x1: rx1 }
+      dst += 1
+    }
+  }
+  while text_runs.runs.length() > dst {
+    text_runs.runs.pop()
+  }
+}
+
+///|
+fn paint_walk_unsteady(self : Ctx, tree : view::Tree, sticks : Bool, reveals : Bool, id : view::NodeId) -> Bool {
+  (sticks && tree.has_sticky_in(id)) || (reveals && tree.reveal_in(id, self.clock))
+}
+
+///|
+// (the node drawn over the scrim, where its instances begin, and what cut it where it lies as it began: the clip
+// round it then)
+fn paint_walk_raise_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, next : Option[view::NodeId]) -> Unit {
+  let tree_over_scrim_y = st.tree_over_scrim_y
+  let tree_over_scrim_ids = st.tree_over_scrim_ids
+  let tree_over_scrim_blurs = st.tree_over_scrim_blurs
+  let tree_over_scrim_lens = st.tree_over_scrim_lens
+  match st.raising {
+    Some((id, k0, cut, box_y, anc_blurs, anc_lens)) if (match next {
+      Some(n) => !tree.holds_in_order(id, n)
+      Option::None => true
+    }) => {
+      if self.ninst > k0 {
+        tree_over_scrim.push((k0, self.ninst))
+        tree_over_scrim_cut.push(cut)
+        tree_over_scrim_y.push(box_y)
+        tree_over_scrim_ids.push(id)
+        tree_over_scrim_blurs.push(anc_blurs)
+        tree_over_scrim_lens.push(anc_lens)
+      }
+      st.raising = None
+      st.rare_open = st.rare_open & rm_raising.lnot()
+    }
+    _ => ()
+  }
+}
+
+///|
+fn paint_walk_raise_holds(tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], id : view::NodeId) -> Bool {
+  for r in raised {
+    if r.1 == id || tree.holds_in_order(id, r.1) { return true }
+  }
+  false
+}
+
+///|
+// (the list being gone through: it, where the instances of each raised block of it gone through begin and end, in
+// the walk's order, and the one being gone through now with where its instances begin. Every block of it on its way
+// whole is moved, in that order, once the walk leaves the list (design invariant, 2026-11-14: two
+// sent close together, the first still on its way))
+fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], next : Option[view::NodeId]) -> Unit {
+  let held_by = fn(outer : view::NodeId) {
+    match next {
+      Some(n) => tree.holds_in_order(outer, n)
+      Option::None => false
+    }
+  }
+  match st.lifting {
+    Some((list, ranges, open)) => {
+      let open = match open {
+        Some((b, k0)) if !held_by(b) => {
+          if self.ninst > k0 {
+            ranges.push((k0, self.ninst))
+          }
+          None
+        }
+        o => o
+      }
+      if open is None && !held_by(list) {
+        if ranges.length() > 1 || (ranges.length() == 1 && self.ninst > ranges[0].1) {
+          self.raise_ranges(ranges)
+        }
+        st.lifting = None
+      } else {
+        st.lifting = Some((list, ranges, open))
+      }
+    }
+    Option::None => ()
+  }
+  match next {
+    Some(n) if !raised.is_empty() && !(st.lifting is Some((_, _, Some(_)))) =>
+    match arr_find_first(raised, fn(r) { r.1 == n || tree.holds_in_order(r.1, n) }) {
+      Some((list, b)) => {
+        ride_spoil()
+        match list_riding.v {
+          Some(l) => l.spoiled = true
+          Option::None => ()
+        }
+        match st.lifting {
+          Some((l, ranges, None)) if l == list => st.lifting = Some((l, ranges, Some((b, self.ninst))))
+          Option::None => st.lifting = Some((list, [], Some((b, self.ninst))))
+          _ => ()
+        }
+      }
+      Option::None => ()
+    }
+    _ => ()
+  }
+}
+
+///|
+fn paint_layers_under(self : Ctx, st : ViewPaintScratch, root : Int, stack : Int) -> Unit {
+  let painted_ids = st.painted_ids
+  let mut ch = self.nodes[root].first
+  if ch < 0 { return }
+  while ch >= 0 {
+    let n = self.nodes[ch]
+    if (n.layer || n.portal) &&
+    !painted_ids.contains(ch) &&
+    (old_boxes.is_empty() || !old_boxes.values().contains(ch)) &&
+    self.old_layer_stack(root, ch) < stack {
+      painted_ids.push(ch)
+      self.paint(ch, 1.0)
+    }
+    ch = n.next
+  }
+}
+
+///|
+fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, l : ListRiding, next : Option[view::NodeId]) -> Unit {
+  let clipping = st.clipping
+  let clipping_out = st.clipping_out
+  let glass_slots = st.glass_slots
+  let glass_open = st.glass_open
+  let ring_buf = st.ring_buf
+  if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
+    paint_walk_close_nested_effects(self, st, tree, fn(sid) {
+      if !tree.holds_in_order(l.id, sid) {
+        return false
+      }
+      match st.raising {
+        Some((rid, _, _, _, _, _)) => sid == rid || tree.holds_in_order(rid, sid)
+        Option::None => false
+      }
+    })
+  }
+  if (st.rare_open & rm_raising) != 0 {
+    match st.raising {
+      Some((rid, _, _, _, _, _)) if tree.holds_in_order(l.id, rid) => {
+        paint_walk_close_scopes_inside(self, st, tree, rid)
+        paint_walk_raise_close(self, st, tree, next)
+      }
+      _ => ()
+    }
+  }
+  if (st.rare_open & rm_nested_effects) != 0 {
+    paint_walk_close_nested_effects(self, st, tree, fn(sid) { tree.holds_in_order(l.id, sid) })
+  }
+  let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
+  let keep_r = if ring_buf.ids.length() > l.rings0 && ring_buf.ids[l.rings0] == l.id { l.rings0 + 1 } else { l.rings0 }
+  paint_walk_close_down(self, st, tree, l.id, keep_c, keep_r)
+  while clipping_out.length() > 0 && tree.holds_in_order(l.id, clipping_out[clipping_out.length() - 1]) {
+    clipping_out.truncate(clipping_out.length() - 1)
+    pop_clip_out()
+  }
+  while glass_open.length() > 0 && tree.holds_in_order(l.id, glass_slots[glass_open[glass_open.length() - 1]].id) {
+    let glast = glass_open.length() - 1
+    let idx = glass_open[glast]
+    glass_open.truncate(glast)
+    glass_slots[idx].sub_end = self.ninst
+  }
+  paint_walk_close_down(self, st, tree, l.id, l.clips0, l.rings0)
+  self.list_ride_end()
+}
+
+///|
 /// The window painted in the tree's order: what is made once, each node's instances as kept (made where its instance
 /// changed), and the old frame (`root`): where it is the one old view's whole window, there in its place in the order;
 /// else each old view's box in its own place, as opaque as its node.
@@ -2389,9 +3159,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     Some((x, y)) => {
       let k = hit_at(self.next_hit_ids, self.next_hit_rects, self.next_hit_clips, x, y, from=layers_from, points=self.next_points, passes=self.next_passes, marks=self.next_hit_marks, bars=self.next_bars)
       // (an old layer's, over what of the tree takes it there: as a press finds one, old_layer_takes)
-      let stack = match collections::arr_iter(next_layer_hits).find_first(fn(h) { k >= h.0 && k < h.1 }) {
-        Some(h) => h.2
-        None => -1
+      let mut stack = -1
+      for h in next_layer_hits {
+        if k >= h.0 && k < h.1 {
+          stack = h.2
+          break
+        }
       }
       let over = k >= 0 && old_layer_takes(stack, x, y)
       if over != view_point_seen.v.1 {
@@ -2415,7 +3188,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     scroll_paint_uncompared.v = true
   }
   // (each that scrolled drawn anew where it shows, all of it: told to what works out what a host draws again, h_present)
-  let scrolled = tree.take_scrolled_nodes()
+  let scrolled = tree.take_scrolled_nodes_for_paint()
   dr.targets_said = true
   // (what is composed of content made before kept in the atlas, before anything this frame places a glyph)
   let glyphs_stale_before = glyphs_lost.v || (self.scale / words_zoom.v) != glyphs_held_sc.v
@@ -2441,13 +3214,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // flights, sliding transitions) is intentionally left to mid-paint `view_rephase`/`emit_text` so steady-state
     // redraws skip the O(N) tree walk.
     let need_prescan = tree_changed ||
-      any_scrolled ||
-      !scrolled.is_empty() ||
-      glyphs_stale_before ||
-      paint_ahead_need_scan.v ||
-      view_blocks.count == 0 ||
-      self.scale != paint_ahead_last_scale.v ||
-      glyph_moves.v != paint_ahead_last_moves.v
+    any_scrolled ||
+    !scrolled.is_empty() ||
+    glyphs_stale_before ||
+    paint_ahead_need_scan.v ||
+    view_blocks.count == 0 ||
+    self.scale != paint_ahead_last_scale.v ||
+    glyph_moves.v != paint_ahead_last_moves.v
     if need_prescan {
       paint_ahead_need_scan.v = false
       paint_ahead_last_scale.v = self.scale
@@ -2457,424 +3230,60 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   old_cuts.clear()
   // (the nodes whose clips are pushed now, the innermost last: each popped as what is drawn next is no longer in it)
-  let clipping : Array[view::NodeId] = []
-  let clipping_out : Array[view::NodeId] = []
+  let st = view_paint_borrow()
+  let clipping = st.clipping
+  let clipping_out = st.clipping_out
   // (the nodes whose edge is drawn after what they hold, still open, the innermost last: each edged as what is drawn
   // next is no longer in it, as an old view's box's border over what it holds (scene.pion's border_over); flat slab +
   // parallel metadata arrays avoid per-ring FixedArray/tuple/Option heap allocations)
-  let ring_buf = RingBuf::new()
+  let ring_buf = st.ring_buf
   picture_last[0] = -1
   // (liquid glass nodes participating in same-layer proximity fusion: Glass::liquid(layer>0))
-  let glass_slots : Array[GlassSlot] = []
-  let glass_open : Array[Int] = []
+  let glass_slots = st.glass_slots
+  let glass_open = st.glass_open
   // (foreground optical lens nodes currently open: (node id, kind==8 header instance index))
-  let lens_open : Array[(view::NodeId, Int)] = []
+  let lens_open = st.lens_open
   let mut nav_scope_gen = 0
-  let nav_scope_stack : Array[(view::NodeId, Int)] = []
+  let nav_scope_stack = st.nav_scope_stack
   // (id, bx, by, bw, bh, sigma, pop_alpha, push_idx (-1 = multiplicative fallback), a_div, mul)
-  let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)] = []
+  let blurring = st.blurring
   let max_gpu_layers = 4
-  let gpu_layers : signals::Ref[Int] = signals::ref_new(0)
-  let emit_blur_marker = fn(kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) {
-    let idx = self.ninst
-    let need = (idx + 1) * inst_size
-    if need > self.inst.length() {
-      let mut cap = if self.inst.length() > 0 { self.inst.length() * 2 } else { inst_size * 16 }
-      while cap < need { cap = cap * 2 }
-      let grown = FixedArray::make(cap, 0.0f)
-      if idx > 0 { self.inst.blit_to(grown, len=idx * inst_size) }
-      self.inst = grown
-    }
-    let b = idx * inst_size
-    for j in 0..<inst_size { self.inst[b + j] = 0.0f }
-    self.inst[b] = bx.to_float()
-    self.inst[b + 1] = by.to_float()
-    self.inst[b + 2] = bw.to_float()
-    self.inst[b + 3] = bh.to_float()
-    self.inst[b + 5] = kind.to_float()
-    if sigma < 0.0 {
-      self.inst[b + 6] = 1.0f
-      self.inst[b + 7] = 0.0f
-    } else {
-      self.inst[b + 6] = 0.0f
-      self.inst[b + 7] = sigma.to_float()
-    }
-    self.inst[b + 8] = 1.0f
-    self.inst[b + 9] = 1.0f
-    self.inst[b + 10] = 1.0f
-    self.inst[b + 11] = alpha.to_float()
-    // (a marker draws nothing of a node's: what was kept of the instance here before let go; a push's own node is kept
-    // by its caller, inst_layer_owned)
-    inst_owned_by_none(idx)
-    let ck = clip_top()
-    if ck >= 0 {
-      self.inst[b + 16] = clip_stack[ck].to_float()
-      self.inst[b + 17] = clip_stack[ck + 1].to_float()
-      self.inst[b + 18] = clip_stack[ck + 2].to_float()
-      self.inst[b + 19] = clip_stack[ck + 3].to_float()
-      self.inst[b + 24] = clip_stack[ck + 4].to_float()
-      self.inst[b + 25] = clip_stack[ck + 5].to_float()
-      self.inst[b + 26] = clip_stack[ck + 6].to_float()
-      self.inst[b + 27] = clip_stack[ck + 7].to_float()
-      self.inst[b + 28] = clip_stack[ck + 8].to_float()
-      self.inst[b + 29] = clip_stack[ck + 9].to_float()
-      self.inst[b + 30] = clip_stack[ck + 10].to_float()
-      self.inst[b + 31] = clip_stack[ck + 11].to_float()
-      for j in 0..<12 {
-        self.inst[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
-      }
-      for j in 0..<4 {
-        self.inst[b + 60 + j] = clip_stack[ck + 24 + j].to_float()
-      }
-    }
-    self.ninst = idx + 1
-  }
-  // (what was open and holds not `next` closed, the innermost first: a clip popped, an edge drawn)
-  let take_ring = fn(cid : view::NodeId, k : Int, fold : Int) -> Unit {
-    self.view_ring_take_into(ring_buf, cid, k, fold=fold)
-    let mut li = 0
-    while li < lens_open.length() {
-      let (lid, hidx) = lens_open[li]
-      if hidx > k {
-        lens_open[li] = (lid, hidx - 1)
-      }
-      li = li + 1
-    }
-    // Defensive guard if a blur push marker is ever emitted after a ring before take_ring.
-    let mut bi = 0
-    while bi < blurring.length() {
-      let b = blurring[bi]
-      if b.7 > k {
-        blurring[bi] = (b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7 - 1, b.8, b.9)
-      }
-      bi = bi + 1
-    }
-  }
-  let close_lens_top = fn() {
-    let last = lens_open.length() - 1
-    let (_, hdr_idx) = lens_open[last]
-    lens_open.truncate(last)
-    let child_n = self.ninst - hdr_idx - 1
-    if child_n > 0 {
-      self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
-    } else {
-      self.inst[hdr_idx * inst_size + 12] = 0.0f
-      self.inst[hdr_idx * inst_size + 11] = 0.0f
-    }
-  }
-  let close_to_node = fn(next : view::NodeId) {
-    // (each stack's top still open to `next`: nothing to close, asked before the loop below, as it is
-    // for nearly every node drawn; avoids Option[NodeId] and 3 predicate closure allocations per close)
-    if (clipping.is_empty() || tree.holds_in_order(clipping[clipping.length() - 1], next)) &&
-    (lens_open.is_empty() || tree.holds_in_order(lens_open[lens_open.length() - 1].0, next)) &&
-    (ring_buf.ids.is_empty() || tree.holds_in_order(ring_buf.ids[ring_buf.ids.length() - 1], next)) &&
-    (clipping_out.is_empty() || tree.holds_in_order(clipping_out[clipping_out.length() - 1], next)) &&
-    (glass_open.is_empty() || tree.holds_in_order(glass_slots[glass_open[glass_open.length() - 1]].id, next)) {
-      return
-    }
-    while true {
-      let cn = clipping.length()
-      let ln = lens_open.length()
-      let rn = ring_buf.ids.length()
-      let clip_out = cn > 0 && !tree.holds_in_order(clipping[cn - 1], next)
-      let lens_out = ln > 0 && !tree.holds_in_order(lens_open[ln - 1].0, next)
-      let ring_out = rn > 0 && !tree.holds_in_order(ring_buf.ids[rn - 1], next)
-      if !clip_out && !lens_out && !ring_out {
-        break
-      }
-      // (the inner of the three first: a node's own clip and content_lens before its own edge/outer ring,
-      // while a deeper child's ring still closes inside its parent's content_lens)
-      let clip_first = clip_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
-      (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
-      let lens_first = !clip_first && lens_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
-      if clip_first {
-        clipping.truncate(cn - 1)
-        pop_clip()
-      } else if lens_first {
-        close_lens_top()
-      } else {
-        self.view_ring_pop_put(ring_buf)
-      }
-    }
-    while clipping_out.length() > 0 && !tree.holds_in_order(clipping_out[clipping_out.length() - 1], next) {
-      clipping_out.truncate(clipping_out.length() - 1)
-      pop_clip_out()
-    }
-    while glass_open.length() > 0 && !tree.holds_in_order(glass_slots[glass_open[glass_open.length() - 1]].id, next) {
-      let glast = glass_open.length() - 1
-      let idx = glass_open[glast]
-      glass_open.truncate(glast)
-      glass_slots[idx].sub_end = self.ninst
-    }
-  }
-  let close_all = fn() {
-    while true {
-      let cn = clipping.length()
-      let ln = lens_open.length()
-      let rn = ring_buf.ids.length()
-      if cn == 0 && ln == 0 && rn == 0 {
-        break
-      }
-      let clip_out = cn > 0
-      let lens_out = ln > 0
-      let ring_out = rn > 0
-      let clip_first = clip_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
-      (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
-      let lens_first = !clip_first && lens_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
-      if clip_first {
-        clipping.truncate(cn - 1)
-        pop_clip()
-      } else if lens_first {
-        close_lens_top()
-      } else {
-        self.view_ring_pop_put(ring_buf)
-      }
-    }
-    while clipping_out.length() > 0 {
-      clipping_out.truncate(clipping_out.length() - 1)
-      pop_clip_out()
-    }
-    while glass_open.length() > 0 {
-      let glast = glass_open.length() - 1
-      let idx = glass_open[glast]
-      glass_open.truncate(glast)
-      glass_slots[idx].sub_end = self.ninst
-    }
-  }
-  let close_scopes_inside = fn(owner : view::NodeId) {
-    while true {
-      let cn = clipping.length()
-      let ln = lens_open.length()
-      let rn = ring_buf.ids.length()
-      let clip_out = cn > 0 && tree.holds_in_order(owner, clipping[cn - 1])
-      let lens_out = ln > 0 && tree.holds_in_order(owner, lens_open[ln - 1].0)
-      let ring_out = rn > 0 && tree.holds_in_order(owner, ring_buf.ids[rn - 1])
-      if !clip_out && !lens_out && !ring_out {
-        break
-      }
-      let clip_first = clip_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
-      (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
-      let lens_first = !clip_first && lens_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
-      if clip_first {
-        clipping.truncate(cn - 1)
-        pop_clip()
-      } else if lens_first {
-        close_lens_top()
-      } else {
-        self.view_ring_pop_put(ring_buf)
-      }
-    }
-    while clipping_out.length() > 0 && tree.holds_in_order(owner, clipping_out[clipping_out.length() - 1]) {
-      clipping_out.truncate(clipping_out.length() - 1)
-      pop_clip_out()
-    }
-    while glass_open.length() > 0 && tree.holds_in_order(owner, glass_slots[glass_open[glass_open.length() - 1]].id) {
-      let glast = glass_open.length() - 1
-      let idx = glass_open[glast]
-      glass_open.truncate(glast)
-      glass_slots[idx].sub_end = self.ninst
-    }
-  }
-  // (what was opened since there were `c0` clips and `r0` edges open closed, along with any lenses inside `owner`,
-  // the innermost first: a row being drawn ended, Ctx::ride_end)
-  let close_down = fn(owner : view::NodeId, c0 : Int, r0 : Int) {
-    while true {
-      let cn = clipping.length()
-      let ln = lens_open.length()
-      let rn = ring_buf.ids.length()
-      let clip_out = cn > c0
-      let lens_out = ln > 0 && tree.holds_in_order(owner, lens_open[ln - 1].0)
-      let ring_out = rn > r0
-      if !clip_out && !lens_out && !ring_out {
-        break
-      }
-      let clip_first = clip_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], clipping[cn - 1])) &&
-      (!lens_out || tree.holds_in_order(lens_open[ln - 1].0, clipping[cn - 1]))
-      let lens_first = !clip_first && lens_out &&
-      (!ring_out || tree.holds_in_order(ring_buf.ids[rn - 1], lens_open[ln - 1].0))
-      if clip_first {
-        clipping.truncate(cn - 1)
-        pop_clip()
-      } else if lens_first {
-        close_lens_top()
-      } else {
-        self.view_ring_pop_put(ring_buf)
-      }
-    }
-  }
   // (bitmask of non-empty rare scope stacks below so common nodes skip all 10 empty checks in one test)
-  let rm_fast_fade = 1
-  let rm_particling = 2
-  let rm_raising = 4
-  let rm_fading = 8
-  let rm_stretching = 16
-  let rm_unveiling = 32
-  let rm_ink = 64
-  let rm_nav_clip = 128
-  let rm_nav_scope = 256
-  let rm_blurring = 512
-  let rm_perspectiving = 1024
-  let rm_lifting = 2048
   // (a node held at a top (View::sticky) open: what it holds none of the fade towards its column's top: sticky_rooms)
-  let rm_sticky_room = 4096
   // block ride caching while a blur, 3D perspective, or active shared-flight lift scope is open so cached rows
   // never capture unbalanced markers/layers or mix flight-unsnapped and rest-snapped vector icon positions.
-  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting
-  let rm_cull_block = rm_stretching | rm_particling | rm_perspectiving
-  let rare_open : signals::Ref[Int] = signals::ref_new(0)
-  let lifting_flights : Array[view::NodeId] = []
+  let lifting_flights = st.lifting_flights
   let tree_phys_id = tree.phys_id()
   let has_perspectives = dr.mode != mode_hits && perspective_has_tree(tree_phys_id)
   let tree_has_perspective_strips = perspective_strips_has_tree(tree_phys_id)
   let has_perspective_strips = dr.mode != mode_hits && tree_has_perspective_strips
-  let perspectiving : Array[PerspectiveAt] = []
+  let perspectiving = st.perspectiving
   // (the nodes what they hold fades out towards the edges of now, where each is drawn and how far before each edge it
   // fades, the innermost last: View::fades)
-  let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double), Bool)] = []
+  let fading = st.fading
   // (the nodes held at a top (View::sticky) now open, each with the column it is held in (Tree::sticky_room_of), the
   // innermost last: they and what they hold are drawn none of that column's fade towards its top, held flush under it;
   // its foot's and every other's fades still theirs. Looked at only where something is held at a top)
   let tree_sticks = tree.sticks_any()
-  let sticky_rooms : Array[(view::NodeId, view::NodeId)] = []
-  let sticky_top_clear = fn(by : view::NodeId) -> Bool {
-    if (rare_open.v & rm_sticky_room) == 0 {
-      return false
-    }
-    for e in sticky_rooms {
-      if e.1 == by {
-        return true
-      }
-    }
-    false
-  }
+  let sticky_rooms = st.sticky_rooms
   // (the nodes what they hold is drawn stretched in, as Android's list at an end, the innermost last: its stretch, where
   // its top is drawn, how tall, the clip it cuts what it holds to, and the clip level, cut-outs and active cut-out of
   // what holds it: View::stretches)
-  let stretching : Array[(view::NodeId, Double, Double, Double, Double, Double, Int, Int, Int)] = []
+  let stretching = st.stretching
   // (the nodes what they hold is revealed in, on their way, the innermost last: @view.View::spatial_reveal, RevealAt)
-  let unveiling : Array[RevealAt] = []
+  let unveiling = st.unveiling
   // (lifted nodes currently dissolving/reassembling as particles: @view.Tree::lift_particle_of, ParticleAt)
   let has_particles = dr.mode != mode_hits && tree.has_particle_flights()
   let has_clip_outs = !view::clip_outs_kept().is_empty()
-  let particling : Array[ParticleAt] = []
-  let fast_fade_scopes : Array[(Int, view::NodeId, Int)] = []
-  // (the fast fades open closed, the innermost first, while `should_close` says so of the next: what it ran over
-  // recorded on its particle flight)
-  let close_fast_fade_if = fn(should_close : (view::NodeId) -> Bool) {
-    while fast_fade_scopes.length() > 0 {
-      let (p_idx, nid, fk0) = fast_fade_scopes[fast_fade_scopes.length() - 1]
-      if !should_close(nid) {
-        break
-      }
-      fast_fade_scopes.pop()
-      if p_idx < particling.length() && self.ninst > fk0 {
-        particling[p_idx].fast_fade.push((fk0, self.ninst))
-      }
-    }
-    if fast_fade_scopes.is_empty() {
-      rare_open.v = rare_open.v & rm_fast_fade.lnot()
-    }
-  }
-  let close_fast_fade = fn(next : Option[view::NodeId]) {
-    close_fast_fade_if(fn(nid) {
-      match next {
-        Some(nx) => !tree.holds_in_order(nid, nx)
-        None => true
-      }
-    })
-  }
-  let rm_nested_effects = rm_blurring | rm_perspectiving | rm_particling
-  // Close ready `blurring`, `perspectiving`, and `particling` scopes in strict LIFO order
-  // (deepest descendant first; for equal NodeId, inverse of push order: blur -> perspective -> particle),
-  // closing any clips/rings/lenses/glass strictly inside each scope before finalizing it.
-  let close_nested_effects = fn(should_close : (view::NodeId) -> Bool) -> Unit {
-    while true {
-      let has_b = !blurring.is_empty() && should_close(blurring[blurring.length() - 1].0)
-      let has_p = !perspectiving.is_empty() && should_close(perspectiving[perspectiving.length() - 1].id)
-      let has_k = !particling.is_empty() && should_close(particling[particling.length() - 1].id)
-      if !has_b && !has_p && !has_k {
-        break
-      }
-      let mut pick = 0
-      if has_b {
-        let bid = blurring[blurring.length() - 1].0
-        let p_strictly_inside = has_p && perspectiving[perspectiving.length() - 1].id != bid && tree.holds_in_order(bid, perspectiving[perspectiving.length() - 1].id)
-        let k_strictly_inside = has_k && particling[particling.length() - 1].id != bid && tree.holds_in_order(bid, particling[particling.length() - 1].id)
-        if !p_strictly_inside && !k_strictly_inside {
-          pick = 1
-        }
-      }
-      if pick == 0 && has_p {
-        let pid = perspectiving[perspectiving.length() - 1].id
-        let b_inside = has_b && tree.holds_in_order(pid, blurring[blurring.length() - 1].0)
-        let k_strictly_inside = has_k && particling[particling.length() - 1].id != pid && tree.holds_in_order(pid, particling[particling.length() - 1].id)
-        if !b_inside && !k_strictly_inside {
-          pick = 2
-        }
-      }
-      if pick == 0 && has_k {
-        pick = 3
-      }
-      if pick == 1 {
-        let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = collections::opt_unwrap(blurring.pop())
-        close_scopes_inside(bid)
-        if push_idx >= 0 {
-          gpu_layers.v -= 1
-          let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
-          emit_blur_marker(15.0, ux, uy, uw, uh, sigma, ba)
-        }
-      } else if pick == 2 {
-        let at = collections::opt_unwrap(perspectiving.pop())
-        close_scopes_inside(at.id)
-        self.perspective_apply(at, self.ninst)
-      } else {
-        let at = collections::opt_unwrap(particling.pop())
-        close_scopes_inside(at.id)
-        self.particle_apply(at, at.k0, self.ninst)
-      }
-    }
-    if blurring.is_empty() {
-      rare_open.v = rare_open.v & rm_blurring.lnot()
-    }
-    if perspectiving.is_empty() {
-      rare_open.v = rare_open.v & rm_perspectiving.lnot()
-    }
-    if particling.is_empty() {
-      rare_open.v = rare_open.v & rm_particling.lnot()
-    }
-  }
+  let particling = st.particling
+  let fast_fade_scopes = st.fast_fade_scopes
   // (adaptive liquid glass / bare adaptive ink scopes active during the tree walk, innermost last: saved prior (ink_x, ink_y, ink_r, ink_bare))
-  let ink_stack : Array[(view::NodeId, Double, Double, Double, Bool)] = []
+  let ink_stack = st.ink_stack
   // (covered beside pages clipped horizontally during parallax push/pop: (pv_id, cut_left, cut_right, runs0))
   if dr.mode != mode_hits {
     nav_clips_now.clear()
   }
-  let nav_clipping : Array[(view::NodeId, Double, Double, Int)] = []
-  let nav_clip_trim = fn(runs0 : Int, cut_l : Double, cut_r : Double) -> Unit {
-    if !text_runs.on || runs0 >= text_runs.runs.length() {
-      return
-    }
-    let mut dst = runs0
-    for i in runs0..<text_runs.runs.length() {
-      let r = text_runs.runs[i]
-      let rx0 = dmax(r.x0, cut_l)
-      let rx1 = dmin(r.x1, cut_r)
-      if rx1 > rx0 {
-        text_runs.runs[dst] = TextRun::{ ..r, x0: rx0, x1: rx1 }
-        dst += 1
-      }
-    }
-    while text_runs.runs.length() > dst {
-      text_runs.runs.pop()
-    }
-  }
+  let nav_clipping = st.nav_clipping
   // (none said anywhere: nothing of it looked at, node by node)
   let reveals = tree.reveals_any()
   // (a list stacking sections solved once for all of the paint, not at each heading it places or asks of: only read
@@ -2883,9 +3292,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let sticks = tree.sticks_drawn()
   // (what draws differently frame by frame as it is: revealed on its way, or holding what is held at a top as what
   // scrolls it moves; never kept and moved whole)
-  let unsteady = fn(id : view::NodeId) {
-    (sticks && tree.has_sticky_in(id)) || (reveals && tree.reveal_in(id, self.clock))
-  }
   // what the old frame puts over all of it at its root (its layers: the overlays its views open, menus, sheets,
   // dialogs, raised to the root's end; what is built around the old views over them, a splash), over the tree, in their
   // order, the one old view the whole window or not (the way there: an old view's overlay not yet placed, cut and
@@ -2895,33 +3301,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // View::over_scrim; each one's taken as what is drawn next is no longer in it, put over the scrim as that is painted)
   tree_over_scrim.clear()
   tree_over_scrim_cut.clear()
-  let tree_over_scrim_y : Array[(Double, Double)] = []
-  let tree_over_scrim_ids : Array[view::NodeId] = []
-  let tree_over_scrim_blurs : Array[Array[(view::NodeId, Double, Double, Double, Double, Double, Double)]] = []
-  let tree_over_scrim_lens : Array[Array[(view::NodeId, FixedArray[Float])]] = []
-  // (the node drawn over the scrim, where its instances begin, and what cut it where it lies as it began: the clip
-  // round it then)
-  let raising : signals::Ref[Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Float])])]] = signals::ref_new(None)
-  let raise_close = fn(next : Option[view::NodeId]) {
-    match raising.v {
-      Some((id, k0, cut, box_y, anc_blurs, anc_lens)) if (match next {
-        Some(n) => !tree.holds_in_order(id, n)
-        Option::None => true
-      }) => {
-        if self.ninst > k0 {
-          tree_over_scrim.push((k0, self.ninst))
-          tree_over_scrim_cut.push(cut)
-          tree_over_scrim_y.push(box_y)
-          tree_over_scrim_ids.push(id)
-          tree_over_scrim_blurs.push(anc_blurs)
-          tree_over_scrim_lens.push(anc_lens)
-        }
-        raising.v = None
-        rare_open.v = rare_open.v & rm_raising.lnot()
-      }
-      _ => ()
-    }
-  }
+  let tree_over_scrim_y = st.tree_over_scrim_y
+  let tree_over_scrim_ids = st.tree_over_scrim_ids
+  let tree_over_scrim_blurs = st.tree_over_scrim_blurs
+  let tree_over_scrim_lens = st.tree_over_scrim_lens
   // (what a column scrolls by its offset alone (@view.Tree::scroll_off_of: a page's list's held, its bar's thumb) drawn
   // whole as one where it is placed in the column, a header moving it as the column scrolls (ListRiding): where it is
   // in no row nor list drawn so, nothing round it faded, stretched (Android's list at an end) or over a scrim, its clip
@@ -2934,65 +3317,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // moved, as the walk leaves its list, to after all the list draws (its keys under it, its pinned foot), cut as where
   // it is; what holds it drawn as gone through, none of it kept or drawn whole as one meanwhile. None on a list with none:
   // one look at an empty array. Not where the walk finds what is pressed: paint's alone)
-  let raised = if dr.mode == mode_hits { [] } else { tree.raised_blocks() }
-  // (the list being gone through: it, where the instances of each raised block of it gone through begin and end, in
-  // the walk's order, and the one being gone through now with where its instances begin. Every block of it on its way
-  // whole is moved, in that order, once the walk leaves the list (design invariant, 2026-11-14: two
-  // sent close together, the first still on its way))
-  let lifting : signals::Ref[Option[(view::NodeId, Array[(Int, Int)], Option[(view::NodeId, Int)])]] = signals::ref_new(None)
-  let raise_holds = fn(id : view::NodeId) {
-    !raised.is_empty() && arr_any(raised, fn(r) { r.1 == id || tree.holds_in_order(id, r.1) })
-  }
-  let lift_to = fn(next : Option[view::NodeId]) {
-    let held_by = fn(outer : view::NodeId) {
-      match next {
-        Some(n) => tree.holds_in_order(outer, n)
-        Option::None => false
-      }
-    }
-    match lifting.v {
-      Some((list, ranges, open)) => {
-        let open = match open {
-          Some((b, k0)) if !held_by(b) => {
-            if self.ninst > k0 {
-              ranges.push((k0, self.ninst))
-            }
-            None
-          }
-          o => o
-        }
-        if open is None && !held_by(list) {
-          if ranges.length() > 1 || (ranges.length() == 1 && self.ninst > ranges[0].1) {
-            self.raise_ranges(ranges)
-          }
-          lifting.v = None
-        } else {
-          lifting.v = Some((list, ranges, open))
-        }
-      }
-      Option::None => ()
-    }
-    match next {
-      Some(n) if !raised.is_empty() && !(lifting.v is Some((_, _, Some(_)))) =>
-      match arr_find_first(raised, fn(r) { r.1 == n || tree.holds_in_order(r.1, n) }) {
-        Some((list, b)) => {
-          ride_spoil()
-          match list_riding.v {
-            Some(l) => l.spoiled = true
-            Option::None => ()
-          }
-          match lifting.v {
-            Some((l, ranges, None)) if l == list => lifting.v = Some((l, ranges, Some((b, self.ninst))))
-            Option::None => lifting.v = Some((list, [], Some((b, self.ninst))))
-            _ => ()
-          }
-        }
-        Option::None => ()
-      }
-      _ => ()
-    }
-  }
-  let grouping : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let raised = if dr.mode == mode_hits { no_hit_raised } else { tree.raised_blocks_for_paint() }
   let offsets = fn(c : view::Content) -> Bool {
     // what holds a column scrolled by its offset alone moves with the clock: never passed over whole
     // (zz_invar_view_skip.pion)
@@ -3010,11 +3335,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     ride_holder_out()
     let whole = ridings.is_empty() &&
     list_riding.v is Option::None &&
-    grouping.v is Option::None &&
+    st.grouping is Option::None &&
     // Layer bounds and particle transforms need each instance in place, moved and clipped.
-    (rare_open.v & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling)) == 0 &&
-    !raise_holds(c.id) &&
-    !unsteady(c.id) &&
+    (st.rare_open & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling)) == 0 &&
+    !paint_walk_raise_holds(tree, raised, c.id) &&
+    !paint_walk_unsteady(self, tree, sticks, reveals, c.id) &&
     !tree.is_section_sticky_scroll(c.id) &&
     dr.mode == 0 &&
     !shooting.v &&
@@ -3024,7 +3349,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     clip_ok &&
     tree.scale_own(c.id) == 1.0
     if whole {
-      grouping.v = Some(c.id)
+      st.grouping = Some(c.id)
       false
     } else {
       let by = tree.scroll_off_by(c.id)
@@ -3037,29 +3362,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       true
     }
   }
-  let painted : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  let paint_layers_under = fn(stack : Int) {
-    let mut ch = self.nodes[root].first
-    while ch >= 0 {
-      let n = self.nodes[ch]
-      if (n.layer || n.portal) &&
-      !painted.contains(ch) &&
-      !collections::arr_any(old_boxes.values(), fn(i) { i == ch }) &&
-      self.old_layer_stack(root, ch) < stack {
-        painted.set(ch, true)
-        self.paint(ch, 1.0)
-      }
-      ch = n.next
-    }
-  }
+  let painted_ids = st.painted_ids
   // (a change of theme spreading, where the old frame is not the whole window (reveal.pion): the window as it was under
   // all of it, the tree and its old views over it cut to the circle, as the old frame's layer of it as it is would be
   // (that layer not painted again: what it holds is the old views painted in their places in the tree))
   let revealing = if old_whole.v { None } else { reveal_layers(self) }
   match revealing {
     Some((was, now, cx, cy, r)) => {
-      painted.set(was, true)
-      painted.set(now, true)
+      painted_ids.push(was)
+      painted_ids.push(now)
       self.paint(was, 1.0)
       push_circle_clip(cx, cy, r)
     }
@@ -3074,46 +3385,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let has_raised = !raised.is_empty()
   let has_unsteady = sticks || reveals
   let has_tree_scrims = tree.scrims_up()
-  let close_list_riding = fn(l : ListRiding, next : Option[view::NodeId]) {
-    if (rare_open.v & rm_nested_effects) != 0 && (rare_open.v & rm_raising) != 0 {
-      close_nested_effects(fn(sid) {
-        if !tree.holds_in_order(l.id, sid) {
-          return false
-        }
-        match raising.v {
-          Some((rid, _, _, _, _, _)) => sid == rid || tree.holds_in_order(rid, sid)
-          Option::None => false
-        }
-      })
-    }
-    if (rare_open.v & rm_raising) != 0 {
-      match raising.v {
-        Some((rid, _, _, _, _, _)) if tree.holds_in_order(l.id, rid) => {
-          close_scopes_inside(rid)
-          raise_close(next)
-        }
-        _ => ()
-      }
-    }
-    if (rare_open.v & rm_nested_effects) != 0 {
-      close_nested_effects(fn(sid) { tree.holds_in_order(l.id, sid) })
-    }
-    let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
-    let keep_r = if ring_buf.ids.length() > l.rings0 && ring_buf.ids[l.rings0] == l.id { l.rings0 + 1 } else { l.rings0 }
-    close_down(l.id, keep_c, keep_r)
-    while clipping_out.length() > 0 && tree.holds_in_order(l.id, clipping_out[clipping_out.length() - 1]) {
-      clipping_out.truncate(clipping_out.length() - 1)
-      pop_clip_out()
-    }
-    while glass_open.length() > 0 && tree.holds_in_order(l.id, glass_slots[glass_open[glass_open.length() - 1]].id) {
-      let glast = glass_open.length() - 1
-      let idx = glass_open[glast]
-      glass_open.truncate(glast)
-      glass_slots[idx].sub_end = self.ninst
-    }
-    close_down(l.id, l.clips0, l.rings0)
-    self.list_ride_end()
-  }
   // viewport subtree skip (zz_invar_view_skip.pion): what lies far past its clip, measured and unchanged,
   // passed over whole; never while anything flies or is raised out of a list (neither counts a change of what holds
   // it), nor on a frame drawing the rarer scopes whose instances move after they are drawn.
@@ -3140,60 +3411,60 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // a measured skip can bypass Content only when the visitor has no draw scopes to close.
   // Measurements themselves close in paint order before the skipped extent is added to its ancestor.
   let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
-    if view_skip_active.v {
-      Some(fn(_ord, pflags, at, gen, x, y, w, h, _a, s) {
-        let ro = rare_open.v
-        if at == 0 || !ridings.is_empty() || list_riding.v is Some(_) || grouping.v is Some(_) ||
-        (ro & rm_fading.lnot()) != 0 || has_raised || !lens_open.is_empty() || !glass_open.is_empty() ||
-        !ring_buf.ids.is_empty() || !clipping_out.is_empty() {
+  if view_skip_active.v {
+    Some(fn(_ord, pflags, at, gen, x, y, w, h, _a, s) {
+      let ro = st.rare_open
+      if at == 0 || !ridings.is_empty() || list_riding.v is Some(_) || st.grouping is Some(_) ||
+      (ro & rm_fading.lnot()) != 0 || has_raised || !lens_open.is_empty() || !glass_open.is_empty() ||
+      !ring_buf.ids.is_empty() || !clipping_out.is_empty() {
+        return false
+      }
+      if !clipping.is_empty() {
+        let top = clipping[clipping.length() - 1]
+        if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
           return false
         }
-        if !clipping.is_empty() {
-          let top = clipping[clipping.length() - 1]
-          if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
-            return false
-          }
-        }
-        // A fade only changes emitted instances. Keep using the visitor at its
-        // boundary so it closes the scope before reaching the next sibling.
-        if (ro & rm_fading) != 0 {
-          if fading.is_empty() {
-            return false
-          }
-          let top = fading[fading.length() - 1].0
-          if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
-            return false
-          }
-        }
-        view_skip_close_to_at(tree, at, gen)
-        if (cycle_nodes is Some(nodes) && nodes.get_at(at, gen) is Some(Some(_))) ||
-        (has_unsteady && unsteady(view::NodeId::{ at, gen })) ||
-        (has_scrolled && view_skip_holds_scrolled_at(tree, at, gen, scrolled)) {
+      }
+      // A fade only changes emitted instances. Keep using the visitor at its
+      // boundary so it closes the scope before reaching the next sibling.
+      if (ro & rm_fading) != 0 {
+        if fading.is_empty() {
           return false
         }
-        let k = clip_top()
-        if view_skip_try_at(tree, at, gen, x, y, s, k) {
-          return true
-        }
-        // A plain leaf beyond the prefetch margin would emit nothing. Check
-        // the exact cull as well, since an empty clip has no prefetch region.
-        let sw = w * s
-        let sh = h * s
-        if dr.mode != 0 || pflags != 0 || k < 0 || !(sw >= 0.0 && sh >= 0.0) ||
-        view_near_clip(x, y, sw, sh, k, s) ||
-        !(x > clip_stack[k + 2] || y > clip_stack[k + 3] || x + sw < clip_stack[k] || y + sh < clip_stack[k + 1]) ||
-        !tree.plain_paint_leaf_at(at, gen) || tree_draws_overlay_at(at, gen) ||
-        (has_tree_scrims && tree.scrim_of(view::NodeId::{ at, gen })) ||
-        view_blocks.contains_at(at, gen) || view_pictures.contains_at(at, gen) ||
-        view_shape_motion.contains_at(at, gen) || ride_kept.contains_at(at, gen) {
+        let top = fading[fading.length() - 1].0
+        if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
           return false
         }
-        view_skip_plain_leaf(x, y, sw, sh, s)
-        true
-      })
-    } else {
-      None
-    }
+      }
+      view_skip_close_to_at(tree, at, gen)
+      if (cycle_nodes is Some(nodes) && nodes.get_at(at, gen) is Some(Some(_))) ||
+      (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, view::NodeId::{ at, gen })) ||
+      (has_scrolled && view_skip_holds_scrolled_at(tree, at, gen, scrolled)) {
+        return false
+      }
+      let k = clip_top()
+      if view_skip_try_at(tree, at, gen, x, y, s, k) {
+        return true
+      }
+      // A plain leaf beyond the prefetch margin would emit nothing. Check
+      // the exact cull as well, since an empty clip has no prefetch region.
+      let sw = w * s
+      let sh = h * s
+      if dr.mode != 0 || pflags != 0 || k < 0 || !(sw >= 0.0 && sh >= 0.0) ||
+      view_near_clip(x, y, sw, sh, k, s) ||
+      !(x > clip_stack[k + 2] || y > clip_stack[k + 3] || x + sw < clip_stack[k] || y + sh < clip_stack[k + 1]) ||
+      !tree.plain_paint_leaf_at(at, gen) || tree_draws_overlay_at(at, gen) ||
+      (has_tree_scrims && tree.scrim_of(view::NodeId::{ at, gen })) ||
+      view_blocks.contains_at(at, gen) || view_pictures.contains_at(at, gen) ||
+      view_shape_motion.contains_at(at, gen) || ride_kept.contains_at(at, gen) {
+        return false
+      }
+      view_skip_plain_leaf(x, y, sw, sh, s)
+      true
+    })
+  } else {
+    None
+  }
   tree.each_drawn_paint_nodes_ord(fn(_ord, pflags, p, x_in, y_in, a, s_in, ux_in, uy_in) {
     let node_at = p.at
     let cid = p.id
@@ -3205,62 +3476,62 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (a blur, perspective or particle scope opened inside it (which spoils it) closed first, before its clips and
       // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; the fast fades
       // inside it closed before that, as at a node, and only those: one round it stays open)
-      if (rare_open.v & rm_fast_fade) != 0 {
-        close_fast_fade_if(fn(nid) { tree.holds_in_order(r.id, nid) })
+      if (st.rare_open & rm_fast_fade) != 0 {
+        paint_walk_close_fast_fade_if(self, st, fn(nid) { tree.holds_in_order(r.id, nid) })
       }
-      if (rare_open.v & rm_nested_effects) != 0 {
-        close_nested_effects(fn(sid) { tree.holds_in_order(r.id, sid) })
+      if (st.rare_open & rm_nested_effects) != 0 {
+        paint_walk_close_nested_effects(self, st, tree, fn(sid) { tree.holds_in_order(r.id, sid) })
       }
       while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
         clipping_out.truncate(clipping_out.length() - 1)
         pop_clip_out()
       }
-      close_down(r.id, r.clips0, r.rings0)
+      paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
       self.ride_end()
     }
     // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
     match list_riding.v {
-      Some(l) if !tree.holds_in_order(l.id, cid) => close_list_riding(l, Some(cid))
+      Some(l) if !tree.holds_in_order(l.id, cid) => paint_walk_close_list_riding(self, st, tree, l, Some(cid))
       _ => ()
     }
-    if (rare_open.v & (rm_fast_fade | rm_nested_effects | rm_raising)) != 0 {
-      if (rare_open.v & rm_fast_fade) != 0 {
-        close_fast_fade(Some(cid))
+    if (st.rare_open & (rm_fast_fade | rm_nested_effects | rm_raising)) != 0 {
+      if (st.rare_open & rm_fast_fade) != 0 {
+        paint_walk_close_fast_fade(self, st, tree, Some(cid))
       }
-      if (rare_open.v & rm_nested_effects) != 0 && (rare_open.v & rm_raising) != 0 {
-        close_nested_effects(fn(sid) {
+      if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
+        paint_walk_close_nested_effects(self, st, tree, fn(sid) {
           if tree.holds_in_order(sid, cid) {
             return false
           }
-          match raising.v {
+          match st.raising {
             Some((rid, _, _, _, _, _)) => sid == rid || tree.holds_in_order(rid, sid)
             Option::None => false
           }
         })
       }
-      if (rare_open.v & rm_raising) != 0 {
-        match raising.v {
-          Some((rid, _, _, _, _, _)) if !tree.holds_in_order(rid, cid) => close_scopes_inside(rid)
+      if (st.rare_open & rm_raising) != 0 {
+        match st.raising {
+          Some((rid, _, _, _, _, _)) if !tree.holds_in_order(rid, cid) => paint_walk_close_scopes_inside(self, st, tree, rid)
           _ => ()
         }
-        raise_close(Some(cid))
+        paint_walk_raise_close(self, st, tree, Some(cid))
       }
-      if (rare_open.v & rm_nested_effects) != 0 {
-        close_nested_effects(fn(sid) { !tree.holds_in_order(sid, cid) })
+      if (st.rare_open & rm_nested_effects) != 0 {
+        paint_walk_close_nested_effects(self, st, tree, fn(sid) { !tree.holds_in_order(sid, cid) })
       }
     }
     if !clipping.is_empty() || !ring_buf.ids.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() ||
     !clipping_out.is_empty() {
-      close_to_node(cid)
+      paint_walk_close_to_node(self, st, tree, cid)
     }
-    if rare_open.v != 0 {
-      let ro = rare_open.v
+    if st.rare_open != 0 {
+      let ro = st.rare_open
       if (ro & rm_fading) != 0 {
         while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, cid) {
           fading.pop()
         }
         if fading.is_empty() {
-          rare_open.v = rare_open.v & rm_fading.lnot()
+          st.rare_open = st.rare_open & rm_fading.lnot()
         }
       }
       if (ro & rm_stretching) != 0 {
@@ -3268,7 +3539,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           stretching.pop()
         }
         if stretching.is_empty() {
-          rare_open.v = rare_open.v & rm_stretching.lnot()
+          st.rare_open = st.rare_open & rm_stretching.lnot()
         }
       }
       if (ro & rm_unveiling) != 0 {
@@ -3276,7 +3547,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           unveiling.pop()
         }
         if unveiling.is_empty() {
-          rare_open.v = rare_open.v & rm_unveiling.lnot()
+          st.rare_open = st.rare_open & rm_unveiling.lnot()
         }
       }
       if (ro & rm_ink) != 0 {
@@ -3288,16 +3559,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           glass_paint.ink_bare = ob
         }
         if ink_stack.is_empty() {
-          rare_open.v = rare_open.v & rm_ink.lnot()
+          st.rare_open = st.rare_open & rm_ink.lnot()
         }
       }
       if (ro & rm_nav_clip) != 0 {
         while nav_clipping.length() > 0 && !tree.holds_in_order(nav_clipping[nav_clipping.length() - 1].0, cid) {
           let (_, cut_l, cut_r, runs0) = collections::opt_unwrap(nav_clipping.pop())
-          nav_clip_trim(runs0, cut_l, cut_r)
+          paint_walk_nav_clip_trim(runs0, cut_l, cut_r)
         }
         if nav_clipping.is_empty() {
-          rare_open.v = rare_open.v & rm_nav_clip.lnot()
+          st.rare_open = st.rare_open & rm_nav_clip.lnot()
         }
       }
       if (ro & rm_nav_scope) != 0 {
@@ -3305,7 +3576,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           nav_scope_stack.pop()
         }
         if nav_scope_stack.is_empty() {
-          rare_open.v = rare_open.v & rm_nav_scope.lnot()
+          st.rare_open = st.rare_open & rm_nav_scope.lnot()
         }
       }
       if (ro & rm_lifting) != 0 {
@@ -3313,7 +3584,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           lifting_flights.pop()
         }
         if lifting_flights.is_empty() {
-          rare_open.v = rare_open.v & rm_lifting.lnot()
+          st.rare_open = st.rare_open & rm_lifting.lnot()
         }
       }
       if (ro & rm_sticky_room) != 0 {
@@ -3321,21 +3592,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           sticky_rooms.pop()
         }
         if sticky_rooms.is_empty() {
-          rare_open.v = rare_open.v & rm_sticky_room.lnot()
+          st.rare_open = st.rare_open & rm_sticky_room.lnot()
         }
       }
     }
     if tree_sticks {
       match tree.sticky_room_of(cid) {
         Some(room) => {
+          if sticky_rooms.length() >= 1024 { st.oversized = true }
           sticky_rooms.push((cid, room))
-          rare_open.v = rare_open.v | rm_sticky_room
+          st.rare_open = st.rare_open | rm_sticky_room
         }
         Option::None => ()
       }
     }
     if has_raised {
-      lift_to(Some(cid))
+      paint_walk_lift_to(self, st, tree, raised, Some(cid))
     }
     // A transparent window can still start a fade scope for its descendants.
     if cat == 0 && !p.clips && p.ground == 0L && !p.has_words_or_runs && !p.has_picture && !p.has_glass &&
@@ -3355,12 +3627,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if view_skip_active.v {
       view_skip_close_to_at(tree, cat, cgen)
       let sk = clip_top()
-      let node_unsteady = cycle_mark || (has_unsteady && unsteady(cid))
+      let node_unsteady = cycle_mark || (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, cid))
       if !node_unsteady &&
-      grouping.v is Option::None &&
+      st.grouping is Option::None &&
       ridings.is_empty() &&
       list_riding.v is Option::None &&
-      (rare_open.v & skip_block) == 0 &&
+      (st.rare_open & skip_block) == 0 &&
       lens_open.is_empty() &&
       !(has_scrolled && view_skip_holds_scrolled_at(tree, cat, cgen, scrolled)) &&
       view_skip_try_at(tree, cat, cgen, x, y, s, sk) {
@@ -3378,12 +3650,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (what a column scrolls by its offset alone, drawn whole as one (`offsets`): drawn again by its header alone where
     // nothing of it changed since, all it holds passed over; else begun, in a clip open from here, its open clip closed
     // with it)
-    if grouping.v is Some(gid) && gid == cid {
-      grouping.v = None
+    if st.grouping is Some(gid) && gid == cid {
+      st.grouping = None
       let (ox, oy) = tree.scroll_off_of(cid, self.clock).unwrap_or((0.0, 0.0))
       let sdx = s * ox
       let sdy = s * oy
-      let in_unsnapped_scope = (rare_open.v & (rm_perspectiving | rm_lifting)) != 0
+      let in_unsnapped_scope = (st.rare_open & (rm_perspectiving | rm_lifting)) != 0
       match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s, sdx, sdy) }) {
         Some(k) => {
           let at = clip_top()
@@ -3406,6 +3678,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               Option::None => ()
             }
           }
+          if clipping.length() >= 1024 { st.oversized = true }
           clipping.push(cid)
         }
       }
@@ -3451,6 +3724,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       match tree.section_clip_of(cid) {
         Some((sx0, sy0, sx1, sy1)) => {
           push_clip_intersect(sx0, sy0, sx1, sy1)
+          if clipping.length() >= 1024 { st.oversized = true }
           clipping.push(cid)
         }
         None => ()
@@ -3462,18 +3736,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Some(l) => l.spoiled = true
         Option::None => ()
       }
+      if lifting_flights.length() >= 1024 { st.oversized = true }
       lifting_flights.push(cid)
-      rare_open.v = rare_open.v | rm_lifting
+      st.rare_open = st.rare_open | rm_lifting
     }
-    if (rare_open.v & rm_ride_block) == 0 &&
+    if (st.rare_open & rm_ride_block) == 0 &&
     clip_out_top() < 0 &&
     (!has_clip_outs || tree.clip_out_of(cid) is Option::None) &&
     lens_open.is_empty() &&
     glass_paint.ink_r == 0.0 &&
     nav_veil is None &&
     nav_clip is None &&
-    (!has_raised || !raise_holds(cid)) &&
-    (!has_unsteady || !unsteady(cid)) &&
+    (!has_raised || !paint_walk_raise_holds(tree, raised, cid)) &&
+    (!has_unsteady || !paint_walk_unsteady(self, tree, sticks, reveals, cid)) &&
     cblur <= 0.0 &&
     (pflags & view::PAINT_GROUP_ALPHA) == 0 &&
     !(has_particles && tree.lift_particle_of(cid) is Some(_)) &&
@@ -3532,6 +3807,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if clips && !clips_self {
         let clip_h = dmax(0.0, ch + tree.clips_past_of(cid)) * s
         push_node_clip_at(p, view::ground_as_laid, x, y, clip_h, s, circular=(pflags & view::PAINT_CORNERS_ROUND) != 0)
+        if clipping.length() >= 1024 { st.oversized = true }
         clipping.push(cid)
       }
       return false
@@ -3543,7 +3819,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut parent_a_div = 1.0
     let mut parent_mul = 1.0
     let mut a_eff = a
-    if (rare_open.v & rm_blurring) != 0 {
+    if (st.rare_open & rm_blurring) != 0 {
       let btop = blurring[blurring.length() - 1]
       parent_a_div = btop.8
       parent_mul = btop.9
@@ -3571,19 +3847,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if stack >= 0 && tree.root_holds(cid) {
         ride_spoil()
         nav_scope_stack.clear()
-        rare_open.v = rare_open.v & rm_nav_scope.lnot()
-        close_fast_fade(Option::None)
-        if (rare_open.v & rm_nested_effects) != 0 {
-          close_nested_effects(fn(_) { true })
+        st.rare_open = st.rare_open & rm_nav_scope.lnot()
+        paint_walk_close_fast_fade(self, st, tree, Option::None)
+        if (st.rare_open & rm_nested_effects) != 0 {
+          paint_walk_close_nested_effects(self, st, tree, fn(_) { true })
         }
-        close_all()
-        raise_close(Option::None)
+        paint_walk_close_all(self, st, tree)
+        paint_walk_raise_close(self, st, tree, Option::None)
         if !is_hits && !dr.tops.is_empty() {
           let raised_ranges = dr.tops.copy()
           self.raise_tops()
           remap_glass_slots_after_raise(glass_slots, raised_ranges, self.ninst)
         }
-        paint_layers_under(stack)
+        paint_layers_under(self, st, root, stack)
         if !finger_ends_done.v && picked.finger {
           match picked.layer {
             TreeScope(sel_stack, _) if stack > sel_stack => self.paint_finger_ends()
@@ -3592,7 +3868,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     }
-    if (rare_open.v & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) && (pflags & view::PAINT_OVER_SCRIM) != 0 {
+    if (st.rare_open & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) && (pflags & view::PAINT_OVER_SCRIM) != 0 {
       ride_spoil()
       // (its instances moved among the frame's after it is drawn: no list round it drawn whole as one)
       // (what can show of it: its square cut within its rounded shapes' rects, each moved as `list_put` moves it)
@@ -3629,7 +3905,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           if bl.7 >= 0 {
             match list_riding.v {
               Some(l) if tree.holds_in_order(l.id, bl.0) =>
-                anc_blurs.push((bl.0, bl.1 + l.dx, bl.2 + l.dy, bl.3, bl.4, bl.5, bl.6))
+              anc_blurs.push((bl.0, bl.1 + l.dx, bl.2 + l.dy, bl.3, bl.4, bl.5, bl.6))
               _ => anc_blurs.push((bl.0, bl.1, bl.2, bl.3, bl.4, bl.5, bl.6))
             }
           }
@@ -3643,16 +3919,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           self.inst.blit_to(snap, len=inst_size, src_offset=hidx * inst_size, dst_offset=0)
           match list_riding.v {
             Some(l) if hidx >= l.k0 =>
-              // translate lens header to post-list_put screen space without inst_cut_to(l.hc)
-              // so the lifted replay is not clipped back to the scroll viewport.
-              list_move(snap, 0, ride_moves(snap, 0, l.clip), l.dx, l.dy)
+            // translate lens header to post-list_put screen space without inst_cut_to(l.hc)
+            // so the lifted replay is not clipped back to the scroll viewport.
+            list_move(snap, 0, ride_moves(snap, 0, l.clip), l.dx, l.dy)
             _ => ()
           }
           anc_lens.push((lid, snap))
         }
       }
-      raising.v = Some((cid, self.ninst, (cx0, cy0, cx1, cy1), (box_y0, box_y1), anc_blurs, anc_lens))
-      rare_open.v = rare_open.v | rm_raising
+      st.raising = Some((cid, self.ninst, (cx0, cy0, cx1, cy1), (box_y0, box_y1), anc_blurs, anc_lens))
+      st.rare_open = st.rare_open | rm_raising
     }
     if has_particles {
       match tree.lift_particle_of(cid) {
@@ -3672,8 +3948,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           let ck = clip_top()
           let outer_clip = collections::fixed_array_makei(clip_n, fn(j) { clip_stack[ck + j] })
+          if particling.length() >= 1024 { st.oversized = true }
           particling.push(ParticleAt::{ id: cid, pf: pf, k0: self.ninst, outer_clip: outer_clip, base_x: x, base_y: y, base_s: s, fast_fade: [] })
-          rare_open.v = rare_open.v | rm_particling
+          st.rare_open = st.rare_open | rm_particling
         }
         None => ()
       }
@@ -3696,6 +3973,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               Option::None
             }
             push_unclipped()
+            if perspectiving.length() >= 1024 { st.oversized = true }
             perspectiving.push(PerspectiveAt::{
               id: cid,
               state: pst,
@@ -3713,7 +3991,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               outer_clip,
               outer_clip_out,
             })
-            rare_open.v = rare_open.v | rm_perspectiving
+            st.rare_open = st.rare_open | rm_perspectiving
           }
         }
         Option::None => ()
@@ -3728,7 +4006,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     // (inside an active particle flight: anchor the entire subtree to its static origin at 1:1 scale so view_blit
     // never rephases glyphs or snaps subpixels mid-flight; particle_apply maps every emitted instance cleanly)
-    if (rare_open.v & rm_particling) != 0 {
+    if (st.rare_open & rm_particling) != 0 {
       let top = particling[particling.length() - 1]
       if top.base_s > 0.0 {
         let px = top.pf.from_x + (x - top.base_x) / top.base_s
@@ -3756,6 +4034,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Some((tl, tr, br, bl)) => push_clip_way(way, x, y, clip_w, clip_h, tl * s, tr * s, br * s, bl * s, circular=round)
         None => push_clip_way(way, x, y, clip_w, clip_h, r, r, r, r, circular=round)
       }
+      if clipping.length() >= 1024 { st.oversized = true }
       clipping.push(cid)
     }
     // (on a flight with an end that stays (View::shared's `stays`): cut to that end's room as what held it cut it,
@@ -3763,7 +4042,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // whose ends are within a node said View::flights_within, cut to where that node is seen: a board's card going to
     // another column)
     // (what is seen of it rounded as the flight has it, cut to the window or to that room: Tree::lift_cut_corners)
-    if (pflags & view::PAINT_LIFT) != 0 && !((rare_open.v & rm_particling) != 0 && particling[particling.length() - 1].id == cid) {
+    if (pflags & view::PAINT_LIFT) != 0 && !((st.rare_open & rm_particling) != 0 && particling[particling.length() - 1].id == cid) {
       match tree.lift_cut(cid) {
         Some((x0, y0, x1, y1)) => {
           // (a container's cut is its own box alone, for what it holds: its own ground (its shadow and its glass's
@@ -3774,6 +4053,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           let (tl, tr, br, bl) = tree.lift_cut_corners(cid).unwrap_or((0.0, 0.0, 0.0, 0.0))
           push_box_clip(x0, y0, dmax(0.0, x1 - x0), dmax(0.0, y1 - y0), tl, tr, br, bl)
+          if clipping.length() >= 1024 { st.oversized = true }
           clipping.push(cid)
         }
         None => ()
@@ -3783,26 +4063,30 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       Some((cx0, cx1, from_right)) => {
         let (cut_l, cut_r) = if from_right { (-1.0e9, cx1) } else { (cx0, 1.0e9) }
         nav_clips_now.push((cid, cut_l, cut_r))
+        if nav_clipping.length() >= 1024 { st.oversized = true }
         nav_clipping.push((cid, cut_l, cut_r, text_runs.runs.length()))
-        rare_open.v = rare_open.v | rm_nav_clip
+        st.rare_open = st.rare_open | rm_nav_clip
         push_clip_intersect(cx0, y, cx1, y + ch * s)
+        if clipping.length() >= 1024 { st.oversized = true }
         clipping.push(cid)
       }
       None => ()
     }
     if nav_clip is Some(_) || nav_veil is Some(_) {
       nav_scope_gen += 1
+      if nav_scope_stack.length() >= 1024 { st.oversized = true }
       nav_scope_stack.push((cid, nav_scope_gen))
-      rare_open.v = rare_open.v | rm_nav_scope
+      st.rare_open = st.rare_open | rm_nav_scope
     }
     let k0 = self.ninst
-    if (rare_open.v & rm_particling) != 0 {
+    if (st.rare_open & rm_particling) != 0 {
       let p_idx = particling.length() - 1
       let top = particling[p_idx]
       let in_fade = fast_fade_scopes.length() > 0 && fast_fade_scopes[fast_fade_scopes.length() - 1].0 == p_idx
       if !in_fade && top.pf.old && tree.flies_fade_at(cid) {
+        if fast_fade_scopes.length() >= 1024 { st.oversized = true }
         fast_fade_scopes.push((p_idx, cid, k0))
-        rare_open.v = rare_open.v | rm_fast_fade
+        st.rare_open = st.rare_open | rm_fast_fade
       }
     }
     let k = clip_top()
@@ -3823,8 +4107,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let c = tree.paint_content_at(node_at)
         match collections::opt_map(c.glass, fn(gl) { material_glass(gl, paint_glass_material()) }) {
           Some(gl) if gl.liquid && gl.adaptive && gl.strength > 0.001 && !paint_glass_solid() && bones == 0L => {
+            if ink_stack.length() >= 1024 { st.oversized = true }
             ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
-            rare_open.v = rare_open.v | rm_ink
+            st.rare_open = st.rare_open | rm_ink
             let gx = x + ground_drawn.dx * s
             let gy = y + ground_drawn.dy * s
             let gw = dmax(0.0, cw + ground_drawn.dw) * s
@@ -3836,8 +4121,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           _ if adaptive_ink && glass_paint.ink_r > 0.0 && !glass_paint.ink_bare && !paint_glass_solid() && bones == 0L => ()
           _ if adaptive_ink && !paint_glass_solid() && bones == 0L => {
+            if ink_stack.length() >= 1024 { st.oversized = true }
             ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
-            rare_open.v = rare_open.v | rm_ink
+            st.rare_open = st.rare_open | rm_ink
             let gx = x + ground_drawn.dx * s
             let gy = y + ground_drawn.dy * s
             let gw = dmax(0.0, cw + ground_drawn.dw) * s
@@ -3855,8 +4141,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               _ => c.ground
             }
             if glass_paint.ink_r > 0.0 && ground != 0L && (ground & 0xFFL) >= 0xC0L {
+              if ink_stack.length() >= 1024 { st.oversized = true }
               ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
-              rare_open.v = rare_open.v | rm_ink
+              st.rare_open = st.rare_open | rm_ink
               glass_paint.ink_r = 0.0
               glass_paint.ink_bare = false
             }
@@ -3865,8 +4152,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       } else if adaptive_ink && glass_paint.ink_r > 0.0 && !glass_paint.ink_bare && !paint_glass_solid() && bones == 0L {
         ()
       } else if adaptive_ink && !paint_glass_solid() && bones == 0L {
+        if ink_stack.length() >= 1024 { st.oversized = true }
         ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
-        rare_open.v = rare_open.v | rm_ink
+        st.rare_open = st.rare_open | rm_ink
         let gx = x + ground_drawn.dx * s
         let gy = y + ground_drawn.dy * s
         let gw = dmax(0.0, cw + ground_drawn.dw) * s
@@ -3878,8 +4166,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       } else if glass_paint.ink_r > 0.0 {
         let ground = p.ground
         if ground != 0L && (ground & 0xFFL) >= 0xC0L {
+          if ink_stack.length() >= 1024 { st.oversized = true }
           ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
-          rare_open.v = rare_open.v | rm_ink
+          st.rare_open = st.rare_open | rm_ink
           glass_paint.ink_r = 0.0
           glass_paint.ink_bare = false
         }
@@ -3936,7 +4225,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // when adding effects before this cull, keep skip_at eligibility in sync.
     // cull shadowed nodes too once their full shadow halo (`3 * |blur| * s + 2`) lies outside clip.
     view_box_outside_clip_at(p, x, y, s, k) &&
-    (rare_open.v & rm_cull_block) == 0 &&
+    (st.rare_open & rm_cull_block) == 0 &&
     lens_open.is_empty() &&
     turn == 0.0 &&
     !ground_drawn.reshaped() &&
@@ -3988,21 +4277,23 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           Some(l) => l.spoiled = true
           Option::None => ()
         }
-        let need_fallback = gpu_layers.v >= max_gpu_layers || (cblur <= 0.0 && tree.subtree_has_backdrop(cid))
+        let need_fallback = st.gpu_layers >= max_gpu_layers || (cblur <= 0.0 && tree.subtree_has_backdrop(cid))
         if need_fallback {
           let new_mul = dclamp(parent_mul * ga, 0.0, 1.0)
+          if blurring.length() >= 1024 { st.oversized = true }
           blurring.push((cid, x, y, cw * s, ch * s, 0.0, 0.0, -1, parent_a_div, new_mul))
-          rare_open.v = rare_open.v | rm_blurring
+          st.rare_open = st.rare_open | rm_blurring
           a_eff = dclamp(a_eff * ga, 0.0, 1.0)
         } else {
           let sigma = if cblur > 0.0 { cblur * s } else { -1.0 }
           let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
-          emit_blur_marker(14.0, x, y, cw * s, ch * s, sigma, 1.0)
+          paint_walk_emit_blur_marker(self, 14.0, x, y, cw * s, ch * s, sigma, 1.0)
           let push_idx = self.ninst - 1
           inst_layer_owned(push_idx, cid)
-          gpu_layers.v += 1
+          st.gpu_layers += 1
+          if blurring.length() >= 1024 { st.oversized = true }
           blurring.push((cid, x, y, cw * s, ch * s, sigma, pop_alpha, push_idx, a, 1.0))
-          rare_open.v = rare_open.v | rm_blurring
+          st.rare_open = st.rare_open | rm_blurring
           a_eff = 1.0
         }
       }
@@ -4010,7 +4301,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (what it draws, its ring with it, reaching into the band any of them fades over: a seal under it could show
       // through there. Turned, flipped, or a ring of the theme's (focus), taken as reaching it)
       let mut seal_in_fade = false
-      if (rare_open.v & rm_fading) != 0 {
+      if (st.rare_open & rm_fading) != 0 {
         let seal_fail_safe = ring_w < 0.0 || turn != 0.0 || !(s > 0.0)
         let seal_out = dmax(ring_w, 0.0) * s
         let seal_pad = 1.0 / dmax(self.scale, 1.0)
@@ -4018,7 +4309,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           if !tree.drawn_clear_of(cid, f.0) {
             // (by what it fades it by: held at a top in it, none of its top's: sticky_top_clear)
             let (start, top, end, foot) = f.2
-            let top = if top > 0.0 && sticky_top_clear(f.0) { 0.0 } else { top }
+            let top = if top > 0.0 && paint_walk_sticky_top_clear(st, f.0) { 0.0 } else { top }
             if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
               in_fade = true
               if ring_w == 0.0 ||
@@ -4033,8 +4324,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       let no_split_shapes = in_fade ||
       reveals ||
-      (rare_open.v & (rm_unveiling | rm_stretching | rm_particling | rm_blurring | rm_perspectiving | rm_lifting)) != 0
-      let ancestor_post_xform = (rare_open.v & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
+      (st.rare_open & (rm_unveiling | rm_stretching | rm_particling | rm_blurring | rm_perspectiving | rm_lifting)) != 0
+      let ancestor_post_xform = (st.rare_open & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
       let prev_round = self.corners_round
       self.corners_round = round
       // (the seam of an opaque ring flush with it sealed under it, the ring still drawn after what it holds:
@@ -4050,7 +4341,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       !cycle_mark &&
       !(tree.node_looks_n > 0 && tree.has_node_look(cat)) &&
       (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None) &&
-      (rare_open.v & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) == 0 {
+      (st.rare_open & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) == 0 {
         let c = tree.paint_content_at(node_at)
         if turn == 0.0 && (pflags & view::PAINT_TURN) == 0 && !ground_drawn.reshaped() {
           ring_seam = ring_seam_of(tree, c)
@@ -4060,7 +4351,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
       let k_block = self.ninst
-      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
+      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
       self.corners_round = prev_round
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
@@ -4070,13 +4361,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       !glass_paint.ink_bare {
         let g = p.ground
         if g != 0L && (g & 0xFFL) >= 0xC0L {
+          if ink_stack.length() >= 1024 { st.oversized = true }
           ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
-          rare_open.v = rare_open.v | rm_ink
+          st.rare_open = st.rare_open | rm_ink
           glass_paint.ink_r = 0.0
           glass_paint.ink_bare = false
         }
       }
-      if (rare_open.v & rm_particling) != 0 {
+      if (st.rare_open & rm_particling) != 0 {
         let p_idx = particling.length() - 1
         let top = particling[p_idx]
         let in_fade = fast_fade_scopes.length() > 0 && fast_fade_scopes[fast_fade_scopes.length() - 1].0 == p_idx
@@ -4134,6 +4426,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                   merge_max: b.extra.glass_merge,
                   break_gap: b.extra.glass_break_gap,
                 })
+                if glass_open.length() >= 1024 { st.oversized = true }
                 glass_open.push(slot_idx)
               }
             }
@@ -4212,6 +4505,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         self.inst[hoff + 37] = r1.to_float()
         self.inst[hoff + 38] = r2.to_float()
         self.inst[hoff + 39] = r3.to_float()
+        if lens_open.length() >= 1024 { st.oversized = true }
         lens_open.push((cid, hdr_idx))
       }
     }
@@ -4225,6 +4519,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let clips_past = tree.clips_past_of(cid)
       let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, p.clips_way, clips_past)
       let clip_h = push_node_clip_at(p, clip_ground, x, y, dmax(0.0, ch + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
+      if clipping.length() >= 1024 { st.oversized = true }
       clipping.push(cid)
       clip_simple = p.clips_way == 0 && clips_past == 0.0 && !clip_ground.reshaped() && !lens_active
       // (and across only between where it says, as it is painted, View::cut_across: a second cut, straight, let go with its
@@ -4234,6 +4529,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let from = dclamp(from, 0.0, cw)
           let to = dclamp(to, 0.0, cw)
           push_clip_intersect(x + from * s, y, x + dmax(from, to) * s, y + clip_h)
+          if clipping.length() >= 1024 { st.oversized = true }
           clipping.push(cid)
           clip_simple = false
         }
@@ -4253,6 +4549,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
           let sm = if round { -1.0 } else { paint::smoothness(rr, dmin(ow, oh) * 0.5) }
           push_clip_out(x + cx * s, y + cy * s, x + (cx + ow0) * s, y + (cy + oh0) * s, rr, sm)
+          if clipping_out.length() >= 1024 { st.oversized = true }
           clipping_out.push(cid)
         }
         _ => ()
@@ -4261,7 +4558,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (what it draws, and an old view it hosts, faded out towards the edges of each that holds it so, each pixel by
     // where it is; then what it holds towards its own, not its own drawing: View::fades)
     // nothing drawn (a culled node): nothing to fade, no ancestor walk (drawn_clear_of) asked per scope
-    if (rare_open.v & rm_fading) != 0 && self.ninst > k0 {
+    if (st.rare_open & rm_fading) != 0 && self.ninst > k0 {
       for f in fading {
         let (by, part_1, part_2, smooth) = f; let (x0, y0, x1, y1) = part_1; let (start, top, end, foot) = part_2
         // (what is drawn clear of it, none of its fading: View::drawn_clear_of)
@@ -4269,7 +4566,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           continue
         }
         // (held at a top in it, it and what it holds: none of its fade towards its top, its foot's still)
-        let top = if top > 0.0 && sticky_top_clear(by) { 0.0 } else { top }
+        let top = if top > 0.0 && paint_walk_sticky_top_clear(st, by) { 0.0 } else { top }
         if top > 0.0 || foot > 0.0 {
           for k in k0..<self.ninst {
             inst_fade(self.inst, k * inst_size, y0, top, y1, foot, smooth)
@@ -4289,15 +4586,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Some(r) =>
         match self.reveal_begin(tree.paint_content_at(node_at), r, x, y, s, k0) {
           Some(at) => {
+            if unveiling.length() >= 1024 { st.oversized = true }
             unveiling.push(at)
-            rare_open.v = rare_open.v | rm_unveiling
+            st.rare_open = st.rare_open | rm_unveiling
           }
           Option::None => ()
         }
         None => ()
       }
     }
-    if (rare_open.v & rm_unveiling) != 0 {
+    if (st.rare_open & rm_unveiling) != 0 {
       for at in unveiling {
         self.reveal_insts(at, k0, self.ninst)
       }
@@ -4310,14 +4608,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // (towards its foot where it cuts what it holds: past it as far as it says, View::clips_past)
         let past = if clips && !clips_self { tree.clips_past_of(cid) } else { 0.0 }
         let fh = dmax(0.0, ch + past)
+        if fading.length() >= 1024 { st.oversized = true }
         fading.push((cid, (x, y, x + cw * s, y + fh * s), (start * s, top * s, end * s, foot * s), smooth))
-        rare_open.v = rare_open.v | rm_fading
+        st.rare_open = st.rare_open | rm_fading
       }
     }
     // (what it draws, and an old view it hosts, as each that holds it stretched shows it, the innermost first: as an
     // old view's list's rows, Ctx::stretch_rows; then what it holds in its own, not its own drawing)
     // nothing drawn: nothing to stretch, as above
-    if (rare_open.v & rm_stretching) != 0 && self.ninst > k0 {
+    if (st.rare_open & rm_stretching) != 0 && self.ninst > k0 {
       for i = stretching.length() - 1; i >= 0; i = i - 1 {
         let (by, ov, top, h, c0, c1, held, outs_held, co_held) = stretching[i]
         // (what is drawn clear of it, on its own track, none of its stretching: View::drawn_clear_of, as an old view's
@@ -4337,8 +4636,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // (the clip at `k` and the cut-outs pushed by now, its own among them, are what holds what it stretches: theirs
         // not stretched, the active one cutting what is stretched into it, Ctx::stretch_insts; kept where they are in
         // their stacks while what it holds is painted)
+        if stretching.length() >= 1024 { st.oversized = true }
         stretching.push((cid, ov, y, ch * s, c0, c1, k, clip_out_depths.length(), clip_out_top()))
-        rare_open.v = rare_open.v | rm_stretching
+        st.rare_open = st.rare_open | rm_stretching
         // (stretched otherwise than the paint before drew it: each of its instances moved where it shows, told as drawn
         // anew there, none of them compared for how far it went, as what scrolled is; stretched as it was, held still
         // by the finger, nothing told: compared, the same, nothing drawn. What it is told only adds to what the
@@ -4357,7 +4657,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // Take in reverse index order so LIFO pop preserves forward draw order without a temporary array.
       let mut ri = outer_ring_count - 1
       while ri >= 0 {
-        take_ring(cid, outer_ring_at + ri, 0)
+        paint_walk_take_ring(self, st, cid, outer_ring_at + ri, 0)
         ri -= 1
       }
     }
@@ -4368,14 +4668,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let fold = if is_hits ||
       bones != 0L ||
       lens_active ||
-      (rare_open.v & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) != 0 {
+      (st.rare_open & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) != 0 {
         0
       } else {
         ring_fold_mode(self.inst, ring_at, ring_count, ring_block_at, outer_ring_count, clips && !clips_self, clip_simple)
       }
       let mut ri = ring_count - 1
       while ri >= 0 {
-        take_ring(cid, ring_at + ri, fold)
+        paint_walk_take_ring(self, st, cid, ring_at + ri, fold)
         ri -= 1
       }
     }
@@ -4384,7 +4684,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let vk = self.ninst
         self.emit_rect(vx, vy, vw, vh, 0.0, ink, 0.0, 0L, a)
         if vk < self.ninst {
-          take_ring(cid, vk, 0)
+          paint_walk_take_ring(self, st, cid, vk, 0)
         }
       }
       None => ()
@@ -4396,184 +4696,185 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if !dr.raised.is_empty() {
         self.paint_raised()
       }
-      raise_close(Option::None)
+      paint_walk_raise_close(self, st, tree, Option::None)
       if !tree_over_scrim.is_empty() {
         match self.tree_over_scrim_clear(tree.leaving(cid), box_ys=tree_over_scrim_y) {
           Some(lifted_dy) => {
-          let paused_lens : Array[(Int, FixedArray[Float])] = []
-          let mut li = lens_open.length() - 1
-          while li >= 0 {
-            let (lid, hdr_idx) = lens_open[li]
-            let holds_any = arr_any(tree_over_scrim_ids, fn(oid) { tree.holds(lid, oid) })
-            if !holds_any {
-              let child_n = self.ninst - 1 - hdr_idx
-              self.inst[hdr_idx * inst_size + 12] = (if child_n > 0 { child_n } else { 0 }).to_float()
-              let snap = FixedArray::make(inst_size, 0.0f)
-              self.inst.blit_to(snap, len=inst_size, src_offset=hdr_idx * inst_size, dst_offset=0)
-              paused_lens.push((li, snap))
-            }
-            li -= 1
-          }
-          let paused : Array[(Int, Double, Double, Double, Double, Double, Double)] = []
-          let mut bi = blurring.length() - 1
-          while bi >= 0 {
-            let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = blurring[bi]
-            if push_idx >= 0 {
-              let holds_any = arr_any(tree_over_scrim_ids, fn(lid) { tree.holds(bid, lid) })
+            let paused_lens : Array[(Int, FixedArray[Float])] = []
+            let mut li = lens_open.length() - 1
+            while li >= 0 {
+              let (lid, hdr_idx) = lens_open[li]
+              let holds_any = arr_any(tree_over_scrim_ids, fn(oid) { tree.holds(lid, oid) })
               if !holds_any {
-                let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
-                emit_blur_marker(15.0, ux, uy, uw, uh, sigma, ba)
-                paused.push((bi, bx, by, bw, bh, sigma, ba))
+                let child_n = self.ninst - 1 - hdr_idx
+                self.inst[hdr_idx * inst_size + 12] = (if child_n > 0 { child_n } else { 0 }).to_float()
+                let snap = FixedArray::make(inst_size, 0.0f)
+                self.inst.blit_to(snap, len=inst_size, src_offset=hdr_idx * inst_size, dst_offset=0)
+                paused_lens.push((li, snap))
               }
+              li -= 1
             }
-            bi -= 1
-          }
-          let mut lifted_count = 0
-          for r in tree_over_scrim {
-            lifted_count += r.1 - r.0
-          }
-          self.raise_ranges(tree_over_scrim)
-          // Replay unshared ancestor blur & lens scopes around each lifted range at the tail of self.inst
-          let mut any_anc_opt = false
-          for i in 0..<tree_over_scrim.length() {
-            if i < tree_over_scrim_blurs.length() && arr_any(tree_over_scrim_blurs[i], fn(bl) { !arr_any(blurring, fn(cur) { cur.0 == bl.0 }) }) {
-              any_anc_opt = true
-              break
+            let paused : Array[(Int, Double, Double, Double, Double, Double, Double)] = []
+            let mut bi = blurring.length() - 1
+            while bi >= 0 {
+              let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = blurring[bi]
+              if push_idx >= 0 {
+                let holds_any = arr_any(tree_over_scrim_ids, fn(lid) { tree.holds(bid, lid) })
+                if !holds_any {
+                  let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
+                  paint_walk_emit_blur_marker(self, 15.0, ux, uy, uw, uh, sigma, ba)
+                  paused.push((bi, bx, by, bw, bh, sigma, ba))
+                }
+              }
+              bi -= 1
             }
-            if i < tree_over_scrim_lens.length() && arr_any(tree_over_scrim_lens[i], fn(ln) { !arr_any(lens_open, fn(cur) { cur.0 == ln.0 }) }) {
-              any_anc_opt = true
-              break
+            let mut lifted_count = 0
+            for r in tree_over_scrim {
+              lifted_count += r.1 - r.0
             }
-          }
-          if any_anc_opt && lifted_count > 0 {
-            let tail_base = self.ninst - lifted_count
-            let tail_snap = FixedArray::make(lifted_count * inst_size, 0.0f)
-            self.inst.blit_to(tail_snap, len=lifted_count * inst_size, src_offset=tail_base * inst_size, dst_offset=0)
-            // (who drew each, moved with it as it is put back past the markers made again round it)
-            let tail_owners = inst_owners_snap(tail_base, lifted_count)
-            self.ninst = tail_base
-            self.trim_shape_tile_spans()
-            let mut off = 0
+            self.raise_ranges(tree_over_scrim)
+            // Replay unshared ancestor blur & lens scopes around each lifted range at the tail of self.inst
+            let mut any_anc_opt = false
             for i in 0..<tree_over_scrim.length() {
-              let len_i = tree_over_scrim[i].1 - tree_over_scrim[i].0
-              let unshared_blurs : Array[(Double, Double, Double, Double, Double, Double, view::NodeId)] = []
-              if i < tree_over_scrim_blurs.length() {
-                for bl in tree_over_scrim_blurs[i] {
-                  if !arr_any(blurring, fn(cur) { cur.0 == bl.0 }) {
-                    unshared_blurs.push((bl.1, bl.2 + lifted_dy, bl.3, bl.4, bl.5, bl.6, bl.0))
+              if i < tree_over_scrim_blurs.length() && arr_any(tree_over_scrim_blurs[i], fn(bl) { !arr_any(blurring, fn(cur) { cur.0 == bl.0 }) }) {
+                any_anc_opt = true
+                break
+              }
+              if i < tree_over_scrim_lens.length() && arr_any(tree_over_scrim_lens[i], fn(ln) { !arr_any(lens_open, fn(cur) { cur.0 == ln.0 }) }) {
+                any_anc_opt = true
+                break
+              }
+            }
+            if any_anc_opt && lifted_count > 0 {
+              let tail_base = self.ninst - lifted_count
+              let tail_snap = FixedArray::make(lifted_count * inst_size, 0.0f)
+              self.inst.blit_to(tail_snap, len=lifted_count * inst_size, src_offset=tail_base * inst_size, dst_offset=0)
+              // (who drew each, moved with it as it is put back past the markers made again round it)
+              let tail_owners = inst_owners_snap(tail_base, lifted_count)
+              self.ninst = tail_base
+              self.trim_shape_tile_spans()
+              let mut off = 0
+              for i in 0..<tree_over_scrim.length() {
+                let len_i = tree_over_scrim[i].1 - tree_over_scrim[i].0
+                let unshared_blurs : Array[(Double, Double, Double, Double, Double, Double, view::NodeId)] = []
+                if i < tree_over_scrim_blurs.length() {
+                  for bl in tree_over_scrim_blurs[i] {
+                    if !arr_any(blurring, fn(cur) { cur.0 == bl.0 }) {
+                      unshared_blurs.push((bl.1, bl.2 + lifted_dy, bl.3, bl.4, bl.5, bl.6, bl.0))
+                    }
                   }
                 }
-              }
-              let unshared_lens : Array[FixedArray[Float]] = []
-              if i < tree_over_scrim_lens.length() {
-                for ln in tree_over_scrim_lens[i] {
-                  if !arr_any(lens_open, fn(cur) { cur.0 == ln.0 }) {
-                    unshared_lens.push(ln.1)
+                let unshared_lens : Array[FixedArray[Float]] = []
+                if i < tree_over_scrim_lens.length() {
+                  for ln in tree_over_scrim_lens[i] {
+                    if !arr_any(lens_open, fn(cur) { cur.0 == ln.0 }) {
+                      unshared_lens.push(ln.1)
+                    }
                   }
                 }
-              }
-              for ub in unshared_blurs {
-                emit_blur_marker(14.0, ub.0, ub.1, ub.2, ub.3, ub.4, ub.5)
-                inst_layer_owned(self.ninst - 1, ub.6)
-              }
-              let lens_hdr_idxs : Array[Int] = []
-              for snap in unshared_lens {
-                while (self.ninst + 1) * inst_size > self.inst.length() {
+                for ub in unshared_blurs {
+                  paint_walk_emit_blur_marker(self, 14.0, ub.0, ub.1, ub.2, ub.3, ub.4, ub.5)
+                  inst_layer_owned(self.ninst - 1, ub.6)
+                }
+                let lens_hdr_idxs : Array[Int] = []
+                for snap in unshared_lens {
+                  while (self.ninst + 1) * inst_size > self.inst.length() {
+                    self.grow()
+                  }
+                  let hidx = self.ninst
+                  snap.blit_to(self.inst, len=inst_size, src_offset=0, dst_offset=hidx * inst_size)
+                  if lifted_dy != 0.0 {
+                    shift_inst(self.inst, hidx * inst_size, 0.0, lifted_dy)
+                  }
+                  self.inst[hidx * inst_size + 12] = 0.0f
+                  inst_owned_by_none(hidx)
+                  self.ninst += 1
+                  lens_hdr_idxs.push(hidx)
+                }
+                while (self.ninst + len_i) * inst_size > self.inst.length() {
                   self.grow()
                 }
-                let hidx = self.ninst
-                snap.blit_to(self.inst, len=inst_size, src_offset=0, dst_offset=hidx * inst_size)
-                if lifted_dy != 0.0 {
-                  shift_inst(self.inst, hidx * inst_size, 0.0, lifted_dy)
+                if len_i > 0 {
+                  tail_snap.blit_to(self.inst, len=len_i * inst_size, src_offset=off * inst_size, dst_offset=self.ninst * inst_size)
+                  inst_owners_put(tail_owners, off, len_i, self.ninst)
+                  self.ninst += len_i
+                  off += len_i
                 }
-                self.inst[hidx * inst_size + 12] = 0.0f
-                inst_owned_by_none(hidx)
-                self.ninst += 1
-                lens_hdr_idxs.push(hidx)
+                for hidx in lens_hdr_idxs {
+                  let cn = self.ninst - 1 - hidx
+                  self.inst[hidx * inst_size + 12] = (if cn > 0 { cn } else { 0 }).to_float()
+                }
+                let mut ui = unshared_blurs.length() - 1
+                while ui >= 0 {
+                  let ub = unshared_blurs[ui]
+                  paint_walk_emit_blur_marker(self, 15.0, ub.0, ub.1, ub.2, ub.3, ub.4, ub.5)
+                  ui -= 1
+                }
               }
-              while (self.ninst + len_i) * inst_size > self.inst.length() {
+            }
+            // Adjust hdr_idx for any lens_open that was shifted left by raise_ranges
+            let first_lifted = tree_over_scrim[0].0
+            let mut li2 = 0
+            while li2 < lens_open.length() {
+              let (lid, hidx) = lens_open[li2]
+              if hidx > first_lifted {
+                let mut removed_before = 0
+                for r in tree_over_scrim {
+                  if r.1 <= hidx {
+                    removed_before += r.1 - r.0
+                  }
+                }
+                if removed_before > 0 {
+                  lens_open[li2] = (lid, hidx - removed_before)
+                }
+              }
+              li2 += 1
+            }
+            // Adjust push_idx for any active blurring scope shifted left by raise_ranges
+            let mut bi2 = 0
+            while bi2 < blurring.length() {
+              let b = blurring[bi2]
+              if b.7 > first_lifted {
+                let mut removed_before = 0
+                for r in tree_over_scrim {
+                  if r.1 <= b.7 {
+                    removed_before += r.1 - r.0
+                  }
+                }
+                if removed_before > 0 {
+                  blurring[bi2] = (b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7 - removed_before, b.8, b.9)
+                }
+              }
+              bi2 += 1
+            }
+            let mut pi = paused.length() - 1
+            while pi >= 0 {
+              let (slot, bx, by, bw, bh, sigma, ba) = paused[pi]
+              paint_walk_emit_blur_marker(self, 14.0, bx, by, bw, bh, sigma, 1.0)
+              let b = blurring[slot]
+              inst_layer_owned(self.ninst - 1, b.0)
+              blurring[slot] = (b.0, b.1, b.2, b.3, b.4, b.5, ba, self.ninst - 1, b.8, b.9)
+              pi -= 1
+            }
+            let mut pli = paused_lens.length() - 1
+            while pli >= 0 {
+              let (slot, snap) = paused_lens[pli]
+              while (self.ninst + 1) * inst_size > self.inst.length() {
                 self.grow()
               }
-              if len_i > 0 {
-                tail_snap.blit_to(self.inst, len=len_i * inst_size, src_offset=off * inst_size, dst_offset=self.ninst * inst_size)
-                inst_owners_put(tail_owners, off, len_i, self.ninst)
-                self.ninst += len_i
-                off += len_i
-              }
-              for hidx in lens_hdr_idxs {
-                let cn = self.ninst - 1 - hidx
-                self.inst[hidx * inst_size + 12] = (if cn > 0 { cn } else { 0 }).to_float()
-              }
-              let mut ui = unshared_blurs.length() - 1
-              while ui >= 0 {
-                let ub = unshared_blurs[ui]
-                emit_blur_marker(15.0, ub.0, ub.1, ub.2, ub.3, ub.4, ub.5)
-                ui -= 1
-              }
+              let new_hdr = self.ninst
+              snap.blit_to(self.inst, len=inst_size, src_offset=0, dst_offset=new_hdr * inst_size)
+              self.inst[new_hdr * inst_size + 12] = 0.0f
+              self.ninst += 1
+              lens_open[slot] = (lens_open[slot].0, new_hdr)
+              pli -= 1
             }
-          }
-          // Adjust hdr_idx for any lens_open that was shifted left by raise_ranges
-          let first_lifted = tree_over_scrim[0].0
-          let mut li2 = 0
-          while li2 < lens_open.length() {
-            let (lid, hidx) = lens_open[li2]
-            if hidx > first_lifted {
-              let mut removed_before = 0
-              for r in tree_over_scrim {
-                if r.1 <= hidx {
-                  removed_before += r.1 - r.0
-                }
-              }
-              if removed_before > 0 {
-                lens_open[li2] = (lid, hidx - removed_before)
-              }
-            }
-            li2 += 1
-          }
-          // Adjust push_idx for any active blurring scope shifted left by raise_ranges
-          let mut bi2 = 0
-          while bi2 < blurring.length() {
-            let b = blurring[bi2]
-            if b.7 > first_lifted {
-              let mut removed_before = 0
-              for r in tree_over_scrim {
-                if r.1 <= b.7 {
-                  removed_before += r.1 - r.0
-                }
-              }
-              if removed_before > 0 {
-                blurring[bi2] = (b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7 - removed_before, b.8, b.9)
-              }
-            }
-            bi2 += 1
-          }
-          let mut pi = paused.length() - 1
-          while pi >= 0 {
-            let (slot, bx, by, bw, bh, sigma, ba) = paused[pi]
-            emit_blur_marker(14.0, bx, by, bw, bh, sigma, 1.0)
-            let b = blurring[slot]
-            inst_layer_owned(self.ninst - 1, b.0)
-            blurring[slot] = (b.0, b.1, b.2, b.3, b.4, b.5, ba, self.ninst - 1, b.8, b.9)
-            pi -= 1
-          }
-          let mut pli = paused_lens.length() - 1
-          while pli >= 0 {
-            let (slot, snap) = paused_lens[pli]
-            while (self.ninst + 1) * inst_size > self.inst.length() {
-              self.grow()
-            }
-            let new_hdr = self.ninst
-            snap.blit_to(self.inst, len=inst_size, src_offset=0, dst_offset=new_hdr * inst_size)
-            self.inst[new_hdr * inst_size + 12] = 0.0f
-            self.ninst += 1
-            lens_open[slot] = (lens_open[slot].0, new_hdr)
-            pli -= 1
-          }
           }
           Option::None => ()
         }
         tree_over_scrim.clear()
         tree_over_scrim_cut.clear()
+        if tree_over_scrim_y.length() > 1024 { st.oversized = true }
         tree_over_scrim_y.clear()
         tree_over_scrim_ids.clear()
         tree_over_scrim_blurs.clear()
@@ -4583,32 +4884,32 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     false
   }, draws_at=fn(at, gen, draws_any) {
     view_draws_at(draws_any, at, gen) ||
-      (tree_has_perspective_strips && perspective_strip_has(tree_phys_id, view::NodeId::{ at, gen }))
+    (tree_has_perspective_strips && perspective_strip_has(tree_phys_id, view::NodeId::{ at, gen }))
   }, offsets~, skip_at?=skip_at, draws_rev=tree_fields_rev.v + tree_doc_blocks_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v)
   tree.section_pass_end(sec_pass)
   // what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
   while riding_now() is Some(r) {
-    if (rare_open.v & rm_fast_fade) != 0 {
-      close_fast_fade_if(fn(nid) { tree.holds_in_order(r.id, nid) })
+    if (st.rare_open & rm_fast_fade) != 0 {
+      paint_walk_close_fast_fade_if(self, st, fn(nid) { tree.holds_in_order(r.id, nid) })
     }
-    if (rare_open.v & rm_nested_effects) != 0 {
-      close_nested_effects(fn(sid) { tree.holds_in_order(r.id, sid) })
+    if (st.rare_open & rm_nested_effects) != 0 {
+      paint_walk_close_nested_effects(self, st, tree, fn(sid) { tree.holds_in_order(r.id, sid) })
     }
     while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
       clipping_out.truncate(clipping_out.length() - 1)
       pop_clip_out()
     }
-    close_down(r.id, r.clips0, r.rings0)
+    paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
     self.ride_end()
   }
   match list_riding.v {
-    Some(l) => close_list_riding(l, Option::None)
+    Some(l) => paint_walk_close_list_riding(self, st, tree, l, Option::None)
     Option::None => ()
   }
   while nav_clipping.length() > 0 {
     let (_, cut_l, cut_r, runs0) = collections::opt_unwrap(nav_clipping.pop())
-    nav_clip_trim(runs0, cut_l, cut_r)
+    paint_walk_nav_clip_trim(runs0, cut_l, cut_r)
   }
   while ink_stack.length() > 0 {
     let (_, ox, oy, or_, ob) = collections::opt_unwrap(ink_stack.pop())
@@ -4617,22 +4918,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     glass_paint.ink_r = or_
     glass_paint.ink_bare = ob
   }
-  close_fast_fade(Option::None)
-  if (rare_open.v & rm_nested_effects) != 0 {
-    close_nested_effects(fn(_) { true })
+  paint_walk_close_fast_fade(self, st, tree, Option::None)
+  if (st.rare_open & rm_nested_effects) != 0 {
+    paint_walk_close_nested_effects(self, st, tree, fn(_) { true })
   }
-  close_all()
+  paint_walk_close_all(self, st, tree)
   if glass_slots.length() >= 2 {
     self.merge_liquid_layers(n0, glass_slots)
   }
-  raise_close(Option::None)
+  paint_walk_raise_close(self, st, tree, Option::None)
   if !raised.is_empty() {
-    lift_to(None)
+    paint_walk_lift_to(self, st, tree, raised, None)
   }
   if revealing is Some(_) {
     pop_clip()
   }
-  paint_layers_under(2147483647)
+  paint_layers_under(self, st, root, 2147483647)
   tree_over_scrim.clear()
   tree_over_scrim_cut.clear()
   dr.targets_said = false
@@ -4641,6 +4942,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     view_slide_lost.clear()
   }
   view_paint_work.handed = view_paint_work.handed + (self.ninst - n0)
+  view_paint_return(st)
 }
 
 ///|

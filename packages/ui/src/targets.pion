@@ -147,8 +147,18 @@ fn Ctx::rich_link_target(self : Ctx, id : Int, x0 : Double, top : Double, x1 : D
 /// presses: old_hits_place). Where the layers' begin among them.
 fn Ctx::view_targets(self : Ctx, root : Int, tree : view::Tree) -> Int {
   // (found as they were, nothing they are found from changed since: kept)
-  let key = self.targets_key(tree)
-  if targets_kept.found && !targets_kept.stale && targets_kept.key == key {
+  let key_build = self.build_no
+  let key_commits = commit_counts[0] + commit_counts[1] + commit_counts[2]
+  let key_moves = moves_said.v
+  let key_drawn = old_drawn_said(tree)
+  let key_whole = old_whole.v
+  let key_mouse = pointing() is Pointing::Mouse
+  if targets_kept.found && !targets_kept.stale && targets_kept.key_build == key_build &&
+  targets_kept.key_commits == key_commits &&
+  targets_kept.key_moves == key_moves &&
+  targets_kept.key_drawn == key_drawn &&
+  targets_kept.key_whole == key_whole &&
+  targets_kept.key_mouse == key_mouse {
     self.targets_again()
     return targets_kept.layers_from
   }
@@ -160,7 +170,12 @@ fn Ctx::view_targets(self : Ctx, root : Int, tree : view::Tree) -> Int {
   targets_kept.watch = Some(watch)
   targets_kept.stale = false
   let layers_from = watch.read(fn() { self.targets_found(root, tree) })
-  targets_kept.key = key
+  targets_kept.key_build = key_build
+  targets_kept.key_commits = key_commits
+  targets_kept.key_moves = key_moves
+  targets_kept.key_drawn = key_drawn
+  targets_kept.key_whole = key_whole
+  targets_kept.key_mouse = key_mouse
   targets_kept.found = true
   targets_kept.layers_from = layers_from
   layers_from
@@ -284,7 +299,12 @@ fn scrolls(n : Node) -> Bool {
 /// (`stale`, by their `watch`). Where the layers' begin among them.
 struct TargetsKept {
   mut found : Bool
-  mut key : (Int, Int, Int, Array[Int], Bool, Bool)
+  mut key_build : Int
+  mut key_commits : Int
+  mut key_moves : Int
+  mut key_drawn : Array[Int]
+  mut key_whole : Bool
+  mut key_mouse : Bool
   mut stale : Bool
   mut watch : Option[signals::Watch]
   mut layers_from : Int
@@ -299,6 +319,7 @@ struct TargetsKept {
 /// the tree's order, and whether it shows; where it is drawn not, a scrolled list moving it or what is round it, nor how
 /// far into the order (rows coming into a list before it move that, nothing of its targets).
 fn old_drawn_said(tree : view::Tree) -> Array[Int] {
+  if old_islands.is_empty() { return empty_old_drawn_said }
   let out = []
   for d in old_drawn(tree) {
     let (c, _, _, a, _, _, _, _) = d
@@ -323,28 +344,46 @@ fn targets_forget() -> Unit {
 }
 
 ///|
-/// What the frame's targets are found from, as of now (TargetsKept's `key`).
-fn Ctx::targets_key(self : Ctx, tree : view::Tree) -> (Int, Int, Int, Array[Int], Bool, Bool) {
-  (self.build_no, commit_counts[0] + commit_counts[1] + commit_counts[2], moves_said.v, old_drawn_said(tree), old_whole.v, pointing() is Pointing::Mouse)
-}
-
-///|
 /// The frame's targets as they were last found, said again for this frame (what they are found from the same): those
 /// of the old views as painted, before they were placed where the tree has them (old_hits_framed), what scrolls, the
 /// bars; each old view's place among them as it was.
 fn Ctx::targets_again(self : Ctx) -> Unit {
-  next_old_hits.extend(old_hits)
-  next_layer_hits.extend(layer_hits)
-  self.next_hit_ids.extend(self.hit_ids)
-  self.next_hit_marks.extend(self.hit_marks)
-  self.next_hit_ends.extend(self.hit_ends)
-  self.next_hit_rects.extend(old_hits_rects)
-  self.next_hit_clips.extend(old_hits_clips)
-  self.points.each(fn(k, v) { self.next_points.set(k, v) })
-  self.passes.each(fn(k, v) { self.next_passes.set(k, v) })
-  self.next_scroll_ids.extend(self.scroll_ids)
-  self.next_scroll_rects.extend(old_scrolls_rects)
-  self.next_bars.extend(old_bars)
+  if !old_hits.is_empty() {
+    next_old_hits.extend(old_hits)
+  }
+  if !layer_hits.is_empty() {
+    next_layer_hits.extend(layer_hits)
+  }
+  if !self.hit_ids.is_empty() {
+    self.next_hit_ids.extend(self.hit_ids)
+  }
+  if !self.hit_marks.is_empty() {
+    self.next_hit_marks.extend(self.hit_marks)
+  }
+  if !self.hit_ends.is_empty() {
+    self.next_hit_ends.extend(self.hit_ends)
+  }
+  if !old_hits_rects.is_empty() {
+    self.next_hit_rects.extend(old_hits_rects)
+  }
+  if !old_hits_clips.is_empty() {
+    self.next_hit_clips.extend(old_hits_clips)
+  }
+  if !self.points.is_empty() {
+    self.points.each(fn(k, v) { self.next_points.set(k, v) })
+  }
+  if !self.passes.is_empty() {
+    self.passes.each(fn(k, v) { self.next_passes.set(k, v) })
+  }
+  if !self.scroll_ids.is_empty() {
+    self.next_scroll_ids.extend(self.scroll_ids)
+  }
+  if !old_scrolls_rects.is_empty() {
+    self.next_scroll_rects.extend(old_scrolls_rects)
+  }
+  if !old_bars.is_empty() {
+    self.next_bars.extend(old_bars)
+  }
 }
 
 ///|
