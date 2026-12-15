@@ -890,6 +890,7 @@ fn try_said_in_frame(
   ahead_group : Int,
   order : Int,
   wrap_event~ : Bool = true,
+  more~ : Bool = false,
 ) -> Bool {
   if channel_epoch(channel) != ep {
     return true
@@ -916,7 +917,7 @@ fn try_said_in_frame(
         }
       }
       if wrap_event {
-        view_event(run_said, what="messages")
+        view_event(run_said, what="messages", more=more)
       } else {
         run_said()
       }
@@ -1009,7 +1010,9 @@ fn finish_snapshot_if_empty() -> Unit {
 /// - Once any item in the current host snapshot falls back to `messages_in`, `messages_snap_ordinary`
 ///   stays true until the entire original host snapshot drains (never pulling the next host snapshot
 ///   until `messages_staged` and host `post_taken` are both empty).
-fn messages_arrive_one_batch(seq : Int) -> Bool {
+/// - `more`: taken as the frame begins (messages_arrive), each item's `view_event` leaves what it owes as it ends to
+///   view_arrived (only messages_arrive says so; take_messages_now's call routes the rest to `messages_in` first).
+fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
   messages_staged_drop_stale()
   messages_staged_compact()
   let base = messages_staged_head.v
@@ -1287,7 +1290,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         }
         k += 1
       }
-    }, what="messages")
+    }, what="messages", more=more)
   }
   // 4. Remaining budgeted suffix `ahead_last + 1..<win_len`, one `view_event` per item so deadline
   // checks observe synchronous reactive costs immediately and stop after the first overrun.
@@ -1332,7 +1335,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq, m.6)
       }
       messages_staged_head.v = base + k + 1
-      if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, 0, m.6) {
+      if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, 0, m.6, more~) {
         transfer_rest(k + 1)
         fell_to_handler.v = true
         break
@@ -1401,7 +1404,7 @@ fn messages_arrive() -> Unit {
           came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
         }
       }
-      messages_take(came)
+      messages_take(came, more=true)
     }
   } else {
     // Fair alternation when `on_frame_take` deferred behind posted messages on the previous frame:
@@ -1432,7 +1435,8 @@ fn messages_arrive() -> Unit {
       }
       let seq = frame_budget_seq.v
       while messages_in_empty() {
-        if !messages_arrive_one_batch(seq) {
+        // (each message's event leaves what it owes as it ends to view_arrived, which lays the tree out once for all)
+        if !messages_arrive_one_batch(seq, more=true) {
           break
         }
       }
@@ -1537,9 +1541,10 @@ fn messages_between_now() -> Unit {
 ///|
 /// What came, in the order it came: while nothing is left for a handler, what changes only signals taken now
 /// (`on_message_said`); from the first that is not, it and all after it left for the frame (messages_in).
-fn messages_take(came : Array[(String, String, Option[Bytes], Int)]) -> Unit {
+/// `more`: taken as the frame begins (messages_arrive), what the event owes as it ends left to view_arrived.
+fn messages_take(came : Array[(String, String, Option[Bytes], Int)], more~ : Bool = false) -> Unit {
   // (one event, at its own moment: what had ended by then settled before any handler runs, view_host.pion)
-  view_event(fn() { messages_take_now(came) }, what="messages")
+  view_event(fn() { messages_take_now(came) }, what="messages", more~)
 }
 
 ///|

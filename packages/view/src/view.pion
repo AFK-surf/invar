@@ -25698,3 +25698,31 @@ pub fn Look::words_optical(self : Look) -> Bool {
 pub fn Look::set_words_optical(self : Look, value : Bool) -> Unit {
   self.set_bit(look_words_optical, value)
 }
+
+///|
+/// What events taken with their settlement left for later (Tree::event_said's `more`) still owe, settled now as the
+/// last of them would have settled it as it ended, where the frame brings nothing of the tree (nothing told since,
+/// no change waiting: Tree::brought settles all of it otherwise): what is under the pointer, the layout or bindings a
+/// motion cause asks for as of the last one's moment, the hand, the lists' sights. Outside every event; nothing owed,
+/// nothing done.
+pub fn Tree::flush_deferred_batch(self : Tree) -> Unit {
+  if self.in_events > 0 || self.cause_at >= 0.0 || self.committing > 0 {
+    return
+  }
+  let owed_at = self.batch_owed_at
+  self.batch_owed_at = -1.0
+  self.withins_settled()
+  if owed_at >= 0.0 {
+    self.settle_now(owed_at)
+  }
+  self.hand_now()
+  self.sights_now()
+  self.withins_owed_now()
+}
+
+///|
+/// Whether an event that left its settlement for later (Tree::event_said's `more`) still owes the layout a motion
+/// cause asks for (settled by the next event, a transition, Tree::flush_deferred_batch or the frame).
+pub fn Tree::batch_owed(self : Tree) -> Bool {
+  self.batch_owed_at >= 0.0
+}

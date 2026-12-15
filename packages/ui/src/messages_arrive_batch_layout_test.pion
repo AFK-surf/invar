@@ -1,0 +1,240 @@
+// Messages taken as a frame begins (messages_arrive) each told the window's tree in an event that defers its own
+// end-of-event settlement (`more`): the tree laid out once for all of them by view_arrived, not once per message where
+// each message's first value is an answer (signals::first_told) that makes Tree::eager_settle true under
+// View::transitions_only.
+
+import "collections"
+import "signals"
+import "view"
+
+///|
+fn mab_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+/// A tree like a chat screen's first frame: transitions only, motion causes (View::laid_before_moves, as
+/// motion::moves_for asks), four parts each shown and worded by a signal its message writes first, a list of `rows`.
+fn mab_tree(sigs : Array[signals::Signal[String]], rows : Int, budget_ms : Double) -> Tester {
+  let ks = collections::arr_makei(rows, fn(i) { i })
+  let sc = view::Scroll::list()
+  Tester::tree(
+    fn(root : view::View) {
+      root.transitions_only() |> ignore
+      root.laid_before_moves()
+      for i in 0..<sigs.length() {
+        let s = sigs[i]
+        root.box(fn(b : view::View) {
+          b.show(fn() { s.get() != "" }, fn(head : view::View) {
+            head.words(fn() { "head \{i} " + s.get() }) |> ignore
+          })
+          b.box(fn(tail : view::View) { tail.words(fn() { "tail \{i} " + s.get() }) |> ignore }) |> ignore
+        })
+        |> ignore
+      }
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(400.0) |> ignore
+        p.scrolls_window(
+          sc,
+          fn() { ks },
+          fn(slot : view::View, k : Int) {
+            slot.box(fn(r : view::View) {
+              r.height(40.0) |> ignore
+              r.words("row \{k}") |> ignore
+            })
+            |> ignore
+          },
+          est=40.0,
+          at_once=true,
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() { set_frame_work_budget(budget_ms) },
+  )
+}
+
+///|
+fn mab_tree_of() -> view::Tree {
+  match view_tree() {
+    Some(tr) => tr
+    None => abort("expected active view tree")
+  }
+}
+
+///|
+test "messages_arrive: four first-told messages in one budgeted frame lay the tree out once, in view_arrived" {
+  let sigs : Array[signals::Signal[String]] = collections::arr_makei(4, fn(_) { signals::signal("") })
+  let next = signals::ref_new(0)
+  on_message_said("mab_core", fn(json, _) {
+    let i = next.v
+    next.v = next.v + 1
+    signals::first_told(fn() { sigs[i].set(json) })
+    true
+  })
+  let t = mab_tree(sigs, 120, 100.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let tree = mab_tree_of()
+  let w0 = tree.work()
+  for i in 0..<4 {
+    t.post("mab_core", "v\{i}")
+  }
+  t.frame(ms=16.0)
+  let w1 = tree.work()
+  let settles = w1.settles - w0.settles
+  let passes = w1.passes - w0.passes
+  mab_assert(next.v == 4, "all four messages taken in the frame, got \{next.v}")
+  mab_assert(settles == 0, "no message's event lays the whole tree out on its own (settle_layout_at), got settles=\{settles} passes=\{passes} laid=\{w1.laid - w0.laid}")
+  mab_assert(passes == 1, "the frame lays the tree out once for all four messages, got \{passes}")
+  for i in 0..<4 {
+    mab_assert(collections::arr_iter(t.drawn()).any(fn(d) { d.words == "head \{i} v\{i}" }), "part \{i} shown and drawn in the frame its message came")
+  }
+  t.dispose()
+}
+
+///|
+test "messages_arrive: a message over the frame's budget still leaves the next to the next frame" {
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  let sigs : Array[signals::Signal[String]] = collections::arr_makei(2, fn(_) { signals::signal("") })
+  let next = signals::ref_new(0)
+  on_message_said("mab_over", fn(json, _) {
+    let i = next.v
+    next.v = next.v + 1
+    // (what the message builds costs 6 ms of the frame's 4)
+    now_ms.v = now_ms.v + 6.0
+    signals::first_told(fn() { sigs[i].set(json) })
+    true
+  })
+  let t = mab_tree(sigs, 20, 4.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.post("mab_over", "a")
+  t.post("mab_over", "b")
+  t.frame(ms=16.0)
+  mab_assert(next.v == 1, "the second message waits for the next frame, got \{next.v} taken")
+  mab_assert(collections::arr_iter(t.drawn()).any(fn(d) { d.words == "head 0 a" }), "the first drawn in its frame")
+  t.frame(ms=16.0)
+  mab_assert(next.v == 2, "the second taken by the next frame, got \{next.v}")
+  mab_assert(collections::arr_iter(t.drawn()).any(fn(d) { d.words == "head 1 b" }), "the second drawn in its frame")
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "messages_arrive: a transition told by a later message starts from where the earlier one left things" {
+  let first = signals::signal("")
+  let wide = signals::signal(false)
+  on_message_said("mab_first", fn(json, _) {
+    signals::first_told(fn() { first.set(json) })
+    true
+  })
+  on_message_said("mab_move", fn(_, _) {
+    view::transition(fn() { wide.set(true) })
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.transitions_only() |> ignore
+      root.laid_before_moves()
+      // (a head shown by the first message pushes the moving box down)
+      root.show(fn() { first.get() != "" }, fn(h : view::View) {
+        h.box(fn(b : view::View) { b.height(50.0).words(fn() { first.get() }) |> ignore }) |> ignore
+      })
+      root.box(fn(b : view::View) {
+        b.height(20.0).width(fn() { Some(if wide.get() { 200.0 } else { 100.0 }) }) |> ignore
+        b.words("mover") |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0) },
+  )
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.post("mab_first", "hello")
+  t.post("mab_move", "go")
+  t.frame(ms=16.0)
+  let mover = collections::arr_iter(t.drawn()).find_first(fn(d) { d.words == "mover" })
+  match mover {
+    Some(d) => mab_assert(d.y >= 50.0, "the box moving for the transition is placed under the head the first message showed, y=\{d.y}")
+    None => panic("mover drawn")
+  }
+  t.dispose()
+}
+
+///|
+test "messages_arrive: what a message owes with nothing laid out is settled by view_arrived" {
+  let ks = collections::arr_makei(30, fn(i) { i })
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let sights : Array[Int] = []
+  let quiet = signals::ref_new(0)
+  on_message_said("mab_quiet", fn(_, _) {
+    // (a message that changes nothing the tree reads: a model's own state)
+    quiet.v = quiet.v + 1
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.transitions_only() |> ignore
+      root.laid_before_moves()
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(200.0) |> ignore
+        p.scrolls_window(
+          sc,
+          fn() { ks },
+          fn(slot : view::View, k : Int) {
+            slot.box(fn(r : view::View) { r.height(40.0).words("q\{k}") |> ignore }) |> ignore
+          },
+          est=40.0,
+          at_once=true,
+          place=place,
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0) },
+  )
+  t.check_looks(false)
+  place.on_sight(fn(s) { sights.push(s.first) }) |> ignore
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let tree = mab_tree_of()
+  t.post("mab_quiet", "1")
+  t.frame(ms=16.0)
+  mab_assert(quiet.v == 1, "the message taken")
+  mab_assert(!tree.batch_owed(), "nothing left owed of the message's event once the frame is brought")
+  t.dispose()
+}
+
+///|
+test "messages_between: a message posted outside a frame is still settled in its own event" {
+  let s = signals::signal("")
+  on_message_said("mab_between", fn(json, _) {
+    signals::first_told(fn() { s.set(json) })
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.transitions_only() |> ignore
+      root.laid_before_moves()
+      root.box(fn(b : view::View) { b.words(fn() { "b " + s.get() }) |> ignore }) |> ignore
+    },
+  )
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let tree = mab_tree_of()
+  let w0 = tree.work()
+  t.post("mab_between", "x")
+  messages_between()
+  let w1 = tree.work()
+  mab_assert(w1.settles - w0.settles == 1, "taken between frames, the message's event settles the tree itself, got \{w1.settles - w0.settles}")
+  mab_assert(!tree.batch_owed(), "nothing left owed by an event between frames")
+  t.dispose()
+}
