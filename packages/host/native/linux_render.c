@@ -103,8 +103,7 @@ static void atlas_upload(void) {
       if (!gl_atlas_pages(p->colour, p->pages)) lost = 1;
       continue;
     }
-    glBindTexture(GL_TEXTURE_2D_ARRAY, p->colour ? catlas : atlas);
-    gl_atlas_sub(p->colour, p->x, p->y, p->w, p->h, p->px);
+    if (!gl_atlas_sub(p->colour, p->x, p->y, p->w, p->h, p->px)) lost = 1;
     free(p->px);
   }
   n_puts = 0;
@@ -660,7 +659,7 @@ int32_t mb_host_atlas_pages_most(int32_t colour) { return gl_atlas_most(colour);
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return atlas_told[colour ? 1 : 0]; }
 
-int32_t mb_host_atlas_initial_size(int32_t colour) { return gl_atlas_side_for(colour); }
+int32_t mb_host_atlas_initial_size(int32_t colour) { return gl_atlas_initial_side(colour); }
 
 // The atlas `colour` made `n` pages for what is put and drawn after this: an op kept in order with the glyphs put
 // (atlas_upload, in the context). Given back, done at once where the context can be made current, so the memory goes

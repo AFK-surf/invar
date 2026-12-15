@@ -1366,20 +1366,29 @@ final class MBText {
         // (how many pages each atlas has and its active page side: a glyph on a page past them or out of bounds is not put)
         int[] have = {Native.atlasPagesHave(false), Native.atlasPagesHave(true)};
         int s0 = Native.atlasSide(false), s1 = Native.atlasSide(true);
+        boolean[] lost = {false, false};
         int[] sides = {s0 > 0 ? s0 : ATLAS_SIDE, s1 > 0 ? s1 : COLOUR_ATLAS_SIDE};
         int i = 0;
         while (i < n) {
             Placed first = placed.get(i);
+            int ci = first.colour ? 1 : 0;
             if (first.pages > 0) {
                 // (the atlas's texture made anew, or as it was where there was no memory: bound again for the glyphs
                 // after)
-                Native.atlasPages(first.colour, first.pages);
-                have[first.colour ? 1 : 0] = Native.atlasPagesHave(first.colour);
+                if (!Native.atlasPages(first.colour, first.pages)) lost[ci] = true;
+                have[ci] = Native.atlasPagesHave(first.colour);
+                sides[ci] = Native.atlasSide(first.colour);
                 bound = -1;
                 i++;
                 continue;
             }
-            int ci = first.colour ? 1 : 0;
+            // After a failed allocation the rest of this channel still uses the old page stride.
+            // Keep processing page operations, but only the next layout can supply valid glyphs.
+            if (lost[ci]) {
+                first.release();
+                i++;
+                continue;
+            }
             int side = sides[ci];
             int page = side > 0 && first.y >= 0 ? first.y / side : -1;
             int ly = page >= 0 ? first.y - page * side : -1;
@@ -1397,12 +1406,20 @@ final class MBText {
                 h = Math.max(h, g.h);
                 j++;
             }
+            int w = right - first.x;
+            if (!Native.atlasPrepareUpload(first.colour, first.x, first.y, w, h)) {
+                lost[ci] = true;
+                sides[ci] = Native.atlasSide(first.colour);
+                for (int k = i; k < j; k++) placed.get(k).release();
+                bound = -1;
+                i = j;
+                continue;
+            }
             int tex = first.colour ? Native.colourAtlasTexture() : Native.atlasTexture();
             if (tex != bound) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D_ARRAY, tex);
                 bound = tex;
             }
-            int w = right - first.x;
             if (first.colour) {
                 if (j - i == 1) {
                     colourPut(first.x, ly, page, first.bmp);

@@ -264,6 +264,9 @@ static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei coun
 static int sim_max_2d;
 static int sim_max_3d;
 static int sim_reject_3d_over;
+static GLenum sim_storage_3d_error = GL_INVALID_VALUE;
+static size_t atlas_storage_bytes, atlas_copy_texels;
+static int atlas_copy_calls;
 static int sim_tex_storage_3d_calls;
 static int sim_tex_storage_3d_fails;
 static GLenum sim_f16_2d_err;
@@ -416,9 +419,10 @@ static void checked_tex_storage_3d(GLenum target, GLsizei levels, GLenum interna
   if (target == GL_TEXTURE_2D_ARRAY && sim_reject_3d_over > 0 &&
       (width > sim_reject_3d_over || height > sim_reject_3d_over)) {
     sim_tex_storage_3d_fails++;
-    sim_gl_err = GL_INVALID_VALUE;
+    sim_gl_err = sim_storage_3d_error;
     return;
   }
+  atlas_storage_bytes += (size_t)width * height * depth * (internalformat == GL_RGBA8 ? 4 : 1);
   epoxy_glTexStorage3D(target, levels, internalformat, width, height, depth);
 }
 
@@ -579,6 +583,14 @@ static void checked_clear(GLbitfield mask) {
 #define glDeleteFramebuffers checked_delete_fbs
 #undef glTexStorage2D
 #define glTexStorage2D checked_tex_storage_2d
+static void checked_atlas_copy(GLenum target, GLint level, GLint dx, GLint dy, GLint layer, GLint x, GLint y,
+                               GLsizei width, GLsizei height) {
+  atlas_copy_calls++;
+  atlas_copy_texels += (size_t)width * height;
+  epoxy_glCopyTexSubImage3D(target, level, dx, dy, layer, x, y, width, height);
+}
+#undef glCopyTexSubImage3D
+#define glCopyTexSubImage3D checked_atlas_copy
 #undef glTexStorage3D
 #define glTexStorage3D checked_tex_storage_3d
 #undef glGetError
@@ -4564,10 +4576,16 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  atlas_storage_bytes = 0;
   gl_setup();
 
   // 0) a context set up compiles no program: each is made as a frame first draws with it (gles_render.h use_prog)
   SEG(lazy_setup) {
+    CHECK(atlas && !catlas && stand_catlas && gl_atlas_have[1] == 1);
+    CHECK(gl_atlas_tex_side[0] == 1024 && gl_atlas_tex_side[1] == 0);
+    CHECK(gl_atlas_initial_side(0) == 1024 && gl_atlas_initial_side(1) == 0);
+    CHECK(gl_atlas_pages(1, 1) && !catlas && atlas_storage_bytes == 1048580);
+    printf("gles_render: initial atlas storage %zu bytes\n", atlas_storage_bytes);
     CHECK(shader_compiles == 0);
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
@@ -5857,6 +5875,118 @@ int main(int argc, char **argv) {
   // Atlas pages: a page added keeps page 0's texels, a glyph whose v is a page down is drawn from page 1, and a page
   // given back leaves page 0 as it was.
   SEG(atlas_pages) {
+    GLuint original_atlas = atlas, original_catlas = catlas;
+    int logical[2], physical[2], held[2];
+    uint64_t written[2][MB_ATLAS_PAGES_MOST];
+    memcpy(written, gl_atlas_written_plots, sizeof written);
+    for (int c = 0; c < 2; c++) {
+      logical[c] = gl_atlas_side[c];
+      physical[c] = gl_atlas_tex_side[c];
+      held[c] = gl_atlas_have[c];
+    }
+    atlas = gl_atlas_first(0, gl_atlas_initial_side(0), gl_max_2d, gl_max_3d, logical[0], 1);
+    catlas = 0;
+    gl_atlas_tex_side[1] = 0;
+    gl_atlas_have[0] = gl_atlas_have[1] = 1;
+    // Render each added glyph at 1:1. All earlier pixels must survive each replacement, including a refused one.
+    const int xs[] = {64, 1100, 2200, 64};
+    const uint8_t values[] = {200, 90, 145, 255};
+    float glyphs[4 * MB_INST];
+    uint8_t previous[4][16 * 16 * 4];
+    CHECK(!catlas && gl_atlas_tex_side[0] == 1024);
+    for (int k = 0; k < 4; k++) {
+      uint8_t data[16 * 16 * 4];
+      memset(data, values[k], sizeof data);
+      if (k == 3) {
+        CHECK(!catlas);
+        for (int i = 0; i < 16 * 16; i++) data[i * 4 + 1] = data[i * 4 + 2] = 0;
+      }
+      if (k == 2) {
+        GLuint old = atlas;
+        sim_reject_3d_over = 2048;
+        CHECK(!gl_atlas_prepare_upload(0, xs[k], 64, 16, 16));
+        CHECK(atlas == old && gl_atlas_tex_side[0] == 2048 && gl_atlas_side_for(0) == 2048);
+        CHECK(glGetError() == GL_NO_ERROR);
+        sim_reject_3d_over = 0;
+        gl_atlas_side[0] = MB_ATLAS;
+      }
+      atlas_copy_calls = 0;
+      atlas_copy_texels = 0;
+      CHECK(gl_atlas_sub(k == 3, xs[k], 64, 16, 16, data));
+      if (k < 3) {
+        CHECK(gl_atlas_tex_side[0] == (1024 << k) && gl_atlas_side_for(0) == MB_ATLAS);
+        CHECK(atlas_copy_calls == k && atlas_copy_texels == (size_t)k * 512 * 512);
+      } else {
+        CHECK(catlas && gl_atlas_tex_side[1] == MB_ATLAS_COLOR);
+      }
+      float *g = glyphs + k * MB_INST;
+      rect_at(g, 10 + 20 * k, 10, 8, 8, k == 3 ? 3 : 1, 1, 1, 1, 0, 150, 300);
+      g[12] = xs[k] + (k == 3 ? 16384 : 0);
+      g[13] = 64;
+      g[14] = g[15] = 16;
+      glass_forget();
+      reset_counters(test_fb);
+      gl_present(glyphs, k + 1, 0, 0, 0);
+      unsigned char *pixels = pixels_of_fb(test_fb);
+      for (int i = 0; i <= k; i++) {
+        for (int y = 0; y < 16; y++) {
+          unsigned char *row = pixels + ((fb_h - 21 - y) * fb_w + 20 + i * 40) * 4;
+          if (i < k) CHECK(!memcmp(previous[i] + y * 64, row, 64));
+          else memcpy(previous[i] + y * 64, row, 64);
+        }
+        unsigned char *mid = previous[i] + (8 * 16 + 8) * 4;
+        CHECK(abs((int)mid[0] - values[i]) <= 2);
+        if (i == 3) CHECK(mid[1] <= 2 && mid[2] <= 2);
+      }
+      free(pixels);
+      CHECK(glGetError() == GL_NO_ERROR);
+    }
+    // First use can be a second page. Allocate both layers in one call and sample the second.
+    glDeleteTextures(1, &catlas);
+    catlas = 0;
+    gl_atlas_tex_side[1] = 0;
+    int calls = sim_tex_storage_3d_calls;
+    CHECK(gl_atlas_pages(1, 2) && catlas && gl_atlas_have[1] == 2);
+    CHECK(sim_tex_storage_3d_calls == calls + 1 && !gl_atlas_written_plots[1][0]);
+    uint8_t green[16 * 16 * 4] = {0};
+    for (int i = 0; i < 16 * 16; i++) green[i * 4 + 1] = green[i * 4 + 3] = 255;
+    CHECK(gl_atlas_sub(1, 64, MB_ATLAS_COLOR + 64, 16, 16, green));
+    float *colour = glyphs + 3 * MB_INST;
+    colour[13] = MB_ATLAS_COLOR + 64;
+    glass_forget();
+    reset_counters(test_fb);
+    gl_present(colour, 1, 0, 0, 0);
+    unsigned char *rgba = pixels_of_fb(test_fb);
+    unsigned char *centre = rgba + ((fb_h - 29) * fb_w + 148) * 4;
+    CHECK(centre[0] <= 2 && centre[1] >= 253 && centre[2] <= 2);
+    free(rgba);
+    CHECK(glGetError() == GL_NO_ERROR);
+    glDeleteTextures(1, &catlas);
+    catlas = 0;
+    gl_atlas_tex_side[1] = 0;
+    gl_atlas_have[1] = 1;
+    int seen = gl_oom_seen, pending = gl_oom_trim_pending;
+    gl_oom_seen = gl_oom_trim_pending = 0;
+    sim_storage_3d_error = GL_OUT_OF_MEMORY;
+    sim_reject_3d_over = 512;
+    CHECK(!gl_atlas_pages(1, 2) && catlas && gl_atlas_have[1] == 2);
+    CHECK(gl_atlas_side_for(1) == 512 && gl_atlas_tex_side[1] == 512);
+    CHECK(gl_oom_seen && gl_oom_trim_pending && glGetError() == GL_NO_ERROR);
+    sim_reject_3d_over = 0;
+    sim_storage_3d_error = GL_INVALID_VALUE;
+    gl_oom_seen = seen;
+    gl_oom_trim_pending = pending;
+    glDeleteTextures(1, &atlas);
+    glDeleteTextures(1, &catlas);
+    atlas = original_atlas;
+    catlas = original_catlas;
+    memcpy(gl_atlas_written_plots, written, sizeof written);
+    for (int c = 0; c < 2; c++) {
+      gl_atlas_side[c] = logical[c];
+      gl_atlas_tex_side[c] = physical[c];
+      gl_atlas_have[c] = held[c];
+    }
+    printf("gles_render: atlas growth, sparse copies and colour upload ok\n");
     const int side = MB_ATLAS;
     uint8_t c0[16 * 16], c1[16 * 16];
     memset(c0, 200, sizeof c0);
@@ -5865,7 +5995,9 @@ int main(int argc, char **argv) {
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
     gl_atlas_sub(0, 0, 0, 16, 16, c0);
     CHECK(gl_atlas_have[0] == 1);
+    atlas_copy_texels = 0;
     CHECK(gl_atlas_pages(0, 2) == 1 && gl_atlas_have[0] == 2);
+    CHECK(atlas_copy_texels == 512 * 512);
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
     gl_atlas_sub(0, 0, side, 16, 16, c1);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -5891,6 +6023,7 @@ int main(int argc, char **argv) {
     CHECK(abs(r1 - 90) <= 2);
     free(px);
     CHECK(gl_atlas_pages(0, 1) == 1 && gl_atlas_have[0] == 1);
+    CHECK(!gl_atlas_written_plots[0][1]);
     glass_forget();
     reset_counters(test_fb);
     gl_present(scene, 1, 0.0, 0.0, 0.0);
@@ -6214,6 +6347,10 @@ int main(int argc, char **argv) {
 
     GLuint saved_atlas = atlas, saved_catlas = catlas;
     int saved_side0 = gl_atlas_side[0], saved_side1 = gl_atlas_side[1];
+    int saved_tex_side[2];
+    uint64_t saved_plots[2][MB_ATLAS_PAGES_MOST];
+    memcpy(saved_tex_side, gl_atlas_tex_side, sizeof saved_tex_side);
+    memcpy(saved_plots, gl_atlas_written_plots, sizeof saved_plots);
     int saved_have0 = gl_atlas_have[0], saved_have1 = gl_atlas_have[1];
     int saved_fail0 = gl_atlas_fail_most[0], saved_fail1 = gl_atlas_fail_most[1];
 
@@ -6293,6 +6430,8 @@ int main(int argc, char **argv) {
     sim_max_2d = sim_max_3d = sim_reject_3d_over = 0;
     atlas = saved_atlas;
     catlas = saved_catlas;
+    memcpy(gl_atlas_tex_side, saved_tex_side, sizeof saved_tex_side);
+    memcpy(gl_atlas_written_plots, saved_plots, sizeof saved_plots);
     gl_atlas_side[0] = saved_side0;
     gl_atlas_side[1] = saved_side1;
     gl_atlas_have[0] = saved_have0;

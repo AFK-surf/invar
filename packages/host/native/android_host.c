@@ -4370,7 +4370,7 @@ int32_t mb_host_atlas_pages_now(int32_t colour) {
   return atlas_told[colour ? 1 : 0];
 }
 
-int32_t mb_host_atlas_initial_size(int32_t colour) { return gl_atlas_side_for(colour); }
+int32_t mb_host_atlas_initial_size(int32_t colour) { return gl_atlas_initial_side(colour); }
 
 // The atlas `colour` made `n` pages for what is put after this: an op among the glyphs MBText keeps for the GL thread,
 // in order with them (MBText.atlasPages: given back, handed over at once though no frame is drawn).
@@ -4385,6 +4385,19 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   (*env)->CallStaticVoidMethod(env, text_cls, m_atlas_pages, c ? JNI_TRUE : JNI_FALSE, (jint)n,
                                fewer ? JNI_TRUE : JNI_FALSE);
   return 1;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_atlasPrepareUpload(JNIEnv *env, jclass cls, jboolean colour,
+                                                                    jint x, jint y, jint w, jint h) {
+  (void)env;
+  (void)cls;
+  if (!gl_atlas_prepare_upload(colour, x, y, w, h)) {
+    atomic_fetch_add(&atlas_lost, 1);
+    return JNI_FALSE;
+  }
+  int side = gl_atlas_side_for(colour);
+  gl_atlas_plots_mark(!!colour, y / side, x, y % side, w, h);
+  return JNI_TRUE;
 }
 
 // (GL thread, MBText.upload) the atlas made `n` pages: false where there was no memory for them.
