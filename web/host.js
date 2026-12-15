@@ -67,11 +67,22 @@
   let mainPresentedOnce = false;
   const onFirstPresentedListeners = new Set();
   let activeBackendKind = 'pending', backendFallbackReason = null;
+  let deviceGen = 0, fallbackLocked = false;
+  let canvasContextAcquired = false, canvasConfigured = false, firstFrameSubmitted = false;
+  let wgpuState = null, wgpuWin = null, wgpuPipelinesPending = 0, wgpuFramePipelinesPending = 0, wgpuPreprobe = null;
+  let wgpuLayerGen = 0;
+  let cpuImagePixelsBytes = 0;
+  const CPU_IMAGE_PIXELS_BUDGET = 64 * 1024 * 1024;
+  let canvasAbort = null, rebindCanvasEl = null, activePointers = new Map();
+  let frameDeferredThisTick = false;
   let resolveReady = null, readySettled = false;
   H.ready = new Promise((resolve) => { resolveReady = resolve; });
   function requestedBackend() {
     const raw = String(H.env('MBUI_WEB_BACKEND') || '').trim().toLowerCase();
     return raw || 'webgl2';
+  }
+  function isWgpuActive() {
+    return activeBackendKind === 'webgpu' && !!(wgpuState && !wgpuState.lost && wgpuState.device);
   }
   function markBackendReady(kind, fallbackReason = null) {
     activeBackendKind = kind;
@@ -84,6 +95,16 @@
         fn({ backend: activeBackendKind, fallbackReason: backendFallbackReason });
       }
     }
+  }
+  function dispatchHostEvent(name, detail) {
+    try {
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        const ev = typeof CustomEvent === 'function'
+          ? new CustomEvent(name, { detail })
+          : { type: name, detail };
+        window.dispatchEvent(ev);
+      }
+    } catch {}
   }
   let startNeededGen = -1, startNeededScale = 0, startNeededPending = [];
   let pendingFences = [];
@@ -148,6 +169,7 @@
     }
     resize();
     inFrame = true;
+    frameDeferredThisTick = false;
     frameBegins();
     const t = shotAt >= 0 ? clock : performance.now();
     // (what it waits for said again by the frame, if it still does: H.wakeAfter, from its time)
@@ -159,14 +181,19 @@
     buildingFor = -1;
     inFrame = false;
     if (stopped) return;
-    frames++;
     if (shotAt === -2) {
+      frames++;
       const fail = 'shot_at is a moment in ms on the run\'s clock, not ' + JSON.stringify(shotParam);
       window.__shot = { frame: frames, t, fail };
       H.log('SHOT FAIL: ' + fail);
       return;
     }
-    if (shotAt < 0) return;
+    if (shotAt < 0) {
+      frames++;
+      return;
+    }
+    if (frameDeferredThisTick) return; // deferred (e.g. WebGPU init or pipeline compile): retry when ready
+    frames++;
     if (awaiting > 0) return;  // the clock stands still; the host's answer asks for the next frame
     if (t >= shotAt) {
       window.__shot = { frame: frames, t };
@@ -185,6 +212,8 @@
   H.stop = () => {
     stopped = true;
     bootStageCb = null;
+    if (typeof cancelWgpuPreprobe === 'function') cancelWgpuPreprobe();
+    if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
     if (pendingRaf) cancelAnimationFrame(pendingRaf);
     pending = false;
     pendingRaf = 0;
@@ -6045,7 +6074,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     backend: activeBackendKind,
     requested: requestedBackend(),
     fallbackReason: backendFallbackReason,
-    renderer: gl ? String(renderBackend.info() ?? '') : '',
+    renderer: activeBackendKind === 'webgpu'
+      ? String(renderBackend.info() ?? '')
+      : (gl ? String(renderBackend.info() ?? '') : ''),
   });
   H.glassLightAngle = (rad) => renderBackend.glassLightAngle(rad);
   H.renderDirty = (x, y, w, h) => renderBackend.renderDirty(x, y, w, h);
@@ -7659,8 +7690,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
-  H.layerSupported = () => (mainGl() ? 1 : 0);
+  H.layerSupported = () => (activeBackendKind === 'webgpu' ? (isWgpuActive() ? 1 : 0) : (mainGl() ? 1 : 0));
   H.layerRender = (id, physW, physH, scale, f64, count) => inWin(0, () => {
+    if (isWgpuActive()) return wgpuLayerRender(id, physW, physH, scale, f64, count);
     if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
     let L = layers.get(id);
     if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
@@ -7746,6 +7778,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const L = layers.get(id);
       if (!L) return;
       layers.delete(id);
+      if (L.wgpuTex) { try { L.wgpuTex.destroy(); } catch {} }
       if (gl) {
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
@@ -7753,9 +7786,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       slotsForget(LAYER_TEX + id);
       slotsInvalidateLayer(LAYER_TEX + id);
       cvOk = false;
+      if (wgpuWin) wgpuWin.cvOk = false;
     });
   };
   H.layerReadRgba = (id, dst) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') return 0;
     if (!gl || (id | 0) <= 0 || !dst || !dst.byteLength) return 0;
     const L = layers.get(id | 0);
     if (!L || !L.fb || L.w <= 0 || L.h <= 0) return 0;
@@ -7797,6 +7832,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
     }
   }) || 0;
+  H.layerReadRgbaAsync = async (id) => {
+    if (isWgpuActive()) return wgpuLayerReadRgbaAsync(id | 0);
+    const L = layers.get(id | 0);
+    if (!L || !(L.w > 0) || !(L.h > 0)) return null;
+    const px = new Uint8Array(L.w * L.h * 4);
+    const n = H.layerReadRgba(id | 0, px);
+    return n > 0 ? { w: L.w, h: L.h, px } : null;
+  };
 
   const CUSTOM_VS = `#version 300 es
 void main() {
@@ -7874,6 +7917,7 @@ void main() {
   }
 
   H.shaderCreate = (id, glsl) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') return 0;
     if (!gl || id <= 0 || !glsl) return 0;
     const sh = { id, src: glsl, prog: null, uRes: null, uData: null, uFlip: null, uTex: [] };
     if (!buildCustomShader(sh)) return 0;
@@ -7893,6 +7937,7 @@ void main() {
   };
 
   H.shaderRun = (shaderId, targetLayerId, physW, physH, uniforms, nUniforms, texIds, nTex, flags) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') return 0;
     if (!gl || shaderId <= 0 || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
     const nt = Math.min(4, Math.max(0, nTex | 0));
     const targetTid = LAYER_TEX + targetLayerId;
@@ -8128,6 +8173,7 @@ void main() {
   }
 
   H.meshDrawBatch = (targetLayerId, physW, physH, clear, verts, nVerts, indices, nIndices, cmds, nCmds) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') return 0;
     if (!gl || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
     if (nVerts < 0 || nIndices < 0 || nCmds < 0) return 0;
     if (nVerts > 0 && (!verts || verts.length < nVerts * 4)) return 0;
@@ -9238,7 +9284,9 @@ void main() {
     return { step, stop };
   };
 
-  H.isShaderWaiting = () => shaderWaitRaf !== 0;
+  H.isShaderWaiting = () => shaderWaitRaf !== 0
+    || (activeBackendKind === 'pending' && requestedBackend() === 'webgpu')
+    || (activeBackendKind === 'webgpu' && (!mainPresentedOnce || wgpuFramePipelinesPending > 0));
   H.setOnFirstPresented = (fn) => {
     if (mainPresentedOnce) { if (typeof fn === 'function') invokeFirstPresented(fn); }
     else onFirstPresented = typeof fn === 'function' ? fn : null;
@@ -9519,7 +9567,7 @@ void main() {
       adNextDt();
       glassIdleTick();
       schedulePrewarm();
-      return;
+      return 'quiet';
     }
     const len = n * INST;
     // (and the frame's ground after it: a rect over all the window, opaque, a part drawn again first)
@@ -9535,24 +9583,50 @@ void main() {
     f32Gen++;
     uploadedFor = -1;
     lastN = n; lastR = r; lastG = g; lastB = b; lastKept = true;
-    if (presentCached(false)) schedulePrewarm();
+    if (presentCached(false)) {
+      schedulePrewarm();
+      return 'presented';
+    }
+    return 'deferred';
+  }
+  function writeRefFrameDataUrl(name, res) {
+    if (!name || !res) return;
+    const c2 = document.createElement('canvas');
+    c2.width = res.w;
+    c2.height = res.h;
+    const x2 = c2.getContext('2d');
+    if (!x2) return;
+    const img = x2.createImageData(res.w, res.h);
+    img.data.set(res.px);
+    x2.putImageData(img, 0, 0);
+    if (!window.__mbref) window.__mbref = {};
+    window.__mbref[name] = c2.toDataURL('image/png');
+  }
+  function captureRefFrameNamed(name) {
+    if (!name) return;
+    if (renderBackend.kind === 'webgpu' && typeof renderBackend.readCanvasRgbaAsync === 'function') {
+      const gen = deviceGen;
+      const wid = winActive;
+      renderBackend.readCanvasRgbaAsync().then((res) => {
+        if (!res || deviceGen !== gen || stopped) return;
+        if (wid !== 0 && (!wins[wid] || wins[wid].closed)) return;
+        writeRefFrameDataUrl(name, res);
+      }).catch(() => {});
+      return;
+    }
+    writeRefFrameDataUrl(name, renderBackend.readCanvasRgba());
   }
   function captureRefFrame() {
     if (refFrameName === null) return;
-    const { w, h, px } = renderBackend.readCanvasRgba();
-    const c2 = document.createElement('canvas');
-    c2.width = w;
-    c2.height = h;
-    const x2 = c2.getContext('2d');
-    const img = x2.createImageData(w, h);
-    img.data.set(px);
-    x2.putImageData(img, 0, 0);
-    window.__mbref[refFrameName] = c2.toDataURL('image/png');
+    const name = refFrameName;
     refFrameName = null;
+    captureRefFrameNamed(name);
   }
   H.present = (buf, n, r, g, b) => {
-    renderBackend.present(buf, n, r, g, b);
-    if (refFrameName !== null) captureRefFrame();
+    const status = renderBackend.present(buf, n, r, g, b);
+    if (status === 'deferred' && winActive === 0) frameDeferredThisTick = true;
+    if (refFrameName !== null && status === 'presented') captureRefFrame();
+    return status;
   };
   // Whether the frame being presented draws nothing again (h_present told it of no part: render_dirty(0, 0, 0, 0))
   // over a picture kept whole in cv, the size of the canvas, nothing in it drawn short (missing) and no adaptive
@@ -11000,6 +11074,63 @@ void main() {
         im.maxPx = maxPx;
         im.lostRecoverable = false;
         try {
+          if (activeBackendKind === 'pending') {
+            await H.ready;
+            if (!isAlive() || stopped) return;
+          }
+          if (activeBackendKind === 'none') {
+            im.state = -1;
+            tell(OUTSIDE_IMAGE, id, -1);
+            H.requestFrame();
+            return;
+          }
+          if (activeBackendKind === 'webgpu') {
+            if (!isWgpuActive()) {
+              im.state = 0;
+              im.lostRecoverable = true;
+              return;
+            }
+            const devMax = (wgpuState.device.limits && wgpuState.device.limits.maxTextureDimension2D) || 4096;
+            const effMax = maxPx > 0 ? Math.min(maxPx, devMax) : devMax;
+            let tw = raw.w, th = raw.h, px = raw.pixels;
+            if (Math.max(tw, th) > effMax) {
+              const k = effMax / Math.max(tw, th);
+              tw = Math.max(1, Math.min(effMax, Math.round(raw.w * k)));
+              th = Math.max(1, Math.min(effMax, Math.round(raw.h * k)));
+              px = await downscaleRawPremulAsync(raw.pixels, raw.w, raw.h, tw, th, isAlive);
+              if (px === null || !isAlive()) return;
+              if (!isWgpuActive()) {
+                im.state = 0;
+                im.lostRecoverable = true;
+                return;
+              }
+            }
+            const ownedCopy = px !== raw.pixels;
+            if (ownedCopy) {
+              const bRes = wgpuReserveImageBudget(im, px.byteLength);
+              if (bRes === 'fallback') return;
+              if (bRes === 'fail') {
+                im.state = -1;
+                tell(OUTSIDE_IMAGE, id, -1);
+                H.requestFrame();
+                return;
+              }
+            }
+            const wt = wgpuUploadRgbaTexture(tw, th, px);
+            if (!wt) {
+              if (ownedCopy) cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - px.byteLength);
+              im.state = -1;
+            } else {
+              Object.assign(im, {
+                state: 1, tex: null, wgpuTex: wt.tex, wgpuView: wt.view, w: tw, h: th, ow: raw.w, oh: raw.h,
+                mips: wt.mips, cpuPixels: px, cpuPixelsOwned: ownedCopy, bytes: srcData, blob: null, maxPx, lostRecoverable: false,
+              });
+            }
+            if (!isAlive()) return;
+            tell(OUTSIDE_IMAGE, id, im.state);
+            H.requestFrame();
+            return;
+          }
           let gl = mainGl();
           if (!gl || (gl.isContextLost && gl.isContextLost())) {
             im.state = -1;
@@ -11103,6 +11234,56 @@ void main() {
         }
       }
       if (!images.has(id)) return bmp.close();
+      if (activeBackendKind === 'pending') {
+        await H.ready;
+        if (!images.has(id) || stopped) return bmp.close();
+      }
+      if (activeBackendKind === 'none') {
+        bmp.close();
+        im.state = -1;
+        tell(OUTSIDE_IMAGE, id, -1);
+        H.requestFrame();
+        return;
+      }
+      if (activeBackendKind === 'webgpu') {
+        if (!isWgpuActive()) {
+          bmp.close();
+          im.state = 0;
+          im.lostRecoverable = true;
+          return;
+        }
+        const needBytes = bmp.width * bmp.height * 4;
+        im.blob = storedBlob;
+        im.maxPx = maxPx;
+        const bRes = wgpuReserveImageBudget(im, needBytes);
+        if (bRes === 'fallback') {
+          bmp.close();
+          return;
+        }
+        if (bRes === 'fail') {
+          bmp.close();
+          im.state = -1;
+          tell(OUTSIDE_IMAGE, id, -1);
+          H.requestFrame();
+          return;
+        }
+        const wt = wgpuUploadBitmapTexture(bmp);
+        const cpuPixels = wt ? extractPremulBitmapPixels(bmp) : null;
+        bmp.close();
+        if (!wt || !cpuPixels) {
+          cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - needBytes);
+          if (wt && wt.tex) { try { wt.tex.destroy(); } catch {} }
+          im.state = -1;
+        } else {
+          Object.assign(im, {
+            state: 1, tex: null, wgpuTex: wt.tex, wgpuView: wt.view, w: wt.w, h: wt.h, ow, oh,
+            mips: wt.mips, cpuPixels, cpuPixelsOwned: true, blob: storedBlob, maxPx, lostRecoverable: false,
+          });
+        }
+        tell(OUTSIDE_IMAGE, id, im.state);
+        H.requestFrame();
+        return;
+      }
       // (the page's canvas's: a window beside it takes a copy of its own as it first draws it, slotTex)
       const gl = mainGl();
       const tex = gl.createTexture();
@@ -11160,8 +11341,16 @@ void main() {
   // the top as it was uploaded)
   H.imagePixels = (id, out) => {
     const im = images.get(id);
-    if (!im || im.state !== 1 || !im.tex || out.length < im.w * im.h * 4) return 0;
+    if (!im || im.state !== 1 || out.length < im.w * im.h * 4) return 0;
+    if (im.cpuPixels) {
+      const need = im.w * im.h * 4;
+      if (im.cpuPixels.length < need) return 0;
+      for (let i = 0; i < need; i++) out[i] = im.cpuPixels[i];
+      return 1;
+    }
+    if (!im.tex) return 0;
     const gl = mainGl();
+    if (!gl) return 0;
     const was = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     const fb = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
@@ -11178,7 +11367,18 @@ void main() {
   };
   H.imageFree = (id) => {
     const im = images.get(id);
-    if (im && im.tex) mainGl().deleteTexture(im.tex);
+    if (im) {
+      if (im.wgpuTex) { try { im.wgpuTex.destroy(); } catch {} im.wgpuTex = null; im.wgpuView = null; }
+      if (im.cpuPixelsOwned && im.cpuPixels) {
+        cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - im.cpuPixels.byteLength);
+      }
+      im.cpuPixels = null;
+      im.cpuPixelsOwned = false;
+      if (im.tex) {
+        const g = mainGl();
+        if (g) g.deleteTexture(im.tex);
+      }
+    }
     images.delete(id);
     // (what was told of it forgotten with it: a page that shows and lets go of pictures without end keeps no key each)
     told.delete(OUTSIDE_IMAGE + ':' + id);
@@ -11208,18 +11408,66 @@ void main() {
     if (!job) return;
     p.active = true;
     const g0 = mainGl();
-    const devMax = g0 ? glMaxTex(g0) : PDF_MAX_PX;
+    const devMax = isWgpuActive()
+      ? ((wgpuState.device.limits && wgpuState.device.limits.maxTextureDimension2D) || PDF_MAX_PX)
+      : (g0 ? glMaxTex(g0) : PDF_MAX_PX);
     const reqPx = job.maxPx > 0 ? job.maxPx : 1024;
     const effMax = Math.max(1, Math.min(reqPx, devMax, PDF_MAX_PX));
     Promise.resolve()
       .then(() => p.provider.render(p.handle, job.page, effMax))
       .then(
-        (res) => {
+        async (res) => {
           const im = images.get(job.id);
           if (!im || im.gen !== job.gen) return;
           if (p.closed || !res || !(res.w > 0) || !(res.h > 0) || !res.rgba || res.rgba.byteLength < res.w * res.h * 4) {
             im.state = -1;
             tell(OUTSIDE_IMAGE, job.id, -1);
+            H.requestFrame();
+            return;
+          }
+          if (activeBackendKind === 'pending') {
+            await H.ready;
+            const im2 = images.get(job.id);
+            if (!im2 || im2 !== im || im2.gen !== job.gen || p.closed || stopped) return;
+          }
+          if (activeBackendKind === 'none') {
+            im.state = -1;
+            tell(OUTSIDE_IMAGE, job.id, -1);
+            H.requestFrame();
+            return;
+          }
+          if (activeBackendKind === 'webgpu') {
+            if (!isWgpuActive()) {
+              im.state = 0;
+              im.lostRecoverable = true;
+              return;
+            }
+            const px = res.rgba instanceof Uint8Array
+              ? res.rgba
+              : new Uint8Array(res.rgba.buffer, res.rgba.byteOffset, res.rgba.byteLength);
+            const bRes = wgpuReserveImageBudget(im, px.byteLength);
+            if (bRes === 'fallback') return;
+            if (bRes === 'fail') {
+              im.state = -1;
+              tell(OUTSIDE_IMAGE, job.id, -1);
+              H.requestFrame();
+              return;
+            }
+            const wt = wgpuUploadRgbaTexture(res.w, res.h, px);
+            if (!wt) {
+              cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - px.byteLength);
+              im.state = -1;
+              tell(OUTSIDE_IMAGE, job.id, -1);
+              H.requestFrame();
+              return;
+            }
+            const ow = Math.round(res.ow > 0 ? res.ow : (p.sizes[job.page * 2] || res.w));
+            const oh = Math.round(res.oh > 0 ? res.oh : (p.sizes[job.page * 2 + 1] || res.h));
+            Object.assign(im, {
+              state: 1, tex: null, wgpuTex: wt.tex, wgpuView: wt.view, w: res.w, h: res.h, ow, oh,
+              mips: wt.mips, cpuPixels: px, cpuPixelsOwned: true, lostRecoverable: false,
+            });
+            tell(OUTSIDE_IMAGE, job.id, 1);
             H.requestFrame();
             return;
           }
@@ -11736,8 +11984,13 @@ void main() {
   // The last shown frame stays until replaced or closed, so a lost GL texture can be made again even if the sender
   // has stopped sending frames. This is one ImageBitmap or VideoFrame per open stream.
   function uploadStream(s) {
+    if (!s.shown) return;
+    if (activeBackendKind === 'webgpu') {
+      if (isWgpuActive()) wgpuUploadStream(s);
+      return;
+    }
     const gl = mainGl();
-    if (!s.shown || gl.isContextLost()) return;
+    if (!gl || gl.isContextLost()) return;
     if (!s.tex) {
       s.tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, s.tex);
@@ -11779,7 +12032,11 @@ void main() {
     for (const f of s.decoded) f.frame.close();
     s.decoded = [];
     if (s.shown) s.shown.close();
-    if (s.tex) mainGl().deleteTexture(s.tex);
+    if (s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} s.wgpuTex = null; s.wgpuView = null; }
+    if (s.tex) {
+      const g = mainGl();
+      if (g) g.deleteTexture(s.tex);
+    }
     streams.delete(id);
     streamShows++;
     slotsForget(STREAM_TEX + id);
@@ -12926,6 +13183,16 @@ void main() {
       held = null;
       return false;
     }
+    if (activeBackendKind === 'webgpu') {
+      const ok = isWgpuActive() ? wgpuPutGlyph(x, y, held.img) : false;
+      const pw = held.pw, ph = held.ph;
+      held = null;
+      if (!ok) { putRefused(); return false; }
+      const used = atlasUsed[page];
+      used[0] = Math.min(ATLAS, Math.max(used[0], x + pw));
+      used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + ph));
+      return true;
+    }
     // (every window put in, one refused or not: the rest hold it as the main one does, and all are put again)
     let ok = putGlyph(gl, atlasTex, x, y, held.img);
     if (winsOpen) {
@@ -13001,6 +13268,13 @@ void main() {
       atlasPutU32[i] = ((px[i] & 0xff) * 0x01010101) >>> 0;
     }
     const rgba = atlasPutU8.subarray(0, n * 4);
+    if (activeBackendKind === 'webgpu') {
+      if (!isWgpuActive() || !wgpuAtlasPut(x, y, w, h, rgba)) return false;
+      const used = atlasUsed[page];
+      used[0] = Math.min(ATLAS, Math.max(used[0], x + w));
+      used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + h));
+      return true;
+    }
     atlasAgain();
     const put = (g, tex) => {
       if (!tex || g.isContextLost() === true) return false;
@@ -13050,6 +13324,13 @@ void main() {
     if (colour) return n === 1;
     if (n === atlasPagesN) return true;
     if (n < 1 || n > H.atlasPagesMost(false)) return false;
+    if (activeBackendKind === 'webgpu') {
+      if (!isWgpuActive() || !wgpuAtlasResizePages(n)) return false;
+      atlasPagesN = n;
+      atlasUsed.length = Math.min(atlasUsed.length, n);
+      while (atlasUsed.length < n) atlasUsed.push([0, 0]);
+      return true;
+    }
     const keep = Math.min(n, atlasPagesN);
     const made = [];
     let ok = true;
@@ -13345,30 +13626,47 @@ void main() {
   // as it is set up): each event handled as that window's (inWin).
   function setupInput(win = window, wid = 0) {
     const on = (target, name, f, opts) => target.addEventListener(name, (e) => inWin(wid, () => f(e)), opts);
+    const inputReady = () => !!cb && !stopped && activeBackendKind !== 'pending' && activeBackendKind !== 'none'
+      && (known || requestedBackend() !== 'webgpu' || fallbackLocked);
+    const onInput = (target, name, f, opts) => target.addEventListener(name, (e) => inWin(wid, () => {
+      if (!inputReady()) return;
+      f(e);
+    }), opts);
+    const onIme = onInput;
+    const withSignal = (opts, signal) => {
+      if (!signal) return opts;
+      if (typeof opts === 'boolean') return { capture: opts, signal };
+      return opts ? { ...opts, signal } : { signal };
+    };
     // (a touch screen's fingers each by its pointerId, as they come: kinds 10 down, 11 moved, 12 up, 13 called off, what
     // they come to the app's to work out, touches.mbt)
     const touch = (e) => e.pointerType === 'touch';
     const modsOf = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
     const tellModifiers = (mods, force = false) => {
       modsNow = mods;
-      if (force || mods !== modifiersSaid) cb.key(0, mods);
+      if (known && cb && (force || mods !== modifiersSaid)) cb.key(0, mods);
     };
     // (the canvas's, and what takes them in its place while a site is seen)
-    const presses = (el) => {
+    const presses = (el, signal) => {
       const btnOf = (e) => (e.button === 2 ? 2 : e.button === 1 ? 3 : 0);
-      on(el, 'pointerdown', (e) => {
+      onInput(el, 'pointerdown', (e) => {
         e.preventDefault();
         // A key may have been held before the browser gained focus.
         tellModifiers(modsOf(e));
         // (a box over a site goes as the app says, the press going on: `under` stays; when the canvas takes the
         // press, it stays too and can capture it itself)
-        (el === canvas ? canvas : under || el).setPointerCapture(e.pointerId);
+        const cap = el === canvas ? canvas : under || el;
+        const pid = e.pointerId | 0;
+        activePointers.set(pid, { isTouch: touch(e), el: cap });
+        if (cap && typeof cap.setPointerCapture === 'function') {
+          try { cap.setPointerCapture(e.pointerId); } catch {}
+        }
         if (touch(e)) { ptr(10, e, e.pointerId); if (isIOS()) frameInGesture(); }
         else if (e.button === 0 || e.button === 1 || e.button === 2) ptr(0, e, btnOf(e));
         // keep the keyboard on the input method's field while an editor has focus
         if (imeActive) imeEl().focus({ preventScroll: true });
-      });
-      on(el, 'pointermove', (e) => {
+      }, withSignal(undefined, signal));
+      onInput(el, 'pointermove', (e) => {
         if (touch(e)) {
           const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
           if (list && list.length > 0) {
@@ -13379,29 +13677,33 @@ void main() {
         } else {
           ptr(1, e, 0);
         }
-      });
-      on(el, 'pointerup', (e) => {
+      }, withSignal(undefined, signal));
+      onInput(el, 'pointerup', (e) => {
+        activePointers.delete(e.pointerId | 0);
         if (touch(e)) { ptr(12, e, e.pointerId); if (isIOS()) frameInGesture(); }
         else if (e.button === 0 || e.button === 1 || e.button === 2) ptr(2, e, btnOf(e));
-      });
+      }, withSignal(undefined, signal));
       // On iOS WebKit, preventing pointerdown suppresses mouse compatibility events from down,
       // but an un-prevented touchend on the canvas still triggers synthetic tap activation/click
       // that blurs the textarea focused during pointerup's frameInGesture(), retracting the soft
       // keyboard. Suppress default touchend while an editor is active.
-      on(el, 'touchend', (e) => {
+      onInput(el, 'touchend', (e) => {
         if (imeActive && e.cancelable) e.preventDefault();
-      }, { passive: false });
-      on(el, 'pointercancel', (e) => (touch(e) ? ptr(13, e, e.pointerId) : ptr(3, e, 0)));
+      }, withSignal({ passive: false }, signal));
+      onInput(el, 'pointercancel', (e) => {
+        activePointers.delete(e.pointerId | 0);
+        return touch(e) ? ptr(13, e, e.pointerId) : ptr(3, e, 0);
+      }, withSignal(undefined, signal));
       // A move or a capture transfer between the app's own input layers is not leaving the window. Leaving them for
       // a site or the outside is: nothing of the app is hovered there.
-      on(el, 'pointerleave', (e) => {
+      onInput(el, 'pointerleave', (e) => {
         const to = e.relatedTarget;
         const appInput = to === canvas || (to != null && (to === under || coverBoxes.includes(to)));
         if (e.pointerType === 'mouse' && !appInput) cb.pointer(7, -1, -1, 0);
-      });
-      on(el, 'contextmenu', (e) => e.preventDefault());
-      on(el, 'auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
-      on(el, 'wheel', (e) => {
+      }, withSignal(undefined, signal));
+      on(el, 'contextmenu', (e) => e.preventDefault(), withSignal(undefined, signal));
+      on(el, 'auxclick', (e) => { if (e.button === 1) e.preventDefault(); }, withSignal(undefined, signal));
+      onInput(el, 'wheel', (e) => {
         const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cssH : 1;
         const [x, y] = pos(e);
         // lines (a mouse wheel's notches, as Firefox says them): eased in by the app (phase 4)
@@ -13412,10 +13714,9 @@ void main() {
         cb.wheel(x, y, e.deltaX * k, e.deltaY * k, (e.deltaMode === 1 ? 4 : 0) | (mods << 4));
         // a pinch the app zoomed nothing by (@hostapi.wheel_kept: a picture, a remote screen) zooms the page
         if (!e.ctrlKey || H.wheelKept) e.preventDefault();
-      }, { passive: false });
+      }, withSignal({ passive: false }, signal));
     };
     takePresses = presses;
-    presses(canvas);
     const keymap = { Backspace: 1, Delete: 2, ArrowLeft: 3, ArrowRight: 4, ArrowUp: 5, ArrowDown: 6, Enter: 7, Home: 8, End: 9, PageUp: 15, PageDown: 16, Escape: 17, Tab: 18, ContextMenu: 54 };
     // Insert and the function keys are a key catcher's alone (a remote screen, a terminal: ui's named_key), so the
     // browser's own F5, F3, F6, F7 work everywhere else.
@@ -13437,7 +13738,7 @@ void main() {
     nonModKeysByWin.set(wid, physNonModKeys);
     const heldKeys = new Map();
     const modifierKey = (e) => { if (modifiers.has(e.key)) tellModifiers(modsOf(e), true); };
-    on(win, 'keydown', (e) => {
+    onInput(win, 'keydown', (e) => {
       if ((e.key === 'Meta' || e.key === 'OS') && keysCmd() === 8) {
         // On macOS browsers, pressing Meta suppresses keyup even for keys pressed before Meta went down.
         for (const entry of physNonModKeys.values()) entry.meta = true;
@@ -13451,7 +13752,7 @@ void main() {
       }
       modifierKey(e);
     }, true);
-    on(win, 'keyup', modifierKey, true);
+    onInput(win, 'keyup', modifierKey, true);
     const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
     // Physical key (e.code || e.key) -> { code, meta } dispatched to cb.key on keydown.
     // Paired so keyup never leaks IME composition, DOM inputs, or browser shortcuts, and always matches keydown's code.
@@ -13476,7 +13777,7 @@ void main() {
       }
       tellModifiers(0, true);
     };
-    on(win, 'keyup', (e) => {
+    onInput(win, 'keyup', (e) => {
       if (e.key === 'Meta' || e.key === 'OS') {
         if (keysCmd() === 8) {
           for (const [pk, pentry] of physNonModKeys) {
@@ -13608,7 +13909,7 @@ void main() {
     const imeEls = [ta, pw].filter(Boolean);
     for (const field of imeEls) {
       on(field, 'contextmenu', (e) => e.preventDefault());
-      on(field, 'keydown', (e) => {
+      onIme(field, 'keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       const mods = modsOf(e);
       // a key catcher's focus (device, below): Insert and F1-F12 its own, and Alt too makes a shortcut; select all,
@@ -13649,7 +13950,7 @@ void main() {
     });
     }
     // with no field focused, the keys are the app's (its shortcuts, Escape, the arrows; a character as 1000 + it)
-    on(win, 'keydown', (e) => {
+    onInput(win, 'keydown', (e) => {
       const keptEsc = e === escKept;
       if (keptEsc) escKept = null;
       if ((e.defaultPrevented && !keptEsc) || isImeEl(e.target) || imeActive || e.isComposing || e.keyCode === 229) return;
@@ -13674,13 +13975,13 @@ void main() {
       emitKey(e, own ?? 1000 + c.charCodeAt(0), mods);
       e.preventDefault();
     });
-    on(win, 'mouseup', (e) => { if (e.button === 3) goBack(e); });
+    onInput(win, 'mouseup', (e) => { if (e.button === 3) goBack(e); });
     // What an input method did to its field goes to the app's as what it changed there, not as what it says it put in:
     // voice input writes a guess and replaces it as it hears more (iOS's dictation selects its last guess and inserts
     // the next over it; another's keyboard may delete it key by key and type the next), corrections and suggestions
     // replace a word, each an event whose data is only the new words. (The textarea is given the field's words again
     // as the app says them, setIme.)
-    for (const field of imeEls) on(field, 'input', (e) => {
+    for (const field of imeEls) onIme(field, 'input', (e) => {
       if (e.isComposing || composing) return;
       const was = taHad, now = field.value;
       taHad = now;
@@ -13714,11 +14015,11 @@ void main() {
       }
       e.preventDefault();
     };
-    for (const field of imeEls) on(field, 'paste', pasted);
+    for (const field of imeEls) onIme(field, 'paste', pasted);
     // (with no field focused, what is pasted goes to the page: a chat's ⌘V of a picture with the composer not focused)
-    on(win, 'paste', (e) => { if (!isImeEl(e.target)) pasted(e); });
+    onInput(win, 'paste', (e) => { if (!isImeEl(e.target)) pasted(e); });
     for (const field of imeEls) {
-      on(field, 'compositionstart', () => {
+      onIme(field, 'compositionstart', () => {
         composing = true;
         compHasData = false;
         imePendingPos = null;
@@ -13733,13 +14034,13 @@ void main() {
           field.scrollLeft = 0;
         }
       });
-      on(field, 'compositionupdate', (e) => {
+      onIme(field, 'compositionupdate', (e) => {
         const data = e.data || '';
         if (data) compHasData = true;
         cb.text(1, data, data.length, 0);
       });
     }
-    for (const field of imeEls) on(field, 'compositionend', (e) => {
+    for (const field of imeEls) onIme(field, 'compositionend', (e) => {
       const hadData = compHasData;
       composing = false;
       compHasData = false;
@@ -13773,10 +14074,36 @@ void main() {
       on(win.visualViewport, 'scroll', () => { rectValid = false; H.requestFrame(); });
     }
     const Observer = win.ResizeObserver || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined);
-    if (Observer) {
-      sizeObserver = new Observer(sizeChanged);
-      sizeObserver.observe(canvas);
-    }
+    const bindCanvas = (el) => {
+      if (canvasAbort) { try { canvasAbort.abort(); } catch {} }
+      canvasAbort = typeof AbortController === 'function' ? new AbortController() : null;
+      const sig = canvasAbort ? canvasAbort.signal : undefined;
+      if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
+      presses(el, sig);
+      if (wid === 0) {
+        el.addEventListener('webglcontextlost', contextLost, withSignal(undefined, sig));
+        el.addEventListener('webglcontextrestored', () => inWin(0, contextRestored), withSignal(undefined, sig));
+      } else {
+        el.addEventListener('webglcontextlost', (e) => {
+          e.preventDefault();
+          inWin(wid, resetPendingState);
+        }, withSignal(undefined, sig));
+        el.addEventListener('webglcontextrestored', () => inWin(wid, () => {
+          setupGL();
+          glassLost();
+          uploadedFor = -1;
+          if (wins[wid] && wins[wid].texs) wins[wid].texs.clear();
+          slotAtlas();
+          H.requestFrame();
+        }), withSignal(undefined, sig));
+      }
+      if (Observer) {
+        sizeObserver = new Observer(sizeChanged);
+        sizeObserver.observe(el);
+      }
+    };
+    rebindCanvasEl = bindCanvas;
+    bindCanvas(canvas);
     // A window can move between displays with different scales without changing its CSS size (and so without a
     // resize event). Watch the current resolution, then subscribe to the new one when it changes.
     if (win.matchMedia) {
@@ -14757,6 +15084,2830 @@ void main() {
     terms.delete(id);
   };
 
+  // ---- WebGPU core renderer & 4-class fallback state machine ----
+  const WGPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+  const WGPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+  const WGPU_TEX_BINDING = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+  const WGPU_TEX_RENDER = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+  const WGPU_BUF_MAP_READ = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+  const WGPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+  const WGPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+  const WGPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+  const WGPU_MAP_READ = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
+  const WGPU_CORE_KINDS = [0, 1, 2, 3, 4, 7, 9, 10, 11, 16, 17, 18];
+  const WGPU_CORE_KIND_SET = new Set(WGPU_CORE_KINDS);
+  const WGPU_PIPELINE_CONCURRENCY = 8;
+
+  const WGPU_MIP_WGSL = `
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_smp: sampler;
+
+struct MipOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_mip(@builtin(vertex_index) vid: u32) -> MipOut {
+  var p = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let xy = p[vid];
+  var out: MipOut;
+  out.pos = vec4<f32>(xy, 0.0, 1.0);
+  out.uv = vec2<f32>(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_mip(in: MipOut) -> @location(0) vec4<f32> {
+  return textureSample(src_tex, src_smp, in.uv);
+}
+`;
+
+  const WGPU_CORE_WGSL = `
+override ONE_KIND: i32 = -1;
+
+struct FrameUniforms {
+  vp: vec2<f32>,
+  scale: f32,
+  img_mips: i32,
+  origin: vec2<f32>,
+  _pad0: vec2<f32>,
+  gb: vec4<f32>,
+  _pad1: vec4<f32>,
+};
+
+struct Inst {
+  rect: vec4<f32>,
+  p: vec4<f32>,
+  color: vec4<f32>,
+  c2: vec4<f32>,
+  clip: vec4<f32>,
+  pad: vec4<f32>,
+  rc: vec4<f32>,
+  rs: vec4<f32>,
+  rot: vec4<f32>,
+  rr: vec4<f32>,
+  oclip: vec4<f32>,
+  orc: vec4<f32>,
+  ors: vec4<f32>,
+  fade: vec4<f32>,
+  fadex: vec4<f32>,
+  rclip: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: FrameUniforms;
+@group(0) @binding(1) var<storage, read> insts: array<Inst>;
+@group(0) @binding(2) var u_atlas: texture_2d_array<f32>;
+@group(0) @binding(3) var s_atlas: sampler;
+
+@group(1) @binding(0) var u_img: texture_2d<f32>;
+@group(1) @binding(1) var s_img: sampler;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) @interpolate(flat) v_rot: vec4<f32>,
+  @location(1) @interpolate(flat) v_rect: vec4<f32>,
+  @location(2) @interpolate(flat) v_packed: vec4<f32>,
+  @location(3) @interpolate(flat) v_color: vec4<f32>,
+  @location(4) @interpolate(flat) v_c2: vec4<f32>,
+  @location(5) @interpolate(flat) v_clip: vec4<f32>,
+  @location(6) @interpolate(flat) v_pad: vec4<f32>,
+  @location(7) @interpolate(flat) v_rc: vec4<f32>,
+  @location(8) @interpolate(flat) v_rr: vec4<f32>,
+  @location(9) @interpolate(flat) v_oclip: vec4<f32>,
+  @location(10) @interpolate(flat) v_orc: vec4<f32>,
+  @location(11) @interpolate(flat) v_rs_ors: vec4<u32>,
+  @location(12) @interpolate(flat) v_rclip: vec4<f32>,
+  @location(13) v_ramp: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+    vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0)
+  );
+  let corner = corners[vid];
+  let inst = insts[inst_i];
+  let a_rect = inst.rect;
+  let a_p = inst.p;
+  let a_color = inst.color;
+  let a_c2 = inst.c2;
+  let a_clip = inst.clip;
+  let a_pad = inst.pad;
+  let a_rc = inst.rc;
+  let a_rs = inst.rs;
+  let a_rot = inst.rot;
+  let a_rr = inst.rr;
+  let a_oclip = inst.oclip;
+  let a_orc = inst.orc;
+  let a_ors = inst.ors;
+  let a_fade = inst.fade;
+  let a_fadex = inst.fadex;
+  let a_rclip = inst.rclip;
+
+  let kind = i32(floor(a_p.y + 0.5));
+  let merged_liquid = (kind == 6) && (a_pad.w > 0.0);
+  let tail_05 = (kind == 0 || kind == 5) && (a_pad.w < -0.5) && (a_pad.w > -2.5) && (a_pad.y == 0.0) && (a_pad.z == 0.0);
+  var grow: f32 = 0.0;
+  if (kind == 2) {
+    grow = a_p.w * 3.0 + 2.0;
+  } else if (kind == 6 && a_pad.w <= 0.0) {
+    grow = select(2.0, 9.0, a_pad.w < -0.5);
+  } else if (tail_05) {
+    grow = 9.0;
+  } else if (kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) {
+    grow = 1.0;
+  }
+  var pos = a_rect.xy - vec2<f32>(grow) + corner * (a_rect.zw + vec2<f32>(2.0 * grow));
+  if (merged_liquid) {
+    pos = mix(u.gb.xy, u.gb.zw, corner);
+  }
+  var at = pos;
+  var vrot = vec4<f32>(0.0);
+  var pw: f32 = 1.0;
+  var pq = vec2<f32>(0.0);
+  if (kind == 17) {
+    if (vid == 0u) {
+      at = a_rot.xy;
+      pw = max(a_fade.x, 1e-4);
+    } else if (vid == 1u || vid == 4u) {
+      at = a_rot.zw;
+      pw = max(a_fade.y, 1e-4);
+    } else if (vid == 2u || vid == 3u) {
+      at = a_rr.xy;
+      pw = max(a_fade.z, 1e-4);
+    } else {
+      at = a_rr.zw;
+      pw = max(a_fade.w, 1e-4);
+    }
+    let lpad = max(a_pad.y, 0.0);
+    pq = vec2<f32>(-lpad, -lpad) + corner * (a_p.zw + vec2<f32>(2.0 * lpad));
+  } else if (a_rot.x != 0.0) {
+    let cs = cos(a_rot.x);
+    let sn = sin(a_rot.x);
+    let d = pos - a_rot.yz;
+    at = a_rot.yz + vec2<f32>(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
+    let k = select(1.0, 2.0, a_rot.w > 0.5);
+    vrot = vec4<f32>(cs * k, sn * k, a_rot.y, a_rot.z);
+  }
+  let rel = at - u.origin;
+  let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
+  var rc = a_rc;
+  var orc = a_orc;
+  var off_clip = false;
+  if (a_rot.x == 0.0 && kind != 17 && !merged_liquid) {
+    let p0 = a_rect.xy - vec2<f32>(grow);
+    let p1 = a_rect.xy + a_rect.zw + vec2<f32>(grow);
+    let qlo = min(p0, p1);
+    let qhi = max(p0, p1);
+    let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+    let rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
+    let r_hi = max(a_rclip.zw, a_rclip.xy);
+    if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
+        qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||
+        qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep ||
+        (rc_pos && (qhi.x < a_rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < a_rclip.y - ep || qlo.y > r_hi.y + ep))) {
+      off_clip = true;
+    } else {
+      if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&
+          qlo.x >= a_rclip.x + ep && qlo.y >= a_rclip.y + ep &&
+          qhi.x <= a_rclip.z - ep && qhi.y <= a_rclip.w - ep) {
+        let lim = rc * mix(vec4<f32>(1.75), vec4<f32>(1.25), step(vec4<f32>(1.0), a_rs)) + vec4<f32>(1.0);
+        if (!(qlo.x < a_rclip.x + lim.x && qlo.y < a_rclip.y + lim.x)) { rc.x = 0.0; }
+        if (!(qhi.x > a_rclip.z - lim.y && qlo.y < a_rclip.y + lim.y)) { rc.y = 0.0; }
+        if (!(qhi.x > a_rclip.z - lim.z && qhi.y > a_rclip.w - lim.z)) { rc.z = 0.0; }
+        if (!(qlo.x < a_rclip.x + lim.w && qhi.y > a_rclip.w - lim.w)) { rc.w = 0.0; }
+      }
+      if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&
+          max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&
+          qlo.x >= a_oclip.x + ep && qlo.y >= a_oclip.y + ep &&
+          qhi.x <= a_oclip.z - ep && qhi.y <= a_oclip.w - ep) {
+        let olim = orc * mix(vec4<f32>(1.75), vec4<f32>(1.25), step(vec4<f32>(1.0), a_ors)) + vec4<f32>(1.0);
+        if (!(qlo.x < a_oclip.x + olim.x && qlo.y < a_oclip.y + olim.x)) { orc.x = 0.0; }
+        if (!(qhi.x > a_oclip.z - olim.y && qlo.y < a_oclip.y + olim.y)) { orc.y = 0.0; }
+        if (!(qhi.x > a_oclip.z - olim.z && qhi.y > a_oclip.w - olim.z)) { orc.z = 0.0; }
+        if (!(qlo.x < a_oclip.x + olim.w && qhi.y > a_oclip.w - olim.w)) { orc.w = 0.0; }
+      }
+    }
+  }
+
+  var out: VsOut;
+  out.pos = select(vec4<f32>(ndc * pw, 0.0, pw), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
+  out.v_rot = vrot;
+  var vp = a_p;
+  var vpad = a_pad;
+  var vrr = a_rr;
+  if (kind == 1) { vp.w = a_p.x; }
+  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) { vp.x = a_rot.x; }
+  if (kind == 4 && a_pad.z > 0.5) { vpad.x = a_rot.w; }
+  let fade_mask = select(0.0, 1.0, a_fadex.y < 0.0) + select(0.0, 2.0, a_fade.y < 0.0)
+                + select(0.0, 4.0, a_fadex.w < 0.0) + select(0.0, 8.0, a_fade.w < 0.0);
+  vp.y = vp.y + fade_mask * 32.0;
+
+  out.v_rect = a_rect;
+  out.v_packed = vp;
+  out.v_color = a_color;
+  out.v_c2 = a_c2;
+  out.v_clip = a_clip;
+  out.v_pad = vpad;
+  out.v_rc = rc;
+  out.v_oclip = a_oclip;
+  out.v_orc = orc;
+  out.v_rs_ors = vec4<u32>(
+    pack2x16snorm(vec2<f32>(a_rs.x, a_ors.x)),
+    pack2x16snorm(vec2<f32>(a_rs.y, a_ors.y)),
+    pack2x16snorm(vec2<f32>(a_rs.z, a_ors.z)),
+    pack2x16snorm(vec2<f32>(a_rs.w, a_ors.w))
+  );
+  out.v_rclip = a_rclip;
+  if (kind == 17) {
+    out.v_rr = a_fadex;
+    out.v_ramp = vec4<f32>(pq, 0.0, 0.0);
+  } else {
+    out.v_rr = vrr;
+    let cq = select(pos, at, a_rot.w > 0.5);
+    out.v_ramp = vec4<f32>(
+      select(2.0, (cq.x - a_fadex.x) / abs(a_fadex.y), a_fadex.y != 0.0),
+      select(2.0, (cq.y - a_fade.x) / abs(a_fade.y), a_fade.y != 0.0),
+      select(2.0, (a_fadex.z - cq.x) / abs(a_fadex.w), a_fadex.w != 0.0),
+      select(2.0, (a_fade.z - cq.y) / abs(a_fade.w), a_fade.w != 0.0)
+    );
+  }
+  return out;
+}
+
+fn mb_smoothness(r: f32, room: f32) -> f32 {
+  if (r <= 0.0) { return 0.0; }
+  return clamp((room - r) / (0.25 * r), 0.0, 1.0);
+}
+
+fn mb_capsule_room(ha: f32, rr: f32) -> f32 {
+  return min((ha - rr) / (0.4 * rr), 1.0);
+}
+
+fn mb_capsule_ease(u_in: f32, k: f32) -> f32 {
+  let u0 = 1.0 - 0.675 * k;
+  let u1 = 1.0 + 0.4 * k;
+  if (k <= 0.0 || u_in <= u0 || u_in >= u1) { return 0.0; }
+  let h = u1 - u0;
+  let t = (u_in - u0) / h;
+  let t2 = t * t;
+  let t3 = t2 * t;
+  let t4 = t3 * t;
+  let m = 1.0 - t;
+  let m2 = m * m;
+  let s = sqrt(u0 * (2.0 - u0));
+  let v = 1.0 - u0;
+  let s3 = s * s * s;
+  let c0 = 1.0 - s;
+  let c1 = -v / s * h;
+  let c2 = h * h / s3;
+  let c3 = -3.0 * v * h * h * h / (s3 * s * s);
+  let w0 = 1.0 - t4 * (35.0 - 84.0 * t + 70.0 * t2 - 20.0 * t3);
+  let w1 = t - t4 * (20.0 - 45.0 * t + 36.0 * t2 - 10.0 * t3);
+  let w2 = (t2 - t4 * (10.0 - 20.0 * t + 15.0 * t2 - 4.0 * t3)) / 2.0;
+  let w3 = (t3 - t4 * (4.0 - 6.0 * t + 4.0 * t2 - t3)) / 6.0;
+  let eased = c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + k * k * sqrt(k) * t4 * m2 * m2;
+  let circ = select(0.0, 1.0 - sqrt(u_in * (2.0 - u_in)), u_in < 1.0);
+  return eased - circ;
+}
+
+fn mb_corner_shape(p: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  let R = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
+  let q = abs(p) - hs + vec2<f32>(R);
+  let m = max(q, vec2<f32>(0.0));
+  let l = length(m);
+  if (s <= 0.0 || min(m.x, m.y) <= 0.0 || l <= R - band || l >= 1.107 * R + band) {
+    return l + min(max(q.x, q.y), 0.0) - R;
+  }
+  let hi = max(m.x, m.y);
+  let t = min(m.x, m.y) / hi;
+  if (s >= 1.0) {
+    let A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));
+    let B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));
+    return hi * A - R * B;
+  }
+  let n = 2.0 + 0.8284271247461903 * s;
+  let tn1 = pow(t, n - 1.0);
+  let tn = tn1 * t;
+  let uu = pow(1.0 + tn, 1.0 / n);
+  return (hi * uu - R) * (1.0 + tn) / (uu * sqrt(1.0 + tn1 * tn1));
+}
+
+fn mb_capsule_tail(along: f32, across: f32, ha: f32, hc: f32, rr: f32) -> f32 {
+  let k = mb_capsule_room(ha, rr);
+  let tight = 1.0 - mb_smoothness(rr, hc);
+  if (k <= 0.0 || tight <= 0.0) { return 0.0; }
+  let e = mb_capsule_ease((ha - along) / rr, k);
+  if (e == 0.0) { return 0.0; }
+  let qa = along - ha + rr;
+  let qc = across - hc + rr;
+  let ma = max(qa, 0.0);
+  let mc = max(qc, 0.0);
+  let l = sqrt(ma * ma + mc * mc);
+  let n = select(select(0.0, 1.0, qc >= qa), mc / l, l > 0.0);
+  return tight * e * rr * n;
+}
+
+fn mb_sd_corner(p: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  if (s < 0.0) { return mb_corner_shape(p, hs, r, 0.0, band); }
+  let d = mb_corner_shape(p, hs, r, s, band);
+  let rr = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
+  if (s >= 1.0 || rr <= 0.0) { return d; }
+  let a = abs(p);
+  return d + (1.0 - s) * (mb_capsule_tail(a.x, a.y, hs.x, hs.y, rr) + mb_capsule_tail(a.y, a.x, hs.y, hs.x, rr));
+}
+
+fn mb_corner_of(p: vec2<f32>, r: vec4<f32>) -> f32 {
+  return select(select(r.z, r.y, p.y < 0.0), select(r.w, r.x, p.y < 0.0), p.x < 0.0);
+}
+
+fn mb_clip_corner(p: vec2<f32>, k: vec2<f32>, inward: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  let R = r * (1.0 + 0.25 * max(s, 0.0));
+  let hv = max(hs, vec2<f32>(R, R));
+  return mb_sd_corner(max(hv - (p - k) * inward, vec2<f32>(0.0, 0.0)), hv, r, s, band);
+}
+
+fn mb_sd_clip(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>, band: f32) -> f32 {
+  let hs = max((c.zw - c.xy) * 0.5, vec2<f32>(0.0, 0.0));
+  let q = abs(p - (c.xy + hs)) - hs;
+  var d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
+  let tl = p - c.xy;
+  let br = c.zw - p;
+  if (r.x > 0.0) {
+    let lx = r.x * select(select(1.75, 1.25, s.x >= 1.0), 1.0, s.x < 0.0);
+    if (tl.x < lx && tl.y < lx) { d = max(d, mb_clip_corner(p, c.xy, vec2<f32>(1.0, 1.0), hs, r.x, s.x, band)); }
+  }
+  if (r.y > 0.0) {
+    let ly = r.y * select(select(1.75, 1.25, s.y >= 1.0), 1.0, s.y < 0.0);
+    if (br.x < ly && tl.y < ly) { d = max(d, mb_clip_corner(p, c.zy, vec2<f32>(-1.0, 1.0), hs, r.y, s.y, band)); }
+  }
+  if (r.z > 0.0) {
+    let lz = r.z * select(select(1.75, 1.25, s.z >= 1.0), 1.0, s.z < 0.0);
+    if (br.x < lz && br.y < lz) { d = max(d, mb_clip_corner(p, c.zw, vec2<f32>(-1.0, -1.0), hs, r.z, s.z, band)); }
+  }
+  if (r.w > 0.0) {
+    let lw = r.w * select(select(1.75, 1.25, s.w >= 1.0), 1.0, s.w < 0.0);
+    if (tl.x < lw && br.y < lw) { d = max(d, mb_clip_corner(p, c.xw, vec2<f32>(1.0, -1.0), hs, r.w, s.w, band)); }
+  }
+  return d;
+}
+
+fn mb_sd_box(p: vec2<f32>, hs: vec2<f32>, r: f32, band: f32) -> f32 {
+  let room = min(hs.x, hs.y);
+  if (r < 0.0) { return mb_sd_corner(p, hs, min(-r, room), -1.0, band); }
+  let rr = min(r, room);
+  return mb_sd_corner(p, hs, rr, mb_smoothness(rr, room), band);
+}
+
+fn clip_cover(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>, sc: f32) -> f32 {
+  let d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / sc);
+  return clamp(0.5 - d * sc, 0.0, 1.0);
+}
+
+fn mb_dither(px: vec2<f32>) -> f32 {
+  let x = u32(i32(floor(px.x)) & 7);
+  let y = u32(i32(floor(px.y)) & 7) ^ x;
+  let m = ((y & 1u) << 5u) | ((x & 1u) << 4u) | ((y & 2u) << 2u) | ((x & 2u) << 1u) | ((y & 4u) >> 1u) | ((x & 4u) >> 2u);
+  return f32(m) / 64.0 - 63.0 / 128.0;
+}
+
+fn mb_erf(x: f32) -> f32 {
+  let s = sign(x);
+  let a = abs(x);
+  var t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+  t = t * t;
+  return s - s / (t * t);
+}
+
+fn mb_shadow_row(x: f32, y: f32, sigma: f32, r: f32, hs: vec2<f32>) -> f32 {
+  let delta = min(hs.y - r - abs(y), 0.0);
+  let curved = hs.x - r + sqrt(max(0.0, r * r - delta * delta));
+  let k = 0.7071067811865476 / sigma;
+  return 0.5 * (mb_erf((x + curved) * k) - mb_erf((x - curved) * k));
+}
+
+fn mb_shadow(p: vec2<f32>, hs: vec2<f32>, r: f32, sigma: f32) -> f32 {
+  let rr = min(abs(r), min(hs.x, hs.y));
+  let lo = clamp(-3.0 * sigma, p.y - hs.y, p.y + hs.y);
+  let hi = clamp(3.0 * sigma, p.y - hs.y, p.y + hs.y);
+  let st = (hi - lo) / 4.0;
+  var y = lo + st * 0.5;
+  var v: f32 = 0.0;
+  for (var i = 0; i < 4; i = i + 1) {
+    let g = exp(-(y * y) / (2.0 * sigma * sigma)) / (2.5066282746310002 * sigma);
+    v = v + mb_shadow_row(p.x, p.y - y, sigma, rr, hs) * g * st;
+    y = y + st;
+  }
+  return v;
+}
+
+fn mb_quad_edge(lp: vec2<f32>, a: vec2<f32>, b: vec2<f32>, aa: i32, sc: f32) -> f32 {
+  let e = b - a;
+  let len = length(e);
+  if (len < 1e-6) { return 1.0; }
+  let d = dot(lp - a, vec2<f32>(e.y, -e.x)) / len;
+  if (aa != 0) { return clamp(0.5 - d * sc, 0.0, 1.0); }
+  return select(0.0, 1.0, d <= 0.0);
+}
+
+fn mb_quad_cover(lp: vec2<f32>, v0: vec2<f32>, v1: vec2<f32>, v2: vec2<f32>, v3: vec2<f32>, mask: i32, sc: f32) -> f32 {
+  var c = mb_quad_edge(lp, v0, v1, mask & 1, sc);
+  c = min(c, mb_quad_edge(lp, v1, v2, mask & 2, sc));
+  c = min(c, mb_quad_edge(lp, v2, v3, mask & 4, sc));
+  c = min(c, mb_quad_edge(lp, v3, v0, mask & 8, sc));
+  return c;
+}
+
+fn notch_cut(d: f32, p: vec2<f32>, r: vec4<f32>, pad: vec4<f32>) -> f32 {
+  if (pad.z <= 0.0) { return d; }
+  let b = pad.z - length(p - vec2<f32>(r.x + r.z * 0.5, r.y + pad.y));
+  let f = max(pad.w, 0.0);
+  let uu = max(vec2<f32>(f + d, f + b), vec2<f32>(0.0));
+  return min(-f, max(d, b)) + length(uu);
+}
+
+fn mb_cbez_dw(q: vec2<f32>, p0: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p3: vec2<f32>, n: i32) -> vec2<f32> {
+  var a = p0;
+  var d2: f32 = 1e20;
+  var w: f32 = 0.0;
+  let inv_n = 1.0 / f32(n);
+  for (var i = 1; i <= 12; i = i + 1) {
+    if (i > n) { break; }
+    let t = f32(i) * inv_n;
+    let m = 1.0 - t;
+    let m2 = m * m;
+    let t2 = t * t;
+    let b = (m2 * m) * p0 + (3.0 * m2 * t) * p1 + (3.0 * m * t2) * p2 + (t2 * t) * p3;
+    let pa = q - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+    let diff = pa - ba * h;
+    d2 = min(d2, dot(diff, diff));
+    if ((a.y > q.y) != (b.y > q.y)) {
+      if (q.x < a.x + (q.y - a.y) * (b.x - a.x) / (b.y - a.y)) { w = 1.0 - w; }
+    }
+    a = b;
+  }
+  return vec2<f32>(d2, w);
+}
+
+fn sd_bubble_shape(p: vec2<f32>, r: vec4<f32>, rad: vec4<f32>, pad_w: f32) -> f32 {
+  if (r.z <= 0.0 || r.w <= 0.0) { return 1e6; }
+  if (pad_w > -0.5) {
+    let hs0 = r.zw * 0.5;
+    return mb_sd_box(p - r.xy - hs0, hs0, mb_corner_of(p - r.xy - hs0, rad), 1e9);
+  }
+  let tail_side = select(-1.0, 1.0, pad_w > -1.5);
+  let w = r.z;
+  let h = r.w;
+  let lp = vec2<f32>(select(r.x + w - p.x, p.x - r.x, tail_side > 0.0), p.y - r.y);
+  let tl = select(rad.y, rad.x, tail_side > 0.0);
+  let tr = select(rad.x, rad.y, tail_side > 0.0);
+  let bl = select(rad.z, rad.w, tail_side > 0.0);
+  let hs = vec2<f32>(w * 0.5, h * 0.5);
+  let c = lp - hs;
+  var r_quad: f32 = 0.0;
+  if (c.x < 0.0 && c.y < 0.0) { r_quad = tl; }
+  else if (c.x >= 0.0 && c.y < 0.0) { r_quad = tr; }
+  else if (c.x < 0.0 && c.y >= 0.0) { r_quad = bl; }
+  let d_smooth = mb_sd_box(c, hs, r_quad, 1e9);
+  let ts = clamp(min(w, h) / 36.0, 0.55, 1.0);
+  let q = (lp - vec2<f32>(w, h)) / ts;
+  if (q.x <= -18.0 && d_smooth > 0.0) { return d_smooth; }
+  if (q.x <= -36.0 || q.y <= -30.0) { return d_smooth; }
+  if (d_smooth <= 0.0 && max(-18.0 - q.x, -11.5 - q.y) * ts >= -d_smooth) { return d_smooth; }
+  let r0 = mb_cbez_dw(q, vec2<f32>(0.0, -11.5), vec2<f32>(0.0, -5.6), vec2<f32>(1.7, -2.2), vec2<f32>(4.45, -1.65), 12);
+  let r1 = mb_cbez_dw(q, vec2<f32>(4.45, -1.65), vec2<f32>(5.48, -1.48), vec2<f32>(5.45, -0.15), vec2<f32>(4.05, 0.0), 6);
+  let r2 = mb_cbez_dw(q, vec2<f32>(4.05, 0.0), vec2<f32>(0.8, 0.0), vec2<f32>(-4.2, -0.8), vec2<f32>(-7.5, -3.5), 10);
+  let r3 = mb_cbez_dw(q, vec2<f32>(-7.5, -3.5), vec2<f32>(-10.5, -1.2), vec2<f32>(-13.8, 0.0), vec2<f32>(-18.0, 0.0), 10);
+  let ud_t = sqrt(min(min(r0.x, r1.x), min(r2.x, r3.x)));
+  if (q.x > -18.0 && q.y > -11.5) {
+    let wsum = i32(r0.y + r1.y + r2.y + r3.y + 0.5);
+    let in_core = (wsum == 1 || wsum == 3);
+    let d_tail = select(ud_t, -ud_t, in_core) * ts;
+    return max(d_tail, max(-lp.y, -lp.x));
+  }
+  if (d_smooth <= 0.0) { return max(d_smooth, -ud_t * ts); }
+  if (q.x > 0.0) { return min(d_smooth, ud_t * ts); }
+  return d_smooth;
+}
+
+fn mb_sd_quad_bezier(pos: vec2<f32>, A: vec2<f32>, B: vec2<f32>, C: vec2<f32>) -> f32 {
+  let a = B - A;
+  let b = A - 2.0 * B + C;
+  let c = a * 2.0;
+  let d = A - pos;
+  let ac = C - A;
+  let bb = dot(b, b);
+  let t_lin = clamp(dot(pos - A, ac) / max(dot(ac, ac), 1e-12), 0.0, 1.0);
+  if (bb <= 1e-10 * max(dot(a, a), 1e-8)) {
+    return length(pos - A - ac * t_lin);
+  }
+  let vl = d + (c + b * t_lin) * t_lin;
+  var bestT = t_lin;
+  var res = dot(vl, vl);
+  let kk = 1.0 / bb;
+  let kx = kk * dot(a, b);
+  let ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
+  let kz = kk * dot(d, a);
+  let p = ky - kx * kx;
+  let p3 = p * p * p;
+  let q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+  let h = q * q + 4.0 * p3;
+  if (h >= 0.0) {
+    let sh = sqrt(h);
+    let x = (vec2<f32>(sh, -sh) - vec2<f32>(q)) * 0.5;
+    let uv = sign(x) * pow(max(abs(x), vec2<f32>(1e-20)), vec2<f32>(1.0 / 3.0));
+    let t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+    let v = d + (c + b * t) * t;
+    let dd = dot(v, v);
+    if (dd < res) { res = dd; bestT = t; }
+  } else {
+    let z = sqrt(-p);
+    let denom = min(p * z * 2.0, -1e-12);
+    let ang = acos(clamp(q / denom, -1.0, 1.0)) / 3.0;
+    let m = cos(ang);
+    let n = sin(ang) * 1.732050808;
+    let t0 = clamp((m + m) * z - kx, 0.0, 1.0);
+    let t1 = clamp((-n - m) * z - kx, 0.0, 1.0);
+    let t2 = clamp((n - m) * z - kx, 0.0, 1.0);
+    let v0 = d + (c + b * t0) * t0;
+    let v1 = d + (c + b * t1) * t1;
+    let v2 = d + (c + b * t2) * t2;
+    let d0 = dot(v0, v0);
+    let d1 = dot(v1, v1);
+    let d2 = dot(v2, v2);
+    if (d0 < res) { res = d0; bestT = t0; }
+    if (d1 < res) { res = d1; bestT = t1; }
+    if (d2 < res) { res = d2; bestT = t2; }
+  }
+  for (var ni = 0; ni < 2; ni = ni + 1) {
+    let vn = d + (c + b * bestT) * bestT;
+    let dp = c + 2.0 * b * bestT;
+    let fp = dot(dp, dp) + 2.0 * dot(vn, b);
+    if (fp > 1e-12) {
+      let nt = clamp(bestT - dot(vn, dp) / fp, 0.0, 1.0);
+      let nv = d + (c + b * nt) * nt;
+      let nd = dot(nv, nv);
+      if (nd < res) { res = nd; bestT = nt; } else { break; }
+    } else { break; }
+  }
+  return sqrt(res);
+}
+
+fn mb_cr(x_in: f32) -> f32 {
+  let x = abs(x_in);
+  if (x >= 2.0) { return 0.0; }
+  if (x < 1.0) { return (1.5 * x - 2.5) * x * x + 1.0; }
+  return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+}
+
+struct Cr5 {
+  u: array<f32, 5>,
+  w: array<f32, 5>,
+};
+
+fn mb_cr5(tc: f32, inv_sz: f32, s: f32) -> Cr5 {
+  let c = floor(tc);
+  let f = tc - c;
+  let inv_s = 1.0 / s;
+  let k0 = mb_cr((-3.0 - f) * inv_s);
+  let k1 = mb_cr((-2.0 - f) * inv_s);
+  let k2 = mb_cr((-1.0 - f) * inv_s);
+  let k3 = mb_cr(( 0.0 - f) * inv_s);
+  let k4 = mb_cr(( 1.0 - f) * inv_s);
+  let k5 = mb_cr(( 2.0 - f) * inv_s);
+  let k6 = mb_cr(( 3.0 - f) * inv_s);
+  let k7 = mb_cr(( 4.0 - f) * inv_s);
+  let wA = k0 + k1;
+  let wC = k3 + k4;
+  let wE = k6 + k7;
+  let sum = wA + k2 + wC + k5 + wE;
+  let norm = select(1.0, 1.0 / sum, sum > 1e-6);
+  var out: Cr5;
+  out.u[0] = (c - 2.5 + select(0.0, k1 / wA, wA < -1e-6)) * inv_sz;
+  out.u[1] = (c - 0.5) * inv_sz;
+  out.u[2] = (c + 0.5 + select(0.0, k4 / wC, wC >  1e-6)) * inv_sz;
+  out.u[3] = (c + 2.5) * inv_sz;
+  out.u[4] = (c + 3.5 + select(0.0, k7 / wE, wE < -1e-6)) * inv_sz;
+  out.w[0] = wA * norm;
+  out.w[1] = k2 * norm;
+  out.w[2] = wC * norm;
+  out.w[3] = k5 * norm;
+  out.w[4] = wE * norm;
+  return out;
+}
+
+fn mb_sample_pic(uv: vec2<f32>, dudx: vec2<f32>, dudy: vec2<f32>) -> vec4<f32> {
+  let sz = vec2<f32>(textureDimensions(u_img, 0));
+  let rate = vec2<f32>(length(dudx * sz), length(dudy * sz));
+  if (max(abs(rate.x - 1.0), abs(rate.y - 1.0)) < 0.005) {
+    return textureSampleLevel(u_img, s_img, uv, 0.0);
+  }
+  if (max(rate.x, rate.y) <= 1.005) {
+    let pos = uv * sz - vec2<f32>(0.5);
+    let tc = floor(pos);
+    let f = pos - tc;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = -0.5 * f3 + f2 - 0.5 * f;
+    let w1 =  1.5 * f3 - 2.5 * f2 + vec2<f32>(1.0);
+    let w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
+    let w3 =  0.5 * f3 - 0.5 * f2;
+    let w12 = w1 + w2;
+    let t0 = (tc - vec2<f32>(0.5)) / sz;
+    let t12 = (tc + vec2<f32>(0.5) + w2 / w12) / sz;
+    let t3 = (tc + vec2<f32>(2.5)) / sz;
+    var c =
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t0.y),  0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t0.y),  0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t0.y),  0.0) * w3.x)  * w0.y +
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t12.y), 0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t12.y), 0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t12.y), 0.0) * w3.x)  * w12.y +
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t3.y),  0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t3.y),  0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t3.y),  0.0) * w3.x)  * w3.y;
+    let ca = clamp(c.a, 0.0, 1.0);
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(ca)), ca);
+  }
+  let rmin = min(rate.x, rate.y);
+  let mips = max(u.img_mips, 1);
+  let L = select(0, min(i32(max(0.0, ceil(log2(rmin)) - 1.0)), mips - 1), mips > 1 && rmin > 2.0);
+  let msz = vec2<f32>(textureDimensions(u_img, L));
+  let s = vec2<f32>(length(dudx * msz), length(dudy * msz));
+  if (max(s.x, s.y) > 2.05) {
+    return textureSampleGrad(u_img, s_img, uv, dudx, dudy);
+  }
+  let cx = mb_cr5(uv.x * msz.x - 0.5, 1.0 / msz.x, max(s.x, 1.0));
+  let cy = mb_cr5(uv.y * msz.y - 0.5, 1.0 / msz.y, max(s.y, 1.0));
+  var c = vec4<f32>(0.0);
+  let lv = f32(L);
+  for (var j = 0; j < 5; j = j + 1) {
+    var row = vec4<f32>(0.0);
+    for (var i = 0; i < 5; i = i + 1) {
+      row = row + textureSampleLevel(u_img, s_img, vec2<f32>(cx.u[i], cy.u[j]), lv) * cx.w[i];
+    }
+    c = c + row * cy.w[j];
+  }
+  let ca = clamp(c.a, 0.0, 1.0);
+  return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(ca)), ca);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  // Compute derivatives in uniform control flow before any discard.
+  let d_lp_dx = dpdx(in.v_ramp.xy);
+  let d_lp_dy = dpdy(in.v_ramp.xy);
+  var ld17: f32 = 0.0;
+  var fw17: f32 = 1e-4;
+  if (ONE_KIND == 17) {
+    let lp17 = in.v_ramp.xy;
+    let sz17 = max(in.v_packed.zw, vec2<f32>(1e-6));
+    let lhs17 = sz17 * 0.5;
+    let lq17 = lp17 - lhs17;
+    let r4_17 = select(vec4<f32>(in.v_packed.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
+    let kband17 = select(1e9, in.v_pad.z, in.v_pad.z > 0.0);
+    ld17 = mb_sd_box(lq17, lhs17, mb_corner_of(lq17, r4_17), kband17);
+    fw17 = max(length(vec2<f32>(dpdx(ld17), dpdy(ld17))), 1e-4);
+  }
+
+  var v_p = in.v_packed;
+  let fade_mask = floor(in.v_packed.y / 32.0);
+  v_p.y = v_p.y - fade_mask * 32.0;
+  let sm0 = unpack2x16snorm(in.v_rs_ors.x);
+  let sm1 = unpack2x16snorm(in.v_rs_ors.y);
+  let sm2 = unpack2x16snorm(in.v_rs_ors.z);
+  let sm3 = unpack2x16snorm(in.v_rs_ors.w);
+  let v_rs = vec4<f32>(sm0.x, sm1.x, sm2.x, sm3.x);
+  let v_ors = vec4<f32>(sm0.y, sm1.y, sm2.y, sm3.y);
+
+  let at_p = in.pos.xy / u.scale + u.origin;
+  var p = at_p;
+  var cp = at_p;
+  var dpdx_p = vec2<f32>(1.0 / u.scale, 0.0);
+  var dpdy_p = vec2<f32>(0.0, 1.0 / u.scale);
+  let rl = dot(in.v_rot.xy, in.v_rot.xy);
+  if (rl > 0.5) {
+    let cs = select(in.v_rot.xy, in.v_rot.xy * 0.5, rl > 2.0);
+    let d = at_p - in.v_rot.zw;
+    p = in.v_rot.zw + vec2<f32>(cs.x * d.x + cs.y * d.y, -cs.y * d.x + cs.x * d.y);
+    cp = select(p, at_p, rl > 2.0);
+    dpdx_p = vec2<f32>(cs.x, -cs.y) / u.scale;
+    dpdy_p = vec2<f32>(cs.y, cs.x) / u.scale;
+  }
+
+  if (cp.x < in.v_clip.x || cp.y < in.v_clip.y || cp.x > in.v_clip.z || cp.y > in.v_clip.w) {
+    discard;
+  }
+  var cover: f32 = 1.0;
+  if (max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0) {
+    cover = clip_cover(cp, in.v_rclip, in.v_rc, v_rs, u.scale);
+    if (cover <= 0.0) { discard; }
+  }
+  let orc_pos = max(max(in.v_orc.x, in.v_orc.y), max(in.v_orc.z, in.v_orc.w)) > 0.0;
+  let orc_neg = !orc_pos && (min(min(in.v_orc.x, in.v_orc.y), min(in.v_orc.z, in.v_orc.w)) < 0.0);
+  if (orc_pos || orc_neg) {
+    let oc = clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale);
+    cover = cover * select(1.0 - oc, oc, orc_pos);
+    if (cover <= 0.0) { discard; }
+  }
+
+  let kind = select(i32(floor(v_p.y + 0.5)), ONE_KIND, ONE_KIND >= 0);
+  if (kind != 17) {
+    var ramp = clamp(in.v_ramp, vec4<f32>(0.0), vec4<f32>(1.0));
+    let fm = i32(fade_mask);
+    let eased = vec4<bool>((fm & 1) != 0, (fm & 2) != 0, (fm & 4) != 0, (fm & 8) != 0);
+    var in_smooth = false;
+    if (any(eased)) {
+      in_smooth = any(select(vec4<f32>(1.0), ramp, eased) < vec4<f32>(1.0));
+      let rq = vec4<f32>(1.0) - ramp;
+      ramp = select(ramp, vec4<f32>(1.0) - rq * rq * rq * (vec4<f32>(4.0) - 3.0 * rq), eased);
+    }
+    var fade_r = ramp.x * ramp.y * ramp.z * ramp.w;
+    if (fade_r <= 0.0) { discard; }
+    let dk = i32(floor(v_p.y + 0.5));
+    if (in_smooth && (dk == 0 || dk == 4)) {
+      let px = at_p * u.scale;
+      let guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);
+      fade_r = fade_r + mb_dither(px + floor(px.yx * 0.5)) * guard;
+    }
+    cover = cover * fade_r;
+    if (cover <= 0.0) { discard; }
+  }
+
+  let col = in.v_color;
+  var o = vec4<f32>(0.0);
+
+  if (kind == 9) {
+    let hh = in.v_rect.zw * 0.5;
+    let hq = p - in.v_rect.xy - hh;
+    let a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, in.v_rr), 1.0 + 2.0 / u.scale) * u.scale, 0.0, 1.0);
+    if (a <= 0.0) { discard; }
+    o = vec4<f32>(0.0, 0.0, 0.0, a);
+    return o * cover;
+  }
+
+  if (kind == 18) {
+    let lp = p - in.v_rect.xy;
+    let a = mb_quad_cover(lp, in.v_c2.xy * in.v_rect.zw, in.v_c2.zw * in.v_rect.zw, in.v_rr.xy * in.v_rect.zw, in.v_rr.zw * in.v_rect.zw, i32(floor(v_p.x + 0.5)), u.scale);
+    o = vec4<f32>(col.rgb, 1.0) * (col.a * a);
+    return o * cover;
+  }
+
+  if (kind == 10) {
+    let lp = p - in.v_rect.xy;
+    var d: f32 = 0.0;
+    if (v_p.z > 0.5) {
+      let s = max(max(in.v_rect.z, in.v_rect.w), 1.0);
+      let sz = in.v_rect.zw / s;
+      d = mb_sd_quad_bezier(lp / s, in.v_c2.xy * sz, in.v_rr.xy * sz, in.v_c2.zw * sz) * s - v_p.x;
+    } else {
+      let a = in.v_c2.xy * in.v_rect.zw;
+      let c = in.v_c2.zw * in.v_rect.zw;
+      let ab = c - a;
+      let h = clamp(dot(lp - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
+      d = length(lp - a - ab * h) - v_p.x;
+    }
+    o = vec4<f32>(col.rgb, 1.0) * (col.a * clamp(0.5 - d * u.scale, 0.0, 1.0));
+    return o * cover;
+  }
+
+  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
+    let off = abs(in.v_rect.zw * u.scale - in.v_c2.zw);
+    let r0 = in.v_rect.xy * u.scale;
+    let r0i = floor(r0 + vec2<f32>(0.5));
+    let exact = (v_p.x == 0.0) && (max(off.x, off.y) <= 0.05) && (max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05);
+    let tex = select((p - in.v_rect.xy) / in.v_rect.zw * in.v_c2.zw, floor(p * u.scale - r0i) + vec2<f32>(0.5), exact);
+    let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
+    let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
+    let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
+    let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
+    if (kind == 1 && i32(floor(v_p.y + 0.5)) == 1 && v_p.w > 0.5) {
+      let gt = clamp((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), 0.0, 1.0);
+      let c0 = vec4<f32>(col.rgb * col.a, col.a);
+      let c1 = vec4<f32>(in.v_rr.rgb * in.v_rr.a, in.v_rr.a);
+      o = mix(c0, c1, gt) * t.a;
+      return o * cover;
+    }
+    if ((kind == 11 || i32(floor(v_p.y + 0.5)) == 11) && in.v_pad.w == 0.0 && (in.v_pad.y != 0.0 || in.v_pad.z != 0.0)) {
+      let guv = (p - in.v_rect.xy) / max(in.v_rect.zw, vec2<f32>(1e-6));
+      let gt = clamp(in.v_pad.x + guv.x * in.v_pad.y + guv.y * in.v_pad.z, 0.0, 1.0);
+      let c0 = vec4<f32>(col.rgb * col.a, col.a);
+      let c1 = vec4<f32>(in.v_rr.rgb * in.v_rr.a, in.v_rr.a);
+      var gf = mix(c0, c1, gt);
+      let gfrgb = clamp(gf.rgb + vec3<f32>(mb_dither(p * u.scale) * gf.a / 255.0), vec3<f32>(0.0), vec3<f32>(gf.a));
+      o = vec4<f32>(gfrgb, gf.a) * t.a;
+      return o * cover;
+    }
+    o = select(t * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 7 || kind == 11);
+    return o * cover;
+  }
+
+  if (kind == 17) {
+    let lp = in.v_ramp.xy;
+    let sz = max(v_p.zw, vec2<f32>(1e-6));
+    let edge = clamp(0.5 - ld17 / fw17, 0.0, 1.0);
+    let uv = in.v_c2.xy + clamp(lp / sz, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
+    let dudx = (d_lp_dx / sz) * in.v_c2.zw;
+    let dudy = (d_lp_dy / sz) * in.v_c2.zw;
+    var pic = textureSampleGrad(u_img, s_img, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
+    pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
+    o = pic * (col.a * edge);
+    return o * cover;
+  }
+
+  let hs = in.v_rect.zw * 0.5;
+  let c = in.v_rect.xy + hs;
+  let band = 1.0 + 2.0 / u.scale + select(max(v_p.z, 0.0), max(v_p.w, 0.5), kind == 2);
+  let rad = mb_corner_of(p - c, in.v_rr);
+  var d = mb_sd_box(p - c, hs, rad, band);
+
+  let tail_05 = (kind == 0) && (in.v_pad.w < -0.5) && (in.v_pad.w > -2.5) && (in.v_pad.y == 0.0) && (in.v_pad.z == 0.0);
+  if (tail_05) {
+    let s_rr0 = select(vec4<f32>(v_p.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
+    d = sd_bubble_shape(p, in.v_rect, s_rr0, in.v_pad.w);
+  } else if (kind == 0 && in.v_pad.w >= 0.0) {
+    d = notch_cut(d, p, in.v_rect, in.v_pad);
+  }
+
+  if (kind == 4) {
+    let uv = in.v_c2.xy + clamp((p - in.v_rect.xy) / in.v_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
+    let inv_rect = vec2<f32>(1.0) / max(in.v_rect.zw, vec2<f32>(1e-6));
+    let dudx = dpdx_p * inv_rect * in.v_c2.zw;
+    let dudy = dpdy_p * inv_rect * in.v_c2.zw;
+    var pic = mb_sample_pic(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
+    var edge = clamp(0.5 - d * u.scale, 0.0, 1.0);
+    if (in.v_pad.z > 0.5) {
+      let size = in.v_rect.zw / in.v_c2.zw;
+      let lo = in.v_rect.xy - in.v_c2.xy * size;
+      let hi = lo + size;
+      var a = lo - p;
+      var b = p - hi;
+      if (in.v_c2.x >= 0.0) { a.x = -1e9; }
+      if (in.v_c2.y >= 0.0) { a.y = -1e9; }
+      if (in.v_c2.x + in.v_c2.z <= 1.0) { b.x = -1e9; }
+      if (in.v_c2.y + in.v_c2.w <= 1.0) { b.y = -1e9; }
+      let q = max(a, b);
+      let pd = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+      pic = pic * (in.v_pad.w * clamp(0.5 - pd * u.scale, 0.0, 1.0));
+      pic = pic + vec4<f32>(col.rgb * in.v_pad.y, in.v_pad.y) * (1.0 - pic.a);
+      if (in.v_pad.x < 0.5 && max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) <= 0.0 &&
+          max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0 &&
+          all(in.v_clip.xy >= in.v_rect.xy) && all(in.v_clip.zw <= in.v_rect.xy + in.v_rect.zw)) {
+        edge = 1.0;
+      }
+    } else if (in.v_pad.z < -0.5) {
+      pic = vec4<f32>(col.rgb * pic.a, pic.a);
+    } else if (v_p.z > 0.0) {
+      let inner = clamp(0.5 - (d + v_p.z) * u.scale, 0.0, 1.0);
+      let bc = vec4<f32>(col.rgb, 1.0) * in.v_pad.y;
+      pic = mix(bc + pic * (1.0 - bc.a), pic, inner);
+    } else {
+      pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
+    }
+    o = pic * (col.a * edge);
+    return o * cover;
+  }
+
+  if (kind == 2) {
+    if (in.v_c2.x < -0.5) {
+      let q = p - c - in.v_c2.yz;
+      let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
+      let r0 = mb_corner_of(q, in.v_rr);
+      let hr_abs = max(abs(r0) - in.v_c2.w, 0.0);
+      let hr = select(hr_abs, -hr_abs, r0 < 0.0);
+      let inb = clamp(0.5 - d * u.scale, 0.0, 1.0);
+      let sa = select(
+        max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0),
+        inb * (1.0 - mb_shadow(q, hh, hr, v_p.w)),
+        v_p.w > 0.0
+      );
+      o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
+      return o * cover;
+    }
+    var a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));
+    if (in.v_c2.x > 0.5) {
+      let q = p - c + vec2<f32>(0.0, in.v_c2.y);
+      let db = mb_sd_box(q, hs, mb_corner_of(q, in.v_rr), band);
+      a = a * clamp(0.5 + db * u.scale, 0.0, 1.0);
+    }
+    o = vec4<f32>(col.rgb, 1.0) * (col.a * a);
+    return o * cover;
+  }
+
+  let a = clamp(0.5 - d * u.scale, 0.0, 1.0);
+  if (kind == 16 && i32(floor(v_p.y + 0.5)) == 16) {
+    let gd = in.v_pad.yz / max(length(in.v_pad.yz), 1e-6);
+    let gt = clamp(dot(p - c, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+    let gf = mix(vec4<f32>(col.rgb, 1.0) * col.a, vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a, gt);
+    let gfrgb = clamp(gf.rgb + vec3<f32>(mb_dither(p * u.scale) * gf.a / 255.0), vec3<f32>(0.0), vec3<f32>(gf.a));
+    o = vec4<f32>(gfrgb, gf.a) * a;
+    return o * cover;
+  }
+
+  var fill = vec4<f32>(col.rgb, 1.0) * col.a;
+  if (v_p.z > 0.0) {
+    let inner = clamp(0.5 - (d + v_p.z) * u.scale, 0.0, 1.0);
+    if (in.v_c2.a < 0.0) {
+      let ra = min(-in.v_c2.a, 1.0);
+      let denom = 1.0 - a * (1.0 - inner) * cover * ra;
+      if (col.a > 0.0 && denom > 1e-4 && cover > 1e-4) {
+        o = fill * min((a * inner) / denom, 1.0 / cover);
+      } else {
+        o = vec4<f32>(0.0);
+      }
+      return o * cover;
+    }
+    let bc = vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a;
+    fill = mix(bc, fill, inner);
+  }
+  o = fill * a;
+  return o * cover;
+}
+`;
+
+  function wgpuCheckLimits(lim) {
+    if (!lim) return false;
+    const maxTex2dLim = lim.maxTextureDimension2D || 0;
+    const maxLayersLim = lim.maxTextureArrayLayers || 0;
+    const maxStorageLim = lim.maxStorageBufferBindingSize || 0;
+    const maxUniformLim = lim.maxUniformBufferBindingSize || 0;
+    const maxBufLim = lim.maxBufferSize || 0;
+    return maxTex2dLim >= 4096 && maxLayersLim >= 2 && maxStorageLim >= 65536 && maxUniformLim >= 64 && maxBufLim >= 262144;
+  }
+
+  function wgpuReserveImageBudget(im, needBytes) {
+    if (im && im.cpuPixelsOwned && im.cpuPixels) {
+      cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - im.cpuPixels.byteLength);
+      im.cpuPixels = null;
+      im.cpuPixelsOwned = false;
+    }
+    if (cpuImagePixelsBytes + needBytes <= CPU_IMAGE_PIXELS_BUDGET) {
+      cpuImagePixelsBytes += needBytes;
+      return 'ok';
+    }
+    // Never evict cpuPixels from live ready images; fall back to WebGL2 (FBO readback) so all images stay readable.
+    if (im) {
+      im.state = 0;
+      im.lostRecoverable = true;
+    }
+    if (!fallbackLocked && !stopped && activeBackendKind === 'webgpu') {
+      inWin(0, () => fallbackToWebGL2('wgpu-image-pixels-budget', true));
+      return 'fallback';
+    }
+    return 'fail';
+  }
+
+  function cancelWgpuPreprobe() {
+    if (!wgpuPreprobe) return;
+    const tok = wgpuPreprobe;
+    wgpuPreprobe = null;
+    tok.cancelled = true;
+    if (tok.timer) {
+      clearTimeout(tok.timer);
+      tok.timer = 0;
+    }
+    if (tok.device) {
+      const dev = tok.device;
+      tok.device = null;
+      try { dev.__invarDestroyed = true; dev.destroy(); } catch {}
+    }
+    if (tok.cancelResolve) {
+      const fn = tok.cancelResolve;
+      tok.cancelResolve = null;
+      fn({ ok: false, reason: 'wgpu-cancelled' });
+    }
+  }
+
+  function startWgpuPreprobe() {
+    if (wgpuPreprobe || fallbackLocked || stopped) return wgpuPreprobe;
+    if (typeof navigator === 'undefined' || !navigator.gpu || typeof navigator.gpu.requestAdapter !== 'function') {
+      return null;
+    }
+    const rawTo = Number(H.env('MBUI_WEBGPU_TIMEOUT_MS'));
+    const timeoutMs = Number.isFinite(rawTo) && rawTo > 0 ? rawTo : 3000;
+    let cancelResolve = null;
+    const cancelPromise = new Promise((resolve) => { cancelResolve = resolve; });
+    const token = { cancelled: false, timedOut: false, timer: 0, device: null, promise: null, cancelResolve };
+    const cleanupLate = (dev) => {
+      if (!dev) return;
+      try { dev.__invarDestroyed = true; dev.destroy(); } catch {}
+    };
+    const corePromise = (async () => {
+      let adapter = null;
+      try {
+        adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      } catch (e) {
+        return { ok: false, reason: 'wgpu-adapter-error' };
+      }
+      if (token.cancelled || token.timedOut || stopped) return { ok: false, reason: 'wgpu-cancelled' };
+      if (!adapter) {
+        try {
+          adapter = await navigator.gpu.requestAdapter({});
+        } catch (e) {
+          return { ok: false, reason: 'wgpu-adapter-error' };
+        }
+      }
+      if (token.cancelled || token.timedOut || stopped) return { ok: false, reason: 'wgpu-cancelled' };
+      if (!adapter) return { ok: false, reason: 'wgpu-no-adapter' };
+      if (adapter.limits && !wgpuCheckLimits(adapter.limits)) {
+        return { ok: false, reason: 'wgpu-limits-insufficient' };
+      }
+      let device = null;
+      try {
+        device = await adapter.requestDevice();
+      } catch (e) {
+        return { ok: false, reason: 'wgpu-device-error' };
+      }
+      if (token.cancelled || token.timedOut || stopped) {
+        cleanupLate(device);
+        return { ok: false, reason: 'wgpu-cancelled' };
+      }
+      if (!device) return { ok: false, reason: 'wgpu-no-device' };
+      token.device = device;
+      if (device.limits && !wgpuCheckLimits(device.limits)) {
+        token.device = null;
+        cleanupLate(device);
+        return { ok: false, reason: 'wgpu-device-limits-insufficient' };
+      }
+      if (typeof device.addEventListener === 'function') {
+        device.addEventListener('uncapturederror', (ev) => {
+          const msg = ev && ev.error ? String(ev.error.message || ev.error) : 'uncaptured WebGPU error';
+          H.log('invar webgpu uncapturederror: ' + msg);
+        });
+      }
+      let coreMod = null, mipMod = null;
+      try {
+        coreMod = device.createShaderModule({ label: 'invar-core', code: WGPU_CORE_WGSL });
+        if (coreMod && typeof coreMod.getCompilationInfo === 'function') {
+          const info = await coreMod.getCompilationInfo();
+          if (info && Array.isArray(info.messages) && info.messages.some((m) => m && m.type === 'error')) {
+            token.device = null;
+            cleanupLate(device);
+            return { ok: false, reason: 'wgpu-shader-compile-error' };
+          }
+        }
+        mipMod = device.createShaderModule({ label: 'invar-mip', code: WGPU_MIP_WGSL });
+        if (mipMod && typeof mipMod.getCompilationInfo === 'function') {
+          const info2 = await mipMod.getCompilationInfo();
+          if (info2 && Array.isArray(info2.messages) && info2.messages.some((m) => m && m.type === 'error')) {
+            token.device = null;
+            cleanupLate(device);
+            return { ok: false, reason: 'wgpu-mip-shader-compile-error' };
+          }
+        }
+      } catch (e) {
+        token.device = null;
+        cleanupLate(device);
+        return { ok: false, reason: 'wgpu-shader-compile-error' };
+      }
+      if (token.cancelled || token.timedOut || stopped) {
+        token.device = null;
+        cleanupLate(device);
+        return { ok: false, reason: 'wgpu-cancelled' };
+      }
+      const surfFmt = typeof navigator.gpu.getPreferredCanvasFormat === 'function'
+        ? navigator.gpu.getPreferredCanvasFormat()
+        : 'bgra8unorm';
+      return { ok: true, adapter, device, coreMod, mipMod, surfFmt };
+    })();
+
+    const timeoutPromise = new Promise((resolve) => {
+      token.timer = setTimeout(() => {
+        token.timedOut = true;
+        token.timer = 0;
+        if (token.device) {
+          const d = token.device;
+          token.device = null;
+          cleanupLate(d);
+        }
+        resolve({ ok: false, reason: 'wgpu-timeout' });
+      }, timeoutMs);
+    });
+
+    token.promise = Promise.race([corePromise, timeoutPromise, cancelPromise]).then((res) => {
+      if (token.timer) {
+        clearTimeout(token.timer);
+        token.timer = 0;
+      }
+      token.cancelResolve = null;
+      return res;
+    });
+    // Attach rejection handler immediately to prevent unhandled rejections.
+    token.promise.catch(() => {});
+    wgpuPreprobe = token;
+    return token;
+  }
+
+  function destroyWgpuWin(ww) {
+    if (!ww) return;
+    if (ww.cv && ww.cv.tex) { try { ww.cv.tex.destroy(); } catch {} }
+    if (ww.cv2 && ww.cv2.tex) { try { ww.cv2.tex.destroy(); } catch {} }
+    if (ww.ctx && typeof ww.ctx.unconfigure === 'function') {
+      try { ww.ctx.unconfigure(); } catch {}
+    }
+    ww.cv = null;
+    ww.cv2 = null;
+    ww.cvOk = false;
+    ww.ctx = null;
+  }
+
+  function drainWgpuPipelineQueue(st) {
+    if (!st) return;
+    if (st.pipelineJobs) {
+      for (const job of st.pipelineJobs.values()) {
+        job.finished = true;
+        if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+      }
+      st.pipelineJobs.clear();
+    }
+    while (st.pipelineQueue && st.pipelineQueue.length > 0) {
+      const job = st.pipelineQueue.shift();
+      job.finished = true;
+      if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+      try { job.resolve(null); } catch {}
+    }
+    if (st.pipelineWaiters) {
+      for (const fn of [...st.pipelineWaiters]) {
+        try { fn(null); } catch {}
+      }
+      st.pipelineWaiters.clear();
+    }
+    if (st.pipelinePromises) st.pipelinePromises.clear();
+    st.pipelineInFlight = 0;
+    wgpuPipelinesPending = 0;
+    wgpuFramePipelinesPending = 0;
+  }
+
+  function destroyWgpuDevice() {
+    const st = wgpuState;
+    wgpuState = null;
+    if (st) {
+      st.lost = true;
+      drainWgpuPipelineQueue(st);
+    } else {
+      wgpuPipelinesPending = 0;
+      wgpuFramePipelinesPending = 0;
+    }
+    destroyWgpuWin(wgpuWin);
+    wgpuWin = null;
+    for (let i = 0; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (s && s.wgpuWin) {
+        destroyWgpuWin(s.wgpuWin);
+        s.wgpuWin = null;
+      }
+    }
+    for (const L of layers.values()) {
+      if (L && L.wgpuTex) { try { L.wgpuTex.destroy(); } catch {} L.wgpuTex = null; L.wgpuView = null; }
+    }
+    for (const im of images.values()) {
+      if (im && im.wgpuTex) { try { im.wgpuTex.destroy(); } catch {} im.wgpuTex = null; im.wgpuView = null; }
+    }
+    for (const s of streams.values()) {
+      if (s && s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} s.wgpuTex = null; s.wgpuView = null; }
+    }
+    if (!st) return;
+    st.lost = true;
+    try { if (st.atlasTex) st.atlasTex.destroy(); } catch {}
+    try { if (st.standTex) st.standTex.destroy(); } catch {}
+    try { if (st.instBuf) st.instBuf.destroy(); } catch {}
+    try { if (st.uboBuf) st.uboBuf.destroy(); } catch {}
+    if (st.device) {
+      try { st.device.__invarDestroyed = true; st.device.destroy(); } catch {}
+    }
+  }
+
+  function extractPremulBitmapPixels(bmp) {
+    try {
+      const w = bmp.width | 0, h = bmp.height | 0;
+      if (!(w > 0 && h > 0)) return null;
+      const c = typeof OffscreenCanvas !== 'undefined'
+        ? new OffscreenCanvas(w, h)
+        : document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx2 = c.getContext('2d');
+      if (!ctx2) return null;
+      ctx2.drawImage(bmp, 0, 0);
+      const idata = ctx2.getImageData(0, 0, w, h);
+      const src = idata.data;
+      const out = new Uint8Array(w * h * 4);
+      for (let i = 0; i < out.length; i += 4) {
+        const a = src[i + 3];
+        if (a === 255) {
+          out[i] = src[i]; out[i + 1] = src[i + 1]; out[i + 2] = src[i + 2]; out[i + 3] = 255;
+        } else if (a === 0) {
+          out[i] = 0; out[i + 1] = 0; out[i + 2] = 0; out[i + 3] = 0;
+        } else {
+          out[i] = ((src[i] * a + 127) / 255) | 0;
+          out[i + 1] = ((src[i + 1] * a + 127) / 255) | 0;
+          out[i + 2] = ((src[i + 2] * a + 127) / 255) | 0;
+          out[i + 3] = a;
+        }
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  function wgpuGenerateMipmaps(tex, w, h, mips) {
+    const st = wgpuState;
+    if (!st || st.lost || mips <= 1 || !st.mipPipeline) return;
+    const enc = st.device.createCommandEncoder();
+    for (let level = 1; level < mips; level++) {
+      const srcView = tex.createView({ baseMipLevel: level - 1, mipLevelCount: 1 });
+      const dstView = tex.createView({ baseMipLevel: level, mipLevelCount: 1 });
+      const bg = st.device.createBindGroup({
+        layout: st.mipBgl,
+        entries: [
+          { binding: 0, resource: srcView },
+          { binding: 1, resource: st.linearClamp },
+        ],
+      });
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: dstView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+      });
+      pass.setPipeline(st.mipPipeline);
+      pass.setBindGroup(0, bg);
+      pass.draw(3, 1, 0, 0);
+      pass.end();
+    }
+    st.queue.submit([enc.finish()]);
+  }
+
+  function wgpuUploadRgbaTexture(w, h, px) {
+    const st = wgpuState;
+    if (!st || st.lost || !(w > 0 && h > 0)) return null;
+    const mips = mipCount(w, h);
+    try {
+      const tex = st.device.createTexture({
+        size: [w, h, 1],
+        mipLevelCount: mips,
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
+      });
+      st.queue.writeTexture(
+        { texture: tex, mipLevel: 0 },
+        px,
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        [w, h, 1]
+      );
+      if (mips > 1) wgpuGenerateMipmaps(tex, w, h, mips);
+      return { tex, view: tex.createView(), w, h, mips };
+    } catch {
+      return null;
+    }
+  }
+
+  function wgpuUploadBitmapTexture(bmp) {
+    const st = wgpuState;
+    if (!st || st.lost || !bmp) return null;
+    const w = bmp.width | 0, h = bmp.height | 0;
+    if (!(w > 0 && h > 0)) return null;
+    const mips = mipCount(w, h);
+    try {
+      const tex = st.device.createTexture({
+        size: [w, h, 1],
+        mipLevelCount: mips,
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
+      });
+      st.queue.copyExternalImageToTexture(
+        { source: bmp },
+        { texture: tex, premultipliedAlpha: true },
+        [w, h]
+      );
+      if (mips > 1) wgpuGenerateMipmaps(tex, w, h, mips);
+      return { tex, view: tex.createView(), w, h, mips };
+    } catch {
+      return null;
+    }
+  }
+
+  function wgpuUploadStream(s) {
+    const st = wgpuState;
+    if (!st || st.lost || !s || !s.shown) return;
+    const src = s.shown;
+    const w = (src.displayWidth || src.codedWidth || src.width || 0) | 0;
+    const h = (src.displayHeight || src.codedHeight || src.height || 0) | 0;
+    if (!(w > 0 && h > 0)) return;
+    if (!s.wgpuTex || s.wgpuW !== w || s.wgpuH !== h) {
+      if (s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} }
+      s.wgpuTex = st.device.createTexture({
+        size: [w, h, 1],
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
+      });
+      s.wgpuView = s.wgpuTex.createView();
+      s.wgpuW = w;
+      s.wgpuH = h;
+    }
+    try {
+      st.queue.copyExternalImageToTexture(
+        { source: src },
+        { texture: s.wgpuTex, premultipliedAlpha: true },
+        [w, h]
+      );
+    } catch {}
+  }
+
+  function wgpuPutGlyph(x, y, img) {
+    const st = wgpuState;
+    if (!st || st.lost || !st.atlasTex || !img) return false;
+    const page = Math.floor(y / ATLAS);
+    const pw = img.width | 0, ph = img.height | 0;
+    if (page < 0 || page >= atlasPagesN || !(pw > 0 && ph > 0)) return false;
+    const src = img.data;
+    const buf = new Uint8Array(pw * ph * 4);
+    for (let i = 0; i < buf.length; i += 4) {
+      const a = src[i + 3];
+      if (a === 255) {
+        buf[i] = src[i]; buf[i + 1] = src[i + 1]; buf[i + 2] = src[i + 2]; buf[i + 3] = 255;
+      } else if (a > 0) {
+        buf[i] = ((src[i] * a + 127) / 255) | 0;
+        buf[i + 1] = ((src[i + 1] * a + 127) / 255) | 0;
+        buf[i + 2] = ((src[i + 2] * a + 127) / 255) | 0;
+        buf[i + 3] = a;
+      }
+    }
+    try {
+      st.queue.writeTexture(
+        { texture: st.atlasTex, origin: [x, y - page * ATLAS, page] },
+        buf,
+        { bytesPerRow: pw * 4, rowsPerImage: ph },
+        [pw, ph, 1]
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function wgpuAtlasPut(x, y, w, h, rgba) {
+    const st = wgpuState;
+    if (!st || st.lost || !st.atlasTex) return false;
+    const page = Math.floor(y / ATLAS);
+    try {
+      st.queue.writeTexture(
+        { texture: st.atlasTex, origin: [x, y - page * ATLAS, page] },
+        rgba,
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        [w, h, 1]
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function wgpuAtlasResizePages(n) {
+    const st = wgpuState;
+    if (!st || st.lost) return false;
+    const keep = Math.min(n, atlasPagesN);
+    try {
+      const next = st.device.createTexture({
+        size: [ATLAS, ATLAS, Math.max(1, n)],
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
+      });
+      if (st.atlasTex && keep > 0) {
+        const enc = st.device.createCommandEncoder();
+        for (let i = 0; i < keep; i++) {
+          enc.copyTextureToTexture(
+            { texture: st.atlasTex, origin: [0, 0, i] },
+            { texture: next, origin: [0, 0, i] },
+            [ATLAS, ATLAS, 1]
+          );
+        }
+        st.queue.submit([enc.finish()]);
+      }
+      if (st.atlasTex) { try { st.atlasTex.destroy(); } catch {} }
+      st.atlasTex = next;
+      st.atlasView = next.createView({ dimension: '2d-array', arrayLayerCount: Math.max(1, n) });
+      st.frameBg = null;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function wgpuReadTextureRgbaAsync(tex, w, h, swapRB) {
+    const st = wgpuState;
+    if (!st || st.lost || !tex || !(w > 0 && h > 0)) return null;
+    const gen = deviceGen;
+    const rowBytes = w * 4;
+    const bytesPerRow = Math.ceil(rowBytes / 256) * 256;
+    const total = bytesPerRow * h;
+    const staging = st.device.createBuffer({
+      size: total,
+      usage: WGPU_BUF_MAP_READ | WGPU_BUF_COPY_DST,
+    });
+    try {
+      const enc = st.device.createCommandEncoder();
+      enc.copyTextureToBuffer(
+        { texture: tex },
+        { buffer: staging, bytesPerRow, rowsPerImage: h },
+        [w, h, 1]
+      );
+      st.queue.submit([enc.finish()]);
+      await staging.mapAsync(WGPU_MAP_READ);
+      if (deviceGen !== gen || !wgpuState || wgpuState.lost) {
+        try { staging.unmap(); } catch {}
+        return null;
+      }
+      const mapped = new Uint8Array(staging.getMappedRange());
+      const out = new Uint8Array(rowBytes * h);
+      for (let y = 0; y < h; y++) {
+        const srcOff = y * bytesPerRow;
+        const dstOff = y * rowBytes;
+        if (swapRB) {
+          for (let x = 0; x < rowBytes; x += 4) {
+            out[dstOff + x] = mapped[srcOff + x + 2];
+            out[dstOff + x + 1] = mapped[srcOff + x + 1];
+            out[dstOff + x + 2] = mapped[srcOff + x];
+            out[dstOff + x + 3] = mapped[srcOff + x + 3];
+          }
+        } else {
+          out.set(mapped.subarray(srcOff, srcOff + rowBytes), dstOff);
+        }
+      }
+      staging.unmap();
+      return { w, h, px: out };
+    } catch {
+      return null;
+    } finally {
+      try { staging.destroy(); } catch {}
+    }
+  }
+
+  function createWebGPUBackend(probe) {
+    const { adapter, device, coreMod, mipMod, surfFmt } = probe;
+    const queue = device.queue;
+    const lim = device.limits || {};
+    const uboAlign = Math.max(256, lim.minUniformBufferOffsetAlignment || 256);
+    const uboStride = Math.ceil(64 / uboAlign) * uboAlign;
+    const uboFloats = uboStride / 4;
+    const maxStorageBytes = Math.min(lim.maxStorageBufferBindingSize || (128 * 1024 * 1024), lim.maxBufferSize || (256 * 1024 * 1024));
+
+    const linearClamp = device.createSampler({
+      magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
+      addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
+    });
+    const bglFrame = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x3 /* VERTEX | FRAGMENT */, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 64 } },
+        { binding: 1, visibility: 0x1 /* VERTEX */, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: 0x2 /* FRAGMENT */, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: 3, visibility: 0x2 /* FRAGMENT */, sampler: { type: 'filtering' } },
+      ],
+    });
+    const bglImg = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2 /* FRAGMENT */, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 1, visibility: 0x2 /* FRAGMENT */, sampler: { type: 'filtering' } },
+      ],
+    });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bglFrame, bglImg] });
+
+    const mipBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 1, visibility: 0x2, sampler: { type: 'filtering' } },
+      ],
+    });
+    const mipLayout = device.createPipelineLayout({ bindGroupLayouts: [mipBgl] });
+    const mipPipeline = device.createRenderPipeline({
+      layout: mipLayout,
+      vertex: { module: mipMod, entryPoint: 'vs_mip' },
+      fragment: { module: mipMod, entryPoint: 'fs_mip', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const standTex = device.createTexture({
+      size: [1, 1, 1],
+      format: 'rgba8unorm',
+      usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST,
+    });
+    queue.writeTexture({ texture: standTex }, new Uint8Array(4), { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 1]);
+    const standView = standTex.createView();
+    const standImgBg = device.createBindGroup({
+      layout: bglImg,
+      entries: [
+        { binding: 0, resource: standView },
+        { binding: 1, resource: linearClamp },
+      ],
+    });
+
+    const atlasTex = device.createTexture({
+      size: [ATLAS, ATLAS, Math.max(1, atlasPagesN)],
+      format: 'rgba8unorm',
+      usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
+    });
+    const atlasView = atlasTex.createView({ dimension: '2d-array', arrayLayerCount: Math.max(1, atlasPagesN) });
+
+    let instBufBytes = 4096 * INST * 4;
+    if (instBufBytes > maxStorageBytes) instBufBytes = Math.floor(maxStorageBytes / (INST * 4)) * (INST * 4);
+    let instBuf = device.createBuffer({ size: Math.max(INST * 4 * 16, instBufBytes), usage: WGPU_BUF_STORAGE | WGPU_BUF_COPY_DST });
+
+    const maxUboBufBytes = lim.maxBufferSize || (256 * 1024 * 1024);
+    let uboCapSlots = Math.min(512, Math.max(16, Math.floor(maxUboBufBytes / uboStride)));
+    let uboBuf = device.createBuffer({ size: uboCapSlots * uboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+    let uboCpu = new Float32Array(uboCapSlots * uboFloats);
+    let uboI32 = new Int32Array(uboCpu.buffer);
+
+    const imgBgCache = new WeakMap();
+
+    const st = {
+      adapter, device, queue, surfFmt, coreMod, mipMod,
+      linearClamp, bglFrame, bglImg, pipelineLayout, mipBgl, mipPipeline,
+      standTex, standView, standImgBg,
+      atlasTex, atlasView,
+      instBuf, instBufBytes, maxStorageBytes,
+      uboAlign, uboStride, uboFloats, uboCapSlots, maxUboBufBytes, uboBuf, uboCpu, uboI32,
+      frameBg: null,
+      pipelines: new Map(),
+      pipelinePromises: new Map(),
+      pipelineJobs: new Map(),
+      pipelineQueue: [],
+      pipelineWaiters: new Set(),
+      pipelineInFlight: 0,
+      lost: false,
+      gen: deviceGen,
+    };
+
+    function getImgBg(view) {
+      if (!view) return st.standImgBg;
+      let bg = imgBgCache.get(view);
+      if (!bg) {
+        bg = device.createBindGroup({
+          layout: bglImg,
+          entries: [
+            { binding: 0, resource: view },
+            { binding: 1, resource: linearClamp },
+          ],
+        });
+        imgBgCache.set(view, bg);
+      }
+      return bg;
+    }
+
+    function ensureFrameBg() {
+      if (!st.frameBg) {
+        st.frameBg = device.createBindGroup({
+          layout: bglFrame,
+          entries: [
+            { binding: 0, resource: { buffer: st.uboBuf, offset: 0, size: 64 } },
+            { binding: 1, resource: { buffer: st.instBuf } },
+            { binding: 2, resource: st.atlasView },
+            { binding: 3, resource: st.linearClamp },
+          ],
+        });
+      }
+      return st.frameBg;
+    }
+
+    function ensureInstCapacity(countPlusOne) {
+      const need = countPlusOne * INST * 4;
+      if (need > st.maxStorageBytes) return false;
+      if (need <= st.instBufBytes) return true;
+      let nextBytes = st.instBufBytes;
+      while (nextBytes < need) nextBytes = Math.min(st.maxStorageBytes, nextBytes * 2);
+      if (nextBytes < need) return false;
+      try { st.instBuf.destroy(); } catch {}
+      st.instBufBytes = nextBytes;
+      st.instBuf = device.createBuffer({ size: nextBytes, usage: WGPU_BUF_STORAGE | WGPU_BUF_COPY_DST });
+      st.frameBg = null;
+      return true;
+    }
+
+    function ensureUboCapacity(slotsNeeded) {
+      if (slotsNeeded <= st.uboCapSlots) return true;
+      const needBytes = slotsNeeded * st.uboStride;
+      if (needBytes > st.maxUboBufBytes) return false;
+      let nextSlots = st.uboCapSlots;
+      while (nextSlots < slotsNeeded) nextSlots *= 2;
+      if (nextSlots * st.uboStride > st.maxUboBufBytes) {
+        nextSlots = Math.floor(st.maxUboBufBytes / st.uboStride);
+      }
+      if (nextSlots < slotsNeeded) return false;
+      try { st.uboBuf.destroy(); } catch {}
+      st.uboCapSlots = nextSlots;
+      st.uboBuf = device.createBuffer({ size: nextSlots * st.uboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+      const nextCpu = new Float32Array(nextSlots * st.uboFloats);
+      nextCpu.set(st.uboCpu);
+      st.uboCpu = nextCpu;
+      st.uboI32 = new Int32Array(nextCpu.buffer);
+      st.frameBg = null;
+      return true;
+    }
+
+    function pipelineDescriptor(kind, format, blendMode) {
+      const blend = blendMode === 'destout'
+        ? {
+            color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          }
+        : {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          };
+      return {
+        layout: pipelineLayout,
+        vertex: { module: coreMod, entryPoint: 'vs_main' },
+        fragment: {
+          module: coreMod,
+          entryPoint: 'fs_main',
+          constants: { ONE_KIND: kind },
+          targets: [{ format, blend }],
+        },
+        primitive: { topology: 'triangle-list' },
+      };
+    }
+
+    function wgpuPipelineTimeoutMs() {
+      const rawTo = Number(H.env('MBUI_WEBGPU_TIMEOUT_MS'));
+      return Number.isFinite(rawTo) && rawTo > 0 ? rawTo : 5000;
+    }
+
+    function armJobTimer(job) {
+      if (job.timer || job.finished || st.lost || stopped) return;
+      const gen = st.gen;
+      job.timer = setTimeout(() => {
+        job.timer = 0;
+        if (job.finished || st.lost || stopped || st.gen !== gen || deviceGen !== gen) return;
+        job.timedOut = true;
+        job.finished = true;
+        if (job.inFlight) {
+          job.inFlight = false;
+          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+        } else {
+          const idx = st.pipelineQueue.indexOf(job);
+          if (idx >= 0) st.pipelineQueue.splice(idx, 1);
+        }
+        if (wgpuPipelinesPending > 0) wgpuPipelinesPending--;
+        if (job.urgent && wgpuFramePipelinesPending > 0) wgpuFramePipelinesPending--;
+        st.pipelineJobs.delete(job.key);
+        st.pipelinePromises.delete(job.key);
+        job.settle(null);
+        if (job.urgent) {
+          drainWgpuPipelineQueue(st);
+          if (!st.lost && !stopped && st.gen === gen && deviceGen === gen && activeBackendKind === 'webgpu') {
+            inWin(0, () => fallbackToWebGL2('wgpu-pipeline-timeout:' + job.key, true));
+          }
+        } else {
+          pumpPipelineQueue();
+        }
+      }, wgpuPipelineTimeoutMs());
+    }
+
+    function pumpPipelineQueue() {
+      if (st.lost || stopped || st.gen !== deviceGen) {
+        drainWgpuPipelineQueue(st);
+        return;
+      }
+      while (st.pipelineInFlight < WGPU_PIPELINE_CONCURRENCY && st.pipelineQueue.length > 0) {
+        const job = st.pipelineQueue.shift();
+        if (job.finished) continue;
+        if (st.lost || stopped || st.gen !== deviceGen) {
+          if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+          job.finished = true;
+          job.settle(null);
+          drainWgpuPipelineQueue(st);
+          return;
+        }
+        job.inFlight = true;
+        st.pipelineInFlight++;
+        const gen = st.gen;
+        const desc = pipelineDescriptor(job.kind, job.format, job.blendMode);
+        let prom;
+        try {
+          prom = typeof device.createRenderPipelineAsync === 'function'
+            ? device.createRenderPipelineAsync(desc)
+            : Promise.resolve(device.createRenderPipeline(desc));
+        } catch (err) {
+          prom = Promise.reject(err);
+        }
+        prom.then((pipe) => {
+          if (job.finished || job.timedOut) return;
+          job.finished = true;
+          job.inFlight = false;
+          if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+          if (wgpuPipelinesPending > 0) wgpuPipelinesPending--;
+          if (job.urgent && wgpuFramePipelinesPending > 0) wgpuFramePipelinesPending--;
+          st.pipelineJobs.delete(job.key);
+          if (st.lost || stopped || st.gen !== gen || deviceGen !== gen) {
+            job.settle(null);
+            drainWgpuPipelineQueue(st);
+            return;
+          }
+          if (!pipe) {
+            st.pipelinePromises.delete(job.key);
+            job.settle(null);
+            if (job.urgent) {
+              drainWgpuPipelineQueue(st);
+              inWin(0, () => fallbackToWebGL2('wgpu-pipeline-null:' + job.key, true));
+            } else {
+              pumpPipelineQueue();
+            }
+            return;
+          }
+          st.pipelines.set(job.key, pipe);
+          st.pipelinePromises.delete(job.key);
+          job.settle(pipe);
+          pumpPipelineQueue();
+          if (wgpuFramePipelinesPending === 0) H.requestFrame();
+        }, (err) => {
+          if (job.finished || job.timedOut) return;
+          job.finished = true;
+          job.inFlight = false;
+          if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+          if (wgpuPipelinesPending > 0) wgpuPipelinesPending--;
+          if (job.urgent && wgpuFramePipelinesPending > 0) wgpuFramePipelinesPending--;
+          st.pipelineJobs.delete(job.key);
+          st.pipelinePromises.delete(job.key);
+          H.log('invar webgpu pipeline error (' + job.key + '): ' + err);
+          job.settle(null);
+          if (job.urgent) {
+            drainWgpuPipelineQueue(st);
+            if (!st.lost && !stopped && st.gen === gen && deviceGen === gen && activeBackendKind === 'webgpu') {
+              inWin(0, () => fallbackToWebGL2('wgpu-pipeline-error:' + job.key, true));
+            }
+          } else {
+            pumpPipelineQueue();
+          }
+        });
+      }
+    }
+
+    function ensurePipelineAsync(kind, format, blendMode, urgent = false) {
+      const key = `${kind}:${format}:${blendMode}`;
+      const hit = st.pipelines.get(key);
+      if (hit) return Promise.resolve(hit);
+      if (st.lost || stopped) return Promise.resolve(null);
+      const inFlight = st.pipelinePromises.get(key);
+      if (inFlight) {
+        if (urgent) {
+          const job = st.pipelineJobs.get(key);
+          if (job && !job.finished) {
+            if (!job.urgent) {
+              job.urgent = true;
+              wgpuFramePipelinesPending++;
+            }
+            armJobTimer(job);
+          }
+          const idx = st.pipelineQueue.findIndex((j) => j.key === key);
+          if (idx > 0) {
+            const [item] = st.pipelineQueue.splice(idx, 1);
+            st.pipelineQueue.unshift(item);
+          }
+        }
+        return inFlight;
+      }
+      wgpuPipelinesPending++;
+      if (urgent) wgpuFramePipelinesPending++;
+      const p = new Promise((resolve) => {
+        let settled = false;
+        const settle = (v) => {
+          if (settled) return;
+          settled = true;
+          st.pipelineWaiters.delete(settle);
+          resolve(v);
+        };
+        st.pipelineWaiters.add(settle);
+        const job = {
+          key, kind, format, blendMode, urgent,
+          resolve: settle, settle,
+          timer: 0, inFlight: false, finished: false, timedOut: false,
+        };
+        st.pipelineJobs.set(key, job);
+        armJobTimer(job);
+        if (urgent) st.pipelineQueue.unshift(job);
+        else st.pipelineQueue.push(job);
+        pumpPipelineQueue();
+      });
+      st.pipelinePromises.set(key, p);
+      return p;
+    }
+
+    function getPipelineSync(kind, format, blendMode) {
+      const key = `${kind}:${format}:${blendMode}`;
+      const hit = st.pipelines.get(key);
+      if (hit) return hit;
+      ensurePipelineAsync(kind, format, blendMode, true);
+      return null;
+    }
+
+    async function warmCorePipelines({ requireKind0 = false } = {}) {
+      const formats = surfFmt === 'rgba8unorm' ? ['rgba8unorm'] : [surfFmt, 'rgba8unorm'];
+      const proms = [];
+      for (const fmt of formats) {
+        for (const k of WGPU_CORE_KINDS) {
+          const isReq0 = requireKind0 && fmt === surfFmt && k === 0;
+          proms.push(ensurePipelineAsync(k, fmt, k === 9 ? 'destout' : 'premul', isReq0));
+        }
+      }
+      const gen = st.gen;
+      const lostP = device.lost && typeof device.lost.then === 'function'
+        ? device.lost.then(() => 'lost')
+        : new Promise(() => {});
+      await Promise.race([Promise.all(proms).then(() => 'done'), lostP]);
+      if (requireKind0 && !stopped && !st.lost && deviceGen === gen && activeBackendKind === 'webgpu') {
+        if (!st.pipelines.has('0:' + surfFmt + ':premul')) {
+          inWin(0, () => fallbackToWebGL2('wgpu-pipeline-error:0:' + surfFmt, true));
+        }
+      }
+    }
+
+    function ensureWgpuCanvasTex(ww, W, Hh, wantCv2) {
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (!(W > 0 && Hh > 0) || W > maxDim || Hh > maxDim) return false;
+      if (!ww.cv || ww.cv.w !== W || ww.cv.h !== Hh) {
+        if (ww.cv && ww.cv.tex) { try { ww.cv.tex.destroy(); } catch {} }
+        if (ww.cv2 && ww.cv2.tex) { try { ww.cv2.tex.destroy(); } catch {} ww.cv2 = null; }
+        const tex = device.createTexture({
+          size: [W, Hh, 1],
+          format: surfFmt,
+          usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST | WGPU_TEX_BINDING,
+        });
+        ww.cv = { tex, view: tex.createView(), w: W, h: Hh };
+        ww.cvOk = false;
+      }
+      if (wantCv2 && (!ww.cv2 || ww.cv2.w !== W || ww.cv2.h !== Hh)) {
+        if (ww.cv2 && ww.cv2.tex) { try { ww.cv2.tex.destroy(); } catch {} }
+        const tex2 = device.createTexture({
+          size: [W, Hh, 1],
+          format: surfFmt,
+          usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST | WGPU_TEX_BINDING,
+        });
+        ww.cv2 = { tex: tex2, view: tex2.createView(), w: W, h: Hh };
+      }
+      return true;
+    }
+
+    function wgpuShiftCopyTrimmed(enc, srcTex, dstTex, dx0, dy0, dx1, dy1, ox, oy, cov) {
+      let changed = true;
+      while (changed && dx1 > dx0 && dy1 > dy0) {
+        changed = false;
+        for (let j = 0; j < cov.length && dx1 > dx0 && dy1 > dy0; j++) {
+          const c = cov[j];
+          if (c[0] <= dx0 && c[2] >= dx1) {
+            if (c[1] <= dy0 && c[3] > dy0) { dy0 = c[3]; changed = true; }
+            if (c[3] >= dy1 && c[1] < dy1) { dy1 = c[1]; changed = true; }
+          }
+          if (dy1 > dy0 && c[1] <= dy0 && c[3] >= dy1) {
+            if (c[0] <= dx0 && c[2] > dx0) { dx0 = c[2]; changed = true; }
+            if (c[2] >= dx1 && c[0] < dx1) { dx1 = c[0]; changed = true; }
+          }
+        }
+      }
+      if (dx1 > dx0 && dy1 > dy0) {
+        enc.copyTextureToTexture(
+          { texture: srcTex, origin: [dx0 + ox, dy0 + oy, 0] },
+          { texture: dstTex, origin: [dx0, dy0, 0] },
+          [dx1 - dx0, dy1 - dy0, 1]
+        );
+      }
+    }
+
+    function wgpuCanvasShiftCopy(enc, srcTex, dstTex, W, Hh, partsTopLeft) {
+      if (!(W > 0 && Hh > 0) || shiftStretched()) return false;
+      const bx0 = Math.max(0, Math.ceil(shiftCx * dpr - 1e-6));
+      const by0 = Math.max(0, Math.ceil(shiftCy * dpr - 1e-6));
+      const bx1 = Math.min(W, Math.floor((shiftCx + shiftCw) * dpr + 1e-6));
+      const by1 = Math.min(Hh, Math.floor((shiftCy + shiftCh) * dpr + 1e-6));
+      const bw = bx1 - bx0, bh = by1 - by0;
+      const adx = Math.abs(shiftDxPx), ady = Math.abs(shiftDyPx);
+      if (bw <= 0 || bh <= 0 || (adx === 0 && ady === 0) || adx >= bw || ady >= bh) return false;
+      const cov = [];
+      for (let j = 0; j < partsTopLeft.length; j++) {
+        const p = partsTopLeft[j];
+        const rx0 = Math.max(0, p[0]), ry0 = Math.max(0, p[1]);
+        const rx1 = Math.min(W, p[0] + p[2]), ry1 = Math.min(Hh, p[1] + p[3]);
+        if (rx1 > rx0 && ry1 > ry0) cov.push([rx0, ry0, rx1, ry1]);
+      }
+      if (by0 > 0) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, 0, 0, W, by0, 0, 0, cov);
+      if (by1 < Hh) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, 0, by1, W, Hh, 0, 0, cov);
+      if (bx0 > 0) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, 0, by0, bx0, by1, 0, 0, cov);
+      if (bx1 < W) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, bx1, by0, W, by1, 0, 0, cov);
+      const dx0 = Math.max(bx0, bx0 + shiftDxPx), dx1 = Math.min(bx1, bx1 + shiftDxPx);
+      const dy0 = Math.max(by0, by0 + shiftDyPx), dy1 = Math.min(by1, by1 + shiftDyPx);
+      if (dx1 > dx0 && dy1 > dy0) {
+        wgpuShiftCopyTrimmed(enc, srcTex, dstTex, dx0, dy0, dx1, dy1, -shiftDxPx, -shiftDyPx, cov);
+      }
+      return true;
+    }
+
+    function buildCoreRuns(arr, n, format) {
+      const runs = [];
+      let allReady = true;
+      let start = 0;
+      while (start < n) {
+        const b = start * INST;
+        const kind = Math.round(arr[b + 5]);
+        if (kind === 12 || !WGPU_CORE_KIND_SET.has(kind)) {
+          start++;
+          continue;
+        }
+        const tid = arr[b + 20] | 0;
+        let end = start + 1;
+        while (end < n) {
+          const eb = end * INST;
+          if (Math.round(arr[eb + 5]) !== kind || (arr[eb + 20] | 0) !== tid) break;
+          end++;
+        }
+        const h = kind === 9;
+        const blendMode = h ? 'destout' : 'premul';
+        const pipe = getPipelineSync(kind, format, blendMode);
+        if (!pipe) allReady = false;
+        let view = st.standView;
+        let mips = 1;
+        let skip = false;
+        if (!h && tid > 0) {
+          const src = texSourceOf(tid);
+          const v = src ? src.wgpuView : null;
+          if (!v) {
+            if (tid > STREAM_TEX) {
+              if (tid > LAYER_TEX) drewMissing = true;
+              skip = true;
+            } else {
+              drewMissing = true;
+            }
+          } else {
+            view = v;
+            if (tid <= STREAM_TEX && src.mips) mips = src.mips;
+          }
+        }
+        if (!skip) {
+          runs.push({ start, count: end - start, pipe, view, mips });
+        }
+        start = end;
+      }
+      return { runs, allReady };
+    }
+
+    function encodeCorePasses(enc, targetView, tw, th, sc, arr, n, r, g, b, partsTopLeft, format, uboCursorObj, clearAlpha = 1) {
+      const bgPipe = getPipelineSync(0, format, 'premul');
+      const { runs, allReady } = buildCoreRuns(arr, n, format);
+      if (!bgPipe || !allReady) return false;
+
+      const uboSlotMap = new Map();
+      const allocUbo = (mips) => {
+        const key = `${tw}:${th}:${sc}:${mips}`;
+        let slot = uboSlotMap.get(key);
+        if (slot !== undefined) return slot;
+        slot = uboCursorObj.cursor++;
+        if (!ensureUboCapacity(uboCursorObj.cursor)) return -1;
+        const off = slot * st.uboFloats;
+        st.uboCpu[off] = tw / sc;
+        st.uboCpu[off + 1] = th / sc;
+        st.uboCpu[off + 2] = sc;
+        st.uboI32[off + 3] = mips | 0;
+        st.uboCpu[off + 4] = 0;
+        st.uboCpu[off + 5] = 0;
+        st.uboCpu[off + 6] = 0;
+        st.uboCpu[off + 7] = 0;
+        st.uboCpu[off + 8] = 0;
+        st.uboCpu[off + 9] = 0;
+        st.uboCpu[off + 10] = 0;
+        st.uboCpu[off + 11] = 0;
+        uboSlotMap.set(key, slot);
+        return slot;
+      };
+
+      const bgSlot = allocUbo(1);
+      if (bgSlot < 0) return -1;
+      for (const run of runs) {
+        const sl = allocUbo(run.mips);
+        if (sl < 0) return -1;
+        run.uboSlot = sl;
+      }
+      const frameBg = ensureFrameBg();
+
+      const drawRuns = (pass, drawBg) => {
+        if (drawBg) {
+          pass.setPipeline(bgPipe);
+          pass.setBindGroup(0, frameBg, [bgSlot * st.uboStride]);
+          pass.setBindGroup(1, st.standImgBg);
+          pass.draw(6, 1, 0, n);
+        }
+        let curPipe = drawBg ? bgPipe : null;
+        let curSlot = drawBg ? bgSlot : -1;
+        let curView = drawBg ? st.standView : null;
+        for (const run of runs) {
+          if (run.pipe !== curPipe) {
+            pass.setPipeline(run.pipe);
+            curPipe = run.pipe;
+          }
+          if (run.uboSlot !== curSlot) {
+            pass.setBindGroup(0, frameBg, [run.uboSlot * st.uboStride]);
+            curSlot = run.uboSlot;
+          }
+          if (run.view !== curView) {
+            pass.setBindGroup(1, getImgBg(run.view));
+            curView = run.view;
+          }
+          pass.draw(6, run.count, 0, run.start);
+        }
+      };
+
+      if (!partsTopLeft) {
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{
+            view: targetView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r, g, b, a: clearAlpha },
+          }],
+        });
+        pass.setViewport(0, 0, tw, th, 0, 1);
+        pass.setScissorRect(0, 0, tw, th);
+        drawRuns(pass, false);
+        pass.end();
+      } else if (partsTopLeft.length > 0) {
+        for (const p of partsTopLeft) {
+          const pass = enc.beginRenderPass({
+            colorAttachments: [{
+              view: targetView,
+              loadOp: 'load',
+              storeOp: 'store',
+            }],
+          });
+          pass.setViewport(0, 0, tw, th, 0, 1);
+          pass.setScissorRect(p[0], p[1], p[2], p[3]);
+          drawRuns(pass, true);
+          pass.end();
+        }
+      }
+      return 1;
+    }
+
+    function findUnsupportedKind(arr, n) {
+      for (let i = 0; i < n; i++) {
+        const k = Math.round(arr[i * INST + 5]);
+        if (k !== 12 && !WGPU_CORE_KIND_SET.has(k)) return k;
+      }
+      return -1;
+    }
+
+    function wgpuFallbackAndMaybeReplay(reason, buf, n, r, g, b) {
+      const ok = inWin(0, () => fallbackToWebGL2(reason, true));
+      if (ok && rendering && !cb && activeBackendKind === 'webgl2') {
+        return webglBackend.present(buf, n, r, g, b);
+      }
+      return 'fallback';
+    }
+
+    function wgpuPresent(buf, n, r, g, b) {
+      if (st.lost || !wgpuWin || !wgpuWin.ctx) return 'deferred';
+      const W = canvas.width | 0, Hh = canvas.height | 0;
+      if (!(W > 0 && Hh > 0)) return 'deferred';
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (W > maxDim || Hh > maxDim) {
+        return wgpuFallbackAndMaybeReplay('wgpu-canvas-oversized:' + W + 'x' + Hh, buf, n, r, g, b);
+      }
+      const quiet = dirtyTold && !dirtyWhole && !shiftHas && dirty.length === 0 && !missing &&
+        wgpuWin.cv && wgpuWin.cvOk && wgpuWin.cv.w === W && wgpuWin.cv.h === Hh &&
+        shotAt < 0 && !rendering && refFrameName === null;
+      if (quiet) {
+        dirtyTold = false;
+        return 'quiet';
+      }
+
+      const len = n * INST;
+      if (f32.length < len + INST) f32 = new Float32Array(len * 2 + INST);
+      if (typeof buf.subarray === 'function') f32.set(buf.subarray(0, len), 0);
+      else for (let i = 0; i < len; i++) f32[i] = buf[i];
+      // WebGPU is canonical top-left: do NOT call flipLayerUVs.
+      const unsupKind = findUnsupportedKind(f32, n);
+      if (unsupKind >= 0) {
+        return wgpuFallbackAndMaybeReplay('wgpu-unsupported-kind:' + unsupKind, buf, n, r, g, b);
+      }
+      f32.fill(0, len, len + INST);
+      f32[len] = -16; f32[len + 1] = -16; f32[len + 2] = cssW + 32; f32[len + 3] = cssH + 32;
+      f32[len + 8] = r; f32[len + 9] = g; f32[len + 10] = b; f32[len + 11] = 1;
+      f32[len + 16] = -1e9; f32[len + 17] = -1e9; f32[len + 18] = 1e9; f32[len + 19] = 1e9;
+      lastN = n; lastR = r; lastG = g; lastB = b; lastKept = true;
+
+      if (!ensureInstCapacity(n + 1)) {
+        return wgpuFallbackAndMaybeReplay('wgpu-inst-limit-exceeded', buf, n, r, g, b);
+      }
+
+      let doShift = shiftHas;
+      shiftHas = false;
+      const whole = !dirtyTold || dirtyWhole || missing;
+      if (whole) doShift = false;
+      if (doShift && (!wgpuWin.cvOk || !wgpuWin.cv || wgpuWin.cv.w !== W || wgpuWin.cv.h !== Hh || shiftStretched())) {
+        doShift = false;
+        dirtyWhole = true;
+      }
+      const wholeNow = whole || dirtyWhole;
+      const needValidate = !wgpuWin.firstValidated || wgpuWin.validatedW !== W || wgpuWin.validatedH !== Hh;
+      const hasScopes = needValidate && typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
+      let scopesPushed = false;
+      const gen = st.gen;
+      const curWin = wgpuWin;
+      const curWid = winActive;
+
+      try {
+        if (hasScopes) {
+          device.pushErrorScope('validation');
+          device.pushErrorScope('out-of-memory');
+          device.pushErrorScope('internal');
+          scopesPushed = true;
+        }
+        if (!ensureWgpuCanvasTex(curWin, W, Hh, doShift)) {
+          throw new Error('canvas texture allocation failed');
+        }
+        const partsGl = takeParts(!wholeNow && curWin.cvOk);
+        const partsTopLeft = partsGl
+          ? partsGl.map(([x, yGl, pw, ph]) => [x, Hh - (yGl + ph), pw, ph])
+          : null;
+
+        queue.writeBuffer(st.instBuf, 0, f32.subarray(0, (n + 1) * INST));
+
+        drewMissing = false;
+        curW = W; curH = Hh; curScale = dpr;
+        const enc = device.createCommandEncoder();
+        let shifted = false;
+        if (doShift && curWin.cvOk && partsTopLeft && curWin.cv2) {
+          if (wgpuCanvasShiftCopy(enc, curWin.cv.tex, curWin.cv2.tex, W, Hh, partsTopLeft)) {
+            shifted = true;
+          }
+        }
+        const targetCv = shifted ? curWin.cv2 : curWin.cv;
+        const uboCursorObj = { cursor: 0 };
+        const encRes = encodeCorePasses(
+          enc, targetCv.view, W, Hh, dpr, f32, n, r, g, b,
+          (!partsTopLeft || (doShift && !shifted)) ? null : partsTopLeft,
+          surfFmt, uboCursorObj
+        );
+        if (encRes === false) {
+          if (scopesPushed) {
+            scopesPushed = false;
+            Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+          }
+          // Pipelines still compiling asynchronously; defer presenting this frame and keep refFrameName.
+          dirtyWhole = true;
+          curWin.cvOk = false;
+          return 'deferred';
+        }
+        if (encRes === -1) {
+          throw new Error('UBO buffer limit exceeded');
+        }
+        if (shifted) {
+          const tmp = curWin.cv;
+          curWin.cv = curWin.cv2;
+          curWin.cv2 = tmp;
+        }
+        if (uboCursorObj.cursor > 0) {
+          queue.writeBuffer(st.uboBuf, 0, st.uboCpu.subarray(0, uboCursorObj.cursor * st.uboFloats));
+        }
+        const swapTex = curWin.ctx.getCurrentTexture();
+        enc.copyTextureToTexture(
+          { texture: curWin.cv.tex },
+          { texture: swapTex },
+          [W, Hh, 1]
+        );
+        queue.submit([enc.finish()]);
+      } catch (e) {
+        if (scopesPushed) {
+          scopesPushed = false;
+          Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+        }
+        H.log('invar webgpu present error: ' + e);
+        return wgpuFallbackAndMaybeReplay('wgpu-present-error', buf, n, r, g, b);
+      }
+
+      missing = drewMissing;
+      curWin.cvOk = !missing;
+      if (curWid === 0) firstFrameSubmitted = true;
+
+      if (scopesPushed) {
+        scopesPushed = false;
+        const pendingRef = refFrameName;
+        if (pendingRef !== null) refFrameName = null;
+        const scopePromise = Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+        // Capture refFrame synchronously into its own staging buffer BEFORE any next present can overwrite curWin.cv.
+        const refCopyPromise = pendingRef !== null
+          ? wgpuReadTextureRgbaAsync(curWin.cv.tex, W, Hh, surfFmt === 'bgra8unorm')
+          : null;
+        const onScopeFail = (reason) => {
+          if (refCopyPromise) refCopyPromise.catch(() => {});
+          if (stopped || st.lost || deviceGen !== gen || activeBackendKind !== 'webgpu') return;
+          if (pendingRef !== null && refFrameName === null) refFrameName = pendingRef;
+          inWin(0, () => fallbackToWebGL2(reason, true));
+        };
+        scopePromise.then((errs) => {
+          if (stopped || st.lost || deviceGen !== gen || activeBackendKind !== 'webgpu') {
+            if (refCopyPromise) refCopyPromise.catch(() => {});
+            return;
+          }
+          const hit = errs.find(Boolean);
+          if (hit) {
+            H.log('invar webgpu frame scope error: ' + (hit.message || hit));
+            onScopeFail('wgpu-canvas-error');
+            return;
+          }
+          curWin.validatedW = W;
+          curWin.validatedH = Hh;
+          curWin.firstValidated = true;
+          inWin(curWid, () => {
+            if (stopped || st.lost || deviceGen !== gen || activeBackendKind !== 'webgpu') return;
+            finishPresent();
+            if (refCopyPromise) {
+              refCopyPromise.then((res) => {
+                if (!res || deviceGen !== gen || stopped) return;
+                if (curWid !== 0 && (!wins[curWid] || wins[curWid].closed)) return;
+                writeRefFrameDataUrl(pendingRef, res);
+              }).catch(() => {});
+            }
+            if (curWid === 0 && shotAt >= 0) H.requestFrame();
+          });
+        }, (err) => {
+          H.log('invar webgpu frame scope rejected: ' + err);
+          onScopeFail('wgpu-scope-rejected');
+        });
+        return 'pending-scope';
+      }
+
+      curWin.validatedW = W;
+      curWin.validatedH = Hh;
+      curWin.firstValidated = true;
+      finishPresent();
+      return 'presented';
+    }
+
+    function wgpuLayerRenderImpl(id, physW, physH, scale, f64, count) {
+      if (st.lost || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (physW > maxDim || physH > maxDim) return 0;
+      const targetTid = LAYER_TEX + id;
+      for (let i = 0; i < count; i++) {
+        const b = i * INST;
+        const k = Math.round(f64[b + 5]);
+        if (k !== 12 && !WGPU_CORE_KIND_SET.has(k)) return 0;
+        if ((f64[b + 20] | 0) === targetTid) return 0;
+      }
+      if (!ensureInstCapacity(count + 1)) return 0;
+
+      const prevL = layers.get(id);
+      let L = prevL;
+      let createdTex = null;
+      if (!L || L.w !== physW || L.h !== physH || !L.wgpuTex) {
+        try {
+          createdTex = device.createTexture({
+            size: [physW, physH, 1],
+            format: 'rgba8unorm',
+            usage: WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST,
+          });
+          L = { tex: null, fb: null, wgpuTex: createdTex, wgpuView: createdTex.createView(), w: physW, h: physH, isF16: false, layerGen: ++wgpuLayerGen };
+        } catch {
+          if (createdTex) { try { createdTex.destroy(); } catch {} }
+          return 0;
+        }
+      }
+      const len = count * INST;
+      const copyBuf = new Float32Array(len + INST);
+      if (len > 0) {
+        if (typeof f64.subarray === 'function') copyBuf.set(f64.subarray(0, len), 0);
+        else for (let i = 0; i < len; i++) copyBuf[i] = f64[i];
+      }
+      // Copy input at record time and submit independently (P0-5).
+      queue.writeBuffer(st.instBuf, 0, copyBuf.subarray(0, (count + 1) * INST));
+      const enc = device.createCommandEncoder();
+      const uboCursorObj = { cursor: 0 };
+      const encRes = encodeCorePasses(enc, L.wgpuView, physW, physH, scale, copyBuf, count, 0, 0, 0, null, 'rgba8unorm', uboCursorObj, 0);
+      if (encRes !== 1) {
+        if (createdTex) { try { createdTex.destroy(); } catch {} }
+        return 0;
+      }
+      if (uboCursorObj.cursor > 0) {
+        queue.writeBuffer(st.uboBuf, 0, st.uboCpu.subarray(0, uboCursorObj.cursor * st.uboFloats));
+      }
+      queue.submit([enc.finish()]);
+      if (createdTex) {
+        if (prevL && prevL.wgpuTex) { try { prevL.wgpuTex.destroy(); } catch {} }
+        layers.set(id, L);
+      }
+      if (wgpuWin) wgpuWin.cvOk = false;
+      return 1;
+    }
+
+    function wgpuRenderInfo() {
+      const info = adapter && adapter.info;
+      if (info) {
+        const parts = [info.vendor, info.architecture, info.device, info.description].filter(Boolean);
+        if (parts.length) return 'WebGPU (' + parts.join(' / ') + ')';
+      }
+      return 'WebGPU';
+    }
+
+    const backend = {
+      kind: 'webgpu',
+      state: st,
+      info: wgpuRenderInfo,
+      readCanvasRgba: () => {
+        throw new Error('H.renderPixels() is synchronous WebGL2-only; use await H.renderPixelsAsync() for WebGPU.');
+      },
+      readCanvasRgbaAsync: async () => {
+        const ww = wgpuWin;
+        const wid = winActive;
+        if (!ww || !ww.cv) return null;
+        const res = await wgpuReadTextureRgbaAsync(ww.cv.tex, ww.cv.w, ww.cv.h, surfFmt === 'bgra8unorm');
+        if (!res) return null;
+        if (wid !== 0 && (!wins[wid] || wins[wid].closed || wins[wid].wgpuWin !== ww)) return null;
+        if (wid === 0 && (wins[0] ? wins[0].wgpuWin !== ww && wgpuWin !== ww : wgpuWin !== ww)) return null;
+        return res;
+      },
+      drive: (kind) => {
+        if (kind === 11) return contextAnew;
+        return false;
+      },
+      present: wgpuPresent,
+      renderDirty: webglRenderDirty,
+      renderScrollShift: webglRenderScrollShift,
+      glassLightAngle: webglGlassLightAngle,
+      isLost: () => st.lost,
+      warmCorePipelines,
+      layerRender: wgpuLayerRenderImpl,
+    };
+    st.backend = backend;
+    return backend;
+  }
+
+  function wgpuLayerRender(id, physW, physH, scale, f64, count) {
+    return wgpuState && wgpuState.backend ? wgpuState.backend.layerRender(id, physW, physH, scale, f64, count) : 0;
+  }
+
+  async function wgpuLayerReadRgbaAsync(id) {
+    const lid = id | 0;
+    const L = layers.get(lid);
+    if (!L || !L.wgpuTex || !(L.w > 0 && L.h > 0)) return null;
+    const expectedGen = L.layerGen;
+    const res = await wgpuReadTextureRgbaAsync(L.wgpuTex, L.w, L.h, false);
+    if (!res) return null;
+    const cur = layers.get(lid);
+    if (!cur || cur !== L || cur.layerGen !== expectedGen) return null;
+    return res;
+  }
+
+  function wgpuSetupPopupWindow(s) {
+    if (!isWgpuActive()) return false;
+    const dev = wgpuState.device;
+    const gen = deviceGen;
+    const hasScopes = typeof dev.pushErrorScope === 'function' && typeof dev.popErrorScope === 'function';
+    let pushed = false;
+    try {
+      const ctx = s.canvas.getContext('webgpu');
+      if (!ctx) return false;
+      if (hasScopes) {
+        dev.pushErrorScope('validation');
+        dev.pushErrorScope('out-of-memory');
+        dev.pushErrorScope('internal');
+        pushed = true;
+      }
+      ctx.configure({
+        device: dev,
+        format: wgpuState.surfFmt,
+        alphaMode: 'premultiplied',
+        usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_DST,
+      });
+      wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, validatedW: 0, validatedH: 0, firstValidated: false };
+      s.wgpuWin = wgpuWin;
+      if (pushed) {
+        pushed = false;
+        Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]).then((errs) => {
+          if (stopped || deviceGen !== gen || s.closed || s.closing) return;
+          const hit = errs.find(Boolean);
+          if (hit) {
+            H.log('invar webgpu popup configure scope error: ' + (hit.message || hit));
+            slotGone(s, true);
+            try { s.win.close(); } catch {}
+          }
+        }, () => {});
+      }
+      return true;
+    } catch {
+      if (pushed) {
+        Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]).catch(() => {});
+      }
+      return false;
+    }
+  }
+
+  function replaceCanvasNode(oldCanvas, targetDoc) {
+    const d = targetDoc || doc || document;
+    const next = d.createElement('canvas');
+    if (oldCanvas) {
+      if (oldCanvas.id) next.id = oldCanvas.id;
+      if (oldCanvas.className) next.className = oldCanvas.className;
+      if (oldCanvas.style && next.style) next.style.cssText = oldCanvas.style.cssText || '';
+      if (oldCanvas.attributes) {
+        for (const a of [...oldCanvas.attributes]) {
+          if (a && a.name && a.name !== 'style' && a.name !== 'id' && a.name !== 'class') {
+            next.setAttribute(a.name, a.value);
+          }
+        }
+      }
+      next.width = oldCanvas.width;
+      next.height = oldCanvas.height;
+      if (oldCanvas.parentNode && typeof oldCanvas.parentNode.replaceChild === 'function') {
+        oldCanvas.parentNode.replaceChild(next, oldCanvas);
+      } else if (oldCanvas.parentNode && typeof oldCanvas.parentNode.insertBefore === 'function') {
+        oldCanvas.parentNode.insertBefore(next, oldCanvas);
+        if (typeof oldCanvas.remove === 'function') oldCanvas.remove();
+      }
+    }
+    return next;
+  }
+
+  function freezeAllWindowAsync() {
+    if (pendingRaf) { cancelAnimationFrame(pendingRaf); pendingRaf = 0; }
+    pending = false;
+    cancelPrewarm();
+    cancelShaderWait();
+    if (adRaf) { try { cancelAnimationFrame(adRaf); } catch {} adRaf = 0; }
+    for (let i = 1; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (!s || s.closed) continue;
+      try { if (s.raf) s.win.cancelAnimationFrame(s.raf); } catch {}
+      s.raf = 0;
+      s.pending = false;
+      clearPrewarmTimer(s.prewarmTimer, s.prewarmIsIdle);
+      cancelShaderWaitSlot(s.shaderWaitRaf, s.win);
+      if (s.adRaf) { try { s.win.cancelAnimationFrame(s.adRaf); } catch {} s.adRaf = 0; }
+    }
+  }
+
+  function cancelWindowPointers(targetCanvas, targetDoc) {
+    if (targetDoc && targetDoc.pointerLockElement === targetCanvas && typeof targetDoc.exitPointerLock === 'function') {
+      try { targetDoc.exitPointerLock(); } catch {}
+    }
+    if (activePointers && activePointers.size > 0) {
+      const entries = [...activePointers.entries()];
+      activePointers.clear();
+      for (const [pid, info] of entries) {
+        if (info && info.el && typeof info.el.releasePointerCapture === 'function') {
+          try { info.el.releasePointerCapture(pid); } catch {}
+        }
+        if (cb && typeof cb.pointer === 'function') {
+          try {
+            if (info && info.isTouch) cb.pointer(13, 0, 0, pid);
+            else cb.pointer(3, 0, 0, 0);
+          } catch {}
+        }
+      }
+    }
+  }
+
+  function uploadPremulRgbaToGl(g, w, h, px) {
+    if (!g || (g.isContextLost && g.isContextLost()) || !(w > 0 && h > 0) || !px || px.byteLength < w * h * 4) return null;
+    glDrainError(g);
+    const tex = g.createTexture();
+    if (!tex) return null;
+    g.bindTexture(g.TEXTURE_2D, tex);
+    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    g.pixelStorei(g.UNPACK_ALIGNMENT, 4);
+    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, w, h, 0, g.RGBA, g.UNSIGNED_BYTE, px);
+    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR);
+    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
+    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
+    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
+    g.generateMipmap(g.TEXTURE_2D);
+    if ((g.isContextLost && g.isContextLost()) || glHasError(g)) {
+      g.deleteTexture(tex);
+      return null;
+    }
+    return tex;
+  }
+
+  function fallbackToWebGL2(reason, replaceCanvas) {
+    if (fallbackLocked || stopped) return false;
+    const wasRuntimeActive = activeBackendKind === 'webgpu';
+    fallbackLocked = true;
+    deviceGen++;
+    cancelWgpuPreprobe();
+    freezeAllWindowAsync();
+    destroyWgpuDevice();
+
+    const oldCanvas = canvas;
+    if (replaceCanvas && oldCanvas) {
+      cancelWindowPointers(oldCanvas, doc);
+      if (canvasAbort) { try { canvasAbort.abort(); } catch {} canvasAbort = null; }
+      if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
+      canvas = replaceCanvasNode(oldCanvas, doc);
+      if (wins[0]) wins[0].canvas = canvas;
+    }
+
+    canvasContextAcquired = false;
+    canvasConfigured = false;
+    renderBackend = webglBackend;
+
+    if (wasRuntimeActive) {
+      // Reset atlas page count BEFORE setupGL() so GL allocates a fresh 1-page atlas.
+      atlasPagesN = 1;
+      atlasUsed = [[0, 0]];
+    }
+
+    try {
+      setupGL();
+    } catch (e) {
+      activeBackendKind = 'none';
+      backendFallbackReason = reason + '+webgl2-failed';
+      markBackendReady('none', backendFallbackReason);
+      dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: e });
+      H.stop();
+      return false;
+    }
+
+    // Set activeBackendKind IMMEDIATELY after setupGL succeeds so uploadStream, decodeImage,
+    // popup rebuilds, and OUTSIDE_GPU_RESET observers all see the live WebGL2 backend.
+    activeBackendKind = 'webgl2';
+    backendFallbackReason = reason;
+    markBackendReady('webgl2', reason);
+
+    if (replaceCanvas && typeof rebindCanvasEl === 'function') {
+      rebindCanvasEl(canvas);
+    }
+
+    if (wasRuntimeActive) {
+      glassLost();
+      layers.clear();
+      for (const sh of customShaders.values()) sh.prog = null;
+      shaderVao = null;
+      shaderF16Ok = null;
+      meshProg = null;
+      meshVao = null;
+      meshVbo = null;
+      meshIbo = null;
+      meshLoc = null;
+      uploadedFor = -1;
+      textChanged();
+      for (const s of streams.values()) {
+        s.tex = null;
+        s.wgpuTex = null;
+        s.wgpuView = null;
+        uploadStream(s);
+      }
+      const devMax = glMaxTex(gl);
+      for (const [id, im] of images) {
+        if (im.state !== 1 && !im.lostRecoverable && !(im.state === 0 && (im.bytes || im.blob || im.pdf))) continue;
+        // Synchronously upload already-ready WebGPU images from their exact premultiplied CPU pixels
+        // (covers RAW, PNG/JPEG/SVG bitmaps, and rendered PDF pages with zero async re-decode flicker).
+        if (im.state === 1 && im.cpuPixels && im.w > 0 && im.h > 0 && im.w <= devMax && im.h <= devMax &&
+            im.cpuPixels.byteLength >= im.w * im.h * 4) {
+          const tex = uploadPremulRgbaToGl(gl, im.w, im.h, im.cpuPixels);
+          if (tex) {
+            if (im.cpuPixelsOwned) {
+              cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - im.cpuPixels.byteLength);
+            }
+            Object.assign(im, {
+              state: 1, tex, wgpuTex: null, wgpuView: null, cpuPixels: null, cpuPixelsOwned: false,
+              mips: mipCount(im.w, im.h), lostRecoverable: false,
+            });
+            continue;
+          }
+        }
+        im.gen = (im.gen || 0) + 1;
+        if (im.cpuPixelsOwned && im.cpuPixels) {
+          cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - im.cpuPixels.byteLength);
+        }
+        Object.assign(im, { state: 0, tex: null, wgpuTex: null, wgpuView: null, cpuPixels: null, cpuPixelsOwned: false, lostRecoverable: false });
+        told.delete(OUTSIDE_IMAGE + ':' + id);
+        if (im.pdf) enqueuePdfPage(id, im);
+        else decodeImage(id, im.bytes || im.blob, im.maxPx);
+      }
+      // Rebuild all open popups onto WebGL2 with fresh canvases.
+      for (let i = 1; i < MB_WINS; i++) {
+        const s = wins[i];
+        if (!s || s.closed || s.closing) continue;
+        let rebuilt = false;
+        inWin(i, () => {
+          try {
+            cancelWindowPointers(canvas, doc);
+            if (canvasAbort) { try { canvasAbort.abort(); } catch {} canvasAbort = null; }
+            if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
+            canvas = replaceCanvasNode(canvas, doc);
+            s.canvas = canvas;
+            setupGL();
+            glassLost();
+            uploadedFor = -1;
+            s.texs.clear();
+            slotAtlas();
+            if (typeof rebindCanvasEl === 'function') rebindCanvasEl(canvas);
+            rebuilt = true;
+          } catch (err) {
+            H.log('invar popup fallback rebuild failed (' + i + '): ' + err);
+          }
+        });
+        if (!rebuilt) {
+          slotGone(s, true);
+          try { s.win.close(); } catch {}
+        }
+      }
+      contextAnew = true;
+      if (outside) outside(OUTSIDE_GPU_RESET, 0, 0);
+    } else {
+      // Flush any streams that decoded while pending.
+      for (const s of streams.values()) {
+        if (s.shown && !s.tex) uploadStream(s);
+      }
+    }
+
+    dispatchHostEvent('invar:backend', { backend: 'webgl2', fallbackReason: reason, gen: deviceGen });
+    dirtyWhole = true;
+    cvOk = false;
+    H.requestFrame();
+    return true;
+  }
+
+  let activeInitPromise = null;
+  function initGraphicsBackendAsync({ warmPipelines = false } = {}) {
+    if (stopped) return Promise.resolve({ backend: 'none', fallbackReason: 'stopped' });
+    if (activeInitPromise) {
+      if (!warmPipelines) return activeInitPromise;
+      return activeInitPromise.then(async (res) => {
+        if (stopped) return { backend: 'none', fallbackReason: 'stopped' };
+        if (activeBackendKind === 'webgpu' && wgpuState && wgpuState.backend) {
+          await wgpuState.backend.warmCorePipelines({ requireKind0: true });
+          if (stopped) return { backend: 'none', fallbackReason: 'stopped' };
+          return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+        }
+        return res;
+      });
+    }
+    if (activeBackendKind !== 'pending') {
+      if (warmPipelines && activeBackendKind === 'webgpu' && wgpuState && wgpuState.backend) {
+        return wgpuState.backend.warmCorePipelines({ requireKind0: true }).then(() => (
+          stopped
+            ? { backend: 'none', fallbackReason: 'stopped' }
+            : { backend: activeBackendKind, fallbackReason: backendFallbackReason }
+        ));
+      }
+      return Promise.resolve({ backend: activeBackendKind, fallbackReason: backendFallbackReason });
+    }
+    const p = (async () => {
+      const myGen = ++deviceGen;
+      const req = requestedBackend();
+      if (req !== 'webgpu' || fallbackLocked) {
+        if (activeBackendKind === 'pending') {
+          setupGL();
+          markBackendReady('webgl2', backendFallbackReason);
+        }
+        return stopped
+          ? { backend: 'none', fallbackReason: 'stopped' }
+          : { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      if (typeof navigator === 'undefined' || !navigator.gpu || typeof navigator.gpu.requestAdapter !== 'function') {
+        const ok = fallbackToWebGL2('wgpu-unsupported', false);
+        if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      const token = wgpuPreprobe || startWgpuPreprobe();
+      const probe = token ? await token.promise : { ok: false, reason: 'wgpu-unsupported' };
+      if (stopped) {
+        if (probe && probe.device) { try { probe.device.__invarDestroyed = true; probe.device.destroy(); } catch {} }
+        return { backend: 'none', fallbackReason: 'stopped' };
+      }
+      if (fallbackLocked || deviceGen !== myGen) {
+        if (probe && probe.device) { try { probe.device.__invarDestroyed = true; probe.device.destroy(); } catch {} }
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      if (!probe || !probe.ok) {
+        const ok = fallbackToWebGL2((probe && probe.reason) || 'wgpu-probe-failed', false);
+        if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+
+      const { device, surfFmt } = probe;
+      let ctx = null;
+      try {
+        ctx = canvas.getContext('webgpu');
+      } catch {
+        ctx = null;
+      }
+      if (!ctx) {
+        try { device.__invarDestroyed = true; device.destroy(); } catch {}
+        const ok = fallbackToWebGL2('wgpu-no-context', false);
+        if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      canvasContextAcquired = true;
+
+      let scopeError = null;
+      let lostReason = null;
+      const hasScopes = typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
+      let scopesPushed = false;
+      const lostRace = device.lost && typeof device.lost.then === 'function'
+        ? device.lost.then((info) => ({ lost: true, info }))
+        : new Promise(() => {});
+
+      try {
+        if (hasScopes) {
+          device.pushErrorScope('validation');
+          device.pushErrorScope('out-of-memory');
+          device.pushErrorScope('internal');
+          scopesPushed = true;
+        }
+        ctx.configure({
+          device,
+          format: surfFmt,
+          alphaMode: 'premultiplied',
+          usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_DST,
+        });
+        canvasConfigured = true;
+        const probeEnc = device.createCommandEncoder();
+        device.queue.submit([probeEnc.finish()]);
+        if (scopesPushed) {
+          scopesPushed = false;
+          const res = await Promise.race([
+            Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).then((errs) => ({ errs })),
+            lostRace,
+          ]);
+          if (res && res.lost) {
+            lostReason = 'wgpu-lost-before-frame:' + ((res.info && res.info.reason) || 'unknown');
+          } else if (res && res.errs) {
+            const hit = res.errs.find(Boolean);
+            if (hit) scopeError = 'wgpu-init-scope-error:' + (hit.message || String(hit));
+          }
+        }
+      } catch (e) {
+        if (scopesPushed) {
+          scopesPushed = false;
+          Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+        }
+        scopeError = 'wgpu-configure-error';
+      }
+
+      if (stopped) {
+        try { device.__invarDestroyed = true; device.destroy(); } catch {}
+        return { backend: 'none', fallbackReason: 'stopped' };
+      }
+      if (fallbackLocked || deviceGen !== myGen) {
+        try { device.__invarDestroyed = true; device.destroy(); } catch {}
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      if (scopeError || lostReason) {
+        try { device.__invarDestroyed = true; device.destroy(); } catch {}
+        const ok = fallbackToWebGL2(scopeError || lostReason, true);
+        if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+
+      const gen = myGen;
+      let backend = null;
+      try {
+        atlasLayersMost = Math.min(256, (device.limits && device.limits.maxTextureArrayLayers) | 0 || 256);
+        backend = createWebGPUBackend(probe);
+      } catch (e) {
+        try { device.__invarDestroyed = true; device.destroy(); } catch {}
+        const ok = fallbackToWebGL2('wgpu-setup-error', true);
+        if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      wgpuState = backend.state;
+      wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, validatedW: 0, validatedH: 0, firstValidated: false };
+      if (wins[0]) wins[0].wgpuWin = wgpuWin;
+      renderBackend = backend;
+
+      if (device.lost && typeof device.lost.then === 'function') {
+        device.lost.then((info) => {
+          if (stopped || device.__invarDestroyed || (info && info.reason === 'destroyed')) return;
+          if (deviceGen !== gen || activeBackendKind !== 'webgpu') return;
+          inWin(0, () => fallbackToWebGL2('wgpu-device-lost:' + ((info && info.reason) || 'unknown'), true));
+        }).catch(() => {});
+      }
+
+      markBackendReady('webgpu', null);
+      dispatchHostEvent('invar:backend', { backend: 'webgpu', fallbackReason: null, gen: deviceGen });
+      for (const s of streams.values()) {
+        if (s.shown && !s.wgpuTex) uploadStream(s);
+      }
+      if (warmPipelines) {
+        await backend.warmCorePipelines({ requireKind0: true });
+      } else {
+        backend.warmCorePipelines({ requireKind0: false }).catch(() => {});
+      }
+      if (stopped) return { backend: 'none', fallbackReason: 'stopped' };
+      return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+    })();
+    activeInitPromise = p;
+    const clearInit = () => { if (activeInitPromise === p) activeInitPromise = null; };
+    p.then(clearInit, clearInit);
+    return p;
+  }
+
   H.run = (title, frame, pointer, wheel, key, text) => {
     document.title = title;
     canvas = document.getElementById('c');
@@ -14768,16 +17919,49 @@ void main() {
       ta.style.tabSize = '8';
     }
     pw = makePasswordInput(document, ta);
-    canvas.addEventListener('webglcontextlost', contextLost);
-    canvas.addEventListener('webglcontextrestored', () => inWin(0, contextRestored));
     reportBootStage('graphics');
-    setupGL();
-    markBackendReady(renderBackend.kind, null);
+    const req = requestedBackend();
+    let wantWgpu = req === 'webgpu' && !fallbackLocked;
+    let syncNoGpuFallback = false;
+    if (wantWgpu) {
+      const hasNavGpu = typeof navigator !== 'undefined' && navigator.gpu && typeof navigator.gpu.requestAdapter === 'function';
+      if (!hasNavGpu) {
+        // Explicit WebGPU request without navigator.gpu: take synchronous WebGL2 fast path, preserving microtask order.
+        fallbackLocked = true;
+        backendFallbackReason = 'wgpu-unsupported';
+        wantWgpu = false;
+        syncNoGpuFallback = true;
+      }
+    }
+    let gpuInitPromise = null;
+    if (!wantWgpu) {
+      if (syncNoGpuFallback) {
+        try {
+          setupGL();
+        } catch (e) {
+          activeBackendKind = 'none';
+          backendFallbackReason = 'wgpu-unsupported+webgl2-failed';
+          markBackendReady('none', backendFallbackReason);
+          dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: e });
+          H.stop();
+          return;
+        }
+      } else {
+        setupGL();
+      }
+      markBackendReady(renderBackend.kind, backendFallbackReason);
+      if (backendFallbackReason) {
+        dispatchHostEvent('invar:backend', { backend: 'webgl2', fallbackReason: backendFallbackReason, gen: deviceGen });
+      }
+      for (const s of streams.values()) {
+        if (s.shown && !s.tex) uploadStream(s);
+      }
+    }
     setupInput();
     setupPage();
     // (the page's window, 0: what it keeps is put here as another's frame or input is handled, winUse)
     wins[0] = { wid: 0, win: window, closed: false, closing: false, wake: wakes0, texs: new Map(), under: null,
-      coverBoxes: [], takePresses: null };
+      coverBoxes: [], takePresses: null, wgpuWin: null, canvasAbort, rebindCanvasEl, activePointers };
     // the windows opened beside the page go with it
     window.addEventListener('pagehide', () => {
       for (let i = 1; i < MB_WINS; i++) {
@@ -14791,11 +17975,24 @@ void main() {
     window.__mb = cb;
     resize();
     reportBootStage('firstFrame');
-    // (the app's first frame once the host knows what it decodes; terminal Wasm loads lazily on termOpen)
-    h264Asked.then(() => {
-      known = true;
-      H.requestFrame();
-    });
+    if (!wantWgpu) {
+      // Synchronous WebGL2 fast path: preserve exact original microtask ordering.
+      h264Asked.then(() => {
+        if (stopped || activeBackendKind === 'none') return;
+        known = true;
+        H.requestFrame();
+      });
+    } else {
+      gpuInitPromise = initGraphicsBackendAsync({ warmPipelines: false }).catch((err) => {
+        H.log('invar graphics init fatal: ' + err);
+        return { backend: 'none', fallbackReason: 'fatal' };
+      });
+      Promise.all([h264Asked, gpuInitPromise]).then(() => {
+        if (stopped || activeBackendKind === 'none' || activeBackendKind === 'pending') return;
+        known = true;
+        H.requestFrame();
+      });
+    }
   };
 
   // ---- windows (@hostapi.windows_in_process, window_open_id …; host_js.mbt's windows) ----
@@ -14824,7 +18021,7 @@ void main() {
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
-      under, coverBoxes, takePresses, doc, hostWin, glassIdle,
+      under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
     });
   }
   function winLoad(s) {
@@ -14835,7 +18032,7 @@ void main() {
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
-      under, coverBoxes, takePresses, doc, hostWin, glassIdle,
+      under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
     } = s);
   }
   // window `wid` put in place; false where it is gone (nothing of it is handled)
@@ -15034,7 +18231,11 @@ void main() {
     } catch (e) { /* gone already */ }
     try { if (s.raf) s.win.cancelAnimationFrame(s.raf); } catch (e) { /* gone already */ }
     s.raf = 0;
+    try { if (s.canvasAbort) s.canvasAbort.abort(); } catch (e) { /* gone already */ }
+    s.canvasAbort = null;
     try { if (s.sizeObserver) s.sizeObserver.disconnect(); } catch (e) { /* gone already */ }
+    s.sizeObserver = null;
+    if (s.wgpuWin) { destroyWgpuWin(s.wgpuWin); s.wgpuWin = null; }
     for (const e of s.texs.values()) { if (e.tex) { try { s.gl.deleteTexture(e.tex); } catch (err) { /* its context gone */ } } }
     s.texs.clear();
     // (all else its context holds, then the context itself: a closed popup's is not let go of while the page holds it)
@@ -15134,7 +18335,7 @@ void main() {
     s.raf = 0;
     if (s.closed || s.closing) return;
     if (s.win.closed) { slotGone(s, true); return; }
-    if (!cb || window.__done !== undefined) return;
+    if (!known || !cb || window.__done !== undefined) return;
     inWin(s.wid, () => {
       resize();
       inFrame = true;
@@ -15154,7 +18355,7 @@ void main() {
   // A window opened beside the page for `what` (op 1): its id, 0 where the browser opened none (its popups blocked),
   // gave one of another origin or no WebGL 2 there.
   function windowOpen(what) {
-    if (!windowsHere() || !wins[0] || !cb) return 0;
+    if (!windowsHere() || !wins[0] || !cb || activeBackendKind === 'pending' || activeBackendKind === 'none') return 0;
     let wid = 1;
     while (wid < MB_WINS && wins[wid]) wid++;
     if (wid >= MB_WINS) return 0;
@@ -15224,15 +18425,19 @@ void main() {
       dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false,
       uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
-      glassIdle: 0,
+      glassIdle: 0, wgpuWin: null, canvasAbort: null, rebindCanvasEl: null, activePointers: new Map(),
     };
     wins[wid] = s;
     winsOpen++;
     let made = false;
     inWin(wid, () => {
       try {
-        setupGL();
-        slotAtlas();
+        if (activeBackendKind === 'webgpu') {
+          if (!wgpuSetupPopupWindow(s)) throw new Error('WebGPU popup context setup failed');
+        } else {
+          setupGL();
+          slotAtlas();
+        }
         setupInput(child, wid);
         slotPage(s);
         made = true;
@@ -15277,16 +18482,6 @@ void main() {
         if (dw || dh) { try { win.resizeBy(dw, dh); } catch (e) { /* the browser's to refuse */ } }
       });
     }
-    s.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); inWin(wid, resetPendingState); });
-    s.canvas.addEventListener('webglcontextrestored', () => inWin(wid, () => {
-      setupGL();
-      glassLost();
-      // (no segsTex)
-      uploadedFor = -1;
-      s.texs.clear();
-      slotAtlas();
-      H.requestFrame();
-    }));
     // (what the frames in it say goes to it, their parent)
     win.addEventListener('message', pageSaid);
     win.addEventListener('message', siteSaid);
@@ -15456,6 +18651,30 @@ void main() {
   // The canvas the size a window's would be, its text at the list's scale; a frame is drawn into it as any
   // (H.present) and read back at once (the drawing buffer is not kept past the task), top row first.
   H.renderInit = (w, h, scale) => {
+    deviceGen++;
+    cancelWgpuPreprobe();
+    destroyWgpuDevice();
+    rendering = true;
+    canvas = document.getElementById('c');
+    if (canvasContextAcquired && canvas) {
+      canvas = replaceCanvasNode(canvas, doc);
+      if (wins[0]) wins[0].canvas = canvas;
+    }
+    canvasContextAcquired = false;
+    canvasConfigured = false;
+    cssW = w;
+    cssH = h;
+    dpr = scale;
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    fallbackLocked = true;
+    renderBackend = webglBackend;
+    setupGL();
+    markBackendReady(renderBackend.kind, null);
+  };
+  H.renderInitAsync = async (w, h, scale) => {
     rendering = true;
     canvas = document.getElementById('c');
     cssW = w;
@@ -15465,10 +18684,15 @@ void main() {
     canvas.height = Math.round(h * scale);
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
-    setupGL();
-    markBackendReady(renderBackend.kind, null);
+    return initGraphicsBackendAsync({ warmPipelines: true });
   };
   H.renderPixels = () => renderBackend.readCanvasRgba();
+  H.renderPixelsAsync = async () => {
+    if (renderBackend.kind === 'webgpu' && typeof renderBackend.readCanvasRgbaAsync === 'function') {
+      return renderBackend.readCanvasRgbaAsync();
+    }
+    return renderBackend.readCanvasRgba();
+  };
   H.renderInfo = () => renderBackend.info();
   // What glass's capture over the instances [start, end) of `count` in `buf` would blur with (grabOf), for a test to
   // check its blur against the other renderers'; the frame being drawn left as it is.
@@ -15625,6 +18849,12 @@ void main() {
     if (document.visibilityState === 'visible' && wakeWanted && !wake) H.keepAwake(true);
   });
   H.haptic = () => {};
+
+  // Eagerly pre-probe WebGPU adapter/device/shaders at script evaluation when explicitly requested,
+  // without touching <canvas> (so WebGL2 fallback remains lossless if WebGPU is unavailable).
+  if (requestedBackend() === 'webgpu' && !fallbackLocked && typeof navigator !== 'undefined' && navigator.gpu) {
+    startWgpuPreprobe();
+  }
 
   globalThis.__mbhost = H;
 })();
