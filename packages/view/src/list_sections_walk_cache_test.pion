@@ -1,0 +1,428 @@
+// A section-stacking list's solve is worked out once for each pass of the drawn that only reads (a host's paint,
+// Tree::section_pass_begin; SectionWindowHost::solve_in_pass), not again at each heading the pass places, each
+// heading's clip asks for or Tree::sticks_drawn looks at: what the pass finds the same, bit for bit, as when it is
+// worked out anew each time; a signal set, in a pass or out of one, even as what it reads is read, read at once; a
+// walk begun outside a pass keeping nothing; and each section heading slot marked (paint_map_section_slot) exactly as
+// it is said (Tree::section_slots).
+
+import "signals"
+
+struct SwcList {
+  tree : Tree
+  scroll : Scroll
+  place : ListPlace[Int]
+  keys : signals::Signal[Array[Int]]
+  top_edge : signals::Signal[Double]
+  bottom_edge : signals::Signal[Double]
+  rows : signals::Signal[(Int, Int)]
+  tall : signals::Signal[Double]
+  edge_reads : signals::Ref[Int]
+  rows_reads : signals::Ref[Int]
+  list_at : signals::Ref[Int]
+  // (added to the top edge read, no signal; and what reading the bottom edge does once, where said)
+  top_plain : signals::Ref[Double]
+  on_bottom : signals::Ref[Option[() -> Unit]]
+}
+
+fn swc_ints(n : Int, step : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(i * step)
+  }
+  out
+}
+
+fn swc_list(n : Int, every : Int, from_end~ : Bool = false, rows~ : (Int, Int) = (2, 1)) -> SwcList {
+  let keys = signals::signal(swc_ints(n, 1))
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let tall = signals::signal(30.0)
+  let list_at = signals::ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(320.0).height(480.0)
+      list_at.v = p.at
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            if k % every == 0 {
+              b.sticky_section()
+              b.height(fn() { Some(tall.get()) })
+            } else {
+              b.height(44.0)
+            }
+            b.box(fn(inner : View) {
+              inner.height(20.0).words("row \{k}", look=words_plain)
+            })
+          })
+        },
+        est=44.0,
+        place=place,
+        from_end~,
+        at_once=true,
+      )
+    })
+  })
+  let top_edge = signals::signal(12.0)
+  let bottom_edge = signals::signal(8.0)
+  let rows_sig = signals::signal(rows)
+  let edge_reads = signals::ref_new(0)
+  let rows_reads = signals::ref_new(0)
+  let top_plain = signals::ref_new(0.0)
+  let on_bottom : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  place.set_sections(
+    fn(k) { k % every == 0 },
+    top_edge=fn() {
+      edge_reads.v = edge_reads.v + 1
+      top_edge.get() + top_plain.v
+    },
+    bottom_edge=fn() {
+      edge_reads.v = edge_reads.v + 1
+      match on_bottom.v {
+        Some(f) => {
+          on_bottom.v = Option::None
+          f()
+        }
+        Option::None => ()
+      }
+      bottom_edge.get()
+    },
+    rows=fn() {
+      rows_reads.v = rows_reads.v + 1
+      rows_sig.get()
+    },
+  )
+  t.set_pixel_grid(3.0)
+  t.set_rows_grid(3.0)
+  t.frame(320.0, 480.0, now=0.0)
+  SwcList::{
+    tree: t,
+    scroll: sc,
+    place: place,
+    keys: keys,
+    top_edge: top_edge,
+    bottom_edge: bottom_edge,
+    rows: rows_sig,
+    tall: tall,
+    edge_reads: edge_reads,
+    rows_reads: rows_reads,
+    list_at: list_at,
+    top_plain: top_plain,
+    on_bottom: on_bottom,
+  }
+}
+
+fn swc_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("list sections walk cache: " + what)
+  }
+}
+
+fn swc_frames(l : SwcList, x : Double, now : Double) -> Unit {
+  l.scroll.put(x)
+  l.tree.frame(320.0, 480.0, now~)
+  l.tree.frame(320.0, 480.0, now=now + 16.0)
+}
+
+///|
+/// What a walk of the drawn finds, as a host drawing it asks of it: where each node is drawn, each slot's clip
+/// (Tree::section_clip_of), and at each node how far each section heading is displaced (Tree::section_sticky_dy), and
+/// whether any is (Tree::sticks_drawn). `spoil`: a signal set at each node, so nothing is kept from one to the next.
+fn swc_walk(l : SwcList, spoil : Bool, in_pass~ : Bool = true) -> Array[Double] {
+  let t = l.tree
+  let sec_pass = if in_pass { t.section_pass_begin() } else { -1 }
+  let out : Array[Double] = []
+  let bump = signals::signal(0)
+  let headings = swc_headings(t)
+  t.each_drawn_paint_ord(
+    fn(_, pflags, c, x, y, a, s, _, _) {
+      if spoil {
+        bump.set(bump.untracked() + 1)
+      }
+      out.push(c.id.at.to_double())
+      out.push(x)
+      out.push(y)
+      out.push(a)
+      out.push(s)
+      if (pflags & PAINT_SECTION_SLOT) != 0 {
+        match t.section_clip_of(c.id) {
+          Some((x0, y0, x1, y1)) => {
+            out.push(x0)
+            out.push(y0)
+            out.push(x1)
+            out.push(y1)
+          }
+          None => out.push(-1.0)
+        }
+      }
+      for at in headings {
+        out.push(t.section_sticky_dy(at))
+      }
+      out.push(if t.sticks_drawn() { 1.0 } else { 0.0 })
+      false
+    },
+    offsets=fn(_) { true },
+  )
+  t.section_pass_end(sec_pass)
+  out
+}
+
+///|
+/// The first section heading slot found (as Tree::is_section_slot_id has it), and the list's top drawn.
+fn swc_slot(l : SwcList) -> (NodeId, Double) {
+  let t = l.tree
+  let (_, list_y, _, _) = t.projected(l.list_at.v, drawn=true)
+  for at in 0..<t.nodes.length() {
+    let n = t.nodes[at]
+    let id = NodeId::{ at: at, gen: n.gen() }
+    if n.is_live() && t.is_section_slot_id(id) && t.section_clip_of(id) is Some(_) {
+      return (id, list_y)
+    }
+  }
+  panic("list sections walk cache: no slot clipped")
+}
+
+fn swc_clip_top(t : Tree, id : NodeId) -> Double {
+  match t.section_clip_of(id) {
+    Some((_, y0, _, _)) => y0
+    None => -1.0
+  }
+}
+
+fn swc_headings(t : Tree) -> Array[Int] {
+  let out : Array[Int] = []
+  let iter = collections::ordered_map_iter_lazy(t.section_stickies)
+  while true {
+    match (iter.next)() {
+      Some((at, _)) => out.push(at)
+      None => break
+    }
+  }
+  out
+}
+
+fn swc_same(a : Array[Double], b : Array[Double], what : String) -> Unit {
+  swc_check(a.length() == b.length(), what + ": as many found (\{a.length()} vs \{b.length()})")
+  for i in 0..<a.length() {
+    swc_check(a[i].reinterpret_as_int64() == b[i].reinterpret_as_int64(), what + ": the same at \{i} (\{a[i]} vs \{b[i]})")
+  }
+}
+
+///|
+/// Whether every node said a section heading slot (with its own gen) is marked one, and every live node marked one is
+/// said one.
+fn swc_marks_match(t : Tree) -> Bool {
+  for at in 0..<t.nodes.length() {
+    let n = t.nodes[at]
+    if !n.is_live() {
+      continue
+    }
+    let said = match collections::ordered_map_get_mapkey(t.section_slots, at) {
+      Some((g, _, _)) => g == n.gen()
+      Option::None => false
+    }
+    if said != n.paint_map_has(paint_map_section_slot) {
+      return false
+    }
+  }
+  true
+}
+
+test "list sections walk cache: one solve for a whole pass, the same as solved anew at each ask" {
+  let l = swc_list(200, 10)
+  let mut now = 16.0
+  let mut displaced = false
+  for x in [0.0, 37.3, 290.0, 611.7, 1240.4, 2222.2, 3301.0] {
+    swc_frames(l, x, now)
+    now = now + 32.0
+    swc_check(l.tree.section_pass_now() == 0, "no pass kept outside one")
+    let e0 = l.edge_reads.v
+    let r0 = l.rows_reads.v
+    let kept = swc_walk(l, false)
+    let kept_edges = l.edge_reads.v - e0
+    let kept_rows = l.rows_reads.v - r0
+    swc_check(l.tree.section_pass_now() == 0, "the pass ended")
+    let e1 = l.edge_reads.v
+    let r1 = l.rows_reads.v
+    let anew = swc_walk(l, true)
+    let anew_edges = l.edge_reads.v - e1
+    let anew_rows = l.rows_reads.v - r1
+    let r2 = l.rows_reads.v
+    let none = swc_walk(l, false, in_pass=false)
+    let none_rows = l.rows_reads.v - r2
+    swc_same(kept, anew, "scrolled to \{x}, anew")
+    swc_same(kept, none, "scrolled to \{x}, no pass")
+    // (top_edge and bottom_edge read once each for the solve and once each for the clips: 2 + 2 at most)
+    swc_check(kept_edges <= 4, "edges read \{kept_edges} times in one pass at \{x}")
+    swc_check(kept_rows <= 1, "rows read \{kept_rows} times in one pass at \{x}")
+    swc_check(anew_rows >= 20 && anew_edges >= 40, "solved anew at each ask: \{anew_rows} rows, \{anew_edges} edges at \{x}")
+    swc_check(none_rows >= 20, "a walk out of a pass solves at each ask: \{none_rows} rows at \{x}")
+    if l.tree.sticks_drawn() {
+      displaced = true
+    }
+  }
+  swc_check(displaced, "a heading displaced on the way")
+  l.tree.dispose()
+}
+
+test "list sections walk cache: a signal set in a pass read at its next ask" {
+  let l = swc_list(200, 10)
+  swc_frames(l, 1240.4, 16.0)
+  let t = l.tree
+  let (slot, list_y) = swc_slot(l)
+  let headings = swc_headings(t)
+  signals::start_batch()
+  let sec_pass = t.section_pass_begin()
+  swc_check(t.section_pass_now() > 0, "a pass begun")
+  swc_check(swc_clip_top(t, slot) == list_y + 12.0, "clipped at the edge")
+  let before : Array[Double] = []
+  for at in headings {
+    before.push(t.section_sticky_dy(at))
+  }
+  l.top_edge.set(60.0)
+  swc_check(swc_clip_top(t, slot) == list_y + 60.0, "clipped at the edge set in the pass")
+  l.rows.set((0, 1))
+  let in_pass : Array[Double] = []
+  for at in headings {
+    in_pass.push(t.section_sticky_dy(at))
+  }
+  t.section_pass_end(sec_pass)
+  let out_pass : Array[Double] = []
+  for at in headings {
+    out_pass.push(t.section_sticky_dy(at))
+  }
+  signals::end_batch()
+  swc_same(in_pass, out_pass, "displacements after rows set in the pass")
+  let mut moved = false
+  for i in 0..<before.length() {
+    if before[i] != in_pass[i] {
+      moved = true
+    }
+  }
+  swc_check(moved, "rows set in the pass moved a heading")
+  t.dispose()
+}
+
+test "list sections walk cache: a signal set as the edges are read keeps nothing" {
+  let l = swc_list(200, 10)
+  swc_frames(l, 1240.4, 16.0)
+  let t = l.tree
+  let (slot, list_y) = swc_slot(l)
+  let top_edge = l.top_edge
+  l.on_bottom.v = Some(fn() { top_edge.set(60.0) })
+  signals::start_batch()
+  let sec_pass = t.section_pass_begin()
+  let first = swc_clip_top(t, slot)
+  let second = swc_clip_top(t, slot)
+  t.section_pass_end(sec_pass)
+  signals::end_batch()
+  swc_check(first == list_y + 12.0, "read as it was first: \{first}")
+  swc_check(second == list_y + 60.0, "read as set while it was read: \{second}")
+  t.dispose()
+}
+
+test "list sections walk cache: a pass begun in another its own, the other given back" {
+  let l = swc_list(200, 10)
+  swc_frames(l, 1240.4, 16.0)
+  let t = l.tree
+  let (slot, list_y) = swc_slot(l)
+  let outer_prev = t.section_pass_begin()
+  swc_check(outer_prev == 0, "the outermost begun in none")
+  let outer = t.section_pass_now()
+  swc_check(swc_clip_top(t, slot) == list_y + 12.0, "outer clipped at the edge")
+  l.top_plain.v = 30.0
+  let inner_prev = t.section_pass_begin()
+  let inner = t.section_pass_now()
+  swc_check(inner_prev == outer && inner != outer && inner > 0, "the inner a pass of its own")
+  swc_check(swc_clip_top(t, slot) == list_y + 42.0, "the inner reads anew")
+  t.section_pass_end(inner_prev)
+  swc_check(t.section_pass_now() == outer, "the outer given back")
+  t.section_pass_end(outer_prev)
+  swc_check(t.section_pass_now() == 0, "none after the outermost")
+  swc_check(swc_clip_top(t, slot) == list_y + 42.0, "read anew out of a pass")
+  t.dispose()
+}
+
+test "list sections walk cache: a walk outside a pass reads what is not a signal anew" {
+  let l = swc_list(200, 10)
+  swc_frames(l, 1240.4, 16.0)
+  let t = l.tree
+  let (slot, list_y) = swc_slot(l)
+  let seen : Array[Double] = []
+  let once = signals::ref_new(true)
+  t.each_drawn_paint_ord(
+    fn(_, _, _, _, _, _, _, _, _) {
+      if once.v {
+        once.v = false
+        swc_check(t.section_pass_now() == 0, "no pass begun by a walk")
+        seen.push(swc_clip_top(t, slot))
+        l.top_plain.v = 48.0
+        seen.push(swc_clip_top(t, slot))
+      }
+      false
+    },
+    offsets=fn(_) { true },
+  )
+  swc_check(seen.length() == 2 && seen[0] == list_y + 12.0 && seen[1] == list_y + 60.0, "read anew: \{seen.length()} read")
+  t.dispose()
+}
+
+test "list sections walk cache: each section heading slot marked exactly as it is said" {
+  for from_end in [false, true] {
+    let l = swc_list(if from_end { 7 } else { 120 }, 3, from_end~)
+    let t = l.tree
+    swc_check(!t.section_slots.is_empty(), "slots said")
+    swc_check(swc_marks_match(t), "marked as made")
+    let mut now = 16.0
+    for x in [0.0, 180.0, 900.0, 2400.0, 60.0, 4000.0, 0.0] {
+      swc_frames(l, x, now)
+      now = now + 32.0
+      swc_check(swc_marks_match(t), "marked as scrolled to \{x}")
+    }
+    // (taller headings, keys gone and come, stacking off and on)
+    l.tall.set(52.0)
+    swc_frames(l, 300.0, now)
+    now = now + 32.0
+    swc_check(swc_marks_match(t), "marked as headings grew")
+    l.keys.set(swc_ints(if from_end { 5 } else { 90 }, 2))
+    swc_frames(l, 420.0, now)
+    now = now + 32.0
+    swc_check(swc_marks_match(t), "marked as keys changed")
+    l.rows.set((0, 0))
+    swc_frames(l, 420.0, now)
+    now = now + 32.0
+    swc_check(t.section_slots.is_empty(), "no slot said with stacking off")
+    swc_check(swc_marks_match(t), "marked with stacking off")
+    l.rows.set((2, 1))
+    swc_frames(l, 0.0, now)
+    swc_check(!t.section_slots.is_empty(), "slots said again")
+    swc_check(swc_marks_match(t), "marked with stacking on again")
+    t.dispose()
+  }
+}
+
+test "list sections walk cache: a list stacking no sections begins no pass" {
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(320.0).height(480.0)
+      p.scrolls_window(sc, fn() { swc_ints(60, 1) }, fn(slot : View, k : Int) {
+        slot.box(fn(b : View) {
+          b.height(44.0).words("row \{k}", look=words_plain)
+        })
+      }, est=44.0, at_once=true)
+    })
+  })
+  t.frame(320.0, 480.0, now=0.0)
+  sc.put(500.0)
+  t.frame(320.0, 480.0, now=16.0)
+  let sec_pass = t.section_pass_begin()
+  swc_check(sec_pass == -1, "none begun")
+  swc_check(t.section_pass_now() == 0 && t.perf.section_pass_seq == 0, "nothing kept")
+  t.section_pass_end(sec_pass)
+  swc_check(t.section_pass_now() == 0, "none after")
+  swc_check(!t.sticks_drawn(), "nothing sticks")
+  t.dispose()
+}

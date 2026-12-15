@@ -1724,7 +1724,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let pin_gen = signals::ref_new(0)
   let pin_x = signals::ref_new(0.0)
   let places_of : signals::Ref[(Column[Int]) -> Places[Int]] = signals::ref_new(fn(c) { Places::counted(c) })
-  let sec_under_of : signals::Ref[() -> Double] = signals::ref_new(fn() { signals::untracked(fn() { room_under() + s.tuck_room.get() }) })
+  let sec_under_of : signals::Ref[() -> Double] = signals::ref_new(fn() {
+    let prev = signals::start_untracked()
+    let under = room_under() + s.tuck_room.get()
+    signals::end_untracked(prev)
+    under
+  })
   // (`Column::start` already includes `head` height; any short `from_end` list shifts items down by remaining viewport room)
   let sec_off = fn(all : Places[Int], vh : Double) -> Double {
     if !from_end {
@@ -2673,6 +2678,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     sec_cache: sec_cache,
     hooks_attached: signals::ref_new(false),
     chrome_v: signals::ref_new(Option::None),
+    walk_kept: signals::ref_new(Option::None),
+    walk_edges: signals::ref_new(Option::None),
   }
   let sec_indices_now = fn(all : Places[Int]) -> (Array[Int], Int) { sec_host.indices_now(all) }
   let solve_sections_now = fn(all : Places[Int], x : Double, vh : Double) -> SectionSolved {
@@ -2746,7 +2753,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (`leaves_room`). Taken first by a block come at its foot, which sets out from as tall as it is (each_by's
   // `from_of`); no more than still shows of it, going as it is scrolled off. At its foot is at its foot)
   let foot_room : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
-  sec_under_of.v = fn() { signals::untracked(fn() { room_under() + s.tuck_room.get() + foot_room.get() }) }
+  sec_under_of.v = fn() {
+    let prev = signals::start_untracked()
+    let under = room_under() + s.tuck_room.get() + foot_room.get()
+    signals::end_untracked(prev)
+    under
+  }
   // (the blocks come at its foot that took the room, each with the row it is made in and how tall it set out from:
   // measured shorter than that in the fill that makes it, from as tall as it is, the rest of the room left, in that
   // layout)
