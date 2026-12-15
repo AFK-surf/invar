@@ -1,0 +1,88 @@
+fn fit_test_leaf(width : Double, priority : Int) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(width))
+  n.style.set_height(Dim::Pt(12.0))
+  n.style.set_drop(priority)
+  n
+}
+
+fn fit_test_row() -> Node {
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_fits(true)
+  row
+}
+
+test "fit_flow keeps the earlier equal priority item and reserves more only on overflow" {
+  let a = fit_test_leaf(30.0, 1)
+  let b = fit_test_leaf(30.0, 1)
+  let c = fit_test_leaf(40.0, 2)
+  let more = fit_test_leaf(10.0, -1)
+  let flow = [a, b, c, more]
+  let flags = fit_test_row().style.layout_flags
+  let (full, _, _) = fit_flow(flow, flags, 100.0, 0.0, undef, undef)
+  debug_assert(full.length() == 3 && physical_equal(full[2], c), "more hidden")
+  let (mid, _, _) = fit_flow(flow, flags, 80.0, 0.0, undef, undef)
+  debug_assert(mid.length() == 3 && physical_equal(mid[0], a) && physical_equal(mid[1], c) && physical_equal(mid[2], more), "last equal priority removed")
+  let (small, _, _) = fit_flow(flow, flags, 50.0, 0.0, undef, undef)
+  debug_assert(small.length() == 2 && physical_equal(small[0], c) && physical_equal(small[1], more), "higher priority survives")
+}
+
+test "nested fits and one_of step across the row and line at exact widths" {
+  let row = fit_test_row()
+  let ways = Node::new()
+  ways.style.set_direction(FlexDirection::Row)
+  ways.style.set_one_of(true)
+  ways.add(fit_test_leaf(90.0, 1))
+  ways.add(fit_test_leaf(60.0, 2))
+  ways.add(fit_test_leaf(30.0, 0))
+  row.add(ways)
+  row.add(fit_test_leaf(10.0, 0))
+  for width in [70.0, 40.0] {
+    let (kept, fixed, rigid) = fit_flow([row], row.style.layout_flags, width, 0.0, undef, undef)
+    debug_assert(kept.length() == 1 && fixed[0] == width && rigid[0], "nested width")
+    let pool = empty_pool(false)
+    pool.reserve(1)
+    pool.flags[0] = FITS
+    pool.f[HYP] = 100.0
+    pool.f[SHRINK] = 1.0
+    let total = fit_line(pool, [row], 0, 1, width, undef, undef)
+    debug_assert(total == width && pool.f[BASIS] == width && pool.f[HYP] == width && pool.f[SHRINK] == 0.0, "line basis")
+  }
+}
+
+test "last_resort caps widest items without crossing a soft minimum" {
+  let pool = empty_pool(false)
+  pool.reserve(2)
+  let f = pool.f
+  f[MAIN] = 90.0
+  f[SOFT_MIN] = 70.0
+  f[ITEM + MAIN] = 80.0
+  f[ITEM + SOFT_MIN] = 20.0
+  last_resort(pool, [], 0, 2, 130.0, undef, undef)
+  debug_assert(f[MAIN] == 70.0 && f[ITEM + MAIN] == 60.0, "70 + 60")
+}
+
+test "layout_flex pre placement equals full placement in the same generation" {
+  let outer = start_layout()
+  let enabled = pre_enabled.v
+  pre_enabled.v = true
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_align_items(Align::FlexStart)
+  let a = fit_test_leaf(30.5, 0)
+  let b = fit_test_leaf(25.25, 0)
+  row.add(a)
+  row.add(b)
+  row.set_dirty(false)
+  let box = box_for(row, undef, undef)
+  layout_flex(row, box, 100.0, undef, 100.0, undef, false)
+  debug_assert(row.pre_gen() == generation.v && row.extra.pre.length() >= 14, "measured positions cached")
+  layout_flex(row, box, 100.0, 12.0, 100.0, 12.0, true)
+  let cached = (a.width, b.left, b.width, b.height)
+  pre_enabled.v = false
+  layout_flex(row, box, 100.0, 12.0, 100.0, 12.0, true)
+  pre_enabled.v = enabled
+  finish_layout(outer)
+  debug_assert(cached == (a.width, b.left, b.width, b.height) && b.left == 30.5, "fractional positions")
+}

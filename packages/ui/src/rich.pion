@@ -3263,10 +3263,7 @@ fn Ctx::paint_rich(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
   // are hit targets
   // (its capsules' inks' middles, once for its grounds, words and lines alike)
   let mids = self.rich_ink_mids(r, lay, colors, ox, -1.0)
-  self.paint_run_grounds(r, lay, ox, oy, alpha, fn(k) {
-    let run = r.runs[k]
-    run.link != "" && self.pressed(link_id(r.base, r.runs, k))
-  }, fn(k, x0, y0, x1, y1) { self.rich_link_target(link_id(r.base, r.runs, k), x0, y0, x1, y1, cx0, cy0, cx1, cy1) }, mids)
+  self.paint_run_grounds(r, lay, ox, oy, alpha, -1, Some((cx0, cy0, cx1, cy1)), mids)
   // a passage selected in the words it is in (words.pion), over its grounds, under its words
   if !words_sel.is_empty() {
     self.paint_selection(i, lay, ox, oy, alpha)
@@ -3317,17 +3314,25 @@ fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Do
 }
 
 ///|
-/// The grounds of a paragraph's runs laid out in `lay` at (ox, oy) (code's, a label's; a link's while `pressed(k)` says
-/// run `k` is held, its pressed ground), under its words; each piece of a link's line told `piece` (its run, where it
-/// is drawn: x0, y0, x1, y1), as drawn. A ground carried on to the next line, or from the last, torn there. A
-/// capsule's centred on its inks' middles `mids` (Ctx::rich_ink_mids, the caller's: as its glyphs and lines are raised
-/// by, with the inks they are drawn in).
-fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, pressed : (Int) -> Bool, piece : (Int, Double, Double, Double, Double) -> Unit, mids : Array[Double], center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double, ink_dy? : Double) -> Unit {
+// Old paragraphs register link targets clipped to their layer. Tree views already
+// handle hits and give the first run of the held link directly.
+fn Ctx::run_pressed(self : Ctx, r : Rich, k : Int, held : Int, targets : Bool) -> Bool {
+  if targets {
+    r.runs[k].link != "" && self.pressed(link_id(r.base, r.runs, k))
+  } else {
+    held >= 0 && link_first(r.runs, k) == held
+  }
+}
+
+///|
+/// Paint run grounds under the words, tearing wrapped edges and centering capsules on their ink.
+fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, held : Int, clip : Option[(Double, Double, Double, Double)], mids : Array[Double], center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double, ink_dy? : Double) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
   let bstart = block_start.unwrap_or(0)
   // (how far its words are drawn under where they are laid out, words_optical: a capsule's ground goes with them)
   let ink_dy = ink_dy.unwrap_or(0.0)
 
+  let targets = clip is Some(_)
   let mut k = 0
   while k < r.runs.length() {
     let run = r.runs[k]
@@ -3338,7 +3343,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
     if k_end > k {
       let mut is_pressed = false
       for j in k..=k_end {
-        if pressed(j) {
+        if self.run_pressed(r, j, held, targets) {
           is_pressed = true
         }
       }
@@ -3394,22 +3399,27 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
           c = ce
         }
       }
-      for j in k..=k_end {
-        for p in lay.pieces(j) {
-          let (l, c0, c1) = p
-          let ox = rich_line_x(lay, l, ox0, center_in)
-          let top = oy + lay.lines[l].y
-          let (sx0, sx1) = lay.span_x(c0, c1)
-          piece(j, ox + sx0, top, ox + sx1, top + lay.lines[l].h)
+      match clip {
+        Some((cx0, cy0, cx1, cy1)) => {
+          for j in k..=k_end {
+            for p in lay.pieces(j) {
+              let (l, c0, c1) = p
+              let ox = rich_line_x(lay, l, ox0, center_in)
+              let top = oy + lay.lines[l].y
+              let (sx0, sx1) = lay.span_x(c0, c1)
+              self.rich_link_target(link_id(r.base, r.runs, j), ox + sx0, top, ox + sx1, top + lay.lines[l].h, cx0, cy0, cx1, cy1)
+            }
+          }
         }
+        Option::None => ()
       }
       k = k_end + 1
       continue
     }
     let link = run.link != ""
-    let pressed = link && pressed(k)
+    let pressed = link && self.run_pressed(r, k, held, targets)
     let bg = if pressed { r.pressed_bg } else { r.run_bg(run) }
-    if bg == 0L && !link {
+    if bg == 0L && (!link || !targets) {
       k = k + 1
       continue
     }
@@ -3453,8 +3463,9 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
           self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
         }
       }
-      if link {
-        piece(k, x0, top, x1, top + lay.lines[l].h)
+      match clip {
+        Some((cx0, cy0, cx1, cy1)) if link => self.rich_link_target(link_id(r.base, r.runs, k), x0, top, x1, top + lay.lines[l].h, cx0, cy0, cx1, cy1)
+        _ => ()
       }
     }
     k = k + 1

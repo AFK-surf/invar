@@ -1,0 +1,97 @@
+import "text"
+import "view"
+import "signals"
+
+test "words_runs paints single-line grounds, held links and round marks in instance order" {
+  for mode in 0..<5 {
+    let held = signals::signal(if mode == 3 { 1 } else { -1 })
+    let link = if mode == 0 { "" } else { "x" }
+    let marks : Array[view::RunsMark] = []
+    if mode == 4 {
+      marks.push(view::RunsMark::{ from: 0, to: 2, ground: rsz_mark, line: 0L, line_w: 0.0, round: 3.0, starts: true, ends: true })
+    }
+    let t = Tester::tree(w=420.0, h=100.0, fn(root) {
+      root.box(fn(b) {
+        b.width(400.0).height(40.0)
+        .words_runs([text::span("中文 "), text::span("link", link=link), text::span(" end", code=mode == 2)])
+        .runs_look(view::RunsLook::{ ..view::runs_plain, code_ground: rsz_code, pressed: rsz_pick })
+        .runs_pressed(held)
+        .runs_marks(marks)
+      })
+    })
+    t.draw()
+    let before = rsz_insts()
+    let glyphs = rsz_where(before, rsz_is_glyph)
+    debug_assert(!glyphs.is_empty(), "glyphs")
+    let grounds = rsz_where(before, rsz_is_ground)
+    let pressed = rsz_where(before, rsz_is_rect(rsz_pick))
+    let marked = rsz_where(before, rsz_is_rect(rsz_mark))
+    debug_assert(grounds.is_empty() == (mode != 2), "code")
+    debug_assert(pressed.is_empty() == (mode != 3), "pressed")
+    debug_assert(marked.is_empty() == (mode != 4), "mark")
+    if mode == 2 { rsz_below(grounds, glyphs, "single-line ground") }
+    if mode == 3 { rsz_below(pressed, glyphs, "held link") }
+    if mode == 4 {
+      rsz_below(marked, glyphs, "round mark")
+      debug_assert(rsz_rounds(rsz_mark)[0].0 > 0.0, "mark radius")
+    }
+    // A nonmatching held index forces the ground walk even for unpainted links.
+    held.set(99)
+    t.frame(ms=16.0)
+    if mode == 3 {
+      debug_assert(rsz_rounds(rsz_pick).is_empty(), "release clears pressed ground")
+      held.set(1)
+      t.frame(ms=16.0)
+    }
+    let after = rsz_insts()
+    debug_assert(before.length() == after.length(), "instance count")
+    for i, inst in before {
+      debug_assert(inst == after[i], "kind, color and bounds at instance \{i}")
+    }
+    t.dispose()
+  }
+}
+
+test "paint walk closes blur, perspective and particle within a raised subtree before its ancestor" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    ids.push(root.id())
+    root.box(fn(row) {
+      ids.push(row.id())
+      row.width(120.0).height(40.0)
+      row.box(fn(child) {
+        ids.push(child.id())
+        child.width(40.0).height(20.0)
+      })
+    })
+    root.box(fn(next) {
+      ids.push(next.id())
+      next.width(100.0).height(20.0)
+    })
+  })
+  t.draw()
+  guard view_tree() is Some(tree) else { abort("missing tree") }
+  let st = ViewPaintScratch::new()
+  let c = g()
+  st.raising = Some((ids[1], 0, (0.0, 0.0, 120.0, 40.0), (0.0, 40.0), [], []))
+  for id in [ids[0], ids[2]] {
+    st.blurring.push((id, 0.0, 0.0, 40.0, 20.0, 0.0, 1.0, -1, 1.0, 1.0))
+  }
+  let state = PerspectiveNodeState::{ wid: 0, layer_id: 0, current: Perspective3D::of(rotate_y=0.4, perspective=500.0), last_pw: 0, last_ph: 0, last_scale: 0.0, last_total: 0, last_buf: FixedArray::make(0, 0.0f), last_tex_revs: [] }
+  let clip = FixedArray::make(clip_n, 0.0)
+  let depth = clip_stack.length()
+  push_unclipped()
+  st.perspectiving.push(PerspectiveAt::{ id: ids[2], state, k0: c.ninst, x: 0.0, y: 0.0, w: 40.0, h: 20.0, a: 1.0, node_radius: 0.0, node_corners: Option::None, outer_clip: clip, outer_clip_out: Option::None })
+  let pf = view::LiftParticle::{ from_x: 0.0, from_y: 0.0, from_w: 40.0, from_h: 20.0, to_x: 0.0, to_y: 0.0, to_w: 40.0, to_h: 20.0, to_r: 0.0, t_lin: 0.5, p: 0.5, bare: false, old: false, shared_box: false, has_old: false, seed: 1 }
+  st.particling.push(ParticleAt::{ id: ids[1], pf, k0: c.ninst, outer_clip: clip, base_x: 0.0, base_y: 0.0, base_s: 1.0, fast_fade: [] })
+  st.rare_open = rm_nested_effects
+  paint_walk_close_nested_effects(c, st, tree, .CloseOutside, ids[2], true)
+  debug_assert(st.blurring.length() == 2 && st.perspectiving.length() == 1 && st.particling.length() == 1, "held by child")
+  paint_walk_close_nested_effects(c, st, tree, .CloseInside, ids[0], true)
+  debug_assert(st.blurring.length() == 1 && st.perspectiving.is_empty() && st.particling.is_empty() && clip_stack.length() == depth, "only ancestor remains")
+  paint_walk_close_nested_effects(c, st, tree, .CloseOutside, ids[3], false)
+  debug_assert(st.blurring.length() == 1, "sibling still in ancestor")
+  paint_walk_close_nested_effects(c, st, tree, .CloseAll, ids[0], false)
+  debug_assert(st.blurring.is_empty() && (st.rare_open & rm_nested_effects) == 0, "all closed")
+  t.dispose()
+}
