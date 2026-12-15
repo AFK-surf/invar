@@ -2552,7 +2552,7 @@ static void scroll_overlay_test(GLuint fb, float *sc, int base, double scale) {
 
 // A list header containing row headers, with fixed glass above both ends.
 // Compare a real ping-pong swap with a cold full render at the same offset: the canvas's own path (a desktop's,
-// !gl_parts_whole; a tiler's scroll is drawn whole straight onto the surface, scroll_tiler_test).
+// !gl_parts_whole; a tiler's scroll clip is drawn straight onto the surface, tiler_damage_test).
 static void scroll_density_test(double scale, int keyboard) {
   const int rows = 12;
   const double w = 351, h = keyboard ? 565 : 805;
@@ -3327,6 +3327,131 @@ static void surface_part_gate_fixes_test(const GLuint *fb) {
   printf("gles_render_test: surface_part_gate_fixes ok\n");
 }
 
+// Replay the same transition twice from cold, preserving temporal state between frames.
+// The first pass always draws whole. The second rotates real buffers at ages 3, 2 and 1.
+static void tiler_damage_test(const GLuint *fb) {
+  const double saved_dt = ad_fixed_dt;
+  const int saved_age = test_age;
+  const size_t bytes = (size_t)fb_w * fb_h * 4;
+  gl_set_fixed_dt(1.0 / 120.0);
+  cur_w = 150; cur_h = 300; cur_scale = 2;
+  unsigned char cover[16 * 16];
+  memset(cover, 255, sizeof cover);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+  gl_atlas_sub(0, 0, 0, 16, 16, cover);
+  enum { GLASS, VEIL, DROP_GLASS, DROP_VEIL, SCROLL, LIMIT, LARGE, INVALID };
+  for (int mode = GLASS; mode <= INVALID; mode++) {
+    unsigned char *cold[7];
+    for (int pass = 0; pass < 2; pass++) {
+      glass_forget();
+      canvas_invalidate();
+      surface_forget();
+      pictures_missing = 0;
+      int last[3] = {-1, -1, -1};
+      for (int i = 0; i < 7; i++) {
+        int easing = mode == GLASS || mode == VEIL || mode == DROP_GLASS || mode == DROP_VEIL || mode == INVALID;
+        int slot = easing ? "0012022"[i] - '0' : 0;
+        target_fb = fb[slot];
+        test_age = last[slot] < 0 ? 0 : i - last[slot];
+        last[slot] = i;
+        float sc[6 * MB_INST];
+        int n = 0;
+        double width = mode == LIMIT ? 67.5 : mode == LARGE ? 75 : 60;
+        if (easing) {
+          double c = i ? 0.02 : 1.0;
+          rect_at(sc + n++ * MB_INST, 0, 0, 150, 90, 0, c, c, c, 0, 150, 300);
+          if (mode == VEIL || mode == DROP_VEIL) {
+            // Bare words served by the scroll edge, without a liquid capsule.
+            prog_top_at(sc + n++ * MB_INST, 0, 150, 80, -1, 150, 300);
+            if (mode != DROP_VEIL || i < 6) {
+              float *w = sc + n++ * MB_INST;
+              rect_at(w, 20, 30, 16, 16, 7, 0.1, 0.1, 0.12, 0, 150, 300);
+              w[6] = 7; w[14] = w[15] = 16; w[21] = 28; w[22] = 38; w[23] = -(8 * 4096 + 8);
+            }
+          } else if (mode != DROP_GLASS || i < 5) {
+            liquid_at(sc + n * MB_INST, 20, 30, 52, 30, 15, -1, 150, 300, 0);
+            sc[n++ * MB_INST + 15] = 1;
+            float *ink = sc + n++ * MB_INST;
+            rect_at(ink, 38, 37, 16, 16, 0, 0.1, 0.1, 0.1, 0, 150, 300);
+            ink[21] = 46; ink[22] = 45; ink[23] = -12;
+          }
+          if (mode == GLASS || mode == INVALID) {
+            // A stationary capsule outside the damage must keep its state.
+            liquid_at(sc + n * MB_INST, 80, 230, 52, 30, 15, -2, 150, 300, 0);
+            sc[n++ * MB_INST + 15] = 1;
+          }
+        } else {
+          rect_at(sc + n++ * MB_INST, 0, 0, width, 300, 0, 0.2, 0.3, 0.4, 0, 150, 300);
+          rect_at(sc + n++ * MB_INST, 4, 20 + i * 8, 40, 20, 0, 1, 0, 0, 0, 150, 300);
+          rect_at(sc + n++ * MB_INST, width, 0, 150 - width, 300, 0, 0.2, 0.6, 1, 0, 150, 300);
+        }
+        if (!pass || i == 0 || (easing && i == 1)) {
+          gl_dirty_add(0, 0, -1, -1);
+        } else if (easing) {
+          CHECK(gl_adaptive_settling() && !dirty_whole && !dirty_n);
+          dirty_told = 1;
+          if (mode == INVALID) ad_slots[0].hx = 0;
+        } else if (mode == SCROLL) {
+          gl_dirty_add(0, 0, 60, 8);
+          gl_shift_set(0, 0, 60, 300, 0, 16);
+        } else {
+          gl_dirty_add(0, 0, width, 300);
+        }
+        gl_surface_part_diag_reset();
+        tiler_present(sc, n, 1, 1, 1);
+        unsigned char *pixels = pixels_of_fb(target_fb);
+        if (!pass) {
+          cold[i] = pixels;
+          if (i == 6 && (mode == GLASS || mode == VEIL)) CHECK(memcmp(cold[1], cold[i], bytes));
+          continue;
+        }
+        MBGlSurfacePartDiag d;
+        gl_surface_part_diag_take(&d);
+        if (i >= (easing ? 2 : 1)) {
+          // Words are assigned before planning, so their absence is known immediately.
+          // Glass is matched during drawing: the first missed update is visible next frame.
+          if (i == 6 && (mode == DROP_GLASS || mode == DROP_VEIL)) {
+            CHECK(d.last_reason == MB_SP_PRECOND && (d.last_sub & MB_SP_PRE_SETTLING) && !dmg_calls);
+            CHECK(!gl_adaptive_settling());
+            if (mode == DROP_GLASS) CHECK(!ad_slots[0].active);
+            else CHECK(veil_slots[0].who == 0);
+          } else if (mode == INVALID) {
+            CHECK(d.last_reason == MB_SP_PRECOND && (d.last_sub & MB_SP_PRE_SETTLING) && !dmg_calls);
+          } else if (mode == LARGE) {
+            CHECK(d.last_reason == MB_SP_CUR_AREA && d.last_sub == 500 && !dmg_calls);
+          } else if (test_age) {
+            if (!d.hits) fprintf(stderr, "tiler mode=%d frame=%d reason=%d sub=0x%x\n", mode, i, d.last_reason, d.last_sub);
+            CHECK(d.hits == 1 && !d.misses && d.last_reason == MB_SP_HIT && d.last_age == test_age);
+            CHECK(dmg_calls == 1 && !dmg_bad && dmg_n > 0);
+            // The scroll clip plus surface_part's one-pixel guard at the divider.
+            if (mode == SCROLL) CHECK(dmg_n == 1 && dmg_rects[0][0] == 0 && dmg_rects[0][2] == 121);
+            if (mode == GLASS) {
+              CHECK(ad_slots[0].updated_serial == ad_frame_serial);
+              CHECK(ad_slots[1].active && ad_slots[1].cy == 245 && ad_slots[1].seen_serial < ad_frame_serial);
+            }
+            if (mode == DROP_GLASS && i == 5) {
+              CHECK(ad_slots[0].active && ad_slots[0].settle_left > 0);
+              CHECK(ad_slots[0].updated_serial + 1 == ad_frame_serial);
+            }
+            if (mode == VEIL || mode == DROP_VEIL) CHECK(veil_slots[0].updated_serial == ad_frame_serial);
+          }
+        }
+        CHECK(!memcmp(pixels, cold[i], bytes));
+        free(pixels);
+        free(cold[i]);
+      }
+    }
+  }
+  memset(cover, 0, sizeof cover);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+  gl_atlas_sub(0, 0, 0, 16, 16, cover);
+  test_age = saved_age;
+  gl_set_fixed_dt(saved_dt);
+  if (!failed) printf("gles_render_test: tiler_damage ok (glass, veil, scroll, 45/50%%, invalid box, dropped glass and veil)\n");
+}
+
 static void surface_age_test(void) {
   GLuint fb[AGE_BUFFERS], tex[AGE_BUFFERS], saved = target_fb;
   int saved_off = offscreen;
@@ -3414,6 +3539,7 @@ static void surface_age_test(void) {
     // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
     age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
     surface_part_gate_fixes_test(fb);
+    tiler_damage_test(fb);
   }
   SEG(age_large_change) {
     // Four buffers while typing: a frame changing over a third of the view (within SURFACE_PART_MAX_AREA) drawn in part

@@ -10171,11 +10171,9 @@ static double gl_dirty_union_area(const double r[][4], int n, double cw, double 
   return area;
 }
 
-// A frame told in parts drawn whole straight onto the surface, not its parts onto the canvas and the canvas then copied
-// onto the surface whole: on a tiler (Android's GPUs) that copy alone moves the surface twice (read, write), and the
-// canvas's pass loads and stores it, four times the one store of a frame drawn whole (its glass outside the parts shown
-// from the slots kept: no capture made anew there); where a frame drawn whole costs more than moving it (a desktop's
-// GPU drawing in place, llvmpipe) the parts alone are drawn.
+// On a tiler draw straight onto the surface, whole unless surface_part can repair it.
+// Keeping a canvas would load and store it and then copy the whole frame (another read and write).
+// On desktop GPUs and llvmpipe the canvas saves more drawing than its copy costs.
 #ifdef __ANDROID__
 static int gl_parts_whole = 1;
 #else
@@ -10778,6 +10776,32 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
   return ok;
 }
 
+// Easing changes pixels even when the app sent no damage. A slot that failed to advance last
+// frame (e.g. its glass went away during a partial draw) needs a whole pass to retire it.
+static int gl_add_adaptive_settling_dirty(void) {
+  int glass = 0, words = 0;
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+    const mb_ad_slot *s = &ad_slots[i];
+    if (!s->active || s->settle_left <= 0.0) continue;
+    if (s->buried || s->updated_serial + 1 != ad_frame_serial ||
+        !isfinite(s->cx) || !isfinite(s->cy) || !isfinite(s->hx) || !isfinite(s->hy) ||
+        !(s->hx > 0 && s->hy > 0)) return 0;
+    gl_dirty_add(s->cx - (double)s->hx - 4, s->cy - (double)s->hy - 4, s->hx * 2.0 + 8, s->hy * 2.0 + 8);
+    glass = 1;
+  }
+  for (int k = 0; k < MB_VEIL_MAX; k++) {
+    const mb_veil_slot *v = &veil_slots[k];
+    if (v->who == 0.0f || v->settle_left <= 0.0) continue;
+    if (v->is_new || v->updated_serial + 1 != ad_frame_serial || v->seen_serial != ad_frame_serial ||
+        !isfinite(v->cx) || !isfinite(v->cy) || !isfinite(v->hx) || !isfinite(v->hy) ||
+        !(v->hx > 0 && v->hy > 0)) return 0;
+    gl_dirty_add(v->cx - (double)v->hx - 2, v->cy - (double)v->hy - 2, v->hx * 2.0 + 4, v->hy * 2.0 + 4);
+    words = 1;
+  }
+  return (glass || words) && (glass || !__atomic_load_n(&ad_settling, __ATOMIC_ACQUIRE)) &&
+         (words || !veil_settling_now());
+}
+
 // Where the frame drawn straight onto the surface can repair only the parts the buffer it is given lacks: their pixels
 // (GL's way up, as `cut`) into `parts`, how many (0: drawn whole). Age a means the buffer holds frame t-a: what differs
 // from it is what this frame changed and what each frame swapped after t-a did, all known only while those frames
@@ -10789,11 +10813,11 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
 // load and store only the tiles they touch, still well under a whole frame's traffic at nearly half the view.
 #define SURFACE_PART_MAX_AREA 0.45
 static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, const double state[9],
-                        double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed) {
+                        double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed, int unsafe_settling) {
   *inc_n = 0;
   *age_failed = 0;
   if (!dirty_told || dirty_whole || dirty_n <= 0 || dirty_n > MB_PARTS || canvas_ok ||
-      pictures_missing || cut_on || over_other || gl_adaptive_settling() || gl_oom_seen || gl_glass_failed ||
+      pictures_missing || cut_on || over_other || unsafe_settling || gl_oom_seen || gl_glass_failed ||
       views_drawn_in() || fb_w <= 0 || fb_h <= 0 || vhp != gl_view_height() || vy0 != fb_h - vhp ||
       !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0)) {
     uint32_t pre = 0;
@@ -10804,7 +10828,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
     if (pictures_missing) pre |= MB_SP_PRE_PICTURES;
     if (cut_on) pre |= MB_SP_PRE_CUT_ON;
     if (over_other) pre |= MB_SP_PRE_OVER_OTHER;
-    if (gl_adaptive_settling()) pre |= MB_SP_PRE_SETTLING;
+    if (unsafe_settling) pre |= MB_SP_PRE_SETTLING;
     if (gl_oom_seen) pre |= MB_SP_PRE_OOM;
     if (gl_glass_failed) pre |= MB_SP_PRE_GLASS_FAIL;
     if (views_drawn_in()) pre |= MB_SP_PRE_VIEWS;
@@ -11000,15 +11024,16 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
                      (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
   donor_plan_ready = 1;
-  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of. A
-  // ScrollShift there too: drawn whole straight onto the surface, no canvas kept to shift, since on a tiler the
-  // canvas's pass and its copies onto the surface move it four times over; the surface's run kept, so the frame after
-  // the scroll stops can be drawn in part (surface_part). The shift says nothing of the parts: the frame is whole)
+  // A tiler keeps no canvas to shift. Redraw the entire scroll clip along with any other damage.
   int stretched = shift_stretched();
   int parts_whole_now = gl_parts_whole;
   if (shift_has && !offscreen && parts_whole_now) {
     shift_has = 0;
-    dirty_whole = 1;
+    if (isfinite(shift_cx) && isfinite(shift_cy) && isfinite(shift_cw) && isfinite(shift_ch) &&
+        isfinite(shift_cx + shift_cw) && isfinite(shift_cy + shift_ch) && shift_cw > 0 && shift_ch > 0)
+      gl_dirty_add(shift_cx, shift_cy, shift_cw, shift_ch);
+    else
+      dirty_whole = 1;
   }
   int shift_warm = shift_has && !offscreen && !canvas_ok && !stretched;
   if (shift_has && !shift_warm &&
@@ -11018,19 +11043,11 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   }
   int whole = !dirty_told || dirty_whole || pictures_missing || views_drawn_in() || (!offscreen && parts_whole_now);
   if (whole) shift_has = 0;
-  if (!whole && gl_adaptive_settling()) {
-    for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
-      if (ad_slots[i].active && ad_slots[i].settle_left > 0.0)
-        gl_dirty_add(ad_slots[i].cx - ad_slots[i].hx - 4.0, ad_slots[i].cy - ad_slots[i].hy - 4.0,
-                     ad_slots[i].hx * 2.0 + 8.0, ad_slots[i].hy * 2.0 + 8.0);
-    }
-    // (bare adaptive words easing: their own box)
-    for (int k = 0; k < MB_VEIL_MAX; k++) {
-      mb_veil_slot *v = &veil_slots[k];
-      if (v->who != 0.0f && v->settle_left > 0.0)
-        gl_dirty_add(v->cx - v->hx - 2.0, v->cy - v->hy - 2.0, v->hx * 2.0 + 4.0, v->hy * 2.0 + 4.0);
-    }
-  }
+  int try_surface = age && !offscreen && parts_whole_now && !stretched;
+  int unsafe_settling = 0;
+  if (gl_adaptive_settling() && (!whole || try_surface))
+    unsafe_settling = !dirty_told || dirty_whole || !gl_add_adaptive_settling_dirty();
+  if (!whole && unsafe_settling) dirty_whole = 1;
   damage_pins.mask = 0;
   // (read before surface_forget: a swap not reported after this frame leaves nothing of the run to the next)
   const int prev_shown = surface_run.shown;
@@ -11038,8 +11055,8 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   double inc[MB_PARTS][4];
   int inc_n = 0, direct_parts[MB_PARTS][4], age_failed = 0;
   int direct = 0;
-  if (age && !offscreen && parts_whole_now && !stretched) {
-    direct = surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed);
+  if (try_surface) {
+    direct = surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed, unsafe_settling);
   } else if (!offscreen) {
     uint32_t pre = 0;
     if (!age) pre |= MB_SP_PRE_NO_AGE;
@@ -11075,16 +11092,13 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   ad_finalize_frame(whole, ad_frame_serial);
   veil_finalize_frame(whole, ad_frame_serial);
   glass_idle_tick();
-  // (the frame drawn exactly as a whole one would be, straight onto the surface: the next can build on it, as the run's
-  // next frame where what it changed is known (inc), else the first of a new one. A whole frame that started adaptive
-  // settling still leaves an exact back buffer, so recording SURFACE_HIST_FULL lets the next frame use partial update
-  // as soon as non-blocking PBO polling proves no easing is needed; surface_part() still rejects partial updates while
-  // gl_adaptive_settling() remains 1.)
+  // A validated increment includes easing boxes even if the buffer was too old to repair.
+  // Without it (e.g. a capture changed), restart the run from the complete buffer.
   if (age && !age_failed && !offscreen && parts_whole_now && !stretched && !encode_missing && !level_failed && !gl_oom_seen &&
-      !gl_glass_failed && (!gl_adaptive_settling() || !direct) && !over_other && !views_drawn_in() && !cut_on &&
+      !gl_glass_failed && !over_other && !views_drawn_in() && !cut_on &&
       !canvas_ok && !pictures_missing && fb_w > 0 && fb_h > 0 && vhp == gl_view_height() && vy0 == fb_h - vhp &&
       isfinite(cur_scale) && g_light_angle == state[8]) {
-    if (inc_n > 0 && !gl_adaptive_settling()) {
+    if (inc_n > 0) {
       surface_run.pend_valid = SURFACE_HIST_PARTIAL;
       surface_run.pend_reset = 0;
       surface_run.pend_n = inc_n;
@@ -11199,7 +11213,7 @@ static void gl_present_drawn(int32_t count, double r, double g, double b, const 
     canvas_ok = 1;
   } else if (!dirty_told || dirty_whole || pictures_missing || gl_parts_whole) {
     dirty_told = dirty_whole = dirty_n = 0;
-    // (the whole frame drawn again; a tiler's (gl_parts_whole) always so, a scroll's too: no canvas there)
+    // (straight onto the surface, without a canvas)
     if (direct_n > 0) {
       // (the buffer holds the frame it was swapped with, never discarded nor copied over whole: #1114, #1118)
       canvas_invalidate();
