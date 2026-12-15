@@ -77,7 +77,7 @@ test "alloc: new nodes share the empty size cache until one keeps a size, then i
   debug_assert(no_cache.length() == 0, "and no_cache never written")
 }
 
-test "alloc: the size cache grows past its first 16 slots without touching the shared one" {
+test "alloc: the size cache grows past its first 6 + 16 slots without touching the shared one" {
   let root = Node::new()
   let leaf = al_text(20)
   root.add(leaf)
@@ -88,7 +88,7 @@ test "alloc: the size cache grows past its first 16 slots without touching the s
     let want = 16.0 * (160.0 / w).ceil()
     debug_assert(al_near(h, if 160.0 <= w { 16.0 } else { want }), "measured at width " + i.to_string())
   }
-  debug_assert(leaf.cache.length() > 16, "its own cache grew")
+  debug_assert(leaf.cache.length() > 6 + 16, "its own cache grew")
   debug_assert(no_cache.length() == 0, "the shared one never written")
 }
 

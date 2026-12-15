@@ -1,6 +1,6 @@
-// Node kept in one 192 B slab (21 words): cache_gen and m_out_gen one Int64 (`cache_gens`), pre_gen and measure_tag
-// another (`pre_tag`), dirty, room and holds_gone bits of `cache_meta`, and first-line metrics and a root's grid in a
-// NodeExtra shared as `no_node_extra` by every node keeping none of them.
+// Node's packed words (kept since in a 128 B slab: flex_node_128_test): cache_gen and m_out_gen one Int64
+// (`cache_gens`), measure_tag the high half of `cache_meta` beside its dirty, room and holds_gone bits, and pre_gen,
+// first-line metrics and a root's grid in a NodeExtra shared as `no_node_extra` by every node keeping none of them.
 
 ///|
 fn n192_check(ok : Bool, msg : String) -> Unit {
@@ -40,9 +40,9 @@ test "flex node 192: cache_gen and m_out_gen share a word, apart" {
   }
 }
 
-test "flex node 192: pre_gen and measure_tag share a word, apart" {
+test "flex node 192: pre_gen and measure_tag kept apart" {
   let n = Node::new()
-  n192_check(n.pre_gen() == -1 && n.measure_tag() == -1 && n.pre_tag == -1L, "new node")
+  n192_check(n.pre_gen() == -1 && n.measure_tag() == -1 && !n.has_own_extra(), "new node")
   for a in n192_edges {
     for b in n192_edges {
       n.set_pre_gen(a)
@@ -89,7 +89,7 @@ test "flex node 192: a touch forgets what it kept, keeping room and holds_gone" 
   leaf.set_dirty(true)
   root.set_dirty(true)
   compute(root, round=false, reuse=true)
-  n192_check(!leaf.dirty() && leaf.room() && leaf.holds_gone() && leaf.cache_meta >= 0, "after relayout")
+  n192_check(!leaf.dirty() && leaf.room() && leaf.holds_gone() && leaf.measure_tag() == -1, "after relayout")
   n192_check(leaf.width == w0 && leaf.height == h0, "same size")
 }
 

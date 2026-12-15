@@ -1,0 +1,414 @@
+// flex::Node in one 128 B slab (13 words): the sizes it was last laid out at (p_*) the first six slots of its `cache`,
+// shared with every node laid out and measured alike (cache_store_p, cache_intern_with_p), its measure_tag the high
+// half of `cache_meta`, and `pre` with its pre_gen in the NodeExtra shared as `no_node_extra` by every node keeping
+// none.
+
+fn n128_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("flex_node_128: " + msg)
+  }
+}
+
+///|
+let n128_tags : FixedArray[Int] = [-1, 0, 1, 7, 2147483647, -2147483648]
+
+// A full struct literal gives the compiler a size guard: a field added without updating the budget fails to
+// type-check this test.
+test "flex node 128: 13 words (a 128 B slab), NodeExtra 5 (a 64 B slab)" {
+  let n = Node::{
+    style: default_style,
+    children: no_children,
+    measure_hook: no_measure_hook,
+    left: 0.0,
+    top: 0.0,
+    width: 0.0,
+    height: 0.0,
+    cache: no_cache,
+    gens: -1L,
+    marks: LO32,
+    cache_gens: -1L,
+    cache_meta: CACHE_TAG | CACHE_DIRTY,
+    extra: no_node_extra,
+  }
+  let e = NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef, pre: no_pre, pre_gen: -1 }
+  let m = Node::new()
+  n128_check(n.cache_meta == m.cache_meta && n.gens == m.gens && n.marks == m.marks && n.cache_gens == m.cache_gens, "Node::new's words")
+  n128_check(physical_equal(m.cache, no_cache) && physical_equal(m.extra, no_node_extra), "Node::new shares the empty ones")
+  n128_check(m.measure_tag() == -1 && m.pre_gen() == -1 && m.pre().length() == 0 && m.dirty(), "Node::new's defaults")
+  n128_check(e.pre_gen == no_node_extra.pre_gen && physical_equal(no_node_extra.pre, no_pre), "NodeExtra::new's")
+  for f in [m.p_kw(), m.p_kh(), m.p_cbw(), m.p_cbh(), m.p_w(), m.p_h()] {
+    n128_check(f.to_bits() == 0L, "p_* 0.0 with no cache")
+  }
+}
+
+test "flex node 128: measure_tag in cache_meta's high half, apart from every switch below it" {
+  let flags : FixedArray[Int64] = [
+    CACHE_CONTENT_SIZED, CACHE_P_OK, CACHE_DIRTY, CACHE_ROOM, CACHE_HOLDS_GONE, CACHE_OWNED, CACHE_P_HAD,
+  ]
+  // (all below bit 32, none on another, none in cache_used's bits)
+  let used_bits = CACHE_USED_MASK.to_int64() << CACHE_USED_SHIFT
+  let mut all = used_bits
+  for f in flags {
+    n128_check((f & CACHE_TAG) == 0L && (f & all) == 0L, "flag \{f} its own bit")
+    all = all | f
+  }
+  n128_check((CACHE_KEEP_UNUSED & CACHE_TAG) == CACHE_TAG && (TOUCH_KEEP & CACHE_TAG) == CACHE_TAG, "kept")
+  n128_check((TOUCH_KEEP_EMPTIED & CACHE_TAG) == CACHE_TAG && (TOUCH_KEEP_EMPTIED & CACHE_P_HAD) != 0L, "kept emptied")
+  let n = Node::new()
+  for tag in n128_tags {
+    for k in 0..<128 {
+      n.set_measure_tag(tag)
+      n.set_p_content_sized((k & 1) != 0)
+      n.set_p_ok((k & 2) != 0)
+      n.set_dirty((k & 4) != 0)
+      n.set_room((k & 8) != 0)
+      n.set_holds_gone((k & 16) != 0)
+      n.set_cache_owned((k & 32) != 0)
+      n.cache_meta = if (k & 64) != 0 { n.cache_meta | CACHE_P_HAD } else { n.cache_meta & CACHE_P_HAD.lnot() }
+      for used in [0, 8, 128, CACHE_USED_MASK] {
+        n.set_cache_used(used)
+        n128_check(n.measure_tag() == tag && n.cache_used() == used, "tag \{tag} used \{used} \{k}")
+        n128_check(
+          n.p_content_sized() == ((k & 1) != 0) &&
+          n.p_ok() == ((k & 2) != 0) &&
+          n.dirty() == ((k & 4) != 0) &&
+          n.room() == ((k & 8) != 0) &&
+          n.holds_gone() == ((k & 16) != 0) &&
+          n.cache_owned() == ((k & 32) != 0) &&
+          ((n.cache_meta & CACHE_P_HAD) != 0L) == ((k & 64) != 0),
+          "switches \{tag} \{used} \{k}",
+        )
+      }
+      // (emptied by a touch: the tag kept)
+      n.cache_meta = n.cache_meta & TOUCH_KEEP_EMPTIED
+      n128_check(n.measure_tag() == tag && n.cache_used() == 0, "touch emptied keeps tag \{tag} \{k}")
+    }
+  }
+  // (a shared hook handed it; a plain one and clearing set it -1)
+  let hook = MeasureHook::ctx(fn(tag : Int, _w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    (tag.to_double(), 1.0)
+  })
+  for tag in n128_tags {
+    let m = Node::new()
+    m.set_room(true)
+    m.set_measure_ctx(hook, tag)
+    let (w, _) = m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined)
+    n128_check(w == tag.to_double() && m.measure_tag() == tag && m.room() && m.dirty(), "ctx \{tag}")
+    m.set_measure(fn(_w, _wm, _h, _hm) { (1.0, 1.0) })
+    n128_check(m.measure_tag() == -1 && m.room() && m.dirty(), "plain clears it \{tag}")
+    m.set_measure_ctx(hook, tag)
+    m.clear_measure()
+    n128_check(m.measure_tag() == -1 && m.room(), "cleared \{tag}")
+  }
+}
+
+test "flex node 128: pre_gen -1 makes no NodeExtra, a pre written keeps its own" {
+  let n = Node::new()
+  n.set_pre_gen(-1)
+  n.clear_pre_gen()
+  n128_check(physical_equal(n.extra, no_node_extra) && n.pre_gen() == -1, "-1: none made")
+  n.set_pre_gen(5)
+  n128_check(n.has_own_extra() && n.pre_gen() == 5 && no_node_extra.pre_gen == -1, "5: its own")
+  let e = n.extra
+  n.set_pre_gen(-1)
+  n128_check(physical_equal(n.extra, e) && n.pre_gen() == -1, "-1 again: in its own")
+  // laid out: a column measured before its height is known keeps where its items went (layout_flex's `pre`)
+  let root = Node::new()
+  root.style.set_width_pt(200.0)
+  root.style.set_align_items(Align::FlexStart)
+  let col = Node::new()
+  col.style.set_width_pt(50.0)
+  for i in 0..<3 {
+    let k = Node::new()
+    k.style.set_width_pt(10.0)
+    k.style.set_height_pt(10.0 + i.to_double())
+    col.add(k)
+  }
+  root.add(col)
+  compute(root, round=false)
+  n128_check(no_node_extra.pre_gen == -1 && no_node_extra.pre.length() == 0, "the shared one never written")
+  let pre = col.pre()
+  n128_check(col.has_own_extra() && pre.length() >= 6 + 3 * 4 && pre[3] == 3.0, "pre kept on its own: \{pre.length()}")
+  n128_check(pre[0] == 50.0 && pre[2] == 33.0 && col.pre_gen() >= 0, "measured at: \{pre[0]} x \{pre[2]}")
+  for k in col.children {
+    n128_check(!k.has_own_extra(), "leaves keep none")
+  }
+  n128_check(col.children[2].top == 21.0 && col.height == 33.0, "laid out: \{col.children[2].top}, \{col.height}")
+  // touched again: its pre_gen forgotten, where none is kept nothing written
+  compute(root, round=false)
+  n128_check(col.children[2].top == 21.0 && no_node_extra.pre_gen == -1, "again")
+}
+
+// A fixed `w` × 20 box in a 300 × 100 row of its own: (the row, the box).
+fn n128_row(w : Double) -> (Node, Node) {
+  let k = Node::new()
+  k.style.set_width_pt(w)
+  k.style.set_height_pt(20.0)
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_width_pt(300.0)
+  row.style.set_height_pt(100.0)
+  row.add(k)
+  (row, k)
+}
+
+fn n128_slots() -> Array[FixedArray[Double]] {
+  let out = []
+  for i in 0..<cache_intern_cache.length() {
+    out.push(cache_intern_cache[i])
+  }
+  out
+}
+
+fn n128_slots_same(s : Array[FixedArray[Double]]) -> Bool {
+  for i in 0..<s.length() {
+    if !physical_equal(s[i], cache_intern_cache[i]) {
+      return false
+    }
+  }
+  true
+}
+
+test "flex node 128: measured then laid out, one shared cache of p_* and the entry" {
+  let n = Node::new()
+  n.style.set_height_pt(20.0)
+  n.set_measure(fn(_w, _wm, _h, _hm) { (33.0, 20.0) })
+  n.set_cache_gen(generation.v)
+  size_node(n, undef, 20.0, 300.0, 100.0, 300.0, 100.0, false) |> ignore
+  n128_check(n.cache.length() == 14 && n.cache_used() == 8 && !n.cache_owned() && !n.p_ok(), "measured: p_* 0.0, an entry")
+  for i in 0..<6 {
+    n128_check(n.cache[i].to_bits() == 0L, "p slot \{i} 0.0")
+  }
+  n128_check(physical_equal(n.cache, cache_intern_m1(undef, 20.0, 300.0, 100.0, 300.0, 100.0, 33.0, 20.0)), "the shared one")
+  let measured = n.cache
+  size_node(n, 33.0, 20.0, 33.0, 20.0, 300.0, 100.0, true) |> ignore
+  n128_check(n.p_ok() && !n.cache_owned() && n.cache.length() == 14 && n.cache_used() == 8, "laid out: shared, 14")
+  n128_check(n.p_kw() == 33.0 && n.p_kh() == 20.0 && n.p_cbw() == 300.0 && n.p_cbh() == 100.0, "p_* asked")
+  n128_check(n.p_w() == 33.0 && n.p_h() == 20.0 && n.cache[12] == 33.0, "p_* laid out, the entry kept")
+  n128_check(measured[0].to_bits() == 0L && measured.length() == 14, "the measured one never written")
+  // a twin the same: the same cache, nothing made
+  let t = Node::new()
+  t.style.set_height_pt(20.0)
+  t.set_measure(fn(_w, _wm, _h, _hm) { (33.0, 20.0) })
+  t.set_cache_gen(generation.v)
+  let kept = shared_caches_kept()
+  let slots = n128_slots()
+  size_node(t, undef, 20.0, 300.0, 100.0, 300.0, 100.0, false) |> ignore
+  size_node(t, 33.0, 20.0, 33.0, 20.0, 300.0, 100.0, true) |> ignore
+  n128_check(physical_equal(t.cache, n.cache) && shared_caches_kept() == kept && n128_slots_same(slots), "twin shares")
+  n128_check(shared_caches_intact(), "intact")
+}
+
+test "flex node 128: laid out then measured, the p_* kept as the entry is added" {
+  let (row, k) = n128_row(40.0)
+  compute(row, round=false, reuse=true)
+  n128_check(k.p_ok() && k.cache.length() == 6 && k.cache_used() == 0 && !k.cache_owned(), "laid out: p_* alone")
+  n128_check(k.p_kw() == 40.0 && k.p_w() == 40.0 && k.p_h() == 20.0, "p_*")
+  let laid = k.cache
+  let (row2, k2) = n128_row(40.0)
+  compute(row2, round=false, reuse=true)
+  n128_check(physical_equal(k2.cache, laid), "a twin laid out alike shares")
+  // measured at an unknown width: appended, its p_* kept
+  size_node(k, undef, undef, 300.0, 100.0, 300.0, 100.0, false) |> ignore
+  n128_check(k.cache.length() == 14 && k.cache_used() == 8 && !k.cache_owned(), "an entry after its p_*")
+  n128_check(k.p_kw() == 40.0 && k.p_w() == 40.0 && k.cache[12] == 40.0 && k.cache[13] == 20.0, "both")
+  n128_check(laid.length() == 6 && laid[4] == 40.0 && physical_equal(k2.cache, laid), "the laid one never written")
+  // laid out again alike: stands, nothing made
+  let kept = shared_caches_kept()
+  let c = k.cache
+  row.set_dirty(true)
+  compute(row, round=false, reuse=true)
+  compute(row, round=false)
+  n128_check(physical_equal(k.cache, c) && shared_caches_kept() == kept && k.width == 40.0, "again: as it was")
+  n128_check(shared_caches_intact(), "intact")
+}
+
+test "flex node 128: resized each frame, one cache of its own written in place, none shared" {
+  let (row, k) = n128_row(10.0)
+  let (_, twin) = n128_row(10.0)
+  compute(row, round=false, reuse=true)
+  let shared = k.cache
+  n128_check(!k.cache_owned() && shared.length() == 6, "first: shared")
+  let mut own : FixedArray[Double] = no_cache
+  let mut kept = 0
+  let mut slots : Array[FixedArray[Double]] = []
+  for i in 0..<100 {
+    let w = 11.0 + i.to_double()
+    k.style.set_width_pt(w)
+    k.set_dirty(true)
+    row.set_dirty(true)
+    compute(row, round=false, reuse=i % 2 == 0)
+    // (the first frame at other sizes shares one made anew; its own from the second on)
+    n128_check(k.width == w && k.p_w() == w && k.p_kw() == w && k.cache_owned() == (i > 0), "frame \{i}: \{k.width}")
+    if i == 1 {
+      own = k.cache
+      kept = shared_caches_kept()
+      slots = n128_slots()
+    } else if i > 1 {
+      n128_check(physical_equal(k.cache, own), "frame \{i}: written in place, nothing made")
+      n128_check(shared_caches_kept() == kept && n128_slots_same(slots), "frame \{i}: nothing shared")
+    }
+  }
+  n128_check(shared.length() == 6 && shared[4] == 10.0 && shared[0] == 10.0, "the shared one never written")
+  // a twin laid out at the first size still finds it
+  let (row3, k3) = n128_row(10.0)
+  compute(row3, round=false, reuse=true)
+  n128_check(physical_equal(k3.cache, shared) && twin.cache.length() == 0, "the first shared still")
+  n128_check(shared_caches_intact(), "intact")
+}
+
+test "flex node 128: 3,000 rows share a few caches; -0.0, 0.0 and NaNs kept apart" {
+  let root = Node::new()
+  root.style.set_width_pt(320.0)
+  let leaves = []
+  for i in 0..<3000 {
+    let row = Node::new()
+    row.style.set_direction(FlexDirection::Row)
+    row.style.set_padding_pt(4.0, 2.0, 4.0, 2.0)
+    let icon = Node::new()
+    icon.style.set_width_pt(16.0)
+    icon.style.set_height_pt(16.0)
+    row.add(icon)
+    let label = Node::new()
+    let w = if i % 3 == 0 { 120.0 } else { 80.0 }
+    label.set_measure(fn(_w, _wm, _h, _hm) { (w, 18.0) })
+    label.set_style_grow(1.0)
+    row.add(label)
+    root.add(row)
+    leaves.push(label)
+  }
+  compute(root, round=false, reuse=true)
+  row_caches_check(root, "first")
+  root.set_dirty(true)
+  compute(root, round=false, reuse=true)
+  compute(root, round=false)
+  row_caches_check(root, "again")
+  n128_check(shared_caches_intact(), "intact")
+  // signed zeros and NaNs of other bits: their own caches
+  let nan2 = Double::from_bits(0x7FF8000000000001L)
+  let a = cache_intern_with_p(no_cache, 0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
+  let b = cache_intern_with_p(no_cache, 0, -0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
+  let c = cache_intern_with_p(no_cache, 0, undef, 1.0, 2.0, 3.0, 4.0, 5.0)
+  let d = cache_intern_with_p(no_cache, 0, nan2, 1.0, 2.0, 3.0, 4.0, 5.0)
+  n128_check(!physical_equal(a, b) && !physical_equal(c, d) && !physical_equal(a, c), "apart")
+  n128_check(a[0].to_bits() == 0L && b[0].to_bits() != 0L && c[0].to_bits() == undef.to_bits() && d[0].to_bits() == nan2.to_bits(), "each its bits")
+  n128_check(physical_equal(cache_intern_with_p(no_cache, 0, -0.0, 1.0, 2.0, 3.0, 4.0, 5.0), b), "found again")
+  n128_check(physical_equal(cache_intern_with_p(no_cache, 0, nan2, 1.0, 2.0, 3.0, 4.0, 5.0), d), "NaN found again")
+  // with an entry after: the p_* and the entry both told apart
+  let m = cache_intern_m1(-0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let e = cache_intern_with_p(m, 8, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
+  let f = cache_intern_with_p(cache_intern_m1(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), 8, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
+  n128_check(e.length() == 14 && !physical_equal(e, f) && e[6].to_bits() != 0L && f[6].to_bits() == 0L, "entries apart")
+  n128_check(physical_equal(cache_intern_with_p(m, 8, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0), e), "found again with its entry")
+  n128_check(m[0].to_bits() == 0L && m.length() == 14, "m never written")
+  // (cache_intern_m1's hash worked out once is cache_intern_append's from cache_p_zeros: the one cache found by both)
+  for x in [0.0, -0.0, 1.5, undef, nan2] {
+    let one = cache_intern_m1(x, 2.0, 3.0, 4.0, 5.0, 6.0, x, 8.0)
+    n128_check(physical_equal(cache_intern_append(cache_p_zeros, 0, x, 2.0, 3.0, 4.0, 5.0, 6.0, x, 8.0), one), "m1 as appended \{x}")
+    let two = cache_intern_append(cache_p_zeros, 0, 9.0, x, 3.0, 4.0, 5.0, 6.0, 7.0, x)
+    n128_check(physical_equal(cache_intern_m1(9.0, x, 3.0, 4.0, 5.0, 6.0, 7.0, x), two), "appended as m1 \{x}")
+  }
+  // (cache_intern_with_p's last few found again as made, a `prev` alike but its sizes other found by its hash)
+  for x in [0.0, -0.0, nan2] {
+    let p1 = cache_intern_with_p(m, 8, x, 1.0, 2.0, 3.0, 4.0, 5.0)
+    let p2 = cache_intern_with_p(m, 8, 9.0, 1.0, 2.0, 3.0, 4.0, x)
+    n128_check(physical_equal(cache_intern_with_p(m, 8, x, 1.0, 2.0, 3.0, 4.0, 5.0), p1), "with_p again \{x}")
+    n128_check(!physical_equal(p1, p2) && p1[0].to_bits() == x.to_bits() && p2[5].to_bits() == x.to_bits(), "apart \{x}")
+  }
+  n128_check(shared_caches_intact(), "intact after")
+}
+
+// Every node under `root` keeps a cache shared or none, few told apart (each a slot of cache_intern_cache).
+fn row_caches_check(root : Node, msg : String) -> Unit {
+  let uniq : Array[FixedArray[Double]] = []
+  let mut owned = 0
+  let stack = [root]
+  while stack.length() > 0 {
+    guard stack.pop() is Some(n) else { break }
+    if n.cache_owned() {
+      owned += 1
+    }
+    let mut seen = false
+    for u in uniq {
+      if physical_equal(u, n.cache) {
+        seen = true
+        break
+      }
+    }
+    if !seen {
+      uniq.push(n.cache)
+    }
+    for k in n.children {
+      stack.push(k)
+    }
+  }
+  n128_check(owned == 0, msg + ": none of their own (\{owned})")
+  n128_check(uniq.length() <= 20, msg + ": \{uniq.length()} caches")
+}
+
+test "flex node 128: 3,000 rows widened frame after frame share what they are laid out at, few given their own" {
+  let root = Node::new()
+  root.style.set_width_pt(320.0)
+  for i in 0..<3000 {
+    let row = Node::new()
+    row.style.set_direction(FlexDirection::Row)
+    row.style.set_padding_pt(4.0, 2.0, 4.0, 2.0)
+    let icon = Node::new()
+    icon.style.set_width_pt(16.0)
+    icon.style.set_height_pt(16.0)
+    row.add(icon)
+    let label = Node::new()
+    let w = if i % 3 == 0 { 120.0 } else { 80.0 }
+    label.set_measure(fn(_w, _wm, _h, _hm) { (w, 18.0) })
+    label.set_style_grow(1.0)
+    row.add(label)
+    root.add(row)
+  }
+  compute(root, round=false, reuse=true)
+  let frames = 12
+  for f in 0..<frames {
+    root.style.set_width_pt(320.0 + 7.0 * (f + 1).to_double())
+    // (each node changed, as a window widened marks them: a compute with reuse lays each out again, as one without)
+    root.set_dirty(true)
+    for row in root.children {
+      row.set_dirty(true)
+      for k in row.children {
+        k.set_dirty(true)
+      }
+    }
+    compute(root, round=false, reuse=f % 2 == 0)
+    let (owned, uniq) = n128_census(root)
+    n128_check(owned <= 8 * (f + 1), "frame \{f}: \{owned} of their own")
+    n128_check(uniq <= 24 + 8 * (f + 1), "frame \{f}: \{uniq} caches")
+    n128_check(root.children[7].children[1].width == 320.0 + 7.0 * (f + 1).to_double() - 8.0 - 16.0, "frame \{f}: laid out")
+  }
+  n128_check(shared_caches_intact(), "intact")
+}
+
+// How many nodes under `root` keep a cache of their own, and how many caches they keep told apart.
+fn n128_census(root : Node) -> (Int, Int) {
+  let uniq : Array[FixedArray[Double]] = []
+  let mut owned = 0
+  let stack = [root]
+  while stack.length() > 0 {
+    guard stack.pop() is Some(n) else { break }
+    if n.cache_owned() {
+      owned += 1
+    } else {
+      let mut seen = false
+      for u in uniq {
+        if physical_equal(u, n.cache) {
+          seen = true
+          break
+        }
+      }
+      if !seen {
+        uniq.push(n.cache)
+      }
+    }
+    for k in n.children {
+      stack.push(k)
+    }
+  }
+  (owned, uniq.length() + owned)
+}

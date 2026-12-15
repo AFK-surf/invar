@@ -731,18 +731,14 @@ test "dead_flex_untouched and LookImage::holds_defaults say what their tuples' =
   let box = dead_flex_cell.v
   // (-0.0: == 0.0, as the tuple's == said)
   box.left = -0.0
-  box.p_cbh = -0.0
-  box.p_h = -0.0
   debug_assert(dead_flex_untouched(), "-0.0 alike")
   box.top = 0.0 / 0.0
   debug_assert(!dead_flex_untouched(), "NaN not")
   box.top = 0.0
-  box.p_w = 1.0
+  box.width = 1.0
   debug_assert(!dead_flex_untouched(), "a number written")
-  box.p_w = 0.0
+  box.width = 0.0
   box.left = 0.0
-  box.p_cbh = 0.0
-  box.p_h = 0.0
   debug_assert(dead_flex_untouched(), "put back")
   no_look_image.image_for = (-0.0, 0.0)
   debug_assert(no_look_image.holds_defaults(), "image_for -0.0 alike")

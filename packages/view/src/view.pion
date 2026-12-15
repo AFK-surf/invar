@@ -8603,7 +8603,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
         return
       }
       let root = self.nodes[0].flex
-      if root.dirty() || !root.p_ok() || root.p_kw != self.last_w || root.p_kh != self.last_h {
+      if root.dirty() || !root.p_ok() || root.p_kw() != self.last_w || root.p_kh() != self.last_h {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
@@ -18082,7 +18082,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       self.alone_laid_out()
       guard self.nodes[0].is_live() else { return }
       let root = self.nodes[0].flex
-      if root.dirty() || !root.p_ok() || root.p_kw != w || root.p_kh != h {
+      if root.dirty() || !root.p_ok() || root.p_kw() != w || root.p_kh() != h {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()

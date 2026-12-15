@@ -369,7 +369,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
       f90_eq_d(item.width, 80.0, tag + " item.width")
       f90_eq_d(peer.left, 80.0, tag + " peer.left")
       f90_check(item.cache_used() >= 8, tag + " cache populated")
-      f90_eq_d(item.cache[6], 80.0, tag + " cache_w")
+      f90_eq_d(item.cache[12], 80.0, tag + " cache_w")
     }
   }
 }
