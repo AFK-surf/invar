@@ -936,6 +936,7 @@ static double now_ms(void) {
   X(shift_rest_guard, 19) \
   X(shift_adversarial, 129) \
   X(blur_fused, 126) \
+  X(prog_half, 1631) \
   X(shift_ground, 159) \
   X(shift_ground_reach, 33) \
   X(floor_reads, 0) \
@@ -8612,7 +8613,10 @@ int main(int argc, char **argv) {
           CHECK(prog_slot != NULL);
           if (prog_slot) {
             CHECK(prog_slot->grab.vis_y > 0);
-            CHECK(prog_slot->bw > prog_slot->grab.w && prog_slot->bh > prog_slot->grab.h);
+            // (the slot half size, Grab.half: the blur's (w + 1) / 2 x (h + 1) / 2 within it, padded past it)
+            CHECK(prog_slot->grab.half);
+            CHECK(grab_slot_k(&prog_slot->grab) == 1);
+            CHECK(prog_slot->bw > (prog_slot->grab.w + 1) / 2 && prog_slot->bh > (prog_slot->grab.h + 1) / 2);
             uint8_t pad_px[4] = {255, 255, 255, 255};
             glBindFramebuffer(GL_READ_FRAMEBUFFER, prog_slot->bfb);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -8638,16 +8642,17 @@ int main(int argc, char **argv) {
             fb_invalidates_while_scissored = 0;
             float full_sc[2 * MB_INST];
             rect_at(full_sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.2, 0.3, 0.4, 0, cur_w, cur_h);
-            // 128pt x 64pt @2x = 256px x 128px (exact 128px bucket, no bare text -> no scissor)
-            rect_at(full_sc + 1 * MB_INST, 0, 0, 128, 64, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
+            // 240pt x 128pt @2x = 480px x 256px, its half size slot 240 x 128 (the width lv[1]'s whole, 480 / 2; the
+            // height an exact 128px bucket; no bare text -> no scissor)
+            rect_at(full_sc + 1 * MB_INST, 0, 0, 240, 128, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
             full_sc[1 * MB_INST + 6] = 1.0f;
             full_sc[1 * MB_INST + 7] = 12.0f;
             full_sc[1 * MB_INST + 11] = 0.94f;
             full_sc[1 * MB_INST + 15] = 1.0f;
             full_sc[1 * MB_INST + 16] = 0.0f; full_sc[1 * MB_INST + 17] = 0.0f;
-            full_sc[1 * MB_INST + 18] = 128.0f; full_sc[1 * MB_INST + 19] = 64.0f;
+            full_sc[1 * MB_INST + 18] = 240.0f; full_sc[1 * MB_INST + 19] = 128.0f;
             full_sc[1 * MB_INST + 22] = -1.0f;
-            full_sc[1 * MB_INST + 54] = 64.0f; full_sc[1 * MB_INST + 55] = 44.0f;
+            full_sc[1 * MB_INST + 54] = 128.0f; full_sc[1 * MB_INST + 55] = 88.0f;
             canvas_ok = 0;
             gl_present(full_sc, 2, 0.08, 0.08, 0.09);
             CHECK(fb_invalidates > 0);
@@ -8665,6 +8670,8 @@ int main(int argc, char **argv) {
         //     2) Multi-tid captures filling MB_GLASS_CACHE_MAX_BYTES (4 MiB) reuse LRU matching t2 textures with zero
         //        per-frame glTexStorage2D allocations.
         {
+          // (slots of 1 MiB each, as a whole size progressive blur's: prog_half_off, the cache's sums as they were)
+          prog_half_off = 1;
           glass_free();
           cur_w = 256.0; cur_h = 256.0; cur_scale = 2.0;
           fb_w = 512; fb_h = 512;
@@ -8783,6 +8790,7 @@ int main(int argc, char **argv) {
           }
 
           glass_free();
+          prog_half_off = 0;
           glDeleteFramebuffers(1, &tmp_fb);
           glDeleteTextures(1, &tmp_tex);
         }
@@ -9859,7 +9867,7 @@ int main(int argc, char **argv) {
         char lab[32];
         snprintf(lab, sizeof lab, "%s%s", dark ? "dark" : "light", spoiler ? "" : " no-spoiler");
         int diff_frames = 0, diff_max = 0;
-        long diff_bytes = 0;
+        long diff_bytes = 0, max_frame_diff_bytes = 0;
         // [0]: a framebuffer of its own (frames kept), [1]: framebuffer 0 (the surface: compared with them)
         for (int t = 0; t < 2; t++) {
           GLuint fb = t == 0 ? own_fb : 0;
@@ -9940,11 +9948,14 @@ int main(int argc, char **argv) {
               CHECK(uncompress(was, &un, kept[fi], kept_n[fi]) == Z_OK && un == bytes);
               if (memcmp(was, px, bytes) != 0) {
                 diff_frames++;
+                long frame_bytes = 0;
                 for (size_t q = 0; q < bytes; q++) {
                   int d = abs((int)was[q] - (int)px[q]);
-                  if (d) diff_bytes++;
+                  if (d) frame_bytes++;
                   if (d > diff_max) diff_max = d;
                 }
+                diff_bytes += frame_bytes;
+                if (frame_bytes > max_frame_diff_bytes) max_frame_diff_bytes = frame_bytes;
               }
               free(kept[fi]);
               kept[fi] = NULL;
@@ -9985,9 +9996,14 @@ int main(int argc, char **argv) {
         }
         // The same frames on framebuffer 0 as in a framebuffer of its own: llvmpipe draws a pbuffer (B8G8R8A8) and an
         // RGBA8 texture each its own way, at most a step of 1 apart in a few pixels (as before this test was written).
-        printf("gles_render_test: chat_profile %s fb0_vs_fbo diff_frames=%d diff_bytes=%ld max_diff=%d\n", lab,
-               diff_frames, diff_bytes, diff_max);
-        CHECK(diff_max <= 1 && diff_bytes <= (long)(bytes / 1000));
+        // Mesa 26.2's llvmpipe also rounds a GL_LINEAR blit's 2 x 2 mean out of a B8G8R8A8 pbuffer a step apart from
+        // one out of an RGBA8 texture: a half size progressive blur's capture halved straight off framebuffer 0 (the
+        // frames drawn whole, before the canvas) differs by 1 in its bars, up to 0.45% of a frame's bytes (none when
+        // the capture is first copied into RGBA8 lv[0], or on Mesa 25.0). So a frame's bytes apart within 1%, all
+        // frames' within 2.5%, none by more than 1.
+        printf("gles_render_test: chat_profile %s fb0_vs_fbo diff_frames=%d diff_bytes=%ld max_frame_diff_bytes=%ld "
+               "max_diff=%d\n", lab, diff_frames, diff_bytes, max_frame_diff_bytes, diff_max);
+        CHECK(diff_max <= 1 && max_frame_diff_bytes <= (long)(bytes / 100) && diff_bytes <= (long)(bytes / 40));
       }
       lookahead_chain_off = 0;
       gl_set_fixed_dt(0.0);
@@ -10482,6 +10498,352 @@ int main(int argc, char **argv) {
     cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
     glass_forget(); canvas_lost();
     if (failed == f0) printf("gles_render: blur_fused ok\n");
+  }
+
+  // prog_half: a progressive blur kept half size (Grab.half: no whole size copy, the capture halved straight off the
+  // surface by linear blits into a box, mode 4 at half size from the box and lv[1] down, what is sharper than the box
+  // the surface beneath, lifted into it by the frosted program) against it kept whole size as before (prog_half_off),
+  // at 3x (a phone's 1053 x 600 where its pictures are written): a top and a bottom bar of blur 8.5 (25.5 px, 3
+  // levels) over words, bubbles, hairlines, a picture and, to measure, fine vertical stripes. Each drawn both ways: the
+  // passes and the pixels they write, the blur's size in its slot, and how evenly the blur grows down each bar (by
+  // rows: the mean step between neighbouring pixels, the largest change of it from a row to the next, no larger than
+  // whole size's). Then a blur too small to halve (k 0) is whole size and the same to the byte both ways; over a
+  // surface that is not opaque (over_other) the glass's alpha rises from 0 at the cut no less evenly than whole size's;
+  // the post program's fallback halves the same from the surface as from a chain's copy; and glass with a rim lit is
+  // kept whole size, the same to the byte both ways.
+  // (GLES_PROG_HALF_DUMP=dir: each frame's pixels written there, bottom row first, RGBA)
+  SEG(prog_half) {
+    int f0 = failed;
+    int saved_fw = fb_w, saved_fh = fb_h;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    GLuint saved_tfb = target_fb;
+    // (a phone's 1053 x 600 with bars of 100 and 80 pt where its pictures are written, GLES_PROG_HALF_DUMP; else, to
+    // keep llvmpipe's time down, 453 x 300 with bars of 40 pt: still 3x, blur 8.5, k 3, odd wide)
+    const int dump = getenv("GLES_PROG_HALF_DUMP") != NULL;
+    const int PW = dump ? 1053 : 453, PH = dump ? 600 : 300;
+    fb_w = PW;
+    fb_h = PH;
+    cur_scale = 3.0;
+    cur_w = PW / 3.0;
+    cur_h = PH / 3.0;
+    const double W = cur_w, H = cur_h;
+    GLuint ph_tex = 0, ph_fb = 0;
+    glGenTextures(1, &ph_tex);
+    glBindTexture(GL_TEXTURE_2D, ph_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &ph_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, ph_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ph_tex, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = ph_fb;
+    static float a[1400 * MB_INST];
+    const char *names[2] = {"chat", "stripes"};
+    const double TOP = dump ? 100.0 : 40.0, BOT = dump ? 80.0 : 40.0;
+    for (int v = 0; v < 2; v++) {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.98, 0.98, 0.99, 0, W, H);
+      if (v == 0) {
+        // a chat: lines of words (dark blocks a glyph's height), bubbles, hairlines, a picture of coloured tiles
+        for (int line = 0; line < 22; line++) {
+          double y = 4.0 + line * 9.0;
+          int bubble = line % 5 == 2;
+          if (bubble) {
+            double bx = line % 2 ? 140.0 : 12.0;
+            float *b = a + n++ * MB_INST;
+            rect_at(b, bx, y - 2.0, 190, 16, 0, line % 2 ? 0.20 : 0.90, line % 2 ? 0.48 : 0.30, line % 2 ? 0.98 : 0.38,
+                    0, W, H);
+            for (int c = 0; c < 4; c++) b[24 + c] = 8.0f;
+          }
+          double x = bubble ? (line % 2 ? 150.0 : 22.0) : 10.0;
+          double xe = bubble ? x + 170.0 : W - 10.0;
+          unsigned seed = (unsigned)line * 2654435761u;
+          while (x < xe && n < 1300) {
+            seed = seed * 1103515245u + 12345u;
+            double ww = 1.0 + (double)((seed >> 16) % 7);
+            if (x + ww > xe) break;
+            double ink = bubble ? 1.0 : 0.08;
+            rect_at(a + n++ * MB_INST, x, y + ((seed >> 8) % 2), ww, 4.0 + ((seed >> 4) % 2), 0, ink, ink, ink, 0, W, H);
+            x += ww + ((seed >> 20) % 5 == 0 ? 3.0 : 0.7);
+          }
+          // a hairline under every other line: a device pixel
+          if (line % 2 == 1) rect_at(a + n++ * MB_INST, 0, y + 7.6, W, 1.0 / 3.0, 0, 0.55, 0.55, 0.58, 0, W, H);
+        }
+        for (int ty = 0; ty < 8; ty++)
+          for (int tx = 0; tx < 8; tx++) {
+            double hue = (tx * 8 + ty) * 0.41;
+            rect_at(a + n++ * MB_INST, 250 + tx * 10.0, 120 + ty * 10.0, 10, 10, 0, 0.5 + 0.5 * sin(hue),
+                    0.5 + 0.5 * sin(hue + 2.1), 0.5 + 0.5 * sin(hue + 4.2), 0, W, H);
+          }
+      } else {
+        // stripes a device pixel wide, every third, of each shade: the same in every row
+        for (int i = 0; i * 3 < PW && n < 1300; i++) {
+          double c = (i % 4) * 0.25;
+          rect_at(a + n++ * MB_INST, i / 1.0, 0, 1.0 / 3.0, H, 0, c, 0.2 + 0.6 * (i % 2), 1.0 - c, 0, W, H);
+        }
+      }
+      // the bars: blur 8.5 (25.5 px at 3x: k 3), the top one fading out over its lower half, the bottom one in over
+      // its upper half
+      float *g = a + n++ * MB_INST;
+      prog_top_at(g, 0, W, TOP, -1, W, H);
+      g[7] = 8.5f;
+      g = a + n++ * MB_INST;
+      rect_at(g, 0, H - BOT, W, BOT, 5, 0.95, 0.95, 0.96, -2, W, H);
+      g[6] = 1.08f; g[7] = 8.5f; g[11] = 0.2f; g[15] = 1.0f; g[22] = -1.0f;
+      g[16] = 0.0f; g[17] = (float)(H - BOT); g[18] = (float)W; g[19] = (float)H;
+      g[52] = (float)(H - BOT); g[53] = (float)(BOT / 2.0);
+      unsigned char *px[2];
+      int draws[2], blits[2], blurs[2];
+      double post_px[2];
+      int slot_w[2] = {0, 0}, slot_h[2] = {0, 0};
+      gl_set_fixed_dt(1.0 / 60.0);
+      for (int off = 1; off >= 0; off--) {
+        glass_forget();
+        canvas_lost();
+        prog_half_off = off;
+        int d0 = plain_draws, b0 = fb_blits, m0 = blurs_made;
+        pass_ops_on = 1;
+        memset(pass_px, 0, sizeof pass_px);
+        gl_present(a, n, 0.98, 0.98, 0.99);
+        pass_ops_on = 0;
+        post_px[off] = pass_px[PC_SLOT] + pass_px[PC_LV] + pass_px[PC_LV0];
+        draws[off] = plain_draws - d0;
+        blits[off] = fb_blits - b0;
+        blurs[off] = blurs_made - m0;
+        px[off] = pixels_of_fb(target_fb);
+        // (the larger bar's blur as its slot holds it: the slot's texture may be a larger one reused)
+        for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+          const Grab *gs = &slots[i].grab;
+          if (!slots[i].valid || !slots[i].bt || !gs->progressive || gs->half != !off) continue;
+          int lw[4], lh[4];
+          grab_levels(gs, lw, lh);
+          int sk = grab_slot_k(gs);
+          if (lw[sk] * lh[sk] > slot_w[off] * slot_h[off]) {
+            slot_w[off] = lw[sk];
+            slot_h[off] = lh[sk];
+          }
+        }
+        if (dump) {
+          char fn[512];
+          snprintf(fn, sizeof fn, "%s/prog_half_%s_%s_%dx%d.rgba", getenv("GLES_PROG_HALF_DUMP"), names[v],
+                   off ? "before" : "after", PW, PH);
+          FILE *fo = fopen(fn, "wb");
+          if (fo) {
+            fwrite(px[off], 1, (size_t)PW * PH * 4, fo);
+            fclose(fo);
+          }
+        }
+      }
+      gl_set_fixed_dt(0.0);
+      prog_half_off = 0;
+      CHECK(blurs[0] == 2 && blurs[1] == 2);
+      // (half: a pass fewer (the first halving a blit), the blur a quarter the size, the passes' pixels down)
+      CHECK(draws[0] < draws[1]);
+      CHECK(slot_w[0] > 0 && slot_w[0] * 2 >= slot_w[1] && slot_w[0] * 2 <= slot_w[1] + 1);
+      CHECK(slot_h[0] * 2 >= slot_h[1] && slot_h[0] * 2 <= slot_h[1] + 1);
+      CHECK(post_px[0] * 2.0 < post_px[1]);
+      double step_max[2] = {0, 0}, curve_max[2] = {0, 0};
+      for (int off = 0; off < 2; off++) {
+        double prev = -1.0, prev_d = 0.0;
+        for (int y = 0; y < PH; y++) {
+          const unsigned char *row = px[off] + (size_t)y * PW * 4;
+          double e = 0.0;
+          for (int x = 0; x + 1 < PW; x++) {
+            double l0 = 0.2126 * row[x * 4] + 0.7152 * row[x * 4 + 1] + 0.0722 * row[x * 4 + 2];
+            double l1 = 0.2126 * row[x * 4 + 4] + 0.7152 * row[x * 4 + 5] + 0.0722 * row[x * 4 + 6];
+            e += fabs(l1 - l0);
+          }
+          e /= (double)(PW - 1);
+          if (prev >= 0.0) {
+            double d = e - prev;
+            if (fabs(d) > step_max[off]) step_max[off] = fabs(d);
+            if (y > 1 && fabs(d - prev_d) > curve_max[off]) curve_max[off] = fabs(d - prev_d);
+            prev_d = d;
+          }
+          prev = e;
+        }
+      }
+      int md = max_pixel_diff(px[0], px[1], (size_t)PW * PH * 4u);
+      // (on the stripes, every row the same but for the blur: no step or kink sharper than whole size's)
+      if (v == 1) CHECK(step_max[0] <= step_max[1] && curve_max[0] <= curve_max[1]);
+      printf("gles_render: prog_half %s post passes %d -> %d, blits %d -> %d, post pixels %.0fk -> %.0fk, blur in its "
+             "slot %dx%d -> %dx%d, row step max %.2f -> %.2f, its change max %.2f -> %.2f, max_diff %d\n",
+             names[v], draws[1], draws[0], blits[1], blits[0], post_px[1] / 1000.0, post_px[0] / 1000.0, slot_w[1],
+             slot_h[1], slot_w[0], slot_h[0], step_max[1], step_max[0], curve_max[1], curve_max[0], md);
+      free(px[0]);
+      free(px[1]);
+    }
+    // k 0: a blur too small to halve (0.1 pt, 0.3 px at 3x) kept whole size, the same to the byte both ways
+    {
+      int n = 0;
+      for (int i = 0; i < 40; i++)
+        rect_at(a + n++ * MB_INST, 0, i * 5.0, W, 2.0, 0, 0.1 * (i % 9), 0.4, 0.9 - 0.02 * i, 0, W, H);
+      float *g = a + n++ * MB_INST;
+      prog_top_at(g, 0, W, TOP, -1, W, H);
+      g[7] = 0.1f;
+      unsigned char *px[2];
+      int seen = 0;
+      for (int off = 1; off >= 0; off--) {
+        glass_forget();
+        canvas_lost();
+        prog_half_off = off;
+        gl_present(a, n, 0.98, 0.98, 0.99);
+        px[off] = pixels_of_fb(target_fb);
+        for (int i = 0; i < MB_GLASS_SLOTS; i++)
+          if (slots[i].valid && slots[i].grab.progressive) {
+            seen++;
+            CHECK(slots[i].grab.k == 0 && !slots[i].grab.half);
+          }
+      }
+      prog_half_off = 0;
+      CHECK(seen == 2);
+      CHECK(memcmp(px[0], px[1], (size_t)PW * PH * 4u) == 0);
+      free(px[0]);
+      free(px[1]);
+    }
+    // over a surface that is not opaque (over_other: what the window shows under it composited after): the glass's
+    // alpha 0 at the top bar's cut, whole where its blur is, its rise from row to row changing no more than whole
+    // size's
+    {
+      int n = 0;
+      for (int i = 0; i < 40; i++)
+        rect_at(a + n++ * MB_INST, 0, i * 5.0, W, 2.0, 0, 0.1 * (i % 9), 0.4, 0.9 - 0.02 * i, 0, W, H);
+      float *g = a + n++ * MB_INST;
+      prog_top_at(g, 0, W, TOP, -1, W, H);
+      g[7] = 8.5f;
+      for (int i = 0; i < n - 1; i++) a[i * MB_INST + 11] = 0.0f;
+      int a_cut[2], jump[2], whole[2], a_rim[2];
+      for (int off = 1; off >= 0; off--) {
+        prog_half_off = off;
+        int prev_over = over_other;
+        over_other = 1;
+        // (with its edge's rim lit: the pixel at the cut as whole size's, the rim faded out with the glass there)
+        g[12] = 1.0f;
+        glass_forget();
+        canvas_lost();
+        gl_present(a, n, 0.0, 0.0, 0.0);
+        unsigned char *px = pixels_of_fb(target_fb);
+        int cut = PH - (int)(TOP * 3.0);
+        a_rim[off] = px[((size_t)cut * PW + PW / 2) * 4 + 3];
+        free(px);
+        g[12] = 0.0f;
+        glass_forget();
+        canvas_lost();
+        gl_present(a, n, 0.0, 0.0, 0.0);
+        over_other = prev_over;
+        px = pixels_of_fb(target_fb);
+        // (GL's rows from the foot: the top bar's cut at row PH - 3 TOP, its whole from PH - 1.5 TOP)
+        a_cut[off] = px[((size_t)(cut + 1) * PW + PW / 2) * 4 + 3];
+        whole[off] = px[((size_t)(PH - 10) * PW + PW / 2) * 4 + 3];
+        int prev_a = -1, prev_rise = 0;
+        jump[off] = 0;
+        for (int y = cut + 1; y < PH - (int)(TOP * 1.5); y++) {
+          int al = px[((size_t)y * PW + PW / 2) * 4 + 3];
+          if (prev_a >= 0) {
+            int rise = al - prev_a;
+            if (rise < -1) jump[off] = 999;
+            if (abs(rise - prev_rise) > jump[off]) jump[off] = abs(rise - prev_rise);
+            prev_rise = rise;
+          }
+          prev_a = al;
+        }
+        free(px);
+      }
+      prog_half_off = 0;
+      printf("gles_render: prog_half over_other alpha at the cut %d -> %d (its rim lit %d -> %d), whole %d -> %d, "
+             "largest change of its rise %d -> %d\n", a_cut[1], a_cut[0], a_rim[1], a_rim[0], whole[1], whole[0],
+             jump[1], jump[0]);
+      CHECK(a_cut[0] <= 8 && whole[0] == 255);
+      CHECK(a_rim[0] <= a_rim[1] + 2);
+      CHECK(jump[0] <= jump[1]);
+    }
+    // The post program not made (blur_into's fallback): a half size blur's slot the capture halved, the same to the
+    // byte from target_fb as from a chain's copy of it (lv[0]), on a capture odd both ways (17 x 19) of one pixel wide
+    // stripes
+    {
+      CHECK(ensure_levels(17, 19));
+      level lo = level_tex(GL_RGB10_A2, 9, 10);
+      CHECK(lo.fb != 0);
+      Grab m;
+      memset(&m, 0, sizeof m);
+      m.w = 17; m.h = 19; m.top = PH; m.k = 1; m.progressive = 1; m.half = 1; m.vis_w = 17; m.vis_h = 19;
+      static unsigned char stripes[19][17][4];
+      for (int y = 0; y < 19; y++)
+        for (int x = 0; x < 17; x++) {
+          unsigned char *q = stripes[y][x];
+          q[0] = q[1] = q[2] = (unsigned char)((x % 2) * 255);
+          q[3] = 255;
+        }
+      glBindTexture(GL_TEXTURE_2D, ph_tex);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 17, 19, GL_RGBA, GL_UNSIGNED_BYTE, stripes);
+      static unsigned char got[2][10][9][4];
+      gl_chain_draw chain;
+      memset(&chain, 0, sizeof chain);
+      chain.n = 1;
+      blur_post_fail = 1;
+      for (int i = 0; i < 2; i++) {
+        blur_chain = i ? &chain : NULL;
+        CHECK(blur_into(&m, &lo));
+        gl_bind_fb(GL_READ_FRAMEBUFFER, lo.fb);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, 9, 10, GL_RGBA, GL_UNSIGNED_BYTE, got[i]);
+      }
+      blur_chain = NULL;
+      blur_post_fail = 0;
+      gl_glass_failed = 0;
+      printf("gles_render: prog_half post fallback 17x19 stripes from the surface / the chain's copy: %d/%d %d/%d\n",
+             got[0][0][0][0], got[1][0][0][0], got[0][0][8][0], got[1][0][8][0]);
+      CHECK(memcmp(got[0], got[1], sizeof got[0]) == 0);
+      // (each texel the mean of its 2 x 2, the odd last column its own pixel's)
+      CHECK(abs((int)got[0][0][0][0] - 128) <= 1 && got[0][0][8][0] == 0);
+      drop_levels(&lo, 1);
+    }
+    // A progressive glass with any of its rims lit (edge, lit, back: c2.xyz) kept whole size (Grab.half 0), drawn the
+    // same to the byte whether prog_half_off or not: over a surface that is not opaque, the 8 rows from its cut up, at
+    // its corner and its middle, each of the 7 rims' mixes
+    for (int mask = 1; mask <= 7; mask++) {
+      prog_top_at(a, 0, W, TOP, -1, W, H);
+      a[7] = 8.5f;
+      a[12] = mask & 1 ? 1.0f : 0.0f;
+      a[13] = mask & 2 ? 1.0f : 0.0f;
+      a[14] = mask & 4 ? 1.0f : 0.0f;
+      unsigned char rows[2][8][2];
+      for (int off = 1; off >= 0; off--) {
+        int prev_over = over_other;
+        over_other = 1;
+        prog_half_off = off;
+        glass_forget();
+        canvas_lost();
+        gl_present(a, 1, 0.0, 0.0, 0.0);
+        over_other = prev_over;
+        unsigned char *px = pixels_of_fb(target_fb);
+        for (int j = 0; j < 8; j++) {
+          rows[off][j][0] = px[((size_t)(PH - (int)(TOP * 3.0) + j) * PW) * 4 + 3];
+          rows[off][j][1] = px[((size_t)(PH - (int)(TOP * 3.0) + j) * PW + PW / 2) * 4 + 3];
+        }
+        free(px);
+        for (int i = 0; i < MB_GLASS_SLOTS; i++)
+          if (slots[i].valid && slots[i].grab.progressive) CHECK(!slots[i].grab.half);
+      }
+      prog_half_off = 0;
+      CHECK(memcmp(rows[0], rows[1], sizeof rows[0]) == 0);
+      if (mask == 1)
+        printf("gles_render: prog_half rim lit, alpha from the cut up (middle): %d %d %d %d\n", rows[0][0][1],
+               rows[0][1][1], rows[0][2][1], rows[0][3][1]);
+    }
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    glass_forget();
+    canvas_lost();
+    glDeleteFramebuffers(1, &ph_fb);
+    glDeleteTextures(1, &ph_tex);
+    target_fb = saved_tfb;
+    fb_w = saved_fw;
+    fb_h = saved_fh;
+    cur_w = saved_w;
+    cur_h = saved_h;
+    cur_scale = saved_sc;
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+    if (failed == f0) printf("gles_render: prog_half ok\n");
   }
 
   // shift_ground: glass in what scrolls (a card of dense glass) over a page's ground that does not: the ground one colour
