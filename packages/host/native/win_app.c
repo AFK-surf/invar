@@ -3650,10 +3650,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn whe
   }
 }
 
-static void embed_sync_timer(int force_rearm) {
-  if (!embed_mode || !embed_msg_hwnd || embed_sched.in_tick) return;
-  int slot_live[MB_WINS];
-  double paced[MB_WINS];
+static double embed_deadlines(int *slot_live, double *paced) {
   for (int k = 0; k < MB_WINS; k++) {
     slot_live[k] = win_slot_live(&win_slots[k]);
     double p = win_slots[k].paced_at;
@@ -3664,6 +3661,24 @@ static void embed_sync_timer(int force_rearm) {
     if (rr > 0.0 && (p < 0.0 || rr < p)) p = rr;
     paced[k] = p;
   }
+  if (presented_retry_at > 0.0 && (wake_at < 0.0 || presented_retry_at < wake_at)) return presented_retry_at;
+  return wake_at;
+}
+
+int mb_embed_needs_frame(void) {
+  if (!embed_mode || !render_ready) return 0;
+  if (embed_sched.in_tick) return 1;
+  int slot_live[MB_WINS];
+  double paced[MB_WINS];
+  double wake = embed_deadlines(slot_live, paced);
+  return mb_win_embed_needs_frame(any_want_frame(), mb_now_ms(), wake, paced, slot_live, MB_WINS);
+}
+
+static void embed_sync_timer(int force_rearm) {
+  if (!embed_mode || !embed_msg_hwnd || embed_sched.in_tick) return;
+  int slot_live[MB_WINS];
+  double paced[MB_WINS];
+  double wake = embed_deadlines(slot_live, paced);
   double now = mb_now_ms();
   int any_want = any_want_frame();
   unsigned int delay_ms = 0u;
@@ -3673,8 +3688,6 @@ static void embed_sync_timer(int force_rearm) {
   }
   // (a closed window's resources kept till their fence maps: the tick comes back to ask it, as the window's loop does,
   // win_flight.h mb_win_grave_ask_in_ms; no frame asked for it)
-  double wake = wake_at;
-  if (presented_retry_at > 0.0 && (wake < 0.0 || presented_retry_at < wake)) wake = presented_retry_at;
   double graves_in = mb_render_graves_ask_in_ms(display_period());
   if (graves_in >= 0.0) {
     double g = now + graves_in;

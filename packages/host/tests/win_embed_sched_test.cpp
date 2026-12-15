@@ -364,6 +364,48 @@ static void test_host_vsync_single_clock_and_detach_kill(void) {
   assert(set_calls == 1 && s.timer_armed == 1 && os_period == 10u && os_due == handoff_now + 10.0);
 }
 
+static void test_host_frame_demand(void) {
+  MbWinEmbedSched s;
+  mb_win_embed_sched_reset(&s);
+  mb_win_embed_set_host_pump(&s, 1);
+  int live[] = {0, 1, 1, 0};
+  double paced[] = {0, -1, -1, 0};
+  auto needs = [&](double now, int want, double wake) {
+    return mb_win_embed_needs_frame(want, now, wake, paced, live, 4);
+  };
+  assert(!needs(100, 0, -1));
+  assert(needs(100, 1, -1));
+  assert(needs(100, mb_win_should_step_adaptive(1, 0), -1));
+  assert(!needs(100, mb_win_should_step_adaptive(1, 1), -1));
+  assert(needs(100, 0, 100));
+
+  paced[1] = 300;
+  paced[2] = 150;
+  assert(!needs(100, 0, 200));
+  unsigned int delay = 0;
+  assert(mb_win_embed_plan_timer(&s, 0, 100, 200, paced, live, 4, 0, &delay) == 1 && delay == 50);
+  mb_win_embed_set_host_pump(&s, 0);
+  // Replacing an armed timer at handoff would push a nearly due wake back by USER_TIMER_MINIMUM.
+  assert(mb_win_embed_plan_timer(&s, 0, 149, 200, paced, live, 4, 0, &delay) == 0);
+  assert(s.timer_armed && s.timer_deadline_ms == 150 && !needs(149, 0, 200));
+  mb_win_embed_on_timer_fired(&s);
+  assert(needs(150, 0, 200));
+  live[2] = 0;
+  assert(!needs(150, 0, 200));
+  assert(mb_win_embed_plan_timer(&s, 0, 150, 200, paced, live, 4, 0, &delay) == 1 && delay == 50);
+  assert(needs(200, 0, 200));
+  assert(!needs(200, 0, -1));
+  assert(needs(301, 0, -1));
+
+  mb_win_embed_sched_reset(&s);
+  mb_win_embed_set_host_pump(&s, 1);
+  assert(!needs(250, 0, -1));
+  mb_win_embed_set_host_pump(&s, 0);
+  assert(mb_win_embed_plan_timer(&s, 0, 250, -1, paced, live, 4, 0, &delay) == 1 && delay == 50);
+  mb_win_embed_on_timer_fired(&s);
+  assert(needs(300, 0, -1));
+}
+
 static void test_embed_bucketed_swapchain_resize(void) {
   int tw = 0, th = 0;
   // Initial 360x1080 active resize allocates 512x1280 bucket (1 ResizeBuffers).
@@ -608,6 +650,7 @@ int main(void) {
   test_dual_surface_pump_simulation();
   test_refresh_cadence_and_trim_policy();
   test_host_vsync_single_clock_and_detach_kill();
+  test_host_frame_demand();
   test_embed_bucketed_swapchain_resize();
   test_embed_paced_skip_policy();
   test_present_now_flush_flags();

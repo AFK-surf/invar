@@ -80,6 +80,9 @@ void mb_embed_detach(int32_t wid);
 void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);
 void mb_embed_tick(void);
+// On the UI thread after a tick, across all surfaces. On zero the host can hand the
+// clock back with mb_embed_set_host_pump(0); future deadlines keep their own timer.
+int mb_embed_needs_frame(void);
 void mb_embed_set_host_pump(int active);
 // A receipt of an embedded surface's next frame presented (mb_embed_attach's child window; a texture surface's ask
 // returns 0), for a host that keeps something of its own over the surface until the surface's content is presented (a
