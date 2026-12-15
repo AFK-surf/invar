@@ -936,10 +936,17 @@ fn same(a : Double, b : Double) -> Bool {
 /// available space — is the one (k, a) would give, as Yoga's
 /// canUseCachedMeasurement decides: a box asked for exactly the size it
 /// came out at before, or offered at least the room its content took
-/// when it was offered unlimited or more room.
-fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Double) -> Bool {
+/// when it was offered unlimited or more room. One that `holds` others is
+/// not taken at the size it came out at where that size was unknown then:
+/// what it holds was laid out over its content's size, which the size it
+/// came out at (held to its least or most) need not be (cards that grow
+/// into a row, as tall as a ratio of their width, laid out at nothing).
+fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Double, holds? : Bool) -> Bool {
   if known(k) {
-    return (known(old_k) && (old_k == k || (old_k - k).abs() < 1.0e-9)) || (result - k).abs() < 0.0001
+    if known(old_k) {
+      return old_k == k || (old_k - k).abs() < 1.0e-9 || (result - k).abs() < 0.0001
+    }
+    return !holds.unwrap_or(false) && (result - k).abs() < 0.0001
   }
   if known(old_k) {
     return false
@@ -1022,8 +1029,8 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
           (leaf || (same(c[k], kw) && same(c[k + 1], kh)))
         )
       ) &&
-      reusable(kw, aw, c[k], c[k + 2], c[k + 6]) &&
-      reusable(kh, ah, c[k + 1], c[k + 3], c[k + 7]) {
+      reusable(kw, aw, c[k], c[k + 2], c[k + 6], holds=!leaf) &&
+      reusable(kh, ah, c[k + 1], c[k + 3], c[k + 7], holds=!leaf) {
         counters[1] = counters[1] + 1
         out_h.v = c[k + 7]
         return c[k + 6]
