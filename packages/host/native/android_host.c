@@ -894,23 +894,29 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env,
   return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
 }
 
-static int64_t sp_log_last_ns;
-static uint32_t sp_log_prev_hits;
-static uint32_t sp_log_prev_misses;
-static int sp_log_first_hit;
-
 // surface_part's frames for @hostapi.present_sample (slots 53..58: android_sp_present.h), noted by the GL thread after
 // each frame drawn and taken whole by mb_host_present_sample, under sp_present_mu; sp_diag's own counts are left as
 // they are (MBUI_PROBE's surface_part line, mb_render_gpu_diag_take), read and reset under the same lock here.
 static pthread_mutex_t sp_present_mu = PTHREAD_MUTEX_INITIALIZER;
 static MBSpPresent sp_present;
+// (MBUI_PROBE's surface_part line: its own span, noted, reset and taken under the same lock)
+static MBSpLog sp_log;
 
-// (the GL thread, after a frame drawn) sp_diag read into `sp` and what it gained since added
-static void sp_present_note(MBGlSurfacePartDiag *sp) {
+// (the GL thread, after a frame drawn) what sp_diag gained since added to present_sample's span and the log's; the
+// log's span into `log_out` (6) where it is due at `now_ns`: 1, else 0
+static int sp_present_note(int64_t now_ns, double *log_out) {
   pthread_mutex_lock(&sp_present_mu);
-  gl_surface_part_diag_take(sp);
-  mb_sp_present_note(&sp_present, sp->hits, sp->misses, sp->last_reason, sp->last_sub, sp->last_age, sp->last_shown);
+  MBGlSurfacePartDiag sp;
+  gl_surface_part_diag_take(&sp);
+  MBGlSurfacePartHit hit;
+  gl_surface_part_diag_take_hit(&hit);
+  mb_sp_present_note(&sp_present, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
+                     hit.sub, hit.age, hit.shown);
+  mb_sp_present_note(&sp_log.span, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
+                     hit.sub, hit.age, hit.shown);
+  int due = mb_sp_log_due(&sp_log, now_ns, log_out);
   pthread_mutex_unlock(&sp_present_mu);
+  return due;
 }
 
 // sp_diag's counts put back to none (gl_surface_part_diag_reset) and what sp_present_note saw of them with them
@@ -918,6 +924,7 @@ static void sp_present_diag_reset(void) {
   pthread_mutex_lock(&sp_present_mu);
   gl_surface_part_diag_reset();
   mb_sp_present_reset_seen(&sp_present);
+  mb_sp_log_reset(&sp_log);
   pthread_mutex_unlock(&sp_present_mu);
 }
 
@@ -938,23 +945,12 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint vi
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
   drain_pending_layer_destroys();
   {
-    MBGlSurfacePartDiag sp;
-    sp_present_note(&sp);
-    uint32_t dh = sp.hits - sp_log_prev_hits;
-    uint32_t dm = sp.misses - sp_log_prev_misses;
-    if (dh || dm) {
-      int64_t now_ns = android_monotonic_ns();
-      int first_hit = !sp_log_first_hit && dh > 0;
-      if (first_hit || !sp_log_last_ns || now_ns - sp_log_last_ns >= 5000000000LL) {
-        if (first_hit) sp_log_first_hit = 1;
-        sp_log_last_ns = now_ns;
-        sp_log_prev_hits = sp.hits;
-        sp_log_prev_misses = sp.misses;
-        LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d",
-            dh, dm, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown, can_age,
-            window_egl.has_partial_update);
-      }
-    }
+    // (the log's own span: its hits and misses and its kept frame, the span's last miss, else its last hit)
+    double lg[6];
+    if (sp_present_note(android_monotonic_ns(), lg))
+      LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d",
+          (uint32_t)lg[0], (uint32_t)lg[1], (int)lg[2], (uint32_t)lg[3], (int)lg[4], (int)lg[5], can_age,
+          window_egl.has_partial_update);
   }
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
@@ -2367,7 +2363,8 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // the worst miss ms, the top rate Hz; Apple's stages, 12 to 27, not said: -1 as the app's side left them; then from 28
 // the GPU's time by stage, gles_render.h gl_gpu_stages_take's 22, left alone where it times none; then from 50 the true
 // GPU time summed, of the frames timed by stage summed and how many, left alone where none settled; then from 53
-// surface_part's hits and misses since and its last frame's reason, sub, age and shown, sp_present_take's 6, left
+// surface_part's hits and misses since and its kept frame's reason, sub, age and shown (the span's last miss, else
+// its last hit), sp_present_take's 6, left
 // alone where it drew none), put back to none: 1, else 0 (nothing settled, timed or drawn since). `out` holds
 // @hostapi.present_sample_slots (59).
 int32_t mb_host_present_sample(double *out) {

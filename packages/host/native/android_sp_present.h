@@ -17,9 +17,12 @@ typedef struct {
   int has;
 } MBSpPresent;
 
-// sp_diag's counts now and its last frame's: what they gained since last seen added, the last frame's kept
+// sp_diag's counts now and its kept frame's (`reason`..`shown`: the last miss once any was seen, gles_render.h's
+// sp_diag_record), and the last hit's (`hit_*`): what they gained since last seen added. The kept frame is a miss
+// wherever this span (since last taken) has one: a miss now writes its reason; hits alone after a miss in the span
+// leave that miss; a span of hits alone says the last hit (reason 0), never a miss from a span already taken.
 static inline void mb_sp_present_note(MBSpPresent *p, uint32_t hits, uint32_t misses, int reason, uint32_t sub,
-                                      int age, int shown) {
+                                      int age, int shown, uint32_t hit_sub, int hit_age, int hit_shown) {
   uint32_t dh = hits - p->seen_hits;
   uint32_t dm = misses - p->seen_misses;
   p->seen_hits = hits;
@@ -27,10 +30,17 @@ static inline void mb_sp_present_note(MBSpPresent *p, uint32_t hits, uint32_t mi
   if (!dh && !dm) return;
   p->acc[0] += (double)dh;
   p->acc[1] += (double)dm;
-  p->acc[2] = (double)reason;
-  p->acc[3] = (double)sub;
-  p->acc[4] = (double)age;
-  p->acc[5] = (double)shown;
+  if (dm) {
+    p->acc[2] = (double)reason;
+    p->acc[3] = (double)sub;
+    p->acc[4] = (double)age;
+    p->acc[5] = (double)shown;
+  } else if (p->acc[1] == 0.0) {
+    p->acc[2] = 0.0;
+    p->acc[3] = (double)hit_sub;
+    p->acc[4] = (double)hit_age;
+    p->acc[5] = (double)hit_shown;
+  }
   p->has = 1;
 }
 
@@ -48,5 +58,31 @@ static inline int mb_sp_present_take(MBSpPresent *p, double out[6]) {
   p->has = 0;
   return 1;
 }
+
+// The MBUI_PROBE log's own span (android_host.c's surface_part line), apart from present_sample's: the same notes,
+// said at the first hit since the counts were reset and then at most every 5 s, each line what its own span gained
+// and its kept frame (never a span said before, never counts from before a reset).
+typedef struct {
+  MBSpPresent span;
+  int64_t last_ns;
+  int hit_said;
+} MBSpLog;
+
+#define MB_SP_LOG_EVERY_NS 5000000000LL
+
+// whether the log's span is due at `now_ns` (anything in it, and its first hit since reset, nothing said yet, or 5 s
+// since the last said): taken into `out` (6), 1; else 0, the span kept
+static inline int mb_sp_log_due(MBSpLog *l, int64_t now_ns, double out[6]) {
+  if (!l->span.has) return 0;
+  int first_hit = !l->hit_said && l->span.acc[0] > 0.0;
+  if (!first_hit && l->last_ns && now_ns - l->last_ns < MB_SP_LOG_EVERY_NS) return 0;
+  if (first_hit) l->hit_said = 1;
+  l->last_ns = now_ns;
+  return mb_sp_present_take(&l->span, out);
+}
+
+// sp_diag's counts put back to 0: the log's span let go of with them (nothing from before a reset ever said), seen
+// from 0 again, the first hit said anew
+static inline void mb_sp_log_reset(MBSpLog *l) { memset(l, 0, sizeof *l); }
 
 #endif

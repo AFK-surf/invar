@@ -1913,6 +1913,22 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
   debug_assert(both.last_age == -1 && both.last_shown == 1, "the later's age and shown")
   debug_assert(one.add(SurfacePart::unknown()) == one && SurfacePart::unknown().add(two) == two, "unknown adds nothing")
   debug_assert(SurfacePart::unknown().add(SurfacePart::unknown()) == SurfacePart::unknown(), "unknown stays unknown")
+  // (a miss, then a span of hits only: the miss's reason kept, the counts still summed)
+  let miss = { ..SurfacePart::unknown(), hits: 0, misses: 3, last_reason: 1, last_sub: 24L, last_age: -1, last_shown: 0 }
+  let hit = { ..SurfacePart::unknown(), hits: 7, misses: 0, last_reason: 0, last_sub: 2L, last_age: 2, last_shown: 3 }
+  let kept = miss.add(hit)
+  debug_assert(kept.hits == 7 && kept.misses == 3, "miss + hit: summed")
+  debug_assert(kept.last_reason == 1 && kept.last_sub == 24L && kept.last_age == -1 && kept.last_shown == 0, "miss + hit: the miss kept")
+  // (a miss, then another: the later miss's)
+  let miss2 = { ..SurfacePart::unknown(), hits: 1, misses: 2, last_reason: 9, last_sub: 5L, last_age: 4, last_shown: 2 }
+  let newer = miss.add(miss2)
+  debug_assert(newer.hits == 1 && newer.misses == 5 && newer.last_reason == 9 && newer.last_sub == 5L, "miss + miss: the later miss")
+  debug_assert(newer.last_age == 4 && newer.last_shown == 2, "miss + miss: the later's age and shown")
+  // (hits only both: the later hit's)
+  let hit2 = { ..SurfacePart::unknown(), hits: 4, misses: 0, last_reason: 0, last_sub: 1L, last_age: 3, last_shown: 5 }
+  let hh = hit.add(hit2)
+  debug_assert(hh.hits == 11 && hh.misses == 0 && hh.last_reason == 0 && hh.last_sub == 1L, "hit + hit: the later hit")
+  debug_assert(hh.last_age == 3 && hh.last_shown == 5, "hit + hit: the later's age and shown")
 }
 
 test "clipboard_set_image_then: requires explicit confirmation hook, noop reports false without writing" {
