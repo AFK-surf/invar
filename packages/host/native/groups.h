@@ -67,6 +67,7 @@ typedef struct {
 #define MB_SCAN_AD (1u << 2)
 #define MB_SCAN_VEIL (1u << 3)
 #define MB_SCAN_HOLE (1u << 4)
+#define MB_SCAN_BLUR_LAYER (1u << 5)
 
 static inline uint32_t mb_inst_scan_flags(const float *b) {
   int kind = (int)(b[5] + 0.5f);
@@ -77,6 +78,7 @@ static inline uint32_t mb_inst_scan_flags(const float *b) {
   if (kind == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) s |= MB_SCAN_AD;
   if ((kind == 2 || kind == 7) && b[23] < 0.0f && b[6] != 0.0f) s |= MB_SCAN_VEIL;
   if (kind == 9) s |= MB_SCAN_HOLE;
+  if (kind == 14 || kind == 15) s |= MB_SCAN_BLUR_LAYER;
   return s;
 }
 
@@ -508,7 +510,7 @@ static inline int32_t mb_groups_floats_as(float *f, const float *buf, int32_t co
 
 // The frame as the renderers draw it: off-clip geometry compacted out, the count returned the one every pass after it
 // (drawing, comparing with the last frame, drawing it again) takes.
-static int32_t mb_groups_floats(float *f, const float *buf, int32_t count) {
+static inline int32_t mb_groups_floats(float *f, const float *buf, int32_t count) {
   return mb_groups_floats_as(f, buf, count, 1, NULL);
 }
 

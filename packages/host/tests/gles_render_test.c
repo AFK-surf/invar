@@ -3102,7 +3102,7 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
       px = x;
       py = y;
       float *f = fm_present(gl_frame_floats(n), n, r, 0.97, 0.98, 150, h, scale);
-      fm_made.count = mb_groups_floats(f, sc, n);
+      fm_made.count = mb_groups_floats_scan(f, sc, n, 1, &fm_made.scan_flags);
       CHECK(fm_publish());
       CHECK(fm_take(&got));
       fm_keep(&got, 1);
@@ -3278,7 +3278,7 @@ static void surface_part_gate_fixes_test(const GLuint *fb) {
         }
         handed_frame got;
         float *f = fm_present(gl_frame_floats(n), n, 0.97, 0.97, 0.98, W, H, scale);
-        fm_made.count = mb_groups_floats(f, sc, n);
+        fm_made.count = mb_groups_floats_scan(f, sc, n, 1, &fm_made.scan_flags);
         CHECK(fm_publish());
         CHECK(fm_take(&got));
         fm_keep(&got, 1);
@@ -7499,6 +7499,62 @@ int main(int argc, char **argv) {
         }
       }
 
+      // Direct writes carry no summary. Compare their conservative scans with
+      // expansion at presentation, including two disjoint parts of a blur layer.
+      {
+        int saved_parts = gl_parts_whole;
+        gl_parts_whole = 0;
+        float sc[5 * MB_INST];
+        for (int scene = 0; scene < 3; scene++) {
+          rect_at(sc, 10, 10, 40, 40, 0, 0.1, 0.4, 0.2, 0, 150, 300);
+          int n = 1;
+          uint32_t want = 0;
+          if (scene == 1) {
+            liquid_at(sc + MB_INST, 20, 40, 110, 50, 25, -1, 150, 300, 0);
+            float *words = sc + 2 * MB_INST;
+            rect_at(words, 40, 92, 40, 12, 7, 0.1, 0.1, 0.1, 0, 150, 300);
+            words[6] = 7;
+            words[21] = 60;
+            words[22] = 98;
+            words[23] = -3;
+            n = 3;
+            want = MB_SCAN_GLASS | MB_SCAN_AD | MB_SCAN_VEIL;
+          } else if (scene == 2) {
+            layer_scene(sc, 150, 300);
+            n = 5;
+            want = MB_SCAN_BLUR_LAYER;
+          }
+          unsigned char *px[2];
+          for (int raw = 0; raw < 2; raw++) {
+            gl_adaptive_reset();
+            glass_forget();
+            canvas_invalidate();
+            for (int step = 0; step < (scene == 2 ? 2 : 1); step++) {
+              if (scene == 2) sc[MB_INST + 8] = (float)step;
+              gl_dirty_add(5, 5, 50, 50);
+              gl_dirty_add(65, 10, 30, 40);
+              int synced = rects_synced;
+              if (raw) {
+                int count = mb_groups_floats(fbuf, sc, n);
+                gl_present_surface(count, 0, 0, 0, NULL, NULL);
+              } else {
+                gl_present(sc, n, 0, 0, 0);
+              }
+              CHECK(kept_scan_flags == (raw ? ~0u : want));
+              CHECK(active_scan_flags == ~0u);
+              if (step) CHECK(canvas_ok && rects_synced == synced);
+            }
+            px[raw] = pixels_of_fb(test_fb);
+          }
+          CHECK(memcmp(px[0], px[1], px_bytes) == 0);
+          free(px[0]);
+          free(px[1]);
+        }
+        gl_parts_whole = saved_parts;
+        gl_adaptive_reset();
+        canvas_invalidate();
+        if (!failed) puts("gles_render: frame scan parity ok");
+      }
       // A layer's picture drawn by the drawing thread of two (frame_mail.h fm_keep, as Android's frames are), the right
       // way up as gl_present draws it on one: a layer red over green shown, its frame drawn again (draw_kept) unturned,
       // and a layer drawn of a frame showing the first (a picture of a picture) shown the same way.
@@ -7515,19 +7571,24 @@ int main(int argc, char **argv) {
         q1[12] = 0.0; q1[13] = 0.0; q1[14] = 1.0; q1[15] = 1.0;
         memcpy(q2, q1, sizeof q2);
         q2[20] = (float)(MB_LAYER_TEX + L2);
+        gl_present(q1, 1, 0, 0, 0);
+        unsigned char *upright = pixels_of_fb(test_fb);
         int tops[3], foots[3], k = 0;
         for (int pass = 0; pass < 2; pass++) {
           if (pass == 1) CHECK(gl_layer_render(L2, 160, 120, 2.0, q1, 1) == 1);
           handed_frame got;
           float *f = fm_present(gl_frame_floats(1), 1, 0.0, 0.0, 0.0, 150.0, 300.0, 2.0);
-          fm_made.count = mb_groups_floats(f, pass == 0 ? q1 : q2, 1);
+          CHECK(fm_made.scan_flags == ~0u);
+          fm_made.count = mb_groups_floats_scan(f, pass == 0 ? q1 : q2, 1, 1, &fm_made.scan_flags);
           CHECK(fm_publish());
           CHECK(fm_take(&got));
           fm_keep(&got, 1);
+          CHECK(kept_scan_flags == MB_SCAN_POS_TEX);
           gl_present_kept(kept_count, 0.0, 0.0, 0.0);
           for (int again = 0; again < (pass == 0 ? 2 : 1); again++) {
             if (again) draw_kept();
             unsigned char *pk = pixels_of_fb(test_fb);
+            CHECK(memcmp(upright, pk, px_bytes) == 0);
             const unsigned char *top = pk + ((size_t)(fb_h - 1 - 20) * (size_t)fb_w + 80) * 4u;
             const unsigned char *foot = pk + ((size_t)(fb_h - 1 - 100) * (size_t)fb_w + 80) * 4u;
             CHECK(top[0] > 220 && top[1] < 30 && foot[1] > 220 && foot[0] < 30);
@@ -7537,6 +7598,28 @@ int main(int argc, char **argv) {
             free(pk);
           }
         }
+        free(upright);
+        // Disjoint strips can be drawn grouped by texture or alternating with
+        // ordinary and rounded rectangles. Only the latter revisits bindings.
+        float strips[24 * MB_INST], grouped[24 * MB_INST];
+        for (int i = 0; i < 24; i++) {
+          float *a = strips + i * MB_INST;
+          rect_at(a, 4, 4 + i * 12, 138, 10, 0, 0.3, 0.6, 0.9, 0, 150, 300);
+          if (i % 3 == 1) a[4] = 4;
+          if (i % 3 == 2) {
+            a[5] = 4;
+            a[8] = a[9] = a[10] = a[14] = a[15] = 1;
+            a[20] = q1[20];
+          }
+          memcpy(grouped + (i % 3 * 8 + i / 3) * MB_INST, a, MB_INST * sizeof(float));
+        }
+        gl_present(grouped, 24, 0, 0, 0);
+        unsigned char *reference = pixels_of_fb(test_fb);
+        gl_present(strips, 24, 0, 0, 0);
+        unsigned char *interleaved = pixels_of_fb(test_fb);
+        CHECK(memcmp(reference, interleaved, px_bytes) == 0);
+        free(reference);
+        free(interleaved);
         gl_layer_destroy(L1);
         gl_layer_destroy(L2);
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
