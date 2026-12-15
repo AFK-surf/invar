@@ -56,16 +56,28 @@ fn dark_part(site : Site, parent : view::View, key : String, title : () -> Strin
 
 // ── 3.2 Real controls ──────────────────────────────────────────────────────────────────────────────────────────
 
-// The group's height on a wide window, and where each card stands in it (left, top, width).
+// The group's height, and where each card stands in it (left, top, width): 796 points wide in all.
 let group_h : Double = 520.0
-let files_at : (Double, Double, Double) = (496.0, 0.0, 380.0)
+let files_at : (Double, Double, Double) = (496.0, 0.0, 300.0)
 let album_at : (Double, Double, Double) = (176.0, 150.0, 320.0)
 let settings_at : (Double, Double, Double) = (0.0, 320.0, 320.0)
+let group_w : Double = 796.0
 
 ///|
-/// Real controls, not pictures: on a wide window one tight group, the album in the middle, the settings card in front
-/// of its lower left corner, the files behind its upper right (whole: its menu button stands at its right edge), each
-/// card's corner over another's open space only; on a phone one over the next, each whole.
+/// Whether the group has its whole width in a `w` point window, from where the controls' right column starts (the
+/// page's column, less the words' 360 and the 64 between) to the window's edge less 8: else the cards go one over the
+/// next in that column, each whole.
+pub fn group_fits(w : Double) -> Bool {
+  let g = if w >= roomy_min { 24.0 } else { 20.0 }
+  let col = if w - 2.0 * g > 1200.0 { 1200.0 } else { w - 2.0 * g }
+  let starts = (w - col) / 2.0 + 360.0 + 64.0
+  w >= wide_min && starts + group_w <= w - 8.0
+}
+
+///|
+/// Real controls, not pictures: where the window holds it, one tight group, the album in the middle, the settings
+/// card in front of its lower left corner, the files behind its upper right (whole: its menu button stands at its
+/// right edge), each card's corner over another's open space only; else one over the next, each whole.
 fn controls(site : Site, parent : view::View) -> Unit {
   let root = site.root
   dark_part(
@@ -79,7 +91,7 @@ fn controls(site : Site, parent : view::View) -> Unit {
     ),
     fn(r : view::View) {
       r.pick(
-        fn() { wide(root) },
+        fn() { group_fits(root.window_w()) },
         fn(stage : view::View, w : Bool) {
           stage.width_share(1.0)
           if w {
@@ -95,7 +107,7 @@ fn controls(site : Site, parent : view::View) -> Unit {
             place(album_at, fn(c) { album_card(site, c) })
             place(settings_at, fn(c) { settings_card(site, c) })
           } else {
-            stage.gap(16.0)
+            stage.gap(16.0).max_width(Some(420.0))
             settings_card(site, stage)
             album_card(site, stage)
             menu_card(site, stage)
@@ -234,7 +246,8 @@ fn cover(parent : view::View, blur : Double, radius : Double) -> Unit {
 }
 
 ///|
-/// The album: its cover (its corners 28) with a Now Playing glass capsule floating 6 in from its top, bending the colours under it; its
+/// The album: its cover (its corners 28) with a Now Playing glass capsule floating 6 in from its top (playing by
+/// itself only where motion is not reduced), bending the colours under it; its
 /// play button really plays (the bar goes on a second at a time while it shows), and pauses.
 fn album_card(site : Site, parent : view::View) -> Unit {
   let playing = site.playing
@@ -243,6 +256,9 @@ fn album_card(site : Site, parent : view::View) -> Unit {
     // (its corner the overlay's 28: the capsule 6 in, a 44 point capsule's 22 round it, concentric)
     card.width_share(1.0).aspect(1.0).radius(28.0).ground(0x1B1446FFL)
     site.anchor("card:album", card)
+    // (motion reduced as it plays: it stops; it plays again only when pressed)
+    let reduced = site.cfg.reduce_motion
+    card.reacts(fn() { reduced() }, fn(r : Bool) { if r && playing.get() { playing.set(false) } }, at_start=false)
     cover(card, 36.0, 28.0)
     // the bar goes on a second at a time while it plays and shows; nothing moves between
     let seen = on_screen(card)
@@ -441,9 +457,9 @@ pub let grid_cols : Int = 12
 pub let grid_rows : Int = 6
 
 ///|
-/// One write redraws one node: a slider, and two grids of 72 nodes: Invar's, where only the node that reads the
-/// slider lights (in the accent) as it is dragged, and a whole-tree redraw's, which lights all of them. Beside each
-/// the number of nodes it drew again for the last write, in figures.
+/// One write redraws one node: a slider, and two grids of 72 nodes, a picture of the two ways (each grid one node of
+/// shapes, not 72 nodes counted): Invar's, where only the node that reads the slider lights (in the accent) as it is
+/// dragged, and a whole-tree redraw's, which lights all of them. Each grid as wide as the panel leaves it.
 fn signal_part(site : Site, parent : view::View) -> Unit {
   let reduce = site.cfg.reduce_motion
   let level = site.level
@@ -472,12 +488,12 @@ fn signal_part(site : Site, parent : view::View) -> Unit {
           s.width_share(1.0)
           site.anchor("ctl:level", lg::liquid_slider_node(s, fn() { level.get() }, wrote, site.tr("Value", "数值"), least=0.0, most=1.0))
         })
-        grid_row(panel, fn() { "Invar" }, fn() { site.redrawn_one.get() }, fn(g : view::View) {
-          g.shapes(fn() { grid_shapes(lit_node(level.get()), accent, 0.0) })
+        grid_row(panel, site.tr("Invar: the one node that reads it", "Invar：只有读它的那一个节点"), fn(g : view::View) {
+          g.shapes(fn() { grid_shapes(lit_node(level.get()), accent, 0.0, grid_width(g)) })
         })
-        grid_row(panel, site.tr("Whole-tree redraw", "整树重画"), fn() { site.redrawn_all.get() }, fn(g : view::View) {
+        grid_row(panel, site.tr("A whole-tree redraw: all 72", "整树重画：全部 72 个"), fn(g : view::View) {
           let swept = shown_by(sweep, g)
-          g.shapes(fn() { grid_shapes(-1, ink_3, swept()) })
+          g.shapes(fn() { grid_shapes(-1, ink_3, swept(), grid_width(g)) })
         })
       })
     },
@@ -485,12 +501,9 @@ fn signal_part(site : Site, parent : view::View) -> Unit {
 }
 
 ///|
-/// The slider's value written as `v`: one node of Invar's grid lit, the whole of the other swept (it fades after), the
-/// counts said again.
+/// The slider's value written as `v`: one node of Invar's grid lit, the whole of the other swept (it fades after).
 pub fn Site::write_level(self : Site, v : Double) -> Unit {
   self.level.set(v)
-  self.redrawn_one.set(1)
-  self.redrawn_all.set(grid_cols * grid_rows)
   self.writes.set(self.writes.untracked() + 1)
 }
 
@@ -503,40 +516,52 @@ pub fn lit_node(v : Double) -> Int {
 }
 
 ///|
-/// A grid's head (its name, and how many nodes it drew again, in figures) over the grid, one node of shapes.
-fn grid_row(parent : view::View, name : () -> String, count : () -> Int, grid : (view::View) -> Unit) -> Unit {
+/// A grid's head (what it shows) over the grid, one node of shapes as wide as its row.
+fn grid_row(parent : view::View, name : () -> String, grid : (view::View) -> Unit) -> Unit {
   parent.box(fn(b : view::View) {
     b.width_share(1.0).gap(10.0)
-    b.box(fn(h : view::View) {
-      h.row(true).width_share(1.0).lines_up(Some(view::Along::Middle))
-      h.box(fn(n : view::View) {
-        n.grow(1.0)
-        words(n, name, t_body, lines=1, leading=1.4, color=fn() { ink_2 }) |> ignore
-      })
-      mono(h, fn() { count().to_string() }, t_body, color=fn() { ink }) |> ignore
-    })
+    words(b, name, t_body, leading=1.4, color=fn() { ink_2 }) |> ignore
     b.box(fn(g : view::View) {
-      g.width(Some(grid_w)).height(Some(grid_h)).points(false)
+      g.width_share(1.0).height(fn() { Some(grid_height(grid_width(g))) }).points(false)
       grid(g)
     })
   })
 }
 
-// A grid node's side and the room between nodes.
+// A grid node's side, and the most room between two.
 let dot : Double = 12.0
-let dot_gap : Double = 20.0
-let grid_w : Double = 12.0 * 12.0 + 11.0 * 20.0
-let grid_h : Double = 6.0 * 12.0 + 5.0 * 20.0
+let dot_gap_most : Double = 20.0
 
 ///|
-/// A grid's 72 round nodes: node `lit` in `lit_color` (none at -1), the others faint, all of them toward `lit_color`
-/// by `all` (0..1).
-pub fn grid_shapes(lit : Int, lit_color : Int64, all : Double) -> Array[paint::Shape] {
+/// How wide grid `g` is laid (what its nodes are spread over).
+fn grid_width(g : view::View) -> Double {
+  g.laid_size_told().unwrap_or((0.0, 0.0)).0
+}
+
+///|
+/// The room between two of a grid's nodes in `w` points: the row's width shared out, 20 at most, 2 at least.
+pub fn dot_gap(w : Double) -> Double {
+  let n = grid_cols.to_double()
+  let g = (w - n * dot) / (n - 1.0)
+  if g > dot_gap_most { dot_gap_most } else if g < 2.0 { 2.0 } else { g }
+}
+
+///|
+/// How tall a grid `w` points wide is.
+pub fn grid_height(w : Double) -> Double {
+  grid_rows.to_double() * dot + (grid_rows - 1).to_double() * dot_gap(w)
+}
+
+///|
+/// A grid's 72 round nodes over `w` points: node `lit` in `lit_color` (none at -1), the others faint, all of them
+/// toward `lit_color` by `all` (0..1).
+pub fn grid_shapes(lit : Int, lit_color : Int64, all : Double, w : Double) -> Array[paint::Shape] {
   let faint = 0xFFFFFF1AL
+  let gap = dot_gap(w)
   let out : Array[paint::Shape] = []
   for i in 0..<(grid_cols * grid_rows) {
-    let cx = (i % grid_cols).to_double() * (dot + dot_gap) + dot / 2.0
-    let cy = (i / grid_cols).to_double() * (dot + dot_gap) + dot / 2.0
+    let cx = (i % grid_cols).to_double() * (dot + gap) + dot / 2.0
+    let cy = (i / grid_cols).to_double() * (dot + gap) + dot / 2.0
     let pts : Array[Double] = []
     for k in 0..<16 {
       let a = k.to_double() * 6.283185307179586 / 16.0

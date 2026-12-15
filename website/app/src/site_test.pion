@@ -148,6 +148,18 @@ test "the drop condenses round, then spreads into its tile, in about 1.2 s" {
   t.dispose()
 }
 
+test "a press late in the condensing puts the drop at its whole side" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  t.run_shown(450.0)
+  tap_node(t, site, "drop")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert((side_of(site, "drop") - drop_side(site.root)).abs() < 0.5, "pressed at 0.55 s the drop is \{side_of(site, "drop")}")
+  t.run_shown(1000.0)
+  debug_assert((side_of(site, "drop") - drop_side(site.root)).abs() < 0.5, "the drop moved on after it was settled")
+  t.dispose()
+}
+
 test "the drop is whole at once where motion is reduced, and a press or a scroll settles it" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
   debug_assert((side_of(site, "drop") - drop_side(site.root)).abs() < 0.5, "motion reduced: the drop condensed anyway")
@@ -303,82 +315,138 @@ test "the settings card's controls work, and its appearance turns the card" {
   t.dispose()
 }
 
-test "the album plays a second at a time while it shows, and pauses" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  site.jump("controls")
-  settle(t)
-  debug_assert(site.playing.get())
-  let shown = fn() -> String {
-    for s in ["1:24", "1:25", "1:26", "1:27", "1:28"] {
+fn track_shown(t : ui::Tester) -> String {
+  for m in 0..<4 {
+    for sec in 0..<60 {
+      let s = m.to_string() + ":" + (if sec < 10 { "0" } else { "" }) + sec.to_string()
       if t.find(s) is Some(_) {
         return s
       }
     }
-    ""
   }
-  let a = shown()
+  ""
+}
+
+test "the album plays a second at a time while it shows, and pauses" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  site.jump("controls")
+  settle(t)
+  debug_assert(site.playing.get(), "with motion the album does not play by itself")
+  let a = track_shown(t)
   t.run_shown(2100.0)
-  let b = shown()
+  let b = track_shown(t)
   debug_assert(a != "" && b != "" && a != b, "the track did not go on (\{a} -> \{b})")
   tap_node(t, site, "ctl:play")
   settle(t)
   debug_assert(!site.playing.get(), "the button did not pause")
-  let c = shown()
+  let c = track_shown(t)
   t.run_shown(2100.0)
-  debug_assert(shown() == c, "the track went on while paused")
+  debug_assert(track_shown(t) == c, "the track went on while paused")
   lg::assert_apple_ui(t, label="album paused")
   t.dispose()
 }
 
-test "the menu sorts the files" {
+test "with motion reduced the album waits for a press, and reducing it stops the album" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
   site.jump("controls")
   settle(t)
-  tap_node(t, site, "ctl:menu")
+  debug_assert(!site.playing.get(), "the album plays by itself with motion reduced")
+  let a = track_shown(t)
+  t.run_shown(2100.0)
+  debug_assert(track_shown(t) == a, "the track went on by itself with motion reduced")
+  tap_node(t, site, "ctl:play")
   settle(t)
-  debug_assert(site.menu_open.get(), "the menu did not open")
-  lg::assert_apple_ui(t, label="menu open", allow_large_overlay=true)
-  match t.find("Size") {
-    Some((x, y)) => t.tap(x, y)
-    None => panic("no Size in the menu")
-  }
-  settle(t)
-  debug_assert(site.menu_pick.get() == 2, "Size was not chosen")
-  // (by size: the largest first)
-  let (_, by, _, _) = match t.find("Brand.fig") {
-    Some((x, y)) => (x, y, 0.0, 0.0)
-    None => panic("no Brand.fig")
-  }
-  let (_, ny, _, _) = match t.find("Notes.txt") {
-    Some((x, y)) => (x, y, 0.0, 0.0)
-    None => panic("no Notes.txt")
-  }
-  debug_assert(by < ny, "the list is not by size")
-  debug_assert(sorted_files([("a", 2, 1), ("b", 1, 9)], 0)[0].0 == "a" && sorted_files([("a", 2, 1), ("b", 1, 9)], 2)[0].0 == "b")
+  t.run_shown(2100.0)
+  debug_assert(site.playing.get() && track_shown(t) != a, "a press did not play it")
   t.dispose()
+  // (motion on, then reduced as it plays: it stops)
+  let moving = signals::signal(true)
+  let got : Array[Site] = []
+  let t2 = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, turned_cfg(moving))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
+  settle(t2)
+  got[0].jump("controls")
+  settle(t2)
+  debug_assert(got[0].playing.get())
+  moving.set(false)
+  settle(t2)
+  debug_assert(!got[0].playing.get(), "reducing motion did not stop the album")
+  t2.dispose()
 }
 
-test "one write lights one node in Invar's grid and the whole of the other" {
-  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  site.jump("signals")
-  settle(t)
-  let (sx, sy, sw, sh) = node(site, "ctl:level").laid_window_now()
-  t.drag(sx + sw * 0.5, sy + sh / 2.0, sx + sw * 0.9, sy + sh / 2.0, steps=6)
-  t.frame(ms=16.0)
-  debug_assert(site.level.get() > 0.7, "the slider did not follow the hand")
-  debug_assert(site.redrawn_one.get() == 1 && site.redrawn_all.get() == 72)
-  debug_assert(lit_node(0.0) == 0 && lit_node(1.0) == 71 && lit_node(0.5) == 36)
-  // (one shape lit in Invar's grid, the rest faint)
-  let shapes = grid_shapes(lit_node(site.level.get()), accent, 0.0)
-  let mut lit = 0
-  for s in shapes {
-    if s.fill == accent {
-      lit = lit + 1
+test "the menu sorts the files at every width, its button whole on the screen" {
+  for zh in [false, true] {
+    for w in [960.0, 1024.0, 1280.0, 1366.0, 1440.0] {
+      let (t, site) = open_site(w, 900.0, cfg(zh=zh))
+      site.jump("controls")
+      settle(t)
+      // (scrolled so the button is in the window's height too)
+      let (_, by0, _, _) = node(site, "ctl:menu").laid_window_now()
+      if by0 > 700.0 || by0 < 80.0 {
+        site.scroll.put(site.scroll.at(site.root.tree) + by0 - 300.0)
+        settle(t)
+      }
+      let (bx, by, bw, bh) = node(site, "ctl:menu").laid_window_now()
+      debug_assert(bx >= 0.0 && bx + bw <= w && by >= 0.0 && by + bh <= 900.0, "\{w} zh=\{zh}: the menu button is at \{bx},\{by} \{bw}x\{bh}")
+      tap_node(t, site, "ctl:menu")
+      settle(t)
+      debug_assert(site.menu_open.get(), "\{w} zh=\{zh}: the menu did not open")
+      lg::assert_apple_ui(t, label="menu open \{w}", allow_large_overlay=true)
+      match t.find(if zh { "大小" } else { "Size" }) {
+        Some((x, y)) => t.tap(x, y)
+        None => panic("\{w} zh=\{zh}: no Size in the menu")
+      }
+      settle(t)
+      debug_assert(site.menu_pick.get() == 2, "\{w} zh=\{zh}: Size was not chosen")
+      let y_of = fn(name : String) -> Double {
+        match t.find(name) {
+          Some((_, y)) => y
+          None => panic("no \{name}")
+        }
+      }
+      debug_assert(y_of("Brand.fig") < y_of("Notes.txt"), "\{w} zh=\{zh}: the list is not by size")
+      t.dispose()
     }
   }
-  debug_assert(shapes.length() == 72 && lit == 1, "\{lit} of \{shapes.length()} nodes lit")
-  lg::assert_apple_ui(t, label="signals dragged")
-  t.dispose()
+  debug_assert(sorted_files([("a", 2, 1), ("b", 1, 9)], 0)[0].0 == "a" && sorted_files([("a", 2, 1), ("b", 1, 9)], 2)[0].0 == "b")
+  debug_assert(group_fits(1440.0) && group_fits(1280.0) && !group_fits(1024.0) && !group_fits(960.0))
+}
+
+test "one write lights one node in Invar's grid and the whole of the other, every node in the panel" {
+  for w in [1440.0, 390.0, 320.0] {
+    let (t, site) = open_site(w, 844.0, cfg(motion=true))
+    site.jump("signals")
+    settle(t)
+    let (sx, sy, sw, sh) = node(site, "ctl:level").laid_window_now()
+    // (dragged to its end: the last node lit)
+    t.drag(sx + sw * 0.5, sy + sh / 2.0, sx + sw + 40.0, sy + sh / 2.0, steps=6)
+    t.frame(ms=16.0)
+    debug_assert(site.level.get() > 0.98, "\{w}: the slider did not go to its end (\{site.level.get()})")
+    debug_assert(lit_node(0.0) == 0 && lit_node(1.0) == 71 && lit_node(0.5) == 36)
+    // (the grid as wide as its row: the right-most node, the lit one, inside the panel)
+    let (px, _, pw, _) = node(site, "panel:signals").laid_window_now()
+    let gw = pw - 40.0
+    let shapes = grid_shapes(lit_node(site.level.get()), accent, 0.0, gw)
+    let mut lit = 0
+    let mut right = 0.0
+    for s in shapes {
+      if s.fill == accent {
+        lit = lit + 1
+      }
+      for o in s.outlines {
+        let mut i = 0
+        while i < o.0.length() {
+          if o.0[i] > right {
+            right = o.0[i]
+          }
+          i = i + 2
+        }
+      }
+    }
+    debug_assert(shapes.length() == 72 && lit == 1, "\{w}: \{lit} of \{shapes.length()} nodes lit")
+    debug_assert(px + 20.0 + right <= px + pw - 20.0 + 0.5, "\{w}: the grid runs \{right} wide in a \{gw} row")
+    lg::assert_apple_ui(t, label="signals dragged \{w}")
+    t.dispose()
+  }
 }
 
 test "the copy button copies the lines for real" {

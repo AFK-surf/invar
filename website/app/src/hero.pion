@@ -61,18 +61,22 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
     lg::provide_dark_by(st, fn() { Some(true) })
     let drop = motion::Eased::new(0.0)
     let spread = motion::Eased::new(0.0)
-    // (straight to the end: motion reduced, a press, the page scrolled)
+    // (straight to the end, both ways put there whatever they are doing, and not started again: motion reduced, a
+    // press, the page scrolled)
+    let settled = signals::ref_new(false)
     let settle = fn() {
-      if drop.target() < 1.0 || spread.target() < 1.0 || drop.shown(st) < 1.0 {
-        drop.put(1.0)
-        spread.put(1.0)
-      }
+      settled.v = true
+      drop.put(1.0)
+      spread.put(1.0)
     }
     if signals::untracked(reduce) {
       drop.put(1.0)
       spread.put(1.0)
     } else {
       st.at_moment(st.cause_at() + 120.0, fn() {
+        if settled.v {
+          return
+        }
         if reduce() {
           settle()
           return
