@@ -3175,6 +3175,16 @@ let glyphs_ahead_laid_keys : collections::OrderedMap[Int, Bool] = collections::o
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
 let glyphs_ahead_laid_bases : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
+// invar-process-global: process-wide shared font/glyph/shaping cache or table
+let hidden_words_asked : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
+let hidden_words_asked_most : Int = 1024
+
+// invar-process-global: process-wide shared runtime state
+let hidden_words_budget : signals::Ref[(Int, Int)] = signals::ref_new((-1, 0))
+
+let hidden_words_most : Int = 24
+
 // invar-process-global: process-wide shared runtime state
 let paint_ahead_asked : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
