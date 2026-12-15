@@ -304,7 +304,17 @@ pub fn Stream::flush(self : Stream, drain? : Bool) -> Unit {
 fn Stream::unhide(self : Stream, ts : Double) -> Bool {
   let was = self.hidden.contains(ts)
   if self.hidden.length() > 0 {
-    collections::arr_retain(self.hidden, fn(h) { h > ts })
+    let mut kept = 0
+    for i in 0..<self.hidden.length() {
+      let item = self.hidden[i]
+      if item > ts {
+        if kept != i {
+          self.hidden[kept] = item
+        }
+        kept += 1
+      }
+    }
+    self.hidden.truncate(kept)
   }
   was
 }
@@ -478,13 +488,30 @@ pub fn Stream::close(self : Stream) -> Unit {
       as_window(wid, fn() { paint_watch_of().touch() })
     }
   }
-  collections::arr_retain(open_streams, fn(s) { !physical_equal(s, self) })
+  let mut kept = 0
+  for i in 0..<open_streams.length() {
+    let item = open_streams[i]
+    if !physical_equal(item, self) {
+      if kept != i {
+        open_streams[kept] = item
+      }
+      kept += 1
+    }
+  }
+  open_streams.truncate(kept)
 }
 
 ///|
 /// Its host's stream, opened as the first config or frame is handed over.
 fn Stream::open(self : Stream) -> Unit {
-  if !arr_any(open_streams, fn(x) { physical_equal(x, self) }) {
+  let mut found = false
+  for s in open_streams {
+    if physical_equal(s, self) {
+      found = true
+      break
+    }
+  }
+  if !found {
     open_streams.push(self)
   }
   if !self.opened {
@@ -580,7 +607,7 @@ fn Stream::take_direct(self : Stream, w : Array[String]) -> Unit {
 /// shows (shown on its layer and said shown at once), one let go (said), its decoder broken. False for one that
 /// changes what the app draws (the first frame, another size): taken as the frame is built, as before.
 fn Stream::take_quietly(self : Stream, e : String) -> Bool {
-  let w = collections::arr_map(e.split(" "), fn(x) { x })
+  let w = e.split(" ")
   match w {
     arr_1 if (arr_1).length() >= 4 && (match (arr_1[0], arr_1[1], arr_1[2], arr_1[3]) { ("f", t, pw, ph) => true, _ => false }) => match (arr_1[0], arr_1[1], arr_1[2], arr_1[3]) { ("f", t, pw, ph) => {
       let wait_us = stream_wait_us(w, 4)
@@ -796,7 +823,7 @@ fn streams_frame_start() -> Unit {
     let latch : signals::Ref[Option[Double]] = signals::ref_new(None)
     let broke : signals::Ref[Bool] = signals::ref_new(false)
     let take = fn(e : String) {
-      let w = collections::arr_map(e.split(" "), fn(x) { x })
+      let w = e.split(" ")
       match w {
         arr_5 if (arr_5).length() >= 4 && (match (arr_5[0], arr_5[1], arr_5[2], arr_5[3]) { ("f", t, pw, ph) => true, _ => false }) => match (arr_5[0], arr_5[1], arr_5[2], arr_5[3]) { ("f", t, pw, ph) => {
           let wait_us = stream_wait_us(w, 4)
@@ -847,7 +874,8 @@ fn streams_frame_start() -> Unit {
       match (e.starts_with("c "), s.feed) {
         (true, Some(f)) => {
           // the host's decoder or surface said something: what the feed makes of it taken now, in its place
-          f.event(({ let src_1 = collections::arr_map(e.split(" "), fn(x) { x }); collections::array_slice_clamp(src_1, 1, src_1.length()) }))
+          let words = e.split(" ")
+          f.event(collections::array_slice_clamp(words, 1, words.length()))
           let said = f.said.copy()
           f.said.clear()
           for x in said {
@@ -1116,7 +1144,13 @@ pub fn Stream::given_to_window(self : Stream, wid : Int) -> Unit {
 /// The streams open now, by their host's ids, oldest first (what a test says each shows: stream_shows).
 pub fn Tester::stream_ids(self : Tester) -> Array[Int] {
   ignore(self)
-  collections::arr_map(collections::arr_filter(open_streams, fn(s) { !s.closed && s.id != 0 }), fn(s) { s.id })
+  let ids : Array[Int] = []
+  for s in open_streams {
+    if !s.closed && s.id != 0 {
+      ids.push(s.id)
+    }
+  }
+  ids
 }
 
 ///|

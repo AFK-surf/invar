@@ -106,9 +106,11 @@ fn A11yMirror::new() -> A11yMirror {
 fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A11yNode]) -> Array[Int] {
   let gone : Array[Int] = []
   if full {
-    { let iter_1 = collections::ordered_map_iter_lazy(self.nodes); while true { match (iter_1.next)() { Some((k, _)) => {
+    for slot in 0..<self.nodes.slot_len() {
+      guard self.nodes.slot_live(slot) else { continue }
+      let k = self.nodes.slot_key(slot)
       gone.push(k)
-    }, None => break } } }
+    }
     self.nodes.clear()
     self.holder.clear()
   }
@@ -456,14 +458,14 @@ fn a11y_update_text(full : Bool, focus : Int, told : Array[A11yNode]) -> String 
 fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
   let lines = text.split("\n")
   guard lines.length() > 0 else { return Option::None }
-  let head = collections::arr_map(lines[0].split(a11y_sep), fn(v) { v })
+  let head = lines[0].split(a11y_sep)
   guard head.length() >= 3 && head[0] == "T" else { return Option::None }
   let num = a11y_int
   let real = a11y_real
   let told : Array[A11yNode] = []
   for i = 1; i < lines.length(); i = i + 1 {
     let l = lines[i]
-    let f = collections::arr_map(l.split(a11y_sep), fn(v) { v })
+    let f = l.split(a11y_sep)
     if f.length() < 17 || f[0] != "N" {
       continue
     }
@@ -481,11 +483,22 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       range: if f[12] == "" { Option::None } else { Some((real(f[11]), real(f[12]), real(f[13]))) },
       actions: f[14],
       widget: num(f[15]),
-      kids: if f[16] == "" { [] } else { collections::arr_map(f[16].split(","), fn(k) { num(k) }) },
+      kids: if f[16] == "" { [] } else {
+        let parts = f[16].split(",")
+        let kids : Array[Int] = Array::with_capacity(parts.length())
+        for part in parts {
+          kids.push(num(part))
+        }
+        kids
+      },
       controls: if f.length() > 17 && f[17] != "" { num(f[17]) } else { 0 },
       active_descendant: if f.length() > 18 && f[18] != "" { num(f[18]) } else { 0 },
       clip: if f.length() > 19 && f[19] != "" {
-        let cs = collections::arr_map(f[19].split(","), fn(v) { real(v) })
+        let parts = f[19].split(",")
+        let cs : Array[Double] = Array::with_capacity(parts.length())
+        for part in parts {
+          cs.push(real(part))
+        }
         if cs.length() == 4 && cs[2] >= 0.0 && cs[3] >= 0.0 {
           Some((cs[0], cs[1], cs[2], cs[3]))
         } else {
@@ -498,7 +511,7 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       current: if f.length() > 21 { f[21] } else { "" },
       haspopup: if f.length() > 22 { f[22] } else { "" },
       sel: if f.length() > 24 {
-        let r = collections::arr_map(f[23].split(","), fn(v) { v })
+        let r = f[23].split(",")
         if r.length() == 2 {
           Some((num(r[0]), num(r[1]), a11y_sel_unescape(f[24])))
         } else {
@@ -538,11 +551,11 @@ fn A11yTold::new() -> A11yTold {
 fn a11y_resolve_tree_ref(tree : view::Tree, target : Option[view::NodeId], old_modal : Int) -> Int {
   match target {
     Some(tid) =>
-      if tree.lives(tid) && tree.reads_out(tid) && tree.said_of(tid) is Some(_) && tree.stack_of(tid) > old_modal {
-        a11y_tree_num(tid)
-      } else {
-        0
-      }
+    if tree.lives(tid) && tree.reads_out(tid) && tree.said_of(tid) is Some(_) && tree.stack_of(tid) > old_modal {
+      a11y_tree_num(tid)
+    } else {
+      0
+    }
     Option::None => 0
   }
 }
@@ -810,13 +823,13 @@ fn a11y_actions_for(base : Array[view::Action], disabled : Bool, presses : Bool,
   if base.length() == 1 {
     match base[0] {
       .SetText(_) =>
-        return if presses {
-          if focus { "taf" } else { "ta" }
-        } else if focus {
-          "tf"
-        } else {
-          "t"
-        }
+      return if presses {
+        if focus { "taf" } else { "ta" }
+      } else if focus {
+        "tf"
+      } else {
+        "t"
+      }
       .Activate => return if focus { "af" } else { "a" }
       view::Action::Focus => return if presses { "fa" } else { "f" }
       _ => ()
@@ -1063,7 +1076,7 @@ fn Ctx::a11y_words_sel(self : Ctx, words : String, nodes : Array[A11yNode]) -> (
               o.value
             } else {
               o.label
-              }
+            }
             return match utf16::find(own, p.first_before + words) {
               Some(i) => (n, i + p.first_at, utf16::len(words), words)
               Option::None => (n, -1, 0, words)
@@ -1142,21 +1155,17 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   let (old, nodes_of) = self.semantics_old()
   let has_old = !old.is_empty()
   // (each old widget's old view: its box's node, -1 the whole window, -2 what is over all of it at its root)
-  let owner : Array[Int] = if has_old {
-    collections::arr_map(nodes_of, fn(i) { self.said_owner(i) })
-  } else {
-    []
-  }
-  let layer_of : Array[Int] = if has_old {
-    collections::arr_map(nodes_of, fn(i) {
+  let owner : Array[Int] = Array::with_capacity(nodes_of.length())
+  let layer_of : Array[Int] = Array::with_capacity(nodes_of.length())
+  if has_old {
+    for i in nodes_of {
+      owner.push(self.said_owner(i))
       let mut r = i
       while r >= 0 && r < self.count && self.nodes[r].parent > 0 {
         r = self.nodes[r].parent
       }
-      if r >= 0 && r < self.count && self.nodes[r].parent == 0 { self.old_layer_stack(0, r) } else { -1 }
-    })
-  } else {
-    []
+      layer_of.push(if r >= 0 && r < self.count && self.nodes[r].parent == 0 { self.old_layer_stack(0, r) } else { -1 })
+    }
   }
   let tree_modal = if has_old { tree.modal_stack() } else { -1 }
   let old_modal = self.old_modal_stack()
@@ -1209,11 +1218,11 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       match kid {
         .Entry(id) => nums.push(a11y_tree_num(id))
         .Hosts(h) =>
-          if has_old {
-            for n in hosts(h, top, named, top_at) {
-              nums.push(n)
-            }
+        if has_old {
+          for n in hosts(h, top, named, top_at) {
+            nums.push(n)
           }
+        }
       }
     }
     nums
@@ -1318,12 +1327,12 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     }
     let vp_clip = match tree.scroll_viewport_bounds(e.id) {
       Some((vx, vy, vw, vh)) =>
-        Some((
-          a11y_at(vx),
-          a11y_at(vy),
-          if vw > 0.0 { a11y_at(vw) } else { 0.0 },
-          if vh > 0.0 { a11y_at(vh) } else { 0.0 },
-        ))
+      Some((
+        a11y_at(vx),
+        a11y_at(vy),
+        if vw > 0.0 { a11y_at(vw) } else { 0.0 },
+        if vh > 0.0 { a11y_at(vh) } else { 0.0 },
+      ))
       Option::None => Option::None
     }
     let node : A11yNode = match e.said {
@@ -1395,32 +1404,34 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       emitted.set(o.id, true)
     }
     let stale_refs : Array[Int] = []
-    { let iter_ref = collections::ordered_map_iter_lazy(told.refs); while true { match (iter_ref.next)() { Some((k, _)) => {
+    for slot in 0..<told.refs.slot_len() {
+      guard told.refs.slot_live(slot) else { continue }
+      let k = told.refs.slot_key(slot)
       if emitted.contains(k) {
         continue
       }
       match told.mirror.nodes.get(k) {
         Some(prev) =>
-          match tree_said_ids.get(prev.widget) {
-            Some(nid) if tree.lives(nid) && tree.reads_out(nid) && tree.stack_of(nid) > old_modal =>
-              match tree.said_of(nid) {
-                Some(sd) => {
-                  if sd.controls is Option::None && sd.active_descendant is Option::None {
-                    stale_refs.push(k)
-                  }
-                  let next_ctrl = a11y_resolve_tree_ref(tree, sd.controls, old_modal)
-                  let next_act = a11y_resolve_tree_ref(tree, sd.active_descendant, old_modal)
-                  if next_ctrl != prev.controls || next_act != prev.active_descendant {
-                    out.push(A11yNode::{ ..prev, controls: next_ctrl, active_descendant: next_act })
-                  }
-                }
-                Option::None => stale_refs.push(k)
+        match tree_said_ids.get(prev.widget) {
+          Some(nid) if tree.lives(nid) && tree.reads_out(nid) && tree.stack_of(nid) > old_modal =>
+          match tree.said_of(nid) {
+            Some(sd) => {
+              if sd.controls is Option::None && sd.active_descendant is Option::None {
+                stale_refs.push(k)
               }
-            _ => ()
+              let next_ctrl = a11y_resolve_tree_ref(tree, sd.controls, old_modal)
+              let next_act = a11y_resolve_tree_ref(tree, sd.active_descendant, old_modal)
+              if next_ctrl != prev.controls || next_act != prev.active_descendant {
+                out.push(A11yNode::{ ..prev, controls: next_ctrl, active_descendant: next_act })
+              }
+            }
+            Option::None => stale_refs.push(k)
           }
+          _ => ()
+        }
         Option::None => stale_refs.push(k)
       }
-    }, None => break } } }
+    }
     for k in stale_refs {
       told.refs.remove(k)
     }
@@ -1602,10 +1613,21 @@ fn a11y_real(s : String) -> Double {
 /// Whether `s` is one a screen reader cannot name: read out, of the window's tree (an old view's not held to it: the
 /// user, 2026-11-09), something to do with it (pressed, a step, words put in it) and no name, its own nor its words.
 fn sem_unnamed(s : SemNode) -> Bool {
-  !s.hidden &&
-  tree_said_ids.contains(s.id) &&
-  collections::str_iter(s.label).all(fn(c) { c == ' ' }) &&
-  collections::arr_iter(s.actions).any(fn(a) { (match a { .Activate | .SetText(_) | view::Action::Increment | view::Action::Decrement => true, _ => false }) })
+  if s.hidden || !tree_said_ids.contains(s.id) {
+    return false
+  }
+  for i in 0..<utf16::len(s.label) {
+    if utf16::code_unit_at(s.label, i).to_int() != 32 {
+      return false
+    }
+  }
+  for a in s.actions {
+    match a {
+      .Activate | .SetText(_) | view::Action::Increment | view::Action::Decrement => return true
+      _ => ()
+    }
+  }
+  false
 }
 
 ///|
@@ -1627,15 +1649,21 @@ fn sem_action_repr(a : view::Action) -> String {
 
 ///|
 fn Tester::hold_named(self : Tester, tree : Array[SemNode]) -> Unit {
-  let bad = collections::arr_filter(tree, sem_unnamed)
+  let bad : Array[String] = []
+  for s in tree {
+    if sem_unnamed(s) {
+      let actions : Array[String] = Array::with_capacity(s.actions.length())
+      for a in s.actions {
+        actions.push(sem_action_repr(a))
+      }
+      let acts = "[" + actions.join(", ") + "]"
+      bad.push("  \{s.describe()} at \{rect_text(s.rect)}, actions \{acts}")
+    }
+  }
   if bad.is_empty() {
     return
   }
-  let said = "what can be done is named (ui's src/ui/a11y.pion, sem_unnamed), on a frame drawn at \{self.fake.time.to_string()}:\n" +
-  collections::arr_map(bad, fn(s) {
-    let acts = "[" + collections::arr_map(s.actions, sem_action_repr).join(", ") + "]"
-    "  \{s.describe()} at \{rect_text(s.rect)}, actions \{acts}"
-  }).join("\n")
+  let said = "what can be done is named (ui's src/ui/a11y.pion, sem_unnamed), on a frame drawn at \{self.fake.time.to_string()}:\n" + bad.join("\n")
   halt::saying(said, loc="a11y.pion:1073:3")
 }
 
@@ -1779,7 +1807,10 @@ fn a11y_mirror_dump_put(sb_cap_2 : StringBuilder, self_cap_3 : A11yMirror, k : I
 pub fn Tester::a11y_selection(self : Tester) -> String {
   let m = self.fake.a11y_told
   let mut out = ""
-  { let iter_1 = collections::ordered_map_iter_lazy(m.nodes); while true { match (iter_1.next)() { Some((k, n)) => {
+  for slot in 0..<m.nodes.slot_len() {
+    guard m.nodes.slot_live(slot) else { continue }
+    let k = m.nodes.slot_key(slot)
+    let n = m.nodes.slot_val(slot)
     match n.sel {
       Some((at, len, words)) => {
         let who = if k == 0 { "view" } else { "\{n.role} \{utf16::escape(n.label)}" }
@@ -1789,7 +1820,7 @@ pub fn Tester::a11y_selection(self : Tester) -> String {
       }
       Option::None => ()
     }
-  }, None => break } } }
+  }
   out
 }
 

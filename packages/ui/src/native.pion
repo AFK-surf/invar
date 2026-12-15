@@ -179,7 +179,10 @@ pub fn SiteReply::head(self : SiteReply, status : Int, headers : Array[(String, 
     return
   }
   self.headed = true
-  let a = collections::arr_map(headers, fn(h) { codec::Json::array([codec::Json::string(h.0), codec::Json::string(h.1)]) })
+  let a : Array[codec::Json] = Array::with_capacity(headers.length())
+  for h in headers {
+    a.push(codec::Json::array([codec::Json::string(h.0), codec::Json::string(h.1)]))
+  }
   h_view_site_head(self.view, self.req, status, codec::Json::array(a).stringify())
 }
 
@@ -1008,7 +1011,11 @@ pub fn browser_ip6(s : String) -> String {
       full[8 - (ng - k)] = g[k]
     }
   }
-  collections::arr_map(full, fn(x : Int) { x.to_string(radix=16) }).join(":")
+  let parts : Array[String] = Array::with_capacity(full.length())
+  for x in full {
+    parts.push(x.to_string(radix=16))
+  }
+  parts.join(":")
 }
 
 ///|
@@ -1769,8 +1776,28 @@ pub fn NativeView::close(self : NativeView) -> Unit {
   }
   if self.id != 0 {
     h_view_close(self.id)
-    collections::arr_retain(open_views, fn(v) { !physical_equal(v, self) })
-    collections::arr_retain(stacked_views, fn(id) { id != self.id })
+    let mut views = 0
+    for i in 0..<open_views.length() {
+      let item = open_views[i]
+      if !physical_equal(item, self) {
+        if views != i {
+          open_views[views] = item
+        }
+        views += 1
+      }
+    }
+    open_views.truncate(views)
+    let mut ids = 0
+    for i in 0..<stacked_views.length() {
+      let item = stacked_views[i]
+      if item != self.id {
+        if ids != i {
+          stacked_views[ids] = item
+        }
+        ids += 1
+      }
+    }
+    stacked_views.truncate(ids)
     // a grab it was asked and had not answered is answered no more (a host tells a closed view's nothing)
     outside_end(outside_grab, self.id)
     // drop the closed view's native instance on the next frame instead of keeping it across looks-only frames
@@ -1807,17 +1834,16 @@ pub fn NativeView::frames(self : NativeView) -> Option[Array[Double]] {
   }
   // (said once, all of them: read once, not again in each frame, a long film's tens of thousands of times)
   self.frame_times = match h_view_text(self.id, 1) {
-    Some(t) =>
-
-    Some(collections::arr_filter_map(t
-      .split(","), fn(x) {
-        let v : Option[codec::Json] = match codec::parse_json(x) { Ok(v) => Some(v), Err(_) => Option::None }
-        match v {
-          Some(codec::Json::Number(n, _)) => Some(n)
-          _ => None
+    Some(t) => {
+      let times : Array[Double] = []
+      for x in t.split(",") {
+        match codec::parse_json(x) {
+          Ok(codec::Json::Number(n, _)) => times.push(n)
+          _ => ()
         }
-    }),)
-
+      }
+      Some(times)
+    }
     Option::None => Option::None
   }
   self.frame_times
@@ -2438,24 +2464,50 @@ fn NativeView::take_reads(self : NativeView) -> Unit {
 /// (`view_tell` 5) when the order of those shown is not the one told last; one alone is over nothing.
 fn Ctx::stack_views(self : Ctx, holes : collections::OrderedMap[Int, Int]) -> Unit {
   ignore(self)
-  let shown = collections::arr_filter(open_views, fn(v) { !v.closed && v.id != 0 && v.wid == window_now.now && holes.contains(v.id) })
-  collections::arr_sort_by_key(shown, fn(v) { holes.get(v.id).unwrap_or(0) })
-  let ids = collections::arr_map(shown, fn(v) { v.id })
-  if ids == stacked_views {
-    return
+  // Each hole has a distinct paint offset. Sort it in the high word and
+  // keep the ID in the low word, stable across calls back into the host.
+  let order : Array[Int64] = Array::with_capacity(holes.length())
+  for v in open_views {
+    if !v.closed && v.id != 0 && v.wid == window_now.now {
+      match holes.get(v.id) {
+        Some(at) => order.push((at.to_int64() << 32) | (v.id.to_int64() & 0xFFFFFFFFL))
+        None => ()
+      }
+    }
+  }
+  order.sort()
+  if order.length() == stacked_views.length() {
+    let mut same = true
+    for i, entry in order {
+      if entry.to_int() != stacked_views[i] {
+        same = false
+        break
+      }
+    }
+    if same {
+      return
+    }
   }
   stacked_views.clear()
-  collections::arr_push_iter(stacked_views, collections::arr_iter(ids))
-  if ids.length() < 2 {
+  for entry in order {
+    stacked_views.push(entry.to_int())
+  }
+  if order.length() < 2 {
     return
   }
-  for v in shown {
-    h_view_tell(v.id, 5, "")
+  for entry in order {
+    h_view_tell(entry.to_int(), 5, "")
   }
   // on a run's log (MBUI_DRAW_LOG): the order told, for the host's own saying how it stacked them (VIEWSTACK) to be
   // compared with (scripts/host_contract.sh HOST views)
   if draw_logging() {
-    h_log("VIEWSTACKTOLD " + collections::arr_map(ids, fn(id) { id.to_string() }).join(" "))
+    let log = StringBuilder()
+    log.write_string("VIEWSTACKTOLD")
+    for entry in order {
+      log.write_string(" ")
+      log.write_string(entry.to_int().to_string())
+    }
+    h_log(log.to_string())
   }
 }
 
@@ -2544,7 +2596,13 @@ fn NativeView::tell_covers(self : NativeView, c : Ctx) -> Unit {
   let rects = c.next_hit_rects
   for j in v.hits_before..<c.next_hit_ids.length() {
     let r = (rects[j * 4], rects[j * 4 + 1], rects[j * 4 + 2], rects[j * 4 + 3])
-    let island = collections::arr_iter(next_old_hits).find_first(fn(o) { j >= o.from && j < o.to })
+    let mut island : Option[OldHits] = None
+    for o in next_old_hits {
+      if j >= o.from && j < o.to {
+        island = Some(o)
+        break
+      }
+    }
     let r = match island {
       Some(o) => {
         let (at_x, at_y, on, _) = old_hits_moved(c, o, tree)
@@ -2926,11 +2984,14 @@ fn NativeView::take_site(self : NativeView) -> Unit {
   }
   // ended replies kept no longer
   let done = []
-  { let iter_1 = collections::ordered_map_iter_lazy(v.replies); while true { match (iter_1.next)() { Some((k, r)) => {
+  for slot in 0..<v.replies.slot_len() {
+    guard v.replies.slot_live(slot) else { continue }
+    let k = v.replies.slot_key(slot)
+    let r = v.replies.slot_val(slot)
     if r.ended {
       done.push(k)
     }
-  }, None => break } } }
+  }
   for k in done {
     v.replies.remove(k)
   }
@@ -3106,7 +3167,10 @@ pub fn Pdf::close(self : Pdf) -> Unit {
   }
   let prefix = "pdf:\{self.doc}/"
   let gone = []
-  { let iter_2 = collections::ordered_map_iter_lazy(image_cache); while true { match (iter_2.next)() { Some((src, list)) => {
+  for slot in 0..<image_cache.slot_len() {
+    guard image_cache.slot_live(slot) else { continue }
+    let src = image_cache.slot_key(slot)
+    let list = image_cache.slot_val(slot)
     if src.starts_with(prefix) {
       for e in list {
         h_image_free(e.id)
@@ -3114,7 +3178,7 @@ pub fn Pdf::close(self : Pdf) -> Unit {
       }
       gone.push(src)
     }
-  }, None => break } } }
+  }
   for src in gone {
     image_cache.remove(src)
     image_forget(src)
@@ -3126,7 +3190,7 @@ pub fn Pdf::close(self : Pdf) -> Unit {
 /// A page's image, `src` being "pdf:<doc>/<page>": its id, as an image's load gives.
 fn pdf_page_load(src : String, max_px : Int) -> Int {
   let rest = utf16::substr(src, start=4, end=utf16::len(src))
-  let parts = collections::arr_map(rest.split("/"), fn(s) { s })
+  let parts = rest.split("/")
   if parts.length() != 2 {
     return 0
   }
