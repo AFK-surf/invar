@@ -4,6 +4,7 @@
 // scrim, in two tones.
 
 import "headless"
+import "hostapi"
 import "lg"
 import "motion"
 import "paint"
@@ -347,6 +348,9 @@ fn lens_w(root : view::View) -> Double {
   if wide(root) { 252.0 } else { 212.0 }
 }
 
+// The silk canvas's most pixels a point.
+pub let silk_cap : Double = 1.25
+
 ///|
 /// Scene 01: a sheet of obsidian silk, its folds lit by a prism's light and split into its colours where they turn
 /// to the light, drawn each frame by one fragment shader into a canvas the size of the stage; the pointer steers the
@@ -357,7 +361,9 @@ fn silk_scene(site : Site, s : view::View) -> Unit {
   let lens_at = site.lens_at
   let ior = site.ior
   let pass = ui::GpuPass::portable(silk_shader)
-  let canvas = ui::GpuCanvas::new(s, cap=2.0)
+  // (at most 1.25 pixels a point: the silk is a smooth, slow gradient that looks the same, its fragments 2.56 times
+  // fewer than at 2)
+  let canvas = ui::GpuCanvas::new(s, cap=silk_cap)
   let clock = signals::ref_new(0.0)
   let started = signals::ref_new(-1.0)
   let lean_x = motion::Eased::new(0.0)
@@ -407,33 +413,72 @@ fn silk_scene(site : Site, s : view::View) -> Unit {
     )
   }
   // (every frame while it plays and is seen, motion not reduced and the GPU drawing it; stopped otherwise, and set
-  // going again by what changes that: its showing, the motion setting, its size)
+  // going again by what changes that: its showing, the motion setting, its size. Drawn only as a frame is shown
+  // (ui::on_before_frame: once a frame, whatever its interval, and never as an input brings the tree to its moment);
+  // a timer only keeps the frames coming, and draws nothing)
   let seen = on_screen(s)
-  let tick : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let wake : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let running = signals::ref_new(false)
-  tick.v = fn() {
-    if s.alive() && seen.untracked() && !reduce() {
-      let now = s.cause_at()
+  // (whether it has been drawn at all, and whether a change waits for the next frame to draw it)
+  let has_drawn = signals::ref_new(false)
+  let dirty = signals::ref_new(false)
+  let moving = fn() { s.alive() && seen.untracked() && !reduce() }
+  let draw_now = fn() -> Bool {
+    if draw() {
+      has_drawn.v = true
+      dirty.v = false
+      true
+    } else {
+      false
+    }
+  }
+  // (the moment of the frame being shown, as the host sampled it just before this hook (hostapi::now: the drawing
+  // clock is set to it only after the hook); the last one drawn for: a frame made again at the same moment (an
+  // input's own frame) draws nothing more)
+  let hooked_at = signals::ref_new(-1.0)
+  let frame_hook = ui::on_before_frame(fn() {
+    let at = hostapi::now()
+    if running.v && moving() && at != hooked_at.v {
+      hooked_at.v = at
       if started.v < 0.0 {
-        started.v = now
+        started.v = at
       }
-      clock.v = (now - started.v) / 1000.0
-      if draw() {
-        s.at_moment(now + 16.0, tick.v) |> ignore
-      } else {
+      clock.v = (at - started.v) / 1000.0
+      if !draw_now() {
         running.v = false
       }
-    } else {
-      running.v = false
     }
+  })
+  s.owns(fn() { ui::remove_before_frame(frame_hook) }) |> ignore
+  // (one chain of wakes at a time: one set going again drops the one before)
+  let chain = signals::ref_new(0)
+  wake.v = fn() {
+    let id = chain.v
+    s.at_moment(s.cause_at() + 16.0, fn() {
+      if id != chain.v {
+        return
+      }
+      if running.v && moving() {
+        wake.v()
+      } else {
+        running.v = false
+        // (a change left for a frame that now will not come: drawn as it stops, so what it shows is never stale)
+        if dirty.v && s.alive() {
+          draw_now() |> ignore
+        }
+      }
+    }) |> ignore
   }
   let go = fn() {
-    if !running.v && seen.untracked() && !reduce() {
+    if !running.v && moving() {
       running.v = true
-      s.at_moment(s.cause_at() + 16.0, tick.v) |> ignore
+      chain.v = chain.v + 1
+      wake.v()
     }
   }
-  // (drawn again whenever what it shows changes: its size, the lens, its index, the light)
+  // (drawn again whenever what it shows changes: its size, the lens, its index, the light; seen with motion on, a
+  // change is left for the next frame (set going if it was not), so a frame is drawn once, not once for the change and
+  // once for the frame; its first drawing, off the screen or motion reduced, drawn at once)
   let eased = fn() { (lean_x.shown(s), lean_y.shown(s)) }
   s.reacts(
     fn() {
@@ -441,7 +486,10 @@ fn silk_scene(site : Site, s : view::View) -> Unit {
       (sz, lens_at.get(), ior.get(), eased())
     },
     fn(_st) {
-      if draw() {
+      if moving() && has_drawn.v {
+        dirty.v = true
+        go()
+      } else if draw_now() {
         go()
       }
     },

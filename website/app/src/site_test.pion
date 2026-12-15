@@ -2,7 +2,9 @@
 // linted for every backend, the HUD, the lens, the deck, the matrix, the darkroom's handle, the language, the copy
 // buttons, and media asked for only once near the screen (none on the first).
 
+import "hostapi"
 import "lg"
+import "signals"
 import "ui"
 import "view"
 
@@ -862,5 +864,178 @@ test "a window narrowed under the matrix's keyboard node says, rings and presses
   debug_assert(site.touched_one.get() == one0 + 1 && node_6() != was, "Enter did not press Node 6 (\{was} -> \{node_6()})")
   debug_assert(said_node() == "Node 6", "the press moved the node to \{said_node()}")
   lg::assert_apple_ui(t, label="matrix narrowed under the keyboard")
+  t.dispose()
+}
+
+// (a site whose motion setting the test turns: `moving` says whether motion is on)
+fn turned_cfg(moving : signals::Signal[Bool]) -> SiteConfig {
+  SiteConfig::{
+    zh: false,
+    pion_url: "https://pion.run",
+    studio_url: "./studio/",
+    media: fn(name : String) -> String { "./assets/" + name },
+    reduce_motion: fn() { !moving.get() },
+    staged: false,
+    start_at: "",
+  }
+}
+
+test "a clip's corners blend with the dark wall alone: no light ground, its poster gone once its player shows" {
+  let moving = signals::signal(false)
+  let got : Array[Site] = []
+  let posters = [("./assets/screenreplay-clips-en.webp", 1600, 1000), ("./assets/kitebar-poster.webp", 1600, 1000)]
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, turned_cfg(moving))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse, images=posters)
+  let site = got[0]
+  settle(t)
+  site.go_to("apps")
+  settle(t)
+  let light = fn() -> Int {
+    let mut n = 0
+    for r in t.drawn_rects() {
+      if r.4 == 0xE8EBF0FFL {
+        n = n + 1
+      }
+    }
+    n
+  }
+  // (the clips' holders and their posters' grounds: the wall's, not the old light grey)
+  debug_assert(light() == 0, "a light ground drawn under a clip (\{light()})")
+  // motion reduced: both posters show, no player
+  let still = t.drawn_images().length()
+  debug_assert(t.native_nodes().length() == 0, "a player with motion reduced")
+  // motion on: both players show their first frames, and the posters under them are gone
+  moving.set(true)
+  settle(t)
+  debug_assert(t.native_nodes().length() == 2, "players shown: \{t.native_nodes().length()}")
+  debug_assert(t.drawn_images().length() == still - 2, "posters left under the players: \{t.drawn_images().length()} images, \{still} before")
+  debug_assert(light() == 0, "a light ground drawn under a playing clip")
+  // motion reduced again: the players go and the posters come back
+  moving.set(false)
+  settle(t)
+  debug_assert(t.native_nodes().length() == 0, "a player left with motion reduced")
+  debug_assert(t.drawn_images().length() == still, "the posters did not come back: \{t.drawn_images().length()} of \{still}")
+  // a player that fails while off the screen (its polling stopped): back on the screen, its hole is gone and its poster
+  // shows again
+  moving.set(true)
+  settle(t)
+  debug_assert(t.native_nodes().length() == 2 && t.drawn_images().length() == still - 2, "the players did not show again")
+  let videos : Array[String] = []
+  for line in t.views() {
+    let parts = line.split(" ")
+    if parts.length() >= 3 && parts[0] == "open" && parts[2] == "1" {
+      videos.push(parts[1])
+    }
+  }
+  debug_assert(videos.length() >= 2, "no players opened: \{t.views().length()} lines")
+  site.go_to("handoff")
+  settle(t)
+  for v in [videos[videos.length() - 2], videos[videos.length() - 1]] {
+    debug_assert(t.view_said("{\"info\":{\"view\":\{v},\"state\":-4,\"at\":[0,0,0,0,0,0,0,0,0,0]}}"), "the failure was not said")
+  }
+  settle(t)
+  site.go_to("apps")
+  settle(t)
+  debug_assert(t.native_nodes().length() == 0, "a failed player's hole left on the wall: \{t.native_nodes().length()}")
+  debug_assert(t.drawn_images().length() == still, "a failed player's poster did not come back: \{t.drawn_images().length()} of \{still}")
+  lg::assert_apple_ui(t, label="wall with clips playing and reduced")
+  t.dispose()
+}
+
+test "the silk is drawn at most once a frame at 1.25 pixels a point, and at once where motion is reduced" {
+  let moving = signals::signal(true)
+  let runs : Array[(Int, Int)] = []
+  let hooks = fn() {
+    hostapi::set_shader_hooks(
+      fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+      fn(_id : Int) -> Unit { () },
+      fn(_sid : Int, _lid : Int, pw : Int, ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool {
+        runs.push((pw, ph))
+        true
+      },
+    )
+  }
+  let got : Array[Site] = []
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, turned_cfg(moving))) }, w=1440.0, h=900.0, scale=2.0, pointing=ui::Pointing::Mouse, begun=hooks)
+  let site = got[0]
+  settle(t)
+  debug_assert(runs.length() > 0, "the silk was never drawn")
+  // (1.25 pixels a point on a 2x screen, not 2)
+  let (pw, _) = runs[runs.length() - 1]
+  debug_assert(pw > 1440 && pw <= 1800, "the silk drawn \{pw} pixels wide")
+  // the pointer steering the light and the lens dragged, a frame at a time: the pointer's own frame (drawn at the
+  // moment already drawn) draws nothing, and each frame after draws once
+  for i in 0..<30 {
+    let n0 = runs.length()
+    t.move_to(300.0 + i.to_double() * 25.0, 300.0 + i.to_double() * 8.0)
+    site.lens_at.set((-4.0 * i.to_double(), 2.0 * i.to_double()))
+    debug_assert(runs.length() == n0, "the silk drawn \{runs.length() - n0} times by the pointer's own frame (\{i})")
+    t.frame(ms=16.0)
+    debug_assert(runs.length() - n0 == 1, "the silk drawn \{runs.length() - n0} times in frame \{i} after the pointer moved")
+  }
+  // a frame made again at the moment just drawn draws nothing more, and the next one draws (a change between them
+  // included)
+  let at = t.time() + 16.0
+  let again = runs.length()
+  t.frame_at(at)
+  debug_assert(runs.length() - again == 1, "the silk drawn \{runs.length() - again} times in a frame")
+  t.frame_at(at)
+  debug_assert(runs.length() - again == 1, "the silk drawn again in a frame made again at the same moment")
+  site.ior.set(site.ior.get() + 0.1)
+  t.frame_at(at + 16.0)
+  debug_assert(runs.length() - again == 2, "the silk not drawn in the frame after one made again (\{runs.length() - again - 1})")
+  // frames shown ahead of the logic's moment, by 16 ms and then by 24: one draw each, none skipped, none doubled
+  for k in 0..<5 {
+    let n0 = runs.length()
+    let now = t.time() + 16.0
+    t.frame_shown_at(now, now + 16.0)
+    debug_assert(runs.length() - n0 == 1, "the silk drawn \{runs.length() - n0} times in frame \{k} shown 16 ms ahead")
+  }
+  let ahead = runs.length()
+  let now = t.time() + 16.0
+  t.frame_shown_at(now, now + 24.0)
+  t.frame_shown_at(now, now + 24.0)
+  debug_assert(runs.length() - ahead == 1, "the silk drawn \{runs.length() - ahead} times in two frames at one moment shown 24 ms ahead")
+  t.frame_shown_at(now + 16.0, now + 32.0)
+  debug_assert(runs.length() - ahead == 2, "the silk not drawn in the frame after (\{runs.length() - ahead - 1})")
+  // 60 Hz with nothing else going on: every frame drawn, none skipped
+  let steady = runs.length()
+  for _i in 0..<10 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(runs.length() - steady == 10, "the silk drawn \{runs.length() - steady} times in 10 frames at 60 Hz")
+  // inputs between two frames bring the tree to their moments (its clock with them), the second past the moment the
+  // silk asked to wake at: nothing drawn by them, and the frame after them draws once
+  let between = runs.length()
+  let tree = match ui::view_tree() {
+    Some(tr) => tr
+    None => panic("no window's tree")
+  }
+  t.advance(8.0)
+  tree.bring_to(t.time())
+  t.advance(9.0)
+  tree.bring_to(t.time())
+  debug_assert(runs.length() == between, "the silk drawn \{runs.length() - between} times as inputs brought the tree on")
+  t.frame(ms=16.0)
+  debug_assert(runs.length() - between == 1, "the silk drawn \{runs.length() - between} times in the frame after two inputs")
+  // slow frames (30 Hz and slower, one advance running the tick's +16, +32 and +48 at once): still one draw a frame
+  for ms in [33.0, 48.0, 100.0] {
+    for i in 0..<10 {
+      let n0 = runs.length()
+      t.move_to(400.0 + i.to_double() * 30.0, 320.0 + i.to_double() * 6.0)
+      site.lens_at.set((-3.0 * i.to_double(), 3.0 * i.to_double()))
+      debug_assert(runs.length() == n0, "the silk drawn by the pointer's own frame at \{ms} ms (\{i})")
+      t.frame(ms=ms)
+      debug_assert(runs.length() - n0 == 1, "the silk drawn \{runs.length() - n0} times in one \{ms} ms frame (\{i})")
+    }
+  }
+  // motion reduced: no frames of its own, and a change is drawn at once
+  moving.set(false)
+  settle(t)
+  let n1 = runs.length()
+  settle(t)
+  debug_assert(runs.length() == n1, "the silk kept drawing with motion reduced")
+  site.ior.set(site.ior.get() + 0.2)
+  t.frame(ms=16.0)
+  debug_assert(runs.length() == n1 + 1, "the index's change drawn \{runs.length() - n1} times with motion reduced")
   t.dispose()
 }
