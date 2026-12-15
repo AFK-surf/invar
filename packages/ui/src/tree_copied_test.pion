@@ -1,0 +1,91 @@
+// The HTML of what is picked with the pointer (picked_html), and where it is asked of a window point
+// (picked_html_at): the selection's own scope answers it, another scope beside it "".
+
+import "signals"
+import "text"
+import "view"
+
+fn tct_want(what : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("tree_copied_test: \{what}: got \{utf16::escape(got)}, want \{utf16::escape(want)}")
+  }
+}
+
+// Two selection scopes side by side, each a code block of one line at (x, 20), 160 wide and 24 high: "left" at x 20,
+// "right" at x 200.
+fn tct_rig() -> Tester {
+  let look = view::WordsLook::of(16.0, line=24.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      for e in [(20.0, "left"), (200.0, "right")] {
+        let (x, line) = e
+        root.box(fn(scope_) {
+          scope_.over_xy(x, 20.0)
+          scope_.width(160.0) |> ignore
+          words_picked(scope_)
+          let block = scope_.id()
+          scope_.box(fn(p) {
+            p.width(160.0) |> ignore
+            p.words_runs([text::plain(line)], ink=0x222222FFL, look=look) |> ignore
+            words_shaped(p, fn() { WordsShape::Code(block) }) |> ignore
+            p
+          }) |> ignore
+          scope_
+        }) |> ignore
+      }
+    },
+    w=400.0,
+    h=100.0,
+  )
+  t.check_looks(false)
+  t.draw()
+  t
+}
+
+test "picked html: none picked is none" {
+  let t = tct_rig()
+  tct_want("nothing picked", picked_html(), "")
+  tct_want("nothing picked at", picked_html_at(30.0, 32.0), "")
+  t.dispose()
+}
+
+test "picked html: a code block picked copies as one, asked at its own scope only" {
+  let t = tct_rig()
+  t.drag(21.0, 32.0, 175.0, 32.0, steps=4)
+  tct_want("words", t.ctx().selected_text(), "left")
+  tct_want("html", picked_html(), "<pre><code>left</code></pre>")
+  tct_want("html at its scope", picked_html_at(40.0, 32.0), "<pre><code>left</code></pre>")
+  tct_want("words at its scope", picked_words_at(40.0, 32.0), "left")
+  tct_want("html at the other scope", picked_html_at(240.0, 32.0), "")
+  tct_want("words at the other scope", picked_words_at(240.0, 32.0), "")
+  t.dispose()
+}
+
+test "picked html: a node updated in place to other words of the same length copies what was picked" {
+  let runs = signals::signal([text::link("AAAA", "https://old.example")])
+  let look = view::WordsLook::of(16.0, line=24.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(p) {
+        p.over_xy(20.0, 20.0)
+        p.width(160.0) |> ignore
+        p.words_runs(runs, ink=0x222222FFL, look=look) |> ignore
+        p
+      }) |> ignore
+    },
+    w=240.0,
+    h=80.0,
+  )
+  t.check_looks(false)
+  t.draw()
+  t.drag(21.0, 32.0, 175.0, 32.0, steps=4)
+  let want = "<p><a href=\"https://old.example\">AAAA</a></p>"
+  tct_want("html before", picked_html(), want)
+  runs.set([text::link("BBBB", "https://new.example")])
+  t.draw()
+  tct_want("words after", picked_words_at(40.0, 32.0), "AAAA")
+  tct_want("html after", picked_html(), want)
+  tct_want("html at after", picked_html_at(40.0, 32.0), want)
+  t.dispose()
+}
