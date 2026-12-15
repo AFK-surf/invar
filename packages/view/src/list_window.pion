@@ -986,8 +986,8 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
   let band_keys = fn(b : ListBand[Int]) -> ListBand[K] {
     ListBand::{ from: k(b.from), upto: k(b.upto), top: b.top, foot: b.foot }
   }
-  self.scrolls_window_ids(s, match count {
-    Some(c) => fn() { sl.all(ids.all(keys()), c) }
+  let window = self.scrolls_window_ids(s, match count {
+    Some(c) => fn() { sl.all_chunked(ids.all(keys()), c) }
     None => fn() { ids.all(keys()) }
   }, match (sliced, make_slice) {
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
@@ -1034,6 +1034,11 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
       out
     }
   }))
+  // Drops run in registration order. Window teardown can still read the keys.
+  if sliced {
+    self.owns(fn() { sl.dispose_chunks() })
+  }
+  window
 }
 
 ///|

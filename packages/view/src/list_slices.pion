@@ -22,12 +22,13 @@ struct SliceIds {
   // A count lives at the sid of slice zero. Only allocated sids take space.
   counts : Array[Int]
   mut last : Array[Int]
+  mut chunks : Array[SliceChunk]
   shown : collections::OrderedMap[Int, signals::Signal[Array[View]]]
 }
 
 ///|
 fn SliceIds::new() -> SliceIds {
-  SliceIds::{ on: false, sids: collections::ordered_map_new_pair(), kid: [], slice: [], counts: [], last: [], shown: collections::ordered_map_new() }
+  SliceIds::{ on: false, sids: collections::ordered_map_new_pair(), kid: [], slice: [], counts: [], last: [], chunks: [], shown: collections::ordered_map_new() }
 }
 
 ///|
@@ -238,4 +239,186 @@ pub fn View::list_item_span(self : View) -> Option[(Double, Double)] {
     Some(it) => (it.span)()
     None => Option::None
   }
+}
+
+///|
+let slice_chunk_size : Int = 64
+
+///|
+struct SliceChunk {
+  keys : Array[Int]
+  memo : signals::Computed[Array[Int]]
+  mut last_counts : Array[Int]
+  mut sids : Array[Int]
+}
+
+///|
+fn slice_counts_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  if a.length() != b.length() {
+    return false
+  }
+  for i, n in a {
+    if n != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn SliceChunk::matches(self : SliceChunk, kids : Array[Int], start : Int) -> Bool {
+  for i, kid in self.keys {
+    if kids[start + i] != kid {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn SliceChunk::new(keys : Array[Int], count : (Int) -> Int) -> SliceChunk {
+  // The list owns these across watch runs. Only the get below belongs to the reader.
+  let memo : signals::Computed[Array[Int]] = signals::detached(fn() {
+    signals::computed_by(fn(prev) {
+      let counts : Array[Int] = Array::with_capacity(keys.length())
+      for kid in keys {
+        let n = count(kid)
+        counts.push(if n < 1 { 1 } else { n })
+      }
+      // A computed stores its new value even when same suppresses notification.
+      match prev {
+        Some(old) => if slice_counts_eq(old, counts) { old } else { counts }
+        None => counts
+      }
+    }, same=slice_counts_eq)
+  })
+  SliceChunk::{ keys, memo, last_counts: [], sids: [] }
+}
+
+///|
+fn SliceIds::dispose_chunks(self : SliceIds) -> Unit {
+  for chunk in self.chunks {
+    chunk.memo.dispose()
+  }
+  self.chunks.clear()
+}
+
+///|
+/// One stable count reader per mounted list. Keep complete runs at both ends even
+/// when a page inserted before them changes every absolute index.
+fn SliceIds::all_chunked(self : SliceIds, kids : Array[Int], count : (Int) -> Int) -> Array[Int] {
+  let size = slice_chunk_size
+  let old = self.chunks
+  if kids.length() < size && old.is_empty() {
+    return self.all(kids, count)
+  }
+  if kids.is_empty() {
+    self.dispose_chunks()
+    if !self.last.is_empty() {
+      self.last = []
+    }
+    return self.last
+  }
+  let mut pref = 0
+  let mut pos = 0
+  let mut end = kids.length()
+  let mut right = old.length()
+  while pref < right {
+    let c = old[pref]
+    if pos + c.keys.length() > end || !c.matches(kids, pos) {
+      break
+    }
+    pos += c.keys.length()
+    pref += 1
+  }
+  while right > pref {
+    let c = old[right - 1]
+    let start = end - c.keys.length()
+    if start < pos || !c.matches(kids, start) {
+      break
+    }
+    right -= 1
+    end = start
+  }
+  if pos < end {
+    if pref > 0 && old[pref - 1].keys.length() < size {
+      pref -= 1
+      pos -= old[pref].keys.length()
+    }
+    if right < old.length() && old[right].keys.length() < size {
+      end += old[right].keys.length()
+      right += 1
+    }
+  }
+  // Edits at unrelated interior boundaries can leave several partial chunks.
+  let limit = (kids.length() + size - 1) / size + 2
+  while pref + old.length() - right + (end - pos + size - 1) / size > limit {
+    if pref > 0 {
+      pref -= 1
+      pos -= old[pref].keys.length()
+    }
+    if right < old.length() {
+      end += old[right].keys.length()
+      right += 1
+    }
+  }
+  let mut changed = pref != right || pos != end
+  if changed {
+    for i in pref..<right {
+      old[i].memo.dispose()
+    }
+    let next : Array[SliceChunk] = Array::with_capacity(limit)
+    for i in 0..<pref {
+      next.push(old[i])
+    }
+    // Keep the remainder on the growing edge when prepending.
+    let rem = (end - pos) % size
+    let mut width = if pref == 0 && right < old.length() && rem > 0 { rem } else { size }
+    while pos < end {
+      let stop = if pos + width < end { pos + width } else { end }
+      let keys : Array[Int] = Array::with_capacity(stop - pos)
+      for i in pos..<stop {
+        keys.push(kids[i])
+      }
+      next.push(SliceChunk::new(keys, count))
+      pos = stop
+      width = size
+    }
+    for i in right..<old.length() {
+      next.push(old[i])
+    }
+    self.chunks = next
+  }
+  let mut total = 0
+  for chunk in self.chunks {
+    let counts = chunk.memo.get()
+    if !physical_equal(counts, chunk.last_counts) {
+      changed = true
+      let sids : Array[Int] = Array::with_capacity(counts.length())
+      for i, kid in chunk.keys {
+        let n = counts[i]
+        let first = self.sid(kid, 0)
+        self.counts[first] = n
+        sids.push(first)
+        for b in 1..<n {
+          sids.push(self.sid(kid, b))
+        }
+      }
+      chunk.sids = sids
+      chunk.last_counts = counts
+    }
+    total += chunk.sids.length()
+  }
+  if !changed && !self.last.is_empty() {
+    return self.last
+  }
+  let out : Array[Int] = Array::with_capacity(total)
+  for chunk in self.chunks {
+    out.extend(chunk.sids)
+  }
+  self.last = out
+  out
 }

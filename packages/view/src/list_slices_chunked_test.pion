@@ -1,0 +1,147 @@
+import "collections"
+import "signals"
+
+fn check_slice_pages(step : Int, pages : Int) -> Unit {
+  let ids = SliceIds::new()
+  let full = SliceIds::new()
+  ids.on = true
+  full.on = true
+  let offset = step * pages
+  let values = collections::arr_makei(offset + 3000, fn(_) { signals::signal(1) })
+  let page = signals::signal(0)
+  let runs = signals::ref_new(0)
+  let calls : Array[Int] = []
+  let count = fn(k : Int) {
+    calls.push(k)
+    values[k].get()
+  }
+  let keys = fn(p : Int) { collections::arr_makei(3000 + p * step, fn(i) { offset - p * step + i }) }
+  let stop = signals::effect(fn() {
+    runs.v += 1
+    ids.all_chunked(keys(page.get()), count)
+    ()
+  })
+  let check = fn(p : Int) {
+    let kids = keys(p)
+    let expected = signals::untracked(fn() { full.all(kids, fn(k) { values[k].get() }) })
+    if ids.last != expected || ids.chunks.length() > (kids.length() + 63) / 64 + 2 {
+      panic("page expansion or chunk bound")
+    }
+  }
+  check(0)
+  for p in 1..<(pages + 1) {
+    calls.clear()
+    page.set(p)
+    check(p)
+    if calls.length() != step + ((p - 1) * step) % 64 {
+      panic("only the new page and partial head should be read")
+    }
+    for k in calls {
+      if k >= offset {
+        panic("revisited original message")
+      }
+    }
+  }
+  let target = offset + 1499
+  for n in [3, 1] {
+    calls.clear()
+    let before = runs.v
+    values[target].set(n)
+    check(pages)
+    if runs.v != before + 1 || calls.length() != 64 {
+      panic("one block should update one reader")
+    }
+    for k in calls {
+      if (k - offset) / 64 != 1499 / 64 {
+        panic("unrelated count read")
+      }
+    }
+  }
+  calls.clear()
+  let before = runs.v
+  let saved = ids.last
+  values[target].set(0)
+  if runs.v != before || calls.length() != 64 || !physical_equal(saved, ids.last) {
+    panic("equal clamped count reached the outer effect")
+  }
+  stop()
+  ids.dispose_chunks()
+}
+
+test "slice pages keep full suffix chunks and isolate count changes" {
+  check_slice_pages(20, 5)
+  check_slice_pages(20, 110)
+  check_slice_pages(33, 20)
+}
+
+test "slice chunks agree with full expansion across edits and duplicate keys" {
+  let ids = SliceIds::new()
+  let full = SliceIds::new()
+  ids.on = true
+  full.on = true
+  let count = fn(k : Int) { k % 4 }
+  let check = fn(kids : Array[Int]) {
+    let got = ids.all_chunked(kids, count)
+    if got != full.all(kids, count) || ids.chunks.length() > (kids.length() + 63) / 64 + 2 {
+      panic("edited slice expansion")
+    }
+    for sid in got {
+      let k = ids.kid_of(sid)
+      if ids.count_of(k) != full.count_of(k) || ids.ends_of(sid) != full.ends_of(sid) {
+        panic("incorrect slice bounds")
+      }
+    }
+    if !physical_equal(got, ids.all_chunked(kids, count)) {
+      panic("unchanged expansion lost identity")
+    }
+  }
+  let keys : Array[Int] = []
+  for i in 0..<200 {
+    keys.push(i)
+    check(keys)
+  }
+  for i in 0..<9 {
+    let edited = list_ids_prefix(keys, 64, 220)
+    for j in 0..<i {
+      edited.push(j)
+    }
+    for j in 64..<200 {
+      edited.push(j)
+    }
+    check(edited)
+    check(keys)
+  }
+  check([2, 2, 3])
+  check([])
+  check([3, 2])
+  if !ids.chunks.is_empty() {
+    panic("small list allocated chunks after clear")
+  }
+}
+
+test "disposing a sliced window releases every chunk" {
+  let place : ListPlace[Int] = ListPlace::new()
+  let kids = collections::arr_makei(130, fn(i) { i })
+  let values = collections::arr_makei(130, fn(_) { signals::signal(1) })
+  let calls = signals::ref_new(0)
+  let tree = Tree::new(fn(root) {
+    root.scrolls_window(Scroll::list(), fn() { kids }, fn(_, _) { () }, place=place, slices=fn(k) {
+      calls.v += 1
+      values[k].get()
+    }, at_once=true)
+    ()
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  if calls.v < 130 || place.slices.chunks.length() != 3 {
+    panic("window did not read all chunks")
+  }
+  tree.dispose()
+  let remaining = place.slices.chunks.length()
+  calls.v = 0
+  for s in values {
+    s.set(3)
+  }
+  if remaining != 0 || calls.v != 0 || !place.slices.chunks.is_empty() {
+    panic("disposed window retained slice readers: immediately=\{remaining} calls=\{calls.v} chunks=\{place.slices.chunks.length()}")
+  }
+}
