@@ -2166,10 +2166,12 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     }
     paint_ahead_flush()
   }
-  // (one line of glyphs each as laid out, in one ink, nothing of their own nor round them: Ctx::emit_text_line, the
+  // (one line of glyphs each as laid out, in one ink, nothing of their own nor round them: Ctx::emit_text_line_core, the
   // same instances a glyph at a time below makes, made with what they share worked out once)
   if n > 0 && k >= 0 && z == 1.0 && !mark_line && !has_inl && (tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1) && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
-    self.emit_text_line(tl, keys, ox, oy, color, alpha, center_in, unplaced, k)
+    // (TextLayout::line_count, line_w_of: one line kept in no array as wide as the words)
+    let line_w = if tl.lines.line_start.is_empty() { tl.w } else { tl.lines.line_w[0] }
+    self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, keys, ox, oy, color, alpha, center_in, unplaced, k)
     return
   }
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
@@ -2410,12 +2412,27 @@ fn Ctx::emit_inline_drawing(self : Ctx, inl : ShapedInl, d : Int, x : Double, ba
 /// nothing cut out of it: the instances, glyphs placed before they are set on the pixels (`unplaced`), glyphs kept and
 /// who drew what as the glyph-at-a-time loop makes them, slot for slot, with what they share (their line's place,
 /// their ink, the clip) worked out once and each instance after the first starting as a copy of it.
-fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Double, oy : Double, color : Int64, alpha : Double, center_in : Double, unplaced : UnplacedGlyphs, k : Int) -> Unit {
-  let s = tl.shaped
+fn Ctx::emit_text_line_core(
+  self : Ctx,
+  s : Shaped,
+  line_w : Double,
+  ascent : Double,
+  line_h : Double,
+  xs_raw : Array[Double],
+  lead : Array[Double],
+  keys : Array[Int],
+  ox : Double,
+  oy : Double,
+  color : Int64,
+  alpha : Double,
+  center_in : Double,
+  unplaced : UnplacedGlyphs,
+  k : Int,
+) -> Unit {
   let n = s.count()
-  let top = oy + 0.0 * tl.line_h
+  let top = oy + 0.0 * line_h
   // (the line wholly above or below what cuts it: each glyph left out, as one at a time, left_out's)
-  if top > clip_stack[k + 3] || top + tl.line_h < clip_stack[k + 1] {
+  if top > clip_stack[k + 3] || top + line_h < clip_stack[k + 1] {
     if row_band.v is Some(_) {
       for c in 0..<n {
         if keys[c] >= 0 {
@@ -2427,17 +2444,10 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
   }
   let sc = self.scale
   let sc_z = sc / words_zoom.v
-  // (TextLayout::line_count, line_w_of: one line kept in no array as wide as the words)
-  let dx = if tl.lines.line_start.is_empty() {
-    words_line_dx(center_in, tl.w)
-  } else if tl.lines.line_start.length() > 0 {
-    words_line_dx(center_in, tl.lines.line_w[0])
-  } else {
-    0.0
-  }
+  let dx = words_line_dx(center_in, line_w)
   let x_line = ox + dx
-  let base = 0.0 * tl.line_h + tl.ascent
-  let unplaced_base = top + tl.ascent
+  let base = 0.0 * line_h + ascent
+  let unplaced_base = top + ascent
   let track = !physical_equal(unplaced, empty_unplaced_glyphs)
   let keep_owners = inst_owners_kept()
   // (its ink as push_inst sets it for a glyph, kind 1: ink_now's where there is one; a colour glyph's white, kind 3)
@@ -2457,11 +2467,11 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
   }
   let mut first = -1
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
-  let summed = tl.xs_raw.is_empty()
+  let summed = xs_raw.is_empty()
   let pad = s.extra.pad
   let mut x_cur = 0.0
   for c in 0..<n {
-    let xc = if summed { x_cur } else { tl.xs_raw[c] }
+    let xc = if summed { x_cur } else { xs_raw[c] }
     if summed {
       x_cur = x_cur + s.adv[c]
     }
@@ -2469,7 +2479,7 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
     if base_key < 0 {
       continue
     }
-    let pen = x_line + (xc + pad + sparse_at(s.extra.shift, c) - sparse_at(tl.lines.lead, c))
+    let pen = x_line + (xc + pad + sparse_at(s.extra.shift, c) - sparse_at(lead, c))
     let g = glyph(glyph_sub(base_key, pen, sc, 1.0), sc_z)
     if g.gw <= 0.0 {
       continue
@@ -2537,6 +2547,44 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
       inst_cell(i, gx, g.gw, x0, x0 + s.adv[c] - 2.0 * pad)
     }
   }
+}
+
+///|
+/// Ctx::emit_text's for words `s` on one line from its start, left to right, `line_w` wide, its baseline `ascent` under
+/// its top, `line_h` tall, with no layout of them made (as Ctx::view_made draws a node's words where words_measured
+/// measured them so): their glyphs asked for ahead as it asks while painting, then each as laid out
+/// (Ctx::emit_text_line_core), where emit_text draws such a line so (its keys their own, at the zoom they are made at,
+/// none marked, no spans, looks, halos or cut-outs, in the clip at `k`).
+fn Ctx::emit_text_single_line(self : Ctx, s : Shaped, line_w : Double, ascent : Double, line_h : Double, ox : Double, oy : Double, color : Int64, alpha : Double, center_in : Double, unplaced : UnplacedGlyphs, k : Int) -> Unit {
+  let n = s.keys.length()
+  if n == 0 {
+    return
+  }
+  if paint_phase.v == 1 && n >= paint_ahead_min_batch && !rec_whole.v && glyph_look.v is Option::None && paint_ahead_able() {
+    // (emit_text's, its one line from the top: each cluster's x the advances before it, added up as it goes)
+    let cy0 = clip_stack[k + 1]
+    let cy1 = clip_stack[k + 3]
+    let sc = self.scale
+    let keys = s.keys
+    let top = oy + 0.0 * line_h
+    let dx = words_line_dx(center_in, line_w)
+    let mut x_cur = 0.0
+    for c in 0..<n {
+      let xc = x_cur
+      x_cur = x_cur + s.adv[c]
+      let base_key = keys[c]
+      if base_key < 0 {
+        continue
+      }
+      if top > cy1 || top + line_h < cy0 {
+        continue
+      }
+      // (TextLayout::pen_x_at's, with no room left out before any cluster)
+      paint_ahead_push(glyph_sub(base_key, ox + dx + (xc + s.extra.pad + s.shift_at(c) - 0.0), sc, 1.0))
+    }
+    paint_ahead_flush()
+  }
+  self.emit_text_line_core(s, line_w, ascent, line_h, empty_shape_doubles, empty_shape_doubles, s.keys, ox, oy, color, alpha, center_in, unplaced, k)
 }
 
 ///|

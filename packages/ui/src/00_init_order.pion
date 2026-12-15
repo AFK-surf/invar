@@ -3054,6 +3054,10 @@ let tree_frames_was : signals::Ref[Option[(Int, Int, Int, Int, Int)]] = signals:
 
 let unseen_alpha : Double = 0.001
 
+// invar-process-global: process-wide switch, a test's own (on but where it draws a node's one line of words laid out,
+// to hold the two alike: Ctx::view_made)
+let view_words_one_line : collections::Cell[Bool] = collections::cell(true)
+
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
 let text_cache : TextCache = TextCache::{
   fonts: [],
@@ -3121,6 +3125,7 @@ let font_shapes_gone : FontShapes = FontShapes::{
   cjk_weight_off: 0,
   rtl: false,
   map: collections::ordered_map_new(),
+  line_memo: line_set_memo_new(),
 }
 
 // invar-process-global: process-wide shared runtime state

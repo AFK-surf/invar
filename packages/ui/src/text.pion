@@ -144,7 +144,9 @@ let shaped_has_nl : Int = 8
 /// The clusters of a string: where each starts and how long it is (UTF-16 units; both left empty where each is one
 /// unit, the k-th at offset k: shaped_unit), its advance, its glyph's key, its first UTF-16 unit (`cu`; left empty
 /// where it is the string's ASCII byte at that offset), and the layouts made of it (most recently used first: its
-/// slot of TextCache's lay0 columns, `lay0_id`, -1 for none; then `lays_more`).
+/// slot of TextCache's lay0 columns, `lay0_id`, -1 for none; then `lays_more`). Thirteen words, one 128 B slab with its
+/// header: its length and flags in one (`len_flags`), and its advances added up in order once asked for (`one_w`:
+/// Shaped::one_line_w).
 pub struct Shaped {
   priv text : String
   priv starts_raw : Array[Int]
@@ -157,9 +159,79 @@ pub struct Shaped {
   // (TextCache's lay0s, reached without reading TextCache)
   priv lay0s : Lay0Table
   priv mut lays_more : Array[KeptTextLay]
-  priv len : Int
-  priv flags : Int
+  // (len in the high half; flags in bits 0..3; above them how its glyphs were drawn ahead with no layout kept:
+  // Shaped::ahead_made, ahead_still)
+  priv mut len_flags : Int64
   priv mut used : Int
+  // (Shaped::one_line_w's: -2.0 not added up yet, -1.0 an advance below 0 or not a number)
+  priv mut one_w : Double
+}
+
+///|
+let shaped_lo32 : Int64 = 0xFFFFFFFFL
+
+///|
+/// How many UTF-16 units its words are.
+fn Shaped::len(self : Shaped) -> Int {
+  (self.len_flags >> 32).to_int()
+}
+
+///|
+fn Shaped::flags(self : Shaped) -> Int {
+  (self.len_flags & shaped_flag_bits).to_int()
+}
+
+///|
+/// Shaped's flags' bits of `len_flags`; the bits of its glyphs drawn ahead with no layout kept (words_measured): that they
+/// were (made), in full where they fell as measured from a known origin (known), zoomed or not, after how many glyph
+/// moves (from bit 7), as a kept layout's Lay0 says of its own (KeptTextLay::ahead_known, ahead_zoomed, ahead_moves).
+let shaped_flag_bits : Int64 = 0xFL
+
+///|
+let shaped_ahead_made : Int64 = 0x10L
+
+///|
+let shaped_ahead_known : Int64 = 0x20L
+
+///|
+let shaped_ahead_zoomed : Int64 = 0x40L
+
+///|
+/// The most glyph moves its bits keep (25 bits); past it, none known.
+let shaped_ahead_moves_most : Int = 0x1FFFFFF
+
+///|
+/// Whether its glyphs were drawn ahead with no layout kept (words_measured), as a kept layout's were as it was made.
+fn Shaped::ahead_made(self : Shaped) -> Bool {
+  (self.len_flags & shaped_ahead_made) != 0L
+}
+
+///|
+/// Whether its glyphs were drawn ahead with no layout kept at the phases they fall at now (`zoomed` as words are drawn
+/// now, after as many glyph moves), in full or not.
+fn Shaped::ahead_same_phase(self : Shaped, zoomed : Bool) -> Bool {
+  let f = self.len_flags
+  (f & shaped_ahead_made) != 0L &&
+  ((f & shaped_ahead_zoomed) != 0L) == zoomed &&
+  ((f >> 7) & 0x1FFFFFFL).to_int() == glyph_moves.v
+}
+
+///|
+/// Whether its glyphs were drawn ahead with no layout kept, in full, where they fall now: lay0_ahead's test, the origin
+/// aside where it is one ahead_origin_exact_int takes.
+fn Shaped::ahead_still(self : Shaped, zoomed : Bool) -> Bool {
+  (self.len_flags & shaped_ahead_known) != 0L && self.ahead_same_phase(zoomed)
+}
+
+///|
+/// Its glyphs drawn ahead with no layout kept, `zoomed` or not, after the glyph moves there are now (no more than
+/// shaped_ahead_moves_most: its callers' to see), in full where they fall (`known`) or not.
+fn Shaped::set_ahead(self : Shaped, known : Bool, zoomed : Bool) -> Unit {
+  let bits = shaped_ahead_made |
+  (if known { shaped_ahead_known } else { 0L }) |
+  (if zoomed { shaped_ahead_zoomed } else { 0L }) |
+  (glyph_moves.v.to_int64() << 7)
+  self.len_flags = (self.len_flags & (shaped_lo32.lnot() | shaped_flag_bits)) | bits
 }
 
 ///|
@@ -189,23 +261,23 @@ fn Shaped::cu_at(self : Shaped, c : Int) -> Int {
 ///|
 /// Whether every cluster is one UTF-16 unit, the k-th at offset k.
 fn Shaped::unit(self : Shaped) -> Bool {
-  (self.flags & shaped_unit) != 0
+  (self.flags() & shaped_unit) != 0
 }
 
 ///|
 fn Shaped::simple(self : Shaped) -> Bool {
-  (self.flags & shaped_simple) != 0
+  (self.flags() & shaped_simple) != 0
 }
 
 ///|
 fn Shaped::has_cjk(self : Shaped) -> Bool {
-  (self.flags & shaped_has_cjk) != 0
+  (self.flags() & shaped_has_cjk) != 0
 }
 
 ///|
 /// Whether its words have a line terminator in them: where they do not, no cluster ends its line (Shaped::hard_end).
 fn Shaped::has_nl(self : Shaped) -> Bool {
-  (self.flags & shaped_has_nl) != 0
+  (self.flags() & shaped_has_nl) != 0
 }
 
 ///|
@@ -405,9 +477,9 @@ let empty_shaped : Shaped = Shaped::{
   lay0_id: -1,
   lays_more: empty_kept_lays,
   lay0s: no_lay0s,
-  len: 0,
-  flags: 0,
+  len_flags: 0L,
   used: 0,
+  one_w: 0.0,
 }
 // invar-process-global: immutable shared empty sentinel (what a let go slot of TextCache's lay0 columns holds)
 let empty_text_layout : TextLayout = TextLayout::{
@@ -455,6 +527,10 @@ fn Shaped::clear_lays(self : Shaped) -> Unit {
   if !physical_equal(self.lays_more, empty_kept_lays) {
     self.lays_more.clear()
     self.lays_more = empty_kept_lays
+  }
+  // (and how its glyphs were drawn ahead with none kept)
+  if (self.len_flags & shaped_ahead_made) != 0L {
+    self.len_flags = self.len_flags & (shaped_lo32.lnot() | shaped_flag_bits)
   }
 }
 
@@ -637,6 +713,8 @@ struct FontShapes {
   cjk_weight_off : Int
   rtl : Bool
   map : collections::OrderedMap[String, Shaped]
+  // (how a line of its words was last set: words_line_set)
+  line_memo : LineSetMemo
 }
 
 ///|
@@ -1561,7 +1639,7 @@ fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_s
     }
   }
   let map : collections::OrderedMap[String, Shaped] = collections::ordered_map_new()
-  let f : FontShapes = FontShapes::{ size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, map: map }
+  let f : FontShapes = FontShapes::{ size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, map: map, line_memo: line_set_memo_new() }
   text_cache.fonts.push(f)
   text_cache.last_font = Some(f)
   map
@@ -1704,6 +1782,8 @@ fn clear_shapes() -> Unit {
   text_cache.seg_last_font_0 = None
   text_cache.seg_last_font_1 = None
   for f in text_cache.fonts {
+    // (how lines of its words were set: its metrics may be other now)
+    f.line_memo.known = false
     // a shape and its last layout refer to each other (reference counts
     // never free a cycle): let go of the layout first
     { let iter_6 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_6.next)() { Some((_, s)) => {
@@ -1728,6 +1808,10 @@ fn clear_shapes() -> Unit {
 /// Surgically evict shape, metric, and mark caches referencing preview/try `face` without incrementing
 /// `words_shaped_in` or evicting unrelated global window text caches.
 fn forget_words_for_face(face : Int) -> Unit {
+  for f in text_cache.fonts {
+    // (how lines of its words were set: its faces' metrics may be other now)
+    f.line_memo.known = false
+  }
   // (what was shaped ahead off this thread, and what is asked yet, in the faces of before: dropped, never taken)
   prewarm_face_gen.v = prewarm_face_gen.v + 1
   prewarm_shapes.clear()
@@ -2846,9 +2930,9 @@ fn shaped_make(
     lay0_id: -1,
     lays_more: empty_kept_lays,
     lay0s: text_cache.lay0s,
-    len: len,
-    flags: flags,
+    len_flags: (len.to_int64() << 32) | (flags.to_int64() & shaped_lo32),
     used: text_cache.frame,
+    one_w: -2.0,
   }
 }
 
@@ -3768,6 +3852,37 @@ fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
     let k = keys[c]
     if k >= 0 {
       laid_ahead_enqueue(k, tl.pen_x_at(c, xc), ox, sc, z)
+    }
+  }
+  laid_ahead_finish()
+  complete
+}
+
+///|
+/// laid_ahead_layout's for a layout of `s` on one line from its start, left to right (x_one_line), with none made:
+/// each cluster's pen the advances before it added up as it goes, its spacing's half and its own shift on.
+fn laid_ahead_single(s : Shaped) -> Bool {
+  if !laid_ahead_enabled() {
+    return false
+  }
+  let sc = g().scale
+  let z = words_zoom.v
+  let ox = measuring_origin_x.v
+  let keys = s.keys
+  let pad = s.extra.pad
+  let mut complete = true
+  let mut x_cur = 0.0
+  for c in 0..<keys.length() {
+    if glyphs_laid.length() >= glyphs_ahead_most {
+      complete = false
+      break
+    }
+    let xc = x_cur
+    x_cur = x_cur + s.adv[c]
+    let k = keys[c]
+    if k >= 0 {
+      // (TextLayout::pen_x_at's, with no room left out before any cluster: no line starts after another)
+      laid_ahead_enqueue(k, xc + pad + s.shift_at(c), ox, sc, z)
     }
   }
   laid_ahead_finish()
@@ -4970,6 +5085,250 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
 }
 
 ///|
+/// A layout kept on `s` (it keeps one: Shaped::lay0_id) that serves for its words in `max_w`, wrapped where `wrap`, at
+/// `line`, trimmed where `trim` (`plain`: in one set of faces), made the most recently used, its glyphs drawn ahead where
+/// they now fall (lay0_ahead); empty_text_layout where none does. layout_text's own, for words shaped already
+/// (words_measured): layout_text finds its kept layouts the same inline, no call on its every hit
+/// (measure_words_fast_test holds the two to the same layouts).
+fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double, trim : Bool) -> TextLayout {
+  let id = s.lay0_id
+  // (trim and wrap as kept_text_lay_flags packs them)
+  let want = (if trim { 1L } else { 0L }) | (if wrap { 2L } else { 0L })
+  let c = s.lay0s
+  let e = c.lay0[id]
+  if e.line == line && (e.flags & 3L) == want &&
+  (!wrap || max_w == e.max_w ||
+    (plain && !(e.w > max_w + 0.01) && !(max_w > e.max_w))) {
+    let tl = c.tl[id]
+    if measuring_origin_known.v && paint_phase.v != 1 {
+      // (lay0_ahead's, with what is read already)
+      let zoomed = words_zoom.v != 1.0
+      if (e.flags & 4L) == 0L ||
+      (e.flags >> 32).to_int() != glyph_moves.v ||
+      ((e.flags & 8L) != 0L) != zoomed ||
+      (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, g().scale)) {
+        if laid_ahead_layout(s.keys, tl) {
+          c.lay0[id] = Lay0::{
+            ..e,
+            ahead_ox: measuring_origin_x.v,
+            flags: kept_text_lay_flags((e.flags & 1L) != 0L, (e.flags & 2L) != 0L, true, zoomed, glyph_moves.v),
+          }
+        }
+      }
+    }
+    return tl
+  }
+  let more = s.lays_more
+  for i in 0..<more.length() {
+    let kept = more[i]
+    if kept.line == line && (kept.flags & 3L) == want &&
+    (!wrap || max_w == kept.max_w ||
+      (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
+      s.lay_touch(i + 1)
+      if measuring_origin_known.v && paint_phase.v != 1 {
+        lay0_ahead(s.lay0s, s.keys, s.lay0_id, kept.lay, s.lay0s.lay0[s.lay0_id])
+      }
+      return kept.lay
+    }
+  }
+  empty_text_layout
+}
+
+///|
+/// How wide `s` is on one line from its start, left to right, where layout_text_made lays it out so (at no indent, in
+/// one set of faces: with no levels or line terminator in it, its clusters all on that line in `max_w` where it wraps,
+/// break_text_lines' spaces left hanging past its end, its width over nothing unless it is none): its advances added up
+/// in order, less the room its last one leaves out where that is what fits it (Shaped's trail). -1.0 where it is not.
+/// Read off its sum (Shaped::one_line_w) where none of its clusters could break its line: none leaves room out at its end, none is
+/// below 0 (so none of its first clusters is wider than all of them) and all of them fit.
+fn x_one_line(s : Shaped, max_w : Double, wrap : Bool) -> Double {
+  if (s.flags() & shaped_has_nl) != 0 || s.extra.bidi is Some(_) {
+    return -1.0
+  }
+  let n = s.keys.length()
+  if n == 0 {
+    return 0.0
+  }
+  let w = s.one_w
+  let sum = if w != -2.0 { w } else { s.one_line_w() }
+  let trailed = !s.extra.trail.is_empty()
+  // (read off the sum: no room left out at any cluster's end, none below 0, all of them in `max_w` where it wraps)
+  if !trailed && sum >= 0.0 && (!wrap || sum <= max_w + 0.01) {
+    return if sum > 0.0 { sum } else { -1.0 }
+  }
+  let trail = s.extra.trail
+  let mut x = 0.0
+  if !wrap {
+    for i in 0..<n {
+      x = x + s.adv[i]
+    }
+  } else {
+    let lim = max_w + 0.01
+    let ascii = s.cu_raw.is_empty()
+    // (with no room left out of any cluster's end, break_text_lines' x + a - 0.0 compared as x + a is)
+    for i in 0..<n {
+      let a = s.adv[i]
+      if i > 0 &&
+      (if trailed { x + a - sparse_at(trail, i) } else { x + a }) > lim &&
+      (if ascii { s.text.code_unit_at(i) } else { s.cu_raw[i] }) != 32 {
+        return -1.0
+      }
+      x = x + a
+    }
+  }
+  let t = sparse_at(trail, n - 1)
+  let one_w = if t != 0.0 && wrap && x > max_w + 0.01 { x - t } else { x }
+  if one_w > 0.0 { one_w } else { -1.0 }
+}
+
+///|
+/// text_line_set's for words just shaped (shape(): in TextCache's last_font) at no trim, as no CJK companion of their own
+/// says: its font's line_memo where it was set so last.
+fn words_line_set(size : Double, weight : Int, style : Int, line : Double, cjk : Bool) -> LineSet {
+  match text_cache.last_font {
+    // (its font's: of this size and weight, whatever shaped last)
+    Some(f) if f.size == size && f.weight == weight => {
+      let m = f.line_memo
+      let scale = g().scale.to_bits()
+      let web = web_lines.v
+      if m.known && m.style == style && m.line == line.to_bits() && m.cjk == cjk && m.scale == scale && m.web == web {
+        return m.set_at
+      }
+      let set_at = text_line_set(size, weight, style, Option::None, line, false, cjk)
+      m.known = true
+      m.style = style
+      m.line = line.to_bits()
+      m.cjk = cjk
+      m.scale = scale
+      m.web = web
+      m.set_at = set_at
+      set_at
+    }
+    _ => text_line_set(size, weight, style, Option::None, line, false, cjk)
+  }
+}
+
+///|
+/// Its advances added up in order (as a line of them is laid out cluster by cluster), where none is below 0 (so no line
+/// of its first clusters is wider than all of them): added up the first time asked for, kept. -1.0 where one is below 0
+/// or not a number.
+fn Shaped::one_line_w(self : Shaped) -> Double {
+  let w = self.one_w
+  if w != -2.0 {
+    return w
+  }
+  let adv = self.adv
+  let mut sum = 0.0
+  let mut ordered = true
+  for i in 0..<adv.length() {
+    let a = adv[i]
+    if !(a >= 0.0) {
+      ordered = false
+    }
+    sum = sum + a
+  }
+  let w = if ordered { sum } else { -1.0 }
+  self.one_w = w
+  w
+}
+
+///|
+/// Whether words are measured from where (measuring_origin_x) their glyphs fall as they do from any other such place
+/// (ahead_origin_same, exactly): 0, or a whole number of points (no more than 1e12) at a whole scale from 1 to 16,
+/// where any two such origins' difference times the scale is a whole number of pixels with no rounding.
+fn ahead_origin_exact_int() -> Bool {
+  let ox = measuring_origin_x.v
+  if ox == 0.0 {
+    return true
+  }
+  let sc = g().scale
+  ox == ox.trunc() && ox.abs() <= 1.0e12 && sc == sc.trunc() && sc >= 1.0 && sc <= 16.0
+}
+
+///|
+/// The glyphs of `s`, on one line with no layout of it kept, drawn ahead as a kept layout's are (layout_text_made's,
+/// then lay0_ahead's on each hit), where drawn ahead on this host (laid_ahead_enabled), `zoomed` or not: the first time
+/// at the phases they fall at now, and again where measured from a known origin they were not drawn in full there;
+/// what was drawn ahead kept on `s` (Shaped::set_ahead). `false`, nothing drawn, where they are not to be drawn so: more
+/// glyph moves than its bits keep, or an origin a kept layout alone keeps exactly (where its glyphs fall from it not as
+/// from any other origin, ahead_origin_exact_int), unzoomed: to be laid out (words_measured, Ctx::view_made).
+fn shaped_one_line_ahead(s : Shaped, zoomed : Bool) -> Bool {
+  let moves = glyph_moves.v
+  if moves < 0 || moves > shaped_ahead_moves_most || !(zoomed || ahead_origin_exact_int()) {
+    return false
+  }
+  let here = measuring_origin_known.v && paint_phase.v != 1
+  if !s.ahead_same_phase(zoomed) {
+    // (none drawn ahead yet at the phases they fall at now: drawn, and kept so where all of them were)
+    if laid_ahead_single(s) {
+      s.set_ahead(here, zoomed)
+    }
+  } else if here && (s.len_flags & shaped_ahead_known) == 0L {
+    if laid_ahead_single(s) {
+      s.set_ahead(true, zoomed)
+    }
+  }
+  true
+}
+
+///|
+/// What words laid out as layout_words lays them out measure (words_measured): as wide and tall as they are, their
+/// first line's baseline and height, and how many lines they come to.
+val struct WordsMeasured {
+  w : Double
+  h : Double
+  ascent : Double
+  line_h : Double
+  lines : Int
+}
+
+///|
+/// Words measured as layout_words lays them out (in one set of faces, at no indent and with no trim of their line),
+/// bit for bit, and their glyphs handed ahead as it hands them (laid_ahead_layout): where no layout of them is kept and
+/// they stand on one line from its start, left to right (x_one_line), with no layout made or kept (none in TextCache's
+/// lay0 columns: a list's rows measured and never drawn make none); else read off the one layout_words lays out.
+fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, spacing~ : Double, style~ : Int, max_lines~ : Int = 0) -> WordsMeasured {
+  let s = shape(text, size, weight, style=style, spacing=spacing)
+  // (none of its advances below 0: a layout kept in one width serves a narrower one only where its words would fit it,
+  // layout_text's, as they do here)
+  if s.lay0_id < 0 && s.one_line_w() >= 0.0 {
+    let one_w = x_one_line(s, w, wrap)
+    // (one line: none cut after it, none balanced: layout_words' tl as layout_text made it; its glyphs drawn ahead as a
+    // kept layout's are, layout_text_made's then lay0_ahead's on each hit: the first time, and again where measured from
+    // a known origin they were not drawn in full where they fall now; but measured from a known origin at no whole
+    // pixel, unzoomed, they are drawn ahead from exactly there, which a kept layout keeps: laid out)
+    let mut fast = one_w >= 0.0
+    // (none drawn ahead on this host now: nothing to keep of it)
+    if fast && laid_ahead_enabled() {
+      fast = shaped_one_line_ahead(s, words_zoom.v != 1.0)
+    }
+    if fast {
+      let set_at = words_line_set(size, weight, style, line, s.has_cjk())
+      return WordsMeasured::{
+        w: one_w,
+        h: 1.0 * set_at.line_h + set_at.extra,
+        ascent: set_at.ascent,
+        line_h: set_at.line_h,
+        lines: 1,
+      }
+    }
+  }
+  // (layout_text's, shaped already)
+  let kept = if s.lay0_id >= 0 { lay_kept(s, true, w, wrap, line, false) } else { empty_text_layout }
+  let tl = if !physical_equal(kept, empty_text_layout) {
+    kept
+  } else {
+    layout_text_made(s, text, size, weight, w, wrap, 0.0, line, false, style, Option::None, empty_words_set)
+  }
+  let tl = if wrap && (max_lines > 0 || balance) {
+    layout_words_cut(tl, text, size, weight, w, wrap, balance, line, false, spacing, style, max_lines, false, false)
+  } else {
+    tl
+  }
+  WordsMeasured::{ w: tl.w, h: tl.h, ascent: tl.ascent, line_h: tl.line_h, lines: tl.line_count() }
+}
+
+///|
 /// layout_text's where no layout kept on `s` serves: `s` laid out anew (and kept on it, where `indent` is 0).
 fn layout_text_made(
   s : Shaped,
@@ -4989,36 +5348,13 @@ fn layout_text_made(
   // one line from its start, left to right, with no line break in it and none made (break_text_lines would set it
   // so): its clusters' places the advances added up in order, its width theirs (finish_text_line's, where it is
   // over nothing: the widest line's, taken from 0), kept in no array (default_tl_lines)
-  let mut single = indent == 0.0 && set.is_empty() && s.bidi() is Option::None && !s.has_nl()
+  let mut single = indent == 0.0 && set.is_empty()
   let mut one_w = 0.0
   if single {
-    let mut x = 0.0
-    if wrap {
-      let ascii = s.cu_raw.is_empty()
-      let lim = max_w + 0.01
-      // (with no room left out of any cluster's end, break_text_lines' x + a - 0.0 compared as x + a is)
-      let trailed = !s.extra.trail.is_empty()
-      for i in 0..<n {
-        let a = s.adv[i]
-        if i > 0 &&
-        (if trailed { x + a - sparse_at(s.extra.trail, i) } else { x + a }) > lim &&
-        (if ascii { s.text.code_unit_at(i) } else { s.cu_raw[i] }) != 32 {
-          single = false
-          break
-        }
-        x = x + a
-      }
-    } else {
-      for i in 0..<n {
-        x = x + s.adv[i]
-      }
-    }
-    if single && n > 0 {
-      let t = sparse_at(s.extra.trail, n - 1)
-      one_w = if t != 0.0 && wrap && x > max_w + 0.01 { x - t } else { x }
-      if !(one_w > 0.0) {
-        single = false
-      }
+    one_w = x_one_line(s, max_w, wrap)
+    if one_w < 0.0 {
+      single = false
+      one_w = 0.0
     }
   }
   let mut xs = empty_shape_doubles
@@ -5046,13 +5382,143 @@ fn layout_text_made(
     }
     leads = if lead_buf.is_empty() { empty_shape_doubles } else { lead_buf }
   }
+  // (as its font's lines were set last where its words were just shaped so, words_line_set's)
+  let set_at = if !trim && cjk_override is Option::None && set.is_empty() {
+    words_line_set(size, weight, style, line, s.has_cjk())
+  } else {
+    text_line_set(size, weight, style, cjk_override, line, trim, s.has_cjk())
+  }
+  let line_h = set_at.line_h
+  let ascent = set_at.ascent
+  let extra = set_at.extra
+  // right to left: each line's clusters in their visual order
+  let lv = match s.bidi() {
+    Some(b) => {
+      let lv = Array::make(n, 0)
+      let starts = s.starts_all()
+      let lens = s.lens_all()
+      for l in 0..<lines {
+        let a = line_start[l]
+        let mut e = line_end[l]
+        while e > a && (s.cu_at(e - 1) == 32 || is_nl(s.cu_at(e - 1))) {
+          e = e - 1
+        }
+        bidi_line(b, starts, lens, s.adv, xs, lv, a, e, if l == 0 { indent } else { 0.0 })
+        // the spaces it ends in stay after it, read left to right
+        for c in e..<line_end[l] {
+          lv[c] = 0
+        }
+      }
+      lv
+    }
+    Option::None => empty_shape_ints
+  }
+  let tl = TextLayout::{
+    shaped: s,
+    xs_raw: xs,
+    lines: if single {
+      default_tl_lines
+    } else {
+      TextLayoutLines::{ line_start: line_start, line_end: line_end, line_w: line_w, line_of: line_of, lv: lv, lead: leads }
+    },
+    w: w_max,
+    h: lines.to_double() * line_h + extra,
+    ascent: ascent,
+    line_h: line_h,
+  }
+  // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, glyphs_ahead; where measured on one
+  // line with no layout kept they were (words_measured), not again: on one line its glyphs fall where they did in any
+  // width, at any line, so it draws none ahead as a kept layout's hit does (none where the origin is not known, none
+  // where they were in full from where they fall now), the layout it keeps told what was, and the shape's own told
+  // no more (a kept layout's from then on))
+  let zoomed = words_zoom.v != 1.0
+  let mut ahead_known = false
+  let mut ahead_ox = measuring_origin_x.v
+  let here = measuring_origin_known.v && paint_phase.v != 1
+  // (drawn ahead with no layout kept at the phases its glyphs fall at now: from an origin they fall from as from any
+  // other such, words_measured's only ones)
+  let same = single &&
+  indent == 0.0 &&
+  set.is_empty() &&
+  s.lay0_id < 0 &&
+  (zoomed || ahead_origin_exact_int()) &&
+  s.ahead_same_phase(zoomed)
+  let still = same && (s.len_flags & shaped_ahead_known) != 0L
+  if same && !here {
+    ahead_known = still
+    if still {
+      ahead_ox = 0.0
+    }
+  } else if here && still {
+    ahead_known = true
+  } else {
+    let complete = laid_ahead_layout(s.keys, tl)
+    ahead_known = complete && here
+  }
+  if indent == 0.0 {
+    s.lay_keep(KeptTextLay::{
+      max_w: max_w,
+      line: line,
+      lay: tl,
+      ahead_ox: ahead_ox,
+      flags: kept_text_lay_flags(trim, wrap, ahead_known, zoomed, glyph_moves.v),
+    })
+    // (a layout kept: what is drawn ahead of it is that layout's from now on, as with layout_text's every hit)
+    if s.ahead_made() {
+      s.len_flags = s.len_flags & (shaped_lo32.lnot() | shaped_flag_bits)
+    }
+  }
+  tl
+}
+
+///|
+/// Where words of one line of `size`, `weight` and `style` (their CJK companion `cjk_override`'s too, where `cjk` says
+/// Chinese or Japanese is in them) are set at `line` (0: their font's own), as layout_text_made sets each of its lines:
+/// how far under its top the baseline is, how tall the line is, and what more the words take than their lines where
+/// their ink reaches past them (set_line's, `trim` as it says).
+val struct LineSet {
+  ascent : Double
+  line_h : Double
+  extra : Double
+}
+
+///|
+/// The LineSet words_measured last set a line of a font's words at (FontShapes' `line_memo`), and what it set them from
+/// besides the font (their `style`, `line`, whether Chinese or Japanese is in them (`cjk`), the window's `scale` and
+/// web_lines): set so again while those are what is asked. Not `known` where the font's shapes are let go
+/// (clear_shapes, forget_words_for_face) and its metrics with them.
+struct LineSetMemo {
+  mut known : Bool
+  mut style : Int
+  mut line : Int64
+  mut cjk : Bool
+  mut scale : Int64
+  mut web : Bool
+  mut set_at : LineSet
+}
+
+///|
+fn line_set_memo_new() -> LineSetMemo {
+  LineSetMemo::{
+    known: false,
+    style: 0,
+    line: 0L,
+    cjk: false,
+    scale: 0L,
+    web: false,
+    set_at: LineSet::{ ascent: 0.0, line_h: 0.0, extra: 0.0 },
+  }
+}
+
+///|
+/// The LineSet of words laid out (layout_text_made), measured (words_measured) the same.
+fn text_line_set(size : Double, weight : Int, style : Int, cjk_override : Option[view::CjkOverride], line : Double, trim : Bool, cjk : Bool) -> LineSet {
   // (the font's metrics looked up once: its own line, whether it sets lines on whole pixels, and its reach unless a
   // CJK companion's or another style's is asked: as font_metrics, line_metrics, whole_pixel_lines and set_line)
   let m0 = all_metrics(size, weight, 0)
   let own_h = m0.line
   let eff_cjk = effective_cjk(style, cjk_override)
   let has_cjk_comp = eff_cjk is Some(_)
-  let cjk = s.has_cjk()
   // line_metrics(size, weight, cjk, style=style, cjk_override=cjk_override) with a companion of these words' own,
   // else line_metrics(size, weight, cjk): the default style's, and its companion where Chinese is in the words
   let base_style = if has_cjk_comp { style } else { 0 }
@@ -5131,53 +5597,7 @@ fn layout_text_made(
       extra = -room
     }
   }
-  // right to left: each line's clusters in their visual order
-  let lv = match s.bidi() {
-    Some(b) => {
-      let lv = Array::make(n, 0)
-      let starts = s.starts_all()
-      let lens = s.lens_all()
-      for l in 0..<lines {
-        let a = line_start[l]
-        let mut e = line_end[l]
-        while e > a && (s.cu_at(e - 1) == 32 || is_nl(s.cu_at(e - 1))) {
-          e = e - 1
-        }
-        bidi_line(b, starts, lens, s.adv, xs, lv, a, e, if l == 0 { indent } else { 0.0 })
-        // the spaces it ends in stay after it, read left to right
-        for c in e..<line_end[l] {
-          lv[c] = 0
-        }
-      }
-      lv
-    }
-    Option::None => empty_shape_ints
-  }
-  let tl = TextLayout::{
-    shaped: s,
-    xs_raw: xs,
-    lines: if single {
-      default_tl_lines
-    } else {
-      TextLayoutLines::{ line_start: line_start, line_end: line_end, line_w: line_w, line_of: line_of, lv: lv, lead: leads }
-    },
-    w: w_max,
-    h: lines.to_double() * line_h + extra,
-    ascent: ascent,
-    line_h: line_h,
-  }
-  // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, glyphs_ahead)
-  let complete = laid_ahead_layout(s.keys, tl)
-  if indent == 0.0 {
-    s.lay_keep(KeptTextLay::{
-      max_w: max_w,
-      line: line,
-      lay: tl,
-      ahead_ox: measuring_origin_x.v,
-      flags: kept_text_lay_flags(trim, wrap, complete && measuring_origin_known.v && paint_phase.v != 1, words_zoom.v != 1.0, glyph_moves.v),
-    })
-  }
-  tl
+  LineSet::{ ascent: ascent, line_h: line_h, extra: extra }
 }
 
 ///|
@@ -5240,7 +5660,7 @@ fn TextLayout::offset_at(self : TextLayout, x : Double, y : Double) -> Int {
       }
       c = e
     }
-    return if b >= s.count() { s.len } else { s.start_at(b) }
+    return if b >= s.count() { s.len() } else { s.start_at(b) }
   }
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let xs = self.xs_raw
@@ -5259,7 +5679,7 @@ fn TextLayout::offset_at(self : TextLayout, x : Double, y : Double) -> Int {
     }
   }
   if b >= s.count() {
-    s.len
+    s.len()
   } else {
     s.start_at(b)
   }
@@ -5360,8 +5780,8 @@ fn TextLayout::line_range(self : TextLayout, line : Int) -> (Int, Int) {
   let s = self.shaped
   let a = self.line_start_of(line)
   let b = self.line_end_of(line)
-  let start = if a < s.count() { s.start_at(a) } else { s.len }
-  let end = if b < s.count() { s.start_at(b) } else { s.len }
+  let start = if a < s.count() { s.start_at(a) } else { s.len() }
+  let end = if b < s.count() { s.start_at(b) } else { s.len() }
   (start, end)
 }
 

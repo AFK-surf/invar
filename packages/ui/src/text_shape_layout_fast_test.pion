@@ -308,7 +308,7 @@ test "shape: each cluster's first unit, starts and length as before, in order an
   let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
   let check = fn(s : String, tag : String) {
     let sh = shape(s, 15.0, 400)
-    tslf_check(sh.len == utf16::len(s), tag + ": len")
+    tslf_check(sh.len() == utf16::len(s), tag + ": len")
     tslf_check(sh.cu_all().length() == sh.count(), tag + ": cu per cluster")
     for i in 0..<sh.count() {
       tslf_check(sh.cu_at(i) == tslf_ref_cu(s, sh.start_at(i)), tag + ": cu[\{i}] of \{utf16::debug_quote(s)}")
@@ -333,7 +333,7 @@ test "shape: each cluster's first unit, starts and length as before, in order an
   }
   check(long_cjk.to_string(), "companion long CJK")
   let mixed = shape("ab\u{4E2D}\u{6587}cd\u{20000}e", 15.0, 400)
-  tslf_check(mixed.len == 9 && mixed.start_at(0) == 0 && mixed.start_at(2) == 2, "companion mixed: Latin, Han, Ext-B runs")
+  tslf_check(mixed.len() == 9 && mixed.start_at(0) == 0 && mixed.start_at(2) == 2, "companion mixed: Latin, Han, Ext-B runs")
   face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
   // a host that returns the clusters of simple non-ASCII words out of order, and one past the end
   let host = hostapi::host()

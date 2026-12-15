@@ -1,4 +1,4 @@
-// Ctx::emit_text's one-line run (Ctx::emit_text_line) makes, slot for slot, what its glyph-at-a-time loop makes, and
+// Ctx::emit_text's one-line run (Ctx::emit_text_line_core) makes, slot for slot, what its glyph-at-a-time loop makes, and
 // leaves to that loop everything it does not do; Ctx::view_made makes a node's glyphs as many as its words place, tells
 // its words to who drew what only where that is kept, and a block made while nothing was kept is made again for a frame
 // that keeps it (ViewBlock::owned): a frame checked for contrast after frames that kept nothing finds what one that
