@@ -1,5 +1,5 @@
-// Real Pion-JSX + Leading-Dot `.Enum` regression tests for all 8 packages/ui JSX components:
-// Box, Row, Col, Spacer, Text, Show, Scroll, Image.
+// Real Pion-JSX + Leading-Dot `.Enum` regression tests for all 9 packages/ui JSX components:
+// Box, Row, Col, Spacer, Text, Show, Scroll, Image, Grid.
 
 import "signals"
 import "view"
@@ -320,5 +320,995 @@ test "jsx: single-prop into Live[T] ergonomics + backward-compat *_by" {
 
   forget_image("mem:into_a")
   forget_image("mem:into_b")
+  t.dispose()
+}
+
+test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha/group_alpha_by, circular_corners, as_ground" {
+  let ga = signals::signal(0.45)
+  let ga_by = signals::signal(0.35)
+  let box_outer_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let box_inner_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let row_outer_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let row_inner_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let col_outer_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let col_inner_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let ground_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let ctrl_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let box_circular = ref_new(false)
+  let row_circular = ref_new(false)
+  let col_circular = ref_new(true)
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Col in={root} fill gap={4.0}>
+      <Box
+        pad={2.0}
+        pad_t={6.0}
+        pad_b={10.0}
+        pad_l={14.0}
+        pad_r={18.0}
+        group_alpha={ga}
+        circular_corners={true}
+        ref_view={fn(v : view::View) {
+          box_outer_ref.v = Some(v.id())
+          box_circular.v = v.corners_circular()
+        }}
+      >
+        <Box
+          width={20.0}
+          height={12.0}
+          ref_view={fn(v : view::View) { box_inner_ref.v = Some(v.id()) }}
+        />
+      </Box>
+      <Row
+        pad_x={8.0}
+        pad_t={5.0}
+        pad_b={9.0}
+        pad_r={12.0}
+        group_alpha_by=>{ga_by.get()}
+        circular_corners={true}
+        as_ground
+        ref_view={fn(v : view::View) {
+          row_outer_ref.v = Some(v.id())
+          row_circular.v = v.corners_circular()
+        }}
+      >
+        <Box
+          width={30.0}
+          height={10.0}
+          ref_view={fn(v : view::View) { row_inner_ref.v = Some(v.id()) }}
+        />
+      </Row>
+      <Col
+        pad_y={7.0}
+        pad_l={11.0}
+        pad_r={13.0}
+        group_alpha={0.8}
+        circular_corners={false}
+        as_ground
+        ref_view={fn(v : view::View) {
+          col_outer_ref.v = Some(v.id())
+          col_circular.v = v.corners_circular()
+        }}
+      >
+        <Box
+          width={24.0}
+          height={16.0}
+          ref_view={fn(v : view::View) { col_inner_ref.v = Some(v.id()) }}
+        />
+      </Col>
+      <Box
+        width={40.0}
+        height={20.0}
+        as_ground
+        ref_view={fn(v : view::View) {
+          v.says(Some(view::said(view::Role::Button, label="Ground box")))
+          ground_ref.v = Some(v.id())
+        }}
+      />
+      <Box
+        width={40.0}
+        height={20.0}
+        ref_view={fn(v : view::View) {
+          v.says(Some(view::said(view::Role::Button, label="Control box")))
+          ctrl_ref.v = Some(v.id())
+        }}
+      />
+    </Col>
+  }, w=400.0, h=300.0, scale=1.0)
+
+  let tr = match view_tree() {
+    Some(tree) => tree
+    None => {
+      debug_assert(false, "view_tree must be present")
+      return
+    }
+  }
+
+  // Four-side padding checks for Box (l=14, t=6, r=18, b=10)
+  match (box_outer_ref.v, box_inner_ref.v) {
+    (Some(oid), Some(iid)) =>
+    match (tr.drawn_of(oid), tr.drawn_of(iid)) {
+      (Some(od), Some(id)) => {
+        debug_assert((id.x - od.x - 14.0).abs() < 0.01, "Box pad_l == 14")
+        debug_assert((id.y - od.y - 6.0).abs() < 0.01, "Box pad_t == 6")
+        debug_assert((od.h - (6.0 + 12.0 + 10.0)).abs() < 0.01, "Box pad_t + h + pad_b")
+      }
+      _ => debug_assert(false, "Box outer/inner should be drawn")
+    }
+    _ => debug_assert(false, "Box refs missing")
+  }
+  // Four-side padding checks for Row (l=8 from pad_x, t=5, r=12, b=9)
+  match (row_outer_ref.v, row_inner_ref.v) {
+    (Some(oid), Some(iid)) =>
+    match (tr.drawn_of(oid), tr.drawn_of(iid)) {
+      (Some(od), Some(id)) => {
+        debug_assert((id.x - od.x - 8.0).abs() < 0.01, "Row pad_l falls back to pad_x == 8")
+        debug_assert((id.y - od.y - 5.0).abs() < 0.01, "Row pad_t == 5")
+        debug_assert((od.h - (5.0 + 10.0 + 9.0)).abs() < 0.01, "Row pad_t + h + pad_b")
+      }
+      _ => debug_assert(false, "Row outer/inner should be drawn")
+    }
+    _ => debug_assert(false, "Row refs missing")
+  }
+  // Four-side padding checks for Col (l=11, t=7 from pad_y, r=13, b=7 from pad_y)
+  match (col_outer_ref.v, col_inner_ref.v) {
+    (Some(oid), Some(iid)) =>
+    match (tr.drawn_of(oid), tr.drawn_of(iid)) {
+      (Some(od), Some(id)) => {
+        debug_assert((id.x - od.x - 11.0).abs() < 0.01, "Col pad_l == 11")
+        debug_assert((id.y - od.y - 7.0).abs() < 0.01, "Col pad_t falls back to pad_y == 7")
+        debug_assert((od.h - (7.0 + 16.0 + 7.0)).abs() < 0.01, "Col pad_y top+bottom")
+      }
+      _ => debug_assert(false, "Col outer/inner should be drawn")
+    }
+    _ => debug_assert(false, "Col refs missing")
+  }
+
+  // circular_corners
+  debug_assert(box_circular.v, "Box circular_corners=true")
+  debug_assert(row_circular.v, "Row forwards circular_corners=true")
+  debug_assert(!col_circular.v, "Col forwards circular_corners=false")
+
+  // group_alpha & group_alpha_by
+  match box_outer_ref.v {
+    Some(id) => debug_assert((tr.group_alpha_of(id) - 0.45).abs() < 0.01, "Box group_alpha initial")
+    None => debug_assert(false, "box_outer_ref missing")
+  }
+  match row_outer_ref.v {
+    Some(id) => {
+      debug_assert((tr.group_alpha_of(id) - 0.35).abs() < 0.01, "Row group_alpha_by initial")
+      debug_assert(tr.is_ground(id), "Row forwards as_ground")
+    }
+    None => debug_assert(false, "row_outer_ref missing")
+  }
+  match col_outer_ref.v {
+    Some(id) => {
+      debug_assert((tr.group_alpha_of(id) - 0.8).abs() < 0.01, "Col static group_alpha")
+      debug_assert(tr.is_ground(id), "Col forwards as_ground")
+    }
+    None => debug_assert(false, "col_outer_ref missing")
+  }
+
+  // Reactive group_alpha updates
+  ga.set(0.75)
+  ga_by.set(0.2)
+  t.fake.wants = true
+  t.draw()
+  match box_outer_ref.v {
+    Some(id) => debug_assert((tr.group_alpha_of(id) - 0.75).abs() < 0.01, "Box group_alpha signal updated")
+    None => ()
+  }
+  match row_outer_ref.v {
+    Some(id) => debug_assert((tr.group_alpha_of(id) - 0.2).abs() < 0.01, "Row group_alpha_by updated")
+    None => ()
+  }
+
+  // as_ground keeps Arrow cursor rather than Hand on interactive role
+  match (ground_ref.v, ctrl_ref.v) {
+    (Some(gid), Some(cid)) => {
+      debug_assert(tr.is_ground(gid), "Box as_ground marks node as ground")
+      debug_assert(tr.cursor_of(gid) == view::Cursor::Arrow, "as_ground cursor stays Arrow")
+      debug_assert(tr.cursor_of(cid) == view::Cursor::Hand, "control without as_ground cursor is Hand")
+    }
+    _ => debug_assert(false, "ground/ctrl refs missing")
+  }
+
+  t.dispose()
+}
+
+test "jsx: Text typography, truncate constraints, mono/face precedence, weight_by, layout props" {
+  let wt = signals::signal(400)
+  let mono_txt = signals::signal("mono-v1")
+  let typo_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let trunc_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let trunc_minw_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let trunc_nosh_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let mono_static_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let mono_dyn_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let explicit_face_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let weight_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let fixed_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let fill_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let rigid_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let explicit_face = ref_new(-1)
+  let plain_face = ref_new(-1)
+
+  let long_str = "A very long single-line label that definitely exceeds eighty points of horizontal space"
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Col in={root} fill gap={4.0}>
+      <Text
+        text="1234.56"
+        size={16.0}
+        line={22.0}
+        tracking={.Points(1.5)}
+        tabular={true}
+        ref_view={fn(v : view::View) { typo_ref.v = Some(v.id()) }}
+      />
+      // Default truncate shrinks inside narrow row beside a rigid sibling
+      <Row width={100.0}>
+        <Box width={80.0} height={16.0} rigid />
+        <Text
+          text={long_str}
+          wrap
+          truncate
+          ref_view={fn(v : view::View) { trunc_ref.v = Some(v.id()) }}
+        />
+      </Row>
+      // truncate must NOT override explicit min_width
+      <Row width={60.0}>
+        <Text
+          text={long_str}
+          truncate
+          min_width={75.0}
+          ref_view={fn(v : view::View) { trunc_minw_ref.v = Some(v.id()) }}
+        />
+      </Row>
+      // truncate must NOT override explicit shrink=0.0 (shrinkable sibling absorbs overflow instead)
+      <Row width={100.0}>
+        <Box width={60.0} height={16.0} shrink={1.0} min_width={0.0} />
+        <Text
+          text="ShortText123"
+          truncate
+          shrink={0.0}
+          ref_view={fn(v : view::View) { trunc_nosh_ref.v = Some(v.id()) }}
+        />
+      </Row>
+      // mono (static & dynamic text_by) vs explicit face=4 precedence
+      <Text
+        text="mono-code"
+        mono
+        ref_view={fn(v : view::View) { mono_static_ref.v = Some(v.id()) }}
+      />
+      <Text
+        text_by=>{mono_txt.get()}
+        mono
+        ref_view={fn(v : view::View) { mono_dyn_ref.v = Some(v.id()) }}
+      />
+      <Text
+        text="explicit-face"
+        mono
+        face={4}
+        ref_view={fn(v : view::View) {
+          explicit_face.v = v.words_face_said()
+          explicit_face_ref.v = Some(v.id())
+        }}
+      />
+      <Text
+        text="plain-face"
+        ref_view={fn(v : view::View) { plain_face.v = v.words_face_said() }}
+      />
+      // weight_by reactive update
+      <Text
+        text="dynamic-weight"
+        size={15.0}
+        line={20.0}
+        tabular={true}
+        weight_by=>{wt.get()}
+        ref_view={fn(v : view::View) { weight_ref.v = Some(v.id()) }}
+      />
+      // width, fill, rigid
+      <Text
+        text="fixed-w"
+        width={120.0}
+        ref_view={fn(v : view::View) { fixed_ref.v = Some(v.id()) }}
+      />
+      <Row width={200.0}>
+        <Text
+          text="fill-w"
+          fill
+          ref_view={fn(v : view::View) { fill_ref.v = Some(v.id()) }}
+        />
+        <Box width={50.0} height={16.0} rigid />
+      </Row>
+      <Row width={100.0}>
+        <Text
+          text="rigid-w"
+          rigid
+          width={80.0}
+          truncate
+          ref_view={fn(v : view::View) { rigid_ref.v = Some(v.id()) }}
+        />
+        <Box width={80.0} height={16.0} rigid />
+      </Row>
+    </Col>
+  }, w=320.0, h=400.0, scale=1.0)
+
+  let tr = match view_tree() {
+    Some(tree) => tree
+    None => {
+      debug_assert(false, "view_tree must be present")
+      return
+    }
+  }
+
+  // line, tracking, tabular
+  match typo_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert((d.words_look.line - 22.0).abs() < 0.01, "Text line == 22.0")
+        debug_assert(d.words_look.tracking == view::Spacing::Points(1.5), "Text tracking == Points(1.5)")
+        debug_assert(d.words_look.tabular == Some(true), "Text tabular == Some(true)")
+      }
+      None => debug_assert(false, "typo text should be drawn")
+    }
+    None => debug_assert(false, "typo_ref missing")
+  }
+
+  // truncate behavior & non-override of explicit constraints
+  match trunc_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert(tr.allows_ellipsis(id), "truncate enables allow_ellipsis")
+        debug_assert(!d.words_look.wrap, "truncate forces single-line (wrap=false)")
+        debug_assert(d.w <= 20.01, "truncate shrinks to remaining 20pt beside 80pt sibling")
+      }
+      None => debug_assert(false, "trunc text should be drawn")
+    }
+    None => debug_assert(false, "trunc_ref missing")
+  }
+  match trunc_minw_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert(tr.allows_ellipsis(id), "truncate + min_width still enables allow_ellipsis")
+        debug_assert(d.w >= 74.99, "truncate does not override explicit min_width=75")
+      }
+      None => debug_assert(false, "trunc_minw text should be drawn")
+    }
+    None => debug_assert(false, "trunc_minw_ref missing")
+  }
+  match trunc_nosh_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert(tr.allows_ellipsis(id), "truncate + shrink=0 still enables allow_ellipsis")
+        debug_assert(d.w >= 83.99, "truncate does not override explicit shrink=0.0")
+      }
+      None => debug_assert(false, "trunc_nosh text should be drawn")
+    }
+    None => debug_assert(false, "trunc_nosh_ref missing")
+  }
+
+  // mono (static & reactive text_by) & explicit face=4 precedence
+  match mono_static_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert(d.runs.length() == 1, "mono static uses single words_runs entry")
+        debug_assert(d.runs[0].mono, "mono static run has mono=true")
+        debug_assert(d.runs[0].text == "mono-code", "mono static run text matches")
+      }
+      None => debug_assert(false, "mono static text should be drawn")
+    }
+    None => debug_assert(false, "mono_static_ref missing")
+  }
+  match mono_dyn_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert(d.runs.length() == 1 && d.runs[0].mono && d.runs[0].text == "mono-v1", "mono text_by initial run")
+      }
+      None => debug_assert(false, "mono dyn text should be drawn")
+    }
+    None => debug_assert(false, "mono_dyn_ref missing")
+  }
+  debug_assert(explicit_face.v == 4, "explicit face=4 overrides mono")
+  match explicit_face_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => debug_assert(d.runs.is_empty() && d.words == "explicit-face", "explicit face uses plain words path")
+      None => debug_assert(false, "explicit face text should be drawn")
+    }
+    None => debug_assert(false, "explicit_face_ref missing")
+  }
+  debug_assert(plain_face.v == 0, "default Text leaves words_face unset")
+
+  // weight_by & mono text_by reactive updates
+  match weight_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert(d.words_look.weight == 400, "weight_by initial 400")
+        debug_assert((d.words_look.line - 20.0).abs() < 0.01, "weight_by preserves line")
+        debug_assert(d.words_look.tabular == Some(true), "weight_by preserves tabular")
+      }
+      None => debug_assert(false, "weight_by text should be drawn")
+    }
+    None => debug_assert(false, "weight_ref missing")
+  }
+  wt.set(700)
+  mono_txt.set("mono-v2")
+  t.fake.wants = true
+  t.draw()
+  match weight_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => debug_assert(d.words_look.weight == 700, "weight_by updated reactively to 700")
+      None => debug_assert(false, "weight_by text should be drawn after update")
+    }
+    None => ()
+  }
+  match mono_dyn_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => debug_assert(d.runs.length() == 1 && d.runs[0].mono && d.runs[0].text == "mono-v2", "mono text_by updated reactively")
+      None => debug_assert(false, "mono dyn text should be drawn after update")
+    }
+    None => ()
+  }
+
+  // width, fill, rigid
+  match fixed_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => debug_assert((d.w - 120.0).abs() < 0.01, "Text width == 120")
+      None => debug_assert(false, "fixed text should be drawn")
+    }
+    None => debug_assert(false, "fixed_ref missing")
+  }
+  match fill_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => debug_assert((d.w - 150.0).abs() < 0.01, "Text fill takes remaining 150pt")
+      None => debug_assert(false, "fill text should be drawn")
+    }
+    None => debug_assert(false, "fill_ref missing")
+  }
+  match rigid_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => debug_assert((d.w - 80.0).abs() < 0.01, "Text rigid + width=80 does not shrink")
+      None => debug_assert(false, "rigid text should be drawn")
+    }
+    None => debug_assert(false, "rigid_ref missing")
+  }
+
+  t.dispose()
+}
+
+test "jsx: Grid responsive columns at 600pt vs 300pt and count_by reactivity" {
+  let count = signals::signal(6)
+  let box_w = signals::signal(600.0)
+  let cell_ids : Array[Option[view::NodeId]] = [None, None, None, None, None, None]
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Box in={root} width_by=>{Some(box_w.get())}>
+      <Grid
+        count_by=>{count.get()}
+        min_col_w={140.0}
+        gap={12.0}
+        row_gap={8.0}
+        cell={fn(cell_v : view::View, idx : Int) {
+          <Box
+            in={cell_v}
+            height={30.0}
+            bg={0x334455FFL}
+            ref_view={fn(v : view::View) {
+              if idx >= 0 && idx < cell_ids.length() {
+                cell_ids[idx] = Some(v.id())
+              }
+            }}
+          />
+        }}
+      />
+    </Box>
+  }, w=600.0, h=400.0, scale=1.0)
+
+  let tr = match view_tree() {
+    Some(tree) => tree
+    None => {
+      debug_assert(false, "view_tree must be present")
+      return
+    }
+  }
+
+  let get_drawn = fn(idx : Int) -> Option[view::Drawn] {
+    match cell_ids[idx] {
+      Some(id) => tr.drawn_of(id)
+      None => None
+    }
+  }
+
+  // At 600pt with min_col_w=140, gap=12 -> 4 columns: 0..3 on row 0, 4..5 on row 1
+  match (get_drawn(0), get_drawn(3), get_drawn(4)) {
+    (Some(d0), Some(d3), Some(d4)) => {
+      debug_assert((d0.y - d3.y).abs() < 0.01, "600pt: cell 0 and cell 3 on same row (4 cols)")
+      debug_assert(d3.x > d0.x + 300.0, "600pt: cell 3 placed to the right of cell 0")
+      debug_assert(d4.y > d0.y + 30.0, "600pt: cell 4 wraps to row 1")
+      debug_assert((d4.x - d0.x).abs() < 0.01, "600pt: cell 4 aligns with column 0")
+    }
+    _ => debug_assert(false, "600pt: expected cells 0, 3, 4 drawn")
+  }
+
+  // Shrink container to 300pt -> 2 columns: 0..1 on row 0, 2..3 on row 1, 4..5 on row 2
+  box_w.set(300.0)
+  t.fake.wants = true
+  t.draw()
+  t.fake.wants = true
+  t.draw()
+  match (get_drawn(0), get_drawn(1), get_drawn(2), get_drawn(4)) {
+    (Some(d0), Some(d1), Some(d2), Some(d4)) => {
+      debug_assert((d0.y - d1.y).abs() < 0.01, "300pt: cell 0 and cell 1 on row 0 (2 cols)")
+      debug_assert(d2.y > d0.y + 30.0, "300pt: cell 2 wraps to row 1")
+      debug_assert((d2.x - d0.x).abs() < 0.01, "300pt: cell 2 aligns with column 0")
+      debug_assert(d4.y > d2.y + 30.0, "300pt: cell 4 wraps to row 2")
+    }
+    _ => debug_assert(false, "300pt: expected cells 0, 1, 2, 4 drawn")
+  }
+
+  // Reactive count_by update: 6 -> 2
+  count.set(2)
+  t.fake.wants = true
+  t.draw()
+  debug_assert(get_drawn(0).is_some() && get_drawn(1).is_some(), "count_by=2 keeps cells 0..1")
+  debug_assert(get_drawn(2).is_none() && get_drawn(5).is_none(), "count_by=2 unmounts cells 2..5")
+
+  t.dispose()
+}
+
+test "jsx: Text truncate uses cut() in Col, ellipsizes in narrow Row/Col, and survives Row<->Col toggle" {
+  let rigid_ids : Array[view::NodeId] = []
+  let t1 = Tester::tree(fn(root : view::View) {
+    <Col in={root} width={120.0} height={40.0}>
+      <Text text="short" line={20.0} truncate ref_view={fn(v : view::View) { rigid_ids.push(v.id()) }} />
+      <Box height={32.0} rigid />
+    </Col>
+    <Col in={root} width={120.0} height={40.0}>
+      <Text
+        text="control"
+        line={20.0}
+        ref_view={fn(v : view::View) {
+          v.cut()
+          v.allow_ellipsis(true)
+          rigid_ids.push(v.id())
+        }}
+      />
+      <Box height={32.0} rigid />
+    </Col>
+  }, w=320.0, h=400.0, scale=1.0, words_over_held=false)
+  guard view_tree() is Some(tr1) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  guard tr1.drawn_of(rigid_ids[0]) is Some(h_trunc) else {
+    debug_assert(false, "missing truncate drawn")
+    return
+  }
+  guard tr1.drawn_of(rigid_ids[1]) is Some(h_ctrl) else {
+    debug_assert(false, "missing control drawn")
+    return
+  }
+  debug_assert((h_trunc.h - 20.0).abs() < 0.01 && h_trunc.h == h_ctrl.h, "Col + rigid sibling keeps 20pt height")
+  t1.dispose()
+
+  let flex_ids : Array[view::NodeId] = []
+  let t2 = Tester::tree(fn(root : view::View) {
+    <Col in={root} width={120.0} height={40.0}>
+      <Text text="short" line={20.0} truncate ref_view={fn(v : view::View) { flex_ids.push(v.id()) }} />
+      <Box height={60.0} shrink={1.0} />
+    </Col>
+  }, w=320.0, h=400.0, scale=1.0, words_over_held=false)
+  guard view_tree() is Some(tr2) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  guard tr2.drawn_of(flex_ids[0]) is Some(d_flex) else {
+    debug_assert(false, "missing flex sibling text")
+    return
+  }
+  debug_assert((d_flex.h - 20.0).abs() < 0.01, "Col + shrink=1 sibling keeps 20pt height")
+  t2.dispose()
+
+  let t3 = Tester::tree(fn(root : view::View) {
+    <Row in={root} width={90.0}>
+      <Box width={30.0} height={20.0} rigid />
+      <Text text="narrow-row very long label that overflows" line={20.0} truncate />
+    </Row>
+    <Col in={root} width={60.0}>
+      <Text text="narrow-col very long label that overflows" line={20.0} truncate />
+    </Col>
+  }, w=320.0, h=400.0, scale=1.0)
+  let row_lines = t3.lines_of("narrow-row")
+  debug_assert(row_lines.length() == 1 && row_lines[0].ends_with("…"), "narrow Row truncate -> 1 line with ellipsis")
+  let col_lines = t3.lines_of("narrow-col")
+  debug_assert(col_lines.length() == 1 && col_lines[0].ends_with("…"), "narrow Col truncate -> 1 line with ellipsis")
+  t3.dispose()
+
+  let is_row = signals::signal(true)
+  let dyn_ids : Array[view::NodeId] = []
+  let t4 = Tester::tree(fn(root : view::View) {
+    <Box
+      in={root}
+      width={100.0}
+      height={40.0}
+      ref_view={fn(v : view::View) { v.row(view::Live::By(fn() { is_row.get() })) }}
+    >
+      <Text
+        text="toggle-long-label-that-shrinks-in-row"
+        line={20.0}
+        truncate
+        ref_view={fn(v : view::View) { dyn_ids.push(v.id()) }}
+      />
+      <Box width={60.0} height={32.0} rigid />
+    </Box>
+  }, w=320.0, h=400.0, scale=1.0, words_over_held=false)
+  guard view_tree() is Some(tr4) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  guard tr4.drawn_of(dyn_ids[0]) is Some(d_row) else {
+    debug_assert(false, "missing row state")
+    return
+  }
+  debug_assert(d_row.w <= 40.01, "Row mode shrinks truncated text to <= 40pt")
+  is_row.set(false)
+  t4.fake.wants = true
+  t4.draw()
+  guard tr4.drawn_of(dyn_ids[0]) is Some(d_col) else {
+    debug_assert(false, "missing col state")
+    return
+  }
+  debug_assert((d_col.h - 20.0).abs() < 0.01, "Col mode preserves 20pt height after toggle")
+  is_row.set(true)
+  t4.fake.wants = true
+  t4.draw()
+  guard tr4.drawn_of(dyn_ids[0]) is Some(d_row2) else {
+    debug_assert(false, "missing row2 state")
+    return
+  }
+  debug_assert(d_row2.w <= 40.01, "Row mode shrinks again after Col -> Row toggle")
+  t4.dispose()
+}
+
+test "jsx: Text invalid face falls back to mono with zero extra bindings, valid face=4 wins" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    <Text in={root} text="mono-fallback" face={0} mono ref_view={fn(v : view::View) { ids.push(v.id()) }} />
+    <Text in={root} text="face-wins" face={4} mono ref_view={fn(v : view::View) { ids.push(v.id()) }} />
+  }, w=320.0, h=400.0, scale=1.0)
+  guard view_tree() is Some(tr) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  guard tr.drawn_of(ids[0]) is Some(d_bad) else {
+    debug_assert(false, "missing bad face drawn")
+    return
+  }
+  guard tr.drawn_of(ids[1]) is Some(d_good) else {
+    debug_assert(false, "missing valid face drawn")
+    return
+  }
+  debug_assert(d_bad.runs.length() == 1 && d_bad.runs[0].mono, "invalid face=0 falls back to mono")
+  debug_assert(d_good.runs.is_empty() && d_good.words == "face-wins" && d_good.words_face == 4, "valid face=4 wins over mono")
+  t.dispose()
+
+  let count_bindings = fn(mode : Int) -> Int {
+    let tb = Tester::tree(fn(root : view::View) {
+      if mode == 1 {
+        <Text in={root} text="a" face={0} mono />
+      } else if mode == 2 {
+        <Text in={root} text="a" face={16} />
+      } else {
+        <Text in={root} text="a" />
+      }
+      for _ in 0..<10 {
+        <Text in={root} text="b" />
+      }
+    }, w=320.0, h=400.0, scale=1.0)
+    let n = match view_tree() {
+      Some(tree) => tree.bindings_held()
+      None => -1
+    }
+    tb.dispose()
+    n
+  }
+  let plain_n = count_bindings(0)
+  let bad0_n = count_bindings(1)
+  let bad16_n = count_bindings(2)
+  debug_assert(plain_n == 0 && bad0_n == 0 && bad16_n == 0, "invalid face adds zero bindings")
+}
+
+test "jsx: Text mono combined with center, truncate, lines, wrap, color_by, weight_by" {
+  let ids : Array[view::NodeId] = []
+  let weight = signals::signal(500)
+  let color = signals::signal(0xAA9966FFL)
+  let t = Tester::tree(fn(root : view::View) {
+    <Text
+      in={root}
+      text="mono very long sample"
+      width={60.0}
+      mono
+      center
+      truncate
+      lines={3}
+      wrap
+      color_by=>{color.get()}
+      weight_by=>{weight.get()}
+      ref_view={fn(v : view::View) { ids.push(v.id()) }}
+    />
+  }, w=320.0, h=400.0, scale=1.0)
+  guard view_tree() is Some(tr) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  for i in 0..<2 {
+    guard tr.drawn_of(ids[0]) is Some(d) else {
+      debug_assert(false, "missing mono drawn")
+      return
+    }
+    let lines = t.lines_of("mono very")
+    debug_assert(lines.length() == 1 && lines[0].ends_with("…"), "mono truncate produces 1 line with ellipsis")
+    debug_assert(d.runs.length() == 1 && d.runs[0].mono, "mono run preserved")
+    debug_assert(d.words_center && tr.allows_ellipsis(ids[0]), "center and allow_ellipsis active")
+    debug_assert(d.ink == (if i == 0 { 0xAA9966FFL } else { 0x112233FFL }), "color_by ink matches")
+    debug_assert(d.words_look.weight == (if i == 0 { 500 } else { 700 }), "weight_by matches")
+    color.set(0x112233FFL)
+    weight.set(700)
+    t.fake.wants = true
+    t.draw()
+  }
+  t.dispose()
+}
+
+test "jsx: Box pad_r right edge, nested circular_corners(false), alpha+group_alpha, as_ground+on_press" {
+  let pad_outer_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let pad_inner_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let co_alpha_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let press_ids : Array[view::NodeId] = []
+  let hits = ref_new(0)
+  let child_circular = ref_new(true)
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Col in={root} fill gap={4.0}>
+      <Box
+        width={100.0}
+        height={30.0}
+        pad_l={14.0}
+        pad_r={18.0}
+        ref_view={fn(v : view::View) { pad_outer_ref.v = Some(v.id()) }}
+      >
+        <Box fill ref_view={fn(v : view::View) { pad_inner_ref.v = Some(v.id()) }} />
+      </Box>
+      <Box circular_corners={true}>
+        <Box
+          width={20.0}
+          height={20.0}
+          circular_corners={false}
+          ref_view={fn(v : view::View) { child_circular.v = v.corners_circular() }}
+        />
+      </Box>
+      <Box
+        width={30.0}
+        height={16.0}
+        alpha={0.6}
+        group_alpha={0.4}
+        ref_view={fn(v : view::View) { co_alpha_ref.v = Some(v.id()) }}
+      />
+      <Box
+        width={90.0}
+        height={40.0}
+        as_ground
+        on_press=>{hits.v = hits.v + 1}
+        ref_view={fn(v : view::View) { press_ids.push(v.id()) }}
+      />
+      <Box
+        width={90.0}
+        height={40.0}
+        as_ground
+        cursor={.Arrow}
+        on_press=>{hits.v = hits.v + 1}
+        ref_view={fn(v : view::View) { press_ids.push(v.id()) }}
+      />
+    </Col>
+  }, w=320.0, h=300.0, scale=1.0, unnamed_press_held=false)
+
+  guard view_tree() is Some(tr) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  match (pad_outer_ref.v, pad_inner_ref.v) {
+    (Some(oid), Some(iid)) =>
+    match (tr.drawn_of(oid), tr.drawn_of(iid)) {
+      (Some(od), Some(id)) => {
+        debug_assert((id.x - od.x - 14.0).abs() < 0.01, "pad_l == 14")
+        let right_gap = (od.x + od.w) - (id.x + id.w)
+        debug_assert((right_gap - 18.0).abs() < 0.01, "pad_r == 18 via child right edge")
+      }
+      _ => debug_assert(false, "pad outer/inner should be drawn")
+    }
+    _ => debug_assert(false, "pad refs missing")
+  }
+  debug_assert(!child_circular.v, "explicit circular_corners(false) overrides ancestor circular_corners(true)")
+  match co_alpha_ref.v {
+    Some(id) =>
+    match tr.drawn_of(id) {
+      Some(d) => {
+        debug_assert((d.alpha - 0.6).abs() < 0.01, "alpha == 0.6 preserved alongside group_alpha")
+        debug_assert((tr.group_alpha_of(id) - 0.4).abs() < 0.01, "group_alpha == 0.4 preserved alongside alpha")
+      }
+      None => debug_assert(false, "co_alpha box should be drawn")
+    }
+    None => debug_assert(false, "co_alpha_ref missing")
+  }
+  debug_assert(tr.cursor_of(press_ids[0]) == view::Cursor::Hand, "as_ground + on_press keeps Hand cursor by default")
+  debug_assert(tr.cursor_of(press_ids[1]) == view::Cursor::Arrow, "as_ground + on_press + explicit cursor=Arrow")
+  match (tr.drawn_of(press_ids[0]), tr.drawn_of(press_ids[1])) {
+    (Some(d0), Some(d1)) => {
+      t.tap(d0.x + d0.w * 0.5, d0.y + d0.h * 0.5)
+      t.tap(d1.x + d1.w * 0.5, d1.y + d1.h * 0.5)
+    }
+    _ => debug_assert(false, "press boxes should be drawn")
+  }
+  debug_assert(hits.v == 2, "both as_ground + on_press boxes fire on tap")
+  t.dispose()
+}
+
+test "jsx: Grid first-draw layout in centered Col, fills_across=false, max_cols, direct parent mount" {
+  let ids : Array[view::NodeId] = []
+  let nofill_sized_ids : Array[view::NodeId] = []
+  let col_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let nofill_grid_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let jsx_parent_ok = ref_new(false)
+  let jsx_hops = ref_new(-1)
+  let ctrl_hops = ref_new(-1)
+
+  let hops_to = fn(start : view::View, target : view::NodeId) -> Int {
+    let mut cur = start.parent()
+    let mut n = 0
+    while n < 16 {
+      match cur {
+        Some(p) => {
+          n += 1
+          if p.id() == target {
+            return n
+          }
+          cur = p.parent()
+        }
+        None => return -1
+      }
+    }
+    -1
+  }
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Col in={root} width={300.0} align={.Middle} ref_view={fn(v : view::View) { col_ref.v = Some(v.id()) }}>
+      {
+        let g = <Grid
+          count_by=>{3}
+          min_col_w={80.0}
+          max_cols={2}
+          gap={12.0}
+          row_gap={8.0}
+          cell={fn(v : view::View, idx : Int) {
+            v.height(30.0)
+            ids.push(v.id())
+            if idx == 0 {
+              match col_ref.v {
+                Some(cid) => jsx_hops.v = hops_to(v, cid)
+                None => ()
+              }
+            }
+          }}
+        />
+        jsx_parent_ok.v = match (g.parent(), col_ref.v) {
+          (Some(p), Some(cid)) => p.id() == cid
+          _ => false
+        }
+      }
+    </Col>
+    <Col in={root} width={300.0} align={.Middle}>
+      {
+        let g_nf = <Grid
+          count_by=>{2}
+          min_col_w={80.0}
+          max_cols={2}
+          gap={12.0}
+          row_gap={8.0}
+          fills_across={false}
+          cell={fn(v : view::View, _idx : Int) { v.height(20.0) }}
+        />
+        nofill_grid_ref.v = Some(g_nf.id())
+      }
+    </Col>
+    <Col in={root} width={300.0} align={.Middle}>
+      {
+        let g_nf2 = <Grid
+          count_by=>{3}
+          min_col_w={80.0}
+          max_cols={2}
+          gap={12.0}
+          row_gap={8.0}
+          fills_across={false}
+          cell={fn(v : view::View, _idx : Int) {
+            v.height(20.0)
+            nofill_sized_ids.push(v.id())
+          }}
+        />
+        g_nf2.width(180.0)
+      }
+    </Col>
+    <Col
+      in={root}
+      width={300.0}
+      align={.Middle}
+      ref_view={fn(col_v : view::View) {
+        let g = col_v.grid(
+          fn() { 1 },
+          min_col_w=80.0,
+          max_cols=2,
+          gap=12.0,
+          row_gap=8.0,
+          fn(v : view::View, _idx : Int) {
+            v.height(30.0)
+            ctrl_hops.v = hops_to(v, col_v.id())
+          },
+        )
+        g.fills_across(true)
+      }}
+    />
+  }, w=320.0, h=400.0, scale=1.0)
+
+  guard view_tree() is Some(tr) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  guard tr.drawn_of(ids[0]) is Some(a) else {
+    debug_assert(false, "missing cell 0")
+    return
+  }
+  guard tr.drawn_of(ids[1]) is Some(b) else {
+    debug_assert(false, "missing cell 1")
+    return
+  }
+  guard tr.drawn_of(ids[2]) is Some(c) else {
+    debug_assert(false, "missing cell 2")
+    return
+  }
+  debug_assert((a.w - 144.0).abs() < 0.01, "first draw fills_across=true + max_cols=2 cell width == 144")
+  debug_assert((b.x - a.x - 156.0).abs() < 0.01, "first draw horizontal step == 156")
+  debug_assert((c.y - a.y - 38.0).abs() < 0.01, "first draw vertical step == 38")
+  debug_assert(jsx_parent_ok.v && jsx_hops.v > 0 && jsx_hops.v == ctrl_hops.v, "Grid mounts directly under parent without wrapper box")
+
+  match nofill_grid_ref.v {
+    Some(gid) =>
+    match tr.drawn_of(gid) {
+      Some(d) => debug_assert(d.w < 50.0, "fills_across=false does not stretch across centered 300pt Col (w=\{d.w})")
+      None => ()
+    }
+    None => debug_assert(false, "nofill_grid_ref missing")
+  }
+  guard tr.drawn_of(nofill_sized_ids[0]) is Some(nf0) else {
+    debug_assert(false, "missing fills_across=false sized cell 0")
+    return
+  }
+  guard tr.drawn_of(nofill_sized_ids[1]) is Some(nf1) else {
+    debug_assert(false, "missing fills_across=false sized cell 1")
+    return
+  }
+  debug_assert((nf0.x - 60.0).abs() < 0.01 && (nf0.w - 84.0).abs() < 0.01, "fills_across=false with width=180 centers at x=60, col_w=84")
+  debug_assert((nf1.x - nf0.x - 96.0).abs() < 0.01, "fills_across=false sized grid horizontal step == 96")
   t.dispose()
 }

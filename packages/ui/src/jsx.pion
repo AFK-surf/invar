@@ -1,8 +1,9 @@
 // Pion-JSX PascalCase thin-shell components for packages/ui:
-// Box, Row, Col, Spacer, Text, Show, Scroll, Image.
+// Box, Row, Col, Spacer, Text, Show, Scroll, Image, Grid.
 // Follows the zero-magic P31-C protocol: `in={root}` -> first positional `parent : view::View`,
 // child tags forward `__jsx_p_N`, children blocks pass `children=fn(__jsx_p_N) { ... }`.
 
+import "text"
 import "view"
 
 ///|
@@ -47,6 +48,10 @@ pub fn Box(
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
+  pad_t? : Double,
+  pad_b? : Double,
+  pad_l? : Double,
+  pad_r? : Double,
   gap? : Double,
   along? : view::Lies,
   align? : view::Along,
@@ -56,16 +61,20 @@ pub fn Box(
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   radius? : Double,
+  circular_corners? : Bool,
   border_color? : Int64,
   border_color_by? : () -> Int64,
   border_width~ : Double = 1.0,
   into alpha? : view::Live[Double],
   alpha_by? : () -> Double,
+  into group_alpha? : view::Live[Double],
+  group_alpha_by? : () -> Double,
   into blur? : view::Live[Double],
   blur_by? : () -> Double,
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
+  as_ground~ : Bool = false,
   system_tip? : String,
   on_press? : () -> Unit,
   ref_view? : (view::View) -> Unit,
@@ -197,11 +206,16 @@ pub fn Box(
         None => ()
       }
     }
-    if pad_x.is_some() || pad_y.is_some() {
+    if pad_x.is_some() || pad_y.is_some() || pad_t.is_some() || pad_b.is_some() || pad_l.is_some() || pad_r.is_some() {
       let base = pad.unwrap_or(0.0)
       let px = pad_x.unwrap_or(base)
       let py = pad_y.unwrap_or(base)
-      let _ = v.padding(view::Live::Is((px, py, px, py)), loc=loc)
+      let l = pad_l.unwrap_or(px)
+      let t = pad_t.unwrap_or(py)
+      let r = pad_r.unwrap_or(px)
+      let b = pad_b.unwrap_or(py)
+      v.padding((l, t, r, b), loc=loc)
+      ()
     } else {
       match pad {
         Some(p) => {
@@ -253,6 +267,13 @@ pub fn Box(
       }
       None => ()
     }
+    match circular_corners {
+      Some(on) => {
+        v.circular_corners(on)
+        ()
+      }
+      None => ()
+    }
     match border_color_by {
       Some(f) => {
         let _ = v.edge(view::Live::By(fn() { (border_width, f()) }), loc=loc)
@@ -273,6 +294,20 @@ pub fn Box(
       match alpha {
         Some(a) => {
           let _ = v.alpha(a, loc=loc)
+        }
+        None => ()
+      }
+    }
+    match group_alpha_by {
+      Some(f) => {
+        v.group_alpha(view::Live::By(f), loc=loc)
+        ()
+      }
+      None =>
+      match group_alpha {
+        Some(a) => {
+          v.group_alpha(a, loc=loc)
+          ()
         }
         None => ()
       }
@@ -312,6 +347,9 @@ pub fn Box(
         let _ = v.cursor(view::Live::Is(Some(c)), loc=loc)
       }
       None => ()
+    }
+    if as_ground {
+      v.as_ground()
     }
     match system_tip {
       Some(t) => v.system_tip(Some(t), loc=loc) |> ignore
@@ -369,6 +407,10 @@ pub fn Row(
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
+  pad_t? : Double,
+  pad_b? : Double,
+  pad_l? : Double,
+  pad_r? : Double,
   gap? : Double,
   along? : view::Lies,
   align? : view::Along,
@@ -378,16 +420,20 @@ pub fn Row(
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   radius? : Double,
+  circular_corners? : Bool,
   border_color? : Int64,
   border_color_by? : () -> Int64,
   border_width~ : Double = 1.0,
   into alpha? : view::Live[Double],
   alpha_by? : () -> Double,
+  into group_alpha? : view::Live[Double],
+  group_alpha_by? : () -> Double,
   into blur? : view::Live[Double],
   blur_by? : () -> Double,
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
+  as_ground~ : Bool = false,
   system_tip? : String,
   on_press? : () -> Unit,
   ref_view? : (view::View) -> Unit,
@@ -428,6 +474,10 @@ pub fn Row(
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,
+    pad_t?=pad_t,
+    pad_b?=pad_b,
+    pad_l?=pad_l,
+    pad_r?=pad_r,
     gap?=gap,
     along?=along,
     align?=align,
@@ -437,16 +487,20 @@ pub fn Row(
     bg?=bg,
     bg_by?=bg_by,
     radius?=radius,
+    circular_corners?=circular_corners,
     border_color?=border_color,
     border_color_by?=border_color_by,
     border_width=border_width,
     alpha?=alpha,
     alpha_by?=alpha_by,
+    group_alpha?=group_alpha,
+    group_alpha_by?=group_alpha_by,
     blur?=blur,
     blur_by?=blur_by,
     shown?=shown,
     shown_by?=shown_by,
     cursor?=cursor,
+    as_ground=as_ground,
     system_tip?=system_tip,
     on_press?=on_press,
     ref_view?=ref_view,
@@ -490,6 +544,10 @@ pub fn Col(
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
+  pad_t? : Double,
+  pad_b? : Double,
+  pad_l? : Double,
+  pad_r? : Double,
   gap? : Double,
   along? : view::Lies,
   align? : view::Along,
@@ -499,16 +557,20 @@ pub fn Col(
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   radius? : Double,
+  circular_corners? : Bool,
   border_color? : Int64,
   border_color_by? : () -> Int64,
   border_width~ : Double = 1.0,
   into alpha? : view::Live[Double],
   alpha_by? : () -> Double,
+  into group_alpha? : view::Live[Double],
+  group_alpha_by? : () -> Double,
   into blur? : view::Live[Double],
   blur_by? : () -> Double,
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
+  as_ground~ : Bool = false,
   system_tip? : String,
   on_press? : () -> Unit,
   ref_view? : (view::View) -> Unit,
@@ -549,6 +611,10 @@ pub fn Col(
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,
+    pad_t?=pad_t,
+    pad_b?=pad_b,
+    pad_l?=pad_l,
+    pad_r?=pad_r,
     gap?=gap,
     along?=along,
     align?=align,
@@ -558,16 +624,20 @@ pub fn Col(
     bg?=bg,
     bg_by?=bg_by,
     radius?=radius,
+    circular_corners?=circular_corners,
     border_color?=border_color,
     border_color_by?=border_color_by,
     border_width=border_width,
     alpha?=alpha,
     alpha_by?=alpha_by,
+    group_alpha?=group_alpha,
+    group_alpha_by?=group_alpha_by,
     blur?=blur,
     blur_by?=blur_by,
     shown?=shown,
     shown_by?=shown_by,
     cursor?=cursor,
+    as_ground=as_ground,
     system_tip?=system_tip,
     on_press?=on_press,
     ref_view?=ref_view,
@@ -608,51 +678,174 @@ pub fn Spacer(
 }
 
 ///|
-/// Text leaf JSX component supporting static `text` or reactive `text_by`, `size`, `weight`,
-/// `wrap`/`lines`, `center`, `color`/`color_by`, `alpha`/`alpha_by`, and `blur`.
+/// Text leaf JSX component supporting static `text` or reactive `text_by`, `size`, `weight`/`weight_by`,
+/// `line`, `tracking`, `tabular`, `wrap`/`lines`/`truncate`, `center`, `face`/`mono`, `color`/`color_by`,
+/// `alpha`/`alpha_by`, `blur`, and layout constraints (`width`, `min_width`, `shrink`, `rigid`, `fill`, `ref_view`).
+/// Passing a valid `face` (`4..=15`) delegates to `View::words_face`, which registers font lookup bindings for
+/// subsequent text nodes in the subtree; omitting `face` or passing an out-of-range value adds no font binding.
 pub fn Text(
   parent : view::View,
   into text~ : view::Live[String] = .Is(""),
   text_by? : () -> String,
   size~ : Double = 14.0,
   weight~ : Int = 400,
+  weight_by? : () -> Int,
+  line? : Double,
+  tracking? : view::Spacing,
+  tabular? : Bool,
   wrap~ : Bool = false,
   lines~ : Int = 0,
+  truncate~ : Bool = false,
   center~ : Bool = false,
+  face? : Int,
+  mono~ : Bool = false,
   into color? : view::Live[Int64],
   color_by? : () -> Int64,
   into alpha? : view::Live[Double],
   alpha_by? : () -> Double,
   blur? : Double,
+  width? : Double,
+  min_width? : Double,
+  shrink? : Double,
+  rigid~ : Bool = false,
+  fill~ : Bool = false,
+  ref_view? : (view::View) -> Unit,
   loc~ : String = "",
 ) -> view::View {
   parent.box(fn(v : view::View) {
-    let look = view::WordsLook::of(size, weight=weight, wrap=wrap || lines > 0, max_lines=lines)
+    if fill {
+      v.fill(loc=loc)
+    }
+    if rigid {
+      v.rigid(loc=loc)
+    }
+    match width {
+      Some(w) => {
+        v.width(Some(w), loc=loc)
+        ()
+      }
+      None => ()
+    }
+    match min_width {
+      Some(w) => {
+        v.min_width(Some(w), loc=loc)
+        ()
+      }
+      None => ()
+    }
+    match shrink {
+      Some(s) => {
+        v.shrink(s, loc=loc)
+        ()
+      }
+      None => ()
+    }
+    let valid_face = view::words_face_valid(face)
+    match valid_face {
+      Some(f) => {
+        v.words_face(Some(f), loc=loc)
+        ()
+      }
+      None => ()
+    }
+    let should_wrap = if truncate { false } else { wrap || lines > 0 }
+    let look = view::WordsLook::of(
+      size,
+      weight=weight,
+      line?=line,
+      wrap=should_wrap,
+      tracking?=tracking,
+      max_lines=lines,
+      tabular=tabular,
+    )
     let live_text = match text_by {
       Some(f) => view::Live::By(f)
       None => text
     }
-    match color_by {
-      Some(f) => {
-        v.words(live_text, look=look, loc=loc)
-        let _ = v.ink(view::Live::By(f), loc=loc)
+    if mono && valid_face.is_none() {
+      let live_runs : view::Live[Array[text::Run]] = match live_text {
+        view::Live::Is(s) => view::Live::of_value([text::span(s, mono=true)])
+        view::Live::By(f) => view::Live::By(fn() { [text::span(f(), mono=true)] })
       }
-      None =>
-      match color {
-        Some(view::Live::Is(c)) => {
-          let _ = v.words(live_text, ink=c, look=look, loc=loc)
+      match color_by {
+        Some(f) => {
+          v.words_runs(live_runs, look=look, loc=loc)
+          v.ink(view::Live::By(f), loc=loc)
+          ()
         }
-        Some(c) => {
+        None =>
+        match color {
+          Some(view::Live::Is(c)) => {
+            v.words_runs(live_runs, ink=c, look=look, loc=loc)
+            ()
+          }
+          Some(c) => {
+            v.words_runs(live_runs, look=look, loc=loc)
+            v.ink(c, loc=loc)
+            ()
+          }
+          None => {
+            v.words_runs(live_runs, look=look, loc=loc)
+            ()
+          }
+        }
+      }
+    } else {
+      match color_by {
+        Some(f) => {
           v.words(live_text, look=look, loc=loc)
-          let _ = v.ink(c, loc=loc)
+          v.ink(view::Live::By(f), loc=loc)
+          ()
         }
-        None => {
-          let _ = v.words(live_text, look=look, loc=loc)
+        None =>
+        match color {
+          Some(view::Live::Is(c)) => {
+            v.words(live_text, ink=c, look=look, loc=loc)
+            ()
+          }
+          Some(c) => {
+            v.words(live_text, look=look, loc=loc)
+            v.ink(c, loc=loc)
+            ()
+          }
+          None => {
+            v.words(live_text, look=look, loc=loc)
+            ()
+          }
         }
       }
     }
+    match weight_by {
+      Some(wf) => {
+        v.words_look(
+          view::Live::By(fn() {
+            view::WordsLook::of(
+              size,
+              weight=wf(),
+              line?=line,
+              wrap=should_wrap,
+              tracking?=tracking,
+              max_lines=lines,
+              tabular=tabular,
+            )
+          }),
+          loc=loc,
+        )
+        ()
+      }
+      None => ()
+    }
+    if truncate {
+      v.allow_ellipsis(true, loc=loc)
+      if shrink.is_none() && !rigid && width.is_none() && !fill {
+        v.cut(loc=loc)
+      }
+      if min_width.is_none() && !rigid && width.is_none() {
+        v.min_width(Some(0.0), loc=loc)
+      }
+    }
     if center {
-      let _ = v.words_centered(view::Live::Is(true), loc=loc)
+      v.words_centered(true, loc=loc)
     }
     match alpha_by {
       Some(f) => {
@@ -670,6 +863,10 @@ pub fn Text(
       Some(b) => {
         let _ = v.blur(view::Live::Is(b), loc=loc)
       }
+      None => ()
+    }
+    match ref_view {
+      Some(f) => f(v)
       None => ()
     }
   })
@@ -784,4 +981,32 @@ pub fn Image(
       None => ()
     }
   })
+}
+
+///|
+/// Responsive grid JSX component wrapping `View::grid`.
+pub fn Grid(
+  parent : view::View,
+  count_by~ : () -> Int,
+  min_col_w~ : Double,
+  gap? : Double,
+  row_gap? : Double,
+  max_cols? : Int,
+  fills_across~ : Bool = true,
+  cell~ : (view::View, Int) -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  let g = parent.grid(
+    count_by,
+    min_col_w=min_col_w,
+    gap?=gap,
+    row_gap?=row_gap,
+    max_cols?=max_cols,
+    cell,
+    loc=loc,
+  )
+  if fills_across {
+    g.fills_across(true, loc=loc)
+  }
+  g
 }
