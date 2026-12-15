@@ -1,0 +1,39 @@
+// invar.style: the official Invar website, itself an Invar app (pure Pion, wasm32 + WebGL2).
+// `website/src/main.pion` bundles this app's .wasm, the JS host and the media into the static site.
+
+import "host_web"
+import "hostapi"
+import "lg"
+import "ui"
+import "view"
+
+fn main() -> Unit {
+  host_web::install()
+  let cfg = SiteConfig::{
+    zh: ui::env("lang") == "zh",
+    pion_url: baked("site:pion", "https://pion.run"),
+    studio_url: baked("site:studio", "./studio/"),
+    media: fn(name : String) -> String {
+      // (each picture's and clip's content-hashed name, as the page's loader says it; its plain name under assets/
+      // where the page says none)
+      let hashed = hostapi::env("asset:" + name)
+      if hashed == "" { "./assets/" + name } else { "./assets/" + hashed }
+    },
+    // (followed as it changes: the stage's frames and the clips start and stop with it)
+    reduce_motion: fn() { ui::reduced_motion() },
+    staged: true,
+    start_at: ui::env("at"),
+  }
+  lg::set_dark(Some(true))
+  lg::set_accent(Some(ice_blue))
+  view::faults_stop.v = false
+  ui::run("Invar | Native GPU UI. Zero WebView.", fn(root : view::View) { build_site(root, cfg) |> ignore }, theme=lg::ui_theme)
+}
+
+///|
+/// What the site's build baked into its page under `key` (its loader answers names with a colon itself, never from
+/// the page's address), else `fallback`.
+fn baked(key : String, fallback : String) -> String {
+  let v = hostapi::env(key)
+  if v == "" { fallback } else { v }
+}

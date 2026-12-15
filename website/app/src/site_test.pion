@@ -1,0 +1,866 @@
+// The site in ui::Tester: both layouts audited in every scene (Apple two-layer UI, zero scroll faults), the shaders
+// linted for every backend, the HUD, the lens, the deck, the matrix, the darkroom's handle, the language, the copy
+// buttons, and media asked for only once near the screen (none on the first).
+
+import "lg"
+import "ui"
+import "view"
+
+fn cfg(zh~ : Bool = false, motion~ : Bool = false, staged~ : Bool = false, at~ : String = "") -> SiteConfig {
+  SiteConfig::{
+    zh,
+    pion_url: "https://pion.run",
+    studio_url: "./studio/",
+    media: fn(name : String) -> String { "./assets/" + name },
+    reduce_motion: fn() { !motion },
+    staged,
+    start_at: at,
+  }
+}
+
+fn open_site(w : Double, h : Double, c : SiteConfig) -> (ui::Tester, Site) {
+  let got : Array[Site] = []
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, c)) }, w=w, h=h, pointing=if w >= 900.0 { ui::Pointing::Mouse } else { ui::Pointing::Finger })
+  for _i in 0..<6 {
+    t.frame(ms=16.0)
+  }
+  (t, got[0])
+}
+
+fn settle(t : ui::Tester) -> Unit {
+  for _i in 0..<30 {
+    t.frame(ms=16.0)
+  }
+}
+
+fn center(v : view::View) -> (Double, Double) {
+  let (x, y, w, h) = v.laid_window_now()
+  (x + w / 2.0, y + h / 2.0)
+}
+
+fn asked_any(site : Site, part : String) -> Bool {
+  for a in site.asked {
+    if a.contains(part) {
+      return true
+    }
+  }
+  false
+}
+
+fn bento_asked(site : Site) -> Bool {
+  for m in ["invar-arc-light", "invar-shadcn", "pinshot", "screenreplay", "kitebar", "mujica", "kozo", "prismvr", "droppass", "glance", "arc-showcase"] {
+    if asked_any(site, m) {
+      return true
+    }
+  }
+  false
+}
+
+fn tap_node(t : ui::Tester, site : Site, key : String) -> Unit {
+  match site.node(key) {
+    Some(v) => {
+      let (x, y) = center(v)
+      t.tap(x, y)
+      t.frame(ms=16.0)
+    }
+    None => panic("no node " + key)
+  }
+}
+
+test "the silk shader lints clean on every backend" {
+  debug_assert(ui::ShaderSource::lint_portable(silk_shader).length() == 0, "silk: " + ui::ShaderSource::lint_portable(silk_shader).join("; "))
+}
+
+test "desktop_1440_audits_and_first_screen_fetches_nothing" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  lg::assert_apple_ui(t, label="desktop 1440x900")
+  debug_assert(t.scroll_faults().length() == 0)
+  debug_assert(t.find("Native GPU UI.") is Some(_))
+  debug_assert(t.find("Built for 120 Hz.") is Some(_))
+  debug_assert(t.find("NOW PLAYING") is Some(_))
+  debug_assert(t.find("LIQUID LENS") is Some(_))
+  // (the stage's first screen: no picture or clip at all)
+  debug_assert(site.asked.length() == 0, "the first screen asked for " + site.asked.join(", "))
+  // the claim's words stay clear of the HUD, and the selection's handles hold its words
+  match (site.node("title"), site.node("hud:next")) {
+    (Some(sel), Some(next)) => {
+      let (sx, _, sw, _) = sel.laid_window_now()
+      let (nx, _, _, _) = next.laid_window_now()
+      debug_assert(sx + sw < nx, "the title runs into the HUD")
+    }
+    _ => panic("no selection or HUD")
+  }
+  // the wall's pictures come as it nears
+  site.go_to("apps")
+  settle(t)
+  debug_assert(asked_any(site, "screenreplay-clips-en") && asked_any(site, "kitebar-poster"))
+  // (motion reduced: the clips' posters only, no clip fetched)
+  debug_assert(!asked_any(site, ".mp4"))
+  lg::assert_apple_ui(t, label="desktop wall")
+  t.dispose()
+}
+
+test "hud_switches_all_four_scenes" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  debug_assert(site.scene.get() == 0)
+  tap_node(t, site, "tick:1")
+  settle(t)
+  debug_assert(site.scene.get() == 1 && t.find("3D spatial deck") is Some(_))
+  lg::assert_apple_ui(t, label="deck")
+  tap_node(t, site, "hud:next")
+  settle(t)
+  debug_assert(site.scene.get() == 2 && t.find("120 Hz signal matrix") is Some(_))
+  lg::assert_apple_ui(t, label="matrix")
+  tap_node(t, site, "hud:next")
+  settle(t)
+  debug_assert(site.scene.get() == 3 && asked_any(site, "arc-showcase-light") && asked_any(site, "arc-showcase-dark"))
+  lg::assert_apple_ui(t, label="darkroom")
+  tap_node(t, site, "hud:next")
+  settle(t)
+  debug_assert(site.scene.get() == 0, "next from the last scene did not come round to the first")
+  t.dispose()
+}
+
+test "lens_controls_and_drag" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  match site.node("lens:head") {
+    Some(v) => {
+      let (x, y, w, h) = v.laid_window_now()
+      t.drag(x + w / 2.0, y + h / 2.0, x + w / 2.0 - 120.0, y + h / 2.0 + 60.0, steps=8)
+      settle(t)
+      let (dx, dy) = site.lens_at.get()
+      debug_assert((dx + 120.0).abs() < 2.0 && (dy - 60.0).abs() < 2.0, "the lens went to \{dx}, \{dy}")
+    }
+    None => panic("no lens head")
+  }
+  match site.node("lens:slider") {
+    Some(v) => {
+      let (x, y, w, h) = v.laid_window_now()
+      t.tap(x + w * 0.9, y + h / 2.0)
+      settle(t)
+      debug_assert(site.ior.get() > 2.0, "the slider did not raise the index: \{site.ior.get()}")
+    }
+    None => panic("no lens slider")
+  }
+  lg::assert_apple_ui(t, label="lens moved")
+  t.dispose()
+}
+
+test "deck_card_comes_forward" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(at="deck"))
+  debug_assert(site.scene.get() == 1)
+  tap_node(t, site, "card:2")
+  settle(t)
+  debug_assert(site.deck_focus.get() == 2, "the pressed card did not come forward")
+  t.dispose()
+}
+
+test "matrix_touches_one_node" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(at="signals"))
+  debug_assert(t.find("0 NODES") is Some(_))
+  tap_node(t, site, "node:30")
+  settle(t)
+  debug_assert(site.touched_one.get() == 1 && site.touched_all.get() == 72)
+  debug_assert(t.find("1 NODE") is Some(_) && t.find("72 NODES") is Some(_))
+  t.dispose()
+}
+
+test "darkroom_handle_drags" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(at="gates"))
+  match site.node("compare") {
+    Some(v) => {
+      let (x, y, w, h) = v.laid_window_now()
+      debug_assert(w > 300.0 && h > 200.0, "the darkroom frame is \{w} x \{h}")
+      t.drag(x + w * 0.5, y + h / 2.0, x + w * 0.2, y + h / 2.0, steps=8)
+      settle(t)
+      debug_assert(site.split.get() < 0.3)
+    }
+    None => panic("no comparator")
+  }
+  t.dispose()
+}
+
+test "phone_390_audits_in_both_languages_and_every_scene" {
+  for zh in [false, true] {
+    let (t, site) = open_site(390.0, 844.0, cfg(zh=zh))
+    if zh {
+      debug_assert(t.find("为 120 Hz 而生。") is Some(_))
+    }
+    for i in [0, 1, 2, 3] {
+      site.play(i)
+      settle(t)
+      lg::assert_apple_ui(t, label="phone scene " + i.to_string())
+    }
+    // (nothing wider than the screen)
+    for key in ["cta:agent", "hud:next", "title"] {
+      match site.node(key) {
+        Some(v) => {
+          let (x, _, w, _) = v.laid_window_now()
+          debug_assert(x >= 15.5 && x + w <= 374.5, "\{key} overflows: \{x} + \{w}")
+        }
+        None => panic("no " + key)
+      }
+    }
+    for key in ["apps", "handoff"] {
+      site.go_to(key)
+      settle(t)
+      lg::assert_apple_ui(t, label="phone " + key)
+    }
+    t.dispose()
+  }
+}
+
+test "language_switch" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  match t.find("中文") {
+    Some((x, y)) => t.tap(x, y)
+    None => panic("no language switch")
+  }
+  settle(t)
+  debug_assert(site.zh.get())
+  debug_assert(t.find("为 120 Hz 而生。") is Some(_) && t.find("原生 GPU 界面，") is Some(_))
+  lg::assert_apple_ui(t, label="desktop zh")
+  match site.node("lang") {
+    Some(v) => {
+      let (x, y, w, h) = v.laid_window_now()
+      t.tap(x + w * 0.25, y + h / 2.0)
+    }
+    None => panic("no language switch")
+  }
+  settle(t)
+  debug_assert(!site.zh.get())
+  t.dispose()
+}
+
+test "agent_copies_for_real" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  tap_node(t, site, "cta:agent")
+  settle(t)
+  debug_assert(t.clipboard() == agent_prompt)
+  debug_assert(t.find("✓ Prompt copied") is Some(_))
+  site.go_to("handoff")
+  settle(t)
+  tap_node(t, site, "copy:cli")
+  settle(t)
+  debug_assert(t.clipboard() == manual_cli)
+  lg::assert_apple_ui(t, label="handoff")
+  t.dispose()
+}
+
+test "footer_links_open_pages" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  site.go_to("handoff")
+  settle(t)
+  tap_node(t, site, "foot:PION ↗")
+  debug_assert(t.opened().contains("https://pion.run"))
+  // (the places scroll away with the stage: back to the top, where they are)
+  tap_node(t, site, "nav:home")
+  settle(t)
+  tap_node(t, site, "nav:signals")
+  settle(t)
+  debug_assert(site.scene.get() == 2, "SIGNALS did not play the matrix")
+  t.dispose()
+}
+
+fn top_of(site : Site, key : String) -> Double {
+  match site.node(key) {
+    Some(v) => {
+      let (_, y, _, _) = v.laid_window_now()
+      y
+    }
+    None => -1.0e9
+  }
+}
+
+test "staged_page_goes_where_it_was_asked_before_it_was_made" {
+  // a press on APPS in the first frame, before the wall is made: the page goes there once it is
+  let got : Array[Site] = []
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, cfg(staged=true))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
+  let site = got[0]
+  debug_assert(site.made.get() < made_all && site.node("apps") is None, "the wall was made with the first frame (made \{site.made.get()})")
+  tap_node(t, site, "nav:apps")
+  settle(t)
+  settle(t)
+  debug_assert(site.made.get() == made_all, "the page was not made whole")
+  let y = top_of(site, "apps")
+  debug_assert(y > 50.0 && y < 80.0, "the wall is at \{y}, not under the bar")
+  t.dispose()
+  // its address's ?at=apps
+  let (t2, site2) = open_site(1440.0, 900.0, cfg(staged=true, at="apps"))
+  settle(t2)
+  settle(t2)
+  let y2 = top_of(site2, "apps")
+  debug_assert(y2 > 50.0 && y2 < 80.0, "?at=apps left it at \{y2}")
+  t2.dispose()
+}
+
+test "a hand scrolling before the page is made keeps it where the hand left it" {
+  let got : Array[Site] = []
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, cfg(staged=true))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
+  let site = got[0]
+  tap_node(t, site, "nav:handoff")
+  // (then the wheel, before the handoff is made)
+  t.wheel(720.0, 500.0, 300.0)
+  t.frame(ms=16.0)
+  let left = site.scroll.at(site.root.tree)
+  settle(t)
+  settle(t)
+  debug_assert(site.made.get() == made_all, "the page was not made whole")
+  let now = site.scroll.at(site.root.tree)
+  debug_assert((now - left).abs() < 2.0 && left > 0.0, "the page was taken from where the hand left it (\{left} -> \{now})")
+  t.dispose()
+}
+
+test "a hand scrolling as the address's chapter is put there keeps it where the hand left it" {
+  let got : Array[Site] = []
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, cfg(staged=true, at="handoff"))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
+  let site = got[0]
+  // (frames till all of it is made, the first put due a moment after)
+  let mut n = 0
+  while site.made.get() < made_all && n < 40 {
+    t.frame(ms=16.0)
+    n = n + 1
+  }
+  debug_assert(site.made.get() == made_all, "the page was not made whole")
+  // the wheel before the puts: the page stays where the hand leaves it past all three (1, 200 and 600 ms)
+  t.wheel(720.0, 500.0, 300.0)
+  t.frame(ms=16.0)
+  let left = site.scroll.at(site.root.tree)
+  for _i in 0..<60 {
+    t.frame(ms=16.0)
+  }
+  let now = site.scroll.at(site.root.tree)
+  debug_assert(left > 0.0 && (now - left).abs() < 2.0, "?at= took the page from where the hand left it (\{left} -> \{now})")
+  t.dispose()
+}
+
+///|
+/// A plain decimal literal's value (`-14.0`, `0.35`), or None where `s` is not one (an expression).
+fn literal(s : String) -> Option[Double] {
+  let t = s.trim(" ")
+  if t.length() == 0 {
+    return None
+  }
+  let mut i = 0
+  let mut sign = 1.0
+  if t.code_unit_at(0) == 45 {
+    sign = -1.0
+    i = 1
+  }
+  let mut v = 0.0
+  let mut scale = 0.0
+  let mut digits = 0
+  while i < t.length() {
+    let c = t.code_unit_at(i)
+    if c == 46 && scale == 0.0 {
+      scale = 1.0
+    } else if c >= 48 && c <= 57 {
+      digits = digits + 1
+      if scale == 0.0 {
+        v = v * 10.0 + (c - 48).to_double()
+      } else {
+        scale = scale / 10.0
+        v = v + (c - 48).to_double() * scale
+      }
+    } else {
+      return None
+    }
+    i = i + 1
+  }
+  if digits == 0 { None } else { Some(sign * v) }
+}
+
+test "the silk shader's smoothsteps all run low edge to high (GLSL leaves the other way undefined)" {
+  let src = silk_shader
+  let key = "smoothstep("
+  let mut rest = src
+  let mut seen = 0
+  while true {
+    let at = rest.index_of(key)
+    if at < 0 {
+      break
+    }
+    rest = rest.slice(at + key.length(), rest.length())
+    let c1 = rest.index_of(",")
+    let a = rest.slice(0, c1)
+    let after = rest.slice(c1 + 1, rest.length())
+    let c2 = after.index_of(",")
+    let b = after.slice(0, c2)
+    match (literal(a), literal(b)) {
+      (Some(lo), Some(hi)) => {
+        seen = seen + 1
+        debug_assert(lo < hi, "smoothstep(" + a + "," + b + ", ...) runs high to low")
+      }
+      _ => ()
+    }
+  }
+  debug_assert(seen >= 4, "found only \{seen} smoothsteps of literal edges")
+  // the lens's edge: all of the bend 14 points in, half at 7, none at its edge
+  debug_assert((lens_edge(-14.0) - 1.0).abs() < 1.0e-9)
+  debug_assert((lens_edge(-7.0) - 0.5).abs() < 1.0e-9)
+  debug_assert(lens_edge(0.0).abs() < 1.0e-9)
+  debug_assert(lens_edge(20.0).abs() < 1.0e-9)
+}
+
+test "short windows: every scene fits above the claim, the matrix's first and last nodes take a press" {
+  for size in [(375.0, 667.0), (1280.0, 720.0)] {
+    let (w, h) = size
+    let (t, site) = open_site(w, h, cfg())
+    for i in [0, 1, 2, 3] {
+      site.play(i)
+      settle(t)
+      lg::assert_apple_ui(t, label="short " + w.to_string() + "x" + h.to_string() + " scene " + i.to_string())
+    }
+    site.play(2)
+    settle(t)
+    let last = if w >= 960.0 { 71 } else { 65 }
+    let mut n = 0
+    for key in ["node:0", "node:" + last.to_string()] {
+      match site.node(key) {
+        Some(v) => {
+          let (_, y, _, nh) = v.laid_window_now()
+          debug_assert(y >= bar_h && y + nh <= h, "\{key} at \{y} is under the bar or off the screen")
+          tap_node(t, site, key)
+          settle(t)
+          n = n + 1
+          debug_assert(site.touched_one.get() == n, "a press on \{key} was not taken")
+        }
+        None => panic("no " + key)
+      }
+    }
+    // the matrix's room above the claim: its lowest node over the claim's title
+    match (site.node("node:" + last.to_string()), site.node("title")) {
+      (Some(nd), Some(tt)) => {
+        let (_, ny, _, nh) = nd.laid_window_now()
+        let (_, ty, _, _) = tt.laid_window_now()
+        debug_assert(ny + nh < ty, "the matrix runs into the claim")
+      }
+      _ => panic("no node or title")
+    }
+    t.dispose()
+  }
+}
+
+test "the lens stays on the stage however far it is dragged" {
+  let (t, site) = open_site(390.0, 844.0, cfg())
+  site.lens_at.set((5000.0, 5000.0))
+  settle(t)
+  match site.node("lens:head") {
+    Some(v) => {
+      let (x, y, lw, lh) = v.laid_window_now()
+      debug_assert(x >= 0.0 && x + lw <= 390.0 && y >= bar_h && y + lh <= 844.0, "the lens's head is off the stage at \{x}, \{y}")
+    }
+    None => panic("no lens head")
+  }
+  site.lens_at.set((-5000.0, -5000.0))
+  settle(t)
+  match site.node("lens:head") {
+    Some(v) => {
+      let (x, y, _, _) = v.laid_window_now()
+      debug_assert(x >= 0.0 && y >= bar_h, "the lens's head is off the stage at \{x}, \{y}")
+    }
+    None => panic("no lens head")
+  }
+  t.dispose()
+}
+
+test "anchors stay bounded as the scenes come and go" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  for i in [0, 1, 2, 3] {
+    site.play(i)
+    settle(t)
+  }
+  site.play(0)
+  settle(t)
+  let once = site.anchors.length()
+  for _round in 0..<3 {
+    for i in [1, 2, 3, 0] {
+      site.play(i)
+      settle(t)
+    }
+  }
+  debug_assert(site.anchors.length() == once, "anchors grew from \{once} to \{site.anchors.length()}")
+  t.dispose()
+}
+
+test "a lens clamped by the stage follows the hand at once when dragged back in" {
+  let (t, site) = open_site(390.0, 844.0, cfg())
+  site.lens_at.set((5000.0, 0.0))
+  settle(t)
+  match site.node("lens:head") {
+    Some(v) => {
+      let (x0, y0, w, h) = v.laid_window_now()
+      t.drag(x0 + w / 2.0, y0 + h / 2.0, x0 + w / 2.0 - 40.0, y0 + h / 2.0, steps=8)
+      settle(t)
+      let (x1, _, _, _) = v.laid_window_now()
+      debug_assert((x0 - 40.0 - x1).abs() < 1.0, "the lens moved from \{x0} to \{x1}, not 40 points in")
+    }
+    None => panic("no lens head")
+  }
+  t.dispose()
+}
+
+test "the bar is small glass islands apart, none in another, in the page's column" {
+  for w in [1440.0, 1024.0, 390.0] {
+    let (t, site) = open_site(w, 844.0, cfg())
+    settle(t)
+    let at = fn(key : String) -> (Double, Double, Double, Double) {
+      match site.node(key) {
+        Some(v) => v.laid_window_now()
+        None => panic("no \{key}")
+      }
+    }
+    let (hx, _, hw, hh) = at("nav:home")
+    let (lx, ly, lw, lh) = at("lang")
+    let (gx, gy, gw, gh) = at("nav:github")
+    let g = gutter(site.root)
+    let col = if w - 2.0 * g > 1200.0 { 1200.0 } else { w - 2.0 * g }
+    let left = (w - col) / 2.0
+    debug_assert((hx - 3.0 - left).abs() < 0.5 && (gx + gw + 3.0 - (left + col)).abs() < 0.5, "at \{w} the bar is not in the page's column: \{hx}..\{gx + gw}")
+    debug_assert(hw + 6.0 < 110.0, "at \{w} the home island is \{hw} wide")
+    debug_assert((gx - 3.0 - (lx + lw + 3.0) - 8.0).abs() < 0.5, "at \{w} the language and GitHub islands are \{gx - (lx + lw) - 6.0} apart")
+    debug_assert(hh == 36.0 && lh == 36.0 && gh == 36.0 && ly == gy, "at \{w} the islands are not one height on one line: \{hh} \{lh} \{gh} \{ly} \{gy}")
+    if w >= 1024.0 {
+      // (the places: bare words centered between the corners, on the islands' middle line, no glass over them)
+      let (sx, sy, _, sh) = at("nav:scenes")
+      let (fx, _, fw, _) = at("nav:handoff")
+      let (_, hy, _, _) = at("nav:home")
+      debug_assert(((sx + fx + fw) / 2.0 - w / 2.0).abs() < 1.0, "at \{w} the places are off the center line")
+      debug_assert((sy + sh / 2.0 - (hy + hh / 2.0)).abs() < 0.5, "at \{w} the places are off the islands' middle line")
+      debug_assert(hx + hw < sx && fx + fw < lx, "at \{w} the places run into a corner island")
+      for gl in t.drawn_glass() {
+        let (x, y, gw2, gh2, _, _) = gl
+        debug_assert(x + gw2 <= sx || x >= fx + fw || y + gh2 <= sy || y >= sy + sh, "at \{w} glass at \{x},\{y} \{gw2}x\{gh2} lies over the places")
+      }
+      for key in ["nav:scenes", "nav:apps", "nav:signals", "nav:handoff"] {
+        debug_assert(site.node(key) is Some(_), "at \{w} no \{key}")
+      }
+    } else {
+      debug_assert(t.find("Handoff") is None || at("nav:handoff").2 == 0.0, "at \{w} the places show on a narrow screen")
+    }
+    lg::assert_apple_ui(t, label="bar \{w}")
+    t.dispose()
+  }
+}
+
+test "holding and dragging the language never puts glass in the island's glass" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  let (zx, zy) = match site.node("lang:zh") {
+    Some(v) => center(v)
+    None => panic("no 中文")
+  }
+  let (ex, _) = match site.node("lang:en") {
+    Some(v) => center(v)
+    None => panic("no EN")
+  }
+  // (held 200 ms in place, a frame's audit each 16 ms)
+  t.hold_drag(zx, zy, zx, zy, steps=1)
+  lg::assert_apple_ui(t, label="language pressed")
+  for i in 0..<12 {
+    t.hold_move(zx, zy)
+    lg::assert_apple_ui(t, label="language held \{i}")
+  }
+  for i in 1..=8 {
+    t.hold_move(zx + (ex - zx) * i.to_double() / 8.0, zy)
+    lg::assert_apple_ui(t, label="language dragged \{i}")
+  }
+  t.release(ex, zy)
+  lg::assert_apple_ui(t, label="language let go")
+  for i in 0..<30 {
+    t.frame(ms=16.0)
+    lg::assert_apple_ui(t, label="language settling \{i}")
+  }
+  t.dispose()
+}
+
+test "a 320 point phone keeps the bar's three islands apart, in either language" {
+  for zh in [false, true] {
+    let (t, site) = open_site(320.0, 568.0, cfg(zh=zh))
+    settle(t)
+    let at = fn(key : String) -> (Double, Double, Double, Double) {
+      match site.node(key) {
+        Some(v) => v.laid_window_now()
+        None => panic("no \{key}")
+      }
+    }
+    let (hx, _, hw, _) = at("nav:home")
+    let (lx, _, lw, _) = at("lang")
+    let (gx, _, gw, _) = at("nav:github")
+    // (the anchors are the islands' insides, 3 points in from each island's edge)
+    debug_assert(hx + hw + 3.0 < lx - 3.0, "320 zh=\{zh}: home ends at \{hx + hw + 3.0}, the language starts at \{lx - 3.0}")
+    debug_assert(lx + lw + 3.0 + 8.0 <= gx - 3.0 + 0.5, "320 zh=\{zh}: the language and GitHub islands are under 8 apart")
+    debug_assert(hx - 3.0 >= 20.0 - 0.5 && gx + gw + 3.0 <= 300.0 + 0.5, "320 zh=\{zh}: the bar leaves the column (\{hx - 3.0}..\{gx + gw + 3.0})")
+    debug_assert(t.find("Invar") is None || hw < 50.0, "320 zh=\{zh}: the home island still spells the name (\{hw} wide)")
+    lg::assert_apple_ui(t, label="bar 320 zh=\{zh}")
+    tap_node(t, site, if zh { "lang:en" } else { "lang:zh" })
+    settle(t)
+    debug_assert(site.zh.get() == !zh, "320 zh=\{zh}: the language did not switch")
+    tap_node(t, site, "nav:github")
+    debug_assert(t.opened().contains("https://github.com/AFK-surf/invar"), "320 zh=\{zh}: GitHub did not open")
+    site.go_to("handoff")
+    settle(t)
+    tap_node(t, site, "nav:home")
+    settle(t)
+    debug_assert(site.scroll.at(site.root.tree) < 1.0, "320 zh=\{zh}: home did not go to the top")
+    t.dispose()
+  }
+}
+
+test "a hand scrolling during a glide keeps the page where the hand left it" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  tap_node(t, site, "nav:handoff")
+  for _i in 0..<7 {
+    t.frame(ms=16.0)
+  }
+  let mid = site.scroll.at(site.root.tree)
+  debug_assert(mid > 1.0, "the glide had not started (\{mid})")
+  t.wheel(720.0, 500.0, -200.0)
+  t.frame(ms=16.0)
+  let left = site.scroll.at(site.root.tree)
+  for _i in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  let now = site.scroll.at(site.root.tree)
+  let handoff = top_of(site, "handoff")
+  debug_assert((now - left).abs() < 2.0, "the glide took the page back from the hand (\{left} -> \{now})")
+  debug_assert(handoff > 200.0, "the page was carried to the handoff anyway (its top at \{handoff})")
+  t.dispose()
+}
+
+test "a later press ends the glide before it, even one put at once" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  // (HANDOFF, then the top before the glide's first step: the top is where the page is, put at once)
+  site.go_to("handoff")
+  site.go_to("scenes")
+  for _i in 0..<50 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(site.scroll.at(site.root.tree) < 1.0, "an old glide carried the page to \{site.scroll.at(site.root.tree)}")
+  // (HANDOFF pressed among the places, then home in the bar a few frames into the glide)
+  tap_node(t, site, "nav:handoff")
+  for _i in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  // (the home island: the places have scrolled away with the stage by now)
+  tap_node(t, site, "nav:home")
+  for _i in 0..<60 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(site.scroll.at(site.root.tree) < 1.0, "the page ended at \{site.scroll.at(site.root.tree)}, not the top")
+  t.dispose()
+}
+
+test "the language is one radio group: one Tab stop, the arrows move and choose" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  let group = fn() -> ui::SemNode {
+    for n in t.semantics() {
+      if n.role == view::Role::RadioGroup && n.label == "Language" {
+        return n
+      }
+    }
+    panic("no Language radio group")
+  }
+  t.assert_pattern(ui::AriaPattern::RadioGroup, within=group(), label="language")
+  site.zh.set(false)
+  settle(t)
+  tap_node(t, site, "lang:en")
+  settle(t)
+  let focused = fn() -> String {
+    match t.focused() {
+      Some(n) => n.label
+      None => ""
+    }
+  }
+  let said = fn(label : String) -> Option[view::Check] {
+    for n in t.semantics() {
+      if n.role == view::Role::Radio && n.label == label {
+        return n.check
+      }
+    }
+    None
+  }
+  // (the keyboard's way in: Tab till the group's one stop, the chosen EN)
+  let mut n = 0
+  while focused() != "EN" && n < 60 {
+    t.tab()
+    t.frame(ms=16.0)
+    debug_assert(focused() != "中文", "中文 took a Tab stop of its own")
+    n = n + 1
+  }
+  debug_assert(focused() == "EN", "Tab never reached the language")
+  // (4 is the right arrow, 3 the left: ui's key codes)
+  t.key(4)
+  settle(t)
+  debug_assert(site.zh.get(), "the right arrow did not choose 中文")
+  debug_assert(focused() == "中文", "the focus did not move to 中文")
+  debug_assert(said("中文") == Some(view::Check::On) && said("EN") == Some(view::Check::Off), "中文 is not said checked")
+  t.key(3)
+  settle(t)
+  debug_assert(!site.zh.get(), "the left arrow did not choose EN")
+  debug_assert(focused() == "EN", "the focus did not move back to EN")
+  debug_assert(said("EN") == Some(view::Check::On) && said("中文") == Some(view::Check::Off), "EN is not said checked")
+  // (Tab leaves the group: 中文 is no stop of its own)
+  t.tab()
+  t.frame(ms=16.0)
+  debug_assert(focused() != "中文" && focused() != "EN", "Tab stayed in the language group (\{focused()})")
+  t.dispose()
+}
+
+test "the places scroll away with the stage, leaving the bar's middle open over the wall" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  tap_node(t, site, "nav:apps")
+  settle(t)
+  debug_assert(top_of(site, "apps") < 80.0, "APPS did not go to the wall")
+  match site.node("nav:scenes") {
+    Some(v) => {
+      let (_, y, _, h) = v.laid_window_now()
+      debug_assert(y + h < 0.0, "the places stayed on screen at \{y}")
+    }
+    None => ()
+  }
+  // (the bar's middle third: no glass over the wall's pictures)
+  for gl in t.drawn_glass() {
+    let (x, y, gw, _, _, _) = gl
+    debug_assert(y > 64.0 || x + gw < 480.0 || x > 960.0, "glass at \{x},\{y} \{gw} wide sits in the bar's middle")
+  }
+  lg::assert_apple_ui(t, label="wall under the bar")
+  t.dispose()
+}
+
+fn tab_to(t : ui::Tester, label : String) -> Unit {
+  let mut n = 0
+  while n < 80 {
+    match t.focused() {
+      Some(f) if f.label == label => return
+      _ => ()
+    }
+    t.tab()
+    t.frame(ms=16.0)
+    n = n + 1
+  }
+  panic("Tab never reached \{label}")
+}
+
+test "the deck takes the keyboard: one Tab stop, the arrows bring a card forward" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(at="deck"))
+  settle(t)
+  debug_assert(site.deck_focus.get() == 1, "the deck did not open on its middle card")
+  tab_to(t, "Card deck")
+  t.key(4)
+  settle(t)
+  debug_assert(site.deck_focus.get() == 2, "the right arrow did not bring the third card forward")
+  match t.focused() {
+    Some(f) => debug_assert(f.value.contains("Live signal"), "the deck says \{f.value}, not the card in front")
+    None => panic("the deck let go of the focus")
+  }
+  t.key(4)
+  settle(t)
+  debug_assert(site.deck_focus.get() == 2, "the right arrow went past the last card")
+  t.key(3)
+  t.key(3)
+  settle(t)
+  debug_assert(site.deck_focus.get() == 0, "the left arrows did not bring the first card forward")
+  // (a press still brings a card forward)
+  tap_node(t, site, "card:2")
+  settle(t)
+  debug_assert(site.deck_focus.get() == 2, "a press on the third card did not bring it forward")
+  lg::assert_apple_ui(t, label="deck by keyboard")
+  t.dispose()
+}
+
+test "the matrix takes the keyboard: one Tab stop, the arrows move, Enter and Space press" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(at="signals"))
+  settle(t)
+  let one0 = site.touched_one.get()
+  tab_to(t, "Signal matrix")
+  // (one stop: the next Tab leaves the matrix, not to a node)
+  let node_word = fn() -> String {
+    match t.focused() {
+      Some(f) => f.value
+      None => ""
+    }
+  }
+  debug_assert(node_word() == "Node 1", "the matrix starts on \{node_word()}")
+  t.key(4)
+  t.key(4)
+  t.key(6)
+  t.frame(ms=16.0)
+  // (right twice and down once: row 2, column 3, the 15th node)
+  debug_assert(node_word() == "Node 15", "the arrows left the matrix on \{node_word()}")
+  let node_15 = fn() -> String {
+    for nd in t.semantics() {
+      if nd.role == view::Role::Button && nd.label.starts_with("Node 15,") {
+        return nd.label
+      }
+    }
+    ""
+  }
+  let was = node_15()
+  t.key(ui::key_enter)
+  t.frame(ms=16.0)
+  debug_assert(site.touched_one.get() == one0 + 1, "Enter did not press the node")
+  debug_assert(node_15() != was && node_15() != "", "Enter did not add one to node 15 (\{was} -> \{node_15()})")
+  t.key(ui::key_space)
+  t.frame(ms=16.0)
+  debug_assert(site.touched_one.get() == one0 + 2, "Space did not press the node")
+  debug_assert(node_word() == "Node 15", "the press moved the keyboard's node")
+  t.key(3)
+  t.frame(ms=16.0)
+  debug_assert(node_word() == "Node 14", "the left arrow went to \{node_word()}")
+  // (a press on a node moves the keyboard's node to it)
+  tap_node(t, site, "node:30")
+  settle(t)
+  debug_assert(site.touched_one.get() == one0 + 3, "a press did not count")
+  tab_to(t, "Signal matrix")
+  debug_assert(node_word() == "Node 31", "a press did not move the keyboard's node (\{node_word()})")
+  t.tab()
+  t.frame(ms=16.0)
+  match t.focused() {
+    Some(f) => debug_assert(f.label != "Signal matrix" && !f.label.starts_with("Node "), "Tab stayed in the matrix (\{f.label})")
+    None => ()
+  }
+  lg::assert_apple_ui(t, label="matrix by keyboard")
+  t.dispose()
+}
+
+test "a window narrowed under the matrix's keyboard node says, rings and presses one same node" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(at="signals"))
+  settle(t)
+  tab_to(t, "Signal matrix")
+  for _i in 0..<6 {
+    t.key(4)
+  }
+  t.frame(ms=16.0)
+  let said_node = fn() -> String {
+    for nd in t.semantics() {
+      if nd.role == view::Role::Group && nd.label == "Signal matrix" {
+        return nd.value
+      }
+    }
+    ""
+  }
+  debug_assert(said_node() == "Node 7", "six rights from Node 1 reached \{said_node()}")
+  // (12 columns to 6: column 7 is gone, the row's last, Node 6, takes its place)
+  t.resize(959.0, 900.0)
+  settle(t)
+  debug_assert(!wide(site.root), "959 is still wide")
+  debug_assert(said_node() == "Node 6", "narrowed, the matrix says \{said_node()}")
+  tab_to(t, "Signal matrix")
+  debug_assert(said_node() == "Node 6", "back in by Tab, the matrix says \{said_node()}")
+  let node_6 = fn() -> String {
+    for nd in t.semantics() {
+      if nd.role == view::Role::Button && nd.label.starts_with("Node 6,") {
+        return nd.label
+      }
+    }
+    ""
+  }
+  let was = node_6()
+  let one0 = site.touched_one.get()
+  t.key(ui::key_enter)
+  t.frame(ms=16.0)
+  debug_assert(site.touched_one.get() == one0 + 1 && node_6() != was, "Enter did not press Node 6 (\{was} -> \{node_6()})")
+  debug_assert(said_node() == "Node 6", "the press moved the node to \{said_node()}")
+  lg::assert_apple_ui(t, label="matrix narrowed under the keyboard")
+  t.dispose()
+}

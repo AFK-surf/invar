@@ -1,0 +1,348 @@
+// 01 / The wall of shipped apps (a darkroom gallery: each app hung in a double hairline frame, numbered), and 02 /
+// the agent handoff and the footer.
+
+import "headless"
+import "motion"
+import "paint"
+import "signals"
+import "text"
+import "ui"
+import "view"
+
+///|
+/// Words in the code face (JetBrains Mono, the page's face 3).
+pub fn mono(parent : view::View, s : () -> String, size : Double, color~ : () -> Int64 = fn() { ink }, weight~ : Int = 400, lines~ : Int = 1) -> view::View {
+  parent.box(fn(t : view::View) {
+    t.words_runs(fn() { [text::Run::{ ..text::plain(s()), mono: true, weight }] }, look=view::WordsLook::of(size, weight=weight, wrap=lines != 1, max_lines=lines))
+    t.ink(color)
+  })
+}
+
+///|
+/// A shipped app on the wall: its name, link, words, platforms, picture (its language's) or looping clip.
+pub struct ShowItem {
+  name : String
+  href : String
+  en : String
+  zh : String
+  plat_en : String
+  plat_zh : String
+  shot_en : String
+  shot_zh : String
+  // a looping clip (its picture, `shot_*`, the poster), or ""
+  video : String
+}
+
+///|
+/// The ten public apps, in the wall's order (the two clips first).
+pub fn show_items() -> Array[ShowItem] {
+  let it = fn(name : String, href : String, en : String, zh : String, plat_en : String, plat_zh : String, shot_en : String, shot_zh : String, video : String) -> ShowItem {
+    ShowItem::{ name, href, en, zh, plat_en, plat_zh, shot_en, shot_zh, video }
+  }
+  [
+    it("ScreenReplay", "https://screenreplay.pages.dev", "Always-on screen replay: rewind, clip, share.", "常驻录屏回放：倒回、剪辑、分享。", "Windows 11 / macOS", "Windows 11 / macOS", "screenreplay-clips-en.webp", "screenreplay-clips-zh.webp", "screenreplay-demo.mp4"),
+    it("Kitebar", "https://github.com/AFK-surf/kitebar", "Keyboard-first local launcher, calculator and clipboard history.", "键盘优先的本地启动器、内联计算与剪贴板历史。", "macOS / Windows", "macOS / Windows", "kitebar-poster.webp", "kitebar-poster.webp", "kitebar-demo.mp4"),
+    it("Invar Arc", "https://github.com/AFK-surf/invar-arc", "259 motion-rich native GPU components with a live theme console.", "259 个原生 GPU 动效组件与实时主题控制台。", "6 Platforms", "六端全平台", "invar-arc-light.webp", "invar-arc-light.webp", ""),
+    it("Invar shadcn", "https://shadcn.invar.style", "shadcn/ui rebuilt in pure Pion: components, blocks and charts.", "用纯 Pion 重建的 shadcn/ui：组件、区块与图表。", "Web / Desktop", "Web / 桌面", "invar-shadcn-light.webp", "invar-shadcn-light.webp", ""),
+    it("PinShot", "https://pin-shot.pages.dev", "Screenshots, markup, offline OCR and 120 fps recording.", "截图、标注、离线 OCR 与 120 fps 录屏。", "Windows / macOS", "Windows / macOS", "pinshot-markup-en.webp", "pinshot-markup-zh.webp", ""),
+    it("Mujica Studio", "https://mujica.studio", "Native GPU DAW, piano roll and a live web studio.", "原生 GPU 数字音频工作站、钢琴卷帘与在线编曲台。", "Windows / macOS / Linux / Web", "Windows / macOS / Linux / Web", "mujica-daw.webp", "mujica-daw.webp", ""),
+    it("Kozo", "https://github.com/AFK-surf/Kozo", "A quiet Markdown writing app for humans and agents.", "为人与 agent 设计的安静 Markdown 写作应用。", "Web / Android / iOS / Self-hosted", "Web / 安卓 / iOS / 自托管", "kozo-editor.webp", "kozo-editor.webp", ""),
+    it("PrismVR", "https://prismvr.pages.dev", "Native 8K VR180, 3D and 2D spatial cinema player.", "原生 8K VR180、3D 与 2D 空间影院播放器。", "Meta Quest 3", "Meta Quest 3", "prismvr-en.webp", "prismvr-zh.webp", ""),
+    it("Droppass", "https://github.com/AFK-surf/droppass", "Local-first encrypted credential vault built for AI agents.", "面向 AI agent 的本地优先加密密钥库。", "Linux / Windows / CLI", "Linux / Windows / CLI", "droppass-agents.webp", "droppass-agents.webp", ""),
+    it("Glance", "https://github.com/pengx17/glance", "Selected-text translation card next to your pointer.", "划词即译：光标旁弹出流式翻译卡片。", "Windows", "Windows", "glance-popup.webp", "glance-popup.webp", ""),
+  ]
+}
+
+pub let agent_prompt : String = "Read AGENTS.md at https://github.com/AFK-surf/invar and scaffold a native GPU app with invar new."
+
+pub let manual_cli : String = "git clone https://github.com/AFK-surf/invar && cd invar && bash scripts/install.sh && invar new my_app --template jsx-app"
+
+///|
+/// The wall's rows on wide screens: each app's index and the columns it spans of twelve.
+pub fn wall_rows() -> Array[Array[(Int, Int)]] {
+  [[(0, 7), (1, 5)], [(2, 5), (3, 7)], [(4, 4), (5, 4), (6, 4)], [(7, 4), (8, 4), (9, 4)]]
+}
+
+///|
+/// A fixed gap `h` points tall (it follows the window).
+fn space(parent : view::View, h : () -> Double) -> Unit {
+  parent.box(fn(s : view::View) { s.height(fn() { Some(h()) }).shrink(0.0) })
+}
+
+///|
+/// A part's head: its number and name in spaced capitals over a hairline, its title, and a line on it.
+fn part_head(site : Site, parent : view::View, num : String, label : () -> String, title : () -> String, lede : () -> String) -> Unit {
+  let root = site.root
+  parent.box(fn(h : view::View) {
+    h.width_share(1.0).gap(18.0)
+    h.box(fn(top : view::View) {
+      top.row(true).gap(14.0).lines_up(Some(view::Along::Middle)).width_share(1.0)
+      mono(top, fn() { num }, 12.0, color=fn() { sky }, weight=600) |> ignore
+      mono(top, label, 11.5, color=fn() { silver }) |> ignore
+      top.box(fn(rule : view::View) { rule.grow(1.0).height(Some(1.0)).ground(hairline_faint) })
+    })
+    h.pick(
+      fn() { wide(root) },
+      fn(row : view::View, w : Bool) {
+        row.width_share(1.0)
+        if w {
+          row.row(true).gap(40.0).lines_up(Some(view::Along::End))
+          row.box(fn(t : view::View) {
+            t.grow(1.0).basis(Some(0.0)).min_width(Some(0.0))
+            words(t, title, 46.0, weight=700, tracking=-0.02, leading=1.08) |> ignore
+          })
+          row.box(fn(l : view::View) {
+            l.width(Some(400.0)).shrink(0.0)
+            words(l, lede, 15.5, color=fn() { ink_soft }, line=23.0) |> ignore
+          })
+        } else {
+          row.gap(12.0)
+          words(row, title, 32.0, weight=700, tracking=-0.02, leading=1.08) |> ignore
+          words(row, lede, 15.5, color=fn() { ink_soft }, line=23.0) |> ignore
+        }
+      },
+      at_once=true,
+    )
+  })
+}
+
+///|
+/// 01: the apps shipped with Invar, hung on the dark wall, clips leading.
+pub fn gallery(site : Site, parent : view::View) -> Unit {
+  let root = site.root
+  parent.box(fn(sec : view::View) {
+    sec.width_share(1.0).ground(void).padding(fn() { if wide(root) { (0.0, 88.0, 0.0, 120.0) } else { (0.0, 64.0, 0.0, 72.0) } })
+    site.anchor("apps", sec)
+    column(site, sec, fn(col : view::View) {
+      part_head(
+        site,
+        col,
+        "01",
+        site.tr("BUILT & SHIPPED", "已构建并上线"),
+        site.tr("Ten apps on the wall.", "墙上的十款应用。"),
+        site.tr(
+          "Every frame of every one drawn by the same retained GPU pipeline as this page. No WebView in any of them.",
+          "每一款的每一帧，都和本页出自同一条保留模式 GPU 管线。没有一款用 WebView。",
+        ),
+      )
+      space(col, fn() { if wide(root) { 56.0 } else { 36.0 } })
+      let items = show_items()
+      col.pick(
+        fn() {
+          let w = root.window_w()
+          if w >= wide_min { 2 } else if w >= roomy_min { 1 } else { 0 }
+        },
+        fn(grid : view::View, mode : Int) {
+          grid.width_share(1.0).gap(28.0)
+          if mode == 2 {
+            for r in wall_rows() {
+              let tall = r.length() == 2
+              grid.box(fn(row : view::View) {
+                row.row(true).gap(28.0).width_share(1.0)
+                for cell in r {
+                  let (i, span) = cell
+                  row.box(fn(slot : view::View) {
+                    slot.grow(span.to_double()).basis(Some(0.0)).min_width(Some(0.0))
+                    frame_card(site, slot, items[i], i, media_h=Some(if tall { 330.0 } else { 214.0 }))
+                  })
+                }
+              })
+            }
+          } else if mode == 1 {
+            let mut i = 0
+            while i < items.length() {
+              let a = i
+              grid.box(fn(row : view::View) {
+                row.row(true).gap(24.0).width_share(1.0)
+                for k in [a, a + 1] {
+                  if k < items.length() {
+                    row.box(fn(slot : view::View) {
+                      slot.grow(1.0).basis(Some(0.0)).min_width(Some(0.0))
+                      frame_card(site, slot, items[k], k, media_h=Some(220.0))
+                    })
+                  }
+                }
+              })
+              i = i + 2
+            }
+          } else {
+            let mut i = 0
+            for item in items {
+              frame_card(site, grid, item, i, media_h=None)
+              i = i + 1
+            }
+          }
+        },
+        at_once=true,
+      )
+    })
+  })
+}
+
+///|
+/// An app hung on the wall: a double hairline frame (outer and inner, concentric) round its picture or clip (fetched
+/// once it nears the screen), and its plate: number, name, platforms and one line. A press opens its page.
+fn frame_card(site : Site, parent : view::View, item : ShowItem, index : Int, media_h~ : Option[Double]) -> Unit {
+  let zh = site.zh
+  headless::button(
+    parent,
+    fn() { item.name + ", " + (if zh.get() { item.zh } else { item.en }) },
+    fn(_v : view::View) { site.open(item.href) },
+    fn(card : view::View, _b : headless::Button) {
+      card.width_share(1.0).grow(1.0).gap(16.0).cursor(Some(view::Cursor::Hand))
+      let hover = motion::hover_fade(card, fn() { card.pointed_in() }, duration_ms=200.0)
+      let near = near_once(card)
+      let shot = fn() { if zh.get() { item.shot_zh } else { item.shot_en } }
+      // (16 = 10 + 6, 10 = 6 + 4: the two frames and the picture concentric)
+      card.box(fn(outer : view::View) {
+        outer.width_share(1.0).radius(16.0).padding((6.0, 6.0, 6.0, 6.0)).ground(wall).edge(fn() { (1.0, mix(hairline, 0xFFFFFF59L, hover())) }).points(false)
+        outer.inset_shadows([paint::inset_shadow(color=0xFFFFFF26L, dy=1.0)])
+        outer.box(fn(inner : view::View) {
+          inner.width_share(1.0).radius(10.0).padding((4.0, 4.0, 4.0, 4.0)).edge((1.0, hairline_faint))
+          inner.box(fn(media : view::View) {
+            // (one clip cuts the 6 point corners, each edge antialiased once: this frame's for a picture, the clip's
+            // own holder for a clip)
+            media.width_share(1.0).radius(6.0).clips(item.video == "")
+            match media_h {
+              Some(h) => media.height(Some(h))
+              None => media.aspect(1.6)
+            }
+            if item.video != "" {
+              clip(site, media, item.video, shot, 1.6, fn() { near.get() }, radius=6.0, fill=media_h is Some(_)) |> ignore
+            } else {
+              picture(site, media, shot, 1.6, fn() { near.get() }, ground=plate, fill=media_h is Some(_)) |> ignore
+            }
+          })
+        })
+      })
+      card.box(fn(t : view::View) {
+        t.padding((4.0, 0.0, 4.0, 0.0)).gap(6.0).points(false)
+        t.box(fn(head : view::View) {
+          head.row(true).lines_up(Some(view::Along::Middle)).gap(12.0)
+          mono(head, fn() { (if index < 9 { "0" } else { "" }) + (index + 1).to_string() + "/10" }, 11.5, color=fn() { mix(ink_faint, sky, hover()) }, weight=600) |> ignore
+          words(head, fn() { item.name }, 16.0, weight=700, lines=1, tracking=-0.005) |> ignore
+          head.box(fn(fill : view::View) { fill.grow(1.0) })
+          mono(head, fn() { if zh.get() { item.plat_zh } else { item.plat_en } }, 11.0, color=fn() { ink_faint }) |> ignore
+        })
+        words(t, fn() { if zh.get() { item.zh } else { item.en } }, 14.0, color=fn() { ink_soft }, lines=2, line=21.0) |> ignore
+      })
+    },
+  ) |> ignore
+}
+
+// ── 02 / Handoff and footer ────────────────────────────────────────────────────────────────────────────────────
+
+///|
+/// 02: what to hand an agent, as one terminal line to copy, and the footer.
+pub fn handoff(site : Site, parent : view::View) -> Unit {
+  let root = site.root
+  parent.box(fn(sec : view::View) {
+    sec.width_share(1.0).ground(void).padding(fn() { if wide(root) { (0.0, 64.0, 0.0, 0.0) } else { (0.0, 40.0, 0.0, 0.0) } })
+    site.anchor("handoff", sec)
+    column(site, sec, fn(col : view::View) {
+      part_head(
+        site,
+        col,
+        "02",
+        site.tr("AGENT HANDOFF", "交给 AGENT"),
+        site.tr("Hand it to your agent.", "交给你的 agent。"),
+        site.tr("One AGENTS.md, six native GPU platforms. Paste this line into your coding agent and it scaffolds the app.", "一份 AGENTS.md，六个原生 GPU 平台。把这一行贴给你的编码 agent，它会把应用搭起来。"),
+      )
+      space(col, fn() { 40.0 })
+      terminal(site, col, fn() { agent_prompt }, "copy:prompt", true)
+      space(col, fn() { 12.0 })
+      terminal(site, col, fn() { manual_cli }, "copy:cli", false)
+      space(col, fn() { if wide(root) { 120.0 } else { 72.0 } })
+      footer(site, col)
+    })
+  })
+}
+
+///|
+/// A terminal line: its prompt sign, `s` in the code face, and a copy button that writes it to the clipboard for real,
+/// then says so for two seconds (its width the same either way).
+fn terminal(site : Site, parent : view::View, s : () -> String, key : String, first : Bool) -> Unit {
+  let root = site.root
+  let zh = site.zh
+  let copied = signals::signal(false)
+  parent.box(fn(bar : view::View) {
+    bar.width_share(1.0).radius(14.0).ground(fn() { if first { plate } else { wall } }).edge((1.0, fn() { if first { hairline } else { hairline_faint } }())).padding((18.0, 8.0, 8.0, 8.0)).gap(14.0)
+    bar.row(fn() { roomy(root) }).lines_up(fn() { Some(if roomy(root) { view::Along::Middle } else { view::Along::Start }) })
+    bar.box(fn(t : view::View) {
+      t.grow(1.0).shrink(1.0).min_width(Some(0.0)).row(true).gap(12.0).padding((0.0, 10.0, 0.0, 10.0))
+      mono(t, fn() { if first { "›_" } else { "$" } }, 13.0, color=fn() { if first { ice_blue } else { ink_faint } }, weight=600) |> ignore
+      t.box(fn(w : view::View) {
+        w.grow(1.0).shrink(1.0).min_width(Some(0.0))
+        mono(w, s, 13.0, color=fn() { if first { ink } else { ink_soft } }, lines=0) |> ignore
+      })
+    })
+    bar.box(fn(b : view::View) {
+      site.anchor(key, b)
+      b.shrink(0.0).width(Some(132.0))
+      hard_button(
+        b,
+        fn() {
+          if copied.get() {
+            if zh.get() { "✓ 已复制" } else { "✓ COPIED" }
+          } else if zh.get() {
+            "复制"
+          } else {
+            "COPY"
+          }
+        },
+        fn() {
+          ui::clipboard_set_then(s(), fn(ok : Bool) {
+            if ok {
+              copied.set(true)
+              b.at_moment(b.cause_at() + 2000.0, fn() { copied.set(false) }) |> ignore
+            }
+          })
+        },
+        h=40.0,
+        size=11.5,
+        ghost=!first,
+        radius=6.0,
+      ).width_share(1.0) |> ignore
+    })
+  })
+}
+
+///|
+/// The footer: a hairline, the mark, the licence, and the links.
+fn footer(site : Site, parent : view::View) -> Unit {
+  let root = site.root
+  parent.box(fn(f : view::View) {
+    f.width_share(1.0).gap(18.0).padding((0.0, 0.0, 0.0, 40.0))
+    f.box(fn(rule : view::View) { rule.width_share(1.0).height(Some(1.0)).ground(hairline_faint) })
+    f.box(fn(row : view::View) {
+      row.width_share(1.0).gap(14.0).row(fn() { wide(root) }).lines_up(fn() { Some(if wide(root) { view::Along::Middle } else { view::Along::Start }) })
+      row.box(fn(id : view::View) {
+        id.row(true).gap(10.0).lines_up(Some(view::Along::Middle)).grow(1.0)
+        mark(id, 18.0) |> ignore
+        words(id, fn() { "Invar" }, 15.0, weight=700, lines=1) |> ignore
+        mono(id, fn() { "AFK-surf / MIT" }, 12.0, color=fn() { ink_faint }) |> ignore
+      })
+      row.box(fn(links : view::View) {
+        links.row(true).gap(2.0).wrap_on(line_gap=4.0)
+        let all : Array[(String, String)] = [
+          ("GITHUB ↗", "https://github.com/AFK-surf/invar"),
+          ("AGENTS.MD ↗", "https://github.com/AFK-surf/invar/blob/main/AGENTS.md"),
+          ("STUDIO ↗", site.cfg.studio_url),
+          ("INVAR-ARC ↗", "https://github.com/AFK-surf/invar-arc"),
+          ("SHADCN ↗", "https://shadcn.invar.style"),
+          ("PION ↗", site.cfg.pion_url),
+        ]
+        for l in all {
+          let (label, url) = l
+          site.anchor(
+            "foot:" + label,
+            headless::button(links, fn() { label }, fn(_v : view::View) { site.open(url) }, fn(b : view::View, _s : headless::Button) {
+              b.row(true).height(Some(36.0)).padding((10.0, 0.0, 10.0, 0.0)).lines_up(Some(view::Along::Middle)).cursor(Some(view::Cursor::Hand))
+              caps(b, fn() { label }, 11.5, color=fn() { if b.pointed_in() { white } else { ink_soft } }, tracking=0.1) |> ignore
+            }),
+          )
+        }
+      })
+    })
+  })
+}
