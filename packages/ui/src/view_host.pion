@@ -3011,7 +3011,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let whole = ridings.is_empty() &&
     list_riding.v is Option::None &&
     grouping.v is Option::None &&
-    (rare_open.v & (rm_fading | rm_stretching | rm_unveiling | rm_raising)) == 0 &&
+    // Layer bounds and particle transforms need each instance in place, moved and clipped.
+    (rare_open.v & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling)) == 0 &&
     !raise_holds(c.id) &&
     !unsteady(c.id) &&
     !tree.is_section_sticky_scroll(c.id) &&

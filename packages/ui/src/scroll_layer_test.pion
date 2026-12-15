@@ -1,0 +1,76 @@
+import "signals"
+import "view"
+
+fn scroll_layer_bounds() -> (Float, Float, Float, Float) {
+  let c = g()
+  for i in 0..<c.ninst {
+    let b = i * inst_size
+    if c.inst[b + 5] == 14.0f {
+      return (c.inst[b], c.inst[b + 1], c.inst[b + 2], c.inst[b + 3])
+    }
+  }
+  halt::saying("missing scroll layer", loc="scroll_layer_test.pion")
+}
+
+test "scroll_layer: scaled clipped group measures only the visible rows on both passes" {
+  let scroll = view::Scroll::list()
+  let zoom = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.size(120.0, 80.0).group_alpha(0.5).clips(true).scale(zoom, about=view::Pivot::At(0.0, 0.0))
+      scroll_box(panel, fn(col : view::View) {
+        for _ in 0..<6 {
+          col.box(fn(row : view::View) { row.size(120.0, 40.0).shrink(0.0).ground(0x0000ffffL) })
+        }
+      }, scroll=scroll, bar=false)
+    })
+  }, w=240.0, h=240.0)
+  t.set_groups(true)
+  scroll.put(40.0)
+  t.frame(ms=16.0)
+  zoom.set(0.75)
+  let before = looks_ref_seq.v
+  let painted = signals::ref_new((0.0f, 0.0f, 0.0f, 0.0f))
+  let hook = frame_hook.v
+  frame_hook.v = Some(fn() { painted.v = scroll_layer_bounds() })
+  t.frame(ms=16.0)
+  frame_hook.v = hook
+  let built = scroll_layer_bounds()
+  debug_assert(t.painted_why() != "" && looks_ref_seq.v > before, "paint alone and reference build")
+  debug_assert(painted.v == built && built == (0.0f, 0.0f, 90.0f, 60.0f), "scaled layer height \{painted.v.3} vs \{built.3}")
+  t.dispose()
+}
+
+test "scroll_layer: blur includes a scrolled row shadow outside the viewport" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.size(120.0, 80.0).blur(2.0)
+      scroll_box(panel, fn(col : view::View) {
+        col.box(fn(row : view::View) {
+          row.size(120.0, 80.0).shrink(0.0).shadow((4.0, 0.0, 0x000000ffL))
+        })
+        col.box(fn(row : view::View) { row.size(120.0, 80.0).shrink(0.0) })
+      }, scroll=view::Scroll::list(), bar=false)
+    })
+  }, w=240.0, h=240.0)
+  t.set_groups(true)
+  t.frame(ms=16.0)
+  let box = scroll_layer_bounds()
+  // The shadow extends three sigma plus two points past the viewport.
+  debug_assert(box.1 + box.3 == 94.0f, "shadow bottom \{box.1 + box.3}")
+  t.dispose()
+}
+
+test "scroll_layer: reserved slots after a header cannot enlarge the layer" {
+  let c = Ctx::new()
+  c.ninst = 4
+  c.inst[5] = 14.0f
+  c.inst[inst_size + 5] = 13.0f
+  c.inst[inst_size + 14] = 2.0f
+  c.inst[2 * inst_size + 2] = 10.0f
+  c.inst[2 * inst_size + 3] = 200.0f
+  c.inst[3 * inst_size + 2] = 10.0f
+  c.inst[3 * inst_size + 3] = 60.0f
+  let box = c.blur_patch_bbox(0, 0.0, 0.0, 10.0, 40.0)
+  debug_assert(box.3 == 60.0, "first live instance after span, height \{box.3}")
+}
