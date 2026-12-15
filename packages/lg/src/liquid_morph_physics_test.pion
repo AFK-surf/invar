@@ -238,3 +238,93 @@ test "overlay_surface_decorators_single_layer_and_zero_hidden_glass" {
   assert_no_nested_glass(t, label="overlay_surface_decorators")
   t.dispose()
 }
+
+test "LiquidMorphPhysics compact close mirrors the trailing arc and retires it inside the trigger" {
+  for dims in [(78.25, 32.0, 212.0, 108.0), (68.8, 32.0, 212.0, 108.0), (78.25, 32.0, 250.0, 146.0), (16.0, 12.0, 84.0, 62.0), (4.0, 4.0, 18.0, 12.0)] {
+    let (tw, th, w, h) = dims
+    let cx = w - tw * 0.5
+    let mut last = h
+    for ms in 0..<321 {
+      let t = ms.to_double() / 1000.0
+      let down = lm_eval_pill_morph(w - tw, 40.0, tw, th, cx, 0.0, 40.0, w, h, 20.0, 1.0, true, t)
+      let up = lm_eval_pill_morph(w - tw, 40.0 + h - th, tw, th, cx, 0.0, 40.0, w, h, 20.0, 1.0, true, t)
+      debug_assert((down.my + down.cur_h + up.my - h).abs() < 1.0e-6, "mirrored edge at \{ms}ms")
+      debug_assert((down.push_dy + up.push_dy).abs() < 1.0e-6, "recoil follows placement")
+      debug_assert(down.cur_w > 0.0 && down.cur_w <= w && down.cur_h > 0.0 && down.cur_h <= h, "bounded rect")
+      debug_assert(down.radius <= dmin(down.cur_w, down.cur_h) * 0.5 + 1.0e-6, "radius fits")
+      let depth = down.my + down.cur_h - down.push_dy
+      if ms >= 215 && down.platter_active {
+        debug_assert(depth <= last + 1.0e-6, "tail never grows on return")
+        debug_assert(down.my - down.push_dy > th * 0.2, "the lobe starts inside the pill")
+        debug_assert(down.radius >= th * 0.25, "no needle at \{ms}ms")
+      }
+      if !down.platter_active {
+        debug_assert(depth <= th + 1.0e-6 && lm_close_blend(down.raw_value) == 0.0, "retire within the pill")
+      }
+      last = depth
+    }
+  }
+  let (_, b200) = lm_close_face_lens(0.200, 32.0)
+  let (_, b250) = lm_close_face_lens(0.250, 32.0)
+  let (_, b300) = lm_close_face_lens(0.300, 32.0)
+  debug_assert(b200 > b250 && b250 > 0.3 && b300 < 0.15, "resolve small glyphs gradually")
+}
+
+test "LiquidMorphPhysics closing label clears the leading clip as the chevron returns" {
+  for w in [68.8, 78.25, 127.86] {
+    for tick in 0..<101 {
+      let p = tick.to_double() / 100.0
+      let (scale, shift) = lm_close_label_pose(w, 32.0, p)
+      let leading = lm_lerp(32.0, w, p) * 0.5 + shift - scale * (w * 0.5 - 12.0)
+      debug_assert(leading >= 3.0 * scale, "leading glyph inset")
+      debug_assert(scale > 0.0 && scale <= 1.0, "bounded scale")
+      if tick == 100 {
+        debug_assert(scale == 1.0 && shift == 0.0, "resting label")
+      }
+    }
+  }
+}
+
+test "choice reversal keeps the trigger until the panel covers it" {
+  for low in [false, true] {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.fill()
+      root.box(fn(slot : view::View) {
+        slot.over(true, edges=(None, Some(if low { 338.0 } else { 32.0 }), Some(30.0), None))
+        liquid_menu_button_node(slot, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "Date modified" }, fn() {
+          [
+            LiquidMenuEntry::item(label="Name", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Date modified", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Size", on_select=fn() { () }),
+          ]
+        }, height=32.0, min_width=212.0, placement=.BelowEnd, chevron=true)
+      })
+    }, w=360.0, h=400.0, theme=ui_theme)
+    t.run_shown(800.0)
+    t.by_hand(fn() { open.set(true) })
+    t.run_shown(800.0)
+    t.by_hand(fn() { open.set(false) })
+    for _ in 0..<12 { t.frame(ms=1000.0 / 60.0) }
+    t.by_hand(fn() { open.set(true) })
+    let mut covered = false
+    let mut retired = false
+    for i in 0..<20 {
+      t.frame(ms=1000.0 / 60.0)
+      let glass = t.drawn_glass_cut()
+      if glass.length() == 2 {
+        let a = glass[0]
+        let b = glass[1]
+        covered = a.0 >= b.0 && a.1 >= b.1 && a.0 + a.2 <= b.0 + b.2 && a.1 + a.3 <= b.1 + b.3
+      } else {
+        debug_assert(glass.length() == 1 && covered, "exposed trigger retired on frame \{i}, above=\{low}")
+        retired = true
+      }
+    }
+    debug_assert(retired, "panel took over")
+    t.run_shown(800.0)
+    t.assert_idle()
+    assert_apple_ui(t, label="choice reversal")
+    t.dispose()
+  }
+}

@@ -625,6 +625,9 @@ pub fn liquid_menu_panel_node(
   )
 }
 
+// Only the standalone label and trailing chevron share a moving aperture.
+let choice_face_lent : view::Lent[Bool] = view::Lent::new()
+
 /// A button that opens a `liquid_menu_node`; `chevron` puts a small chevron after its words (a menu of choices, as a
 /// select's). A standalone text choice with a chevron unfolds in place when opening above or below.
 pub fn liquid_menu_button_node(
@@ -811,7 +814,7 @@ pub fn liquid_menu_button_node(
       // The trigger is itself the pill. Register the label and arrow together so its lens
       // fades both in the same frame without constructing a second face.
       t.box(fn(face : view::View) {
-        face.row(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+        face.lends(choice_face_lent, true).row(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
         draw_face(face)
         match t.lent(liquid_pill_trigger_lent) {
           Some(trig) => trig.children.push(face)
