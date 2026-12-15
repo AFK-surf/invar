@@ -21,7 +21,9 @@ import "signals"
 
 ///|
 /// A fling under way: set out from `x0` at `v0` (points a ms, down the column) at `t0`, at rest at `end_x` at `end_t`;
-/// a page's list's its platform's way (none: a box kept to a height's).
+/// a page's list's its platform's way (none: a box kept to a height's). `aim`: how far its end was moved from where its
+/// way would have it rest (Scroll::settle_to), come by as it goes (fling_aim_at), none at its start (`spring`: let go
+/// of at rest, drawn to it as a spring is).
 struct Fling {
   x0 : Double
   v0 : Double
@@ -30,6 +32,78 @@ struct Fling {
   end_x : Double
   till : Double
   way : Option[ListWay]
+  aim : Double
+  spring : Bool
+  // (when its own way is at rest, where its end was moved later than that (the pull toward the moved end given time
+  // of its own): its way held where it rests from then; 0 none so)
+  way_end : Double
+}
+
+///|
+/// How far a fling's moved end (`aim`) has it off its own way at `t`, and how fast that goes (points a ms): nothing and
+/// still as it sets out, all of it and still at its end; on the way an ease whose speed is none at both ends
+/// (3u² − 2u³), or, let go of at rest, a spring damped critically, its end made exact.
+fn fling_aim_at(f : Fling, t : Double) -> (Double, Double) {
+  if f.aim == 0.0 {
+    return (0.0, 0.0)
+  }
+  let len = f.end_t - f.t0
+  if len <= 0.0 || t >= f.end_t {
+    return (f.aim, 0.0)
+  }
+  let u = dclamp((t - f.t0) / len, 0.0, 1.0)
+  if f.spring {
+    let k = fling_spring_k
+    let whole = 1.0 - (1.0 + k) * dmath::exp(-k)
+    let g = (1.0 - (1.0 + k * u) * dmath::exp(-k * u)) / whole
+    let dg = k * k * u * dmath::exp(-k * u) / whole
+    (f.aim * g, f.aim * dg / len)
+  } else {
+    (f.aim * u * u * (3.0 - 2.0 * u), f.aim * 6.0 * u * (1.0 - u) / len)
+  }
+}
+
+///|
+/// How far through its time a spring drawing a column let go of at rest to its end goes (ω·T): its end made exact from
+/// there, what is left of its speed then about a twentieth of the most it reaches on its way (1 − (1 + 6)e⁻⁶ ≈ 98.3%).
+let fling_spring_k : Double = 6.0
+
+///|
+/// Where fling `f` has it at `t` (before its end; its end moved where it was, Scroll::settle_to), not held within how
+/// far it can go.
+fn fling_at(f : Fling, t : Double) -> Double {
+  let off = if f.aim == 0.0 { 0.0 } else { fling_aim_at(f, t).0 }
+  let tw = if f.way_end > 0.0 && t > f.way_end { f.way_end } else { t }
+  match f.way {
+    Some(w) => w.at(f, tw) + off
+    Option::None => scroll_fling_at(f.x0, f.v0, tw - f.t0) + off
+  }
+}
+
+///|
+/// Fling `g` planned anew in place of `f` (what it holds grew above it, its foot laid out anew): where `f`'s end was
+/// moved (Scroll::settle_to), `g`'s moved as much, within `top` and `most`; one that meets an end and goes past it left
+/// to that.
+fn fling_aim_kept(f : Fling, g : Fling, top : Double, most : Double) -> Fling {
+  let going_past = (match g.way {
+    Some(w) => w.hit is Some(_)
+    Option::None => false
+  }) ||
+  g.end_x == g.till
+  if f.aim == 0.0 || going_past {
+    return g
+  }
+  let want = dclamp(g.end_x + f.aim, top, most)
+  let way_end = if f.way_end > 0.0 { g.end_t } else { 0.0 }
+  let end_t = if f.way_end > 0.0 { g.end_t + (f.end_t - f.way_end) } else { g.end_t }
+  Fling::{ ..g, end_x: want, aim: want - g.end_x, spring: f.spring, end_t, way_end }
+}
+
+///|
+/// How long a column let go of at rest takes to be drawn to an end `d` points off (ms): longer as it goes further, as a
+/// spring's settling looks, between a fifth and half a second.
+fn fling_spring_ms(d : Double) -> Double {
+  dclamp(160.0 + 24.0 * d.abs().sqrt(), 200.0, 500.0)
 }
 
 ///|
@@ -88,6 +162,8 @@ pub struct Scroll {
   priv mut tuck_kept : () -> Bool
   priv tuck_shut : signals::Signal[Bool]
   priv mut pull_free : Bool
+  // (where it is to come to rest, let go of where its way would have it rest at that speed: Scroll::settle_to)
+  priv settle_to : signals::Ref[Option[(Double, Double) -> Double]]
   priv mut pull_open : Bool
   priv mut wheel_last : Double
   priv mut corrected : Double
@@ -218,6 +294,7 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     edge: self.edge,
     notch: self.notch,
     settle_off: self.settle_off,
+    settle_to: self.settle_to,
     put_rev: self.put_rev,
     past: self.past,
     // (scrolled by the hand in any of them: the bar of each told, wherever it is)
@@ -281,6 +358,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     tuck_kept: fn() { true },
     tuck_shut: signals::signal_by(false, same=view_eq_same),
     pull_free: false,
+    settle_to: signals::ref_new(Option::None),
     pull_open: false,
     wheel_last: -1.0e9,
     corrected: 0.0,
@@ -452,10 +530,7 @@ fn Scroll::where_at(self : Scroll, t : Double) -> Double {
     if t >= f.end_t {
       dclamp(f.end_x, top, most)
     } else {
-      match f.way {
-        Some(w) => dclamp(w.at(f, t), top, most)
-        Option::None => dclamp(scroll_fling_at(f.x0, f.v0, t - f.t0), top, most)
-      }
+      dclamp(fling_at(f, t), top, most)
     }
     Option::None =>
     match self.notch.get() {
@@ -531,6 +606,9 @@ pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
       }
       match self.fling.get() {
         Option::Some(f) if (match f.way { Some(w) => true, _ => false }) => match f.way { Some(w) => self.fling_grew(f, w, t, d), _ => panic("unreachable") }
+        // (drawn to where it was told to rest, let go of still (Scroll::settle_to): from where it set out and to there
+        // moved as much)
+        Some(f) => self.fling.set(Some(Fling::{ ..f, x0: f.x0 + d, end_x: f.end_x + d, till: f.till + d }))
         _ => ()
       }
       match self.notch.get() {
@@ -676,10 +754,11 @@ fn Scroll::at_held_top(self : Scroll, t : Double) -> Bool {
 fn Scroll::fling_speed_at(self : Scroll, t : Double) -> Double {
   match self.fling.untracked() {
     Some(f) if t < f.end_t =>
-    match f.way {
+    fling_aim_at(f, t).1 +
+    (if f.way_end > 0.0 && t > f.way_end { 0.0 } else { match f.way {
       Some(w) => (if f.v0 < 0.0 { -1.0 } else { 1.0 }) * w.speed(f.v0, t - f.t0)
       Option::None => f.v0 * dmath::pow(scroll_friction, dmax(t - f.t0, 0.0))
-    }
+    } })
     _ => 0.0
   }
 }
@@ -1066,7 +1145,7 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
     return
   }
   let end_t = t + t_end.ceil()
-  self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None }))
+  self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None, aim: 0.0, spring: false, way_end: 0.0 }))
   self.scrolled_at(t)
   // (what hosts the tree told it glides, which column it is and how to ask it when it ends now: Tree::on_glides)
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
@@ -1077,6 +1156,11 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
     self.settle_off.v = fn() { }
     // (scrolled till its end: told so while it still counts as under way, its bar's showing from there)
     self.scrolled_at(end_t)
+    // (where it was to rest as of then: its end moved since too, Scroll::settle_to)
+    let end_x = match self.fling.untracked() {
+      Some(f) => f.end_x
+      Option::None => end_x
+    }
     self.fling.set(Option::None)
     // (within how far it can go as of then: what holds it may have come to be shorter meanwhile)
     let x = dclamp(end_x, signals::untracked(fn() { self.top_now() }), self.most())
@@ -1086,6 +1170,79 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
   self.settle_off.v = fn() {
     settle_at()
     hand_off()
+  }
+}
+
+///|
+/// Where it comes to rest let go of by the hand, said by `to` (UIKit's scrollViewWillEndDragging targetContentOffset):
+/// as it is let go, where its way would have it rest at that speed (`predicted`) and the speed (`velocity`, points a ms
+/// down the column or along the row, 0 let go of still) are told it, and it rests where `to` says instead (within how
+/// far it can go), come to on the same way at the same speed, its speed whole as it sets out (a pull toward the end it
+/// was moved to coming in as it goes); let go of still, it is drawn there as by a spring. Nothing laid out or built for
+/// it, the host's shift moving what it drew as ever; a finger down on its way stops it where it is. One that meets an
+/// end and goes past it (what shows past an end, and back) is left to that. `to` returning `predicted`: as without it.
+pub fn Scroll::settle_to(self : Scroll, to : (Double, Double) -> Double) -> Scroll {
+  self.settle_to.v = Some(to)
+  self
+}
+
+///|
+/// As it is let go of by the hand at `t` (held by `v`), on its way or still: where it comes to rest moved where
+/// Scroll::settle_to says.
+fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
+  guard self.settle_to.v is Some(to) else { return }
+  if self.edge.untracked() is Some(_) || self.notch.untracked() is Some(_) || self.past.untracked() is Some(_) {
+    return
+  }
+  let top = signals::untracked(fn() { self.top_now() })
+  let most = self.most()
+  match self.fling.untracked() {
+    Some(f) => {
+      // (one that meets an end, gone past it or stopped at it, its way cut there at its speed then: left to that end)
+      let going_past = (match f.way {
+        Some(w) => w.hit is Some(_)
+        Option::None => false
+      }) ||
+      (!f.spring && f.end_x == f.till)
+      if going_past || f.end_t <= t {
+        return
+      }
+      let raw = signals::untracked(fn() { to(f.end_x, f.v0) })
+      // (not a number: as it was)
+      if raw != raw {
+        return
+      }
+      let want = dclamp(raw, top, most)
+      if want == f.end_x {
+        return
+      }
+      // (the pull toward the moved end given time of its own where its way rests sooner than a spring would take it
+      // there: its way held where it rests meanwhile, its end and when it is at rest later)
+      let aim = f.aim + (want - f.end_x)
+      let least = (fling_spring_ms(aim) * 0.6).ceil()
+      let way_end = if f.way_end > 0.0 { f.way_end } else { f.end_t }
+      let end_t = if f.end_t - f.t0 < least { f.t0 + least } else { f.end_t }
+      self.fling.set(Some(Fling::{ ..f, end_x: want, aim, end_t, way_end: if end_t > way_end { way_end } else { 0.0 } }))
+      // (at rest where and when it is now: its settling said anew)
+      self.list_settles(v, t)
+    }
+    Option::None => {
+      let x0 = signals::untracked(fn() { self.where_at(t) })
+      let raw = signals::untracked(fn() { to(x0, 0.0) })
+      if raw != raw {
+        return
+      }
+      let want = dclamp(raw, top, most)
+      if (want - x0).abs() < 0.5 {
+        return
+      }
+      let len = fling_spring_ms(want - x0).ceil()
+      self.fling.set(
+        Some(Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: Option::None, aim: want - x0, spring: true, way_end: 0.0 }),
+      )
+      self.scrolled_at(t)
+      self.list_settles(v, t)
+    }
   }
 }
 
@@ -1872,14 +2029,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     match s.fling.untracked() {
       Some(f) => {
         let t = self.tree.logic_said()
-        let at = if t >= f.end_t {
-          f.end_x
-        } else {
-          match f.way {
-            Some(w) => w.at(f, t)
-            Option::None => scroll_fling_at(f.x0, f.v0, t - f.t0)
-          }
-        }
+        let at = if t >= f.end_t { f.end_x } else { fling_at(f, t) }
         s.fling.set(Option::None)
         s.x.set(at)
       }
@@ -2151,6 +2301,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         } else {
           s.flung(self, at)
         }
+        s.aimed(self, at)
       }
       // (called off: a page's list's let go of still; told once a finger down (Tree::drag_at), let go once)
       // (called off: a page's list's let go of still; told once a finger down (Tree::drag_at), let go once)
