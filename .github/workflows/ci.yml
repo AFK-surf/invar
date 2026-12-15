@@ -2436,6 +2436,7 @@ jobs:
             node scripts/test-pick-web.mjs & PIDS+=($!)
             node scripts/test-host-drop.mjs & PIDS+=($!)
             node scripts/test-web-rt-sync.mjs & PIDS+=($!)
+            (python3 scripts/gen_llms.py --self-test && python3 scripts/gen_llms.py --check) & PIDS+=($!)
             (
               set -euo pipefail
               javac -d target/android_java \

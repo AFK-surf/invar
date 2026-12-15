@@ -1,0 +1,345 @@
+# Invar Primitives — `llms.txt`
+
+Pure-Pion fine-grained Signals + retained-mode cross-platform GPU UI primitives (`ui`, `ui_svg`, `paint`, `view`, `signals`).
+Auto-generated from source. Style-agnostic: pair with a standalone style library's `llms.txt` (e.g. `invar-shadcn`, `invar-arc`) or `packages/lg`.
+
+## Pion-JSX & Primitives Quick Rules
+- **`in={parent}`**: pass `in={parent}` only on the root JSX node of a render function or callback (`children`, `show`, `each`); nested child tags receive their parent automatically. In downstream packages, qualify `ui` tags as `<ui::Box>`, `<ui::Canvas>`, etc.
+- **Leading-dot enums**: omit enum prefixes when the expected type is known: `.Start`, `.Middle`, `.End`, `.Between`, `.Contain`, `.Cover`, `.Pt(8.0)`, `.Share(0.5)`, `.Down`, `.Moved`, `.Up`.
+- **Static vs reactive props**: pass static values directly (`bg={0x1E293BFFL}`, `width={320.0}`) — **never** wrap static values in `view::Live::Is(...)`. Use `prop_by=>{ expr }` (or `fn() { ... }`) for derived reactive expressions; `into` parameters also accept `Signal` / `ReadSignal` / `Computed` directly.
+- **Shared slot precedence (`Box` / `Row` / `Col`)**:
+  - `width_share_by > width_share > width_by > width` (and identically for `height_*`)
+  - `over_edges_by > over_edges > left/top/right/bottom > over/x/y`
+  - `on_scrub > on_drag`
+- **Zero blocking IO on render thread**: run network, disk, subprocesses, and heavy compute on a background thread via `ui::Worker::pair()` + `ui::wake_now()` (use `ui::Worker::inline()` in tests and wasm32).
+- **Prop markers below**: `name!` required, `name~` defaulted, `name?` optional (`loc~` omitted for brevity).
+
+## 1. ui JSX Core Primitives (`packages/ui`)
+
+### `<ui::Box>` — Core flex container JSX component.
+- Props: `row~`: `Bool`, `fill~`: `Bool`, `center~`: `Bool`, `rigid~`: `Bool`, `clip~`: `Bool`, `cut~`: `Bool`, `moves_window~`: `Bool`, `wrap~`: `Bool`, `line_gap~`: `Double`, `width?`: `Double`, `width_by?`: `() -> Option[Double]`, `width_share?`: `Double`, `width_share_by?`: `() -> Double`, `height?`: `Double`, `height_by?`: `() -> Option[Double]`, `height_share?`: `Double`, `height_share_by?`: `() -> Double`, `aspect?`: `Double`, `aspect_by?`: `() -> Double`, `min_width?`: `Double`, `min_height?`: `Double`, `max_width?`: `Double`, `max_height?`: `Double`, `grow?`: `Double`, `shrink?`: `Double`, `basis?`: `Double`, `basis_by?`: `() -> Option[Double]`, `fills_across?`: `Live[Bool]`, `fills_across_by?`: `() -> Bool`, `lined_up?`: `Live[Option[view::Along]]`, `lined_up_by?`: `() -> Option[view::Along]`, `order?`: `Live[Int]`, `order_by?`: `() -> Int`, `margin_auto?`: `Live[(Bool, Bool, Bool, Bool)]`, `margin_auto_by?`: `() -> (Bool, Bool, Bool, Bool)`, `pad?`: `Double`, `pad_x?`: `Double`, `pad_y?`: `Double`, `pad_t?`: `Double`, `pad_b?`: `Double`, `pad_l?`: `Double`, `pad_r?`: `Double`, `gap?`: `Double`, `along?`: `view::Lies`, `align?`: `view::Along`, `over~`: `Bool`, `x?`: `Double`, `y?`: `Double`, `left?`: `view::Edge`, `top?`: `view::Edge`, `right?`: `view::Edge`, `bottom?`: `view::Edge`, `over_edges?`: `Live[(Option[Edge], Option[Edge], Option[Edge], Option[Edge])]`, `over_edges_by?`: `() -> (Option[Edge], Option[Edge], Option[Edge], Option[Edge])`, `offset?`: `Live[(Double, Double)]`, `offset_by?`: `() -> (Double, Double)`, `bg?`: `Live[Int64]`, `bg_by?`: `() -> Int64`, `gradient?`: `Live[Option[paint::LinearGradient]]`, `gradient_by?`: `() -> Option[paint::LinearGradient]`, `shapes?`: `Live[Array[paint::Shape]]`, `shapes_by?`: `() -> Array[paint::Shape]`, `radius?`: `Double`, `circular_corners?`: `Bool`, `border_color?`: `Int64`, `border_color_by?`: `() -> Int64`, `border_width~`: `Double`, `alpha?`: `Live[Double]`, `alpha_by?`: `() -> Double`, `group_alpha?`: `Live[Double]`, `group_alpha_by?`: `() -> Double`, `blur?`: `Live[Double]`, `blur_by?`: `() -> Double`, `shown?`: `Live[Bool]`, `shown_by?`: `() -> Bool`, `cursor?`: `view::Cursor`, `as_ground~`: `Bool`, `system_tip?`: `String`, `on_press?`: `() -> Unit`, `on_drag?`: `(view::Drag) -> Unit`, `drag_captures~`: `Bool`, `on_scrub?`: `(Double, Double, view::DragIs) -> Unit`, `ref_view?`: `(view::View) -> Unit`, `children?`: `(view::View) -> Unit`
+
+### `<ui::Row>` — Horizontal flex row JSX component (equivalent to `<Box row ...>`).
+- Same props as `<ui::Box>` (without `row`; sets `row=true`).
+
+### `<ui::Col>` — Vertical flex column JSX component (equivalent to `<Box ...>`).
+- Same props as `<ui::Box>` (without `row`; sets `row=false`).
+
+### `<ui::Spacer>` — Flexible or fixed-size spacer JSX component.
+- Props: `width?`: `Double`, `height?`: `Double`, `grow~`: `Double`
+
+### `<ui::Text>` — Text leaf JSX component supporting static `text` or reactive `text_by`, `size`, `weight`/`weight_by`, `line`, `tracking`, `tabular`, `wrap`/`lines`/`truncate`, `center`, `face`/`mono`, `color`/`color_by`, `alpha`/`alpha_by`, `blur`, and layout constraints (`width`, `min_width`, `shrink`, `rigid`, `fill`, `ref_view`).
+- Props: `text~`: `Live[String]`, `text_by?`: `() -> String`, `size~`: `Double`, `weight~`: `Int`, `weight_by?`: `() -> Int`, `line?`: `Double`, `tracking?`: `view::Spacing`, `tabular?`: `Bool`, `wrap~`: `Bool`, `lines~`: `Int`, `truncate~`: `Bool`, `center~`: `Bool`, `face?`: `Int`, `mono~`: `Bool`, `color?`: `Live[Int64]`, `color_by?`: `() -> Int64`, `alpha?`: `Live[Double]`, `alpha_by?`: `() -> Double`, `blur?`: `Double`, `width?`: `Double`, `min_width?`: `Double`, `shrink?`: `Double`, `rigid~`: `Bool`, `fill~`: `Bool`, `ref_view?`: `(view::View) -> Unit`
+
+### `<ui::Show>` — Conditional mount/unmount JSX component delegating to `parent.show(when, children, ...)`.
+- Props: `when!`: `() -> Bool`, `children!`: `(view::View) -> Unit`, `at_once~`: `Bool`, `contents~`: `Bool`
+
+### `<ui::Scroll>` — Scrollable viewport JSX component.
+- Props: `horizontal~`: `Bool`, `scroll?`: `view::Scroll`, `bar_by_hand~`: `Bool`, `children!`: `(view::View) -> Unit`
+
+### `<ui::Image>` — Image JSX component supporting static `src` or reactive `src_by`, `stand_in` fallback, `max_px`, `cover`/`contain`, `fade`, `radius`, `alpha`, and `blur`.
+- Props: `src~`: `Live[String]`, `src_by?`: `() -> String`, `stand_in~`: `String`, `max_px~`: `Int`, `width?`: `Double`, `height?`: `Double`, `radius?`: `Double`, `cover~`: `Bool`, `contain~`: `Bool`, `fade~`: `Bool`, `alpha?`: `Double`, `blur?`: `Double`
+
+### `<ui::Grid>` — Responsive grid JSX component wrapping `View::grid`.
+- Props: `count_by!`: `() -> Int`, `min_col_w!`: `Double`, `gap?`: `Double`, `row_gap?`: `Double`, `max_cols?`: `Int`, `fills_across~`: `Bool`, `cell!`: `(view::View, Int) -> Unit`
+
+### `<ui::Canvas>` — Size-aware 2D vector canvas JSX component.
+- Props: `draw!`: `(Double, Double, paint::Pen) -> Unit`, `width?`: `Double`, `height?`: `Double`, `min_width?`: `Double`, `min_height?`: `Double`, `max_width?`: `Double`, `max_height?`: `Double`, `width_share?`: `Double`, `height_share?`: `Double`, `aspect?`: `Double`, `fill~`: `Bool`, `grow?`: `Double`, `shrink?`: `Double`, `rigid~`: `Bool`, `radius?`: `Double`, `circular_corners?`: `Bool`, `clip~`: `Bool`, `bg?`: `Live[Int64]`, `bg_by?`: `() -> Int64`, `border_color?`: `Int64`, `border_color_by?`: `() -> Int64`, `border_width~`: `Double`, `on_press?`: `() -> Unit`, `ref_view?`: `(view::View) -> Unit`
+
+## 2. ui_svg Declarative SVG Primitives (`packages/ui_svg`)
+
+- `enum SvgFit { Contain | Cover | Fill }`
+- `enable(opt?: svg::Options) -> Unit` — Installs `packages/svg`'s parsed premultiplied rasterizer (`svg::SvgDoc::parse` + `rasterize_premul`) as `packages/ui`'s global vector picture renderer (`MBRAWPRE` zero-PNG fast path).
+- `is_enabled() -> Bool` — Whether a global vector picture renderer is currently installed in `packages/ui`.
+- `content_key(data: Bytes) -> String` — Deterministic content-addressed `mem:svg:...` key for raw SVG/SVGZ bytes (128-bit hash + byte length).
+- `register_bytes(data: Bytes) -> String` — Ensures `packages/svg` is wired into `packages/ui`, registers `data` under its stable content-addressed key if not already registered, pins it against automatic node-unmount eviction, and returns that key (`""` for empty bytes).
+- `register(xml: String) -> String` — Registers raw SVG XML text under its content-addressed `mem:svg:...` key (auto-enabling `packages/svg` on first use) and pins it so identical SVGs across screens share one GPU texture per `(px, dpr)`.
+- `svg_node(parent: view::View, xml: view::Live[String], size~: Double = 0.0, width?: Double, height?: Double, tint?: view::Live[Int64], fit~: SvgFit = .Contain, fade~: Bool = false, max_px~: Int = 1024, radius~: Double = 0.0) -> view::View` — Mounts a first-class declarative SVG node directly from raw SVG XML text.
+- `<ui_svg::Svg>` — Pion-JSX first-class SVG component: `<ui_svg::Svg in={parent} xml={svg_xml} size={24.0} tint={color} />` Supports static `xml`/`tint` with zero reactive closures, or reactive `xml_by`/`tint_by` getters (`xml_by`/`tint_by` take precedence when provided, matching `packages/lg`).
+  - Props: `xml~`: `Live[String]`, `xml_by?`: `() -> String`, `size~`: `Double`, `width?`: `Double`, `height?`: `Double`, `tint?`: `Live[Int64]`, `tint_by?`: `() -> Int64`, `fit~`: `SvgFit`, `fade~`: `Bool`, `max_px~`: `Int`, `radius~`: `Double`
+- `<ui_svg::SvgIcon>` — Pion-JSX monochrome template icon convenience component (drop-in ergonomics matching `<lg::Icon>`): `<ui_svg::SvgIcon in={parent} xml={icon_svg} size={24.0} color={ink} />`
+  - Props: `xml~`: `Live[String]`, `xml_by?`: `() -> String`, `size~`: `Double`, `color?`: `Live[Int64]`, `color_by?`: `() -> Int64`, `max_px~`: `Int`
+
+## 3. paint Vector & Surface Primitives (`packages/paint`)
+
+### `paint::Pen` (Canvas2D-style path & transform builder -> `Array[Shape]`)
+- `Pen::new() -> Pen` — Create an empty `Pen` with an identity transform and empty path.
+- `Pen::shapes() -> Array[Shape]` — Return a copy of all committed `Shape` values emitted so far by `fill`, `fill_linear`, and `stroke`.
+- `Pen::save() -> Unit` — Push the current 2×3 affine transform onto the transform stack.
+- `Pen::restore() -> Unit` — Pop the most recently saved 2×3 affine transform.
+- `Pen::translate(dx: Double, dy: Double) -> Unit` — Post-multiply the current transform by a translation `(dx, dy)`.
+- `Pen::scale(sx: Double, sy: Double) -> Unit` — Post-multiply the current transform by a scale `(sx, sy)`.
+- `Pen::rotate(rad: Double) -> Unit` — Post-multiply the current transform by a clockwise rotation of `rad` radians (y-down screen coordinates).
+- `Pen::begin() -> Unit` — Clear the current uncommitted path (all subpaths and the current point).
+- `Pen::move_to(x: Double, y: Double) -> Unit` — Start a new subpath at `(x, y)` transformed by the current matrix.
+- `Pen::line_to(x: Double, y: Double) -> Unit` — Append a straight segment to `(x, y)`.
+- `Pen::quad_to(cx: Double, cy: Double, x: Double, y: Double) -> Unit` — Append a quadratic Bezier curve with control point `(cx, cy)` and end point `(x, y)`, adaptively flattened in canvas space to flatness error `<= 0.30pt` (capped at 256 segments).
+- `Pen::cubic_to(c1x: Double, c1y: Double, c2x: Double, c2y: Double, x: Double, y: Double) -> Unit` — Append a cubic Bezier curve with control points `(c1x, c1y)`, `(c2x, c2y)` and end point `(x, y)`, adaptively flattened in canvas space to flatness error `<= 0.30pt` (capped at 256 segments).
+- `Pen::arc(cx: Double, cy: Double, r: Double, start_rad: Double, end_rad: Double, ccw~: Bool = false) -> Unit` — Append a circular arc centered at `(cx, cy)` with radius `r`, from `start_rad` to `end_rad` (clockwise in y-down coordinates unless `ccw=true`).
+- `Pen::close() -> Unit` — Close the current subpath back to its starting point.
+- `Pen::rect(x: Double, y: Double, w: Double, h: Double) -> Unit` — Append a closed axis-aligned rectangle `(x, y, w, h)` as an independent subpath.
+- `Pen::round_rect(x: Double, y: Double, w: Double, h: Double, r: Double) -> Unit` — Append a closed rounded rectangle `(x, y, w, h)` with corner radius `r` clamped to `[0, min(w, h) / 2]`.
+- `Pen::ellipse(cx: Double, cy: Double, rx: Double, ry: Double) -> Unit` — Append a closed ellipse centered at `(cx, cy)` with radii `(rx, ry)` as an independent subpath.
+- `Pen::circle(cx: Double, cy: Double, r: Double) -> Unit` — Append a closed circle centered at `(cx, cy)` with radius `r` as an independent subpath.
+- `Pen::fill(color: Int64, even_odd~: Bool = false) -> Unit` — Fill the current path with solid `color` (RRGGBBAA), without clearing the current path so a subsequent `stroke` can outline the same geometry.
+- `Pen::fill_linear(x0: Double, y0: Double, x1: Double, y1: Double, stops: Array[(Double, Int64)], even_odd~: Bool = false) -> Unit` — Fill the current path with a linear gradient directed from `(x0, y0)` to `(x1, y1)` in current user coordinates (transformed by the active affine matrix).
+- `Pen::stroke(color: Int64, width~: Double = 1.0) -> Unit` — Stroke the current path with `color` (RRGGBBAA) and logical stroke `width`.
+
+### Shapes, Gradients & Inset Shadows
+- `struct Shape { outlines : Array[(Array[Double], Bool)], fill : Int64, fill_gradient : Option[LinearGradient], even_odd : Bool, stroke : Int64, width : Double }`
+- `struct LinearGradient { angle : Double, from : Int64, to : Int64 }`
+- `struct InsetShadow { dx : Double, dy : Double, blur : Double, spread : Double, color : Int64 }`
+- `shape_of(outlines: Array[(Array[Double], Bool)], fill?: Int64, fill_gradient?: Option[LinearGradient], even_odd?: Bool, stroke?: Int64, width?: Double) -> Shape` — A shape (see `Shape`).
+- `vector_shapes(v: pixels::Vector, w: Double, scale: Double, tint?: Int64) -> Array[Shape]` — The shapes of the picture `v` (an SVG's, an Android vector drawable's paths: @pixels.Vector) drawn `w` wide (its height as its viewport's) at `scale` pixels a point, every colour in `tint`'s when it is given: each path's fill, then its stroke, as its layers say, its curves cut fine enough for those pixels.
+- `dashed_outlines(w: Double, h: Double, r: Double, line: Double) -> Array[(Array[Double], Bool)]` — The dashes of a rounded frame `w` by `h` (its corner `r`) drawn `line` wide (CSS's `dashed`: a dash three of its widths, a gap two, spread to come round evenly), each a run of points along the frame clockwise from its top's start, from its top left: what a stroke `line` wide draws with its middle on the frame.
+- `meniscus_outline(x0: Double, cy: Double, track_h: Double, cx: Double, r: Double, tension: Double) -> Array[(Array[Double], Bool)]` — The outline of a slider's knob drawn into its filled track as one drop of ink held by its surface (`tension`, 0 … 1: how hard it is held): the track from `x0` (its end round), `track_h` thick about the line `cy`, going into the knob's disc about (`cx`, `cy`) of radius `r` by a neck that leaves the track's edges along them and meets the disc along it (a cubic each side, no corner where it leaves or meets), the more held the further back it starts and the higher up the disc it meets.
+- `linear_gradient(from!: Int64, to!: Int64, angle?: Double) -> LinearGradient` — A linear gradient from `from` to `to` (RRGGBBAA) at `angle` degrees (CSS's; 180, top to bottom, by default).
+- `LinearGradient::direction() -> (Double, Double)` — The unit direction of a gradient at `angle` degrees (CSS's), on the screen (y down): 180 is (0, 1).
+- `inset_shadow(color!: Int64, dx?: Double, dy?: Double, blur?: Double, spread?: Double) -> InsetShadow` — An inset shadow (see `InsetShadow`); offsets, blur and spread 0 by default.
+
+## 4. view Core Types & Builder Methods (`packages/view`)
+
+### Core Types & `Room`
+- `enum Edge { Pt(Double) | Share(Double) }`
+- `enum Live[T] { Is(T) | By(() -> T) }`
+- `enum Lies { Start | Middle | End | Between }`
+- `enum Along { Start | Middle | End }`
+- `enum Cursor { Arrow | Hand | IBeam | ResizeX | ResizeY | Grab | Grabbing | Crosshair | NotAllowed | ResizeNWSE | ResizeNESW }`
+- `enum DragIs { Down | Moved | Up | Off }`
+- `struct Drag { kind : DragIs, x : Double, y : Double, at : Double, wx : Double, wy : Double, ox : Double, oy : Double, finger : Int, since : Double, w : Double, h : Double }`
+- `struct Room (opaque)`
+- `Room::width() -> Double`
+- `Room::height() -> Option[Double]`
+- `Room::tall(v: View) -> Double`
+
+### Layout & Sizing
+- `View::box(make: (View) -> Unit, made_for?: String, words_as_said?: Bool) -> View`
+- `View::row(into across: Live[Bool]) -> View`
+- `View::fill() -> View`
+- `View::center() -> View`
+- `View::rigid() -> View`
+- `View::width(into w: Live[Option[Double]]) -> View`
+- `View::width_share(into share: Live[Double]) -> View`
+- `View::height(into h: Live[Option[Double]]) -> View`
+- `View::height_share(into share: Live[Double]) -> View`
+- `View::min_width(into w: Live[Option[Double]], within?: Bool) -> View`
+- `View::min_height(into h: Live[Option[Double]]) -> View`
+- `View::max_width(into w: Live[Option[Double]], within?: Bool) -> View`
+- `View::max_height(into h: Live[Option[Double]]) -> View`
+- `View::aspect(into wide_for_tall: Live[Double]) -> View`
+- `View::grow(into g: Live[Double]) -> View`
+- `View::shrink(into s: Live[Double]) -> View`
+- `View::basis(into b: Live[Option[Double]]) -> View`
+- `View::pad(into p: Live[Double]) -> View`
+- `View::padding(into p: Live[(Double, Double, Double, Double)]) -> View`
+- `View::gap(into g: Live[Double]) -> View`
+- `View::wraps(into lines: Live[Option[Double]], reverse?: Bool) -> View`
+- `View::lies_along(into along: Live[Lies]) -> View`
+- `View::lines_up(into along: Live[Option[Along]]) -> View`
+- `View::fills_across(into on: Live[Bool]) -> View`
+- `View::lined_up(into along: Live[Option[Along]]) -> View`
+- `View::order(into order: Live[Int]) -> View`
+- `View::margin_auto(into sides: Live[(Bool, Bool, Bool, Bool)]) -> View`
+
+### Overlay & Positioning
+- `View::over(into on: Live[Bool], from_top?: Bool, edges?: (Option[Double], Option[Double], Option[Double], Option[Double])) -> View`
+- `View::over_at(into edges: Live[(Option[Double], Option[Double], Option[Double], Option[Double])]) -> View`
+- `View::over_edges(into edges: Live[(Option[Edge], Option[Edge], Option[Edge], Option[Edge])]) -> View`
+- `View::offset(into d: Live[(Double, Double)]) -> View`
+- `View::beside(anchor: NodeId, side?: Side, along?: Along, offset?: Double, padding?: Double, at_pointer?: Bool, width?: BesideWidth, piece?: (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset?: Double, holds_side?: Bool, host?: NodeId, flip?: Bool, while_seen?: Bool, rtl?: Bool) -> View`
+
+### Visuals, Shapes & Clip
+- `View::ground(into ink: Live[Int64]) -> View`
+- `View::gradient(into g: Live[Option[paint::LinearGradient]]) -> View`
+- `View::inset_shadows(into s: Live[Array[paint::InsetShadow]]) -> View`
+- `View::edge(into e: Live[(Double, Int64)]) -> View`
+- `View::radius(into r: Live[Double]) -> View`
+- `View::circular_corners(on: Bool) -> View`
+- `View::shapes(into shapes: Live[Array[paint::Shape]]) -> View`
+- `View::alpha(into a: Live[Double]) -> View`
+- `View::group_alpha(into alpha: Live[Double]) -> View`
+- `View::blur(into radius: Live[Double]) -> View`
+- `View::clip() -> View`
+- `View::cut() -> View`
+- `View::laid_nowhere(into on: Live[Bool]) -> View`
+- `View::cursor(into shape: Live[Option[Cursor]]) -> View`
+
+### Interaction & Scrub
+- `View::on_press(f: () -> Unit) -> View`
+- `View::on_drag(f: (Drag) -> Unit, fingers?: Int, whole?: Bool, captures?: Bool) -> View`
+- `View::on_scrub(f: (Double, Double, DragIs) -> Unit) -> View`
+- `View::on_wheel(f: (Wheel) -> Unit) -> View`
+- `View::on_key(f: (Key) -> Bool) -> View`
+- `View::on_focused_key(f: (Key) -> Bool) -> View`
+
+### Reactivity & Lifecycle
+- `View::show(when: () -> Bool, then: (View) -> Unit, leave?: Double, at_once?: Bool, along_row?: Bool, pop_leave?: Bool, lives_with?: View, contents?: Bool) -> Unit`
+- `View::pick[K : Eq](which: () -> K, make: (View, K) -> Unit, at_once?: Bool, along_row?: Bool, leave?: Double, leave_of?: (K, K) -> Double, keeps?: Bool, keeps_max?: Int, contents?: Bool) -> Unit`
+- `View::each[T : Eq, K : collections::Hash + Eq + collections::MapKey](items: () -> Array[T], key: (T) -> K, row: (View, signals::Signal[T]) -> Unit, leave?: Double, at_once?: Bool, along_row?: Bool, keeps?: () -> Array[K], keeps_holds?: (K) -> Bool, pop_leave?: Bool, contents?: Bool, uncut?: Bool, come_way?: (Double, (Double) -> Double), go_way?: (Double, (Double) -> Double)) -> Unit`
+- `View::by_room(make: (View, Room) -> Unit) -> View`
+- `View::reacts[T : Eq](read: () -> T, f: (T) -> Unit, at_start?: Bool) -> Unit`
+- `View::owns(f: () -> Unit) -> View`
+- `View::memo[T : Eq](f: () -> T, same?: (T, T) -> Bool) -> () -> T`
+
+## 5. signals Core Reactive API (`packages/signals`)
+
+- `struct Ref[T] { phys_id : Int, mut v : T }`
+- `signal[T : Eq](initial: T, same?: (T, T) -> Bool) -> Signal[T]`
+- `signal_ref[T](initial: T) -> Signal[T]`
+- `signal_by[T](initial: T, same!: (T, T) -> Bool) -> Signal[T]`
+- `Signal::get[T]() -> T`
+- `Signal::set[T](value: T) -> Unit`
+- `Signal::update[T](f: (T) -> T) -> Unit`
+- `Signal::untracked[T]() -> T`
+- `Signal::toggle() -> Unit`
+- `Signal::read[T]() -> ReadSignal[T]`
+- `Signal::watched[T]() -> Bool`
+- `ReadSignal::get[T]() -> T`
+- `ReadSignal::untracked[T]() -> T`
+- `ReadSignal::map[T, U : Eq](f: (T) -> U) -> Computed[U]`
+- `computed[T : Eq](getter: (Option[T]) -> T, same?: (T, T) -> Bool) -> Computed[T]`
+- `computed_ref[T](getter: (Option[T]) -> T) -> Computed[T]`
+- `computed_by[T](getter: (Option[T]) -> T, same!: (T, T) -> Bool) -> Computed[T]`
+- `Computed::get[T]() -> T`
+- `Computed::peek[T]() -> Option[T]`
+- `Computed::untracked[T]() -> T`
+- `Computed::read[T]() -> ReadSignal[T]`
+- `Computed::dispose[T]() -> Unit`
+- `memo[K : Eq, V : Eq](input: () -> K, compute: (K) -> V, same_in?: (K, K) -> Bool, same?: (V, V) -> Bool) -> Computed[V]`
+- `memo_by[K, V](input: () -> K, compute: (K) -> V, same_in: (K, K) -> Bool, same_out: (V, V) -> Bool) -> Computed[V]`
+- `derived_signal[T : Eq](getter: (Option[T]) -> T, same?: (T, T) -> Bool) -> DerivedSignal[T]`
+- `optimistic[T : Eq](authority: () -> T, same?: (T, T) -> Bool) -> Optimistic[T]`
+- `action[Res, Err]() -> Action[Res, Err]`
+- `effect(f: () -> Unit) -> () -> Unit`
+- `effect_cleanup(f: () -> () -> Unit) -> () -> Unit`
+- `batch[T](f: () -> T) -> T`
+- `untracked[T](f: () -> T) -> T`
+- `on_cleanup(f: () -> Unit) -> Unit`
+- `ref_new[T](v: T) -> Ref[T]`
+
+## 6. Verified Pion-JSX Recipes (`packages/ui/src/llms_recipes_test.pion`)
+
+### Recipe 1: Reusable `<ui::Canvas>` Vector Scene
+```pion
+///|
+fn draw_waveform_scene(phase : Double, w : Double, h : Double, pen : paint::Pen) -> Unit {
+  let pad = h * 0.14
+  let mid = h * 0.5
+  let amp = h * 0.28
+  // Background card gradient
+  pen.begin()
+  pen.round_rect(0.0, 0.0, w, h, h * 0.12)
+  pen.fill_linear(0.0, 0.0, w, h, [(0.0, 0x0F172AFFL), (1.0, 0x1E293BFFL)])
+  // Smooth cubic waveform scaled to (w, h)
+  pen.begin()
+  pen.move_to(pad, mid)
+  pen.cubic_to(
+    w * 0.28,
+    mid - amp * (0.4 + 0.6 * phase),
+    w * 0.52,
+    mid + amp * (0.4 + 0.6 * phase),
+    w - pad,
+    mid,
+  )
+  pen.stroke(0x38BDF8FFL, width=2.0)
+  // Accent node marker at the active phase
+  let dot_x = pad + (w - 2.0 * pad) * phase
+  let dot_y = mid - amp * 0.35 * (phase - 0.5)
+  pen.begin()
+  pen.circle(dot_x, dot_y, h * 0.08)
+  pen.fill(0xF8FAFCFFL)
+}
+
+///|
+fn mount_waveform_preview(parent : view::View, phase : signals::Signal[Double]) -> Unit {
+  <Col in={parent} fill gap={8.0}>
+    <Canvas
+      fill
+      radius={10.0}
+      draw={fn(w : Double, h : Double, pen : paint::Pen) {
+        draw_waveform_scene(phase.get(), w, h, pen)
+      }}
+    />
+    <Row gap={8.0}>
+      <Canvas
+        width={120.0}
+        height={40.0}
+        radius={6.0}
+        draw={fn(w : Double, h : Double, pen : paint::Pen) {
+          draw_waveform_scene(phase.get(), w, h, pen)
+        }}
+      />
+    </Row>
+  </Col>
+  ()
+}
+```
+
+### Recipe 2: Resize-Invariant Percentage Overlay Playhead & Span
+```pion
+///|
+fn mount_timeline_overlay(
+  parent : view::View,
+  span_start : signals::Signal[Double],
+  span_end : signals::Signal[Double],
+  playhead : signals::Signal[Double],
+) -> Unit {
+  <Box
+    in={parent}
+    fill
+    bg={0x0F172AFFL}
+    radius={8.0}
+    on_scrub={fn(fx : Double, _fy : Double, _kind : view::DragIs) { playhead.set(fx) }}
+  >
+    <Box
+      over_edges_by=>{
+        (
+          Some(view::Edge::Share(span_start.get())),
+          Some(view::Edge::Pt(6.0)),
+          Some(view::Edge::Share(1.0 - span_end.get())),
+          Some(view::Edge::Pt(6.0)),
+        )
+      }
+      bg={0x38BDF844L}
+      radius={4.0}
+    />
+    <Box
+      over_edges_by=>{
+        (Some(view::Edge::Share(playhead.get())), Some(view::Edge::Pt(0.0)), None, Some(view::Edge::Pt(0.0)))
+      }
+      width={2.0}
+      bg={0xF97316FFL}
+    />
+  </Box>
+  ()
+}
+```
+
+### Recipe 3: Before/After Wipe Split with Clip Mask & Scrub
+```pion
+///|
+fn mount_wipe_compare(parent : view::View, split : signals::Signal[Double], w : Double, h : Double) -> Unit {
+  <Box
+    in={parent}
+    width={w}
+    height={h}
+    bg={0x1E293BFFL}
+    on_scrub={fn(fx : Double, _fy : Double, _kind : view::DragIs) { split.set(fx) }}
+  >
+    <Box clip left={.Pt(0.0)} top={.Pt(0.0)} width_share_by=>{split.get()} height_share={1.0}>
+      <Box width={w} height={h} rigid bg={0x2563EBFFL} />
+    </Box>
+    <Box
+      over_edges_by=>{
+        (Some(view::Edge::Share(split.get())), Some(view::Edge::Pt(0.0)), None, Some(view::Edge::Pt(0.0)))
+      }
+      width={2.0}
+      bg={0xF8FAFCFFL}
+    />
+  </Box>
+  ()
+}
+```
+
+---
+Generated from source by `python3 scripts/gen_llms.py`. Verify with `python3 scripts/gen_llms.py --check`.

@@ -1,0 +1,390 @@
+// Verified Pion-JSX primitive recipes embedded into `llms.txt` via `// @recipe <Title>` ... `// @end`.
+// Every recipe below is compiled, formatted, and asserted against `ui::Tester` in CI.
+
+import "paint"
+import "signals"
+import "view"
+
+///|
+fn recipe_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+// @recipe Reusable `<ui::Canvas>` Vector Scene
+///|
+fn draw_waveform_scene(phase : Double, w : Double, h : Double, pen : paint::Pen) -> Unit {
+  let pad = h * 0.14
+  let mid = h * 0.5
+  let amp = h * 0.28
+  // Background card gradient
+  pen.begin()
+  pen.round_rect(0.0, 0.0, w, h, h * 0.12)
+  pen.fill_linear(0.0, 0.0, w, h, [(0.0, 0x0F172AFFL), (1.0, 0x1E293BFFL)])
+  // Smooth cubic waveform scaled to (w, h)
+  pen.begin()
+  pen.move_to(pad, mid)
+  pen.cubic_to(
+    w * 0.28,
+    mid - amp * (0.4 + 0.6 * phase),
+    w * 0.52,
+    mid + amp * (0.4 + 0.6 * phase),
+    w - pad,
+    mid,
+  )
+  pen.stroke(0x38BDF8FFL, width=2.0)
+  // Accent node marker at the active phase
+  let dot_x = pad + (w - 2.0 * pad) * phase
+  let dot_y = mid - amp * 0.35 * (phase - 0.5)
+  pen.begin()
+  pen.circle(dot_x, dot_y, h * 0.08)
+  pen.fill(0xF8FAFCFFL)
+}
+
+///|
+fn mount_waveform_preview(parent : view::View, phase : signals::Signal[Double]) -> Unit {
+  <Col in={parent} fill gap={8.0}>
+    <Canvas
+      fill
+      radius={10.0}
+      draw={fn(w : Double, h : Double, pen : paint::Pen) {
+        draw_waveform_scene(phase.get(), w, h, pen)
+      }}
+    />
+    <Row gap={8.0}>
+      <Canvas
+        width={120.0}
+        height={40.0}
+        radius={6.0}
+        draw={fn(w : Double, h : Double, pen : paint::Pen) {
+          draw_waveform_scene(phase.get(), w, h, pen)
+        }}
+      />
+    </Row>
+  </Col>
+  ()
+}
+// @end
+
+///|
+test "llms_recipes: reusable Canvas vector scene draws shapes and adapts on resize" {
+  let phase = signals::signal(0.25)
+  let main_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let thumb_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) { mount_waveform_preview(root, phase) },
+    w=480.0,
+    h=240.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  debug_assert(t.drawn_shapes().length() >= 6, "both main and thumbnail canvases emit shapes")
+  t.dispose()
+
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      <Col in={root} fill gap={8.0}>
+        <Canvas
+          fill
+          radius={10.0}
+          ref_view={fn(v : view::View) { main_ref.v = Some(v.id()) }}
+          draw={fn(w : Double, h : Double, pen : paint::Pen) {
+            draw_waveform_scene(phase.get(), w, h, pen)
+          }}
+        />
+        <Canvas
+          width={120.0}
+          height={40.0}
+          radius={6.0}
+          ref_view={fn(v : view::View) { thumb_ref.v = Some(v.id()) }}
+          draw={fn(w : Double, h : Double, pen : paint::Pen) {
+            draw_waveform_scene(phase.get(), w, h, pen)
+          }}
+        />
+      </Col>
+    },
+    w=480.0,
+    h=240.0,
+    scale=1.0,
+  )
+  t2.frame(ms=16.0)
+  let shapes_before = t2.drawn_shapes().length()
+  debug_assert(shapes_before >= 6, "main + thumbnail emitted at least 6 shapes")
+  guard view_tree() is Some(tr) && main_ref.v is Some(mid) && thumb_ref.v is Some(tid) else {
+    debug_assert(false, "missing canvas refs")
+    t2.dispose()
+    return
+  }
+  match (tr.drawn_of(mid), tr.drawn_of(tid)) {
+    (Some(md), Some(td)) => {
+      debug_assert(recipe_near(md.w, 480.0, 0.5) && recipe_near(md.h, 192.0, 0.5), "main canvas fills remaining height")
+      debug_assert(recipe_near(td.w, 120.0, 0.5) && recipe_near(td.h, 40.0, 0.5), "thumbnail keeps fixed 120x40")
+    }
+    _ => debug_assert(false, "canvases should be drawn")
+  }
+  t2.resize(640.0, 320.0)
+  t2.frame(ms=16.0)
+  match tr.drawn_of(mid) {
+    Some(md) => debug_assert(recipe_near(md.w, 640.0, 0.5) && recipe_near(md.h, 272.0, 0.5), "main canvas resizes to 640x272")
+    None => debug_assert(false, "main canvas drawn after resize")
+  }
+  phase.set(0.75)
+  t2.frame(ms=16.0)
+  debug_assert(t2.drawn_shapes().length() >= 6, "shapes remain rendered after phase update")
+  t2.dispose()
+}
+
+// @recipe Resize-Invariant Percentage Overlay Playhead & Span
+///|
+fn mount_timeline_overlay(
+  parent : view::View,
+  span_start : signals::Signal[Double],
+  span_end : signals::Signal[Double],
+  playhead : signals::Signal[Double],
+) -> Unit {
+  <Box
+    in={parent}
+    fill
+    bg={0x0F172AFFL}
+    radius={8.0}
+    on_scrub={fn(fx : Double, _fy : Double, _kind : view::DragIs) { playhead.set(fx) }}
+  >
+    <Box
+      over_edges_by=>{
+        (
+          Some(view::Edge::Share(span_start.get())),
+          Some(view::Edge::Pt(6.0)),
+          Some(view::Edge::Share(1.0 - span_end.get())),
+          Some(view::Edge::Pt(6.0)),
+        )
+      }
+      bg={0x38BDF844L}
+      radius={4.0}
+    />
+    <Box
+      over_edges_by=>{
+        (Some(view::Edge::Share(playhead.get())), Some(view::Edge::Pt(0.0)), None, Some(view::Edge::Pt(0.0)))
+      }
+      width={2.0}
+      bg={0xF97316FFL}
+    />
+  </Box>
+  ()
+}
+// @end
+
+///|
+test "llms_recipes: percentage overlay playhead and span stay resize-invariant and scrub cleanly" {
+  let span_start = signals::signal(0.20)
+  let span_end = signals::signal(0.70)
+  let playhead = signals::signal(0.25)
+  let span_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let head_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      <Box
+        in={root}
+        fill
+        bg={0x0F172AFFL}
+        on_scrub={fn(fx : Double, _fy : Double, _kind : view::DragIs) { playhead.set(fx) }}
+      >
+        <Box
+          over_edges_by=>{
+            (
+              Some(view::Edge::Share(span_start.get())),
+              Some(view::Edge::Pt(6.0)),
+              Some(view::Edge::Share(1.0 - span_end.get())),
+              Some(view::Edge::Pt(6.0)),
+            )
+          }
+          bg={0x38BDF844L}
+          ref_view={fn(v : view::View) { span_ref.v = Some(v.id()) }}
+        />
+        <Box
+          over_edges_by=>{
+            (Some(view::Edge::Share(playhead.get())), Some(view::Edge::Pt(0.0)), None, Some(view::Edge::Pt(0.0)))
+          }
+          width={2.0}
+          bg={0xF97316FFL}
+          ref_view={fn(v : view::View) { head_ref.v = Some(v.id()) }}
+        />
+      </Box>
+    },
+    w=400.0,
+    h=80.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+
+  guard view_tree() is Some(tr) && span_ref.v is Some(sid) && head_ref.v is Some(hid) else {
+    debug_assert(false, "missing overlay refs")
+    t.dispose()
+    return
+  }
+
+  // Initial geometry at 400x80: span [80..280] (w=200), playhead x=100
+  match (tr.drawn_of(sid), tr.drawn_of(hid)) {
+    (Some(sd), Some(hd)) => {
+      debug_assert(recipe_near(sd.x, 80.0, 0.5) && recipe_near(sd.w, 200.0, 0.5), "initial span 20%..70% of 400")
+      debug_assert(recipe_near(hd.x, 100.0, 0.5), "initial playhead at 25% of 400")
+    }
+    _ => debug_assert(false, "overlay nodes drawn")
+  }
+
+  // Scrub to 60% (x=240 on 400w)
+  finger(0, 100.0, 40.0)
+  t.frame(ms=16.0)
+  finger(1, 240.0, 40.0)
+  t.frame(ms=16.0)
+  finger(2, 240.0, 40.0)
+  t.frame(ms=16.0)
+  debug_assert(recipe_near(playhead.untracked(), 0.60, 0.01), "on_scrub updated playhead to 0.60")
+  match tr.drawn_of(hid) {
+    Some(hd) => debug_assert(recipe_near(hd.x, 240.0, 0.5), "playhead moved to x=240")
+    None => debug_assert(false, "playhead drawn after scrub")
+  }
+
+  // Resize container 400x80 -> 800x100: percentages scale proportionally
+  t.resize(800.0, 100.0)
+  t.frame(ms=16.0)
+  match (tr.drawn_of(sid), tr.drawn_of(hid)) {
+    (Some(sd), Some(hd)) => {
+      debug_assert(recipe_near(sd.x, 160.0, 0.5) && recipe_near(sd.w, 400.0, 0.5), "resized span 20%..70% of 800")
+      debug_assert(recipe_near(hd.x, 480.0, 0.5), "resized playhead stays at 60% of 800")
+    }
+    _ => debug_assert(false, "overlay nodes drawn after resize")
+  }
+  t.dispose()
+
+  // Also ensure the exact recipe helper compiles and mounts cleanly
+  let t_helper = Tester::tree(
+    fn(root : view::View) { mount_timeline_overlay(root, span_start, span_end, playhead) },
+    w=400.0,
+    h=80.0,
+    scale=1.0,
+  )
+  t_helper.frame(ms=16.0)
+  t_helper.dispose()
+}
+
+// @recipe Before/After Wipe Split with Clip Mask & Scrub
+///|
+fn mount_wipe_compare(parent : view::View, split : signals::Signal[Double], w : Double, h : Double) -> Unit {
+  <Box
+    in={parent}
+    width={w}
+    height={h}
+    bg={0x1E293BFFL}
+    on_scrub={fn(fx : Double, _fy : Double, _kind : view::DragIs) { split.set(fx) }}
+  >
+    <Box clip left={.Pt(0.0)} top={.Pt(0.0)} width_share_by=>{split.get()} height_share={1.0}>
+      <Box width={w} height={h} rigid bg={0x2563EBFFL} />
+    </Box>
+    <Box
+      over_edges_by=>{
+        (Some(view::Edge::Share(split.get())), Some(view::Edge::Pt(0.0)), None, Some(view::Edge::Pt(0.0)))
+      }
+      width={2.0}
+      bg={0xF8FAFCFFL}
+    />
+  </Box>
+  ()
+}
+// @end
+
+///|
+test "llms_recipes: before/after wipe split clips mask without squashing rigid inner layer" {
+  let split = signals::signal(0.30)
+  let mask_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let inner_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let handle_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      <Box
+        in={root}
+        width={400.0}
+        height={200.0}
+        bg={0x1E293BFFL}
+        on_scrub={fn(fx : Double, _fy : Double, _kind : view::DragIs) { split.set(fx) }}
+      >
+        <Box
+          clip
+          left={.Pt(0.0)}
+          top={.Pt(0.0)}
+          width_share_by=>{split.get()}
+          height_share={1.0}
+          ref_view={fn(v : view::View) { mask_ref.v = Some(v.id()) }}
+        >
+          <Box
+            width={400.0}
+            height={200.0}
+            rigid
+            bg={0x2563EBFFL}
+            ref_view={fn(v : view::View) { inner_ref.v = Some(v.id()) }}
+          />
+        </Box>
+        <Box
+          over_edges_by=>{
+            (Some(view::Edge::Share(split.get())), Some(view::Edge::Pt(0.0)), None, Some(view::Edge::Pt(0.0)))
+          }
+          width={2.0}
+          bg={0xF8FAFCFFL}
+          ref_view={fn(v : view::View) { handle_ref.v = Some(v.id()) }}
+        />
+      </Box>
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+
+  guard view_tree() is Some(tr) &&
+  mask_ref.v is Some(mid) &&
+  inner_ref.v is Some(iid) &&
+  handle_ref.v is Some(hid) else {
+    debug_assert(false, "missing wipe refs")
+    t.dispose()
+    return
+  }
+
+  match (tr.drawn_of(mid), tr.drawn_of(iid), tr.drawn_of(hid)) {
+    (Some(md), Some(id), Some(hd)) => {
+      debug_assert(recipe_near(md.w, 120.0, 0.5), "initial mask width is 30% of 400")
+      debug_assert(recipe_near(id.w, 400.0, 0.5), "inner layer stays rigid 400pt wide")
+      debug_assert(recipe_near(hd.x, 120.0, 0.5), "divider handle sits at x=120")
+    }
+    _ => debug_assert(false, "wipe nodes drawn")
+  }
+
+  // Scrub divider to 75% (x=300)
+  finger(0, 120.0, 100.0)
+  t.frame(ms=16.0)
+  finger(1, 300.0, 100.0)
+  t.frame(ms=16.0)
+  finger(2, 300.0, 100.0)
+  t.frame(ms=16.0)
+
+  debug_assert(recipe_near(split.untracked(), 0.75, 0.01), "on_scrub updated split to 0.75")
+  match (tr.drawn_of(mid), tr.drawn_of(iid), tr.drawn_of(hid)) {
+    (Some(md), Some(id), Some(hd)) => {
+      debug_assert(recipe_near(md.w, 300.0, 0.5), "mask width updated to 300pt")
+      debug_assert(recipe_near(id.w, 400.0, 0.5), "inner layer remains unsquashed 400pt")
+      debug_assert(recipe_near(hd.x, 300.0, 0.5), "divider handle moved to x=300")
+    }
+    _ => debug_assert(false, "wipe nodes drawn after scrub")
+  }
+  t.dispose()
+
+  // Also ensure the exact recipe helper compiles and mounts cleanly
+  let t_helper = Tester::tree(
+    fn(root : view::View) { mount_wipe_compare(root, split, 400.0, 200.0) },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t_helper.frame(ms=16.0)
+  t_helper.dispose()
+}
