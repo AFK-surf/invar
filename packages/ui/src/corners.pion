@@ -590,85 +590,85 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       }
     })
   } else {
-  let held = if laid && fresh {
-    tree.laid_held_hosted_fresh()
-  } else if laid {
-    tree.laid_held_hosted()
-  } else {
-    let (h, sc) = tree_drawn_held_scaled(tree, fresh)
-    scales = sc
-    h
-  }
-  // (what each draws as it is drawn, and how big: what the squeeze reads of its words, View::shorter's and its scale)
-  let contents : Array[Option[(view::Content, Double)]] = []
-  let scale_by_at : Array[Double] = []
-  let laid_cache : Array[Option[view::LaidFacts]] = if facts { Array::make(held.length(), Option::None) } else { [] }
-  if facts {
-    tree.each_drawn_scaled(fn(c, _, _, _, s) {
-      let idx = c.id.at
-      while scale_by_at.length() <= idx {
-        scale_by_at.push(-1.0)
-      }
-      scale_by_at[idx] = s
-      if c.words != "" || tree_fields.contains(c.id) {
-        while contents.length() <= idx {
-          contents.push(Option::None)
-        }
-        contents[idx] = Some((c, s))
-      }
-    })
-    tree_nodes_from.v = count
-  }
-  // (each drawn one's node here, and the last of what it holds so far: what follows it among them)
-  for _ in 0..<held.length() {
-    at.push(-1)
-  }
-  let held_alphas : Array[Double] = Array::with_capacity(held.length())
-  let held_ws : Array[Double] = Array::with_capacity(held.length())
-  for _ in 0..<(count + held.length() * 2 + 4) {
-    last_child.push(-1)
-  }
-  for k in 0..<held.length() {
-    let (d, holder, presses) = held[k]
-    held_ids.push(d.id)
-    held_alphas.push(d.alpha)
-    held_ws.push(d.w)
-    let parent = if holder >= 0 { at[holder] } else { -1 }
-    let s = if !laid { scales[k] } else { 1.0 }
-    let (edge_w, edge_c) = d.edge
-    let i = place_box(k, d.id, parent, presses, d.x, d.y, d.w, d.h, d.alpha, s, d.ground, edge_w, edge_c, d.radius, d.corners, d.glass, d.clips)
-    at[k] = i
+    let held = if laid && fresh {
+      tree.laid_held_hosted_fresh()
+    } else if laid {
+      tree.laid_held_hosted()
+    } else {
+      let (h, sc) = tree_drawn_held_scaled(tree, fresh)
+      scales = sc
+      h
+    }
+    // (what each draws as it is drawn, and how big: what the squeeze reads of its words, View::shorter's and its scale)
+    let contents : Array[Option[(view::Content, Double)]] = []
+    let scale_by_at : Array[Double] = []
+    let laid_cache : Array[Option[view::LaidFacts]] = if facts { Array::make(held.length(), Option::None) } else { [] }
     if facts {
-      let n = self.nodes[i]
-      if holder >= 0 && holder < k {
-        self.tree_facts(i, n, d, true, held_ids[holder], held_alphas[holder], held_ws[holder], k, holder, laid_cache, tree)
-      } else if holder >= 0 {
-        let hd = held[holder].0
-        self.tree_facts(i, n, d, true, hd.id, hd.alpha, hd.w, k, holder, laid_cache, tree)
-      } else {
-        self.tree_facts(i, n, d, false, d.id, 0.0, 0.0, k, holder, laid_cache, tree)
-      }
-      if n.kind == kind_editor {
-        self.tree_field_facts(i, d, contents)
-      }
-      if holder >= 0 {
-        let hid = if holder < k { held_ids[holder] } else { held[holder].0.id }
-        if self.tree_scaled(d.id, hid, scale_by_at) {
-          tree_scaled_at.insert(i)
+      tree.each_drawn_scaled(fn(c, _, _, _, s) {
+        let idx = c.id.at
+        while scale_by_at.length() <= idx {
+          scale_by_at.push(-1.0)
+        }
+        scale_by_at[idx] = s
+        if c.words != "" || tree_fields.contains(c.id) {
+          while contents.length() <= idx {
+            contents.push(Option::None)
+          }
+          contents[idx] = Some((c, s))
+        }
+      })
+      tree_nodes_from.v = count
+    }
+    // (each drawn one's node here, and the last of what it holds so far: what follows it among them)
+    for _ in 0..<held.length() {
+      at.push(-1)
+    }
+    let held_alphas : Array[Double] = Array::with_capacity(held.length())
+    let held_ws : Array[Double] = Array::with_capacity(held.length())
+    for _ in 0..<(count + held.length() * 2 + 4) {
+      last_child.push(-1)
+    }
+    for k in 0..<held.length() {
+      let (d, holder, presses) = held[k]
+      held_ids.push(d.id)
+      held_alphas.push(d.alpha)
+      held_ws.push(d.w)
+      let parent = if holder >= 0 { at[holder] } else { -1 }
+      let s = if !laid { scales[k] } else { 1.0 }
+      let (edge_w, edge_c) = d.edge
+      let i = place_box(k, d.id, parent, presses, d.x, d.y, d.w, d.h, d.alpha, s, d.ground, edge_w, edge_c, d.radius, d.corners, d.glass, d.clips)
+      at[k] = i
+      if facts {
+        let n = self.nodes[i]
+        if holder >= 0 && holder < k {
+          self.tree_facts(i, n, d, true, held_ids[holder], held_alphas[holder], held_ws[holder], k, holder, laid_cache, tree)
+        } else if holder >= 0 {
+          let hd = held[holder].0
+          self.tree_facts(i, n, d, true, hd.id, hd.alpha, hd.w, k, holder, laid_cache, tree)
+        } else {
+          self.tree_facts(i, n, d, false, d.id, 0.0, 0.0, k, holder, laid_cache, tree)
+        }
+        if n.kind == kind_editor {
+          self.tree_field_facts(i, d, contents)
+        }
+        if holder >= 0 {
+          let hid = if holder < k { held_ids[holder] } else { held[holder].0.id }
+          if self.tree_scaled(d.id, hid, scale_by_at) {
+            tree_scaled_at.insert(i)
+          }
         }
       }
-    }
-    if d.words != "" {
-      let w = place_words(i, d.id, d.x, d.y, d.words, d.words_look, d.words_breaks, d.ink)
-      if facts {
-        self.tree_words_facts(w, d, laid_cache[k], contents, tree)
+      if d.words != "" {
+        let w = place_words(i, d.id, d.x, d.y, d.words, d.words_look, d.words_breaks, d.ink)
+        if facts {
+          self.tree_words_facts(w, d, laid_cache[k], contents, tree)
+        }
+      }
+      // (an old view drawn here: its box held by this node)
+      if d.hosted {
+        place_hosted(i, d.id)
       }
     }
-    // (an old view drawn here: its box held by this node)
-    if d.hosted {
-      place_hosted(i, d.id)
-    }
-  }
   }
   // (what the old views hold where it is drawn, as big, as the window draws it: Ctx::with_old_drawn; laid out, where
   // their nodes are laid out, as the tree's: each old view's carried back from where it is drawn, Ctx::moved_carries)
@@ -846,7 +846,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
     let p = ct.node
     // a row pressed whole whose ground shows only under the hand or the focus, drawn square, standing in from both
     // sides of the rounded container it is in: a square patch in a round thing, though far from its corners (the
- // user, 2026-11-13: hover, a preset dialog's lit square inside its column
+    // user, 2026-11-13: hover, a preset dialog's lit square inside its column
     // rounded only the small panels' rows). One across its container, flush with its sides (a sheet's row, a card's),
     // takes its shape from it and is none.
     if !ct.window && b.pressed_row() && b.lit_ground() && b.corner() < 0.5 {
@@ -859,7 +859,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
     if c.corner_exempt(i, p, c.container_most(ct), ct.ground, pictures) {
       // (what scrolls up and down in it, a list's card or row, scrolls past its top and foot, but not past its sides:
       // as wide as most of it, standing in from both alike, it passes its corners as it scrolls, concentric with them
- // there: a card 16 in a panel's 42 round by 26, not 31 in with a 26; the user, 2026-11-03, )
+      // there: a card 16 in a panel's 42 round by 26, not 31 in with a 26; the user, 2026-11-03, )
       match c.scrolled_side_fault(i, ct) {
         Some(f) => out.push(f)
         Option::None => ()
@@ -909,7 +909,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       let reach = if round { dmin(ra, c.container_room(ct)) } else { ra }
       // (by the window's corner, anything beside its arc counts as in it too: as near one edge as the corner is round,
       // and the other not past the arc by as much as the theme lets anything stand from an edge, as a bar's last
- // capsule 6 under the window's top and 16 in from its side; the user, 2026-10-30, 's )
+      // capsule 6 under the window's top and 16 in from its side; the user, 2026-10-30, 's )
       let beside = ct.window &&
       (round || (b.id != 0 && b.hit)) &&
       !c.half_of(i, p) &&
@@ -981,7 +981,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       // none of the theme's ranges makes it concentric there (Theme::corner_fit: the container too square for it, or
       // too round, a window's corner among them): it stands as it would alone, and the rule asks nothing more of it
       // by the window's corner, nothing that is not concentric with it: no button beside an arc it does not follow
- // : a round key there a block following it, a long
+      // : a round key there a block following it, a long
       // capsule past its arc (@sf.window_corner_past). (A
       // button, or what is round, smaller than half the window: a panel too square to follow a square window's corner
       // stands as alone, below)
@@ -1020,7 +1020,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       // nor a smooth one standing in it (not flush with it) whose own corner is rounder than any it could have
       // concentric there (a card's 26 in a window's 16, 10 in: 8): the corner too square for the shape it has, it stands
       // as it is, alone. Following it would square all of it, or that one corner alone, its corners then not alike,
- // which only a design says 
+      // which only a design says
       if !round && !in_step && dmin(dx, dy) / u >= c.fit_near() - 0.5 && paint::concentric(ra / u, c.fit_near()) < rb / u - 0.5 {
         continue
       }
@@ -1040,7 +1040,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       // as square in a round corner) where some place in them would: it stands where that is (Ctx::fit_place). A card
       // as big as half its container each way may be rounder than the ladder's most, following a container that is
       // (a page alone in a panel whose corner is the screen's or the system's round its action: the user, 2026-10-28:
- // 4 ); a smaller thing so round reads as a blob
+      // 4 ); a smaller thing so round reads as a blob
       if !round && even && in_step && !c.corner_fits(rb / u) && !(c.corner_fits_least(rb / u) && c.half_of(i, p)) &&
       c.fit_there(ra / u, rb / u, round, room=room_a / u) {
         let place = c.fit_place(ra / u, dx / u) * u
@@ -1210,10 +1210,11 @@ fn Ctx::holds_unfollowing(self : Ctx, holds : collections::OrderedMap[Int, Array
     Some(list) => {
       let b = self.nodes[i]
       let cap = dmin(rb, dmin(b.fw, b.fh) / 2.0)
-      collections::arr_iter(list).any(fn(h) {
+      for h in list {
         let uh = if h.2 > 0.0 { h.2 } else { 1.0 }
-        h.0 == k && self.too_square(cap / uh, h.1 / uh)
-      })
+        if h.0 == k && self.too_square(cap / uh, h.1 / uh) { return true }
+      }
+      false
     }
     Option::None => false
   }
@@ -1341,7 +1342,8 @@ fn ladder_for(runs : Array[Array[Double]], ra : Double) -> Option[Array[Double]]
 ///|
 /// Whether corner `r` is one of the ladder's (within half a pixel).
 fn on_ladder(ladder : Array[Double], r : Double) -> Bool {
-  arr_any(ladder, fn(x) { (x - r).abs() <= 0.5 })
+  for x in ladder { if (x - r).abs() <= 0.5 { return true } }
+  false
 }
 
 ///|
@@ -1358,10 +1360,10 @@ fn ladder_hug(ladder : Array[Double]) -> Double {
 /// How far in from a corner of `ra` (one of the ladder's) a smooth box stands to be round by the next of the ladder's,
 /// said for a fault.
 fn ladder_in(ladder : Array[Double], ra : Double) -> String {
-  match collections::arr_iter(ladder).find_first(fn(x) { x < ra - 0.5 }) {
-    Some(next) => "the next, \{next.to_string()}, \{(ra - next).to_string()} in"
-    None => "none in from it"
+  for next in ladder {
+    if next < ra - 0.5 { return "the next, \{next.to_string()}, \{(ra - next).to_string()} in" }
   }
+  "none in from it"
 }
 
 ///|
@@ -1466,13 +1468,27 @@ fn unhung(n : Node, near : Array[(String, Double)], hung : Array[(Double, Double
   if !any {
     return near
   }
-  let has = fn(name : String) { collections::arr_iter(near).any(fn(s) { s.0 == name }) }
+  let mut left = false
+  let mut right = false
+  let mut top = false
+  let mut bottom = false
+  for s in near {
+    match s.0 {
+      "left" => left = true
+      "right" => right = true
+      "top" => top = true
+      "bottom" => bottom = true
+      _ => ()
+    }
+  }
   let live : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   let gone : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   for k in 0..<4 {
     let sx = if corner_left(k) { "left" } else { "right" }
     let sy = if k < 2 { "top" } else { "bottom" }
-    if has(sx) && has(sy) {
+    let has_x = if corner_left(k) { left } else { right }
+    let has_y = if k < 2 { top } else { bottom }
+    if has_x && has_y {
       if on[k] {
         gone.insert(sx)
         gone.insert(sy)
@@ -1482,7 +1498,11 @@ fn unhung(n : Node, near : Array[(String, Double)], hung : Array[(Double, Double
       }
     }
   }
-  collections::arr_filter(near, fn(s) { !gone.contains(s.0) || live.contains(s.0) })
+  let kept : Array[(String, Double)] = []
+  for s in near {
+    if !gone.contains(s.0) || live.contains(s.0) { kept.push(s) }
+  }
+  kept
 }
 
 ///|
@@ -1580,10 +1600,11 @@ fn Ctx::scroll_still(self : Ctx, q : Int, st : Sideways) -> Bool {
   let inner = if st.box == q {
     st.inner
   } else {
-    match collections::arr_iter(st.others).find_first(fn(bi) { bi.0 == q }) {
-      Some(bi) => bi.1
-      None => -1
+    let mut found = -1
+    for bi in st.others {
+      if bi.0 == q { found = bi.1; break }
     }
+    found
   }
   if inner < 0 || inner >= self.count {
     return false
@@ -1907,12 +1928,14 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : collections::OrderedMa
   // row of a list in it scrolls past its top and foot, so what it is near is the sides it lies between; a card of a
   // strip scrolled sideways, past its sides, so what it is near is its top and foot)
   let (up_down, across) = self.scrolls_between(i, p)
-  let near = unhung(n, collections::arr_filter(sides, fn(s) {
-    s.1 >= -inner_even &&
+  let candidates : Array[(String, Double)] = Array::with_capacity(4)
+  for s in sides {
+    if s.1 >= -inner_even &&
     s.1 < ra - radius_hair &&
     !(up_down && (s.0 == "top" || s.0 == "bottom")) &&
-    !(across && (s.0 == "left" || s.0 == "right"))
-  }), hung, ra)
+    !(across && (s.0 == "left" || s.0 == "right")) { candidates.push(s) }
+  }
+  let edges = unhung(n, candidates, hung, ra)
   // (a corner of it cut off by the container's corner: its two edges at different distances, the container cutting
   // what it holds with a rounded corner and its own corner wholly outside that curve (cut_round_at, as corner_faults
   // leaves it); what shows there is the container's corner, not its own, as where it reaches past an edge. An edge
@@ -1945,19 +1968,18 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : collections::OrderedMa
     let end = sides[if k < 2 { 1 } else { 3 }].1
     side >= -inner_even && side < rk - radius_hair && end >= -inner_even && end < rk - radius_hair
   }
-  let nearest = collections::arr_fold(near, 1.0e30, fn(m, s) { dmin(m, s.1) })
+  let mut nearest = 1.0e30
+  for s in edges { nearest = dmin(nearest, s.1) }
   let dropped = FixedArray::make(4, false)
-  let near = collections::arr_filter(near, fn(s) {
+  let near : Array[(String, Double)] = Array::with_capacity(edges.length())
+  for s in edges {
     let (k1, k2) = edge_corners(s.0)
     let only_cut = (cut[k1] || !in_corner(k1)) && (cut[k2] || !in_corner(k2)) && (cut[k1] || cut[k2])
     if s.1 > nearest + inner_even && only_cut {
       dropped[k1] = dropped[k1] || cut[k1]
       dropped[k2] = dropped[k2] || cut[k2]
-      false
-    } else {
-      true
-    }
-  })
+    } else { near.push(s) }
+  }
   if near.is_empty() {
     match own {
       Some(r) => n.set_radii(r)
@@ -1967,8 +1989,12 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : collections::OrderedMa
     return
   }
   let d = near[0].1
-  if arr_any(near, fn(s) { (s.1 - d).abs() > inner_even }) {
-    let said = collections::arr_map(near, fn(s) { "\{s.0} \{s.1.to_string()}" }).join(", ")
+  let mut uneven = false
+  for s in near { if (s.1 - d).abs() > inner_even { uneven = true; break } }
+  if uneven {
+    let parts : Array[String] = Array::with_capacity(near.length())
+    for s in near { parts.push("\{s.0} \{s.1.to_string()}") }
+    let said = parts.join(", ")
     self.inner_faults.push("\{self.named(i)}: radius=Inner, at different distances from the edges of \{self.named(p)} (corner \{ra.to_string()}): \{said}",)
     match own {
       Some(r) => n.set_radii(r)
@@ -2470,21 +2496,23 @@ fn Ctx::lies_in_bare(self : Ctx, i : Int, p : Int) -> Bool {
 /// nodes are laid out, as the tree's nodes are (Tree::laid_origin): carried back from where it is drawn by what carries
 /// it there (Ctx::moved_carries, as the frame is laid out: Ctx::moved_now); put back after.
 fn Ctx::with_old_laid[T](self : Ctx, count : Int, f : () -> T) -> T {
-  let shift = fn(i : Int, dx : Double, dy : Double) {
-    let dx_cap = dx; let dy_cap = dy; let self_cap = self; ()
-
-    ctx_with_old_laid_go(dx_cap, dy_cap, self_cap, i)
+  let carried : Array[(Int, Double, Double)] = []
+  if !old_boxes.is_empty() {
+    for slot in 0..<old_boxes.slot_len() {
+      guard old_boxes.slot_live(slot) else { continue }
+      let b = old_boxes.slot_val(slot)
+      if b < count && self.nodes[b].moved_carries {
+        carried.push((b, self.nodes[b].moved_x, self.nodes[b].moved_y))
+      }
+    }
   }
 
-  let carried = collections::arr_map(collections::arr_filter(old_boxes
-    .values(), fn(b) { b < count && self.nodes[b].moved_carries }), fn(b) { (b, self.nodes[b].moved_x, self.nodes[b].moved_y) })
-
   for c in carried {
-    shift(c.0, -c.1, -c.2)
+    ctx_with_old_laid_go(-c.1, -c.2, self, c.0)
   }
   let out = f()
   for c in carried {
-    shift(c.0, c.1, c.2)
+    ctx_with_old_laid_go(c.1, c.2, self, c.0)
   }
   out
 }
@@ -2530,7 +2558,7 @@ fn Ctx::scrolled_side_fault(self : Ctx, i : Int, ct : Container) -> Option[Strin
   }
   let half = dmin(b.fw, b.fh) / 2.0
   // (what scrolls at its ends alone: scrolled to its top, its top corners; to its foot, its foot corners. Passing a
- // corner in between, as anything scrolled does, is no place it stands: the user, 2026-11-03, )
+  // corner in between, as anything scrolled does, is no place it stands: the user, 2026-11-03, )
   let (at_top, at_end) = self.scrolled_at_ends(i, p)
   let sides = [b.x - a.x, a.x + a.fw - (b.x + b.fw)]
   let ends = [b.y - a.y, a.y + a.fh - (b.y + b.fh)]

@@ -66,10 +66,11 @@ fn EditorState::look_shown(self : EditorState) -> (String, Array[(Int, Int, Int6
     return (o, spans)
   }
   let at = self.caret
-  let moved = collections::arr_map(spans, fn(r) {
+  let moved : Array[(Int, Int, Int64)] = Array::with_capacity(spans.length())
+  for r in spans {
     let (a, b, k) = r
-    (if a >= at { a + ml } else { a }, if b > at { b + ml } else { b }, k)
-  })
+    moved.push((if a >= at { a + ml } else { a }, if b > at { b + ml } else { b }, k))
+  }
   (sub(o, 0, at) + self.marked + sub(o, at, utf16::len(o)), moved)
 }
 
@@ -86,7 +87,11 @@ fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
     return set
   }
   let at = self.caret
-  collections::arr_map(set, fn(s) { { let base_1 : WordsSet = s; WordsSet::{ from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to }, weight: base_1.weight, style: base_1.style, color: base_1.color, ground: base_1.ground, strike: base_1.strike, leads: base_1.leads } } })
+  let moved : Array[WordsSet] = Array::with_capacity(set.length())
+  for s in set {
+    moved.push(WordsSet::{ ..s, from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to } })
+  }
+  moved
 }
 
 ///|
@@ -1649,9 +1654,9 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   st.max_length = max_length
   st.enter_sends = enter_sends.unwrap_or(enter_sends_by(max_lines, ime_action))
   st.command_sends = command_sends
-  st.on_submit = collections::opt_map(on_submit, fn(f) { self.in_said_scope_1(f) })
-  st.on_change = collections::opt_map(on_change, fn(f) { self.in_said_scope_1(f) })
-  st.on_edit = collections::opt_map(on_edit, fn(f) { self.in_said_scope_1(f) })
+  st.on_submit = match on_submit { Some(f) => Some(self.in_said_scope_1(f)), None => None }
+  st.on_change = match on_change { Some(f) => Some(self.in_said_scope_1(f)), None => None }
+  st.on_edit = match on_edit { Some(f) => Some(self.in_said_scope_1(f)), None => None }
   st.on_copy = on_copy
   st.leaves = leaves
   st.ime_action = ime_action
@@ -3756,8 +3761,11 @@ pub fn Ctx::editor_focused(self : Ctx, key : String) -> Bool {
 pub fn Ctx::blur(self : Ctx) -> Unit {
   let had = self.focus != 0
   self.focus_moved(0)
-  for k in collections::ordered_map_keys_iter(self.layer_return).collect() {
-    self.layer_return.set(k, 0)
+  if !self.layer_return.is_empty() {
+    for slot in 0..<self.layer_return.slot_len() {
+      guard self.layer_return.slot_live(slot) else { continue }
+      self.layer_return.set(self.layer_return.slot_key(slot), 0)
+    }
   }
   // (the window's tree's layers too: none of them gives it back as it goes, view_layers_focus; nor keeps what asks for
   // it under one just opened as what it gives back, view_focus_kept_for)
@@ -4192,7 +4200,10 @@ fn Ctx::sync_text_menu(self : Ctx) -> Unit {
   // (the words of the app's own items where it offers some, a line each: told before the menu, picked_menu)
   let own = match want {
     Some((_, _, _, _, can)) if (can & hostapi::text_menu_own_item) != 0 =>
-    collections::arr_map(picked_menu_own(), fn(i) { i.0 }).join("\n")
+    { let items = picked_menu_own()
+      let names : Array[String] = Array::with_capacity(items.length())
+      for item in items { names.push(item.0) }
+      names.join("\n") }
     _ => ""
   }
   let menu_epoch = match field_want {
