@@ -1,0 +1,132 @@
+import "collections"
+
+fn bulk_check(ok : Bool, label : String) -> Unit {
+  if !ok {
+    panic(label)
+  }
+}
+
+fn bulk_run(items : Array[(Int, Int)], anchor : Option[Int], bulk : Bool) -> (Array[Int], Array[Option[Int]], Array[Int]) {
+  let list : KeyedList[Int, Int] = keyed_list(same=fn(a : Int, b : Int) -> Bool { a / 10 == b / 10 })
+  list.put(1, 10)
+  list.put(2, 20)
+  let runs = [0, 0, 0, 0, 0, 0]
+  let stops : Array[() -> Unit] = []
+  stops.push(effect(fn() -> Unit {
+    list.keys()
+    runs[0] += 1
+  }))
+  for i in 1..<6 {
+    let k = i
+    stops.push(effect(fn() -> Unit {
+      list.get(k)
+      runs[k] += 1
+    }))
+  }
+  let previous = list.peek_keys()
+  if bulk {
+    list.put_many(items, before=anchor)
+  } else {
+    batch(fn() -> Unit {
+      for item in items {
+        let (k, v) = item
+        list.put(k, v, before=anchor)
+      }
+    })
+  }
+  for stop in stops {
+    stop()
+  }
+  let values : Array[Option[Int]] = []
+  for k in 1..<6 {
+    values.push(list.get(k))
+  }
+  bulk_check(previous == [1, 2], "old snapshot remains intact")
+  if list.count() == 2 {
+    bulk_check(physical_equal(previous, list.keys()) && runs[0] == 1, "no order copy or notification")
+  }
+  (list.keys(), values, runs)
+}
+
+fn bulk_compare(items : Array[(Int, Int)], anchor : Option[Int]) -> Unit {
+  let (keys, values, runs) = bulk_run(items, anchor, true)
+  let (expected, stored, counts) = bulk_run(items, anchor, false)
+  bulk_check(keys == expected, "order matches batched put")
+  bulk_check(values == stored, "stored values match batched put")
+  bulk_check(runs == counts, "order and per-key effects match batched put")
+}
+
+test "put_many matches sequential puts in a batch" {
+  let page = [(3, 30), (4, 40), (5, 50)]
+  bulk_compare(page, Some(1))
+  bulk_compare(page, Some(2))
+  bulk_compare(page, None)
+  bulk_compare(page, Some(9))
+  bulk_compare(page, Some(3))
+  bulk_compare(page, Some(4))
+  bulk_compare([], None)
+  bulk_compare([(1, 11), (2, 30), (2, 20)], Some(1))
+  bulk_compare([(3, 30), (1, 40), (3, 31), (1, 10), (4, 40), (3, 50)], Some(3))
+}
+
+test "reset retains each old key at most once and drops only absent keys" {
+  let list : KeyedList[Int, Int] = keyed_list(same=fn(a : Int, b : Int) -> Bool { a == b })
+  let vals : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for k in 1..<6 {
+    vals.set(k, k)
+  }
+  list.reset([2, 3], vals)
+  let runs = [0, 0, 0]
+  let order = effect(fn() -> Unit { list.keys(); runs[0] += 1 })
+  let kept = effect(fn() -> Unit { list.get(2); runs[1] += 1 })
+  let dropped = effect(fn() -> Unit { list.get(3); runs[2] += 1 })
+  list.reset([1, 2, 3], vals)
+  bulk_check(list.keys() == [1, 2, 3], "prepend")
+  list.reset([1, 2, 3, 4], vals)
+  bulk_check(list.keys() == [1, 2, 3, 4], "append")
+  list.reset([4, 3, 2, 1], vals)
+  bulk_check(list.keys() == [4, 3, 2, 1] && runs == [4, 1, 1], "only order changed")
+  vals.set(2, 22)
+  list.reset([5, 5, 2, 2, 9, 1, 4], vals)
+  bulk_check(list.keys() == [5, 2, 1, 4] && list.get(3).is_none(), "deduplicate and drop")
+  bulk_check(list.get(2) == Some(22) && runs == [5, 2, 2], "changed and removed keys notify")
+  order()
+  kept()
+  dropped()
+}
+
+test "reset respects forced updates and prunes unwatched missing keys above threshold" {
+  let list : KeyedList[Int, Int] = keyed_list(same=fn(_a : Int, _b : Int) -> Bool { false })
+  let vals : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  vals.set(0, 1)
+  list.reset([0], vals)
+  let runs = [0]
+  let stop = effect(fn() -> Unit { list.get(0); runs[0] += 1 })
+  let missing = effect(fn() -> Unit { list.get(1); () })
+  for k in 2..<64 {
+    list.get(k)
+  }
+  list.reset([0, 0], vals)
+  bulk_check(list.said.length() == 64 && runs[0] == 2, "threshold preserves cached signals")
+  list.get(64)
+  list.reset([0], vals)
+  bulk_check(list.said.length() == 2 && list.said.contains(1) && runs[0] == 3, "keep watched keys")
+  stop()
+  missing()
+}
+
+test "single key order edits handle the head and empty list" {
+  let list : KeyedList[Int, Int] = keyed_list()
+  bulk_check(list.index_of(1) == -1, "empty")
+  list.put(2, 2)
+  list.put(1, 1, before=Some(2))
+  bulk_check(list.index_of(1) == 0 && list.index_of(2) == 1, "insert at head")
+  list.move_before(2, before=Some(1))
+  bulk_check(list.keys() == [2, 1], "move to head")
+  list.move_before(2)
+  list.drop(1)
+  list.drop(1)
+  bulk_check(list.keys() == [2], "drop head once")
+  list.drop(2)
+  bulk_check(list.keys().is_empty(), "drop last")
+}
