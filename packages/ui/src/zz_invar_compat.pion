@@ -2526,6 +2526,13 @@ fn Ctx::blur_patch_bbox(
     while i < self.ninst {
       let b = i * inst_size
       let k = (self.inst[b + 5].to_double() + 0.5).to_int()
+      // Tree painting keeps layers flat. If a header reaches us, the slots it reserves
+      // can still hold unmoved instances from an earlier draw. None are live geometry.
+      if k == 13 {
+        let n = (self.inst[b + 14].to_double() + 0.5).to_int()
+        i += if n > 0 { n } else { 1 }
+        continue
+      }
       if k != 12 {
         let ix = self.inst[b].to_double()
         let iy = self.inst[b + 1].to_double()
