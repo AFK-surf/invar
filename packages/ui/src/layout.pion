@@ -291,43 +291,13 @@ fn Node::one_line_least_w(self : Node) -> Double {
 }
 
 ///|
-/// Whether lines ending at `line_end` (clusters, whose first code units are `cu`) were broken where the width ran out,
-/// not only at the words' own new lines.
-fn soft_wrapped_at(line_end : Array[Int], cu : Array[Int]) -> Bool {
-  for l in 0..<(line_end.length() - 1) {
-    let e = line_end[l]
-    if e <= 0 || e > cu.length() || !is_nl(cu[e - 1]) {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// Whether `tl`'s lines were broken where the width ran out, not only at the words' own new lines.
-fn soft_wrapped(tl : TextLayout) -> Bool {
-  // (one line kept in no array, TextLayout::single, or one in arrays: none broken)
-  let lines = tl.lines.line_start.length()
-  if lines <= 1 {
-    return false
-  }
-  let s = tl.shaped
-  let n = s.count()
-  for l in 0..<(lines - 1) {
-    let e = tl.line_end_of(l)
-    if e <= 0 || e > n || !is_nl(s.cu_at(e - 1)) {
-      return true
-    }
-  }
-  false
-}
-
-///|
 /// The content size of a leaf for the flex engine.
 fn leaf_size(n : Node, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> (Double, Double) {
   let max_w = if wm == .Undefined { 1.0e9 } else { w }
-  // words broken onto more lines than their own take all the width they may (Compose's Text: a paragraph wrapped is
-  // as wide as its constraint, not its widest line), as a message's bubble is
+  // words, wrapped or not, are as wide as their widest line in what they may take (SwiftUI's Text, UIKit's UILabel
+  // sizeThatFits): a message's bubble hugs its lines, no room left after the longest; laid out again in that width
+  // they break where they did (each line fits it, the word after each did not fit the wider one; layout_text's 0.01);
+  // never wider than that, though one thing kept whole on a line (an inline drawing, a cluster) is wider: it is cut
   if n.kind == kind_text {
     let tl = n.text_layout(max_w)
     // (on one line wider than it may be, said a shorter way: as wide as that is)
@@ -337,13 +307,13 @@ fn leaf_size(n : Node, w : Double, wm : flex::MeasureMode, h : Double, hm : flex
       tl
     }
     view_words_first_told(tl)
-    (if wm == .Exactly || (wm == .AtMost && n.wrap && tl.lines.line_start.length() > 1 && soft_wrapped(tl)) { w } else { tl.w }, tl.h)
+    (if wm == .Exactly { w } else if wm == .AtMost && n.wrap { dmin(tl.w, w) } else { tl.w }, tl.h)
   } else if n.kind == kind_rich {
     // (on one line, as wide as it is, as Ctx::text's words: cut, where it is, as it is placed narrower)
     match n.rich_layout(if n.wrap { max_w } else { 1.0e9 }) {
       Some(rl) => {
         view_runs_first_told(rl)
-        (if wm == .Exactly || (wm == .AtMost && n.wrap && soft_wrapped_at(rl.line_end, rl.cu)) { w } else { rl.w }, rl.h)
+        (if wm == .Exactly { w } else if wm == .AtMost && n.wrap { dmin(rl.w, w) } else { rl.w }, rl.h)
       }
       Option::None => (0.0, 0.0)
     }

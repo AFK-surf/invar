@@ -1,0 +1,207 @@
+// Words wrapped in a width they may take (AtMost: a message's bubble, a tooltip, a popover) are as wide as their widest
+// line, not the width they were offered (SwiftUI's Text, UIKit's UILabel sizeThatFits): no room left after the longest
+// line. Laid out again in that width (as they are drawn) they break where they did, so never come out a line taller.
+// What is told how wide it is (Exactly, fills_across, grow) still takes all of it. Over the fake host.
+// Every check goes through `wta_check` (`halt::saying`), so they run in both debug and `--release`.
+
+///|
+fn wta_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("wrap_tight_at_most_test: " + msg)
+  }
+}
+
+///|
+let wta_long : String = "The quick brown fox jumps over the lazy dog while the bubble keeps only as wide as its lines"
+
+///|
+let wta_cjk : String = "第一行中文内容比较长需要折行显示在气泡里面看看右侧是否还会留下一大片空白"
+
+///|
+/// Words measured as the tree measures them in `width` (AtMost), then laid out again in what that gave (as they are
+/// drawn) and in a hair less (float drift of a parent's padding added and taken off): the same height each time.
+fn wta_words_same_lines(words : String, look : view::WordsLook, width : Double, label : String) -> (Double, Double) {
+  let (w, h) = view_words_measure_set(words, look, false, width, 1.0)
+  let (w2, h2) = view_words_measure_set(words, look, false, w, 1.0)
+  wta_check(h2 == h, "\{label}: laid out again in its own width \{w} it is \{h2} high, measured \{h} in \{width}")
+  wta_check(w2 == w, "\{label}: laid out again in its own width \{w} it is \{w2} wide")
+  let (_, h3) = view_words_measure_set(words, look, false, w - 0.009, 1.0)
+  wta_check(h3 == h, "\{label}: in \{w - 0.009} (a hair under its width) it is \{h3} high, measured \{h}")
+  (w, h)
+}
+
+///|
+test "words wrapped in a width they may take are as wide as their widest line, and break where they did in it" {
+  Tester::new(fn(_c : Ctx) { () }, w=600.0, h=600.0)
+  let look = view::words_plain
+  for words in [wta_long, wta_cjk, wta_long + " " + wta_cjk] {
+    let (one_w, one_h) = view_words_measure_set(words, look, false, -1.0, 1.0)
+    let (w, h) = wta_words_same_lines(words, look, 300.0, words)
+    wta_check(h > one_h, "\{words}: wrapped in 300 (\{h} high, one line \{one_h})")
+    wta_check(w <= 300.0 && w < one_w, "\{words}: \{w} wide in 300, \{one_w} on one line")
+    // (its widest line's, what layout_words gives: not the 300 it may take)
+    let tl = layout_words(words, look.size, look.weight, 300.0, true, balance=false, line=look.line, spacing=0.0, style=0)
+    wta_check(tl.line_count() > 1 && w == tl.w, "\{words}: \{w} wide, its widest line \{tl.w}")
+  }
+  // a short line is as wide as it is, as it was
+  let (w, h) = view_words_measure_set("Hi", look, false, 300.0, 1.0)
+  let (ow, oh) = view_words_measure_set("Hi", look, false, -1.0, 1.0)
+  wta_check(w == ow && h == oh, "one short line: \{w} x \{h}, unbounded \{ow} x \{oh}")
+}
+
+///|
+test "balanced, cut after their last line, ending in blanks or broken in a long word: as wide as their widest line" {
+  Tester::new(fn(_c : Ctx) { () }, w=600.0, h=600.0)
+  let plain = view::words_plain
+  // (balanced: the width balance chose, its lines as wide as that)
+  wta_words_same_lines(wta_long, view::WordsLook::{ ..plain, balance: true }, 300.0, "balanced") |> ignore
+  // (cut after their second line, with an ellipsis: no wider than that line, laid again cut the same)
+  let (cw, ch) = wta_words_same_lines(wta_long + " " + wta_long, view::WordsLook::{ ..plain, max_lines: 2 }, 300.0, "max_lines 2")
+  wta_check(ch == plain.line * 2.0 && cw <= 300.0, "max_lines 2: \{cw} x \{ch}")
+  // (blanks at a line's end hang past it: not counted in its width, nor do they break it again)
+  let (bw, _) = wta_words_same_lines("trailing blanks here   and more words after them   ", plain, 120.0, "trailing blanks")
+  wta_check(bw <= 120.0, "trailing blanks: \{bw} in 120")
+  // (a word longer than the width: broken in it where it must, as wide as what it is broken into)
+  let url = "https://example.com/a/very/long/path/that/never/fits/on/one/line/at/all?query=1"
+  let (uw, _) = wta_words_same_lines("see " + url + " for more", plain, 160.0, "long url")
+  let tl = layout_words("see " + url + " for more", plain.size, plain.weight, 160.0, true, balance=false, line=plain.line, spacing=0.0, style=0)
+  wta_check(uw == tl.w, "long url: \{uw}, its widest line \{tl.w} (wider than 160 where a cluster alone is)")
+}
+
+///|
+test "words in pieces with a capsule kept whole are as wide as their widest line, and break where they did in it" {
+  Tester::new(fn(_c : Ctx) { () }, w=600.0, h=600.0)
+  let ground = Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+  let mark = text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
+  let runs = [
+    text::plain("第一行中文内容比较长需要折行，"),
+    text::span("", drawing=Some(mark), bg=0x224488FFL, ground=ground),
+    text::span("一个不可拆的胶囊", bg=0x224488FFL, ground=ground),
+    text::plain(" 然后是中文尾句。"),
+  ]
+  let look = view::words_plain
+  let (one_w, one_h) = view_runs_measure(runs, look, view::runs_plain, -1.0, 1.0)
+  for width in [200.0, 260.0, 300.0] {
+    let (w, h) = view_runs_measure(runs, look, view::runs_plain, width, 1.0)
+    wta_check(h > one_h && w <= width && w < one_w, "in \{width}: \{w} x \{h}, one line \{one_w} x \{one_h}")
+    let r = view_rich(runs, look, view::runs_plain, 1.0, false)
+    wta_check(w == layout_rich(r, width).w, "in \{width}: \{w}, its widest line \{layout_rich(r, width).w}")
+    let (w2, h2) = view_runs_measure(runs, look, view::runs_plain, w, 1.0)
+    wta_check(w2 == w && h2 == h, "in \{width}: laid out again in \{w}: \{w2} x \{h2}, was \{w} x \{h}")
+    let (_, h3) = view_runs_measure(runs, look, view::runs_plain, w - 0.009, 1.0)
+    wta_check(h3 == h, "in \{width}: in \{w - 0.009}: \{h3} high, was \{h}")
+  }
+}
+
+///|
+fn wta_find(t : Tester, text : String) -> Laid {
+  for b in t.boxes() {
+    if b.text == text {
+      return b
+    }
+  }
+  halt::saying("wrap_tight_at_most_test: no box of words " + text)
+}
+
+///|
+test "a window's tree: words wrapped hug their lines; filling across, grown, or centred filling, they take the width" {
+  let got : Array[view::View] = []
+  let _t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(300.0).lines_up(Some(view::Along::End))
+      // (a bubble: as wide as its words, at most the column's)
+      got.push(col.box(fn(b : view::View) { b.words(wta_long) |> ignore }))
+      // (told to fill across: the column's width, as before)
+      got.push(col.box(fn(b : view::View) { b.words(wta_cjk) |> ignore }).fills_across(true))
+      // (centred and filling across: its lines centred in the column's width)
+      got.push(col.box(fn(b : view::View) { b.words(wta_long + " centred").words_centered(true) |> ignore }).fills_across(true))
+    })
+    |> ignore
+    // (in a row, grown: all the room left in it)
+    root.box(fn(row : view::View) {
+      row.row(true).width(300.0)
+      got.push(row.box(fn(b : view::View) { b.words(wta_long + " grown") |> ignore }).grow(1.0))
+    })
+    |> ignore
+  }, w=600.0, h=800.0)
+  let (_, _, hw, hh) = got[0].rect()
+  let (mw, mh) = view_words_measure_set(wta_long, view::words_plain, false, 300.0, 1.0)
+  wta_check(hw < 300.0 && (hw - mw).abs() < 1.0e-9 && hh == mh, "bubble words: \{hw} x \{hh}, measured \{mw} x \{mh}")
+  // (drawn in the width they are laid in: the same lines)
+  let (_, dh) = view_words_measure_set(wta_long, view::words_plain, false, hw, 1.0)
+  wta_check(dh == hh, "bubble words drawn in \{hw}: \{dh} high, laid \{hh}")
+  for i in 1..<4 {
+    let (_, _, w, _) = got[i].rect()
+    wta_check(w == 300.0, "filling, centred filling or grown (\{i}): \{w} wide")
+  }
+}
+
+///|
+test "an old view's words wrapped in a column lined up at its start hug their lines; stretched, they take its width" {
+  let t = Tester::new(fn(c : Ctx) {
+    c.column(w=Px(300.0), align=AStart, fn() { c.text(wta_long, wrap=true) |> ignore }) |> ignore
+    c.column(w=Px(300.0), align=AStretch, fn() { c.text(wta_cjk, wrap=true) |> ignore }) |> ignore
+  }, w=600.0, h=600.0)
+  let hug = wta_find(t, wta_long)
+  wta_check(hug.w < 300.0 && hug.h > 30.0, "start: \{hug.w} x \{hug.h}")
+  let filled = wta_find(t, wta_cjk)
+  wta_check(filled.w == 300.0, "stretched: \{filled.w}")
+}
+
+///|
+test "at sizes and scales that give fractional widths, words laid out again in their widest line break where they did" {
+  Tester::new(fn(_c : Ctx) { () }, w=600.0, h=600.0)
+  let mut fractional = 0
+  for size in [13.7, 15.0, 17.3] {
+    for scale in [1.0, 1.5, 2.0, 3.0] {
+      let look = view::WordsLook::{ ..view::words_plain, size: size, line: size * 1.4 }
+      for words in [wta_long, wta_cjk] {
+        let (w, h) = view_words_measure_set(words, look, false, 300.0, scale)
+        if w != w.floor() {
+          fractional = fractional + 1
+        }
+        for again in [w, w - 0.009, w + 0.3] {
+          let (_, h2) = view_words_measure_set(words, look, false, again, scale)
+          wta_check(h2 == h, "size \{size} scale \{scale}: \{w} wide \{h} high; in \{again} \{h2} high")
+        }
+      }
+    }
+  }
+  wta_check(fractional > 0, "some widths fractional (\{fractional})")
+}
+
+///|
+test "a drawing or one cluster wider than the width: wrapped words no wider than it, drawn on the lines measured" {
+  Tester::new(fn(_c : Ctx) { () }, w=600.0, h=600.0)
+  let look = view::words_plain
+  // (an inline drawing ten ems wide, kept whole on its line, among words in a 60pt column)
+  let mark = text::InlineDrawing::{ width: 10.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
+  let runs = [text::plain("a b c d e f g h i j k l m n o p"), text::span("", drawing=Some(mark)), text::plain(" ab cd ef gh ij kl mn op")]
+  let r = view_rich(runs, look, view::runs_plain, 1.0, false)
+  wta_check(layout_rich(r, 60.0).w > 60.0, "the drawing's line \{layout_rich(r, 60.0).w} is wider than 60")
+  let (w, h) = view_runs_measure(runs, look, view::runs_plain, 60.0, 1.0)
+  wta_check(w == 60.0, "in pieces with a wide drawing: \{w} wide in 60")
+  let (w2, h2) = view_runs_measure(runs, look, view::runs_plain, w, 1.0)
+  wta_check(w2 == w && h2 == h, "laid out again in \{w}: \{w2} x \{h2}, was \{w} x \{h}")
+  // (in a window's tree, a bubble lined up at the column's end: inside the column, as high as it is drawn)
+  let got : Array[view::View] = []
+  let _t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(60.0).lines_up(Some(view::Along::End))
+      got.push(col.box(fn(b : view::View) { b.words_runs(runs) |> ignore }))
+      got.push(col.box(fn(b : view::View) { b.words("一二三") |> ignore }))
+    })
+    |> ignore
+  }, w=600.0, h=600.0)
+  let (x, _, bw, bh) = got[0].rect()
+  wta_check(x >= 0.0 && bw == 60.0 && bh == h, "bubble with a wide drawing at \{x}: \{bw} x \{bh}, measured \{h}")
+  // (one cluster wider than the width: words broken a cluster a line, no wider than it)
+  let narrow = 8.0
+  let (cw, ch) = view_words_measure_set("一二三", look, false, narrow, 1.0)
+  let (one_w, _) = view_words_measure_set("一", look, false, -1.0, 1.0)
+  wta_check(one_w > narrow && cw == narrow, "one cluster \{one_w} wide in \{narrow}: \{cw}")
+  let (_, ch2) = view_words_measure_set("一二三", look, false, cw, 1.0)
+  wta_check(ch2 == ch, "clusters laid out again in \{cw}: \{ch2} high, was \{ch}")
+  let (cx, _, cbw, _) = got[1].rect()
+  wta_check(cx >= 0.0 && cbw <= 60.0, "short words in the 60pt column at \{cx}: \{cbw}")
+}
