@@ -26135,10 +26135,29 @@ fn Tree::hits_bump(self : Tree, covers~ : Bool = true) -> Unit {
 /// out, a glide, a Way read as it goes): what is under it worked out again then, a moment of the timeline, once for each
 /// moment, whatever frames are drawn; where another said ends later, at that one instead (once all of it is at rest).
 pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
+  ignore(self.hand_at_end_off(at))
+}
+
+///|
+/// Tree::hand_at_end's, and what calls it off: a way stopped before its end (a fling a finger catches, a scroll
+/// stopped on its way) neither waits for that end nor has a frame drawn for it there. An end said by more than one way
+/// at the same moment is waited for till each has called its own off (each calls off once); nothing to call off where
+/// it is no end at all.
+pub fn Tree::hand_at_end_off(self : Tree, at : Double) -> () -> Unit {
   // (told late of a tree let go of, by what outlives it (a scroll, a way): nothing waited for, nothing kept)
-  guard !self.gone else { return }
-  if !(at > self.logic) || !(at > self.hand_ends_done) || at == Double::from_bits(0x7ff0000000000000L) || collections::ordered_set_contains_mapkey(self.hand_ends, at) {
-    return
+  guard !self.gone else { return fn() { } }
+  if !(at > self.logic) || !(at > self.hand_ends_done) || at == Double::from_bits(0x7ff0000000000000L) {
+    return fn() { }
+  }
+  // (said already by another way ending then: waited for as long as any still says it, each calling off its own)
+  if collections::ordered_set_contains_mapkey(self.hand_ends, at) {
+    for e in self.perf_aux().hand_ends_said {
+      if e.0 == at {
+        e.1.v = e.1.v + 1
+        return self.hand_end_call_off(at, e.1, e.2)
+      }
+    }
+    return fn() { }
   }
   self.hand_ends.insert(at)
   self.hand_ends_add(at)
@@ -26147,6 +26166,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
     at: at,
     f: fn() {
       self.hand_ends.remove(at)
+      self.hand_ends_said_drop(at)
       let rem_max = self.hand_ends_remove(at)
       if at > self.hand_ends_done {
         self.hand_ends_done = at
@@ -26169,6 +26189,37 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
   }, self.told))
   self.told = self.told + 1
   self.marked()
+  let says = signals::ref_new(1)
+  self.perf_aux().hand_ends_said.push((at, says, live))
+  self.hand_end_call_off(at, says, live)
+}
+
+///|
+/// What calls off one saying of the end at `at` (Tree::hand_at_end_off's), once: the end let go as none says it.
+fn Tree::hand_end_call_off(self : Tree, at : Double, says : signals::Ref[Int], live : signals::Ref[Bool]) -> () -> Unit {
+  let mine = signals::ref_new(true)
+  fn() {
+    if mine.v && live.v && !self.gone {
+      mine.v = false
+      says.v = says.v - 1
+      if says.v <= 0 {
+        live.v = false
+        self.unschedule(live)
+        self.hand_ends.remove(at)
+        ignore(self.hand_ends_remove(at))
+        self.hand_ends_said_drop(at)
+      }
+    }
+  }
+}
+
+///|
+/// The end at `at` no longer said (Tree::hand_at_end_off's): come or called off.
+fn Tree::hand_ends_said_drop(self : Tree, at : Double) -> Unit {
+  let said = self.perf_aux().hand_ends_said
+  if !said.is_empty() {
+    collections::arr_retain(said, fn(e) { e.0 != at })
+  }
 }
 
 ///|

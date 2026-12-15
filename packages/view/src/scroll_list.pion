@@ -675,8 +675,9 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
   guard signals::untracked(fn() { self.rest_now() }) is Some(rest) else { return }
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   ignore(t)
-  v.tree.hand_at_end(rest)
-  self.settle_off.v = v.at_moment(rest, fn() {
+  // (its rest waited for and called off with its settling: stopped on its way, no frame drawn at that rest)
+  let hand_off = v.tree.hand_at_end_off(rest)
+  let settle_at = v.at_moment(rest, fn() {
     self.settle_off.v = fn() { }
     let flung = self.fling.untracked()
     let notch = self.notch.untracked()
@@ -695,6 +696,10 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
     }
     self.tuck_met(self.x.untracked())
   })
+  self.settle_off.v = fn() {
+    settle_at()
+    hand_off()
+  }
 }
 
 ///|

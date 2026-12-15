@@ -1608,9 +1608,10 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   self.fake.set_wanted(false)
   self.fake.non_clock_requested = false
   self.fake.clock_frame_wanted = false
-  if self.fake.wake >= 0.0 && self.fake.wake <= at + due_hair {
-    self.fake.wake = -1.0
-  }
+  // (the wake the app told before let go as a frame begins, as Apple's, Android's and the web's hosts let theirs go
+  // (mac_app.m, ios_wake.h, MBView.java, host.js): the frame's own end tells it again where it still waits; a moment
+  // called off since is waited for no more)
+  self.fake.wake = -1.0
   // a scripted run's `resize`
   match tester_size.v {
     Some((w, h)) => {
