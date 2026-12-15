@@ -4686,7 +4686,7 @@ def _cmd_audit_body(
 
     # E002: 4-backend renderer lockstep + Windows manifest sources + baked shaders
     renderers = [
-        ("packages/host/native/apple_render.m", False),
+        ("packages/host/native/apple_metal_core.h", False),
         ("packages/host/native/gles_render.h", False),
         ("packages/host/native/win_render.cpp", False),
         ("web/host.js", True),
