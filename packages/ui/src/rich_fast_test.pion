@@ -185,12 +185,15 @@ test "rich_fast: rich_prep's metrics asked once are line_metrics + set_line bit 
                 for trim in [false, true] {
                   for size in [15.0, 17.3] {
                     let base = Rich::{ ..rft_rich([]), size: size, line: line, trim: trim, faces: f, cjk_override: ov.0, code_cjk_override: ov.1 }
-                    let tag = "comp=\{cf}/\{cs}/\{cw} web=\{web} px=\{whole} faces=\{f} line=\{line} trim=\{trim} size=\{size} scale=\{scale}"
+                    // (said only of a case that fails: every case passing builds none of it)
+                    let tag = fn() { "comp=\{cf}/\{cs}/\{cw} web=\{web} px=\{whole} faces=\{f} line=\{line} trim=\{trim} size=\{size} scale=\{scale}" }
                     for sr in singles {
                       let r = Rich::{ ..base, runs: [sr] }
                       let want = rft_ref_prep(r)
                       let got = rft_prep_numbers(rich_prep(r), true)
-                      rft_check(rft_same_bits(got, want), tag + " run=\{utf16::debug_quote(sr.text)}: " + rft_show(got) + "vs " + rft_show(want))
+                      if !rft_same_bits(got, want) {
+                        rft_check(false, tag() + " run=\{utf16::debug_quote(sr.text)}: " + rft_show(got) + "vs " + rft_show(want))
+                      }
                       // (the same face as the paragraph's: what rich_prep worked out taken as it is)
                       if r.run_size(sr) == size && r.run_weight(sr) == 400 {
                         reused = reused + 1
@@ -201,7 +204,9 @@ test "rich_fast: rich_prep's metrics asked once are line_metrics + set_line bit 
                       let r = Rich::{ ..base, runs: runs }
                       let want = rft_ref_prep(r)
                       let got = rft_prep_numbers(rich_prep(r), false)
-                      rft_check(rft_same_bits(got, want), tag + " runs=\{runs.length()}: " + rft_show(got) + "vs " + rft_show(want))
+                      if !rft_same_bits(got, want) {
+                        rft_check(false, tag() + " runs=\{runs.length()}: " + rft_show(got) + "vs " + rft_show(want))
+                      }
                       cases = cases + 1
                     }
                   }

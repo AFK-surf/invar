@@ -39,6 +39,95 @@ fn wu_whole(x : Double, y : Double) -> Bool {
 }
 
 ///|
+/// Where wu_whole's walk puts each node that could be under a point, kept for a sweep of points over one tree laid out
+/// as it is: its id, its box and its seen bounds (what the walk reads of where it is drawn). Walked again where the tree is
+/// another, where what it places moved (Tree::sel_geometry_rev: its places, laid out, order, lent scopes, runs' geometry),
+/// where it did any other work since (a binding run: an opacity, which sel_geometry_rev leaves to the paint) or the clock
+/// moved (what a column scrolls is drawn off by it); walked whole at each point while the tree says its places are not
+/// still (an order due, a flight, a reveal not begun) or particles fly. Whether it takes the point (Tree::allows: a modal layer over it, as its host says now) and whose picker
+/// it is lent are asked of the tree at each point, as the walk asks them: wu_whole at every point, the walk taken once.
+struct WuSnap {
+  mut built : Bool
+  mut tree_id : Int
+  mut geometry : (Int, Int, Int, Int, Int, Int, Int, Bool)
+  mut key : Array[Int]
+  mut clock : Double
+  mut boxes : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Double, Double)]
+  mut asked : Int
+}
+
+///|
+fn WuSnap::new() -> WuSnap {
+  WuSnap::{ built: false, tree_id: -1, geometry: (0, 0, 0, 0, 0, 0, 0, false), key: [], clock: 0.0, boxes: [], asked: 0 }
+}
+
+///|
+fn wu_work_key(tree : view::Tree) -> Array[Int] {
+  let w = tree.work()
+  [w.made, w.let_go, w.laid, w.measured, w.composed, w.changes, w.orders, w.structure, w.passes, w.settles, w.bindings_run, w.computes]
+}
+
+///|
+/// wu_whole(x, y), where each node is drawn read once for the tree as it stands (WuSnap).
+fn WuSnap::whole(self : WuSnap, x : Double, y : Double) -> Bool {
+  guard pointing() is Pointing::Mouse && view_app.v is Some(tree) else { return false }
+  tree.laid_as_now()
+  // (where the tree says what is drawn where may move by itself: an order due, a flight, a reveal not begun, particles
+  // flying; Tree::sel_geometry_rev's last)
+  let geometry = tree.sel_geometry_rev()
+  let found = if !geometry.7 || tree.has_particle_flights() {
+    self.built = false
+    self.boxes = []
+    wu_whole(x, y)
+  } else {
+    let key = wu_work_key(tree)
+    let clock = h_now()
+    if !self.built || self.tree_id != tree.phys_id() || self.geometry != geometry || self.key != key || self.clock != clock {
+      self.built = true
+      self.tree_id = tree.phys_id()
+      self.geometry = geometry
+      self.key = key
+      self.clock = clock
+      self.boxes = []
+      tree.each_drawn_scaled(fn(c, cx, cy, a, s) {
+        if c.runs.is_empty() || a <= 0.0 {
+          return
+        }
+        let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
+        self.boxes.push((c.id, cx, cy, cx + c.w * s, cy + c.h * s, bx0, by0, bx1, by1))
+      })
+    }
+    let mut hit = false
+    for b in self.boxes {
+      // (passed over as the walk passes it over: the same comparisons, NaN alike)
+      if x < b.1 || y < b.2 || x >= b.3 || y >= b.4 || x < b.5 || y < b.6 || x >= b.7 || y >= b.8 {
+        continue
+      }
+      if !tree.allows(b.0) {
+        continue
+      }
+      match tree.view_of(b.0) {
+        Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
+          hit = true
+          break
+        }
+        _ => ()
+      }
+    }
+    hit
+  }
+  // (and the walk itself at the first point and every 61st after: what is kept finds what it finds)
+  if self.asked % 61 == 0 {
+    let walked = wu_whole(x, y)
+    if walked != found {
+      wu_check(false, "the whole walk kept once says \{found} at (\{x}, \{y}), walked again \{walked}")
+    }
+  }
+  self.asked = self.asked + 1
+  found
+}
+
+///|
 /// The nodes tree_sels finds walking every node, none passed over, in the order it finds them (its own test of each,
 /// what it reads of each not made).
 fn wu_sels_whole() -> Array[view::NodeId] {
@@ -76,13 +165,16 @@ fn wu_sels_whole() -> Array[view::NodeId] {
 /// and what tree_sels finds the same nodes in the same order: how many points are over words picked.
 fn wu_same_everywhere(label : String, w : Double, h : Double, step : Double) -> Int {
   let mut hits = 0
+  let snap = WuSnap::new()
   let mut y = 0.5
   while y < h {
     let mut x = 0.5
     while x < w {
-      let whole = wu_whole(x, y)
+      let whole = snap.whole(x, y)
       let pruned = tree_words_under(x, y)
-      wu_check(whole == pruned, "\{label}: at (\{x}, \{y}) the whole walk says \{whole}, the pruned one \{pruned}")
+      if whole != pruned {
+        wu_check(false, "\{label}: at (\{x}, \{y}) the whole walk says \{whole}, the pruned one \{pruned}")
+      }
       if whole {
         hits = hits + 1
       }
@@ -109,13 +201,16 @@ fn wu_same_on_rows(label : String, top : Double, rows : Int, few~ : Bool = false
   let dys = if few { [10.0, 27.0] } else { [3.0, 10.0, 16.0, 27.0] }
   let xs = if few { [14.0, 70.0, 112.0, 478.0] } else { [2.0, 8.0, 14.0, 40.0, 70.0, 104.0, 112.0, 214.0, 420.0, 478.0] }
   let mut hits = 0
+  let snap = WuSnap::new()
   for r in 0..<rows {
     for dy in dys {
       for x in xs {
         let y = top + r.to_double() * 30.0 + dy
-        let whole = wu_whole(x, y)
+        let whole = snap.whole(x, y)
         let pruned = tree_words_under(x, y)
-        wu_check(whole == pruned, "\{label}: at (\{x}, \{y}) the whole walk says \{whole}, the pruned one \{pruned}")
+        if whole != pruned {
+          wu_check(false, "\{label}: at (\{x}, \{y}) the whole walk says \{whole}, the pruned one \{pruned}")
+        }
         if whole {
           hits = hits + 1
         }
@@ -445,7 +540,7 @@ test "words_under: words on a flight's way found as the whole walk finds them, n
             // (a card, its end of the flight staying in the list, nothing of the list picked)
             row.box(fn(card : view::View) {
               card.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0))).bg(0xCC3333FFL)
-                .shared(view::Live::Is("card \{idx}"), linear, stays=true)
+              .shared(view::Live::Is("card \{idx}"), linear, stays=true)
               wu_text(card, "card \{idx}", 110.0)
             })
             |> ignore
@@ -458,8 +553,8 @@ test "words_under: words on a flight's way found as the whole walk finds them, n
       // (what opens from it over everything, its words picked)
       root.show(fn() { open.get() }, fn(v : view::View) {
         v.over(view::Live::Is(true)).offset(view::Live::Is((40.0 + k.to_double() * 10.0, 40.0 + k.to_double() * 20.0)))
-          .width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(60.0))).bg(0xCC3333FFL)
-          .shared(view::Live::Is("card \{k}"), linear, with_stays=true, route=route)
+        .width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(60.0))).bg(0xCC3333FFL)
+        .shared(view::Live::Is("card \{k}"), linear, with_stays=true, route=route)
         words_picked(v)
         wu_text(v, "card \{k} opened, its words picked", 220.0)
       })
@@ -492,5 +587,97 @@ test "words_under: words on a flight's way found as the whole walk finds them, n
   t.frame(ms=1000.0)
   let landed = wu_same_everywhere("landed", 400.0, 300.0, 4.0)
   wu_check(landed > 0, "words found landed")
+  t.dispose()
+}
+
+test "words_under: the walk kept once asks each point whether a node takes it and whose picker it is, as the whole walk does" {
+  let held = signals::ref_new(-2)
+  let pick_box : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(a : view::View) {
+      a.height(view::Live::Is(Some(60.0))).width(view::Live::Is(Some(220.0)))
+      words_picked(a)
+      pick_box.v = Some(a)
+      wu_text(a, "scope words", 120.0)
+    })
+    |> ignore
+  }, w=300.0, h=100.0)
+  t.draw()
+  guard view_app.v is Some(tree) else { panic("a window's tree") }
+  // (what hosts it says where its modal layer is as it is asked: nothing of the tree's work moves as it changes)
+  tree.held_under_by(fn() { held.v })
+  // (a point over the words, as the whole walk finds it)
+  let mut at : Option[(Double, Double)] = None
+  let mut y = 0.5
+  while y < 100.0 && at is None {
+    let mut x = 0.5
+    while x < 300.0 && at is None {
+      if wu_whole(x, y) {
+        at = Some((x, y))
+      }
+      x = x + 2.0
+    }
+    y = y + 2.0
+  }
+  guard at is Some((x, y)) else { panic("words found by the whole walk") }
+  let snap = WuSnap::new()
+  let same = fn(label : String, want : Bool) {
+    let kept = snap.whole(x, y)
+    let walked = wu_whole(x, y)
+    wu_check(kept == walked, "\{label}: kept \{kept}, walked \{walked}")
+    wu_check(walked == want, "\{label}: the whole walk says \{walked}")
+  }
+  same("at first", true)
+  same("asked again", true)
+  let key = wu_work_key(tree)
+  // (a modal layer said over everything, as asked: the node takes no point, nothing kept says otherwise)
+  held.v = 1000000
+  same("under a layer", false)
+  held.v = -2
+  same("out from under it", true)
+  wu_check(wu_work_key(tree) == key, "no work of the tree's as its host said it")
+  // (its picker lent another's, then the words' own again)
+  guard pick_box.v is Some(a) else { panic("the scope") }
+  a.lends(view::runs_picker, fn(_v : view::View) { view::Live::Is((0, 0)) }) |> ignore
+  same("another picker", false)
+  a.lends(view::runs_picker, words_picker) |> ignore
+  same("its own picker again", true)
+  t.dispose()
+}
+
+test "words_under: the walk kept once walks again as the tree's pixel grid moves what it places, as the whole walk does" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(a : view::View) {
+      a.height(view::Live::Is(Some(40.0))).width(view::Live::Is(Some(200.0)))
+      words_picked(a)
+      a.box(fn(w : view::View) {
+        w
+        .drawn_off(view::Live::Is((0.4, 0.0)))
+        .width(view::Live::Is(Some(120.0)))
+        .words_runs(wu_runs("words drawn a little off"), ink=0x333333FFL, look=view::WordsLook::of(13.0, line=18.0))
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=300.0, h=100.0)
+  t.draw()
+  guard view_app.v is Some(tree) else { panic("a window's tree") }
+  let snap = WuSnap::new()
+  let same = fn(label : String) -> Bool {
+    let kept = snap.whole(0.25, 5.0)
+    let walked = wu_whole(0.25, 5.0)
+    wu_check(kept == walked, "\{label}: kept \{kept}, walked \{walked}")
+    walked
+  }
+  tree.set_pixel_grid(1.0)
+  let on_whole = same("on whole pixels")
+  same("on whole pixels, asked again") |> ignore
+  // (its places on half pixels: nothing of its work, its clock or its order moves, only where it places what it draws)
+  tree.set_pixel_grid(2.0)
+  let on_half = same("on half pixels")
+  wu_check(on_whole != on_half, "the grid moves the words' edge past the point (\{on_whole}, then \{on_half})")
+  tree.set_pixel_grid(1.0)
+  wu_check(same("on whole pixels again") == on_whole, "back on whole pixels")
   t.dispose()
 }

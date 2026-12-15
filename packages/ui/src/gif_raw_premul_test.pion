@@ -165,12 +165,12 @@ fn assert_binary_alpha_premul(f : FixedArray[Byte], label : String) -> Unit {
   let mut p = 0
   while p < f.length() {
     let a = f[p + 3]
-    debug_assert(a == 0.to_byte() || a == 255.to_byte(), "\{label}: non-binary alpha at \{p}")
-    if a == 0.to_byte() {
-      debug_assert(
-        f[p] == 0.to_byte() && f[p + 1] == 0.to_byte() && f[p + 2] == 0.to_byte(),
-        "\{label}: non-zero rgb with alpha 0 at \{p}",
-      )
+    // (the message built only for a pixel that fails: one per pixel otherwise)
+    if !(a == 0.to_byte() || a == 255.to_byte()) {
+      debug_assert(false, "\{label}: non-binary alpha at \{p}")
+    }
+    if a == 0.to_byte() && !(f[p] == 0.to_byte() && f[p + 1] == 0.to_byte() && f[p + 2] == 0.to_byte()) {
+      debug_assert(false, "\{label}: non-zero rgb with alpha 0 at \{p}")
     }
     p = p + 4
   }

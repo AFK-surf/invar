@@ -1,7 +1,8 @@
 import "utf16"
 
-// The reader style_css.pion had before it read bytes in place (each step re-measuring the text through utf16::, and
-// each name a new String): kept here word for word as the oracle its tests hold the byte reader to, Ok and Err alike.
+// The reader style_css.pion had before it read bytes in place (each name a new String): kept here as the oracle its
+// tests hold the byte reader to, Ok and Err alike, what it accepts and every error it says (position and text) as it
+// said them; its text's UTF-16 units read once (RefCss's u), not re-measured through utf16:: at each step as it was.
 
 ///|
 enum RefCssError {
@@ -15,7 +16,8 @@ fn ref_css_read(text : String) -> Result[Style, String] {
 
 ///|
 fn ref_css_parse(text : String) -> Result[Style, RefCssError] { Ok({
-  let r : RefCss = RefCss::{ s: text, i: 0, depth: 0 }
+  let units = utf16::utf16_units(text)
+  let r : RefCss = RefCss::{ s: text, u: units, n: units.length(), i: 0, depth: 0 }
   let st : RefCssStates = RefCssStates::{
     narrow: Option::None,
     dark: Option::None,
@@ -42,6 +44,9 @@ fn ref_css_parse(text : String) -> Result[Style, RefCssError] { Ok({
 /// The text being read and how far.
 struct RefCss {
   s : String
+  // (its UTF-16 code units and how many, read once: what peek reads at each step)
+  u : Array[Int]
+  n : Int
   mut i : Int
   mut depth : Int
 }
@@ -66,8 +71,8 @@ fn RefCss::fail[T](self : RefCss, what : String) -> Result[T, RefCssError] {
 ///|
 /// The character it is at; NUL past the end.
 fn RefCss::peek(self : RefCss) -> Char {
-  if self.i < utf16::len(self.s) {
-    utf16::code_unit_at(self.s, self.i).to_int().unsafe_to_char()
+  if self.i < self.n {
+    self.u[self.i].unsafe_to_char()
   } else {
     '\u{0}'
   }
@@ -75,7 +80,7 @@ fn RefCss::peek(self : RefCss) -> Char {
 
 ///|
 fn RefCss::space(self : RefCss) -> Unit {
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     match self.peek() {
       ' ' | '\n' | '\t' => self.i += 1
       _ => break
@@ -88,7 +93,7 @@ fn RefCss::space(self : RefCss) -> Unit {
 fn RefCss::name(self : RefCss) -> Result[String, RefCssError] { Ok({
   self.space()
   let a = self.i
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     match self.peek() {
       ranged_1 if (ranged_1 >= 'a' && ranged_1 <= 'z') || (ranged_1 >= 'A' && ranged_1 <= 'Z') || (ranged_1 >= '0' && ranged_1 <= '9') || (ranged_1 == '_') => self.i += 1
       _ => break
@@ -156,7 +161,7 @@ fn RefCss::num(self : RefCss) -> Result[Double, RefCssError] { Ok({
   let mut e = 0
   let mut digits = false
   let mut point = false
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     let c = self.peek()
     match c {
       ranged_2 if (ranged_2 >= '0' && ranged_2 <= '9') => {
@@ -218,16 +223,16 @@ fn RefCss::int64(self : RefCss) -> Result[Int64, RefCssError] { Ok({
     self.i += 1
   }
   let hex = self.peek() == '0' &&
-  self.i + 1 < utf16::len(self.s) &&
-  (utf16::code_unit_at(self.s, self.i + 1).to_int() == 'x'.to_int() ||
-    utf16::code_unit_at(self.s, self.i + 1).to_int() == 'X'.to_int())
+  self.i + 1 < self.n &&
+  (self.u[self.i + 1] == 'x'.to_int() ||
+    self.u[self.i + 1] == 'X'.to_int())
   if hex {
     self.i += 2
   }
   let base = if hex { 16L } else { 10L }
   let mut m = 0L
   let mut digits = false
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     let c = self.peek()
     let d = match c {
       ranged_3 if (ranged_3 >= '0' && ranged_3 <= '9') => c.to_int() - 48
@@ -633,7 +638,7 @@ fn RefCss::patch(self : RefCss, states : Option[RefCssStates]) -> Result[Patch, 
   let mut opacity : Option[Opacity] = Option::None
   while true {
     self.space()
-    if self.i >= utf16::len(self.s) {
+    if self.i >= self.n {
       if states is Option::None {
         self.fail("a block not closed")?
       }
@@ -717,7 +722,7 @@ fn RefCss::patch(self : RefCss, states : Option[RefCssStates]) -> Result[Patch, 
     // an item ends at a space, a block's end or the text's
     match self.peek() {
       ' ' | '\n' | '\t' | '}' => ()
-      _ if self.i >= utf16::len(self.s) => ()
+      _ if self.i >= self.n => ()
       _ => self.fail("an item not ended by a space")?
     }
   }
