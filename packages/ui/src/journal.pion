@@ -336,6 +336,12 @@ struct SummaryExtra {
   // (times the atlas started over, every glyph forgotten (glyphs_forget), and the window's scale changed, in the window)
   atlas_resets : Int
   scale_changes : Int
+  // (of atlas_resets, what started the atlas over (AtlasResetReason); frames drawn while the device slowed for its heat)
+  atlas_resets_face : Int
+  atlas_resets_host : Int
+  atlas_resets_short : Int
+  atlas_resets_key_wrap : Int
+  thermal_throttled_frames : Int
   present : Option[PresentStats]
   digest : PresentDigest
 }
@@ -658,6 +664,7 @@ fn journal_reset() -> Unit {
   paint_glyph_drawn.v = 0
   journal_blocks_made.v = view_paint_work.made
   journal_atlas_resets.v = 0
+  journal_atlas_resets_reasons_clear()
   journal_scale_changes.v = 0
   journal_last_scale.v = 0.0
   summary_extras.v = []
@@ -1005,6 +1012,12 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     journal_laid.v = journal_since(now.2, was.2) > 0
   }
   let away = (journal_away.v && !journal_hidden.v) || hidden
+  // (a frame presented in the foreground while the device slowed for its heat; one offscreen, away or not presented
+  // (frame_unseen) is not. Asked of the host only where a summary is listened to (hang_summary_told): a UI that reads
+  // none of the host's settings asks it none, host_said.pion)
+  if !away && !frame_unseen.v && hang_summary_tell.v is Some(_) && hostapi::thermal_throttled() {
+    journal_thermal_throttled_frames.v += 1
+  }
   let late = hostapi::frame_late()
   if !away && late > 0.0 {
     journal_late_bands[late_band(late)] += 1
@@ -1309,6 +1322,11 @@ fn journal_said_shown(at : Double) -> Unit {
     worst_glyphs: journal_worst_glyphs.v,
     atlas_resets: journal_atlas_resets.v,
     scale_changes: journal_scale_changes.v,
+    atlas_resets_face: journal_atlas_resets_face.v,
+    atlas_resets_host: journal_atlas_resets_host.v,
+    atlas_resets_short: journal_atlas_resets_short.v,
+    atlas_resets_key_wrap: journal_atlas_resets_key_wrap.v,
+    thermal_throttled_frames: journal_thermal_throttled_frames.v,
     present,
     // (what the drawing side did with the frames by class, as the window's digest will say it: frame_meter.pion)
     digest: present_digest_now(present, gpu.dropped),
@@ -1340,6 +1358,7 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_worst_why.v = Option::None
   journal_worst_glyphs.v = Option::None
   journal_atlas_resets.v = 0
+  journal_atlas_resets_reasons_clear()
   journal_scale_changes.v = 0
   shown_counts.fill(0)
   // (the names begun again, the one shown now first: a long run's names past the most are told apart again)
@@ -1541,6 +1560,17 @@ pub fn Hang::json(self : Hang) -> codec::Json {
 }
 
 ///|
+/// The atlas resets of each reason (journal_atlas_resets_face and on) and the frames drawn hot, begun again as a run
+/// begins (journal_reset) and as the summary is said (journal_said_shown).
+fn journal_atlas_resets_reasons_clear() -> Unit {
+  journal_atlas_resets_face.v = 0
+  journal_atlas_resets_host.v = 0
+  journal_atlas_resets_short.v = 0
+  journal_atlas_resets_key_wrap.v = 0
+  journal_thermal_throttled_frames.v = 0
+}
+
+///|
 fn summary_extra_of(s : HangSummary) -> Option[SummaryExtra] {
   for i = summary_extras.v.length() - 1; i >= 0; i = i - 1 {
     if physical_equal(s, summary_extras.v[i].0) {
@@ -1586,6 +1616,27 @@ pub fn HangSummary::glyph_resets(self : HangSummary) -> (Int, Int) {
   match summary_extra_of(self) {
     Some(e) => (e.atlas_resets, e.scale_changes)
     Option::None => (0, 0)
+  }
+}
+
+///|
+/// Of the times in this summary window the glyph atlas started over (glyph_resets), those that began with the faces
+/// changing, the host's atlas generation moving on, a frame's glyphs not fitting the atlas and the glyph keys running
+/// out: (face, host, short, key_wrap); (0, 0, 0, 0) where none, or the summary is not one of the recent kept.
+pub fn HangSummary::atlas_reset_reasons(self : HangSummary) -> (Int, Int, Int, Int) {
+  match summary_extra_of(self) {
+    Some(e) => (e.atlas_resets_face, e.atlas_resets_host, e.atlas_resets_short, e.atlas_resets_key_wrap)
+    Option::None => (0, 0, 0, 0)
+  }
+}
+
+///|
+/// The frames presented in the foreground in this summary window while the device slowed for its heat
+/// (@hostapi.thermal_throttled): 0 where none, or the summary is not one of the recent kept.
+pub fn HangSummary::thermal_throttled_frames(self : HangSummary) -> Int {
+  match summary_extra_of(self) {
+    Some(e) => e.thermal_throttled_frames
+    Option::None => 0
   }
 }
 
@@ -1695,6 +1746,17 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
       }
       if e.atlas_resets > 0 {
         o.set("atlas_resets", codec::Json::number(e.atlas_resets.to_double()))
+      }
+      for kv in [
+        ("atlas_resets_face", e.atlas_resets_face),
+        ("atlas_resets_host", e.atlas_resets_host),
+        ("atlas_resets_short", e.atlas_resets_short),
+        ("atlas_resets_key_wrap", e.atlas_resets_key_wrap),
+        ("thermal_throttled_frames", e.thermal_throttled_frames),
+      ] {
+        if kv.1 > 0 {
+          o.set(kv.0, codec::Json::number(kv.1.to_double()))
+        }
       }
       if e.scale_changes > 0 {
         o.set("scale_changes", codec::Json::number(e.scale_changes.to_double()))

@@ -1647,6 +1647,24 @@ let journal_blocks_made : signals::Ref[Int] = signals::ref_new(0)
 // (glyphs_forget: the atlas started over) since the window's summary was last said
 let journal_atlas_resets : signals::Ref[Int] = signals::ref_new(0)
 
+// invar-process-global: process-wide performance/telemetry/journal state: of journal_atlas_resets, those of the faces
+// changing (words_forgotten), the host's atlas generation moving on (text_arrive), a frame's glyphs not fitting the
+// atlas (none_short) and the glyph keys running out (text_frame), since the window's summary was last said
+let journal_atlas_resets_face : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: (journal_atlas_resets_face)
+let journal_atlas_resets_host : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: (journal_atlas_resets_face)
+let journal_atlas_resets_short : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: (journal_atlas_resets_face)
+let journal_atlas_resets_key_wrap : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: frames presented in the foreground while
+// the host said the device slowed for its heat (@hostapi.thermal_throttled) since the window's summary was last said
+let journal_thermal_throttled_frames : signals::Ref[Int] = signals::ref_new(0)
+
 // invar-process-global: process-wide performance/telemetry/journal state: times a window's scale changed from one of
 // its kept frames to its next since the summary was last said
 let journal_scale_changes : signals::Ref[Int] = signals::ref_new(0)
