@@ -2845,6 +2845,8 @@ fn ride_holder_moved(id : view::NodeId) -> Unit {
 fn ride_holder_out() -> Unit {
   while riding_now() is Some(r) && r.holder {
     ridings.pop()
+    // The enclosing row still contains everything painted so far, including anything that spoiled this holder.
+    ride_into_outer(r)
     ride_let_go(r.id)
     ride_unkept.put(r.id, true)
   }

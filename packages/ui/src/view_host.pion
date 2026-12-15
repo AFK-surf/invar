@@ -3910,12 +3910,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (the clip asked first, once for all it holds: clip_top_off_window; the node's own box only where that clip is empty)
     let off_window = node_off_window(x, y, cw * s, ch * s, self.width, self.height) &&
     view_cull_enabled.v &&
-    ridings.is_empty() &&
     list_riding.v is Option::None &&
     st.grouping is Option::None &&
     (st.rare_open & rm_window_cull_block) == 0 &&
     !shooting.v &&
     revealing is Option::None
+    // A warm holder must cull the same nodes as a cold one. Never replay a row with a window-sized hole.
+    if off_window && !ridings.is_empty() {
+      ride_spoil()
+    }
     if (st.rare_open & rm_ride_block) == 0 &&
     !off_window &&
     clip_out_top() < 0 &&

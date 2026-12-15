@@ -113,3 +113,29 @@ test "ui: a picture standing out of a box of no size yet is asked for as before"
   t.dispose()
   debug_assert(asked == 1, "asked for while its box is of no size: \{asked} loads")
 }
+
+test "ui: ride parity when a holder warms around an off-window clip" {
+  let off = signals::signal(1.2)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill().box(fn(holder : view::View) {
+        holder.fill().box(fn(page : view::View) {
+          page.fill().clips(true).shift(fn() { (off.get(), 0.0) })
+          page.box(fn(child : view::View) { child.words("Hidden") })
+        })
+        holder.box(fn(b : view::View) { b.height(8.0).ground(0xFF0000FFL) })
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  for i in 0..<6 {
+    test_stepped()
+    t.frame(ms=16.0)
+    debug_assert(olg_glyphs(t) == 0, "off-window glyphs on frame \{i}")
+  }
+  off.set(0.0)
+  t.frame(ms=16.0)
+  debug_assert(olg_glyphs(t) > 0, "glyphs drawn on entry")
+  t.dispose()
+}
