@@ -1634,6 +1634,12 @@ let journal_late_bands : FixedArray[Int] = FixedArray::make(late_band_ms.length(
 // invar-process-global: process-wide performance/telemetry/journal state
 let journal_extra_ms : FixedArray[Double] = [0.0, 0.0]
 
+// invar-process-global: process-wide performance/telemetry/journal state
+let journal_mlo8_dom : FixedArray[Int] = FixedArray::make(5, 0)
+
+// invar-process-global: process-wide performance/telemetry/journal state
+let journal_mlo8_took : FixedArray[Double] = FixedArray::make(5, 0.0)
+
 // invar-process-global: process-wide shared runtime state
 let mem_mb_clock : signals::Ref[Option[() -> Double]] = signals::ref_new(None)
 

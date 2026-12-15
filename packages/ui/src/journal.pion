@@ -223,6 +223,19 @@ fn late_band(late : Double) -> Int {
 // moved to 00_init_order.pion: journal_extra_ms
 
 ///|
+/// Of the frames counted in `moved_laid` past 8 ms (bands 2 on) since the last summary, those whose most part was
+/// the tree's, glyphs', the rest of painting's, messages' and the rest of the frame's ([0] to [4]: journal_mlo8_count).
+// kept across runs: put back as a run begins (journal_reset) and as a summary is said (journal_said_shown)
+// moved to 00_init_order.pion: journal_mlo8_dom
+
+///|
+/// The frame being presented's parts (ms): all of it (WorstFrame's total_ms), the tree's, painting's, glyphs' (of
+/// painting's) and messages'. Written as it is presented (journal_frame), read and put back to 0 by the seal it closes
+/// (journal_seal): 0 where the frame said none.
+// kept across runs: put back as a run begins (journal_reset), as a summary is said and by each seal
+// moved to 00_init_order.pion: journal_mlo8_took
+
+///|
 /// Optional test override for process memory sampling (MB).
 // kept across runs: reset by tests that set it
 // moved to 00_init_order.pion: mem_mb_clock
@@ -342,6 +355,12 @@ struct SummaryExtra {
   atlas_resets_short : Int
   atlas_resets_key_wrap : Int
   thermal_throttled_frames : Int
+  // (of moved_laid's frames past 8 ms, those whose most part was each: journal_mlo8_count)
+  mlo8_dom_tree : Int
+  mlo8_dom_glyph : Int
+  mlo8_dom_paint : Int
+  mlo8_dom_msgs : Int
+  mlo8_dom_other : Int
   present : Option[PresentStats]
   digest : PresentDigest
 }
@@ -658,6 +677,8 @@ fn journal_reset() -> Unit {
   shown_counts.fill(0)
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
+  journal_mlo8_dom.fill(0)
+  journal_mlo8_took.fill(0.0)
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
   journal_worst_glyphs.v = Option::None
@@ -1094,6 +1115,12 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
         journal_worst_glyphs.v = Some(WorstFrameGlyphs::{ blocks_made, glyphs_drawn })
       }
     }
+    // (the frame's parts, for its seal to tell which was most where it is a slow moved_laid one: journal_mlo8_count)
+    journal_mlo8_took[0] = frame_total_ms
+    journal_mlo8_took[1] = tree_ms
+    journal_mlo8_took[2] = c.t_paint
+    journal_mlo8_took[3] = why_glyph_ms
+    journal_mlo8_took[4] = msgs
     journal_seal(Seal::Presented, t4, gpu_slow=gslow, away=false, hidden=hidden)
     journal_presented.v = true
   }
@@ -1181,6 +1208,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool
   journal_put(Entry::Boundary(seal, at))
   journal_at[1] = journal_at[0]
   if to == from {
+    journal_mlo8_took.fill(0.0)
     journal_maybe_roll_summary(seal, at, hidden, away=away)
     return
   }
@@ -1214,8 +1242,14 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool
   // (a frame presented, counted by what it waited on: every one, a hang or not)
   if seal == Seal::Presented && lost == 0 && !away {
     let kind = (if moved { 2 } else { 0 }) + (if laid { 1 } else { 0 })
-    journal_bands[kind * 6 + frame_band(waited + small_ms)] += 1
+    let band = frame_band(waited + small_ms)
+    journal_bands[kind * 6 + band] += 1
+    // (a moved_laid frame of 8 ms or more: which of its parts was most, counted; the others read nothing more)
+    if kind == 3 && band >= 2 {
+      journal_mlo8_count()
+    }
   }
+  journal_mlo8_took.fill(0.0)
   let trigger = if longest >= hang_stall_ms {
     Stall
   } else if seal == Seal::Presented {
@@ -1301,6 +1335,44 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool
 }
 
 ///|
+/// A slow moved_laid frame (past 8 ms, journal_seal) counted by which of its five parts, each apart from the others,
+/// was most (journal_mlo8_took's): the tree's, glyphs', painting's less its glyphs', messages', and the rest of the
+/// frame (built, laid out, waited; its whole less tree, painting and messages). The first of the most counts where two
+/// are even; a frame that said none of its parts (all 0) counts as the rest.
+fn journal_mlo8_count() -> Unit {
+  let frame_ms = journal_mlo8_took[0]
+  let tree_ms = journal_mlo8_took[1]
+  let paint_ms = journal_mlo8_took[2]
+  let glyph_ms = journal_mlo8_took[3]
+  let msgs_ms = journal_mlo8_took[4]
+  let paint_own = dmax(0.0, paint_ms - glyph_ms)
+  let rest = dmax(0.0, frame_ms - tree_ms - paint_ms - msgs_ms)
+  // (in the parts' order, the first of the most kept; none above 0: the rest)
+  let mut best = 4
+  let mut most = 0.0
+  if tree_ms > most {
+    best = 0
+    most = tree_ms
+  }
+  if glyph_ms > most {
+    best = 1
+    most = glyph_ms
+  }
+  if paint_own > most {
+    best = 2
+    most = paint_own
+  }
+  if msgs_ms > most {
+    best = 3
+    most = msgs_ms
+  }
+  if rest > most {
+    best = 4
+  }
+  journal_mlo8_dom[best] += 1
+}
+
+///|
 /// The app hidden (or rolled after 10 minutes) at `at`: what it did while shown said (hang_summary_told), its counts
 /// begun again.
 fn journal_said_shown(at : Double) -> Unit {
@@ -1327,6 +1399,11 @@ fn journal_said_shown(at : Double) -> Unit {
     atlas_resets_short: journal_atlas_resets_short.v,
     atlas_resets_key_wrap: journal_atlas_resets_key_wrap.v,
     thermal_throttled_frames: journal_thermal_throttled_frames.v,
+    mlo8_dom_tree: journal_mlo8_dom[0],
+    mlo8_dom_glyph: journal_mlo8_dom[1],
+    mlo8_dom_paint: journal_mlo8_dom[2],
+    mlo8_dom_msgs: journal_mlo8_dom[3],
+    mlo8_dom_other: journal_mlo8_dom[4],
     present,
     // (what the drawing side did with the frames by class, as the window's digest will say it: frame_meter.pion)
     digest: present_digest_now(present, gpu.dropped),
@@ -1354,6 +1431,8 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_bands.fill(0)
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
+  journal_mlo8_dom.fill(0)
+  journal_mlo8_took.fill(0.0)
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
   journal_worst_glyphs.v = Option::None
@@ -1631,6 +1710,17 @@ pub fn HangSummary::atlas_reset_reasons(self : HangSummary) -> (Int, Int, Int, I
 }
 
 ///|
+/// Of this summary window's `moved_laid` frames of 8 ms or more (its bands 2 on), those whose most part was the tree's,
+/// glyphs', painting's less its glyphs', messages' and the rest of the frame's: (tree, glyph, paint, msgs, other), which
+/// add up to those frames; (0, 0, 0, 0, 0) where none, or the summary is not one of the recent kept.
+pub fn HangSummary::moved_laid_over_8_dominant(self : HangSummary) -> (Int, Int, Int, Int, Int) {
+  match summary_extra_of(self) {
+    Some(e) => (e.mlo8_dom_tree, e.mlo8_dom_glyph, e.mlo8_dom_paint, e.mlo8_dom_msgs, e.mlo8_dom_other)
+    Option::None => (0, 0, 0, 0, 0)
+  }
+}
+
+///|
 /// The frames presented in the foreground in this summary window while the device slowed for its heat
 /// (@hostapi.thermal_throttled): 0 where none, or the summary is not one of the recent kept.
 pub fn HangSummary::thermal_throttled_frames(self : HangSummary) -> Int {
@@ -1753,6 +1843,11 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
         ("atlas_resets_short", e.atlas_resets_short),
         ("atlas_resets_key_wrap", e.atlas_resets_key_wrap),
         ("thermal_throttled_frames", e.thermal_throttled_frames),
+        ("mlo8_dom_tree", e.mlo8_dom_tree),
+        ("mlo8_dom_glyph", e.mlo8_dom_glyph),
+        ("mlo8_dom_paint", e.mlo8_dom_paint),
+        ("mlo8_dom_msgs", e.mlo8_dom_msgs),
+        ("mlo8_dom_other", e.mlo8_dom_other),
       ] {
         if kv.1 > 0 {
           o.set(kv.0, codec::Json::number(kv.1.to_double()))

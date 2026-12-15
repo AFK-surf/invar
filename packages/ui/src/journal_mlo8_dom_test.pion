@@ -1,0 +1,267 @@
+// The window's summary says, of its moved_laid frames of 8 ms or more, which part of each was most
+// (HangSummary::moved_laid_over_8_dominant): the tree's, glyphs', painting's less its glyphs', messages' or the rest.
+
+import "codec"
+import "signals"
+import "view"
+
+///|
+fn jmd_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mlo8 dom: " + msg)
+  }
+}
+
+///|
+/// A frame presented at `at` (plus half a ms) after `ms` of work, a finger's move handled since the one before
+/// (`moved`) and the tree laid out for it (`laid`); its parts as journal_frame would keep them: (all, tree, paint,
+/// glyph, msgs), none where None.
+fn jmd_frame(at : Double, ms : Double, moved : Bool, laid : Bool, took : Option[(Double, Double, Double, Double, Double)]) -> Unit {
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Present, at - ms, at, away=false)
+  journal_moved.v = moved
+  journal_laid.v = laid
+  match took {
+    Some((f, tr, p, g, m)) => {
+      journal_mlo8_took[0] = f
+      journal_mlo8_took[1] = tr
+      journal_mlo8_took[2] = p
+      journal_mlo8_took[3] = g
+      journal_mlo8_took[4] = m
+    }
+    None => ()
+  }
+  journal_seal(Seal::Presented, at + 0.5, away=false, hidden=false)
+}
+
+///|
+fn jmd_counted() -> (Int, Int, Int, Int, Int) {
+  (journal_mlo8_dom[0], journal_mlo8_dom[1], journal_mlo8_dom[2], journal_mlo8_dom[3], journal_mlo8_dom[4])
+}
+
+///|
+fn jmd_took_clear() -> Bool {
+  let mut clear = true
+  for i in 0..<5 {
+    if journal_mlo8_took[i] != 0.0 {
+      clear = false
+    }
+  }
+  clear
+}
+
+///|
+fn jmd_json_keys(s : HangSummary) -> Map[String, Double] {
+  let m : Map[String, Double] = Map::new()
+  match s.json() {
+    codec::Json::Object(o) => {
+      for k in ["mlo8_dom_tree", "mlo8_dom_glyph", "mlo8_dom_paint", "mlo8_dom_msgs", "mlo8_dom_other"] {
+        match o.get(k) {
+          Some(codec::Json::Number(n, _)) => m[k] = n
+          Some(_) => jmd_check(false, "\{k}: not a number")
+          None => ()
+        }
+      }
+    }
+    _ => jmd_check(false, "HangSummary::json must be Object")
+  }
+  m
+}
+
+///|
+fn jmd_over_8(s : HangSummary) -> Int {
+  s.moved_laid[2] + s.moved_laid[3] + s.moved_laid[4] + s.moved_laid[5]
+}
+
+///|
+fn jmd_sum(d : (Int, Int, Int, Int, Int)) -> Int {
+  d.0 + d.1 + d.2 + d.3 + d.4
+}
+
+///|
+test "mlo8 dom: each part most counted once, glyphs apart from painting, the rest where none said" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  // the tree's most (band 2: 8 to 12 ms)
+  jmd_frame(100.0, 10.0, true, true, Some((10.0, 6.0, 2.0, 0.5, 1.0)))
+  jmd_check(jmd_counted() == (1, 0, 0, 0, 0), "tree")
+  jmd_check(jmd_took_clear(), "the parts put back by the seal")
+  // glyphs' most though painting (with them) is more: 6 of paint, 4 of it glyphs', 2 its own (band 3)
+  jmd_frame(200.0, 13.0, true, true, Some((9.0, 1.0, 6.0, 4.0, 1.0)))
+  jmd_check(jmd_counted() == (1, 1, 0, 0, 0), "glyph over painting less glyphs")
+  // painting's own most once its glyphs are taken off: 7 less 2 is 5 (band 4)
+  jmd_frame(300.0, 20.0, true, true, Some((10.0, 1.0, 7.0, 2.0, 1.0)))
+  jmd_check(jmd_counted() == (1, 1, 1, 0, 0), "paint less glyphs")
+  // messages' most
+  jmd_frame(400.0, 10.0, true, true, Some((10.0, 1.0, 2.0, 0.5, 6.0)))
+  jmd_check(jmd_counted() == (1, 1, 1, 1, 0), "msgs")
+  // the rest of the frame (built, laid out, waited) most (band 5: a late frame, a hang too)
+  jmd_frame(500.0, 30.0, true, true, Some((30.0, 1.0, 2.0, 0.5, 1.0)))
+  jmd_check(jmd_counted() == (1, 1, 1, 1, 1), "other")
+  // a frame that said none of its parts: the rest
+  jmd_frame(600.0, 10.0, true, true, None)
+  jmd_check(jmd_counted() == (1, 1, 1, 1, 2), "none said: other")
+  // even parts: the first in the parts' order (tree before msgs)
+  jmd_frame(700.0, 10.0, true, true, Some((10.0, 4.0, 1.0, 0.0, 4.0)))
+  jmd_check(jmd_counted() == (2, 1, 1, 1, 2), "even: tree first")
+  journal_said_shown(800.0)
+  jmd_check(summaries.length() == 1, "one summary, got \{summaries.length()}")
+  let s = summaries[0]
+  let d = s.moved_laid_over_8_dominant()
+  jmd_check(d == (2, 1, 1, 1, 2), "summary: \{d.0} \{d.1} \{d.2} \{d.3} \{d.4}")
+  jmd_check(jmd_sum(d) == jmd_over_8(s), "sum \{jmd_sum(d)} == moved_laid over 8 \{jmd_over_8(s)}")
+  jmd_check(s.moved_laid[2] == 4 && s.moved_laid[3] == 1 && s.moved_laid[4] == 1 && s.moved_laid[5] == 1, "bands 2..5")
+  let j = jmd_json_keys(s)
+  jmd_check(j.length() == 5, "five keys, got \{j.length()}")
+  jmd_check(j.get("mlo8_dom_tree") == Some(2.0), "json tree")
+  jmd_check(j.get("mlo8_dom_glyph") == Some(1.0), "json glyph")
+  jmd_check(j.get("mlo8_dom_paint") == Some(1.0), "json paint")
+  jmd_check(j.get("mlo8_dom_msgs") == Some(1.0), "json msgs")
+  jmd_check(j.get("mlo8_dom_other") == Some(2.0), "json other")
+  // begun again with the summary: the next window none
+  jmd_check(jmd_counted() == (0, 0, 0, 0, 0) && jmd_took_clear(), "said: begun again")
+  jmd_frame(900.0, 3.0, false, false, None)
+  journal_said_shown(1000.0)
+  jmd_check(summaries.length() == 2, "two summaries")
+  jmd_check(summaries[1].moved_laid_over_8_dominant() == (0, 0, 0, 0, 0), "next window: none")
+  jmd_check(jmd_json_keys(summaries[1]).length() == 0, "next window's JSON leaves them out")
+  hang_summary_told(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "mlo8 dom: frames under 8 ms and those not moved_laid not counted; zero parts left out of the JSON" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let heavy = Some((10.0, 9.0, 0.5, 0.0, 0.5))
+  // moved_laid under 8 ms (bands 0 and 1)
+  jmd_frame(100.0, 2.0, true, true, heavy)
+  jmd_frame(200.0, 7.5, true, true, heavy)
+  jmd_check(jmd_counted() == (0, 0, 0, 0, 0), "under 8 ms: none")
+  jmd_check(jmd_took_clear(), "under 8 ms: the parts put back all the same")
+  // 8 ms and more, not moved_laid: still, still_laid, moved
+  jmd_frame(300.0, 10.0, false, false, heavy)
+  jmd_frame(400.0, 13.0, false, true, heavy)
+  jmd_frame(500.0, 20.0, true, false, heavy)
+  jmd_check(jmd_counted() == (0, 0, 0, 0, 0), "not moved_laid: none")
+  // one counted: the tree's
+  jmd_frame(600.0, 8.0, true, true, heavy)
+  jmd_check(jmd_counted() == (1, 0, 0, 0, 0), "8 ms moved_laid: counted")
+  journal_said_shown(700.0)
+  let s = summaries[0]
+  jmd_check(s.moved_laid_over_8_dominant() == (1, 0, 0, 0, 0), "summary: the tree's alone")
+  jmd_check(jmd_sum(s.moved_laid_over_8_dominant()) == jmd_over_8(s), "sum == moved_laid over 8")
+  jmd_check(s.moved_laid[0] == 1 && s.moved_laid[1] == 1, "under 8 ms in moved_laid's bands 0 and 1")
+  jmd_check(s.still[2] == 1 && s.still_laid[3] == 1 && s.moved[4] == 1, "the others in their own")
+  let j = jmd_json_keys(s)
+  jmd_check(j.length() == 1 && j.get("mlo8_dom_tree") == Some(1.0), "json: tree alone")
+  hang_summary_told(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "mlo8 dom: a seal of nothing and a run begun again leave no parts or counts behind" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  journal_reset()
+  // (the parts kept, the interval empty: put back all the same, so the next frame's seal reads none of them)
+  journal_mlo8_took[0] = 30.0
+  journal_mlo8_took[1] = 25.0
+  journal_seal(Seal::Presented, 50.0, away=false, hidden=false)
+  jmd_check(jmd_took_clear(), "empty interval: put back")
+  jmd_frame(100.0, 10.0, true, true, None)
+  jmd_check(jmd_counted() == (0, 0, 0, 0, 1), "next frame: none of the last's parts")
+  // (counted, then a run begun again)
+  jmd_frame(200.0, 10.0, true, true, Some((10.0, 6.0, 1.0, 0.0, 1.0)))
+  journal_mlo8_took[1] = 7.0
+  journal_reset()
+  jmd_check(jmd_counted() == (0, 0, 0, 0, 0) && jmd_took_clear(), "reset: all begun again")
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  jmd_frame(300.0, 3.0, true, true, None)
+  journal_said_shown(400.0)
+  jmd_check(summaries[0].moved_laid_over_8_dominant() == (0, 0, 0, 0, 0), "after the reset: none")
+  hang_summary_told(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "mlo8 dom: a frame the Tester presents leaves its parts read and put back" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.words("frame")
+      ()
+    })
+    ()
+  })
+  t.draw()
+  journal_reset()
+  t.frame(ms=16.0)
+  jmd_check(jmd_took_clear(), "presented: the parts put back by its seal")
+  jmd_check(jmd_sum(jmd_counted()) == 0, "a still frame: none counted")
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "mlo8 dom: a slow moved_laid frame through journal_frame counted by its own parts, glyphs' most" {
+  let words = signals::signal("one")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.words(fn() { words.get() })
+      ()
+    })
+    ()
+  })
+  t.draw()
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  t.frame(ms=16.0)
+  // (the tree's counts as a frame is kept, then a real layout: the words changed and the tree laid out again)
+  let kept = journal_tree_work.v
+  words.set("two words now")
+  t.frame(ms=16.0)
+  let laid_now = match view_app.v {
+    Some(tree) => tree.work().laid
+    None => 0
+  }
+  jmd_check(laid_now > kept.2, "the tree laid out: \{laid_now} over \{kept.2}")
+  // (counted from before that layout, so the frame below finds it; a finger's move handled since, as journal_event's)
+  journal_tree_work.v = kept
+  journal_moved.v = true
+  journal_mlo8_dom.fill(0)
+  // a frame of 12 ms from its tree brought (tw) to presented (t3): tree 3, paint 6 of it glyphs 5, msgs 0, the rest 3
+  let tw = t.time() + 1000.0
+  let c = g()
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 0.0
+  c.t_build = 0.0
+  c.t_layout = 0.0
+  c.t_paint = 6.0
+  journal_frame(c, tw, tw + 3.0, tw + 12.0, tw + 13.0, frame_notes=Some([("paint glyphs", 5.0), ("tree layout", 1.0)]))
+  jmd_check(jmd_took_clear(), "the parts read and put back by the seal")
+  jmd_check(jmd_counted() == (0, 1, 0, 0, 0), "glyphs' most")
+  journal_said_shown(tw + 20.0)
+  let s = summaries[summaries.length() - 1]
+  jmd_check(s.moved_laid_over_8_dominant() == (0, 1, 0, 0, 0), "summary: the glyphs'")
+  jmd_check(jmd_over_8(s) == 1, "one moved_laid frame over 8 ms, got \{jmd_over_8(s)}")
+  jmd_check(jmd_sum(s.moved_laid_over_8_dominant()) == jmd_over_8(s), "sum == moved_laid over 8")
+  match s.worst_frame() {
+    Some(wf) => jmd_check(wf.total_ms == 12.0, "worst_frame total of the same frame: \{wf.total_ms}")
+    None => jmd_check(false, "a worst frame")
+  }
+  jmd_check(jmd_json_keys(s).get("mlo8_dom_glyph") == Some(1.0) && jmd_json_keys(s).length() == 1, "json: glyph alone")
+  hang_summary_told(None)
+  journal_reset()
+  t.dispose()
+}
