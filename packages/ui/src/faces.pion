@@ -52,6 +52,72 @@ pub enum CjkSlotState {
 // moved to 00_init_order.pion: local_font_info_asked
 
 ///|
+/// A face changed (`face`: a slot, or 0 for what changes every face, a CJK companion or auto-spacing): what was
+/// shaped and measured in it forgotten at once, or, inside faces_batch, once as the outermost batch ends.
+fn face_changed_notify(face : Int) -> Unit {
+  if faces_batch_depth.v > 0 {
+    if face >= hostapi::face_try {
+      faces_batch_try_mask.v = faces_batch_try_mask.v | (1L << face)
+    } else {
+      faces_batch_dirty.v = true
+    }
+    return
+  }
+  if face >= hostapi::face_try {
+    forget_words_for_face(face)
+  } else {
+    words_forgotten()
+  }
+}
+
+///|
+/// Faces given, given up or set (face_add, face_add_bytes, face_add_family, face_clear, face_set_ligatures,
+/// face_set_cjk and the like, set_cjk_autospace) in `f` all at once: what was shaped and measured is forgotten once,
+/// as the outermost batch ends, not at each (the window's tree measured and drawn again once; faces tried out only
+/// theirs). A batch inside another ends with it; one that changed nothing forgets nothing.
+pub fn faces_batch(f : () -> Unit) -> Unit {
+  faces_batch_depth.v += 1
+  f()
+  faces_batch_depth.v -= 1
+  if faces_batch_depth.v > 0 {
+    return
+  }
+  let dirty = faces_batch_dirty.v
+  let try_mask = faces_batch_try_mask.v
+  faces_batch_dirty.v = false
+  faces_batch_try_mask.v = 0L
+  if dirty {
+    words_forgotten()
+    if try_mask != 0L {
+      for face in hostapi::face_try..<hostapi::faces_most {
+        if (try_mask & (1L << face)) != 0L {
+          view_words_rescaled_for_face(face)
+        }
+      }
+    }
+  } else if try_mask != 0L {
+    // (each face tried out forgotten alone; where the host's glyphs moved on meanwhile every word is forgotten once,
+    // the faces after only their tree's words again)
+    let mut whole = false
+    for face in hostapi::face_try..<hostapi::faces_most {
+      if (try_mask & (1L << face)) == 0L {
+        continue
+      }
+      if whole {
+        view_words_rescaled_for_face(face)
+      } else {
+        let before = words_forgotten_count()
+        forget_words_for_face(face)
+        if words_forgotten_count() != before {
+          whole = true
+          view_words_rescaled_for_face(face)
+        }
+      }
+    }
+  }
+}
+
+///|
 /// A font file (at `path`) made part of face `face` (@hostapi.face_ui, face_text, face_code, or 4 to 15 for words that
 /// name it: Ctx::rich's `face`), for `weight` (0: a variable file, every weight from it). False when the host could not
 /// take it (the face as it was). Every word shaped before is shaped again.
@@ -64,11 +130,7 @@ pub fn face_add(face : Int, path : String, weight? : Int) -> Bool {
   let ok = h_face_add(face, path, weight)
   if ok {
     faces_given[face] = true
-    if face >= hostapi::face_try {
-      forget_words_for_face(face)
-    } else {
-      words_forgotten()
-    }
+    face_changed_notify(face)
   }
   ok
 }
@@ -84,11 +146,7 @@ pub fn face_add_bytes(face : Int, data : Bytes, weight? : Int) -> Bool {
   let ok = h_face_add_bytes(face, data, weight)
   if ok {
     faces_given[face] = true
-    if face >= hostapi::face_try {
-      forget_words_for_face(face)
-    } else {
-      words_forgotten()
-    }
+    face_changed_notify(face)
   }
   ok
 }
@@ -103,11 +161,7 @@ pub fn face_add_family(face : Int, family : String) -> Bool {
   let ok = h_face_add_family(face, family)
   if ok {
     faces_given[face] = true
-    if face >= hostapi::face_try {
-      forget_words_for_face(face)
-    } else {
-      words_forgotten()
-    }
+    face_changed_notify(face)
   }
   ok
 }
@@ -183,7 +237,7 @@ pub fn face_set_cjk(slot : Int, cjk_face : Int, scale? : Double, weight_off? : I
   let next = Companion(cjk_face, scale, weight_off)
   if face_cjk[slot] != next {
     face_cjk[slot] = next
-    words_forgotten()
+    face_changed_notify(0)
   }
 }
 
@@ -195,7 +249,7 @@ pub fn face_set_cjk_none(slot : Int) -> Unit {
   }
   if face_cjk[slot] != ExplicitNone {
     face_cjk[slot] = CjkSlotState::ExplicitNone
-    words_forgotten()
+    face_changed_notify(0)
   }
 }
 
@@ -213,7 +267,7 @@ pub fn face_set_cjk_inherit(slot : Int, scale_override? : Double, weight_overrid
   }
   if face_cjk[slot] != next {
     face_cjk[slot] = next
-    words_forgotten()
+    face_changed_notify(0)
   }
 }
 
@@ -227,11 +281,7 @@ pub fn face_set_ligatures(face : Int, on : Bool) -> Unit {
   if faces_no_lig[face] != no_lig {
     faces_no_lig[face] = no_lig
     h_face_set_ligatures(face, on)
-    if face >= hostapi::face_try {
-      forget_words_for_face(face)
-    } else {
-      words_forgotten()
-    }
+    face_changed_notify(face)
   }
 }
 
@@ -242,7 +292,7 @@ pub fn set_cjk_autospace(on : Bool) -> Unit {
     cjk_autospace_on.v = on
     h_set_host_autospace(on)
     spaced_said.v = None
-    words_forgotten()
+    face_changed_notify(0)
   }
 }
 
@@ -277,11 +327,7 @@ pub fn face_clear(face : Int) -> Unit {
   faces_no_lig[face] = false
   if faces_given[face] {
     faces_given[face] = false
-    if face >= hostapi::face_try {
-      forget_words_for_face(face)
-    } else {
-      words_forgotten()
-    }
+    face_changed_notify(face)
   }
 }
 
@@ -424,6 +470,9 @@ fn words_forgotten() -> Unit {
 fn faces_reset() -> Unit {
   words_shaped_in.set(0)
   faces_env_read.v = false
+  faces_batch_depth.v = 0
+  faces_batch_dirty.v = false
+  faces_batch_try_mask.v = 0L
   cjk_autospace_on.v = true
   win_text_tuning_on.v = false
   local_font_info_sig.set("")
@@ -447,22 +496,24 @@ fn faces_from_env() -> Unit {
     return
   }
   faces_env_read.v = true
-  for item in h_env("MBUI_FACES").split(";") {
-    let parts = collections::arr_map(item.split(":"), fn(p) { p })
-    if parts.length() < 2 {
-      continue
-    }
-    match digits(parts[0]) {
-      Some(face) =>
-      if parts[1] == "local" && parts.length() > 2 {
-        ignore(face_add_family(face, parts[2]))
-      } else {
-        let weight = if parts.length() > 2 { digits(parts[2]).unwrap_or(0) } else { 0 }
-        ignore(face_add(face, parts[1], weight=weight))
+  faces_batch(fn() {
+    for item in h_env("MBUI_FACES").split(";") {
+      let parts = collections::arr_map(item.split(":"), fn(p) { p })
+      if parts.length() < 2 {
+        continue
       }
-      Option::None => ()
+      match digits(parts[0]) {
+        Some(face) =>
+        if parts[1] == "local" && parts.length() > 2 {
+          ignore(face_add_family(face, parts[2]))
+        } else {
+          let weight = if parts.length() > 2 { digits(parts[2]).unwrap_or(0) } else { 0 }
+          ignore(face_add(face, parts[1], weight=weight))
+        }
+        Option::None => ()
+      }
     }
-  }
+  })
 }
 
 ///|

@@ -1,0 +1,168 @@
+// Faces given, given up and set inside ui::faces_batch forget what was shaped once, as the outermost batch ends: a batch
+// that changed nothing forgets nothing, faces tried out only their own.
+
+import "hostapi"
+import "view"
+
+///|
+fn fbt_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+fn fbt_tester() -> Tester {
+  faces_reset()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words("batch words") |> ignore }) |> ignore
+    root.box(fn(b) { b.words_face(Some(hostapi::face_try)).words("tried words") |> ignore }) |> ignore
+    root.box(fn(b) { b.words_face(Some(hostapi::face_try + 1)).words("tried again") |> ignore }) |> ignore
+  }, w=300.0, h=300.0)
+  t.frame(ms=16.0)
+  journal_reset()
+  t
+}
+
+///|
+fn fbt_redone(face : Int) -> Int {
+  match view_app.v {
+    Some(tree) => tree.words_face_redone(face)
+    Option::None => -1
+  }
+}
+
+///|
+fn fbt_fields_repainted() -> Bool {
+  for id in tree_fields.keys() {
+    match tree_fields.get(id) {
+      Some(tf) => if tf.paint_cache is Some(_) { return false }
+      Option::None => ()
+    }
+  }
+  true
+}
+
+///|
+test "faces_batch: an empty batch, or one changing nothing, forgets nothing" {
+  let t = fbt_tester()
+  let n0 = words_forgotten_count()
+  faces_batch(fn() { })
+  faces_batch(fn() {
+    set_cjk_autospace(cjk_autospace())
+    face_clear(hostapi::face_code)
+    face_set_ligatures(hostapi::face_ui, true)
+    faces_batch(fn() { face_clear(hostapi::face_try + 3) })
+  })
+  fbt_check(words_forgotten_count() == n0, "forgotten: \{words_forgotten_count() - n0}")
+  fbt_check(journal_atlas_resets_face.v == 0 && journal_atlas_resets.v == 0, "atlas resets: \{journal_atlas_resets_face.v} \{journal_atlas_resets.v}")
+  fbt_check(faces_batch_depth.v == 0 && !faces_batch_dirty.v && faces_batch_try_mask.v == 0L, "batch state left clean")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "faces_batch: eight changes to the faces forget once, as the batch ends, and the words are drawn again" {
+  let t = fbt_tester()
+  let n0 = words_forgotten_count()
+  let mut inside = -1
+  faces_batch(fn() {
+    face_clear(hostapi::face_ui)
+    fbt_check(face_add(hostapi::face_ui, "/fonts/ui-regular.ttf", weight=400), "ui 400")
+    fbt_check(face_add(hostapi::face_ui, "/fonts/ui-bold.ttf", weight=700), "ui 700")
+    fbt_check(face_add_bytes(hostapi::face_text, "\x00\x01\x00\x00".to_bytes(), weight=400), "text bytes")
+    fbt_check(face_add(4, "/fonts/cjk.ttf"), "cjk face")
+    face_set_ligatures(hostapi::face_code, false)
+    face_set_cjk(hostapi::face_ui, 4, scale=1.05)
+    set_cjk_autospace(!cjk_autospace())
+    inside = words_forgotten_count()
+  })
+  fbt_check(inside == n0, "nothing forgotten inside: \{inside - n0}")
+  fbt_check(words_forgotten_count() == n0 + 1, "forgotten once: \{words_forgotten_count() - n0}")
+  fbt_check(journal_atlas_resets_face.v == 1 && journal_atlas_resets.v == 1, "one atlas reset: \{journal_atlas_resets_face.v} \{journal_atlas_resets.v}")
+  fbt_check(face_given(hostapi::face_ui) && face_given(hostapi::face_text) && face_given(4), "the faces given")
+  t.frame(ms=16.0)
+  fbt_check(t.find("batch words") is Some(_), "the words drawn again in the faces given")
+  fbt_check(words_forgotten_count() == n0 + 1, "the frame forgets nothing more")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "faces_batch: a batch inside another forgets nothing as it ends, the outermost once" {
+  let t = fbt_tester()
+  let n0 = words_forgotten_count()
+  faces_batch(fn() {
+    fbt_check(face_add(hostapi::face_ui, "/fonts/ui.ttf"), "ui")
+    faces_batch(fn() {
+      fbt_check(face_add(hostapi::face_text, "/fonts/text.ttf"), "text")
+      set_cjk_autospace(!cjk_autospace())
+    })
+    fbt_check(words_forgotten_count() == n0, "the inner batch's end forgets nothing")
+    face_set_ligatures(hostapi::face_ui, false)
+  })
+  fbt_check(words_forgotten_count() == n0 + 1, "outermost once: \{words_forgotten_count() - n0}")
+  fbt_check(journal_atlas_resets_face.v == 1, "one atlas reset: \{journal_atlas_resets_face.v}")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "faces_batch: faces tried out alone forget only theirs, each tried face's words drawn again" {
+  let t = fbt_tester()
+  let n0 = words_forgotten_count()
+  let try0 = hostapi::face_try
+  let try1 = hostapi::face_try + 1
+  let r0 = fbt_redone(try0)
+  let r1 = fbt_redone(try1)
+  faces_batch(fn() {
+    fbt_check(face_add(try0, "/fonts/try-a.ttf"), "try a")
+    fbt_check(face_add(try0, "/fonts/try-a-bold.ttf", weight=700), "try a bold")
+    face_set_ligatures(try0, false)
+    fbt_check(face_add(try1, "/fonts/try-b.ttf"), "try b")
+    fbt_check(fbt_redone(try0) == r0 && fbt_redone(try1) == r1, "nothing redone inside")
+  })
+  fbt_check(words_forgotten_count() == n0, "no word forgotten whole: \{words_forgotten_count() - n0}")
+  fbt_check(journal_atlas_resets_face.v == 0 && journal_atlas_resets.v == 0, "no atlas reset: \{journal_atlas_resets_face.v} \{journal_atlas_resets.v}")
+  fbt_check(fbt_redone(try0) == r0 + 1 && fbt_redone(try1) == r1 + 1, "each tried face once: \{fbt_redone(try0) - r0} \{fbt_redone(try1) - r1}")
+  fbt_check(fbt_redone(try1 + 1) == 0, "a face not changed not redone")
+  t.frame(ms=16.0)
+  fbt_check(t.find("tried words") is Some(_) && t.find("tried again") is Some(_), "the tried words drawn again")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "faces_batch: faces of the app's and tried out together forget once, the tried ones' fields drawn again" {
+  let shown = Field::new(text="field in a face tried out")
+  let t = {
+    faces_reset()
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b) { b.words("batch words") |> ignore }) |> ignore
+      root.box(fn(b) {
+        b.words_face(Some(hostapi::face_try))
+        field(b, shown, max_lines=1) |> ignore
+      }) |> ignore
+    }, w=300.0, h=300.0)
+    t.frame(ms=16.0)
+    journal_reset()
+    t
+  }
+  let n0 = words_forgotten_count()
+  let try0 = hostapi::face_try
+  let r0 = fbt_redone(try0)
+  faces_batch(fn() {
+    fbt_check(face_add(try0, "/fonts/try-a.ttf"), "try a")
+    fbt_check(face_add(hostapi::face_ui, "/fonts/ui.ttf"), "ui")
+    face_set_cjk_none(hostapi::face_text)
+  })
+  fbt_check(words_forgotten_count() == n0 + 1, "forgotten once: \{words_forgotten_count() - n0}")
+  fbt_check(journal_atlas_resets_face.v == 1, "one atlas reset: \{journal_atlas_resets_face.v}")
+  fbt_check(fbt_redone(try0) == r0 + 1, "the tried face redone: \{fbt_redone(try0) - r0}")
+  fbt_check(fbt_fields_repainted(), "the fields' drawing let go")
+  t.frame(ms=16.0)
+  fbt_check(shown.st.words_face == try0, "the field in the tried face: \{shown.st.words_face}")
+  fbt_check(t.find("batch words") is Some(_), "the words drawn again")
+  t.dispose()
+  faces_reset()
+}
