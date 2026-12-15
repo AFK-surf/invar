@@ -114,36 +114,6 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
   }
   let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
   let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
-  let measuring_tab = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_tabular()
-      Option::None => None
-    }
-  }
-  let measuring_face = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_face()
-      Option::None => 0
-    }
-  }
-  let measuring_trim = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_trim()
-      Option::None => false
-    }
-  }
-  let measuring_ox = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_origin_x()
-      Option::None => 0.0
-    }
-  }
-  let measuring_ox_known = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_origin_known()
-      Option::None => false
-    }
-  }
   let tree = signals::untracked(fn() {
     view::Tree::new(fn(root) {
       made.v = Some(root.tree)
@@ -161,29 +131,17 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       })
       |> ignore
     }, measure=fn(words, look, width, scale) {
-      with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-        view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
-      })
+      view_tree_measure(made, words, look, width, scale)
     }, measure_runs=fn(runs, look, set, width, scale) {
-      with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-        view_runs_measure(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
-      })
+      view_tree_measure_runs(made, runs, look, set, width, scale)
     }, measure_kept=fn(words, look, width, scale) {
-      with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-        view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
-      })
+      view_tree_measure_kept(made, words, look, width, scale)
     }, measure_runs_kept=fn(runs, look, set, width, scale) {
-      with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-        view_runs_measure_kept(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
-      })
+      view_tree_measure_runs_kept(made, runs, look, set, width, scale)
     }, measure_runs_least=fn(runs, look, set, scale) {
-      with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-        view_runs_least(runs, look, set, scale, tabular=measuring_tab(), face=measuring_face())
-      })
+      view_tree_measure_runs_least(made, runs, look, set, scale)
     }, measure_shorter=fn(words, shorter, look, width, scale) {
-      with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-        view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab(), face=measuring_face())
-      })
+      view_tree_measure_shorter(made, words, shorter, look, width, scale)
     }, time=fn() { h_event_time() }, host_clock=host_clock_now)
   })
   let st = ShotTree::{ tree: tree, held: collections::opt_unwrap(held.v), w: w }

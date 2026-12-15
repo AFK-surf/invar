@@ -1163,6 +1163,9 @@ let paints_alone : signals::Ref[Int] = signals::ref_new(0)
 
 let laid_otherwise : String = "the one before it laid out otherwise"
 
+// invar-process-global: immutable shared empty sentinel
+let empty_looks_tells : Array[Int] = []
+
 let looks_tells : LooksTold = LooksTold::{ now: [], before: [] }
 
 let looks_heads_only : signals::Ref[Bool] = signals::ref_new(false)
@@ -3212,6 +3215,10 @@ let no_glyph : Glyph = Glyph::{
 
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
 let glyph_origin_x : signals::Ref[Double] = signals::ref_new(0.0)
+
+// invar-process-global: process-wide shared runtime state
+// Synchronous render-thread scratch, cleared before each host metrics request.
+let metrics_out_buf : FixedArray[Double] = FixedArray::make(6, -1.0)
 
 // invar-process-global: process-wide shared runtime state
 let measuring_origin_x : signals::Ref[Double] = signals::ref_new(0.0)

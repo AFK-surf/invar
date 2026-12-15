@@ -1,0 +1,107 @@
+import "signals"
+import "text"
+import "view"
+
+///|
+fn origin_check(ok : Bool, reason : String) -> Unit {
+  if !ok { panic(reason) }
+}
+
+///|
+test "words without glyph prewarming skip the padded origin and preserve exact measurements" {
+  let t = Tester::new(fn(_c) { () })
+  fake_ahead.v = None
+  origin_check(!laid_ahead_enabled(), "prewarm disabled")
+  let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
+  let calls = signals::ref_new(0)
+  let tree = view::Tree::new(fn(root) {
+    made.v = Some(root.tree)
+    root.pad(1.25)
+    for i in 0..<1000 {
+      root.box(fn(v) { v.words("words " + i.to_string()) })
+    }
+  }, measure=fn(words, look, width, scale) {
+    guard made.v is Some(tree) else { panic("missing tree") }
+    let got = view_tree_measure(made, words, look, width, scale)
+    origin_check(view_measure_origin(tree, tree.measuring_origin_known()) == 0.0, "disabled origin")
+    measuring_origin_x.v = 1.25
+    measuring_origin_known.v = true
+    let ref_size = view_words_measure(words, look, width, scale)
+    measuring_origin_x.v = 0.0
+    measuring_origin_known.v = false
+    origin_check(got.0.to_bits() == ref_size.0.to_bits() && got.1.to_bits() == ref_size.1.to_bits(), "measurement changed")
+    if tree.measuring_origin_known() { calls.v = calls.v + 1 }
+    got
+  })
+  tree.frame(200.0, 40000.0, now=0.0)
+  origin_check(calls.v >= 1000, "each word measured")
+  tree.dispose()
+  t.dispose()
+}
+
+///|
+test "nested explicit prewarm restores scalar state and enqueues the measured quarter pixel phase" {
+  let t = Tester::new(fn(_c) { () }, scale=1.0)
+  fake_ahead.v = Some([])
+  let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
+  let checked = signals::ref_new(false)
+  let tree = view::Tree::new(fn(root) {
+    made.v = Some(root.tree)
+    root.pad(1.25).box(fn(v) { v.words("label") })
+  }, measure=fn(words, look, width, scale) {
+    guard made.v is Some(tree) else { panic("missing tree") }
+    if tree.measuring_origin_known() && !checked.v {
+      measuring_origin_x.v = -1.0
+      measuring_origin_known.v = false
+      words_ahead("inner", look, 2.5, scale)
+      origin_check(!measuring_origin_known.v && measuring_origin_x.v == -1.0, "words scope")
+      RichPrewarmSpec::new([text::plain("rich")], max_w=100.0, origin_x=3.5).lay_ahead(true)
+      origin_check(!measuring_origin_known.v && measuring_origin_x.v == -1.0, "rich scope")
+      glyphs_laid.clear()
+      view_tree_measure(made, words, look, width, scale)
+      origin_check(!measuring_origin_known.v && measuring_origin_x.v == -1.0, "nested scope")
+      let ox = tree.measuring_origin_x()
+      origin_check(view_measure_origin(tree, true) == ox && ox == 1.25, "padded origin")
+      origin_check(view_measure_origin(tree, false) == 0.0, "unknown origin")
+      origin_check(!glyphs_laid.is_empty(), "no glyphs queued")
+      let key = glyphs_laid[0]
+      origin_check(key == glyph_sub_at(key, ox, g().scale, words_zoom.v), "phase")
+      glyphs_laid.clear()
+      measuring_origin_x.v = 0.0
+      checked.v = true
+    }
+    view_tree_measure(made, words, look, width, scale)
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  origin_check(checked.v, "missing measure callback")
+  tree.dispose()
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "empty frames restore tracking and paint prewarm reuses keys in reverse priority order" {
+  let t = Tester::new(fn(_c) { () }, tree=fn(root) {
+    root.box(fn(v) { v.words("steady") })
+  })
+  let depth = signals::untracked_depth()
+  t.draw()
+  t.frame(ms=16.0)
+  t.draw()
+  origin_check(signals::untracked_depth() == depth, "tracking imbalance")
+  origin_check(g().tells.is_empty() && g().told.is_empty(), "unexpected tells")
+  looks_told([], [])
+  looks_told([], [])
+  origin_check(physical_equal(looks_tells.before, empty_looks_tells) && physical_equal(looks_tells.now, empty_looks_tells), "empty history")
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  paint_ahead_buf.clear()
+  let scratch = FixedArray::make(16, 0)
+  ahead_keys.v = scratch
+  for i in 0..<9 { paint_ahead_buf.push(100 + i) }
+  paint_ahead_flush(min_batch=1)
+  origin_check(physical_equal(ahead_keys.v, scratch) && asked.length() == 9, "scratch and live count")
+  for i in 0..<9 { origin_check(asked[i] == ((108 - i) | paint_ahead_prio_bit), "reverse priority") }
+  fake_ahead.v = None
+  t.dispose()
+}

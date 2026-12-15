@@ -600,14 +600,14 @@ fn push_clip_settled(k : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double
   let s = clip_stack
   let r = clip_res
   let window = k >= 0 &&
-    square &&
-    clip_is_window(k) &&
-    r[0] <= s[k] &&
-    r[1] <= s[k + 1] &&
-    r[2] >= s[k + 2] &&
-    r[3] >= s[k + 3] &&
-    !(r[4] > 0.0 || r[5] > 0.0 || r[6] > 0.0 || r[7] > 0.0) &&
-    !(r[16] > 0.0 || r[17] > 0.0 || r[18] > 0.0 || r[19] > 0.0)
+  square &&
+  clip_is_window(k) &&
+  r[0] <= s[k] &&
+  r[1] <= s[k + 1] &&
+  r[2] >= s[k + 2] &&
+  r[3] >= s[k + 3] &&
+  !(r[4] > 0.0 || r[5] > 0.0 || r[6] > 0.0 || r[7] > 0.0) &&
+  !(r[16] > 0.0 || r[17] > 0.0 || r[18] > 0.0 || r[19] > 0.0)
   clip_push_res(window)
 }
 
@@ -2109,13 +2109,13 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   if zoom != 1.0 && !has_inl {
     match font {
       Some((size, weight, style, spacing)) =>
-        match zoomed_keys(tl.text(), s, size, weight, style, spacing) {
-          Some(big) => {
-            keys = big
-            z = zoom
-          }
-          Option::None => ()
+      match zoomed_keys(tl.text(), s, size, weight, style, spacing) {
+        Some(big) => {
+          keys = big
+          z = zoom
         }
+        Option::None => ()
+      }
       Option::None => ()
     }
   }
@@ -2310,10 +2310,10 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
           let base_col = if has_inl && inl.ink[c] != 0L {
             inl.ink[c]
           } else if spans.is_empty() {
-          color
-        } else {
-          span_color(spans, s.start_at(c), color)
-        }
+            color
+          } else {
+            span_color(spans, s.start_at(c), color)
+          }
           match saved_ink {
             Some(ink) => ink
             Option::None => base_col
@@ -2325,7 +2325,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       ink_now.v = None
     }
     self.push_inst(gx, gy, gw, gh, 0.0, glyph_kind, line_dx, line_dy, glyph_col, ga, g.u, g.v, // (its pixels in the atlas: as many as the host made)
-    g.gw * (sc / zoom), g.gh * (sc / zoom))
+      g.gw * (sc / zoom), g.gh * (sc / zoom))
     if !g.color {
       match g_color_right {
         Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + dx + xc, adv, ga)
@@ -2758,6 +2758,39 @@ fn Ctx::paint(self : Ctx, i : Int, alpha_in : Double) -> Unit {
 }
 
 ///|
+/// Paint the border above the node's content using its original opacity.
+fn Ctx::paint_node_line_over(self : Ctx, n : Node, own_faint : Double, border_over : Bool, ground : Option[(Double, Double, Double, Double, (Double, Double, Double, Double))], border_c : Int64, alpha : Double, bg : Int64) -> Unit {
+  let inside_faint = words_alpha.v
+  words_alpha.v = own_faint
+  if border_over && n.dashed {
+    match ground {
+      Some((bx, by, bw, bh, (r0, r1, r2, r3))) =>
+      self.emit_dashes(bx, by, bw, bh, dmax(dmax(r0, r1), dmax(r2, r3)), n.border_w, border_c, alpha)
+      Option::None => self.emit_dashes(n.x, n.y, n.fw, n.fh, n.radius, n.border_w, border_c, alpha)
+    }
+  } else if border_over {
+    // (the line as it shows over its own ground, whatever is under it: one colour all along it, over a row's ground
+    // or a picture as over the box's own)
+    let border_c = if (bg & 0xFFL) != 0L { over(bg, border_c) } else { border_c }
+    match ground {
+      // (round its ground drawn in another box: that box's corners, each its own)
+      // (round its ground drawn in another box: that box's corners, each its own)
+      Some((bx, by, bw, bh, (r0, r1, r2, r3))) => {
+        self.emit_rect(bx, by, bw, bh, dmax(dmax(r0, r1), dmax(r2, r3)), 0L, n.border_w, border_c, alpha)
+        self.notch_last(n)
+        self.corners_last_each(r0, r1, r2, r3)
+      }
+      Option::None => {
+        self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, 0L, n.border_w, border_c, alpha)
+        self.notch_last(n)
+        self.corners_last(n)
+      }
+    }
+  }
+  words_alpha.v = inside_faint
+}
+
+///|
 fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   // drawn by its look, tapped as laid out (draw.pion), when it has one
   if dr.any && self.drawn_paint(i, alpha_in) {
@@ -2788,7 +2821,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   let cx1 = clip_stack[k + 2]
   let cy1 = clip_stack[k + 3]
   // cull what is outside the clip: nothing of its own shows there, and nothing it cuts; what a box that does not cut
- // holds may lie past the box (a row squeezed to the room it has, wider than that, moved sideways: 's recent
+  // holds may lie past the box (a row squeezed to the room it has, wider than that, moved sideways: 's recent
   // photos), each part of it culled where it is
   // (a picture of a row painted whole, outside the list's clip: not asked for before it shows, rec_real)
   if rec_whole.v && n.kind == kind_image {
@@ -2927,37 +2960,6 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     n.radius = laid.4
     n.radii = laid.5
   }
-  // (its line over all it draws, last: what it holds, its words, its shapes, its picture; never anything over it)
-  let line_over = fn() {
-    let inside_faint = words_alpha.v
-    words_alpha.v = own_faint
-    if border_over && n.dashed {
-      match ground {
-        Some((bx, by, bw, bh, (r0, r1, r2, r3))) =>
-        self.emit_dashes(bx, by, bw, bh, dmax(dmax(r0, r1), dmax(r2, r3)), n.border_w, border_c, alpha)
-        Option::None => self.emit_dashes(n.x, n.y, n.fw, n.fh, n.radius, n.border_w, border_c, alpha)
-      }
-    } else if border_over {
-      // (the line as it shows over its own ground, whatever is under it: one colour all along it, over a row's ground
-      // or a picture as over the box's own)
-      let border_c = if (bg & 0xFFL) != 0L { over(bg, border_c) } else { border_c }
-      match ground {
-        // (round its ground drawn in another box: that box's corners, each its own)
-        // (round its ground drawn in another box: that box's corners, each its own)
-        Some((bx, by, bw, bh, (r0, r1, r2, r3))) => {
-          self.emit_rect(bx, by, bw, bh, dmax(dmax(r0, r1), dmax(r2, r3)), 0L, n.border_w, border_c, alpha)
-          self.notch_last(n)
-          self.corners_last_each(r0, r1, r2, r3)
-        }
-        Option::None => {
-          self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, 0L, n.border_w, border_c, alpha)
-          self.notch_last(n)
-          self.corners_last(n)
-        }
-      }
-    }
-    words_alpha.v = inside_faint
-  }
   // (its own ground drawn: what it holds, and what it draws itself, as faint as the looks it is in say: words_alpha)
   words_alpha.v = held_faint
   // (nothing in a page's bones is pressed or pointed at: it is not there yet)
@@ -2987,7 +2989,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   if n.bones != 0L {
     self.paint_bones_of(i, n, alpha)
     if n.kind != kind_box && n.kind != kind_scroll && n.kind != kind_list {
-      line_over()
+      self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
       return
     }
   }
@@ -3001,12 +3003,12 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
       }, font=(n.font_size, n.weight, n.words_style(), n.spacing))
       Option::None => ()
     }
-    line_over()
+    self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
     return
   }
   if n.kind == kind_rich {
     self.paint_rich(i, n, alpha)
-    line_over()
+    self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
     return
   }
   if n.kind == kind_editor {
@@ -3014,7 +3016,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
       self.scroll_target(n, cx0, cy0, cx1, cy1)
     }
     self.paint_editor(n, alpha)
-    line_over()
+    self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
     return
   }
   if n.kind == kind_image {
@@ -3025,17 +3027,17 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     } else {
       self.paint_image(i, n, alpha)
     }
-    line_over()
+    self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
     return
   }
   if n.kind == kind_native {
     self.paint_native(i, n)
-    line_over()
+    self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
     return
   }
   if n.kind == kind_page {
     self.paint_page(n, alpha)
-    line_over()
+    self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
     return
   }
   if !dr.targets_said && scrolls(n) {
@@ -3061,7 +3063,11 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     glass_paint.in_group = glass_paint.in_group + 1
   }
   let ink = (glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare)
-  match collections::opt_map(n.glass, fn(gl) { material_glass(gl, paint_glass_material()) }) {
+  let ink_glass = match n.glass {
+    Some(gl) => Some(material_glass(gl, paint_glass_material()))
+    None => None
+  }
+  match ink_glass {
     Some(gl) if gl.liquid && gl.adaptive && !paint_glass_solid() => {
       glass_paint.ink_x = n.x + n.fw / 2.0
       glass_paint.ink_y = n.y + n.fh / 2.0
@@ -3115,7 +3121,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   if clipped {
     pop_clip()
   }
-  line_over()
+  self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
 }
 
 ///|
