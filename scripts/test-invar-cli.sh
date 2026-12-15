@@ -328,6 +328,7 @@ print('OK: invar shot relative --prebuilt-bin works across cwd')
     exit 1
   fi
   echo "OK: invar shot rejects --prebuilt-bin + --out-bin combination"
+  python3 "$ROOT/scripts/test-invar-shot-preview.py"
 }
 
 if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then

@@ -211,8 +211,17 @@ fn native_tester(
   inset : Bool,
   window_corner : Double,
   list_motion_overlap_allowed~ : Bool = false,
+  keeps_sources~ : Bool = false,
+  on_begun? : () -> Unit,
 ) -> ui::Tester {
   let keep = native_atlas_kept(scale)
+  let run_begun = fn() {
+    patch_native_text_and_images(hostapi::host())
+    match on_begun {
+      Some(f) => f()
+      None => ()
+    }
+  }
   let t = match theme {
     Some(tf) =>
       ui::Tester::tree(
@@ -234,8 +243,9 @@ fn native_tester(
         untracked_read_held=false,
         list_motion_overlap_allowed=list_motion_overlap_allowed,
         fanout_limit=0,
+        keeps_sources=keeps_sources,
         keep_glyph_atlas=keep,
-        begun=fn() { patch_native_text_and_images(hostapi::host()) },
+        begun=run_begun,
       )
     None =>
       ui::Tester::tree(
@@ -255,8 +265,9 @@ fn native_tester(
         untracked_read_held=false,
         list_motion_overlap_allowed=list_motion_overlap_allowed,
         fanout_limit=0,
+        keeps_sources=keeps_sources,
         keep_glyph_atlas=keep,
-        begun=fn() { patch_native_text_and_images(hostapi::host()) },
+        begun=run_begun,
       )
   }
   // Match upstream film/bench setup: draw once without in-frame reference-scene / corner-look double passes,

@@ -6505,6 +6505,8 @@ def _collect_fresh_media(out_dir, before_snap, t_run_ns):
     if not os.path.isdir(out_dir):
         return pngs, mp4s
     for fn in sorted(os.listdir(out_dir)):
+        if fn.endswith(".tmp.mp4") or fn.endswith(".tmp.png"):
+            continue
         if not (fn.endswith(".png") or fn.endswith(".mp4")):
             continue
         fp = os.path.join(out_dir, fn)
@@ -6544,7 +6546,7 @@ def _parse_shot_presets(text):
     return presets
 
 
-def _shot_all(args, env, bin_path, out_dir, build_ms):
+def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
     """Render every preset of one already-built shot binary (`invar shot --all`)."""
     list_env = dict(env)
     list_env["MBUI_LG_LIST"] = "1"
@@ -6553,6 +6555,18 @@ def _shot_all(args, env, bin_path, out_dir, build_ms):
     list_out = (out_l + "\n" + err_l).strip()
     presets = _parse_shot_presets(list_out) if rc_l == 0 else None
     if not presets:
+        p_vps, p_errs = _parse_preview_output(list_out)
+        if p_vps or p_errs:
+            return _shot_fail(
+                args,
+                p_errs[0] if p_errs else "--all is a preset flag for MBUI_LG_LIST/MBUI_LG_ONLY packages and is not supported by film::preview",
+                explicit_preview=True,
+                out_dir=out_dir,
+                pkg_dir=pkg_dir,
+                backend=backend,
+                build_ms=build_ms,
+                run_ms=list_ms,
+            )
         res = {
             "ok": False,
             "out_dir": out_dir,
@@ -6646,26 +6660,609 @@ def _shot_all(args, env, bin_path, out_dir, build_ms):
     return 0 if ok else 1
 
 
+def _detect_shot_backend(env):
+    sys_name = platform.system().lower()
+    if sys_name == "darwin":
+        return "metal"
+    if sys_name == "linux":
+        sw = str(env.get("LIBGL_ALWAYS_SOFTWARE", "")).strip().lower()
+        drv = str(env.get("GALLIUM_DRIVER", "")).strip().lower()
+        headless = not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY")
+        if sw in ("1", "true", "yes") or drv == "llvmpipe" or headless:
+            return "gles-llvmpipe"
+        return "gles-egl"
+    return sys_name
+
+
+_SHOT_DRIVE_TEXT_VERBS = (
+    "log ",
+    "type ",
+    "tap ",
+    "tap1 ",
+    "until ",
+    "untiln ",
+    "gone ",
+    "field ",
+    "said ",
+    "shown ",
+    "ready ",
+    "noticed ",
+    "mark ",
+    "drop ",
+    "shot ",
+    "window ",
+)
+
+
+def _safe_str(s):
+    if not isinstance(s, str):
+        s = str(s)
+    try:
+        s.encode("utf-8")
+        return s
+    except UnicodeEncodeError:
+        raw = s.encode("utf-8", errors="surrogateescape")
+        out = []
+        i = 0
+        n = len(raw)
+        while i < n:
+            b = raw[i]
+            if b < 0x80:
+                out.append(chr(b))
+                i += 1
+            else:
+                decoded = None
+                for ln in (2, 3, 4):
+                    if i + ln <= n:
+                        try:
+                            decoded = raw[i:i + ln].decode("utf-8")
+                            break
+                        except UnicodeDecodeError:
+                            pass
+                if decoded is not None:
+                    out.append(decoded)
+                    i += ln
+                else:
+                    out.append(f"\\x{b:02x}")
+                    i += 1
+        return "".join(out)
+
+
+def _write_preview_audit(out_dir, payload):
+    if not out_dir:
+        return "", ""
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        audit_path = os.path.join(out_dir, "audit.json")
+        with open(audit_path, "w", encoding="utf-8") as af:
+            json.dump(payload, af, indent=2, ensure_ascii=False)
+            af.write("\n")
+        return _safe_str(audit_path), ""
+    except OSError as e:
+        return "", f"failed to write audit.json: {_safe_str(e)}"
+
+
+def _parse_preview_output(combined):
+    viewports = []
+    preview_errors = []
+    for raw_line in combined.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if line.startswith("INVAR_PREVIEW_JSON:"):
+            payload = line[len("INVAR_PREVIEW_JSON:"):]
+            try:
+                obj = json.loads(payload)
+                if isinstance(obj, dict):
+                    viewports.append(obj)
+            except ValueError as e:
+                preview_errors.append(f"malformed INVAR_PREVIEW_JSON line: {e}")
+        elif line.startswith("INVAR_PREVIEW_ERROR:"):
+            msg = line[len("INVAR_PREVIEW_ERROR:"):].strip()
+            if msg:
+                preview_errors.append(msg)
+    return viewports, preview_errors
+
+
+def _fill_rect_rgba(buf, bw, bh, x0, y0, rw, rh, color):
+    x1 = max(0, int(x0))
+    y1 = max(0, int(y0))
+    x2 = min(bw, int(x0 + rw))
+    y2 = min(bh, int(y0 + rh))
+    if x2 <= x1 or y2 <= y1:
+        return
+    span = x2 - x1
+    row_bytes = color * span
+    stride = bw * 4
+    start_b = x1 * 4
+    end_b = x2 * 4
+    for y in range(y1, y2):
+        off = y * stride
+        buf[off + start_b:off + end_b] = row_bytes
+
+
+def _draw_rect_outline_rgba(buf, bw, bh, x0, y0, rw, rh, thickness, color):
+    t = max(1, int(thickness))
+    _fill_rect_rgba(buf, bw, bh, x0, y0, rw, t, color)
+    _fill_rect_rgba(buf, bw, bh, x0, y0 + rh - t, rw, t, color)
+    _fill_rect_rgba(buf, bw, bh, x0, y0, t, rh, color)
+    _fill_rect_rgba(buf, bw, bh, x0 + rw - t, y0, t, rh, color)
+
+
+def _draw_text_5x7_scaled(buf, bw, bh, x0, y0, text, color=b"\xf2\xf4\xf8\xff", scale=2):
+    s = max(1, int(scale))
+    if s == 1:
+        _draw_text_5x7(buf, bw, bh, x0, y0, text, color=color)
+        return
+    cx = x0
+    step = 6 * s
+    for ch in text.upper():
+        glyph = _FONT_5X7.get(ch, _FONT_5X7["?"])
+        if cx + 5 * s > bw:
+            break
+        for row_idx, bits in enumerate(glyph):
+            for col_idx in range(5):
+                if bits & (1 << (4 - col_idx)):
+                    _fill_rect_rgba(buf, bw, bh, cx + col_idx * s, y0 + row_idx * s, s, s, color)
+        cx += step
+
+
+def _resize_rgba_box(src, sw, sh, dw, dh):
+    if sw == dw and sh == dh:
+        return bytearray(src)
+    dst = bytearray(dw * dh * 4)
+    if dw <= sw and dh <= sh:
+        # Pure-Python separable 2-pass box filter using memoryview stride-4 C sum:
+        # Pass 1: horizontal average sw x sh -> dw x sh
+        mv = memoryview(src)
+        x_ranges = [
+            (x * sw // dw, max(x * sw // dw + 1, (x + 1) * sw // dw))
+            for x in range(dw)
+        ]
+        if dw == sw:
+            horiz = mv
+            h_stride = sw * 4
+        else:
+            hbuf = bytearray(dw * sh * 4)
+            s_stride = sw * 4
+            h_stride = dw * 4
+            for y in range(sh):
+                s_row = y * s_stride
+                h_row = y * h_stride
+                for x, (x0, x1) in enumerate(x_ranges):
+                    cnt = x1 - x0
+                    b0 = s_row + x0 * 4
+                    b1 = s_row + x1 * 4
+                    hi = h_row + x * 4
+                    if cnt == 1:
+                        hbuf[hi:hi + 4] = mv[b0:b0 + 4]
+                    else:
+                        half = cnt >> 1
+                        hbuf[hi] = (sum(mv[b0:b1:4]) + half) // cnt
+                        hbuf[hi + 1] = (sum(mv[b0 + 1:b1:4]) + half) // cnt
+                        hbuf[hi + 2] = (sum(mv[b0 + 2:b1:4]) + half) // cnt
+                        hbuf[hi + 3] = (sum(mv[b0 + 3:b1:4]) + half) // cnt
+            horiz = memoryview(hbuf)
+        # Pass 2: vertical average dw x sh -> dw x dh
+        if dh == sh:
+            dst[:] = horiz
+            return dst
+        y_ranges = [
+            (y * sh // dh, max(y * sh // dh + 1, (y + 1) * sh // dh))
+            for y in range(dh)
+        ]
+        d_stride = dw * 4
+        for y, (y0, y1) in enumerate(y_ranges):
+            cnt = y1 - y0
+            d_row = y * d_stride
+            if cnt == 1:
+                dst[d_row:d_row + d_stride] = horiz[y0 * h_stride:y0 * h_stride + d_stride]
+            else:
+                half = cnt >> 1
+                row_end = y1 * h_stride
+                for col_b in range(d_stride):
+                    dst[d_row + col_b] = (sum(horiz[y0 * h_stride + col_b:row_end:h_stride]) + half) // cnt
+        return dst
+    # Upscale fallback: nearest-neighbor
+    x_map = [min(sw - 1, (x * sw) // dw) * 4 for x in range(dw)]
+    s_stride = sw * 4
+    d_stride = dw * 4
+    for y in range(dh):
+        sy = min(sh - 1, (y * sh) // dh)
+        s_row = sy * s_stride
+        d_row = y * d_stride
+        for x, sx4 in enumerate(x_map):
+            si = s_row + sx4
+            di = d_row + x * 4
+            dst[di:di + 4] = src[si:si + 4]
+    return dst
+
+
+def _blit_rgba(dst, dw, dh, src, sw, sh, ox, oy):
+    s_stride = sw * 4
+    d_stride = dw * 4
+    y_start = max(0, -oy)
+    y_end = min(sh, dh - oy)
+    x_start = max(0, -ox)
+    x_end = min(sw, dw - ox)
+    if x_end <= x_start or y_end <= y_start:
+        return
+    copy_bytes = (x_end - x_start) * 4
+    sx_b = x_start * 4
+    dx_b = (ox + x_start) * 4
+    for y in range(y_start, y_end):
+        si = y * s_stride + sx_b
+        di = (oy + y) * d_stride + dx_b
+        dst[di:di + copy_bytes] = src[si:si + copy_bytes]
+
+
+def _fit_dims(sw, sh, max_w, max_h):
+    if sw <= 0 or sh <= 0:
+        return max(1, max_w), max(1, max_h)
+    scale = min(1.0, max_w / float(sw), max_h / float(sh))
+    return max(1, int(round(sw * scale))), max(1, int(round(sh * scale)))
+
+
+def _overlay_fault_boxes_rgba(buf, bw, bh, ox, oy, sx, sy, fault_boxes):
+    red = b"\xef\x44\x44\xff"
+    for fb in fault_boxes or []:
+        try:
+            fx = float(fb.get("x", 0.0)) * sx
+            fy = float(fb.get("y", 0.0)) * sy
+            fw = max(4.0, float(fb.get("w", 0.0)) * sx)
+            fh = max(4.0, float(fb.get("h", 0.0)) * sy)
+        except (TypeError, ValueError):
+            continue
+        _draw_rect_outline_rgba(buf, bw, bh, int(round(ox + fx)), int(round(oy + fy)), int(round(fw)), int(round(fh)), 2, red)
+
+
+def _format_num_label(v):
+    try:
+        fv = float(v)
+        if abs(fv - round(fv)) <= 1e-6:
+            return str(int(round(fv)))
+        return f"{fv:g}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _build_preview_sheet(viewports, out_path, max_cell_w=640, max_cell_h=640):
+    cells = []
+    for vp in viewports:
+        png = vp.get("png") or ""
+        if not png or not os.path.isfile(png):
+            continue
+        try:
+            sw, sh, rgba = decode_png_rgba(png)
+        except Exception:
+            continue
+        tw, th = _fit_dims(sw, sh, max_cell_w, max_cell_h)
+        scaled = _resize_rgba_box(rgba, sw, sh, tw, th)
+        cells.append((vp, sw, sh, tw, th, scaled))
+    if not cells:
+        return ""
+
+    cols = 2 if len(cells) >= 2 else 1
+    rows = (len(cells) + cols - 1) // cols
+    pad = 16
+    gap = 16
+    hdr_h = 28
+    border = 2
+
+    col_widths = [0] * cols
+    row_heights = [0] * rows
+    for idx, (_vp, _sw, _sh, tw, th, _scaled) in enumerate(cells):
+        r = idx // cols
+        c = idx % cols
+        col_widths[c] = max(col_widths[c], tw + border * 2)
+        row_heights[r] = max(row_heights[r], th + hdr_h + border * 2)
+
+    total_w = pad * 2 + sum(col_widths) + gap * max(0, cols - 1)
+    total_h = pad * 2 + sum(row_heights) + gap * max(0, rows - 1)
+    canvas_bg = b"\x11\x18\x27\xff"
+    buf = bytearray(canvas_bg * (total_w * total_h))
+
+    card_bg = b"\x1f\x29\x37\xff"
+    hdr_bg = b"\x0f\x17\x2a\xff"
+    ok_border = b"\x47\x55\x69\xff"
+    fail_border = b"\xef\x44\x44\xff"
+    ok_ink = b"\x4a\xde\x80\xff"
+    fail_ink = b"\xf8\x71\x71\xff"
+    title_ink = b"\xf2\xf4\xf8\xff"
+
+    col_x = []
+    cx = pad
+    for w in col_widths:
+        col_x.append(cx)
+        cx += w + gap
+    row_y = []
+    cy = pad
+    for h in row_heights:
+        row_y.append(cy)
+        cy += h + gap
+
+    for idx, (vp, sw, sh, tw, th, scaled) in enumerate(cells):
+        r = idx // cols
+        c = idx % cols
+        cell_x = col_x[c]
+        cell_y = row_y[r]
+        cell_w = tw + border * 2
+        cell_h = th + hdr_h + border * 2
+        vp_ok = bool(vp.get("ok")) and not vp.get("missing_frames")
+        faults = vp.get("faults") or []
+        has_faults = len(faults) > 0 or not vp_ok
+
+        _fill_rect_rgba(buf, total_w, total_h, cell_x, cell_y, cell_w, cell_h, card_bg)
+        _fill_rect_rgba(buf, total_w, total_h, cell_x + border, cell_y + border, tw, hdr_h, hdr_bg)
+
+        dim_txt = f"{_format_num_label(vp.get('w', 0))}X{_format_num_label(vp.get('h', 0))}"
+        theme_txt = str(vp.get("theme", "")).upper()
+        status_txt = "OK" if not has_faults else (f"FAIL ({len(faults)})" if faults else "FAIL")
+        left_txt = f"{dim_txt} {theme_txt}"
+        text_scale = 2 if tw >= 260 else 1
+        ty = cell_y + border + max(2, (hdr_h - 7 * text_scale) // 2)
+        _draw_text_5x7_scaled(buf, total_w, total_h, cell_x + border + 8, ty, left_txt, color=title_ink, scale=text_scale)
+        status_w = len(status_txt) * 6 * text_scale
+        sx_txt = max(cell_x + border + 8 + (len(left_txt) + 1) * 6 * text_scale, cell_x + border + tw - status_w - 8)
+        _draw_text_5x7_scaled(
+            buf,
+            total_w,
+            total_h,
+            sx_txt,
+            ty,
+            status_txt,
+            color=(fail_ink if has_faults else ok_ink),
+            scale=text_scale,
+        )
+
+        img_x = cell_x + border
+        img_y = cell_y + border + hdr_h
+        if vp.get("fault_boxes"):
+            vp_scale = float(vp.get("scale") or 1.0)
+            sx_box = (tw / float(sw)) * vp_scale if sw > 0 else 1.0
+            sy_box = (th / float(sh)) * vp_scale if sh > 0 else 1.0
+            # Clip fault boxes strictly inside this cell's own thumbnail buffer before blitting.
+            _overlay_fault_boxes_rgba(scaled, tw, th, 0, 0, sx_box, sy_box, vp.get("fault_boxes"))
+        _blit_rgba(buf, total_w, total_h, scaled, tw, th, img_x, img_y)
+
+        _draw_rect_outline_rgba(
+            buf,
+            total_w,
+            total_h,
+            cell_x,
+            cell_y,
+            cell_w,
+            cell_h,
+            border,
+            fail_border if has_faults else ok_border,
+        )
+
+    encode_png_rgba(out_path, total_w, total_h, buf)
+    return out_path
+
+
+def _build_preview_strip(vp, out_path, max_tile_w=360, max_tile_h=360):
+    frames = vp.get("frames") or []
+    if len(frames) < 2:
+        return ""
+    tiles = []
+    for fobj in frames:
+        fpath = fobj.get("file") or ""
+        if not fpath or not os.path.isfile(fpath):
+            continue
+        try:
+            sw, sh, rgba = decode_png_rgba(fpath)
+        except Exception:
+            continue
+        tw, th = _fit_dims(sw, sh, max_tile_w, max_tile_h)
+        scaled = _resize_rgba_box(rgba, sw, sh, tw, th)
+        tiles.append((fobj.get("frame", 0), tw, th, scaled))
+    if len(tiles) < 2:
+        return ""
+
+    pad = 14
+    gap = 12
+    hdr_h = 24
+    border = 2
+    max_th = max(t[2] for t in tiles)
+    total_w = pad * 2 + sum(t[1] + border * 2 for t in tiles) + gap * (len(tiles) - 1)
+    total_h = pad * 2 + max_th + hdr_h + border * 2
+
+    canvas_bg = b"\x11\x18\x27\xff"
+    buf = bytearray(canvas_bg * (total_w * total_h))
+    card_bg = b"\x1f\x29\x37\xff"
+    hdr_bg = b"\x0f\x17\x2a\xff"
+    border_col = b"\x47\x55\x69\xff"
+    title_ink = b"\xf2\xf4\xf8\xff"
+
+    cx = pad
+    for fk, tw, th, scaled in tiles:
+        cw = tw + border * 2
+        ch = th + hdr_h + border * 2
+        cy = pad
+        _fill_rect_rgba(buf, total_w, total_h, cx, cy, cw, ch, card_bg)
+        _fill_rect_rgba(buf, total_w, total_h, cx + border, cy + border, tw, hdr_h, hdr_bg)
+        t_scale = 2 if tw >= 120 else 1
+        ty = cy + border + max(2, (hdr_h - 7 * t_scale) // 2)
+        _draw_text_5x7_scaled(buf, total_w, total_h, cx + border + 8, ty, f"F{fk}", color=title_ink, scale=t_scale)
+        _blit_rgba(buf, total_w, total_h, scaled, tw, th, cx + border, cy + border + hdr_h)
+        _draw_rect_outline_rgba(buf, total_w, total_h, cx, cy, cw, ch, border, border_col)
+        cx += cw + gap
+
+    encode_png_rgba(out_path, total_w, total_h, buf)
+    return out_path
+
+
+def _shot_fail(args, error_msg, explicit_preview=False, out_dir="", pkg_dir="", backend="", build_ms=0, run_ms=0):
+    safe_err = _safe_str(error_msg)
+    safe_out = _safe_str(out_dir) if out_dir else ""
+    safe_pkg = _safe_str(pkg_dir) if pkg_dir else ""
+    audit_path = ""
+    if explicit_preview and out_dir:
+        audit_payload = {
+            "ok": False,
+            "backend": backend,
+            "pkg": safe_pkg,
+            "out_dir": safe_out,
+            "build_ms": build_ms,
+            "run_ms": run_ms,
+            "sheet": "",
+            "strips": [],
+            "viewports": [],
+            "total_faults": 0,
+            "error": safe_err,
+        }
+        audit_path, audit_err = _write_preview_audit(out_dir, audit_payload)
+        if audit_err:
+            safe_err = f"{safe_err}; {audit_err}" if safe_err else audit_err
+    res = {"ok": False, "error": safe_err, "build_ms": build_ms}
+    if backend:
+        res["backend"] = backend
+    if safe_out:
+        res["out_dir"] = safe_out
+    if audit_path:
+        res["audit_json"] = audit_path
+    emit_json(res) if args.json else print(safe_err, file=sys.stderr)
+    return 1
+
+
 def cmd_shot(args):
     prebuilt_bin = getattr(args, "prebuilt_bin", "") or ""
     out_bin = getattr(args, "out_bin", "") or ""
     shot_all = bool(getattr(args, "all", False))
-    if shot_all and (args.only or getattr(args, "list", False)):
+    shot_list = bool(getattr(args, "list", False))
+    sizes_arg = getattr(args, "sizes", "") or ""
+    themes_arg = getattr(args, "themes", "") or ""
+    drive_raw = getattr(args, "drive", None)
+    drive_present = drive_raw is not None
+    drive_arg = drive_raw if drive_present else ""
+    frames_arg = getattr(args, "frames", "") or ""
+    name_arg = getattr(args, "name", "") or ""
+    preview_flags_set = [
+        flag for flag, val in (
+            ("--sizes", sizes_arg),
+            ("--themes", themes_arg),
+            ("--drive", drive_present),
+            ("--frames", frames_arg),
+            ("--video", getattr(args, "video", False)),
+            ("--strict", getattr(args, "strict", False)),
+            ("--contrast", getattr(args, "contrast", False)),
+            ("--no-audit", getattr(args, "no_audit", False)),
+            ("--name", name_arg),
+            ("--sheet", getattr(args, "sheet", False)),
+            ("--no-sheet", getattr(args, "no_sheet", False)),
+        ) if val
+    ]
+    explicit_preview = bool(preview_flags_set)
+    pkg_dir = resolve_pkg_dir(args.pkg) if args.pkg else os.path.join(INVAR_ROOT, "packages", "lg_shots")
+    out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "shots")
+    early_backend = _detect_shot_backend(os.environ)
+
+    if getattr(args, "sheet", False) and getattr(args, "no_sheet", False):
+        return _shot_fail(
+            args,
+            "--sheet cannot be combined with --no-sheet",
+            explicit_preview=True,
+            out_dir=out_dir,
+            pkg_dir=pkg_dir,
+            backend=early_backend,
+        )
+    if shot_all and (args.only or shot_list):
         flag = "--only" if args.only else "--list"
-        err = {"ok": False, "error": f"--all cannot be combined with {flag} (--all renders every listed preset)", "build_ms": 0}
-        emit_json(err) if args.json else print(err["error"], file=sys.stderr)
-        return 1
+        return _shot_fail(
+            args,
+            f"--all cannot be combined with {flag} (--all renders every listed preset)",
+            explicit_preview=explicit_preview,
+            out_dir=out_dir,
+            pkg_dir=pkg_dir,
+            backend=early_backend,
+        )
+    if explicit_preview and (shot_all or args.only or shot_list):
+        legacy_flag = "--all" if shot_all else ("--only" if args.only else "--list")
+        return _shot_fail(
+            args,
+            f"{legacy_flag} cannot be combined with preview flag {preview_flags_set[0]}",
+            explicit_preview=True,
+            out_dir=out_dir,
+            pkg_dir=pkg_dir,
+            backend=early_backend,
+        )
+    if getattr(args, "no_audit", False) and (getattr(args, "strict", False) or getattr(args, "contrast", False)):
+        bad_flag = "--strict" if getattr(args, "strict", False) else "--contrast"
+        return _shot_fail(
+            args,
+            f"--no-audit cannot be combined with {bad_flag}",
+            explicit_preview=True,
+            out_dir=out_dir,
+            pkg_dir=pkg_dir,
+            backend=early_backend,
+        )
+    if sizes_arg and (args.w or args.h):
+        return _shot_fail(
+            args,
+            "--sizes cannot be combined with --w or --h",
+            explicit_preview=True,
+            out_dir=out_dir,
+            pkg_dir=pkg_dir,
+            backend=early_backend,
+        )
     if prebuilt_bin and out_bin:
-        err = {"ok": False, "error": "--prebuilt-bin and --out-bin cannot be used together", "build_ms": 0}
-        emit_json(err) if args.json else print(err["error"], file=sys.stderr)
-        return 1
+        return _shot_fail(
+            args,
+            "--prebuilt-bin and --out-bin cannot be used together",
+            explicit_preview=explicit_preview,
+            out_dir=out_dir,
+            pkg_dir=pkg_dir,
+            backend=early_backend,
+        )
+    if drive_present:
+        if drive_arg.strip() == "" or drive_arg == "@":
+            return _shot_fail(
+                args,
+                "drive script is empty",
+                explicit_preview=True,
+                out_dir=out_dir,
+                pkg_dir=pkg_dir,
+                backend=early_backend,
+            )
+        if drive_arg.startswith("@"):
+            dpath_check = os.path.abspath(drive_arg[1:])
+            if not os.path.isfile(dpath_check):
+                return _shot_fail(
+                    args,
+                    f"drive script file not found: {_safe_str(dpath_check)}",
+                    explicit_preview=True,
+                    out_dir=out_dir,
+                    pkg_dir=pkg_dir,
+                    backend=early_backend,
+                )
+        elif os.path.isfile(drive_arg):
+            pass
+        elif "\n" in drive_arg or "\\n" in drive_arg:
+            pass
+        elif (
+            drive_arg.endswith(".drive")
+            and not any(drive_arg.lstrip().startswith(v) for v in _SHOT_DRIVE_TEXT_VERBS)
+        ):
+            dpath_check = os.path.abspath(drive_arg)
+            return _shot_fail(
+                args,
+                f"drive script file not found: {_safe_str(dpath_check)}",
+                explicit_preview=True,
+                out_dir=out_dir,
+                pkg_dir=pkg_dir,
+                backend=early_backend,
+            )
 
     if prebuilt_bin:
         prebuilt_abs = os.path.abspath(prebuilt_bin)
         if not (os.path.isfile(prebuilt_abs) and os.access(prebuilt_abs, os.X_OK)):
-            res = {"ok": False, "error": f"Prebuilt shot binary not found or not executable: {prebuilt_abs}", "build_ms": 0}
-            emit_json(res) if args.json else print(res["error"], file=sys.stderr)
-            return 1
+            return _shot_fail(
+                args,
+                f"Prebuilt shot binary not found or not executable: {_safe_str(prebuilt_abs)}",
+                explicit_preview=explicit_preview,
+                out_dir=out_dir,
+                pkg_dir=pkg_dir,
+                backend=early_backend,
+            )
         pionc = None
         env = os.environ.copy()
         bin_path = prebuilt_abs
@@ -6674,28 +7271,48 @@ def cmd_shot(args):
         if out_bin:
             exp_ok, exp_err = _validate_export_dst(out_bin)
             if not exp_ok:
-                res = {"ok": False, "error": exp_err, "build_ms": 0}
-                emit_json(res) if args.json else print(res["error"], file=sys.stderr)
-                return 1
+                return _shot_fail(
+                    args,
+                    exp_err,
+                    explicit_preview=explicit_preview,
+                    out_dir=out_dir,
+                    pkg_dir=pkg_dir,
+                    backend=early_backend,
+                )
         pionc = resolve_pionc()
         if not pionc["found"]:
-            err = {"ok": False, "error": "pionc not found (set PIONC or add to PATH)"}
-            emit_json(err) if args.json else print(err["error"], file=sys.stderr)
-            return 1
+            return _shot_fail(
+                args,
+                "pionc not found (set PIONC or add to PATH)",
+                explicit_preview=explicit_preview,
+                out_dir=out_dir,
+                pkg_dir=pkg_dir,
+                backend=early_backend,
+            )
         env = build_pion_env(pionc)
         bin_path = None
         owns_bin = True
 
-    pkg_dir = resolve_pkg_dir(args.pkg) if args.pkg else os.path.join(INVAR_ROOT, "packages", "lg_shots")
-    out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "shots")
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError as e:
-        err = {"ok": False, "error": f"Cannot create output directory {out_dir}: {e}", "build_ms": 0}
-        emit_json(err) if args.json else print(err["error"], file=sys.stderr)
-        return 1
+        return _shot_fail(
+            args,
+            f"Cannot create output directory {_safe_str(out_dir)}: {_safe_str(e)}",
+            explicit_preview=False,
+            out_dir="",
+            pkg_dir=pkg_dir,
+            backend=early_backend,
+        )
+
+    # Isolate preview env from any stale INVAR_SHOT_* or MBUI_LG_LIST/ONLY inherited from the parent shell.
+    for k in [k for k in env if k.startswith("INVAR_SHOT_")]:
+        env.pop(k, None)
+    env.pop("MBUI_LG_LIST", None)
+    env.pop("MBUI_LG_ONLY", None)
 
     env["MBUI_LG_OUT"] = out_dir
+    env["INVAR_SHOT_OUT"] = out_dir
     if getattr(args, "list", False):
         env["MBUI_LG_LIST"] = "1"
     if args.only:
@@ -6706,12 +7323,42 @@ def cmd_shot(args):
         env["MBUI_LG_H"] = str(args.h)
     if args.scale:
         env["MBUI_LG_SCALE"] = str(args.scale)
+        env["INVAR_SHOT_SCALE"] = str(args.scale)
     elif shot_all:
         # Batch evidence defaults to 3x native pixels; single-preset runs keep each preset's own default.
         env["MBUI_LG_SCALE"] = "3"
+
+    if sizes_arg:
+        env["INVAR_SHOT_SIZES"] = sizes_arg
+    if themes_arg:
+        env["INVAR_SHOT_THEMES"] = themes_arg
+    if drive_arg:
+        if drive_arg.startswith("@"):
+            env["INVAR_SHOT_DRIVE_FILE"] = os.path.abspath(drive_arg[1:])
+            env.pop("INVAR_SHOT_DRIVE", None)
+        elif os.path.isfile(drive_arg):
+            env["INVAR_SHOT_DRIVE_FILE"] = os.path.abspath(drive_arg)
+            env.pop("INVAR_SHOT_DRIVE", None)
+        else:
+            env["INVAR_SHOT_DRIVE"] = drive_arg.replace("\\n", "\n")
+            env.pop("INVAR_SHOT_DRIVE_FILE", None)
+    if frames_arg:
+        env["INVAR_SHOT_FRAMES"] = frames_arg
+    if getattr(args, "video", False):
+        env["INVAR_SHOT_VIDEO"] = "1"
+    if getattr(args, "strict", False):
+        env["INVAR_SHOT_STRICT"] = "1"
+    if getattr(args, "contrast", False):
+        env["INVAR_SHOT_CONTRAST"] = "1"
+    if getattr(args, "no_audit", False):
+        env["INVAR_SHOT_AUDIT"] = "0"
+    if name_arg:
+        env["INVAR_SHOT_NAME"] = name_arg
+
     if platform.system().lower() == "linux" and not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
         env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
         env.setdefault("GALLIUM_DRIVER", "llvmpipe")
+    backend = _detect_shot_backend(env)
 
     try:
         if prebuilt_bin:
@@ -6730,25 +7377,51 @@ def cmd_shot(args):
             build_cmd += [pkg_dir, "-o", bin_path]
             rc, out, err, build_ms = run_cmd(build_cmd, cwd=INVAR_ROOT, env=env)
             if rc != 0:
-                res = {"ok": False, "error": f"build failed: {(out + err).strip()}", "build_ms": build_ms}
-                emit_json(res) if args.json else print(res["error"], file=sys.stderr)
-                return 1
+                return _shot_fail(
+                    args,
+                    f"build failed: {(out + err).strip()}",
+                    explicit_preview=explicit_preview,
+                    out_dir=out_dir,
+                    pkg_dir=pkg_dir,
+                    backend=backend,
+                    build_ms=build_ms,
+                )
             if out_bin:
                 exp_ok, exp_err = _export_artifact_file(bin_path, out_bin)
                 if not exp_ok:
-                    res = {"ok": False, "error": exp_err, "build_ms": build_ms}
-                    emit_json(res) if args.json else print(res["error"], file=sys.stderr)
-                    return 1
+                    return _shot_fail(
+                        args,
+                        exp_err,
+                        explicit_preview=explicit_preview,
+                        out_dir=out_dir,
+                        pkg_dir=pkg_dir,
+                        backend=backend,
+                        build_ms=build_ms,
+                    )
         if shot_all:
-            return _shot_all(args, env, bin_path, out_dir, build_ms)
+            return _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir=pkg_dir, backend=backend)
         before_snap = _snapshot_media_dir(out_dir)
         t_run_ns = time.time_ns()
         rc2, out2, err2, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=env)
         combined = (out2 + "\n" + err2).strip()
         if getattr(args, "list", False):
             ok = (rc2 == 0) and ("shots presets:" in combined)
+            if not ok:
+                p_vps, p_errs = _parse_preview_output(combined)
+                if p_vps or p_errs:
+                    return _shot_fail(
+                        args,
+                        p_errs[0] if p_errs else "--list is a preset flag for MBUI_LG_LIST packages and is not supported by film::preview",
+                        explicit_preview=True,
+                        out_dir=out_dir,
+                        pkg_dir=pkg_dir,
+                        backend=backend,
+                        build_ms=build_ms,
+                        run_ms=run_ms,
+                    )
             res = {
                 "ok": ok,
+                "backend": backend,
                 "build_ms": build_ms,
                 "run_ms": run_ms,
                 "output": combined,
@@ -6761,16 +7434,152 @@ def cmd_shot(args):
                     print(combined)
             return 0 if ok else 1
 
+        viewports, preview_errors = _parse_preview_output(combined)
+        is_preview = bool(viewports or preview_errors)
         pngs, mp4s = _collect_fresh_media(out_dir, before_snap, t_run_ns)
-        ok = (rc2 == 0) and (len(pngs) + len(mp4s) > 0)
+
+        if not is_preview:
+            if explicit_preview:
+                if rc2 != 0:
+                    tail_lines = [ln for ln in combined.splitlines() if ln.strip()][-5:]
+                    tail = " | ".join(tail_lines)
+                    err_msg = f"preview process exited with code {rc2} before emitting INVAR_PREVIEW_JSON" + (
+                        f": {tail}" if tail else ""
+                    )
+                else:
+                    err_msg = (
+                        "target package did not emit INVAR_PREVIEW_JSON preview protocol "
+                        "(explicit preview flags require a film::preview entry point)"
+                    )
+                return _shot_fail(
+                    args,
+                    err_msg,
+                    explicit_preview=True,
+                    out_dir=out_dir,
+                    pkg_dir=pkg_dir,
+                    backend=backend,
+                    build_ms=build_ms,
+                    run_ms=run_ms,
+                )
+            ok = (rc2 == 0) and (len(pngs) + len(mp4s) > 0)
+            res = {
+                "ok": ok,
+                "backend": backend,
+                "out_dir": _safe_str(out_dir),
+                "build_ms": build_ms,
+                "run_ms": run_ms,
+                "pngs": pngs,
+                "mp4s": mp4s,
+                "error": "" if ok else _safe_str(combined or "no PNG or MP4 outputs produced"),
+            }
+            if args.json:
+                emit_json(res)
+            else:
+                for p in pngs:
+                    print(f"  {p['file']} ({p['width']}x{p['height']}, {p['bytes']} B)")
+                for v in mp4s:
+                    print(f"  {v['file']} (MP4, {v['bytes']} B)")
+                if not ok and res["error"]:
+                    print(res["error"], file=sys.stderr)
+                print(f"invar shot: {'OK' if ok else 'FAILED'} ({len(pngs)} PNGs, {len(mp4s)} MP4s, build {build_ms} ms, run {run_ms} ms)")
+            return 0 if ok else 1
+
+        if args.only:
+            return _shot_fail(
+                args,
+                "--only is a preset filter for MBUI_LG_ONLY packages and is not supported by film::preview",
+                explicit_preview=True,
+                out_dir=out_dir,
+                pkg_dir=pkg_dir,
+                backend=backend,
+                build_ms=build_ms,
+                run_ms=run_ms,
+            )
+
+        # Preview mode: compose sheet/strips, write audit.json even on failure, enforce hard-fail gates.
+        sheet_path = ""
+        strips = []
+        compose_errors = []
+        force_sheet = bool(getattr(args, "sheet", False))
+        no_sheet = bool(getattr(args, "no_sheet", False))
+        want_sheet = (not no_sheet) and (
+            force_sheet
+            or len(viewports) >= 2
+            or any(len(v.get("frames") or []) >= 2 for v in viewports)
+            or any(bool(v.get("fault_boxes")) for v in viewports)
+        )
+        if want_sheet and viewports:
+            sheet_dst = os.path.join(out_dir, "sheet.png")
+            try:
+                sheet_path = _build_preview_sheet(viewports, sheet_dst)
+            except OSError as e:
+                compose_errors.append(f"failed to write sheet.png: {_safe_str(e)}")
+            for vp in viewports:
+                if len(vp.get("frames") or []) >= 2:
+                    vp_png = vp.get("png") or ""
+                    stem = os.path.splitext(os.path.basename(vp_png))[0] if vp_png else f"{vp.get('name', 'preview')}_{_format_num_label(vp.get('w', 0))}x{_format_num_label(vp.get('h', 0))}_{vp.get('theme', 'light')}"
+                    strip_dst = os.path.join(out_dir, f"strip_{stem}.png")
+                    try:
+                        sp_path = _build_preview_strip(vp, strip_dst)
+                        if sp_path:
+                            strips.append(_safe_str(sp_path))
+                    except OSError as e:
+                        compose_errors.append(f"failed to write strip_{stem}.png: {_safe_str(e)}")
+
+        total_faults = sum(len(v.get("faults") or []) for v in viewports)
+        failed_vps = [
+            v for v in viewports
+            if (not v.get("ok")) or bool(v.get("missing_frames"))
+        ]
+        ok = (
+            (rc2 == 0)
+            and (not preview_errors)
+            and (not compose_errors)
+            and bool(viewports)
+            and (not failed_vps)
+            and (len(pngs) + len(mp4s) > 0)
+        )
+        err_parts = list(preview_errors) + list(compose_errors)
+        for fv in failed_vps:
+            fe = fv.get("error") or ""
+            if fe:
+                err_parts.append(f"{_format_num_label(fv.get('w', 0))}x{_format_num_label(fv.get('h', 0))} {fv.get('theme', '')}: {fe}")
+            elif fv.get("faults"):
+                err_parts.append(f"{_format_num_label(fv.get('w', 0))}x{_format_num_label(fv.get('h', 0))} {fv.get('theme', '')}: {len(fv['faults'])} fault(s)")
+        error_msg = "" if ok else _safe_str("; ".join(err_parts) or combined or "preview shot failed")
+
+        audit_payload = {
+            "ok": ok,
+            "backend": backend,
+            "pkg": _safe_str(pkg_dir),
+            "out_dir": _safe_str(out_dir),
+            "build_ms": build_ms,
+            "run_ms": run_ms,
+            "sheet": _safe_str(sheet_path),
+            "strips": strips,
+            "viewports": viewports,
+            "total_faults": total_faults,
+            "error": error_msg,
+        }
+        audit_path, audit_err = _write_preview_audit(out_dir, audit_payload)
+        if audit_err:
+            ok = False
+            error_msg = f"{error_msg}; {audit_err}" if error_msg else audit_err
+
         res = {
             "ok": ok,
-            "out_dir": out_dir,
+            "backend": backend,
+            "out_dir": _safe_str(out_dir),
+            "audit_json": audit_path,
+            "sheet": _safe_str(sheet_path),
+            "strips": strips,
             "build_ms": build_ms,
             "run_ms": run_ms,
             "pngs": pngs,
             "mp4s": mp4s,
-            "error": "" if ok else (combined or "no PNG or MP4 outputs produced"),
+            "viewports": viewports,
+            "total_faults": total_faults,
+            "error": error_msg,
         }
         if args.json:
             emit_json(res)
@@ -6779,9 +7588,17 @@ def cmd_shot(args):
                 print(f"  {p['file']} ({p['width']}x{p['height']}, {p['bytes']} B)")
             for v in mp4s:
                 print(f"  {v['file']} (MP4, {v['bytes']} B)")
+            if sheet_path:
+                print(f"  sheet: {sheet_path}")
+            for sp_path in strips:
+                print(f"  strip: {sp_path}")
+            print(f"  audit: {audit_path}")
             if not ok and res["error"]:
                 print(res["error"], file=sys.stderr)
-            print(f"invar shot: {'OK' if ok else 'FAILED'} ({len(pngs)} PNGs, {len(mp4s)} MP4s, build {build_ms} ms, run {run_ms} ms)")
+            print(
+                f"invar shot: {'OK' if ok else 'FAILED'} ({len(viewports)} viewports, {total_faults} faults, "
+                f"backend {backend}, build {build_ms} ms, run {run_ms} ms)"
+            )
         return 0 if ok else 1
     finally:
         if owns_bin and bin_path and os.path.exists(bin_path):
@@ -8805,6 +9622,17 @@ def build_parser():
     sp.add_argument("--w", default="", help="Override width in pt")
     sp.add_argument("--h", default="", help="Override height in pt")
     sp.add_argument("--scale", default="", help="Override display scale")
+    sp.add_argument("--sizes", default="", help="Viewport specs WxH[@S] separated by ',' (INVAR_SHOT_SIZES)")
+    sp.add_argument("--themes", default="", help="Themes light,dark separated by ',' (INVAR_SHOT_THEMES)")
+    sp.add_argument("--drive", default=None, help="Drive script file path (or @path) or inline script")
+    sp.add_argument("--frames", default="", help="Frame indices separated by ',' to extract during drive (INVAR_SHOT_FRAMES)")
+    sp.add_argument("--video", action="store_true", help="Also record MP4 video during drive (INVAR_SHOT_VIDEO=1)")
+    sp.add_argument("--strict", action="store_true", help="Enable strict audit policy (INVAR_SHOT_STRICT=1)")
+    sp.add_argument("--contrast", action="store_true", help="Enable contrast audit gate (INVAR_SHOT_CONTRAST=1)")
+    sp.add_argument("--no-audit", action="store_true", help="Disable automatic audit gates (INVAR_SHOT_AUDIT=0)")
+    sp.add_argument("--name", default="", help="Override output file prefix (INVAR_SHOT_NAME)")
+    sp.add_argument("--sheet", action="store_true", help="Force annotated sheet.png generation")
+    sp.add_argument("--no-sheet", action="store_true", help="Disable sheet.png and strip_*.png generation")
     sp.add_argument("--release", action="store_true", help="Compile shot binary with --release (default: fast debug CAS build)")
     sp.add_argument("--out-bin", default="", help="Copy the compiled shot binary to this path for reuse")
     sp.add_argument("--prebuilt-bin", default="", help="Reuse a prebuilt shot binary (skip pionc build)")
