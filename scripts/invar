@@ -1218,6 +1218,11 @@ def cmd_check(args):
 # ---------------------------------------------------------------------------
 
 def cmd_test(args):
+    excludes = list(getattr(args, "exclude", None) or [])
+    if args.pkg and excludes:
+        err = {"ok": False, "error": "--exclude leaves packages out of the workspace run: it cannot be given with --pkg"}
+        emit_json(err) if args.json else print(err["error"], file=sys.stderr)
+        return 2
     pionc = resolve_pionc()
     if not pionc["found"]:
         err = {"ok": False, "error": "pionc not found (set PIONC or add to PATH)"}
@@ -1228,6 +1233,24 @@ def cmd_test(args):
         pkgs, skipped = list(args.pkg), []
     else:
         pkgs, skipped = discover_workspace_pkgs("test")
+    # --exclude: the workspace's tests but these packages' (they are still built where others depend on them); the
+    # run stays one `pionc test --exclude <name>... <root>` call, so shared objects are still built once.
+    excluded_specs = []
+    if excludes:
+        want = {os.path.realpath(resolve_pkg_dir(e)): e for e in excludes}
+        kept = []
+        for spec in pkgs:
+            if os.path.realpath(resolve_pkg_dir(spec)) in want:
+                excluded_specs.append(spec)
+            else:
+                kept.append(spec)
+        hit = {os.path.realpath(resolve_pkg_dir(s)) for s in excluded_specs}
+        unknown = [e for real, e in want.items() if real not in hit]
+        if unknown:
+            err = {"ok": False, "error": f"--exclude names no testable workspace package: {', '.join(unknown)}"}
+            emit_json(err) if args.json else print(err["error"], file=sys.stderr)
+            return 2
+        pkgs = kept
     t_all = time.monotonic()
     with_deps = bool(getattr(args, "with_deps", False))
     req_jobs = int(getattr(args, "jobs", 0) or 0)
@@ -1261,6 +1284,8 @@ def cmd_test(args):
                 cmd.append("--allow-empty")
         if req_jobs > 0 and pionc.get("supports_jobs"):
             cmd += ["--jobs", str(req_jobs)]
+        for spec in excluded_specs:
+            cmd += ["--exclude", _read_pkg_manifest_name(os.path.realpath(resolve_pkg_dir(spec)))]
         cmd.append(INVAR_ROOT)
 
         rc, out, err, _ws_ms = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
@@ -9553,6 +9578,8 @@ def build_parser():
                     help="Forward -D KEY=VALUE to pionc test (repeatable): build-time switches such as MBUI_TEST_FPS=120")
     sp.add_argument("-j", "--jobs", type=int, default=0, help="Parallel worker count (0 = auto)")
     sp.add_argument("--with-deps", action="store_true", help="Also run transitive dependency tests for --pkg targets")
+    sp.add_argument("--exclude", action="append", default=[], metavar="PKG",
+                    help="Leave this workspace package's tests out of a whole-workspace run (repeatable; not with --pkg)")
     sp.set_defaults(func=cmd_test)
 
     # audit

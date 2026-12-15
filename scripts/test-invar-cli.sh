@@ -998,6 +998,25 @@ assert d['ok'] is True, f'fake pionc --pkg -D failed: {d}'
 assert '-D MBUI_TEST_MOTION=count' in args and '-D MBUI_TEST_FPS=120' in args, f'-D not forwarded in --pkg path: {args!r}'
 print('OK: invar test --pkg forwards -D defines')
 " "$DEF_PKG_JSON" "$TMP/fake_pionc_pkg_args.txt"
+  # --exclude keeps the one workspace call and names the left-out packages by manifest name (CI's two-stage ws-test).
+  PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_ex_args.txt" \
+    "$INVAR" test --exclude damage --exclude examples/jsx_app --json > /dev/null || true
+  assert_py "
+import sys
+args = open(sys.argv[1]).read().split()
+assert args[:2] == ['test', '--json'], args
+ex = [args[i + 1] for i, a in enumerate(args) if a == '--exclude']
+assert ex == ['damage', 'jsx_app'], f'--exclude not forwarded by manifest name: {args!r}'
+assert '--only-pkg' not in args, f'--exclude must stay one workspace call: {args!r}'
+print('OK: invar test --exclude forwards workspace excludes')
+" "$TMP/fake_pionc_ex_args.txt"
+  EX_RC=0
+  "$INVAR" test --pkg damage --exclude halt --json > /dev/null 2>&1 || EX_RC=$?
+  [ "$EX_RC" -eq 2 ] || { echo "FAIL: invar test --pkg with --exclude must exit 2 (got $EX_RC)" >&2; exit 1; }
+  EX_RC=0
+  "$INVAR" test --exclude __no_such_pkg__ --json > /dev/null 2>&1 || EX_RC=$?
+  [ "$EX_RC" -eq 2 ] || { echo "FAIL: invar test --exclude of an unknown package must exit 2 (got $EX_RC)" >&2; exit 1; }
+  echo "OK: invar test --exclude refuses --pkg and unknown packages"
 ) > "$TMP/log_s5b_zero.txt" 2>&1 &
 PID_S5B_ZERO=$!
 

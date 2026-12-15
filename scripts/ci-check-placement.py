@@ -36,7 +36,12 @@ COMMANDS = {
     "web-fail-stop": re.compile(r"scripts/test-web-fail-stop\.mjs\b"),
     "web-shaders": re.compile(r"scripts/check-web-shaders\.mjs\b"),
     "android-static": re.compile(r"scripts/check-android-host\.sh\b"),
-    "ws-test-full": re.compile(r"scripts/invar test --json\b"),
+    # linux-x86_64's workspace unit tests: two stages (scripts/ci-linux-pkgs.py) and the check of their union.
+    "ws-test-linux-stage1": re.compile(r"scripts/ci-linux-pkgs\.py --stage1\b"),
+    "ws-test-linux-stage2": re.compile(r"scripts/ci-linux-pkgs\.py --rest\b"),
+    "ws-test-linux-verify": re.compile(r"scripts/ci-linux-pkgs\.py --verify-json\b"),
+    "ws-test-linux-run-stage1": re.compile(r'scripts/invar test "\$\{STAGE1_ARGS\[@\]\}" --json\b'),
+    "ws-test-linux-run-stage2": re.compile(r'scripts/invar test "\$\{REST_ARGS\[@\]\}" --json\b'),
     "ws-test-full-json": re.compile(r"scripts/test-invar-cli\.sh --only-ws-test-json\b"),
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
 }
@@ -47,7 +52,11 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "web-fail-stop": "ci.yml:linux-web-android",
     "web-shaders": ("ci.yml:linux-static-js-java", "ci.yml:macos-arm64"),
     "android-static": "ci.yml:linux-static-js-java",
-    "ws-test-full": "ci.yml:linux-x86_64",
+    "ws-test-linux-stage1": "ci.yml:linux-x86_64",
+    "ws-test-linux-stage2": "ci.yml:linux-x86_64",
+    "ws-test-linux-verify": "ci.yml:linux-x86_64",
+    "ws-test-linux-run-stage1": "ci.yml:linux-x86_64",
+    "ws-test-linux-run-stage2": "ci.yml:linux-x86_64",
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
 }
