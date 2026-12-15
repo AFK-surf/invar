@@ -1,0 +1,109 @@
+import "view"
+
+fn routing_layer(id : Int, parent : Int, modal : Bool, inert : Bool) -> Layer {
+  Layer::{
+    id: id, node: 0, parent: parent, modal: modal, trap: modal && !inert,
+    escape: true, on_escape: None, stays: None, outside: true, inert: inert,
+    anchor: 0, anchor_node: None, initial: 0,
+  }
+}
+
+fn routing_stop(id : Int, layer : Int, group : Int) -> Focusable {
+  Focusable::{ id: id, layer: layer, group: group, keys: 0, on_press: true, island: None }
+}
+
+test "empty layer input still consumes the press, syncs back and delivers focus requests" {
+  let t = Tester::new(fn(_) { })
+  t.frame()
+  let c = g()
+  c.keys_layer = 99
+  c.press_down = Some((1.0, 1.0))
+  c.press_down_tree = true
+  c.back_told = true
+  desk.mutable_keys.push((key_escape, 0, false))
+  c.layer_keys_now()
+  debug_assert(!c.back_told && c.keys_layer == 0 && c.press_down is None && !c.press_down_tree, "empty input")
+  debug_assert(c.keys_reach(31) && desk.mutable_keys.length() == 1, "escape left to the page")
+  desk.mutable_keys.clear()
+  c.dismissals.set(77, Dismiss::Outside)
+  c.asked_actions.push((31, view::Action::Focus))
+  c.focus_frame_start()
+  c.layers_focus()
+  debug_assert(c.focus == 31 && c.actions.length() == 1 && c.asked_actions.is_empty(), "focus without keys")
+  debug_assert(c.dismissals.is_empty(), "stale dismissal forgotten")
+  let field = EditorState::fresh("", 0.0)
+  field.leaves = [key_tab]
+  c.editors.set(31, field)
+  desk.keys.push((key_tab, 0, false))
+  desk.keys.push((key_tab, mod_shift_key, false))
+  c.focus_frame_start()
+  debug_assert(!desk.keys[0].2 && desk.keys[1].2, "editor leaves only unmodified Tab")
+  desk.keys.clear()
+  t.dispose()
+}
+
+test "nested layers route keys, dismiss top first and retire each opening once" {
+  let t = Tester::new(fn(_) { })
+  t.frame()
+  let c = g()
+  let outer = routing_layer(11, 0, true, false)
+  let inner = routing_layer(12, 11, false, false)
+  let leaving = routing_layer(13, 12, true, true)
+  c.last_layers = [outer, inner, leaving]
+  c.last_focusables = [routing_stop(21, 12, 0)]
+  c.focus = 21
+  debug_assert(c.keys_layer() == 12 && c.keys_layer(from=0) == 0, "stack threshold")
+  debug_assert(c.focus_in_layer(11) && c.keys_reach(21) && !c.keys_reach(22), "nested focus")
+  let keys = [(key_escape, 0, true), (key_tab, 0, false), (key_escape, 0, false)]
+  debug_assert(c.layer_escape(keys) == 12 && keys.length() == 1 && keys[0].0 == key_tab, "only escape removed")
+  debug_assert(c.dismissals.get(12) == Some(Dismiss::Escape) && !c.will_dismiss(11), "top only")
+  c.dismissals.clear()
+  c.focus = 0
+  debug_assert(c.keys_layer() == 11, "inert modal skipped")
+  let order : Array[Int] = []
+  c.layer_gen.set(11, 101)
+  c.layer_gen.set(12, 102)
+  c.layer_on_dismiss.set(11, (101, fn(why) { if why == Dismiss::Outside { order.push(11) } }))
+  c.layer_on_dismiss.set(12, (102, fn(why) { if why == Dismiss::Outside { order.push(12) } }))
+  c.press_down = Some((-100.0, -100.0))
+  c.layer_keys_now()
+  debug_assert(order.length() == 2 && order[0] == 12 && order[1] == 11, "outside order")
+  debug_assert(layer_back_spent.contains(101) && layer_back_spent.contains(102), "openings spent")
+  c.layers_frame_end()
+  debug_assert(!layer_back_spent.contains(101) && !layer_back_spent.contains(102), "removed openings forgotten")
+  c.layer_keys()
+  c.layers.push(Layer::{ ..outer, initial: 21 })
+  c.layer_gen.set(11, 103)
+  c.layer_return.set(11, 32)
+  c.layers_focus()
+  debug_assert(c.focus == 21 && !c.will_dismiss(11), "reopened with initial focus")
+  c.layers_frame_end()
+  c.last_focusables = [routing_stop(21, 11, 0)]
+  desk.mutable_keys.push((key_escape, 0, false))
+  c.layer_keys_now()
+  debug_assert(desk.mutable_keys.is_empty() && layer_back_spent.contains(103), "second opening took escape")
+  c.layers_frame_end()
+  debug_assert(!layer_back_spent.contains(103) && !c.layer_return.contains(11), "second opening forgotten")
+  t.dispose()
+}
+
+test "roving stop priority and sparse group expiry at the frame boundary" {
+  let t = Tester::new(fn(_) { })
+  t.frame()
+  let c = g()
+  let gr = Group::{ orientation: Orientation::Both, wrap: true, current: 3, preferred: 2, frame: 120 }
+  c.groups.set(7, gr)
+  c.groups.set(8, Group::{ ..gr, frame: 1 })
+  c.groups.set(9, Group::{ ..gr, frame: 119 })
+  c.groups.remove(8)
+  c.last_focusables = [routing_stop(8, 0, 6), routing_stop(1, 0, 7), routing_stop(2, 0, 7), routing_stop(3, 0, 7)]
+  debug_assert(c.group_items(7).length() == 3 && c.group_stop(7).id == 3, "current")
+  gr.current = 99
+  debug_assert(c.group_stop(7).id == 2, "preferred")
+  gr.preferred = 0
+  debug_assert(c.group_stop(7).id == 1, "first")
+  c.frame_no = 240
+  c.focus_frame_end()
+  debug_assert(c.groups.contains(7) && !c.groups.contains(9), "only older than 120 frames")
+  t.dispose()
+}

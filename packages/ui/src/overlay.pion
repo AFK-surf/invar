@@ -327,7 +327,43 @@ pub fn Ctx::focused_editor_in_layer(self : Ctx, id : Int) -> Bool {
 ///|
 /// The last frame's layer `id`, if built.
 fn Ctx::last_layer(self : Ctx, id : Int) -> Option[Layer] {
+  layer_by_id(self.last_layers, id)
+}
+
+fn queue_removed_id(ids : Option[Array[Int]], id : Int) -> Option[Array[Int]] {
+  match ids {
+    Some(xs) => {
+      xs.push(id)
+      ids
+    }
+    None => Some([id])
+  }
+}
+
+// Even an input that dismissed nothing flushes pending effects and updates the host.
+fn Ctx::finish_layer_input(self : Ctx) -> Unit {
+  self.back_layer_spent()
+  signals::start_batch()
+  signals::end_batch()
+  self.back_told_host()
+}
+
+fn Ctx::taking_layer(self : Ctx, id : Int) -> Option[Layer] {
   for l in self.last_layers {
+    if l.id == id && self.layer_takes(l) { return Some(l) }
+  }
+  None
+}
+
+fn has_layer_id(layers : Array[Layer], id : Int) -> Bool {
+  for l in layers {
+    if l.id == id { return true }
+  }
+  false
+}
+
+fn layer_by_id(layers : Array[Layer], id : Int) -> Option[Layer] {
+  for l in layers {
     if l.id == id {
       return Some(l)
     }
@@ -443,14 +479,21 @@ fn Ctx::layer_keys(self : Ctx) -> Unit {
   hand.focus_id.get()
   // a dismissal of a layer the last frame did not build (the view closed it its own way meanwhile) is let go: opened
   // again, the layer is not dismissed by it
-  let stale : Array[Int] = []
-  self.dismissals.each(fn(id, _) {
-    if !collections::arr_iter(self.last_layers).any(fn(l) { l.id == id }) {
-      stale.push(id)
+  if !self.dismissals.is_empty() {
+    let mut stale : Option[Array[Int]] = None
+    for i in 0..<self.dismissals.slot_len() {
+      if self.dismissals.slot_live(i) {
+        let id = self.dismissals.slot_key(i)
+        if !has_layer_id(self.last_layers, id) {
+          stale = queue_removed_id(stale, id)
+        }
+      }
     }
-  })
-  for id in stale {
-    self.dismissals.remove(id)
+    if stale is Some(ids) {
+      for id in ids {
+        self.dismissals.remove(id)
+      }
+    }
   }
   // the keys this frame the topmost open layer's that has them: a modal one (a menu, a dialog, a sheet, a file over
   // the window), one the focus is in — not the page's under it, as a modal layer takes its presses. One over it that
@@ -494,14 +537,14 @@ fn Ctx::focus_in_layer(self : Ctx, id : Int) -> Bool {
   if self.focus == 0 {
     return false
   }
-  match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == self.focus }) {
+  match focusable_by_id(self.last_focusables, self.focus) {
     Some(f) => {
       let mut at = f.layer
       for _ in 0..<64 {
         if at == id {
           return true
         }
-        match arr_find_first(self.last_layers, fn(l) { l.id == at }) {
+        match self.last_layer(at) {
           Some(l) if at != 0 => at = l.parent
           _ => return false
         }
@@ -528,7 +571,7 @@ pub fn Ctx::pointer_in_overlay(self : Ctx, id : Int) -> Bool {
     let mut at = f.layer
     for _ in 0..<64 {
       if at == id { return true }
-      match arr_find_first(self.last_layers, fn(l) { l.id == at && self.layer_takes(l) }) {
+      match self.taking_layer(at) {
         Some(l) if at != 0 => at = l.parent
         _ => break
       }
@@ -558,10 +601,10 @@ fn Ctx::keys_here(self : Ctx) -> Bool {
     if at == 0 {
       return false
     }
-    let parent = match collections::arr_iter(self.layers).find_first(fn(l) { l.id == at }) {
+    let parent = match layer_by_id(self.layers, at) {
       Some(l) => Some(l.parent)
       None =>
-      match arr_find_first(self.last_layers, fn(l) { l.id == at }) {
+      match self.last_layer(at) {
         Some(l) => Some(l.parent)
         Option::None => None
       }
@@ -710,6 +753,7 @@ fn Ctx::link_last(self : Ctx, p : Int, i : Int) -> Unit {
 /// there, the view that read it is built again in this frame (Ctx::read_changed).
 fn Ctx::layers_focus(self : Ctx) -> Unit {
   hand.focus_id.get()
+  if self.layers.is_empty() && self.last_layers.is_empty() { return }
   let had = self.focus
   // opened: not there (or leaving) the last frame
   for l in self.layers {
@@ -725,8 +769,16 @@ fn Ctx::layers_focus(self : Ctx) -> Unit {
     }
     // (its own ground in place of what outside it has the focus: Ctx::focus_taken_under, the one rule)
     if l.initial == layer_ground {
-      self.focus_taken_under(l.id, self.focus == l.id ||
-        collections::arr_iter(self.focusables).any(fn(f) { f.id == self.focus && self.layer_built_in(f.layer, l.id) }))
+      let mut inside = self.focus == l.id
+      if !inside {
+        for f in self.focusables {
+          if f.id == self.focus && self.layer_built_in(f.layer, l.id) {
+            inside = true
+            break
+          }
+        }
+      }
+      self.focus_taken_under(l.id, inside)
       self.layers_opened.push(l.id)
       continue
     }
@@ -756,17 +808,28 @@ fn Ctx::layers_focus(self : Ctx) -> Unit {
     if l.inert {
       continue
     }
-    let still = collections::arr_iter(self.layers).any(fn(x) { x.id == l.id && !x.inert })
+    let mut still = false
+    for x in self.layers {
+      if x.id == l.id && !x.inert {
+        still = true
+        break
+      }
+    }
     if still {
       continue
     }
     let back = self.layer_return.get(l.id).unwrap_or(0)
-    let inside = self.focus == 0 ||
-    self.focus == l.id ||
-    collections::arr_iter(self.last_focusables).any(fn(f) {
-      f.id == self.focus && self.layer_within(f.layer, l.id)
-    })
-    if back != 0 && inside {
+    if back == 0 { continue }
+    let mut inside = self.focus == 0 || self.focus == l.id
+    if !inside {
+      for f in self.last_focusables {
+        if f.id == self.focus && self.layer_within(f.layer, l.id) {
+          inside = true
+          break
+        }
+      }
+    }
+    if inside {
       self.focus_moved(back, returned=true)
     }
   }
@@ -774,10 +837,14 @@ fn Ctx::layers_focus(self : Ctx) -> Unit {
   // is first drawn under a file over the window) does not keep it: hidden there, it would take what is typed over it
   // (Radix's FocusScope: nothing outside a trapped scope takes the focus); it goes back to what had it
   if self.focus != self.focus_before && self.editors.contains(self.focus) {
-    let modal = collections::arr_last(collections::arr_filter(self.layers, fn(l) { l.modal && !l.inert }))
-    match (modal, collections::arr_iter(self.focusables).find_first(fn(f) { f.id == self.focus })) {
-      (Some(m), Some(f)) if !self.layer_built_in(f.layer, m.id) => self.focus_moved(self.focus_before)
-      _ => ()
+    for i = self.layers.length() - 1; i >= 0; i = i - 1 {
+      let m = self.layers[i]
+      if m.modal && !m.inert {
+        if focusable_by_id(self.focusables, self.focus) is Some(f) && !self.layer_built_in(f.layer, m.id) {
+          self.focus_moved(self.focus_before)
+        }
+        break
+      }
     }
   }
   if self.focus != had {
@@ -796,7 +863,7 @@ fn Ctx::layer_built_in(self : Ctx, l : Int, outer : Int) -> Bool {
     if at == 0 {
       return false
     }
-    at = match collections::arr_iter(self.layers).find_first(fn(x) { x.id == at }) {
+    at = match layer_by_id(self.layers, at) {
       Some(x) => x.parent
       None =>
       match self.last_layer(at) {
@@ -813,17 +880,24 @@ fn Ctx::layer_built_in(self : Ctx, l : Int, outer : Int) -> Bool {
 fn Ctx::layers_frame_end(self : Ctx) -> Unit {
   for l in self.last_layers {
     // (not built this frame: its opening over)
-    if !collections::arr_iter(self.layers).any(fn(x) { x.id == l.id }) {
+    if !has_layer_id(self.layers, l.id) {
       self.layer_gen.remove(l.id)
       self.layer_retired.remove(l.id)
       self.layer_on_dismiss.remove(l.id)
       // (its openings' backs given up let go with it: no part kept says them again past here)
-      let spent = collections::ordered_map_iter_lazy(layer_back_spent).filter(fn(e) { e.1 == l.id }).map(fn(e) { e.0 }).collect()
-      for g in spent {
-        layer_back_spent.remove(g)
+      if !layer_back_spent.is_empty() {
+        let mut spent : Option[Array[Int]] = None
+        for i in 0..<layer_back_spent.slot_len() {
+          if layer_back_spent.slot_live(i) && layer_back_spent.slot_val(i) == l.id {
+            spent = queue_removed_id(spent, layer_back_spent.slot_key(i))
+          }
+        }
+        if spent is Some(ids) {
+          for g in ids {
+            layer_back_spent.remove(g)
+          }
+        }
       }
-    }
-    if !collections::arr_iter(self.layers).any(fn(x) { x.id == l.id }) {
       self.layer_return.remove(l.id)
     }
   }
@@ -1008,8 +1082,8 @@ fn layer_back_forget() -> Unit {
 fn Ctx::layer_back_taken(self : Ctx, id : Int, gen : Int) -> Unit {
   guard self.layer_gen.get(id) == Some(gen) && !self.layer_retired_now(id) else { return }
   // (staying open as it is taken: taken all the same, nothing done)
-  if arr_any(self.last_layers, fn(l) { l.id == id && layer_stays(l) }) {
-    return
+  for l in self.last_layers {
+    if l.id == id && layer_stays(l) { return }
   }
   self.dismissals.set(id, Dismiss::Back)
   self.layer_dismissed(id, Dismiss::Back)
@@ -1059,9 +1133,16 @@ fn Ctx::layers_dismissed(self : Ctx, gone : Array[(Int, Dismiss)], tell? : Bool)
     if owned {
       let back = self.layer_return.get(id).unwrap_or(0)
       // (a stop of the old views' that may take it, or a node of the tree's: its own, as focus_moved has it)
-      let there = back != 0 &&
-      (arr_any(self.last_focusables, fn(f) { f.id == back && !self.layer_inert(f.layer) }) ||
-        tree_said_ids.contains(back))
+      let mut there = false
+      if back != 0 {
+        for f in self.last_focusables {
+          if f.id == back && !self.layer_inert(f.layer) {
+            there = true
+            break
+          }
+        }
+        there = there || tree_said_ids.contains(back)
+      }
       self.focus_moved(if there { back } else { 0 }, returned=true)
     }
     match self.layer_on_dismiss.get(id) {
@@ -1118,11 +1199,16 @@ fn Ctx::layer_retired_now(self : Ctx, id : Int) -> Bool {
 fn Ctx::keys_layer(self : Ctx, from? : Int) -> Int {
   let from = from.unwrap_or(-3)
 
-  let open = collections::arr_rev(collections::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) && self.layer_stack(l) >= from }))
-  match arr_find_first(open, fn(l) { l.modal || self.focus_in_layer(l.id) }) {
-    Some(l) => l.id
-    Option::None => 0
+  if self.last_layers.is_empty() { return 0 }
+  let mut i = self.last_layers.length() - 1
+  while i >= 0 {
+    let l = self.last_layers[i]
+    i = i - 1
+    if self.layer_takes(l) && self.layer_stack(l) >= from && (l.modal || self.focus_in_layer(l.id)) {
+      return l.id
+    }
   }
+  0
 }
 
 ///|
@@ -1137,7 +1223,10 @@ fn Ctx::keys_reach(self : Ctx, id : Int) -> Bool {
   }
   let layer = self.keys_layer(from=from)
   if layer == 0 {
-    !arr_any(self.last_layers, fn(l) { self.layer_takes(l) && self.layer_stack(l) >= from && self.focus_in_layer(l.id) })
+    for l in self.last_layers {
+      if self.layer_takes(l) && self.layer_stack(l) >= from && self.focus_in_layer(l.id) { return false }
+    }
+    true
   } else {
     self.focus_in_layer(layer) && self.focus == id
   }
@@ -1149,21 +1238,44 @@ fn Ctx::keys_reach(self : Ctx, id : Int) -> Bool {
 /// where the keys go; the press outside each, from the top down; each dismissed so given up and told so then, the
 /// topmost first (Ctx::layers_dismissed).
 fn Ctx::layer_keys_now(self : Ctx) -> Unit {
-  let before : collections::OrderedMap[Int, Dismiss] = collections::ordered_map_new()
-  self.dismissals.each(fn(id, why) { before.set(id, why) })
-  let open = collections::arr_rev(collections::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) }))
+  if self.last_layers.is_empty() {
+    self.layer_keys()
+    self.finish_layer_input()
+    return
+  }
+  let mut before : Option[collections::OrderedMap[Int, Dismiss]] = None
+  if !self.dismissals.is_empty() {
+    let saved : collections::OrderedMap[Int, Dismiss] = collections::ordered_map_new()
+    for i in 0..<self.dismissals.slot_len() {
+      if self.dismissals.slot_live(i) {
+        saved.set(self.dismissals.slot_key(i), self.dismissals.slot_val(i))
+      }
+    }
+    before = Some(saved)
+  }
   // (an Escape come since the frame began: in the keys the next frame takes, desk_frame_start; taken here, it is gone
   // for everything else as it is there)
   self.layer_escape(desk.mutable_keys)
   self.layer_keys()
-  let gone : Array[(Int, Dismiss)] = []
-  for l in open {
-    match self.dismissals.get(l.id) {
-      Some(why) if before.get(l.id) != Some(why) => gone.push((l.id, why))
-      _ => ()
+  let mut gone : Option[Array[(Int, Dismiss)]] = None
+  if !self.dismissals.is_empty() {
+    let mut i = self.last_layers.length() - 1
+    while i >= 0 {
+      let l = self.last_layers[i]
+      i = i - 1
+      if !self.layer_takes(l) { continue }
+      guard self.dismissals.get(l.id) is Some(why) else { continue }
+      if before is Some(saved) && saved.get(l.id) == Some(why) { continue }
+      match gone {
+        Some(xs) => xs.push((l.id, why))
+        None => gone = Some([(l.id, why)])
+      }
     }
   }
-  self.layers_dismissed(gone)
+  match gone {
+    Some(xs) => self.layers_dismissed(xs)
+    None => self.finish_layer_input()
+  }
 }
 
 ///|
@@ -1212,11 +1324,16 @@ fn Ctx::back_layer_spent(self : Ctx) -> Unit {
 /// (one that is not dismissed by it and has no keys leaves it to those under it; one that has the keys and is not, a
 /// file over the window, to what it holds, its own Escape), taken and gone for everything else.
 fn Ctx::layer_escape(self : Ctx, keys : Array[(Int, Int, Bool)]) -> Int {
-  let open = collections::arr_rev(collections::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) }))
+  if self.last_layers.is_empty() { return 0 }
   let keys_layer = self.keys_layer()
+  if keys.is_empty() { return keys_layer }
   // (one under a modal layer of the window's tree takes no key, an Escape the tree left as none: Tree::modal_stack)
-  let modal = signals::untracked(fn() { tree_modal_stack() })
-  for l in open {
+  let modal = signals::untracked(tree_modal_stack)
+  let mut i = self.last_layers.length() - 1
+  while i >= 0 {
+    let l = self.last_layers[i]
+    i = i - 1
+    if !self.layer_takes(l) { continue }
     if l.escape && self.layer_stack(l) >= modal {
       let mut took = false
       for k in 0..<keys.length() {
@@ -1238,7 +1355,14 @@ fn Ctx::layer_escape(self : Ctx, keys : Array[(Int, Int, Bool)]) -> Int {
       // (an Escape that dismissed it is its, gone for everything else: not even what reads the keys a field took sees
       // it, a page's own Escape under it)
       if took {
-        collections::arr_retain(keys, fn(k) { k.0 != key_escape })
+        let mut out = 0
+        for j in 0..<keys.length() {
+          if keys[j].0 != key_escape {
+            if out != j { keys[out] = keys[j] }
+            out = out + 1
+          }
+        }
+        keys.truncate(out)
       }
     }
     if l.id == keys_layer {

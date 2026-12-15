@@ -234,16 +234,16 @@ fn Ctx::focus_frame_start(self : Ctx) -> Unit {
   self.layer_keys()
   // (the focus where a modal layer of the window's tree lets it take input; else, for these keys, none's:
   // Ctx::focus_allowed)
-  let focus = self.focus_allowed()
-  let field = self.editors.contains(focus)
-  // (the keys a field focused leaves to the app: Tab there picks from what it offers, the focus stays)
-  let left = match self.editors.get(focus) {
-    Some(st) => st.leaves
-    Option::None => []
+  if desk.keys.is_empty() { return }
+  let editor = self.editors.get(self.focus_allowed())
+  let field = editor is Some(_)
+  let left = match editor {
+    Some(st) => Some(st.leaves)
+    None => None
   }
   for k in 0..<desk.keys.length() {
     let (code, mods, taken) = desk.keys[k]
-    if taken || (mods == 0 && left.contains(code)) {
+    if taken || (mods == 0 && left is Some(keys) && keys.contains(code)) {
       continue
     }
     let used = if code == key_tab && (mods | mod_shift_key) == mod_shift_key {
@@ -305,27 +305,28 @@ fn Ctx::tab_stops(self : Ctx) -> Array[Focusable] {
 ///|
 /// The item of group `gid` that is its stop for Tab (see Ctx::roving).
 fn Ctx::group_stop(self : Ctx, gid : Int) -> Focusable {
-  let items = self.group_items(gid)
-  let (current, preferred) = match self.groups.get(gid) {
-    Some(gr) => (gr.current, gr.preferred)
-    Option::None => (0, 0)
+  let group = self.groups.get(gid)
+  let current = match group { Some(gr) => gr.current, None => 0 }
+  let preferred = match group { Some(gr) => gr.preferred, None => 0 }
+  let mut first = -1
+  let mut choice = -1
+  for i, f in self.last_focusables {
+    if f.group != gid || !island_keys(f.island) { continue }
+    if current != 0 && f.id == current { return f }
+    if preferred != 0 && f.id == preferred && choice < 0 { choice = i }
+    if first < 0 { first = i }
   }
-  for want in [current, preferred] {
-    if want != 0 {
-      for f in items {
-        if f.id == want {
-          return f
-        }
-      }
-    }
-  }
-  items[0]
+  self.last_focusables[if choice >= 0 { choice } else { first }]
 }
 
 ///|
 /// Group `gid`'s items as the last frame built them.
 fn Ctx::group_items(self : Ctx, gid : Int) -> Array[Focusable] {
-  collections::arr_filter(self.last_focusables, fn(f) { f.group == gid && island_keys(f.island) })
+  let items : Array[Focusable] = []
+  for f in self.last_focusables {
+    if f.group == gid && island_keys(f.island) { items.push(f) }
+  }
+  items
 }
 
 ///|
@@ -522,7 +523,7 @@ fn Ctx::focus_on_press(self : Ctx, target : Int) -> Unit {
 fn Ctx::focus_frame_end(self : Ctx) -> Unit {
   // A one-time code is entered only while its boxes are shown. Its state can outlive those boxes on the same page,
   // but it must not keep the keyboard once they are gone.
-  if code_fields.contains(self.focus) && !collections::arr_iter(self.focusables).any(fn(f) { f.id == self.focus }) {
+  if code_fields.contains(self.focus) && focusable_by_id(self.focusables, self.focus) is None {
     self.focus_moved(0)
   }
   // A field with the focus whose old view built again without it (an `if` around it now false), or a field or key
@@ -531,7 +532,7 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
   // in old_islands, not built now) is the stack's to put aside and give back (Nav::told_focus).
   if self.focus != 0 {
     if self.editors.contains(self.focus) {
-      let island = match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == self.focus }) {
+      let island = match focusable_by_id(self.last_focusables, self.focus) {
         Some(f) => f.island
         None =>
         match self.island_of_id(self.focus) {
@@ -542,7 +543,7 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
         }
       }
       match island {
-        Some(i) if (islands_built.contains(i) || !arr_any(old_islands, fn(o) { o.id == i })) && !collections::arr_iter(self.focusables).any(fn(f) { f.id == self.focus }) => self.focus_moved(0)
+        Some(i) if (islands_built.contains(i) || !has_old_island(i)) && focusable_by_id(self.focusables, self.focus) is None => self.focus_moved(0)
         _ => ()
       }
     } else {
@@ -550,7 +551,7 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
         Option::Some(catcher) =>
         match catcher.island {
           Some(i) =>
-          if !arr_any(old_islands, fn(o) { o.id == i }) {
+          if !has_old_island(i) {
             self.focus_moved(0)
           }
           None => ()
@@ -567,13 +568,33 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
   last.clear()
   self.focusables = last
   // groups not built for a while are forgotten
-  if self.frame_no % 120 == 0 {
-    let old : Array[Int] = []
-    self.groups.each(fn(id, gr) { if self.frame_no - gr.frame > 120 { old.push(id) } })
-    for id in old {
-      self.groups.remove(id)
+  if self.frame_no % 120 == 0 && !self.groups.is_empty() {
+    let mut old : Option[Array[Int]] = None
+    for i in 0..<self.groups.slot_len() {
+      if self.groups.slot_live(i) && self.frame_no - self.groups.slot_val(i).frame > 120 {
+        old = queue_removed_id(old, self.groups.slot_key(i))
+      }
+    }
+    if old is Some(ids) {
+      for id in ids {
+        self.groups.remove(id)
+      }
     }
   }
+}
+
+fn focusable_by_id(items : Array[Focusable], id : Int) -> Option[Focusable] {
+  for f in items {
+    if f.id == id { return Some(f) }
+  }
+  None
+}
+
+fn has_old_island(id : view::NodeId) -> Bool {
+  for o in old_islands {
+    if o.id == id { return true }
+  }
+  false
 }
 
 ///|
@@ -674,8 +695,8 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
       }
     }
   } else if !building.v &&
-    self.focus != 0 &&
-    (self.ime_sig == "" || self.ime_session_told == 0 || self.ime_session_focus != self.focus) {
+  self.focus != 0 &&
+  (self.ime_sig == "" || self.ime_session_told == 0 || self.ime_session_focus != self.focus) {
     // Re-focusing a field/catcher/doc_surface whose IME was not activated yet (e.g. first focused while unlaid/suppressed)
     // must re-run sync_ime() immediately so hosts gating WM_CHAR on ime_active accept input.
     // Note: keep `ime_sig == "tap"` deferred to the next frame so tree_field_tapped updates the caret first.
@@ -702,7 +723,7 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
 /// Where the old frame's layer `id` (as the last frame built it) is in the window's stack of layers (Ctx::layer_stack);
 /// -1 where it is none of them.
 fn Ctx::layer_stack_of(self : Ctx, id : Int) -> Int {
-  match collections::arr_iter(self.last_layers).find_first(fn(l) { l.id == id }) {
+  match self.last_layer(id) {
     Some(l) => self.layer_stack(l)
     None => -1
   }
