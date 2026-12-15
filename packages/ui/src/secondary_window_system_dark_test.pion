@@ -1,0 +1,91 @@
+// A window opened beside the first (window_open_here) with no theme of its own follows the system's light and dark
+// as the first does (set_view_app's default tree theme), drawn again after the system switched while it was not;
+// a theme its maker sets (set_tree_theme) stays its own.
+
+import "signals"
+import "view"
+
+///|
+/// Window `wid`'s tree theme read as that window: whether it is dark.
+fn sws_dark_of(wid : Int) -> Bool {
+  let mut dark = false
+  as_window(wid, fn() { dark = signals::untracked(fn() { tree_theme().dark }) })
+  dark
+}
+
+test "a window beside the first follows the system's dark mode like the first" {
+  let first_seen : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let beside_seen : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.words(
+        fn() {
+          let d = tree_theme().dark
+          first_seen.v = Some(d)
+          if d { "dark" } else { "light" }
+        },
+        look=view::words_plain,
+      )
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.words(
+        fn() {
+          let d = tree_theme().dark
+          beside_seen.v = Some(d)
+          if d { "dark" } else { "light" }
+        },
+        look=view::words_plain,
+      )
+    }
+  })
+  let wid = window_open_here("beside")
+  debug_assert(wid > 0, "the window beside opens")
+  t.fake.dark = false
+  t.frame()
+  window_frame(wid, 300.0, 200.0, 2.0, 16.0)
+  debug_assert(!sws_dark_of(wid), "the window beside starts light")
+  debug_assert(beside_seen.v == Some(false), "its words were built light")
+
+  // (the system switched to dark; the first drawn, then the one beside, as it is shown again)
+  t.fake.dark = true
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  debug_assert(first_seen.v == Some(true), "the first window follows dark")
+  window_frame(wid, 300.0, 200.0, 2.0, 48.0)
+  debug_assert(sws_dark_of(wid), "the window beside follows dark")
+  debug_assert(beside_seen.v == Some(true), "its words were built again dark")
+
+  // (and back to light)
+  t.fake.dark = false
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  window_frame(wid, 300.0, 200.0, 2.0, 80.0)
+  debug_assert(!sws_dark_of(wid), "the window beside follows light again")
+  debug_assert(beside_seen.v == Some(false), "its words were built again light")
+  debug_assert(first_seen.v == Some(false), "the first window follows light again")
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "a window beside the first keeps the theme its maker sets over the system's" {
+  let t = Tester::tree(fn(root : view::View) { root.words("first", look=view::words_plain) }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    set_tree_theme(fn() { Theme::light() })
+    fn(root : view::View) { root.words("beside", look=view::words_plain) }
+  })
+  let wid = window_open_here("beside")
+  debug_assert(wid > 0, "the window beside opens")
+  t.fake.dark = true
+  t.fake.wants = true
+  t.frame()
+  window_frame(wid, 300.0, 200.0, 2.0, 16.0)
+  debug_assert(!sws_dark_of(wid), "its own light theme kept with the system dark")
+  debug_assert(signals::untracked(fn() { tree_theme().dark }), "the first window follows the system's dark")
+  window_close_here(wid)
+  t.dispose()
+}

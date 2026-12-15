@@ -530,6 +530,20 @@ static void mac_slot_box_ground(MBWinSlot *slot) {
   if (a) [a performAsCurrentDrawingAppearance:^{ l.backgroundColor = c.CGColor; }];
   else l.backgroundColor = c.CGColor;
 }
+// The system's appearance asked again where it may have changed unseen (a window shown again after it was hidden while
+// the system switched, which tells a hidden window's view nothing): the cached answer dropped and a rounded window's
+// box ground resolved again for its appearance now.
+static void mac_slot_appearance_refresh(MBWinSlot *slot) {
+  atomic_store_explicit(&cached_system_dark, -1, memory_order_relaxed);
+  if (mac_slot_rounded(slot)) mac_slot_box_ground(slot);
+}
+// Every rounded window's box ground resolved again (the system's appearance switched).
+static void mac_rounded_slots_box_ground(void) {
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    if (mac_slot_rounded(slot)) mac_slot_box_ground(slot);
+  });
+}
 // A rounded panel or borderless window's layers cut to its radius with the continuous curve: its box, its view and the
 // backdrop material behind them (mac_apply_backdrop), so neither its ground nor the material shows past its corners.
 static void mac_apply_slot_round(MBWinSlot *slot) {
@@ -4071,6 +4085,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   // (a window of the run's own shown while the first is in the tray: the app back in the Dock first; a panel leaves it
   // out)
   if (!slot.panel && !slot.embedded) mac_tray_promote();
+  mac_slot_appearance_refresh(slot);
   if (slot.view.held) {
     // Non-reentrant reveal: let the view's own frame pass run held_shown().
     mac_apply_slot_level(slot);
@@ -7366,6 +7381,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                                (void)n;
                                                                atomic_store_explicit(&cached_system_dark, -1,
                                                                                      memory_order_relaxed);
+                                                               mac_rounded_slots_box_ground();
                                                                mb_host_request_frame();
                                                              }];
     dispatch_async(dispatch_get_main_queue(), ^{ tell_state(); });
