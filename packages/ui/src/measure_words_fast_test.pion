@@ -3,7 +3,7 @@ import "view"
 
 // Words measured as the tree measures them (view_words_measure_set: words_measured) where they stand on one line and
 // no layout of them is kept: no TextLayout made, none kept in TextCache's lay0 columns, every number told bit for bit
-// what layout_words' layout gives, and their glyphs handed ahead as it hands them. Shaped thirteen words (a 128 B slab),
+// what layout_words' layout gives, and their glyphs handed ahead as it hands them. Shaped seven words (an 80 B slab),
 // its length and flags packed in one word, its advances' sum (Shaped::one_line_w, added up once asked for) the one line's width. Over the
 // fake host.
 
@@ -38,14 +38,14 @@ fn mwf_ref_one_line(s : Shaped, max_w : Double, wrap : Bool) -> Double {
   let n = s.count()
   let mut x = 0.0
   if wrap {
-    let ascii = s.cu_raw.is_empty()
+    let ascii = s.keys.length() == n
     let lim = max_w + 0.01
     let trailed = !s.extra.trail.is_empty()
     for i in 0..<n {
       let a = s.adv[i]
       if i > 0 &&
       (if trailed { x + a - sparse_at(s.extra.trail, i) } else { x + a }) > lim &&
-      (if ascii { s.text.code_unit_at(i) } else { s.cu_raw[i] }) != 32 {
+      (if ascii { s.text.code_unit_at(i) } else { s.keys[n + i] }) != 32 {
         return -1.0
       }
       x = x + a
@@ -106,26 +106,32 @@ let mwf_words : Array[String] = [
 ]
 
 ///|
-test "measure words fast: Shaped is thirteen words, its length and flags packed losslessly" {
+test "measure words fast: Shaped is seven words, its length and flags packed losslessly" {
   let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
-  // (a full struct literal is the size guard: a field added fails to build here; thirteen words and the 24 B header,
-  // 128 B, the 128 B slab)
+  // (a full struct literal is the size guard: a field added fails to build here; seven words and the 24 B header,
+  // 80 B, the 80 B slab)
   let s = Shaped::{
     text: "",
-    starts_raw: empty_shape_ints,
-    lens_raw: empty_shape_ints,
     adv: empty_shape_doubles,
     keys: empty_shape_ints,
-    cu_raw: empty_shape_ints,
-    extra: default_shaped_extra,
-    lay0_id: -1,
-    lay0s: no_lay0s,
-    lays_more: empty_kept_lays,
+    extra: no_shaped_extra,
+    lay0_used: shaped_lo32,
     len_flags: 0L,
-    used: 0,
     one_w: 0.0,
   }
-  mwf_check(s.lay0_id == -1 && s.used == 0 && s.len() == 0 && s.flags() == 0, "empty")
+  mwf_check(s.lay0_id() == -1 && s.used() == 0 && s.len() == 0 && s.flags() == 0, "empty")
+  for frame in [0, 1, 2147483647, -1, -2147483647 - 1] {
+    for id in [-1, 0, 123456789, 2147483647] {
+      s.set_lay0(id)
+      s.set_used(frame)
+      mwf_check(s.lay0_id() == id && s.used() == frame, "frame set after slot")
+      s.set_lay0(-1)
+      mwf_check(s.lay0_id() == -1 && s.used() == frame, "slot released")
+      s.set_lay0(id)
+      mwf_check(s.lay0_id() == id && s.used() == frame, "slot set after frame")
+    }
+  }
+  s.lay0_used = shaped_lo32
   for len in [0, 1, 4096, 2147483647, -1] {
     for fl in [0, 1, 15, shaped_unit | shaped_has_nl] {
       let p = Shaped::{ ..s, len_flags: (len.to_int64() << 32) | (fl.to_int64() & shaped_lo32) }
@@ -142,9 +148,9 @@ test "measure words fast: Shaped is thirteen words, its length and flags packed 
     mwf_check(sh.len() == w.length() || sh.len() == utf16::len(w), "\{w}: len")
     mwf_check(mwf_same(sh.one_w, -2.0), "\{w}: not added up till asked")
     mwf_check(mwf_same(sh.one_line_w(), x) && mwf_same(sh.one_w, x), "\{w}: one_line_w")
-    mwf_check(sh.used == text_cache.frame, "\{w}: used")
+    mwf_check(sh.used() == text_cache.frame, "\{w}: used")
   }
-  mwf_check(empty_shaped.lay0_id == -1 && empty_shaped.len() == 0 && mwf_same(empty_shaped.one_w, 0.0), "empty_shaped")
+  mwf_check(empty_shaped.lay0_id() == -1 && empty_shaped.len() == 0 && mwf_same(empty_shaped.one_w, 0.0), "empty_shaped")
   t.dispose()
 }
 
@@ -221,7 +227,7 @@ test "measure words fast: what is told is layout_words' bit for bit, with no lay
                 not_served = not_served + 1
               }
               if one {
-                mwf_check(s.lay0_id == -1 && text_cache.lay0s.tl.length() == tables && text_cache.lay0s.free.length() == free, tag + ": a layout kept")
+                mwf_check(s.lay0_id() == -1 && text_cache.lay0s.tl.length() == tables && text_cache.lay0s.free.length() == free, tag + ": a layout kept")
               }
               mwf_fresh(words, look, scale)
               let (rw, rh, rbase, rmid) = mwf_ref_measure_set(words, look, width, scale, trim)
@@ -252,7 +258,7 @@ test "measure words fast: a thousand rows measured keep no layout, the one drawn
     let (w, h) = view_words_measure_set(words, look, false, 300.0, 1.0)
     mwf_check(w > 0.0 && h > 0.0, "row \{i} measured")
     let s = shape(words, view_sp(1.0, look.size), look.weight, style=view_words_style_for(Option::None, look, face=0))
-    mwf_check(s.lay0_id == -1, "row \{i}: no layout kept")
+    mwf_check(s.lay0_id() == -1, "row \{i}: no layout kept")
     // (no glyphs drawn ahead on this host: nothing of it kept)
     mwf_check(!s.ahead_made(), "row \{i}: nothing drawn ahead kept")
   }
@@ -262,7 +268,7 @@ test "measure words fast: a thousand rows measured keep no layout, the one drawn
   let (w, h) = view_words_measure_set(words, look, false, 300.0, 1.0)
   let tl = view_words_drawn_layout(words, look, 1.0, 300.0, false, Option::None)
   let s = tl.shaped
-  mwf_check(s.lay0_id >= 0 && s.lay_count() == 1, "drawn: kept")
+  mwf_check(s.lay0_id() >= 0 && s.lay_count() == 1, "drawn: kept")
   let (w2, h2) = view_words_measure_set(words, look, false, 300.0, 1.0)
   mwf_check(mwf_same(w, w2) && mwf_same(h, h2) && mwf_same(w, tl.w) && mwf_same(h, tl.h), "drawn: the same")
   t.dispose()
@@ -399,7 +405,7 @@ test "measure words fast: measured again and again in other widths as layout_wor
   neg.clear_lays()
   if neg.one_line_w() < 0.0 {
     words_measured("AB\u{200B}", 20.0, 400, 100.0, true, balance=false, line=0.0, spacing=-1.0, style=0)
-    mwf_check(neg.lay0_id >= 0, "an advance below 0: laid out and kept")
+    mwf_check(neg.lay0_id() >= 0, "an advance below 0: laid out and kept")
   }
   t.dispose()
 }
@@ -606,7 +612,7 @@ test "measure words fast: at scale 3 from 1 point and from 4/3, as a kept layout
   measuring_origin_x.v = 4.0 / 3.0
   fake_ahead.v = Some([])
   words_measured("Order 42 shipped", 15.0, 400, 1.0e9, false, balance=false, line=0.0, spacing=0.0, style=0)
-  mwf_check(s.lay0_id >= 0, "from 4/3 at scale 3: laid out and kept")
+  mwf_check(s.lay0_id() >= 0, "from 4/3 at scale 3: laid out and kept")
   measuring_origin_known.v = false
   measuring_origin_x.v = 0.0
   fake_ahead.v = Option::None
@@ -814,7 +820,7 @@ test "measure words fast: a line of words changed thirty times, measured and dra
     words.set("KPI \{i * 37}")
     t.draw()
     let s = shape("KPI \{i * 37}", view_sp(1.0, view::words_plain.size), view::words_plain.weight, style=view_words_style_for(Option::None, view::words_plain, face=0))
-    mwf_check(s.lay0_id == -1, "update \{i}: none laid out")
+    mwf_check(s.lay0_id() == -1, "update \{i}: none laid out")
     // (its font's lines as set once: no line set again)
     mwf_check(text_cache.last_font is Some(f) && f.line_memo.known, "update \{i}: its font's line kept")
   }

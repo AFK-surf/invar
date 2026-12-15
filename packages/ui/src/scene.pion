@@ -2556,7 +2556,7 @@ fn Ctx::emit_text_line_core(
 /// (Ctx::emit_text_line_core), where emit_text draws such a line so (its keys their own, at the zoom they are made at,
 /// none marked, no spans, looks, halos or cut-outs, in the clip at `k`).
 fn Ctx::emit_text_single_line(self : Ctx, s : Shaped, line_w : Double, ascent : Double, line_h : Double, ox : Double, oy : Double, color : Int64, alpha : Double, center_in : Double, unplaced : UnplacedGlyphs, k : Int) -> Unit {
-  let n = s.keys.length()
+  let n = s.adv.length()
   if n == 0 {
     return
   }

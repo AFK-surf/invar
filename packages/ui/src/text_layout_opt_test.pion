@@ -327,9 +327,9 @@ test "explicit prewarming retries the shifted glyph phase at the same origin" {
     style=view_words_style(),
   )
   glyphs_ahead()
-  let want = opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.pen_x(c) }, ox, 1.0, 1.0)
+  let want = opt_expected_phased_keys(tl.shaped.keys_all(), fn(c) { tl.pen_x(c) }, ox, 1.0, 1.0)
   debug_assert(want.length() >= 8, "expected at least 8 phased keys")
-  debug_assert(!opt_int_arr_eq(want, opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.xs_all()[c] }, ox, 1.0, 1.0)), "pen_x keys must differ from unshifted xs keys")
+  debug_assert(!opt_int_arr_eq(want, opt_expected_phased_keys(tl.shaped.keys_all(), fn(c) { tl.xs_all()[c] }, ox, 1.0, 1.0)), "pen_x keys must differ from unshifted xs keys")
   fake_ahead.v = Some(asked)
   words_ahead(words, look, ox, 1.0)
   words_ahead_flush()

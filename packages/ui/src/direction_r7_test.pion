@@ -25,7 +25,7 @@ fn r7_lay(runs : Array[text::Run], rtl : Bool, one~ : Bool = true, batch~ : Bool
 }
 
 fn r7_plain_keys(words : String, rtl : Bool) -> Array[Int] {
-  view_words_drawn_layout(words, r7_look, 1.0, 400.0, false, None, rtl~).shaped.keys.copy()
+  view_words_drawn_layout(words, r7_look, 1.0, 400.0, false, None, rtl~).shaped.keys_all().copy()
 }
 
 fn r7_same(a : Array[Int], b : Array[Int]) -> Bool {

@@ -1839,7 +1839,7 @@ fn rich_mirror_keys(r : Rich, text : String, bd : text::Bidi, starts : Array[Int
     let run = r.runs[run_of[k]]
     let style = r.run_style(run)
     let one = shape(c.unsafe_to_char().to_string(), r.run_size(run), r.run_weight(run), style=style, spacing=r.spacing, cjk_override=r.run_cjk_override(run, style))
-    if one.keys.length() == 1 { one.keys[0] } else { -1 }
+    if one.count() == 1 { one.keys[0] } else { -1 }
   })
 }
 
@@ -1911,7 +1911,7 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
     lens: s.lens_all(),
     adv: adv,
     pre: pre,
-    keys: s.keys,
+    keys: s.keys_all(),
     cu: s.cu_all(),
     brk: [],
     run_of: Array::make(n, 0),
@@ -3039,7 +3039,7 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
         let run = r.runs[lay.run_of[c]]
         let style = r.run_style(run)
         let s = shape(ch.unsafe_to_char().to_string(), r.run_size(run) * z, r.run_weight(run), style=style, spacing=r.spacing * z, cjk_override=r.run_cjk_override(run, style))
-        if s.keys.length() == 1 { s.keys[0] } else { -1 }
+        if s.count() == 1 { s.keys[0] } else { -1 }
       })
     }
     _ => ()
