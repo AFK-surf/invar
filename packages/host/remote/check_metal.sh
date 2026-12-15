@@ -23,3 +23,4 @@ else
 fi
 cc "${flags[@]}" iv_metal_test.m iv_metal_budget_test.m ../wire/iv_wire.c "${libs[@]}" -o "$out/test"
 "$out/test"
+bash check_host.sh "$out/test"

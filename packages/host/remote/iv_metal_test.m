@@ -65,7 +65,7 @@ static iv_result submit(id<MTLCommandBuffer> cb, id<MTLTexture> t, id<MTLTexture
   return result;
 }
 
-static void compare(const char *name, id<MTLTexture> t) {
+static void compare(const char *name, id<MTLTexture> t, FILE *log) {
   if (f.flags & IV_FULL_RESOURCES) {
     mb_render_adaptive_reset();
     slots_invalidate();
@@ -78,15 +78,15 @@ static void compare(const char *name, id<MTLTexture> t) {
   [t getBytes:pixels bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
   unsigned char sha[CC_SHA256_DIGEST_LENGTH];
   CC_SHA256(pixels, BYTES, sha);
-  printf("%s ", name);
-  for (int i = 0; i < sizeof(sha); ++i) printf("%02x", sha[i]);
+  fprintf(log, "%s ", name);
+  for (int i = 0; i < sizeof(sha); ++i) fprintf(log, "%02x", sha[i]);
   int different = 0, worst = 0;
   for (int i = 0; i < BYTES; ++i) {
     int delta = abs(pixels[i] - reference[i]);
     if (delta) ++different;
     if (delta > worst) worst = delta;
   }
-  printf(" different_bytes=%d max_error=%d\n", different, worst);
+  fprintf(log, " different_bytes=%d max_error=%d\n", different, worst);
   free(reference);
   assert(!different);
 }
@@ -100,7 +100,7 @@ static void draw(const char *name, id<MTLTexture> t) {
   [cb commit];
   [cb waitUntilCompleted];
   assert(cb.status == MTLCommandBufferStatusCompleted);
-  compare(name, t);
+  compare(name, t, stdout);
   assert(iv_gpu_retire(gpu, &lease) == IV_OK);
   assert(iv_gpu_retire(gpu, &lease) == IV_STALE);
 }
@@ -386,13 +386,69 @@ static void test_limits(void) {
 
 void iv_test_budget(iv_gpu *gpu);
 
-int main(void) {
+static void consume(unsigned epoch) {
+  start(epoch);
+  assert(iv_gpu_unbind(gpu, 1, 7) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, epoch) == IV_OK);
+  iv_base base = {epoch, epoch, 0, 1, 0, 0};
+  id<MTLTexture> target = texture(W, H, NULL);
+  uint32_t length;
+  while (fread(&length, sizeof(length), 1, stdin)) @autoreleasepool {
+    assert(length <= sizeof(packet) && fread(packet, 1, length, stdin) == length);
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_pass pass = {.struct_size = sizeof(pass), .backend = IV_GPU_METAL, .surface = 1,
+        .native.metal = {(__bridge void *)cb, (__bridge void *)target, NULL}};
+    iv_gpu_lease l;
+    assert(iv_gpu_encode(gpu, &pass, packet, length, &l) == IV_OK);
+    assert(cb.status == MTLCommandBufferStatusNotEnqueued);
+    uint8_t hash[CC_SHA256_DIGEST_LENGTH] = {0};
+    if (epoch != 1 || l.serial != 3) {
+      [cb commit];
+      [cb waitUntilCompleted];
+      assert(cb.status == MTLCommandBufferStatusCompleted);
+      f.struct_size = sizeof(f);
+      assert(iv_wire_decode(packet, length, &base, &f, scene, sizeof(scene) / sizeof(float)) == IV_OK);
+      base.serial = f.serial;
+      base.atlas_generation = f.atlas_generation;
+      for (unsigned j = 0; j < f.update_count; ++j) {
+        iv_update u = f.updates[j];
+        iv_rect r = u.rect;
+        if (u.id == IV_ATLAS_MASK) {
+          assert(mb_atlas_upload(0, r.x, r.y, r.width, r.height, u.pixels));
+        } else {
+          assert(u.id == 42 && u.format == IV_BGRA8_PREMUL);
+          if (f.flags & IV_FULL_RESOURCES) photo = texture(r.width, r.height, u.pixels);
+          else [photo replaceRegion:MTLRegionMake2D(r.x, r.y, r.width, r.height) mipmapLevel:0
+                          withBytes:u.pixels bytesPerRow:4 * r.width];
+        }
+      }
+      compare("host", target, stderr);
+      int ink[2] = {0};
+      for (int y = 0; y < H; ++y)
+        for (int x = 0; x < 110; ++x) ink[x >= 54] += pixels[(W * y + x) * 4 + 1] > 64;
+      int initial = epoch == 1 && l.serial == 1;
+      assert(ink[0] > 8 && (initial ? !ink[1] : ink[1] > 8));
+      assert(pixels[(W * 56 + 164) * 4 + (initial ? 2 : 0)] > 128);
+      CC_SHA256(pixels, BYTES, hash);
+    }
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(iv_gpu_retire(gpu, &l) == IV_STALE);
+    assert(fwrite(hash, 1, sizeof(hash), stdout) == sizeof(hash));
+  }
+  assert(feof(stdin) && iv_gpu_destroy(gpu) == IV_OK);
+}
+
+int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
     assert(mb_render_init_offscreen(W / 2, H / 2, 2));
-    printf("device: %s\n", dev.name.UTF8String);
     atomic_store(&kinds_waited, 1);
     injected = [dev newCommandQueue];
+    if (argc == 2) {
+      consume(atoi(argv[1]));
+      return 0;
+    }
+    printf("device: %s\n", dev.name.UTF8String);
     start(1);
     test_frames(texture(W, H, NULL));
     test_slots();

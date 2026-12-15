@@ -1,0 +1,376 @@
+#import <AppKit/AppKit.h>
+#include <assert.h>
+#include <mach/mach.h>
+#include "iv_mac.h"
+
+static int64_t graphics(void) {
+  task_vm_info_data_t info = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  assert(task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS);
+  assert(count >= TASK_VM_INFO_REV3_COUNT);
+  return info.ledger_tag_graphics_footprint;
+}
+
+static int edits, focus;
+static int hit(void *ctx, double x, double y) { return x < 45; }
+static void focused(void *ctx, int value) { focus = value; }
+static void text(void *ctx, int kind, const char *p, size_t n, int start, int count) {
+  assert(n == 3 && !memcmp(p, "字", 3));
+  assert(kind == (edits == 0 ? 1 : 0));
+  ++edits;
+}
+static void *children(void *ctx) { return ctx; }
+
+static int moves, exits, drags, ups, enters;
+static int pointer_event(void *ctx, void *native, double x, double y) {
+  NSEvent *e = (__bridge NSEvent *)native;
+  moves += e.type == NSEventTypeMouseMoved;
+  enters += e.type == NSEventTypeMouseEntered;
+  exits += e.type == NSEventTypeMouseExited;
+  drags += e.type == NSEventTypeLeftMouseDragged;
+  ups += e.type == NSEventTypeLeftMouseUp;
+  return 1;
+}
+
+static NSEvent *mouse_event(NSEventType type, int x) {
+  return [NSEvent mouseEventWithType:type location:NSMakePoint(x, 25) modifierFlags:0 timestamp:0
+                       windowNumber:0 context:nil eventNumber:0 clickCount:0 pressure:0];
+}
+
+static void test_hover(NSView *v) {
+  [v updateTrackingAreas];
+  NSTrackingAreaOptions expected = NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                                    NSTrackingActiveAlways | NSTrackingInVisibleRect;
+  assert(v.trackingAreas.count == 1 && (v.trackingAreas.firstObject.options & expected) == expected);
+  void *view = (__bridge void *)v;
+  NSEvent *inside = mouse_event(NSEventTypeMouseMoved, 20), *outside = mouse_event(NSEventTypeMouseMoved, 70);
+  iv_mac_flags(view, MB_EMBED_CLICK_THROUGH);
+  [v mouseMoved:inside];
+  iv_mac_flags(view, 0);
+  [v mouseMoved:outside];
+  assert(!moves && !exits);
+  [v mouseEntered:[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:inside.locationInWindow
+      modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 trackingNumber:0 userData:NULL]];
+  [v mouseMoved:inside];
+  assert(enters == 1 && moves == 1);
+  [v mouseMoved:outside];
+  [v mouseMoved:outside];
+  assert(exits == 1 && moves == 1);
+  [v mouseMoved:inside];
+  NSView *cover = [[NSView alloc] initWithFrame:v.frame];
+  [v.superview addSubview:cover];
+  [v mouseMoved:inside];
+  assert(exits == 2 && moves == 2);
+  [cover removeFromSuperview];
+  [v mouseDown:mouse_event(NSEventTypeLeftMouseDown, 20)];
+  [v mouseDragged:mouse_event(NSEventTypeLeftMouseDragged, 70)];
+  [v mouseExited:[NSEvent enterExitEventWithType:NSEventTypeMouseExited location:outside.locationInWindow
+      modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 trackingNumber:0 userData:NULL]];
+  assert(drags == 1 && exits == 2);
+  [v mouseUp:mouse_event(NSEventTypeLeftMouseUp, 70)];
+  assert(ups == 1 && exits == 3);
+  [v mouseMoved:inside];
+  iv_mac_flags(view, MB_EMBED_CLICK_THROUGH);
+  assert(moves == 3 && exits == 4);
+  iv_mac_flags(view, 0);
+  puts("hover: inactive tracking, first responder, hit policy, sibling and drag release ok");
+}
+
+static void test_input(void) {
+  NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 80)];
+  NSArray *tree = @[parent];
+  iv_mac_input input = {.struct_size = sizeof(input), .abi_version = IV_WIRE_V1,
+    .context = (__bridge void *)tree, .hit = hit, .event = pointer_event, .text = text, .focus = focused, .children = children};
+  void *view;
+  assert(iv_mac_attach((__bridge void *)parent, &input, MB_EMBED_CLICK_THROUGH, &view) == IV_OK);
+  NSView<NSTextInputClient> *v = (__bridge NSView<NSTextInputClient> *)view;
+  NSPoint p = NSMakePoint(20, 20);
+  assert(![v hitTest:p] && !v.window && !v.wantsLayer);
+  iv_mac_flags(view, MB_EMBED_NON_ACTIVATING);
+  assert(!v.acceptsFirstResponder && [v hitTest:p] == v && ![v hitTest:NSMakePoint(70, 20)]);
+  iv_mac_flags(view, 0);
+  assert([v becomeFirstResponder] && focus && v.accessibilityChildren == tree);
+  test_hover(v);
+  iv_mac_ime(view, "abc", 3, 1, 1, 1, 2, 3, 4);
+  [v setMarkedText:@"字" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+  assert(v.hasMarkedText && v.markedRange.location == 1 && v.selectedRange.location == 2);
+  [v unmarkText];
+  assert(!v.hasMarkedText && edits == 2);
+  assert([[[v attributedSubstringForProposedRange:NSMakeRange(0, 3) actualRange:NULL] string] isEqual:@"a字c"]);
+  assert([v resignFirstResponder] && !focus);
+  iv_mac_detach(view);
+  assert(!v.superview);
+  puts("headless view: input, focus, hit policy, accessibility, IME ok");
+}
+
+enum { FULL = IV_FULL_RESOURCES | IV_FULL_FRAME };
+static iv_bounds bounds = {12.25f, 21.25f, 183.5f, 119.5f, 4, 4, 4, 4, 2};
+static uint8_t packet[IV_MAX_BYTES];
+static float scene[3 * IV_INSTANCE_FLOATS], decoded[3 * IV_INSTANCE_FLOATS];
+
+static void glyph(int index, int upload) {
+  int key = pion_host_text_key(index ? "B" : "A", 1, 18, 500, 0);
+  double metrics[7];
+  mb_host_glyph(key, metrics);
+  assert(metrics[2] > 0 && metrics[3] > 0 && !metrics[6]);
+  int x = index * 128;
+  if (upload) mb_host_glyph_put(key, x, 0);
+  float *q = scene + index * IV_INSTANCE_FLOATS;
+  q[0] = 4 + index * 25; q[1] = 8; q[2] = metrics[2]; q[3] = metrics[3]; q[5] = 1;
+  q[8] = q[9] = q[10] = q[11] = 1;
+  q[12] = x; q[14] = q[2] * 2; q[15] = q[3] * 2; q[18] = 96; q[19] = 48;
+}
+
+static void run(const char *path, iv_host *h, unsigned epoch, uint64_t ticket) {
+  NSTask *task = [NSTask new];
+  task.executableURL = [NSURL fileURLWithPath:@(path)];
+  task.arguments = @[@(epoch).stringValue];
+  NSPipe *requests = [NSPipe pipe], *answers = [NSPipe pipe];
+  task.standardInput = requests;
+  task.standardOutput = answers;
+  assert([task launchAndReturnError:NULL]);
+  static NSData *reference, *initial;
+  static uint32_t previous;
+  static iv_gpu_lease stale;
+  iv_base base = {epoch, epoch, 0, 1, 0, 0};
+  for (unsigned j = 1; j <= (epoch == 1 ? 4 : 1); ++j) {
+    iv_frame f;
+    assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+    assert(f.width == 384 && f.height == 256 && f.origin_x == 8 && f.origin_y == 17);
+    assert(f.logical_width == 192 && f.logical_height == 128 && f.ticket == ticket);
+    assert(f.atlas_generation == mb_host_atlas_generation());
+    if (j == 1) assert(f.atlas_generation > previous);
+    else assert(previous == f.atlas_generation);
+    int moved = previous != f.atlas_generation;
+    previous = f.atlas_generation;
+    int first = epoch == 1 && j == 1;
+    int delta = epoch == 1 && j == 2;
+    if (first) {
+      uint8_t image[16] = {0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255};
+      iv_update u = {42, IV_BGRA8_PREMUL, {0, 0, 2, 2}, sizeof(image), image};
+      assert(iv_host_image(h, &u) == IV_OK);
+    } else if (delta) {
+      uint8_t patch[4] = {255, 0, 0, 255};
+      iv_update u = {42, IV_BGRA8_PREMUL, {1, 1, 1, 1}, 4, patch};
+      assert(iv_host_image(h, &u) == IV_OK);
+      f.damage_count = 1;
+      f.damage[0] = (iv_rect){50, 0, 142, 96};
+    }
+    glyph(0, moved);
+    if (!first) glyph(1, delta || moved);
+    f.instance_count = first ? 2 : 3;
+    float *p = scene + (f.instance_count - 1) * IV_INSTANCE_FLOATS;
+    memset(p, 0, IV_INSTANCE_FLOATS * sizeof(float));
+    p[0] = 60; p[1] = 6; p[2] = p[3] = 28; p[5] = 4;
+    p[8] = p[9] = p[10] = p[11] = p[14] = p[15] = 1;
+    p[18] = 96; p[19] = 48; p[20] = 42;
+    f.clear[3] = 1;
+    iv_gpu_lease lease;
+    size_t n;
+    size_t capacity = sizeof(scene) / sizeof(float);
+    assert(iv_host_encode(h, &f, scene, capacity, packet, 1, &n, &lease) == IV_NO_SPACE);
+    assert(iv_host_encode(h, &f, scene, capacity, packet, sizeof(packet), &n, &lease) == IV_OK);
+    iv_frame wire = {.struct_size = sizeof(wire)};
+    assert(iv_wire_decode(packet, n, &base, &wire, decoded, capacity) == IV_OK);
+    assert(wire.ticket == ticket && wire.serial == j && wire.instance_count == f.instance_count);
+    if (delta) {
+      assert(!wire.flags && wire.base_serial == 1 && wire.update_count == 2);
+      assert(wire.updates[0].id == IV_ATLAS_MASK && wire.updates[0].rect.x == 128);
+      assert(wire.updates[1].id == 42 && wire.updates[1].rect.y == 1 && wire.updates[1].length == 8);
+    } else if (j == 3) assert(!wire.update_count);
+    else assert(wire.flags == FULL && wire.update_count == (first ? 2 : 3));
+    base.serial = j;
+    base.atlas_generation = wire.atlas_generation;
+    uint32_t len = (uint32_t)n;
+    [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&len length:sizeof(len)]];
+    [requests.fileHandleForWriting writeData:[NSData dataWithBytes:packet length:n]];
+    NSData *hash = [answers.fileHandleForReading readDataOfLength:32];
+    assert(hash.length == 32);
+    printf("epoch=%u serial=%u atlas=%u flags=%u updates=%u ", epoch, j, previous, wire.flags, wire.update_count);
+    if (j == 3) printf("cancelled");
+    else {
+      printf("sha256=");
+      for (int i = 0; i < 32; ++i) printf("%02x", ((const uint8_t *)hash.bytes)[i]);
+    }
+    puts("");
+    assert(!iv_host_take(h));
+    if (first) initial = hash;
+    else if (delta) { reference = hash; assert(![hash isEqual:initial]); }
+    else if (j == 3) assert([hash isEqual:[NSMutableData dataWithLength:32]]);
+    else assert([reference isEqual:hash]);
+    if (epoch == 2) {
+      iv_host_presented(h, &stale);
+      iv_host_retire(h, &stale, IV_HIDDEN);
+      assert(iv_host_begin(h, 0, &bounds, &f) == IV_NO_SPACE && !iv_host_take(h));
+      // Simulate the compositor's separate visible presentation notification.
+      iv_host_presented(h, &lease);
+      assert(iv_host_take(h) == ticket && !iv_host_take(h));
+    }
+    if (first) stale = lease;
+    iv_host_retire(h, &lease, j == 3 ? IV_CANCELED : epoch == 1 ? IV_HIDDEN : IV_RELEASED);
+    iv_host_presented(h, &lease);
+    assert(!iv_host_take(h) && !graphics());
+  }
+  [requests.fileHandleForWriting closeFile];
+  [task waitUntilExit];
+  assert(task.terminationStatus == 0);
+}
+
+static void test_lifecycle(iv_host *h) {
+  iv_host *second;
+  assert(iv_host_create(2, 2, 1, &second) == IV_OK);
+  iv_frame f;
+  iv_gpu_lease leases[IV_SLOTS], lease;
+  size_t n;
+  iv_bounds invalid = bounds;
+  invalid.left = NAN;
+  assert(iv_host_begin(second, 0, &invalid, &f) == IV_INVALID);
+  invalid = bounds;
+  invalid.width = IV_MAX_SIDE;
+  assert(iv_host_begin(second, 0, &invalid, &f) == IV_LIMIT);
+  assert(iv_host_begin(second, IV_SLOTS, &bounds, &f) == IV_INVALID);
+  assert(iv_host_begin(second, 0, &bounds, &f) == IV_OK && f.serial == 1);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_NO_SPACE);
+  float bad[IV_INSTANCE_FLOATS] = {0};
+  f.instance_count = 1;
+  bad[5] = NAN;
+  assert(iv_host_encode(second, &f, bad, IV_INSTANCE_FLOATS, packet, sizeof(packet), &n, &lease) == IV_INVALID);
+  bad[5] = 13;
+  bad[12] = 1;
+  bad[14] = INFINITY;
+  assert(iv_host_encode(second, &f, bad, IV_INSTANCE_FLOATS, packet, sizeof(packet), &n, &lease) == IV_INVALID);
+  f.instance_count = IV_MAX_INSTANCES + 1;
+  assert(iv_host_encode(second, &f, bad, IV_INSTANCE_FLOATS, packet, sizeof(packet), &n, &lease) == IV_LIMIT);
+  assert(!n);
+  iv_host_abort(second);
+
+  uint8_t pixel[4] = {0, 0, 0, 255};
+  iv_update update = {42, IV_BGRA8_PREMUL, {0, 0, 1, 1}, 4, pixel};
+  assert(iv_host_image(second, &update) == IV_OK);
+  update.rect.x = UINT32_MAX;
+  assert(iv_host_image(second, &update) == IV_INVALID);
+  uint64_t ticket = iv_host_request(second);
+  iv_base base = {2, 1, 0, 2, 0, 0};
+  for (unsigned slot = 0; slot < IV_SLOTS; ++slot) {
+    assert(iv_host_begin(second, slot, &bounds, &f) == IV_OK && f.serial == slot + 1);
+    assert(iv_host_encode(second, &f, NULL, 0, packet, sizeof(packet), &n, &leases[slot]) == IV_OK);
+    iv_frame wire = {.struct_size = sizeof(wire)};
+    assert(iv_wire_decode(packet, n, &base, &wire, NULL, 0) == IV_OK);
+    assert(wire.ticket == ticket);
+    if (!slot) {
+      assert(wire.flags == FULL && wire.update_count == 3 && wire.updates[2].id == 42);
+      assert(wire.updates[2].length == 4 && !memcmp(wire.updates[2].pixels, pixel, 4));
+    } else assert(!wire.update_count);
+    base.serial = wire.serial;
+    base.atlas_generation = wire.atlas_generation;
+  }
+  lease = leases[0];
+  ++lease.generation;
+  iv_host_presented(second, &lease);
+  iv_host_retire(second, &lease, IV_HIDDEN);
+  assert(!iv_host_take(second) && iv_host_begin(second, 0, &bounds, &f) == IV_NO_SPACE);
+  iv_host_cancel(second, ticket);
+  for (int j = IV_SLOTS - 1; j >= 0; --j) {
+    iv_host_presented(second, &leases[j]);
+    iv_host_retire(second, &leases[j], IV_HIDDEN);
+    assert(!iv_host_take(second));
+  }
+  assert(iv_host_begin(second, 0, &bounds, &f) == IV_OK);
+  ticket = iv_host_request(second);
+  assert(iv_host_encode(second, &f, NULL, 0, packet, sizeof(packet), &n, &lease) == IV_OK);
+  iv_host_presented(second, &lease);
+  assert(!iv_host_take(second));
+  iv_host_retire(second, &lease, IV_RELEASED);
+  assert(iv_host_begin(second, 0, &bounds, &f) == IV_OK && f.ticket == ticket);
+  assert(iv_host_encode(second, &f, NULL, 0, packet, sizeof(packet), &n, &lease) == IV_OK);
+  iv_host_presented(second, &lease);
+  iv_host_cancel(second, ticket);
+  assert(!iv_host_take(second));
+  iv_host_retire(second, &lease, IV_RELEASED);
+  ticket = iv_host_request(second);
+  assert(iv_host_begin(second, 0, &bounds, &f) == IV_OK);
+  assert(iv_host_encode(second, &f, NULL, 0, packet, sizeof(packet), &n, &lease) == IV_OK);
+  iv_host_presented(second, &lease);
+  iv_host_retire(second, &lease, IV_RELEASED);
+  assert(iv_host_bind(second, 2, 2) == IV_OK);
+  assert(iv_host_take(second) == ticket && !iv_host_take(second));
+  iv_host_destroy(second);
+  puts("bounds, failed encode, abort, isolated resources, three slots, stale releases and receipts: ok");
+}
+
+static void test_replay_limits(void) {
+  iv_host *h;
+  iv_gpu_lease l;
+  iv_frame f, w = {.struct_size = sizeof(w)};
+  size_t n;
+  uint8_t px[] = {255, 0, 0, 255};
+  iv_update image = {42, IV_BGRA8_PREMUL, {0, 0, 1, 1}, 4, px}, drop = {.id = 42, .format = IV_DROP};
+  iv_base base = {2, 1, 0, 3, 0, 0};
+  assert(iv_host_create(2, 3, 1, &h) == IV_OK);
+  assert(iv_host_image(h, &image) == IV_OK);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
+  base.atlas_generation = f.atlas_generation;
+  base.serial = l.serial;
+  iv_host_retire(h, &l, IV_RELEASED);
+  uint64_t ticket = iv_host_request(h);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK && !f.flags);
+  f.damage_count = 1;
+  f.damage[0] = (iv_rect){0, 0, 1, 1};
+  for (int i = 0; i < 256; ++i)
+    assert(pion_host_atlas_put(i % 16 * 128, i / 16 * 128, 1, 1, px, 1));
+  assert(iv_host_image(h, &drop) == IV_OK && iv_host_image(h, &image) == IV_OK);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_LIMIT && !n);
+  assert(iv_host_image(h, &drop) == IV_OK);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, 1, &n, &l) == IV_NO_SPACE && !n);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
+  assert(iv_wire_decode(packet, n, &base, &w, NULL, 0) == IV_OK && w.flags == FULL && w.serial == 2);
+  assert(!w.damage_count && !w.base_serial && w.ticket == ticket && w.update_count == 256);
+  for (unsigned i = 0; i < w.update_count; ++i)
+    assert(w.updates[i].id == IV_ATLAS_MASK && w.updates[i].pixels[0] == 255);
+  iv_host_retire(h, &l, IV_RELEASED);
+  iv_host_destroy(h);
+
+  assert(iv_host_create(2, 4, 1, &h) == IV_OK);
+  assert(iv_host_image(h, &image) == IV_OK);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
+  base = (iv_base){2, 1, l.serial, 4, f.atlas_generation, 0};
+  iv_host_retire(h, &l, IV_RELEASED);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK && !f.flags);
+  assert(iv_host_image(h, &drop) == IV_OK);
+  // Two live images fill the packet exactly. The extra drop cannot fit.
+  iv_update large = {42, IV_BGRA8_PREMUL, {0, 0, 2048, 1023}, 2048 * 1023 * 4, packet};
+  iv_update tail = {43, IV_BGRA8_PREMUL, {0, 0, 1994, 1}, 1994 * 4, packet};
+  assert(iv_host_image(h, &large) == IV_OK && iv_host_image(h, &tail) == IV_OK);
+  f.instance_count = 1;
+  float rect[IV_INSTANCE_FLOATS] = {0};
+  assert(iv_host_encode(h, &f, rect, IV_INSTANCE_FLOATS, packet, sizeof(packet), &n, &l) == IV_LIMIT && !n);
+  f.instance_count = 0;
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK && n == IV_MAX_BYTES);
+  assert(iv_wire_decode(packet, n, &base, &w, NULL, 0) == IV_OK && w.flags == FULL && w.update_count == 2);
+  assert(w.updates[0].id == 42 && w.updates[0].length == large.length);
+  iv_host_retire(h, &l, IV_RELEASED);
+  iv_host_destroy(h);
+  puts("full replay: update count, packet bytes, same ID replacement and retry ok");
+}
+
+int main(int argc, char **argv) {
+  @autoreleasepool {
+    setbuf(stdout, NULL);
+    assert(argc == 2 && !graphics());
+    test_input();
+    iv_host *h;
+    assert(iv_host_create(1, 1, 1, &h) == IV_OK);
+    uint64_t ticket = iv_host_request(h);
+    run(argv[1], h, 1, ticket);
+    assert(iv_host_bind(h, 2, 2) == IV_OK && iv_host_bind(h, 1, 1) == IV_STALE);
+    run(argv[1], h, 2, ticket);
+    test_lifecycle(h);
+    iv_host_destroy(h);
+    test_replay_limits();
+    printf("producer graphics footprint %lld bytes\n", graphics());
+    assert(!graphics());
+  }
+  return 0;
+}
