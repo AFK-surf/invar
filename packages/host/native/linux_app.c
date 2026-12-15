@@ -236,10 +236,9 @@ static moonbit_string_t mstr(const char *s) {
   return out;
 }
 
-// MoonBit's words as UTF-8 (a lone surrogate as U+FFFD)
-static char *utf8(moonbit_string_t s) {
+// MoonBit's words as UTF-8 appended to `o`, every one of them (a U+0000 too; a lone surrogate as U+FFFD)
+static void utf8_append(GString *o, moonbit_string_t s) {
   int32_t n = Moonbit_array_length(s);
-  GString *o = g_string_sized_new((gsize)n * 3 + 1);
   for (int32_t i = 0; i < n; i++) {
     gunichar c = s[i];
     if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && s[i + 1] >= 0xDC00 && s[i + 1] < 0xE000)
@@ -248,6 +247,12 @@ static char *utf8(moonbit_string_t s) {
       c = 0xFFFD;
     g_string_append_unichar(o, c);
   }
+}
+
+// MoonBit's words as UTF-8 (a lone surrogate as U+FFFD)
+static char *utf8(moonbit_string_t s) {
+  GString *o = g_string_sized_new((gsize)Moonbit_array_length(s) * 3 + 1);
+  utf8_append(o, s);
   return g_string_free(o, FALSE);
 }
 
@@ -3953,12 +3958,36 @@ int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
 
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
-// Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then): plain text fallback
-// here; HTML-only payloads return 0 without overwriting the clipboard because this host only stores plain text.
+// Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then): one claim offering
+// the plain text and/or text/html (a union provider); 1 claimed, 0 with both empty, no window's clipboard yet or if
+// gdk_clipboard_set_content refused the claim (prior content and secret_prov preserved).
 int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
-  (void)html;
-  if (Moonbit_array_length(text) == 0) return 0;
-  return mb_host_clipboard_set_result(text);
+  gboolean has_text = Moonbit_array_length(text) > 0, has_html = Moonbit_array_length(html) > 0;
+  GdkClipboard *cb = ws && ws->area ? gtk_widget_get_clipboard(ws->area) : NULL;
+  if ((!has_text && !has_html) || !cb) return 0;
+  GdkContentProvider *providers[2];
+  size_t count = 0;
+  if (has_text) {
+    char *u = utf8(text);
+    if (!u) return 0;
+    providers[count++] = gdk_content_provider_new_typed(G_TYPE_STRING, u);
+    g_free(u);
+  }
+  if (has_html) {
+    // (its bytes as many as it has: a U+0000 in it does not end it)
+    GString *page = g_string_sized_new((gsize)Moonbit_array_length(html) * 3 + 24);
+    g_string_append(page, "<meta charset=\"utf-8\">");
+    utf8_append(page, html);
+    providers[count++] = clipboard_bytes("text/html", page);
+    g_string_free(page, TRUE);
+  }
+  // (the union takes the providers it is given)
+  GdkContentProvider *prov = count == 1 ? providers[0] : gdk_content_provider_new_union(providers, count);
+  gboolean ok = gdk_clipboard_set_content(cb, prov);
+  g_object_unref(prov);
+  if (!ok) return 0;
+  g_clear_object(&secret_prov);
+  return 1;
 }
 
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
