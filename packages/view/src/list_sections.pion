@@ -582,12 +582,13 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
   let sl = self.slices
   let key_of = fn(i : Int) { ids.key(sl.kid_of(i)) }
   let is_first_slice = fn(i : Int) { sl.sid(sl.kid_of(i), 0) == i }
-  let chrome_ids = collections::opt_map(chrome, fn(make_chrome) {
-    fn(v : View, read : () -> SectionChrome[Int]) {
+  let chrome_ids = match chrome {
+    None => None
+    Some(make_chrome) => Some(fn(v : View, read : () -> SectionChrome[Int]) {
       make_chrome(v, fn() {
         let c = read()
         SectionChrome::{
-          active: collections::opt_map(c.active, key_of),
+          active: match c.active { Some(i) => Some(key_of(i)), None => None },
           above_count: c.above_count,
           below_count: c.below_count,
           above_overflow: c.above_overflow,
@@ -596,16 +597,16 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
           bottom_edge: c.bottom_edge,
           top_stack_h: c.top_stack_h,
           bot_stack_h: c.bot_stack_h,
-          top_edge_key: collections::opt_map(c.top_edge_key, key_of),
-          bot_edge_key: collections::opt_map(c.bot_edge_key, key_of),
-          top_push: collections::opt_map(c.top_push, fn(p) { (key_of(p.0), p.1) }),
-          bot_push: collections::opt_map(c.bot_push, fn(p) { (key_of(p.0), p.1) }),
+          top_edge_key: match c.top_edge_key { Some(i) => Some(key_of(i)), None => None },
+          bot_edge_key: match c.bot_edge_key { Some(i) => Some(key_of(i)), None => None },
+          top_push: match c.top_push { Some(p) => Some((key_of(p.0), p.1)), None => None },
+          bot_push: match c.bot_push { Some(p) => Some((key_of(p.0), p.1)), None => None },
           active_bottom: c.active_bottom,
           next_top: c.next_top,
         }
       })
-    }
-  })
+    })
+  }
   self.at.sections = Some(SectionConfig::{
     head: fn(i) { is_first_slice(i) && head(key_of(i)) },
     tail: fn(i) { tail(key_of(i)) },
@@ -972,36 +973,45 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
     Option::None => false
   }
   if stacking {
-    { let iter_1 = collections::ordered_map_iter_lazy(slot_views); while true { match (iter_1.next)() { Some((k, sv)) => {
-      if sv.alive() && collections::ordered_map_contains_mapkey(self.sec_head_set, k) {
-        tree.section_slots.set(sv.at, (sv.gen, hat, k))
-        tree.paint_map_set(sv.at, paint_map_section_slot)
-        match collections::ordered_map_get_mapkey(slot_oob_bind, k) {
-          Some(bind) => bind()
-          Option::None => ()
-        }
-      } else if sv.alive() {
-        match collections::ordered_map_get_mapkey(tree.section_slots, sv.at) {
-          Some((g, h, _)) if g == sv.gen && h == hat => {
-            tree.section_slots.remove(sv.at)
-            tree.paint_map_clear(sv.at, paint_map_section_slot)
+    if !slot_views.is_empty() {
+      for i in 0..<slot_views.slot_len() {
+        guard slot_views.slot_live(i) else { continue }
+        let k = slot_views.slot_key(i)
+        let sv = slot_views.slot_val(i)
+        if sv.alive() && collections::ordered_map_contains_mapkey(self.sec_head_set, k) {
+          tree.section_slots.set(sv.at, (sv.gen, hat, k))
+          tree.paint_map_set(sv.at, paint_map_section_slot)
+          match collections::ordered_map_get_mapkey(slot_oob_bind, k) {
+            Some(bind) => bind()
+            Option::None => ()
           }
-          _ => ()
+        } else if sv.alive() {
+          match collections::ordered_map_get_mapkey(tree.section_slots, sv.at) {
+            Some((g, h, _)) if g == sv.gen && h == hat => {
+              tree.section_slots.remove(sv.at)
+              tree.paint_map_clear(sv.at, paint_map_section_slot)
+            }
+            _ => ()
+          }
         }
       }
-    }, None => break } } }
+    }
   } else {
-    { let iter_2 = collections::ordered_map_iter_lazy(slot_views); while true { match (iter_2.next)() { Some((_, sv)) => {
-      if sv.alive() {
-        match collections::ordered_map_get_mapkey(tree.section_slots, sv.at) {
-          Some((g, h, _)) if g == sv.gen && h == hat => {
-            tree.section_slots.remove(sv.at)
-            tree.paint_map_clear(sv.at, paint_map_section_slot)
+    if !slot_views.is_empty() {
+      for i in 0..<slot_views.slot_len() {
+        guard slot_views.slot_live(i) else { continue }
+        let sv = slot_views.slot_val(i)
+        if sv.alive() {
+          match collections::ordered_map_get_mapkey(tree.section_slots, sv.at) {
+            Some((g, h, _)) if g == sv.gen && h == hat => {
+              tree.section_slots.remove(sv.at)
+              tree.paint_map_clear(sv.at, paint_map_section_slot)
+            }
+            _ => ()
           }
-          _ => ()
         }
       }
-    }, None => break } } }
+    }
   }
 }
 
