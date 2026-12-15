@@ -423,3 +423,89 @@ test "add_image: a PNG carrying <svg is not kept as an SVG key" {
   fb_assert(!image_svg_keys.contains("mem:fb/real-svg"), "SVG key kept after a PNG replaced it")
   t.dispose()
 }
+
+// FakeHost models encoded PNGs as 400 x 300 before scaling to the requested tier.
+fn fb_draw_svg(_data : Bytes, px : Int) -> Option[(Int, Int, FixedArray[Byte])] {
+  Some((px, 1, FixedArray::make(px * 4, 0xFF.to_byte())))
+}
+
+test "pixel tiers: small SVGs read and reuse their exact decode" {
+  let t = Tester::new(fn(_c) { () }, finish=false)
+  for px in [1, 48, 100, 256] {
+    let src = "mem:icon-\{px}"
+    add_vector_image(src, "<svg/>".to_bytes(), fb_draw_svg)
+    t.ctx().image_pixels(src, px) |> ignore
+    t.finish(1, fb_id_at(src, px))
+    t.frame(ms=16.0)
+    let p = t.ctx().image_pixels(src, px)
+    fb_assert(fb_read(p, px, (px.to_double() * 0.75).round().to_int()), "\{px}: got \{fb_pixels_str(p)}")
+    fb_assert(pixels_read.contains("\{px} \{src}"), "missing exact cache key \{px}")
+    match (p, t.ctx().image_pixels(src, px)) {
+      (ImagePixels::PixelsRead(_, _, a), ImagePixels::PixelsRead(_, _, b)) => fb_assert(physical_equal(a, b), "read back twice at \{px}")
+      _ => fb_assert(false, "second read failed at \{px}")
+    }
+  }
+  t.dispose()
+}
+
+test "pixel tiers: SVG bytes with the global renderer read after host completion" {
+  let src = "mem:app-icon"
+  let t = Tester::new(fn(_c) { () }, finish=false)
+  set_vector_pictures(fb_draw_svg)
+  add_image(src, "<svg/>".to_bytes())
+  fb_assert(t.ctx().image_pixels(src, 48) == ImagePixels::PixelsComing, "48 pending")
+  t.finish(1, fb_id_at(src, 48))
+  t.frame(ms=16.0)
+  let p = t.ctx().image_pixels(src, 48)
+  fb_assert(fb_read(p, 48, 36), "48 after completion: \{fb_pixels_str(p)}")
+  clear_vector_pictures()
+  t.dispose()
+}
+
+fn fb_follow_svg(own : Bool, ok : Bool) -> Unit {
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let src = "mem:late-icon"
+  let t = fb_tester(src, root)
+  let follow = tree_image_pixels(fb_root(root), src, 48)
+  fb_assert(follow() is Option::None && decode_state(src, 64).watched(), "waiting for bytes at 64")
+  if own {
+    add_vector_image(src, "<svg/>".to_bytes(), fb_draw_svg)
+  } else {
+    set_vector_pictures(fb_draw_svg)
+    add_image(src, "<svg/>".to_bytes())
+  }
+  t.frame(ms=16.0)
+  fb_assert(follow() is Option::None && fb_id_at(src, 48) != 0, "48 pending")
+  fb_assert(decode_state(src, 48).watched() && !decode_state(src, 64).watched(), "subscription did not switch to 48")
+  t.finish(1, fb_id_at(src, 48), ok=ok)
+  t.frame(ms=16.0)
+  match follow() {
+    Some(p) => fb_assert(if ok { fb_read(p, 48, 36) } else { p == ImagePixels::PixelsFailed }, "48: \{fb_pixels_str(p)}")
+    Option::None => fb_assert(false, "48 still pending")
+  }
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "pixel tiers: tree follows late SVG success and failure" {
+  for own in [true, false] {
+    fb_follow_svg(own, true)
+    fb_follow_svg(own, false)
+  }
+}
+
+test "pixel tiers: raster and large SVG keep power of two buckets" {
+  let src = "thumb/bucket.png"
+  let t = Tester::new(fn(_c) { () }, images=[(src, 600, 400)], finish=false)
+  add_vector_image("mem:large", "<svg/>".to_bytes(), fb_draw_svg)
+  for ask in [(src, 48, 64), ("mem:large", 300, 512)] {
+    t.ctx().image_pixels(ask.0, ask.1) |> ignore
+    let id = fb_id_at(ask.0, ask.2)
+    fb_assert(id != 0, "missing decode at \{ask.2}")
+    t.finish(1, id)
+    t.frame(ms=16.0)
+    fb_assert(t.ctx().image_pixels(ask.0, ask.1) is ImagePixels::PixelsRead(_, _, _), "missing read at \{ask.2}")
+    fb_assert(pixels_read.contains("\{ask.2} \{ask.0}"), "missing bucket cache key \{ask.2}")
+  }
+  t.dispose()
+}
