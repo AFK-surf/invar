@@ -313,7 +313,7 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
 
   box_w.set(360.0)
   t.frame(360.0, 120.0, now=10.0)
-  match t.nodes[single_at].look.extra_part.runs_drawn {
+  match t.nodes[single_at].look.extra_part.rare.runs_drawn {
     Some(rs) => {
       check(rs.length() == 1 && rs[0].mono && rs[0].color == 0xFF334455L, "single-span must preserve mono and color")
       check(
@@ -335,7 +335,7 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
   )
 
   // Multi-span with leading label: 36 - 4 ("Read") - 2 ("  ") = 30 -> "/Us…/document_layout_node.pion"
-  match t.nodes[multi_at].look.extra_part.runs_drawn {
+  match t.nodes[multi_at].look.extra_part.rare.runs_drawn {
     Some(rs) => {
       check(rs.length() == 2 && rs[0].text == "Read" && !rs[0].mono && rs[0].color == 0xFF111111L, "multi-span prefix must stay intact")
       check(
@@ -347,7 +347,7 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
   }
 
   // Multi-span with short trailing badge " (3)": truncates the longest run (index 0) and keeps " (3)" intact
-  match t.nodes[suffix_at].look.extra_part.runs_drawn {
+  match t.nodes[suffix_at].look.extra_part.rare.runs_drawn {
     Some(rs) => {
       check(rs.length() == 2 && rs[1].text == " (3)", "short trailing suffix run must remain intact")
       check(
@@ -359,7 +359,7 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
   }
 
   // Linked run must NOT use runs_drawn so link hit-test coordinates stay aligned with drawn text
-  check(t.nodes[linked_at].look.extra_part.runs_drawn is Option::None, "linked runs must skip runs_drawn")
+  check(t.nodes[linked_at].look.extra_part.rare.runs_drawn is Option::None, "linked runs must skip runs_drawn")
   check(
     drawn_text_for(0xFF0055FFL) == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
     "linked runs must draw original untruncated text",
@@ -406,22 +406,22 @@ test "View::cut_middle: works on single-span and multi-span words_runs preservin
   // Ultra-narrow width (40px = 4 clusters): "Read" + "  " + "…" = 7 > 4 -> multi-span clears runs_drawn for normal tail ellipsis
   box_w.set(40.0)
   t.frame(40.0, 120.0, now=20.0)
-  check(t.nodes[multi_at].look.extra_part.runs_drawn is Option::None, "multi-span must clear runs_drawn when even prefix + … exceeds width")
+  check(t.nodes[multi_at].look.extra_part.rare.runs_drawn is Option::None, "multi-span must clear runs_drawn when even prefix + … exceeds width")
 
   box_w.set(360.0)
   enable.set(false)
   t.frame(360.0, 120.0, now=30.0)
-  check(t.nodes[single_at].look.extra_part.runs_drawn is Option::None, "disabling cut_middle must clear single runs_drawn")
-  check(t.nodes[multi_at].look.extra_part.runs_drawn is Option::None, "disabling cut_middle must clear multi runs_drawn")
+  check(t.nodes[single_at].look.extra_part.rare.runs_drawn is Option::None, "disabling cut_middle must clear single runs_drawn")
+  check(t.nodes[multi_at].look.extra_part.rare.runs_drawn is Option::None, "disabling cut_middle must clear multi runs_drawn")
 
   enable.set(true)
   t.frame(360.0, 120.0, now=40.0)
-  check(t.nodes[single_at].look.extra_part.runs_drawn is Some(_), "re-enabling must restore single runs_drawn")
-  check(t.nodes[multi_at].look.extra_part.runs_drawn is Some(_), "re-enabling must restore multi runs_drawn")
+  check(t.nodes[single_at].look.extra_part.rare.runs_drawn is Some(_), "re-enabling must restore single runs_drawn")
+  check(t.nodes[multi_at].look.extra_part.rare.runs_drawn is Some(_), "re-enabling must restore multi runs_drawn")
   path_sig.set("src/main.pion")
   t.frame(360.0, 120.0, now=50.0)
-  check(t.nodes[single_at].look.extra_part.runs_drawn is Option::None, "short path must clear single runs_drawn")
-  check(t.nodes[multi_at].look.extra_part.runs_drawn is Option::None, "short path must clear multi runs_drawn")
+  check(t.nodes[single_at].look.extra_part.rare.runs_drawn is Option::None, "short path must clear single runs_drawn")
+  check(t.nodes[multi_at].look.extra_part.rare.runs_drawn is Option::None, "short path must clear multi runs_drawn")
 
   t.dispose()
 }

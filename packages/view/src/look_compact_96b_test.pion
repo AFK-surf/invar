@@ -44,7 +44,7 @@ test "look compact: eight words in place, every one named (a field added or take
   debug_assert(l == Look::fresh() && l == pristine_look, "the eight in place are the whole look")
   debug_assert(physical_equal(Look::fresh().extra_part, default_look_extra), "a fresh look shares the extra part")
   debug_assert(default_look_extra.holds_defaults() && pristine_look_extra.holds_defaults(), "shared extras hold defaults")
-  debug_assert(physical_equal(default_look_extra.image_part, no_look_image), "shared extra draws no picture")
+  debug_assert(physical_equal(default_look_rare.image_part, no_look_image), "shared extra draws no picture")
   debug_assert(
     l.ground_over() == 0L && l.words_drawn() is Option::None && same_bits(l.dx(), 0.0) && same_bits(l.dy(), 0.0) &&
     same_bits(l.scale(), 1.0) &&
@@ -203,7 +203,7 @@ test "look compact: each moved field said makes its own extra part, read back bi
   let e = n.look.extra_part
   n.set_look_dx(0.0)
   debug_assert(physical_equal(n.look.extra_part, e) && same_bits(n.look.dx(), 0.0), "+0.0 written into its own")
-  debug_assert(n.look.extra_part.holds_defaults() && n.look.extra_part == pristine_look_extra, "+0.0 again: its own part holds the defaults")
+  debug_assert(n.look.extra_part.xform.holds_defaults() && n.look.extra_part == pristine_look_extra, "+0.0 again: its own part holds the defaults")
   t.dispose()
   debug_assert(no_look_image.holds_defaults() && !no_look_image.owned, "shared picture untouched")
 }
@@ -235,13 +235,13 @@ test "look compact: holds_defaults, Eq and mend_from agree on every moved field"
   let fresh = LookExtra::fresh()
   debug_assert(fresh.holds_defaults() && fresh == pristine_look_extra, "fresh holds defaults")
   let said : Array[(String, LookExtra)] = [
-    ("ground_over", LookExtra::{ ..fresh, ground_over: 1L }),
-    ("words_drawn", LookExtra::{ ..fresh, words_drawn: Some("") }),
-    ("image_part", LookExtra::{ ..fresh, image_part: LookImage::{ ..no_look_image, owned: true } }),
-    ("dx", LookExtra::{ ..fresh, dx: 1.0 }),
-    ("dy", LookExtra::{ ..fresh, dy: 1.0 }),
-    ("scale", LookExtra::{ ..fresh, scale: 0.5 }),
-    ("pivot", LookExtra::{ ..fresh, pivot: Pivot::FromBeside }),
+    ("ground_over", LookExtra::{ ..fresh, rare: LookRare::{ ..fresh.rare, ground_over: 1L } }),
+    ("words_drawn", LookExtra::{ ..fresh, rare: LookRare::{ ..fresh.rare, words_drawn: Some("") } }),
+    ("image_part", LookExtra::{ ..fresh, rare: LookRare::{ ..fresh.rare, image_part: LookImage::{ ..no_look_image, owned: true } } }),
+    ("dx", LookExtra::{ ..fresh, xform: LookTransform::{ ..fresh.xform, dx: 1.0 } }),
+    ("dy", LookExtra::{ ..fresh, xform: LookTransform::{ ..fresh.xform, dy: 1.0 } }),
+    ("scale", LookExtra::{ ..fresh, xform: LookTransform::{ ..fresh.xform, scale: 0.5 } }),
+    ("pivot", LookExtra::{ ..fresh, xform: LookTransform::{ ..fresh.xform, pivot: Pivot::FromBeside } }),
   ]
   for s in said {
     let (name, e) = s
@@ -254,18 +254,18 @@ test "look compact: holds_defaults, Eq and mend_from agree on every moved field"
     debug_assert(back == fresh, name + ": mended back")
   }
   // (a picture its own but holding the defaults: Eq tells the owned flag, holds_defaults the identity)
-  let own_pic = LookExtra::{ ..fresh, image_part: LookImage::{ ..no_look_image } }
-  debug_assert(own_pic == fresh && !own_pic.holds_defaults(), "a copy of the shared picture is not the shared one")
+  let own_pic = LookExtra::{ ..fresh, rare: LookRare::{ ..fresh.rare, image_part: LookImage::{ ..no_look_image } } }
+  debug_assert(own_pic == fresh && !own_pic.rare.holds_defaults(), "a copy of the shared picture is not the shared one")
   // (signed zeros: not the defaults bit for bit)
-  for z in [LookExtra::{ ..fresh, dx: -0.0 }, LookExtra::{ ..fresh, dy: -0.0 }, LookExtra::{ ..fresh, pivot: Pivot::At(-0.0, 0.5) }] {
-    debug_assert(!z.holds_defaults(), "-0.0: not the defaults bit for bit")
+  for z in [LookExtra::{ ..fresh, xform: LookTransform::{ ..fresh.xform, dx: -0.0 } }, LookExtra::{ ..fresh, xform: LookTransform::{ ..fresh.xform, dy: -0.0 } }, LookExtra::{ ..fresh, xform: LookTransform::{ ..fresh.xform, pivot: Pivot::At(-0.0, 0.5) } }] {
+    debug_assert(!z.xform.holds_defaults(), "-0.0: not the defaults bit for bit")
   }
   // (the shared one written and put back by the layout's mend)
   let (t, _n) = compact_one()
-  default_look_extra.dx = -0.0
-  debug_assert(!shared_defaults_intact(), "-0.0 in the shared extra is seen")
-  debug_assert(shared_defaults_mended() == "look extra", "and put back")
-  debug_assert(same_bits(default_look_extra.dx, 0.0) && shared_defaults_intact(), "intact again")
+  default_look_xform.dx = -0.0
+  debug_assert(!shared_defaults_intact(), "-0.0 in the shared transform is seen")
+  debug_assert(shared_defaults_mended() == "look xform", "and put back")
+  debug_assert(same_bits(default_look_xform.dx, 0.0) && shared_defaults_intact(), "intact again")
   shared_mends.v = 0
   t.dispose()
 }

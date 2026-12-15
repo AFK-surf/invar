@@ -257,7 +257,7 @@ pub fn View::runs_look(self : View, into look : Live[RunsLook], loc~ : String = 
 /// How its words in pieces are sized where a piece says nothing (RunsLook's sizes: View::runs_look's RunsSet) set.
 fn View::runs_set_apply(self : View, code_scale : Double, words : Bool, cjk : Option[CjkOverride], code_cjk : Option[CjkOverride]) -> Unit {
   let n = self.tree.nodes[self.at]
-  let l = n.look.extra_part.runs_look
+  let l = n.look.extra_part.rare.runs_look
   n.set_look_runs_look(self.tree, self.at, RunsLook::{ ..l, code_scale, words, cjk, code_cjk })
   // (how its words are set said: what follows it told, once this is)
   self.words_told()
@@ -267,7 +267,7 @@ fn View::runs_set_apply(self : View, code_scale : Double, words : Bool, cjk : Op
 /// Its words in pieces' inks where a piece says nothing (RunsLook's inks: View::runs_look's RunsInk) set.
 fn View::runs_ink_apply(self : View, link : Int64, pressed : Int64, code_ink : Int64, code_ground : Int64) -> Unit {
   let n = self.tree.nodes[self.at]
-  let l = n.look.extra_part.runs_look
+  let l = n.look.extra_part.rare.runs_look
   n.set_look_runs_look(self.tree, self.at, RunsLook::{ ..l, link, pressed, code_ink, code_ground })
   // (code's ground come or gone is its sizes' too (RunsSet's, told before this is written): told again once it is,
   // what follows it reading both as they are now; another colour alone, nothing of how they are laid out)
@@ -725,7 +725,7 @@ pub fn View::row_order(self : View) -> Option[Int] {
 /// What of its words in pieces is picked with the pointer as it is said now (View::runs_picked).
 pub fn View::runs_picked_now(self : View) -> (Int, Int) {
   guard self.live() is Some(n) else { return (0, 0) }
-  n.look.extra_part.runs_picked
+  n.look.extra_part.rare.runs_picked
 }
 
 ///|
@@ -816,7 +816,7 @@ fn View::words_told(self : View) -> Unit {
 /// from as it is laid out next), not as the frame before drew them.
 pub fn View::runs_set_now(self : View) -> (Array[text::Run], WordsLook, RunsLook) {
   guard self.live() is Some(n) else { return ([], words_plain, runs_plain) }
-  (n.look.extra_part.runs, n.look.words_look, n.look.extra_part.runs_look)
+  (n.look.extra_part.runs, n.look.words_look, n.look.extra_part.rare.runs_look)
 }
 
 ///|
@@ -830,7 +830,7 @@ pub fn View::words_centered_now(self : View) -> Bool {
 /// The halo its words are drawn on as it is said now (View::words_halo: `(blur, ink)`).
 pub fn View::words_halo_now(self : View) -> (Double, Int64) {
   guard self.live() is Some(n) else { return (0.0, 0L) }
-  n.look.extra_part.halo
+  n.look.extra_part.rare.halo
 }
 
 ///|
@@ -1858,7 +1858,7 @@ pub fn View::glyphs_by[T : Eq](self : View, into state : Live[T], f : (T, GlyphA
     let n = self.tree.nodes[self.at]
     n.motion_mut().glyphs_fn = Some(fn(at) { f(s, at) })
     // (what it draws is another as this is: its words made again, Content's `glyphs_said`)
-    n.set_look_glyphs_said(self.tree, self.at, n.look.extra_part.glyphs_said + 1)
+    n.set_look_glyphs_said(self.tree, self.at, n.look.extra_part.rare.glyphs_said + 1)
   })
   self
 }
@@ -1880,7 +1880,7 @@ pub fn View::glyphs_by_some[T : Eq](self : View, into state : Live[Option[T]], f
         n.motion_mut().glyphs_fn = Option::None
       }
     }
-    n.set_look_glyphs_said(self.tree, self.at, n.look.extra_part.glyphs_said + 1)
+    n.set_look_glyphs_said(self.tree, self.at, n.look.extra_part.rare.glyphs_said + 1)
   })
   self
 }
@@ -1936,7 +1936,7 @@ pub fn View::glyphs_clear(self : View) -> View {
   let cleared = n.interact.motion.glyphs_fn is Some(_)
   if cleared {
     n.motion_mut().glyphs_fn = Option::None
-    n.set_look_glyphs_said(self.tree, self.at, n.look.extra_part.glyphs_said + 1)
+    n.set_look_glyphs_said(self.tree, self.at, n.look.extra_part.rare.glyphs_said + 1)
   }
   n.prop_stop(Prop::GlyphsBy.ord())
   if cleared && n.is_live() && n.gen() == self.gen {

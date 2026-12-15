@@ -621,7 +621,7 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
     }
     let ext = n.look.extra_part
     !physical_equal(ext, default_look_extra) &&
-    (ext.glass is Some(_) || ext.content_lens.blur > 0.05 || ext.content_lens.refraction > 0.05)
+    (ext.glass is Some(_) || ext.rare.content_lens.blur > 0.05 || ext.rare.content_lens.refraction > 0.05)
   }
   if !self.order_due && at < self.order_of.length() {
     let o = self.order_of[at]
@@ -661,7 +661,7 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::ring_gap_color_of(self : Tree, id : NodeId) -> Int64 {
   guard id.at >= 0 && id.at < self.nodes.length() else { return 0L }
   let n = self.nodes[id.at]
-  if n.is_live() && n.gen() == id.gen { n.look.extra_part.ring_gap_color } else { 0L }
+  if n.is_live() && n.gen() == id.gen { n.look.extra_part.rare.ring_gap_color } else { 0L }
 }
 
 ///|
@@ -669,7 +669,7 @@ pub fn Tree::ring_gap_color_of(self : Tree, id : NodeId) -> Int64 {
 pub fn Tree::ring_inset_of(self : Tree, id : NodeId) -> Bool {
   guard id.at >= 0 && id.at < self.nodes.length() else { return false }
   let n = self.nodes[id.at]
-  if n.is_live() && n.gen() == id.gen { n.look.extra_part.ring_inset } else { false }
+  if n.is_live() && n.gen() == id.gen { n.look.extra_part.rare.ring_inset } else { false }
 }
 
 ///|
@@ -2021,9 +2021,9 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   }
   let extra = look.extra_part
   physical_equal(extra, default_look_extra) ||
-  (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.focus_ring is None &&
-    extra.halo.0 == 0.0 && extra.glass is None && !extra.adaptive_ink &&
-    extra.blur == 0.0 && extra.group_alpha >= 1.0 && extra.picture is None && extra.runs.is_empty())
+  (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.rare.focus_ring is None &&
+    extra.rare.halo.0 == 0.0 && extra.glass is None && !extra.rare.adaptive_ink &&
+    extra.rare.blur == 0.0 && extra.group_alpha >= 1.0 && extra.picture is None && extra.runs.is_empty())
 }
 
 ///|
@@ -2278,17 +2278,17 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
         p.corners = ext.corners
         p.bones = 0L
         p.bone_as = 0
-        p.blur = ext.blur
+        p.blur = ext.rare.blur
         p.ring_w = if (df & content_focused) != 0L {
-          match ext.focus_ring {
+          match ext.rare.focus_ring {
             Some(r) => r.0
             Option::None => ext.ring.0
           }
         } else {
           ext.ring.0
         }
-        p.halo_w = ext.halo.0
-        p.adaptive_ink = ext.adaptive_ink
+        p.halo_w = ext.rare.halo.0
+        p.adaptive_ink = ext.rare.adaptive_ink
         p.has_glass = ext.glass is Some(_)
         p.has_picture = ext.picture is Some(_)
         let has_runs = !n.effective_runs().is_empty()
@@ -2383,7 +2383,7 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.words_tabular = l.words_tabular()
       pw.words_face = l.words_face()
       let ext = l.extra_part
-      pw.ellipsis_past = if physical_equal(ext, default_look_extra) { false } else { ext.ellipsis_past }
+      pw.ellipsis_past = if physical_equal(ext, default_look_extra) { false } else { ext.rare.ellipsis_past }
     }
   }
 }

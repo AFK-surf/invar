@@ -42,7 +42,7 @@ fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
       !ext.lines.is_empty() ||
       ext.picture is Some(_) ||
       ext.glass is Some(_) ||
-      ext.blur > 0.0 ||
+      ext.rare.blur > 0.0 ||
       ext.shadow.0 > 0.0 ||
       n.hosted()
     }

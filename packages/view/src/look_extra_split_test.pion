@@ -1,0 +1,230 @@
+// A look's extra part is one 128-byte block of what a node that says how it looks most often says; how it is moved
+// (LookTransform) and what few looks say (LookRare) are parts of their own, shared until said.
+
+fn split_one(make : (View) -> Unit) -> (Tree, Node) {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+      make(b)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  (t, t.nodes[held[0].at])
+}
+
+fn split_xform_shared(n : Node) -> Bool {
+  physical_equal(n.look.extra_part.xform, default_look_xform)
+}
+
+fn split_rare_shared(n : Node) -> Bool {
+  physical_equal(n.look.extra_part.rare, default_look_rare)
+}
+
+fn split_shared_kept(name : String) -> Unit {
+  debug_assert(default_look_xform.holds_defaults() && default_look_rare.holds_defaults(), name + ": shared parts kept")
+  debug_assert(default_look_extra.holds_defaults() && shared_defaults_intact(), name + ": shared extra kept")
+}
+
+test "look extra split: 13 fields, every one named (a field added or taken away fails to build here)" {
+  let e = LookExtra::{
+    runs: [],
+    rects: [],
+    shapes: [],
+    lines: [],
+    shadow: (0.0, 0.0, 0L),
+    ring: (0.0, 0.0, 0L),
+    corners: Option::None,
+    glass: Option::None,
+    picture: Option::None,
+    group_alpha: 1.0,
+    held: Option::None,
+    xform: default_look_xform,
+    rare: default_look_rare,
+  }
+  debug_assert(e == pristine_look_extra && e.holds_defaults(), "the thirteen are the whole extra part")
+  debug_assert(physical_equal(default_look_extra.xform, default_look_xform), "the shared extra shares the transform")
+  debug_assert(physical_equal(default_look_extra.rare, default_look_rare), "the shared extra shares the rare part")
+  debug_assert(physical_equal(LookExtra::fresh().xform, default_look_xform), "a fresh extra shares the transform")
+  debug_assert(physical_equal(LookExtra::fresh().rare, default_look_rare), "a fresh extra shares the rare part")
+}
+
+test "look extra split: rects, runs, shadow, ring, corners, glass or picture alone make neither the transform nor the rare part" {
+  let glass = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let picture = pixels::Vector::{ w: 2.0, h: 3.0, layers: [] }
+  let cases : Array[(String, (View) -> Unit, (Node) -> Bool)] = [
+    ("rects", fn(v) { v.rects([paint::rect(0.0, 0.0, 4.0, 4.0, color=0xFF0000FFL)]) |> ignore }, fn(n) { n.look.extra_part.rects.length() == 1 }),
+    ("runs", fn(v) { v.words_runs([words_run("hi"), words_run(" there", weight=700)]) |> ignore }, fn(n) { n.look.extra_part.runs.length() == 2 }),
+    ("shadow", fn(v) { v.shadow((6.0, 2.0, 0x00000040L)) |> ignore }, fn(n) { n.look.extra_part.shadow == (6.0, 2.0, 0x00000040L) }),
+    ("ring", fn(v) { v.ring((2.0, 1.0, 0x0000FFFFL)) |> ignore }, fn(n) { n.look.extra_part.ring == (2.0, 1.0, 0x0000FFFFL) }),
+    ("corners", fn(v) { v.corners(Some((1.0, 2.0, 3.0, 4.0))) |> ignore }, fn(n) { n.look.extra_part.corners == Some((1.0, 2.0, 3.0, 4.0)) }),
+    ("glass", fn(v) { v.glass(Some(glass)) |> ignore }, fn(n) { n.look.extra_part.glass is Some(_) }),
+    ("picture", fn(v) { v.picture(Some(picture)) |> ignore }, fn(n) { n.look.extra_part.picture is Some(_) }),
+  ]
+  for c in cases {
+    let (name, make, read) = c
+    let (t, n) = split_one(make)
+    debug_assert(!physical_equal(n.look.extra_part, default_look_extra), name + ": its own extra part")
+    debug_assert(read(n), name + ": read back")
+    debug_assert(split_xform_shared(n), name + ": no transform made")
+    debug_assert(split_rare_shared(n), name + ": no rare part made")
+    split_shared_kept(name)
+    t.dispose()
+  }
+}
+
+test "look extra split: dx, dy, scale or turn make the transform alone" {
+  let cases : Array[(String, (View) -> Unit, (Node) -> Bool)] = [
+    ("dx", fn(v) { v.offset((3.0, 0.0)) |> ignore }, fn(n) { same_bits(n.look.dx(), 3.0) }),
+    ("dy", fn(v) { v.offset((0.0, -2.0)) |> ignore }, fn(n) { same_bits(n.look.dy(), -2.0) }),
+    ("scale", fn(v) { v.scale(1.25) |> ignore }, fn(n) { same_bits(n.look.scale(), 1.25) }),
+    ("turn", fn(v) { v.turn(0.5) |> ignore }, fn(n) { same_bits(n.look.extra_part.xform.turn, 0.5) }),
+  ]
+  for c in cases {
+    let (name, make, read) = c
+    let (t, n) = split_one(make)
+    debug_assert(read(n), name + ": read back")
+    debug_assert(!split_xform_shared(n), name + ": its own transform")
+    debug_assert(split_rare_shared(n), name + ": no rare part made")
+    debug_assert(!n.look.extra_part.xform.holds_defaults(), name + ": not the defaults")
+    split_shared_kept(name)
+    t.dispose()
+  }
+}
+
+test "look extra split: blur, halo, runs_look or image make the rare part alone" {
+  let cases : Array[(String, (View) -> Unit, (Node) -> Bool)] = [
+    ("blur", fn(v) { v.blur(4.0) |> ignore }, fn(n) { same_bits(n.look.extra_part.rare.blur, 4.0) }),
+    ("halo", fn(v) { v.words_halo((2.0, 0x000000FFL)) |> ignore }, fn(n) { n.look.extra_part.rare.halo == (2.0, 0x000000FFL) }),
+    ("runs_look", fn(v) { v.runs_look(RunsLook::{ ..runs_plain, link: 0x0000FFFFL }) |> ignore }, fn(n) { n.look.extra_part.rare.runs_look.link == 0x0000FFFFL }),
+    ("image", fn(v) { v.image(Some(("p.png", "", 1))) |> ignore }, fn(n) { n.look.image_part().image == Some(("p.png", "", 1)) && n.look.image_part().owned }),
+  ]
+  for c in cases {
+    let (name, make, read) = c
+    let (t, n) = split_one(make)
+    debug_assert(read(n), name + ": read back")
+    debug_assert(!split_rare_shared(n), name + ": its own rare part")
+    debug_assert(split_xform_shared(n), name + ": no transform made")
+    split_shared_kept(name)
+    t.dispose()
+  }
+}
+
+test "look extra split: the defaults written make nothing" {
+  // (a node that says nothing: no extra part made by any default written)
+  let (t, n) = split_one(fn(v) {
+    v.offset((0.0, 0.0)).scale(1.0).turn(0.0).blur(0.0).words_halo((0.0, 0L)) |> ignore
+  })
+  debug_assert(physical_equal(n.look.extra_part, default_look_extra), "no extra part made")
+  n.set_look_dx(0.0)
+  n.set_look_dy(0.0)
+  n.set_look_scale(1.0)
+  n.set_look_pivot(Pivot::At(0.5, 0.5))
+  n.set_look_ground_drawn(ground_as_laid)
+  n.set_look_drawn_off((0.0, 0.0))
+  n.set_look_ground_over(t, node_at_of(t, n), 0L)
+  n.set_look_words_drawn(t, node_at_of(t, n), Option::None)
+  debug_assert(physical_equal(n.look.extra_part, default_look_extra), "the defaults written by the node make no extra part")
+  split_shared_kept("none")
+  t.dispose()
+  // (a node with rects of its own: the defaults written into either part make neither)
+  let (t2, m) = split_one(fn(v) {
+    v.rects([paint::rect(0.0, 0.0, 4.0, 4.0, color=0xFF0000FFL)]).offset((0.0, 0.0)).scale(1.0).turn(0.0).blur(0.0) |> ignore
+  })
+  let e = m.look.extra_part
+  debug_assert(!physical_equal(e, default_look_extra), "rects: its own extra part")
+  m.set_look_dx(0.0)
+  m.set_look_scale(1.0)
+  m.set_look_stretch(0.0)
+  m.set_look_blur(t2, node_at_of(t2, m), 0.0)
+  m.set_look_halo(t2, node_at_of(t2, m), (0.0, 0L))
+  m.set_look_runs_look(t2, node_at_of(t2, m), runs_plain)
+  m.set_look_fades((0.0, 0.0, 0.0, 0.0), false)
+  m.look.set_dx(0.0)
+  m.look.set_ground_over(0L)
+  debug_assert(physical_equal(m.look.extra_part, e), "the same extra part")
+  debug_assert(split_xform_shared(m) && split_rare_shared(m), "neither part made by the defaults")
+  split_shared_kept("rects")
+  t2.dispose()
+}
+
+test "look extra split: Look Eq reads through both parts, as before" {
+  let base = Look::fresh()
+  let moved = Look::{ ..base, extra_part: LookExtra::{ ..default_look_extra, xform: LookTransform::{ ..default_look_xform, dx: 1.0 } } }
+  let blurred = Look::{ ..base, extra_part: LookExtra::{ ..default_look_extra, rare: LookRare::{ ..default_look_rare, blur: 1.0 } } }
+  debug_assert(moved != base && blurred != base && moved != blurred, "a part said is unlike")
+  // (a part its own that holds the defaults is equal: identity only controls writes)
+  let copied = Look::{ ..base, extra_part: LookExtra::{ ..default_look_extra, xform: LookTransform::{ ..default_look_xform }, rare: LookRare::{ ..default_look_rare } } }
+  debug_assert(copied == base && copied.extra_part == pristine_look_extra, "own parts at the defaults compare equal")
+  debug_assert(!copied.extra_part.holds_defaults(), "but are not the shared ones")
+  // (two nodes said alike compare alike)
+  let (t, a) = split_one(fn(v) { v.offset((2.0, 1.0)).blur(3.0) |> ignore })
+  let (t2, b) = split_one(fn(v) { v.blur(3.0).offset((2.0, 1.0)) |> ignore })
+  debug_assert(a.look == b.look && !physical_equal(a.look.extra_part.xform, b.look.extra_part.xform), "alike, apart")
+  t.dispose()
+  t2.dispose()
+}
+
+test "look extra split: the shared transform and rare part written are seen and put back" {
+  let (t, _n) = split_one(fn(_v) { () })
+  default_look_xform.dx = -0.0
+  debug_assert(!shared_defaults_intact(), "-0.0 in the shared transform is seen")
+  debug_assert(shared_defaults_mended() == "look xform", "and put back")
+  debug_assert(same_bits(default_look_xform.dx, 0.0) && shared_defaults_intact(), "intact again")
+  default_look_xform.scale = 2.0
+  default_look_xform.turn_drawn = true
+  debug_assert(!shared_defaults_intact() && shared_defaults_mended() == "look xform" && shared_defaults_intact(), "transform mended")
+  default_look_rare.blur = 3.0
+  debug_assert(!shared_defaults_intact(), "blur in the shared rare part is seen")
+  debug_assert(shared_defaults_mended() == "look rare", "and put back")
+  debug_assert(same_bits(default_look_rare.blur, 0.0) && shared_defaults_intact(), "intact again")
+  default_look_rare.image_part = LookImage::{ ..no_look_image }
+  debug_assert(!shared_defaults_intact() && shared_defaults_mended() == "look rare", "a picture not the shared one is seen")
+  debug_assert(physical_equal(default_look_rare.image_part, no_look_image), "the shared picture again")
+  // (the shared extra pointed at a transform of its own: seen, and pointed back)
+  default_look_extra.xform = LookTransform::{ ..default_look_xform }
+  debug_assert(!shared_defaults_intact() && shared_defaults_mended() == "look extra", "an own transform in the shared extra is seen")
+  debug_assert(physical_equal(default_look_extra.xform, default_look_xform) && shared_defaults_intact(), "pointed back")
+  // (both at once, each named)
+  default_look_xform.sx = 1.0
+  default_look_rare.tint = 1L
+  debug_assert(shared_defaults_mended() == "look xform, look rare", "both named")
+  debug_assert(shared_defaults_intact(), "intact again")
+  shared_mends.v = 0
+  t.dispose()
+}
+
+test "look extra split: a look not its own node's holds the untouched extra part (what hot reads skip on)" {
+  let glass = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    for i in 0..<24 {
+      root.box(fn(b : View) {
+        let _ = b.words("row " + i.to_string())
+        if i % 2 == 0 { let _ = b.ground(0x112233FFL) }
+        if i % 3 == 0 { let _ = b.offset((1.0, 2.0)) }
+        if i % 4 == 0 { let _ = b.rects([paint::rect(0.0, 0.0, 2.0, 2.0, color=1L)]) }
+        if i % 5 == 0 { let _ = b.glass(Some(glass)) }
+        if i % 7 == 0 { let _ = b.blur(2.0) }
+      })
+    }
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let mut shared = 0
+  let mut own = 0
+  for n in t.nodes {
+    if n.is_live() {
+      if n.look.owned() {
+        own = own + 1
+      } else {
+        shared = shared + 1
+        debug_assert(physical_equal(n.look.extra_part, default_look_extra), "a shared look holds the untouched extra part")
+        debug_assert(!n.look.pivot_drawn() && !n.look.drawn_cut(), "nothing read of it")
+      }
+    }
+  }
+  debug_assert(shared > 0 && own > 0, "both kinds laid out")
+  t.dispose()
+}

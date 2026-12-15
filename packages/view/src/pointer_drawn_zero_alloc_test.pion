@@ -37,9 +37,9 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
       return Option::None
     }
     // (each as Tree::each_drawn_in_order works it out: written the same, the same numbers)
-    let mut ox = n.look.extra_part.drawn_off.0
-    let mut oy = n.look.extra_part.drawn_off.1
-    if g > 0.0 && !n.look.extra_part.drawn_exact && (ox != 0.0 || oy != 0.0) {
+    let mut ox = n.look.extra_part.xform.drawn_off.0
+    let mut oy = n.look.extra_part.xform.drawn_off.1
+    if g > 0.0 && !n.look.extra_part.xform.drawn_exact && (ox != 0.0 || oy != 0.0) {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }

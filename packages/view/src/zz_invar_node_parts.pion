@@ -600,7 +600,7 @@ fn Node::cache_content(self : Node, t : Tree, at : Int, content : Content) -> Un
 
 fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
   let ext = self.look.extra_part
-  if self.draw_flag(content_focused) { ext.focus_ring.unwrap_or(ext.ring) } else { ext.ring }
+  if self.draw_flag(content_focused) { ext.rare.focus_ring.unwrap_or(ext.ring) } else { ext.ring }
 }
 
 ///|
@@ -628,7 +628,7 @@ fn Node::drawn_h(self : Node, t : Tree, at : Int) -> Double {
 
 fn Node::effective_runs(self : Node) -> Array[text::Run] {
   let ext = self.look.extra_part
-  match ext.runs_drawn {
+  match ext.rare.runs_drawn {
     Some(r) if runs_drawn_allowed(ext) => r
     _ => ext.runs
   }
@@ -637,7 +637,7 @@ fn Node::effective_runs(self : Node) -> Array[text::Run] {
 fn Node::materialize_content(n : Node, at : Int, bones : Int64, bone_as : Int) -> Content {
   let ext = n.look.extra_part
   let ring = if n.draw_flag(content_focused) {
-    match ext.focus_ring {
+    match ext.rare.focus_ring {
       Some(r) => r
       None => ext.ring
     }
@@ -655,7 +655,7 @@ fn Node::materialize_content(n : Node, at : Int, bones : Int64, bone_as : Int) -
     rects: ext.rects,
     shapes: ext.shapes,
     lines: ext.lines,
-    tint: ext.tint,
+    tint: ext.rare.tint,
     radius: n.look.radius,
     corners: ext.corners,
     edge: n.look.edge,
@@ -668,19 +668,19 @@ fn Node::materialize_content(n : Node, at : Int, bones : Int64, bone_as : Int) -
     image_fade: n.look.image_part().image_fade,
     image_in: n.look.image_part().image_in,
     glass: n.look.extra_part.glass,
-    blur: n.look.extra_part.blur,
-    turn: n.look.extra_part.turn,
-    turn_drawn: n.look.extra_part.turn_drawn,
-    adaptive_ink: n.look.extra_part.adaptive_ink,
+    blur: n.look.extra_part.rare.blur,
+    turn: n.look.extra_part.xform.turn,
+    turn_drawn: n.look.extra_part.xform.turn_drawn,
+    adaptive_ink: n.look.extra_part.rare.adaptive_ink,
     words_look: n.look.words_look,
     runs: n.effective_runs(),
-    runs_look: n.look.extra_part.runs_look,
-    runs_pressed: n.look.extra_part.runs_pressed,
-    runs_picked: n.look.extra_part.runs_picked,
-    runs_picked_ink: n.look.extra_part.runs_picked_ink,
-    runs_marks: n.look.extra_part.runs_marks,
+    runs_look: n.look.extra_part.rare.runs_look,
+    runs_pressed: n.look.extra_part.rare.runs_pressed,
+    runs_picked: n.look.extra_part.rare.runs_picked,
+    runs_picked_ink: n.look.extra_part.rare.runs_picked_ink,
+    runs_marks: n.look.extra_part.rare.runs_marks,
     shadow: n.look.extra_part.shadow,
-    halo: n.look.extra_part.halo,
+    halo: n.look.extra_part.rare.halo,
     hosted: n.hosted(),
     clips: n.look.clips(),
     clips_self: n.draw_flag(content_clips_self),
@@ -693,8 +693,8 @@ fn Node::materialize_content(n : Node, at : Int, bones : Int64, bone_as : Int) -
     words_optical_ink: n.look.words_optical_ink(),
     words_tabular: n.look.words_tabular(),
     words_face: n.look.words_face(),
-    glyphs_said: n.look.extra_part.glyphs_said,
-    ellipsis_past: n.look.extra_part.ellipsis_past,
+    glyphs_said: n.look.extra_part.rare.glyphs_said,
+    ellipsis_past: n.look.extra_part.rare.ellipsis_past,
     picture: n.look.extra_part.picture,
     bones,
     bone_as,
@@ -875,7 +875,7 @@ fn pristine_look_image_new() -> LookImage {
 ///|
 /// Its own picture part to write into, made from `no_look_image` the first time it is written.
 fn Look::image_mut(self : Look) -> LookImage {
-  let e = self.extra_mut()
+  let e = self.rare_mut()
   if !e.image_part.owned {
     let p = LookImage::{ ..no_look_image, owned: true }
     e.image_part = p
@@ -888,47 +888,44 @@ fn Look::image_mut(self : Look) -> LookImage {
 ///|
 /// The picture it draws and how (shared with every look that draws none: Look::image_mut makes its own).
 fn Look::image_part(self : Look) -> LookImage {
-  self.extra_part.image_part
+  self.extra_part.rare.image_part
 }
 
-/// Paint and placement options that most nodes leave at their defaults.
+/// Paint options that a node which says how it looks at all most often says (its runs, rects, shapes, lines, shadow,
+/// ring, corners, glass, picture, group alpha, where it stands among what its holder lays out): one 128-byte block,
+/// how it is moved and turned (`xform`) and what few looks say (`rare`) each a part shared with every look that says
+/// none of it until it is said (Look::xform_mut, Look::rare_mut).
 #derive(Eq)
 struct LookExtra {
-  // (its ground drawn over what it holds, 0 none; its words as drawn where cut short; the picture it draws, shared with
-  // every look that draws none until it is said, Look::image_mut; how far it is drawn off, how much bigger, and about
-  // where: what few looks say, moved here from Look so a look is one 96-byte block)
-  mut ground_over : Int64
-  mut words_drawn : Option[String]
-  mut image_part : LookImage
+  mut runs : Array[text::Run]
+  mut rects : Array[paint::Rect]
+  mut shapes : Array[paint::Shape]
+  mut lines : Array[paint::Line]
+  mut shadow : (Double, Double, Int64)
+  mut ring : (Double, Double, Int64)
+  mut corners : Option[(Double, Double, Double, Double)]
+  mut glass : Option[paint::Glass]
+  mut picture : Option[pixels::Vector]
+  // offscreen group opacity
+  mut group_alpha : Double
+  // (what it takes from where it stands among what its holder lays out, or gives what it lays out: none where neither,
+  // one field for all of it, every other look as it was)
+  mut held : Option[LookHeld]
+  // (how it is drawn off, bigger and turned: default_look_xform until any of it is said, Look::xform_mut)
+  mut xform : LookTransform
+  // (what few looks say: default_look_rare until any of it is said, Look::rare_mut)
+  mut rare : LookRare
+}
+
+///|
+/// How far a node is drawn off where it is laid out, how much bigger and about where, and how it is turned: shared with
+/// every look that says none of it (default_look_xform) until it is said (Look::xform_mut).
+#derive(Eq)
+struct LookTransform {
   mut dx : Double
   mut dy : Double
   mut scale : Double
   mut pivot : Pivot
-  mut runs : Array[text::Run]
-  mut runs_drawn : Option[Array[text::Run]]
-  mut runs_look : RunsLook
-  mut runs_pressed : Int
-  mut runs_picked : (Int, Int)
-  mut runs_picked_ink : Int64
-  mut runs_marks : Array[RunsMark]
-  mut shadow : (Double, Double, Int64)
-  mut halo : (Double, Int64)
-  mut rects : Array[paint::Rect]
-  mut shapes : Array[paint::Shape]
-  mut tint : Int64
-  mut lines : Array[paint::Line]
-  mut ring : (Double, Double, Int64)
-  mut focus_ring : Option[(Double, Double, Int64)]
-  // ring gap fill colour (0L = transparent gap), inset ring mode, and offscreen group opacity.
-  mut ring_gap_color : Int64
-  mut ring_inset : Bool
-  mut group_alpha : Double
-  mut corners : Option[(Double, Double, Double, Double)]
-  mut glass : Option[paint::Glass]
-  // Gaussian blur radius for offscreen blur layer
-  mut blur : Double
-  mut adaptive_ink : Bool
-  mut content_lens : paint::ContentLens
   mut sx : Double
   mut sy : Double
   mut scale_shift : Double
@@ -936,12 +933,40 @@ struct LookExtra {
   mut scale_for_beside : Bool
   mut turn : Double
   mut turn_drawn : Bool
-  mut fades : (Double, Double, Double, Double)
-  mut fades_smooth : Bool
   mut stretch : Double
   mut drawn_off : (Double, Double)
   mut drawn_exact : Bool
   mut ground_drawn : GroundShape
+}
+
+///|
+/// What few looks say: shared with every look that says none of it (default_look_rare) until it is said
+/// (Look::rare_mut).
+#derive(Eq)
+struct LookRare {
+  // (its ground drawn over what it holds, 0 none; its words as drawn where cut short; the picture it draws, shared with
+  // every look that draws none until it is said, Look::image_mut)
+  mut ground_over : Int64
+  mut words_drawn : Option[String]
+  mut image_part : LookImage
+  mut runs_drawn : Option[Array[text::Run]]
+  mut runs_look : RunsLook
+  mut runs_pressed : Int
+  mut runs_picked : (Int, Int)
+  mut runs_picked_ink : Int64
+  mut runs_marks : Array[RunsMark]
+  mut halo : (Double, Int64)
+  mut tint : Int64
+  mut focus_ring : Option[(Double, Double, Int64)]
+  // ring gap fill colour (0L = transparent gap) and inset ring mode
+  mut ring_gap_color : Int64
+  mut ring_inset : Bool
+  // Gaussian blur radius for offscreen blur layer
+  mut blur : Double
+  mut adaptive_ink : Bool
+  mut content_lens : paint::ContentLens
+  mut fades : (Double, Double, Double, Double)
+  mut fades_smooth : Bool
   mut cut_soft : Bool
   mut drawn_as : String
   mut clips_past : Double
@@ -949,10 +974,6 @@ struct LookExtra {
   mut fades_past : Double
   mut glyphs_said : Int
   mut ellipsis_past : Bool
-  mut picture : Option[pixels::Vector]
-  // (what it takes from where it stands among what its holder lays out, or gives what it lays out: none where neither,
-  // one field for all of it, every other look as it was)
-  mut held : Option[LookHeld]
 }
 
 ///|
@@ -1020,54 +1041,102 @@ fn LookExtra::joined_out(self : LookExtra) -> Bool {
 }
 
 ///|
-/// Whether it holds only the defaults, bit for bit where a Double (what the shared one must always hold: never written).
+/// Whether it holds only the defaults, its parts the shared ones (what the shared one must always hold: never written).
 fn LookExtra::holds_defaults(self : LookExtra) -> Bool {
-  self.ground_over == 0L &&
-  self.words_drawn is Option::None &&
-  physical_equal(self.image_part, no_look_image) &&
+  // (field by field, no deep compare: read as each layout begins, shared_defaults_intact)
+  physical_equal(self.xform, default_look_xform) &&
+  physical_equal(self.rare, default_look_rare) &&
+  self.runs.length() == 0 &&
+  self.rects.length() == 0 &&
+  self.shapes.length() == 0 &&
+  self.lines.length() == 0 &&
+  self.shadow.0.to_bits() == 0L &&
+  self.shadow.1.to_bits() == 0L &&
+  self.shadow.2 == 0L &&
+  self.ring.0.to_bits() == 0L &&
+  self.ring.1.to_bits() == 0L &&
+  self.ring.2 == 0L &&
+  self.corners is Option::None &&
+  self.glass is Option::None &&
+  self.picture is Option::None &&
+  self.group_alpha.to_bits() == look_alpha_one_bits &&
+  self.held is Option::None
+}
+
+///|
+/// Whether it holds only the defaults, bit for bit where a Double (what the shared one must always hold: never written).
+fn LookTransform::holds_defaults(self : LookTransform) -> Bool {
   self.dx.to_bits() == 0L &&
   self.dy.to_bits() == 0L &&
   self.scale.to_bits() == look_scale_one_bits &&
   pivot_is_middle(self.pivot) &&
-  self == pristine_look_extra
+  self.sx.to_bits() == 0L &&
+  self.sy.to_bits() == 0L &&
+  self.scale_shift.to_bits() == 0L &&
+  self.scale_peak.to_bits() == 0L &&
+  self.scale_for_beside &&
+  self.turn.to_bits() == 0L &&
+  !self.turn_drawn &&
+  self.stretch.to_bits() == 0L &&
+  self.drawn_off.0.to_bits() == 0L &&
+  self.drawn_off.1.to_bits() == 0L &&
+  !self.drawn_exact &&
+  (physical_equal(self.ground_drawn, ground_as_laid) || self.ground_drawn == pristine_look_xform.ground_drawn)
 }
+
+///|
+/// Whether it holds only the defaults, bit for bit where a Double (what the shared one must always hold: never written).
+fn LookRare::holds_defaults(self : LookRare) -> Bool {
+  self.ground_over == 0L &&
+  self.words_drawn is Option::None &&
+  physical_equal(self.image_part, no_look_image) &&
+  self.runs_drawn is Option::None &&
+  (physical_equal(self.runs_look, runs_plain) || self.runs_look == pristine_look_rare.runs_look) &&
+  self.runs_pressed == -1 &&
+  self.runs_picked.0 == 0 &&
+  self.runs_picked.1 == 0 &&
+  self.runs_picked_ink == 0L &&
+  self.runs_marks.length() == 0 &&
+  self.halo.0.to_bits() == 0L &&
+  self.halo.1 == 0L &&
+  self.tint == 0L &&
+  self.focus_ring is Option::None &&
+  self.ring_gap_color == 0L &&
+  !self.ring_inset &&
+  self.blur.to_bits() == 0L &&
+  !self.adaptive_ink &&
+  self.content_lens.blur.to_bits() == 0L &&
+  self.content_lens.refraction.to_bits() == 0L &&
+  self.content_lens.bezel.to_bits() == 0L &&
+  self.content_lens.alpha.to_bits() == look_alpha_one_bits &&
+  self.fades.0.to_bits() == 0L &&
+  self.fades.1.to_bits() == 0L &&
+  self.fades.2.to_bits() == 0L &&
+  self.fades.3.to_bits() == 0L &&
+  !self.fades_smooth &&
+  !self.cut_soft &&
+  self.drawn_as == "" &&
+  self.clips_past.to_bits() == 0L &&
+  self.fades_past_in is Option::None &&
+  self.fades_past.to_bits() == 0L &&
+  self.glyphs_said == 0 &&
+  !self.ellipsis_past
+}
+
+// All looks that say none of how they are moved share this part, and all that say none of the rare options this one
+// (made before default_look_extra, which holds them). Identity only controls writes, so it does not enter structural Eq.
+let default_look_xform : LookTransform = LookTransform::fresh()
+let default_look_rare : LookRare = LookRare::fresh()
 
 // All untouched looks share this part. Identity only controls writes, so it does not enter structural Eq.
 let default_look_extra : LookExtra = LookExtra::fresh()
 
-fn LookExtra::fresh() -> LookExtra {
-  LookExtra::{
-    ground_over: 0L,
-    words_drawn: Option::None,
-    image_part: no_look_image,
+fn LookTransform::fresh() -> LookTransform {
+  LookTransform::{
     dx: 0.0,
     dy: 0.0,
     scale: 1.0,
     pivot: Pivot::At(0.5, 0.5),
-    runs: [],
-    runs_drawn: Option::None,
-    runs_look: runs_plain,
-    runs_pressed: -1,
-    runs_picked: (0, 0),
-    runs_picked_ink: 0L,
-    runs_marks: [],
-    shadow: (0.0, 0.0, 0L),
-    halo: (0.0, 0L),
-    rects: [],
-    shapes: [],
-    tint: 0L,
-    lines: [],
-    ring: (0.0, 0.0, 0L),
-    focus_ring: Option::None,
-    ring_gap_color: 0L,
-    ring_inset: false,
-    group_alpha: 1.0,
-    stretch: 0.0,
-    corners: Option::None,
-    glass: Option::None,
-    blur: 0.0,
-    adaptive_ink: false,
-    content_lens: paint::ContentLens::none(),
     sx: 0.0,
     sy: 0.0,
     scale_shift: 0.0,
@@ -1075,11 +1144,34 @@ fn LookExtra::fresh() -> LookExtra {
     scale_for_beside: true,
     turn: 0.0,
     turn_drawn: false,
-    fades: (0.0, 0.0, 0.0, 0.0),
-    fades_smooth: false,
+    stretch: 0.0,
     drawn_off: (0.0, 0.0),
     drawn_exact: false,
     ground_drawn: ground_as_laid,
+  }
+}
+
+fn LookRare::fresh() -> LookRare {
+  LookRare::{
+    ground_over: 0L,
+    words_drawn: Option::None,
+    image_part: no_look_image,
+    runs_drawn: Option::None,
+    runs_look: runs_plain,
+    runs_pressed: -1,
+    runs_picked: (0, 0),
+    runs_picked_ink: 0L,
+    runs_marks: [],
+    halo: (0.0, 0L),
+    tint: 0L,
+    focus_ring: Option::None,
+    ring_gap_color: 0L,
+    ring_inset: false,
+    blur: 0.0,
+    adaptive_ink: false,
+    content_lens: paint::ContentLens::none(),
+    fades: (0.0, 0.0, 0.0, 0.0),
+    fades_smooth: false,
     cut_soft: false,
     drawn_as: "",
     clips_past: 0.0,
@@ -1087,8 +1179,24 @@ fn LookExtra::fresh() -> LookExtra {
     fades_past: 0.0,
     glyphs_said: 0,
     ellipsis_past: false,
+  }
+}
+
+fn LookExtra::fresh() -> LookExtra {
+  LookExtra::{
+    runs: [],
+    rects: [],
+    shapes: [],
+    lines: [],
+    shadow: (0.0, 0.0, 0L),
+    ring: (0.0, 0.0, 0L),
+    corners: Option::None,
+    glass: Option::None,
     picture: Option::None,
+    group_alpha: 1.0,
     held: Option::None,
+    xform: default_look_xform,
+    rare: default_look_rare,
   }
 }
 
@@ -1097,6 +1205,61 @@ fn Look::extra_mut(self : Look) -> LookExtra {
     self.extra_part = LookExtra::{ ..default_look_extra }
   }
   self.extra_part
+}
+
+///|
+/// Its own transform part to write into, made from `default_look_xform` the first time it is written.
+fn LookExtra::xform_mut(self : LookExtra) -> LookTransform {
+  if physical_equal(self.xform, default_look_xform) {
+    self.xform = LookTransform::{ ..default_look_xform }
+  }
+  self.xform
+}
+
+///|
+/// Its own rare part to write into, made from `default_look_rare` the first time it is written.
+fn LookExtra::rare_mut(self : LookExtra) -> LookRare {
+  if physical_equal(self.rare, default_look_rare) {
+    self.rare = LookRare::{ ..default_look_rare }
+  }
+  self.rare
+}
+
+///|
+/// Its own transform part to write into (its own extra part made first where it has none).
+fn Look::xform_mut(self : Look) -> LookTransform {
+  self.extra_mut().xform_mut()
+}
+
+///|
+/// Its own rare part to write into (its own extra part made first where it has none).
+fn Look::rare_mut(self : Look) -> LookRare {
+  self.extra_mut().rare_mut()
+}
+
+///|
+/// Whether it is scaled about the middle of what it draws (Pivot::drawn), no part read where the look is a shared one
+/// (never its own extra part: Node::look_mut makes the look its own before any part is written, no global read).
+fn Look::pivot_drawn(self : Look) -> Bool {
+  self.owned() && self.extra_part.xform.pivot.drawn()
+}
+
+///|
+/// Whether it says words or runs as drawn where cut short, no part read where the look is a shared one (Look::pivot_drawn).
+fn Look::drawn_cut(self : Look) -> Bool {
+  self.owned() && (self.extra_part.rare.words_drawn is Some(_) || self.extra_part.rare.runs_drawn is Some(_))
+}
+
+///|
+/// Whether its transform part is the shared one (an untouched look's at once, no part read).
+fn Look::xform_shared(self : Look) -> Bool {
+  physical_equal(self.extra_part, default_look_extra) || physical_equal(self.extra_part.xform, default_look_xform)
+}
+
+///|
+/// Whether its rare part is the shared one (an untouched look's at once, no part read).
+fn Look::rare_shared(self : Look) -> Bool {
+  physical_equal(self.extra_part, default_look_extra) || physical_equal(self.extra_part.rare, default_look_rare)
 }
 
 // kept across runs, never written: how every node looks that says nothing of how it looks (a box that only holds and
@@ -2688,8 +2851,10 @@ fn shared_defaults_intact() -> Bool {
   static_lives_glance() &&
   !image.owned &&
   image.holds_defaults() &&
-  default_look == pristine_look &&
+  default_look_intact() &&
   theme_ink_look_intact() &&
+  default_look_xform.holds_defaults() &&
+  default_look_rare.holds_defaults() &&
   default_look_extra.holds_defaults()
 }
 
@@ -2699,6 +2864,22 @@ fn no_node_interact_intact() -> Bool {
   physical_equal(no_node_interact.input, no_node_input) &&
   physical_equal(no_node_interact.motion, no_node_motion) &&
   no_node_interact.inputs_in == 0
+}
+
+///|
+/// Whether default_look is as it was made (shared_defaults_intact): pristine_look's, read field by field, its words'
+/// look and extra part the very ones a fresh look shares (no deep compare each layout).
+fn default_look_intact() -> Bool {
+  let l = default_look
+  l.ink == 0L &&
+  l.ground == 0L &&
+  l.bits == 0L &&
+  l.edge.0.to_bits() == 0L &&
+  l.edge.1 == 0L &&
+  l.radius.to_bits() == 0L &&
+  l.alpha.to_bits() == look_alpha_one_bits &&
+  physical_equal(l.words_look, words_plain) &&
+  physical_equal(l.extra_part, default_look_extra)
 }
 
 ///|
@@ -2783,10 +2964,18 @@ fn shared_defaults_mended() -> String {
     no_look_image.mend_from(LookImage::{ ..pristine_look_image_new(), owned: false })
     out.push("look image")
   }
-  if default_look != pristine_look || !theme_ink_look_intact() {
+  if !default_look_intact() || !theme_ink_look_intact() {
     default_look.mend_from(Look::fresh())
     theme_ink_look.mend_from(Look::{ ..Look::fresh(), ink: ink_theme })
     out.push("look")
+  }
+  if !default_look_xform.holds_defaults() {
+    default_look_xform.mend_from(LookTransform::{ ..pristine_look_xform })
+    out.push("look xform")
+  }
+  if !default_look_rare.holds_defaults() {
+    default_look_rare.mend_from(LookRare::{ ..pristine_look_rare, image_part: no_look_image })
+    out.push("look rare")
   }
   if !default_look_extra.holds_defaults() {
     default_look_extra.mend_from(LookExtra::fresh())
@@ -3547,9 +3736,9 @@ fn Node::set_near_rest(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_adaptive_ink(self : Node, t : Tree, at : Int, v : Bool) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.adaptive_ink {
+  if !self.look.rare_shared() || v != default_look_rare.adaptive_ink {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().adaptive_ink = v
+    self.look_mut().rare_mut().adaptive_ink = v
   }
 }
 
@@ -3572,25 +3761,25 @@ fn Node::set_look_alpha(self : Node, t : Tree, at : Int, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_blur(self : Node, t : Tree, at : Int, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.blur {
+  if !self.look.rare_shared() || v != default_look_rare.blur {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().blur = v
+    self.look_mut().rare_mut().blur = v
   }
 }
 
 ///|
 fn Node::set_look_ring_gap_color(self : Node, t : Tree, at : Int, v : Int64) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring_gap_color {
+  if !self.look.rare_shared() || v != default_look_rare.ring_gap_color {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().ring_gap_color = v
+    self.look_mut().rare_mut().ring_gap_color = v
   }
 }
 
 ///|
 fn Node::set_look_ring_inset(self : Node, t : Tree, at : Int, v : Bool) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring_inset {
+  if !self.look.rare_shared() || v != default_look_rare.ring_inset {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().ring_inset = v
+    self.look_mut().rare_mut().ring_inset = v
   }
 }
 
@@ -3614,15 +3803,15 @@ fn Node::set_look_clips(self : Node, t : Tree, at : Int, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_clips_past(self : Node, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.clips_past {
-    self.look_mut().extra_mut().clips_past = v
+  if !self.look.rare_shared() || v != default_look_rare.clips_past {
+    self.look_mut().rare_mut().clips_past = v
   }
 }
 
 ///|
 fn Node::set_look_content_lens(self : Node, v : paint::ContentLens) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.content_lens {
-    self.look_mut().extra_mut().content_lens = v
+  if !self.look.rare_shared() || v != default_look_rare.content_lens {
+    self.look_mut().rare_mut().content_lens = v
   }
 }
 
@@ -3687,44 +3876,44 @@ fn Node::set_look_joined_out(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_cut_soft(self : Node, v : Bool) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.cut_soft {
-    self.look_mut().extra_mut().cut_soft = v
+  if !self.look.rare_shared() || v != default_look_rare.cut_soft {
+    self.look_mut().rare_mut().cut_soft = v
   }
 }
 
 ///|
 fn Node::set_look_drawn_as(self : Node, v : String) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.drawn_as {
-    self.look_mut().extra_mut().drawn_as = v
+  if !self.look.rare_shared() || v != default_look_rare.drawn_as {
+    self.look_mut().rare_mut().drawn_as = v
   }
 }
 
 ///|
 fn Node::set_look_drawn_exact(self : Node, v : Bool) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.drawn_exact {
-    self.look_mut().extra_mut().drawn_exact = v
+  if !self.look.xform_shared() || v != default_look_xform.drawn_exact {
+    self.look_mut().xform_mut().drawn_exact = v
   }
 }
 
 ///|
 fn Node::set_look_drawn_off(self : Node, v : (Double, Double)) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.drawn_off {
-    self.look_mut().extra_mut().drawn_off = v
+  if !self.look.xform_shared() || v != default_look_xform.drawn_off {
+    self.look_mut().xform_mut().drawn_off = v
   }
   self.set_draw_flag(draw_has_off, v.0 != 0.0 || v.1 != 0.0)
 }
 
 ///|
 fn Node::set_look_dx(self : Node, v : Double) -> Unit {
-  if v.to_bits() != 0L || !physical_equal(self.look.extra_part, default_look_extra) {
-    self.look_mut().extra_mut().dx = v
+  if v.to_bits() != 0L || !self.look.xform_shared() {
+    self.look_mut().xform_mut().dx = v
   }
 }
 
 ///|
 fn Node::set_look_dy(self : Node, v : Double) -> Unit {
-  if v.to_bits() != 0L || !physical_equal(self.look.extra_part, default_look_extra) {
-    self.look_mut().extra_mut().dy = v
+  if v.to_bits() != 0L || !self.look.xform_shared() {
+    self.look_mut().xform_mut().dy = v
   }
 }
 
@@ -3741,17 +3930,17 @@ fn Node::set_look_edge(self : Node, t : Tree, at : Int, v : (Double, Int64)) -> 
 
 ///|
 fn Node::set_look_ellipsis_past(self : Node, t : Tree, at : Int, v : Bool) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ellipsis_past {
+  if !self.look.rare_shared() || v != default_look_rare.ellipsis_past {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().ellipsis_past = v
+    self.look_mut().rare_mut().ellipsis_past = v
   }
 }
 
 ///|
 fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double), smooth : Bool) -> Unit {
   let lengths = (dmax(v.0, 0.0), dmax(v.1, 0.0), dmax(v.2, 0.0), dmax(v.3, 0.0))
-  if !physical_equal(self.look.extra_part, default_look_extra) || lengths != default_look_extra.fades || smooth {
-    let extra = self.look_mut().extra_mut()
+  if !self.look.rare_shared() || lengths != default_look_rare.fades || smooth {
+    let extra = self.look_mut().rare_mut()
     extra.fades = lengths
     extra.fades_smooth = smooth
   }
@@ -3759,23 +3948,23 @@ fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double), smoot
 
 ///|
 fn Node::set_look_fades_past(self : Node, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.fades_past {
-    self.look_mut().extra_mut().fades_past = v
+  if !self.look.rare_shared() || v != default_look_rare.fades_past {
+    self.look_mut().rare_mut().fades_past = v
   }
 }
 
 ///|
 fn Node::set_look_fades_past_in(self : Node, v : Option[NodeId]) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
-    self.look_mut().extra_mut().fades_past_in = v
+  if !self.look.rare_shared() || v is Some(_) {
+    self.look_mut().rare_mut().fades_past_in = v
   }
 }
 
 ///|
 fn Node::set_look_focus_ring(self : Node, t : Tree, at : Int, v : Option[(Double, Double, Int64)]) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+  if !self.look.rare_shared() || v is Some(_) {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().focus_ring = v
+    self.look_mut().rare_mut().focus_ring = v
   }
 }
 
@@ -3789,9 +3978,9 @@ fn Node::set_look_glass(self : Node, t : Tree, at : Int, v : Option[paint::Glass
 
 ///|
 fn Node::set_look_glyphs_said(self : Node, t : Tree, at : Int, v : Int) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.glyphs_said {
+  if !self.look.rare_shared() || v != default_look_rare.glyphs_said {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().glyphs_said = v
+    self.look_mut().rare_mut().glyphs_said = v
   }
 }
 
@@ -3808,19 +3997,19 @@ fn Node::set_look_ground(self : Node, t : Tree, at : Int, v : Int64) -> Unit {
 
 ///|
 fn Node::set_look_ground_drawn(self : Node, v : GroundShape) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ground_drawn {
-    self.look_mut().extra_mut().ground_drawn = v
+  if !self.look.xform_shared() || v != default_look_xform.ground_drawn {
+    self.look_mut().xform_mut().ground_drawn = v
   }
 }
 
 ///|
 fn Node::set_look_ground_over(self : Node, t : Tree, at : Int, v : Int64) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) {
+  if !self.look.rare_shared() {
     self.preserve_content(t, at)
-    self.look.extra_part.ground_over = v
+    self.look.extra_part.rare.ground_over = v
   } else if v != 0L {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().ground_over = v
+    self.look_mut().rare_mut().ground_over = v
   } else if self.look.owned() {
     // (as it was where its look was its own: its content kept, though nothing changes)
     self.preserve_content(t, at)
@@ -3829,9 +4018,9 @@ fn Node::set_look_ground_over(self : Node, t : Tree, at : Int, v : Int64) -> Uni
 
 ///|
 fn Node::set_look_halo(self : Node, t : Tree, at : Int, v : (Double, Int64)) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.halo {
+  if !self.look.rare_shared() || v != default_look_rare.halo {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().halo = v
+    self.look_mut().rare_mut().halo = v
   }
 }
 
@@ -3864,8 +4053,8 @@ fn Node::set_look_picture(self : Node, t : Tree, at : Int, v : Option[pixels::Ve
 
 ///|
 fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
-  if !pivot_is_middle(v) || !physical_equal(self.look.extra_part, default_look_extra) {
-    self.look_mut().extra_mut().pivot = v
+  if !pivot_is_middle(v) || !self.look.xform_shared() {
+    self.look_mut().xform_mut().pivot = v
   }
 }
 
@@ -3924,82 +4113,82 @@ fn runs_has_link(runs : Array[text::Run]) -> Bool {
 
 ///|
 fn runs_drawn_allowed(ext : LookExtra) -> Bool {
-  ext.runs_marks.is_empty() && ext.runs_picked.0 == ext.runs_picked.1 && !runs_has_link(ext.runs)
+  ext.rare.runs_marks.is_empty() && ext.rare.runs_picked.0 == ext.rare.runs_picked.1 && !runs_has_link(ext.runs)
 }
 
 ///|
 fn Node::set_look_runs_drawn(self : Node, t : Tree, at : Int, v : Option[Array[text::Run]]) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+  if !self.look.rare_shared() || v is Some(_) {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().runs_drawn = v
+    self.look_mut().rare_mut().runs_drawn = v
   }
 }
 
 ///|
 fn Node::set_look_runs_look(self : Node, t : Tree, at : Int, v : RunsLook) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_look {
+  if !self.look.rare_shared() || v != default_look_rare.runs_look {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().runs_look = v
+    self.look_mut().rare_mut().runs_look = v
   }
 }
 
 ///|
 fn Node::set_look_runs_marks(self : Node, t : Tree, at : Int, v : Array[RunsMark]) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
+  if !self.look.rare_shared() || v.length() > 0 {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().runs_marks = v
+    self.look_mut().rare_mut().runs_marks = v
   }
 }
 
 ///|
 fn Node::set_look_runs_picked(self : Node, t : Tree, at : Int, v : (Int, Int)) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_picked {
+  if !self.look.rare_shared() || v != default_look_rare.runs_picked {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().runs_picked = v
+    self.look_mut().rare_mut().runs_picked = v
   }
 }
 
 ///|
 fn Node::set_look_runs_picked_ink(self : Node, t : Tree, at : Int, v : Int64) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_picked_ink {
+  if !self.look.rare_shared() || v != default_look_rare.runs_picked_ink {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().runs_picked_ink = v
+    self.look_mut().rare_mut().runs_picked_ink = v
   }
 }
 
 ///|
 fn Node::set_look_runs_pressed(self : Node, t : Tree, at : Int, v : Int) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_pressed {
+  if !self.look.rare_shared() || v != default_look_rare.runs_pressed {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().runs_pressed = v
+    self.look_mut().rare_mut().runs_pressed = v
   }
 }
 
 ///|
 fn Node::set_look_scale(self : Node, v : Double) -> Unit {
-  if v.to_bits() != look_scale_one_bits || !physical_equal(self.look.extra_part, default_look_extra) {
-    self.look_mut().extra_mut().scale = v
+  if v.to_bits() != look_scale_one_bits || !self.look.xform_shared() {
+    self.look_mut().xform_mut().scale = v
   }
 }
 
 ///|
 fn Node::set_look_scale_for_beside(self : Node, v : Bool) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.scale_for_beside {
-    self.look_mut().extra_mut().scale_for_beside = v
+  if !self.look.xform_shared() || v != default_look_xform.scale_for_beside {
+    self.look_mut().xform_mut().scale_for_beside = v
   }
 }
 
 ///|
 fn Node::set_look_scale_peak(self : Node, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.scale_peak {
-    self.look_mut().extra_mut().scale_peak = v
+  if !self.look.xform_shared() || v != default_look_xform.scale_peak {
+    self.look_mut().xform_mut().scale_peak = v
   }
 }
 
 ///|
 fn Node::set_look_scale_shift(self : Node, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.scale_shift {
-    self.look_mut().extra_mut().scale_shift = v
+  if !self.look.xform_shared() || v != default_look_xform.scale_shift {
+    self.look_mut().xform_mut().scale_shift = v
   }
 }
 
@@ -4021,46 +4210,46 @@ fn Node::set_look_shapes(self : Node, t : Tree, at : Int, v : Array[paint::Shape
 
 ///|
 fn Node::set_look_stretch(self : Node, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.stretch {
-    self.look_mut().extra_mut().stretch = v
+  if !self.look.xform_shared() || v != default_look_xform.stretch {
+    self.look_mut().xform_mut().stretch = v
   }
 }
 
 ///|
 fn Node::set_look_sx(self : Node, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.sx {
-    self.look_mut().extra_mut().sx = v
+  if !self.look.xform_shared() || v != default_look_xform.sx {
+    self.look_mut().xform_mut().sx = v
   }
 }
 
 ///|
 fn Node::set_look_sy(self : Node, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.sy {
-    self.look_mut().extra_mut().sy = v
+  if !self.look.xform_shared() || v != default_look_xform.sy {
+    self.look_mut().xform_mut().sy = v
   }
 }
 
 ///|
 fn Node::set_look_tint(self : Node, t : Tree, at : Int, v : Int64) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.tint {
+  if !self.look.rare_shared() || v != default_look_rare.tint {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().tint = v
+    self.look_mut().rare_mut().tint = v
   }
 }
 
 ///|
 fn Node::set_look_turn(self : Node, t : Tree, at : Int, v : Double) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.turn {
+  if !self.look.xform_shared() || v != default_look_xform.turn {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().turn = v
+    self.look_mut().xform_mut().turn = v
   }
 }
 
 ///|
 fn Node::set_look_turn_drawn(self : Node, t : Tree, at : Int, v : Bool) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.turn_drawn {
+  if !self.look.xform_shared() || v != default_look_xform.turn_drawn {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().turn_drawn = v
+    self.look_mut().xform_mut().turn_drawn = v
   }
 }
 
@@ -4135,12 +4324,12 @@ fn Node::set_look_words_center(self : Node, t : Tree, at : Int, v : Bool) -> Uni
 
 ///|
 fn Node::set_look_words_drawn(self : Node, t : Tree, at : Int, v : Option[String]) -> Unit {
-  if !physical_equal(self.look.extra_part, default_look_extra) {
+  if !self.look.rare_shared() {
     self.preserve_content(t, at)
-    self.look.extra_part.words_drawn = v
+    self.look.extra_part.rare.words_drawn = v
   } else if v is Some(_) {
     self.preserve_content(t, at)
-    self.look_mut().extra_mut().words_drawn = v
+    self.look_mut().rare_mut().words_drawn = v
   } else if self.look.owned() {
     // (as it was where its look was its own: its content kept, though nothing changes)
     self.preserve_content(t, at)
@@ -4312,6 +4501,8 @@ fn NodeInput::cursor_resizes(self : NodeInput) -> Bool {
 let pristine_look : Look = Look::fresh()
 let pristine_flex_style : flex::Style = flex::Style::new()
 let pristine_look_extra : LookExtra = LookExtra::fresh()
+let pristine_look_xform : LookTransform = LookTransform::fresh()
+let pristine_look_rare : LookRare = LookRare::fresh()
 
 ///|
 // (shared_defaults_mended)
@@ -4502,36 +4693,27 @@ fn Look::mend_from(self : Look, d : Look) -> Unit {
 
 ///|
 fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
-  self.ground_over = d.ground_over
-  self.words_drawn = d.words_drawn
-  self.image_part = d.image_part
+  self.runs = d.runs
+  self.rects = d.rects
+  self.shapes = d.shapes
+  self.lines = d.lines
+  self.shadow = d.shadow
+  self.ring = d.ring
+  self.corners = d.corners
+  self.glass = d.glass
+  self.picture = d.picture
+  self.group_alpha = d.group_alpha
+  self.held = d.held
+  self.xform = d.xform
+  self.rare = d.rare
+}
+
+///|
+fn LookTransform::mend_from(self : LookTransform, d : LookTransform) -> Unit {
   self.dx = d.dx
   self.dy = d.dy
   self.scale = d.scale
   self.pivot = d.pivot
-  self.runs = d.runs
-  self.runs_drawn = d.runs_drawn
-  self.runs_look = d.runs_look
-  self.runs_pressed = d.runs_pressed
-  self.runs_picked = d.runs_picked
-  self.runs_picked_ink = d.runs_picked_ink
-  self.runs_marks = d.runs_marks
-  self.shadow = d.shadow
-  self.halo = d.halo
-  self.rects = d.rects
-  self.shapes = d.shapes
-  self.tint = d.tint
-  self.lines = d.lines
-  self.ring = d.ring
-  self.focus_ring = d.focus_ring
-  self.ring_gap_color = d.ring_gap_color
-  self.ring_inset = d.ring_inset
-  self.group_alpha = d.group_alpha
-  self.corners = d.corners
-  self.glass = d.glass
-  self.blur = d.blur
-  self.adaptive_ink = d.adaptive_ink
-  self.content_lens = d.content_lens
   self.sx = d.sx
   self.sy = d.sy
   self.scale_shift = d.scale_shift
@@ -4539,12 +4721,33 @@ fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
   self.scale_for_beside = d.scale_for_beside
   self.turn = d.turn
   self.turn_drawn = d.turn_drawn
-  self.fades = d.fades
-  self.fades_smooth = d.fades_smooth
   self.stretch = d.stretch
   self.drawn_off = d.drawn_off
   self.drawn_exact = d.drawn_exact
   self.ground_drawn = d.ground_drawn
+}
+
+///|
+fn LookRare::mend_from(self : LookRare, d : LookRare) -> Unit {
+  self.ground_over = d.ground_over
+  self.words_drawn = d.words_drawn
+  self.image_part = d.image_part
+  self.runs_drawn = d.runs_drawn
+  self.runs_look = d.runs_look
+  self.runs_pressed = d.runs_pressed
+  self.runs_picked = d.runs_picked
+  self.runs_picked_ink = d.runs_picked_ink
+  self.runs_marks = d.runs_marks
+  self.halo = d.halo
+  self.tint = d.tint
+  self.focus_ring = d.focus_ring
+  self.ring_gap_color = d.ring_gap_color
+  self.ring_inset = d.ring_inset
+  self.blur = d.blur
+  self.adaptive_ink = d.adaptive_ink
+  self.content_lens = d.content_lens
+  self.fades = d.fades
+  self.fades_smooth = d.fades_smooth
   self.cut_soft = d.cut_soft
   self.drawn_as = d.drawn_as
   self.clips_past = d.clips_past
@@ -4552,8 +4755,6 @@ fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
   self.fades_past = d.fades_past
   self.glyphs_said = d.glyphs_said
   self.ellipsis_past = d.ellipsis_past
-  self.picture = d.picture
-  self.held = d.held
 }
 
 ///|
