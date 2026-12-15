@@ -180,8 +180,8 @@ let no_children : Array[Node] = []
 // What a node measured by nothing holds of a measure hook (Node's `measure_hook`). Never written.
 let no_measure_hook : MeasureHook = MeasureHook::{ kind: 0, plain: Option::None, ctx: Option::None }
 
-// Node's `cache_meta`: bit 0 p_content_sized, bit 1 p_ok, bit 2 dirty, bit 3 room, bit 4 holds_gone, bits 5..30
-// cache_used (never negative).
+// Node's `cache_meta`: bit 0 p_content_sized, bit 1 p_ok, bit 2 dirty, bit 3 room, bit 4 holds_gone, bits 5..12
+// cache_used (at most 8 * 16), bit 13 cache_owned (never negative).
 let CACHE_CONTENT_SIZED : Int = 1
 let CACHE_P_OK : Int = 2
 let CACHE_DIRTY : Int = 4
@@ -189,15 +189,24 @@ let CACHE_ROOM : Int = 8
 let CACHE_HOLDS_GONE : Int = 16
 let CACHE_FLAGS : Int = 31
 let CACHE_USED_SHIFT : Int = 5
-let CACHE_USED_MASK : Int = 0x03FFFFFF
-// What a node's first visit in a compute (touch) keeps of `cache_meta` as it forgets what it kept: room and holds_gone,
-// and its cache_used unless emptied too.
+let CACHE_USED_MASK : Int = 0xFF
+// Whether a node's `cache` is its own to write in place: else none (no_cache) or one shared (cache_intern_cache),
+// never written. Not that an entry of it holds: kept as cache_used is emptied.
+let CACHE_OWNED : Int = 1 << 13
+// What emptying cache_used keeps of `cache_meta`: the switches and whether its cache is its own.
+let CACHE_KEEP_UNUSED : Int = CACHE_FLAGS | CACHE_OWNED
+// What a node's first visit in a compute (touch) keeps of `cache_meta` as it forgets what it kept: room, holds_gone
+// and whether its cache is its own, and its cache_used unless emptied too.
 let TOUCH_KEEP : Int = (CACHE_P_OK | CACHE_CONTENT_SIZED | CACHE_DIRTY).lnot()
-let TOUCH_KEEP_EMPTIED : Int = CACHE_ROOM | CACHE_HOLDS_GONE
+let TOUCH_KEEP_EMPTIED : Int = CACHE_ROOM | CACHE_HOLDS_GONE | CACHE_OWNED
 
-// What a node keeps of its sizes when it keeps none (Node's `cache`, never written: size_node gives one
-// that keeps a size its own before writing it, a FixedArray of no length having no slot to write).
+// What a node keeps of its sizes when it keeps none (Node's `cache`, never written: cache_store gives one that keeps a
+// size a shared one or its own before writing it, a FixedArray of no length having no slot to write).
 let no_cache : FixedArray[Double] = []
+
+// Shared size caches (cache_intern): 64 sets of 4 ways, each one, two or three entries (8, 16 or 24 slots) many nodes
+// were measured at alike, never written; no_cache in a way not yet filled.
+let cache_intern_cache : FixedArray[FixedArray[Double]] = FixedArray::make(256, no_cache)
 
 // Where each length's kind sits in a Style's `dim_kinds`: two bits apiece (LEN_AUTO 0, LEN_PT 1, LEN_PCT 2,
 // LEN_WITHIN 3), the slot's number times two up from bit 0, the four sides of the margin, padding, border and inset
