@@ -5297,8 +5297,7 @@ static void ensure_canvas(int tw, int th);
 
 // What a surface whose visual was just taken off (mb_render_clear_visual) alone holds, given back at once: its canvas,
 // its vertex buffer, its present retry and fences, and its swap chain's buffers taken to 16x16 (cleared and presented,
-// so the composition lets go of the full-size one: nothing of it is seen, its visual has no content). What surfaces
-// share (glass's levels, the layer buffers) is left for those still shown. Its next frame sizes the chain back
+// so the composition lets go of the full-size one: its visual has no content). Its next frame sizes the chain back
 // (mb_render_set_size) and is drawn whole before the visual gets its content back (win_visual_reattach). The pipeline's
 // targets and views unbound and the context flushed whatever else is shown, or D3D11 kept the buffers till the next
 // frame drew (a host closing a popup over a still window: about 21 MiB held). 0 where the device was lost on the way.
@@ -5350,23 +5349,29 @@ static int win_clear_visual_trim(void) {
 static uint32_t dxgi3_trim_count = 0;
 
 // Whether a window of the run other than `wid` is on screen now (shown, not minimized, its visual not taken off).
-static int win_other_visible(int wid) {
+static int win_other_visible(int wid, SIZE *glass = NULL) {
   RenderWin *back = rw;
   int any = 0;
-  for (int k = 0; k < MB_WINS && !any; k++) {
+  for (int k = 0; k < MB_WINS; k++) {
     rw = &render_wins[k];
-    // (a surface whose visual is off shows nothing, whatever its window)
-    any = k != wid && target_hwnd && !rw->visual_cleared && IsWindowVisible(target_hwnd) && !IsIconic(target_hwnd);
+    if (k == wid || !target_hwnd || rw->visual_cleared || !IsWindowVisible(target_hwnd) || IsIconic(target_hwnd))
+      continue;
+    any = 1;
+    if (!glass || !rw->has_glass) continue;
+    if (fb_w > glass->cx) glass->cx = fb_w;
+    if (fb_h > glass->cy) glass->cy = fb_h;
   }
   rw = back;
   return any;
 }
 
+static void win_clear_shared(int w, int h);
+
 int mb_render_clear_visual(int wid) {
   if (wid < 0 || wid >= MB_WINS || !dcomp) return 0;
   RenderWin *back = rw;
   rw = &render_wins[wid];
-  int ok = 0, lost = 0;
+  int ok = 0, lost = 0, trim = 0;
   if (dcanvas && dtarget && chain && !rw->external_tex && SUCCEEDED(dcanvas->SetContent(NULL))) {
     rw->visual_cleared = 1;
     // (its next frame drawn whole and presented even if it is the one shown: nothing of it is on screen now)
@@ -5380,16 +5385,22 @@ int mb_render_clear_visual(int wid) {
     // (the content taken off committed first: the composition lets go of the chain before its buffers are resized
     // and presented, never composing them meanwhile)
     mb_render_commit();
+    rw->has_glass = 0;
+    SIZE glass = {};
+    int other = win_other_visible(wid, &glass);
+    win_clear_shared(glass.cx, glass.cy);
+    size_t buffer_bytes = (size_t)chain_w * chain_h * 4;
     lost = !win_clear_visual_trim();
+    // Over a still window the driver can retain the released pages even after Flush. Keep its caches
+    // warm for small popups and refused resizes; trim on a successful shrink of a MiB or more per buffer.
+    trim = !other || (buffer_bytes >= 1024 * 1024 && chain_w == 16 && chain_h == 16);
   }
   rw = back;
   if (lost) {
     win_handle_device_lost();
     return ok;
   }
-  // (the device's own caches given back too only where nothing else is on screen: Trim() under a window still shown
-  // makes its next frames build them again, a hitch for nothing; the surface's buffers above are gone either way)
-  if (ok && dev && !win_other_visible(wid)) {
+  if (trim && dev) {
     IDXGIDevice3 *dxgi3 = NULL;
     if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice3), (void **)&dxgi3)) && dxgi3) {
       dxgi3->Trim();
@@ -6399,19 +6410,22 @@ static void ad_finalize_frame(RenderWin *w, int whole_frame, uint64_t serial) {
 
 static void slots_free(void);
 
-static void glass_free(void) {
+static void glass_free_shared(void) {
   slots_free();
   if (!ctx) return;
   ID3D11ShaderResourceView *none[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 7, none);
   ctx->VSSetShaderResources(0, 7, none);
   gsrv = NULL;
-  for (int j = 0; j < 5; j++) {
-    if (lv[j].srv) lv[j].srv->Release();
-    if (lv[j].rt) lv[j].rt->Release();
-    if (lv[j].t) lv[j].t->Release();
-    lv[j] = level{};
-  }
+  for (int j = 0; j < 5; j++) level_release(&lv[j]);
+  lv_w = lv_h = 0;
+  for (int j = 0; j < 4; j++) level_release(&lens_lv[j]);
+  lens_w = lens_h = 0;
+}
+
+static void glass_free(void) {
+  glass_free_shared();
+  if (!ctx) return;
   for (int k = 0; k < MB_WINS; k++) {
     for (int i = 0; i < 2; i++) {
       if (render_wins[k].ad_tex[i].srv) render_wins[k].ad_tex[i].srv->Release();
@@ -6429,14 +6443,6 @@ static void glass_free(void) {
     render_wins[k].ad_peak_tex = level{};
     ad_forget(&render_wins[k]);
   }
-  lv_w = lv_h = 0;
-  for (int j = 0; j < 4; j++) {
-    if (lens_lv[j].srv) lens_lv[j].srv->Release();
-    if (lens_lv[j].rt) lens_lv[j].rt->Release();
-    if (lens_lv[j].t) lens_lv[j].t->Release();
-    lens_lv[j] = level{};
-  }
-  lens_w = lens_h = 0;
 }
 
 // Glass's levels (as big as the largest capture yet) let go of once this many frames in a row drew no glass (a sheet
@@ -6488,6 +6494,22 @@ static void blur_layers_release(void) {
     bl_py[j] = level{};
   }
   bl_py_w = bl_py_h = 0;
+}
+
+// A still window may never advance glass_idle_tick. Keep its adaptive history even when the
+// shared scratch textures grew past what any remaining glass surface can use.
+static void win_clear_shared(int w, int h) {
+  bool drop_glass = !w || !h || lv_w > w || lv_h > h || lens_w > w || lens_h > h;
+  bool drop_blur = !w || !h || bl_w > w || bl_h > h || bl_py_w > w || bl_py_h > h;
+  if (drop_glass) {
+    glass_free_shared();
+    glass_idle_frames = 0;
+  }
+  if (drop_blur) blur_layers_release();
+  if (drop_glass || drop_blur) {
+    if (layer_vbuf) layer_vbuf->Release(), layer_vbuf = NULL;
+    layer_vbuf_cap = 0;
+  }
 }
 
 // The blur pyramid alone let go of (bl_py), the layers (bl_lv) kept: a POP_BLUR_LAYER whose pyramid cannot be had
