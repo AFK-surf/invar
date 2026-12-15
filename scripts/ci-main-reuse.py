@@ -9,7 +9,8 @@ A push to main may skip a job only when ALL of the following hold:
   3. In that PR run, the target job's status is `completed` and its
      conclusion is strictly `success` (`skipped` never qualifies), and a job
      that a pull request may run in part (macos-arm64 skips apple-native and
-     web-shaders-metal when no input of theirs changed) carries its
+     web-shaders-metal, linux-x86_64 linux-host or gles_render_test, when no
+     input of theirs changed) carries its
      full-coverage step with conclusion `success`.
   4. `compare/{before}...{head}` is a forward (`status == "ahead"`) diff
      with non-zero `before` and `< 300` files, and neither `filename` nor
@@ -110,6 +111,8 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/check-linux-host.sh",
         "scripts/ci-install-linux-deps.sh",
         "scripts/ci-bootstrap-pion-linux.sh",
+        "scripts/ci-linux-relevant.py",
+        "scripts/ci-linux-pkgs.py",
         "packages/host/compat/**",
         "packages/host/pion.toml",
     ),
@@ -141,6 +144,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
 # succeeded (ci.yml runs it only when every sub-task ran). Keep the names identical to ci.yml's step names.
 FULL_COVERAGE_STEPS: dict[str, str] = {
     "macos-arm64": "Full macOS coverage (apple-native and web-shaders-metal ran)",
+    "linux-x86_64": "Full Linux coverage (linux-host and gles_render_test ran)",
 }
 
 NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java"})
@@ -865,6 +869,43 @@ def self_test() -> int:
             ),
             {"macos-arm64": True, "linux-x86_64": False},
         )
+    # 1c. A PR linux-x86_64 run that skipped linux-host or gles_render_test (its full-coverage step skipped or
+    # absent) must NOT stand in for main's.
+    for label, lx_steps in (
+        ("pr-linux-partial-skipped-step", full_steps("linux-x86_64", "skipped")),
+        ("pr-linux-partial-no-step", full_steps("macos-arm64")),
+        ("pr-linux-partial-no-steps-field", None),
+    ):
+        lx_job: dict = {"name": "linux-x86_64", "status": "completed", "conclusion": "success", "completed_at": iso_recent}
+        if lx_steps is not None:
+            lx_job["steps"] = lx_steps
+        expect(
+            label,
+            evaluate_reuse(
+                repo=repo,
+                workflow="ci.yml",
+                before=before,
+                head=head,
+                head_tree=tree,
+                jobs=["macos-arm64", "linux-x86_64"],
+                fetcher=make_mock(
+                    pr_jobs={
+                        "jobs": [
+                            lx_job,
+                            {
+                                "name": "macos-arm64",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "completed_at": iso_recent,
+                                "steps": full_steps("macos-arm64"),
+                            },
+                        ]
+                    }
+                ),
+                now_epoch=now,
+            ),
+            {"macos-arm64": False, "linux-x86_64": True},
+        )
     workflow_text = ""
     try:
         here = os.path.dirname(os.path.abspath(__file__))
@@ -891,7 +932,8 @@ def self_test() -> int:
                 pr_jobs={
                     "jobs": [
                         {"name": "macos-arm64", "status": "completed", "conclusion": "skipped"},
-                        {"name": "linux-x86_64", "status": "completed", "conclusion": "success"},
+                        {"name": "linux-x86_64", "status": "completed", "conclusion": "success",
+                         "steps": full_steps("linux-x86_64")},
                     ]
                 }
             ),

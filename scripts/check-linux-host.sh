@@ -11,12 +11,14 @@ SKIP_WS_PION_TESTS="${INVAR_SKIP_WORKSPACE_PION_TESTS:-0}"
 SKIP_DAMAGE_PARITY="${INVAR_SKIP_DAMAGE_PARITY:-0}"
 REUSE_ARCHIVE=0
 BUILD_ONLY=0
+SKIP_GLES=0
 for arg in "$@"; do
   case "$arg" in
     --skip-workspace-pion-tests) SKIP_WS_PION_TESTS=1 ;;
     --skip-damage-parity) SKIP_DAMAGE_PARITY=1 ;;
     --reuse-archive) REUSE_ARCHIVE=1 ;;
     --build-only) BUILD_ONLY=1 ;;
+    --skip-gles) SKIP_GLES=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
@@ -29,6 +31,14 @@ done
 if [ "$BUILD_ONLY" = "1" ]; then
   SKIP_WS_PION_TESTS=1
   SKIP_DAMAGE_PARITY=1
+fi
+# --skip-gles neither builds nor runs gles_render_test (a pull request touching none of its inputs, CI's
+# scripts/ci-linux-relevant.py); every other native test runs. --build-only always builds it (a build may be saved
+# as the native host cache, which must hold every program), and a run that skipped it never marks its build
+# reusable (cache-meta.txt, .build-ok).
+if [ "$SKIP_GLES" = "1" ] && [ "$BUILD_ONLY" = "1" ]; then
+  echo "NOTE: --skip-gles is ignored with --build-only (the build always includes gles_render_test)"
+  SKIP_GLES=0
 fi
 run_t() {
   if [ "$BUILD_ONLY" = "1" ]; then
@@ -183,6 +193,13 @@ fi
   set -euo pipefail
   SECONDS=0
   echo "==> GLES3 renderer (gles_render.h) llvmpipe regression test"
+  if [ "$SKIP_GLES" = "1" ]; then
+    # (a rebuild leaves no older program behind that could pass for this tree's)
+    [ "$REUSE_OK" -eq 1 ] || rm -f "$OUT_DIR/gles_render_test"
+    echo "  SKIP   gles_render_test (--skip-gles: no input of it changed)"
+    echo "  [timing] gles_render_test: skipped (--skip-gles)"
+    exit 0
+  fi
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2086
     cc_link "$CC" packages/host/tests/gles_render_test.c "$OUT_DIR/gles_render_test" \
@@ -886,7 +903,7 @@ cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_L
   "$TEST_LOG_DIR/gles_render_test.log" "$TEST_LOG_DIR/app_calls_post_utf8_test.log" \
   "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/linux_image_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
 
-if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ]; then
+if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ] && [ "$SKIP_GLES" != "1" ]; then
   rm -rf "$TEST_OBJ_DIR"
   printf '%s\n' "$CURRENT_META" > "$CACHE_META.tmp"
   mv -f "$CACHE_META.tmp" "$CACHE_META"
