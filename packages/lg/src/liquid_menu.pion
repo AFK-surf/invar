@@ -624,6 +624,8 @@ pub fn liquid_menu_panel_node(
   )
 }
 
+/// A button that opens a `liquid_menu_node`; `chevron` puts a small chevron after its words (a menu of choices, as a
+/// select's).
 pub fn liquid_menu_button_node(
   parent : view::View,
   host : view::View,
@@ -642,6 +644,7 @@ pub fn liquid_menu_button_node(
   placement~ : headless::Placement = headless::Placement::BelowStart,
   min_width~ : Double = ovl_menu_min_w,
   max_width~ : Double = ovl_menu_max_w,
+  chevron~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
   let r = height / 2.0
@@ -687,6 +690,18 @@ pub fn liquid_menu_button_node(
         .words(view::Live::By(label), look=words_at(label_sz))
         .ink(view::Live::By(face_ink))
       })
+      // (a labelled button that opens a menu of choices says so: a small chevron after its words)
+      if chevron {
+        // (the select's own chevron: one stroke, no icon table)
+        let _ = bx.box(fn(ch : view::View) -> Unit {
+          ch
+          .width(view::Live::Is(Some(ovl_select_chevron)))
+          .height(view::Live::Is(Some(ovl_select_chevron)))
+          .shrink(view::Live::Is(0.0))
+          .points(view::Live::Is(false))
+          .shapes(view::Live::By(fn() { ovl_chevron_down_shapes(ovl_select_chevron, face_ink()) }))
+        })
+      }
     } else {
       match icon {
         Some(draw_icon) => {

@@ -1,0 +1,97 @@
+import "paint"
+import "view"
+
+/// The glass of a free-standing clear drop `side` points across: a thick bezel (a fifth of its side) that bends what
+/// passes under its edge by `refraction` of its side and splits it into its colours there (`chroma`); its flat middle
+/// shows what is under it as it is.
+///
+/// Two of the renderers' ways it keeps clear of, both by its defaults:
+/// - a glass whose tint is wholly clear (alpha 0) is drawn as a flat pane that bends nothing: the tint's alpha is kept
+///   at `veil` (at least and by default 0.02), so the bezel refracts, its colour a neutral near the ground's
+///   (near black when `dark`, near white when not). The renderers still lift a clear glass's flat middle a little
+///   (about 9 / 255 over a near black ground at 0.02; more as the veil grows);
+/// - a clear glass asked for no blur at all (`blur < 0.1`) is given a 1.2 point blur by the hosts, which softens what
+///   shows through: its blur is 0.1, the least that is drawn as asked.
+pub fn liquid_drop_glass(side : Double, dark : Bool, veil~ : Double = 0.02, refraction~ : Double = 0.14, chroma~ : Double = 0.34) -> paint::Glass {
+  let s = if side < 1.0 { 1.0 } else { side }
+  let a = if veil < 0.02 { 0.02 } else if veil > 0.3 { 0.3 } else { veil }
+  paint::Glass::liquid(
+    blur=0.1,
+    // (the veil's colour the ground's own, so its flat middle is no lighter than what is behind it)
+    tint=alpha(if dark { 0x08090BFFL } else { 0xF5F5F3FFL }, a),
+    solid=if dark { 0x1E1F24FFL } else { 0xFAFAFAFFL },
+    saturation=1.0,
+    rim=0.3,
+    bezel=s * 0.2,
+    refraction=s * refraction,
+    chroma=chroma,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// A free-standing clear Liquid Glass drop in `parent` (glass-icon-reveal's piece of glass), over what was drawn
+/// before it there: `side()` points square, its corners `radius()` (half its side: a round lens; less: a tile), both
+/// followed as they change, so a drop can condense and spread into a tile. Its flat middle shows what is under it as
+/// it is; its thick edge bends what is behind it and splits it into its colours. On it, as the reference draws it:
+/// a fine light along its top edge (`rim_light`, its alpha 0..1), a soft light lip all round inside its edge (`lip`),
+/// a warm line at its upper left and a cool one at its lower right; under it a faint shadow (`shadow`, its alpha).
+/// One glass, nothing glass inside it; at a side under half a point it draws no glass at all. `label` says what it
+/// shows.
+pub fn liquid_drop_node(
+  parent : view::View,
+  side : () -> Double,
+  radius : () -> Double,
+  label : () -> String,
+  rim_light~ : Double = 0.55,
+  lip~ : Double = 0.16,
+  shadow~ : Double = 0.28,
+  veil~ : Double = 0.02,
+  refraction~ : Double = 0.14,
+  loc~ : String = "",
+) -> view::View {
+  let r_of = fn() -> Double {
+    let s = side()
+    let r = radius()
+    if r > s / 2.0 { s / 2.0 } else if r < 0.0 { 0.0 } else { r }
+  }
+  // (what is drawn on it fades in with its size: a bead a few points across carries no lines)
+  let grown = fn() -> Double {
+    let s = side()
+    if s < 24.0 { s / 24.0 } else { 1.0 }
+  }
+  parent.box(loc=loc, fn(c : view::View) -> Unit {
+    c
+    .width(fn() { Some(side()) })
+    .height(fn() { Some(side()) })
+    .shrink(0.0)
+    .radius(r_of)
+    .lines_up(Some(view::Along::Middle))
+    .lies_along(view::Lies::Middle)
+    .shadow(fn() { (side() * 0.12 + 6.0, side() * 0.06 + 2.0, alpha(0x000000FFL, shadow * grown())) })
+    .shadow_outside(true)
+    .glass(fn() {
+      let s = side()
+      if s < 0.5 { None } else { Some(liquid_drop_glass(s, is_dark_in(c), veil=veil, refraction=refraction)) }
+    })
+    .says(fn() { Some(view::said(view::Role::Image, label=label())) })
+    c.box(fn(rim : view::View) -> Unit {
+      rim
+      .over(true)
+      .points(false)
+      .radius(r_of)
+      .inset_shadows(fn() {
+        let k = grown()
+        [
+          // the top edge's fine light
+          paint::inset_shadow(color=alpha(0xFFFFFFFFL, rim_light * k), dy=1.0, blur=0.6),
+          // the lip: a soft light just inside the edge, all round
+          paint::inset_shadow(color=alpha(0xFFFFFFFFL, lip * k), blur=3.0, spread=0.5),
+          // the warm line at the upper left, the cool one at the lower right
+          paint::inset_shadow(color=alpha(0xFFC48AFFL, 0.5 * k), dx=1.0, dy=1.0, blur=1.5),
+          paint::inset_shadow(color=alpha(0x8FE6FFFFL, 0.22 * k), dx=-1.0, dy=-1.0, blur=2.0),
+        ]
+      })
+    })
+  })
+}

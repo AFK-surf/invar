@@ -1,0 +1,550 @@
+// The dark half's two parts to touch: real controls (a settings card, a now-playing glass capsule over an album, a
+// menu), and one write redrawing one node (a slider, and the nodes it redraws in Invar beside a whole-tree redraw).
+
+import "headless"
+import "lg"
+import "motion"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// The controls and the signals, on the dark ground.
+pub fn demos(site : Site, parent : view::View) -> Unit {
+  let root = site.root
+  parent.box(fn(sec : view::View) {
+    sec.width_share(1.0).ground(ground).clips(true).padding(fn() { (0.0, part_gap(root), 0.0, part_gap(root)) })
+    lg::provide_dark_by(sec, fn() { Some(true) })
+    controls(site, sec)
+    space(sec, fn() { part_gap(root) })
+    signal_part(site, sec)
+  })
+}
+
+///|
+/// A part of the dark half: its words (a 20 title, a 15 line, at most 360 wide) on the left, their top at `words_top`,
+/// and what to touch on the right; or the words over it on a phone.
+fn dark_part(site : Site, parent : view::View, key : String, title : () -> String, lede : () -> String, body : (view::View) -> Unit, words_top~ : Double = 0.0) -> Unit {
+  let root = site.root
+  column(site, parent, fn(col : view::View) {
+    site.anchor(key, col)
+    col.pick(
+      fn() { wide(root) },
+      fn(row : view::View, w : Bool) {
+        row.width_share(1.0)
+        if w {
+          row.row(true).gap(64.0).lines_up(Some(if words_top > 0.0 { view::Along::Start } else { view::Along::Middle }))
+          row.box(fn(l : view::View) {
+            l.width(Some(360.0)).shrink(0.0).padding((0.0, words_top, 0.0, 0.0))
+            part_head(l, title, lede, on_paper=false, width=360.0)
+          })
+          row.box(fn(r : view::View) {
+            r.grow(1.0).shrink(1.0).basis(Some(0.0)).min_width(Some(0.0))
+            body(r)
+          })
+        } else {
+          row.gap(32.0)
+          part_head(row, title, lede, on_paper=false, width=360.0)
+          body(row)
+        }
+      },
+      at_once=true,
+    )
+  }) |> ignore
+}
+
+// ── 3.2 Real controls ──────────────────────────────────────────────────────────────────────────────────────────
+
+// The group's height on a wide window, and where each card stands in it (left, top, width).
+let group_h : Double = 520.0
+let files_at : (Double, Double, Double) = (496.0, 0.0, 380.0)
+let album_at : (Double, Double, Double) = (176.0, 150.0, 320.0)
+let settings_at : (Double, Double, Double) = (0.0, 320.0, 320.0)
+
+///|
+/// Real controls, not pictures: on a wide window one tight group, the album in the middle, the settings card in front
+/// of its lower left corner, the files behind its upper right (whole: its menu button stands at its right edge), each
+/// card's corner over another's open space only; on a phone one over the next, each whole.
+fn controls(site : Site, parent : view::View) -> Unit {
+  let root = site.root
+  dark_part(
+    site,
+    parent,
+    "controls",
+    site.tr("Real controls, not pictures.", "真控件，不是图片。"),
+    site.tr(
+      "Everything here is live. Drag, toggle and scroll — it is the same tree that runs on a phone.",
+      "这里的一切都是活的。拖动、切换、滚动，和手机上跑的是同一棵树。",
+    ),
+    fn(r : view::View) {
+      r.pick(
+        fn() { wide(root) },
+        fn(stage : view::View, w : Bool) {
+          stage.width_share(1.0)
+          if w {
+            // (laid over one another by hand: each card where it stands, the last drawn in front)
+            stage.height(Some(group_h))
+            let place = fn(at : (Double, Double, Double), body : (view::View) -> Unit) {
+              stage.box(fn(c : view::View) {
+                c.over(true, edges=(Some(at.0), Some(at.1), None, None)).width(Some(at.2))
+                body(c)
+              })
+            }
+            place(files_at, fn(c) { menu_card(site, c) })
+            place(album_at, fn(c) { album_card(site, c) })
+            place(settings_at, fn(c) { settings_card(site, c) })
+          } else {
+            stage.gap(16.0)
+            settings_card(site, stage)
+            album_card(site, stage)
+            menu_card(site, stage)
+          }
+        },
+        at_once=true,
+      )
+    },
+    words_top=group_h / 3.0 - 40.0,
+  )
+}
+
+///|
+/// The settings card: True Tone, brightness and the appearance (the slider in the middle row, clear of the card's
+/// corners). Choosing another appearance cross-fades the whole card
+/// over 250 ms: the card as it was, laid over the card as it is now, fades out.
+fn settings_card(site : Site, parent : view::View) -> Unit {
+  let reduce = site.cfg.reduce_motion
+  let appearance = site.appearance
+  // (Auto follows the page, which is dark)
+  let dark_of = fn(a : Int) { a != 0 }
+  parent.box(fn(holder : view::View) {
+    holder.width_share(1.0)
+    // the card as it is now
+    holder.pick(fn() { dark_of(appearance.get()) }, fn(now : view::View, d : Bool) {
+      now.width_share(1.0)
+      lg::provide_dark_by(now, fn() { Some(d) })
+      settings_face(site, now, true)
+    }, at_once=true)
+    // the card as it was, fading out over it (none at rest)
+    let was = signals::signal(-1)
+    let fade = motion::Eased::new(0.0)
+    holder.reacts(fn() { dark_of(appearance.get()) }, fn(d : Bool) {
+      if reduce() {
+        return
+      }
+      was.set(if d { 0 } else { 1 })
+      fade.put(1.0)
+      fade.go(holder, 0.0, 250.0, ease=ui::Ease::Out)
+      holder.at_moment(holder.cause_at() + 260.0, fn() { was.set(-1) }) |> ignore
+    }, at_start=false)
+    holder.show(fn() { was.get() >= 0 }, fn(ghost : view::View) {
+      let faded = shown_by(fade, ghost)
+      ghost.over(true).points(false).group_alpha(fn() { faded() })
+      let d = signals::untracked(fn() { was.get() == 1 })
+      lg::provide_dark_by(ghost, fn() { Some(d) })
+      settings_face(site, ghost, false)
+    }, at_once=true)
+  })
+}
+
+///|
+/// The settings card's face in its holder's appearance; `live`: the one that takes the hand (and the tests' keys).
+fn settings_face(site : Site, parent : view::View, live : Bool) -> Unit {
+  let appearance = site.appearance
+  let keyed = fn(key : String, v : view::View) { if live { site.anchor(key, v) } }
+  let card = lg::surface_card_node(
+    parent,
+    fn(c : view::View) {
+      lg::card_row_node(
+        c,
+        fn(l : view::View) { card_words(l, fn() { "True Tone" }) },
+        trailing=fn(t : view::View) {
+          keyed("ctl:truetone", lg::liquid_toggle_node(t, fn() { site.true_tone.get() }, fn(v : Bool) { site.true_tone.set(v) }, fn() { "True Tone" }, on_color=fn() { accent }))
+        },
+      ) |> ignore
+      lg::card_row_node(
+        c,
+        fn(l : view::View) { card_words(l, site.tr("Brightness", "亮度")) },
+        trailing=fn(t : view::View) {
+          t.box(fn(s : view::View) {
+            s.width(Some(140.0))
+            keyed("ctl:brightness", lg::liquid_slider_node(s, fn() { site.brightness.get() }, fn(v : Double) { site.brightness.set(v) }, site.tr("Brightness", "亮度"), least=0.0, most=1.0))
+          })
+        },
+      ) |> ignore
+      lg::card_row_node(
+        c,
+        fn(l : view::View) { card_words(l, site.tr("Appearance", "外观")) },
+        trailing=fn(t : view::View) {
+          keyed(
+            "ctl:appearance",
+            lg::liquid_segmented_node(
+              t,
+              fn() { if site.zh.get() { ["浅色", "深色", "自动"] } else { ["Light", "Dark", "Auto"] } },
+              fn() { appearance.get() },
+              fn(i : Int) { appearance.set(i) },
+              width=168.0,
+            ),
+          )
+        },
+      ) |> ignore
+    },
+    gap=6.0,
+    fill_by=fn() { if lg::is_dark_in(parent) { raised } else { card } },
+    border_by=fn() { if lg::is_dark_in(parent) { 0xFFFFFF1AL } else { border } },
+    label=site.tr("Display settings", "显示设置"),
+  )
+  keyed("card:settings", card)
+}
+
+///|
+/// A card row's words: 15 points in the card's own ink.
+fn card_words(parent : view::View, s : () -> String) -> Unit {
+  parent.box(fn(w : view::View) {
+    w.words(s, look=view::WordsLook::of(t_body, weight=400, line=(t_body * 1.4).round(), wrap=false, max_lines=1))
+    w.ink(fn() { lg::surface_in(w).ink })
+  })
+}
+
+// The album's one track: its length, seconds.
+let track_s : Double = 222.0
+
+///|
+/// The cover: a soft mesh of colour, a few wide fields of light blurred into one another over a deep ground (a
+/// wallpaper's, an album's), for the glass over it to bend.
+fn cover(parent : view::View, blur : Double, radius : Double) -> Unit {
+  parent.box(fn(m : view::View) {
+    m.over(true).points(false).ground(0x1B1446FFL).radius(radius).clips(true)
+    m.box(fn(field : view::View) {
+      field.over(true).blur(blur)
+      for blob in [(0.15, 0.10, 0.95, 0xFF6A4DFFL), (0.85, 0.05, 0.85, 0x5B5CFFFFL), (0.70, 0.75, 0.95, 0x16C8E8FFL), (0.10, 0.90, 0.80, 0xB43DE0FFL), (0.48, 0.42, 0.55, 0xFFB86BFFL)] {
+        let (fx, fy, fr, col) = blob
+        field.box(fn(b : view::View) {
+          b.over(true).points(false)
+          b.box(fn(d : view::View) {
+            d.width_share(fr).aspect(1.0).radius(9999.0).ground(col).offset(fn() {
+              let (w, h) = m.laid_size_told().unwrap_or((0.0, 0.0))
+              (w * fx - w * fr / 2.0, h * fy - w * fr / 2.0)
+            })
+          })
+        })
+      }
+    })
+  })
+}
+
+///|
+/// The album: its cover (its corners 28) with a Now Playing glass capsule floating 6 in from its top, bending the colours under it; its
+/// play button really plays (the bar goes on a second at a time while it shows), and pauses.
+fn album_card(site : Site, parent : view::View) -> Unit {
+  let playing = site.playing
+  let at = signals::signal(84.0)
+  parent.box(fn(card : view::View) {
+    // (its corner the overlay's 28: the capsule 6 in, a 44 point capsule's 22 round it, concentric)
+    card.width_share(1.0).aspect(1.0).radius(28.0).ground(0x1B1446FFL)
+    site.anchor("card:album", card)
+    cover(card, 36.0, 28.0)
+    // the bar goes on a second at a time while it plays and shows; nothing moves between
+    let seen = on_screen(card)
+    let tick : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let ticking = signals::ref_new(false)
+    tick.v = fn() {
+      if card.alive() && playing.untracked() && seen.untracked() {
+        let next = at.untracked() + 1.0
+        at.set(if next >= track_s { 0.0 } else { next })
+        card.at_moment(card.cause_at() + 1000.0, tick.v) |> ignore
+      } else {
+        ticking.v = false
+      }
+    }
+    card.reacts(fn() { playing.get() && seen.get() }, fn(go : Bool) {
+      if go && !ticking.v {
+        ticking.v = true
+        card.at_moment(card.cause_at() + 1000.0, tick.v) |> ignore
+      }
+    })
+    // the capsule
+    card.box(fn(top : view::View) {
+      top.over(true, edges=(Some(6.0), Some(6.0), Some(6.0), None))
+      lg::liquid_toolbar_node(
+        top,
+        fn(bar : view::View) {
+          bar.box(fn(c : view::View) {
+            c.width(Some(32.0)).height(Some(32.0)).shrink(0.0).radius(16.0)
+            c.gradient(Some(paint::linear_gradient(from=0xFF6A4DFFL, to=0x16C8E8FFL, angle=135.0)))
+          })
+          bar.box(fn(mid : view::View) {
+            mid.grow(1.0).shrink(1.0).min_width(Some(0.0)).gap(4.0)
+            mid.box(fn(row : view::View) {
+              row.row(true).width_share(1.0).gap(8.0).lines_up(Some(view::Along::Middle))
+              row.box(fn(n : view::View) {
+                n.grow(1.0).shrink(1.0).min_width(Some(0.0))
+                words(n, fn() { "Nocturne in E-flat" }, t_small, weight=500, lines=1, leading=1.3) |> ignore
+              })
+              mono(row, fn() { clock_text(at.get()) }, 12.0, color=fn() { ink_2 }) |> ignore
+            })
+            mid.box(fn(track : view::View) {
+              track.width_share(1.0).height(Some(3.0)).radius(1.5).ground(0xFFFFFF33L)
+              track.box(fn(fill : view::View) {
+                fill.height(Some(3.0)).radius(1.5).ground(ink).width_share(fn() { at.get() / track_s })
+              })
+            })
+          })
+          site.anchor(
+            "ctl:play",
+            lg::liquid_button_node(
+              bar,
+              fn() { if playing.get() { if site.zh.get() { "暂停" } else { "Pause" } } else if site.zh.get() { "播放" } else { "Play" } },
+              fn() { playing.toggle() },
+              flat=true,
+              ghost=true,
+              height=32.0,
+              pad_x=8.0,
+              content=fn(ic : view::View) {
+                ic.width(Some(16.0)).height(Some(16.0)).points(false)
+                ic.shapes(fn() { play_shapes(playing.get(), 16.0, ink) })
+              },
+            ),
+          )
+        },
+        height=44.0,
+        pad=6.0,
+        label=site.tr("Now playing", "正在播放"),
+      ) |> ignore
+    })
+  })
+}
+
+///|
+/// `s` seconds as minutes and seconds ("1:24").
+pub fn clock_text(s : Double) -> String {
+  let t = s.to_int()
+  let m = t / 60
+  let r = t % 60
+  m.to_string() + ":" + (if r < 10 { "0" } else { "" }) + r.to_string()
+}
+
+///|
+/// The play button's face, `size` points square: two bars while it plays (press to pause), a triangle while not.
+pub fn play_shapes(playing : Bool, size : Double, color : Int64) -> Array[paint::Shape] {
+  let k = size / 16.0
+  if playing {
+    [
+      paint::shape_of([([3.5 * k, 2.5 * k, 6.5 * k, 2.5 * k, 6.5 * k, 13.5 * k, 3.5 * k, 13.5 * k], true)], fill=color),
+      paint::shape_of([([9.5 * k, 2.5 * k, 12.5 * k, 2.5 * k, 12.5 * k, 13.5 * k, 9.5 * k, 13.5 * k], true)], fill=color),
+    ]
+  } else {
+    [paint::shape_of([([4.0 * k, 2.0 * k, 13.5 * k, 8.0 * k, 4.0 * k, 14.0 * k], true)], fill=color)]
+  }
+}
+
+///|
+/// The menu card: a few files and a real `lg` menu to sort them by; the list follows the choice.
+fn menu_card(site : Site, parent : view::View) -> Unit {
+  let pick = site.menu_pick
+  let open = site.menu_open
+  let files : Array[(String, Int, Int)] = [("Roadmap.md", 3, 12), ("Brand.fig", 1, 4800), ("Invoice.pdf", 2, 220), ("Notes.txt", 4, 2)]
+  let sorts = fn() { if site.zh.get() { ["名称", "修改日期", "大小"] } else { ["Name", "Date modified", "Size"] } }
+  lg::surface_card_node(
+    parent,
+    fn(c : view::View) {
+      lg::card_row_node(
+        c,
+        fn(l : view::View) { card_words(l, site.tr("Files", "文件")) },
+        trailing=fn(t : view::View) {
+          site.anchor(
+            "ctl:menu",
+            lg::liquid_menu_button_node(
+              t,
+              site.root,
+              fn() { open.get() },
+              fn(v : Bool) { open.set(v) },
+              fn() { sorts()[pick.get()] },
+              fn() {
+                let names = sorts()
+                let out : Array[lg::LiquidMenuEntry] = []
+                for i in 0..<names.length() {
+                  let k = i
+                  out.push(lg::LiquidMenuEntry::check(label=names[k], checked=fn() { pick.get() == k }, on_toggle=fn() { pick.set(k) }))
+                }
+                out
+              },
+              menu_label=site.tr("Sort by", "排序方式"),
+              placement=headless::Placement::BelowEnd,
+              chevron=true,
+            ),
+          )
+        },
+      ) |> ignore
+      c.box(fn(list : view::View) {
+        list.width_share(1.0).gap(2.0).padding((0.0, 4.0, 0.0, 8.0))
+        list.pick(
+          fn() { pick.get() },
+          fn(rows : view::View, by : Int) {
+            rows.width_share(1.0).gap(10.0)
+            let order = sorted_files(files, by)
+            for f in order {
+              rows.box(fn(r : view::View) {
+                r.row(true).width_share(1.0).gap(12.0)
+                r.box(fn(n : view::View) {
+                  n.grow(1.0).shrink(1.0).min_width(Some(0.0))
+                  words(n, fn() { f.0 }, t_body, lines=1, leading=1.4, color=fn() { ink }) |> ignore
+                })
+                mono(r, fn() { size_text(f.2) }, t_small, color=fn() { ink_3 }) |> ignore
+              })
+            }
+          },
+          at_once=true,
+        )
+      })
+    },
+    gap=4.0,
+    fill_by=fn() { raised },
+    border_by=fn() { 0xFFFFFF1AL },
+    label=site.tr("Files", "文件"),
+  ) |> ignore
+}
+
+///|
+/// The files in the order `by` says: 0 by name, 1 by when changed (the newest first), 2 by size (the largest first).
+pub fn sorted_files(files : Array[(String, Int, Int)], by : Int) -> Array[(String, Int, Int)] {
+  let out : Array[(String, Int, Int)] = []
+  for f in files {
+    out.push(f)
+  }
+  // (a few rows: an insertion sort)
+  let before = fn(a : (String, Int, Int), b : (String, Int, Int)) -> Bool {
+    if by == 0 { a.0 < b.0 } else if by == 1 { a.1 < b.1 } else { a.2 > b.2 }
+  }
+  for i in 1..<out.length() {
+    let mut j = i
+    while j > 0 && before(out[j], out[j - 1]) {
+      let t = out[j]
+      out[j] = out[j - 1]
+      out[j - 1] = t
+      j = j - 1
+    }
+  }
+  out
+}
+
+///|
+/// A size in kilobytes as it reads ("4.8 MB", "220 KB").
+pub fn size_text(kb : Int) -> String {
+  if kb >= 1000 { (kb / 1000).to_string() + "." + ((kb % 1000) / 100).to_string() + " MB" } else { kb.to_string() + " KB" }
+}
+
+// ── 3.3 One write redraws one node ─────────────────────────────────────────────────────────────────────────────
+
+// The signal part's grid: 12 nodes across, 6 down.
+pub let grid_cols : Int = 12
+pub let grid_rows : Int = 6
+
+///|
+/// One write redraws one node: a slider, and two grids of 72 nodes: Invar's, where only the node that reads the
+/// slider lights (in the accent) as it is dragged, and a whole-tree redraw's, which lights all of them. Beside each
+/// the number of nodes it drew again for the last write, in figures.
+fn signal_part(site : Site, parent : view::View) -> Unit {
+  let reduce = site.cfg.reduce_motion
+  let level = site.level
+  dark_part(
+    site,
+    parent,
+    "signals",
+    site.tr("One write redraws one node.", "一次写入只重画一个节点。"),
+    site.tr("Signals track exactly what reads them, so a change never walks the whole tree.", "信号精确记住谁读了它，所以一次改动从不遍历整棵树。"),
+    fn(r : view::View) {
+      r.box(fn(panel : view::View) {
+        panel.width_share(1.0).max_width(Some(420.0)).radius(16.0).ground(raised).edge((0.5, 0xFFFFFF1AL)).padding((20.0, 20.0, 20.0, 24.0)).gap(20.0)
+        site.anchor("panel:signals", panel)
+        // (how lit the whole-tree grid is: all of it at each write, fading out after; none where motion is reduced)
+        let sweep = motion::Eased::new(0.0)
+        panel.reacts(fn() { site.writes.get() }, fn(_n : Int) {
+          if reduce() {
+            sweep.put(0.0)
+          } else {
+            sweep.put(1.0)
+            sweep.go(panel, 0.0, 400.0, ease=ui::Ease::Out)
+          }
+        }, at_start=false)
+        let wrote = fn(v : Double) { site.write_level(v) }
+        panel.box(fn(s : view::View) {
+          s.width_share(1.0)
+          site.anchor("ctl:level", lg::liquid_slider_node(s, fn() { level.get() }, wrote, site.tr("Value", "数值"), least=0.0, most=1.0))
+        })
+        grid_row(panel, fn() { "Invar" }, fn() { site.redrawn_one.get() }, fn(g : view::View) {
+          g.shapes(fn() { grid_shapes(lit_node(level.get()), accent, 0.0) })
+        })
+        grid_row(panel, site.tr("Whole-tree redraw", "整树重画"), fn() { site.redrawn_all.get() }, fn(g : view::View) {
+          let swept = shown_by(sweep, g)
+          g.shapes(fn() { grid_shapes(-1, ink_3, swept()) })
+        })
+      })
+    },
+  )
+}
+
+///|
+/// The slider's value written as `v`: one node of Invar's grid lit, the whole of the other swept (it fades after), the
+/// counts said again.
+pub fn Site::write_level(self : Site, v : Double) -> Unit {
+  self.level.set(v)
+  self.redrawn_one.set(1)
+  self.redrawn_all.set(grid_cols * grid_rows)
+  self.writes.set(self.writes.untracked() + 1)
+}
+
+///|
+/// The Invar grid's node that reads the slider at `v` (0..1).
+pub fn lit_node(v : Double) -> Int {
+  let n = grid_cols * grid_rows
+  let i = (v * (n - 1).to_double()).round().to_int()
+  if i < 0 { 0 } else if i >= n { n - 1 } else { i }
+}
+
+///|
+/// A grid's head (its name, and how many nodes it drew again, in figures) over the grid, one node of shapes.
+fn grid_row(parent : view::View, name : () -> String, count : () -> Int, grid : (view::View) -> Unit) -> Unit {
+  parent.box(fn(b : view::View) {
+    b.width_share(1.0).gap(10.0)
+    b.box(fn(h : view::View) {
+      h.row(true).width_share(1.0).lines_up(Some(view::Along::Middle))
+      h.box(fn(n : view::View) {
+        n.grow(1.0)
+        words(n, name, t_body, lines=1, leading=1.4, color=fn() { ink_2 }) |> ignore
+      })
+      mono(h, fn() { count().to_string() }, t_body, color=fn() { ink }) |> ignore
+    })
+    b.box(fn(g : view::View) {
+      g.width(Some(grid_w)).height(Some(grid_h)).points(false)
+      grid(g)
+    })
+  })
+}
+
+// A grid node's side and the room between nodes.
+let dot : Double = 12.0
+let dot_gap : Double = 20.0
+let grid_w : Double = 12.0 * 12.0 + 11.0 * 20.0
+let grid_h : Double = 6.0 * 12.0 + 5.0 * 20.0
+
+///|
+/// A grid's 72 round nodes: node `lit` in `lit_color` (none at -1), the others faint, all of them toward `lit_color`
+/// by `all` (0..1).
+pub fn grid_shapes(lit : Int, lit_color : Int64, all : Double) -> Array[paint::Shape] {
+  let faint = 0xFFFFFF1AL
+  let out : Array[paint::Shape] = []
+  for i in 0..<(grid_cols * grid_rows) {
+    let cx = (i % grid_cols).to_double() * (dot + dot_gap) + dot / 2.0
+    let cy = (i / grid_cols).to_double() * (dot + dot_gap) + dot / 2.0
+    let pts : Array[Double] = []
+    for k in 0..<16 {
+      let a = k.to_double() * 6.283185307179586 / 16.0
+      pts.push(cx + dot / 2.0 * a.cos())
+      pts.push(cy + dot / 2.0 * a.sin())
+    }
+    let c = if i == lit { lit_color } else { mix(faint, lit_color, all) }
+    out.push(paint::shape_of([(pts, true)], fill=c))
+  }
+  out
+}

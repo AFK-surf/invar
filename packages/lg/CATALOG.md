@@ -206,7 +206,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ## 四、菜单、选择、表单与反馈（Menus, Controls, Inputs & Feedback）
 
-- **菜单与选择**：`liquid_menu_node`、`liquid_menu_button_node`、`liquid_menu_panel_node`、`liquid_select_node`、`liquid_segmented_node` / `<lg::Segmented>`、`liquid_swatch_grid_node`、`liquid_color_picker_node`
+- **菜单与选择**：`liquid_menu_node`、`liquid_menu_button_node`（`chevron=true` 在文字后加选择器的下拉箭头）、`liquid_menu_panel_node`、`liquid_select_node`、`liquid_segmented_node` / `<lg::Segmented>`、`liquid_swatch_grid_node`、`liquid_color_picker_node`
 - **表单与控件**：`liquid_text_field_node` / `<lg::TextField>`（`flat=true` 与悬浮玻璃态一律 `16pt` 全胶囊（R1），与 Button / SearchBar / Segmented 一致；`radius?` 可覆盖；行盒固定 `13.5 × 1.4`，各宿主一致垂直居中）、`liquid_search_bar_node` / `<lg::SearchBar>`、`liquid_toggle_node` / `<lg::Toggle>`、`liquid_slider_node` / `<lg::Slider>`、`liquid_checkbox_node` / `<lg::Checkbox>`、`liquid_radio_group_node`、`liquid_stepper_node` / `<lg::Stepper>`、`liquid_chip_node` / `<lg::Chip>`
 - **反馈**：`liquid_toast_node` / `<lg::Toast>`、`liquid_badge_node` / `<lg::Badge>`、`liquid_count_badge_node` / `<lg::CountBadge>`、`liquid_progress_bar_node` / `<lg::ProgressBar>`、`liquid_progress_ring_node` / `<lg::ProgressRing>`
 
@@ -214,7 +214,8 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ## 五、光学物理原语与动效控制器（Optical Physics & Motion）
 
-- `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`dark_ctx` / `provide_dark` / `provide_dark_by` / `theme_node` / `<lg::Theme>`（同时传 `dark` 与 `dark_by` 时 `dark_by` 优先；都省略则重置回全局 `set_dark`）/ `is_dark_in` / `colors_in` / `colors_for` / `surface_in` / `surface_for` / `set_dark` / `is_dark` / `set_accent` / `accent_override_now` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
+- `liquid_drop_node` / `liquid_drop_glass`：独立透明玻璃块（官网首屏的玻璃砖）：`side()` / `radius()` 随信号变化，圆形透镜到圆角方块连续过渡；画在它之前的内容（如 logo）从平面原样透出，只有厚边折射与色散；参数 `rim_light`（顶边高光）、`lip`（内沿唇边）、`shadow`（砖下淡投影）、`veil`、`refraction`。默认值避开渲染器两个行为：tint alpha 为 0 时不折射（`veil` 最小 0.02），blur 小于 0.1 时宿主强制 1.2pt 模糊（固定 0.1）。
+- - `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`dark_ctx` / `provide_dark` / `provide_dark_by` / `theme_node` / `<lg::Theme>`（同时传 `dark` 与 `dark_by` 时 `dark_by` 优先；都省略则重置回全局 `set_dark`）/ `is_dark_in` / `colors_in` / `colors_for` / `surface_in` / `surface_for` / `set_dark` / `is_dark` / `set_accent` / `accent_override_now` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
 
 ---
 

@@ -1,0 +1,245 @@
+// The first screen, its one moving thing: a drop of Liquid Glass condenses over a quiet field of light and spreads
+// into a tile over the mark (`lg::liquid_drop_node`), once, in the first 1.2 s; then the title, the lede and the
+// way in under it, and one quiet line at its foot. The field moves only as the pointer leans it a few points.
+
+import "headless"
+import "lg"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// The hero's height in `root`'s window: the whole window, never less than its words need.
+pub fn hero_h(root : view::View) -> Double {
+  let h = root.window_h()
+  let least = if wide(root) { 640.0 } else { 600.0 }
+  if h < least { least } else { h }
+}
+
+///|
+/// The drop's side once it has spread into a tile.
+pub fn drop_side(root : view::View) -> Double {
+  if wide(root) { 168.0 } else { 120.0 }
+}
+
+///|
+/// The tile's corners at side `s` (an app icon's share of its side).
+pub fn tile_radius(s : Double) -> Double {
+  s * 0.235
+}
+
+// How much of the tile's side the mark under it takes: its four tips reach into the glass's thick edge, which pulls
+// them out toward its rim (what shows it is glass, with the light behind it bent there).
+pub let mark_share : Double = 0.68
+
+// The drop's spring as it spreads: Apple's response 0.42 s, a light bounce.
+let spread_spring : motion::Spec = motion::spring(ratio=0.8, stiffness=260.0, threshold=0.001)
+
+///|
+/// The drop as it condenses: `drop` 0..1 (a bead growing round), `spread` 0..1 (round to a tile, a little past 1 as
+/// it bounces). Its side and corners at those, for a tile `side` points across.
+pub fn drop_shape(drop : Double, spread : Double, side : Double) -> (Double, Double) {
+  let d = if drop < 0.0 { 0.0 } else if drop > 1.0 { 1.0 } else { drop }
+  let s = if spread < 0.0 { 0.0 } else { spread }
+  // (round while it gathers, its corners squaring only in the last two thirds of its spread)
+  let k = smoothstep(0.35, 1.0, s)
+  let w = side * (0.56 * d + 0.44 * s)
+  let round = w / 2.0
+  let r = round + (tile_radius(w) - round) * k
+  (w, r)
+}
+
+///|
+/// The hero: the field of light, the drop, the words and the way in, centered; its foot line.
+pub fn hero(site : Site, parent : view::View) -> Unit {
+  let root = site.root
+  let reduce = site.cfg.reduce_motion
+  parent.box(fn(st : view::View) {
+    st.width_share(1.0).height(fn() { Some(hero_h(root)) }).clips(true).ground(ground)
+    site.anchor("hero", st)
+    lg::provide_dark_by(st, fn() { Some(true) })
+    let drop = motion::Eased::new(0.0)
+    let spread = motion::Eased::new(0.0)
+    // (straight to the end: motion reduced, a press, the page scrolled)
+    let settle = fn() {
+      if drop.target() < 1.0 || spread.target() < 1.0 || drop.shown(st) < 1.0 {
+        drop.put(1.0)
+        spread.put(1.0)
+      }
+    }
+    if signals::untracked(reduce) {
+      drop.put(1.0)
+      spread.put(1.0)
+    } else {
+      st.at_moment(st.cause_at() + 120.0, fn() {
+        if reduce() {
+          settle()
+          return
+        }
+        // (a round lens gathers for 460 ms, then spreads into the tile on a spring, at rest by about 1.15 s)
+        drop.go(st, 1.0, 460.0, ease=ui::Ease::Out)
+        spread.go_by(st, 1.0, spread_spring.delayed(420.0))
+      }) |> ignore
+    }
+    st.reacts(fn() { reduce() }, fn(r : Bool) { if r { settle() } }, at_start=false)
+    let scrolled = fn() { site.scroll.drawn(root.tree) > 4.0 }
+    st.reacts(fn() { scrolled() }, fn(away : Bool) { if away { settle() } }, at_start=false)
+    // where the drop's middle is on the hero (0..1), for the light's band
+    let drop_at = signals::signal((0.5, 0.38))
+    field(site, st, drop_at, settle)
+    st.box(fn(mid : view::View) {
+      mid.over(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).points(false).padding(fn() {
+        // (a phone's group stands a little above the middle: more room under it than over it)
+        let g = gutter(root)
+        (g, bar_h, g, if wide(root) { 56.0 } else { 140.0 })
+      })
+      mid.box(fn(holder : view::View) {
+        let s = fn() { drop_side(root) }
+        holder.width(fn() { Some(s()) }).height(fn() { Some(s()) }).shrink(0.0).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+        holder.on_layout(fn(x : Double, y : Double, w : Double, h : Double) {
+          let (sx, sy, sw, sh) = st.laid_window_now()
+          if sw > 0.0 && sh > 0.0 {
+            let at = ((x + w / 2.0 - sx) / sw, (y + h / 2.0 - sy) / sh)
+            if at != drop_at.untracked() {
+              drop_at.set(at)
+            }
+          }
+        }) |> ignore
+        let shape = fn() { drop_shape(drop.shown(holder), spread.shown(holder), s()) }
+        // the mark, in the scene under the glass (glass-icon-reveal's way): the glass condenses over it, its flat
+        // middle shows it as it is, its thick edge bends the light behind it
+        holder.box(fn(under : view::View) {
+          under.over(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).points(false)
+          under.box(fn(m : view::View) {
+            let ms = fn() { s() * mark_share }
+            m.width(fn() { Some(ms()) }).height(fn() { Some(ms()) }).shrink(0.0).points(false)
+            m.shapes(fn() { mark_shapes(ms(), mark_ink) })
+          })
+        })
+        holder.box(fn(over : view::View) {
+          over.over(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+          let drop_node = lg::liquid_drop_node(
+            over,
+            fn() { shape().0 },
+            fn() { shape().1 },
+            site.tr("The Invar mark under a tile of Liquid Glass", "液态玻璃方块下的 Invar 标志"),
+          )
+          // (a press on it settles it at once)
+          drop_node.on_press(fn() { settle() }) |> ignore
+          site.anchor("drop", drop_node)
+        })
+      })
+      space(mid, fn() { if wide(root) { 40.0 } else { 32.0 } })
+      mid.box(fn(t : view::View) {
+        t.width_share(1.0).max_width(Some(760.0))
+        site.anchor(
+          "title",
+          words(
+            t,
+            site.tr("The UI framework that draws every pixel itself.", "每一个像素都自己画的 UI 框架。"),
+            t_title,
+            size_by=fn() { if wide(root) { t_title } else { t_title_phone } },
+            weight=500,
+            tracking=-0.02,
+            leading=1.12,
+            centered=true,
+          ),
+        )
+      })
+      space(mid, fn() { 20.0 })
+      mid.box(fn(l : view::View) {
+        l.width_share(1.0).max_width(fn() { Some(if wide(root) { 620.0 } else { 320.0 }) })
+        let long = site.tr(
+          "Fine-grained signals, Liquid Glass and pixel-tested layouts, native on macOS, iOS, Android, Linux, Windows and the web. This page is an Invar app.",
+          "细粒度信号、液态玻璃与像素级测试过的布局，在 macOS、iOS、Android、Linux、Windows 和网页上原生运行。这一页本身就是一个 Invar 应用。",
+        )
+        // (a phone's shorter line: three lines at 320 points)
+        let short = site.tr(
+          "Signals, Liquid Glass and pixel-tested layouts, native on six platforms. This page is an Invar app.",
+          "细粒度信号、液态玻璃、像素级测试，六个平台原生运行。这一页就是 Invar 应用。",
+        )
+        words(
+          l,
+          fn() { if wide(root) { long() } else { short() } },
+          t_lede,
+          color=fn() { ink_2 },
+          leading=1.5,
+          centered=true,
+        ) |> ignore
+      })
+      space(mid, fn() { 32.0 })
+      mid.box(fn(ctas : view::View) {
+        ctas.row(true).gap(20.0).lines_up(Some(view::Along::Middle))
+        site.anchor("cta:start", solid_button(ctas, site.tr("Get started", "开始使用"), fn() { site.go_to("start") }))
+        site.anchor("cta:github", text_link(ctas, fn() { "GitHub ↗" }, fn() { site.open("https://github.com/AFK-surf/invar") }))
+      })
+    })
+    // the foot line
+    st.box(fn(foot : view::View) {
+      foot.over(true, edges=(Some(0.0), None, Some(0.0), Some(28.0))).lies_along(view::Lies::Middle).row(true).points(false)
+      words(foot, site.tr("Drawn in WebGL2 by Invar.", "由 Invar 用 WebGL2 绘制。"), t_small, color=fn() { ink_3 }, lines=1) |> ignore
+    })
+  })
+}
+
+///|
+/// The light way in: a solid capsule 40 points tall, dark words, a little lighter under the pointer.
+pub fn solid_button(parent : view::View, label : () -> String, press : () -> Unit) -> view::View {
+  headless::button(parent, label, fn(_v : view::View) { press() }, fn(b : view::View, s : headless::Button) {
+    b.row(true).height(Some(40.0)).shrink(0.0).padding((20.0, 0.0, 20.0, 0.0)).radius(20.0).lines_up(Some(view::Along::Middle)).cursor(Some(view::Cursor::Hand))
+    b.ground(fn() { if s.pressed() { 0xDDDDE2FFL } else if b.pointed_in() { 0xFFFFFFFFL } else { ink } })
+    b.edge(fn() { if s.focus_shown() { (2.0, accent) } else { (0.0, 0x00000000L) } })
+    words(b, label, t_body, weight=500, lines=1, color=fn() { paper_ink }) |> ignore
+  })
+}
+
+///|
+/// The field of light behind the drop: one shader drawn into a canvas the size of the hero, again only as its size,
+/// the drop's place or the pointer's lean change (the lean on a spring, a few points); never on a clock of its own.
+/// Off the screen (scrolled away, the tab hidden) it is not drawn at all.
+fn field(site : Site, st : view::View, drop_at : signals::Signal[(Double, Double)], settle : () -> Unit) -> Unit {
+  let reduce = site.cfg.reduce_motion
+  let pass = ui::GpuPass::portable(field_shader)
+  // (a soft field: one pixel a point is enough, and a quarter of the work of two)
+  let canvas = ui::GpuCanvas::new(st, cap=1.0)
+  let seen = on_screen(st)
+  let lean_x = motion::Eased::new(0.0)
+  let lean_y = motion::Eased::new(0.0)
+  let lean = motion::spring(ratio=0.9, stiffness=120.0, threshold=0.01)
+  st.box(fn(img : view::View) { canvas.show_in(img.over(true).points(false)) |> ignore })
+  let draw = fn() -> Bool {
+    guard st.alive() && seen.untracked() else { return false }
+    let (w, h) = st.laid_size()
+    if w < 1.0 || h < 1.0 {
+      return false
+    }
+    let (dx, dy) = drop_at.untracked()
+    site.field_draws.v = site.field_draws.v + 1
+    canvas.draw(pass, w, h, uniforms=[w, h, st.pixel_scale(), drop_side(site.root), lean_x.shown(st), lean_y.shown(st), dx, dy])
+  }
+  let lx = shown_by(lean_x, st)
+  let ly = shown_by(lean_y, st)
+  st.reacts(
+    fn() {
+      let sz = st.laid_size_told().unwrap_or((0.0, 0.0))
+      (sz, drop_at.get(), lx(), ly(), seen.get())
+    },
+    fn(_s) { draw() |> ignore },
+  )
+  st.on_pointer_moved(fn() {
+    if reduce() {
+      return
+    }
+    match st.pointer_here() {
+      Some((x, y)) => {
+        let (w, h) = st.laid_size()
+        if w > 0.0 && h > 0.0 {
+          lean_x.go_by(st, (x / w - 0.5) * 12.0, lean)
+          lean_y.go_by(st, (y / h - 0.5) * 8.0, lean)
+        }
+      }
+      None => ()
+    }
+  }) |> ignore
+}

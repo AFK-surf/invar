@@ -51,7 +51,7 @@ pub fn picture(
   aspect : Double,
   near : () -> Bool,
   radius~ : Double = 0.0,
-  ground~ : Int64 = plate,
+  ground~ : Int64 = 0xFFFFFFFFL,
   fill~ : Bool = false,
 ) -> view::View {
   let media = site.cfg.media
@@ -252,11 +252,10 @@ pub fn clip_reader(url : String) -> (Double, Int, (Bytes, Double, Bool) -> Unit)
 }
 
 ///|
-/// A looping, silent clip `clip` filling `parent`'s width at `aspect`, its corners `radius`, on a dark `ground`: its
-/// `poster()` shown till the player has its first frame, and instead of it where motion is reduced (no clip fetched
-/// then); fetched once `near()`, playing while on the screen and paused off it. Once the player shows, the poster is
-/// taken away, so the hole's antialiased corners and half-point edges blend with `ground` alone, never a light poster
-/// edge or a light ground.
+/// A looping, silent clip `clip` filling `parent`'s width at `aspect`, its corners `radius`, on `ground` (its frame's
+/// own colour, so nothing else shows at the corners the player's hole cuts): its `poster()` shown till the player has
+/// its first frame and taken down once it has, and instead of it where motion is reduced (no clip fetched then);
+/// fetched once `near()`, playing while on the screen and paused off it.
 pub fn clip(
   site : Site,
   parent : view::View,
@@ -265,11 +264,13 @@ pub fn clip(
   aspect : Double,
   near : () -> Bool,
   radius~ : Double = 0.0,
-  ground~ : Int64 = wall,
+  ground~ : Int64 = 0xFFFFFFFFL,
   fill~ : Bool = false,
 ) -> view::View {
   let reduce_motion = site.cfg.reduce_motion
   let media = site.cfg.media
+  // (whether the player has its first frame: the poster under it is taken down from then on)
+  let ready = signals::signal(false)
   parent.box(fn(holder : view::View) {
     holder.width_share(1.0).radius(radius).clips(true).ground(ground)
     if fill {
@@ -278,25 +279,19 @@ pub fn clip(
       holder.aspect(aspect)
     }
     let seen = on_screen(holder)
-    // (whether the player has its first frame and its hole is cut: the poster goes then, and comes back as the
-    // player goes, fails or motion is reduced)
-    let ready = signals::signal(false)
+    // the poster under it all (the player's first frame covers it once it has one)
+    holder.show(fn() { !ready.get() }, fn(under : view::View) {
+      under.over(true)
+      // (square: the holder's clip alone rounds it)
+      picture(site, under, poster, aspect, near, ground=ground, fill=true) |> ignore
+    }, at_once=true)
     let playing = fn() { near() && !reduce_motion() }
+    // (the player gone, motion reduced: the poster back)
     holder.reacts(playing, fn(on : Bool) {
       if !on && ready.get() {
         ready.set(false)
       }
     }, at_start=false)
-    // the poster under it all, till the player's first frame takes its place
-    holder.show(
-      fn() { !ready.get() },
-      fn(under : view::View) {
-        under.over(true)
-        // (square: the holder's clip alone rounds it)
-        picture(site, under, poster, aspect, near, ground=ground, fill=true) |> ignore
-      },
-      at_once=true,
-    )
     holder.show(
       playing,
       fn(live : view::View) {
