@@ -8715,12 +8715,23 @@ int main(int argc, char **argv) {
       CHECK(w0.firstResponder == v0);
       for (int reverse = 0; reverse <= 1; reverse++) {
         NSEventModifierFlags flags = NSEventModifierFlagCommand | (reverse ? NSEventModifierFlagShift : 0);
-        NSString *key = reverse ? @"~" : @"`";
-        NSEvent *cycle = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
-                                         timestamp:1.69 windowNumber:w0.windowNumber context:nil characters:key
-                       charactersIgnoringModifiers:key isARepeat:NO keyCode:50];
-        CHECK(![v0 performKeyEquivalent:cycle]);
+        for (NSString *key in (reverse ? @[ @"~", @">" ] : @[ @"`", @"<" ])) {
+          NSEvent *cycle = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
+                                           timestamp:1.69 windowNumber:w0.windowNumber context:nil characters:key
+                         charactersIgnoringModifiers:key isARepeat:NO keyCode:50];
+          for (int mode = 0; mode <= 2; mode++) {
+            v0.keyCatching = mode;
+            v0.imeActive = mode != 0;
+            int32_t before = mb_host_non_mod_key_down_seq();
+            CHECK([v0 performKeyEquivalent:cycle] == (mode == 2));
+            CHECK(mb_host_non_mod_key_down_seq() == before + 1);
+          }
+          mb_non_mod_keys_up(&s0->physNonModKeys, cycle.keyCode);
+          (void)mac_held_take(s0, cycle.keyCode);
+        }
       }
+      v0.keyCatching = 0;
+      v0.imeActive = NO;
 
       NSEvent *e_app_cmd_k_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                                  location:NSZeroPoint
