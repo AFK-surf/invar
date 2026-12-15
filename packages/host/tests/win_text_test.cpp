@@ -30,8 +30,16 @@
 //    (detached_local_keys); the pool's room, a text past a page keyed on its own (detached_pool_room); short-lived
 //    threads at once against this one shaping, drawing, changing faces and sweeping: no key torn, every thread's
 //    tables let go of as it ends (detached_stress).
+// 12. A cluster that is one glyph drawn from it alone (draw_solo: DirectWrite's alpha texture, no Direct2D or WIC):
+//    the hinted small path Direct2D's own picture to the byte; the 4x fine path the same outline at the same place
+//    with finer edges (DirectWrite's 17 levels a fine pixel, Direct2D 1.0's software target 5: parity_fine_same) at
+//    100%-200%, Regular, Medium (grown), Bold, text tuning and a title's size; every cold glyph found one glyph; its measures and glyph kept by key for every thread and phase in its
+//    epoch alone, drawn again with no layout; a phase a thread at normal priority draws waited for within the frame's
+//    share rather than drawn again (memo_and_wait); each stage of 1000 cold Han timed before and after, threads scaled,
+//    and a page's first frame end to end (bench_cold_cjk_buckets).
 // The threads ahead are not started (MB_WIN_AHEAD_NO_THREADS): the queues are read and drained here.
 #define MB_WIN_AHEAD_NO_THREADS 1
+#define MB_WIN_TEXT_TEST 1
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -205,15 +213,45 @@ static void ref_fine_downsample_grow(const uint8_t *src, UINT stride, int pw, in
   free(g);
 }
 
+// The cover of a locked bitmap's green (black on white) as DirectWrite's own (a byte a fine pixel, 255 less it), and
+// the box any is in (fine pixels, end exclusive; empty where none).
+static uint8_t *a8_of_green(const uint8_t *src, UINT stride, int fw, int fh, int box[4]) {
+  uint8_t *a8 = (uint8_t *)malloc((size_t)fw * fh);
+  box[0] = fw, box[1] = fh, box[2] = 0, box[3] = 0;
+  for (int y = 0; y < fh; y++) {
+    for (int x = 0; x < fw; x++) {
+      uint8_t a = (uint8_t)(255 - src[(size_t)y * stride + (size_t)x * 4 + 1]);
+      a8[(size_t)y * fw + x] = a;
+      if (a) {
+        if (x < box[0]) box[0] = x;
+        if (y < box[1]) box[1] = y;
+        if (x + 1 > box[2]) box[2] = x + 1;
+        if (y + 1 > box[3]) box[3] = y + 1;
+      }
+    }
+  }
+  if (box[2] <= box[0]) box[0] = box[1] = box[2] = box[3] = 0;
+  return a8;
+}
+
 static void check_fine_grow_pair(const uint8_t *src, UINT stride, int pw, int ph, double grow) {
   size_t out_bytes = (size_t)pw * (size_t)ph * 4;
   uint8_t *got = (uint8_t *)calloc(out_bytes, 1);
   uint8_t *want = (uint8_t *)calloc(out_bytes, 1);
+  uint8_t *got_a8 = (uint8_t *)calloc(out_bytes, 1);
   fine_downsample_grow(src, stride, pw, ph, grow, got);
   ref_fine_downsample_grow(src, stride, pw, ph, grow, want);
   CHECK(memcmp(got, want, out_bytes) == 0);
+  // DirectWrite's own cover (draw_fine_solo), worked out only round where any is: the same bytes
+  int box[4];
+  uint8_t *a8 = a8_of_green(src, stride, pw * FINE, ph * FINE, box);
+  memset(got_a8, 0xAB, out_bytes);
+  fine_downsample_grow_a8(a8, pw, ph, grow, got_a8, box[0], box[2], box[1], box[3]);
+  CHECK(memcmp(got_a8, want, out_bytes) == 0);
+  free(a8);
   free(got);
   free(want);
+  free(got_a8);
 }
 
 static void test_fine_downsample_grow_bit_exact(void) {
@@ -409,6 +447,21 @@ static void bench_fine_downsample_grow(void) {
   double us_new = (t2.QuadPart - t1.QuadPart) * 1e6 / f.QuadPart / N;
   printf("win_text: fine_downsample_grow 48x40 px: old %.1f us (float buffer %zu KB), new %.1f us (no buffer), x%.2f\n",
          us_old, cap * sizeof(float) / 1024, us_new, us_old / us_new);
+  // from DirectWrite's own cover (draw_fine_solo: a byte a fine pixel, only round where any is)
+  int box[4];
+  uint8_t *a8 = a8_of_green(src, stride, fw, fh, box);
+  uint8_t *out_a8 = (uint8_t *)malloc((size_t)pw * ph * 4);
+  fine_downsample_grow_a8(a8, pw, ph, 0.3, out_a8, box[0], box[2], box[1], box[3]);
+  CHECK(memcmp(out_a8, out_old, (size_t)pw * ph * 4) == 0);
+  LARGE_INTEGER t3;
+  QueryPerformanceCounter(&t2);
+  for (int i = 0; i < N; i++) fine_downsample_grow_a8(a8, pw, ph, 0.3, out_a8, box[0], box[2], box[1], box[3]);
+  QueryPerformanceCounter(&t3);
+  double us_a8 = (t3.QuadPart - t2.QuadPart) * 1e6 / f.QuadPart / N;
+  printf("win_text: fine_downsample_grow_a8 48x40 px (DirectWrite cover): %.1f us, x%.2f against the bitmap's\n", us_a8,
+         us_new / us_a8);
+  free(a8);
+  free(out_a8);
   free(buf);
   free(src);
   free(out_new);
@@ -595,6 +648,7 @@ static void target_release_test(Target *t) {
   if (t->fine_black) t->fine_black->Release();
   if (t->fine_rt) t->fine_rt->Release();
   if (t->fine_bitmap) t->fine_bitmap->Release();
+  target_scratch_free(t);
   *t = {};
 }
 
@@ -1438,6 +1492,13 @@ static void test_measure_bounds_reorder_and_nogrow_parity(void) {
     fine_downsample_nogrow(src, stride, pw, ph, got);
     ref_fine_downsample_nogrow_old(src, stride, pw, ph, want);
     CHECK(memcmp(got, want, (size_t)pw * ph * 4) == 0);
+    // (from DirectWrite's own cover, 255 less the green: the same bytes)
+    int box[4];
+    uint8_t *a8 = a8_of_green(src, stride, fw, fh, box);
+    memset(got, 0, (size_t)pw * ph * 4);
+    fine_downsample_nogrow_a8(a8, pw, ph, got);
+    CHECK(memcmp(got, want, (size_t)pw * ph * 4) == 0);
+    free(a8);
     free(src);
     free(got);
     free(want);
@@ -1920,6 +1981,968 @@ static void test_perf70_ab_bench(void) {
       m1m_b, m1m_o, m1m_o - m1m_b, (m1m_o - m1m_b) * 100.0 / m1m_b, b1m_base_hits, b1m_opt_hits, V * PAIRS,
       b1m_base_off, b1m_opt_off, b1m_base_skip, b1m_opt_skip,
       m2_b, m2_o, m2_o - m2_b, (m2_o - m2_b) * 100.0 / m2_b, b2_opt_hits, M * PAIRS, b2_opt_skip);
+  fflush(stdout);
+}
+
+// ---- cold CJK glyphs, the way before (text_legacy: Direct2D's software target, no glyph kept) and drawn from the glyph
+// alone (draw_solo): each stage timed, the pictures compared, threads scaled, and the frames' thread's whole time for
+// 1000 glyphs asked ahead as a page's first frame asks them (bench_cold_cjk_buckets) ----
+
+static double qpc_us(LARGE_INTEGER a, LARGE_INTEGER b, LARGE_INTEGER f) {
+  return (double)(b.QuadPart - a.QuadPart) * 1e6 / (double)f.QuadPart;
+}
+
+struct Bucket {
+  double *v;
+  int n;
+};
+
+static void bucket_init(Bucket *b, int cap) {
+  b->v = (double *)calloc((size_t)cap, sizeof(double));
+  b->n = 0;
+}
+
+static void bucket_add(Bucket *b, double us) { b->v[b->n++] = us; }
+
+// p50 / p95 / mean / total of a bucket (sorted in place)
+static void bucket_print(const char *name, Bucket *b) {
+  if (b->n == 0) {
+    printf("    %-22s n=0\n", name);
+    return;
+  }
+  qsort(b->v, (size_t)b->n, sizeof(double), cmp_double);
+  double sum = 0;
+  for (int i = 0; i < b->n; i++) sum += b->v[i];
+  int p95 = (b->n * 95) / 100;
+  if (p95 >= b->n) p95 = b->n - 1;
+  printf("    %-22s n=%4d p50=%7.1fus p95=%7.1fus mean=%7.1fus total=%8.2fms\n", name, b->n, b->v[b->n / 2], b->v[p95],
+         sum / b->n, sum / 1000.0);
+}
+
+static void bucket_free(Bucket *b) {
+  free(b->v);
+  b->v = NULL;
+  b->n = 0;
+}
+
+// The cold set: 1000 Han (a step of 13 from U+4E00) and 88 ASCII marks and letters, each its own key.
+#define COLD_HAN 1000
+#define COLD_ASCII 88
+#define COLD_N (COLD_HAN + COLD_ASCII)
+static WCHAR cold_char(int i) { return i < COLD_HAN ? (WCHAR)(0x4E00 + i * 13) : (WCHAR)(L'!' + (i - COLD_HAN)); }
+// (the `i`th of `n` of the set: the whole set in order; fewer, its first Han and its last 32 ASCII)
+static int cold_pick(int i, int n) { return n >= COLD_N || i < n - 32 ? i : COLD_N - (n - i); }
+
+// Pixel parity of two pictures of a glyph drawn at `sc`, each where its own box puts it (absolute pixels: a picture
+// trimmed one pixel apart for an edge's 0 against 1 is still the same glyph): the most any channel differs, how many
+// pixels differ at all and by more than 1, of how many; and the glyphs one drew and the other did not.
+struct Parity {
+  int maxdiff;
+  long diff0, diff1, px;
+  int geom;
+  // the levels apart summed (cover), each side's ink summed, the pairs compared, their ink centres apart summed (pixels,
+  // b less a), the most their boxes' edges are apart (pixels), and the most cover either has where the other's box is not
+  long long abs_sum, ink_a, ink_b;
+  long pairs;
+  double cdx_abs, cdy_abs;
+  int box_off;
+  int outside_max;
+};
+
+static void parity_add(Parity *p, const Drawn *a, const Drawn *b, double sc) {
+  if (!a->px || !b->px) {
+    if ((a->px != NULL) != (b->px != NULL)) p->geom++;
+    return;
+  }
+  int ax = (int)floor(a->ox * sc + 0.5), ay = (int)floor(a->oy * sc + 0.5);
+  int bx = (int)floor(b->ox * sc + 0.5), by = (int)floor(b->oy * sc + 0.5);
+  int x0 = ax < bx ? ax : bx, y0 = ay < by ? ay : by;
+  int x1 = ax + a->pw > bx + b->pw ? ax + a->pw : bx + b->pw;
+  int y1 = ay + a->ph > by + b->ph ? ay + a->ph : by + b->ph;
+  int edges[4] = {ax - bx, ay - by, (ax + a->pw) - (bx + b->pw), (ay + a->ph) - (by + b->ph)};
+  for (int e = 0; e < 4; e++) {
+    int d = edges[e] < 0 ? -edges[e] : edges[e];
+    if (d > p->box_off) p->box_off = d;
+  }
+  double sa = 0, sb = 0, xa = 0, ya = 0, xb = 0, yb = 0;
+  for (int y = y0; y < y1; y++) {
+    for (int x = x0; x < x1; x++) {
+      bool differs0 = false, differs1 = false;
+      bool in_a = x >= ax && x < ax + a->pw && y >= ay && y < ay + a->ph;
+      bool in_b = x >= bx && x < bx + b->pw && y >= by && y < by + b->ph;
+      for (int c = 0; c < 4; c++) {
+        int va = 0, vb = 0;
+        if (in_a) va = a->px[((size_t)(y - ay) * a->pw + (x - ax)) * 4 + c];
+        if (in_b) vb = b->px[((size_t)(y - by) * b->pw + (x - bx)) * 4 + c];
+        int dd = va > vb ? va - vb : vb - va;
+        if (dd > p->maxdiff) p->maxdiff = dd;
+        if (dd > 0) differs0 = true;
+        if (dd > 1) differs1 = true;
+        if (c == 3) {
+          p->abs_sum += dd;
+          p->ink_a += va;
+          p->ink_b += vb;
+          sa += va, xa += (double)va * x, ya += (double)va * y;
+          sb += vb, xb += (double)vb * x, yb += (double)vb * y;
+          if (!in_a && vb > p->outside_max) p->outside_max = vb;
+          if (!in_b && va > p->outside_max) p->outside_max = va;
+        }
+      }
+      p->px++;
+      if (differs0) p->diff0++;
+      if (differs1) p->diff1++;
+    }
+  }
+  if (sa > 0 && sb > 0) {
+    p->pairs++;
+    p->cdx_abs += fabs(xb / sb - xa / sa);
+    p->cdy_abs += fabs(yb / sb - ya / sa);
+  }
+}
+
+// Whether `p`, DirectWrite's 4x cover against Direct2D's (5 levels a fine pixel against 17), is the same glyph: no picture
+// one has and the other not, edges within a level or two of cover (`most`), within 2.5 levels on average, the same ink
+// within 2%, its centre within a tenth of a pixel, and boxes within a pixel (a faint edge one side keeps and the other
+// trims) where only so little cover lies outside the other's.
+static bool parity_fine_same(const Parity *p, int most) {
+  double mean = p->px ? (double)p->abs_sum / p->px : 0;
+  double ink = p->ink_a ? fabs((double)(p->ink_b - p->ink_a)) / (double)p->ink_a : 0;
+  double cdx = p->pairs ? p->cdx_abs / p->pairs : 0, cdy = p->pairs ? p->cdy_abs / p->pairs : 0;
+  printf("   fine parity: mean |diff| %.3f, ink %+.4f%%, centre |dx| %.4f |dy| %.4f px, box edges within %d px, cover "
+         "outside the other's box %d (most allowed: diff %d)\n",
+         mean, p->ink_a ? (double)(p->ink_b - p->ink_a) * 100.0 / (double)p->ink_a : 0.0, cdx, cdy, p->box_off,
+         p->outside_max, most);
+  return p->geom == 0 && p->maxdiff <= most && mean <= 2.5 && ink <= 0.02 && cdx <= 0.10 && cdy <= 0.10 &&
+         p->box_off <= 1 && p->outside_max <= 32;
+}
+
+// The picture's place for a cluster as draw_cluster works it out.
+static bool cluster_box(const ClusterBounds *cb, double sc, double dx, double *x0, double *y0, int *pw, int *ph) {
+  double base = cb->base;
+  int px0 = (int)floor((cb->x0 + dx) * sc) - 1, px1 = (int)ceil((cb->x1 + dx) * sc) + 1;
+  int py0 = (int)floor((cb->y0 - base) * sc) - 1, py1 = (int)ceil((cb->y1 - base) * sc) + 1;
+  *x0 = px0 / sc;
+  *y0 = base + py0 / sc;
+  *pw = px1 - px0;
+  *ph = py1 - py0;
+  return *pw > 0 && *ph > 0 && *pw <= RT_SIZE && *ph <= RT_SIZE;
+}
+
+// draw_fine's steps apart (the way before for a gray glyph), timed: Direct2D's drawing (BeginDraw .. EndDraw), WIC's
+// lock, the cover averaged back.
+static void legacy_fine_steps(IDWriteTextLayout *l, const ClusterBounds *cb, double sc, double dx, double grow,
+                              Target *t, double *us_d2d, double *us_lock, double *us_down, LARGE_INTEGER f) {
+  *us_d2d = *us_lock = *us_down = 0;
+  double x0, y0;
+  int pw, ph;
+  if (!cluster_box(cb, sc, dx, &x0, &y0, &pw, &ph)) return;
+  int fw = pw * FINE, fh = ph * FINE;
+  LARGE_INTEGER a, b, c, d;
+  QueryPerformanceCounter(&a);
+  if (!fine_ensure(t, sc, fw + 1, fh + 1)) return;
+  ID2D1RenderTarget *rt = t->fine_rt;
+  rt->BeginDraw();
+  rt->PushAxisAlignedClip(D2D1::RectF(0.0f, 0.0f, (FLOAT)((fw + 1) / (sc * FINE)), (FLOAT)((fh + 1) / (sc * FINE))),
+                          D2D1_ANTIALIAS_MODE_ALIASED);
+  rt->Clear(D2D1::ColorF(1, 1, 1, 1));
+  rt->DrawTextLayout(D2D1::Point2F((FLOAT)(-x0 + dx), (FLOAT)-y0), l, t->fine_black, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+  rt->PopAxisAlignedClip();
+  rt->EndDraw();
+  QueryPerformanceCounter(&b);
+  WICRect r = {0, 0, fw, fh};
+  IWICBitmapLock *lock = NULL;
+  if (FAILED(t->fine_bitmap->Lock(&r, WICBitmapLockRead, &lock))) return;
+  UINT stride = 0, bytes = 0;
+  BYTE *src = NULL;
+  lock->GetStride(&stride);
+  lock->GetDataPointer(&bytes, &src);
+  QueryPerformanceCounter(&c);
+  uint8_t *px = (uint8_t *)malloc((size_t)pw * ph * 4);
+  if (px) {
+    if (grow <= 0.0)
+      fine_downsample_nogrow(src, stride, pw, ph, px);
+    else
+      fine_downsample_grow(src, stride, pw, ph, grow, px);
+  }
+  QueryPerformanceCounter(&d);
+  lock->Release();
+  free(px);
+  *us_d2d = qpc_us(a, b, f);
+  *us_lock = qpc_us(b, c, f);
+  *us_down = qpc_us(c, d, f);
+}
+
+// draw_fine_solo's steps apart, timed: DirectWrite's analysis and alpha texture into the cover, the cover averaged back.
+static void solo_fine_steps(const SoloRun *r, const ClusterBounds *cb, double sc, double dx, double grow, Target *t,
+                            double *us_cover, double *us_down, LARGE_INTEGER f) {
+  *us_cover = *us_down = 0;
+  double x0, y0;
+  int pw, ph;
+  if (!cluster_box(cb, sc, dx, &x0, &y0, &pw, &ph)) return;
+  int fw = pw * FINE, fh = ph * FINE;
+  if (!scratch_room(&t->a8, &t->a8_cap, (size_t)fw * fh)) return;
+  LARGE_INTEGER a, b, c;
+  RECT box;
+  QueryPerformanceCounter(&a);
+  bool ok = solo_cover(r, sc * FINE, -x0 + dx, -y0, false, t->a8, fw, fh, t, &box);
+  QueryPerformanceCounter(&b);
+  if (!ok) return;
+  uint8_t *px = (uint8_t *)malloc((size_t)pw * ph * 4);
+  if (px) {
+    if (grow <= 0.0)
+      fine_downsample_nogrow_a8(t->a8, pw, ph, px);
+    else
+      fine_downsample_grow_a8(t->a8, pw, ph, grow, px, box.left, box.right, box.top, box.bottom);
+  }
+  QueryPerformanceCounter(&c);
+  free(px);
+  *us_cover = qpc_us(a, b, f);
+  *us_down = qpc_us(b, c, f);
+}
+
+// One size, weight and scale: the first `n` glyphs of the cold set made, measured and drawn the way before and from the
+// glyph alone, cold, at the phase its line put it at and the next (`all_phases`: all four), each stage timed (`steps`:
+// the raster's own steps apart besides), the pictures compared: their levels (the returned parity), their place and
+// size to the pixel (`geom_off`: how many were not the same); `all_solo` the glyphs found to be one glyph. Fewer than
+// the whole set: its first Han and its last 32 ASCII (cold_pick).
+static Parity cold_config(double size, int weight, double sc, int n, bool steps, bool all_phases, int *all_solo,
+                          int *geom_off, LARGE_INTEGER f) {
+  Parity par = {};
+  *all_solo = 0;
+  *geom_off = 0;
+  Target tl = {}, tn = {};
+  tl.d2d = tn.d2d = d2d;
+  tl.wic = tn.wic = wic;
+  Bucket b_layout, b_measure, b_raster, b_total, n_layout, n_measure, n_raster, n_total, n_warm;
+  Bucket s_d2d, s_lock, s_down, s_cover, s_down_a8;
+  Bucket *all[] = {&b_layout, &b_measure, &b_raster, &b_total, &n_layout, &n_measure, &n_raster,
+                   &n_total,  &n_warm,    &s_d2d,    &s_lock,  &s_down,   &s_cover,   &s_down_a8};
+  for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) bucket_init(all[i], n * SUB_COUNT);
+  bool small_path = !text_tuned() && sc >= 1.25 && size * sc < 15.0;
+  int np = all_phases ? SUB_COUNT : 2;
+  long compared = 0, inked_both = 0;
+  for (int i = 0; i < n; i++) {
+    WCHAR ch[2] = {cold_char(cold_pick(i, n)), 0};
+    // the phases drawn: all four, or the one its line put it at and the next (that one warm, from the kept glyph)
+    int phases[SUB_COUNT];
+    for (int p = 0; p < np; p++) phases[p] = (i + p) & 3;
+    Drawn d_old[SUB_COUNT] = {}, d_new[SUB_COUNT] = {};
+    ClusterBounds cb = {}, cb2 = {};
+    SoloRun solo = {};
+    bool old_ok = false, new_ok = false;
+    // the way before (its layout kept for each phase's picture, as the frames' thread keeps it)
+    auto before = [&]() {
+      LARGE_INTEGER t0, t1, t2, t3 = {};
+      text_legacy = true;
+      QueryPerformanceCounter(&t0);
+      IDWriteTextLayout *l = make_layout(ch, 1, size, weight, 0);
+      QueryPerformanceCounter(&t1);
+      if (!l) return;
+      old_ok = measure_bounds(l, weight, &cb);
+      QueryPerformanceCounter(&t2);
+      for (int p = 0; old_ok && p < np; p++) {
+        LARGE_INTEGER r0, r1;
+        QueryPerformanceCounter(&r0);
+        draw_cluster(l, &cb, sc, sub_dx(phases[p]) / sc, size, weight, &tl, &d_old[p]);
+        QueryPerformanceCounter(&r1);
+        bucket_add(&b_raster, qpc_us(r0, r1, f));
+        if (p == 0) t3 = r1;
+      }
+      if (old_ok) {
+        bucket_add(&b_layout, qpc_us(t0, t1, f));
+        bucket_add(&b_measure, qpc_us(t1, t2, f));
+        bucket_add(&b_total, qpc_us(t0, t3, f));
+      }
+      if (old_ok && steps && !cb.color && !small_path) {
+        double a, b, c;
+        legacy_fine_steps(l, &cb, sc, sub_dx(phases[0]) / sc, grown_fine(&cb, size, weight, sc), &tl, &a, &b, &c, f);
+        bucket_add(&s_d2d, a);
+        bucket_add(&s_lock, b);
+        bucket_add(&s_down, c);
+      }
+      l->Release();
+      text_legacy = false;
+    };
+    // from the glyph alone: its layout made and measured, the glyph found (cold), the layout let go of, then every
+    // phase drawn from the glyph with no layout at all (draw_cluster(NULL, ...): never Direct2D's way unseen)
+    auto after = [&]() {
+      LARGE_INTEGER t0, t1, t2;
+      text_legacy = false;
+      QueryPerformanceCounter(&t0);
+      IDWriteTextLayout *l2 = make_layout(ch, 1, size, weight, 0);
+      QueryPerformanceCounter(&t1);
+      if (!l2) return;
+      new_ok = measure_bounds(l2, weight, &cb2, &solo);
+      QueryPerformanceCounter(&t2);
+      l2->Release();
+      if (!new_ok || !solo.face) return;
+      bucket_add(&n_layout, qpc_us(t0, t1, f));
+      bucket_add(&n_measure, qpc_us(t1, t2, f));
+      for (int p = 0; p < np; p++) {
+        LARGE_INTEGER r0, r1;
+        QueryPerformanceCounter(&r0);
+        bool drawn = draw_cluster(NULL, &cb2, sc, sub_dx(phases[p]) / sc, size, weight, &tn, &d_new[p], &solo);
+        QueryPerformanceCounter(&r1);
+        CHECK(drawn);
+        if (p == 0) {
+          bucket_add(&n_raster, qpc_us(r0, r1, f));
+          bucket_add(&n_total, qpc_us(t0, r1, f));
+        } else {
+          bucket_add(&n_warm, qpc_us(r0, r1, f));
+        }
+      }
+      if (steps && !cb2.color && !small_path) {
+        double a, b;
+        solo_fine_steps(&solo, &cb2, sc, sub_dx(phases[0]) / sc, grown_fine(&cb2, size, weight, sc), &tn, &a, &b, f);
+        bucket_add(&s_cover, a);
+        bucket_add(&s_down_a8, b);
+      }
+    };
+    // (before then after for even glyphs, after then before for odd: neither always the one finding DirectWrite warm)
+    if (i & 1) {
+      after();
+      before();
+    } else {
+      before();
+      after();
+    }
+    CHECK(old_ok && new_ok && cb.valid && cb2.valid);
+    // every glyph of the set (Han and ASCII marks and letters) is one glyph with ink
+    CHECK(solo.face != NULL);
+    if (solo.face) (*all_solo)++;
+    for (int p = 0; p < np; p++) {
+      if (!solo.face) break;
+      compared++;
+      bool ink_old = false, ink_new = false;
+      for (size_t q = 0; d_old[p].px && q < (size_t)d_old[p].pw * d_old[p].ph * 4 && !ink_old; q++)
+        ink_old = d_old[p].px[q] != 0;
+      for (size_t q = 0; d_new[p].px && q < (size_t)d_new[p].pw * d_new[p].ph * 4 && !ink_new; q++)
+        ink_new = d_new[p].px[q] != 0;
+      CHECK(ink_old && ink_new);
+      if (ink_old && ink_new) inked_both++;
+      // (the same picture's place and size as the way before, to the pixel, besides its levels)
+      if (!d_old[p].px || !d_new[p].px || d_new[p].pw != d_old[p].pw || d_new[p].ph != d_old[p].ph ||
+          floor(d_new[p].ox * sc + 0.5) != floor(d_old[p].ox * sc + 0.5) ||
+          floor(d_new[p].oy * sc + 0.5) != floor(d_old[p].oy * sc + 0.5))
+        (*geom_off)++;
+      parity_add(&par, &d_old[p], &d_new[p], sc);
+    }
+    solo_release(&solo);
+    for (int p = 0; p < SUB_COUNT; p++) {
+      free(d_old[p].px);
+      free(d_new[p].px);
+    }
+  }
+  text_legacy = false;
+  // (every glyph at every phase compared, each with ink on both sides: none passed for being empty on both)
+  CHECK(compared == (long)n * np);
+  CHECK(inked_both == compared);
+  printf("  cold %.1fpt w%d @%.2fx tuning=%d (%d glyphs x %d phases, one glyph %d, compared %ld, inked both %ld)%s:\n",
+         size, weight, sc, text_tuned() ? 1 : 0, n, np, *all_solo, compared, inked_both,
+         small_path ? " [small hinted]" : "");
+  printf("   before (Direct2D):\n");
+  bucket_print("layout", &b_layout);
+  bucket_print("measure", &b_measure);
+  bucket_print("raster (each phase)", &b_raster);
+  bucket_print("total first phase", &b_total);
+  if (steps) {
+    bucket_print("raster/d2d draw", &s_d2d);
+    bucket_print("raster/wic lock", &s_lock);
+    bucket_print("raster/downsample", &s_down);
+  }
+  printf("   after (glyph alone):\n");
+  bucket_print("layout", &n_layout);
+  bucket_print("measure+glyph", &n_measure);
+  bucket_print("raster first phase", &n_raster);
+  bucket_print("total first phase", &n_total);
+  bucket_print("raster warm (kept)", &n_warm);
+  if (steps) {
+    bucket_print("raster/dwrite cover", &s_cover);
+    bucket_print("raster/downsample a8", &s_down_a8);
+  }
+  printf("   parity: maxdiff=%d diff>0=%ld/%ld px (%.4f%%) diff>1=%ld, drawn by one alone=%d, place or size off=%d\n",
+         par.maxdiff, par.diff0, par.px, par.px ? par.diff0 * 100.0 / par.px : 0.0, par.diff1, par.geom, *geom_off);
+  for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) bucket_free(all[i]);
+  target_release_test(&tl);
+  target_release_test(&tn);
+  return par;
+}
+
+// Threads drawing the cold set at once (layout, measure and raster each), each its own target as the threads ahead
+// have, the way before or from the glyph alone: wall ms.
+struct ScaleCfg {
+  volatile LONG next;
+  int n;
+  double size, sc;
+  int weight;
+  bool legacy;
+  // (the frames' thread's, made before the threads start: theirs to read, as the threads ahead read an Ahead's)
+  IDWriteTextFormat *format;
+  IDWriteTypography *typography;
+  volatile LONG failed;  // (a thread's target, layout or measure not made: less drawn is no faster)
+};
+static ScaleCfg g_scale;
+
+static void thread_target_make(Target *t) {
+  *t = {};
+  D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), NULL, (void **)&t->d2d);
+  CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory),
+                   (void **)&t->wic);
+}
+
+static void thread_target_free(Target *t) {
+  ID2D1Factory *f = t->d2d;
+  IWICImagingFactory *w = t->wic;
+  target_release_test(t);
+  if (f) f->Release();
+  if (w) w->Release();
+}
+
+static DWORD WINAPI scale_thread(void *) {
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  Target t;
+  thread_target_make(&t);
+  if (!t.d2d || !t.wic) InterlockedIncrement(&g_scale.failed);
+  for (;;) {
+    LONG i = InterlockedIncrement(&g_scale.next) - 1;
+    if (i >= g_scale.n) break;
+    WCHAR ch[2] = {cold_char((int)i), 0};
+    // (as the threads ahead make theirs: layout_with, of a format the frames' thread made)
+    IDWriteTextLayout *l = layout_with(ch, 1, g_scale.format, g_scale.typography);
+    if (!l) {
+      InterlockedIncrement(&g_scale.failed);
+      continue;
+    }
+    ClusterBounds cb = {};
+    SoloRun solo = {};
+    if (!measure_bounds(l, g_scale.weight, &cb, g_scale.legacy ? NULL : &solo)) InterlockedIncrement(&g_scale.failed);
+    Drawn d = {};
+    draw_cluster(l, &cb, g_scale.sc, sub_dx((int)i & 3) / g_scale.sc, g_scale.size, g_scale.weight, &t, &d, &solo);
+    // (every glyph of the set has ink: one drawn as nothing would be less work, not less time)
+    if (!d.px) InterlockedIncrement(&g_scale.failed);
+    solo_release(&solo);
+    free(d.px);
+    l->Release();
+  }
+  thread_target_free(&t);
+  CoUninitialize();
+  return 0;
+}
+
+// (the threads made, `made` of them: false where any could not be, those made waited for)
+static bool threads_run(LPTHREAD_START_ROUTINE fn, int threads, HANDLE *th, int *made) {
+  *made = 0;
+  for (int i = 0; i < threads; i++) {
+    th[i] = CreateThread(NULL, 0, fn, NULL, 0, NULL);
+    if (!th[i]) break;
+    (*made)++;
+  }
+  return *made == threads;
+}
+
+// (the threads ended, their handles closed; where they could not be waited for, the test ends here: none of what they
+// share is let go of while they may run)
+static void threads_join(HANDLE *th, int made) {
+  if (made > 0 && WaitForMultipleObjects((DWORD)made, th, TRUE, INFINITE) >= WAIT_OBJECT_0 + (DWORD)made) {
+    printf("%s:%d: failed: threads not waited for (%lu)\n", __FILE__, __LINE__, GetLastError());
+    fflush(stdout);
+    abort();
+  }
+  for (int i = 0; i < made; i++) CloseHandle(th[i]);
+}
+
+// (-1: the threads could not all be made)
+static double scale_run(int threads, bool legacy, double size, LARGE_INTEGER f) {
+  text_legacy = legacy;
+  g_scale.next = 0;
+  g_scale.n = COLD_N;
+  g_scale.size = size;
+  g_scale.sc = 1.5;
+  g_scale.weight = 400;
+  g_scale.legacy = legacy;
+  g_scale.format = format_for(size, 400, 0);
+  g_scale.typography = typography_for(0);
+  g_scale.failed = 0;
+  CHECK(g_scale.format != NULL);
+  HANDLE th[4] = {};
+  int made = 0;
+  LARGE_INTEGER t0, t1;
+  QueryPerformanceCounter(&t0);
+  bool all = g_scale.format && threads_run(scale_thread, threads, th, &made);
+  threads_join(th, made);
+  QueryPerformanceCounter(&t1);
+  CHECK(all);
+  CHECK(g_scale.failed == 0);
+  text_legacy = false;
+  return all ? qpc_us(t0, t1, f) / 1000.0 : -1.0;
+}
+
+// The threads ahead as they run (ahead_try_claim_locked, ahead_draw_claimed), here started and stopped.
+static volatile LONG e2e_stop, e2e_failed;
+static DWORD WINAPI e2e_thread(void *) {
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  Target t;
+  thread_target_make(&t);
+  if (!t.d2d || !t.wic) InterlockedIncrement(&e2e_failed);
+  for (;;) {
+    EnterCriticalSection(&ahead_lock);
+    Ahead *a = NULL;
+    uint8_t claim = 0;
+    bool stop = false;
+    for (;;) {
+      if (e2e_stop) {
+        stop = true;
+        break;
+      }
+      int prio = THREAD_PRIORITY_NORMAL;
+      Ahead *to_free = NULL;
+      if (ahead_try_claim_locked(&a, &claim, &prio, &to_free)) break;
+      if (to_free) {
+        LeaveCriticalSection(&ahead_lock);
+        ahead_free(to_free);
+        EnterCriticalSection(&ahead_lock);
+        continue;
+      }
+      SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
+    }
+    LeaveCriticalSection(&ahead_lock);
+    if (stop) break;
+    ahead_draw_claimed(a, claim, &t);
+  }
+  thread_target_free(&t);
+  CoUninitialize();
+  return 0;
+}
+
+// A page's first frame: 1000 cold Han asked ahead bottom first with paint priority (as the frame's pre-scan asks
+// them), then each asked of mb_host_glyph top first on this thread, `workers` threads ahead: the ms this thread took,
+// and what its glyphs came of.
+static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f) {
+  ahead_forget();
+  drain_ahead_queues_test();
+  // (every key, glyph, layout and kept measure let go of: cold as a page never drawn)
+  keys_stale = 1;
+  keys_sweep();
+  text_legacy = legacy;
+  double saved_scale = text_scale;
+  text_scale = 1.5;
+  int32_t *keys = (int32_t *)malloc(sizeof(int32_t) * COLD_HAN);
+  int32_t *rev = (int32_t *)malloc(sizeof(int32_t) * COLD_HAN);
+  if (!keys || !rev) abort();
+  for (int i = 0; i < COLD_HAN; i++) {
+    WCHAR ch[2] = {cold_char(i), 0};
+    int k = text_key(ch, size, 400, 0);
+    CHECK(k >= 0);
+    if (k < 0) {
+      text_legacy = false;
+      text_scale = saved_scale;
+      free(keys);
+      free(rev);
+      return;
+    }
+    entry_at(k)->bounds = {};
+    entry_at(k)->subs_queued = 0;
+    keys[i] = k | ((i & 3) << 26);
+  }
+  for (int i = 0; i < COLD_HAN; i++) rev[i] = keys[COLD_HAN - 1 - i] | MB_AHEAD_PAINT_BIT;
+  e2e_stop = 0;
+  e2e_failed = 0;
+  HANDLE th[4] = {};
+  int made = 0;
+  bool all = threads_run(e2e_thread, workers, th, &made);
+  CHECK(all);
+  ahead_threads = made;
+  text_stats = {};
+  ahead_waited_ms = 0;
+  LARGE_INTEGER t0, t1;
+  QueryPerformanceCounter(&t0);
+  mb_host_glyphs_ahead(rev, COLD_HAN);
+  int up0 = up_n;
+  double out[7];
+  for (int i = 0; i < COLD_HAN; i++) {
+    mb_host_glyph(keys[i], out);
+    mb_host_glyph_put(keys[i], 0, 0);
+  }
+  QueryPerformanceCounter(&t1);
+  mb_text_flush_ahead();
+  EnterCriticalSection(&ahead_lock);
+  e2e_stop = 1;
+  WakeAllConditionVariable(&ahead_more);
+  LeaveCriticalSection(&ahead_lock);
+  threads_join(th, made);
+  ahead_threads = 0;
+  printf("  e2e %s workers=%d (made %d): frames' thread %.2f ms for %d glyphs; taken %ld, drawn here %ld (waited %ld, found %ld, "
+         "%.2f ms), drawn again though begun %ld\n",
+         legacy ? "before" : "after ", workers, made, qpc_us(t0, t1, f) / 1000.0, COLD_HAN, text_stats.taken,
+         text_stats.drawn, text_stats.waited, text_stats.waited_found, text_stats.wait_ms, text_stats.skipped);
+  CHECK(text_stats.taken + text_stats.drawn == COLD_HAN);
+  // (each glyph drawn with ink, put in the atlas)
+  CHECK(up_n - up0 == COLD_HAN);
+  CHECK(e2e_failed == 0);
+  text_legacy = false;
+  text_scale = saved_scale;
+  ahead_forget();
+  drain_ahead_queues_test();
+  free(keys);
+  free(rev);
+}
+
+// A phase a thread at normal priority is drawing, finished by it a moment later (wait_finisher).
+struct WaitFinish {
+  Ahead *a;
+  int sub;
+};
+
+static DWORD WINAPI wait_finisher(void *p) {
+  WaitFinish *w = (WaitFinish *)p;
+  // (once the frames' thread waits for it: counted under ahead_lock as it begins to, the lock let go only as it sleeps;
+  // given up after 5 s, the test's checks then failing rather than hanging)
+  ULONGLONG until = GetTickCount64() + 5000;
+  for (;;) {
+    EnterCriticalSection(&ahead_lock);
+    long waiting = text_stats.waited;
+    LeaveCriticalSection(&ahead_lock);
+    if (waiting || GetTickCount64() > until) break;
+    SwitchToThread();
+  }
+  Drawn d = {};
+  d.pw = d.ph = 2;
+  d.px = (uint8_t *)calloc(2 * 2 * 4, 1);
+  d.w = d.h = 1.0;
+  ahead_finish_phase(w->a, w->sub, true, d);
+  return 0;
+}
+
+// What is measured of a key is kept for every thread and phase (memo_get / memo_put), in its epoch alone; a glyph
+// kept so is drawn again with no layout made; the frames' thread waits for a phase a thread at normal priority draws
+// rather than draw it again, within the frame's share of waiting.
+static void test_memo_and_wait(void) {
+  init();
+  if (!dw || !d2d || !wic) return;
+  ahead_forget();
+  drain_ahead_queues_test();
+  memo_clear();
+  layout_cache_clear();
+  text_scale = 2.0;
+  const WCHAR han[2] = {0x6C38, 0};
+  int k = text_key(han, 15.0, 400, 0);
+  CHECK(k >= 0);
+  if (k < 0) return;
+  entry_at(k)->bounds = {};
+  entry_at(k)->subs_queued = 0;
+
+  // 1. Drawn on the frames' thread: measured once, kept with its one glyph.
+  double out[7];
+  mb_host_glyph(k, out);
+  CHECK(out[2] > 0 && out[3] > 0);
+  mb_host_glyph_put(k, 0, 0);
+  RunMemo m;
+  CHECK(memo_get(k, memo_epoch, &m));
+  CHECK(m.cb.valid && m.solo.face != NULL && !m.cb.color);
+  solo_release(&m.solo);
+
+  // 2. Another phase with its layout let go of: drawn from the kept glyph, no layout made again, the same picture as
+  //    its layout gives (the way before, within a level).
+  layout_cache_clear();
+  mb_host_glyph(k | (1 << 26), out);
+  CHECK(layout_cache[k & (LAYOUT_CACHE_CAP - 1)].l == NULL);
+  CHECK(held_px != NULL);
+  Drawn kept_d = {};
+  kept_d.pw = held_w;
+  kept_d.ph = held_h;
+  kept_d.px = held_px;
+  kept_d.ox = out[4];
+  kept_d.oy = out[5];
+  text_legacy = true;
+  IDWriteTextLayout *l = make_layout(han, 1, 15.0, 400, 0);
+  CHECK(l != NULL);
+  Drawn before = {};
+  if (l) {
+    ClusterBounds cb = {};
+    measure_bounds(l, 400, &cb);
+    Target t = {};
+    t.d2d = d2d;
+    t.wic = wic;
+    draw_cluster(l, &cb, 2.0, sub_dx(1) / 2.0, 15.0, 400, &t, &before);
+    target_release_test(&t);
+    l->Release();
+  }
+  text_legacy = false;
+  Parity p = {};
+  parity_add(&p, &before, &kept_d, 2.0);
+  CHECK(parity_fine_same(&p, 28));
+  free(before.px);
+  mb_host_glyph_put(k | (1 << 26), 0, 0);
+
+  // 3. Kept only in its epoch: what a thread measured before the keys were let go of is not kept after.
+  int old_epoch = memo_epoch;
+  memo_clear();
+  CHECK(memo_epoch != old_epoch);
+  CHECK(!memo_get(k, memo_epoch, &m));
+  ClusterBounds cb_any = {};
+  cb_any.valid = true;
+  memo_put(k, old_epoch, &cb_any, NULL);
+  CHECK(!memo_get(k, memo_epoch, &m));
+  CHECK(!memo_get(k, old_epoch, &m));
+
+  // 4. A phase a thread at normal priority draws: waited for and taken, not drawn again.
+  int k2 = text_key(L"Q", 15.0, 400, 0);
+  CHECK(k2 >= 0);
+  if (k2 < 0) return;
+  entry_at(k2)->subs_queued = 0;
+  int32_t ask[1] = {k2 | MB_AHEAD_PAINT_BIT};
+  mb_host_glyphs_ahead(ask, 1);
+  Ahead *a = k2 < ahead_of_cap ? ahead_of[k2] : NULL;
+  CHECK(a != NULL);
+  if (!a) return;
+  EnterCriticalSection(&ahead_lock);
+  a->want_mask &= (uint8_t)~0x01;
+  a->paint_mask &= (uint8_t)~0x01;
+  a->drawing_mask |= 0x01;
+  a->normal_mask |= 0x01;
+  LeaveCriticalSection(&ahead_lock);
+  ahead_threads = 1;
+  ahead_waited_ms = 0;
+  text_stats = {};
+  // (the share made long for this wait: the thread finishes it only once this one waits, under the lock, so however
+  // busy the machine the wait ends by the thread, never by the clock)
+  ahead_wait_frame_ms = 10000.0;
+  WaitFinish wf = {a, 0};
+  HANDLE th = CreateThread(NULL, 0, wait_finisher, &wf, 0, NULL);
+  CHECK(th != NULL);
+  Drawn d = {};
+  if (th) {
+    CHECK(drawn_ahead(k2, 0, &d));
+    CHECK(d.px != NULL);
+    CHECK(text_stats.waited == 1 && text_stats.waited_found == 1 && text_stats.skipped == 0);
+    free(d.px);
+    CHECK(WaitForSingleObject(th, INFINITE) == WAIT_OBJECT_0);
+    CloseHandle(th);
+  }
+  ahead_wait_frame_ms = AHEAD_WAIT_FRAME_MS;
+
+  // 5. Past the frame's share of waiting: not waited for, drawn again (skip_mask) as before.
+  int k3 = text_key(L"R", 15.0, 400, 0);
+  CHECK(k3 >= 0);
+  if (k3 < 0) return;
+  entry_at(k3)->subs_queued = 0;
+  int32_t ask3[1] = {k3 | MB_AHEAD_PAINT_BIT};
+  mb_host_glyphs_ahead(ask3, 1);
+  Ahead *a3 = k3 < ahead_of_cap ? ahead_of[k3] : NULL;
+  CHECK(a3 != NULL);
+  if (a3) {
+    EnterCriticalSection(&ahead_lock);
+    a3->want_mask &= (uint8_t)~0x01;
+    a3->paint_mask &= (uint8_t)~0x01;
+    a3->drawing_mask |= 0x01;
+    a3->normal_mask |= 0x01;
+    LeaveCriticalSection(&ahead_lock);
+    ahead_waited_ms = ahead_wait_frame_ms;
+    Drawn d3 = {};
+    CHECK(!drawn_ahead(k3, 0, &d3));
+    EnterCriticalSection(&ahead_lock);
+    CHECK((a3->skip_mask & 0x01) != 0);
+    LeaveCriticalSection(&ahead_lock);
+    CHECK(text_stats.skipped == 1);
+    Drawn wd = {};
+    ahead_finish_phase(a3, 0, true, wd);
+    // the frame's share comes back as the next frame begins
+    mb_text_flush_ahead();
+    CHECK(ahead_waited_ms == 0);
+  }
+  ahead_threads = 0;
+  ahead_forget();
+  drain_ahead_queues_test();
+
+  // 6. A layout's drawing that fails part way (the probe's run refused): nothing measured, no glyph taken of what came
+  //    before, nothing kept; measured again once it does not.
+  {
+    IDWriteTextLayout *lf = make_layout(han, 1, 15.0, 400, 0);
+    CHECK(lf != NULL);
+    if (lf) {
+      ClusterBounds cbf = {};
+      SoloRun sf = {};
+      test_probe_runs = 0;
+      test_probe_fail_run = 1;
+      measure_bounds(lf, 400, &cbf, &sf);
+      CHECK(!cbf.valid && sf.face == NULL);
+      test_probe_fail_run = 0;
+      measure_bounds(lf, 400, &cbf, NULL);
+      CHECK(cbf.valid);
+      // (measured, its glyph looked for again: the drawing failing, none)
+      test_probe_runs = 0;
+      test_probe_fail_run = 1;
+      CHECK(!solo_of(lf, &sf) && sf.face == NULL);
+      test_probe_fail_run = 0;
+      CHECK(solo_of(lf, &sf) && sf.face != NULL);
+      solo_release(&sf);
+      lf->Release();
+    }
+    // two runs (a Latin letter, then a Han in another face): failing at the second, after the first's glyph was seen
+    const WCHAR two[3] = {L'A', 0x6C38, 0};
+    IDWriteTextLayout *l2r = make_layout(two, 2, 15.0, 400, 0);
+    CHECK(l2r != NULL);
+    if (l2r) {
+      ClusterBounds c2 = {};
+      SoloRun s2 = {};
+      test_probe_runs = 0;
+      test_probe_fail_run = 2;
+      measure_bounds(l2r, 400, &c2, &s2);
+      CHECK(!c2.valid && s2.face == NULL);
+      test_probe_runs = 0;
+      CHECK(!solo_of(l2r, &s2) && s2.face == NULL);
+      test_probe_fail_run = 0;
+      l2r->Release();
+    }
+    // on the frames' thread: nothing drawn or kept, every glyph asked for again (the generation moved on, a frame
+    // asked for); asked again at the same phase, measured, drawn and kept
+    memo_clear();
+    layout_cache_clear();
+    entry_at(k)->bounds = {};
+    int gen0 = generation, frames0 = request_frame_n;
+    mb_text_window(NULL);
+  own_refusals = {};
+    test_probe_runs = 0;
+    test_probe_fail_run = 1;
+    mb_host_glyph(k, out);
+    test_probe_fail_run = 0;
+    CHECK(held_px == NULL && out[2] == 0 && out[3] == 0);
+    CHECK(generation != gen0 && request_frame_n == frames0 + 1);
+    RunMemo mf;
+    CHECK(!memo_get(k, memo_epoch, &mf));
+    CHECK(!entry_at(k)->bounds.valid);
+    mb_text_set_scale(text_scale);
+    mb_host_glyph(k, out);
+    CHECK(held_px != NULL && out[2] > 0 && out[3] > 0);
+    mb_host_glyph_put(k, 0, 0);
+    CHECK(entry_at(k)->bounds.valid);
+    CHECK(memo_get(k, memo_epoch, &mf) && mf.solo.face != NULL);
+    solo_release(&mf.solo);
+  }
+
+  // 7. A thread ahead that cannot measure its glyph: no phase drawn or put down as drawn, nothing kept; the frames'
+  //    thread draws it as it asks.
+  {
+    int k4 = text_key(L"S", 15.0, 400, 0);
+    CHECK(k4 >= 0);
+    if (k4 >= 0) {
+      ahead_forget();
+      drain_ahead_queues_test();
+      entry_at(k4)->bounds = {};
+      entry_at(k4)->subs_queued = 0;
+      int32_t ask4[1] = {k4 | MB_AHEAD_PAINT_BIT};
+      mb_host_glyphs_ahead(ask4, 1);
+      Ahead *a4 = k4 < ahead_of_cap ? ahead_of[k4] : NULL;
+      CHECK(a4 != NULL);
+      Ahead *got = NULL, *to_free = NULL;
+      uint8_t claim = 0;
+      int prio = THREAD_PRIORITY_NORMAL;
+      EnterCriticalSection(&ahead_lock);
+      bool claimed = ahead_try_claim_locked(&got, &claim, &prio, &to_free);
+      LeaveCriticalSection(&ahead_lock);
+      CHECK(claimed && got == a4 && claim == 0x01);
+      if (claimed && got == a4) {
+        Target t = {};
+        t.d2d = d2d;
+        t.wic = wic;
+        test_probe_runs = 0;
+        test_probe_fail_run = 1;
+        ahead_draw_claimed(a4, claim, &t);
+        test_probe_fail_run = 0;
+        target_release_test(&t);
+        EnterCriticalSection(&ahead_lock);
+        CHECK(a4->have_mask == 0 && a4->drawing_mask == 0 && a4->drawn[0].px == NULL);
+        LeaveCriticalSection(&ahead_lock);
+        RunMemo m4;
+        CHECK(!memo_get(k4, memo_epoch, &m4));
+        Drawn d4 = {};
+        CHECK(!drawn_ahead(k4, 0, &d4));
+      }
+      ahead_forget();
+      drain_ahead_queues_test();
+    }
+  }
+}
+
+
+static void bench_cold_cjk_buckets(void) {
+  init();
+  if (!dw || !d2d || !wic) return;
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  printf("cold-cjk-bench (cpus=%lu):\n", (unsigned long)si.dwNumberOfProcessors);
+  // (text tuning off, the default: < 15 px/em at 125%+ takes the hinted small path)
+  mb_host_set_win_text_tuning(0);
+  struct {
+    double size;
+    int weight;
+    double sc;
+    int n;
+    bool steps;
+    bool all_phases;
+    int tuning;
+  } cfgs[] = {
+      // the whole cold set, each stage timed: the scales Windows' displays run at, Regular and Medium (grown)
+      {14.0, 400, 1.5, COLD_N, true, false, 0},
+      {14.0, 500, 1.5, COLD_N, true, false, 0},
+      {14.0, 400, 2.0, COLD_N, true, false, 0},
+      // parity at all four phases besides: 100%, the hinted small path, Bold, a title's size, and text tuning on (the
+      // small size on the fine path at 125%, Medium at 150%)
+      {14.0, 400, 1.0, 160, false, true, 0},
+      {10.0, 400, 1.25, 160, false, true, 0},
+      {14.0, 700, 1.25, 160, false, true, 0},
+      {32.0, 400, 2.0, 160, false, true, 0},
+      {10.0, 400, 1.25, 160, false, true, 1},
+      {14.0, 500, 1.5, 160, false, true, 1},
+  };
+  for (size_t c = 0; c < sizeof cfgs / sizeof cfgs[0]; c++) {
+    mb_host_set_win_text_tuning(cfgs[c].tuning);
+    int all_solo = 0, geom_off = 0;
+    Parity p = cold_config(cfgs[c].size, cfgs[c].weight, cfgs[c].sc, cfgs[c].n, cfgs[c].steps, cfgs[c].all_phases,
+                           &all_solo, &geom_off, f);
+    // (gate: the hinted small path drawn at its size is Direct2D's own to the byte; the 4x fine path is DirectWrite's
+    // 17 levels a fine pixel where Direct2D 1.0's software target gives 5 (0, 64, 128, 191, 255): the same outline at
+    // the same place, its edges finer, parity_fine_same; every glyph found one glyph)
+    bool small_path = !text_tuned() && cfgs[c].sc >= 1.25 && cfgs[c].size * cfgs[c].sc < 15.0;
+    if (small_path) {
+      CHECK(p.maxdiff == 0 && p.diff0 == 0 && p.geom == 0 && geom_off == 0);
+    } else {
+      bool grown = cfgs[c].weight > 400 && cfgs[c].weight < 700;
+      CHECK(parity_fine_same(&p, grown ? 32 : 28));
+    }
+    CHECK(all_solo == cfgs[c].n);
+  }
+  mb_host_set_win_text_tuning(0);
+  // threads at once (layout, measure and raster each), the way before and after at the same size: a run first thrown
+  // away (DirectWrite's fonts loaded), then before, after, after, before (the mean of each pair)
+  const int counts[2] = {1, 4};
+  scale_run(2, false, 14.0, f);
+  double before[2], after[2];
+  for (int ci = 0; ci < 2; ci++) {
+    double b1 = scale_run(counts[ci], true, 14.0, f);
+    double a1 = scale_run(counts[ci], false, 14.0, f);
+    double a2 = scale_run(counts[ci], false, 14.0, f);
+    double b2 = scale_run(counts[ci], true, 14.0, f);
+    before[ci] = (b1 + b2) / 2;
+    after[ci] = (a1 + a2) / 2;
+  }
+  for (int li = 0; li < 2; li++) {
+    double *ms = li == 0 ? before : after;
+    printf("  scaling %s (%d glyphs @1.5x, mean of an ABBA pair): 1 thread %.2f ms, 4 %.2f ms (x%.2f)\n",
+           li == 0 ? "before" : "after ", COLD_N, ms[0], ms[1], ms[0] / ms[1]);
+  }
+  // a page's first frame, end to end, at one size, every key let go of before each run: a run thrown away, then
+  // before, after, after, before for each count of threads. (Glyphs are put through the tests' upload stand-in: what
+  // this times is drawing and taking them; the program's wGlyph is what a real window's frame measures.)
+  e2e_run(2, false, 13.0, f);
+  for (int ci = 0; ci < 2; ci++) {
+    e2e_run(counts[ci], true, 13.0, f);
+    e2e_run(counts[ci], false, 13.0, f);
+    e2e_run(counts[ci], false, 13.0, f);
+    e2e_run(counts[ci], true, 13.0, f);
+  }
   fflush(stdout);
 }
 
@@ -3443,6 +4466,8 @@ int main(void) {
   test_face_slots_32_and_ligatures();
   test_shape_cache_parity();
   test_perf70_ab_bench();
+  test_memo_and_wait();
+  bench_cold_cjk_buckets();
   test_text_oom_paths();
   test_100pct_unhinted_grayscale_and_baseline_alignment();
   test_win_text_tuning();

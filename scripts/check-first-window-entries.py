@@ -98,6 +98,7 @@ TABLE = {
     "mb_host_request_frame_win": ("as-is", "a frame owed, as the run asks one anyway"),
     "mb_host_set_win_text_tuning": ("as-is", "the text's setting, no window needed"),
     "mb_host_glyph_put": ("as-is", "a glyph refused asks a frame (request_frame), as the run asks one anyway"),
+    "mb_host_glyph": ("as-is", "a glyph measure failure asks a frame (put_refused -> request_frame), as the run asks one anyway"),
     "mb_host_view_read_answer": ("as-is", "a site's answer: none asked before its web view is made"),
     "mb_host_window_corner": ("as-is", "its corner as it will be shown"),
     "mb_host_window_corner_at": ("as-is", "its corner as it will be shown"),
