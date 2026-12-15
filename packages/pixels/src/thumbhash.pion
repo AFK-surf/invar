@@ -1,6 +1,6 @@
 import "thumbhash"
 
-// Thin adapter over official `AFK-surf/pion-packages` `thumbhash` (`thumbhash-v0.1.0`).
+// Thin adapter over official `AFK-surf/pion-packages` `thumbhash` (`thumbhash-v0.1.1`).
 
 ///|
 /// The picture a ThumbHash's bytes stand for (its proportions, about 32 on its longer side): its width, height and
