@@ -1,0 +1,673 @@
+// Unit and offscreen GPU tests for `film::preview` (`packages/film/src/preview.pion`).
+
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+fn preview_map_env(pairs : Array[(String, String)]) -> (String) -> String {
+  let m : Map[String, String] = Map::new()
+  for p in pairs {
+    m.set(p.0, p.1)
+  }
+  fn(k : String) -> String {
+    match m.get(k) {
+      Some(v) => v
+      None => ""
+    }
+  }
+}
+
+fn preview_simple_canvas_app(root : view::View) -> Unit {
+  let dark = hostapi::system_dark()
+  let card_bg = if dark { ui::rgba(36, 42, 54, 255) } else { ui::rgba(255, 255, 255, 255) }
+  let accent = if dark { ui::rgba(96, 165, 250, 255) } else { ui::rgba(37, 99, 235, 255) }
+  let ink = if dark { ui::rgba(241, 245, 249, 255) } else { ui::rgba(15, 23, 42, 255) }
+  <ui::Box in={root} fill pad={12.0} gap={8.0}>
+    <ui::Box pad={10.0} radius={10.0} bg={card_bg}>
+      <ui::Text text="Preview Demo" size={14.0} color={ink} />
+    </ui::Box>
+    <ui::Canvas width={80.0} height={36.0} draw={fn(w : Double, h : Double, pen : paint::Pen) -> Unit {
+      pen.round_rect(0.0, 0.0, w, h, 8.0)
+      pen.fill(accent)
+      pen.round_rect(8.0, 8.0, w - 16.0, h - 16.0, 4.0)
+      pen.fill(card_bg)
+    }} />
+  </ui::Box>
+}
+
+fn preview_interactive_app(root : view::View) -> Unit {
+  let toggled = signals::signal(false)
+  let dark = hostapi::system_dark()
+  let ink = if dark { ui::rgba(241, 245, 249, 255) } else { ui::rgba(15, 23, 42, 255) }
+  <ui::Box in={root} fill pad={12.0} gap={10.0}>
+    <ui::Box
+      pad={10.0}
+      radius={8.0}
+      bg=>{
+        if toggled.get() {
+          ui::rgba(16, 185, 129, 255)
+        } else {
+          ui::rgba(59, 130, 246, 255)
+        }
+      }
+      on_press=>{ toggled.toggle() }
+    >
+      <ui::Text text="Toggle" size={13.0} color={ui::rgba(255, 255, 255, 255)} />
+    </ui::Box>
+    <ui::Text
+      text=>{ if toggled.get() { "State: ON" } else { "State: OFF" } }
+      size={13.0}
+      color={ink}
+    />
+  </ui::Box>
+}
+
+test "preview: strict environment validation rejects malformed inputs" {
+  let out_dir = film_test_tmp("preview_invalid_env/out")
+  let bad_cases : Array[(String, Array[(String, String)])] = [
+    ("zero width", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SIZES", "0x800")]),
+    ("alpha size", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SIZES", "abc")]),
+    ("empty item", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SIZES", "240x160,")]),
+    ("zero scale", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SIZES", "240x160@0")]),
+    ("duplicate size", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SIZES", "240x160,240x160")]),
+    ("bad global scale", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SCALE", "-2")]),
+    ("bad legacy w", [("INVAR_SHOT_OUT", out_dir), ("MBUI_LG_W", "nan")]),
+    ("unknown theme", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_THEMES", "sepia")]),
+    ("duplicate theme", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_THEMES", "light,light")]),
+    ("negative frame", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_DRIVE", "wait 100"), ("INVAR_SHOT_FRAMES", "-1")]),
+    ("alpha frame", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_DRIVE", "wait 100"), ("INVAR_SHOT_FRAMES", "foo")]),
+    ("frames without drive", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_FRAMES", "0,3")]),
+    ("video without drive", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_VIDEO", "1")]),
+    ("both drive and drive_file", [
+      ("INVAR_SHOT_OUT", out_dir),
+      ("INVAR_SHOT_DRIVE", "wait 50"),
+      ("INVAR_SHOT_DRIVE_FILE", "/nonexistent.drive"),
+    ]),
+    ("missing drive_file", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_DRIVE_FILE", out_dir + "/missing.drive")]),
+    ("bad audit flag", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_AUDIT", "maybe")]),
+    ("bad strict flag", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_STRICT", "yes")]),
+    ("bad contrast flag", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_CONTRAST", "2")]),
+    ("bad video flag", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_VIDEO", "true")]),
+    ("traversal name", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_NAME", "../escape")]),
+    ("slash name", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_NAME", "a/b")]),
+  ]
+  for c in bad_cases {
+    let rc = preview_with_env(preview_simple_canvas_app, preview_map_env(c.1), name="bad")
+    debug_assert(rc == 1, "preview must reject invalid env case: \{c.0}")
+  }
+}
+
+test "preview: multi-viewport light and dark render without lg" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+  let out_dir = dir + "/preview_multi_vp"
+  let theme_calls : Array[Bool] = []
+  let env = preview_map_env([
+    ("INVAR_SHOT_OUT", out_dir),
+    ("INVAR_SHOT_NAME", "card"),
+    ("INVAR_SHOT_SIZES", "240x160,320x200"),
+    ("INVAR_SHOT_THEMES", "light,dark"),
+    ("INVAR_SHOT_SCALE", "1"),
+  ])
+  let rc = preview_with_env(
+    preview_simple_canvas_app,
+    env,
+    on_theme=fn(d : Bool) { theme_calls.push(d) },
+  )
+  debug_assert(rc == 0, "multi-viewport preview should return 0, got \{rc}")
+  debug_assert(theme_calls.length() == 4, "on_theme must be called once per viewport x theme")
+
+  let expected : Array[(String, Int, Int)] = [
+    (out_dir + "/card_240x160_light.png", 240, 160),
+    (out_dir + "/card_240x160_dark.png", 240, 160),
+    (out_dir + "/card_320x200_light.png", 320, 200),
+    (out_dir + "/card_320x200_dark.png", 320, 200),
+  ]
+  for item in expected {
+    let bytes = match read_file_bytes(item.0) {
+      Some(b) => b
+      None => {
+        debug_assert(false, "expected PNG missing: \{item.0}")
+        Bytes::new(0)
+      }
+    }
+    debug_assert(is_png_header(bytes), "invalid PNG header: \{item.0}")
+    let pw = read_be32(bytes, 16)
+    let ph = read_be32(bytes, 20)
+    debug_assert(pw == item.1 && ph == item.2, "unexpected PNG dimensions for \{item.0}: \{pw}x\{ph}")
+  }
+
+  let (differ, max_delta) = png_diff(out_dir + "/card_240x160_light.png", out_dir + "/card_240x160_dark.png")
+  debug_assert(differ > 1000 && max_delta > 80, "light and dark PNGs must differ significantly (differ=\{differ}, max_delta=\{max_delta})")
+}
+
+test "preview: single-pass drive frames match picture(frame=k) pixel-for-pixel" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+  let out_dir = dir + "/preview_drive_frames"
+  let script = "wait 34\ntap =Toggle\nwait 120"
+  let env = preview_map_env([
+    ("INVAR_SHOT_OUT", out_dir),
+    ("INVAR_SHOT_NAME", "anim"),
+    ("INVAR_SHOT_SIZES", "220x140"),
+    ("INVAR_SHOT_THEMES", "light"),
+    ("INVAR_SHOT_SCALE", "1"),
+    ("INVAR_SHOT_DRIVE", script),
+    ("INVAR_SHOT_FRAMES", "0,3,6"),
+  ])
+  let rc = preview_with_env(preview_interactive_app, env)
+  debug_assert(rc == 0, "drive preview should return 0, got \{rc}")
+
+  let final_path = out_dir + "/anim_220x140_light.png"
+  debug_assert(read_file_bytes(final_path) is Some(_), "final PNG must be written")
+
+  let ks = [0, 3, 6]
+  for k in ks {
+    let preview_frame = out_dir + "/anim_220x140_light_f" + k.to_string() + ".png"
+    let ref_frame = out_dir + "/ref_f" + k.to_string() + ".png"
+    let ok_ref = picture(
+      preview_interactive_app,
+      path=ref_frame,
+      w=220.0,
+      h=140.0,
+      scale=1.0,
+      dark=false,
+      script=script,
+      frame=k,
+    )
+    debug_assert(ok_ref, "reference picture(frame=\{k}) must succeed")
+    let (differ, max_delta) = png_diff(preview_frame, ref_frame)
+    debug_assert(
+      differ == 0 && max_delta == 0,
+      "frame \{k} from single-pass preview must match picture(frame=\{k}) pixel-for-pixel (differ=\{differ}, max_delta=\{max_delta})",
+    )
+  }
+}
+
+test "preview: negative hard-fail gates for drive failure, out-of-range frame, and audit faults" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+
+  // 1. Failing drive step -> returns 1
+  let out_drive_fail = dir + "/preview_drive_fail"
+  let rc_drive = preview_with_env(
+    preview_interactive_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_drive_fail),
+      ("INVAR_SHOT_SIZES", "220x140"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "tap =NonExistentButton"),
+    ]),
+  )
+  debug_assert(rc_drive == 1, "failing drive step must return 1")
+
+  // 2. Out-of-range requested frame -> returns 1
+  let out_oob = dir + "/preview_frame_oob"
+  let rc_oob = preview_with_env(
+    preview_interactive_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_oob),
+      ("INVAR_SHOT_SIZES", "220x140"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 50"),
+      ("INVAR_SHOT_FRAMES", "999"),
+    ]),
+  )
+  debug_assert(rc_oob == 1, "out-of-range requested frame must return 1")
+
+  // 3. Audit fault (via extra_faults) -> still writes diagnostic PNG, returns 1 when audit enabled, 0 when INVAR_SHOT_AUDIT=0
+  let out_audit_fail = dir + "/preview_audit_fail"
+  let fault_fn = fn(_t : ui::Tester) -> Array[String] {
+    ["synthetic_gate: forced audit failure on #1"]
+  }
+  let rc_audit_fail = preview_with_env(
+    preview_simple_canvas_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_audit_fail),
+      ("INVAR_SHOT_NAME", "fault"),
+      ("INVAR_SHOT_SIZES", "220x140"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+    ]),
+    extra_faults=fault_fn,
+  )
+  debug_assert(rc_audit_fail == 1, "audit fault must hard-fail with exit code 1")
+  debug_assert(
+    read_file_bytes(out_audit_fail + "/fault_220x140_light.png") is Some(_),
+    "diagnostic PNG must still be written when audit fails",
+  )
+
+  let rc_audit_off = preview_with_env(
+    preview_simple_canvas_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_audit_fail),
+      ("INVAR_SHOT_NAME", "fault_off"),
+      ("INVAR_SHOT_SIZES", "220x140"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_AUDIT", "0"),
+    ]),
+    extra_faults=fault_fn,
+  )
+  debug_assert(rc_audit_off == 0, "INVAR_SHOT_AUDIT=0 must bypass audit and return 0")
+}
+
+test "preview: strict unnamed-press fault gate and mp4 video capture" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+
+  // 1. Unnamed pressable box: default audit passes, strict audit hard-fails with exit code 1.
+  let unnamed_app = fn(root : view::View) -> Unit {
+    <ui::Box in={root} fill pad={12.0}>
+      <ui::Box width={40.0} height={40.0} radius={8.0} bg={ui::rgba(59, 130, 246, 255)} on_press=>{ () } />
+    </ui::Box>
+  }
+  let out_strict = dir + "/preview_strict"
+  let rc_strict_fail = preview_with_env(
+    unnamed_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_strict),
+      ("INVAR_SHOT_NAME", "strict"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_STRICT", "1"),
+    ]),
+  )
+  debug_assert(rc_strict_fail == 1, "INVAR_SHOT_STRICT=1 must fail on unnamed pressable node")
+  debug_assert(
+    read_file_bytes(out_strict + "/strict_200x120_light.png") is Some(_),
+    "strict audit failure must still emit diagnostic PNG",
+  )
+
+  // 2. Single-pass drive + frames + MP4 video capture
+  let out_vid = dir + "/preview_video"
+  let rc_vid = preview_with_env(
+    preview_interactive_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_vid),
+      ("INVAR_SHOT_NAME", "vid"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 34\ntap =Toggle\nwait 68"),
+      ("INVAR_SHOT_FRAMES", "0,4"),
+      ("INVAR_SHOT_VIDEO", "1"),
+    ]),
+  )
+  debug_assert(rc_vid == 0, "drive + frames + video preview must return 0")
+  let mp4 = read_file_bytes(out_vid + "/vid_200x120_light.mp4")
+  match mp4 {
+    Some(b) => debug_assert(b.length() > 256, "MP4 must be non-empty")
+    None => debug_assert(false, "MP4 output must be written when INVAR_SHOT_VIDEO=1")
+  }
+  debug_assert(read_file_bytes(out_vid + "/vid_200x120_light_f0.png") is Some(_), "frame 0 PNG must exist")
+  debug_assert(read_file_bytes(out_vid + "/vid_200x120_light_f4.png") is Some(_), "frame 4 PNG must exist")
+
+  // 3. Failing video run (out-of-range frame) must return 1 and leave no MP4 on disk
+  let out_vid_fail = dir + "/preview_video_fail/"
+  let rc_vid_fail = preview_with_env(
+    preview_interactive_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_vid_fail),
+      ("INVAR_SHOT_NAME", "vidfail"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 50"),
+      ("INVAR_SHOT_FRAMES", "999"),
+      ("INVAR_SHOT_VIDEO", "1"),
+    ]),
+  )
+  debug_assert(rc_vid_fail == 1, "video preview with out-of-range frame must return 1")
+  debug_assert(
+    read_file_bytes(dir + "/preview_video_fail/vidfail_200x120_light.mp4") is None,
+    "unpublished MP4 must not remain on disk after failure",
+  )
+}
+
+test "preview: utf8 truncation and trailing separator helpers" {
+  // Multi-byte CJK (3 bytes/char): 10 chars = 30 bytes, 11 chars = 33 bytes -> must truncate cleanly at 30 bytes
+  let cjk = "中文标题测试长文本超出三十二字节截断验证"
+  let t_cjk = preview_truncate_utf8(cjk, 32)
+  debug_assert(t_cjk.to_bytes().length() == 30, "CJK truncation must cut on char boundary (30 bytes), got \{t_cjk.to_bytes().length()}")
+  debug_assert(t_cjk == "中文标题测试长文本超", "unexpected CJK truncated value: \{t_cjk}")
+
+  // 4-byte Emoji: 8 emoji = 32 bytes; truncating at 31 bytes must cut at 28 bytes (7 emoji)
+  let emoji = "🎉🚀🔥🎯💡🌟🎨🎬🏁"
+  let t_em = preview_truncate_utf8(emoji, 31)
+  debug_assert(t_em.to_bytes().length() == 28, "emoji truncation must cut on 4-byte boundary (28 bytes), got \{t_em.to_bytes().length()}")
+  debug_assert(t_em == "🎉🚀🔥🎯💡🌟🎨", "unexpected emoji truncated value: \{t_em}")
+
+  debug_assert(preview_strip_trailing_sep("/tmp/out///") == "/tmp/out", "must strip trailing slashes")
+  debug_assert(preview_strip_trailing_sep("/") == "/", "root slash must be preserved")
+
+  // P2-3: U+2028 and U+2029 must be escaped in JSON strings
+  let ls_bytes : Array[Byte] = [0xE2 as Byte, 0x80 as Byte, 0xA8 as Byte]
+  let ps_bytes : Array[Byte] = [0xE2 as Byte, 0x80 as Byte, 0xA9 as Byte]
+  let ls = bytes_from_ptr(array_data_ptr(ls_bytes), 3).to_string()
+  let ps = bytes_from_ptr(array_data_ptr(ps_bytes), 3).to_string()
+  let esc = preview_json_escape("a" + ls + "b" + ps + "c")
+  debug_assert(esc == "a\\u2028b\\u2029c", "U+2028/U+2029 must be escaped, got: \{esc}")
+
+  // P2-1: hex color pairs and leading-zero numbers must not be extracted as node IDs
+  let ids = preview_extract_hash_ids("contrast #000001 on #000002 (1.00:1) vs #123456 on #654321 and node #123456 and #7")
+  debug_assert(ids.length() == 2 && ids[0] == 123456 && ids[1] == 7, "unexpected extracted hash ids: \{ids.length()}")
+
+  // P2-7: tiny positive floats must not serialize as "0"
+  debug_assert(preview_json_num(0.0000005) != "0", "tiny positive float must not round to 0")
+  debug_assert(preview_json_num(0.0) == "0", "exact zero must serialize as 0")
+}
+
+test "preview: P1-2 static strict audit inspects frame 0 without advancing clock" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+  let delays = [20.0, 30.0, 40.0, 100.0]
+  let mut idx = 0
+  while idx < delays.length() {
+    let delay = delays[idx]
+    let a11y_non_empty = ui::ref_new(false)
+    let timer_app = fn(root : view::View) -> Unit {
+      let visible = signals::signal(true)
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.fill().padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+        let _ = b.at_moment(b.cause_at() + delay, fn() { visible.set(false) })
+        let _ = b.box(fn(ok_btn : view::View) {
+          let _ = ok_btn.says(view::said(.Button, label="Save")).words("Save")
+        })
+        let _ = b.show(fn() { visible.get() }, fn(inner : view::View) {
+          <ui::Box in={inner} width={40.0} height={40.0} radius={6.0} bg={ui::rgba(59, 130, 246, 255)} on_press=>{ () } />
+        })
+      })
+    }
+    let out_dir = dir + "/preview_timer_\{idx}"
+    let rc = preview_with_env(
+      timer_app,
+      preview_map_env([
+        ("INVAR_SHOT_OUT", out_dir),
+        ("INVAR_SHOT_NAME", "timer"),
+        ("INVAR_SHOT_SIZES", "200x120"),
+        ("INVAR_SHOT_THEMES", "light"),
+        ("INVAR_SHOT_SCALE", "1"),
+        ("INVAR_SHOT_STRICT", "1"),
+      ]),
+      extra_faults=fn(t : ui::Tester) -> Array[String] {
+        a11y_non_empty.v = t.a11y_said() != ""
+        []
+      },
+    )
+    debug_assert(rc == 1, "static strict audit must catch frame-0 unnamed press for delay=\{delay}ms")
+    debug_assert(a11y_non_empty.v, "a11y mirror must be populated on frame 0 for delay=\{delay}ms")
+    idx += 1
+  }
+}
+
+test "preview: P1-3 first-frame and interactive fanout both fail under strict" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+
+  // 1. First-frame fanout during tree build
+  let first_frame_fanout_app = fn(root : view::View) -> Unit {
+    let sig = signals::signal(0)
+    <ui::Box in={root} fill pad={4.0}>
+      let mut i = 0
+      while i < 70 {
+        <ui::Text text=>{ sig.get().to_string() } size={10.0} />
+        i += 1
+      }
+    </ui::Box>
+    sig.set(1)
+  }
+  let rc1 = preview_with_env(
+    first_frame_fanout_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/preview_fanout_first"),
+      ("INVAR_SHOT_SIZES", "200x160"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_STRICT", "1"),
+    ]),
+  )
+  debug_assert(rc1 == 1, "first-frame FAN_OUT (>=64) must fail under INVAR_SHOT_STRICT=1")
+
+  // 2. Interactive fanout during tap
+  let tap_fanout_app = fn(root : view::View) -> Unit {
+    let sig = signals::signal(0)
+    <ui::Box in={root} fill pad={4.0}>
+      <ui::Box pad={6.0} bg={ui::rgba(37, 99, 235, 255)} on_press=>{ sig.set(sig.get() + 1) }>
+        <ui::Text text="Go" size={12.0} color={ui::rgba(255, 255, 255, 255)} />
+      </ui::Box>
+      let mut i = 0
+      while i < 70 {
+        <ui::Text text=>{ sig.get().to_string() } size={10.0} />
+        i += 1
+      }
+    </ui::Box>
+  }
+  let rc2 = preview_with_env(
+    tap_fanout_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/preview_fanout_tap"),
+      ("INVAR_SHOT_SIZES", "200x160"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 20\ntap =Go\nwait 34"),
+      ("INVAR_SHOT_STRICT", "1"),
+    ]),
+  )
+  debug_assert(rc2 == 1, "interactive FAN_OUT (>=64) must fail under INVAR_SHOT_STRICT=1")
+}
+
+test "preview: P1-4 strict audit failure and png write failure discard mp4" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+
+  // (a) Strict audit failure + video -> rc == 1 and no MP4 published
+  let unnamed_app = fn(root : view::View) -> Unit {
+    <ui::Box in={root} fill pad={12.0}>
+      <ui::Box width={40.0} height={40.0} radius={6.0} bg={ui::rgba(59, 130, 246, 255)} on_press=>{ () } />
+    </ui::Box>
+  }
+  let out_strict_vid = dir + "/preview_strict_vid"
+  let rc_a = preview_with_env(
+    unnamed_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_strict_vid),
+      ("INVAR_SHOT_NAME", "sv"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 50"),
+      ("INVAR_SHOT_VIDEO", "1"),
+      ("INVAR_SHOT_STRICT", "1"),
+    ]),
+  )
+  debug_assert(rc_a == 1, "strict failure + video must return 1")
+  debug_assert(
+    read_file_bytes(out_strict_vid + "/sv_200x120_light.mp4") is None,
+    "strict audit failure must discard MP4",
+  )
+
+  // (b) Final PNG path occupied by a directory + video -> rc == 1 and no MP4 published
+  let out_png_dir = dir + "/preview_png_dir"
+  debug_assert(ensure_parent_dir(out_png_dir + "/pd_200x120_light.png/keep"), "must create blocking directory")
+  let rc_b = preview_with_env(
+    preview_simple_canvas_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_png_dir),
+      ("INVAR_SHOT_NAME", "pd"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 50"),
+      ("INVAR_SHOT_VIDEO", "1"),
+    ]),
+  )
+  debug_assert(rc_b == 1, "final PNG write failure + video must return 1")
+  debug_assert(
+    read_file_bytes(out_png_dir + "/pd_200x120_light.mp4") is None,
+    "final PNG write failure must discard MP4",
+  )
+}
+
+test "preview: P2-1 real contrast fault has no false node boxes and P2-6/P2-7 config guards" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+
+  // P2-6: contradictory audit=0 with strict=1 or contrast=1 rejected
+  let rc_c1 = preview_with_env(
+    preview_simple_canvas_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/p2_6_a"),
+      ("INVAR_SHOT_AUDIT", "0"),
+      ("INVAR_SHOT_STRICT", "1"),
+    ]),
+  )
+  debug_assert(rc_c1 == 1, "INVAR_SHOT_AUDIT=0 + INVAR_SHOT_STRICT=1 must fail")
+  let rc_c2 = preview_with_env(
+    preview_simple_canvas_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/p2_6_b"),
+      ("INVAR_SHOT_AUDIT", "0"),
+      ("INVAR_SHOT_CONTRAST", "1"),
+    ]),
+  )
+  debug_assert(rc_c2 == 1, "INVAR_SHOT_AUDIT=0 + INVAR_SHOT_CONTRAST=1 must fail")
+
+  // P2-7: sub-pixel physical size rejected
+  let rc_p7 = preview_with_env(
+    preview_simple_canvas_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/p2_7"),
+      ("INVAR_SHOT_SIZES", "240x160@0.00000001"),
+    ]),
+  )
+  debug_assert(rc_p7 == 1, "0x0 physical pixel viewport must fail")
+
+  // P2-1: real low contrast (#000001 on #000002) triggers contrast fault with 0 false fault_boxes
+  let low_contrast_app = fn(root : view::View) -> Unit {
+    <ui::Box in={root} fill bg={ui::rgba(0, 0, 2, 255)} pad={16.0}>
+      <ui::Text text="Low Contrast" size={16.0} color={ui::rgba(0, 0, 1, 255)} />
+    </ui::Box>
+  }
+  let got_boxes = ui::ref_new(-1)
+  let rc_lc = preview_with_env(
+    low_contrast_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/p2_1_contrast"),
+      ("INVAR_SHOT_SIZES", "240x120"),
+      ("INVAR_SHOT_THEMES", "dark"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_CONTRAST", "1"),
+    ]),
+    extra_faults=fn(t : ui::Tester) -> Array[String] {
+      let cf = t.contrast_faults()
+      got_boxes.v = preview_collect_fault_boxes(t, cf).length()
+      []
+    },
+  )
+  debug_assert(rc_lc == 1, "real low-contrast text must fail under INVAR_SHOT_CONTRAST=1")
+  debug_assert(got_boxes.v == 0, "contrast hex colors #000001 on #000002 must produce 0 false fault_boxes, got \{got_boxes.v}")
+}
+
+test "preview: R3 P1-1 unnamed explicit Button+Activate does not panic under strict+drive/contrast/video and P1-2/P2-3 fast-fail" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+
+  // P1-2 & P2-3: whitespace drive, MBUI_LG_LIST, MBUI_LG_ONLY fail fast without rendering PNGs
+  let fast_fail_cases : Array[(String, Array[(String, String)])] = [
+    ("whitespace drive", [("INVAR_SHOT_OUT", dir + "/ff_ws"), ("INVAR_SHOT_NAME", "ff"), ("INVAR_SHOT_DRIVE", "   ")]),
+    ("whitespace drive_file", [("INVAR_SHOT_OUT", dir + "/ff_wsf"), ("INVAR_SHOT_NAME", "ff"), ("INVAR_SHOT_DRIVE_FILE", "   ")]),
+    ("MBUI_LG_LIST=1", [("INVAR_SHOT_OUT", dir + "/ff_list"), ("INVAR_SHOT_NAME", "ff"), ("MBUI_LG_LIST", "1")]),
+    ("MBUI_LG_ONLY=foo", [("INVAR_SHOT_OUT", dir + "/ff_only"), ("INVAR_SHOT_NAME", "ff"), ("MBUI_LG_ONLY", "foo")]),
+  ]
+  for c in fast_fail_cases {
+    let rc = preview_with_env(preview_simple_canvas_app, preview_map_env(c.1))
+    debug_assert(rc == 1, "expected fast-fail rc=1 for \{c.0}")
+  }
+  debug_assert(read_file_bytes(dir + "/ff_list/ff_1280x800_light.png") is None, "MBUI_LG_LIST must not render PNG")
+  debug_assert(read_file_bytes(dir + "/ff_only/ff_1280x800_light.png") is None, "MBUI_LG_ONLY must not render PNG")
+
+  // P1-1: explicit unnamed Button + Activate must NOT panic during drive, contrast, or mixed-theme video
+  let unnamed_sem_app = fn(root : view::View) -> Unit {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.fill().padding((12.0, 12.0, 12.0, 12.0))
+      let _ = b.box(fn(btn : view::View) {
+        let _ = btn
+        .width(44.0)
+        .height(44.0)
+        .ground(ui::rgba(59, 130, 246, 255))
+        .says(view::said(.Button, label="", actions=[view::Action::Activate]))
+        .on_press(fn() { () })
+      })
+    })
+  }
+
+  let rc_drive = preview_with_env(
+    unnamed_sem_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/r3_sem_drive"),
+      ("INVAR_SHOT_NAME", "semd"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 40"),
+      ("INVAR_SHOT_STRICT", "1"),
+    ]),
+  )
+  debug_assert(rc_drive == 1, "strict+drive on unnamed Button+Activate must return 1 without panic")
+  debug_assert(read_file_bytes(dir + "/r3_sem_drive/semd_200x120_light.png") is Some(_), "diagnostic PNG must exist")
+
+  let rc_contrast = preview_with_env(
+    unnamed_sem_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/r3_sem_contrast"),
+      ("INVAR_SHOT_NAME", "semc"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_STRICT", "1"),
+      ("INVAR_SHOT_CONTRAST", "1"),
+    ]),
+  )
+  debug_assert(rc_contrast == 1, "strict+contrast on unnamed Button+Activate must return 1 without panic")
+
+  // Mixed dual theme: light is valid, dark has unnamed Button+Activate; with strict + drive + frames + video
+  let mixed_theme_app = fn(root : view::View) -> Unit {
+    let dark = hostapi::system_dark()
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.fill().padding((12.0, 12.0, 12.0, 12.0))
+      let _ = b.box(fn(btn : view::View) {
+        let lbl = if dark { "" } else { "Save" }
+        let _ = btn
+        .width(64.0)
+        .height(36.0)
+        .ground(ui::rgba(59, 130, 246, 255))
+        .says(view::said(.Button, label=lbl, actions=[view::Action::Activate]))
+        .on_press(fn() { () })
+      })
+    })
+  }
+  let out_mix = dir + "/r3_sem_mix"
+  let rc_mix = preview_with_env(
+    mixed_theme_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_mix),
+      ("INVAR_SHOT_NAME", "mix"),
+      ("INVAR_SHOT_SIZES", "200x120"),
+      ("INVAR_SHOT_THEMES", "light,dark"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_DRIVE", "wait 60"),
+      ("INVAR_SHOT_FRAMES", "0,2"),
+      ("INVAR_SHOT_VIDEO", "1"),
+      ("INVAR_SHOT_STRICT", "1"),
+    ]),
+  )
+  debug_assert(rc_mix == 1, "mixed-theme strict+video must return 1 without panic")
+  debug_assert(read_file_bytes(out_mix + "/mix_200x120_light.mp4") is Some(_), "passing light theme MP4 must be published")
+  debug_assert(read_file_bytes(out_mix + "/mix_200x120_dark.mp4") is None, "failing dark theme MP4 must be discarded")
+  debug_assert(read_file_bytes(out_mix + "/mix_200x120_dark.png") is Some(_), "failing dark theme diagnostic PNG must still exist")
+}

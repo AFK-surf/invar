@@ -1,0 +1,1265 @@
+// Generic offscreen preview runner (`film::preview`) driven by `INVAR_SHOT_*` environment variables.
+// Renders any `view::View` application across viewports and light/dark themes, replays optional `.drive`
+// scripts in a single pass with exact frame extraction and optional MP4 capture, runs `ui::Tester::audit_with`,
+// and emits structured `INVAR_PREVIEW_JSON:` lines for `invar shot`.
+
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+struct PreviewViewportSpec {
+  w : Double
+  h : Double
+  scale : Double
+  dim_label : String
+}
+
+struct PreviewConfig {
+  out_dir : String
+  name : String
+  viewports : Array[PreviewViewportSpec]
+  themes : Array[Bool]
+  script : String
+  has_script : Bool
+  frames : Array[Int]
+  video : Bool
+  audit : Bool
+  strict : Bool
+  contrast : Bool
+}
+
+struct PreviewFrameCapture {
+  frame : Int
+  file : String
+  drawn_count : Int
+}
+
+struct PreviewFaultBox {
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+  label : String
+  fault_index : Int
+}
+
+fn preview_hex_digit(n : Int) -> Byte {
+  if n < 10 {
+    (48 + n).to_byte()
+  } else {
+    (87 + n).to_byte()
+  }
+}
+
+fn preview_json_escape(s : String) -> String {
+  let bytes = s.to_bytes()
+  let out : Array[Byte] = []
+  let n = bytes.length()
+  let mut i = 0
+  while i < n {
+    let b = bytes[i].to_int()
+    if b == 34 {
+      // \"
+      out.push(92 as Byte)
+      out.push(34 as Byte)
+    } else if b == 92 {
+      // \\
+      out.push(92 as Byte)
+      out.push(92 as Byte)
+    } else if b == 10 {
+      // \n
+      out.push(92 as Byte)
+      out.push(110 as Byte)
+    } else if b == 13 {
+      // \r
+      out.push(92 as Byte)
+      out.push(114 as Byte)
+    } else if b == 9 {
+      // \t
+      out.push(92 as Byte)
+      out.push(116 as Byte)
+    } else if b < 32 {
+      out.push(92 as Byte)
+      out.push(117 as Byte)
+      out.push(48 as Byte)
+      out.push(48 as Byte)
+      out.push(preview_hex_digit((b >> 4) & 0xF))
+      out.push(preview_hex_digit(b & 0xF))
+    } else if i + 2 < n && b == 0xE2 && bytes[i + 1].to_int() == 0x80 &&
+    (bytes[i + 2].to_int() == 0xA8 || bytes[i + 2].to_int() == 0xA9) {
+      // Escape U+2028 / U+2029 so JSON lines remain single-line across every parser
+      out.push(92 as Byte)
+      out.push(117 as Byte)
+      out.push(50 as Byte)
+      out.push(48 as Byte)
+      out.push(50 as Byte)
+      out.push(if bytes[i + 2].to_int() == 0xA8 { 56 as Byte } else { 57 as Byte })
+      i += 3
+      continue
+    } else {
+      out.push(bytes[i])
+    }
+    i += 1
+  }
+  if out.length() == 0 {
+    return ""
+  }
+  bytes_from_ptr(array_data_ptr(out), out.length()).to_string()
+}
+
+fn preview_json_str(s : String) -> String {
+  "\"" + preview_json_escape(s) + "\""
+}
+
+fn preview_json_num(v : Double) -> String {
+  if is_nan_d(v) || is_inf_d(v) {
+    return "0"
+  }
+  let rounded = v.round()
+  if (v == 0.0 || rounded != 0.0) &&
+  (v - rounded).abs() <= 0.000001 &&
+  rounded >= -2147483647.0 &&
+  rounded <= 2147483647.0 {
+    rounded.to_int().to_string()
+  } else {
+    v.to_string()
+  }
+}
+
+fn preview_format_dim(v : Double) -> String {
+  preview_json_num(v)
+}
+
+fn preview_is_safe_name(s : String) -> Bool {
+  if s == "" || s == "." || s == ".." {
+    return false
+  }
+  let bytes = s.to_bytes()
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int()
+    let ok = (b >= 65 && b <= 90) ||
+    (b >= 97 && b <= 122) ||
+    (b >= 48 && b <= 57) ||
+    b == 46 ||
+    b == 95 ||
+    b == 45
+    if !ok {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+fn preview_parse_uint(raw : String) -> Option[Int] {
+  let s = raw.trim()
+  if s == "" {
+    return None
+  }
+  let bytes = s.to_bytes()
+  let mut acc = 0L
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int()
+    if b < 48 || b > 57 {
+      return None
+    }
+    acc = acc * 10L + (b - 48).to_int64()
+    if acc > 2147483647L {
+      return None
+    }
+    i += 1
+  }
+  Some(acc.to_int())
+}
+
+fn preview_parse_pos_double(raw : String) -> Option[Double] {
+  let s = raw.trim()
+  if s == "" {
+    return None
+  }
+  let bytes = s.to_bytes()
+  let mut int_part = 0.0
+  let mut frac_part = 0.0
+  let mut frac_div = 1.0
+  let mut saw_dot = false
+  let mut saw_digit = false
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 48 && b <= 57 {
+      let d = (b - 48).to_double()
+      saw_digit = true
+      if !saw_dot {
+        int_part = int_part * 10.0 + d
+      } else {
+        frac_div = frac_div * 10.0
+        frac_part = frac_part + d / frac_div
+      }
+    } else if b == 46 && !saw_dot {
+      saw_dot = true
+    } else {
+      return None
+    }
+    i += 1
+  }
+  if !saw_digit {
+    return None
+  }
+  let v = int_part + frac_part
+  if is_nan_d(v) || is_inf_d(v) || v <= 0.0 {
+    return None
+  }
+  Some(v)
+}
+
+fn preview_parse_bool_flag(raw : String, default_val : Bool, var_name : String) -> (Bool, String) {
+  let s = raw.trim()
+  if s == "" {
+    (default_val, "")
+  } else if s == "1" {
+    (true, "")
+  } else if s == "0" {
+    (false, "")
+  } else {
+    (default_val, "invalid \{var_name}=\"\{raw}\" (expected \"0\" or \"1\")")
+  }
+}
+
+fn preview_split_dim_pair(s : String) -> Option[(String, String)] {
+  let bytes = s.to_bytes()
+  let mut split_at = -1
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int()
+    if b == 120 || b == 88 {
+      // 'x' or 'X'
+      if split_at >= 0 {
+        return None
+      }
+      split_at = i
+    }
+    i += 1
+  }
+  if split_at <= 0 || split_at + 1 >= bytes.length() {
+    return None
+  }
+  Some((s.slice(0, split_at), s.slice(split_at + 1, s.length())))
+}
+
+fn preview_strip_trailing_sep(p : String) -> String {
+  let bytes = p.to_bytes()
+  let mut end = bytes.length()
+  while end > 1 {
+    let b = bytes[end - 1].to_int()
+    if b == 47 || b == 92 {
+      end -= 1
+    } else {
+      break
+    }
+  }
+  if end == bytes.length() {
+    p
+  } else {
+    p.slice(0, end)
+  }
+}
+
+fn preview_truncate_utf8(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 {
+    return ""
+  }
+  let bytes = s.to_bytes()
+  if bytes.length() <= max_bytes {
+    return s
+  }
+  let mut end = max_bytes
+  while end > 0 && (bytes[end].to_int() & 0xC0) == 0x80 {
+    end -= 1
+  }
+  s.slice(0, end)
+}
+
+fn preview_parse_config(
+  env : (String) -> String,
+  default_name : String,
+) -> (Option[PreviewConfig], String) {
+  let legacy_list = env("MBUI_LG_LIST").trim()
+  if legacy_list != "" && legacy_list != "0" {
+    return (
+      None,
+      "--list/--all is a preset flag for MBUI_LG_LIST packages and is not supported by film::preview",
+    )
+  }
+  let legacy_only = env("MBUI_LG_ONLY").trim()
+  if legacy_only != "" {
+    return (
+      None,
+      "--only is a preset filter for MBUI_LG_ONLY packages and is not supported by film::preview",
+    )
+  }
+
+  let out_raw = env("INVAR_SHOT_OUT").trim()
+  let out_dir_raw = if out_raw != "" {
+    out_raw
+  } else {
+    let legacy_out = env("MBUI_LG_OUT").trim()
+    if legacy_out != "" { legacy_out } else { "shots_out" }
+  }
+  let out_dir = preview_strip_trailing_sep(out_dir_raw)
+
+  let name_raw = env("INVAR_SHOT_NAME").trim()
+  let eff_name = if name_raw != "" { name_raw } else { default_name }
+  if !preview_is_safe_name(eff_name) {
+    return (None, "invalid INVAR_SHOT_NAME \"\{eff_name}\" (must be non-empty [A-Za-z0-9._-]+ and not . or ..)")
+  }
+
+  let scale_raw = env("INVAR_SHOT_SCALE").trim()
+  let scale_src = if scale_raw != "" {
+    scale_raw
+  } else {
+    env("MBUI_LG_SCALE").trim()
+  }
+  let global_scale = if scale_src == "" {
+    2.0
+  } else {
+    match preview_parse_pos_double(scale_src) {
+      Some(s) => s
+      None => return (None, "invalid INVAR_SHOT_SCALE \"\{scale_src}\" (expected positive finite number)")
+    }
+  }
+
+  let viewports : Array[PreviewViewportSpec] = []
+  let sizes_raw = env("INVAR_SHOT_SIZES").trim()
+  if sizes_raw != "" {
+    let seen_dims : Map[String, Bool] = Map::new()
+    for part_raw in sizes_raw.split(",") {
+      let part = part_raw.trim()
+      if part == "" {
+        return (None, "invalid INVAR_SHOT_SIZES \"\{sizes_raw}\" (empty viewport entry)")
+      }
+      let at_parts = part.split("@")
+      if at_parts.length() > 2 {
+        return (None, "invalid viewport spec \"\{part}\" in INVAR_SHOT_SIZES")
+      }
+      let dim_part = at_parts[0].trim()
+      let vp_scale = if at_parts.length() == 2 {
+        match preview_parse_pos_double(at_parts[1]) {
+          Some(sc) => sc
+          None => return (None, "invalid scale in viewport spec \"\{part}\"")
+        }
+      } else {
+        global_scale
+      }
+      match preview_split_dim_pair(dim_part) {
+        None => return (None, "invalid viewport spec \"\{part}\" (expected WxH or WxH@S)")
+        Some((ws, hs)) => {
+          let w = match preview_parse_pos_double(ws) {
+            Some(v) => v
+            None => return (None, "invalid width in viewport spec \"\{part}\"")
+          }
+          let h = match preview_parse_pos_double(hs) {
+            Some(v) => v
+            None => return (None, "invalid height in viewport spec \"\{part}\"")
+          }
+          let pw = (w * vp_scale).round().to_int()
+          let ph = (h * vp_scale).round().to_int()
+          if pw < 1 || ph < 1 {
+            return (
+              None,
+              "viewport \"\{part}\" physical pixel size must be at least 1x1 (got \{pw}x\{ph})",
+            )
+          }
+          let dim_label = preview_format_dim(w) + "x" + preview_format_dim(h)
+          if seen_dims.contains(dim_label) {
+            return (None, "duplicate viewport size \"\{dim_label}\" in INVAR_SHOT_SIZES")
+          }
+          seen_dims.set(dim_label, true)
+          viewports.push(PreviewViewportSpec::{ w: w, h: h, scale: vp_scale, dim_label: dim_label })
+        }
+      }
+    }
+  } else {
+    let legacy_w = env("MBUI_LG_W").trim()
+    let legacy_h = env("MBUI_LG_H").trim()
+    let w = if legacy_w == "" {
+      1280.0
+    } else {
+      match preview_parse_pos_double(legacy_w) {
+        Some(v) => v
+        None => return (None, "invalid MBUI_LG_W \"\{legacy_w}\" (expected positive finite number)")
+      }
+    }
+    let h = if legacy_h == "" {
+      800.0
+    } else {
+      match preview_parse_pos_double(legacy_h) {
+        Some(v) => v
+        None => return (None, "invalid MBUI_LG_H \"\{legacy_h}\" (expected positive finite number)")
+      }
+    }
+    let pw = (w * global_scale).round().to_int()
+    let ph = (h * global_scale).round().to_int()
+    if pw < 1 || ph < 1 {
+      return (
+        None,
+        "viewport physical pixel size must be at least 1x1 (got \{pw}x\{ph})",
+      )
+    }
+    let dim_label = preview_format_dim(w) + "x" + preview_format_dim(h)
+    viewports.push(PreviewViewportSpec::{ w: w, h: h, scale: global_scale, dim_label: dim_label })
+  }
+
+  let themes : Array[Bool] = []
+  let themes_raw = env("INVAR_SHOT_THEMES").trim()
+  if themes_raw == "" {
+    themes.push(false)
+    themes.push(true)
+  } else {
+    let mut saw_light = false
+    let mut saw_dark = false
+    for part_raw in themes_raw.split(",") {
+      let part = part_raw.trim()
+      if part == "light" {
+        if saw_light {
+          return (None, "duplicate theme \"light\" in INVAR_SHOT_THEMES")
+        }
+        saw_light = true
+        themes.push(false)
+      } else if part == "dark" {
+        if saw_dark {
+          return (None, "duplicate theme \"dark\" in INVAR_SHOT_THEMES")
+        }
+        saw_dark = true
+        themes.push(true)
+      } else {
+        return (None, "invalid theme \"\{part}\" in INVAR_SHOT_THEMES (expected \"light\" or \"dark\")")
+      }
+    }
+  }
+
+  let drive_inline = env("INVAR_SHOT_DRIVE")
+  let drive_file_raw = env("INVAR_SHOT_DRIVE_FILE")
+  if drive_inline != "" && drive_inline.trim() == "" {
+    return (None, "INVAR_SHOT_DRIVE is empty")
+  }
+  if drive_file_raw != "" && drive_file_raw.trim() == "" {
+    return (None, "INVAR_SHOT_DRIVE_FILE is empty")
+  }
+  let drive_file = drive_file_raw.trim()
+  let has_inline = drive_inline.trim() != ""
+  let has_file = drive_file != ""
+  if has_inline && has_file {
+    return (None, "INVAR_SHOT_DRIVE and INVAR_SHOT_DRIVE_FILE cannot both be set")
+  }
+  let mut script = ""
+  let mut has_script = false
+  if has_file {
+    match read_file_bytes(drive_file) {
+      None => return (None, "cannot read INVAR_SHOT_DRIVE_FILE \"\{drive_file}\"")
+      Some(bytes) => {
+        let content = bytes.to_string()
+        if content.trim() == "" {
+          return (None, "INVAR_SHOT_DRIVE_FILE \"\{drive_file}\" is empty")
+        }
+        script = content
+        has_script = true
+      }
+    }
+  } else if has_inline {
+    script = drive_inline
+    has_script = true
+  }
+
+  let frames : Array[Int] = []
+  let frames_raw = env("INVAR_SHOT_FRAMES").trim()
+  if frames_raw != "" {
+    if !has_script {
+      return (None, "INVAR_SHOT_FRAMES requires INVAR_SHOT_DRIVE or INVAR_SHOT_DRIVE_FILE")
+    }
+    let seen_f : Map[Int, Bool] = Map::new()
+    for part_raw in frames_raw.split(",") {
+      let part = part_raw.trim()
+      match preview_parse_uint(part) {
+        None => return (None, "invalid frame index \"\{part}\" in INVAR_SHOT_FRAMES (expected non-negative integer)")
+        Some(k) => if !seen_f.contains(k) {
+          seen_f.set(k, true)
+          frames.push(k)
+        }
+      }
+    }
+    // Insertion sort ascending so output order is deterministic.
+    let mut i = 1
+    while i < frames.length() {
+      let key = frames[i]
+      let mut j = i - 1
+      while j >= 0 && frames[j] > key {
+        frames[j + 1] = frames[j]
+        j -= 1
+      }
+      frames[j + 1] = key
+      i += 1
+    }
+  }
+
+  let (video, video_err) = preview_parse_bool_flag(env("INVAR_SHOT_VIDEO"), false, "INVAR_SHOT_VIDEO")
+  if video_err != "" {
+    return (None, video_err)
+  }
+  if video && !has_script {
+    return (None, "INVAR_SHOT_VIDEO=1 requires INVAR_SHOT_DRIVE or INVAR_SHOT_DRIVE_FILE")
+  }
+
+  let (audit, audit_err) = preview_parse_bool_flag(env("INVAR_SHOT_AUDIT"), true, "INVAR_SHOT_AUDIT")
+  if audit_err != "" {
+    return (None, audit_err)
+  }
+
+  let (strict, strict_err) = preview_parse_bool_flag(env("INVAR_SHOT_STRICT"), false, "INVAR_SHOT_STRICT")
+  if strict_err != "" {
+    return (None, strict_err)
+  }
+
+  let (contrast, contrast_err) = preview_parse_bool_flag(env("INVAR_SHOT_CONTRAST"), false, "INVAR_SHOT_CONTRAST")
+  if contrast_err != "" {
+    return (None, contrast_err)
+  }
+  if !audit && (strict || contrast) {
+    return (None, "INVAR_SHOT_AUDIT=0 cannot be combined with INVAR_SHOT_STRICT=1 or INVAR_SHOT_CONTRAST=1")
+  }
+
+  (
+    Some(PreviewConfig::{
+      out_dir: out_dir,
+      name: eff_name,
+      viewports: viewports,
+      themes: themes,
+      script: script,
+      has_script: has_script,
+      frames: frames,
+      video: video,
+      audit: audit,
+      strict: strict,
+      contrast: contrast,
+    }),
+    "",
+  )
+}
+
+fn preview_effective_policy(
+  policy : Option[ui::AuditPolicy],
+  strict : Bool,
+  contrast : Bool,
+) -> ui::AuditPolicy {
+  let base = match policy {
+    Some(p) => p
+    None => ui::AuditPolicy::default()
+  }
+  let with_strict = if strict {
+    ui::AuditPolicy::{
+      ..base,
+      scroll_glass: true,
+      shadow_sigma: if base.shadow_sigma < 2.5 { 2.5 } else { base.shadow_sigma },
+      shadow_include_viewport: true,
+      fanout: true,
+      unnamed_press: true,
+      untracked_read: true,
+      effect_in_view: true,
+      a11y: true,
+    }
+  } else {
+    base
+  }
+  if contrast {
+    ui::AuditPolicy::{ ..with_strict, contrast: true }
+  } else {
+    with_strict
+  }
+}
+
+fn preview_is_word_byte(b : Int) -> Bool {
+  (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+fn preview_is_hex_byte(b : Int) -> Bool {
+  (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+fn preview_is_hex6_at(bytes : Bytes, hash_idx : Int) -> Bool {
+  let n = bytes.length()
+  if hash_idx < 0 || hash_idx + 6 >= n || bytes[hash_idx].to_int() != 35 {
+    return false
+  }
+  let mut k = 1
+  while k <= 6 {
+    if !preview_is_hex_byte(bytes[hash_idx + k].to_int()) {
+      return false
+    }
+    k += 1
+  }
+  hash_idx + 7 >= n || !preview_is_word_byte(bytes[hash_idx + 7].to_int())
+}
+
+fn preview_bytes_eq_on_hash(bytes : Bytes, start : Int) -> Bool {
+  start >= 0 &&
+  start + 5 <= bytes.length() &&
+  bytes[start].to_int() == 32 &&
+  bytes[start + 1].to_int() == 111 &&
+  bytes[start + 2].to_int() == 110 &&
+  bytes[start + 3].to_int() == 32 &&
+  bytes[start + 4].to_int() == 35
+}
+
+fn preview_is_contrast_hex_color(bytes : Bytes, hash_idx : Int) -> Bool {
+  if !preview_is_hex6_at(bytes, hash_idx) {
+    return false
+  }
+  let n = bytes.length()
+  // Forward: "#xxxxxx on #yyyyyy"
+  if hash_idx + 18 <= n && preview_bytes_eq_on_hash(bytes, hash_idx + 7) && preview_is_hex6_at(bytes, hash_idx + 11) {
+    return true
+  }
+  // Backward: "#yyyyyy on #xxxxxx"
+  if hash_idx >= 11 && preview_bytes_eq_on_hash(bytes, hash_idx - 4) && preview_is_hex6_at(bytes, hash_idx - 11) {
+    return true
+  }
+  false
+}
+
+fn preview_extract_hash_ids(s : String) -> Array[Int] {
+  let out : Array[Int] = []
+  let bytes = s.to_bytes()
+  let n = bytes.length()
+  let mut i = 0
+  while i < n {
+    if bytes[i].to_int() == 35 {
+      // '#'
+      let prev_ok = i == 0 || !preview_is_word_byte(bytes[i - 1].to_int())
+      if prev_ok && i + 1 < n {
+        if preview_is_contrast_hex_color(bytes, i) {
+          i += 7
+          continue
+        }
+        let mut j = i + 1
+        let mut acc = 0L
+        let mut digits = 0
+        while j < n {
+          let d = bytes[j].to_int()
+          if d >= 48 && d <= 57 {
+            if acc <= 2147483647L {
+              acc = acc * 10L + (d - 48).to_int64()
+            }
+            digits += 1
+            j += 1
+          } else {
+            break
+          }
+        }
+        let next_ok = j >= n || !preview_is_word_byte(bytes[j].to_int())
+        let leading_zero = digits > 1 && bytes[i + 1].to_int() == 48
+        if digits > 0 && next_ok && !leading_zero && acc <= 2147483647L {
+          out.push(acc.to_int())
+        }
+        i = j
+        continue
+      }
+    }
+    i += 1
+  }
+  out
+}
+
+fn preview_collect_fault_boxes(t : ui::Tester, faults : Array[String]) -> Array[PreviewFaultBox] {
+  let out : Array[PreviewFaultBox] = []
+  if faults.length() == 0 {
+    return out
+  }
+  let by_id : Map[Int, view::Drawn] = Map::new()
+  for d in t.drawn() {
+    if d.w > 0.0 && d.h > 0.0 {
+      by_id.set(d.id.at, d)
+    }
+  }
+  let mut fi = 0
+  while fi < faults.length() {
+    let ids = preview_extract_hash_ids(faults[fi])
+    let seen : Map[Int, Bool] = Map::new()
+    for id_at in ids {
+      if seen.contains(id_at) {
+        continue
+      }
+      seen.set(id_at, true)
+      match by_id.get(id_at) {
+        Some(d) => {
+          let lbl = if d.words.length() > 0 {
+            preview_truncate_utf8(d.words, 32)
+          } else {
+            "#\{id_at}"
+          }
+          out.push(PreviewFaultBox::{
+            x: d.x,
+            y: d.y,
+            w: d.w,
+            h: d.h,
+            label: lbl,
+            fault_index: fi,
+          })
+        }
+        None => ()
+      }
+    }
+    fi += 1
+  }
+  out
+}
+
+fn preview_first_drive_error(logs : Array[String]) -> String {
+  for l in logs {
+    if has_prefix(l, "DRIVE FAIL") {
+      return l
+    }
+  }
+  "drive script failed"
+}
+
+fn preview_emit_viewport_json(
+  name : String,
+  w : Double,
+  h : Double,
+  scale : Double,
+  theme_str : String,
+  ok : Bool,
+  drive_ok : Bool,
+  png : String,
+  video : String,
+  frames : Array[PreviewFrameCapture],
+  missing_frames : Array[Int],
+  total_frames : Int,
+  drawn_count : Int,
+  faults : Array[String],
+  fault_boxes : Array[PreviewFaultBox],
+  error : String,
+) -> Unit {
+  let mut frames_json = "["
+  let mut i = 0
+  while i < frames.length() {
+    if i > 0 {
+      frames_json = frames_json + ","
+    }
+    let fc = frames[i]
+    frames_json = frames_json +
+    "{\"frame\":" + fc.frame.to_string() +
+    ",\"file\":" + preview_json_str(fc.file) +
+    ",\"drawn_count\":" + fc.drawn_count.to_string() + "}"
+    i += 1
+  }
+  frames_json = frames_json + "]"
+
+  let mut missing_json = "["
+  let mut mi = 0
+  while mi < missing_frames.length() {
+    if mi > 0 {
+      missing_json = missing_json + ","
+    }
+    missing_json = missing_json + missing_frames[mi].to_string()
+    mi += 1
+  }
+  missing_json = missing_json + "]"
+
+  let mut faults_json = "["
+  let mut fi = 0
+  while fi < faults.length() {
+    if fi > 0 {
+      faults_json = faults_json + ","
+    }
+    faults_json = faults_json + preview_json_str(faults[fi])
+    fi += 1
+  }
+  faults_json = faults_json + "]"
+
+  let mut boxes_json = "["
+  let mut bi = 0
+  while bi < fault_boxes.length() {
+    if bi > 0 {
+      boxes_json = boxes_json + ","
+    }
+    let fb = fault_boxes[bi]
+    boxes_json = boxes_json +
+    "{\"x\":" + preview_json_num(fb.x) +
+    ",\"y\":" + preview_json_num(fb.y) +
+    ",\"w\":" + preview_json_num(fb.w) +
+    ",\"h\":" + preview_json_num(fb.h) +
+    ",\"label\":" + preview_json_str(fb.label) +
+    ",\"fault_index\":" + fb.fault_index.to_string() + "}"
+    bi += 1
+  }
+  boxes_json = boxes_json + "]"
+
+  let ok_str = if ok { "true" } else { "false" }
+  let drive_ok_str = if drive_ok { "true" } else { "false" }
+  let line = "INVAR_PREVIEW_JSON:{" +
+  "\"name\":" + preview_json_str(name) +
+  ",\"w\":" + preview_json_num(w) +
+  ",\"h\":" + preview_json_num(h) +
+  ",\"scale\":" + preview_json_num(scale) +
+  ",\"theme\":" + preview_json_str(theme_str) +
+  ",\"ok\":" + ok_str +
+  ",\"drive_ok\":" + drive_ok_str +
+  ",\"png\":" + preview_json_str(png) +
+  ",\"video\":" + preview_json_str(video) +
+  ",\"frames\":" + frames_json +
+  ",\"missing_frames\":" + missing_json +
+  ",\"total_frames\":" + total_frames.to_string() +
+  ",\"drawn_count\":" + drawn_count.to_string() +
+  ",\"faults\":" + faults_json +
+  ",\"fault_boxes\":" + boxes_json +
+  ",\"error\":" + preview_json_str(error) + "}"
+  say(line)
+}
+
+fn preview_run_viewport(
+  tree : (view::View) -> Unit,
+  cfg : PreviewConfig,
+  vp : PreviewViewportSpec,
+  dark : Bool,
+  theme : Option[() -> ui::Theme],
+  on_theme : Option[(Bool) -> Unit],
+  effective_policy : ui::AuditPolicy,
+  extra_faults : Option[(ui::Tester) -> Array[String]],
+  platform : Int,
+  transitions_only : Bool,
+  fps : Int,
+  max : Int,
+) -> Bool {
+  let theme_str = if dark { "dark" } else { "light" }
+  let stem = cfg.name + "_" + vp.dim_label + "_" + theme_str
+  let png_path = cfg.out_dir + "/" + stem + ".png"
+  let mp4_path = if cfg.video { cfg.out_dir + "/" + stem + ".mp4" } else { "" }
+
+  if !ensure_parent_dir(png_path) {
+    let err = "could not create output directory for \{png_path}"
+    preview_emit_viewport_json(
+      cfg.name, vp.w, vp.h, vp.scale, theme_str, false, true, "", "", [], cfg.frames, 0, 0, [], [], err,
+    )
+    return false
+  }
+
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init = init_offscreen(vp.w, vp.h, vp.scale)
+  hostapi::set_host(prev_init)
+  if !ok_init {
+    let err = "offscreen renderer initialization failed"
+    preview_emit_viewport_json(
+      cfg.name, vp.w, vp.h, vp.scale, theme_str, false, true, "", "", [], cfg.frames, 0, 0, [], [], err,
+    )
+    return false
+  }
+
+  match on_theme {
+    Some(f) => f(dark)
+    None => ()
+  }
+
+  let stop = view::faults_stop.v
+  view::faults_stop.v = false
+  let preview_fanout_faults : Array[String] = []
+  let t = native_tester(
+    tree,
+    vp.w,
+    vp.h,
+    vp.scale,
+    theme,
+    transitions_only,
+    platform,
+    dark,
+    false,
+    0.0,
+    keeps_sources=cfg.audit,
+    on_begun=fn() {
+      if cfg.audit && effective_policy.a11y {
+        hostapi::host().a11y_on = fn() { true }
+      }
+      if cfg.audit && effective_policy.fanout {
+        signals::fanout_limit.v = 64
+        signals::on_fanout.v = Some(fn(loc, count) {
+          let place = match loc {
+            Some(l) => view::source_place(l)
+            None => "<unknown>"
+          }
+          preview_fanout_faults.push(
+            "[FAN_OUT] Signal write at \{place} notified \{count} subscribers (>= 64). " +
+            "Fix: isolate per-row reads with View::keyed_by / @signals.keyed_list or selection membership with " +
+            "View::selected / @signals.keyed instead of reading a whole list in every item.",
+          )
+        })
+      }
+    },
+  )
+  t.set_frame_period(1000.0 / fps.to_double())
+
+  let mut drive_ok = true
+  let mut frames_ok = true
+  let mut video_ok = true
+  let mut video_opened = false
+  let mut video_closed = false
+  let mut video_published = false
+  let mut saved_png = false
+  let mut total_frames = 0
+  let mut drawn_count = 0
+  let mut vp_error = ""
+  let captured_frames : Array[PreviewFrameCapture] = []
+  let missing_frames : Array[Int] = []
+
+  if cfg.has_script {
+    let wanted_frames : Map[Int, Bool] = Map::new()
+    for fk in cfg.frames {
+      wanted_frames.set(fk, true)
+    }
+    let seen_frames : Map[Int, Bool] = Map::new()
+
+    if cfg.video {
+      let pw = (vp.w * vp.scale).round().to_int()
+      let ph = (vp.h * vp.scale).round().to_int()
+      if !ensure_parent_dir(mp4_path) || !film_open(mp4_path, pw, ph, fps) {
+        video_ok = false
+        drive_ok = false
+        for fk in cfg.frames {
+          missing_frames.push(fk)
+        }
+        frames_ok = missing_frames.length() == 0
+        vp_error = "failed to open MP4 output \{mp4_path}"
+      } else {
+        video_opened = true
+      }
+    }
+
+    if video_ok {
+      let written = ui::ref_new(0)
+      let has_drawn = ui::ref_new(false)
+      let last_inst : signals::Ref[FixedArray[Float]] = ui::ref_new(FixedArray::make(0, 0.0f))
+      let last_count = ui::ref_new(0)
+      let last_r = ui::ref_new(-1.0)
+      let last_g = ui::ref_new(-1.0)
+      let last_b = ui::ref_new(-1.0)
+      let last_light_angle = ui::ref_new(0.0)
+      let last_drawn_count = ui::ref_new(0)
+      let total_frames_ref = ui::ref_new(0)
+      let frame_write_err : signals::Ref[String] = ui::ref_new("")
+
+      let draw_frame = fn(tt : ui::Tester) -> Bool {
+        let (r, g, b) = clear_rgb_from_theme(dark)
+        let scene = tt.scene()
+        let (inst, count) = prepare_metal_instances(scene)
+        last_drawn_count.v = tt.drawn().length()
+        if cfg.video {
+          let prev_h = hostapi::host()
+          hostapi::set_host(offscreen_native_host(prev_h))
+          let light_angle = ui::glass_light_angle()
+          let same = has_drawn.v &&
+          !has_live_stream_instance(inst, count) &&
+          count == last_count.v &&
+          r == last_r.v &&
+          g == last_g.v &&
+          b == last_b.v &&
+          light_angle == last_light_angle.v &&
+          instances_equal(inst, last_inst.v, count * inst_size)
+          let ok_draw = if same {
+            true
+          } else {
+            let drawn = film_draw(inst, count, r, g, b)
+            if drawn {
+              has_drawn.v = true
+              last_inst.v = inst
+              last_count.v = count
+              last_r.v = r
+              last_g.v = g
+              last_b.v = b
+              last_light_angle.v = light_angle
+            }
+            drawn
+          }
+          hostapi::set_host(prev_h)
+          ok_draw
+        } else {
+          has_drawn.v = true
+          last_inst.v = inst
+          last_count.v = count
+          last_r.v = r
+          last_g.v = g
+          last_b.v = b
+          true
+        }
+      }
+
+      let put_frame = fn(k : Int) -> Bool {
+        total_frames_ref.v = k + 1
+        if cfg.video {
+          if !film_put_frame(k) {
+            frame_write_err.v = "film_put_frame failed at frame \{k}"
+            return false
+          }
+          written.v = k + 1
+        }
+        if wanted_frames.contains(k) {
+          let frame_path = cfg.out_dir + "/" + stem + "_f" + k.to_string() + ".png"
+          if !ensure_parent_dir(frame_path) {
+            frame_write_err.v = "could not create directory for \{frame_path}"
+            return false
+          }
+          let ok_snap = save_snapshot_inst(
+            last_inst.v,
+            last_count.v,
+            last_r.v,
+            last_g.v,
+            last_b.v,
+            frame_path,
+            transparent=false,
+            async_write=false,
+          )
+          if !ok_snap {
+            frame_write_err.v = "could not write frame \{k} to \{frame_path}"
+            return false
+          }
+          seen_frames.set(k, true)
+          captured_frames.push(PreviewFrameCapture::{
+            frame: k,
+            file: frame_path,
+            drawn_count: last_drawn_count.v,
+          })
+        }
+        true
+      }
+
+      let run = t.film(cfg.script, fps=fps.to_double(), max=max, draw=draw_frame, put=put_frame)
+      total_frames = total_frames_ref.v
+      drawn_count = t.drawn().length()
+      drive_ok = match run.failure {
+        Some(fail) => {
+          log_drive_failures(run.logs)
+          if frame_write_err.v != "" {
+            vp_error = frame_write_err.v
+          } else {
+            match fail {
+              ui::FilmFailure::Draw => vp_error = "offscreen frame draw failed"
+              ui::FilmFailure::Write(k) => vp_error = "offscreen frame write failed at frame \{k}"
+            }
+          }
+          false
+        }
+        None =>
+        if drive_passed(run.logs) {
+          true
+        } else {
+          log_drive_failures(run.logs)
+          vp_error = preview_first_drive_error(run.logs)
+          false
+        }
+      }
+
+      for fk in cfg.frames {
+        if !seen_frames.contains(fk) {
+          missing_frames.push(fk)
+        }
+      }
+      if missing_frames.length() > 0 {
+        frames_ok = false
+        if vp_error == "" {
+          vp_error = "requested frame(s) not reached (total_frames=\{total_frames})"
+        }
+      }
+
+      saved_png = snapshot_tester(t, vp.w, vp.h, vp.scale, dark, png_path, false, false)
+      if !saved_png && vp_error == "" {
+        vp_error = "could not write \{png_path}"
+      }
+
+      if cfg.video && video_opened {
+        video_closed = film_close(written.v)
+      }
+    }
+  } else {
+    drawn_count = t.drawn().length()
+    saved_png = snapshot_tester(t, vp.w, vp.h, vp.scale, dark, png_path, false, false)
+    if !saved_png {
+      vp_error = "could not write \{png_path}"
+    }
+    total_frames = 1
+  }
+
+  let faults : Array[String] = []
+  let mut fault_boxes : Array[PreviewFaultBox] = []
+  if cfg.audit {
+    let readonly_policy = ui::AuditPolicy::{
+      ..effective_policy,
+      fanout: false,
+      contrast: false,
+      extra: [],
+    }
+    if effective_policy.a11y {
+      t.set_a11y(true)
+    }
+    for f in t.audit_with(readonly_policy) {
+      faults.push(f)
+    }
+    if effective_policy.a11y {
+      t.set_a11y(false)
+    }
+    if effective_policy.contrast {
+      for f in t.contrast_faults() {
+        faults.push(f)
+      }
+    }
+    if effective_policy.fanout {
+      for f in preview_fanout_faults {
+        faults.push(f)
+      }
+    }
+    for check in effective_policy.extra {
+      for f in check(t) {
+        faults.push(f)
+      }
+    }
+    match extra_faults {
+      Some(ef) => {
+        for f in ef(t) {
+          faults.push(f)
+        }
+      }
+      None => ()
+    }
+    fault_boxes = preview_collect_fault_boxes(t, faults)
+  }
+
+  dispose_keeping_atlas(t, vp.scale)
+  if cfg.audit && effective_policy.fanout {
+    signals::fanout_limit.v = 0
+    signals::on_fanout.v = None
+  }
+  view::faults_stop.v = stop
+
+  let audit_ok = !cfg.audit || faults.length() == 0
+  if cfg.video && video_opened {
+    let should_publish = drive_ok && frames_ok && saved_png && audit_ok && video_closed
+    let published = film_finish(should_publish)
+    video_published = should_publish && published
+    video_ok = video_closed && published
+    if !video_ok && vp_error == "" {
+      vp_error = "failed to finalize MP4 \{mp4_path}"
+    }
+  }
+  let ok = saved_png && drive_ok && frames_ok && video_ok && audit_ok
+  if !ok && vp_error == "" && !audit_ok {
+    vp_error = "audit failed with \{faults.length()} fault(s)"
+  }
+
+  preview_emit_viewport_json(
+    cfg.name,
+    vp.w,
+    vp.h,
+    vp.scale,
+    theme_str,
+    ok,
+    drive_ok,
+    if saved_png { png_path } else { "" },
+    if cfg.video && video_published { mp4_path } else { "" },
+    captured_frames,
+    missing_frames,
+    total_frames,
+    drawn_count,
+    faults,
+    fault_boxes,
+    vp_error,
+  )
+  ok
+}
+
+fn preview_with_env(
+  tree : (view::View) -> Unit,
+  env : (String) -> String,
+  name~ : String = "preview",
+  theme? : () -> ui::Theme,
+  on_theme? : (Bool) -> Unit,
+  policy? : ui::AuditPolicy,
+  extra_faults? : (ui::Tester) -> Array[String],
+  platform~ : Int = 0,
+  transitions_only~ : Bool = true,
+  fps~ : Int = film_fps,
+  max~ : Int = 3000,
+) -> Int {
+  if !is_supported() {
+    say("INVAR_PREVIEW_ERROR:offscreen rendering is not supported on this host")
+    return 1
+  }
+  if fps <= 0 || max <= 0 {
+    say("INVAR_PREVIEW_ERROR:fps and max must be positive")
+    return 1
+  }
+  let (cfg_opt, err) = preview_parse_config(env, name)
+  let cfg = match cfg_opt {
+    Some(c) => c
+    None => {
+      say("INVAR_PREVIEW_ERROR:" + err)
+      return 1
+    }
+  }
+  let effective_policy = preview_effective_policy(policy, cfg.strict, cfg.contrast)
+  let mut all_ok = true
+  for vp in cfg.viewports {
+    for dark in cfg.themes {
+      let vp_ok = preview_run_viewport(
+        tree,
+        cfg,
+        vp,
+        dark,
+        theme,
+        on_theme,
+        effective_policy,
+        extra_faults,
+        platform,
+        transitions_only,
+        fps,
+        max,
+      )
+      if !vp_ok {
+        all_ok = false
+      }
+    }
+  }
+  if all_ok { 0 } else { 1 }
+}
+
+/// Render any `view::View` application offscreen across configured viewports and themes (`INVAR_SHOT_*`),
+/// replay optional `.drive` scripts in a single pass with exact frame extraction and optional MP4 capture,
+/// run `ui::Tester::audit_with`, and emit structured `INVAR_PREVIEW_JSON:` lines.
+/// Returns `0` only when every viewport renders, passes its script/frame checks, and reports zero audit faults.
+pub fn preview(
+  tree : (view::View) -> Unit,
+  name~ : String = "preview",
+  theme? : () -> ui::Theme,
+  on_theme? : (Bool) -> Unit,
+  policy? : ui::AuditPolicy,
+  extra_faults? : (ui::Tester) -> Array[String],
+  platform~ : Int = 0,
+  transitions_only~ : Bool = true,
+  fps~ : Int = film_fps,
+  max~ : Int = 3000,
+) -> Int {
+  let native_env = host::native_host().env
+  preview_with_env(
+    tree,
+    native_env,
+    name=name,
+    theme?=theme,
+    on_theme?=on_theme,
+    policy?=policy,
+    extra_faults?=extra_faults,
+    platform=platform,
+    transitions_only=transitions_only,
+    fps=fps,
+    max=max,
+  )
+}
