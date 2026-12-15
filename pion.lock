@@ -67,8 +67,8 @@ subdir = "packages/thumbhash"
 [[package]]
 name = "updater"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:updater-v0.3.4"
-rev = "15c8a451bbd543220fd44db88a2aa86e6f5db6f6"
+ref = "tag:updater-v0.3.5"
+rev = "e8146969ce055236219371e3ccfbeed634bfc619"
 subdir = "packages/updater"
 
 [[package]]

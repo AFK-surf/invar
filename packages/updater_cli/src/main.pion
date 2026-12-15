@@ -13,7 +13,7 @@
 
 import "updater_sys"
 
-fn main() -> Unit {
+fn main(world : World) -> Unit {
   let args = updater_sys::argv()
   if args.length() < 2 {
     updater_sys::write_stderr(usage_line() + "\n")
@@ -44,7 +44,7 @@ fn main() -> Unit {
   } else if cmd == "recover" {
     cmd_recover(sub)
   } else if cmd == "make-delta" {
-    cmd_make_delta(sub)
+    cmd_make_delta(world, sub)
   } else if cmd == "sign-manifest" {
     cmd_sign_manifest(sub)
   } else {

@@ -8,12 +8,16 @@
 import "codec"
 import "collections"
 import "crypto"
+import "flate"
 import "json"
+import "os"
 import "updater_pkg"
 import "updater_sys"
 
 let MAX_WALK_DEPTH : Int = 64
 let MAX_SEED_FILE_BYTES : Int64 = 4096L
+// make-delta deflates on at most this many worker threads (fewer when the machine has fewer CPUs).
+let MAX_DEFLATE_WORKERS : Int = 8
 
 fn emit_json(v : json::JsonValue) -> Unit {
   match updater_pkg::stringify_strict_json(v) {
@@ -289,11 +293,139 @@ pub fn make_delta_bytes(
 ) -> Result[DeltaMade, String] {
   // The verified encoder replays the delta against `old` with the digest it hashed while encoding and compares every
   // reconstructed byte with `new_data`. With no inflate ranges the header digest covers the raw input.
-  let delta = match
+  match
   updater_pkg::encode_verified_delta_bytes(old, new_data, files=files, file_sizes=file_sizes, chunk_size=chunk_size, level=level) {
-    Ok(d) => d
-    Err(e) => return Err(e.to_string())
+    Ok(d) => write_delta(old, new_data, files, out, d)
+    Err(e) => Err(e.to_string())
   }
+}
+
+/// As `make_delta_bytes`, with the record stream's chunks deflated on worker threads while the search still emits
+/// them. The patch is the same, byte for byte: chunks keep their stream order and each is
+/// `flate::deflate_compress(chunk, level)` whichever thread packed it.
+pub fn make_delta_bytes_with_world(
+  world : World,
+  old : Bytes,
+  new_data : Bytes,
+  files : Array[String],
+  out : String,
+  file_sizes~ : Array[Int64] = [],
+  chunk_size~ : Int = updater_pkg::DELTA_CHUNK,
+  level~ : Int = 6,
+) -> Result[DeltaMade, String] {
+  let cpus = os::cpu_count(world)
+  // Keep small hosts serial and leave one CPU for the producer on larger hosts.
+  if cpus <= 2 {
+    return make_delta_bytes(old, new_data, files, out, file_sizes=file_sizes, chunk_size=chunk_size, level=level)
+  }
+  let workers = if cpus - 1 > MAX_DEFLATE_WORKERS { MAX_DEFLATE_WORKERS } else { cpus - 1 }
+  let compress = fn(produce : ((Bytes) -> Bool) -> Unit, lvl : Int) -> Result[Array[(Int, Bytes)], updater_pkg::UpdaterError] {
+    compress_parallel(world, workers, produce, lvl)
+  }
+  match
+  updater_pkg::encode_verified_delta_bytes_with_compressor(
+    old,
+    new_data,
+    compress,
+    files=files,
+    file_sizes=file_sizes,
+    chunk_size=chunk_size,
+    level=level,
+  ) {
+    Ok(d) => write_delta(old, new_data, files, out, d)
+    Err(e) => Err(e.to_string())
+  }
+}
+
+/// Deflates the chunks `produce` emits on `workers` threads, returned in emission order. Workers keep what they packed
+/// until the stream is closed and only then hand it to the collector, so `done` never fills while `produce` still
+/// waits on `jobs`: no chunk count or size can stall the pipeline.
+fn compress_parallel(
+  world : World,
+  workers : Int,
+  produce : ((Bytes) -> Bool) -> Unit,
+  level : Int,
+) -> Result[Array[(Int, Bytes)], updater_pkg::UpdaterError] {
+  let workers = if workers < 1 { 1 } else { workers }
+  // At most four chunks (4 MiB at the default size) wait between the search and the workers.
+  let jobs : Channel[(Int, ImmBytes)] = Channel::new(4)
+  let done : Channel[(Int, Int, ImmBytes)] = Channel::new(16)
+  let failed = AtomicInt::new(0)
+  let running = AtomicInt::new(workers)
+  let got : Array[(Int, Int, ImmBytes)] = []
+  let next = AtomicInt::new(0)
+  scope(world, fn(s : Scope) -> Unit {
+    for _ in 0..<workers {
+      spawn(s, fn() -> Unit {
+        let local_out : Array[(Int, Int, ImmBytes)] = []
+        while true {
+          match jobs.recv() {
+            Some((seq, raw)) => {
+              if failed.load() != 0 { break }
+              match flate::deflate_compress(raw.to_bytes(), level) {
+                Ok(packed) => local_out.push((seq, raw.length(), packed.take_imm()))
+                Err(_) => {
+                  failed.fetch_add(1)
+                  jobs.close()
+                  break
+                }
+              }
+            }
+            None => break
+          }
+        }
+        if failed.load() == 0 {
+          for i in 0..<local_out.length() {
+            if !done.send(local_out[i]) {
+              break
+            }
+          }
+        }
+        // The last worker out closes `done`, so the collector below stops after every worker's results.
+        if running.fetch_add(-1) == 1 {
+          done.close()
+        }
+      })
+    }
+    produce(fn(raw : Bytes) -> Bool {
+      let seq = next.fetch_add(1)
+      jobs.send((seq, raw.take_imm()))
+    })
+    jobs.close()
+    while true {
+      match done.recv() {
+        Some(r) => got.push(r)
+        None => break
+      }
+    }
+  })
+  if failed.load() != 0 {
+    return Err(updater_pkg::UpdaterError::DeltaFormat("worker failed to compress delta chunk"))
+  }
+  let n = next.load()
+  if got.length() != n {
+    return Err(updater_pkg::UpdaterError::DeltaFormat("worker failed to compress delta chunk"))
+  }
+  let ordered : Array[(Int, Bytes)] = []
+  let slots : Array[Int] = []
+  for _ in 0..<n {
+    slots.push(-1)
+  }
+  for i in 0..<got.length() {
+    let (seq, _, _) = got[i]
+    if seq < 0 || seq >= n || slots[seq] >= 0 {
+      return Err(updater_pkg::UpdaterError::DeltaFormat("worker failed to compress delta chunk"))
+    }
+    slots[seq] = i
+  }
+  for k in 0..<n {
+    let (_, raw_len, packed) = got[slots[k]]
+    ordered.push((raw_len, packed.to_bytes()))
+  }
+  Ok(ordered)
+}
+
+fn write_delta(old : Bytes, new_data : Bytes, files : Array[String], out : String, delta : Bytes) -> Result[DeltaMade, String] {
   let old_sha = match updater_pkg::parse_delta_header(delta) {
     Ok(h) => if h.inflate.length() == 0 { h.old_sha256 } else { return Err("unexpected inflate ranges in generated delta") }
     Err(e) => return Err(e.to_string())
@@ -351,7 +483,7 @@ fn parse_int_flag(args : Array[String], name : String, fallback : Int, lo : Int,
 
 // ---- Command: make-delta ----
 
-pub fn cmd_make_delta(args : Array[String]) -> Int {
+pub fn cmd_make_delta(world : World, args : Array[String]) -> Int {
   let fail = fn(code : Int, msg : String) -> Int {
     updater_sys::write_stderr("make-delta: " + msg + "\n")
     code
@@ -413,7 +545,7 @@ pub fn cmd_make_delta(args : Array[String]) -> Int {
     Some(b) => b
     None => return fail(1, "cannot read " + new_file)
   }
-  match make_delta_bytes(old, new_data, files, out, file_sizes=sizes, chunk_size=chunk_size, level=level) {
+  match make_delta_bytes_with_world(world, old, new_data, files, out, file_sizes=sizes, chunk_size=chunk_size, level=level) {
     Ok(m) => {
       let names : Array[json::JsonValue] = []
       for i in 0..<m.files.length() {

@@ -74,14 +74,14 @@ fn posix() -> Bool {
   updater_sys::os_name() != "windows"
 }
 
-test "make-delta of a nested tree lists files in byte order and applies back" {
+test "make-delta of a nested tree lists files in byte order and applies back"(w : World) {
   let root = make_temp_root("delta-tree")
   let old_dir = join_path(root, "old")
   write_tree(old_dir, fixture_old_files())
   let new_file = join_path(root, "new.bin")
   let out = join_path(root, "tree.sfdelta")
   debug_assert(updater_sys::write_file_atomic(new_file, fixture_new()), "wrote new")
-  debug_assert(cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out]) == 0, "make-delta exits 0")
+  debug_assert(cmd_make_delta(w, ["--old-dir", old_dir, "--new-file", new_file, "--out", out]) == 0, "make-delta exits 0")
 
   let delta = updater_sys::read_file_bytes(out).unwrap_or(Bytes::new(0))
   match updater_pkg::parse_delta_header(delta) {
@@ -102,7 +102,7 @@ test "make-delta of a nested tree lists files in byte order and applies back" {
   // A listed subset, in the order given, is the blob's order.
   let out2 = join_path(root, "subset.sfdelta")
   debug_assert(
-    cmd_make_delta(["--old-dir", old_dir, "--files", "lib/sub/c.dat, a.txt", "--new-file", new_file, "--out", out2]) == 0,
+    cmd_make_delta(w, ["--old-dir", old_dir, "--files", "lib/sub/c.dat, a.txt", "--new-file", new_file, "--out", out2]) == 0,
     "make-delta --files exits 0",
   )
   let d2 = updater_sys::read_file_bytes(out2).unwrap_or(Bytes::new(0))
@@ -120,7 +120,7 @@ test "make-delta of a nested tree lists files in byte order and applies back" {
   let _ = updater_sys::write_text_atomic(list, "a.txt\r\n\nlib/b.bin\n")
   let out3 = join_path(root, "from.sfdelta")
   debug_assert(
-    cmd_make_delta(["--old-dir", old_dir, "--files-from", list, "--new-file", new_file, "--out", out3, "--chunk-size", "4096", "--level", "9"]) ==
+    cmd_make_delta(w, ["--old-dir", old_dir, "--files-from", list, "--new-file", new_file, "--out", out3, "--chunk-size", "4096", "--level", "9"]) ==
     0,
     "make-delta --files-from exits 0",
   )
@@ -168,7 +168,7 @@ test "make-delta reports raw digests and rejects a changed base or a misplaced t
   let _ = updater_sys::rm_rf(root)
 }
 
-test "make-delta single-file mode makes a delta of no files" {
+test "make-delta single-file mode makes a delta of no files"(w : World) {
   let root = make_temp_root("delta-one")
   let old_file = join_path(root, "old.bin")
   let new_file = join_path(root, "new.bin")
@@ -176,7 +176,7 @@ test "make-delta single-file mode makes a delta of no files" {
   let old = lcg_bytes(7L, 5000)
   let _ = updater_sys::write_file_atomic(old_file, old)
   let _ = updater_sys::write_file_atomic(new_file, fixture_new())
-  debug_assert(cmd_make_delta(["--old-file", old_file, "--new-file", new_file, "--out", out]) == 0, "single-file exits 0")
+  debug_assert(cmd_make_delta(w, ["--old-file", old_file, "--new-file", new_file, "--out", out]) == 0, "single-file exits 0")
   let delta = updater_sys::read_file_bytes(out).unwrap_or(Bytes::new(0))
   match updater_pkg::parse_delta_header(delta) {
     Ok(h) => debug_assert(h.files.length() == 0, "no file table")
@@ -212,7 +212,7 @@ fn delta_chunk_raw_lens(delta : Bytes, files : Array[String]) -> Array[Int] {
   out
 }
 
-test "make-delta hands --old-dir file sizes to the encoder and cuts 1 MiB chunks by default" {
+test "make-delta hands --old-dir file sizes to the encoder and cuts 1 MiB chunks by default"(w : World) {
   let root = make_temp_root("delta-whole")
   let old_dir = join_path(root, "old")
   // A large file the release edits in one place, and small files it keeps byte for byte but lays out in the reverse
@@ -255,7 +255,7 @@ test "make-delta hands --old-dir file sizes to the encoder and cuts 1 MiB chunks
   }
 
   let out = join_path(root, "default.sfdelta")
-  debug_assert(cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out]) == 0, "make-delta exits 0")
+  debug_assert(cmd_make_delta(w, ["--old-dir", old_dir, "--new-file", new_file, "--out", out]) == 0, "make-delta exits 0")
   let delta = updater_sys::read_file_bytes(out).unwrap_or(Bytes::new(0))
   debug_assert(delta == encode(sizes, updater_pkg::DELTA_CHUNK), "the CLI passes each file's size and DELTA_CHUNK")
   debug_assert(delta != encode([], updater_pkg::DELTA_CHUNK), "with the sizes the encoder matches whole files first")
@@ -269,7 +269,7 @@ test "make-delta hands --old-dir file sizes to the encoder and cuts 1 MiB chunks
   // An explicit --chunk-size still wins.
   let out64 = join_path(root, "small.sfdelta")
   debug_assert(
-    cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out64, "--chunk-size", "65536"]) == 0,
+    cmd_make_delta(w, ["--old-dir", old_dir, "--new-file", new_file, "--out", out64, "--chunk-size", "65536"]) == 0,
     "make-delta --chunk-size 65536 exits 0",
   )
   let d64 = updater_sys::read_file_bytes(out64).unwrap_or(Bytes::new(0))
@@ -294,7 +294,7 @@ test "make-delta hands --old-dir file sizes to the encoder and cuts 1 MiB chunks
   let _ = updater_sys::rm_rf(root)
 }
 
-test "make-delta refuses traversal, absolute, backslash, links, empty trees and bad flags" {
+test "make-delta refuses traversal, absolute, backslash, links, empty trees and bad flags"(w : World) {
   let root = make_temp_root("delta-bad")
   let old_dir = join_path(root, "old")
   write_tree(old_dir, fixture_old_files())
@@ -304,7 +304,7 @@ test "make-delta refuses traversal, absolute, backslash, links, empty trees and 
   let _ = updater_sys::write_file_atomic(new_file, fixture_new())
   let out = join_path(root, "bad.sfdelta")
   let listed = fn(files : String) -> Int {
-    cmd_make_delta(["--old-dir", old_dir, "--files", files, "--new-file", new_file, "--out", out])
+    cmd_make_delta(w, ["--old-dir", old_dir, "--files", files, "--new-file", new_file, "--out", out])
   }
   debug_assert(listed("../secret.txt") == 1, "parent traversal refused")
   debug_assert(listed("lib/../../secret.txt") == 1, "inner traversal refused")
@@ -339,30 +339,30 @@ test "make-delta refuses traversal, absolute, backslash, links, empty trees and 
     let links_only = join_path(root, "links")
     let _ = updater_sys::mkdir_p(links_only)
     debug_assert(ln_s(outside, join_path(links_only, "x")), "ln x")
-    debug_assert(cmd_make_delta(["--old-dir", links_only, "--new-file", new_file, "--out", out]) == 1, "links-only tree refused")
+    debug_assert(cmd_make_delta(w, ["--old-dir", links_only, "--new-file", new_file, "--out", out]) == 1, "links-only tree refused")
     // A name no applier may read fails the walk rather than being dropped.
     let odd = join_path(root, "odd")
     let _ = updater_sys::mkdir_p(odd)
     let _ = updater_sys::write_text_atomic(join_path(odd, "x\\y"), "z")
-    debug_assert(cmd_make_delta(["--old-dir", odd, "--new-file", new_file, "--out", out]) == 1, "backslash name refused")
+    debug_assert(cmd_make_delta(w, ["--old-dir", odd, "--new-file", new_file, "--out", out]) == 1, "backslash name refused")
   }
 
   let empty = join_path(root, "empty")
   let _ = updater_sys::mkdir_p(join_path(empty, "sub"))
-  debug_assert(cmd_make_delta(["--old-dir", empty, "--new-file", new_file, "--out", out]) == 1, "empty tree refused")
-  debug_assert(cmd_make_delta(["--old-dir", outside, "--new-file", new_file, "--out", out]) == 1, "old-dir must be a dir")
+  debug_assert(cmd_make_delta(w, ["--old-dir", empty, "--new-file", new_file, "--out", out]) == 1, "empty tree refused")
+  debug_assert(cmd_make_delta(w, ["--old-dir", outside, "--new-file", new_file, "--out", out]) == 1, "old-dir must be a dir")
 
-  debug_assert(cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file]) == 2, "missing --out")
-  debug_assert(cmd_make_delta(["--new-file", new_file, "--out", out]) == 2, "missing old")
+  debug_assert(cmd_make_delta(w, ["--old-dir", old_dir, "--new-file", new_file]) == 2, "missing --out")
+  debug_assert(cmd_make_delta(w, ["--new-file", new_file, "--out", out]) == 2, "missing old")
   debug_assert(
-    cmd_make_delta(["--old-dir", old_dir, "--old-file", outside, "--new-file", new_file, "--out", out]) == 2,
+    cmd_make_delta(w, ["--old-dir", old_dir, "--old-file", outside, "--new-file", new_file, "--out", out]) == 2,
     "both old modes refused",
   )
-  debug_assert(cmd_make_delta(["--old-file", outside, "--files", "a.txt", "--new-file", new_file, "--out", out]) == 2, "--files needs --old-dir")
-  debug_assert(cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out, "--level", "10"]) == 2, "level 10")
-  debug_assert(cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out, "--chunk-size", "0"]) == 2, "chunk 0")
+  debug_assert(cmd_make_delta(w, ["--old-file", outside, "--files", "a.txt", "--new-file", new_file, "--out", out]) == 2, "--files needs --old-dir")
+  debug_assert(cmd_make_delta(w, ["--old-dir", old_dir, "--new-file", new_file, "--out", out, "--level", "10"]) == 2, "level 10")
+  debug_assert(cmd_make_delta(w, ["--old-dir", old_dir, "--new-file", new_file, "--out", out, "--chunk-size", "0"]) == 2, "chunk 0")
   debug_assert(
-    cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out, "--chunk-size", "1048577"]) == 2,
+    cmd_make_delta(w, ["--old-dir", old_dir, "--new-file", new_file, "--out", out, "--chunk-size", "1048577"]) == 2,
     "chunk over 1 MiB",
   )
   debug_assert(!updater_sys::exists(out), "nothing written")
@@ -555,7 +555,7 @@ test "sign-manifest refuses bad seeds without quoting them, and bad payloads" {
   let _ = updater_sys::rm_rf(root)
 }
 
-test "make-delta checks a listed path's segments as they are, spaces kept" {
+test "make-delta checks a listed path's segments as they are, spaces kept"(w : World) {
   if posix() {
     let root = make_temp_root("delta-space")
     let old_dir = join_path(root, "old")
@@ -570,7 +570,7 @@ test "make-delta checks a listed path's segments as they are, spaces kept" {
     let _ = updater_sys::write_file_atomic(new_file, fixture_new())
     let out = join_path(root, "d.sfdelta")
     let listed = fn(files : String) -> Int {
-      cmd_make_delta(["--old-dir", old_dir, "--files", files, "--new-file", new_file, "--out", out])
+      cmd_make_delta(w, ["--old-dir", old_dir, "--files", files, "--new-file", new_file, "--out", out])
     }
     debug_assert(listed("dir /secret.txt") == 1, "path through a symlinked \"dir \" refused")
     debug_assert(!updater_sys::exists(out), "nothing written")

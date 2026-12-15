@@ -7,8 +7,11 @@ license = "MIT"
 collections = { path = "../collections" }
 codec = { path = "../codec" }
 zip = { path = "../zip" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.5", subdir = "packages/flate" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.3", subdir = "packages/crypto" }
 updater_sys = { path = "../updater_sys" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.4", subdir = "packages/updater" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.5", subdir = "packages/updater" }
 # The standard-library JSON `updater_pkg` is built with: `sign_canonical_payload` takes its `JsonValue`.
 json = { std = true }
+# `os::cpu_count` sizes the make-delta deflate workers.
+os = { std = true }
