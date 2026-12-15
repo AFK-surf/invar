@@ -2399,7 +2399,13 @@ int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_
   if ((!has_text && !has_html) || !pb) return 0;
   NSMutableDictionary *item = [NSMutableDictionary dictionaryWithCapacity:2];
   if (has_text) item[@"public.utf8-plain-text"] = ns_text;
-  if (has_html) item[@"public.html"] = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", ns_html];
+  if (has_html) {
+    // (as UTF-8 bytes: other apps read public.html as data, and a string there is not taken for HTML by all of them)
+    NSString *page = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", ns_html];
+    NSData *html_data = [page dataUsingEncoding:NSUTF8StringEncoding];
+    if (!html_data) return 0;
+    item[@"public.html"] = html_data;
+  }
   pb.items = @[ item ];
   return 1;
 }

@@ -713,8 +713,26 @@ public final class Host {
      * immediately after `setPrimaryClip` so silent AppOps refusals return false.
      */
     static boolean clipboardSetResult(String s) {
+        if (s == null) return false;
+        return clipboardPut(s, null);
+    }
+
+    /**
+     * Words on the clipboard with their HTML (@hostapi.clipboard_set_html_then): one clip carrying the plain text and,
+     * when there is any, `text/html` (`ClipData.newHtmlText`), so apps that paste rich text take the HTML and the
+     * rest the words. False when both are empty, or as clipboardSetResult.
+     */
+    static boolean clipboardSetHtmlResult(String text, String html) {
+        String t = text != null ? text : "";
+        boolean hasHtml = html != null && !html.isEmpty();
+        if (t.isEmpty() && !hasHtml) return false;
+        return clipboardPut(t, hasHtml ? html : null);
+    }
+
+    /** One clip on the clipboard (plain text, with `text/html` when html is not null), checked as clipboardSetResult. */
+    private static boolean clipboardPut(String text, String html) {
         MainActivity a = activity;
-        if (a == null || s == null) return false;
+        if (a == null) return false;
         if (a.getWindow() != null && !a.hasWindowFocus()) return false;
         // (a PNG still being kept from a copy before this one is not put there after it: Device.clipSet)
         Device.noteClipboardWrite();
@@ -723,7 +741,7 @@ public final class Host {
             if (cm == null) return false;
             synchronized (secretLock) {
                 String writeId = SECRET_PROC_PREFIX + (++secretWriteGen);
-                ClipData clip = ClipData.newPlainText("text", s);
+                ClipData clip = html != null ? ClipData.newHtmlText("text", text, html) : ClipData.newPlainText("text", text);
                 android.os.PersistableBundle extras = new android.os.PersistableBundle();
                 extras.putString(PLAIN_WRITE_ID_EXTRA, writeId);
                 clip.getDescription().setExtras(extras);
