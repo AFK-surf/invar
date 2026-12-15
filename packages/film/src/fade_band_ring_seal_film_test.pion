@@ -1,0 +1,232 @@
+// End-to-end GPU offscreen test of a flush outer ring's seam in a list that fades out at its foot (View::fades): a
+// light badge with a 2pt white ring over a dark circle shows no dark fringe and no lighter halo at the badge's edge, on
+// rows far from the foot band and on the one in it (its ground made to meet the ring, ring_seam_of); and a seal under a
+// node moved by a look of its own is never left where it was.
+
+import "halt"
+import "hostapi"
+import "pixels"
+import "ui"
+import "view"
+
+fn fbs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("fade_band_ring_seal_film_test: " + msg, loc="fade_band_ring_seal_film_test.pion")
+  }
+}
+
+/// The ring of pixels within 1px of a circle centred at (`cx`, `cy`), radius `r` (px), over a circle at (`cx`, `uy`)
+/// `ur` across more than 2px in: how many are darker than `lo` (as the mean of their channels), the darkest of them as
+/// `#rrggbb` and its mean, and how many were looked at.
+fn fbs_seam(px : FixedArray[Byte], pw : Int, ph : Int, cx : Double, cy : Double, r : Double, ux : Double, uy : Double, ur : Double, lo : Int) -> (Int, String, Int, Int) {
+  let mut bad = 0
+  let mut seen = 0
+  let mut least = 256
+  let mut least_hex = ""
+  let hex = fn(v : Int) {
+    let d = "0123456789abcdef"
+    d.slice(v / 16, v / 16 + 1) + d.slice(v % 16, v % 16 + 1)
+  }
+  let y0 = (cy - r - 2.0).floor().to_int()
+  let y1 = (cy + r + 2.0).ceil().to_int()
+  let x0 = (cx - r - 2.0).floor().to_int()
+  let x1 = (cx + r + 2.0).ceil().to_int()
+  for y in y0..<y1 {
+    for x in x0..<x1 {
+      if x >= 0 && y >= 0 && x < pw && y < ph {
+        let fx = x.to_double() + 0.5
+        let fy = y.to_double() + 0.5
+        let d = ((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy)).sqrt()
+        let du = ((fx - ux) * (fx - ux) + (fy - uy) * (fy - uy)).sqrt()
+        if (d - r).abs() <= 1.0 && du <= ur - 2.0 {
+          let o = (y * pw + x) * 4
+          let (rr, gg, bb) = (px[o].to_int(), px[o + 1].to_int(), px[o + 2].to_int())
+          let lum = (rr + gg + bb) / 3
+          seen += 1
+          if lum < lo {
+            bad += 1
+          }
+          if lum < least {
+            least = lum
+            least_hex = "#" + hex(rr) + hex(gg) + hex(bb)
+          }
+        }
+      }
+    }
+  }
+  (bad, least_hex, least, seen)
+}
+
+/// The same ring of pixels on the rows more than 3px from the circle's top and foot: how many fall more than 4 (as the
+/// mean of their channels) outside what the badge inside it (at `cx`) and its ring `rw` wide (left of it) are on that
+/// row: a seam darker than either (what is under showing through) or lighter (a seal or halo over them), faded as they
+/// are or not.
+fn fbs_between(px : FixedArray[Byte], pw : Int, ph : Int, cx : Double, cy : Double, r : Double, rw : Double, ux : Double, uy : Double, ur : Double) -> (Int, Int) {
+  let lum_at = fn(x : Int, y : Int) {
+    let o = (y * pw + x) * 4
+    (px[o].to_int() + px[o + 1].to_int() + px[o + 2].to_int()) / 3
+  }
+  let mut bad = 0
+  let mut seen = 0
+  let y0 = (cy - r + 3.0).ceil().to_int()
+  let y1 = (cy + r - 3.0).floor().to_int()
+  for y in y0..<y1 {
+    let fy = y.to_double() + 0.5
+    let dy = fy - cy
+    let rx = (cx - ((r + rw * 0.5) * (r + rw * 0.5) - dy * dy).sqrt()).floor().to_int()
+    let inside = lum_at(cx.floor().to_int(), y)
+    let ring = lum_at(rx, y)
+    let lo = if inside < ring { inside } else { ring }
+    let hi = if inside > ring { inside } else { ring }
+    for x in (cx - r - 2.0).floor().to_int()..<(cx + r + 2.0).ceil().to_int() {
+      if x >= 0 && y >= 0 && x < pw && y < ph && rx >= 0 {
+        let fx = x.to_double() + 0.5
+        let d = ((fx - cx) * (fx - cx) + dy * dy).sqrt()
+        let du = ((fx - ux) * (fx - ux) + (fy - uy) * (fy - uy)).sqrt()
+        if (d - r).abs() <= 1.0 && du <= ur - 2.0 {
+          seen += 1
+          let l = lum_at(x, y)
+          if l < lo - 4 || l > hi + 4 {
+            bad += 1
+          }
+        }
+      }
+    }
+  }
+  (bad, seen)
+}
+
+/// A list 290pt tall, its rows 56pt, fading out over its last 24pt: each row a 40pt #1b1b1b circle at (8, 8) with a
+/// 14pt #ecfef3 badge at its lower right (28, 28 in it), ringed 2pt #fdfdfd flush with it.
+fn fbs_list(root : view::View) -> Unit {
+  root.as_col().size(240.0, 290.0).bg(0xFFFFFFFFL)
+  let list = ui::scroll_box(root, fn(col : view::View) -> Unit {
+    col.as_col()
+    for _k in 0..<8 {
+      col.box(fn(row : view::View) -> Unit {
+        row.as_row().size(240.0, 56.0).pad_all(8.0)
+        row.box(fn(avatar : view::View) -> Unit {
+          avatar.size(40.0, 40.0).radius(20.0).bg(0x1B1B1BFFL)
+          avatar.box(fn(badge : view::View) -> Unit {
+            badge.size(14.0, 14.0).radius(7.0).bg(0xECFEF3FFL).ring((2.0, 0.0, 0xFDFDFDFFL)).offset((28.0, 28.0))
+          })
+        })
+      })
+    }
+  })
+  list.fades((0.0, 0.0, 0.0, 24.0))
+}
+
+test "flush_outer_ring_seal_clear_of_a_list_foot_fade_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let dump = hostapi::process_env("INVAR_FADE_SEAL_OUT")
+  let print_only = hostapi::process_env("INVAR_FADE_SEAL_PRINT") != ""
+  let mut report = ""
+  let mut faults = ""
+  for sc in [3.0, 2.0] {
+    let path = if dump != "" && sc == 3.0 { dump } else { film_test_tmp("invar_fbs_\{process_id()}_\{sc}.png") }
+    fbs_check(picture(fbs_list, path=path, w=240.0, h=290.0, scale=sc), "fade list render failed at \{sc}x")
+    let (pw, ph, px) = halo_load_rgba(path)
+    if !(dump != "" && sc == 3.0) {
+      let _ = remove_file(path)
+    }
+    // (row k's badge centred at (8 + 28 + 7, 56k + 8 + 28 + 7), its circle at (28, 56k + 28), 20pt across)
+    for k in [0, 1, 2, 3, 4] {
+      let cy = 56.0 * k.to_double() + 43.0
+      let uy = (56.0 * k.to_double() + 28.0) * sc
+      let (bad, worst, least, seen) = fbs_seam(px, pw, ph, 43.0 * sc, cy * sc, 7.0 * sc, 28.0 * sc, uy, 20.0 * sc, 228)
+      let (off, looked) = fbs_between(px, pw, ph, 43.0 * sc, cy * sc, 7.0 * sc, 2.0 * sc, 28.0 * sc, uy, 20.0 * sc)
+      let in_band = k == 4
+      report = report + "\n  \{sc}x row \{k}\{if in_band { " (foot band)" } else { "" }}: \{bad}/\{seen} seam px darker than 228, darkest \{worst} (\{least}); \{off}/\{looked} outside badge..ring"
+      if bad != 0 || off != 0 {
+        faults = faults + "\n  \{sc}x row \{k}: \{bad} px of dark fringe at the badge's edge, darkest \{worst}; \{off} px outside what the badge and its ring are on their row"
+      }
+    }
+  }
+  if print_only {
+    fbs_check(false, "FADE_SEAL_REPORT:" + report + "\nFAULTS:" + faults)
+  }
+  fbs_check(faults == "", "flush ring seam fringe clear of a list's foot fade:" + faults + report)
+}
+
+/// fbs_list with each badge 15pt higher and moved 20pt down by a look of its own (View::visual_look), its ground drawn
+/// or not (none: nothing to seal under it).
+fn fbs_looked_list(ground : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) -> Unit {
+    root.as_col().size(240.0, 290.0).bg(0xFFFFFFFFL)
+    let list = ui::scroll_box(root, fn(col : view::View) -> Unit {
+      col.as_col()
+      for _k in 0..<8 {
+        col.box(fn(row : view::View) -> Unit {
+          row.as_row().size(240.0, 56.0).pad_all(8.0)
+          row.box(fn(avatar : view::View) -> Unit {
+            avatar.size(40.0, 40.0).radius(20.0).bg(0x1B1B1BFFL)
+            avatar.box(fn(badge : view::View) -> Unit {
+              badge.size(14.0, 14.0).radius(7.0).ring((2.0, 0.0, 0xFDFDFDFFL)).offset((28.0, 13.0)).visual_look(fn(_) { (1.0, 0.0, 20.0, -1.0) })
+              if ground {
+                badge.bg(0xECFEF3FFL) |> ignore
+              }
+            })
+          })
+        })
+      }
+    })
+    list.fades((0.0, 0.0, 0.0, 24.0))
+  }
+}
+
+test "flush_outer_ring_no_seal_left_behind_by_a_look_moving_the_node_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let mut faults = ""
+  for sc in [3.0, 2.0] {
+    let p_ring = film_test_tmp("invar_fbs_look_ring_\{process_id()}_\{sc}.png")
+    let p_bare = film_test_tmp("invar_fbs_look_bare_\{process_id()}_\{sc}.png")
+    fbs_check(picture(fbs_looked_list(true), path=p_ring, w=240.0, h=290.0, scale=sc), "looked list render failed at \{sc}x")
+    fbs_check(picture(fbs_looked_list(false), path=p_bare, w=240.0, h=290.0, scale=sc), "bare looked list render failed at \{sc}x")
+    let (pw, ph, px_r) = halo_load_rgba(p_ring)
+    let (_, _, px_b) = halo_load_rgba(p_bare)
+    let _ = remove_file(p_ring)
+    let _ = remove_file(p_bare)
+    // (row k's badge laid out centred at (43, 56k + 28), its ground drawn at (43, 56k + 48): within 1px of where it is
+    // laid out and clear of where its ground is drawn (and the ring's width and a pixel), the same with its ground as
+    // without, nothing to seal under it: no seal left there)
+    for k in [0, 1, 2] {
+      let cx = 43.0 * sc
+      let cy = (56.0 * k.to_double() + 28.0) * sc
+      let dy = (56.0 * k.to_double() + 48.0) * sc
+      let r = 7.0 * sc
+      let mut left = 0
+      for y in (cy - r - 2.0).floor().to_int()..<(cy + r + 2.0).ceil().to_int() {
+        for x in (cx - r - 2.0).floor().to_int()..<(cx + r + 2.0).ceil().to_int() {
+          if x >= 0 && y >= 0 && x < pw && y < ph {
+            let fx = x.to_double() + 0.5
+            let fy = y.to_double() + 0.5
+            let d = ((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy)).sqrt()
+            let dd = ((fx - cx) * (fx - cx) + (fy - dy) * (fy - dy)).sqrt()
+            if (d - r).abs() <= 1.0 && dd > 9.0 * sc + 1.0 {
+              let o = (y * pw + x) * 4
+              let mut most = 0
+              for c in 0..<3 {
+                let diff = (px_r[o + c].to_int() - px_b[o + c].to_int()).abs()
+                if diff > most {
+                  most = diff
+                }
+              }
+              if most > 2 {
+                left += 1
+              }
+            }
+          }
+        }
+      }
+      if left != 0 {
+        faults = faults + "\n  \{sc}x row \{k}: \{left} px of a seal left where the badge was laid out"
+      }
+    }
+  }
+  fbs_check(faults == "", "flush ring seal left behind by a look moving its node:" + faults)
+}

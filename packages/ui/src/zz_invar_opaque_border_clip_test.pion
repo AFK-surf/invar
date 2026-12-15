@@ -267,6 +267,24 @@ fn obc_ring_scan(inst : FixedArray[Float], n : Int, ring_c : Int64) -> (Array[(I
   (rings, node_at)
 }
 
+///|
+/// The instance of `[0, n)` that is a ground made to meet a flush outer ring `w` wide round the 48pt node at (20, 20)
+/// (ring_seam_of: as big as the ring, it its border, the ring's opacity negative in c2.a); any such where `w` < 0; -1
+/// where none.
+fn obc_ground_met(inst : FixedArray[Float], n : Int, w : Double) -> Int {
+  for i in 0..<n {
+    let o = i * inst_size
+    if inst[o + 5] == 0.0f && inst[o + 11] > 0.0f && inst[o + 15] < 0.0f && inst[o + 6] > 0.0f {
+      let bw = inst[o + 6].to_double()
+      if w < 0.0 ||
+      (obc_ui_near(bw, w) && obc_ui_near(inst[o].to_double(), 20.0 - w) && obc_ui_near(inst[o + 2].to_double(), 48.0 + 2.0 * w)) {
+        return i
+      }
+    }
+  }
+  -1
+}
+
 test "ui: an opaque flush outer ring's seam is sealed under a node covering its edge, the ring still after, in view_paint and tree_shot_paint" {
   let clear_canvas = pixels::Canvas::new(16, 16)
   clear_canvas.fill(rgba(0, 0, 0, 0))
@@ -278,28 +296,28 @@ test "ui: an opaque flush outer ring's seam is sealed under a node covering its 
   let seal_then_after = [(20.0 - px, 48.0 + 2.0 * px, px + seam_in, true), (18.0, 52.0, 2.0, false)]
   let after = [(18.0, 52.0, 2.0, false)]
   let kid = fn(b : view::View) { b.box(fn(i : view::View) { i.size(48.0, 48.0).bg(0x18181BFFL) }) |> ignore }
-  let cases : Array[(String, (view::View) -> Unit, Int64, Array[(Double, Double, Double, Bool)])] = [
-    ("leaf ground", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0xFFFFFFFFL)) |> ignore }, 0xFFFFFFFFL, seal_then_after),
-    ("clipped ground", fn(b) { b.bg(0xF5F5F5FFL).clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)); kid(b) }, 0x0A0A0AFFL, seal_then_after),
-    ("clipped solid edge", fn(b) { b.clips(true).edge((1.0, 0xE5E5E5FFL)).ring((2.0, 0.0, 0xFFFFFFFFL)); kid(b) }, 0xFFFFFFFFL, seal_then_after),
-    ("unclipped ground holding", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0A0A0AFFL)); b.box(fn(i : view::View) { i.size(8.0, 8.0).bg(0xFF0000FFL).offset((-4.0, 20.0)) }) |> ignore }, 0x0A0A0AFFL, seal_then_after),
-    ("empty clip", fn(b) { b.clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("clear image", fn(b) { b.image(Some(("mem:obc-ring-clear", "", 256))).image_fades(false).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("translucent ground clipped", fn(b) { b.bg(0xFF000080L).clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("thin solid edge", fn(b) { b.edge((0.25, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("1.5px solid edge", fn(b) { b.edge((0.5, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("thin ring", fn(b) { b.bg(0xF5F5F5FFL).ring((0.25, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(19.75, 48.5, 0.25, false)]),
-    ("dashed edge", fn(b) { b.edge((1.0, 0xFF0000FFL)).edge_dashed(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("translucent ring", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0000004CL)) |> ignore }, 0x0000004CL, after),
-    ("gap", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 2.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(16.0, 56.0, 2.0, false)]),
-    ("negative gap", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, -1.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(19.0, 50.0, 2.0, false)]),
-    ("ring_inset", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0A0A0AFFL)).ring_inset(true) |> ignore }, 0x0A0A0AFFL, [(20.0, 48.0, 2.0, false)]),
-    ("clear unclipped", fn(b) { b.ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("shadow", fn(b) { b.bg(0xF5F5F5FFL).shadow((4.0, 2.0, 0x000000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
-    ("alpha", fn(b) { b.bg(0xF5F5F5FFL).alpha(0.5).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after),
+  let cases : Array[(String, (view::View) -> Unit, Int64, Array[(Double, Double, Double, Bool)], Double)] = [
+    ("leaf ground", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0xFFFFFFFFL)) |> ignore }, 0xFFFFFFFFL, seal_then_after, 2.0),
+    ("clipped ground", fn(b) { b.bg(0xF5F5F5FFL).clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)); kid(b) }, 0x0A0A0AFFL, seal_then_after, 2.0),
+    ("clipped solid edge", fn(b) { b.clips(true).edge((1.0, 0xE5E5E5FFL)).ring((2.0, 0.0, 0xFFFFFFFFL)); kid(b) }, 0xFFFFFFFFL, seal_then_after, 0.0),
+    ("unclipped ground holding", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0A0A0AFFL)); b.box(fn(i : view::View) { i.size(8.0, 8.0).bg(0xFF0000FFL).offset((-4.0, 20.0)) }) |> ignore }, 0x0A0A0AFFL, seal_then_after, 2.0),
+    ("empty clip", fn(b) { b.clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
+    ("clear image", fn(b) { b.image(Some(("mem:obc-ring-clear", "", 256))).image_fades(false).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
+    ("translucent ground clipped", fn(b) { b.bg(0xFF000080L).clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 2.0),
+    ("thin solid edge", fn(b) { b.edge((0.25, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
+    ("1.5px solid edge", fn(b) { b.edge((0.5, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
+    ("thin ring", fn(b) { b.bg(0xF5F5F5FFL).ring((0.25, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(19.75, 48.5, 0.25, false)], 0.25),
+    ("dashed edge", fn(b) { b.edge((1.0, 0xFF0000FFL)).edge_dashed(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
+    ("translucent ring", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0000004CL)) |> ignore }, 0x0000004CL, after, 2.0),
+    ("gap", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 2.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(16.0, 56.0, 2.0, false)], 0.0),
+    ("negative gap", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, -1.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(19.0, 50.0, 2.0, false)], 0.0),
+    ("ring_inset", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0A0A0AFFL)).ring_inset(true) |> ignore }, 0x0A0A0AFFL, [(20.0, 48.0, 2.0, false)], 0.0),
+    ("clear unclipped", fn(b) { b.ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
+    ("shadow", fn(b) { b.bg(0xF5F5F5FFL).shadow((4.0, 2.0, 0x000000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
+    ("alpha", fn(b) { b.bg(0xF5F5F5FFL).alpha(0.5).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 2.0),
   ]
   for case in cases {
-    let (name, build, ring_c, want) = case
+    let (name, build, ring_c, want_sealed, seam) = case
     let t = Tester::tree(
       fn(root : view::View) -> Unit {
         add_image("mem:obc-ring-clear", clear_png)
@@ -316,6 +334,21 @@ test "ui: an opaque flush outer ring's seam is sealed under a node covering its 
     )
     t.draw()
     let check = fn(path : String, inst : FixedArray[Float], n : Int) {
+      // (the window's tree: its ground made to meet the ring instead (ring_seam_of), as big as the ring and bordered by
+      // it, no seal; an offscreen shot's: sealed)
+      let met = path == "view_paint" && seam > 0.0
+      let want : Array[(Double, Double, Double, Bool)] = []
+      for w in want_sealed {
+        if !met || !w.3 {
+          want.push(w)
+        }
+      }
+      let met_at = obc_ground_met(inst, n, seam)
+      if met {
+        debug_assert(met_at >= 0, "\{path} \{name}: want its ground made to meet the ring, \{seam} past it")
+      } else {
+        debug_assert(obc_ground_met(inst, n, -1.0) < 0, "\{path} \{name}: want no ground made to meet a ring")
+      }
       let (rings, node_at) = obc_ring_scan(inst, n, ring_c)
       let mut seen = ""
       for r in rings {
@@ -330,6 +363,9 @@ test "ui: an opaque flush outer ring's seam is sealed under a node covering its 
             obc_ui_near(rx, wx) && obc_ui_near(rwid, ww) && obc_ui_near(rbw, wbw),
             "\{path} \{name} ring \{k}: x=\{rx} w=\{rwid} border=\{rbw}, want x=\{wx} w=\{ww} border=\{wbw}",
           )
+          if met {
+            debug_assert(met_at < at, "\{path} \{name} ring \{k} at \{at} must be after the ground made to meet it at \{met_at}")
+          }
           if under {
             debug_assert(node_at >= 0 && at < node_at, "\{path} \{name} ring \{k} at \{at} must be under the node at \{node_at}")
           } else if node_at >= 0 {
