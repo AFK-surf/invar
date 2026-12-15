@@ -429,15 +429,17 @@ fn touch_first(node : Node) -> Unit {
   let cg = node.cache_gens
   node.cache_gens = (cg & HI32) | (generation.v.to_int64() & LO32)
   let meta = node.cache_meta
-  if !reusing.v || (meta & CACHE_DIRTY) != 0 {
+  if !reusing.v || (meta & CACHE_DIRTY) != 0L {
     // (p_ok, p_content_sized and dirty cleared; its cache_used too, unless measured from outside in this compute)
     node.cache_meta = if (cg >> 32).to_int() != generation.v { meta & TOUCH_KEEP_EMPTIED } else { meta & TOUCH_KEEP }
-    node.pre_tag = node.pre_tag | LO32
-    // (where its first line is, as its measure tells it again: first_line_at. Node::clear_first_line_metrics, written
-    // out: read through, not held, as first_kept; the shared one never written, reading NaN)
-    if known(node.extra.first_baseline) || known(node.extra.first_line_mid) {
-      node.extra.first_baseline = undef
-      node.extra.first_line_mid = undef
+    // (its `pre` forgotten, and where its first line is, as its measure tells it again: first_line_at.
+    // Node::clear_pre_gen and Node::clear_first_line_metrics, written out; the shared one never written, reading -1
+    // and NaN)
+    let e = node.extra
+    if !physical_equal(e, no_node_extra) {
+      e.pre_gen = -1
+      e.first_baseline = undef
+      e.first_line_mid = undef
     }
   }
 }
@@ -449,9 +451,9 @@ fn touch_outside(node : Node) -> Unit {
   if (cg >> 32).to_int() != generation.v {
     node.cache_gens = (cg & LO32) | (generation.v.to_int64() << 32)
     let meta = node.cache_meta
-    if (meta & CACHE_DIRTY) != 0 {
+    if (meta & CACHE_DIRTY) != 0L {
       node.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
-      node.pre_tag = node.pre_tag | LO32
+      node.clear_pre_gen()
     } else if !reusing.v && (cg & LO32).to_int() != generation.v {
       node.cache_meta = meta & CACHE_KEEP_UNUSED
     }
@@ -743,7 +745,7 @@ pub fn Node::laid_given(self : Node) -> Bool {
   // (asked both, and measured by what holds it by none of what it holds: not sized by its content (an unknown size of
   // it measured, size_node), nor lined up by its first line (first_line_at), nor collapsing when empty (gone_empty),
   // in the compute that last touched it)
-  self.p_ok() && known(self.p_kw) && known(self.p_kh) && !self.p_content_sized() && !self.style.gone_empty()
+  self.p_ok() && known(self.p_kw()) && known(self.p_kh()) && !self.p_content_sized() && !self.style.gone_empty()
 }
 
 ///|
@@ -753,9 +755,9 @@ pub fn relayout(node : Node) -> Unit {
   let outer = start_layout()
   reusing.v = true
   absolute_seen.v = false
-  let kw = node.p_kw
-  let kh = node.p_kh
-  size_node(node, kw, kh, kw, kh, node.p_cbw, node.p_cbh, true) |> ignore
+  let kw = node.p_kw()
+  let kh = node.p_kh()
+  size_node(node, kw, kh, kw, kh, node.p_cbw(), node.p_cbh(), true) |> ignore
   if absolute_seen.v {
     layout_static_absolute(node, node, 0.0, 0.0)
   }
@@ -965,29 +967,33 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   // (measured with a size of it unknown: sized by what it holds, whatever it is laid out at after; before any size kept
   // is found, which answers by the same)
   if !perform && (!known(kw) || !known(kh)) && !measuring_outside.v {
-    node.set_p_content_sized(true)
+    // (Node::set_p_content_sized(true), written out)
+    node.cache_meta = node.cache_meta | CACHE_CONTENT_SIZED
   }
   if perform {
     // laid out before as now asked, nothing under it changed since: it
     // stands as it is. (A layout is always asked with the space available
     // the size it is to have, or for a root, its containing block: those
     // two say it all.)
-    if reusing.v &&
-    node.p_ok() &&
-    (
-      (node.p_kw == kw && node.p_kh == kh && node.p_cbw == cb_w && node.p_cbh == cb_h) ||
-      (same(node.p_kw, kw) && same(node.p_kh, kh) && laid_in_cb(node, kw, kh, cb_w, cb_h))
-    ) {
-      node.p_cbw = cb_w
-      node.p_cbh = cb_h
-      node.gens = (node.gens & LO32) | (generation.v.to_int64() << 32)
-      counters[1] = counters[1] + 1
-      out_h.v = node.p_h
-      return node.p_w
+    if reusing.v && node.p_ok() {
+      // (its p_* sizes its cache's first slots: there while p_ok)
+      let p = node.cache
+      if (p[0] == kw && p[1] == kh && p[2] == cb_w && p[3] == cb_h) ||
+      (same(p[0], kw) && same(p[1], kh) && laid_in_cb(node, p, kw, kh, cb_w, cb_h)) {
+        // (the containing block it is laid out in now kept, where that is another to the bit)
+        if p[2].to_bits() != cb_w.to_bits() || p[3].to_bits() != cb_h.to_bits() {
+          cache_store_p(node, p[0], p[1], cb_w, cb_h, p[4], p[5])
+        }
+        node.gens = (node.gens & LO32) | (generation.v.to_int64() << 32)
+        counters[1] = counters[1] + 1
+        out_h.v = p[5]
+        return p[4]
+      }
     }
   } else if !(probe_active.v && probe_is_cur(node)) {
     let c = node.cache
-    let n = node.cache_used()
+    // (Node::cache_used, written out)
+    let n = (node.cache_meta >> CACHE_USED_SHIFT).to_int() & CACHE_USED_MASK
     // a size found in another containing block holds in this one when the
     // node's box takes nothing from it (what is inside it is laid out in
     // the node's own content box), and the node was asked for the same
@@ -1000,9 +1006,11 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       any_w = !box_uses_cb_width(kinds)
       any_h = !box_uses_cb_height(kinds)
     }
-    let leaf = node.children.length() == 0 && !((node.cache_meta & CACHE_ROOM) != 0)
-    let mut k = 0
-    while k < n {
+    let leaf = node.children.length() == 0 && !((node.cache_meta & CACHE_ROOM) != 0L)
+    // (its entries after its p_* sizes)
+    let mut k = CACHE_P_SLOTS
+    let end = CACHE_P_SLOTS + n
+    while k < end {
       let c4 = c[k + 4]
       let c5 = c[k + 5]
       let same_cb = same(c4, cb_w) && same(c5, cb_h)
@@ -1026,26 +1034,27 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // it, as found there (with old_k known, reusable reads no space available). Kept only while what it keeps is good:
     // in a compute that reuses, or one that laid it out (a compute that does not forgets what it kept, its caches, at
     // its first visit; measured from outside, its last layout may be one of an earlier compute)
+    // (its p_* sizes c's first slots: there while p_ok)
     if node.p_ok() &&
     (reusing.v || (node.cache_gens & LO32).to_int() == generation.v) &&
     known(kw) &&
     known(kh) &&
-    known(node.p_kw) &&
-    known(node.p_kh) {
+    known(c[0]) &&
+    known(c[1]) {
       let kinds = node.style.dim_kinds
       if (
-        (same(node.p_cbw, cb_w) && same(node.p_cbh, cb_h)) ||
+        (same(c[2], cb_w) && same(c[3], cb_h)) ||
         (
-          (!box_uses_cb_width(kinds) || same(node.p_cbw, cb_w)) &&
-          (!box_uses_cb_height(kinds) || same(node.p_cbh, cb_h)) &&
-          (leaf || (same(node.p_kw, kw) && same(node.p_kh, kh)))
+          (!box_uses_cb_width(kinds) || same(c[2], cb_w)) &&
+          (!box_uses_cb_height(kinds) || same(c[3], cb_h)) &&
+          (leaf || (same(c[0], kw) && same(c[1], kh)))
         )
       ) &&
-      reusable(kw, aw, node.p_kw, undef, node.p_w) &&
-      reusable(kh, ah, node.p_kh, undef, node.p_h) {
+      reusable(kw, aw, c[0], undef, c[4]) &&
+      reusable(kh, ah, c[1], undef, c[5]) {
         counters[1] = counters[1] + 1
-        out_h.v = node.p_h
-        return node.p_w
+        out_h.v = c[5]
+        return c[4]
       }
     }
   }
@@ -1053,13 +1062,20 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   let w = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
   let h = out_h.v
   if perform {
-    node.set_p_ok(true)
-    node.p_kw = kw
-    node.p_kh = kh
-    node.p_cbw = cb_w
-    node.p_cbh = cb_h
-    node.p_w = w
-    node.p_h = h
+    let meta = node.cache_meta
+    if (meta & CACHE_OWNED) != 0L {
+      // (cache_store_p on its own cache, written out: in place, at least its p_* slots long)
+      let c = node.cache
+      c[0] = kw
+      c[1] = kh
+      c[2] = cb_w
+      c[3] = cb_h
+      c[4] = w
+      c[5] = h
+      node.cache_meta = meta | CACHE_P_OK | CACHE_P_HAD
+    } else {
+      cache_store_p(node, kw, kh, cb_w, cb_h, w, h)
+    }
     node.gens = (node.gens & HI32) | (generation.v.to_int64() & LO32)
     // (the size it was laid out at is looked for again only by a compute
     // that reuses: in one that does not, nothing measures it after its
@@ -1081,57 +1097,142 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
 }
 
 ///|
+/// Keeps on `node` the sizes it was laid out at (its p_*: asked `kw` × `kh` in the containing block `cb_w` × `cb_h`, it
+/// came out `w` × `h`), p_ok, in its cache's first six slots. Its own cache (cache_owned) written in place. Else
+/// (no_cache or a shared one, never written) nothing done where they are there already to the bit; else the cache shared
+/// with every node laid out and measured alike, found (cache_find_with_p: nothing made), or made and shared the first
+/// time it is laid out and the first time it is laid out at other sizes and none is found (cache_make_with_p: a window
+/// widened, its first row makes the one all the others then find). One laid out again at other sizes and found none a
+/// second time (its own sizes alone: it moves or grows) is given its own, to be written in place from then on.
+fn cache_store_p(node : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
+  let meta = node.cache_meta | CACHE_P_OK
+  let c = node.cache
+  if (meta & CACHE_OWNED) != 0L {
+    // (its own: at least its p_* slots long)
+    c[0] = kw
+    c[1] = kh
+    c[2] = cb_w
+    c[3] = cb_h
+    c[4] = w
+    c[5] = h
+    node.cache_meta = meta | CACHE_P_HAD
+    return
+  }
+  if c.length() >= CACHE_P_SLOTS &&
+  c[4].to_bits() == w.to_bits() &&
+  c[5].to_bits() == h.to_bits() &&
+  c[0].to_bits() == kw.to_bits() &&
+  c[1].to_bits() == kh.to_bits() &&
+  c[2].to_bits() == cb_w.to_bits() &&
+  c[3].to_bits() == cb_h.to_bits() {
+    // (laid out as before: most, every compute)
+    node.cache_meta = meta | CACHE_P_HAD
+    return
+  }
+  let len = CACHE_P_SLOTS + ((meta >> CACHE_USED_SHIFT).to_int() & CACHE_USED_MASK)
+  let found = cache_find_with_p(c, len, kw, kh, cb_w, cb_h, w, h)
+  if found.length() != 0 {
+    // (laid out as others were: theirs, nothing made)
+    node.cache = found
+    node.cache_meta = meta | CACHE_P_HAD
+    return
+  }
+  if (meta & CACHE_P_HAD) == 0L {
+    // (laid out first, measured before or not)
+    node.cache = cache_make_with_p(c, len, kw, kh, cb_w, cb_h, w, h)
+    node.cache_meta = meta | CACHE_P_HAD
+    return
+  }
+  if (meta & CACHE_P_MISSED) == 0L {
+    // (laid out again at other sizes, the first to: made and shared, for others laid out alike to find)
+    node.cache = cache_make_with_p(c, len, kw, kh, cb_w, cb_h, w, h)
+    node.cache_meta = meta | CACHE_P_MISSED
+    return
+  }
+  // (at other sizes again, found by none: given one of its own, its entries kept, to write in place each time)
+  let mine = FixedArray::make(len, 0.0)
+  for i in CACHE_P_SLOTS..<len {
+    mine[i] = c[i]
+  }
+  mine[0] = kw
+  mine[1] = kh
+  mine[2] = cb_w
+  mine[3] = cb_h
+  mine[4] = w
+  mine[5] = h
+  node.cache = mine
+  node.cache_meta = meta | CACHE_OWNED
+}
+
+///|
 /// Keeps on `node` the entry it was measured `w` × `h` at, asked `kw` × `kh` with `aw` × `ah` available in the
-/// containing block `cb_w` × `cb_h`, after the `cache_used` it keeps (or first, those 8 * 16 slots full). Its own cache
-/// (cache_owned) written in place, grown as it fills. Else (no_cache or a shared one, never written) its first three
-/// entries are shared with every node measured alike (cache_intern_1, cache_intern_append): most of a list's thousands
-/// of rows are measured at the same few sizes. One measured anew at sizes other than its first (as it moves or grows)
-/// or at a fourth is given its own, to be written in place from then on.
+/// containing block `cb_w` × `cb_h`, after the `cache_used` it keeps (or first, those 8 * 16 slots full), after its
+/// cache's p_* slots (cache_store_p). Its own cache (cache_owned) written in place, grown as it fills. Else (no_cache or
+/// a shared one, never written) its first three entries are shared with every node laid out and measured alike
+/// (cache_intern_append): most of a list's thousands of rows are measured at the same few sizes. One measured anew at
+/// sizes other than its first (as it moves or grows) takes the shared one found, else makes and shares one the first
+/// time, else (and at a fourth entry) is given its own, to be written in place from then on.
 fn cache_store(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
   let meta = node.cache_meta
-  let n = (meta >> CACHE_USED_SHIFT) & CACHE_USED_MASK
-  if (meta & CACHE_OWNED) == 0 {
+  let n = (meta >> CACHE_USED_SHIFT).to_int() & CACHE_USED_MASK
+  let c = node.cache
+  if (meta & CACHE_OWNED) == 0L {
     if n == 0 {
-      if node.cache.length() == 0 {
-        // (most: a node measured first)
-        node.cache = cache_intern_1(kw, kh, aw, ah, cb_w, cb_h, w, h)
-      } else if !cache_same_at(node.cache, 0, kw, kh, aw, ah, cb_w, cb_h, w, h) {
-        // (measured again, at other sizes: as it moves or grows, given one of its own to write in place each time)
-        let mine = FixedArray::make(8, 0.0)
-        cache_write(mine, 0, kw, kh, aw, ah, cb_w, cb_h, w, h)
-        node.cache = mine
-        node.cache_meta = meta | CACHE_OWNED
+      let len = c.length()
+      if len == 0 {
+        // (most: a node measured first, before it is laid out: its p_* slots 0.0)
+        node.cache = cache_intern_m1(kw, kh, aw, ah, cb_w, cb_h, w, h)
+      } else if len == CACHE_P_SLOTS {
+        // (laid out before it was measured: its p_* kept)
+        node.cache = cache_intern_append(c, 0, kw, kh, aw, ah, cb_w, cb_h, w, h)
+      } else if !cache_same_at(c, CACHE_P_SLOTS, kw, kh, aw, ah, cb_w, cb_h, w, h) {
+        // (measured again, at other sizes: as others were, theirs; else made and shared the first time, for others
+        // measured alike to find; else, as it moves or grows, given one of its own to write in place each time)
+        let found = cache_find_append(c, 0, kw, kh, aw, ah, cb_w, cb_h, w, h)
+        if found.length() != 0 {
+          node.cache = found
+        } else if (meta & CACHE_M_MISSED) == 0L {
+          node.cache = cache_make_append(c, 0, kw, kh, aw, ah, cb_w, cb_h, w, h)
+          node.cache_meta = meta | CACHE_M_MISSED
+        } else {
+          let mine = FixedArray::make(CACHE_P_SLOTS + 8, 0.0)
+          for i in 0..<CACHE_P_SLOTS {
+            mine[i] = c[i]
+          }
+          cache_write(mine, CACHE_P_SLOTS, kw, kh, aw, ah, cb_w, cb_h, w, h)
+          node.cache = mine
+          node.cache_meta = meta | CACHE_OWNED
+        }
       }
       node.set_cache_used(8)
       return
     }
     if n < 24 {
-      node.cache = cache_intern_append(node.cache, n, kw, kh, aw, ah, cb_w, cb_h, w, h)
+      node.cache = cache_intern_append(c, n, kw, kh, aw, ah, cb_w, cb_h, w, h)
       node.set_cache_used(n + 8)
       return
     }
     // (a fourth entry: its own from now on)
-    let c = node.cache
-    let more = FixedArray::make(if n == 24 { 32 } else { n * 2 }, 0.0)
-    for i in 0..<n {
+    let more = FixedArray::make(CACHE_P_SLOTS + (if n == 24 { 32 } else { n * 2 }), 0.0)
+    for i in 0..<(CACHE_P_SLOTS + n) {
       more[i] = c[i]
     }
-    cache_write(more, n, kw, kh, aw, ah, cb_w, cb_h, w, h)
+    cache_write(more, CACHE_P_SLOTS + n, kw, kh, aw, ah, cb_w, cb_h, w, h)
     node.cache = more
     node.cache_meta = meta | CACHE_OWNED
     node.set_cache_used(n + 8)
     return
   }
   let at = if n >= 8 * 16 { 0 } else { n }
-  if at + 8 > node.cache.length() {
-    let c = node.cache
-    let more = FixedArray::make(if at == 0 { 8 } else { at * 2 }, 0.0)
-    for i in 0..<at {
+  if CACHE_P_SLOTS + at + 8 > c.length() {
+    // (its own: at least its p_* slots long, those kept)
+    let more = FixedArray::make(CACHE_P_SLOTS + (if at == 0 { 8 } else { at * 2 }), 0.0)
+    for i in 0..<(CACHE_P_SLOTS + at) {
       more[i] = c[i]
     }
     node.cache = more
   }
-  cache_write(node.cache, at, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  cache_write(node.cache, CACHE_P_SLOTS + at, kw, kh, aw, ah, cb_w, cb_h, w, h)
   node.set_cache_used(at + 8)
 }
 
@@ -1168,6 +1269,16 @@ fn cache_hash_step(x : Int64, d : Double) -> Int64 {
 }
 
 ///|
+/// The hash of `n` slots of 0.0 after `x`.
+fn cache_hash_zeros(x : Int64, n : Int) -> Int64 {
+  let mut y = x
+  for _i in 0..<n {
+    y = cache_hash_step(y, 0.0)
+  }
+  y
+}
+
+///|
 /// The hash of an entry's eight slots after `x`.
 fn cache_hash_entry(x : Int64, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Int64 {
   let mut y = cache_hash_step(x, kw)
@@ -1198,70 +1309,230 @@ fn cache_intern_set(c : FixedArray[Double]) -> Int {
 }
 
 ///|
-/// The shared size cache of one entry (8 slots) holding that entry to the bit: found in cache_intern_cache (nothing
-/// written), or made and put first in its set (its last let go).
-fn cache_intern_1(kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
-  let mut x = cache_hash_step(8L, kw)
-  x = cache_hash_step(x, kh)
-  x = cache_hash_step(x, aw)
-  x = cache_hash_step(x, ah)
-  x = cache_hash_step(x, cb_w)
-  x = cache_hash_step(x, cb_h)
-  x = cache_hash_step(x, w)
-  x = cache_hash_step(x, h)
-  let base = cache_intern_set_of(x) << 2
+/// Which of the 64 slots of a memo (cache_m1_memo, cache_with_p_from) sizes `kw`, `w` × `h` go to, and `e` (the
+/// width its last entry was measured to, or 0.0): one step of a hash.
+fn cache_memo_at(kw : Double, w : Double, h : Double, e : Double) -> Int {
+  let x = ((w.to_bits() ^ (h.to_bits() * -7046029254386353131L)) ^ kw.to_bits() ^ (e.to_bits() << 17)) *
+  -7046029254386353131L
+  ((x >> 58) & 63L).to_int()
+}
+
+///|
+/// The width the last entry of a shared size cache `prev`'s first `len` slots was measured to (0.0: none): what tells
+/// apart in a memo (cache_memo_at) caches of nodes laid out alike but measured apart (words of other widths in a row).
+fn cache_memo_entry(prev : FixedArray[Double], len : Int) -> Double {
+  if len > CACHE_P_SLOTS { prev[len - 2] } else { 0.0 }
+}
+
+///|
+/// The shared size cache of one entry (14 slots: p_* slots 0.0, as a node not yet laid out keeps them, and then that
+/// entry) to the bit: found in cache_m1_memo or cache_intern_cache (nothing written), or made and put first in its set
+/// (its last let go).
+fn cache_intern_m1(kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  // (found again as it was last: one memo slot, no hash. Only ones of 14 slots, their p_* 0.0, are put in it)
+  let at = cache_memo_at(kw, w, h, 0.0)
+  let memo = cache_m1_memo
+  let m = memo[at]
+  if m.length() == CACHE_P_SLOTS + 8 && cache_same_at(m, CACHE_P_SLOTS, kw, kh, aw, ah, cb_w, cb_h, w, h) {
+    return m
+  }
+  // (as cache_intern_append(cache_p_zeros, 0, ...), the hash of its length and six 0.0 slots worked out once)
+  let base = cache_intern_set_of(cache_hash_entry(cache_m1_seed, kw, kh, aw, ah, cb_w, cb_h, w, h)) << 2
   let t = cache_intern_cache
   for way = 0; way < 4; way = way + 1 {
     let o = t[base + way]
     // (its sizes first: most alike in all else)
-    if o.length() == 8 &&
-    o[6].to_bits() == w.to_bits() &&
-    o[7].to_bits() == h.to_bits() &&
-    o[0].to_bits() == kw.to_bits() &&
-    o[1].to_bits() == kh.to_bits() &&
-    o[2].to_bits() == aw.to_bits() &&
-    o[3].to_bits() == ah.to_bits() &&
-    o[4].to_bits() == cb_w.to_bits() &&
-    o[5].to_bits() == cb_h.to_bits() {
+    if o.length() == CACHE_P_SLOTS + 8 &&
+    o[12].to_bits() == w.to_bits() &&
+    o[13].to_bits() == h.to_bits() &&
+    cache_same_at(o, CACHE_P_SLOTS, kw, kh, aw, ah, cb_w, cb_h, w, h) &&
+    (o[0].to_bits() | o[1].to_bits() | o[2].to_bits() | o[3].to_bits() | o[4].to_bits() | o[5].to_bits()) == 0L {
+      memo[at] = o
       return o
     }
   }
-  let made = FixedArray::make(8, 0.0)
-  cache_write(made, 0, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  let made = FixedArray::make(CACHE_P_SLOTS + 8, 0.0)
+  cache_write(made, CACHE_P_SLOTS, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  cache_intern_put(base, made)
+  memo[at] = made
+  made
+}
+
+///|
+/// The set of cache_intern_cache (its first way) the shared size cache of `prev`'s first `6 + n` slots and then that
+/// entry is kept in.
+fn cache_append_base(prev : FixedArray[Double], keep : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Int {
+  let mut x = (keep + 8).to_int64()
+  for i in 0..<keep {
+    x = cache_hash_step(x, prev[i])
+  }
+  cache_intern_set_of(cache_hash_entry(x, kw, kh, aw, ah, cb_w, cb_h, w, h)) << 2
+}
+
+///|
+/// The shared size cache of `prev`'s first `6 + n` slots (its p_* sizes and none, one or two entries) and then that
+/// entry, to the bit, as found in cache_intern_cache (nothing written or made): no_cache where none is.
+fn cache_find_append(prev : FixedArray[Double], n : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  let keep = CACHE_P_SLOTS + n
+  cache_find_append_at(cache_append_base(prev, keep, kw, kh, aw, ah, cb_w, cb_h, w, h), prev, keep, kw, kh, aw, ah, cb_w, cb_h, w, h)
+}
+
+///|
+/// (cache_find_append in the set at `base`)
+fn cache_find_append_at(base : Int, prev : FixedArray[Double], keep : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  let len = keep + 8
+  let t = cache_intern_cache
+  for way = 0; way < 4; way = way + 1 {
+    let o = t[base + way]
+    if o.length() == len && cache_same_at(o, keep, kw, kh, aw, ah, cb_w, cb_h, w, h) {
+      let mut i = 0
+      while i < keep && o[i].to_bits() == prev[i].to_bits() {
+        i = i + 1
+      }
+      if i == keep {
+        return o
+      }
+    }
+  }
+  no_cache
+}
+
+///|
+/// The shared size cache of `prev`'s first `6 + n` slots and then that entry made, and put first in its set of
+/// cache_intern_cache (one alike not found there first: cache_find_append).
+fn cache_make_append(prev : FixedArray[Double], n : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  let keep = CACHE_P_SLOTS + n
+  cache_make_append_at(cache_append_base(prev, keep, kw, kh, aw, ah, cb_w, cb_h, w, h), prev, keep, kw, kh, aw, ah, cb_w, cb_h, w, h)
+}
+
+///|
+/// (cache_make_append in the set at `base`)
+fn cache_make_append_at(base : Int, prev : FixedArray[Double], keep : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  let made = FixedArray::make(keep + 8, 0.0)
+  for i in 0..<keep {
+    made[i] = prev[i]
+  }
+  cache_write(made, keep, kw, kh, aw, ah, cb_w, cb_h, w, h)
   cache_intern_put(base, made)
   made
 }
 
 ///|
-/// The shared size cache of `prev`'s first `n` slots (8 or 16) and then that entry, to the bit: found in
-/// cache_intern_cache (nothing written), or made and put first in its set.
+/// The shared size cache of `prev`'s first `6 + n` slots (its p_* sizes and none, one or two entries) and then that
+/// entry, to the bit: found in cache_intern_cache (nothing written), or made and put first in its set.
 fn cache_intern_append(prev : FixedArray[Double], n : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
-  let len = n + 8
-  let mut x = len.to_int64()
-  for i in 0..<n {
+  let keep = CACHE_P_SLOTS + n
+  let base = cache_append_base(prev, keep, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  let o = cache_find_append_at(base, prev, keep, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  if o.length() != 0 {
+    return o
+  }
+  cache_make_append_at(base, prev, keep, kw, kh, aw, ah, cb_w, cb_h, w, h)
+}
+
+///|
+/// The shared size cache of those p_* sizes and then `prev`'s `n` slots of entries after its own (none where `prev` is
+/// no_cache), to the bit: found (cache_find_with_p, nothing written), or made and put first in its set
+/// (cache_make_with_p).
+fn cache_intern_with_p(prev : FixedArray[Double], n : Int, kw : Double, kh : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  let len = CACHE_P_SLOTS + n
+  let o = cache_find_with_p(prev, len, kw, kh, cb_w, cb_h, w, h)
+  if o.length() != 0 {
+    return o
+  }
+  cache_make_with_p(prev, len, kw, kh, cb_w, cb_h, w, h)
+}
+
+///|
+/// The hash of the shared size cache of those p_* sizes and then `prev`'s slots 6 to `len`.
+fn cache_with_p_hash(prev : FixedArray[Double], len : Int, kw : Double, kh : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Int64 {
+  let mut x = cache_hash_step(len.to_int64(), kw)
+  x = cache_hash_step(x, kh)
+  x = cache_hash_step(x, cb_w)
+  x = cache_hash_step(x, cb_h)
+  x = cache_hash_step(x, w)
+  x = cache_hash_step(x, h)
+  for i in CACHE_P_SLOTS..<len {
     x = cache_hash_step(x, prev[i])
   }
-  let base = cache_intern_set_of(cache_hash_entry(x, kw, kh, aw, ah, cb_w, cb_h, w, h)) << 2
-  let t = cache_intern_cache
-  for way = 0; way < 4; way = way + 1 {
-    let o = t[base + way]
-    if o.length() == len && cache_same_at(o, n, kw, kh, aw, ah, cb_w, cb_h, w, h) {
-      let mut i = 0
-      while i < n && o[i].to_bits() == prev[i].to_bits() {
-        i = i + 1
-      }
-      if i == n {
+  x
+}
+
+///|
+/// The shared size cache of those p_* sizes and then `prev`'s slots 6 to `len` (`len` = 6 + its cache_used) as found
+/// (nothing written or made): in the memo slot (cache_with_p_from, cache_with_p_to) those sizes go to, made of that
+/// same `prev` (shared, never written: its slots as they were, no hash), else in cache_intern_cache (and then put in
+/// that memo slot). no_cache where none is.
+fn cache_find_with_p(prev : FixedArray[Double], len : Int, kw : Double, kh : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  // (two ways a slot: nodes laid out alike in turn, from caches apart, each found)
+  let at = cache_memo_at(kw, w, h, cache_memo_entry(prev, len)) << 1
+  for way = 0; way < 2; way = way + 1 {
+    if physical_equal(cache_with_p_from[at + way], prev) {
+      let o = cache_with_p_to[at + way]
+      if o.length() == len &&
+      o[4].to_bits() == w.to_bits() &&
+      o[5].to_bits() == h.to_bits() &&
+      o[0].to_bits() == kw.to_bits() &&
+      o[1].to_bits() == kh.to_bits() &&
+      o[2].to_bits() == cb_w.to_bits() &&
+      o[3].to_bits() == cb_h.to_bits() {
         return o
       }
     }
   }
+  let base = cache_intern_set_of(cache_with_p_hash(prev, len, kw, kh, cb_w, cb_h, w, h)) << 2
+  let t = cache_intern_cache
+  for way = 0; way < 4; way = way + 1 {
+    let o = t[base + way]
+    // (its sizes first: most alike in all else)
+    if o.length() == len &&
+    o[4].to_bits() == w.to_bits() &&
+    o[5].to_bits() == h.to_bits() &&
+    o[0].to_bits() == kw.to_bits() &&
+    o[1].to_bits() == kh.to_bits() &&
+    o[2].to_bits() == cb_w.to_bits() &&
+    o[3].to_bits() == cb_h.to_bits() {
+      let mut i = CACHE_P_SLOTS
+      while i < len && o[i].to_bits() == prev[i].to_bits() {
+        i = i + 1
+      }
+      if i == len {
+        cache_memo_with_p_put(at, prev, o)
+        return o
+      }
+    }
+  }
+  no_cache
+}
+
+///|
+/// The shared size cache of those p_* sizes and then `prev`'s slots 6 to `len` made, put first in its set of
+/// cache_intern_cache and in the memo slot those sizes go to (one alike not found first: cache_find_with_p).
+fn cache_make_with_p(prev : FixedArray[Double], len : Int, kw : Double, kh : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
   let made = FixedArray::make(len, 0.0)
-  for i in 0..<n {
+  made[0] = kw
+  made[1] = kh
+  made[2] = cb_w
+  made[3] = cb_h
+  made[4] = w
+  made[5] = h
+  for i in CACHE_P_SLOTS..<len {
     made[i] = prev[i]
   }
-  cache_write(made, n, kw, kh, aw, ah, cb_w, cb_h, w, h)
-  cache_intern_put(base, made)
+  cache_intern_put(cache_intern_set_of(cache_with_p_hash(prev, len, kw, kh, cb_w, cb_h, w, h)) << 2, made)
+  cache_memo_with_p_put(cache_memo_at(kw, w, h, cache_memo_entry(prev, len)) << 1, prev, made)
   made
+}
+
+///|
+/// `prev` to `o` put first in the two ways of cache_with_p_from / cache_with_p_to at `at`, the second let go.
+fn cache_memo_with_p_put(at : Int, prev : FixedArray[Double], o : FixedArray[Double]) -> Unit {
+  let froms = cache_with_p_from
+  let tos = cache_with_p_to
+  froms[at + 1] = froms[at]
+  tos[at + 1] = tos[at]
+  froms[at] = prev
+  tos[at] = o
 }
 
 ///|
@@ -1275,18 +1546,24 @@ fn cache_intern_put(base : Int, c : FixedArray[Double]) -> Unit {
 }
 
 ///|
-/// Whether every size cache shared so far is as it was put: one, two or three entries (8, 16 or 24 slots) in the set
-/// they hash to, no_cache never written. For tests and a tree let go: no one is to write them.
+/// Whether every size cache shared so far is as it was put: its p_* slots and none, one, two or three entries (6, 14,
+/// 22 or 30 slots) in the set they hash to, no_cache and cache_p_zeros never written. For tests and a tree let go: no
+/// one is to write them.
 pub fn shared_caches_intact() -> Bool {
-  if no_cache.length() != 0 {
+  if no_cache.length() != 0 || cache_p_zeros.length() != CACHE_P_SLOTS {
     return false
+  }
+  for i in 0..<CACHE_P_SLOTS {
+    if cache_p_zeros[i].to_bits() != 0L {
+      return false
+    }
   }
   let t = cache_intern_cache
   for i = 0; i < t.length(); i = i + 1 {
     let o = t[i]
     if !physical_equal(o, no_cache) {
       let len = o.length()
-      if (len != 8 && len != 16 && len != 24) || (cache_intern_set(o) << 2) != (i & 252) {
+      if (len != 6 && len != 14 && len != 22 && len != 30) || (cache_intern_set(o) << 2) != (i & 252) {
         return false
       }
     }
@@ -1314,9 +1591,10 @@ pub fn shared_caches_kept() -> Int {
 /// is laid out in its own content box, its insets are moved by what holds it, what is absolute in it by its own
 /// containing block (not given them, a root, the containing block is the room it has). A list's column growing as a row
 /// comes in gives every row in it a containing block as tall, which none of them reads.
-fn laid_in_cb(node : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Double) -> Bool {
-  let w_same = same(node.p_cbw, cb_w)
-  let h_same = same(node.p_cbh, cb_h)
+fn laid_in_cb(node : Node, p : FixedArray[Double], kw : Double, kh : Double, cb_w : Double, cb_h : Double) -> Bool {
+  // (`p` its cache, its p_* sizes first: node.p_cbw and node.p_cbh, read once)
+  let w_same = same(p[2], cb_w)
+  let h_same = same(p[3], cb_h)
   if w_same && h_same {
     return true
   }
@@ -1461,11 +1739,11 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   // laid out over that (one holding something in its flow is laid out by what it holds, its content no item of that
   // flow: Node::holds_in_flow, which a test is held to having none of)
   if node.has_measure() {
-    if !((node.cache_meta & CACHE_ROOM) != 0) && node.children.length() > 0 && !node.holds_in_flow() {
+    if !((node.cache_meta & CACHE_ROOM) != 0L) && node.children.length() > 0 && !node.holds_in_flow() {
       let fw = measured_size(node, b, w, h, aw, ah, pbw, pbh)
       return layout_flex(node, b, fw, out_h.v, aw, ah, perform)
     }
-    if !((node.cache_meta & CACHE_ROOM) != 0) && node.children.length() == 0 {
+    if !((node.cache_meta & CACHE_ROOM) != 0L) && node.children.length() == 0 {
       return measured_size(node, b, w, h, aw, ah, pbw, pbh)
     }
   } else {
@@ -1910,7 +2188,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let pbw = b.pbw()
   let pbh = b.pbh()
   // (whether any it holds may take no room holding nothing: none, none of theirs read for it)
-  let gone_kids = ((node.cache_meta & CACHE_HOLDS_GONE) != 0)
+  let gone_kids = ((node.cache_meta & CACHE_HOLDS_GONE) != 0L)
   // the content box, when known
   let inner_w = if known(w0) { fmax(w0 - pbw, 0.0) } else { undef }
   let inner_h = if known(h0) { fmax(h0 - pbh, 0.0) } else { undef }
@@ -1963,7 +2241,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // view's View::by_room, which makes what it holds by that room): what that made or changed in it laid out in this
   // same layout, below; where it came out otherwise (its first answer more than 0), nothing it was measured to come to
   // before kept (another room's, or what it held before)
-  if node.has_measure() && ((node.cache_meta & CACHE_ROOM) != 0) {
+  if node.has_measure() && ((node.cache_meta & CACHE_ROOM) != 0L) {
     let wm = if known(inner_w) {
       Exactly
     } else if known(avail_inner_w) {
@@ -1983,7 +2261,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     performing_now.v = was_performing
     if changed > 0.0 {
-      node.pre_tag = node.pre_tag | LO32
+      node.clear_pre_gen()
       node.set_cache_used(0)
       // (what it holds changed as it was measured: its place worked out before no longer to be kept)
       node.set_p_ok(false)
@@ -2021,11 +2299,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // laid out at the height it was measured to come to before that height
   // was known (in this compute, at this width), nothing in it depending on
   // it: its items where that measure put them
-  let pre = node.pre
+  let node_extra = node.extra
+  let pre = node_extra.pre
   let mut fast = perform &&
   pre_enabled.v &&
-  !((node.cache_meta & CACHE_DIRTY) != 0) &&
-  (node.pre_tag & LO32).to_int() == generation.v &&
+  !((node.cache_meta & CACHE_DIRTY) != 0L) &&
+  node_extra.pre_gen == generation.v &&
   pre.length() >= 6 &&
   known(w0) &&
   w0 == pre[0] &&
@@ -2121,9 +2400,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         if (cg >> 32).to_int() != gen_now {
           c.cache_gens = (cg & LO32) | (gen_now.to_int64() << 32)
           let meta = c.cache_meta
-          if (meta & CACHE_DIRTY) != 0 {
+          if (meta & CACHE_DIRTY) != 0L {
             c.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
-            c.pre_tag = c.pre_tag | LO32
+            c.clear_pre_gen()
           } else if !reusing_now && (cg & LO32).to_int() != gen_now {
             c.cache_meta = meta & CACHE_KEEP_UNUSED
           }
@@ -2132,14 +2411,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let cg = c.cache_gens
         c.cache_gens = (cg & HI32) | (gen_now.to_int64() & LO32)
         let meta = c.cache_meta
-        if !reusing_now || (meta & CACHE_DIRTY) != 0 {
+        if !reusing_now || (meta & CACHE_DIRTY) != 0L {
           // (p_ok, p_content_sized and dirty cleared; its cache_used too, unless measured from outside in this compute)
           c.cache_meta = if (cg >> 32).to_int() != gen_now {
             meta & TOUCH_KEEP_EMPTIED
           } else {
             meta & TOUCH_KEEP
           }
-          c.pre_tag = c.pre_tag | LO32
+          c.clear_pre_gen()
         }
       }
       // use this depth's item scratch for each sibling.
@@ -2336,10 +2615,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // (in a compute that reuses, one touched above in this one and nothing kept: touch as size_node has it does
         // nothing more, and what it is measured to comes out as there)
         if cb_fresh &&
-        (!reusing_now || (!measuring_outside.v && !probe_active.v && (c.cache_gens & LO32).to_int() == gen_now && !((c.cache_meta & CACHE_DIRTY) != 0))) &&
+        (!reusing_now || (!measuring_outside.v && !probe_active.v && (c.cache_gens & LO32).to_int() == gen_now && !((c.cache_meta & CACHE_DIRTY) != 0L))) &&
         c.cache_used() == 0 &&
         !c.has_measure() &&
-        !((c.cache_meta & CACHE_ROOM) != 0) &&
+        !((c.cache_meta & CACHE_ROOM) != 0L) &&
         (no_come || (!known(c_come.come_now) && c_come.come_k == 1.0)) &&
         (cs.layout_flags & LF_STRETCH_PAST_MAX) == 0L &&
         !(cs.extra_dims.aspect > 0.0) &&
@@ -2974,7 +3253,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         pre
       } else {
         let a = Array::make(need, 0.0)
-        node.pre = a
+        node.extra_mut().pre = a
         a
       }
       { pre[0] = w0 }
@@ -2991,9 +3270,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         { pre[j + 2] = f[i + MAIN_POS] }
         { pre[j + 3] = f[i + CROSS_POS] }
       }
-      node.pre_tag = (node.pre_tag & HI32) | (generation.v.to_int64() & LO32)
+      // (its own NodeExtra, made as `pre` was written)
+      node.extra.pre_gen = generation.v
     } else if !perform && !probe_active.v {
-      node.pre_tag = node.pre_tag | LO32
+      node.clear_pre_gen()
     }
     fw
   }
@@ -3023,25 +3303,32 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let iw = if row { f[i + MAIN] } else { f[i + CROSS] }
       let ih = if row { f[i + CROSS] } else { f[i + MAIN] }
       let ns = n.style
-      if reusing_now &&
+      // (its p_* sizes its cache's first slots, there while p_ok: read once)
+      let laid = if reusing_now &&
       !fast &&
       !outside_now &&
       n.p_ok() &&
-      !((n.cache_meta & CACHE_DIRTY) != 0) &&
-      (n.cache_gens & LO32).to_int() == gen_now &&
-      n.p_kw == iw &&
-      n.p_kh == ih &&
-      same(n.p_cbw, cb_w) &&
-      same(n.p_cbh, cb_h) {
+      !((n.cache_meta & CACHE_DIRTY) != 0L) &&
+      (n.cache_gens & LO32).to_int() == gen_now {
+        let p = n.cache
+        p[0] == iw && p[1] == ih && same(p[2], cb_w) && same(p[3], cb_h)
+      } else {
+        false
+      }
+      if laid {
         // laid out before as now asked, touched in this compute, nothing under it changed since: it stands as it is, as
         // size_node finds it, without the call (its touch nothing more; its containing block the one it was laid out in,
         // or one as unknown: a column sized by what it holds, laid_in_cb)
-        n.p_cbw = cb_w
-        n.p_cbh = cb_h
+        // (its p_* sizes its cache's first slots, there while p_ok; the containing block it is laid out in now kept,
+        // where that is another to the bit)
+        let p = n.cache
+        if p[2].to_bits() != cb_w.to_bits() || p[3].to_bits() != cb_h.to_bits() {
+          cache_store_p(n, p[0], p[1], cb_w, cb_h, p[4], p[5])
+        }
         n.gens = (n.gens & LO32) | gen_hi
         counters[1] = counters[1] + 1
-        n.width = n.p_w
-        n.height = n.p_h
+        n.width = p[4]
+        n.height = p[5]
       } else if !reusing_now &&
       !n.has_measure() &&
       known(iw) &&
@@ -3077,13 +3364,20 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           rh = fmax(h - ipbh, 0.0) + ipbh
         }
         counters[0] = counters[0] + 1
-        n.set_p_ok(true)
-        n.p_kw = iw
-        n.p_kh = ih
-        n.p_cbw = cb_w
-        n.p_cbh = cb_h
-        n.p_w = rw
-        n.p_h = rh
+        let n_meta = n.cache_meta
+        if (n_meta & CACHE_OWNED) != 0L {
+          // (cache_store_p on its own cache, written out: in place, at least its p_* slots long)
+          let p = n.cache
+          p[0] = iw
+          p[1] = ih
+          p[2] = cb_w
+          p[3] = cb_h
+          p[4] = rw
+          p[5] = rh
+          n.cache_meta = n_meta | CACHE_P_OK | CACHE_P_HAD
+        } else {
+          cache_store_p(n, iw, ih, cb_w, cb_h, rw, rh)
+        }
         n.gens = (n.gens & HI32) | gen_lo
         n.width = rw
         n.height = rh
@@ -4040,7 +4334,7 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
 /// read after, as they were laid out: not).
 fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
   // (one in it taking no room holding nothing: Style's gone_empty, Node's holds_gone; none such, none of theirs read)
-  if ((node.cache_meta & CACHE_HOLDS_GONE) != 0) {
+  if ((node.cache_meta & CACHE_HOLDS_GONE) != 0L) {
     if order_said.v {
       return in_order(flow_children_gone(node, zeroing~))
     }
@@ -4098,7 +4392,7 @@ fn flow_children_into(node : Node, out : Array[Node], zeroing~ : Bool = true) ->
 /// flow_children of `node` added to `out`, before ordering (in_order: sorted once over all, stably, as each of them
 /// sorted before is).
 fn flow_children_append(node : Node, out : Array[Node], zeroing : Bool) -> Unit {
-  if ((node.cache_meta & CACHE_HOLDS_GONE) != 0) {
+  if ((node.cache_meta & CACHE_HOLDS_GONE) != 0L) {
     flow_children_gone_append(node, out, zeroing)
     return
   }
@@ -4225,7 +4519,7 @@ fn laid_none(n : Node, gone : Bool) -> Bool {
 /// Whether all node `n` holds is laid out nowhere (laid_none), or it holds nothing.
 fn holds_none(n : Node) -> Bool {
   for c in n.children {
-    if !laid_none(c, ((n.cache_meta & CACHE_HOLDS_GONE) != 0)) && !nothing_made(c) {
+    if !laid_none(c, ((n.cache_meta & CACHE_HOLDS_GONE) != 0L)) && !nothing_made(c) {
       return false
     }
   }
@@ -4561,7 +4855,7 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
 /// position in its parent when it has no insets. (ox, oy): the parent's
 /// border box in cb's.
 fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> Unit {
-  let gone = ((node.cache_meta & CACHE_HOLDS_GONE) != 0)
+  let gone = ((node.cache_meta & CACHE_HOLDS_GONE) != 0L)
   // re-check node.children.length() each step because a measure callback may mutate node.children
   let mut i = 0
   while i < node.children.length() {
@@ -4871,8 +5165,8 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   // (lined up by where its first line is: by what it holds, Node::laid_given)
   mark_content_sized(n)
   // (one measured holding only what lies over it: its content's first line, as a leaf's)
-  if n.children.length() == 0 || (n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0) && !n.holds_in_flow()) {
-    if n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0) {
+  if n.children.length() == 0 || (n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0L) && !n.holds_in_flow()) {
+    if n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0L) {
       // (told nothing since it last changed: asked at its size now, as a fresh tree asks it, never a size given it
       // having kept it from being measured)
       if !known(n.extra.first_baseline) && !known(n.extra.first_line_mid) {
@@ -4898,12 +5192,12 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   !known(n.style.content_share()) &&
   !known(n.style.extra_dims.come_style.come_now) &&
   n.style.rows_grid() == 0.0 &&
-  !((n.cache_meta & CACHE_HOLDS_GONE) != 0) &&
+  !((n.cache_meta & CACHE_HOLDS_GONE) != 0L) &&
   (n.style.layout_flags & LF_FITS) == 0L {
     let c = n.children[0]
     if c.children.length() == 0 &&
     c.has_measure() &&
-    !((c.cache_meta & CACHE_ROOM) != 0) &&
+    !((c.cache_meta & CACHE_ROOM) != 0L) &&
     c.style.drop() == 0 &&
     (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE &&
     (c.style.layout_flags & LFM_DISPLAY) != DISPLAY_NONE &&
@@ -4974,7 +5268,7 @@ fn first_in_pool(node : Node, b : Box, flow : Array[Node], pool : Pool, row : Bo
     let c = flow[pool.at[k]]
     if (c.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE ||
     (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_NONE ||
-    (((node.cache_meta & CACHE_HOLDS_GONE) != 0) && c.style.gone_empty() && holds_none(c)) {
+    (((node.cache_meta & CACHE_HOLDS_GONE) != 0L) && c.style.gone_empty() && holds_none(c)) {
       continue
     }
     if item_align(node.style, c.style) == want {

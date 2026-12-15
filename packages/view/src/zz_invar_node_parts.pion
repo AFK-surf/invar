@@ -2329,8 +2329,9 @@ fn dead_flex_untouched() -> Bool {
   box.laid_out_at() == -1 &&
   box.cache_gen() == -1 &&
   box.pre_gen() == -1 &&
+  // (its p_* sizes the first slots of its cache: none, 0.0 each)
   box.cache.length() == 0 &&
-  box.pre.is_empty() &&
+  box.pre().is_empty() &&
   box.children.is_empty() &&
   !box.has_measure() &&
   // (each as a tuple's == says of it, none made: checked as each layout begins)
@@ -2338,12 +2339,6 @@ fn dead_flex_untouched() -> Bool {
   box.top == 0.0 &&
   box.width == 0.0 &&
   box.height == 0.0 &&
-  box.p_kw == 0.0 &&
-  box.p_kh == 0.0 &&
-  box.p_cbw == 0.0 &&
-  box.p_cbh == 0.0 &&
-  box.p_w == 0.0 &&
-  box.p_h == 0.0 &&
   box.first_baseline().is_nan() &&
   box.first_line_mid().is_nan() &&
   // (keeping no NodeExtra of its own: the shared one, all NaN)

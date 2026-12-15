@@ -180,32 +180,65 @@ let no_children : Array[Node] = []
 // What a node measured by nothing holds of a measure hook (Node's `measure_hook`). Never written.
 let no_measure_hook : MeasureHook = MeasureHook::{ kind: 0, plain: Option::None, ctx: Option::None }
 
-// Node's `cache_meta`: bit 0 p_content_sized, bit 1 p_ok, bit 2 dirty, bit 3 room, bit 4 holds_gone, bits 5..12
-// cache_used (at most 8 * 16), bit 13 cache_owned (never negative).
-let CACHE_CONTENT_SIZED : Int = 1
-let CACHE_P_OK : Int = 2
-let CACHE_DIRTY : Int = 4
-let CACHE_ROOM : Int = 8
-let CACHE_HOLDS_GONE : Int = 16
-let CACHE_FLAGS : Int = 31
+// Node's `cache_meta` (an Int64): bit 0 p_content_sized, bit 1 p_ok, bit 2 dirty, bit 3 room, bit 4 holds_gone, bits
+// 5..12 cache_used (at most 8 * 16), bit 13 cache_owned, bit 14 p_had, bits 15 and 16 p_missed and m_missed; its high 32 bits the measure_tag (signed).
+let CACHE_CONTENT_SIZED : Int64 = 1L
+let CACHE_P_OK : Int64 = 2L
+let CACHE_DIRTY : Int64 = 4L
+let CACHE_ROOM : Int64 = 8L
+let CACHE_HOLDS_GONE : Int64 = 16L
+let CACHE_FLAGS : Int64 = 31L
 let CACHE_USED_SHIFT : Int = 5
 let CACHE_USED_MASK : Int = 0xFF
 // Whether a node's `cache` is its own to write in place: else none (no_cache) or one shared (cache_intern_cache),
 // never written. Not that an entry of it holds: kept as cache_used is emptied.
-let CACHE_OWNED : Int = 1 << 13
-// What emptying cache_used keeps of `cache_meta`: the switches and whether its cache is its own.
-let CACHE_KEEP_UNUSED : Int = CACHE_FLAGS | CACHE_OWNED
-// What a node's first visit in a compute (touch) keeps of `cache_meta` as it forgets what it kept: room, holds_gone
-// and whether its cache is its own, and its cache_used unless emptied too.
-let TOUCH_KEEP : Int = (CACHE_P_OK | CACHE_CONTENT_SIZED | CACHE_DIRTY).lnot()
-let TOUCH_KEEP_EMPTIED : Int = CACHE_ROOM | CACHE_HOLDS_GONE | CACHE_OWNED
+let CACHE_OWNED : Int64 = 1L << 13
+// Whether a node's `cache` holds a layout's p_* sizes (its slots 0 to 5) written by a layout of it: one laid out again
+// at other sizes (as it moves or grows) is given a cache of its own, to be written in place from then on.
+let CACHE_P_HAD : Int64 = 1L << 14
+// Whether a node laid out again at other sizes (p_*), none of them shared yet, made the shared cache of them: the next
+// time it finds none it is given its own (cache_store_p).
+let CACHE_P_MISSED : Int64 = 1L << 15
+// As CACHE_P_MISSED, for a node measured again at other sizes (cache_store).
+let CACHE_M_MISSED : Int64 = 1L << 16
+// The high 32 bits of `cache_meta`: the measure_tag (the high 32 bits of an Int64, as HI32 below).
+let CACHE_TAG : Int64 = -4294967296L
+// What emptying cache_used keeps of `cache_meta`: the switches, whether its cache is its own, holds p_* sizes and
+// missed, and the measure_tag.
+let CACHE_KEEP_UNUSED : Int64 = CACHE_FLAGS | CACHE_OWNED | CACHE_P_HAD | CACHE_P_MISSED | CACHE_M_MISSED | CACHE_TAG
+// What a node's first visit in a compute (touch) keeps of `cache_meta` as it forgets what it kept: room, holds_gone,
+// whether its cache is its own and holds p_* sizes, the measure_tag, and its cache_used unless emptied too.
+let TOUCH_KEEP : Int64 = (CACHE_P_OK | CACHE_CONTENT_SIZED | CACHE_DIRTY).lnot()
+let TOUCH_KEEP_EMPTIED : Int64 = CACHE_ROOM | CACHE_HOLDS_GONE | CACHE_OWNED | CACHE_P_HAD | CACHE_P_MISSED | CACHE_M_MISSED |
+CACHE_TAG
+// The slots at the start of a node's `cache` (one not no_cache) holding the sizes it was last laid out at
+// (p_kw, p_kh, p_cbw, p_cbh, p_w, p_h): its measured entries after them.
+let CACHE_P_SLOTS : Int = 6
 
 // What a node keeps of its sizes when it keeps none (Node's `cache`, never written: cache_store gives one that keeps a
 // size a shared one or its own before writing it, a FixedArray of no length having no slot to write).
 let no_cache : FixedArray[Double] = []
 
-// Shared size caches (cache_intern): 64 sets of 4 ways, each one, two or three entries (8, 16 or 24 slots) many nodes
-// were measured at alike, never written; no_cache in a way not yet filled.
+// The p_* slots of a node measured before it is laid out (all 0.0): what cache_intern_append starts a first entry
+// from. Never written.
+let cache_p_zeros : FixedArray[Double] = FixedArray::make(6, 0.0)
+
+// The hash of a shared size cache of one entry (cache_intern_m1) before that entry: its length, 14, and its six p_*
+// slots, 0.0 each.
+let cache_m1_seed : Int64 = cache_hash_zeros(14L, 6)
+
+// What cache_find_with_p found or cache_make_with_p made of a `prev` (`cache_with_p_from[i]` to `cache_with_p_to[i]`),
+// in the two ways of the one of 64 sets its sizes go to (cache_memo_at): each a shared size cache (or no_cache), never
+// written.
+let cache_with_p_from : FixedArray[FixedArray[Double]] = FixedArray::make(128, no_cache)
+let cache_with_p_to : FixedArray[FixedArray[Double]] = FixedArray::make(128, no_cache)
+
+// What cache_intern_m1 last gave, in the one of 64 slots its sizes go to (cache_memo_at): each a shared size cache of
+// 14 slots, its p_* 0.0 (or no_cache), never written.
+let cache_m1_memo : FixedArray[FixedArray[Double]] = FixedArray::make(64, no_cache)
+
+// Shared size caches (cache_intern): 64 sets of 4 ways, each the 6 p_* slots then none, one, two or three entries (6,
+// 14, 22 or 30 slots) many nodes were laid out and measured at alike, never written; no_cache in a way not yet filled.
 let cache_intern_cache : FixedArray[FixedArray[Double]] = FixedArray::make(256, no_cache)
 
 // Where each length's kind sits in a Style's `dim_kinds`: two bits apiece (LEN_AUTO 0, LEN_PT 1, LEN_PCT 2,

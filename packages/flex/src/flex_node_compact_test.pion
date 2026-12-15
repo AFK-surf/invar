@@ -114,7 +114,7 @@ test "flex node compact: measure hook states, shared ctx hook across nodes with 
 test "flex node compact: cache_meta bits stay apart" {
   let n = Node::new()
   compact_check(
-    n.cache_meta == CACHE_DIRTY && !n.p_ok() && !n.p_content_sized() && n.cache_used() == 0 && n.dirty() && !n.room() && !n.holds_gone(),
+    n.cache_meta == (CACHE_TAG | CACHE_DIRTY) && n.measure_tag() == -1 && !n.p_ok() && !n.p_content_sized() && n.cache_used() == 0 && n.dirty() && !n.room() && !n.holds_gone(),
     "new node",
   )
   let mut used = 0
@@ -135,8 +135,8 @@ test "flex node compact: cache_meta bits stay apart" {
         n.cache_used() == used && n.p_ok() == ok && n.p_content_sized() == sized && n.dirty() == dirty && n.room() == room && n.holds_gone() == gone,
         "set in order \{used} \{k}",
       )
-      compact_check(n.cache_meta >= 0, "never negative \{used} \{k}")
-      compact_check(n.cache_meta == ((used << CACHE_USED_SHIFT) | k), "bits \{used} \{k}")
+      compact_check(n.measure_tag() == -1, "measure_tag untouched \{used} \{k}")
+      compact_check((n.cache_meta & LO32) == ((used.to_int64() << CACHE_USED_SHIFT) | k.to_int64()), "bits \{used} \{k}")
       // (written the other way round, each flipped: none spills into another)
       n.set_holds_gone(!gone)
       n.set_room(!room)
@@ -148,22 +148,22 @@ test "flex node compact: cache_meta bits stay apart" {
         n.cache_used() == used + 8 && n.p_ok() == !ok && n.p_content_sized() == !sized && n.dirty() == !dirty && n.room() == !room && n.holds_gone() == !gone,
         "flipped \{used} \{k}",
       )
-      compact_check(n.cache_meta == (((used + 8) << CACHE_USED_SHIFT) | (k ^ CACHE_FLAGS)), "flipped bits \{used} \{k}")
+      compact_check((n.cache_meta & LO32) == (((used + 8).to_int64() << CACHE_USED_SHIFT) | (k.to_int64() ^ CACHE_FLAGS)), "flipped bits \{used} \{k}")
     }
     used += 8
   }
   // (cache_used, 8 bits, at most 8 * 16; cache_owned the bit above it, kept as cache_used is set)
   compact_check(CACHE_USED_MASK == 0xFF && 8 * 16 <= CACHE_USED_MASK, "cache_used's 8 bits hold 8 * 16")
-  compact_check(CACHE_OWNED == (CACHE_USED_MASK + 1) << CACHE_USED_SHIFT, "cache_owned above them")
+  compact_check(CACHE_OWNED == (CACHE_USED_MASK + 1).to_int64() << CACHE_USED_SHIFT, "cache_owned above them")
   n.set_cache_used(0)
   n.set_cache_owned(true)
   for used in [0, 8, 64, 128, CACHE_USED_MASK, -1] {
     n.set_cache_used(used)
-    compact_check(n.cache_owned() && n.cache_used() == (used & CACHE_USED_MASK) && n.cache_meta >= 0, "owned kept \{used}")
+    compact_check(n.cache_owned() && n.cache_used() == (used & CACHE_USED_MASK) && n.measure_tag() == -1, "owned kept \{used}")
   }
   n.set_cache_owned(false)
   compact_check(!n.cache_owned() && n.cache_used() == CACHE_USED_MASK, "owned cleared alone")
-  // (the widest count kept: all of bits 5..12, the sign bit never touched)
+  // (the widest count kept: all of bits 5..12, the measure_tag above bit 31 never touched)
   for k in 0..<32 {
     n.set_p_content_sized((k & 1) != 0)
     n.set_p_ok((k & 2) != 0)
@@ -171,12 +171,12 @@ test "flex node compact: cache_meta bits stay apart" {
     n.set_room((k & 8) != 0)
     n.set_holds_gone((k & 16) != 0)
     n.set_cache_used(CACHE_USED_MASK)
-    compact_check(n.cache_used() == CACHE_USED_MASK && (n.cache_meta & CACHE_FLAGS) == k && n.cache_meta > 0, "widest \{k}")
-    // (a count past the mask cut to it, never reaching the flags or the sign)
+    compact_check(n.cache_used() == CACHE_USED_MASK && (n.cache_meta & CACHE_FLAGS) == k.to_int64() && n.measure_tag() == -1, "widest \{k}")
+    // (a count past the mask cut to it, never reaching the flags or the measure_tag)
     n.set_cache_used(-1)
-    compact_check(n.cache_used() == CACHE_USED_MASK && (n.cache_meta & CACHE_FLAGS) == k && n.cache_meta >= 0, "cut \{k}")
+    compact_check(n.cache_used() == CACHE_USED_MASK && (n.cache_meta & CACHE_FLAGS) == k.to_int64() && n.measure_tag() == -1, "cut \{k}")
     n.set_cache_used(0)
-    compact_check(n.cache_used() == 0 && n.cache_meta == k, "flags kept as it empties \{k}")
+    compact_check(n.cache_used() == 0 && n.cache_meta == (CACHE_TAG | k.to_int64()), "flags kept as it empties \{k}")
   }
   // (laid out: what layout writes reads back the same)
   let root = Node::new()

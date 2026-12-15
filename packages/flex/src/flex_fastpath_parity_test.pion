@@ -354,7 +354,7 @@ test "flex_fastpath: empty-leaf bounded min/max preserves bit-exact (c - p) + p 
   let expected_ch = 242.46 - 47.051 + 47.051
   compute(root, round=false)
   f95_check(
-    child.cache_used() == 8 && child.cache[7].to_bits() == expected_ch.to_bits(),
-    "empty-leaf fast path cache[7] must match size_with_box bit-for-bit (got=\{child.cache[7]}, expected=\{expected_ch})",
+    child.cache_used() == 8 && child.cache[13].to_bits() == expected_ch.to_bits(),
+    "empty-leaf fast path cache[13] must match size_with_box bit-for-bit (got=\{child.cache[13]}, expected=\{expected_ch})",
   )
 }
