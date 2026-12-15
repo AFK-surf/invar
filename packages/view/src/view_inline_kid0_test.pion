@@ -1,0 +1,227 @@
+// A node holding exactly one keeps it in its tree's column (Tree::kid0), its own array still the shared `no_kids`:
+// a box wrapping one other (an avatar's words, a pill in a cell, a track's fill) makes no array for it. Two or more
+// (or an array made to be changed, Tree::kids_mut_of) are all in its array, the column -1; never both. view::Node
+// stays one 128-byte slab of 13 words: the column is the tree's, beside its nodes.
+
+import "signals"
+
+fn k0_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+///|
+/// Whether node `at` holds exactly `want`, in order, read every way there is (count, index, in place, as an array).
+fn k0_holds(t : Tree, at : Int, want : Array[Int]) -> Bool {
+  if t.kid_count(at) != want.length() || t.has_kids(at) != (want.length() > 0) {
+    return false
+  }
+  for i, k in want {
+    if t.kid_at(at, i) != k || t.kid_index(at, k) != Some(i) {
+      return false
+    }
+  }
+  let ks = t.kids_of(at)
+  ks.length() == want.length() && collections::arr_iter(want).all(fn(k) { ks.contains(k) })
+}
+
+///|
+/// Whether node `at` keeps what it holds as the column says: one there and no array of its own, or none there.
+fn k0_kept_well(t : Tree, at : Int) -> Bool {
+  let k0 = t.kid0(at)
+  k0 < 0 || physical_equal(t.nodes[at].kids_raw, no_kids)
+}
+
+fn k0_all_kept_well(t : Tree) -> Bool {
+  for i in 0..<t.nodes.length() {
+    if !k0_kept_well(t, i) {
+      return false
+    }
+  }
+  t.kid0s.length() == t.nodes.length()
+}
+
+///|
+test "inline kid0: Node is still 13 words (a literal naming each), the column the tree's" {
+  // (24 + 13 * 8 = 128 B: a field added to Node fails to build here)
+  let n : Node = Node::{
+    gen_parent: pack_i32_pair(-1, 0),
+    flex: dead_flex_cell.v,
+    look: default_look,
+    kids_raw: no_kids,
+    drawn_walked: pack_i32_pair(0, -1),
+    lx: 0.0,
+    ly: 0.0,
+    lw: 0.0,
+    lh: 0.0,
+    draw_flags: 0L,
+    words: "",
+    interact: no_node_interact,
+    life: no_node_life,
+  }
+  k0_check(physical_equal(n.kids_arr(), no_kids), "a literal holds nothing")
+  let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
+  k0_check(t.kid0s.length() == t.nodes.length(), "one column entry per node")
+  t.dispose()
+}
+
+///|
+test "inline kid0: 0 -> 1 makes no array, 1 -> 2 moves both into one in order, 2 -> 1 -> 0 keeps no_kids clean" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    held.push(root.box(fn(_) { }))
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let w = held[0]
+  k0_check(k0_holds(t, w.at, []) && t.kid0(w.at) < 0 && physical_equal(t.nodes[w.at].kids_raw, no_kids), "a leaf")
+  // 0 -> 1
+  let a = w.box(fn(_) { })
+  k0_check(t.kid0(w.at) == a.at && physical_equal(t.nodes[w.at].kids_raw, no_kids), "one held: in the column, no array")
+  k0_check(k0_holds(t, w.at, [a.at]), "read back as one")
+  k0_check(t.nodes[a.at].parent() == w.at, "its holder")
+  // 1 -> 2
+  let b = w.box(fn(_) { })
+  k0_check(t.kid0(w.at) < 0 && !physical_equal(t.nodes[w.at].kids_raw, no_kids), "two held: both in its array")
+  k0_check(k0_holds(t, w.at, [a.at, b.at]) && t.nodes[w.at].kids_raw == [a.at, b.at], "in order")
+  // 2 -> 1 -> 0 (an array once made is kept, the column clear)
+  w.drop(a)
+  k0_check(k0_holds(t, w.at, [b.at]) && t.kid0(w.at) < 0, "one left in its array")
+  w.drop(b)
+  k0_check(k0_holds(t, w.at, []) && no_kids.length() == 0, "none left, no_kids untouched")
+  // one held, then let go of: the column cleared, no array made
+  let w2 = t.root().box(fn(_) { })
+  let c = w2.box(fn(_) { })
+  k0_check(t.kid0(w2.at) == c.at, "one held")
+  w2.drop(c)
+  k0_check(t.kid0(w2.at) < 0 && physical_equal(t.nodes[w2.at].kids_raw, no_kids) && k0_holds(t, w2.at, []), "let go: nothing")
+  k0_check(no_kids.length() == 0 && shared_defaults_intact(), "nothing shared written")
+  t.frame(400.0, 300.0, now=16.0)
+  k0_check(k0_all_kept_well(t), "every node kept as the column says")
+  t.dispose()
+}
+
+///|
+test "inline kid0: a single held taken out in a keyed removal, parked and taken in again, its index made again" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    held.push(root.box(fn(_) { }))
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let w = held[0]
+  let a = w.box(fn(_) { })
+  // a keyed removal begun over one held: what is taken out is cleared from the column, the batch finished clean
+  let n = t.nodes[w.at]
+  n.begin_kids_removal()
+  t.remove_kid(w.at, a.at)
+  k0_check(t.kid0(w.at) < 0, "taken out at once")
+  n.finish_kids_removal()
+  k0_check(n.life.extra.kids_removing is None && physical_equal(n.kids_raw, no_kids), "finished, nothing made")
+  // put in again while a removal is under way: it is finished first
+  n.begin_kids_removal()
+  t.add_kid(n, w.at, a.at)
+  k0_check(n.life.extra.kids_removing is None && t.kid0(w.at) == a.at, "a removal under way finished as one is put in")
+  // made to be changed: moved into an array of its own
+  let ks = t.kids_mut_of(w.at)
+  k0_check(ks == [a.at] && t.kid0(w.at) < 0 && physical_equal(ks, t.nodes[w.at].kids_raw), "its array made to change")
+  t.clear_kids(w.at)
+  k0_check(k0_holds(t, w.at, []) && no_kids.length() == 0, "cleared")
+  // (its array, once made, kept to be filled again: one put in goes there)
+  let a2 = w.box(fn(_) { })
+  k0_check(t.kid0(w.at) < 0 && k0_holds(t, w.at, [a2.at]), "into the array it kept")
+  w.drop(a2)
+  // parked and taken in again
+  let w = t.root().box(fn(_) { })
+  let b = w.box(fn(_) { })
+  k0_check(t.kid0(w.at) == b.at, "one held again")
+  let _wake = w.park(b)
+  k0_check(t.kid0(w.at) < 0 && t.nodes[b.at].parent() < 0, "parked: held by nothing")
+  w.take_in(b)
+  k0_check(t.kid0(w.at) == b.at && physical_equal(t.nodes[w.at].kids_raw, no_kids), "taken in: in the column")
+  // let go of whole: what it held let go with it, its index made again holding nothing
+  let gone = w.at
+  let gone_kid = b.at
+  w.let_go()
+  k0_check(t.kid0(gone) < 0 && t.kid0(gone_kid) < 0 && !t.nodes[gone].is_live(), "let go: the column clear")
+  let again = t.root().box(fn(_) { })
+  k0_check(k0_holds(t, again.at, []), "made again holding nothing")
+  t.frame(400.0, 300.0, now=16.0)
+  k0_check(k0_all_kept_well(t) && shared_defaults_intact(), "kept well, nothing shared written")
+  t.dispose()
+}
+
+///|
+test "inline kid0: View::each's slot holding one row, rows put in, reordered and cleared" {
+  let items = signals::signal([1])
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.each(fn() { items.get() }, fn(i) { i }, fn(row, v) {
+      let _ = row.words(Is("r" + v.untracked().to_string()))
+    }, at_once=true)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let slot = t.kid_at(0, 0)
+  let words_of = fn() -> Array[String] {
+    let out : Array[String] = []
+    for i in 0..<t.kid_count(slot) {
+      out.push(t.nodes[t.kid_at(slot, i)].words)
+    }
+    out
+  }
+  k0_check(t.kid_count(slot) == 1 && t.kid0(slot) >= 0 && words_of() == ["r1"], "one row: in the column")
+  items.set([1, 2, 3])
+  t.frame(400.0, 300.0, now=16.0)
+  k0_check(words_of() == ["r1", "r2", "r3"] && t.kid0(slot) < 0, "rows put in after it, in order")
+  items.set([3, 1, 2])
+  t.frame(400.0, 300.0, now=32.0)
+  k0_check(words_of() == ["r3", "r1", "r2"], "reordered")
+  items.set([2])
+  t.frame(400.0, 300.0, now=48.0)
+  k0_check(words_of() == ["r2"], "one left")
+  items.set([])
+  t.frame(400.0, 300.0, now=64.0)
+  k0_check(t.kid_count(slot) == 0 && words_of() == [], "cleared")
+  items.set([7])
+  t.frame(400.0, 300.0, now=80.0)
+  k0_check(words_of() == ["r7"], "one again")
+  k0_check(k0_all_kept_well(t) && shared_defaults_intact() && no_kids.length() == 0, "kept well")
+  t.dispose()
+}
+
+///|
+test "inline kid0: 1,000 single wrappers built, laid out, walked, hit and drawn make no array of their own" {
+  let wrappers : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    let _ = root.box(fn(col : View) {
+      let _ = col.fill().scrolls(Scroll::new(), fn(held : View) {
+        for i in 0..<1000 {
+          // (a cell wrapping a pill wrapping its words: two single wrappers each)
+          held.box(fn(cell : View) {
+            wrappers.push(cell)
+            let _ = cell.height(Is(Some(20.0))).box(fn(pill : View) {
+              wrappers.push(pill)
+              let _ = pill.pad(Is(2.0)).box(fn(w : View) { let _ = w.words(Is("p" + (i % 7).to_string())) })
+            })
+          })
+          |> ignore
+        }
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t.pointer_is(100.0, 50.0)
+  t.frame(400.0, 300.0, now=16.0)
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  k0_check(wrappers.length() == 2000, "two thousand wrappers")
+  let mut arrays = 0
+  for v in wrappers {
+    if !physical_equal(t.nodes[v.at].kids_raw, no_kids) {
+      arrays += 1
+    }
+    k0_check(t.kid_count(v.at) == 1 && t.kid0(v.at) >= 0, "each holds one, in the column")
+  }
+  k0_check(arrays == 0, "no array made for any single wrapper: \{arrays}")
+  k0_check(k0_all_kept_well(t) && shared_defaults_intact(), "kept well, nothing shared written")
+  t.dispose()
+}

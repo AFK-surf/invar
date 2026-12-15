@@ -318,7 +318,12 @@ fn Tree::laid_box_children_rec(self : Tree, k : Int, out : Array[Int]) -> Unit {
   let n = self.nodes[k]
   guard n.is_live() && !n.out() else { return }
   if n.slot() {
-    for c in n.kids() {
+    // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+    let kid0_5 = self.kid0(k)
+    let kids_5 = self.nodes[k].kids_arr()
+    let kn_5 = if kid0_5 >= 0 { 1 } else { kids_5.length() }
+    for ki_5 in 0..<kn_5 {
+      let c = if kid0_5 >= 0 { kid0_5 } else { kids_5[ki_5] }
       self.laid_box_children_rec(c, out)
     }
   } else if flex_takes_room(n.flex) {
@@ -330,7 +335,12 @@ fn Tree::laid_box_children_rec(self : Tree, k : Int, out : Array[Int]) -> Unit {
 fn Tree::laid_box_children(self : Tree, at : Int) -> Array[Int] {
   let out : Array[Int] = []
   guard at >= 0 && at < self.nodes.length() else { return out }
-  for k in self.nodes[at].kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_6 = self.kid0(at)
+  let kids_6 = self.nodes[at].kids_arr()
+  let kn_6 = if kid0_6 >= 0 { 1 } else { kids_6.length() }
+  for ki_6 in 0..<kn_6 {
+    let k = if kid0_6 >= 0 { kid0_6 } else { kids_6[ki_6] }
     self.laid_box_children_rec(k, out)
   }
   let n = out.length()

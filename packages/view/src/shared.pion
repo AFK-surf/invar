@@ -624,7 +624,7 @@ fn Tree::hang_of(self : Tree, at : Int) -> (Double, Double, Double, Double) {
   let (x1, y1) = (x + n.lw * s, y + n.lh * s)
   let mut hang = (0.0, 0.0, 0.0, 0.0)
   // (what a box that cuts what it holds holds is drawn no further than it: none of it past)
-  let walk : Array[Int] = if n.look.clips() { [] } else { n.kids().copy() }
+  let walk : Array[Int] = if n.look.clips() { [] } else { self.kids_of(at).copy() }
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
     guard m.is_live() && !m.out() else { continue }
@@ -633,7 +633,12 @@ fn Tree::hang_of(self : Tree, at : Int) -> (Double, Double, Double, Double) {
       hang = (dmax(hang.0, x - kx), dmax(hang.1, y - ky), dmax(hang.2, kx + m.lw * ks - x1), dmax(hang.3, ky + m.lh * ks - y1))
     }
     if !m.look.clips() {
-      for c in m.kids() {
+      // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+      let kid0_19 = self.kid0(k)
+      let kids_19 = self.nodes[k].kids_arr()
+      let kn_19 = if kid0_19 >= 0 { 1 } else { kids_19.length() }
+      for ki_19 in 0..<kn_19 {
+        let c = if kid0_19 >= 0 { kid0_19 } else { kids_19[ki_19] }
         walk.push(c)
       }
     }
@@ -1236,10 +1241,10 @@ fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
     let hides = signals::untracked(fn() { sc.foot_hides_now() })
     if hides > 0.5 {
       // (what the page builds in it is in its one fill, View::scrolls_window's `foot`)
-      let fill = match self.nodes[sc.foot_at].kids() {
+      let fill = match self.kids_of(sc.foot_at) {
         arr_1 => if arr_1.length() == 1 { let elem = arr_1[0]; match (match elem { k => if (self.nodes[k].is_live()) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_1 { _ => sc.foot_at } } } else { match arr_1 { _ => sc.foot_at } }
       }
-      let kids = self.nodes[fill].kids()
+      let kids = self.kids_of(fill)
       if kids.length() >= 2 {
         return (fill, kids[kids.length() - 2])
       }
@@ -1346,7 +1351,12 @@ fn Tree::shared_in(self : Tree, at : Int, out : Array[Int]) -> Unit {
     out.push(at)
     return
   }
-  for k in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_20 = self.kid0(at)
+  let kids_20 = self.nodes[at].kids_arr()
+  let kn_20 = if kid0_20 >= 0 { 1 } else { kids_20.length() }
+  for ki_20 in 0..<kn_20 {
+    let k = if kid0_20 >= 0 { kid0_20 } else { kids_20[ki_20] }
     self.shared_in(k, out)
   }
 }
@@ -2144,10 +2154,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     let g = self.nodes[ghost]
     let p = g.parent()
     if p >= 0 {
-      match collections::arr_search(self.nodes[p].kids(), ghost) {
-        Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
-        Option::None => ()
-      }
+      self.remove_kid_now(p, ghost)
       if g.inputs_in() != 0 {
         self.inputs_count(p, -g.inputs_in())
       }
@@ -2487,7 +2494,12 @@ fn Tree::layer_kids(self : Tree, at : Int) -> Array[NodeId] {
 }
 
 fn Tree::layer_kids_into(self : Tree, at : Int, out : Array[NodeId]) -> Unit {
-  for k in self.nodes[at].kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_21 = self.kid0(at)
+  let kids_21 = self.nodes[at].kids_arr()
+  let kn_21 = if kid0_21 >= 0 { 1 } else { kids_21.length() }
+  for ki_21 in 0..<kn_21 {
+    let k = if kid0_21 >= 0 { kid0_21 } else { kids_21[ki_21] }
     if self.nodes[k].slot() {
       self.layer_kids_into(k, out)
     } else {
@@ -2500,7 +2512,12 @@ fn Tree::layer_kids_into(self : Tree, at : Int, out : Array[NodeId]) -> Unit {
 /// Whether layer `at` holds, through its slots, anything not in `had` (Tree::layer_kids as it was taken): something
 /// opened in it since.
 fn Tree::layer_gained(self : Tree, at : Int, had : Array[NodeId]) -> Bool {
-  for k in self.nodes[at].kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_22 = self.kid0(at)
+  let kids_22 = self.nodes[at].kids_arr()
+  let kn_22 = if kid0_22 >= 0 { 1 } else { kids_22.length() }
+  for ki_22 in 0..<kn_22 {
+    let k = if kid0_22 >= 0 { kid0_22 } else { kids_22[ki_22] }
     let n = self.nodes[k]
     if n.slot() {
       if self.layer_gained(k, had) {
@@ -2727,10 +2744,7 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
     let g = self.nodes[at]
     let p = g.parent()
     if p >= 0 {
-      match collections::arr_search(self.nodes[p].kids(), at) {
-        Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
-        Option::None => ()
-      }
+      self.remove_kid_now(p, at)
       if g.inputs_in() != 0 {
         self.inputs_count(p, -g.inputs_in())
       }
@@ -3212,13 +3226,18 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
 ///|
 /// What a container's old copy at `at` holds composed again as it is drawn fainter on its way (Lift's `kids_a`).
 fn Tree::kids_marked(self : Tree, at : Int) -> Unit {
-  let walk : Array[Int] = self.nodes[at].kids().copy()
+  let walk : Array[Int] = self.kids_of(at).copy()
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
     guard m.is_live() else { continue }
     self.composed.push(NodeId::{ at: k, gen: m.gen() })
     self.look_marked_at(k, words=true, state=true)
-    for c in m.kids() {
+    // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+    let kid0_23 = self.kid0(k)
+    let kids_23 = self.nodes[k].kids_arr()
+    let kn_23 = if kid0_23 >= 0 { 1 } else { kids_23.length() }
+    for ki_23 in 0..<kn_23 {
+      let c = if kid0_23 >= 0 { kid0_23 } else { kids_23[ki_23] }
       walk.push(c)
     }
   }
@@ -3317,7 +3336,12 @@ fn Tree::fillers_marked(self : Tree, at : Int) -> Unit {
 
 ///|
 fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> Unit {
-  for k in self.nodes[at].kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_24 = self.kid0(at)
+  let kids_24 = self.nodes[at].kids_arr()
+  let kn_24 = if kid0_24 >= 0 { 1 } else { kids_24.length() }
+  for ki_24 in 0..<kn_24 {
+    let k = if kid0_24 >= 0 { kid0_24 } else { kids_24[ki_24] }
     let c = self.nodes[k]
     if c.slot() {
       self.fillers_marked_in(k, lw, lh)

@@ -20,7 +20,7 @@ fn pps_rows(t : Tree, list : NodeId) -> (Int, Array[(Int, Int)]) {
   })
   let out : Array[(Int, Int)] = []
   guard holder >= 0 else { return (holder, out) }
-  for k in t.nodes[holder].kids() {
+  for k in t.kids_of(holder) {
     match collections::ordered_map_get_mapkey(by_at, k) {
       Some(i) => out.push((k, i))
       Option::None => ()

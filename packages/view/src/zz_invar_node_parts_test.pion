@@ -23,9 +23,9 @@ test "node parts: a plain box makes no part, shares its look and kids, and reads
   let n = t.nodes[held[0].at]
   debug_assert(!n.interact.input.is_owned() && !n.interact.motion.is_owned() && !n.life.owned(), "a plain box has no part of its own")
   debug_assert(!n.look.owned() && physical_equal(n.look, default_look), "a box that draws nothing shares default_look")
-  debug_assert(physical_equal(n.kids(), no_kids), "a leaf shares no_kids")
+  debug_assert(physical_equal(n.kids_arr(), no_kids) && t.kid_count(held[0].at) == 0, "a leaf shares no_kids")
   debug_assert(n.interact.input.on_press is Option::None && n.interact.motion.moved == (0.0, 0.0) && n.life.extra.fingers == 1, "defaults read through")
-  debug_assert(!t.nodes[0].kids().is_empty() && !physical_equal(t.nodes[0].kids(), no_kids), "a holder has kids of its own")
+  debug_assert(t.kid0(0) == held[0].at && physical_equal(t.nodes[0].kids_arr(), no_kids), "a holder of one keeps it in its tree's column, no array of its own")
   debug_assert(shared_defaults_untouched(), "nothing shared written")
   t.dispose()
 }
@@ -94,7 +94,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
     debug_assert(m.is_live() && !m.look.owned() && physical_equal(m.look, default_look), "its look shared again")
     debug_assert(!m.interact.input.is_owned(), "input as new: owned \{m.interact.input.on_press is Some(_)} \{m.interact.input.within_cell is Some(_)} \{m.interact.input.bit(input_focusable)} \{m.draw_flag(node_structure_box)} \{m.draw_flag(node_structure_own)} \{m.draw_flag(node_words_as_said)} defaults=\{m.interact.input.holds_defaults()} at=\{id.at} first=\{at}")
     debug_assert(!m.interact.motion.is_owned() && m.look.dx() == 0.0 && m.interact.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
-    debug_assert(m.kids().is_empty(), "holds nothing yet")
+    debug_assert(t.kid_count(id.at) == 0, "holds nothing yet")
   }
   // (it never said on_drag: let go with nothing counted, no motion part made for it; a hold kept from its last life
   // is told apart by its generation, bound_still)
@@ -260,7 +260,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   debug_assert(callbacks == [1, 2, 3], "property and drop callbacks run once in order under reentry")
   debug_assert(!n.is_live() && physical_equal(n.look, default_look) && physical_equal(n.interact.input, no_node_input), "look and input detached")
   debug_assert(physical_equal(n.interact.motion, no_node_motion) && physical_equal(n.life, no_node_life), "motion and life detached")
-  debug_assert(physical_equal(n.kids_raw, no_kids) && physical_equal(n.flex, dead_flex_cell.v), "children and flex released")
+  debug_assert(physical_equal(n.kids_raw, no_kids) && t.kid0(id.at) < 0 && physical_equal(n.flex, dead_flex_cell.v), "children and flex released")
   debug_assert(n.content(t, id.at) is None && (n.draw_flags & content_flags) == 0L, "cache and admission state cleared")
   debug_assert(flex_before.children.is_empty() && !flex_before.has_measure(), "old layout references severed")
   let next = t.root().box(fn(box : View) { let _ = box.width(Is(Some(16.0))) })

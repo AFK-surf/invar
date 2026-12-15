@@ -49,7 +49,12 @@ fn Tree::words_shown_in(self : Tree, at : Int, said : String) -> Bool {
   if n.words == said {
     return true
   }
-  for k in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_44 = self.kid0(at)
+  let kids_44 = self.nodes[at].kids_arr()
+  let kn_44 = if kid0_44 >= 0 { 1 } else { kids_44.length() }
+  for ki_44 in 0..<kn_44 {
+    let k = if kid0_44 >= 0 { kid0_44 } else { kids_44[ki_44] }
     if self.words_shown_in(k, said) {
       return true
     }
@@ -68,7 +73,12 @@ fn Tree::words_cut_in(self : Tree, at : Int) -> Bool {
   if self.words_cut_at(at) {
     return true
   }
-  for k in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_45 = self.kid0(at)
+  let kids_45 = self.nodes[at].kids_arr()
+  let kn_45 = if kid0_45 >= 0 { 1 } else { kids_45.length() }
+  for ki_45 in 0..<kn_45 {
+    let k = if kid0_45 >= 0 { kid0_45 } else { kids_45[ki_45] }
     if self.words_cut_in(k) {
       return true
     }

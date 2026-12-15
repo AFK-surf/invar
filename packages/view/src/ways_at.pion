@@ -140,7 +140,7 @@ fn WaysAt::here(self : WaysAt, q : Int) -> Option[Bool] {
     return Option::None
   }
   let p = nq.parent()
-  if p >= 0 && p < tree.nodes.length() && tree.nodes[p].kids().length() > 1 && self.siblings_flowing(p, q) {
+  if p >= 0 && p < tree.nodes.length() && tree.kid_count(p) > 1 && self.siblings_flowing(p, q) {
     return Some(true)
   }
   Option::None
@@ -174,7 +174,12 @@ fn WaysAt::siblings_flowing(self : WaysAt, p : Int, q : Int) -> Bool {
     let aux = tree.comes_flow_prepare_aux()
     let ep = aux.comes_flow_epoch
     let mut count = 0
-    for k in tree.nodes[p].kids() {
+    // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+    let kid0_43 = tree.kid0(p)
+    let kids_43 = tree.nodes[p].kids_arr()
+    let kn_43 = if kid0_43 >= 0 { 1 } else { kids_43.length() }
+    for ki_43 in 0..<kn_43 {
+      let k = if kid0_43 >= 0 { kid0_43 } else { kids_43[ki_43] }
       if k >= 0 && k < n {
         if tree.comes_end_flow_cached(aux, ep, k) > self.t {
           count = count + 1

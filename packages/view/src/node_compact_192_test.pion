@@ -38,7 +38,7 @@ test "node compact 192: gen and parent share one word, each written alone, -1 an
   let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
   let root = t.nodes[0]
   c192_check(root.parent() == -1 && root.gen() == 0, "root: held by none, generation 0")
-  let kid = t.nodes[root.kids_raw[0]]
+  let kid = t.nodes[t.kid_at(0, 0)]
   c192_check(kid.parent() == 0 && kid.gen() == 0, "kid held by the root")
   for g in c192_ints {
     for p in c192_ints {
@@ -90,7 +90,7 @@ test "node compact 192: a slot made again counts its generation up and takes its
 ///|
 test "node compact 192: live is a mark of its own, kept apart from every other mark and from what clears them" {
   let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
-  let n = t.nodes[t.nodes[0].kids_raw[0]]
+  let n = t.nodes[t.kid_at(0, 0)]
   c192_check(n.is_live() && n.draw_flag(node_live), "made live")
   c192_check((node_held_flags & node_live) == 0L && (content_flags & node_live) == 0L, "not one of the held or content flags")
   let was = n.draw_flags
@@ -111,7 +111,7 @@ test "node compact 192: live is a mark of its own, kept apart from every other m
   c192_check(n.draw_flags == was, "set live again: as it was")
   // (what clears content's marks and a dead slot's held marks keeps it)
   n.draw_flags = n.draw_flags | content_flags | node_held_flags
-  n.clear_content(t, t.nodes[0].kids_raw[0])
+  n.clear_content(t, t.kid_at(0, 0))
   c192_check(n.is_live(), "content cleared: still live")
   n.draw_flags = n.draw_flags & node_held_flags.lnot()
   c192_check(n.is_live(), "held marks cleared: still live")
@@ -124,7 +124,7 @@ test "node compact 192: live is a mark of its own, kept apart from every other m
 test "node compact 192: defaults written back make no motion part; any other value makes one and reads back" {
   let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
   t.frame(100.0, 100.0, now=0.0)
-  let n = t.nodes[t.nodes[0].kids_raw[0]]
+  let n = t.nodes[t.kid_at(0, 0)]
   c192_check(!n.interact.motion.is_owned() && !n.interact.input.is_owned(), "plain: no parts of its own")
   c192_check(n.ls() == 1.0 && n.lpx() == 0.0 && n.lpy() == 0.0 && n.drawn_box() == zero4, "defaults read")
   c192_check(n.left_at() == -1.0 && n.interact.motion.scroll_off is None, "not leaving, no scroll offset")

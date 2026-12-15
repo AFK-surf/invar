@@ -15,7 +15,7 @@ fn lub_slots(tree : Tree) -> Array[(Int, Int)] {
   })
   let out : Array[(Int, Int)] = []
   guard holder >= 0 else { return out }
-  for k in tree.nodes[holder].kids() {
+  for k in tree.kids_of(holder) {
     match collections::ordered_map_get_mapkey(by_at, k) {
       Some(i) => out.push((k, i))
       Option::None => debug_assert(false, "a node in the rows' holder that is no row: \{k}")
@@ -100,7 +100,7 @@ test "list_uniform batch: ten rows given another number at once, one answer, mar
   lub_check_rows(t, 0, 10, "first frame")
   debug_assert(made.v == 10, "ten made, got \{made.v}")
   // (the focus, the hand and the pointer each on a node in a row that is to leave)
-  let inner_of = fn(v : View) { t.nodes[v.at].kids()[0] }
+  let inner_of = fn(v : View) { t.kid_at(v.at, 0) }
   let id_at = fn(at : Int) { NodeId::{ at, gen: t.nodes[at].gen() } }
   let f_at = inner_of(row_views[2])
   let h_at = inner_of(row_views[5])

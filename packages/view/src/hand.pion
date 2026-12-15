@@ -114,7 +114,12 @@ fn tree_hand_nodes_walk(out_cap : Array[HandNode], self_cap : Tree, at : Int, ho
     weights: if words { hand_weights(n.look, n.words) } else { [] },
     line: if words { n.look.words_look.line } else { 0.0 },
   })
-  for kid in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_102 = self_cap.kid0(at)
+  let kids_102 = self_cap.nodes[at].kids_arr()
+  let kn_102 = if kid0_102 >= 0 { 1 } else { kids_102.length() }
+  for ki_102 in 0..<kn_102 {
+    let kid = if kid0_102 >= 0 { kid0_102 } else { kids_102[ki_102] }
     tree_hand_nodes_walk(out_cap, self_cap, kid, key)
   }
 }

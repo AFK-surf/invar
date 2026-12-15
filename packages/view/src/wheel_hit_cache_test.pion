@@ -305,7 +305,7 @@ fn wpm_recount(t : Tree) -> Int {
 // (what the walk down from `took` found, as Tree::wheel_plain_under walked before)
 fn wpm_plain_walked(t : Tree, took : NodeId) -> Bool {
   let stack : Array[Int] = []
-  for k in t.nodes[took.at].kids() {
+  for k in t.kids_of(took.at) {
     stack.push(k)
   }
   while stack.length() > 0 {
@@ -316,7 +316,7 @@ fn wpm_plain_walked(t : Tree, took : NodeId) -> Bool {
     if m.hosted() || m.interact.input.extra.on_wheel is Some(_) || m.interact.input.bit(input_wheel_passes) || m.interact.input.bit(input_top_row) {
       return false
     }
-    for k in m.kids() {
+    for k in t.kids_of(at) {
       stack.push(k)
     }
   }

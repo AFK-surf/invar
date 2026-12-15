@@ -373,13 +373,13 @@ pub fn View::list_uniform(
     // (its rows' nodes in their order, where they are not so already)
     match box.live() {
       Some(sn) => {
-        let kids = sn.kids()
+        let kids = tree.kids_of(box.at)
         let mut moved = kids.length() != next.length()
         for c = 0; !moved && c < next.length(); c = c + 1 {
           moved = kids[c] != next[c].0.at
         }
         if moved {
-          let kids = sn.kids_mut()
+          let kids = tree.kids_mut_of(box.at)
           kids.clear()
           tree.marked_up(box.at, true, true, false, false, true)
           for r in next {

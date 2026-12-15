@@ -279,7 +279,12 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
   }
   if n.slot() {
     let mut rows = 0
-    for k in n.kids() {
+    // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+    let kid0_25 = tree.kid0(at)
+    let kids_25 = tree.nodes[at].kids_arr()
+    let kn_25 = if kid0_25 >= 0 { 1 } else { kids_25.length() }
+    for ki_25 in 0..<kn_25 {
+      let k = if kid0_25 >= 0 { kid0_25 } else { kids_25[ki_25] }
       if k >= 0 && k < tree.nodes.length() && tree.nodes[k].is_live() && tree.nodes[k].is_each_row() {
         rows += 1
       }
@@ -303,7 +308,12 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
         "Fix: use View::list_uniform (rows of one height), View::list_reused or View::scrolls_reused for large scrollable lists.")
     }
   }
-  for k in n.kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_26 = tree.kid0(at)
+  let kids_26 = tree.nodes[at].kids_arr()
+  let kn_26 = if kid0_26 >= 0 { 1 } else { kids_26.length() }
+  for ki_26 in 0..<kn_26 {
+    let k = if kid0_26 >= 0 { kid0_26 } else { kids_26[ki_26] }
     count_scroll_each_in(tree, k, scroll_at, limit, out)
   }
 }

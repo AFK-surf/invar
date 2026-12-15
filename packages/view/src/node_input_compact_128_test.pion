@@ -147,7 +147,7 @@ test "node input compact 128: 1,000 pressed, pointed, focused, said, keyed, shap
 test "node input compact 128: defaults written back make no part; any other value makes the extra part and reads back" {
   let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
   t.frame(100.0, 100.0, now=0.0)
-  let n = t.nodes[t.nodes[0].kids_raw[0]]
+  let n = t.nodes[t.kid_at(0, 0)]
   let defaults : Array[(Node) -> Unit] = [
     fn(m) { m.set_bar_near(0.0) },
     fn(m) { m.set_system_tip(None) },

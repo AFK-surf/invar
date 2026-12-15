@@ -357,7 +357,7 @@ bench "view 42k two viewport paints" {
 
 bench "view 42k drop subtree" {
   let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-  let at = tree.nodes[0].kids()[0]
+  let at = tree.kid_at(0, 0)
   let old = tree.handle(at)
   bench_loop {
     tree.root().drop(old)
@@ -368,7 +368,7 @@ bench "view 42k drop subtree" {
 
 bench "view 42k drop and trim" {
   let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-  let at = tree.nodes[0].kids()[0]
+  let at = tree.kid_at(0, 0)
   let old = tree.handle(at)
   bench_loop {
     tree.root().drop(old)

@@ -21,7 +21,7 @@ fn park_mid_misplaced(t : Tree, at : Int, into : Array[String]) -> Unit {
       into.push("\{at} placed \{n.lx},\{n.ly} \{n.lw}x\{n.lh}, laid out \{n.flex.left},\{n.flex.top} \{n.flex.width}x\{n.flex.height}")
     }
   }
-  for k in n.kids() {
+  for k in t.kids_of(at) {
     park_mid_misplaced(t, k, into)
   }
 }

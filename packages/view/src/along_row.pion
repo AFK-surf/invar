@@ -50,7 +50,12 @@ fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
   while item >= 0 && self.nodes[item].parent() != p {
     item = self.nodes[item].parent()
   }
-  for k in self.nodes[p].kids() {
+  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+  let kid0_1 = self.kid0(p)
+  let kids_1 = self.nodes[p].kids_arr()
+  let kn_1 = if kid0_1 >= 0 { 1 } else { kids_1.length() }
+  for ki_1 in 0..<kn_1 {
+    let k = if kid0_1 >= 0 { kid0_1 } else { kids_1[ki_1] }
     if k != item && self.takes_room(k) {
       return true
     }
@@ -86,7 +91,12 @@ fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
     }
     if ps.direction() == flex::FlexDirection::Row || ps.direction() == flex::FlexDirection::RowReverse {
       guard ps.wrap() == flex::FlexWrap::NoWrap else { return false }
-      for k in self.nodes[p].kids() {
+      // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+      let kid0_2 = self.kid0(p)
+      let kids_2 = self.nodes[p].kids_arr()
+      let kn_2 = if kid0_2 >= 0 { 1 } else { kids_2.length() }
+      for ki_2 in 0..<kn_2 {
+        let k = if kid0_2 >= 0 { kid0_2 } else { kids_2[ki_2] }
         if k != item && self.takes_room(k) {
           return true
         }
@@ -97,7 +107,12 @@ fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
     ps.width_kind() != flex::LEN_AUTO {
       return false
     }
-    for k in self.nodes[p].kids() {
+    // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+    let kid0_3 = self.kid0(p)
+    let kids_3 = self.nodes[p].kids_arr()
+    let kn_3 = if kid0_3 >= 0 { 1 } else { kids_3.length() }
+    for ki_3 in 0..<kn_3 {
+      let k = if kid0_3 >= 0 { kid0_3 } else { kids_3[ki_3] }
       if k != item && self.takes_room(k) {
         return false
       }

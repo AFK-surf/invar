@@ -27,7 +27,13 @@ fn Tree::structure_over_due(self : Tree, x : Int) -> Bool {
 /// Of what node `at` lays out (through slots): 0 none, 1 some and all laid over it (Absolute), 2 any in its flow.
 fn Tree::held_over_only(self : Tree, at : Int) -> Int {
   let mut res = 0
-  for k in self.nodes[at].kids() {
+  let k0 = self.kid0s[at]
+  let kn_node = self.nodes[at]
+  if kn_node.life.extra.kids_removing is Some(_) { kn_node.finish_kids_removal() }
+  let ks = kn_node.kids_raw
+  let kn = if k0 >= 0 { 1 } else { ks.length() }
+  for ki in 0..<kn {
+    let k = if k0 >= 0 { k0 } else { ks[ki] }
     let nk = self.nodes[k]
     // (one laid out nowhere (View::laid_nowhere) or a spare kept unseen: in no flow, of none)
     if !nk.is_live() || nk.draw_flag(node_spare_hidden) || (!nk.slot() && nk.flex.style.display() == flex::DisplayNone) {
