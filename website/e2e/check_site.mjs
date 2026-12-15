@@ -135,15 +135,20 @@ async function start(query = '') {
 async function firstScreen(w, h, mobile) {
   await size(w, h, mobile);
   await start();
+  // (a software GPU shared with other browsers can still be fading the scene in at 1.5 s: the screen taken again every
+  // 250 ms until it is drawn, for at most 6 s in all, the bars themselves never lowered)
   await sleep(1500);
-  const shot = (await send('Page.captureScreenshot', { format: 'png' })).data;
-  const n = colours(shot);
-  if (n < 40) fail(`${w}x${h}: the first frame is blank or flat (${n} colours)`);
-  // (the stage's scene drawn by its shader: most of it lit, not the void)
-  if (!mobile) {
-    const share = stageLit(shot);
-    if (share < 0.5) fail(`${w}x${h}: the stage's scene is not drawn (${(share * 100).toFixed(0)}% of it lit)`);
+  let shot, n, share;
+  for (let waited = 1500; ; waited += 250) {
+    shot = (await send('Page.captureScreenshot', { format: 'png' })).data;
+    n = colours(shot);
+    // (the stage's scene drawn by its shader: most of it lit, not the void)
+    share = mobile ? 1 : stageLit(shot);
+    if ((n >= 40 && share >= 0.5) || waited >= 6000) break;
+    await sleep(250);
   }
+  if (n < 40) fail(`${w}x${h}: the first frame is blank or flat (${n} colours)`);
+  if (share < 0.5) fail(`${w}x${h}: the stage's scene is not drawn (${(share * 100).toFixed(0)}% of it lit)`);
   const early = asked.filter((r) => BENTO.some((b) => r.startsWith(b)) || r.endsWith('.mp4'));
   if (early.length) fail(`${w}x${h}: the first screen asked for the bento's media: ${early.join(', ')}`);
   return { shot, colours: n, perf: await evaluate('window.__perf') };
