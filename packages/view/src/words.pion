@@ -151,6 +151,26 @@ pub fn WordsLook::one_line(self : WordsLook) -> WordsLook {
 }
 
 ///|
+/// Derive a single-line look (`wrap: false`) whose words, where they do not fit, are cut after the last whole cluster
+/// that does, with no ellipsis (UILabel's `byClipping`, Compose's `TextOverflow.Clip`): a title that slides or fades
+/// as it is cut, a label whose end the eye does not need. Said as `max_lines` -1 on one line, which wraps nothing
+/// (WordsLook::ellipsis); a look derived from it by `with_max_lines` wraps again, ellipsis and all. Plain words; rich
+/// runs cut on one line keep their ellipsis.
+pub fn WordsLook::clipped(self : WordsLook) -> WordsLook {
+  if !self.wrap && self.max_lines < 0 {
+    return self
+  }
+  words_look_intern(self.size, self.weight, self.line, false, self.tracking, self.balance, -1, self.tabular, self.diagonal_fractions)
+}
+
+///|
+/// Whether words of this look on one line that do not fit end in an ellipsis: all but a clipped look's
+/// (WordsLook::clipped).
+pub fn WordsLook::ellipsis(self : WordsLook) -> Bool {
+  self.wrap || self.max_lines >= 0
+}
+
+///|
 /// Derive a look with a different line height (`0.0` for the font's own, negative for a multiple of `size`).
 pub fn WordsLook::with_line(self : WordsLook, line : Double) -> WordsLook {
   if self.line.to_bits() == line.to_bits() {

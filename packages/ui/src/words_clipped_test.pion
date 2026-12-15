@@ -1,0 +1,35 @@
+// One-line words that do not fit their box: ended by an ellipsis as ever, or with WordsLook::clipped cut after the
+// last whole cluster that fits, nothing added.
+
+import "view"
+
+test "ui: WordsLook::clipped cuts one line that does not fit with no ellipsis; the default still ends in one" {
+  let dotted = "Dotted title far too long for the narrow box it is set in"
+  let clipped = "Clipped title far too long for the narrow box it is set in"
+  let look = view::WordsLook::of(17.0, line=22.0, wrap=false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(120.0)).height(Some(22.0)).words(dotted, look=look) |> ignore }) |> ignore
+      root.box(fn(b : view::View) { b.width(Some(120.0)).height(Some(22.0)).words(clipped, look=look.clipped()) |> ignore })
+      |> ignore
+      // (fits: the same either way)
+      root.box(fn(b : view::View) { b.width(Some(300.0)).height(Some(22.0)).words("Short", look=look.clipped()) |> ignore })
+      |> ignore
+    },
+    w=320.0,
+    h=200.0,
+  )
+  let d = t.lines_of("Dotted")
+  let c = t.lines_of("Clipped")
+  let s = t.lines_of("Short")
+  debug_assert(d.length() == 1 && d[0].ends_with("…") && d[0].length() < dotted.length(), "default ends in an ellipsis: \{d.join("|")}")
+  debug_assert(
+    c.length() == 1 && !c[0].contains("…") && clipped.index_of(c[0]) == 0 && c[0].length() > 4 && c[0].length() < clipped.length(),
+    "clipped: cut with no ellipsis: \{c.join("|")}",
+  )
+  debug_assert(s.length() == 1 && s[0] == "Short", "fits: \{s.join("|")}")
+  debug_assert(look.ellipsis() && !look.clipped().ellipsis() && !look.clipped().wrap, "clipped is one line, no ellipsis")
+  debug_assert(physical_equal(look.clipped(), look.clipped()), "interned: one look for the same fields")
+  debug_assert(!physical_equal(look.clipped(), look), "a clipped look is its own")
+  t.dispose()
+}

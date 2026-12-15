@@ -1,0 +1,37 @@
+// View::capsule: its radius half its shorter side as it is laid out, read so by what it is drawn as, following its
+// size.
+
+import "signals"
+import "view"
+
+test "ui: View::capsule draws and reads its radius as half its shorter side, following its size" {
+  let wide = signals::signal(120.0)
+  let on = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(fn() { Some(wide.get()) }).height(Some(36.0)).ground(0xFF3366FFL).capsule(fn() { on.get() })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=200.0,
+  )
+  let radius_of = fn() -> Double {
+    for d in t.drawn() {
+      if d.ground == 0xFF3366FFL {
+        return d.radius
+      }
+    }
+    -1.0
+  }
+  debug_assert(radius_of() == 18.0, "half its height on its first frame: \{radius_of()}")
+  wide.set(24.0)
+  let _ = t.frame(ms=16.0)
+  debug_assert(radius_of() == 12.0, "half its width once narrower than tall: \{radius_of()}")
+  on.set(false)
+  let _ = t.frame(ms=16.0)
+  debug_assert(radius_of() == 0.0, "square while not: \{radius_of()}")
+  t.dispose()
+}

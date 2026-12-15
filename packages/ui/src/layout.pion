@@ -168,13 +168,15 @@ fn said_in(said : String, tl : TextLayout, shorter : Array[String], w : Double, 
 }
 
 ///|
-/// One-line words (`s`, laid out as `tl` by `lay`) cut to fit `w`, ending in an ellipsis.
-fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> TextLayout) -> TextLayout {
+/// One-line words (`s`, laid out as `tl` by `lay`) cut to fit `w`, ending in an ellipsis; with `dots` false, cut after
+/// the last whole cluster that fits, nothing added (WordsLook's `ellipsis`).
+fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> TextLayout, dots~ : Bool = true) -> TextLayout {
   if tl.w <= w + 0.5 {
     return tl
   }
   let shaped = tl.shaped
-  let dots = lay("…", false)
+  let mark = if dots { "…" } else { "" }
+  let dots = lay(mark, false)
   let room = w - dots.w
   let mut end = 0
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
@@ -193,10 +195,10 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
   let keep_tabular = has_digit(s)
   let cut_at = fn(end : Int) {
     if end == 0 {
-      return if keep_tabular { lay("…", true) } else { dots }
+      return if keep_tabular { lay(mark, true) } else { dots }
     }
     let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len() }
-    lay(utf16::exact_view(s, end=cut) + "…", keep_tabular)
+    lay(utf16::exact_view(s, end=cut) + mark, keep_tabular)
   }
   let mut out = cut_at(end)
   // (what it ends in set wider before the dots than before what followed it (a full-width mark a half em closer
