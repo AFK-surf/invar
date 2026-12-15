@@ -22,7 +22,7 @@ trim = load("ci-trim-cas.py")
 partial = load("ci-prepare-partial-cas.py")
 
 
-class MacosCacheTests(unittest.TestCase):
+class WorkflowCacheTests(unittest.TestCase):
     def step(self, job, name):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
         jobs_of = runpy.run_path(str(Path(__file__).with_name("ci-check-placement.py")))["jobs_of"]
@@ -35,6 +35,13 @@ class MacosCacheTests(unittest.TestCase):
     def test_seed_preserves_objects_outside_workspace_tests(self):
         step = self.step("macos-cas-seed", "Trim pion CAS")
         self.assertNotIn("PION_CAS_TRIM_USED_SINCE", step)
+
+    def test_linux_partial_cache_still_downloads_cstubs(self):
+        step = self.step("linux-x86_64", "Restore pion cstub cache")
+        lookup = [line.strip() for line in step.splitlines() if line.strip().startswith("lookup-only:")]
+        self.assertEqual(lookup, [
+            "lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') }}"
+        ])
 
     def test_only_non_seed_full_cache_skips_cstub_download(self):
         step = self.step("macos-arm64", "Restore pion cstub cache")

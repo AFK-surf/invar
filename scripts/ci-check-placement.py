@@ -37,6 +37,8 @@ COMMANDS = {
     # Exclude the quoted hashFiles input and count the main-only build separately.
     "apple-native": re.compile(r"bash scripts/check-ios-host\.sh\b(?!.*--build-only)"),
     "apple-native-build": re.compile(r"bash scripts/check-ios-host\.sh\b.*--build-only"),
+    "linux-host": re.compile(r"bash scripts/check-linux-host\.sh\b(?!.*--build-only)"),
+    "linux-host-build": re.compile(r"bash scripts/check-linux-host\.sh\b.*--build-only"),
     "web-shaders": re.compile(r"scripts/check-web-shaders\.mjs\b"),
     "android-static": re.compile(r"scripts/check-android-host\.sh\b"),
     # linux-x86_64's workspace unit tests: two stages (scripts/ci-linux-pkgs.py) and the check of their union.
@@ -56,6 +58,8 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "web-shaders": ("ci.yml:linux-static-js-java", "ci.yml:macos-native"),
     "apple-native": "ci.yml:macos-native",
     "apple-native-build": "ci.yml:macos-native",
+    "linux-host": "ci.yml:linux-native",
+    "linux-host-build": "ci.yml:linux-native",
     "android-static": "ci.yml:linux-static-js-java",
     "ws-test-linux-stage1": "ci.yml:linux-x86_64",
     "ws-test-linux-stage2": "ci.yml:linux-x86_64",
@@ -325,6 +329,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         ("android-static", "scripts/check-android-host.sh", "  linux-web-android:\n", "linux-web-android"),
         ("reactive-audit", "scripts/test-reactive-audit.sh", "  linux-static-js-java:\n", "linux-static-js-java"),
         ("web-fail-stop", "scripts/test-web-fail-stop.mjs", "  linux-static-js-java:\n", "linux-static-js-java"),
+        ("linux-host", 'bash scripts/check-linux-host.sh "$', linux_marker, "linux-x86_64"),
         ("apple-native", 'bash scripts/check-ios-host.sh "$', "  macos-arm64:\n", "macos-arm64"),
         ("web-shaders", "node scripts/check-web-shaders.mjs &", "  linux-web-android:\n", "linux-web-android"),
     ]
