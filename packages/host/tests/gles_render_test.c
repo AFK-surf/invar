@@ -1716,6 +1716,65 @@ static int same_as_cold(const float *sc, int n, int *blurs) {
 }
 
 
+// main_floor's page and what covers it (150 x 300 pt): the window's ground, rows of content, a progressive blur across
+// the top (frosted, capture -61), two adaptive liquid capsules (-62, -63) with an icon inked by what is behind the
+// first and bare adaptive words after the second, a closed blur layer and a lens with two children; where `cover`
+// (alpha `cover_a`), an opaque rect over all of it (*fl: its index, the floor) and on it an adaptive liquid capsule of
+// its own (-69, dark where `l_dark`) within MB_AD_MATCH_DIST of -62's but outside its box, and that capsule's icon.
+// `tint`: the page's ground and rows darkened by it (what is behind the capsules changed); `e_dx`: -62 moved right.
+// Returns the count.
+static int mf_cover_body(float *a, int cover, double cover_a, double tint, double e_dx, int l_dark, int *fl);
+// (mf_cover_scene's capsule -62 merged (slot 23: a group of one), the cover's capsule's x, and the bare words' x and
+// half width (their box's middle at x + hw): as main_floor (m) moves them past the window's left edge)
+static int mf_e_merged;
+static double mf_l_x = 40.0, mf_w_x = 60.0, mf_w_hw = 15.0;
+static int mf_cover_scene(float *a, int cover, double cover_a, double tint, double e_dx, int l_dark, int *fl) {
+  int n = mf_cover_body(a, cover, cover_a, tint, e_dx, l_dark, fl);
+  // (each liquid capsule shown: slot 15 whole, what its shader's material and rim are multiplied by; liquid_at
+  // leaves it 0)
+  for (int i = 0; i < n; i++)
+    if ((int)(a[i * MB_INST + 5] + 0.5f) == 6) a[i * MB_INST + 15] = 1.0f;
+  return n;
+}
+static int mf_cover_body(float *a, int cover, double cover_a, double tint, double e_dx, int l_dark, int *fl) {
+  const double W = 150.0, H = 300.0;
+  int n = 0;
+  rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.93 * tint, 0.94 * tint, 0.96 * tint, 0, W, H);
+  for (int i = 0; i < 6; i++)
+    rect_at(a + n++ * MB_INST, 0, 6 + 40 * i, W, 30, 0, (0.2 + 0.1 * i) * tint, 0.5 * tint, (0.8 - 0.1 * i) * tint,
+            0, W, H);
+  prog_top_at(a + n++ * MB_INST, 0, W, 40, -61, W, H);
+  liquid_at(a + n * MB_INST, 8 + e_dx, 8, 40, 28, 14, -62, W, H, 0);
+  if (mf_e_merged) a[n * MB_INST + 23] = 1.0f;
+  n++;
+  float *ic = a + n++ * MB_INST;
+  rect_at(ic, 20, 14, 16, 16, 0, 0.1, 0.1, 0.1, 0, W, H);
+  ic[4] = 3.0f; ic[21] = 28.0f; ic[22] = 22.0f; ic[23] = -12.0f;
+  liquid_at(a + n++ * MB_INST, 100, 8, 42, 28, 14, -63, W, H, 0);
+  float *w = a + n++ * MB_INST;
+  rect_at(w, mf_w_x, 16, 2.0 * mf_w_hw, 12, 7, 0.10, 0.10, 0.12, 0, W, H);
+  w[6] = 7.0f; w[14] = (float)(2.0 * mf_w_hw); w[15] = 12.0f; w[21] = (float)(mf_w_x + mf_w_hw); w[22] = 22.0f;
+  w[23] = -(8.0f * 4096.0f + 8.0f);
+  rect_at(a + n * MB_INST, 20, 120, 80, 40, 14, 0, 0, 0, 0, W, H);
+  a[n++ * MB_INST + 7] = 4.0f;
+  rect_at(a + n++ * MB_INST, 30, 128, 50, 24, 0, 0.9, 0.3, 0.1, 0, W, H);
+  rect_at(a + n++ * MB_INST, 20, 120, 80, 40, 15, 0, 0, 0, 0, W, H);
+  float *ln = a + n++ * MB_INST;
+  rect_at(ln, 30, 200, 50, 40, 8, 1, 1, 1, 0, W, H);
+  ln[4] = 14.0f; ln[6] = 1.1f; ln[7] = 2.0f; ln[12] = 2.0f; ln[14] = 4.0f;
+  rect_at(a + n++ * MB_INST, 34, 206, 36, 14, 0, 0.9, 0.35, 0.15, 0, W, H);
+  rect_at(a + n++ * MB_INST, 48, 224, 30, 10, 0, 0.1, 0.6, 0.3, 0, W, H);
+  *fl = -1;
+  if (!cover) return n;
+  *fl = n;
+  rect_at(a + n * MB_INST, 0, 0, W, H, 0, 0.0, 0.0, 0.0, 0, W, H);
+  a[n++ * MB_INST + 11] = (float)cover_a;
+  liquid_at(a + n++ * MB_INST, mf_l_x, 50, 40, 28, 14, -69, W, H, l_dark);
+  rect_at(a + n++ * MB_INST, mf_l_x + 12, 56, 16, 16, 0, 1.0, 1.0, 1.0, 0, W, H);
+  rect_at(a + n++ * MB_INST, 10, 250, 120, 12, 0, 0.8, 0.8, 0.8, 0, W, H);
+  return n;
+}
+
 // main_floor: a frame (n instances of `a`, the ground r, g, b) drawn cold with the surface's pass's floor used or not
 // (main_floor_off = off); where `b2` (n2 instances), drawn again after it within `dirty` (nd rects, points: x, y, w,
 // h), in part. Its pixels (target_fb's, the caller's to free); in `st` what the last frame drawn did: passes begun at a
@@ -10248,8 +10307,9 @@ int main(int argc, char **argv) {
         case 8:                                                           // a native view's picture under it
           rect_at(v + 1 * MB_INST, 10, 50, 60, 30, 9, 1.0, 1.0, 1.0, 0, W, H);
           break;
-        case 9:                                                           // adaptive ink under it
+        case 9:  // adaptive ink under it, no glass before the floor: left undrawn with what else is under it
           v[1 * MB_INST + 23] = 1.0f; v[1 * MB_INST + 21] = 40.0f; v[1 * MB_INST + 22] = 65.0f;
+          want_skip = FL + 1;
           break;
         case 10:  // drawn in a capture's run, its capture's id after the floor too
           v[1 * MB_INST + 20] = -1.0f;
@@ -10313,6 +10373,381 @@ int main(int argc, char **argv) {
       prog_top_at(v + 1 * MB_INST, 0, W / 2, 40, -1, W, H);
       CHECK(mf_same(v, N, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
       CHECK(on.passes == 0 && on.skipped == 0);
+    }
+    // (i) a page of glass, adaptive ink and words, a blur layer and a lens, covered whole by an opaque rect with glass
+    // of its own (a picture viewer over a chat): the floor the cover's, all the page under it never drawn, its glass
+    // neither looked up nor captured nor blurred (the pre-scan begins at the floor), the same to the byte
+    {
+      float cv[40 * MB_INST];
+      int cfl = -1;
+      int cn = mf_cover_scene(cv, 1, 1.0, 1.0, 0.0, 1, &cfl);
+      long g0 = glass_prescan_groups;
+      int b0 = blurs_made;
+      unsigned char *p_off = mf_frame(cv, cn, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, 1, &off);
+      long g_off = glass_prescan_groups - g0;
+      int b_off = blurs_made - b0;
+      g0 = glass_prescan_groups;
+      b0 = blurs_made;
+      unsigned char *p_on = mf_frame(cv, cn, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, 0, &on);
+      long g_on = glass_prescan_groups - g0;
+      int b_on = blurs_made - b0;
+      int md = max_pixel_diff(p_off, p_on, (size_t)fb_w * (size_t)fb_h * 4u);
+      free(p_off);
+      free(p_on);
+      printf("gles_render: main_floor covered page: skipped %ld folds %ld, glass groups %ld -> %ld, blurs %d -> %d, "
+             "draws %d -> %d, diff %d\n", on.skipped, on.folds, g_off, g_on, b_off, b_on, off.draws, on.draws, md);
+      CHECK(md == 0 && on.missing == off.missing);
+      CHECK(on.passes == 1 && on.folds == 1 && on.skipped == cfl + 1);
+      CHECK(g_off == 4 && g_on == 1 && b_on < b_off && on.draws < off.draws);
+      // and in part: the parts cleared to the cover, the page under them never drawn
+      const double two[2][4] = {{0, 40, 150, 50}, {0, 200, 150, 60}};
+      float vv[40 * MB_INST];
+      memcpy(vv, cv, sizeof(float) * MB_INST * (size_t)cn);
+      vv[(cn - 1) * MB_INST + 8] = 0.3f;
+      CHECK(mf_same(cv, cn, vv, cn, two, 2, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes >= 1 && on.folds == on.passes && on.skipped == on.passes * (cfl + 1));
+      MF_SAID("covered page, two parts");
+    }
+    // (j) what keeps the page drawn: the floor it would be the window's ground (index 0), folded, nothing more undrawn.
+    // 0 the cover translucent; 1 its glass sharing a capture of the page's; 2 its glass over the page's adaptive
+    // capsule (its states read); 3 ink after the cover, before its glass binds a capture (the page's capture read);
+    // 4 the cover in a blur layer; 5 the cover a lens's child; 6 an image under it not there yet; 7 a stream's picture
+    // under it
+    for (int g = 0; g < 8; g++) {
+      float cv[44 * MB_INST];
+      int cfl = -1;
+      int cn = mf_cover_scene(cv, 1, g == 0 ? 0.99 : 1.0, 1.0, 0.0, 1, &cfl);
+      switch (g) {
+        case 1: cv[(cfl + 1) * MB_INST + 20] = -62.0f; break;
+        case 2: cv[(cfl + 1) * MB_INST + 0] = 10.0f; cv[(cfl + 1) * MB_INST + 1] = 10.0f; break;
+        case 3: {
+          float *ink = cv + (cfl + 1) * MB_INST;
+          memmove(cv + (cfl + 2) * MB_INST, ink, sizeof(float) * MB_INST * (size_t)(cn - cfl - 1));
+          rect_at(ink, 60, 120, 16, 16, 0, 0.9, 0.9, 0.9, 0, 150.0, 300.0);
+          ink[21] = 68.0f; ink[22] = 128.0f; ink[23] = -12.0f;
+          cn++;
+          break;
+        }
+        case 4:
+        case 5: {
+          memmove(cv + (cfl + 1) * MB_INST, cv + cfl * MB_INST, sizeof(float) * MB_INST * (size_t)(cn - cfl));
+          float *h = cv + cfl * MB_INST;
+          if (g == 4) {
+            rect_at(h, 0, 0, 150, 300, 14, 0, 0, 0, 0, 150.0, 300.0);
+            h[7] = 2.0f;
+            memmove(cv + (cfl + 3) * MB_INST, cv + (cfl + 2) * MB_INST, sizeof(float) * MB_INST * (size_t)(cn - cfl - 1));
+            rect_at(cv + (cfl + 2) * MB_INST, 0, 0, 150, 300, 15, 0, 0, 0, 0, 150.0, 300.0);
+            cn += 2;
+          } else {
+            rect_at(h, 0, 0, 150, 300, 8, 1, 1, 1, 0, 150.0, 300.0);
+            h[6] = 1.1f; h[7] = 2.0f; h[12] = 1.0f; h[14] = 4.0f;
+            cn++;
+          }
+          break;
+        }
+        case 6:
+          rect_at(cv + 2 * MB_INST, 10, 50, 60, 30, 4, 1.0, 1.0, 1.0, 2, 150.0, 300.0);
+          cv[2 * MB_INST + 14] = 1.0f; cv[2 * MB_INST + 15] = 1.0f;
+          break;
+        case 7:
+          rect_at(cv + 2 * MB_INST, 10, 50, 60, 30, 4, 1.0, 1.0, 1.0, MB_STREAM_TEX + 3, 150.0, 300.0);
+          cv[2 * MB_INST + 14] = 1.0f; cv[2 * MB_INST + 15] = 1.0f;
+          break;
+      }
+      int f1 = failed;
+      CHECK(mf_same(cv, cn, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes == 1 && on.folds == 1 && on.skipped == 1);
+      if (g == 6) CHECK(on.missing == 1);
+      if (failed != f1)
+        fprintf(stderr, "gles_render_test: main_floor cover guard %d: skipped %ld folds %ld\n", g, on.skipped, on.folds);
+    }
+    // (k) two floors: the later one's glass sharing a capture made between them, the earlier one taken (glass under
+    // it too), all before it left undrawn
+    {
+      float cv[24 * MB_INST];
+      int cn = 0;
+      rect_at(cv + cn++ * MB_INST, 0, 0, W, H, 0, 0.5, 0.6, 0.7, 0, W, H);
+      liquid_at(cv + cn++ * MB_INST, 8, 8, 40, 28, 14, -71, W, H, 0);
+      rect_at(cv + cn++ * MB_INST, 20, 14, 16, 16, 0, 0.1, 0.1, 0.1, 0, W, H);
+      const int FL1 = cn;
+      rect_at(cv + cn++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+      rect_at(cv + cn++ * MB_INST, 10, 60, 120, 40, 0, 0.2, 0.4, 0.8, 0, W, H);
+      liquid_at(cv + cn++ * MB_INST, 30, 200, 80, 30, 15, -72, W, H, 0);
+      rect_at(cv + cn++ * MB_INST, 0, 0, W, H, 0, 0.0, 0.0, 0.0, 0, W, H);
+      liquid_at(cv + cn++ * MB_INST, 30, 240, 80, 30, 15, -72, W, H, 1);
+      rect_at(cv + cn++ * MB_INST, 40, 120, 60, 20, 0, 0.9, 0.9, 0.9, 0, W, H);
+      for (int i = 0; i < cn; i++)
+        if ((int)(cv[i * MB_INST + 5] + 0.5f) == 6) cv[i * MB_INST + 15] = 1.0f;
+      CHECK(mf_same(cv, cn, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes == 1 && on.folds == 1 && on.skipped == FL1 + 1);
+      MF_SAID("two floors, the earlier taken");
+    }
+    // (l) frames on: the page drawn till its adaptive states rest, then (`chg` 1) its ground and rows gone dark for a
+    // frame (its capsules' states easing), or (`chg` 2) its first capsule moved 4 pt under the cover as it comes and the
+    // cover's capsule light as it (within MB_AD_MATCH_DIST of it: its slot to take, were it not kept), then covered 31
+    // frames (their states kept,
+    // easing paused: no frame asked for them, none taken by the cover's glass), then shown again as it last was, 61
+    // frames. Every frame as drawn with all of it (main_floor_off) to the byte at the cover's first frame and once the
+    // page rests again; at the page's first frame shown again too where nothing changed under the cover (else its
+    // capsules ease on from where they were: told)
+    // (m, chg 3..5) the same past the window's left edge, part of each still in it (its middle out): 3 the first
+    // capsule at x -17 moved to -21 as the cover comes, the cover's capsule light as it at x 20; 4 as 3, the capsule
+    // merged (a group of one); 5 the bare words at x -9, 16 pt wide, as the page goes dark (their state easing); 6 the
+    // first capsule wholly out of the window, 4 pt past its left edge (within glass_unseen's reach: captured, its state
+    // taken), the cover's capsule light at x -8; 7, 8 cold: the page never drawn before the cover (its states none
+    // yet: kept empty, made anew once shown), 8 with the capsule merged past the edge at x -22, the cover's at x 20
+    for (int chg = 0; chg < 9; chg++) {
+      float pg[40 * MB_INST], pg2[40 * MB_INST], cv[40 * MB_INST];
+      int cfl = -1, dummy = -1;
+      int edge = chg == 3 || chg == 4 || chg == 8, cold = chg == 7 || chg == 8;
+      double tint2 = chg == 1 || chg == 5 ? 0.0 : 1.0;
+      double dx2 = chg == 2 ? 4.0 : chg == 6 ? -52.0 : chg == 8 ? -30.0 : edge ? -29.0 : 0.0;
+      double dx1 = chg == 6 ? -52.0 : chg == 8 ? -30.0 : edge ? -25.0 : 0.0;
+      int l_dark = !(chg == 2 || edge || chg == 6 || chg == 7);
+      mf_e_merged = chg == 4 || chg == 8;
+      mf_l_x = chg == 6 ? -8.0 : edge ? 20.0 : 40.0;
+      if (chg == 5) { mf_w_x = -9.0; mf_w_hw = 8.0; }
+      int pn = mf_cover_scene(pg, 0, 1.0, 1.0, dx1, l_dark, &dummy);
+      // (chg 2: the page as it was the frame before the cover, its capsule moved under it, shown again moved: pg3)
+      float pg3[40 * MB_INST];
+      int pn2 = mf_cover_scene(pg2, 0, 1.0, tint2, chg == 2 || edge ? dx1 : dx2, l_dark, &dummy);
+      int pn3 = mf_cover_scene(pg3, 0, 1.0, tint2, dx2, l_dark, &dummy);
+      int cn = mf_cover_scene(cv, 1, 1.0, tint2, dx2, l_dark, &cfl);
+      unsigned char *shot[2][3];
+      long skipped[2] = {0, 0};
+      int settled_under[2] = {0, 0}, kept_under[2] = {0, 0}, settling[2] = {0, 0}, words_paused[2] = {0, 0};
+      int was_off = main_floor_off;
+      for (int mode = 0; mode < 2; mode++) {
+        main_floor_off = mode == 0;
+        glass_forget();
+        canvas_lost();
+        gl_adaptive_reset();
+        dirty_told = dirty_whole = dirty_n = 0;
+        gl_set_fixed_dt(1.0 / 60.0);
+        if (!cold) {
+          for (int fi = 0; fi < 60; fi++) gl_present(pg, pn, 1.0, 1.0, 1.0);
+          gl_present(pg2, pn2, 1.0, 1.0, 1.0);
+        }
+        long s0 = main_floor_skipped;
+        gl_present(cv, cn, 1.0, 1.0, 1.0);
+        shot[mode][0] = pixels_of_fb(target_fb);
+        for (int fi = 0; fi < 30; fi++) gl_present(cv, cn, 1.0, 1.0, 1.0);
+        skipped[mode] = main_floor_skipped - s0;
+        settling[mode] = gl_adaptive_settling();
+        // (the bare words' state: easing paused, to ease on once they are drawn again)
+        for (int k = 0; k < MB_VEIL_MAX; k++)
+          if (veil_slots[k].who == 7.0f) words_paused[mode] = veil_slots[k].settle_left == 0.0 && veil_slots[k].buried;
+        // (the page's two capsules' states: kept, and resting)
+        const float cxy[2][2] = {{28.0f + (float)dx2, 22.0f}, {121.0f, 22.0f}};
+        for (int q = 0; q < 2; q++) {
+          for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+            mb_ad_slot *sl = &ad_slots[i];
+            if (!sl->active || hypotf(sl->cx - cxy[q][0], sl->cy - cxy[q][1]) > 2.0f) continue;
+            kept_under[mode]++;
+            settled_under[mode] += sl->settle_left == 0.0;
+          }
+        }
+        gl_present(pg3, pn3, 1.0, 1.0, 1.0);
+        shot[mode][1] = pixels_of_fb(target_fb);
+        for (int fi = 0; fi < 60; fi++) gl_present(pg3, pn3, 1.0, 1.0, 1.0);
+        shot[mode][2] = pixels_of_fb(target_fb);
+        CHECK(glGetError() == GL_NO_ERROR);
+      }
+      main_floor_off = was_off;
+      gl_set_fixed_dt(0.0);
+      mf_e_merged = 0;
+      mf_l_x = 40.0;
+      mf_w_x = 60.0;
+      mf_w_hw = 15.0;
+      int md[3];
+      for (int k = 0; k < 3; k++) {
+        md[k] = max_pixel_diff(shot[0][k], shot[1][k], (size_t)fb_w * (size_t)fb_h * 4u);
+        free(shot[0][k]);
+        free(shot[1][k]);
+      }
+      printf("gles_render: main_floor covered and shown again (%s): skipped %ld -> %ld, states kept %d (resting %d), "
+             "diff covered %d, shown again %d, rested %d\n",
+             chg == 0 ? "unchanged" : chg == 1 ? "gone dark" : chg == 2 ? "moved 4 pt, cover's glass as light"
+             : chg == 3 ? "past the edge, moved" : chg == 4 ? "past the edge, merged, moved"
+             : chg == 5 ? "words past the edge" : chg == 6 ? "4 pt out of the window" : chg == 7 ? "cold"
+             : "cold, past the edge, merged",
+             skipped[0], skipped[1],
+             kept_under[1], settled_under[1], md[0], md[1], md[2]);
+      CHECK(skipped[0] == 0 && skipped[1] == 31L * (cfl + 1));
+      CHECK(kept_under[1] == 2 && settled_under[1] == 2 && !settling[1]);
+      CHECK(md[0] == 0 && md[2] == 0);
+      // (where what is behind the page's glass or words changed just before the cover, their easing paused under it
+      // (no frames asked for what does not show) eases on once shown: a bounded difference at the first frame shown
+      // again (32 measured), none once at rest (md[2] above); elsewhere none at all)
+      if (chg != 1 && chg != 5) CHECK(md[1] == 0);
+      else CHECK(md[1] <= 40);
+      if (chg == 1 || chg == 5) CHECK(words_paused[1]);
+    }
+    // (n) drawn in part, the floor over the parts alone: a capsule's state and bare words' easing paused only where all
+    // of what of them shows is within the parts; one showing past them (drawn there as it was) eases on, never paused
+    {
+      float cv[40 * MB_INST];
+      int cfl = -1;
+      int cn = mf_cover_scene(cv, 1, 1.0, 1.0, 0.0, 1, &cfl);
+      gl_set_fixed_dt(1.0 / 60.0);
+      glass_forget();
+      canvas_lost();
+      gl_adaptive_reset();
+      dirty_told = dirty_whole = dirty_n = 0;
+      gl_present(cv, cn, 1.0, 1.0, 1.0);
+      gl_set_fixed_dt(0.0);
+      // (-62's state, 8..48 x 8..36, and the words', 52..98 x 14..30, as the page draws them: easing)
+      float g[MB_INST];
+      liquid_at(g, 8, 8, 40, 28, 14, -62, 150.0, 300.0, 0);
+      g[15] = 1.0f;
+      float wd[MB_INST];
+      rect_at(wd, 60, 16, 30, 12, 7, 0.1, 0.1, 0.12, 0, 150.0, 300.0);
+      wd[6] = -1.0f; wd[21] = 75.0f; wd[22] = 22.0f; wd[23] = -(23.0f * 4096.0f + 8.0f);
+      float fl[2 * MB_INST + MB_INST];
+      memcpy(fl, g, sizeof g);
+      memcpy(fl + MB_INST, wd, sizeof wd);
+      rect_at(fl + 2 * MB_INST, 0, 0, 150, 300, 0, 0, 0, 0, 0, 150.0, 300.0);
+      int was_mode = ad_mode;
+      ad_mode = 1;
+      for (int half = 0; half < 2; half++) {
+        memset(ad_slots, 0, sizeof ad_slots);
+        memset(veil_slots, 0, sizeof veil_slots);
+        ad_slots[0].active = 1; ad_slots[0].cx = 28.0f; ad_slots[0].cy = 22.0f; ad_slots[0].hx = 20.0f;
+        ad_slots[0].hy = 14.0f; ad_slots[0].settle_left = 0.3;
+        veil_slots[0].who = 7.0f; veil_slots[0].settle_left = 0.3;
+        // half 0: the parts reach x 0..40 alone (both show past them); 1: all of the top band (both within)
+        const float dep[4] = {0.0f, 0.0f, half ? 150.0f : 40.0f, 40.0f};
+        floor_bury(fl, 2, 3, dep, 0, NULL);
+        int paused_g = ad_slots[0].settle_left == 0.0 && ad_slots[0].buried;
+        int paused_w = veil_slots[0].settle_left == 0.0 && veil_slots[0].buried;
+        CHECK(paused_g == half && paused_w == half);
+        CHECK(ad_slots[0].seen_serial != ad_frame_serial);
+        if (!half) CHECK(ad_slots[0].settle_left == 0.3 && veil_slots[0].settle_left == 0.3);
+      }
+      // and a capsule wholly within the parts (4..24) whose nearest state (ad_slot_match) is one reaching past them
+      // (32..64, another capsule's, beside it): that state eases on, as do the words past the parts
+      for (int merged = 0; merged < 2; merged++) {
+        float pr[4 * MB_INST];
+        liquid_at(pr, 4, 8, 20, 24, 10, -101, 150.0, 300.0, 0);
+        liquid_at(pr + MB_INST, 32, 8, 32, 24, 10, -102, 150.0, 300.0, 0);
+        pr[15] = pr[MB_INST + 15] = 1.0f;
+        pr[23] = pr[MB_INST + 23] = (float)merged;
+        float *word = pr + 2 * MB_INST;
+        rect_at(word, 32, 14, 32, 12, 7, 0.1, 0.1, 0.12, 0, 150.0, 300.0);
+        word[6] = -1.0f; word[21] = 48.0f; word[22] = 20.0f; word[23] = -(16.0f * 4096.0f + 8.0f);
+        rect_at(pr + 3 * MB_INST, 0, 0, 40, 40, 0, 0, 0, 0, 0, 150.0, 300.0);
+        memset(ad_slots, 0, sizeof ad_slots);
+        memset(veil_slots, 0, sizeof veil_slots);
+        ad_slots[0].active = 1; ad_slots[0].cx = 48.0f; ad_slots[0].cy = 20.0f; ad_slots[0].hx = 16.0f;
+        ad_slots[0].hy = 12.0f; ad_slots[0].settle_left = 0.3;
+        veil_slots[0].who = 7.0f; veil_slots[0].settle_left = 0.3;
+        const float dep[4] = {0.0f, 0.0f, 40.0f, 40.0f};
+        floor_bury(pr, 3, 4, dep, 0, NULL);
+        CHECK(ad_slots[0].settle_left == 0.3 && !ad_slots[0].buried && veil_slots[0].settle_left == 0.3 &&
+              !veil_slots[0].buried);
+      }
+      ad_mode = was_mode;
+      gl_adaptive_reset();
+    }
+    // (o) the order states are taken in: what the floor keeps of the glass under it taken after the pre-scan. z 0, 1
+    // the page's capsule 4 pt out of the window, the cover's at x -8; 2, 3 as the page is; z 4, 5 the cover alone
+    // drawn first (its capsule's state its own, easing as its ground goes from white to black), the page then put
+    // under it (its capsule within MB_AD_MATCH_DIST of the cover's: never taking the cover's state); odd z the page's
+    // capsule merged. The cover's first frame and the page's shown again the same to the byte as drawn with all of it
+    // (mode 0 drawn so, 1 with the floor), as are whether frames are asked for.
+    // z 6, 7: page and cover drawn first, the page's capsule dark, then light under the cover. Drawn with all of it,
+    // the hidden capsule, shown from its kept capture, takes the cover's capsule's state from it (the nearest of its
+    // side of grey) and the cover's capsule starts anew: a jump of what shows for what does not. With the floor the
+    // hidden capsule is neither drawn nor captured and takes nothing that shows: the cover's first frame the same to
+    // the byte as drawn with all of it with the hidden capsule left dark (mode 2: what shows the same whatever is under
+    // the cover), the page under it still left undrawn, its pre-scan the cover's capsule's alone; and once shown again
+    // and at rest, the same as drawn with all of it
+    for (int z = 0; z < 8; z++) {
+      unsigned char *shot[3][3];
+      int wake[3] = {0, 0, 0}, modes = z >= 6 ? 3 : 2;
+      long skipped = 0, groups = 0;
+      int was_off = main_floor_off;
+      for (int mode = 0; mode < modes; mode++) {
+        float cv[40 * MB_INST];
+        int cfl = -1;
+        main_floor_off = mode != 1;
+        glass_forget();
+        canvas_lost();
+        gl_adaptive_reset();
+        dirty_told = dirty_whole = dirty_n = 0;
+        gl_set_fixed_dt(1.0 / 60.0);
+        mf_e_merged = z % 2;
+        mf_l_x = z < 2 ? -8.0 : 40.0;
+        int cn = mf_cover_scene(cv, 1, 1.0, 1.0, z < 2 ? -52.0 : 0.0, 0, &cfl);
+        float *top = cv + cfl * MB_INST;
+        if (z >= 4) {
+          top[8] = top[9] = top[10] = 1.0f;
+          if (z >= 6)
+            for (int k = 8; k <= 10; k++) cv[8 * MB_INST + k] = 0.16f;
+          for (int j = 0; j < 5; j++) gl_present(z >= 6 ? cv : top, z >= 6 ? cn : cn - cfl, 1.0, 1.0, 1.0);
+          top[8] = top[9] = top[10] = 0.0f;
+          gl_present(z >= 6 ? cv : top, z >= 6 ? cn : cn - cfl, 1.0, 1.0, 1.0);
+          if (z >= 6 && mode != 2)
+            for (int k = 8; k <= 10; k++) cv[8 * MB_INST + k] = 1.0f;
+        }
+        long s0 = main_floor_skipped, g0 = glass_prescan_groups;
+        gl_present(cv, cn, 1.0, 1.0, 1.0);
+        if (mode == 1) {
+          skipped = main_floor_skipped - s0;
+          groups = glass_prescan_groups - g0;
+        }
+        shot[mode][0] = pixels_of_fb(target_fb);
+        wake[mode] = gl_adaptive_settling();
+        gl_present(cv, cfl, 1.0, 1.0, 1.0);
+        shot[mode][1] = pixels_of_fb(target_fb);
+        for (int j = 0; j < 60; j++) gl_present(cv, cfl, 1.0, 1.0, 1.0);
+        shot[mode][2] = pixels_of_fb(target_fb);
+        CHECK(glGetError() == GL_NO_ERROR);
+      }
+      main_floor_off = was_off;
+      size_t nb = (size_t)fb_w * (size_t)fb_h * 4u;
+      int ref = z >= 6 ? 2 : 0;
+      int md0 = max_pixel_diff(shot[ref][0], shot[1][0], nb);
+      int md1 = max_pixel_diff(shot[0][1], shot[1][1], nb);
+      int md2 = max_pixel_diff(shot[0][2], shot[1][2], nb);
+      for (int m = 0; m < modes; m++)
+        for (int j = 0; j < 3; j++) free(shot[m][j]);
+      int ok = md0 == 0 && md2 == 0 && wake[ref] == wake[1] && skipped > 0 && groups == 1 && (z >= 6 || md1 == 0);
+      if (!ok) {
+        fprintf(stderr,
+                "gles_render_test: main_floor order z%d: diff covered %d, shown again %d, rested %d, asks %d -> %d, "
+                "skipped %ld, groups %ld\n",
+                z, md0, md1, md2, wake[ref], wake[1], skipped, groups);
+        failed = 1;
+      }
+    }
+    mf_e_merged = 0;
+    mf_l_x = 40.0;
+    gl_set_fixed_dt(0.0);
+    gl_adaptive_reset();
+    // (p) drawn in part: a state whose box reaches a quarter point past the parts eases on; one on their edge, within
+    // them, is paused
+    {
+      int was_mode = ad_mode;
+      ad_mode = 1;
+      for (int m = 0; m < 2; m++) {
+        float pr[2 * MB_INST];
+        const float dep[4] = {0.0f, 0.0f, 40.0f, 40.0f};
+        liquid_at(pr, 4, 8, 20, 24, 10, -102, 150.0, 300.0, 0);
+        pr[23] = (float)m;
+        pr[15] = 1.0f;
+        rect_at(pr + MB_INST, 0, 0, 40, 40, 0, 0, 0, 0, 0, 150.0, 300.0);
+        memset(ad_slots, 0, sizeof ad_slots);
+        mb_ad_slot *sl = ad_slots;
+        sl->active = 1; sl->cx = 24.25f; sl->cy = 20.0f; sl->hx = 16.0f; sl->hy = 12.0f; sl->settle_left = 0.3;
+        floor_bury(pr, 1, 2, dep, 0, NULL);
+        CHECK(sl->settle_left == 0.3 && !sl->buried);
+        sl->cx = 24.0f;
+        floor_bury(pr, 1, 2, dep, 0, NULL);
+        CHECK(sl->settle_left == 0.0 && sl->buried == 1);
+      }
+      ad_mode = was_mode;
+      gl_adaptive_reset();
     }
     CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
     over_other = saved_over;

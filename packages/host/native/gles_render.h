@@ -5713,6 +5713,9 @@ typedef struct {
   uint64_t cap_gen;
   uint64_t updated_serial;
   uint64_t seen_serial;
+  // (floor_bury: 1 under a floor while easing, its easing paused, eased again once its glass is drawn; 2 taken for
+  // glass first seen under a floor, nothing in it yet, made anew once its glass is drawn)
+  int buried;
 } mb_ad_slot;
 
 typedef struct {
@@ -5885,26 +5888,23 @@ static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt
   return since_change >= MB_AD_RB_HOLD_SEC - 1e-9;
 }
 
-static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int32_t count, const Grab *m,
-                                int backdrop_changed, uint64_t cap_gen, double dt, uint64_t serial,
-                                gl_ad_pend out[MB_ADAPTIVE_MAX]) {
-  (void)end;
-  if (ad_mode <= 0 || dt < 0.0) return 0;
+// The adaptive states liquid glass of capture f[start]'s asks for (its instances of that capture from start up to
+// count; a merged group one, round `gb`'s middle: its bounds, Grab's gb), at most MB_ADAPTIVE_MAX; how many.
+typedef struct { float cx, cy, hx, hy; int is_dark; int is_inverting; float tint_a; } gl_ad_item;
+static int ad_items_of(const float *f, int32_t start, int32_t count, const float gb[4], gl_ad_item *items) {
   const float *a = f + (size_t)start * MB_INST;
-  int kind = (int)(a[5] + 0.5f);
-  if (kind != 6) return 0;
+  if ((int)(a[5] + 0.5f) != 6) return 0;
   int merged_liquid = a[23] > 0.0f;
-  struct { float cx, cy, hx, hy; int is_dark; int is_inverting; float tint_a; } items[MB_ADAPTIVE_MAX];
   int ni = 0;
   if (merged_liquid) {
     int is_clear = (a[7] <= 0.1f && a[11] < 0.12f);
     int is_adaptive = a[14] < -0.5f;
-    if (is_adaptive && !is_clear) {
+    if (is_adaptive && !is_clear && gb) {
       float lum = 0.2126f * a[8] + 0.7152f * a[9] + 0.0722f * a[10];
-      items[ni].cx = (m->gb[0] + m->gb[2]) * 0.5f;
-      items[ni].cy = (m->gb[1] + m->gb[3]) * 0.5f;
-      items[ni].hx = fmaxf((m->gb[2] - m->gb[0]) * 0.5f, 1.0f);
-      items[ni].hy = fmaxf((m->gb[3] - m->gb[1]) * 0.5f, 1.0f);
+      items[ni].cx = (gb[0] + gb[2]) * 0.5f;
+      items[ni].cy = (gb[1] + gb[3]) * 0.5f;
+      items[ni].hx = fmaxf((gb[2] - gb[0]) * 0.5f, 1.0f);
+      items[ni].hy = fmaxf((gb[3] - gb[1]) * 0.5f, 1.0f);
       items[ni].is_dark = (a[11] >= 0.05f && lum < 0.35f) ? (a[11] > 0.42f ? 2 : 1) : 0;
       items[ni].is_inverting = (a[6] < 0.0f) ? 1 : 0;
       items[ni].tint_a = fminf(fmaxf(a[11], 0.0f), 1.0f);
@@ -5930,6 +5930,36 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
       ni++;
     }
   }
+  return ni;
+}
+
+// The slot item `it` takes in the frame `serial` (ad_collect_and_match's: one it took already this frame within 2 pt,
+// else the nearest of the rest within MB_AD_MATCH_DIST, both of its side of grey); -1: none, a new one made for it.
+static int ad_slot_match(const gl_ad_item *it, uint64_t serial) {
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+    mb_ad_slot *s = &ad_slots[i];
+    if (s->active && s->seen_serial == serial && ((s->is_dark > 0) == (it->is_dark > 0)) &&
+        hypotf(it->cx - s->cx, it->cy - s->cy) <= 2.0f)
+      return i;
+  }
+  int sid = -1;
+  float best_d = (float)MB_AD_MATCH_DIST + 1e-3f;
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+    mb_ad_slot *s = &ad_slots[i];
+    if (!s->active || s->seen_serial == serial || ((s->is_dark > 0) != (it->is_dark > 0))) continue;
+    float d = hypotf(it->cx - s->cx, it->cy - s->cy);
+    if (d <= best_d) { best_d = d; sid = i; }
+  }
+  return sid;
+}
+
+static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int32_t count, const Grab *m,
+                                int backdrop_changed, uint64_t cap_gen, double dt, uint64_t serial,
+                                gl_ad_pend out[MB_ADAPTIVE_MAX]) {
+  (void)end;
+  if (ad_mode <= 0 || dt < 0.0) return 0;
+  gl_ad_item items[MB_ADAPTIVE_MAX];
+  int ni = ad_items_of(f, start, count, m ? m->gb : NULL, items);
   int cur_through = (m && m->through) ? 1 : 0;
   int n_upd = 0;
   for (int k = 0; k < ni; k++) {
@@ -5995,6 +6025,11 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
       ad_slots[sid].hy = items[k].hy;
       ad_slots[sid].seen_serial = serial;
     }
+    // (a slot kept for glass first seen under a floor (floor_bury, buried 2): nothing eased into it yet, made anew)
+    if (!is_new && ad_slots[sid].buried == 2) {
+      is_new = 1;
+      ad_slots[sid].buried = 0;
+    }
     mb_ad_slot *s = &ad_slots[sid];
     if (is_new) {
       s->since_change = MB_AD_RB_HOLD_SEC;
@@ -6006,7 +6041,9 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
     if (!is_new && !mode_changed && s->updated_serial == serial) continue;
     int cap_changed = !is_new && cap_gen && s->cap_gen && s->cap_gen != cap_gen;
     if (cap_gen) s->cap_gen = cap_gen;
-    int slot_changed = backdrop_changed || mode_changed || cap_changed;
+    // (its easing paused under a floor: eased on from where it stopped, as though what is behind it changed)
+    int slot_changed = backdrop_changed || mode_changed || cap_changed || s->buried;
+    s->buried = 0;
     double since = s->since_change;
     if (!is_new && slot_changed) s->since_change = 0.0;
     if (!is_new && !slot_changed && s->settle_left > 0.0 && ad_conv_serial[sid] >= s->settle_serial) {
@@ -6289,6 +6326,8 @@ typedef struct {
   uint64_t seen_serial, updated_serial;
   double settle_left;
   float cx, cy, hx, hy;
+  // (under a floor while easing, its easing paused (floor_bury): eased again once it is next updated)
+  int buried;
 } mb_veil_slot;
 
 static mb_veil_slot veil_slots[MB_VEIL_MAX];
@@ -6437,9 +6476,10 @@ static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t 
     glDrawArrays(GL_TRIANGLES, 0, 3);
     veil_updates++;
     if (v->is_new) v->settle_left = 0.0;
-    else if (backdrop_changed) v->settle_left = MB_VEIL_SETTLE_SEC;
+    else if (backdrop_changed || v->buried) v->settle_left = MB_VEIL_SETTLE_SEC;
     else v->settle_left = v->settle_left > dt ? v->settle_left - dt : 0.0;
     v->is_new = 0;
+    v->buried = 0;
     v->updated_serial = serial;
     v->cx = cx; v->cy = cy; v->hx = hx; v->hy = hy;
   }
@@ -6913,33 +6953,194 @@ static void floor_dep_of_px(int px0, int py0, int px1, int py1, float dep[4]) {
   dep[3] = (float)fmax((top - py0) / s, (top - py0) * ky);
 }
 
+// Whether instance b, under a floor (main_floor_of), must be drawn all the same, nothing after it ever a floor: a native
+// view's picture (kind 9: told shown as it is drawn) or a group's head, anything drawn from a stream's, a view's or a
+// layer's picture (made as it is drawn), a decoded image not there yet (its draw says the frame is missing it,
+// encode_missing: drawn whole again once it is). Glass, lenses, blur layers, adaptive ink and words a donor serves are
+// not: their pixels are all the floor's, what they leave the frame (captures, slots, the backdrop bound, adaptive
+// states) is the frame's to use only where something after the floor shows it (under_floor_ok), and what they leave
+// frames after (adaptive states) kept as it was (floor_bury). A vector shape's table rows (kind 12) are data, nothing
+// drawn.
+static int floor_bars(const float *b) {
+  int k = (int)(b[5] + 0.5f);
+  if (k == 12) return 0;
+  if (k == 9 || k == 13 || b[20] > (float)MB_STREAM_TEX) return 1;
+  // (a decoded image's texture looked up, nothing made: image_tex at or below MB_STREAM_TEX)
+  return b[20] > 0.0f && !image_tex((int)b[20]);
+}
+
 // The surface's pass's floor within dep (floor_dep_of_px's): the last instance whose own pixels cover every pixel of
 // dep wholly with one opaque colour, whatever was drawn there before: a plain rect (is_simple_rect) of kind 0, alpha 1
 // or more, its rect, clip and outer clip over all of dep with no slack (its edge on a pixel's edge: that pixel's middle
-// half a pixel inside, FS_RECT's coverage 0.5 - d whole), outside any blur layer or lens, it and everything before it
-// floor_inert and floor_prog_ready (the first that is not ends the search: what is before it left drawn, as is what a
-// program not made yet would draw, or fail to), nothing after it showing a capture made before it (under_floor_ok).
+// half a pixel inside, FS_RECT's coverage 0.5 - d whole), outside any blur layer or lens, nothing before it that must be
+// drawn (floor_bars) or drawn by a program not made yet (floor_prog_ready: the first such ends the search, what is
+// before it left drawn, as is what a program not made yet would draw, or fail to), nothing after it showing a capture
+// made before it (under_floor_ok). Of those the last that holds, tried from the last back (MF_TRIES of them, then the
+// one every instance before which is floor_inert, the floor as it was first taken).
 // The pass begins at it, what is before it never drawn. -1: none.
+#define MF_TRIES 6
 static int32_t main_floor_of(const float *f, int32_t pieces, const float dep[4], const int *donor_of) {
   if (main_floor_off || !(dep[2] > dep[0]) || !(dep[3] > dep[1]) || !(cur_scale > 0.0) || !(cur_w > 0.0) ||
       !(cur_h > 0.0) || fb_w <= 0 || vhp <= 0)
     return -1;
-  int32_t fl = -1;
   int compile = pieces > MB_TINY_FRAME_PIECES;
+  // (the last MF_TRIES floors found, a ring; the last one with only floor_inert before it)
+  int32_t cand[MF_TRIES];
+  int nc = 0, inert = 1, in_blur = 0;
+  int32_t inert_fl = -1, lens_end = -1;
   for (int32_t i = 0; i < pieces; i++) {
     const float *b = f + (size_t)i * MB_INST;
-    if (!floor_inert(b, donor_of ? donor_of[i] : 0) || !floor_prog_ready(f, i, compile)) break;
-    if ((int)(b[5] + 0.5f) != 0 || !(b[11] >= 1.0f)) continue;
+    int k = (int)(b[5] + 0.5f);
+    if (k == 12) continue;
+    if (floor_bars(b) || !floor_prog_ready(f, i, compile)) break;
+    if (inert && !floor_inert(b, donor_of ? donor_of[i] : 0)) inert = 0;
+    // (a lens's children drawn into its own levels; a blur layer's into its own target: none a floor)
+    if (i < lens_end) continue;
+    if (k == 8) {
+      int32_t cn = (int32_t)(b[12] + 0.5f);
+      if (cn < 0) cn = 0;
+      lens_end = i + 1 + cn;
+      continue;
+    }
+    if (k == 14) { in_blur++; continue; }
+    if (k == 15) { if (in_blur > 0) in_blur--; continue; }
+    if (in_blur > 0 || k != 0 || !(b[11] >= 1.0f)) continue;
     if (!(b[0] <= dep[0] && b[1] <= dep[1] && b[0] + b[2] >= dep[2] && b[1] + b[3] >= dep[3])) continue;
     if (!(b[16] <= dep[0] && b[17] <= dep[1] && b[18] >= dep[2] && b[19] >= dep[3])) continue;
     if ((b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) &&
         !(b[40] <= dep[0] && b[41] <= dep[1] && b[42] >= dep[2] && b[43] >= dep[3]))
       continue;
     if (!is_simple_rect(f, i)) continue;
-    fl = i;
+    cand[nc % MF_TRIES] = i;
+    nc++;
+    if (inert) inert_fl = i;
   }
-  if (fl > 0 && !under_floor_ok(f, fl, pieces, donor_of)) return -1;
-  return fl;
+  int tried_inert = 0;
+  for (int t = nc - 1; t >= 0 && t >= nc - MF_TRIES; t--) {
+    int32_t fl = cand[t % MF_TRIES];
+    tried_inert |= fl == inert_fl;
+    if (fl == 0 || under_floor_ok(f, fl, pieces, donor_of)) return fl;
+  }
+  if (inert_fl == 0 || (inert_fl > 0 && !tried_inert && under_floor_ok(f, inert_fl, pieces, donor_of)))
+    return inert_fl;
+  return -1;
+}
+
+// (gles_render_test's: liquid glass groups the frame's pre-scan looked at, all told)
+static long glass_prescan_groups;
+
+// Whether box (x0, y0, x1, y1, points), cut to the window (vp), shows and all that shows is within dep.
+static int floor_box_buried(float x0, float y0, float x1, float y1, const float vp[4], const float dep[4]) {
+  float vx0 = fmaxf(x0, vp[0]), vy0 = fmaxf(y0, vp[1]), vx1 = fminf(x1, vp[2]), vy1 = fminf(y1, vp[3]);
+  return vx1 > vx0 && vy1 > vy0 && vx0 >= dep[0] && vx1 <= dep[2] && vy0 >= dep[1] && vy1 <= dep[3];
+}
+
+// What a floor (main_floor_of: fl) leaves undrawn of the adaptive states, within dep (the points it covers): the slots
+// liquid glass under it takes, as ad_collect_and_match matches them (ad_slot_match, MB_AD_MATCH_DIST round, in the
+// frame's order), kept for the frames after; theirs and bare words' easing paused (settle_left 0: no frame asked for
+// what nothing draws; `buried` 1: eased again, from where it stopped, once the glass or the words are next drawn).
+// Drawn whole (`keep`, dep the window): each capture's glass the frame would capture (grab_of_with_donors, its run and
+// count's, as the pre-scan takes it: glass_unseen's reach) has all its states taken as ad_collect_and_match takes them,
+// marked seen where they are, so neither let go of nor taken by glass after the floor, as the frame drawn with it
+// would have them; one it would make new made, empty (buried 2: made anew once its glass is drawn); and all bare
+// words paused (eased only by the glass before them, under the floor). Drawn in part, only glass states and words all
+// of whose part in the window is within dep, the slot's own box too (floor_box_buried: one that shows beyond it, there
+// drawn as it was, never paused), none taken. Shown again, the glass is captured anew.
+static void floor_bury(const float *f, int32_t fl, int32_t count, const float dep[4], int keep, const int *donor_of) {
+  if (ad_mode <= 0 || fl <= 0) return;
+  float vp[4];
+  floor_dep_of_px(0, vy0, fb_w, vy0 + vhp, vp);
+  float tids[64];
+  int nt = 0;
+  int32_t lens_end = -1;
+  for (int32_t i = 0; i < fl; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    int k = (int)(b[5] + 0.5f);
+    // (glass in a lens never drawn, never captured)
+    if (i < lens_end) continue;
+    if (k == 8) {
+      lens_end = i + 1 + (int32_t)fmaxf(b[12] + 0.5f, 0.0f);
+      continue;
+    }
+    if ((k == 2 || k == 7) && b[23] < 0.0f && b[6] < 0.0f) {
+      int sl = (int)(-b[6] + 0.5f) - 1;
+      if (sl < 0 || sl >= MB_VEIL_MAX) continue;
+      float cx, cy, hx, hy;
+      mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
+      mb_veil_slot *v = &veil_slots[sl];
+      if ((keep || floor_box_buried(cx - hx, cy - hy, cx + hx, cy + hy, vp, dep)) && v->settle_left > 0.0) {
+        v->settle_left = 0.0;
+        v->buried = 1;
+      }
+      continue;
+    }
+    if (k != 6 || b[20] >= 0.0f) continue;
+    // (each capture's glass once, from its first instance: ad_collect_and_match's run of it)
+    int seen = 0;
+    for (int q = 0; q < nt && !seen; q++) seen = tids[q] == b[20];
+    if (seen) continue;
+    if (nt < 64) tids[nt++] = b[20];
+    float gb[4];
+    if (keep) {
+      // (its run, as the pre-scan takes it; a capture the frame would not make: its states not taken, as drawn with it)
+      int32_t e = i + 1;
+      while (e < fl && f[(size_t)e * MB_INST + 20] == b[20]) {
+        int ek = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
+        if (ek == 8 || ek == 14 || ek == 15) break;
+        e++;
+      }
+      Grab gm;
+      if (!grab_of_with_donors(&gm, f, i, e, count, donor_of)) continue;
+      memcpy(gb, gm.gb, sizeof gb);
+    } else {
+      merged_bounds(f, 0, fl, b[20], gb);
+    }
+    gl_ad_item items[MB_ADAPTIVE_MAX];
+    int ni = ad_items_of(f, i, fl, gb, items);
+    for (int q = 0; q < ni; q++) {
+      gl_ad_item *it = &items[q];
+      if (!keep && !floor_box_buried(it->cx - it->hx, it->cy - it->hy, it->cx + it->hx, it->cy + it->hy, vp, dep))
+        continue;
+      int sid = ad_slot_match(it, ad_frame_serial);
+      if (sid < 0 && keep) {
+        // (as ad_collect_and_match makes one: a free slot, else the one seen longest ago not this frame)
+        uint64_t oldest = UINT64_MAX;
+        for (int s2 = 0; s2 < MB_ADAPTIVE_MAX && sid < 0; s2++)
+          if (!ad_slots[s2].active) sid = s2;
+        for (int s2 = 0; sid < 0 && s2 < MB_ADAPTIVE_MAX; s2++) {
+          if (ad_slots[s2].seen_serial != ad_frame_serial && ad_slots[s2].seen_serial < oldest) {
+            oldest = ad_slots[s2].seen_serial;
+          }
+        }
+        if (sid < 0) {
+          for (int s2 = 0; s2 < MB_ADAPTIVE_MAX; s2++)
+            if (ad_slots[s2].seen_serial != ad_frame_serial && ad_slots[s2].seen_serial == oldest) { sid = s2; break; }
+        }
+        if (sid < 0) sid = 0;
+        memset(&ad_slots[sid], 0, sizeof ad_slots[sid]);
+        ad_slots[sid].active = 1;
+        ad_slots[sid].is_dark = it->is_dark;
+        ad_slots[sid].is_inverting = it->is_inverting;
+        ad_slots[sid].tint_a = it->tint_a;
+        ad_slots[sid].buried = 2;
+      }
+      if (sid < 0) continue;
+      mb_ad_slot *sl = &ad_slots[sid];
+      if (!keep && !floor_box_buried(sl->cx - sl->hx, sl->cy - sl->hy, sl->cx + sl->hx, sl->cy + sl->hy, vp, dep))
+        continue;
+      if (keep) {
+        sl->seen_serial = ad_frame_serial;
+        sl->cx = it->cx;
+        sl->cy = it->cy;
+        sl->hx = it->hx;
+        sl->hy = it->hy;
+      }
+      if (sl->settle_left > 0.0) {
+        sl->settle_left = 0.0;
+        if (sl->buried != 2) sl->buried = 1;
+      }
+    }
+  }
 }
 
 // Whether floor b can be a clear instead of drawn: its colour as FS_RECT writes it (rgb times alpha, alpha 1) one a
@@ -11481,6 +11682,26 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   // Pre-scan glass captures once a frame (all the rectangles drawn in, when in part) before binding target_fb: size
   // blur levels once, record group grabs for lookahead batching, and batch adaptive updates for blur-cache-hit liquid
   // glass groups into a single pass.
+  // The frame drawn whole: its floor (main_floor_of, over the app's part of the surface), the pass begun at it; where
+  // the app has all of an opaque surface, the floor its clear (a tiler's clear costs no fragment), the pass begun
+  // after it. Taken before the pre-scan, which begins at it: glass under it neither sized for, looked up nor updated
+  // (its states kept after the pre-scan: floor_bury below).
+  int32_t floor_i = -1;
+  int floor_fold = 0;
+  // (the leading rects the ground's own colour, within is_redundant_clear_rect's tolerance, left undrawn on an opaque
+  // surface: the clear is theirs; a floor among them stays the ground's colour, never folded)
+  int32_t red_start = 0;
+  if (!over_other) {
+    float cw = (float)cur_w, ch = (float)cur_h, cr = (float)r, cg = (float)g, cb = (float)b;
+    while (red_start < pieces && is_redundant_clear_rect(fbuf, red_start, cw, ch, cr, cg, cb)) red_start++;
+  }
+  if (!is_partial && pieces > 0) {
+    float dep[4];
+    floor_dep_of_px(0, vy0, fb_w, vy0 + vhp, dep);
+    floor_i = main_floor_of(fbuf, pieces, dep, donor_of);
+    floor_fold = floor_i >= red_start && !over_other && vy0 == 0 && vhp == fb_h &&
+                 floor_clears(fbuf + (size_t)floor_i * MB_INST);
+  }
   int levels_sized = 0;
   gl_glass_group groups[MB_GLASS_GROUPS_MAX];
   int groups_n = 0;
@@ -11489,7 +11710,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   uint64_t pre_slots_gen = slots_gen;
   if (pieces > 0) {
     int max_w = 0, max_h = 0, all_max_w = 0, all_max_h = 0, scan_bound = 0, any_glass = 0, scan_bd = 0;
-    for (int32_t s0 = 0; s0 < pieces;) {
+    for (int32_t s0 = floor_i > 0 ? floor_i : 0; s0 < pieces;) {
       int sk = (int)(fbuf[s0 * MB_INST + 5] + 0.5f);
       if (sk == 14) { scan_bd++; s0++; continue; }
       if (sk == 15) { if (scan_bd > 0) scan_bd--; s0++; continue; }
@@ -11529,6 +11750,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             }
             if (!dup) {
               gl_glass_group *gg = &groups[groups_n++];
+              glass_prescan_groups++;
               gg->start = s0;
               gg->end = e0;
               gg->tid = stid;
@@ -11601,24 +11823,14 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       }
     }
   }
-  // The frame drawn whole: its floor (main_floor_of, over the app's part of the surface), the pass begun at it; where
-  // the app has all of an opaque surface, the floor its clear (a tiler's clear costs no fragment), the pass begun
-  // after it.
-  int32_t floor_i = -1;
-  int floor_fold = 0;
-  // (the leading rects the ground's own colour, within is_redundant_clear_rect's tolerance, left undrawn on an opaque
-  // surface: the clear is theirs; a floor among them stays the ground's colour, never folded)
-  int32_t red_start = 0;
-  if (!over_other) {
-    float cw = (float)cur_w, ch = (float)cur_h, cr = (float)r, cg = (float)g, cb = (float)b;
-    while (red_start < pieces && is_redundant_clear_rect(fbuf, red_start, cw, ch, cr, cg, cb)) red_start++;
-  }
-  if (!is_partial && pieces > 0) {
+  // (the states of the glass under the floor kept after the pre-scan: glass after it shown from a kept capture keeps
+  // its own states first, those under the floor then kept, so glass after it captured anew takes none of them; never
+  // the other way about: glass the floor hides takes no state of glass that shows, as the frame drawn with all of it
+  // may where the hidden glass is shown from a kept capture and changed its side of grey)
+  if (!is_partial && floor_i > 0) {
     float dep[4];
     floor_dep_of_px(0, vy0, fb_w, vy0 + vhp, dep);
-    floor_i = main_floor_of(fbuf, pieces, dep, donor_of);
-    floor_fold = floor_i >= red_start && !over_other && vy0 == 0 && vhp == fb_h &&
-                 floor_clears(fbuf + (size_t)floor_i * MB_INST);
+    floor_bury(fbuf, floor_i, count, dep, 1, donor_of);
   }
   gl_bind_fb(GL_FRAMEBUFFER, target_fb);
   glViewport(0, 0, fb_w, fb_h);
@@ -11722,6 +11934,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       }
       floor_i = pieces > 0 ? main_floor_of(fbuf, pieces, pdep, donor_of) : -1;
       floor_fold = floor_i >= red_start && !over_other && floor_clears(fbuf + (size_t)floor_i * MB_INST);
+      floor_bury(fbuf, floor_i, count, pdep, 0, donor_of);
       // (the ground a rect: the UI program's; without it, cleared to the ground within the app's part of the surface,
       // the rect's pass not drawn: what canvas_shift_blit left out for it never shown as it was)
       if (!use_prog(MB_PROG_UI)) {
