@@ -2598,12 +2598,15 @@ let paint_culled : signals::Ref[Int] = signals::ref_new(0)
 // their new phase this frame by blocks come to rest, put back as each paint of the tree begins (Ctx::view_paint)
 let view_slide_spent : signals::Ref[Int] = signals::ref_new(0)
 
-// invar-process-global: per-node paint scratch: the block just let through drawn at its last phase (Ctx::view_drawn_at
-// reads it at once), and how far its words' origin moved since then (points)
+// invar-process-global: per-node paint scratch: the block just let through drawn from where it was last set on the
+// pixels (Ctx::view_drawn_at reads it at once), and how far its words' origin moved across since then (points)
 let view_slide_deferred : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: per-node paint scratch (see view_slide_deferred)
 let view_slide_d : signals::Ref[Double] = signals::ref_new(0.0)
+
+// invar-process-global: per-node paint scratch (see view_slide_deferred): how far its words' origin moved down since
+let view_slide_dy : signals::Ref[Double] = signals::ref_new(0.0)
 
 // invar-process-global: per-paint scratch (Ctx::view_paint): whether anything still moves as the frame is painted
 // (the window's tree's clock followed, or the hand: an old view's pointer down or a drag of the tree's, view_dragging),
@@ -3451,6 +3454,11 @@ let view_scroll_hits_seen : signals::Ref[Int] = signals::ref_new(0)
 let view_due_at : signals::Ref[String] = signals::ref_new("")
 
 let view_blocks : ByNode[ViewBlock] = ByNode::new()
+
+// invar-process-global: per-paint scratch (view_glyphs_held): blocks let go of as their glyphs left the atlas while they
+// slid, kept for this paint to make them again from where they were set on the pixels (Ctx::view_drawn_at); emptied
+// as the paint ends and with view_blocks
+let view_slide_lost : ByNode[ViewBlock] = ByNode::new()
 // invar-process-global: immutable shared empty sentinel
 let empty_view_inst : FixedArray[Float] = []
 let weight_regular : Int = 400
