@@ -1,0 +1,164 @@
+import "signals"
+
+///|
+test "beside placement and both follower lists release a dropped prefix and the last node" {
+  let tree = Tree::new(fn(root : View) { root.width(200.0).height(200.0) })
+  let root = tree.root()
+  let anchor = root.box(fn(v : View) { v.width(40.0).height(20.0) })
+  let add = fn() {
+    root.box(fn(v : View) {
+      v.width(30.0).height(10.0).beside(anchor.id()).ground_by_placed(root)
+      v.shown_by(root, fn(h) { GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: h, corners: None } })
+    })
+  }
+  let a = add()
+  let b = add()
+  tree.frame(200.0, 200.0, now=0.0)
+  root.drop(a)
+  tree.beside_widths.set(a.at, 30.0)
+  tree.besides_placed()
+  debug_assert(tree.besides_at == [b.at] && !tree.beside_widths.contains(a.at), "only the live placement survives")
+  debug_assert(tree.shown_followers.get(root.at) == Some([b.at]) && tree.placed_followers.get(root.at) == Some([b.at]), "both follower lists compact")
+  root.drop(b)
+  tree.beside_widths.set(b.at, 30.0)
+  tree.besides_placed()
+  let rev = tree.places_rev
+  tree.besides_placed()
+  debug_assert(tree.places_rev == rev && tree.besides_at.is_empty() && tree.beside_widths.is_empty(), "empty placement is inert")
+  debug_assert(!tree.shown_followers.contains(root.at) && !tree.placed_followers.contains(root.at), "no empty follower keys")
+  tree.dispose()
+}
+
+///|
+test "room and sought widths exclude absolute children and charge exactly one gap" {
+  let rooms : Array[Room] = []
+  let views : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.by_room(fn(held, room) {
+      rooms.push(room)
+      let gone = held.box(fn(v : View) { v.height(10.0) })
+      let row = held.box(fn(v : View) { v.row(true).gap(10.0) })
+      row.box(fn(v : View) { v.width(100.0).height(10.0) })
+      row.box(fn(v : View) { v.over(true).width(80.0).height(10.0) })
+      let word = row.box(fn(v : View) { v.words("abc").grow(1.0) })
+      views.push(held)
+      views.push(gone)
+      views.push(word)
+      signals::untracked(fn() {
+        room.tall(gone)
+        room.tall(word)
+      })
+    }).width(200.0)
+  }, measure=fn(_, _, w, _) { if w <= 95.0 { (90.0, 40.0) } else { (100.0, 20.0) } })
+  tree.frame(200.0, 200.0, now=0.0)
+  let room = rooms[0]
+  views[0].drop(views[1])
+  room.measure(200.0)
+  debug_assert(room.measured.length() == 1 && room.measured[0].0.at == views[2].at, "dead measurement removed")
+  debug_assert(room.measured[0].1.untracked() == 40.0, "text wraps in the remaining width")
+  debug_assert(tree.width_in(views[2].at, views[0].at, 200.0) == 90.0, "sought piece gets the same width")
+  room.measure(240.0)
+  debug_assert(room.measured[0].1.untracked() == 20.0, "wider text no longer wraps")
+  tree.dispose()
+}
+
+///|
+test "action lookup preserves both prefixes across reentrant registration and rebuild" {
+  debug_assert(KeyWhen::parse("!edit") == Some(KeyWhen::Not(KeyWhen::In("edit"))) && KeyWhen::parse("!") is None, "negation needs an operand")
+  let t = Tree::new(fn(_ : View) { })
+  let v = t.root()
+  let log : Array[Int] = []
+  let once = signals::ref_new(true)
+  v.on_action("go", fn(_) { log.push(1); false }, can=fn() {
+    if once.v {
+      once.v = false
+      v.on_action("go", fn(_) { log.push(3); false })
+      t.keys_said(v.id(), anew=true, action=("go", fn(_) { log.push(4); true }))
+      debug_assert(t.action_at(v.at, "go").length() == 3, "nested lookup sees the rebuilt list")
+    }
+    true
+  })
+  v.on_action("go", fn(_) { log.push(9); false }, can=fn() { false })
+  v.on_action("other", fn(_) { false }, can=fn() { panic("unrelated predicate") })
+  t.keys_said(v.id(), action=("go", fn(_) { log.push(2); true }))
+  t.ask_action("go", 0.0, from=Some(v.id()))
+  t.ask_action("go", 1.0, from=Some(v.id()))
+  debug_assert(log == [1, 2, 1, 3, 4], "current dispatch keeps old handlers in order")
+  t.dispose()
+}
+
+///|
+test "hosted action predicates can rebuild the list without invalidating the current lookup" {
+  let t = Tree::new(fn(_ : View) { })
+  let v = t.root()
+  let log : Array[Int] = []
+  t.keys_said(v.id(), action=("go", fn(_) { log.push(1); false }))
+  t.keys_said(v.id(), action=("go", fn(_) { log.push(2); true }))
+  // keys_said currently supplies an unconditional predicate. Exercise a reentrant one here.
+  guard v.key_node() is Some(k) else { panic("missing key node") }
+  let first = k.said_actions[0]
+  k.said_actions[0] = (first.0, first.1, fn() {
+    t.keys_said(v.id(), anew=true, action=("go", fn(_) { log.push(3); true }))
+    true
+  })
+  t.ask_action("go", 0.0, from=Some(v.id()))
+  debug_assert(log == [1, 2] && !k.reading_said, "current dispatch keeps both original handlers")
+  t.ask_action("go", 1.0, from=Some(v.id()))
+  debug_assert(log == [1, 2, 3], "next dispatch sees only the replacement")
+  t.dispose()
+}
+
+///|
+test "sight maps first, last and optional whole slice to the original keys" {
+  let place : ListPlace[String] = ListPlace::new()
+  debug_assert(place.sight_live() is None && place.sight_now() is None, "no layout yet")
+  place.slices.on = true
+  let first = place.slices.sid(place.ids.id("a"), 1)
+  let last = place.slices.sid(place.ids.id("b"), 2)
+  let whole : signals::Ref[Option[Int]] = signals::ref_new(Some(last))
+  place.at.sight_of = fn() {
+    Some(Sight::{ first: first, slice: 0, into: 0.0, tall: 20.0, last: last, last_slice: 0, whole: whole.v, whole_slice: 0, from_top: 0.0, from_foot: 0.0, shows: 40.0, at_foot: true, foot_whole: true })
+  }
+  guard place.sight_now() is Some(s) else { panic("missing sight") }
+  debug_assert(s.first == "a" && s.slice == 1 && s.last == "b" && s.last_slice == 2 && s.whole == Some("b") && s.whole_slice == 2, "keyed slices")
+  whole.v = None
+  guard place.sight_live() is Some(live) else { panic("missing live sight") }
+  debug_assert(live.whole is None && live.whole_slice == 0, "no whole slice")
+}
+
+///|
+test "lists seen returns lists in node order and rows in screen coordinates" {
+  let t = Tree::new(fn(root : View) {
+    for i in 0..<2 {
+      root.box(fn(p : View) {
+        p.width(120.0).height(60.0)
+        p.list_uniform(fn() { 10 + i }, 20.0, fn(_ : View, _ : () -> Int) { }, scroll=Scroll::list())
+      })
+    }
+  })
+  t.frame(120.0, 120.0, now=0.0)
+  let seen = t.lists_seen()
+  debug_assert(seen.length() == 2 && seen[0].list.at < seen[1].list.at, "two lists in creation order")
+  for i, list in seen {
+    debug_assert(list.count == 10 + i && list.rows.length() == 3 && list.sight == (0, 2), "three visible rows")
+    for j, row in list.rows {
+      debug_assert(row.0 == j && row.2.1 == (i * 60 + j * 20).to_double() && row.2.3 == 20.0, "absolute row coordinates")
+    }
+  }
+  t.dispose()
+}
+
+///|
+test "answering groups marks once per tree in first appearance order" {
+  let a = Tree::new(fn(_ : View) { })
+  let b = Tree::new(fn(_ : View) { })
+  let log : Array[Int] = []
+  answering(fn() {
+    answer_marked.v.push((a, fn() { log.push(1) }))
+    answer_marked.v.push((b, fn() { log.push(2) }))
+    answer_marked.v.push((a, fn() { log.push(3) }))
+  })
+  debug_assert(log == [1, 3, 2], "marks settle once in tree order")
+  a.dispose()
+  b.dispose()
+}

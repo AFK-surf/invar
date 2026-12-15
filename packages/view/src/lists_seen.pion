@@ -36,37 +36,44 @@ pub struct ListSeen {
 /// the logic's moment, each where it is drawn (Tree::drawn_of's `drawn`: a row on a flip's way where the way has it).
 pub fn Tree::lists_seen(self : Tree) -> Array[ListSeen] {
   self.laid_as_now()
-  let ats = collections::ordered_map_keys_iter(self.lists_asked).to_array()
+  let ats = self.lists_asked.keys()
   ats.sort()
-  collections::arr_filter_map(ats, fn(at) {
-    guard self.nodes[at].is_live() && self.held_from_root(at) && collections::ordered_map_get_mapkey(self.lists_asked, at) is Some(a) else { return Option::None }
+  let out : Array[ListSeen] = Array::with_capacity(ats.length())
+  for at in ats {
+    guard self.nodes[at].is_live() && self.held_from_root(at) && collections::ordered_map_get_mapkey(self.lists_asked, at) is Some(a) else { continue }
     let list : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen() }
-    guard self.drawn_of(list, drawn=true) is Some(ld) else { return Option::None }
+    guard self.drawn_of(list, drawn=true) is Some(ld) else { continue }
     // (each row's outermost node named for it, drawn within where the list shows)
     let found : Array[(Int, NodeId, (Double, Double, Double, Double))] = []
     let named : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
-    self.rows_named.each(fn(k, r) {
-      guard r.0 == list && self.nodes[k].is_live() else { return }
+    for i in 0..<self.rows_named.slot_len() {
+      guard self.rows_named.slot_live(i) else { continue }
+      let k = self.rows_named.slot_key(i)
+      let r = self.rows_named.slot_val(i)
+      guard r.0 == list && self.nodes[k].is_live() else { continue }
       named.set(k, (r.2)())
-    })
-    named.each(fn(k, order) {
-      guard order >= 0 else { return }
+    }
+    for i in 0..<named.slot_len() {
+      guard named.slot_live(i) else { continue }
+      let k = named.slot_key(i)
+      let order = named.slot_val(i)
+      guard order >= 0 else { continue }
       // (one held by another named for the same row: that one's)
       let mut p = self.nodes[k].parent()
       while p >= 0 && p != at {
         if collections::ordered_map_get_mapkey(named, p) == Some(order) {
-          return
+          break
         }
         p = self.nodes[p].parent()
       }
       if p != at {
-        return
+        continue
       }
       match self.drawn_of(NodeId::{ at: k, gen: self.nodes[k].gen() }, drawn=true) {
         Some(d) if d.y < ld.y + ld.h && d.y + d.h > ld.y && d.h > 0.0 => found.push((order, d.id, (d.x, d.y, d.w, d.h)))
         _ => ()
       }
-    })
+    }
     collections::arr_sort_by(found, fn(p, q) { (if p.0 < q.0 { -1 } else if p.0 > q.0 { 1 } else { 0 }) })
     let s = a.scroll
     // (those the reader sees: under what covers its top, over its pinned foot, a point of them at least; a row drawn
@@ -85,7 +92,7 @@ pub fn Tree::lists_seen(self : Tree) -> Array[ListSeen] {
         last = r.0
       }
     }
-    Some(ListSeen::{
+    out.push(ListSeen::{
       list: list,
       rows: found,
       sight: (first, last),
@@ -97,7 +104,8 @@ pub fn Tree::lists_seen(self : Tree) -> Array[ListSeen] {
       at_foot: signals::untracked(fn() { s.at_foot_now() }),
       foot_top: ld.y + ld.h - signals::untracked(fn() { s.foot_covered_now() }),
     })
-  })
+  }
+  out
 }
 
 ///|
@@ -247,7 +255,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
   let changed = self.boxes_changed_seen(before, now)
   let ats = lists_scrolled_ats(self.lists_scrolled)
   ats.sort()
-  let row_ks = collections::ordered_map_keys_iter(self.rows_named).to_array()
+  let row_ks = self.rows_named.keys()
   row_ks.sort()
   let out : Array[TreeListSteady] = []
   // prepare PerfAux come_set_out cache once across all lists in rows_steady_seen
@@ -361,12 +369,17 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     // (whether one of its rows came or went by its keys' last change, or after, making its way: none, what came or went
     // did so at once, the rows where they stand after it no step of theirs; a way only in a row (a part of it opening or
     // closing with the same change) is none of its keys': its rows' places moved at once by them as ever)
-    let way_with_keys = collections::ordered_map_keys_iter(named_orders)
-    .any(fn(k) {
+    let mut way_with_keys = false
+    for i in 0..<named_orders.slot_len() {
+      guard named_orders.slot_live(i) else { continue }
+      let k = named_orders.slot_key(i)
       let m = self.nodes[k]
       let ca = m.flex.style.come_at()
-      (ca == ca && ca <= now && ca >= s.keys_at) || (m.left_at() >= 0.0 && m.left_at() >= s.keys_at && m.left_at() <= now)
-    })
+      if (ca == ca && ca <= now && ca >= s.keys_at) || (m.left_at() >= 0.0 && m.left_at() >= s.keys_at && m.left_at() <= now) {
+        way_with_keys = true
+        break
+      }
+    }
     let rows : Array[(Int, Int, Double, Double, Bool, Bool, Bool)] = []
     for k in row_ks {
       guard collections::ordered_map_get_mapkey(named_orders, k) is Some(order) && order >= 0 && collections::ordered_map_get_mapkey(self.rows_named, k) is Some(r) else { continue }
@@ -456,6 +469,8 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     let reach = signals::untracked(fn() { (s.room)().unwrap_or(0.0) })
     let pinned = s.at_foot()
     let scrolled = s.at(self)
+    let positions : Array[(Int, Double, Double, Bool, Bool, Bool)] = Array::with_capacity(rows.length())
+    for x in rows { positions.push((x.1, x.2, x.3, x.4, x.5, x.6)) }
     out.push(TreeListSteady::{
       id: -(at + 1),
       gen: self.nodes[at].gen(),
@@ -464,7 +479,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       set_out: set_out,
       left: left,
       laids: laids,
-      rows: collections::arr_map(rows, fn(x) { (x.1, x.2, x.3, x.4, x.5, x.6) }),
+      rows: positions,
       cover: cover,
       start: signals::untracked(fn() { (s.keys_start)() }),
       end: lh - under,

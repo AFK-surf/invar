@@ -497,17 +497,15 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
 /// elsewhere than it was composed again there. What goes beside itself or what it holds, or beside what comes round to
 /// it again (a ring of them), goes beside nothing: where it is laid out, each time. Those let go dropped.
 fn Tree::besides_placed(self : Tree) -> Unit {
-  let live = collections::arr_filter(self.besides_at, fn(at) { self.nodes[at].is_live() && self.nodes[at].interact.input.extra.beside is Some(_) })
-  // (those let go, or beside nothing now: no width kept for them)
-  if live.length() != self.besides_at.length() && self.beside_widths.length() > 0 {
-    for at in self.besides_at {
-      if !live.contains(at) {
-        self.beside_widths.remove(at)
-      }
-    }
+  let mut kept = 0
+  for i, at in self.besides_at {
+    if self.nodes[at].is_live() && self.nodes[at].interact.input.extra.beside is Some(_) {
+      if kept != i { self.besides_at[kept] = at }
+      kept += 1
+    } else if self.beside_widths.length() > 0 { self.beside_widths.remove(at) }
   }
-  self.besides_at.clear()
-  self.besides_at.extend(live)
+  while self.besides_at.length() > kept { self.besides_at.pop() }
+  if self.besides_at.is_empty() { return }
   // (1 being placed, 2 placed beside its anchor, 3 refused: where it is laid out)
   let state : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let set_unplaced = fn(at : Int, unplaced : Bool) -> Unit {
