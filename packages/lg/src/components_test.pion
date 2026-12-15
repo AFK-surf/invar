@@ -768,7 +768,7 @@ test "lg_audit_glass_negative_detects_nested_glass" {
   t.run_shown(springs_out)
   debug_assert(count_liquid_glass(t) == 2, "nested fixture emits 2 liquid glass passes")
   let faults = audit_glass(t, label="negative_nested_glass")
-  debug_assert(faults.length() > 0, "audit_glass must detect nested Glass::liquid rectangles")
+  debug_assert(faults.length() == 1 && faults[0].contains("overlapping/nested Glass::liquid"), "nested static glass must fail the overlap check")
   t.dispose()
 }
 
@@ -2196,4 +2196,57 @@ test "lg_sheet_ios27_compact_root_hides_close_and_stepped_shows_back_and_close" 
   assert_no_nested_glass(tf_wide, label="sheet-wide-footer")
   tf_wide.dispose()
   set_dark(None)
+}
+
+test "lg_audit_glass permits a pressed slider inside static glass without double counting" {
+  ui::set_glass_solid(None)
+  let drag = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+  let t = lg_case(fn(page : view::View) -> Unit {
+    let _ = page.box(fn(panel : view::View) -> Unit {
+      panel
+      .width(view::Live::Is(Some(240.0)))
+      .height(view::Live::Is(Some(100.0)))
+      .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+      .glass(view::Live::Is(Some(lg_panel_glass(false))))
+      let _ = liquid_slider_node(panel, fn() { 50.0 }, fn(_) { () }, fn() { "Volume" }, drag=drag)
+    })
+  })
+  drag.press()
+  t.run_shown(springs_out)
+  let roles = t.drawn_glass_droplet_roles()
+  debug_assert(count_liquid_glass(t) == 2 && roles[0] == 0 && roles[1] == 1, "panel and pressed slider both count")
+  let gs = t.drawn_glass()
+  let a = gs[0]
+  let b = gs[1]
+  debug_assert(b.0 >= a.0 && b.1 >= a.1 && b.0 + b.2 <= a.0 + a.2 && b.1 + b.3 <= a.1 + a.3, "slider droplet must be inside the panel")
+  let limit = a.2 * a.3 / (t.width() * t.height())
+  debug_assert(audit_glass(t, max_glass_coverage=limit).length() == 0, "only the panel contributes to coverage")
+  assert_no_nested_glass(t, max_glass_coverage=limit)
+  let faults = audit_glass(t, max_glass_coverage=limit * 0.9)
+  debug_assert(faults.length() == 1 && faults[0].contains("total glass coverage"), "static coverage must still be enforced")
+  t.dispose()
+}
+
+test "lg_audit_glass rejects overlapping droplets even with different roles and ignores their size" {
+  ui::set_glass_solid(None)
+  let t = lg_case(fn(page : view::View) -> Unit {
+    let _ = page.box(fn(outer : view::View) -> Unit {
+      outer
+      .width(view::Live::Is(Some(600.0)))
+      .height(view::Live::Is(Some(400.0)))
+      .glass(view::Live::Is(Some(lg_clear_lens_glass(1.0, droplet_role=2))))
+      let _ = outer.box(fn(inner : view::View) -> Unit {
+        let _ = inner
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .glass(view::Live::Is(Some(lg_clear_lens_glass(1.0, droplet_role=3))))
+      })
+    })
+  })
+  t.run_shown(springs_out)
+  let roles = t.drawn_glass_droplet_roles()
+  debug_assert(roles.length() == 2 && roles[0] == 2 && roles[1] == 3, "expected two different droplets")
+  let faults = audit_glass(t)
+  debug_assert(faults.length() == 1 && faults[0].contains("overlapping/nested Glass::liquid"), "only overlap must fail")
+  t.dispose()
 }

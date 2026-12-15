@@ -222,7 +222,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 六、审计门禁（Audit Gates）
 
 ### `lg::assert_apple_ui`、`lg::apple_audit_policy`、`lg::audit_glass`、`lg::assert_no_nested_glass` & `lg::count_liquid_glass`
-- **`lg::audit_glass(t, label~="scene", max_glass_coverage~=0.45, allow_large_overlay~=false)`**：同时检测 Law 2 玻璃重叠/嵌套、Law 1 内容层滥用液态玻璃（总面积 > 45% 或单块 > 65%w × 55%h）与 `t.unasked_faults()`。
+- **`lg::audit_glass(t, label~="scene", max_glass_coverage~=0.45, allow_large_overlay~=false)`**：同时检测 Law 2 静态玻璃之间或瞬态液滴之间的重叠/嵌套、Law 1 内容层滥用静态液态玻璃（总面积 > 45% 或单块 > 65%w × 55%h）与 `t.unasked_faults()`。按压或拖拽时，液滴可与静态玻璃重叠，仍计入 `count_liquid_glass`。
 - **`lg::assert_apple_ui(t, label~="scene", max_glass_coverage~=0.45, allow_large_overlay~=false)`**：一站式校验 `assert_no_nested_glass` + `t.assert_scrollable()` + `t.assert_audit_with(lg::apple_audit_policy())`。`lg::apple_audit_policy()` = 风格无关的 `ui::AuditPolicy::default()`（即 `t.assert_ui_craft()`）+ 同心圆角（`with_concentric_corners()`，`t.corner_faults()`）：同心圆角是苹果风格的设计语言规则，只由 `lg` 门禁打开，其它风格库跑 `t.assert_ui_craft()` 或自己的 `ui::AuditPolicy`。`t.assert_ui_craft()` 含圆角径向净空门禁 `t.corner_clearance_faults()`：容器 `radius >= 14pt` 时，文字与内嵌直角子盒距圆角弧须保留 `>= 4pt` 净空；对自带 `padding` 的插槽如 `liquid_sheet_node`/`liquid_drawer_node` 的 `body(b)`，文字应放进子盒 `b.box(fn(t) { t.words(...) })`，因 `View::words` 直接挂在容器节点自身时不计入该节点自身 `padding`。
 ```pion
 lg::assert_apple_ui(t, label="main_screen")

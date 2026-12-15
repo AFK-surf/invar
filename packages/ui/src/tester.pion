@@ -3337,6 +3337,24 @@ pub fn Tester::drawn_glass_contained(self : Tester) -> Array[Bool] {
 }
 
 ///|
+/// One role per entry in drawn_glass() order. Frosted and static liquid glass return zero.
+/// Ctx::glass_inst packs a droplet as -(16 * role + zoom delta), with the delta in [0, 2].
+pub fn Tester::drawn_glass_droplet_roles(self : Tester) -> Array[Int] {
+  self.reads_own()
+  let c = g()
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    let kind = c.inst[b + 5].to_int()
+    if kind == 5 || kind == 6 {
+      let slot = c.inst[b + 7]
+      out.push(if kind == 6 && slot <= -16.0f { ((-slot).to_double() / 16.0).floor().to_int() } else { 0 })
+    }
+  }
+  out
+}
+
+///|
 /// The notches cut into the last frame's rectangles and frosted glass (Ctx::box `notch_r`): (kind (0 a rectangle, 5
 /// glass), its top, its circle's middle below the top, its radius, its fillets').
 pub fn Tester::drawn_notches(self : Tester) -> Array[(Int, Double, Double, Double, Double)] {
