@@ -1314,6 +1314,22 @@ jobs:
           Write-Host "WIN_UPDATER_E2E_CHAIN_B_OK (rolled back to 101, quarantined 102, reopened 101, user file preserved)"
           exit 0
 
+      - name: Trim Windows Pion CAS
+        id: trim-cas
+        shell: pwsh
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_USED_SINCE: ${{ env.JOB_START_EPOCH }}
+          PION_CAS_TRIM_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
+          PION_CAS_TRIM_MAX_MB: 512
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
+          PIONC: ${{ github.workspace }}\.pion\out\pionc_win_s3.exe
+          PION_CACHE_DIR: ${{ runner.temp }}\pion-cas
+        run: python scripts/ci-trim-cas.py
+
       - name: Check CAS save budget
         # The save below is optional: a slow upload (88s on #49534955017) must not run a job whose tests all passed
         # into the 180s cap. Save only with at least 65s left before the 170s mark (the save may take its full 60s).
@@ -1331,7 +1347,7 @@ jobs:
 
       - name: Save Windows Pion CAS cache
         id: embed-cas-save
-        if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' && steps.embed-cas-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' && steps.embed-cas-budget.outputs.ok == 'true' && steps.trim-cas.outputs.ok == 'true'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

@@ -13,6 +13,7 @@ permissions:
   contents: read
 
 env:
+  CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
   PION_SHA: 7f48b0a8e9f928e2113240dda13ac2cf67b6d0f1
 
 jobs:
@@ -659,13 +660,15 @@ jobs:
           exec 3>&-
           exit "$FAIL"
 
-      - name: Trim pion CAS (pionc LRU)
-        # Before the cstub and CAS saves, so both archive the trimmed CAS. Runs on every ref (about a second) so the
-        # trim is exercised and its per-kind report shows on PRs too. 800 MB: pionc evicts down to 80% (640 MB) and
-        # final binaries down to 24% (192 MB), which still holds the ~190 MB of test binaries one run links.
+      - name: Trim pion CAS
+        id: trim-cas
         timeout-minutes: 1
         continue-on-error: true
         env:
+          PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_USED_SINCE: ${{ env.JOB_START_EPOCH }}
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-trim-cas.py
 
@@ -720,7 +723,7 @@ jobs:
 
       - name: Save pion CAS cache
         id: cas-save
-        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' && steps.trim-cas.outputs.ok == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -751,9 +754,18 @@ jobs:
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
         if: ${{ cancelled() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
+          PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
+        timeout-minutes: 1
+        continue-on-error: true
         if: ${{ cancelled() && github.ref == 'refs/heads/main' && steps.partial-cas-prep.outputs.has_cas == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -1245,16 +1257,21 @@ jobs:
               tail -n 40 "$RUNNER_TEMP/seed.err" || true
             fi
           fi
-          # Stops whatever still runs and removes staging leftovers; sets has_cas when there is something to save.
-          python3 scripts/ci-prepare-partial-cas.py
+          # Stops whatever still runs and removes staging leftovers; sets ready when there is something to save.
+          python3 scripts/ci-prepare-partial-cas.py --prepare-seed
           echo "kind=$KIND" >> "$GITHUB_OUTPUT"
           echo "seed-tests ${SECONDS}s kind=$KIND" >> "$RUNNER_TEMP/timings.txt"
 
-      - name: Trim pion CAS (pionc LRU)
-        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+      - name: Trim pion CAS
+        id: trim-cas
+        if: steps.seed.outputs.ready == 'true'
         timeout-minutes: 1
         continue-on-error: true
         env:
+          PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_USED_SINCE: ${{ steps.seed.outputs.kind == 'full' && env.JOB_START_EPOCH || '' }}
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-trim-cas.py
 
@@ -1262,7 +1279,7 @@ jobs:
         id: cas-save-budget
         # The run above stops by 130s; this is for what else can run late (a cache download that stalls): past 155s a
         # ~11s save, with a stall of its own, could meet the 180s cap.
-        if: ${{ github.ref == 'refs/heads/main' && steps.seed.outputs.has_cas == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.seed.outputs.ready == 'true' }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$ELAPSED" -le 155 ]; then
@@ -1274,7 +1291,7 @@ jobs:
 
       - name: Save pion CAS cache
         id: cas-save
-        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' && steps.trim-cas.outputs.ok == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1970,6 +1987,7 @@ jobs:
             (
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-e2e ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-e2e (${SECONDS}s, rc=$rc)"' EXIT
+              python3 -B scripts/test-ci-trim-cas.py
               INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
               INVAR_CLI_WAIT_AUDIT_FILE="$CI_JSON_DIR/audit.ready" \
               INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
@@ -2109,16 +2127,16 @@ jobs:
           path: ${{ runner.temp }}/ccache
           key: ${{ steps.pion-env.outputs.ccache_key }}
 
-      - name: Trim pion CAS (pionc LRU)
-        # Before the cstub and CAS saves, so both archive the trimmed CAS. Runs on every ref (about a second) so the
-        # trim is exercised and its per-kind report shows on PRs too. 800 MB: pionc evicts down to 80% (640 MB) and
-        # final binaries down to 24% (192 MB), which still holds the ~190 MB of test binaries one run links.
+      - name: Trim pion CAS
+        id: trim-cas
         timeout-minutes: 1
         continue-on-error: true
         env:
-          PION_CAS_TRIM_MAX_MB: 800
-          # This job builds no wasm32 (linux-web-android does): drop the wasm32 SSA an older run left in its CAS.
           PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_USED_SINCE: ${{ env.JOB_START_EPOCH }}
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
+          PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-trim-cas.py
 
       - name: Save pion cstub cache
@@ -2176,7 +2194,7 @@ jobs:
 
       - name: Save pion CAS cache
         id: cas-save
-        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' && steps.trim-cas.outputs.ok == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -2214,9 +2232,18 @@ jobs:
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
         if: ${{ cancelled() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
+          PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
+        timeout-minutes: 1
+        continue-on-error: true
         if: ${{ cancelled() && github.ref == 'refs/heads/main' && steps.partial-cas-prep.outputs.has_cas == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -2546,11 +2573,13 @@ jobs:
           exec 3>&-
           exit "$FAIL"
 
-      - name: Trim pion CAS (pionc LRU)
-        # One run's wasm32 SSA, wasm binaries and the website's native test binaries come to about 180-250 MB.
+      - name: Trim pion CAS
+        id: trim-cas
         timeout-minutes: 1
         continue-on-error: true
         env:
+          PION_CAS_TRIM_USED_SINCE: ${{ env.JOB_START_EPOCH }}
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 400
         run: python3 scripts/ci-trim-cas.py
 
@@ -2569,7 +2598,7 @@ jobs:
 
       - name: Save pion CAS cache
         id: cas-save
-        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' && steps.trim-cas.outputs.ok == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

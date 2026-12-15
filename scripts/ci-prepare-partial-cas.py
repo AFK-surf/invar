@@ -6,7 +6,7 @@ before actions/cache/save archives a partial Pion CAS on job cancellation.
 from __future__ import annotations
 
 import os
-import shutil
+import runpy
 import signal
 import subprocess
 import sys
@@ -146,34 +146,6 @@ def load_seed_pids(pid_file: Path) -> set[int]:
     return seeds
 
 
-def clean_ephemeral_cas(cas_dir: Path) -> int:
-    removed = 0
-    for name in ("ssa_tmp", "ws_stage", "pins"):
-        sub = cas_dir / name
-        if sub.exists():
-            shutil.rmtree(sub, ignore_errors=True)
-            removed += 1
-
-    for root, dirs, files in os.walk(cas_dir, topdown=True):
-        root_path = Path(root)
-        keep_dirs: list[str] = []
-        for d in dirs:
-            if d.startswith(".pion_ld.") or d.startswith(".pion_ws.") or ".tmp." in d:
-                shutil.rmtree(root_path / d, ignore_errors=True)
-                removed += 1
-            else:
-                keep_dirs.append(d)
-        dirs[:] = keep_dirs
-        for f in files:
-            if ".tmp." in f or ".ssa." in f or f.startswith(".pion_ld.") or f.startswith(".pion_ws."):
-                try:
-                    (root_path / f).unlink()
-                    removed += 1
-                except OSError:
-                    pass
-    return removed
-
-
 def count_cas_artifacts(cas_dir: Path) -> tuple[int, int]:
     count = 0
     total_bytes = 0
@@ -193,18 +165,18 @@ def count_cas_artifacts(cas_dir: Path) -> tuple[int, int]:
     return (count, total_bytes)
 
 
-def main() -> int:
+def prepare(*, seed: bool) -> bool:
     runner_temp = os.environ.get("RUNNER_TEMP", "")
     cas_raw = os.environ.get("PION_CACHE_DIR", "") or (
         os.path.join(runner_temp, "pion-cas") if runner_temp else ""
     )
     if not cas_raw:
         print("partial-cas: PION_CACHE_DIR not set; skipping")
-        return 0
+        return False
     cas_dir = Path(cas_raw)
     if not cas_dir.is_dir():
         print(f"partial-cas: {cas_dir} does not exist; skipping")
-        return 0
+        return False
 
     pid_file = Path(runner_temp) / "ci-bg.pids" if runner_temp else Path("")
     seed_pids = load_seed_pids(pid_file) if runner_temp else set()
@@ -216,7 +188,12 @@ def main() -> int:
             markers.append(val)
 
     stopped, remaining = stop_processes(seed_pids, markers)
-    removed = clean_ephemeral_cas(cas_dir)
+    helpers = runpy.run_path(str(Path(__file__).with_name("ci-trim-cas.py")))
+    removed = helpers["clean_ephemeral_cas"](cas_dir)
+    # The seed job runs its own trim step once it knows whether the build finished.
+    packed = False
+    if remaining == 0 and not seed:
+        packed = helpers["pack_ci"](cas_dir, partial=True)
     artifact_count, total_bytes = count_cas_artifacts(cas_dir)
 
     mb = total_bytes / (1024.0 * 1024.0)
@@ -225,11 +202,20 @@ def main() -> int:
         f"cleaned={removed} artifacts={artifact_count} size={mb:.1f}MB"
     )
 
-    if remaining == 0 and artifact_count > 0:
-        gh_out = os.environ.get("GITHUB_OUTPUT", "")
-        if gh_out:
-            with open(gh_out, "a", encoding="utf-8") as fp:
-                fp.write("has_cas=true\n")
+    return remaining == 0 and (seed or packed) and artifact_count > 0
+
+
+def main() -> int:
+    seed = sys.argv[1:] == ["--prepare-seed"]
+    try:
+        ready = prepare(seed=seed)
+    except OSError as exc:
+        print(f"partial-cas: {exc}")
+        ready = False
+    if os.getenv("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fp:
+            key = "ready" if seed else "has_cas"
+            print(f"{key}={str(ready).lower()}", file=fp)
     return 0
 
 

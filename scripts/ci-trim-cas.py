@@ -1,36 +1,44 @@
 #!/usr/bin/env python3
-"""Shrink the Pion CAS with pionc's own LRU before actions/cache/save archives it.
-
-Each main run restores the newest CAS under the cache prefix (usually the previous commit's) and saves it again
-with whatever this run added. With the in-run cap at 1024 MB nothing is ever evicted, so artifacts of old sources
-pile up (macOS: 169 MB compressed cold, 263 MB / 991 MB on disk after a day of main pushes, a 22 s save that pushed
-job 148865905448 past the 180 s cap).
-
-This removes stage leftovers (`pins/`, `ssa_tmp/`, `ws_stage/`, `*.tmp.*`), then runs `pionc cache prune --json`
-with `PION_CACHE_MAX_MB=$PION_CAS_TRIM_MAX_MB`: pionc takes `index.tsv.lock` and evicts the least recently used
-entries (oldest `last_access_ms` first) down to 80% of that cap, and final binaries down to 24% of it. Nothing is
-dropped by a fixed age, so artifacts of unchanged packages that this run only reached through a `testmeta` hit
-stay as long as older entries are left to evict. The git checkout budget is kept at the in-run value.
-"""
+"""Pack the Pion CAS once and gate uploads on the compiler report."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 
-def load_partial_helpers():
-    path = Path(__file__).with_name("ci-prepare-partial-cas.py")
-    spec = importlib.util.spec_from_file_location("ci_prepare_partial_cas", path)
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
-    return mod
+def clean_ephemeral_cas(cas_dir: Path) -> int:
+    removed = 0
+    for name in ("ssa_tmp", "ws_stage", "pins"):
+        sub = cas_dir / name
+        if sub.exists():
+            shutil.rmtree(sub, ignore_errors=True)
+            removed += 1
+
+    for root, dirs, files in os.walk(cas_dir, topdown=True):
+        root_path = Path(root)
+        keep_dirs: list[str] = []
+        for d in dirs:
+            if d.startswith(".pion_ld.") or d.startswith(".pion_ws.") or ".tmp." in d:
+                shutil.rmtree(root_path / d, ignore_errors=True)
+                removed += 1
+            else:
+                keep_dirs.append(d)
+        dirs[:] = keep_dirs
+        for f in files:
+            if ".tmp." in f or ".ssa." in f or f.startswith(".pion_ld.") or f.startswith(".pion_ws."):
+                try:
+                    (root_path / f).unlink()
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
 
 
 def dir_bytes(root: Path) -> int:
@@ -70,69 +78,113 @@ def mb(n: int) -> str:
     return f"{n / (1024.0 * 1024.0):.1f} MB"
 
 
-def main() -> int:
+def check_evictions(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key == "failed_evictions" and (type(child) is not int or child != 0):
+                raise ValueError(f"failed_evictions={child!r}")
+            check_evictions(child)
+    elif isinstance(value, list):
+        for child in value:
+            check_evictions(child)
+
+
+def pack_ci(cas_dir: Path, *, partial: bool) -> bool:
+    try:
+        if not (cas_dir / "index.tsv").is_file():
+            raise ValueError("missing index.tsv")
+        pionc = os.environ.get("PIONC")
+        if not pionc:
+            raise ValueError("missing PIONC")
+        args = [pionc, "cache", "pack-ci", "--json"]
+        for kind in ("SSA", "BIN", "TESTBIN"):
+            if os.getenv("PION_CAS_TRIM_DROP_" + kind) == "1":
+                args.append("--drop-" + kind.lower())
+        epoch = os.getenv("PION_CAS_TRIM_USED_SINCE")
+        if epoch and not partial:
+            if not re.fullmatch("[0-9]+", epoch) or not 1_700_000_000 < int(epoch) <= (2**63 - 1) // 1000:
+                raise ValueError(f"invalid used-since epoch {epoch!r}")
+            args.extend(["--used-since", epoch])
+        locks = os.getenv("PION_CAS_TRIM_LOCKS")
+        if locks:
+            for path in locks.split(","):
+                if not Path(path).is_file():
+                    raise ValueError(f"missing lockfile {path!r}")
+            args.extend(["--locks", locks])
+        cap = os.getenv("PION_CAS_TRIM_MAX_MB", "800" if partial else "")
+        if cap:
+            if not re.fullmatch("[0-9]+", cap) or not 0 < int(cap) <= (2**63 - 1) // 1048576:
+                raise ValueError(f"invalid max-mb {cap!r}")
+            args.extend(["--max-mb", cap])
+        git_dir = os.getenv("PION_CAS_TRIM_GIT_DIR")
+        if git_dir:
+            args.extend(["--git-dir", git_dir])
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=45,
+                              env=dict(os.environ, PION_CACHE_DIR=str(cas_dir)))
+        if proc.returncode:
+            raise ValueError(f"exit {proc.returncode}: {(proc.stdout + proc.stderr)[-400:]}")
+        report = json.loads(proc.stdout)
+        if not isinstance(report, dict) or report.get("ok") is not True:
+            raise ValueError(f"pack-ci did not report success: {proc.stdout[-400:]}")
+        check_evictions(report)
+        if type(report.get("after_bytes")) is not int or report["after_bytes"] <= 0:
+            raise ValueError("missing or empty after_bytes")
+        metrics = {k: report.get(k) for k in ("working_set", "removed_files", "removed_bytes", "after_bytes")}
+        message = "pack-ci " + json.dumps(metrics)
+        ok = True
+    except (ValueError, OSError, subprocess.TimeoutExpired, RecursionError) as exc:
+        message = f"pack-ci failed: {exc}"
+        ok = False
+    print(f"trim-cas: {message}")
+    if ok and os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fp:
+            print(f"Pion CAS `{message}`\n", file=fp)
+    return ok
+
+
+def trim() -> bool:
     t0 = time.monotonic()
-    cas_raw = os.environ.get("PION_CACHE_DIR", "")
+    cas_raw = os.getenv("PION_CACHE_DIR")
     if not cas_raw or not Path(cas_raw).is_dir():
-        print("trim-cas: PION_CACHE_DIR missing; skipping")
-        return 0
+        print("trim-cas: missing PION_CACHE_DIR")
+        return False
     cas_dir = Path(cas_raw)
     index_path = cas_dir / "index.tsv"
     before_disk = dir_bytes(cas_dir)
     before = index_stats(index_path)
-
-    removed_stage = load_partial_helpers().clean_ephemeral_cas(cas_dir)
-
-    pionc = os.environ.get("PIONC", "")
-    cap_mb = os.environ.get("PION_CAS_TRIM_MAX_MB", "")
-    # A job that builds no wasm32 drops `ssa/` (wasm32's CAS artefacts, which native builds never write), so the
-    # ones an older run of it left are not restored and saved again every run.
-    drop_ssa = "skipped"
-    if os.environ.get("PION_CAS_TRIM_DROP_SSA") == "1" and pionc and index_path.is_file():
-        ssa_before = dir_bytes(cas_dir / "ssa")
-        p = subprocess.run([pionc, "cache", "pack-ci", "--drop-ssa", "--json"], capture_output=True, text=True,
-                           timeout=45, env=dict(os.environ))
-        drop_ssa = f"rc={p.returncode} ssa/ {mb(ssa_before)} -> {mb(dir_bytes(cas_dir / 'ssa'))}"
-        if p.returncode != 0:
-            drop_ssa += f" {(p.stdout + p.stderr).strip()[-300:]}"
-    prune = "skipped"
-    if not index_path.is_file():
-        prune = "skipped (no index.tsv)"
-    elif not pionc or not cap_mb.isdigit():
-        prune = "skipped (PIONC or PION_CAS_TRIM_MAX_MB not set)"
-    else:
-        env = dict(os.environ)
-        env["PION_CACHE_MAX_MB"] = cap_mb
-        env.pop("PION_CACHE_MAX_KB", None)
-        env.setdefault("PION_GIT_CACHE_MAX_MB", os.environ.get("PION_CACHE_MAX_MB", "1024"))
-        p = subprocess.run([pionc, "cache", "prune", "--json"], capture_output=True, text=True, timeout=45, env=env)
-        try:
-            d = json.loads(p.stdout.strip().splitlines()[-1])
-            prune = (
-                f"rc={p.returncode} cap={cap_mb} MB evicted={d.get('evicted')} "
-                f"failed_evictions={d.get('failed_evictions')} indexed {mb(d.get('before_bytes', 0))} -> "
-                f"{mb(d.get('after_bytes', 0))}, orphans_removed={d.get('orphans_removed')} "
-                f"({mb(d.get('orphan_bytes_removed', 0))}), git_evicted={d.get('git_evicted')}"
-            )
-        except (ValueError, IndexError):
-            prune = f"rc={p.returncode} {(p.stdout + p.stderr).strip()[-400:]}"
-
+    removed_stage = clean_ephemeral_cas(cas_dir)
+    ok = pack_ci(cas_dir, partial=False)
     after_disk = dir_bytes(cas_dir)
     after = index_stats(index_path)
-    print(f"trim-cas: on disk {mb(before_disk)} -> {mb(after_disk)} (-{mb(before_disk - after_disk)}), "
-          f"stage leftovers removed={removed_stage}, {time.monotonic() - t0:.1f}s")
-    print(f"trim-cas: drop ssa {drop_ssa}")
-    print(f"trim-cas: cache prune {prune}")
-    print(f"{'kind':<14}{'rows before':>12}{'before':>12}{'rows after':>12}{'after':>12}")
+    indexed_before = sum(row[1] for row in before.values())
+    indexed_after = sum(row[1] for row in after.values())
+    lines = [
+        f"trim-cas: on disk {mb(before_disk)} -> {mb(after_disk)}, "
+        f"indexed {mb(indexed_before)} -> {mb(indexed_after)}, "
+        f"stage leftovers removed={removed_stage}, {time.monotonic() - t0:.1f}s",
+        f"{'kind':<14}{'rows before':>12}{'before':>12}{'rows after':>12}{'after':>12}",
+    ]
     for kind in sorted(set(before) | set(after)):
         b = before.get(kind, [0, 0])
         a = after.get(kind, [0, 0])
-        print(f"{kind:<14}{b[0]:>12}{mb(b[1]):>12}{a[0]:>12}{mb(a[1]):>12}")
-    summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as fp:
-            fp.write(f"Pion CAS trim: on disk {mb(before_disk)} -> {mb(after_disk)}; {prune}\n")
-    return 0
+        lines.append(f"{kind:<14}{b[0]:>12}{mb(b[1]):>12}{a[0]:>12}{mb(a[1]):>12}")
+    print(*lines, sep="\n")
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fp:
+            print("```", *lines, "```", sep="\n", file=fp)
+    return ok
+
+
+def main() -> int:
+    try:
+        ok = trim()
+    except OSError as exc:
+        print(f"trim-cas: {exc}")
+        ok = False
+    if os.getenv("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fp:
+            print(f"ok={str(ok).lower()}", file=fp)
+    return int(not ok and os.getenv("PION_CAS_TRIM_REQUIRED") == "1")
 
 
 if __name__ == "__main__":
