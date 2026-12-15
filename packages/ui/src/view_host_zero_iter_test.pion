@@ -1,0 +1,89 @@
+import "text"
+import "view"
+
+test "host hit intervals are half open and the first matching focus stop wins" {
+  let t = Tester::new(fn(_) {}, platform=0)
+  t.frame()
+  let c = t.ctx()
+  let a = view::NodeId::{ at: 1, gen: 7 }
+  let b = view::NodeId::{ at: 2, gen: 7 }
+  let hit = OldHits::{ id: a, from: 0, to: 2, scrolls_from: 0, scrolls_to: 0, bars_from: 0, bars_to: 1, x: 0.0, y: 0.0 }
+  old_hits.push(hit)
+  old_hits.push(OldHits::{ ..hit, id: b, from: 1, to: 3 })
+  layer_hits.push((0, 2, 5))
+  layer_hits.push((1, 3, 9))
+  if old_hit_owner(1) != Some(a) || old_hit_owner(2) != Some(b) { panic("hit owner") }
+  if old_hit_stack(1) != 5 || old_hit_stack(2) != 9 || old_hit_stack(3) != -1 { panic("layer boundary") }
+  let bar = BarAt::{ id: 31, foot: false, x0: 0.0, y0: 0.0, x1: 4.0, y1: 40.0, top_in: 0.0, foot_in: 0.0, tx: 0.0, ty: 0.0, tw: 4.0, th: 8.0, ratio: 0.2, thumb: 71 }
+  c.bars.push(bar)
+  c.bars.push(BarAt::{ ..bar, id: 32 })
+  guard c.bar_for_thumb(71) is Some(first) && first.id == 31 && c.bar_for_thumb(72) is None else { panic("thumb") }
+  let f = Focusable::{ id: 11, group: 0, layer: 0, keys: 0, on_press: false, island: Some(a) }
+  c.last_focusables.push(Focusable::{ ..f, island: Some(b) })
+  c.focusables.push(f)
+  c.focusables.push(Focusable::{ ..f, island: Some(b) })
+  if c.focusable_island(11) != Some(a) || c.focusable_island(12) is Some(_) { panic("current focus") }
+  c.focusables.clear()
+  if c.focusable_island(11) != Some(b) { panic("previous focus") }
+  old_hits.clear()
+  layer_hits.clear()
+  t.dispose()
+}
+
+test "return layers prefer new stops and modal cancellation follows last frame" {
+  let t = Tester::new(fn(_) {}, platform=0, keys=0)
+  t.frame()
+  let c = t.ctx()
+  let l = Layer::{ id: 41, node: 0, parent: 0, modal: true, trap: false, escape: false, on_escape: None, stays: None, outside: false, inert: false, anchor: 0, anchor_node: None, initial: 0 }
+  c.last_layers.push(l)
+  c.layers.push(Layer::{ ..l, id: 42 })
+  for id in [41, 42] {
+    c.layer_gen.set(id, 1)
+    c.layer_return.set(id, 7)
+  }
+  if c.top_old_return_layer() != 42 || cancel_key(key_of_char('.'), mod_cmd).0 != key_escape { panic("open modal") }
+  c.layers.clear()
+  if c.top_old_return_layer() != 41 { panic("return fallback") }
+  c.last_layers.clear()
+  if c.top_old_return_layer() != 0 || cancel_key(key_of_char('.'), mod_cmd).0 != key_of_char('.') { panic("closed modal") }
+  let tree = view::Tree::new(fn(_) {})
+  let id = tree.root().id()
+  view_layers_focus(tree, [], [(id, None)])
+  view_layers_focus(tree, [], [(id, None)])
+  if layer_focus_open.length() != 1 || layer_focus_open[0].layer != id { panic("duplicate layer") }
+  view_layers_focus(tree, [id], [])
+  if !layer_focus_open.is_empty() { panic("stale layer") }
+  tree.dispose()
+  t.dispose()
+}
+
+test "single line runs only need folding when a break occurs" {
+  if runs_have_break([]) || runs_have_break([text::plain("a"), text::bold("b")]) { panic("single line") }
+  if !runs_have_break([text::plain("a"), text::bold("b\nc")]) { panic("second run") }
+}
+
+test "frame tells preserve first position and last callback and drain once" {
+  let seen : Array[String] = []
+  let retained : Array[Int] = []
+  let t = Tester::new(fn(c) {
+    if seen.is_empty() {
+      c.after_build("a", fn() { seen.push("old") })
+      c.after_build("b", fn() { seen.push("b") })
+      c.after_build_or_scroll("a", fn() { seen.push("a") })
+      c.tell("c", fn() { seen.push("old") })
+      c.tell("c", fn() {
+        seen.push("c")
+        retained.push(list_fast_tells.length())
+        if !c.tells.is_empty() || !c.told.is_empty() { panic("queues still pending") }
+      })
+    }
+  })
+  // The tester builds during construction and can settle another frame before returning.
+  if seen.join("") != "abc" { panic("frame order") }
+  if retained.length() != 1 || retained[0] != 1 { panic("list callback not retained during dispatch") }
+  t.frame()
+  if seen.join("") != "abc" { panic("callbacks repeated") }
+  if !list_fast_tells.is_empty() { panic("list callback survived empty build") }
+  if !t.ctx().tells.is_empty() || !t.ctx().told.is_empty() { panic("empty frame") }
+  t.dispose()
+}

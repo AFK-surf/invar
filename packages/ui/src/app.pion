@@ -751,7 +751,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // clock still while any is (mac_app.m, MBView, web/host.js), so its picture does not hang on how fast the machine is
   if outside_told.v {
     let rt = runtime()
-    let what = collections::arr_map(rt.awaited(), fn(a) { a.0 }).join(", ")
+    let names : Array[String] = []
+    for a in rt.awaited() { names.push(a.0) }
+    let what = names.join(", ")
     hostapi::frame_awaiting(rt.awaiting(), what)
   }
   afters_passes = frame_afters_run_passes(afters_passes)
@@ -1065,12 +1067,21 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   if c.tells.is_empty() && c.told.is_empty() {
     looks_told(empty_looks_tells, empty_looks_tells)
   } else {
-    list_fast_tells.extend(tells_once(collections::arr_filter(c.tells, fn(t) { tells_follow_lists.contains(t.0) })))
-    let tell_ids = collections::arr_map(c.tells, fn(t) { t.0 })
-    let tells = tells_once(c.tells)
-    c.tells.clear()
-    // (what is told changes what the next frame builds, though nothing came from outside: built again, frame_watch.pion)
-    looks_told(tell_ids, collections::arr_map(c.told, fn(t) { t.0 }))
+    let tell_ids : Array[Int] = if c.tells.is_empty() { empty_looks_tells } else { [] }
+    let tells : Array[() -> Unit] = if c.tells.is_empty() { [] } else {
+      let following : Array[(Int, () -> Unit)] = []
+      for t in c.tells {
+        tell_ids.push(t.0)
+        if tells_follow_lists.contains(t.0) { following.push(t) }
+      }
+      if !following.is_empty() { list_fast_tells.extend(tells_once(following)) }
+      let once = tells_once(c.tells)
+      c.tells.clear()
+      once
+    }
+    let told_ids : Array[Int] = if c.told.is_empty() { empty_looks_tells } else { [] }
+    for t in c.told { told_ids.push(t.0) }
+    looks_told(tell_ids, told_ids)
     // what any of its builds said to tell, once each (Ctx::tell)
     let told = c.told.copy()
     c.told.clear()
@@ -3206,11 +3217,11 @@ fn cancel_key(code : Int, mods : Int) -> (Int, Int) {
     Some(t) => t.modal_top() is Some(_)
     Option::None => false
   }
-  if tree_modal || collections::arr_iter(g().last_layers).any(fn(l) { l.modal }) {
-    (key_escape, 0)
-  } else {
-    (code, mods)
+  if tree_modal { return (key_escape, 0) }
+  for l in g().last_layers {
+    if l.modal { return (key_escape, 0) }
   }
+  (code, mods)
 }
 
 ///|
@@ -4180,12 +4191,15 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
   if probe_channels.length() > 0 {
     say("messages (bytes/count, by channel):" + probe_top(probe_channels, 6, "B", sep=" | "))
   }
-  { let iter_2 = collections::ordered_map_iter_lazy(probe_also); while true { match (iter_2.next)() { Some((name, f)) => {
-    let line = signals::untracked(fn() { f(span) })
-    if line != "" {
-      say(name + ": " + line)
+  if !probe_also.is_empty() {
+    for name in probe_also.keys() {
+      guard probe_also.get(name) is Some(f) else { continue }
+      let line = signals::untracked(fn() { f(span) })
+      if line != "" {
+        say(name + ": " + line)
+      }
     }
-  }, None => break } } }
+  }
 }
 
 ///|
