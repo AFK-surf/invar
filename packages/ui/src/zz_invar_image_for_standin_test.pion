@@ -1,0 +1,237 @@
+// View::image_for with a stand-in (View::image's second source) while the node flies at a changing scale (a shared
+// element opening and closing): the picture is judged ready, and decoded, for the room it is said to be for, never for
+// the size it happens to be drawn at this frame; what stands in for it is decoded for where it is drawn, never for that
+// room; one not seen (faded out) asks for that same room.
+
+import "signals"
+import "view"
+
+///|
+fn ifs_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("zz_invar_image_for_standin_test: " + msg)
+  }
+}
+
+///|
+/// The sizes `src` was asked of the host at, in order.
+fn ifs_loads(t : Tester, src : String) -> Array[Int] {
+  let out : Array[Int] = []
+  for l in t.image_loads() {
+    if l.0 == src {
+      out.push(l.1)
+    }
+  }
+  out
+}
+
+///|
+fn ifs_show(a : Array[Int]) -> String {
+  let mut s = "["
+  for i in 0..<a.length() {
+    if i > 0 {
+      s = s + ", "
+    }
+    s = s + a[i].to_string()
+  }
+  s + "]"
+}
+
+///|
+let ifs_src : String = "photo/ifs-hero.jpg"
+
+///|
+let ifs_thumb : String = "photo/ifs-hero-thumb.jpg"
+
+///|
+/// The flight's scales, opening past its resting size and closing: 0.25 -> 0.5 -> 1.0 -> 1.6 -> 2.25 and back.
+let ifs_flight : Array[Double] = [0.25, 0.5, 1.0, 1.6, 2.25, 1.6, 1.0, 0.5, 0.25]
+
+///|
+/// A Tester whose tree is a 200x150 tile showing `src` (stand-in `stand_in`, at most `most` pixels, in `image_in`
+/// where said), judged for 2000x1500 (bucket 2048 at screen scale 1), drawn `s` times as big, as opaque as `alpha`, on
+/// a screen `screen` pixels to the point; decodes finished only when the test says so.
+fn ifs_tester(
+  src : String,
+  stand_in : String,
+  s : signals::Signal[Double],
+  alpha : signals::Signal[Double],
+  most~ : Int = 8192,
+  screen~ : Double = 1.0,
+  image_in~ : Option[((Double, Double, Double, Double), Int64)] = None,
+) -> Tester {
+  Tester::new(
+    fn(_c) { () },
+    tree=fn(root : view::View) {
+      root.box(fn(tile : view::View) {
+        tile
+        .width(200.0)
+        .height(150.0)
+        .alpha(alpha)
+        .scale(s)
+        .image(Some((src, stand_in, most)))
+        .image_in(image_in)
+        .image_for((2000.0, 1500.0))
+        .image_fades(false)
+      })
+    },
+    w=400.0,
+    h=400.0,
+    scale=screen,
+    finish=false,
+    images=[(ifs_src, 4000, 3000), (ifs_thumb, 160, 120)],
+  )
+}
+
+///|
+/// `s` taken through the whole flight, each decode asked for finished before the next scale.
+fn ifs_fly(t : Tester, s : signals::Signal[Double]) -> Unit {
+  for sc in ifs_flight {
+    s.set(sc)
+    t.frame(ms=16.0)
+    t.finish_all()
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+/// `t` let go of; the next Tester::new starts with no decodes kept (tester.pion's reset), which every test's exact
+/// first loads check: a decode kept from an earlier test would leave that load out.
+fn ifs_dispose(t : Tester) -> Unit {
+  t.dispose()
+}
+
+///|
+test "image_for + stand_in: a ready 2048 decode serves the whole flight, no other bucket decoded" {
+  let s = signals::signal(1.0)
+  let alpha = signals::signal(1.0)
+  let t = ifs_tester(ifs_src, ifs_thumb, s, alpha)
+  t.draw()
+  t.finish_all()
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  let warm = ifs_loads(t, ifs_src)
+  ifs_assert(warm.length() == 1 && warm[0] == 2048, "warm-up decodes the picture once at 2048, got \{ifs_show(warm)}")
+  let thumb_warm = ifs_loads(t, ifs_thumb).length()
+  for k in 0..<2 {
+    ifs_fly(t, s)
+    let got = ifs_loads(t, ifs_src)
+    ifs_assert(got.length() == 1, "flight \{k}: the 2048 decode serves every scale, got \{ifs_show(got)}")
+  }
+  let thumb_got = ifs_loads(t, ifs_thumb).length()
+  ifs_assert(thumb_got == thumb_warm, "flight: stand-in decoded again once the picture is ready (\{thumb_warm} -> \{thumb_got})")
+  match image_cache.get(ifs_src) {
+    Some(list) => ifs_assert(list.length() == 1 && list[0].px == 2048, "one 2048 texture kept, got \{list.length()}")
+    Option::None => ifs_assert(false, "the picture's decode let go of")
+  }
+  ifs_dispose(t)
+}
+
+///|
+test "image_for + stand_in: not ready yet, the stand-in is decoded for where it is drawn and the picture once at 2048" {
+  let s = signals::signal(0.25)
+  let alpha = signals::signal(1.0)
+  let t = ifs_tester(ifs_src, ifs_thumb, s, alpha)
+  t.draw()
+  // (opening while the picture decodes: the stand-in shows, the picture asked for once, for its room)
+  for sc in [0.25, 0.5, 1.0] {
+    s.set(sc)
+    t.frame(ms=16.0)
+  }
+  let pending = ifs_loads(t, ifs_src)
+  ifs_assert(pending.length() == 1 && pending[0] == 2048, "picture asked for once at 2048 while it decodes, got \{ifs_show(pending)}")
+  let thumbs = ifs_loads(t, ifs_thumb)
+  ifs_assert(thumbs.length() >= 1, "the stand-in is drawn (asked for) while the picture decodes")
+  for px in thumbs {
+    ifs_assert(px <= 256, "the stand-in is decoded for where it is drawn (<= 200pt), never for the room: \{ifs_show(thumbs)}")
+  }
+  // (the picture ready: shown, and the rest of the flight decodes nothing more of it)
+  t.finish_all()
+  t.frame(ms=16.0)
+  ifs_fly(t, s)
+  let got = ifs_loads(t, ifs_src)
+  ifs_assert(got.length() == 1 && got[0] == 2048, "flight after ready decodes nothing more of the picture, got \{ifs_show(got)}")
+  ifs_dispose(t)
+}
+
+///|
+test "image_for + stand_in: one not seen (faded out) at scale 0.25 asks for its 2048 room, not 512" {
+  let s = signals::signal(0.25)
+  let alpha = signals::signal(0.0)
+  let t = ifs_tester(ifs_src, ifs_thumb, s, alpha)
+  t.draw()
+  t.frame(ms=16.0)
+  let got = ifs_loads(t, ifs_src)
+  ifs_assert(got.length() == 1 && got[0] == 2048, "unseen prefetch asks for the room's bucket 2048, got \{ifs_show(got)}")
+  ifs_assert(ifs_loads(t, ifs_thumb).length() == 0, "nothing of the stand-in asked for while unseen")
+  ifs_dispose(t)
+}
+
+///|
+test "image_for with the same source standing in for itself: decoded once at 2048, shown once ready" {
+  let s = signals::signal(0.25)
+  let alpha = signals::signal(1.0)
+  let t = ifs_tester(ifs_src, ifs_src, s, alpha)
+  t.draw()
+  for sc in [0.5, 1.0] {
+    s.set(sc)
+    t.frame(ms=16.0)
+  }
+  t.finish_all()
+  t.frame(ms=16.0)
+  ifs_fly(t, s)
+  let got = ifs_loads(t, ifs_src)
+  ifs_assert(got.length() == 1 && got[0] == 2048, "self stand-in decodes once at 2048, got \{ifs_show(got)}")
+  match image_cache.get(ifs_src) {
+    Some(list) => ifs_assert(list.length() == 1 && list[0].px == 2048 && list[0].state == 1, "self stand-in: one ready 2048 decode")
+    Option::None => ifs_assert(false, "self stand-in: the picture's decode let go of")
+  }
+  ifs_dispose(t)
+}
+
+///|
+test "image_for with no source of its own: only the stand-in, decoded for where it is drawn, nothing asked for of an empty source" {
+  let s = signals::signal(0.25)
+  let alpha = signals::signal(1.0)
+  let t = ifs_tester("", ifs_thumb, s, alpha)
+  t.draw()
+  t.finish_all()
+  t.frame(ms=16.0)
+  for sc in [0.25, 0.5, 1.0, 0.5, 0.25] {
+    s.set(sc)
+    t.frame(ms=16.0)
+    t.finish_all()
+    t.frame(ms=16.0)
+  }
+  ifs_assert(ifs_loads(t, "").length() == 0, "nothing asked for of an empty source")
+  ifs_assert(ifs_loads(t, ifs_src).length() == 0, "nothing asked for of a source not given")
+  let thumbs = ifs_loads(t, ifs_thumb)
+  ifs_assert(thumbs.length() >= 1, "the stand-in is drawn (asked for)")
+  for px in thumbs {
+    ifs_assert(px <= 256, "the stand-in is decoded for where it is drawn (<= 200pt), never for the room: \{ifs_show(thumbs)}")
+  }
+  ifs_dispose(t)
+}
+
+///|
+test "image_for in an inset (image_in) at most 512 on a 2x screen: one 512 decode serves the whole flight" {
+  let s = signals::signal(0.25)
+  let alpha = signals::signal(1.0)
+  let t = ifs_tester(ifs_src, ifs_thumb, s, alpha, most=512, screen=2.0, image_in=Some(((10.0, 10.0, 180.0, 130.0), 0x202020FFL)))
+  t.draw()
+  t.frame(ms=16.0)
+  let pending = ifs_loads(t, ifs_src)
+  ifs_assert(pending.length() == 1 && pending[0] == 512, "picture asked for once at its 512 cap while it decodes, got \{ifs_show(pending)}")
+  t.finish_all()
+  t.frame(ms=16.0)
+  ifs_fly(t, s)
+  ifs_fly(t, s)
+  let got = ifs_loads(t, ifs_src)
+  ifs_assert(got.length() == 1 && got[0] == 512, "the 512 decode serves every scale up to 2.25x, got \{ifs_show(got)}")
+  match image_cache.get(ifs_src) {
+    Some(list) => ifs_assert(list.length() == 1 && list[0].px == 512 && list[0].state == 1, "one ready 512 texture kept, got \{list.length()}")
+    Option::None => ifs_assert(false, "the picture's decode let go of")
+  }
+  ifs_dispose(t)
+}

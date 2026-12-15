@@ -5496,7 +5496,8 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
   let (fw, fh) = c.image_for
   let judged = fw > 0.0 || fh > 0.0
   let fit = view_image_fit(c)
-  let (rw, rh) = if judged { (fw * s, fh * s) } else { (pw, ph) }
+  // (judged for the room said, whatever it is drawn at now: a flight's every frame asks for the one decode it lands on)
+  let (rw, rh) = if judged { (fw, fh) } else { (pw, ph) }
   let shown = if stand_in == "" {
     src
   } else if src != "" {
@@ -5519,7 +5520,9 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
   // (`s in [0.25, 1.25]`) so animated scaling reuses the crisp resting texture instead of re-rasterizing every frame.
   let lock_vector_layout_px = !judged && stand_in == "" && is_vector_image(shown) &&
     s >= 0.25 && s <= 1.25 && dmax(base_w, base_h) * self.scale <= 256.0
-  let decode_size = if judged && stand_in == "" {
+  // (the picture itself decoded for the room it is judged by, stand-in or not; what stands in for it, for where it is
+  // drawn: a thumbnail is never decoded for the whole room)
+  let decode_size = if judged && shown == src {
     Some((fw, fh))
   } else if lock_vector_layout_px {
     Some((base_w, base_h))
@@ -14572,10 +14575,10 @@ fn Ctx::view_unseen(self : Ctx, c : view::Content, s : Double) -> Unit {
   match c.image {
     // (none in its bones: nothing it would show asked for, View::bones)
     // (none in its bones: nothing it would show asked for, View::bones)
-    Some((src, stand_in, most)) if c.bones == 0L => {
+    Some((src, _, most)) if c.bones == 0L => {
       let (fw, fh) = c.image_for
       let (rw, rh) = if fw > 0.0 || fh > 0.0 {
-        if stand_in == "" { (fw, fh) } else { (fw * s, fh * s) }
+        (fw, fh)
       } else {
         match c.image_in {
           Some(((_, _, iw, ih), _)) => (iw * s, ih * s)
