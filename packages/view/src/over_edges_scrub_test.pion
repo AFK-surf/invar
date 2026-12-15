@@ -17,7 +17,7 @@ test "view: over_edges Share/Pt follows resize, reactive updates, and preserves 
     root.fill() |> ignore
     root.box(fn(v : View) {
       v
-      .over_edges((Some(Edge::Share(0.5)), Some(Edge::Share(0.25)), None, None))
+      .over_edges((Edge::Share(0.5), Edge::Share(0.25), Edge::Auto, Edge::Auto))
       .width(80.0)
       .height(40.0)
       |> ignore
@@ -26,7 +26,7 @@ test "view: over_edges Share/Pt follows resize, reactive updates, and preserves 
     |> ignore
     root.box(fn(v : View) {
       v
-      .over_edges(fn() { (Some(Edge::Share(dyn_x.get())), Some(Edge::Pt(dyn_y.get())), None, None) })
+      .over_edges(fn() { (Edge::Share(dyn_x.get()), Edge::Pt(dyn_y.get()), Edge::Auto, Edge::Auto) })
       .width(60.0)
       .height(30.0)
       |> ignore
@@ -84,7 +84,7 @@ test "view: on_scrub captures pointer, clamps 0..1 outside bounds, and handles z
     root.fill() |> ignore
     root.box(fn(v : View) {
       v
-      .over_edges((Some(Edge::Pt(100.0)), Some(Edge::Pt(50.0)), None, None))
+      .over_edges((Edge::Pt(100.0), Edge::Pt(50.0), Edge::Auto, Edge::Auto))
       .width(200.0)
       .height(100.0)
       .on_scrub(fn(fx : Double, fy : Double, kind : DragIs) {
@@ -96,7 +96,7 @@ test "view: on_scrub captures pointer, clamps 0..1 outside bounds, and handles z
     |> ignore
     root.box(fn(v : View) {
       v
-      .over_edges((Some(Edge::Pt(0.0)), Some(Edge::Pt(0.0)), None, None))
+      .over_edges((Edge::Pt(0.0), Edge::Pt(0.0), Edge::Auto, Edge::Auto))
       .width(0.0)
       .height(0.0)
       .on_scrub(fn(fx : Double, fy : Double, kind : DragIs) {
@@ -144,13 +144,13 @@ test "view: over_edges opposing Share and mixed Pt/Share insets derive size and 
   let tr = Tree::new(fn(root : View) {
     root.fill() |> ignore
     root.box(fn(v : View) {
-      v.over_edges((Some(Edge::Share(0.2)), Some(Edge::Share(0.1)), Some(Edge::Share(0.3)), Some(Edge::Share(0.4))))
+      v.over_edges((Edge::Share(0.2), Edge::Share(0.1), Edge::Share(0.3), Edge::Share(0.4)))
       |> ignore
       share_span_v.v = Some(v)
     })
     |> ignore
     root.box(fn(v : View) {
-      v.over_edges((Some(Edge::Pt(20.0)), Some(Edge::Pt(10.0)), Some(Edge::Share(0.25)), Some(Edge::Share(0.2))))
+      v.over_edges((Edge::Pt(20.0), Edge::Pt(10.0), Edge::Share(0.25), Edge::Share(0.2)))
       |> ignore
       mixed_span_v.v = Some(v)
     })
@@ -201,7 +201,7 @@ test "view: over_edges non-finite Pt/Share falls back to Auto without polluting 
     // Pt(+Inf), Pt(-Inf), Share(+Inf), Share(NaN) fall back to Auto
     root.box(fn(v : View) {
       v
-      .over_edges((Some(Edge::Pt(pos_inf)), Some(Edge::Pt(neg_inf)), Some(Edge::Pt(20.0)), Some(Edge::Pt(10.0))))
+      .over_edges((Edge::Pt(pos_inf), Edge::Pt(neg_inf), Edge::Pt(20.0), Edge::Pt(10.0)))
       .width(40.0)
       .height(30.0)
       |> ignore
@@ -210,7 +210,7 @@ test "view: over_edges non-finite Pt/Share falls back to Auto without polluting 
     |> ignore
     root.box(fn(v : View) {
       v
-      .over_edges((Some(Edge::Share(pos_inf)), Some(Edge::Share(nan_v)), Some(Edge::Pt(15.0)), Some(Edge::Pt(25.0))))
+      .over_edges((Edge::Share(pos_inf), Edge::Share(nan_v), Edge::Pt(15.0), Edge::Pt(25.0)))
       .width(50.0)
       .height(20.0)
       |> ignore
@@ -219,7 +219,7 @@ test "view: over_edges non-finite Pt/Share falls back to Auto without polluting 
     |> ignore
     root.box(fn(v : View) {
       v
-      .over_edges(fn() { (Some(Edge::Share(live_share.get())), Some(Edge::Pt(0.0)), None, None) })
+      .over_edges(fn() { (Edge::Share(live_share.get()), Edge::Pt(0.0), Edge::Auto, Edge::Auto) })
       .width(20.0)
       .height(10.0)
       |> ignore
@@ -245,6 +245,52 @@ test "view: over_edges non-finite Pt/Share falls back to Auto without polluting 
   tr.frame(400.0, 200.0, now=16.0) |> ignore
   let (x2_ok, _, _, _) = nodes[2].rect()
   oes_check((x2_ok - 100.0).abs() < 0.01, "live Share recovers to 100.0 once finite")
+
+  tr.dispose()
+}
+
+test "view: over_edges bottom-right Auto anchoring (fixed and auto-sized) and zero static bindings" {
+  let fixed_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let auto_v : signals::Ref[Option[View]] = signals::ref_new(None)
+
+  let tr = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(v : View) {
+      v
+      .over_edges((Edge::Auto, Edge::Auto, Edge::Pt(12.0), Edge::Pt(12.0)))
+      .width_edge(60.0)
+      .height_edge(30.0)
+      |> ignore
+      fixed_v.v = Some(v)
+    })
+    |> ignore
+    root.box(fn(v : View) {
+      v.over_edges((Edge::Auto, Edge::Auto, Edge::Pt(12.0), Edge::Pt(12.0))) |> ignore
+      v.box(fn(c : View) { c.width_edge(48.0).height_edge(24.0) |> ignore }) |> ignore
+      auto_v.v = Some(v)
+    })
+    |> ignore
+  })
+
+  tr.frame(400.0, 200.0, now=0.0) |> ignore
+  oes_check(tr.bindings_held() == 0, "static over_edges holds 0 bindings (\{tr.bindings_held()})")
+  guard fixed_v.v is Some(fv) && auto_v.v is Some(av) else {
+    oes_check(false, "missing bottom-right views")
+    return
+  }
+
+  // Fixed 60x30 anchored 12pt from right and bottom of 400x200 -> (328, 158, 60, 30)
+  let (fx, fy, fw, fh) = fv.rect()
+  oes_check(
+    (fx - 328.0).abs() < 0.01 && (fy - 158.0).abs() < 0.01 && (fw - 60.0).abs() < 0.01 && (fh - 30.0).abs() < 0.01,
+    "fixed bottom-right at (328, 158, 60, 30), got (\{fx}, \{fy}, \{fw}, \{fh})",
+  )
+  // Auto-sized (child 48x24) anchored 12pt from right and bottom -> (340, 164, 48, 24), NOT stretched from (0,0)
+  let (ax, ay, aw, ah) = av.rect()
+  oes_check(
+    (ax - 340.0).abs() < 0.01 && (ay - 164.0).abs() < 0.01 && (aw - 48.0).abs() < 0.01 && (ah - 24.0).abs() < 0.01,
+    "auto-sized bottom-right at (340, 164, 48, 24), got (\{ax}, \{ay}, \{aw}, \{ah})",
+  )
 
   tr.dispose()
 }

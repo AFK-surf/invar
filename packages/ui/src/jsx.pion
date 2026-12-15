@@ -9,18 +9,23 @@ import "view"
 
 ///|
 /// Core flex container JSX component. Reactive props accept static values, signals, or closures
-/// via `into view::Live[...]` (`width`, `width_share`, `height`, `height_share`, `aspect`, `basis`,
-/// `fills_across`, `lined_up`, `order`, `margin_auto`, `over_edges`, `offset`, `bg`, `gradient`,
-/// `shapes`, `border_color`, `alpha`, `group_alpha`, `blur`, `shown`).
+/// via `into view::Live[...]` (`width`, `height`, `aspect`, `basis`, `fills_across`, `lined_up`,
+/// `order`, `margin_auto`, `over`, `offset`, `bg`, `gradient`, `shapes`, `border_color`, `alpha`,
+/// `group_alpha`, `blur`, `shown`).
+/// `width` / `height` accept `Double` points, `view::Edge::Share(...)`, `view::Edge::Auto`, signals,
+/// or closures returning `view::Edge`.
+/// `over` accepts `view::over_fill()` or `view::over_insets(...)` (recommended for static insets,
+/// supporting leading-dot `.Pt(...)`/`.Share(...)`/`.Auto`), a qualified static `(left, top, right, bottom)`
+/// tuple `(view::Edge::Auto, ...)`, or a reactive closure `over=>{ (.Auto, .Auto, .Pt(12.0), .Pt(12.0)) }`
+/// (which supports leading-dot).
+/// `padding` accepts `(left, top, right, bottom)` (matching `View::padding`) and overrides `pad`/`pad_x`/`pad_y`.
 /// Deprecated compatibility shims `width_by`, `height_by`, `bg_by`, and `shown_by` remain temporarily
 /// and take precedence over their primary `into Live` counterparts when supplied.
 /// Where it stands in what holds it, as View's builders of the same names say: `basis` (View::basis), `fills_across`
 /// (View::fills_across), `lined_up` (View::lined_up), `order` (View::order), `margin_auto` (View::margin_auto).
 /// `fills_across` and `lined_up` both say how it stands across what holds it (one binding, as their
 /// builders share): given both, `lined_up` is set after and says it.
-/// Precedence for shared slots: `over_edges` > `left`/`top`/`right`/`bottom` > `over`/`x`/`y`;
-/// `width_share` > `width_by` > `width`; `height_share` > `height_by` > `height`;
-/// `on_scrub` > `on_drag`.
+/// `on_scrub` takes precedence over `on_drag` when both are supplied.
 pub fn Box(
   parent : view::View,
   row~ : Bool = false,
@@ -32,12 +37,10 @@ pub fn Box(
   moves_window~ : Bool = false,
   wrap~ : Bool = false,
   line_gap~ : Double = 0.0,
-  into width? : view::Live[Option[Double]],
+  into width? : view::Live[view::Edge],
   width_by? : () -> Option[Double],
-  into width_share? : view::Live[Double],
-  into height? : view::Live[Option[Double]],
+  into height? : view::Live[view::Edge],
   height_by? : () -> Option[Double],
-  into height_share? : view::Live[Double],
   into aspect? : view::Live[Double],
   min_width? : Double,
   min_height? : Double,
@@ -53,21 +56,11 @@ pub fn Box(
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
-  pad_t? : Double,
-  pad_b? : Double,
-  pad_l? : Double,
-  pad_r? : Double,
+  padding? : (Double, Double, Double, Double),
   gap? : Double,
   along? : view::Lies,
   align? : view::Along,
-  over~ : Bool = false,
-  x? : Double,
-  y? : Double,
-  left? : view::Edge,
-  top? : view::Edge,
-  right? : view::Edge,
-  bottom? : view::Edge,
-  into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
+  into over? : view::Live[(view::Edge, view::Edge, view::Edge, view::Edge)],
   into offset? : view::Live[(Double, Double)],
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
@@ -118,32 +111,24 @@ pub fn Box(
     if wrap {
       let _ = v.wraps(view::Live::Is(Some(line_gap)), loc=loc)
     }
-    match width_share {
-      Some(s) => v.width_share(s, loc=loc) |> ignore
+    match width_by {
+      Some(f) => {
+        let _ = v.width(view::Live::By(f), loc=loc)
+      }
       None =>
-      match width_by {
-        Some(f) => {
-          let _ = v.width(view::Live::By(f), loc=loc)
-        }
-        None =>
-        match width {
-          Some(w) => v.width(w, loc=loc) |> ignore
-          None => ()
-        }
+      match width {
+        Some(w) => v.width_edge(w, loc=loc) |> ignore
+        None => ()
       }
     }
-    match height_share {
-      Some(s) => v.height_share(s, loc=loc) |> ignore
+    match height_by {
+      Some(f) => {
+        let _ = v.height(view::Live::By(f), loc=loc)
+      }
       None =>
-      match height_by {
-        Some(f) => {
-          let _ = v.height(view::Live::By(f), loc=loc)
-        }
-        None =>
-        match height {
-          Some(h) => v.height(h, loc=loc) |> ignore
-          None => ()
-        }
+      match height {
+        Some(h) => v.height_edge(h, loc=loc) |> ignore
+        None => ()
       }
     }
     match aspect {
@@ -206,22 +191,25 @@ pub fn Box(
       Some(l) => v.margin_auto(l, loc=loc) |> ignore
       None => ()
     }
-    if pad_x.is_some() || pad_y.is_some() || pad_t.is_some() || pad_b.is_some() || pad_l.is_some() || pad_r.is_some() {
-      let base = pad.unwrap_or(0.0)
-      let px = pad_x.unwrap_or(base)
-      let py = pad_y.unwrap_or(base)
-      let l = pad_l.unwrap_or(px)
-      let t = pad_t.unwrap_or(py)
-      let r = pad_r.unwrap_or(px)
-      let b = pad_b.unwrap_or(py)
-      v.padding((l, t, r, b), loc=loc)
-      ()
-    } else {
-      match pad {
-        Some(p) => {
-          let _ = v.pad(view::Live::Is(p), loc=loc)
+    match padding {
+      Some(p) => {
+        v.padding(p, loc=loc)
+        ()
+      }
+      None =>
+      if pad_x.is_some() || pad_y.is_some() {
+        let base = pad.unwrap_or(0.0)
+        let px = pad_x.unwrap_or(base)
+        let py = pad_y.unwrap_or(base)
+        v.padding((px, py, px, py), loc=loc)
+        ()
+      } else {
+        match pad {
+          Some(p) => {
+            let _ = v.pad(view::Live::Is(p), loc=loc)
+          }
+          None => ()
         }
-        None => ()
       }
     }
     match gap {
@@ -242,18 +230,9 @@ pub fn Box(
       }
       None => ()
     }
-    match over_edges {
+    match over {
       Some(e) => v.over_edges(e, loc=loc) |> ignore
-      None =>
-      if left.is_some() || top.is_some() || right.is_some() || bottom.is_some() {
-        v.over_edges((left, top, right, bottom), loc=loc) |> ignore
-      } else if over || x.is_some() || y.is_some() {
-        if x.is_some() || y.is_some() {
-          v.over(true, edges=(x, y, None, None), loc=loc) |> ignore
-        } else {
-          v.over(true, loc=loc) |> ignore
-        }
-      }
+      None => ()
     }
     match offset {
       Some(d) => v.offset(d, loc=loc) |> ignore
@@ -388,12 +367,10 @@ pub fn Row(
   moves_window~ : Bool = false,
   wrap~ : Bool = false,
   line_gap~ : Double = 0.0,
-  into width? : view::Live[Option[Double]],
+  into width? : view::Live[view::Edge],
   width_by? : () -> Option[Double],
-  into width_share? : view::Live[Double],
-  into height? : view::Live[Option[Double]],
+  into height? : view::Live[view::Edge],
   height_by? : () -> Option[Double],
-  into height_share? : view::Live[Double],
   into aspect? : view::Live[Double],
   min_width? : Double,
   min_height? : Double,
@@ -409,21 +386,11 @@ pub fn Row(
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
-  pad_t? : Double,
-  pad_b? : Double,
-  pad_l? : Double,
-  pad_r? : Double,
+  padding? : (Double, Double, Double, Double),
   gap? : Double,
   along? : view::Lies,
   align? : view::Along,
-  over~ : Bool = false,
-  x? : Double,
-  y? : Double,
-  left? : view::Edge,
-  top? : view::Edge,
-  right? : view::Edge,
-  bottom? : view::Edge,
-  into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
+  into over? : view::Live[(view::Edge, view::Edge, view::Edge, view::Edge)],
   into offset? : view::Live[(Double, Double)],
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
@@ -462,10 +429,8 @@ pub fn Row(
     line_gap=line_gap,
     width?=width,
     width_by?=width_by,
-    width_share?=width_share,
     height?=height,
     height_by?=height_by,
-    height_share?=height_share,
     aspect?=aspect,
     min_width?=min_width,
     min_height?=min_height,
@@ -481,21 +446,11 @@ pub fn Row(
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,
-    pad_t?=pad_t,
-    pad_b?=pad_b,
-    pad_l?=pad_l,
-    pad_r?=pad_r,
+    padding?=padding,
     gap?=gap,
     along?=along,
     align?=align,
-    over=over,
-    x?=x,
-    y?=y,
-    left?=left,
-    top?=top,
-    right?=right,
-    bottom?=bottom,
-    over_edges?=over_edges,
+    over?=over,
     offset?=offset,
     bg?=bg,
     bg_by?=bg_by,
@@ -535,12 +490,10 @@ pub fn Col(
   moves_window~ : Bool = false,
   wrap~ : Bool = false,
   line_gap~ : Double = 0.0,
-  into width? : view::Live[Option[Double]],
+  into width? : view::Live[view::Edge],
   width_by? : () -> Option[Double],
-  into width_share? : view::Live[Double],
-  into height? : view::Live[Option[Double]],
+  into height? : view::Live[view::Edge],
   height_by? : () -> Option[Double],
-  into height_share? : view::Live[Double],
   into aspect? : view::Live[Double],
   min_width? : Double,
   min_height? : Double,
@@ -556,21 +509,11 @@ pub fn Col(
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
-  pad_t? : Double,
-  pad_b? : Double,
-  pad_l? : Double,
-  pad_r? : Double,
+  padding? : (Double, Double, Double, Double),
   gap? : Double,
   along? : view::Lies,
   align? : view::Along,
-  over~ : Bool = false,
-  x? : Double,
-  y? : Double,
-  left? : view::Edge,
-  top? : view::Edge,
-  right? : view::Edge,
-  bottom? : view::Edge,
-  into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
+  into over? : view::Live[(view::Edge, view::Edge, view::Edge, view::Edge)],
   into offset? : view::Live[(Double, Double)],
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
@@ -609,10 +552,8 @@ pub fn Col(
     line_gap=line_gap,
     width?=width,
     width_by?=width_by,
-    width_share?=width_share,
     height?=height,
     height_by?=height_by,
-    height_share?=height_share,
     aspect?=aspect,
     min_width?=min_width,
     min_height?=min_height,
@@ -628,21 +569,11 @@ pub fn Col(
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,
-    pad_t?=pad_t,
-    pad_b?=pad_b,
-    pad_l?=pad_l,
-    pad_r?=pad_r,
+    padding?=padding,
     gap?=gap,
     along?=along,
     align?=align,
-    over=over,
-    x?=x,
-    y?=y,
-    left?=left,
-    top?=top,
-    right?=right,
-    bottom?=bottom,
-    over_edges?=over_edges,
+    over?=over,
     offset?=offset,
     bg?=bg,
     bg_by?=bg_by,

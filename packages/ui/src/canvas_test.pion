@@ -343,7 +343,7 @@ test "canvas: aspect fallback clamps to max_height and min_height matching laid-
 }
 
 ///|
-test "canvas: overridden height under height_share and non-finite height/aspect never call draw" {
+test "canvas: unresolved Share height and non-finite height/aspect never call draw" {
   let share_draws = ref_new(0)
   let nan_draws = ref_new(0)
   let inf_draws = ref_new(0)
@@ -353,8 +353,7 @@ test "canvas: overridden height under height_share and non-finite height/aspect 
     fn(root : view::View) {
       <Col in={root} width={300.0}>
         <Canvas
-          height_share={0.5}
-          height={180.0}
+          height={.Share(0.5)}
           ref_view={fn(v : view::View) { share_ref.v = Some(v.id()) }}
           draw={fn(w : Double, h : Double, pen : paint::Pen) {
             share_draws.v = share_draws.v + 1
@@ -372,7 +371,7 @@ test "canvas: overridden height under height_share and non-finite height/aspect 
 
   debug_assert(
     share_draws.v == 0,
-    "overridden height under unresolved height_share must not call draw, got \{share_draws.v}",
+    "unresolved Share height without aspect must not call draw, got \{share_draws.v}",
   )
   match (view_tree(), share_ref.v) {
     (Some(tr), Some(sid)) =>
@@ -491,5 +490,65 @@ test "canvas: bg and border_color support static, signal, and closure via into L
   debug_assert(sd1.ground == 0x010203FFL && sd1.edge == (2.0, 0x040506FFL), "static canvas unchanged")
   debug_assert(gd1.ground == 0x445566FFL && gd1.edge == (3.0, 0x00BB00FFL), "signal canvas updated")
   debug_assert(fd1.ground == 0x445566FFL && fd1.edge == (1.5, 0x00BB00FFL), "closure canvas updated")
+  t.dispose()
+}
+
+///|
+test "canvas: unified Live[Edge] width/height (static Pt/Share/Auto + reactive Pt <-> Auto aspect fallback)" {
+  let dyn_h : signals::Signal[view::Edge] = signals::signal(.Pt(90.0))
+  let last_dyn_w = ref_new(0.0)
+  let last_dyn_h = ref_new(0.0)
+  let share_w = ref_new(0.0)
+  let share_h = ref_new(0.0)
+  let static_ref : signals::Ref[Option[view::View]] = ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      <Col in={root} width={400.0} height={200.0}>
+        <Canvas
+          width={.Share(0.5)}
+          height={.Share(0.25)}
+          ref_view={fn(v : view::View) { static_ref.v = Some(v) }}
+          draw={fn(w : Double, h : Double, pen : paint::Pen) {
+            share_w.v = w
+            share_h.v = h
+            pen.rect(0.0, 0.0, w, h)
+            pen.fill(0x112233FFL)
+          }}
+        />
+        <Canvas
+          width={200.0}
+          height={dyn_h}
+          aspect={2.0}
+          draw={fn(w : Double, h : Double, pen : paint::Pen) {
+            last_dyn_w.v = w
+            last_dyn_h.v = h
+            pen.rect(0.0, 0.0, w, h)
+            pen.fill(0x445566FFL)
+          }}
+        />
+      </Col>
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  guard static_ref.v is Some(sv) else {
+    debug_assert(false, "missing static canvas ref")
+    t.dispose()
+    return
+  }
+  debug_assert(sv.owned_count() == 0, "static Canvas Share width/height holds 0 outer bindings")
+  debug_assert(canvas_near(share_w.v, 200.0, 0.01) && canvas_near(share_h.v, 50.0, 0.01), "static Share 0.5x0.25 -> 200x50")
+  debug_assert(canvas_near(last_dyn_w.v, 200.0, 0.01) && canvas_near(last_dyn_h.v, 90.0, 0.01), "dynamic Pt(90) -> 200x90")
+
+  dyn_h.set(.Auto)
+  t.frame(ms=16.0)
+  debug_assert(canvas_near(last_dyn_w.v, 200.0, 0.01) && canvas_near(last_dyn_h.v, 100.0, 0.01), "dynamic Auto falls back to aspect=2.0 -> 200x100")
+
+  dyn_h.set(.Pt(60.0))
+  t.frame(ms=16.0)
+  debug_assert(canvas_near(last_dyn_h.v, 60.0, 0.01), "dynamic Pt(60) restores 200x60")
   t.dispose()
 }

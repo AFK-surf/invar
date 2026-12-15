@@ -324,7 +324,7 @@ test "jsx: single-prop into Live[T] ergonomics + backward-compat *_by" {
   t.dispose()
 }
 
-test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha (static/signal/closure), circular_corners, as_ground" {
+test "jsx: Box/Row/Col padding, group_alpha (static/signal/closure), circular_corners, as_ground" {
   let ga = signals::signal(0.45)
   let ga_by = signals::signal(0.35)
   let box_outer_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
@@ -343,10 +343,7 @@ test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha (static/signal/closure), circula
     <Col in={root} fill gap={4.0}>
       <Box
         pad={2.0}
-        pad_t={6.0}
-        pad_b={10.0}
-        pad_l={14.0}
-        pad_r={18.0}
+        padding={(14.0, 6.0, 18.0, 10.0)}
         group_alpha={ga}
         circular_corners={true}
         ref_view={fn(v : view::View) {
@@ -362,9 +359,7 @@ test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha (static/signal/closure), circula
       </Box>
       <Row
         pad_x={8.0}
-        pad_t={5.0}
-        pad_b={9.0}
-        pad_r={12.0}
+        padding={(8.0, 5.0, 12.0, 9.0)}
         group_alpha=>{ga_by.get()}
         circular_corners={true}
         as_ground
@@ -381,8 +376,7 @@ test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha (static/signal/closure), circula
       </Row>
       <Col
         pad_y={7.0}
-        pad_l={11.0}
-        pad_r={13.0}
+        padding={(11.0, 7.0, 13.0, 7.0)}
         group_alpha={0.8}
         circular_corners={false}
         as_ground
@@ -1074,7 +1068,7 @@ test "jsx: Text mono combined with center, truncate, lines, wrap, color_by, weig
   t.dispose()
 }
 
-test "jsx: Box pad_r right edge, nested circular_corners(false), alpha+group_alpha, as_ground+on_press" {
+test "jsx: Box padding right edge, nested circular_corners(false), alpha+group_alpha, as_ground+on_press" {
   let pad_outer_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let pad_inner_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let co_alpha_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
@@ -1087,8 +1081,7 @@ test "jsx: Box pad_r right edge, nested circular_corners(false), alpha+group_alp
       <Box
         width={100.0}
         height={30.0}
-        pad_l={14.0}
-        pad_r={18.0}
+        padding={(14.0, 0.0, 18.0, 0.0)}
         ref_view={fn(v : view::View) { pad_outer_ref.v = Some(v.id()) }}
       >
         <Box fill ref_view={fn(v : view::View) { pad_inner_ref.v = Some(v.id()) }} />
@@ -1314,39 +1307,36 @@ test "jsx: Grid first-draw layout in centered Col, fills_across=false, max_cols,
   t.dispose()
 }
 
-test "jsx: Edge Share/Pt resize invariance, over_edges reactivity, and over x/y compat" {
+test "jsx: Edge Share/Pt resize invariance, unified over reactivity, and over_insets" {
   let dyn_left = signals::signal(0.25)
   let share_v : signals::Ref[Option[view::View]] = ref_new(None)
   let dyn_v : signals::Ref[Option[view::View]] = ref_new(None)
-  let legacy_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let pt_v : signals::Ref[Option[view::View]] = ref_new(None)
 
   let t = Tester::tree(fn(root : view::View) {
     <Box in={root} fill>
       <Box
-        left={.Share(0.5)}
-        top={.Share(0.25)}
+        over={view::over_insets(left=.Share(0.5), top=.Share(0.25))}
         width={80.0}
         height={40.0}
         ref_view={fn(v : view::View) { share_v.v = Some(v) }}
       />
       <Row
-        over_edges=>{(Some(.Share(dyn_left.get())), Some(.Pt(12.0)), None, None)}
+        over=>{ (.Share(dyn_left.get()), .Pt(12.0), .Auto, .Auto) }
         width={60.0}
         height={24.0}
         ref_view={fn(v : view::View) { dyn_v.v = Some(v) }}
       />
       <Col
-        over
-        x={18.0}
-        y={22.0}
+        over={view::over_insets(left=.Pt(18.0), top=.Pt(22.0))}
         width={40.0}
         height={20.0}
-        ref_view={fn(v : view::View) { legacy_v.v = Some(v) }}
+        ref_view={fn(v : view::View) { pt_v.v = Some(v) }}
       />
     </Box>
   }, w=1440.0, h=900.0, scale=1.0)
 
-  guard share_v.v is Some(sv) && dyn_v.v is Some(dv) && legacy_v.v is Some(lv) else {
+  guard share_v.v is Some(sv) && dyn_v.v is Some(dv) && pt_v.v is Some(lv) else {
     debug_assert(false, "missing refs")
     t.dispose()
     return
@@ -1356,9 +1346,9 @@ test "jsx: Edge Share/Pt resize invariance, over_edges reactivity, and over x/y 
   debug_assert((sx0 - 720.0).abs() < 0.01 && (sy0 - 225.0).abs() < 0.01, "1440x900 Share(0.5, 0.25) -> (720, 225)")
   debug_assert((sw0 - 80.0).abs() < 0.01 && (sh0 - 40.0).abs() < 0.01, "size preserved")
   let (dx0, dy0, _, _) = dv.rect()
-  debug_assert((dx0 - 360.0).abs() < 0.01 && (dy0 - 12.0).abs() < 0.01, "over_edges initial")
+  debug_assert((dx0 - 360.0).abs() < 0.01 && (dy0 - 12.0).abs() < 0.01, "over initial")
   let (lx0, ly0, _, _) = lv.rect()
-  debug_assert((lx0 - 18.0).abs() < 0.01 && (ly0 - 22.0).abs() < 0.01, "legacy over x/y preserved")
+  debug_assert((lx0 - 18.0).abs() < 0.01 && (ly0 - 22.0).abs() < 0.01, "over_insets Pt(18, 22)")
 
   t.resize(800.0, 400.0)
   let (sx1, sy1, _, _) = sv.rect()
@@ -1368,14 +1358,14 @@ test "jsx: Edge Share/Pt resize invariance, over_edges reactivity, and over x/y 
   t.fake.wants = true
   t.draw()
   let (dx1, dy1, _, _) = dv.rect()
-  debug_assert((dx1 - 600.0).abs() < 0.01 && (dy1 - 12.0).abs() < 0.01, "over_edges updated to (600, 12)")
+  debug_assert((dx1 - 600.0).abs() < 0.01 && (dy1 - 12.0).abs() < 0.01, "over updated to (600, 12)")
 
   let (lx1, ly1, _, _) = lv.rect()
-  debug_assert((lx1 - 18.0).abs() < 0.01 && (ly1 - 22.0).abs() < 0.01, "legacy over x/y unchanged after resize")
+  debug_assert((lx1 - 18.0).abs() < 0.01 && (ly1 - 22.0).abs() < 0.01, "over_insets Pt unchanged after resize")
   t.dispose()
 }
 
-test "jsx: wipe clip mask with over_edges + width_share keeps full-width inner canvas unsquashed" {
+test "jsx: wipe clip mask with unified over + Share width keeps full-width inner canvas unsquashed" {
   let split = signals::signal(0.25)
   let mask_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let canvas_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
@@ -1383,12 +1373,10 @@ test "jsx: wipe clip mask with over_edges + width_share keeps full-width inner c
   let t = Tester::tree(fn(root : view::View) {
     <Box in={root} width={400.0} height={200.0}>
       <Box
-        over
+        over={view::over_insets(left=.Pt(0.0), top=.Pt(0.0))}
         clip
-        left={.Pt(0.0)}
-        top={.Pt(0.0)}
-        width_share=>{split.get()}
-        height_share={1.0}
+        width=>{ .Share(split.get()) }
+        height={.Share(1.0)}
         ref_view={fn(v : view::View) { mask_id.v = Some(v.id()) }}
       >
         <Box
@@ -1444,8 +1432,7 @@ test "jsx: on_scrub pointer capture clamps outside bounds and handles zero-size 
   let t = Tester::tree(fn(root : view::View) {
     <Box in={root} fill>
       <Box
-        left={.Pt(100.0)}
-        top={.Pt(50.0)}
+        over={view::over_insets(left=.Pt(100.0), top=.Pt(50.0))}
         width={200.0}
         height={100.0}
         bg={0x223344FFL}
@@ -1454,8 +1441,7 @@ test "jsx: on_scrub pointer capture clamps outside bounds and handles zero-size 
         }}
       />
       <Box
-        left={.Pt(0.0)}
-        top={.Pt(0.0)}
+        over={view::over_insets(left=.Pt(0.0), top=.Pt(0.0))}
         width={0.0}
         height={0.0}
         on_scrub={fn(fx : Double, fy : Double, kind : view::DragIs) {
@@ -1517,8 +1503,8 @@ test "jsx: default Box zero overhead + gradient, shapes, offset, aspect, shares,
     <Box in={root} ref_view={fn(v : view::View) { plain_owns.v = v.owned_count() }} />
     <Box in={root} width={400.0} height={200.0}>
       <Box
-        width_share=>{w_share.get()}
-        height_share=>{h_share.get()}
+        width=>{ .Share(w_share.get()) }
+        height=>{ .Share(h_share.get()) }
         ref_view={fn(v : view::View) { share_v.v = Some(v) }}
       />
       <Box
@@ -1558,7 +1544,7 @@ test "jsx: default Box zero overhead + gradient, shapes, offset, aspect, shares,
   }
 
   let (_, _, sw, sh) = sv.rect()
-  debug_assert((sw - 200.0).abs() < 0.01 && (sh - 50.0).abs() < 0.01, "width_share=0.5, height_share=0.25 -> 200x50")
+  debug_assert((sw - 200.0).abs() < 0.01 && (sh - 50.0).abs() < 0.01, "Share(0.5) x Share(0.25) -> 200x50")
   let (_, _, aw, ah) = av.rect()
   debug_assert((aw - 100.0).abs() < 0.01 && (ah - 50.0).abs() < 0.01, "aspect=2.0 with width=100 -> height=50")
   let (ox0, _, _, _) = ov.rect()
@@ -1617,30 +1603,26 @@ test "jsx: default Box/Row/Col zero bindings and sources_of parity" {
   tr.dispose()
 }
 
-test "jsx: width_share/height_share mutually exclusive with width_by/height_by (zero dead closure evals)" {
+test "jsx: width_by/height_by take precedence over width/height with zero dead closure evals" {
   let w_sig = signals::signal(55.0)
   let h_sig = signals::signal(44.0)
-  let share_sig = signals::signal(0.5)
-  let w_evals = ref_new(0)
-  let h_evals = ref_new(0)
+  let dead_evals = ref_new(0)
   let target : signals::Ref[Option[view::View]] = ref_new(None)
 
   let tr = view::Tree::new(fn(root : view::View) {
     <Row
       in={root}
-      left={.Pt(0.0)}
-      width={13.0}
-      width_by=>{
-        w_evals.v = w_evals.v + 1
-        Some(w_sig.get())
+      over={view::over_insets(left=.Pt(0.0))}
+      width=>{
+        dead_evals.v = dead_evals.v + 1
+        .Pt(13.0)
       }
-      width_share={0.25}
-      height={17.0}
-      height_by=>{
-        h_evals.v = h_evals.v + 1
-        Some(h_sig.get())
+      width_by=>{ Some(w_sig.get()) }
+      height=>{
+        dead_evals.v = dead_evals.v + 1
+        .Pt(17.0)
       }
-      height_share=>{share_sig.get()}
+      height_by=>{ Some(h_sig.get()) }
       ref_view={fn(v : view::View) { target.v = Some(v) }}
     />
   })
@@ -1650,19 +1632,17 @@ test "jsx: width_share/height_share mutually exclusive with width_by/height_by (
     return
   }
   tr.frame(400.0, 200.0, now=0.0) |> ignore
-  debug_assert((b.rect().2 - 100.0).abs() < 0.01, "width_share wins over width_by/width")
-  debug_assert((b.rect().3 - 100.0).abs() < 0.01, "height_share wins over height_by/height")
-  debug_assert(w_evals.v == 0, "overridden width_by closure is never evaluated")
-  debug_assert(h_evals.v == 0, "overridden height_by closure is never evaluated")
-  debug_assert(tr.bindings_held() == 1, "only the active height_share binding is held")
+  debug_assert((b.rect().2 - 55.0).abs() < 0.01, "width_by wins over width")
+  debug_assert((b.rect().3 - 44.0).abs() < 0.01, "height_by wins over height")
+  debug_assert(dead_evals.v == 0, "overridden width/height closures are never evaluated")
+  debug_assert(tr.bindings_held() == 2, "only the active width_by/height_by bindings are held")
 
   w_sig.set(120.0)
   h_sig.set(80.0)
-  share_sig.set(0.75)
   tr.frame(400.0, 200.0, now=16.0) |> ignore
-  debug_assert((b.rect().2 - 100.0).abs() < 0.01, "width stays 100.0")
-  debug_assert((b.rect().3 - 150.0).abs() < 0.01, "height updates to 150.0")
-  debug_assert(w_evals.v == 0 && h_evals.v == 0, "overridden closures still never evaluated")
+  debug_assert((b.rect().2 - 120.0).abs() < 0.01, "width updates to 120.0")
+  debug_assert((b.rect().3 - 80.0).abs() < 0.01, "height updates to 80.0")
+  debug_assert(dead_evals.v == 0, "overridden closures still never evaluated")
   tr.dispose()
 }
 
@@ -1685,9 +1665,9 @@ test "jsx: drag_captures false vs true on Row and Col" {
 
 test "jsx: 8 upgraded into Live props (static, signal, closure) + zero static overhead" {
   let w_sig = signals::signal(80.0)
-  let ws_sig = signals::signal(0.25)
+  let ws_sig : signals::Signal[view::Edge] = signals::signal(.Share(0.25))
   let h_sig = signals::signal(30.0)
-  let hs_sig = signals::signal(0.2)
+  let hs_sig : signals::Signal[view::Edge] = signals::signal(.Share(0.2))
   let asp_sig = signals::signal(2.0)
   let bas_sig = signals::signal(Some(60.0))
   let edge_sig = signals::signal(0x112233FFL)
@@ -1723,20 +1703,20 @@ test "jsx: 8 upgraded into Live props (static, signal, closure) + zero static ov
         ref_view={fn(v : view::View) { b_sig.v = Some(v) }}
       />
       <Col
-        width=>{ Some(w_sig.get() + 20.0) }
-        height=>{ Some(h_sig.get() + 10.0) }
+        width=>{ .Pt(w_sig.get() + 20.0) }
+        height=>{ .Pt(h_sig.get() + 10.0) }
         border_color=>{ edge_sig.get() }
         border_width={3.0}
         ref_view={fn(v : view::View) { b_fn.v = Some(v) }}
       />
       <Box
-        width_share={ws_sig}
-        height_share={hs_sig}
+        width={ws_sig}
+        height={hs_sig}
         ref_view={fn(v : view::View) { sh_sig.v = Some(v) }}
       />
       <Box
-        width_share=>{ ws_sig.get() }
-        height_share=>{ hs_sig.get() }
+        width=>{ ws_sig.get() }
+        height=>{ hs_sig.get() }
         ref_view={fn(v : view::View) { sh_fn.v = Some(v) }}
       />
       <Box
@@ -1798,8 +1778,8 @@ test "jsx: 8 upgraded into Live props (static, signal, closure) + zero static ov
   // Mutate all 8 signals and verify reactive updates
   w_sig.set(140.0)
   h_sig.set(45.0)
-  ws_sig.set(0.5)
-  hs_sig.set(0.1)
+  ws_sig.set(.Share(0.5))
+  hs_sig.set(.Share(0.1))
   asp_sig.set(4.0)
   bas_sig.set(Some(90.0))
   edge_sig.set(0x445566FFL)
@@ -1895,4 +1875,114 @@ test "jsx: deprecated *_by compatibility shims still take precedence" {
     None => debug_assert(false, "Text should remain drawn")
   }
   t.dispose()
+}
+
+test "jsx: unified width/height/over/padding slots and zero static binding overhead" {
+  // Static tree: Box/Row/Col with static width, height, over_fill, over_insets, bottom-right Auto, padding/pad_x/pad_y/pad -> 0 bindings
+  let fill_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let inset_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let br_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let auto_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let pad_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let pad_inner_v : signals::Ref[Option[view::View]] = ref_new(None)
+
+  let static_tr = view::Tree::new(fn(root : view::View) {
+    <Box in={root} fill align={.Start}>
+      <Box over={view::over_fill()} ref_view={fn(v : view::View) { fill_v.v = Some(v) }} />
+      <Row
+        over={view::over_insets(left=.Pt(10.0), top=.Share(0.25))}
+        width={120.0}
+        height={.Share(0.5)}
+        ref_view={fn(v : view::View) { inset_v.v = Some(v) }}
+      />
+      <Col
+        over={(view::Edge::Auto, view::Edge::Auto, view::Edge::Pt(12.0), view::Edge::Pt(12.0))}
+        ref_view={fn(v : view::View) { br_v.v = Some(v) }}
+      >
+        <Box width={40.0} height={20.0} />
+      </Col>
+      <Box width={.Auto} height={.Auto} ref_view={fn(v : view::View) { auto_v.v = Some(v) }}>
+        <Box width={36.0} height={18.0} />
+      </Box>
+      <Box width={100.0} height={60.0} padding={(4.0, 6.0, 8.0, 10.0)} ref_view={fn(v : view::View) { pad_v.v = Some(v) }}>
+        <Box fill ref_view={fn(v : view::View) { pad_inner_v.v = Some(v) }} />
+      </Box>
+    </Box>
+  })
+  static_tr.frame(400.0, 200.0, now=0.0) |> ignore
+  debug_assert(static_tr.bindings_held() == 0, "all static unified props hold 0 bindings (\{static_tr.bindings_held()})")
+  guard fill_v.v is Some(fv) && inset_v.v is Some(iv) && br_v.v is Some(bv) && auto_v.v is Some(av) && pad_v.v is Some(pv) && pad_inner_v.v is Some(piv) else {
+    debug_assert(false, "missing static unified refs")
+    static_tr.dispose()
+    return
+  }
+  debug_assert((fv.rect().2 - 400.0).abs() < 0.01 && (fv.rect().3 - 200.0).abs() < 0.01, "over_fill covers 400x200")
+  debug_assert(
+    (iv.rect().0 - 10.0).abs() < 0.01 &&
+    (iv.rect().1 - 50.0).abs() < 0.01 &&
+    (iv.rect().2 - 120.0).abs() < 0.01 &&
+    (iv.rect().3 - 100.0).abs() < 0.01,
+    "over_insets + Pt/Share size",
+  )
+  debug_assert(
+    (bv.rect().0 - 348.0).abs() < 0.01 &&
+    (bv.rect().1 - 168.0).abs() < 0.01 &&
+    (bv.rect().2 - 40.0).abs() < 0.01 &&
+    (bv.rect().3 - 20.0).abs() < 0.01,
+    "bottom-right Auto anchors auto-sized Col cleanly",
+  )
+  debug_assert((av.rect().2 - 36.0).abs() < 0.01 && (av.rect().3 - 18.0).abs() < 0.01, "width={.Auto} height={.Auto} sizes to child")
+  let (px0, py0, _, _) = pv.rect()
+  let (ix0, iy0, iw0, ih0) = piv.rect()
+  debug_assert(
+    (ix0 - px0 - 4.0).abs() < 0.01 &&
+    (iy0 - py0 - 6.0).abs() < 0.01 &&
+    (iw0 - 88.0).abs() < 0.01 &&
+    (ih0 - 44.0).abs() < 0.01,
+    "padding={(4,6,8,10)} follows (left, top, right, bottom)",
+  )
+  static_tr.dispose()
+
+  // Dynamic tree: dbl_sig, edge_sig, closure switching Pt <-> Auto, dynamic over
+  let dbl_sig = signals::signal(110.0)
+  let edge_sig : signals::Signal[view::Edge] = signals::signal(.Share(0.25))
+  let on_sig = signals::signal(true)
+  let p_sig = signals::signal(0.5)
+  let d_dbl : signals::Ref[Option[view::View]] = ref_new(None)
+  let d_edge : signals::Ref[Option[view::View]] = ref_new(None)
+  let d_if : signals::Ref[Option[view::View]] = ref_new(None)
+  let d_over : signals::Ref[Option[view::View]] = ref_new(None)
+
+  let dyn_tr = view::Tree::new(fn(root : view::View) {
+    <Box in={root} fill align={.Start}>
+      <Box width={dbl_sig} height={20.0} ref_view={fn(v : view::View) { d_dbl.v = Some(v) }} />
+      <Row width={edge_sig} height={20.0} ref_view={fn(v : view::View) { d_edge.v = Some(v) }} />
+      <Col width=>{ if on_sig.get() { .Pt(120.0) } else { .Auto } } height={20.0} ref_view={fn(v : view::View) { d_if.v = Some(v) }}>
+        <Box width={30.0} height={10.0} />
+      </Col>
+      <Box over=>{ (.Share(p_sig.get()), .Pt(8.0), .Auto, .Auto) } width={20.0} height={10.0} ref_view={fn(v : view::View) { d_over.v = Some(v) }} />
+    </Box>
+  })
+  dyn_tr.frame(400.0, 200.0, now=0.0) |> ignore
+  debug_assert(dyn_tr.bindings_held() == 4, "4 dynamic bindings held (\{dyn_tr.bindings_held()})")
+  guard d_dbl.v is Some(v1) && d_edge.v is Some(v2) && d_if.v is Some(v3) && d_over.v is Some(v4) else {
+    debug_assert(false, "missing dynamic unified refs")
+    dyn_tr.dispose()
+    return
+  }
+  debug_assert((v1.rect().2 - 110.0).abs() < 0.01, "dbl_sig initial 110")
+  debug_assert((v2.rect().2 - 100.0).abs() < 0.01, "edge_sig initial Share(0.25) -> 100")
+  debug_assert((v3.rect().2 - 120.0).abs() < 0.01, "if closure initial Pt(120)")
+  debug_assert((v4.rect().0 - 200.0).abs() < 0.01 && (v4.rect().1 - 8.0).abs() < 0.01, "over closure initial (200, 8)")
+
+  dbl_sig.set(160.0)
+  edge_sig.set(.Pt(75.0))
+  on_sig.set(false)
+  p_sig.set(0.25)
+  dyn_tr.frame(400.0, 200.0, now=16.0) |> ignore
+  debug_assert((v1.rect().2 - 160.0).abs() < 0.01, "dbl_sig updated 160")
+  debug_assert((v2.rect().2 - 75.0).abs() < 0.01, "edge_sig updated Pt(75)")
+  debug_assert((v3.rect().2 - 30.0).abs() < 0.01, "if closure switched to Auto -> child width 30")
+  debug_assert((v4.rect().0 - 100.0).abs() < 0.01, "over closure updated x=100")
+  dyn_tr.dispose()
 }

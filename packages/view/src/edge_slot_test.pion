@@ -1,0 +1,247 @@
+import "dmath"
+import "signals"
+
+fn ProbeBox(
+  parent : View,
+  into width? : Live[Edge],
+  into height? : Live[Edge],
+  into over? : Live[(Edge, Edge, Edge, Edge)],
+  children? : (View) -> Unit,
+) -> View {
+  parent.box(fn(v : View) {
+    match width {
+      Some(w) => v.width_edge(w) |> ignore
+      None => ()
+    }
+    match height {
+      Some(h) => v.height_edge(h) |> ignore
+      None => ()
+    }
+    match over {
+      Some(e) => v.over_edges(e) |> ignore
+      None => ()
+    }
+    match children {
+      Some(c) => c(v)
+      None => ()
+    }
+  })
+}
+
+test "view: Live[Edge] and Live[(Edge, Edge, Edge, Edge)] JSX #into runtime values" {
+  let dbl_sig = signals::signal(140.0)
+  let edge_sig : signals::Signal[Edge] = signals::signal(Edge::Auto)
+  let p_sig = signals::signal(0.4)
+  let on_sig = signals::signal(true)
+
+  let at_pt = signals::ref_new(-1)
+  let at_share = signals::ref_new(-1)
+  let at_auto_dot = signals::ref_new(-1)
+  let at_auto_qual = signals::ref_new(-1)
+  let at_dbl_sig = signals::ref_new(-1)
+  let at_edge_sig = signals::ref_new(-1)
+  let at_share_fn = signals::ref_new(-1)
+  let at_if_fn = signals::ref_new(-1)
+  let at_over_fill = signals::ref_new(-1)
+  let at_over_insets = signals::ref_new(-1)
+  let at_over_br = signals::ref_new(-1)
+  let at_over_dyn = signals::ref_new(-1)
+
+  let tree = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    // 1. width={120.0}
+    let b1 = <ProbeBox in={root} width={120.0} />
+    at_pt.v = b1.at
+    // 2. width={.Share(0.5)}
+    let b2 = <ProbeBox in={root} width={.Share(0.5)} />
+    at_share.v = b2.at
+    // 3. width={.Auto} and width={Edge::Auto}
+    let b3a = <ProbeBox in={root} width={.Auto} />
+    at_auto_dot.v = b3a.at
+    let b3b = <ProbeBox in={root} width={Edge::Auto} />
+    at_auto_qual.v = b3b.at
+    // 4. width={dbl_sig}
+    let b4 = <ProbeBox in={root} width={dbl_sig} />
+    at_dbl_sig.v = b4.at
+    // 5. width={edge_sig}
+    let b5 = <ProbeBox in={root} width={edge_sig} />
+    at_edge_sig.v = b5.at
+    // 6. width=>{ .Share(p.get()) } and width=>{ if on.get() { .Pt(120.0) } else { .Auto } }
+    let b6a = <ProbeBox in={root} width=>{ .Share(p_sig.get()) } />
+    at_share_fn.v = b6a.at
+    let b6b = <ProbeBox in={root} width=>{ if on_sig.get() { .Pt(120.0) } else { .Auto } } />
+    at_if_fn.v = b6b.at
+    // 7. over={over_fill()}
+    let b7 = <ProbeBox in={root} over={over_fill()} />
+    at_over_fill.v = b7.at
+    // 8. over={over_insets(left=.Pt(10.0), top=.Share(0.25))}
+    let b8 = <ProbeBox in={root} over={over_insets(left=.Pt(10.0), top=.Share(0.25))} width={50.0} height={30.0} />
+    at_over_insets.v = b8.at
+    // 9. over={(Edge::Auto, Edge::Auto, Edge::Pt(12.0), Edge::Pt(12.0))} (bottom-right, auto-sized child)
+    let b9 = <ProbeBox in={root} over={(Edge::Auto, Edge::Auto, Edge::Pt(12.0), Edge::Pt(12.0))}>
+      <ProbeBox width={40.0} height={20.0} />
+    </ProbeBox>
+    at_over_br.v = b9.at
+    // 10. over=>{ (.Share(p.get()), .Pt(0.0), .Auto, .Auto) }
+    let b10 = <ProbeBox in={root} over=>{ (.Share(p_sig.get()), .Pt(0.0), .Auto, .Auto) } width={30.0} height={15.0} />
+    at_over_dyn.v = b10.at
+  })
+
+  tree.frame(400.0, 200.0, now=0.0) |> ignore
+
+  // 1-3: static Pt / Share / Auto
+  debug_assert(tree.nodes[at_pt.v].flex.style.get_width() == .Pt(120.0), "1. width={120.0} -> Pt(120)")
+  debug_assert(tree.nodes[at_share.v].flex.style.get_width() == .Pct(50.0), "2. width={.Share(0.5)} -> Pct(50)")
+  debug_assert(tree.nodes[at_auto_dot.v].flex.style.get_width() == .Auto, "3a. width={.Auto} -> Auto (not Pt(0))")
+  debug_assert(tree.nodes[at_auto_qual.v].flex.style.get_width() == .Auto, "3b. width={Edge::Auto} -> Auto (not Pt(0))")
+
+  // 4-6: dynamic signals & closures
+  debug_assert(tree.nodes[at_dbl_sig.v].flex.style.get_width() == .Pt(140.0), "4. dbl_sig initial Pt(140)")
+  debug_assert(tree.nodes[at_edge_sig.v].flex.style.get_width() == .Auto, "5. edge_sig initial Auto")
+  debug_assert(tree.nodes[at_share_fn.v].flex.style.get_width() == .Pct(40.0), "6a. width=>{.Share(0.4)} -> Pct(40)")
+  debug_assert(tree.nodes[at_if_fn.v].flex.style.get_width() == .Pt(120.0), "6b. if true -> Pt(120)")
+
+  // 7-10: over variants
+  let s7 = tree.nodes[at_over_fill.v].flex.style
+  debug_assert(
+    s7.get_inset_left() == .Pt(0.0) &&
+    s7.get_inset_top() == .Pt(0.0) &&
+    s7.get_inset_right() == .Pt(0.0) &&
+    s7.get_inset_bottom() == .Pt(0.0),
+    "7. over_fill -> all Pt(0)",
+  )
+  let s8 = tree.nodes[at_over_insets.v].flex.style
+  debug_assert(
+    s8.get_inset_left() == .Pt(10.0) &&
+    s8.get_inset_top() == .Pct(25.0) &&
+    s8.get_inset_right() == .Auto &&
+    s8.get_inset_bottom() == .Auto,
+    "8. over_insets -> (Pt(10), Pct(25), Auto, Auto)",
+  )
+  let s9 = tree.nodes[at_over_br.v].flex.style
+  debug_assert(
+    s9.get_inset_left() == .Auto &&
+    s9.get_inset_top() == .Auto &&
+    s9.get_inset_right() == .Pt(12.0) &&
+    s9.get_inset_bottom() == .Pt(12.0),
+    "9. bottom-right insets -> (Auto, Auto, Pt(12), Pt(12))",
+  )
+  let br_f = tree.nodes[at_over_br.v].flex
+  debug_assert(
+    (br_f.left - 348.0).abs() < 0.01 &&
+    (br_f.top - 168.0).abs() < 0.01 &&
+    (br_f.width - 40.0).abs() < 0.01 &&
+    (br_f.height - 20.0).abs() < 0.01,
+    "9. bottom-right rect (348, 168, 40, 20), not stretched from (0,0)",
+  )
+  let s10 = tree.nodes[at_over_dyn.v].flex.style
+  debug_assert(
+    s10.get_inset_left() == .Pct(40.0) &&
+    s10.get_inset_top() == .Pt(0.0) &&
+    s10.get_inset_right() == .Auto &&
+    s10.get_inset_bottom() == .Auto,
+    "10. over=>{...} initial (Pct(40), Pt(0), Auto, Auto)",
+  )
+
+  // Dynamic transitions: dbl_sig, edge_sig Auto -> Pt -> Share -> Auto, if_fn Pt -> Auto, over_dyn Share
+  dbl_sig.set(180.0)
+  edge_sig.set(.Pt(90.0))
+  p_sig.set(0.75)
+  on_sig.set(false)
+  tree.frame(400.0, 200.0, now=16.0) |> ignore
+  debug_assert(tree.nodes[at_dbl_sig.v].flex.style.get_width() == .Pt(180.0), "4. dbl_sig -> Pt(180)")
+  debug_assert(tree.nodes[at_edge_sig.v].flex.style.get_width() == .Pt(90.0), "5. edge_sig -> Pt(90)")
+  debug_assert(tree.nodes[at_share_fn.v].flex.style.get_width() == .Pct(75.0), "6a. width=>{.Share(0.75)} -> Pct(75)")
+  debug_assert(tree.nodes[at_if_fn.v].flex.style.get_width() == .Auto, "6b. if false -> Auto")
+  debug_assert(tree.nodes[at_over_dyn.v].flex.style.get_inset_left() == .Pct(75.0), "10. over_dyn -> Pct(75)")
+
+  edge_sig.set(.Share(0.5))
+  tree.frame(400.0, 200.0, now=32.0) |> ignore
+  debug_assert(tree.nodes[at_edge_sig.v].flex.style.get_width() == .Pct(50.0), "5. edge_sig -> Pct(50)")
+
+  edge_sig.set(.Auto)
+  tree.frame(400.0, 200.0, now=48.0) |> ignore
+  debug_assert(tree.nodes[at_edge_sig.v].flex.style.get_width() == .Auto, "5. edge_sig -> Auto")
+
+  tree.dispose()
+}
+
+test "width_edge and height_edge: static Pt, Share, Auto, non-finite and zero-binding fast path" {
+  let at_pt = signals::ref_new(-1)
+  let at_share = signals::ref_new(-1)
+  let at_auto = signals::ref_new(-1)
+  let at_nan = signals::ref_new(-1)
+  let at_inf = signals::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(b) {
+      at_pt.v = b.at
+      b.width_edge(120.0).height_edge(45.0) |> ignore
+    })
+    root.box(fn(b) {
+      at_share.v = b.at
+      b.width_edge(Edge::Share(0.5)).height_edge(Edge::Share(0.25)) |> ignore
+    })
+    root.box(fn(b) {
+      at_auto.v = b.at
+      b.width_edge(Edge::Auto).height_edge(Edge::Auto) |> ignore
+    })
+    root.box(fn(b) {
+      at_nan.v = b.at
+      b.width_edge(Edge::Pt(dmath::nan())).height_edge(Edge::Share(dmath::nan())) |> ignore
+    })
+    root.box(fn(b) {
+      at_inf.v = b.at
+      b.width_edge(Edge::Share(dmath::inf())).height_edge(Edge::Pt(dmath::inf())) |> ignore
+    })
+  })
+  tree.frame(400.0, 200.0, now=0.0) |> ignore
+  debug_assert(tree.bindings_held() == 0, "static width_edge/height_edge hold 0 bindings (\{tree.bindings_held()})")
+  debug_assert(tree.nodes[at_pt.v].flex.width == 120.0 && tree.nodes[at_pt.v].flex.height == 45.0, "static Pt")
+  debug_assert(tree.nodes[at_share.v].flex.width == 200.0 && tree.nodes[at_share.v].flex.height == 50.0, "static Share")
+  debug_assert(
+    tree.nodes[at_auto.v].flex.style.get_width() == .Auto && tree.nodes[at_auto.v].flex.style.get_height() == .Auto,
+    "static Auto",
+  )
+  debug_assert(
+    tree.nodes[at_nan.v].flex.style.get_width() == .Auto && tree.nodes[at_nan.v].flex.style.get_height() == .Auto,
+    "NaN -> Auto",
+  )
+  debug_assert(
+    tree.nodes[at_inf.v].flex.style.get_width() == .Auto && tree.nodes[at_inf.v].flex.style.get_height() == .Auto,
+    "Inf -> Auto",
+  )
+  tree.dispose()
+}
+
+test "width_edge and height_edge: dynamic Pt <-> Share <-> Auto switching and capped_applied" {
+  let w_sig : signals::Signal[Edge] = signals::signal(Edge::Pt(100.0))
+  let h_sig : signals::Signal[Edge] = signals::signal(Edge::Share(0.5))
+  let at = signals::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(b) {
+      at.v = b.at
+      b.width_edge(w_sig).height_edge(h_sig).words("hello world", look=words_plain) |> ignore
+    })
+  })
+  tree.frame(400.0, 200.0, now=0.0) |> ignore
+  debug_assert(tree.bindings_held() == 2, "two live bindings held (\{tree.bindings_held()})")
+  debug_assert(tree.nodes[at.v].flex.width == 100.0 && tree.nodes[at.v].flex.height == 100.0, "initial Pt/Share")
+
+  w_sig.set(Edge::Share(0.5))
+  h_sig.set(Edge::Pt(60.0))
+  tree.frame(400.0, 200.0, now=16.0) |> ignore
+  debug_assert(tree.nodes[at.v].flex.width == 200.0 && tree.nodes[at.v].flex.height == 60.0, "switched to Share/Pt")
+  debug_assert(tree.bindings_held() == 2, "no leaked bindings after switch (\{tree.bindings_held()})")
+
+  w_sig.set(Edge::Auto)
+  h_sig.set(Edge::Auto)
+  tree.frame(400.0, 200.0, now=32.0) |> ignore
+  debug_assert(
+    tree.nodes[at.v].flex.style.get_width() == .Auto && tree.nodes[at.v].flex.style.get_height() == .Auto,
+    "switched to Auto",
+  )
+  debug_assert(tree.bindings_held() == 2, "bindings still 2 after Auto (\{tree.bindings_held()})")
+  tree.dispose()
+}
