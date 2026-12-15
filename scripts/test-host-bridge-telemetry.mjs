@@ -153,7 +153,7 @@ try {
       const meta = new Int32Array(mem.buffer, metaPtr, 2);
       meta[0] = 99;
       meta[1] = 99;
-      assert.equal(bridge.invar_hostapi_call_native_pk_read(7, 0n, 16n, metaPtr), 0, "web pk_read returns null ptr");
+      assert.equal(bridge.invar_hostapi_call_native_pk_read(7, 0n, 16n, BigInt(metaPtr)), 0n, "web pk_read returns null ptr");
       assert.equal(meta[0], -1, "web pk_read reports fail-closed -1 status");
       assert.equal(meta[1], 0, "web pk_read zeroes length");
 

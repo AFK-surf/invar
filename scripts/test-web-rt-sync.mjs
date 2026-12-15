@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as full from "../web/pion_wasm_rt_web.mjs";
 import * as min from "../web/pion_wasm_rt_web.min.mjs";
+import { attachHostBridge } from "../web/pion_host_bridge.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const SYMS = ["pion_rt_trim_thread", "pion_rt_allocator_stats", "pion_str_slice_to_double", "pion_strbuf_push_double"];
@@ -127,4 +128,128 @@ async function check(label, m) {
 
 await check("pion_wasm_rt_web.mjs", full);
 await check("pion_wasm_rt_web.min.mjs", min);
-console.log(`web runtime sync: ${fullKeys.length} pion_rt imports in both files; ${SYMS.join(", ")} link and behave`);
+
+// --- Every `extern "C"` `invar_hostapi_*` in packages/hostapi/src/invar_ext.pion links and runs through a real
+// wasm32 boundary with pionc's exact ABI (`Ptr`/`Int64`/`UInt64` as i64/BigInt, `Int`/`Bool` as i32, `Double` as f64).
+// Catches JS bridge stubs returning a Number (`0`) for an i64 (`Ptr`) result (`TypeError: Cannot convert 0 to a BigInt`)
+// or passing a BigInt pointer directly to a TypedArray constructor (`TypeError: Cannot convert a BigInt value to a number`).
+const F32 = 0x7d;
+const pionToWasm = (ty, sym) => {
+  if (ty === "Ptr" || ty === "Int64" || ty === "UInt64") return I64;
+  if (ty === "Int" || ty === "Bool" || ty === "UInt") return I32;
+  if (ty === "Double") return F64;
+  if (ty === "Float") return F32;
+  assert.fail(`unmapped Pion extern type ${ty} in ${sym}`);
+};
+const hostapiSrc = fs.readFileSync(path.join(root, "packages/hostapi/src/invar_ext.pion"), "utf8");
+const hostapiDecls = [];
+for (const m of hostapiSrc.matchAll(
+  /extern\s+"C"\s+fn\s+[A-Za-z0-9_]+\s*\(([^)]*)\)\s*->\s*([A-Za-z0-9_]+)\s*=\s*"(invar_hostapi_[A-Za-z0-9_]+)"/gs,
+)) {
+  const sym = m[3];
+  const params = m[1]
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((p) => {
+      const col = p.indexOf(":");
+      assert.ok(col > 0, `expected param: Type in ${sym}: ${p}`);
+      return pionToWasm(p.slice(col + 1).trim(), sym);
+    });
+  const ret = m[2].trim() === "Unit" ? [] : [pionToWasm(m[2].trim(), sym)];
+  hostapiDecls.push({ sym, params, ret });
+}
+assert.ok(hostapiDecls.length >= 30, `expected >= 30 invar_hostapi_* externs, found ${hostapiDecls.length}`);
+
+const hTypeSec = section(
+  1,
+  vec(hostapiDecls.map((d) => [0x60, ...vec(d.params.map((t) => [t])), ...vec(d.ret.map((t) => [t]))])),
+);
+const hImportSec = section(2, vec(hostapiDecls.map((d, i) => [...str("pion_rt"), ...str(d.sym), 0x00, ...leb(i)])));
+const hFuncSec = section(3, vec(hostapiDecls.map((_, i) => [...leb(i)])));
+const hExportSec = section(
+  7,
+  vec(hostapiDecls.map((d, i) => [...str(d.sym), 0x00, ...leb(hostapiDecls.length + i)])),
+);
+const hCodeSec = section(
+  10,
+  vec(
+    hostapiDecls.map((d, i) => {
+      const b = [0x00, ...d.params.flatMap((_, k) => [0x20, ...leb(k)]), 0x10, ...leb(i), 0x0b];
+      return [...leb(b.length), ...b];
+    }),
+  ),
+);
+const hWasm = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  ...hTypeSec, ...hImportSec, ...hFuncSec, ...hExportSec, ...hCodeSec,
+]);
+const hMod = await WebAssembly.compile(hWasm);
+
+async function checkHostapiBridge(label, m) {
+  const prevHost = globalThis.__mbhost;
+  const logged = [];
+  let woke = 0;
+  let released = 0;
+  globalThis.__mbhost = {
+    requestFrame() { woke++; },
+    log(s) { logged.push(s); },
+    pickRelease(id) { released = id; },
+  };
+  try {
+    const rt = m.createPionRuntime({});
+    attachHostBridge(rt);
+    const inst = await WebAssembly.instantiate(hMod, rt.imports);
+    const memory = new WebAssembly.Memory({ initial: 4 });
+    rt.bindExports({ memory });
+    const x = inst.exports;
+    const dv = () => new DataView(memory.buffer);
+    const scratch = 0x100;
+
+    for (const d of hostapiDecls) {
+      const args = d.params.map((t) => (t === I64 ? 0n : 0));
+      if (d.sym === "invar_hostapi_call_native_pk_read") {
+        dv().setInt32(scratch, 7, true);
+        dv().setInt32(scratch + 4, 9, true);
+        args[3] = BigInt(scratch);
+      } else if (d.sym === "invar_hostapi_call_native_log") {
+        const msg = Buffer.from("hi-wasm");
+        new Uint8Array(memory.buffer, scratch + 32, msg.length).set(msg);
+        args[0] = BigInt(scratch + 32);
+        args[1] = BigInt(msg.length);
+      } else if (d.sym === "invar_hostapi_call_native_pk_release") {
+        args[0] = 42;
+      }
+      const res = x[d.sym](...args);
+      if (d.ret.length === 1 && d.ret[0] === I64) {
+        assert.equal(typeof res, "bigint", `${label}: ${d.sym} must return bigint across wasm i64 boundary`);
+      }
+    }
+
+    assert.equal(x.invar_hostapi_get_native_wake(), 0n, `${label}: get_native_wake`);
+    assert.equal(x.invar_hostapi_get_native_log(), 0n, `${label}: get_native_log`);
+    assert.equal(x.invar_hostapi_get_native_pk_read(), 0n, `${label}: get_native_pk_read`);
+    assert.equal(x.invar_hostapi_get_native_pk_release(), 0n, `${label}: get_native_pk_release`);
+    assert.equal(x.invar_hostapi_get_native_idle(), 0n, `${label}: get_native_idle`);
+    assert.equal(x.invar_hostapi_get_native_shape(), 0n, `${label}: get_native_shape`);
+    assert.equal(x.invar_hostapi_test_shape_cb_ptr(), 0n, `${label}: test_shape_cb_ptr`);
+    assert.equal(x.invar_hostapi_env_get(0n, 0n, 0n, 0n), -1n, `${label}: env_get`);
+    assert.equal(x.invar_hostapi_call_native_idle(), -1, `${label}: call_native_idle`);
+    assert.equal(x.invar_hostapi_call_native_shape(0n, 0n, 14.0, 400, 0, 0n, 0, 0), -1, `${label}: call_native_shape`);
+    assert.equal(dv().getInt32(scratch, true), -1, `${label}: call_native_pk_read writes meta[0] = -1`);
+    assert.equal(dv().getInt32(scratch + 4, true), 0, `${label}: call_native_pk_read writes meta[1] = 0`);
+    assert.equal(x.invar_hostapi_call_native_pk_read(1, 0n, 16n, 0n), 0n, `${label}: call_native_pk_read null meta`);
+    assert.deepEqual(logged, ["hi-wasm"], `${label}: call_native_log forwarded UTF-8`);
+    assert.equal(woke, 1, `${label}: call_native_wake requested frame`);
+    assert.equal(released, 42, `${label}: call_native_pk_release forwarded id`);
+  } finally {
+    if (prevHost === undefined) delete globalThis.__mbhost;
+    else globalThis.__mbhost = prevHost;
+  }
+}
+
+await checkHostapiBridge("pion_wasm_rt_web.mjs", full);
+await checkHostapiBridge("pion_wasm_rt_web.min.mjs", min);
+console.log(
+  `web runtime sync: ${fullKeys.length} pion_rt imports in both files; ${SYMS.join(", ")} and ${hostapiDecls.length} invar_hostapi_* externs link and behave`,
+);
