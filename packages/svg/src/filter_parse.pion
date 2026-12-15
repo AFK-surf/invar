@@ -382,10 +382,22 @@ fn resolve_primitive_region(doc : SDoc, fe : Int, units : Units, state : State, 
       Some(b) => b
       Option::None => return Option::None
     }
-    x = collections::opt_map(x, fn(v) { b.x() + v * b.width() })
-    y = collections::opt_map(y, fn(v) { b.y() + v * b.height() })
-    w = collections::opt_map(w, fn(v) { v * b.width() })
-    h = collections::opt_map(h, fn(v) { v * b.height() })
+    x = match x {
+      Some(v) => Some(b.x() + v * b.width())
+      None => Option::None
+    }
+    y = match y {
+      Some(v) => Some(b.y() + v * b.height())
+      None => Option::None
+    }
+    w = match w {
+      Some(v) => Some(v * b.width())
+      None => Option::None
+    }
+    h = match h {
+      Some(v) => Some(v * b.height())
+      None => Option::None
+    }
   }
   skia::NonZeroRect::from_xywh(x.unwrap_or(region.x()), y.unwrap_or(region.y()), w.unwrap_or(region.width()), h.unwrap_or(region.height()))
 }
@@ -406,15 +418,17 @@ fn resolve_input(doc : SDoc, node : Int, aid : String, primitives : Array[Primit
         _ => Reference(s)
       }
       match input {
-        Reference(name) =>
-        if !collections::arr_iter(primitives).any(fn(p) { p.result == name }) {
+        Reference(name) => {
+          for p in primitives {
+            if p.result == name {
+              return input
+            }
+          }
           if primitives.is_empty() {
             .SourceGraphic
           } else {
             .Reference(primitives[primitives.length() - 1].result)
           }
-        } else {
-          input
         }
         _ => input
       }

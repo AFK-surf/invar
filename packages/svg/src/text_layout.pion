@@ -199,16 +199,17 @@ fn varied_shaper_cache_key(id : Int, coords : Array[Int]) -> String {
 
 ///|
 fn select_font(db : font::FontDb, font : SFont) -> Option[Int] {
-  let names : Array[font::Family] = collections::arr_map(font.families, fn(f) {
-    match f {
+  let names : Array[font::Family] = Array::with_capacity(font.families.length() + 1)
+  for f in font.families {
+    names.push(match f {
       FontFamily::FSerif => font::Family::Serif
       FontFamily::FSansSerif => .SansSerif
       FontFamily::FCursive => .Cursive
       FontFamily::FFantasy => .Fantasy
       FontFamily::FMonospace => .Monospace
       FontFamily::FNamed(s) => .Named(s)
-    }
-  })
+    })
+  }
   names.push(.Serif)
   db.query(names, font.weight, font.stretch, font.style)
 }
@@ -412,7 +413,10 @@ fn layout_and_flatten(text : ParsedText, opt : Options, cache : Cache) -> Option
         }
         Option::None => ()
       }
-      let fill = collections::opt_map(span.fill, fn(f) { Fill::{ ..f, rule: .Winding } })
+      let fill = match span.fill {
+        Some(f) => Some(Fill::{ ..f, rule: .Winding })
+        None => Option::None
+      }
       match convert_span(span, clusters, span_ts) {
         Some((span_clusters, sb)) => {
           bbox = bbox.expand(sb.left, sb.top, sb.right, sb.bottom)
@@ -710,7 +714,10 @@ fn process_anchor(a : Int, w : Float) -> Float {
 
 ///|
 fn resolve_relative_shifts(text : ParsedText, chunk : TextChunk, offset : Int, clusters : Array[Cluster]) -> (Array[(Float, Float)], Array[Int]) {
-  let order = collections::arr_makei(clusters.length(), fn(i) { i })
+  let order : Array[Int] = Array::with_capacity(clusters.length())
+  for i in 0..<clusters.length() {
+    order.push(i)
+  }
   // a stable sort by byte offset
   for i in 1..<order.length() {
     let v = order[i]
@@ -1050,7 +1057,14 @@ fn apply_writing_mode(vertical : Bool, clusters : Array[Cluster]) -> Unit {
 
 ///|
 fn apply_letter_spacing(chunk : TextChunk, clusters : Array[Cluster]) -> Unit {
-  if !collections::arr_iter(chunk.spans).any(fn(s) { !approx_zero(s.letter_spacing) }) {
+  let mut spaced = false
+  for span in chunk.spans {
+    if !approx_zero(span.letter_spacing) {
+      spaced = true
+      break
+    }
+  }
+  if !spaced {
     return
   }
   let n = clusters.length()
@@ -1091,7 +1105,14 @@ fn script_supports_letter_spacing(c : Int) -> Bool {
 
 ///|
 fn apply_word_spacing(chunk : TextChunk, clusters : Array[Cluster]) -> Unit {
-  if !collections::arr_iter(chunk.spans).any(fn(s) { !approx_zero(s.word_spacing) }) {
+  let mut spaced = false
+  for span in chunk.spans {
+    if !approx_zero(span.word_spacing) {
+      spaced = true
+      break
+    }
+  }
+  if !spaced {
     return
   }
   for c in clusters {
@@ -1133,7 +1154,14 @@ fn shape_text(chunk : TextChunk, font : ResolvedFont, small_caps : Bool, kerning
       Option::None => break
     }
     let fb = shape(fallback)
-    if collections::arr_iter(fb).all(fn(g) { g.id != 0 }) {
+    let mut complete = true
+    for g in fb {
+      if g.id == 0 {
+        complete = false
+        break
+      }
+    }
+    if complete {
       glyphs = fb
       break
     }
@@ -1182,8 +1210,17 @@ fn visual_runs(chunk : TextChunk) -> Array[(Int, Int, Bool)] {
     }
     runs.push((start, i, l))
   }
-  let order = text::visual_order(collections::arr_map(runs, fn(r) { r.2 }))
-  collections::arr_map(order, fn(k) { (runs[k].0, runs[k].1, runs[k].2 % 2 == 1) })
+  let run_levels : Array[Int] = Array::with_capacity(runs.length())
+  for run in runs {
+    run_levels.push(run.2)
+  }
+  let order = text::visual_order(run_levels)
+  let visual : Array[(Int, Int, Bool)] = Array::with_capacity(order.length())
+  for k in order {
+    let run = runs[k]
+    visual.push((run.0, run.1, run.2 % 2 == 1))
+  }
+  visual
 }
 
 ///|
@@ -1318,11 +1355,20 @@ fn raster_glyph(g : PosGlyph) -> Option[(SImage, skia::Transform)] {
 /// The span's variations, plus opsz at the font size where sizing is automatic and the font has that axis without
 /// it being set (usvg's effective_variations).
 fn effective_variations(face : font::Face, variations : Array[(String, Float)], font_size : Float, optical_auto : Bool) -> Array[(String, Float)] {
-  if optical_auto && !collections::arr_iter(variations).any(fn(v) { v.0 == "opsz" }) && face.has_axis("opsz") {
-    collections::arr_concat(variations, [("opsz", font_size)])
-  } else {
-    variations
+  if optical_auto {
+    for v in variations {
+      if v.0 == "opsz" {
+        return variations
+      }
+    }
+    if face.has_axis("opsz") {
+      let result : Array[(String, Float)] = Array::with_capacity(variations.length() + 1)
+      result.extend(variations)
+      result.push(("opsz", font_size))
+      return result
+    }
   }
+  variations
 }
 
 ///|

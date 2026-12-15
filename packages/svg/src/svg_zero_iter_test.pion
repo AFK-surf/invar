@@ -1,0 +1,117 @@
+import "skia"
+
+fn svg_fixture(body : String) -> SDoc {
+  let xml = opt_unwrap(parse_xml("<svg xmlns='http://www.w3.org/2000/svg'>" + body + "</svg>"))
+  opt_unwrap(parse_svg_tree(xml, Option::None))
+}
+
+fn svg_fixture_state() -> State {
+  State::{
+    parent_clip_path: -1,
+    parent_markers: [],
+    context_element: Option::None,
+    context_path: Option::None,
+    view_box: opt_unwrap(skia::NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0)),
+    use_size: (Option::None, Option::None),
+    opt: Options::default(),
+  }
+}
+
+test "svg: XML requires a root and unique expanded attribute names" {
+  for src in ["", "<!--empty-->", "<x a='1' a='2'/>", "<x xmlns:p='a' xmlns:q='a' p:v='1' q:v='2'/>"] {
+    debug_assert(parse_xml(src) is None, "invalid XML accepted")
+  }
+  let d = opt_unwrap(parse_xml("<x xmlns:p='a' xmlns:q='b'><p:y xmlns:p='c' p:v='1' q:v='2'/></x>"))
+  let y = d.nodes[2]
+  debug_assert(y.ns == "c" && y.attrs[0].ns == "c" && y.attrs[1].ns == "b", "namespace shadowing")
+}
+
+test "svg: CSS ~= keeps empty fields and splits only at ASCII spaces" {
+  for value in ["", " ", "  ", "a", " a", "a ", "a  b", "a b", "a\tb", "中 文"] {
+    for token in ["", "a", "b", "a b", "a\tb", "中", "文"] {
+      let mut expected = false
+      for part in value.split(" ") {
+        if part == token {
+          expected = true
+        }
+      }
+      debug_assert(AttrOp::Contains(token).matches(value) == expected, "token mismatch")
+    }
+  }
+  let rules = parse_style_sheet([], "rect{} path{fill:red} g{}")
+  debug_assert(rules.length() == 1 && rules[0].declarations[0].name == "fill", "empty rules")
+}
+
+test "svg: stroke dashes reject negative and zero sums and repeat odd lists" {
+  let d = svg_fixture("<path id='neg' stroke-dasharray='2 -1'/><path id='zero' stroke-dasharray='0 0'/><path id='odd' stroke-dasharray='1 2 3'/>")
+  let state = svg_fixture_state()
+  for id in ["neg", "zero"] {
+    debug_assert(conv_dasharray(d, d.element_by_id(id), state) is None, "invalid dashes")
+  }
+  let a = opt_unwrap(conv_dasharray(d, d.element_by_id("odd"), state))
+  debug_assert(a.length() == 6 && a[0] == 1.0f && a[3] == 1.0f && a[4] == 2.0f && a[5] == 3.0f, "dash repeat")
+}
+
+test "svg: primitive box, input fallback and inherited stops" {
+  let d = svg_fixture("<filter><feOffset id='f' in='unknown' x='25%' y='50%' width='50%' height='25%'/></filter>" +
+    "<linearGradient id='g' href='#base'/><linearGradient id='base'><stop offset='0'/></linearGradient>")
+  let f = d.element_by_id("f")
+  let b = opt_unwrap(skia::NonZeroRect::from_xywh(10.0, 20.0, 80.0, 40.0))
+  let r = opt_unwrap(resolve_primitive_region(d, f, .ObjectBoundingBox, svg_fixture_state(), Some(b), b))
+  debug_assert(r.x() == 30.0f && r.y() == 40.0f && r.width() == 40.0f && r.height() == 10.0f, "primitive box")
+  debug_assert(resolve_input(d, f, "in", []) is SourceGraphic, "first input")
+  let prev = Primitive::{ rect: b, color_interpolation: .SRGB, result: "prev", kind: dummy_primitive() }
+  match resolve_input(d, f, "in", [prev]) {
+    Reference(name) => debug_assert(name == "prev", "missing reference")
+    _ => panic("expected previous primitive")
+  }
+  debug_assert(find_gradient_with_stops(d, d.element_by_id("g")) == Some(d.element_by_id("base")), "inherited stops")
+}
+
+test "svg: text offsets, explicit axes, ancestor decoration and baseline shifts" {
+  let d = svg_fixture("<g text-decoration='underline  overline'><text id='t' dx='1 2' dy='3 4' font-style='italic' font-stretch='expanded' " +
+    "font-variation-settings=\"'wght' 500, 'wdth' 90, 'ital' 0, 'slnt' -8\"><tspan id='s' baseline-shift='super'>ab</tspan>" +
+    "<tspan id='b' baseline-shift='baseline'>c</tspan></text></g>")
+  let state = svg_fixture_state()
+  let t = d.element_by_id("t")
+  let s = d.element_by_id("s")
+  let pos = resolve_positions_list(d, t, state)
+  debug_assert(pos.length() == 3 && pos[0].dx == Some(1.0f) && pos[1].dy == Some(4.0f) && pos[2].dx is None, "positions")
+  let v = convert_font(d, s, state).variations
+  debug_assert(v.length() == 4 && v[0].1 == 500.0f && v[1].1 == 90.0f && v[2].1 == 0.0f && v[3].1 == -8.0f, "axis override")
+  let (u, o, strike) = resolve_decoration(d, s, state, Cache::new(d))
+  debug_assert(u is Some(_) && o is Some(_) && strike is None, "decoration inheritance")
+  debug_assert(convert_baseline_shift(d, s, state)[0] is BsSuper, "super")
+  debug_assert(convert_baseline_shift(d, d.element_by_id("b"), state).is_empty(), "baseline")
+  let families = opt_unwrap(parse_font_families("'',serif,'',sans-serif"))
+  debug_assert(families.length() == 2 && families[0] == .FSerif && families[1] == .FSansSerif, "empty family")
+}
+
+test "svg: use context fill and stroke, independent group children" {
+  let src = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><defs><rect id='r' x='4' y='4' width='12' height='12' fill='context-fill' stroke='context-stroke' stroke-width='4'/></defs><use href='#r' fill='red' stroke='blue'/></svg>"
+  let (w, _, pixels) = opt_unwrap(rasterize(src.to_bytes(), 20))
+  debug_assert(px_rgba(pixels, w, 10, 10).0 == 255 && px_rgba(pixels, w, 3, 10).2 == 255, "context paints")
+  let root = Group::empty()
+  let child = Group::empty()
+  child.children.push(.NGroup(Group::empty()))
+  root.children.push(.NGroup(child))
+  let copy = root.deep_copy()
+  child.children.clear()
+  root.children.clear()
+  match copy.children[0] {
+    NGroup(g) => debug_assert(g.children.length() == 1, "nested copy")
+    _ => panic("expected group")
+  }
+}
+
+test "svg: GIF global sequential and local interlaced palettes yield alternating rows" {
+  for encoded in ["R0lGODlhAQAEAIAAAP8AAAAA/ywAAAAAAQAEAAACBARDMAUAOw==", "R0lGODlhAQAEAAAAACwAAAAAAQAEAMD/AAAAAP8CBATBMAUAOw=="] {
+    let (w, h, pixels) = opt_unwrap(decode_gif(opt_unwrap(forgiving_base64(encoded.to_bytes()))))
+    debug_assert(w == 1 && h == 4, "GIF dimensions")
+    for y in 0..<4 {
+      let (r, g, b, a) = px_rgba(pixels, w, 0, y)
+      let red = if y % 2 == 0 { 255 } else { 0 }
+      debug_assert(r == red && b == 255 - red && g == 0 && a == 255, "GIF row")
+    }
+  }
+}

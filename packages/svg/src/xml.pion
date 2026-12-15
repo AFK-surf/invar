@@ -110,10 +110,12 @@ fn parse_xml(text : String) -> Option[XDoc] {
   if !p.ok || p.parent != 0 {
     return Option::None
   }
-  if !collections::arr_iter(p.doc.nodes[0].children).any(fn(c) { p.doc.nodes[c].kind == .XElement }) {
-    return Option::None
+  for c in p.doc.nodes[0].children {
+    if p.doc.nodes[c].kind == .XElement {
+      return Some(p.doc)
+    }
   }
-  Some(p.doc)
+  Option::None
 }
 
 ///|
@@ -384,7 +386,14 @@ fn XParser::element(self : XParser) -> Unit {
   let parent_scope = self.doc.nodes[self.parent].scope_
   let full : Array[(String, String)] = scope_.copy()
   for p in parent_scope {
-    if !collections::arr_iter(full).any(fn(d) { d.0 == p.0 }) {
+    let mut shadowed = false
+    for d in full {
+      if d.0 == p.0 {
+        shadowed = true
+        break
+      }
+    }
+    if !shadowed {
       full.push(p)
     }
   }
@@ -412,8 +421,10 @@ fn XParser::element(self : XParser) -> Unit {
         Option::None => return self.fail()
       }
     }
-    if collections::arr_iter(attrs).any(fn(a) { a.ns == ans && a.name == al }) {
-      return self.fail()
+    for a in attrs {
+      if a.ns == ans && a.name == al {
+        return self.fail()
+      }
     }
     attrs.push(XAttr::{ ns: ans, name: al, value: r.1 })
   }

@@ -12,8 +12,14 @@ fn convert_use(doc : SDoc, node : Int, state : State, cache : Cache, parent : Gr
   if state.parent_clip_path >= 0 && doc.tag(child) == "symbol" {
     return
   }
-  let ufill = collections::opt_map(resolve_fill(doc, node, true, state, cache), fn(f) { Fill::{ ..f, context: Some(.UseNode) } })
-  let ustroke = collections::opt_map(resolve_stroke(doc, node, true, state, cache), fn(s) { SStroke::{ ..s, context: Some(.UseNode) } })
+  let ufill = match resolve_fill(doc, node, true, state, cache) {
+    Some(f) => Some(Fill::{ ..f, context: Some(.UseNode) })
+    None => Option::None
+  }
+  let ustroke = match resolve_stroke(doc, node, true, state, cache) {
+    Some(s) => Some(SStroke::{ ..s, context: Some(.UseNode) })
+    None => Option::None
+  }
   let mut use_state = State::{ ..state, context_element: Some((ufill, ustroke)) }
   let mut orig_ts = doc.resolve_transform(node, "transform", state)
   let mut new_ts = skia::Transform::default()

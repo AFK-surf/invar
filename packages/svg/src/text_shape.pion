@@ -1,4 +1,3 @@
-import "collections"
 import "shape"
 
 // Shaping a run of text into positioned glyphs, with mbui/shape (HarfBuzz's shaping as harfrust does it), as
@@ -31,13 +30,15 @@ fn shape_run(font : shape::ShapeFont, chunk : TextChunk, a : Int, b : Int, rtl :
   shape::shape(font, buffer, features)
   let infos = buffer.glyph_infos()
   let positions = buffer.glyph_positions()
-  collections::arr_makei(infos.length(), fn(i) {
-    Shaped::{
+  let shaped : Array[Shaped] = Array::with_capacity(infos.length())
+  for i in 0..<infos.length() {
+    shaped.push(Shaped::{
       glyph: infos[i].glyph_id,
       cluster: infos[i].cluster,
       x_advance: positions[i].x_advance,
       x_offset: positions[i].x_offset,
       y_offset: positions[i].y_offset,
-    }
-  })
+    })
+  }
+  shaped
 }

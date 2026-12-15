@@ -482,8 +482,12 @@ fn convert_path(doc : SDoc, node : Int, path : skia::Path, state : State, cache 
   match (fill, state.context_path) {
     (Some(f), Some((cts, cbbox))) =>
     if f.context == Some(.PathNode) {
+      let rect = match cbbox {
+        Some(r) => Some(r.to_rect())
+        None => Option::None
+      }
       match
-      process_paint(f.paint, true, cts, collections::opt_map(cbbox, fn(r) { r.to_rect() }), path_transform, Some(path.bounds()), cache) {
+      process_paint(f.paint, true, cts, rect, path_transform, Some(path.bounds()), cache) {
         Some(p) => fill = Some(Fill::{ ..f, paint: p, context: Option::None })
         Option::None => fill = Some(Fill::{ ..f, context: Option::None })
       }
@@ -493,8 +497,12 @@ fn convert_path(doc : SDoc, node : Int, path : skia::Path, state : State, cache 
   match (stroke, state.context_path) {
     (Some(s), Some((cts, cbbox))) =>
     if s.context == Some(.PathNode) {
+      let rect = match cbbox {
+        Some(r) => Some(r.to_rect())
+        None => Option::None
+      }
       match
-      process_paint(s.paint, true, cts, collections::opt_map(cbbox, fn(r) { r.to_rect() }), path_transform, Some(path.bounds()), cache) {
+      process_paint(s.paint, true, cts, rect, path_transform, Some(path.bounds()), cache) {
         Some(p) => stroke = Some(SStroke::{ ..s, paint: p, context: Option::None })
         Option::None => stroke = Some(SStroke::{ ..s, context: Option::None })
       }
@@ -508,8 +516,14 @@ fn convert_path(doc : SDoc, node : Int, path : skia::Path, state : State, cache 
       Some(r) => r.to_non_zero_rect()
       Option::None => None
     }
-    let mfill = collections::opt_map(fill, fn(f) { Fill::{ ..f, context: Some(.PathNode) } })
-    let mstroke = collections::opt_map(stroke, fn(s) { SStroke::{ ..s, context: Some(.PathNode) } })
+    let mfill = match fill {
+      Some(f) => Some(Fill::{ ..f, context: Some(.PathNode) })
+      None => Option::None
+    }
+    let mstroke = match stroke {
+      Some(s) => Some(SStroke::{ ..s, context: Some(.PathNode) })
+      None => Option::None
+    }
     let mstate = State::{ ..state, context_element: Some((mfill, mstroke)), context_path: Some((path_transform, bbox)) }
     convert_markers(doc, node, path, mstate, cache, mg)
     marker = Some(mg)
@@ -779,11 +793,11 @@ fn conv_dasharray(doc : SDoc, node : Int, state : State) -> Option[Array[Float]]
     Some(l) => l
     Option::None => return Option::None
   }
-  if collections::arr_iter(list).any(fn(x) { sign_negative(x) }) {
-    return Option::None
-  }
   let mut sum : Float = 0.0
   for x in list {
+    if sign_negative(x) {
+      return Option::None
+    }
     sum = sum + x
   }
   if approx_zero(sum) {
