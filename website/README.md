@@ -59,4 +59,22 @@ fonttools varLib.instancer inter-site.ttf wght=400:700 -o inter-site-400-700.ttf
 fonttools ttLib.woff2 compress -o website/web/assets/inter.woff2 inter-site-400-700.ttf
 ```
 A character outside that list falls back to the system font (as Chinese does), so extend `--unicodes` when the copy
-needs a new symbol. The code face is JetBrains Mono (`jetbrains-mono.woff2`, the page's face 3).
+needs a new symbol.
+
+The clock, file sizes and four CLI lines use JetBrains Mono 2.211 at weight 400 (face 3). If a new
+monospaced string needs more than printable ASCII, extend the range below. Keep a one-unit variable
+weight range (400–401) and the glyph names. In Chrome on macOS, a static instance changes measured
+advances and dropping glyph names changes rasterization at 12 and 13 px. Keep the layout features
+for contextual ligatures.
+
+To regenerate from the original variable WOFF2 in this repository, run from the repository root with
+`fonttools==4.60.2` and `Brotli==1.2.1` installed.
+
+```sh
+tmpdir=$(mktemp -d)
+git show b46d2ee04e637f91997ec8a86ac9ebeaab694860:website/web/assets/jetbrains-mono.woff2 > "$tmpdir/source.woff2"
+python3 -m fontTools.varLib.instancer "$tmpdir/source.woff2" wght=400:401 --no-recalc-timestamp -o "$tmpdir/regular.woff2"
+python3 -m fontTools.subset "$tmpdir/regular.woff2" --unicodes=U+0020-007E --layout-features='*' --name-IDs='*' --glyph-names --flavor=woff2 --output-file=website/web/assets/jetbrains-mono.woff2
+rm "$tmpdir/source.woff2" "$tmpdir/regular.woff2"
+rmdir "$tmpdir"
+```

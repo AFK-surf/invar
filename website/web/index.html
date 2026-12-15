@@ -38,7 +38,7 @@ const[{createPionRuntime:R},{attachHostBridge:B}]=await Promise.all([import("./a
 const e0=H.env;H.env=n=>n.includes(":")?A[n]||"":e0(n);
 const rt=window.__pionRt=R({print:console.log,println:console.log,eprintln:console.error}),mb=()=>+(rt.getMemory()?.buffer.byteLength/1048576||0).toFixed(2);
 const hb=window.__hostBridge=B(rt,{onFirstFrame(d){H.faceAddAsync?.(3,"./assets/__MONO_FONT__",0);p.firstFrameMs=d;p.navToFirstFrameMs=ms(0);p.memoryMB=mb();window.__invarReady=true;removeEventListener("error",oe);removeEventListener("unhandledrejection",or);if(b){if(matchMedia("(prefers-reduced-motion:reduce)").matches)b.remove();else{b.classList.add("out");setTimeout(()=>b.remove(),240)}}},onFrame(){p.frameCount++;p.frameTimesMs=hb.frameTimes;p.memoryMB=mb()}});
-// Inter (preloaded, 41 KB) waited for at most 80 ms; the code face (31 KB, none of it on the first screen) asked for
+// Inter (preloaded, 41 KB) waited for at most 80 ms; the code face asked for
 // once the first frame is drawn, never in the way of the .wasm
 const fp=Promise.resolve(H.faceAddAsync?.(1,"./assets/__INTER_FONT__",0)).then(()=>fd=1,()=>fd=1);
 let r=await window.__wf,i;if(!r.ok)throw Error("HTTP "+r.status);p.wasmFetchMs=+(N()-window.__t0).toFixed(2);p.wasmBytes=+r.headers.get("content-length")||0;
