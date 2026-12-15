@@ -21,7 +21,7 @@ fn wa_checked(f : () -> Unit) -> Unit {
 ///|
 /// Node `at` coming, its way over at `ends`.
 fn wa_coming(tree : Tree, at : Int, ends : Double) -> Unit {
-  tree.nodes[at].flex.style.come_mut().come_ends = ends
+  tree.nodes[at].flex.style_mut().come_mut().come_ends = ends
   tree.comes_invalidate()
 }
 

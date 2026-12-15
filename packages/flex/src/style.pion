@@ -344,7 +344,7 @@ pub struct Style {
 ///|
 pub fn Style::new() -> Style {
   Style::{
-    dim_kinds: DIM_KINDS_DEFAULT,
+    dim_kinds: DIM_KINDS_DEFAULT | STYLE_OWNED,
     layout_flags: LAYOUT_FLAGS_DEFAULT,
     extra_dims: no_extra_dims,
     grow: 0.0,
@@ -363,7 +363,8 @@ pub fn Style::new() -> Style {
 ///|
 /// Back to the defaults, for nodes reused from a pool.
 pub fn Style::reset(self : Style) -> Unit {
-  self.dim_kinds = DIM_KINDS_DEFAULT
+  // (whose it is kept: a node's own stays its own)
+  self.dim_kinds = DIM_KINDS_DEFAULT | (self.dim_kinds & STYLE_OWNED)
   self.layout_flags = LAYOUT_FLAGS_DEFAULT
   self.grow = 0.0
   self.shrink = 0.0
@@ -380,6 +381,13 @@ pub fn Style::reset(self : Style) -> Unit {
   self.padding_bottom_v = 0.0
   self.gap_row_v = 0.0
   self.gap_col_v = 0.0
+}
+
+///|
+/// Whether it is its node's own to write (Style::new, Node::style_mut), not one shared by many nodes (Node::new_shared,
+/// style_intern), which no one writes.
+pub fn Style::is_owned(self : Style) -> Bool {
+  (self.dim_kinds & STYLE_OWNED) != 0L
 }
 
 ///|
@@ -669,6 +677,19 @@ pub fn Style::soft_min_given(self : Style) -> Bool {
 pub fn Style::soft_min_below_zero(self : Style) -> Bool {
   let m = self.layout_flags & (3L << LF_SOFT_MIN)
   m == (1L << LF_SOFT_MIN) || (m == (2L << LF_SOFT_MIN) && self.extra_dims.soft_min < 0.0)
+}
+
+///|
+/// Whether its soft least size is `v` already (a NaN as any other NaN): what Style::soft_min_to would leave as it is.
+pub fn Style::soft_min_is(self : Style, v : Double) -> Bool {
+  let m = self.layout_flags & LF_SOFT_MIN_MASK
+  if v != v {
+    m == 0L
+  } else if v.to_bits() == SOFT_MIN_NONE_BITS {
+    m == LF_SOFT_MIN_NONE
+  } else {
+    m == LF_SOFT_MIN_OWN && self.extra_dims.soft_min == v
+  }
 }
 
 ///|
@@ -1839,7 +1860,9 @@ fn NodeExtra::new() -> NodeExtra {
 /// `cache_used` one Int (`cache_meta`), and what only some keep (first-line metrics, a root's grid) in `extra`, the
 /// shared `no_node_extra` till one is written.
 pub struct Node {
-  pub style : Style
+  // (Style::new, its own, for Node::new; the shared default_style or a style_intern for Node::new_shared, never
+  // written: write it through Node::style_mut or a Node::set_style_<name>)
+  pub mut style : Style
   // (`no_children` till one is added: written only through Node::children_mut, Node::add)
   pub mut children : Array[Node]
   priv mut measure_hook : MeasureHook
@@ -1883,8 +1906,14 @@ pub struct Node {
 
 ///|
 pub fn Node::new() -> Node {
+  Node::new_with(Style::new())
+}
+
+///|
+/// A node of style `style` (Node::new, Node::new_shared).
+fn Node::new_with(style : Style) -> Node {
   Node::{
-    style: Style::new(),
+    style,
     children: no_children,
     measure_hook: no_measure_hook,
     left: 0.0,
@@ -2228,5 +2257,1213 @@ pub fn Node::add(self : Node, child : Node) -> Unit {
   self.children_mut().push(child)
   if child.style.gone_empty() {
     self.cache_meta = self.cache_meta | CACHE_HOLDS_GONE
+  }
+}
+
+///|
+/// A node whose style is the shared default_style: none made for it till one of its lengths, flags or numbers is set
+/// (Node::set_style_<name>, which shares what many nodes set alike through style_intern, or Node::style_mut, which
+/// gives it its own). What Node::new makes, but for its own Style::new.
+pub fn Node::new_shared() -> Node {
+  Node::new_with(default_style)
+}
+
+///|
+/// Its style to write in place: its own, a copy of the shared one it had made first where it had none (Style::is_owned).
+pub fn Node::style_mut(self : Node) -> Style {
+  let s = self.style
+  if s.is_owned() {
+    return s
+  }
+  let own = Style::{
+    dim_kinds: s.dim_kinds | STYLE_OWNED,
+    layout_flags: s.layout_flags,
+    extra_dims: s.extra_dims,
+    grow: s.grow,
+    shrink: s.shrink,
+    width_v: s.width_v,
+    height_v: s.height_v,
+    padding_left_v: s.padding_left_v,
+    padding_top_v: s.padding_top_v,
+    padding_right_v: s.padding_right_v,
+    padding_bottom_v: s.padding_bottom_v,
+    gap_row_v: s.gap_row_v,
+    gap_col_v: s.gap_col_v,
+  }
+  self.style = own
+  style_restyles.v = style_restyles.v + 1
+  own
+}
+
+///|
+/// Whether `a` and `b` hold the same lengths, flags and numbers to the bit (-0.0 not +0.0, a NaN only the same NaN),
+/// whose each is left out. Only for styles on no_extra_dims, the shared ones' and style_scratch's.
+fn same_shared_bits(a : Style, b : Style) -> Bool {
+  ((a.dim_kinds ^ b.dim_kinds) & STYLE_SHARED_DIM_MASK) == 0L &&
+  a.layout_flags == b.layout_flags &&
+  a.grow.to_bits() == b.grow.to_bits() &&
+  a.shrink.to_bits() == b.shrink.to_bits() &&
+  a.width_v.to_bits() == b.width_v.to_bits() &&
+  a.height_v.to_bits() == b.height_v.to_bits() &&
+  a.padding_left_v.to_bits() == b.padding_left_v.to_bits() &&
+  a.padding_top_v.to_bits() == b.padding_top_v.to_bits() &&
+  a.padding_right_v.to_bits() == b.padding_right_v.to_bits() &&
+  a.padding_bottom_v.to_bits() == b.padding_bottom_v.to_bits() &&
+  a.gap_row_v.to_bits() == b.gap_row_v.to_bits() &&
+  a.gap_col_v.to_bits() == b.gap_col_v.to_bits()
+}
+
+///|
+/// One of style_intern_cache's 64 sets for what `s` holds (its whose left out).
+fn style_intern_set(s : Style) -> Int {
+  let mut h = (s.dim_kinds & STYLE_SHARED_DIM_MASK) * -7046029254386353131L
+  h = h + s.layout_flags * -4658895280553007687L
+  h = h + s.grow.to_bits() * 6364136223846793005L
+  h = h + s.shrink.to_bits() * 1442695040888963407L
+  h = h + s.width_v.to_bits() * -2685821657736338717L
+  h = h + s.height_v.to_bits() * 3935559000370003845L
+  h = h + s.padding_left_v.to_bits() * -6939137954174542579L
+  h = h + s.padding_top_v.to_bits() * 2862933555777941757L
+  h = h + s.padding_right_v.to_bits() * 7046029254386353133L
+  h = h + s.padding_bottom_v.to_bits() * -1640531527L
+  h = h + s.gap_row_v.to_bits() * 3202034522624059733L
+  h = h + s.gap_col_v.to_bits() * -4265267296055464877L
+  h = (h ^ (h >> 31)) * -7723592293110705685L
+  ((h >> 58) & 63L).to_int()
+}
+
+///|
+/// The shared style holding what `s` holds (its whose and its own ExtraDims left out: only one on no_extra_dims is
+/// asked for): default_style where that is Style::new's, else one kept in style_intern_cache, found there or made now
+/// and put first in its set (the set's last let go). Never written by anyone.
+fn style_intern(s : Style) -> Style {
+  if (s.dim_kinds & STYLE_SHARED_DIM_MASK) == DIM_KINDS_DEFAULT &&
+  s.layout_flags == LAYOUT_FLAGS_DEFAULT &&
+  s.grow.to_bits() == 0L &&
+  s.shrink.to_bits() == 0L &&
+  s.width_v.to_bits() == 0L &&
+  s.height_v.to_bits() == 0L &&
+  s.padding_left_v.to_bits() == 0L &&
+  s.padding_top_v.to_bits() == 0L &&
+  s.padding_right_v.to_bits() == 0L &&
+  s.padding_bottom_v.to_bits() == 0L &&
+  s.gap_row_v.to_bits() == 0L &&
+  s.gap_col_v.to_bits() == 0L {
+    return default_style
+  }
+  let base = style_intern_set(s) << 2
+  let c = style_intern_cache
+  for w = 0; w < 4; w = w + 1 {
+    let o = c[base + w]
+    if !physical_equal(o, default_style) && same_shared_bits(o, s) {
+      return o
+    }
+  }
+  let made = Style::{
+    dim_kinds: s.dim_kinds & STYLE_SHARED_DIM_MASK,
+    layout_flags: s.layout_flags,
+    extra_dims: no_extra_dims,
+    grow: s.grow,
+    shrink: s.shrink,
+    width_v: s.width_v,
+    height_v: s.height_v,
+    padding_left_v: s.padding_left_v,
+    padding_top_v: s.padding_top_v,
+    padding_right_v: s.padding_right_v,
+    padding_bottom_v: s.padding_bottom_v,
+    gap_row_v: s.gap_row_v,
+    gap_col_v: s.gap_col_v,
+  }
+  c[base + 3] = c[base + 2]
+  c[base + 2] = c[base + 1]
+  c[base + 1] = c[base]
+  c[base] = made
+  made
+}
+
+///|
+/// style_scratch holding what the shared `s` holds (on no_extra_dims, as `s` is), to be written with a Style setter and
+/// handed to Node::restyle.
+fn scratch_of(s : Style) -> Style {
+  let t = style_scratch
+  t.dim_kinds = s.dim_kinds
+  t.layout_flags = s.layout_flags
+  t.grow = s.grow
+  t.shrink = s.shrink
+  t.width_v = s.width_v
+  t.height_v = s.height_v
+  t.padding_left_v = s.padding_left_v
+  t.padding_top_v = s.padding_top_v
+  t.padding_right_v = s.padding_right_v
+  t.padding_bottom_v = s.padding_bottom_v
+  t.gap_row_v = s.gap_row_v
+  t.gap_col_v = s.gap_col_v
+  t
+}
+
+///|
+/// Its shared style `s` made the one holding what `t` (style_scratch, written) holds, nothing done where that is what
+/// it holds already (counted in style_restyles where it is not).
+fn Node::restyle(self : Node, s : Style, t : Style) -> Unit {
+  if !physical_equal(t.extra_dims, no_extra_dims) {
+    // (what it set needs ExtraDims of its own, made in style_scratch: a style of its own, those ExtraDims its, and
+    // style_scratch back on no_extra_dims)
+    self.style = Style::{
+      dim_kinds: t.dim_kinds | STYLE_OWNED,
+      layout_flags: t.layout_flags,
+      extra_dims: t.extra_dims,
+      grow: t.grow,
+      shrink: t.shrink,
+      width_v: t.width_v,
+      height_v: t.height_v,
+      padding_left_v: t.padding_left_v,
+      padding_top_v: t.padding_top_v,
+      padding_right_v: t.padding_right_v,
+      padding_bottom_v: t.padding_bottom_v,
+      gap_row_v: t.gap_row_v,
+      gap_col_v: t.gap_col_v,
+    }
+    t.extra_dims = no_extra_dims
+    style_restyles.v = style_restyles.v + 1
+  } else if !same_shared_bits(s, t) {
+    self.style = style_intern(t)
+    style_restyles.v = style_restyles.v + 1
+  }
+}
+
+///|
+/// Whether default_style (and default_soft_none_style) is as it was made: Style::new's values to the bit (but for the
+/// latter's soft least size, -1), not owned, on no_extra_dims. Nothing made, a few words read: for a check each layout
+/// (a view's shared defaults).
+pub fn default_style_intact() -> Bool {
+  default_words_intact(default_style, LAYOUT_FLAGS_DEFAULT) &&
+  default_words_intact(default_soft_none_style, (LAYOUT_FLAGS_DEFAULT & LF_SOFT_MIN_KEEP) | LF_SOFT_MIN_NONE)
+}
+
+///|
+/// Whether `d` holds Style::new's values but for its `layout_flags`, `lf`, to the bit: not owned, on no_extra_dims.
+fn default_words_intact(d : Style, lf : Int64) -> Bool {
+  d.dim_kinds == DIM_KINDS_DEFAULT &&
+  d.layout_flags == lf &&
+  physical_equal(d.extra_dims, no_extra_dims) &&
+  d.grow.to_bits() == 0L &&
+  d.shrink.to_bits() == 0L &&
+  d.width_v.to_bits() == 0L &&
+  d.height_v.to_bits() == 0L &&
+  d.padding_left_v.to_bits() == 0L &&
+  d.padding_top_v.to_bits() == 0L &&
+  d.padding_right_v.to_bits() == 0L &&
+  d.padding_bottom_v.to_bits() == 0L &&
+  d.gap_row_v.to_bits() == 0L &&
+  d.gap_col_v.to_bits() == 0L
+}
+
+///|
+/// Whether every style shared so far is as it was made: default_style (default_style_intact), and each kept in
+/// style_intern_cache not owned, on no_extra_dims, in the set its values hash to. For tests and a tree let go: no one is
+/// to write them.
+pub fn shared_styles_intact() -> Bool {
+  if !default_style_intact() {
+    return false
+  }
+  let c = style_intern_cache
+  for i = 0; i < c.length(); i = i + 1 {
+    let o = c[i]
+    if !physical_equal(o, default_style) &&
+    (o.is_owned() || !physical_equal(o.extra_dims, no_extra_dims) || (style_intern_set(o) << 2) != (i & 252)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// How many styles style_intern_cache keeps now (for tests).
+pub fn shared_styles_kept() -> Int {
+  let c = style_intern_cache
+  let mut k = 0
+  for i = 0; i < c.length(); i = i + 1 {
+    if !physical_equal(c[i], default_style) {
+      k = k + 1
+    }
+  }
+  k
+}
+
+///|
+/// Each Node::set_style_<name> (and Node::style_soft_min_to) sets what Style::set_<name> (Style::soft_min_to) sets,
+/// giving back what that does: on its own style (Style::is_owned) in place, as that does; on a shared one, through
+/// style_scratch (Node::restyle): the shared style holding what it would hold then, nothing made where one holds it
+/// already and nothing done where it holds it now; a style of its own where what it sets needs its own ExtraDims.
+
+pub fn Node::set_style_display(self : Node, v : Display) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_display(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_display(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_position(self : Node, v : PositionType) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_position(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_position(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_direction(self : Node, v : FlexDirection) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_direction(v)
+    return
+  }
+  let ka = direction_key(v)
+  let kb = 0L
+  let kc = 0L
+  let kd = 0L
+  let m = step_direction
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_direction(v)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_wrap(self : Node, v : FlexWrap) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_wrap(v)
+    return
+  }
+  let ka = wrap_key(v)
+  let kb = 0L
+  let kc = 0L
+  let kd = 0L
+  let m = step_wrap
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_wrap(v)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_justify(self : Node, v : Align) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_justify(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_justify(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_align_items(self : Node, v : Align) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_align_items(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_align_items(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_align_self(self : Node, v : Align) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_align_self(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_align_self(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_align_content(self : Node, v : Align) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_align_content(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_align_content(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_overflow(self : Node, v : Overflow) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_overflow(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_overflow(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_fits(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_fits(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_fits(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_one_of(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_one_of(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_one_of(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_stretch_past_max(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_stretch_past_max(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_stretch_past_max(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_drop(self : Node, v : Int) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_drop(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_drop(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_aspect(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_aspect(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_aspect(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_fit_need(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_fit_need(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_fit_need(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::style_soft_min_to(self : Node, v : Double) -> Bool {
+  let s = self.style
+  if s.is_owned() {
+    return s.soft_min_to(v)
+  }
+  // (a shared style's soft least size is NaN or -1, kept in `layout_flags`: unchanged, nothing to do)
+  let mode = s.layout_flags & LF_SOFT_MIN_MASK
+  if (v != v && mode == 0L) || (v.to_bits() == SOFT_MIN_NONE_BITS && mode == LF_SOFT_MIN_NONE) {
+    return false
+  }
+  // (a box with nothing said of it said -1, eligible, and back to NaN: most of a view's nodes, both kept made)
+  if physical_equal(s, default_style) && v.to_bits() == SOFT_MIN_NONE_BITS {
+    self.style = default_soft_none_style
+    style_restyles.v = style_restyles.v + 1
+    return true
+  }
+  if physical_equal(s, default_soft_none_style) && v != v {
+    self.style = default_style
+    style_restyles.v = style_restyles.v + 1
+    return true
+  }
+  let ka = v.to_bits()
+  let kb = 0L
+  let kc = 0L
+  let kd = 0L
+  let m = step_soft_min_to
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return true
+  }
+  let sc = scratch_of(s)
+  let r = sc.soft_min_to(v)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+  r
+}
+
+///|
+pub fn Node::set_style_fit_whole(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_fit_whole(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_fit_whole(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_min_held(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_min_held(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_min_held(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_wrap_least(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_wrap_least(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_wrap_least(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_structural(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_structural(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_structural(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_no_gap(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_no_gap(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_no_gap(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_no_gap_before(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_no_gap_before(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_no_gap_before(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_cut_least(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_cut_least(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_cut_least(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_content_share(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_content_share(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_content_share(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_order(self : Node, v : Int) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_order(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_order(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_rows_grid(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_rows_grid(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_rows_grid(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_basis_pt(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_basis_pt(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_basis_pt(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_basis_auto(self : Node) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_basis_auto()
+  } else {
+    let sc = scratch_of(s)
+    sc.set_basis_auto()
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_width(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_width(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_width(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_width_pt(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_width_pt(v)
+    return
+  }
+  let ka = v.to_bits()
+  let kb = 0L
+  let kc = 0L
+  let kd = 0L
+  let m = step_width_pt
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_width_pt(v)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_width_auto(self : Node) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_width_auto()
+  } else {
+    let sc = scratch_of(s)
+    sc.set_width_auto()
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_height(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_height(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_height(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_height_pt(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_height_pt(v)
+    return
+  }
+  let ka = v.to_bits()
+  let kb = 0L
+  let kc = 0L
+  let kd = 0L
+  let m = step_height_pt
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_height_pt(v)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_height_auto(self : Node) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_height_auto()
+  } else {
+    let sc = scratch_of(s)
+    sc.set_height_auto()
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_min_width(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_min_width(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_min_width(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_min_height(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_min_height(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_min_height(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_min_height_pt(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_min_height_pt(v)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_min_height_pt(v)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_min_height_auto(self : Node) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_min_height_auto()
+  } else {
+    let sc = scratch_of(s)
+    sc.set_min_height_auto()
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_max_width(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_max_width(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_max_width(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_max_height(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_max_height(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_max_height(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_margin_left(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_margin_left(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_margin_left(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_margin_top(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_margin_top(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_margin_top(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_margin_right(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_margin_right(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_margin_right(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_margin_bottom(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_margin_bottom(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_margin_bottom(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_inset_left(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_inset_left(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_inset_left(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_inset_top(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_inset_top(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_inset_top(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_inset_right(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_inset_right(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_inset_right(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_inset_bottom(self : Node, d : Dim) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_inset_bottom(d)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_inset_bottom(d)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_min_width_raw(self : Node, kind : Int, num : Double) -> Bool {
+  let s = self.style
+  if s.is_owned() {
+    return s.set_min_width_raw(kind, num)
+  }
+  if same_len(s.min_width_kind(), s.min_width_value(), kind, num) {
+    return false
+  }
+  let ka = kind.to_int64()
+  let kb = num.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_min_width_raw
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return true
+  }
+  let sc = scratch_of(s)
+  let r = sc.set_min_width_raw(kind, num)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+  r
+}
+
+///|
+pub fn Node::set_style_max_width_raw(self : Node, kind : Int, num : Double) -> Bool {
+  let s = self.style
+  if s.is_owned() {
+    return s.set_max_width_raw(kind, num)
+  }
+  if same_len(s.max_width_kind(), s.max_width_value(), kind, num) {
+    return false
+  }
+  let ka = kind.to_int64()
+  let kb = num.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_max_width_raw
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return true
+  }
+  let sc = scratch_of(s)
+  let r = sc.set_max_width_raw(kind, num)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+  r
+}
+
+///|
+pub fn Node::set_style_gap_row_raw(self : Node, kind : Int, num : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_gap_row_raw(kind, num)
+    return
+  }
+  let ka = kind.to_int64()
+  let kb = num.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_gap_row_raw
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_gap_row_raw(kind, num)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_gone_empty(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_gone_empty(on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_gone_empty(on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_box_sizing(self : Node, b : BoxSizing) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_box_sizing(b)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_box_sizing(b)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_padding_pt(self : Node, l : Double, t : Double, r : Double, b : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_padding_pt(l, t, r, b)
+    return
+  }
+  let ka = l.to_bits()
+  let kb = t.to_bits()
+  let kc = r.to_bits()
+  let kd = b.to_bits()
+  let m = step_padding_pt
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_padding_pt(l, t, r, b)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_gap_pt(self : Node, row : Double, col : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_gap_pt(row, col)
+    return
+  }
+  let ka = row.to_bits()
+  let kb = col.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_gap_pt
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_gap_pt(row, col)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_grow(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.grow = v
+    return
+  }
+  if s.grow.to_bits() == v.to_bits() {
+    return
+  }
+  let ka = v.to_bits()
+  let kb = 0L
+  let kc = 0L
+  let kd = 0L
+  let m = step_grow
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.grow = v
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_shrink(self : Node, v : Double) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.shrink = v
+    return
+  }
+  if s.shrink.to_bits() == v.to_bits() {
+    return
+  }
+  let ka = v.to_bits()
+  let kb = 0L
+  let kc = 0L
+  let kd = 0L
+  let m = step_shrink
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.shrink = v
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
+}
+
+///|
+pub fn Node::set_style_margin_auto(self : Node, auto : (Bool, Bool, Bool, Bool)) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_margin_auto(auto)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_margin_auto(auto)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+pub fn Node::set_style_come_curtain(self : Node, c : Option[(CurtainRun, Int)]) -> Unit {
+  let s = self.style
+  if s.is_owned() {
+    s.set_come_curtain(c)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_come_curtain(c)
+    self.restyle(s, sc)
+  }
+}
+
+///|
+/// Every shared style put back as it was made where one was found written (shared_styles_intact): default_style given
+/// Style::new's values again (not owned), every style_intern_cache slot and StyleStep let go. Whether any was. For a host's mending
+/// of what was never to be written; the nodes that share a written one keep it.
+pub fn shared_styles_mend() -> Bool {
+  if shared_styles_intact() {
+    return false
+  }
+  let d = default_style
+  d.dim_kinds = DIM_KINDS_DEFAULT
+  d.layout_flags = LAYOUT_FLAGS_DEFAULT
+  d.extra_dims = no_extra_dims
+  d.grow = 0.0
+  d.shrink = 0.0
+  d.width_v = 0.0
+  d.height_v = 0.0
+  d.padding_left_v = 0.0
+  d.padding_top_v = 0.0
+  d.padding_right_v = 0.0
+  d.padding_bottom_v = 0.0
+  d.gap_row_v = 0.0
+  d.gap_col_v = 0.0
+  let n = default_soft_none_style
+  n.dim_kinds = DIM_KINDS_DEFAULT
+  n.layout_flags = (LAYOUT_FLAGS_DEFAULT & LF_SOFT_MIN_KEEP) | LF_SOFT_MIN_NONE
+  n.extra_dims = no_extra_dims
+  n.grow = 0.0
+  n.shrink = 0.0
+  n.width_v = 0.0
+  n.height_v = 0.0
+  n.padding_left_v = 0.0
+  n.padding_top_v = 0.0
+  n.padding_right_v = 0.0
+  n.padding_bottom_v = 0.0
+  n.gap_row_v = 0.0
+  n.gap_col_v = 0.0
+  let c = style_intern_cache
+  for i = 0; i < c.length(); i = i + 1 {
+    c[i] = default_style
+  }
+  step_soft_min_to.from = style_scratch
+  step_direction.from = style_scratch
+  step_wrap.from = style_scratch
+  step_padding_pt.from = style_scratch
+  step_gap_pt.from = style_scratch
+  step_gap_row_raw.from = style_scratch
+  step_width_pt.from = style_scratch
+  step_height_pt.from = style_scratch
+  step_min_width_raw.from = style_scratch
+  step_max_width_raw.from = style_scratch
+  step_grow.from = style_scratch
+  step_shrink.from = style_scratch
+  true
+}
+
+///|
+/// What one Node::set_style_<name> last did to a shared style: from `from`, said `a` .. `d` (its arguments' bits), it
+/// came to the shared `to`. The same said of the same style again comes to the same, found here with nothing compared
+/// but these (a view's rows said alike, one after another). `from` is style_scratch, no node's, till one is kept.
+struct StyleStep {
+  mut from : Style
+  mut a : Int64
+  mut b : Int64
+  mut c : Int64
+  mut d : Int64
+  mut to : Style
+}
+
+///|
+fn StyleStep::new() -> StyleStep {
+  StyleStep::{ from: style_scratch, a: 0L, b: 0L, c: 0L, d: 0L, to: default_style }
+}
+
+///|
+/// Keep what a set did (StyleStep): only where it came to a shared style.
+fn StyleStep::learn(self : StyleStep, from : Style, a : Int64, b : Int64, c : Int64, d : Int64, to : Style) -> Unit {
+  if !to.is_owned() {
+    self.from = from
+    self.a = a
+    self.b = b
+    self.c = c
+    self.d = d
+    self.to = to
+  }
+}
+
+///|
+fn direction_key(v : FlexDirection) -> Int64 {
+  match v {
+    FlexDirection::Column => 0L
+    FlexDirection::Row => 1L
+    FlexDirection::ColumnReverse => 2L
+    FlexDirection::RowReverse => 3L
+  }
+}
+
+///|
+fn wrap_key(v : FlexWrap) -> Int64 {
+  match v {
+    FlexWrap::NoWrap => 0L
+    FlexWrap::Wrap => 1L
+    FlexWrap::WrapReverse => 2L
   }
 }

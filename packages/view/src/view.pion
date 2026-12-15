@@ -1614,7 +1614,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       n.set_gen(n.gen() + 1)
       // a dead slot's marks wiped uncounted before it lives again (zz_invar_hit_hot.pion)
       n.hot_marks_reborn()
-      n.flex = flex::Node::new()
+      n.flex = flex::Node::new_shared()
       n.draw_flags = draw_box_stale | node_live
       n.set_parent(parent)
       n.set_slot(false)
@@ -1663,7 +1663,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
     Option::None => {
       self.nodes.push(Node::{
         gen_parent: pack_i32_pair(parent, 0),
-        flex: flex::Node::new(),
+        flex: flex::Node::new_shared(),
         look: default_look,
         kids_raw: no_kids,
         owner: Option::None,
@@ -5321,8 +5321,8 @@ pub fn Tree::repaint_node(self : Tree, id : NodeId) -> Unit {
 
 fn View::apply_width(self : View, w : Option[Double]) -> Unit {
   match w {
-    Some(x) => self.tree.nodes[self.at].flex.style.set_width_pt(x)
-    Option::None => self.tree.nodes[self.at].flex.style.set_width_auto()
+    Some(x) => self.tree.nodes[self.at].flex.set_style_width_pt(x)
+    Option::None => self.tree.nodes[self.at].flex.set_style_width_auto()
   }
   // (words as wide as said: not held to their column's width)
   self.tree.capped_applied(self.at)
@@ -5347,8 +5347,8 @@ pub fn View::width(self : View, into w : Live[Option[Double]], loc~ : String = "
 
 fn View::apply_height(self : View, h : Option[Double]) -> Unit {
   match h {
-    Some(x) => self.tree.nodes[self.at].flex.style.set_height_pt(x)
-    Option::None => self.tree.nodes[self.at].flex.style.set_height_auto()
+    Some(x) => self.tree.nodes[self.at].flex.set_style_height_pt(x)
+    Option::None => self.tree.nodes[self.at].flex.set_style_height_auto()
   }
 }
 
@@ -5371,10 +5371,11 @@ pub fn View::height(self : View, into h : Live[Option[Double]], loc~ : String = 
 
 fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Double) -> Unit {
   let n = self.tree.nodes[self.at]
+  // (read here, written below through the node: flex::Node::set_style_<name>)
   let st = n.flex.style
   let moved = st.padding_left_value() != l || st.padding_top_value() != t || st.padding_right_value() != r ||
   st.padding_bottom_value() != b
-  st.set_padding_pt(l, t, r, b)
+  n.flex.set_style_padding_pt(l, t, r, b)
   // (whether its words are set in less than its box, Look::words_framed: the one way a node of the tree is padded)
   let inset = l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0
   n.set_look_words_inset(inset)
@@ -5420,14 +5421,14 @@ pub fn View::margin(self : View, into m : Live[(Double, Double, Double, Double)]
 ///|
 /// Room outside it `m` (left, top, right, bottom: View::margin's).
 fn View::apply_margin(self : View, m : (Double, Double, Double, Double)) -> Unit {
-  let s = self.tree.nodes[self.at].flex.style
+  let f = self.tree.nodes[self.at].flex
   // (a side said to take the room left over keeps doing so: View::margin_auto)
-  let auto = s.margin_auto()
-  s.set_margin_left(.Pt(m.0))
-  s.set_margin_top(.Pt(m.1))
-  s.set_margin_right(.Pt(m.2))
-  s.set_margin_bottom(.Pt(m.3))
-  s.set_margin_auto(auto)
+  let auto = f.style.margin_auto()
+  f.set_style_margin_left(.Pt(m.0))
+  f.set_style_margin_top(.Pt(m.1))
+  f.set_style_margin_right(.Pt(m.2))
+  f.set_style_margin_bottom(.Pt(m.3))
+  f.set_style_margin_auto(auto)
 }
 
 ///|
@@ -5439,7 +5440,7 @@ fn View::apply_margin(self : View, m : (Double, Double, Double, Double)) -> Unit
 /// until it is no longer auto. On one laid out over the rest (View::over) an auto side is 0: it is not centred
 /// between its insets as CSS would.
 pub fn View::margin_auto(self : View, into sides : Live[(Bool, Bool, Bool, Bool)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .MarginAuto, sides, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.set_margin_auto(a) })
+  self.bind(loc=loc, .MarginAuto, sides, .Layout, fn(a) { self.tree.nodes[self.at].flex.set_style_margin_auto(a) })
   self
 }
 
@@ -5481,7 +5482,7 @@ pub fn View::sides(self : View, into lr : Live[(Double, Double)], loc~ : String 
 
 fn View::apply_row(self : View, a : Bool) -> Unit {
   let n = self.tree.nodes[self.at]
-  n.flex.style.set_direction(if a { flex::FlexDirection::Row } else { .Column })
+  n.flex.set_style_direction(if a { flex::FlexDirection::Row } else { .Column })
   // (from its right at once where it follows a direction that runs right to left: View::dir_box)
   if a && self.tree.dirs_touched {
     self.dir_box_now()
@@ -5593,7 +5594,7 @@ fn Tree::slot_row(self : Tree, at : Int) -> signals::Computed[Bool] {
 }
 
 fn View::apply_grow(self : View, g : Double) -> Unit {
-  self.tree.nodes[self.at].flex.style.grow = g
+  self.tree.nodes[self.at].flex.set_style_grow(g)
   self.tree.soft_min_applied(self.at)
 }
 
@@ -5624,7 +5625,7 @@ pub fn View::grow(self : View, into g : Live[Double], loc~ : String = "") -> Vie
 
 pub fn View::keeps_held(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .KeepsHeld, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.style.set_min_held(on)
+    self.tree.nodes[self.at].flex.set_style_min_held(on)
     self.tree.soft_min_applied(self.at)
   })
   self
@@ -5632,8 +5633,8 @@ pub fn View::keeps_held(self : View, into on : Live[Bool], loc~ : String = "") -
 
 fn View::apply_basis(self : View, b : Option[Double]) -> Unit {
   match b {
-    Some(x) => self.tree.nodes[self.at].flex.style.set_basis_pt(x)
-    Option::None => self.tree.nodes[self.at].flex.style.set_basis_auto()
+    Some(x) => self.tree.nodes[self.at].flex.set_style_basis_pt(x)
+    Option::None => self.tree.nodes[self.at].flex.set_style_basis_auto()
   }
 }
 
@@ -5764,12 +5765,12 @@ pub fn Tree::room_of(self : Tree, w : Double, h : Double, now? : Double) -> Unit
     let h_changed = h != self.last_h
     self.last_w = w
     self.last_h = h
-    let s = self.nodes[0].flex.style
+    let f = self.nodes[0].flex
     if w_changed {
-      s.set_width(.Pt(w))
+      f.set_style_width(.Pt(w))
     }
     if h_changed {
-      s.set_height(.Pt(h))
+      f.set_style_height(.Pt(h))
     }
     self.layout_marked_at(0)
     // (the window's new size is the host's change, as of this frame: what a still pointer is over worked out again)
@@ -5888,7 +5889,7 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
   let from_top = from_top.unwrap_or(false)
 
   self.bind(loc=loc, .Over, on, .Layout, fn(on) {
-    let s = self.tree.nodes[self.at].flex.style
+    let f = self.tree.nodes[self.at].flex
     let inset : flex::Dim = if on { .Pt(0.0) } else { .Auto }
     let at = fn(d : Option[Double]) -> flex::Dim {
       match d {
@@ -5896,7 +5897,7 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
         _ => .Auto
       }
     }
-    s.set_position(if on { .Absolute } else { .Relative })
+    f.set_style_position(if on { .Absolute } else { .Relative })
     if !self.tree.flow_held_whole {
       self.tree.flow_held_moved(self.at)
     }
@@ -5904,16 +5905,16 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
     self.tree.comes_invalidate()
     match edges {
       Some((l, t, r, b)) => {
-        s.set_inset_left(at(l))
-        s.set_inset_top(at(t))
-        s.set_inset_right(at(r))
-        s.set_inset_bottom(at(b))
+        f.set_style_inset_left(at(l))
+        f.set_style_inset_top(at(t))
+        f.set_style_inset_right(at(r))
+        f.set_style_inset_bottom(at(b))
       }
       Option::None => {
-        s.set_inset_left(inset)
-        s.set_inset_top(inset)
-        s.set_inset_right(inset)
-        s.set_inset_bottom(if from_top { flex::Dim::Auto } else { inset })
+        f.set_style_inset_left(inset)
+        f.set_style_inset_top(inset)
+        f.set_style_inset_right(inset)
+        f.set_style_inset_bottom(if from_top { flex::Dim::Auto } else { inset })
       }
     }
     self.tree.soft_min_applied(self.at)
@@ -5937,24 +5938,24 @@ pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Doub
 /// Laid over what holds it at `e` (left, top, right, bottom) in from its edges (View::over_at's).
 fn View::apply_over_at(self : View, e : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
   {
-    let s = self.tree.nodes[self.at].flex.style
+    let f = self.tree.nodes[self.at].flex
     let at = fn(d : Option[Double]) -> flex::Dim {
       match d {
         Some(p) => .Pt(p)
         Option::None => .Auto
       }
     }
-    s.set_position(.Absolute)
+    f.set_style_position(.Absolute)
     if !self.tree.flow_held_whole {
       self.tree.flow_held_moved(self.at)
     }
     // invalidate comes_end_flow cache on position change
     self.tree.comes_invalidate()
     let (l, t, r, b) = e
-    s.set_inset_left(at(l))
-    s.set_inset_top(at(t))
-    s.set_inset_right(at(r))
-    s.set_inset_bottom(at(b))
+    f.set_style_inset_left(at(l))
+    f.set_style_inset_top(at(t))
+    f.set_style_inset_right(at(r))
+    f.set_style_inset_bottom(at(b))
     self.tree.soft_min_applied(self.at)
     self.tree.structure_over_held_moved(self.at)
   }
@@ -6067,7 +6068,7 @@ pub fn View::holds_whole(self : View) -> View {
     self.slot_said("View::holds_whole", "")
     return self
   }
-  self.tree.nodes[self.at].flex.style.set_overflow(flex::Overflow::Scroll)
+  self.tree.nodes[self.at].flex.set_style_overflow(flex::Overflow::Scroll)
   self.tree.soft_min_applied(self.at)
   self.tree.layout_marked_at(self.at)
   self
@@ -7890,15 +7891,15 @@ pub fn View::opens(self : View, into share : Live[Option[Double]], from_foot? : 
   let from_foot = from_foot.unwrap_or(false)
 
   self.bind(loc=loc, .Opens, share, .Layout, fn(k) {
-    let st = self.tree.nodes[self.at].flex.style
+    let f = self.tree.nodes[self.at].flex
     match k {
       Some(k) => {
-        st.set_content_share(k)
-        st.set_justify(if from_foot { .FlexEnd } else { .Center })
+        f.set_style_content_share(k)
+        f.set_style_justify(if from_foot { .FlexEnd } else { .Center })
       }
       Option::None => {
-        st.set_content_share(0.0 / 0.0)
-        st.set_justify(.FlexStart)
+        f.set_style_content_share(0.0 / 0.0)
+        f.set_style_justify(.FlexStart)
       }
     }
   })
@@ -8108,7 +8109,7 @@ pub fn Tree::set_rows_grid(self : Tree, g : Double) -> Unit {
   self.rows_grid = g
   for at in self.rows_lists {
     if self.nodes[at].is_live() && self.nodes[at].input.bit(input_list_rows) {
-      self.nodes[at].flex.style.set_rows_grid(g)
+      self.nodes[at].flex.set_style_rows_grid(g)
       self.layout_marked_at(at)
       self.place_marked_at(at)
     }
@@ -8166,7 +8167,7 @@ fn Tree::rows_list(self : Tree, at : Int) -> Unit {
   self.rows_lists.extend(keep)
   self.rows_lists.push(at)
   self.nodes[at].input_mut().set_bit(input_list_rows, true)
-  self.nodes[at].flex.style.set_rows_grid(self.rows_grid)
+  self.nodes[at].flex.set_style_rows_grid(self.rows_grid)
   self.layout_marked_at(at)
   match self.rows_list_nested_said(at) {
     Some(said) => self.fault(NodeId::{ at: at, gen: self.nodes[at].gen() }, said)
@@ -9655,7 +9656,7 @@ pub fn View::shorter(self : View, into alts : Live[Array[String]], loc~ : String
 
 pub fn View::drops(self : View, into k : Live[Int], loc~ : String = "") -> View {
   self.bind(loc=loc, .Drop, k, .Layout, fn(k) {
-    self.tree.nodes[self.at].flex.style.set_drop(k)
+    self.tree.nodes[self.at].flex.set_style_drop(k)
     self.tree.soft_min_applied(self.at)
   })
   self
@@ -9665,7 +9666,7 @@ pub fn View::drops(self : View, into k : Live[Int], loc~ : String = "") -> View 
 /// A row that leaves out of what it holds what has not the room (View::drops), as it changes. Layout's.
 
 pub fn View::fits(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Fits, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.set_fits(on) })
+  self.bind(loc=loc, .Fits, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.set_style_fits(on) })
   self
 }
 
@@ -9680,13 +9681,13 @@ pub fn View::fits(self : View, into on : Live[Bool], loc~ : String = "") -> View
 pub fn View::one_of(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .OneOf, on, .Layout, fn(on) {
     let n = self.tree.nodes[self.at]
-    n.flex.style.set_one_of(on)
+    n.flex.set_style_one_of(on)
     // (a row that fits as well, what it does not lay out left out; turned off, fits as View::fits says, none where it
     // says nothing)
     if on {
-      n.flex.style.set_fits(true)
+      n.flex.set_style_fits(true)
     } else if !n.prop_has(Prop::Fits.ord()) {
-      n.flex.style.set_fits(false)
+      n.flex.set_style_fits(false)
     }
   })
   self
@@ -9699,7 +9700,7 @@ pub fn View::one_of(self : View, into on : Live[Bool], loc~ : String = "") -> Vi
 /// never: View::keeps_held is never narrower than what it holds, whatever the room, so its words are never cut. Layout's.
 
 pub fn View::fit_whole(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .FitWhole, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.set_fit_whole(on) })
+  self.bind(loc=loc, .FitWhole, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.set_style_fit_whole(on) })
   self
 }
 
@@ -9712,7 +9713,7 @@ pub fn View::fit_whole(self : View, into on : Live[Bool], loc~ : String = "") ->
 
 pub fn View::fit_keeps(self : View, into w : Live[Option[Double]], loc~ : String = "") -> View {
   self.bind(loc=loc, .FitKeeps, w, .Layout, fn(w) {
-    self.tree.nodes[self.at].flex.style.set_fit_need(match w {
+    self.tree.nodes[self.at].flex.set_style_fit_need(match w {
       Some(w) => w
       Option::None => 0.0 / 0.0
     })
@@ -15182,7 +15183,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     // goes)
     return false
   }
-  let st = n.flex.style
+  let st = n.flex.style_mut()
   let at = tree.cause_now()
   tree.way_set(v.at, if to <= 0.0 { "closes" } else { "comes" }, at)
   // (along a row its structure or resizes(across=true) said so: its width's way, Style's come_across)
@@ -15334,7 +15335,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       if now == was || (now != now && was != was) {
         return
       }
-      m.flex.style.come_mut().come_now = now
+      m.flex.style_mut().come_mut().come_now = now
       tree.layout_marked_at(vat)
       // (how it is cut told again only as that changes: as tall as it is laid out at each step of its way, it is made
       // again where it is placed, Tree::place)
@@ -15722,7 +15723,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     }
   }
   for k in under_way {
-    let ms = self.nodes[k].flex.style
+    let ms = self.nodes[k].flex.style_mut()
     let come = ms.come_mut()
     match ms.come_curtain() {
       Some((run, idx)) => {
@@ -15774,7 +15775,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
       // (and what rode it rides this from here: a later group reads what is left of this one)
       for w in live {
         if w.live() is Some(m) && m.input.bit(input_list_key_way) {
-          m.flex.style.come_mut().come_spec = g.spec
+          m.flex.style_mut().come_mut().come_spec = g.spec
         }
       }
     }
@@ -15783,7 +15784,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   g.members.clear()
   for w in live {
     if w.live() is Some(m) {
-      g.members.push(m.flex.style)
+      g.members.push(m.flex.style_mut())
     }
   }
   // (what comes measured at the group's moment, how tall it goes to known: come_height's)
@@ -15816,7 +15817,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
 ///|
 /// The way of node `m` (of `v`) there: laid out as it is, cut as it says, and what followed the clock for it let go.
 fn come_done(tree : Tree, v : View, m : Node) -> Unit {
-  let st = m.flex.style
+  let st = m.flex.style_mut()
   // (its way made longer since this moment was asked for (a group it went on in set out later, on a way said: Tree's
   // come_group_settle, a list's send set-out): at rest at the end it has now, not before)
   if m.coming() && st.come_ends() == st.come_ends() && st.come_ends() > tree.cause_now() + 0.001 {
@@ -18646,6 +18647,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
     p = self.nodes[p].parent()
   }
   let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
+  // (read here, written below through the node: flex::Node::set_style_<name>)
   let st = n.flex.style
   let one_line = (n.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
   // (its kind and number, as a Style keeps them: nothing boxed; what is said of it, else none)
@@ -18663,7 +18665,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
       max_v = 100.0
     }
   }
-  if st.set_max_width_raw(max_k, max_v) {
+  if n.flex.set_style_max_width_raw(max_k, max_v) {
     self.layout_marked_at(at)
   }
   self.soft_min_applied(at)
@@ -18702,6 +18704,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
     p = self.nodes[p].parent()
   }
   let along = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
+  // (read here, written below through the node: flex::Node::set_style_<name>)
   let st = n.flex.style
   if !n.input.bit(input_cut) {
     let s = match n.shrink_said() {
@@ -18709,7 +18712,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
       Option::None => if shorter && along { 1.0 } else { 0.0 }
     }
     if st.shrink != s {
-      st.shrink = s
+      n.flex.set_style_shrink(s)
       self.layout_marked_at(at)
     }
   }
@@ -18731,7 +18734,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
       })
     }
   }
-  if st.set_min_width_raw(min_k, min_v) {
+  if n.flex.set_style_min_width_raw(min_k, min_v) {
     self.layout_marked_at(at)
   }
   self.soft_min_applied(at)
@@ -18746,6 +18749,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
 fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.is_live() else { return }
+  // (read here, written below through the node: flex::Node::set_style_<name>)
   let st = n.flex.style
   let p = self.box_holder(at)
   let ineligible = n.slot() ||
@@ -18794,7 +18798,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   } else {
     Double::from_bits(0x7ff8000000000000L)
   }
-  if st.soft_min_to(soft) {
+  if !st.soft_min_is(soft) && n.flex.style_soft_min_to(soft) {
     self.layout_marked_at(at)
   }
 }
@@ -18861,7 +18865,6 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
     return
   }
   self.structure_over_sync(x) |> ignore
-  let xs = nx.flex.style
   let mut holder = nx.parent()
   while holder >= 0 && (self.nodes[holder].slot() || self.is_bare_single_structure(holder)) {
     holder = self.nodes[holder].parent()
@@ -18938,19 +18941,19 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         0.0 / 0.0
       }
       let mut changed = false
-      if xs.shrink != shrink {
-        xs.shrink = shrink
+      if nx.flex.style.shrink != shrink {
+        nx.flex.set_style_shrink(shrink)
         changed = true
       }
-      if xs.set_min_width_raw(min_k, min_v) {
+      if nx.flex.set_style_min_width_raw(min_k, min_v) {
         changed = true
       }
-      if xs.set_max_width_raw(max_k, max_v) {
+      if nx.flex.set_style_max_width_raw(max_k, max_v) {
         changed = true
       }
-      let was_cl = xs.cut_least()
+      let was_cl = nx.flex.style.cut_least()
       if !(was_cl == cut_least || (was_cl != was_cl && cut_least != cut_least)) {
-        xs.set_cut_least(cut_least)
+        nx.flex.set_style_cut_least(cut_least)
         changed = true
       }
       let was_synced = nx.draw_flag(node_structure_synced)
@@ -18963,10 +18966,10 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   }
   if !synced && nx.draw_flag(node_structure_synced) {
     nx.set_draw_flag(node_structure_synced, false)
-    xs.shrink = 0.0
-    xs.set_min_width(.Auto)
-    xs.set_max_width(.Auto)
-    xs.set_cut_least(0.0 / 0.0)
+    nx.flex.set_style_shrink(0.0)
+    nx.flex.set_style_min_width(.Auto)
+    nx.flex.set_style_max_width(.Auto)
+    nx.flex.set_style_cut_least(0.0 / 0.0)
     self.layout_marked_at(x)
     self.soft_min_applied(x)
   }
@@ -24973,7 +24976,7 @@ fn Tree::alive_id(self : Tree, id : NodeId) -> Bool {
 /// while it holds no box). Whether it made nothing.
 fn Tree::structural(self : Tree, v : View, said : Int) -> Bool {
   guard v.live() is Some(n) && self.made_none(v.at, said) else { return false }
-  n.flex.style.set_structural(true)
+  n.flex.set_style_structural(true)
   true
 }
 

@@ -714,7 +714,7 @@ test "capped_applied and give_way_applied set by kind and number what their Dims
               debug_assert(st.get_min_width() == want_min, "\{label}: min \{vhz_dim_s(st.get_min_width())} want \{vhz_dim_s(want_min)}")
             }
             // (told again, nothing otherwise: nothing marked)
-            debug_assert(!st.set_max_width_raw(st.max_width_kind(), st.max_width_value()), "\{label}: the same again")
+            debug_assert(!t.nodes[at.v].flex.set_style_max_width_raw(st.max_width_kind(), st.max_width_value()), "\{label}: the same again")
             cases = cases + 1
             t.dispose()
           }

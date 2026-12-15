@@ -3511,7 +3511,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   guard feet.length() > 0 else { return }
   { let iter_2 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (iter_2.next)() { Some((at, t)) => {
     guard t == cause && self.nodes[at].is_live() && self.nodes[at].coming() else { continue }
-    let st = self.nodes[at].flex.style
+    let st = self.nodes[at].flex.style_mut()
     guard st.come_at() == t else { continue }
     let mut p = at
     while p >= 0 && !feet.contains(p) {
@@ -3558,7 +3558,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
 fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> Unit {
   guard self.nodes[at].is_live() else { return }
   let n = self.nodes[at]
-  let st = n.flex.style
+  let st = n.flex.style_mut()
   n.input_mut().set_bit(input_list_key_way, true)
   st.come_mut().come_spec = Some(way)
   self.come_ways_lead.set(at, way)

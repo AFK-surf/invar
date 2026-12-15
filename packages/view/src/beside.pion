@@ -267,7 +267,7 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
     self.tree.besides_at.push(self.at)
   }
   // (out of its holder's flow, as big as what it holds: where it is, its anchor's say)
-  let st = n.flex.style
+  let st = n.flex.style_mut()
   st.set_position(.Absolute)
   if !self.tree.flow_held_whole {
     self.tree.flow_held_moved(self.at)
@@ -566,7 +566,7 @@ fn Tree::beside_widened(self : Tree, at : Int, w : Double) -> Unit {
     return
   }
   self.beside_widths.set(at, w)
-  n.flex.style.set_width(.Pt(w))
+  n.flex.set_style_width(.Pt(w))
   n.flex.set_dirty(true)
   // (laid out over the rest in what holds it, as the layout of all of it lays it out there: Tree::laid_over_alone)
   guard n.parent() >= 0 else { return }
@@ -597,7 +597,7 @@ fn Tree::besides_widened_now(self : Tree) -> Unit {
       continue
     }
     self.beside_widths.set(at, w)
-    n.flex.style.set_width(.Pt(w))
+    n.flex.set_style_width(.Pt(w))
     n.flex.set_dirty(true)
     let gen = self.laid_over_alone(at, n.parent())
     self.alone_laid.push((at, gen))
@@ -613,7 +613,7 @@ fn Tree::beside_narrowed(self : Tree, at : Int, own : Bool) -> Unit {
   guard collections::ordered_map_contains_mapkey(self.beside_widths, at) else { return }
   self.beside_widths.remove(at)
   if own {
-    self.nodes[at].flex.style.set_width(.Auto)
+    self.nodes[at].flex.set_style_width(.Auto)
   }
 }
 

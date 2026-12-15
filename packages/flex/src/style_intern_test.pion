@@ -1,0 +1,271 @@
+// Tests for shared styles: Node::new_shared, Node::set_style_<name> (style_intern) and Node::style_mut.
+
+fn si_row(n : Node) -> Unit {
+  n.set_style_direction(FlexDirection::Row)
+  n.set_style_wrap(FlexWrap::Wrap)
+  n.set_style_grow(1.0)
+  n.set_style_shrink(1.0)
+  n.set_style_width_pt(120.0)
+  n.set_style_height_pt(24.0)
+  n.set_style_padding_pt(4.0, 2.0, 4.0, 2.0)
+  n.set_style_gap_pt(3.0, 6.0)
+}
+
+fn si_bits_same(a : Style, b : Style) -> Bool {
+  same_shared_bits(a, b)
+}
+
+test "style_intern: Node::new_shared shares default_style, Node::new still makes its own" {
+  let a = Node::new_shared()
+  let b = Node::new_shared()
+  debug_assert(physical_equal(a.style, default_style) && physical_equal(b.style, default_style), "both on default_style")
+  debug_assert(!a.style.is_owned() && !default_style.is_owned(), "default_style is no one's own")
+  let n = Node::new()
+  debug_assert(n.style.is_owned() && !physical_equal(n.style, default_style), "Node::new makes its own Style::new")
+  debug_assert(si_bits_same(n.style, default_style), "with default_style's values")
+  debug_assert(Style::new().is_owned(), "Style::new is its own")
+  // (a node's own style written in place, as before)
+  n.style.set_direction(FlexDirection::Row)
+  n.style.grow = 2.0
+  debug_assert(n.style.direction() == FlexDirection::Row && n.style.grow == 2.0, "own style written in place")
+  debug_assert(default_style.direction() == FlexDirection::Column && default_style.grow == 0.0, "default_style untouched")
+  // (a set that leaves it as it is shares default_style still)
+  a.set_style_direction(FlexDirection::Column)
+  a.set_style_grow(0.0)
+  a.set_style_padding_pt(0.0, 0.0, 0.0, 0.0)
+  debug_assert(physical_equal(a.style, default_style), "setting the defaults keeps default_style")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "style_intern: 500 nodes set alike share one style, a handful made in all" {
+  let nodes : Array[Node] = []
+  let seen : Array[Style] = []
+  for i = 0; i < 500; i = i + 1 {
+    let n = Node::new_shared()
+    si_row(n)
+    nodes.push(n)
+    let mut found = false
+    for o in seen {
+      if physical_equal(o, n.style) {
+        found = true
+      }
+    }
+    if !found {
+      seen.push(n.style)
+    }
+  }
+  for n in nodes {
+    debug_assert(physical_equal(n.style, nodes[0].style), "every node shares the first one's style")
+    debug_assert(!n.style.is_owned(), "shared, not owned")
+  }
+  let s = nodes[0].style
+  debug_assert(s.direction() == FlexDirection::Row && s.wrap() == FlexWrap::Wrap, "direction and wrap set")
+  debug_assert(s.grow == 1.0 && s.shrink == 1.0, "grow and shrink set")
+  debug_assert(s.get_width() == Dim::Pt(120.0) && s.get_height() == Dim::Pt(24.0), "width and height set")
+  debug_assert(s.get_padding_left() == Dim::Pt(4.0) && s.get_padding_top() == Dim::Pt(2.0), "padding set")
+  debug_assert(s.get_padding_right() == Dim::Pt(4.0) && s.get_padding_bottom() == Dim::Pt(2.0), "padding set")
+  debug_assert(s.get_gap_row() == Dim::Pt(3.0) && s.get_gap_col() == Dim::Pt(6.0), "gaps set")
+  debug_assert(physical_equal(s.extra_dims, no_extra_dims), "on no_extra_dims")
+  // (one style for each step of the chain the first node took, then none: every later node finds each)
+  debug_assert(seen.length() <= 8, "styles seen at the end: \{seen.length()}")
+  debug_assert(shared_styles_kept() <= 256, "kept at most 256")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "style_intern: style_mut gives one node its own copy, its sibling and every shared style untouched" {
+  let p = Node::new_shared()
+  let a = Node::new_shared()
+  let b = Node::new_shared()
+  si_row(a)
+  si_row(b)
+  p.add(a)
+  p.add(b)
+  let shared = a.style
+  debug_assert(physical_equal(a.style, b.style), "siblings share")
+  let own = a.style_mut()
+  debug_assert(own.is_owned() && physical_equal(a.style, own) && !physical_equal(own, shared), "a has its own copy")
+  debug_assert(si_bits_same(own, shared), "with the shared one's values")
+  debug_assert(physical_equal(a.style_mut(), own), "style_mut again: the same own style")
+  own.set_margin_left(Dim::Pt(7.0))
+  own.grow = 9.0
+  own.set_min_width(Dim::Pt(5.0))
+  own.come_mut().come_k = 0.5
+  debug_assert(a.style.get_margin_left() == Dim::Pt(7.0) && a.style.grow == 9.0, "a's writes on a")
+  debug_assert(physical_equal(b.style, shared), "b still shares")
+  debug_assert(b.style.get_margin_left() == Dim::Pt(0.0) && b.style.grow == 1.0, "b's values as they were")
+  debug_assert(b.style.get_min_width() == Dim::Auto && physical_equal(b.style.come_style(), no_come_style), "b's cold values as they were")
+  debug_assert(physical_equal(shared.extra_dims, no_extra_dims), "the shared one made no ExtraDims")
+  // (a set on an own style writes it in place, sharing nothing)
+  a.set_style_grow(3.0)
+  a.set_style_direction(FlexDirection::Column)
+  debug_assert(physical_equal(a.style, own) && own.grow == 3.0 && own.direction() == FlexDirection::Column, "own written in place")
+  debug_assert(b.style.grow == 1.0 && b.style.direction() == FlexDirection::Row, "b untouched")
+  // (an own style's reset keeps it its own)
+  own.reset()
+  debug_assert(own.is_owned() && si_bits_same(own, default_style), "reset: Style::new's values, its own still")
+  debug_assert(physical_equal(own.extra_dims.come_style, no_come_style), "reset let its animation state go")
+  // (laid out alike: a laid out as default, b as shared)
+  compute(p, width=400.0, round=false)
+  debug_assert(b.width == 120.0 && b.height == 24.0, "b laid out at its shared size")
+  debug_assert(shared_styles_intact(), "every shared style intact")
+  debug_assert(si_bits_same(default_style, Style::new()) && default_style.direction() == FlexDirection::Column, "default_style as made")
+}
+
+test "style_intern: -0.0 and +0.0 shared apart, to the bit" {
+  let pos = Node::new_shared()
+  let neg = Node::new_shared()
+  pos.set_style_width_pt(0.0)
+  neg.set_style_width_pt(-0.0)
+  debug_assert(!physical_equal(pos.style, neg.style), "width +0.0 and -0.0 apart")
+  debug_assert(neg.style.width_value().to_bits() == (-0.0).to_bits(), "-0.0 kept")
+  let g0 = Node::new_shared()
+  let g1 = Node::new_shared()
+  g1.set_style_grow(-0.0)
+  debug_assert(physical_equal(g0.style, default_style) && !physical_equal(g1.style, default_style), "grow -0.0 not the default")
+  debug_assert(g1.style.grow.to_bits() == (-0.0).to_bits(), "grow -0.0 kept")
+  let s1 = Node::new_shared()
+  s1.set_style_shrink(-0.0)
+  debug_assert(!physical_equal(s1.style, default_style) && !physical_equal(s1.style, g1.style), "shrink -0.0 its own shared style")
+  let p0 = Node::new_shared()
+  let p1 = Node::new_shared()
+  p0.set_style_padding_pt(0.0, 0.0, 0.0, 0.0)
+  p1.set_style_padding_pt(0.0, -0.0, 0.0, 0.0)
+  debug_assert(physical_equal(p0.style, default_style) && !physical_equal(p1.style, default_style), "padding -0.0 apart")
+  let q0 = Node::new_shared()
+  let q1 = Node::new_shared()
+  q0.set_style_gap_pt(1.0, 0.0)
+  q1.set_style_gap_pt(1.0, -0.0)
+  debug_assert(!physical_equal(q0.style, q1.style), "gap -0.0 apart")
+  let n0 = Node::new_shared()
+  let n1 = Node::new_shared()
+  n0.set_style_width_pt(0.0 / 0.0)
+  n1.set_style_width_pt(0.0 / 0.0)
+  debug_assert(physical_equal(n0.style, n1.style), "the same NaN shared")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "style_intern: soft_min NaN and -1 shared, any other number its own" {
+  let a = Node::new_shared()
+  let b = Node::new_shared()
+  debug_assert(a.style_soft_min_to(-1.0) && b.style_soft_min_to(-1.0), "set -1")
+  debug_assert(physical_equal(a.style, b.style) && !a.style.is_owned() && a.style.soft_min() == -1.0, "-1 shared")
+  debug_assert(!a.style_soft_min_to(-1.0), "-1 again: unchanged")
+  debug_assert(a.style_soft_min_to(0.0 / 0.0) && physical_equal(a.style, default_style), "NaN: default_style again")
+  debug_assert(b.style_soft_min_to(12.0) && b.style.is_owned() && b.style.soft_min() == 12.0, "12: its own")
+  debug_assert(physical_equal(a.style, default_style), "a untouched")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "style_intern: every Node::set_style_<name> sets what Style::set_<name> does" {
+  let own = Node::new()
+  let sh = Node::new_shared()
+  let both = fn(f : (Node) -> Unit, name : String) {
+    f(own)
+    f(sh)
+    debug_assert(own.style.is_owned() && !sh.style.is_owned(), name + ": own stays own, shared stays shared")
+    debug_assert(si_bits_same(own.style, sh.style), name + ": the same values")
+  }
+  both(fn(n) { n.set_style_direction(FlexDirection::RowReverse) }, "direction")
+  both(fn(n) { n.set_style_wrap(FlexWrap::WrapReverse) }, "wrap")
+  both(fn(n) { n.set_style_justify(Align::SpaceBetween) }, "justify")
+  both(fn(n) { n.set_style_align_items(Align::Baseline) }, "align_items")
+  both(fn(n) { n.set_style_align_self(Align::Center) }, "align_self")
+  both(fn(n) { n.set_style_align_content(Align::Stretch) }, "align_content")
+  both(fn(n) { n.set_style_overflow(Overflow::Hidden) }, "overflow")
+  both(fn(n) { n.set_style_position(PositionType::Absolute) }, "position")
+  both(fn(n) { n.set_style_display(Display::Contents) }, "display")
+  both(fn(n) { n.set_style_width(Dim::Pct(50.0)) }, "width")
+  both(fn(n) { n.set_style_width_pt(33.0) }, "width_pt")
+  both(fn(n) { n.set_style_width_auto() }, "width_auto")
+  both(fn(n) { n.set_style_height(Dim::Within(10.0)) }, "height")
+  both(fn(n) { n.set_style_height_pt(44.0) }, "height_pt")
+  both(fn(n) { n.set_style_height_auto() }, "height_auto")
+  both(fn(n) { n.set_style_padding_pt(1.0, 2.0, 3.0, 4.0) }, "padding_pt")
+  both(fn(n) { n.set_style_gap_pt(7.0, 8.0) }, "gap_pt")
+  both(fn(n) { n.set_style_gap_row_raw(LEN_PCT, 9.0) }, "gap_row_raw")
+  both(fn(n) { n.set_style_min_held(true) }, "min_held")
+  both(fn(n) { n.set_style_gone_empty(true) }, "gone_empty")
+  both(fn(n) { n.set_style_structural(true) }, "structural")
+  both(fn(n) { n.set_style_fit_whole(true) }, "fit_whole")
+  both(fn(n) { n.set_style_no_gap(true) }, "no_gap")
+  both(fn(n) { n.set_style_no_gap_before(true) }, "no_gap_before")
+  both(fn(n) { n.set_style_wrap_least(true) }, "wrap_least")
+  both(fn(n) { n.set_style_fits(true) }, "fits")
+  both(fn(n) { n.set_style_one_of(true) }, "one_of")
+  both(fn(n) { n.set_style_stretch_past_max(true) }, "stretch_past_max")
+  both(fn(n) { n.set_style_box_sizing(BoxSizing::ContentBox) }, "box_sizing")
+  both(fn(n) { n.set_style_drop(-3) }, "drop")
+  both(fn(n) { n.set_style_grow(2.5) }, "grow")
+  both(fn(n) { n.set_style_shrink(0.5) }, "shrink")
+  both(fn(n) { n.style_soft_min_to(-1.0) |> ignore }, "soft_min")
+  debug_assert(physical_equal(style_scratch.extra_dims, no_extra_dims), "style_scratch made no ExtraDims")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "style_intern: two trees sharing styles lay out as the same trees of their own styles" {
+  let build = fn(shared : Bool, w : Double) -> (Node, Array[Node]) {
+    let mk = fn() { if shared { Node::new_shared() } else { Node::new() } }
+    let root = mk()
+    root.set_style_width_pt(w)
+    root.set_style_gap_pt(4.0, 0.0)
+    let leaves : Array[Node] = []
+    for i = 0; i < 20; i = i + 1 {
+      let row = mk()
+      si_row(row)
+      row.set_style_width_auto()
+      for j = 0; j < 3; j = j + 1 {
+        let leaf = mk()
+        leaf.set_style_width_pt(10.0 + j.to_double())
+        leaf.set_style_height_pt(8.0)
+        row.add(leaf)
+        leaves.push(leaf)
+      }
+      root.add(row)
+    }
+    (root, leaves)
+  }
+  let (r1, l1) = build(true, 50.0)
+  let (r2, l2) = build(true, 90.0)
+  let (o1, k1) = build(false, 50.0)
+  let (o2, k2) = build(false, 90.0)
+  debug_assert(physical_equal(l1[0].style, l2[0].style), "the two trees share their leaves' styles")
+  compute(r1, round=false)
+  compute(r2, round=false)
+  compute(o1, round=false)
+  compute(o2, round=false)
+  for i = 0; i < l1.length(); i = i + 1 {
+    debug_assert(l1[i].left == k1[i].left && l1[i].top == k1[i].top && l1[i].width == k1[i].width, "tree 1 leaf \{i} as owned")
+    debug_assert(l2[i].left == k2[i].left && l2[i].top == k2[i].top && l2[i].width == k2[i].width, "tree 2 leaf \{i} as owned")
+  }
+  debug_assert(r1.height == o1.height && r2.height == o2.height && r1.width == 50.0 && r2.width == 90.0, "sizes as owned")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "style_intern: a measure that gives its shared node its own style mid-layout is read anew" {
+  let col = Node::new_shared()
+  col.set_style_direction(FlexDirection::Column)
+  col.set_style_width_pt(200.0)
+  col.set_style_gap_pt(12.0, 0.0)
+  let top = Node::new_shared()
+  top.set_style_height_pt(20.0)
+  let mid = Node::new_shared()
+  let twin = Node::new_shared()
+  let shared = mid.style
+  mid.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    let cm = mid.style_mut().come_mut()
+    cm.come_k = 0.5
+    cm.come_fill = true
+    (100.0, 40.0)
+  })
+  let bot = Node::new_shared()
+  bot.set_style_height_pt(20.0)
+  col.add(top)
+  col.add(mid)
+  col.add(bot)
+  compute(col)
+  debug_assert(mid.style.is_owned() && !physical_equal(mid.style, shared), "the measure gave it its own style")
+  // (the gap before it scaled by the come_k its measure wrote: 6 of 12, as an owned style's is)
+  debug_assert((mid.top - 26.0).abs() <= 1.0, "read anew mid-layout (mid.top=\{mid.top})")
+  debug_assert(physical_equal(twin.style, shared) && physical_equal(shared.come_style(), no_come_style), "the shared one untouched")
+  debug_assert(shared_styles_intact(), "intact")
+}

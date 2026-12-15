@@ -50,7 +50,7 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
   // (its own from here (a structure's box laid over what holds it no more: structure_over.pion), before it is put out
   // of the flow where it stands, not after)
   v.mark_structure_own() |> ignore
-  let st = n.flex.style
+  let st = n.flex.style_mut()
   st.set_position(flex::PositionType::Absolute)
   if !tree.flow_held_whole {
     tree.flow_held_moved(v.at)
@@ -79,8 +79,8 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
     } else {
       (0.0, 0.0)
     }
-    m.flex.style.set_inset_left(.Pt(rel_x - (now_x - px1)))
-    m.flex.style.set_inset_top(.Pt(rel_y - (now_y - py1)))
+    m.flex.set_style_inset_left(.Pt(rel_x - (now_x - px1)))
+    m.flex.set_style_inset_top(.Pt(rel_y - (now_y - py1)))
     tree.layout_marked_at(v.at)
   })
   true

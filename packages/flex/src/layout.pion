@@ -1195,7 +1195,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
   } else if !probe_active.v && !known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_k != 1.0 {
     // (one taking no room holding nothing (Style's gone_empty) as much as what it holds is there: its layout says so
     // again below, layout_flex)
-    s.come_mut().come_k = 1.0
+    node.style_mut().come_mut().come_k = 1.0
   }
   size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, perform)
 }
@@ -1904,7 +1904,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let reusing_now = reusing.v
     let mut count = 0
     for j, c in flow {
-      let cs = c.style
+      let mut cs = c.style
+      // (read anew below where a measure or its own layout may have given it another style since: style_restyles)
+      let restyled = style_restyles.v
       if (cs.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
         absolute_seen.v = true
         continue
@@ -2040,6 +2042,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         min_main
       }
       if !cb_fresh {
+        if style_restyles.v != restyled {
+          cs = c.style
+        }
         c_come = cs.extra_dims.come_style
         no_come = physical_equal(c_come, no_come_style)
       }
@@ -2095,6 +2100,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let grows_in_unknown = cs.grow > 0.0 && !known(inner_main)
       let mut declared = undef
       // Re-read `cs.dim_kinds` directly: `row_item_min` / `least_held` above may invoke user callbacks that mutate `cs`.
+      if style_restyles.v != restyled {
+        cs = c.style
+      }
       let basis_k = (cs.dim_kinds & 3L).to_int()
       let mut basis = if known(fixed_main) {
         fixed_main
@@ -2202,6 +2210,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           let ch = out_h.v
           basis = if row { cw } else { ch }
           // `size_node` may invoke a measure callback or child `gone_empty` that allocates `cs.come_style`.
+          if style_restyles.v != restyled {
+            cs = c.style
+          }
           c_come = cs.extra_dims.come_style
           no_come = physical_equal(c_come, no_come_style)
         }
@@ -2723,7 +2734,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
       // (the gap before it in what holds it: as much as it is there)
       if !probe_active.v && !known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_k != 1.0 - gone_cut {
-        s.come_mut().come_k = 1.0 - gone_cut
+        // (on its node's own style: a shared one is written by no one, Node::style_mut)
+        node.style_mut().come_mut().come_k = 1.0 - gone_cut
       }
     }
     let can_pre = pre_enabled.v &&
