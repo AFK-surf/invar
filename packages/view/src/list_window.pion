@@ -1081,7 +1081,13 @@ fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, t
 /// A hidden spare keeps its slot and measurements. While a fill is deferred,
 /// draw the old contents of the slot with the spare still frozen.
 fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
-  guard self.live() is Some(n) && n.draw_flag(node_spare_hidden) != hidden else { return false }
+  guard self.live() is Some(n) else { return false }
+  // (one at rest, flown back to where its id stays as what holds it leaves, hidden whatever this says: what this says
+  // kept for it as it comes back, Tree::share_rest)
+  if n.interact.motion.share is None && n.interact.motion.share_flight is Some(_) && self.tree.share_rest_spare(self.at, hidden) {
+    return false
+  }
+  guard n.draw_flag(node_spare_hidden) != hidden else { return false }
   n.set_draw_flag(node_spare_hidden, hidden)
   self.tree.touched(self.at, words=false, state=true)
   self.tree.hits_bump()

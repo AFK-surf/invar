@@ -281,6 +281,12 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
   let set = fn(s : String) {
     let n = tree.nodes[at]
     guard n.is_live() && n.gen() == gen else { return }
+    // (at rest, flown back as what holds it leaves: of the id said, whether said anew By or by View::shared said of it
+    // again, once it comes back, counted under none meanwhile, Tree::share_rest)
+    if n.interact.motion.share is None && tree.share_rest_said(at, gen, s) {
+      first.v = false
+      return
+    }
     match n.interact.motion.share {
       Some(was) if was == s => return
       Some(was) => {
@@ -2151,16 +2157,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   }
   // (its old copy alone kept: taken out of what it was let go of with, the rest of that let go of)
   if ghost != held {
-    let g = self.nodes[ghost]
-    let p = g.parent()
-    if p >= 0 {
-      self.remove_kid_now(p, ghost)
-      if g.inputs_in() != 0 {
-        self.inputs_count(p, -g.inputs_in())
-      }
-    }
-    g.set_parent(-1)
-    self.reparent_invalidate()
+    self.share_taken_out(ghost)
     if !held_go.contains(d.held) {
       held_go.push(d.held)
     }
@@ -2715,6 +2712,121 @@ fn Tree::repair_lifted_root_hosts(self : Tree, layers : Array[Int]) -> Unit {
 }
 
 ///|
+/// Node `at` (a shared node, or what holds one, let go of with what holds it) taken out of what holds it, held by
+/// nothing, its box taken out of its holder's with it (as View::drop's): else what its holder lays out is still its.
+fn Tree::share_taken_out(self : Tree, at : Int) -> Unit {
+  let g = self.nodes[at]
+  let p = g.parent()
+  if p >= 0 {
+    let own = if g.is_live() && !g.slot() { Some(g.flex) } else { None }
+    self.remove_kid_now(p, at)
+    if g.inputs_in() != 0 {
+      self.inputs_count(p, -g.inputs_in())
+    }
+    g.set_parent(-1)
+    let h = if self.nodes[p].slot() { self.box_holder(p) } else { p }
+    match own {
+      Some(b) if self.box_taken_out(h, b) => ()
+      _ => self.handle(p).boxes_again()
+    }
+  } else {
+    g.set_parent(-1)
+  }
+  self.reparent_invalidate()
+}
+
+///|
+/// Node `at` (one that moves, flown back to where its id stays out of what holds it as that leaves) at rest: left
+/// where it is, all of it, in its room among what it is held with, so nothing there moves as it leaves; drawn nowhere
+/// (as a list's spare is, View::set_spare_hidden: what leaves takes no input, read out as nothing already) and of its id
+/// no more (what stays of it drawn again as it lands, it pairs with nothing), till it is let go of with what leaves or
+/// comes back with it (Tree::shares_back_in). Whether it was: not where it is shared by nothing.
+fn Tree::share_rest(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  guard n.is_live() && n.interact.motion.is_owned() && n.interact.motion.share is Some(id) else { return false }
+  self.share_counted(at, id, -1)
+  n.interact.motion.share = Option::None
+  let rested = self.motion_aux().rested
+  // (hidden whatever a list's fill says meanwhile: what it says kept, to be what it is as it comes back)
+  let spare = n.draw_flag(node_spare_hidden)
+  self.handle(at).set_spare_hidden(true) |> ignore
+  rested.set(at, (n.gen(), id, spare))
+  true
+}
+
+///|
+/// Each at rest (Tree::share_rest) in node `top`, come back as it leaves (View::come_back): drawn again and of its id
+/// again, as one made: in a change, flying out from where what stays of it is drawn (Tree::pairs_now), else there at
+/// once, what stays drawn nowhere.
+fn Tree::shares_back_in(self : Tree, top : Int) -> Unit {
+  let rested = self.motion_aux().rested
+  guard rested.length() > 0 else { return }
+  let back : Array[(Int, String, Bool)] = []
+  rested.each(fn(k, v) {
+    let n = self.nodes[k]
+    guard n.is_live() && n.gen() == v.0 else { return }
+    // (still leaving with another that holds it (a show in it closed before it): at rest till that comes back too)
+    guard !self.leaving_at(k) else { return }
+    let mut i = k
+    while i >= 0 && i != top {
+      i = self.nodes[i].parent()
+    }
+    if i == top {
+      back.push((k, v.1, v.2))
+    }
+  })
+  for b in back {
+    let (at, id, spare) = b
+    rested.remove(at)
+    let n = self.nodes[at]
+    self.handle(at).set_spare_hidden(spare) |> ignore
+    // (its id said none meanwhile: shared by nothing, drawn as any node is)
+    guard id != "" else { continue }
+    n.motion_mut().share = Some(id)
+    self.share_counted(at, id, 1)
+    // (said to stay meanwhile (View::shared's `stays`): an end that stays, counted as one, never one made that flies)
+    guard !n.interact.motion.share_stays else { continue }
+    if self.in_change() {
+      self.arrivals.push(NodeId::{ at: at, gen: n.gen() })
+      self.pairs_due()
+    } else {
+      self.stays_flights_over(id)
+      self.demote_layer_stays_flights(self.top_node_of(at))
+    }
+  }
+}
+
+///|
+/// Node `at`, where it is at rest (Tree::share_rest), said hidden as a spare or not by a list's fill: kept so for it as
+/// it comes back, it hidden still. Whether it is at rest.
+fn Tree::share_rest_spare(self : Tree, at : Int, hidden : Bool) -> Bool {
+  let rested = self.motion_aux().rested
+  guard rested.length() > 0 else { return false }
+  match rested.get(at) {
+    Some(v) if v.0 == self.nodes[at].gen() => {
+      rested.set(at, (v.0, v.1, hidden))
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+/// Node `at` at rest (Tree::share_rest), of making `gen`, its id said anew as `id`: kept as that, to be of it as it
+/// comes back. Whether it is at rest.
+fn Tree::share_rest_said(self : Tree, at : Int, gen : Int, id : String) -> Bool {
+  let rested = self.motion_aux().rested
+  guard rested.length() > 0 else { return false }
+  match rested.get(at) {
+    Some(v) if v.0 == gen => {
+      rested.set(at, (gen, id, v.2))
+      true
+    }
+    _ => false
+  }
+}
+
+///|
 /// Departure `d` (the last of its id that moves) let go of where node `st` of its id stays: `st` set flying from where
 /// `d`'s was drawn, as it looked, back to its own place, its picture as it draws it, its room as cut where it is; what
 /// `d`'s was let go of with let go of as it would have been, its node drawn no more. Whether it flies.
@@ -2741,17 +2853,12 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
   // (what moved drawn no more: taken out of what it was let go of with and let go of, the rest as it would have gone)
   let at = d.node.at
   if at != d.held.at {
-    let g = self.nodes[at]
-    let p = g.parent()
-    if p >= 0 {
-      self.remove_kid_now(p, at)
-      if g.inputs_in() != 0 {
-        self.inputs_count(p, -g.inputs_in())
-      }
+    // (what it was let go of with leaving, and may come back as it leaves: kept where it is, as it is, in its room,
+    // drawn nowhere and no more of its id till it goes with it or comes back with it, Tree::share_rest)
+    if !(d.leaving && self.share_rest(at)) {
+      self.share_taken_out(at)
+      self.handle(at).let_go()
     }
-    g.set_parent(-1)
-    self.reparent_invalidate()
-    self.handle(at).let_go()
     false
   } else {
     // (it alone let go of: let go of now, nothing left of it to go)
@@ -3421,6 +3528,9 @@ struct TreeMotionAux {
   kept_departures : Array[(Departure, Double)]
   apart : collections::OrderedMap[Int, Int]
   fade_out : collections::OrderedMap[Int, Int]
+  // (one that moves flown back to where its id stays while what holds it leaves: its making, its id, and whether a
+  // list's fill has it hidden as a spare meanwhile, Tree::share_rest)
+  rested : collections::OrderedMap[Int, (Int, String, Bool)]
 }
 
 ///|
@@ -3456,6 +3566,7 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     kept_departures: [],
     apart: collections::ordered_map_new(),
     fade_out: collections::ordered_map_new(),
+    rested: collections::ordered_map_new(),
   }
   tree_motion_auxs.v.push(aux)
   tree_motion_last.v = Some(aux)
@@ -3489,6 +3600,7 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
     aux.kept_departures.clear()
     aux.apart.clear()
     aux.fade_out.clear()
+    aux.rested.clear()
   }
 }
 
@@ -3726,6 +3838,14 @@ fn Tree::lifted_over(self : Tree, n : Node, l : Lift) -> Bool {
 /// Node `at` let go of: a flight it is the new one of over (its old copy let go of), its id no more counted.
 fn Tree::share_let_go(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
+  // (at rest, flown back as what held it left, let go of with it: at rest no more, Tree::share_rest, whatever id it
+  // is said to have. Only one said View::shared looked up: its flight kept till here)
+  if n.interact.motion.share_flight is Some(_) {
+    let rested = self.motion_aux().rested
+    if rested.length() > 0 && rested.get(at) is Some(v) && v.0 == n.gen() {
+      rested.remove(at)
+    }
+  }
   match n.interact.motion.share {
     Some(id) => {
       self.share_counted(at, id, -1)

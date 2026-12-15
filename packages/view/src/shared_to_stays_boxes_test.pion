@@ -1,0 +1,594 @@
+import "collections"
+import "signals"
+
+// A picture that moves (View::shared with_stays) held inside a box that leaves (View::show's `leave`), closed so it
+// flies back to the thumbnail that stays (Tree::to_stays): what holds it keeps laying out what it holds (its boxes as
+// what it holds, Tree::boxes_kept_said), nothing beside the picture moving as it leaves, however it grows or shrinks;
+// opened again as it leaves, the picture is back, as big; let go of with it, nothing of it left.
+
+fn stays_boxes_linear(ms : Double) -> Flight {
+  Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (ms, fn(t : Double) -> Double { if ms <= 0.0 { 1.0 } else { dclamp(t / ms, 0.0, 1.0) } })
+  } }
+}
+
+struct StaysBoxes {
+  tree : Tree
+  ids : Array[String]
+  open : signals::Signal[Bool]
+  thumbs : Array[signals::Ref[Option[NodeId]]]
+  sibling : signals::Ref[Option[NodeId]]
+  holder : signals::Ref[Option[NodeId]]
+}
+
+/// A page with `ids.length()` thumbnails that stay; over it a layer shown while `open` says so (leaving for `leave` ms
+/// where one is given), holding a caption box and, `nested` deep in boxes of its own, one picture for each id that
+/// moves, a sibling box after the pictures in the same holder.
+fn stays_boxes_fixture(ids : Array[String], leave? : Double, nested? : Int, pic_look? : (View) -> Unit, sib_look? : (View) -> Unit) -> StaysBoxes {
+  let nested = nested.unwrap_or(0)
+  let pic_look = pic_look.unwrap_or(fn(pic : View) { pic.width(120.0).height(80.0) |> ignore })
+  let sib_look = sib_look.unwrap_or(fn(s : View) { s.width(100.0).height(20.0) |> ignore })
+  let flight = stays_boxes_linear(200.0)
+  let open = signals::signal(false)
+  let thumbs : Array[signals::Ref[Option[NodeId]]] = []
+  for _ in ids {
+    thumbs.push(ref_new(None))
+  }
+  let sibling : signals::Ref[Option[NodeId]] = ref_new(None)
+  let holder : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pictures = fn(p : View) -> Unit {
+    holder.v = Some(p.id())
+    p.width(400.0).height(300.0).gap(4.0)
+    for i in 0..<ids.length() {
+      let id = ids[i]
+      p.box(fn(pic : View) {
+        pic_look(pic)
+        pic.ground(0x3366CCFFL).shared(id, flight, with_stays=true) |> ignore
+      })
+    }
+    p.box(fn(s : View) {
+      sibling.v = Some(s.id())
+      sib_look(s)
+      s.ground(0x222222FFL)
+    })
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      for i in 0..<ids.length() {
+        let id = ids[i]
+        let r = thumbs[i]
+        page.box(fn(t : View) {
+          r.v = Some(t.id())
+          t.over(true).offset((20.0 + 70.0 * i.to_double(), 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared(id, flight, stays=true)
+        })
+      }
+    })
+    let body = fn(layer : View) -> Unit {
+      layer.over(true).stacked(1).width(400.0).height(300.0).ground(0x000000FFL)
+      layer.box(fn(caption : View) { caption.width(200.0).height(24.0) })
+      if nested == 0 {
+        pictures(layer)
+      } else {
+        let mut deep = fn(v : View) -> Unit { pictures(v) }
+        for _ in 0..<nested {
+          let inner = deep
+          deep = fn(v : View) -> Unit { v.box(fn(b : View) { b.width(400.0).height(300.0); inner(b) }) |> ignore }
+        }
+        deep(layer)
+      }
+    }
+    match leave {
+      Some(ms) => root.show(fn() { open.get() }, body, leave=ms)
+      None => root.show(fn() { open.get() }, body)
+    }
+  })
+  StaysBoxes::{ tree, ids, open, thumbs, sibling, holder }
+}
+
+/// A frame at `now`, what the tree keeps held to what working it out whole gives.
+fn stays_boxes_frame(f : StaysBoxes, now : Double, label : String) -> Unit {
+  f.tree.frame(400.0, 300.0, now=now)
+  match f.tree.kept_said() {
+    Some(said) => debug_assert(false, "\{label} at \{now}: \{said}")
+    None => ()
+  }
+}
+
+fn stays_boxes_laid(f : StaysBoxes, r : signals::Ref[Option[NodeId]]) -> (Double, Double, Double, Double) {
+  f.tree.handle(collections::opt_unwrap(r.v).at).laid_window_now()
+}
+
+/// Opened at `t0`, closed at `t0 + 250`, frames every 16 ms till all flights are over: what is kept each frame what
+/// working it out whole gives, each thumbnail flying back, the sibling where it was laid out as the pictures went.
+fn stays_boxes_round(f : StaysBoxes, t0 : Double, label : String) -> Double {
+  f.open.set(true)
+  stays_boxes_frame(f, t0, label + " opened")
+  stays_boxes_frame(f, t0 + 250.0, label + " open")
+  let sib_before = stays_boxes_laid(f, f.sibling)
+  f.open.set(false)
+  stays_boxes_frame(f, t0 + 250.0, label + " closed")
+  for r in f.thumbs {
+    debug_assert(f.tree.lifted_at(collections::opt_unwrap(r.v).at), "\{label}: thumbnail not flying back")
+  }
+  // (the sibling, still laid out as its layer leaves, where it was laid out each frame: what went with the pictures
+  // moves nothing of it; and each picture's way back drawn on without a jump)
+  let sib = collections::opt_unwrap(f.sibling.v)
+  let lasts : Array[Option[(Double, Double, Double, Double)]] = []
+  for id in f.ids {
+    lasts.push(collections::opt_map(f.tree.flight_drawn(id), fn(d) { d.0 }))
+  }
+  let mut t = t0 + 250.0
+  while t < t0 + 700.0 {
+    if f.tree.alive_id(sib) {
+      let now = stays_boxes_laid(f, f.sibling)
+      debug_assert((now.0 - sib_before.0).abs() < 0.01 && (now.1 - sib_before.1).abs() < 0.01 && (now.2 - sib_before.2).abs() < 0.01 && (now.3 - sib_before.3).abs() < 0.01, "\{label}: sibling laid at (\{now.0}, \{now.1}) at \{t}, before (\{sib_before.0}, \{sib_before.1})")
+    }
+    for i in 0..<f.ids.length() {
+      match (lasts[i], f.tree.flight_drawn(f.ids[i])) {
+        (Some(a), Some((b, _))) => {
+          debug_assert((a.0 - b.0).abs() <= 40.0 && (a.1 - b.1).abs() <= 40.0 && (a.2 - b.2).abs() <= 40.0 && (a.3 - b.3).abs() <= 40.0, "\{label}: \{f.ids[i]} jumped from (\{a.0}, \{a.1}) to (\{b.0}, \{b.1}) at \{t}")
+          lasts[i] = Some(b)
+        }
+        (_, Some((b, _))) => lasts[i] = Some(b)
+        _ => ()
+      }
+    }
+    t = t + 16.0
+    stays_boxes_frame(f, t, label + " flying back")
+  }
+  for r in f.thumbs {
+    debug_assert(!f.tree.lifted_at(collections::opt_unwrap(r.v).at), "\{label}: thumbnail still flying once over")
+  }
+  debug_assert(f.tree.flights.is_empty(), "\{label}: flights left once all is over")
+  debug_assert(!f.tree.alive_id(collections::opt_unwrap(f.holder.v)), "\{label}: what held the pictures still lives")
+  t
+}
+
+test "to_stays out of a leaving layer: its boxes kept as what it holds" {
+  let f = stays_boxes_fixture(["a"], leave=100.0)
+  stays_boxes_frame(f, 0.0, "start")
+  stays_boxes_round(f, 0.0, "leaving") |> ignore
+  f.tree.dispose()
+}
+
+test "to_stays out of a leaving layer, nested two deep beside a sibling: boxes kept at every level" {
+  let f = stays_boxes_fixture(["a"], leave=100.0, nested=2)
+  stays_boxes_frame(f, 0.0, "start")
+  stays_boxes_round(f, 0.0, "nested") |> ignore
+  f.tree.dispose()
+}
+
+test "to_stays of two ids out of one leaving holder: boxes kept as both go" {
+  let f = stays_boxes_fixture(["a", "b"], leave=100.0, nested=1)
+  stays_boxes_frame(f, 0.0, "start")
+  stays_boxes_round(f, 0.0, "two") |> ignore
+  f.tree.dispose()
+}
+
+test "to_stays out of a leaving layer opened and closed again and again: boxes kept every round" {
+  let f = stays_boxes_fixture(["a", "b"], leave=100.0, nested=1)
+  stays_boxes_frame(f, 0.0, "start")
+  let mut t = 0.0
+  for i in 0..<4 {
+    t = stays_boxes_round(f, t + 16.0, "round \{i}")
+  }
+  f.tree.dispose()
+}
+
+test "to_stays out of a layer let go of at once: boxes kept" {
+  let f = stays_boxes_fixture(["a"], nested=1)
+  stays_boxes_frame(f, 0.0, "start")
+  stays_boxes_round(f, 0.0, "at once") |> ignore
+  f.tree.dispose()
+}
+
+test "to_stays boxes kept in one tree, then in a fresh one after it is let go of" {
+  let f = stays_boxes_fixture(["a"], leave=100.0, nested=1)
+  stays_boxes_frame(f, 0.0, "first")
+  stays_boxes_round(f, 0.0, "first") |> ignore
+  f.tree.dispose()
+  let g = stays_boxes_fixture(["a"], leave=100.0, nested=1)
+  stays_boxes_frame(g, 0.0, "second")
+  stays_boxes_round(g, 0.0, "second") |> ignore
+  g.tree.dispose()
+}
+
+/// A page of thumbnails that stay (a, b, c); over it a layer leaving in 100 ms whose pictures are an `each`'s rows
+/// (`contents`: each row no box, its picture held by the row's slot itself), a sibling after them, the keys changed
+/// while it leaves.
+fn stays_boxes_each(contents : Bool, label : String) -> Unit {
+  let flight = stays_boxes_linear(200.0)
+  let open = signals::signal(false)
+  let keys = signals::signal(["a", "b"])
+  let sibling : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      for i, id in ["a", "b", "c"] {
+        page.box(fn(t : View) {
+          t.over(true).offset((20.0 + 70.0 * i.to_double(), 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared(id, flight, stays=true) |> ignore
+        })
+      }
+    })
+    root.show(fn() { open.get() }, fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0).gap(4.0)
+      layer.each(fn() { keys.get() }, fn(k : String) { k }, fn(row : View, item : signals::Signal[String]) {
+        let id = signals::untracked(fn() { item.get() })
+        row.box(fn(pic : View) {
+          pic.width(120.0).height(80.0).ground(0x3366CCFFL).shared(id, flight, with_stays=true) |> ignore
+        }) |> ignore
+      }, contents=contents)
+      layer.box(fn(s : View) {
+        sibling.v = Some(s.id())
+        s.width(100.0).height(20.0).ground(0x222222FFL)
+      })
+    }, leave=100.0)
+  })
+  let f = StaysBoxes::{ tree, ids: ["a", "b"], open, thumbs: [], sibling, holder: ref_new(None) }
+  let mut t = 0.0
+  stays_boxes_frame(f, t, label)
+  for round in 0..<3 {
+    open.set(true)
+    t = t + 16.0
+    stays_boxes_frame(f, t, "\{label} \{round} opened")
+    t = t + 250.0
+    stays_boxes_frame(f, t, "\{label} \{round} open")
+    let sib = collections::opt_unwrap(sibling.v)
+    let before = tree.handle(sib.at).laid_window_now()
+    open.set(false)
+    stays_boxes_frame(f, t, "\{label} \{round} closed")
+    let after = tree.handle(sib.at).laid_window_now()
+    debug_assert((after.1 - before.1).abs() < 0.01, "\{label} \{round}: sibling laid at \{after.1}, before \{before.1}")
+    // (the keys changed while it leaves: what the each holds, a stand-in among its rows, put again)
+    keys.set(if round % 2 == 0 { ["b", "c"] } else { ["a", "b"] })
+    for _ in 0..<40 {
+      t = t + 16.0
+      stays_boxes_frame(f, t, "\{label} \{round} flying back")
+    }
+    debug_assert(tree.flights.is_empty(), "\{label} \{round}: flights left once all is over")
+  }
+  tree.dispose()
+}
+
+test "to_stays out of a leaving layer's each, rows boxes: boxes kept, keys changed as it leaves" {
+  stays_boxes_each(false, "each")
+}
+
+test "to_stays out of a leaving layer's each, rows no box: boxes kept, keys changed as it leaves" {
+  stays_boxes_each(true, "each contents")
+}
+
+test "to_stays out of a leaving layer, growing and shrinking beside it: the sibling as big as before, every frame" {
+  let looks : Array[(String, (View) -> Unit, (View) -> Unit)] = [
+    (
+      "grow 1 / grow 0.5 shrink 1",
+      fn(p : View) { p.width(120.0).grow(1.0) |> ignore },
+      fn(s : View) { s.width(100.0).grow(0.5).shrink(1.0) |> ignore },
+    ),
+    (
+      "basis 0 grow 1 min 70 max 190 / grow 0.5",
+      fn(p : View) { p.width(120.0).basis(Some(0.0)).grow(1.0).min_height(Some(70.0)).max_height(Some(190.0)) |> ignore },
+      fn(s : View) { s.width(100.0).grow(0.5) |> ignore },
+    ),
+    (
+      "80 high grow 0.5 / grow 0.5",
+      fn(p : View) { p.width(120.0).height(80.0).grow(0.5) |> ignore },
+      fn(s : View) { s.width(100.0).grow(0.5) |> ignore },
+    ),
+  ]
+  for l in looks {
+    let (label, pic, sib) = l
+    let f = stays_boxes_fixture(["a"], leave=100.0, nested=1, pic_look=pic, sib_look=sib)
+    stays_boxes_frame(f, 0.0, label)
+    let t = stays_boxes_round(f, 0.0, label)
+    stays_boxes_round(f, t + 16.0, label + " again") |> ignore
+    f.tree.dispose()
+  }
+}
+
+/// How many nodes of the tree live.
+fn stays_boxes_living(tree : Tree) -> Int {
+  let mut k = 0
+  for n in tree.nodes {
+    if n.is_live() {
+      k = k + 1
+    }
+  }
+  k
+}
+
+/// How many of the shared nodes that move in node `at` (Tree::shared_in) there are.
+fn stays_boxes_moving_in(tree : Tree, at : Int) -> Int {
+  let found : Array[Int] = []
+  tree.shared_in(at, found)
+  found.length()
+}
+
+test "to_stays out of a leaving layer opened again as it leaves: the picture back as it was, nothing left over" {
+  let f = stays_boxes_fixture(["a"], leave=100.0, nested=1)
+  let tid = collections::opt_unwrap(f.thumbs[0].v)
+  stays_boxes_frame(f, 0.0, "start")
+  let living = stays_boxes_living(f.tree)
+  f.open.set(true)
+  stays_boxes_frame(f, 16.0, "opened")
+  stays_boxes_frame(f, 266.0, "open")
+  let holder = collections::opt_unwrap(f.holder.v)
+  let sib = stays_boxes_laid(f, f.sibling)
+  let pics : Array[Int] = []
+  f.tree.shared_in(holder.at, pics)
+  debug_assert(pics.length() == 1, "one picture in what holds it, open")
+  let pic = NodeId::{ at: pics[0], gen: f.tree.nodes[pics[0]].gen() }
+  let pic_laid = f.tree.handle(pic.at).laid_window_now()
+  f.open.set(false)
+  stays_boxes_frame(f, 282.0, "closed")
+  debug_assert(f.tree.lifted_at(tid.at), "thumbnail flying back as it closes")
+  // (opened again as it leaves: the same layer back, the same picture in it, flying out from where the thumbnail is)
+  f.open.set(true)
+  stays_boxes_frame(f, 298.0, "opened again")
+  debug_assert(f.tree.alive_id(holder), "what holds the picture came back, not made anew")
+  debug_assert(f.tree.alive_id(pic), "the picture let go of as it left")
+  debug_assert(!f.tree.lifted_at(tid.at), "thumbnail still flying back as the picture opened again")
+  debug_assert(f.tree.flight_drawn("a") is Some(_), "the picture not flying out from the thumbnail")
+  let mut t = 298.0
+  while t < 698.0 {
+    t = t + 16.0
+    stays_boxes_frame(f, t, "opened again")
+    let now = stays_boxes_laid(f, f.sibling)
+    debug_assert(now == sib, "sibling laid at (\{now.1}, \{now.3}) at \{t}, as open (\{sib.1}, \{sib.3})")
+  }
+  debug_assert(stays_boxes_moving_in(f.tree, holder.at) == 1, "the picture not of its id in what holds it")
+  debug_assert(f.tree.handle(pic.at).laid_window_now() == pic_laid, "the picture laid out other than it was")
+  debug_assert(f.tree.flights.is_empty(), "flights left once all is over")
+  debug_assert(f.tree.motion_aux().rested.length() == 0, "one left at rest")
+  let seen : signals::Ref[Int] = ref_new(0)
+  f.tree.each_drawn_in_order(fn(_i : Int, _pflags : Int, c : Content, _x : Double, _y : Double, a : Double, _s : Double, _ux : Double, _uy : Double) -> Bool {
+    if a > 0.01 && (c.id == pic || c.id == tid) {
+      seen.v = seen.v + 1
+    }
+    false
+  })
+  debug_assert(seen.v == 1, "\{seen.v} of the picture and the thumbnail drawn, open again")
+  // (closed for good: all it made let go of once it has left)
+  f.open.set(false)
+  t = t + 16.0
+  stays_boxes_frame(f, t, "closed for good")
+  while t < 1200.0 {
+    t = t + 16.0
+    stays_boxes_frame(f, t, "closed for good")
+  }
+  debug_assert(!f.tree.alive_id(pic), "the picture still lives once it has left")
+  debug_assert(stays_boxes_living(f.tree) == living, "\{stays_boxes_living(f.tree)} nodes live, \{living} before it opened")
+  f.tree.dispose()
+}
+
+test "to_stays out of a leaving layer flipped open and closed 40 frames running: nothing left over" {
+  let f = stays_boxes_fixture(["a", "b"], leave=100.0, nested=1)
+  stays_boxes_frame(f, 0.0, "start")
+  let living = stays_boxes_living(f.tree)
+  let mut t = 0.0
+  // (open long enough to be drawn, then flipped every frame)
+  f.open.set(true)
+  t = t + 16.0
+  stays_boxes_frame(f, t, "open")
+  t = t + 250.0
+  stays_boxes_frame(f, t, "open")
+  for i in 0..<40 {
+    f.open.set(i % 2 != 0)
+    t = t + 16.0
+    stays_boxes_frame(f, t, "flip \{i}")
+  }
+  f.open.set(false)
+  while t < 2000.0 {
+    t = t + 16.0
+    stays_boxes_frame(f, t, "settling")
+  }
+  debug_assert(f.tree.flights.is_empty(), "flights left once all is over")
+  debug_assert(f.tree.motion_aux().rested.length() == 0, "one left at rest")
+  debug_assert(stays_boxes_living(f.tree) == living, "\{stays_boxes_living(f.tree)} nodes live, \{living} before it opened")
+  for r in f.thumbs {
+    debug_assert(!f.tree.lifted_at(collections::opt_unwrap(r.v).at), "a thumbnail still flying")
+  }
+  f.tree.dispose()
+}
+
+/// A picture that moves in an inner show (leaving in 500 ms) in a layer (leaving in 120 ms), its id said By, flown back
+/// to its thumbnail as the layer closes, at rest as it leaves (Tree::share_rest), and opened again. `mode`: 0, hidden
+/// as a list's spare before (kept so once back); 1, its id said none as it leaves (counted under no id once back); 2,
+/// its id said anew as it leaves (of that once back); 3, the inner show closed first (at rest still, leaving with it,
+/// as the layer comes back); 4, said shown as a spare as it leaves (never drawn at rest), let go of with the layer
+/// (nothing left at rest); 5, said hidden as a spare as it leaves (kept so once back).
+fn stays_rest_probe(mode : Int) -> Unit {
+  let flight = stays_boxes_linear(200.0)
+  let open = signals::signal(false)
+  let inner = signals::signal(true)
+  let key = signals::signal("a")
+  let pic : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(t : View) {
+      t.width(60.0).height(40.0).ground(0x3366CCFFL).shared("a", flight, stays=true)
+    })
+    root.show(fn() { open.get() }, fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { inner.get() }, fn(row : View) {
+        row.width(400.0).height(300.0)
+        row.box(fn(p : View) {
+          pic.v = Some(p.id())
+          p.width(120.0).height(80.0).ground(0x3366CCFFL).shared(Live::By(fn() { key.get() }), flight, with_stays=true)
+        })
+      }, leave=500.0)
+    }, leave=120.0)
+  })
+  let step = fn(t : Double) {
+    tree.frame(400.0, 300.0, now=t)
+    match tree.kept_said() {
+      Some(said) => debug_assert(false, "mode \{mode} at \{t}: \{said}")
+      None => ()
+    }
+  }
+  step(0.0)
+  open.set(true)
+  step(16.0)
+  step(266.0)
+  let id = collections::opt_unwrap(pic.v)
+  let n = tree.nodes[id.at]
+  if mode == 0 {
+    tree.handle(id.at).set_spare_hidden(true) |> ignore
+  }
+  if mode == 3 {
+    inner.set(false)
+    step(274.0)
+  }
+  open.set(false)
+  step(282.0)
+  debug_assert(tree.motion_aux().rested.length() == 1, "not at rest as the layer leaves")
+  debug_assert(n.draw_flag(node_spare_hidden), "drawn at rest")
+  if mode == 4 {
+    tree.handle(id.at).set_spare_hidden(false) |> ignore
+    debug_assert(n.draw_flag(node_spare_hidden), "drawn at rest, a list's fill saying it is shown")
+    step(650.0)
+    debug_assert(!tree.alive_id(id), "the picture still lives once the layer has left")
+    debug_assert(tree.motion_aux().rested.length() == 0, "one let go of left at rest")
+    tree.dispose()
+    return
+  }
+  if mode == 5 {
+    tree.handle(id.at).set_spare_hidden(true) |> ignore
+  }
+  if mode == 1 {
+    key.set("")
+  }
+  if mode == 2 {
+    key.set("b")
+  }
+  step(290.0)
+  open.set(true)
+  step(298.0)
+  step(530.0)
+  debug_assert(tree.alive_id(id), "the picture let go of")
+  if mode == 0 || mode == 5 {
+    debug_assert(n.draw_flag(node_spare_hidden), "a list's spare shown, coming back")
+  }
+  if mode == 1 || mode == 2 {
+    debug_assert(!n.draw_flag(node_spare_hidden), "not drawn once back")
+  }
+  if mode == 1 {
+    debug_assert(tree.shared_moving.get("") is None, "counted under no id")
+    debug_assert(n.interact.motion.share is None, "shared by no id")
+  }
+  if mode == 2 {
+    debug_assert(n.interact.motion.share == Some("b"), "not of the id said as it left")
+  }
+  if mode == 3 {
+    debug_assert(tree.leaving(id), "inner show no longer leaving")
+    debug_assert(tree.shared_moving.get("a") is None, "counted under its id while leaving")
+    debug_assert(tree.motion_aux().rested.length() == 1, "no more at rest while leaving")
+    step(1100.0)
+    debug_assert(!tree.alive_id(id), "the picture still lives once the inner show has left")
+    debug_assert(tree.motion_aux().rested.length() == 0, "one let go of left at rest")
+  }
+  tree.dispose()
+}
+
+test "to_stays at rest: a list's spare hidden before it stays hidden once back" {
+  stays_rest_probe(0)
+}
+
+test "to_stays at rest: its id said none as it leaves, counted under no id once back" {
+  stays_rest_probe(1)
+}
+
+test "to_stays at rest: its id said anew as it leaves, of that id once back" {
+  stays_rest_probe(2)
+}
+
+test "to_stays at rest: still leaving with an inner show as the layer comes back, at rest still" {
+  stays_rest_probe(3)
+}
+
+test "to_stays at rest: shown as a spare meanwhile, never drawn, let go of with the layer, nothing left at rest" {
+  stays_rest_probe(4)
+}
+
+test "to_stays at rest: hidden as a list's spare as it leaves, stays hidden once back" {
+  stays_rest_probe(5)
+}
+
+/// At rest as its layer leaves (Tree::share_rest), the picture said View::shared again, of another id: of that id once
+/// back (`reopen`: the layer opened again), counted under none meanwhile, and nothing of it left once it has gone.
+fn stays_rest_said_again(reopen : Bool) -> Unit {
+  let f = stays_boxes_fixture(["a"], leave=100.0, nested=1)
+  let tree = f.tree
+  stays_boxes_frame(f, 0.0, "start")
+  f.open.set(true)
+  stays_boxes_frame(f, 16.0, "opened")
+  stays_boxes_frame(f, 266.0, "open")
+  let pics : Array[Int] = []
+  tree.shared_in(collections::opt_unwrap(f.holder.v).at, pics)
+  let p = tree.handle(pics[0])
+  f.open.set(false)
+  stays_boxes_frame(f, 282.0, "closed")
+  debug_assert(tree.motion_aux().rested.length() == 1, "not at rest")
+  p.shared("b", stays_boxes_linear(200.0), with_stays=true) |> ignore
+  debug_assert(tree.shared_moving.get("b") is None, "counted under the id said again while at rest")
+  debug_assert(p.live() is Some(n) && n.interact.motion.share is None, "of an id while at rest")
+  if reopen {
+    f.open.set(true)
+  }
+  stays_boxes_frame(f, 298.0, "next")
+  stays_boxes_frame(f, 698.0, "settled")
+  if reopen {
+    debug_assert(tree.alive_id(p.id()), "the picture let go of as it came back")
+    debug_assert(p.live() is Some(n) && n.interact.motion.share == Some("b"), "not of the id said again once back")
+    debug_assert(tree.shared_moving.get("b") == Some(1), "not counted once under the id said again once back")
+  } else {
+    debug_assert(!tree.alive_id(p.id()), "the picture still lives once its layer has left")
+    debug_assert(tree.motion_aux().rested.length() == 0, "one let go of left at rest")
+  }
+  f.open.set(false)
+  stays_boxes_frame(f, 714.0, "closed again")
+  stays_boxes_frame(f, 1100.0, "gone")
+  debug_assert(tree.shared_moving.get("b") is None, "counted under the id said again once gone")
+  debug_assert(tree.motion_aux().rested.length() == 0, "one let go of left at rest")
+  tree.dispose()
+}
+
+test "to_stays at rest: said View::shared again, let go of with its layer: nothing left counted or at rest" {
+  stays_rest_said_again(false)
+}
+
+test "to_stays at rest: said View::shared again, opened again: of that id, counted once, nothing left once gone" {
+  stays_rest_said_again(true)
+}
+
+test "to_stays at rest: said View::shared again as one that stays, opened again: an end that stays, nothing flies" {
+  let f = stays_boxes_fixture(["a"], leave=100.0, nested=1)
+  let tree = f.tree
+  let tid = collections::opt_unwrap(f.thumbs[0].v)
+  stays_boxes_frame(f, 0.0, "start")
+  f.open.set(true)
+  stays_boxes_frame(f, 16.0, "opened")
+  stays_boxes_frame(f, 266.0, "open")
+  let pics : Array[Int] = []
+  tree.shared_in(collections::opt_unwrap(f.holder.v).at, pics)
+  let p = tree.handle(pics[0])
+  f.open.set(false)
+  stays_boxes_frame(f, 282.0, "closed")
+  debug_assert(tree.motion_aux().rested.length() == 1, "not at rest")
+  p.shared("a", stays_boxes_linear(200.0), stays=true) |> ignore
+  f.open.set(true)
+  stays_boxes_frame(f, 298.0, "opened again")
+  debug_assert(tree.alive_id(p.id()), "the picture let go of as it came back")
+  debug_assert(tree.shared_moving.get("a") is None, "counted as one that moves")
+  debug_assert(tree.flying_of(p.id().at) is None, "an end that stays set flying as one made")
+  debug_assert(p.live() is Some(n) && n.interact.motion.share == Some("a"), "not of its id once back")
+  debug_assert(tree.shared_stays.get("a") is Some(all) && all.contains(p.id().at) && all.contains(tid.at), "not among the ends that stay")
+  stays_boxes_frame(f, 698.0, "settled")
+  debug_assert(tree.flying_of(p.id().at) is None, "an end that stays flying")
+  f.open.set(false)
+  stays_boxes_frame(f, 714.0, "closed again")
+  stays_boxes_frame(f, 1100.0, "gone")
+  debug_assert(tree.motion_aux().rested.length() == 0, "one let go of left at rest")
+  debug_assert(tree.shared_stays.get("a") is Some(all) && !all.contains(p.id().at), "let go of, still among the ends that stay")
+  tree.dispose()
+}
