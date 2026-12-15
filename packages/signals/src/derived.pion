@@ -462,6 +462,9 @@ fn KeyedList::ordered[K, V](self : KeyedList[K, V], order : Array[K]) -> Unit {
 }
 
 fn KeyedList::index_of[K : Eq, V](self : KeyedList[K, V], k : K) -> Int {
+  if self.order.length() > 0 && self.order[0] == k {
+    return 0
+  }
   let mut i = self.order.length() - 1
   while i >= 0 {
     if self.order[i] == k {
@@ -493,7 +496,7 @@ pub fn KeyedList::put[K : Eq, V](
         Some(b) => self.index_of(b)
         None => -1
       }
-      let next_order : Array[K] = []
+      let next_order : Array[K] = Array::with_capacity(self.order.length() + 1)
       if at < 0 {
         for x in self.order {
           next_order.push(x)
@@ -514,13 +517,79 @@ pub fn KeyedList::put[K : Eq, V](
   }
 }
 
+/// Apply updates in input order and insert new keys before the anchor in one batch.
+pub fn KeyedList::put_many[K : Eq, V](
+  self : KeyedList[K, V],
+  items : Array[(K, V)],
+  before~ : Option[K] = None,
+) -> Unit {
+  if items.is_empty() {
+    return
+  }
+  start_batch()
+  let added : Array[K] = Array::with_capacity(items.length())
+  for item in items {
+    let (k, v) = item
+    match self.vals.get(k) {
+      Some(was) => {
+        if !(self.same)(was, v) {
+          self.vals.set(k, v)
+          self.tell(k)
+        }
+      }
+      None => {
+        self.vals.set(k, v)
+        added.push(k)
+        self.tell(k)
+      }
+    }
+  }
+  if !added.is_empty() {
+    let n = self.order.length()
+    let mut at = n
+    match before {
+      Some(b) => {
+        let pos = self.index_of(b)
+        if pos >= 0 {
+          at = pos
+        } else if self.vals.contains(b) {
+          // A new anchor was appended. Later inserts go just before it.
+          for i in 0..<added.length() {
+            if added[i] == b {
+              let anchor = added[i]
+              for j in (i + 1)..<added.length() {
+                added[j - 1] = added[j]
+              }
+              added[added.length() - 1] = anchor
+              break
+            }
+          }
+        }
+      }
+      None => ()
+    }
+    let next_order : Array[K] = Array::with_capacity(n + added.length())
+    for i in 0..<at {
+      next_order.push(self.order[i])
+    }
+    for k in added {
+      next_order.push(k)
+    }
+    for i in at..<n {
+      next_order.push(self.order[i])
+    }
+    self.ordered(next_order)
+  }
+  end_batch()
+}
+
 pub fn KeyedList::drop[K : Eq, V](self : KeyedList[K, V], k : K) -> Unit {
   if !self.vals.contains(k) {
     return
   }
   start_batch()
   self.vals.remove(k)
-  let next_order : Array[K] = []
+  let next_order : Array[K] = Array::with_capacity(self.order.length() - 1)
   for x in self.order {
     if x != k {
       next_order.push(x)
@@ -563,7 +632,7 @@ pub fn KeyedList::move_before[K : Eq, V](
   if raw >= 0 && raw == from + 1 {
     return
   }
-  let next_order : Array[K] = []
+  let next_order : Array[K] = Array::with_capacity(self.order.length())
   if raw < 0 {
     for x in self.order {
       if x != k {
@@ -590,48 +659,22 @@ pub fn KeyedList::reset[K : Eq, V](
   keys : Array[K],
   vals : collections::OrderedMap[K, V],
 ) -> Unit {
-  let next_keys : Array[K] = []
+  let next_keys : Array[K] = Array::with_capacity(keys.length())
   let seen : Map[K, Bool] = Map::new()
-  for k in keys {
-    if vals.contains(k) && !seen.contains(k) {
-      seen.set(k, true)
-      next_keys.push(k)
-    }
-  }
+  let old_len = self.vals.length()
+  let mut kept_old = 0
   start_batch()
-  let mut order_changed = next_keys.length() != self.order.length()
-  if !order_changed {
-    for i in 0..<next_keys.length() {
-      if next_keys[i] != self.order[i] {
-        order_changed = true
-        break
-      }
+  for k in keys {
+    if seen.contains(k) {
+      continue
     }
-  }
-  let dropped : Array[K] = []
-  for k in self.vals.keys() {
-    if !seen.contains(k) {
-      dropped.push(k)
-    }
-  }
-  for k in dropped {
-    self.vals.remove(k)
-    match self.said.get(k) {
-      Some(s) => {
-        if s.watched() {
-          s.set(s.untracked() + 1)
-        } else {
-          self.said.remove(k)
-        }
-      }
-      None => ()
-    }
-  }
-  for k in next_keys {
     match vals.get(k) {
       Some(v) => {
+        seen.set(k, true)
+        next_keys.push(k)
         match self.vals.get(k) {
           Some(was) => {
+            kept_old += 1
             if !(self.same)(was, v) {
               self.vals.set(k, v)
               self.tell(k)
@@ -644,6 +687,32 @@ pub fn KeyedList::reset[K : Eq, V](
         }
       }
       None => ()
+    }
+  }
+  let mut order_changed = next_keys.length() != self.order.length()
+  if !order_changed {
+    for i in 0..<next_keys.length() {
+      if next_keys[i] != self.order[i] {
+        order_changed = true
+        break
+      }
+    }
+  }
+  if kept_old < old_len {
+    for k in self.vals.keys() {
+      if !seen.contains(k) {
+        self.vals.remove(k)
+        match self.said.get(k) {
+          Some(s) => {
+            if s.watched() {
+              s.set(s.untracked() + 1)
+            } else {
+              self.said.remove(k)
+            }
+          }
+          None => ()
+        }
+      }
     }
   }
   if order_changed {
