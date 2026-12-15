@@ -182,29 +182,33 @@ pub fn built_again(f : (Int) -> Unit) -> Unit {
 fn Ctx::rows_detach(self : Ctx) -> Unit {
   nodes_run.building = None
   nodes_run.pass = nodes_run.pass + 1
-  { let iter_1 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_1.next)() { Some((_, rn)) => {
-    if !rn.in_pool {
-      continue
-    }
-    // (built anew, none kept: a row's nodes taken out of the frame's all the same, for its build to make again in
-    // them where its list lays it (Ctx::row_laid), as laid out before where it is the same, whatever was built before
-    // it in the frame: left where they were, a node more or less built before them (a bar's in a motion) put another
-    // node in each of their places, all of them laid out anew; a part's left there, for it to make again in its place.
-    // But a row that shows only what it read, unless none is kept at all)
-    if self.built_with_frame(rn) {
-      if rn.item >= 0 {
-        self.row_nodes_out(rn)
-      } else {
-        self.inner_staying_out(rn)
+  if !kept_nodes.is_empty() {
+    for i in 0..<kept_nodes.slot_len() {
+      if !kept_nodes.slot_live(i) { continue }
+      let rn = kept_nodes.slot_val(i)
+      if !rn.in_pool {
+        continue
       }
+      // (built anew, none kept: a row's nodes taken out of the frame's all the same, for its build to make again in
+      // them where its list lays it (Ctx::row_laid), as laid out before where it is the same, whatever was built before
+      // it in the frame: left where they were, a node more or less built before them (a bar's in a motion) put another
+      // node in each of their places, all of them laid out anew; a part's left there, for it to make again in its place.
+      // But a row that shows only what it read, unless none is kept at all)
+      if self.built_with_frame(rn) {
+        if rn.item >= 0 {
+          self.row_nodes_out(rn)
+        } else {
+          self.inner_staying_out(rn)
+        }
+        rn.in_pool = false
+        rn.n = 0
+        rn.ok = false
+        continue
+      }
+      self.row_nodes_out(rn)
       rn.in_pool = false
-      rn.n = 0
-      rn.ok = false
-      continue
     }
-    self.row_nodes_out(rn)
-    rn.in_pool = false
-  }, None => break } } }
+  }
 }
 
 ///|
@@ -347,37 +351,41 @@ fn Ctx::row_nodes_lent(self : Ctx, rn : RowNodes) -> Unit {
 /// The frame is built (parts_frame_end): the rows it did not lay let go, what they read no longer followed, their nodes
 /// spares.
 fn rows_nodes_end(c : Ctx) -> Unit {
-  if kept_nodes.is_empty() {
-    return
-  }
-  let gone = []
-  { let iter_2 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_2.next)() { Some((key, rn)) => {
-    if rn.shown != c.frame_no {
-      gone.push(key)
+  let mut gone : Option[Array[(Int, Int)]] = None
+  if !kept_nodes.is_empty() {
+    for i in 0..<kept_nodes.slot_len() {
+      if !kept_nodes.slot_live(i) { continue }
+      let key = kept_nodes.slot_key(i)
+      let rn = kept_nodes.slot_val(i)
+      if rn.shown != c.frame_no {
+        match gone { Some(a) => a.push(key), None => gone = Some([key]) }
+      }
     }
-  }, None => break } } }
-  for key in gone {
-    match kept_nodes.get(key) {
-      Some(rn) => {
-        rn.watch.stop()
-        row_drawing_forget(rn)
-        row_nodes_unlinked(rn)
-        // (its nodes not in the frame's: its own, at the end of the frame's now, each found there by who it is as what
-        // it was is built again (a page covered a while, back: Ctx::node_known), so far as there is room, else spares;
-        // in it, the frame's, and what it holds of the frame's)
-        for o in rn.store {
-          if c.nodes.length() < 2 * known_made.v + known_room {
-            o.slot = c.nodes.length()
-            c.nodes.push(o)
-          } else {
-            o.slot = -1
-            spare_nodes.push(o)
+  }
+  if gone is Some(keys) {
+    for key in keys {
+      match kept_nodes.get(key) {
+        Some(rn) => {
+          rn.watch.stop()
+          row_drawing_forget(rn)
+          row_nodes_unlinked(rn)
+          // (its nodes not in the frame's: its own, at the end of the frame's now, each found there by who it is as what
+          // it was is built again (a page covered a while, back: Ctx::node_known), so far as there is room, else spares;
+          // in it, the frame's, and what it holds of the frame's)
+          for o in rn.store {
+            if c.nodes.length() < 2 * known_made.v + known_room {
+              o.slot = c.nodes.length()
+              c.nodes.push(o)
+            } else {
+              o.slot = -1
+              spare_nodes.push(o)
+            }
           }
         }
+        Option::None => ()
       }
-      Option::None => ()
+      kept_nodes.remove(key)
     }
-    kept_nodes.remove(key)
   }
 }
 
@@ -387,7 +395,7 @@ fn rows_nodes_end(c : Ctx) -> Unit {
 /// counting never frees, which would keep both, their nodes and what their builds said, once neither is kept.
 fn row_nodes_unlinked(rn : RowNodes) -> Unit {
   rn.holder.v = None
-  rn.inner = []
+  rn.inner.clear()
   rn.inner_now.clear()
 }
 
@@ -406,14 +414,20 @@ fn Node::unlinked(self : Node) -> Unit {
 ///|
 /// Put back as a run begins (reset_globals): no row kept, what they read let go.
 fn nodes_forget() -> Unit {
-  { let iter_3 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_3.next)() { Some((_, rn)) => {
-    rn.watch.stop()
-    row_drawing_forget(rn)
-    row_nodes_unlinked(rn)
-    for o in rn.store {
-      o.unlinked()
+  // Stopping a watch can run child cleanup. Recheck each entry after taking a snapshot.
+  for key in kept_nodes.keys() {
+    match kept_nodes.get(key) {
+      Some(rn) => {
+        rn.watch.stop()
+        row_drawing_forget(rn)
+        row_nodes_unlinked(rn)
+        for o in rn.store {
+          o.unlinked()
+        }
+      }
+      None => ()
     }
-  }, None => break } } }
+  }
   for o in spare_nodes {
     o.unlinked()
   }
@@ -836,7 +850,8 @@ fn Ctx::nodes_end(self : Ctx, rn : RowNodes, r : Int, b : NodesBegun, part~ : Bo
   rn.n = self.count - r
   rn.in_pool = true
   // (the parts kept among its nodes, where among them)
-  rn.inner = collections::arr_map(rn.inner_now, fn(i) { (i, i.base - r) })
+  rn.inner.clear()
+  for i in rn.inner_now { rn.inner.push((i, i.base - r)) }
   rn.inner_now.clear()
   rn.scale = self.scale
   rn.whole_px = self.whole_px
@@ -906,11 +921,10 @@ fn Ctx::nodes_end(self : Ctx, rn : RowNodes, r : Int, b : NodesBegun, part~ : Bo
   if rn.ok {
     for j in 0..<rn.n {
       let nd = self.nodes[r + j]
-      rn.laid_looks.push((nd.opacity, nd.radius, collections::opt_map(nd.radii, fn(a) { a.copy() }), nd.corners_worked))
+      rn.laid_looks.push((nd.opacity, nd.radius, match nd.radii { Some(a) => Some(a.copy()), None => None }, nd.corners_worked))
       // (how its nodes hold each other as it built them, from its first: what holds its root is where it is put back;
       // a list's rows are its layout's, none as built)
-      let at = fn(i : Int) { if i >= r && i < r + rn.n { i - r } else { -1 } }
-      rn.links.push((at(nd.parent), at(nd.first), at(nd.last), at(nd.next)))
+      rn.links.push((row_link(nd.parent, r, rn.n), row_link(nd.first, r, rn.n), row_link(nd.last, r, rn.n), row_link(nd.next, r, rn.n)))
       if nd.kind == kind_list {
         rn.lists.push(nd.id)
         match self.lists.get(nd.id) {
@@ -995,19 +1009,18 @@ fn Ctx::nodes_put_back(self : Ctx, rn : RowNodes, parent : Int) -> Int {
     o.slot = -1
   }
   self.inner_in(rn, c0)
-  let at = fn(k : Int) { if k >= 0 { c0 + k } else { -1 } }
   for j in 0..<n {
     let nd = self.nodes[c0 + j]
     let (opacity, radius, radii, worked) = rn.laid_looks[j]
     nd.opacity = opacity
     nd.radius = radius
-    nd.radii = collections::opt_map(radii, fn(a) { a.copy() })
+    nd.radii = match radii { Some(a) => Some(a.copy()), None => None }
     nd.corners_worked = worked
     let (up, first, last, next) = rn.links[j]
-    nd.parent = if j == 0 { parent } else { at(up) }
-    nd.first = at(first)
-    nd.last = at(last)
-    nd.next = at(next)
+    nd.parent = if j == 0 { parent } else if up >= 0 { c0 + up } else { -1 }
+    nd.first = if first >= 0 { c0 + first } else { -1 }
+    nd.last = if last >= 0 { c0 + last } else { -1 }
+    nd.next = if next >= 0 { c0 + next } else { -1 }
   }
   let p = self.nodes[parent]
   if p.last >= 0 {
@@ -1286,16 +1299,25 @@ pub fn Tester::rows_read_built(self : Tester) -> Int {
 /// how many (a test's, a bench's).
 pub fn rows_unkept() -> Array[(String, Int)] {
   let by : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-  { let iter_4 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_4.next)() { Some((_, rn)) => {
-    if !rn.ok && rn.why != "" {
-      let why = if rn.item < 0 { "a part: " + rn.why } else { rn.why }
-      by.set(why, by.get(why).unwrap_or(0) + 1)
+  if !kept_nodes.is_empty() {
+    for i in 0..<kept_nodes.slot_len() {
+      if !kept_nodes.slot_live(i) { continue }
+      let rn = kept_nodes.slot_val(i)
+      if !rn.ok && rn.why != "" {
+        let why = if rn.item < 0 { "a part: " + rn.why } else { rn.why }
+        by.set(why, by.get(why).unwrap_or(0) + 1)
+      }
     }
-  }, None => break } } }
+  }
   let out = []
-  { let iter_5 = collections::ordered_map_iter_lazy(by); while true { match (iter_5.next)() { Some((k, v)) => {
-    out.push((k, v))
-  }, None => break } } }
+  if !by.is_empty() {
+    for i in 0..<by.slot_len() {
+      if !by.slot_live(i) { continue }
+      let k = by.slot_key(i)
+      let v = by.slot_val(i)
+      out.push((k, v))
+    }
+  }
   out
 }
 
@@ -1358,3 +1380,7 @@ fn evented_for(id : Int) -> Bool {
 /// A part that flows (part_nodes' `flows`): across what holds it, as tall as what it holds.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: part_flowing
+
+fn row_link(i : Int, base : Int, count : Int) -> Int {
+  if i >= base && i < base + count { i - base } else { -1 }
+}

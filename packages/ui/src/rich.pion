@@ -1271,24 +1271,35 @@ fn rich_kept_thin() -> Unit {
   text_cache.rich_thinned = now
   let mut oldest = now
   let mut newest = -1
-  { let iter_1 = collections::ordered_map_iter_lazy(rich_kept); while true { match (iter_1.next)() { Some((_, k)) => {
-    if k.used < now {
-      oldest = imin(oldest, k.used)
-      newest = imax(newest, k.used)
+  if !rich_kept.is_empty() {
+    for i in 0..<rich_kept.slot_len() {
+      if !rich_kept.slot_live(i) { continue }
+      let k = rich_kept.slot_val(i)
+      if k.used < now {
+        oldest = imin(oldest, k.used)
+        newest = imax(newest, k.used)
+      }
     }
-  }, None => break } } }
+  }
   if newest < oldest {
     return
   }
   let cut = oldest + (newest - oldest) / 2
-  let gone : Array[Int64] = []
-  { let iter_2 = collections::ordered_map_iter_lazy(rich_kept); while true { match (iter_2.next)() { Some((key, k)) => {
-    if k.used <= cut {
-      gone.push(key)
+  let mut gone : Option[Array[Int64]] = None
+  if !rich_kept.is_empty() {
+    for i in 0..<rich_kept.slot_len() {
+      if !rich_kept.slot_live(i) { continue }
+      let key = rich_kept.slot_key(i)
+      let k = rich_kept.slot_val(i)
+      if k.used <= cut {
+        match gone { Some(a) => a.push(key), None => gone = Some([key]) }
+      }
     }
-  }, None => break } } }
-  for key in gone {
-    rich_kept.remove(key)
+  }
+  if gone is Some(keys) {
+    for key in keys {
+      rich_kept.remove(key)
+    }
   }
 }
 
@@ -1296,44 +1307,51 @@ fn rich_kept_thin() -> Unit {
 /// Surgically drop cached rich paragraphs that reference `face` (via paragraph face, any run face, or local CJK
 /// override), leaving unrelated primary UI paragraphs intact.
 fn rich_forget_face(face : Int) -> Unit {
-  let gone : Array[Int64] = []
-  { let iter_3 = collections::ordered_map_iter_lazy(rich_kept); while true { match (iter_3.next)() { Some((key, k)) => {
-    let r = k.r
-    let mut hit = hostapi::face_of_style(r.faces) == face
-    if !hit {
-      match r.cjk_override {
-        Some(ov) if ov.face == face => hit = true
-        _ => ()
-      }
-    }
-    if !hit {
-      match r.code_cjk_override {
-        Some(ov) if ov.face == face => hit = true
-        _ => ()
-      }
-    }
-    if !hit {
-      for run in r.runs {
-        let style = r.run_style(run)
-        if run.face == Some(face) || hostapi::face_of_style(style) == face {
-          hit = true
-          break
-        }
-        match effective_cjk(style, r.run_cjk_override(run, style)) {
-          Some((cjk_slot, _, _)) if cjk_slot == face => {
-            hit = true
-            break
-          }
+  let mut gone : Option[Array[Int64]] = None
+  if !rich_kept.is_empty() {
+    for i in 0..<rich_kept.slot_len() {
+      if !rich_kept.slot_live(i) { continue }
+      let key = rich_kept.slot_key(i)
+      let k = rich_kept.slot_val(i)
+      let r = k.r
+      let mut hit = hostapi::face_of_style(r.faces) == face
+      if !hit {
+        match r.cjk_override {
+          Some(ov) if ov.face == face => hit = true
           _ => ()
         }
       }
+      if !hit {
+        match r.code_cjk_override {
+          Some(ov) if ov.face == face => hit = true
+          _ => ()
+        }
+      }
+      if !hit {
+        for run in r.runs {
+          let style = r.run_style(run)
+          if run.face == Some(face) || hostapi::face_of_style(style) == face {
+            hit = true
+            break
+          }
+          match effective_cjk(style, r.run_cjk_override(run, style)) {
+            Some((cjk_slot, _, _)) if cjk_slot == face => {
+              hit = true
+              break
+            }
+            _ => ()
+          }
+        }
+      }
+      if hit {
+        match gone { Some(a) => a.push(key), None => gone = Some([key]) }
+      }
     }
-    if hit {
-      gone.push(key)
+  }
+  if gone is Some(keys) {
+    for key in keys {
+      rich_kept.remove(key)
     }
-  }, None => break } } }
-  for key in gone {
-    rich_kept.remove(key)
   }
 }
 
@@ -1755,19 +1773,23 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         if drawings.is_empty() {
           drawings = Array::make(total_runs, Option::None)
         }
-        drawings[k] = Some(({ let lit_1 : text::InlineDrawing = {
+        let paths : Array[Array[(Array[Double], Bool)]] = Array::with_capacity(d.paths.length())
+        for path in d.paths { paths.push(scaled_outlines(path, size)) }
+        let words : Array[(String, Double, Double, Double)] = Array::with_capacity(d.words.length())
+        for w in d.words { words.push((w.0, w.1 * size, w.2 * size, w.3 * size)) }
+        drawings[k] = Some(text::InlineDrawing::{
           width: d.width * size,
           height: d.height * size,
           baseline: d.baseline * size,
-          paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }) }),
-          words: collections::arr_map(d.words, fn(w) { (w.0, w.1 * size, w.2 * size, w.3 * size) }),
-        }; lit_1 }))
+          paths,
+          words,
+        })
         if !run.drawing_strokes.is_empty() {
           let scaled : Array[text::InlineStroke] = []
           for s in run.drawing_strokes {
             if s.width > 0.0 && s.width < 1.0e6 && !s.outlines.is_empty() {
               scaled.push(text::InlineStroke::{
-                outlines: collections::arr_map(s.outlines, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }),
+                outlines: scaled_outlines(s.outlines, size),
                 width: s.width * size,
                 color: s.color,
               })
@@ -2893,8 +2915,14 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
   let runs = if !nl {
     runs
   } else {
-    match one_line(collections::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => collections::arr_mapi(runs, fn(k, r) { text::Run::{ ..r, text: texts[k] } })
+    let input : Array[String] = Array::with_capacity(runs.length())
+    for r in runs { input.push(r.text) }
+    match one_line(input) {
+      Some(texts) => {
+        let out : Array[text::Run] = Array::with_capacity(runs.length())
+        for k, r in runs { out.push(text::Run::{ ..r, text: texts[k] }) }
+        out
+      }
       Option::None => runs
     }
   }

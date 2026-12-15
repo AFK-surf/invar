@@ -1180,17 +1180,26 @@ fn answers_by_the_frame() -> Unit {
   if outside_tickets.is_empty() {
     return
   }
-  let kinds : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  { let iter_1 = collections::ordered_map_iter_lazy(outside_tickets); while true { match (iter_1.next)() { Some((k, _)) => {
-    kinds.set((k >> 32).to_int(), true)
-  }, None => break } } }
-  { let iter_2 = collections::ordered_map_iter_lazy(kinds); while true { match (iter_2.next)() { Some((kind, _)) => {
-    if kind < answers_told.length() &&
-    kind != outside_update &&
-    hostapi::answers_by_frame(kind) {
-      answer_told(kind)
+  // Signal writes can change the tickets. Collect each eligible kind once, in ticket order.
+  let mut seen = 0
+  let mut kinds : Option[Array[Int]] = None
+  for i in 0..<outside_tickets.slot_len() {
+    if !outside_tickets.slot_live(i) { continue }
+    let kind = (outside_tickets.slot_key(i) >> 32).to_int()
+    if kind >= answers_told.length() || kind == outside_update { continue }
+    let bit = 1 << kind
+    if (seen & bit) != 0 { continue }
+    seen = seen | bit
+    if hostapi::answers_by_frame(kind) {
+      match kinds {
+        Some(a) => a.push(kind)
+        None => kinds = Some([kind])
+      }
     }
-  }, None => break } } }
+  }
+  if kinds is Some(a) {
+    for kind in a { answer_told(kind) }
+  }
 }
 
 ///|
@@ -1250,13 +1259,19 @@ fn takers_by_the_frame() -> Unit {
   if outside_takers.is_empty() {
     return
   }
-  let ks = []
-  { let iter_3 = collections::ordered_map_iter_lazy(outside_takers); while true { match (iter_3.next)() { Some((k, _)) => {
-    ks.push(k)
-  }, None => break } } }
-  for k in ks {
-    let kind = (k >> 32).to_int()
-    if hostapi::answers_by_frame(kind) || !outside_told.v {
+  let mut ks : Option[Array[Int64]] = None
+  for i in 0..<outside_takers.slot_len() {
+    if !outside_takers.slot_live(i) { continue }
+    let k = outside_takers.slot_key(i)
+    if hostapi::answers_by_frame((k >> 32).to_int()) || !outside_told.v {
+      match ks {
+        Some(a) => a.push(k)
+        None => ks = Some([k])
+      }
+    }
+  }
+  if ks is Some(keys) {
+    for k in keys {
       match outside_takers.get(k) {
         Some(take) => if take() { outside_takers.remove(k) }
         Option::None => ()
@@ -1714,7 +1729,15 @@ fn browser_event_kept(event : String) -> codec::Json {
         }
         codec::Json::object(collections::ordered_map_from_array(kept))
       }
-      _ => codec::Json::object(collections::ordered_map_from_array(collections::arr_map(m.keys(), fn(k : String) { (k, codec::Json::string("-")) })))
+      _ => {
+        let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        if !m.is_empty() {
+          for i in 0..<m.slot_len() {
+            if m.slot_live(i) { out.set(m.slot_key(i), codec::Json::string("-")) }
+          }
+        }
+        codec::Json::object(out)
+      }
     }
     _ => codec::Json::string("-")
   }
@@ -1755,14 +1778,19 @@ fn site_event_kept(event : String) -> codec::Json {
     Some(.Object(m)) => {
       let out = m.copy()
       match m.get("headers") {
-        Option::Some(Array(hs)) =>
-        out.set("headers", codec::Json::array(
-          collections::arr_map(hs, fn(h) {
+        Option::Some(Array(hs)) => {
+          let headers : Array[codec::Json] = Array::with_capacity(hs.length())
+          for h in hs {
             match h {
-              matched_1 => match matched_1 { codec::Json::Array(arr_1) => if arr_1.length() == 2 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; match (elem_1, elem_2) { (.String(k_bound), .String(_)) => if ({ let k = k_bound; secret_name(k) }) { { let k = k_bound; codec::Json::array([codec::Json::string(k), codec::Json::string("-")]) } } else { match matched_1 { _ => h } }, _ => match matched_1 { _ => h } } } else { match matched_1 { _ => h } }, _ => match matched_1 { _ => h } }
+              .Array(pair) if pair.length() == 2 => match (pair[0], pair[1]) {
+                (.String(k), .String(_)) if secret_name(k) => headers.push(codec::Json::array([pair[0], codec::Json::string("-")]))
+                _ => headers.push(h)
+              }
+              _ => headers.push(h)
             }
-          }),
-        ))
+          }
+          out.set("headers", codec::Json::array(headers))
+        }
         _ => ()
       }
       match m.get("path") {
@@ -1816,12 +1844,21 @@ fn json_kept(j : codec::Json) -> codec::Json {
   match j {
     .Object(m) => {
       let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let iter_4 = collections::ordered_map_iter_lazy(m); while true { match (iter_4.next)() { Some((k, v)) => {
-        out.set(k, if secret_name(k) { codec::Json::string("-") } else { json_kept(v) })
-      }, None => break } } }
+      if !m.is_empty() {
+        for i in 0..<m.slot_len() {
+          if !m.slot_live(i) { continue }
+          let k = m.slot_key(i)
+          let v = m.slot_val(i)
+          out.set(k, if secret_name(k) { codec::Json::string("-") } else { json_kept(v) })
+        }
+      }
       codec::Json::object(out)
     }
-    .Array(xs) => codec::Json::array(collections::arr_map(xs, json_kept))
+    .Array(xs) => {
+      let out : Array[codec::Json] = Array::with_capacity(xs.length())
+      for x in xs { out.push(json_kept(x)) }
+      codec::Json::array(out)
+    }
     _ => j
   }
 }
@@ -1832,7 +1869,13 @@ fn secret_name(name : String) -> Bool {
   let n = utf16::to_lower(name)
   n == "cookie" ||
   n == "set-cookie" ||
-  collections::arr_iter(["auth", "token", "key", "secret", "session", "password", "sig"]).any(fn(w) { n.contains(w) })
+  n.contains("auth") ||
+  n.contains("token") ||
+  n.contains("key") ||
+  n.contains("secret") ||
+  n.contains("session") ||
+  n.contains("password") ||
+  n.contains("sig")
 }
 
 ///|
@@ -1841,13 +1884,13 @@ fn query_kept(path : String) -> String {
   match utf16::find(path, "?") {
     None => path
     Some(q) => {
-      let fields = collections::arr_map(utf16::substr(path, start=q + 1, end=utf16::len(path)).split("&"), fn(f) {
-        let f = f
+      let fields = utf16::substr(path, start=q + 1, end=utf16::len(path)).split("&")
+      for i, f in fields {
         match utf16::find(f, "=") {
-          Some(i) if secret_name(utf16::substr(f, start=0, end=i)) => utf16::substr(f, start=0, end=i) + "=-"
-          _ => f
+          Some(j) if secret_name(utf16::substr(f, start=0, end=j)) => fields[i] = utf16::substr(f, start=0, end=j) + "=-"
+          _ => ()
         }
-      })
+      }
       utf16::substr(path, start=0, end=q) + "?" + fields.join("&")
     }
   }

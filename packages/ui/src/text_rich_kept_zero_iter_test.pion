@@ -1,0 +1,119 @@
+import "codec"
+import "collections"
+import "signals"
+import "text"
+
+test "cache midpoint excludes the current frame from both age ranges" {
+  let t = Tester::new(fn(_) { () }, w=240.0, h=100.0)
+  clear_shapes()
+  rich_kept.clear()
+  let names = ["first", "second", "third", "fourth", "current"]
+  let shapes : Array[Shaped] = []
+  let paragraphs : Array[RichKept] = []
+  for name in names {
+    text_frame()
+    shapes.push(shape(name, 10.0, 400))
+    paragraphs.push(rich_kept_of(opt_kept_rich([text::plain(name)])))
+  }
+  shapes_thin()
+  rich_kept_thin()
+  for i, name in names {
+    debug_assert(physical_equal(shapes[i], shape(name, 10.0, 400)) == (i >= 2), name)
+    debug_assert(physical_equal(paragraphs[i], rich_kept_of(paragraphs[i].r)) == (i >= 2), name)
+  }
+  t.dispose()
+}
+
+test "single line rich text shares unchanged runs and folds breaks across styles" {
+  for gap in ["  ", "\n", "\r", "\r\n", "\u{2028}"] {
+    let runs = [text::plain("A "), text::bold(gap), text::plain(" B")]
+    let expected = rft_ref_runs(runs, false, false)
+    let t = Tester::new(fn(c) {
+      let i = c.rich(runs, wrap=false, breaks=false)
+      let r = collections::opt_unwrap(c.nodes[i].rich)
+      debug_assert(physical_equal(r.runs, runs) == (gap == "  "), "unchanged array")
+      for k, run in r.runs { debug_assert(run == expected[k], "folded run") }
+      debug_assert(c.nodes[i].text == rft_ref_text(expected), "joined text")
+    }, w=240.0, h=100.0)
+    t.dispose()
+  }
+}
+
+test "a retained row restores its links and independent corner radii on each splice" {
+  let t = Tester::new(fn(c) {
+    c.list("rows", 1, 24.0, fn(_) {
+      let box = c.box(h=Size::Px(24.0), fn() {
+        c.box(fn() { () })
+        c.box(fn() { () })
+      })
+      c.nodes[box].set_radii(FixedArray::from_array([1.0, 2.0, 3.0, 4.0]))
+    }, w=Size::Px(200.0), h=Size::Px(48.0), rows_read=true)
+  }, w=200.0, h=48.0)
+  let c = t.ctx()
+  let rn = collections::opt_unwrap(kept_nodes.get(kept_nodes.keys()[0]))
+  debug_assert(rn.ok && rn.n >= 3, "retained")
+  let parent = c.nodes[rn.base].parent
+  for _ in 0..<2 {
+    c.row_nodes_out(rn)
+    rn.in_pool = false
+    c.nodes[parent].first = -1
+    c.nodes[parent].last = -1
+    let root = c.nodes_put_back(rn, parent)
+    let box = root + rn.n - 3
+    let n = c.nodes[box]
+    debug_assert(c.nodes[parent].first == root && c.nodes[root].parent == parent, "root links")
+    debug_assert(n.first == box + 1 && n.last == box + 2, "children")
+    debug_assert(c.nodes[n.first].next == n.last && c.nodes[n.last].parent == box, "siblings")
+    let radii = collections::opt_unwrap(n.radii)
+    debug_assert(radii[0] == 1.0 && radii[3] == 4.0, "radii restored")
+    radii[0] = 9.0
+    rows_nodes_end(c)
+    debug_assert(kept_nodes.length() == 1, "kept through frame end")
+  }
+  t.dispose()
+}
+
+test "frame answers and takers preserve first occurrence across reentrant removal" {
+  let t = Tester::new(fn(_) { () }, w=200.0, h=48.0)
+  let seen : Array[Int] = []
+  let a = answers_told[outside_gallery]
+  let b = answers_told[outside_image]
+  let before_a = a.untracked()
+  let before_b = b.untracked()
+  let stop_a = signals::effect(fn() {
+    if a.get() != before_a {
+      seen.push(1)
+      outside_tickets.clear()
+    }
+  })
+  let stop_b = signals::effect(fn() { if b.get() != before_b { seen.push(2) } })
+  outside_tickets.set(outside_key(outside_gallery, 1), 1)
+  outside_tickets.set(outside_key(outside_image, 2), 2)
+  outside_tickets.set(outside_key(outside_gallery, 3), 3)
+  answers_by_the_frame()
+  stop_a()
+  stop_b()
+  debug_assert(seen.length() == 2 && seen[0] == 1 && seen[1] == 2, "ordered once")
+  outside_takes(outside_image, 1, fn() {
+    seen.push(3)
+    outside_takers.remove(outside_key(outside_image, 2))
+    outside_takes(outside_image, 4, fn() { seen.push(5); true })
+    true
+  })
+  outside_takes(outside_image, 2, fn() { seen.push(99); true })
+  outside_takes(outside_image, 3, fn() { seen.push(4); true })
+  takers_by_the_frame()
+  debug_assert(seen.length() == 4 && seen[2] == 3 && seen[3] == 4, "skip removed, defer added")
+  takers_by_the_frame()
+  debug_assert(seen.length() == 5 && seen[4] == 5 && outside_takers.is_empty(), "next frame")
+  t.dispose()
+}
+
+test "record redaction keeps query separators and nonsecret nested fields" {
+  debug_assert(secret_name("Set-Cookie") && !secret_name("cookieCount") && secret_name("X-Auth"), "names")
+  debug_assert(query_kept("/?a=1&&Token=x=y&key&sig=") == "/?a=1&&Token=-&key&sig=-", "query")
+  match codec::parse_json("[{\"apiKey\":1,\"ok\":true},{\"SESSION\":[1]}]") {
+    Ok(j) => debug_assert(json_kept(j).stringify() == "[{\"apiKey\":\"-\",\"ok\":true},{\"SESSION\":\"-\"}]", "nested")
+    Err(e) => debug_assert(false, e)
+  }
+}
