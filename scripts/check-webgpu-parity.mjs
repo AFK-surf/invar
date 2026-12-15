@@ -1,0 +1,1700 @@
+#!/usr/bin/env node
+/**
+ * Real-GPU Chromium pixel-parity verification for WebGPU vs WebGL2 across:
+ *   - All 24 V1..V22 optical / glass / adaptive / surface / custom-shader vectors
+ *   - All 17 Host E2E checks (H1..H17)
+ *   - Async layer export (H.layerReadStart / Take / Cancel + OUTSIDE_LAYER_READ = 26)
+ *   - Foreground refractive lens (kind 8), blur layers (kind 14/15), merged liquid glass,
+ *     H.meshDrawBatch (bm = 0..6), and MBUI_WEB_BLUR_FUSED=0|1
+ *
+ * Usage:
+ *   node scripts/check-webgpu-parity.mjs [--json]
+ *   CHROME_BIN=/path/to/chrome-headless-shell node scripts/check-webgpu-parity.mjs
+ */
+
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
+const JSON_MODE = process.argv.includes('--json');
+
+function isExecutable(p) {
+  if (!p) return false;
+  try {
+    fs.accessSync(p, fs.constants.X_OK);
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findInPlaywrightCache(cacheDir) {
+  if (!fs.existsSync(cacheDir)) return null;
+  let entries;
+  try { entries = fs.readdirSync(cacheDir); } catch { return null; }
+  const sortDesc = (a, b) => b.localeCompare(a, undefined, { numeric: true });
+  const shellDirs = entries.filter((e) => e.startsWith('chromium_headless_shell-')).sort(sortDesc);
+  const fullDirs = entries.filter((e) => /^chromium-\d+/.test(e)).sort(sortDesc);
+  const candidates = [];
+  for (const dir of shellDirs) {
+    const base = path.join(cacheDir, dir);
+    candidates.push(
+      path.join(base, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
+      path.join(base, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
+      path.join(base, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
+    );
+  }
+  for (const dir of fullDirs) {
+    const base = path.join(cacheDir, dir);
+    candidates.push(
+      path.join(base, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+      path.join(base, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+      path.join(base, 'chrome-linux', 'chrome'),
+      path.join(base, 'chrome-linux64', 'chrome'),
+    );
+  }
+  for (const c of candidates) {
+    if (isExecutable(c)) return c;
+  }
+  return null;
+}
+
+function findChrome() {
+  if (process.env.CHROME_BIN && isExecutable(process.env.CHROME_BIN)) return process.env.CHROME_BIN;
+  const home = os.homedir();
+  const caches = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    path.join(home, 'Library', 'Caches', 'ms-playwright'),
+    path.join(home, '.cache', 'ms-playwright'),
+  ].filter(Boolean);
+  for (const c of caches) {
+    const hit = findInPlaywrightCache(c);
+    if (hit) return hit;
+  }
+  const sys = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ];
+  for (const c of sys) {
+    if (isExecutable(c)) return c;
+  }
+  for (const name of ['google-chrome', 'chromium', 'chromium-browser']) {
+    const r = spawnSync('which', [name], { encoding: 'utf8' });
+    if (r.status === 0 && r.stdout.trim() && isExecutable(r.stdout.trim())) return r.stdout.trim();
+  }
+  return null;
+}
+
+function buildIframeHtml() {
+  return `<!doctype html><html><body style="margin:0;background:#000">
+<canvas id="c" width="256" height="256"></canvas>
+<script>
+  window.__uncaptured = [];
+  window.__hostLogs = [];
+  // Deterministic virtual clock for lockstep dt comparison without shot_at=0 (keeps normal adRaf/cv/quiet paths).
+  let __vNow = 1000.0;
+  window.__stepClock = (ms) => { __vNow += ms; return __vNow; };
+  performance.now = () => __vNow;
+  const origLog = console.log;
+  console.log = (...a) => {
+    const s = a.join(' ');
+    window.__hostLogs.push(s);
+    if (s.includes('uncapturederror')) window.__uncaptured.push(s);
+    origLog.apply(console, a);
+  };
+</script>
+<script src="/host.js"></script>
+</body></html>`;
+}
+
+function buildHarnessHtml() {
+  return `<!doctype html><html><body><script>
+(async () => {
+  const report = {
+    ok: true,
+    wgpuBackend: null,
+    wgpuInfo: null,
+    wglBackend: null,
+    wglInfo: null,
+    vectors: [],
+    hostE2E: [],
+    extras: [],
+    uncapturedErrors: [],
+    errors: [],
+  };
+
+  function loadIframe(src) {
+    return new Promise((resolve, reject) => {
+      const f = document.createElement('iframe');
+      f.style.width = '400px';
+      f.style.height = '400px';
+      f.onload = () => resolve(f);
+      f.onerror = (e) => reject(new Error('iframe load failed: ' + src));
+      f.src = src;
+      document.body.appendChild(f);
+    });
+  }
+
+  const INST = 64;
+  const LAYER_TEX = 12582912;
+
+  function makeInst(x, y, w, h, kind) {
+    const a = new Float64Array(INST);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h;
+    a[5] = kind;
+    a[15] = 1;
+    a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
+    a[40] = -1e9; a[41] = -1e9; a[42] = 1e9; a[43] = 1e9;
+    return a;
+  }
+
+  function makeRect(x, y, w, h, r, g, b, a = 1, rad = 0) {
+    const o = makeInst(x, y, w, h, 0);
+    o[4] = rad;
+    o[8] = r; o[9] = g; o[10] = b; o[11] = a;
+    if (rad !== 0) { o[36] = rad; o[37] = rad; o[38] = rad; o[39] = rad; }
+    return o;
+  }
+
+  function makeLayerImg(x, y, w, h, layerId, u0 = 0, v0 = 0, uw = 1, vh = 1) {
+    const o = makeInst(x, y, w, h, 4);
+    o[8] = 1; o[9] = 1; o[10] = 1; o[11] = 1;
+    o[12] = u0; o[13] = v0; o[14] = uw; o[15] = vh;
+    o[20] = LAYER_TEX + layerId;
+    return o;
+  }
+
+  function makeLiquid(x, y, w, h, rad, opts = {}) {
+    const o = makeInst(x, y, w, h, 6);
+    o[4] = rad;
+    o[6] = opts.sat ?? 1.0;
+    o[7] = opts.blur ?? 2.0;
+    o[8] = opts.r ?? 1.0; o[9] = opts.g ?? 1.0; o[10] = opts.b ?? 1.0; o[11] = opts.a ?? 0.12;
+    o[12] = opts.rim ?? 0.6; o[13] = opts.bevel ?? 8.0; o[14] = opts.adapt ?? 0.0; o[15] = opts.op ?? 1.0;
+    o[20] = opts.tid ?? -1;
+    o[21] = opts.refract ?? 10.0;
+    o[22] = opts.chroma ?? 0.04;
+    o[23] = opts.merge ?? 0.0;
+    o[36] = rad; o[37] = rad; o[38] = rad; o[39] = rad;
+    return o;
+  }
+
+  function makeFrosted(x, y, w, h, rad, opts = {}) {
+    const o = makeInst(x, y, w, h, 5);
+    o[4] = rad;
+    o[6] = opts.sat ?? 1.2;
+    o[7] = opts.blur ?? 8.0;
+    o[8] = opts.r ?? 1.0; o[9] = opts.g ?? 1.0; o[10] = opts.b ?? 1.0; o[11] = opts.a ?? 0.25;
+    o[12] = opts.edge ?? 0.0; o[13] = opts.lit ?? 0.0; o[14] = opts.back ?? 0.0; o[15] = opts.op ?? 1.0;
+    o[20] = opts.tid ?? -1;
+    o[21] = opts.padY ?? 0; o[22] = opts.padZ ?? 0; o[23] = opts.padW ?? 0;
+    o[36] = rad; o[37] = rad; o[38] = rad; o[39] = rad;
+    return o;
+  }
+
+  function pack(...items) {
+    const out = new Float64Array(items.length * INST);
+    for (let i = 0; i < items.length; i++) out.set(items[i], i * INST);
+    return { buf: out, n: items.length };
+  }
+
+  function diffPixels(a, b) {
+    if (!a || !b || !a.px || !b.px || a.w !== b.w || a.h !== b.h || a.px.length !== b.px.length) {
+      return { diffPixels: -1, maxDiff: 255, totalPixels: a ? a.w * a.h : 0 };
+    }
+    let diff = 0, maxD = 0;
+    const total = a.w * a.h;
+    for (let i = 0; i < a.px.length; i += 4) {
+      const dr = Math.abs(a.px[i] - b.px[i]);
+      const dg = Math.abs(a.px[i + 1] - b.px[i + 1]);
+      const db = Math.abs(a.px[i + 2] - b.px[i + 2]);
+      const da = Math.abs(a.px[i + 3] - b.px[i + 3]);
+      const m = Math.max(dr, dg, db, da);
+      if (m > 0) diff++;
+      if (m > maxD) maxD = m;
+    }
+    return { diffPixels: diff, maxDiff: maxD, totalPixels: total };
+  }
+
+  function pxAt(px, w, x, y) {
+    const i = (y * w + x) * 4;
+    return [px[i], px[i + 1], px[i + 2], px[i + 3]];
+  }
+
+  function nearRgba(a, b, tol = 3) {
+    return Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol &&
+           Math.abs(a[2] - b[2]) <= tol && Math.abs(a[3] - b[3]) <= tol;
+  }
+
+  // Present on WebGPU, waiting for any lazy optical pipeline compile if deferred.
+  async function presentGpu(H, buf, n, r, g, b) {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      H.renderDirty(0, 0, -1, -1);
+      const st = H.present(buf, n, r, g, b);
+      if (st !== 'deferred') break;
+      await new Promise((res) => setTimeout(res, 15));
+    }
+    return await H.renderPixelsAsync();
+  }
+
+  function presentGl(H, buf, n, r, g, b) {
+    H.renderDirty(0, 0, -1, -1);
+    H.present(buf, n, r, g, b);
+    return H.renderPixels();
+  }
+
+  // Strictly event-driven async layer readback via H.setOutside (OUTSIDE_LAYER_READ = 26).
+  // Never polls H.layerReadTake; fails if event 26 does not fire.
+  function attachOutsideTracker(H, w) {
+    const waiters = new Map();
+    const events = [];
+    H.setOutside((kind, id, state) => {
+      events.push({ kind, id, state });
+      if (kind === 26) {
+        const fn = waiters.get(id);
+        if (fn) {
+          waiters.delete(id);
+          fn(state);
+        }
+      }
+    });
+    w.__outsideEvents = events;
+    w.__waitLayerRead = (reqId, timeoutMs = 2000) => new Promise((resolve) => {
+      const hit = events.find((e) => e.kind === 26 && e.id === reqId);
+      if (hit) { resolve(hit.state); return; }
+      const t = setTimeout(() => { waiters.delete(reqId); resolve(-999); }, timeoutMs);
+      waiters.set(reqId, (st) => { clearTimeout(t); resolve(st); });
+    });
+  }
+
+  async function readLayerAsync(H, w, layerId, wPx, hPx) {
+    const reqId = H.layerReadStart(layerId);
+    if (reqId <= 0) return { reqId, eventState: -1, n: 0, px: null, w: wPx, h: hPx };
+    const eventState = await w.__waitLayerRead(reqId, 2000);
+    if (eventState !== wPx * hPx * 4) return { reqId, eventState, n: 0, px: null, w: wPx, h: hPx };
+    const out = new Uint8Array(wPx * hPx * 4);
+    const n = H.layerReadTake(reqId, out);
+    return { reqId, eventState, n, px: out, w: wPx, h: hPx };
+  }
+
+  function makeBackdropStripes(W, Hh, c1, c2) {
+    const items = [];
+    for (let x = 0; x < W; x += 16) {
+      const c = ((x / 16) | 0) % 2 === 0 ? c1 : c2;
+      items.push(makeRect(x, 0, 16, Hh, c[0], c[1], c[2], 1));
+    }
+    return items;
+  }
+
+  try {
+    const fGpu = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+    const fGl = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+    const wGpu = fGpu.contentWindow, wGl = fGl.contentWindow;
+    const Hgpu = wGpu.__mbhost, Hgl = wGl.__mbhost;
+    attachOutsideTracker(Hgpu, wGpu);
+    attachOutsideTracker(Hgl, wGl);
+
+    const W = 128, Hh = 128, SC = 2;
+    await Hgpu.renderInitAsync(W, Hh, SC);
+    Hgl.renderInit(W, Hh, SC);
+    report.wgpuBackend = Hgpu.backendKind();
+    report.wgpuInfo = Hgpu.backendInfo().renderer;
+    report.wglBackend = Hgl.backendKind();
+    report.wglInfo = Hgl.backendInfo().renderer;
+    if (Hgpu.backendKind() !== 'webgpu') {
+      throw new Error('Expected webgpu backend, got ' + JSON.stringify(Hgpu.backendInfo()));
+    }
+
+    async function runParityCase(bucket, name, buildFn, bg = [0, 0, 0], maxTol = 1) {
+      const beforeKind = Hgpu.backendKind();
+      wGpu.__stepClock(16.6667);
+      wGl.__stepClock(16.6667);
+      const scene = buildFn(Hgpu, Hgl);
+      const pxGpu = await presentGpu(Hgpu, scene.gpu.buf, scene.gpu.n, bg[0], bg[1], bg[2]);
+      const pxGl = presentGl(Hgl, scene.gl.buf, scene.gl.n, bg[0], bg[1], bg[2]);
+      const afterKind = Hgpu.backendKind();
+      const d = diffPixels(pxGpu, pxGl);
+      const extraOk = scene.check ? scene.check(pxGpu, pxGl) : true;
+      const pass = beforeKind === 'webgpu' && afterKind === 'webgpu' && d.diffPixels >= 0 && d.maxDiff <= maxTol && extraOk;
+      bucket.push({ name, pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: afterKind });
+      if (!pass) {
+        report.ok = false;
+        report.errors.push(name + ' failed: maxDiff=' + d.maxDiff + ' diffPixels=' + d.diffPixels + '/' + d.totalPixels + ' backend=' + afterKind + ' extraOk=' + extraOk);
+      }
+    }
+
+    // ==================== 24 V1..V22 OPTICAL & SHADER VECTORS ====================
+    // V1: dark regular on #000000
+    await runParityCase(report.vectors, 'V1_dark_regular_on_black', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0, 0, 0, 1),
+        makeLiquid(16, 16, 96, 96, 20, { r: 0.08, g: 0.08, b: 0.09, a: 0.35, blur: 6, refract: 12, chroma: 0.04 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V2: dark regular on #1B1C1F
+    await runParityCase(report.vectors, 'V2_dark_regular_on_1B1C1F', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0x1b / 255, 0x1c / 255, 0x1f / 255, 1),
+        makeLiquid(16, 16, 96, 96, 20, { r: 0.08, g: 0.08, b: 0.09, a: 0.35, blur: 6, refract: 12, chroma: 0.04 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V3: dark adaptive regular on #FFFFFF
+    await runParityCase(report.vectors, 'V3_dark_adaptive_regular_on_white', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 1, 1, 1, 1),
+        makeLiquid(16, 16, 96, 96, 20, { r: 0.08, g: 0.08, b: 0.09, a: 0.38, blur: 6, refract: 12, adapt: -1.0 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V4: light regular on #0088FF
+    await runParityCase(report.vectors, 'V4_light_regular_on_blue', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0, 0x88 / 255, 1, 1),
+        makeLiquid(16, 16, 96, 96, 20, { r: 1, g: 1, b: 1, a: 0.35, blur: 6, refract: 12, chroma: 0.04 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V5: pure clear on (0,255,64)
+    await runParityCase(report.vectors, 'V5_pure_clear_on_green', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0, 1, 64 / 255, 1),
+        makeLiquid(16, 16, 96, 96, 20, { r: 1, g: 1, b: 1, a: 0.02, blur: 0, refract: 14, chroma: 0.05 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V6: high-density light 0xD9 on (0,0.4,1)
+    await runParityCase(report.vectors, 'V6_high_density_light_0xD9', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0, 0.4, 1, 1),
+        makeLiquid(16, 16, 96, 96, 20, { r: 1, g: 1, b: 1, a: 0xd9 / 255, blur: 6, refract: 10 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V7: opaque light 0xFF on (0,0.4,1)
+    await runParityCase(report.vectors, 'V7_opaque_light_0xFF', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0, 0.4, 1, 1),
+        makeLiquid(16, 16, 96, 96, 20, { r: 1, g: 1, b: 1, a: 1.0, blur: 6, refract: 10 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V8: Slider 2D ROI (role 1 droplet over striped backdrop)
+    await runParityCase(report.vectors, 'V8_slider_droplet_role1', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.1, 0.2, 0.85], [0.95, 0.85, 0.2]);
+      const drop = makeLiquid(24, 42, 80, 44, 22, { r: 1, g: 1, b: 1, a: 0.05, blur: -16.0, rim: 0.9, bevel: 10, refract: 16, chroma: 0.06, merge: -1 });
+      const s = pack(...bg, drop);
+      return { gpu: s, gl: s };
+    });
+
+    // V9: Switch ON/OFF droplet (role 2) + segmented (role 3)
+    await runParityCase(report.vectors, 'V9_switch_and_segmented_droplet', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.15, 0.8, 0.35], [0.12, 0.14, 0.18]);
+      const sw = makeLiquid(16, 16, 64, 36, 18, { r: 1, g: 1, b: 1, a: 0.04, blur: -32.0, rim: 1.0, bevel: 10, refract: 14, chroma: 0.05, merge: -1, tid: -1 });
+      const seg = makeLiquid(20, 68, 88, 42, 21, { r: 1, g: 1, b: 1, a: 0.06, blur: -48.0, rim: 0.8, bevel: 10, refract: 14, chroma: 0.06, merge: -1, tid: -2 });
+      const s = pack(...bg, sw, seg);
+      return { gpu: s, gl: s };
+    });
+
+    // V9-Tab-Zoom-Edge-Visible (role 4 with lensZoom = 1.16)
+    await runParityCase(report.vectors, 'V9_tab_zoom_edge_visible', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.9, 0.15, 0.2], [0.1, 0.1, 0.12]);
+      const tab = makeLiquid(16, 32, 96, 64, 32, { r: 1, g: 1, b: 1, a: 0.03, blur: -(64.0 + 0.16), rim: 1.0, bevel: 12, refract: 14, chroma: 0.04, merge: -1 });
+      const s = pack(...bg, tab);
+      return { gpu: s, gl: s };
+    });
+
+    // V9-Tab-Wide-Dispersion (role 4 chroma=0.16)
+    await runParityCase(report.vectors, 'V9_tab_wide_dispersion', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.95, 0.95, 0.95], [0.05, 0.05, 0.08]);
+      const tab = makeLiquid(14, 28, 100, 72, 36, { r: 1, g: 1, b: 1, a: 0.03, blur: -64.0, rim: 1.0, bevel: 14, refract: 16, chroma: 0.16, merge: -1 });
+      const s = pack(...bg, tab);
+      return { gpu: s, gl: s };
+    });
+
+    // V10: Regular glass Light AA & Dark ROI (@2x, R=24)
+    await runParityCase(report.vectors, 'V10_regular_glass_light_dark_R24', () => {
+      const s = pack(
+        makeRect(0, 0, 64, Hh, 0.94, 0.95, 0.97, 1),
+        makeRect(64, 0, 64, Hh, 0.08, 0.09, 0.11, 1),
+        makeLiquid(8, 24, 48, 80, 24, { r: 1, g: 1, b: 1, a: 0.35, blur: 8, refract: 12, tid: -1 }),
+        makeLiquid(72, 24, 48, 80, 24, { r: 0.08, g: 0.08, b: 0.1, a: 0.40, blur: 8, refract: 12, tid: -2 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V11: 3D slim bevel wall, curved-cap AA & frost continuity
+    await runParityCase(report.vectors, 'V11_slim_bevel_and_frost_continuity', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.2, 0.5, 0.9], [0.95, 0.4, 0.2]);
+      const slim = makeLiquid(12, 16, 104, 40, 20, { r: 1, g: 1, b: 1, a: 0.08, blur: 0.05, rim: 0.9, bevel: 8, refract: 12, chroma: 0.06, tid: -1 });
+      const frost = makeLiquid(12, 70, 104, 40, 20, { r: 1, g: 1, b: 1, a: 0.28, blur: 4.0, rim: 0.9, bevel: 8, refract: 12, chroma: 0.04, tid: -2 });
+      const s = pack(...bg, slim, frost);
+      return { gpu: s, gl: s };
+    });
+
+    // V12: Unified overlay (0xFDFCFD80 & 0xFF)
+    await runParityCase(report.vectors, 'V12_unified_overlay', () => {
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0.85, 0.9, 0.96, 1),
+        makeLiquid(12, 12, 48, 104, 16, { r: 0xfd / 255, g: 0xfc / 255, b: 0xfd / 255, a: 0x80 / 255, blur: 6, refract: 10, tid: -1 }),
+        makeLiquid(68, 12, 48, 104, 16, { r: 0xfd / 255, g: 0xfc / 255, b: 0xfd / 255, a: 1.0, blur: 6, refract: 10, tid: -2 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V13: Light adaptive glass opacity (half-dark + full-dark)
+    await runParityCase(report.vectors, 'V13_light_adaptive_glass_opacity', () => {
+      const s = pack(
+        makeRect(0, 0, W, 64, 0.04, 0.05, 0.06, 1),
+        makeRect(0, 64, W, 64, 0.95, 0.96, 0.98, 1),
+        makeLiquid(16, 12, 96, 40, 16, { r: 1, g: 1, b: 1, a: 0.38, blur: 6, refract: 10, adapt: -1.0, tid: -1 }),
+        makeLiquid(16, 72, 96, 40, 16, { r: 1, g: 1, b: 1, a: 0.38, blur: 6, refract: 10, adapt: -1.0, tid: -2 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V14: Adaptive glass over kind 9 native-view hole
+    await runParityCase(report.vectors, 'V14_adaptive_glass_over_hole', () => {
+      const hole = makeInst(20, 20, 88, 88, 9); hole[4] = 12; hole[36] = hole[37] = hole[38] = hole[39] = 12;
+      const glass = makeLiquid(28, 28, 72, 72, 16, { r: 1, g: 1, b: 1, a: 0.35, blur: 6, refract: 10, adapt: -1.0, sat: -1.0 });
+      const s = pack(makeRect(0, 0, W, Hh, 0.2, 0.6, 0.9, 1), hole, glass);
+      return { gpu: s, gl: s };
+    });
+
+    // V15: Same-polarity light on black & dark more_contrast (tint_a=0.52) on white
+    await runParityCase(report.vectors, 'V15_same_polarity_and_more_contrast', () => {
+      const s = pack(
+        makeRect(0, 0, 64, Hh, 0, 0, 0, 1),
+        makeRect(64, 0, 64, Hh, 1, 1, 1, 1),
+        makeLiquid(8, 20, 48, 88, 16, { r: 1, g: 1, b: 1, a: 0.42, blur: 6, refract: 10, adapt: -1.0, tid: -1 }),
+        makeLiquid(72, 20, 48, 88, 16, { r: 0.08, g: 0.08, b: 0.09, a: 0.52, blur: 6, refract: 10, adapt: -1.0, tid: -2 })
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V16: Progressive .soft scroll-edge glass (kind 5, a_pad.z = -1.0)
+    await runParityCase(report.vectors, 'V16_progressive_soft_scroll_edge', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.9, 0.2, 0.15], [0.1, 0.4, 0.9]);
+      const soft = makeFrosted(0, 0, W, 80, 0, { r: 0.95, g: 0.96, b: 0.98, a: 0.45, blur: 10, padZ: -1.0 });
+      soft[52] = 0; soft[53] = 0; soft[54] = 80; soft[55] = 80; // fade bottom over 80pt
+      const s = pack(...bg, soft);
+      return { gpu: s, gl: s };
+    });
+
+    // V17: VS_AD adaptive ink over dark & light glass (kind 10 + kind 0 adaptive tint)
+    await runParityCase(report.vectors, 'V17_vs_ad_adaptive_ink', () => {
+      const bg = pack(
+        makeRect(0, 0, 64, Hh, 0.05, 0.06, 0.08, 1),
+        makeRect(64, 0, 64, Hh, 0.95, 0.96, 0.98, 1)
+      );
+      const g1 = makeLiquid(8, 20, 48, 88, 16, { r: 0.1, g: 0.1, b: 0.12, a: 0.35, blur: 6, adapt: -1.0, tid: -1 });
+      const line1 = makeInst(16, 40, 32, 4, 10);
+      line1[8] = 0.1; line1[9] = 0.1; line1[10] = 0.1; line1[11] = 1;
+      line1[12] = 48; line1[13] = 44; line1[14] = 3; line1[15] = 1;
+      line1[21] = 32; line1[22] = 64; line1[23] = 24;
+      const g2 = makeLiquid(72, 20, 48, 88, 16, { r: 0.98, g: 0.98, b: 0.99, a: 0.35, blur: 6, adapt: -1.0, tid: -2 });
+      const line2 = makeInst(80, 40, 32, 4, 10);
+      line2[8] = 0.9; line2[9] = 0.9; line2[10] = 0.9; line2[11] = 1;
+      line2[12] = 112; line2[13] = 44; line2[14] = 3; line2[15] = 1;
+      line2[21] = 96; line2[22] = 64; line2[23] = 24;
+      const s = pack(
+        makeRect(0, 0, 64, Hh, 0.05, 0.06, 0.08, 1),
+        makeRect(64, 0, 64, Hh, 0.95, 0.96, 0.98, 1),
+        g1, line1, g2, line2
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // V18: Surface layers (kind 16 gradient + kind 2 sharp & soft inset shadow)
+    await runParityCase(report.vectors, 'V18_surface_gradient_and_inset_shadow', () => {
+      const grad = makeInst(8, 8, 112, 48, 16);
+      grad[4] = 12; grad[36] = grad[37] = grad[38] = grad[39] = 12;
+      grad[8] = 0.1; grad[9] = 0.3; grad[10] = 0.95; grad[11] = 1;
+      grad[12] = 0.95; grad[13] = 0.2; grad[14] = 0.4; grad[15] = 1;
+      grad[21] = 1; grad[22] = 0.5;
+      const shSharp = makeInst(8, 66, 50, 50, 2);
+      shSharp[4] = 10; shSharp[36] = shSharp[37] = shSharp[38] = shSharp[39] = 10;
+      shSharp[7] = 0; shSharp[8] = 0; shSharp[9] = 0; shSharp[10] = 0; shSharp[11] = 0.45;
+      shSharp[12] = -1; shSharp[13] = 2; shSharp[14] = 2; shSharp[15] = 3;
+      const shSoft = makeInst(68, 66, 50, 50, 2);
+      shSoft[4] = 10; shSoft[36] = shSoft[37] = shSoft[38] = shSoft[39] = 10;
+      shSoft[7] = 5; shSoft[8] = 0; shSoft[9] = 0; shSoft[10] = 0; shSoft[11] = 0.45;
+      shSoft[12] = -1; shSoft[13] = 0; shSoft[14] = 3; shSoft[15] = 2;
+      const s = pack(makeRect(0, 0, W, Hh, 0.95, 0.95, 0.97, 1), grad, shSharp, shSoft);
+      return { gpu: s, gl: s };
+    });
+
+    // V19: Frame snapshot FBO layer + circular clip_out cutout
+    await runParityCase(report.vectors, 'V19_frame_snapshot_and_circular_clip_out', (Hg, Hl) => {
+      const lb = pack(makeRect(0, 0, 64, 32, 1, 0.15, 0.1, 1), makeRect(0, 32, 64, 32, 0.1, 0.25, 1, 1));
+      Hg.layerRender(19, 128, 128, 2, lb.buf, lb.n);
+      Hl.layerRender(19, 128, 128, 2, lb.buf, lb.n);
+      const pic = makeLayerImg(16, 16, 96, 96, 19);
+      pic[40] = 40; pic[41] = 40; pic[42] = 88; pic[43] = 88;
+      pic[44] = -24; pic[45] = -24; pic[46] = -24; pic[47] = -24;
+      pic[48] = -1; pic[49] = -1; pic[50] = -1; pic[51] = -1;
+      const s = pack(makeRect(0, 0, W, Hh, 0.15, 0.15, 0.18, 1), pic);
+      return { gpu: s, gl: s };
+    });
+
+    // V20: kind 17 3D perspective quad
+    await runParityCase(report.vectors, 'V20_kind17_perspective_quad', (Hg, Hl) => {
+      const p17 = makeInst(16, 16, 96, 96, 17);
+      p17[4] = 12; p17[36] = p17[37] = p17[38] = p17[39] = 12;
+      p17[8] = 1; p17[9] = 1; p17[10] = 1; p17[11] = 1;
+      p17[12] = 0; p17[13] = 0; p17[14] = 1; p17[15] = 1;
+      p17[20] = LAYER_TEX + 19;
+      p17[32] = 18; p17[33] = 12; p17[34] = 110; p17[35] = 24;
+      p17[52] = 114; p17[53] = 112; p17[54] = 14; p17[55] = 104;
+      p17[56] = 1.0; p17[57] = 1.25; p17[58] = 1.3; p17[59] = 0.95;
+      const s = pack(makeRect(0, 0, W, Hh, 0.1, 0.12, 0.15, 1), p17);
+      return { gpu: s, gl: s };
+    });
+
+    // V21: Custom fragment shader + RGBA16F ping-pong (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader)
+    {
+      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
+      await Hiso.renderInitAsync(W, Hh, 2);
+      const wasWgpu = Hiso.backendKind() === 'webgpu';
+      const shInit = 'vec4 invar_frag(vec2 uv) { return vec4(-0.5, 0.25, uv.x, uv.y); }';
+      const shStep = 'vec4 invar_frag(vec2 uv) { vec4 p = invar_tex0(uv); float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a; return vec4(p.r + 1.0, g, p.b, 1.0); }';
+      for (const H of [Hiso, Hgl]) {
+        H.shaderCreate(210, shInit);
+        H.shaderCreate(211, shStep);
+        H.shaderRun(210, 210, 64, 64, new Float64Array(0), 0, new Int32Array(0), 0, 1); // F16
+        H.shaderRun(211, 211, 64, 64, new Float64Array([0.5, 0, 0, 0]), 4, new Int32Array([LAYER_TEX + 210]), 1, 0);
+      }
+      const s = pack(makeLayerImg(0, 0, W, Hh, 211));
+      presentGl(Hiso, s.buf, s.n, 0, 0, 0);
+      presentGl(Hgl, s.buf, s.n, 0, 0, 0);
+      const pxIso = Hiso.renderPixels();
+      const pxGl = Hgl.renderPixels();
+      const d = diffPixels(pxIso, pxGl);
+      const fbReason = Hiso.backendInfo().fallbackReason;
+      const nowBackend = Hiso.backendKind();
+      if (wIso.__uncaptured.length) report.uncapturedErrors.push(...wIso.__uncaptured);
+      const pass = wasWgpu && nowBackend === 'webgl2' && fbReason === 'wgpu-custom-shader' &&
+        wIso.__uncaptured.length === 0 && d.maxDiff <= 1;
+      Hiso.stop(); fIso.remove();
+      report.vectors.push({ name: 'V21_custom_shader_f16_pingpong', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: 'webgl2(wgpu-custom-shader)' });
+      if (!pass) { report.ok = false; report.errors.push('V21 failed: ' + JSON.stringify({ wasWgpu, nowBackend, fbReason, d })); }
+    }
+
+    // V22: 2-pass border_over Porter-Duff inverse compensation parity
+    await runParityCase(report.vectors, 'V22_border_over_inverse_comp', () => {
+      const fill = makeRect(20, 20, 88, 88, 0.2, 0.55, 0.9, 0.7, 16);
+      fill[6] = 3.0; fill[15] = -0.6; // border_over inverse compensation
+      const ring = makeRect(20, 20, 88, 88, 0, 0, 0, 0, 16);
+      ring[6] = 3.0; ring[12] = 0.95; ring[13] = 0.95; ring[14] = 1.0; ring[15] = 0.6;
+      const s = pack(makeRect(0, 0, W, Hh, 0.12, 0.14, 0.18, 1), fill, ring);
+      return { gpu: s, gl: s };
+    });
+
+    // ==================== 17 HOST E2E CHECKS (H1..H17) ====================
+    // H1: layerRender + async layerReadStart/Take + WebGL2 layerReadRgba 0-diff
+    {
+      const lb = pack(makeRect(0, 0, 64, 32, 1, 0, 0, 1), makeRect(0, 32, 64, 32, 0, 0, 1, 1));
+      const rcGpu = Hgpu.layerRender(1, 64, 64, 1.0, lb.buf, lb.n);
+      const rcGl = Hgl.layerRender(1, 64, 64, 1.0, lb.buf, lb.n);
+      const resGpu = await readLayerAsync(Hgpu, wGpu, 1, 64, 64);
+      const glPx = new Uint8Array(64 * 64 * 4);
+      const nGl = Hgl.layerReadRgba(1, glPx);
+      const d = diffPixels(resGpu, { w: 64, h: 64, px: glPx });
+      const top = resGpu.px ? pxAt(resGpu.px, 64, 32, 8) : null;
+      const bot = resGpu.px ? pxAt(resGpu.px, 64, 32, 56) : null;
+      const pass = rcGpu === 1 && rcGl === 1 && resGpu.eventState === 64 * 64 * 4 && resGpu.n === 64 * 64 * 4 && nGl === 64 * 64 * 4 &&
+        d.diffPixels === 0 && d.maxDiff === 0 && top && bot && nearRgba(top, [255, 0, 0, 255]) && nearRgba(bot, [0, 0, 255, 255]) &&
+        Hgpu.backendKind() === 'webgpu';
+      report.hostE2E.push({ name: 'H1_layerRender_and_async_readRgba', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('H1 failed: ' + JSON.stringify({ rcGpu, rcGl, nGpu: resGpu.n, nGl, d, top, bot })); }
+    }
+
+    // H2: viewPlace corners inside hole
+    {
+      const vid = Hgpu.viewOpen(1, '');
+      const els = wGpu.document.querySelectorAll('video');
+      const el = els.length ? els[els.length - 1] : null;
+      let ok = vid > 0 && !!el;
+      if (ok) {
+        Hgpu.viewPlace(vid, 10, 10, 200, 150, 10, 10, 210, 160, 1, 24, 40, -24, 6);
+        const radii = el.style.borderRadius.split(' ').map((t) => parseFloat(t));
+        ok = radii.length === 4 && radii.every((r) => r > 0);
+        Hgpu.viewClose(vid);
+      }
+      const pass = ok && Hgpu.backendKind() === 'webgpu';
+      report.hostE2E.push({ name: 'H2_viewPlace_corners_inside_hole', pass, diffPixels: 0, totalPixels: 0, maxDiff: 0, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('H2 failed'); }
+    }
+
+    // H3: layerRender_flipLayerUVs_full
+    {
+      const lb = pack(makeLayerImg(0, 0, 64, 64, 1, 0, 0, 1, 1));
+      const rcGpu = Hgpu.layerRender(2, 64, 64, 1.0, lb.buf, lb.n);
+      const rcGl = Hgl.layerRender(2, 64, 64, 1.0, lb.buf, lb.n);
+      const resGpu = await readLayerAsync(Hgpu, wGpu, 2, 64, 64);
+      const glPx = new Uint8Array(64 * 64 * 4);
+      Hgl.layerReadRgba(2, glPx);
+      const d = diffPixels(resGpu, { w: 64, h: 64, px: glPx });
+      const pass = rcGpu === 1 && rcGl === 1 && d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.hostE2E.push({ name: 'H3_layerRender_flipLayerUVs_full', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('H3 failed: ' + JSON.stringify(d)); }
+    }
+
+    // H4: layerRender_flipLayerUVs_subrect
+    {
+      const lb = pack(makeLayerImg(0, 0, 64, 64, 1, 0, 0, 1, 0.5));
+      const rcGpu = Hgpu.layerRender(3, 64, 64, 1.0, lb.buf, lb.n);
+      const rcGl = Hgl.layerRender(3, 64, 64, 1.0, lb.buf, lb.n);
+      const resGpu = await readLayerAsync(Hgpu, wGpu, 3, 64, 64);
+      const glPx = new Uint8Array(64 * 64 * 4);
+      Hgl.layerReadRgba(3, glPx);
+      const d = diffPixels(resGpu, { w: 64, h: 64, px: glPx });
+      const pass = rcGpu === 1 && rcGl === 1 && d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.hostE2E.push({ name: 'H4_layerRender_flipLayerUVs_subrect', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('H4 failed: ' + JSON.stringify(d)); }
+    }
+
+    // H5: layerRender_liquid_glass_donor
+    {
+      const lb = pack(makeLayerImg(0, 0, 64, 64, 1), makeLiquid(8, 8, 48, 48, 12));
+      const rcGpu = Hgpu.layerRender(4, 64, 64, 1.0, lb.buf, lb.n);
+      const rcGl = Hgl.layerRender(4, 64, 64, 1.0, lb.buf, lb.n);
+      const resGpu = await readLayerAsync(Hgpu, wGpu, 4, 64, 64);
+      const glPx = new Uint8Array(64 * 64 * 4);
+      Hgl.layerReadRgba(4, glPx);
+      const d = diffPixels(resGpu, { w: 64, h: 64, px: glPx });
+      const pass = rcGpu === 1 && rcGl === 1 && d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.hostE2E.push({ name: 'H5_layerRender_liquid_glass_donor', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('H5 failed: ' + JSON.stringify(d)); }
+    }
+
+    // H6: shader_explicit_lod (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader)
+    {
+      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
+      attachOutsideTracker(Hiso, wIso);
+      await Hiso.renderInitAsync(W, Hh, 2);
+      const wasWgpu = Hiso.backendKind() === 'webgpu';
+      const sSrc = 'vec4 invar_frag(vec2 uv) { return vec4(step(0.5, uv.y), 0.0, 0.0, 1.0); }';
+      const sProbe = 'vec4 invar_frag(vec2 uv) { vec2 p = vec2(0.25, 0.0); return vec4(invar_tex0_lod(p, 0.0).r, invar_tex1_lod(p, 2.0).r, invar_tex2_lod(p, 1.5).r, invar_tex3_lod(p, 2.0).a); }';
+      const inputs = new Int32Array(4).fill(LAYER_TEX + 6);
+      for (const H of [Hiso, Hgl]) {
+        H.shaderCreate(102, sSrc);
+        H.shaderCreate(103, sProbe);
+        H.shaderRun(102, 6, 2, 4, [], 0, [], 0, 2);
+        H.shaderRun(103, 7, 1, 1, [], 0, inputs, 4, 0);
+      }
+      const glPx = new Uint8Array(4);
+      Hgl.layerReadRgba(7, glPx);
+      const resIso = await readLayerAsync(Hiso, wIso, 7, 1, 1);
+      const d = diffPixels(resIso, { w: 1, h: 1, px: glPx });
+      const fbReason = Hiso.backendInfo().fallbackReason;
+      const nowBackend = Hiso.backendKind();
+      if (wIso.__uncaptured.length) report.uncapturedErrors.push(...wIso.__uncaptured);
+      const pass = wasWgpu && nowBackend === 'webgl2' && fbReason === 'wgpu-custom-shader' &&
+        resIso.px && d.maxDiff <= 1 && nearRgba(resIso.px, [0, 128, 64, 255]);
+      Hiso.stop(); fIso.remove();
+      report.hostE2E.push({ name: 'H6_shader_explicit_lod', pass: !!pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: 'webgl2(wgpu-custom-shader)' });
+      if (!pass) { report.ok = false; report.errors.push('H6 failed: ' + JSON.stringify({ wasWgpu, nowBackend, fbReason, iso: resIso.px ? [...resIso.px] : null, gl: [...glPx], d })); }
+    }
+
+    // H7: shader_level_zero (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader)
+    {
+      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
+      attachOutsideTracker(Hiso, wIso);
+      await Hiso.renderInitAsync(W, Hh, 2);
+      const wasWgpu = Hiso.backendKind() === 'webgpu';
+      const sSrc = 'vec4 invar_frag(vec2 uv) { return vec4(step(0.5, fract(uv.y * 4.0)), 0.0, 0.0, 1.0); }';
+      const sProbe = 'vec4 invar_frag(vec2 uv) { vec2 p = uv * 2.0 - vec2(0.9375, 0.9375); return vec4(invar_tex0(p).r, invar_tex1(p).r, invar_tex2(p).r, 1.0 - invar_tex3(p).r); }';
+      const inputs = new Int32Array(4).fill(LAYER_TEX + 6);
+      for (const H of [Hiso, Hgl]) {
+        H.shaderCreate(104, sSrc);
+        H.shaderCreate(105, sProbe);
+        H.shaderRun(104, 6, 8, 8, [], 0, [], 0, 2);
+        H.shaderRun(105, 7, 1, 1, [], 0, inputs, 4, 0);
+      }
+      const glPx = new Uint8Array(4);
+      Hgl.layerReadRgba(7, glPx);
+      const resIso = await readLayerAsync(Hiso, wIso, 7, 1, 1);
+      const d = diffPixels(resIso, { w: 1, h: 1, px: glPx });
+      const fbReason = Hiso.backendInfo().fallbackReason;
+      const nowBackend = Hiso.backendKind();
+      if (wIso.__uncaptured.length) report.uncapturedErrors.push(...wIso.__uncaptured);
+      const pass = wasWgpu && nowBackend === 'webgl2' && fbReason === 'wgpu-custom-shader' &&
+        resIso.px && d.maxDiff <= 1 && nearRgba(resIso.px, [0, 0, 0, 255]);
+      Hiso.stop(); fIso.remove();
+      report.hostE2E.push({ name: 'H7_shader_level_zero', pass: !!pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: 'webgl2(wgpu-custom-shader)' });
+      if (!pass) { report.ok = false; report.errors.push('H7 failed: ' + JSON.stringify({ wasWgpu, nowBackend, fbReason, iso: resIso.px ? [...resIso.px] : null, gl: [...glPx], d })); }
+    }
+
+    // H8: shader_run_present_and_destroy (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader + shaderDestroy/layerDestroy)
+    {
+      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
+      await Hiso.renderInitAsync(W, Hh, 2);
+      const wasWgpu = Hiso.backendKind() === 'webgpu';
+      const shSrc = 'vec4 invar_frag(vec2 uv) { vec4 c = invar_tex0(uv); return vec4(c.b, invar_u(0).g, c.r, 1.0); }';
+      const badIso = Hiso.shaderCreate(999, '#version 300 es\\nprecision highp float;\\nvoid main() {}');
+      const fbReason = Hiso.backendInfo().fallbackReason;
+      const nowBackend = Hiso.backendKind();
+      const srcLayer = pack(makeRect(0, 0, 64, 32, 1, 0, 0, 1), makeRect(0, 32, 64, 32, 0, 0, 1, 1));
+      for (const H of [Hiso, Hgl]) {
+        H.layerRender(1, 64, 64, 1, srcLayer.buf, srcLayer.n);
+        H.shaderCreate(101, shSrc);
+        H.shaderRun(101, 5, 64, 64, new Float64Array([0, 0.5, 0, 1]), 4, new Int32Array([LAYER_TEX + 1]), 1, 0);
+      }
+      const s = pack(makeLayerImg(0, 0, W, Hh, 5));
+      presentGl(Hiso, s.buf, s.n, 0, 0, 0);
+      presentGl(Hgl, s.buf, s.n, 0, 0, 0);
+      const pxIso = Hiso.renderPixels();
+      const pxGl = Hgl.renderPixels();
+      const d = diffPixels(pxIso, pxGl);
+      Hiso.shaderDestroy(101); Hgl.shaderDestroy(101);
+      const runAfterDestroyIso = Hiso.shaderRun(101, 5, 64, 64, new Float64Array([0, 0.5, 0, 1]), 4, new Int32Array([LAYER_TEX + 1]), 1, 0);
+      const runAfterDestroyGl = Hgl.shaderRun(101, 5, 64, 64, new Float64Array([0, 0.5, 0, 1]), 4, new Int32Array([LAYER_TEX + 1]), 1, 0);
+      Hiso.layerDestroy(5); Hgl.layerDestroy(5);
+      const readAfterDestroyIso = Hiso.layerReadStart(5);
+      const readAfterDestroyGl = Hgl.layerReadStart(5);
+      if (wIso.__uncaptured.length) report.uncapturedErrors.push(...wIso.__uncaptured);
+      const pass = wasWgpu && nowBackend === 'webgl2' && fbReason === 'wgpu-custom-shader' &&
+        badIso === 0 && d.maxDiff <= 1 && runAfterDestroyIso === 0 && runAfterDestroyGl === 0 &&
+        readAfterDestroyIso === 0 && readAfterDestroyGl === 0;
+      Hiso.stop(); fIso.remove();
+      report.hostE2E.push({ name: 'H8_shader_run_present_and_destroy', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: 'webgl2(wgpu-custom-shader)' });
+      if (!pass) { report.ok = false; report.errors.push('H8 failed: ' + JSON.stringify({ wasWgpu, nowBackend, fbReason, badIso, d, runAfterDestroyIso, runAfterDestroyGl, readAfterDestroyIso, readAfterDestroyGl })); }
+    }
+
+    // H9: shared_frosted_picture
+    await runParityCase(report.hostE2E, 'H9_shared_frosted_picture', (Hg, Hl) => {
+      const red = pack(makeRect(0, 0, 8, 8, 1, 0, 0, 1));
+      Hg.layerRender(31, 8, 8, 1, red.buf, red.n);
+      Hl.layerRender(31, 8, 8, 1, red.buf, red.n);
+      const p0 = makeFrosted(12, 12, 104, 104, 8, { r: 0.1, g: 0.1, b: 0.12, a: 0.1, sat: 1, blur: 2, tid: -31 });
+      const mid = makeLayerImg(48, 48, 32, 32, 31);
+      const p2 = makeFrosted(38, 38, 52, 52, 8, { r: 0.1, g: 0.1, b: 0.12, a: 0.1, sat: 1, blur: 2, tid: -31 });
+      const s = pack(p0, mid, p2);
+      return { gpu: s, gl: s };
+    }, [0.9, 0.9, 0.9]);
+
+    // H10: kind4_picture_takes_ring
+    await runParityCase(report.hostE2E, 'H10_kind4_picture_takes_ring', (Hg, Hl) => {
+      const dark = pack(makeRect(0, 0, 32, 32, 0.08, 0.1, 0.12, 1));
+      Hg.layerRender(33, 32, 32, 1, dark.buf, dark.n);
+      Hl.layerRender(33, 32, 32, 1, dark.buf, dark.n);
+      const pic = makeLayerImg(16, 16, 96, 96, 33);
+      pic[4] = 16; pic[36] = pic[37] = pic[38] = pic[39] = 16;
+      pic[6] = 1.0; pic[8] = 0.85; pic[9] = 0.88; pic[10] = 0.92; pic[21] = 0.9;
+      const s = pack(makeRect(0, 0, W, Hh, 1, 1, 1, 1), pic);
+      return { gpu: s, gl: s };
+    });
+
+    // H11: kind4_template_and_multiply_tint
+    await runParityCase(report.hostE2E, 'H11_kind4_template_and_multiply_tint', (Hg, Hl) => {
+      const picTpl = makeLayerImg(12, 16, 48, 96, 33);
+      picTpl[8] = 0.2; picTpl[9] = 0.7; picTpl[10] = 0.95; picTpl[22] = -1.0;
+      const picMul = makeLayerImg(68, 16, 48, 96, 1);
+      picMul[8] = 0.5; picMul[9] = 0.8; picMul[10] = 0.6;
+      const s = pack(makeRect(0, 0, W, Hh, 0.95, 0.95, 0.95, 1), picTpl, picMul);
+      return { gpu: s, gl: s };
+    });
+
+    // H12: liquid_bubble_tail_routing
+    await runParityCase(report.hostE2E, 'H12_liquid_bubble_tail_routing', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.15, 0.45, 0.85], [0.9, 0.75, 0.25]);
+      const bubble = makeLiquid(20, 24, 88, 72, 18, { r: 1, g: 1, b: 1, a: 0.25, blur: 5, refract: 10, merge: -2.0 });
+      const s = pack(...bg, bubble);
+      return { gpu: s, gl: s };
+    });
+
+    // H13: partial_redraw_ground_clear (prime partial cv on both backends, then partial dirty redraw clears dirty rect to ground)
+    {
+      const base = pack(makeRect(0, 0, W, Hh, 0.9, 0.2, 0.2, 1));
+      await presentGpu(Hgpu, base.buf, base.n, 0.1, 0.1, 0.1);
+      presentGl(Hgl, base.buf, base.n, 0.1, 0.1, 0.1);
+      // First partial frame allocates WebGL2 cv and copies base into it
+      Hgpu.renderDirty(0, 0, 16, 16);
+      Hgl.renderDirty(0, 0, 16, 16);
+      const stGpu1 = Hgpu.present(base.buf, base.n, 0.1, 0.1, 0.1);
+      const stGl1 = Hgl.present(base.buf, base.n, 0.1, 0.1, 0.1);
+      // Now redraw only [20..68]x[20..68] with a smaller green rect; [20..24] inside dirty must clear to ground [0.1,0.1,0.1]
+      Hgpu.renderDirty(20, 20, 48, 48);
+      Hgl.renderDirty(20, 20, 48, 48);
+      const next = pack(makeRect(24, 24, 40, 40, 0.2, 0.8, 0.3, 1));
+      const stGpu2 = Hgpu.present(next.buf, next.n, 0.1, 0.1, 0.1);
+      const stGl2 = Hgl.present(next.buf, next.n, 0.1, 0.1, 0.1);
+      // Read WebGL2 synchronously before awaiting WebGPU to avoid canvas auto-clear across frames.
+      const pxGl = Hgl.renderPixels();
+      const pxGpu = await Hgpu.renderPixelsAsync();
+      const d = diffPixels(pxGpu, pxGl);
+      const groundPx = pxAt(pxGpu.px, pxGpu.w, 42, 42);
+      const stOk = stGpu1 !== 'deferred' && stGpu1 !== 'fallback' && stGpu2 !== 'deferred' && stGpu2 !== 'fallback' && stGl1 !== 'deferred' && stGl2 !== 'deferred';
+      const pass = stOk && d.maxDiff <= 1 && nearRgba(groundPx, [26, 26, 26, 255], 2) && Hgpu.backendKind() === 'webgpu';
+      report.hostE2E.push({ name: 'H13_partial_redraw_ground_clear', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('H13 failed: ' + JSON.stringify({ d, groundPx, stGpu1, stGpu2, stGl1, stGl2 })); }
+    }
+
+    // H14: present_hole_destination_out
+    await runParityCase(report.hostE2E, 'H14_present_hole_destination_out', () => {
+      const hole = makeInst(28, 28, 72, 72, 9); hole[4] = 16; hole[36] = hole[37] = hole[38] = hole[39] = 16;
+      const s = pack(makeRect(0, 0, W, Hh, 0.2, 0.4, 0.8, 1), hole, makeRect(48, 48, 32, 32, 1, 0.9, 0.1, 1));
+      return { gpu: s, gl: s };
+    });
+
+    // H15: smooth_fades_partial
+    await runParityCase(report.hostE2E, 'H15_smooth_fades_partial', () => {
+      const r1 = makeRect(12, 12, 104, 48, 0.1, 0.6, 0.95, 1, 8);
+      r1[52] = 12; r1[53] = -20; r1[54] = 60; r1[55] = -20;
+      const r2 = makeRect(12, 68, 104, 48, 0.95, 0.35, 0.2, 1, 8);
+      r2[56] = 12; r2[57] = -24; r2[58] = 116; r2[59] = -24;
+      const s = pack(makeRect(0, 0, W, Hh, 0.95, 0.95, 0.95, 1), r1, r2);
+      return { gpu: s, gl: s };
+    });
+
+    // H16: smooth_fades_picture
+    await runParityCase(report.hostE2E, 'H16_smooth_fades_picture', () => {
+      const pic = makeLayerImg(16, 16, 96, 96, 1);
+      pic[52] = 16; pic[53] = -24; pic[54] = 112; pic[55] = -24;
+      const s = pack(makeRect(0, 0, W, Hh, 0.9, 0.9, 0.92, 1), pic);
+      return { gpu: s, gl: s };
+    });
+
+    // H17: glyph_clips_partial (kind 1 clipped to rounded rect)
+    await runParityCase(report.hostE2E, 'H17_glyph_clips_partial', () => {
+      const g = makeInst(20, 20, 88, 88, 1);
+      g[8] = 0.1; g[9] = 0.1; g[10] = 0.15; g[11] = 1;
+      g[12] = 0; g[13] = 0; g[14] = 16 / 4096; g[15] = 16 / 4096;
+      g[16] = 28; g[17] = 28; g[18] = 100; g[19] = 100;
+      g[24] = 14; g[25] = 14; g[26] = 14; g[27] = 14;
+      g[60] = 28; g[61] = 28; g[62] = 100; g[63] = 100;
+      const s = pack(makeRect(0, 0, W, Hh, 0.96, 0.96, 0.98, 1), g);
+      return { gpu: s, gl: s };
+    });
+
+    // ==================== EXTRA PR 3 OPTICAL, MESH & ASYNC EXPORT GATES ====================
+    // E1: kind 8 foreground refractive lens
+    await runParityCase(report.extras, 'E1_kind8_foreground_refractive_lens', () => {
+      const lens = makeInst(20, 20, 88, 88, 8);
+      lens[4] = 20; lens[36] = lens[37] = lens[38] = lens[39] = 20;
+      lens[7] = 3.0; lens[11] = 1.0; lens[12] = 2; lens[14] = 8.0; lens[15] = 1.0;
+      const child1 = makeRect(24, 24, 40, 80, 0.95, 0.25, 0.15, 1, 6);
+      const child2 = makeRect(64, 24, 40, 80, 0.15, 0.45, 0.95, 1, 6);
+      const s = pack(makeRect(0, 0, W, Hh, 0.12, 0.14, 0.18, 1), lens, child1, child2);
+      return { gpu: s, gl: s };
+    });
+
+    // E2: kind 14/15 blur layer push/pop (blurred + passthrough)
+    await runParityCase(report.extras, 'E2_kind14_15_blur_layer_push_pop', () => {
+      const pushBlur = makeInst(12, 12, 48, 104, 14); pushBlur[7] = 5.0;
+      const popBlur = makeInst(12, 12, 48, 104, 15); popBlur[11] = 1.0;
+      const pushPass = makeInst(68, 12, 48, 104, 14); pushPass[6] = 1.0; pushPass[7] = 0.0;
+      const popPass = makeInst(68, 12, 48, 104, 15); popPass[11] = 0.85;
+      const s = pack(
+        makeRect(0, 0, W, Hh, 0.1, 0.12, 0.15, 1),
+        pushBlur, makeRect(18, 22, 36, 84, 0.95, 0.4, 0.15, 1, 8), popBlur,
+        pushPass, makeRect(74, 22, 36, 84, 0.2, 0.85, 0.45, 1, 8), popPass
+      );
+      return { gpu: s, gl: s };
+    });
+
+    // E3: kind 6 merged liquid glass (2 capsules)
+    await runParityCase(report.extras, 'E3_kind6_merged_liquid_glass', () => {
+      const bg = makeBackdropStripes(W, Hh, [0.1, 0.55, 0.95], [0.95, 0.85, 0.2]);
+      const c1 = makeLiquid(16, 36, 56, 56, 28, { r: 1, g: 1, b: 1, a: 0.22, blur: 5, refract: 12, merge: 14, tid: -5 });
+      const c2 = makeLiquid(56, 36, 56, 56, 28, { r: 1, g: 1, b: 1, a: 0.22, blur: 5, refract: 12, merge: 14, tid: -5 });
+      const s = pack(...bg, c1, c2);
+      return { gpu: s, gl: s };
+    });
+
+    // E4: H.meshDrawBatch all 7 blend modes (bm = 0..6) in 7 non-overlapping regions over preserved base (clear=0), textured t0 & non-zero baseVertex
+    await runParityCase(report.extras, 'E4_meshDrawBatch_all_7_blend_modes', (Hg, Hl) => {
+      // 8 vertices: [0..3] full quad for base fill; [4..7] unit cell [0..16]x[0..64] shifted via transform per bm (exercising baseVertex=4)
+      const verts = new Float32Array([
+        0, 0, 0, 0,   128, 0, 1, 0,   128, 64, 1, 1,   0, 64, 0, 1,
+        0, 0, 0, 0,    16, 0, 1, 0,    16, 64, 1, 1,   0, 64, 0, 1,
+      ]);
+      const indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
+      // Pass 1 (clear=1): fill all 7 strips with known base color [0.4, 0.5, 0.6, 0.8]
+      const baseCmd = new Float64Array(24);
+      baseCmd[0] = 0; baseCmd[1] = 6; baseCmd[2] = 0; baseCmd[3] = 0; baseCmd[4] = 0; baseCmd[5] = 0; baseCmd[6] = 0;
+      baseCmd[7] = 0.8; baseCmd[8] = 64; baseCmd[9] = 32; baseCmd[10] = 1 / 64; baseCmd[11] = 1 / 32;
+      baseCmd[20] = 0.4; baseCmd[21] = 0.5; baseCmd[22] = 0.6;
+      const rcGpu1 = Hg.meshDrawBatch(40, 128, 64, 1, verts, 8, indices, 6, baseCmd, 1);
+      const rcGl1 = Hl.meshDrawBatch(40, 128, 64, 1, verts, 8, indices, 6, baseCmd, 1);
+      // Pass 2 (clear=0, preserve target): 7 non-overlapping 16px strips (x = m*18), each testing one bm=0..6 with baseVertex=4
+      const cmds = new Float64Array(7 * 24);
+      const colors = [
+        [0.8, 0.2, 0.2, 0.5], // bm 0 premul (also textured with layer 1)
+        [0.5, 0.8, 0.25, 1.0], // bm 1 multiply
+        [0.3, 0.2, 0.1, 0.2], // bm 2 additive
+        [0.95, 0.1, 0.1, 1.0], // bm 3 max R only
+        [0.1, 0.9, 0.1, 1.0], // bm 4 max G only
+        [0.1, 0.1, 0.92, 1.0], // bm 5 max B only
+        [0.1, 0.1, 0.1, 0.96], // bm 6 max A only
+      ];
+      const texLayer1 = 12582912 + 1;
+      for (let m = 0; m < 7; m++) {
+        const b = m * 24;
+        cmds[b + 0] = 0; cmds[b + 1] = 6; cmds[b + 2] = 4; // non-zero baseVertex=4
+        cmds[b + 3] = m === 0 ? texLayer1 : 0; cmds[b + 4] = 0;
+        cmds[b + 5] = m; cmds[b + 6] = m === 1 ? 1 : 0;
+        cmds[b + 7] = colors[m][3];
+        // Map local [0..16] -> x in [m*18 .. m*18+16] on 128x64: NDC x = (x_local + m*18)/64 - 1
+        cmds[b + 8] = 64 - m * 18; cmds[b + 9] = 32; cmds[b + 10] = 1 / 64; cmds[b + 11] = 1 / 32;
+        cmds[b + 20] = colors[m][0]; cmds[b + 21] = colors[m][1]; cmds[b + 22] = colors[m][2];
+      }
+      const rcGpu2 = Hg.meshDrawBatch(40, 128, 64, 0, verts, 8, indices, 6, cmds, 7);
+      const rcGl2 = Hl.meshDrawBatch(40, 128, 64, 0, verts, 8, indices, 6, cmds, 7);
+      const s = pack(makeLayerImg(0, 0, W, Hh, 40));
+      return { gpu: s, gl: s, check: () => rcGpu1 === 1 && rcGl1 === 1 && rcGpu2 === 1 && rcGl2 === 1 };
+    });
+
+    // E5: Strictly event-driven OUTSIDE_LAYER_READ (26) parity + Cancel + fallbackToWebGL2 (-1) + H.stop() (no re-entry)
+    {
+      // 1. Event 26 fires on both WebGPU and WebGL2 with byteLen, Take yields 0-diff
+      const resGlAsync = await readLayerAsync(Hgl, wGl, 1, 64, 64);
+      const resGpuAsync = await readLayerAsync(Hgpu, wGpu, 1, 64, 64);
+      const d = diffPixels(resGpuAsync, resGlAsync);
+
+      // 2. Cancel prevents event 26 and leaves Take === 0
+      const evCountBeforeCancel = wGpu.__outsideEvents.length;
+      const reqCancel = Hgpu.layerReadStart(1);
+      Hgpu.layerReadCancel(reqCancel);
+      await new Promise((r) => setTimeout(r, 30));
+      const cancelFiredEv26 = wGpu.__outsideEvents.slice(evCountBeforeCancel).some((e) => e.kind === 26 && e.id === reqCancel);
+      const afterCancel = Hgpu.layerReadTake(reqCancel, new Uint8Array(64 * 64 * 4));
+
+      // 3. Live-instance fallbackToWebGL2 cancels pending layer read and notifies OUTSIDE_LAYER_READ = 26 with state = -1
+      const fFb = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wFb = fFb.contentWindow, Hfb = wFb.__mbhost;
+      attachOutsideTracker(Hfb, wFb);
+      await Hfb.renderInitAsync(64, 64, 1);
+      const lb = pack(makeRect(0, 0, 32, 32, 1, 0, 0, 1));
+      Hfb.layerRender(1, 32, 32, 1, lb.buf, lb.n);
+      const reqFb = Hfb.layerReadStart(1);
+      Hfb.present(makeInst(0, 0, 16, 16, 99), 1, 0, 0, 0); // triggers fallbackToWebGL2 synchronously
+      const fbState = await wFb.__waitLayerRead(reqFb, 500);
+      const fbKind = Hfb.backendKind();
+      Hfb.stop(); fFb.remove();
+
+      // 4. H.stop() teardown must NOT re-enter outside(26, ...)
+      const fSt = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wSt = fSt.contentWindow, Hst = wSt.__mbhost;
+      attachOutsideTracker(Hst, wSt);
+      await Hst.renderInitAsync(64, 64, 1);
+      Hst.layerRender(1, 32, 32, 1, lb.buf, lb.n);
+      const reqStop = Hst.layerReadStart(1);
+      Hst.stop();
+      await new Promise((r) => setTimeout(r, 30));
+      const stopFiredEv26 = wSt.__outsideEvents.some((e) => e.kind === 26 && e.id === reqStop);
+      fSt.remove();
+
+      const pass = resGpuAsync.eventState === 64 * 64 * 4 && resGlAsync.eventState === 64 * 64 * 4 &&
+        d.diffPixels === 0 && d.maxDiff === 0 &&
+        reqCancel > 0 && !cancelFiredEv26 && afterCancel === 0 &&
+        reqFb > 0 && fbKind === 'webgl2' && fbState === -1 &&
+        reqStop > 0 && !stopFiredEv26 &&
+        Hgpu.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E5_async_layer_read_and_cancel_parity', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) {
+        report.ok = false;
+        report.errors.push('E5 failed: ' + JSON.stringify({
+          gpuEv: resGpuAsync.eventState, glEv: resGlAsync.eventState, d,
+          reqCancel, cancelFiredEv26, afterCancel, reqFb, fbKind, fbState, reqStop, stopFiredEv26,
+        }));
+      }
+    }
+
+    // E6: P1-1 regression — 520+ interleaved draws after frosted glass (UBO growth must never poison glassSlots)
+    {
+      const items = [
+        makeRect(0, 0, W, Hh, 0.6, 0.36, 0.75, 1),
+        makeFrosted(6, 6, 116, 116, 12, { r: 1, g: 1, b: 1, a: 0.25, blur: 8, tid: -7 }),
+      ];
+      for (let i = 0; i < 260; i++) {
+        items.push(makeLayerImg((i % 100), 0, 1, 1, 1));
+        items.push(makeRect((i % 100), 1, 1, 1, 0.2, 0.8, 0.4, 1));
+      }
+      const s = pack(...items);
+      // Run 2 consecutive frames to verify glass slot reuse on frame 2 is also 0-diff
+      await presentGpu(Hgpu, s.buf, s.n, 0, 0, 0);
+      presentGl(Hgl, s.buf, s.n, 0, 0, 0);
+      await presentGpu(Hgpu, s.buf, s.n, 0, 0, 0);
+      presentGl(Hgl, s.buf, s.n, 0, 0, 0);
+      const pxGl = Hgl.renderPixels();
+      const pxGpu = await Hgpu.renderPixelsAsync();
+      const d = diffPixels(pxGpu, pxGl);
+      const pass = d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E6_ubo_grow_glass_slot_integrity', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('E6 failed: ' + JSON.stringify(d)); }
+    }
+
+    // E7: P1-2 regression — interactive H.run() directSwap invalidates quiet when a layer texture updates
+    {
+      const fDs = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wDs = fDs.contentWindow, Hds = wDs.__mbhost;
+      Hds.run('ds-test', () => {}, () => {}, () => {}, () => {}, () => {});
+      await Hds.ready;
+      const redL = pack(makeRect(0, 0, 64, 64, 1, 0, 0, 1));
+      const blueL = pack(makeRect(0, 0, 64, 64, 0, 0, 1, 1));
+      Hds.layerRender(50, 64, 64, 1, redL.buf, redL.n);
+      const scene = pack(makeLayerImg(0, 0, 64, 64, 50));
+      for (let k = 0; k < 30; k++) {
+        Hds.renderDirty(0, 0, -1, -1);
+        if (Hds.present(scene.buf, scene.n, 0, 0, 0) !== 'deferred') break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      // Empty damage before layer update -> must hit quiet
+      Hds.renderDirty(0, 0, 0, 0);
+      const stQuiet = Hds.present(scene.buf, scene.n, 0, 0, 0);
+      // Update same layer ID to blue -> next empty-damage present must NOT return quiet
+      Hds.layerRender(50, 64, 64, 1, blueL.buf, blueL.n);
+      Hds.renderDirty(0, 0, 0, 0);
+      const stAfterUpdate = Hds.present(scene.buf, scene.n, 0, 0, 0);
+      const readAfter = await Hds.renderPixelsAsync();
+      const center = readAfter ? pxAt(readAfter.px, readAfter.w, 16, 16) : null;
+      const pass = stQuiet === 'quiet' && stAfterUpdate !== 'quiet' && stAfterUpdate !== 'deferred' &&
+        center !== null && center[2] > 240 && center[0] < 15 && Hds.backendKind() === 'webgpu';
+      Hds.stop(); fDs.remove();
+      report.extras.push({ name: 'E7_direct_swap_layer_update_invalidates_quiet', pass, diffPixels: pass ? 0 : 1, totalPixels: 1, maxDiff: pass ? 0 : 255, backend: 'webgpu' });
+      if (!pass) { report.ok = false; report.errors.push('E7 failed: ' + JSON.stringify({ stQuiet, stAfterUpdate, center })); }
+    }
+
+    // E8: Full native GLSL ES 3.0 compliance after one-way WebGPU -> WebGL2 fallback (wgpu-custom-shader)
+    {
+      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
+      await Hiso.renderInitAsync(W, Hh, 2);
+      const wasWgpu = Hiso.backendKind() === 'webgpu';
+      const glslFull =
+        'float sideEff(inout float c, float v) { c += 1.0; return v; } ' +
+        'vec4 invar_frag(vec2 uv) { ' +
+        'float cnt = 0.0; ' +
+        'for (int i = 0; i < 2; ++i) { cnt += 0.25; } ' +
+        'mat2 m = mat2(1.0, 0.0, 0.0, 1.0); mat2 n = mat2(m); mat2 k = mat2(vec2(1.0, 0.0), 0.0, 1.0); ' +
+        'vec2 p = (k * n) * uv.st; ' +
+        'float dy = clamp(0.5 + 4.0 * dFdy(p.y), 0.0, 1.0); ' +
+        'float hx = float(0xFF) / 255.0; ' +
+        'float re = roundEven(p.x * 3.0) / 3.0; ' +
+        'float rf = reflect(sideEff(cnt, 0.5), 1.0); ' +
+        'float ff = faceforward(vec2(0.8, 0.2), vec2(p.x - 0.5, 0.1), vec2(1.0, 0.0)).x; ' +
+        'ivec2 iv = ivec2(1, 2) << 1; ' +
+        'vec4 va = vec4(1.0, 2.0, 3.0, 4.0); vec4 vb = vec4(1.0, 2.0, 3.0, 4.0); ' +
+        'float eq = (va == vb) ? mod(sideEff(cnt, 1.5), 1.0) : 0.0; ' +
+        'return vec4(clamp(dy * 0.5 + re * 0.5, 0.0, 1.0), clamp(hx * 0.5 + eq, 0.0, 1.0), clamp(float(iv.x) / 4.0 + 0.1 * rf + 0.1 * ff, 0.0, 1.0), 1.0); ' +
+        '}';
+      const okG = Hiso.shaderCreate(61, glslFull);
+      const okL = Hgl.shaderCreate(61, glslFull);
+      const fbReason = Hiso.backendInfo().fallbackReason;
+      const nowBackend = Hiso.backendKind();
+      const runG = Hiso.shaderRun(61, 61, 16, 16, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      const runL = Hgl.shaderRun(61, 61, 16, 16, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      const pxG = new Uint8Array(16 * 16 * 4);
+      const pxL = new Uint8Array(16 * 16 * 4);
+      Hiso.layerReadRgba(61, pxG);
+      Hgl.layerReadRgba(61, pxL);
+      const dFull = diffPixels({ px: pxG, w: 16, h: 16 }, { px: pxL, w: 16, h: 16 });
+
+      // Invalid GLSL variants synchronously return 0 and preserve existing validated green handle across replacements
+      const redFill = pack(makeRect(0, 0, 8, 8, 1, 0, 0, 1));
+      const greenOk = Hiso.shaderCreate(63, 'vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }');
+      const greenRun1 = Hiso.shaderRun(63, 63, 8, 8, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      const greenPx1Buf = new Uint8Array(8 * 8 * 4);
+      Hiso.layerReadRgba(63, greenPx1Buf);
+      const greenPx1 = pxAt(greenPx1Buf, 8, 0, 0);
+      Hiso.layerRender(63, 8, 8, 1, redFill.buf, redFill.n);
+      const badShaders = [
+        'float invar_frag(vec2 uv) { return 1.0; }',
+        'vec4 invar_frag(vec2 uv) { return vec4(no_such_var, 0.0, 0.0, 1.0); }',
+        'vec4 invar_frag(vec2 uv) { return 1.0; }',
+        'vec4 invar_frag(vec2 uv) { vec4 c = 1.0; return c; }',
+        'vec4 invar_frag(vec2 uv) { return uv.xyzw; }',
+        'vec4 invar_frag(vec2 uv) { const float a = 1.0; a = 2.0; return vec4(a); }',
+        'vec4 invar_frag(vec2 uv) { const float uninit; return vec4(1.0); }',
+        'vec4 helper(const float x) { x = 2.0; return vec4(x); } vec4 invar_frag(vec2 uv) { return helper(1.0); }',
+        'vec4 invar_frag(vec2 uv) { break; return vec4(1.0); }',
+      ];
+      const badRcs = badShaders.map((src) => Hiso.shaderCreate(63, src));
+      const midRedBuf = new Uint8Array(8 * 8 * 4);
+      Hiso.layerReadRgba(63, midRedBuf);
+      const midRedPx = pxAt(midRedBuf, 8, 0, 0);
+      const greenRun2 = Hiso.shaderRun(63, 63, 8, 8, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      const greenPx2Buf = new Uint8Array(8 * 8 * 4);
+      Hiso.layerReadRgba(63, greenPx2Buf);
+      const greenPx2 = pxAt(greenPx2Buf, 8, 0, 0);
+      if (wIso.__uncaptured.length) report.uncapturedErrors.push(...wIso.__uncaptured);
+      Hiso.shaderDestroy(61); Hgl.shaderDestroy(61);
+      Hiso.shaderDestroy(63); Hiso.layerDestroy(63);
+      Hiso.stop(); fIso.remove();
+      const pass = wasWgpu && nowBackend === 'webgl2' && fbReason === 'wgpu-custom-shader' &&
+        okG === 1 && okL === 1 && runG === 1 && runL === 1 && dFull.maxDiff <= 1 &&
+        greenOk === 1 && greenRun1 === 1 && greenPx1[1] > 240 && greenPx1[0] < 15 &&
+        badRcs.every((rc) => rc === 0) &&
+        midRedPx[0] > 240 && midRedPx[1] < 15 &&
+        greenRun2 === 1 && greenPx2[1] > 240 && greenPx2[0] < 15 && wIso.__uncaptured.length === 0;
+      report.extras.push({ name: 'E8_custom_shader_webgl2_glsl_compliance', pass, diffPixels: dFull.diffPixels, totalPixels: dFull.totalPixels, maxDiff: dFull.maxDiff, backend: 'webgl2(wgpu-custom-shader)' });
+      if (!pass) { report.ok = false; report.errors.push('E8 failed: ' + JSON.stringify({ wasWgpu, nowBackend, fbReason, okG, okL, runG, runL, dFull, greenOk, greenRun1, greenPx1, badRcs, midRedPx, greenRun2, greenPx2 })); }
+    }
+
+    // E9: Native WebGPU meshDrawBatch over layerRender target + pre-selected WebGL2 mipmapped ShaderTarget overwrite
+    {
+      // Part A: Native WebGPU meshDrawBatch overwriting a layerRender target (0 diff vs WebGL2)
+      const redFill = pack(makeRect(0, 0, 16, 16, 1, 0, 0, 1));
+      Hgpu.layerRender(64, 16, 16, 1, redFill.buf, redFill.n);
+      Hgl.layerRender(64, 16, 16, 1, redFill.buf, redFill.n);
+      const verts = new Float32Array([0, 0, 0, 0, 16, 0, 1, 0, 16, 16, 1, 1, 0, 16, 0, 1]);
+      const idxs = new Uint32Array([0, 1, 2, 0, 2, 3]);
+      const cmd = new Float64Array(24);
+      cmd[0] = 0; cmd[1] = 6; cmd[2] = 0; cmd[5] = 0; cmd[7] = 1.0;
+      cmd[8] = 8; cmd[9] = 8; cmd[10] = 1 / 8; cmd[11] = 1 / 8;
+      cmd[20] = 0.0; cmd[21] = 0.85; cmd[22] = 0.2;
+      const mGpu = Hgpu.meshDrawBatch(64, 16, 16, 1, verts, 4, idxs, 6, cmd, 1);
+      const mGl = Hgl.meshDrawBatch(64, 16, 16, 1, verts, 4, idxs, 6, cmd, 1);
+      const outGpu = await Hgpu.layerReadRgbaAsync(64);
+      const outGl = new Uint8Array(16 * 16 * 4);
+      Hgl.layerReadRgba(64, outGl);
+      const dNative = diffPixels(outGpu, { px: outGl, w: 16, h: 16 });
+      Hgpu.layerDestroy(64); Hgl.layerDestroy(64);
+
+      // Part B: Pre-selected WebGL2 mipmapped ShaderTarget overwritten by meshDrawBatch + mip regeneration
+      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+      const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
+      await Hiso.renderInitAsync(W, Hh, 2);
+      const glslFill = 'vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }';
+      const glslLod2 = 'vec4 invar_frag(vec2 uv) { return invar_tex0_lod(uv, 2.0); }';
+      Hiso.shaderCreate(64, glslFill); Hgl.shaderCreate(64, glslFill);
+      Hiso.shaderCreate(65, glslLod2); Hgl.shaderCreate(65, glslLod2);
+      const r1G = Hiso.shaderRun(64, 64, 16, 16, new Float64Array(0), 0, new Int32Array(0), 0, 2);
+      const r1L = Hgl.shaderRun(64, 64, 16, 16, new Float64Array(0), 0, new Int32Array(0), 0, 2);
+      const mG = Hiso.meshDrawBatch(64, 16, 16, 1, verts, 4, idxs, 6, cmd, 1);
+      const mL = Hgl.meshDrawBatch(64, 16, 16, 1, verts, 4, idxs, 6, cmd, 1);
+      const tid64 = new Int32Array([12582912 + 64]);
+      const sG = Hiso.shaderRun(65, 65, 4, 4, new Float64Array(0), 0, tid64, 1, 0);
+      const sL = Hgl.shaderRun(65, 65, 4, 4, new Float64Array(0), 0, tid64, 1, 0);
+      const outG = new Uint8Array(4 * 4 * 4);
+      const outL = new Uint8Array(4 * 4 * 4);
+      Hiso.layerReadRgba(65, outG);
+      Hgl.layerReadRgba(65, outL);
+      const dMip = diffPixels({ px: outG, w: 4, h: 4 }, { px: outL, w: 4, h: 4 });
+      const px0 = pxAt(outG, 4, 2, 2);
+      Hiso.shaderDestroy(64); Hgl.shaderDestroy(64);
+      Hiso.shaderDestroy(65); Hgl.shaderDestroy(65);
+      Hiso.stop(); fIso.remove();
+      const pass = Hgpu.backendKind() === 'webgpu' && mGpu === 1 && mGl === 1 && dNative.maxDiff <= 1 &&
+        r1G === 1 && r1L === 1 && mG === 1 && mL === 1 && sG === 1 && sL === 1 &&
+        dMip.maxDiff <= 1 && px0[1] > 200 && px0[0] < 15;
+      report.extras.push({ name: 'E9_mesh_draw_batch_native_and_mipmapped_target', pass, diffPixels: dNative.diffPixels + dMip.diffPixels, totalPixels: dNative.totalPixels + dMip.totalPixels, maxDiff: Math.max(dNative.maxDiff, dMip.maxDiff), backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('E9 failed: ' + JSON.stringify({ mGpu, mGl, dNative, r1G, r1L, mG, mL, sG, sL, dMip, px0 })); }
+    }
+
+    // E10: P1-5 + R3 P2-1 + R4 P2-1 regression — interactive directSwap -> renderPixelsAsync triggers true presentFromCache replay,
+    // verifying exact same-size pixel parity against WebGL2 (zeroed pxReplay fails!) AND Frame 2 veil live-slot continuity
+    // (switching backdrop dark->bright after cache replay must smoothly ease by dt=16ms rather than snapping as isNew=true).
+    {
+      const fV = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fGl2 = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+      fV.style.width = W + 'px'; fV.style.height = Hh + 'px';
+      fGl2.style.width = W + 'px'; fGl2.style.height = Hh + 'px';
+      const wV = fV.contentWindow, Hv = wV.__mbhost;
+      const wGl2 = fGl2.contentWindow, Hgl2 = wGl2.__mbhost;
+      Object.defineProperty(wV, 'devicePixelRatio', { value: 2, configurable: true });
+      Object.defineProperty(wGl2, 'devicePixelRatio', { value: 2, configurable: true });
+      const cV = wV.document.getElementById('c');
+      cV.style.width = W + 'px'; cV.style.height = Hh + 'px';
+      const cGl2 = wGl2.document.getElementById('c');
+      cGl2.style.width = W + 'px'; cGl2.style.height = Hh + 'px';
+      Hv.run('veil-replay-gpu', () => {}, () => {}, () => {}, () => {}, () => {});
+      Hgl2.run('veil-replay-gl', () => {}, () => {}, () => {}, () => {}, () => {});
+      await Hv.ready;
+      await Hgl2.ready;
+      // Upload a solid white 16x16 glyph tile at (0, 0) in both atlases so bare kind 7 renders visible adaptive ink.
+      const whiteTile = new Uint8Array(16 * 16 * 4);
+      whiteTile.fill(255);
+      Hv.atlasPut(0, 0, 16, 16, whiteTile);
+      Hgl2.atlasPut(0, 0, 16, 16, whiteTile);
+      const makeBareFrame = (bgR, bgG, bgB) => {
+        const bg = makeRect(0, 0, W, Hh, bgR, bgG, bgB, 1);
+        const frost = makeFrosted(8, 8, 112, 112, 16, { blur: 10, a: 0.25, tid: -8 });
+        const bare = makeInst(24, 24, 80, 40, 7);
+        bare[6] = 77; // positive who on each app frame -> rewritten to negative slot id in f32
+        bare[8] = 0.1; bare[9] = 0.1; bare[10] = 0.1; bare[11] = 1;
+        bare[12] = 0; bare[13] = 0; bare[14] = 16 / 4096; bare[15] = 16 / 4096;
+        bare[23] = -1.0; // bare adaptive flag
+        return pack(bg, frost, bare);
+      };
+      const sDark = makeBareFrame(0.05, 0.06, 0.08);
+      const sDarkGl = makeBareFrame(0.05, 0.06, 0.08);
+      const waitPresented = async (H, buf, n) => {
+        for (let k = 0; k < 80; k++) {
+          H.renderDirty(0, 0, -1, -1);
+          const st = H.present(buf, n, 0, 0, 0);
+          if (st === 'presented') return true;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        return false;
+      };
+      // Frame 1 on directSwap (cv === null): assigns veil slot (-1) in f32 over dark backdrop
+      const f1GpuOk = await waitPresented(Hv, sDark.buf, sDark.n);
+      const f1GlOk = await waitPresented(Hgl2, sDarkGl.buf, sDarkGl.n);
+      // R5 P2-1: synchronously read WebGL2 before awaiting WebGPU renderPixelsAsync()
+      const pxGl = Hgl2.renderPixels();
+      // renderPixelsAsync() on directSwap (cv === null) forces wgpuPresentInternal(true, ...) cache replay!
+      const pxReplay = await Hv.renderPixelsAsync();
+      const d1 = diffPixels(pxReplay, pxGl);
+      const replayCenter = pxReplay ? pxAt(pxReplay.px, pxReplay.w, 64, 64) : null;
+      const nonBlack = replayCenter !== null && (replayCenter[0] + replayCenter[1] + replayCenter[2]) > 30;
+      // Frame 2 (R4 P2-1): advance virtual clock by 16ms and flip backdrop to bright white while keeping who=77.
+      // If cache replay evicted who=77, WebGPU would treat Frame 2 as isNew=true and snap ink instead of easing like WebGL2!
+      wV.__stepClock(16);
+      wGl2.__stepClock(16);
+      const sBright = makeBareFrame(0.95, 0.96, 0.98);
+      const sBrightGl = makeBareFrame(0.95, 0.96, 0.98);
+      const f2GpuOk = await waitPresented(Hv, sBright.buf, sBright.n);
+      const f2GlOk = await waitPresented(Hgl2, sBrightGl.buf, sBrightGl.n);
+      const pxGl2 = Hgl2.renderPixels();
+      const pxReplay2 = await Hv.renderPixelsAsync();
+      const d2 = diffPixels(pxReplay2, pxGl2);
+      const replayBackend = Hv.backendKind();
+      if (wV.__uncaptured.length) report.uncapturedErrors.push(...wV.__uncaptured);
+      if (wGl2.__uncaptured.length) report.uncapturedErrors.push(...wGl2.__uncaptured);
+      Hv.stop(); fV.remove();
+      Hgl2.stop(); fGl2.remove();
+      const pass = f1GpuOk && f1GlOk && f2GpuOk && f2GlOk &&
+        replayBackend === 'webgpu' && pxReplay !== null && pxReplay2 !== null &&
+        pxReplay.w === pxGl.w && pxReplay.h === pxGl.h && nonBlack &&
+        d1.maxDiff <= 1 && d2.maxDiff <= 1;
+      report.extras.push({ name: 'E10_presentFromCache_preserves_veil_slot', pass, diffPixels: d1.diffPixels + d2.diffPixels, totalPixels: d1.totalPixels + d2.totalPixels, maxDiff: Math.max(d1.maxDiff, d2.maxDiff), backend: replayBackend });
+      if (!pass) { report.ok = false; report.errors.push('E10 failed: ' + JSON.stringify({ f1GpuOk, f1GlOk, f2GpuOk, f2GlOk, replayBackend, d1, d2, replayCenter, rw: pxReplay?.w, rh: pxReplay?.h, gw: pxGl.w, gh: pxGl.h })); }
+    }
+
+    // E11: P2-3 regression — event 26 fires at most once even if fallback occurs after read completed but before Take
+    {
+      const fEv = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wEv = fEv.contentWindow, Hev = wEv.__mbhost;
+      attachOutsideTracker(Hev, wEv);
+      await Hev.renderInitAsync(64, 64, 1);
+      const lb = pack(makeRect(0, 0, 16, 16, 0.2, 0.6, 0.9, 1));
+      Hev.layerRender(1, 16, 16, 1, lb.buf, lb.n);
+      const reqId = Hev.layerReadStart(1);
+      const st1 = await wEv.__waitLayerRead(reqId, 1000);
+      // Do NOT call layerReadTake; trigger fallbackToWebGL2 via kind 99
+      Hev.present(makeInst(0, 0, 16, 16, 99), 1, 0, 0, 0);
+      await new Promise((r) => setTimeout(r, 40));
+      const evs = wEv.__outsideEvents.filter((e) => e.kind === 26 && e.id === reqId);
+      if (wEv.__uncaptured.length) report.uncapturedErrors.push(...wEv.__uncaptured);
+      const pass = st1 === 16 * 16 * 4 && evs.length === 1 && Hev.backendKind() === 'webgl2';
+      Hev.stop(); fEv.remove();
+      report.extras.push({ name: 'E11_event26_single_terminal_on_fallback', pass, diffPixels: pass ? 0 : 1, totalPixels: 1, maxDiff: pass ? 0 : 1, backend: 'webgl2' });
+      if (!pass) { report.ok = false; report.errors.push('E11 failed: ' + JSON.stringify({ st1, evs })); }
+    }
+
+    // E12: P2-6 + R2 P2-1 regression — MBUI_BLUR_FUSED=0 parity (both WebGPU and WebGL2 read MBUI_BLUR_FUSED)
+    {
+      const fG0 = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu&MBUI_BLUR_FUSED=0');
+      const fL0 = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2&MBUI_BLUR_FUSED=0');
+      const wG0 = fG0.contentWindow;
+      const Hg0 = wG0.__mbhost, Hl0 = fL0.contentWindow.__mbhost;
+      await Hg0.renderInitAsync(W, Hh, 2);
+      Hl0.renderInit(W, Hh, 2);
+      const bg = makeBackdropStripes(W, Hh, [0.1, 0.4, 0.9], [0.95, 0.5, 0.2]);
+      const fr = makeFrosted(16, 16, 96, 96, 18, { blur: 10, a: 0.3, tid: -1 });
+      const s = pack(...bg, fr);
+      await presentGpu(Hg0, s.buf, s.n, 0, 0, 0);
+      presentGl(Hl0, s.buf, s.n, 0, 0, 0);
+      const pxL0 = Hl0.renderPixels();
+      const pxG0 = await Hg0.renderPixelsAsync();
+      const d = diffPixels(pxG0, pxL0);
+      if (wG0.__uncaptured.length) report.uncapturedErrors.push(...wG0.__uncaptured);
+      const pass = d.maxDiff <= 1 && Hg0.env('MBUI_BLUR_FUSED') === '0' && Hl0.env('MBUI_BLUR_FUSED') === '0' && Hg0.backendKind() === 'webgpu';
+      Hg0.stop(); Hl0.stop(); fG0.remove(); fL0.remove();
+      report.extras.push({ name: 'E12_blur_fused_off_parity', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: 'webgpu' });
+      if (!pass) { report.ok = false; report.errors.push('E12 failed: ' + JSON.stringify(d)); }
+    }
+
+    // E13: R2 P1-1 regression — (A) 4094 instances w/ blur push/pop + 2 disjoint 2x2 dirty regions; (B) 4096 rects + 90 disjoint 2x2 dirty regions
+    {
+      const fM = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wM = fM.contentWindow, Hm = wM.__mbhost;
+      await Hm.renderInitAsync(W, Hh, 2);
+      // Part A: kind 14 passthrough + 4092 1x1 rects + kind 15 = 4094 instances
+      const pushP = makeInst(0, 0, W, Hh, 14); pushP[6] = 1.0; pushP[7] = 0.0;
+      const popP = makeInst(0, 0, W, Hh, 15); popP[11] = 1.0;
+      const itemsA = [pushP];
+      for (let i = 0; i < 4092; i++) itemsA.push(makeRect((i % 120), ((i / 120) | 0) % 120, 1, 1, 0.2, 0.7, 0.4, 1));
+      itemsA.push(popP);
+      const sA = pack(...itemsA);
+      await presentGpu(Hm, sA.buf, sA.n, 0, 0, 0);
+      Hm.renderDirty(0, 0, 2, 2);
+      Hm.renderDirty(64, 64, 2, 2);
+      const stA = Hm.present(sA.buf, sA.n, 0, 0, 0);
+      await Hm.renderPixelsAsync();
+      // Part B: 4096 consecutive rects + 90 disjoint 2x2 dirty regions (must stay on WebGPU, no UBO overflow)
+      const itemsB = [];
+      for (let i = 0; i < 4096; i++) itemsB.push(makeRect((i % 120), ((i / 120) | 0) % 120, 1, 1, 0.3, 0.5, 0.9, 1));
+      const sB = pack(...itemsB);
+      await presentGpu(Hm, sB.buf, sB.n, 0, 0, 0);
+      for (let r = 0; r < 90; r++) Hm.renderDirty((r % 15) * 8, ((r / 15) | 0) * 8, 2, 2);
+      const stB = Hm.present(sB.buf, sB.n, 0, 0, 0);
+      await Hm.renderPixelsAsync();
+      const uncapM = wM.__uncaptured.length;
+      if (uncapM) report.uncapturedErrors.push(...wM.__uncaptured);
+      const pass = stA !== 'fallback' && stA !== 'deferred' && stB !== 'fallback' && stB !== 'deferred' &&
+        uncapM === 0 && Hm.backendKind() === 'webgpu';
+      Hm.stop(); fM.remove();
+      report.extras.push({ name: 'E13_multi_dirty_blur_pop_and_90_regions', pass, diffPixels: pass ? 0 : 1, totalPixels: 1, maxDiff: pass ? 0 : 1, backend: 'webgpu' });
+      if (!pass) { report.ok = false; report.errors.push('E13 failed: ' + JSON.stringify({ stA, stB, uncapM })); }
+    }
+
+    // E14: H.shaderCreate one-way fallback contract — pre-init/invalid returns 0 without fallback/fatal;
+    // pending & active webgpu trigger one-way fallbackToWebGL2('wgpu-custom-shader'), compile & run in the same call,
+    // and defer OUTSIDE_GPU_RESET / OUTSIDE_LAYER_READ via microtask (zero synchronous WASM re-entry).
+    {
+      // Part 1: Pre-init (!canvas) & invalid args on both webgl2 and webgpu -> returns 0, 0 invar:fatal, H.run() works
+      const preInitResults = [];
+      for (const mode of ['webgl2', 'webgpu']) {
+        const fP = await loadIframe('/iframe?MBUI_WEB_BACKEND=' + mode);
+        const wP = fP.contentWindow, Hp = wP.__mbhost;
+        let fatalCount = 0;
+        wP.addEventListener('invar:fatal', () => { fatalCount++; });
+        const preRc = Hp.shaderCreate(1, 'vec4 invar_frag(vec2 uv) { return vec4(1.0); }');
+        const badPreRc = Hp.shaderCreate(0, '');
+        Hp.run('pre-init-' + mode, () => {}, () => {}, () => {}, () => {}, () => {});
+        await Hp.ready;
+        const badActiveRc = Hp.shaderCreate(0, '');
+        const blue = pack(makeRect(0, 0, 64, 64, 0.2, 0.4, 0.8, 1));
+        for (let k = 0; k < 60; k++) {
+          Hp.renderDirty(0, 0, -1, -1);
+          if (Hp.present(blue.buf, blue.n, 0, 0, 0) === 'presented') break;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        const px = Hp.backendKind() === 'webgpu' ? await Hp.renderPixelsAsync() : Hp.renderPixels();
+        const cpx = px ? pxAt(px.px, px.w, 32, 32) : null;
+        const ok = preRc === 0 && badPreRc === 0 && badActiveRc === 0 && fatalCount === 0 && Hp.backendKind() === mode &&
+          cpx !== null && nearRgba(cpx, [51, 102, 204, 255], 1);
+        if (wP.__uncaptured.length) report.uncapturedErrors.push(...wP.__uncaptured);
+        Hp.stop(); fP.remove();
+        preInitResults.push({ mode, ok, preRc, badPreRc, badActiveRc, fatalCount, cpx });
+      }
+
+      // Part 2: Pending WebGPU state -> H.shaderCreate falls back to webgl2, returns 1, and runs without sync re-entry
+      const fPend = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wPend = fPend.contentWindow, Hpend = wPend.__mbhost;
+      let pendFatal = 0, pendSyncOutside = 0;
+      let inPendCreate = false;
+      wPend.addEventListener('invar:fatal', () => { pendFatal++; });
+      Hpend.setOutside(() => { if (inPendCreate) pendSyncOutside++; });
+      Hpend.run('pending-fallback', () => {}, () => {}, () => {}, () => {}, () => {});
+      const pendBefore = Hpend.backendKind();
+      inPendCreate = true;
+      const pendSc = Hpend.shaderCreate(1, 'vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }');
+      inPendCreate = false;
+      await Hpend.ready;
+      const pendRun = Hpend.shaderRun(1, 10, 4, 4, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      const pendBuf = new Uint8Array(4 * 4 * 4);
+      Hpend.layerReadRgba(10, pendBuf);
+      const pendPx = pxAt(pendBuf, 4, 2, 2);
+      const pendOk = pendBefore === 'pending' && pendSc === 1 && pendSyncOutside === 0 && pendFatal === 0 &&
+        Hpend.backendKind() === 'webgl2' && Hpend.backendInfo().fallbackReason === 'wgpu-custom-shader' &&
+        pendRun === 1 && nearRgba(pendPx, [0, 255, 0, 255], 1);
+      if (wPend.__uncaptured.length) report.uncapturedErrors.push(...wPend.__uncaptured);
+      Hpend.stop(); fPend.remove();
+
+      // Part 3: Active WebGPU state with offscreen layer 47 & in-flight layerReadStart -> H.shaderCreate falls back
+      // to webgl2, compiles in same call, zero sync OUTSIDE_GPU_RESET/OUTSIDE_LAYER_READ re-entry;
+      // shaderRun sampling missing pre-fallback layer 47 returns 0 (never binds standTex); recreating layer 47 on
+      // WebGL2 then succeeds with exact green pixels; async events deliver OUTSIDE_GPU_RESET(id=1) & cancel.
+      const fAct = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const wAct = fAct.contentWindow, Hact = wAct.__mbhost;
+      let actFatal = 0, inActCreate = false;
+      const syncEvents = [], asyncEvents = [];
+      wAct.addEventListener('invar:fatal', () => { actFatal++; });
+      Hact.setOutside((k, id, s) => {
+        if (inActCreate) syncEvents.push([k, id, s]);
+        else asyncEvents.push([k, id, s]);
+      });
+      await Hact.renderInitAsync(64, 64, 1);
+      const greenL = pack(makeRect(0, 0, 8, 8, 0, 1, 0, 1));
+      Hact.layerRender(47, 8, 8, 1, greenL.buf, greenL.n);
+      const inflightReq = Hact.layerReadStart(47);
+      inActCreate = true;
+      const actSc = Hact.shaderCreate(445, 'vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }');
+      inActCreate = false;
+      const missingRun = Hact.shaderRun(445, 48, 8, 8, new Float64Array(0), 0, new Int32Array([LAYER_TEX + 47]), 1, 0);
+      Hact.layerRender(47, 8, 8, 1, greenL.buf, greenL.n);
+      const actRun = Hact.shaderRun(445, 48, 8, 8, new Float64Array(0), 0, new Int32Array([LAYER_TEX + 47]), 1, 0);
+      const actBuf = new Uint8Array(8 * 8 * 4);
+      Hact.layerReadRgba(48, actBuf);
+      const actPx = pxAt(actBuf, 8, 4, 4);
+      await new Promise((r) => queueMicrotask(r));
+      await new Promise((r) => setTimeout(r, 10));
+      const sawAsyncReset = asyncEvents.some((e) => e[0] === 22 && e[1] === 1);
+      const sawAsyncCancel = asyncEvents.some((e) => e[0] === 26 && e[1] === inflightReq && e[2] === -1);
+      const actUncap = wAct.__uncaptured.length;
+      if (actUncap) report.uncapturedErrors.push(...wAct.__uncaptured);
+      const actOk = inflightReq > 0 && actSc === 1 && missingRun === 0 && actRun === 1 && actFatal === 0 && actUncap === 0 &&
+        Hact.backendKind() === 'webgl2' && Hact.backendInfo().fallbackReason === 'wgpu-custom-shader' &&
+        nearRgba(actPx, [0, 255, 0, 255], 1) && syncEvents.length === 0 && sawAsyncReset && sawAsyncCancel;
+      Hact.stop(); fAct.remove();
+
+      const pass = preInitResults.every((r) => r.ok) && pendOk && actOk;
+      report.extras.push({ name: 'E14_custom_shader_fallback_no_sync_reentry', pass, diffPixels: pass ? 0 : 1, totalPixels: 1, maxDiff: pass ? 0 : 1, backend: 'webgl2(wgpu-custom-shader)' });
+      if (!pass) { report.ok = false; report.errors.push('E14 failed: ' + JSON.stringify({ preInitResults, pendOk, pendBefore, pendSc, pendSyncOutside, pendFatal, pendRun, pendPx, actOk, inflightReq, actSc, missingRun, actRun, actPx, syncEvents, asyncEvents, actFatal, actUncap })); }
+    }
+
+    // E15: R9 P1 regression — adaptive glass & bare veil settling under continuous empty damage (renderDirty(0,0,0,0))
+    // and disjoint partial damage (corner 8x8) must converge to quiet within ~27-35 frames and match WebGL2 (maxDiff <= 1).
+    {
+      const runAdaptiveDamageCase = async (disjointCorner) => {
+        const fG = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+        const fL = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+        fG.style.width = W + 'px'; fG.style.height = Hh + 'px';
+        fL.style.width = W + 'px'; fL.style.height = Hh + 'px';
+        const wG = fG.contentWindow, Hg = wG.__mbhost;
+        const wL = fL.contentWindow, Hl = wL.__mbhost;
+        Object.defineProperty(wG, 'devicePixelRatio', { value: 2, configurable: true });
+        Object.defineProperty(wL, 'devicePixelRatio', { value: 2, configurable: true });
+        const cG = wG.document.getElementById('c');
+        cG.style.width = W + 'px'; cG.style.height = Hh + 'px';
+        const cL = wL.document.getElementById('c');
+        cL.style.width = W + 'px'; cL.style.height = Hh + 'px';
+        Hg.run('ad-dmg-gpu', () => {}, () => {}, () => {}, () => {}, () => {});
+        Hl.run('ad-dmg-gl', () => {}, () => {}, () => {}, () => {}, () => {});
+        await Hg.ready;
+        await Hl.ready;
+        const solid = new Uint8Array(16 * 16);
+        solid.fill(255);
+        Hg.atlasPut(0, 0, 16, 16, solid);
+        Hl.atlasPut(0, 0, 16, 16, solid);
+        const makeScene = (bgVal, cornerR) => {
+          const bg = makeRect(0, 0, W, Hh, bgVal, bgVal, bgVal, 1);
+          // Place frost/glass/bare at x,y >= 48 with blur=6 (reach=18px -> 48-18=30 > 8), and put corner AFTER bare
+          // so disjoint corner updates at (0,0,8,8) never perturb frost/glass's backdrop hash.
+          const frost = makeFrosted(48, 48, 72, 72, 12, { blur: 6, a: 0.25, tid: -8 });
+          const glass = makeLiquid(52, 52, 28, 28, 10, { r: 1, g: 1, b: 1, a: 0.35, blur: 6, refract: 10, adapt: -1.0, tid: -9 });
+          const bare = makeInst(84, 52, 32, 32, 7);
+          bare[6] = 88;
+          bare[8] = 0.1; bare[9] = 0.1; bare[10] = 0.1; bare[11] = 1;
+          bare[12] = 0; bare[13] = 0; bare[14] = 16 / 4096; bare[15] = 16 / 4096;
+          bare[21] = 100; bare[22] = 68; bare[23] = -(16 * 4096 + 16);
+          const corner = makeRect(0, 0, 8, 8, cornerR, 0.2, 0.4, 1);
+          return pack(bg, frost, glass, bare, corner);
+        };
+        const waitPres = async (H, buf, n) => {
+          for (let k = 0; k < 80; k++) {
+            H.renderDirty(0, 0, -1, -1);
+            const st = H.present(buf, n, 0, 0, 0);
+            if (st === 'presented') return true;
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          return false;
+        };
+        // Frame 1: dark backdrop (establishes initial adaptive state)
+        const sDarkG = makeScene(0.04, 0.1), sDarkL = makeScene(0.04, 0.1);
+        const f1G = await waitPres(Hg, sDarkG.buf, sDarkG.n);
+        const f1L = await waitPres(Hl, sDarkL.buf, sDarkL.n);
+        // Frame 2: flip backdrop black -> white (triggers AD_SETTLE_SEC=0.42s & VEIL_SETTLE_SEC=0.5s)
+        wG.__stepClock(16); wL.__stepClock(16);
+        const sWhiteG = makeScene(0.96, 0.1), sWhiteL = makeScene(0.96, 0.1);
+        const f2G = await waitPres(Hg, sWhiteG.buf, sWhiteG.n);
+        const f2L = await waitPres(Hl, sWhiteL.buf, sWhiteL.n);
+        // Frames 3..42 (40 frames x 16ms = 640ms > 500ms): empty damage or disjoint corner damage
+        let quietFrameG = -1, quietFrameL = -1;
+        for (let f = 1; f <= 42; f++) {
+          wG.__stepClock(16); wL.__stepClock(16);
+          const cr = disjointCorner ? (0.1 + 0.02 * f) : 0.1;
+          const sg = makeScene(0.96, cr), sl = makeScene(0.96, cr);
+          if (disjointCorner) {
+            Hg.renderDirty(0, 0, 8, 8);
+            Hl.renderDirty(0, 0, 8, 8);
+          } else {
+            Hg.renderDirty(0, 0, 0, 0);
+            Hl.renderDirty(0, 0, 0, 0);
+          }
+          const stG = Hg.present(sg.buf, sg.n, 0, 0, 0);
+          const stL = Hl.present(sl.buf, sl.n, 0, 0, 0);
+          if (stG === 'quiet' && quietFrameG < 0) quietFrameG = f;
+          if (stL === 'quiet' && quietFrameL < 0) quietFrameL = f;
+        }
+        // Final empty-damage probe to confirm both backends have settled to 'quiet' (even after disjoint corner frames)
+        wG.__stepClock(16); wL.__stepClock(16);
+        const crFinal = disjointCorner ? (0.1 + 0.02 * 42) : 0.1;
+        const sfG = makeScene(0.96, crFinal), sfL = makeScene(0.96, crFinal);
+        Hg.renderDirty(0, 0, 0, 0); Hl.renderDirty(0, 0, 0, 0);
+        const finalStG = Hg.present(sfG.buf, sfG.n, 0, 0, 0);
+        const finalStL = Hl.present(sfL.buf, sfL.n, 0, 0, 0);
+        // Synchronously read WebGL2 before awaiting WebGPU
+        const pxL = Hl.renderPixels();
+        const pxG = await Hg.renderPixelsAsync();
+        const d = diffPixels(pxG, pxL);
+        const veilPxG = pxG ? pxAt(pxG.px, pxG.w, 200, 136) : null;
+        const veilPxL = pxL ? pxAt(pxL.px, pxL.w, 200, 136) : null;
+        const uncap = wG.__uncaptured.length;
+        if (uncap) report.uncapturedErrors.push(...wG.__uncaptured);
+        const backendG = Hg.backendKind();
+        Hg.stop(); fG.remove();
+        Hl.stop(); fL.remove();
+        const settledInRange = disjointCorner
+          ? (finalStG === 'quiet' && finalStL === 'quiet')
+          : (quietFrameG >= 25 && quietFrameG <= 38 && quietFrameL >= 25 && quietFrameL <= 38 && finalStG === 'quiet' && finalStL === 'quiet');
+        const ok = f1G && f1L && f2G && f2L && backendG === 'webgpu' && uncap === 0 &&
+          settledInRange && d.maxDiff <= 1 && veilPxG !== null && veilPxG[0] < 80;
+        return { ok, disjointCorner, quietFrameG, quietFrameL, finalStG, finalStL, d, veilPxG, veilPxL, backendG, uncap };
+      };
+      const resEmpty = await runAdaptiveDamageCase(false);
+      const resDisjoint = await runAdaptiveDamageCase(true);
+      const pass = resEmpty.ok && resDisjoint.ok;
+      report.extras.push({ name: 'E15_adaptive_settle_empty_and_disjoint_damage', pass, diffPixels: resEmpty.d.diffPixels + resDisjoint.d.diffPixels, totalPixels: resEmpty.d.totalPixels + resDisjoint.d.totalPixels, maxDiff: Math.max(resEmpty.d.maxDiff, resDisjoint.d.maxDiff), backend: 'webgpu' });
+      if (!pass) { report.ok = false; report.errors.push('E15 failed: ' + JSON.stringify({ resEmpty, resDisjoint })); }
+    }
+
+    report.uncapturedErrors.push(...wGpu.__uncaptured);
+    report.hostLogs = wGpu.__hostLogs.slice();
+    report.fallbackReason = Hgpu.backendInfo().fallbackReason;
+    if (Hgpu.backendKind() !== 'webgpu' || report.fallbackReason !== null) {
+      report.ok = false;
+      report.errors.push('Main Hgpu iframe left webgpu: backend=' + Hgpu.backendKind() + ', reason=' + report.fallbackReason);
+    }
+    if (report.uncapturedErrors.length > 0) {
+      report.ok = false;
+      report.errors.push('WebGPU uncapturederror count: ' + report.uncapturedErrors.length);
+    }
+
+    Hgpu.stop();
+    Hgl.stop();
+    fGpu.remove();
+    fGl.remove();
+  } catch (err) {
+    report.ok = false;
+    report.errors.push(String(err && err.stack || err));
+  }
+
+  await fetch('/result', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
+})();
+</script></body></html>`;
+}
+
+async function main() {
+  const chromeBin = findChrome();
+  if (!chromeBin) {
+    console.error('Could not find Chrome/Chromium binary. Set CHROME_BIN.');
+    process.exit(1);
+  }
+  const hostJs = fs.readFileSync(HOST_JS_PATH, 'utf8');
+  let resolveResult, rejectResult;
+  const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(buildHarnessHtml());
+      return;
+    }
+    if (u.pathname === '/iframe') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(buildIframeHtml());
+      return;
+    }
+    if (u.pathname === '/host.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(hostJs);
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/result') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok');
+        try { resolveResult(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch (e) { rejectResult(e); }
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const url = `http://127.0.0.1:${port}/`;
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-wgpu-parity-'));
+  const isHeadlessShell = path.basename(chromeBin).includes('headless');
+  const args = [
+    ...(isHeadlessShell ? [] : ['--headless=new']),
+    '--enable-unsafe-webgpu',
+    '--use-gl=angle',
+    ...(process.platform === 'darwin'
+      ? ['--use-angle=metal']
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--user-data-dir=${userDataDir}`,
+    url,
+  ];
+
+  const child = spawn(chromeBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const timer = setTimeout(() => rejectResult(new Error('Timeout waiting for Chrome WebGPU parity test')), 90000);
+
+  let report;
+  try {
+    report = await resultPromise;
+  } finally {
+    clearTimeout(timer);
+    try { child.kill('SIGTERM'); } catch {}
+    server.close();
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  }
+
+  if (JSON_MODE) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(`WebGPU: ${report.wgpuBackend} (${report.wgpuInfo})`);
+    console.log(`WebGL2: ${report.wglBackend} (${report.wglInfo})`);
+    console.log(`Uncaptured WebGPU errors: ${report.uncapturedErrors.length}`);
+    const printGroup = (title, list) => {
+      const passed = list.filter((x) => x.pass).length;
+      console.log(`\n${title} (${passed}/${list.length}):`);
+      for (const r of list) {
+        console.log(`  ${r.pass ? 'PASS' : 'FAIL'} ${r.name}: diffPixels=${r.diffPixels}/${r.totalPixels}, maxDiff=${r.maxDiff}, backend=${r.backend}`);
+      }
+    };
+    printGroup('V1..V22 Optical & Shader Vectors', report.vectors);
+    printGroup('H1..H17 Host E2E', report.hostE2E);
+    printGroup('Extra PR3 Optical / Mesh / Async Export', report.extras);
+    if (report.errors.length) {
+      console.error('\nFallback reason:', report.fallbackReason);
+      if (report.hostLogs && report.hostLogs.length) {
+        console.error('Host logs:\n  ' + report.hostLogs.join('\n  '));
+      }
+      console.error('\nErrors:\n  ' + report.errors.join('\n  '));
+    }
+  }
+  process.exit(report.ok ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

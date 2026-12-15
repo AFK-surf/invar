@@ -186,6 +186,12 @@ struct LayerReadHooks {
   mut read_rgba : (Int, FixedArray[Byte], Int) -> Int
 }
 
+struct LayerReadAsyncHooks {
+  mut request : (Int) -> Int
+  mut take : (Int, FixedArray[Byte], Int) -> Int
+  mut cancel : (Int) -> Unit
+}
+
 struct TiltHooks {
   mut start : () -> Bool
   mut stop : () -> Unit
@@ -283,6 +289,14 @@ fn layer_read_hooks_noop() -> LayerReadHooks {
   LayerReadHooks::{ read_rgba: fn(_layer_id : Int, _out : FixedArray[Byte], _max_len : Int) -> Int { 0 } }
 }
 
+fn layer_read_async_hooks_noop() -> LayerReadAsyncHooks {
+  LayerReadAsyncHooks::{
+    request: fn(_layer_id : Int) -> Int { 0 },
+    take: fn(_req_id : Int, _out : FixedArray[Byte], _max_len : Int) -> Int { 0 },
+    cancel: fn(_req_id : Int) -> Unit { () },
+  }
+}
+
 fn mic_hooks_noop() -> MicHooks {
   MicHooks::{
     start: fn(_bands : Int) -> Bool { false },
@@ -360,6 +374,7 @@ let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
 let mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
+let layer_read_async_hooks : LayerReadAsyncHooks = layer_read_async_hooks_noop()
 let tilt_hooks : TiltHooks = tilt_hooks_noop()
 let midi_hooks : MidiHooks = midi_hooks_noop()
 
@@ -437,6 +452,10 @@ pub let midi_state_error : Int = 3
 /// Outside-event kind (`25`) posted by hosts when MIDI messages arrive, inputs are plugged in or
 /// out, or the MIDI state changes (`id` = state, `state` = inputs sequence).
 pub let outside_midi : Int = 25
+
+/// Outside-event kind (`26`) posted by hosts when an asynchronous GPU layer RGBA readback settles
+/// (`id` = request id, `state` = byte count ready or `-1` on failure/cancellation).
+pub let outside_layer_read : Int = 26
 
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
@@ -561,17 +580,36 @@ pub fn set_layer_read_hook(read_rgba : (Int, FixedArray[Byte], Int) -> Int) -> U
   layer_read_hooks.read_rgba = read_rgba
 }
 
+/// Installs asynchronous GPU layer RGBA readback hooks (`request`, `take`, `cancel`) alongside `HostExt`.
+pub fn set_layer_read_async_hooks(
+  request : (Int) -> Int,
+  take : (Int, FixedArray[Byte], Int) -> Int,
+  cancel : (Int) -> Unit,
+) -> Unit {
+  layer_read_async_hooks.request = request
+  layer_read_async_hooks.take = take
+  layer_read_async_hooks.cancel = cancel
+}
+
 /// Resets the GPU layer readback hook to a no-op (also called automatically by `set_host_ext`).
 pub fn reset_layer_read_hook() -> Unit {
   layer_read_hooks.read_rgba = layer_read_hooks_noop().read_rgba
+  let d = layer_read_async_hooks_noop()
+  layer_read_async_hooks.request = d.request
+  layer_read_async_hooks.take = d.take
+  layer_read_async_hooks.cancel = d.cancel
 }
 
 let saved_layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
+let saved_layer_read_async_hooks : LayerReadAsyncHooks = layer_read_async_hooks_noop()
 let has_saved_layer_read_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed layer readback hook so a test harness can restore it after `set_host_ext`.
 pub fn save_layer_read_hook() -> Unit {
   saved_layer_read_hooks.read_rgba = layer_read_hooks.read_rgba
+  saved_layer_read_async_hooks.request = layer_read_async_hooks.request
+  saved_layer_read_async_hooks.take = layer_read_async_hooks.take
+  saved_layer_read_async_hooks.cancel = layer_read_async_hooks.cancel
   has_saved_layer_read_hooks[0] = true
 }
 
@@ -580,6 +618,9 @@ pub fn restore_layer_read_hook() -> Unit {
   if has_saved_layer_read_hooks[0] {
     has_saved_layer_read_hooks[0] = false
     layer_read_hooks.read_rgba = saved_layer_read_hooks.read_rgba
+    layer_read_async_hooks.request = saved_layer_read_async_hooks.request
+    layer_read_async_hooks.take = saved_layer_read_async_hooks.take
+    layer_read_async_hooks.cancel = saved_layer_read_async_hooks.cancel
   }
 }
 
@@ -1569,6 +1610,33 @@ pub fn layer_read_rgba(layer_id : Int, out : FixedArray[Byte], max_len : Int) ->
     return 0
   }
   (layer_read_hooks.read_rgba)(layer_id, out, max_len)
+}
+
+/// Starts an asynchronous RGBA8 readback of offscreen GPU layer `layer_id`.
+/// Returns a positive request id (`> 0`) if started (completion arrives via `outside_layer_read`),
+/// or `0` if invalid or if the active host has no async readback hook.
+pub fn layer_read_rgba_async(layer_id : Int) -> Int {
+  if layer_id <= 0 {
+    return 0
+  }
+  (layer_read_async_hooks.request)(layer_id)
+}
+
+/// Takes completed RGBA8 bytes for async readback request `req_id` into `out[0..<max_len]`.
+/// Returns the byte count written on success, or `0` on invalid arguments or unavailable data.
+pub fn layer_read_rgba_take(req_id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+  if req_id <= 0 || max_len <= 0 || max_len > out.length() {
+    return 0
+  }
+  (layer_read_async_hooks.take)(req_id, out, max_len)
+}
+
+/// Cancels an in-flight asynchronous GPU layer readback request `req_id` and releases any staged buffer.
+pub fn layer_read_rgba_cancel(req_id : Int) -> Unit {
+  if req_id <= 0 {
+    return
+  }
+  (layer_read_async_hooks.cancel)(req_id)
 }
 
 /// Compiles and caches a custom fragment shader under `id` (`> 0`).

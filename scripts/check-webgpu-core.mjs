@@ -783,8 +783,8 @@ async function run() {
         H.run('f4-stream', () => {
           const wid = H.windows(4);
           H.renderDirty(0, 0, -1, -1);
-          H.present(sid ? stInst : blue, 1, 1, 1, 1);
-          if (H.backendKind() === 'webgl2' && sid) {
+          const st = H.present(sid ? stInst : blue, 1, 1, 1, 1);
+          if (H.backendKind() === 'webgl2' && sid && st === 'presented') {
             const px = sampleAt(H.renderPixels());
             if (wid === 0) { mainGlPx = px; mainGlFrames++; }
             else { popupGlPx = px; popupGlFrames++; }
@@ -812,7 +812,8 @@ async function run() {
       });
       w.__triggerWgpuLost();
       await fellBack;
-      for (let i = 0; i < 25 && (mainGlFrames < 1 || popupGlFrames < 1); i++) {
+      for (let i = 0; i < 80 && (mainGlFrames < 1 || popupGlFrames < 1); i++) {
+        if (i % 4 === 0) H.requestFrame();
         await new Promise((r) => setTimeout(r, 25));
       }
       const mainReplaced = w.document.getElementById('c') !== origC;
@@ -889,7 +890,7 @@ async function run() {
       H.stop(); f.remove();
     }
     {
-      // 3. Unsupported optical kind 5 in offline renderInitAsync -> immediate WebGL2 fallback + replay (first renderPixelsAsync === 0 diff vs WebGL2!)
+      // 3. Unknown future kind 99 in offline renderInitAsync -> immediate WebGL2 fallback + replay (first renderPixelsAsync === 0 diff vs WebGL2!)
       const f = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
       const fRef = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgl2');
       const w = f.contentWindow, H = w.__mbhost;
@@ -897,17 +898,19 @@ async function run() {
       const origC = w.document.getElementById('c');
       await H.renderInitAsync(64, 64, 1);
       Href.renderInit(64, 64, 1);
-      const glass = makeInst(0, 0, 40, 40, 5); glass[6] = 1; glass[7] = 6; glass[8] = 0.2; glass[9] = 0.4; glass[10] = 0.5; glass[11] = 0.8; glass[15] = 1; glass[20] = -1;
-      H.present(glass, 1, 1, 1, 1);
+      const rect = makeInst(0, 0, 40, 40, 0); rect[8] = 0.2; rect[9] = 0.4; rect[10] = 0.5; rect[11] = 1;
+      const unk = makeInst(0, 0, 16, 16, 99);
+      const scene = pack(rect, unk);
+      H.present(scene.buf, scene.n, 1, 1, 1);
       const firstPx = await H.renderPixelsAsync();
-      Href.present(glass, 1, 1, 1, 1);
+      Href.present(scene.buf, scene.n, 1, 1, 1);
       const refPx = Href.renderPixels();
       const d = diffPixels(firstPx, refPx);
       const replaced = w.document.getElementById('c') !== origC;
       const cCount = w.document.querySelectorAll('#c').length;
-      const pass = H.backendKind() === 'webgl2' && H.backendInfo().fallbackReason === 'wgpu-unsupported-kind:5' && replaced && cCount === 1 && d.diffPixels === 0 && d.maxDiff === 0;
-      report.fallbacks.push({ name: 'chrome_unsupported_kind5_fallback', pass, backend: H.backendKind(), replaced, canvasCount: cCount, ...d });
-      if (!pass) { report.ok = false; report.errors.push('chrome_unsupported_kind5_fallback failed: ' + JSON.stringify({ backend: H.backendKind(), ...d })); }
+      const pass = H.backendKind() === 'webgl2' && H.backendInfo().fallbackReason === 'wgpu-unsupported-kind:99' && replaced && cCount === 1 && d.diffPixels === 0 && d.maxDiff === 0;
+      report.fallbacks.push({ name: 'chrome_unsupported_kind99_fallback', pass, backend: H.backendKind(), replaced, canvasCount: cCount, ...d });
+      if (!pass) { report.ok = false; report.errors.push('chrome_unsupported_kind99_fallback failed: ' + JSON.stringify({ backend: H.backendKind(), reason: H.backendInfo().fallbackReason, ...d })); }
       H.stop(); Href.stop(); f.remove(); fRef.remove();
     }
     {
@@ -1014,9 +1017,9 @@ async function run() {
       H.stop(); f.remove();
     }
     {
-      // 7. R4 P1-1/P1-2: offline mixed ready RAW + delayed 25ms PDF + kind 5 -> sync GL texture upload,
+      // 7. R4 P1-1/P1-2 + PR2 review: offline mixed ready RAW + PNG + delayed 25ms PDF + unknown kind 99 -> sync GL texture upload,
       //    immediate 'presented', 0 diff vs WebGL2, 2x concurrent renderPixelsAsync identical,
-      //    immediate blue frame never regresses to red, and refFrame('mixed') captures red (not blue)!
+      //    blue frame submitted BEFORE awaiting first readback never regresses to red, and refFrame('mixed') captures red (not blue)!
       const decodePngPixelAt = async (dataUrl, x, y) => {
         const img = new Image();
         await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = dataUrl; });
@@ -1028,6 +1031,9 @@ async function run() {
       rawRed.set([0x4d, 0x42, 0x52, 0x41, 0x57, 0x50, 0x52, 0x45], 0);
       const dv = new DataView(rawRed.buffer); dv.setUint32(8, 8, true); dv.setUint32(12, 8, true);
       for (let i = 16; i < rawRed.length; i += 4) { rawRed[i] = 255; rawRed[i + 1] = 0; rawRed[i + 2] = 0; rawRed[i + 3] = 255; }
+      const pngCanvas = document.createElement('canvas'); pngCanvas.width = 8; pngCanvas.height = 8;
+      const pngCtx = pngCanvas.getContext('2d'); pngCtx.fillStyle = '#ffff00'; pngCtx.fillRect(0, 0, 8, 8);
+      const pngBytes = new Uint8Array(await (await new Promise((r) => pngCanvas.toBlob(r, 'image/png'))).arrayBuffer());
       const pdfGreen = new Uint8Array(8 * 8 * 4);
       for (let i = 0; i < pdfGreen.length; i += 4) { pdfGreen[i] = 0; pdfGreen[i + 1] = 255; pdfGreen[i + 2] = 0; pdfGreen[i + 3] = 255; }
 
@@ -1057,28 +1063,36 @@ async function run() {
       const pdfImgL = Href.pdfPageLoad(docL, 0, 64);
       const imgG = H.imageLoadBytes(rawRed, 0);
       const imgL = Href.imageLoadBytes(rawRed, 0);
-      await Promise.all([waitImageReady(H, imgG), waitImageReady(Href, imgL), waitImageReady(H, pdfImgG), waitImageReady(Href, pdfImgL)]);
+      const pngImgG = H.imageLoadBytes(pngBytes, 0);
+      const pngImgL = Href.imageLoadBytes(pngBytes, 0);
+      await Promise.all([
+        waitImageReady(H, imgG), waitImageReady(Href, imgL),
+        waitImageReady(H, pngImgG), waitImageReady(Href, pngImgL),
+        waitImageReady(H, pdfImgG), waitImageReady(Href, pdfImgL),
+      ]);
 
       const picG = makeInst(0, 0, 24, 24, 4); picG[8] = picG[9] = picG[10] = picG[11] = picG[14] = picG[15] = 1; picG[20] = imgG;
       const picL = makeInst(0, 0, 24, 24, 4); picL[8] = picL[9] = picL[10] = picL[11] = picL[14] = picL[15] = 1; picL[20] = imgL;
+      const pngG = makeInst(32, 0, 24, 24, 4); pngG[8] = pngG[9] = pngG[10] = pngG[11] = pngG[14] = pngG[15] = 1; pngG[20] = pngImgG;
+      const pngL = makeInst(32, 0, 24, 24, 4); pngL[8] = pngL[9] = pngL[10] = pngL[11] = pngL[14] = pngL[15] = 1; pngL[20] = pngImgL;
       const pdfG = makeInst(0, 32, 24, 24, 4); pdfG[8] = pdfG[9] = pdfG[10] = pdfG[11] = pdfG[14] = pdfG[15] = 1; pdfG[20] = pdfImgG;
       const pdfL = makeInst(0, 32, 24, 24, 4); pdfL[8] = pdfL[9] = pdfL[10] = pdfL[11] = pdfL[14] = pdfL[15] = 1; pdfL[20] = pdfImgL;
-      const glass = makeInst(32, 32, 24, 24, 5); glass[6] = 1; glass[7] = 6; glass[8] = 0.2; glass[9] = 0.4; glass[10] = 0.5; glass[11] = 0.8; glass[15] = 1; glass[20] = -1;
-      const sceneG = pack(picG, pdfG, glass);
-      const sceneL = pack(picL, pdfL, glass);
+      const unk = makeInst(32, 32, 24, 24, 99);
+      const sceneG = pack(picG, pngG, pdfG, unk);
+      const sceneL = pack(picL, pngL, pdfL, unk);
 
       H.refFrame('mixed');
       const st = H.present(sceneG.buf, sceneG.n, 1, 1, 1);
-      const [firstPxA, firstPxB] = await Promise.all([H.renderPixelsAsync(), H.renderPixelsAsync()]);
+      // Capture two concurrent readback promises AND submit blue frame BEFORE awaiting first readback!
+      const pFirstA = H.renderPixelsAsync();
+      const pFirstB = H.renderPixelsAsync();
+      const blue = makeInst(0, 0, 64, 64, 0); blue[10] = 1; blue[11] = 1;
+      H.present(blue, 1, 0, 0, 0);
+      const [firstPxA, firstPxB, bluePx] = await Promise.all([pFirstA, pFirstB, H.renderPixelsAsync()]);
       Href.present(sceneL.buf, sceneL.n, 1, 1, 1);
       const refPx = Href.renderPixels();
       const dA = diffPixels(firstPxA, refPx);
       const dB = diffPixels(firstPxB, refPx);
-
-      // Immediately present blue frame without extra waits -> must stay blue, while mixed refFrame stays red!
-      const blue = makeInst(0, 0, 64, 64, 0); blue[10] = 1; blue[11] = 1;
-      H.present(blue, 1, 0, 0, 0);
-      const bluePx = await H.renderPixelsAsync();
       const blueSample = Array.from(bluePx.px.slice((4 * bluePx.w + 4) * 4, (4 * bluePx.w + 4) * 4 + 4));
       const mixedRefSample = w.__mbref && w.__mbref.mixed ? await decodePngPixelAt(w.__mbref.mixed, 4, 4) : null;
 
@@ -1091,8 +1105,8 @@ async function run() {
         && dB.diffPixels === 0 && dB.maxDiff === 0
         && blueSample[0] === 0 && blueSample[1] === 0 && blueSample[2] === 255 && blueSample[3] === 255
         && mixedRefSample && mixedRefSample[0] === 255 && mixedRefSample[1] === 0 && mixedRefSample[2] === 0 && mixedRefSample[3] === 255;
-      report.fallbacks.push({ name: 'chrome_offline_mixed_image_and_kind5', pass, backend: H.backendKind(), replaced, canvasCount: cCount, presentStatus: st, dA, dB, blueSample, mixedRefSample });
-      if (!pass) { report.ok = false; report.errors.push('chrome_offline_mixed_image_and_kind5 failed: ' + JSON.stringify({ st, backend: H.backendKind(), dA, dB, blueSample, mixedRefSample })); }
+      report.fallbacks.push({ name: 'chrome_offline_mixed_image_png_pdf_and_kind99', pass, backend: H.backendKind(), replaced, canvasCount: cCount, presentStatus: st, dA, dB, blueSample, mixedRefSample });
+      if (!pass) { report.ok = false; report.errors.push('chrome_offline_mixed_image_png_pdf_and_kind99 failed: ' + JSON.stringify({ st, backend: H.backendKind(), dA, dB, blueSample, mixedRefSample })); }
       H.stop(); Href.stop(); f.remove(); fRef.remove();
     }
 

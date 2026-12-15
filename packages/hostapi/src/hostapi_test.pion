@@ -819,6 +819,74 @@ test "layer_read_hook_validation_save_restore_and_reset" {
   set_host_ext(prev)
 }
 
+test "layer_read_async_hooks_validation_save_restore_and_reset" {
+  let prev = host_ext()
+  if outside_layer_read != 26 {
+    panic("outside_layer_read must be 26")
+  }
+  let buf = FixedArray::make(8, 0.to_byte())
+  if layer_read_rgba_async(1) != 0 || layer_read_rgba_take(1, buf, 8) != 0 {
+    panic("default noop async layer read hooks must return 0")
+  }
+  let reqs = [0]
+  let takes = [0]
+  let cancels = [0]
+  set_layer_read_async_hooks(
+    fn(lid : Int) -> Int {
+      reqs[0] = reqs[0] + 1
+      lid * 10
+    },
+    fn(rid : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+      takes[0] = takes[0] + 1
+      if rid == 50 && max_len >= 4 {
+        out[0] = 1.to_byte()
+        out[1] = 2.to_byte()
+        out[2] = 3.to_byte()
+        out[3] = 4.to_byte()
+        return 4
+      }
+      0
+    },
+    fn(rid : Int) -> Unit {
+      if rid == 50 {
+        cancels[0] = cancels[0] + 1
+      }
+    },
+  )
+  // Invalid bounds must be rejected before reaching hooks
+  if layer_read_rgba_async(0) != 0 || layer_read_rgba_async(-3) != 0 {
+    panic("invalid layer_id must return 0")
+  }
+  if layer_read_rgba_take(0, buf, 4) != 0 || layer_read_rgba_take(50, buf, 0) != 0 || layer_read_rgba_take(50, buf, 9) != 0 {
+    panic("invalid take args must return 0")
+  }
+  layer_read_rgba_cancel(0)
+  layer_read_rgba_cancel(-1)
+  if reqs[0] != 0 || takes[0] != 0 || cancels[0] != 0 {
+    panic("invalid async layer read args must not invoke hooks")
+  }
+  if layer_read_rgba_async(5) != 50 {
+    panic("valid layer_read_rgba_async must forward")
+  }
+  if layer_read_rgba_take(50, buf, 4) != 4 || buf[0].to_int() != 1 || buf[3].to_int() != 4 {
+    panic("valid layer_read_rgba_take must copy bytes")
+  }
+  layer_read_rgba_cancel(50)
+  if cancels[0] != 1 {
+    panic("valid layer_read_rgba_cancel must forward")
+  }
+  save_layer_read_hook()
+  set_host_ext(prev)
+  if layer_read_rgba_async(5) != 0 {
+    panic("set_host_ext must reset async layer read hooks")
+  }
+  restore_layer_read_hook()
+  if layer_read_rgba_async(5) != 50 {
+    panic("restore_layer_read_hook must restore saved async hooks")
+  }
+  set_host_ext(prev)
+}
+
 test "tilt_hooks_validation_save_restore_and_reset" {
   let prev = host_ext()
   let buf = FixedArray::make(5, 0.0)

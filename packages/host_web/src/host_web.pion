@@ -214,6 +214,9 @@ extern "C" fn web_layer_supported() -> Int = "mb_web_layer_supported"
 extern "C" fn web_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_web_layer_render"
 extern "C" fn web_layer_destroy(id : Int) -> Unit = "mb_web_layer_destroy"
 extern "C" fn web_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba"
+extern "C" fn web_layer_read_rgba_async(id : Int) -> Int = "mb_web_layer_read_rgba_async"
+extern "C" fn web_layer_read_rgba_take(req_id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba_take"
+extern "C" fn web_layer_read_rgba_cancel(req_id : Int) -> Unit = "mb_web_layer_read_rgba_cancel"
 extern "C" fn web_shader_create(id : Int, glsl : Ptr, glsl_len : Int64) -> Int = "mb_web_shader_create"
 extern "C" fn web_shader_destroy(id : Int) -> Unit = "mb_web_shader_destroy"
 extern "C" fn web_shader_run(
@@ -1233,6 +1236,25 @@ pub fn install() -> Unit {
     }
     web_layer_read_rgba(id, array_data_ptr(out), max_len)
   })
+  hostapi::set_layer_read_async_hooks(
+    fn(id : Int) -> Int {
+      if id <= 0 {
+        return 0
+      }
+      web_layer_read_rgba_async(id)
+    },
+    fn(req_id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+      if req_id <= 0 || max_len <= 0 || max_len > out.length() {
+        return 0
+      }
+      web_layer_read_rgba_take(req_id, array_data_ptr(out), max_len)
+    },
+    fn(req_id : Int) -> Unit {
+      if req_id > 0 {
+        web_layer_read_rgba_cancel(req_id)
+      }
+    },
+  )
   hostapi::set_tilt_hooks(
     fn() -> Bool { web_tilt_start() != 0 },
     fn() -> Unit { web_tilt_stop() },

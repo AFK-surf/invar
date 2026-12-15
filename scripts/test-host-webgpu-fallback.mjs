@@ -738,13 +738,14 @@ test('P0-2/P1-5/P1-9: oversized canvas, instance limit, self-aliasing layer, and
   const bigBuf = new Float64Array(300 * 64);
   assert.equal(env.H.layerRender(5, 16, 16, 1, bigBuf, 300), 0, 'over-limit layer rejected');
   for (const k of [5, 6, 8, 14, 15]) {
-    assert.equal(env.H.layerRender(5, 16, 16, 1, inst(0, 0, 16, 16, k), 1), 0, `unsupported kind ${k} rejected in layer`);
+    assert.equal(env.H.layerRender(5, 16, 16, 1, inst(0, 0, 16, 16, k), 1), 1, `optical kind ${k} supported in layer`);
   }
+  assert.equal(env.H.layerRender(5, 16, 16, 1, inst(0, 0, 16, 16, 99), 1), 0, 'unknown future kind 99 rejected in layer');
 
-  // Unsupported optical kind on main present triggers fallback to WebGL2 instead of silent drop
-  env.H.present(inst(0, 0, 32, 32, 5), 1, 1, 1, 1);
+  // Unknown future kind on main present triggers fallback to WebGL2 instead of silent drop
+  env.H.present(inst(0, 0, 32, 32, 99), 1, 1, 1, 1);
   assert.equal(env.H.backendKind(), 'webgl2');
-  assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-unsupported-kind:5');
+  assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-unsupported-kind:99');
   env.H.stop();
 
   // Dynamic oversized canvas on main present triggers fallback (never fires premature WebGPU first present)
@@ -1029,6 +1030,162 @@ test('shot_at advances when frame omits H.present(), and pauses only when H.pres
       env.rafs.shift()(16 * (guard + 1));
     }
     assert.ok(env.win.__shot && env.win.__shot.t >= 50, 'shot_at resumes and completes after pipeline ready');
+    env.H.stop();
+  }
+  // Custom GLSL shaderCreate on active WebGPU triggers one-way fallbackToWebGL2('wgpu-custom-shader'),
+  // compiles in the same call, and defers OUTSIDE_GPU_RESET via microtask (zero sync re-entry).
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    // Before canvas bound: returns 0 without fallback
+    assert.equal(env.H.shaderCreate(1, 'vec4 invar_frag(vec2 uv){return vec4(1.0);}'), 0);
+    assert.equal(env.H.backendKind(), 'pending');
+    await env.H.renderInitAsync(64, 32, 1);
+    assert.equal(env.H.backendKind(), 'webgpu');
+    let inCreate = false;
+    const syncOutside = [], asyncOutside = [];
+    env.H.setOutside((k, id, s) => {
+      if (inCreate) syncOutside.push([k, id, s]);
+      else asyncOutside.push([k, id, s]);
+    });
+    inCreate = true;
+    const rc = env.H.shaderCreate(7, 'vec4 invar_frag(vec2 uv){return vec4(1.0);}');
+    inCreate = false;
+    assert.equal(rc, 1, 'shaderCreate must compile on WebGL2 in the same call');
+    assert.equal(env.H.backendKind(), 'webgl2');
+    assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-custom-shader');
+    assert.equal(syncOutside.length, 0, 'OUTSIDE_GPU_RESET must not synchronously re-enter inside shaderCreate');
+    await flushMicrotasks(4);
+    assert.ok(asyncOutside.some((e) => e[0] === 22 && e[1] === 1), 'OUTSIDE_GPU_RESET(id=1) delivered asynchronously on microtask');
+    env.H.stop();
+  }
+  // P1-1: Active pointer during WebGPU H.shaderCreate must defer cb.pointer cancel to microtask (zero sync WASM re-entry).
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    let inCreate = false;
+    const syncPtrs = [], asyncPtrs = [];
+    env.H.run(
+      'shader-ptr-defer',
+      () => drawOneRect(env.H),
+      (...a) => {
+        if (inCreate) syncPtrs.push(a);
+        else asyncPtrs.push({ args: a, backend: env.H.backendKind() });
+      },
+      () => {}, () => {}, () => {}
+    );
+    await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(env.H.backendKind(), 'webgpu');
+    env.currentCanvas().dispatch('pointerdown', { pointerId: 8, pointerType: 'touch', preventDefault() {}, clientX: 10, clientY: 12 });
+    asyncPtrs.length = 0;
+    inCreate = true;
+    const rc = env.H.shaderCreate(7, 'vec4 invar_frag(vec2 uv){return vec4(1.0);}');
+    inCreate = false;
+    assert.equal(rc, 1, 'shaderCreate must return 1 after fallback');
+    assert.equal(syncPtrs.length, 0, 'cb.pointer must not synchronously re-enter inside shaderCreate');
+    assert.equal(asyncPtrs.length, 0, 'deferred pointer cancel must not fire before microtask flush');
+    await flushMicrotasks(4);
+    const cancels = asyncPtrs.filter((e) => e.args[0] === 13 && e.args[3] === 8);
+    assert.equal(cancels.length, 1, 'touch pointer pid=8 cancel (kind=13) must be delivered once via microtask');
+    assert.equal(cancels[0].backend, 'webgl2', 'deferred pointer cancel must observe live webgl2 backend');
+    env.H.stop();
+  }
+  // P1-2: Pre-fallback WebGPU layerReadStart (req1) + same-stack shaderCreate + same-stack new WebGL2 shaderRun &
+  // layerReadStart (req2) -> req1 receives -1, OUTSIDE_GPU_RESET arrives with id=1 (does not cancel req2), req2 succeeds.
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await env.H.renderInitAsync(64, 32, 1);
+    assert.equal(env.H.backendKind(), 'webgpu');
+    const events = [];
+    env.H.setOutside((k, id, s) => events.push([k, id, s]));
+    const inst = new Float64Array(32);
+    inst[0] = 0; inst[1] = 0; inst[2] = 4; inst[3] = 4; inst[8] = 1; inst[9] = 0; inst[10] = 0; inst[11] = 1;
+    assert.equal(env.H.layerRender(31, 4, 4, 1, inst, 1), 1);
+    const req1 = env.H.layerReadStart(31);
+    assert.ok(req1 > 0, 'pre-fallback WebGPU layerReadStart succeeds');
+    const sc = env.H.shaderCreate(9, 'vec4 invar_frag(vec2 uv){return vec4(0.0, 1.0, 0.0, 1.0);}');
+    assert.equal(sc, 1);
+    const sr = env.H.shaderRun(9, 32, 4, 4, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+    assert.equal(sr, 1);
+    const req2 = env.H.layerReadStart(32);
+    assert.ok(req2 > req1, 'same-stack WebGL2 layerReadStart succeeds');
+    await flushMicrotasks(8);
+    assert.ok(events.some((e) => e[0] === 26 && e[1] === req1 && e[2] === -1), 'pre-fallback req1 cancelled with -1');
+    assert.ok(events.some((e) => e[0] === 22 && e[1] === 1 && e[2] === 0), 'deferred fallback emits OUTSIDE_GPU_RESET with id=1');
+    const req2Ev = events.find((e) => e[0] === 26 && e[1] === req2);
+    assert.ok(req2Ev && req2Ev[2] === 4 * 4 * 4, 'same-stack WebGL2 req2 completes with full byte length');
+    const out = new Uint8Array(4 * 4 * 4);
+    assert.equal(env.H.layerReadTake(req2, out), 4 * 4 * 4, 'req2 bytes taken cleanly');
+    env.H.stop();
+  }
+  // R2 P2: Popup with 2 active touch pointers during WebGPU H.shaderCreate fallback — when the 1st deferred
+  // pointer cancel closes the popup, the 2nd pointer cancel must NOT be dispatched.
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    const makePopupWin = () => {
+      const pBody = {
+        tagName: 'BODY', children: [], style: { cssText: '' },
+        appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+        insertBefore(ch, ref) {
+          const i = this.children.indexOf(ref);
+          if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
+          ch.parentNode = this; return ch;
+        },
+        removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+        replaceChild(next, old) {
+          const i = this.children.indexOf(old);
+          if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+          return old;
+        },
+      };
+      const pDoc = {
+        title: '', body: pBody, head: { appendChild() {}, style: {} },
+        documentElement: { style: {} },
+        createElement: (tag) => env.document.createElement(tag),
+        getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+        addEventListener() {},
+      };
+      const pw = {
+        document: pDoc, closed: false, devicePixelRatio: 2,
+        innerWidth: 320, innerHeight: 200,
+        addEventListener() {}, removeEventListener() {},
+        requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
+        cancelAnimationFrame() {},
+        focus() {},
+        close() { this.closed = true; },
+      };
+      return pw;
+    };
+    let lastPopupWin = null;
+    env.win.open = () => { lastPopupWin = makePopupWin(); return lastPopupWin; };
+    const popupCancels = [];
+    let popupWid = 0;
+    env.H.run(
+      'popup-ptr-close',
+      () => drawOneRect(env.H),
+      (kind, _x, _y, pid) => {
+        if (kind === 13 && env.H.windows(4, 0, '') === popupWid) {
+          popupCancels.push(pid);
+          env.H.windows(3, popupWid, '');
+        }
+      },
+      () => {}, () => {}, () => {}
+    );
+    await env.H.ready;
+    await flushMicrotasks(12);
+    popupWid = env.H.windows(1, 0, JSON.stringify({ w: 320, h: 200 }));
+    assert.ok(popupWid > 0 && lastPopupWin, 'popup opened on WebGPU');
+    const pCanvas = lastPopupWin.document.body.children.find((el) => typeof el.getContext === 'function');
+    assert.ok(pCanvas, 'popup canvas created');
+    pCanvas.dispatch('pointerdown', { pointerId: 8, pointerType: 'touch', preventDefault() {}, clientX: 10, clientY: 12 });
+    pCanvas.dispatch('pointerdown', { pointerId: 9, pointerType: 'touch', preventDefault() {}, clientX: 20, clientY: 22 });
+    assert.equal(env.H.shaderCreate(7, 'vec4 invar_frag(vec2 uv){return vec4(1.0);}'), 1);
+    assert.equal(popupCancels.length, 0, 'popup pointer cancels must be deferred to microtask');
+    await flushMicrotasks(6);
+    assert.equal(popupCancels.length, 1, 'closing popup inside 1st deferred cancel must stop 2nd cancel from firing');
     env.H.stop();
   }
 });

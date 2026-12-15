@@ -613,3 +613,390 @@ test "ui: FrameSnapshot::complete reports pending images and capture_node_snapsh
   nsnap.release()
   t.dispose()
 }
+
+test "ui: FrameSnapshot and ShaderTarget read_rgba_async / encode_png_async cover async, cancel, reset, and sync fallback" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(10, 20, 30, 255)))
+    },
+    w=4.0,
+    h=2.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  let snap = match capture_subtree_snapshot(2.0, 1.0, fn(b : view::View) {
+    let _ = b.ground(view::Live::Is(rgba(128, 255, 64, 128)))
+  }, scale=1.0) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot must succeed")
+  }
+  // 1) Sync fallback when async hook is not installed
+  hostapi::set_layer_read_hook(fn(id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+    if id != snap.layer_id() || max_len < 8 {
+      return 0
+    }
+    out[0] = 64.to_byte(); out[1] = 128.to_byte(); out[2] = 32.to_byte(); out[3] = 128.to_byte()
+    out[4] = 99.to_byte(); out[5] = 88.to_byte(); out[6] = 77.to_byte(); out[7] = 0.to_byte()
+    8
+  })
+  let sync_fallback_ok = [false]
+  snap.encode_png_async(fn(res) {
+    match res {
+      Some(png) => sync_fallback_ok[0] = png.length() > 33 && png[49].to_int() >= 127 && png[53].to_int() == 0
+      Option::None => ()
+    }
+  })
+  snap_check(sync_fallback_ok[0], "encode_png_async must fall back cleanly to sync read_rgba")
+
+  // 2) Async hook: success, failure (-1), cancel on release(), and GPU reset cancellation
+  let next_req = [100]
+  let cancelled : Array[Int] = []
+  hostapi::set_layer_read_async_hooks(
+    fn(_lid : Int) -> Int {
+      next_req[0] = next_req[0] + 1
+      next_req[0]
+    },
+    fn(req_id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+      if req_id == 101 && max_len >= 8 {
+        out[0] = 64.to_byte(); out[1] = 128.to_byte(); out[2] = 32.to_byte(); out[3] = 128.to_byte()
+        out[4] = 0.to_byte(); out[5] = 0.to_byte(); out[6] = 0.to_byte(); out[7] = 0.to_byte()
+        return 8
+      }
+      if req_id == 105 && max_len >= 16 {
+        let mut i = 0
+        while i < 16 {
+          out[i] = (i + 1).to_byte()
+          i += 1
+        }
+        return 16
+      }
+      0
+    },
+    fn(req_id : Int) -> Unit { cancelled.push(req_id) },
+  )
+
+  // Async success (req 101)
+  let async_png_calls = [0]
+  let async_png_ok = [false]
+  snap.encode_png_async(fn(res) {
+    async_png_calls[0] = async_png_calls[0] + 1
+    match res {
+      Some(png) => async_png_ok[0] = png.length() > 33 && png[49].to_int() >= 127 && png[50].to_int() == 255
+      Option::None => ()
+    }
+  })
+  snap_check(async_png_calls[0] == 0, "async callback must wait for outside_layer_read")
+  on_outside(hostapi::outside_layer_read, 101, 8)
+  on_outside(hostapi::outside_layer_read, 101, 8) // duplicate event must be ignored
+  snap_check(async_png_calls[0] == 1 && async_png_ok[0], "async encode_png_async delivers once with valid PNG")
+
+  // Async failure state = -1 (req 102)
+  let fail_calls = [0]
+  let fail_none = [false]
+  snap.read_rgba_async(fn(res) {
+    fail_calls[0] = fail_calls[0] + 1
+    fail_none[0] = res is Option::None
+  })
+  on_outside(hostapi::outside_layer_read, 102, -1)
+  snap_check(fail_calls[0] == 1 && fail_none[0], "state=-1 resolves callback with None")
+
+  // Async cancel on GPU reset (req 103)
+  let reset_calls = [0]
+  let reset_none = [false]
+  snap.read_rgba_async(fn(res) {
+    reset_calls[0] = reset_calls[0] + 1
+    reset_none[0] = res is Option::None
+  })
+  on_outside(outside_gpu_reset, 0, 0)
+  snap_check(reset_calls[0] == 1 && reset_none[0] && cancelled.length() == 1 && cancelled[0] == 103, "gpu reset cancels pending async read")
+
+  // Async cancel on release() (req 104)
+  let rel_calls = [0]
+  let rel_none = [false]
+  snap.read_rgba_async(fn(res) {
+    rel_calls[0] = rel_calls[0] + 1
+    rel_none[0] = res is Option::None
+  })
+  snap.release()
+  on_outside(hostapi::outside_layer_read, 104, 8) // late completion after release must be ignored
+  snap_check(rel_calls[0] == 1 && rel_none[0] && cancelled.length() == 2 && cancelled[1] == 104, "release cancels pending async read exactly once")
+
+  // ShaderTarget::read_rgba_async / encode_png_async (req 105) + cancel on destroy() (req 106)
+  let target = ShaderTarget::new(2, 2)
+  let st_ok = [false]
+  target.read_rgba_async(fn(res) {
+    match res {
+      Some((w, h, px)) => st_ok[0] = w == 2 && h == 2 && px[0].to_int() == 1 && px[15].to_int() == 16
+      Option::None => ()
+    }
+  })
+  on_outside(hostapi::outside_layer_read, 105, 16)
+  snap_check(st_ok[0], "ShaderTarget::read_rgba_async delivers raw RGBA bytes")
+
+  let st_cancel = [0]
+  target.encode_png_async(fn(res) {
+    if res is Option::None { st_cancel[0] = st_cancel[0] + 1 }
+  })
+  target.destroy()
+  snap_check(st_cancel[0] == 1 && cancelled.length() == 3 && cancelled[2] == 106, "ShaderTarget::destroy cancels pending async read")
+
+  // P2-1: Re-entrant destroy callback must see target as dead and never start a second host request.
+  let t2 = ShaderTarget::new(2, 2)
+  let reqs_before = next_req[0]
+  let saw_alive = [true]
+  let reentrant_none = [false]
+  t2.read_rgba_async(fn(_res) {
+    saw_alive[0] = t2.is_alive()
+    t2.read_rgba_async(fn(r2) { reentrant_none[0] = r2 is Option::None })
+  })
+  t2.destroy()
+  snap_check(!saw_alive[0], "destroy cancel callback must observe target.is_alive() == false")
+  snap_check(reentrant_none[0], "re-entrant read_rgba_async inside destroy callback must resolve None")
+  snap_check(next_req[0] == reqs_before + 1, "re-entrant read inside destroy must not start a second host request")
+
+  // P2-2: Size mismatch releases host buffer via cancel; rendered_w/h prevents equal-area transpose misread.
+  let t3 = ShaderTarget::new(2, 2)
+  t3.resize(4, 4)
+  let mismatch_none = [false]
+  let cancel_before = cancelled.length()
+  t3.read_rgba_async(fn(res) { mismatch_none[0] = res is Option::None })
+  let mismatch_req = next_req[0]
+  on_outside(hostapi::outside_layer_read, mismatch_req, 16) // 2x2 bytes vs expected 4x4 (64 bytes)
+  snap_check(mismatch_none[0], "size mismatch must resolve None")
+  snap_check(cancelled.length() == cancel_before + 1 && cancelled[cancel_before] == mismatch_req, "size mismatch must cancel host buffer to prevent leak")
+  t3.destroy()
+
+  let t4 = ShaderTarget::new(2, 4)
+  hostapi::set_mesh_hook(fn(_id, _w, _h, _clr, _v, _nv, _idx, _ni, _cmds, _nc) { true })
+  let empty_f : FixedArray[Float] = FixedArray::make(0, 0.0)
+  let empty_i : FixedArray[Int] = FixedArray::make(0, 0)
+  snap_check(t4.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "mesh_draw_batch records rendered_w/h")
+  hostapi::reset_mesh_hook()
+  t4.resize(4, 2) // equal area (32 bytes) but not yet re-rendered
+  hostapi::set_layer_read_async_hooks(
+    fn(_lid : Int) -> Int {
+      next_req[0] = next_req[0] + 1
+      next_req[0]
+    },
+    fn(_req_id : Int, _out : FixedArray[Byte], max_len : Int) -> Int { max_len },
+    fn(req_id : Int) -> Unit { cancelled.push(req_id) },
+  )
+  let got_dims = [(0, 0)]
+  t4.read_rgba_async(fn(res) {
+    match res {
+      Some((w, h, _)) => got_dims[0] = (w, h)
+      Option::None => ()
+    }
+  })
+  on_outside(hostapi::outside_layer_read, next_req[0], 32)
+  snap_check(got_dims[0] == (2, 4), "equal-area resize without re-render must report rendered (2,4), not (4,2)")
+  t4.destroy()
+
+  t.dispose()
+}
+
+test "ui: GpuPass retries compilation after gpu_surface_reset clears failed_epoch" {
+  let root_box : Array[Option[view::View]] = [Option::None]
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root_box[0] = Some(root)
+    },
+    w=64.0,
+    h=64.0,
+    scale=1.0,
+  )
+  let root = match root_box[0] { Some(v) => v; Option::None => abort("root missing") }
+  let allow_compile = [false]
+  let compile_calls = [0]
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _glsl : String, _msl : String, _hlsl : String) -> Bool {
+      compile_calls[0] = compile_calls[0] + 1
+      allow_compile[0]
+    },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _tid : Int, _w : Int, _h : Int, _u : FixedArray[Double], _nu : Int, _tx : FixedArray[Int], _nt : Int, _fl : Int) -> Bool { true },
+  )
+  let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")
+  // First attempt fails -> latched for the current epoch (second call in same epoch does not retry).
+  snap_check(pass.get(root) is Option::None, "first compile failure must return None")
+  snap_check(pass.get(root) is Option::None, "second get in same epoch must stay latched")
+  snap_check(compile_calls[0] == 1, "failed_epoch latch must prevent repeated compile in same epoch")
+  // GPU reset (outside kind 22) advances epoch -> next get retries and succeeds.
+  allow_compile[0] = true
+  on_outside(22, 0, 0)
+  snap_check(pass.get(root) is Some(_), "GpuPass::get must retry and succeed after GPU reset")
+  snap_check(compile_calls[0] == 2, "compile hook must be called once more after GPU reset")
+  hostapi::reset_shader_hooks()
+  t.dispose()
+}
+
+test "ui: outside_gpu_reset id=1 preserves same-stack WebGL2 async readback while id=0 cancels all" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(10, 20, 30, 255)))
+    },
+    w=8.0,
+    h=8.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  let next_req = [100]
+  let cancelled : Array[Int] = []
+  hostapi::set_layer_read_async_hooks(
+    fn(_lid : Int) -> Int {
+      next_req[0] = next_req[0] + 1
+      next_req[0]
+    },
+    fn(_req_id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+      if max_len < 16 { return 0 }
+      out[0] = 0.to_byte(); out[1] = 255.to_byte(); out[2] = 0.to_byte(); out[3] = 255.to_byte()
+      16
+    },
+    fn(req_id : Int) -> Unit { cancelled.push(req_id) },
+  )
+  let target = ShaderTarget::new(2, 2)
+  let req1_res : Array[Int] = [0]
+  let req2_res : Array[Int] = [0]
+  // req1 started before fallback, req2 started on the same stack after fallback
+  target.read_rgba_async(fn(res) { req1_res[0] = match res { Some(_) => 1; Option::None => -1 } })
+  let req1 = next_req[0]
+  target.read_rgba_async(fn(res) { req2_res[0] = match res { Some((_, _, px)) => if px[1].to_int() == 255 { 1 } else { -2 }; Option::None => -1 } })
+  let req2 = next_req[0]
+  let epoch_before = gpu_surface_epoch()
+  // Host cancels req1 individually, then delivers deferred fallback reset (id=1), then req2 completes.
+  on_outside(hostapi::outside_layer_read, req1, -1)
+  on_outside(22, 1, 0)
+  snap_check(gpu_surface_epoch() == epoch_before + 1, "outside_gpu_reset id=1 must advance gpu_surface_epoch")
+  snap_check(req1_res[0] == -1, "pre-fallback req1 must resolve None")
+  snap_check(req2_res[0] == 0, "outside_gpu_reset id=1 must NOT cancel newly created req2")
+  on_outside(hostapi::outside_layer_read, req2, 16)
+  snap_check(req2_res[0] == 1, "same-stack req2 must complete with Some bytes")
+
+  // Genuine context lost (id=0) still cancels all in-flight waiters.
+  let req3_res : Array[Int] = [0]
+  target.read_rgba_async(fn(res) { req3_res[0] = match res { Some(_) => 1; Option::None => -1 } })
+  on_outside(22, 0, 0)
+  snap_check(req3_res[0] == -1, "outside_gpu_reset id=0 must cancel all pending waiters")
+  target.destroy()
+  t.dispose()
+}
+
+test "ui: async layer readback preserves originating popup window context and cancels on popup close" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(10, 20, 30, 255)))
+    },
+    w=64.0,
+    h=64.0,
+    scale=1.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+    }
+  })
+  t.draw()
+  let w1 = window_open_here("popup-export")
+  snap_check(w1 > 0, "secondary popup window opened")
+  t.draw()
+  let next_req = [200]
+  let cancelled : Array[Int] = []
+  hostapi::set_layer_read_async_hooks(
+    fn(_lid : Int) -> Int {
+      next_req[0] = next_req[0] + 1
+      next_req[0]
+    },
+    fn(_req_id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+      if max_len < 16 { return 0 }
+      out[0] = 42.to_byte(); out[3] = 255.to_byte()
+      16
+    },
+    fn(req_id : Int) -> Unit { cancelled.push(req_id) },
+  )
+  let target0 = ShaderTarget::new(2, 2)
+  let seen_wid_w0 = [-1]
+  let seen_wid_w1 = [-1]
+  let got_w0 = [false]
+  let got_w1 = [false]
+  target0.read_rgba_async(fn(res) {
+    seen_wid_w0[0] = current_window_id()
+    got_w0[0] = res is Some(_)
+  })
+  let req_w0 = next_req[0]
+  as_window(w1, fn() {
+    target0.read_rgba_async(fn(res) {
+      seen_wid_w1[0] = current_window_id()
+      got_w1[0] = res is Some(_)
+    })
+  })
+  let req_w1 = next_req[0]
+  snap_check(current_window_id() == 0, "primary window restored before completions")
+  // Complete popup readback while current window is 0 -> callback must execute in w1 and restore 0.
+  on_outside(hostapi::outside_layer_read, req_w1, 16)
+  snap_check(got_w1[0] && seen_wid_w1[0] == w1, "popup async export callback must run in originating popup wid")
+  snap_check(current_window_id() == 0, "primary window restored after popup callback")
+  on_outside(hostapi::outside_layer_read, req_w0, 16)
+  snap_check(got_w0[0] && seen_wid_w0[0] == 0, "primary async export callback must run in wid=0")
+
+  // Per-layer destroy() and global GPU reset (id=0) from wid=0 must dispatch popup waiter's None in w1 and restore 0.
+  let target_destroy = ShaderTarget::new(2, 2)
+  let destroy_seen_wid = [-1]
+  let destroy_none = [false]
+  as_window(w1, fn() {
+    target_destroy.read_rgba_async(fn(res) {
+      destroy_seen_wid[0] = current_window_id()
+      destroy_none[0] = res is Option::None
+    })
+  })
+  snap_check(current_window_id() == 0, "primary window restored before destroy")
+  target_destroy.destroy()
+  snap_check(destroy_none[0] && destroy_seen_wid[0] == w1, "target.destroy() from wid=0 must run popup callback in w1")
+  snap_check(current_window_id() == 0, "primary window restored after target.destroy() popup callback")
+
+  let reset_seen_wid = [-1]
+  let reset_none = [false]
+  as_window(w1, fn() {
+    target0.read_rgba_async(fn(res) {
+      reset_seen_wid[0] = current_window_id()
+      reset_none[0] = res is Option::None
+    })
+  })
+  on_outside(22, 0, 0)
+  snap_check(reset_none[0] && reset_seen_wid[0] == w1, "on_outside(22, 0, 0) from wid=0 must run popup callback in w1")
+  snap_check(current_window_id() == 0, "primary window restored after GPU reset popup callback")
+
+  // Closing popup cancels its in-flight readback once with None; reusing the same wid must not misdeliver stale callback.
+  let close_calls = [0]
+  let close_none = [false]
+  let close_seen_wid = [-1]
+  as_window(w1, fn() {
+    target0.read_rgba_async(fn(res) {
+      close_calls[0] = close_calls[0] + 1
+      close_none[0] = res is Option::None
+      close_seen_wid[0] = current_window_id()
+    })
+  })
+  let req_close = next_req[0]
+  window_closed_heard(w1)
+  snap_check(close_calls[0] == 1 && close_none[0] && close_seen_wid[0] == 0, "closing popup resolves None once without entering closed popup")
+  snap_check(cancelled.contains(req_close), "closing popup must cancel host readback request")
+  // Even if a stale waiter with an old win_gen arrives after a new popup reuses wid=w1, it resolves None without entering w1.
+  let w1_reused = window_open_here("popup-reused")
+  let stale_calls = [0]
+  let stale_none = [false]
+  let stale_seen_wid = [-1]
+  layer_read_waiters.set(9999, (target0.layer_id(), 2, 2, w1_reused, snapshot_win_gen(w1_reused) - 1, fn(res) {
+    stale_calls[0] = stale_calls[0] + 1
+    stale_none[0] = res is Option::None
+    stale_seen_wid[0] = current_window_id()
+  }))
+  on_outside(hostapi::outside_layer_read, 9999, 16)
+  snap_check(stale_calls[0] == 1 && stale_none[0] && stale_seen_wid[0] == 0, "stale win_gen waiter must resolve None once and never enter reused popup")
+  snap_check(cancelled.contains(9999), "stale win_gen waiter must cancel host readback buffer")
+  on_outside(hostapi::outside_layer_read, req_close, 16)
+  snap_check(close_calls[0] == 1, "late completion after popup close must be ignored")
+  window_closed_heard(w1_reused)
+  target0.destroy()
+  t.dispose()
+}

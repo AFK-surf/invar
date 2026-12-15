@@ -1306,7 +1306,14 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     midi_on_outside(id, state)
     return
   }
+  if kind == hostapi::outside_layer_read {
+    snapshot_on_layer_read(id, state)
+    return
+  }
   if kind == outside_gpu_reset {
+    if id == 0 {
+      snapshot_cancel_all_layer_reads()
+    }
     gpu_surface_reset()
     return
   }
