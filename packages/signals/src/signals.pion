@@ -12,14 +12,23 @@ pub fn never_same[T](_a : T, _b : T) -> Bool {
   false
 }
 
+// `SignalState::meta`: the node id in the low 32 bits (sign-safe for `-1`, no node), then holds and broadcast.
+let signal_holds : Int64 = 0x100000000L
+let signal_broadcast : Int64 = 0x200000000L
+
+/// A signal's own state: 5 fields (64 B slab).
 struct SignalState[T] {
   mut current : T
   mut pending : T
   same : (T, T) -> Bool
-  mut node_id : Int
-  mut holds : Bool
-  mut broadcast : Bool
-  mut on_unwatched_cb : Option[() -> Unit]
+  mut meta : Int64
+  // (`no_node_cb` where none)
+  mut on_unwatched_cb : () -> Unit
+}
+
+/// Set or clear `bit` of a `SignalState::meta` (a plain `Int64` helper: no method per `T` of `SignalState[T]`).
+fn signal_meta_set_flag(meta : Int64, bit : Int64, v : Bool) -> Int64 {
+  if v { meta | bit } else { meta & bit_not64(bit) }
 }
 
 pub struct Signal[T] {
@@ -287,12 +296,12 @@ fn computed_extra_reading(node_id : Int) -> Bool {
 }
 
 fn update_node(node_id : Int) -> Bool {
-  match g.nodes[node_id].update_fn {
-    Some(u) => u(node_id)
-    None => {
-      g.nodes[node_id].set_flags(flag_mutable)
-      true
-    }
+  let u = g.nodes[node_id].update_fn
+  if physical_equal(u, no_update_fn) {
+    g.nodes[node_id].set_flags(flag_mutable)
+    true
+  } else {
+    u(node_id)
   }
 }
 
@@ -301,11 +310,8 @@ fn invoke_marked_if_alive(node_id : Int, node_gen : Int) -> Unit {
     let slot = g.nodes[node_id]
     if slot.alive() && slot.gen() == node_gen && slot.watch_id() >= 0 && slot.watch_id() < g.watches.length() {
       let w = g.watches[slot.watch_id()]
-      if !w.gone() && !w.resting() {
-        match w.marked {
-          Some(f) => f()
-          None => ()
-        }
+      if !w.gone() && !w.resting() && w.has_marked() {
+        (w.marked)()
       }
     }
   }
@@ -374,20 +380,15 @@ fn notify_node(first : Int) -> Unit {
     if slot.kind() == kind_watch && slot.watch_id() >= 0 {
       let w = g.watches[slot.watch_id()]
       w.marked_by = g.setting
-      if !w.resting() {
-        match w.marked {
-          Some(_) => {
-            if g.marked_count == 0 {
-              g.marked_first_id = eff
-              g.marked_first_gen = slot.gen()
-            } else {
-              g.marked_ids.push(eff)
-              g.marked_gens.push(slot.gen())
-            }
-            g.marked_count += 1
-          }
-          None => ()
+      if !w.resting() && w.has_marked() {
+        if g.marked_count == 0 {
+          g.marked_first_id = eff
+          g.marked_first_gen = slot.gen()
+        } else {
+          g.marked_ids.push(eff)
+          g.marked_gens.push(slot.gen())
         }
+        g.marked_count += 1
       }
     }
     slot.clear_flags(flag_watching)
@@ -429,12 +430,12 @@ fn unwatched_node(node_id : Int) -> Unit {
       release_node_slot(node_id, gen)
     }
   } else if slot.kind() == kind_signal {
-    match slot.cleanup {
-      Some(f) => untracked(f)
-      None => ()
+    let f = slot.cleanup
+    if !physical_equal(f, no_node_cb) {
+      untracked(f)
     }
     release_node_slot(node_id, gen)
-  } else if slot.kind() == kind_effect || (slot.kind() == kind_scope && slot.cleanup.is_some()) {
+  } else if slot.kind() == kind_effect || (slot.kind() == kind_scope && !physical_equal(slot.cleanup, no_node_cb)) {
     // (a scope carrying a cleanup is one `on_cleanup` or an owned computed hung on its owner: run as it goes)
     effect_oper(node_id)
   } else {
@@ -460,10 +461,9 @@ fn finish_computed_read(node_id : Int) -> Unit {
   }
   if disposed_during_read {
     let cb = slot.on_dispose
-    slot.on_dispose = None
-    match cb {
-      Some(f) => f()
-      None => ()
+    slot.on_dispose = no_node_cb
+    if !physical_equal(cb, no_node_cb) {
+      cb()
     }
   }
   if (disposed_during_read || unwatched_during_read) && g.nodes[node_id].alive() && g.nodes[node_id].gen() == gen {
@@ -561,7 +561,7 @@ pub fn set_owner(owner : Option[ReactiveNode]) -> Option[ReactiveNode] {
 
 /// Create an unattached scope node without allocating wrapper closures.
 pub fn scope_new() -> ReactiveNode {
-  let id = alloc_node(flag_mutable, kind_scope, None, -1, None)
+  let id = alloc_node(flag_mutable, kind_scope, -1, no_update_fn)
   node_handle(id)
 }
 
@@ -672,8 +672,8 @@ fn owner_unblock(was : Bool) -> Unit {
 /// Hang `f` on `owner` as a child: run (untracked) when the owner is stopped or, an effect, runs again, in reverse
 /// order with its other children (child effects, scopes, watches, other cleanups).
 fn hang_cleanup(owner : Int, f : () -> Unit) -> Unit {
-  let id = alloc_node(flag_none, kind_scope, None, -1, None)
-  g.nodes[id].cleanup = Some(f)
+  let id = alloc_node(flag_none, kind_scope, -1, no_update_fn)
+  g.nodes[id].cleanup = f
   link_nodes(id, owner, 0)
   g.nodes[owner].add_flags(flag_has_child_effect)
 }
@@ -795,22 +795,26 @@ pub fn signal_ref[T](initial : T) -> Signal[T] {
 }
 
 fn ensure_signal_slot[T](state : SignalState[T]) -> Int {
-  if state.node_id >= 0 {
-    return state.node_id
+  // (its node id, the low 32 bits of `meta`)
+  let nid = state.meta.to_int()
+  if nid >= 0 {
+    return nid
   }
+  // (one closure: `upd(id)` brings it up to date, `upd(-1 - id)` forgets its node as `release_node_slot` lets it go)
   let upd : (Int) -> Bool = fn(nid : Int) -> Bool {
+    if nid < 0 {
+      state.current = state.pending
+      state.meta = pack_set_lo(state.meta, -1)
+      return false
+    }
     update_signal(nid, state)
   }
-  let id = alloc_node(flag_mutable, kind_signal, None, -1, Some(upd))
+  let id = alloc_node(flag_mutable, kind_signal, -1, upd)
   let slot = g.nodes[id]
   slot.cleanup = state.on_unwatched_cb
-  slot.set_holds(state.holds)
-  slot.set_broadcast(state.broadcast)
-  slot.on_free = Some(fn() -> Unit {
-    state.current = state.pending
-    state.node_id = -1
-  })
-  state.node_id = id
+  slot.set_holds((state.meta & signal_holds) != 0L)
+  slot.set_broadcast((state.meta & signal_broadcast) != 0L)
+  state.meta = pack_set_lo(state.meta, id)
   id
 }
 
@@ -819,10 +823,8 @@ pub fn signal_by[T](initial : T, same~ : (T, T) -> Bool) -> Signal[T] {
     current: initial,
     pending: initial,
     same,
-    node_id: -1,
-    holds: false,
-    broadcast: false,
-    on_unwatched_cb: None,
+    meta: 0xFFFFFFFFL,
+    on_unwatched_cb: no_node_cb,
   }
   Signal::{ state }
 }
@@ -835,7 +837,7 @@ pub fn broadcast_signal[T : Eq](initial : T, same? : (T, T) -> Bool) -> Signal[T
     None => fn(a : T, b : T) -> Bool { same_value(a, b) }
   }
   let s = signal_by(initial, same=cmp)
-  s.state.broadcast = true
+  s.state.meta = signal_meta_set_flag(s.state.meta, signal_broadcast, true)
   s
 }
 
@@ -882,23 +884,25 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
       None => flag_none
     }
   }
+  // (one closure: `upd(id)` brings it up to date, `upd(-1 - id)` forgets its node as `release_node_slot` lets it go)
   let upd : (Int) -> Bool = fn(nid : Int) -> Bool {
+    if nid < 0 {
+      let s = g.nodes[-1 - nid]
+      if state.retired {
+        state.cached_clean = false
+        state.ctx_enter = ctx_no_enter
+      } else {
+        state.cached_clean = s.deps() < 0 && (s.flags() & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
+      }
+      state.node_id = -1
+      return false
+    }
     update_computed(nid, state)
   }
-  let id = alloc_node(init_flags, kind_computed, None, -1, Some(upd))
+  let id = alloc_node(init_flags, kind_computed, -1, upd)
   let slot = g.nodes[id]
   slot.set_holds(state.holds)
   slot.set_broadcast(state.broadcast)
-  slot.on_free = Some(fn() -> Unit {
-    let s = g.nodes[id]
-    if state.retired {
-      state.cached_clean = false
-      state.ctx_enter = ctx_no_enter
-    } else {
-      state.cached_clean = s.deps() < 0 && (s.flags() & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
-    }
-    state.node_id = -1
-  })
   state.node_id = id
   id
 }
@@ -1068,51 +1072,50 @@ pub fn held_while_read(start : () -> Unit, loc~ : String = "") -> Computed[Unit]
 }
 
 pub fn effect(f : () -> Unit, loc~ : String = "") -> () -> Unit {
-  effect_of(fn() -> Option[() -> Unit] { f(); None }, loc)
+  effect_of(fn() -> () -> Unit { f(); no_node_cb }, loc)
 }
 
 pub fn effect_at(f : () -> Unit, loc : String) -> () -> Unit {
-  effect_of(fn() -> Option[() -> Unit] { f(); None }, loc)
+  effect_of(fn() -> () -> Unit { f(); no_node_cb }, loc)
 }
 
 pub fn effect_cleanup(f : () -> () -> Unit, loc~ : String = "") -> () -> Unit {
-  effect_of(fn() -> Option[() -> Unit] { Some(f()) }, loc)
+  effect_of(f, loc)
 }
 
-fn wrap_effect_cleanup(
-  cb : Option[() -> Unit],
-  ctx_enter : () -> (() -> Unit),
-) -> Option[() -> Unit] {
-  match cb {
-    Some(cleanup) =>
-    if physical_equal(ctx_enter, ctx_no_enter) {
-      cb
-    } else {
-      Some(fn() -> Unit {
-        let leave = ctx_enter()
-        cleanup()
-        leave()
-      })
+fn wrap_effect_cleanup(cb : () -> Unit, ctx_enter : () -> (() -> Unit)) -> () -> Unit {
+  if physical_equal(cb, no_node_cb) || physical_equal(ctx_enter, ctx_no_enter) {
+    cb
+  } else {
+    fn() -> Unit {
+      let leave = ctx_enter()
+      cb()
+      leave()
     }
-    None => cb
   }
 }
 
-fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
+/// `f` runs the effect and gives back its cleanup (`no_node_cb` where none): run at once here, then again by its
+/// `update_fn` (`run_effect`), inside the reactive context it was made in.
+fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
   let ctx_enter = capture_reactive_enter()
-  let wrapped_f = if physical_equal(ctx_enter, ctx_no_enter) {
-    f
+  let run_again : (Int) -> Bool = if physical_equal(ctx_enter, ctx_no_enter) {
+    fn(eid : Int) -> Bool {
+      g.nodes[eid].cleanup = f()
+      false
+    }
   } else {
-    fn() -> Option[() -> Unit] {
+    fn(eid : Int) -> Bool {
       let leave = ctx_enter()
       let res = wrap_effect_cleanup(f(), ctx_enter)
       if !physical_equal(leave, reactive_context_noop_leave) {
         leave()
       }
-      res
+      g.nodes[eid].cleanup = res
+      false
     }
   }
-  let e = alloc_node(flag_watching | flag_recursed_check, kind_effect, Some(wrapped_f), -1, None)
+  let e = alloc_node(flag_watching | flag_recursed_check, kind_effect, -1, run_again)
   let gen = g.nodes[e].gen()
   if g.computing > g.held_at {
     match effect_in_computed.v {
@@ -1185,7 +1188,7 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
 }
 
 pub fn effect_scope(f : () -> Unit) -> () -> Unit {
-  let e = alloc_node(flag_mutable, kind_scope, None, -1, None)
+  let e = alloc_node(flag_mutable, kind_scope, -1, no_update_fn)
   let gen = g.nodes[e].gen()
   let parent = owner_now()
   let prev_sub = g.active_sub
@@ -1229,7 +1232,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
 }
 
 pub fn trigger(f : () -> Unit) -> Unit {
-  let sub = alloc_node(flag_watching | flag_recursed_check, kind_trigger, None, -1, None)
+  let sub = alloc_node(flag_watching | flag_recursed_check, kind_trigger, -1, no_update_fn)
   let prev_sub = g.active_sub
   g.active_sub = sub
   g.batch_depth += 1
@@ -1478,7 +1481,7 @@ fn run_effect(e : Int) -> Unit {
         return
       }
     }
-    if g.nodes[e].cleanup.is_some() {
+    if !physical_equal(g.nodes[e].cleanup, no_node_cb) {
       run_cleanup(e)
       if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || g.nodes[e].flags() == 0 {
         return
@@ -1505,9 +1508,11 @@ fn run_effect(e : Int) -> Unit {
     g.run_depth += 1
     if g.nodes[e].kind() == kind_effect {
       g.effects_count += 1
-      match g.nodes[e].effect_fn {
-        Some(f) => { g.nodes[e].cleanup = f() }
-        None => halt::saying("an effect without its fn", loc="signals.pion")
+      let run_again = g.nodes[e].update_fn
+      if physical_equal(run_again, no_update_fn) {
+        halt::saying("an effect without its fn", loc="signals.pion")
+      } else {
+        run_again(e) |> ignore
       }
     }
     g.run_depth -= 1
@@ -1955,15 +1960,13 @@ fn signal_propagate_subs(node_id : Int) -> Unit {
 pub fn Signal::get[T](self : Signal[T]) -> T {
   let state = self.state
   let has_sub = has_live_active_sub()
-  if !has_sub && state.node_id < 0 {
+  // (`state.meta.to_int()`: its node id, the low 32 bits of `meta`)
+  let own = state.meta.to_int()
+  if !has_sub && own < 0 {
     signal_report_untracked_unallocated()
     return state.current
   }
-  let node_id = if has_sub {
-    ensure_signal_slot(state)
-  } else {
-    state.node_id
-  }
+  let node_id = if has_sub { ensure_signal_slot(state) } else { own }
   if (g.nodes[node_id].flags() & flag_dirty) != 0 && update_signal(node_id, state) {
     signal_propagate_subs(node_id)
   }
@@ -1978,8 +1981,8 @@ pub fn Computed::made_at[T](self : Computed[T]) -> String {
 /// Mark this signal as an intentional subtree/theme broadcast source whose downstream notifications
 /// are exempt from `fanout_limit` checks (unrelated non-broadcast subscribers of other signals remain checked).
 pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
-  self.state.broadcast = on
-  let id = self.state.node_id
+  self.state.meta = signal_meta_set_flag(self.state.meta, signal_broadcast, on)
+  let id = self.state.meta.to_int()
   if id >= 0 && g.nodes[id].alive() {
     g.nodes[id].set_broadcast(on)
   }
@@ -2021,7 +2024,8 @@ fn signal_set_same_cause(node_id : Int) -> Unit {
 pub fn Signal::set_at[T](self : Signal[T], value : T, loc : String) -> Unit {
   let state = self.state
   let changed = !(state.same)(state.pending, value)
-  let node_id = state.node_id
+  // (its node id, the low 32 bits of `meta`)
+  let node_id = state.meta.to_int()
   if node_id < 0 {
     state.pending = value
     state.current = value
@@ -2093,34 +2097,28 @@ fn track(dep : Int) -> Unit {
 
 fn run_cleanup(e : Int) -> Unit {
   let cb = g.nodes[e].cleanup
-  g.nodes[e].cleanup = None
-  match cb {
-    Some(cleanup) => {
-      let prev_sub = g.active_sub
-      g.active_sub = -1
-      let was_blocked = owner_block()
-      cleanup()
-      owner_unblock(was_blocked)
-      g.active_sub = prev_sub
-    }
-    None => ()
+  g.nodes[e].cleanup = no_node_cb
+  if !physical_equal(cb, no_node_cb) {
+    let prev_sub = g.active_sub
+    g.active_sub = -1
+    let was_blocked = owner_block()
+    cb()
+    owner_unblock(was_blocked)
+    g.active_sub = prev_sub
   }
 }
 
 fn effect_oper(e : Int) -> Unit {
   let cb = g.nodes[e].cleanup
-  g.nodes[e].cleanup = None
+  g.nodes[e].cleanup = no_node_cb
   // (what its children's cleanups and its own make is hung on no outer owner)
   let was_blocked = owner_block()
   effect_scope_oper(e)
-  match cb {
-    Some(cleanup) => {
-      let prev_sub = g.active_sub
-      g.active_sub = -1
-      cleanup()
-      g.active_sub = prev_sub
-    }
-    None => ()
+  if !physical_equal(cb, no_node_cb) {
+    let prev_sub = g.active_sub
+    g.active_sub = -1
+    cb()
+    g.active_sub = prev_sub
   }
   owner_unblock(was_blocked)
 }
@@ -2140,8 +2138,9 @@ fn effect_scope_oper(e : Int) -> Unit {
     o.set_resting(false)
     o.marked_by = ""
     o.set_by = no_watch_set_by
-    o.changed = None
-    o.marked = None
+    o.changed = no_node_cb
+    o.marked = no_node_cb
+    o.gen_flags = o.gen_flags & bit_not64(watch_has_marked)
     o.ctx_enter = ctx_no_enter
     if !defer_free {
       g.nodes[e].set_watch_id(-1)
@@ -2224,13 +2223,13 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
   }
   if (g.nodes[node_id].flags() & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
     g.nodes[node_id].add_flags(flag_dispose_after_update)
-    g.nodes[node_id].on_dispose = Some(fn() -> Unit {
+    g.nodes[node_id].on_dispose = fn() -> Unit {
       self.state.cached_clean = false
       self.state.ctx_enter = ctx_no_enter
-    })
+    }
   } else {
     self.state.ctx_enter = ctx_no_enter
-    g.nodes[node_id].on_dispose = None
+    g.nodes[node_id].on_dispose = no_node_cb
     g.nodes[node_id].add_flags(flag_dirty)
     unwatched_node(node_id)
   }
@@ -2270,7 +2269,7 @@ fn computed_retire_node(node_id : Int) -> Unit {
 }
 
 pub fn Signal::watched[T](self : Signal[T]) -> Bool {
-  let node_id = self.state.node_id
+  let node_id = self.state.meta.to_int()
   node_id >= 0 && g.nodes[node_id].subs() >= 0
 }
 
@@ -2279,7 +2278,7 @@ pub fn Signal::read[T](self : Signal[T]) -> ReadSignal[T] {
 }
 
 pub fn Signal::watched_awake[T](self : Signal[T]) -> Bool {
-  let node_id = self.state.node_id
+  let node_id = self.state.meta.to_int()
   node_id >= 0 && has_awake_sub(node_id, [])
 }
 
@@ -2316,11 +2315,11 @@ fn has_awake_sub(node_id : Int, seen : Array[Int]) -> Bool {
 }
 
 pub fn Signal::on_unwatched[T](self : Signal[T], f : () -> Unit) -> Unit {
-  self.state.on_unwatched_cb = Some(f)
-  self.state.holds = true
-  let nid = self.state.node_id
+  self.state.on_unwatched_cb = f
+  self.state.meta = signal_meta_set_flag(self.state.meta, signal_holds, true)
+  let nid = self.state.meta.to_int()
   if nid >= 0 {
-    g.nodes[nid].cleanup = Some(f)
+    g.nodes[nid].cleanup = f
     holds_up(nid)
   }
 }
@@ -2465,9 +2464,9 @@ fn watch_told(o : WatchSlot) -> Unit {
   }
   if !o.stale() {
     o.set_stale(true)
-    match o.changed {
-      Some(f) => f()
-      None => ()
+    // (`changed` is `no_node_cb` once gone, and only then)
+    if !o.gone() {
+      (o.changed)()
     }
   }
 }
@@ -2479,8 +2478,8 @@ pub fn watch(changed : () -> Unit) -> Watch {
       let o = g.watches[id]
       // (stale, not gone, not resting)
       o.gen_flags = ((o.gen() + 1).to_int64() & 0xFFFFFFFFL) | watch_stale
-      o.changed = Some(changed)
-      o.marked = None
+      o.changed = changed
+      o.marked = no_node_cb
       o.marked_by = ""
       o.set_by = no_watch_set_by
       o.ctx_enter = ctx_enter
@@ -2490,8 +2489,8 @@ pub fn watch(changed : () -> Unit) -> Watch {
       let id = g.watches.length()
       g.watches.push(WatchSlot::{
         gen_flags: 1L | watch_stale,
-        changed: Some(changed),
-        marked: None,
+        changed,
+        marked: no_node_cb,
         marked_by: "",
         set_by: no_watch_set_by,
         ctx_enter,
@@ -2499,7 +2498,7 @@ pub fn watch(changed : () -> Unit) -> Watch {
       id
     }
   }
-  let node_id = alloc_node(flag_none, kind_watch, None, wid, None)
+  let node_id = alloc_node(flag_none, kind_watch, wid, no_update_fn)
   let node_gen = g.nodes[node_id].gen()
   let owner = current_owner_id()
   if owner >= 0 {
@@ -2736,7 +2735,9 @@ pub fn Watch::on_marked(self : Watch, f : () -> Unit) -> Unit {
   if !watch_alive(self) || g.watches[self.watch_id].gone() {
     return
   }
-  g.watches[self.watch_id].marked = Some(f)
+  let w = g.watches[self.watch_id]
+  w.marked = f
+  w.gen_flags = w.gen_flags | watch_has_marked
 }
 
 /// Like `rest`, but returns `None` without allocating when `owner` (and its nested scopes) contains
