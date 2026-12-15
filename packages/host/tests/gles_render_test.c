@@ -1609,15 +1609,56 @@ typedef struct {
   _Atomic int done;
   int rc;
   uint64_t elapsed_ns;
+  uint64_t start_ns, wake_ns;  // CLOCK_MONOTONIC as the wait began and as it returned
+  pthread_mutex_t mu;          // (with cv) start_ns is stamped before the checker's own clock starts
+  pthread_cond_t cv;
+  int started;
 } ahead_wait_probe;
 
 static void *ahead_wait_probe_run(void *arg) {
   ahead_wait_probe *p = (ahead_wait_probe *)arg;
-  uint64_t t0 = ahead_monotonic_ns();
+  pthread_mutex_lock(&p->mu);
+  p->start_ns = ahead_monotonic_ns();
+  p->started = 1;
+  pthread_cond_signal(&p->cv);
+  pthread_mutex_unlock(&p->mu);
   p->rc = gl_progs_ahead_wait_quiet(p->gen);
-  p->elapsed_ns = ahead_monotonic_ns() - t0;
+  p->wake_ns = ahead_monotonic_ns();
+  p->elapsed_ns = p->wake_ns - p->start_ns;
   __atomic_store_n(&p->done, 1, __ATOMIC_RELEASE);
   return NULL;
+}
+
+// Starts the waiter and returns once it has stamped start_ns: the checker's sleeps are counted from a wait already
+// begun, however late the thread was scheduled.
+static int ahead_probe_spawn(pthread_t *th, ahead_wait_probe *p) {
+  pthread_mutex_init(&p->mu, NULL);
+  pthread_cond_init(&p->cv, NULL);
+  p->started = 0;
+  if (pthread_create(th, NULL, ahead_wait_probe_run, p) != 0) {
+    pthread_cond_destroy(&p->cv);
+    pthread_mutex_destroy(&p->mu);
+    return -1;
+  }
+  pthread_mutex_lock(&p->mu);
+  while (!p->started) pthread_cond_wait(&p->cv, &p->mu);
+  pthread_mutex_unlock(&p->mu);
+  return 0;
+}
+
+static int ahead_probe_join(pthread_t th, ahead_wait_probe *p) {
+  int rc = pthread_join(th, NULL);
+  pthread_cond_destroy(&p->cv);
+  pthread_mutex_destroy(&p->mu);
+  return rc;
+}
+
+// (still waiting, or woke legitimately: `release_ns` is the earliest the gate may let it go) The checker's own
+// sleep can run long on a shared machine: a waiter seen done only after its release time is no early wake. `done`
+// is read before the clock, so a waiter seen done woke before `now`.
+static int ahead_probe_not_early(ahead_wait_probe *p, uint64_t release_ns) {
+  if (!__atomic_load_n(&p->done, __ATOMIC_ACQUIRE)) return 1;
+  return ahead_monotonic_ns() >= release_ns;
 }
 
 static void ahead_sleep_ms(int ms) {
@@ -1696,54 +1737,61 @@ static void progs_ahead_gate_test(void) {
   unsigned gen = ahead_gen;
   pthread_mutex_unlock(&ahead_mu);
   gl_progs_ahead_frame_begin();
-  ahead_wait_probe probe = {.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
+  // The wake is timed from frame_end, not from the wait's start: the 25 ms hold may oversleep on a shared machine,
+  // and only the release after frame_end tells the 4 ms idle yield from the 120 ms active-animation cooldown.
+  ahead_wait_probe probe = {.gen = gen, .done = 0, .rc = -1};
   pthread_t th;
-  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  CHECK(ahead_probe_spawn(&th, &probe) == 0);
   ahead_sleep_ms(25);
   CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
+  uint64_t end_ns = ahead_monotonic_ns();
   gl_progs_ahead_frame_end();
-  CHECK(pthread_join(th, NULL) == 0);
+  CHECK(ahead_probe_join(th, &probe) == 0);
   CHECK(probe.rc == 1);
-  CHECK(probe.elapsed_ns >= 25000000ull && probe.elapsed_ns < 100000000ull);
+  CHECK(probe.elapsed_ns >= 25000000ull);
+  CHECK(probe.wake_ns >= end_ns + MB_AHEAD_IDLE_YIELD_NS);
+  CHECK(probe.wake_ns - end_ns < 100000000ull);
 
   // 3b) Multithreaded: two frames <50 ms apart trigger 120 ms active-animation cooldown.
   ahead_reset();
   pthread_mutex_lock(&ahead_mu);
   gen = ahead_gen;
   pthread_mutex_unlock(&ahead_mu);
+  // The two frames end 8.33 ms apart by their own stamps (a slept 8 ms gap can run past 50 ms on a shared machine),
+  // and the release is timed from the second frame's end, not from when the waiter thread got to start.
+  uint64_t e1 = ahead_monotonic_ns(), e2 = e1 + 8333333ull;
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end();
-  ahead_sleep_ms(8);
+  gl_progs_ahead_frame_end_at(e1);
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end();
-  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
-  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  gl_progs_ahead_frame_end_at(e2);
+  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1};
+  CHECK(ahead_probe_spawn(&th, &probe) == 0);
   ahead_sleep_ms(40);
-  CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
-  CHECK(pthread_join(th, NULL) == 0);
+  CHECK(ahead_probe_not_early(&probe, e2 + MB_AHEAD_ANIM_COOLDOWN_NS));
+  CHECK(ahead_probe_join(th, &probe) == 0);
   CHECK(probe.rc == 1);
-  CHECK(probe.elapsed_ns >= 100000000ull);
+  CHECK(probe.wake_ns >= e2 + MB_AHEAD_ANIM_COOLDOWN_NS);
 
   // 3c) Multithreaded: gl_progs_ahead_fence() wakes active-cooldown waiter in <20 ms with rc == 0.
   ahead_reset();
   pthread_mutex_lock(&ahead_mu);
   gen = ahead_gen;
   pthread_mutex_unlock(&ahead_mu);
+  e1 = ahead_monotonic_ns();
+  e2 = e1 + 8333333ull;
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end();
-  ahead_sleep_ms(8);
+  gl_progs_ahead_frame_end_at(e1);
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end();
-  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
-  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  gl_progs_ahead_frame_end_at(e2);
+  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1};
+  CHECK(ahead_probe_spawn(&th, &probe) == 0);
   ahead_sleep_ms(5);
   CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
   uint64_t fence_t0 = ahead_monotonic_ns();
   gl_progs_ahead_fence();
-  CHECK(pthread_join(th, NULL) == 0);
-  uint64_t fence_wake_ns = ahead_monotonic_ns() - fence_t0;
+  CHECK(ahead_probe_join(th, &probe) == 0);
   CHECK(probe.rc == 0);
-  CHECK(fence_wake_ns < 20000000ull);
+  CHECK(probe.wake_ns < fence_t0 + 20000000ull);
 
   // 3d) Multithreaded: gl_progs_ahead_fence() wakes in-frame waiter in <20 ms with rc == 0, without clearing
   // ahead_in_frame; ahead_reset() clears ahead_in_frame.
@@ -1752,16 +1800,15 @@ static void progs_ahead_gate_test(void) {
   gen = ahead_gen;
   pthread_mutex_unlock(&ahead_mu);
   gl_progs_ahead_frame_begin();
-  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
-  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1};
+  CHECK(ahead_probe_spawn(&th, &probe) == 0);
   ahead_sleep_ms(5);
   CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
   fence_t0 = ahead_monotonic_ns();
   gl_progs_ahead_fence();
-  CHECK(pthread_join(th, NULL) == 0);
-  fence_wake_ns = ahead_monotonic_ns() - fence_t0;
+  CHECK(ahead_probe_join(th, &probe) == 0);
   CHECK(probe.rc == 0);
-  CHECK(fence_wake_ns < 20000000ull);
+  CHECK(probe.wake_ns < fence_t0 + 20000000ull);
   pthread_mutex_lock(&ahead_mu);
   CHECK(ahead_in_frame == 1);
   pthread_mutex_unlock(&ahead_mu);

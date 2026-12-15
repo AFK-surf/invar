@@ -2324,6 +2324,7 @@ jobs:
             mkdir -p target/android_java
             PIDS=()
             WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+            node scripts/test-web-shaders-retry.mjs & PIDS+=($!)
             node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             node scripts/test-host-ime.mjs & PIDS+=($!)
             node scripts/test-host-shape.mjs & PIDS+=($!)

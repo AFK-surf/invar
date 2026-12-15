@@ -3752,7 +3752,38 @@ async function runCheck() {
   for (const kind of [-1, 0, 6, 13, 20, 21]) addCompact(kind, false);
   for (const kind of [0, 2, 7, 11, 20]) addCompact(kind, true);
   const html = buildHtmlPage(programs);
+  const hostJsSrc = fs.readFileSync(HOST_JS_PATH, 'utf8');
 
+  // One overall budget across attempts; a second attempt only for a browser that never asked for the page or died
+  // before answering (headless Chromium's network service can crash at start and then never load the URL). A
+  // report, passing or failing, is never retried.
+  const timeoutMs = Number(process.env.WEB_SHADER_TIMEOUT_MS || 60000);
+  const startupMs = Number(process.env.WEB_SHADER_STARTUP_TIMEOUT_MS || 15000);
+  const maxAttempts = 2;
+  const deadline = performance.now() + timeoutMs;
+  for (let attempt = 1; ; attempt++) {
+    const remaining = deadline - performance.now();
+    try {
+      const report = await runCheckOnce({ chromeBin, html, hostJsSrc, timeoutMs: remaining, startupMs });
+      report.chromeBin = chromeBin;
+      report.browserAttempts = attempt;
+      return report;
+    } catch (err) {
+      const left = deadline - performance.now();
+      if (!err.browserRetryable || attempt >= maxAttempts || left <= 0) throw err;
+      console.error(`WebGL2 Shader Gate: browser attempt ${attempt} failed before answering, retrying (${Math.round(left / 1000)}s left): ${String(err.message).split('\n')[0]}`);
+    }
+  }
+}
+
+// (a browser that failed before any report: its start, a crash, or an exit; worth one more launch)
+function browserFault(message) {
+  const err = new Error(message);
+  err.browserRetryable = true;
+  return err;
+}
+
+async function runCheckOnce({ chromeBin, html, hostJsSrc, timeoutMs, startupMs }) {
   let resolveResult;
   let rejectResult;
   const resultPromise = new Promise((res, rej) => {
@@ -3760,9 +3791,10 @@ async function runCheck() {
     rejectResult = rej;
   });
 
-  const hostJsSrc = fs.readFileSync(HOST_JS_PATH, 'utf8');
+  let pageRequested = false;
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
+      pageRequested = true;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(html);
       return;
@@ -3811,27 +3843,41 @@ async function runCheck() {
   ];
 
   const stderrChunks = [];
+  const stderrTail = () => Buffer.concat(stderrChunks).toString('utf8').slice(-1000);
   const child = spawn(chromeBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  child.stderr.on('data', (d) => stderrChunks.push(d));
-  child.on('error', (err) => rejectResult(err));
+  let stderrText = '';
+  child.stderr.on('data', (d) => {
+    stderrChunks.push(d);
+    if (pageRequested) return;
+    stderrText = (stderrText + d.toString('utf8')).slice(-4096);
+    if (stderrText.includes('Network service crashed')) {
+      rejectResult(browserFault(`Browser network service crashed before loading the page.\nBrowser stderr:\n${stderrTail()}`));
+    }
+  });
+  child.on('error', (err) => rejectResult(browserFault(`Browser failed to start: ${err.message}`)));
   child.on('exit', (code, signal) => {
-    if (code !== null && code !== 0) {
-      rejectResult(new Error(`Browser exited early (code=${code}, signal=${signal}): ${Buffer.concat(stderrChunks).toString('utf8').slice(-1000)}`));
+    if ((code !== null && code !== 0) || signal !== null) {
+      rejectResult(browserFault(`Browser exited early (code=${code}, signal=${signal}): ${stderrTail()}`));
     }
   });
 
-  const timeoutMs = Number(process.env.WEB_SHADER_TIMEOUT_MS || 60000);
+  const startup = setTimeout(() => {
+    if (!pageRequested) {
+      rejectResult(browserFault(`Browser did not request the page within ${startupMs}ms.\nBrowser stderr:\n${stderrTail()}`));
+    }
+  }, Math.min(startupMs, timeoutMs));
   const timeout = setTimeout(() => {
-    rejectResult(new Error(`Timed out waiting for WebGL2 shader check result.\nBrowser stderr:\n${Buffer.concat(stderrChunks).toString('utf8').slice(-1000)}`));
+    const err = new Error(`Timed out waiting for WebGL2 shader check result.\nBrowser stderr:\n${stderrTail()}`);
+    rejectResult(pageRequested ? err : browserFault(err.message));
   }, timeoutMs);
 
   try {
-    const report = await resultPromise;
-    report.chromeBin = chromeBin;
-    return report;
+    return await resultPromise;
   } finally {
+    clearTimeout(startup);
     clearTimeout(timeout);
     try { child.kill('SIGKILL'); } catch {}
+    server.closeAllConnections?.();
     server.close();
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   }
