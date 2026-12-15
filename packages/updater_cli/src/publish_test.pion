@@ -131,6 +131,29 @@ test "make-delta of a nested tree lists files in byte order and applies back" {
   let _ = updater_sys::rm_rf(root)
 }
 
+test "make-delta reports raw digests and rejects a changed base or a misplaced target byte" {
+  let root = make_temp_root("delta-digests")
+  let out = join_path(root, "checked.sfdelta")
+  let old = concat_bytes(["ab".to_bytes(), Bytes::new(0), "cde".to_bytes()])
+  debug_assert(old == "abcde".to_bytes(), "empty parts preserve offsets")
+  let target = "abcXY".to_bytes()
+  match make_delta_bytes(old, target, ["a", "b", "c"], out, file_sizes=[2L, 0L, 3L]) {
+    Ok(m) => {
+      let delta = updater_sys::read_file_bytes(out).unwrap_or(Bytes::new(0))
+      debug_assert(m.old_sha256 == crypto::sha256_hex(old), "raw old digest")
+      debug_assert(m.new_sha256 == crypto::sha256_hex(target), "artifact digest")
+      debug_assert(m.delta_sha256 == crypto::sha256_hex(delta), "written delta digest")
+      debug_assert(verify_made_delta("abcd!".to_bytes(), target, delta).is_err(), "changed old bytes")
+      debug_assert(verify_made_delta(old, "abcYX".to_bytes(), delta).is_err(), "same size, swapped bytes")
+      debug_assert(verify_made_delta(old, "abcX".to_bytes(), delta).is_err(), "wrong target size")
+      delta[delta.length() - 1] = (1).to_byte()
+      debug_assert(verify_made_delta(old, target, delta).is_err(), "damaged terminator")
+    }
+    Err(e) => debug_assert(false, "make-delta: " + e)
+  }
+  let _ = updater_sys::rm_rf(root)
+}
+
 test "make-delta single-file mode makes a delta of no files" {
   let root = make_temp_root("delta-one")
   let old_file = join_path(root, "old.bin")

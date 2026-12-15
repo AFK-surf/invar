@@ -9,13 +9,6 @@ rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/base64"
 
 [[package]]
-name = "crypto"
-git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:crypto-v0.8.1"
-rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
-subdir = "packages/crypto"
-
-[[package]]
 name = "diff"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:diff-v0.2.0"

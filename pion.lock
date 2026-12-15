@@ -11,8 +11,8 @@ subdir = "packages/base64"
 [[package]]
 name = "crypto"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:crypto-v0.8.1"
-rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
+ref = "tag:crypto-v0.8.3"
+rev = "77d16ba90b91edf8956bf55b70144f8c2a028aca"
 subdir = "packages/crypto"
 
 [[package]]
@@ -67,8 +67,8 @@ subdir = "packages/thumbhash"
 [[package]]
 name = "updater"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:updater-v0.3.0"
-rev = "6628a8bf9ae02fbe4c9dca0948537b246e35a5c1"
+ref = "tag:updater-v0.3.3"
+rev = "20def086f58355ec2f4fb5f0e4d4a781c6bca479"
 subdir = "packages/updater"
 
 [[package]]
