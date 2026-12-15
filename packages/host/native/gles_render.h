@@ -4365,14 +4365,10 @@ static GLuint canvas_fb2, canvas_tex2;
 static int canvas_w, canvas_h, canvas2_w, canvas2_h, offscreen;
 // what the canvas (or the offscreen framebuffer) holds is the last frame given
 static int canvas_ok;
-// On a tiler, bridge brief interruptions in a scroll without keeping a
-// second full-frame copy indefinitely once scrolling stops.
-static int shift_warm_ttl;
 
 static void canvas_invalidate(void) {
   surface_forget();
   canvas_ok = 0;
-  shift_warm_ttl = 0;
 }
 
 // the parts of the next frame that differ (points: x, y, w, h), all of it (`dirty_whole`), and whether any was said
@@ -10176,7 +10172,7 @@ enum {
   MB_SP_PRE_DIRTY_TOLD = 1u << 0,
   MB_SP_PRE_DIRTY_WHOLE = 1u << 1,
   MB_SP_PRE_DIRTY_N = 1u << 2,
-  MB_SP_PRE_SHIFT_WARM = 1u << 3,
+  MB_SP_PRE_SHIFT_WARM = 1u << 3,  // (retired: a tiler's scroll no longer keeps a canvas warm; the bit kept unused)
   MB_SP_PRE_CANVAS_OK = 1u << 4,
   MB_SP_PRE_PICTURES = 1u << 5,
   MB_SP_PRE_CUT_ON = 1u << 6,
@@ -10201,16 +10197,38 @@ typedef struct {
   int last_shown;
 } MBGlSurfacePartDiag;
 
+// The last hit's sub, age and shown, kept apart from sp_diag's last_* (which keep the last miss once there is one):
+// what a span of hits alone says of its last frame (android_sp_present.h).
+typedef struct {
+  uint32_t sub;
+  int age;
+  int shown;
+} MBGlSurfacePartHit;
+
 static MBGlSurfacePartDiag sp_diag;
+static MBGlSurfacePartHit sp_last_hit;
 static uint32_t sp_glass_fail_sub;
 
 static inline void gl_surface_part_diag_take(MBGlSurfacePartDiag *out) {
   if (out) *out = sp_diag;
 }
 
+static inline void gl_surface_part_diag_take_hit(MBGlSurfacePartHit *out) {
+  if (out) *out = sp_last_hit;
+}
+
+// A frame's outcome counted. last_* say the last miss once any is counted (a hit after it never covers why frames
+// were drawn whole), else the last hit; the last hit itself always in sp_last_hit.
 static inline void sp_diag_record(int reason, uint32_t sub, int age, int shown) {
-  if (reason == MB_SP_HIT) sp_diag.hits++;
-  else sp_diag.misses++;
+  if (reason == MB_SP_HIT) {
+    sp_diag.hits++;
+    sp_last_hit.sub = sub;
+    sp_last_hit.age = age;
+    sp_last_hit.shown = shown;
+    if (sp_diag.misses) return;
+  } else {
+    sp_diag.misses++;
+  }
   sp_diag.last_reason = reason;
   sp_diag.last_sub = sub;
   sp_diag.last_age = age;
@@ -10218,7 +10236,10 @@ static inline void sp_diag_record(int reason, uint32_t sub, int age, int shown) 
 }
 
 // (a benchmark or a replay, as it begins measuring) surface_part's counts and last reason put back to none
-static inline void gl_surface_part_diag_reset(void) { memset(&sp_diag, 0, sizeof sp_diag); }
+static inline void gl_surface_part_diag_reset(void) {
+  memset(&sp_diag, 0, sizeof sp_diag);
+  memset(&sp_last_hit, 0, sizeof sp_last_hit);
+}
 
 // (the same) the lookahead counts since last taken (`out`: batched, chained, chain runs), put back to 0; read only
 // where asked, the counters themselves bumped as before
@@ -10291,7 +10312,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
                         double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed) {
   *inc_n = 0;
   *age_failed = 0;
-  if (!dirty_told || dirty_whole || dirty_n <= 0 || dirty_n > MB_PARTS || shift_warm_ttl || canvas_ok ||
+  if (!dirty_told || dirty_whole || dirty_n <= 0 || dirty_n > MB_PARTS || canvas_ok ||
       pictures_missing || cut_on || over_other || gl_adaptive_settling() || gl_oom_seen || gl_glass_failed ||
       views_drawn_in() || fb_w <= 0 || fb_h <= 0 || vhp != gl_view_height() || vy0 != fb_h - vhp ||
       !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0)) {
@@ -10299,7 +10320,6 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
     if (!dirty_told) pre |= MB_SP_PRE_DIRTY_TOLD;
     if (dirty_whole) pre |= MB_SP_PRE_DIRTY_WHOLE;
     if (dirty_n <= 0 || dirty_n > MB_PARTS) pre |= MB_SP_PRE_DIRTY_N;
-    if (shift_warm_ttl) pre |= MB_SP_PRE_SHIFT_WARM;
     if (canvas_ok) pre |= MB_SP_PRE_CANVAS_OK;
     if (pictures_missing) pre |= MB_SP_PRE_PICTURES;
     if (cut_on) pre |= MB_SP_PRE_CUT_ON;
@@ -10500,10 +10520,16 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
                      (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
   donor_plan_ready = 1;
-  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of;
-  // ScrollShift frames bypass gl_parts_whole so Android tilers warm canvas_fb on frame 1 and ping-pong blit thereafter)
+  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of. A
+  // ScrollShift there too: drawn whole straight onto the surface, no canvas kept to shift, since on a tiler the
+  // canvas's pass and its copies onto the surface move it four times over; the surface's run kept, so the frame after
+  // the scroll stops can be drawn in part (surface_part). The shift says nothing of the parts: the frame is whole)
   int stretched = shift_stretched();
-  int parts_whole_now = gl_parts_whole && !shift_has;
+  int parts_whole_now = gl_parts_whole;
+  if (shift_has && !offscreen && parts_whole_now) {
+    shift_has = 0;
+    dirty_whole = 1;
+  }
   int shift_warm = shift_has && !offscreen && !canvas_ok && !stretched;
   if (shift_has && !shift_warm &&
       (!canvas_ok || (!offscreen && (!canvas_fb || canvas_w != fb_w || canvas_h != fb_h)) || stretched)) {
@@ -10575,7 +10601,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   // as soon as non-blocking PBO polling proves no easing is needed; surface_part() still rejects partial updates while
   // gl_adaptive_settling() remains 1.)
   if (age && !age_failed && !offscreen && parts_whole_now && !stretched && !encode_missing && !level_failed && !gl_oom_seen &&
-      !gl_glass_failed && (!gl_adaptive_settling() || !direct) && !over_other && !views_drawn_in() && !cut_on && !shift_warm_ttl &&
+      !gl_glass_failed && (!gl_adaptive_settling() || !direct) && !over_other && !views_drawn_in() && !cut_on &&
       !canvas_ok && !pictures_missing && fb_w > 0 && fb_h > 0 && vhp == gl_view_height() && vy0 == fb_h - vhp &&
       isfinite(cur_scale) && g_light_angle == state[8]) {
     if (inc_n > 0 && !gl_adaptive_settling()) {
@@ -10691,18 +10717,10 @@ static void gl_present_drawn(int32_t count, double r, double g, double b, const 
       draw_parts(target_fb, canvas_ok);
     }
     canvas_ok = 1;
-    shift_warm_ttl = 0;
-  } else if (!dirty_told || dirty_whole || pictures_missing || (gl_parts_whole && !do_shift)) {
+  } else if (!dirty_told || dirty_whole || pictures_missing || gl_parts_whole) {
     dirty_told = dirty_whole = dirty_n = 0;
-    // Redraw the entire current frame. Only a fresh canvas may source
-    // the next shift, even when the previous frame was a full repaint.
-    if (gl_parts_whole && !do_shift && shift_warm_ttl > 0 && canvas_ok && canvas_fb &&
-        canvas_w == fb_w && canvas_h == fb_h && !pictures_missing && !shift_stretched()) {
-      shift_warm_ttl--;
-      draw_into_rects(canvas_fb, NULL, -1);
-      pictures_missing = encode_missing;
-      canvas_shown();
-    } else if (direct_n > 0) {
+    // (the whole frame drawn again; a tiler's (gl_parts_whole) always so, a scroll's too: no canvas there)
+    if (direct_n > 0) {
       // (the buffer holds the frame it was swapped with, never discarded nor copied over whole: #1114, #1118)
       canvas_invalidate();
       if (set_damage) set_damage(direct, direct_n);
@@ -10743,7 +10761,6 @@ static void gl_present_drawn(int32_t count, double r, double g, double b, const 
     }
     if (canvas_fb) {
       canvas_ok = 1;
-      if (gl_parts_whole && do_shift) shift_warm_ttl = 4;
       canvas_shown();
     }
   }
@@ -10881,7 +10898,7 @@ void mb_render_trim(void) {
     canvas_fb2 = canvas_tex2 = 0;
     canvas2_w = canvas2_h = 0;
   }
-  shift_has = shift_warm_ttl = 0;
+  shift_has = 0;
   if (!offscreen) {
     if (canvas_fb) {
       glDeleteFramebuffers(1, &canvas_fb);

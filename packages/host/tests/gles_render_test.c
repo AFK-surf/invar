@@ -2002,9 +2002,8 @@ static void frame_mail_quiet_test(void) {
     CHECK(fm_take(&got));
     offscreen = 0;
     canvas_ok = 1;
-    shift_warm_ttl = 4;
     fm_keep(&got, 0);
-    CHECK(!shift_has && !canvas_ok && !shift_warm_ttl);
+    CHECK(!shift_has && !canvas_ok);
     offscreen = 1;
   }
   dirty_told = dirty_whole = dirty_n = 0;
@@ -2047,7 +2046,7 @@ static void scroll_mail_test(GLuint fb, double scale) {
   for (int k = 0; k < 4; k++) {
     int total = steps[k][0] + steps[k][1];
     mb_render_trim();
-    CHECK(!canvas_ok && !shift_warm_ttl);
+    CHECK(!canvas_ok);
     rect_at(row, 15, 390 + total / scale, 300, 30, 0, 0, 1, 0, 0, w, h);
     mb_host_render_dirty(0, 0, -1, -1);
     gl_present(row, 1, 1, 1, 1);
@@ -2057,7 +2056,7 @@ static void scroll_mail_test(GLuint fb, double scale) {
     mb_host_render_dirty(0, h - 18 / scale, w, 18 / scale);
     gl_present(row, 1, 1, 1, 1);
     GLuint prior = canvas_fb;
-    CHECK(canvas_ok && prior && !canvas_fb2 && shift_warm_ttl == 4);
+    CHECK(canvas_ok && prior && !canvas_fb2);
     double y = 390;
     for (int i = 0; i < 2; i++) {
       int dy = steps[k][i];
@@ -2139,13 +2138,14 @@ static void scroll_overlay_test(GLuint fb, float *sc, int base, double scale) {
 }
 
 // A list header containing row headers, with fixed glass above both ends.
-// Compare a real ping-pong swap with a cold full render at the same offset.
+// Compare a real ping-pong swap with a cold full render at the same offset: the canvas's own path (a desktop's,
+// !gl_parts_whole; a tiler's scroll is drawn whole straight onto the surface, scroll_tiler_test).
 static void scroll_density_test(double scale, int keyboard) {
   const int rows = 12;
   const double w = 351, h = keyboard ? 565 : 805;
   offscreen = 0;
   mb_render_trim();
-  gl_parts_whole = 1;
+  gl_parts_whole = 0;
   cur_w = w;
   cur_h = h;
   cur_scale = scale;
@@ -2189,7 +2189,7 @@ static void scroll_density_test(double scale, int keyboard) {
   mb_host_render_dirty(0, 0, -1, -1);
   gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
   unsigned char *ref = pixels_of_fb(fb), *start = NULL;
-  CHECK(!canvas_ok && !shift_warm_ttl);
+  CHECK(!canvas_ok);
   if (!keyboard) {
     sc[1] = (float)(-10 / scale);
     mb_host_render_dirty(0, 0, -1, -1);
@@ -2205,14 +2205,14 @@ static void scroll_density_test(double scale, int keyboard) {
     CHECK(canvas_ok && canvas_fb && vy0 == fb_h - (int)round(h * scale));
     if (!pass) {
       first = canvas_fb;
-      CHECK(!canvas_fb2 && shift_warm_ttl == 4);
+      CHECK(!canvas_fb2);
     }
   }
   CHECK(canvas_fb != first && canvas_fb2 == first);
   scroll_compare("density", fb, ref, scale, keyboard);
   if (!keyboard) {
     // A reverse blit restores the earlier frame. Interrupt scrolling with
-    // a different full frame, then reverse from that new content again.
+    // a different full frame (the canvas let go of), then resume: the canvas drawn whole once, then shifted again.
     for (int pass = 0; pass < 4; pass++) {
       GLuint prior = canvas_fb;
       int reverse = !(pass & 1);
@@ -2220,14 +2220,15 @@ static void scroll_density_test(double scale, int keyboard) {
         sc[1] = (float)(-41 / scale);
         mb_host_render_dirty(0, 0, -1, -1);
         gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
-        CHECK(canvas_ok && canvas_fb == prior && shift_warm_ttl == 3);
+        CHECK(!canvas_ok);
         scroll_compare("interrupted", fb, ref, scale, keyboard);
         continue;
       }
       sc[1] = (float)((reverse ? -10 : -41) / scale);
       scroll_bands(sc[16], w, h, scale, reverse ? 31 : -31);
       gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
-      CHECK(canvas_ok && canvas_fb != prior && canvas_fb2 == prior && shift_warm_ttl == 4);
+      if (pass == 2) CHECK(canvas_ok && canvas_fb == prior);
+      else CHECK(canvas_ok && canvas_fb != prior && canvas_fb2 == prior);
       scroll_compare(pass == 0 ? "reverse" : pass == 2 ? "resume" : "forward",
                      fb, reverse ? start : ref, scale, keyboard);
     }
@@ -2235,7 +2236,7 @@ static void scroll_density_test(double scale, int keyboard) {
       sc[1] = (float)((i & 1 ? -41 : -10) / scale);
       mb_host_render_dirty(0, 0, -1, -1);
       gl_present(sc, rows + 2, 0.94, 0.95, 0.97);
-      CHECK(canvas_ok == (i < 4) && shift_warm_ttl == (i < 4 ? 3 - i : 0));
+      CHECK(!canvas_ok);
     }
     scroll_compare("static", fb, start, scale, keyboard);
     scroll_overlay_test(fb, sc, rows + 2, scale);
@@ -2360,14 +2361,12 @@ static void storage_recovery(unsigned char **ref, int W, int H, int scale) {
 static void retry_glass(unsigned char *ref, int W, int H) {
   int64_t now = 1000000000LL, until = gl_solid_step(0, now, 2);
   CHECK(until == now + 15000000000LL);
-  shift_warm_ttl = 4;
   CHECK(gl_solid_step(until, until - 1, 2) == until);
   CHECK(gl_solid_step(until, until - 1, 0) == until);
   CHECK(prog_failed[MB_SLOT_POST] || prog_failed[MB_PROG_LIQUID_SINGLE]);
-  CHECK(shift_warm_ttl == 4);
   CHECK(gl_solid_step(until, until, 0) == 0);
   CHECK(!prog_failed[MB_SLOT_POST] && !prog_failed[MB_PROG_LIQUID_PLAIN] && !prog_failed[MB_PROG_LIQUID_SINGLE]);
-  CHECK(!canvas_ok && !shift_warm_ttl && pictures_missing);
+  CHECK(!canvas_ok && pictures_missing);
   for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(!slots[i].valid);
   CHECK(gl_solid_step(0, until, 2) == until + 15000000000LL);
   fault = NO_FAULT;
@@ -2514,6 +2513,23 @@ static void spy_set_damage(const int (*rects)[4], int n) {
     memcpy(dmg_rects[i], d, sizeof dmg_rects[i]);
   }
   dmg_n = n;
+}
+
+// A window's frame on a tiler as Android's host draws it: gl_present's, the buffer's age asked (query_age, test_age)
+// and the surface told of the damage (spy_set_damage, its counts put back first), then swapped.
+static void tiler_present(const float *sc, int n, double r, double g, double b) {
+  size_t need = gl_frame_floats(n);
+  if (fcap < need) {
+    fcap = need * 2;
+    fbuf = (float *)realloc(fbuf, fcap * sizeof(float));
+  }
+  int32_t cnt = mb_groups_floats(fbuf, sc, n);
+  flip_layer_uvs(fbuf, cnt);
+  dmg_calls = dmg_bad = dmg_n = 0;
+  dmg_q0 = age_queries;
+  age_target_ops = 0;
+  gl_present_surface(cnt, r, g, b, query_age, spy_set_damage);
+  surface_swapped();
 }
 
 // age_sequence's own content on top of the scene, frame `i` of `mode` (default '.': one short stroke at `x`, `y`, a new
@@ -2703,8 +2719,9 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
         area += (double)fb_w * fb_h;
       }
       if (canvas_ok || strchr("WSPVONZUQG", op)) CHECK(age_queries == q);
-      if (op == 'F') CHECK(canvas_ok && shift_warm_ttl == 4);
-      if (!strchr(events ? events : "", 'F')) CHECK(!canvas_ok);
+      // (a scroll on a tiler drawn whole straight onto the surface: no canvas, the run kept for the next frame)
+      CHECK(!canvas_ok);
+      if (op == 'F' && pass == 2) CHECK(surface_run.shown == 1);
       hits += hit;
       got_at[i] = hit ? '+' : '.';
       binds += st.fb_binds; blits += st.fb_blits; captures += st.blurs;
@@ -2815,6 +2832,8 @@ static void surface_part_gate_fixes_test(const GLuint *fb) {
         dmg_calls = dmg_bad = dmg_n = 0;
         dmg_q0 = age_queries;
         int before = blurs_made;
+        // (this frame's outcome alone: last_* keep the last miss once there is one)
+        gl_surface_part_diag_reset();
         gl_present_window_damage(view_gen, query_age, spy_set_damage);
         fm_shown(!encode_missing);
         surface_swapped();
@@ -2880,8 +2899,8 @@ static void surface_age_test(void) {
   age_sequence(fb, "000000000000", "...ZZ..Y.Y..", ".++...+.+.++", 1, '.');
   // Dynamic settling, then a reported failure and recovery. No queries until glass is valid again.
   age_sequence(fb, "0000000000", "...U..Q...", ".++.++..++", 1, '.');
-  // A shift after a direct draw warms its own canvas. The next four frames still use that canvas.
-  age_sequence(fb, "000000000000", "...F......T.", ".++......+.+", 0, '.');
+  // A shift on a tiler drawn whole straight onto the surface, no canvas: the frame after it is drawn in part at once.
+  age_sequence(fb, "000000000000", "...F......T.", ".++.++++++.+", 0, '.');
   // Typing: the caret moves right and down a line, leaving a glyph, in each rotation, over the scene's glass.
   age_sequence(fb, "010101010101010101010101", NULL, "..++++++++++++++++++++++", 1, 'c');
   age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 1, 'c');
@@ -2902,7 +2921,7 @@ static void surface_age_test(void) {
   // A frame drawn whole, its run begun again (a new surface, glass forgotten), then at once one drawn in part.
   age_sequence(fb, "000000000000", "..C..G..C...", ".+.++.++.+++", 1, 'c');
   // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
-  age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++...", 0, 'c');
+  age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
   surface_part_gate_fixes_test(fb);
   surface_forget();
   glass_forget();
@@ -3095,7 +3114,7 @@ static void shift_trim_case(const trim_case *c) {
 // capture (grab_of): the part the glass is in must grow over that box (glass_damage.h) where the capture is not probed
 // (settling; a frame whose app's height changed), or its capture reads the other part before it is redrawn, what the
 // copy left out for it. Each `variant` drawn twice, its last frame whole and then scrolled, compared byte for byte:
-// 0: a window's canvas on a tiler (gl_parts_whole) while settling; 1: offscreen, the app 1 pt shorter until the last
+// 0: a window's canvas (a desktop's, !gl_parts_whole) while settling; 1: offscreen, the app 1 pt shorter until the last
 // frame, the canvas copied into magenta.
 static int quad_scene(float *sc, int f) {
   const double w = 150, h = 300;
@@ -3124,7 +3143,7 @@ static void shift_trim_quad_case(int variant) {
   gl_set_fixed_dt(1.0 / 120.0);
   for (int run = 0; run < 2; run++) {
     offscreen = variant;
-    gl_parts_whole = !variant;
+    gl_parts_whole = 0;
     cur_w = 150;
     cur_scale = 2;
     mb_render_trim();
@@ -9212,6 +9231,35 @@ int main(void) {
       CHECK(sp_diag.hits == 7);
       gl_surface_part_diag_reset();
       CHECK(sp_diag.hits == 0 && sp_diag.misses == 0 && sp_diag.last_shown == 0);
+      // (sp_diag_record: a miss, then hits after it: the miss's reason, sub, age and shown kept in last_*, the hits
+      // counted and the last one's kept apart; a later miss the newer; hits alone say the last hit)
+      sp_diag_record(MB_SP_PRECOND, MB_SP_PRE_SHIFT_WARM | MB_SP_PRE_CANVAS_OK, -1, 0);
+      sp_diag_record(MB_SP_HIT, 2u, 1, 3);
+      sp_diag_record(MB_SP_HIT, 3u, 2, 4);
+      CHECK(sp_diag.hits == 2 && sp_diag.misses == 1);
+      CHECK(sp_diag.last_reason == MB_SP_PRECOND && sp_diag.last_sub == 0x18u && sp_diag.last_age == -1 &&
+            sp_diag.last_shown == 0);
+      {
+        MBGlSurfacePartHit lh;
+        gl_surface_part_diag_take_hit(&lh);
+        CHECK(lh.sub == 3u && lh.age == 2 && lh.shown == 4);
+      }
+      sp_diag_record(MB_SP_AGE_RANGE, 5u, 5, 2);
+      sp_diag_record(MB_SP_HIT, 1u, 1, 3);
+      CHECK(sp_diag.hits == 3 && sp_diag.misses == 2);
+      CHECK(sp_diag.last_reason == MB_SP_AGE_RANGE && sp_diag.last_sub == 5u && sp_diag.last_age == 5 &&
+            sp_diag.last_shown == 2);
+      gl_surface_part_diag_reset();
+      sp_diag_record(MB_SP_HIT, 1u, 1, 2);
+      sp_diag_record(MB_SP_HIT, 4u, 2, 3);
+      CHECK(sp_diag.hits == 2 && sp_diag.misses == 0);
+      CHECK(sp_diag.last_reason == MB_SP_HIT && sp_diag.last_sub == 4u && sp_diag.last_age == 2 && sp_diag.last_shown == 3);
+      gl_surface_part_diag_reset();
+      {
+        MBGlSurfacePartHit lh;
+        gl_surface_part_diag_take_hit(&lh);
+        CHECK(sp_diag.hits == 0 && lh.sub == 0u && lh.age == 0 && lh.shown == 0);
+      }
       int la[3] = {-1, -1, -1};
       gl_lookahead_diag_take(la);
       CHECK(la[0] == 0 && la[1] == 0 && la[2] == 0);
@@ -10520,33 +10568,91 @@ int main(void) {
     mb_render_trim();
     CHECK(canvas_fb == 0 && canvas_fb2 == 0 && canvas_ok == 0 && shift_has == 0);
 
-    // 3b) Android tiler mode (gl_parts_whole = 1): frame 1 warms canvas_fb, frame 2 ping-pongs canvas_fb2 with 0-diff
+    // 3b) Android tiler (gl_parts_whole = 1, a window): a scroll drawn whole straight onto the surface (no canvas_fb,
+    // no canvas_fb2, nothing copied onto it), byte for byte the frame drawn cold; the surface's run kept (shown), so
+    // the small change after the scroll stops is drawn in part at once (surface_part), never shut out by a kept canvas
+    // (MB_SP_PRE_SHIFT_WARM | MB_SP_PRE_CANVAS_OK)
     {
-      int saved_pw = gl_parts_whole;
-      gl_parts_whole = 1;
-      offscreen = 0;
-      BUILD_SCROLL_SCENE(-16.0);
-      mb_host_render_scroll_shift(0, 0, 150, 300, 0, -32);
-      mb_host_render_dirty(0, 0, 150, 40);
-      mb_host_render_dirty(0, 260, 150, 40);
-      gl_present(sc, sn, 0.94, 0.95, 0.97);
-      CHECK(canvas_fb != 0 && canvas_ok == 1 && canvas_fb2 == 0);
-      GLuint pw_fb0 = canvas_fb;
+      int saved_pw = gl_parts_whole, saved_age = test_age;
+      // (the cold reference of the frame after the scroll: the floating button another color)
+      offscreen = 1;
+      canvas_ok = 0;
       BUILD_SCROLL_SCENE(-4.0);
-      mb_host_render_scroll_shift(0, 0, 150, 300, 0, 24);
-      mb_host_render_dirty(0, 0, 150, 40);
-      mb_host_render_dirty(0, 260, 150, 40);
-      mb_host_render_dirty(142, 78, 8, 64);
-      mb_host_render_dirty(110, 188, 28, 40);
+      sc[(sn - 1) * MB_INST + 8] = 0.85f;
+      sc[(sn - 1) * MB_INST + 9] = 0.25f;
+      sc[(sn - 1) * MB_INST + 10] = 0.15f;
+      mb_host_render_dirty(0, 0, -1, -1);
       gl_present(sc, sn, 0.94, 0.95, 0.97);
-      CHECK(canvas_fb2 != 0 && canvas_fb != pw_fb0 && canvas_ok == 1);
-      unsigned char *got_pw = pixels_of_fb(test_fb);
-      int diff_pw = 0;
-      for (int i = 0; i < fb_w * fb_h * 4; i++) {
-        if (got_pw[i] != ref_down[i]) diff_pw++;
+      unsigned char *ref_btn = pixels_of_fb(test_fb);
+      // (the cold references of three scrolls in a row, -16 -> -10 -> -7 -> -4 pt)
+      static const double scroll_at[] = {-10.0, -7.0, -4.0};
+      unsigned char *cold_at[3];
+      for (int step = 0; step < 3; step++) {
+        canvas_ok = 0;
+        BUILD_SCROLL_SCENE(scroll_at[step]);
+        mb_host_render_dirty(0, 0, -1, -1);
+        gl_present(sc, sn, 0.94, 0.95, 0.97);
+        cold_at[step] = pixels_of_fb(test_fb);
       }
-      CHECK(diff_pw == 0);
-      free(got_pw);
+      offscreen = 0;
+      mb_render_trim();
+      gl_parts_whole = 1;
+      test_age = 1;
+      surface_forget();
+      glass_forget();
+      CHECK(!canvas_fb && !canvas_fb2 && !canvas_ok);
+      // (a cold frame, still frames after it: the glass's captures settled)
+      for (int q = 0; q < 4; q++) {
+        BUILD_SCROLL_SCENE(-16.0);
+        mb_host_render_dirty(0, 0, -1, -1);
+        tiler_present(sc, sn, 0.94, 0.95, 0.97);
+      }
+      // (three scrolls in a row, -16 -> -10 -> -7 -> -4 pt: each drawn whole straight onto the surface, no canvas,
+      // the run started anew each frame, byte for byte the frame drawn cold)
+      double was_at = -16.0;
+      for (int step = 0; step < 3; step++) {
+        BUILD_SCROLL_SCENE(scroll_at[step]);
+        int dy_px = (int)round((scroll_at[step] - was_at) * 2.0);
+        was_at = scroll_at[step];
+        mb_host_render_scroll_shift(0, 0, 150, 300, 0, dy_px);
+        mb_host_render_dirty(0, 0, 150, 40);
+        mb_host_render_dirty(0, 260, 150, 40);
+        mb_host_render_dirty(142, 62, 8, 80);
+        mb_host_render_dirty(110, 172, 28, 56);
+        tiler_present(sc, sn, 0.94, 0.95, 0.97);
+        CHECK(!canvas_fb && !canvas_fb2 && !canvas_ok && !shift_has);
+        CHECK(surface_run.shown >= 1 && dmg_calls == 0 && !dmg_bad);
+        unsigned char *got_pw = pixels_of_fb(test_fb);
+        CHECK(memcmp(got_pw, cold_at[step], (size_t)fb_w * fb_h * 4) == 0);
+        if (step == 2) CHECK(memcmp(got_pw, ref_down, (size_t)fb_w * fb_h * 4) == 0);
+        free(got_pw);
+        free(cold_at[step]);
+      }
+      // (the scroll stopped: the button alone changes, drawn in part on the surface the scroll left)
+      gl_surface_part_diag_reset();
+      BUILD_SCROLL_SCENE(-4.0);
+      sc[(sn - 1) * MB_INST + 8] = 0.85f;
+      sc[(sn - 1) * MB_INST + 9] = 0.25f;
+      sc[(sn - 1) * MB_INST + 10] = 0.15f;
+      mb_host_render_dirty(110, 188, 28, 28);
+      tiler_present(sc, sn, 0.94, 0.95, 0.97);
+      MBGlSurfacePartDiag pd;
+      gl_surface_part_diag_take(&pd);
+      if (pd.hits < 1)
+        fprintf(stderr, "tiler_scroll_then_part: hits=%u misses=%u reason=%d sub=0x%x age=%d shown=%d\n", pd.hits,
+                pd.misses, pd.last_reason, pd.last_sub, pd.last_age, pd.last_shown);
+      CHECK(pd.hits == 1 && pd.misses == 0 && pd.last_reason == MB_SP_HIT && pd.last_age == 1);
+      CHECK(dmg_calls == 1 && !dmg_bad && dmg_n >= 1);
+      CHECK(!canvas_fb && !canvas_fb2 && !canvas_ok);
+      {
+        unsigned char *got_btn = pixels_of_fb(test_fb);
+        CHECK(memcmp(got_btn, ref_btn, (size_t)fb_w * fb_h * 4) == 0);
+        free(got_btn);
+      }
+      free(ref_btn);
+      printf("gles_render: tiler_scroll_direct ok (hits=%u dmg=%d)\n", pd.hits, dmg_n);
+      test_age = saved_age;
+      surface_forget();
       gl_parts_whole = saved_pw;
       mb_render_trim();
     }
@@ -10557,7 +10663,7 @@ int main(void) {
       const int saved_pw = gl_parts_whole;
       const double saved_dt = ad_fixed_dt;
       unsigned char *reference = NULL;
-      gl_parts_whole = 1;
+      gl_parts_whole = 0;
       gl_set_fixed_dt(1.0 / 120.0);
       for (int partial = 0; partial <= 1; partial++) {
         mb_render_trim();
