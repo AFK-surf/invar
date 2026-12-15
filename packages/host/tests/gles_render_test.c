@@ -606,7 +606,7 @@ static GLsync checked_fence_sync(GLenum cond, GLbitfield flags) {
 #define glFenceSync checked_fence_sync
 
 // Force real driver failures: invalidate the shared glass VS or detach the target FS before linking.
-enum { NO_FAULT, GLASS_VS, POST_LINK, PLAIN_LINK, LIQUID_LINK };
+enum { NO_FAULT, GLASS_VS, POST_LINK, PLAIN_LINK, LIQUID_LINK, RECT_LINK };
 static int fault, persistent, injected, bad_uses, glass_compiles;
 static GLuint bad_shader, bad_program, detach_fs;
 static void checked_link_program(GLuint p) {
@@ -645,7 +645,8 @@ static void checked_compile_shader(GLuint s) {
     int single = strstr(src, "#define ONE_KIND 13") != NULL;
     if (glass_vs || post_fs || single) glass_compiles++;
     if ((persistent || !injected) && ((fault == POST_LINK && post_fs) || (fault == LIQUID_LINK && single) ||
-        (fault == PLAIN_LINK && single && strstr(src, "#define MB_HAS_DROPLET 0")))) detach_fs = s;
+        (fault == PLAIN_LINK && single && strstr(src, "#define MB_HAS_DROPLET 0")) ||
+         (fault == RECT_LINK && strstr(src, "o = (vec4(v_color.rgb, 1.0) * v_color.a) * a;")))) detach_fs = s;
     if (fault == GLASS_VS && glass_vs && !injected) {
       const char *invalid = "#version 300 es\n#error injected\n";
       glShaderSource(s, 1, &invalid, NULL);
@@ -916,6 +917,7 @@ static double now_ms(void) {
   X(gpu_stages, 686) \
   X(chat_scroll_profile, 1248) \
   X(under_floor, 176) \
+  X(main_floor, 330) \
   X(shift_rest_guard, 19) \
   X(shift_adversarial, 129) \
   X(blur_fused, 126) \
@@ -1697,6 +1699,109 @@ static int same_as_cold(const float *sc, int n, int *blurs) {
   return same;
 }
 
+
+// main_floor: a frame (n instances of `a`, the ground r, g, b) drawn cold with the surface's pass's floor used or not
+// (main_floor_off = off); where `b2` (n2 instances), drawn again after it within `dirty` (nd rects, points: x, y, w,
+// h), in part. Its pixels (target_fb's, the caller's to free); in `st` what the last frame drawn did: passes begun at a
+// floor, instances left undrawn under one, floors folded into the clear, instanced draws, the surface's pass's pixels
+// (Mpx, gs_cover's; -1 where the context does not time).
+// (what a frame of main_floor did, with floor and without: told)
+#define MF_SAID(what)                                                                                             \
+  printf("gles_render: main_floor %s: passes %ld folds %ld skipped %ld draws %d -> %d, %.4f -> %.4f Mpx\n", what, \
+         on.passes, on.folds, on.skipped, off.draws, on.draws, off.mpx, on.mpx)
+typedef struct {
+  long passes, skipped, folds;
+  int draws;
+  double mpx;
+  // (the frame missing a picture, and so drawn whole again: encode_missing, pictures_missing)
+  int missing, pics_missing;
+} mf_stats;
+// (1: the last frame mf_frame draws finds no room for its instances, sim_inst_storage_fail, from a renderer trimmed)
+static int mf_fail_upload;
+// (mf_frame's context's programs: 0 as they are; 1 none made (gl_setup), each made as a frame first needs it; 2 none
+// made and the UI program, plain rects' and flat bands' known to fail (prog_failed); 3 none made, plain rects'
+// failing to link as it is first made (RECT_LINK))
+static int mf_progs;
+static unsigned char *mf_frame(const float *a, int n, const float *b2, int n2, const double (*dirty)[4], int nd,
+                               double r, double g, double b, int off, mf_stats *st) {
+  int was_off = main_floor_off;
+  main_floor_off = off;
+  if (mf_progs) {
+    gl_set_prog_cache_dir(NULL);
+    gl_setup();
+    if (mf_progs == 2) prog_failed[MB_PROG_UI] = prog_failed[MB_SLOT_RECT] = prog_failed[MB_SLOT_FLAT] = 1;
+    fault = mf_progs == 3 ? RECT_LINK : NO_FAULT;
+    persistent = mf_progs == 3;
+    injected = 0;
+  }
+  glass_forget();
+  canvas_lost();
+  gl_adaptive_reset();
+  dirty_told = dirty_whole = dirty_n = 0;
+  if (b2) {
+    // (drawn whole, then told a part: the canvas made and drawn whole, the parts drawn over it)
+    gl_present(a, n, r, g, b);
+    gl_dirty_add(0.0, cur_h - 2.0, 2.0, 2.0);
+    gl_present(a, n, r, g, b);
+  }
+  gl_gpu_stages_enable(1, test_gs_proc);
+  glFinish();
+  gs_poll();
+  long p0 = main_floor_passes, s0 = main_floor_skipped, f0 = main_floor_folds;
+  int d0 = instanced_draws;
+  gs.cover_u = -1.0;
+  gs.cover_g = 0.0;
+  if (mf_fail_upload) {
+    mb_render_trim();
+    sim_inst_storage_fail = 1;
+  }
+  if (b2) {
+    for (int i = 0; i < nd; i++) gl_dirty_add(dirty[i][0], dirty[i][1], dirty[i][2], dirty[i][3]);
+    gl_present(b2, n2, r, g, b);
+  } else {
+    gl_present(a, n, r, g, b);
+  }
+  st->passes = main_floor_passes - p0;
+  st->skipped = main_floor_skipped - s0;
+  st->folds = main_floor_folds - f0;
+  st->draws = instanced_draws - d0;
+  st->mpx = gs.ok > 0 && gs.cover_u >= 0.0 ? gs.cover_u + gs.cover_g : -1.0;
+  st->missing = encode_missing;
+  st->pics_missing = pictures_missing;
+  fault = NO_FAULT;
+  persistent = 0;
+  if (mf_fail_upload) {
+    sim_inst_storage_fail = 0;
+    (void)mb_render_take_gpu_error();
+    mb_render_trim();
+  }
+  glFinish();
+  gs_poll();
+  double drop[22];
+  gl_gpu_stages_take(drop);
+  gl_gpu_stages_enable(0, NULL);
+  main_floor_off = was_off;
+  return pixels_of_fb(target_fb);
+}
+
+// Whether `a` (n instances; then `b2` within `dirty`, as mf_frame) comes to the same pixels drawn with the floor used
+// as without it, what the frame with it did in `on` (and without it in `offst`, where given).
+static int mf_same(const float *a, int n, const float *b2, int n2, const double (*dirty)[4], int nd, double r,
+                   double g, double b, mf_stats *on, mf_stats *offst) {
+  mf_stats o;
+  unsigned char *p_off = mf_frame(a, n, b2, n2, dirty, nd, r, g, b, 1, offst ? offst : &o);
+  unsigned char *p_on = mf_frame(a, n, b2, n2, dirty, nd, r, g, b, 0, on);
+  int md = max_pixel_diff(p_off, p_on, (size_t)fb_w * (size_t)fb_h * 4u);
+  if (md != 0) fprintf(stderr, "gles_render_test: main_floor: frames differ by %d\n", md);
+  mf_stats *was = offst ? offst : &o;
+  int same_missing = was->missing == on->missing && was->pics_missing == on->pics_missing;
+  if (!same_missing)
+    fprintf(stderr, "gles_render_test: main_floor: missing %d/%d without, %d/%d with\n", was->missing,
+            was->pics_missing, on->missing, on->pics_missing);
+  free(p_off);
+  free(p_on);
+  return md == 0 && same_missing;
+}
 
 // A page at (ox, oy) for shift_adversarial: its ground (cut to the window), a rect under a progressive blur across its
 // top (the window's width less 10 pt), each variant changing that rect in one way that is not moved with the page.
@@ -9985,6 +10090,204 @@ int main(int argc, char **argv) {
     cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
     glass_forget(); canvas_lost();
     if (failed == f0) printf("gles_render: under_floor ok\n");
+  }
+
+  // main_floor: the surface's pass begun at its floor (main_floor_of), what is under it never drawn; on an opaque
+  // surface the app has whole, the floor its clear (whole) or each part's (in part). Every frame the same to the byte
+  // as drawn with all of it (main_floor_off), and fewer draws, fewer pixels; and none of it where a guard says no:
+  // glass (one capture both sides of it), a blur layer, a native view's picture or adaptive ink under it, a floor not
+  // whole (short of an edge by a fraction of a pixel, translucent, rounded, bordered, fading), a transparent surface,
+  // the app short of the surface (the soft keyboard's part cleared to the ground, never the floor).
+  SEG(main_floor) {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    int saved_over = over_other;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    double W = cur_w, H = cur_h;
+    float a[16 * MB_INST], v[16 * MB_INST];
+    mf_stats on, off;
+    // the window's ground (not the clear's), a page under (a rect, a shadow, a rounded card), the page's ground, what
+    // is on it: a rect, frosted glass across the top (capturing the floor), a rounded card
+    int n = 0;
+    rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.2, 0.3, 0.4, 0, W, H);
+    rect_at(a + n++ * MB_INST, 10, 50, 60, 30, 0, 0.9, 0.1, 0.1, 0, W, H);
+    rect_at(a + n * MB_INST, 20, 120, 100, 50, 2, 0.0, 0.0, 0.0, 0, W, H);
+    a[n * MB_INST + 4] = 10.0f;
+    a[n * MB_INST + 7] = 6.0f;
+    a[n++ * MB_INST + 11] = 0.3f;
+    rect_at(a + n * MB_INST, 16, 200, 110, 60, 0, 1.0, 1.0, 1.0, 0, W, H);
+    a[n++ * MB_INST + 4] = 12.0f;
+    const int FL = n;
+    rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+    rect_at(a + n++ * MB_INST, 20, 50, 50, 12, 0, 0.1, 0.2, 0.6, 0, W, H);
+    prog_top_at(a + n++ * MB_INST, 0, W, 40, -1, W, H);
+    rect_at(a + n * MB_INST, 30, 120, 80, 40, 0, 0.3, 0.7, 0.4, 0, W, H);
+    a[n++ * MB_INST + 4] = 8.0f;
+    const int N = n;
+    // (a) whole: the floor the clear, all before it and it undrawn; fewer draws and pixels
+    CHECK(mf_same(a, N, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+    CHECK(on.passes == 1 && on.folds == 1 && on.skipped == FL + 1);
+    CHECK(off.passes == 0 && off.skipped == 0 && off.folds == 0);
+    if (on.mpx >= 0.0 && off.mpx >= 0.0) {
+      // (the floor and the window's ground the screen each, the page under besides)
+      double screen = (double)fb_w * fb_h / 1e6;
+      CHECK(off.mpx - on.mpx >= 2.0 * screen - 1e-9);
+      printf("gles_render: main_floor whole %.4f -> %.4f Mpx (%d -> %d draws)\n", off.mpx, on.mpx, off.draws, on.draws);
+    }
+    // (b) in part, two parts at once and one alone: each cleared to the floor, the pass begun after it
+    {
+      memcpy(v, a, sizeof(float) * MB_INST * N);
+      v[(FL + 1) * MB_INST + 8] = 0.8f;
+      v[(FL + 3) * MB_INST + 9] = 0.2f;
+      const double two[2][4] = {{0, 30, W, 50}, {0, 110, W, 60}};
+      CHECK(mf_same(a, N, v, N, two, 2, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes >= 1 && on.folds == on.passes && on.skipped == on.passes * (FL + 1));
+      MF_SAID("two parts");
+      CHECK(on.draws < off.draws && (on.mpx < 0.0 || on.mpx < off.mpx));
+      const double one[1][4] = {{10, 110, 120, 60}};
+      CHECK(mf_same(a, N, v, N, one, 1, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes == 1 && on.folds == 1 && on.skipped == FL + 1);
+      MF_SAID("one part");
+      CHECK(on.draws < off.draws && (on.mpx < 0.0 || on.mpx < off.mpx));
+      // (on a transparent surface: begun at the floor, drawn; never a clear of it)
+      over_other = 1;
+      CHECK(mf_same(a, N, v, N, two, 2, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes >= 1 && on.folds == 0 && on.skipped == on.passes * FL);
+      over_other = saved_over;
+    }
+    // (c) a transparent surface, whole: the pass begun at the floor, drawn, the clear (0, 0, 0, 0)
+    over_other = 1;
+    CHECK(mf_same(a, N, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+    CHECK(on.passes == 1 && on.folds == 0 && on.skipped == FL);
+    over_other = saved_over;
+    // (d) the app short of the surface (the soft keyboard over its foot, vy0 > 0): the floor drawn, the rest of the
+    // surface the ground's
+    cur_h = (double)fb_h / 2.0 - 20.0;
+    {
+      double H2 = cur_h;
+      memcpy(v, a, sizeof(float) * MB_INST * N);
+      v[0 * MB_INST + 3] = (float)H2; v[0 * MB_INST + 19] = (float)H2;
+      v[FL * MB_INST + 3] = (float)H2; v[FL * MB_INST + 19] = (float)H2;
+      CHECK(gl_view_height() < fb_h);
+      CHECK(mf_same(v, N, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes == 1 && on.folds == 0 && on.skipped == FL);
+      unsigned char *px = mf_frame(v, N, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, 0, &on);
+      // (a row of the keyboard's part, GL's way up the first: the ground, white)
+      CHECK(px[0] == 255 && px[1] == 255 && px[2] == 255 && px[3] == 255);
+      free(px);
+      // and in part
+      const double one[1][4] = {{0, 100, W, 180}};
+      memcpy(v + N * MB_INST, v, sizeof(float) * MB_INST * N);
+      v[(N + FL + 1) * MB_INST + 8] = 0.8f;
+      CHECK(mf_same(v, N, v + N * MB_INST, N, one, 1, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes == 1 && on.folds == 1 && on.skipped == FL + 1);
+      MF_SAID("keyboard, one part");
+      CHECK(on.draws < off.draws && (on.mpx < 0.0 || on.mpx < off.mpx));
+    }
+    cur_h = (double)fb_h / 2.0;
+    // (e) guards: the floor a floor no more (the window's ground the only one: it folded, nothing more left undrawn),
+    // or what is under it not to be left undrawn
+    for (int g = 0; g < 12; g++) {
+      memcpy(v, a, sizeof(float) * MB_INST * N);
+      int m = N;
+      float *fl = v + FL * MB_INST;
+      int want_skip = 1;
+      switch (g) {
+        case 0: fl[0] = 0.25f; break;                                    // a pixel's half short of the left edge
+        case 1: fl[11] = 0.9f; break;                                    // translucent
+        case 2: fl[4] = 6.0f; break;                                     // rounded
+        case 3: fl[6] = 2.0f; fl[12] = 0.9f; fl[13] = 0.1f; fl[14] = 0.1f; fl[15] = 1.0f; break;  // bordered
+        case 4: fl[52] = (float)(H - 60.0); fl[53] = 40.0f; break;       // fading at its foot
+        case 5: fl[3] = (float)(H - 0.25); break;                        // short of the foot
+        case 6:                                                           // glass under it, one capture both sides
+          memmove(v + 3 * MB_INST, v + 2 * MB_INST, sizeof(float) * MB_INST * (N - 2));
+          prog_top_at(v + 2 * MB_INST, 0, W / 2, 40, -1, W, H);
+          m++;
+          break;
+        case 7:                                                           // in a blur layer
+          memmove(v + (FL + 1) * MB_INST, v + FL * MB_INST, sizeof(float) * MB_INST * (N - FL));
+          rect_at(v + FL * MB_INST, 0, 0, W, H, 14, 0, 0, 0, 0, W, H);
+          v[FL * MB_INST + 7] = 2.0f;
+          memmove(v + (FL + 3) * MB_INST, v + (FL + 2) * MB_INST, sizeof(float) * MB_INST * (N - FL - 1));
+          rect_at(v + (FL + 2) * MB_INST, 0, 0, W, H, 15, 0, 0, 0, 0, W, H);
+          m += 2;
+          break;
+        case 8:                                                           // a native view's picture under it
+          rect_at(v + 1 * MB_INST, 10, 50, 60, 30, 9, 1.0, 1.0, 1.0, 0, W, H);
+          break;
+        case 9:                                                           // adaptive ink under it
+          v[1 * MB_INST + 23] = 1.0f; v[1 * MB_INST + 21] = 40.0f; v[1 * MB_INST + 22] = 65.0f;
+          break;
+        case 10:  // drawn in a capture's run, its capture's id after the floor too
+          v[1 * MB_INST + 20] = -1.0f;
+          break;
+        case 11:  // a decoded image not there yet (the frame drawn whole again once it is)
+          rect_at(v + 1 * MB_INST, 10, 50, 60, 30, 4, 1.0, 1.0, 1.0, 2, W, H);
+          v[1 * MB_INST + 14] = 1.0f; v[1 * MB_INST + 15] = 1.0f;
+          break;
+      }
+      CHECK(mf_same(v, m, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+      if (g == 11) CHECK(on.missing == 1);
+      if (on.skipped != want_skip || on.folds != 1) {
+        fprintf(stderr, "gles_render_test: main_floor guard %d: skipped %ld folds %ld\n", g, on.skipped, on.folds);
+        failed = 1;
+      }
+    }
+    // (g) a floor the ground's own colour within is_redundant_clear_rect's tolerance (left undrawn, the clear the
+    // ground's): never folded, the clear the ground's to the bit; and a frame with no room for its instances
+    // (sim_inst_storage_fail): cleared to the ground, as without the floor, the frame missing
+    {
+      memcpy(v, a, sizeof(float) * MB_INST * N);
+      v[8] = 0.5000004f; v[9] = 0.5f; v[10] = 0.5f;
+      v[FL * MB_INST + 2] = (float)(W - 10.0);  // (the page's ground a floor no more: the window's the frame's)
+      CHECK(mf_same(v, N, NULL, 0, NULL, 0, 0.4999996, 0.5, 0.5, &on, &off));
+      CHECK(on.passes == 1 && on.folds == 0 && on.skipped == 0);
+      mf_fail_upload = 1;
+      CHECK(mf_same(a, N, NULL, 0, NULL, 0, 0.0, 0.0, 0.0, &on, &off));
+      CHECK(on.missing == 1 && off.missing == 1);
+      mf_fail_upload = 0;
+    }
+    // (h) programs not made: cold, the floor and what is under it drawn by programs made as the frame first needs
+    // them, never folded nor left undrawn on the first frame; the UI program, plain rects' and flat bands' known to
+    // fail (nothing drawn, the frame missing); plain rects' failing to link as it is made (drawn by the UI program)
+    {
+      // (more than MB_TINY_FRAME_PIECES: plain rects' program made as the frame first needs it, not on a tiny one)
+      float c[20 * MB_INST];
+      const int CN = 20;
+      rect_at(c, 0, 0, W, H, 0, 0.5000004, 0.5, 0.5, 0, W, H);
+      rect_at(c + MB_INST, 20, 30, 40, 20, 0, 0.1, 0.2, 0.6, 0, W, H);
+      rect_at(c + 2 * MB_INST, 0, 100, W, H - 100.0, 0, 0.3, 0.6, 0.2, 0, W, H);
+      for (int k = 3; k < CN; k++) rect_at(c + k * MB_INST, 4.0 * k, 120, 2, 2, 0, 0.9, 0.9, 0.1, 0, W, H);
+      for (int mode = 1; mode <= 3; mode++) {
+        mf_progs = mode;
+        int f1 = failed;
+        CHECK(mf_same(c, CN, NULL, 0, NULL, 0, 0.0, 0.0, 0.0, &on, &off));
+        CHECK(on.folds == 0 && on.skipped == 0);
+        if (mode == 2) CHECK(on.missing == 1 && off.missing == 1);
+        if (mode == 3) CHECK(injected > 0 && on.missing == 0 && off.missing == 0);
+        if (failed != f1) fprintf(stderr, "gles_render_test: main_floor programs %d\n", mode);
+      }
+      mf_progs = 0;
+      gl_setup();
+      // (made, the next frame folds it)
+      CHECK(mf_same(c, CN, NULL, 0, NULL, 0, 0.0, 0.0, 0.0, &on, &off));
+      CHECK(on.folds == 1 && on.skipped == 1);
+    }
+    // (f) no ground of the window's: glass of one capture both sides of the floor, nothing a floor before it
+    {
+      memcpy(v, a + MB_INST, sizeof(float) * MB_INST * (N - 1));
+      memmove(v + 2 * MB_INST, v + 1 * MB_INST, sizeof(float) * MB_INST * (N - 2));
+      prog_top_at(v + 1 * MB_INST, 0, W / 2, 40, -1, W, H);
+      CHECK(mf_same(v, N, NULL, 0, NULL, 0, 1.0, 1.0, 1.0, &on, &off));
+      CHECK(on.passes == 0 && on.skipped == 0);
+    }
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    over_other = saved_over;
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: main_floor ok\n");
   }
 
   // shift_rest_guard: glass moved a fraction of a pixel with all under it shown from its slot while it is off the pixel

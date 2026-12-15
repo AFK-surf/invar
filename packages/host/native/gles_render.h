@@ -6679,6 +6679,92 @@ static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *
 // (0: under_floor_of not used, all the frame before a capture looked at, as before it was: gles_render_test's)
 static int under_floor_off;
 
+// (1: the surface's pass draws every instance, those under its floor too, the floor itself drawn, the frame cleared to
+// its ground: main_floor_of not used, as before it was: gles_render_test's)
+static int main_floor_off;
+// (gles_render_test's: passes begun at a floor, instances left undrawn under one, floors folded into the clear)
+static long main_floor_passes, main_floor_skipped, main_floor_folds;
+
+// Whether instance b, under a floor (main_floor_of), can be left undrawn with nothing but its pixels left out, all of
+// them the floor's: no glass (its capture, slot, adaptive states and lookahead are the frame's state, kept for frames
+// after), lens, blur layer, native view's picture or shape's band, no adaptive ink (u_ad, u_veil), no bare words a
+// donor serves (`donor`, donor_of's), nothing drawn from a stream's, a view's or a layer's picture (told shown, made as
+// it is drawn), no decoded image not there yet (its draw says the frame is missing it, encode_missing: drawn whole
+// again once it is): what draws its own pixels alone, from the atlas or a decoded image it has.
+static int floor_inert(const float *b, int donor) {
+  int k = (int)(b[5] + 0.5f);
+  if (k == 5 || k == 6 || k == 8 || k == 9 || k == 12 || k == 13 || k == 14 || k == 15) return 0;
+  if (b[20] < 0.0f || b[20] > (float)MB_STREAM_TEX || donor != 0) return 0;
+  // (a decoded image's texture looked up, nothing made: image_tex at or below MB_STREAM_TEX)
+  if (b[20] > 0.0f && !image_tex((int)b[20])) return 0;
+  return !inst_inked(b);
+}
+
+// Whether instance i of f, under a floor, would be drawn by a program already made (nothing compiled, no GL call): a
+// plain rect by its own (prog_rect), its flat bands by prog_flat (bands.h), where the frame would compile them
+// (`compile`: more than MB_TINY_FRAME_PIECES pieces, not failed before); else, and the rest, by its group's
+// (prog_group_of). One not made yet is drawn as the frame would be without the floor: what its first use compiles
+// made, a program that fails telling the frame missing (use_prog).
+static int floor_prog_ready(const float *f, int32_t i, int compile) {
+  const float *b = f + (size_t)i * MB_INST;
+  int k = (int)(b[5] + 0.5f);
+  if (mb_band_kind(f, i) && !prog_flat && compile && !prog_failed[MB_SLOT_FLAT]) return 0;
+  if (b[20] == 0.0f && k == 0 && fast_rect_enabled() && is_simple_rect(f, i)) {
+    if (prog_rect) return 1;
+    if (compile && !prog_failed[MB_SLOT_RECT]) return 0;
+  }
+  return progs[prog_group_of(k, b[23], b[11])].p != 0;
+}
+
+// The points (x0, y0, x1, y1) the main programs can take the surface's pixels [px0, px1) x [py0, py1) (GL's way up,
+// within the app's part of it, vy0..vy0 + vhp) as: where a fragment's shader puts them (gl_FragCoord over cur_scale
+// from the part's top: FS_RECT's p) and where the vertex shader's quads reach them (the part as cur_w x cur_h), each
+// pixel's edges, both taken (they differ where the surface is stretched).
+static void floor_dep_of_px(int px0, int py0, int px1, int py1, float dep[4]) {
+  int top = vy0 + vhp;
+  double s = cur_scale, kx = (double)cur_w / (double)fb_w, ky = (double)cur_h / (double)vhp;
+  dep[0] = (float)fmin(px0 / s, px0 * kx);
+  dep[1] = (float)fmin((top - py1) / s, (top - py1) * ky);
+  dep[2] = (float)fmax(px1 / s, px1 * kx);
+  dep[3] = (float)fmax((top - py0) / s, (top - py0) * ky);
+}
+
+// The surface's pass's floor within dep (floor_dep_of_px's): the last instance whose own pixels cover every pixel of
+// dep wholly with one opaque colour, whatever was drawn there before: a plain rect (is_simple_rect) of kind 0, alpha 1
+// or more, its rect, clip and outer clip over all of dep with no slack (its edge on a pixel's edge: that pixel's middle
+// half a pixel inside, FS_RECT's coverage 0.5 - d whole), outside any blur layer or lens, it and everything before it
+// floor_inert and floor_prog_ready (the first that is not ends the search: what is before it left drawn, as is what a
+// program not made yet would draw, or fail to), nothing after it showing a capture made before it (under_floor_ok).
+// The pass begins at it, what is before it never drawn. -1: none.
+static int32_t main_floor_of(const float *f, int32_t pieces, const float dep[4], const int *donor_of) {
+  if (main_floor_off || !(dep[2] > dep[0]) || !(dep[3] > dep[1]) || !(cur_scale > 0.0) || !(cur_w > 0.0) ||
+      !(cur_h > 0.0) || fb_w <= 0 || vhp <= 0)
+    return -1;
+  int32_t fl = -1;
+  int compile = pieces > MB_TINY_FRAME_PIECES;
+  for (int32_t i = 0; i < pieces; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    if (!floor_inert(b, donor_of ? donor_of[i] : 0) || !floor_prog_ready(f, i, compile)) break;
+    if ((int)(b[5] + 0.5f) != 0 || !(b[11] >= 1.0f)) continue;
+    if (!(b[0] <= dep[0] && b[1] <= dep[1] && b[0] + b[2] >= dep[2] && b[1] + b[3] >= dep[3])) continue;
+    if (!(b[16] <= dep[0] && b[17] <= dep[1] && b[18] >= dep[2] && b[19] >= dep[3])) continue;
+    if ((b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) &&
+        !(b[40] <= dep[0] && b[41] <= dep[1] && b[42] >= dep[2] && b[43] >= dep[3]))
+      continue;
+    if (!is_simple_rect(f, i)) continue;
+    fl = i;
+  }
+  if (fl > 0 && !under_floor_ok(f, fl, pieces, donor_of)) return -1;
+  return fl;
+}
+
+// Whether floor b can be a clear instead of drawn: its colour as FS_RECT writes it (rgb times alpha, alpha 1) one a
+// clear writes the same, its alpha 1 and each channel within 0..1.
+static int floor_clears(const float *b) {
+  return b[11] == 1.0f && b[8] >= 0.0f && b[8] <= 1.0f && b[9] >= 0.0f && b[9] <= 1.0f && b[10] >= 0.0f &&
+         b[10] <= 1.0f;
+}
+
 static int under_dep_rect(const float *f, int32_t start, int32_t count, const Grab *m, float dep[4], float slack,
                           int32_t *floor_out) {
   float sc = (float)cur_scale;
@@ -11330,12 +11416,37 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       }
     }
   }
+  // The frame drawn whole: its floor (main_floor_of, over the app's part of the surface), the pass begun at it; where
+  // the app has all of an opaque surface, the floor its clear (a tiler's clear costs no fragment), the pass begun
+  // after it.
+  int32_t floor_i = -1;
+  int floor_fold = 0;
+  // (the leading rects the ground's own colour, within is_redundant_clear_rect's tolerance, left undrawn on an opaque
+  // surface: the clear is theirs; a floor among them stays the ground's colour, never folded)
+  int32_t red_start = 0;
+  if (!over_other) {
+    float cw = (float)cur_w, ch = (float)cur_h, cr = (float)r, cg = (float)g, cb = (float)b;
+    while (red_start < pieces && is_redundant_clear_rect(fbuf, red_start, cw, ch, cr, cg, cb)) red_start++;
+  }
+  if (!is_partial && pieces > 0) {
+    float dep[4];
+    floor_dep_of_px(0, vy0, fb_w, vy0 + vhp, dep);
+    floor_i = main_floor_of(fbuf, pieces, dep, donor_of);
+    floor_fold = floor_i >= red_start && !over_other && vy0 == 0 && vhp == fb_h &&
+                 floor_clears(fbuf + (size_t)floor_i * MB_INST);
+  }
   gl_bind_fb(GL_FRAMEBUFFER, target_fb);
   glViewport(0, 0, fb_w, fb_h);
   if (!is_partial) {
     glDisable(GL_SCISSOR_TEST);
-    if (over_other) glClearColor(0, 0, 0, 0);
-    else glClearColor((float)r, (float)g, (float)b, 1);
+    if (floor_fold) {
+      const float *fb_fl = fbuf + (size_t)floor_i * MB_INST;
+      glClearColor(fb_fl[8], fb_fl[9], fb_fl[10], 1);
+    } else if (over_other) {
+      glClearColor(0, 0, 0, 0);
+    } else {
+      glClearColor((float)r, (float)g, (float)b, 1);
+    }
     glClear(GL_COLOR_BUFFER_BIT);
   }
   glViewport(0, vy0, fb_w, vhp);
@@ -11356,7 +11467,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       gr[16] = -1e9f; gr[17] = -1e9f; gr[18] = 1e9f; gr[19] = 1e9f;
     }
     if ((pieces > 0 || is_partial) && !inst_upload(fbuf, pieces, is_partial ? gr : NULL)) {
-      // (no room for them: nothing drawn from a texture not written, the frame drawn again once memory is given back)
+      // (no room for them: nothing drawn from a texture not written, the frame drawn again once memory is given back;
+      // cleared to the ground, as when nothing is folded into the clear)
+      if (floor_fold && !is_partial) {
+        glClearColor((float)r, (float)g, (float)b, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+      }
       encode_missing = 1;
       target_fb = was;
       return;
@@ -11402,6 +11518,24 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     ad_fill_uniforms();
     main_state();
     if (cut_on) {
+      // (the floor of the parts drawn in this pass, over all of them as main_floor_of takes it: the pass begun at it;
+      // on an opaque surface the parts cleared to it rather than to the ground, the pass begun after it)
+      float pdep[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+      for (int ri = 0; ri < parts_n; ri++) {
+        const int *c = sync ? cuts[ri] : cut;
+        int cx0 = c[0] > 0 ? c[0] : 0, cy0 = c[1] > vy0 ? c[1] : vy0;
+        int cx1 = c[0] + c[2] < fb_w ? c[0] + c[2] : fb_w;
+        int cy1 = c[1] + c[3] < vy0 + vhp ? c[1] + c[3] : vy0 + vhp;
+        if (cx1 <= cx0 || cy1 <= cy0) continue;
+        float d[4];
+        floor_dep_of_px(cx0, cy0, cx1, cy1, d);
+        pdep[0] = fminf(pdep[0], d[0]);
+        pdep[1] = fminf(pdep[1], d[1]);
+        pdep[2] = fmaxf(pdep[2], d[2]);
+        pdep[3] = fmaxf(pdep[3], d[3]);
+      }
+      floor_i = pieces > 0 ? main_floor_of(fbuf, pieces, pdep, donor_of) : -1;
+      floor_fold = floor_i >= red_start && !over_other && floor_clears(fbuf + (size_t)floor_i * MB_INST);
       // (the ground a rect: the UI program's; without it, cleared to the ground within the app's part of the surface,
       // the rect's pass not drawn: what canvas_shift_blit left out for it never shown as it was)
       if (!use_prog(MB_PROG_UI)) {
@@ -11421,13 +11555,29 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         }
         continue;
       }
-      set_base_inst(pieces);
-      glDisable(GL_BLEND);
-      for (int ri = 0; ri < parts_n; ri++) {
-        if (sync) cut_to_part(ri);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+      if (floor_fold) {
+        // (each part cleared to the floor where the ground would be drawn: within the app's part of the surface)
+        const float *fb_fl = fbuf + (size_t)floor_i * MB_INST;
+        glClearColor(fb_fl[8], fb_fl[9], fb_fl[10], 1);
+        for (int ri = 0; ri < parts_n; ri++) {
+          if (sync) cut_to_part(ri);
+          int cx0 = cut[0] > 0 ? cut[0] : 0, cy0 = cut[1] > vy0 ? cut[1] : vy0;
+          int cx1 = cut[0] + cut[2] < fb_w ? cut[0] + cut[2] : fb_w;
+          int cy1 = cut[1] + cut[3] < vy0 + vhp ? cut[1] + cut[3] : vy0 + vhp;
+          if (cx1 <= cx0 || cy1 <= cy0) continue;
+          glScissor(cx0, cy0, cx1 - cx0, cy1 - cy0);
+          glClear(GL_COLOR_BUFFER_BIT);
+        }
+        glScissor(cut[0], cut[1], cut[2], cut[3]);
+      } else {
+        set_base_inst(pieces);
+        glDisable(GL_BLEND);
+        for (int ri = 0; ri < parts_n; ri++) {
+          if (sync) cut_to_part(ri);
+          glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+        }
+        glEnable(GL_BLEND);
       }
-      glEnable(GL_BLEND);
     }
     // one draw per run of instances showing the same image (slot 20; 0: none, the atlas stands in; a native view's
     // picture where it shows, kind 9: nothing until it has one) of one kind (its program: use_prog), or sharing one
@@ -11441,11 +11591,15 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     } BlurLayer;
     BlurLayer bstack[MB_BLUR_LAYERS];
     int bdepth = 0, bover = 0;
-    int32_t start = 0;
-    if (!over_other) {
-      float cw = (float)cur_w, ch = (float)cur_h;
-      float cr = (float)r, cg = (float)g, cb = (float)b;
-      while (start < pieces && is_redundant_clear_rect(fbuf, start, cw, ch, cr, cg, cb)) start++;
+    int32_t start = red_start;
+    if (floor_i >= 0) {
+      int32_t fs = floor_fold ? floor_i + 1 : floor_i;
+      main_floor_passes++;
+      main_floor_folds += floor_fold;
+      if (fs > start) {
+        main_floor_skipped += fs - start;
+        start = fs;
+      }
     }
     int bound = 0, shows = 0;
     mb_donor_live donors[MB_MAX_DONORS];
