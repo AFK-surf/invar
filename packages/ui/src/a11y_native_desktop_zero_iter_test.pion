@@ -1,0 +1,121 @@
+import "text"
+
+fn mirror_sample() -> String {
+  let root = ["N", "0", "group", "", "0", "0", "80", "30", "", "", "", "", "", "", "", "0", "1,2", "", "", "1,2,30,20"].join(a11y_sep)
+  let leaf = ["N", "1", "text", "", "0", "0", "20", "10", "alpha", "", "", "", "", "", "", "1", "", "", "", "", "", "", "", "0,2", "al"].join(a11y_sep)
+  let other = ["N", "2", "text", "", "0", "10", "20", "10", "beta", "", "", "", "", "", "", "2", ""].join(a11y_sep)
+  [["T", "1", "1"].join(a11y_sep), root, leaf, other].join("\n")
+}
+
+test "mirror updates replace, remove and restore children in order" {
+  let m = A11yMirror::new()
+  guard a11y_update_read(mirror_sample()) is Some((full, focus, nodes)) else { panic("missing tree") }
+  debug_assert(full && focus == 1 && nodes.length() == 3, "header")
+  debug_assert(nodes[0].kids == [1, 2] && nodes[0].clip == Some((1.0, 2.0, 30.0, 20.0)), "children and clip")
+  debug_assert(nodes[1].sel == Some((0, 2, "al")), "selection")
+  m.apply(full, focus, nodes)
+  let root = A11yNode::{ ..nodes[0], kids: [2] }
+  let leaf = A11yNode::{ ..nodes[2], label: "second" }
+  let removed = m.apply(false, 2, [root, leaf])
+  debug_assert(removed == [1] && !m.holder.contains(1) && m.focus == 2, "removed child")
+  guard m.nodes.get(2) is Some(n) else { panic("missing child") }
+  debug_assert(n.label == "second", "updated label")
+  let replaced = m.apply(true, 1, nodes)
+  debug_assert(replaced == [0, 2] && m.holder.get(1) == Some(0), "full replacement")
+}
+
+test "incremental accessibility pass drops stale references across holes" {
+  let t = Tester::tree(fn(_) { })
+  t.draw()
+  let c = t.ctx()
+  guard view_tree() is Some(tree) else { panic("missing view tree") }
+  let refs = c.a11y.refs
+  refs.set(-101, true)
+  refs.set(-102, true)
+  refs.set(-103, true)
+  refs.remove(-102)
+  c.a11y_tree_pass(tree, false, [])
+  debug_assert(!refs.contains(-101) && !refs.contains(-103), "stale references")
+  t.dispose()
+}
+
+fn paragraph_fixture() -> Tester {
+  let t = Tester::new(fn(c) {
+    c.mouse_drags_lists(false)
+    c.selectable(fn() {
+      c.column(w=Size::Px(240.0), fn() {
+        c.rich([text::plain("alpha")], key="first", size=16.0)
+        c.rich([text::plain("beta")], key="second", size=16.0)
+      })
+    })
+  }, w=300.0, h=180.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+  t.draw()
+  t
+}
+
+test "drag across paragraphs belongs to their common box only after release" {
+  let t = paragraph_fixture()
+  let c = t.ctx()
+  let first = desk.sels[0]
+  let last = desk.sels[1]
+  c.select_press(first.x0 + 0.1, first.y0 + 1.0, 1)
+  let moved = c.select_move_changed(last.x1 + 10.0, last.y1 + 1.0)
+  debug_assert(moved.0 && moved.1 && !c.selection_in(0) && c.selection_end() is None, "drag in progress")
+  picked.dragging = false
+  debug_assert(selected_words() == "alpha\nbeta" && c.selection_in(0), "whole range")
+  let nodes : Array[Int] = []
+  c.rich_nodes(0, nodes)
+  debug_assert(!c.selection_in(nodes[0]) && c.selection_end() is Some(_), "selection endpoint")
+  t.dispose()
+}
+
+test "native views stack by paint order, clip covers and forget closed views" {
+  let t = Tester::new(fn(_) { })
+  t.draw()
+  let c = t.ctx()
+  let a = NativeView::make(1, "", None)
+  let b = NativeView::make(1, "", None)
+  let holes : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  holes.set(a.id, 40)
+  holes.set(b.id, 0)
+  c.stack_views(holes)
+  debug_assert(stacked_views == [b.id, a.id], "paint order")
+  let count = t.views().length()
+  holes.set(a.id, 80)
+  c.stack_views(holes)
+  debug_assert(t.views().length() == count, "unchanged order")
+  a.at[6] = 20.0
+  a.at[7] = 20.0
+  c.next_hit_ids.push(77)
+  c.next_hit_rects.extend([1.0, 2.0, 30.0, 40.0])
+  a.tell_covers(c)
+  debug_assert(a.told_covers != "", "intersecting hit")
+  c.next_hit_ids.clear()
+  c.next_hit_rects.clear()
+  a.tell_covers(c)
+  debug_assert(a.told_covers == "", "cover removed")
+  b.close()
+  debug_assert(stacked_views == [a.id], "surviving view")
+  a.close()
+  debug_assert(stacked_views.is_empty(), "all closed")
+  t.dispose()
+}
+
+test "stream frames discard hidden timestamps and keep acknowledgement order" {
+  let t = Tester::new(fn(_) { })
+  t.draw()
+  let s = Stream::new(shown=fn(_) { }, broken=fn() { }, layer=false)
+  s.open()
+  s.open()
+  debug_assert(t.stream_ids() == [s.id], "opened once")
+  s.hidden.extend([1.0, 4.0, 2.0, 6.0])
+  let hidden = s.unhide(2.0)
+  debug_assert(hidden && s.hidden == [4.0, 6.0], "hidden order")
+  s.own.extend(["f 4 10 20 7", "d 5 9", "f 8 30 40 11"])
+  streams_frame_start()
+  debug_assert(s.at == Some(8.0) && s.size == Some((30, 40)) && s.hidden.is_empty(), "visible frame")
+  debug_assert(s.acks == [(4.0, 7.0), (5.0, 9.0), (8.0, 11.0)], "acknowledgements")
+  s.close()
+  debug_assert(t.stream_ids().is_empty(), "closed")
+  t.dispose()
+}

@@ -327,7 +327,12 @@ fn SelTarget::offset_at_clamped(self : SelTarget, x : Double, y : Double) -> Int
 /// What of paragraph `t` is picked, a rectangle a line, in its own terms as it is drawn (its lines in their middles
 /// where they stand so).
 fn SelTarget::picked_rects(self : SelTarget) -> Array[(Double, Double, Double, Double)] {
-  collections::arr_map(selected_rects(self.base, self.lay), fn(r) { (r.0 + rich_shift_at(self.lay, r.1 + r.3 / 2.0, self.center), r.1, r.2, r.3) })
+  let rects = selected_rects(self.base, self.lay)
+  let out : Array[(Double, Double, Double, Double)] = Array::with_capacity(rects.length())
+  for r in rects {
+    out.push((r.0 + rich_shift_at(self.lay, r.1 + r.3 / 2.0, self.center), r.1, r.2, r.3))
+  }
+  out
 }
 
 ///|
@@ -694,9 +699,12 @@ pub fn Ctx::menu_asked(self : Ctx, id : Int) -> Option[(Double, Double)] {
     if m.0.contains(id) {
       // (the first under it, topmost first, that asked for a menu as the frame it was laid out in was built: what
       // asks for the first time this frame goes by itself)
-      let innermost = match collections::arr_iter(m.0).find_first(fn(u) { (hit_marks(u) & mark_asks) != 0 }) {
-        Some(u) => u
-        None => id
+      let mut innermost = id
+      for u in m.0 {
+        if (hit_marks(u) & mark_asks) != 0 {
+          innermost = u
+          break
+        }
       }
       if innermost == id {
         at = Some((m.1, m.2))
@@ -996,7 +1004,11 @@ fn selected_words() -> String {
   if spans.is_empty() {
     return ""
   }
-  copied_words(collections::arr_map(spans, fn(e) { (e.1.shape, utf16::clamped_view(e.1.text, start=e.1.a, end=e.1.b)) }))
+  let parts : Array[(Option[WordsShape], String)] = Array::with_capacity(spans.length())
+  for e in spans {
+    parts.push((e.1.shape, utf16::clamped_view(e.1.text, start=e.1.a, end=e.1.b)))
+  }
+  copied_words(parts)
 }
 
 ///|
@@ -1031,7 +1043,11 @@ fn copied_words(parts : Array[(Option[WordsShape], String)]) -> String {
     }
   }
   if !has_cell {
-    return collections::arr_map(parts, fn(p) { p.1 }).join("\n")
+    let words : Array[String] = Array::with_capacity(parts.length())
+    for p in parts {
+      words.push(p.1)
+    }
+    return words.join("\n")
   }
   // Group consecutive parts belonging to the exact same (table_id, row, col) cell.
   let grouped : Array[(Option[WordsShape], String)] = []
@@ -1460,9 +1476,12 @@ fn Ctx::select_to_changed(self : Ctx, raw_x : Double, raw_y : Double) -> Bool {
     .TreeScope(_, _) => tree_sels()
     .OldLayer(_) => self.sel_laid()
   }
-  let laid = collections::arr_filter(raw_laid, fn(t) {
-    t.layer == picked.layer && (!picked.finger || t.island == picked.island) && old_owner_open(t.island)
-  })
+  let laid : Array[SelTarget] = Array::with_capacity(raw_laid.length())
+  for t in raw_laid {
+    if t.layer == picked.layer && (!picked.finger || t.island == picked.island) && old_owner_open(t.island) {
+      laid.push(t)
+    }
+  }
   let key_opt = match (picked.layer, view_app.v) {
     (.TreeScope(_, _), Some(tree)) => tree_sels_key_now(tree)
     _ => Option::None
@@ -1510,8 +1529,8 @@ fn Ctx::select_to_changed(self : Ctx, raw_x : Double, raw_y : Double) -> Bool {
     Option::None => Option::None
   }
   if !was_all && same_geom &&
-    next_from.base == was_from.base && next_from.off == was_from.off &&
-    next_to.base == was_to.base && next_to.off == was_to.off {
+  next_from.base == was_from.base && next_from.off == was_from.off &&
+  next_to.base == was_to.base && next_to.off == was_to.off {
     return false
   }
   picked.from = next_from
@@ -1724,7 +1743,7 @@ fn Ctx::sel_at(self : Ctx, x : Double, y : Double) -> Option[SelTarget] {
     y >= t.y0 &&
     y < t.y1 &&
     old_owner_open(t.island) &&
-    (over is Option::None || collections::opt_map(over, fn(o) { has_prefix(t.at, o) }) == Some(true)) {
+    (match over { Some(o) => has_prefix(t.at, o), None => true }) {
       return Some(t)
     }
     k = k - 1
@@ -1896,14 +1915,7 @@ pub fn Ctx::selection_made(self : Ctx) -> Int {
 /// its box, and either the box or its words can be clipped by what scrolls. An empty pick belongs to no box.
 pub fn Ctx::selection_in(self : Ctx, i : Int) -> Bool {
   guard !picked.dragging && picked.layer is .OldLayer(_) && i >= 0 && i < self.count else { return false }
-  let mut any = false
-  { let iter_1 = collections::ordered_map_iter_lazy(picked.spans); while true { match (iter_1.next)() { Some((_, span)) => {
-    if span.a < span.b {
-      any = true
-      break
-    }
-  }, None => break } } }
-  guard any else { return false }
+  guard has_picked_words() else { return false }
   // Like rect_of's old-view selection reader, a kept list row must be built while it reads a pick. The node-based
   // selection API follows a signal instead (picked_now).
   if nodes_run.building is Some(_) {
@@ -1919,15 +1931,18 @@ pub fn Ctx::selection_in(self : Ctx, i : Int) -> Bool {
       _ => ()
     }
   }
-  { let iter_2 = collections::ordered_map_iter_lazy(picked.spans); while true { match (iter_2.next)() { Some((key, span)) => {
+  for slot in 0..<picked.spans.slot_len() {
+    guard picked.spans.slot_live(slot) else { continue }
+    let key = picked.spans.slot_key(slot)
+    let span = picked.spans.slot_val(slot)
     if span.a >= span.b {
       continue
     }
-    { let switch_on = key; match switch_on {
+    match key {
       SelKey::Para(base) if own.contains(base) => ()
       _ => return false
-    } }
-  }, None => break } } }
+    }
+  }
   true
 }
 
@@ -2058,10 +2073,13 @@ pub fn Ctx::selection_box(self : Ctx) -> Option[(Double, Double, Double, Double)
 
 pub fn Ctx::selection_end(self : Ctx, loc~ : String = "") -> Option[(Double, Double, Double)] {
   ignore(self)
-  let v = collections::opt_map(selection_end_drawn(), fn(e) {
-    let (dx, dy) = sel_moved.v
-    (e.1 + dx, e.2 + dy, e.3)
-  })
+  let v = match selection_end_drawn() {
+    Some(e) => {
+      let (dx, dy) = sel_moved.v
+      Some((e.1 + dx, e.2 + dy, e.3))
+    }
+    None => None
+  }
   if building.v {
     if sel_read.v is Option::None {
       sel_read.v = Some((v, loc))
@@ -2117,7 +2135,10 @@ fn selection_end_drawn() -> Option[(SelTarget, Double, Double, Double)] {
       }
     }
   }
-  collections::opt_map(end, fn(e) { (e.0, e.2, e.3, e.4) })
+  match end {
+    Some(e) => Some((e.0, e.2, e.3, e.4))
+    None => None
+  }
 }
 
 ///|
@@ -2159,5 +2180,20 @@ fn Ctx::select_move_changed(self : Ctx, x : Double, y : Double) -> (Bool, Bool) 
     return (false, false)
   }
   let changed = self.select_to_changed(x, y)
-  (collections::arr_any(picked.spans.values(), fn(s) { s.a < s.b }), changed)
+  (has_picked_words(), changed)
+}
+
+///|
+fn has_picked_words() -> Bool {
+  if !picked.spans.is_empty() {
+    for slot in 0..<picked.spans.slot_len() {
+      if picked.spans.slot_live(slot) {
+        let span = picked.spans.slot_val(slot)
+        if span.a < span.b {
+          return true
+        }
+      }
+    }
+  }
+  false
 }
