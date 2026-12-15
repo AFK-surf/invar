@@ -1,0 +1,321 @@
+// The window's summary says what started the glyph atlas over (HangSummary::atlas_reset_reasons) and the frames drawn
+// while the device slowed for its heat (HangSummary::thermal_throttled_frames), each window its own.
+
+import "codec"
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn jat_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+fn jat_run(base : Int, n : Int) -> String {
+  let mut s = ""
+  for i in 0..<n {
+    s = s + (base + i).unsafe_to_char().to_string()
+  }
+  s
+}
+
+///|
+fn jat_listen() -> Array[HangSummary] {
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  summaries
+}
+
+///|
+fn jat_json_keys(s : HangSummary) -> Map[String, Double] {
+  let m : Map[String, Double] = Map::new()
+  let keys = [
+    "atlas_resets", "atlas_resets_face", "atlas_resets_host", "atlas_resets_short", "atlas_resets_key_wrap", "thermal_throttled_frames",
+  ]
+  match s.json() {
+    codec::Json::Object(o) => {
+      for k in keys {
+        match o.get(k) {
+          Some(codec::Json::Number(n, _)) => m[k] = n
+          Some(_) => jat_check(false, "\{k}: not a number")
+          None => ()
+        }
+      }
+    }
+    _ => jat_check(false, "HangSummary::json must be Object")
+  }
+  m
+}
+
+///|
+test "journal atlas reasons: faces changed, host generation, keys run out, each counted with the whole; none the next window" {
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("reasons") |> ignore }) |> ignore })
+  t.draw()
+  journal_reset()
+  let summaries = jat_listen()
+  // the faces changed (faces.pion: set_cjk_autospace forgets every word shaped, words_forgotten)
+  let spaced = cjk_autospace()
+  set_cjk_autospace(!spaced)
+  set_cjk_autospace(spaced)
+  jat_check(journal_atlas_resets_face.v == 2 && journal_atlas_resets.v == 2, "faces: \{journal_atlas_resets_face.v} of \{journal_atlas_resets.v}")
+  // the host's atlas generation moved on, seen as the next frame begins (text_arrive)
+  t.glyphs_moved_on()
+  t.frame(ms=16.0)
+  jat_check(journal_atlas_resets_host.v == 1 && journal_atlas_resets.v == 3, "host: \{journal_atlas_resets_host.v} of \{journal_atlas_resets.v}")
+  // the glyph keys ran out (text_frame): the atlas started over, the keys begun again
+  shapes_cache.next_glyph_key = -0x7FFFFFFF
+  text_frame()
+  jat_check(journal_atlas_resets_key_wrap.v == 1 && journal_atlas_resets.v == 4, "keys: \{journal_atlas_resets_key_wrap.v} of \{journal_atlas_resets.v}")
+  jat_check(shapes_cache.next_glyph_key > -0x7FFFFFFF, "the keys begun again")
+  // a reset of no reason of these (a Tester's run beginning: tester.pion) counted in the whole alone
+  glyphs_forget()
+  jat_check(journal_atlas_resets.v == 5, "other: whole \{journal_atlas_resets.v}")
+  t.frame(ms=16.0)
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries.length() == 1, "one summary, got \{summaries.length()}")
+  let (face, host, short, key_wrap) = summaries[0].atlas_reset_reasons()
+  jat_check(face == 2 && host == 1 && short == 0 && key_wrap == 1, "reasons: \{face} \{host} \{short} \{key_wrap}")
+  jat_check(summaries[0].glyph_resets().0 == 5, "whole: \{summaries[0].glyph_resets().0}")
+  let j = jat_json_keys(summaries[0])
+  jat_check(j.get("atlas_resets") == Some(5.0), "json atlas_resets")
+  jat_check(j.get("atlas_resets_face") == Some(2.0), "json atlas_resets_face")
+  jat_check(j.get("atlas_resets_host") == Some(1.0), "json atlas_resets_host")
+  jat_check(j.get("atlas_resets_key_wrap") == Some(1.0), "json atlas_resets_key_wrap")
+  jat_check(j.get("atlas_resets_short") is None, "json atlas_resets_short left out at 0")
+  // the next window: none of the first's
+  t.frame(ms=16.0)
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries.length() == 2, "two summaries, got \{summaries.length()}")
+  jat_check(summaries[1].atlas_reset_reasons() == (0, 0, 0, 0), "the next window: none")
+  jat_check(summaries[1].thermal_throttled_frames() == 0, "the next window: no frame hot")
+  jat_check(jat_json_keys(summaries[1]).length() == 0, "the next window's JSON says none of them")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "journal atlas reasons: the first generation read is not a reset, nor of the host" {
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("first") |> ignore }) |> ignore })
+  t.draw()
+  journal_reset()
+  // (the atlas begun: the generation not read yet)
+  text_cache.generation = -1
+  text_arrive()
+  jat_check(text_cache.generation >= 0, "the generation read")
+  jat_check(journal_atlas_resets.v == 0 && journal_atlas_resets_host.v == 0, "first generation: \{journal_atlas_resets.v} \{journal_atlas_resets_host.v}")
+  // (moved on after, seen as the next frame begins: told)
+  t.glyphs_moved_on()
+  t.frame(ms=16.0)
+  jat_check(journal_atlas_resets.v == 1 && journal_atlas_resets_host.v == 1, "moved on: \{journal_atlas_resets.v} \{journal_atlas_resets_host.v}")
+  t.dispose()
+}
+
+///|
+test "journal atlas reasons: a frame's glyphs not fitting the atlas start it over as short" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) { b1.width(1600.0).words(fn() { small_words.get() }, look=view::words_plain) |> ignore })
+      |> ignore
+      root.box(fn(b2 : view::View) { b2.width(1600.0).words(fn() { tall_words.get() }, look=view::words_plain) |> ignore })
+      |> ignore
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  // (the atlas's one page filled, a glyph kept in each of its plots, then glyphs taller than any shelf's room: as
+  // zz_invar_atlas_short_restart_test)
+  t.glyph_box(160.0, 80.0)
+  small_words.set(jat_run(0x4E00, 48))
+  t.frame()
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  journal_reset()
+  let summaries = jat_listen()
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(jat_run(0x5200, 4))
+  t.record_host()
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  jat_check(journal_atlas_resets_short.v == 1, "short: \{journal_atlas_resets_short.v}")
+  jat_check(journal_atlas_resets.v == 1, "whole: \{journal_atlas_resets.v}")
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries.length() == 1, "one summary")
+  jat_check(summaries[0].atlas_reset_reasons() == (0, 0, 1, 0), "reasons: short 1 alone")
+  jat_check(jat_json_keys(summaries[0]).get("atlas_resets_short") == Some(1.0), "json atlas_resets_short")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "journal thermal: frames drawn hot in the foreground counted, none away, none the next window" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words(fn() { "tick \{tick.get()}" }) |> ignore }) |> ignore })
+  t.draw()
+  journal_reset()
+  let summaries = jat_listen()
+  // cool: none
+  tick.set(1)
+  t.frame(ms=16.0)
+  jat_check(journal_thermal_throttled_frames.v == 0, "cool: \{journal_thermal_throttled_frames.v}")
+  // hot: each frame drawn
+  t.set_thermal_throttled(true)
+  for i in 0..<3 {
+    tick.set(10 + i)
+    t.frame(ms=16.0)
+  }
+  jat_check(journal_thermal_throttled_frames.v == 3, "hot: \{journal_thermal_throttled_frames.v}")
+  // hot and away (the app not shown): not counted, the window sealed as hidden
+  journal_away.v = true
+  tick.set(20)
+  t.frame(ms=16.0)
+  jat_check(journal_thermal_throttled_frames.v == 3, "away: \{journal_thermal_throttled_frames.v}")
+  journal_away.v = false
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries.length() >= 1, "a summary said")
+  let s = summaries[summaries.length() - 1]
+  jat_check(s.thermal_throttled_frames() == 3, "summary: \{s.thermal_throttled_frames()}")
+  jat_check(jat_json_keys(s).get("thermal_throttled_frames") == Some(3.0), "json thermal_throttled_frames")
+  // cool again: the next window counts none
+  t.set_thermal_throttled(false)
+  tick.set(30)
+  t.frame(ms=16.0)
+  journal_said_shown(t.time() + 1.0)
+  let s2 = summaries[summaries.length() - 1]
+  jat_check(s2.thermal_throttled_frames() == 0, "next window: \{s2.thermal_throttled_frames()}")
+  jat_check(jat_json_keys(s2).get("thermal_throttled_frames") is None, "next window's JSON leaves it out")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "journal atlas reasons and thermal: a run begun again leaves none of the run before's" {
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("reset") |> ignore }) |> ignore })
+  t.draw()
+  journal_reset()
+  // (listened to, so the frames drawn hot are counted: put back by journal_reset below)
+  jat_listen() |> ignore
+  t.set_thermal_throttled(true)
+  set_cjk_autospace(!cjk_autospace())
+  set_cjk_autospace(!cjk_autospace())
+  t.glyphs_moved_on()
+  t.frame(ms=16.0)
+  shapes_cache.next_glyph_key = -0x7FFFFFFF
+  text_frame()
+  jat_check(
+    journal_atlas_resets_face.v == 2 && journal_atlas_resets_host.v == 1 && journal_atlas_resets_key_wrap.v == 1 && journal_thermal_throttled_frames.v >= 1,
+    "counted before the reset",
+  )
+  // (not said: a run begun again)
+  journal_reset()
+  jat_check(
+    journal_atlas_resets_face.v == 0 && journal_atlas_resets_host.v == 0 && journal_atlas_resets_short.v == 0 && journal_atlas_resets_key_wrap.v == 0 && journal_thermal_throttled_frames.v == 0,
+    "all begun again",
+  )
+  // (the listener too is put back by journal_reset: listened to again)
+  let summaries = jat_listen()
+  t.set_thermal_throttled(false)
+  t.frame(ms=16.0)
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries.length() == 1, "one summary")
+  jat_check(summaries[0].atlas_reset_reasons() == (0, 0, 0, 0), "after the reset: none")
+  jat_check(summaries[0].thermal_throttled_frames() == 0, "after the reset: no frame hot")
+  jat_check(jat_json_keys(summaries[0]).length() == 0, "after the reset: the JSON says none")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "journal thermal: the host not asked where no summary is listened to; asked each foreground frame where one is" {
+  let asks = signals::ref_new(0)
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words(fn() { "tick \{tick.get()}" }) |> ignore }) |> ignore }, before=fn() {
+    let h = hostapi::host()
+    let thermal = h.thermal_throttled
+    h.thermal_throttled = fn() {
+      asks.v += 1
+      thermal()
+    }
+  })
+  t.draw()
+  journal_reset()
+  t.set_thermal_throttled(true)
+  // (no one listens: not asked, nothing counted)
+  for i in 0..<3 {
+    tick.set(1 + i)
+    t.frame(ms=16.0)
+  }
+  jat_check(asks.v == 0, "not listened to: asked \{asks.v}")
+  jat_check(journal_thermal_throttled_frames.v == 0, "not listened to: \{journal_thermal_throttled_frames.v}")
+  // (listened to: each foreground frame asked and counted)
+  let summaries = jat_listen()
+  for i in 0..<2 {
+    tick.set(10 + i)
+    t.frame(ms=16.0)
+  }
+  jat_check(asks.v >= 2, "listened to: asked \{asks.v}")
+  jat_check(journal_thermal_throttled_frames.v == 2, "listened to: \{journal_thermal_throttled_frames.v}")
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries.length() == 1 && summaries[0].thermal_throttled_frames() == 2, "the summary says 2")
+  hang_summary_told(None)
+  t.set_thermal_throttled(false)
+  t.dispose()
+}
+
+///|
+test "journal thermal: a frame built but not presented (the host's frame_unpresented) neither asked nor counted" {
+  let asks = signals::ref_new(0)
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words(fn() { "tick \{tick.get()}" }) |> ignore }) |> ignore }, before=fn() {
+    let h = hostapi::host()
+    let thermal = h.thermal_throttled
+    h.thermal_throttled = fn() {
+      asks.v += 1
+      thermal()
+    }
+  })
+  t.draw()
+  tick.set(1)
+  t.frame(ms=16.0)
+  journal_reset()
+  let summaries = jat_listen()
+  t.set_thermal_throttled(true)
+  // (the window not hidden, its frames not presented: built, none shown)
+  let h = hostapi::host()
+  h.frame_unpresented = Some(fn() { true })
+  let presents = signals::ref_new(0)
+  let present_was = h.present
+  h.present = fn(buf, n, r, g, b) {
+    presents.v += 1
+    present_was(buf, n, r, g, b)
+  }
+  let asked = asks.v
+  tick.set(2)
+  t.frame(ms=16.0)
+  jat_check(presents.v == 0, "not presented: \{presents.v}")
+  jat_check(asks.v == asked, "not presented: asked \{asks.v - asked}")
+  jat_check(journal_thermal_throttled_frames.v == 0, "not presented: \{journal_thermal_throttled_frames.v}")
+  // (presented again: counted)
+  h.frame_unpresented = None
+  tick.set(3)
+  t.frame(ms=16.0)
+  jat_check(presents.v == 1, "presented: \{presents.v}")
+  jat_check(journal_thermal_throttled_frames.v == 1, "presented: \{journal_thermal_throttled_frames.v}")
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries.length() == 1 && summaries[0].thermal_throttled_frames() == 1, "the summary says the presented one alone")
+  h.present = present_was
+  hang_summary_told(None)
+  t.set_thermal_throttled(false)
+  t.dispose()
+}
