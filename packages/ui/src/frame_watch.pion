@@ -1047,7 +1047,7 @@ struct LooksTold {
 /// whole unless it told the same as the one before (said again each frame) and drew the same (looks_left).
 fn looks_told(after : Array[Int], told : Array[Int]) -> Unit {
   looks_tells.before = looks_tells.now
-  looks_tells.now = collections::arr_concat(after, told)
+  looks_tells.now = if after.is_empty() && told.is_empty() { empty_looks_tells } else { collections::arr_concat(after, told) }
 }
 
 ///|

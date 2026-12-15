@@ -1500,7 +1500,8 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
   match text_cache.metrics.get(key) {
     Some(m) => m
     Option::None => {
-      let o = FixedArray::make(6, -1.0)
+      let o = metrics_out_buf
+      for i in 0..<6 { o[i] = -1.0 }
       // (the Han fallback's not asked for: the host loads its font only once Han is measured, ensure_cjk_metrics)
       h_font_metrics_base(size, weight, style, o)
       // (-1: not said)
@@ -1526,7 +1527,8 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
 /// the first time Chinese is measured in it: the font's own where the host says none (a kept text from before).
 fn ensure_cjk_metrics(m : FontMetrics, size : Double, weight : Int, style : Int) -> Unit {
   if !m.cjk_ready {
-    let o = FixedArray::make(6, -1.0)
+    let o = metrics_out_buf
+    for i in 0..<6 { o[i] = -1.0 }
     h_font_metrics(size, weight, style & hostapi::style_tabular.lnot(), o)
     m.cjk_asc = if o[3] < 0.0 { m.asc } else { o[3] }
     m.cjk_desc = if o[4] < 0.0 { m.desc } else { o[4] }
@@ -4017,9 +4019,13 @@ fn paint_ahead_flush(min_batch~ : Int = paint_ahead_min_batch) -> Unit {
   if n >= min_batch {
     // Dispatch in reverse paint order with `paint_ahead_prio_bit` so Windows workers enter active-paint mode
     // immediately and rasterize from the bottom visible glyph upward while the UI thread paints top-down.
-    let keys = FixedArray::makei(n, fn(i : Int) { paint_ahead_buf[n - 1 - i] | paint_ahead_prio_bit })
+    let keys = ahead_keys_take(n)
+    for i in 0..<n {
+      keys[i] = paint_ahead_buf[n - 1 - i] | paint_ahead_prio_bit
+    }
     paint_ahead_buf.clear()
     h_glyphs_ahead(keys, n)
+    if keys.length() <= 1024 { ahead_keys.v = keys }
   } else {
     for i in 0..<n {
       paint_ahead_asked.remove(paint_ahead_buf[i])

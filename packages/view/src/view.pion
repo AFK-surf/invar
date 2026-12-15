@@ -9868,42 +9868,45 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         aux.measuring_at = at
         aux.measuring_ox_ready = false
         tree.measuring_origin_known = true
-        let (mw, mh) = tree.with_measuring_words(at, fn() {
-          // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
-          let (mw, mh) = if look.extra_part.runs.is_empty() {
-            (if look.words_breaks() { tree.by_host.measure_kept } else { tree.by_host.measure })(nd.words, look.words_look, offered, scale)
-          } else {
-            (if look.words_breaks() { tree.by_host.measure_runs_kept } else { tree.by_host.measure_runs })(
-              look.extra_part.runs,
-              look.words_look,
-              look.extra_part.rare.runs_look,
-              offered,
-              scale,
-            )
+        let prev_tabular = tree.measuring_tabular
+        let prev_face = tree.measuring_face
+        let prev_trim = tree.measuring_trim
+        tree.set_measuring_words(look.words_tabular(), look.words_face(), look.words_trim())
+        // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
+        let (mw, mh) = if look.extra_part.runs.is_empty() {
+          (if look.words_breaks() { tree.by_host.measure_kept } else { tree.by_host.measure })(nd.words, look.words_look, offered, scale)
+        } else {
+          (if look.words_breaks() { tree.by_host.measure_runs_kept } else { tree.by_host.measure_runs })(
+            look.extra_part.runs,
+            look.words_look,
+            look.extra_part.rare.runs_look,
+            offered,
+            scale,
+          )
+        }
+        if t0 >= 0.0 {
+          let t1 = tree.part_began()
+          if t1 > t0 {
+            tree.measured_ms += t1 - t0
           }
-          if t0 >= 0.0 {
-            let t1 = tree.part_began()
-            if t1 > t0 {
-              tree.measured_ms += t1 - t0
-            }
-          }
-          // (on one line wider than it may be, saying shorter ones: as wide as what of them would be drawn there, as an old
-          // view's leaf_size has it; what is drawn chosen once it is laid out, Tree::shorter_in, not by this)
-          let mw = if look.extra_part.runs.is_empty() &&
-          !look.words_look.wrap &&
-          nd.interact.motion.shorter.length() > 0 &&
-          wm == .AtMost &&
-          mw > offered + 0.5 {
-            (tree.by_host.measure_shorter)(nd.words, nd.interact.motion.shorter, look.words_look, offered, scale)
-          } else {
-            mw
-          }
-          // (the shorter ones measured too: the words' whole time)
-          if lm0 >= 0.0 {
-            tree.note_list_rich_ms(tree.frame_now() - lm0)
-          }
-          (mw, mh)
-        })
+        }
+        // (on one line wider than it may be, saying shorter ones: as wide as what of them would be drawn there, as an old
+        // view's leaf_size has it; what is drawn chosen once it is laid out, Tree::shorter_in, not by this)
+        let mw = if wm == .AtMost &&
+        mw > offered + 0.5 &&
+        !look.words_look.wrap &&
+        look.extra_part.runs.is_empty() &&
+        !physical_equal(nd.interact, no_node_interact) &&
+        nd.interact.motion.shorter.length() > 0 {
+          (tree.by_host.measure_shorter)(nd.words, nd.interact.motion.shorter, look.words_look, offered, scale)
+        } else {
+          mw
+        }
+        // (the shorter ones measured too: the words' whole time)
+        if lm0 >= 0.0 {
+          tree.note_list_rich_ms(tree.frame_now() - lm0)
+        }
+        tree.set_measuring_words(prev_tabular, prev_face, prev_trim)
         tree.measuring_origin_x = prev_origin_x
         tree.measuring_origin_known = prev_origin_known
         aux.measuring_at = prev_measuring_at
@@ -17849,9 +17852,21 @@ fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
 /// environment and drains replies. This defers only advance_clock. A direct Tree::at
 /// still sets the drawing clock, as the host does on the surviving tree.
 pub fn Tree::defer_drawing_clock(self : Tree, f : () -> Unit) -> Unit {
+  let was = self.defer_drawing_clock_begin()
+  f()
+  self.defer_drawing_clock_end(was)
+}
+
+///|
+/// Pair with defer_drawing_clock_end on the same tree, even if a frame hook replaces it.
+pub fn Tree::defer_drawing_clock_begin(self : Tree) -> Bool {
   let was = self.clock_deferred
   self.clock_deferred = true
-  f()
+  was
+}
+
+///|
+pub fn Tree::defer_drawing_clock_end(self : Tree, was : Bool) -> Unit {
   self.clock_deferred = was
 }
 
@@ -19425,20 +19440,10 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-/// Run a host words measurement with node `at`'s tabular-figures and words-face context saved and restored.
-fn Tree::with_measuring_words[T](self : Tree, at : Int, f : () -> T) -> T {
-  let look = self.nodes[at].look
-  let prev_tabular = self.measuring_tabular
-  let prev_face = self.measuring_face
-  let prev_trim = self.measuring_trim
-  self.measuring_tabular = look.words_tabular()
-  self.measuring_face = look.words_face()
-  self.measuring_trim = look.words_trim()
-  let r = f()
-  self.measuring_tabular = prev_tabular
-  self.measuring_face = prev_face
-  self.measuring_trim = prev_trim
-  r
+fn Tree::set_measuring_words(self : Tree, tabular : Option[Bool], face : Int, trim : Bool) -> Unit {
+  self.measuring_tabular = tabular
+  self.measuring_face = face
+  self.measuring_trim = trim
 }
 
 ///|
@@ -19450,7 +19455,7 @@ fn Tree::with_measuring_words[T](self : Tree, at : Int, f : () -> T) -> T {
 fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.is_live() else { return }
-  let shorter = n.interact.motion.shorter.length() > 0 && n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap
+  let shorter = !physical_equal(n.interact, no_node_interact) && n.interact.motion.shorter.length() > 0 && n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap
   let mut p = n.parent()
   while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent()
@@ -19481,9 +19486,12 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
     Option::None =>
     if shorter && along {
       min_k = flex::LEN_PT
-      min_v = self.with_measuring_words(at, fn() {
-        (self.by_host.measure)(n.interact.motion.shorter[n.interact.motion.shorter.length() - 1], n.look.words_look, -1.0, self.words_scale_at(at)).0
-      })
+      let prev_tabular = self.measuring_tabular
+      let prev_face = self.measuring_face
+      let prev_trim = self.measuring_trim
+      self.set_measuring_words(n.look.words_tabular(), n.look.words_face(), n.look.words_trim())
+      min_v = (self.by_host.measure)(n.interact.motion.shorter[n.interact.motion.shorter.length() - 1], n.look.words_look, -1.0, self.words_scale_at(at)).0
+      self.set_measuring_words(prev_tabular, prev_face, prev_trim)
     }
   }
   if n.flex.set_style_min_width_raw(min_k, min_v) {
@@ -19663,14 +19671,20 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
           }
           _ => {
             min_k = flex::LEN_PT
-            min_v = self.with_measuring_words(ci, fn() {
-              (self.by_host.measure)(
-                c.interact.motion.shorter[c.interact.motion.shorter.length() - 1],
-                c.look.words_look,
-                -1.0,
-                signals::untracked(fn() { self.words_scale_at(ci) }),
-              ).0
-            })
+            let prev_tabular = self.measuring_tabular
+            let prev_face = self.measuring_face
+            let prev_trim = self.measuring_trim
+            self.set_measuring_words(c.look.words_tabular(), c.look.words_face(), c.look.words_trim())
+            let tracking = signals::start_untracked()
+            let scale = self.words_scale_at(ci)
+            signals::end_untracked(tracking)
+            min_v = (self.by_host.measure)(
+              c.interact.motion.shorter[c.interact.motion.shorter.length() - 1],
+              c.look.words_look,
+              -1.0,
+              scale,
+            ).0
+            self.set_measuring_words(prev_tabular, prev_face, prev_trim)
           }
         }
       }
@@ -19907,9 +19921,13 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
     n.flex.width
   }
   let fits = fn(s : String) {
-    self.with_measuring_words(at, fn() {
-      (self.by_host.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0
-    }) <= w + 0.5
+    let prev_tabular = self.measuring_tabular
+    let prev_face = self.measuring_face
+    let prev_trim = self.measuring_trim
+    self.set_measuring_words(n.look.words_tabular(), n.look.words_face(), n.look.words_trim())
+    let width = (self.by_host.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0
+    self.set_measuring_words(prev_tabular, prev_face, prev_trim)
+    width <= w + 0.5
   }
   let mut shown : Option[String] = Option::None
   // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
@@ -19937,9 +19955,13 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
     let rlook = n.look.extra_part.rare.runs_look
     let scale = self.words_scale_at(at)
     let fits_runs = fn(rs : Array[text::Run]) -> Bool {
-      self.with_measuring_words(at, fn() {
-        (self.by_host.measure_runs)(rs, look, rlook, -1.0, scale).0
-      }) <= w + 0.5
+      let prev_tabular = self.measuring_tabular
+      let prev_face = self.measuring_face
+      let prev_trim = self.measuring_trim
+      self.set_measuring_words(n.look.words_tabular(), n.look.words_face(), n.look.words_trim())
+      let width = (self.by_host.measure_runs)(rs, look, rlook, -1.0, scale).0
+      self.set_measuring_words(prev_tabular, prev_face, prev_trim)
+      width <= w + 0.5
     }
     if !fits_runs(runs) {
       // Truncate the longest non-empty text run without an inline drawing (tie-breaking toward later runs).

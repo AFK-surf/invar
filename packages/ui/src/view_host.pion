@@ -724,7 +724,18 @@ fn tree_theme_fg_untracked() -> Int64 {
       Option::None => ()
     }
   }
-  signals::untracked(fn() { tree_theme().fg })
+  let tracking = signals::start_untracked()
+  let fg = tree_theme().fg
+  signals::end_untracked(tracking)
+  fg
+}
+
+///|
+fn tree_typing_left_untracked(tree : view::Tree) -> Bool {
+  let tracking = signals::start_untracked()
+  let left = tree.typing_left_under()
+  signals::end_untracked(tracking)
+  left
 }
 
 ///|
@@ -842,66 +853,147 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
 }
 
 ///|
-/// Run a `(Double, Double)` measure callback with `measuring_origin_x` and `measuring_origin_known` set and restored
-/// afterward.
-fn with_measuring_origin_pair(origin_x : Double, known : Bool, f : () -> (Double, Double)) -> (Double, Double) {
-  let prev_x = measuring_origin_x.v
-  let prev_known = measuring_origin_known.v
-  measuring_origin_x.v = origin_x
-  measuring_origin_known.v = known
-  let r = f()
-  measuring_origin_x.v = prev_x
-  measuring_origin_known.v = prev_known
-  r
+/// Only glyph prewarming consumes a measured origin. Avoid walking ancestors on other hosts.
+fn view_measure_origin(tree : view::Tree, known : Bool) -> Double {
+  if known && laid_ahead_enabled() { tree.measuring_origin_x() } else { 0.0 }
 }
 
 ///|
-/// Run a `Double` measure callback with `measuring_origin_x` and `measuring_origin_known` set and restored afterward.
-fn with_measuring_origin_double(origin_x : Double, known : Bool, f : () -> Double) -> Double {
+fn view_tree_measure(made : signals::Ref[Option[view::Tree]], words : String, look : view::WordsLook, width : Double, scale : Double) -> (Double, Double) {
   let prev_x = measuring_origin_x.v
   let prev_known = measuring_origin_known.v
-  measuring_origin_x.v = origin_x
-  measuring_origin_known.v = known
-  let r = f()
+  let result = match made.v {
+    Some(tree) => {
+      let known = tree.measuring_origin_known()
+      measuring_origin_x.v = view_measure_origin(tree, known)
+      measuring_origin_known.v = known
+      view_words_measure(words, look, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+    }
+    None => {
+      measuring_origin_x.v = 0.0
+      measuring_origin_known.v = false
+      view_words_measure(words, look, width, scale)
+    }
+  }
   measuring_origin_x.v = prev_x
   measuring_origin_known.v = prev_known
-  r
+  result
+}
+
+///|
+fn view_tree_measure_runs(made : signals::Ref[Option[view::Tree]], runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double) -> (Double, Double) {
+  let prev_x = measuring_origin_x.v
+  let prev_known = measuring_origin_known.v
+  let result = match made.v {
+    Some(tree) => {
+      let known = tree.measuring_origin_known()
+      measuring_origin_x.v = view_measure_origin(tree, known)
+      measuring_origin_known.v = known
+      view_runs_measure(runs, look, set, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face())
+    }
+    None => {
+      measuring_origin_x.v = 0.0
+      measuring_origin_known.v = false
+      view_runs_measure(runs, look, set, width, scale)
+    }
+  }
+  measuring_origin_x.v = prev_x
+  measuring_origin_known.v = prev_known
+  result
+}
+
+///|
+fn view_tree_measure_kept(made : signals::Ref[Option[view::Tree]], words : String, look : view::WordsLook, width : Double, scale : Double) -> (Double, Double) {
+  let prev_x = measuring_origin_x.v
+  let prev_known = measuring_origin_known.v
+  let result = match made.v {
+    Some(tree) => {
+      let known = tree.measuring_origin_known()
+      measuring_origin_x.v = view_measure_origin(tree, known)
+      measuring_origin_known.v = known
+      view_words_measure_kept(words, look, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+    }
+    None => {
+      measuring_origin_x.v = 0.0
+      measuring_origin_known.v = false
+      view_words_measure_kept(words, look, width, scale)
+    }
+  }
+  measuring_origin_x.v = prev_x
+  measuring_origin_known.v = prev_known
+  result
+}
+
+///|
+fn view_tree_measure_runs_kept(made : signals::Ref[Option[view::Tree]], runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double) -> (Double, Double) {
+  let prev_x = measuring_origin_x.v
+  let prev_known = measuring_origin_known.v
+  let result = match made.v {
+    Some(tree) => {
+      let known = tree.measuring_origin_known()
+      measuring_origin_x.v = view_measure_origin(tree, known)
+      measuring_origin_known.v = known
+      view_runs_measure_kept(runs, look, set, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face())
+    }
+    None => {
+      measuring_origin_x.v = 0.0
+      measuring_origin_known.v = false
+      view_runs_measure_kept(runs, look, set, width, scale)
+    }
+  }
+  measuring_origin_x.v = prev_x
+  measuring_origin_known.v = prev_known
+  result
+}
+
+///|
+fn view_tree_measure_runs_least(made : signals::Ref[Option[view::Tree]], runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double) -> Double {
+  let prev_x = measuring_origin_x.v
+  let prev_known = measuring_origin_known.v
+  let result = match made.v {
+    Some(tree) => {
+      let known = tree.measuring_origin_known()
+      measuring_origin_x.v = view_measure_origin(tree, known)
+      measuring_origin_known.v = known
+      view_runs_least(runs, look, set, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face())
+    }
+    None => {
+      measuring_origin_x.v = 0.0
+      measuring_origin_known.v = false
+      view_runs_least(runs, look, set, scale)
+    }
+  }
+  measuring_origin_x.v = prev_x
+  measuring_origin_known.v = prev_known
+  result
+}
+
+///|
+fn view_tree_measure_shorter(made : signals::Ref[Option[view::Tree]], words : String, shorter : Array[String], look : view::WordsLook, width : Double, scale : Double) -> Double {
+  let prev_x = measuring_origin_x.v
+  let prev_known = measuring_origin_known.v
+  let result = match made.v {
+    Some(tree) => {
+      let known = tree.measuring_origin_known()
+      measuring_origin_x.v = view_measure_origin(tree, known)
+      measuring_origin_known.v = known
+      view_shorter_measure(words, shorter, look, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face())
+    }
+    None => {
+      measuring_origin_x.v = 0.0
+      measuring_origin_known.v = false
+      view_shorter_measure(words, shorter, look, width, scale)
+    }
+  }
+  measuring_origin_x.v = prev_x
+  measuring_origin_known.v = prev_known
+  result
 }
 
 ///|
 /// Build a `view::Tree` with the runtime's text measurement callbacks without yet registering it as active.
 fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
   let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
-  let measuring_tab = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_tabular()
-      Option::None => None
-    }
-  }
-  let measuring_face = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_face()
-      Option::None => 0
-    }
-  }
-  let measuring_trim = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_trim()
-      Option::None => false
-    }
-  }
-  let measuring_ox = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_origin_x()
-      Option::None => 0.0
-    }
-  }
-  let measuring_ox_known = fn() {
-    match made.v {
-      Some(tree) => tree.measuring_origin_known()
-      Option::None => false
-    }
-  }
   let t = view::Tree::new(fn(root) {
     made.v = Some(root.tree)
     if boxes_change_track.v {
@@ -927,29 +1019,17 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
       }
     })
   }, measure=fn(words, look, width, scale) {
-    with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
-    })
+    view_tree_measure(made, words, look, width, scale)
   }, measure_runs=fn(runs, look, set, width, scale) {
-    with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_measure(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
-    })
+    view_tree_measure_runs(made, runs, look, set, width, scale)
   }, measure_kept=fn(words, look, width, scale) {
-    with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
-    })
+    view_tree_measure_kept(made, words, look, width, scale)
   }, measure_runs_kept=fn(runs, look, set, width, scale) {
-    with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_measure_kept(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
-    })
+    view_tree_measure_runs_kept(made, runs, look, set, width, scale)
   }, measure_runs_least=fn(runs, look, set, scale) {
-    with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_least(runs, look, set, scale, tabular=measuring_tab(), face=measuring_face())
-    })
+    view_tree_measure_runs_least(made, runs, look, set, scale)
   }, measure_shorter=fn(words, shorter, look, width, scale) {
-    with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-      view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab(), face=measuring_face())
-    })
+    view_tree_measure_shorter(made, words, shorter, look, width, scale)
   }, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
   made.v = Some(t)
   t
@@ -1428,27 +1508,31 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     return 0.0
   }
   let text = view_words_set(words, look, kept)
-  with_measuring_origin_double(origin_x, true, fn() {
-    let (size, line, style, spacing) = (
-      view_sp(scale, look.size),
-      view_line(scale, look),
-      view_words_style(tabular=tabular, look=look, face=face),
-      view_spacing(scale, look),
-    )
-    let max_w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
-    let tl = layout_words(text, size, look.weight, max_w, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
-    let tl = if !look.wrap && width >= 0.0 && tl.w > width + 0.5 {
-      ellipsized(text, tl, width, fn(s, keep_tabular) {
-        layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular)
-      })
-    } else {
-      tl
-    }
-    // Explicitly re-enqueue laid phases even when layout_text hit its memo at the same origin_x, so callers can retry
-    // after host backpressure/eviction (`AHEAD_MOST`) that does not bump `glyph_moves`.
-    laid_ahead_layout(tl.shaped.keys, tl)
-    tl.w
-  })
+  let prev_x = measuring_origin_x.v
+  let prev_known = measuring_origin_known.v
+  measuring_origin_x.v = origin_x
+  measuring_origin_known.v = true
+  let (size, line, style, spacing) = (
+    view_sp(scale, look.size),
+    view_line(scale, look),
+    view_words_style(tabular=tabular, look=look, face=face),
+    view_spacing(scale, look),
+  )
+  let max_w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
+  let tl = layout_words(text, size, look.weight, max_w, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
+  let tl = if !look.wrap && width >= 0.0 && tl.w > width + 0.5 {
+    ellipsized(text, tl, width, fn(s, keep_tabular) {
+      layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular)
+    })
+  } else {
+    tl
+  }
+  // Explicitly re-enqueue laid phases even when layout_text hit its memo at the same origin_x, so callers can retry
+  // after host backpressure/eviction (`AHEAD_MOST`) that does not bump `glyph_moves`.
+  laid_ahead_layout(tl.shaped.keys, tl)
+  measuring_origin_x.v = prev_x
+  measuring_origin_known.v = prev_known
+  tl.w
 }
 
 ///|
@@ -1809,13 +1893,15 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // Sample the logic time once, even if a hook installs another tree before layout.
   view_logic_at.v = h_now()
   let initial_tree = view_app.v
-  let prepare = fn() {
-    publish_frame_environment(c, initial_tree, w, h, scale, z)
-    run_before_frame_hooks()
+  let was_deferred = match initial_tree {
+    Some(tree) => tree.defer_drawing_clock_begin()
+    None => false
   }
+  publish_frame_environment(c, initial_tree, w, h, scale, z)
+  run_before_frame_hooks()
   match initial_tree {
-    Some(tree) => tree.defer_drawing_clock(prepare)
-    Option::None => prepare()
+    Some(tree) => tree.defer_drawing_clock_end(was_deferred)
+    None => ()
   }
   sync_ctx_focus_from_tree()
   let tree = match view_app.v {
@@ -1827,7 +1913,9 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   }
   // Let worker replies mark their bindings before the drawing clock can mark them for the same frame.
   // Only the tree that survived the hooks is drawn at t, which can be ahead of the logic time.
-  signals::untracked(fn() { tree.at(t) })
+  let at_tracking = signals::start_untracked()
+  tree.at(t)
+  signals::end_untracked(at_tracking)
   // Replacing a tree resets the window signals. The new tree needs this frame before its first layout.
   match initial_tree {
     Some(prev) if physical_equal(tree, prev) => ()
@@ -1926,7 +2014,10 @@ fn view_lists_done() -> Unit {
 ///|
 /// Whether the current window owns at least one open (non-closed) `NativeView`.
 fn window_has_open_native_views() -> Bool {
-  !open_views.is_empty() && arr_any(open_views, fn(v) { !v.closed && v.wid == window_now.now })
+  for v in open_views {
+    if !v.closed && v.wid == window_now.now { return true }
+  }
+  false
 }
 
 ///|
@@ -1945,12 +2036,12 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   let told = told.unwrap_or(true)
 
   let (w, h) = view_window.v
-  let drawn = signals::untracked(fn() {
-    // (the system's bars as the host last said them, the soft keyboard's top under them as this frame has it: what goes
-    // over the window keeps clear of them, View::clear)
-    view_clear_of_bars(tree)
-    tree.frame(w, h, now=view_logic_at.v)
-  })
+  let tracking = signals::start_untracked()
+  // (the system's bars as the host last said them, the soft keyboard's top under them as this frame has it: what goes
+  // over the window keeps clear of them, View::clear)
+  view_clear_of_bars(tree)
+  let drawn = tree.frame(w, h, now=view_logic_at.v)
+  signals::end_untracked(tracking)
   let taken = view_changes_taken(tree)
   old_place(tree)
   let hits = tree.covers_said()
@@ -2129,16 +2220,16 @@ fn view_told_as_built(c : Ctx) -> Unit {
   // (and so the rest of what view_frame told the tree as the frame began that a build may have changed: the window
   // made to fill the screen or back (Ctx::set_full_screen) and its corner and buttons with it, the pixels its list's
   // rows are put on)
-  signals::untracked(fn() {
-    inset_said.v.arrive()
-    tree_theme_said.v.set(Some(c.theme_for(c.window_w)))
-    tree_window_corner.v.set(window_corner())
-    tree_inset_said.v.set(Some(window_inset()))
-    match view_app.v {
-      Some(tree) => tree.set_rows_grid(c.rows_grid_of(c.scale))
-      Option::None => ()
-    }
-  })
+  let tracking = signals::start_untracked()
+  inset_said.v.arrive()
+  tree_theme_said.v.set(Some(c.theme_for(c.window_w)))
+  tree_window_corner.v.set(window_corner())
+  tree_inset_said.v.set(Some(window_inset()))
+  match view_app.v {
+    Some(tree) => tree.set_rows_grid(c.rows_grid_of(c.scale))
+    Option::None => ()
+  }
+  signals::end_untracked(tracking)
   match view_app.v {
     Some(tree) if view_owes(tree) => {
       let was = view_island_said()
@@ -8382,7 +8473,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         rtl=c.words_rtl,
         face=c.words_face,
       )
-      let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
+      let ink = if c.ink < 0L { tree_theme_fg_untracked() } else { c.ink }
       let colors = r.run_colors(ink)
       let center_in = words_align_in(c.words_center, c.words_rtl, tw)
       words_zoom.v = raster_zoom
@@ -8422,7 +8513,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         paint_ahead_push(glyph_sub_at(base_key, origin_x + tx + dx + lay.xs[i] + (if has_pre { pre[i] } else { 0.0 }), raster_sc, z))
       }
     } else if c.words_drawn.unwrap_or(c.words) != "" {
-      let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
+      let ink = if c.ink < 0L { tree_theme_fg_untracked() } else { c.ink }
       let (edge_out, edge_ink) = tree.words_edge_of(c.id)
       if (ink & 0xFFL) == 0L && (edge_out <= 0.0 || (edge_ink & 0xFFL) == 0L) {
         return false
@@ -9647,7 +9738,7 @@ fn Ctx::typing_allowed(self : Ctx) -> Int {
   match view_app.v {
     // (kept from input by that layer alone: not by what its own old view is now, laid out nowhere, leaving, not in use)
     // (kept from input by that layer alone: not by what its own old view is now, laid out nowhere, leaving, not in use)
-    Some(tree) if signals::untracked(fn() { tree.typing_left_under() }) => {
+    Some(tree) if tree_typing_left_untracked(tree) => {
       let own = match tree_said_ids.get(self.focus) {
         Some(n) => tree.keys_own(n)
         Option::None =>
@@ -10216,22 +10307,24 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     // so direct tree.focus_to(...) transitions never leave a stale c.focus == was that skips sync_ime().
     sync_ctx_focus_from_tree()
     let c = g()
-    c.press_tree_stack = signals::untracked(fn() {
-      let on = tree.stack_takes(x, y)
-      let modal = tree.modal_stack()
-      if on > modal {
-        on
-      } else {
-        modal
-      }
-    })
+    let tracking = signals::start_untracked()
+    let on = tree.stack_takes(x, y)
+    let modal = tree.modal_stack()
+    c.press_tree_stack = if on > modal {
+      on
+    } else {
+      modal
+    }
+    signals::end_untracked(tracking)
   }
   // (a press anywhere, told before it goes to what takes it: what closes at the next press follows it)
   if kind == 0 {
     view_touch_joined.v = false
     view_press_origin.v = Some((x, y))
     view_press_moved.v = false
-    let is_finger = signals::untracked(fn() { pointing() }) is Pointing::Finger
+    let finger_tracking = signals::start_untracked()
+    let is_finger = pointing() is Pointing::Finger
+    signals::end_untracked(finger_tracking)
     tree.went_down(at, x=x, y=y, finger=is_finger)
   } else if kind == 1 {
     match view_press_origin.v {
@@ -11103,7 +11196,10 @@ fn old_root_hit(c : Ctx, x : Double, y : Double, pressed~ : Bool = true) -> Bool
 /// tree is a top row (Tree::target_at's TopRow), each old view's under it too, as none of them takes it there.
 fn old_under_top_row(c : Ctx, x : Double, y : Double) -> collections::OrderedMap[Int, Bool] {
   guard view_app.v is Some(tree) else { return c.passes }
-  guard signals::untracked(fn() { tree.target_at(x, y) }) is .TopRow(_) else { return c.passes }
+  let tracking = signals::start_untracked()
+  let target = tree.target_at(x, y)
+  signals::end_untracked(tracking)
+  guard target is .TopRow(_) else { return c.passes }
   guard !old_hits.is_empty() else { return c.passes }
   let passes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   { let iter_5 = collections::ordered_map_iter_lazy(c.passes); while true { match (iter_5.next)() { Some((id, on)) => {
@@ -11123,8 +11219,12 @@ fn old_under_top_row(c : Ctx, x : Double, y : Double) -> collections::OrderedMap
 /// layer), and no modal layer of the tree's is over it (Tree::modal_stack).
 fn old_layer_takes(stack : Int, x : Double, y : Double) -> Bool {
   match view_app.v {
-    Some(tree) =>
-    signals::untracked(fn() { stack >= tree.stack_takes(x, y) && stack >= tree.modal_stack() })
+    Some(tree) => {
+      let tracking = signals::start_untracked()
+      let allowed = stack >= tree.stack_takes(x, y) && stack >= tree.modal_stack()
+      signals::end_untracked(tracking)
+      allowed
+    }
     Option::None => true
   }
 }

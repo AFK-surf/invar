@@ -381,7 +381,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // (what the frame before left, to tell whether anything came since to cause what this one draws: frame_quiet)
   let was_window = (c.window_w, c.window_h, c.scale)
   let was_atlas = atlas_said.v
-  let events_now = signals::untracked(fn() { hand.events.get() + hand.presses.get() })
+  let events_now = hand.events.untracked() + hand.presses.untracked()
   let wake_due = (c.wake_at >= 0.0 && t >= c.wake_at - due_hair) ||
   (looks_base.wake >= 0.0 && t >= looks_base.wake - due_hair) ||
   (paint_base.wake >= 0.0 && t >= paint_base.wake - due_hair) ||
@@ -1062,36 +1062,37 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // (Ctx::after_build)
   // (those that follow where lists stand, kept: told again as a list moves with nothing built, list_scroll_fast.pion)
   list_fast_tells.clear()
-  list_fast_tells.extend(tells_once(collections::arr_filter(c.tells, fn(t) { tells_follow_lists.contains(t.0) })))
-  ()
-  let tell_ids = collections::arr_map(c.tells, fn(t) { t.0 })
-  let tells = tells_once(c.tells)
-  c.tells.clear()
-  ()
-  // (what is told changes what the next frame builds, though nothing came from outside: built again, frame_watch.pion)
-  looks_told(tell_ids, collections::arr_map(c.told, fn(t) { t.0 }))
-  // what any of its builds said to tell, once each (Ctx::tell)
-  let told = c.told.copy()
-  c.told.clear()
-  ()
-  if tell {
-    // (each one change, as a press's handler is: what it writes told once all of it is written, never what reads it
-    // run between two of its writes and seeing half of it; an after_build's (a host's notice tapped, opening its page)
-    // as a tell's)
-    for f in tells {
-      signals::start_batch()
-      f()
-      signals::end_batch()
-    }
-    for t in told {
-      signals::start_batch()
-      (t.1)()
-      signals::end_batch()
-    }
-    // (what is told may answer at once (a cache, a test's core): what the answer changes is shown by the frame after,
-    // owed now, at this moment, not by whatever frame comes next)
-    if !told.is_empty() {
-      c.owe_next()
+  if c.tells.is_empty() && c.told.is_empty() {
+    looks_told(empty_looks_tells, empty_looks_tells)
+  } else {
+    list_fast_tells.extend(tells_once(collections::arr_filter(c.tells, fn(t) { tells_follow_lists.contains(t.0) })))
+    let tell_ids = collections::arr_map(c.tells, fn(t) { t.0 })
+    let tells = tells_once(c.tells)
+    c.tells.clear()
+    // (what is told changes what the next frame builds, though nothing came from outside: built again, frame_watch.pion)
+    looks_told(tell_ids, collections::arr_map(c.told, fn(t) { t.0 }))
+    // what any of its builds said to tell, once each (Ctx::tell)
+    let told = c.told.copy()
+    c.told.clear()
+    if tell {
+      // (each one change, as a press's handler is: what it writes told once all of it is written, never what reads it
+      // run between two of its writes and seeing half of it; an after_build's (a host's notice tapped, opening its page)
+      // as a tell's)
+      for f in tells {
+        signals::start_batch()
+        f()
+        signals::end_batch()
+      }
+      for t in told {
+        signals::start_batch()
+        (t.1)()
+        signals::end_batch()
+      }
+      // (what is told may answer at once (a cache, a test's core): what the answer changes is shown by the frame after,
+      // owed now, at this moment, not by whatever frame comes next)
+      if !told.is_empty() {
+        c.owe_next()
+      }
     }
   }
   if scroll_logging() {

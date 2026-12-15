@@ -108,19 +108,21 @@ fn Tree::words_cut_at(self : Tree, at : Int) -> Bool {
   } else {
     l.words_look
   }
-  let measured = fn(width : Double) {
-    self.with_measuring_words(at, fn() {
-      if runs {
-        (self.by_host.measure_runs)(l.extra_part.runs, look, l.extra_part.rare.runs_look, width, scale)
-      } else {
-        (self.by_host.measure)(n.words, look, width, scale)
-      }
-    })
-  }
-  if l.words_look.wrap {
-    measured(n.flex.width).1 > n.flex.height + 0.5
+  let prev_tabular = self.measuring_tabular
+  let prev_face = self.measuring_face
+  let prev_trim = self.measuring_trim
+  self.set_measuring_words(l.words_tabular(), l.words_face(), l.words_trim())
+  let width = if l.words_look.wrap { n.flex.width } else { -1.0 }
+  let measured = if runs {
+    (self.by_host.measure_runs)(l.extra_part.runs, look, l.extra_part.rare.runs_look, width, scale)
   } else {
-    measured(-1.0).0 > n.flex.width + 0.5
+    (self.by_host.measure)(n.words, look, width, scale)
+  }
+  self.set_measuring_words(prev_tabular, prev_face, prev_trim)
+  if l.words_look.wrap {
+    measured.1 > n.flex.height + 0.5
+  } else {
+    measured.0 > n.flex.width + 0.5
   }
 }
 

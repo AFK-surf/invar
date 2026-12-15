@@ -1,0 +1,14 @@
+test "drawing clock deferral restores nested scopes including the callback API" {
+  let tree = Tree::new(fn(_root) { () })
+  let outer = tree.defer_drawing_clock_begin()
+  if outer || !tree.clock_deferred { panic("outer clock") }
+  tree.defer_drawing_clock(fn() {
+    let inner = tree.defer_drawing_clock_begin()
+    if !inner { panic("lost enclosing deferral") }
+    tree.defer_drawing_clock_end(inner)
+  })
+  if !tree.clock_deferred { panic("clock restored early") }
+  tree.defer_drawing_clock_end(outer)
+  if tree.clock_deferred { panic("clock not restored") }
+  tree.dispose()
+}
