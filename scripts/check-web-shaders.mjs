@@ -21,7 +21,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 
 const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 16, 18, 20, 21];
-const POST_MODES = [1, 2, 3, 4, 5, 6];
+const POST_MODES = [1, 2, 3, 4, 5, 6, 7, 8];
 const JSON_MODE = process.argv.includes('--json');
 
 function isExecutable(p) {
