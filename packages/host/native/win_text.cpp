@@ -103,6 +103,12 @@ struct Target {
   ID2D1RenderTarget *fine_rt;
   ID2D1SolidColorBrush *fine_black;
   double fine_scale;
+  // a gray glyph's cover drawn by DirectWrite straight (draw_solo: one byte a pixel, `a8_cap` of them) and the alpha
+  // texture it is copied from (`tex_cap`), each as large as the largest asked so far
+  uint8_t *a8;
+  size_t a8_cap;
+  uint8_t *tex;
+  size_t tex_cap;
 };
 static Target main_target;
 static double text_scale = 1;
@@ -167,6 +173,103 @@ static uint8_t *held_px;
 // (the frames' thread's)
 static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[FORMATS_CAP];
 static int n_formats;
+
+// ---- a cluster that is one glyph: what DirectWrite draws it from, kept by its key ----
+//
+// A cluster whose layout (make_layout / layout_with) draws one glyph of one run in no colour (a Han, a kana, a letter,
+// a mark, a ligature of one glyph) is drawn from that glyph straight (draw_solo: IDWriteGlyphRunAnalysis' alpha
+// texture, the same cover Direct2D's software target blends black on white at linear gamma, no target, no bitmap), and
+// its measures (ClusterBounds) and glyph are kept by key (memo_put) by whichever thread measured it first, so no other
+// thread or phase makes its layout or measures it again (memo_get). Every face's glyphs are let go of with the keys
+// (keys_sweep) and as any face changes (face_changed_after): memo_epoch moves on, and what a thread measured in an epoch
+// gone is not kept.
+struct SoloRun {
+  IDWriteFontFace *face;  // (held: AddRef'd by whoever has the SoloRun, solo_release lets go)
+  UINT16 gid;
+  FLOAT em;
+  FLOAT adv;
+  DWRITE_GLYPH_OFFSET off;
+  FLOAT bx, by;  // its baseline origin in the layout drawn at 0, 0 (DIPs)
+  BOOL sideways;
+  UINT32 bidi;
+  DWRITE_MEASURING_MODE mode;
+};
+
+static void solo_release(SoloRun *r) {
+  if (r->face) r->face->Release();
+  *r = {};
+}
+
+struct RunMemo {
+  ClusterBounds cb;  // (valid: kept)
+  SoloRun solo;      // (face NULL: not one glyph, or in colour; its layout drawn)
+};
+
+// (tests alone, MB_WIN_TEXT_TEST: Direct2D's drawing alone, no glyph kept, nothing waited for: the way before, for its
+// timing beside this one; never so in the program)
+#ifdef MB_WIN_TEXT_TEST
+static bool text_legacy;
+// (tests: the probe's drawing of a layout fails at this run, counted across every probe while it is set; 0 never)
+static int test_probe_fail_run, test_probe_runs;
+#else
+static constexpr bool text_legacy = false;
+#endif
+
+static SRWLOCK memo_lock = SRWLOCK_INIT;
+static RunMemo *memo_pages[KEY_PAGES];
+// (written under memo_lock by the frames' thread alone: it reads it with no lock)
+static int memo_epoch;
+
+// Key `k`'s kept measures and glyph (its face held for the caller: solo_release) as kept in `epoch`: false where none.
+static bool memo_get(int k, int epoch, RunMemo *out) {
+  *out = {};
+  if (text_legacy || k < 0 || k >= KEYS_CAP) return false;
+  bool ok = false;
+  AcquireSRWLockShared(&memo_lock);
+  RunMemo *page = memo_pages[k >> KEY_PAGE_SHIFT];
+  if (epoch == memo_epoch && page && page[k & (KEY_PAGE_SIZE - 1)].cb.valid) {
+    *out = page[k & (KEY_PAGE_SIZE - 1)];
+    if (out->solo.face) out->solo.face->AddRef();
+    ok = true;
+  }
+  ReleaseSRWLockShared(&memo_lock);
+  return ok;
+}
+
+// Key `k`'s measures and glyph (NULL: not one glyph) kept, where measured in the epoch of now and none kept before.
+static void memo_put(int k, int epoch, const ClusterBounds *cb, const SoloRun *solo) {
+  if (text_legacy || k < 0 || k >= KEYS_CAP || !cb->valid) return;
+  int p = k >> KEY_PAGE_SHIFT;
+  AcquireSRWLockExclusive(&memo_lock);
+  if (epoch == memo_epoch) {
+    if (!memo_pages[p]) memo_pages[p] = (RunMemo *)MB_TEXT_CALLOC(KEY_PAGE_SIZE, sizeof(RunMemo));
+    RunMemo *m = memo_pages[p] ? &memo_pages[p][k & (KEY_PAGE_SIZE - 1)] : NULL;
+    if (m && !m->cb.valid) {
+      m->cb = *cb;
+      if (solo && solo->face) {
+        m->solo = *solo;
+        m->solo.face->AddRef();
+      }
+    }
+  }
+  ReleaseSRWLockExclusive(&memo_lock);
+}
+
+// (the frames' thread) every key's let go of, the epoch moved on
+static void memo_clear(void) {
+  RunMemo *old[KEY_PAGES];
+  AcquireSRWLockExclusive(&memo_lock);
+  memo_epoch++;
+  memcpy(old, memo_pages, sizeof old);
+  memset(memo_pages, 0, sizeof memo_pages);
+  ReleaseSRWLockExclusive(&memo_lock);
+  for (int p = 0; p < KEY_PAGES; p++) {
+    if (!old[p]) continue;
+    for (int i = 0; i < KEY_PAGE_SIZE; i++)
+      if (old[p][i].solo.face) old[p][i].solo.face->Release();
+    free(old[p]);
+  }
+}
 
 
 // Factory `f`'s system font collection's family named `name`, if there is one.
@@ -2236,6 +2339,7 @@ static void keys_sweep(void) {
   ahead_forget();
   layout_cache_clear();
   win_shape_cache_clear();
+  memo_clear();
   // (under key_lock, the epochs and the generation moved on before the table is emptied, so a thread shaping off the
   // frames' one never finds the new table under the epochs it began in; the old pages let go of outside it, read by no
   // other thread once the lock is let go: another reads them only under it)
@@ -2316,6 +2420,7 @@ static void face_changed_locked(int f) {
 static void face_changed_after(void) {
   layout_cache_clear();
   win_shape_cache_clear();
+  memo_clear();
   for (int i = 0; i < n_formats; i++) formats[i].f->Release();
   n_formats = 0;
   ahead_forget();
@@ -2376,6 +2481,24 @@ struct ColorProbe : public IDWriteTextRenderer {
   bool check_weight = false;
   int color = 0;
   int static_weight = 0;
+  // (with want_solo) the runs and glyphs drawn, the first run's glyph where it is one (its face held)
+  bool want_solo = false;
+  // (a run it could not look at: what it says of the layout is not to be taken; Draw itself still says S_OK)
+  bool failed = false;
+  int runs = 0;
+  UINT32 glyphs = 0;
+  SoloRun solo = {};
+  ~ColorProbe() { solo_release(&solo); }
+  // The one glyph of one run in no colour the layout draws, moved to `out` (false, nothing held: not so).
+  bool take_solo(SoloRun *out) {
+    if (runs != 1 || glyphs != 1 || color || !solo.face) {
+      solo_release(&solo);
+      return false;
+    }
+    *out = solo;
+    solo = {};
+    return true;
+  }
   STDMETHOD(QueryInterface)(REFIID iid, void **o) override {
     if (iid == __uuidof(IUnknown) || iid == __uuidof(IDWritePixelSnapping) ||
         iid == __uuidof(IDWriteTextRenderer)) {
@@ -2401,6 +2524,30 @@ struct ColorProbe : public IDWriteTextRenderer {
   }
   STDMETHOD(DrawGlyphRun)(void *, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE mode, DWRITE_GLYPH_RUN const *run,
                           DWRITE_GLYPH_RUN_DESCRIPTION const *desc, IUnknown *) override {
+#ifdef MB_WIN_TEXT_TEST
+    // (tests: the layout's drawing failed at run `test_probe_fail_run` (1 the first), after what came before it)
+    if (test_probe_fail_run > 0 && ++test_probe_runs >= test_probe_fail_run) {
+      failed = true;
+      return E_FAIL;
+    }
+#endif
+    if (want_solo) {
+      runs++;
+      glyphs += run->glyphCount;
+      if (runs == 1 && run->glyphCount == 1 && run->fontFace && run->glyphIndices) {
+        solo.face = run->fontFace;
+        solo.face->AddRef();
+        solo.gid = run->glyphIndices[0];
+        solo.em = run->fontEmSize;
+        solo.adv = run->glyphAdvances ? run->glyphAdvances[0] : 0.0f;
+        if (run->glyphOffsets) solo.off = run->glyphOffsets[0];
+        solo.bx = x;
+        solo.by = y;
+        solo.sideways = run->isSideways;
+        solo.bidi = run->bidiLevel;
+        solo.mode = mode;
+      }
+    }
     bool need_color = true;
     if (run->fontFace) {
       if (check_weight) {
@@ -2430,9 +2577,15 @@ struct ColorProbe : public IDWriteTextRenderer {
     }
     if (!color && need_color) {
       IDWriteColorGlyphRunEnumerator *runs = NULL;
-      if (SUCCEEDED(dw->TranslateColorGlyphRun(x, y, run, desc, mode, NULL, 0, &runs))) {
+      HRESULT hr = dw->TranslateColorGlyphRun(x, y, run, desc, mode, NULL, 0, &runs);
+      if (SUCCEEDED(hr)) {
         color = 1;
-        runs->Release();
+        if (runs) runs->Release();
+      } else if (hr != DWRITE_E_NOCOLOR) {
+        // (not "no colour": DirectWrite could not tell, the layout's drawing ended with it; said in `failed` too, as
+        // IDWriteTextLayout::Draw does not hand a renderer's failure back)
+        failed = true;
+        return hr;
       }
     }
     return S_OK;
@@ -2482,25 +2635,47 @@ struct Drawn {
   ClusterBounds bounds;
 };
 
-static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) {
+// The layout's one glyph in no colour into `out` (its face NULL where it draws none such), drawn where measure_bounds
+// left the layout: false where the drawing failed (part way: what it gave before is not the layout's glyph).
+static bool solo_of(IDWriteTextLayout *l, SoloRun *out) {
+  *out = {};
+  if (text_legacy) return true;
+  ColorProbe probe;
+  probe.want_solo = true;
+  if (FAILED(l->Draw(NULL, &probe, 0, 0)) || probe.failed) return false;
+  probe.take_solo(out);
+  return true;
+}
+
+// `l` measured into `cb` (as measured before where it is valid: the layout set to it), and with `solo` its one glyph
+// in no colour where it draws one (solo->face NULL where not: solo_of). False where DirectWrite failed any step of it
+// (`cb` then not made valid, `solo` empty: nothing to draw or keep of it, measured again as it is next asked for).
+static bool measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb, SoloRun *solo = NULL) {
+  if (solo) *solo = {};
   if (cb->valid) {
-    if (l->GetMaxWidth() != (FLOAT)cb->box_w) l->SetMaxWidth((FLOAT)cb->box_w);
-    if (l->GetMaxHeight() != (FLOAT)cb->box_h) l->SetMaxHeight((FLOAT)cb->box_h);
-    return;
+    if (l->GetMaxWidth() != (FLOAT)cb->box_w && FAILED(l->SetMaxWidth((FLOAT)cb->box_w))) return false;
+    if (l->GetMaxHeight() != (FLOAT)cb->box_h && FAILED(l->SetMaxHeight((FLOAT)cb->box_h))) return false;
+    if (solo && !cb->color && !solo_of(l, solo)) return false;
+    return true;
   }
   DWRITE_TEXT_METRICS tm;
   DWRITE_LINE_METRICS lm;
   UINT32 nl = 0;
-  l->GetMetrics(&tm);
-  l->GetLineMetrics(&lm, 1, &nl);
-  l->SetMaxWidth(tm.widthIncludingTrailingWhitespace);
-  l->SetMaxHeight(tm.height);
+  // (a measure DirectWrite could not give, or a drawing that failed part way: nothing measured, `cb` left not valid
+  // and no glyph, so nothing is kept of it and it is measured again as it is next drawn)
+  if (FAILED(l->GetMetrics(&tm))) return false;
+  // (E_NOT_SUFFICIENT_BUFFER: lines past the first, its first given)
+  HRESULT hr = l->GetLineMetrics(&lm, 1, &nl);
+  if (FAILED(hr) && hr != E_NOT_SUFFICIENT_BUFFER) return false;
+  if (FAILED(l->SetMaxWidth(tm.widthIncludingTrailingWhitespace)) || FAILED(l->SetMaxHeight(tm.height))) return false;
   DWRITE_OVERHANG_METRICS om;
-  l->GetOverhangMetrics(&om);
+  if (FAILED(l->GetOverhangMetrics(&om))) return false;
   bool check_weight = (weight > 400 && weight < 700);
   ColorProbe probe;
   probe.check_weight = check_weight;
-  l->Draw(NULL, &probe, 0, 0);
+  probe.want_solo = solo != NULL && !text_legacy;
+  if (FAILED(l->Draw(NULL, &probe, 0, 0)) || probe.failed) return false;
+  if (solo) probe.take_solo(solo);
   // the ink box in layout coordinates (y down, the baseline at lm.baseline);
   // color glyphs and blanks use the typographic box
   double x0 = -om.left, y0 = -om.top;
@@ -2521,6 +2696,7 @@ static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) 
   cb->color = probe.color;
   cb->static_weight = probe.static_weight;
   cb->valid = true;
+  return true;
 }
 
 // How much a stroke drawn in a face's Regular for a weight it has not grows on each side for each 100 asked over 400,
@@ -2617,17 +2793,31 @@ struct FineCover {
 };
 static const FineCover fine_cover;
 
-// The cover read straight from the locked bitmap (its green, through fine_cover), no copy of it made: no memory taken.
-// A fine pixel past the cluster's fw × fh (the bitmap's row or column beyond, or before its first) counts as no cover.
-static void fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph, double grow, uint8_t *px) {
+// The cover read straight from the drawing, no copy of it made: no memory taken. A fine pixel past the cluster's
+// fw × fh (the bitmap's row or column beyond, or before its first) counts as no cover. `STEP` bytes a fine pixel, its
+// gray at byte `OFF`: the locked bitmap's green black on white (STEP 4, OFF 1, INV: the cover 255 less it), or
+// DirectWrite's own cover (STEP 1, OFF 0). Only the output pixels whose fine pixels, or a neighbour of one, fall in
+// fine columns ix0..ix1 and rows iy0..iy1 (end exclusive: where any cover is) are worked out; every other is no cover,
+// as it would come out (each of its terms nothing, a sum of +0 that adds nothing), so the bytes are the same.
+template <int STEP, int OFF, bool INV>
+static void fine_grow_t(const uint8_t *src, size_t stride, int pw, int ph, double grow, uint8_t *px, int ix0, int ix1,
+                        int iy0, int iy1) {
   const float *cv = fine_cover.c;
   int fw = pw * FINE, fh = ph * FINE;
   // (the step: an edge's cover goes from 0 to 1 within a fine pixel, where a central difference is a half; δ twice
   // the distance moved)
   float delta = (float)(2.0 * grow);
-  for (int y = 0; y < ph; y++) {
-    uint8_t *o = px + (size_t)y * pw * 4;
-    for (int x = 0; x < pw; x++, o += 4) {
+  // (the output pixels reached: a fine pixel's cover, or a neighbour's, one fine pixel out of the covered box)
+  int ox0 = (ix0 - 1) / FINE, ox1 = (ix1 + FINE) / FINE, oy0 = (iy0 - 1) / FINE, oy1 = (iy1 + FINE) / FINE;
+  if (ox0 < 0) ox0 = 0;
+  if (oy0 < 0) oy0 = 0;
+  if (ox1 > pw) ox1 = pw;
+  if (oy1 > ph) oy1 = ph;
+  if (ix1 <= ix0 || iy1 <= iy0) ox1 = ox0, oy1 = oy0;
+  memset(px, 0, (size_t)pw * ph * 4);
+  for (int y = oy0; y < oy1; y++) {
+    uint8_t *o = px + ((size_t)y * pw + ox0) * 4;
+    for (int x = ox0; x < ox1; x++, o += 4) {
       float sum = 0.0f;
       int fx0 = x * FINE;
       for (int j = 0; j < FINE; j++) {
@@ -2637,15 +2827,16 @@ static void fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph
         const uint8_t *row_d = fy + 1 < fh ? row + stride : NULL;
         for (int k = 0; k < FINE; k++) {
           int fx = fx0 + k;
-          float a_c = cv[row[fx * 4 + 1]];
+          const uint8_t *at = row + fx * STEP + OFF;
+          float a_c = cv[INV ? at[0] : 255 - at[0]];
           if (a_c >= 1.0f) {
             sum += 1.0f;
             continue;
           }
-          float xl = fx > 0 ? cv[row[fx * 4 - 3]] : 0.0f;
-          float xr = fx + 1 < fw ? cv[row[fx * 4 + 5]] : 0.0f;
-          float yu = row_u ? cv[row_u[fx * 4 + 1]] : 0.0f;
-          float yd = row_d ? cv[row_d[fx * 4 + 1]] : 0.0f;
+          float xl = fx > 0 ? cv[INV ? at[-STEP] : 255 - at[-STEP]] : 0.0f;
+          float xr = fx + 1 < fw ? cv[INV ? at[STEP] : 255 - at[STEP]] : 0.0f;
+          float yu = row_u ? cv[INV ? row_u[fx * STEP + OFF] : 255 - row_u[fx * STEP + OFF]] : 0.0f;
+          float yd = row_d ? cv[INV ? row_d[fx * STEP + OFF] : 255 - row_d[fx * STEP + OFF]] : 0.0f;
           if (xr == xl && yd == yu) {
             sum += a_c;
             continue;
@@ -2658,6 +2849,36 @@ static void fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph
       }
       int c = (int)(sum * (255.0f / (FINE * FINE)) + 0.5f);
       o[0] = o[1] = o[2] = o[3] = (uint8_t)(c > 255 ? 255 : c);
+    }
+  }
+}
+
+static void fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph, double grow, uint8_t *px) {
+  fine_grow_t<4, 1, true>(src, stride, pw, ph, grow, px, 0, pw * FINE, 0, ph * FINE);
+}
+
+// The same from DirectWrite's own cover (a byte a fine pixel, `fw` = pw × FINE a row), any cover only within fine
+// columns ix0..ix1, rows iy0..iy1.
+static void fine_downsample_grow_a8(const uint8_t *src, int pw, int ph, double grow, uint8_t *px, int ix0, int ix1,
+                                    int iy0, int iy1) {
+  fine_grow_t<1, 0, false>(src, (size_t)pw * FINE, pw, ph, grow, px, ix0, ix1, iy0, iy1);
+}
+
+// fine_downsample_nogrow from DirectWrite's own cover (a byte a fine pixel): the same sums, so the same bytes.
+static void fine_downsample_nogrow_a8(const uint8_t *src, int pw, int ph, uint8_t *px) {
+  static_assert(FINE == 4, "fine_downsample_nogrow_a8 assumes FINE == 4");
+  size_t stride = (size_t)pw * FINE;
+  for (int y = 0; y < ph; y++) {
+    const uint8_t *r0 = src + (size_t)(y * 4) * stride;
+    const uint8_t *r1 = r0 + stride;
+    const uint8_t *r2 = r1 + stride;
+    const uint8_t *r3 = r2 + stride;
+    uint8_t *o = px + (size_t)y * pw * 4;
+    for (int x = 0; x < pw; x++, r0 += 4, r1 += 4, r2 += 4, r3 += 4, o += 4) {
+      int sum = r0[0] + r0[1] + r0[2] + r0[3] + r1[0] + r1[1] + r1[2] + r1[3] +
+                r2[0] + r2[1] + r2[2] + r2[3] + r3[0] + r3[1] + r3[2] + r3[3];
+      uint8_t c = fine_cover_from_sum(sum);
+      o[0] = o[1] = o[2] = o[3] = c;
     }
   }
 }
@@ -2693,6 +2914,108 @@ static bool draw_fine(IDWriteTextLayout *l, double sc, double x0, double y0, dou
   return true;
 }
 
+// `t`'s scratch of `n` bytes at least (false: memory out, as it was).
+static bool scratch_room(uint8_t **buf, size_t *cap, size_t n) {
+  if (n <= *cap) return true;
+  size_t want = n < 4096 ? 4096 : n + n / 4;
+  uint8_t *grown = (uint8_t *)MB_TEXT_REALLOC(*buf, want);
+  if (!grown) return false;
+  *buf = grown;
+  *cap = want;
+  return true;
+}
+
+#ifdef MB_WIN_TEXT_TEST
+// (tests: a target they made let go of) what a target keeps besides Direct2D's: its scratch.
+static void target_scratch_free(Target *t) {
+  free(t->a8);
+  free(t->tex);
+  t->a8 = t->tex = NULL;
+  t->a8_cap = t->tex_cap = 0;
+}
+#endif
+
+// Glyph `r` drawn by DirectWrite as Direct2D's software target draws it black on white with params_gray or
+// params_gray_small: its cover at `k` pixels a DIP, the layout's origin at (`ox`, `oy`) DIPs of the picture, into `a8`
+// (`w` × `h` bytes, a byte a pixel, emptied first). Where any cover is: `*cover` (pixels, end exclusive; empty where
+// none). False where DirectWrite would not draw it so (no analysis or texture: memory out). `hinted`: grid fitting as
+// the font says (params_gray_small's DEFAULT), else none (params_gray's DISABLED).
+static bool solo_cover(const SoloRun *r, double k, double ox, double oy, bool hinted, uint8_t *a8, int w, int h,
+                       Target *t, RECT *cover) {
+  memset(a8, 0, (size_t)w * h);
+  *cover = {0, 0, 0, 0};
+  DWRITE_GLYPH_RUN run = {};
+  run.fontFace = r->face;
+  run.fontEmSize = r->em;
+  run.glyphCount = 1;
+  run.glyphIndices = &r->gid;
+  run.glyphAdvances = &r->adv;
+  run.glyphOffsets = &r->off;
+  run.isSideways = r->sideways;
+  run.bidiLevel = r->bidi;
+  DWRITE_MATRIX m = {(FLOAT)k, 0.0f, 0.0f, (FLOAT)k, 0.0f, 0.0f};
+  // (the baseline origin as Direct2D's DrawTextLayout gives it: the layout's origin plus the run's, in floats)
+  FLOAT bx = (FLOAT)ox + r->bx, by = (FLOAT)oy + r->by;
+  IDWriteGlyphRunAnalysis *ga = NULL;
+  if (FAILED(dw->CreateGlyphRunAnalysis(&run, &m, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, r->mode,
+                                        hinted ? DWRITE_GRID_FIT_MODE_DEFAULT : DWRITE_GRID_FIT_MODE_DISABLED,
+                                        DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, bx, by, &ga)) ||
+      !ga)
+    return false;
+  RECT b = {};
+  bool ok = SUCCEEDED(ga->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &b));
+  if (ok && b.right > b.left && b.bottom > b.top) {
+    int tw = b.right - b.left, th = b.bottom - b.top;
+    size_t n = (size_t)tw * (size_t)th;
+    // (a texture no picture here could hold: not drawn so, Direct2D's way taken)
+    if (tw > RT_SIZE * FINE * 2 || th > RT_SIZE * FINE * 2 || n > UINT32_MAX) {
+      ga->Release();
+      return false;
+    }
+    ok = scratch_room(&t->tex, &t->tex_cap, n) &&
+         SUCCEEDED(ga->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &b, t->tex, (UINT32)n));
+    if (ok) {
+      // (what falls outside the picture clipped, as Direct2D's clip does)
+      int x0 = b.left < 0 ? 0 : (int)b.left, y0 = b.top < 0 ? 0 : (int)b.top;
+      int x1 = b.right > w ? w : (int)b.right, y1 = b.bottom > h ? h : (int)b.bottom;
+      if (x1 > x0 && y1 > y0) {
+        for (int y = y0; y < y1; y++)
+          memcpy(a8 + (size_t)y * w + x0, t->tex + (size_t)(y - b.top) * tw + (x0 - b.left), (size_t)(x1 - x0));
+        *cover = {x0, y0, x1, y1};
+      }
+    }
+  }
+  ga->Release();
+  return ok;
+}
+
+// draw_fine from glyph `r` (draw_solo): no Direct2D, no WIC.
+static bool draw_fine_solo(const SoloRun *r, double sc, double x0, double y0, double dx, int pw, int ph, double grow,
+                           Target *t, uint8_t *px) {
+  int fw = pw * FINE, fh = ph * FINE;
+  RECT c;
+  if (!scratch_room(&t->a8, &t->a8_cap, (size_t)fw * fh) ||
+      !solo_cover(r, sc * FINE, -x0 + dx, -y0, false, t->a8, fw, fh, t, &c))
+    return false;
+  if (grow <= 0.0)
+    fine_downsample_nogrow_a8(t->a8, pw, ph, px);
+  else
+    fine_downsample_grow_a8(t->a8, pw, ph, grow, px, c.left, c.right, c.top, c.bottom);
+  return true;
+}
+
+// A small glyph at 125%+ (params_gray_small: hinted, drawn at its size, not FINE times it) from glyph `r`.
+static bool draw_small_solo(const SoloRun *r, double sc, double x0, double y0, double dx, int pw, int ph, Target *t,
+                            uint8_t *px) {
+  RECT c;
+  if (!scratch_room(&t->a8, &t->a8_cap, (size_t)pw * ph) ||
+      !solo_cover(r, sc, -x0 + dx, -y0, true, t->a8, pw, ph, t, &c))
+    return false;
+  size_t n = (size_t)pw * ph;
+  for (size_t i = 0; i < n; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = px[i * 4 + 3] = t->a8[i];
+  return true;
+}
+
 // `d`'s picture (drawn at `sc` pixels a point) trimmed to its ink, a pixel of room round it (glyph_trim.h): none where
 // it has no ink, its bounds kept.
 static void trim_drawn(Drawn *d, double sc) {
@@ -2712,8 +3035,11 @@ static void trim_drawn(Drawn *d, double sc) {
 
 // A cluster's layout drawn in white at `sc` pixels a point (shifted horizontally by `dx` points for its
 // quarter-pixel subpixel phase), a pixel round its cached bounds `cb`, on `t`; `size` and `weight` as it was asked.
-static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double sc, double dx, double size, int weight,
-                         Target *t, Drawn *d) {
+// A gray one that is one glyph (`solo`, from measure_bounds or memo_get) drawn from it straight, DirectWrite's own
+// cover (draw_fine_solo, draw_small_solo); any other from its layout `l` through Direct2D. False only where there is no
+// layout (`l` NULL) and the glyph could not be drawn alone: the caller makes the layout and asks again.
+static bool draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double sc, double dx, double size, int weight,
+                         Target *t, Drawn *d, const SoloRun *solo = NULL) {
   *d = {};
   int color = cb->color;
   // The bitmap's edges on whole pixels from the baseline, a pixel of room
@@ -2726,7 +3052,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   double x0 = px0 / sc;
   double y0 = base + py0 / sc;
   int pw = px1 - px0, ph = py1 - py0;
-  if (pw <= 0 || ph <= 0 || pw > RT_SIZE || ph > RT_SIZE) return;
+  if (pw <= 0 || ph <= 0 || pw > RT_SIZE || ph > RT_SIZE) return true;
   bool mono = !color && params_gray != NULL;
   d->w = pw / sc;
   d->h = ph / sc;
@@ -2736,6 +3062,23 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   // scale and size with text tuning on. Small (< 15 px/em) glyphs at 125%+ DPI otherwise keep the direct
   // params_gray_small path.
   bool small_hinted = !text_tuned() && sc >= 1.25 && size * sc < 15.0;
+  if (mono && solo && solo->face && !text_legacy) {
+    uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
+    if (px && (small_hinted ? draw_small_solo(solo, sc, x0, y0, dx, pw, ph, t, px)
+                            : draw_fine_solo(solo, sc, x0, y0, dx, pw, ph, grown_fine(cb, size, weight, sc), t, px))) {
+      d->pw = pw;
+      d->ph = ph;
+      d->px = px;
+      d->bounds = *cb;
+      trim_drawn(d, sc);
+      return true;
+    }
+    free(px);
+  }
+  if (!l) {
+    *d = {};
+    return false;
+  }
   if (mono && !small_hinted) {
     // (fallback on allocation/target failure: straight on the target below)
     uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
@@ -2745,14 +3088,14 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
       d->px = px;
       d->bounds = *cb;
       trim_drawn(d, sc);
-      return;
+      return true;
     }
     free(px);
   }
   target_ensure(t, sc);
   if (!t->rt) {
     *d = {};
-    return;
+    return true;
   }
   // Color glyphs, < 15 px/em at 125%+ DPI without text tuning (params_gray_small), or draw_fine OOM fallback
   // (params_gray).
@@ -2787,7 +3130,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
       free(px);
       lock->Release();
       *d = {};
-      return;
+      return true;
     }
     for (int y = 0; y < ph; y++) {
       const BYTE *s = src + (size_t)y * stride;
@@ -2810,6 +3153,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   }
   // a color font's glyph drawn in the text's colour (Segoe UI Emoji's flags are letters): a mask after all
   d->color = color == 2;
+  return true;
 }
 
 // ---- drawing ahead: the glyphs a frame shaped (text.pion glyphs_ahead) and the remaining subpixel phases of any
@@ -2854,6 +3198,10 @@ struct Ahead {
   uint8_t drawing_mask;
   uint8_t skip_mask;
   uint8_t have_mask;
+  // (under ahead_lock) of drawing_mask, the phases drawn by a thread at normal priority (ahead_paint, ahead_first):
+  // what the frames' thread waits for a little (drawn_ahead) rather than draw again
+  uint8_t normal_mask;
+  int memo_epoch;  // (the epoch it was asked in: what is measured of it kept only in it, memo_put)
   bool dropped;
   int refs;
   int order_slot;
@@ -2883,7 +3231,34 @@ struct AheadQueue {
 static const int32_t MB_AHEAD_PAINT_BIT = (1 << 29);
 static CRITICAL_SECTION ahead_lock;
 static CONDITION_VARIABLE ahead_more;
+// (with ahead_lock) told as any phase a thread drew is put down (ahead_finish_phase_ex) or dropped (ahead_begin_phase)
+static CONDITION_VARIABLE ahead_done;
 static int ahead_started;
+// the threads drawing ahead (none: nothing waited for, drawn_ahead)
+static int ahead_threads;
+// The most the frames' thread waits, in all, in a frame (from one mb_text_flush_ahead to the next), for phases threads
+// at normal priority are drawing (drawn_ahead): a glyph begun is done sooner than drawn again; past it, none waited for.
+#define AHEAD_WAIT_FRAME_MS 1.5
+#ifdef MB_WIN_TEXT_TEST
+// (tests: the share made long, so a wait the test makes is never cut short by a busy machine's clock)
+static double ahead_wait_frame_ms = AHEAD_WAIT_FRAME_MS;
+#else
+static constexpr double ahead_wait_frame_ms = AHEAD_WAIT_FRAME_MS;
+#endif
+static double ahead_waited_ms;
+// (QueryPerformanceFrequency, asked once as the threads start)
+static LARGE_INTEGER ahead_qpf;
+#ifdef MB_WIN_TEXT_TEST
+// (tests: the frames' thread's) what its glyphs came of: taken drawn ahead, drawn here, waited for (and found), drawn
+// here though a thread was drawing it (skipped), and the ms waited
+static struct {
+  long taken, drawn, waited, waited_found, skipped;
+  double wait_ms;
+} text_stats;
+#define MB_TEXT_STAT(x) (x)
+#else
+#define MB_TEXT_STAT(x) ((void)0)
+#endif
 // (under ahead_lock) true while the frames' thread is actively rasterizing misses in frame_paint: workers look ahead
 // in ahead_first and pause ahead_rest until mb_text_flush_ahead runs at frame end / start.
 static bool ahead_in_paint;
@@ -2990,7 +3365,9 @@ static bool ahead_begin_phase(Ahead *a, int s) {
   bool drop_now = a->dropped || (a->skip_mask & bit) != 0;
   if (drop_now) {
     a->drawing_mask &= (uint8_t)~bit;
+    a->normal_mask &= (uint8_t)~bit;
     a->skip_mask &= (uint8_t)~bit;
+    WakeAllConditionVariable(&ahead_done);
   }
   LeaveCriticalSection(&ahead_lock);
   return !drop_now;
@@ -3000,6 +3377,7 @@ static void ahead_finish_phase_ex(Ahead *a, int s, bool built, Drawn d, bool unr
   uint8_t bit = (uint8_t)(1 << s);
   EnterCriticalSection(&ahead_lock);
   a->drawing_mask &= (uint8_t)~bit;
+  a->normal_mask &= (uint8_t)~bit;
   bool skipped = (a->skip_mask & bit) != 0;
   a->skip_mask &= (uint8_t)~bit;
   if (built && !a->dropped && !skipped) {
@@ -3010,12 +3388,16 @@ static void ahead_finish_phase_ex(Ahead *a, int s, bool built, Drawn d, bool unr
     free(d.px);
   }
   if (unref && free_out) *free_out = ahead_unref(a);
+  WakeAllConditionVariable(&ahead_done);
   LeaveCriticalSection(&ahead_lock);
 }
 
+#ifdef MB_WIN_TEXT_TEST
+// (tests: a thread's phase put down, its hold kept)
 static void ahead_finish_phase(Ahead *a, int s, bool built, Drawn d) {
   ahead_finish_phase_ex(a, s, built, d, false, NULL);
 }
+#endif
 
 // Claim the next work item under ahead_lock: ahead_paint first (exact phase_bit order), then ahead_first (FIFO outside
 // paint, or PAINT_LOOKAHEAD live items ahead of head while frame_paint is active), then ahead_rest when not in paint.
@@ -3063,6 +3445,7 @@ static bool ahead_try_claim_locked(Ahead **out_a, uint8_t *out_claim, int *out_p
       slot.a->first_mask &= (uint8_t)~claim;
       slot.a->paint_mask &= (uint8_t)~claim;
       slot.a->drawing_mask |= claim;
+      if (prio == THREAD_PRIORITY_NORMAL) slot.a->normal_mask |= claim;
       *out_a = slot.a;
       *out_claim = claim;
       *out_prio = prio;
@@ -3073,6 +3456,66 @@ static bool ahead_try_claim_locked(Ahead **out_a, uint8_t *out_claim, int *out_p
       return false;
     }
   }
+}
+
+// The phases of `claim` of `a` (claimed under ahead_lock: ahead_try_claim_locked) drawn on this thread's target `t`,
+// its hold on `a` let go after. Its measures and glyph taken from what is kept of its key (memo_get) where they are,
+// else from its layout made here and kept for the frames' thread and other phases (memo_put).
+static void ahead_draw_claimed(Ahead *a, uint8_t claim, Target *t) {
+  EnterCriticalSection(&ahead_lock);
+  ClusterBounds cb = a->bounds;
+  LeaveCriticalSection(&ahead_lock);
+  bool can = t->d2d && t->wic;
+  RunMemo m = {};
+  bool kept = can && memo_get(a->key, a->memo_epoch, &m);
+  if (kept && !cb.valid) cb = m.cb;
+  SoloRun solo = {};
+  if (kept) {
+    solo = m.solo;
+    m.solo = {};
+  }
+  IDWriteTextLayout *l = NULL;
+  // (no glyph kept to draw it from alone: its layout made and measured, what it is kept where nothing was; where it
+  // could not be measured, nothing drawn or kept: the frames' thread draws it as it asks)
+  bool measured = true;
+  if (can && !solo.face) {
+    l = layout_with(a->text, a->len, a->format, a->typography);
+    if (l) {
+      measured = measure_bounds(l, a->weight, &cb, kept ? NULL : &solo);
+      if (measured && !kept) memo_put(a->key, a->memo_epoch, &cb, &solo);
+    }
+  }
+  int last_s = -1;
+  for (int s = 0; s < SUB_COUNT; s++) {
+    if (claim & (1 << s)) last_s = s;
+  }
+  bool unreffed = false;
+  bool free_it = false;
+  for (int s = 0; s < SUB_COUNT; s++) {
+    uint8_t bit = (uint8_t)(1 << s);
+    if (!(claim & bit)) continue;
+    if (!ahead_begin_phase(a, s)) continue;
+    Drawn d = {};
+    bool built = measured && (l != NULL || solo.face != NULL);
+    if (built && !draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, t, &d, &solo)) {
+      // (drawn alone it could not be: from its layout after all)
+      l = layout_with(a->text, a->len, a->format, a->typography);
+      measured = l != NULL && measure_bounds(l, a->weight, &cb);
+      solo_release(&solo);
+      built = measured && draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, t, &d);
+    }
+    bool do_unref = (s == last_s);
+    ahead_finish_phase_ex(a, s, built, d, do_unref, &free_it);
+    if (do_unref) unreffed = true;
+  }
+  if (l) l->Release();
+  solo_release(&solo);
+  if (!unreffed) {
+    EnterCriticalSection(&ahead_lock);
+    free_it = ahead_unref(a);
+    LeaveCriticalSection(&ahead_lock);
+  }
+  if (free_it) ahead_free(a);
 }
 
 // A thread drawing ahead (with a target of its own, on COM's multithreaded apartment): mid-paint visible block batches
@@ -3101,37 +3544,11 @@ static DWORD WINAPI ahead_thread(void *) {
       }
       SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
     }
-    ClusterBounds cb = a->bounds;
     LeaveCriticalSection(&ahead_lock);
     if (want_prio != cur_prio) {
       if (SetThreadPriority(GetCurrentThread(), want_prio) != 0) cur_prio = want_prio;
     }
-    IDWriteTextLayout *l = t.d2d && t.wic ? layout_with(a->text, a->len, a->format, a->typography) : NULL;
-    if (l) measure_bounds(l, a->weight, &cb);
-    int last_s = -1;
-    for (int s = 0; s < SUB_COUNT; s++) {
-      if (claim & (1 << s)) last_s = s;
-    }
-    bool unreffed = false;
-    bool free_it = false;
-    for (int s = 0; s < SUB_COUNT; s++) {
-      uint8_t bit = (uint8_t)(1 << s);
-      if (!(claim & bit)) continue;
-      if (!ahead_begin_phase(a, s)) continue;
-      Drawn d = {};
-      bool built = l != NULL;
-      if (built) draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, &t, &d);
-      bool do_unref = (s == last_s);
-      ahead_finish_phase_ex(a, s, built, d, do_unref, &free_it);
-      if (do_unref) unreffed = true;
-    }
-    if (l) l->Release();
-    if (!unreffed) {
-      EnterCriticalSection(&ahead_lock);
-      free_it = ahead_unref(a);
-      LeaveCriticalSection(&ahead_lock);
-    }
-    if (free_it) ahead_free(a);
+    ahead_draw_claimed(a, claim, &t);
   }
 }
 
@@ -3212,9 +3629,10 @@ static bool drop_oldest_drawn(void) {
 }
 
 // What was drawn ahead of `key` at subpixel phase `sub` and the scale of now, taken (true, its picture in *d); false
-// when it was not ready (asked and not begun: no longer asked; being drawn on a worker thread — NORMAL for ahead_first,
-// BELOW_NORMAL for ahead_rest — marked skipped via skip_mask so the worker discards it and the frames' thread draws it
-// immediately without ever blocking).
+// when it was not ready (asked and not begun: no longer asked; being drawn on a worker thread: waited for while a thread
+// at normal priority draws it and the frame's share of waiting (AHEAD_WAIT_FRAME_MS) lasts, as it is done sooner than
+// drawn again; else, or past it, marked skipped via skip_mask so the worker discards it and the frames' thread draws
+// it at once).
 static bool drawn_ahead(int key, int sub, Drawn *d) {
   if (sub < 0 || sub >= SUB_COUNT) return false;
   Ahead *a = key < ahead_of_cap ? ahead_of[key] : NULL;
@@ -3222,15 +3640,34 @@ static bool drawn_ahead(int key, int sub, Drawn *d) {
   uint8_t bit = (uint8_t)(1 << sub);
   bool ok = false;
   EnterCriticalSection(&ahead_lock);
+  if ((a->drawing_mask & a->normal_mask & bit) && ahead_threads > 0 && !text_legacy &&
+      ahead_waited_ms + 1.0 <= ahead_wait_frame_ms) {
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    MB_TEXT_STAT(text_stats.waited++);
+    while ((a->drawing_mask & bit) && ahead_waited_ms < ahead_wait_frame_ms) {
+      // (whole ms left, rounded down: under one, no more waited)
+      DWORD left = (DWORD)(ahead_wait_frame_ms - ahead_waited_ms);
+      if (left == 0) break;
+      SleepConditionVariableCS(&ahead_done, &ahead_lock, left);
+      QueryPerformanceCounter(&t1);
+      double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)ahead_qpf.QuadPart;
+      ahead_waited_ms += ms;
+      MB_TEXT_STAT(text_stats.wait_ms += ms);
+      t0 = t1;
+    }
+    if (a->have_mask & bit) MB_TEXT_STAT(text_stats.waited_found++);
+  }
   if (a->want_mask & bit) {
     // (left out of what the threads draw, which pass over it where nothing is left)
     a->want_mask &= (uint8_t)~bit;
     a->first_mask &= (uint8_t)~bit;
     a->paint_mask &= (uint8_t)~bit;
   } else if (a->drawing_mask & bit) {
-    // (a worker thread — NORMAL for ahead_first, BELOW_NORMAL for ahead_rest — is drawing this phase: never stall the
-    // frames' thread on it; mark skip_mask so the worker frees its bitmap when done and draw here immediately)
+    // (a worker thread is drawing this phase and is not waited for (any longer): mark skip_mask so the worker frees
+    // its bitmap when done and draw here immediately)
     a->skip_mask |= bit;
+    MB_TEXT_STAT(text_stats.skipped++);
   } else if ((a->have_mask & bit) && a->scale == text_scale) {
     *d = a->drawn[sub];
     a->drawn[sub] = {};
@@ -3252,6 +3689,8 @@ static void ahead_ensure_started(void) {
   ahead_started = 1;
   InitializeCriticalSection(&ahead_lock);
   InitializeConditionVariable(&ahead_more);
+  InitializeConditionVariable(&ahead_done);
+  QueryPerformanceFrequency(&ahead_qpf);
   ahead_in_paint = ahead_in_paint_local;
 #ifndef MB_WIN_AHEAD_NO_THREADS
   // (a page's few hundred glyphs drawn in the time a frame or two takes, over the cores there are, the frames'
@@ -3262,7 +3701,7 @@ static void ahead_ensure_started(void) {
   threads = threads < 1 ? 1 : threads > 4 ? 4 : threads;
   for (int i = 0; i < threads; i++) {
     HANDLE h = CreateThread(NULL, 0, ahead_thread, NULL, 0, NULL);
-    if (h) SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL), CloseHandle(h);
+    if (h) SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL), CloseHandle(h), ahead_threads++;
   }
 #else
   (void)&ahead_thread;
@@ -3327,6 +3766,7 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_pri
   a->size = e->size;
   a->weight = e->weight;
   a->bounds = e->bounds;
+  a->memo_epoch = memo_epoch;
   uint8_t prio = (uint8_t)(first & mask);
   a->want_mask = mask;
   a->paint_mask = paint_prio ? prio : 0;
@@ -3460,6 +3900,7 @@ extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
 // Flush deferred remaining-phase prewarm keys recorded during foreground rasterize() misses and resume ahead_rest
 // once frame_paint completes (called at the start of mb_render_present_opts).
 extern "C" void mb_text_flush_ahead(void) {
+  ahead_waited_ms = 0;
   int asked = 0;
   if (n_fg_pending > 0 && dw_made()) {
     for (int i = 0; i < n_fg_pending; i++) {
@@ -3502,6 +3943,7 @@ static void rasterize(int full_key) {
   glyph_entry *e = entry_at(key);
   bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
   if (!drawn_ahead(key, sub, &d)) {
+    MB_TEXT_STAT(text_stats.drawn++);
     if (!ahead_in_paint_local) {
       ahead_in_paint_local = true;
       if (ahead_started) {
@@ -3510,14 +3952,36 @@ static void rasterize(int full_key) {
         LeaveCriticalSection(&ahead_lock);
       }
     }
-    // (no layout to draw it from: nothing drawn, an empty glyph)
-    IDWriteTextLayout *l = main_layout_for(key);
-    if (l) {
-      measure_bounds(l, e->weight, &e->bounds);
-      draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d);
+    // (its measures and glyph as kept by whichever thread measured it, drawn from the glyph alone: no layout; else its
+    // layout, measured and kept)
+    RunMemo m = {};
+    bool kept = memo_get(key, memo_epoch, &m);
+    if (kept && !e->bounds.valid) e->bounds = m.cb;
+    bool done = kept && m.solo.face &&
+                draw_cluster(NULL, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target,
+                             &d, &m.solo);
+    solo_release(&m.solo);
+    if (!done) {
+      // (no layout to draw it from: nothing drawn, an empty glyph)
+      IDWriteTextLayout *l = main_layout_for(key);
+      if (l) {
+        // (kept and drawn from its layout: not one glyph, nothing to look for)
+        SoloRun solo = {};
+        if (measure_bounds(l, e->weight, &e->bounds, kept ? NULL : &solo)) {
+          if (!kept) memo_put(key, memo_epoch, &e->bounds, &solo);
+          draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d,
+                       &solo);
+        } else {
+          // (not measured: nothing drawn, and the glyph not left empty where the app keeps it, but drawn again with
+          // every other as the next frame begins, as a glyph the atlas refused is: put_refused)
+          put_refused();
+        }
+        solo_release(&solo);
+      }
     }
-  } else if (!e->bounds.valid && d.bounds.valid) {
-    e->bounds = d.bounds;
+  } else {
+    MB_TEXT_STAT(text_stats.taken++);
+    if (!e->bounds.valid && d.bounds.valid) e->bounds = d.bounds;
   }
   e->subs_queued |= bit;
   if (moved) {
