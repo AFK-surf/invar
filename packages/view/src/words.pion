@@ -1911,6 +1911,9 @@ pub fn View::glyphs_hold(self : View, stop : () -> Unit) -> View {
         was()
         stop()
       })
+    } else {
+      // (said bound, with nothing to stop: one set once, its mark alone kept (Node::prop_mark_once))
+      n.prop_set(ord, stop)
     }
   } else if n.motion.glyphs_fn is Some(_) {
     // (set once, nothing bound: held as its binding would be, stopped as anything said in its place stops that)

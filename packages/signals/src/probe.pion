@@ -1,0 +1,217 @@
+// Probes: a read followed as a watch's read is (`Watch::read`), with no watch made for it until what it read is known.
+// Most reads a view binds read nothing that changes (a closure of constants): those make nothing at all, no watch slot,
+// no node, no owner materialized. One that read something is made into the watch it would have been
+// (`probe_commit_watch`), as it was read.
+
+/// What `g.active_sub` is while a probe reads (`probe_enter`): no node, never `-1` (nothing reading) nor any other
+/// negative id a caller may set (`set_active_sub`). It stands for the innermost probe under way.
+let probe_sub_id : Int = -1073741823
+
+///|
+/// Begin a probe: what is read until `probe_cancel` or `probe_commit_watch` (given what this gives back) is followed as
+/// a watch's read is (`Watch::read`: what it makes hung on no lexical owner, what it sets said of it), kept without
+/// making anything. Asked for its reader (`active_sub`), or something made under it asking for its owner (an
+/// `effect`, an `effect_scope`), and on any write while it reads (`probe_note_write`), the probe is made into the watch
+/// node its read would have had (`probe_promote`), and reads on into that.
+pub fn probe_enter() -> Int {
+  if g.watch_read_depth == 0 {
+    g.watch_read_sets.clear()
+  }
+  g.watch_read_depth += 1
+  let prev_sub = if g.active_sub >= 0 || g.active_sub == probe_sub_id { g.active_sub } else { -1 }
+  let was_blocked = owner_block()
+  let pf = g.probe_depth
+  let base = g.probe_deps.length()
+  if pf < g.probe_base.length() {
+    g.probe_base[pf] = base
+    g.probe_prev_sub[pf] = prev_sub
+    g.probe_blocked[pf] = was_blocked
+    g.probe_promoted[pf] = -1
+  } else {
+    g.probe_base.push(base)
+    g.probe_prev_sub.push(prev_sub)
+    g.probe_blocked.push(was_blocked)
+    g.probe_promoted.push(-1)
+  }
+  g.probe_depth = pf + 1
+  g.active_sub = probe_sub_id
+  g.cycle += 1
+  pf
+}
+
+/// The innermost probe under way (what `probe_sub_id` stands for), `-1` for none.
+fn probe_top() -> Int {
+  g.probe_depth - 1
+}
+
+/// The end of what probe `pf` read so far in `g.probe_deps`: where the probe inside it began, if one is under way.
+fn probe_end(pf : Int) -> Int {
+  if pf + 1 < g.probe_depth { g.probe_base[pf + 1] } else { g.probe_deps.length() }
+}
+
+/// `dep` read by the innermost probe: kept (one read right after the same once), or linked to the watch node it was
+/// made into.
+fn probe_track(dep : Int) -> Unit {
+  let top = probe_top()
+  if top < 0 {
+    report_untracked_read(dep)
+    return
+  }
+  let e = g.probe_promoted[top]
+  if e >= 0 {
+    track_into(e, dep)
+    return
+  }
+  let n = g.probe_deps.length()
+  if n > g.probe_base[top] && g.probe_deps[n - 1] == dep {
+    return
+  }
+  g.probe_deps.push(dep)
+}
+
+/// Probe `pf` made into the watch node its read would have had (`Watch::read`: watching, its read under way, hung on no
+/// owner yet), what it read so far linked to it in the order read: that node, made once.
+fn probe_promote(pf : Int) -> Int {
+  let was = g.probe_promoted[pf]
+  if was >= 0 {
+    return was
+  }
+  let e = alloc_node(flag_watching | flag_recursed_check, kind_watch, -1, no_update_fn)
+  g.probe_promoted[pf] = e
+  let end = probe_end(pf)
+  let mut i = g.probe_base[pf]
+  while i < end {
+    let dep = g.probe_deps[i]
+    if g.nodes[dep].alive() {
+      track_into(e, dep)
+    }
+    i += 1
+  }
+  e
+}
+
+/// The innermost probe made into its watch node (`probe_promote`): that node, or `-1` where no probe is under way.
+fn probe_promote_top() -> Int {
+  let top = probe_top()
+  if top < 0 { -1 } else { probe_promote(top) }
+}
+
+/// Something written (a signal set, a computed invalidated, a trigger, readers told again): every probe under way is
+/// made into its watch node first, so what it read is marked by the write as a watch's would be. Writes while a probe
+/// reads are rare (a read that writes); nothing is done where no probe is under way.
+fn probe_note_write() -> Unit {
+  if g.probe_depth == 0 {
+    return
+  }
+  let mut k = 0
+  while k < g.probe_depth {
+    probe_promote(k) |> ignore
+    k += 1
+  }
+}
+
+///|
+/// Whether probe `pf` read anything that can change, or was told something it read changed: what a watch would follow.
+/// Where not, what it read it reads for ever (`Watch::reads_nothing`).
+pub fn probe_has_deps(pf : Int) -> Bool {
+  let e = g.probe_promoted[pf]
+  if e >= 0 {
+    return g.nodes[e].alive() && (g.nodes[e].deps() >= 0 || (g.nodes[e].flags() & (flag_dirty | flag_pending)) != 0)
+  }
+  g.probe_deps.length() > g.probe_base[pf]
+}
+
+/// The probe `pf` ended as the innermost: its reader, owners and read depth as they were. Its watch node, `-1` where
+/// none was made.
+fn probe_exit(pf : Int) -> Int {
+  if pf != g.probe_depth - 1 || pf < 0 {
+    halt::saying("mismatched probe_enter/probe end", loc="signals.pion")
+  }
+  g.active_sub = g.probe_prev_sub[pf]
+  owner_unblock(g.probe_blocked[pf])
+  g.watch_read_depth -= 1
+  g.probe_depth = pf
+  g.probe_promoted[pf]
+}
+
+///|
+/// End probe `pf` (the innermost, `probe_enter`'s) keeping nothing of it: what it read let go of as a watch stopped
+/// after its read lets go of it. Nothing is made where it read nothing.
+pub fn probe_cancel(pf : Int) -> Unit {
+  // (what it read let go of as a watch's read is: made into one first where it read anything, a rare path)
+  if g.probe_promoted[pf] < 0 && g.probe_deps.length() > g.probe_base[pf] {
+    probe_promote(pf) |> ignore
+  }
+  let base = g.probe_base[pf]
+  let e = probe_exit(pf)
+  g.probe_deps.truncate(base)
+  if e >= 0 && g.nodes[e].alive() {
+    g.nodes[e].clear_flags(flag_recursed_check)
+    effect_scope_oper(e)
+  }
+}
+
+///|
+/// End probe `pf` (the innermost, `probe_enter`'s) as the watch of `watch_events(on_event)` made before it and read
+/// with it would have ended (`Watch::read`): made now, in the current reactive context, hung on the current owner,
+/// following what it read; told at once (`on_event(false)`) where something it read changed as it read.
+pub fn probe_commit_watch(pf : Int, on_event : (Bool) -> Unit) -> Watch {
+  let base = g.probe_base[pf]
+  let promoted = probe_exit(pf)
+  let wid = watch_slot_make(no_node_cb, on_event, watch_has_marked | watch_use_event, capture_reactive_enter())
+  let own = g.watches[wid]
+  let e = if promoted >= 0 {
+    g.nodes[promoted].set_watch_id(wid)
+    promoted
+  } else {
+    let e = alloc_node(flag_watching | flag_recursed_check, kind_watch, wid, no_update_fn)
+    let end = g.probe_deps.length()
+    let mut i = base
+    while i < end {
+      let dep = g.probe_deps[i]
+      if g.nodes[dep].alive() {
+        track_into(e, dep)
+      }
+      i += 1
+    }
+    e
+  }
+  g.probe_deps.truncate(base)
+  let e_gen = g.nodes[e].gen()
+  let owner = current_owner_id()
+  if owner >= 0 {
+    link_nodes(e, owner, 0)
+    g.nodes[owner].add_flags(flag_has_child_effect)
+  }
+  let w = Watch::{ id_gen: pack_i32_pair(e, e_gen) }
+  // (as `watch_read_enter` leaves it: read, not stale)
+  own.set_stale(false)
+  // (as `watch_read_finish` ends it)
+  g.nodes[e].clear_flags(flag_recursed_check)
+  if promoted >= 0 {
+    purge_deps(e)
+    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
+      return w
+    }
+  }
+  if (g.nodes[e].flags() & (flag_dirty | flag_pending)) != 0 {
+    let dirty = (g.nodes[e].flags() & flag_dirty) != 0 || check_dirty_settled(e)
+    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
+      return w
+    }
+    g.nodes[e].set_flags(flag_watching)
+    if dirty {
+      for s in g.watch_read_sets {
+        watch_push_set_by(wid, s)
+      }
+      watch_told(own)
+    }
+  }
+  w
+}
+
+///|
+/// How many probes are under way (`probe_enter`): for tests.
+pub fn probe_depth() -> Int {
+  g.probe_depth
+}

@@ -1,0 +1,310 @@
+// Probes (probe.pion): a read followed as `Watch::read` follows one, nothing made for it where it reads nothing that
+// changes, made into the watch it would have been where it does. Each case is checked against `watch_events` +
+// `Watch::read` doing the same.
+
+fn pt_counts() -> (Int, Int) {
+  (live_node_count(), live_link_count())
+}
+
+test "probe: a read of constants makes nothing and leaves the reader, owners and depth as they were" {
+  let before = pt_counts()
+  let scope_ran = ref_new(false)
+  let stop = effect_scope(fn() {
+    let pf = probe_enter()
+    debug_assert(probe_depth() == 1 && has_active_sub(), "probing: a reader there")
+    let v = 1 + 2
+    // (made under it, a cleanup is hung on no owner: as under a watch's read)
+    on_cleanup(fn() { scope_ran.v = true })
+    debug_assert(!probe_has_deps(pf), "read nothing")
+    probe_cancel(pf)
+    debug_assert(v == 3 && probe_depth() == 0, "ended")
+    debug_assert(active_sub() is Some(_), "the scope's reader back")
+  })
+  let (nodes, links) = pt_counts()
+  stop()
+  debug_assert(!scope_ran.v, "the cleanup made under it hung on nothing, never run")
+  debug_assert(pt_counts() == before, "nothing left (\{nodes},\{links} while the scope stood)")
+  debug_assert(active_sub().is_none(), "no reader left")
+}
+
+test "probe: a read of a signal is made into a watch that follows it, as Watch::read makes one" {
+  let s = signal(1)
+  let told : Array[Bool] = []
+  let pf = probe_enter()
+  let v = s.get()
+  debug_assert(probe_has_deps(pf), "read a signal")
+  let w = probe_commit_watch(pf, fn(marked) { told.push(marked) })
+  debug_assert(v == 1 && probe_depth() == 0 && active_sub().is_none(), "ended")
+  debug_assert(!w.gone() && !w.is_stale() && !w.reads_nothing(), "a live watch, read")
+  s.set(2)
+  debug_assert(told == [true, false], "marked, then told (\{told.length()})")
+  // (the same with a watch made before it reads)
+  let told2 : Array[Bool] = []
+  let w2 = watch_events(fn(marked) { told2.push(marked) })
+  let v2 = w2.read(fn() { s.get() })
+  s.set(3)
+  debug_assert(v2 == 2 && told2 == [true, false], "Watch::read tells the same")
+  w.stop()
+  w2.stop()
+}
+
+test "probe: read twice, a computed, untracked reads: linked once each, untracked reads not followed" {
+  let a = signal(1)
+  let b = signal(10)
+  let hidden = signal(100)
+  let c = computed(fn(_) { a.get() * 2 })
+  let base = pt_counts()
+  let pf = probe_enter()
+  let v = a.get() + b.get() + a.get() + c.get() + untracked(fn() { hidden.get() })
+  let w = probe_commit_watch(pf, fn(_) { () })
+  debug_assert(v == 114, "read \{v}")
+  let (n1, l1) = pt_counts()
+  // (its node, a's and b's nodes, c's node, c's link to a; links: a, b, c from the watch)
+  debug_assert(l1 - base.1 == 4, "a, b and c linked once each, c to a (\{l1 - base.1})")
+  debug_assert(n1 - base.0 == 4, "the watch, a, b and c (\{n1 - base.0})")
+  hidden.set(101)
+  debug_assert(!w.is_stale(), "an untracked read is not followed")
+  a.set(2)
+  debug_assert(w.is_stale(), "followed through the computed and the signal")
+  w.stop()
+}
+
+test "probe: nested probes each follow what they read themselves" {
+  let a = signal(1)
+  let b = signal(2)
+  let outer_told = ref_new(0)
+  let inner_told = ref_new(0)
+  let po = probe_enter()
+  let x = a.get()
+  let pi = probe_enter()
+  let y = b.get()
+  debug_assert(probe_depth() == 2, "two deep")
+  let wi = probe_commit_watch(pi, fn(m) { if !m { inner_told.v += 1 } })
+  debug_assert(probe_depth() == 1, "the inner ended")
+  let wo = probe_commit_watch(po, fn(m) { if !m { outer_told.v += 1 } })
+  debug_assert(x == 1 && y == 2, "read")
+  b.set(3)
+  debug_assert(inner_told.v == 1 && outer_told.v == 0, "b the inner's alone")
+  a.set(4)
+  debug_assert(inner_told.v == 1 && outer_told.v == 1, "a the outer's alone")
+  wi.stop()
+  wo.stop()
+}
+
+test "probe: an inner probe of nothing, or a watch's read, inside one leaves the outer reading on" {
+  let a = signal(1)
+  let b = signal(2)
+  let other = watch_events(fn(_) { () })
+  let base = pt_counts()
+  let po = probe_enter()
+  let pi = probe_enter()
+  probe_cancel(pi)
+  let r = other.read(fn() { b.get() })
+  let x = a.get()
+  debug_assert(r == 2 && x == 1 && probe_has_deps(po), "read on")
+  let wo = probe_commit_watch(po, fn(_) { () })
+  b.set(5)
+  debug_assert(!wo.is_stale() && other.is_stale(), "b the other watch's")
+  a.set(6)
+  debug_assert(wo.is_stale(), "a the probe's")
+  wo.stop()
+  other.stop()
+  let _ = base
+}
+
+test "probe: a computed worked out as it reads hands the probe back its reader" {
+  let a = signal(1)
+  let t = signal(7)
+  let c = computed(fn(_) { a.get() + 1 })
+  let w0 = watch_events(fn(_) { () })
+  w0.read(fn() { c.get() }) |> ignore
+  a.set(5)
+  let pf = probe_enter()
+  // (c is worked out again here: its update saves and gives back the probe)
+  let v = c.get()
+  let u = t.get()
+  let w = probe_commit_watch(pf, fn(_) { () })
+  debug_assert(v == 6 && u == 7, "read")
+  t.set(8)
+  debug_assert(w.is_stale(), "t, read after c was worked out, followed")
+  w.stop()
+  w0.stop()
+}
+
+test "probe: asked for its reader, or an effect made under it, it is made into the watch, effect_in_watch told" {
+  let base = pt_counts()
+  let seen : Array[String] = []
+  set_effect_in_watch(Some(fn(loc) { seen.push(loc) }))
+  let ran = ref_new(0)
+  let cleaned = ref_new(0)
+  let pf = probe_enter()
+  let had = active_sub() is Some(_)
+  effect(fn() {
+    ran.v += 1
+    on_cleanup(fn() { cleaned.v += 1 })
+  }, loc="here")
+  debug_assert(had && ran.v == 1, "a reader, the effect run")
+  debug_assert(seen == ["here"], "told it was made in a watch")
+  debug_assert(probe_has_deps(pf), "its child effect kept")
+  let w = probe_commit_watch(pf, fn(_) { () })
+  set_effect_in_watch(None)
+  w.stop()
+  debug_assert(cleaned.v == 1, "the effect stopped with the watch")
+  debug_assert(pt_counts() == base, "nothing left")
+}
+
+test "probe: asked for its reader alone, reading nothing, it ends with nothing left" {
+  let base = pt_counts()
+  let pf = probe_enter()
+  debug_assert(active_sub() is Some(_), "a reader")
+  debug_assert(!probe_has_deps(pf), "read nothing")
+  probe_cancel(pf)
+  debug_assert(pt_counts() == base && active_sub().is_none(), "nothing left")
+}
+
+test "probe: an effect_scope made under it hangs on its watch" {
+  let cleaned = ref_new(0)
+  let pf = probe_enter()
+  effect_scope(fn() { on_cleanup(fn() { cleaned.v += 1 }) }) |> ignore
+  let w = probe_commit_watch(pf, fn(_) { () })
+  debug_assert(cleaned.v == 0, "kept")
+  w.stop()
+  debug_assert(cleaned.v == 1, "stopped with the watch")
+}
+
+test "probe: what it sets as it reads is told as Watch::read tells it, set_as_read too" {
+  // (each case: the probe's tells against a watch's read doing the same)
+  let cases : Array[Int] = [0, 1, 2, 3, 4]
+  for k in cases {
+    let s1 = signal(1)
+    let s2 = signal(1)
+    let other = signal(0)
+    let told1 = ref_new(0)
+    let told2 = ref_new(0)
+    let body = fn(s : Signal[Int]) -> Int {
+      match k {
+        0 => {
+          let v = s.get()
+          s.set(v + 1, loc="k0")
+          v
+        }
+        1 => {
+          let v = s.get()
+          s.set(v + 1, loc="k1")
+          s.get()
+        }
+        2 => {
+          s.set(5, loc="k2")
+          s.get()
+        }
+        3 => {
+          let v = s.get()
+          s.set(v + 1, loc="k3a")
+          s.set(v, loc="k3b")
+          v
+        }
+        _ => {
+          let v = s.get()
+          other.set(1, loc="k4")
+          v
+        }
+      }
+    }
+    let pf = probe_enter()
+    let v1 = body(s1)
+    let w1 = probe_commit_watch(pf, fn(m) { if !m { told1.v += 1 } })
+    let w2 = watch_events(fn(m) { if !m { told2.v += 1 } })
+    let v2 = w2.read(fn() { body(s2) })
+    debug_assert(v1 == v2, "case \{k}: read the same (\{v1}, \{v2})")
+    debug_assert(told1.v == told2.v, "case \{k}: told the same (\{told1.v}, \{told2.v})")
+    debug_assert(w1.is_stale() == w2.is_stale(), "case \{k}: as stale")
+    debug_assert(w1.set_as_read() == w2.set_as_read(), "case \{k}: set as read the same")
+    w1.stop()
+    w2.stop()
+  }
+}
+
+test "probe: a computed it read marked by a write as it reads tells it" {
+  let a = signal(1)
+  let c = computed(fn(_) { a.get() * 10 })
+  let told = ref_new(0)
+  let pf = probe_enter()
+  let v = c.get()
+  a.set(2)
+  let w = probe_commit_watch(pf, fn(m) { if !m { told.v += 1 } })
+  debug_assert(v == 10 && told.v == 1, "told at once (\{told.v})")
+  w.stop()
+}
+
+test "probe: an effect run by a write as it reads, reading what it read, still leaves it told" {
+  let s = signal(1)
+  let seen = ref_new(0)
+  let stop = effect(fn() { seen.v = s.get() })
+  let told = ref_new(0)
+  let pf = probe_enter()
+  let v = s.get()
+  // (the effect brings s up to date as it runs: the probe was marked before)
+  s.set(2)
+  let w = probe_commit_watch(pf, fn(m) { if !m { told.v += 1 } })
+  debug_assert(v == 1 && seen.v == 2 && told.v == 1, "told (\{told.v})")
+  w.stop()
+  stop()
+}
+
+test "probe: ended keeping nothing after a read, what only it read let go as a stopped watch's read is" {
+  let base = pt_counts()
+  let s = signal(1)
+  let c = computed(fn(_) { s.get() + 1 })
+  let pf = probe_enter()
+  let v = c.get()
+  debug_assert(v == 2 && probe_has_deps(pf), "read")
+  probe_cancel(pf)
+  debug_assert(pt_counts() == base, "nothing left (\{live_node_count() - base.0} nodes)")
+  // (as a watch made, read and stopped leaves it)
+  let w = watch_events(fn(_) { () })
+  w.read(fn() { c.get() }) |> ignore
+  w.stop()
+  debug_assert(pt_counts() == base, "the same for a watch")
+}
+
+test "probe: a negative reader set by hand is seen as none, as Watch::read sees it" {
+  let s = signal(1)
+  let prev = set_active_sub(Some(ReactiveNode::{ id: -2, gen: 0 }))
+  let pf = probe_enter()
+  s.get() |> ignore
+  probe_cancel(pf)
+  debug_assert(active_sub().is_none(), "back to none")
+  let _ = set_active_sub(prev)
+}
+
+test "probe: a probe inside a computed's getter and a watch's read inside a probe give back their readers" {
+  let a = signal(1)
+  let b = signal(2)
+  let inner_w = ref_new(Watch::none())
+  let c = computed(fn(_) {
+    let pf = probe_enter()
+    let x = b.get()
+    inner_w.v = probe_commit_watch(pf, fn(_) { () })
+    x + a.get()
+  })
+  let w = watch_events(fn(_) { () })
+  let v = w.read(fn() { c.get() })
+  debug_assert(v == 3 && active_sub().is_none(), "read")
+  a.set(5)
+  debug_assert(w.is_stale(), "a, read by the getter after the probe, the computed's")
+  b.set(7)
+  debug_assert(inner_w.v.is_stale(), "b the probe's")
+  inner_w.v.stop()
+  w.stop()
+}
+
+test "probe: on_cleanup and computed made under it hang on no owner, as under Watch::read" {
+  let ran = ref_new(0)
+  let stop = effect_scope(fn() {
+    let pf = probe_enter()
+    on_cleanup(fn() { ran.v += 1 })
+    probe_cancel(pf)
+  })
+  stop()
+  debug_assert(ran.v == 0, "hung on nothing")
+}

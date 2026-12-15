@@ -1,0 +1,225 @@
+// A binding whose closure reads nothing that changes (View::bind, Live::By) is read as a probe (signals::probe_enter):
+// nothing made for it, no watch, no node of the reactive graph, no owner of its view materialized, only its mark on the
+// node (Node::prop_mark_once); one that reads a signal is made into its watch as it was read.
+
+import "signals"
+
+fn sbp_tree(make : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    make(root)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+test "static bind probe: closures of constants make no graph node, no owner, no props list" {
+  let base = signals::live_node_count()
+  let held : Array[View] = []
+  let plain = sbp_tree(fn(root : View) {
+    for _ in 0..<10 {
+      root.box(fn(b : View) {
+        held.push(b)
+        b.width(Is(Some(40.0))).height(Is(Some(20.0))).ground(Is(0x112233FFL))
+      })
+    }
+  })
+  let plain_nodes = signals::live_node_count() - base
+  plain.dispose()
+  let base2 = signals::live_node_count()
+  let held2 : Array[View] = []
+  let t = sbp_tree(fn(root : View) {
+    for _ in 0..<10 {
+      root.box(fn(b : View) {
+        held2.push(b)
+        b.width(fn() { Some(40.0) }).height(fn() { Some(20.0) }).ground(fn() { 0x112233FFL })
+      })
+    }
+  })
+  let nodes = signals::live_node_count() - base2
+  debug_assert(nodes == plain_nodes, "as many graph nodes as bare values make (\{nodes} vs \{plain_nodes})")
+  debug_assert(t.bindings_held() == 0, "no binding held (\{t.bindings_held()})")
+  debug_assert(t.work().bound_once == 30, "thirty set once (\{t.work().bound_once})")
+  for v in held2 {
+    let n = t.nodes[v.at]
+    debug_assert(n.flex.width == 40.0 && n.flex.height == 20.0 && n.look.ground == 0x112233FFL, "set")
+    debug_assert(
+      n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Height.ord()) && n.prop_has(Prop::Ground.ord()),
+      "still said bound",
+    )
+    debug_assert(n.life.prop0_ord() == -1, "prop0 free")
+    debug_assert(physical_equal(n.life.props, no_life_callbacks), "no props list made")
+    debug_assert(n.prop_stop_of(Prop::Ground.ord()) is Option::None, "no stop kept")
+  }
+  t.dispose()
+}
+
+test "static bind probe: a node's one live binding keeps prop0 beside its constants" {
+  let ink = signals::signal(0x112233FFL)
+  let held : Array[View] = []
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(fn() { Some(40.0) }).height(fn() { Some(20.0) }).ground(fn() { ink.get() })
+    })
+  })
+  let n = t.nodes[held[0].at]
+  debug_assert(n.life.prop0_ord() == Prop::Ground.ord(), "the live one in prop0")
+  debug_assert(physical_equal(n.life.props, no_life_callbacks), "no props list")
+  debug_assert(t.bindings_held() == 1, "one held")
+  ink.set(0x445566FFL)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n.look.ground == 0x445566FFL, "follows")
+  t.dispose()
+}
+
+test "static bind probe: its mark stopped clears it, a live binding said in its place follows, a constant again stops it" {
+  let ink = signals::signal(0x112233FFL)
+  let held : Array[View] = []
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0))).ground(fn() { 0x010203FFL })
+    })
+  })
+  let v = held[0]
+  let n = t.nodes[v.at]
+  let ord = Prop::Ground.ord()
+  debug_assert(n.prop_has(ord) && n.look.ground == 0x010203FFL, "set once, marked")
+  // (static, then live in its place)
+  v.ground(fn() { ink.get() })
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n.prop_has(ord) && n.life.prop0_ord() == ord && t.bindings_held() == 1, "live in its place")
+  ink.set(0x445566FFL)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(n.look.ground == 0x445566FFL, "follows")
+  // (live, then static in its place: the live one stopped)
+  v.ground(fn() { 0x0A0B0CFFL })
+  t.frame(400.0, 300.0, now=48.0)
+  debug_assert(t.bindings_held() == 0 && n.look.ground == 0x0A0B0CFFL, "stopped, set once")
+  debug_assert(n.prop_has(ord) && n.life.prop0_ord() == -1, "marked alone")
+  ink.set(0x778899FFL)
+  t.frame(400.0, 300.0, now=64.0)
+  debug_assert(n.look.ground == 0x0A0B0CFFL, "the stopped one no more")
+  // (its mark stopped)
+  n.prop_stop(ord)
+  debug_assert(!n.prop_has(ord) && n.life.prop_mask_lo == 0L && n.life.prop_mask_hi == 0L, "mark cleared")
+  t.dispose()
+}
+
+test "static bind probe: Node::prop_mark_once marks within the mask, past it keeps bound_once_stop" {
+  let held : Array[View] = []
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) { held.push(b) })
+  })
+  let n = t.nodes[held[0].at]
+  n.prop_mark_once(3)
+  n.prop_mark_once(70)
+  debug_assert(n.prop_has(3) && n.prop_has(70) && n.life.prop0_ord() == -1, "in the mask alone")
+  n.prop_mark_once(200)
+  debug_assert(n.prop_has(200) && n.life.prop0_ord() == 200, "past the mask: kept as a binding")
+  debug_assert(n.prop_stop_of(200) is Some(s) && physical_equal(s, bound_once_stop), "set once")
+  let ran = signals::ref_new(0)
+  n.prop_set(3, fn() { ran.v = ran.v + 1 })
+  debug_assert(n.prop_has(3) && n.life.props.length() == 1, "a stop said over the mark kept")
+  n.prop_stop(3)
+  n.prop_stop(70)
+  n.prop_stop(200)
+  debug_assert(ran.v == 1 && !n.prop_has(3) && !n.prop_has(70) && !n.prop_has(200), "each stopped")
+  t.dispose()
+}
+
+test "static bind probe: glyphs_hold over a mark keeps what it holds, stopped with the property" {
+  let held : Array[View] = []
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) { held.push(b) })
+  })
+  let v = held[0]
+  let n = t.nodes[v.at]
+  let ord = Prop::GlyphsBy.ord()
+  n.prop_mark_once(ord)
+  let order : Array[String] = []
+  let seq = glyphs_hold_seq.v
+  v.glyphs_hold(fn() { order.push("held") })
+  debug_assert(glyphs_hold_seq.v == seq + 1 && order.length() == 0, "held, nothing run")
+  debug_assert(n.prop_stop_of(ord) is Some(_), "kept as its stop")
+  n.prop_stop(ord)
+  debug_assert(order == ["held"] && !n.prop_has(ord), "run once as it is stopped")
+  t.dispose()
+}
+
+test "static bind probe: group_alpha_bound is false for a constant, true for a live one" {
+  let a = signals::signal(0.5)
+  let held : Array[View] = []
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.group_alpha(fn() { 0.5 })
+    })
+    root.box(fn(b : View) {
+      held.push(b)
+      b.group_alpha(fn() { a.get() })
+    })
+  })
+  debug_assert(!t.group_alpha_bound(held[0].id()), "a constant: not bound")
+  debug_assert(t.group_alpha_bound(held[1].id()), "a live one: bound")
+  t.dispose()
+}
+
+test "static bind probe: one said again in its place as it first reads stands, the first set never" {
+  let held : Array[View] = []
+  let ink = signals::signal(0x445566FFL)
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+      b.ground(fn() {
+        // (said again in its place from inside its first read: that one stands)
+        b.ground(fn() { 0x0A0B0CFFL })
+        0x010203FFL
+      })
+    })
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+      b.ground(fn() {
+        b.ground(fn() { ink.get() })
+        ink.get() + 1L
+      })
+    })
+  })
+  let n0 = t.nodes[held[0].at]
+  let n1 = t.nodes[held[1].at]
+  debug_assert(n0.look.ground == 0x0A0B0CFFL, "the one said inside stands (\{n0.look.ground})")
+  debug_assert(n1.look.ground == 0x445566FFL, "the live one said inside stands (\{n1.look.ground})")
+  debug_assert(t.bindings_held() == 1, "only the inner live one held (\{t.bindings_held()})")
+  ink.set(0x778899FFL)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n1.look.ground == 0x778899FFL, "the inner one follows")
+  t.dispose()
+}
+
+test "static bind probe: a live binding that writes what it reads as it reads is run again, as before" {
+  let held : Array[View] = []
+  let s = signals::signal(1.0)
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b
+      .height(Is(Some(20.0)))
+      .width(fn() {
+        let v = s.get()
+        if v < 3.0 {
+          s.set(v + 1.0)
+        }
+        Some(v * 10.0)
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=32.0)
+  let n = t.nodes[held[0].at]
+  debug_assert(n.flex.width == 30.0, "settled on what it wrote (\{n.flex.width})")
+  debug_assert(t.bindings_held() == 1, "held")
+  t.dispose()
+}
