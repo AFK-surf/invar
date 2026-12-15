@@ -3305,7 +3305,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
         continue
       }
       if !anc_dirty && n.flex.laid_given() {
-        if n.flex.children.is_empty() && !n.flex.has_measure() {
+        if !n.flex.has_kids() && !n.flex.has_measure() {
           n.flex.set_dirty(false)
         } else {
           self.work.computes = self.work.computes + 1
@@ -12976,7 +12976,7 @@ fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
   let box = self.flex
   box.clear_measure()
   box.set_room(false)
-  if !box.children.is_empty() { box.children_cut(0) }
+  box.clear_kids()
   box.set_holds_gone(false)
   self.flex = dead_flex_cell.v
 }
@@ -13537,17 +13537,15 @@ fn Tree::boxes_put(self : Tree, at : Int) -> Unit {
     self.boxes(k, all)
   }
   // (what it lays out, in order, other than it was: a change of its boxes, kept where it is quiet: boxes_changed.pion)
-  if self.box_change_kept(at) && !flex_same_order(n.flex.children, all) {
+  if self.box_change_kept(at) && !flex_same_order(n.flex, all) {
     self.box_changed(at)
   }
-  n.flex.children_cut(0)
   n.flex.set_holds_gone(false)
   if !self.flow_held_whole {
     self.flow_held_changed(at)
   }
-  for b in all {
-    n.flex.add(b)
-  }
+  // (one alone in its kid0, two or more in its own array, written in place where it had one)
+  n.flex.kids_put(all)
   self.soft_min_applied(at)
   self.structure_row_sync(at)
   self.layout_marked_at(at, within=true)
@@ -13691,21 +13689,22 @@ fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
   guard !n.slot() && n.parent() >= 0 else { return false }
   let h = self.box_holder(at)
   guard h > 0 && !self.nodes[h].boxes_due() else { return false }
-  let children = self.nodes[h].flex.children
   let pos = match self.box_before(at) {
     Option::None => 0
-    Some(b) =>
-    match collections::arr_search_by(children, fn(c) { physical_equal(c, b) }) {
-      Some(i) => i + 1
-      None => return false
+    Some(b) => {
+      let i = self.nodes[h].flex.kid_index_of(b)
+      if i < 0 {
+        return false
+      }
+      i + 1
     }
   }
   guard self.box_one_more() else { return false }
   if self.box_change_kept(h) {
     self.box_changed(h, kid=at)
   }
-  // (its own array, where it held none: the shared empty one never written)
-  collections::arr_insert(self.nodes[h].flex.children_mut(), pos, n.flex)
+  // (one held alone in its kid0, no array made: two or more in its own)
+  self.nodes[h].flex.insert_kid(pos, n.flex)
   if !self.flow_held_whole {
     self.flow_held_changed(h)
   }
@@ -13723,10 +13722,9 @@ fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
 /// does not hold it.
 fn Tree::box_taken_out(self : Tree, h : Int, b : flex::Node) -> Bool {
   guard h > 0 && h < self.nodes.length() && self.nodes[h].is_live() && !self.nodes[h].boxes_due() else { return false }
-  let children = self.nodes[h].flex.children
-  let i = match collections::arr_search_by(children, fn(c) { physical_equal(c, b) }) {
-    Some(i) => i
-    None => return false
+  let i = self.nodes[h].flex.kid_index_of(b)
+  if i < 0 {
+    return false
   }
   guard self.box_one_more() else { return false }
   if self.box_change_kept(h) && self.room_said.unwrap_or(true) {

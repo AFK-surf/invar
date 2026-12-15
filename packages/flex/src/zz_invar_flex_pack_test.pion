@@ -418,7 +418,7 @@ test "pack: Node's layout generations and marks two to a word: new, laid out, le
   debug_assert(n.laid_out_at() == -1, "laid out nowhere yet")
   debug_assert(!n.left_out(), "on line 0")
   debug_assert((n.gens & LO32).to_int() == -1 && (n.gens >> 32).to_int() == -1, "laid_gen and skip_gen -1")
-  debug_assert((n.marks & LO32).to_int() == -1 && (n.marks >> 32).to_int() == 0, "hidden_gen -1, line 0")
+  debug_assert(!n.hidden_as_laid() && n.line_laid() == 0, "not hidden, line 0")
   debug_assert(n.cache_used() == 0, "no cached sizes")
   let root = Node::new()
   root.style.set_direction(FlexDirection::Row)
@@ -445,7 +445,7 @@ test "pack: Node's layout generations and marks two to a word: new, laid out, le
     }
   }
   debug_assert(out == 2, "two of 40 do not fit in 100")
-  debug_assert((hidden.marks & LO32).to_int() == hidden.laid_out_at(), "hidden kept as of its last layout")
+  debug_assert(hidden.hidden_as_laid() && hidden.laid_out_at() >= 0, "hidden kept as of its last layout")
   // halves written one at a time leave the other as it was, -1 and the extremes of Int too
   let w = (0x7FFFFFFF.to_int64() << 32) | (-2147483648).to_int64() & LO32
   debug_assert((w & LO32).to_int() == -2147483648 && (w >> 32).to_int() == 2147483647, "extremes")

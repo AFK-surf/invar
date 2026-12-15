@@ -88,10 +88,10 @@ bench "flex layout 42k nodes cold" {
 bench "flex layout 42k nodes reuse one dirty word" {
   let root = bench_doc(3000)
   compute(root, width=1280.0, height=800.0, round=false, reuse=true)
-  let scroller = root.children[0]
-  let line = scroller.children[1500]
-  let run = line.children[1]
-  let word = run.children[4]
+  let scroller = root.kid_at(0)
+  let line = scroller.kid_at(1500)
+  let run = line.kid_at(1)
+  let word = run.kid_at(4)
   let mut flip = 0
   bench_loop {
     flip = 1 - flip

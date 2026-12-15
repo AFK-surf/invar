@@ -437,7 +437,7 @@ fn touch_first(node : Node) -> Unit {
     // and NaN)
     let e = node.extra
     if !physical_equal(e, no_node_extra) {
-      e.pre_gen = -1
+      e.pre_gen_line = e.pre_gen_line | LO32
       e.first_baseline = undef
       e.first_line_mid = undef
     }
@@ -1006,7 +1006,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       any_w = !box_uses_cb_width(kinds)
       any_h = !box_uses_cb_height(kinds)
     }
-    let leaf = node.children.length() == 0 && !((node.cache_meta & CACHE_ROOM) != 0L)
+    let leaf = ((node.cache_meta & CACHE_HAS_KIDS) == 0L) && !((node.cache_meta & CACHE_ROOM) != 0L)
     // (its entries after its p_* sizes)
     let mut k = CACHE_P_SLOTS
     let end = CACHE_P_SLOTS + n
@@ -1072,9 +1072,11 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       c[3] = cb_h
       c[4] = w
       c[5] = h
-      node.cache_meta = meta | CACHE_P_OK | CACHE_P_HAD
+      // (laid out: hidden as it was last laid out no more, CACHE_HIDDEN, Node::set_laid_gen written out)
+      node.cache_meta = (meta | CACHE_P_OK | CACHE_P_HAD) & CACHE_HIDDEN_CLEAR
     } else {
       cache_store_p(node, kw, kh, cb_w, cb_h, w, h)
+      node.cache_meta = node.cache_meta & CACHE_HIDDEN_CLEAR
     }
     node.gens = (node.gens & HI32) | (generation.v.to_int64() & LO32)
     // (the size it was laid out at is looked for again only by a compute
@@ -1739,18 +1741,18 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   // laid out over that (one holding something in its flow is laid out by what it holds, its content no item of that
   // flow: Node::holds_in_flow, which a test is held to having none of)
   if node.has_measure() {
-    if !((node.cache_meta & CACHE_ROOM) != 0L) && node.children.length() > 0 && !node.holds_in_flow() {
+    if !((node.cache_meta & CACHE_ROOM) != 0L) && ((node.cache_meta & CACHE_HAS_KIDS) != 0L) && !node.holds_in_flow() {
       let fw = measured_size(node, b, w, h, aw, ah, pbw, pbh)
       return layout_flex(node, b, fw, out_h.v, aw, ah, perform)
     }
-    if !((node.cache_meta & CACHE_ROOM) != 0L) && node.children.length() == 0 {
+    if !((node.cache_meta & CACHE_ROOM) != 0L) && ((node.cache_meta & CACHE_HAS_KIDS) == 0L) {
       return measured_size(node, b, w, h, aw, ah, pbw, pbh)
     }
   } else {
     // a box with nothing in it: what layout_flex comes to with no items
     // (its padding and border, its own size where it has one), without
     // setting up a line for nothing
-    if node.children.length() == 0 {
+    if ((node.cache_meta & CACHE_HAS_KIDS) == 0L) {
       out_h.v = (if known(h) {
         fmax(h - pbh, 0.0) + pbh
       } else {
@@ -1833,12 +1835,25 @@ fn measured_size(node : Node, b : Box, w : Double, h : Double, aw : Double, ah :
 /// flow_children's). A node measured from its content (a view's words) that does is laid out by what it holds alone,
 /// its content no item of that flow and taken for nothing; holding only what lies over it, by its content.
 pub fn Node::holds_in_flow(self : Node) -> Bool {
-  for c in self.children {
-    // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
-    match (c.style.layout_flags & LFM_DISPLAY).to_int() {
-      1 => ()
-      2 => if c.holds_in_flow() { return true }
-      _ => if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE { return true }
+  // (its one child in kid0, no array read; else its array)
+  match self.kid0 {
+    Some(c) => {
+      // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+      match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+        1 => ()
+        2 => if c.holds_in_flow() { return true }
+        _ => if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE { return true }
+      }
+    }
+    Option::None => {
+      for c in self.children {
+        // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+        match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+          1 => ()
+          2 => if c.holds_in_flow() { return true }
+          _ => if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE { return true }
+        }
+      }
     }
   }
   false
@@ -1852,8 +1867,15 @@ fn come_keep_foot(node : Node, by : Double) -> Unit {
   if !node.style.extra_dims.come_style.come_foot || by == 0.0 {
     return
   }
-  for c in node.children {
-    c.top = c.top + by
+  match node.kid0 {
+    Some(c) => {
+      c.top = c.top + by
+    }
+    Option::None => {
+      for c in node.children {
+        c.top = c.top + by
+      }
+    }
   }
 }
 
@@ -2304,7 +2326,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let mut fast = perform &&
   pre_enabled.v &&
   !((node.cache_meta & CACHE_DIRTY) != 0L) &&
-  node_extra.pre_gen == generation.v &&
+  (node_extra.pre_gen_line & LO32).to_int() == generation.v &&
   pre.length() >= 6 &&
   known(w0) &&
   w0 == pre[0] &&
@@ -2341,7 +2363,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         continue
       }
       // (on a line: the measure that put it there writes none, and one left out as it was laid before is not now)
-      c.marks = c.marks & LO32
+      c.cache_meta = c.cache_meta & CACHE_LINE_CLEAR
       { at[k] = j }
       let i = k * ITEM
       let p = 6 + k * 4
@@ -2622,7 +2644,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         (no_come || (!known(c_come.come_now) && c_come.come_k == 1.0)) &&
         (cs.layout_flags & LF_STRETCH_PAST_MAX) == 0L &&
         !(cs.extra_dims.aspect > 0.0) &&
-        c.children.length() == 0 {
+        ((c.cache_meta & CACHE_HAS_KIDS) == 0L) {
           // Empty leaf with no measure or aspect ratio: compute exact size_with_box result from `cb`
           // and populate the same 8-slot `c.cache` entry as `size_node` so a subsequent `reuse=true`
           // compute observes identical cache state.
@@ -3271,7 +3293,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         { pre[j + 3] = f[i + CROSS_POS] }
       }
       // (its own NodeExtra, made as `pre` was written)
-      node.extra.pre_gen = generation.v
+      node.extra.set_pre_gen(generation.v)
     } else if !perform && !probe_active.v {
       node.clear_pre_gen()
     }
@@ -3298,7 +3320,13 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let n = flow[at[k]]
       if !fast {
         // Record line index only during the perform pass, never during measure passes.
-        n.marks = (n.marks & LO32) | (line_of[k].to_int64() << 32)
+        // (Node::set_line written out for a line within cache_meta's bits, as nearly all are: line_of is never below 0)
+        let ln = line_of[k]
+        if ln < CACHE_LINE_BIG {
+          n.cache_meta = (n.cache_meta & CACHE_LINE_CLEAR) | (ln.to_int64() << CACHE_LINE_SHIFT)
+        } else {
+          n.set_line(ln)
+        }
       }
       let iw = if row { f[i + MAIN] } else { f[i + CROSS] }
       let ih = if row { f[i + CROSS] } else { f[i + MAIN] }
@@ -3334,7 +3362,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       known(iw) &&
       known(ih) &&
       (physical_equal(ns.extra_dims.come_style, no_come_style) || !known(ns.extra_dims.come_style.come_now)) &&
-      n.children.length() == 0 {
+      ((n.cache_meta & CACHE_HAS_KIDS) == 0L) {
         // a box with nothing in it, its size given, on no way (come_now: its
         // padding no least of it then, as size_node has it): what size_node comes
         // to (its box the one set up above, its caches already started in
@@ -3374,9 +3402,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           p[3] = cb_h
           p[4] = rw
           p[5] = rh
-          n.cache_meta = n_meta | CACHE_P_OK | CACHE_P_HAD
+          // (laid out: hidden as it was last laid out no more, CACHE_HIDDEN, Node::set_laid_gen written out)
+          n.cache_meta = (n_meta | CACHE_P_OK | CACHE_P_HAD) & CACHE_HIDDEN_CLEAR
         } else {
           cache_store_p(n, iw, ih, cb_w, cb_h, rw, rh)
+          n.cache_meta = n.cache_meta & CACHE_HIDDEN_CLEAR
         }
         n.gens = (n.gens & HI32) | gen_lo
         n.width = rw
@@ -3416,28 +3446,66 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     // (one laid out nowhere: left out as one its row has not the room for is, its last layout forgotten, what it holds
     // of no size; one laid out over the rest (Absolute) back from that, in again: on no line of the flow, it is given
     // none above, so nothing else says it is back)
-    for c in node.children {
-      if (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_NONE {
-        // (laid out nowhere already, and by nothing since: as it is, of no size, all it holds forgotten (none of its last
-        // layouts kept, p_ok), none of it walked again, whatever changed in it meanwhile, which is laid out as it shows
-        // again; a page under the one on top was forgotten whole again for each change of it or of the page over it,
-        // large dynamic lists with hundreds of nodes per change. What is made in it meanwhile is of no size as made)
-        let hidden = (c.marks & LO32).to_int()
-        if !(hidden >= 0 && hidden == (c.gens & LO32).to_int()) {
-          left_out(c)
-          zero(c)
-          c.marks = (c.marks & HI32) | (c.gens & LO32)
+    // (its one child in kid0, no array read; else its array)
+    match node.kid0 {
+      Some(c) => {
+        if (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_NONE {
+          // (laid out nowhere already, and by nothing since: as it is, of no size, all it holds forgotten (none of its last
+          // layouts kept, p_ok), none of it walked again, whatever changed in it meanwhile, which is laid out as it shows
+          // again; a page under the one on top was forgotten whole again for each change of it or of the page over it,
+          // large dynamic lists with hundreds of nodes per change. What is made in it meanwhile is of no size as made)
+          // (CACHE_HIDDEN: hidden as it stood at the compute it was last laid out in, cleared as one lays it out again)
+          if !((c.cache_meta & CACHE_HIDDEN) != 0L) {
+            left_out(c)
+            zero(c)
+            if (c.gens & LO32).to_int() >= 0 {
+              c.cache_meta = c.cache_meta | CACHE_HIDDEN
+            }
+          }
+        } else if (c.cache_meta & CACHE_LINE_MASK) == CACHE_LINE_MASK &&
+        (c.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
+          c.cache_meta = c.cache_meta & CACHE_LINE_CLEAR
         }
-      } else if (c.marks >> 32).to_int() < 0 && (c.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
-        c.marks = c.marks & LO32
+      }
+      Option::None => {
+        for c in node.children {
+          if (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_NONE {
+            // (laid out nowhere already, and by nothing since: as it is, of no size, all it holds forgotten (none of its last
+            // layouts kept, p_ok), none of it walked again, whatever changed in it meanwhile, which is laid out as it shows
+            // again; a page under the one on top was forgotten whole again for each change of it or of the page over it,
+            // large dynamic lists with hundreds of nodes per change. What is made in it meanwhile is of no size as made)
+            // (CACHE_HIDDEN: hidden as it stood at the compute it was last laid out in, cleared as one lays it out again)
+            if !((c.cache_meta & CACHE_HIDDEN) != 0L) {
+              left_out(c)
+              zero(c)
+              if (c.gens & LO32).to_int() >= 0 {
+                c.cache_meta = c.cache_meta | CACHE_HIDDEN
+              }
+            }
+          } else if (c.cache_meta & CACHE_LINE_MASK) == CACHE_LINE_MASK &&
+          (c.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
+            c.cache_meta = c.cache_meta & CACHE_LINE_CLEAR
+          }
+        }
       }
     }
     // (one taking no room holding nothing, so too: Style's gone_empty; none such, none of them read for it)
     if gone_kids {
-      for c in node.children {
-        if (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_FLEX && c.style.gone_empty() && holds_none(c) {
-          left_out(c)
-          zero(c)
+      // (its one child in kid0, no array read; else its array)
+      match node.kid0 {
+        Some(c) => {
+          if (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_FLEX && c.style.gone_empty() && holds_none(c) {
+            left_out(c)
+            zero(c)
+          }
+        }
+        Option::None => {
+          for c in node.children {
+            if (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_FLEX && c.style.gone_empty() && holds_none(c) {
+              left_out(c)
+              zero(c)
+            }
+          }
         }
       }
     }
@@ -3447,8 +3515,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       for c in all {
         if j < flow.length() && physical_equal(flow[j], c) {
           j = j + 1
-          if (c.marks >> 32).to_int() < 0 {
-            c.marks = c.marks & LO32
+          if (c.cache_meta & CACHE_LINE_MASK) == CACHE_LINE_MASK {
+            c.cache_meta = c.cache_meta & CACHE_LINE_CLEAR
           }
         } else {
           left_out(c)
@@ -4016,7 +4084,7 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
   if s.min_held() && (s.layout_flags & LF_FITS) != 0L && (s.layout_flags & LF_ONE_OF) == 0L && (s.layout_flags & LF_DIR_ROW) != 0L {
     return fit_soft_held(c, cb)
   }
-  if s.soft_min_below_zero() && (s.layout_flags & LFM_OVERFLOW) == OVERFLOW_VISIBLE && c.children.length() > 0 {
+  if s.soft_min_below_zero() && (s.layout_flags & LFM_OVERFLOW) == OVERFLOW_VISIBLE && ((c.cache_meta & CACHE_HAS_KIDS) != 0L) {
     mark_content_sized(c)
     let parts = flow_children(c)
     let along = (s.layout_flags & LF_DIR_ROW) != 0L && (s.layout_flags & LFM_WRAP) == 0L
@@ -4113,7 +4181,7 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
     let b = box_for(c, cb_w, cb_h)
     return fmin(size_node(c, undef, undef, undef, undef, cb_w, cb_h, false), s.cut_least() + b.pbw())
   }
-  if (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_VISIBLE || c.children.length() == 0 {
+  if (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_VISIBLE || ((c.cache_meta & CACHE_HAS_KIDS) == 0L) {
     return undef
   }
   mark_content_sized(c)
@@ -4340,6 +4408,23 @@ fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
     }
     return flow_children_gone(node, zeroing~)
   }
+  // (one child: kept in kid0, an array of its own made for it alone, as kids.copy() below makes one)
+  match node.kid0 {
+    Some(c) =>
+    // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+    match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+      1 => return []
+      2 => {
+        if zeroing {
+          zero(c)
+        }
+        // (its own array already, in order: in_order again sorts nothing)
+        return flow_children(c, zeroing~)
+      }
+      _ => return [c]
+    }
+    Option::None => ()
+  }
   let kids = node.children
   let n = kids.length()
   let mut plain = true
@@ -4396,17 +4481,35 @@ fn flow_children_append(node : Node, out : Array[Node], zeroing : Bool) -> Unit 
     flow_children_gone_append(node, out, zeroing)
     return
   }
-  for c in node.children {
-    // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
-    match (c.style.layout_flags & LFM_DISPLAY).to_int() {
-      1 => ()
-      2 => {
-        if zeroing {
-          zero(c)
+  // (its one child in kid0, no array read; else its array)
+  match node.kid0 {
+    Some(c) => {
+      // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+      match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+        1 => ()
+        2 => {
+          if zeroing {
+            zero(c)
+          }
+          flow_children_append(c, out, zeroing)
         }
-        flow_children_append(c, out, zeroing)
+        _ => out.push(c)
       }
-      _ => out.push(c)
+    }
+    Option::None => {
+      for c in node.children {
+        // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+        match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+          1 => ()
+          2 => {
+            if zeroing {
+              zero(c)
+            }
+            flow_children_append(c, out, zeroing)
+          }
+          _ => out.push(c)
+        }
+      }
     }
   }
 }
@@ -4414,18 +4517,37 @@ fn flow_children_append(node : Node, out : Array[Node], zeroing : Bool) -> Unit 
 ///|
 /// flow_children_gone of `node` added to `out`, before ordering.
 fn flow_children_gone_append(node : Node, out : Array[Node], zeroing : Bool) -> Unit {
-  for c in node.children {
-    // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
-    match (c.style.layout_flags & LFM_DISPLAY).to_int() {
-      1 => ()
-      0 if c.style.gone_empty() && holds_none(c) => ()
-      2 => {
-        if zeroing {
-          zero(c)
+  // (its one child in kid0, no array read; else its array)
+  match node.kid0 {
+    Some(c) => {
+      // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+      match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+        1 => ()
+        0 if c.style.gone_empty() && holds_none(c) => ()
+        2 => {
+          if zeroing {
+            zero(c)
+          }
+          flow_children_append(c, out, zeroing)
         }
-        flow_children_append(c, out, zeroing)
+        _ => out.push(c)
       }
-      _ => out.push(c)
+    }
+    Option::None => {
+      for c in node.children {
+        // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+        match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+          1 => ()
+          0 if c.style.gone_empty() && holds_none(c) => ()
+          2 => {
+            if zeroing {
+              zero(c)
+            }
+            flow_children_append(c, out, zeroing)
+          }
+          _ => out.push(c)
+        }
+      }
     }
   }
 }
@@ -4467,20 +4589,41 @@ fn in_order(items : Array[Node]) -> Array[Node] {
 /// left out as well.
 fn flow_children_gone(node : Node, zeroing~ : Bool = true) -> Array[Node] {
   let out = []
-  for c in node.children {
-    // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
-    match (c.style.layout_flags & LFM_DISPLAY).to_int() {
-      1 => ()
-      0 if c.style.gone_empty() && holds_none(c) => ()
-      2 => {
-        if zeroing {
-          zero(c)
+  // (its one child in kid0, no array read; else its array)
+  match node.kid0 {
+    Some(c) => {
+      // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+      match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+        1 => ()
+        0 if c.style.gone_empty() && holds_none(c) => ()
+        2 => {
+          if zeroing {
+            zero(c)
+          }
+          for g in flow_children(c, zeroing~) {
+            out.push(g)
+          }
         }
-        for g in flow_children(c, zeroing~) {
-          out.push(g)
+        _ => out.push(c)
+      }
+    }
+    Option::None => {
+      for c in node.children {
+        // (display in place: DISPLAY_NONE 1, DISPLAY_CONTENTS 2, DISPLAY_FLEX 0, its field at bit 0)
+        match (c.style.layout_flags & LFM_DISPLAY).to_int() {
+          1 => ()
+          0 if c.style.gone_empty() && holds_none(c) => ()
+          2 => {
+            if zeroing {
+              zero(c)
+            }
+            for g in flow_children(c, zeroing~) {
+              out.push(g)
+            }
+          }
+          _ => out.push(c)
         }
       }
-      _ => out.push(c)
     }
   }
   out
@@ -4518,9 +4661,18 @@ fn laid_none(n : Node, gone : Bool) -> Bool {
 ///|
 /// Whether all node `n` holds is laid out nowhere (laid_none), or it holds nothing.
 fn holds_none(n : Node) -> Bool {
-  for c in n.children {
-    if !laid_none(c, ((n.cache_meta & CACHE_HOLDS_GONE) != 0L)) && !nothing_made(c) {
-      return false
+  match n.kid0 {
+    Some(c) => {
+      if !laid_none(c, ((n.cache_meta & CACHE_HOLDS_GONE) != 0L)) && !nothing_made(c) {
+        return false
+      }
+    }
+    Option::None => {
+      for c in n.children {
+        if !laid_none(c, ((n.cache_meta & CACHE_HOLDS_GONE) != 0L)) && !nothing_made(c) {
+          return false
+        }
+      }
     }
   }
   true
@@ -4535,9 +4687,18 @@ fn nothing_made(n : Node) -> Bool {
   if !s.structural() || s.extra_dims.come_style.come_now == s.extra_dims.come_style.come_now {
     return false
   }
-  for c in n.children {
-    if (c.style.layout_flags & LFM_DISPLAY) != DISPLAY_NONE && !nothing_made(c) {
-      return false
+  match n.kid0 {
+    Some(c) => {
+      if (c.style.layout_flags & LFM_DISPLAY) != DISPLAY_NONE && !nothing_made(c) {
+        return false
+      }
+    }
+    Option::None => {
+      for c in n.children {
+        if (c.style.layout_flags & LFM_DISPLAY) != DISPLAY_NONE && !nothing_made(c) {
+          return false
+        }
+      }
     }
   }
   true
@@ -4548,7 +4709,7 @@ fn nothing_made(n : Node) -> Bool {
 /// holds (what reads the results places it so), its last layout forgotten (laid out again as it comes back, where its
 /// positions were let go).
 fn left_out(n : Node) -> Unit {
-  n.marks = (n.marks & LO32) | (-1L << 32)
+  n.cache_meta = n.cache_meta | CACHE_LINE_MASK
   forget(n)
 }
 
@@ -4559,9 +4720,16 @@ fn forget(n : Node) -> Unit {
   n.width = 0.0
   n.height = 0.0
   n.set_p_ok(false)
-  n.gens = (n.gens & HI32) | (generation.v.to_int64() & LO32)
-  for c in n.children {
-    forget(c)
+  n.set_laid_gen(generation.v)
+  match n.kid0 {
+    Some(c) => {
+      forget(c)
+    }
+    Option::None => {
+      for c in n.children {
+        forget(c)
+      }
+    }
   }
 }
 
@@ -4571,8 +4739,15 @@ fn zero(n : Node) -> Unit {
   n.top = 0.0
   n.width = 0.0
   n.height = 0.0
-  for c in n.children {
-    zero(c)
+  match n.kid0 {
+    Some(c) => {
+      zero(c)
+    }
+    Option::None => {
+      for c in n.children {
+        zero(c)
+      }
+    }
   }
 }
 
@@ -4856,10 +5031,10 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
 /// border box in cb's.
 fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> Unit {
   let gone = ((node.cache_meta & CACHE_HOLDS_GONE) != 0L)
-  // re-check node.children.length() each step because a measure callback may mutate node.children
+  // re-check node.kid_count() each step because a measure callback may mutate node's children
   let mut i = 0
-  while i < node.children.length() {
-    let c = node.children[i]
+  while i < node.kid_count() {
+    let c = node.kid_at(i)
     i = i + 1
     let cs = c.style
     if (cs.layout_flags & LFM_DISPLAY) == DISPLAY_NONE || (gone && cs.gone_empty() && holds_none(c)) {
@@ -4873,10 +5048,10 @@ fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> U
     // (and one with no children has none to place)
     if (cs.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
       place_absolute(cb, node, c, ox, oy)
-      if !kept(c) && c.children.length() > 0 {
+      if !kept(c) && ((c.cache_meta & CACHE_HAS_KIDS) != 0L) {
         layout_static_absolute(c, c, 0.0, 0.0)
       }
-    } else if c.children.length() == 0 {
+    } else if ((c.cache_meta & CACHE_HAS_KIDS) == 0L) {
       ()
     } else if (cs.layout_flags & LFM_POSITION) == POS_STATIC {
       layout_static_absolute(cb, c, ox + c.left, oy + c.top)
@@ -4896,7 +5071,7 @@ pub fn absolute_relaid(holder : Node, c : Node) -> Int {
   reusing.v = true
   absolute_seen.v = false
   place_absolute(holder, holder, c, 0.0, 0.0)
-  if !kept(c) && c.children.length() > 0 {
+  if !kept(c) && ((c.cache_meta & CACHE_HAS_KIDS) != 0L) {
     layout_static_absolute(c, c, 0.0, 0.0)
   }
   let laid = generation.v
@@ -5028,8 +5203,15 @@ fn round_layout_at(n : Node, abs_x : Double, abs_y : Double, abs_x_r : Double, a
   } else {
     (y + nh).round() - yr
   }
-  for c in n.children {
-    round_layout_at(c, x, y, xr, yr)
+  match n.kid0 {
+    Some(c) => {
+      round_layout_at(c, x, y, xr, yr)
+    }
+    Option::None => {
+      for c in n.children {
+        round_layout_at(c, x, y, xr, yr)
+      }
+    }
   }
   n.left = l
   n.top = t
@@ -5165,7 +5347,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   // (lined up by where its first line is: by what it holds, Node::laid_given)
   mark_content_sized(n)
   // (one measured holding only what lies over it: its content's first line, as a leaf's)
-  if n.children.length() == 0 || (n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0L) && !n.holds_in_flow()) {
+  if ((n.cache_meta & CACHE_HAS_KIDS) == 0L) || (n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0L) && !n.holds_in_flow()) {
     if n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0L) {
       // (told nothing since it last changed: asked at its size now, as a fresh tree asks it, never a size given it
       // having kept it from being measured)
@@ -5188,14 +5370,14 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   }
   // (a single-leaf wrapper box, e.g. View::show / box around words: its leaf already recorded its first line when sized;
   // reuse it directly rather than re-running size_uncached on the wrapper and re-measuring the leaf at a rounded width)
-  if n.children.length() == 1 &&
+  if n.kid0 is Some(_) &&
   !known(n.style.content_share()) &&
   !known(n.style.extra_dims.come_style.come_now) &&
   n.style.rows_grid() == 0.0 &&
   !((n.cache_meta & CACHE_HOLDS_GONE) != 0L) &&
   (n.style.layout_flags & LF_FITS) == 0L {
-    let c = n.children[0]
-    if c.children.length() == 0 &&
+    let c = n.kid_at(0)
+    if ((c.cache_meta & CACHE_HAS_KIDS) == 0L) &&
     c.has_measure() &&
     !((c.cache_meta & CACHE_ROOM) != 0L) &&
     c.style.drop() == 0 &&
@@ -5322,13 +5504,6 @@ pub fn Node::laid_flow(self : Node) -> Array[Node] {
     ignore(out.pop())
   }
   out
-}
-
-///|
-/// Which line of its holder's flow it was laid out on as last laid out (Node::laid_flow's): 0 the first (all of a holder
-/// that does not wrap), -1 left out by its row.
-pub fn Node::line_laid(self : Node) -> Int {
-  (self.marks >> 32).to_int()
 }
 
 ///|

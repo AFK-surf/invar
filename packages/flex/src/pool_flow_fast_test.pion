@@ -45,7 +45,7 @@ fn pf_rects(n : Node, out : Array[Double]) -> Unit {
   out.push(n.top)
   out.push(n.width)
   out.push(n.height)
-  for c in n.children {
+  for c in n.children_copy() {
     pf_rects(c, out)
   }
 }
@@ -239,7 +239,7 @@ test "pool flow: a measure that cuts its parent's children while laid out lays o
   // laid out again, the children it has now
   row.set_dirty(true)
   compute(row, width=200.0, height=40.0)
-  pf_check(row.children.length() == 3 && row.children[2].left == 30.0, "the new one where c was")
+  pf_check(row.kid_count() == 3 && row.kid_at(2).left == 30.0, "the new one where c was")
   pf_pools_empty("cut again")
 }
 
@@ -266,7 +266,7 @@ test "pool flow: each depth its own, none of its nodes kept once laid out" {
   for i, side in wides {
     pf_check(side.width == 2.0 && side.height == 3.0, "side \{i} laid out: \{side.width} x \{side.height}")
   }
-  pf_check(at.children[0].width == 10.0, "the deepest leaf laid out")
+  pf_check(at.kid_at(0).width == 10.0, "the deepest leaf laid out")
   // and a page's list laid out with reuse
   let (list, _) = pf_list(8)
   compute(list, round=false, reuse=true, grid=3.0)
@@ -365,10 +365,10 @@ test "reuse: a clean item laid out before taken as it was, with what size_node c
   for l in [leaves[7], fresh_leaves[7]] {
     l.style.set_width(Dim::Pt(90.0))
   }
-  let row7 = list.children[7]
-  let a7 = row7.children[0]
-  let b7 = a7.children[0]
-  let c7 = b7.children[0]
+  let row7 = list.kid_at(7)
+  let a7 = row7.kid_at(0)
+  let b7 = a7.kid_at(0)
+  let c7 = b7.kid_at(0)
   for x in [leaves[7], c7, b7, a7, row7, list] {
     x.set_dirty(true)
   }
@@ -377,7 +377,7 @@ test "reuse: a clean item laid out before taken as it was, with what size_node c
   compute(list, round=false, reuse=true, grid=3.0)
   let dh = counters[1] - hits
   let ds = counters[0] - sizes
-  for i, r in list.children {
+  for i, r in list.children_copy() {
     if i == 7 {
       pf_check(!kept(r), "the changed row laid out again")
     } else {
@@ -450,7 +450,7 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   let (list, _) = pf_list(6)
   compute(list, round=false, reuse=true, grid=3.0)
   // a new leaf sized by nothing it holds along the row (its width unknown), mounted into row 2
-  let row2 = list.children[2]
+  let row2 = list.kid_at(2)
   let leaf = Node::new()
   leaf.style.set_height(Dim::Pt(12.0))
   leaf.style.set_min_width(Dim::Pt(5.0))
@@ -510,7 +510,7 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   let fl = Node::new()
   fl.style.set_height(Dim::Pt(12.0))
   fl.style.set_min_width(Dim::Pt(9.0))
-  fresh.children[2].add(fl)
+  fresh.kid_at(2).add(fl)
   compute(fresh, round=false, grid=3.0)
   pf_same_rects(list, fresh, "as a fresh layout")
   pf_pools_empty("leaf")

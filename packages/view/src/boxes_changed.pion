@@ -158,22 +158,23 @@ fn Tree::leave_quiet_taken(self : Tree, at : Int) -> Option[Bool] {
 }
 
 ///|
-/// Whether `a` and `b` are the same boxes taking room in the same order (one laid out nowhere, or laid over the others,
-/// takes none: View::laid_nowhere, View::over).
-fn flex_same_order(a : Array[flex::Node], b : Array[flex::Node]) -> Bool {
+/// Whether what box `a` holds and `b` are the same boxes taking room in the same order (one laid out nowhere, or laid
+/// over the others, takes none: View::laid_nowhere, View::over).
+fn flex_same_order(a : flex::Node, b : Array[flex::Node]) -> Bool {
+  let an = a.kid_count()
   let mut i = 0
   let mut j = 0
   while true {
-    while i < a.length() && !flex_takes_room(a[i]) {
+    while i < an && !flex_takes_room(a.kid_at(i)) {
       i = i + 1
     }
     while j < b.length() && !flex_takes_room(b[j]) {
       j = j + 1
     }
-    if i >= a.length() || j >= b.length() {
-      return i >= a.length() && j >= b.length()
+    if i >= an || j >= b.length() {
+      return i >= an && j >= b.length()
     }
-    if !physical_equal(a[i], b[j]) {
+    if !physical_equal(a.kid_at(i), b[j]) {
       return false
     }
     i = i + 1
@@ -838,7 +839,9 @@ pub fn BoxesReach::of(self : BoxesReach, tree : Tree, at : Int) -> Option[(Int, 
 /// Whether anything box `b` lays out straight is on its way in or out at `now`, not at its end (its box's come_ends,
 /// as Tree::on_way_at reads it): a change of `b` at once beside it is in the middle of a way.
 pub fn Tree::way_in_box(self : Tree, b : Int, now : Double) -> Bool {
-  for c in self.nodes[b].flex.children {
+  let f = self.nodes[b].flex
+  for i in 0..<f.kid_count() {
+    let c = f.kid_at(i)
     let e = c.style.come_ends()
     if e == e && e > now {
       return true

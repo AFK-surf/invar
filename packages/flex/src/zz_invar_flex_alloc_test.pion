@@ -35,7 +35,7 @@ fn al_rects(n : Node, out : Array[Double]) -> Unit {
   out.push(n.top)
   out.push(n.width)
   out.push(n.height)
-  for c in n.children {
+  for c in n.children_copy() {
     al_rects(c, out)
   }
 }
@@ -113,7 +113,7 @@ test "alloc: sibling boxes resolve their own style and containing block at each 
   compute(root)
   debug_assert(item.left == 10.0 && item.width == 200.0, "outer item")
   debug_assert(nested.left == 40.0 && nested.width == 80.0, "nested percentage padding and width")
-  debug_assert(nested.children[0].left == 3.0 && sibling.left == 210.0, "independent padding and sibling position")
+  debug_assert(nested.kid_at(0).left == 3.0 && sibling.left == 210.0, "independent padding and sibling position")
 
   root.style.set_width(Dim::Pt(300.0))
   item.style.set_width(Dim::Pt(120.0))
@@ -154,13 +154,13 @@ test "alloc: rows that leave out what has no room and plain rows at one depth sh
   root.add(f2)
   compute(root)
   for r in [f1, f2] {
-    debug_assert(!r.children[0].left_out(), "title kept")
-    debug_assert(r.children[1].left_out(), "button left out")
-    debug_assert(!r.children[2].left_out(), "ellipsis shown")
+    debug_assert(!r.kid_at(0).left_out(), "title kept")
+    debug_assert(r.kid_at(1).left_out(), "button left out")
+    debug_assert(!r.kid_at(2).left_out(), "ellipsis shown")
   }
   for i in 0..<5 {
-    debug_assert(plain.children[i].left == i.to_double() * 10.0, "plain row items side by side")
-    debug_assert(!plain.children[i].left_out(), "none left out")
+    debug_assert(plain.kid_at(i).left == i.to_double() * 10.0, "plain row items side by side")
+    debug_assert(!plain.kid_at(i).left_out(), "none left out")
   }
   debug_assert(no_fit_main.length() == 0 && no_fit_keep.length() == 0, "the shared empties never written")
 }
@@ -196,8 +196,8 @@ test "alloc: gaps of items that come and go are the same after the pool grows at
   al_same_rects(first, second, "same column, same layout")
   // (as the engine laid it out before the pool kept its gaps: coming in from nothing at its start, of no height and
   // no gap before it; the one after it the whole gap)
-  debug_assert(again.children[1].top == 20.0 && again.children[1].height == 0.0, "comes in from nothing")
-  debug_assert(again.children[2].top == 30.0, "the next a whole gap after it")
+  debug_assert(again.kid_at(1).top == 20.0 && again.kid_at(1).height == 0.0, "comes in from nothing")
+  debug_assert(again.kid_at(2).top == 30.0, "the next a whole gap after it")
 }
 
 test "alloc: pool room reserved for a long flow, then a short one, then long again: same layouts as fresh" {
@@ -272,7 +272,7 @@ test "alloc: a measure that lays out another tree in the middle of a layout leav
   let b = []
   al_rects(re, b)
   al_same_rects(a, b, "re-entrant layout changes nothing")
-  debug_assert(other.children[49].left == 245.0, "the nested tree laid out too")
+  debug_assert(other.kid_at(49).left == 245.0, "the nested tree laid out too")
 }
 
 test "alloc: empty and deeply nested trees" {
@@ -293,7 +293,7 @@ test "alloc: empty and deeply nested trees" {
   }
   at.add(al_leaf(10.0, 10.0))
   compute(root)
-  debug_assert(at.children[0].width == 10.0, "the deepest leaf laid out")
+  debug_assert(at.kid_at(0).width == 10.0, "the deepest leaf laid out")
   debug_assert(root.height == 10.0, "as tall as the leaf")
 }
 
@@ -333,7 +333,7 @@ test "alloc: pool room reserved for a flow one longer each time grows geometrica
     row.add(al_leaf(2.0, 3.0))
     compute(row)
     debug_assert(row.width == 2.0 * n.to_double(), "row as wide as its items at " + n.to_string())
-    debug_assert(row.children[n - 1].left == 2.0 * (n - 1).to_double(), "its last at its place")
+    debug_assert(row.kid_at(n - 1).left == 2.0 * (n - 1).to_double(), "its last at its place")
   }
 }
 
@@ -355,9 +355,9 @@ test "alloc: stretching past max overrides only the known axis" {
 
 test "alloc: grid changes discard layouts and local dirty reuse matches a cold compute" {
   let root = bench_doc(10)
-  let line = root.children[0].children[4]
-  let run = line.children[1]
-  let word = run.children[2]
+  let line = root.kid_at(0).kid_at(4)
+  let run = line.kid_at(1)
+  let word = run.kid_at(2)
   compute(root, width=1280.0, height=800.0, round=false, reuse=false, grid=2.0)
   let first_hits = counters[1]
   let first_sizes = counters[0]
@@ -371,7 +371,7 @@ test "alloc: grid changes discard layouts and local dirty reuse matches a cold c
   word.set_dirty(true)
   run.set_dirty(true)
   line.set_dirty(true)
-  root.children[0].set_dirty(true)
+  root.kid_at(0).set_dirty(true)
   root.set_dirty(true)
   let hits = counters[1]
   let measures = counters[2]
@@ -382,7 +382,7 @@ test "alloc: grid changes discard layouts and local dirty reuse matches a cold c
   debug_assert(counters[1] - hits >= 9, "clean siblings hit the cache")
 
   let cold = bench_doc(10)
-  cold.children[0].children[4].children[1].children[2].style.set_width(Dim::Pt(32.0))
+  cold.kid_at(0).kid_at(4).kid_at(1).kid_at(2).style.set_width(Dim::Pt(32.0))
   let cold_measures = counters[2]
   compute(cold, width=1280.0, height=800.0, round=false, reuse=false, grid=3.0)
   let cold_rects = []

@@ -1,0 +1,457 @@
+// flex::Node's one child inline (`kid0`): none (kid0 None, `children` the shared `no_children`), one (kid0, no array)
+// or two or more (kid0 None, an array of its own), kept so by every way of writing them; and the words freed for it, the
+// node still 13 words (a 128 B slab: flex_node_128_test): whether it was hidden as last laid out (CACHE_HIDDEN) and its
+// line in the parent (cache_meta's line bits, exact past them in its NodeExtra) beside cache_meta's other bits.
+
+///|
+fn ik_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("flex_inline_kid0: " + msg)
+  }
+}
+
+///|
+/// The three states, as `n` holds `want` (in order).
+fn ik_holds(n : Node, want : Array[Node], msg : String) -> Unit {
+  let k = want.length()
+  ik_check(n.kid_count() == k && n.has_kids() == (k > 0), msg + ": count \{n.kid_count()} want \{k}")
+  if k == 0 {
+    ik_check(n.kid0 is None && physical_equal(n.children, no_children), msg + ": none, no array")
+  } else if k == 1 {
+    ik_check(n.kid0 is Some(_) && physical_equal(n.children, no_children), msg + ": one in kid0, no array")
+  } else {
+    ik_check(n.kid0 is None && !physical_equal(n.children, no_children), msg + ": its own array")
+    ik_check(n.children.length() == k, msg + ": array of \{k}")
+  }
+  for i in 0..<k {
+    ik_check(physical_equal(n.kid_at(i), want[i]), msg + ": child \{i}")
+    ik_check(n.kid_index_of(want[i]) == i, msg + ": index of \{i}")
+  }
+  let copy = n.children_copy()
+  ik_check(copy.length() == k && !physical_equal(copy, n.children), msg + ": a copy of its own")
+  ik_check(no_children.length() == 0, msg + ": no_children never written")
+}
+
+///|
+fn ik_leaf(w : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width_pt(w)
+  n.style.set_height_pt(10.0)
+  n
+}
+
+// A full struct literal: a field added fails to type-check this test (13 words, flex_node_128_test).
+test "flex inline kid0: 13 words, kid0 in the word marks was" {
+  let n = Node::{
+    style: default_style,
+    children: no_children,
+    measure_hook: no_measure_hook,
+    left: 0.0,
+    top: 0.0,
+    width: 0.0,
+    height: 0.0,
+    cache: no_cache,
+    gens: -1L,
+    kid0: Option::None,
+    cache_gens: -1L,
+    cache_meta: CACHE_TAG | CACHE_DIRTY,
+    extra: no_node_extra,
+  }
+  let m = Node::new()
+  ik_check(n.cache_meta == m.cache_meta && n.gens == m.gens && n.cache_gens == m.cache_gens, "Node::new's words")
+  ik_holds(m, [], "new")
+  ik_check(!m.hidden_as_laid() && m.line_laid() == 0 && !m.left_out(), "not hidden, line 0")
+  // (the bits taken: apart from every other of cache_meta's)
+  let others = CACHE_FLAGS | (CACHE_USED_MASK.to_int64() << CACHE_USED_SHIFT) | CACHE_OWNED | CACHE_P_HAD | CACHE_P_MISSED |
+  CACHE_M_MISSED |
+  CACHE_TAG
+  ik_check((others & (CACHE_HIDDEN | CACHE_LINE_MASK)) == 0L && (CACHE_HIDDEN & CACHE_LINE_MASK) == 0L, "bits apart")
+  ik_check((CACHE_LINE_MASK & HI32) == 0L && (CACHE_LINE_MASK >> CACHE_LINE_SHIFT) == CACHE_LINE_OUT.to_int64(), "line bits")
+  // (kept as cache_used is emptied, and by a touch, emptied or not)
+  for keep in [CACHE_KEEP_UNUSED, TOUCH_KEEP, TOUCH_KEEP_EMPTIED] {
+    ik_check((keep & CACHE_HIDDEN) != 0L && (keep & CACHE_LINE_MASK) == CACHE_LINE_MASK, "kept")
+  }
+}
+
+test "flex inline kid0: 0 -> 1 -> 2 -> 3 -> 1 -> 0 and back, each state as it should be" {
+  let n = Node::new()
+  let a = ik_leaf(1.0)
+  let b = ik_leaf(2.0)
+  let c = ik_leaf(3.0)
+  for round in 0..<3 {
+    let r = "round \{round}"
+    ik_holds(n, [], r + " 0")
+    n.add(a)
+    ik_holds(n, [a], r + " 1")
+    n.add(b)
+    ik_holds(n, [a, b], r + " 2")
+    let two = n.children
+    n.add(c)
+    ik_holds(n, [a, b, c], r + " 3")
+    ik_check(physical_equal(n.children, two), r + ": the third pushed in its own array")
+    n.children_cut(1)
+    ik_holds(n, [a], r + " cut to 1")
+    n.children_cut(0)
+    ik_holds(n, [], r + " cut to 0")
+  }
+  // (cut to k, nothing more than k held; cut longer, nothing done)
+  for x in [a, b, c, ik_leaf(4.0)] {
+    n.add(x)
+  }
+  let arr = n.children
+  n.children_cut(9)
+  ik_check(n.kid_count() == 4 && physical_equal(n.children, arr), "cut past its end: as it was")
+  n.children_cut(2)
+  ik_holds(n, [a, b], "cut to 2")
+  ik_check(physical_equal(n.children, arr), "cut to 2 in place")
+  n.clear_kids()
+  ik_holds(n, [], "clear_kids")
+  n.add(a)
+  n.clear_kids()
+  ik_holds(n, [], "clear_kids of one")
+  n.clear_kids()
+  ik_holds(n, [], "clear_kids of none")
+}
+
+test "flex inline kid0: insert_kid at its head, middle and tail; set_kid; child_taken_out" {
+  let a = ik_leaf(1.0)
+  let b = ik_leaf(2.0)
+  let c = ik_leaf(3.0)
+  let d = ik_leaf(4.0)
+  // (into none: kid0)
+  let n = Node::new()
+  n.insert_kid(0, b)
+  ik_holds(n, [b], "insert into none")
+  // (into one, at its head and its tail)
+  n.insert_kid(0, a)
+  ik_holds(n, [a, b], "insert at the head of one")
+  let m = Node::new()
+  m.insert_kid(0, a)
+  m.insert_kid(1, b)
+  ik_holds(m, [a, b], "insert at the tail of one")
+  // (into two or more: head, middle, tail)
+  n.insert_kid(2, d)
+  ik_holds(n, [a, b, d], "tail")
+  n.insert_kid(2, c)
+  ik_holds(n, [a, b, c, d], "middle")
+  let e = ik_leaf(5.0)
+  n.insert_kid(0, e)
+  ik_holds(n, [e, a, b, c, d], "head")
+  // set_kid in an array and in kid0
+  n.set_kid(0, a)
+  n.set_kid(1, e)
+  ik_holds(n, [a, e, b, c, d], "set in the array")
+  let one = Node::new()
+  one.add(a)
+  one.set_kid(0, b)
+  ik_holds(one, [b], "set kid0")
+  // child_taken_out: down to two in place, then two to one (the array let go of), then none
+  n.child_taken_out(1)
+  ik_holds(n, [a, b, c, d], "taken out of the middle")
+  n.child_taken_out(3)
+  ik_holds(n, [a, b, c], "taken out of the tail")
+  n.child_taken_out(0)
+  ik_holds(n, [b, c], "taken out of the head")
+  n.child_taken_out(0)
+  ik_holds(n, [c], "two to one: the other kept")
+  let p = Node::new()
+  p.add(a)
+  p.add(b)
+  p.child_taken_out(1)
+  ik_holds(p, [a], "two to one: the first kept")
+  n.child_taken_out(7)
+  n.child_taken_out(-1)
+  ik_holds(n, [c], "out of range: nothing")
+  n.child_taken_out(0)
+  ik_holds(n, [], "one to none")
+  n.child_taken_out(0)
+  ik_holds(n, [], "none: nothing")
+  ik_check(n.kid_index_of(a) == -1 && p.kid_index_of(c) == -1, "not among them")
+}
+
+test "flex inline kid0: kids_put makes none, one and many, the array it had written in place" {
+  let a = ik_leaf(1.0)
+  let b = ik_leaf(2.0)
+  let c = ik_leaf(3.0)
+  let n = Node::new()
+  n.kids_put([a])
+  ik_holds(n, [a], "put one")
+  n.kids_put([a, b, c])
+  ik_holds(n, [a, b, c], "put three")
+  let arr = n.children
+  let all = [c, b]
+  n.kids_put(all)
+  ik_holds(n, [c, b], "put two")
+  ik_check(physical_equal(n.children, arr) && !physical_equal(n.children, all), "in place, not the one handed")
+  n.kids_put([b])
+  ik_holds(n, [b], "put one again: the array let go of")
+  n.kids_put([])
+  ik_holds(n, [], "put none")
+  // (one taking no room holding nothing marks it holds such, as Node::add does)
+  let g = ik_leaf(1.0)
+  g.style.set_gone_empty(true)
+  n.set_holds_gone(false)
+  n.kids_put([a, g])
+  ik_check(n.holds_gone(), "holds_gone marked")
+}
+
+///|
+fn ik_build(way : Int) -> Node {
+  let root = Node::new()
+  root.style.set_width_pt(200.0)
+  root.style.set_padding_top(Dim::Pt(3.0))
+  for i in 0..<20 {
+    let w = Node::new()
+    w.style.set_padding_left(Dim::Pt(i.to_double()))
+    w.style.set_align_items(Align::FlexStart)
+    let leaf = ik_leaf(10.0 + i.to_double())
+    match way {
+      0 => w.add(leaf)
+      1 => w.kids_put([leaf])
+      _ => w.insert_kid(0, leaf)
+    }
+    root.add(w)
+  }
+  root
+}
+
+test "flex inline kid0: one child laid out as one in an array is" {
+  // a column of wrappers each holding one leaf, laid out; the same tree built through kids_put of one element arrays
+  // and through insert_kid comes to the same to the bit
+  let a = ik_build(0)
+  let b = ik_build(1)
+  let c = ik_build(2)
+  compute(a, round=false)
+  compute(b, round=false)
+  compute(c, round=false)
+  for i in 0..<20 {
+    let wa = a.kid_at(i)
+    ik_check(wa.kid0 is Some(_) && physical_equal(wa.children, no_children), "wrapper \{i}: one, no array")
+    let la = wa.kid_at(0)
+    ik_check(la.left == i.to_double() && la.width == 10.0 + i.to_double() && wa.top == 3.0 + 10.0 * i.to_double(), "laid \{i}")
+    for t in [b, c] {
+      let lt = t.kid_at(i).kid_at(0)
+      ik_check(lt.left.to_bits() == la.left.to_bits() && lt.width.to_bits() == la.width.to_bits(), "same \{i}")
+      ik_check(t.kid_at(i).top.to_bits() == wa.top.to_bits(), "same top \{i}")
+    }
+  }
+  // its one child gone and back again, relaid with reuse
+  let w3 = a.kid_at(3)
+  let leaf3 = w3.kid_at(0)
+  w3.children_cut(0)
+  w3.set_dirty(true)
+  a.set_dirty(true)
+  compute(a, round=false, reuse=true)
+  ik_check(w3.height == 0.0, "empty wrapper of no height")
+  w3.add(leaf3)
+  w3.set_dirty(true)
+  a.set_dirty(true)
+  compute(a, round=false, reuse=true)
+  ik_check(w3.height == 10.0 && leaf3.left == 3.0, "back")
+}
+
+///|
+/// Whether every node under `n` says it holds children (CACHE_HAS_KIDS) as it does.
+fn ik_has_kids_true(n : Node) -> Unit {
+  ik_check(n.has_kids() == (n.kid_count() > 0), "has_kids \{n.has_kids()} of \{n.kid_count()}")
+  for i in 0..<n.kid_count() {
+    ik_has_kids_true(n.kid_at(i))
+  }
+}
+
+test "flex inline kid0: has_kids kept through layouts, cold and reusing, and every way of writing children" {
+  let a = ik_build(0)
+  ik_has_kids_true(a)
+  compute(a, round=false)
+  ik_has_kids_true(a)
+  // (what a compute's touch keeps and what emptying cache_used keeps both keep the bit)
+  let w = a.kid_at(5)
+  w.set_cache_used(0)
+  w.set_dirty(true)
+  a.set_dirty(true)
+  compute(a, round=false, reuse=true)
+  ik_has_kids_true(a)
+  compute(a, round=false, reuse=true)
+  ik_has_kids_true(a)
+  let x = ik_leaf(1.0)
+  w.insert_kid(1, x)
+  ik_has_kids_true(a)
+  w.set_kid(0, ik_leaf(2.0))
+  w.child_taken_out(0)
+  ik_has_kids_true(a)
+  w.child_taken_out(0)
+  ik_has_kids_true(a)
+  w.kids_put([x, ik_leaf(3.0)])
+  ik_has_kids_true(a)
+  w.kids_put([])
+  ik_has_kids_true(a)
+  a.children_cut(1)
+  ik_has_kids_true(a)
+  a.set_dirty(true)
+  compute(a, round=false, reuse=true)
+  ik_has_kids_true(a)
+  a.children_cut(0)
+  ik_has_kids_true(a)
+}
+
+test "flex inline kid0: line bits round-trip -1, 0 to past 13 bits, beside the rest of cache_meta" {
+  let n = Node::new()
+  n.set_measure_tag(12345)
+  n.set_cache_used(3)
+  n.set_room(true)
+  // (the literals Node::has_kids and Node::left_out are written with)
+  ik_check(CACHE_HAS_KIDS == 0x40000L && CACHE_LINE_MASK == 0xFFF80000L, "has_kids and left_out literals")
+  n.add(Node::new())
+  let before = n.cache_meta & CACHE_LINE_MASK.lnot()
+  let lines : FixedArray[Int] = [
+    -1, 0, 1, 2, 100, 8188, 8189, 8190, 8191, 8192, 16383, 16384, 32766, 32767, 50000, 2147483647, -2, -2147483648, 0,
+  ]
+  for v in lines {
+    n.set_line(v)
+    ik_check(n.line_laid() == v, "line \{v}: read \{n.line_laid()}")
+    ik_check(n.left_out() == (v == -1), "left_out \{v}")
+    ik_check((n.cache_meta & CACHE_LINE_MASK.lnot()) == before, "the rest of cache_meta kept at \{v}")
+    ik_check(n.measure_tag() == 12345 && n.cache_used() == 3 && n.room(), "tag, used, room at \{v}")
+  }
+  // (past the bits: its NodeExtra holds it; pre_gen beside it, each kept)
+  let m = Node::new()
+  m.set_line(5)
+  ik_check(!m.has_own_extra() && m.line_laid() == 5, "within the bits: no NodeExtra")
+  m.set_line(-1)
+  ik_check(!m.has_own_extra() && m.line_laid() == -1, "-1: no NodeExtra")
+  m.set_line(50000)
+  ik_check(m.has_own_extra() && m.line_laid() == 50000 && m.pre_gen() == -1, "50000 in its NodeExtra")
+  m.set_pre_gen(77)
+  ik_check(m.line_laid() == 50000 && m.pre_gen() == 77, "pre_gen beside it")
+  m.clear_pre_gen()
+  ik_check(m.line_laid() == 50000 && m.pre_gen() == -1, "pre_gen cleared, line kept")
+  m.set_line(7)
+  ik_check(m.line_laid() == 7 && m.pre_gen() == -1, "back within the bits")
+  ik_check(no_node_extra.pre_gen() == -1 && (no_node_extra.pre_gen_line >> 32) == 0L, "the shared one never written")
+  // (kept as cache_used is emptied and as a touch empties it)
+  m.set_line(9)
+  m.set_cache_used(0)
+  ik_check(m.line_laid() == 9, "kept emptying cache_used")
+  m.cache_meta = m.cache_meta & TOUCH_KEEP_EMPTIED
+  ik_check(m.line_laid() == 9, "kept by a touch")
+}
+
+test "flex inline kid0: a wrapping row's lines and what it left out, as laid out" {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_wrap(FlexWrap::Wrap)
+  root.style.set_width_pt(30.0)
+  let kids : Array[Node] = []
+  for _ in 0..<7 {
+    let c = ik_leaf(10.0)
+    root.add(c)
+    kids.push(c)
+  }
+  compute(root, round=false)
+  for i, c in kids {
+    ik_check(c.line_laid() == i / 3, "line of \{i}: \{c.line_laid()}")
+  }
+}
+
+test "flex inline kid0: hidden as laid out, cleared as it is laid out in another compute" {
+  let n = Node::new()
+  n.set_laid_gen(4)
+  n.cache_meta = n.cache_meta | CACHE_HIDDEN
+  ik_check(n.hidden_as_laid() && n.laid_out_at() == 4, "set")
+  n.set_laid_gen(4)
+  ik_check(!n.hidden_as_laid() && n.laid_out_at() == 4, "laid out again, in the same compute too: cleared")
+  n.cache_meta = n.cache_meta | CACHE_HIDDEN
+  n.set_laid_gen(5)
+  ik_check(!n.hidden_as_laid() && n.laid_out_at() == 5, "in another: cleared")
+  // laid out: a hidden child zeroed once, then left as it is while hidden (none of it walked again)
+  let root = Node::new()
+  root.style.set_width_pt(100.0)
+  let shown = ik_leaf(20.0)
+  let hid = ik_leaf(20.0)
+  root.add(shown)
+  root.add(hid)
+  compute(root, round=false)
+  ik_check(!hid.hidden_as_laid() && hid.width == 20.0, "shown first")
+  hid.style.set_display(Display::DisplayNone)
+  root.set_dirty(true)
+  compute(root, round=false)
+  let at = hid.laid_out_at()
+  ik_check(hid.hidden_as_laid() && hid.width == 0.0 && at == computes(), "hidden: zeroed as of this compute")
+  hid.width = 3.0
+  root.set_dirty(true)
+  compute(root, round=false)
+  ik_check(hid.hidden_as_laid() && hid.width == 3.0 && hid.laid_out_at() == at, "still hidden: left as it was")
+  hid.style.set_display(Display::Flex)
+  root.set_dirty(true)
+  compute(root, round=false)
+  ik_check(!hid.hidden_as_laid() && hid.width == 20.0, "shown again: laid out")
+  hid.style.set_display(Display::DisplayNone)
+  root.set_dirty(true)
+  compute(root, round=false)
+  ik_check(hid.hidden_as_laid() && hid.width == 0.0, "hidden again: zeroed again")
+  ik_check(!hid.has_own_extra(), "hidden: none made")
+}
+
+test "flex inline kid0: measured from outside, m_out_gen in its word, no NodeExtra made" {
+  let root = Node::new()
+  root.style.set_width_pt(100.0)
+  let w = Node::new()
+  let leaf = ik_leaf(30.0)
+  w.add(leaf)
+  root.add(w)
+  compute(root, round=false)
+  let h = measured_height(w, 50.0)
+  ik_check(h == 10.0, "measured: \{h}")
+  ik_check(w.m_out_gen() == computes() && leaf.m_out_gen() == computes(), "m_out_gen this compute's")
+  // (a container measured keeps where its items went, `pre`, in a NodeExtra as before; a leaf keeps none)
+  ik_check(!leaf.has_own_extra(), "no NodeExtra for the leaf")
+}
+
+test "flex inline kid0: a measure adding and taking out its parent's children while laid out" {
+  // 1 -> 2 as one measures (the array made from kid0 mid layout), then 2 -> 1 (back in kid0)
+  let root = Node::new()
+  root.style.set_width_pt(300.0)
+  root.style.set_height_pt(200.0)
+  let first = Node::new()
+  let extra = ik_leaf(5.0)
+  let mut calls = 0
+  first.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    calls = calls + 1
+    if root.kid_count() == 1 {
+      root.add(extra)
+    } else if root.kid_count() == 2 {
+      root.child_taken_out(1)
+    }
+    (80.0, 30.0)
+  })
+  root.add(first)
+  for _ in 0..<4 {
+    root.set_dirty(true)
+    first.set_dirty(true)
+    compute(root)
+    ik_check(root.kid_count() == 1 || root.kid_count() == 2, "one or two")
+    ik_check(physical_equal(root.kid_at(0), first) && first.height == 30.0, "first laid out")
+  }
+  ik_check(calls > 0, "measured")
+  // an absolute one's measure cutting its parent from two to one (layout_static_absolute reads the count each step)
+  let r2 = Node::new()
+  r2.style.set_width_pt(300.0)
+  r2.style.set_height_pt(200.0)
+  let abs1 = Node::new()
+  abs1.style.set_position(PositionType::Absolute)
+  let abs2 = ik_leaf(40.0)
+  abs2.style.set_position(PositionType::Absolute)
+  let mut cut = false
+  abs1.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    if !cut {
+      cut = true
+      r2.children_cut(1)
+    }
+    (20.0, 20.0)
+  })
+  r2.add(abs1)
+  r2.add(abs2)
+  compute(r2)
+  ik_check(cut && r2.kid_count() == 1 && r2.kid0 is Some(_), "cut to one, in kid0")
+  ik_check(abs1.width == 20.0 && abs1.height == 20.0, "the first laid out")
+}

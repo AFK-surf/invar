@@ -133,7 +133,7 @@ test "flex node 192: 1,000 plain children keep no NodeExtra" {
   let r2 = Node::new()
   r2.add(Node::new())
   compute(r2)
-  n192_check(!r2.has_own_extra() && !r2.children[0].has_own_extra(), "rounded root keeps none")
+  n192_check(!r2.has_own_extra() && !r2.kid_at(0).has_own_extra(), "rounded root keeps none")
 }
 
 ///|

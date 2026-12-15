@@ -2880,7 +2880,7 @@ fn dead_flex_untouched() -> Bool {
   // (its p_* sizes the first slots of its cache: none, 0.0 each)
   box.cache.length() == 0 &&
   box.pre().is_empty() &&
-  box.children.is_empty() &&
+  !box.has_kids() &&
   !box.has_measure() &&
   // (each as a tuple's == says of it, none made: checked as each layout begins)
   box.left == 0.0 &&

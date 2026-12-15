@@ -451,7 +451,7 @@ test "joined: what a holder takes as laid out is its layout's, each one of it, n
     lines = if f.line_laid() + 1 > lines { f.line_laid() + 1 } else { lines }
   }
   jt_check(lines > 1, "laid out on more than one line: \{lines}")
-  jt_check(physical_equal(laid[laid.length() - 1], tree.nodes[holder[0].at].flex.children[1]), "the one of another order last")
+  jt_check(physical_equal(laid[laid.length() - 1], tree.nodes[holder[0].at].flex.kid_at(1)), "the one of another order last")
   tree.dispose()
 }
 
