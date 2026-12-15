@@ -371,7 +371,7 @@ const flushMicrotasks = () => new Promise((r) => setImmediate(r));
 // Background idle prewarm plan: lightweight UI kinds first, then post modes 1-2, then glass/lens kinds.
 // Never prewarms the fallback uber-shader (-1) or rare modes (hole 9, bubble-tail 13, post 3..6, adaptive).
 const PREWARM_KINDS = [0, 1, 2, 7, 11, 4, 10, 3, 5, 20, 21, 6, 8];
-const PREWARM_POST_MODES = [1, 2];
+const PREWARM_POST_MODES = [1, 2, 8];
 const PREWARM_TOTAL = PREWARM_KINDS.length + PREWARM_POST_MODES.length;
 
 // The shader as the GLSL preprocessor leaves it for given macro definitions.
@@ -467,7 +467,7 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
 
   assert.equal(b.H.isShaderWaiting(), true, 'Frame 1 deferred while shaders compile off-thread');
   assert.deepEqual(b.gl.oneKinds(), [20, 16, 1], 'all Frame 1 kinds started in parallel (plain kind 0 -> 16, regular liquid -> 20)');
-  assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes started in parallel');
+  assert.deepEqual(b.gl.postModes(), [8, 1, 2], 'needed post modes started in parallel');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0, 'ZERO blocking LINK_STATUS calls while compiling');
   assert.equal(b.pendingTasks().length, 0, 'prewarm does not arm before Frame 1 actually paints');
 
@@ -1306,9 +1306,9 @@ test('only kind and post links consume the software budget, even with adaptive i
     const word = makeInst(7, -(40 * 4096 + 12));
     word[6] = 42;
     b.H.present(frameOf(glass, dark, word, makeInst(10)), 4, 1, 1, 1);
-    assert.deepEqual(b.gl.postModes(), software ? [1] : [1, 2]);
+    assert.deepEqual(b.gl.postModes(), software ? [1] : [8, 1, 2]);
     assert.deepEqual(b.gl.oneKinds(), software ? [] : [5, 20, 7, 10]);
-    assert.equal(b.gl.count('linkProgram') - before, software ? 4 : 9);
+    assert.equal(b.gl.count('linkProgram') - before, software ? 4 : 10);
     assert.equal(b.gl.count('fenceSync'), 1);
     assert.equal(b.gl.count('drawArraysInstanced'), 0);
   }
@@ -2256,7 +2256,7 @@ test('prewarm is deferred past first paint, paced strictly one program at a time
   assert.ok(![...b.gl.shaderSrc.values()].some((src) => src.includes('#define MB_PLAIN_CLIP')), 'plain clip variants compile only on demand');
   assert.ok(![...b.gl.shaderSrc.values()].some((src) => src.includes('#define MB_ROUND_CLIP')), 'round clips compile only on demand');
   assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS, 'prewarms common UI + glass kinds in order, never -1 or 9');
-  assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'prewarms basic blur post modes 1 and 2 only');
+  assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'prewarms basic blur post modes 1, 2 and 8 only');
   assert.equal(count('linkProgram'), linksAfterFrame1 + PREWARM_TOTAL);
   const warmed = instanceVertices(b.gl);
   assert.equal(warmed.get(6), warmed.get(20), 'idle prewarm shares the liquid vertex');
@@ -2995,14 +2995,14 @@ test('a frame starts every kind, post-mode, adaptive and veil program it needs i
   const linkAt = after.map((op, i) => (op[0] === 'linkProgram' ? i : -1)).filter((i) => i >= 0);
   const firstCheck = after.findIndex((op) => op[0] === 'getProgramParameter');
   assert.deepEqual(b.gl.oneKinds(), [5, 20, 7, 8, 10, 4], 'all frame kinds started');
-  assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes 1 and 2 started in batch');
-  // 6 kinds + 2 post modes + AD_FS + AD_PEAK_FS + VEIL_FS = 11 programs
-  assert.equal(count('linkProgram'), links0 + 11, 'every needed kind, post, adaptive, peak and veil program started once');
-  assert.ok(firstCheck > linkAt[linkAt.length - 1], 'all 11 programs started before the first LINK_STATUS check');
+  assert.deepEqual(b.gl.postModes(), [8, 1, 2], 'needed post modes 8, 1 and 2 started in batch');
+  // 6 kinds + 3 post modes + AD_FS + AD_PEAK_FS + VEIL_FS = 12 programs
+  assert.equal(count('linkProgram'), links0 + 12, 'every needed kind, post, adaptive, peak and veil program started once');
+  assert.ok(firstCheck > linkAt[linkAt.length - 1], 'all 12 programs started before the first LINK_STATUS check');
 
   // Repeating the same frame links nothing again
   b.H.present(frameOf(frosted, darkLiq, bareText, lens, makeInst(10), makeInst(4, 0, 7)), 6, 1, 1, 1);
-  assert.equal(count('linkProgram'), links0 + 11, 'the next frame links none again');
+  assert.equal(count('linkProgram'), links0 + 12, 'the next frame links none again');
 });
 
 test('no prewarm or async deferral without KHR_parallel_shader_compile, on a page a test drives, or in a run to a declared moment', async () => {

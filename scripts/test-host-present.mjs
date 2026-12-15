@@ -497,14 +497,31 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   const lastDisableScissor = gl.ops.findLastIndex((o) => o[0] === 'disable' && o[1] === gl.gl.SCISSOR_TEST);
   assert.ok(lastDisableScissor > lastEnableScissor && lastDisableScissor < emptyBlitIdx, 'empty partial redraw disables SCISSOR_TEST before blitting');
 
-  // Non-zero renderScrollShift must fail-open to a whole-frame redraw (no scissor partial draw, no cv blit)
+  // Non-zero renderScrollShift uses ping-pong cv2 scroll-blit + scissored partial redraw of exposed strip (dpr=1)
   gl.reset();
   gl.recording(true);
   H.renderScrollShift(0, 0, W, Hh, 0, -32);
   H.renderDirty(0, Hh - 32, W, 32);
   H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
-  const shiftScissorIdx = gl.ops.findIndex((o) => o[0] === 'scissor');
-  assert.strictEqual(shiftScissorIdx, -1, 'non-zero renderScrollShift must fall back to whole-frame redraw on WebGL2');
+  const shiftBlits = gl.ops.filter((o) => o[0] === 'blitFramebuffer');
+  assert.ok(shiftBlits.length >= 2, 'ping-pong renderScrollShift blits shifted interior into cv2 and presents cv2 to default FB');
+  // Shifted interior blit: dy_px = -32 (upward scroll -> dy_gl = +32), trimmed against bottom exposed strip [0, 33)
+  assert.ok(shiftBlits.some((o) => o[1] === 0 && o[2] === 1 && o[3] === W && o[4] === Hh - 32 &&
+    o[5] === 0 && o[6] === 33 && o[7] === W && o[8] === Hh),
+    'scroll-blit shifts interior by dy_gl=+32 and trims out the redrawn exposed strip');
+  const shiftScissors = gl.ops.filter((o) => o[0] === 'scissor');
+  assert.ok(shiftScissors.length > 0 && shiftScissors.every((s) => s[1] === 0 && s[2] === 0 && s[3] === W && s[4] === 33),
+    'scroll-shift only scissor-redraws the exact newly exposed strip [0, 0, W, 33]');
+
+  // Double renderScrollShift in one frame fails open to whole-frame redraw (keeping cv hot)
+  gl.reset();
+  gl.recording(true);
+  H.renderScrollShift(0, 0, W, Hh, 0, -16);
+  H.renderScrollShift(0, 0, W, Hh, 0, -16);
+  H.renderDirty(0, Hh - 16, W, 16);
+  H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
+  assert.strictEqual(gl.ops.findIndex((o) => o[0] === 'scissor'), -1,
+    'double renderScrollShift fails open to whole-frame redraw');
 
   // Bridge fail-open: when a host lacks renderScrollShift but has renderDirty, mb_web_scroll_shift must call renderDirty(0,0,-1,-1)
   const { attachHostBridge } = await import('../web/pion_host_bridge.mjs');
@@ -523,4 +540,115 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   } finally {
     globalThis.__mbhost = prevMbHost;
   }
+});
+
+test('once cv is allocated, dirtyWhole keeps cvOk valid so the next partial frame avoids a second whole redraw', () => {
+  const W = 320, Hh = 200;
+  const f = { buf: new Float64Array(2 * INST), n: 2 };
+  f.buf.set(inst(0, 0, W, Hh, 0), 0);
+  f.buf.set(inst(20, 20, 40, 40, 0), INST);
+  const { H, gl } = makeHost({ w: W, h: Hh });
+  // Frame 1 (cold whole): no cv allocated yet, draws directly to default FB (0 blits)
+  gl.recording(true);
+  presentDamaged(H, f);
+  assert.equal(gl.stats.blits, 0, 'cold whole frame before cv exists draws directly to default FB');
+  // Frame 2 (partial): allocates cv and builds baseline
+  presentDamaged(H, f, [[20, 20, 40, 40]]);
+  // Frame 3 (dirtyWhole): draws whole into existing cv (keeping cvOk=true)
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, f);
+  assert.equal(gl.ops.filter((o) => o[0] === 'scissor').length, 0, 'dirtyWhole draws whole frame');
+  assert.equal(gl.stats.blits, 1, 'dirtyWhole keeps existing cv updated and blits to default FB');
+  // Frame 4 (partial right after dirtyWhole): immediately uses scissored partial redraw on cv!
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, f, [[20, 20, 40, 40]]);
+  const scissors = gl.ops.filter((o) => o[0] === 'scissor');
+  assert.ok(scissors.length > 0 && scissors[0][3] < W * 2 && scissors[0][4] < Hh * 2,
+    'partial frame right after dirtyWhole uses scissor instead of a second whole redraw');
+});
+
+test('async PBO + fenceSync readback ends adaptive settling early when state converges and keeps easing while moving', () => {
+  const W = 400, Hh = 300;
+  const page = inst(0, 0, W, Hh, 0);
+  page[8] = page[9] = page[10] = 1;
+  const pill = liquid(200, 10, 120, 36, -1);
+  const words = inst(20, 10, 16, 16, 7);
+  words[6] = 7; words[14] = 16; words[15] = 16; words[21] = 28; words[22] = 18; words[23] = -(8 * 4096 + 8);
+  const buildFrame = (bg) => {
+    page[8] = bg;
+    const f = { buf: new Float64Array(3 * INST), n: 3 };
+    f.buf.set(page, 0); f.buf.set(pill, INST); f.buf.set(words, 2 * INST);
+    return f;
+  };
+  let now = 100;
+  let fenceSignaled = false;
+  // 256-byte PBO mock data: [0..63] ad prev, [64..127] ad next, [128..255] veil next (b=done, a=valid)
+  const pboData = new Uint8Array(256);
+  const host = makeHost({ w: W, h: Hh });
+  const { H, gl, rafs, win } = host;
+  win.navigator.webdriver = true; // draw synchronously without deferring on mock shader fences
+  win.performance.now = () => now;
+  const g = gl.gl;
+  g.SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+  g.SYNC_STATUS = 0x9114;
+  g.UNSIGNALED = 0x9118;
+  g.SIGNALED = 0x9119;
+  g.PIXEL_PACK_BUFFER = 0x88eb;
+  g.STREAM_READ = 0x88e1;
+  let fencesCreated = 0, fencesDeleted = 0;
+  g.fenceSync = () => ({ id: ++fencesCreated });
+  g.deleteSync = () => { fencesDeleted++; };
+  g.getSyncParameter = () => (fenceSignaled ? g.SIGNALED : g.UNSIGNALED);
+  g.getBufferSubData = (_target, _off, dst) => { dst.set(pboData.subarray(0, dst.length)); };
+
+  // Frame 1: initial adaptive + bare-text slots (isNew=1 -> settled immediately, no readback)
+  presentDamaged(H, buildFrame(1.0));
+  assert.equal(rafs.length, 0, 'new slots settle immediately without adRaf');
+  assert.equal(fencesCreated, 0, 'no readback issued for new slots');
+
+  // Short-dt guard (< 4ms): backdrop change after 1ms must NOT issue readback (avoids false convergence)
+  now = 101;
+  presentDamaged(H, buildFrame(0.9));
+  assert.equal(fencesCreated, 0, 'dt < 4ms does not issue async readback');
+  assert.equal(rafs.length, 1, 'adRaf armed while easing');
+
+  // Frame 3 (after 100ms >= AD_RB_HOLD_SEC): backdrop changes -> adRbAtChange packs PBO + issues fenceSync
+  now = 201;
+  fenceSignaled = false;
+  presentDamaged(H, buildFrame(0.8));
+  assert.equal(fencesCreated, 1, 'adRbAtChange issued async PBO fenceSync');
+  assert.equal(rafs.length, 1, 'adRaf stays armed while waiting for async readback');
+
+  // Next rAF while fence is UNSIGNALED: non-blocking, continues easing without stalling
+  now = 217;
+  gl.reset();
+  rafs.shift()();
+  assert.ok(gl.stats.draws > 0, 'unsignaled fence does not block or drop easing frame');
+  assert.ok(rafs.length >= 1, 'still settling while fence unsignaled');
+
+  // Fence signals with AD converged (0==0) but VEIL NOT done (b=0, a=255): must keep easing!
+  pboData.fill(0);
+  pboData[0] = 200; pboData[64] = 200;
+  pboData[128 + 2] = 0; pboData[128 + 3] = 255;
+  fenceSignaled = true;
+  now = 233;
+  gl.reset();
+  rafs.shift()();
+  assert.equal(fencesDeleted, 1, 'signaled fence consumed and deleted');
+  assert.ok(gl.stats.draws > 0, 'veil done=0 keeps easing even when AD converged');
+
+  // After hold window (now=297), adRbWanted issues readback; veil signals done=255, a=255 -> stops immediately!
+  now = 297;
+  pboData[128 + 2] = 255; pboData[128 + 3] = 255;
+  fenceSignaled = false;
+  rafs.shift()();
+  assert.ok(fencesCreated >= 2, 'adRbWanted issued readback after hold window');
+  fenceSignaled = true;
+  now = 313;
+  gl.reset();
+  rafs.shift()();
+  assert.equal(gl.stats.draws, 0, 'converged AD + veil done=1 stops adRaf immediately with zero draws');
+  assert.equal(rafs.length, 0, 'no further adRaf scheduled once both AD and veil converged');
 });
