@@ -6191,6 +6191,28 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
 }
 
 ///|
+/// Edge inset for absolute positioning (`View::over_edges`): points (`Pt`) or a share of the containing box (`Share`,
+/// nominal range `0.0..=1.0`, matching `View::width_share` / `View::height_share`). Non-finite values (`NaN`, `±Inf`)
+/// fall back to `Auto`.
+
+#derive(Eq)
+pub enum Edge {
+  Pt(Double)
+  Share(Double)
+}
+
+fn edge_to_dim(e : Option[Edge]) -> flex::Dim {
+  match e {
+    Some(Edge::Pt(p)) => if p.is_finite() { .Pt(p) } else { .Auto }
+    Some(Edge::Share(s)) => {
+      let pct = s * 100.0
+      if pct.is_finite() { .Pct(pct) } else { .Auto }
+    }
+    Option::None => .Auto
+  }
+}
+
+///|
 /// Position over its parent at live `edges` `(left, top, right, bottom)` insets (`None` = auto).
 /// Laid over what holds it where `edges` says as it changes (View::over's `edges`, bound: a bead of an abacus where its
 /// rod's figure sets it): so far in from its left, top, right and foot, each said none of left to its size and the
@@ -6202,30 +6224,49 @@ pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Doub
 }
 
 ///|
+/// Position over its parent at live `edges` `(left, top, right, bottom)` insets (`None` = auto), where each edge is
+/// either points (`Edge::Pt`) or a `0.0..=1.0` share of the containing box (`Edge::Share`). Reuses the `.Over` binding
+/// slot and layout invalidation path of `View::over_at`.
+
+pub fn View::over_edges(self : View, into edges : Live[(Option[Edge], Option[Edge], Option[Edge], Option[Edge])], loc~ : String = "") -> View {
+  self.bind(loc=loc, .Over, edges, .Layout, fn(e) { self.apply_over_edges(e) })
+  self
+}
+
+fn View::apply_over_dims(self : View, l : flex::Dim, t : flex::Dim, r : flex::Dim, b : flex::Dim) -> Unit {
+  let f = self.tree.nodes[self.at].flex
+  f.set_style_position(.Absolute)
+  if !self.tree.flow_held_whole {
+    self.tree.flow_held_moved(self.at)
+  }
+  // invalidate comes_end_flow cache on position change
+  self.tree.comes_invalidate()
+  f.set_style_inset_left(l)
+  f.set_style_inset_top(t)
+  f.set_style_inset_right(r)
+  f.set_style_inset_bottom(b)
+  self.tree.soft_min_applied(self.at)
+  self.tree.structure_over_held_moved(self.at)
+}
+
+///|
 /// Laid over what holds it at `e` (left, top, right, bottom) in from its edges (View::over_at's).
 fn View::apply_over_at(self : View, e : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
-  {
-    let f = self.tree.nodes[self.at].flex
-    let at = fn(d : Option[Double]) -> flex::Dim {
-      match d {
-        Some(p) => .Pt(p)
-        Option::None => .Auto
-      }
+  let at = fn(d : Option[Double]) -> flex::Dim {
+    match d {
+      Some(p) => .Pt(p)
+      Option::None => .Auto
     }
-    f.set_style_position(.Absolute)
-    if !self.tree.flow_held_whole {
-      self.tree.flow_held_moved(self.at)
-    }
-    // invalidate comes_end_flow cache on position change
-    self.tree.comes_invalidate()
-    let (l, t, r, b) = e
-    f.set_style_inset_left(at(l))
-    f.set_style_inset_top(at(t))
-    f.set_style_inset_right(at(r))
-    f.set_style_inset_bottom(at(b))
-    self.tree.soft_min_applied(self.at)
-    self.tree.structure_over_held_moved(self.at)
   }
+  let (l, t, r, b) = e
+  self.apply_over_dims(at(l), at(t), at(r), at(b))
+}
+
+///|
+/// Laid over what holds it at `e` (left, top, right, bottom) in points or shares (View::over_edges's).
+fn View::apply_over_edges(self : View, e : (Option[Edge], Option[Edge], Option[Edge], Option[Edge])) -> Unit {
+  let (l, t, r, b) = e
+  self.apply_over_dims(edge_to_dim(l), edge_to_dim(t), edge_to_dim(r), edge_to_dim(b))
 }
 
 fn View::apply_clips(self : View, on : Bool, down : Bool) -> Unit {
@@ -11322,6 +11363,30 @@ pub fn View::on_drag(self : View, f : (Drag) -> Unit, fingers? : Int, whole? : B
   self.tree.inputs_own_said(self.at)
   self.tree.hits_bump()
   self
+}
+
+fn scrub_clamp01(v : Double) -> Double {
+  if v <= 0.0 {
+    0.0
+  } else if v >= 1.0 {
+    1.0
+  } else if v == v {
+    v
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Pointer-captured normalized drag (`fx`, `fy` clamped to `0.0..=1.0` relative to this node's layout width/height,
+/// returning `0.0` when width or height is `<= 0.0` or non-finite). Thin wrapper over `View::on_drag(..., captures=true)`
+/// with zero extra node storage.
+pub fn View::on_scrub(self : View, f : (Double, Double, DragIs) -> Unit) -> View {
+  self.on_drag(fn(d : Drag) {
+    let fx = if d.w > 0.0 { scrub_clamp01(d.x / d.w) } else { 0.0 }
+    let fy = if d.h > 0.0 { scrub_clamp01(d.y / d.h) } else { 0.0 }
+    f(fx, fy, d.kind)
+  }, captures=true)
 }
 
 ///|

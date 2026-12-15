@@ -36,7 +36,7 @@ struct Fling {
 /// Brought on by the hand held past its edge (Scroll::edge_toward): from `x0` at `t0`, `v` points a ms, steady, as far
 /// as `bound` (how far it could go, or its top, as last laid out); at `end_t` there, after which `parked` (at `x0`,
 /// still said: what holds it laid out further, on again from there then).
-struct Edge {
+struct ScrollEdge {
   x0 : Double
   v : Double
   t0 : Double
@@ -77,7 +77,7 @@ pub struct Scroll {
   priv mut host : Option[View]
   priv mount_gen : signals::Signal[Int]
   priv across : Bool
-  priv edge : signals::Signal[Option[Edge]]
+  priv edge : signals::Signal[Option[ScrollEdge]]
   priv tuck_at : signals::Signal[Option[Double]]
   priv mut tuck_owed : Bool
   priv tuck_room : signals::Signal[Double]
@@ -1102,7 +1102,7 @@ pub fn Scroll::edge_toward(self : Scroll, speed : Double) -> Unit {
     }
     // (from where it is, as far as it can go that way now: worked out, its end said, by edge_due)
     let bound = if speed > 0.0 { s.most() } else { s.top_now() }
-    s.edge.set(Some(Edge::{ x0: x0, v: speed, t0: t, bound: bound, end_t: t, parked: false }))
+    s.edge.set(Some(ScrollEdge::{ x0: x0, v: speed, t0: t, bound: bound, end_t: t, parked: false }))
     s.edge_due(v, t)
   })
 }
@@ -1128,7 +1128,7 @@ pub fn Scroll::shown_peers(self : Scroll) -> Array[(View, Scroll)] {
 
 ///|
 /// Where the hand past its edge has it at `t`, as far as its bound (as it was laid out as it was said).
-fn Edge::at(self : Edge, t : Double) -> Double {
+fn ScrollEdge::at(self : ScrollEdge, t : Double) -> Double {
   if self.parked {
     return self.x0
   }
@@ -1155,19 +1155,19 @@ fn Scroll::edge_due(self : Scroll, v : View, t : Double) -> Unit {
 ///|
 /// The hand past its edge (`e`, as it was) said on from `x0` at `t` as far as `bound`: its end then said on the
 /// timeline, told what hosts the tree (Tree::on_glides), parked there; there already, parked now.
-fn Scroll::edge_planned(self : Scroll, v : View, e : Edge, x0 : Double, t : Double, bound : Double) -> Unit {
+fn Scroll::edge_planned(self : Scroll, v : View, e : ScrollEdge, x0 : Double, t : Double, bound : Double) -> Unit {
   (self.settle_off.v)()
   self.settle_off.v = fn() { }
   let end_t = t + dmax(0.0, (bound - x0) / e.v).ceil()
   if end_t <= t {
     // (at its end: nothing moving, nothing reading the time; told so as it is there no more since now)
-    self.edge.set(Some(Edge::{ ..e, x0: bound, t0: t, bound, end_t: t, parked: true }))
+    self.edge.set(Some(ScrollEdge::{ ..e, x0: bound, t0: t, bound, end_t: t, parked: true }))
     if !e.parked {
       self.scrolled_at(t)
     }
     return
   }
-  self.edge.set(Some(Edge::{ x0: x0, v: e.v, t0: t, bound: bound, end_t: end_t, parked: false }))
+  self.edge.set(Some(ScrollEdge::{ x0: x0, v: e.v, t0: t, bound: bound, end_t: end_t, parked: false }))
   self.scrolled_at(t)
   // (what hosts the tree told it goes on by itself, till when as it is asked: Tree::on_glides)
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
@@ -1176,7 +1176,7 @@ fn Scroll::edge_planned(self : Scroll, v : View, e : Edge, x0 : Double, t : Doub
     self.settle_off.v = fn() { }
     self.scrolled_at(end_t)
     match self.edge.untracked() {
-      Some(g) => self.edge.set(Some(Edge::{ ..g, x0: g.bound, t0: end_t, end_t, parked: true }))
+      Some(g) => self.edge.set(Some(ScrollEdge::{ ..g, x0: g.bound, t0: end_t, end_t, parked: true }))
       Option::None => ()
     }
   })

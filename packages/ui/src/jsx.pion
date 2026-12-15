@@ -3,6 +3,7 @@
 // Follows the zero-magic P31-C protocol: `in={root}` -> first positional `parent : view::View`,
 // child tags forward `__jsx_p_N`, children blocks pass `children=fn(__jsx_p_N) { ... }`.
 
+import "paint"
 import "text"
 import "view"
 
@@ -14,6 +15,9 @@ import "view"
 /// (View::fills_across), `lined_up` (View::lined_up), `order` (View::order), `margin_auto` (View::margin_auto), each
 /// with its `*_by`. `fills_across` and `lined_up` both say how it stands across what holds it (one binding, as their
 /// builders share): given both, `lined_up` is set after and says it.
+/// Precedence for shared slots: `over_edges_by` > `over_edges` > `left`/`top`/`right`/`bottom` > `over`/`x`/`y`;
+/// `width_share_by` > `width_share` > `width_by` > `width`; `height_share_by` > `height_share` > `height_by` > `height`;
+/// `on_scrub` > `on_drag`.
 pub fn Box(
   parent : view::View,
   row~ : Bool = false,
@@ -27,8 +31,14 @@ pub fn Box(
   line_gap~ : Double = 0.0,
   width? : Double,
   width_by? : () -> Option[Double],
+  width_share? : Double,
+  width_share_by? : () -> Double,
   height? : Double,
   height_by? : () -> Option[Double],
+  height_share? : Double,
+  height_share_by? : () -> Double,
+  aspect? : Double,
+  aspect_by? : () -> Double,
   min_width? : Double,
   min_height? : Double,
   max_width? : Double,
@@ -58,8 +68,20 @@ pub fn Box(
   over~ : Bool = false,
   x? : Double,
   y? : Double,
+  left? : view::Edge,
+  top? : view::Edge,
+  right? : view::Edge,
+  bottom? : view::Edge,
+  into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
+  over_edges_by? : () -> (Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge]),
+  into offset? : view::Live[(Double, Double)],
+  offset_by? : () -> (Double, Double),
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
+  into gradient? : view::Live[Option[paint::LinearGradient]],
+  gradient_by? : () -> Option[paint::LinearGradient],
+  into shapes? : view::Live[Array[paint::Shape]],
+  shapes_by? : () -> Array[paint::Shape],
   radius? : Double,
   circular_corners? : Bool,
   border_color? : Int64,
@@ -77,6 +99,9 @@ pub fn Box(
   as_ground~ : Bool = false,
   system_tip? : String,
   on_press? : () -> Unit,
+  on_drag? : (view::Drag) -> Unit,
+  drag_captures~ : Bool = false,
+  on_scrub? : (Double, Double, view::DragIs) -> Unit,
   ref_view? : (view::View) -> Unit,
   children? : (view::View) -> Unit,
   loc~ : String = "",
@@ -106,27 +131,47 @@ pub fn Box(
     if wrap {
       let _ = v.wraps(view::Live::Is(Some(line_gap)), loc=loc)
     }
-    match width_by {
-      Some(f) => {
-        let _ = v.width(view::Live::By(f), loc=loc)
-      }
+    match width_share_by {
+      Some(f) => v.width_share(view::Live::By(f), loc=loc) |> ignore
       None =>
-      match width {
-        Some(w) => {
-          let _ = v.width(view::Live::Is(Some(w)), loc=loc)
+      match width_share {
+        Some(s) => v.width_share(s, loc=loc) |> ignore
+        None =>
+        match width_by {
+          Some(f) => {
+            let _ = v.width(view::Live::By(f), loc=loc)
+          }
+          None =>
+          match width {
+            Some(w) => v.width(Some(w), loc=loc) |> ignore
+            None => ()
+          }
         }
-        None => ()
       }
     }
-    match height_by {
-      Some(f) => {
-        let _ = v.height(view::Live::By(f), loc=loc)
-      }
+    match height_share_by {
+      Some(f) => v.height_share(view::Live::By(f), loc=loc) |> ignore
       None =>
-      match height {
-        Some(h) => {
-          let _ = v.height(view::Live::Is(Some(h)), loc=loc)
+      match height_share {
+        Some(s) => v.height_share(s, loc=loc) |> ignore
+        None =>
+        match height_by {
+          Some(f) => {
+            let _ = v.height(view::Live::By(f), loc=loc)
+          }
+          None =>
+          match height {
+            Some(h) => v.height(Some(h), loc=loc) |> ignore
+            None => ()
+          }
         }
+      }
+    }
+    match aspect_by {
+      Some(f) => v.aspect(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match aspect {
+        Some(a) => v.aspect(a, loc=loc) |> ignore
         None => ()
       }
     }
@@ -242,11 +287,29 @@ pub fn Box(
       }
       None => ()
     }
-    if over || x.is_some() || y.is_some() {
-      if x.is_some() || y.is_some() {
-        let _ = v.over(view::Live::Is(true), edges=(x, y, None, None), loc=loc)
-      } else {
-        let _ = v.over(view::Live::Is(true), loc=loc)
+    match over_edges_by {
+      Some(f) => v.over_edges(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match over_edges {
+        Some(e) => v.over_edges(e, loc=loc) |> ignore
+        None =>
+        if left.is_some() || top.is_some() || right.is_some() || bottom.is_some() {
+          v.over_edges((left, top, right, bottom), loc=loc) |> ignore
+        } else if over || x.is_some() || y.is_some() {
+          if x.is_some() || y.is_some() {
+            v.over(true, edges=(x, y, None, None), loc=loc) |> ignore
+          } else {
+            v.over(true, loc=loc) |> ignore
+          }
+        }
+      }
+    }
+    match offset_by {
+      Some(f) => v.offset(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match offset {
+        Some(d) => v.offset(d, loc=loc) |> ignore
+        None => ()
       }
     }
     match bg_by {
@@ -258,6 +321,22 @@ pub fn Box(
         Some(c) => {
           let _ = v.ground(c, loc=loc)
         }
+        None => ()
+      }
+    }
+    match gradient_by {
+      Some(f) => v.gradient(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match gradient {
+        Some(g) => v.gradient(g, loc=loc) |> ignore
+        None => ()
+      }
+    }
+    match shapes_by {
+      Some(f) => v.shapes(view::Live::By(f), loc=loc) |> ignore
+      None =>
+      match shapes {
+        Some(s) => v.shapes(s, loc=loc) |> ignore
         None => ()
       }
     }
@@ -361,6 +440,14 @@ pub fn Box(
       }
       None => ()
     }
+    match on_scrub {
+      Some(f) => v.on_scrub(f) |> ignore
+      None =>
+      match on_drag {
+        Some(f) => v.on_drag(f, captures=drag_captures) |> ignore
+        None => ()
+      }
+    }
     match ref_view {
       Some(f) => f(v)
       None => ()
@@ -386,8 +473,14 @@ pub fn Row(
   line_gap~ : Double = 0.0,
   width? : Double,
   width_by? : () -> Option[Double],
+  width_share? : Double,
+  width_share_by? : () -> Double,
   height? : Double,
   height_by? : () -> Option[Double],
+  height_share? : Double,
+  height_share_by? : () -> Double,
+  aspect? : Double,
+  aspect_by? : () -> Double,
   min_width? : Double,
   min_height? : Double,
   max_width? : Double,
@@ -417,8 +510,20 @@ pub fn Row(
   over~ : Bool = false,
   x? : Double,
   y? : Double,
+  left? : view::Edge,
+  top? : view::Edge,
+  right? : view::Edge,
+  bottom? : view::Edge,
+  into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
+  over_edges_by? : () -> (Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge]),
+  into offset? : view::Live[(Double, Double)],
+  offset_by? : () -> (Double, Double),
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
+  into gradient? : view::Live[Option[paint::LinearGradient]],
+  gradient_by? : () -> Option[paint::LinearGradient],
+  into shapes? : view::Live[Array[paint::Shape]],
+  shapes_by? : () -> Array[paint::Shape],
   radius? : Double,
   circular_corners? : Bool,
   border_color? : Int64,
@@ -436,6 +541,9 @@ pub fn Row(
   as_ground~ : Bool = false,
   system_tip? : String,
   on_press? : () -> Unit,
+  on_drag? : (view::Drag) -> Unit,
+  drag_captures~ : Bool = false,
+  on_scrub? : (Double, Double, view::DragIs) -> Unit,
   ref_view? : (view::View) -> Unit,
   children? : (view::View) -> Unit,
   loc~ : String = "",
@@ -453,8 +561,14 @@ pub fn Row(
     line_gap=line_gap,
     width?=width,
     width_by?=width_by,
+    width_share?=width_share,
+    width_share_by?=width_share_by,
     height?=height,
     height_by?=height_by,
+    height_share?=height_share,
+    height_share_by?=height_share_by,
+    aspect?=aspect,
+    aspect_by?=aspect_by,
     min_width?=min_width,
     min_height?=min_height,
     max_width?=max_width,
@@ -484,8 +598,20 @@ pub fn Row(
     over=over,
     x?=x,
     y?=y,
+    left?=left,
+    top?=top,
+    right?=right,
+    bottom?=bottom,
+    over_edges?=over_edges,
+    over_edges_by?=over_edges_by,
+    offset?=offset,
+    offset_by?=offset_by,
     bg?=bg,
     bg_by?=bg_by,
+    gradient?=gradient,
+    gradient_by?=gradient_by,
+    shapes?=shapes,
+    shapes_by?=shapes_by,
     radius?=radius,
     circular_corners?=circular_corners,
     border_color?=border_color,
@@ -503,6 +629,9 @@ pub fn Row(
     as_ground=as_ground,
     system_tip?=system_tip,
     on_press?=on_press,
+    on_drag?=on_drag,
+    drag_captures=drag_captures,
+    on_scrub?=on_scrub,
     ref_view?=ref_view,
     children?=children,
     loc=loc,
@@ -523,8 +652,14 @@ pub fn Col(
   line_gap~ : Double = 0.0,
   width? : Double,
   width_by? : () -> Option[Double],
+  width_share? : Double,
+  width_share_by? : () -> Double,
   height? : Double,
   height_by? : () -> Option[Double],
+  height_share? : Double,
+  height_share_by? : () -> Double,
+  aspect? : Double,
+  aspect_by? : () -> Double,
   min_width? : Double,
   min_height? : Double,
   max_width? : Double,
@@ -554,8 +689,20 @@ pub fn Col(
   over~ : Bool = false,
   x? : Double,
   y? : Double,
+  left? : view::Edge,
+  top? : view::Edge,
+  right? : view::Edge,
+  bottom? : view::Edge,
+  into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
+  over_edges_by? : () -> (Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge]),
+  into offset? : view::Live[(Double, Double)],
+  offset_by? : () -> (Double, Double),
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
+  into gradient? : view::Live[Option[paint::LinearGradient]],
+  gradient_by? : () -> Option[paint::LinearGradient],
+  into shapes? : view::Live[Array[paint::Shape]],
+  shapes_by? : () -> Array[paint::Shape],
   radius? : Double,
   circular_corners? : Bool,
   border_color? : Int64,
@@ -573,6 +720,9 @@ pub fn Col(
   as_ground~ : Bool = false,
   system_tip? : String,
   on_press? : () -> Unit,
+  on_drag? : (view::Drag) -> Unit,
+  drag_captures~ : Bool = false,
+  on_scrub? : (Double, Double, view::DragIs) -> Unit,
   ref_view? : (view::View) -> Unit,
   children? : (view::View) -> Unit,
   loc~ : String = "",
@@ -590,8 +740,14 @@ pub fn Col(
     line_gap=line_gap,
     width?=width,
     width_by?=width_by,
+    width_share?=width_share,
+    width_share_by?=width_share_by,
     height?=height,
     height_by?=height_by,
+    height_share?=height_share,
+    height_share_by?=height_share_by,
+    aspect?=aspect,
+    aspect_by?=aspect_by,
     min_width?=min_width,
     min_height?=min_height,
     max_width?=max_width,
@@ -621,8 +777,20 @@ pub fn Col(
     over=over,
     x?=x,
     y?=y,
+    left?=left,
+    top?=top,
+    right?=right,
+    bottom?=bottom,
+    over_edges?=over_edges,
+    over_edges_by?=over_edges_by,
+    offset?=offset,
+    offset_by?=offset_by,
     bg?=bg,
     bg_by?=bg_by,
+    gradient?=gradient,
+    gradient_by?=gradient_by,
+    shapes?=shapes,
+    shapes_by?=shapes_by,
     radius?=radius,
     circular_corners?=circular_corners,
     border_color?=border_color,
@@ -640,6 +808,9 @@ pub fn Col(
     as_ground=as_ground,
     system_tip?=system_tip,
     on_press?=on_press,
+    on_drag?=on_drag,
+    drag_captures=drag_captures,
+    on_scrub?=on_scrub,
     ref_view?=ref_view,
     children?=children,
     loc=loc,

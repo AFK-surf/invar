@@ -1,6 +1,7 @@
 // Real Pion-JSX + Leading-Dot `.Enum` regression tests for all 9 packages/ui JSX components:
 // Box, Row, Col, Spacer, Text, Show, Scroll, Image, Grid.
 
+import "paint"
 import "signals"
 import "view"
 
@@ -1311,4 +1312,374 @@ test "jsx: Grid first-draw layout in centered Col, fills_across=false, max_cols,
   debug_assert((nf0.x - 60.0).abs() < 0.01 && (nf0.w - 84.0).abs() < 0.01, "fills_across=false with width=180 centers at x=60, col_w=84")
   debug_assert((nf1.x - nf0.x - 96.0).abs() < 0.01, "fills_across=false sized grid horizontal step == 96")
   t.dispose()
+}
+
+test "jsx: Edge Share/Pt resize invariance, over_edges_by reactivity, and over x/y compat" {
+  let dyn_left = signals::signal(0.25)
+  let share_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let dyn_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let legacy_v : signals::Ref[Option[view::View]] = ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Box in={root} fill>
+      <Box
+        left={.Share(0.5)}
+        top={.Share(0.25)}
+        width={80.0}
+        height={40.0}
+        ref_view={fn(v : view::View) { share_v.v = Some(v) }}
+      />
+      <Row
+        over_edges_by=>{(Some(.Share(dyn_left.get())), Some(.Pt(12.0)), None, None)}
+        width={60.0}
+        height={24.0}
+        ref_view={fn(v : view::View) { dyn_v.v = Some(v) }}
+      />
+      <Col
+        over
+        x={18.0}
+        y={22.0}
+        width={40.0}
+        height={20.0}
+        ref_view={fn(v : view::View) { legacy_v.v = Some(v) }}
+      />
+    </Box>
+  }, w=1440.0, h=900.0, scale=1.0)
+
+  guard share_v.v is Some(sv) && dyn_v.v is Some(dv) && legacy_v.v is Some(lv) else {
+    debug_assert(false, "missing refs")
+    t.dispose()
+    return
+  }
+
+  let (sx0, sy0, sw0, sh0) = sv.rect()
+  debug_assert((sx0 - 720.0).abs() < 0.01 && (sy0 - 225.0).abs() < 0.01, "1440x900 Share(0.5, 0.25) -> (720, 225)")
+  debug_assert((sw0 - 80.0).abs() < 0.01 && (sh0 - 40.0).abs() < 0.01, "size preserved")
+  let (dx0, dy0, _, _) = dv.rect()
+  debug_assert((dx0 - 360.0).abs() < 0.01 && (dy0 - 12.0).abs() < 0.01, "over_edges_by initial")
+  let (lx0, ly0, _, _) = lv.rect()
+  debug_assert((lx0 - 18.0).abs() < 0.01 && (ly0 - 22.0).abs() < 0.01, "legacy over x/y preserved")
+
+  t.resize(800.0, 400.0)
+  let (sx1, sy1, _, _) = sv.rect()
+  debug_assert((sx1 - 400.0).abs() < 0.01 && (sy1 - 100.0).abs() < 0.01, "800x400 Share(0.5, 0.25) -> (400, 100)")
+
+  dyn_left.set(0.75)
+  t.fake.wants = true
+  t.draw()
+  let (dx1, dy1, _, _) = dv.rect()
+  debug_assert((dx1 - 600.0).abs() < 0.01 && (dy1 - 12.0).abs() < 0.01, "over_edges_by updated to (600, 12)")
+
+  let (lx1, ly1, _, _) = lv.rect()
+  debug_assert((lx1 - 18.0).abs() < 0.01 && (ly1 - 22.0).abs() < 0.01, "legacy over x/y unchanged after resize")
+  t.dispose()
+}
+
+test "jsx: wipe clip mask with over_edges + width_share_by keeps full-width inner canvas unsquashed" {
+  let split = signals::signal(0.25)
+  let mask_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let canvas_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Box in={root} width={400.0} height={200.0}>
+      <Box
+        over
+        clip
+        left={.Pt(0.0)}
+        top={.Pt(0.0)}
+        width_share_by=>{split.get()}
+        height_share={1.0}
+        ref_view={fn(v : view::View) { mask_id.v = Some(v.id()) }}
+      >
+        <Box
+          width={400.0}
+          height={200.0}
+          rigid
+          bg={0x3B82F6FFL}
+          ref_view={fn(v : view::View) { canvas_id.v = Some(v.id()) }}
+        />
+      </Box>
+    </Box>
+  }, w=400.0, h=200.0, scale=1.0)
+
+  guard view_tree() is Some(tr) && mask_id.v is Some(mid) && canvas_id.v is Some(cid) else {
+    debug_assert(false, "missing wipe refs")
+    t.dispose()
+    return
+  }
+
+  let check_clip = fn(want_w : Double, label : String) {
+    guard tr.drawn_of(mid) is Some(md) && tr.drawn_of(cid) is Some(cd) else {
+      debug_assert(false, label + ": mask/canvas should be drawn")
+      return
+    }
+    debug_assert((md.w - want_w).abs() < 0.01 && (md.h - 200.0).abs() < 0.01, label + ": mask width matches split")
+    debug_assert((cd.w - 400.0).abs() < 0.01 && (cd.h - 200.0).abs() < 0.01, label + ": inner canvas stays 400x200 unsquashed")
+    let mut found = false
+    for item in t.drawn_cut() {
+      let (_, ix, iy, iw, ih, clip_rect) = item
+      let (cx0, cy0, cx1, cy1) = clip_rect
+      if (ix - 0.0).abs() < 0.01 && (iy - 0.0).abs() < 0.01 && (iw - 400.0).abs() < 0.01 && (ih - 200.0).abs() < 0.01 {
+        debug_assert((cx0 - 0.0).abs() < 0.01 && (cy0 - 0.0).abs() < 0.01, label + ": clip origin (0, 0)")
+        debug_assert((cx1 - want_w).abs() < 0.01 && (cy1 - 200.0).abs() < 0.01, label + ": clip x1 matches split")
+        found = true
+      }
+    }
+    debug_assert(found, label + ": found clipped 400x200 canvas instance in drawn_cut")
+  }
+
+  check_clip(100.0, "split=0.25")
+  split.set(0.75)
+  t.fake.wants = true
+  t.draw()
+  check_clip(300.0, "split=0.75")
+  t.dispose()
+}
+
+test "jsx: on_scrub pointer capture clamps outside bounds and handles zero-size safely" {
+  let events : Array[(Double, Double, view::DragIs)] = []
+  let zero_events : Array[(Double, Double, view::DragIs)] = []
+  let zero_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Box in={root} fill>
+      <Box
+        left={.Pt(100.0)}
+        top={.Pt(50.0)}
+        width={200.0}
+        height={100.0}
+        bg={0x223344FFL}
+        on_scrub={fn(fx : Double, fy : Double, kind : view::DragIs) {
+          events.push((fx, fy, kind))
+        }}
+      />
+      <Box
+        left={.Pt(0.0)}
+        top={.Pt(0.0)}
+        width={0.0}
+        height={0.0}
+        on_scrub={fn(fx : Double, fy : Double, kind : view::DragIs) {
+          zero_events.push((fx, fy, kind))
+        }}
+        ref_view={fn(v : view::View) { zero_id.v = Some(v.id()) }}
+      />
+    </Box>
+  }, w=500.0, h=300.0, scale=1.0)
+
+  // Press at center (200, 100) -> (0.5, 0.5), drag outside left (<100) and right (>300), release
+  finger(0, 200.0, 100.0)
+  t.frame(ms=16.0)
+  finger(1, 20.0, 10.0)
+  t.frame(ms=16.0)
+  finger(1, 420.0, 260.0)
+  t.frame(ms=16.0)
+  finger(2, 300.0, 100.0)
+  t.draw()
+
+  debug_assert(events.length() == 4, "on_scrub received Down, 2 Moved outside, Up")
+  debug_assert((events[0].0 - 0.5).abs() < 0.001 && (events[0].1 - 0.5).abs() < 0.001 && events[0].2 == .Down, "Down at (0.5, 0.5)")
+  debug_assert(events[1].0 == 0.0 && events[1].1 == 0.0 && events[1].2 == .Moved, "clamped to (0.0, 0.0) outside left/top")
+  debug_assert(events[2].0 == 1.0 && events[2].1 == 1.0 && events[2].2 == .Moved, "clamped to (1.0, 1.0) outside right/bottom")
+  debug_assert((events[3].0 - 1.0).abs() < 0.001 && (events[3].1 - 0.5).abs() < 0.001 && events[3].2 == .Up, "Up at (1.0, 0.5)")
+
+  guard view_tree() is Some(tr) && zero_id.v is Some(zid) else {
+    debug_assert(false, "missing zero_id")
+    t.dispose()
+    return
+  }
+  tr.drag_at(zid, .Down, 0.0, 0.0, 100.0) |> ignore
+  tr.drag_at(zid, .Up, 10.0, 10.0, 116.0) |> ignore
+  debug_assert(zero_events.length() == 2, "zero-size node received scrub events")
+  for ev in zero_events {
+    debug_assert(ev.0 == 0.0 && ev.1 == 0.0 && ev.0 == ev.0 && ev.1 == ev.1, "zero-size node produces finite 0.0")
+  }
+  t.dispose()
+}
+
+test "jsx: default Box zero overhead + gradient, shapes, offset_by, aspect, shares, on_drag" {
+  let plain_owns = ref_new(-1)
+  let base_owns = ref_new(-1)
+  let off_x = signals::signal(10.0)
+  let w_share = signals::signal(0.5)
+  let h_share = signals::signal(0.25)
+  let drag_hits = ref_new(0)
+  let offset_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let aspect_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let share_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let grad_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let shape_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+
+  let grad = paint::linear_gradient(from=0xFF0000FFL, to=0x0000FFFFL)
+  let sq = paint::shape_of([([0.0, 0.0, 16.0, 0.0, 16.0, 16.0, 0.0, 16.0], true)], fill=0x00FF00FFL)
+
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { base_owns.v = v.owned_count() }) |> ignore
+    <Box in={root} ref_view={fn(v : view::View) { plain_owns.v = v.owned_count() }} />
+    <Box in={root} width={400.0} height={200.0}>
+      <Box
+        width_share_by=>{w_share.get()}
+        height_share_by=>{h_share.get()}
+        ref_view={fn(v : view::View) { share_v.v = Some(v) }}
+      />
+      <Box
+        width={100.0}
+        aspect={2.0}
+        ref_view={fn(v : view::View) { aspect_v.v = Some(v) }}
+      />
+      <Box
+        width={40.0}
+        height={20.0}
+        offset_by=>{(off_x.get(), 5.0)}
+        ref_view={fn(v : view::View) { offset_v.v = Some(v) }}
+      />
+      <Box
+        width={30.0}
+        height={30.0}
+        gradient={Some(grad)}
+        ref_view={fn(v : view::View) { grad_id.v = Some(v.id()) }}
+      />
+      <Box
+        width={20.0}
+        height={20.0}
+        shapes={[sq]}
+        on_drag={fn(_d : view::Drag) { drag_hits.v = drag_hits.v + 1 }}
+        drag_captures
+        ref_view={fn(v : view::View) { shape_id.v = Some(v.id()) }}
+      />
+    </Box>
+  }, w=400.0, h=400.0, scale=1.0)
+
+  debug_assert(plain_owns.v == base_owns.v, "default <Box /> adds zero owned_count bindings")
+
+  guard view_tree() is Some(tr) && share_v.v is Some(sv) && aspect_v.v is Some(av) && offset_v.v is Some(ov) && grad_id.v is Some(gid) && shape_id.v is Some(sid) else {
+    debug_assert(false, "missing test refs")
+    t.dispose()
+    return
+  }
+
+  let (_, _, sw, sh) = sv.rect()
+  debug_assert((sw - 200.0).abs() < 0.01 && (sh - 50.0).abs() < 0.01, "width_share_by=0.5, height_share_by=0.25 -> 200x50")
+  let (_, _, aw, ah) = av.rect()
+  debug_assert((aw - 100.0).abs() < 0.01 && (ah - 50.0).abs() < 0.01, "aspect=2.0 with width=100 -> height=50")
+  let (ox0, _, _, _) = ov.rect()
+  debug_assert((ox0 - 10.0).abs() < 0.01, "offset_by initial x=10")
+  debug_assert(tr.gradient_of(gid) == Some(grad), "gradient_of matches static gradient")
+  match tr.drawn_of(sid) {
+    Some(d) => debug_assert(d.shapes == [sq], "Drawn.shapes matches static shapes")
+    None => debug_assert(false, "shapes box should be drawn")
+  }
+
+  off_x.set(35.0)
+  w_share.set(0.25)
+  h_share.set(0.5)
+  t.fake.wants = true
+  t.draw()
+  let (ox1, _, _, _) = ov.rect()
+  debug_assert((ox1 - 35.0).abs() < 0.01, "offset_by updated x=35")
+  let (_, _, sw1, sh1) = sv.rect()
+  debug_assert((sw1 - 100.0).abs() < 0.01 && (sh1 - 100.0).abs() < 0.01, "shares updated to 100x100")
+
+  tr.drag_at(sid, .Down, 5.0, 5.0, 20.0) |> ignore
+  debug_assert(tr.pointed_of(.Dragged(gid)).is_none(), "drag_captures=true suppresses hover on sibling")
+  tr.drag_at(sid, .Up, 5.0, 5.0, 36.0) |> ignore
+  debug_assert(tr.pointed_of(.Dragged(gid)) == Some(gid), "release restores sibling hover")
+  debug_assert(drag_hits.v == 2, "on_drag forwarded with drag_captures")
+  t.dispose()
+}
+
+test "jsx: default Box/Row/Col zero bindings and sources_of parity" {
+  let native = view::Tree::new(fn(root : view::View) {
+    for _ in 0..<8 {
+      root.box(fn(v : view::View) { debug_assert(v.owned_count() == 0, "native owned_count == 0") }) |> ignore
+    }
+  })
+  let plain = view::Tree::new(fn(root : view::View) {
+    for _ in 0..<8 {
+      <Box in={root} ref_view={fn(v : view::View) { debug_assert(v.owned_count() == 0, "Box owned_count == 0") }} />
+    }
+  })
+  debug_assert(
+    native.bindings_held() == plain.bindings_held() && plain.bindings_held() == 0,
+    "default <Box /> holds zero bindings",
+  )
+  native.dispose()
+  plain.dispose()
+
+  let ns : Array[view::View] = []
+  let tr = view::Tree::new(fn(root : view::View) {
+    <Box in={root} ref_view={fn(v : view::View) { ns.push(v) }} />
+    <Row in={root} ref_view={fn(v : view::View) { ns.push(v) }} />
+    <Col in={root} ref_view={fn(v : view::View) { ns.push(v) }} />
+  }, sources=true)
+  debug_assert(tr.sources_of(ns[0].id())[0].said.length() == 0, "default Box sets zero props")
+  debug_assert(tr.sources_of(ns[1].id())[0].said.length() == 1, "default Row sets only row=true")
+  debug_assert(tr.sources_of(ns[2].id())[0].said.length() == 0, "default Col sets zero props")
+  tr.dispose()
+}
+
+test "jsx: width_share/height_share mutually exclusive with width_by/height_by (zero dead closure evals)" {
+  let w_sig = signals::signal(55.0)
+  let h_sig = signals::signal(44.0)
+  let share_sig = signals::signal(0.5)
+  let w_evals = ref_new(0)
+  let h_evals = ref_new(0)
+  let target : signals::Ref[Option[view::View]] = ref_new(None)
+
+  let tr = view::Tree::new(fn(root : view::View) {
+    <Row
+      in={root}
+      left={.Pt(0.0)}
+      width={13.0}
+      width_by=>{
+        w_evals.v = w_evals.v + 1
+        Some(w_sig.get())
+      }
+      width_share={0.25}
+      height={17.0}
+      height_by=>{
+        h_evals.v = h_evals.v + 1
+        Some(h_sig.get())
+      }
+      height_share={0.9}
+      height_share_by=>{share_sig.get()}
+      ref_view={fn(v : view::View) { target.v = Some(v) }}
+    />
+  })
+  guard target.v is Some(b) else {
+    debug_assert(false, "missing target")
+    tr.dispose()
+    return
+  }
+  tr.frame(400.0, 200.0, now=0.0) |> ignore
+  debug_assert((b.rect().2 - 100.0).abs() < 0.01, "width_share wins over width_by/width")
+  debug_assert((b.rect().3 - 100.0).abs() < 0.01, "height_share_by wins over height_share/height_by/height")
+  debug_assert(w_evals.v == 0, "overridden width_by closure is never evaluated")
+  debug_assert(h_evals.v == 0, "overridden height_by closure is never evaluated")
+  debug_assert(tr.bindings_held() == 1, "only the active height_share_by binding is held")
+
+  w_sig.set(120.0)
+  h_sig.set(80.0)
+  share_sig.set(0.75)
+  tr.frame(400.0, 200.0, now=16.0) |> ignore
+  debug_assert((b.rect().2 - 100.0).abs() < 0.01, "width stays 100.0")
+  debug_assert((b.rect().3 - 150.0).abs() < 0.01, "height updates to 150.0")
+  debug_assert(w_evals.v == 0 && h_evals.v == 0, "overridden closures still never evaluated")
+  tr.dispose()
+}
+
+test "jsx: drag_captures false vs true on Row and Col" {
+  let ns : Array[view::View] = []
+  let tr = view::Tree::new(fn(root : view::View) {
+    <Row in={root} on_drag={fn(_d : view::Drag) { () }} drag_captures ref_view={fn(v : view::View) { ns.push(v) }} />
+    <Col in={root} on_drag={fn(_d : view::Drag) { () }} ref_view={fn(v : view::View) { ns.push(v) }} />
+  })
+  tr.frame(400.0, 200.0, now=0.0) |> ignore
+  for i in 0..<2 {
+    let id = ns[i].id()
+    let other = ns[1 - i].id()
+    tr.drag_at(id, .Down, 1.0, 2.0, 10.0 * i.to_double() + 1.0) |> ignore
+    debug_assert(tr.pointed_of(.Dragged(other)).is_none() == (i == 0), "drag_captures controls sibling hover suppression")
+    tr.drag_at(id, .Up, 1.0, 2.0, 10.0 * i.to_double() + 2.0) |> ignore
+  }
+  tr.dispose()
 }

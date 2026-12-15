@@ -1,0 +1,250 @@
+// Tests for `Edge`, `View::over_edges`, and `View::on_scrub`.
+
+fn oes_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("over_edges_scrub_test: " + msg)
+  }
+}
+
+test "view: over_edges Share/Pt follows resize, reactive updates, and preserves over_at" {
+  let dyn_x = signals::signal(0.25)
+  let dyn_y = signals::signal(20.0)
+  let share_view : signals::Ref[Option[View]] = signals::ref_new(None)
+  let dyn_view : signals::Ref[Option[View]] = signals::ref_new(None)
+  let legacy_view : signals::Ref[Option[View]] = signals::ref_new(None)
+
+  let tr = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(v : View) {
+      v
+      .over_edges((Some(Edge::Share(0.5)), Some(Edge::Share(0.25)), None, None))
+      .width(80.0)
+      .height(40.0)
+      |> ignore
+      share_view.v = Some(v)
+    })
+    |> ignore
+    root.box(fn(v : View) {
+      v
+      .over_edges(fn() { (Some(Edge::Share(dyn_x.get())), Some(Edge::Pt(dyn_y.get())), None, None) })
+      .width(60.0)
+      .height(30.0)
+      |> ignore
+      dyn_view.v = Some(v)
+    })
+    |> ignore
+    root.box(fn(v : View) {
+      v.over_at((Some(16.0), Some(24.0), None, None)).width(50.0).height(20.0) |> ignore
+      legacy_view.v = Some(v)
+    })
+    |> ignore
+  })
+
+  tr.frame(1440.0, 900.0, now=0.0) |> ignore
+  guard share_view.v is Some(sv) && dyn_view.v is Some(dv) && legacy_view.v is Some(lv) else {
+    oes_check(false, "missing views")
+    return
+  }
+
+  let (sx0, sy0, sw0, sh0) = sv.rect()
+  oes_check((sx0 - 720.0).abs() < 0.01 && (sy0 - 225.0).abs() < 0.01, "1440x900 Share(0.5, 0.25) -> (720, 225)")
+  oes_check((sw0 - 80.0).abs() < 0.01 && (sh0 - 40.0).abs() < 0.01, "share node keeps size 80x40")
+
+  let (dx0, dy0, _, _) = dv.rect()
+  oes_check((dx0 - 360.0).abs() < 0.01 && (dy0 - 20.0).abs() < 0.01, "1440x900 reactive Share(0.25), Pt(20)")
+
+  let (lx0, ly0, _, _) = lv.rect()
+  oes_check((lx0 - 16.0).abs() < 0.01 && (ly0 - 24.0).abs() < 0.01, "over_at preserved at (16, 24)")
+
+  // Resize container 1440x900 -> 800x400
+  tr.frame(800.0, 400.0, now=16.0) |> ignore
+  let (sx1, sy1, _, _) = sv.rect()
+  oes_check((sx1 - 400.0).abs() < 0.01 && (sy1 - 100.0).abs() < 0.01, "800x400 Share(0.5, 0.25) -> (400, 100)")
+
+  // Reactive update on over_edges
+  dyn_x.set(0.75)
+  dyn_y.set(50.0)
+  tr.frame(800.0, 400.0, now=32.0) |> ignore
+  let (dx1, dy1, _, _) = dv.rect()
+  oes_check((dx1 - 600.0).abs() < 0.01 && (dy1 - 50.0).abs() < 0.01, "reactive over_edges updated to (600, 50)")
+
+  let (lx1, ly1, _, _) = lv.rect()
+  oes_check((lx1 - 16.0).abs() < 0.01 && (ly1 - 24.0).abs() < 0.01, "over_at unaffected by resize")
+
+  tr.dispose()
+}
+
+test "view: on_scrub captures pointer, clamps 0..1 outside bounds, and handles zero-size safely" {
+  let events : Array[(Double, Double, DragIs)] = []
+  let zero_events : Array[(Double, Double, DragIs)] = []
+  let target_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let zero_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+
+  let tr = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(v : View) {
+      v
+      .over_edges((Some(Edge::Pt(100.0)), Some(Edge::Pt(50.0)), None, None))
+      .width(200.0)
+      .height(100.0)
+      .on_scrub(fn(fx : Double, fy : Double, kind : DragIs) {
+        events.push((fx, fy, kind))
+      })
+      |> ignore
+      target_id.v = Some(v.id())
+    })
+    |> ignore
+    root.box(fn(v : View) {
+      v
+      .over_edges((Some(Edge::Pt(0.0)), Some(Edge::Pt(0.0)), None, None))
+      .width(0.0)
+      .height(0.0)
+      .on_scrub(fn(fx : Double, fy : Double, kind : DragIs) {
+        zero_events.push((fx, fy, kind))
+      })
+      |> ignore
+      zero_id.v = Some(v.id())
+    })
+    |> ignore
+  })
+
+  tr.frame(500.0, 300.0, now=0.0) |> ignore
+  guard target_id.v is Some(tid) && zero_id.v is Some(zid) else {
+    oes_check(false, "missing target ids")
+    return
+  }
+
+  // Press at center (200, 100) -> (0.5, 0.5), move outside left/top, outside right/bottom, release
+  oes_check(tr.drag_at(tid, .Down, 200.0, 100.0, 10.0), "down taken")
+  oes_check(tr.drag_at(tid, .Moved, 20.0, 10.0, 26.0), "move left/top outside taken")
+  oes_check(tr.drag_at(tid, .Moved, 420.0, 260.0, 42.0), "move right/bottom outside taken")
+  oes_check(tr.drag_at(tid, .Up, 300.0, 100.0, 58.0), "up taken")
+
+  oes_check(events.length() == 4, "received all 4 scrub events")
+  oes_check((events[0].0 - 0.5).abs() < 0.001 && (events[0].1 - 0.5).abs() < 0.001 && events[0].2 == .Down, "down at 0.5, 0.5")
+  oes_check(events[1].0 == 0.0 && events[1].1 == 0.0 && events[1].2 == .Moved, "clamped to 0.0 outside left/top")
+  oes_check(events[2].0 == 1.0 && events[2].1 == 1.0 && events[2].2 == .Moved, "clamped to 1.0 outside right/bottom")
+  oes_check((events[3].0 - 1.0).abs() < 0.001 && (events[3].1 - 0.5).abs() < 0.001 && events[3].2 == .Up, "up at 1.0, 0.5")
+
+  // Zero-size node must never produce NaN/Inf
+  oes_check(tr.drag_at(zid, .Down, 0.0, 0.0, 70.0), "zero node down")
+  oes_check(tr.drag_at(zid, .Up, 5.0, 5.0, 86.0), "zero node up")
+  oes_check(zero_events.length() == 2, "zero node received events")
+  for ev in zero_events {
+    oes_check(ev.0 == 0.0 && ev.1 == 0.0 && ev.0 == ev.0 && ev.1 == ev.1, "zero-size yields finite 0.0")
+  }
+
+  tr.dispose()
+}
+
+test "view: over_edges opposing Share and mixed Pt/Share insets derive size and follow resize" {
+  let share_span_v : signals::Ref[Option[View]] = signals::ref_new(None)
+  let mixed_span_v : signals::Ref[Option[View]] = signals::ref_new(None)
+
+  let tr = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(v : View) {
+      v.over_edges((Some(Edge::Share(0.2)), Some(Edge::Share(0.1)), Some(Edge::Share(0.3)), Some(Edge::Share(0.4))))
+      |> ignore
+      share_span_v.v = Some(v)
+    })
+    |> ignore
+    root.box(fn(v : View) {
+      v.over_edges((Some(Edge::Pt(20.0)), Some(Edge::Pt(10.0)), Some(Edge::Share(0.25)), Some(Edge::Share(0.2))))
+      |> ignore
+      mixed_span_v.v = Some(v)
+    })
+    |> ignore
+  })
+
+  tr.frame(1000.0, 500.0, now=0.0) |> ignore
+  guard share_span_v.v is Some(sv) && mixed_span_v.v is Some(mv) else {
+    oes_check(false, "missing opposing-edge views")
+    return
+  }
+
+  let (sx0, sy0, sw0, sh0) = sv.rect()
+  oes_check(
+    (sx0 - 200.0).abs() < 0.01 && (sy0 - 50.0).abs() < 0.01 && (sw0 - 500.0).abs() < 0.01 && (sh0 - 250.0).abs() < 0.01,
+    "1000x500 opposing Share(0.2, 0.1, 0.3, 0.4) -> (200, 50, 500, 250)",
+  )
+  let (mx0, my0, mw0, mh0) = mv.rect()
+  oes_check(
+    (mx0 - 20.0).abs() < 0.01 && (my0 - 10.0).abs() < 0.01 && (mw0 - 730.0).abs() < 0.01 && (mh0 - 390.0).abs() < 0.01,
+    "1000x500 mixed Pt(20,10) + Share(0.25,0.2) -> (20, 10, 730, 390)",
+  )
+
+  tr.frame(800.0, 400.0, now=16.0) |> ignore
+  let (sx1, sy1, sw1, sh1) = sv.rect()
+  oes_check(
+    (sx1 - 160.0).abs() < 0.01 && (sy1 - 40.0).abs() < 0.01 && (sw1 - 400.0).abs() < 0.01 && (sh1 - 200.0).abs() < 0.01,
+    "800x400 opposing Share(0.2, 0.1, 0.3, 0.4) -> (160, 40, 400, 200)",
+  )
+  let (mx1, my1, mw1, mh1) = mv.rect()
+  oes_check(
+    (mx1 - 20.0).abs() < 0.01 && (my1 - 10.0).abs() < 0.01 && (mw1 - 580.0).abs() < 0.01 && (mh1 - 310.0).abs() < 0.01,
+    "800x400 mixed Pt(20,10) + Share(0.25,0.2) -> (20, 10, 580, 310)",
+  )
+
+  tr.dispose()
+}
+
+test "view: over_edges non-finite Pt/Share falls back to Auto without polluting rect" {
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  let nan_v = 0.0 / 0.0
+  let live_share = signals::signal(pos_inf)
+  let nodes : Array[View] = []
+
+  let tr = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    // Pt(+Inf), Pt(-Inf), Share(+Inf), Share(NaN) fall back to Auto
+    root.box(fn(v : View) {
+      v
+      .over_edges((Some(Edge::Pt(pos_inf)), Some(Edge::Pt(neg_inf)), Some(Edge::Pt(20.0)), Some(Edge::Pt(10.0))))
+      .width(40.0)
+      .height(30.0)
+      |> ignore
+      nodes.push(v)
+    })
+    |> ignore
+    root.box(fn(v : View) {
+      v
+      .over_edges((Some(Edge::Share(pos_inf)), Some(Edge::Share(nan_v)), Some(Edge::Pt(15.0)), Some(Edge::Pt(25.0))))
+      .width(50.0)
+      .height(20.0)
+      |> ignore
+      nodes.push(v)
+    })
+    |> ignore
+    root.box(fn(v : View) {
+      v
+      .over_edges(fn() { (Some(Edge::Share(live_share.get())), Some(Edge::Pt(0.0)), None, None) })
+      .width(20.0)
+      .height(10.0)
+      |> ignore
+      nodes.push(v)
+    })
+    |> ignore
+  })
+
+  tr.frame(400.0, 200.0, now=0.0) |> ignore
+  // Non-finite left/top become Auto, so right/bottom anchor the box cleanly
+  let (x0, y0, w0, h0) = nodes[0].rect()
+  oes_check(x0.is_finite() && y0.is_finite() && w0.is_finite() && h0.is_finite(), "Pt(+/-Inf) rect stays finite")
+  oes_check((x0 - 340.0).abs() < 0.01 && (y0 - 160.0).abs() < 0.01, "Pt(+/-Inf) falls back to Auto so right/bottom apply")
+
+  let (x1, y1, w1, h1) = nodes[1].rect()
+  oes_check(x1.is_finite() && y1.is_finite() && w1.is_finite() && h1.is_finite(), "Share(+Inf/NaN) rect stays finite")
+  oes_check((x1 - 335.0).abs() < 0.01 && (y1 - 155.0).abs() < 0.01, "Share(+Inf/NaN) falls back to Auto so right/bottom apply")
+
+  let (x2_inf, _, _, _) = nodes[2].rect()
+  oes_check(x2_inf.is_finite(), "live Share(+Inf) rect stays finite")
+
+  live_share.set(0.25)
+  tr.frame(400.0, 200.0, now=16.0) |> ignore
+  let (x2_ok, _, _, _) = nodes[2].rect()
+  oes_check((x2_ok - 100.0).abs() < 0.01, "live Share recovers to 100.0 once finite")
+
+  tr.dispose()
+}
