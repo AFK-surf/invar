@@ -286,7 +286,10 @@ let STYLE_GAP_FLAGS : Int64 = STYLE_NO_GAP | STYLE_NO_GAP_BEFORE
 // Whether a Style is its node's own to write (Style::new, Node::style_mut): clear on the shared default_style and
 // on every style_intern keeps, never written. Not a length or a layout flag: no mask the layout reads holds it.
 let STYLE_OWNED : Int64 = 1L << 58
-let STYLE_SHARED_DIM_MASK : Int64 = STYLE_OWNED.lnot()
+// Whether a Style's `extra_dims` is its own to write in place (Style::extra): clear where it reads no_extra_dims or one
+// shared through extra_dims_intern, never written. Like STYLE_OWNED, no mask the layout reads holds it.
+let STYLE_EXTRA_OWNED : Int64 = 1L << 59
+let STYLE_SHARED_DIM_MASK : Int64 = (STYLE_OWNED | STYLE_EXTRA_OWNED).lnot()
 
 // Two-bit dimensions from min-width through border-bottom, plus high bits of
 // width and height (clear iff Auto or Pt), plus STYLE_BOX_SIZING (clear iff BorderBox).
@@ -306,6 +309,14 @@ let no_come_style : ComeStyle = ComeStyle::new()
 // Shared defaults for rarely set dimensions and sizing options (its animation state no_come_style, made first).
 // Never written.
 let no_extra_dims : ExtraDims = ExtraDims::new()
+
+// What style_scratch writes its cold numbers to (Style::extra) in place of an ExtraDims of its own: never shared, held
+// by style_scratch only within Node::restyle, which interns what it holds (extra_dims_intern).
+let extra_dims_scratch : ExtraDims = ExtraDims::new()
+
+// Shared ExtraDims other than no_extra_dims (extra_dims_intern): 64 sets of 4 ways, each holding cold numbers many
+// styles set alike, no animation state and its intern_hash, never written; no_extra_dims in a way not yet filled.
+let extra_dims_intern_cache : FixedArray[ExtraDims] = FixedArray::make(256, no_extra_dims)
 
 // Where each of a Style's enums, switches and soft-least mode sits in its `layout_flags` (the low 31 bits; the drop
 // is the high 32), and the word a new Style starts with: justify FlexStart (1), align-items Stretch (4),
@@ -396,12 +407,12 @@ let default_style : Style = Style::{
   gap_col_v: 0.0,
 }
 
-// Shared styles other than default_style (style_intern): 64 sets of 4 ways, each a Style not owned and on
-// no_extra_dims, never written; default_style in a way not yet filled.
+// Shared styles other than default_style (style_intern): 64 sets of 4 ways, each a Style not owned on no_extra_dims or
+// an ExtraDims shared through extra_dims_intern, never written; default_style in a way not yet filled.
 let style_intern_cache : FixedArray[Style] = FixedArray::make(256, default_style)
 
 // What Node::set_style_<name> writes in place of a shared style to see what it would hold (scratch_of): never shared,
-// left on its own ExtraDims only within Node::restyle.
+// on extra_dims_scratch (STYLE_EXTRA_OWNED) only within Node::restyle, on no_extra_dims outside it.
 let style_scratch : Style = Style::new()
 
 // How many times a node's style was replaced by another (Node::restyle, Node::style_mut): what a layout holding a
@@ -439,6 +450,10 @@ let step_min_width_raw : StyleStep = StyleStep::new()
 let step_max_width_raw : StyleStep = StyleStep::new()
 let step_grow : StyleStep = StyleStep::new()
 let step_shrink : StyleStep = StyleStep::new()
+let step_margin_left : StyleStep = StyleStep::new()
+let step_margin_top : StyleStep = StyleStep::new()
+let step_margin_right : StyleStep = StyleStep::new()
+let step_margin_bottom : StyleStep = StyleStep::new()
 
 // The low 32 bits of an Int64, and its high (Node's `gens` and `marks`: two Ints each).
 let LO32 : Int64 = 0xFFFFFFFFL
