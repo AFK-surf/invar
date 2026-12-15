@@ -696,7 +696,7 @@ final class NativeViews {
     static void textureMostReset() {}
     static void textureMostRead() {}
     static void framed(boolean more) {}
-    static void latch() {}
+    static boolean latch() { return false; }
     static void clearCookies() {}
     static void behind() {}
     static void moveTo(FrameLayout l) {}

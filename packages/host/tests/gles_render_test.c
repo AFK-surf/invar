@@ -3452,6 +3452,88 @@ static void tiler_damage_test(const GLuint *fb) {
   if (!failed) printf("gles_render_test: tiler_damage ok (glass, veil, scroll, 45/50%%, invalid box, dropped glass and veil)\n");
 }
 
+// Real rotating buffers. Replay the same temporal sequence from cold with whole frames
+// first. Inject convergence at a known swap, independently of the GPU's fence timing.
+static void tiler_redraw_test(const GLuint *fb) {
+  double saved_dt = ad_fixed_dt;
+  int saved_age = test_age;
+  gl_set_fixed_dt(MB_AD_RB_MIN_DT * 0.9);
+  cur_w = 150; cur_h = 300; cur_scale = 2;
+  for (int buffers = 3; buffers <= 5; buffers += 2) {
+    for (int turned = 0; turned <= 1; turned++) {
+      unsigned char *cold[18];
+      int final = buffers + 7;
+      for (int pass = 0; pass <= 1; pass++) {
+        glass_forget();
+        canvas_invalidate();
+        surface_forget();
+        pictures_missing = 0;
+        surface_run.last_view = 42;
+        for (int i = 0; i <= final + 4; i++) {
+          target_fb = fb[i ? (i - 1) % buffers : 0];
+          test_age = i > buffers ? buffers : 0;
+          int step = (i > buffers && i <= final) || i > final + 2;
+          int gen = i == final + 3 ? 43 : i == final + 4 ? 0 : 42;
+          if (i == final) {
+            CHECK(gl_adaptive_settling());
+            ad_conv_serial[0] = ad_slots[0].settle_serial;
+          }
+          gl_surface_part_diag_reset();
+          if (pass && step) {
+            dmg_calls = dmg_bad = dmg_n = age_target_ops = 0;
+            dmg_q0 = age_queries;
+            CHECK(gl_adaptive_settling());
+            int need = gl_adaptive_step_window_damage(gen, query_age, spy_set_damage);
+            CHECK(need == (i != final));
+            surface_swapped();
+          } else {
+            float sc[3 * MB_INST];
+            double c = i && i < final + 2 ? 0.02 : 1.0;
+            rect_at(sc, 0, 0, 150, 140, 0, c, c, c, 0, 150, 300);
+            float *g = sc + MB_INST;
+            liquid_at(g, 32, 54, 76, 30, 15, -1, 150, 300, 0);
+            g[15] = 1;
+            if (turned) {
+              g[32] = 0.9f; g[33] = 56; g[34] = 69;
+            } else {
+              g[23] = -1;
+            }
+            int mark = i > final ? buffers + 1 : i < buffers ? i : buffers;
+            rect_at(sc + 2 * MB_INST, 20, 242, 12, 12, 0, mark * 0.15, 0.3, 0.9, 0, 150, 300);
+            if (!pass || i < 2 || i == final + 2) gl_dirty_add(0, 0, -1, -1);
+            else gl_dirty_add(20, 242, 12, 12);
+            tiler_present(sc, 3, 1, 1, 1);
+          }
+          unsigned char *pix = pixels_of_fb(target_fb);
+          size_t bytes = (size_t)fb_w * fb_h * 4;
+          if (!pass) {
+            cold[i] = pix;
+            if (i == final) CHECK(memcmp(cold[buffers], pix, bytes) != 0);
+            continue;
+          }
+          if (i > buffers && i <= final + 1) {
+            MBGlSurfacePartDiag diag;
+            gl_surface_part_diag_take(&diag);
+            if (!diag.hits) fprintf(stderr, "redraw buffers=%d turned=%d frame=%d reason=%d sub=%x\n",
+                                    buffers, turned, i, diag.last_reason, diag.last_sub);
+            CHECK(diag.hits == 1 && !diag.misses && diag.last_age == buffers);
+            CHECK(dmg_calls == 1 && !dmg_bad && dmg_n > 0);
+            CHECK(surface_run.shown >= buffers);
+          }
+          if (i == final) CHECK(!gl_adaptive_settling());
+          if (i > final + 2) CHECK(!dmg_calls && surface_run.shown == (gen ? 1 : 0));
+          CHECK(memcmp(pix, cold[i], bytes) == 0);
+          free(pix);
+          free(cold[i]);
+        }
+      }
+    }
+  }
+  gl_set_fixed_dt(saved_dt);
+  test_age = saved_age;
+  if (!failed) printf("gles_render_test: tiler_redraw ok (3/5 buffers, tail, rotation, convergence, UI, generation)\n");
+}
+
 static void surface_age_test(void) {
   GLuint fb[AGE_BUFFERS], tex[AGE_BUFFERS], saved = target_fb;
   int saved_off = offscreen;
@@ -3540,6 +3622,7 @@ static void surface_age_test(void) {
     age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
     surface_part_gate_fixes_test(fb);
     tiler_damage_test(fb);
+    tiler_redraw_test(fb);
   }
   SEG(age_large_change) {
     // Four buffers while typing: a frame changing over a third of the view (within SURFACE_PART_MAX_AREA) drawn in part

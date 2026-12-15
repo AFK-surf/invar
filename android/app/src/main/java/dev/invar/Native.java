@@ -26,7 +26,7 @@ public final class Native {
     /** A frame at `now`, the one before it `late` ms late to the screen (@hostapi.frame_late). */
     static native boolean frame(float w, float h, float scale, double now, double late);
     /** The last frame drawn again as it was presented, the native views' pictures as they are now (android_host.c). */
-    static native void redraw();
+    static native void redraw(int viewGen);
     /** The frame the app made handed over (its thread, under MBView's lock): whether it made one. */
     static native boolean publish();
     /**

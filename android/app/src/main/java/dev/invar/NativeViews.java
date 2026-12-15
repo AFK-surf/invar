@@ -1239,8 +1239,10 @@ public final class NativeViews {
      * As a frame begins (MBView's drawing, GL thread): each view's new picture, if any, latched and drawn into its
      * texture, for the frame to draw it where it shows; the SurfaceTextures done with let go.
      */
-    static void latch() {
+    static boolean latch() {
+        boolean changed = false;
         for (Object[] d; (d = doneWith.poll()) != null; ) {
+            changed = true;
             SurfaceTexture t = (SurfaceTexture) d[0];
             Picture p = (Picture) d[1];
             if (p != null && p.attached == t) p.detached();
@@ -1248,8 +1250,9 @@ public final class NativeViews {
         }
         for (NView v : views.values()) {
             Picture p = v.picture;
-            if (p != null) p.latch();
+            if (p != null) changed |= p.latch();
         }
+        return changed;
     }
 
     /**
@@ -1388,7 +1391,8 @@ public final class NativeViews {
         }
 
         /** Its frames come since the last latched, the last of them drawn into its texture (GL thread). */
-        void latch() {
+        boolean latch() {
+            boolean changed = false;
             SurfaceTexture t = st;
             int a = arrived.get();
             int pw = w, ph = h;
@@ -1400,7 +1404,7 @@ public final class NativeViews {
                     attached = t;
                 } catch (RuntimeException e) {
                     Host.log("view " + id + ": attachToGLContext: " + e);
-                    return;
+                    return false;
                 }
             }
             if (t != null && t == attached && a > latched && pw > 0 && ph > 0) {
@@ -1427,6 +1431,7 @@ public final class NativeViews {
                     texture(id, tex);
                     float[] part = partAt(stamp);
                     part(id, part[0], part[1]);
+                    changed = true;
                 }
             }
             long say = sayAfter;
@@ -1439,6 +1444,7 @@ public final class NativeViews {
                 Host.main.post(() -> Choreographer.getInstance().postFrameCallback(f ->
                         Choreographer.getInstance().postFrameCallback(g -> Host.log(said))));
             }
+            return changed;
         }
 
         /** Whether the view closed (dropped): its picture no longer latched. */

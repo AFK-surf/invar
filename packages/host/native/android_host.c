@@ -942,22 +942,28 @@ static int sp_present_take_ex(double *out, double *reasons_out) {
   return had;
 }
 
+static int window_can_age(void) {
+  // Another surface current, or this one at another size: draw whole.
+  return !one_thread && window_egl.draw && !target_fb && !__atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED) &&
+         window_surface_ok();
+}
+
+static void window_present_note(int can_age) {
+  // (the log's own span: its hits and misses and its kept frame, the span's last miss, else its last hit)
+  double lg[6];
+  if (sp_present_note(android_monotonic_ns(), lg))
+    LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d",
+        (uint32_t)lg[0], (uint32_t)lg[1], (int)lg[2], (uint32_t)lg[3], (int)lg[4], (int)lg[5], can_age,
+        window_egl.has_partial_update);
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
   android_retry_glass();
-  // (another surface current, or this one at another size: drawn whole, nothing of the run kept)
-  int can_age = !one_thread && window_egl.draw && !target_fb && !__atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED) &&
-                window_surface_ok();
+  int can_age = window_can_age();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
   drain_pending_layer_destroys();
-  {
-    // (the log's own span: its hits and misses and its kept frame, the span's last miss, else its last hit)
-    double lg[6];
-    if (sp_present_note(android_monotonic_ns(), lg))
-      LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d",
-          (uint32_t)lg[0], (uint32_t)lg[1], (int)lg[2], (uint32_t)lg[3], (int)lg[4], (int)lg[5], can_age,
-          window_egl.has_partial_update);
-  }
+  window_present_note(can_age);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
 }
@@ -1003,10 +1009,10 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c)
 
 // (MBView.onDrawFrame, GL thread: only a native view's picture changed since the last frame, or nothing to draw but the
 // surface to fill)
-JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c) {
-  surface_forget();
+JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c, jint view_gen) {
   // (no frame of the app's yet, a new surface's first not come in a while: left clear, the window's ground under it)
   if (!fbuf) {
+    surface_forget();
     glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 0);
@@ -1015,10 +1021,16 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c) {
     return;
   }
   android_retry_glass();
-  if (gl_adaptive_settling()) {
-    gl_adaptive_step();
+  int settling = gl_adaptive_settling();
+  if (view_gen && settling) {
+    int can_age = window_can_age();
+    gl_adaptive_step_window_damage(view_gen, can_age ? window_age : NULL,
+                                   can_age && window_egl.has_partial_update ? window_set_damage : NULL);
+    window_present_note(can_age);
   } else {
-    draw_kept();
+    surface_forget();
+    if (settling) gl_adaptive_step();
+    else draw_kept();
   }
   fm_shown(!encode_missing);
 }
