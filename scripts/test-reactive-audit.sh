@@ -1208,6 +1208,9 @@ EOF
 python3 - "$ROOT_DIR" "$TMP_DIR" "$ALL_WS" "$POS_PKG" "$NEG_EXPECT_FILE" "$POS_EXPECT_FILE" "$PIONC" "$FAKE_PIONC" \
   "$GLASS_POS_EXPECT_FILE" "$GLASS_NEG_EXPECT_FILE" <<'PY'
 import concurrent.futures
+import runpy
+from pathlib import Path
+from unittest.mock import patch
 import json
 import os
 import stat
@@ -1227,6 +1230,41 @@ import sys
     glass_neg_expect_file,
 ) = sys.argv[1:11]
 invar_cli = os.path.join(root_dir, "scripts", "invar")
+
+cli = runpy.run_path(invar_cli)
+
+
+def check_pion_src():
+    root = Path(tmp_dir, "compiler").resolve()
+    compiler = root / "out" / "pionc2"
+    compiler.parent.mkdir(parents=True)
+    compiler.touch()
+    link = Path(tmp_dir, "compiler-link")
+    link.symlink_to(compiler)
+    info = {"path": str(link)}
+    build_env = cli["build_pion_env"]
+    with patch.dict(os.environ):
+        os.environ.pop("PION_SRC", None)
+        assert "PION_SRC" not in build_env(info)
+        (root / "std").mkdir()
+        (root / "std/pion.toml").touch()
+        assert build_env(info)["PION_SRC"] == str(root)
+        os.environ["PION_SRC"] = "explicit"
+        assert build_env(info)["PION_SRC"] == "explicit"
+        os.environ["PION_SRC"] = ""
+        (root / "std").rename(root / "old")
+        std = root / "pkg/share/pion/std/json"
+        std.mkdir(parents=True)
+        (std / "pion.toml").touch()
+        assert build_env(info)["PION_SRC"] == str(std.parent.parent)
+
+
+check_pion_src()
+# The capture wrapper lives outside the compiler installation.
+src = cli["_pion_src"](pionc_bin)
+if src:
+    os.environ["PION_SRC"] = src
+
 
 def load_clean_cases(path):
     with open(path, "r", encoding="utf-8", newline="") as f:
@@ -1453,6 +1491,54 @@ def check_degraded(label, extra_args, mode, pionc_override=None):
         assert mode in codes, f"{label}: expected {mode}, got {codes}"
     return [f"[PASS] {label}: ok={data.get('ok')} errors={data.get('error_count')} codes={codes} reactive={ra}"]
 
+def check_analysis_failures():
+    compiler = Path(tmp_dir, "analyze_stub")
+    target = Path(tmp_dir, "multiple")
+    target.mkdir()
+    for name in ("a", "b"):
+        (target / name).mkdir()
+        (target / name / "pion.toml").touch()
+
+    def run_stub(rc, output, args=()):
+        compiler.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = --help ]; then echo "query analyze"; exit 0; fi\n'
+            f"echo '{output}'\nexit {rc}\n"
+        )
+        compiler.chmod(0o755)
+        return run_audit(str(target), args, str(compiler))
+
+    for rc, output, expected in (
+        (2, "", "exit code 2"),
+        (1, '{"code":"E_STD_NOT_FOUND"}', "E_STD_NOT_FOUND"),
+        (2, '{"closures":[],"fns":[]}', "empty call graph"),
+        (0, "bad json", "JSON object"),
+        (0, '{"closures":[]}', "closures and fns"),
+        (0, '{"fns":[]}', "closures and fns"),
+        (0, '{"closures":null,"fns":[]}', "closures and fns"),
+        (0, '{"ok":false,"closures":[],"fns":[]}', "empty call graph"),
+    ):
+        args = ["--require-reactive"] if output == "bad json" else []
+        status, data = run_stub(rc, output, args)
+        report = data["reactive_audit"]
+        errors = [d for d in data["diagnostics"] if d["severity"] == "error"]
+        assert status == 1 and not data["ok"] and data["error_count"] == 1, data
+        assert [d["code"] for d in errors] == ["INVAR_E024_REACTIVE_AUDIT_FAILED"], data
+        assert not report["ran"] and report["failed"] and expected in report["reason"], data
+        assert errors[0]["file"] == str((target / "a").resolve()), data
+
+    for output in ("unknown query kind: analyze", "usage: pionc query"):
+        status, data = run_stub(1, output)
+        report = data["reactive_audit"]
+        assert status == 0 and not report["ran"] and not report.get("failed"), data
+
+    status, data = run_stub(1, '{"ok":false,"diagnostics":[{}],"closures":[],"fns":[{"name":"f"}]}')
+    report = data["reactive_audit"]
+    assert status == 0 and report["ran"] and report["fns_checked"] == 1, data
+    assert not report["analyze_ok"] and report["analyze_diagnostics"] == 2, data
+    return ["[PASS] analysis failures, legacy queries and usable graphs with diagnostics"]
+
+
 def check_worker_non_send_spawn_rejected():
     pkg_dir = os.path.join(tmp_dir, "worker_send_neg")
     os.makedirs(os.path.join(pkg_dir, "src"), exist_ok=True)
@@ -1580,6 +1666,7 @@ def check_linux_vmhwm_header_parity():
 # in parallel with the 4 lightweight degradation checks, Worker non-Send gate, and vmhwm header parity gate.
 tasks = [
     ("all_ws", check_all_ws),
+    ("analysis_failures", check_analysis_failures),
     ("linux_vmhwm_header_parity", check_linux_vmhwm_header_parity),
     ("worker_non_send_spawn_rejected", check_worker_non_send_spawn_rejected),
     ("e008_lookalike_signals_pkg", check_e008_lookalike_signals_pkg),
