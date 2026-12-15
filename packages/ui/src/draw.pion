@@ -1380,6 +1380,9 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
       if kind != 4.0f && kind != 5.0f && kind != 6.0f && kind != 17.0f {
         a[b + 6] = a[b + 6] * smf
         a[b + 7] = a[b + 7] * smf
+      } else if kind == 4.0f {
+        // (the width of the edge a picture took in, as a border's: view_host.pion picture_take_ring)
+        a[b + 6] = a[b + 6] * smf
       }
       // an inset shadow's offset and spread (kind 2, 12 < 0: scene.pion emit_inset_shadow)
       if kind == 2.0f && a[b + 12] < -0.5f {
@@ -1557,7 +1560,6 @@ fn inst_outer_is_clip_out(a : FixedArray[Float], b : Int, co : Int) -> Bool {
   }
   true
 }
-
 
 ///|
 /// Instances `i0` to `i1` turned by `rot` radians about (`px`, `py`), where they are drawn now: one turned already (a

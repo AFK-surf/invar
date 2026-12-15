@@ -31,6 +31,12 @@ struct RideSpot {
   clip : Option[FixedArray[Double]]
   apart : Bool
   window : Bool
+  /// The edge its picture took in, drawn again with it (picture_fuse_apply; ride_no_fuse: none), and the clip it was
+  /// then cut by (the ring's: ride_no_fuse_clip none), that clip's outer apart and whether it is the window's.
+  fuse : FixedArray[Float]
+  fuse_clip : FixedArray[Double]
+  fuse_apart : Bool
+  fuse_window : Bool
 }
 
 ///|
@@ -1253,6 +1259,8 @@ fn ride_node_at(id : view::NodeId, w : Double, h : Double, hosted : Bool, bones 
 fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
   guard c.image is Some(_) && c.bones == 0L else { return }
   let riding = riding_now()
+  picture_last[6] = -1
+  picture_last[7] = -1
   if riding is Option::None && list_riding.v is Option::None {
     self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
     return
@@ -1273,12 +1281,24 @@ fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
     clip: if seen { Some(ride_clip_at(k)) } else { Option::None },
     apart: clip_is_apart(k),
     window: clip_is_window(k),
+    fuse: ride_no_fuse,
+    fuse_clip: ride_no_fuse_clip,
+    fuse_apart: false,
+    fuse_window: false,
   }
+  // (where the row being kept and the list keep it: an edge it takes in kept with it, Ctx::view_ring_fold)
   match riding {
-    Some(r) => ride_push_spot(r, spot)
+    Some(r) => {
+      ride_push_spot(r, spot)
+      picture_last[6] = r.spots.length() - 1
+    }
     Option::None => ()
   }
   list_picture(spot)
+  picture_last[7] = match list_riding.v {
+    Some(l) => l.pictures.length() - 1
+    Option::None => -1
+  }
 }
 
 ///|
@@ -1353,6 +1373,34 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
 }
 
 ///|
+/// Clip `cl` (a level's numbers, as kept) pushed moved by (`dx`, `dy`) where it is not that of clip `e` the row it was
+/// kept in was drawn in: its edges each where it is not `e`'s, its rounded shapes each whole but one of `e`'s own
+/// (ride_moves's rule); its outer apart and whether it is the window's as said.
+fn ride_push_moved_clip(cl : FixedArray[Double], e : FixedArray[Double], dx : Double, dy : Double, apart : Bool, window : Bool) -> Unit {
+  for j in 0..<clip_n {
+    let v = cl[j]
+    let moved = j < 4 && v != e[j]
+    clip_stack.push(if moved { v + (if j % 2 == 0 { dx } else { dy }) } else { v })
+  }
+  let top = clip_stack.length() - clip_n
+  let outer_by = !(cl[12] == 0.0 && cl[13] == 0.0 && cl[14] == 0.0 && cl[15] == 0.0) &&
+  !clip_shape_of_clip(top + 12, top + 16, top + 20, e)
+  let round_by = (cl[4] > 0.0 || cl[5] > 0.0 || cl[6] > 0.0 || cl[7] > 0.0) &&
+  !clip_shape_of_clip(top + 24, top + 4, top + 8, e)
+  for j in 0..<4 {
+    let by = if j % 2 == 0 { dx } else { dy }
+    if outer_by {
+      clip_stack[top + 12 + j] = cl[12 + j] + by
+    }
+    if round_by {
+      clip_stack[top + 24 + j] = cl[24 + j] + by
+    }
+  }
+  clip_say_apart(apart)
+  clip_say_window(window)
+}
+
+///|
 /// Row kept `k` drawn again, moved by (dx, dy): its instances where they were moved, what of it is drawn anew drawn
 /// so in its place among them.
 fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
@@ -1373,7 +1421,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     match sp.clip {
       Option::None => {
         self.view_unseen(sp.c, sp.s)
-        let drawn = { let base_2 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_2.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window } }
+        let drawn = { let base_2 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_2.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
         match outer {
           Some(r) => ride_push_spot(r, drawn)
           None => ()
@@ -1384,39 +1432,39 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
       Some(cl) => {
         // (the clip it was drawn in, moved where it is the row's own)
         let e = k.clip
-        for j in 0..<clip_n {
-          let v = cl[j]
-          let moved = j < 4 && v != e[j]
-          clip_stack.push(if moved { v + (if j % 2 == 0 { dx } else { dy }) } else { v })
-        }
-        // (its rounded shapes moved with it, each whole, but one of `e`'s own: ride_moves's rule)
-        let top = clip_stack.length() - clip_n
-        let outer_by = !(cl[12] == 0.0 && cl[13] == 0.0 && cl[14] == 0.0 && cl[15] == 0.0) &&
-          !clip_shape_of_clip(top + 12, top + 16, top + 20, e)
-        let round_by = (cl[4] > 0.0 || cl[5] > 0.0 || cl[6] > 0.0 || cl[7] > 0.0) &&
-          !clip_shape_of_clip(top + 24, top + 4, top + 8, e)
-        for j in 0..<4 {
-          let by = if j % 2 == 0 { dx } else { dy }
-          if outer_by {
-            clip_stack[top + 12 + j] = cl[12 + j] + by
-          }
-          if round_by {
-            clip_stack[top + 24 + j] = cl[24 + j] + by
-          }
-        }
-        clip_say_apart(sp.apart)
-        clip_say_window(sp.window)
+        ride_push_moved_clip(cl, e, dx, dy, sp.apart, sp.window)
         // Invariant: `rm_ride_block` excludes `rm_lifting | rm_perspectiving`, so every RideKept spot runs with `allow_snap=true`.
         self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, ux=sp.ux + dx, uy=sp.uy + dy, allow_snap=true)
+        let pic_end = self.ninst
+        let drawn_clip = ride_clip_at(clip_top())
+        pop_clip()
+        // (the edge it took in as it was kept: taken in again where it is drawn as it was, cut then by the ring's clip
+        // moved as the row is; else the ring drawn on its own after it, as its node drew it, in that clip, and kept so
+        // from then on, picture_fuse_apply)
+        let mut fuse = sp.fuse
+        let mut fuse_clip = sp.fuse_clip
+        if fuse.length() > 0 {
+          ride_push_moved_clip(fuse_clip, e, dx, dy, sp.fuse_apart, sp.fuse_window)
+          if picture_fuse_apply(self.inst, at, pic_end, fuse, dx, dy) {
+            inst_clip_from_top(self.inst, at * inst_size)
+            fuse_clip = ride_clip_at(clip_top())
+            // (kept by what holds the row as drawn now: its box and fades where they are, the row's own left as it was)
+            fuse = fuse_moved(fuse, dx, dy)
+          } else {
+            self.fuse_ring_again(fuse, dx, dy)
+            fuse = ride_no_fuse
+            fuse_clip = ride_no_fuse_clip
+          }
+          pop_clip()
+        }
         if outer is Some(_) || list_riding.v is Some(_) {
-          let drawn = { let base_3 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_3.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_3.s, a: base_3.a, clip: Some(ride_clip_at(clip_top())), apart: base_3.apart, window: base_3.window } }
+          let drawn = { let base_3 : RideSpot = sp; RideSpot::{ at: at, end: pic_end, c: base_3.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_3.s, a: base_3.a, clip: Some(drawn_clip), apart: base_3.apart, window: base_3.window, fuse, fuse_clip, fuse_apart: base_3.fuse_apart, fuse_window: base_3.fuse_window } }
           match outer {
             Some(r) => ride_push_spot(r, drawn)
             None => ()
           }
           list_picture(drawn)
         }
-        pop_clip()
       }
     }
     from = sp.end
@@ -2958,7 +3006,7 @@ fn list_pictures_gathered(pictures : Array[RideSpot], at : Array[Int]) -> Option
         return Option::None
       }
     }
-    out.push({ let base_4 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: base_4.c, x: base_4.x, y: base_4.y, ux: base_4.ux, uy: base_4.uy, s: base_4.s, a: base_4.a, clip: base_4.clip, apart: base_4.apart, window: base_4.window } })
+    out.push({ let base_4 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: base_4.c, x: base_4.x, y: base_4.y, ux: base_4.ux, uy: base_4.uy, s: base_4.s, a: base_4.a, clip: base_4.clip, apart: base_4.apart, window: base_4.window, fuse: base_4.fuse, fuse_clip: base_4.fuse_clip, fuse_apart: base_4.fuse_apart, fuse_window: base_4.fuse_window } })
   }
   Some(out)
 }
@@ -2986,6 +3034,18 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
         self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
         let n = self.ninst - at
         pop_clip()
+        // (the edge it took in as it was kept, taken in again under the ring's clip: else not as it was, compared below)
+        if sp.fuse.length() > 0 && sp.fuse_clip.length() >= clip_n {
+          for j in 0..<clip_n {
+            clip_stack.push(sp.fuse_clip[j])
+          }
+          clip_say_apart(sp.fuse_apart)
+          clip_say_window(sp.fuse_window)
+          if picture_fuse_apply(self.inst, at, self.ninst, sp.fuse, 0.0, 0.0) {
+            inst_clip_from_top(self.inst, at * inst_size)
+          }
+          pop_clip()
+        }
         if n != sp.end - sp.at {
           same = false
         } else {

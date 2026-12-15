@@ -151,6 +151,14 @@ fn Ctx::particle_emit_copy(self : Ctx, src : FixedArray[Float], src_off : Int, k
   for j in 0..<inst_size {
     { a[b + j] = src[src_off + j] }
   }
+  // (a picture's grains without the edge it took in round each: view_host.pion picture_take_ring)
+  if a[b + 5] == 4.0f && a[b + 6] > 0.0f {
+    { a[b + 6] = 0.0f }
+    { a[b + 8] = 1.0f }
+    { a[b + 9] = 1.0f }
+    { a[b + 10] = 1.0f }
+    { a[b + 21] = 0.0f }
+  }
   if keep_owner {
     let mut pat = -1
     let mut pgen = 0

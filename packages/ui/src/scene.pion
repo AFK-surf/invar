@@ -2735,7 +2735,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     let eff_c = if (bg & 0xFFL) != 0L { over(bg, border_c) } else { border_c }
     let eff_a = (eff_c & 0xFFL).to_double() / 255.0 * alpha
     if eff_a >= 0.999 {
-      opaque_edge_inset(n.border_w, self.scale, n.fw, n.fh, n.radius_at(0), n.radius_at(1), n.radius_at(2), n.radius_at(3), false)
+      opaque_edge_inset(n.border_w, self.scale, n.fw, n.fh)
     } else {
       0.0
     }

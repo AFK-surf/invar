@@ -37,7 +37,9 @@ static void ad_rb_test_release(MBRenderWin *w) {
   }
 }
 
-id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
+// (picture 42: one dark texel, (40, 44, 47), test_picture_takes_ring's)
+static id<MTLTexture> test_dark_pic;
+id<MTLTexture> mb_image_texture(int iid) { return iid == 42 ? test_dark_pic : nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
 // (what the frames tell the views of their frosts: counted, the last count of frosts told)
@@ -3863,6 +3865,97 @@ static void test_inst_buf_zero_copy(CAMetalLayer *layer) {
 // where the curve crosses a pixel, not a 1-bit step), cut by the very curve a box of its radius draws (mb_sd_box: the
 // smooth corner, or a circular one where its radius is negative), every pixel of it erased by as much as a black box
 // of that rect and radius covers it (hopipe: destination-out); none of it outside its rect, all of it inside.
+// The signed distance (points) of p from a box of half sides (hx, hy) about its middle, its corners r at the full
+// smoothness corner.sl gives a radius with room (mb_corner_shape at s = 1: superellipse polynomial fit).
+static double sq_sd(double px, double py, double hx, double hy, double r) {
+  double R = fmin(r * 1.25, fmin(hx, hy));
+  double qx = fabs(px) - hx + R, qy = fabs(py) - hy + R;
+  double mx = fmax(qx, 0), my = fmax(qy, 0), l = sqrt(mx * mx + my * my);
+  if (fmin(mx, my) <= 0) return l + fmin(fmax(qx, qy), 0) - R;
+  double hi = fmax(mx, my), t = fmin(mx, my) / hi;
+  double A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));
+  double B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));
+  return hi * A - R * B;
+}
+
+// A dark picture with a light 0.5pt edge it took in (view_host.pion picture_take_ring: p.z its width, col.rgb its
+// colour, pad.y its alpha), on white, at 2x, 2.75x, 3x and 3.25x: drawn as one pass its 16pt squircle edge is cut once,
+// nothing from the border's middle out darker than the border; the picture under a ring of its own (two passes of one
+// edge: a (1 - a) of the picture left where they meet) shows the dark rim it takes away. Translucent: its middle the
+// picture under the border's tint, nothing of the ground.
+static void test_picture_takes_ring(void) {
+  int f0 = failed;
+  if (!test_dark_pic) {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:1 height:1 mipmapped:NO];
+    test_dark_pic = [dev newTextureWithDescriptor:td];
+    static const uint8_t dark_px[4] = {40, 44, 47, 255};
+    [test_dark_pic replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:dark_px bytesPerRow:4];
+  }
+  const double W = 200, H = 160, bx = 20, by = 20, bw = 160, bh = 120, rad = 16, ew = 0.5;
+  const int floor_rgb[3] = {223, 224, 226};
+  const double scales[4] = {2.0, 2.75, 3.0, 3.25};
+  for (int si = 0; si < 4; si++) {
+    double sc = scales[si];
+    glass_free();
+    mb_render_init_offscreen(W, H, sc);
+    mb_render_adaptive_reset();
+    for (int pass = 0; pass < 3; pass++) {
+      Scene s = {.W = W, .H = H};
+      add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+      float *pic = add(&s, bx, by, bw, bh, 4, 1, 1, 1, 42);
+      pic[14] = pic[15] = 1.0f;
+      pic[4] = pic[36] = pic[37] = pic[38] = pic[39] = (float)rad;
+      if (pass == 0) {
+        float *ring = add(&s, bx, by, bw, bh, 0, 0, 0, 0, 0);
+        ring[11] = 0.0f;
+        ring[4] = ring[36] = ring[37] = ring[38] = ring[39] = (float)rad;
+        ring[6] = (float)ew;
+        ring[12] = 223.0f / 255.0f; ring[13] = 224.0f / 255.0f; ring[14] = 226.0f / 255.0f; ring[15] = 1.0f;
+      } else {
+        pic = s.d + MB_INST;
+        pic[6] = (float)ew;
+        pic[8] = pass == 1 ? 223.0f / 255.0f : 26.0f / 255.0f;
+        pic[9] = pass == 1 ? 224.0f / 255.0f : 27.0f / 255.0f;
+        pic[10] = pass == 1 ? 226.0f / 255.0f : 29.0f / 255.0f;
+        pic[21] = pass == 1 ? 1.0f : 38.0f / 255.0f;
+      }
+      double tm[2];
+      mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+      int pw = 0, ph = 0;
+      uint8_t *px = read_texture(off_target, &pw, &ph);
+      CHECK(px && pw == (int)lround(W * sc) && ph == (int)lround(H * sc));
+      if (!px) {
+        free(s.d);
+        continue;
+      }
+      int dark = 0, lo = 255;
+      for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++) {
+          double sd = sq_sd((x + 0.5) / sc - (bx + bw * 0.5), (y + 0.5) / sc - (by + bh * 0.5), bw * 0.5, bh * 0.5, rad) * sc;
+          if (sd < -ew * sc + 0.5 || sd > 2.0) continue;
+          const uint8_t *p = px + ((size_t)y * pw + x) * 4;
+          for (int ch = 0; ch < 3; ch++) {
+            if (p[2 - ch] < lo) lo = p[2 - ch];
+            if (pass != 2 && p[2 - ch] < floor_rgb[ch] - 1) dark++;
+          }
+        }
+      const uint8_t *c = px + ((size_t)(ph / 2) * pw + pw / 2) * 4;
+      printf("apple_render_batch_test: picture took its edge in %.2fx pass %d (%s): outer_dark=%d outer_min=%d "
+             "centre=%d,%d,%d\n", sc, pass, pass == 0 ? "two passes" : pass == 1 ? "one pass" : "translucent", dark, lo,
+             c[2], c[1], c[0]);
+      CHECK(c[2] == 40 && c[1] == 44 && c[0] == 47);
+      // (translucent: nothing there darker than the border over the picture, 26 at 0.149 over 40: 37.9)
+      if (pass == 2) CHECK(lo >= 37);
+      if (pass == 0) CHECK(dark > 0 && lo < 200);
+      if (pass == 1) CHECK(dark == 0 && lo >= 222);
+      free(px);
+      free(s.d);
+    }
+  }
+  if (failed == f0) printf("apple_render_batch_test: picture_takes_ring ok\n");
+}
+
 static void test_hole_corner_cover(void) {
   int f0 = failed;
   glass_free();
@@ -3961,6 +4054,7 @@ int main(void) {
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();
     test_hole_corner_cover();
+    test_picture_takes_ring();
     test_next_room_oom();
     test_partial_check_current_frame(layer, 0);
     test_partial_check_current_frame(layer, 1);

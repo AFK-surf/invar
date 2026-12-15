@@ -3165,6 +3165,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       } else if (v_pad.z < -0.5) {
         // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).
         pic = vec4(col.rgb * pic.a, pic.a);
+      } else if (v_p.z > 0.0) {
+        // the edge it took in (view_host.pion picture_take_ring: p.z its width, col.rgb its colour, pad.y its alpha):
+        // over it inside its box, both cut once by its one outer edge below, no a (1 - a) of it left at that edge
+        float inner = clamp(0.5 - (d + v_p.z) * u_scale, 0.0, 1.0);
+        vec4 bc = vec4(col.rgb, 1.0) * v_pad.y;
+        pic = mix(bc + pic * (1.0 - bc.a), pic, inner);
       } else {
         pic.rgb *= col.rgb;
       }

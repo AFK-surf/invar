@@ -3635,6 +3635,22 @@ let groups_host : signals::Ref[Int] = signals::ref_new(-1)
 
 let ridings : Array[Riding] = []
 
+// invar-process-global: scratch of the frame's paint, written as a picture is drawn before it is read
+// (where the last picture drawn by a node's own paint went among the instances, as they now are and as it was drawn,
+// how deep the clips were, whether an outside cut was open and whether it drew nothing yet as it is still being
+// decoded, and where the row being kept and the list it is in keep it: Ctx::view_ring_fold, Ctx::ride_spot)
+let picture_last : FixedArray[Int] = [-1, -1, -1, -1, 0, 0, -1, -1]
+
+// invar-process-global: immutable shared empty sentinel (a ride spot's picture that took in no edge: RideSpot::fuse)
+let ride_no_fuse : FixedArray[Float] = []
+
+// How many numbers what a picture took in is (view_host.pion picture_take_ring): the ring's width, colour (3), alpha,
+// corners (5), box (4), fades (8), and whether its node cut the picture.
+let fuse_size : Int = 23
+
+// invar-process-global: immutable shared empty sentinel (the clip a ride spot's picture took its edge in under: none)
+let ride_no_fuse_clip : FixedArray[Double] = []
+
 let ridings_rows : signals::Ref[Int] = signals::ref_new(0)
 
 let ride_drawn : signals::Ref[Int] = signals::ref_new(0)

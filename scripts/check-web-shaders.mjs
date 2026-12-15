@@ -3410,6 +3410,78 @@ function buildHtmlPage(programs) {
           hostChecks.push({ name: 'host:shared_frosted_picture', ok, glErrors: errs });
         }
 
+        // Check 5b: a dark picture with a light 0.5pt edge it took in (view_host.pion picture_take_ring: p.z its width,
+        // col.rgb its colour, pad.y its alpha), on white at 2x (W = 1px), its 16pt squircle edge cut once: nothing from
+        // the border's middle out darker than the border; the picture under a ring of its own (two passes of one edge)
+        // darker there. Drawn into layers (H.layerRender: compiled at once, at its own scale, whatever the page's pixel
+        // ratio or asynchronous shader compiling), the page's canvas left as it was.
+        {
+          const darkInst = new Float64Array(INST);
+          darkInst[2] = 32; darkInst[3] = 32; darkInst[5] = 0;
+          darkInst[8] = 40 / 255; darkInst[9] = 44 / 255; darkInst[10] = 47 / 255; darkInst[11] = 1.0;
+          darkInst[18] = 32; darkInst[19] = 32;
+          const ldOk = H.layerRender(8, 64, 64, 2.0, darkInst, 1);
+          const sc = 2.0, lw = 100, lh = 80, pw = lw * sc, ph = lh * sc;
+          const bx = 6, by = 6, bw = lw - 12, bh = lh - 12, rad = 16, ew = 0.5;
+          const sqSd = (px, py, hx, hy, r) => {
+            const R = Math.min(r * 1.25, Math.min(hx, hy));
+            const qx = Math.abs(px) - hx + R, qy = Math.abs(py) - hy + R;
+            const mx = Math.max(qx, 0), my = Math.max(qy, 0);
+            if (Math.min(mx, my) <= 0) return Math.hypot(mx, my) + Math.min(Math.max(qx, qy), 0) - R;
+            const hi = Math.max(mx, my), t = Math.min(mx, my) / hi;
+            const A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));
+            const B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));
+            return hi * A - R * B;
+          };
+          const floorRgb = [223, 224, 226];
+          const res = [];
+          for (let pass = 0; pass < 2; pass++) {
+            const n = pass === 0 ? 3 : 2;
+            const buf = new Float64Array(n * INST);
+            buf[2] = lw; buf[3] = lh; buf[8] = 1; buf[9] = 1; buf[10] = 1; buf[11] = 1; buf[18] = lw; buf[19] = lh;
+            const P = INST;
+            buf[P + 0] = bx; buf[P + 1] = by; buf[P + 2] = bw; buf[P + 3] = bh; buf[P + 5] = 4;
+            buf[P + 8] = 1; buf[P + 9] = 1; buf[P + 10] = 1; buf[P + 11] = 1;
+            buf[P + 12] = 0; buf[P + 13] = 0; buf[P + 14] = 1; buf[P + 15] = 1;
+            buf[P + 18] = lw; buf[P + 19] = lh; buf[P + 20] = LAYER_TEX + 8;
+            buf[P + 4] = buf[P + 36] = buf[P + 37] = buf[P + 38] = buf[P + 39] = rad;
+            if (pass === 0) {
+              const R = 2 * INST;
+              buf[R + 0] = bx; buf[R + 1] = by; buf[R + 2] = bw; buf[R + 3] = bh; buf[R + 5] = 0; buf[R + 6] = ew;
+              buf[R + 12] = 223 / 255; buf[R + 13] = 224 / 255; buf[R + 14] = 226 / 255; buf[R + 15] = 1;
+              buf[R + 18] = lw; buf[R + 19] = lh;
+              buf[R + 4] = buf[R + 36] = buf[R + 37] = buf[R + 38] = buf[R + 39] = rad;
+            } else {
+              buf[P + 6] = ew; buf[P + 8] = 223 / 255; buf[P + 9] = 224 / 255; buf[P + 10] = 226 / 255; buf[P + 21] = 1;
+            }
+            const rc = H.layerRender(9, pw, ph, sc, buf, n);
+            const px = new Uint8Array(pw * ph * 4);
+            const nRead = H.layerReadRgba(9, px);
+            H.layerDestroy(9);
+            let dark = 0, lo = 255;
+            for (let y = 0; y < ph; y++) {
+              for (let x = 0; x < pw; x++) {
+                const sd = sqSd((x + 0.5) / sc - (bx + bw / 2), (y + 0.5) / sc - (by + bh / 2), bw / 2, bh / 2, rad) * sc;
+                if (sd < -ew * sc + 0.5 || sd > 2.0) continue;
+                const i = 4 * (y * pw + x);
+                for (let c = 0; c < 3; c++) {
+                  if (px[i + c] < lo) lo = px[i + c];
+                  if (px[i + c] < floorRgb[c] - 1) dark++;
+                }
+              }
+            }
+            const ci = 4 * (Math.floor((by + bh / 2) * sc) * pw + Math.floor((bx + bw / 2) * sc));
+            res.push({ rc, read: nRead === px.byteLength, dark, lo, centre: [px[ci], px[ci + 1], px[ci + 2]] });
+          }
+          H.layerDestroy(8);
+          const errs = drainHostErr();
+          const centreOk = (r) => Math.abs(r.centre[0] - 40) <= 1 && Math.abs(r.centre[1] - 44) <= 1 && Math.abs(r.centre[2] - 47) <= 1;
+          const ok = ldOk === 1 && errs.length === 0 && res.every((r) => r.rc === 1 && r.read && centreOk(r)) &&
+            res[0].dark > 0 && res[1].dark === 0 && res[1].lo >= 222;
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:kind4_picture_takes_ring', ok, twoPasses: res[0], onePass: res[1], glErrors: errs });
+        }
+
         // Check 6: real web/host.js kind == 4 template alpha-mask tint (pad.z = -1.0) & multiply tint (pad.z = 0.0).
         {
           const maskInst = new Float64Array(2 * INST);
@@ -3812,7 +3884,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 16,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 17,
       passed,
       total: programs.length,
       attribPassed,

@@ -619,6 +619,9 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   let clipping : Array[view::NodeId] = []
   let clipping_out : Array[view::NodeId] = []
   let rings : Array[(view::NodeId, FixedArray[Float])] = []
+  // (each ring's ring_fold_mode, where it was taken out and how deep the clips were then: Ctx::view_ring_fold)
+  let ring_folds : Array[(Int, Int, Int)] = []
+  picture_last[0] = -1
   let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)] = []
   let max_gpu_layers = 4
   let gpu_layers : signals::Ref[Int] = signals::ref_new(0)
@@ -688,7 +691,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         pop_clip()
       } else {
         let (_, held) = collections::opt_unwrap(rings.pop())
-        self.shot_ring_put(held)
+        let (fold, from, depth) = collections::opt_unwrap(ring_folds.pop())
+        if !(fold != 0 && self.view_ring_fold(held, 0, from, depth, fold == 2, ride_no_fuse_clip, 0)) {
+          self.shot_ring_put(held)
+        }
       }
     }
     while clipping_out.length() > 0 && !open_pred(clipping_out[clipping_out.length() - 1]) {
@@ -785,23 +791,27 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     // (the seam of an opaque ring flush with it sealed under it, as the window's tree does:
     // Ctx::emit_flush_outer_ring_seal)
     self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, ground_drawn, turn)
+    let block_at = self.ninst
     let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
     let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s)
     self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
+    let mut clip_simple = false
     if c.clips && !c.clips_self {
       let clips_past = tree.clips_past_of(c.id)
       let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, c.clips_way, clips_past)
       let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
       clipping.push(c.id)
+      clip_simple = c.clips_way == 0 && clips_past == 0.0 && !ground_drawn.reshaped()
       match tree.cut_across_of(c.id) {
         Some((from, to)) => {
           let from = dclamp(from, 0.0, c.w)
           let to = dclamp(to, 0.0, c.w)
           push_clip_intersect(x + from * s, y, x + dmax(from, to) * s, y + ch)
           clipping.push(c.id)
+          clip_simple = false
         }
         Option::None => ()
       }
@@ -820,6 +830,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     if outer_ring_at >= 0 && outer_ring_count > 0 && outer_ring_at + outer_ring_count <= self.ninst {
       if outer_ring_count == 1 {
         rings.push((c.id, self.shot_ring_take(outer_ring_at)))
+        ring_folds.push((0, outer_ring_at, 0))
       } else {
         let taken : Array[FixedArray[Float]] = []
         for _ in 0..<outer_ring_count {
@@ -828,13 +839,16 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         let mut ti = taken.length() - 1
         while ti >= 0 {
           rings.push((c.id, taken[ti]))
+          ring_folds.push((0, outer_ring_at, 0))
           ti = ti - 1
         }
       }
     }
     if ring_at >= 0 && ring_count > 0 && ring_at + ring_count <= self.ninst {
       if ring_count == 1 {
+        let fold = if c.bones != 0L { 0 } else { ring_fold_mode(self.inst, ring_at, ring_count, block_at, outer_ring_count, c.clips && !c.clips_self, clip_simple) }
         rings.push((c.id, self.shot_ring_take(ring_at)))
+        ring_folds.push((fold, ring_at, clip_stack.length()))
       } else {
         let taken : Array[FixedArray[Float]] = []
         for _ in 0..<ring_count {
@@ -843,6 +857,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         let mut ti = taken.length() - 1
         while ti >= 0 {
           rings.push((c.id, taken[ti]))
+          ring_folds.push((0, ring_at, 0))
           ti = ti - 1
         }
       }
@@ -881,6 +896,11 @@ fn Ctx::shot_ring_take(self : Ctx, k : Int) -> FixedArray[Float] {
   }
   self.ninst = n - 1
   self.shift_shape_tile_spans_remove(k)
+  // (the last picture drawn one back with what is after it: Ctx::view_ring_fold)
+  if picture_last[0] > k {
+    picture_last[0] = picture_last[0] - 1
+    picture_last[1] = picture_last[1] - 1
+  }
   held
 }
 
