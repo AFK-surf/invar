@@ -40,6 +40,7 @@ INPUTS = {
         "packages/hostapi/native/**",
         "examples/embed_host/**",
         "scripts/ci-prune-caches.sh",
+        "scripts/ci-trim-cas.py",
     ),
 }
 # Only exclude platform-specific files. In particular win_views.cpp includes
@@ -98,6 +99,7 @@ CASES = {
         "pion.toml", "pion.lock", "packages/ui/pion.toml", "packages/ui/src/a11y.pion",
         "packages/hostapi/native/wake_bridge.c", "examples/embed_host/guest/pion.toml",
         "examples/embed_host/guest/src/main.pion", "scripts/ci-prune-caches.sh",
+        "scripts/ci-trim-cas.py",
     ),
     (): (
         "README.md", "packages/host/native/README.md", "examples/embed_host/README.md",
