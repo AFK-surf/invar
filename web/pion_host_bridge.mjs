@@ -1296,7 +1296,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     invar_hostapi_set_native_wake() {},
     invar_hostapi_get_native_wake() {
-      return 0;
+      return 0n;
     },
     invar_hostapi_call_native_wake() {
       const H = host();
@@ -1304,7 +1304,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     invar_hostapi_set_native_log() {},
     invar_hostapi_get_native_log() {
-      return 0;
+      return 0n;
     },
     // Browser builds always forward `hostapi::log` directly to `H.log`/`console.log` (no wasm Tester).
     invar_hostapi_call_native_log(sPtr, sLen) {
@@ -1317,7 +1317,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     // A page cannot read the system's idle time: `hostapi::system_idle_seconds()` is -1 in a browser.
     invar_hostapi_set_native_idle() {},
     invar_hostapi_get_native_idle() {
-      return 0;
+      return 0n;
     },
     invar_hostapi_call_native_idle() {
       return -1;
@@ -1325,13 +1325,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
     // A page shapes text on its UI thread only: `hostapi::shape_detached_able()` is false in a browser.
     invar_hostapi_set_native_shape() {},
     invar_hostapi_get_native_shape() {
-      return 0;
+      return 0n;
     },
     invar_hostapi_call_native_shape() {
       return -1;
     },
     invar_hostapi_test_shape_cb_ptr() {
-      return 0;
+      return 0n;
     },
     invar_hostapi_test_shape_set_gen() {},
     invar_hostapi_test_shape_hits() {
@@ -1388,19 +1388,20 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     invar_hostapi_set_native_picked() {},
     invar_hostapi_get_native_pk_read() {
-      return 0;
+      return 0n;
     },
     invar_hostapi_get_native_pk_release() {
-      return 0;
+      return 0n;
     },
     invar_hostapi_call_native_pk_read(_file, _start, _end, metaPtr) {
       const mem = rt.getMemory();
-      if (mem && metaPtr) {
-        const meta = new Int32Array(mem.buffer, metaPtr, 2);
+      const p = Number(metaPtr);
+      if (mem && p > 0 && (p & 3) === 0 && p + 8 <= mem.buffer.byteLength) {
+        const meta = new Int32Array(mem.buffer, p, 2);
         meta[0] = -1;
         meta[1] = 0;
       }
-      return 0;
+      return 0n;
     },
     invar_hostapi_free_buf() {},
     invar_hostapi_call_native_pk_release(file) {
