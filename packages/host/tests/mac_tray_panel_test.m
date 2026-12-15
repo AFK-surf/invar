@@ -138,6 +138,7 @@ static int test_ticks;
   self.orderOutCalls++;
   self.mockVisible = NO;
 }
+- (void)orderFront:(id)sender { self.mockVisible = YES; }
 - (void)makeKeyAndOrderFront:(id)sender {
   (void)sender;
   self.mockVisible = YES;
@@ -2063,6 +2064,7 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
       CHECK(hrSlot.hiddenByApp == YES);
       CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
       mb_host_window_set_visible(hrWid, 1);
+      [hrSlot.view drawFrame];
       CHECK(hrSlot.hiddenByApp == NO);
       CHECK(mac_hit_global_monitor != nil && mac_hit_local_monitor != nil);
 
@@ -5148,7 +5150,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
                                                                            backing:NSBackingStoreBuffered
                                                                              defer:YES];
     ms.win = mwin;
-    ms.view = v0;
+    ms.view = [MBView new];
     win_slot_set(9, ms);
     MBWinSlot *pp = [MBWinSlot new];
     pp.wid = 10;
@@ -5158,10 +5160,8 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
                                                                            backing:NSBackingStoreBuffered
                                                                              defer:YES];
     pp.win = pwin;
-    pp.view = v0;
+    pp.view = [MBView new];
     win_slot_set(10, pp);
-    BOOL held = v0.held;
-    v0.held = NO;
     mb_host_window_set_visible(10, 1);
     CHECK(pwin.mockVisible == YES);
     CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
@@ -5205,7 +5205,6 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
     CHECK(mw.makeKeyCalls == 1);
     mwin.mockVisible = NO;
     win_slot_remove(9);
-    v0.held = held;
   }
 
   // o. window_show on a minimized first window: deminiaturized and fronted.
@@ -5983,6 +5982,69 @@ static int role_child(NSString *phase, NSString *role) {
   dispatch_async(dispatch_get_main_queue(), ^{ mb_host_exit(0); });
   [NSApp run];
   return 1;
+}
+
+static BOOL reveal_transaction;
+static void reveal_frame(int32_t wid, double w, double h, double scale, double t) {
+  reveal_transaction = ((CAMetalLayer *)win_slot_of(wid).view.layer).presentsWithTransaction;
+}
+
+static void test_warm_reopen(void) {
+  int wid = win_open(@"{\"panel\":true,\"noActivate\":true,\"keepWarm\":true,\"visible\":true}");
+  int normal = win_open(@"{\"visible\":true}");
+  MBWinSlot *ps = win_slot_of(wid), *ns = win_slot_of(normal);
+  CHECK(wid > 0 && normal > 0 && ps.panel && ps.keepWarm && !ns.panel);
+  ps.win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+  drain_main_queue_once();
+  CHECK(!ps.view.held && ps.win.alphaValue == 1 && ps.win.visible);
+  mb_host_window_set_visible(wid, 0);
+  CHECK(!ps.win.visible && !ps.outsideArmed);
+  ps.win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+  mb_host_window_set_visible(wid, 1);
+  CHECK(ps.view.held && ps.win.alphaValue == 0 && ps.win.ignoresMouseEvents);
+  CHECK(!ps.outsideArmed && views_visible_last_wid == wid && views_visible_last_on == 0);
+  mb_frame_fn saved = mb_cb.frame;
+  reveal_transaction = NO;
+  mb_cb.frame = reveal_frame;
+  [ps.view drawFrame];
+  mb_cb.frame = saved;
+  CHECK(reveal_transaction);
+  CHECK(!ps.view.held && ps.win.alphaValue == 1 && !ps.win.ignoresMouseEvents);
+  CHECK(ps.outsideArmed && views_visible_last_wid == wid && views_visible_last_on == 1);
+  mb_host_window_set_visible(wid, 1);
+  CHECK(!ps.view.held && ps.win.alphaValue == 1);
+
+  mb_host_window_set_visible(wid, 0);
+  mb_host_window_set_visible(wid, 1);
+  CHECK(ps.view.held);
+  mb_host_window_set_visible(wid, 0);
+  CHECK(!ps.view.held && ps.win.alphaValue == 1 && ps.hiddenByApp && !ps.win.ignoresMouseEvents);
+  drain_main_queue_once();
+  CHECK(!ps.win.visible && !ps.outsideArmed && ps.hiddenByApp);
+
+  // An empty draw cannot reveal the old drawable. The resize supplies the first usable frame.
+  NSSize size = ps.view.frame.size;
+  mb_host_window_set_visible(wid, 1);
+  [ps.view setFrameSize:NSZeroSize];
+  drain_main_queue_once();
+  CHECK(ps.view.held && ps.win.alphaValue == 0);
+  [ps.view setFrameSize:size];
+  CHECK(!ps.view.held && ps.win.alphaValue == 1);
+
+  mb_host_window_set_visible(normal, 0);
+  mb_host_window_set_visible(normal, 1);
+  CHECK(ns.view.held && ns.win.alphaValue == 0 && ns.activateOnReveal);
+  mb_host_window_set_visible(normal, 1);
+  CHECK(ns.activateOnReveal);
+  drain_main_queue_once();
+  CHECK(!ns.view.held && ns.win.alphaValue == 1 && ns.win.visible && !ns.activateOnReveal);
+
+  setenv("MBUI_WINDOW", "1", 1);
+  mb_host_windows(3, wid, mb_string_from_ns(@""));
+  mb_host_windows(3, normal, mb_string_from_ns(@""));
+  CHECK(wait_until(^BOOL { return !win_slot_of(wid) && !win_slot_of(normal); },
+                   MB_TEST_WAIT_MOST, "reopened windows closed", nil));
+  unsetenv("MBUI_WINDOW");
 }
 
 // A rounded borderless floating panel ("cornerRadius") and one kept warm while hidden ("keepWarm"): its layers cut to
@@ -7749,6 +7811,8 @@ static void test_mac_panel_outside_click(void) {
   CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
   CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
   mb_host_window_set_visible(a, 1);
+  CHECK(!as.outsideArmed);
+  [as.view drawFrame];
   CHECK(as.outsideArmed && !as.blurSaid);
   mac_outside_click(out, nil, YES);
   CHECK(test_blurs_of(drain_system_posts(), a) == 1);
@@ -8185,6 +8249,9 @@ int main(int argc, char **argv) {
     // Also deterministically exercise the >0.25s wedged-display-link fallback (mac_app.m:562)
     // so a NULL mb_cb.frame regression reproduces immediately instead of flaking under CI load.
     crash_stage = 4;
+    mb_host_window_set_visible(wid, 1);
+    [ps.view drawFrame];
+    // Exercise the watchdog on the already visible panel, after the deferred reveal.
     frame_calls = 0;
     ps.view.linkAskedAt = CACurrentMediaTime() - 0.5;
     mb_host_window_set_visible(wid, 1);
@@ -8204,6 +8271,8 @@ int main(int argc, char **argv) {
     CHECK(ps.hiddenByApp == NO);
     CHECK(win_slots[@(wid)].win == panelPtr);
     CHECK(render_forget_calls == 0);
+
+    [ps.view drawFrame];
 
     // 5. G1c: NSWindowDidResignKeyNotification unconditionally emits {"window_blur": wid} without closing/hiding.
     drain_system_posts();
@@ -8893,6 +8962,7 @@ int main(int argc, char **argv) {
       test_mac_reentrant_win_slots_close(v0, s0);
       test_mac_window_close_aba_guard();
       test_secondary_full_screen_behavior();
+      test_warm_reopen();
       test_rounded_keep_warm_panel();
       test_role_sizes();
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);

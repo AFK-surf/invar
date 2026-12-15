@@ -232,6 +232,8 @@ static NSView *the_box;
 @property(nonatomic) BOOL outsideArmed;
 @property(nonatomic) BOOL blurSaid;
 @property(nonatomic) BOOL hiddenByApp;
+// A regular window explicitly brought back by the app activates it once its new frame is visible.
+@property(nonatomic) BOOL activateOnReveal;
 // Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
 // occlusion notification, so the immediate reveal frame draws even before WindowServer posts async occlusionState.
 @property(nonatomic) BOOL revealing;
@@ -3943,6 +3945,20 @@ int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
   return mac_display_capture_screen(mac_screen_at_cursor(), layer_id, max_dim);
 }
 
+// Never enter the app's frame callback from the handler that opens or reopens the window.
+static void request_held_frame(MBView *v) {
+  __weak MBView *seen = v;
+  if (settle) [v requestFrame];
+  else
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (seen.held && seen.window) {
+        frame_late = 0;
+        seen.lastTick = -1.0;
+        [seen drawFrame];
+      }
+    });
+}
+
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (wid == 0) {
     if (visible) mb_host_window_show();
@@ -3960,6 +3976,12 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     mb_non_mod_keys_clear(&slot->physNonModKeys);
     mb_views_set_window_visible(wid, 0);
     hide_window_safely(slot.win, slot, NO);
+    if (slot.view.held && !slot.hideAfterFullScreenExit) {
+      slot.view.held = NO;
+      slot.activateOnReveal = NO;
+      mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
+      slot.win.alphaValue = 1;
+    }
     mac_hit_rects_sync_monitors();
     mac_outside_disarm(slot);
     return;
@@ -3978,6 +4000,18 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     mac_apply_slot_level(slot);
     [slot.win orderFront:nil];
     [slot.view requestFrame];
+    return;
+  }
+  // An ordered-out window can still carry its last drawable, even from a different appearance.
+  // Keep it transparent and click-through until the new frame commits, just as on open.
+  if (!slot.embedded && slot.view && !slot.win.visible && !slot.win.miniaturized) {
+    slot.activateOnReveal = !slot.panel && !slot.noActivate;
+    slot.view.held = YES;
+    slot.win.alphaValue = 0;
+    slot.win.ignoresMouseEvents = YES;
+    mac_apply_slot_level(slot);
+    [slot.win orderFront:nil];
+    request_held_frame(slot.view);
     return;
   }
   mb_views_set_window_visible(wid, 1);
@@ -4849,15 +4883,7 @@ static int win_open(NSString *what) {
   w.ignoresMouseEvents = YES;
   [w orderFront:nil];
   [w makeFirstResponder:v];
-  if (settle) [v requestFrame];
-  else
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (seen.held && seen.window) {
-        frame_late = 0;
-        seen.lastTick = -1.0;
-        [seen drawFrame];
-      }
-    });
+  request_held_frame(v);
   return wid;
 }
 
@@ -4867,6 +4893,8 @@ static void held_shown(MBView *v) {
   NSWindow *w = v.window;
   if (!v.held || !w || NSIsEmptyRect(v.bounds)) return;
   MBWinSlot *slot = slot_of_window(w);
+  BOOL activate = slot.activateOnReveal;
+  slot.activateOnReveal = NO;
   v.held = NO;
   if (slot && slot.hiddenByApp) {
     slot.cachedOccVisible = -1;
@@ -4898,9 +4926,10 @@ static void held_shown(MBView *v) {
   } else if (slot && slot.panel) {
     [w orderFrontRegardless];
     [w makeKeyWindow];
-    [w makeFirstResponder:v];
+    if (mac_slot_may_focus(slot)) [w makeFirstResponder:v];
   } else {
     [w makeKeyAndOrderFront:nil];
+    if (activate) [NSApp activateIgnoringOtherApps:YES];
   }
   if (slot) mac_outside_arm(slot);
   mac_streams_refilter();
