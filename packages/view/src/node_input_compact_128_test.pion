@@ -34,13 +34,13 @@ fn c128_owned(t : Tree) -> (Int, Int) {
     if !n.is_live() {
       continue
     }
-    if n.input.is_owned() {
+    if n.interact.input.is_owned() {
       inputs += 1
     }
-    c128_check(n.input.extra_owned() == !physical_equal(n.input.extra, no_node_input_extra), "node \{i}: mark and part agree")
-    if n.input.extra_owned() {
+    c128_check(n.interact.input.extra_owned() == !physical_equal(n.interact.input.extra, no_node_input_extra), "node \{i}: mark and part agree")
+    if n.interact.input.extra_owned() {
       extras += 1
-      c128_check(n.input.is_owned(), "node \{i}: an extra part only in an input part of its own")
+      c128_check(n.interact.input.is_owned(), "node \{i}: an extra part only in an input part of its own")
     }
   }
   (inputs, extras)
@@ -125,14 +125,14 @@ test "node input compact 128: 1,000 pressed, pointed, focused, said, keyed, shap
   let mut rows = 0
   for i in 0..<t.nodes.length() {
     let n = t.nodes[i]
-    if n.is_live() && n.input.on_press is Some(_) {
+    if n.is_live() && n.interact.input.on_press is Some(_) {
       rows += 1
-      c128_check(n.input.said is Some(_) && n.input.said_source is Some(_), "row \{i}: says")
-      c128_check(n.input.on_key is Some(_) && n.input.bit(input_focusable), "row \{i}: keys and focus")
-      c128_check(n.input.within_cell is Some(_) && n.input.pressed_cell is Some(_), "row \{i}: pointer cells")
-      c128_check(n.input.pointed_cell is Some(_) && n.input.focused_cell is Some(_), "row \{i}: focus cells")
-      c128_check(n.input.focus_shown_cell is Some(_) && n.input.cursor() == Some(Cursor::Hand), "row \{i}: shape")
-      c128_check(physical_equal(n.input.extra, no_node_input_extra), "row \{i}: the shared extra part read ")
+      c128_check(n.interact.input.said is Some(_) && n.interact.input.said_source is Some(_), "row \{i}: says")
+      c128_check(n.interact.input.on_key is Some(_) && n.interact.input.bit(input_focusable), "row \{i}: keys and focus")
+      c128_check(n.interact.input.within_cell is Some(_) && n.interact.input.pressed_cell is Some(_), "row \{i}: pointer cells")
+      c128_check(n.interact.input.pointed_cell is Some(_) && n.interact.input.focused_cell is Some(_), "row \{i}: focus cells")
+      c128_check(n.interact.input.focus_shown_cell is Some(_) && n.interact.input.cursor() == Some(Cursor::Hand), "row \{i}: shape")
+      c128_check(physical_equal(n.interact.input.extra, no_node_input_extra), "row \{i}: the shared extra part read ")
     }
   }
   c128_check(rows == 1000, "1,000 rows: \{rows}")
@@ -168,40 +168,40 @@ test "node input compact 128: defaults written back make no part; any other valu
   for d in defaults {
     d(n)
   }
-  c128_check(!n.input.is_owned() && physical_equal(n.input, no_node_input), "defaults on a plain node: no input part")
+  c128_check(!n.interact.input.is_owned() && physical_equal(n.interact.input, no_node_input), "defaults on a plain node: no input part")
   // (an input part of its own, the defaults of its extra part written back: no extra part)
   n.set_focus_keys(3)
-  c128_check(n.input.is_owned() && !n.input.extra_owned(), "a hot field: the input part alone")
+  c128_check(n.interact.input.is_owned() && !n.interact.input.extra_owned(), "a hot field: the input part alone")
   for d in defaults {
     d(n)
   }
-  c128_check(!n.input.extra_owned(), "defaults on its own input part: no extra part")
+  c128_check(!n.interact.input.extra_owned(), "defaults on its own input part: no extra part")
   let writes : Array[(String, (Node) -> Unit, (Node) -> Bool)] = [
-    ("bar_near", fn(m) { m.set_bar_near(6.0) }, fn(m) { m.input.extra.bar_near == 6.0 }),
-    ("system_tip", fn(m) { m.set_system_tip(Some("tip")) }, fn(m) { m.input.extra.system_tip == Some("tip") }),
-    ("wheel_said", fn(m) { m.set_wheel_said(2) }, fn(m) { m.input.extra.wheel_said == 2 }),
-    ("bones", fn(m) { m.set_bones(0x808080FFL) }, fn(m) { m.input.extra.bones == 0x808080FFL }),
+    ("bar_near", fn(m) { m.set_bar_near(6.0) }, fn(m) { m.interact.input.extra.bar_near == 6.0 }),
+    ("system_tip", fn(m) { m.set_system_tip(Some("tip")) }, fn(m) { m.interact.input.extra.system_tip == Some("tip") }),
+    ("wheel_said", fn(m) { m.set_wheel_said(2) }, fn(m) { m.interact.input.extra.wheel_said == 2 }),
+    ("bones", fn(m) { m.set_bones(0x808080FFL) }, fn(m) { m.interact.input.extra.bones == 0x808080FFL }),
     (
       "drawn_clear",
       fn(m) { m.set_drawn_clear(Some(NodeId::{ at: 0, gen: 0 })) },
-      fn(m) { m.input.extra.drawn_clear == Some(NodeId::{ at: 0, gen: 0 }) },
+      fn(m) { m.interact.input.extra.drawn_clear == Some(NodeId::{ at: 0, gen: 0 }) },
     ),
-    ("claims_said", fn(m) { m.set_claims_said(1) }, fn(m) { m.input.extra.claims_said == 1 }),
-    ("ground_read", fn(m) { m.set_ground_read(4) }, fn(m) { m.input.extra.ground_read == 4 }),
+    ("claims_said", fn(m) { m.set_claims_said(1) }, fn(m) { m.interact.input.extra.claims_said == 1 }),
+    ("ground_read", fn(m) { m.set_ground_read(4) }, fn(m) { m.interact.input.extra.ground_read == 4 }),
   ]
   for w in writes {
     let held : Array[View] = []
     let u = Tree::new(fn(root : View) { root.box(fn(b : View) { held.push(b) }) |> ignore })
     u.frame(100.0, 100.0, now=0.0)
     let m = u.nodes[held[0].at]
-    c128_check(!m.input.is_owned(), w.0 + ": none before")
+    c128_check(!m.interact.input.is_owned(), w.0 + ": none before")
     (w.1)(m)
-    c128_check(m.input.is_owned() && m.input.extra_owned() && (w.2)(m), w.0 + ": both made and read back")
-    c128_check(m.input.holds_defaults() == false && !m.input.extra.holds_defaults(), w.0 + ": not the defaults")
+    c128_check(m.interact.input.is_owned() && m.interact.input.extra_owned() && (w.2)(m), w.0 + ": both made and read back")
+    c128_check(m.interact.input.holds_defaults() == false && !m.interact.input.extra.holds_defaults(), w.0 + ": not the defaults")
     c128_check(no_node_input_extra.holds_defaults() && no_node_input.holds_defaults(), w.0 + ": shared ones untouched")
-    m.let_go_held(t)
-    c128_check(physical_equal(m.input, no_node_input), w.0 + ": let go, the shared part read again")
-    c128_check(m.input.extra.holds_defaults() && physical_equal(m.input.extra, no_node_input_extra), w.0 + ": defaults")
+    m.let_go_held(t, held[0].at)
+    c128_check(physical_equal(m.interact.input, no_node_input), w.0 + ": let go, the shared part read again")
+    c128_check(m.interact.input.extra.holds_defaults() && physical_equal(m.interact.input.extra, no_node_input_extra), w.0 + ": defaults")
     u.dispose()
   }
   t.dispose()
@@ -229,12 +229,12 @@ test "node input compact 128: a node made again in a slot whose last life had an
   t.frame(200.0, 200.0, now=0.0)
   let first = ids[ids.length() - 1]
   let n = t.nodes[first.at]
-  c128_check(n.input.is_owned() && n.input.extra_owned(), "a wheel and a tip: the extra part made")
-  c128_check(n.input.extra.on_wheel is Some(_) && n.input.extra.system_tip == Some("tip"), "read back")
+  c128_check(n.interact.input.is_owned() && n.interact.input.extra_owned(), "a wheel and a tip: the extra part made")
+  c128_check(n.interact.input.extra.on_wheel is Some(_) && n.interact.input.extra.system_tip == Some("tip"), "read back")
   shown.set(false)
   t.frame(200.0, 200.0, now=16.0)
-  c128_check(physical_equal(n.input, no_node_input) && physical_equal(n.input.extra, no_node_input_extra), "let go")
-  c128_check(n.input.extra.on_wheel is None && n.input.extra.system_tip is None, "the defaults read")
+  c128_check(physical_equal(n.interact.input, no_node_input) && physical_equal(n.interact.input.extra, no_node_input_extra), "let go")
+  c128_check(n.interact.input.extra.on_wheel is None && n.interact.input.extra.system_tip is None, "the defaults read")
   t.dispose()
   c128_check(shared_defaults_untouched(), "nothing shared written")
 }

@@ -254,8 +254,8 @@ fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Ar
 fn Tree::holder_let_go(self : Tree, at : Int) -> Unit {
   self.holder_specs.remove(at)
   let n = self.nodes[at]
-  if n.input.is_owned() {
-    n.input.set_bit(input_holder, false)
+  if n.interact.input.is_owned() {
+    n.interact.input.set_bit(input_holder, false)
   }
   self.holders_any = !self.holder_specs.is_empty()
 }
@@ -364,7 +364,7 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
         }
         let mn = self.nodes[m]
         if mn.look.extra_part.held_corners() != Some(k) {
-          mn.set_look_held_corners(self, Some(k))
+          mn.set_look_held_corners(self, m, Some(k))
           self.look_marked_at(m)
         }
         cornered.push(NodeId::{ at: m, gen: mn.gen() })
@@ -380,13 +380,13 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
       continue
     }
     if self.alive_id(id) && !cornered.contains(id) && self.nodes[id.at].look.extra_part.held_corners() is Some(_) {
-      self.nodes[id.at].set_look_held_corners(self, Option::None)
+      self.nodes[id.at].set_look_held_corners(self, id.at, Option::None)
       self.look_marked_at(id.at)
     }
   }
   spec.cornered = cornered
   if h.look.extra_part.between_rects() != rects {
-    h.set_look_between_rects(self, rects)
+    h.set_look_between_rects(self, at, rects)
     self.look_marked_at(at)
   }
   // (one that draws no lines and joins nothing now, its corners all taken back: nothing left to work out, until it

@@ -302,7 +302,7 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
   let mut i = self.at
   while i >= 0 {
     let m = tree.nodes[i]
-    if i != self.at && m.motion.scroll_off is Some(_) {
+    if i != self.at && m.interact.motion.scroll_off is Some(_) {
       return (0.0, 0.0)
     }
     if !m.slot() && m.look.clips() {

@@ -81,8 +81,8 @@ test "node compact 192: a slot made again counts its generation up and takes its
     let again = ids[ids.length() - 1]
     c192_check(again.at == first.at, "round \{round}: the same slot")
     c192_check(n.is_live() && n.gen() == first.gen + round && again.gen == n.gen(), "round \{round}: generation counted up")
-    c192_check(n.parent() == parent && n.draw_id() == again, "round \{round}: held where it was made, its id its own")
-    c192_check(!n.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "round \{round}: no motion part made")
+    c192_check(n.parent() == parent && n.draw_id_at(first.at) == again, "round \{round}: held where it was made, its id its own")
+    c192_check(!n.interact.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "round \{round}: no motion part made")
   }
   t.dispose()
 }
@@ -111,7 +111,7 @@ test "node compact 192: live is a mark of its own, kept apart from every other m
   c192_check(n.draw_flags == was, "set live again: as it was")
   // (what clears content's marks and a dead slot's held marks keeps it)
   n.draw_flags = n.draw_flags | content_flags | node_held_flags
-  n.clear_content(t)
+  n.clear_content(t, t.nodes[0].kids_raw[0])
   c192_check(n.is_live(), "content cleared: still live")
   n.draw_flags = n.draw_flags & node_held_flags.lnot()
   c192_check(n.is_live(), "held marks cleared: still live")
@@ -125,9 +125,9 @@ test "node compact 192: defaults written back make no motion part; any other val
   let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
   t.frame(100.0, 100.0, now=0.0)
   let n = t.nodes[t.nodes[0].kids_raw[0]]
-  c192_check(!n.motion.is_owned() && !n.input.is_owned(), "plain: no parts of its own")
+  c192_check(!n.interact.motion.is_owned() && !n.interact.input.is_owned(), "plain: no parts of its own")
   c192_check(n.ls() == 1.0 && n.lpx() == 0.0 && n.lpy() == 0.0 && n.drawn_box() == zero4, "defaults read")
-  c192_check(n.left_at() == -1.0 && n.motion.scroll_off is None, "not leaving, no scroll offset")
+  c192_check(n.left_at() == -1.0 && n.interact.motion.scroll_off is None, "not leaving, no scroll offset")
   n.set_ls(1.0)
   n.set_lpx(0.0)
   n.set_lpy(0.0)
@@ -135,8 +135,8 @@ test "node compact 192: defaults written back make no motion part; any other val
   n.set_left_at(-1.0)
   n.set_scroll_off(Option::None)
   t.left_at_set(n, -1.0)
-  c192_check(!n.motion.is_owned() && !n.input.is_owned(), "defaults written back: still no part of its own")
-  c192_check(physical_equal(n.motion, no_node_motion), "the shared motion part read")
+  c192_check(!n.interact.motion.is_owned() && !n.interact.input.is_owned(), "defaults written back: still no part of its own")
+  c192_check(physical_equal(n.interact.motion, no_node_motion), "the shared motion part read")
   let writes : Array[(String, (Node) -> Unit, (Node) -> Bool)] = [
     ("ls", fn(m) { m.set_ls(0.5) }, fn(m) { m.ls() == 0.5 }),
     ("lpx", fn(m) { m.set_lpx(12.0) }, fn(m) { m.lpx() == 12.0 }),
@@ -147,7 +147,7 @@ test "node compact 192: defaults written back make no motion part; any other val
     (
       "scroll_off",
       fn(m) { m.set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { 5.0 } })) },
-      fn(m) { m.motion.scroll_off is Some(_) },
+      fn(m) { m.interact.motion.scroll_off is Some(_) },
     ),
   ]
   for w in writes {
@@ -155,10 +155,10 @@ test "node compact 192: defaults written back make no motion part; any other val
     let u = Tree::new(fn(root : View) { root.box(fn(b : View) { held.push(b) }) |> ignore })
     u.frame(100.0, 100.0, now=0.0)
     let m = u.nodes[held[0].at]
-    c192_check(!m.motion.is_owned(), w.0 + ": none before")
+    c192_check(!m.interact.motion.is_owned(), w.0 + ": none before")
     (w.1)(m)
-    c192_check(m.motion.is_owned() && (w.2)(m), w.0 + ": made and read back")
-    c192_check(!m.input.is_owned(), w.0 + ": no input part made for it")
+    c192_check(m.interact.motion.is_owned() && (w.2)(m), w.0 + ": made and read back")
+    c192_check(!m.interact.input.is_owned(), w.0 + ": no input part made for it")
     c192_check(no_node_motion.holds_defaults() && !no_node_motion.is_owned(), w.0 + ": shared one untouched")
     u.dispose()
   }
@@ -174,14 +174,14 @@ test "node compact 192: leaving counted once; its motion part let go with it, th
   let n = t.nodes[held[0].at]
   let marks = t.perf_aux().pressless_marks
   t.left_at_set(n, 10.0)
-  c192_check(n.left_at() == 10.0 && n.motion.is_owned(), "leaving: kept in its motion part")
+  c192_check(n.left_at() == 10.0 && n.interact.motion.is_owned(), "leaving: kept in its motion part")
   c192_check(t.perf_aux().pressless_marks == marks + 1, "counted once")
   t.left_at_set(n, 20.0)
   c192_check(t.perf_aux().pressless_marks == marks + 1, "leaving again: not counted twice")
   t.left_at_set(n, -1.0)
   c192_check(n.left_at() == -1.0 && t.perf_aux().pressless_marks == marks, "back: uncounted")
-  n.let_go_held(t)
-  c192_check(!n.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "let go: the shared defaults read")
+  n.let_go_held(t, held[0].at)
+  c192_check(!n.interact.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "let go: the shared defaults read")
   t.dispose()
   c192_check(shared_defaults_untouched(), "nothing shared written")
 }
@@ -193,7 +193,7 @@ test "node compact 192: a scroll list's held keeps its offset in the motion part
   let sc = Scroll::list()
   let t = c192_tree(30, held_at, list_at, sc)
   let h = t.nodes[held_at.v]
-  c192_check(h.motion.scroll_off is Some(_) && h.motion.is_owned() && h.motion.scroll_by == list_at.v, "held: offset beside scroll_by")
+  c192_check(h.interact.motion.scroll_off is Some(_) && h.interact.motion.is_owned() && h.interact.motion.scroll_by == list_at.v, "held: offset beside scroll_by")
   let mut plain = 0
   for i in 0..<t.nodes.length() {
     let n = t.nodes[i]
@@ -201,8 +201,8 @@ test "node compact 192: a scroll list's held keeps its offset in the motion part
       continue
     }
     plain = plain + 1
-    c192_check(n.motion.scroll_off is None, "node \{i}: no scroll offset")
-    c192_check(!n.motion.is_owned(), "node \{i}: no motion part")
+    c192_check(n.interact.motion.scroll_off is None, "node \{i}: no scroll offset")
+    c192_check(!n.interact.motion.is_owned(), "node \{i}: no motion part")
     c192_check(n.ls() == 1.0 && n.lpx() == 0.0 && n.lpy() == 0.0 && n.left_at() == -1.0, "node \{i}: defaults read")
   }
   c192_check(plain >= 60, "rows and labels walked: \{plain}")
@@ -211,7 +211,7 @@ test "node compact 192: a scroll list's held keeps its offset in the motion part
   t.frame(300.0, 600.0, now=16.0)
   for i in 0..<t.nodes.length() {
     if i != held_at.v && i != list_at.v && t.nodes[i].is_live() {
-      c192_check(!t.nodes[i].motion.is_owned(), "scrolled: node \{i} no motion part")
+      c192_check(!t.nodes[i].interact.motion.is_owned(), "scrolled: node \{i} no motion part")
     }
   }
   t.dispose()
@@ -231,10 +231,10 @@ test "node compact 192: scaled about its middle keeps where and how much; back t
   })
   t.frame(300.0, 300.0, now=0.0)
   let n = t.nodes[held[0].at]
-  c192_check(!n.motion.is_owned() && n.lpx() == 0.0 && n.lpy() == 0.0, "as big as laid out: its pivot kept as none")
+  c192_check(!n.interact.motion.is_owned() && n.lpx() == 0.0 && n.lpy() == 0.0, "as big as laid out: its pivot kept as none")
   scale.set(0.5)
   t.frame(300.0, 300.0, now=16.0)
-  c192_check(n.motion.is_owned() && n.ls() == 0.5, "scaled: \{n.ls()}")
+  c192_check(n.interact.motion.is_owned() && n.ls() == 0.5, "scaled: \{n.ls()}")
   c192_check(n.lpx() == 50.0 && n.lpy() == 20.0, "about its middle: \{n.lpx()} \{n.lpy()}")
   scale.set(1.0)
   t.frame(300.0, 300.0, now=32.0)

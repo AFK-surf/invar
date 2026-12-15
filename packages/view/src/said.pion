@@ -430,14 +430,14 @@ pub struct SaidNode {
 
 pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
-  match n.input.extra.said_overs {
+  match n.interact.input.extra.said_overs {
     Some(overs) => {
-      n.input.said_source = Some(said)
+      n.interact.input.said_source = Some(said)
       self.says_bind(said_over_all(said, overs), loc)
     }
     Option::None => {
       // (kept for a View::says_over told later; nothing else is done for a node no one adds to)
-      if n.input.is_owned() || said is Live::By(_) || said.eval() is Some(_) {
+      if n.interact.input.is_owned() || said is Live::By(_) || said.eval() is Some(_) {
         n.input_mut().said_source = Some(said)
       }
       self.says_bind(said, loc)
@@ -499,7 +499,7 @@ fn said_over_all(source : Live[Option[Said]], overs : Array[(Said) -> Said]) -> 
 fn View::says_bind(self : View, said : Live[Option[Said]], loc : String) -> Unit {
   self.bind(loc=loc, .Says, said, Phase::Said, fn(s) {
     let n = self.tree.nodes[self.at]
-    let was = n.input.said is Some(_)
+    let was = n.interact.input.said is Some(_)
     n.set_said(s)
     if was != (s is Some(_)) {
       self.tree.kids_seek_invalidate()
@@ -511,7 +511,7 @@ fn View::says_bind(self : View, said : Live[Option[Said]], loc : String) -> Unit
 /// What node `id` is called as it says (View::says: its label; "" none, or no live node).
 pub fn Tree::said_label(self : Tree, id : NodeId) -> String {
   if self.alive_id(id) {
-    match self.nodes[id.at].input.said {
+    match self.nodes[id.at].interact.input.said {
       Some(s) => s.label
       Option::None => ""
     }
@@ -524,7 +524,7 @@ pub fn Tree::said_label(self : Tree, id : NodeId) -> String {
 /// What node `id` says it is (View::says; None: nothing, or no live node).
 pub fn Tree::said_of(self : Tree, id : NodeId) -> Option[Said] {
   if self.alive_id(id) {
-    self.nodes[id.at].input.said
+    self.nodes[id.at].interact.input.said
   } else {
     Option::None
   }
@@ -533,7 +533,7 @@ pub fn Tree::said_of(self : Tree, id : NodeId) -> Option[Said] {
 ///|
 /// Whether node `id` says it is a picture (View::says: Role Image; no live node, not).
 pub fn Tree::says_picture(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && (match self.nodes[id.at].input.said { Option::Some(payload) if ((match payload.role { Role::Image => true, _ => false })) => true, _ => false })
+  self.alive_id(id) && (match self.nodes[id.at].interact.input.said { Option::Some(payload) if ((match payload.role { Role::Image => true, _ => false })) => true, _ => false })
 }
 
 ///|
@@ -695,7 +695,7 @@ fn Tree::said_entry_at(self : Tree, at : Int) -> Bool {
   if n.hosted() || at == 0 {
     return false
   }
-  n.input.said is Some(_) || (n.parent() >= 0 && self.nodes[n.parent()].scroll_held() == at)
+  n.interact.input.said is Some(_) || (n.parent() >= 0 && self.nodes[n.parent()].scroll_held() == at)
 }
 
 ///|
@@ -710,7 +710,13 @@ fn Tree::said_entry_at(self : Tree, at : Int) -> Bool {
 pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) -> String, set? : (String, WordsLook) -> String, under? : Int, whole? : Bool) -> SaidPass {
   let set = match set { Some(v) => v, None => fn(w, _) { w } }
   let under = under.unwrap_or(-2)
-  let whole = whole.unwrap_or(false)
+  // (the first pass asked: what is read out tracked from now on, every node gone through this once, as no change of any
+  // was marked before)
+  let first = !self.said_tracking
+  if first {
+    self.said_tracking = true
+  }
+  let whole = whole.unwrap_or(false) || first
 
   // (what each says as of now: as Tree::said_order)
   signals::untracked(fn() { self.pull() })
@@ -724,7 +730,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
         let (_, py, _, _) = self.projected(at)
         let mut sh = self.nodes[at].parent()
         while sh >= 0 && sh < self.nodes.length() {
-          if self.nodes[sh].motion.scroll_off is Some(_) {
+          if self.nodes[sh].interact.motion.scroll_off is Some(_) {
             break
           }
           sh = self.nodes[sh].parent()
@@ -780,7 +786,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   // walk, nothing made)
   if !whole &&
   !sticks_any &&
-  self.nodes[0].said_rev() <= seen &&
+  self.said_rev_at(0) <= seen &&
   self.said_again.is_empty() &&
   self.said_helds.is_empty() {
     return SaidPass::{ entries: entries, root: None }
@@ -796,7 +802,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let id = NodeId::{ at: at, gen: n.gen() }
     visited.set(at, true)
     let crossed = signals::ref_new(false)
-    let label = match n.input.said {
+    let label = match n.interact.input.said {
       Some(said) if said.label != "" => Some(said.label)
       Some(said) if words && said.role.named_by_held() =>
       Some(self.words_within(id, fn(h) {
@@ -830,16 +836,16 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       self.said_helds.set(at, self.said_held_seen(id, parent))
     }
     let rect = if n.content_ready() {
-      let (w, h) = n.content_size(self)
+      let (w, h) = n.content_size(self, at)
       (x, y, w * s, h * s)
     } else {
       (0.0, 0.0, 0.0, 0.0)
     }
     entries.push(SaidEntry::{
       id: id,
-      said: n.input.said,
+      said: n.interact.input.said,
       rect: rect,
-      disabled: self.pressless_at(at) || said_disabled(n.input.said),
+      disabled: self.pressless_at(at) || said_disabled(n.interact.input.said),
       presses: self.presses_do(id),
       focus: self.can_focus(id),
       label: label,
@@ -859,7 +865,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let mut i = at
     while i >= 0 {
       let m = self.nodes[i]
-      if !m.is_live() || m.out() || m.input.bit(input_said_hidden) || m.left_at() >= 0.0 || m.input.extra.bones != 0L {
+      if !m.is_live() || m.out() || m.interact.input.bit(input_said_hidden) || m.left_at() >= 0.0 || m.interact.input.extra.bones != 0L {
         return false
       }
       i = m.parent()
@@ -918,7 +924,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     entry(at, up, x, y, s, false, false)
   }, None => break } } }
   // (what the window holds: each of its layers' in their order, with its place in the window's stack)
-  let root = if whole || self.nodes[0].kids_rev() > seen || collections::ordered_map_contains_mapkey(self.said_again, 0) {
+  let root = if whole || self.kids_rev_at(0) > seen || collections::ordered_map_contains_mapkey(self.said_again, 0) {
     let out : Array[(Int, Array[SaidKid])] = []
     let crossed = signals::ref_new(false)
     // (whether it holds any node that says what it is or hosts an old view, hidden or not: Tree::said_order's)
@@ -980,17 +986,17 @@ fn said_order_walk_fast(
     return
   }
   // (leaving, or in its bones: none of it read out, View::bones)
-  let hid = hid || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.extra.bones != 0L
-  let cur_pressless_own = pressless_own || n.left_at() >= 0.0 || n.inert() || n.input.extra.bones != 0L
+  let hid = hid || n.interact.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.interact.input.extra.bones != 0L
+  let cur_pressless_own = pressless_own || n.left_at() >= 0.0 || n.inert() || n.interact.input.extra.bones != 0L
   let cur_in_modal = in_modal || at == modal_at
-  let cur_fast = fast_proj && n.motion.lift is Option::None
+  let cur_fast = fast_proj && n.interact.motion.lift is Option::None
   let mut cur_x = px
   let mut cur_y = py
   let mut cur_dx = pdx
   let mut cur_dy = pdy
   let mut cur_s = ps
   if cur_fast && !n.slot() {
-    let (sx, sy) = if n.motion.scroll_off is Some(_) { self.scroll_off_now(n) } else { (0.0, 0.0) }
+    let (sx, sy) = if n.interact.motion.scroll_off is Some(_) { self.scroll_off_now(n) } else { (0.0, 0.0) }
     let ms = n.ls()
     let bdx = n.lx + sx + (1.0 - ms) * n.lpx()
     let bdy = n.ly + sy + (1.0 - ms) * n.lpy()
@@ -1002,13 +1008,13 @@ fn said_order_walk_fast(
   }
   let mut next_parent = parent
   let mut next_depth = depth
-  if n.input.said is Some(_) || n.hosted() {
+  if n.interact.input.said is Some(_) || n.hosted() {
     let id = NodeId::{ at: at, gen: n.gen() }
     let rect = if anc_out {
       (0.0, 0.0, 0.0, 0.0)
     } else {
       if n.content_ready() {
-        let (w, h) = n.content_size(self)
+        let (w, h) = n.content_size(self, at)
         if cur_fast {
           if n.hosted() {
             (cur_x, cur_y, w * cur_s, h * cur_s)
@@ -1030,11 +1036,11 @@ fn said_order_walk_fast(
     }
     out.push(SaidNode::{
       id: id,
-      said: n.input.said,
+      said: n.interact.input.said,
       hosted: n.hosted(),
       allowed: allowed,
       hidden: hid,
-      disabled: !allowed || cur_pressless_own || said_disabled(n.input.said),
+      disabled: !allowed || cur_pressless_own || said_disabled(n.interact.input.said),
       rect: rect,
       parent: parent,
       depth: depth,
@@ -1046,7 +1052,7 @@ fn said_order_walk_fast(
     let layers = self.root_layers()
     for k in layers {
       let kn = self.nodes[k]
-      let k_stack = if kn.input.bit(input_over_all) { 2147483647 } else { kn.motion.stack }
+      let k_stack = if kn.interact.input.bit(input_over_all) { 2147483647 } else { kn.interact.motion.stack }
       let (k_pressless, k_anc_out) = if kn.parent() == 0 {
         (cur_pressless_own, anc_out)
       } else {
@@ -1118,17 +1124,17 @@ fn words_within_walk_fast(
   let n = self.nodes[at]
   if can_draw && n.is_live() && n.content_ready() {
     // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
-    match n.content(self) {
+    match n.content(self, at) {
       Some(c) => put(if c.words_breaks { c.words } else { set(c.words, c.words_look) })
       None => put(if n.look.words_breaks() { n.words } else { set(n.words, n.look.words_look) })
     }
   }
   for k in self.kids_in_order(at) {
     let kn = self.nodes[k]
-    if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.extra.bones != 0L {
+    if !kn.is_live() || kn.out() || kn.interact.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.interact.input.extra.bones != 0L {
       continue
     }
-    match kn.input.said {
+    match kn.interact.input.said {
       Some(s) if s.label != "" => put(s.label)
       _ =>
       if kn.hosted() {
@@ -1147,7 +1153,7 @@ fn words_within_walk_fast(
 
 fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
   let kn = self_cap_1.nodes[k]
-  if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.extra.bones != 0L {
+  if !kn.is_live() || kn.out() || kn.interact.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.interact.input.extra.bones != 0L {
     return
   }
   let id = NodeId::{ at: k, gen: kn.gen() }
@@ -1165,15 +1171,15 @@ fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : 
 
 fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, known_cap : (NodeId) -> Bool, read_cap_2 : (Int) -> Bool, seen_cap : Int, self_cap_2 : Tree, sticks_any_cap : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
   let n = self_cap_2.nodes[at]
-  if !n.is_live() || n.out() || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.extra.bones != 0L {
+  if !n.is_live() || n.out() || n.interact.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.interact.input.extra.bones != 0L {
     return
   }
   // (nothing of it changed, nor what holds it: as the pass before found it)
-  if !all && !forced && n.said_rev() <= seen_cap {
+  if !all && !forced && self_cap_2.said_rev_at(at) <= seen_cap {
     return
   }
   // (it itself changed: what it holds read out again, where it is drawn, whether it takes presses)
-  let forced = forced || n.own_rev() > seen_cap
+  let forced = forced || self_cap_2.own_rev_at(at) > seen_cap
   // (where it is drawn: Tree::projected's, from the window down, unified with sticky / section-sticky offsets)
   // (on the stack: nothing made for each node gone through)
   let mut ry = room_y
@@ -1183,7 +1189,7 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
     (px, py, ps, held_y, held_s, held_lh)
   } else {
     if sticks_any_cap {
-      if n.motion.scroll_off is Some(_) {
+      if n.interact.motion.scroll_off is Some(_) {
         ry = py
         rs = ps
         ex = 0.0
@@ -1213,7 +1219,7 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
     let fresh = all || !known_cap(id)
     all = fresh
     let again = collections::ordered_map_get_mapkey(self_cap_2.said_again, at) == Some(n.gen())
-    entry_cap(at, parent, x, y, s, fresh || n.words_rev() > seen_cap || again, fresh || n.kids_rev() > seen_cap || again)
+    entry_cap(at, parent, x, y, s, fresh || self_cap_2.words_rev_at(at) > seen_cap || again, fresh || self_cap_2.kids_rev_at(at) > seen_cap || again)
     up = Some(id)
   }
   for k in self_cap_2.kids_in_order(at) {
@@ -1226,7 +1232,7 @@ fn tree_said_pass_says_any(self_cap_3 : Tree, k : Int) -> Bool {
   if !n.is_live() || n.out() {
     return false
   }
-  if n.input.said is Some(_) || n.hosted() {
+  if n.interact.input.said is Some(_) || n.hosted() {
     return true
   }
   let kids = self_cap_3.kids_in_order(k)

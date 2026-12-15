@@ -279,8 +279,12 @@ test "pad drop0 sparse: seen marks are kept in the node, as few as its depth, wi
   aux.layout_mark_list.push(t.nodes.length() + 5)
   t.layout_marks_invalidate()
   debug_assert(aux.layout_mark_list.length() == 0, "passed over")
-  // (the said ancestor's seek: marked as far as it goes, wiped by its list)
+  // (the said ancestor's seek: marked as far as it goes, wiped by its list; only once what is read out is tracked, a
+  // screen reader having asked: none marked before)
   t.said_revs = t.said_revs + 1
+  t.marked_up(at, false, false, false, true, false)
+  debug_assert(aux.kids_seek_list.length() == 0 && t.said_revs_buf.length() == 0, "untracked: no seek, no side table")
+  t.said_tracking = true
   t.marked_up(at, false, false, false, true, false)
   let seeks = aux.kids_seek_list.length()
   debug_assert(seeks > 0 && seeks <= 4, "seek marked as far as its depth (\{seeks})")
@@ -289,7 +293,7 @@ test "pad drop0 sparse: seen marks are kept in the node, as few as its depth, wi
   }
   t.said_revs = t.said_revs + 1
   t.marked_up(leaf[100], false, false, false, true, false)
-  debug_assert(t.nodes[0].kids_rev() != t.said_revs || aux.kids_seek_list.length() > seeks, "a sibling's seek")
+  debug_assert(t.kids_rev_at(0) != t.said_revs || aux.kids_seek_list.length() > seeks, "a sibling's seek")
   t.kids_seek_invalidate()
   let mut ks = 0
   for n in t.nodes {

@@ -52,7 +52,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
   }
   let apart = if st.position() != flex::PositionType::Absolute {
     0
-  } else if n.input.extra.beside is Some(_) {
+  } else if n.interact.input.extra.beside is Some(_) {
     2
   } else if st.inset_left_kind() == flex::LEN_PT &&
   st.inset_left_value() == 0.0 &&
@@ -83,21 +83,21 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
       Some(Some(w)) => w
       _ => Double::from_bits(0x7ff8000000000000L)
     },
-    min_within: n.motion.min_w_within(),
+    min_within: n.interact.motion.min_w_within(),
     max_w: max_w,
     apart: apart,
-    off: (n.look.dx() + n.motion.moved.0, n.look.dy() + n.motion.moved.1),
+    off: (n.look.dx() + n.interact.motion.moved.0, n.look.dy() + n.interact.motion.moved.1),
     // (a binding of its offset is kept among its properties while it is bound: View::bind's `props`)
-    moves_own: n.prop_has(Prop::Offset.ord()) || n.motion.moved_by is Some(_),
+    moves_own: n.prop_has(Prop::Offset.ord()) || n.interact.motion.moved_by is Some(_),
     scrolls: if n.scroll_held() < 0 {
       0
-    } else if n.motion.scroll_across() {
+    } else if n.interact.motion.scroll_across() {
       2
     } else {
       1
     },
     drop: st.drop(),
-    shorter: n.motion.shorter,
+    shorter: n.interact.motion.shorter,
   })
 }
 
@@ -126,8 +126,8 @@ pub fn Tree::corner_facts_into(
   let n = self.nodes[id.at]
   let st = n.flex.style
   out[corner_fact_apart] = if st.position() == flex::PositionType::Absolute { 1.0 } else { 0.0 }
-  out[corner_fact_off_x] = n.look.dx() + n.motion.moved.0
-  out[corner_fact_off_y] = n.look.dy() + n.motion.moved.1
+  out[corner_fact_off_x] = n.look.dx() + n.interact.motion.moved.0
+  out[corner_fact_off_y] = n.look.dy() + n.interact.motion.moved.1
   out[corner_fact_mar_l] = st.margin_left_value()
   out[corner_fact_mar_t] = st.margin_top_value()
   out[corner_fact_mar_r] = st.margin_right_value()

@@ -526,9 +526,9 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
     guard n.is_live() else { continue }
-    if n.motion.scroll_had_siblings > 0 {
+    if n.interact.motion.scroll_had_siblings > 0 {
       out.push(
-        "View::scrolls called on container node \{at} that already had \{n.motion.scroll_had_siblings} sibling children; wrap the scrollable area in a child box or use ui::scroll_box / View::scroll_box instead",
+        "View::scrolls called on container node \{at} that already had \{n.interact.motion.scroll_had_siblings} sibling children; wrap the scrollable area in a child box or use ui::scroll_box / View::scroll_box instead",
       )
     }
     // A parked or dropped branch keeps geometry from its last layout.
@@ -536,7 +536,7 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
     guard n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() else { continue }
     let held = self.nodes[n.scroll_held()]
     guard held.is_live() else { continue }
-    if n.motion.scroll_across() {
+    if n.interact.motion.scroll_across() {
       if self.last_w > 0.0 && n.flex.width > self.last_w + 1.0 && held.flex.width - n.flex.width <= 0.5 {
         out.push(
           "unbounded horizontal scroller at node \{at}: scroller width (\{n.flex.width}) exceeds window (\{self.last_w}) with reach<=0; add .fill() or .min_width(Is(Some(0.0))) on its flex ancestors",
@@ -556,7 +556,7 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
 /// Gaussian blur standard deviation in points applied to this node and its subtree.
 pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .Blur, radius, .Paint, fn(r) {
-    self.tree.nodes[self.at].set_look_blur(self.tree, if r > 0.0 { r } else { 0.0 })
+    self.tree.nodes[self.at].set_look_blur(self.tree, self.at, if r > 0.0 { r } else { 0.0 })
   })
   self
 }
@@ -569,7 +569,7 @@ pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -
 pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(a) {
     let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }
-    self.tree.nodes[self.at].set_look_group_alpha(self.tree, clamped)
+    self.tree.nodes[self.at].set_look_group_alpha(self.tree, self.at, clamped)
   })
   self
 }
@@ -1288,29 +1288,29 @@ pub fn Tree::bones_of(self : Tree, id : NodeId) -> Int64 {
 pub fn Tree::press_or_drag_of(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
-  if n.hosted() || (n.points_only() && n.input.extra.hold_only.is_none()) || n.input.bit(input_as_ground) || self.pressless_at(id.at) {
+  if n.hosted() || (n.points_only() && n.interact.input.extra.hold_only.is_none()) || n.interact.input.bit(input_as_ground) || self.pressless_at(id.at) {
     return false
   }
-  n.input.on_press.is_some() || (n.input.extra.on_drag.is_some() && n.input.extra.claims.is_none()) || n.input.extra.hold_only.is_some()
+  n.interact.input.on_press.is_some() || (n.interact.input.extra.on_drag.is_some() && n.interact.input.extra.claims.is_none()) || n.interact.input.extra.hold_only.is_some()
 }
 
 /// Whether node `id` has a step handler (`View::on_step`).
 pub fn Tree::steps_do(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].input.extra.on_step.is_some()
+  self.alive_id(id) && self.nodes[id.at].interact.input.extra.on_step.is_some()
 }
 
 fn Tree::first_focusable_walk(self : Tree, at : Int, takes : Option[(Said) -> Bool]) -> Option[NodeId] {
   let n = self.nodes[at]
-  if !n.is_live() || n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bit(input_behind) || n.input.extra.bones != 0L {
+  if !n.is_live() || n.left_at() >= 0.0 || n.inert() || n.out() || n.interact.input.bit(input_behind) || n.interact.input.extra.bones != 0L {
     return None
   }
   for c in self.kids_in_order(at) {
     let cn = self.nodes[c]
-    if !cn.is_live() || cn.left_at() >= 0.0 || cn.inert() || cn.out() || cn.input.bit(input_behind) || cn.input.extra.bones != 0L {
+    if !cn.is_live() || cn.left_at() >= 0.0 || cn.inert() || cn.out() || cn.interact.input.bit(input_behind) || cn.interact.input.extra.bones != 0L {
       continue
     }
     let cid = NodeId::{ at: c, gen: cn.gen() }
-    if cn.input.bit(input_focusable) && cn.input.bit(input_focus_tab) {
+    if cn.interact.input.bit(input_focusable) && cn.interact.input.bit(input_focus_tab) {
       let ok = match takes {
         Some(p) => match self.said_of(cid) {
           Some(s) => p(s)
@@ -1417,8 +1417,8 @@ fn Node::recompute_morph_overlays(self : Node) -> Unit {
   let mut gd : Option[GroundShape] = None
   let mut gdf : Option[(Double, Double, Double, Double) -> GroundShape] = None
   let mut i = 0
-  while i < self.motion.overlay_slots.length() {
-    let sl = self.motion.overlay_slots[i]
+  while i < self.interact.motion.overlay_slots.length() {
+    let sl = self.interact.motion.overlay_slots[i]
     a = a * sl.alpha
     dx = dx + sl.dx
     dy = dy + sl.dy
@@ -1462,7 +1462,7 @@ pub fn View::morph_overlay(
   let tree = self.tree
   let at = self.at
   let gen = self.gen
-  let slot_id = node.motion.overlay_next
+  let slot_id = node.interact.motion.overlay_next
   node.set_overlay_next(slot_id + 1)
   let slot = MorphOverlaySlot::{
     id: slot_id,
@@ -1574,11 +1574,11 @@ pub fn View::morph_overlay(
     }
     let n = tree.nodes[at]
     if n.is_live() && n.gen() == gen {
-      let len = n.motion.overlay_slots.length()
+      let len = n.interact.motion.overlay_slots.length()
       let mut idx = -1
       let mut j = 0
       while j < len {
-        if n.motion.overlay_slots[j].id == slot_id {
+        if n.interact.motion.overlay_slots[j].id == slot_id {
           idx = j
           break
         }
@@ -2201,7 +2201,7 @@ pub fn PaintNode::of_content(c : Content) -> PaintNode {
 fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -> Bool {
   let n = self.nodes[at]
   p.at = at
-  match n.content(self) {
+  match n.content(self, at) {
     Some(c) => {
       p.id = c.id
       p.w = c.w
@@ -2239,7 +2239,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
     Option::None => {
       let df = n.draw_flags
       let l = n.look
-      p.id = n.draw_id()
+      p.id = n.draw_id_at(at)
       p.w = n.lw
       p.h = n.lh
       p.draws_any = (df & content_draws_any) != 0L
@@ -2352,7 +2352,7 @@ pub fn PaintWords::new() -> PaintWords {
 /// `Content` struct (respecting `n.content` if a snapshot is already cached).
 pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
   let n = self.nodes[at]
-  match n.content(self) {
+  match n.content(self, at) {
     Some(c) => {
       pw.words = c.words
       pw.words_drawn = c.words_drawn
@@ -2431,12 +2431,12 @@ pub fn Tree::each_drawn_words_nodes_ord(
   self.each_drawn_nodes_in_order(
     fn(ord, _, at, x, y, a, s, _, _) {
       let n = self.nodes[at]
-      match n.content(self) {
+      match n.content(self, at) {
         Some(c) => f(ord, at, c.id, c.w, c.h, c.clips, !c.runs.is_empty(), x, y, a, s)
         Option::None => {
           let ext = n.look.extra_part
           let has_runs = !physical_equal(ext, default_look_extra) && !n.effective_runs().is_empty()
-          f(ord, at, n.draw_id(), n.lw, n.lh, n.look.clips(), has_runs, x, y, a, s)
+          f(ord, at, n.draw_id_at(at), n.lw, n.lh, n.look.clips(), has_runs, x, y, a, s)
         }
       }
     },
@@ -2449,7 +2449,7 @@ pub fn Tree::each_drawn_words_nodes_ord(
 /// `edge_after` check in `Ctx::view_drawn`, called only when `p.edge_w > 0.0`).
 pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> Bool {
   let n = self.nodes[at]
-  match n.content(self) {
+  match n.content(self, at) {
     Some(c) =>
     c.edge.0 > 0.0 && (
       self.holds_drawn(c.id) ||
@@ -2467,7 +2467,7 @@ pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> B
         return false
       }
       let ext = n.look.extra_part
-      self.holds_drawn(n.draw_id()) ||
+      self.holds_drawn(n.draw_id_at(at)) ||
       (!physical_equal(n.look.image_part(), no_look_image) && n.look.image_part().image is Some(_)) ||
       n.words != "" ||
       (!physical_equal(ext, default_look_extra) && (
@@ -2486,7 +2486,7 @@ pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> B
 /// Return the committed `Content` snapshot for `node_at`, materializing it on demand without forcing
 /// redundant `n.content` retention when the caller caches rendered output in `view_blocks`.
 pub fn Tree::paint_content_at(self : Tree, at : Int) -> Content {
-  self.nodes[at].read_content(self)
+  self.nodes[at].read_content(self, at)
 }
 
 // ── Idle wakeup elimination: quiet_cycles, wake_from windows, node_cycles ──
@@ -2715,7 +2715,7 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
   let mut i = inner.at
   while i >= 0 && i != outer.at {
     let m = self.nodes[i]
-    if m.input.bit(input_points_said) && !m.input.bit(input_points) {
+    if m.interact.input.bit(input_points_said) && !m.interact.input.bit(input_points) {
       return true
     }
     i = m.parent()
@@ -2809,7 +2809,7 @@ pub fn Tree::beside_place_of(self : Tree, id : NodeId) -> Option[(Double, Double
 /// (`Tree::presses_do(id) == false`) without marking the node disabled.
 pub fn View::clear_on_press(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  if n.input.on_press is Option::None {
+  if n.interact.input.on_press is Option::None {
     return self
   }
   if !self.mark_structure_own() {

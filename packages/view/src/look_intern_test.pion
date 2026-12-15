@@ -149,7 +149,7 @@ test "look intern: -0.0 and +0.0 are told apart, bit for bit" {
   debug_assert(same_bits(looks[3].alpha, -0.0) && same_bits(looks[0].alpha, 1.0), "alpha kept bit for bit")
   // (+0.0 written over a shared -0.0: a look of +0.0 again)
   let n1 = t.nodes[held[1].at]
-  n1.set_look_radius(t, 0.0)
+  n1.set_look_radius(t, held[1].at, 0.0)
   debug_assert(physical_equal(n1.look, looks[0]), "back to +0.0: the one of +0.0")
   debug_assert(same_bits(looks[1].radius, -0.0), "the -0.0 one untouched")
   t.dispose()
@@ -193,9 +193,9 @@ test "look intern: a still alpha is shared; one that keeps changing makes its ow
   debug_assert(physical_equal(n.look, own) && n.look.alpha == 0.3, "written in place")
   debug_assert(physical_equal(still.look, shared) && shared.alpha == 0.5, "the still one and the shared untouched")
   // (a node opaque again, or first made part opaque, shares)
-  still.set_look_alpha(t, 1.0)
+  still.set_look_alpha(t, held[1].at, 1.0)
   debug_assert(!still.look.owned() && still.look.alpha == 1.0 && shared.alpha == 0.5, "opaque again: shared")
-  still.set_look_alpha(t, 0.25)
+  still.set_look_alpha(t, held[1].at, 0.25)
   debug_assert(!still.look.owned() && still.look.alpha == 0.25, "made part opaque from opaque: shared")
   debug_assert(intern_cache_clean(), "no slot written")
   t.dispose()
@@ -216,8 +216,8 @@ test "look intern: two trees share a look; one written or let go leaves the othe
   let n2 = t2.nodes[h2[0].at]
   let shared = n2.look
   debug_assert(physical_equal(n1.look, shared) && !shared.owned(), "one look across trees")
-  n1.set_look_ground_over(t2, 0x01020304L)
-  n1.set_look_ground(t2, 0x0L)
+  n1.set_look_ground_over(t2, h1[0].at, 0x01020304L)
+  n1.set_look_ground(t2, h1[0].at, 0x0L)
   debug_assert(n1.look.owned() && n1.look.ground == 0L, "the first tree's own")
   t1.dispose()
   debug_assert(physical_equal(n2.look, shared), "the second tree's still the shared one")
@@ -226,7 +226,7 @@ test "look intern: two trees share a look; one written or let go leaves the othe
     "as made",
   )
   t2.frame(400.0, 300.0, now=16.0)
-  debug_assert(n2.read_content(t2).ground == 0x31415AFFL, "drawn as said")
+  debug_assert(n2.read_content(t2, h2[0].at).ground == 0x31415AFFL, "drawn as said")
   debug_assert(intern_cache_clean(), "no slot written")
   t2.dispose()
 }

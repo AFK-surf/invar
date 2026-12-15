@@ -78,10 +78,10 @@ fn hot_recount(t : Tree) -> (Int, Int, Int) {
   for n in t.nodes {
     if n.is_live() {
       marks = marks + n.pressless_marks()
-      if n.input.extra.drawn_clear is Some(_) {
+      if n.interact.input.extra.drawn_clear is Some(_) {
         clears = clears + 1
       }
-      if n.input.extra.bones != 0L {
+      if n.interact.input.extra.bones != 0L {
         bones = bones + 1
       }
     }
@@ -94,7 +94,7 @@ fn hot_pressless_ref(t : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     let n = t.nodes[i]
-    if n.left_at() >= 0.0 || n.inert() || n.out() || n.input.extra.bones != 0L {
+    if n.left_at() >= 0.0 || n.inert() || n.out() || n.interact.input.extra.bones != 0L {
       return true
     }
     i = n.parent()
@@ -106,7 +106,7 @@ fn hot_drawn_clear_ref(t : Tree, id : NodeId, by : NodeId) -> Bool {
   guard t.alive_id(id) else { return false }
   let mut i = id.at
   while i >= 0 && i != by.at {
-    if t.nodes[i].input.extra.drawn_clear == Some(by) {
+    if t.nodes[i].interact.input.extra.drawn_clear == Some(by) {
       return true
     }
     i = t.nodes[i].parent()
@@ -124,7 +124,7 @@ fn hot_check_bys(t : Tree, label : String) -> Unit {
   for j in 0..<most {
     let mut live = 0
     for n in t.nodes {
-      if n.is_live() && n.input.extra.drawn_clear is Some(b) && b.at == j {
+      if n.is_live() && n.interact.input.extra.drawn_clear is Some(b) && b.at == j {
         live = live + 1
       }
     }
@@ -434,7 +434,7 @@ test "a wheel over a node taking only a wheel, inside nothing taking input, stil
   let t = hit_escape_tree(outer, inner, anchor)
   t.frame(400.0, 400.0, now=0.0)
   t.wheel_at(40.0, 315.0, 0.0, 0.0, 0, 0.0)
-  debug_assert(wheel_last.found_at >= 0 && t.nodes[wheel_last.found_at].input.extra.on_wheel is Some(_), "the wheel-only node was found")
+  debug_assert(wheel_last.found_at >= 0 && t.nodes[wheel_last.found_at].interact.input.extra.on_wheel is Some(_), "the wheel-only node was found")
   debug_assert(t.nodes[wheel_last.found_at].inputs_in() == 0, "it takes no other input")
   t.dispose()
 }
@@ -450,12 +450,12 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
   // the column's offset read, as a host's may, asks where another is (a call of Tree::projected inside another)
   let mut held = -1
   for i in 0..<t.nodes.length() {
-    if t.nodes[i].is_live() && t.nodes[i].motion.scroll_off is Some(_) && held < 0 && t.holds_at(i, row.at) {
+    if t.nodes[i].is_live() && t.nodes[i].interact.motion.scroll_off is Some(_) && held < 0 && t.holds_at(i, row.at) {
       held = i
     }
   }
   debug_assert(held >= 0, "the row's column holder found")
-  let was = t.nodes[held].motion.scroll_off
+  let was = t.nodes[held].interact.motion.scroll_off
   let nested = ref_new(0)
   t.nodes[held].set_scroll_off(Some(ScrollOff::{ across: false, by: fn(at : Double) {
     nested.v = nested.v + 1
@@ -677,8 +677,8 @@ test "zero-Content event walks and point_in_input_bounds match Content semantics
   debug_assert(t.claimers_at(50.0, 20.0).is_empty(), "claimers_at returns empty without claims")
   debug_assert(t.taken_over(clip_id.v).length() >= 1, "taken_over finds pressable child drawn after clip")
   // None of those event walks should have forced `n.content` caching on uncached nodes!
-  debug_assert(t.nodes[btn_id.v.at].content(t) is Option::None, "event walks do not materialize/cache n.content")
-  debug_assert(t.nodes[ring_id.v.at].content(t) is Option::None, "topmost_at/node_draws_at do not materialize/cache n.content")
+  debug_assert(t.nodes[btn_id.v.at].content(t, btn_id.v.at) is Option::None, "event walks do not materialize/cache n.content")
+  debug_assert(t.nodes[ring_id.v.at].content(t, ring_id.v.at) is Option::None, "topmost_at/node_draws_at do not materialize/cache n.content")
   t.dispose()
 }
 

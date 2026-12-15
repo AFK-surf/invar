@@ -838,7 +838,7 @@ fn Tree::ox_eval_placed(self : Tree, aux : PerfAux, epoch : Int, start : Int) ->
   let m = self.nodes[cur]
   let mut self_x = m.lx
   let mut cacheable = true
-  if m.motion.scroll_off is Some(_) {
+  if m.interact.motion.scroll_off is Some(_) {
     self_x = self_x + self.scroll_off_x_now(m)
     cacheable = false
   }
@@ -867,7 +867,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
   if n.placed() {
     let mut self_x = n.lx
     let mut cacheable = true
-    if n.motion.scroll_off is Some(_) {
+    if n.interact.motion.scroll_off is Some(_) {
       self_x = self_x + self.scroll_off_x_now(n)
       cacheable = false
     }
@@ -1020,7 +1020,7 @@ fn Tree::node_paint_flags_fast(
   if look.extra_part.turn != 0.0 || n.prop_has(Prop::Turn.ord()) {
     flags = flags | PAINT_TURN
   }
-  let fi1 = n.motion.flip_in.1
+  let fi1 = n.interact.motion.flip_in.1
   if fi1 != 0.0 {
     flags = flags | PAINT_GROUND_DRAWN
     if fi1 > 0.0 {
@@ -1032,13 +1032,13 @@ fn Tree::node_paint_flags_fast(
   look.extra_part.ground_drawn.dw != 0.0 ||
   look.extra_part.ground_drawn.dh != 0.0 ||
   look.extra_part.ground_drawn.corners is Some(_) ||
-  n.motion.overlay_ground_drawn is Some(_) ||
-  n.motion.overlay_ground_drawn_fn is Some(_) ||
-  n.motion.flip_across.1 != 0.0 ||
-  n.motion.flip_round is Some(_) {
+  n.interact.motion.overlay_ground_drawn is Some(_) ||
+  n.interact.motion.overlay_ground_drawn_fn is Some(_) ||
+  n.interact.motion.flip_across.1 != 0.0 ||
+  n.interact.motion.flip_round is Some(_) {
     flags = flags | PAINT_GROUND_DRAWN
   }
-  let has_lift = flying && n.motion.lift is Some(_)
+  let has_lift = flying && n.interact.motion.lift is Some(_)
   if has_lift {
     flags = flags | PAINT_LIFT
   }
@@ -1058,7 +1058,7 @@ fn Tree::node_paint_flags_fast(
   if look.extra_part.group_alpha < 1.0 {
     flags = flags | PAINT_GROUP_ALPHA
   }
-  if n.input.bit(input_over_scrim) {
+  if n.interact.input.bit(input_over_scrim) {
     flags = flags | PAINT_OVER_SCRIM
   }
   if n.draw_flag(node_corners_round) {
@@ -1084,7 +1084,7 @@ fn Tree::node_paint_flags_fast(
   let is_scroll_rows_box = (map_bits & paint_map_scroll_rows) != 0
   if holder_at >= 0 && !has_lift && !is_sec_slot {
     if holder_at == 0 {
-      if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
+      if at > 0 && !n.slot() && (n.interact.input.bit(input_over_all) || n.interact.motion.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
     } else if !is_scroll_rows_box {
@@ -1104,7 +1104,7 @@ fn Tree::node_paint_flags_fast(
   }
   let mut p = n.parent()
   if p == 0 {
-    if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
+    if at > 0 && !n.slot() && (n.interact.input.bit(input_over_all) || n.interact.motion.stack >= 0) {
       flags = flags | PAINT_ROOT_STACK
     }
   } else if p > 0 {
@@ -1119,7 +1119,7 @@ fn Tree::node_paint_flags_fast(
         pn = nodes[p]
       }
       if p == 0 {
-        if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
+        if at > 0 && !n.slot() && (n.interact.input.bit(input_over_all) || n.interact.motion.stack >= 0) {
           flags = flags | PAINT_ROOT_STACK
         }
       } else if !is_scroll_rows_box && p > 0 {

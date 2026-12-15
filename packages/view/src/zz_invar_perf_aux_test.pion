@@ -57,6 +57,7 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays, and seen marks a
   }
 
   // 4. kids seek marks kept in node flags (node_kids_seek_seen) wiped by their list and semantic ancestor kids_rev updates
+  tree.said_tracking = true
   for _r in [0, 1] {
     tree.nodes[mid].draw_flags = tree.nodes[mid].draw_flags | node_kids_seek_seen
     aux.kids_seek_list.push(mid)
@@ -66,7 +67,7 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays, and seen marks a
     tree.said_revs = tree.said_revs + 1
     let want_rev = tree.said_revs
     tree.marked_up(at, false, false, false, true, false)
-    debug_assert(tree.nodes[0].kids_rev() == want_rev, "root semantic ancestor kids_rev must update to \{want_rev}, got \{tree.nodes[0].kids_rev()}")
+    debug_assert(tree.kids_rev_at(0) == want_rev, "root semantic ancestor kids_rev must update to \{want_rev}, got \{tree.kids_rev_at(0)}")
   }
 
   tree.dispose()

@@ -189,7 +189,7 @@ test "has_withins_work: Ground under a whole DrawnSide row moves no hits; scaled
   debug_assert(t.work().passes > p3, "overlay-scaled row: Ground change settles at once")
   t.nodes[row.v].set_overlay_scale(1.0)
   t.frame(300.0, 300.0, now=24.0) |> ignore
-  let (iy, ix, _, fa) = t.nodes[row.v].motion.flip_in
+  let (iy, ix, _, fa) = t.nodes[row.v].interact.motion.flip_in
   t.nodes[row.v].motion_mut().flip_in = (iy, ix, 0.8, fa)
   t.place_marked_at(row.v)
   t.frame(300.0, 300.0, now=25.0) |> ignore

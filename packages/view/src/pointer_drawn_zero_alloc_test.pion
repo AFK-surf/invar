@@ -11,7 +11,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
   guard self.alive_id(id) && id.at < self.order_of.length() else { return Option::None }
   let i = self.order_of[id.at]
   guard i >= 0 && i < self.order.length() else { return Option::None }
-  guard self.nodes[id.at].peek_content(self) is Some(c) else { return Option::None }
+  guard self.nodes[id.at].peek_content(self, id.at) is Some(c) else { return Option::None }
   // (where each of the path is drawn, by its place in the order: what a mark in it is carried by, Tree::mark_on_flight)
   let path_drawn : collections::OrderedMap[Int, (Double, Double, Double)] = collections::ordered_map_new()
   let path = self.drawn_path
@@ -49,7 +49,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
     let mut ns = n.ls()
     let mut lx = n.lx
     let mut ly = n.ly
-    if n.motion.scroll_off is Some(_) {
+    if n.interact.motion.scroll_off is Some(_) {
       let (sx, sy) = self.scroll_off_now(n)
       nx = nx + sx
       ny = ny + sy
@@ -67,7 +67,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
       lx = ux + lx
       ly = uy + ly
       // (a mark over what flies, as the walk has it: Tree::mark_on_flight)
-      if n.motion.flight_mark {
+      if n.interact.motion.flight_mark {
         match self.mark_on_flight(self.order[path[k]], fn(o) { collections::ordered_map_get_mapkey(path_drawn, o).unwrap_or((0.0, 0.0, 1.0)) }) {
           Some((mx, my, ms, ma)) => {
             nx = mx
@@ -88,7 +88,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
         row_put = 0.0
         cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
       } else {
-        let fi = n.motion.flip_in
+        let fi = n.interact.motion.flip_in
         if fi.2 != 1.0 || (fi.1 > 0.0 && self.grown_cut_at(self.order[path[k]]) > 0.0) {
           // (as Tree::each_drawn_in_order: its row's put on the grid taken back, never over what cuts it)
           ny = dmax(ny - row_put, dmin(ny, cut_y))
@@ -100,14 +100,14 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
     }
     // (what it holds a page's list's rows on the grid, as the walk finds them (a slot is in no order: what it holds is
     // its holder's))
-    rows_kids = n.input.bit(input_list_rows) && self.rows_grid > 0.0
+    rows_kids = n.interact.input.bit(input_list_rows) && self.rows_grid > 0.0
     x = nx
     y = ny
     a = na
     s = ns
     ux = lx
     uy = ly
-    match n.motion.lift {
+    match n.interact.motion.lift {
       Some(l) => {
         let (fx, fy, fa, fs) = self.lifted_place(n, l)
         x = fx
@@ -117,7 +117,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
         ux = fx
         uy = fy
       }
-      Option::None => if n.motion.share_stays && self.stays_hidden(n) { a = 0.0 }
+      Option::None => if n.interact.motion.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
     // (held at a top, as the walk has it: View::sticky / View::sticky_section)
     if !self.stickies.is_empty() || !self.section_stickies.is_empty() {
@@ -156,16 +156,16 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
     let (at, gen) = e
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
-    guard n.is_live() && n.gen() == gen && n.input.extra.bar_near > 0.0 && n.input.extra.bar_near_cell is Some(_) && !self.pressless_at(at) else {
+    guard n.is_live() && n.gen() == gen && n.interact.input.extra.bar_near > 0.0 && n.interact.input.extra.bar_near_cell is Some(_) && !self.pressless_at(at) else {
       continue
     }
     match self.pdz_drawn_one_ref(NodeId::{ at: at, gen: gen }) {
       Some((c, cx, cy, _, s, _, _, ord)) if px >= cx && py >= cy && px < cx + c.w * s && py < cy + c.h * s => {
-        let best = if n.input.bit(input_bar_across) { top_h_ord } else { top_v_ord }
+        let best = if n.interact.input.bit(input_bar_across) { top_h_ord } else { top_v_ord }
         if ord > best {
           let (bx0, by0, bx1, by1) = self.input_bounds(NodeId::{ at: at, gen: gen })
           if px >= bx0 && py >= by0 && px < bx1 && py < by1 {
-            if n.input.bit(input_bar_across) {
+            if n.interact.input.bit(input_bar_across) {
               top_h = at
               top_h_ord = ord
             } else {
@@ -182,7 +182,7 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
     let n = self.nodes[top_h]
     let (_, y, sc) = self.placed(top_h)
     let foot = y + n.flex.height * sc
-    py >= foot - n.input.extra.bar_near && py < foot
+    py >= foot - n.interact.input.extra.bar_near && py < foot
   } else {
     false
   }
@@ -200,10 +200,10 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
       signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen() }.dir_is_rtl() })
     }
     if rtl {
-      px >= x && px < x + n.input.extra.bar_near
+      px >= x && px < x + n.interact.input.extra.bar_near
     } else {
       let right = x + n.flex.width * sc
-      px >= right - n.input.extra.bar_near && px < right
+      px >= right - n.interact.input.extra.bar_near && px < right
     }
   } else {
     false
@@ -578,7 +578,7 @@ test "bar_near_at: what is tucked out of sight over the top of what scrolls it (
   t.frame(300.0, 300.0, now=16.0)
   let mut tucked = 0
   for n in t.nodes {
-    if n.is_live() && n.input.extra.tucked_under is Some(_) {
+    if n.is_live() && n.interact.input.extra.tucked_under is Some(_) {
       tucked = tucked + 1
     }
   }

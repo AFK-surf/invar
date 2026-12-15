@@ -1,0 +1,640 @@
+// view::Node in one 128-byte slab object (13 words, two cache lines): what few nodes hold kept apart, each read through
+// a mark first or a part shared till written, so a node that holds none of it makes nothing for it. Its input, motion and
+// count of inputs held are its interact part's (NodeInteract: 3 words, a 48 B slab, one shared `no_node_interact` read
+// by every node without one), that count mirrored in its marks (node_has_inputs_in, bit 62); the scope it was made in
+// is its life's (NodeLife::owner, its first drop's key packed into the life's meta beside its first property and next
+// drop key: still nine words, a 96 B slab); how opaque it was placed and where a walk left it are its motion part's
+// (NodeMotion::la and unwalked_drag, under the marks node_alpha_set and node_unwalked: 61 words, the 512 B slab full);
+// what it drew as last kept is its tree's (Tree::content_pages, pages of 256 made as first written, under
+// content_cached); what is read out of it changed is its tree's side table, made only once a screen reader asks
+// (Tree::said_rev_at); its own index is never kept, every reader holding it.
+
+import "signals"
+
+fn v160_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+fn v160_same(a : Double, b : Double) -> Bool {
+  a.to_bits() == b.to_bits()
+}
+
+fn v160_tree(rows : Int, held : Array[View]) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    for i in 0..<rows {
+      held.push(root.box(fn(r : View) { let _ = r.height(Is(Some(2.0))).words(Is("row \{i}")) }))
+    }
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+fn v160_motions(t : Tree) -> Int {
+  let mut n = 0
+  for k in t.nodes {
+    if k.is_live() && k.interact.motion.is_owned() { n += 1 }
+  }
+  n
+}
+
+///|
+/// The index node `n` is at in its tree (a test's: every reader in the package holds it).
+fn node_at_of(t : Tree, n : Node) -> Int {
+  for i, k in t.nodes {
+    if physical_equal(k, n) {
+      return i
+    }
+  }
+  abort("a node not of this tree")
+}
+
+///|
+test "view node 128: Node is 13 words, NodeInteract 3, NodeLife 9 and NodeMotion 61 (literals naming every field)" {
+  // (a field added to any of them fails to build here: a literal must name every field; 24 + 13 * 8 = 128 B,
+  // 24 + 3 * 8 = 48 B, 24 + 9 * 8 = 96 B, 24 + 61 * 8 = 512 B)
+  let n : Node = Node::{
+    gen_parent: pack_i32_pair(-1, 0),
+    flex: dead_flex_cell.v,
+    look: default_look,
+    kids_raw: no_kids,
+    drawn_walked: pack_i32_pair(0, -1),
+    lx: 0.0,
+    ly: 0.0,
+    lw: 0.0,
+    lh: 0.0,
+    draw_flags: 0L,
+    words: "",
+    interact: no_node_interact,
+    life: no_node_life,
+  }
+  v160_check(n.drawn_rev() == 0 && n.walked_gen() == -1 && n.inputs_in() == 0 && !n.has_inputs_in(), "its packed counts")
+  v160_check(physical_equal(n.interact.input, no_node_input) && physical_equal(n.interact.motion, no_node_motion), "read through the shared part")
+  let i : NodeInteract = NodeInteract::{ input: no_node_input, motion: no_node_motion, inputs_in: 0 }
+  v160_check(!physical_equal(i, no_node_interact) && no_node_interact_intact(), "an interact literal, the shared one intact")
+  v160_check(n.la() == 1.0 && n.unwalked_from() == -1 && n.drag_said() == 0 && n.owner() is None, "a literal's defaults")
+  let l : NodeLife = NodeLife::{
+    meta: node_life_meta_new,
+    prop0_stop: bound_once_stop,
+    drop0_fn: come_off_none,
+    drops: no_life_callbacks,
+    props: no_life_callbacks,
+    prop_mask_lo: 0L,
+    prop_mask_hi: 0L,
+    extra: no_node_life_extra,
+    owner: Option::None,
+  }
+  v160_check(l.owned() && l.holds_defaults(), "a life literal")
+  let m : NodeMotion = NodeMotion::{
+    motion_flags: motion_owned,
+    drawn_words: 0,
+    went: Option::None,
+    shorter: no_shorter,
+    shrink_said: Option::None,
+    min_w_said: Option::None,
+    max_w_said: Option::None,
+    scroll_had_siblings: 0,
+    scroll_shown: Option::None,
+    scroll_by: -1,
+    drawn_off: zero4,
+    glyphs_fn: Option::None,
+    moved_by: Option::None,
+    moved: zero2,
+    flip_in: flip_none,
+    flip_across: zero2,
+    flip_round: Option::None,
+    moved_holds: Option::None,
+    moved_ends: Option::None,
+    span: 0.0,
+    back_at: -1.0,
+    back_from: 0.0,
+    going: Option::None,
+    come_said: Option::None,
+    come_off: come_off_none,
+    come_wake: Option::None,
+    clips_said: false,
+    clips_down: false,
+    come_uncut: false,
+    come_open_top: false,
+    stack: -1,
+    share: Option::None,
+    share_flight: Option::None,
+    share_route: Option::None,
+    in_flight: Option::None,
+    share_stays: false,
+    share_with_stays: false,
+    share_told: Option::None,
+    flight_mark: false,
+    flights_within: false,
+    lift: Option::None,
+    overlay_alpha: 1.0,
+    overlay_dx: 0.0,
+    overlay_dy: 0.0,
+    placed_overlay_dx: 0.0,
+    placed_overlay_dy: 0.0,
+    placed_beside_ls: 1.0,
+    has_placed_beside_ls: false,
+    overlay_scale: 1.0,
+    overlay_ground_drawn: Option::None,
+    overlay_ground_drawn_fn: Option::None,
+    overlay_slots: no_overlay_slots,
+    overlay_next: 0,
+    ls: 1.0,
+    lpx: 0.0,
+    lpy: 0.0,
+    drawn_box: zero4,
+    left_at: -1.0,
+    scroll_off: Option::None,
+    la: 1.0,
+    unwalked_drag: motion_unwalked_drag_new,
+  }
+  v160_check(m.is_owned() && m.holds_defaults(), "a motion literal")
+  v160_check(no_node_motion.la == 1.0 && no_node_motion.unwalked_drag == pack_i32_pair(-1, 0), "the shared motion")
+}
+
+///|
+test "view node 128: la is 1.0 under no mark, any other value in the motion part, 1.0 again clears the mark" {
+  let held : Array[View] = []
+  let t = v160_tree(1, held)
+  let n = t.nodes[held[0].at]
+  v160_check(!n.interact.motion.is_owned() && n.la() == 1.0 && !n.draw_flag(node_alpha_set), "made: opaque, nothing made")
+  n.set_la(1.0)
+  v160_check(!n.interact.motion.is_owned() && !n.draw_flag(node_alpha_set), "1.0 written: nothing made")
+  for a in [0.5, 0.0, -0.0, 0.25] {
+    n.set_la(a)
+    v160_check(n.interact.motion.is_owned() && n.draw_flag(node_alpha_set) && v160_same(n.la(), a), "la \{a} read back bit for bit")
+  }
+  n.set_la(1.0)
+  v160_check(n.la() == 1.0 && !n.draw_flag(node_alpha_set) && n.interact.motion.la == 1.0, "back to 1.0: mark cleared")
+  v160_check(shared_defaults_intact(), "the shared motion untouched")
+  t.dispose()
+}
+
+///|
+test "view node 128: a node placed see-through keeps its alpha in its motion part, opaque again reads 1.0" {
+  let a = signals::signal(1.0)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    held.push(root.box(fn(b : View) { let _ = b.height(Is(Some(20.0))).alpha(fn() { a.get() }) }))
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let n = t.nodes[held[0].at]
+  v160_check(n.la() == 1.0 && !n.draw_flag(node_alpha_set) && !n.interact.motion.is_owned(), "opaque: no motion part")
+  a.set(0.5)
+  t.frame(200.0, 200.0, now=16.0)
+  v160_check(v160_same(n.la(), 0.5) && n.draw_flag(node_alpha_set), "placed half see-through: \{n.la()}")
+  a.set(1.0)
+  t.frame(200.0, 200.0, now=32.0)
+  v160_check(n.la() == 1.0 && !n.draw_flag(node_alpha_set), "opaque again: its mark cleared")
+  t.dispose()
+}
+
+///|
+test "view node 128: unwalked_from is -1 under no mark, kept in the motion part only where it is set" {
+  let held : Array[View] = []
+  let t = v160_tree(1, held)
+  let n = t.nodes[held[0].at]
+  n.set_unwalked_from(-1)
+  n.set_unwalked_from(-7)
+  v160_check(!n.interact.motion.is_owned() && n.unwalked_from() == -1, "none written: nothing made")
+  for v in [0, 5, 2147483647] {
+    n.set_unwalked_from(v)
+    v160_check(n.interact.motion.is_owned() && n.draw_flag(node_unwalked) && n.unwalked_from() == v, "unwalked_from \{v}")
+    v160_check(n.drag_said() == 0, "drag_said beside it untouched")
+  }
+  n.set_drag_said(3)
+  n.set_unwalked_from(-1)
+  v160_check(n.unwalked_from() == -1 && !n.draw_flag(node_unwalked) && n.drag_said() == 3, "cleared apart from drag_said")
+  v160_check(unpack_lo(n.interact.motion.unwalked_drag) == -1, "its motion part's low half -1 again")
+  t.dispose()
+}
+
+///|
+test "view node 128: a node that never said on_drag is let go with nothing counted and no motion part made" {
+  let held : Array[View] = []
+  let t = v160_tree(3, held)
+  let plain = t.nodes[held[0].at]
+  plain.set_drag_said(0)
+  v160_check(!plain.interact.motion.is_owned(), "0 written to a node of no motion part: nothing made")
+  plain.drag_said_let_go()
+  v160_check(!plain.interact.motion.is_owned() && plain.drag_said() == 0, "let go: no motion part made")
+  // (a whole static tree let go: none of its nodes makes a motion part on the way)
+  for v in held {
+    v.let_go()
+  }
+  v160_check(v160_motions(t) == 0, "no motion part made as the static rows were let go")
+  t.dispose()
+}
+
+///|
+test "view node 128: a dragged node's count goes up as it is let go, a hold of its last life not its new one's" {
+  let shown = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.show(fn() { shown.get() }, fn(s : View) {
+      let _ = s.box(fn(b : View) {
+        ids.push(b.id())
+        let _ = b.height(Is(Some(20.0))).on_drag(fn(_d) { () })
+      })
+    }, at_once=true)
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let first = ids[ids.length() - 1]
+  let n = t.nodes[first.at]
+  let said = n.drag_said()
+  v160_check(said == 1 && n.interact.motion.is_owned(), "on_drag said once: its count in its motion part")
+  v160_check(bound_still(n, first, said), "the hold of this saying is still its own")
+  n.drag_said_let_go()
+  v160_check(n.drag_said() == said + 1 && !bound_still(n, first, said), "counted on as it is let go")
+  shown.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  shown.set(true)
+  t.frame(200.0, 200.0, now=32.0)
+  let again = ids[ids.length() - 1]
+  let m = t.nodes[again.at]
+  v160_check(again.at == first.at && again.gen != first.gen, "the same slot made again")
+  v160_check(!bound_still(m, first, m.drag_said()), "a hold of its last life is not the new one's (its generation)")
+  v160_check(bound_still(m, again, m.drag_said()), "the new saying's hold is")
+  t.dispose()
+}
+
+///|
+test "view node 128: content is kept in its tree's pages of 256, one made only as a node in its range keeps one" {
+  let held : Array[View] = []
+  let t = v160_tree(300, held)
+  v160_check(t.content_pages.length() == 0, "nothing cached: no page made")
+  let low = t.nodes[held[3].at]
+  let high = t.nodes[held[299].at]
+  v160_check(held[3].at < 256 && held[299].at >= 256, "one node in each page")
+  v160_check(low.content(t, held[3].at) is None && high.content(t, held[299].at) is None, "none kept")
+  let c = high.materialize_content(held[299].at, 0L, 0)
+  high.cache_content(t, held[299].at, c)
+  v160_check(t.content_pages.length() == (held[299].at >> 8) + 1, "pages up to the one it is in")
+  v160_check(t.content_pages[0] is None, "the page below it not made")
+  v160_check(high.content(t, held[299].at) is Some(k) && physical_equal(k, c), "read back the same object")
+  v160_check(low.content(t, held[3].at) is None, "a node of another page reads none")
+  // (its mark off: none read, whatever its slot holds)
+  high.set_draw_flag(content_cached, false)
+  v160_check(high.content(t, held[299].at) is None, "no mark: none read")
+  high.set_draw_flag(content_cached, true)
+  high.clear_content(t, held[299].at)
+  v160_check(high.content(t, held[299].at) is None && t.content_at(held[299].at) is None, "cleared: its slot empty")
+  low.cache_content(t, held[3].at, low.materialize_content(held[3].at, 0L, 0))
+  v160_check(t.content_pages[0] is Some(_) && low.content(t, held[3].at) is Some(_), "its own page made")
+  t.dispose()
+  v160_check(t.content_pages.length() == 0, "a tree let go keeps no Content")
+}
+
+///|
+test "view node 128: two paints keep the seen nodes' content in pages, none of them making a motion part" {
+  let held : Array[View] = []
+  let t = v160_tree(40, held)
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  let mut cached = 0
+  for v in held {
+    let n = t.nodes[v.at]
+    if n.content(t, v.at) is Some(c) {
+      cached += 1
+      v160_check(c.id == v.id(), "its own content")
+    }
+  }
+  v160_check(cached == held.length(), "every row kept its content: \{cached}")
+  v160_check(v160_motions(t) == 0, "no motion part made for it")
+  v160_check(t.content_pages.length() == 1, "one page for all")
+  t.dispose()
+}
+
+///|
+test "view node 128: a slot let go and made again keeps no Content, alpha or walk of its last life" {
+  let shown = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.show(fn() { shown.get() }, fn(s : View) {
+      let _ = s.box(fn(b : View) {
+        ids.push(b.id())
+        let _ = b.height(Is(Some(20.0))).words(Is("x"))
+      })
+    }, at_once=true)
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let first = ids[ids.length() - 1]
+  let n = t.nodes[first.at]
+  n.cache_content(t, first.at, n.materialize_content(first.at, 0L, 0))
+  n.set_la(0.5)
+  n.set_unwalked_from(4)
+  v160_check(n.content(t, first.at) is Some(_) && n.draw_flag(node_alpha_set | node_unwalked), "all three kept")
+  shown.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  v160_check(!n.is_live() && t.content_at(first.at) is None, "let go: its slot empty")
+  v160_check(!n.draw_flag(node_alpha_set) && !n.draw_flag(node_unwalked) && !n.interact.motion.is_owned(), "marks and part let go")
+  shown.set(true)
+  t.frame(200.0, 200.0, now=32.0)
+  let again = ids[ids.length() - 1]
+  v160_check(again.at == first.at, "the same slot made again")
+  v160_check(n.la() == 1.0 && n.unwalked_from() == -1, "as made")
+  v160_check(n.content(t, first.at) is None || (n.content(t, first.at) is Some(c) && c.id == again), "no content of the old node")
+  t.dispose()
+}
+
+///|
+test "view node 128: the scope a node is made in is its life's, a static node making neither" {
+  let src = signals::signal(0)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    held.push(root.box(fn(b : View) { let _ = b.height(Is(Some(20.0))) }))
+    held.push(root.box(fn(b : View) { let _ = b.height(fn() { Some(20.0 + src.get().to_double()) }) }))
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let still = t.nodes[held[0].at]
+  v160_check(still.owner() is None && !still.life.owned(), "static: no scope, no life")
+  still.set_owner(Option::None)
+  v160_check(!still.life.owned(), "none written: no life made")
+  let moving = t.nodes[held[1].at]
+  v160_check(moving.owner() is Some(_) && moving.life.owned(), "bound: its scope in its life")
+  v160_check(physical_equal(moving.life.owner, moving.owner()), "read from its life")
+  held[1].let_go()
+  v160_check(moving.owner() is None && !moving.life.owned(), "let go: scope stopped, life let go")
+  v160_check(no_node_life.owner is None && shared_defaults_intact(), "the shared life holds none")
+  t.dispose()
+}
+
+///|
+test "view node 128: the shared motion's and life's new fields found written are put back" {
+  let mends = shared_mends.v
+  no_node_motion.la = 0.5
+  v160_check(!shared_defaults_intact(), "its la found")
+  v160_check(shared_defaults_mended() == "motion" && shared_defaults_intact(), "put back")
+  no_node_motion.unwalked_drag = pack_i32_pair(3, 4)
+  v160_check(!shared_defaults_intact(), "its walk and drags found")
+  v160_check(shared_defaults_mended() == "motion" && no_node_motion.unwalked_drag == pack_i32_pair(-1, 0), "put back")
+  no_node_life.owner = Some(signals::scope_new())
+  v160_check(!shared_defaults_intact(), "its scope found")
+  v160_check(shared_defaults_mended() == "life" && no_node_life.owner is None, "put back")
+  no_node_life.set_prop0_ord(3)
+  v160_check(!shared_defaults_intact(), "its first property found")
+  v160_check(shared_defaults_mended() == "life" && no_node_life.meta == 0L, "put back")
+  v160_check(shared_defaults_intact() && !no_node_motion.is_owned() && !no_node_life.owned(), "all as made")
+  shared_mends.v = mends
+}
+
+///|
+test "view node 128: a first property past 254 is bound in props, prop0 left free, found and stopped" {
+  let held : Array[View] = []
+  let t = v160_tree(1, held)
+  let n = t.nodes[held[0].at]
+  let ran = signals::ref_new(0)
+  n.prop_set(300, fn() { ran.v = ran.v + 1 })
+  v160_check(n.prop_has(300) && n.life.prop0_ord() == -1 && n.life.props.length() == 1, "kept in props")
+  n.prop_set(254, fn() { ran.v = ran.v + 10 })
+  v160_check(n.prop_has(254) && n.life.prop0_ord() == 254, "254 kept as prop0")
+  n.prop_stop(300)
+  n.prop_stop(254)
+  v160_check(ran.v == 11 && !n.prop_has(300) && !n.prop_has(254) && n.life.prop0_ord() == -1, "both stopped once")
+  t.dispose()
+}
+
+///|
+/// Whether each node's mark of holding inputs (node_has_inputs_in) says what its count does, every node let go holding
+/// none: what is wrong, "" for nothing.
+fn v128_inputs_synced(t : Tree) -> String {
+  for i, n in t.nodes {
+    if n.has_inputs_in() != (n.inputs_in() > 0) {
+      return "node \{i}: marked \{n.has_inputs_in()}, holds \{n.inputs_in()}"
+    }
+    if !n.is_live() && (n.inputs_in() != 0 || n.has_inputs_in()) {
+      return "node \{i} let go still holding \{n.inputs_in()}"
+    }
+  }
+  ""
+}
+
+///|
+fn v128_interacts(t : Tree) -> Int {
+  let mut c = 0
+  for n in t.nodes {
+    if n.is_live() && n.interact_owned() { c += 1 }
+  }
+  c
+}
+
+///|
+test "view node 128: a plain node reads the shared interact part, none made for a default written" {
+  let held : Array[View] = []
+  let t = v160_tree(3, held)
+  let n = t.nodes[held[0].at]
+  v160_check(!n.interact_owned() && physical_equal(n.interact, no_node_interact), "made: the shared part")
+  n.set_inputs_in(0)
+  n.set_scroll_off(Option::None)
+  n.set_ls(1.0)
+  n.set_scroll_held(-1)
+  v160_check(!n.interact_owned() && !n.has_inputs_in(), "defaults written: nothing made")
+  // (its motion written: its own interact part made, its input part still the shared one)
+  n.set_la(0.5)
+  v160_check(n.interact_owned() && n.interact.motion.is_owned() && !n.interact.input.is_owned(), "motion: its own part, input shared")
+  v160_check(physical_equal(n.interact.input, no_node_input) && n.inputs_in() == 0, "input and count as made")
+  let part = n.interact
+  // (its input written: in the same interact part)
+  n.input_mut().set_bit(input_focusable, true)
+  v160_check(physical_equal(n.interact, part) && n.interact.input.is_owned(), "input: in the part it has")
+  // (a count of inputs held: in its part and its mark)
+  n.set_inputs_in(2)
+  v160_check(n.inputs_in() == 2 && n.has_inputs_in() && physical_equal(n.interact, part), "count and mark")
+  n.set_inputs_in(0)
+  v160_check(n.inputs_in() == 0 && !n.has_inputs_in(), "none held: mark cleared")
+  // (another node: only the count written makes its part, and holds no input or motion of its own)
+  let m = t.nodes[held[1].at]
+  m.set_inputs_in(1)
+  v160_check(m.interact_owned() && m.has_inputs_in() && !m.interact.input.is_owned() && !m.interact.motion.is_owned(), "a count alone")
+  m.set_inputs_in(0)
+  v160_check(no_node_interact_intact() && shared_defaults_intact(), "the shared part untouched")
+  v160_check(t.nodes[held[2].at].interact_owned() == false, "a third untouched")
+  t.dispose()
+}
+
+///|
+test "view node 128: the shared interact part found written is put back, by name" {
+  let mends = shared_mends.v
+  no_node_interact.inputs_in = 3
+  v160_check(!shared_defaults_intact(), "its count found")
+  v160_check(shared_defaults_mended() == "interact" && no_node_interact.inputs_in == 0, "put back")
+  no_node_interact.input = NodeInput::new()
+  v160_check(!shared_defaults_intact(), "its own input part found")
+  v160_check(shared_defaults_mended() == "interact" && physical_equal(no_node_interact.input, no_node_input), "put back")
+  no_node_interact.motion = NodeMotion::new()
+  v160_check(!shared_defaults_intact(), "its own motion part found")
+  v160_check(shared_defaults_mended() == "interact" && physical_equal(no_node_interact.motion, no_node_motion), "put back")
+  v160_check(shared_defaults_intact(), "all as made")
+  shared_mends.v = mends
+}
+
+///|
+test "view node 128: the mark of inputs held follows each count through presses said, let go and retired" {
+  let shown = signals::signal(true)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+    let _ = root.box(fn(col : View) {
+      held.push(col)
+      for i in 0..<6 {
+        let _ = col.box(fn(r : View) {
+          held.push(r)
+          r.height(Is(Some(20.0)))
+          if i % 2 == 0 {
+            r.on_press(fn() { () })
+          }
+          let _ = r.box(fn(w : View) { let _ = w.words(Is("row \{i}")) })
+        })
+      }
+    })
+    root.show(fn() { shown.get() }, fn(s : View) {
+      let _ = s.box(fn(b : View) {
+        held.push(b)
+        let _ = b.height(Is(Some(20.0))).on_press(fn() { () })
+      })
+    }, at_once=true)
+  })
+  t.frame(400.0, 400.0, now=0.0)
+  v160_check(v128_inputs_synced(t) == "", "made: " + v128_inputs_synced(t))
+  let col = t.nodes[held[0].at]
+  v160_check(col.inputs_in() == 3 && col.has_inputs_in(), "three pressable rows held: \{col.inputs_in()}")
+  v160_check(t.nodes[0].has_inputs_in() && t.nodes[0].inputs_in() == 4, "the root holds all four")
+  v160_check(!t.nodes[held[2].at].has_inputs_in() && !t.nodes[held[2].at].interact_owned(), "a plain row: no part")
+  // (a pressable row let go: its count off every holder, its own mark cleared, its part let go)
+  let gone = t.nodes[held[1].at]
+  held[1].let_go()
+  t.frame(400.0, 400.0, now=16.0)
+  v160_check(v128_inputs_synced(t) == "", "let go: " + v128_inputs_synced(t))
+  v160_check(col.inputs_in() == 2 && !gone.has_inputs_in() && !gone.interact_owned(), "let go: counted off, part let go")
+  // (shown no more: its slot let go, the root counted down)
+  shown.set(false)
+  t.frame(400.0, 400.0, now=32.0)
+  v160_check(v128_inputs_synced(t) == "" && t.nodes[0].inputs_in() == 2, "hidden: " + v128_inputs_synced(t))
+  // (a row retired as parked: counted off what held it, its mark cleared before its slot is drained)
+  let parked = t.nodes[held[5].at]
+  held[5].retire_parked()
+  v160_check(v128_inputs_synced(t) == "", "retired: " + v128_inputs_synced(t))
+  v160_check(!parked.has_inputs_in() && parked.inputs_in() == 0 && col.inputs_in() == 1, "retired: counted off")
+  // (made again in a slot let go: no mark, no part of the last node)
+  shown.set(true)
+  t.frame(400.0, 400.0, now=48.0)
+  v160_check(v128_inputs_synced(t) == "" && t.nodes[0].inputs_in() == 2, "shown again: " + v128_inputs_synced(t))
+  // (a press asked of the tree finds the pressable row by its mark)
+  let r0 = held[3]
+  let (x, y, w, h) = t.projected(r0.at)
+  v160_check(w > 0.0 && h > 0.0, "laid out")
+  v160_check(t.target_at(x + 1.0, y + 1.0) is Target::Pressed(id) && id == r0.id(), "pressed where it is")
+  v160_check(no_node_interact_intact(), "the shared part untouched")
+  t.dispose()
+}
+
+///|
+/// A tree of sections said to be groups, each of rows said to be buttons named by their words; nothing asks what is read
+/// out of it as it is made.
+fn v128_said_tree(rows : Array[signals::Signal[String]], labels : Array[signals::Signal[String]], presses : signals::Signal[Bool], shown : signals::Signal[Bool]) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(800.0))).height(Is(Some(2000.0)))
+    let _ = root.box(fn(col : View) {
+      for s in 0..<4 {
+        let _ = col.box(fn(sec : View) {
+          sec.says(Is(Some(said(Role::Group))))
+          if s == 1 {
+            sec.presses(By(fn() { presses.get() }))
+          }
+          for k in 0..<(rows.length() / 4) {
+            let i = s * (rows.length() / 4) + k
+            let _ = sec.box(fn(b : View) {
+              b.pad(Is(2.0))
+              b.says(By(fn() { Some(said(Role::Button, label=labels[i].get())) }))
+              b.on_press(fn() { () })
+              let _ = b.box(fn(w : View) { let _ = w.words(By(fn() { rows[i].get() })) })
+            })
+          }
+          if s == 2 {
+            sec.show(fn() { shown.get() }, fn(o : View) {
+              let _ = o.box(fn(b : View) { let _ = b.says(Is(Some(said(Role::Button, label="shown")))).on_press(fn() { () }) })
+            }, at_once=true)
+          }
+        })
+      }
+    })
+  })
+  t.frame(800.0, 2000.0, now=0.0)
+  t
+}
+
+///|
+test "view node 128: what is read out is tracked from the first pass asked, nothing before, every change after" {
+  let rows : Array[signals::Signal[String]] = []
+  let labels : Array[signals::Signal[String]] = []
+  for i in 0..<40 {
+    rows.push(signals::signal("row \{i}"))
+    labels.push(signals::signal(""))
+  }
+  let presses = signals::signal(true)
+  let shown = signals::signal(true)
+  let t = v128_said_tree(rows, labels, presses, shown)
+  let no_seeks = fn() {
+    let listed = match t.perf_aux_opt() {
+      Some(aux) => aux.kids_seek_list.length()
+      None => 0
+    }
+    let mut marked = 0
+    for n in t.nodes {
+      if n.draw_flag(node_kids_seek_seen) { marked += 1 }
+    }
+    listed == 0 && marked == 0
+  }
+  // (made, and changed every way that marks what is read out: nothing tracked, no side table, no way up sought)
+  v160_check(!t.said_tracked() && t.said_revs_buf.length() == 0 && no_seeks(), "made: nothing tracked")
+  rows[3].set("row three")
+  labels[5].set("five")
+  presses.set(false)
+  shown.set(false)
+  t.frame(800.0, 2000.0, now=16.0)
+  presses.set(true)
+  shown.set(true)
+  t.frame(800.0, 2000.0, now=32.0)
+  v160_check(!t.said_tracked() && t.said_revs_buf.length() == 0 && no_seeks(), "changed: nothing tracked still")
+  v160_check(t.said_rev_at(0) == 0 && t.kids_rev_at(0) == 0, "read as none")
+  // (a screen reader turned on now: its first pass, not asked whole, reads every node whole)
+  let mirror = SaidMirror::new()
+  let first = t.said_pass(fn(id) { mirror.known(id) }, said_hosted_none)
+  v160_check(t.said_tracked() && first.root is Some(_), "the first pass: tracked from now on, the window read whole")
+  let mut buttons = 0
+  for e in first.entries {
+    if e.label is Some(_) && e.kids is Some(_) { buttons += 1 }
+  }
+  // (4 sections, 40 rows and the one shown: every one read out with its name and what it holds)
+  v160_check(first.entries.length() == 45 && buttons == 45, "every node read out whole: \{first.entries.length()} \{buttons}")
+  mirror.apply(t, first)
+  let check = SaidCheck::{ tree: t, mirror }
+  // (nothing changed since: an empty pass, as a whole pass finds it)
+  let still = check.step("still")
+  v160_check(still.length() == 0, "nothing changed: none read out again (\{still.length()})")
+  // (each change after it read out as a whole pass finds it, the side table written)
+  rows[7].set("row seven")
+  t.frame(800.0, 2000.0, now=48.0)
+  let words = check.step("words")
+  v160_check(words.length() >= 1 && t.said_revs_buf.length() > 0, "its words: read out again (\{words.length()})")
+  labels[12].set("twelve")
+  t.frame(800.0, 2000.0, now=64.0)
+  v160_check(check.step("label").length() >= 1, "its name: read out again")
+  presses.set(false)
+  t.frame(800.0, 2000.0, now=80.0)
+  v160_check(check.step("presses off").length() >= 10, "a section taking no presses: all it holds read out again")
+  shown.set(false)
+  t.frame(800.0, 2000.0, now=96.0)
+  check.step("hidden") |> ignore
+  shown.set(true)
+  t.frame(800.0, 2000.0, now=112.0)
+  check.step("shown again") |> ignore
+  presses.set(true)
+  t.frame(800.0, 2000.0, now=128.0)
+  check.step("presses on") |> ignore
+  t.dispose()
+}

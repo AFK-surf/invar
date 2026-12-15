@@ -17,10 +17,10 @@ pub fn View::bones(self : View, into color : Live[Int64]) -> View {
   n.prop_stop(Prop::Bones.ord())
   let set = fn(k : Int64) {
     guard self.live() is Some(n) else { return }
-    if n.input.extra.bones == k {
+    if n.interact.input.extra.bones == k {
       return
     }
-    let was = n.input.extra.bones
+    let was = n.interact.input.extra.bones
     n.set_bones(k)
     if was == 0L {
       self.tree.bones_set += 1
@@ -80,7 +80,7 @@ fn Tree::bones_of_at(self : Tree, at : Int) -> Int64 {
   }
   let mut i = at
   while i >= 0 {
-    let k = self.nodes[i].input.extra.bones
+    let k = self.nodes[i].interact.input.extra.bones
     if k != 0L {
       return k
     }
@@ -99,12 +99,12 @@ fn Tree::bone_as_at(self : Tree, at : Int) -> Int {
   // (in one that is drawn whole, in its bones itself: one said whole out of them is drawn as ever, and holds it so)
   let mut i = self.nodes[at].parent()
   while i >= 0 {
-    if self.nodes[i].input.bit(input_bone_whole) && self.bones_of_at(i) != 0L {
+    if self.nodes[i].interact.input.bit(input_bone_whole) && self.bones_of_at(i) != 0L {
       return 2
     }
     i = self.nodes[i].parent()
   }
-  if self.nodes[at].input.bit(input_bone_whole) {
+  if self.nodes[at].interact.input.bit(input_bone_whole) {
     1
   } else {
     0
