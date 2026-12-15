@@ -93,6 +93,7 @@ public final class Native {
         postBytes(channel, json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
     static native int atlasTexture();
+    static native boolean atlasPrepareUpload(boolean colour, int x, int y, int w, int h);
 
     static native int colourAtlasTexture();
 

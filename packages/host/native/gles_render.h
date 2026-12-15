@@ -2726,7 +2726,11 @@ static int veil_cur;
 // there are then), and how many layers the context's arrays take (asked as it is made: gl_setup)
 static _Atomic int gl_atlas_have[2] = {1, 1};
 static _Atomic int gl_atlas_side[2] = {MB_ATLAS, MB_ATLAS_COLOR};
-static GLuint stand_tex;
+static GLuint stand_tex, stand_catlas;
+static GLint gl_max_3d;
+// Only the drawing thread needs the physical size. Page offsets always use gl_atlas_side.
+static int gl_atlas_tex_side[2];
+static uint64_t gl_atlas_written_plots[2][MB_ATLAS_PAGES_MOST];
 static _Atomic int gl_atlas_fail_most[2];
 static _Atomic int gl_atlas_layers_most = 256;
 
@@ -3972,31 +3976,35 @@ static GLuint gl_atlas_make_sized(int colour, int side, int pages) {
   return t;
 }
 
-static GLuint gl_atlas_make(int colour, int pages) {
-  return gl_atlas_make_sized(colour, gl_atlas_side_for(colour), pages);
+static int gl_atlas_initial_side(int colour) {
+  int side = gl_atlas_side_for(colour);
+  return colour ? 0 : (side < 1024 ? side : 1024);
 }
 
-// Initial 1-page atlas in gl_setup: tries `desired` clamped to GL_MAX_TEXTURE_SIZE, and on GL error (such as Android
-// emulator gfxstream rejecting GL_TEXTURE_2D_ARRAY wider than GL_MAX_3D_TEXTURE_SIZE) steps down until glTexStorage3D
-// succeeds, publishing the chosen side in gl_atlas_side[c] so hostapi::PagedAtlas and uploads agree with the texture.
-static GLuint gl_atlas_make_init(int colour, int max_2d, int max_3d) {
-  int c = colour ? 1 : 0;
-  int desired = c ? MB_ATLAS_COLOR : MB_ATLAS;
+static void gl_atlas_plots_forget(int c, int from) {
+  for (int p = from; p < MB_ATLAS_PAGES_MOST; p++) gl_atlas_written_plots[c][p] = 0;
+}
+
+// Keep the logical page size unless even the first square needs a smaller allocation.
+static GLuint gl_atlas_first(int c, int desired, int max_2d, int max_3d, int logical, int pages) {
   int side = mb_atlas_side_initial(desired, max_2d);
+  int initial = side;
   GLenum first_err = GL_NO_ERROR;
   while (side > 0) {
     for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
-    GLuint t = gl_atlas_make_sized(c, side, 1);
+    GLuint t = gl_atlas_make_sized(c, side, pages);
     GLenum err = glGetError();
     if (err == GL_NO_ERROR) {
-      gl_atlas_side[c] = side;
+      gl_atlas_tex_side[c] = side;
+      gl_atlas_plots_forget(c, 0);
+      gl_atlas_side[c] = side == initial ? logical : side;
       if (side != desired) {
         LOG("atlas[%d]: fallback side=%d (desired=%d first_err=0x%x max_2d=%d max_3d=%d)",
             c, side, desired, (unsigned)first_err, max_2d, max_3d);
       }
       return t;
     }
-    if (err == GL_OUT_OF_MEMORY) gl_oom_seen = 1;
+    if (err == GL_OUT_OF_MEMORY) gl_record_oom();
     if (first_err == GL_NO_ERROR) first_err = err;
     glDeleteTextures(1, &t);
     side = mb_atlas_side_fallback(side, max_3d);
@@ -4004,6 +4012,29 @@ static GLuint gl_atlas_make_init(int colour, int max_2d, int max_3d) {
   LOG("atlas[%d]: failed to allocate storage at any side (desired=%d first_err=0x%x max_2d=%d max_3d=%d)",
       c, desired, (unsigned)first_err, max_2d, max_3d);
   return 0;
+}
+
+static GLuint gl_atlas_make_init(int colour, int max_2d, int max_3d) {
+  int desired = colour ? MB_ATLAS_COLOR : MB_ATLAS;
+  return gl_atlas_first(!!colour, desired, max_2d, max_3d, mb_atlas_side_initial(desired, max_2d), 1);
+}
+
+static int gl_atlas_ensure_color(void) {
+  if (catlas) return 1;
+  int side = gl_atlas_side_for(1);
+  catlas = gl_atlas_make_init(1, gl_max_2d, gl_max_3d);
+  // A smaller page invalidates the coordinates already queued for this frame.
+  return catlas && side == gl_atlas_side_for(1);
+}
+
+// Fixed pitch even when a storage failure changes the logical side.
+static int gl_atlas_plots_grid(int c) { return (c ? MB_ATLAS_COLOR : MB_ATLAS) >> 9; }
+
+static void gl_atlas_plots_mark(int c, int page, int x, int y, int w, int h) {
+  int grid = gl_atlas_plots_grid(c);
+  for (int py = y >> 9; py <= (y + h - 1) >> 9; py++)
+    for (int px = x >> 9; px <= (x + w - 1) >> 9; px++)
+      gl_atlas_written_plots[c][page] |= 1ULL << (py * grid + px);
 }
 
 // The most pages an atlas may have: atlas_pages.h's, as many as the context's arrays take, as many as were made where
@@ -4016,25 +4047,20 @@ static int gl_atlas_most(int colour) {
   return fail > 0 && fail < n ? fail : n;
 }
 
-// The atlas `colour` made `n` pages (the GL thread's, its context current): an array of n made, the pages both have
-// copied into it on the GPU (each read through a framebuffer, glCopyTexSubImage3D: OpenGL ES 3.0's own), put in the
-// old one's place. 0 where it cannot be made: the atlas as it was, and no more pages than it has from now on.
-static int gl_atlas_pages(int colour, int n) {
-  int c = colour ? 1 : 0;
+// Replace the array only after every retained plot has been copied successfully.
+static int gl_atlas_resize(int c, int side, int n) {
   GLuint *tex = c ? &catlas : &atlas;
-  if (n == gl_atlas_have[c]) return 1;
-  if (n < 1) return 0;
   for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
-  GLuint t = gl_atlas_make(c, n);
+  GLuint t = gl_atlas_make_sized(c, side, n);
   GLenum make_err = glGetError();
   if (make_err != GL_NO_ERROR) {
     if (make_err == GL_OUT_OF_MEMORY) gl_record_oom();
     glDeleteTextures(1, &t);
-    gl_atlas_fail_most[c] = gl_atlas_have[c];
     return 0;
   }
   int keep = n < gl_atlas_have[c] ? n : gl_atlas_have[c];
-  int side = gl_atlas_side_for(c);
+  int grid = gl_atlas_plots_grid(c);
+  int copy_side = gl_atlas_tex_side[c] < side ? gl_atlas_tex_side[c] : side;
   int copied = 1;
   if (keep > 0 && *tex) {
     GLint read_was = 0;
@@ -4045,6 +4071,8 @@ static int gl_atlas_pages(int colour, int n) {
     glReadBuffer(GL_COLOR_ATTACHMENT0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, t);
     for (int i = 0; i < keep && copied; i++) {
+      uint64_t mask = gl_atlas_written_plots[c][i];
+      if (!mask) continue;
       glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, *tex, 0, i);
       // (a page a driver cannot read through a framebuffer: none copied, the atlas kept as it was, not one with pages
       // left blank that its glyphs are said to be on)
@@ -4052,7 +4080,14 @@ static int gl_atlas_pages(int colour, int n) {
         copied = 0;
         break;
       }
-      glCopyTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, 0, 0, side, side);
+      for (int b = 0; mask; b++, mask >>= 1) {
+        if (!(mask & 1)) continue;
+        int x = (b % grid) << 9, y = (b / grid) << 9;
+        if (x >= copy_side || y >= copy_side) continue;
+        int w = copy_side - x < 512 ? copy_side - x : 512;
+        int h = copy_side - y < 512 ? copy_side - y : 512;
+        glCopyTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, x, y, i, x, y, w, h);
+      }
     }
     gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)read_was);
     glDeleteFramebuffers(1, &fb);
@@ -4062,22 +4097,62 @@ static int gl_atlas_pages(int colour, int n) {
     if (copy_err == GL_OUT_OF_MEMORY) gl_record_oom();
     if (!copied) LOG("atlas %d: page not readable, kept at %d pages", c, gl_atlas_have[c]);
     glDeleteTextures(1, &t);
-    gl_atlas_fail_most[c] = gl_atlas_have[c];
     return 0;
   }
   if (*tex) glDeleteTextures(1, tex);
   *tex = t;
+  gl_atlas_tex_side[c] = side;
   gl_atlas_have[c] = n;
+  gl_atlas_plots_forget(c, n);
   return 1;
 }
 
-// A glyph's pixels into its atlas's page (y: page * side + where on it), the texture bound to GL_TEXTURE_2D_ARRAY on
-// the unit active; none past the pages the atlas has.
-static void gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px) {
-  int c = colour ? 1 : 0, side = gl_atlas_side_for(c);
-  int page = side > 0 && y >= 0 ? y / side : -1, ly = page >= 0 ? y - page * side : -1;
-  if (page < 0 || page >= gl_atlas_have[c] || x < 0 || x + w > side || ly < 0 || ly + h > side) return;
+static int gl_atlas_pages(int colour, int n) {
+  int c = !!colour;
+  if (n < 1 || n > MB_ATLAS_PAGES_MOST) return 0;
+  if (n == gl_atlas_have[c]) return 1;
+  if (c && !catlas) {
+    int side = gl_atlas_side_for(c);
+    catlas = gl_atlas_first(c, side, gl_max_2d, gl_max_3d, side, n);
+    if (!catlas) {
+      gl_atlas_fail_most[c] = gl_atlas_have[c];
+      return 0;
+    }
+    gl_atlas_have[c] = n;
+    return side == gl_atlas_side_for(c);
+  }
+  // Once there is a second layer the shader's textureSize must equal the page stride.
+  if (gl_atlas_resize(c, gl_atlas_side_for(c), n)) return 1;
+  gl_atlas_fail_most[c] = gl_atlas_have[c];
+  return 0;
+}
+
+static int gl_atlas_prepare_upload(int colour, int x, int y, int w, int h) {
+  int c = !!colour, side = gl_atlas_side_for(c);
+  if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > side - w || y % side > side - h || y / side >= gl_atlas_have[c])
+    return 0;
+  if (c) return gl_atlas_ensure_color();
+  int current = gl_atlas_tex_side[0];
+  if (!atlas || !current) return 0;
+  if (current == side || (x + w <= current && y + h <= current)) return 1;
+  int next = current;
+  while (next < x + w || next < y + h) next *= 2;
+  if (gl_atlas_resize(0, next, 1)) return 1;
+  // Keep a known-good square and ask the host to lay out again with the smaller stride.
+  int fallback = mb_atlas_side_fallback(next, gl_max_3d);
+  if (fallback > current) gl_atlas_resize(0, fallback, 1);
+  gl_atlas_side[0] = gl_atlas_tex_side[0];
+  return 0;
+}
+
+static int gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px) {
+  if (!gl_atlas_prepare_upload(colour, x, y, w, h)) return 0;
+  int c = !!colour, side = gl_atlas_side_for(c);
+  int page = y / side, ly = y % side;
+  glBindTexture(GL_TEXTURE_2D_ARRAY, c ? catlas : atlas);
   glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, x, ly, page, w, h, 1, c ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, px);
+  gl_atlas_plots_mark(c, page, x, ly, w, h);
+  return 1;
 }
 
 // The instances' buffer and the glyphs' atlases made in the context now current; programs are made on first use, or
@@ -4131,12 +4206,25 @@ static void gl_setup(void) {
   glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &max_3d);
   gl_max_2d = max_2d >= 2048 ? max_2d : 2048;
   gl_atlas_layers_most = layers > 0 ? layers : 256;
-  atlas = gl_atlas_make_init(0, max_2d, max_3d);
-  catlas = gl_atlas_make_init(1, max_2d, max_3d);
-  gl_atlas_have[0] = atlas ? 1 : 0;
-  gl_atlas_have[1] = catlas ? 1 : 0;
-  gl_atlas_fail_most[0] = gl_atlas_fail_most[1] = 0;
+  gl_max_3d = max_3d;
+  memset(gl_atlas_written_plots, 0, sizeof gl_atlas_written_plots);
+  gl_atlas_side[0] = mb_atlas_side_initial(MB_ATLAS, max_2d);
+  gl_atlas_side[1] = mb_atlas_side_initial(MB_ATLAS_COLOR, max_2d);
+  gl_atlas_tex_side[0] = gl_atlas_tex_side[1] = 0;
+  atlas = gl_atlas_first(0, gl_atlas_initial_side(0), max_2d, max_3d, gl_atlas_side[0], 1);
+  catlas = 0;
   static const uint32_t clear_texel = 0;
+  stand_catlas = gl_atlas_make_sized(1, 1, 1);
+  glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &clear_texel);
+  GLenum stand_err = glGetError();
+  if (stand_err != GL_NO_ERROR) {
+    if (stand_err == GL_OUT_OF_MEMORY) gl_record_oom();
+    glDeleteTextures(1, &stand_catlas);
+    stand_catlas = 0;
+  }
+  gl_atlas_have[0] = atlas ? 1 : 0;
+  gl_atlas_have[1] = stand_catlas ? 1 : 0;
+  gl_atlas_fail_most[0] = gl_atlas_fail_most[1] = 0;
   glGenTextures(1, &stand_tex);
   glBindTexture(GL_TEXTURE_2D, stand_tex);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &clear_texel);
@@ -9226,7 +9314,7 @@ static void main_bindings(void) {
   glActiveTexture(GL_TEXTURE6);
   glBindTexture(GL_TEXTURE_2D, veil_tex[veil_cur] ? veil_tex[veil_cur] : stand_tex);
   glActiveTexture(GL_TEXTURE4);
-  glBindTexture(GL_TEXTURE_2D_ARRAY, catlas);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, catlas ? catlas : stand_catlas);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
   glActiveTexture(GL_TEXTURE2);
