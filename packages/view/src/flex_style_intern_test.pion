@@ -82,7 +82,7 @@ test "flex style intern: rows said alike share one style, plain boxes the defaul
   own.width(Is(Some(200.0))) |> ignore
   t.frame(400.0, 300.0, now=16.0)
   let os = t.nodes[own.at].flex.style
-  debug_assert(os.is_owned() && os.get_margin_left() == flex::Dim::Pt(3.0) && os.get_width() == flex::Dim::Pt(200.0), "its own margin and width")
+  debug_assert(!os.is_owned() && !physical_equal(os, r0) && os.get_margin_left() == flex::Dim::Pt(3.0) && os.get_width() == flex::Dim::Pt(200.0), "its own margin and width")
   debug_assert(os.direction() == flex::FlexDirection::Row && os.get_padding_left() == flex::Dim::Pt(4.0), "the rest as shared")
   debug_assert(physical_equal(t.nodes[rows[6].at].flex.style, r0) && physical_equal(t.nodes[rows[8].at].flex.style, r0), "siblings still share")
   debug_assert(r0.get_margin_left() == flex::Dim::Pt(0.0) && r0.get_width() == flex::Dim::Pt(320.0) && !r0.is_owned(), "the shared one untouched")

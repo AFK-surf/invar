@@ -199,6 +199,9 @@ struct ExtraDims {
   mut fit_need : Double
   mut soft_min : Double
   mut come_style : ComeStyle
+  // (0L on no_extra_dims and on every ExtraDims a Style writes; on one kept in extra_dims_intern_cache, never written,
+  // the hash of what it holds (extra_dims_hash), never 0L: what style_intern_set mixes in with nothing more read)
+  mut intern_hash : Int64
 }
 
 ///|
@@ -229,6 +232,7 @@ fn ExtraDims::new() -> ExtraDims {
     fit_need: 0.0 / 0.0,
     soft_min: 0.0 / 0.0,
     come_style: no_come_style,
+    intern_hash: 0L,
   }
 }
 
@@ -259,15 +263,99 @@ fn ExtraDims::zero(self : ExtraDims) -> Unit {
   self.fit_need = 0.0 / 0.0
   self.soft_min = 0.0 / 0.0
   self.come_style = no_come_style
+  self.intern_hash = 0L
 }
 
 ///|
-/// Its own ExtraDims, made now if it had none (no_extra_dims).
-fn Style::extra(self : Style) -> ExtraDims {
-  if physical_equal(self.extra_dims, no_extra_dims) {
-    self.extra_dims = ExtraDims::new()
+/// `self` made to hold what `e` holds, its animation state too, to be written (intern_hash 0L).
+fn ExtraDims::copy_from(self : ExtraDims, e : ExtraDims) -> Unit {
+  self.rows_grid = e.rows_grid
+  self.content_share = e.content_share
+  self.cut_least = e.cut_least
+  self.basis_v = e.basis_v
+  self.min_width_v = e.min_width_v
+  self.min_height_v = e.min_height_v
+  self.max_width_v = e.max_width_v
+  self.max_height_v = e.max_height_v
+  self.margin_left_v = e.margin_left_v
+  self.margin_top_v = e.margin_top_v
+  self.margin_right_v = e.margin_right_v
+  self.margin_bottom_v = e.margin_bottom_v
+  self.border_left_v = e.border_left_v
+  self.border_top_v = e.border_top_v
+  self.border_right_v = e.border_right_v
+  self.border_bottom_v = e.border_bottom_v
+  self.inset_left_v = e.inset_left_v
+  self.inset_top_v = e.inset_top_v
+  self.inset_right_v = e.inset_right_v
+  self.inset_bottom_v = e.inset_bottom_v
+  self.order = e.order
+  self.aspect = e.aspect
+  self.fit_need = e.fit_need
+  self.soft_min = e.soft_min
+  self.come_style = e.come_style
+  self.intern_hash = 0L
+}
+
+///|
+/// A new ExtraDims holding what `e` holds, its animation state too, to be written (intern_hash 0L).
+fn ExtraDims::copy_of(e : ExtraDims) -> ExtraDims {
+  ExtraDims::{
+    rows_grid: e.rows_grid,
+    content_share: e.content_share,
+    cut_least: e.cut_least,
+    basis_v: e.basis_v,
+    min_width_v: e.min_width_v,
+    min_height_v: e.min_height_v,
+    max_width_v: e.max_width_v,
+    max_height_v: e.max_height_v,
+    margin_left_v: e.margin_left_v,
+    margin_top_v: e.margin_top_v,
+    margin_right_v: e.margin_right_v,
+    margin_bottom_v: e.margin_bottom_v,
+    border_left_v: e.border_left_v,
+    border_top_v: e.border_top_v,
+    border_right_v: e.border_right_v,
+    border_bottom_v: e.border_bottom_v,
+    inset_left_v: e.inset_left_v,
+    inset_top_v: e.inset_top_v,
+    inset_right_v: e.inset_right_v,
+    inset_bottom_v: e.inset_bottom_v,
+    order: e.order,
+    aspect: e.aspect,
+    fit_need: e.fit_need,
+    soft_min: e.soft_min,
+    come_style: e.come_style,
+    intern_hash: 0L,
   }
-  self.extra_dims
+}
+
+///|
+/// Whether its `extra_dims` is its own to write in place (STYLE_EXTRA_OWNED): else the shared no_extra_dims or one
+/// kept in extra_dims_intern_cache, never written.
+fn Style::extra_owned(self : Style) -> Bool {
+  (self.dim_kinds & STYLE_EXTRA_OWNED) != 0L
+}
+
+///|
+/// Its own ExtraDims to write, a copy of the one it reads made first where that is not its own (no_extra_dims, or one
+/// shared through extra_dims_intern): for style_scratch the reused extra_dims_scratch (Node::restyle gives it back),
+/// nothing made.
+fn Style::extra(self : Style) -> ExtraDims {
+  if (self.dim_kinds & STYLE_EXTRA_OWNED) != 0L {
+    return self.extra_dims
+  }
+  let e = self.extra_dims
+  let own = if physical_equal(self, style_scratch) {
+    let x = extra_dims_scratch
+    x.copy_from(e)
+    x
+  } else {
+    ExtraDims::copy_of(e)
+  }
+  self.extra_dims = own
+  self.dim_kinds = self.dim_kinds | STYLE_EXTRA_OWNED
+  own
 }
 
 ///|
@@ -364,14 +452,17 @@ pub fn Style::new() -> Style {
 /// Back to the defaults, for nodes reused from a pool.
 pub fn Style::reset(self : Style) -> Unit {
   // (whose it is kept: a node's own stays its own)
-  self.dim_kinds = DIM_KINDS_DEFAULT | (self.dim_kinds & STYLE_OWNED)
   self.layout_flags = LAYOUT_FLAGS_DEFAULT
   self.grow = 0.0
   self.shrink = 0.0
-  // (its cold lengths kept as they were made, written over with defaults and its animation state let go: none
-  // made again for a node reused)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  // (its own cold lengths kept as they were made, written over with defaults and its animation state let go: none
+  // made again for a node reused; one it only reads, shared, let go for no_extra_dims, never written)
+  if (self.dim_kinds & STYLE_EXTRA_OWNED) != 0L {
+    self.dim_kinds = DIM_KINDS_DEFAULT | (self.dim_kinds & (STYLE_OWNED | STYLE_EXTRA_OWNED))
     self.extra_dims.zero()
+  } else {
+    self.dim_kinds = DIM_KINDS_DEFAULT | (self.dim_kinds & STYLE_OWNED)
+    self.extra_dims = no_extra_dims
   }
   self.width_v = 0.0
   self.height_v = 0.0
@@ -635,7 +726,9 @@ pub fn Style::aspect(self : Style) -> Double {
 
 ///|
 pub fn Style::set_aspect(self : Style, v : Double) -> Unit {
-  if !physical_equal(self.extra_dims, no_extra_dims) || !zero_bits(v) {
+  if self.extra_owned() {
+    self.extra_dims.aspect = v
+  } else if self.extra_dims.aspect.to_bits() != v.to_bits() {
     self.extra().aspect = v
   }
 }
@@ -647,7 +740,9 @@ pub fn Style::fit_need(self : Style) -> Double {
 
 ///|
 pub fn Style::set_fit_need(self : Style, v : Double) -> Unit {
-  if !physical_equal(self.extra_dims, no_extra_dims) || v.to_bits() != no_extra_dims.fit_need.to_bits() {
+  if self.extra_owned() {
+    self.extra_dims.fit_need = v
+  } else if self.extra_dims.fit_need.to_bits() != v.to_bits() {
     self.extra().fit_need = v
   }
 }
@@ -706,7 +801,7 @@ pub fn Style::soft_min_to(self : Style, v : Double) -> Bool {
     if m == LF_SOFT_MIN_OWN && self.extra_dims.soft_min == v {
       return false
     }
-    self.extra().soft_min = v
+    self.set_extra_soft_min(v)
     LF_SOFT_MIN_OWN
   }
   if want == m && want != LF_SOFT_MIN_OWN {
@@ -724,13 +819,24 @@ pub fn Style::absolute_dropping_or_clipped(self : Style) -> Bool {
 }
 
 ///|
+/// The soft least size kept in `extra_dims` made `v`, to the bit: a copy of its ExtraDims made first only where it
+/// is not its own and holds other bits.
+fn Style::set_extra_soft_min(self : Style, v : Double) -> Unit {
+  if self.extra_owned() {
+    self.extra_dims.soft_min = v
+  } else if self.extra_dims.soft_min.to_bits() != v.to_bits() {
+    self.extra().soft_min = v
+  }
+}
+
+///|
 pub fn Style::set_soft_min(self : Style, v : Double) -> Unit {
   let m = if v != v {
     0
   } else if v.to_bits() == SOFT_MIN_NONE_BITS {
     1
   } else {
-    self.extra().soft_min = v
+    self.set_extra_soft_min(v)
     2
   }
   self.layout_flags = lf_with(self.layout_flags, LF_SOFT_MIN, 3L, m)
@@ -888,7 +994,9 @@ pub fn Style::cut_least(self : Style) -> Double {
 
 ///|
 pub fn Style::set_cut_least(self : Style, v : Double) -> Unit {
-  if !physical_equal(self.extra_dims, no_extra_dims) || v.to_bits() != no_extra_dims.cut_least.to_bits() {
+  if self.extra_owned() {
+    self.extra_dims.cut_least = v
+  } else if self.extra_dims.cut_least.to_bits() != v.to_bits() {
     self.extra().cut_least = v
   }
 }
@@ -900,7 +1008,9 @@ pub fn Style::content_share(self : Style) -> Double {
 
 ///|
 pub fn Style::set_content_share(self : Style, v : Double) -> Unit {
-  if !physical_equal(self.extra_dims, no_extra_dims) || v.to_bits() != no_extra_dims.content_share.to_bits() {
+  if self.extra_owned() {
+    self.extra_dims.content_share = v
+  } else if self.extra_dims.content_share.to_bits() != v.to_bits() {
     self.extra().content_share = v
   }
 }
@@ -920,7 +1030,9 @@ pub fn Style::set_order(self : Style, v : Int) -> Unit {
     // (the one place a node's order is said other than 0: from now on every holder puts what it holds in order)
     order_said.v = true
   }
-  if !physical_equal(self.extra_dims, no_extra_dims) || v != no_extra_dims.order {
+  if self.extra_owned() {
+    self.extra_dims.order = v
+  } else if self.extra_dims.order != v {
     self.extra().order = v
   }
 }
@@ -932,7 +1044,9 @@ pub fn Style::rows_grid(self : Style) -> Double {
 
 ///|
 pub fn Style::set_rows_grid(self : Style, v : Double) -> Unit {
-  if !physical_equal(self.extra_dims, no_extra_dims) || v.to_bits() != no_extra_dims.rows_grid.to_bits() {
+  if self.extra_owned() {
+    self.extra_dims.rows_grid = v
+  } else if self.extra_dims.rows_grid.to_bits() != v.to_bits() {
     self.extra().rows_grid = v
   }
 }
@@ -941,26 +1055,28 @@ pub fn Style::set_rows_grid(self : Style, v : Double) -> Unit {
 pub fn Style::set_basis(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_BASIS, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.basis_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.basis_v.to_bits() != v.to_bits() {
     self.extra().basis_v = v
   }
 }
 
 pub fn Style::set_basis_pt(self : Style, v : Double) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_BASIS, LEN_PT)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.basis_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.basis_v.to_bits() != v.to_bits() {
     self.extra().basis_v = v
   }
 }
 
 pub fn Style::set_basis_auto(self : Style) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_BASIS, LEN_AUTO)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.basis_v = 0.0
+  } else if !zero_bits(self.extra_dims.basis_v) {
+    self.extra().basis_v = 0.0
   }
 }
 
@@ -1048,9 +1164,9 @@ pub fn Style::get_height(self : Style) -> Dim {
 pub fn Style::set_min_width(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_WIDTH, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.min_width_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.min_width_v.to_bits() != v.to_bits() {
     self.extra().min_width_v = v
   }
 }
@@ -1075,26 +1191,28 @@ pub fn Style::get_min_width(self : Style) -> Dim {
 pub fn Style::set_min_height(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_HEIGHT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.min_height_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.min_height_v.to_bits() != v.to_bits() {
     self.extra().min_height_v = v
   }
 }
 
 pub fn Style::set_min_height_pt(self : Style, v : Double) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_HEIGHT, LEN_PT)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.min_height_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.min_height_v.to_bits() != v.to_bits() {
     self.extra().min_height_v = v
   }
 }
 
 pub fn Style::set_min_height_auto(self : Style) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_HEIGHT, LEN_AUTO)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.min_height_v = 0.0
+  } else if !zero_bits(self.extra_dims.min_height_v) {
+    self.extra().min_height_v = 0.0
   }
 }
 
@@ -1118,9 +1236,9 @@ pub fn Style::get_min_height(self : Style) -> Dim {
 pub fn Style::set_max_width(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MAX_WIDTH, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.max_width_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.max_width_v.to_bits() != v.to_bits() {
     self.extra().max_width_v = v
   }
 }
@@ -1145,9 +1263,9 @@ pub fn Style::get_max_width(self : Style) -> Dim {
 pub fn Style::set_max_height(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MAX_HEIGHT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.max_height_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.max_height_v.to_bits() != v.to_bits() {
     self.extra().max_height_v = v
   }
 }
@@ -1172,9 +1290,9 @@ pub fn Style::get_max_height(self : Style) -> Dim {
 pub fn Style::set_margin_left(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MARGIN_LEFT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.margin_left_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.margin_left_v.to_bits() != v.to_bits() {
     self.extra().margin_left_v = v
   }
 }
@@ -1199,9 +1317,9 @@ pub fn Style::get_margin_left(self : Style) -> Dim {
 pub fn Style::set_margin_top(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MARGIN_TOP, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.margin_top_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.margin_top_v.to_bits() != v.to_bits() {
     self.extra().margin_top_v = v
   }
 }
@@ -1226,9 +1344,9 @@ pub fn Style::get_margin_top(self : Style) -> Dim {
 pub fn Style::set_margin_right(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MARGIN_RIGHT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.margin_right_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.margin_right_v.to_bits() != v.to_bits() {
     self.extra().margin_right_v = v
   }
 }
@@ -1253,9 +1371,9 @@ pub fn Style::get_margin_right(self : Style) -> Dim {
 pub fn Style::set_margin_bottom(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MARGIN_BOTTOM, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.margin_bottom_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.margin_bottom_v.to_bits() != v.to_bits() {
     self.extra().margin_bottom_v = v
   }
 }
@@ -1368,9 +1486,9 @@ pub fn Style::get_padding_bottom(self : Style) -> Dim {
 pub fn Style::set_border_left(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_BORDER_LEFT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.border_left_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.border_left_v.to_bits() != v.to_bits() {
     self.extra().border_left_v = v
   }
 }
@@ -1395,9 +1513,9 @@ pub fn Style::get_border_left(self : Style) -> Dim {
 pub fn Style::set_border_top(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_BORDER_TOP, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.border_top_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.border_top_v.to_bits() != v.to_bits() {
     self.extra().border_top_v = v
   }
 }
@@ -1422,9 +1540,9 @@ pub fn Style::get_border_top(self : Style) -> Dim {
 pub fn Style::set_border_right(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_BORDER_RIGHT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.border_right_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.border_right_v.to_bits() != v.to_bits() {
     self.extra().border_right_v = v
   }
 }
@@ -1449,9 +1567,9 @@ pub fn Style::get_border_right(self : Style) -> Dim {
 pub fn Style::set_border_bottom(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_BORDER_BOTTOM, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.border_bottom_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.border_bottom_v.to_bits() != v.to_bits() {
     self.extra().border_bottom_v = v
   }
 }
@@ -1476,9 +1594,9 @@ pub fn Style::get_border_bottom(self : Style) -> Dim {
 pub fn Style::set_inset_left(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_INSET_LEFT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.inset_left_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.inset_left_v.to_bits() != v.to_bits() {
     self.extra().inset_left_v = v
   }
 }
@@ -1503,9 +1621,9 @@ pub fn Style::get_inset_left(self : Style) -> Dim {
 pub fn Style::set_inset_top(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_INSET_TOP, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.inset_top_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.inset_top_v.to_bits() != v.to_bits() {
     self.extra().inset_top_v = v
   }
 }
@@ -1530,9 +1648,9 @@ pub fn Style::get_inset_top(self : Style) -> Dim {
 pub fn Style::set_inset_right(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_INSET_RIGHT, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.inset_right_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.inset_right_v.to_bits() != v.to_bits() {
     self.extra().inset_right_v = v
   }
 }
@@ -1557,9 +1675,9 @@ pub fn Style::get_inset_right(self : Style) -> Dim {
 pub fn Style::set_inset_bottom(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_INSET_BOTTOM, dim_k(d))
   let v = dim_v(d)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.inset_bottom_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.inset_bottom_v.to_bits() != v.to_bits() {
     self.extra().inset_bottom_v = v
   }
 }
@@ -1647,9 +1765,9 @@ pub fn Style::set_min_width_raw(self : Style, kind : Int, num : Double) -> Bool 
   }
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_WIDTH, kind)
   let v = raw_v(kind, num)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.min_width_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.min_width_v.to_bits() != v.to_bits() {
     self.extra().min_width_v = v
   }
   true
@@ -1664,9 +1782,9 @@ pub fn Style::set_max_width_raw(self : Style, kind : Int, num : Double) -> Bool 
   }
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_MAX_WIDTH, kind)
   let v = raw_v(kind, num)
-  if !physical_equal(self.extra_dims, no_extra_dims) {
+  if self.extra_owned() {
     self.extra_dims.max_width_v = v
-  } else if !zero_bits(v) {
+  } else if self.extra_dims.max_width_v.to_bits() != v.to_bits() {
     self.extra().max_width_v = v
   }
   true
@@ -2340,6 +2458,8 @@ pub fn Node::new_shared() -> Node {
 
 ///|
 /// Its style to write in place: its own, a copy of the shared one it had made first where it had none (Style::is_owned).
+/// The copy reads the shared one's ExtraDims till a cold number or its animation state is written (Style::extra makes
+/// it its own then): one whose hot fields alone are written makes no ExtraDims.
 pub fn Node::style_mut(self : Node) -> Style {
   let s = self.style
   if s.is_owned() {
@@ -2367,8 +2487,16 @@ pub fn Node::style_mut(self : Node) -> Style {
 
 ///|
 /// Whether `a` and `b` hold the same lengths, flags and numbers to the bit (-0.0 not +0.0, a NaN only the same NaN),
-/// whose each is left out. Only for styles on no_extra_dims, the shared ones' and style_scratch's.
+/// whose each is left out. Only for styles whose ExtraDims is shared (no_extra_dims or one extra_dims_intern keeps,
+/// one for each set of numbers): the shared ones' and style_scratch's as Node::restyle hands it on, compared by which.
 fn same_shared_bits(a : Style, b : Style) -> Bool {
+  physical_equal(a.extra_dims, b.extra_dims) && same_hot_bits(a, b)
+}
+
+///|
+/// Whether `a` and `b` hold the same kinds, flags and hot numbers (those a Style holds itself) to the bit, whose each
+/// is and its ExtraDims left out.
+fn same_hot_bits(a : Style, b : Style) -> Bool {
   ((a.dim_kinds ^ b.dim_kinds) & STYLE_SHARED_DIM_MASK) == 0L &&
   a.layout_flags == b.layout_flags &&
   a.grow.to_bits() == b.grow.to_bits() &&
@@ -2398,16 +2526,18 @@ fn style_intern_set(s : Style) -> Int {
   h = h + s.padding_bottom_v.to_bits() * -1640531527L
   h = h + s.gap_row_v.to_bits() * 3202034522624059733L
   h = h + s.gap_col_v.to_bits() * -4265267296055464877L
+  h = h + s.extra_dims.intern_hash * 5871781006564002453L
   h = (h ^ (h >> 31)) * -7723592293110705685L
   ((h >> 58) & 63L).to_int()
 }
 
 ///|
-/// The shared style holding what `s` holds (its whose and its own ExtraDims left out: only one on no_extra_dims is
-/// asked for): default_style where that is Style::new's, else one kept in style_intern_cache, found there or made now
-/// and put first in its set (the set's last let go). Never written by anyone.
+/// The shared style holding what `s` holds (its whose left out; only one on a shared ExtraDims is asked for, kept as
+/// it is): default_style where that is Style::new's, else one kept in style_intern_cache, found there or made now and
+/// put first in its set (the set's last let go). Never written by anyone.
 fn style_intern(s : Style) -> Style {
   if (s.dim_kinds & STYLE_SHARED_DIM_MASK) == DIM_KINDS_DEFAULT &&
+  physical_equal(s.extra_dims, no_extra_dims) &&
   s.layout_flags == LAYOUT_FLAGS_DEFAULT &&
   s.grow.to_bits() == 0L &&
   s.shrink.to_bits() == 0L &&
@@ -2432,7 +2562,7 @@ fn style_intern(s : Style) -> Style {
   let made = Style::{
     dim_kinds: s.dim_kinds & STYLE_SHARED_DIM_MASK,
     layout_flags: s.layout_flags,
-    extra_dims: no_extra_dims,
+    extra_dims: s.extra_dims,
     grow: s.grow,
     shrink: s.shrink,
     width_v: s.width_v,
@@ -2452,11 +2582,12 @@ fn style_intern(s : Style) -> Style {
 }
 
 ///|
-/// style_scratch holding what the shared `s` holds (on no_extra_dims, as `s` is), to be written with a Style setter and
-/// handed to Node::restyle.
+/// style_scratch holding what the shared `s` holds (its shared ExtraDims read, not its own: Style::extra copies it to
+/// extra_dims_scratch where a cold number is written), to be written with a Style setter and handed to Node::restyle.
 fn scratch_of(s : Style) -> Style {
   let t = style_scratch
   t.dim_kinds = s.dim_kinds
+  t.extra_dims = s.extra_dims
   t.layout_flags = s.layout_flags
   t.grow = s.grow
   t.shrink = s.shrink
@@ -2473,32 +2604,185 @@ fn scratch_of(s : Style) -> Style {
 
 ///|
 /// Its shared style `s` made the one holding what `t` (style_scratch, written) holds, nothing done where that is what
-/// it holds already (counted in style_restyles where it is not).
+/// it holds already (counted in style_restyles where it is not). Cold numbers written (on extra_dims_scratch) are
+/// shared through extra_dims_intern; only animation state makes a style of its own. style_scratch left on
+/// no_extra_dims.
 fn Node::restyle(self : Node, s : Style, t : Style) -> Unit {
-  if !physical_equal(t.extra_dims, no_extra_dims) {
-    // (what it set needs ExtraDims of its own, made in style_scratch: a style of its own, those ExtraDims its, and
-    // style_scratch back on no_extra_dims)
-    self.style = Style::{
-      dim_kinds: t.dim_kinds | STYLE_OWNED,
-      layout_flags: t.layout_flags,
-      extra_dims: t.extra_dims,
-      grow: t.grow,
-      shrink: t.shrink,
-      width_v: t.width_v,
-      height_v: t.height_v,
-      padding_left_v: t.padding_left_v,
-      padding_top_v: t.padding_top_v,
-      padding_right_v: t.padding_right_v,
-      padding_bottom_v: t.padding_bottom_v,
-      gap_row_v: t.gap_row_v,
-      gap_col_v: t.gap_col_v,
+  // (a soft least size of NaN or -1 is kept in `layout_flags`: one left in its ExtraDims from before is read by no one,
+  // put back to NaN so that what is otherwise as shared is shared, no_extra_dims where all else is the defaults)
+  if (t.layout_flags & LF_SOFT_MIN_MASK) != LF_SOFT_MIN_OWN {
+    t.set_extra_soft_min(undef)
+  }
+  if t.extra_owned() {
+    let x = t.extra_dims
+    if !physical_equal(x.come_style, no_come_style) {
+      // (animation state made: a style of its own, a copy of extra_dims_scratch its own ExtraDims, never shared)
+      self.style = Style::{
+        dim_kinds: t.dim_kinds | STYLE_OWNED | STYLE_EXTRA_OWNED,
+        layout_flags: t.layout_flags,
+        extra_dims: ExtraDims::copy_of(x),
+        grow: t.grow,
+        shrink: t.shrink,
+        width_v: t.width_v,
+        height_v: t.height_v,
+        padding_left_v: t.padding_left_v,
+        padding_top_v: t.padding_top_v,
+        padding_right_v: t.padding_right_v,
+        padding_bottom_v: t.padding_bottom_v,
+        gap_row_v: t.gap_row_v,
+        gap_col_v: t.gap_col_v,
+      }
+      x.zero()
+      t.extra_dims = no_extra_dims
+      t.dim_kinds = t.dim_kinds & STYLE_EXTRA_OWNED.lnot()
+      style_restyles.v = style_restyles.v + 1
+      return
     }
-    t.extra_dims = no_extra_dims
-    style_restyles.v = style_restyles.v + 1
-  } else if !same_shared_bits(s, t) {
+    t.extra_dims = extra_dims_intern(x)
+    t.dim_kinds = t.dim_kinds & STYLE_EXTRA_OWNED.lnot()
+  }
+  if !same_shared_bits(s, t) {
     self.style = style_intern(t)
     style_restyles.v = style_restyles.v + 1
   }
+  t.extra_dims = no_extra_dims
+}
+
+///|
+/// Whether `e`'s 24 numbers are ExtraDims::new's, to the bit (its animation state and intern_hash not looked at).
+fn extra_dims_defaults(e : ExtraDims) -> Bool {
+  let nan = undef.to_bits()
+  e.rows_grid.to_bits() == 0L &&
+  e.content_share.to_bits() == nan &&
+  e.cut_least.to_bits() == nan &&
+  e.basis_v.to_bits() == 0L &&
+  e.min_width_v.to_bits() == 0L &&
+  e.min_height_v.to_bits() == 0L &&
+  e.max_width_v.to_bits() == 0L &&
+  e.max_height_v.to_bits() == 0L &&
+  e.margin_left_v.to_bits() == 0L &&
+  e.margin_top_v.to_bits() == 0L &&
+  e.margin_right_v.to_bits() == 0L &&
+  e.margin_bottom_v.to_bits() == 0L &&
+  e.border_left_v.to_bits() == 0L &&
+  e.border_top_v.to_bits() == 0L &&
+  e.border_right_v.to_bits() == 0L &&
+  e.border_bottom_v.to_bits() == 0L &&
+  e.inset_left_v.to_bits() == 0L &&
+  e.inset_top_v.to_bits() == 0L &&
+  e.inset_right_v.to_bits() == 0L &&
+  e.inset_bottom_v.to_bits() == 0L &&
+  e.order == 0 &&
+  e.aspect.to_bits() == 0L &&
+  e.fit_need.to_bits() == nan &&
+  e.soft_min.to_bits() == nan
+}
+
+///|
+/// Whether `a` and `b` hold the same 24 numbers to the bit (-0.0 not +0.0, a NaN only the same NaN).
+fn same_extra_bits(a : ExtraDims, b : ExtraDims) -> Bool {
+  a.rows_grid.to_bits() == b.rows_grid.to_bits() &&
+  a.content_share.to_bits() == b.content_share.to_bits() &&
+  a.cut_least.to_bits() == b.cut_least.to_bits() &&
+  a.basis_v.to_bits() == b.basis_v.to_bits() &&
+  a.min_width_v.to_bits() == b.min_width_v.to_bits() &&
+  a.min_height_v.to_bits() == b.min_height_v.to_bits() &&
+  a.max_width_v.to_bits() == b.max_width_v.to_bits() &&
+  a.max_height_v.to_bits() == b.max_height_v.to_bits() &&
+  a.margin_left_v.to_bits() == b.margin_left_v.to_bits() &&
+  a.margin_top_v.to_bits() == b.margin_top_v.to_bits() &&
+  a.margin_right_v.to_bits() == b.margin_right_v.to_bits() &&
+  a.margin_bottom_v.to_bits() == b.margin_bottom_v.to_bits() &&
+  a.border_left_v.to_bits() == b.border_left_v.to_bits() &&
+  a.border_top_v.to_bits() == b.border_top_v.to_bits() &&
+  a.border_right_v.to_bits() == b.border_right_v.to_bits() &&
+  a.border_bottom_v.to_bits() == b.border_bottom_v.to_bits() &&
+  a.inset_left_v.to_bits() == b.inset_left_v.to_bits() &&
+  a.inset_top_v.to_bits() == b.inset_top_v.to_bits() &&
+  a.inset_right_v.to_bits() == b.inset_right_v.to_bits() &&
+  a.inset_bottom_v.to_bits() == b.inset_bottom_v.to_bits() &&
+  a.order == b.order &&
+  a.aspect.to_bits() == b.aspect.to_bits() &&
+  a.fit_need.to_bits() == b.fit_need.to_bits() &&
+  a.soft_min.to_bits() == b.soft_min.to_bits()
+}
+
+///|
+/// The hash of `e`'s 24 numbers (their bits), never 0L: a shared ExtraDims' intern_hash.
+fn extra_dims_hash(e : ExtraDims) -> Int64 {
+  let mut h = e.rows_grid.to_bits() * -7046029254386353131L
+  h = h + e.content_share.to_bits() * -4658895280553007687L
+  h = h + e.cut_least.to_bits() * 6364136223846793005L
+  h = h + e.basis_v.to_bits() * 1442695040888963407L
+  h = h + e.min_width_v.to_bits() * -2685821657736338717L
+  h = h + e.min_height_v.to_bits() * 3935559000370003845L
+  h = h + e.max_width_v.to_bits() * -6939137954174542579L
+  h = h + e.max_height_v.to_bits() * 2862933555777941757L
+  h = h + e.margin_left_v.to_bits() * 7046029254386353133L
+  h = h + e.margin_top_v.to_bits() * -1640531527L
+  h = h + e.margin_right_v.to_bits() * 3202034522624059733L
+  h = h + e.margin_bottom_v.to_bits() * -4265267296055464877L
+  h = h + e.border_left_v.to_bits() * 5871781006564002453L
+  h = h + e.border_top_v.to_bits() * -8663945395140668459L
+  h = h + e.border_right_v.to_bits() * 2305843009213693951L
+  h = h + e.border_bottom_v.to_bits() * -3335678366873096957L
+  h = h + e.inset_left_v.to_bits() * 4354685564936845355L
+  h = h + e.inset_top_v.to_bits() * -5840758589105999757L
+  h = h + e.inset_right_v.to_bits() * 7809847782465536323L
+  h = h + e.inset_bottom_v.to_bits() * -2039038647024488269L
+  h = h + e.order.to_int64() * 1609587929392839161L
+  h = h + e.aspect.to_bits() * -6625651166287542763L
+  h = h + e.fit_need.to_bits() * 8217829175463209133L
+  h = h + e.soft_min.to_bits() * -4417276706812531889L
+  h = (h ^ (h >> 31)) * -7723592293110705685L
+  h = h ^ (h >> 29)
+  if h == 0L { 1L } else { h }
+}
+
+///|
+/// One of extra_dims_intern_cache's 64 sets for an intern_hash `h`.
+fn extra_dims_set(h : Int64) -> Int {
+  ((h >> 58) & 63L).to_int()
+}
+
+///|
+/// The shared ExtraDims holding the 24 numbers `e` holds (its animation state, none, left out): no_extra_dims where
+/// they are ExtraDims::new's, else one kept in extra_dims_intern_cache, found there (by its intern_hash, then to the
+/// bit) or made now and put first in its set (the set's last let go). Never written by anyone.
+fn extra_dims_intern(e : ExtraDims) -> ExtraDims {
+  if extra_dims_defaults(e) {
+    return no_extra_dims
+  }
+  let h = extra_dims_hash(e)
+  let base = extra_dims_set(h) << 2
+  let c = extra_dims_intern_cache
+  for w = 0; w < 4; w = w + 1 {
+    let o = c[base + w]
+    if o.intern_hash == h && same_extra_bits(o, e) {
+      return o
+    }
+  }
+  let made = ExtraDims::copy_of(e)
+  made.come_style = no_come_style
+  made.intern_hash = h
+  c[base + 3] = c[base + 2]
+  c[base + 2] = c[base + 1]
+  c[base + 1] = c[base]
+  c[base] = made
+  made
+}
+
+///|
+/// Whether `e` is as a shared ExtraDims is made: no_extra_dims holding ExtraDims::new's values (intern_hash 0L), or one
+/// extra_dims_intern keeps holding what its intern_hash says, other than the defaults; either with no animation state.
+fn shared_extra_intact(e : ExtraDims) -> Bool {
+  if !physical_equal(e.come_style, no_come_style) {
+    return false
+  }
+  if physical_equal(e, no_extra_dims) {
+    return e.intern_hash == 0L && extra_dims_defaults(e)
+  }
+  e.intern_hash != 0L && !extra_dims_defaults(e) && extra_dims_hash(e) == e.intern_hash
 }
 
 ///|
@@ -2529,18 +2813,30 @@ fn default_words_intact(d : Style, lf : Int64) -> Bool {
 }
 
 ///|
-/// Whether every style shared so far is as it was made: default_style (default_style_intact), and each kept in
-/// style_intern_cache not owned, on no_extra_dims, in the set its values hash to. For tests and a tree let go: no one is
-/// to write them.
+/// Whether every style shared so far is as it was made: default_style (default_style_intact) and no_extra_dims, each
+/// kept in style_intern_cache not owned on a shared ExtraDims in the set its values hash to, each kept in
+/// extra_dims_intern_cache holding what its intern_hash says in the set that hash is of, and style_scratch back on
+/// no_extra_dims. For tests and a tree let go: no one is to write them.
 pub fn shared_styles_intact() -> Bool {
-  if !default_style_intact() {
+  if !default_style_intact() || !shared_extra_intact(no_extra_dims) {
     return false
+  }
+  if !physical_equal(style_scratch.extra_dims, no_extra_dims) || style_scratch.extra_owned() ||
+  !physical_equal(extra_dims_scratch.come_style, no_come_style) {
+    return false
+  }
+  let e = extra_dims_intern_cache
+  for i = 0; i < e.length(); i = i + 1 {
+    let o = e[i]
+    if !physical_equal(o, no_extra_dims) && (!shared_extra_intact(o) || (extra_dims_set(o.intern_hash) << 2) != (i & 252)) {
+      return false
+    }
   }
   let c = style_intern_cache
   for i = 0; i < c.length(); i = i + 1 {
     let o = c[i]
     if !physical_equal(o, default_style) &&
-    (o.is_owned() || !physical_equal(o.extra_dims, no_extra_dims) || (style_intern_set(o) << 2) != (i & 252)) {
+    (o.is_owned() || o.extra_owned() || !shared_extra_intact(o.extra_dims) || (style_intern_set(o) << 2) != (i & 252)) {
       return false
     }
   }
@@ -2773,9 +3069,9 @@ pub fn Node::style_soft_min_to(self : Node, v : Double) -> Bool {
   if s.is_owned() {
     return s.soft_min_to(v)
   }
-  // (a shared style's soft least size is NaN or -1, kept in `layout_flags`: unchanged, nothing to do)
-  let mode = s.layout_flags & LF_SOFT_MIN_MASK
-  if (v != v && mode == 0L) || (v.to_bits() == SOFT_MIN_NONE_BITS && mode == LF_SOFT_MIN_NONE) {
+  // (its soft least size `v` already, NaN and -1 kept in `layout_flags`, another number in its shared ExtraDims:
+  // unchanged, nothing to do)
+  if s.soft_min_is(v) {
     return false
   }
   // (a box with nothing said of it said -1, eligible, and back to NaN: most of a view's nodes, both kept made)
@@ -3121,11 +3417,28 @@ pub fn Node::set_style_margin_left(self : Node, d : Dim) -> Unit {
   let s = self.style
   if s.is_owned() {
     s.set_margin_left(d)
-  } else {
-    let sc = scratch_of(s)
-    sc.set_margin_left(d)
-    self.restyle(s, sc)
+    return
   }
+  let k = dim_k(d)
+  let v = dim_v(d)
+  // (the same kind and number to the bit: what the set would leave as it is, a shared style's other sides mostly)
+  if kind_at(s.dim_kinds, DIM_MARGIN_LEFT) == k && s.extra_dims.margin_left_v.to_bits() == v.to_bits() {
+    return
+  }
+  let ka = k.to_int64()
+  let kb = v.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_margin_left
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_margin_left(d)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
 }
 
 ///|
@@ -3133,11 +3446,28 @@ pub fn Node::set_style_margin_top(self : Node, d : Dim) -> Unit {
   let s = self.style
   if s.is_owned() {
     s.set_margin_top(d)
-  } else {
-    let sc = scratch_of(s)
-    sc.set_margin_top(d)
-    self.restyle(s, sc)
+    return
   }
+  let k = dim_k(d)
+  let v = dim_v(d)
+  // (the same kind and number to the bit: what the set would leave as it is, a shared style's other sides mostly)
+  if kind_at(s.dim_kinds, DIM_MARGIN_TOP) == k && s.extra_dims.margin_top_v.to_bits() == v.to_bits() {
+    return
+  }
+  let ka = k.to_int64()
+  let kb = v.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_margin_top
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_margin_top(d)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
 }
 
 ///|
@@ -3145,11 +3475,28 @@ pub fn Node::set_style_margin_right(self : Node, d : Dim) -> Unit {
   let s = self.style
   if s.is_owned() {
     s.set_margin_right(d)
-  } else {
-    let sc = scratch_of(s)
-    sc.set_margin_right(d)
-    self.restyle(s, sc)
+    return
   }
+  let k = dim_k(d)
+  let v = dim_v(d)
+  // (the same kind and number to the bit: what the set would leave as it is, a shared style's other sides mostly)
+  if kind_at(s.dim_kinds, DIM_MARGIN_RIGHT) == k && s.extra_dims.margin_right_v.to_bits() == v.to_bits() {
+    return
+  }
+  let ka = k.to_int64()
+  let kb = v.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_margin_right
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_margin_right(d)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
 }
 
 ///|
@@ -3157,11 +3504,28 @@ pub fn Node::set_style_margin_bottom(self : Node, d : Dim) -> Unit {
   let s = self.style
   if s.is_owned() {
     s.set_margin_bottom(d)
-  } else {
-    let sc = scratch_of(s)
-    sc.set_margin_bottom(d)
-    self.restyle(s, sc)
+    return
   }
+  let k = dim_k(d)
+  let v = dim_v(d)
+  // (the same kind and number to the bit: what the set would leave as it is, a shared style's other sides mostly)
+  if kind_at(s.dim_kinds, DIM_MARGIN_BOTTOM) == k && s.extra_dims.margin_bottom_v.to_bits() == v.to_bits() {
+    return
+  }
+  let ka = k.to_int64()
+  let kb = v.to_bits()
+  let kc = 0L
+  let kd = 0L
+  let m = step_margin_bottom
+  if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
+    self.style = m.to
+    style_restyles.v = style_restyles.v + 1
+    return
+  }
+  let sc = scratch_of(s)
+  sc.set_margin_bottom(d)
+  self.restyle(s, sc)
+  m.learn(s, ka, kb, kc, kd, self.style)
 }
 
 ///|
@@ -3435,7 +3799,8 @@ pub fn Node::set_style_come_curtain(self : Node, c : Option[(CurtainRun, Int)]) 
 
 ///|
 /// Every shared style put back as it was made where one was found written (shared_styles_intact): default_style given
-/// Style::new's values again (not owned), every style_intern_cache slot and StyleStep let go. Whether any was. For a host's mending
+/// Style::new's values again (not owned), no_extra_dims ExtraDims::new's, every style_intern_cache and
+/// extra_dims_intern_cache slot and StyleStep let go. Whether any was. For a host's mending
 /// of what was never to be written; the nodes that share a written one keep it.
 pub fn shared_styles_mend() -> Bool {
   if shared_styles_intact() {
@@ -3473,6 +3838,14 @@ pub fn shared_styles_mend() -> Bool {
   for i = 0; i < c.length(); i = i + 1 {
     c[i] = default_style
   }
+  no_extra_dims.zero()
+  let e = extra_dims_intern_cache
+  for i = 0; i < e.length(); i = i + 1 {
+    e[i] = no_extra_dims
+  }
+  extra_dims_scratch.zero()
+  style_scratch.extra_dims = no_extra_dims
+  style_scratch.dim_kinds = style_scratch.dim_kinds & STYLE_EXTRA_OWNED.lnot()
   step_soft_min_to.from = style_scratch
   step_direction.from = style_scratch
   step_wrap.from = style_scratch
@@ -3485,6 +3858,10 @@ pub fn shared_styles_mend() -> Bool {
   step_max_width_raw.from = style_scratch
   step_grow.from = style_scratch
   step_shrink.from = style_scratch
+  step_margin_left.from = style_scratch
+  step_margin_top.from = style_scratch
+  step_margin_right.from = style_scratch
+  step_margin_bottom.from = style_scratch
   true
 }
 

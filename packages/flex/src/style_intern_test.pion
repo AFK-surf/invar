@@ -11,8 +11,9 @@ fn si_row(n : Node) -> Unit {
   n.set_style_gap_pt(3.0, 6.0)
 }
 
+/// Whether `a` and `b` hold the same values to the bit, their cold numbers too, whichever ExtraDims they read.
 fn si_bits_same(a : Style, b : Style) -> Bool {
-  same_shared_bits(a, b)
+  same_hot_bits(a, b) && same_extra_bits(a.extra_dims, b.extra_dims)
 }
 
 test "style_intern: Node::new_shared shares default_style, Node::new still makes its own" {
@@ -144,15 +145,24 @@ test "style_intern: -0.0 and +0.0 shared apart, to the bit" {
   debug_assert(shared_styles_intact(), "intact")
 }
 
-test "style_intern: soft_min NaN and -1 shared, any other number its own" {
+test "style_intern: soft_min NaN, -1 and any other number shared, back to -1 or NaN the defaults again" {
   let a = Node::new_shared()
   let b = Node::new_shared()
   debug_assert(a.style_soft_min_to(-1.0) && b.style_soft_min_to(-1.0), "set -1")
   debug_assert(physical_equal(a.style, b.style) && !a.style.is_owned() && a.style.soft_min() == -1.0, "-1 shared")
   debug_assert(!a.style_soft_min_to(-1.0), "-1 again: unchanged")
   debug_assert(a.style_soft_min_to(0.0 / 0.0) && physical_equal(a.style, default_style), "NaN: default_style again")
-  debug_assert(b.style_soft_min_to(12.0) && b.style.is_owned() && b.style.soft_min() == 12.0, "12: its own")
-  debug_assert(physical_equal(a.style, default_style), "a untouched")
+  debug_assert(b.style_soft_min_to(12.0) && !b.style.is_owned() && b.style.soft_min() == 12.0, "12: shared")
+  debug_assert(a.style_soft_min_to(12.0) && physical_equal(a.style, b.style), "12 said of another: the same shared style")
+  debug_assert(!a.style_soft_min_to(12.0) && physical_equal(a.style, b.style), "12 again: unchanged")
+  debug_assert(!physical_equal(b.style.extra_dims, no_extra_dims) && !b.style.extra_owned(), "on a shared ExtraDims")
+  debug_assert(b.style_soft_min_to(-1.0) && physical_equal(b.style.extra_dims, no_extra_dims), "back to -1: on no_extra_dims")
+  debug_assert(si_bits_same(b.style, default_soft_none_style) && !b.style.is_owned(), "back to -1: the defaults, shared")
+  debug_assert(a.style_soft_min_to(0.0 / 0.0) && physical_equal(a.style, default_style), "back to NaN: default_style")
+  // (only animation state makes one its own)
+  let c = Node::new_shared()
+  c.set_style_come_curtain(Some((CurtainRun::new([10.0], 0.0, 0.0, 10.0, 0.0), 0)))
+  debug_assert(c.style.is_owned() && c.style.extra_owned(), "come_curtain: its own")
   debug_assert(shared_styles_intact(), "intact")
 }
 

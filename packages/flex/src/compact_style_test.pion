@@ -99,7 +99,7 @@ test "compact style defaults are isolated and reset clears every migrated field"
   shared_defaults_untouched(b)
   a.reset()
   debug_assert(physical_equal(a.come_style(), no_come_style), "reset releases private motion state")
-  debug_assert(a.dim_kinds == (DIM_KINDS_DEFAULT | STYLE_OWNED), "reset restores all dimension kinds and flags, its own kept")
+  debug_assert(a.dim_kinds == (DIM_KINDS_DEFAULT | STYLE_OWNED | STYLE_EXTRA_OWNED), "reset restores all dimension kinds and flags, its own and its ExtraDims' own kept")
   shared_defaults_untouched(a)
   // An old reference to a's private state must still be unable to update the defaults.
   come.come_k = 0.25

@@ -1,0 +1,332 @@
+// Tests for shared ExtraDims: a cold number (margin, least and most sizes, inset, basis, order, aspect and the rest)
+// set through Node::set_style_<name> shares one ExtraDims (extra_dims_intern) and one style (style_intern) among the
+// nodes that set it alike; Node::style_mut and Style::extra copy one before it is written (STYLE_EXTRA_OWNED).
+
+///|
+/// How many ExtraDims, each counted once, the nodes `ns` read.
+fn edi_distinct_extra(ns : Array[Node]) -> Int {
+  let seen : Array[ExtraDims] = []
+  for n in ns {
+    let e = n.style.extra_dims
+    let mut found = false
+    for o in seen {
+      if physical_equal(o, e) {
+        found = true
+        break
+      }
+    }
+    if !found {
+      seen.push(e)
+    }
+  }
+  seen.length()
+}
+
+///|
+/// Whether style_scratch is back as it is between sets: on no_extra_dims, not its own, extra_dims_scratch with no
+/// animation state.
+fn edi_scratch_clean() -> Bool {
+  physical_equal(style_scratch.extra_dims, no_extra_dims) && !style_scratch.extra_owned() &&
+  physical_equal(extra_dims_scratch.come_style, no_come_style)
+}
+
+///|
+/// An avatar's style: 28 by 28 and 12 to its right.
+fn edi_avatar(n : Node) -> Unit {
+  n.set_style_width_pt(28.0)
+  n.set_style_height_pt(28.0)
+  n.set_style_margin_left(Dim::Pt(0.0))
+  n.set_style_margin_top(Dim::Pt(0.0))
+  n.set_style_margin_right(Dim::Pt(12.0))
+  n.set_style_margin_bottom(Dim::Pt(0.0))
+}
+
+test "extra_dims_intern: 3000 avatars with a margin share one style and one ExtraDims" {
+  let row = Node::new_shared()
+  row.set_style_direction(FlexDirection::Row)
+  let kids : Array[Node] = []
+  for i = 0; i < 3000; i = i + 1 {
+    let n = Node::new_shared()
+    edi_avatar(n)
+    row.add(n)
+    kids.push(n)
+  }
+  let s0 = kids[0].style
+  debug_assert(!s0.is_owned() && !s0.extra_owned(), "shared, on a shared ExtraDims")
+  debug_assert(!physical_equal(s0.extra_dims, no_extra_dims) && s0.extra_dims.intern_hash != 0L, "an interned ExtraDims")
+  debug_assert(s0.get_margin_right() == Dim::Pt(12.0) && s0.get_margin_left() == Dim::Pt(0.0), "its margin as said")
+  for n in kids {
+    debug_assert(physical_equal(n.style, s0), "every avatar the one style")
+  }
+  debug_assert(edi_distinct_extra(kids) == 1, "one ExtraDims for 3000")
+  debug_assert(physical_equal(step_margin_right.to, s0), "the margin step kept: the next row of avatars found with nothing hashed")
+  compute(row, round=false)
+  for i = 0; i < kids.length(); i = i + 1 {
+    debug_assert(kids[i].left == i.to_double() * 40.0 && kids[i].width == 28.0, "avatar \{i} laid out with its margin")
+  }
+  debug_assert(no_extra_dims.margin_right_v.to_bits() == 0L, "no_extra_dims never written")
+  debug_assert(edi_scratch_clean(), "scratch clean")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "extra_dims_intern: every cold Node::set_style_<name> shares among nodes said alike, sets what Style::set_<name> does" {
+  let check = fn(f : (Node) -> Unit, name : String) {
+    let a = Node::new_shared()
+    let b = Node::new_shared()
+    let own = Node::new()
+    f(a)
+    f(b)
+    f(own)
+    debug_assert(!a.style.is_owned() && physical_equal(a.style, b.style), name + ": one shared style")
+    debug_assert(!a.style.extra_owned() && !physical_equal(a.style.extra_dims, no_extra_dims), name + ": a shared ExtraDims")
+    debug_assert(si_bits_same(a.style, own.style), name + ": what an own style sets")
+    debug_assert(edi_scratch_clean(), name + ": scratch clean")
+  }
+  check(fn(n) { n.set_style_margin_left(Dim::Pt(3.0)) }, "margin_left")
+  check(fn(n) { n.set_style_margin_top(Dim::Pct(5.0)) }, "margin_top")
+  check(fn(n) { n.set_style_margin_right(Dim::Pt(12.0)) }, "margin_right")
+  check(fn(n) { n.set_style_margin_bottom(Dim::Within(2.0)) }, "margin_bottom")
+  check(fn(n) { n.set_style_min_width(Dim::Pt(40.0)) }, "min_width")
+  check(fn(n) { n.set_style_min_height(Dim::Pt(41.0)) }, "min_height")
+  check(fn(n) { n.set_style_min_height_pt(42.0) }, "min_height_pt")
+  check(fn(n) { n.set_style_max_width(Dim::Pt(300.0)) }, "max_width")
+  check(fn(n) { n.set_style_max_height(Dim::Pct(80.0)) }, "max_height")
+  check(fn(n) { n.set_style_min_width_raw(LEN_PT, 44.0) |> ignore }, "min_width_raw")
+  check(fn(n) { n.set_style_max_width_raw(LEN_PCT, 45.0) |> ignore }, "max_width_raw")
+  check(fn(n) { n.set_style_inset_left(Dim::Pt(1.0)) }, "inset_left")
+  check(fn(n) { n.set_style_inset_top(Dim::Pt(2.0)) }, "inset_top")
+  check(fn(n) { n.set_style_inset_right(Dim::Pt(3.0)) }, "inset_right")
+  check(fn(n) { n.set_style_inset_bottom(Dim::Pt(4.0)) }, "inset_bottom")
+  check(fn(n) { n.set_style_basis_pt(50.0) }, "basis_pt")
+  check(fn(n) { n.set_style_order(2) }, "order")
+  check(fn(n) { n.set_style_aspect(1.5) }, "aspect")
+  check(fn(n) { n.set_style_fit_need(30.0) }, "fit_need")
+  check(fn(n) { n.set_style_cut_least(20.0) }, "cut_least")
+  check(fn(n) { n.set_style_content_share(0.5) }, "content_share")
+  check(fn(n) { n.set_style_rows_grid(4.0) }, "rows_grid")
+  check(fn(n) { n.style_soft_min_to(12.0) |> ignore }, "soft_min")
+  // (two said one after the other: one ExtraDims holding both)
+  let a = Node::new_shared()
+  let b = Node::new_shared()
+  a.set_style_margin_left(Dim::Pt(3.0))
+  a.set_style_min_width(Dim::Pt(40.0))
+  b.set_style_min_width(Dim::Pt(40.0))
+  b.set_style_margin_left(Dim::Pt(3.0))
+  debug_assert(physical_equal(a.style, b.style) && physical_equal(a.style.extra_dims, b.style.extra_dims), "said in either order: shared")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "extra_dims_intern: -0.0 and +0.0, and NaNs of other bits, shared apart" {
+  let pos = Node::new_shared()
+  let neg = Node::new_shared()
+  pos.set_style_margin_left(Dim::Pt(0.0))
+  neg.set_style_margin_left(Dim::Pt(-0.0))
+  debug_assert(physical_equal(pos.style, default_style), "+0.0: default_style")
+  debug_assert(!physical_equal(neg.style, default_style) && !neg.style.is_owned(), "-0.0: shared apart")
+  debug_assert(neg.style.margin_left_value().to_bits() == (-0.0).to_bits(), "-0.0 kept")
+  let neg2 = Node::new_shared()
+  neg2.set_style_margin_left(Dim::Pt(-0.0))
+  debug_assert(physical_equal(neg.style, neg2.style), "-0.0 twice: one shared")
+  let nan1 = Double::from_bits(0x7FF8000000000001L)
+  let nan2 = Double::from_bits(0x7FF8000000000002L)
+  let n1 = Node::new_shared()
+  let n2 = Node::new_shared()
+  let n3 = Node::new_shared()
+  n1.set_style_aspect(nan1)
+  n2.set_style_aspect(nan2)
+  n3.set_style_aspect(nan1)
+  debug_assert(!physical_equal(n1.style.extra_dims, n2.style.extra_dims), "NaNs of other bits apart")
+  debug_assert(physical_equal(n1.style, n3.style), "the same NaN shared")
+  debug_assert(n2.style.aspect().to_bits() == nan2.to_bits(), "its NaN kept to the bit")
+  let z = Node::new_shared()
+  z.set_style_aspect(-0.0)
+  debug_assert(!physical_equal(z.style, default_style) && z.style.aspect().to_bits() == (-0.0).to_bits(), "-0.0 aspect apart")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "extra_dims_intern: a cold number said back to its default goes back to no_extra_dims and default_style" {
+  let n = Node::new_shared()
+  n.set_style_margin_right(Dim::Pt(12.0))
+  n.set_style_order(3)
+  debug_assert(!physical_equal(n.style.extra_dims, no_extra_dims), "made")
+  n.set_style_margin_right(Dim::Pt(0.0))
+  debug_assert(!physical_equal(n.style.extra_dims, no_extra_dims), "the order still")
+  n.set_style_order(0)
+  debug_assert(physical_equal(n.style, default_style), "both back: default_style")
+  let m = Node::new_shared()
+  m.set_style_width_pt(10.0)
+  m.set_style_inset_top(Dim::Pct(3.0))
+  m.set_style_inset_top(Dim::Pt(0.0))
+  debug_assert(physical_equal(m.style.extra_dims, no_extra_dims) && !m.style.is_owned(), "back on no_extra_dims, its width kept")
+  debug_assert(m.style.width_value() == 10.0, "width kept")
+  // (a soft least size said back to -1 or NaN leaves nothing of it in its ExtraDims)
+  let s = Node::new_shared()
+  s.set_style_margin_left(Dim::Pt(2.0))
+  s.style_soft_min_to(12.0) |> ignore
+  let with_soft = s.style.extra_dims
+  s.style_soft_min_to(-1.0) |> ignore
+  debug_assert(s.style.extra_dims.soft_min.is_nan() && !physical_equal(s.style.extra_dims, with_soft), "-1: its number let go")
+  let t = Node::new_shared()
+  t.set_style_margin_left(Dim::Pt(2.0))
+  t.style_soft_min_to(-1.0) |> ignore
+  debug_assert(physical_equal(s.style, t.style), "as one never given 12")
+  s.set_style_margin_left(Dim::Pt(0.0))
+  s.style_soft_min_to(0.0 / 0.0) |> ignore
+  debug_assert(physical_equal(s.style, default_style), "all back: default_style")
+  debug_assert(edi_scratch_clean(), "scratch clean")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "extra_dims_intern: style_mut reads the shared ExtraDims till a cold number is written, then copies it" {
+  let a = Node::new_shared()
+  let b = Node::new_shared()
+  edi_avatar(a)
+  edi_avatar(b)
+  let shared = a.style
+  let se = shared.extra_dims
+  let own = a.style_mut()
+  debug_assert(own.is_owned() && !own.extra_owned() && physical_equal(own.extra_dims, se), "own style, shared ExtraDims read")
+  // (hot fields: no ExtraDims made)
+  own.grow = 2.0
+  own.set_width_pt(30.0)
+  own.set_direction(FlexDirection::Row)
+  own.set_margin_right(Dim::Pt(12.0))
+  own.set_min_width(Dim::Auto)
+  debug_assert(physical_equal(own.extra_dims, se) && !own.extra_owned(), "hot writes and the same cold number: still shared")
+  // (a cold write: its own copy)
+  own.set_margin_left(Dim::Pt(5.0))
+  debug_assert(own.extra_owned() && !physical_equal(own.extra_dims, se), "a cold write copies")
+  debug_assert(own.get_margin_left() == Dim::Pt(5.0) && own.get_margin_right() == Dim::Pt(12.0), "the copy holds both")
+  debug_assert(se.margin_left_v == 0.0 && b.style.get_margin_left() == Dim::Pt(0.0), "the shared one and b untouched")
+  let e1 = own.extra_dims
+  own.set_margin_top(Dim::Pt(6.0))
+  debug_assert(physical_equal(own.extra_dims, e1), "written in place after")
+  // (animation state: copies too)
+  let c = Node::new_shared()
+  edi_avatar(c)
+  let cm = c.style_mut().come_mut()
+  cm.come_k = 0.5
+  debug_assert(c.style.extra_owned() && !physical_equal(c.style.extra_dims, se), "come_mut copies")
+  debug_assert(physical_equal(se.come_style, no_come_style) && c.style.get_margin_right() == Dim::Pt(12.0), "shared untouched, margin kept")
+  // (reset: one only read let go, never written; one its own zeroed in place)
+  let d = Node::new_shared()
+  edi_avatar(d)
+  let ds = d.style_mut()
+  ds.reset()
+  debug_assert(physical_equal(ds.extra_dims, no_extra_dims) && !ds.extra_owned() && ds.is_owned(), "reset of a read one: no_extra_dims")
+  debug_assert(se.margin_right_v == 12.0, "the shared one never written")
+  own.reset()
+  debug_assert(physical_equal(own.extra_dims, e1) && own.extra_owned() && own.margin_left_value() == 0.0, "reset of its own: zeroed in place")
+  debug_assert(physical_equal(b.style, shared) && b.style.get_margin_right() == Dim::Pt(12.0), "b still shares")
+  debug_assert(edi_scratch_clean(), "scratch clean")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "extra_dims_intern: shared_styles_intact finds a written shared ExtraDims, shared_styles_mend puts it back" {
+  let a = Node::new_shared()
+  a.set_style_margin_right(Dim::Pt(77.0))
+  debug_assert(shared_styles_intact(), "intact before")
+  let e = a.style.extra_dims
+  e.margin_right_v = 78.0
+  debug_assert(!shared_styles_intact(), "a written shared ExtraDims found")
+  debug_assert(shared_styles_mend(), "mended")
+  debug_assert(shared_styles_intact(), "intact after")
+  let b = Node::new_shared()
+  b.set_style_margin_right(Dim::Pt(77.0))
+  debug_assert(!physical_equal(b.style.extra_dims, e) && b.style.margin_right_value() == 77.0, "a new one made, not the written one")
+  // (no_extra_dims written: found, put back)
+  no_extra_dims.border_left_v = 1.0
+  debug_assert(!shared_styles_intact(), "a written no_extra_dims found")
+  debug_assert(shared_styles_mend() && shared_styles_intact(), "mended")
+  debug_assert(no_extra_dims.border_left_v.to_bits() == 0L, "no_extra_dims as made")
+  // (animation state hung on a shared one: found)
+  let c = Node::new_shared()
+  c.set_style_margin_right(Dim::Pt(79.0))
+  c.style.extra_dims.come_style = ComeStyle::new()
+  debug_assert(!shared_styles_intact(), "animation state on a shared ExtraDims found")
+  debug_assert(shared_styles_mend() && shared_styles_intact(), "mended")
+}
+
+test "extra_dims_intern: trees sharing cold numbers lay out as the same trees of their own styles, to the bit" {
+  let build = fn(shared : Bool) -> (Node, Array[Node]) {
+    let mk = fn() { if shared { Node::new_shared() } else { Node::new() } }
+    let root = mk()
+    root.set_style_width_pt(300.0)
+    root.set_style_direction(FlexDirection::Row)
+    root.set_style_wrap(FlexWrap::Wrap)
+    let all : Array[Node] = []
+    for i = 0; i < 60; i = i + 1 {
+      let n = mk()
+      n.set_style_height_pt(10.0 + (i % 3).to_double())
+      n.set_style_basis_pt(20.0 + (i % 4).to_double())
+      n.set_style_grow(1.0)
+      n.set_style_margin_left(Dim::Pt(1.5))
+      n.set_style_margin_right(Dim::Pct(2.0))
+      n.set_style_min_width(Dim::Pt(18.0))
+      n.set_style_max_width(Dim::Pt(70.0))
+      n.set_style_order(i % 5)
+      if i % 7 == 0 {
+        n.set_style_position(PositionType::Absolute)
+        n.set_style_inset_left(Dim::Pt(i.to_double()))
+        n.set_style_inset_top(Dim::Pct(10.0))
+        n.set_style_aspect(2.0)
+      }
+      root.add(n)
+      all.push(n)
+    }
+    (root, all)
+  }
+  let (r1, l1) = build(true)
+  let (r2, l2) = build(false)
+  debug_assert(!l1[1].style.is_owned() && l2[1].style.is_owned(), "one shared, one owned")
+  debug_assert(edi_distinct_extra(l1) <= 30, "one ExtraDims for each set of cold numbers, not 60 (\{edi_distinct_extra(l1)})")
+  compute(r1, round=false)
+  compute(r2, round=false)
+  for i = 0; i < l1.length(); i = i + 1 {
+    let a = l1[i]
+    let b = l2[i]
+    debug_assert(
+      a.left.to_bits() == b.left.to_bits() && a.top.to_bits() == b.top.to_bits() &&
+      a.width.to_bits() == b.width.to_bits() && a.height.to_bits() == b.height.to_bits(),
+      "node \{i} as owned, to the bit",
+    )
+  }
+  debug_assert(r1.height.to_bits() == r2.height.to_bits(), "root as owned")
+  debug_assert(edi_scratch_clean(), "scratch clean")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "extra_dims_intern: ExtraDims is 26 words (a 256 B slab with its header), no_extra_dims and scratch as made" {
+  let e = ExtraDims::{
+    rows_grid: 0.0,
+    content_share: undef,
+    cut_least: undef,
+    basis_v: 0.0,
+    min_width_v: 0.0,
+    min_height_v: 0.0,
+    max_width_v: 0.0,
+    max_height_v: 0.0,
+    margin_left_v: 0.0,
+    margin_top_v: 0.0,
+    margin_right_v: 0.0,
+    margin_bottom_v: 0.0,
+    border_left_v: 0.0,
+    border_top_v: 0.0,
+    border_right_v: 0.0,
+    border_bottom_v: 0.0,
+    inset_left_v: 0.0,
+    inset_top_v: 0.0,
+    inset_right_v: 0.0,
+    inset_bottom_v: 0.0,
+    order: 0,
+    aspect: 0.0,
+    fit_need: undef,
+    soft_min: undef,
+    come_style: no_come_style,
+    intern_hash: 0L,
+  }
+  debug_assert(extra_dims_defaults(e) && same_extra_bits(e, no_extra_dims), "the literal holds ExtraDims::new's")
+  debug_assert(physical_equal(extra_dims_intern(e), no_extra_dims), "the defaults intern to no_extra_dims")
+  debug_assert(no_extra_dims.intern_hash == 0L && physical_equal(no_extra_dims.come_style, no_come_style), "no_extra_dims as made")
+  debug_assert(edi_scratch_clean(), "style_scratch on no_extra_dims between sets")
+}
