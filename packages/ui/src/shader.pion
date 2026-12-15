@@ -215,6 +215,8 @@ pub struct ShaderTarget {
   mut lid : Int
   mut pw : Int
   mut ph : Int
+  mut rendered_w : Int
+  mut rendered_h : Int
   f16 : Bool
   mipmaps : Bool
   mut stream : Int
@@ -261,6 +263,8 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     lid,
     pw: w,
     ph: h,
+    rendered_w: 0,
+    rendered_h: 0,
     f16: float16,
     mipmaps,
     stream: 0,
@@ -333,6 +337,8 @@ pub fn ShaderTarget::draw_mesh_batch(
     n_cmds,
   )
   if ok {
+    self.rendered_w = self.pw
+    self.rendered_h = self.ph
     self.rev_n = self.rev_n + 1
     self.rev_sig.set(self.rev_n)
     let key = shader_target_src_prefix + self.lid.to_string()
@@ -393,19 +399,21 @@ pub fn ShaderTarget::bind(self : ShaderTarget, v : view::View) -> Unit {
 /// Intended strictly for on-demand export (e.g. saving an image), never per-frame animation loops.
 /// Returns `None` if destroyed, not yet rendered (`CustomShader::run`), or the host does not support readback.
 pub fn ShaderTarget::read_rgba(self : ShaderTarget) -> Option[(Int, Int, FixedArray[Byte])] {
-  if !self.alive || self.lid <= 0 || self.pw <= 0 || self.ph <= 0 {
+  let rw = if self.rendered_w > 0 && self.rendered_h > 0 { self.rendered_w } else { self.pw }
+  let rh = if self.rendered_w > 0 && self.rendered_h > 0 { self.rendered_h } else { self.ph }
+  if !self.alive || self.lid <= 0 || rw <= 0 || rh <= 0 {
     return Option::None
   }
-  if self.pw > 536870911 / self.ph {
+  if rw > 536870911 / rh {
     return Option::None
   }
-  let need = self.pw * self.ph * 4
+  let need = rw * rh * 4
   let buf = FixedArray::make(need, 0.to_byte())
   let got = hostapi::layer_read_rgba(self.lid, buf, need)
   if got != need {
     return Option::None
   }
-  Some((self.pw, self.ph, buf))
+  Some((rw, rh, buf))
 }
 
 /// Synchronously read back this target's GPU texture and encode it as a standard RGBA PNG (`Bytes`).
@@ -419,12 +427,44 @@ pub fn ShaderTarget::encode_png(self : ShaderTarget) -> Option[Bytes] {
   }
 }
 
+/// Asynchronously read back this target's GPU texture into top-down RGBA8 bytes `(phys_w, phys_h, rgba)`.
+/// Falls back transparently to synchronous `read_rgba()` on hosts without an async readback hook.
+pub fn ShaderTarget::read_rgba_async(
+  self : ShaderTarget,
+  on_done : (Option[(Int, Int, FixedArray[Byte])]) -> Unit,
+) -> Unit {
+  if !self.alive || self.lid <= 0 {
+    on_done(Option::None)
+    return
+  }
+  let rw = if self.rendered_w > 0 && self.rendered_h > 0 { self.rendered_w } else { self.pw }
+  let rh = if self.rendered_w > 0 && self.rendered_h > 0 { self.rendered_h } else { self.ph }
+  layer_read_rgba_async_start(self.lid, rw, rh, fn() { self.read_rgba() }, on_done)
+}
+
+/// Asynchronously read back this target's GPU texture and encode it as a standard RGBA PNG (`Bytes`).
+pub fn ShaderTarget::encode_png_async(
+  self : ShaderTarget,
+  on_done : (Option[Bytes]) -> Unit,
+) -> Unit {
+  self.read_rgba_async(fn(res) {
+    match res {
+      Some((w, h, rgba)) => on_done(Some(pixels::png(w, h, rgba)))
+      Option::None => on_done(Option::None)
+    }
+  })
+}
+
 /// Release the underlying GPU offscreen texture immediately (idempotent).
 pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
   if !self.alive {
     return
   }
   let id = self.lid
+  self.alive = false
+  self.lid = 0
+  self.rendered_w = 0
+  self.rendered_h = 0
   if id > 0 {
     let key = shader_target_src_prefix + id.to_string()
     shader_target_entries.remove(key)
@@ -444,13 +484,16 @@ let capture_streams : collections::OrderedMap[Int, (Int, ShaderTarget)] = collec
 fn retire_shader_target(id : Int) -> Unit {
   match shader_targets_by_lid.get(id) {
     Some(t) => {
+      shader_targets_by_lid.remove(id)
       if t.stream > 0 { display_capture_stream_stop(t.stream) }
       t.alive = false
       t.lid = 0
-      shader_targets_by_lid.remove(id)
+      t.rendered_w = 0
+      t.rendered_h = 0
     }
     None => ()
   }
+  snapshot_cancel_layer_reads_for(id)
 }
 
 fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, mips : Bool) -> Int {
@@ -575,6 +618,8 @@ fn shader_target_apply_display_capture(res : hostapi::DisplayCaptureResult) -> U
 
 fn ShaderTarget::apply_capture(target : ShaderTarget, res : hostapi::DisplayCaptureResult) -> Unit {
   target.resize(res.width, res.height)
+  target.rendered_w = res.width
+  target.rendered_h = res.height
   target.rev_n = target.rev_n + 1
   target.rev_sig.set(target.rev_n)
   let key = shader_target_src_prefix + target.lid.to_string()
@@ -690,6 +735,8 @@ pub fn CustomShader::run(
   let flags = if target.mipmaps { format + hostapi::shader_flag_mipmaps } else { format }
   let ok = hostapi::shader_run(self.pid, target.lid, target.pw, target.ph, self.ubuf, nu, self.tbuf, nt, flags)
   if ok {
+    target.rendered_w = target.pw
+    target.rendered_h = target.ph
     target.rev_n = target.rev_n + 1
     target.rev_sig.set(target.rev_n)
     let key = shader_target_src_prefix + target.lid.to_string()
@@ -820,21 +867,22 @@ pub fn ping_pong_view(v : view::View, target : PingPongTarget, fit~ : Int = 2) -
 pub struct GpuPass {
   priv src : shader_source::ShaderSource
   priv mut shader : Option[CustomShader]
-  priv mut compile_failed : Bool
+  priv mut failed_epoch : Int
 }
 
 /// Create a lazy GPU pass from portable GLSL ES 3.00 fragment body (`vec4 invar_frag(vec2 uv)`).
 pub fn GpuPass::portable(body : String) -> GpuPass {
-  GpuPass::{ src: shader_source::ShaderSource::portable(body), shader: Option::None, compile_failed: false }
+  GpuPass::{ src: shader_source::ShaderSource::portable(body), shader: Option::None, failed_epoch: -1 }
 }
 
 /// Create a lazy GPU pass from a pre-built `ShaderSource` (portable or per-backend).
 pub fn GpuPass::from_source(src : shader_source::ShaderSource) -> GpuPass {
-  GpuPass::{ src, shader: Option::None, compile_failed: false }
+  GpuPass::{ src, shader: Option::None, failed_epoch: -1 }
 }
 
 /// Return the compiled shader, compiling on first ask (or recompiling for `v` if a previous bound owner unmounted)
-/// and binding cleanup to `v`. Returns `None` if `v` is dead, shaders are unsupported, or compilation failed.
+/// and binding cleanup to `v`. Returns `None` if `v` is dead, shaders are unsupported, or compilation failed in
+/// the current GPU surface epoch (automatically retried after a GPU reset).
 pub fn GpuPass::get(self : GpuPass, v : view::View) -> Option[CustomShader] {
   if !v.alive() {
     return Option::None
@@ -843,17 +891,19 @@ pub fn GpuPass::get(self : GpuPass, v : view::View) -> Option[CustomShader] {
     Some(s) if s.is_alive() => return Some(s)
     _ => ()
   }
-  if self.compile_failed {
+  let ep = gpu_surface_epoch_sig.untracked()
+  if self.failed_epoch == ep {
     return Option::None
   }
   match CustomShader::compile(self.src) {
     Some(s) => {
       s.bind(v)
       self.shader = Some(s)
+      self.failed_epoch = -1
       Some(s)
     }
     Option::None => {
-      self.compile_failed = true
+      self.failed_epoch = ep
       Option::None
     }
   }

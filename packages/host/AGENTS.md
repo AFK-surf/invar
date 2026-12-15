@@ -10,9 +10,21 @@ Rules for the hosts' renderers beside the root `AGENTS.md` (§1.5: the four rend
   dual-scale wide blur when active), changed.
 - It ends by value on GLES and Metal: the update's state is read back asynchronously (never waited for) at a change
   after a 60 ms rest and once the slot has held still 60 ms; it is settled once the read back shows it no longer
-  moves. D3D11 and WebGL2 end it by time (0.42 s; bare words' veil 0.5 s): the same pixels, a few more frames drawn.
+  moves. D3D11, WebGL2 and WebGPU end it by time (0.42 s; bare words' veil 0.5 s): the same pixels, a few more frames drawn.
   WebGL2 never reads it back: under Chromium's multi-process command buffer `gl.getBufferSubData()` forces a
   synchronous `CommandBufferHelper::Finish` even after the PBO's fence is signalled (100-500 ms main-thread stalls).
+
+## WebGPU capability contract
+
+- Custom GLSL ES 3.0 fragment shaders (`H.shaderCreate`): before a canvas is bound (`!canvas`), when stopped, or on
+  invalid arguments (`id <= 0` / empty GLSL), `H.shaderCreate` returns `0` without falling back. Once a canvas is bound
+  under `webgpu` or `pending`, `H.shaderCreate` triggers a one-way `fallbackToWebGL2('wgpu-custom-shader')` with
+  microtask-deferred `OUTSIDE_GPU_RESET` / layer-read / pointer-cancel callbacks (never synchronously re-entering WASM
+  inside `GpuPass::get`), then compiles natively on the new WebGL2 context in the same call. `H.shaderRun` returns `0`
+  while on `webgpu` / `pending` and also returns `0` on WebGL2 when any `LAYER_TEX` input layer is missing or destroyed
+  (never silently binding `standTex`; callers recreate offscreen inputs on `OUTSIDE_GPU_RESET`). `H.shaderDestroy` is a
+  no-op on `webgpu` / `pending`. Offscreen layers (`H.layerRender`), mesh batches (`H.meshDrawBatch`), async layer
+  export (`H.layerReadStart`/`Take`/`Cancel`), and all core/optical shaders run natively on WebGPU.
 
 ## WebGL2 synchronous calls
 

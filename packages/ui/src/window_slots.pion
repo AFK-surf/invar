@@ -653,6 +653,7 @@ fn window_gone(wid : Int) -> Unit {
 ///|
 /// The host told window `wid` closed (the person closed it: an outside event, hostcall.pion's outside_window).
 fn window_closed_heard(wid : Int) -> Unit {
+  snapshot_cancel_layer_reads_for_window(wid)
   if wid > 0 && windows_beside.contains(wid) {
     window_close_inner(wid, false, "window_closed_by_host")
   }

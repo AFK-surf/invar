@@ -43,7 +43,167 @@ let snapshot_window_ids : collections::OrderedMap[String, Int] = collections::or
 let snapshot_next_id : signals::Ref[Int] = signals::ref_new(1048576)
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let view_snapshot_next_id : signals::Ref[Int] = signals::ref_new(1572864)
+// invar-process-global: pending async GPU layer readback callbacks keyed by request id
+let layer_read_waiters : collections::OrderedMap[Int, (Int, Int, Int, Int, Int, (Option[(Int, Int, FixedArray[Byte])]) -> Unit)] = collections::ordered_map_new()
+// invar-process-global: monotonic per-window generation counter to guard against reused popup wids
+let snapshot_window_gens : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 let snapshot_warn_threshold : Int = 8
+
+fn snapshot_win_gen(wid : Int) -> Int {
+  match snapshot_window_gens.get(wid) {
+    Some(g) => g
+    Option::None => 0
+  }
+}
+
+fn dispatch_layer_read_in_window(
+  wid : Int,
+  win_gen : Int,
+  live_fn : () -> Unit,
+  stale_fn : () -> Unit,
+) -> Unit {
+  if wid == 0 {
+    if window_now.now == 0 {
+      live_fn()
+    } else {
+      as_window(0, live_fn)
+    }
+  } else if wid > 0 && windows_beside.contains(wid) && win_gen == snapshot_win_gen(wid) {
+    as_window(wid, live_fn)
+  } else {
+    stale_fn()
+  }
+}
+
+fn layer_read_rgba_async_start(
+  layer_id : Int,
+  w : Int,
+  h : Int,
+  sync_fallback : () -> Option[(Int, Int, FixedArray[Byte])],
+  on_done : (Option[(Int, Int, FixedArray[Byte])]) -> Unit,
+) -> Unit {
+  if layer_id <= 0 || w <= 0 || h <= 0 || w > 536870911 / h {
+    on_done(Option::None)
+    return
+  }
+  let wid = current_window_id()
+  let win_gen = snapshot_win_gen(wid)
+  let req_id = hostapi::layer_read_rgba_async(layer_id)
+  if req_id > 0 {
+    layer_read_waiters.set(req_id, (layer_id, w, h, wid, win_gen, on_done))
+    return
+  }
+  on_done(sync_fallback())
+}
+
+fn snapshot_on_layer_read(req_id : Int, n_bytes : Int) -> Unit {
+  let waiter = match layer_read_waiters.get(req_id) {
+    Some(w) => {
+      layer_read_waiters.remove(req_id)
+      w
+    }
+    Option::None => return
+  }
+  let (_, w, h, wid, win_gen, on_done) = waiter
+  let deliver = fn() {
+    let need = w * h * 4
+    if n_bytes == need && need > 0 {
+      let buf = FixedArray::make(need, 0.to_byte())
+      let got = hostapi::layer_read_rgba_take(req_id, buf, need)
+      if got == need {
+        on_done(Some((w, h, buf)))
+        return
+      }
+    }
+    if n_bytes > 0 {
+      hostapi::layer_read_rgba_cancel(req_id)
+    }
+    on_done(Option::None)
+  }
+  let stale = fn() {
+    if n_bytes > 0 {
+      hostapi::layer_read_rgba_cancel(req_id)
+    }
+    on_done(Option::None)
+  }
+  dispatch_layer_read_in_window(wid, win_gen, deliver, stale)
+}
+
+fn snapshot_cancel_layer_reads_for_window(wid : Int) -> Unit {
+  if wid <= 0 {
+    return
+  }
+  snapshot_window_gens.set(wid, snapshot_win_gen(wid) + 1)
+  if layer_read_waiters.is_empty() {
+    return
+  }
+  let reqs : Array[(Int, Int, Int, (Option[(Int, Int, FixedArray[Byte])]) -> Unit)] = []
+  let it = collections::ordered_map_iter_lazy(layer_read_waiters)
+  while true {
+    match (it.next)() {
+      Some((req_id, (_, _, _, w, wgen, on_done))) =>
+      if w == wid {
+        reqs.push((req_id, w, wgen, on_done))
+      }
+      None => break
+    }
+  }
+  for item in reqs {
+    let (req_id, _, _, _) = item
+    layer_read_waiters.remove(req_id)
+  }
+  for item in reqs {
+    let (req_id, w, wgen, on_done) = item
+    hostapi::layer_read_rgba_cancel(req_id)
+    dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+  }
+}
+
+fn snapshot_cancel_layer_reads_for(layer_id : Int) -> Unit {
+  if layer_id <= 0 || layer_read_waiters.is_empty() {
+    return
+  }
+  let reqs : Array[(Int, Int, Int, (Option[(Int, Int, FixedArray[Byte])]) -> Unit)] = []
+  let it = collections::ordered_map_iter_lazy(layer_read_waiters)
+  while true {
+    match (it.next)() {
+      Some((req_id, (lid, _, _, w, wgen, on_done))) =>
+      if lid == layer_id {
+        reqs.push((req_id, w, wgen, on_done))
+      }
+      None => break
+    }
+  }
+  for item in reqs {
+    let (req_id, _, _, _) = item
+    layer_read_waiters.remove(req_id)
+  }
+  for item in reqs {
+    let (req_id, w, wgen, on_done) = item
+    hostapi::layer_read_rgba_cancel(req_id)
+    dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+  }
+}
+
+fn snapshot_cancel_all_layer_reads() -> Unit {
+  if layer_read_waiters.is_empty() {
+    return
+  }
+  let reqs : Array[(Int, Int, Int, (Option[(Int, Int, FixedArray[Byte])]) -> Unit)] = []
+  let it = collections::ordered_map_iter_lazy(layer_read_waiters)
+  while true {
+    match (it.next)() {
+      Some((req_id, (_, _, _, w, wgen, on_done))) => reqs.push((req_id, w, wgen, on_done))
+      None => break
+    }
+  }
+  layer_read_waiters.clear()
+  for item in reqs {
+    let (req_id, w, wgen, on_done) = item
+    hostapi::layer_read_rgba_cancel(req_id)
+    dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+  }
+}
 
 fn is_snapshot_src(src : String) -> Bool {
   src.starts_with(snapshot_src_prefix) || is_shader_target_src(src)
@@ -94,6 +254,7 @@ fn snapshot_notify_gone(key : String) -> Unit {
 
 /// Destroy all retained frame snapshot GPU layers (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
 fn snapshot_clear_all() -> Unit {
+  snapshot_cancel_all_layer_reads()
   if snapshot_entries.is_empty() {
     return
   }
@@ -113,6 +274,7 @@ fn snapshot_clear_all() -> Unit {
   snapshot_layer_ids.clear()
   snapshot_window_ids.clear()
   for id in ids {
+    snapshot_cancel_layer_reads_for(id)
     hostapi::layer_destroy(id)
   }
   for k in keys {
@@ -122,6 +284,7 @@ fn snapshot_clear_all() -> Unit {
 
 /// Destroy only the retained frame snapshot GPU layers captured on window `wid` (called on `window_gone`).
 fn snapshot_clear_window(wid : Int) -> Unit {
+  snapshot_cancel_layer_reads_for_window(wid)
   if snapshot_entries.is_empty() {
     return
   }
@@ -150,6 +313,7 @@ fn snapshot_clear_window(wid : Int) -> Unit {
     snapshot_window_ids.remove(k)
   }
   for id in ids {
+    snapshot_cancel_layer_reads_for(id)
     hostapi::layer_destroy(id)
   }
   for k in keys {
@@ -618,6 +782,7 @@ pub fn FrameSnapshot::release(self : FrameSnapshot) -> Unit {
   snapshot_layer_ids.remove(self.key)
   snapshot_window_ids.remove(self.key)
   if was_live {
+    snapshot_cancel_layer_reads_for(self.layer_id)
     hostapi::layer_destroy(self.layer_id)
     snapshot_notify_gone(self.key)
     h_frame_owed()
@@ -643,32 +808,63 @@ pub fn FrameSnapshot::read_rgba(self : FrameSnapshot) -> Option[(Int, Int, Fixed
   Some((self.phys_w, self.phys_h, buf))
 }
 
+fn unpremultiply_and_encode_png(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
+  let n = w * h * 4
+  let mut i = 0
+  while i < n {
+    let a = rgba[i + 3].to_int()
+    if a == 0 {
+      rgba[i] = 0.to_byte()
+      rgba[i + 1] = 0.to_byte()
+      rgba[i + 2] = 0.to_byte()
+    } else if a < 255 {
+      let half = a / 2
+      let r = (rgba[i].to_int() * 255 + half) / a
+      let gg = (rgba[i + 1].to_int() * 255 + half) / a
+      let b = (rgba[i + 2].to_int() * 255 + half) / a
+      rgba[i] = (if r > 255 { 255 } else { r }).to_byte()
+      rgba[i + 1] = (if gg > 255 { 255 } else { gg }).to_byte()
+      rgba[i + 2] = (if b > 255 { 255 } else { b }).to_byte()
+    }
+    i += 4
+  }
+  pixels::png(w, h, rgba)
+}
+
 /// Synchronously read back this snapshot's GPU texture, unpremultiply translucent pixels to straight
 /// RGBA, and encode it as a standard PNG (`Bytes`). Intended strictly for on-demand export.
 pub fn FrameSnapshot::encode_png(self : FrameSnapshot) -> Option[Bytes] {
   match self.read_rgba() {
-    Some((w, h, rgba)) => {
-      let n = w * h * 4
-      let mut i = 0
-      while i < n {
-        let a = rgba[i + 3].to_int()
-        if a == 0 {
-          rgba[i] = 0.to_byte()
-          rgba[i + 1] = 0.to_byte()
-          rgba[i + 2] = 0.to_byte()
-        } else if a < 255 {
-          let half = a / 2
-          let r = (rgba[i].to_int() * 255 + half) / a
-          let gg = (rgba[i + 1].to_int() * 255 + half) / a
-          let b = (rgba[i + 2].to_int() * 255 + half) / a
-          rgba[i] = (if r > 255 { 255 } else { r }).to_byte()
-          rgba[i + 1] = (if gg > 255 { 255 } else { gg }).to_byte()
-          rgba[i + 2] = (if b > 255 { 255 } else { b }).to_byte()
-        }
-        i += 4
-      }
-      Some(pixels::png(w, h, rgba))
-    }
+    Some((w, h, rgba)) => Some(unpremultiply_and_encode_png(w, h, rgba))
     Option::None => Option::None
   }
+}
+
+/// Asynchronously read back this snapshot's GPU texture into top-down premultiplied RGBA8 bytes
+/// `(phys_w, phys_h, rgba)`. Falls back transparently to synchronous `read_rgba()` on hosts
+/// without an async readback hook. Guarantees `on_done` is invoked exactly once (with `None` if
+/// the snapshot is released or the GPU surface resets before completion).
+pub fn FrameSnapshot::read_rgba_async(
+  self : FrameSnapshot,
+  on_done : (Option[(Int, Int, FixedArray[Byte])]) -> Unit,
+) -> Unit {
+  if !self.is_live() {
+    on_done(Option::None)
+    return
+  }
+  layer_read_rgba_async_start(self.layer_id, self.phys_w, self.phys_h, fn() { self.read_rgba() }, on_done)
+}
+
+/// Asynchronously read back this snapshot's GPU texture, unpremultiply translucent pixels to straight
+/// RGBA, and encode it as a standard PNG (`Bytes`).
+pub fn FrameSnapshot::encode_png_async(
+  self : FrameSnapshot,
+  on_done : (Option[Bytes]) -> Unit,
+) -> Unit {
+  self.read_rgba_async(fn(res) {
+    match res {
+      Some((w, h, rgba)) => on_done(Some(unpremultiply_and_encode_png(w, h, rgba)))
+      Option::None => on_done(Option::None)
+    }
+  })
 }
