@@ -636,7 +636,7 @@ fn Tree::window_place(self : Tree, at : Int, for_beside? : Bool) -> Option[(Doub
 /// (none of it drawn, pressed or read out) from the moment `owner` starts leaving (View::on_leaving), at once, back as
 /// that comes back (View::come_back). It.
 pub fn View::lives_with(self : View, owner : View) -> View {
-  let hidden = signals::signal(false, same=fn(a, b) { a == b })
+  let hidden = signals::signal_by(false, same=view_eq_same)
   // (bound in its own scope, not in what is being made where it is said (its owner's, perhaps): at rest with that as
   // that leaves, it would be told nothing)
   self.owning(fn() { self.laid_nowhere(Live::By(fn() { hidden.get() })) |> ignore })
@@ -981,7 +981,7 @@ pub fn Tree::drawn_name(self : Tree, id : NodeId) -> String {
 pub fn View::keeps_width[T : Eq](self : View, by : () -> T, most? : () -> Double, loc~ : String = "") -> View {
   let most = match most { Some(v) => v, None => fn() { Double::from_bits(0x7ff0000000000000L) } }
 
-  let widest : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let widest : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   self.min_width(loc=loc, Live::By(fn() {
     let w = widest.get()
     let m = most()

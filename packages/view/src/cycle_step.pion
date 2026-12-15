@@ -34,7 +34,7 @@ pub fn View::cycle_step(self : View, period : Double, active_ms? : Double) -> St
     owner: self,
     ticks,
     active,
-    value: signals::signal(0.0, same=fn(a, b) { a == b }),
+    value: signals::signal_by(0.0, same=view_eq_same),
     origin: now,
     held: None,
     due: now + 1.0,

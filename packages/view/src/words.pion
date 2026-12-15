@@ -764,7 +764,7 @@ pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int 
   let cell = match n.input.extra.piece_cell {
     Some((c, _)) => c
     Option::None => {
-      let c = signals::signal(signals::untracked(fn() { self.tree.piece_in(self.at, piece) }), same=fn(a, b) { a == b })
+      let c = signals::signal_by(signals::untracked(fn() { self.tree.piece_in(self.at, piece) }), same=view_eq_same)
       n.input_extra_mut().piece_cell = Some((c, piece))
       if n.input.within_cell is Option::None {
         self.tree.withins_at.push(self.at)

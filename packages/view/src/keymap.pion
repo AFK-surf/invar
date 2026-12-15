@@ -271,10 +271,10 @@ fn KeyBook::new() -> KeyBook {
   KeyBook::{
     map: Keymap::{ bindings: [], pending_ms: Option::None },
     nodes: collections::ordered_map_new(),
-    pending: signals::signal([], same=fn(a, b) { a == b }),
+    pending: signals::signal_by([], same=view_eq_same),
     pending_from: Option::None,
     pending_off: fn() { },
-    ended: signals::signal(KeysEnd::NotYet, same=fn(a, b) { a == b }),
+    ended: signals::signal_by(KeysEnd::NotYet, same=view_eq_same),
   }
 }
 

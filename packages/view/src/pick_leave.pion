@@ -140,7 +140,7 @@ fn held_on_way(v : View, going : Bool) -> Unit {
   n.motion_mut().come_uncut = true
   n.set_look_clips(tree, n.motion.clips_said)
   // (worked out again once the change's layout has measured where it goes)
-  let told = signals::signal(0, same=fn(a, b) { a == b })
+  let told = signals::signal_by(0, same=view_eq_same)
   let share = fn() {
     told.get()
     // (told as its way is over, View::comes's come_done)
@@ -224,7 +224,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
   let changes = signals::ref_new(0)
   // (told as its place's way is said and as the change's layout has measured where it goes: what is drawn by that way
   // (leave_held_progress) worked out again then, its way not read by the clock till it is known)
-  let way_told = signals::signal(0, same=fn(a, b) { a == b })
+  let way_told = signals::signal_by(0, same=view_eq_same)
   // (each fader still fading out over `p`: the fader, whether `p` lay along a row, where `p` stood as it began leaving,
   // and the moment its way set out; kept where it stood across however `p` moves again before it is gone)
   let leaving_faders : Array[(View, Bool, Double, Double, Double)] = []
@@ -240,8 +240,8 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
   }
   // (a fader for key `k` in `p`, seen from `from`: how opaque it is drawn its fade in from then, and out as it leaves)
   let fader = fn(p : View, k : Picked, from : Double) -> LeaveShown {
-    let seen_from = signals::signal(from, same=fn(a, b) { a == b })
-    let held = signals::signal(0, same=fn(a, b) { a == b })
+    let seen_from = signals::signal_by(from, same=view_eq_same)
+    let held = signals::signal_by(0, same=view_eq_same)
     let way_at = signals::ref_new(-1.0 / 0.0)
     let progress = progress_of(way_at)
     let said = signals::ref_new(tree.said_count)

@@ -1113,9 +1113,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // list's rows on them (rows_slot_on, as a block's slot is), the one reading of where its keys start: so every top,
   // the foot and first_past, each counting from it and on the grid by it, round alike, and the first row's top meets
   // the head's foot)
-  let head_tall : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let head_tall : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   let foot_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
-  let foot_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let foot_h : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   // (the room under the last block: its foot's, pinned over it, and its end_room, under it and no node)
   let room_under = fn() { foot_h.get() + end_room() }
   // (what asks it to show a block or its foot: the page's, else its own, which End asks its foot of at once,
@@ -1454,7 +1454,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }, None => break } } }
   }
   // (how wide what it holds is given to be, as it is laid out: View::scrolls' fill)
-  let room_w : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let room_w : signals::Signal[Option[Double]] = signals::signal_by(Option::None, same=view_eq_same)
   let est_now = fn() {
     match est_by {
       Some(f) => f()
@@ -1465,7 +1465,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // only a change of it later counts its blocks anew)
   let eo : Option[EstOf] = match est_of {
     Some(f) =>
-    Some(EstOf::{ said: f, stale: false, version: Some(signals::untracked(heights_version)), rev: signals::signal(0, same=fn(a, b) { a == b }) })
+    Some(EstOf::{ said: f, stale: false, version: Some(signals::untracked(heights_version)), rev: signals::signal_by(0, same=view_eq_same) })
     Option::None => Option::None
   }
   // (how tall block `k` never measured is counted, where it is not worked out with the column (its slot's height,
@@ -1707,11 +1707,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let laid_rev = signals::ref_new(0)
   let keys_rev = signals::ref_new(0)
   let sec_config_rev = signals::ref_new(0)
-  let sections_ver : signals::Signal[Int] = signals::signal(place_at.sections_rev, same=fn(a, b) { a == b })
-  let members_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-  let config_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-  let pinned_sections : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { a == b })
-  let pinned_kept : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { a == b })
+  let sections_ver : signals::Signal[Int] = signals::signal_by(place_at.sections_rev, same=view_eq_same)
+  let members_ver : signals::Signal[Int] = signals::signal_by(0, same=view_eq_same)
+  let config_ver : signals::Signal[Int] = signals::signal_by(0, same=view_eq_same)
+  let pinned_sections : signals::Signal[Array[Int]] = signals::signal_by([], same=view_eq_same)
+  let pinned_kept : signals::Signal[Array[Int]] = signals::signal_by([], same=view_eq_same)
   let section_pin : signals::Ref[Option[(Int, Double, Double, Double, Double, Bool)]] = signals::ref_new(Option::None)
   let section_pin_active = signals::ref_new(false)
   let section_pin_span0 : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
@@ -2739,7 +2739,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (press_stays.pion), as much as that asks while it is held; a key that went leaving its room, as tall as it was
   // (`leaves_room`). Taken first by a block come at its foot, which sets out from as tall as it is (each_by's
   // `from_of`); no more than still shows of it, going as it is scrolled off. At its foot is at its foot)
-  let foot_room : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let foot_room : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   sec_under_of.v = fn() { signals::untracked(fn() { room_under() + s.tuck_room.get() + foot_room.get() }) }
   // (the blocks come at its foot that took the room, each with the row it is made in and how tall it set out from:
   // measured shorter than that in the fill that makes it, from as tall as it is, the rest of the room left, in that
@@ -2788,7 +2788,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (what is made, as its fill left it: the top of the first, where it ends, the top of the last and where it ends; the
   // first's top none (-∞) where none is over it, the last's end none (∞) where none is under it)
-  let made : signals::Signal[(Double, Double, Double, Double)] = signals::signal((Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L)), same=fn(a, b) { a == b })
+  let made : signals::Signal[(Double, Double, Double, Double)] = signals::signal_by((Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L)), same=view_eq_same)
   let made_rev = signals::ref_new(0)
   let filled_rev = signals::ref_new(0)
   // (the anchor among the blocks as they are counted now, or the first of its stand-ins that is: where it is among them
@@ -3334,7 +3334,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // read 100 off its foot gone as a block 150 taller than counted came in at its top.)
   // (held by a block's top a standing limit says, binding as last laid out (ListPlace::follow_from): off its foot then to
   // every rule of it, however near the foot it lies)
-  let capped = signals::signal(false, same=fn(a, b) { a == b })
+  let capped = signals::signal_by(false, same=view_eq_same)
   // (held so still: where its fill held it, not moved since by the hand, a fling or an ask; moved, the reader took it,
   // and it is held no more, whether a fill has run since or not)
   let capped_now = fn() {
@@ -3394,7 +3394,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // blocks above the target shift its top so the glide lands with zero overshoot)
   let bring_glide : signals::Ref[Option[(Notch, Int, Double)]] = signals::ref_new(Option::None)
   // (whether one is said, told as that changes: what reads whether it glides there (follows_now) told it)
-  let end_glide_said = signals::signal(false, same=fn(a, b) { a == b })
+  let end_glide_said = signals::signal_by(false, same=view_eq_same)
   let end_glide_set = fn(g : Option[Notch]) {
     end_glide.v = g
     end_glide_said.set(g is Some(_), loc="ui/src/view/list_window.pion:2763:5")
@@ -3566,8 +3566,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // the first that shows is a later one of such a key, and it is counted, as the slots are found (slots_cover); slotted
   // over where it rests, taking no room, so the slots stay one run and what lies between them and it has none. Only of
   // a key that shows: one in the slots' margin alone keeps nothing more)
-  let pinned_key : signals::Signal[Option[Int]] = signals::signal(Option::None, same=fn(a, b) { a == b })
-  let slot_keys : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { physical_equal(a, b) })
+  let pinned_key : signals::Signal[Option[Int]] = signals::signal_by(Option::None, same=view_eq_same)
+  let slot_keys : signals::Signal[Array[Int]] = signals::signal_by([], same=signals::same_ref)
   // (first-slice slots made while not yet pinned: bound to `.over`/`.offset` lazily when pinned_key first names them)
   let pin_unbound : collections::OrderedMap[Int, () -> Unit] = collections::ordered_map_new()
   let slot_oob_bind : collections::OrderedMap[Int, () -> Unit] = collections::ordered_map_new()
@@ -4066,7 +4066,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // Tree::prefetch_at_frame_end): there it is told to look again (`prefetch_retry`) though the scroll did not move, the
   // cap it was asked with kept (`prefetch_retry_cap`: a fast drag's 3); only while a row is there to prefetch, so a list
   // at rest asks no frame)
-  let prefetch_retry : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+  let prefetch_retry : signals::Signal[Int] = signals::signal_by(0, same=view_eq_same)
   let prefetch_retry_seen = signals::ref_new(0)
   let prefetch_retry_cap = signals::ref_new(0)
   // (frame ends in a row the prefetch was put off at with nothing mounted by any list, the frame past its prefetch
@@ -9102,7 +9102,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     held.each_by(fn() { with_pinned(slot_keys.get()) }, fn(k) { k }, way_of=way_of, from_of=from_of, splits=splits, fn(slot, item) {
       let k = item.untracked()
-      let cell = signals::signal(shown_now.contains(k) || prefetch_keys.contains(k) || pinned_key.untracked() == Some(k) || pinned_sections.untracked().contains(k) || pinned_kept.untracked().contains(k), same=fn(a, b) { a == b })
+      let cell = signals::signal_by(shown_now.contains(k) || prefetch_keys.contains(k) || pinned_key.untracked() == Some(k) || pinned_sections.untracked().contains(k) || pinned_kept.untracked().contains(k), same=view_eq_same)
       shown.set(k, cell)
       slot.owns(fn() { if collections::ordered_map_get_mapkey(shown, k) is Some(c) && physical_equal(c, cell) { shown.remove(k) } })
       // (unified out-of-band positioning for `pinned_sections`, `keep_first`, and `keep_alive`: bound at most once per
@@ -9248,7 +9248,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         slot.owns(fn() { aux.flip_gone.remove(slot_at) }) |> ignore
       }
       slot.owns(fn() { if collections::ordered_map_get_mapkey(slot_views, k) is Some(v) && physical_equal(v, slot) { slot_views.remove(k) } })
-      let my_tall = signals::signal(collections::ordered_map_get_mapkey(heights, k), same=fn(a, b) { a == b })
+      let my_tall = signals::signal_by(collections::ordered_map_get_mapkey(heights, k), same=view_eq_same)
       tall.set(k, my_tall)
       slot.owns(fn() { if collections::ordered_map_get_mapkey(tall, k) is Some(c) && physical_equal(c, my_tall) { tall.remove(k) } })
       // (`flips`: drawn off where it is laid out while its way goes, come by it growing from its top: FlipWay's. Bound
@@ -9441,7 +9441,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     mine.v = Some((v, key))
                   }
                   _ => {
-                    let key = signals::signal(k, same=fn(a, b) { a == b })
+                    let key = signals::signal_by(k, same=view_eq_same)
                     let v = slot.box(fn(v) {
                       // (its kind lent to all of it, the same for its life: View::reused_kind)
                       v.lends(reused_kind_lent, kind)

@@ -241,7 +241,7 @@ pub fn View::press_shown(self : View) -> Bool {
       let s = match collections::ordered_map_get_mapkey(st.cells, self.at) {
         Some((gen, s)) if gen == self.gen => s
         _ => {
-          let s = signals::signal(self.tree.lit_every || st.shown == Some(id), same=fn(a, b) { a == b })
+          let s = signals::signal_by(self.tree.lit_every || st.shown == Some(id), same=view_eq_same)
           st.cells.set(self.at, (self.gen, s))
           s
         }

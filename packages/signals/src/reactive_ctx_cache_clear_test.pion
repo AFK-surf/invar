@@ -1,0 +1,97 @@
+// `capture_reactive_context` hands out the very `enter` it made while every hook gives back the `enter` it gave before
+// (one, two, three and four or more hooks): no combined closure made per Computed / Effect / Watch.
+// `clear_reactive_context_cache` forgets them all (nothing a hook captured held by the cache), so the next capture
+// makes a new one.
+
+fn rcoc_take(label : String) -> () -> (() -> Unit) {
+  match capture_reactive_context() {
+    Some(e) => e
+    None => {
+      panic(label + ": a combined enter")
+      fn() -> (() -> Unit) { reactive_context_noop_leave }
+    }
+  }
+}
+
+fn rcoc_check(n : Int) -> Unit {
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let enters : Array[() -> (() -> Unit)] = []
+  let mut i = 0
+  while i < n {
+    let idx = i
+    enters.push(fn() -> (() -> Unit) { reactive_context_noop_leave })
+    register_reactive_context(fn() { enters[idx] })
+    i += 1
+  }
+  let a = rcoc_take("n=\{n} first")
+  let b = rcoc_take("n=\{n} second")
+  debug_assert(physical_equal(a, b), "n=\{n}: the same enter handed out again")
+  if n == 1 {
+    debug_assert(physical_equal(a, enters[0]), "n=1: the hook's own enter, not a wrapper")
+  }
+  clear_reactive_context_cache()
+  debug_assert(
+    cached_ctx_pair.is_empty() && cached_ctx_triple.is_empty() && cached_ctx_many.is_empty(),
+    "n=\{n}: cleared, nothing held",
+  )
+  let d = rcoc_take("n=\{n} after clear")
+  if n > 1 {
+    debug_assert(!physical_equal(a, d), "n=\{n}: cleared, made anew")
+  }
+  let e = rcoc_take("n=\{n} after clear again")
+  debug_assert(physical_equal(d, e), "n=\{n}: kept again after clear")
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}
+
+test "reactive ctx cache: one to five hooks hand out the same enter while theirs stay, cleared on clear_reactive_context_cache" {
+  for n in [1, 2, 3, 4, 5] {
+    rcoc_check(n)
+  }
+}
+
+test "reactive ctx cache: a Watch, Computed and effect keep the hook's enter bare, back to ctx_no_enter once let go" {
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  // (no hook: nothing captured, the shared sentinel kept)
+  let w0 = watch(fn() { () })
+  debug_assert(physical_equal(g.watches[w0.watch_id].ctx_enter, ctx_no_enter), "no hook: the sentinel")
+  debug_assert(capture_reactive_context() is None, "no hook: None handed out")
+  w0.stop()
+  let entered = ref_new(0)
+  let e0 = fn() -> (() -> Unit) {
+    entered.v = entered.v + 1
+    reactive_context_noop_leave
+  }
+  register_reactive_context(fn() { e0 })
+  let s = signal(0)
+  let w = watch(fn() { () })
+  debug_assert(physical_equal(g.watches[w.watch_id].ctx_enter, e0), "watch: the hook's enter itself")
+  let c = computed(fn(_) { s.get() + 1 })
+  debug_assert(physical_equal(c.state.ctx_enter, e0), "computed: the hook's enter itself")
+  let before = entered.v
+  debug_assert(w.in_context(fn() { 7 }) == 7 && entered.v == before + 1, "watch context entered")
+  let ran = ref_new(0)
+  let stop_effect = effect(fn() {
+    ran.v = ran.v + s.get()
+  })
+  let before_set = entered.v
+  s.set(2)
+  debug_assert(ran.v == 2 && entered.v > before_set, "effect re-run inside its context")
+  w.stop()
+  debug_assert(physical_equal(g.watches[w.watch_id].ctx_enter, ctx_no_enter), "stopped watch: sentinel again")
+  c.dispose()
+  debug_assert(physical_equal(c.state.ctx_enter, ctx_no_enter), "disposed computed: sentinel again")
+  stop_effect()
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}

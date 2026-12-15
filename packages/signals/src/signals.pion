@@ -38,7 +38,8 @@ struct ComputedState[T] {
   mut read_dependency : Option[Computed[Unit]]
   mut untracked_read : Option[() -> Option[T]]
   made_at : String
-  mut ctx_enter : Option[() -> (() -> Unit)]
+  // (`ctx_no_enter` where none was captured: a bare closure, no Option boxed per Computed)
+  mut ctx_enter : () -> (() -> Unit)
   // (let go by its owner, Computed::retire: what it read let go of once nothing reads it)
   mut retired : Bool
 }
@@ -47,6 +48,10 @@ let reactive_context_hooks : Array[() -> (() -> (() -> Unit))] = []
 
 /// Shared zero-allocation no-op leave sentinel for reactive context hooks.
 pub let reactive_context_noop_leave : () -> Unit = fn() -> Unit { () }
+
+/// The `enter` of what was made with no reactive context captured (no hook registered, or let go of): entering it
+/// changes nothing (it leaves with `reactive_context_noop_leave`); told apart by `physical_equal`.
+let ctx_no_enter : () -> (() -> Unit) = fn() -> (() -> Unit) { reactive_context_noop_leave }
 
 let cached_ctx_pair : Array[(() -> (() -> Unit), () -> (() -> Unit), () -> (() -> Unit))] = []
 
@@ -65,6 +70,12 @@ fn reset_reactive_context_cache() -> Unit {
   cached_ctx_many.clear()
 }
 
+/// Forget the combined `enter` closures `capture_reactive_context` keeps for reuse, so nothing a hook captured (a
+/// tree's room, a window's state) is held by the cache once its owner is let go. The next capture builds them again.
+pub fn clear_reactive_context_cache() -> Unit {
+  reset_reactive_context_cache()
+}
+
 /// Register a lightweight reactive context capture hook.
 /// `capture()` runs when a `Computed`, `Effect`, or `Watch` is created and returns an `enter`
 /// closure; each re-evaluation calls `let leave = enter()`, executes, and calls `leave()`.
@@ -77,12 +88,23 @@ pub fn register_reactive_context(capture : () -> (() -> (() -> Unit))) -> Unit {
 /// Callers deferring work (such as layout-time construction) can call `let leave = enter()`,
 /// execute the deferred work, and then call `leave()` unless `physical_equal(leave, reactive_context_noop_leave)`.
 pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
+  let enter = capture_reactive_enter()
+  if physical_equal(enter, ctx_no_enter) {
+    None
+  } else {
+    Some(enter)
+  }
+}
+
+/// What `capture_reactive_context` captures, bare: `ctx_no_enter` where no hook is registered. Kept bare in what holds it
+/// (a Computed's state, a watch's slot, an effect's run): a bare closure, where an `Option` of one is a 40 B box each.
+fn capture_reactive_enter() -> () -> (() -> Unit) {
   let n = reactive_context_hooks.length()
   if n == 0 {
-    return None
+    return ctx_no_enter
   }
   if n == 1 {
-    return Some((reactive_context_hooks[0])())
+    return (reactive_context_hooks[0])()
   }
   if n == 2 {
     let e0 = (reactive_context_hooks[0])()
@@ -90,7 +112,7 @@ pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
     if cached_ctx_pair.length() == 1 {
       let c = cached_ctx_pair[0]
       if physical_equal(c.0, e0) && physical_equal(c.1, e1) {
-        return Some(c.2)
+        return c.2
       }
     }
     let combined = fn() -> (() -> Unit) {
@@ -112,7 +134,7 @@ pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
     } else {
       cached_ctx_pair.push((e0, e1, combined))
     }
-    return Some(combined)
+    return combined
   }
   if n == 3 {
     let e0 = (reactive_context_hooks[0])()
@@ -121,7 +143,7 @@ pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
     if cached_ctx_triple.length() == 1 {
       let c = cached_ctx_triple[0]
       if physical_equal(c.0, e0) && physical_equal(c.1, e1) && physical_equal(c.2, e2) {
-        return Some(c.3)
+        return c.3
       }
     }
     let combined = fn() -> (() -> Unit) {
@@ -169,7 +191,7 @@ pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
     } else {
       cached_ctx_triple.push((e0, e1, e2, combined))
     }
-    return Some(combined)
+    return combined
   }
   // n >= 4: reuse the cached combined closure while every hook returns the same `enter`;
   // allocate a fresh `enters` array only from the first mismatch on.
@@ -200,7 +222,7 @@ pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
   if physical_equal(enters, ctx_no_enters) {
     // Every hook matched; a hook may have reset the cache while running, so re-check it.
     if cached_ctx_many.length() == 1 && physical_equal(cached_ctx_many[0].0, cached) {
-      return Some(cached_ctx_many[0].1)
+      return cached_ctx_many[0].1
     }
     enters = cached
   }
@@ -242,7 +264,7 @@ pub fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
   } else {
     cached_ctx_many.push((fixed, combined))
   }
-  Some(combined)
+  combined
 }
 
 pub struct Computed[T] {
@@ -871,7 +893,7 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
     let s = g.nodes[id]
     if state.retired {
       state.cached_clean = false
-      state.ctx_enter = None
+      state.ctx_enter = ctx_no_enter
     } else {
       state.cached_clean = s.deps() < 0 && (s.flags() & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
     }
@@ -882,7 +904,7 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
 }
 
 pub fn computed_by_at[T](getter : (Option[T]) -> T, same : (T, T) -> Bool, loc : String) -> Computed[T] {
-  let ctx_enter = capture_reactive_context()
+  let ctx_enter = capture_reactive_enter()
   let state = ComputedState::{
     value: None,
     getter,
@@ -1059,30 +1081,36 @@ pub fn effect_cleanup(f : () -> () -> Unit, loc~ : String = "") -> () -> Unit {
 
 fn wrap_effect_cleanup(
   cb : Option[() -> Unit],
-  ctx_enter : Option[() -> (() -> Unit)],
+  ctx_enter : () -> (() -> Unit),
 ) -> Option[() -> Unit] {
-  match (cb, ctx_enter) {
-    (Some(cleanup), Some(enter)) => Some(fn() -> Unit {
-      let leave = enter()
-      cleanup()
-      leave()
-    })
-    _ => cb
+  match cb {
+    Some(cleanup) =>
+    if physical_equal(ctx_enter, ctx_no_enter) {
+      cb
+    } else {
+      Some(fn() -> Unit {
+        let leave = ctx_enter()
+        cleanup()
+        leave()
+      })
+    }
+    None => cb
   }
 }
 
 fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
-  let ctx_enter = capture_reactive_context()
-  let wrapped_f = match ctx_enter {
-    Some(enter) => fn() -> Option[() -> Unit] {
-      let leave = enter()
+  let ctx_enter = capture_reactive_enter()
+  let wrapped_f = if physical_equal(ctx_enter, ctx_no_enter) {
+    f
+  } else {
+    fn() -> Option[() -> Unit] {
+      let leave = ctx_enter()
       let res = wrap_effect_cleanup(f(), ctx_enter)
       if !physical_equal(leave, reactive_context_noop_leave) {
         leave()
       }
       res
     }
-    None => f
   }
   let e = alloc_node(flag_watching | flag_recursed_check, kind_effect, Some(wrapped_f), -1, None)
   let gen = g.nodes[e].gen()
@@ -1323,16 +1351,16 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
     return false
   }
   let old_value = state.value
-  let value = match state.ctx_enter {
-    Some(enter) => {
-      let leave = enter()
-      let v = (state.getter)(old_value)
-      if !physical_equal(leave, reactive_context_noop_leave) {
-        leave()
-      }
-      v
+  let value = if physical_equal(state.ctx_enter, ctx_no_enter) {
+    (state.getter)(old_value)
+  } else {
+    let enter = state.ctx_enter
+    let leave = enter()
+    let v = (state.getter)(old_value)
+    if !physical_equal(leave, reactive_context_noop_leave) {
+      leave()
     }
-    None => (state.getter)(old_value)
+    v
   }
   let mid = computed_take_mid(c, prev_sub)
   // (read while this update was under way: what was read is what it held then, its old value or what an update nested
@@ -1803,16 +1831,16 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   if !has_sub {
     match state.untracked_read {
       Some(read) => {
-        let r = match state.ctx_enter {
-          Some(enter) => {
-            let leave = enter()
-            let v = read()
-            if !physical_equal(leave, reactive_context_noop_leave) {
-              leave()
-            }
-            v
+        let r = if physical_equal(state.ctx_enter, ctx_no_enter) {
+          read()
+        } else {
+          let enter = state.ctx_enter
+          let leave = enter()
+          let v = read()
+          if !physical_equal(leave, reactive_context_noop_leave) {
+            leave()
           }
-          None => read()
+          v
         }
         match r {
           Some(v) => return v
@@ -1856,16 +1884,16 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     // let go makes)
     g.afters_held += 1
     let prev_sub = computed_init_begin(node_id)
-    let init_val = match state.ctx_enter {
-      Some(enter) => {
-        let leave = enter()
-        let v = (state.getter)(None)
-        if !physical_equal(leave, reactive_context_noop_leave) {
-          leave()
-        }
-        v
+    let init_val = if physical_equal(state.ctx_enter, ctx_no_enter) {
+      (state.getter)(None)
+    } else {
+      let enter = state.ctx_enter
+      let leave = enter()
+      let v = (state.getter)(None)
+      if !physical_equal(leave, reactive_context_noop_leave) {
+        leave()
       }
-      None => (state.getter)(None)
+      v
     }
     let mid = computed_init_take_mid(node_id, prev_sub)
     // (stored before any callback runs, as update_computed does: its same, or one a let go runs, may work it out again)
@@ -2114,7 +2142,7 @@ fn effect_scope_oper(e : Int) -> Unit {
     o.set_by = no_watch_set_by
     o.changed = None
     o.marked = None
-    o.ctx_enter = None
+    o.ctx_enter = ctx_no_enter
     if !defer_free {
       g.nodes[e].set_watch_id(-1)
       g.free_watches.push(wid)
@@ -2191,17 +2219,17 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
   self.state.cached_clean = false
   let node_id = self.state.node_id
   if node_id < 0 {
-    self.state.ctx_enter = None
+    self.state.ctx_enter = ctx_no_enter
     return
   }
   if (g.nodes[node_id].flags() & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
     g.nodes[node_id].add_flags(flag_dispose_after_update)
     g.nodes[node_id].on_dispose = Some(fn() -> Unit {
       self.state.cached_clean = false
-      self.state.ctx_enter = None
+      self.state.ctx_enter = ctx_no_enter
     })
   } else {
-    self.state.ctx_enter = None
+    self.state.ctx_enter = ctx_no_enter
     g.nodes[node_id].on_dispose = None
     g.nodes[node_id].add_flags(flag_dirty)
     unwatched_node(node_id)
@@ -2219,13 +2247,13 @@ pub fn Computed::retire[T](self : Computed[T]) -> Unit {
   let node_id = state.node_id
   if node_id < 0 {
     state.cached_clean = false
-    state.ctx_enter = None
+    state.ctx_enter = ctx_no_enter
     return
   }
   computed_retire_node(node_id)
   if state.node_id < 0 {
     state.cached_clean = false
-    state.ctx_enter = None
+    state.ctx_enter = ctx_no_enter
   }
 }
 
@@ -2445,7 +2473,7 @@ fn watch_told(o : WatchSlot) -> Unit {
 }
 
 pub fn watch(changed : () -> Unit) -> Watch {
-  let ctx_enter = capture_reactive_context()
+  let ctx_enter = capture_reactive_enter()
   let wid = match g.free_watches.pop() {
     Some(id) => {
       let o = g.watches[id]
@@ -2490,14 +2518,13 @@ pub fn Watch::in_context[T](self : Watch, f : () -> T) -> T {
   if own.gone() {
     return f()
   }
-  match own.ctx_enter {
-    Some(enter) => {
-      let leave = enter()
-      let out = f()
-      leave()
-      out
-    }
-    None => f()
+  if physical_equal(own.ctx_enter, ctx_no_enter) {
+    f()
+  } else {
+    let leave = (own.ctx_enter)()
+    let out = f()
+    leave()
+    out
   }
 }
 
@@ -2514,10 +2541,7 @@ fn watch_read_enter(self : Watch) -> Int {
   if own.gone() {
     return 0
   }
-  let has_ctx = match own.ctx_enter {
-    Some(_) => 1
-    None => 0
-  }
+  let has_ctx = if physical_equal(own.ctx_enter, ctx_no_enter) { 0 } else { 1 }
   if own.resting() {
     return 1 + has_ctx
   }
@@ -2537,9 +2561,11 @@ fn watch_read_enter(self : Watch) -> Int {
 }
 
 fn watch_ctx_enter(self : Watch) -> () -> Unit {
-  match g.watches[self.watch_id].ctx_enter {
-    Some(enter) => enter()
-    None => reactive_context_noop_leave
+  let enter = g.watches[self.watch_id].ctx_enter
+  if physical_equal(enter, ctx_no_enter) {
+    reactive_context_noop_leave
+  } else {
+    enter()
   }
 }
 

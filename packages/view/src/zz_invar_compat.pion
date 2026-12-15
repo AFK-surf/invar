@@ -36,6 +36,42 @@ fn enter_none_tree_room() -> (() -> Unit) {
   }
 }
 
+// invar-process-global: the `enter` the reactive context hook last made for a tree's room, handed out again while the
+// room captured is that one (one closure for every Computed / Effect / Watch made in a tree, not one each, so
+// `signals::capture_reactive_context` finds the same `enter` and reuses its combined one). Let go of with the tree
+// (Tree::let_go_kept: clear_view_ctx_enter_cache_for), never handed to another room.
+let view_ctx_enter_cache : signals::Ref[Option[(signals::Signal[(Double, Double)], () -> (() -> Unit))]] = signals::ref_new(
+  None,
+)
+
+fn view_room_enter(captured_room : Option[signals::Signal[(Double, Double)]], cap_sig : signals::Signal[(Double, Double)]) -> (() -> Unit) {
+  // (no guarded arm: one lowers through a boxed Option of what the arm gives, made each enter)
+  match current_tree_room_ref.v {
+    Some(prev_sig) =>
+    if physical_equal(prev_sig, cap_sig) {
+      signals::reactive_context_noop_leave
+    } else {
+      enter_tree_room(captured_room)
+    }
+    None => enter_tree_room(captured_room)
+  }
+}
+
+///|
+/// The room's cached `enter` let go of where it is `room`'s, and the combined ones `signals` keeps let go of: a tree let
+/// go holds nothing of itself through either cache, and no other tree is ever handed its `enter`.
+fn clear_view_ctx_enter_cache_for(room : signals::Signal[(Double, Double)]) -> Unit {
+  match view_ctx_enter_cache.v {
+    Some((cached_sig, _)) =>
+    if physical_equal(cached_sig, room) {
+      view_ctx_enter_cache.v = None
+    }
+    None => ()
+  }
+  // (what signals combined of the hooks' enters let go of whichever room it was of: a cold path, rebuilt as captured)
+  signals::clear_reactive_context_cache()
+}
+
 fn ensure_view_ctx_hook() -> Unit {
   if view_ctx_hook_registered.v {
     return
@@ -45,17 +81,17 @@ fn ensure_view_ctx_hook() -> Unit {
     let captured_room = current_tree_room_ref.v
     match captured_room {
       None => enter_none_tree_room
-      Some(cap_sig) => fn() -> (() -> Unit) {
-        // (no guarded arm: one lowers through a boxed Option of what the arm gives, made each enter)
-        match current_tree_room_ref.v {
-          Some(prev_sig) =>
-          if physical_equal(prev_sig, cap_sig) {
-            signals::reactive_context_noop_leave
-          } else {
-            enter_tree_room(captured_room)
+      Some(cap_sig) => {
+        match view_ctx_enter_cache.v {
+          Some((cached_sig, cached_enter)) =>
+          if physical_equal(cached_sig, cap_sig) {
+            return cached_enter
           }
-          None => enter_tree_room(captured_room)
+          None => ()
         }
+        let enter = fn() -> (() -> Unit) { view_room_enter(captured_room, cap_sig) }
+        view_ctx_enter_cache.v = Some((cap_sig, enter))
+        enter
       }
     }
   })
@@ -114,6 +150,12 @@ pub fn next_phys_id() -> Int {
 /// Bitwise NOT on `Int`.
 pub fn bit_not(x : Int) -> Int {
   (-1) ^ x
+}
+
+/// Plain `==` as a signal's `same`, a function not a closure: `signals::signal_by(v, same=view_eq_same)` makes neither a
+/// closure nor the `Some` an optional `same` is boxed in (`signals::signal(v, same=...)` makes one each signal).
+fn view_eq_same[T : Eq](a : T, b : T) -> Bool {
+  a == b
 }
 
 /// Pair equality for `(Double, Double)`.

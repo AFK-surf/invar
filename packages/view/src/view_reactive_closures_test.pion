@@ -1,0 +1,208 @@
+// What a tree's reactive context costs and holds: the hook hands every Computed / Effect / Watch made in one tree's
+// room one cached `enter` (never another tree's, let go of with the tree); a structure's binding (StructuredState) is
+// seven words, an 80 B slab, its four yes/no states in one word, stopped it holds nothing of what it reads and does;
+// a signal compared by plain `==` is given `view_eq_same`, a function, not a closure.
+
+import "signals"
+
+fn vrc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("view_reactive_closures_test: " + msg, loc="view_reactive_closures_test.pion")
+  }
+}
+
+fn vrc_room_is(seen : Option[signals::Signal[(Double, Double)]], t : Tree) -> Bool {
+  match seen {
+    Some(r) => physical_equal(r, t.room)
+    Option::None => false
+  }
+}
+
+fn vrc_cached_is(t : Tree) -> Bool {
+  match view_ctx_enter_cache.v {
+    Some((r, _)) => physical_equal(r, t.room)
+    Option::None => false
+  }
+}
+
+test "view reactive closures: StructuredState is seven fields (a literal naming every one), its four flags apart" {
+  let t = Tree::new(fn(root : View) { root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore })
+  // (a field added fails to build here: a literal must name every field)
+  let st : StructuredState = StructuredState::{
+    tree: t,
+    read: structured_read_none,
+    then: structured_then_none,
+    watch: Option::None,
+    moved: empty_transition_scopes,
+    last: 0,
+    flags: 0,
+  }
+  let all = [structured_live, structured_has_last, structured_queued, structured_draws]
+  for i, f in all {
+    vrc_check(f == 1 << i, "flag \{i} its own bit")
+    st.flags = 0
+    st.set_flag(f, true)
+    for j, g in all {
+      vrc_check(st.flag(g) == (i == j), "flag \{i} set alone: \{j}")
+    }
+    st.flags = 15
+    st.set_flag(f, false)
+    for j, g in all {
+      vrc_check(st.flag(g) == (i != j), "flag \{i} cleared alone: \{j}")
+    }
+  }
+  st.flags = structured_live
+  vrc_check(st.live(), "live")
+  t.dispose()
+}
+
+test "view reactive closures: a stopped structure holds nothing of what it reads and does, stops once" {
+  let n = signals::signal(0)
+  let seen : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(100.0))).height(Is(Some(100.0))) |> ignore
+    stops.push(root.tree.watch_structured(fn() { n.get() }, fn(v) { seen.push(v) }))
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  vrc_check(seen == [0], "run at start: \{seen.length()}")
+  n.set(1)
+  t.frame(100.0, 100.0, now=16.0)
+  vrc_check(seen == [0, 1], "told the change: \{seen.length()}")
+  stops[0]()
+  n.set(2)
+  t.frame(100.0, 100.0, now=32.0)
+  vrc_check(seen == [0, 1], "stopped, told nothing more: \{seen.length()}")
+  // (stopped again: nothing more done, nothing broken)
+  stops[0]()
+  n.set(3)
+  t.frame(100.0, 100.0, now=48.0)
+  vrc_check(seen == [0, 1], "stopped twice, told nothing: \{seen.length()}")
+  t.dispose()
+}
+
+test "view reactive closures: a structure's own state after stop: not live, no watch, read and then let go of" {
+  let n = signals::signal(0)
+  let t = Tree::new(fn(root : View) { root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore })
+  let read = fn() { n.get() }
+  let st : StructuredState = StructuredState::{
+    tree: t,
+    read: read,
+    then: fn(_v) { () },
+    watch: Some(signals::watch(fn() { () })),
+    moved: empty_transition_scopes,
+    last: 0,
+    flags: structured_live | structured_draws,
+  }
+  st.stop()
+  vrc_check(!st.live() && st.watch is None, "stopped: not live, no watch")
+  vrc_check(st.flag(structured_draws), "draws kept")
+  vrc_check(physical_equal(st.read, structured_read_none), "read let go of")
+  vrc_check(physical_equal(st.then, structured_then_none), "then let go of")
+  st.stop()
+  vrc_check(!st.live() && st.watch is None, "stopped twice")
+  t.dispose()
+}
+
+test "view reactive closures: effects made in two trees each enter their own room, the hook's enter cached per room" {
+  let dep = signals::signal(0)
+  let seen_a : signals::Ref[Option[signals::Signal[(Double, Double)]]] = signals::ref_new(Option::None)
+  let seen_b : signals::Ref[Option[signals::Signal[(Double, Double)]]] = signals::ref_new(Option::None)
+  let stops : Array[() -> Unit] = []
+  let a = Tree::new(fn(root : View) {
+    root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore
+    stops.push(
+      signals::effect(fn() {
+        dep.get() |> ignore
+        seen_a.v = current_tree_room()
+      }),
+    )
+  })
+  vrc_check(vrc_cached_is(a), "a's enter cached as a is made")
+  // (made again in a's room: the same enter handed out)
+  let e1 = signals::capture_reactive_context()
+  let b = Tree::new(fn(root : View) {
+    root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore
+    stops.push(
+      signals::effect(fn() {
+        dep.get() |> ignore
+        seen_b.v = current_tree_room()
+      }),
+    )
+  })
+  vrc_check(vrc_cached_is(b), "b's enter took the one slot")
+  vrc_check(vrc_room_is(seen_a.v, a) && vrc_room_is(seen_b.v, b), "each first run in its own room")
+  // (run again from outside both, then from inside the other's room: each still enters its own)
+  for i in 1..<4 {
+    seen_a.v = Option::None
+    seen_b.v = Option::None
+    if i == 2 {
+      with_tree_room(b.room, fn() { dep.set(i) })
+    } else if i == 3 {
+      with_tree_room(a.room, fn() { dep.set(i) })
+    } else {
+      dep.set(i)
+    }
+    vrc_check(vrc_room_is(seen_a.v, a), "a's effect in a's room, round \{i}")
+    vrc_check(vrc_room_is(seen_b.v, b), "b's effect in b's room, round \{i}")
+  }
+  vrc_check(current_tree_room() is None, "no room left entered")
+  // (a let go: the cache, b's, kept; b let go: let go of, signals' combined enters too)
+  a.dispose()
+  vrc_check(vrc_cached_is(b), "another tree's let go keeps b's")
+  b.dispose()
+  vrc_check(view_ctx_enter_cache.v is None, "b let go: its enter let go of")
+  match e1 {
+    Some(_) => ()
+    Option::None => vrc_check(false, "a context captured")
+  }
+  for s in stops { s() }
+  // (a tree made again gets an enter of its own)
+  let c = Tree::new(fn(root : View) {
+    root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore
+    stops.push(
+      signals::effect(fn() {
+        dep.get() |> ignore
+        seen_a.v = current_tree_room()
+      }),
+    )
+  })
+  vrc_check(vrc_cached_is(c) && vrc_room_is(seen_a.v, c), "made again: its own room")
+  for s in stops { s() }
+  c.dispose()
+  vrc_check(view_ctx_enter_cache.v is None, "c let go")
+}
+
+test "view reactive closures: capturing twice in one room hands out one enter" {
+  let t = Tree::new(fn(root : View) { root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore })
+  let saved = current_tree_room_ref.v
+  current_tree_room_ref.v = Some(t.room)
+  let x = signals::capture_reactive_context()
+  let y = signals::capture_reactive_context()
+  current_tree_room_ref.v = saved
+  match (x, y) {
+    (Some(ex), Some(ey)) => vrc_check(physical_equal(ex, ey), "one enter for the room")
+    _ => vrc_check(false, "captured")
+  }
+  t.dispose()
+}
+
+test "view reactive closures: view_eq_same is plain ==" {
+  vrc_check(view_eq_same(true, true) && !view_eq_same(true, false), "Bool")
+  vrc_check(view_eq_same(3, 3) && !view_eq_same(3, 4), "Int")
+  let nan = 0.0 / 0.0
+  vrc_check(!view_eq_same(nan, nan) && view_eq_same(0.0, -0.0), "Double as ==")
+  vrc_check(view_eq_same("a", "a") && !view_eq_same("a", "b"), "String")
+  vrc_check(view_eq_same((1.0, 2.0), (1.0, 2.0)) && !view_eq_same(Some(1), Option::None), "tuple, Option")
+  let s = signals::signal_by(false, same=view_eq_same)
+  let told = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    s.get() |> ignore
+    told.v += 1
+  })
+  s.set(false)
+  vrc_check(told.v == 1, "same value: not told")
+  s.set(true)
+  vrc_check(told.v == 2, "changed: told")
+  stop()
+}
