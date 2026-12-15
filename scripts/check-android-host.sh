@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -79,6 +79,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/TouchMoves.java \
     android/app/src/main/java/dev/invar/RawPremul.java \
     android/app/src/main/java/dev/invar/GlyphsAhead.java \
+    android/app/src/main/java/dev/invar/GlyphTrim.java \
     android/app/src/main/java/dev/invar/TextPieces.java \
     android/app/src/main/java/dev/invar/KeyTable.java \
     android/app/src/main/java/dev/invar/ClusterKeys.java \
@@ -113,6 +114,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/touch/TouchMovesTest.java \
     android/mail/RawPremulTest.java \
     android/text/GlyphsAheadTest.java \
+    android/text/GlyphTrimTest.java \
     android/text/TextPiecesTest.java \
     android/text/ClusterKeysTest.java \
     android/text/TextFacesTest.java \
@@ -144,6 +146,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TouchMovesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.RawPremulTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphTrimTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ClusterKeysTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextFacesTest

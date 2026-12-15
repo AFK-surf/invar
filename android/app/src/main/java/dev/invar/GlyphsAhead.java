@@ -80,6 +80,34 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
     int frameDepth;
     /** A foreground miss pauses claims until the frame flush (guarded by {@link #lock}). */
     boolean inPaint;
+    private volatile boolean fgActive;
+    private volatile Thread fgThread;
+    private int detachedWaiters;
+
+    /** Wait between detached runs, never under a font or key lock. An in-flight run may finish. */
+    boolean awaitForegroundIdle() {
+        if (!fgActive || Thread.currentThread() == fgThread) return true;
+        synchronized (lock) {
+            while (frameDepth > 0 || inPaint) {
+                detachedWaiters++;
+                try {
+                    lock.wait();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                } finally {
+                    detachedWaiters--;
+                }
+            }
+            return true;
+        }
+    }
+
+    private void resumeLocked(boolean wakeRaster) {
+        fgActive = frameDepth > 0 || inPaint;
+        if (wakeRaster || (!fgActive && detachedWaiters > 0)) lock.notifyAll();
+    }
+
     /** Uncached shaping pauses claims only for the measurement (guarded by {@link #lock}). */
     boolean inShape;
 
@@ -277,7 +305,10 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
     }
 
     private D missLocked() {
-        if (!askedFirst.isEmpty() || !askedRest.isEmpty()) inPaint = true;
+        if (hasQueuedLocked()) {
+            inPaint = true;
+            fgActive = true;
+        }
         return null;
     }
 
@@ -345,14 +376,17 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
             }
             if (wasInPaint && hasQueuedLocked()) wake = true;
             if (pausedLocked()) wake = false;
-            if (wake) lock.notifyAll();
+            resumeLocked(wake);
         }
         return wake;
     }
 
     void beginFrame() {
         synchronized (lock) {
-            frameDepth++;
+            if (frameDepth++ == 0) {
+                fgThread = Thread.currentThread();
+                fgActive = true;
+            }
         }
     }
 
@@ -363,12 +397,10 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
     boolean endFrame() {
         synchronized (lock) {
             if (frameDepth <= 0) return false;
-            frameDepth--;
-            if (!pausedLocked() && hasQueuedLocked()) {
-                lock.notifyAll();
-                return true;
-            }
-            return false;
+            if (--frameDepth == 0) fgThread = null;
+            boolean wake = !pausedLocked() && hasQueuedLocked();
+            resumeLocked(wake);
+            return wake;
         }
     }
 
@@ -505,6 +537,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                 e.pendingSlotGen = 0;
                 if (wasAsked && !asked(e)) aheadCount--;
             }
+            resumeLocked(false);
         }
     }
 }
