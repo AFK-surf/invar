@@ -226,9 +226,7 @@ fn concat_bytes(parts : Array[Bytes]) -> Bytes {
   let mut at = 0
   for i in 0..<parts.length() {
     let p = parts[i]
-    for j in 0..<p.length() {
-      out[at + j] = p[j]
-    }
+    p.blit_to(out, 0, at, p.length())
     at = at + p.length()
   }
   out
@@ -277,6 +275,18 @@ pub fn delta_tree_files(old_dir : String, listed : Array[String]) -> Result[(Arr
   Ok((files, skipped))
 }
 
+// apply_delta_bytes verifies the old size and digest. With no inflate ranges that digest covers the raw input.
+fn verify_made_delta(old : Bytes, new_data : Bytes, delta : Bytes) -> Result[String, String] {
+  match updater_pkg::apply_delta_bytes(old, delta, expected_made_size=new_data.length().to_int64()) {
+    Ok(made) => if made != new_data { return Err("the delta made reconstructs different bytes") }
+    Err(e) => return Err("the delta made does not apply back: " + e.to_string())
+  }
+  match updater_pkg::parse_delta_header(delta) {
+    Ok(h) => if h.inflate.length() == 0 { Ok(h.old_sha256) } else { Err("unexpected inflate ranges in generated delta") }
+    Err(e) => Err(e.to_string())
+  }
+}
+
 /// Encodes the delta from `old` (the old files laid end to end, named by `files`, each `file_sizes[i]` bytes long) to
 /// `new_data`, applies it back to be sure it makes `new_data`, and writes it to `out` atomically. With `file_sizes` the
 /// encoder first matches whole old files found unchanged in `new_data`; `[]` (one blob, as `--old-file`) skips that.
@@ -294,16 +304,7 @@ pub fn make_delta_bytes(
     Ok(d) => d
     Err(e) => return Err(e.to_string())
   }
-  let new_sha = crypto::sha256_hex(new_data)
-  match updater_pkg::apply_delta_bytes(
-    old,
-    delta,
-    expected_made_size=new_data.length().to_int64(),
-    expected_made_sha256=new_sha,
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("the delta made does not apply back: " + e.to_string())
-  }
+  let old_sha = verify_made_delta(old, new_data, delta)?
   if !updater_sys::write_file_atomic(out, delta) {
     return Err("cannot write " + out)
   }
@@ -312,9 +313,9 @@ pub fn make_delta_bytes(
     old_size: old.length().to_int64(),
     new_size: new_data.length().to_int64(),
     delta_size: delta.length().to_int64(),
-    old_sha256: crypto::sha256_hex(old),
-    new_sha256: new_sha,
-    delta_sha256: crypto::sha256_hex(delta),
+    old_sha256: old_sha,
+    new_sha256: updater_pkg::artifact_sha256_hex(new_data),
+    delta_sha256: updater_pkg::artifact_sha256_hex(delta),
   })
 }
 
