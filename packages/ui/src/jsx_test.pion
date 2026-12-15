@@ -59,7 +59,7 @@ test "jsx: Box, Row, Col, Spacer, Text, Show, Scroll, Image full layout, reactiv
             height={24.0}
             radius={12.0}
             bg_by=>{badge_bg.get()}
-            blur_by=>{badge_blur.get()}
+            blur=>{badge_blur.get()}
             cursor={.Hand}
             on_press=>{clicks.set(clicks.untracked() + 1)}
             ref_view={fn(v : view::View) {
@@ -146,7 +146,7 @@ test "jsx: Box, Row, Col, Spacer, Text, Show, Scroll, Image full layout, reactiv
   }
   debug_assert(tex_a > 0, "JSX <Image> bound texture id > 0")
 
-  // Reactive updates: mount Show child, update DPI/bg_by/blur_by/shown_by/src_by
+  // Reactive updates: mount Show child, update DPI/bg_by/blur/shown_by/src_by
   dpi.set(3200)
   connected.set(true)
   badge_bg.set(0x3B82F6FFL)
@@ -172,7 +172,7 @@ test "jsx: Box, Row, Col, Spacer, Text, Show, Scroll, Image full layout, reactiv
         debug_assert((d.w - 24.0).abs() < 0.01 && (d.h - 24.0).abs() < 0.01, "badge 24x24")
         debug_assert((d.radius - 12.0).abs() < 0.01, "badge radius 12")
         debug_assert(d.ground == 0x3B82F6FFL, "badge bg_by updated")
-        debug_assert((d.blur - 8.0).abs() < 0.01, "badge blur_by updated to 8.0")
+        debug_assert((d.blur - 8.0).abs() < 0.01, "badge blur updated to 8.0")
         let cx = d.x + d.w * 0.5
         let cy = d.y + d.h * 0.5
         tr.press(cx, cy)
@@ -324,7 +324,7 @@ test "jsx: single-prop into Live[T] ergonomics + backward-compat *_by" {
   t.dispose()
 }
 
-test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha/group_alpha_by, circular_corners, as_ground" {
+test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha (static/signal/closure), circular_corners, as_ground" {
   let ga = signals::signal(0.45)
   let ga_by = signals::signal(0.35)
   let box_outer_ref : signals::Ref[Option[view::NodeId]] = ref_new(None)
@@ -365,7 +365,7 @@ test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha/group_alpha_by, circular_corners
         pad_t={5.0}
         pad_b={9.0}
         pad_r={12.0}
-        group_alpha_by=>{ga_by.get()}
+        group_alpha=>{ga_by.get()}
         circular_corners={true}
         as_ground
         ref_view={fn(v : view::View) {
@@ -470,14 +470,14 @@ test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha/group_alpha_by, circular_corners
   debug_assert(row_circular.v, "Row forwards circular_corners=true")
   debug_assert(!col_circular.v, "Col forwards circular_corners=false")
 
-  // group_alpha & group_alpha_by
+  // group_alpha (static, signal, closure)
   match box_outer_ref.v {
     Some(id) => debug_assert((tr.group_alpha_of(id) - 0.45).abs() < 0.01, "Box group_alpha initial")
     None => debug_assert(false, "box_outer_ref missing")
   }
   match row_outer_ref.v {
     Some(id) => {
-      debug_assert((tr.group_alpha_of(id) - 0.35).abs() < 0.01, "Row group_alpha_by initial")
+      debug_assert((tr.group_alpha_of(id) - 0.35).abs() < 0.01, "Row group_alpha closure initial")
       debug_assert(tr.is_ground(id), "Row forwards as_ground")
     }
     None => debug_assert(false, "row_outer_ref missing")
@@ -500,7 +500,7 @@ test "jsx: Box/Row/Col pad_t/b/l/r, group_alpha/group_alpha_by, circular_corners
     None => ()
   }
   match row_outer_ref.v {
-    Some(id) => debug_assert((tr.group_alpha_of(id) - 0.2).abs() < 0.01, "Row group_alpha_by updated")
+    Some(id) => debug_assert((tr.group_alpha_of(id) - 0.2).abs() < 0.01, "Row group_alpha closure updated")
     None => ()
   }
 
@@ -1314,7 +1314,7 @@ test "jsx: Grid first-draw layout in centered Col, fills_across=false, max_cols,
   t.dispose()
 }
 
-test "jsx: Edge Share/Pt resize invariance, over_edges_by reactivity, and over x/y compat" {
+test "jsx: Edge Share/Pt resize invariance, over_edges reactivity, and over x/y compat" {
   let dyn_left = signals::signal(0.25)
   let share_v : signals::Ref[Option[view::View]] = ref_new(None)
   let dyn_v : signals::Ref[Option[view::View]] = ref_new(None)
@@ -1330,7 +1330,7 @@ test "jsx: Edge Share/Pt resize invariance, over_edges_by reactivity, and over x
         ref_view={fn(v : view::View) { share_v.v = Some(v) }}
       />
       <Row
-        over_edges_by=>{(Some(.Share(dyn_left.get())), Some(.Pt(12.0)), None, None)}
+        over_edges=>{(Some(.Share(dyn_left.get())), Some(.Pt(12.0)), None, None)}
         width={60.0}
         height={24.0}
         ref_view={fn(v : view::View) { dyn_v.v = Some(v) }}
@@ -1356,7 +1356,7 @@ test "jsx: Edge Share/Pt resize invariance, over_edges_by reactivity, and over x
   debug_assert((sx0 - 720.0).abs() < 0.01 && (sy0 - 225.0).abs() < 0.01, "1440x900 Share(0.5, 0.25) -> (720, 225)")
   debug_assert((sw0 - 80.0).abs() < 0.01 && (sh0 - 40.0).abs() < 0.01, "size preserved")
   let (dx0, dy0, _, _) = dv.rect()
-  debug_assert((dx0 - 360.0).abs() < 0.01 && (dy0 - 12.0).abs() < 0.01, "over_edges_by initial")
+  debug_assert((dx0 - 360.0).abs() < 0.01 && (dy0 - 12.0).abs() < 0.01, "over_edges initial")
   let (lx0, ly0, _, _) = lv.rect()
   debug_assert((lx0 - 18.0).abs() < 0.01 && (ly0 - 22.0).abs() < 0.01, "legacy over x/y preserved")
 
@@ -1368,14 +1368,14 @@ test "jsx: Edge Share/Pt resize invariance, over_edges_by reactivity, and over x
   t.fake.wants = true
   t.draw()
   let (dx1, dy1, _, _) = dv.rect()
-  debug_assert((dx1 - 600.0).abs() < 0.01 && (dy1 - 12.0).abs() < 0.01, "over_edges_by updated to (600, 12)")
+  debug_assert((dx1 - 600.0).abs() < 0.01 && (dy1 - 12.0).abs() < 0.01, "over_edges updated to (600, 12)")
 
   let (lx1, ly1, _, _) = lv.rect()
   debug_assert((lx1 - 18.0).abs() < 0.01 && (ly1 - 22.0).abs() < 0.01, "legacy over x/y unchanged after resize")
   t.dispose()
 }
 
-test "jsx: wipe clip mask with over_edges + width_share_by keeps full-width inner canvas unsquashed" {
+test "jsx: wipe clip mask with over_edges + width_share keeps full-width inner canvas unsquashed" {
   let split = signals::signal(0.25)
   let mask_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let canvas_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
@@ -1387,7 +1387,7 @@ test "jsx: wipe clip mask with over_edges + width_share_by keeps full-width inne
         clip
         left={.Pt(0.0)}
         top={.Pt(0.0)}
-        width_share_by=>{split.get()}
+        width_share=>{split.get()}
         height_share={1.0}
         ref_view={fn(v : view::View) { mask_id.v = Some(v.id()) }}
       >
@@ -1496,7 +1496,7 @@ test "jsx: on_scrub pointer capture clamps outside bounds and handles zero-size 
   t.dispose()
 }
 
-test "jsx: default Box zero overhead + gradient, shapes, offset_by, aspect, shares, on_drag" {
+test "jsx: default Box zero overhead + gradient, shapes, offset, aspect, shares, on_drag" {
   let plain_owns = ref_new(-1)
   let base_owns = ref_new(-1)
   let off_x = signals::signal(10.0)
@@ -1517,8 +1517,8 @@ test "jsx: default Box zero overhead + gradient, shapes, offset_by, aspect, shar
     <Box in={root} ref_view={fn(v : view::View) { plain_owns.v = v.owned_count() }} />
     <Box in={root} width={400.0} height={200.0}>
       <Box
-        width_share_by=>{w_share.get()}
-        height_share_by=>{h_share.get()}
+        width_share=>{w_share.get()}
+        height_share=>{h_share.get()}
         ref_view={fn(v : view::View) { share_v.v = Some(v) }}
       />
       <Box
@@ -1529,7 +1529,7 @@ test "jsx: default Box zero overhead + gradient, shapes, offset_by, aspect, shar
       <Box
         width={40.0}
         height={20.0}
-        offset_by=>{(off_x.get(), 5.0)}
+        offset=>{(off_x.get(), 5.0)}
         ref_view={fn(v : view::View) { offset_v.v = Some(v) }}
       />
       <Box
@@ -1558,11 +1558,11 @@ test "jsx: default Box zero overhead + gradient, shapes, offset_by, aspect, shar
   }
 
   let (_, _, sw, sh) = sv.rect()
-  debug_assert((sw - 200.0).abs() < 0.01 && (sh - 50.0).abs() < 0.01, "width_share_by=0.5, height_share_by=0.25 -> 200x50")
+  debug_assert((sw - 200.0).abs() < 0.01 && (sh - 50.0).abs() < 0.01, "width_share=0.5, height_share=0.25 -> 200x50")
   let (_, _, aw, ah) = av.rect()
   debug_assert((aw - 100.0).abs() < 0.01 && (ah - 50.0).abs() < 0.01, "aspect=2.0 with width=100 -> height=50")
   let (ox0, _, _, _) = ov.rect()
-  debug_assert((ox0 - 10.0).abs() < 0.01, "offset_by initial x=10")
+  debug_assert((ox0 - 10.0).abs() < 0.01, "offset initial x=10")
   debug_assert(tr.gradient_of(gid) == Some(grad), "gradient_of matches static gradient")
   match tr.drawn_of(sid) {
     Some(d) => debug_assert(d.shapes == [sq], "Drawn.shapes matches static shapes")
@@ -1575,7 +1575,7 @@ test "jsx: default Box zero overhead + gradient, shapes, offset_by, aspect, shar
   t.fake.wants = true
   t.draw()
   let (ox1, _, _, _) = ov.rect()
-  debug_assert((ox1 - 35.0).abs() < 0.01, "offset_by updated x=35")
+  debug_assert((ox1 - 35.0).abs() < 0.01, "offset updated x=35")
   let (_, _, sw1, sh1) = sv.rect()
   debug_assert((sw1 - 100.0).abs() < 0.01 && (sh1 - 100.0).abs() < 0.01, "shares updated to 100x100")
 
@@ -1640,8 +1640,7 @@ test "jsx: width_share/height_share mutually exclusive with width_by/height_by (
         h_evals.v = h_evals.v + 1
         Some(h_sig.get())
       }
-      height_share={0.9}
-      height_share_by=>{share_sig.get()}
+      height_share=>{share_sig.get()}
       ref_view={fn(v : view::View) { target.v = Some(v) }}
     />
   })
@@ -1652,10 +1651,10 @@ test "jsx: width_share/height_share mutually exclusive with width_by/height_by (
   }
   tr.frame(400.0, 200.0, now=0.0) |> ignore
   debug_assert((b.rect().2 - 100.0).abs() < 0.01, "width_share wins over width_by/width")
-  debug_assert((b.rect().3 - 100.0).abs() < 0.01, "height_share_by wins over height_share/height_by/height")
+  debug_assert((b.rect().3 - 100.0).abs() < 0.01, "height_share wins over height_by/height")
   debug_assert(w_evals.v == 0, "overridden width_by closure is never evaluated")
   debug_assert(h_evals.v == 0, "overridden height_by closure is never evaluated")
-  debug_assert(tr.bindings_held() == 1, "only the active height_share_by binding is held")
+  debug_assert(tr.bindings_held() == 1, "only the active height_share binding is held")
 
   w_sig.set(120.0)
   h_sig.set(80.0)
@@ -1682,4 +1681,218 @@ test "jsx: drag_captures false vs true on Row and Col" {
     tr.drag_at(id, .Up, 1.0, 2.0, 10.0 * i.to_double() + 2.0) |> ignore
   }
   tr.dispose()
+}
+
+test "jsx: 8 upgraded into Live props (static, signal, closure) + zero static overhead" {
+  let w_sig = signals::signal(80.0)
+  let ws_sig = signals::signal(0.25)
+  let h_sig = signals::signal(30.0)
+  let hs_sig = signals::signal(0.2)
+  let asp_sig = signals::signal(2.0)
+  let bas_sig = signals::signal(Some(60.0))
+  let edge_sig = signals::signal(0x112233FFL)
+  let weight_sig = signals::signal(600)
+
+  let b_static : signals::Ref[Option[view::View]] = ref_new(None)
+  let b_sig : signals::Ref[Option[view::View]] = ref_new(None)
+  let b_fn : signals::Ref[Option[view::View]] = ref_new(None)
+  let sh_sig : signals::Ref[Option[view::View]] = ref_new(None)
+  let sh_fn : signals::Ref[Option[view::View]] = ref_new(None)
+  let asp_sig_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let asp_fn_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let bas_sig_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let bas_fn_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let txt_static : signals::Ref[Option[view::View]] = ref_new(None)
+  let txt_sig : signals::Ref[Option[view::View]] = ref_new(None)
+  let txt_fn : signals::Ref[Option[view::View]] = ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Col in={root} width={400.0} height={300.0}>
+      <Box
+        width={50.0}
+        height={25.0}
+        border_color={0xAABBCCFFL}
+        border_width={2.0}
+        ref_view={fn(v : view::View) { b_static.v = Some(v) }}
+      />
+      <Row
+        width={w_sig}
+        height={h_sig}
+        border_color={edge_sig}
+        border_width={1.5}
+        ref_view={fn(v : view::View) { b_sig.v = Some(v) }}
+      />
+      <Col
+        width=>{ Some(w_sig.get() + 20.0) }
+        height=>{ Some(h_sig.get() + 10.0) }
+        border_color=>{ edge_sig.get() }
+        border_width={3.0}
+        ref_view={fn(v : view::View) { b_fn.v = Some(v) }}
+      />
+      <Box
+        width_share={ws_sig}
+        height_share={hs_sig}
+        ref_view={fn(v : view::View) { sh_sig.v = Some(v) }}
+      />
+      <Box
+        width_share=>{ ws_sig.get() }
+        height_share=>{ hs_sig.get() }
+        ref_view={fn(v : view::View) { sh_fn.v = Some(v) }}
+      />
+      <Box
+        width={100.0}
+        aspect={asp_sig}
+        ref_view={fn(v : view::View) { asp_sig_v.v = Some(v) }}
+      />
+      <Box
+        width={100.0}
+        aspect=>{ asp_sig.get() }
+        ref_view={fn(v : view::View) { asp_fn_v.v = Some(v) }}
+      />
+      <Row width={300.0} height={20.0}>
+        <Box basis={bas_sig} height={10.0} ref_view={fn(v : view::View) { bas_sig_v.v = Some(v) }} />
+        <Box basis=>{ bas_sig.get() } height={10.0} ref_view={fn(v : view::View) { bas_fn_v.v = Some(v) }} />
+      </Row>
+      <Text text="static-w" weight={700} ref_view={fn(v : view::View) { txt_static.v = Some(v) }} />
+      <Text text="sig-w" weight={weight_sig} ref_view={fn(v : view::View) { txt_sig.v = Some(v) }} />
+      <Text text="fn-w" weight=>{ weight_sig.get() } ref_view={fn(v : view::View) { txt_fn.v = Some(v) }} />
+    </Col>
+  }, w=400.0, h=300.0, scale=1.0)
+  t.frame(ms=16.0)
+
+  guard view_tree() is Some(tr) && b_static.v is Some(bs) && b_sig.v is Some(bg) && b_fn.v is Some(bf) && sh_sig.v is Some(ss) && sh_fn.v is Some(sf) && asp_sig_v.v is Some(asv) && asp_fn_v.v is Some(afv) && bas_sig_v.v is Some(bsv) && bas_fn_v.v is Some(bfv) && txt_static.v is Some(ts) && txt_sig.v is Some(tg) && txt_fn.v is Some(tf) else {
+    debug_assert(false, "missing upgraded into Live test refs")
+    t.dispose()
+    return
+  }
+
+  // Zero extra bindings on static Box (width, height, border_color) and static Text (weight=700)
+  debug_assert(bs.owned_count() == 0, "static Box width/height/border_color holds zero bindings")
+  debug_assert(ts.owned_count() == 0, "static Text weight=700 holds zero bindings")
+
+  debug_assert((bs.rect().2 - 50.0).abs() < 0.01 && (bs.rect().3 - 25.0).abs() < 0.01, "static width/height")
+  debug_assert((bg.rect().2 - 80.0).abs() < 0.01 && (bg.rect().3 - 30.0).abs() < 0.01, "signal width/height initial")
+  debug_assert((bf.rect().2 - 100.0).abs() < 0.01 && (bf.rect().3 - 40.0).abs() < 0.01, "closure width/height initial")
+  debug_assert((ss.rect().2 - 100.0).abs() < 0.01 && (ss.rect().3 - 60.0).abs() < 0.01, "signal shares initial")
+  debug_assert((sf.rect().2 - 100.0).abs() < 0.01 && (sf.rect().3 - 60.0).abs() < 0.01, "closure shares initial")
+  debug_assert((asv.rect().3 - 50.0).abs() < 0.01 && (afv.rect().3 - 50.0).abs() < 0.01, "aspect=2.0 initial")
+  debug_assert((bsv.rect().2 - 60.0).abs() < 0.01 && (bfv.rect().2 - 60.0).abs() < 0.01, "basis=60 initial")
+
+  match (tr.drawn_of(bs.id()), tr.drawn_of(bg.id()), tr.drawn_of(bf.id())) {
+    (Some(ds), Some(dg), Some(df)) => {
+      debug_assert(ds.edge == (2.0, 0xAABBCCFFL), "static border_color")
+      debug_assert(dg.edge == (1.5, 0x112233FFL), "signal border_color initial")
+      debug_assert(df.edge == (3.0, 0x112233FFL), "closure border_color initial")
+    }
+    _ => debug_assert(false, "border_color boxes should be drawn")
+  }
+  match (tr.drawn_of(ts.id()), tr.drawn_of(tg.id()), tr.drawn_of(tf.id())) {
+    (Some(ds), Some(dg), Some(df)) => {
+      debug_assert(ds.words_look.weight == 700, "static Text weight=700")
+      debug_assert(dg.words_look.weight == 600, "signal Text weight initial 600")
+      debug_assert(df.words_look.weight == 600, "closure Text weight initial 600")
+    }
+    _ => debug_assert(false, "Text nodes should be drawn")
+  }
+
+  // Mutate all 8 signals and verify reactive updates
+  w_sig.set(140.0)
+  h_sig.set(45.0)
+  ws_sig.set(0.5)
+  hs_sig.set(0.1)
+  asp_sig.set(4.0)
+  bas_sig.set(Some(90.0))
+  edge_sig.set(0x445566FFL)
+  weight_sig.set(800)
+  t.frame(ms=16.0)
+
+  debug_assert((bg.rect().2 - 140.0).abs() < 0.01 && (bg.rect().3 - 45.0).abs() < 0.01, "signal width/height updated")
+  debug_assert((bf.rect().2 - 160.0).abs() < 0.01 && (bf.rect().3 - 55.0).abs() < 0.01, "closure width/height updated")
+  debug_assert((ss.rect().2 - 200.0).abs() < 0.01 && (ss.rect().3 - 30.0).abs() < 0.01, "signal shares updated")
+  debug_assert((sf.rect().2 - 200.0).abs() < 0.01 && (sf.rect().3 - 30.0).abs() < 0.01, "closure shares updated")
+  debug_assert((asv.rect().3 - 25.0).abs() < 0.01 && (afv.rect().3 - 25.0).abs() < 0.01, "aspect=4.0 updated")
+  debug_assert((bsv.rect().2 - 90.0).abs() < 0.01 && (bfv.rect().2 - 90.0).abs() < 0.01, "basis=90 updated")
+  match (tr.drawn_of(bg.id()), tr.drawn_of(bf.id())) {
+    (Some(dg), Some(df)) => {
+      debug_assert(dg.edge == (1.5, 0x445566FFL), "signal border_color updated")
+      debug_assert(df.edge == (3.0, 0x445566FFL), "closure border_color updated")
+    }
+    _ => debug_assert(false, "border_color boxes should remain drawn")
+  }
+  match (tr.drawn_of(tg.id()), tr.drawn_of(tf.id())) {
+    (Some(dg), Some(df)) => {
+      debug_assert(dg.words_look.weight == 800, "signal Text weight updated 800")
+      debug_assert(df.words_look.weight == 800, "closure Text weight updated 800")
+    }
+    _ => debug_assert(false, "Text nodes should remain drawn")
+  }
+  t.dispose()
+}
+
+test "jsx: deprecated *_by compatibility shims still take precedence" {
+  let w_by = signals::signal(Some(90.0))
+  let h_by = signals::signal(Some(28.0))
+  let bg_by_sig = signals::signal(0x102030FFL)
+  let shown_by_sig = signals::signal(true)
+  let text_by_sig = signals::signal("compat-a")
+  let weight_by_sig = signals::signal(700)
+  let color_by_sig = signals::signal(0xFF00AAFFL)
+
+  let box_v : signals::Ref[Option[view::View]] = ref_new(None)
+  let txt_v : signals::Ref[Option[view::View]] = ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    <Col in={root} fill>
+      <Box
+        width={10.0}
+        width_by=>{ w_by.get() }
+        height={10.0}
+        height_by=>{ h_by.get() }
+        bg={0x010101FFL}
+        bg_by=>{ bg_by_sig.get() }
+        shown={false}
+        shown_by=>{ shown_by_sig.get() }
+        ref_view={fn(v : view::View) { box_v.v = Some(v) }}
+      />
+      <Text
+        text="ignored"
+        text_by=>{ text_by_sig.get() }
+        weight={300}
+        weight_by=>{ weight_by_sig.get() }
+        color={0x010101FFL}
+        color_by=>{ color_by_sig.get() }
+        ref_view={fn(v : view::View) { txt_v.v = Some(v) }}
+      />
+    </Col>
+  }, w=300.0, h=200.0, scale=1.0)
+  t.frame(ms=16.0)
+
+  guard view_tree() is Some(tr) && box_v.v is Some(bv) && txt_v.v is Some(tv) else {
+    debug_assert(false, "missing compat refs")
+    t.dispose()
+    return
+  }
+  debug_assert((bv.rect().2 - 90.0).abs() < 0.01 && (bv.rect().3 - 28.0).abs() < 0.01, "width_by/height_by win over width/height")
+  match tr.drawn_of(bv.id()) {
+    Some(d) => debug_assert(d.ground == 0x102030FFL, "bg_by wins over bg and shown_by=true wins over shown=false")
+    None => debug_assert(false, "shown_by=true box should be drawn")
+  }
+  debug_assert(t.find("compat-a").is_some(), "text_by wins over text")
+  match tr.drawn_of(tv.id()) {
+    Some(d) => debug_assert(d.words_look.weight == 700 && d.ink == 0xFF00AAFFL, "weight_by and color_by win")
+    None => debug_assert(false, "Text should be drawn")
+  }
+
+  shown_by_sig.set(false)
+  text_by_sig.set("compat-b")
+  weight_by_sig.set(500)
+  color_by_sig.set(0x00FF88FFL)
+  t.frame(ms=16.0)
+  debug_assert(tr.drawn_of(bv.id()).is_none(), "shown_by=false hides box")
+  debug_assert(t.find("compat-b").is_some(), "text_by updated")
+  match tr.drawn_of(tv.id()) {
+    Some(d) => debug_assert(d.words_look.weight == 500 && d.ink == 0x00FF88FFL, "weight_by and color_by updated")
+    None => debug_assert(false, "Text should remain drawn")
+  }
+  t.dispose()
 }

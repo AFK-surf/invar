@@ -41,9 +41,7 @@ pub fn Canvas(
   circular_corners? : Bool,
   clip~ : Bool = true,
   into bg? : view::Live[Int64],
-  bg_by? : () -> Int64,
-  border_color? : Int64,
-  border_color_by? : () -> Int64,
+  into border_color? : view::Live[Int64],
   border_width~ : Double = 1.0,
   on_press? : () -> Unit,
   ref_view? : (view::View) -> Unit,
@@ -216,33 +214,23 @@ pub fn Canvas(
     }
     None => ()
   }
-  match bg_by {
-    Some(f) => {
-      outer.ground(view::Live::By(f), loc=loc)
+  match bg {
+    Some(c) => {
+      outer.ground(c, loc=loc)
       ()
     }
-    None =>
-    match bg {
-      Some(c) => {
-        outer.ground(c, loc=loc)
-        ()
-      }
-      None => ()
-    }
+    None => ()
   }
-  match border_color_by {
-    Some(f) => {
+  match border_color {
+    Some(view::Live::Is(c)) => {
+      outer.edge(view::Live::Is((border_width, c)), loc=loc)
+      ()
+    }
+    Some(view::Live::By(f)) => {
       outer.edge(view::Live::By(fn() { (border_width, f()) }), loc=loc)
       ()
     }
-    None =>
-    match border_color {
-      Some(c) => {
-        outer.edge((border_width, c), loc=loc)
-        ()
-      }
-      None => ()
-    }
+    None => ()
   }
   match on_press {
     Some(f) => {

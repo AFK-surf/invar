@@ -8,15 +8,18 @@ import "text"
 import "view"
 
 ///|
-/// Core flex container JSX component. Supports both static props (`bg`, `width`, `alpha`, `blur`, `shown`)
-/// and reactive `*_by` closures (`bg_by`, `border_color_by`, `width_by`, `alpha_by`, `blur_by`, `shown_by`); `*_by` takes
-/// precedence.
+/// Core flex container JSX component. Reactive props accept static values, signals, or closures
+/// via `into view::Live[...]` (`width`, `width_share`, `height`, `height_share`, `aspect`, `basis`,
+/// `fills_across`, `lined_up`, `order`, `margin_auto`, `over_edges`, `offset`, `bg`, `gradient`,
+/// `shapes`, `border_color`, `alpha`, `group_alpha`, `blur`, `shown`).
+/// Deprecated compatibility shims `width_by`, `height_by`, `bg_by`, and `shown_by` remain temporarily
+/// and take precedence over their primary `into Live` counterparts when supplied.
 /// Where it stands in what holds it, as View's builders of the same names say: `basis` (View::basis), `fills_across`
-/// (View::fills_across), `lined_up` (View::lined_up), `order` (View::order), `margin_auto` (View::margin_auto), each
-/// with its `*_by`. `fills_across` and `lined_up` both say how it stands across what holds it (one binding, as their
+/// (View::fills_across), `lined_up` (View::lined_up), `order` (View::order), `margin_auto` (View::margin_auto).
+/// `fills_across` and `lined_up` both say how it stands across what holds it (one binding, as their
 /// builders share): given both, `lined_up` is set after and says it.
-/// Precedence for shared slots: `over_edges_by` > `over_edges` > `left`/`top`/`right`/`bottom` > `over`/`x`/`y`;
-/// `width_share_by` > `width_share` > `width_by` > `width`; `height_share_by` > `height_share` > `height_by` > `height`;
+/// Precedence for shared slots: `over_edges` > `left`/`top`/`right`/`bottom` > `over`/`x`/`y`;
+/// `width_share` > `width_by` > `width`; `height_share` > `height_by` > `height`;
 /// `on_scrub` > `on_drag`.
 pub fn Box(
   parent : view::View,
@@ -29,32 +32,24 @@ pub fn Box(
   moves_window~ : Bool = false,
   wrap~ : Bool = false,
   line_gap~ : Double = 0.0,
-  width? : Double,
+  into width? : view::Live[Option[Double]],
   width_by? : () -> Option[Double],
-  width_share? : Double,
-  width_share_by? : () -> Double,
-  height? : Double,
+  into width_share? : view::Live[Double],
+  into height? : view::Live[Option[Double]],
   height_by? : () -> Option[Double],
-  height_share? : Double,
-  height_share_by? : () -> Double,
-  aspect? : Double,
-  aspect_by? : () -> Double,
+  into height_share? : view::Live[Double],
+  into aspect? : view::Live[Double],
   min_width? : Double,
   min_height? : Double,
   max_width? : Double,
   max_height? : Double,
   grow? : Double,
   shrink? : Double,
-  basis? : Double,
-  basis_by? : () -> Option[Double],
+  into basis? : view::Live[Option[Double]],
   into fills_across? : view::Live[Bool],
-  fills_across_by? : () -> Bool,
   into lined_up? : view::Live[Option[view::Along]],
-  lined_up_by? : () -> Option[view::Along],
   into order? : view::Live[Int],
-  order_by? : () -> Int,
   into margin_auto? : view::Live[(Bool, Bool, Bool, Bool)],
-  margin_auto_by? : () -> (Bool, Bool, Bool, Bool),
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
@@ -73,26 +68,18 @@ pub fn Box(
   right? : view::Edge,
   bottom? : view::Edge,
   into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
-  over_edges_by? : () -> (Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge]),
   into offset? : view::Live[(Double, Double)],
-  offset_by? : () -> (Double, Double),
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   into gradient? : view::Live[Option[paint::LinearGradient]],
-  gradient_by? : () -> Option[paint::LinearGradient],
   into shapes? : view::Live[Array[paint::Shape]],
-  shapes_by? : () -> Array[paint::Shape],
   radius? : Double,
   circular_corners? : Bool,
-  border_color? : Int64,
-  border_color_by? : () -> Int64,
+  into border_color? : view::Live[Int64],
   border_width~ : Double = 1.0,
   into alpha? : view::Live[Double],
-  alpha_by? : () -> Double,
   into group_alpha? : view::Live[Double],
-  group_alpha_by? : () -> Double,
   into blur? : view::Live[Double],
-  blur_by? : () -> Double,
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
@@ -131,49 +118,37 @@ pub fn Box(
     if wrap {
       let _ = v.wraps(view::Live::Is(Some(line_gap)), loc=loc)
     }
-    match width_share_by {
-      Some(f) => v.width_share(view::Live::By(f), loc=loc) |> ignore
+    match width_share {
+      Some(s) => v.width_share(s, loc=loc) |> ignore
       None =>
-      match width_share {
-        Some(s) => v.width_share(s, loc=loc) |> ignore
+      match width_by {
+        Some(f) => {
+          let _ = v.width(view::Live::By(f), loc=loc)
+        }
         None =>
-        match width_by {
-          Some(f) => {
-            let _ = v.width(view::Live::By(f), loc=loc)
-          }
-          None =>
-          match width {
-            Some(w) => v.width(Some(w), loc=loc) |> ignore
-            None => ()
-          }
+        match width {
+          Some(w) => v.width(w, loc=loc) |> ignore
+          None => ()
         }
       }
     }
-    match height_share_by {
-      Some(f) => v.height_share(view::Live::By(f), loc=loc) |> ignore
+    match height_share {
+      Some(s) => v.height_share(s, loc=loc) |> ignore
       None =>
-      match height_share {
-        Some(s) => v.height_share(s, loc=loc) |> ignore
+      match height_by {
+        Some(f) => {
+          let _ = v.height(view::Live::By(f), loc=loc)
+        }
         None =>
-        match height_by {
-          Some(f) => {
-            let _ = v.height(view::Live::By(f), loc=loc)
-          }
-          None =>
-          match height {
-            Some(h) => v.height(Some(h), loc=loc) |> ignore
-            None => ()
-          }
+        match height {
+          Some(h) => v.height(h, loc=loc) |> ignore
+          None => ()
         }
       }
     }
-    match aspect_by {
-      Some(f) => v.aspect(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match aspect {
-        Some(a) => v.aspect(a, loc=loc) |> ignore
-        None => ()
-      }
+    match aspect {
+      Some(a) => v.aspect(a, loc=loc) |> ignore
+      None => ()
     }
     match min_width {
       Some(w) => {
@@ -211,45 +186,25 @@ pub fn Box(
       }
       None => ()
     }
-    match basis_by {
-      Some(f) => v.basis(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match basis {
-        Some(b) => v.basis(Some(b), loc=loc) |> ignore
-        None => ()
-      }
+    match basis {
+      Some(b) => v.basis(b, loc=loc) |> ignore
+      None => ()
     }
-    match fills_across_by {
-      Some(f) => v.fills_across(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match fills_across {
-        Some(l) => v.fills_across(l, loc=loc) |> ignore
-        None => ()
-      }
+    match fills_across {
+      Some(l) => v.fills_across(l, loc=loc) |> ignore
+      None => ()
     }
-    match lined_up_by {
-      Some(f) => v.lined_up(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match lined_up {
-        Some(l) => v.lined_up(l, loc=loc) |> ignore
-        None => ()
-      }
+    match lined_up {
+      Some(l) => v.lined_up(l, loc=loc) |> ignore
+      None => ()
     }
-    match order_by {
-      Some(f) => v.order(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match order {
-        Some(l) => v.order(l, loc=loc) |> ignore
-        None => ()
-      }
+    match order {
+      Some(l) => v.order(l, loc=loc) |> ignore
+      None => ()
     }
-    match margin_auto_by {
-      Some(f) => v.margin_auto(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match margin_auto {
-        Some(l) => v.margin_auto(l, loc=loc) |> ignore
-        None => ()
-      }
+    match margin_auto {
+      Some(l) => v.margin_auto(l, loc=loc) |> ignore
+      None => ()
     }
     if pad_x.is_some() || pad_y.is_some() || pad_t.is_some() || pad_b.is_some() || pad_l.is_some() || pad_r.is_some() {
       let base = pad.unwrap_or(0.0)
@@ -287,30 +242,22 @@ pub fn Box(
       }
       None => ()
     }
-    match over_edges_by {
-      Some(f) => v.over_edges(view::Live::By(f), loc=loc) |> ignore
+    match over_edges {
+      Some(e) => v.over_edges(e, loc=loc) |> ignore
       None =>
-      match over_edges {
-        Some(e) => v.over_edges(e, loc=loc) |> ignore
-        None =>
-        if left.is_some() || top.is_some() || right.is_some() || bottom.is_some() {
-          v.over_edges((left, top, right, bottom), loc=loc) |> ignore
-        } else if over || x.is_some() || y.is_some() {
-          if x.is_some() || y.is_some() {
-            v.over(true, edges=(x, y, None, None), loc=loc) |> ignore
-          } else {
-            v.over(true, loc=loc) |> ignore
-          }
+      if left.is_some() || top.is_some() || right.is_some() || bottom.is_some() {
+        v.over_edges((left, top, right, bottom), loc=loc) |> ignore
+      } else if over || x.is_some() || y.is_some() {
+        if x.is_some() || y.is_some() {
+          v.over(true, edges=(x, y, None, None), loc=loc) |> ignore
+        } else {
+          v.over(true, loc=loc) |> ignore
         }
       }
     }
-    match offset_by {
-      Some(f) => v.offset(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match offset {
-        Some(d) => v.offset(d, loc=loc) |> ignore
-        None => ()
-      }
+    match offset {
+      Some(d) => v.offset(d, loc=loc) |> ignore
+      None => ()
     }
     match bg_by {
       Some(f) => {
@@ -324,21 +271,13 @@ pub fn Box(
         None => ()
       }
     }
-    match gradient_by {
-      Some(f) => v.gradient(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match gradient {
-        Some(g) => v.gradient(g, loc=loc) |> ignore
-        None => ()
-      }
+    match gradient {
+      Some(g) => v.gradient(g, loc=loc) |> ignore
+      None => ()
     }
-    match shapes_by {
-      Some(f) => v.shapes(view::Live::By(f), loc=loc) |> ignore
-      None =>
-      match shapes {
-        Some(s) => v.shapes(s, loc=loc) |> ignore
-        None => ()
-      }
+    match shapes {
+      Some(s) => v.shapes(s, loc=loc) |> ignore
+      None => ()
     }
     match radius {
       Some(r) => {
@@ -353,55 +292,33 @@ pub fn Box(
       }
       None => ()
     }
-    match border_color_by {
-      Some(f) => {
+    match border_color {
+      Some(view::Live::Is(c)) => {
+        let _ = v.edge(view::Live::Is((border_width, c)), loc=loc)
+      }
+      Some(view::Live::By(f)) => {
         let _ = v.edge(view::Live::By(fn() { (border_width, f()) }), loc=loc)
       }
-      None =>
-      match border_color {
-        Some(c) => {
-          let _ = v.edge(view::Live::Is((border_width, c)), loc=loc)
-        }
-        None => ()
-      }
+      None => ()
     }
-    match alpha_by {
-      Some(f) => {
-        let _ = v.alpha(view::Live::By(f), loc=loc)
+    match alpha {
+      Some(a) => {
+        let _ = v.alpha(a, loc=loc)
       }
-      None =>
-      match alpha {
-        Some(a) => {
-          let _ = v.alpha(a, loc=loc)
-        }
-        None => ()
-      }
+      None => ()
     }
-    match group_alpha_by {
-      Some(f) => {
-        v.group_alpha(view::Live::By(f), loc=loc)
+    match group_alpha {
+      Some(a) => {
+        v.group_alpha(a, loc=loc)
         ()
       }
-      None =>
-      match group_alpha {
-        Some(a) => {
-          v.group_alpha(a, loc=loc)
-          ()
-        }
-        None => ()
-      }
+      None => ()
     }
-    match blur_by {
-      Some(f) => {
-        let _ = v.blur(view::Live::By(f), loc=loc)
+    match blur {
+      Some(b) => {
+        let _ = v.blur(b, loc=loc)
       }
-      None =>
-      match blur {
-        Some(b) => {
-          let _ = v.blur(b, loc=loc)
-        }
-        None => ()
-      }
+      None => ()
     }
     match shown_by {
       Some(f) => {
@@ -471,32 +388,24 @@ pub fn Row(
   moves_window~ : Bool = false,
   wrap~ : Bool = false,
   line_gap~ : Double = 0.0,
-  width? : Double,
+  into width? : view::Live[Option[Double]],
   width_by? : () -> Option[Double],
-  width_share? : Double,
-  width_share_by? : () -> Double,
-  height? : Double,
+  into width_share? : view::Live[Double],
+  into height? : view::Live[Option[Double]],
   height_by? : () -> Option[Double],
-  height_share? : Double,
-  height_share_by? : () -> Double,
-  aspect? : Double,
-  aspect_by? : () -> Double,
+  into height_share? : view::Live[Double],
+  into aspect? : view::Live[Double],
   min_width? : Double,
   min_height? : Double,
   max_width? : Double,
   max_height? : Double,
   grow? : Double,
   shrink? : Double,
-  basis? : Double,
-  basis_by? : () -> Option[Double],
+  into basis? : view::Live[Option[Double]],
   into fills_across? : view::Live[Bool],
-  fills_across_by? : () -> Bool,
   into lined_up? : view::Live[Option[view::Along]],
-  lined_up_by? : () -> Option[view::Along],
   into order? : view::Live[Int],
-  order_by? : () -> Int,
   into margin_auto? : view::Live[(Bool, Bool, Bool, Bool)],
-  margin_auto_by? : () -> (Bool, Bool, Bool, Bool),
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
@@ -515,26 +424,18 @@ pub fn Row(
   right? : view::Edge,
   bottom? : view::Edge,
   into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
-  over_edges_by? : () -> (Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge]),
   into offset? : view::Live[(Double, Double)],
-  offset_by? : () -> (Double, Double),
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   into gradient? : view::Live[Option[paint::LinearGradient]],
-  gradient_by? : () -> Option[paint::LinearGradient],
   into shapes? : view::Live[Array[paint::Shape]],
-  shapes_by? : () -> Array[paint::Shape],
   radius? : Double,
   circular_corners? : Bool,
-  border_color? : Int64,
-  border_color_by? : () -> Int64,
+  into border_color? : view::Live[Int64],
   border_width~ : Double = 1.0,
   into alpha? : view::Live[Double],
-  alpha_by? : () -> Double,
   into group_alpha? : view::Live[Double],
-  group_alpha_by? : () -> Double,
   into blur? : view::Live[Double],
-  blur_by? : () -> Double,
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
@@ -562,13 +463,10 @@ pub fn Row(
     width?=width,
     width_by?=width_by,
     width_share?=width_share,
-    width_share_by?=width_share_by,
     height?=height,
     height_by?=height_by,
     height_share?=height_share,
-    height_share_by?=height_share_by,
     aspect?=aspect,
-    aspect_by?=aspect_by,
     min_width?=min_width,
     min_height?=min_height,
     max_width?=max_width,
@@ -576,15 +474,10 @@ pub fn Row(
     grow?=grow,
     shrink?=shrink,
     basis?=basis,
-    basis_by?=basis_by,
     fills_across?=fills_across,
-    fills_across_by?=fills_across_by,
     lined_up?=lined_up,
-    lined_up_by?=lined_up_by,
     order?=order,
-    order_by?=order_by,
     margin_auto?=margin_auto,
-    margin_auto_by?=margin_auto_by,
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,
@@ -603,26 +496,18 @@ pub fn Row(
     right?=right,
     bottom?=bottom,
     over_edges?=over_edges,
-    over_edges_by?=over_edges_by,
     offset?=offset,
-    offset_by?=offset_by,
     bg?=bg,
     bg_by?=bg_by,
     gradient?=gradient,
-    gradient_by?=gradient_by,
     shapes?=shapes,
-    shapes_by?=shapes_by,
     radius?=radius,
     circular_corners?=circular_corners,
     border_color?=border_color,
-    border_color_by?=border_color_by,
     border_width=border_width,
     alpha?=alpha,
-    alpha_by?=alpha_by,
     group_alpha?=group_alpha,
-    group_alpha_by?=group_alpha_by,
     blur?=blur,
-    blur_by?=blur_by,
     shown?=shown,
     shown_by?=shown_by,
     cursor?=cursor,
@@ -650,32 +535,24 @@ pub fn Col(
   moves_window~ : Bool = false,
   wrap~ : Bool = false,
   line_gap~ : Double = 0.0,
-  width? : Double,
+  into width? : view::Live[Option[Double]],
   width_by? : () -> Option[Double],
-  width_share? : Double,
-  width_share_by? : () -> Double,
-  height? : Double,
+  into width_share? : view::Live[Double],
+  into height? : view::Live[Option[Double]],
   height_by? : () -> Option[Double],
-  height_share? : Double,
-  height_share_by? : () -> Double,
-  aspect? : Double,
-  aspect_by? : () -> Double,
+  into height_share? : view::Live[Double],
+  into aspect? : view::Live[Double],
   min_width? : Double,
   min_height? : Double,
   max_width? : Double,
   max_height? : Double,
   grow? : Double,
   shrink? : Double,
-  basis? : Double,
-  basis_by? : () -> Option[Double],
+  into basis? : view::Live[Option[Double]],
   into fills_across? : view::Live[Bool],
-  fills_across_by? : () -> Bool,
   into lined_up? : view::Live[Option[view::Along]],
-  lined_up_by? : () -> Option[view::Along],
   into order? : view::Live[Int],
-  order_by? : () -> Int,
   into margin_auto? : view::Live[(Bool, Bool, Bool, Bool)],
-  margin_auto_by? : () -> (Bool, Bool, Bool, Bool),
   pad? : Double,
   pad_x? : Double,
   pad_y? : Double,
@@ -694,26 +571,18 @@ pub fn Col(
   right? : view::Edge,
   bottom? : view::Edge,
   into over_edges? : view::Live[(Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge])],
-  over_edges_by? : () -> (Option[view::Edge], Option[view::Edge], Option[view::Edge], Option[view::Edge]),
   into offset? : view::Live[(Double, Double)],
-  offset_by? : () -> (Double, Double),
   into bg? : view::Live[Int64],
   bg_by? : () -> Int64,
   into gradient? : view::Live[Option[paint::LinearGradient]],
-  gradient_by? : () -> Option[paint::LinearGradient],
   into shapes? : view::Live[Array[paint::Shape]],
-  shapes_by? : () -> Array[paint::Shape],
   radius? : Double,
   circular_corners? : Bool,
-  border_color? : Int64,
-  border_color_by? : () -> Int64,
+  into border_color? : view::Live[Int64],
   border_width~ : Double = 1.0,
   into alpha? : view::Live[Double],
-  alpha_by? : () -> Double,
   into group_alpha? : view::Live[Double],
-  group_alpha_by? : () -> Double,
   into blur? : view::Live[Double],
-  blur_by? : () -> Double,
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
@@ -741,13 +610,10 @@ pub fn Col(
     width?=width,
     width_by?=width_by,
     width_share?=width_share,
-    width_share_by?=width_share_by,
     height?=height,
     height_by?=height_by,
     height_share?=height_share,
-    height_share_by?=height_share_by,
     aspect?=aspect,
-    aspect_by?=aspect_by,
     min_width?=min_width,
     min_height?=min_height,
     max_width?=max_width,
@@ -755,15 +621,10 @@ pub fn Col(
     grow?=grow,
     shrink?=shrink,
     basis?=basis,
-    basis_by?=basis_by,
     fills_across?=fills_across,
-    fills_across_by?=fills_across_by,
     lined_up?=lined_up,
-    lined_up_by?=lined_up_by,
     order?=order,
-    order_by?=order_by,
     margin_auto?=margin_auto,
-    margin_auto_by?=margin_auto_by,
     pad?=pad,
     pad_x?=pad_x,
     pad_y?=pad_y,
@@ -782,26 +643,18 @@ pub fn Col(
     right?=right,
     bottom?=bottom,
     over_edges?=over_edges,
-    over_edges_by?=over_edges_by,
     offset?=offset,
-    offset_by?=offset_by,
     bg?=bg,
     bg_by?=bg_by,
     gradient?=gradient,
-    gradient_by?=gradient_by,
     shapes?=shapes,
-    shapes_by?=shapes_by,
     radius?=radius,
     circular_corners?=circular_corners,
     border_color?=border_color,
-    border_color_by?=border_color_by,
     border_width=border_width,
     alpha?=alpha,
-    alpha_by?=alpha_by,
     group_alpha?=group_alpha,
-    group_alpha_by?=group_alpha_by,
     blur?=blur,
-    blur_by?=blur_by,
     shown?=shown,
     shown_by?=shown_by,
     cursor?=cursor,
@@ -849,9 +702,11 @@ pub fn Spacer(
 }
 
 ///|
-/// Text leaf JSX component supporting static `text` or reactive `text_by`, `size`, `weight`/`weight_by`,
-/// `line`, `tracking`, `tabular`, `wrap`/`lines`/`truncate`, `center`, `face`/`mono`, `color`/`color_by`,
-/// `alpha`/`alpha_by`, `blur`, and layout constraints (`width`, `min_width`, `shrink`, `rigid`, `fill`, `ref_view`).
+/// Text leaf JSX component supporting `into view::Live[...]` props (`text`, `weight`, `color`, `alpha`),
+/// `size`, `line`, `tracking`, `tabular`, `wrap`/`lines`/`truncate`, `center`, `face`/`mono`, `blur`,
+/// and layout constraints (`width`, `min_width`, `shrink`, `rigid`, `fill`, `ref_view`).
+/// Deprecated compatibility shims `text_by`, `weight_by`, and `color_by` remain temporarily and take
+/// precedence when supplied.
 /// Passing a valid `face` (`4..=15`) delegates to `View::words_face`, which registers font lookup bindings for
 /// subsequent text nodes in the subtree; omitting `face` or passing an out-of-range value adds no font binding.
 pub fn Text(
@@ -859,7 +714,7 @@ pub fn Text(
   into text~ : view::Live[String] = .Is(""),
   text_by? : () -> String,
   size~ : Double = 14.0,
-  weight~ : Int = 400,
+  into weight~ : view::Live[Int] = .Is(400),
   weight_by? : () -> Int,
   line? : Double,
   tracking? : view::Spacing,
@@ -873,7 +728,6 @@ pub fn Text(
   into color? : view::Live[Int64],
   color_by? : () -> Int64,
   into alpha? : view::Live[Double],
-  alpha_by? : () -> Double,
   blur? : Double,
   width? : Double,
   min_width? : Double,
@@ -920,9 +774,17 @@ pub fn Text(
       None => ()
     }
     let should_wrap = if truncate { false } else { wrap || lines > 0 }
+    let init_weight = match weight_by {
+      Some(_) => 400
+      None =>
+      match weight {
+        view::Live::Is(w) => w
+        view::Live::By(_) => 400
+      }
+    }
     let look = view::WordsLook::of(
       size,
-      weight=weight,
+      weight=init_weight,
       line?=line,
       wrap=should_wrap,
       tracking?=tracking,
@@ -986,7 +848,15 @@ pub fn Text(
         }
       }
     }
-    match weight_by {
+    let live_weight_fn : Option[() -> Int] = match weight_by {
+      Some(wf) => Some(wf)
+      None =>
+      match weight {
+        view::Live::Is(_) => None
+        view::Live::By(wf) => Some(wf)
+      }
+    }
+    match live_weight_fn {
       Some(wf) => {
         v.words_look(
           view::Live::By(fn() {
@@ -1018,17 +888,11 @@ pub fn Text(
     if center {
       v.words_centered(true, loc=loc)
     }
-    match alpha_by {
-      Some(f) => {
-        let _ = v.alpha(view::Live::By(f), loc=loc)
+    match alpha {
+      Some(a) => {
+        let _ = v.alpha(a, loc=loc)
       }
-      None =>
-      match alpha {
-        Some(a) => {
-          let _ = v.alpha(a, loc=loc)
-        }
-        None => ()
-      }
+      None => ()
     }
     match blur {
       Some(b) => {
@@ -1086,8 +950,8 @@ pub fn Scroll(
 }
 
 ///|
-/// Image JSX component supporting static `src` or reactive `src_by`, `stand_in` fallback,
-/// `max_px`, `cover`/`contain`, `fade`, `radius`, `alpha`, and `blur`.
+/// Image JSX component supporting `into view::Live[String]` `src` (and deprecated compatibility shim `src_by`),
+/// `stand_in` fallback, `max_px`, `cover`/`contain`, `fade`, `radius`, `alpha`, and `blur`.
 pub fn Image(
   parent : view::View,
   into src~ : view::Live[String] = .Is(""),

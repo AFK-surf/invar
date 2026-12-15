@@ -1,4 +1,4 @@
-// Box / Row / Col's `basis`, `fills_across`, `lined_up`, `order` and `margin_auto` (and each one's `*_by`): a tag
+// Box / Row / Col's `basis`, `fills_across`, `lined_up`, `order` and `margin_auto` (`into view::Live[...]`): a tag
 // laying out as the builder of the same name does, as made and as what it reads changes.
 
 import "signals"
@@ -48,13 +48,13 @@ fn jp_same(what : String, tags : (view::View, signals::Signal[Bool], Array[view:
   jp_check(moved, "\{what}: what it reads changed where it stands")
 }
 
-test "jsx: Row's basis and basis_by as View::basis" {
+test "jsx: Row's basis (static and reactive) as View::basis" {
   jp_same(
     "basis",
     fn(root, flip, got) {
       <Row in={root} width={300.0} height={40.0}>
         <Box basis={50.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
-        <Box basis_by=>{ if flip.get() { Some(120.0) } else { None } } height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box basis=>{ if flip.get() { Some(120.0) } else { None } } height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
         <Box width={20.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
       </Row>
     },
@@ -70,14 +70,14 @@ test "jsx: Row's basis and basis_by as View::basis" {
   )
 }
 
-test "jsx: Row's fills_across and fills_across_by as View::fills_across" {
+test "jsx: Row's fills_across (signal and closure) as View::fills_across" {
   let on = signals::signal(true)
   jp_same(
     "fills_across",
     fn(root, flip, got) {
       <Row in={root} width={300.0} height={60.0} align={.Middle}>
         <Box width={30.0} fills_across={on} ref_view={fn(v : view::View) { got.push(v) }} />
-        <Box width={30.0} fills_across_by=>{ flip.get() } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={30.0} fills_across=>{ flip.get() } ref_view={fn(v : view::View) { got.push(v) }} />
       </Row>
     },
     fn(root, flip, got) {
@@ -91,13 +91,13 @@ test "jsx: Row's fills_across and fills_across_by as View::fills_across" {
   )
 }
 
-test "jsx: Col's lined_up and lined_up_by as View::lined_up" {
+test "jsx: Col's lined_up (static and closure) as View::lined_up" {
   jp_same(
     "lined_up",
     fn(root, flip, got) {
       <Col in={root} width={300.0} height={100.0}>
         <Box width={40.0} height={10.0} lined_up={Some(view::Along::End)} ref_view={fn(v : view::View) { got.push(v) }} />
-        <Box width={40.0} height={10.0} lined_up_by=>{ if flip.get() { Some(view::Along::Middle) } else { None } } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={40.0} height={10.0} lined_up=>{ if flip.get() { Some(view::Along::Middle) } else { None } } ref_view={fn(v : view::View) { got.push(v) }} />
       </Col>
     },
     fn(root, flip, got) {
@@ -111,13 +111,13 @@ test "jsx: Col's lined_up and lined_up_by as View::lined_up" {
   )
 }
 
-test "jsx: Row's order and order_by as View::order" {
+test "jsx: Row's order (static and closure) as View::order" {
   jp_same(
     "order",
     fn(root, flip, got) {
       <Row in={root} width={300.0} height={40.0}>
         <Box width={30.0} height={10.0} order={1} ref_view={fn(v : view::View) { got.push(v) }} />
-        <Box width={40.0} height={10.0} order_by=>{ if flip.get() { 2 } else { 0 } } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={40.0} height={10.0} order=>{ if flip.get() { 2 } else { 0 } } ref_view={fn(v : view::View) { got.push(v) }} />
         <Box width={50.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
       </Row>
     },
@@ -133,13 +133,13 @@ test "jsx: Row's order and order_by as View::order" {
   )
 }
 
-test "jsx: Row's margin_auto and margin_auto_by as View::margin_auto" {
+test "jsx: Row's margin_auto (static and closure) as View::margin_auto" {
   jp_same(
     "margin_auto",
     fn(root, flip, got) {
       <Row in={root} width={300.0} height={40.0}>
         <Box width={30.0} height={10.0} margin_auto={(false, false, true, false)} ref_view={fn(v : view::View) { got.push(v) }} />
-        <Box width={40.0} height={10.0} margin_auto_by=>{ (false, false, flip.get(), false) } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Box width={40.0} height={10.0} margin_auto=>{ (false, false, flip.get(), false) } ref_view={fn(v : view::View) { got.push(v) }} />
         <Box width={50.0} height={10.0} ref_view={fn(v : view::View) { got.push(v) }} />
       </Row>
     },
@@ -192,15 +192,15 @@ test "margin_auto: said before View::margin, a side stays auto as the margin is 
   t.dispose()
 }
 
-test "jsx: Row and Col pass basis, fills_across, lined_up, order and margin_auto on, each with its *_by" {
+test "jsx: Row and Col pass basis, fills_across, lined_up, order and margin_auto on (static and reactive)" {
   jp_same(
     "Row and Col",
     fn(root, flip, got) {
       <Row in={root} width={300.0} height={60.0} align={.Start}>
         <Row basis={40.0} height={10.0} order={1} ref_view={fn(v : view::View) { got.push(v) }} />
-        <Col basis_by=>{ if flip.get() { Some(70.0) } else { None } } width={20.0} fills_across={true} order_by=>{ if flip.get() { 2 } else { 0 } } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Col basis=>{ if flip.get() { Some(70.0) } else { None } } width={20.0} fills_across={true} order=>{ if flip.get() { 2 } else { 0 } } ref_view={fn(v : view::View) { got.push(v) }} />
         <Row width={30.0} height={10.0} lined_up={Some(view::Along::End)} margin_auto={(true, false, false, false)} ref_view={fn(v : view::View) { got.push(v) }} />
-        <Col width={30.0} height={10.0} lined_up_by=>{ if flip.get() { Some(view::Along::Middle) } else { None } } fills_across_by=>{ false } margin_auto_by=>{ (false, false, flip.get(), false) } ref_view={fn(v : view::View) { got.push(v) }} />
+        <Col width={30.0} height={10.0} lined_up=>{ if flip.get() { Some(view::Along::Middle) } else { None } } fills_across=>{ false } margin_auto=>{ (false, false, flip.get(), false) } ref_view={fn(v : view::View) { got.push(v) }} />
       </Row>
     },
     fn(root, flip, got) {
