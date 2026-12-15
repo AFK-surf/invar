@@ -1,0 +1,46 @@
+// The velocity tracker on a slow drag sped up at its end: said no faster than the pointer went between any two of its
+// samples (the quadratic fit bent up by the speed-up runs past it), while steady and slowing ways are fitted as ever.
+
+///| A pointer sampled at 120 Hz, `speeds` pt/ms one after another (one a sample), its velocity at its last sample.
+fn track_speedup_at(speeds : Array[Double]) -> Double {
+  let tr = Tracker::new()
+  let dt = 1000.0 / 120.0
+  let mut x = 0.0
+  let mut t = 0.0
+  for v in speeds {
+    x = x + v * dt
+    t = t + dt
+    tr.add(t, x)
+  }
+  tr.velocity_at(t)
+}
+
+test "view: a slow drag sped up at its end is said no faster than it went (3000 pt/s gone, not 4000 said)" {
+  let sped : Array[Double] = []
+  for i = 0; i < 14; i = i + 1 {
+    sped.push(if i >= 8 { 3.0 } else { 0.3 })
+  }
+  let v = track_speedup_at(sped)
+  debug_assert(v > 2.7 && v <= 3.0 + 1.0e-9, "sped up to 3 pt/ms: said \{v * 1000.0} pt/s")
+  // (going on steady: as fitted)
+  let steady : Array[Double] = []
+  for _i = 0; _i < 14; _i = _i + 1 {
+    steady.push(2.0)
+  }
+  let s = track_speedup_at(steady)
+  debug_assert((s - 2.0).abs() < 1.0e-6, "steady 2 pt/ms: \{s}")
+  // (slowing: the fit's own, under its fastest step)
+  let slowing : Array[Double] = []
+  for i = 0; i < 14; i = i + 1 {
+    slowing.push(3.0 - i.to_double() * 0.15)
+  }
+  let w = track_speedup_at(slowing)
+  debug_assert(w > 0.0 && w < 3.0, "slowing: \{w}")
+  // (the other way: the same, turned)
+  let back : Array[Double] = []
+  for x in sped {
+    back.push(-x)
+  }
+  let b = track_speedup_at(back)
+  debug_assert((b + v).abs() < 1.0e-9, "turned round: \{b} against \{v}")
+}
