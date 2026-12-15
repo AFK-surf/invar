@@ -12,16 +12,6 @@ fn live_getter[T](v : view::Live[T], by : Option[() -> T]) -> () -> T {
   }
 }
 
-fn opt_double_live(
-  v : Option[Double],
-  by : Option[() -> Option[Double]],
-) -> () -> Option[Double] {
-  match by {
-    Some(f) => f
-    None => fn() -> Option[Double] { v }
-  }
-}
-
 /// 1. Liquid Glass capsule button (or flat/ghost inside glass containers). Flat buttons also take `secondary`
 /// (light card fill + 0.5pt border) and `radius` (a rounded rectangle instead of the capsule, e.g. `7.0` on desktop).
 pub fn Button(
@@ -173,7 +163,6 @@ pub fn Chip(
   flat? : Bool,
   on_remove? : () -> Unit,
   into remove_label~ : view::Live[String] = .Is("Remove"),
-  remove_label_by? : () -> String,
   loc~ : String = "",
 ) -> view::View {
   liquid_chip_node(
@@ -184,7 +173,7 @@ pub fn Chip(
     tint=tint,
     flat?=flat,
     on_remove?=on_remove,
-    remove_label=live_getter(remove_label, remove_label_by),
+    remove_label=remove_label.to_getter(),
     loc=loc,
   )
 }
@@ -444,11 +433,10 @@ pub fn Checkbox(
   on_change~ : (Bool) -> Unit = fn(_v : Bool) -> Unit { () },
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
-  mixed_by? : () -> Bool,
+  into mixed~ : view::Live[Bool] = .Is(false),
   into disabled~ : view::Live[Bool] = .Is(false),
   disabled_by? : () -> Bool,
   into aria_label~ : view::Live[String] = .Is(""),
-  aria_label_by? : () -> String,
   loc~ : String = "",
 ) -> view::View {
   liquid_checkbox_node(
@@ -456,9 +444,9 @@ pub fn Checkbox(
     live_getter(checked, checked_by),
     on_change,
     live_getter(label, label_by),
-    mixed=live_getter(view::Live::Is(false), mixed_by),
+    mixed=mixed.to_getter(),
     disabled=live_getter(disabled, disabled_by),
-    aria_label=live_getter(aria_label, aria_label_by),
+    aria_label=aria_label.to_getter(),
     loc=loc,
   )
 }
@@ -542,9 +530,11 @@ pub fn SearchBar(
 }
 
 /// 19. Determinate / indeterminate linear progress bar.
+/// `value` accepts static `Double` / `Option[Double]`, signals, or closures via `into view::Live[Option[Double]]`;
+/// deprecated compatibility shim `value_by` remains temporarily and takes precedence.
 pub fn ProgressBar(
   parent : view::View,
-  value? : Double,
+  into value~ : view::Live[Option[Double]] = .Is(None),
   value_by? : () -> Option[Double],
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
@@ -554,7 +544,7 @@ pub fn ProgressBar(
 ) -> view::View {
   liquid_progress_bar_node(
     parent,
-    opt_double_live(value, value_by),
+    live_getter(value, value_by),
     label=live_getter(label, label_by),
     show_value=show_value,
     tint=tint,
@@ -563,9 +553,11 @@ pub fn ProgressBar(
 }
 
 /// 20. Determinate / indeterminate circular progress ring.
+/// `value` accepts static `Double` / `Option[Double]`, signals, or closures via `into view::Live[Option[Double]]`;
+/// deprecated compatibility shim `value_by` remains temporarily and takes precedence.
 pub fn ProgressRing(
   parent : view::View,
-  value? : Double,
+  into value~ : view::Live[Option[Double]] = .Is(None),
   value_by? : () -> Option[Double],
   size~ : Double = 36.0,
   stroke~ : Double = 3.5,
@@ -576,7 +568,7 @@ pub fn ProgressRing(
 ) -> view::View {
   liquid_progress_ring_node(
     parent,
-    opt_double_live(value, value_by),
+    live_getter(value, value_by),
     size=size,
     stroke=stroke,
     tint=tint,
@@ -596,7 +588,6 @@ pub fn Dialog(
   text_by? : () -> String,
   on_action? : () -> Unit,
   into cancel~ : view::Live[String] = .Is("Cancel"),
-  cancel_by? : () -> String,
   into action~ : view::Live[String] = .Is("Okay"),
   action_by? : () -> String,
   width~ : Double = 480.0,
@@ -613,7 +604,7 @@ pub fn Dialog(
     live_getter(title, title_by),
     live_getter(text, text_by),
     on_action=act_fn,
-    cancel=live_getter(cancel, cancel_by),
+    cancel=cancel.to_getter(),
     action=live_getter(action, action_by),
     width=width,
     loc=loc,
@@ -775,14 +766,13 @@ pub fn Toast(
   subtitle_by? : () -> String,
   status~ : LiquidStatus = .Info,
   into action_label~ : view::Live[String] = .Is(""),
-  action_label_by? : () -> String,
   on_action? : () -> Unit,
   on_dismiss? : () -> Unit,
   loc~ : String = "",
 ) -> view::View {
   let ttl = live_getter(title, title_by)
   let sub = live_getter(subtitle, subtitle_by)
-  let act = live_getter(action_label, action_label_by)
+  let act = action_label.to_getter()
   match (on_action, on_dismiss) {
     (Some(a), Some(d)) =>
     liquid_toast_node(
@@ -981,9 +971,7 @@ pub fn CardControls(
 pub fn SurfaceSection(
   parent : view::View,
   into header~ : view::Live[String] = .Is(""),
-  header_by? : () -> String,
   into footer~ : view::Live[String] = .Is(""),
-  footer_by? : () -> String,
   radius? : Double,
   pad? : Double,
   pad_y? : Double,
@@ -995,8 +983,8 @@ pub fn SurfaceSection(
   surface_section_node(
     parent,
     children,
-    header=live_getter(header, header_by),
-    footer=live_getter(footer, footer_by),
+    header=header.to_getter(),
+    footer=footer.to_getter(),
     radius?=radius,
     pad?=pad,
     pad_y?=pad_y,
@@ -1012,7 +1000,6 @@ pub fn CodeBlock(
   into code~ : view::Live[String] = .Is(""),
   code_by? : () -> String,
   into lang~ : view::Live[String] = .Is(""),
-  lang_by? : () -> String,
   runs_by? : () -> Array[text::Run],
   on_copy? : () -> Unit,
   show_copy~ : Bool = true,
@@ -1023,7 +1010,7 @@ pub fn CodeBlock(
   loc~ : String = "",
 ) -> view::View {
   let code_f = live_getter(code, code_by)
-  let lang_f = live_getter(lang, lang_by)
+  let lang_f = lang.to_getter()
   surface_code_block_node(
     parent,
     code_f,
@@ -1150,7 +1137,6 @@ pub fn SplitShell(
   sidebar~ : (view::View) -> Unit,
   detail~ : (view::View) -> Unit,
   into show_detail~ : view::Live[Bool] = .Is(true),
-  show_detail_by? : () -> Bool,
   breakpoint~ : Double = 760.0,
   sidebar_width~ : Double = 264.0,
   floating_sidebar~ : Bool = false,
@@ -1163,7 +1149,7 @@ pub fn SplitShell(
     parent,
     sidebar,
     detail,
-    show_detail=live_getter(show_detail, show_detail_by),
+    show_detail=show_detail.to_getter(),
     breakpoint=breakpoint,
     sidebar_width=sidebar_width,
     floating_sidebar=floating_sidebar,
@@ -1181,7 +1167,7 @@ pub fn ComposerBar(
   on_send~ : () -> Unit = fn() -> Unit { () },
   into placeholder~ : view::Live[String] = .Is("Message"),
   placeholder_by? : () -> String,
-  can_send_by? : () -> Bool,
+  into can_send? : view::Live[Bool],
   leading? : (view::View) -> Unit,
   on_plus? : () -> Unit,
   on_attach? : () -> Unit,
@@ -1197,13 +1183,17 @@ pub fn ComposerBar(
       view::Live::By(f) => ("Message", Some(f))
     }
   }
+  let can_send_opt : Option[() -> Bool] = match can_send {
+    Some(lv) => Some(lv.to_getter())
+    None => None
+  }
   composer_bar_node(
     parent,
     field,
     on_send,
     placeholder=ph_static,
     placeholder_by?=ph_dyn,
-    can_send?=can_send_by,
+    can_send?=can_send_opt,
     leading?=leading,
     on_plus?=on_plus,
     on_attach?=on_attach,
@@ -1213,16 +1203,28 @@ pub fn ComposerBar(
 }
 
 /// 34. Tree-scoped light/dark theme provider (bridges anchored Portals automatically).
-/// When both `dark` and `dark_by` are provided, `dark_by` takes precedence; omitting both resets to global `set_dark()`.
-/// `dark_by` should depend only on low-frequency theme signals (its broadcast context memo exempts subtree wakeups from `fanout_limit`).
+/// `dark` accepts static `Bool` (including bare `dark`), `Signal[Bool]` / `ReadSignal[Bool]` / `Computed[Bool]` /
+/// `DerivedSignal[Bool]` / `Optimistic[Bool]`, or `() -> Bool` closures via `into view::Live[Bool]`
+/// (omitted or static values stay on the zero-subscription `provide_dark` fast path; omitting resets to global `set_dark()`).
+/// Deprecated compatibility shim `dark_by? : () -> Option[Bool]` remains temporarily for dynamic tri-state overrides and takes precedence.
+/// Reactive `dark` / `dark_by` should depend only on low-frequency theme signals (its broadcast context memo exempts subtree wakeups from `fanout_limit`).
 pub fn Theme(
   parent : view::View,
-  dark? : Bool,
+  into dark? : view::Live[Bool],
   dark_by? : () -> Option[Bool],
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
   loc~ : String = "",
 ) -> view::View {
-  theme_node(parent, children, dark?=dark, dark_by?=dark_by, loc=loc)
+  let (dark_static, dark_dyn) : (Option[Bool], Option[() -> Option[Bool]]) = match dark_by {
+    Some(f) => (None, Some(f))
+    None =>
+    match dark {
+      None => (None, None)
+      Some(view::Live::Is(b)) => (Some(b), None)
+      Some(view::Live::By(f)) => (None, Some(fn() { Some(f()) }))
+    }
+  }
+  theme_node(parent, children, dark?=dark_static, dark_by?=dark_dyn, loc=loc)
 }
 
 /// 35. Grouped list of rows (`LiquidListRow`: icon, title, subtitle, trailing value, chevron). A grouped card on a
@@ -1232,9 +1234,7 @@ pub fn List(
   parent : view::View,
   rows~ : () -> Array[LiquidListRow],
   into header~ : view::Live[String] = .Is(""),
-  header_by? : () -> String,
   into footer~ : view::Live[String] = .Is(""),
-  footer_by? : () -> String,
   dividers? : Bool,
   flat? : Bool,
   glass~ : Bool = false,
@@ -1244,8 +1244,8 @@ pub fn List(
   liquid_list_node(
     parent,
     rows,
-    header=live_getter(header, header_by),
-    footer=live_getter(footer, footer_by),
+    header=header.to_getter(),
+    footer=footer.to_getter(),
     dividers?=dividers,
     flat?=flat,
     glass=glass,
@@ -1258,7 +1258,7 @@ pub fn List(
 /// and optional interactive left-edge swipe-back gesture.
 pub fn NavPush(
   parent : view::View,
-  pushed_by~ : () -> Bool,
+  into pushed~ : view::Live[Bool],
   base~ : (view::View) -> Unit,
   detail~ : (view::View) -> Unit,
   on_pop? : () -> Unit,
@@ -1269,7 +1269,7 @@ pub fn NavPush(
 ) -> view::View {
   liquid_nav_push_node(
     parent,
-    pushed_by,
+    pushed.to_getter(),
     base,
     detail,
     on_pop?=on_pop,
@@ -1288,7 +1288,7 @@ pub fn TabSearchDock(
   selected_by~ : () -> Int,
   on_select~ : (Int) -> Unit,
   field~ : ui::Field,
-  search_open_by~ : () -> Bool,
+  into search_open~ : view::Live[Bool],
   on_search_open~ : (Bool) -> Unit,
   width~ : Double = 364.0,
   height~ : Double = 60.0,
@@ -1307,7 +1307,7 @@ pub fn TabSearchDock(
     selected_by,
     on_select,
     field,
-    search_open_by,
+    search_open.to_getter(),
     on_search_open,
     width=width,
     height=height,

@@ -690,7 +690,7 @@ fn build_app(root : view::View) -> Unit {
 
     <lg::NavPush
       in={shell_host}
-      pushed_by={fn() { nav_dest.get() > 0 }}
+      pushed=>{ nav_dest.get() > 0 }
       on_pop={fn() { nav_dest.set(0) }}
       base={fn(base_host : view::View) -> Unit {
         let _ = base_host.fill()
@@ -934,7 +934,7 @@ fn build_app(root : view::View) -> Unit {
                             }
                           />
                         </ui::Row>
-                        <lg::ProgressBar value_by=>{ Some(storage_used.get()) } />
+                        <lg::ProgressBar value={storage_used} />
                       </ui::Col>
                     </ui::Col>
                   </lg::SurfaceSection>
