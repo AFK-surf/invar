@@ -1956,16 +1956,20 @@ fn Tree::clock_followed(self : Tree) -> Double {
 /// where it was made (where the tree keeps that: a Tester's), or the tree's own work. What keeps the clock read
 /// (Tree::clock_read) at rest names them: what moves and asks for each frame.
 pub fn Tree::clock_readers(self : Tree) -> Array[String] {
-  collections::arr_map(self.clock_readers, fn(at) {
-    if at < 0 {
-      "the window's tree's own work"
-    } else if at >= self.nodes.length() || !self.nodes[at].is_live() {
-      "node \{at}, let go"
-    } else {
-      let (made, part) = self.source_of(NodeId::{ at: at, gen: self.nodes[at].gen() })
-      "node \{at}" + (if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" })
-    }
-  })
+  let names : Array[String] = []
+  for at in self.clock_readers {
+    names.push(
+      if at < 0 {
+        "the window's tree's own work"
+      } else if at >= self.nodes.length() || !self.nodes[at].is_live() {
+        "node \{at}, let go"
+      } else {
+        let (made, part) = self.source_of(NodeId::{ at: at, gen: self.nodes[at].gen() })
+        "node \{at}" + (if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" })
+      }
+    )
+  }
+  names
 }
 
 ///|
@@ -2326,12 +2330,17 @@ pub fn View::cycle_visible(self : View) -> Bool {
 fn Tree::resident_found(self : Tree, now : Double) -> Bool {
   // (those let go, or no longer reading it (the step they last read not this one: a mark that stopped), dropped)
   let gone = []
-  if !self.resident_readers.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_1.next)() { Some((at, r)) => {
-    let (gen, read) = r
-    if !self.alive_id(({ let lit_1 : NodeId = NodeId::{ at: at, gen: gen }; lit_1 })) || read != now {
-      gone.push(at)
+  if !self.resident_readers.is_empty() {
+    for slot_index in 0..<self.resident_readers.slot_len() {
+      guard self.resident_readers.slot_live(slot_index) else { continue }
+      let at = self.resident_readers.slot_key(slot_index)
+      let r = self.resident_readers.slot_val(slot_index)
+      let (gen, read) = r
+      if !self.alive_id(({ let lit_1 : NodeId = NodeId::{ at: at, gen: gen }; lit_1 })) || read != now {
+        gone.push(at)
+      }
     }
-  }, None => break } } }
+  }
   // drop stale resident_windows alongside gone resident_readers
   if !gone.is_empty() {
     let windows = self.resident_windows_opt()
@@ -2351,45 +2360,53 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
   // is in the order, nothing else of the tree gone through. A reader not in the order itself (a slot's) found the long
   // way, as each drawn is found)
   let mut plain = true
-  if !self.resident_readers.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_2.next)() { Some((at, _)) => {
-    if at >= self.order_of.length() || self.order_of[at] < 0 {
-      plain = false
+  if !self.resident_readers.is_empty() {
+    for slot_index in 0..<self.resident_readers.slot_len() {
+      guard self.resident_readers.slot_live(slot_index) else { continue }
+      let at = self.resident_readers.slot_key(slot_index)
+      if at >= self.order_of.length() || self.order_of[at] < 0 {
+        plain = false
+      }
     }
-  }, None => break } } }
+  }
   if plain {
     let len = self.order.length()
-    if !self.resident_readers.is_empty() { let iter_3 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_3.next)() { Some((at, _)) => {
-      let p = self.order_of[at]
-      if p >= len || self.order[p] != at {
-        plain = false
-        break
-      }
-      let mut h = p
-      let mut hidden = false
-      while h >= 0 {
-        if self.nodes[self.order[h]].out() {
-          hidden = true
+    if !self.resident_readers.is_empty() {
+      for slot_index in 0..<self.resident_readers.slot_len() {
+        guard self.resident_readers.slot_live(slot_index) else { continue }
+        let at = self.resident_readers.slot_key(slot_index)
+        let p = self.order_of[at]
+        if p >= len || self.order[p] != at {
+          plain = false
           break
         }
-        h = self.order_holder[h]
-      }
-      if hidden || !self.resident_visible(at) {
-        continue
-      }
-      let mut i = p
-      let end = self.order_end[p]
-      while i < end && i < len {
-        let n = self.nodes[self.order[i]]
-        if n.out() {
-          i = self.order_end[i]
+        let mut h = p
+        let mut hidden = false
+        while h >= 0 {
+          if self.nodes[self.order[h]].out() {
+            hidden = true
+            break
+          }
+          h = self.order_holder[h]
+        }
+        if hidden || !self.resident_visible(at) {
           continue
         }
-        if n.content_ready() {
-          return true
+        let mut i = p
+        let end = self.order_end[p]
+        while i < end && i < len {
+          let n = self.nodes[self.order[i]]
+          if n.out() {
+            i = self.order_end[i]
+            continue
+          }
+          if n.content_ready() {
+            return true
+          }
+          i = i + 1
         }
-        i = i + 1
       }
-    }, None => break } } }
+    }
     if plain {
       return false
     }
@@ -2445,34 +2462,39 @@ fn Tree::resident_slow_next(self : Tree) -> Double {
   let cur = self.resident.untracked()
   let mut best = 0.0
   let mut has_best = false
-  if !self.resident_readers.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_4.next)() { Some((at, r)) => {
-    let (gen, read) = r
-    if !self.alive_id(NodeId::{ at: at, gen: gen }) || read != cur || !self.resident_visible(at) {
-      continue
-    }
-    let next = match collections::ordered_map_get_mapkey(windows, at) {
-      Some((wgen, period, wake_from)) if wgen == gen && period > resident_step_ms && wake_from > 0.0 => {
-        let cycle_start = (now / period).floor() * period
-        let phase = now - cycle_start
-        if phase < wake_from {
-          let wake_step = (wake_from / resident_step_ms).ceil() * resident_step_ms
-          let target = cycle_start + wake_step
-          if target > now {
-            target
+  if !self.resident_readers.is_empty() {
+    for slot_index in 0..<self.resident_readers.slot_len() {
+      guard self.resident_readers.slot_live(slot_index) else { continue }
+      let at = self.resident_readers.slot_key(slot_index)
+      let r = self.resident_readers.slot_val(slot_index)
+      let (gen, read) = r
+      if !self.alive_id(NodeId::{ at: at, gen: gen }) || read != cur || !self.resident_visible(at) {
+        continue
+      }
+      let next = match collections::ordered_map_get_mapkey(windows, at) {
+        Some((wgen, period, wake_from)) if wgen == gen && period > resident_step_ms && wake_from > 0.0 => {
+          let cycle_start = (now / period).floor() * period
+          let phase = now - cycle_start
+          if phase < wake_from {
+            let wake_step = (wake_from / resident_step_ms).ceil() * resident_step_ms
+            let target = cycle_start + wake_step
+            if target > now {
+              target
+            } else {
+              step_next
+            }
           } else {
             step_next
           }
-        } else {
-          step_next
         }
+        _ => step_next
       }
-      _ => step_next
+      if !has_best || next < best {
+        best = next
+        has_best = true
+      }
     }
-    if !has_best || next < best {
-      best = next
-      has_best = true
-    }
-  }, None => break } } }
+  }
   if has_best {
     best
   } else {
@@ -2498,17 +2520,22 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
   let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty()
   let mut gone : Option[Array[Int]] = Option::None
   let mut visible = false
-  if !readers.is_empty() { let iter_5 = collections::ordered_map_iter_lazy(readers); while true { match (iter_5.next)() { Some((at, r)) => {
-    let (gen, read) = r
-    if !self.alive_id(({ let lit_2 : NodeId = NodeId::{ at: at, gen: gen }; lit_2 })) || (settled && read != now) {
-      match gone {
-        Some(g) => g.push(at)
-        Option::None => gone = Some([at])
+  if !readers.is_empty() {
+    for slot_index in 0..<readers.slot_len() {
+      guard readers.slot_live(slot_index) else { continue }
+      let at = readers.slot_key(slot_index)
+      let r = readers.slot_val(slot_index)
+      let (gen, read) = r
+      if !self.alive_id(({ let lit_2 : NodeId = NodeId::{ at: at, gen: gen }; lit_2 })) || (settled && read != now) {
+        match gone {
+          Some(g) => g.push(at)
+          Option::None => gone = Some([at])
+        }
+      } else if !visible && self.node_visible(at, allow_self_alpha_zero=true) {
+        visible = true
       }
-    } else if !visible && self.node_visible(at, allow_self_alpha_zero=true) {
-      visible = true
     }
-  }, None => break } } }
+  }
   match gone {
     Some(g) => {
       for at in g {
@@ -3083,7 +3110,9 @@ pub fn View::parent(self : View) -> Option[View] {
 /// The nodes it holds, in order.
 pub fn View::kids(self : View) -> Array[View] {
   guard self.live() is Some(_) else { return [] }
-  collections::arr_map(self.tree.kids_of(self.at), fn(k) { self.tree.handle(k) })
+  let children : Array[View] = []
+  for k in self.tree.kids_of(self.at) { children.push(self.tree.handle(k)) }
+  children
 }
 
 ///|
@@ -3579,8 +3608,17 @@ fn Tree::order_spliced(self : Tree) -> Bool {
     let (at, _) = o
     guard self.nodes[at].is_live() && !self.nodes[at].slot() else { continue }
     let h = self.box_holder(at)
-    let held_by_one_made = collections::arr_iter(collections::array_slice_clamp(self.order_ins, 0, k)).any(fn(e) { e.0 == h })
-    guard h > 0 && (self.in_order(h) || held_by_one_made) else { return false }
+    guard h > 0 else { return false }
+    if !self.in_order(h) {
+      let mut held = false
+      for j in 0..<k {
+        if self.order_ins[j].0 == h {
+          held = true
+          break
+        }
+      }
+      guard held else { return false }
+    }
   }
   // (taken out first, each as it is in the order)
   for j = 0; j < self.order_outs.length(); j = j + 3 {
@@ -3795,13 +3833,19 @@ fn Tree::order_holders(self : Tree) -> Option[Array[Int]] {
     }
     hs.push(h)
   }
-  let firsts = collections::arr_filter(hs, fn(h) {
+  let firsts : Array[Int] = []
+  for h in hs {
     let i = self.order_of[h]
-    !collections::arr_iter(hs).any(fn(g) {
+    let mut nested = false
+    for g in hs {
       let o = self.order_of[g]
-      g != h && i >= o && i < self.order_end[o]
-    })
-  })
+      if g != h && i >= o && i < self.order_end[o] {
+        nested = true
+        break
+      }
+    }
+    if !nested { firsts.push(h) }
+  }
   // (the last in the order first: what one made again let go of is gone from it before one made earlier in it moves
   // all after it, each where it is then, an index let go of there and made again in another taken for none of its)
   collections::arr_sort_by(firsts, fn(a, b) { collections::int_compare(self.order_of[b], self.order_of[a]) })
@@ -4531,13 +4575,16 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   if in_turn && answer_held.v.length() > held_was.length() {
     // (only what this change held let go: another's put back before it is not set again)
     // answer_held keyed by Tree.phys_id
-    let mine = collections::arr_filter(answer_held.v, fn(e) {
-      !collections::arr_iter(held_was).any(fn(w) { w.0 == e.0 && w.1 == e.1 })
-    })
+    let mine : Array[(Int, Int)] = []
+    for e in answer_held.v {
+      if !held_was.contains(e) { mine.push(e) }
+    }
     signals::after_flush(fn() {
-      answer_held.v = collections::arr_filter(answer_held.v, fn(e) {
-        !collections::arr_iter(mine).any(fn(m) { m.0 == e.0 && m.1 == e.1 })
-      })
+      let kept : Array[(Int, Int)] = []
+      for e in answer_held.v {
+        if !mine.contains(e) { kept.push(e) }
+      }
+      answer_held.v = kept
     })
   } else {
     answer_held.v = held_was
@@ -8481,8 +8528,8 @@ fn Tree::grown_cut_at(self : Tree, at : Int) -> Double {
   (utf16::len(n.words) > 0 ||
     n.look.extra_part.runs.length() > 0 ||
     n.look.image_part().image is Some(_) ||
-    n.look.extra_part.shapes.length() > 0) &&
-  !collections::arr_iter(self.kids_of(at)).any(fn(k) { self.nodes[k].is_live() }) {
+    n.look.extra_part.shapes.length() > 0) {
+    for k in self.kids_of(at) { if self.nodes[k].is_live() { return 0.0 } }
     less
   } else {
     0.0
@@ -8503,7 +8550,15 @@ pub fn Tree::set_pixel_grid(self : Tree, g : Double) -> Unit {
 /// The thumbs of its columns' bars living now (View::scroll_bar's), for a test: where each takes the pointer is
 /// Tree::input_bounds'.
 pub fn Tree::thumbs_now(self : Tree) -> Array[NodeId] {
-  collections::ordered_map_values_iter(self.thumbs).filter(fn(id) { self.is_thumb(id) }).collect()
+  let ids : Array[NodeId] = []
+  if !self.thumbs.is_empty() {
+    for i in 0..<self.thumbs.slot_len() {
+      guard self.thumbs.slot_live(i) else { continue }
+      let id = self.thumbs.slot_val(i)
+      if self.is_thumb(id) { ids.push(id) }
+    }
+  }
+  ids
 }
 
 ///|
@@ -8579,9 +8634,14 @@ fn rows_way_on(st : flex::Style, h : Double, goal : Double, at : Double, g : Dou
 /// Node `at` a page's list's rows' holder (Tree::set_rows_grid), its rows laid out on the grid there is; those let go
 /// since no more counted. Made in a row of another such list, a fault (rows_list_nested_said).
 fn Tree::rows_list(self : Tree, at : Int) -> Unit {
-  let keep = collections::arr_filter(self.rows_lists, fn(i) { i != at && self.nodes[i].is_live() && self.nodes[i].interact.input.bit(input_list_rows) })
-  self.rows_lists.clear()
-  self.rows_lists.extend(keep)
+  let mut kept_count = 0
+  for i in self.rows_lists {
+    if i != at && self.nodes[i].is_live() && self.nodes[i].interact.input.bit(input_list_rows) {
+      self.rows_lists[kept_count] = i
+      kept_count += 1
+    }
+  }
+  self.rows_lists.truncate(kept_count)
   self.rows_lists.push(at)
   self.nodes[at].set_input_bit(input_list_rows, true)
   self.nodes[at].flex.set_style_rows_grid(self.rows_grid)
@@ -11190,22 +11250,17 @@ pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : I
     // (the topmost first: what a node holds after it, its later kids before its earlier)
     let found : Array[Int] = []
     self.topmost_from(0, fn(n) { n.interact.input.extra.on_key is Some(_) && (!first_only || n.interact.input.bit(input_key_first)) }, found)
-    // (`above`: of what is over that in the window's stack of layers alone, View::stacked)
-    let found = if above > -3 { collections::arr_filter(found, fn(i) { self.stack_at(i) > above }) } else { found }
-    // (`within`: of what holds that alone, itself too: the node an old view's field with the focus is hosted in)
-    let found = match within {
-      Some(w) => collections::arr_filter(found, fn(i) { self.holds(NodeId::{ at: i, gen: self.nodes[i].gen() }, w) })
-      Option::None => found
-    }
-    // (each as it was asked: its node and what it said then, asked only while both are still so as its turn comes (one
-    // above it may have let it go, its index another's since, or said anew), the tree still there)
-    let asked = collections::arr_filter_map(found, fn(i) {
+    // Snapshot eligible handlers before any of them can rebuild the tree.
+    let asked : Array[(NodeId, Int, (Key) -> Bool)] = []
+    for i in found {
+      if above > -3 && self.stack_at(i) <= above { continue }
       let n = self.nodes[i]
-      match n.interact.input.extra.on_key {
-        Some(f) => Some((NodeId::{ at: i, gen: n.gen() }, n.interact.input.extra.key_said, f))
-        Option::None => None
+      let id = NodeId::{ at: i, gen: n.gen() }
+      if within is Some(w) && !self.holds(id, w) { continue }
+      if n.interact.input.extra.on_key is Some(f) {
+        asked.push((id, n.interact.input.extra.key_said, f))
       }
-    })
+    }
     for e in asked {
       let (id, said, f) = e
       guard self.nodes[0].is_live() else { break }
@@ -11511,7 +11566,12 @@ pub enum Takes {
 fn Tree::takes_here(self : Tree, n : Node, x : Double, y : Double, w : Double, h : Double, at : Double) -> Bool {
   self.takes_said(n)
   match n.interact.input.extra.takes {
-    Some(Takes::Areas(_)) => collections::arr_iter(self.takes_rects(n, w, h, at)).any(fn(r) { x >= r.0 && y >= r.1 && x < r.2 && y < r.3 })
+    Some(Takes::Areas(_)) => {
+      for r in self.takes_rects(n, w, h, at) {
+        if x >= r.0 && y >= r.1 && x < r.2 && y < r.3 { return true }
+      }
+      false
+    }
     Some(Takes::AsHosted(f)) => f(x, y, at)
     Option::None => true
   }
@@ -11530,20 +11590,22 @@ fn Tree::takes_rects(self : Tree, n : Node, w : Double, h : Double, at : Double)
     return f(w, h, at)
   }
   // (those nothing follows let go of, what they read with them; the one of this size and moment, else one made)
-  let unit : signals::Ref[Option[signals::Computed[Array[(Double, Double, Double, Double)]]]] = signals::ref_new(Option::None)
-  n.input_extra_mut().takes_units = collections::arr_filter(n.interact.input.extra.takes_units, fn(e) {
+  let mut unit : Option[signals::Computed[Array[(Double, Double, Double, Double)]]] = None
+  let units = n.input_extra_mut().takes_units
+  let mut kept = 0
+  for e in units {
     let (u, uw, uh, uat) = e
     if uw == w && uh == h && uat == at {
-      unit.v = Some(u)
-      true
-    } else if u.watched() {
-      true
-    } else {
+      unit = Some(u)
+    } else if !u.watched() {
       u.dispose()
-      false
+      continue
     }
-  })
-  let u = match unit.v {
+    units[kept] = e
+    kept += 1
+  }
+  units.truncate(kept)
+  let u = match unit {
     Some(u) => u
     Option::None => {
       let u = signals::detached(fn() { signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.pion:8801:15") })
@@ -15586,11 +15648,14 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
     rows.push(r)
   }
   // (those whose leaving ended, let go: forgotten)
-  let ended = collections::arr_filter(gone_rows, fn(r) { r.1.alive() })
-  gone_rows.clear()
-  for r in ended {
-    gone_rows.push(r)
+  let mut kept_count = 0
+  for r in gone_rows {
+    if r.1.alive() {
+      gone_rows[kept_count] = r
+      kept_count += 1
+    }
   }
+  gone_rows.truncate(kept_count)
   each_place(slot, sn, order)
 }
 
@@ -15990,9 +16055,14 @@ fn Tree::come_group_join(self : Tree, v : View, st : flex::Style, at : Double) -
     match collections::ordered_map_get_mapkey(self.list_inner, list) {
       Some((joins, inner)) if list != own => {
         // (those let go or come to their way's end forgotten as one more is kept)
-        let kept = collections::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming() && w.at != v.at })
-        inner.clear()
-        inner.extend(kept)
+        let mut kept_count = 0
+        for w in inner {
+          if w.live() is Some(m) && m.coming() && w.at != v.at {
+            inner[kept_count] = w
+            kept_count += 1
+          }
+        }
+        inner.truncate(kept_count)
         inner.push(v)
         if joins {
           list
@@ -16013,9 +16083,8 @@ fn Tree::come_group_join(self : Tree, v : View, st : flex::Style, at : Double) -
       (g, views)
     }
   }
-  if !collections::arr_iter(views).any(fn(w) { w.at == v.at }) {
-    views.push(v)
-  }
+  for w in views { if w.at == v.at { return } }
+  views.push(v)
 }
 
 ///|
@@ -16066,7 +16135,13 @@ fn View::list_keeps_inner(self : View, at : Int, joins : Bool) -> Unit {
 /// on its way: none where it keeps none (Tree's list_inner).
 fn Tree::list_inner_at(self : Tree, at : Int, at_ms : Double) -> Array[View] {
   match collections::ordered_map_get_mapkey(self.list_inner, at) {
-    Some((_, inner)) => collections::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at_ms })
+    Some((_, inner)) => {
+      let live : Array[View] = []
+      for w in inner {
+        if w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at_ms { live.push(w) }
+      }
+      live
+    }
     Option::None => []
   }
 }
@@ -16182,9 +16257,10 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   guard !g.set else { return }
   let at = g.at
   // (set off at its moment and not let go or set off again since: still of it)
-  let live = collections::arr_filter(views, fn(w) {
-    w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at
-  })
+  let live : Array[View] = []
+  for w in views {
+    if w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at { live.push(w) }
+  }
   // (what comes measured at the group's moment, how tall it goes to known: come_height's; in the middle of a layout,
   // none is, and the group waits for it)
   self.measured_now()
@@ -16203,22 +16279,17 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   }
   // (one coming still not measured once that layout is done (laid out nowhere: its room shut) left out of it, its own
   // way, its end worked out as it is first laid out: no group is said of a height that is no number)
-  let live = collections::arr_filter(live, fn(w) {
-    w.live() is Some(m) && !(m.flex.style.come_to() > 0.0 && m.flex.style.come_goal() != m.flex.style.come_goal())
-  })
-  // (a pick's place said to leave whose way goes to a smaller place from rest while what it showed fades over it: not
-  // of this way; it holds as big as it was till that is gone, setting out then in the way of what goes then
-  // (pick_leave.pion))
-  let live = if self.pick_waits.is_empty() {
-    live
-  } else {
-    collections::arr_filter(live, fn(w) {
-      !(collections::ordered_map_contains_mapkey(self.pick_waits, w.at) &&
-        w.live() is Some(m) &&
-        m.flex.style.come_v() == 0.0 &&
-        m.flex.style.come_goal() < m.flex.style.come_from())
-    })
+  let mut kept_count = 0
+  for w in live {
+    guard w.live() is Some(m) else { continue }
+    if m.flex.style.come_to() > 0.0 && m.flex.style.come_goal() != m.flex.style.come_goal() { continue }
+    // A shrinking pick waits for its fading contents before setting out.
+    if !self.pick_waits.is_empty() && collections::ordered_map_contains_mapkey(self.pick_waits, w.at) &&
+    m.flex.style.come_v() == 0.0 && m.flex.style.come_goal() < m.flex.style.come_from() { continue }
+    live[kept_count] = w
+    kept_count += 1
   }
+  live.truncate(kept_count)
   match collections::ordered_map_get_mapkey(self.come_groups, col) {
     Some((h, _)) if physical_equal(h, g) => self.come_groups.remove(col)
     _ => ()
@@ -16249,13 +16320,14 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   }
   match collections::ordered_map_get_mapkey(self.list_inner, col) {
     Some((true, inner)) => {
-      let kept = collections::arr_filter(inner, fn(w) {
-        w.live() is Some(m) &&
-        m.coming() &&
-        !(m.flex.style.come_ends() == m.flex.style.come_ends() && m.flex.style.come_ends() <= at)
-      })
-      inner.clear()
-      inner.extend(kept)
+      let mut kept_count = 0
+      for w in inner {
+        if w.live() is Some(m) && m.coming() && !(m.flex.style.come_ends() == m.flex.style.come_ends() && m.flex.style.come_ends() <= at) {
+          inner[kept_count] = w
+          kept_count += 1
+        }
+      }
+      inner.truncate(kept_count)
       for w in inner {
         on_way(w.at)
       }
@@ -19154,7 +19226,8 @@ pub fn Tree::show_in_sight(self : Tree, id : NodeId, within? : () -> Option[(Dou
 /// column (View::scrolls). Whether it moved any.
 fn Tree::holds_now(self : Tree) -> Bool {
   let mut moved = false
-  for col in collections::ordered_map_keys_iter(self.focus_holds).to_array() {
+  if self.focus_holds.is_empty() { return false }
+  for col in self.focus_holds.keys() {
     // (the part brought into sight by it, where in it, whether the focus is still there, the room it last kept it in)
     let (part, within, still, kept) = match collections::ordered_map_get_mapkey(self.focus_holds, col) {
       Some(h) => h
@@ -20328,7 +20401,10 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
     if n.life.extra.kids_removing is Some(_) { n.finish_kids_removal() }
     n.kids_raw
   }
-  let flying = self.flights.length() > 0 && collections::arr_iter(self.flights).any(fn(f) { f.host == at })
+  let mut flying = false
+  for f in self.flights {
+    if f.host == at { flying = true; break }
+  }
   // (one held: in the tree's column, no array of its own)
   let k0 = if at == 0 { -1 } else { self.kid0s[at] }
   if k0 >= 0 {
@@ -23375,19 +23451,15 @@ fn Tree::areas_of(self : Tree, n : Node, x : Double, y : Double, w : Double, h :
       // (read by what the node owns for it: Tree::takes_rects)
       let rs = self.takes_rects(n, w, h, self.logic_said())
 
-      FingerAreas::InWindow(collections::arr_iter(rs)
-        .filter_map(fn(r) {
-          let x0 = x + s * (if r.0 > 0.0 { r.0 } else { 0.0 })
-          let y0 = y + s * (if r.1 > 0.0 { r.1 } else { 0.0 })
-          let x1 = x + s * (if r.2 < w { r.2 } else { w })
-          let y1 = y + s * (if r.3 < h { r.3 } else { h })
-          if x1 > x0 && y1 > y0 {
-            Some((x0, y0, x1, y1))
-          } else {
-            None
-          }
-        })
-        .collect())
+      let areas : Array[(Double, Double, Double, Double)] = []
+      for r in rs {
+        let x0 = x + s * (if r.0 > 0.0 { r.0 } else { 0.0 })
+        let y0 = y + s * (if r.1 > 0.0 { r.1 } else { 0.0 })
+        let x1 = x + s * (if r.2 < w { r.2 } else { w })
+        let y1 = y + s * (if r.3 < h { r.3 } else { h })
+        if x1 > x0 && y1 > y0 { areas.push((x0, y0, x1, y1)) }
+      }
+      FingerAreas::InWindow(areas)
     }
     Some(Takes::AsHosted(_)) => FingerAreas::AsItHosts
     Option::None => if n.hosted() { FingerAreas::AsItHosts } else { FingerAreas::InWindow([(x, y, x + w * s, y + h * s)]) }
@@ -26189,9 +26261,12 @@ fn Tree::sights_now(self : Tree) -> Unit {
   self.sight_owed_at = -1.0
   self.sights_telling = true
   self.event(at, fn() {
-    if !self.sight_tellers.is_empty() { let iter_7 = collections::ordered_map_iter_lazy(self.sight_tellers); while true { match (iter_7.next)() { Some((_, t)) => {
-      t()
-    }, None => break } } }
+    if !self.sight_tellers.is_empty() {
+      for key in self.sight_tellers.keys() {
+        guard self.sight_tellers.get(key) is Some(t) else { continue }
+        t()
+      }
+    }
   })
   self.sights_telling = false
 }

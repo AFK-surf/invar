@@ -104,9 +104,13 @@ struct OldIsland {
 ///|
 /// No old view's box kept (old_boxes, old_box_of), the room by index kept.
 fn old_boxes_clear() -> Unit {
-  { let iter_1 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_1.next)() { Some((id, _)) => {
-    old_box_of.remove(id)
-  }, None => break } } }
+  if !old_boxes.is_empty() {
+    for slot_index in 0..<old_boxes.slot_len() {
+      guard old_boxes.slot_live(slot_index) else { continue }
+      let id = old_boxes.slot_key(slot_index)
+      old_box_of.remove(id)
+    }
+  }
   old_boxes.clear()
 }
 
@@ -1576,7 +1580,9 @@ fn view_shorter_measure(words : String, shorter : Array[String], look : view::Wo
   }
   // (set on one line as they are drawn, its own and the shorter ones alike: view_words_set)
   let words = view_words_set(words, look, false)
-  said_in(words, lay(words, false), collections::arr_map(shorter, fn(a) { view_words_set(a, look, false) }), width, lay).w
+  let alternatives : Array[String] = []
+  for a in shorter { alternatives.push(view_words_set(a, look, false)) }
+  said_in(words, lay(words, false), alternatives, width, lay).w
 }
 
 ///|
@@ -1624,7 +1630,11 @@ fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLo
   let tabular = match tabular { Some(v) => v, None => Option::None }
   view_rich_in(runs, look, set, scale, kept, tabular, rtl, face, words_shaped_in.get())
 }
-
+///|
+fn runs_have_break(runs : Array[text::Run]) -> Bool {
+  for r in runs { if has_nl(r.text) { return true } }
+  false
+}
 ///|
 /// view_rich's paragraph, what it is shaped in (`shaped_in`, words_shaped_in) given: the one way a node's words in
 /// pieces are made a paragraph, for the node (view_rich, read as it is laid out) and for what lays them out ahead of it
@@ -1637,11 +1647,17 @@ fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::Run
   // what blanks follow it perhaps in two of them, as Ctx::rich's; each as weighty and inked as it was; on their lines
   // as written where they keep their breaks, as Ctx::rich's `breaks`)
   // (as given where nothing breaks them: no copy of them made)
-  let runs = if look.wrap || kept || !collections::arr_iter(runs).any(fn(r) { has_nl(r.text) }) {
+  let runs = if look.wrap || kept || !runs_have_break(runs) {
     runs
   } else {
-    match one_line(collections::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => collections::arr_mapi(runs, fn(k, r) { text::Run::{ ..r, text: texts[k] } })
+    let words : Array[String] = []
+    for r in runs { words.push(r.text) }
+    match one_line(words) {
+      Some(texts) => {
+        let flat : Array[text::Run] = []
+        for k, r in runs { flat.push(text::Run::{ ..r, text: texts[k] }) }
+        flat
+      }
       Option::None => runs
     }
   }
@@ -2133,7 +2149,8 @@ fn old_place(tree : view::Tree) -> Unit {
   }
   old_place_seen.v = None
   let was = old_placed.copy()
-  let was_off = collections::arr_map(was, fn(p) { old_placed_off.get(p.0) })
+  let was_off : Array[Option[(Double, Double)]] = []
+  for p in was { was_off.push(old_placed_off.get(p.0)) }
   // (each placed before let go of by its index, the room kept: what was set is what was placed)
   for p in old_placed {
     old_placed_off.remove(p.0)
@@ -2196,7 +2213,13 @@ fn old_drawn(tree : view::Tree) -> Array[(view::Content, Double, Double, Double,
   let found : Array[(view::Content, Double, Double, Double, Double, Double, Double, Int)] = []
   for o in old_islands {
     match tree.drawn_one(o.id) {
-      Some(d) if d.0.hosted && !collections::arr_iter(found).any(fn(f) { f.7 == d.7 }) => found.push(d)
+      Some(d) if d.0.hosted => {
+        let mut seen = false
+        for f in found {
+          if f.7 == d.7 { seen = true; break }
+        }
+        if !seen { found.push(d) }
+      }
       _ => ()
     }
   }
@@ -2295,9 +2318,14 @@ fn view_island_said() -> String {
     }
   }
   // (and whether the one is the frame whole, the rest of the tree showing nothing: built so or in a box of its own)
-  let said = "\{old_whole.v} " +
-  collections::arr_map(old_placed, fn(p) { "\{p.0.at}.\{p.0.gen}:\{p.6.to_string()},\{p.7.to_string()},\{p.3.to_string()},\{p.4.to_string()}" }).join(" ")
-  view_island_seen.v = (old_whole.v, collections::arr_map(old_placed, fn(p) { (p.0, p.6, p.7, p.3, p.4) }), said)
+  let parts : Array[String] = []
+  let places : Array[(view::NodeId, Double, Double, Double, Double)] = []
+  for p in old_placed {
+    parts.push("\{p.0.at}.\{p.0.gen}:\{p.6.to_string()},\{p.7.to_string()},\{p.3.to_string()},\{p.4.to_string()}")
+    places.push((p.0, p.6, p.7, p.3, p.4))
+  }
+  let said = "\{old_whole.v} " + parts.join(" ")
+  view_island_seen.v = (old_whole.v, places, said)
   said
 }
 
@@ -9786,6 +9814,19 @@ fn Ctx::focus_allowed(self : Ctx) -> Int {
 }
 
 ///|
+fn find_focusable(items : Array[Focusable], id : Int) -> Option[Focusable] {
+  for f in items { if f.id == id { return Some(f) } }
+  None
+}
+
+///|
+fn Ctx::focusable_island(self : Ctx, id : Int) -> Option[view::NodeId] {
+  if find_focusable(self.focusables, id) is Some(f) && f.island is Some(i) { return Some(i) }
+  if find_focusable(self.last_focusables, id) is Some(f) { return f.island }
+  None
+}
+
+///|
 /// The old view (its node of the window's tree) what Ctx's focus names `id` is in, an old view's stop's (a field's, a
 /// key catcher's, a widget's that takes the focus), whether that old view was built in the last frames or not (laid
 /// out nowhere, put by: the one it was last built in, Ctx's focus_island); none for a node of the tree's own, what
@@ -9799,14 +9840,7 @@ fn Ctx::old_focus_island(self : Ctx, id : Int) -> Option[view::NodeId] {
     Option::Some(payload_3) if (match payload_3.island { Option::Some(i) => true, _ => false }) => match payload_3.island { Option::Some(i) => return Some(i), _ => panic("unreachable") }
     _ => ()
   }
-  match collections::arr_iter(self.focusables).find_first(fn(f) { f.id == id }) {
-    Some(payload_4) if (match payload_4.island { Some(i) => true, _ => false }) => match payload_4.island { Some(i) => return Some(i), _ => panic("unreachable") }
-    _ => ()
-  }
-  match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == id }) {
-    Some(payload_5) if (match payload_5.island { Some(i) => true, _ => false }) => match payload_5.island { Some(i) => return Some(i), _ => panic("unreachable") }
-    _ => ()
-  }
+  if self.focusable_island(id) is Some(i) { return Some(i) }
   match self.island_of_id(id) {
     Some(i) => Some(i)
     Option::None => self.focus_island.get(id)
@@ -10002,14 +10036,19 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
   }
   let extras : Array[(Int, Double, Double)] = []
   if scrolls {
-    { let iter_2 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (iter_2.next)() { Some((slot, entry)) => {
-      let (ex0, ey0, evs) = entry
-      let (fx, fy) = match collections::arr_last(evs) {
-        Some((_, ex, ey)) => (ex, ey)
-        Option::None => (ex0, ey0)
+    if !view_down_extra.is_empty() {
+      for slot_index in 0..<view_down_extra.slot_len() {
+        guard view_down_extra.slot_live(slot_index) else { continue }
+        let slot = view_down_extra.slot_key(slot_index)
+        let entry = view_down_extra.slot_val(slot_index)
+        let (ex0, ey0, evs) = entry
+        let (fx, fy) = match collections::arr_last(evs) {
+          Some((_, ex, ey)) => (ex, ey)
+          Option::None => (ex0, ey0)
+        }
+        extras.push((slot, fx, fy))
       }
-      extras.push((slot, fx, fy))
-    }, None => break } } }
+    }
   }
   view_down2.v = None
   view_down_extra.clear()
@@ -10073,14 +10112,19 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
   guard tree.claimer_of(chain, x - x2, y - y2) is Some(id) else { return false }
   let slot0_down = view_down_slot0.v
   let extras : Array[(Int, Double, Double)] = []
-  { let iter_3 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (iter_3.next)() { Some((slot, entry)) => {
-    let (ex0, ey0, evs) = entry
-    let (fx, fy) = match collections::arr_last(evs) {
-      Some((_, ex, ey)) => (ex, ey)
-      Option::None => (ex0, ey0)
+  if !view_down_extra.is_empty() {
+    for slot_index in 0..<view_down_extra.slot_len() {
+      guard view_down_extra.slot_live(slot_index) else { continue }
+      let slot = view_down_extra.slot_key(slot_index)
+      let entry = view_down_extra.slot_val(slot_index)
+      let (ex0, ey0, evs) = entry
+      let (fx, fy) = match collections::arr_last(evs) {
+        Some((_, ex, ey)) => (ex, ey)
+        Option::None => (ex0, ey0)
+      }
+      extras.push((slot, fx, fy))
     }
-    extras.push((slot, fx, fy))
-  }, None => break } } }
+  }
   view_down.v = None
   view_down_slot0.v = false
   view_down2.v = None
@@ -10139,17 +10183,22 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
     Option::None => None
   }
   let other_extras : Array[(Int, Double, Double)] = []
-  { let iter_4 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (iter_4.next)() { Some((s, entry)) => {
-    if s == slot {
-      continue
+  if !view_down_extra.is_empty() {
+    for slot_index in 0..<view_down_extra.slot_len() {
+      guard view_down_extra.slot_live(slot_index) else { continue }
+      let s = view_down_extra.slot_key(slot_index)
+      let entry = view_down_extra.slot_val(slot_index)
+      if s == slot {
+        continue
+      }
+      let (ex0, ey0, evs) = entry
+      let (fx, fy) = match collections::arr_last(evs) {
+        Some((_, ex, ey)) => (ex, ey)
+        Option::None => (ex0, ey0)
+      }
+      other_extras.push((s, fx, fy))
     }
-    let (ex0, ey0, evs) = entry
-    let (fx, fy) = match collections::arr_last(evs) {
-      Some((_, ex, ey)) => (ex, ey)
-      Option::None => (ex0, ey0)
-    }
-    other_extras.push((s, fx, fy))
-  }, None => break } } }
+  }
   view_down.v = None
   view_down_slot0.v = false
   view_down2.v = None
@@ -10498,7 +10547,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     }
     match view_down.v {
       Some((x0, y0, chain, events)) if open => {
-        let scrolls = collections::arr_filter(chain, fn(e) { tree.claims_scroll(e.0) })
+        let scrolls : Array[(view::NodeId, Int)] = []
+        for e in chain { if tree.claims_scroll(e.0) { scrolls.push(e) } }
         if scrolls.length() > 0 {
           view_down.v = Some((x0, y0, scrolls, events))
           view_down2.v = Some((x, y, [(at, x, y)]))
@@ -11194,9 +11244,10 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
           old_presses_gone(o.id)
           // (what is made once of it among the old frame's let go; what it made, followed and kept went with its
           // scope, as its node did)
-          let keys = collections::ordered_map_iter_lazy(made_roots).filter(fn(e) { physical_equal(e.1, o.made) }).map(fn(e) { e.0 }).collect()
-          for k in keys {
-            made_roots.remove(k)
+          if !made_roots.is_empty() {
+            for k in made_roots.keys() {
+              if made_roots.get(k) is Some(m) && physical_equal(m, o.made) { made_roots.remove(k) }
+            }
           }
           o.made.let_go()
           if o.part >= 0 {
@@ -11289,9 +11340,14 @@ fn old_under_top_row(c : Ctx, x : Double, y : Double) -> collections::OrderedMap
   guard target is .TopRow(_) else { return c.passes }
   guard !old_hits.is_empty() else { return c.passes }
   let passes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  { let iter_5 = collections::ordered_map_iter_lazy(c.passes); while true { match (iter_5.next)() { Some((id, on)) => {
-    passes.set(id, on)
-  }, None => break } } }
+  if !c.passes.is_empty() {
+    for slot_index in 0..<c.passes.slot_len() {
+      guard c.passes.slot_live(slot_index) else { continue }
+      let id = c.passes.slot_key(slot_index)
+      let on = c.passes.slot_val(slot_index)
+      passes.set(id, on)
+    }
+  }
   for h in old_hits {
     for k in h.from..<h.to {
       passes.set(c.hit_ids[k], true)
@@ -11743,9 +11799,13 @@ pub fn old_views_look(c : Ctx, look : Look) -> Bool {
   if old_whole.v || old_boxes.is_empty() {
     return false
   }
-  { let iter_6 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_6.next)() { Some((_, i)) => {
-    c.look(i, look)
-  }, None => break } } }
+  if !old_boxes.is_empty() {
+    for slot_index in 0..<old_boxes.slot_len() {
+      guard old_boxes.slot_live(slot_index) else { continue }
+      let i = old_boxes.slot_val(slot_index)
+      c.look(i, look)
+    }
+  }
   true
 }
 
@@ -11965,43 +12025,48 @@ fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
   }
   let count = self.count
   let moved_back : Array[(Int, Double, Double, Double, Double, Double, Option[FixedArray[Double]], Double, Double, Double, Double)] = []
-  { let iter_7 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_7.next)() { Some((id, b)) => {
-    if b >= count {
-      continue
-    }
-    guard tree.drawn_of(id) is Some(d) else { continue }
-    let s = tree.drawn_scale(id)
-    let (px, py) = (self.nodes[b].x, self.nodes[b].y)
-    if s == 1.0 && px == d.x && py == d.y && d.alpha == 1.0 {
-      continue
-    }
-    let stack = [b]
-    while stack.pop() is Some(j) {
-      let o = self.nodes[j]
-      moved_back.push((j, o.x, o.y, o.fw, o.fh, o.radius, o.radii, o.tx, o.ty, o.border_w, o.opacity))
-      // (as opaque as it is drawn: what the tree drawing it fades, faded with it, nothing of it shown where that is
-      // drawn as nothing)
-      o.opacity = o.opacity * d.alpha
-      o.x = d.x + (o.x - px) * s
-      o.y = d.y + (o.y - py) * s
-      o.fw = o.fw * s
-      o.fh = o.fh * s
-      o.radius = o.radius * s
-      o.radii = collections::opt_map(o.radii, fn(r) { collections::fixed_array_makei(r.length(), fn(k) { r[k] * s }) })
-      o.tx = o.tx * s
-      o.ty = o.ty * s
-      o.border_w = o.border_w * s
-      // (drawn so big: what the corner rule asks of it as said, corners.pion's corner_scale_at)
-      if s != 1.0 {
-        corner_scale_at.set(j, s)
+  if !old_boxes.is_empty() {
+    for slot_index in 0..<old_boxes.slot_len() {
+      guard old_boxes.slot_live(slot_index) else { continue }
+      let id = old_boxes.slot_key(slot_index)
+      let b = old_boxes.slot_val(slot_index)
+      if b >= count {
+        continue
       }
-      let mut ch = o.first
-      while ch >= 0 && ch < count {
-        stack.push(ch)
-        ch = self.nodes[ch].next
+      guard tree.drawn_of(id) is Some(d) else { continue }
+      let s = tree.drawn_scale(id)
+      let (px, py) = (self.nodes[b].x, self.nodes[b].y)
+      if s == 1.0 && px == d.x && py == d.y && d.alpha == 1.0 {
+        continue
+      }
+      let stack = [b]
+      while stack.pop() is Some(j) {
+        let o = self.nodes[j]
+        moved_back.push((j, o.x, o.y, o.fw, o.fh, o.radius, o.radii, o.tx, o.ty, o.border_w, o.opacity))
+        // (as opaque as it is drawn: what the tree drawing it fades, faded with it, nothing of it shown where that is
+        // drawn as nothing)
+        o.opacity = o.opacity * d.alpha
+        o.x = d.x + (o.x - px) * s
+        o.y = d.y + (o.y - py) * s
+        o.fw = o.fw * s
+        o.fh = o.fh * s
+        o.radius = o.radius * s
+        o.radii = collections::opt_map(o.radii, fn(r) { collections::fixed_array_makei(r.length(), fn(k) { r[k] * s }) })
+        o.tx = o.tx * s
+        o.ty = o.ty * s
+        o.border_w = o.border_w * s
+        // (drawn so big: what the corner rule asks of it as said, corners.pion's corner_scale_at)
+        if s != 1.0 {
+          corner_scale_at.set(j, s)
+        }
+        let mut ch = o.first
+        while ch >= 0 && ch < count {
+          stack.push(ch)
+          ch = self.nodes[ch].next
+        }
       }
     }
-  }, None => break } } }
+  }
   let out = f()
   for m in moved_back {
     let o = self.nodes[m.0]
@@ -12019,7 +12084,11 @@ fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
   }
   out
 }
-
+///|
+fn Ctx::bar_for_thumb(self : Ctx, thumb : Int) -> Option[BarAt] {
+  for b in self.bars { if b.thumb == thumb { return Some(b) } }
+  None
+}
 ///|
 /// Whether the bar of `id` the last frame drew takes the pointer as the tree has things now: one of an old view's, as its
 /// targets are (where it is drawn as nothing, or takes no presses, none); any other, yes.
@@ -12028,10 +12097,10 @@ fn old_bar_takes(c : Ctx, id : Int) -> Bool {
   while k >= 0 && c.bars[k].id != id {
     k = k - 1
   }
-  match collections::arr_iter(old_hits).find_first(fn(h) { k >= h.bars_from && k < h.bars_to }) {
-    Some(h) => old_hits_moved(c, h, view_app.v).2
-    None => true
+  for h in old_hits {
+    if k >= h.bars_from && k < h.bars_to { return old_hits_moved(c, h, view_app.v).2 }
   }
+  true
 }
 
 ///|
@@ -12256,16 +12325,13 @@ fn old_input_brought() -> Unit {
 /// for a list's bar (drawn over all of it as the frame ends), the one its list is in; none for what the old frame put
 /// over all of it at its root (its overlays).
 fn old_hit_owner(k : Int) -> Option[view::NodeId] {
-  match collections::arr_iter(old_hits).find_first(fn(h) { k >= h.from && k < h.to }) {
-    Some(h) => Some(h.id)
-    None => {
-      let c = g()
-      let id = c.hit_ids[k]
-      match collections::arr_iter(c.bars).find_first(fn(b) { b.thumb == id }) {
-        Some(b) => c.island_of_id(b.id)
-        None => Option::None
-      }
-    }
+  for h in old_hits {
+    if k >= h.from && k < h.to { return Some(h.id) }
+  }
+  let c = g()
+  match c.bar_for_thumb(c.hit_ids[k]) {
+    Some(b) => c.island_of_id(b.id)
+    None => None
   }
 }
 
@@ -13489,7 +13555,8 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
 fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
   let (old, nodes_of) = self.semantics_old()
   // (each old widget's old view: its box's node, -1 the whole window, -2 what is over all of it at its root)
-  let owner = collections::arr_map(nodes_of, fn(i) { self.said_owner(i) })
+  let owner : Array[Int] = []
+  for i in nodes_of { owner.push(self.said_owner(i)) }
   let out : Array[SemNode] = []
   let moved = Array::make(old.length(), -1)
   let said = tree.said_order()
@@ -13512,24 +13579,24 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
     moved[k] = out.length() - 1
   }
   // (those let go read out no more: their ids nobody's)
-  let gone = collections::arr_filter(tree_said_of.keys(), fn(id) { !tree.lives(id) })
-  for id in gone {
-    match tree_said_of.get(id) {
-      Option::Some(k) => tree_said_ids.remove(k)
-      Option::None => ()
+  if !tree_said_of.is_empty() {
+    for id in tree_said_of.keys() {
+      if tree.lives(id) { continue }
+      if tree_said_of.get(id) is Some(k) { tree_said_ids.remove(k) }
+      tree_said_of.remove(id)
     }
-    tree_said_of.remove(id)
   }
   // (what the old frame put over all of it at its root: as it is drawn, after the tree, each at its place in the window's
   // stack of layers among what of the tree is in it (Ctx::old_layer_stack, View::stacked); hidden under a modal layer of
   // the tree's over it, as the tree is under the old frame's modal one over it: Tree::modal_stack, Ctx::old_modal_stack)
-  let layer_of = collections::arr_map(nodes_of, fn(i) {
+  let layer_of : Array[Int] = []
+  for i in nodes_of {
     let mut r = i
     while r >= 0 && r < self.count && self.nodes[r].parent > 0 {
       r = self.nodes[r].parent
     }
-    if r >= 0 && r < self.count && self.nodes[r].parent == 0 { self.old_layer_stack(0, r) } else { -1 }
-  })
+    layer_of.push(if r >= 0 && r < self.count && self.nodes[r].parent == 0 { self.old_layer_stack(0, r) } else { -1 })
+  }
   let tree_modal = tree.modal_stack()
   let put = Array::make(old.length(), false)
   let put_layers_under = fn(stack : Int) {
@@ -13577,15 +13644,19 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
         }
         // (what can be done to it, of what it said or would: Activate where a press does something, Focus where it can take the focus)
         let actions : Array[view::Action] = []
+        let mut has_activate = false
+        let mut has_focus = false
         if !sn.disabled {
           for a in s.actions {
             actions.push(a)
+            if a is view::Action::Activate { has_activate = true }
+            if a is view::Action::Focus { has_focus = true }
           }
-          if tree.presses_do(sn.id) && !collections::arr_iter(actions).any(fn(a) { a is .Activate }) {
+          if tree.presses_do(sn.id) && !has_activate {
             actions.push(.Activate)
           }
         }
-        if tree.can_focus(sn.id) && !collections::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
+        if tree.can_focus(sn.id) && !has_focus {
           actions.push(view::Action::Focus)
         }
         let is_hidden = !sn.allowed || sn.hidden || stack <= old_modal
@@ -13633,11 +13704,16 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
 fn Ctx::said_owner(self : Ctx, i : Int) -> Int {
   let mut j = i
   while j >= 0 {
-    { let iter_8 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_8.next)() { Some((id, b)) => {
-      if b == j {
-        return id.at
+    if !old_boxes.is_empty() {
+      for slot_index in 0..<old_boxes.slot_len() {
+        guard old_boxes.slot_live(slot_index) else { continue }
+        let id = old_boxes.slot_key(slot_index)
+        let b = old_boxes.slot_val(slot_index)
+        if b == j {
+          return id.at
+        }
       }
-    }, None => break } } }
+    }
     let n = self.nodes[j]
     if n.parent < 0 && j != 0 {
       return -2
@@ -13661,8 +13737,12 @@ fn old_said_allowed(c : Ctx, id : Int) -> Bool {
     Option::None => return true
   }
   // (what said it of its node, else the node it is: a box taking presses read out by its id)
-  let node = match collections::arr_iter(c.sems).find_first(fn(s) { s.id == id }) {
-    Some(s) => s.node
+  let mut semantic : Option[Int] = None
+  for s in c.sems {
+    if s.id == id { semantic = Some(s.node); break }
+  }
+  let node = match semantic {
+    Some(i) => i
     None => {
       let mut found = -1
       for i in 0..<c.count {
@@ -13687,7 +13767,17 @@ fn old_said_allowed(c : Ctx, id : Int) -> Bool {
       return at >= tree.modal_stack() && at >= c.old_modal_stack()
     }
     -1 => tree.hosting()
-    at => collections::ordered_map_keys_iter(old_boxes).find_first(fn(k) { k.at == at })
+    at => {
+      let mut host : Option[view::NodeId] = None
+      if !old_boxes.is_empty() {
+        for i in 0..<old_boxes.slot_len() {
+          guard old_boxes.slot_live(i) else { continue }
+          let k = old_boxes.slot_key(i)
+          if k.at == at { host = Some(k); break }
+        }
+      }
+      host
+    }
   }
   match host {
     Some(h) => tree.acts_on(h)
@@ -14180,20 +14270,23 @@ fn Ctx::ime_held_by_sheet(self : Ctx, focus : Int) -> Bool {
   }
   match view_app.v {
     Some(tree) =>
-    { { let iter_9 = collections::ordered_map_iter_lazy(leaving_ime_nodes); while true { match (iter_9.next)() { Some((id, entry)) => {
-      let (v, active) = entry
-      if v.alive() && signals::untracked(fn() { v.leaving() && active() }) {
-        let v_stack = signals::untracked(fn() { tree.stack_of(id) })
-        let over = match (f_layer, f_node) {
-          (fl, _) if fl != 0 => v_stack > self.last_stacks.get(fl).unwrap_or(-1)
-          (_, Some(nid)) => !tree.holds(id, nid) && v_stack >= signals::untracked(fn() { tree.stack_of(nid) })
-          _ => true
-        }
-        if over {
-          return true
+    if !leaving_ime_nodes.is_empty() {
+      for id in leaving_ime_nodes.keys() {
+        guard leaving_ime_nodes.get(id) is Some(entry) else { continue }
+        let (v, active) = entry
+        if v.alive() && signals::untracked(fn() { v.leaving() && active() }) {
+          let v_stack = signals::untracked(fn() { tree.stack_of(id) })
+          let over = match (f_layer, f_node) {
+            (fl, _) if fl != 0 => v_stack > self.last_stacks.get(fl).unwrap_or(-1)
+            (_, Some(nid)) => !tree.holds(id, nid) && v_stack >= signals::untracked(fn() { tree.stack_of(nid) })
+            _ => true
+          }
+          if over {
+            return true
+          }
         }
       }
-    }, None => break } } } }
+    }
     Option::None => ()
   }
   false
@@ -14229,24 +14322,27 @@ fn Ctx::id_old_layer(self : Ctx, id : Int) -> Int {
 ///|
 /// Whether old-frame layer `id` is still open and holds a focus target to return to when it closes.
 fn Ctx::old_return_active(self : Ctx, id : Int) -> Bool {
-  self.layer_gen.contains(id) &&
-  !self.layer_retired_now(id) &&
-  !self.layers_gone.contains(id) &&
-  !collections::arr_iter(self.layers).any(fn(x) { x.id == id && x.inert }) &&
+  if !self.layer_gen.contains(id) || self.layer_retired_now(id) || self.layers_gone.contains(id) { return false }
+  for x in self.layers { if x.id == id && x.inert { return false } }
   self.layer_return.get(id).unwrap_or(0) != 0
 }
 
 ///|
 /// Topmost open old-frame layer that would return focus when closed while `self.focus == 0` (`Ctx::layers_focus`).
 fn Ctx::top_old_return_layer(self : Ctx) -> Int {
-  match collections::arr_last(collections::arr_filter(self.layers, fn(l) { !l.inert && !collections::arr_iter(self.last_layers).any(fn(x) { x.id == l.id }) && self.old_return_active(l.id) })) {
-    Option::Some(l) => l.id
-    Option::None =>
-    match collections::arr_last(collections::arr_filter(self.last_layers, fn(l) { !l.inert && self.old_return_active(l.id) })) {
-      Option::Some(l) => l.id
-      Option::None => 0
-    }
+  let mut k = self.layers.length()
+  while k > 0 {
+    k -= 1
+    let l = self.layers[k]
+    if !l.inert && self.last_layer(l.id) is None && self.old_return_active(l.id) { return l.id }
   }
+  k = self.last_layers.length()
+  while k > 0 {
+    k -= 1
+    let l = self.last_layers[k]
+    if !l.inert && self.old_return_active(l.id) { return l.id }
+  }
+  0
 }
 
 ///|
@@ -14282,9 +14378,13 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
           next = Some(back)
           break
         }
-        at = match collections::arr_iter(self.layers).find_first(fn(x) { x.id == at }) {
-          Some(x) => x.parent
-          None => collections::opt_map_or(self.last_layer(at), 0, fn(x) { x.parent })
+        let mut parent : Option[Int] = None
+        for x in self.layers {
+          if x.id == at { parent = Some(x.parent); break }
+        }
+        at = match parent {
+          Some(p) => p
+          None => match self.last_layer(at) { Some(x) => x.parent, None => 0 }
         }
       }
     }
@@ -14328,15 +14428,7 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
               Option::None =>
               match editor_node_of(self, cur) {
                 Some(nd) => Some(nd)
-                Option::None =>
-                match collections::arr_iter(self.focusables).find_first(fn(f) { f.id == cur }) {
-                  Some(payload_7) if (match payload_7.island { Some(isl) => true, _ => false }) => match payload_7.island { Some(isl) => Some(isl), _ => panic("unreachable") }
-                  _ =>
-                  match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == cur }) {
-                    Some(payload_8) if (match payload_8.island { Some(isl) => true, _ => false }) => match payload_8.island { Some(isl) => Some(isl), _ => panic("unreachable") }
-                    _ => None
-                  }
-                }
+                Option::None => self.focusable_island(cur)
               }
             }
             match node {
@@ -14387,7 +14479,7 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
 fn layer_opener_back(t : view::Tree, opener : Option[view::Opener]) -> Option[(Int, Option[view::NodeId])] {
   let k = match opener {
     Some(view::Opener::ByNode(n)) if t.focus_back_takes(n) => tree_said_id(n)
-    Some(view::Opener::ByOld(k)) if collections::arr_iter(g().last_focusables).any(fn(f) { f.id == k }) => k
+    Some(view::Opener::ByOld(k)) if find_focusable(g().last_focusables, k) is Some(_) => k
     _ => return Option::None
   }
   Some((k, layer_focus_holding(t, k)))
@@ -14424,7 +14516,8 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     }
     Option::None => ()
   }
-  let going = collections::arr_filter(layer_focus_open, fn(l) { gone.contains(l.layer) })
+  let going : Array[LayerFocus] = []
+  for l in layer_focus_open { if gone.contains(l.layer) { going.push(l) } }
   // (what opened each, where it still takes the focus: given it back in the place of what had it as it opened, and
   // what it is in given back through as what that had is: View::opened_by)
   for l in going {
@@ -14493,9 +14586,14 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     _ => false
   }
   let back = if waits { None } else { collections::opt_filter(back, fn(b) { back_takes_input(t, b) }) }
-  let left = collections::arr_filter(layer_focus_open, fn(l) { !gone.contains(l.layer) })
-  layer_focus_open.clear()
-  layer_focus_open.extend(left)
+  let mut kept_count = 0
+  for l in layer_focus_open {
+    if !gone.contains(l.layer) {
+      layer_focus_open[kept_count] = l
+      kept_count += 1
+    }
+  }
+  layer_focus_open.truncate(kept_count)
   match back {
     Some(b) =>
     if b != 0 {
@@ -14801,7 +14899,7 @@ fn view_retarget(tree : view::Tree, picked : view::Target, found : Array[view::T
   }
   guard island is Some(island) && found.contains(view::Target::Hosted(island)) else { return picked }
   match old_taker_at(tree, island, x, y) {
-    Some(token) if token % 2 == 0 && collections::arr_iter(g().bars).any(fn(b) { b.thumb == token / 2 }) => .Hosted(island)
+    Some(token) if token % 2 == 0 && g().bar_for_thumb(token / 2) is Some(_) => .Hosted(island)
     _ => picked
   }
 }
@@ -14826,10 +14924,17 @@ fn yields_published(c : Ctx) -> Unit {
   if thumbs_yielded.is_empty() && yields_seen.v.is_empty() {
     return
   }
-  let islands = collections::arr_filter_map(thumbs_yielded.values(), fn(e) { e.1 })
+  let islands : Array[view::NodeId] = []
+  if !thumbs_yielded.is_empty() {
+    for i in 0..<thumbs_yielded.slot_len() {
+      guard thumbs_yielded.slot_live(i) else { continue }
+      let entry = thumbs_yielded.slot_val(i)
+      if entry.1 is Some(id) { islands.push(id) }
+    }
+  }
   let now = []
   for k, id in c.hit_ids {
-    guard collections::arr_iter(c.bars).any(fn(b) { b.thumb == id }) else { continue }
+    guard c.bar_for_thumb(id) is Some(_) else { continue }
     match old_hit_owner(k) {
       Some(o) if islands.contains(o) => {
         let r = k * 4
@@ -14956,10 +15061,10 @@ fn Ctx::old_layer_stack(self : Ctx, root : Int, ch : Int) -> Int {
 /// Where the old frame's layer hit target `k` is in is in the window's stack of layers (layer_hits): -1 where it is in
 /// none of them (an old view's own).
 fn old_hit_stack(k : Int) -> Int {
-  match collections::arr_iter(layer_hits).find_first(fn(h) { k >= h.0 && k < h.1 }) {
-    Some(h) => h.2
-    None => -1
+  for h in layer_hits {
+    if k >= h.0 && k < h.1 { return h.2 }
   }
+  -1
 }
 
 ///|
@@ -15145,10 +15250,7 @@ fn tree_layer_focused(c : Ctx, t : view::Tree, layer : view::NodeId) -> Bool {
   match focus_node_of(c.focus) {
     Some(n) => n == layer || t.holds(layer, n)
     Option::None =>
-    match collections::arr_iter(c.focusables).find_first(fn(f) { f.id == c.focus }) {
-      Some(payload_10) if (match payload_10.island { Some(isl) => true, _ => false }) => match payload_10.island { Some(isl) => t.holds(layer, isl), _ => panic("unreachable") }
-      _ => false
-    }
+    if find_focusable(c.focusables, c.focus) is Some(f) && f.island is Some(isl) { t.holds(layer, isl) } else { false }
   }
 }
 
