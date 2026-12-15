@@ -124,9 +124,9 @@ fn Ctx::rich_targets(self : Ctx, n : Node) -> Unit {
     }
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
-      let top = oy + lay.line_y[l]
+      let top = oy + lay.lines[l].y
       let (sx0, sx1) = lay.span_x(c0, c1)
-      self.rich_link_target(id, ox + sx0, top, ox + sx1, top + lay.line_h[l], cx0, cy0, cx1, cy1)
+      self.rich_link_target(id, ox + sx0, top, ox + sx1, top + lay.lines[l].h, cx0, cy0, cx1, cy1)
     }
   }
 }

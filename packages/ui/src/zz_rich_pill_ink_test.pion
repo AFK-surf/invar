@@ -178,7 +178,7 @@ test "rich_ink_mids: by ink_middle where no glyph is drawn (spaces alone, a host
     let m = rpi_mids(r, lay)
     rpi_check(rpi_near(m[0], ink_middle(s, 15.0), 1.0e-9) && rpi_near(m[1], ink_middle("99", 12.0), 1.0e-9), "\{s} by ink_middle: \{m[0]}, \{m[1]}")
     // (raised as before: by the two rules' difference)
-    let rises = rich_pill_rises(r, lay.run_size, m)
+    let rises = rich_pill_rises(r, lay.prep.runs, m)
     rpi_check(rpi_near(rises[1], ink_middle(s, 15.0) - ink_middle("99", 12.0), 1.0e-9), "\{s}'s status raised by the rules: \{rises[1]}")
   }
   rpi_done(t)
@@ -196,8 +196,8 @@ test "rich_ink_mids: runs of one face weighed together, an @ and a name in two r
     let m = rpi_mids(two, two_lay)
     rpi_check(rpi_near(m[0], one_mid, 1.0e-9) && rpi_near(m[1], one_mid, 1.0e-9), "\{at}+\{name}: \{m[0]}, \{m[1]}, as one run's \{one_mid}")
     // (none raised off the other: one baseline)
-    rpi_check(rich_pill_rises(two, two_lay.run_size, m).is_empty(), "\{at}+\{name}: none raised")
-    rpi_check(rpi_near(two.pill_mid(two_lay.run_size, 0, 1, m), one.pill_mid(one_lay.run_size, 0, 0, one_mid_arr(one_mid)), 1.0e-9), "\{at}+\{name}: the capsule's middle")
+    rpi_check(rich_pill_rises(two, two_lay.prep.runs, m).is_empty(), "\{at}+\{name}: none raised")
+    rpi_check(rpi_near(two.pill_mid(two_lay.prep.runs, 0, 1, m), one.pill_mid(one_lay.prep.runs, 0, 0, one_mid_arr(one_mid)), 1.0e-9), "\{at}+\{name}: the capsule's middle")
   }
   rpi_done(t)
 }
@@ -215,9 +215,9 @@ test "rich_ink_mids: a smaller status in its capsule raised so its ink's middle 
     let m = rpi_mids(r, lay)
     rpi_check(rpi_near(m[0], rpi_mid(rpi_cps(title), 3.0), 1.0e-9), "\{title}: \{m[0]}")
     rpi_check(rpi_near(m[1], rpi_mid(rpi_cps(status), 3.0), 1.0e-9), "\{status}: \{m[1]}")
-    let mid = r.pill_mid(lay.run_size, 0, 1, m)
+    let mid = r.pill_mid(lay.prep.runs, 0, 1, m)
     rpi_check(rpi_near(mid, m[0], 1.0e-9), "\{title}+\{status} centred on its title: \{mid}")
-    let rises = rich_pill_rises(r, lay.run_size, m)
+    let rises = rich_pill_rises(r, lay.prep.runs, m)
     let want = m[0] - m[1]
     rpi_check(if want == 0.0 { rises.is_empty() } else { rpi_near(rises[1], want, 1.0e-9) && rises[0] == 0.0 }, "\{status} raised by \{want}")
   }
@@ -453,9 +453,9 @@ test "rich_ink_mids: no zoom to draw glyphs at (words_zoom 0): by ink_middle, no
   words_zoom.v = zoom_was
   rpi_check(physical_equal(m, no_ink_mids), "none: by ink_middle")
   rpi_check(asked == 0, "no glyph asked: \{asked}")
-  let mid = r.pill_mid(lay.run_size, 0, 1, m)
+  let mid = r.pill_mid(lay.prep.runs, 0, 1, m)
   rpi_check(mid == mid && rpi_near(mid, ink_middle("@gpy", 15.0), 1.0e-9), "the capsule's middle by ink_middle: \{mid}")
-  let rises = rich_pill_rises(r, lay.run_size, m)
+  let rises = rich_pill_rises(r, lay.prep.runs, m)
   rpi_check(rises.length() == 2 && rises[1] == rises[1], "rises a number: \{rises.length()}")
   rpi_done(t)
 }

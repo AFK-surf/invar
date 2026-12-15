@@ -43,8 +43,8 @@ test "glyph zoom reuses atlas entries while mixed text wraps and hit-tests at ac
     t.frame()
     let target = tree_sels()[0]
     debug_assert((target.sc - scale).abs() < 1.0e-10, "the hit target uses actual scale")
-    debug_assert(target.lay.line_w.length() >= 3, "mixed text must actually wrap")
-    debug_assert(target.lay.line_w == base.lay.line_w && target.lay.line_y == base.lay.line_y && target.lay.line_base == base.lay.line_base, "line widths and baselines stay in world coordinates")
+    debug_assert(target.lay.lines.length() >= 3, "mixed text must actually wrap")
+    debug_assert(collections::arr_map(target.lay.lines, fn(l) { l.w }) == collections::arr_map(base.lay.lines, fn(l) { l.w }) && collections::arr_map(target.lay.lines, fn(l) { l.y }) == collections::arr_map(base.lay.lines, fn(l) { l.y }) && collections::arr_map(target.lay.lines, fn(l) { l.base }) == collections::arr_map(base.lay.lines, fn(l) { l.base }), "line widths and baselines stay in world coordinates")
     for offset in [0, 9, 21, 50] {
       debug_assert(target.lay.caret(offset) == base.lay.caret(offset), "caret geometry stays in world coordinates")
     }

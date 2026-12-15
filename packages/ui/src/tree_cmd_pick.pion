@@ -409,13 +409,13 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
     Some(sp) if sp.a < sp.b && off >= sp.a && off <= sp.b => {
       let full = match signals::untracked(picked_now) {
         Some(p) if p.of.length() == 1 && p.strays == 0 && p.of[0] == of => p.text
-        _ => utf16::exact_view(lay.text, start=sp.a, end=sp.b)
+        _ => utf16::exact_view(lay.prep.text, start=sp.a, end=sp.b)
       }
       (sp.a, sp.b, full)
     }
     _ => {
-      let (sa, sb) = cmd_pick_sentence(lay.text, off)
-      let slice = if sa < sb { utf16::exact_view(lay.text, start=sa, end=sb) } else { "" }
+      let (sa, sb) = cmd_pick_sentence(lay.prep.text, off)
+      let slice = if sa < sb { utf16::exact_view(lay.prep.text, start=sa, end=sb) } else { "" }
       (sa, sb, slice)
     }
   }
@@ -427,7 +427,7 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
     to: b,
     of: of,
     text: quote_text,
-    full_text: lay.text,
+    full_text: lay.prep.text,
     accent: signals::untracked(scope_.accent),
   })
 }
@@ -577,7 +577,7 @@ fn paint_cmd_hover(ctx : Ctx, c : view::Content, lay : RichLayout, center_in : D
   let oy = oy.unwrap_or(0.0)
   let mut hovered_span : Option[(Int, Int)] = Option::None
   match cmd_hover.v {
-    Some(h) if h.node == c.id && h.from < h.to && lay.text == h.full_text => {
+    Some(h) if h.node == c.id && h.from < h.to && lay.prep.text == h.full_text => {
       hovered_span = Some((h.from, h.to))
       let raw = lay.rects(h.from, h.to)
       let lines : Array[(Double, Double, Double, Double)] = []

@@ -229,7 +229,7 @@ pub fn runs_piece(v : view::View, from : Int, to : Int) -> (Double, Double) -> O
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(v.tree, v.id(), w, h)
     let (_, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now(), rtl=v.words_rtl_now(), face=v.words_face_said())
-    guard to <= utf16::len(lay.text) else { return None }
+    guard to <= utf16::len(lay.prep.text) else { return None }
     let center = words_align_in(v.words_centered_now(), v.words_rtl_now(), tw)
     let oy = ty + words_mid(th, lay.h, tmid)
     let mut box : Option[(Double, Double, Double, Double)] = Option::None

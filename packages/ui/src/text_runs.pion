@@ -129,15 +129,20 @@ fn keep_rich_runs(lay : RichLayout, ox : Double, oy : Double, cy0 : Double, cy1 
 /// The lines of the rich words `lay` drawn at (`ox`, `oy`), those inside the clip [cy0, cy1], put in `out`
 /// (keep_rich_runs, tree_text_runs).
 fn rich_runs_into(out : Array[TextRun], lay : RichLayout, ox : Double, oy : Double, cy0 : Double, cy1 : Double) -> Unit {
-  for l in 0..<lay.line_start.length() {
-    let top = oy + lay.line_y[l]
-    if top > cy1 || top + lay.line_h[l] < cy0 {
+  let prep = lay.prep
+  let cu = prep.cu
+  let starts = prep.starts
+  let lines = lay.lines
+  for l in 0..<lines.length() {
+    let line = lines[l]
+    let top = oy + line.y
+    if top > cy1 || top + line.h < cy0 {
       continue
     }
     let mut first = -1
     let mut last = -1
-    for c in lay.line_start[l]..<lay.line_end[l] {
-      if c < lay.cu.length() && !run_space(lay.cu[c]) {
+    for c in line.start..<line.end {
+      if c < cu.length() && !run_space(cu[c]) {
         if first < 0 {
           first = c
         }
@@ -147,16 +152,16 @@ fn rich_runs_into(out : Array[TextRun], lay : RichLayout, ox : Double, oy : Doub
     if first < 0 {
       continue
     }
-    let a = lay.starts[first]
-    let b = if last + 1 < lay.starts.length() { lay.starts[last + 1] } else { lay.len }
+    let a = starts[first]
+    let b = if last + 1 < starts.length() { starts[last + 1] } else { prep.len }
     let (x0, x1) = lay.span_x(first, last + 1)
     out.push(TextRun::{
-      text: utf16::trim(utf16::substr(lay.text, start=a, end=b), chars=" \t\n\r\u{3000}\u{a0}"),
-      x0: ox + x0 + lay.pre[first],
+      text: utf16::trim(utf16::substr(prep.text, start=a, end=b), chars=" \t\n\r\u{3000}\u{a0}"),
+      x0: ox + x0 + lay.pre_at(first),
       x1: ox + x1,
-      base: top + lay.line_base[l],
+      base: top + line.base,
       top: top,
-      bottom: top + lay.line_h[l],
+      bottom: top + line.h,
     })
   }
 }
@@ -183,7 +188,7 @@ fn tree_words_drawn_runs(tree : view::Tree, c : view::Content) -> (Array[TextRun
     let (_, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
     has_cut = over && lay.w > tw + 0.5 && !c.ellipsis_past
     let align_in = words_align_in(c.words_center, c.words_rtl, tw)
-    let shifted = lay.line_start.length() > 0 && words_lined_in(align_in)
+    let shifted = lay.lines.length() > 0 && words_lined_in(align_in)
     let oy = ty + words_mid(th, lay.h, tmid)
     rich_runs_into(mine, lay, tx, oy, -1.0e9, 1.0e9)
     if shifted {

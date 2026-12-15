@@ -158,8 +158,8 @@ test "a capsule of many runs goes to the next line whole where it fits there, it
   rk_check(rk_lines_eq(t.lines_of("aaaa"), ["aaaa ", "Panel:80"]), "lines aaaa | Panel:80")
   let rl = rk_rich(t, "aaaa")
   // the mark (the capsule's first cluster) on the second line with its words, not left at the end of the first
-  rk_check(rl.line_of[rl.run_c0[1]] == 1, "the leading mark on the second line")
-  rk_check(rl.line_of[rl.run_c0[2]] == 1, "the title on the second line")
+  rk_check(rl.line_of_at(rl.prep.runs[1].c0) == 1, "the leading mark on the second line")
+  rk_check(rl.line_of_at(rl.prep.runs[2].c0) == 1, "the title on the second line")
   // one capsule, whole, on the second line
   let grounds = rk_grounds(t, 0x224488FFL)
   rk_check(grounds.length() == 1, "one capsule ground, got \{grounds.length()}")
@@ -175,15 +175,15 @@ test "a link's trailing mark stays on its link's line, where it would not fit th
     45.0,
   )
   let rl = rk_rich(t, "bbbb")
-  let mark = rl.run_c0[2]
-  rk_check(rl.line_of[mark] == rl.line_of[mark - 1], "the trailing mark on its link's line")
+  let mark = rl.prep.runs[2].c0
+  rk_check(rl.line_of_at(mark) == rl.line_of_at(mark - 1), "the trailing mark on its link's line")
   // and before Chinese words that may start a line anywhere: still with the link, they on the next line
   let t2 = rk_view(
     [text::span("bbbb", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain("你好")],
     35.0,
   )
   let rl2 = rk_rich(t2, "bbbb")
-  rk_check(rl2.line_of[rl2.run_c0[1]] == 0, "the trailing mark on the first line")
+  rk_check(rl2.line_of_at(rl2.prep.runs[1].c0) == 0, "the trailing mark on the first line")
   rk_check(rk_lines_eq(t2.lines_of("bbbb"), ["bbbb", "你好"]), "lines bbbb | 你好")
 }
 
@@ -219,7 +219,7 @@ test "right to left words ending in a link with a trailing mark: laid out, the m
     )
     let rl = rk_rich(t, "docs")
     rk_check(rl.lv.length() > 0, "levels laid out")
-    let mark = rl.run_c0[2]
+    let mark = rl.prep.runs[2].c0
     // left to right "docs" in its right-to-left line: the mark right after its "s"
     rk_check(rl.xs[mark] == rl.xs[mark - 1] + rl.adv[mark - 1], "the mark right after its link")
     // wrapped where the mark would start a line of its own: no line of only it, nothing out of bounds
@@ -228,8 +228,8 @@ test "right to left words ending in a link with a trailing mark: laid out, the m
       rl.xs[mark] - rl.xs[mark - 4] + 1.0,
     )
     let rl2 = rk_rich(t2, "docs")
-    let mark2 = rl2.run_c0[2]
-    rk_check(rl2.line_of[mark2] == rl2.line_of[mark2 - 1], "wrapped: the mark on its link's line")
+    let mark2 = rl2.prep.runs[2].c0
+    rk_check(rl2.line_of_at(mark2) == rl2.line_of_at(mark2 - 1), "wrapped: the mark on its link's line")
   }
 }
 
@@ -246,18 +246,18 @@ test "an RTL title inside a multi-run capsule keeps its padding on the visual ou
     200.0,
   )
   let rl = rk_rich(t, "See")
-  let c_start = rl.run_c0[1]
-  let c_end = rl.run_c1[2]
+  let c_start = rl.prep.runs[1].c0
+  let c_end = rl.prep.runs[2].c1
   // Collect clusters in visual order by x
   let cs : Array[Int] = collections::arr_makei(c_end - c_start, fn(i) { c_start + i })
   collections::arr_sort_by(cs, fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
   let v_first = cs[0]
   let v_last = cs[cs.length() - 1]
   // Visual leftmost has room (10.0) before its glyph; interior clusters have no pill room; visual rightmost has room after.
-  rk_check(rl.pre[v_first] == 10.0, "left outer padding: \{rl.pre[v_first]}")
+  rk_check(rl.pre_at(v_first) == 10.0, "left outer padding: \{rl.pre_at(v_first)}")
   for i in 1..<cs.length() {
     let c = cs[i]
-    rk_check(rl.pre[c] == 0.0, "no interior left padding at visual index \{i}")
+    rk_check(rl.pre_at(c) == 0.0, "no interior left padding at visual index \{i}")
   }
   // Visual gaps between adjacent glyphs inside the RTL title are all uniform (glyph width, no room inside).
   let mut min_w = 1.0e9
@@ -290,8 +290,8 @@ test "bidi selection rects include trailing external arrow with the link and exc
   )
   let rl = rk_rich(t, "docs")
   rk_check(rl.lv.length() > 0, "levels laid out")
-  let mark = rl.run_c0[2]
-  let docs_x0 = rl.xs[rl.run_c0[1]]
+  let mark = rl.prep.runs[2].c0
+  let docs_x0 = rl.xs[rl.prep.runs[1].c0]
   let mark_x1 = rl.xs[mark] + rl.adv[mark]
   // Selecting "docs" [6, 10) covers both "docs" and its trailing mark.
   let docs_rects = rl.rects(6, 10)
@@ -314,13 +314,13 @@ test "bidi selection rects include trailing external arrow with the link and exc
     200.0,
   )
   let rl2 = rk_rich(t2, "docs")
-  let mark2 = rl2.run_c0[2]
+  let mark2 = rl2.prep.runs[2].c0
   let docs2_rects = rl2.rects(6, 10)
   rk_check(docs2_rects.length() == 1, "one rect for docs (RTL after)")
   rk_check(docs2_rects[0].0 + docs2_rects[0].2 == rl2.xs[mark2] + rl2.adv[mark2], "docs rect ends after its mark (RTL after)")
   let after2_rects = rl2.rects(10, 15)
   rk_check(after2_rects.length() == 1, "one rect for the RTL words after")
-  rk_check(after2_rects[0].0 + after2_rects[0].2 <= rl2.xs[rl2.run_c0[1]] + 0.01, "the RTL words after the link left of it")
+  rk_check(after2_rects[0].0 + after2_rects[0].2 <= rl2.xs[rl2.prep.runs[1].c0] + 0.01, "the RTL words after the link left of it")
 }
 
 ///|
@@ -337,9 +337,9 @@ test "RTL capsule leading globe stays non-trailing after bidi padding shift so c
     200.0,
   )
   let rl = rk_rich(t, "שלום")
-  let globe = rl.run_c0[1]
+  let globe = rl.prep.runs[1].c0
   // Confirm bidi padding shift actually moved left_room off the leading globe (zeroing pre[globe]).
-  rk_check(rl.pre[globe] == 0.0, "the globe's room moved off it: \{rl.pre[globe]}")
+  rk_check(rl.pre_at(globe) == 0.0, "the globe's room moved off it: \{rl.pre_at(globe)}")
   rk_check(rl.lv[globe] % 2 == 1, "the globe right to left")
   // Caret at offset 6 (capsule start) must sit BEFORE the leading globe (its RTL right edge), not skip past it.
   rk_check(rl.caret(6).0 == rl.xs[globe] + rl.adv[globe], "caret at 6 before the globe")
@@ -377,7 +377,7 @@ test "cut_rich drops dangling zero-length drawings at the cut offset before elli
     }
   }
   rk_check(drawn_marks == 1, "only the leading globe drawing should remain, not dangling sep/dot: \{drawn_marks}")
-  for c in rl.run_c0[1]..<rl.run_c1[1] {
+  for c in rl.prep.runs[1].c0..<rl.prep.runs[1].c1 {
     rk_check(rl.keys[c] >= 0, "its title whole")
   }
   // Also when truncating right before a capsule's leading globe: no dangling globe before "…".
@@ -388,8 +388,8 @@ test "cut_rich drops dangling zero-length drawings at the cut offset before elli
   ]
   let t2 = rk_view_one_line(runs2, 55.0)
   let rl2 = rk_rich(t2, "Hello")
-  rk_check(rl2.text == "Hello…", "cut to Hello…: \{rl2.text}")
-  rk_check(collections::arr_filter(rl2.drawings, fn(d) { d is Some(_) }).length() == 0, "no drawing left before the ellipsis")
+  rk_check(rl2.prep.text == "Hello…", "cut to Hello…: \{rl2.prep.text}")
+  rk_check(collections::arr_filter(rl2.prep.rare.drawings, fn(d : Option[text::InlineDrawing]) { d is Some(_) }).length() == 0, "no drawing left before the ellipsis")
 }
 
 ///|
@@ -398,26 +398,26 @@ test "a capsule wider than a whole line cuts its title with an ellipsis and keep
   // room = 125: wider than a line of 70
   let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("Panelpanelpanel", ":8080")), 70.0)
   let rl = rk_rich(t, "see")
-  let c0 = rl.run_c0[1]
-  let c1 = rl.run_c1[4]
+  let c0 = rl.prep.runs[1].c0
+  let c1 = rl.prep.runs[4].c1
   // on a line of its own, whole: one ground, no wider than the line
   for c in c0..<c1 {
-    rk_check(rl.line_of[c] == 1, "capsule cluster \{c} on the second line")
+    rk_check(rl.line_of_at(c) == 1, "capsule cluster \{c} on the second line")
   }
   let grounds = rk_grounds(t, 0x224488FFL)
   rk_check(grounds.length() == 1, "one ground, not torn across lines")
   rk_check(grounds[0].2 <= 70.0 + 0.01, "the capsule (\{grounds[0].2}) within the line's 70")
-  rk_check(rl.line_w[1] <= 70.0 + 0.01, "the line within 70: \{rl.line_w[1]}")
+  rk_check(rl.lines[1].w <= 70.0 + 0.01, "the line within 70: \{rl.lines[1].w}")
   // its marks and its status kept whole and drawn
-  rk_check(rl.adv[rl.run_c0[1]] == 15.0, "the leading mark and the capsule's room before it")
-  rk_check(rl.adv[rl.run_c0[3]] == 10.0, "the divider")
-  for c in rl.run_c0[4]..<rl.run_c1[4] {
+  rk_check(rl.adv[rl.prep.runs[1].c0] == 15.0, "the leading mark and the capsule's room before it")
+  rk_check(rl.adv[rl.prep.runs[3].c0] == 10.0, "the divider")
+  for c in rl.prep.runs[4].c0..<rl.prep.runs[4].c1 {
     rk_check(rl.keys[c] >= 0 && rl.adv[c] > 0.0, "status cluster \{c} drawn")
   }
   // its title cut: a head kept, an ellipsis after it, the rest as wide as nothing and not drawn
   let ell = rk_ellipsis_key()
-  let tc0 = rl.run_c0[2]
-  let tc1 = rl.run_c1[2]
+  let tc0 = rl.prep.runs[2].c0
+  let tc1 = rl.prep.runs[2].c1
   let mut ells = 0
   let mut hidden = 0
   let mut head = 0
@@ -436,8 +436,8 @@ test "a capsule wider than a whole line cuts its title with an ellipsis and keep
   rk_check(ells == 1, "one ellipsis: \{ells}")
   rk_check(head >= 1 && hidden >= 1, "head \{head}, cut \{hidden}")
   // every offset of its words where it was: copied and selected as written
-  rk_check(rl.len == utf16::len("see Panelpanelpanel:8080"), "its text's length kept")
-  rk_check(rl.starts[tc1 - 1] == utf16::len("see Panelpanel") + utf16::len("pane"), "the title's last offset kept")
+  rk_check(rl.prep.len == utf16::len("see Panelpanelpanel:8080"), "its text's length kept")
+  rk_check(rl.prep.starts[tc1 - 1] == utf16::len("see Panelpanel") + utf16::len("pane"), "the title's last offset kept")
 }
 
 ///|
@@ -448,13 +448,13 @@ test "a right to left title cut in a capsule wider than a whole line: laid out, 
   rk_check(grounds.length() == 1, "one ground")
   rk_check(grounds[0].2 <= 70.0 + 0.01, "the capsule (\{grounds[0].2}) within the line's 70")
   let mut hidden = 0
-  for c in rl.run_c0[2]..<rl.run_c1[2] {
+  for c in rl.prep.runs[2].c0..<rl.prep.runs[2].c1 {
     if rl.keys[c] < 0 {
       hidden = hidden + 1
     }
   }
   rk_check(hidden >= 1, "its title cut")
-  for c in rl.run_c0[4]..<rl.run_c1[4] {
+  for c in rl.prep.runs[4].c0..<rl.prep.runs[4].c1 {
     rk_check(rl.keys[c] >= 0 && rl.adv[c] > 0.0, "status cluster \{c} drawn")
   }
 }
@@ -463,7 +463,7 @@ test "a right to left title cut in a capsule wider than a whole line: laid out, 
 test "a capsule that fits keeps its title whole" {
   let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("Panel", ":80")), 200.0)
   let rl = rk_rich(t, "see")
-  for c in rl.run_c0[2]..<rl.run_c1[2] {
+  for c in rl.prep.runs[2].c0..<rl.prep.runs[2].c1 {
     rk_check(rl.keys[c] >= 0 && rl.adv[c] == 5.0, "title cluster \{c} whole")
   }
 }
@@ -475,19 +475,19 @@ test "a capsule's ground is centred on its words' ink middle and drawn within it
   let grounds = rk_grounds(t, 0x224488FFL)
   rk_check(grounds.length() == 1, "one ground")
   let (_, gy, _, gh, _) = grounds[0]
-  let l = rl.line_of[rl.run_c0[2]]
-  let base = rl.line_y[l] + rl.line_base[l]
+  let l = rl.line_of_at(rl.prep.runs[2].c0)
+  let base = rl.lines[l].y + rl.lines[l].base
   // (as high as its words' middle by ink_middle lets it be within its line, its middle on its glyphs' pictures' ink
   // middle as far as its line lets it go, Ctx::rich_ink_mids: the fake draws each a 10 point box on its baseline, its
   // middle 5 up; by real glyphs: zz_rich_pill_ink_test)
-  let (top, lh) = (rl.line_y[l], rl.line_h[l])
+  let (top, lh) = (rl.lines[l].y, rl.lines[l].h)
   let rule_y = base - ink_middle("Panel", 10.0)
   let half = dmin(8.0, dmin(rule_y - top, top + lh - rule_y))
   let want = dmax(top + half, dmin(top + lh - half, base - 5.0))
   rk_check((gh - 2.0 * half).abs() < 0.01, "as high as by ink_middle: \{gh}, \{2.0 * half}")
   rk_check(((gy + gh / 2.0) - want).abs() < 0.01, "centre \{gy + gh / 2.0}, want \{want}, base \{base}")
   rk_check(gh > 0.0 && gh <= 16.0, "no taller than its ground's 1.6 em: \{gh}")
-  rk_check(gy >= rl.line_y[l] - 0.01 && gy + gh <= rl.line_y[l] + rl.line_h[l] + 0.01, "ground \{gy}+\{gh} in line \{rl.line_y[l]}+\{rl.line_h[l]}")
+  rk_check(gy >= rl.lines[l].y - 0.01 && gy + gh <= rl.lines[l].y + rl.lines[l].h + 0.01, "ground \{gy}+\{gh} in line \{rl.lines[l].y}+\{rl.lines[l].h}")
 }
 
 ///|
@@ -509,8 +509,8 @@ test "a right to left capsule with no status cut to its line: no cluster narrowe
     50.0,
   )
   let rl = rk_rich(t, "see")
-  let c0 = rl.run_c0[1]
-  let c1 = rl.run_c1[2]
+  let c0 = rl.prep.runs[1].c0
+  let c1 = rl.prep.runs[2].c1
   let mut hidden = 0
   for c in c0..<c1 {
     rk_check(rl.adv[c] >= 0.0, "cluster \{c}'s advance \{rl.adv[c]}")
@@ -546,9 +546,9 @@ fn rk_drawn(t : Tester, s : String, ell : Int) -> (Int, Int, Int) {
   for c in 0..<rl.keys.length() {
     if rl.keys[c] == ell {
       dots = dots + 1
-    } else if rl.keys[c] >= 0 && rl.cu[c] >= 97 && rl.cu[c] <= 122 {
+    } else if rl.keys[c] >= 0 && rl.prep.cu[c] >= 97 && rl.prep.cu[c] <= 122 {
       letters = letters + 1
-    } else if rl.keys[c] >= 0 && rl.cu[c] >= 48 && rl.cu[c] <= 57 {
+    } else if rl.keys[c] >= 0 && rl.prep.cu[c] >= 48 && rl.prep.cu[c] <= 57 {
       digits = digits + 1
     }
   }
@@ -581,13 +581,13 @@ test "a line with a capsule is as high as one of words alone: the capsule fits i
   let pl = rk_rich(plain, "see")
   let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("Panel", ":80")), 200.0)
   let rl = rk_rich(t, "see")
-  rk_check(rl.line_h.length() == 1, "one line")
-  rk_check(rl.line_h[0] == pl.line_h[0], "as high: \{rl.line_h[0]} == \{pl.line_h[0]}")
-  rk_check(rl.line_base[0] == pl.line_base[0], "its baseline where: \{rl.line_base[0]} == \{pl.line_base[0]}")
+  rk_check(rl.lines.length() == 1, "one line")
+  rk_check(rl.lines[0].h == pl.lines[0].h, "as high: \{rl.lines[0].h} == \{pl.lines[0].h}")
+  rk_check(rl.lines[0].base == pl.lines[0].base, "its baseline where: \{rl.lines[0].base} == \{pl.lines[0].base}")
   let grounds = rk_grounds(t, 0x224488FFL)
   rk_check(grounds.length() == 1, "one ground")
   let (_, gy, _, gh, _) = grounds[0]
-  rk_check(gy >= rl.line_y[0] - 0.01 && gy + gh <= rl.line_y[0] + rl.line_h[0] + 0.01, "ground \{gy}+\{gh}")
+  rk_check(gy >= rl.lines[0].y - 0.01 && gy + gh <= rl.lines[0].y + rl.lines[0].h + 0.01, "ground \{gy}+\{gh}")
 }
 
 ///|
@@ -599,12 +599,12 @@ test "a capsule too narrow for its title's first cluster and an ellipsis with it
   let grounds = rk_grounds(t, 0x224488FFL)
   rk_check(grounds.length() == 1, "one ground, not torn")
   rk_check(grounds[0].2 <= 40.0 + 0.01, "within the line's 40: \{grounds[0].2}")
-  for c in rl.run_c0[2]..<rl.run_c1[3] {
+  for c in rl.prep.runs[2].c0..<rl.prep.runs[3].c1 {
     rk_check(rl.keys[c] < 0 && rl.adv[c] == 0.0, "divider and status cluster \{c} gone")
   }
-  rk_check(rl.keys[rl.run_c0[1]] >= 0 && rl.adv[rl.run_c0[1]] > 0.0, "the title's first cluster kept")
-  for c in rl.run_c0[0]..<rl.run_c1[3] {
-    rk_check(rl.line_of[c] == 0, "cluster \{c} on the first line")
+  rk_check(rl.keys[rl.prep.runs[1].c0] >= 0 && rl.adv[rl.prep.runs[1].c0] > 0.0, "the title's first cluster kept")
+  for c in rl.prep.runs[0].c0..<rl.prep.runs[3].c1 {
+    rk_check(rl.line_of_at(c) == 0, "cluster \{c} on the first line")
   }
 }
 
@@ -638,8 +638,8 @@ fn rk_ever_parted(runs : Array[text::Run], at : Int) -> Bool {
   for w in 20..<140 {
     let t = rk_view(runs, w.to_double())
     let rl = rk_rich(t, "见")
-    let c = rl.run_c0[at]
-    if rl.line_of[c] != rl.line_of[c - 1] {
+    let c = rl.prep.runs[at].c0
+    if rl.line_of_at(c) != rl.line_of_at(c - 1) {
       return true
     }
   }
@@ -654,9 +654,9 @@ test "a chat reference's @ stays on the line of its title, a plain @ or one endi
   for w in 20..<140 {
     let t = rk_view(held, w.to_double())
     let rl = rk_rich(t, "见")
-    let at = rl.run_c0[1]
-    let title = rl.run_c0[2]
-    rk_check(rl.line_of[at] == rl.line_of[title], "width \{w}: the @ on line \{rl.line_of[at]}, its title on \{rl.line_of[title]}")
+    let at = rl.prep.runs[1].c0
+    let title = rl.prep.runs[2].c0
+    rk_check(rl.line_of_at(at) == rl.line_of_at(title), "width \{w}: the @ on line \{rl.line_of_at(at)}, its title on \{rl.line_of_at(title)}")
   }
   // (an `@` in plain words, or one ending another link, breaks before an ideograph as UAX #14 lets it)
   rk_check(rk_ever_parted([text::plain("见 "), text::plain("@"), text::plain("集群监控面板"), text::plain(" 好")], 2), "a plain @ breaks before its words somewhere")
@@ -721,9 +721,9 @@ fn rk_ground_at(t : Tester, first : String, k : Int) -> (Double, Double, Bool, B
   let grounds = rk_grounds(t, 0x224488FFL)
   rk_check(grounds.length() == 1, "\{first}: one ground, got \{grounds.length()}")
   let (_, gy, _, gh, _) = grounds[0]
-  let l = rl.line_of[rl.run_c0[k]]
-  let top = rl.line_y[l]
-  (gy + gh / 2.0, top + rl.line_base[l], gh > 0.0 && gy >= top - 0.01 && gy + gh <= top + rl.line_h[l] + 0.01, gy <= top + 0.01 || gy + gh >= top + rl.line_h[l] - 0.01)
+  let l = rl.line_of_at(rl.prep.runs[k].c0)
+  let top = rl.lines[l].y
+  (gy + gh / 2.0, top + rl.lines[l].base, gh > 0.0 && gy >= top - 0.01 && gy + gh <= top + rl.lines[l].h + 0.01, gy <= top + 0.01 || gy + gh >= top + rl.lines[l].h - 0.01)
 }
 
 ///|
@@ -845,18 +845,18 @@ fn rk_led(before : String, icons : Int, title : String, after : String, href : S
 /// after another from its first to its last (none lost, none empty).
 fn rk_lines_whole(t : Tester, s : String) -> Bool {
   let rl = rk_rich(t, s)
-  let n = rl.starts.length()
-  let lines = rl.line_start.length()
-  if lines == 0 || rl.line_start[0] != 0 || rl.line_end[lines - 1] != n {
+  let n = rl.prep.starts.length()
+  let lines = rl.lines.length()
+  if lines == 0 || rl.lines[0].start != 0 || rl.lines[lines - 1].end != n {
     return false
   }
   for l in 0..<lines {
-    if rl.line_end[l] <= rl.line_start[l] || (l + 1 < lines && rl.line_end[l] != rl.line_start[l + 1]) {
+    if rl.lines[l].end <= rl.lines[l].start || (l + 1 < lines && rl.lines[l].end != rl.lines[l + 1].start) {
       return false
     }
   }
   for c in 0..<n {
-    if rl.line_of[c] < 0 || rl.line_of[c] >= lines || c < rl.line_start[rl.line_of[c]] || c >= rl.line_end[rl.line_of[c]] {
+    if rl.line_of_at(c) < 0 || rl.line_of_at(c) >= lines || c < rl.lines[rl.line_of_at(c)].start || c >= rl.lines[rl.line_of_at(c)].end {
       return false
     }
   }
@@ -870,8 +870,8 @@ fn rk_ever_parted_by(runs : Array[text::Run], s : String, at : Int) -> Bool {
   for w in 20..<140 {
     let t = rk_view(runs, w.to_double())
     let rl = rk_rich(t, s)
-    let c = rl.run_c0[at]
-    if rl.line_of[c] != rl.line_of[c - 1] {
+    let c = rl.prep.runs[at].c0
+    if rl.line_of_at(c) != rl.line_of_at(c - 1) {
       return true
     }
   }
@@ -886,9 +886,9 @@ test "a link's leading mark of no text stays on the line of its title, in Chines
     for w in 20..<140 {
       let t = rk_view(held, w.to_double())
       let rl = rk_rich(t, "see")
-      let mark = rl.run_c0[1]
-      let first = rl.run_c0[2]
-      rk_check(rl.line_of[mark] == rl.line_of[first], "\{title} width \{w}: the mark on line \{rl.line_of[mark]}, its title on \{rl.line_of[first]}")
+      let mark = rl.prep.runs[1].c0
+      let first = rl.prep.runs[2].c0
+      rk_check(rl.line_of_at(mark) == rl.line_of_at(first), "\{title} width \{w}: the mark on line \{rl.line_of_at(mark)}, its title on \{rl.line_of_at(first)}")
       rk_check(rk_lines_whole(t, "see"), "\{title} width \{w}: lines whole")
     }
   }
@@ -896,7 +896,7 @@ test "a link's leading mark of no text stays on the line of its title, in Chines
   let t = rk_view(rk_led("see ", 1, "Dashboard", " ok", href), 60.0)
   rk_check(rk_lines_eq(t.lines_of("see"), ["see ", "Dashboard ", "ok"]), "lines \{t.lines_of("see").join(" | ")}")
   let rl = rk_rich(t, "see")
-  rk_check(rl.line_of[rl.run_c0[1]] == 1, "the mark on the second line")
+  rk_check(rl.line_of_at(rl.prep.runs[1].c0) == 1, "the mark on the second line")
 }
 
 ///|
@@ -907,12 +907,12 @@ test "a link's marks leading it side by side stay on the line of its title" {
     for w in 25..<140 {
       let t = rk_view(held, w.to_double())
       let rl = rk_rich(t, "see")
-      let m1 = rl.run_c0[1]
-      let m2 = rl.run_c0[2]
-      let first = rl.run_c0[3]
+      let m1 = rl.prep.runs[1].c0
+      let m2 = rl.prep.runs[2].c0
+      let first = rl.prep.runs[3].c0
       rk_check(
-        rl.line_of[m1] == rl.line_of[m2] && rl.line_of[m2] == rl.line_of[first],
-        "\{title} width \{w}: marks on lines \{rl.line_of[m1]}, \{rl.line_of[m2]}, the title on \{rl.line_of[first]}",
+        rl.line_of_at(m1) == rl.line_of_at(m2) && rl.line_of_at(m2) == rl.line_of_at(first),
+        "\{title} width \{w}: marks on lines \{rl.line_of_at(m1)}, \{rl.line_of_at(m2)}, the title on \{rl.line_of_at(first)}",
       )
       rk_check(rk_lines_whole(t, "see"), "\{title} width \{w}: lines whole")
     }
@@ -937,11 +937,11 @@ test "a link's marks leading it side by side go with its words in a caret or a s
   for before in ["see ", "אבג "] {
     let t = rk_view(rk_led(before, 2, "Docs", " ok", href), 200.0)
     let rl = rk_rich(t, "Docs")
-    let m1 = rl.run_c0[1]
-    let m2 = rl.run_c0[2]
-    let first = rl.run_c0[3]
+    let m1 = rl.prep.runs[1].c0
+    let m2 = rl.prep.runs[2].c0
+    let first = rl.prep.runs[3].c0
     // (neither mark trails: the second is held to the first, the words to both)
-    rk_check(!rich_trails(rl.run_trails, rl.run_of, m1) && !rich_trails(rl.run_trails, rl.run_of, m2), "\{before}: no mark trails")
+    rk_check(!rich_trails(rl.prep, m1) && !rich_trails(rl.prep, m2), "\{before}: no mark trails")
     rk_check(rl.line_count() == 1, "\{before}: one line")
     // (side by side, in the order the line reads: left to right after "see ", right to left after Hebrew words)
     rk_check((rl.xs[m2] - rl.xs[m1]).abs() == rl.adv[m1], "\{before}: the marks side by side: \{rl.xs[m1]}, \{rl.xs[m2]}")
@@ -952,7 +952,7 @@ test "a link's marks leading it side by side go with its words in a caret or a s
     rk_check(rk_covers(rl, link, m1) && rk_covers(rl, link, m2) && rk_covers(rl, link, first), "\{before}: the link holds its marks and words")
     if before == "see " {
       // ("see " 20, the marks 10 each, "Docs" 20, " ok" 15: a caret at the link's start before its first mark)
-      rk_check(rl.xs[m1] == 20.0 && rl.xs[m2] == 30.0 && rl.xs[first] == 40.0 && rk_near(rl.line_w[0], 75.0, 0.01), "marks at 20, the words at 40, 75 wide")
+      rk_check(rl.xs[m1] == 20.0 && rl.xs[m2] == 30.0 && rl.xs[first] == 40.0 && rk_near(rl.lines[0].w, 75.0, 0.01), "marks at 20, the words at 40, 75 wide")
       rk_check(rl.caret(4).0 == 20.0, "caret at 4: \{rl.caret(4).0} == 20")
       rk_check(link.length() == 1 && link[0].0 == 20.0 && link[0].2 == 40.0, "the link selected from 20, 40 wide")
     }
@@ -960,13 +960,13 @@ test "a link's marks leading it side by side go with its words in a caret or a s
   // (a link's trailing mark after its words still goes with them, and keeps to their line)
   let t = rk_view([text::span("Docs", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain(" next")], 200.0)
   let rl = rk_rich(t, "Docs")
-  let arrow = rl.run_c0[1]
-  rk_check(rich_trails(rl.run_trails, rl.run_of, arrow), "the trailing mark trails its words")
+  let arrow = rl.prep.runs[1].c0
+  rk_check(rich_trails(rl.prep, arrow), "the trailing mark trails its words")
   rk_check(rk_covers(rl, rl.rects(0, 4), arrow) && !rk_covers(rl, rl.rects(4, 9), arrow), "the trailing mark selected with its words")
   rk_check(rl.caret(4).0 == 30.0, "caret at the link's end after its mark: \{rl.caret(4).0}")
   let narrow = rk_view([text::span("Docs", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain(" next")], 25.0)
   let nl = rk_rich(narrow, "Docs")
-  rk_check(nl.line_of[nl.run_c0[1]] == nl.line_of[nl.run_c0[1] - 1], "the trailing mark on its words' line")
+  rk_check(nl.line_of_at(nl.prep.runs[1].c0) == nl.line_of_at(nl.prep.runs[1].c0 - 1), "the trailing mark on its words' line")
 }
 
 ///|
@@ -1015,10 +1015,10 @@ test "a link's trailing mark keeps to the words before it, and words of the link
   for w in 20..<140 {
     let t = rk_view(runs, w.to_double())
     let rl = rk_rich(t, "see")
-    let mark = rl.run_c0[2]
-    rk_check(rl.line_of[mark] == rl.line_of[mark - 1], "width \{w}: the trailing mark on its words' line")
+    let mark = rl.prep.runs[2].c0
+    rk_check(rl.line_of_at(mark) == rl.line_of_at(mark - 1), "width \{w}: the trailing mark on its words' line")
     rk_check(rk_lines_whole(t, "see"), "width \{w}: lines whole")
-    if rl.line_of[rl.run_c0[3]] != rl.line_of[mark] {
+    if rl.line_of_at(rl.prep.runs[3].c0) != rl.line_of_at(mark) {
       parted = true
     }
   }
@@ -1042,8 +1042,8 @@ test "a link's leading mark or a mention's @ and the first cluster of its title 
       rk_check(rk_lines_whole(t, "集群"), "width \{w}: lines whole")
       let rl = rk_rich(t, "集群")
       let title = runs.length() - (if runs.length() == 4 { 2 } else { 1 })
-      let first = rl.run_c0[title]
-      rk_check(rl.line_of[first] == rl.line_of[first - 1], "width \{w}: the title's first cluster parted from what holds it")
+      let first = rl.prep.runs[title].c0
+      rk_check(rl.line_of_at(first) == rl.line_of_at(first - 1), "width \{w}: the title's first cluster parted from what holds it")
     }
   }
 }

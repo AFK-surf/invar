@@ -193,7 +193,7 @@ test "a paragraph of runs asks where a run's edge meets Han, a full stop or a fu
     lazy_tester(mode, asked)
     let p = rich_prep(lazy_rich([text::plain("运行"), text::bold("pnpm")]), one=false)
     lazy_check(lazy_eq(p.adv, [16.0, 16.0 + want[mode], 8.0, 8.0, 8.0, 8.0]), "运行|pnpm adv in mode \{mode}: \{lazy_arr(p.adv)}")
-    lazy_check(if mode == 2 { p.trail.is_empty() } else { lazy_eq(p.trail, [0.0, 2.0]) }, "运行|pnpm trail in mode \{mode}")
+    lazy_check(if mode == 2 { p.trail().is_empty() } else { lazy_eq(p.trail(), [0.0, 2.0]) }, "运行|pnpm trail in mode \{mode}")
     // a closing mark before a full-width comma in the next run set half closer where words are spaced
     let marks = rich_prep(lazy_rich([text::plain("「好」"), text::plain("，再")]), one=false)
     let want_marks = if mode == 2 { [16.0, 16.0, 16.0, 16.0, 16.0] } else { [16.0, 16.0, 8.0, 16.0, 16.0] }
@@ -201,7 +201,7 @@ test "a paragraph of runs asks where a run's edge meets Han, a full stop or a fu
     // a full stop ending a run keeps the next run's first letter as context: its empty half said where words are spaced
     let stop = rich_prep(lazy_rich([text::plain("通过。"), text::plain("PR")]), one=false)
     lazy_check(lazy_eq(stop.adv, [16.0, 16.0, 16.0, 8.0, 8.0]), "通过。|PR adv in mode \{mode}: \{lazy_arr(stop.adv)}")
-    lazy_check(if mode == 2 { stop.trail.is_empty() } else { lazy_eq(stop.trail, [0.0, 0.0, 8.0]) }, "通过。|PR trail in mode \{mode}")
+    lazy_check(if mode == 2 { stop.trail().is_empty() } else { lazy_eq(stop.trail(), [0.0, 0.0, 8.0]) }, "通过。|PR trail in mode \{mode}")
     lazy_check(asked.v == 1, "asked once for the paragraphs in mode \{mode}: \{asked.v}")
   }
 }

@@ -1,0 +1,553 @@
+import "collections"
+import "utf16"
+// RichPrep and RichLayout as compact as they are: each run's place and metrics in one flat array (RichRun), each line's
+// in another (RichLine), a layout holding what every width shares of its paragraph (its prep) rather than a copy of it,
+// and what a paragraph has none of (insets, a second run, a second line, drawings, strokes, levels) the shared empty
+// sentinels. Laid out as before: one run made as rich_prep_one makes it the same as rich_prep's loop makes it, the
+// flags of a run held or trailing read as before, a capsule cut where no cluster had an inset given an inset array of
+// its own (the sentinel and the prep untouched), drawings, strokes and right to left levels where a paragraph has them.
+
+///|
+fn rc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("rich_compact_test: " + msg)
+  }
+}
+
+///|
+fn rc_view(runs : Array[text::Run], w : Double) -> Tester {
+  Tester::new(
+    fn(c : Ctx) {
+      ignore(c.column(w=Size::Px(w), fn() { ignore(c.rich(runs, size=10.0)) }))
+    },
+    w=300.0,
+    h=300.0,
+  )
+}
+
+///|
+/// A paragraph of `runs` as Ctx::rich keeps it, at size 10, wrapped (or not), read as `rtl` says.
+fn rc_rich(runs : Array[text::Run], wrap~ : Bool = true, rtl~ : Bool = false) -> Rich {
+  Rich::{
+    runs,
+    size: 10.0,
+    weight: 400,
+    color: 0x1D1D1FFFL,
+    line: 0.0,
+    trim: false,
+    wrap,
+    link_color: 0x0A84FFFFL,
+    pressed_bg: 0L,
+    code_color: 0L,
+    code_bg: 0x22222222L,
+    code_scale: 0.9,
+    spacing: 0.0,
+    base: 0,
+    select: false,
+    max_lines: 0,
+    faces: 0,
+    shaped_in: words_shaped_in.get(),
+    cjk_override: Option::None,
+    code_cjk_override: Option::None,
+    rtl,
+  }
+}
+
+///|
+fn rc_bits(a : Double, b : Double) -> Bool {
+  a.reinterpret_as_int64() == b.reinterpret_as_int64()
+}
+
+///|
+fn rc_ints_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn rc_doubles_bits(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if !rc_bits(a[i], b[i]) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn rc_run_eq(a : RichRun, b : RichRun) -> Bool {
+  a.start == b.start &&
+  a.c0 == b.c0 &&
+  a.c1 == b.c1 &&
+  (a.flags & (rich_run_trails | rich_run_held)) == (b.flags & (rich_run_trails | rich_run_held)) &&
+  rc_bits(a.size, b.size) &&
+  rc_bits(a.a, b.a) &&
+  rc_bits(a.d, b.d) &&
+  rc_bits(a.lasc, b.lasc) &&
+  rc_bits(a.ldesc, b.ldesc) &&
+  rc_bits(a.extra, b.extra)
+}
+
+///|
+/// Whether `a` and `b` say the same of every cluster, run and line, bit for bit (each read as its accessors read it:
+/// an empty inset, run or line array as none, the first and the first).
+fn rc_preps_same(a : RichPrep, b : RichPrep) -> String {
+  let n = a.starts.length()
+  if a.text != b.text || a.len != b.len || n != b.starts.length() {
+    return "text, length or clusters"
+  }
+  if !rc_ints_eq(a.starts, b.starts) || !rc_ints_eq(a.lens, b.lens) || !rc_ints_eq(a.cu, b.cu) || !rc_ints_eq(a.keys, b.keys) {
+    return "starts, lens, code units or keys"
+  }
+  if !rc_doubles_bits(a.adv, b.adv) {
+    return "advances"
+  }
+  for c in 0..<n {
+    if !rc_bits(a.pre_at(c), b.pre_at(c)) {
+      return "inset of \{c}: \{a.pre_at(c)} \{b.pre_at(c)}"
+    }
+    if a.run_of_at(c) != b.run_of_at(c) {
+      return "run of \{c}"
+    }
+    if !rc_bits(sparse_at(a.trail(), c), sparse_at(b.trail(), c)) || !rc_bits(sparse_at(a.lead(), c), sparse_at(b.lead(), c)) {
+      return "trail or lead of \{c}"
+    }
+    if rich_trails(a, c) != rich_trails(b, c) || rich_held(a, c) != rich_held(b, c) {
+      return "trails or held at \{c}"
+    }
+  }
+  if a.runs.length() != b.runs.length() {
+    return "run count"
+  }
+  for k in 0..<a.runs.length() {
+    if !rc_run_eq(a.runs[k], b.runs[k]) {
+      return "run \{k}"
+    }
+  }
+  if !rc_bits(a.base_asc, b.base_asc) || !rc_bits(a.base_desc, b.base_desc) || !rc_bits(a.extra, b.extra) {
+    return "base metrics"
+  }
+  if (a.bidi() is Some(_)) != (b.bidi() is Some(_)) {
+    return "levels"
+  }
+  ""
+}
+
+///|
+/// Whether `a` and `b` lay out every cluster and line the same, bit for bit (read as rc_preps_same reads them).
+fn rc_lays_same(a : RichLayout, b : RichLayout) -> String {
+  let n = a.prep.starts.length()
+  if n != b.prep.starts.length() || !rc_bits(a.w, b.w) || !rc_bits(a.h, b.h) {
+    return "clusters or size: \{a.w}x\{a.h} \{b.w}x\{b.h}"
+  }
+  if !rc_doubles_bits(a.adv, b.adv) || !rc_doubles_bits(a.xs, b.xs) || !rc_ints_eq(a.keys, b.keys) || !rc_ints_eq(a.lv, b.lv) {
+    return "advances, places, keys or levels"
+  }
+  for c in 0..<n {
+    if !rc_bits(a.pre_at(c), b.pre_at(c)) || a.line_of_at(c) != b.line_of_at(c) {
+      return "inset or line of \{c}"
+    }
+  }
+  if a.lines.length() != b.lines.length() {
+    return "line count \{a.lines.length()} \{b.lines.length()}"
+  }
+  for l in 0..<a.lines.length() {
+    let (x, y) = (a.lines[l], b.lines[l])
+    if x.start != y.start ||
+    x.end != y.end ||
+    !rc_bits(x.w, y.w) ||
+    !rc_bits(x.y, y.y) ||
+    !rc_bits(x.h, y.h) ||
+    !rc_bits(x.base, y.base) {
+      return "line \{l}"
+    }
+  }
+  ""
+}
+
+///|
+/// Whether every cluster of `lay` is on the line its range says, its lines one after another from the first cluster.
+fn rc_lines_hold(lay : RichLayout) -> Bool {
+  let n = lay.prep.starts.length()
+  let mut next = 0
+  for l in 0..<lay.lines.length() {
+    let line = lay.lines[l]
+    if line.start != next || line.end < line.start {
+      return false
+    }
+    for c in line.start..<line.end {
+      if lay.line_of_at(c) != l {
+        return false
+      }
+    }
+    next = line.end
+  }
+  next == n
+}
+
+///|
+fn rc_mark() -> text::InlineDrawing {
+  text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 0.9], true)]], words: [] }
+}
+
+///|
+fn rc_stroke() -> text::InlineStroke {
+  text::InlineStroke::{ outlines: [([0.0, 0.0, 1.0, 0.9], false)], width: 0.1, color: 0L }
+}
+
+///|
+test "rich_compact: one run of words on one line shares every empty sentinel and holds its prep, not a copy" {
+  let t = rc_view([text::plain("Hello world")], 280.0)
+  t.draw()
+  let r = rc_rich([text::plain("Hello world")])
+  let p = rich_prep(r)
+  rc_check(p.one_shape is Some(_) && p.runs.length() == 1, "made as one run")
+  rc_check(physical_equal(p.rare, empty_rich_rare), "no drawing, stroke nor levels: the shared rare")
+  rc_check(physical_equal(p.pre, empty_rich_doubles), "no inset: the shared empty insets")
+  rc_check(physical_equal(p.run_of, empty_rich_ints), "one run: the shared empty runs")
+  rc_check(physical_equal(p.brk, empty_rich_ints), "no breaks asked for yet")
+  rc_check(p.trail().is_empty() && p.lead().is_empty(), "nothing left out at a line's edge")
+  rc_check(p.rare.drawings.is_empty() && p.rare.drawing_strokes.is_empty() && p.drawing_at(0) is Option::None, "no drawing")
+  let run = p.runs[0]
+  rc_check(run.start == 0 && run.c0 == 0 && run.c1 == p.starts.length() && run.flags == 0, "the run's clusters")
+  let lay = rich_lines(r, p, 280.0)
+  rc_check(physical_equal(lay.prep, p), "the layout holds its prep")
+  rc_check(physical_equal(lay.adv, p.adv) && physical_equal(lay.keys, p.keys), "advances and keys the prep's")
+  rc_check(physical_equal(lay.pre, empty_rich_doubles), "insets still the shared empty ones")
+  rc_check(physical_equal(lay.line_of, empty_rich_ints) && lay.lines.length() == 1, "one line: the shared empty line_of")
+  rc_check(physical_equal(lay.lv, empty_rich_ints), "left to right: the shared empty levels")
+  rc_check(physical_equal(lay.brk, empty_rich_ints), "fits: no breaks asked for")
+  rc_check(rc_lines_hold(lay), "every cluster on the first line")
+  for c in 0..<p.starts.length() {
+    rc_check(lay.pre_at(c) == 0.0 && lay.line_of_at(c) == 0 && lay.run_of_at(c) == 0, "cluster \{c} read as none, the first line and run")
+  }
+  // (what each holds, and no more: a field added to either fails to build these)
+  let lay_again = RichLayout::{
+    prep: lay.prep,
+    adv: lay.adv,
+    pre: lay.pre,
+    keys: lay.keys,
+    brk: lay.brk,
+    xs: lay.xs,
+    line_of: lay.line_of,
+    lines: lay.lines,
+    lv: lay.lv,
+    w: lay.w,
+    h: lay.h,
+  }
+  let p_again = RichPrep::{
+    text: p.text,
+    runs: p.runs,
+    rare: p.rare,
+    starts: p.starts,
+    lens: p.lens,
+    adv: p.adv,
+    pre: p.pre,
+    keys: p.keys,
+    cu: p.cu,
+    brk: p.brk,
+    run_of: p.run_of,
+    len: p.len,
+    base_asc: p.base_asc,
+    base_desc: p.base_desc,
+    extra: p.extra,
+    one_shape: p.one_shape,
+  }
+  rc_check(rc_lays_same(lay_again, lay) == "" && rc_preps_same(p_again, p) == "", "the same again")
+  // (as a node keeps it: the paragraph kept, laid out through layout_rich, the same)
+  let kept = layout_rich(r, 280.0)
+  rc_check(physical_equal(kept.pre, empty_rich_doubles) && physical_equal(kept.line_of, empty_rich_ints), "kept: the shared sentinels")
+  rc_check(physical_equal(kept.prep.rare, empty_rich_rare) && physical_equal(kept.prep.run_of, empty_rich_ints), "kept prep: the shared sentinels")
+  rc_check(rc_lays_same(kept, lay) == "", "kept: laid out the same")
+  // (wrapped onto lines of their own: line_of made, still no inset)
+  let narrow = rich_lines(r, p, 30.0)
+  rc_check(narrow.lines.length() >= 2 && !narrow.line_of.is_empty() && rc_lines_hold(narrow), "wrapped: lines of its own")
+  rc_check(physical_equal(narrow.pre, empty_rich_doubles), "wrapped: still no inset")
+  rc_check(empty_rich_ints.is_empty() && empty_rich_doubles.is_empty() && empty_rich_rare.drawings.is_empty(), "the sentinels still empty")
+}
+
+///|
+test "rich_compact: one run made as rich_prep_one is rich_prep's loop's, bit for bit, at every width" {
+  let t = rc_view([text::plain("x")], 280.0)
+  t.draw()
+  let words = [
+    "Hello world, a longer sentence that has to wrap somewhere",
+    "中文，标点「测试」。再来一句较长的话用来折行",
+    "mixed 中文 and Latin 文字 together",
+    "line one\nline two\n\nline four",
+  ]
+  for s in words {
+    for wrap in [true, false] {
+      let r = rc_rich([text::plain(s)], wrap~)
+      let one = rich_prep(r)
+      let many = rich_prep(r, one=false)
+      rc_check(one.one_shape is Some(_) && many.one_shape is Option::None, "\{s}: made each way")
+      let why = rc_preps_same(one, many)
+      rc_check(why == "", "\{s} wrap=\{wrap}: preps differ in \{why}")
+      for w in [12.0, 25.0, 40.0, 63.0, 100.0, 280.0] {
+        let a = rich_lines(r, one, w)
+        let b = rich_lines(r, many, w)
+        let why = rc_lays_same(a, b)
+        rc_check(why == "", "\{s} wrap=\{wrap} in \{w}: layouts differ in \{why}")
+        rc_check(rc_lines_hold(a), "\{s} in \{w}: lines hold their clusters")
+      }
+    }
+  }
+}
+
+///|
+test "rich_compact: many runs in many styles and sizes wrapped over lines, their held and trailing flags as before" {
+  let t = rc_view([text::plain("x")], 280.0)
+  t.draw()
+  let href = "https://app.example.com/o/ws/st/c-1"
+  let docs = "https://example.com/docs"
+  let runs = [
+    text::plain("Say "),
+    text::bold("hello"),
+    text::plain(" and run "),
+    text::code("x := 1"),
+    text::plain(" then see "),
+    text::span("docs", link=docs),
+    text::span("", drawing=Some(rc_mark()), link=docs),
+    text::plain(" or ask "),
+    text::span("@", link=href),
+    text::span("集群监控面板", link=href),
+    text::span(" big", scale=1.6),
+    text::span(" small", scale=0.7, italic=true),
+  ]
+  let r = rc_rich(runs)
+  let p = rich_prep(r)
+  rc_check(p.runs.length() == runs.length() && !p.run_of.is_empty(), "a run each, run_of its own")
+  rc_check(!physical_equal(p.rare, empty_rich_rare) && p.rare.bidi is Option::None, "a drawing: a rare of its own, no levels")
+  for k in 0..<runs.length() {
+    rc_check((p.drawing_at(k) is Some(_)) == (k == 6), "run \{k}: a drawing only where it is one")
+    let run = p.runs[k]
+    for c in run.c0..<run.c1 {
+      rc_check(p.run_of_at(c) == k, "cluster \{c} of run \{k}")
+    }
+    if k + 1 < runs.length() {
+      rc_check(run.c1 == p.runs[k + 1].c0, "run \{k} ends where the next starts")
+    }
+  }
+  // (the link's ↗ trails its words; the mention's title is held to its `@`; nothing else is either)
+  for k in 0..<runs.length() {
+    let run = p.runs[k]
+    rc_check(((run.flags & rich_run_trails) != 0) == (k == 6), "run \{k}: trails only for the ↗")
+    rc_check(((run.flags & rich_run_held) != 0) == (k == 9), "run \{k}: held only for the mention's title")
+  }
+  rc_check(rich_trails(p, p.runs[6].c0) && !rich_trails(p, p.runs[5].c0), "rich_trails reads the ↗'s flag")
+  rc_check(rich_held(p, p.runs[9].c0) && !rich_held(p, p.runs[9].c0 + 1), "rich_held reads the title's first cluster")
+  rc_check(p.runs[3].size != p.runs[0].size && p.runs[10].size > p.runs[0].size && p.runs[11].size < p.runs[0].size, "each run its own size")
+  // (its lines at every width: each cluster on its line, the ↗ on its words' line, the `@` on its title's, each line
+  // as high as its tallest run asks)
+  let mut wrapped = false
+  for wi in 6..<60 {
+    let w = wi.to_double() * 5.0
+    let lay = rich_lines(r, p, w)
+    rc_check(physical_equal(lay.prep, p), "in \{w}: holds its prep")
+    rc_check(rc_lines_hold(lay), "in \{w}: lines hold their clusters")
+    if lay.lines.length() > 1 {
+      wrapped = true
+      rc_check(!lay.line_of.is_empty(), "in \{w}: line_of its own")
+    }
+    let arrow = p.runs[6].c0
+    rc_check(lay.line_of_at(arrow) == lay.line_of_at(arrow - 1), "in \{w}: the ↗ on its words' line")
+    let at = p.runs[8].c0
+    rc_check(lay.line_of_at(at) == lay.line_of_at(p.runs[9].c0), "in \{w}: the @ on its title's line")
+    for l in 0..<lay.lines.length() {
+      let line = lay.lines[l]
+      let mut asc = p.base_asc
+      let mut desc = p.base_desc
+      for c in line.start..<line.end {
+        asc = dmax(asc, p.runs[p.run_of_at(c)].lasc)
+        desc = dmax(desc, p.runs[p.run_of_at(c)].ldesc)
+      }
+      rc_check(rc_bits(line.base, asc) && rc_bits(line.h, asc + desc), "in \{w}: line \{l} as high as its runs ask")
+      if l > 0 {
+        let before = lay.lines[l - 1]
+        rc_check(rc_bits(line.y, before.y + before.h), "in \{w}: line \{l} under the one before")
+      }
+    }
+  }
+  rc_check(wrapped, "wrapped somewhere")
+}
+
+///|
+test "rich_compact: a capsule cut where no cluster had an inset gets insets of its own, the sentinel and prep untouched" {
+  let t = rc_view([text::plain("x")], 280.0)
+  t.draw()
+  let href = "https://app.example.com/o/ws/st/c-1?service=job_1"
+  // (a ground with no room round its words: no cluster of it has an inset)
+  let g = Some(text::Ground::{ room: 0.0, height: 1.6, corner: 0.8, after: 0.0 })
+  let runs = [
+    text::span("averyveryverylongtitle", link=href, bg=0x224488FFL, ground=g),
+    text::span(" running", scale=0.8, link=href, bg=0x224488FFL, ground=g),
+  ]
+  let r = rc_rich(runs)
+  let p = rich_prep(r)
+  rc_check(physical_equal(p.pre, empty_rich_doubles), "no inset in the prep")
+  let adv_was = p.adv.copy()
+  let keys_was = p.keys.copy()
+  let edits = match rich_pill_cut(r, p, 0, 1, 60.0) {
+    Some(e) => e
+    Option::None => halt::saying("rich_compact_test: the capsule is cut")
+  }
+  let lay = rich_lines(r, p, 60.0)
+  let n = p.starts.length()
+  rc_check(!physical_equal(lay.pre, empty_rich_doubles) && lay.pre.length() == n, "insets of its own, one a cluster")
+  rc_check(!physical_equal(lay.adv, p.adv) && !physical_equal(lay.keys, p.keys), "advances and keys of its own")
+  let mut cut = false
+  for c in 0..<n {
+    let mut edited = false
+    for e in edits {
+      if e.0 == c {
+        edited = true
+        rc_check(rc_bits(lay.adv[c], e.1) && rc_bits(lay.pre_at(c), e.2) && lay.keys[c] == e.3, "cluster \{c} as the cut says")
+        if e.3 >= 0 && e.1 > 0.0 {
+          cut = true
+        }
+      }
+    }
+    if !edited {
+      rc_check(rc_bits(lay.adv[c], p.adv[c]) && lay.pre_at(c) == 0.0 && lay.keys[c] == p.keys[c], "cluster \{c} as it was")
+    }
+  }
+  rc_check(cut, "an ellipsis drawn")
+  rc_check(lay.lines.length() == 1 && lay.w <= 60.0 + 0.01, "within its line: \{lay.w}")
+  // (the prep, and every paragraph sharing the empty insets, as they were)
+  rc_check(physical_equal(p.pre, empty_rich_doubles) && empty_rich_doubles.is_empty(), "the sentinel still empty, the prep's")
+  rc_check(rc_doubles_bits(p.adv, adv_was) && rc_ints_eq(p.keys, keys_was), "the prep's advances and keys as they were")
+  // (laid out wide again from the same prep: nothing of the cut in it)
+  let wide = rich_lines(r, p, 280.0)
+  rc_check(physical_equal(wide.pre, empty_rich_doubles) && physical_equal(wide.adv, p.adv), "wide: the prep's own again")
+  // (and through a node: the capsule drawn within its line, the paragraph's text whole)
+  let tv = rc_view(runs, 60.0)
+  tv.draw()
+  match tv.rich_of("averyvery") {
+    Some((rl, _, _)) => {
+      rc_check(rl.prep.text == "averyveryverylongtitle running", "the text whole")
+      rc_check(rl.w <= 60.0 + 0.01, "drawn within its line")
+    }
+    Option::None => halt::saying("rich_compact_test: no capsule drawn")
+  }
+}
+
+///|
+test "rich_compact: drawings, strokes and right to left levels where a paragraph has them, its rects and carets cover it" {
+  let t = rc_view([text::plain("x")], 280.0)
+  t.draw()
+  let docs = "https://example.com/docs"
+  for rtl in [false, true] {
+    let runs = [
+      text::plain(if rtl { "שלום " } else { "hello " }),
+      text::span("עולם", link=docs),
+      text::span("", drawing=Some(rc_mark()), drawing_strokes=[rc_stroke()], link=docs),
+      text::plain(" next words"),
+    ]
+    let r = rc_rich(runs, rtl~)
+    let p = rich_prep(r)
+    rc_check(!physical_equal(p.rare, empty_rich_rare), "rtl=\{rtl}: a rare of its own")
+    rc_check(p.rare.bidi is Some(_), "rtl=\{rtl}: levels")
+    rc_check(p.rare.drawings.length() == runs.length() && p.rare.drawing_strokes.length() == runs.length(), "rtl=\{rtl}: a drawing and strokes a run")
+    for k in 0..<runs.length() {
+      rc_check((p.drawing_at(k) is Some(_)) == (k == 2), "rtl=\{rtl}: run \{k} a drawing only where it is one")
+      rc_check(p.rare.drawing_strokes[k].is_empty() == (k != 2), "rtl=\{rtl}: run \{k} strokes only where it has some")
+    }
+    let s = p.rare.drawing_strokes[2][0]
+    rc_check(rc_bits(s.width, 0.1 * 10.0), "rtl=\{rtl}: the stroke scaled to the run's size")
+    let mark = p.runs[2].c0
+    rc_check(rich_trails(p, mark), "rtl=\{rtl}: the mark trails its words")
+    for w in [40.0, 70.0, 120.0, 280.0] {
+      let lay = rich_lines(r, p, w)
+      let n = p.starts.length()
+      rc_check(lay.lv.length() == n, "rtl=\{rtl} in \{w}: a level a cluster")
+      rc_check(rc_lines_hold(lay), "rtl=\{rtl} in \{w}: lines hold their clusters")
+      rc_check(lay.line_of_at(mark) == lay.line_of_at(mark - 1), "rtl=\{rtl} in \{w}: the mark on its words' line")
+      // (the whole text selected covers every cluster of any width, each on its own line's rect)
+      let all = lay.rects(0, p.len)
+      for c in 0..<n {
+        if lay.adv[c] <= 0.0 || is_nl(p.cu[c]) || p.cu[c] == 32 {
+          continue
+        }
+        let l = lay.line_of_at(c)
+        let mid = lay.xs[c] + lay.adv[c] / 2.0
+        let mut covered = false
+        for rect in all {
+          if mid > rect.0 && mid < rect.0 + rect.2 && rc_bits(rect.1, lay.lines[l].y) {
+            covered = true
+          }
+        }
+        rc_check(covered, "rtl=\{rtl} in \{w}: cluster \{c} selected on its line")
+      }
+      // (a caret at every offset on a line of the paragraph, at its top and as high)
+      for off in 0..=p.len {
+        let (_, y, h) = lay.caret(off)
+        let mut on_line = false
+        for line in lay.lines {
+          if rc_bits(line.y, y) && rc_bits(line.h, h) {
+            on_line = true
+          }
+        }
+        rc_check(on_line, "rtl=\{rtl} in \{w}: the caret at \{off} on a line")
+      }
+      // (the link's words selected take its trailing mark; the words after it do not)
+      let link_from = utf16::len(if rtl { "שלום " } else { "hello " })
+      let link_to = link_from + utf16::len("עולם")
+      let link = lay.rects(link_from, link_to)
+      let after = lay.rects(link_to, p.len)
+      let mark_mid = lay.xs[mark] + lay.adv[mark] / 2.0
+      let ml = lay.lines[lay.line_of_at(mark)].y
+      rc_check(
+        collections::arr_iter(link).any(fn(rect) { mark_mid > rect.0 && mark_mid < rect.0 + rect.2 && rc_bits(rect.1, ml) }),
+        "rtl=\{rtl} in \{w}: the mark selected with its link",
+      )
+      rc_check(
+        !collections::arr_iter(after).any(fn(rect) { mark_mid > rect.0 && mark_mid < rect.0 + rect.2 && rc_bits(rect.1, ml) }),
+        "rtl=\{rtl} in \{w}: the mark not selected with the words after it",
+      )
+    }
+  }
+  // (a drawing in words all left to right: a rare of its own, no levels, none laid out)
+  let ltr = rc_rich([text::plain("see "), text::span("docs", link=docs), text::span("", drawing=Some(rc_mark()), link=docs)])
+  let lp = rich_prep(ltr)
+  rc_check(lp.rare.bidi is Option::None && lp.drawing_at(2) is Some(_) && lp.rare.drawing_strokes.is_empty(), "left to right: a drawing, no strokes, no levels")
+  rc_check(physical_equal(rich_lines(ltr, lp, 280.0).lv, empty_rich_ints), "left to right: the shared empty levels")
+}
+
+///|
+test "rich_compact: one run with room only after its ground (none before it) keeps the shared empty insets, as many runs make it" {
+  let t = rc_view([text::plain("x")], 280.0)
+  t.draw()
+  // (no room before its words, room after its ground: 0.25 em; and room so small it comes to none on the half pixel)
+  for g in [text::Ground::{ room: 0.0, height: 1.6, corner: 0.8, after: 0.25 }, text::Ground::{ room: 0.01, height: 1.6, corner: 0.8, after: 0.25 }] {
+    for words in ["x", "hello world"] {
+      let r = Rich::{ ..rc_rich([text::span(words, bg=0x224488FFL, ground=Some(g))]), size: 16.0 }
+      let (room, after) = r.run_room(r.runs[0], 16.0)
+      rc_check(room == 0.0 && after == 4.0, "\{words}: no room before, 4 after: \{room} \{after}")
+      let one = rich_prep(r)
+      let many = rich_prep(r, one=false)
+      rc_check(one.one_shape is Some(_), "\{words}: made as one run")
+      let plain = shape(words, 16.0, 400)
+      let n = one.starts.length()
+      rc_check(rc_bits(one.adv[n - 1], plain.adv[n - 1] + 4.0), "\{words}: its last cluster 4 wider: \{one.adv[n - 1]}")
+      rc_check(one.pre_at(0) == 0.0 && physical_equal(one.pre, empty_rich_doubles), "\{words}: no inset, the shared empty insets")
+      let why = rc_preps_same(one, many)
+      rc_check(why == "", "\{words}: one run and many differ in \{why}")
+      for w in [8.0, 30.0, 280.0] {
+        let why = rc_lays_same(rich_lines(r, one, w), rich_lines(r, many, w))
+        rc_check(why == "", "\{words} in \{w}: layouts differ in \{why}")
+      }
+      rc_check(empty_rich_doubles.is_empty(), "\{words}: the shared empty insets still empty")
+    }
+  }
+}

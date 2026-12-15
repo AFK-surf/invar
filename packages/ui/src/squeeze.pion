@@ -191,7 +191,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
           let shown = if b.kind == kind_text {
             match b.tl { Some(tl) => tl.text(); Option::None => "" }
           } else {
-            match b.rl { Some(rl) => rl.text; Option::None => "" }
+            match b.rl { Some(rl) => rl.prep.text; Option::None => "" }
           }
           out.push((i, "\{self.named(i)}: its words cut short without saying they may be (showing ‘\{shown}’)"))
         }
@@ -406,7 +406,7 @@ fn Node::squeeze_kept(self : Node) -> Option[(Int, Double)] {
         Option::None
       }
     }
-    (_, _, Some(_), Some(shown)) if self.kind == kind_rich => Some((shown.starts.length() - 1, self.rl_whole))
+    (_, _, Some(_), Some(shown)) if self.kind == kind_rich => Some((shown.prep.starts.length() - 1, self.rl_whole))
     _ => Option::None
   }
 }

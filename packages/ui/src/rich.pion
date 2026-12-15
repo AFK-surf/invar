@@ -77,12 +77,12 @@ fn link_first(runs : Array[text::Run], k : Int) -> Int {
 /// How far the line of a paragraph laid out in `lay` at `y` (in its terms; the last where under all of them) is moved
 /// across where each line stands in the middle of `center_in` (rich_line_x's; none where not given).
 fn rich_shift_at(lay : RichLayout, y : Double, center_in : Double) -> Double {
-  if !words_lined_in(center_in) || lay.line_y.length() == 0 {
+  if !words_lined_in(center_in) || lay.lines.length() == 0 {
     return 0.0
   }
-  let mut l = lay.line_y.length() - 1
-  for k in 0..<lay.line_y.length() {
-    if y < lay.line_y[k] + lay.line_h[k] {
+  let mut l = lay.lines.length() - 1
+  for k in 0..<lay.lines.length() {
+    if y < lay.lines[k].y + lay.lines[k].h {
       l = k
       break
     }
@@ -107,9 +107,9 @@ fn rich_link_pieces(r : Rich, lay : RichLayout, ox0 : Double, oy : Double, cente
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
-      let top = oy + lay.line_y[l]
+      let top = oy + lay.lines[l].y
       let (sx0, sx1) = lay.span_x(c0, c1)
-      out.push((first, ox + sx0, top, ox + sx1, top + lay.line_h[l]))
+      out.push((first, ox + sx0, top, ox + sx1, top + lay.lines[l].h))
     }
   }
   out
@@ -130,50 +130,171 @@ let empty_inline_strokes : Array[text::InlineStroke] = []
 let no_ink_mids : Array[Double] = []
 
 ///|
-/// A paragraph laid out: its clusters (from every run, in order), its
-/// lines, and each run's metrics.
-pub struct RichLayout {
-  text : String
-  run_start : Array[Int]
-  run_c0 : Array[Int]
-  run_c1 : Array[Int]
-  run_size : Array[Double]
-  run_a : Array[Double]
-  run_d : Array[Double]
-  run_lasc : Array[Double]
-  run_ldesc : Array[Double]
-  run_extra : Array[Double]
+/// One run of a paragraph as rich_prep measured it (RichPrep's `runs`, flat in one array): where its words start in the
+/// paragraph's text (`start`), its clusters [`c0`, `c1`), its size, its ascent and descent (`a`, `d`), what of a line
+/// it asks above and below its baseline (`lasc`, `ldesc`) and the room under the last line it adds (`extra`).
+/// `flags`: bit 0 a drawing of no text trailing the run before it (rich_trails), bit 1 held to the run before it
+/// (rich_held), bit 2 (the one run of a paragraph made as rich_prep_one) what a line's edge leaves out of its clusters
+/// its shape's (RichPrep::trail, RichPrep::lead).
+val struct RichRun {
+  start : Int
+  c0 : Int
+  c1 : Int
+  flags : Int
+  size : Double
+  a : Double
+  d : Double
+  lasc : Double
+  ldesc : Double
+  extra : Double
+}
+
+///|
+/// One line of a paragraph laid out (RichLayout's `lines`): its clusters [`start`, `end`), its width, its top, height
+/// and baseline (over its top).
+val struct RichLine {
+  start : Int
+  end : Int
+  w : Double
+  y : Double
+  h : Double
+  base : Double
+}
+
+///|
+/// RichRun's `flags`: a drawing of no text trailing the run before it (rich_trails).
+let rich_run_trails : Int = 1
+
+///|
+/// RichRun's `flags`: held to the run before it, no line breaking between them (rich_held).
+let rich_run_held : Int = 2
+
+///|
+/// RichRun's `flags`: what a line's edge leaves out of the clusters of a paragraph's one run its shape's (`trail` and
+/// `lead` of the RichPrep's `one_shape`: RichPrep::trail, RichPrep::lead).
+let rich_run_edges : Int = 4
+
+///|
+/// What a paragraph has no drawing, stroke, nor levels of its own share (RichPrep's `rare`): none of each.
+// invar-process-global: immutable shared empty sentinel
+let empty_rich_drawings : Array[Option[text::InlineDrawing]] = []
+
+///|
+// invar-process-global: immutable shared empty sentinel
+let empty_rich_drawing_strokes : Array[Array[text::InlineStroke]] = []
+
+///|
+/// An empty array of Int shared by every paragraph laid out with none of its own: no breaks asked for yet (`brk`),
+/// all of one run (`run_of`), on one line (`line_of`), all left to right (`lv`). Never added to.
+// invar-process-global: immutable shared empty sentinel
+let empty_rich_ints : Array[Int] = []
+
+///|
+/// An empty array of Double shared by every paragraph with none of its own: no cluster inset (`pre`), no room a line's
+/// edge leaves out (RichPrepRare's `trail`, `lead`). Never added to.
+// invar-process-global: immutable shared empty sentinel
+let empty_rich_doubles : Array[Double] = []
+
+///|
+/// What few paragraphs of many runs have (RichPrep's `rare`): drawings among their runs (each run's, None where it is
+/// words), strokes over them (each run's, empty where none has any), bidirectional levels (UAX; None: all left to
+/// right) and what a line's edge leaves out of each cluster, after its ink and before it (`trail` and `lead`, sparse:
+/// sparse_at). Shared (empty_rich_rare) by every paragraph with none of them, and by every paragraph of one run of
+/// words (its levels and edges its shape's: RichPrep::bidi, RichPrep::trail, RichPrep::lead).
+struct RichPrepRare {
   drawings : Array[Option[text::InlineDrawing]]
-  /// Per-run scaled stroked paths alongside `drawings` (empty when no run in the paragraph has inline strokes).
   drawing_strokes : Array[Array[text::InlineStroke]]
-  /// Per-run flag (empty when none): whether a zero-length drawing run trails the cluster before it (e.g. a link's ↗,
-  /// a capsule's divider/dot), distinct from a leading drawing (e.g. a capsule's globe) even after bidi padding shifts.
-  run_trails : Array[Bool]
-  starts : Array[Int]
-  lens : Array[Int]
+  bidi : Option[text::Bidi]
+  trail : Array[Double]
+  lead : Array[Double]
+}
+
+///|
+// invar-process-global: immutable shared empty sentinel
+let empty_rich_rare : RichPrepRare = RichPrepRare::{
+  drawings: empty_rich_drawings,
+  drawing_strokes: empty_rich_drawing_strokes,
+  bidi: Option::None,
+  trail: empty_rich_doubles,
+  lead: empty_rich_doubles,
+}
+
+///|
+/// What few paragraphs have, shared where it is nothing.
+fn rich_rare_of(drawings : Array[Option[text::InlineDrawing]], drawing_strokes : Array[Array[text::InlineStroke]], bidi : Option[text::Bidi], trail : Array[Double], lead : Array[Double]) -> RichPrepRare {
+  if drawings.is_empty() && drawing_strokes.is_empty() && bidi is Option::None && trail.is_empty() && lead.is_empty() {
+    empty_rich_rare
+  } else {
+    RichPrepRare::{
+      drawings,
+      drawing_strokes,
+      bidi,
+      trail: if trail.is_empty() { empty_rich_doubles } else { trail },
+      lead: if lead.is_empty() { empty_rich_doubles } else { lead },
+    }
+  }
+}
+
+///|
+/// A paragraph laid out: what any width shares of it (`prep`: its clusters from every run, in order, and each run's
+/// metrics), and in this width its clusters' advances, insets and keys (`prep`'s, unless a capsule was cut or a line
+/// moved them), where each is along its line (`xs`), which line each is on (`line_of`, empty: all on the first), its
+/// lines and their levels right to left (`lv`, empty: all left to right).
+pub struct RichLayout {
+  prep : RichPrep
   adv : Array[Double]
   pre : Array[Double]
   keys : Array[Int]
-  cu : Array[Int]
   brk : Array[Int]
-  run_of : Array[Int]
   xs : Array[Double]
   line_of : Array[Int]
-  line_start : Array[Int]
-  line_end : Array[Int]
-  line_w : Array[Double]
-  line_y : Array[Double]
-  line_h : Array[Double]
-  line_base : Array[Double]
+  lines : Array[RichLine]
   lv : Array[Int]
-  len : Int
   w : Double
   h : Double
 }
 
 ///|
+/// The inset of cluster `i` (none where the layout has no insets at all).
+fn RichLayout::pre_at(self : RichLayout, i : Int) -> Double {
+  if self.pre.is_empty() {
+    0.0
+  } else {
+    self.pre[i]
+  }
+}
+
+///|
+/// The line cluster `i` is on.
+fn RichLayout::line_of_at(self : RichLayout, i : Int) -> Int {
+  if self.line_of.is_empty() {
+    0
+  } else {
+    self.line_of[i]
+  }
+}
+
+///|
+/// The run cluster `i` is of.
+fn RichLayout::run_of_at(self : RichLayout, i : Int) -> Int {
+  self.prep.run_of_at(i)
+}
+
+///|
+/// Run `k`'s drawing, None where it is words.
+fn RichLayout::drawing_at(self : RichLayout, k : Int) -> Option[text::InlineDrawing] {
+  self.prep.drawing_at(k)
+}
+
+///|
 fn RichLayout::hard_end(self : RichLayout, i : Int) -> Bool {
-  is_nl(self.cu[i]) && !(self.cu[i] == 13 && i + 1 < self.starts.length() && self.cu[i + 1] == 10)
+  rich_hard_end(self.prep.cu, i)
+}
+
+///|
+/// Whether cluster `i` of clusters whose first code units are `cu` ends its line (a line feed, a CR not before one).
+fn rich_hard_end(cu : Array[Int], i : Int) -> Bool {
+  is_nl(cu[i]) && !(cu[i] == 13 && i + 1 < cu.length() && cu[i + 1] == 10)
 }
 
 ///|
@@ -267,13 +388,13 @@ fn Rich::pill_end(self : Rich, k : Int) -> Int {
 
 ///|
 /// The run of capsule `k`..=`k_end` whose words it is centred on: its largest run of words (a drawing's only where it
-/// has none), at the sizes `run_size` says.
-fn Rich::pill_ref(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -> Int {
+/// has none), at the sizes `runs` say.
+fn Rich::pill_ref(self : Rich, runs : Array[RichRun], k : Int, k_end : Int) -> Int {
   let mut best = k
   let mut got_text = self.runs[k].drawing is Option::None
   for j in (k + 1)..=k_end {
     let is_text = self.runs[j].drawing is Option::None
-    if (is_text && !got_text) || (is_text == got_text && run_size[j] > run_size[best]) {
+    if (is_text && !got_text) || (is_text == got_text && runs[j].size > runs[best].size) {
       best = j
       got_text = is_text
     }
@@ -285,41 +406,41 @@ fn Rich::pill_ref(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -
 /// Where capsule `k`..=`k_end`'s middle is over its line's baseline: its words' ink middle (that of the run it is
 /// centred on, Rich::pill_ref: as its glyphs' pictures weigh it where `mids` says, Ctx::rich_ink_mids, else ink_middle
 /// by its text and size), as words in a button or a tag are centred.
-fn Rich::pill_mid(self : Rich, run_size : Array[Double], k : Int, k_end : Int, mids : Array[Double]) -> Double {
-  let j = self.pill_ref(run_size, k, k_end)
-  match self.drawing_mid(j, run_size) {
+fn Rich::pill_mid(self : Rich, runs : Array[RichRun], k : Int, k_end : Int, mids : Array[Double]) -> Double {
+  let j = self.pill_ref(runs, k, k_end)
+  match self.drawing_mid(j, runs) {
     Some(mid) => mid
-    Option::None => self.run_ink_middle(j, run_size, mids)
+    Option::None => self.run_ink_middle(j, runs, mids)
   }
 }
 
 ///|
 /// The middle over its baseline of what run `j` draws, where it is a drawing: its box's (its own `baseline` and
-/// `height`, at the size `run_size` says), as a capsule of drawings alone is centred on.
-fn Rich::drawing_mid(self : Rich, j : Int, run_size : Array[Double]) -> Option[Double] {
+/// `height`, at the size `runs` says), as a capsule of drawings alone is centred on.
+fn Rich::drawing_mid(self : Rich, j : Int, runs : Array[RichRun]) -> Option[Double] {
   match self.runs[j].drawing {
-    Some(d) => Some((d.baseline - d.height / 2.0) * run_size[j])
+    Some(d) => Some((d.baseline - d.height / 2.0) * runs[j].size)
     Option::None => Option::None
   }
 }
 
 ///|
-/// Run `j`'s ink middle over its baseline at the size `run_size` says: as its glyphs' pictures weigh it where `mids`
+/// Run `j`'s ink middle over its baseline at the size `runs` says: as its glyphs' pictures weigh it where `mids`
 /// says one (Ctx::rich_ink_mids), else ink_middle (by its own text, weight and style; a drawing's as one with no words:
 /// its marks are drawn about that).
-fn Rich::run_ink_middle(self : Rich, j : Int, run_size : Array[Double], mids : Array[Double]) -> Double {
+fn Rich::run_ink_middle(self : Rich, j : Int, runs : Array[RichRun], mids : Array[Double]) -> Double {
   if j < mids.length() {
     return mids[j]
   }
-  self.run_ink_middle_rule(j, run_size)
+  self.run_ink_middle_rule(j, runs)
 }
 
 ///|
-/// Run `j`'s ink middle by ink_middle alone (its own text, weight and style, at the size `run_size` says; a drawing's as
+/// Run `j`'s ink middle by ink_middle alone (its own text, weight and style, at the size `runs` says; a drawing's as
 /// one with no words).
-fn Rich::run_ink_middle_rule(self : Rich, j : Int, run_size : Array[Double]) -> Double {
+fn Rich::run_ink_middle_rule(self : Rich, j : Int, runs : Array[RichRun]) -> Double {
   let run = self.runs[j]
-  ink_middle(if run.drawing is Option::None { run.text } else { "" }, run_size[j], weight=self.run_weight(run), style=self.run_style(run))
+  ink_middle(if run.drawing is Option::None { run.text } else { "" }, runs[j].size, weight=self.run_weight(run), style=self.run_style(run))
 }
 
 ///|
@@ -338,7 +459,7 @@ fn Ctx::rich_ink_mids(self : Ctx, r : Rich, lay : RichLayout, colors : Array[Int
   let n = r.runs.length()
   let sc = self.scale
   // (no zoom to draw glyphs at: by ink_middle)
-  if sc <= 0.0 || words_zoom.v <= 0.0 || lay.run_c0.length() != n || lay.run_c1.length() != n || lay.run_size.length() != n {
+  if sc <= 0.0 || words_zoom.v <= 0.0 || lay.prep.runs.length() != n {
     return no_ink_mids
   }
   let mut any = false
@@ -353,7 +474,7 @@ fn Ctx::rich_ink_mids(self : Ctx, r : Rich, lay : RichLayout, colors : Array[Int
   }
   let out : Array[Double] = []
   for j in 0..<n {
-    out.push(r.run_ink_middle_rule(j, lay.run_size))
+    out.push(r.run_ink_middle_rule(j, lay.prep.runs))
   }
   let zoom = words_zoom.v
   let zoomed = rich_zoomed_keys(r, lay)
@@ -376,14 +497,14 @@ fn Ctx::rich_ink_mids(self : Ctx, r : Rich, lay : RichLayout, colors : Array[Int
         continue
       }
       // (the runs of the capsule in run `j`'s face, their glyphs' pictures: top over the baseline, height, width)
-      let size = lay.run_size[j]
+      let size = lay.prep.runs[j].size
       let weight = r.run_weight(run)
       let style = r.run_style(run)
       let face : Array[Int] = []
       let boxes : Array[(Double, Double, Double, Double)] = []
       for i in j..=k_end {
         let o = r.runs[i]
-        if weighed[i] || o.drawing is Some(_) || lay.run_size[i] != size || r.run_weight(o) != weight || r.run_style(o) != style {
+        if weighed[i] || o.drawing is Some(_) || lay.prep.runs[i].size != size || r.run_weight(o) != weight || r.run_style(o) != style {
           continue
         }
         weighed[i] = true
@@ -392,7 +513,7 @@ fn Ctx::rich_ink_mids(self : Ctx, r : Rich, lay : RichLayout, colors : Array[Int
         if i < colors.length() && (colors[i] & 0xFFL) == 0L {
           continue
         }
-        for c in lay.run_c0[i]..<lay.run_c1[i] {
+        for c in lay.prep.runs[i].c0..<lay.prep.runs[i].c1 {
           let key = lay.keys[c]
           if key < 0 {
             continue
@@ -402,9 +523,9 @@ fn Ctx::rich_ink_mids(self : Ctx, r : Rich, lay : RichLayout, colors : Array[Int
             _ => (key, 1.0)
           }
           // (its pen as emit_rich_glyphs has it: its picture the one drawn)
-          let l = lay.line_of[c]
-          let ox = if l < lay.line_w.length() { ox0 + words_line_dx(center_in, lay.line_w[l]) } else { ox0 }
-          let g = glyph(glyph_sub(base_key, ox + lay.xs[c] + lay.pre[c], sc, z), sc / zoom)
+          let l = lay.line_of_at(c)
+          let ox = if l < lay.lines.length() { ox0 + words_line_dx(center_in, lay.lines[l].w) } else { ox0 }
+          let g = glyph(glyph_sub(base_key, ox + lay.xs[c] + lay.pre_at(c), sc, z), sc / zoom)
           if g.gw <= 0.0 || g.gh <= 0.0 {
             continue
           }
@@ -446,20 +567,20 @@ fn pill_ground_rect(g : text::Ground, ref_size : Double, mid_y : Double, rule_y 
 /// ink_middle by its own text and size; a drawing's, as one with no words: its marks are drawn about that) on the
 /// capsule's (Rich::pill_mid). A status in Latin figures beside a Chinese title is raised by where their inks' middles
 /// stand as well as by its smaller size; runs of one face keep one baseline.
-fn rich_pill_rises(r : Rich, run_size : Array[Double], mids : Array[Double]) -> Array[Double] {
+fn rich_pill_rises(r : Rich, runs : Array[RichRun], mids : Array[Double]) -> Array[Double] {
   let out : Array[Double] = []
-  if run_size.length() != r.runs.length() {
+  if runs.length() != r.runs.length() {
     return out
   }
   let mut k = 0
   while k < r.runs.length() {
     let k_end = r.pill_end(k)
     if k_end > k {
-      let mid = r.pill_mid(run_size, k, k_end, mids)
+      let mid = r.pill_mid(runs, k, k_end, mids)
       // (in a capsule of drawings alone, each by its own box's middle, as the capsule is centred)
-      let drawings_only = r.runs[r.pill_ref(run_size, k, k_end)].drawing is Some(_)
+      let drawings_only = r.runs[r.pill_ref(runs, k, k_end)].drawing is Some(_)
       for j in k..=k_end {
-        let own = if drawings_only { r.drawing_mid(j, run_size).unwrap_or(0.0) } else { r.run_ink_middle(j, run_size, mids) }
+        let own = if drawings_only { r.drawing_mid(j, runs).unwrap_or(0.0) } else { r.run_ink_middle(j, runs, mids) }
         let rise = mid - own
         if rise != 0.0 {
           if out.is_empty() {
@@ -486,8 +607,8 @@ fn rich_pill_rises(r : Rich, run_size : Array[Double], mids : Array[Double]) -> 
 /// cluster left. None where it fits, or nothing of it can be cut.
 fn rich_pill_cut(r : Rich, p : RichPrep, k : Int, k_end : Int, max_w : Double, least? : Bool) -> Option[Array[(Int, Double, Double, Int)]] {
   let least = least.unwrap_or(false)
-  let c0 = p.run_c0[k]
-  let c1 = p.run_c1[k_end]
+  let c0 = p.runs[k].c0
+  let c1 = p.runs[k_end].c1
   let mut w = 0.0
   for c in c0..<c1 {
     w = w + p.adv[c]
@@ -497,21 +618,21 @@ fn rich_pill_cut(r : Rich, p : RichPrep, k : Int, k_end : Int, max_w : Double, l
   }
   let mut t = -1
   for j in k..=k_end {
-    if r.runs[j].drawing is Option::None && p.run_c1[j] > p.run_c0[j] {
+    if r.runs[j].drawing is Option::None && p.runs[j].c1 > p.runs[j].c0 {
       t = j
       break
     }
   }
   guard t >= 0 else { return None }
-  let tc0 = p.run_c0[t]
-  let tc1 = p.run_c1[t]
+  let tc0 = p.runs[t].c0
+  let tc1 = p.runs[t].c1
   let run = r.runs[t]
-  let size = p.run_size[t]
+  let size = p.runs[t].size
   let style = r.run_style(run)
   let s = shape("…", size, r.run_weight(run), style=style, spacing=r.spacing, cjk_override=r.run_cjk_override(run, style))
   let ell_ok = s.count() == 1 && s.keys[0] >= 0
   // (the capsule's end room, on its last cluster: on what is left last of it where that goes)
-  let end_room = r.run_pill_edges(k_end, p.run_size[k_end]).1
+  let end_room = r.run_pill_edges(k_end, p.runs[k_end].size).1
   // the title cut to fit `room` with `after` after its ellipsis: the edits, or None where one cluster does not fit
   let cut_title = fn(width : Double, room : Double, after : Double) -> Option[Array[(Int, Double, Double, Int)]] {
     guard ell_ok && tc1 - tc0 >= 2 else { return None }
@@ -553,7 +674,7 @@ fn rich_pill_cut(r : Rich, p : RichPrep, k : Int, k_end : Int, max_w : Double, l
   }
   let w2 = w - tail + end_room
   if w2 <= max_w + 0.01 || (least && !(ell_ok && tc1 - tc0 >= 2)) {
-    out.push((tc1 - 1, p.adv[tc1 - 1] + end_room, p.pre[tc1 - 1], p.keys[tc1 - 1]))
+    out.push((tc1 - 1, p.adv[tc1 - 1] + end_room, p.pre_at(tc1 - 1), p.keys[tc1 - 1]))
     return Some(out)
   }
   match cut_title(w2 - end_room, max_w, end_room) {
@@ -572,14 +693,14 @@ fn rich_pill_cut(r : Rich, p : RichPrep, k : Int, k_end : Int, max_w : Double, l
 /// cut that capsule's title in `lay` (its clusters past the ellipsis as wide as nothing); None where it is in none, at
 /// one's start, or in one laid whole.
 fn rich_pill_span(r : Rich, lay : RichLayout, c : Int) -> Option[(Int, Int)] {
-  guard lay.run_c0.length() == r.runs.length() else { return None }
+  guard lay.prep.runs.length() == r.runs.length() else { return None }
   let mut k = 0
   while k < r.runs.length() {
     let k_end = r.pill_end(k)
-    let (c0, c1) = (lay.run_c0[k], lay.run_c1[k_end])
+    let (c0, c1) = (lay.prep.runs[k].c0, lay.prep.runs[k_end].c1)
     if k_end > k && c0 < c && c <= c1 {
       for d in c0..<c1 {
-        if lay.lens[d] > 0 && lay.adv[d] == 0.0 {
+        if lay.prep.lens[d] > 0 && lay.adv[d] == 0.0 {
           return Some((c0, c1))
         }
       }
@@ -812,19 +933,24 @@ fn rich_least_w(r : Rich) -> Double {
 /// unless the run is wider than a whole one. Also keeps consecutive runs of one multi-run pill (`same_pill`) together,
 /// and a mark of no text that trails what is before it (`rich_trails`: a link's ↗) with that.
 fn rich_within_ground(r : Rich, p : RichPrep, i : Int) -> Bool {
-  let k = p.run_of[i]
+  let k = p.run_of_at(i)
   let run = r.runs[k]
-  if i > p.run_c0[k] && p.run_c1[k] - p.run_c0[k] >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L {
+  let pr = p.runs[k]
+  if i > pr.c0 && pr.c1 - pr.c0 >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L {
     return true
   }
-  (i == p.run_c0[k] && k > 0 && r.same_pill(r.runs[k - 1], run)) || rich_trails(p.run_trails, p.run_of, i)
+  (i == pr.c0 && k > 0 && r.same_pill(r.runs[k - 1], run)) || rich_trails(p, i)
 }
 
 ///|
 /// Whether cluster `c` starts a run held to the run before it (bit 1 of Rich::run_link_layout_bits): no line breaks
 /// before it.
 fn rich_held(p : RichPrep, c : Int) -> Bool {
-  !p.run_held.is_empty() && c > 0 && c < p.run_of.length() && p.run_held[p.run_of[c]] && p.run_c0[p.run_of[c]] == c
+  if c <= 0 || c >= p.starts.length() {
+    return false
+  }
+  let run = p.runs[p.run_of_at(c)]
+  (run.flags & rich_run_held) != 0 && run.c0 == c
 }
 
 ///|
@@ -848,10 +974,22 @@ fn Rich::run_link_lead(self : Rich, k : Int, before : Int) -> Int {
 ///|
 /// Whether cluster `c` is an inline drawing of no text of its own that trails the cluster before it (a link's ↗, a
 /// capsule's divider or dot): no line breaks before it, and a caret or a selection at its offset (which it shares with
-/// what comes after it) takes it with what is before it. Recorded at prep time (`run_trails`) rather than inferred
-/// from `pre`, so bidi pill-padding shifts that zero a leading globe's `pre` never misclassify it as trailing.
-fn rich_trails(run_trails : Array[Bool], run_of : Array[Int], c : Int) -> Bool {
-  c > 0 && c < run_of.length() && !run_trails.is_empty() && run_trails[run_of[c]]
+/// what comes after it) takes it with what is before it. Recorded at prep time (RichRun's `flags`, rich_run_trails)
+/// rather than inferred from `pre`, so bidi pill-padding shifts that zero a leading globe's `pre` never misclassify it
+/// as trailing. Whether any cluster of the paragraph `p` is one.
+fn rich_any_trails(p : RichPrep) -> Bool {
+  for run in p.runs {
+    if (run.flags & rich_run_trails) != 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether cluster `c` of paragraph `p` is such a mark (rich_any_trails').
+fn rich_trails(p : RichPrep, c : Int) -> Bool {
+  c > 0 && c < p.starts.length() && (p.runs[p.run_of_at(c)].flags & rich_run_trails) != 0
 }
 
 ///|
@@ -859,37 +997,84 @@ fn rich_trails(run_trails : Array[Bool], run_of : Array[Int], c : Int) -> Bool {
 /// text, where UAX lets its lines break, its bidirectional levels (UAX, None: all left to right).
 struct RichPrep {
   text : String
-  run_start : Array[Int]
-  run_c0 : Array[Int]
-  run_c1 : Array[Int]
-  run_size : Array[Double]
-  run_a : Array[Double]
-  run_d : Array[Double]
-  run_lasc : Array[Double]
-  run_ldesc : Array[Double]
-  run_extra : Array[Double]
-  drawings : Array[Option[text::InlineDrawing]]
-  drawing_strokes : Array[Array[text::InlineStroke]]
-  run_trails : Array[Bool]
-  // each run no line may break before (empty: none): the words after a mention's lone `@` in the same link
-  run_held : Array[Bool]
+  // each run's place and metrics (RichRun), in order
+  runs : Array[RichRun]
+  // its drawings, their strokes, its levels and its edges: empty_rich_rare where it has none or is one run of words
+  rare : RichPrepRare
   starts : Array[Int]
   lens : Array[Int]
   adv : Array[Double]
+  // each cluster's inset (empty: none has any, pre_at)
   pre : Array[Double]
   keys : Array[Int]
   cu : Array[Int]
   mut brk : Array[Int]
+  // the run each cluster is of (empty: all of the first, run_of_at)
   run_of : Array[Int]
-  // what a line's edge leaves out of each cluster, after its ink and before it (Shaped's trail and lead; sparse_at)
-  trail : Array[Double]
-  lead : Array[Double]
   len : Int
   base_asc : Double
   base_desc : Double
   extra : Double
-  bidi : Option[text::Bidi]
   one_shape : Option[Shaped]
+}
+
+///|
+/// The run cluster `i` is of.
+fn RichPrep::run_of_at(self : RichPrep, i : Int) -> Int {
+  if self.run_of.is_empty() {
+    0
+  } else {
+    self.run_of[i]
+  }
+}
+
+///|
+/// The inset of cluster `i` (none where no cluster has one).
+fn RichPrep::pre_at(self : RichPrep, i : Int) -> Double {
+  if self.pre.is_empty() {
+    0.0
+  } else {
+    self.pre[i]
+  }
+}
+
+///|
+/// Run `k`'s drawing, None where it is words.
+fn RichPrep::drawing_at(self : RichPrep, k : Int) -> Option[text::InlineDrawing] {
+  let d = self.rare.drawings
+  if k < d.length() {
+    d[k]
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// The paragraph's bidirectional levels (None: all left to right): one run's its shape's.
+fn RichPrep::bidi(self : RichPrep) -> Option[text::Bidi] {
+  match self.one_shape {
+    Some(s) => s.bidi()
+    Option::None => self.rare.bidi
+  }
+}
+
+///|
+/// What a line's edge leaves out of each cluster after its ink (sparse: sparse_at): one run's its shape's, where no
+/// ground is round it.
+fn RichPrep::trail(self : RichPrep) -> Array[Double] {
+  match self.one_shape {
+    Some(s) if (self.runs[0].flags & rich_run_edges) != 0 => s.extra.trail
+    _ => self.rare.trail
+  }
+}
+
+///|
+/// What a line's edge leaves out of each cluster before its ink (sparse: sparse_at), as RichPrep::trail.
+fn RichPrep::lead(self : RichPrep) -> Array[Double] {
+  match self.one_shape {
+    Some(s) if (self.runs[0].flags & rich_run_edges) != 0 => s.extra.lead
+    _ => self.rare.lead
+  }
 }
 
 ///|
@@ -908,7 +1093,7 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
         let b = text::line_breaks(self.text)
         for i in 1..<n {
           // (a mark of no text trailing a link (its ↗) shares its offset with what follows it: never a line's start)
-          arr[i] = if rich_trails(self.run_trails, self.run_of, i) || rich_held(self, i) { 0 } else { b[self.starts[i]] }
+          arr[i] = if rich_trails(self, i) || rich_held(self, i) { 0 } else { b[self.starts[i]] }
         }
       }
       arr
@@ -1369,19 +1554,10 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     est_clusters = est_clusters + utf16::len(run.text)
   }
   let sb = { let _ = est_clusters; StringBuilder() }
-  let run_start : Array[Int] = Array::with_capacity(total_runs)
-  let run_c0 : Array[Int] = Array::with_capacity(total_runs)
-  let run_c1 : Array[Int] = Array::with_capacity(total_runs)
-  let run_size : Array[Double] = Array::with_capacity(total_runs)
-  let run_a : Array[Double] = Array::with_capacity(total_runs)
-  let run_d : Array[Double] = Array::with_capacity(total_runs)
-  let run_lasc : Array[Double] = Array::with_capacity(total_runs)
-  let run_ldesc : Array[Double] = Array::with_capacity(total_runs)
-  let run_extra : Array[Double] = Array::with_capacity(total_runs)
-  let drawings : Array[Option[text::InlineDrawing]] = Array::with_capacity(total_runs)
-  let drawing_strokes : Array[Array[text::InlineStroke]] = []
-  let run_trails : Array[Bool] = []
-  let run_held : Array[Bool] = []
+  let runs : Array[RichRun] = Array::with_capacity(total_runs)
+  // (each run's drawing, made as the first run that is one is met: none where none is)
+  let mut drawings : Array[Option[text::InlineDrawing]] = empty_rich_drawings
+  let mut drawing_strokes : Array[Array[text::InlineStroke]] = empty_rich_drawing_strokes
   let starts : Array[Int] = Array::with_capacity(est_clusters)
   let lens : Array[Int] = Array::with_capacity(est_clusters)
   let adv : Array[Double] = Array::with_capacity(est_clusters)
@@ -1403,10 +1579,18 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let mut spaced_before : Option[(Int, Int, Double, Bool)] = Option::None
   // (whether any piece was shaped with levels of its own: L4 is the paragraph's, rich_mirror_keys)
   let mut pieces_bidi = false
+  // (the runs held to a mention's lone `@` or a link's leading marks before them, rich_held; the drawings trailing the
+  // run before them, rich_trails: Rich::run_link_layout_bits)
+  let link_bits = Array::make(total_runs, 0)
+  let mut link_lead = 0
+  for k in 0..<total_runs {
+    link_bits[k] = r.run_link_layout_bits(k, link_lead)
+    link_lead = r.run_link_lead(k, link_lead)
+  }
+  let held_flag = fn(k : Int) { if (link_bits[k] & 2) != 0 { rich_run_held } else { 0 } }
   let push_single = fn(k : Int) {
     let run = r.runs[k]
     let size = r.run_size(run)
-    drawings.push(None)
     let weight = r.run_weight(run)
     let style = r.run_style(run)
     let ov = r.run_cjk_override(run, style)
@@ -1420,7 +1604,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
       pieces_bidi = true
     }
     let run_cjk = if cjk { words_cjk(run.text) } else { false }
-    let (a, d, lasc, ldesc, rx_val) = match last_metrics {
+    let (a, d_run, lasc, ldesc, rx_val) = match last_metrics {
       Some((ps, pw, pst, pov, pcjk, pa, pd, plasc, pldesc, prx)) if ps == size && pw == weight && pst == style && pcjk == run_cjk && cjk_ov_eq(pov, ov) => (pa, pd, plasc, pldesc, prx)
       _ => {
         let run_cjk_enlarged = match effective_cjk(style, ov) {
@@ -1436,14 +1620,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         (a, d, lasc, ldesc, rx_val)
       }
     }
-    run_start.push(off)
-    run_size.push(size)
-    run_a.push(a)
-    run_d.push(d)
-    run_lasc.push(lasc)
-    run_ldesc.push(ldesc)
-    run_extra.push(rx_val)
-    run_c0.push(starts.length())
+    let c0 = starts.length()
     let count = s.count()
     // Leave the context character to its own run (including its font, key and link).
     let n = if count > 0 && s.start_at(count - 1) == utf16::len(run.text) { count - 1 } else { count }
@@ -1513,27 +1690,22 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         None
       }
     }
-    run_c1.push(starts.length())
+    runs.push(RichRun::{
+      start: off,
+      c0,
+      c1: starts.length(),
+      flags: held_flag(k),
+      size,
+      a,
+      d: d_run,
+      lasc,
+      ldesc,
+      extra: rx_val,
+    })
     sb.write_string(run.text)
     off = off + utf16::len(run.text)
   }
 
-  // (the runs held to a mention's lone `@` or a link's leading marks before them, rich_held; the drawings trailing the
-  // run before them, rich_trails: Rich::run_link_layout_bits)
-  let link_bits = Array::make(total_runs, 0)
-  let mut link_lead = 0
-  for k in 0..<total_runs {
-    link_bits[k] = r.run_link_layout_bits(k, link_lead)
-    link_lead = r.run_link_lead(k, link_lead)
-    if (link_bits[k] & 2) != 0 {
-      if run_held.is_empty() {
-        for _ in 0..<total_runs {
-          run_held.push(false)
-        }
-      }
-      run_held[k] = true
-    }
-  }
   let mut k = 0
   while k < total_runs {
     let run = r.runs[k]
@@ -1549,27 +1721,16 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
             }
           }
         }
-        run_start.push(off)
-        run_size.push(size)
-        run_a.push(d.baseline * size)
-        run_d.push((d.height - d.baseline) * size)
-        run_lasc.push(dmax(base_asc, d.baseline * size))
-        run_ldesc.push(dmax(base_desc, (d.height - d.baseline) * size))
-        run_extra.push(0.0)
         let (left_room, right_room) = r.run_pill_edges(k, size)
+        let mut flags = held_flag(k)
         let starts_pill = run.ground is Some(_) && r.run_bg(run) != 0L && (k == 0 || !r.same_pill(r.runs[k - 1], run))
         if utf16::len(run.text) == 0 &&
         starts.length() > 0 &&
         !starts_pill &&
         (link_bits[k] & 4) != 0 {
-          if run_trails.is_empty() {
-            for _ in 0..<total_runs {
-              run_trails.push(false)
-            }
-          }
-          run_trails[k] = true
+          flags = flags | rich_run_trails
         }
-        run_c0.push(starts.length())
+        let c0 = starts.length()
         starts.push(off)
         lens.push(utf16::len(run.text))
         adv.push(left_room + d.width * size + right_room)
@@ -1577,16 +1738,30 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         keys.push(-2)
         cu.push(0xFFFC)
         run_of.push(k)
-        run_c1.push(starts.length())
+        runs.push(RichRun::{
+          start: off,
+          c0,
+          c1: starts.length(),
+          flags,
+          size,
+          a: d.baseline * size,
+          d: (d.height - d.baseline) * size,
+          lasc: dmax(base_asc, d.baseline * size),
+          ldesc: dmax(base_desc, (d.height - d.baseline) * size),
+          extra: 0.0,
+        })
         sb.write_string(run.text)
         off = off + utf16::len(run.text)
-        drawings.push(Some(({ let lit_1 : text::InlineDrawing = {
+        if drawings.is_empty() {
+          drawings = Array::make(total_runs, Option::None)
+        }
+        drawings[k] = Some(({ let lit_1 : text::InlineDrawing = {
           width: d.width * size,
           height: d.height * size,
           baseline: d.baseline * size,
           paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }) }),
           words: collections::arr_map(d.words, fn(w) { (w.0, w.1 * size, w.2 * size, w.3 * size) }),
-        }; lit_1 })))
+        }; lit_1 }))
         if !run.drawing_strokes.is_empty() {
           let scaled : Array[text::InlineStroke] = []
           for s in run.drawing_strokes {
@@ -1600,9 +1775,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
           }
           if !scaled.is_empty() {
             if drawing_strokes.is_empty() {
-              for _ in 0..<total_runs {
-                drawing_strokes.push(empty_inline_strokes)
-              }
+              drawing_strokes = Array::make(total_runs, empty_inline_strokes)
             }
             drawing_strokes[k] = scaled
           }
@@ -1705,15 +1878,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
                 }
               }
             }
-            drawings.push(None)
-            run_start.push(off + local_start[j])
-            run_size.push(size)
-            run_a.push(a)
-            run_d.push(d)
-            run_lasc.push(lasc)
-            run_ldesc.push(ldesc)
-            run_extra.push(rx_val)
-            run_c0.push(starts.length())
+            let c0 = starts.length()
             for c in batch_c0[j]..<batch_c1[j] {
               starts.push(s.start_at(c) + off)
               lens.push(s.len_at(c))
@@ -1723,7 +1888,18 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
               cu.push(s.cu_at(c))
               run_of.push(rk)
             }
-            run_c1.push(starts.length())
+            runs.push(RichRun::{
+              start: off + local_start[j],
+              c0,
+              c1: starts.length(),
+              flags: held_flag(rk),
+              size,
+              a,
+              d,
+              lasc,
+              ldesc,
+              extra: rx_val,
+            })
           }
           if m > 0 {
             spaced_before = None
@@ -1746,7 +1922,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let text = sb.to_string()
   // Defer UAX line_breaks until rich_lines actually overflows a line or rich_least_w asks for it (RichPrep::breaks),
   // avoiding line-break analysis for every single-line or hard-newline-only `wrap=true` rich paragraph.
-  let brk : Array[Int] = []
+  let brk : Array[Int] = empty_rich_ints
   // a label (a run on a ground of its own shape) is one thing, as CSS's inline-block is: a line breaks before it
   // (right to left: each line's clusters put in their visual order, rich_lines)
   let bd = if r.rtl { Some(text::Bidi::new(text, dir=1)) } else if all_simple_ltr { None } else { text::bidi_mixed(text) }
@@ -1755,36 +1931,31 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     Some(b) => rich_mirror_keys(r, text, b, starts, lens, keys, run_of, pieces_bidi)
     Option::None => ()
   }
+  // (no inset anywhere, all of one run, nothing left out at a line's edge: the shared empty arrays, pre_at and
+  // run_of_at reading them as all nothing and all the first)
+  let mut no_pre = true
+  for v in pre {
+    if v != 0.0 {
+      no_pre = false
+      break
+    }
+  }
   RichPrep::{
-    text: text,
-    run_start: run_start,
-    run_c0: run_c0,
-    run_c1: run_c1,
-    run_size: run_size,
-    run_a: run_a,
-    run_d: run_d,
-    run_lasc: run_lasc,
-    run_ldesc: run_ldesc,
-    run_extra: run_extra,
-    drawings: drawings,
-    drawing_strokes: drawing_strokes,
-    run_trails: run_trails,
-    run_held: run_held,
-    starts: starts,
-    lens: lens,
-    adv: adv,
-    pre: pre,
-    keys: keys,
-    cu: cu,
-    brk: brk,
-    run_of: run_of,
-    trail: trail,
-    lead: lead,
+    text,
+    runs,
+    rare: rich_rare_of(drawings, drawing_strokes, bd, trail, lead),
+    starts,
+    lens,
+    adv,
+    pre: if no_pre { empty_rich_doubles } else { pre },
+    keys,
+    cu,
+    brk,
+    run_of: if total_runs <= 1 { empty_rich_ints } else { run_of },
     len: off,
-    base_asc: base_asc,
-    base_desc: base_desc,
-    extra: extra,
-    bidi: bd,
+    base_asc,
+    base_desc,
+    extra,
     one_shape: Option::None,
   }
 }
@@ -1879,49 +2050,53 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
   }
   let n = s.count()
   let (room, after) = r.run_room(run, size)
-  let pre = Array::make(n, s.extra.pad)
-  for i, shift in s.extra.shift {
-    pre[i] = pre[i] + shift
+  // (no inset on any cluster: the shared empty array, pre_at reading it as none)
+  let pre = if s.extra.pad == 0.0 && s.extra.shift.is_empty() && room == 0.0 {
+    empty_rich_doubles
+  } else {
+    let pre = Array::make(n, s.extra.pad)
+    for i, shift in s.extra.shift {
+      pre[i] = pre[i] + shift
+    }
+    pre
   }
   let adv = if n > 0 && (room != 0.0 || after != 0.0) {
     let adv = s.adv.copy()
     adv[0] = adv[0] + room
-    pre[0] = pre[0] + room
+    // (no inset of its own only where `room` is none: the shared empty insets, read as none, left as they are)
+    if !pre.is_empty() {
+      pre[0] = pre[0] + room
+    }
     adv[n - 1] = adv[n - 1] + room + after
     adv
   } else {
     s.adv
   }
+  // (what a line's edge leaves out of its clusters its shape's, where no ground is round them: RichPrep::trail)
+  let edges = if room == 0.0 && after == 0.0 && !(s.extra.trail.is_empty() && s.extra.lead.is_empty()) {
+    rich_run_edges
+  } else {
+    0
+  }
+  let runs : Array[RichRun] = Array::with_capacity(1)
+  runs.push(RichRun::{ start: 0, c0: 0, c1: n, flags: edges, size, a, d, lasc, ldesc: l - lasc, extra: if fit { rx } else { 0.0 } })
   RichPrep::{
     text: run.text,
-    run_start: [0],
-    run_c0: [0],
-    run_c1: [n],
-    run_size: [size],
-    run_a: [a],
-    run_d: [d],
-    run_lasc: [lasc],
-    run_ldesc: [l - lasc],
-    run_extra: [if fit { rx } else { 0.0 }],
-    drawings: [Option::None],
-    drawing_strokes: [],
-    run_trails: [],
-    run_held: [],
+    runs,
+    // (its levels and edges its shape's: RichPrep::bidi, RichPrep::trail, RichPrep::lead)
+    rare: empty_rich_rare,
     starts: s.starts_all(),
     lens: s.lens_all(),
-    adv: adv,
-    pre: pre,
+    adv,
+    pre,
     keys: s.keys_all(),
     cu: s.cu_all(),
-    brk: [],
-    run_of: Array::make(n, 0),
-    trail: if room == 0.0 && after == 0.0 { s.extra.trail } else { [] },
-    lead: if room == 0.0 && after == 0.0 { s.extra.lead } else { [] },
+    brk: empty_rich_ints,
+    run_of: empty_rich_ints,
     len: utf16::len(run.text),
-    base_asc: base_asc,
-    base_desc: base_desc,
-    extra: extra,
-    bidi: s.bidi(),
+    base_asc,
+    base_desc,
+    extra,
     one_shape: Some(s),
   }
 }
@@ -1944,7 +2119,8 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           Some(edits) => {
             if !cut_own {
               adv = adv.copy()
-              pre = pre.copy()
+              // (an inset written where none had one: an array of this layout's own, never the shared empty one)
+              pre = if pre.is_empty() { Array::make(adv.length(), 0.0) } else { pre.copy() }
               keys = keys.copy()
               cut_own = true
             }
@@ -1961,28 +2137,20 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     }
   }
   let text = p.text
-  let run_start = p.run_start
-  let run_c0 = p.run_c0
-  let run_c1 = p.run_c1
-  let run_size = p.run_size
-  let run_a = p.run_a
-  let run_d = p.run_d
-  let run_lasc = p.run_lasc
-  let run_ldesc = p.run_ldesc
-  let run_extra = p.run_extra
-  let drawings = p.drawings
+  let runs = p.runs
   let starts = p.starts
   let lens = p.lens
   let cu = p.cu
   let n = starts.length()
   // Defer UAX line_breaks until wrapping actually overflows a line (reusing cached p.brk if already populated).
-  let mut brk : Array[Int] = if r.wrap && p.brk.length() == n { p.brk } else { [] }
+  let mut brk : Array[Int] = if r.wrap && p.brk.length() == n { p.brk } else { empty_rich_ints }
   let run_of = p.run_of
   let base_asc = p.base_asc
   let base_desc = p.base_desc
   let extra = p.extra
   // rather than within it, unless it is wider than a whole line; each cluster in one kept whole: where it starts
-  let mut whole : Array[Int] = []
+  // (none: the shared empty array, never written; made as the first capsule kept whole is met)
+  let mut whole : Array[Int] = empty_rich_ints
   if r.wrap {
     let mut k = 0
     while k < r.runs.length() {
@@ -1992,8 +2160,8 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
         k_end = k_end + 1
       }
-      let c0 = run_c0[k]
-      let c1 = run_c1[k_end]
+      let c0 = runs[k].c0
+      let c1 = runs[k_end].c1
       k = k_end + 1
       if run.ground is Option::None || r.run_bg(run) == 0L || c1 - c0 < 2 {
         continue
@@ -2013,50 +2181,16 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     }
   }
   let xs = Array::make(n, 0.0)
-  let line_of = Array::make(n, 0)
-  let line_start = []
-  let line_end = []
-  let line_w = []
-  let lay : RichLayout = RichLayout::{
-    text: text,
-    run_start: run_start,
-    run_c0: run_c0,
-    run_c1: run_c1,
-    run_size: run_size,
-    run_a: run_a,
-    run_d: run_d,
-    run_lasc: run_lasc,
-    run_ldesc: run_ldesc,
-    run_extra: run_extra,
-    drawings: drawings,
-    drawing_strokes: p.drawing_strokes,
-    run_trails: p.run_trails,
-    starts: starts,
-    lens: lens,
-    adv: adv,
-    pre: pre,
-    keys: keys,
-    cu: cu,
-    brk: brk,
-    run_of: run_of,
-    xs: xs,
-    line_of: line_of,
-    line_start: line_start,
-    line_end: line_end,
-    line_w: line_w,
-    line_y: [],
-    line_h: [],
-    line_base: [],
-    lv: [],
-    len: p.len,
-    w: 0.0,
-    h: 0.0,
-  }
+  // (made as the second line starts: none, all on the first)
+  let mut line_of : Array[Int] = empty_rich_ints
+  // each line's clusters and width, its top, height and baseline set once all are broken
+  let lines : Array[RichLine] = []
   // (a wrapped line starting with an opening mark leaves out its empty first half, the mark's cell that much narrower
   // and its glyph that much further left: in this layout's own advances, copied from what every width shares once one
   // line does)
-  let trail = p.trail
-  let lead = p.lead
+  let trail = p.trail()
+  let lead = p.lead()
+  let bidi = p.bidi()
   let mut adv_laid = adv
   let mut pre_laid = pre
   let mut own_adv = false
@@ -2079,9 +2213,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     } else {
       0.0
     }
-    line_start.push(start)
-    line_end.push(end)
-    line_w.push(lw)
+    lines.push(RichLine::{ start, end, w: lw, y: 0.0, h: 0.0, base: 0.0 })
     if lw > w_max {
       w_max = lw
     }
@@ -2089,10 +2221,13 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
 
   // (where a run that leads its line ends, the rest of that line wrapped starts: the clusters such runs end before,
   // and how far in the line being set hangs; none of them, nothing hangs)
-  let hang_at : Array[Int] = []
+  let mut hang_at : Array[Int] = empty_rich_ints
   for k, run in r.runs {
-    if run.leads() && run_c1[k] > run_c0[k] {
-      hang_at.push(run_c1[k])
+    if run.leads() && runs[k].c1 > runs[k].c0 {
+      if hang_at.is_empty() {
+        hang_at = []
+      }
+      hang_at.push(runs[k].c1)
     }
   }
   let mut hang = 0.0
@@ -2104,9 +2239,16 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   let mut wrapped = false
   while i < n {
     let c = cu[i]
-    if lay.hard_end(i) {
+    if rich_hard_end(cu, i) {
       xs[i] = x
-      line_of[i] = line_start.length()
+      // (line_of made as the first cluster of a second line is put: those before it on the first)
+      let l_now = lines.length()
+      if l_now > 0 {
+        if line_of.is_empty() {
+          line_of = Array::make(n, 0)
+        }
+        line_of[i] = l_now
+      }
       finish(ls, i + 1, false)
       ls = i + 1
       i = i + 1
@@ -2151,8 +2293,8 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       // (a mark of no text trailing a link (its ↗), or a run held to the `@` or leading marks before it (rich_held),
       // never starts a wrapped line: pull what is before it onto the next line with it, or leave it on this line if
       // that is all the line has, overflowing it rather than parting them)
-      if b > ls && (rich_trails(p.run_trails, run_of, b) || rich_held(p, b)) {
-        while b > ls && (rich_trails(p.run_trails, run_of, b) || rich_held(p, b)) {
+      if b > ls && (rich_trails(p, b) || rich_held(p, b)) {
+        while b > ls && (rich_trails(p, b) || rich_held(p, b)) {
           b = b - 1
         }
         if b <= ls {
@@ -2169,38 +2311,45 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
         continue
       }
     }
-    let ld = if wrapped && i == ls && hang == 0.0 && p.bidi is Option::None { sparse_at(lead, i) } else { 0.0 }
+    let ld = if wrapped && i == ls && hang == 0.0 && bidi is Option::None { sparse_at(lead, i) } else { 0.0 }
     if ld != 0.0 {
       if !own_adv {
         adv_laid = adv.copy()
-        pre_laid = pre.copy()
+        pre_laid = if pre.is_empty() { Array::make(n, 0.0) } else { pre.copy() }
         own_adv = true
       }
       adv_laid[i] = a - ld
-      pre_laid[i] = pre[i] - ld
+      pre_laid[i] = (if pre.is_empty() { 0.0 } else { pre[i] }) - ld
     }
     xs[i] = x
-    line_of[i] = line_start.length()
+    // (line_of made as the first cluster of a second line is put: those before it on the first)
+    let l_now = lines.length()
+    if l_now > 0 {
+      if line_of.is_empty() {
+        line_of = Array::make(n, 0)
+      }
+      line_of[i] = l_now
+    }
     x = x + a - ld
     i = i + 1
   }
-  if ls < n || line_start.length() == 0 || (n > 0 && lay.hard_end(n - 1)) {
+  if ls < n || lines.length() == 0 || (n > 0 && rich_hard_end(cu, n - 1)) {
     finish(ls, n, false)
   }
   // right to left: each line's clusters in their visual order
-  // right to left: each line's clusters in their visual order
-  match p.bidi {
+  let lv : Array[Int] = match bidi {
+    Some(_) => Array::make(n, 0)
+    Option::None => empty_rich_ints
+  }
+  match bidi {
     Some(bd) => {
-      for _ in 0..<n {
-        lay.lv.push(0)
-      }
-      for l in 0..<line_start.length() {
-        let a = line_start[l]
-        let mut e = line_end[l]
+      for l in 0..<lines.length() {
+        let a = lines[l].start
+        let mut e = lines[l].end
         while e > a && (cu[e - 1] == 32 || is_nl(cu[e - 1])) {
           e = e - 1
         }
-        bidi_line(bd, starts, lens, adv_laid, xs, lay.lv, a, e, 0.0)
+        bidi_line(bd, starts, lens, adv_laid, xs, lv, a, e, 0.0)
         // (a pill's outer room (run_pill_edges) was put on its logical ends before bidi reordering: where an RTL
         // title moved those clusters inside the capsule, shift the room onto the pill's visual left and right ends)
         let mut shifted = false
@@ -2211,13 +2360,13 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           while k_end + 1 < r.runs.length() && r.same_pill(r.runs[k_end], r.runs[k_end + 1]) {
             k_end = k_end + 1
           }
-          let c_start = run_c0[k]
-          let c_end = run_c1[k_end]
+          let c_start = runs[k].c0
+          let c_end = runs[k_end].c1
           let p0 = if c_start > a { c_start } else { a }
           let p1 = if c_end < e { c_end } else { e }
           if p0 < p1 && r.run_bg(run) != 0L {
-            let left_room = r.run_pill_edges(k, run_size[k]).0
-            let right_room = r.run_pill_edges(k_end, run_size[k_end]).1
+            let left_room = r.run_pill_edges(k, runs[k].size).0
+            let right_room = r.run_pill_edges(k_end, runs[k_end].size).1
             if left_room != 0.0 || right_room != 0.0 {
               let mut v_first = p0
               let mut v_last = p0
@@ -2240,7 +2389,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
               if move_l || move_r {
                 if !own_adv {
                   adv_laid = adv.copy()
-                  pre_laid = pre.copy()
+                  pre_laid = if pre.is_empty() { Array::make(n, 0.0) } else { pre.copy() }
                   own_adv = true
                 }
                 if move_l {
@@ -2260,7 +2409,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           k = k_end + 1
         }
         if shifted {
-          let levels = collections::arr_makei(e - a, fn(j) { lay.lv[a + j] })
+          let levels = collections::arr_makei(e - a, fn(j) { lv[a + j] })
           let mut x = 0.0
           for j in text::visual_order(levels) {
             xs[a + j] = x
@@ -2274,7 +2423,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   // each line as high as its tallest run needs, its baseline shared
   let mut y = 0.0
   let mut last_extra = extra
-  let line_n = line_start.length()
+  let line_n = lines.length()
   let last_line = line_n - 1
   // Fast path when all non-empty runs share uniform effective line metrics (single-run paragraphs and uniform prose).
   let mut uniform = true
@@ -2282,13 +2431,14 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   let mut uni_desc = base_desc
   let mut uni_extra = extra
   let mut seen_nonempty = false
-  for k in 0..<run_lasc.length() {
-    if run_c1[k] <= run_c0[k] {
+  for k in 0..<runs.length() {
+    let run = runs[k]
+    if run.c1 <= run.c0 {
       continue
     }
-    let ra = dmax(base_asc, run_lasc[k])
-    let rd = dmax(base_desc, run_ldesc[k])
-    let rx = dmax(extra, run_extra[k])
+    let ra = dmax(base_asc, run.lasc)
+    let rd = dmax(base_desc, run.ldesc)
+    let rx = dmax(extra, run.extra)
     if !seen_nonempty {
       seen_nonempty = true
       uni_asc = ra
@@ -2301,67 +2451,78 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   }
   if uniform {
     for l in 0..<line_n {
-      let empty = line_start[l] >= line_end[l]
+      let line = lines[l]
+      let empty = line.start >= line.end
       let asc = if empty { base_asc } else { uni_asc }
       let desc = if empty { base_desc } else { uni_desc }
       if l == last_line && !empty {
         last_extra = uni_extra
       }
-      lay.line_y.push(y)
-      lay.line_h.push(asc + desc)
-      lay.line_base.push(asc)
+      lines[l] = RichLine::{ start: line.start, end: line.end, w: line.w, y, h: asc + desc, base: asc }
       y = y + asc + desc
     }
   } else {
+    let one_run = run_of.is_empty()
     for l in 0..<line_n {
+      let line = lines[l]
       let mut asc = base_asc
       let mut desc = base_desc
       let is_last = l == last_line
-      for c in line_start[l]..<line_end[l] {
-        let k = run_of[c]
-        asc = dmax(asc, run_lasc[k])
-        desc = dmax(desc, run_ldesc[k])
+      for c in line.start..<line.end {
+        let run = runs[if one_run { 0 } else { run_of[c] }]
+        asc = dmax(asc, run.lasc)
+        desc = dmax(desc, run.ldesc)
         if is_last {
-          last_extra = dmax(last_extra, run_extra[k])
+          last_extra = dmax(last_extra, run.extra)
         }
       }
-      lay.line_y.push(y)
-      lay.line_h.push(asc + desc)
-      lay.line_base.push(asc)
+      lines[l] = RichLine::{ start: line.start, end: line.end, w: line.w, y, h: asc + desc, base: asc }
       y = y + asc + desc
     }
   }
-  RichLayout::{ ..lay, adv: adv_laid, pre: pre_laid, brk: brk, w: w_max, h: y + last_extra }
+  RichLayout::{
+    prep: p,
+    adv: adv_laid,
+    pre: pre_laid,
+    keys,
+    brk,
+    xs,
+    line_of,
+    lines,
+    lv,
+    w: w_max,
+    h: y + last_extra,
+  }
 }
 
 ///|
 pub fn RichLayout::line_count(self : RichLayout) -> Int {
-  self.line_start.length()
+  self.lines.length()
 }
 
 ///|
 /// The start and end offsets (UTF-16, in the paragraph's text) of a line.
 pub fn RichLayout::line_range(self : RichLayout, line : Int) -> (Int, Int) {
-  let a = self.line_start[line]
-  let b = self.line_end[line]
-  let n = self.starts.length()
+  let a = self.lines[line].start
+  let b = self.lines[line].end
+  let n = self.prep.starts.length()
   (if a < n {
-    self.starts[a]
+    self.prep.starts[a]
   } else {
-    self.len
+    self.prep.len
   }, if b < n {
-    self.starts[b]
+    self.prep.starts[b]
   } else {
-    self.len
+    self.prep.len
   })
 }
 
 ///|
 /// Which line a point's y is on.
 pub fn RichLayout::line_at(self : RichLayout, y : Double) -> Int {
-  let lines = self.line_start.length()
+  let lines = self.lines.length()
   let mut l = 0
-  while l + 1 < lines && y >= self.line_y[l + 1] {
+  while l + 1 < lines && y >= self.lines[l + 1].y {
     l = l + 1
   }
   l
@@ -2371,28 +2532,28 @@ pub fn RichLayout::line_at(self : RichLayout, y : Double) -> Int {
 /// The UTF-16 offset nearest to a point in the paragraph (relative to its
 /// top left).
 pub fn RichLayout::offset_at(self : RichLayout, x : Double, y : Double) -> Int {
-  let n = self.starts.length()
-  if n == 0 || self.line_start.length() == 0 {
+  let n = self.prep.starts.length()
+  if n == 0 || self.lines.length() == 0 {
     return 0
   }
   let line = self.line_at(y)
-  let a = self.line_start[line]
-  let b = self.line_end[line]
+  let a = self.lines[line].start
+  let b = self.lines[line].end
   if self.lv.length() > 0 {
-    return bidi_offset_at(self.starts, self.lens, self.adv, self.xs, self.lv, self.cu, a, b, x)
+    return bidi_offset_at(self.prep.starts, self.prep.lens, self.adv, self.xs, self.lv, self.prep.cu, a, b, x)
   }
   for c in a..<b {
-    if is_nl(self.cu[c]) {
-      return self.starts[c]
+    if is_nl(self.prep.cu[c]) {
+      return self.prep.starts[c]
     }
     if x < self.xs[c] + self.adv[c] / 2.0 {
-      return self.starts[c]
+      return self.prep.starts[c]
     }
   }
   if b >= n {
-    self.len
+    self.prep.len
   } else {
-    self.starts[b]
+    self.prep.starts[b]
   }
 }
 
@@ -2400,28 +2561,28 @@ pub fn RichLayout::offset_at(self : RichLayout, x : Double, y : Double) -> Int {
 /// Where a caret at `off` would be: x, the top of its line, the line's
 /// height.
 pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Double) {
-  let n = self.starts.length()
+  let n = self.prep.starts.length()
   if n == 0 {
-    return (0.0, 0.0, if self.line_h.length() > 0 { self.line_h[0] } else { 0.0 })
+    return (0.0, 0.0, if self.lines.length() > 0 { self.lines[0].h } else { 0.0 })
   }
   let mut c = 0
   // (a mark trailing what is before it (a link's ↗) stays before a caret at its offset)
   while c < n &&
-  (self.starts[c] < off ||
-    (self.starts[c] == off && rich_trails(self.run_trails, self.run_of, c))) {
+  (self.prep.starts[c] < off ||
+    (self.prep.starts[c] == off && rich_trails(self.prep, c))) {
     c = c + 1
   }
   if c >= n {
     let last = n - 1
-    let l = self.line_start.length() - 1
+    let l = self.lines.length() - 1
     if self.hard_end(last) {
-      return (0.0, self.line_y[l], self.line_h[l])
+      return (0.0, self.lines[l].y, self.lines[l].h)
     }
-    let ll = self.line_of[last]
-    (caret_after(self.xs, self.adv, self.lv, last), self.line_y[ll], self.line_h[ll])
+    let ll = self.line_of_at(last)
+    (caret_after(self.xs, self.adv, self.lv, last), self.lines[ll].y, self.lines[ll].h)
   } else {
-    let l = self.line_of[c]
-    (caret_before(self.xs, self.adv, self.lv, c), self.line_y[l], self.line_h[l])
+    let l = self.line_of_at(c)
+    (caret_before(self.xs, self.adv, self.lv, c), self.lines[l].y, self.lines[l].h)
   }
 }
 
@@ -2433,18 +2594,18 @@ pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, 
   if self.lv.length() > 0 {
     // (a mark trailing what is before it (a link's ↗) belongs to the text before its offset, not after it:
     // shifting its selection offset by -1 maps `s > a && s <= b` onto `visual_selection_spans`'s `[a, b)`)
-    let sel_starts = if self.run_trails.is_empty() {
-      self.starts
+    let sel_starts = if !rich_any_trails(self.prep) {
+      self.prep.starts
     } else {
-      collections::arr_makei(self.starts.length(), fn(c) {
-        if rich_trails(self.run_trails, self.run_of, c) {
-          self.starts[c] - 1
+      collections::arr_makei(self.prep.starts.length(), fn(c) {
+        if rich_trails(self.prep, c) {
+          self.prep.starts[c] - 1
         } else {
-          self.starts[c]
+          self.prep.starts[c]
         }
       })
     }
-    for l in 0..<self.line_start.length() {
+    for l in 0..<self.lines.length() {
       let (la, lb) = self.line_range(l)
       if la >= b || lb <= a {
         continue
@@ -2454,33 +2615,33 @@ pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, 
         self.adv,
         self.xs,
         self.lv,
-        self.cu,
-        self.line_start[l],
-        self.line_end[l],
+        self.prep.cu,
+        self.lines[l].start,
+        self.lines[l].end,
         a,
         b,
       )
       for sp in spans {
-        out.push((sp.0, self.line_y[l], sp.1 - sp.0, self.line_h[l]))
+        out.push((sp.0, self.lines[l].y, sp.1 - sp.0, self.lines[l].h))
       }
     }
     return out
   }
-  let n = self.starts.length()
+  let n = self.prep.starts.length()
   let mut l = -1
   let mut x0 = 0.0
   let mut x1 = 0.0
   for c in 0..<n {
-    let s = self.starts[c]
+    let s = self.prep.starts[c]
     // (a mark trailing what is before it (a link's ↗) is in the text before its offset, not after it)
-    let trails = rich_trails(self.run_trails, self.run_of, c)
-    if (if trails { s <= a || s > b } else { s < a || s >= b }) || is_nl(self.cu[c]) {
+    let trails = rich_trails(self.prep, c)
+    if (if trails { s <= a || s > b } else { s < a || s >= b }) || is_nl(self.prep.cu[c]) {
       continue
     }
-    let cl = self.line_of[c]
+    let cl = self.line_of_at(c)
     if cl != l {
       if l >= 0 {
-        out.push((x0, self.line_y[l], x1 - x0, self.line_h[l]))
+        out.push((x0, self.lines[l].y, x1 - x0, self.lines[l].h))
       }
       l = cl
       x0 = self.xs[c]
@@ -2494,7 +2655,7 @@ pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, 
     }
   }
   if l >= 0 {
-    out.push((x0, self.line_y[l], x1 - x0, self.line_h[l]))
+    out.push((x0, self.lines[l].y, x1 - x0, self.lines[l].h))
   }
   out
 }
@@ -2503,12 +2664,12 @@ pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, 
 /// The run the text at `off` is in (-1 past the end).
 pub fn RichLayout::run_at(self : RichLayout, off : Int) -> Int {
   let mut k = -1
-  for i, s in self.run_start {
-    if s <= off {
+  for i, run in self.prep.runs {
+    if run.start <= off {
       k = i
     }
   }
-  if off >= self.len {
+  if off >= self.prep.len {
     -1
   } else {
     k
@@ -2518,19 +2679,19 @@ pub fn RichLayout::run_at(self : RichLayout, off : Int) -> Int {
 ///|
 /// Its words: the paragraph's text, its runs' end to end. Read only.
 pub fn RichLayout::words(self : RichLayout) -> String {
-  self.text
+  self.prep.text
 }
 
 ///|
 /// How many clusters it is laid out in. Read only.
 pub fn RichLayout::cluster_count(self : RichLayout) -> Int {
-  self.cu.length()
+  self.prep.cu.length()
 }
 
 ///|
 /// The first UTF-16 code unit of cluster `c`. Read only.
 pub fn RichLayout::cluster_cu_at(self : RichLayout, c : Int) -> Int {
-  self.cu[c]
+  self.prep.cu[c]
 }
 
 ///|
@@ -2548,61 +2709,61 @@ pub fn RichLayout::cluster_adv_at(self : RichLayout, c : Int) -> Double {
 ///|
 /// The line cluster `c` is on. Read only.
 pub fn RichLayout::cluster_line_of(self : RichLayout, c : Int) -> Int {
-  self.line_of[c]
+  self.line_of_at(c)
 }
 
 ///|
 /// How many runs it has. Read only.
 pub fn RichLayout::run_count(self : RichLayout) -> Int {
-  self.run_c0.length()
+  self.prep.runs.length()
 }
 
 ///|
 /// The first cluster of run `r`. Read only.
 pub fn RichLayout::run_c0_at(self : RichLayout, r : Int) -> Int {
-  self.run_c0[r]
+  self.prep.runs[r].c0
 }
 
 ///|
 /// The cluster past the last of run `r`. Read only.
 pub fn RichLayout::run_c1_at(self : RichLayout, r : Int) -> Int {
-  self.run_c1[r]
+  self.prep.runs[r].c1
 }
 
 ///|
 /// The size run `r` is drawn at. Read only.
 pub fn RichLayout::run_size_at(self : RichLayout, r : Int) -> Double {
-  self.run_size[r]
+  self.prep.runs[r].size
 }
 
 ///|
 /// The ascent of run `r`'s face at its size. Read only.
 pub fn RichLayout::run_a_at(self : RichLayout, r : Int) -> Double {
-  self.run_a[r]
+  self.prep.runs[r].a
 }
 
 ///|
 /// The descent of run `r`'s face at its size. Read only.
 pub fn RichLayout::run_d_at(self : RichLayout, r : Int) -> Double {
-  self.run_d[r]
+  self.prep.runs[r].d
 }
 
 ///|
 /// The top of line `l` under the paragraph's top. Read only.
 pub fn RichLayout::line_y_at(self : RichLayout, l : Int) -> Double {
-  self.line_y[l]
+  self.lines[l].y
 }
 
 ///|
 /// How high line `l` is. Read only.
 pub fn RichLayout::line_h_at(self : RichLayout, l : Int) -> Double {
-  self.line_h[l]
+  self.lines[l].h
 }
 
 ///|
 /// Line `l`'s baseline under its top. Read only.
 pub fn RichLayout::line_base_at(self : RichLayout, l : Int) -> Double {
-  self.line_base[l]
+  self.lines[l].base
 }
 
 ///|
@@ -2629,17 +2790,25 @@ fn RichLayout::span_x(self : RichLayout, c0 : Int, c1 : Int) -> (Double, Double)
 /// the spaces a line ends in.
 fn RichLayout::pieces(self : RichLayout, k : Int) -> Array[(Int, Int, Int)] {
   let out = []
-  let c0 = self.run_c0[k]
-  let c1 = self.run_c1[k]
+  let run = self.prep.runs[k]
+  let c0 = run.c0
+  let c1 = run.c1
+  let cu = self.prep.cu
+  let line_of = self.line_of
   let mut c = c0
   while c < c1 {
-    let l = self.line_of[c]
+    // (all on the first line where none is on another: the whole run)
+    let l = if line_of.is_empty() { 0 } else { line_of[c] }
     let mut e = c
-    while e < c1 && self.line_of[e] == l {
-      e = e + 1
+    if line_of.is_empty() {
+      e = c1
+    } else {
+      while e < c1 && line_of[e] == l {
+        e = e + 1
+      }
     }
     let mut t = e
-    while t > c && (self.cu[t - 1] == 32 || is_nl(self.cu[t - 1])) {
+    while t > c && (cu[t - 1] == 32 || is_nl(cu[t - 1])) {
       t = t - 1
     }
     if t > c {
@@ -2877,9 +3046,9 @@ fn Node::rich_layout(self : Node, max_w : Double) -> Option[RichLayout] {
       }
       let rl = layout_rich(r, max_w)
       self.rl_whole = if r.wrap { 0.0 / 0.0 } else { rl.w }
-      let cut = if r.wrap && r.max_lines > 0 && rl.line_start.length() > r.max_lines {
+      let cut = if r.wrap && r.max_lines > 0 && rl.lines.length() > r.max_lines {
         Some(cut_rich(r, rl, max_w))
-      } else if !r.wrap && rl.line_start.length() == 1 && rl.w > max_w + 0.5 {
+      } else if !r.wrap && rl.lines.length() == 1 && rl.w > max_w + 0.5 {
         // (its one line as the first of lines cut after it)
         Some(cut_rich(Rich::{ ..r, max_lines: 1 }, rl, max_w))
       } else {
@@ -2904,17 +3073,17 @@ fn Node::rich_layout(self : Node, max_w : Double) -> Option[RichLayout] {
 /// link). The lines before stay as they were. Its runs, to be laid out and drawn. `settle` false: the first cut tried,
 /// before it is laid out to see it fits (nothing shaped but the ellipsis).
 fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Rich {
-  let count = lay.starts.length()
-  let a = lay.line_start[r.max_lines - 1]
+  let count = lay.prep.starts.length()
+  let a = lay.lines[r.max_lines - 1].start
   // the run the line's words end in, by the last of it that fits
-  let style_of = fn(c : Int) { r.runs[lay.run_of[imin(imax(c, 0), count - 1)]] }
+  let style_of = fn(c : Int) { r.runs[lay.run_of_at(imin(imax(c, 0), count - 1))] }
   let dots_w = fn(run : text::Run) {
     collections::arr_fold(shape("…", r.run_size(run), r.run_weight(run), style=r.run_style(run), spacing=r.spacing).adv, 0.0, fn(s, x) { s + x })
 
   }
   let mut end = a
   let mut x = 0.0
-  while end < count && !is_nl(lay.cu[end]) {
+  while end < count && !is_nl(lay.prep.cu[end]) {
     let room = w - dots_w(style_of(end))
     if x + lay.adv[end] > room + 0.01 {
       break
@@ -2926,8 +3095,8 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
   let trim_end = fn(e : Int) -> Int {
     let mut e = e
     while e > a &&
-    (lay.cu[e - 1] == 32 ||
-      (lay.lens[e - 1] == 0 && lay.drawings[lay.run_of[e - 1]] is Some(_))) {
+    (lay.prep.cu[e - 1] == 32 ||
+      (lay.prep.lens[e - 1] == 0 && lay.drawing_at(lay.run_of_at(e - 1)) is Some(_))) {
       e = e - 1
     }
     e
@@ -2940,7 +3109,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
       Some((c0, c1)) =>
       if c0 > a {
         let mut e = c0
-        while e > a && lay.cu[e - 1] == 32 {
+        while e > a && lay.prep.cu[e - 1] == 32 {
           e = e - 1
         }
         (e, true)
@@ -2953,7 +3122,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
   let (placed, dots) = place(trim_end(end))
   end = placed
   let cut_at = fn(end : Int, dots : Bool) -> Rich {
-    let cut = if end < count { lay.starts[end] } else { lay.len }
+    let cut = if end < count { lay.prep.starts[end] } else { lay.prep.len }
     let last = style_of(if end > a { end - 1 } else { a })
     let runs : Array[text::Run] = []
     let mut off = 0
@@ -2988,8 +3157,8 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
   // it fits. Laid out as its callers lay it out next, in the width they do: kept, not laid out twice, rich_kept_of)
   while end > a {
     let cl = layout_rich(out, if r.wrap { w } else { 1.0e9 })
-    let n = cl.line_start.length()
-    let over = if r.wrap { n > r.max_lines || (n > 0 && cl.line_w[n - 1] > w + 0.5) } else { cl.w > w + 0.5 }
+    let n = cl.lines.length()
+    let over = if r.wrap { n > r.max_lines || (n > 0 && cl.lines[n - 1].w > w + 0.5) } else { cl.w > w + 0.5 }
     if !over {
       break
     }
@@ -3005,7 +3174,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
 
 ///|
 fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
-  if words_zoom.v == 1.0 || lay.run_c0.length() != r.runs.length() {
+  if words_zoom.v == 1.0 || lay.prep.runs.length() != r.runs.length() {
     return Option::None
   }
   let keys = lay.keys.copy()
@@ -3016,7 +3185,7 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
     if run.drawing is Some(_) {
       continue
     }
-    let (c0, c1) = (lay.run_c0[k], lay.run_c1[k])
+    let (c0, c1) = (lay.prep.runs[k].c0, lay.prep.runs[k].c1)
     let style = r.run_style(run)
     let cjk_override = r.run_cjk_override(run, style)
     let s = shape(run.text, r.run_size(run), r.run_weight(run), style=style, spacing=r.spacing, cjk_override=cjk_override, rtl=one && r.rtl)
@@ -3032,11 +3201,11 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
     }
   }
   // (each mirrored character as the paragraph reads it, as at its own size: rich_mirror_keys)
-  match prep.bidi {
+  match prep.bidi() {
     Some(bd) if !one && prep.starts.length() == keys.length() => {
       let z = words_zoom.v
       bidi_mirror_keys(prep.text, bd, prep.starts, prep.lens, keys, fn(c, ch) {
-        let run = r.runs[lay.run_of[c]]
+        let run = r.runs[lay.run_of_at(c)]
         let style = r.run_style(run)
         let s = shape(ch.unsafe_to_char().to_string(), r.run_size(run) * z, r.run_weight(run), style=style, spacing=r.spacing * z, cjk_override=r.run_cjk_override(run, style))
         if s.count() == 1 { s.keys[0] } else { -1 }
@@ -3052,7 +3221,7 @@ fn rich_zoomed_keys(r : Rich, lay : RichLayout) -> Option[Array[Int]] {
         keys[c] = if lay.keys[c] < 0 {
           -1
         } else {
-          let k = lay.run_of[c]
+          let k = lay.run_of_at(c)
           let run = r.runs[k]
           let style = r.run_style(run)
           let cjk_override = r.run_cjk_override(run, style)
@@ -3140,8 +3309,8 @@ fn Rich::run_colors(self : Rich, words : Int64) -> Array[Int64] {
 /// Where line `l` of a paragraph laid out in `lay` starts across from `ox`: there, or in the middle of `center_in`
 /// where given, by its width without the spaces it ends in (emit_rich_glyphs').
 fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Double {
-  if l < lay.line_w.length() {
-    ox + words_line_dx(center_in, lay.line_w[l])
+  if l < lay.lines.length() {
+    ox + words_line_dx(center_in, lay.lines[l].w)
   } else {
     ox
   }
@@ -3174,45 +3343,45 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         }
       }
       let bg = if is_pressed { r.pressed_bg } else { r.run_bg(run) }
-      let c_start = lay.run_c0[k]
-      let c_end = lay.run_c1[k_end]
+      let c_start = lay.prep.runs[k].c0
+      let c_end = lay.prep.runs[k_end].c1
       if bg != 0L && c_start < c_end {
-        let mut ref_a = lay.run_a[k]
-        let mut ref_d = lay.run_d[k]
-        let mut ref_size = lay.run_size[k]
+        let mut ref_a = lay.prep.runs[k].a
+        let mut ref_d = lay.prep.runs[k].d
+        let mut ref_size = lay.prep.runs[k].size
         let mut got_text = r.runs[k].drawing is Option::None
         for j in (k + 1)..=k_end {
           let is_text = r.runs[j].drawing is Option::None
-          if (is_text && !got_text) || (is_text == got_text && lay.run_size[j] > ref_size) {
-            ref_a = lay.run_a[j]
-            ref_d = lay.run_d[j]
-            ref_size = lay.run_size[j]
+          if (is_text && !got_text) || (is_text == got_text && lay.prep.runs[j].size > ref_size) {
+            ref_a = lay.prep.runs[j].a
+            ref_d = lay.prep.runs[j].d
+            ref_size = lay.prep.runs[j].size
             got_text = is_text
           }
         }
-        let tail_after = r.run_room(r.runs[k_end], lay.run_size[k_end]).1
+        let tail_after = r.run_room(r.runs[k_end], lay.prep.runs[k_end].size).1
         // (its middle over each line's baseline, once for all its lines)
-        let pill_mid = if run.ground is Some(_) { r.pill_mid(lay.run_size, k, k_end, mids) } else { 0.0 }
-        let rule_mid = if run.ground is Some(_) { r.pill_mid(lay.run_size, k, k_end, no_ink_mids) } else { 0.0 }
+        let pill_mid = if run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k_end, mids) } else { 0.0 }
+        let rule_mid = if run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k_end, no_ink_mids) } else { 0.0 }
         let mut c = c_start
         while c < c_end {
-          let l = lay.line_of[c]
+          let l = lay.line_of_at(c)
           let mut ce = c + 1
-          while ce < c_end && lay.line_of[ce] == l {
+          while ce < c_end && lay.line_of_at(ce) == l {
             ce = ce + 1
           }
           let ox = rich_line_x(lay, l, ox0, center_in)
-          let top = oy + lay.line_y[l]
+          let top = oy + lay.lines[l].y
           let (sx0, sx1) = lay.span_x(c, ce)
           let bx0 = ox + sx0
           let bx1 = ox + sx1 - (if ce == c_end { tail_after } else { 0.0 })
-          let base = top + lay.line_base[l]
-          let from = lay.line_of[c_start] != l
-          let on = lay.line_of[c_end - 1] != l
+          let base = top + lay.lines[l].base
+          let from = lay.line_of_at(c_start) != l
+          let on = lay.line_of_at(c_end - 1) != l
           let (by, bh, corner) = match run.ground {
             Option::None => (base - ref_a - 1.0, ref_a + ref_d + 2.0, dmin(4.0, (ref_a + ref_d) / 2.0))
             // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent; within its line)
-            Some(g) => pill_ground_rect(g, ref_size, base + ink_dy - pill_mid, base - rule_mid, top, lay.line_h[l])
+            Some(g) => pill_ground_rect(g, ref_size, base + ink_dy - pill_mid, base - rule_mid, top, lay.lines[l].h)
           }
           if from || on {
             let tooth = torn_tooth(bh)
@@ -3229,9 +3398,9 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         for p in lay.pieces(j) {
           let (l, c0, c1) = p
           let ox = rich_line_x(lay, l, ox0, center_in)
-          let top = oy + lay.line_y[l]
+          let top = oy + lay.lines[l].y
           let (sx0, sx1) = lay.span_x(c0, c1)
-          piece(j, ox + sx0, top, ox + sx1, top + lay.line_h[l])
+          piece(j, ox + sx0, top, ox + sx1, top + lay.lines[l].h)
         }
       }
       k = k_end + 1
@@ -3245,27 +3414,27 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
       continue
     }
     // (its middle over each line's baseline, once for all its lines)
-    let pill_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.run_size, k, k, mids) } else { 0.0 }
-    let rule_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.run_size, k, k, no_ink_mids) } else { 0.0 }
+    let pill_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, mids) } else { 0.0 }
+    let rule_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, no_ink_mids) } else { 0.0 }
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
-      let top = oy + lay.line_y[l]
+      let top = oy + lay.lines[l].y
       let (sx0, sx1) = lay.span_x(c0, c1)
       let x0 = ox + sx0
       let x1 = ox + sx1
       if bg != 0L {
-        let base = top + lay.line_base[l]
-        let a = lay.run_a[k]
-        let d = lay.run_d[k]
+        let base = top + lay.lines[l].base
+        let a = lay.prep.runs[k].a
+        let d = lay.prep.runs[k].d
         // a ground carried on to the next line, or from the last, is torn there: its edge a row of teeth past the
         // words, so its pieces read as one broken across lines
-        let from = lay.line_of[lay.run_c0[k]] != l
-        let on = lay.line_of[lay.run_c1[k] - 1] != l
+        let from = lay.line_of_at(lay.prep.runs[k].c0) != l
+        let on = lay.line_of_at(lay.prep.runs[k].c1 - 1) != l
         let (bx0, bx1) = if pressed && r.run_bg(run) == 0L {
           (x0 - 2.0, x1 + 2.0)
-        } else if c1 == lay.run_c1[k] {
-          (x0, x1 - r.run_room(run, lay.run_size[k]).1)
+        } else if c1 == lay.prep.runs[k].c1 {
+          (x0, x1 - r.run_room(run, lay.prep.runs[k].size).1)
         } else {
           (x0, x1)
         }
@@ -3273,7 +3442,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         // capsule of many runs is (pill_ground_rect)
         let (by, bh, corner) = match run.ground {
           Option::None => (base - a - 1.0, a + d + 2.0, dmin(3.0, (a + d) / 2.0))
-          Some(g) => pill_ground_rect(g, lay.run_size[k], base + ink_dy - pill_mid, base - rule_mid, top, lay.line_h[l])
+          Some(g) => pill_ground_rect(g, lay.prep.runs[k].size, base + ink_dy - pill_mid, base - rule_mid, top, lay.lines[l].h)
         }
         if (from || on) && !(pressed && r.run_bg(run) == 0L) {
           let tooth = torn_tooth(bh)
@@ -3285,7 +3454,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         }
       }
       if link {
-        piece(k, x0, top, x1, top + lay.line_h[l])
+        piece(k, x0, top, x1, top + lay.lines[l].h)
       }
     }
     k = k + 1
@@ -3304,13 +3473,13 @@ fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy
     Some(m) => m
     Option::None => self.rich_ink_mids(r, lay, colors, ox0, center_in)
   }
-  let rises = rich_pill_rises(r, lay.run_size, mids)
+  let rises = rich_pill_rises(r, lay.prep.runs, mids)
   for k, run in r.runs {
     if !run.strike && !run.underline {
       continue
     }
     let rise = if rises.is_empty() { 0.0 } else { rises[k] }
-    let size = lay.run_size[k]
+    let size = lay.prep.runs[k].size
     let t = dmax(1.0, (size / 15.0 * sc).round() / sc)
     // a code run's room either side is not under the line, nor a label's after it
     let (left_room, right_room) = r.run_pill_edges(k, size)
@@ -3321,8 +3490,8 @@ fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy
     let cjk = words_cjk(run.text)
     let strike_up = if !cjk {
       size * 0.27
-    } else if lay.run_a[k] > 0.0 && lay.run_d[k] >= 0.0 {
-      dmin(dmax((lay.run_a[k] - lay.run_d[k]) * 0.5, size * 0.35), size * 0.42)
+    } else if lay.prep.runs[k].a > 0.0 && lay.prep.runs[k].d >= 0.0 {
+      dmin(dmax((lay.prep.runs[k].a - lay.prep.runs[k].d) * 0.5, size * 0.35), size * 0.42)
     } else {
       size * 0.35
     }
@@ -3330,10 +3499,10 @@ fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
-      let base = oy + lay.line_y[l] + lay.line_base[l] - rise
+      let base = oy + lay.lines[l].y + lay.lines[l].base - rise
       let (sx0, sx1) = lay.span_x(c0, c1)
-      let x0 = ox + sx0 + (if c0 == lay.run_c0[k] { room_l } else { 0.0 })
-      let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room_r } else { 0.0 })
+      let x0 = ox + sx0 + (if c0 == lay.prep.runs[k].c0 { room_l } else { 0.0 })
+      let x1 = ox + sx1 - (if c1 == lay.prep.runs[k].c1 { room_r } else { 0.0 })
       if run.strike {
         let y = glyph_y(base - strike_up - t / 2.0, sc)
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
@@ -3389,25 +3558,31 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
     Some(m) => m
     Option::None => self.rich_ink_mids(r, lay, colors, ox, center_in)
   }
-  let rises = rich_pill_rises(r, lay.run_size, mids)
+  let rises = rich_pill_rises(r, lay.prep.runs, mids)
   let ox0 = ox
-  let rn = lay.starts.length()
+  let rn = lay.prep.starts.length()
   if paint_phase.v == 1 && rn >= paint_ahead_min_batch && !rec_whole.v && glyph_look.v is Option::None && paint_ahead_able() {
+    let pre = lay.pre
+    let has_pre = !pre.is_empty()
+    let run_of = lay.prep.run_of
+    let multi_run = !run_of.is_empty()
+    let line_of = lay.line_of
+    let multi_line = !line_of.is_empty()
     for c in 0..<rn {
       let key = lay.keys[c]
       if key < 0 {
         continue
       }
-      if (colors[lay.run_of[c]] & 0xFFL) == 0L {
+      if (colors[if multi_run { run_of[c] } else { 0 }] & 0xFFL) == 0L {
         continue
       }
-      let l = lay.line_of[c]
-      let top = oy + lay.line_y[l]
-      if top > cy1 || top + lay.line_h[l] < cy0 {
+      let l = if multi_line { line_of[c] } else { 0 }
+      let top = oy + lay.lines[l].y
+      if top > cy1 || top + lay.lines[l].h < cy0 {
         continue
       }
-      let ox = if l < lay.line_w.length() {
-        ox0 + words_line_dx(center_in, lay.line_w[l])
+      let ox = if l < lay.lines.length() {
+        ox0 + words_line_dx(center_in, lay.lines[l].w)
       } else {
         ox0
       }
@@ -3415,7 +3590,7 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
         Some(big) if big[c] >= 0 => (big[c], zoom)
         _ => (key, 1.0)
       }
-      paint_ahead_push(glyph_sub(base_key, ox + lay.xs[c] + lay.pre[c], sc, z))
+      paint_ahead_push(glyph_sub(base_key, ox + lay.xs[c] + (if has_pre { pre[c] } else { 0.0 }), sc, z))
     }
     paint_ahead_flush()
   }
@@ -3448,7 +3623,7 @@ fn rich_glyphs_plain(lay : RichLayout, zoom : Double, zoomed : Option[Array[Int]
   clip_out_top() >= 0 {
     return false
   }
-  for d in lay.drawings {
+  for d in lay.prep.rare.drawings {
     if d is Some(_) {
       return false
     }
@@ -3463,7 +3638,7 @@ fn rich_glyphs_plain(lay : RichLayout, zoom : Double, zoomed : Option[Array[Int]
 /// (its place across and down, whether it shows), what a run shares (its ink) and what all share (the clip) worked out
 /// once and each instance after the first starting as a copy of it.
 fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced : Option[UnplacedGlyphs], center_in : Double) -> Unit {
-  let rn = lay.starts.length()
+  let rn = lay.prep.starts.length()
   if rn == 0 {
     return
   }
@@ -3478,6 +3653,18 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
     self.grow()
   }
   let a = self.inst
+  // (what the loop reads of the layout, read once: an inset, a run and a line for each cluster only where it has more
+  // than none, one and one; else the first run and line, asked for once)
+  let keys = lay.keys
+  let xs = lay.xs
+  let pre = lay.pre
+  let has_pre = !pre.is_empty()
+  let runs = lay.prep.runs
+  let run_of = lay.prep.run_of
+  let multi_run = !run_of.is_empty()
+  let lines = lay.lines
+  let line_of = lay.line_of
+  let multi_line = !line_of.is_empty()
   let mut first = -1
   // (the line now: across, its top, how high, its baseline under the paragraph's top and under the window's, whether
   // it shows)
@@ -3495,14 +3682,13 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
   let mut ink_b = 0.0f
   let mut ink_a = 0.0f
   for c in 0..<rn {
-    let key = lay.keys[c]
+    let key = keys[c]
     if key < 0 {
       continue
     }
-    let rk = lay.run_of[c]
-    if rk != cur_run {
-      cur_run = rk
-      let col = colors[rk]
+    if cur_run < 0 || (multi_run && run_of[c] != cur_run) {
+      cur_run = if multi_run { run_of[c] } else { 0 }
+      let col = colors[cur_run]
       clear = (col & 0xFFL) == 0L
       ink_r = (((col >> 24) & 0xFFL).to_double() / 255.0).to_float()
       ink_g = (((col >> 16) & 0xFFL).to_double() / 255.0).to_float()
@@ -3512,24 +3698,25 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
     if clear {
       continue
     }
-    let l = lay.line_of[c]
-    if l != cur_line {
+    if cur_line < 0 || (multi_line && line_of[c] != cur_line) {
+      let l = if multi_line { line_of[c] } else { 0 }
       cur_line = l
-      ox = if l < lay.line_w.length() {
-        ox0 + words_line_dx(center_in, lay.line_w[l])
+      let line = lines[l]
+      ox = if l < lines.length() {
+        ox0 + words_line_dx(center_in, line.w)
       } else {
         ox0
       }
-      top = oy + lay.line_y[l]
-      shows = !(top > cy1 || top + lay.line_h[l] < cy0)
-      base_rel = lay.line_y[l] + lay.line_base[l]
-      unplaced_base = top + lay.line_base[l]
+      top = oy + line.y
+      shows = !(top > cy1 || top + line.h < cy0)
+      base_rel = line.y + line.base
+      unplaced_base = top + line.base
     }
     if !shows {
       left_out()
       continue
     }
-    let pen = ox + lay.xs[c] + lay.pre[c]
+    let pen = ox + xs[c] + (if has_pre { pre[c] } else { 0.0 })
     let g = glyph(glyph_sub(key, pen, sc, 1.0), sc_z)
     if g.gw <= 0.0 {
       continue
@@ -3591,7 +3778,8 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
     self.ninst = i + 1
     if keep_owners {
       let (x0, x1) = lay.span_x(c, c + 1)
-      let room = if c == lay.run_c0[rk] { r.run_pill_edges(rk, lay.run_size[rk]).0 } else { 0.0 }
+      let rk = cur_run
+      let room = if c == runs[rk].c0 { r.run_pill_edges(rk, runs[rk].size).0 } else { 0.0 }
       inst_cell(i, gx, g.gw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
     }
   }
@@ -3602,24 +3790,38 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
 /// a halo, a record of the row, an ink, a zoom, a rise), as emit_rich_glyphs says.
 fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced : Option[UnplacedGlyphs], center_in : Double, unplaced_shapes : Option[Array[UnplacedShape]], bstart : Int, shape_scale_mult : Option[Double], zoom : Double, zoomed : Option[Array[Int]], rises : Array[Double]) -> Unit {
   let sc = self.scale
-  let rn = lay.starts.length()
+  let rn = lay.prep.starts.length()
+  // (what the loop reads of the layout, read once: an inset, a run and a line for each cluster only where it has more
+  // than none, one and one)
+  let pre = lay.pre
+  let has_pre = !pre.is_empty()
+  let run_of = lay.prep.run_of
+  let multi_run = !run_of.is_empty()
+  let line_of = lay.line_of
+  let multi_line = !line_of.is_empty()
+  let lines = lay.lines
+  let xs = lay.xs
+  let advs = lay.adv
+  let keys = lay.keys
   for c in 0..<rn {
+    let rk = if multi_run { run_of[c] } else { 0 }
+    let pre_c = if has_pre { pre[c] } else { 0.0 }
     // (each line in the middle of `center_in` where given, by its width without the spaces it ends in: as emit_text's)
-    let line = lay.line_of[c]
-    let ox = if line < lay.line_w.length() {
-      ox0 + words_line_dx(center_in, lay.line_w[line])
+    let line = if multi_line { line_of[c] } else { 0 }
+    let ox = if line < lines.length() {
+      ox0 + words_line_dx(center_in, lines[line].w)
     } else {
       ox0
     }
-    let key = lay.keys[c]
+    let key = keys[c]
     if key == -2 {
-      match lay.drawings[lay.run_of[c]] {
+      match lay.drawing_at(rk) {
         Some(d) => {
-          let l = lay.line_of[c]
-          let x = ox + lay.xs[c] + lay.pre[c]
-          let rise = if rises.is_empty() { 0.0 } else { rises[lay.run_of[c]] }
-          let y = oy + lay.line_y[l] + lay.line_base[l] - d.baseline - rise
-          let strokes = if lay.drawing_strokes.is_empty() { empty_inline_strokes } else { lay.drawing_strokes[lay.run_of[c]] }
+          let ln = lines[line]
+          let x = ox + xs[c] + pre_c
+          let rise = if rises.is_empty() { 0.0 } else { rises[rk] }
+          let y = oy + ln.y + ln.base - d.baseline - rise
+          let strokes = if lay.prep.rare.drawing_strokes.is_empty() { empty_inline_strokes } else { lay.prep.rare.drawing_strokes[rk] }
           let mut max_hw = 0.0
           for s in strokes {
             let hw = s.width * 0.5
@@ -3634,7 +3836,7 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
           if rec_whole.v {
             rec_line(self.ninst, y - max_hw, d.height + 2.0 * max_hw)
           }
-          let color = colors[lay.run_of[c]]
+          let color = colors[rk]
           for path in d.paths { self.emit_shape_or_defer(x, y, path, true, 0.0, false, color, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true) }
           for s in strokes {
             let stroke_color = if s.color != 0L { s.color } else { color }
@@ -3658,24 +3860,26 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     if key < 0 {
       continue
     }
-    if (colors[lay.run_of[c]] & 0xFFL) == 0L {
+    if (colors[rk] & 0xFFL) == 0L {
       continue
     }
-    let l = lay.line_of[c]
-    let top = oy + lay.line_y[l]
+    let l = line
+    let ln = lines[l]
+    let top = oy + ln.y
     // (its own look, where what holds it says one: Ctx::glyphs_by)
-    let adv = lay.adv[c]
-    let own = glyph_next(ox + lay.xs[c], top, lay.line_h[l], l, lay.xs[c] + adv / 2.0, adv, if l < lay.line_w.length() { lay.line_w[l] } else { 0.0 }, ox - ox0)
+    let adv = advs[c]
+    let x_c = xs[c]
+    let own = glyph_next(ox + x_c, top, ln.h, l, x_c + adv / 2.0, adv, ln.w, ox - ox0)
     match own {
       Some(gl) if gl.alpha <= 0.002 => continue
       _ => ()
     }
-    if top > cy1 || top + lay.line_h[l] < cy0 {
+    if top > cy1 || top + ln.h < cy0 {
       left_out()
       continue
     }
     if rec_whole.v {
-      rec_line(self.ninst, top, lay.line_h[l])
+      rec_line(self.ninst, top, ln.h)
     }
     // (made at the host's pixels a point; in a shot drawn at more, made that much larger and drawn that much smaller:
     // emit_text)
@@ -3683,18 +3887,18 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
       Some(big) if big[c] >= 0 => (big[c], zoom)
       _ => (key, 1.0)
     }
-    let key = glyph_sub(base_key, ox + lay.xs[c] + lay.pre[c], sc, z)
-    if rec_glyph_early(key, sc / zoom, ox + lay.xs[c], top, ox + lay.xs[c] + lay.adv[c], top + lay.line_h[l]) {
-      rec_skip(top, top + lay.line_h[l])
+    let key = glyph_sub(base_key, ox + x_c + pre_c, sc, z)
+    if rec_glyph_early(key, sc / zoom, ox + x_c, top, ox + x_c + adv, top + ln.h) {
+      rec_skip(top, top + ln.h)
       continue
     }
     let g = glyph(key, sc / zoom)
     if g.gw <= 0.0 {
       continue
     }
-    let gx = glyph_x(ox + lay.xs[c] + lay.pre[c], g.ox / z, sc, z=z)
-    let rise = if rises.is_empty() { 0.0 } else { rises[lay.run_of[c]] }
-    let gy = glyph_row(oy, lay.line_y[l] + lay.line_base[l] - rise, g.oy / z, sc)
+    let gx = glyph_x(ox + x_c + pre_c, g.ox / z, sc, z=z)
+    let rise = if rises.is_empty() { 0.0 } else { rises[rk] }
+    let gy = glyph_row(oy, ln.y + ln.base - rise, g.oy / z, sc)
     let gw_raw = g.gw / z
     let (gw, gh) = (gw_raw, g.gh / z)
     // (the uniform scale is about its ink's middle; an extra horizontal scale is about its advance's middle, so a
@@ -3703,7 +3907,7 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     let (gx, gy, gw, gh, ga, g_turn, g_color, g_color_right) = match own {
       Some(gl) => {
         let ink_x = gx + gw * (1.0 - gl.scale) / 2.0
-        let cell_x = ox + lay.xs[c] + lay.adv[c] / 2.0
+        let cell_x = ox + x_c + adv / 2.0
         let x = if gl.sx == 1.0 { ink_x } else { cell_x + (ink_x - cell_x) * gl.sx }
         (x + gl.dx, gy + gh * (1.0 - gl.scale) / 2.0 + gl.dy, gw * gl.scale * gl.sx, gh * gl.scale, alpha * gl.alpha, gl.turn, gl.color, gl.color_right)
       }
@@ -3715,9 +3919,9 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
       Some(u) =>
       u.push(
         self.ninst,
-        ox + lay.xs[c] + lay.pre[c],
+        ox + x_c + pre_c,
         g.ox / z,
-        top + lay.line_base[l] - rise,
+        top + ln.base - rise,
         g.oy / z,
         gx - set_x,
         gy - set_y,
@@ -3739,7 +3943,7 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
         Option::None =>
         match saved_ink {
           Some(ink) => ink
-          Option::None => colors[lay.run_of[c]]
+          Option::None => colors[rk]
         }
       }
     }
@@ -3749,7 +3953,7 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     self.push_inst(gx, gy, gw, gh, 0.0, if g.color { 3.0 } else { 1.0 }, 0.0, 0.0, glyph_col, ga, g.u, g.v, g.gw * (sc / zoom), g.gh * (sc / zoom))
     if !g.color {
       match g_color_right {
-        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + lay.xs[c], adv, ga)
+        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + x_c, adv, ga)
         Option::None => ()
       }
     }
@@ -3770,8 +3974,8 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     glyph_pushing.v = false
     if inst_owners_kept() {
       let (x0, x1) = lay.span_x(c, c + 1)
-      let k = lay.run_of[c]
-      let room = if c == lay.run_c0[k] { r.run_pill_edges(k, lay.run_size[k]).0 } else { 0.0 }
+      let k = rk
+      let room = if c == lay.prep.runs[k].c0 { r.run_pill_edges(k, lay.prep.runs[k].size).0 } else { 0.0 }
       inst_cell(self.ninst - 1, gx, gw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
     }
   }
