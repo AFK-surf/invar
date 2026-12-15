@@ -166,6 +166,25 @@ def run_cmd(cmd, cwd=None, env=None, capture=True):
         return 127, "", str(e), ms
 
 
+def _pion_src(path):
+    if os.environ.get("PION_SRC"):
+        return os.environ["PION_SRC"]
+    if not path:
+        return None
+    d = os.path.dirname(os.path.realpath(path))
+    parent = os.path.dirname(d)
+    # Source builds, installed bin/pionc, and caches with out/pionc2 next to pkg/.
+    for root in (d, parent, os.path.dirname(parent),
+                 os.path.join(parent, "share", "pion"),
+                 os.path.join(parent, "pkg", "share", "pion")):
+        if (os.path.isfile(os.path.join(root, "std", "pion.toml"))
+                or os.path.isfile(os.path.join(root, "std", "json", "pion.toml"))
+                or (os.path.isdir(os.path.join(root, "std"))
+                    and os.path.isfile(os.path.join(root, "runtime", "pion_rt.c")))):
+            return root
+    return None
+
+
 def resolve_pionc():
     candidates = []
     env_p = os.environ.get("PIONC", "").strip()
@@ -187,6 +206,7 @@ def resolve_pionc():
     info = {
         "found": pionc_path is not None,
         "path": pionc_path,
+        "pion_src": _pion_src(pionc_path),
         "qbe": None,
         "libpionrt": None,
         "wasm_rt": None,
@@ -240,6 +260,10 @@ def build_pion_env(pion_info):
     if pion_info.get("path"):
         pdir = os.path.dirname(pion_info["path"])
         env["PATH"] = pdir + os.pathsep + env.get("PATH", "")
+    if not env.get("PION_SRC"):
+        src = pion_info.get("pion_src") or _pion_src(pion_info.get("path"))
+        if src:
+            env["PION_SRC"] = src
     if pion_info.get("qbe"):
         env["PION_QBE"] = pion_info["qbe"]
     if pion_info.get("libpionrt"):
@@ -2748,22 +2772,41 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
     # "pkg::Name" -> (file, line, name) of each non-generic struct declaration; None when the
     # compiler reports more than one location for the name (ambiguous: fail-closed).
     struct_index = {}
+    analyze_ok = True
+    analyze_diagnostics = 0
 
     for t in targets:
         rc, out, err, _ = run_cmd([pionc["path"], "query", "analyze", "--json", t], cwd=INVAR_ROOT, env=env)
-        combined_err = (out + "\n" + err).lower()
-        if rc != 0 and ("unknown query kind" in combined_err or "usage:" in combined_err):
-            return {"ran": False, "reason": "pionc does not support `query analyze`"}
-        payload = None
-        if out.strip():
-            try:
-                payload = json.loads(out)
-            except ValueError:
-                payload = None
-        if not isinstance(payload, dict) or "closures" not in payload or "fns" not in payload:
-            reason = (err.strip() or out.strip() or f"exit code {rc}")[:200]
-            return {"ran": False, "reason": f"pionc query analyze failed for {t}: {reason}"}
+        try:
+            payload = json.loads(out)
+        except ValueError:
+            message = (out + "\n" + err).lower()
+            if rc and ("unknown query kind" in message or "usage:" in message):
+                return {"ran": False, "reason": "pionc does not support `query analyze`"}
+            payload = None
 
+        # Some compilers return a usable call graph alongside type diagnostics.
+        failure = None
+        if not isinstance(payload, dict):
+            failure = "expected a JSON object"
+        elif not all(isinstance(payload.get(k), list) for k in ("closures", "fns")):
+            failure = "expected closures and fns arrays"
+        elif rc or payload.get("ok") is False:
+            analyze_ok = False
+            if not payload["closures"] and not payload["fns"]:
+                failure = "compiler reported an error with an empty call graph"
+        if failure:
+            # The call graph spans targets. Never check a partial graph.
+            detail = (err.strip() or out.strip())[:200]
+            reason = f"pionc query analyze failed for {t} (exit code {rc}): {failure}"
+            if detail:
+                reason += f": {detail}"
+            add_diag("INVAR_E024_REACTIVE_AUDIT_FAILED", "error", t, 1, reason,
+                     "Check PION_SRC and fix compiler errors from pionc query analyze --json.")
+            return {"ran": False, "failed": True, "reason": reason}
+
+        if isinstance(payload.get("diagnostics"), list):
+            analyze_diagnostics += len(payload["diagnostics"])
         for ty in payload.get("types", []) or []:
             if not isinstance(ty, dict) or ty.get("kind") != "struct":
                 continue
@@ -2959,6 +3002,8 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
 
     return {
         "ran": True,
+        "analyze_ok": analyze_ok,
+        "analyze_diagnostics": analyze_diagnostics,
         "closures_checked": closures_checked,
         "fns_checked": len(fn_calls),
     }
@@ -5131,7 +5176,8 @@ def _cmd_audit_body(
     m2p_artifact_report = fut_m2p.result()
 
     diags.extend(reactive_diags)
-    if bool(getattr(args, "require_reactive", False)) and not reactive_report.get("ran"):
+    if (getattr(args, "require_reactive", False)
+            and not reactive_report.get("ran") and not reactive_report.get("failed")):
         add_diag(
             "INVAR_E007_REACTIVE_AUDIT_SKIPPED",
             "error",
@@ -5167,7 +5213,8 @@ def _cmd_audit_body(
         if reactive_report.get("ran"):
             print(f"Reactive audit: {reactive_report['closures_checked']} closures, {reactive_report['fns_checked']} fns checked")
         else:
-            print(f"Reactive audit: skipped ({reactive_report.get('reason', 'unavailable')})")
+            status = "failed" if reactive_report.get("failed") else "skipped"
+            print(f"Reactive audit: {status} ({reactive_report.get('reason', 'unavailable')})")
         print(f"invar audit: {'OK' if ok else 'FAILED'} ({err_cnt} errors, {warn_cnt} warnings)")
     return 0 if ok else 1
 
