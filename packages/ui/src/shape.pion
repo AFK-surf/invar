@@ -1150,7 +1150,6 @@ fn shape_sparse_regions(
   if area * 4L < tw.to_int64() * th.to_int64() { boxes } else { [] }
 }
 
-
 ///|
 /// Resolve a `ShapeContent` at screen-space origin `(ox, oy)` and scale `sc`, returning
 /// `(ox_px, oy_px, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
@@ -1177,9 +1176,16 @@ fn shape_resolve_tiles(
   sc : Double,
   clip? : Option[(Double, Double, Double, Double)],
   snap_phase? : Bool,
+  phase_free? : Bool,
 ) -> (Double, Double, Array[(Int, Int, Int, Int, Glyph)], Bool) {
   let clip = match clip { Some(v) => v, None => Option::None }
   let snap_phase = snap_phase.unwrap_or(false)
+  // (drawn scaled after it is placed (what holds it grown or shrunk: view_blit_shapes' post transform): its place on
+  // the device's pixels is not where it lands, so no quarter-pixel phase is kept for it, one picture at its own phase
+  // drawn where it is, as a large shape is; else each phase its scaled place passes through as the scale goes is a
+  // picture of its own, a new one each frame of the motion. Turned alone it keeps its phase: a turn leaves its place
+  // where it is, and a turn by a look (View::turn's) is drawn again without placing its shapes anew)
+  let phase_free = phase_free.unwrap_or(false)
   if content.empty || sc <= 0.0 {
     return (0.0, 0.0, [], false)
   }
@@ -1191,7 +1197,8 @@ fn shape_resolve_tiles(
   let gy = (oy + content.by0) * sc - 1.0
   let raw_w = (content.bx1 - content.bx0) * sc
   let raw_h = (content.by1 - content.by0) * sc
-  let (ox_px, oy_px, px_q, py_q) = if snap_phase || (raw_w <= shape_subpixel_phase_max_px && raw_h <= shape_subpixel_phase_max_px) {
+  let (ox_px, oy_px, px_q, py_q) = if snap_phase ||
+  (!phase_free && raw_w <= shape_subpixel_phase_max_px && raw_h <= shape_subpixel_phase_max_px) {
     let (ix, qx) = shape_quantize_phase(gx)
     let (iy, qy) = shape_quantize_phase(gy)
     (ix.to_double(), iy.to_double(), qx, qy)
@@ -2212,7 +2219,7 @@ fn Ctx::view_blit_shapes(
       Option::None
     }
     let shape_sc = if us.scale_mult > 0.0 { eff_sc * us.scale_mult } else { eff_sc }
-    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip, snap_phase=us.snap_phase)
+    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip, snap_phase=us.snap_phase, phase_free=post_s != 1.0)
     if short {
       any_short = true
     }

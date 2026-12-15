@@ -1,0 +1,122 @@
+// Words laid out and not seen (opacity 0: a title faded in as a page scrolls, a bar before it shows) are shaped and
+// their glyphs handed to the host to draw ahead (words_ahead), as words culled outside the clip are, so the frame they
+// show in finds them drawn; not those far from the clip, nor at a passing scale's size.
+
+import "signals"
+import "text"
+import "view"
+
+test "ui: words laid out at opacity 0 have their glyphs drawn ahead before they show, near the clip only" {
+  let shown = signals::signal(0.0)
+  let tint = signals::signal(0xFFFFFFFFL)
+  let asked : Array[Int] = []
+  // (as a run begins: nothing asked ahead of words unseen yet)
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(seen : view::View) { seen.width(Some(40.0)).height(Some(10.0)).ground(fn() { tint.get() }) |> ignore })
+      |> ignore
+      root.box(fn(b : view::View) {
+        b.alpha(fn() { shown.get() })
+        b.box(fn(r : view::View) {
+          r.width(Some(300.0)).height(Some(30.0)).words("Plain hidden title", look=view::WordsLook::of(17.0, line=22.0))
+          |> ignore
+        })
+        b.box(fn(r : view::View) {
+          r
+          .width(Some(300.0))
+          .height(Some(30.0))
+          .words_runs([text::plain("Rich hidden body")], ink=0x222222FFL, look=view::WordsLook::of(15.0, line=22.0))
+          |> ignore
+        })
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+  )
+  let _ = t.frames(2, ms=16.0)
+  let before = asked.length()
+  // (asked once while they stay as they are, not each frame painted unseen: ten frames painting the window again)
+  for i = 0; i < 10; i = i + 1 {
+    tint.set(0xFFFFFF00L | (i * 16).to_int64())
+    let _ = t.frame(ms=16.0)
+    debug_assert(t.painted_why() != "" || t.built_why() != "", "frame \{i} painted")
+  }
+  debug_assert(asked.length() == before, "not asked again over 10 painted frames while unseen and the same: \{before} then \{asked.length()}")
+  fake_ahead.v = Option::None
+  debug_assert(before > 0, "the hidden words' glyphs are asked ahead before they show: \{before} asked")
+  shown.set(1.0)
+  let _ = t.frame(ms=16.0)
+  let mut seen = false
+  for d in t.drawn() {
+    if d.words == "Plain hidden title" && d.alpha > 0.99 {
+      seen = true
+    }
+  }
+  debug_assert(seen, "the title shows")
+  t.dispose()
+  // (faded out far below the window: nothing asked ahead)
+  let far_asked : Array[Int] = []
+  fake_ahead.v = Some(far_asked)
+  let far = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over(view::Live::Is(true), edges=(Some(0.0), Some(5000.0), None, None)).alpha(0.0)
+        b.box(fn(r : view::View) {
+          r.width(Some(300.0)).height(Some(30.0)).words("Far hidden words", look=view::WordsLook::of(17.0, line=22.0)) |> ignore
+        })
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+  )
+  let _ = far.frames(2, ms=16.0)
+  fake_ahead.v = Option::None
+  debug_assert(far_asked.length() == 0, "nothing far off the clip asked ahead: \{far_asked.length()}")
+  far.dispose()
+}
+
+test "ui: more unseen words than a frame asks ahead are asked over the frames after, each once" {
+  hidden_words_asked.clear()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let tint = signals::signal(0xFFFFFFFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(seen : view::View) { seen.width(Some(40.0)).height(Some(4.0)).ground(fn() { tint.get() }) |> ignore })
+      |> ignore
+      root.box(fn(b : view::View) {
+        b.alpha(0.0)
+        for i = 0; i < 40; i = i + 1 {
+          let w = "word \{i}"
+          b.box(fn(r : view::View) { r.width(Some(60.0)).height(Some(4.0)).words(w) |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    scale=3.0,
+  )
+  // (its first frame, drawn as it is made: 24 nodes' words at most)
+  let per : Array[Int] = [hidden_words_asked.length()]
+  for i = 0; i < 3; i = i + 1 {
+    let n0 = hidden_words_asked.length()
+    tint.set(0xFFFFFF00L | (i * 16).to_int64())
+    let _ = t.frame(ms=16.0)
+    per.push(hidden_words_asked.length() - n0)
+  }
+  fake_ahead.v = Option::None
+  // (the words of 24 nodes at most a frame, the rest the frame after, then none: each asked once)
+  debug_assert(
+    per[0] == hidden_words_most && per[1] == 40 - hidden_words_most && per[2] == 0 && per[3] == 0,
+    "nodes' words asked each frame: \{per[0]}, \{per[1]}, \{per[2]}, \{per[3]}",
+  )
+  debug_assert(asked.length() > 0, "their glyphs asked of the host")
+  t.dispose()
+}

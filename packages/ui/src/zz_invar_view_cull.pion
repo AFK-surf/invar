@@ -21,10 +21,13 @@ fn view_near_clip(x : Double, y : Double, w : Double, h : Double, k : Int, s : D
   if k < 0 {
     return true
   }
-  let cx0 = clip_stack[k]
-  let cy0 = clip_stack[k + 1]
-  let cx1 = clip_stack[k + 2]
-  let cy1 = clip_stack[k + 3]
+  view_near_box(x, y, w, h, clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3], s)
+}
+
+///|
+/// Whether a box drawn at `(x, y)`, `w` by `h`, lies within the prefetch margin of the box `cx0..cx1` by `cy0..cy1`
+/// (view_near_clip's, for a clip or the window): none near an empty one.
+fn view_near_box(x : Double, y : Double, w : Double, h : Double, cx0 : Double, cy0 : Double, cx1 : Double, cy1 : Double, s : Double) -> Bool {
   if cx1 <= cx0 || cy1 <= cy0 {
     return false
   }

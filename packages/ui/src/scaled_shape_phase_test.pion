@@ -1,0 +1,71 @@
+// Small shapes in what is drawn grown or shrunk (a menu growing from its button): rasterized once at their own phase,
+// not at each quarter pixel their scaled place passes through as the scale goes, which would make a new picture of
+// each icon every frame of the motion.
+
+import "paint"
+import "signals"
+import "view"
+
+test "ui: icons in a box drawn scaled are rasterized once over a scale's frames, not at each phase their place passes" {
+  let k = signals::signal(0.62)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(menu : view::View) {
+        menu.width(Some(220.0)).scale(fn() { k.get() })
+        for i = 0; i < 5; i = i + 1 {
+          menu.box(fn(row : view::View) {
+            row.height(Some(44.0)).padding((0.0, 0.0, 0.0, 13.3 + i.to_double() * 0.37))
+            row.box(fn(ic : view::View) {
+              ic
+              .size(17.0, 17.0)
+              .shapes(
+                view::Live::Is([
+                  paint::Shape::{
+                    outlines: [([1.0, 1.0, 16.0, 1.0, 8.5, 16.0 - i.to_double()], true)],
+                    fill: 0x000000FFL,
+                    fill_gradient: Option::None,
+                    stroke: 0L,
+                    width: 0.0,
+                    even_odd: false,
+                  },
+                ]),
+              )
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=393.0,
+    h=852.0,
+    scale=3.0,
+  )
+  let _ = t.frame(ms=16.0)
+  let r0 = shapes_cache.rasterized
+  // (the menu growing: twelve frames between its ends)
+  for f = 1; f <= 12; f = f + 1 {
+    k.set(0.62 + 0.38 * f.to_double() / 12.0 - 0.0013 * f.to_double())
+    let _ = t.frame(ms=16.0)
+  }
+  let during = shapes_cache.rasterized - r0
+  debug_assert(during == 0, "the 5 icons drawn scaled rasterized again as the scale goes: \{during} rasterized")
+  // (at rest at its own size: drawn at their quarter-pixel phase as ever)
+  k.set(1.0)
+  let _ = t.frame(ms=16.0)
+  // (at its own size again: each icon's tile on the quarter-pixel phase grid, kept as ever)
+  let c = g()
+  let mut tiles = 0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 11.0f {
+      tiles = tiles + 1
+      let px = c.inst[b].to_double() * 3.0
+      debug_assert((px - px.round()).abs() < 1.0e-3, "at rest a tile on the device pixel grid (its phase in its picture): x \{c.inst[b]}")
+    }
+  }
+  debug_assert(tiles == 5, "5 icon tiles at rest: \{tiles}")
+  t.dispose()
+}

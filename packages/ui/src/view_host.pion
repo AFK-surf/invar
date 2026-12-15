@@ -3883,6 +3883,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if a <= 0.002 {
       ride_note_cycling(tree, cid)
+      // (its words, laid out and not seen (a title faded in as a page scrolls, a page's bar before it shows): shaped
+      // and their glyphs handed to the host to draw ahead, near the clip and at their own size only, as what is culled
+      // has its words, so the frame it shows in draws them from the atlas rather than drawing them itself)
+      if (p.has_words_or_runs || p.has_words_drawn) && bones == 0L && !is_hits && !shooting.v && !dry_run_glyphs.v &&
+      (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() &&
+      view_near_clip(x, y, cw * s, ch * s, clip_top(), s) &&
+      view_near_box(x, y, cw * s, ch * s, 0.0, 0.0, self.width, self.height, s) &&
+      hidden_words_budget_left(frame_serial.v) {
+        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, true)
+      }
       // bound offscreen prefetch to near-clip margin against the active clip,
       // then push clipping containers' clips (respecting `clips_way`) for their children so
       // off-screen strip tiles stay bounded even while faded out or scaled down.
@@ -4333,14 +4343,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // between its ends), its words are laid out at their own size of words and drawn scaled (Ctx::view_made's
       // glyph_scale), so glyphs shaped at a passing scale's size are ones no frame draws, each a size the host keeps)
       if p.has_runs && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() {
-        let c = tree.paint_content_at(node_at)
-        let (tx, _, tw, _, _) = words_box_of(tree, cid, cw, ch)
-        let words_scale = tree.words_scale_of(cid)
-        for r in c.runs {
-          if r.text != "" && r.face is Option::None && !r.code && !r.mono {
-            words_ahead(r.text, c.words_look, x + tx * s, words_scale, width=tw * s, face=c.words_face) |> ignore
-          }
-        }
+        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, false)
       }
       // only prefetch culled images within adaptive near-clip margin of the active clip.
       if has_image && bones == 0L && view_near_clip(x, y, cw * s, ch * s, k, s) {
@@ -15321,6 +15324,89 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
     }
     _ => ()
   }
+}
+
+///|
+/// The words node `cid` (at `node_at`, `cw` by `ch`, drawn at `x` at scale `s`) would draw, shaped and their glyphs
+/// handed to the host to draw ahead (words_ahead) while it is not drawn: its rich runs (not in a face of their own, not
+/// code), and with `plain` its own plain words too.
+fn view_words_ahead_at(tree : view::Tree, node_at : Int, cid : view::NodeId, cw : Double, ch : Double, x : Double, s : Double, plain : Bool) -> Unit {
+  let c = tree.paint_content_at(node_at)
+  let (tx, _, tw, _, _) = words_box_of(tree, cid, cw, ch)
+  let words_scale = tree.words_scale_of(cid)
+  for r in c.runs {
+    if r.text != "" && r.face is Option::None && !r.code && !r.mono && (!plain || hidden_words_first(r.text, c.words_look, x + tx * s, words_scale, c.words_face, false, Option::None)) {
+      words_ahead(r.text, c.words_look, x + tx * s, words_scale, width=tw * s, face=c.words_face) |> ignore
+    }
+  }
+  // (its plain words as they are drawn (View::shorter's in their place), set as they are (their breaks, their figures),
+  // once while they stay the same at the same phase: not again each frame it is painted unseen)
+  let shown = c.words_drawn.unwrap_or(c.words)
+  if plain && shown != "" && c.runs.is_empty() {
+    let ox = x + tx * s
+    if hidden_words_first(shown, c.words_look, ox, words_scale, c.words_face, c.words_breaks, c.words_tabular) {
+      words_ahead(shown, c.words_look, ox, words_scale, width=tw * s, kept=c.words_breaks, tabular=c.words_tabular, face=c.words_face)
+      |> ignore
+    }
+  }
+}
+
+///|
+/// One number for plain words `shown` set in `look` at `ox` (its quarter-pixel phase at the frame's scale), at the
+/// host's size of words `scale` and the window's, in face `face`, broken as said (`breaks`), their figures as said
+/// (`tabular`): what hidden_words_asked keeps.
+fn hidden_words_key(shown : String, look : view::WordsLook, ox : Double, scale : Double, face : Int, breaks : Bool, tabular : Option[Bool]) -> Int {
+  let dpr = g().scale
+  let phase = ((ox * dpr * 4.0).floor().to_int() % 4 + 4) % 4
+  let fold = fn(d : Double) {
+    let b = d.to_bits()
+    (b >> 32).to_int() ^ b.to_int()
+  }
+  let tab = match tabular {
+    Some(true) => 1
+    Some(false) => 2
+    Option::None => 0
+  }
+  let mut h = shown.key_hash()
+  h = h * 31 + fold(look.size)
+  h = h * 31 + look.weight
+  h = h * 31 + fold(scale)
+  h = h * 31 + fold(dpr)
+  h = h * 31 + face
+  h = h * 31 + tab
+  h = h * 31 + phase * 2 + (if breaks { 1 } else { 0 })
+  h
+}
+
+///|
+/// Whether words not seen (`shown`, as hidden_words_key says them) are asked ahead for the first time since they were
+/// last, kept so (hidden_words_asked, at most hidden_words_asked_most, all let go past that).
+fn hidden_words_first(shown : String, look : view::WordsLook, ox : Double, scale : Double, face : Int, breaks : Bool, tabular : Option[Bool]) -> Bool {
+  let key = hidden_words_key(shown, look, ox, scale, face, breaks, tabular)
+  if hidden_words_asked.contains(key) || !hidden_words_budget_left(frame_serial.v) {
+    return false
+  }
+  hidden_words_budget_spend(frame_serial.v)
+  if hidden_words_asked.length() >= hidden_words_asked_most {
+    hidden_words_asked.clear()
+  }
+  hidden_words_asked.set(key, true)
+  true
+}
+
+///|
+/// Whether more unseen words may be asked ahead in frame `serial` (hidden_words_most a frame, counted as they are asked:
+/// hidden_words_budget_spend): a page built ahead whole at opacity 0 asks its words over a few frames, not all in one,
+/// and those asked already or far off the window take none of it.
+fn hidden_words_budget_left(serial : Int) -> Bool {
+  hidden_words_budget.v.0 != serial || hidden_words_budget.v.1 < hidden_words_most
+}
+
+///|
+/// One more of frame `serial`'s unseen words asked ahead (hidden_words_budget_left's count).
+fn hidden_words_budget_spend(serial : Int) -> Unit {
+  let n = if hidden_words_budget.v.0 == serial { hidden_words_budget.v.1 } else { 0 }
+  hidden_words_budget.v = (serial, n + 1)
 }
 
 ///|
