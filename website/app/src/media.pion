@@ -1,0 +1,358 @@
+// Pictures and clips asked for only as they near the screen: none of the page's media is fetched for its first
+// frame but the hero's desktop frame, and a clip's bytes come through the host's HTTP (hostapi::http_open) as its
+// card nears, played by the system's player in a native view under the canvas, paused off screen.
+
+import "collections"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+// How far past the screen's edge a node counts as near (points).
+pub let near_margin : Double = 240.0
+
+///|
+/// Whether `v` has come near the screen yet (once near, near for good): its media asked for from then on.
+pub fn near_once(v : view::View, margin~ : Double = near_margin) -> signals::Signal[Bool] {
+  let near = signals::signal(false)
+  v.on_visibility(fn(seen : Bool, _r : Option[(Double, Double, Double, Double)]) { if seen && !near.get() { near.set(true) } }, margin=margin) |> ignore
+  near
+}
+
+///|
+/// Whether `v` shows on the screen now (followed as it scrolls in and out).
+pub fn on_screen(v : view::View) -> signals::Signal[Bool] {
+  let seen = signals::signal(false)
+  v.on_visibility(fn(s : Bool, _r : Option[(Double, Double, Double, Double)]) { if seen.get() != s { seen.set(s) } }, margin=0.0) |> ignore
+  seen
+}
+
+///|
+/// Notes that `url` was asked for (once): what the page's tests read to prove nothing is fetched before it is near.
+fn Site::note_asked(self : Site, url : String) -> Unit {
+  for a in self.asked {
+    if a == url {
+      return
+    }
+  }
+  self.asked.push(url)
+}
+
+///|
+/// A picture by its plain name `name()` (its language's variant as it changes) filling `parent`'s width at `aspect`
+/// (wide for tall), its corners `radius`, a quiet ground till it has decoded; asked for only once `near()`. It clips
+/// nothing itself: inside a frame that clips its corners, pass `radius=0.0` and let that one clip cut them, since a
+/// rounded picture under a rounded clip multiplies two edge coverages (a = a * a) and its corner antialiasing is
+/// lost to a hard step.
+pub fn picture(
+  site : Site,
+  parent : view::View,
+  name : () -> String,
+  aspect : Double,
+  near : () -> Bool,
+  radius~ : Double = 0.0,
+  ground~ : Int64 = 0xE8EBF0FFL,
+  fill~ : Bool = false,
+) -> view::View {
+  let media = site.cfg.media
+  parent.box(fn(p : view::View) {
+    p.width_share(1.0).radius(radius).ground(ground).points(false)
+    if fill {
+      p.height_share(1.0)
+    } else {
+      p.aspect(aspect)
+    }
+    p.image(fn() { if near() { Some((media(name()), "", 4096)) } else { None } })
+    // (what the tests read: the URL as it is first asked for)
+    p.show(near, fn(_mark : view::View) { site.note_asked(media(signals::untracked(name))) }, at_once=true)
+    p.image_covers(true).image_fades(true)
+  })
+}
+
+// ── Clips through the host's HTTP ──────────────────────────────────────────────────────────────────────────────
+
+///|
+/// A file fetched whole through the host's HTTP, its bytes kept as they come, and what waits on them.
+struct Fetched {
+  chunks : Array[Bytes]
+  mut have : Int
+  mut total : Double
+  mut done : Bool
+  mut failed : Bool
+  // reads waiting on more of it: (its id, offset, how much at most, answer)
+  waiting : Array[(Int, Double, Int, (Bytes, Double, Bool) -> Unit)]
+  mut next_read : Int
+}
+
+///|
+/// What the page has fetched so far, by request id, and its URLs by id.
+struct Fetches {
+  by_id : collections::OrderedMap[Int, Fetched]
+  urls : collections::OrderedMap[String, Int]
+  mut next_id : Int
+  mut listening : Bool
+}
+
+let fetches : Fetches = Fetches::{ by_id: collections::OrderedMap::new(), urls: collections::OrderedMap::new(), next_id: 1, listening: false }
+
+///|
+/// The bytes of `f` from `offset` on, at most `most` of them, joined from its chunks.
+fn Fetched::from(self : Fetched, offset : Int, most : Int) -> Bytes {
+  let n = if self.have - offset < most { self.have - offset } else { most }
+  if n <= 0 {
+    return Bytes::new(0)
+  }
+  let out = Bytes::new(n)
+  let mut at = 0
+  let mut base = 0
+  for c in self.chunks {
+    let len = c.length()
+    if base + len > offset && at < n {
+      let mut i = if offset > base { offset - base } else { 0 }
+      while i < len && at < n {
+        out[at] = c[i]
+        at = at + 1
+        i = i + 1
+      }
+    }
+    base = base + len
+  }
+  out
+}
+
+///|
+/// Answers what waits on `f` with what it has now.
+fn Fetched::serve(self : Fetched) -> Unit {
+  let still : Array[(Int, Double, Int, (Bytes, Double, Bool) -> Unit)] = []
+  for w in self.waiting {
+    let (_, offset, most, answer) = w
+    let off = offset.to_int()
+    if self.failed {
+      answer(Bytes::new(0), -2.0, false)
+    } else if self.done || self.have - off >= most {
+      let b = self.from(off, most)
+      answer(b, if self.done { self.have.to_double() } else { self.total }, false)
+    } else {
+      still.push(w)
+    }
+  }
+  self.waiting.clear()
+  for w in still {
+    self.waiting.push(w)
+  }
+}
+
+///|
+/// Takes the host's HTTP messages for the page's fetches (once).
+fn listen_fetches() -> Unit {
+  if fetches.listening {
+    return
+  }
+  fetches.listening = true
+  ui::on_message(hostapi::http_channel, fn(json : String, b : Option[Bytes]) {
+    match hostapi::http_event(json, b) {
+      Some(ev) => {
+        match fetches.by_id.get(ev.id()) {
+          Some(f) => {
+            match ev {
+              hostapi::HttpEvent::Meta(_, status, headers) => {
+                if status < 200 || status >= 300 {
+                  f.failed = true
+                } else {
+                  f.total = content_length(headers)
+                }
+              }
+              hostapi::HttpEvent::Chunk(_, data) => {
+                f.chunks.push(data)
+                f.have = f.have + data.length()
+              }
+              hostapi::HttpEvent::End(_) => f.done = true
+              hostapi::HttpEvent::Error(_, _) => f.failed = true
+            }
+            f.serve()
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  })
+}
+
+///|
+/// The `content-length` a response's headers (a JSON object) say, else -1 (not known).
+fn content_length(headers : String) -> Double {
+  let key = "\"content-length\":\""
+  match headers.index_of(key) {
+    -1 => -1.0
+    i => {
+      let rest = headers.slice(i + key.length(), headers.length())
+      let mut n = 0.0
+      let mut j = 0
+      while j < rest.length() {
+        let c = rest.code_unit_at(j)
+        if c < 48 || c > 57 {
+          break
+        }
+        n = n * 10.0 + (c - 48).to_double()
+        j = j + 1
+      }
+      if j > 0 { n } else { -1.0 }
+    }
+  }
+}
+
+///|
+/// `url` fetched once through the host's HTTP (again only if it failed), its bytes kept for every read of it.
+fn fetch_whole(url : String) -> Fetched {
+  listen_fetches()
+  match fetches.urls.get(url) {
+    Some(id) =>
+    match fetches.by_id.get(id) {
+      Some(f) if !f.failed => return f
+      // (failed: fetched again under a new id, the old one's chunks let go)
+      _ => fetches.by_id.remove(id)
+    }
+    None => ()
+  }
+  let id = fetches.next_id
+  fetches.next_id = id + 1
+  let f = Fetched::{ chunks: [], have: 0, total: -1.0, done: false, failed: false, waiting: [], next_read: 1 }
+  fetches.by_id.set(id, f)
+  fetches.urls.set(url, id)
+  if hostapi::http_open(id, "GET", url, "", Bytes::new(0)) != hostapi::http_started {
+    f.failed = true
+  }
+  f
+}
+
+///|
+/// A reader of `url` for a system player (@ui.NativeView::video's `read`): its bytes as the host's HTTP brings them.
+pub fn clip_reader(url : String) -> (Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit {
+  fn(offset : Double, length : Int, answer : (Bytes, Double, Bool) -> Unit) -> () -> Unit {
+    let f = fetch_whole(url)
+    let rid = f.next_read
+    f.next_read = rid + 1
+    f.waiting.push((rid, offset, length, answer))
+    f.serve()
+    // (called off by the player: its answer taken out of what waits, never called)
+    fn() {
+      let kept : Array[(Int, Double, Int, (Bytes, Double, Bool) -> Unit)] = []
+      for w in f.waiting {
+        if w.0 != rid {
+          kept.push(w)
+        }
+      }
+      f.waiting.clear()
+      for w in kept {
+        f.waiting.push(w)
+      }
+    }
+  }
+}
+
+///|
+/// A looping, silent clip `clip` filling `parent`'s width at `aspect`, its corners `radius`: its `poster()` shown
+/// till the player has its first frame, and instead of it where motion is reduced (no clip fetched then); fetched
+/// once `near()`, playing while on the screen and paused off it.
+pub fn clip(
+  site : Site,
+  parent : view::View,
+  clip_name : String,
+  poster : () -> String,
+  aspect : Double,
+  near : () -> Bool,
+  radius~ : Double = 0.0,
+  fill~ : Bool = false,
+) -> view::View {
+  let reduce_motion = site.cfg.reduce_motion
+  let media = site.cfg.media
+  parent.box(fn(holder : view::View) {
+    holder.width_share(1.0).radius(radius).clips(true).ground(0xE8EBF0FFL)
+    if fill {
+      holder.height_share(1.0)
+    } else {
+      holder.aspect(aspect)
+    }
+    let seen = on_screen(holder)
+    // the poster under it all (the player's first frame covers it once it has one)
+    holder.box(fn(under : view::View) {
+      under.over(true)
+      // (square: the holder's clip alone rounds it)
+      picture(site, under, poster, aspect, near, fill=true) |> ignore
+    })
+    holder.show(
+      fn() { near() && !reduce_motion() },
+      fn(live : view::View) {
+        live.over(true)
+        let url = media(clip_name)
+        site.note_asked(url)
+        let nv = ui::NativeView::video("video/mp4", clip_reader(url))
+        // (this branch owns the player from its making, mounted or not: closed as the branch goes, the card made again
+        // at another width included; the node it is shown in only keeps it)
+        live.owns(fn() { nv.close() }) |> ignore
+        nv.volume(0.0)
+        let ready = signals::signal(false)
+        // (polled while it lives: its player ready, playing while seen, again from its start once it ends; a player
+        // that failed polled no more, the poster left showing)
+        let tick : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+        // (polled only while it needs to be: till it is ready, and while it is seen; off the screen it is paused and
+        // the polling stops, set going again as it comes back)
+        let polling = signals::ref_new(true)
+        tick.v = fn() {
+          if !live.alive() {
+            polling.v = false
+            return
+          }
+          // (failed, before or after it showed (a decode error mid-play): its hole taken down, the poster under it
+          // showing again, and polled no more)
+          if nv.state() < 0 {
+            if ready.get() {
+              ready.set(false)
+            }
+            polling.v = false
+            return
+          }
+          // (its hole cut only once the player has its first frame decoded, never over a frame it has not)
+          if nv.state() >= 1 && nv.shown() && !ready.get() {
+            ready.set(true)
+          }
+          if ready.get() {
+            if seen.get() {
+              if nv.ended() {
+                nv.seek(0.0)
+                nv.play()
+              } else if !nv.playing() {
+                nv.play()
+              }
+            } else {
+              if nv.playing() {
+                nv.pause()
+              }
+              polling.v = false
+              return
+            }
+          }
+          live.at_moment(live.cause_at() + 250.0, tick.v) |> ignore
+        }
+        live.at_moment(live.cause_at() + 16.0, tick.v) |> ignore
+        live.reacts(fn() { seen.get() }, fn(on : Bool) {
+          if on && !polling.v && live.alive() && nv.state() >= 0 {
+            polling.v = true
+            live.at_moment(live.cause_at() + 16.0, tick.v) |> ignore
+          }
+        }, at_start=false)
+        live.show(
+          fn() { ready.get() },
+          fn(slot : view::View) {
+            slot.width_share(1.0).height_share(1.0)
+            let n = ui::native(slot, nv, corners=fn() { (radius, radius, radius, radius) }, kept=true)
+            n.width_share(1.0).height_share(1.0)
+          },
+          at_once=true,
+        )
+      },
+      at_once=true,
+    )
+  })
+}

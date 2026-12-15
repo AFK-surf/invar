@@ -1,106 +1,86 @@
 test "parse_site_args_defaults" {
   match parse_site_args(["invar_site"]) {
-    Ok((out_dir, wasm, rt, phone, studio, pion_url, studio_url, src, shell_only)) => {
-      debug_assert(out_dir == "website/dist")
-      debug_assert(wasm == "")
-      debug_assert(rt == "")
-      debug_assert(phone == "")
-      debug_assert(studio == "")
-      debug_assert(pion_url == "https://github.com/AFK-surf/pion")
-      debug_assert(studio_url == "https://github.com/AFK-surf/invar")
-      debug_assert(src == "website")
-      debug_assert(!shell_only)
+    Ok(a) => {
+      debug_assert(a.out_dir == "website/dist")
+      debug_assert(a.app_dir == "" && a.wasm == "" && a.studio_dir == "")
+      debug_assert(a.pion_url == "https://pion.run")
+      debug_assert(a.studio_url == "https://github.com/AFK-surf/invar")
+      debug_assert(a.src_dir == "website")
+      debug_assert(!a.shell_only)
     }
     Err(e) => panic("unexpected err: " + e)
   }
 }
 
-test "parse_site_args_studio_dir_switches_default_studio_url" {
-  match parse_site_args([
-    "invar_site",
-    "out/site",
-    "--wasm",
-    "out/brand_rt.wasm",
-    "--phone-dir",
-    "out/phone",
-    "--studio-dir",
-    "out/studio",
-    "--pion-url",
-    "https://afk-surf.github.io/pion/",
-  ]) {
-    Ok((out_dir, wasm, rt, phone, studio, pion_url, studio_url, src, shell_only)) => {
-      debug_assert(out_dir == "out/site")
-      debug_assert(wasm == "out/brand_rt.wasm")
-      debug_assert(rt == "")
-      debug_assert(phone == "out/phone")
-      debug_assert(studio == "out/studio")
-      debug_assert(pion_url == "https://afk-surf.github.io/pion/")
-      debug_assert(studio_url == "./studio/")
-      debug_assert(src == "website")
-      debug_assert(!shell_only)
+test "parse_site_args_app_dir_and_studio" {
+  match parse_site_args(["invar_site", "out/site", "--app-dir", "out/app", "--studio-dir", "out/studio", "--pion-url", "https://pion.run/"]) {
+    Ok(a) => {
+      debug_assert(a.out_dir == "out/site")
+      debug_assert(a.wasm == "out/app/invar_site_app.wasm")
+      debug_assert(a.studio_url == "./studio/")
+      debug_assert(a.pion_url == "https://pion.run/")
     }
     Err(e) => panic("unexpected err: " + e)
   }
-}
-
-test "derive_web_rt_path_variants" {
-  debug_assert(derive_web_rt_path("brand_rt.wasm") == "pion_wasm_rt_web.mjs")
-  debug_assert(derive_web_rt_path("out/brand_rt.wasm") == "out/pion_wasm_rt_web.mjs")
-  debug_assert(derive_web_rt_path("/tmp/x/brand_rt.wasm") == "/tmp/x/pion_wasm_rt_web.mjs")
-}
-
-test "parse_site_args_rejects_bad_flags" {
-  match parse_site_args(["invar_site", "--bogus"]) {
-    Ok(_) => panic("expected error for unknown flag")
-    Err(_) => ()
-  }
-  match parse_site_args(["invar_site", "--phone-dir"]) {
-    Ok(_) => panic("expected error for missing --phone-dir value")
-    Err(_) => ()
-  }
-  match parse_site_args(["invar_site", "--studio-dir"]) {
-    Ok(_) => panic("expected error for missing --studio-dir value")
-    Err(_) => ()
+  match parse_site_args(["invar_site", "--app-dir", "a", "--app-wasm", "x.wasm", "--studio-url", "https://s.example/"]) {
+    Ok(a) => debug_assert(a.wasm == "x.wasm" && a.studio_url == "https://s.example/")
+    Err(e) => panic(e)
   }
 }
 
-test "render_index_html_substitutes_and_validates" {
-  let tpl = "<html data-has-wasm=\"__HAS_WASM__\" data-has-phone=\"__HAS_PHONE__\"><a href=\"__SIBLING_URL__\">Pion</a><a href=\"__STUDIO_URL__\">Studio</a>"
-  match render_index_html(tpl, "https://github.com/AFK-surf/pion", "./studio/", true, true) {
-    Ok(out) => {
-      debug_assert(out.contains("https://github.com/AFK-surf/pion"))
-      debug_assert(out.contains("./studio/"))
-      debug_assert(!out.contains("__SIBLING_URL__"))
-      debug_assert(!out.contains("__STUDIO_URL__"))
-    }
-    Err(e) => panic("unexpected err: " + e)
-  }
-  // Reject protocol-relative, quote injection, local loopback, and forbidden middot
-  debug_assert(!is_valid_public_url(""))
-  debug_assert(!is_valid_public_url("//evil.example/x"))
-  debug_assert(!is_valid_public_url("https://example.com/\" onclick=\"x"))
-  debug_assert(!is_valid_public_url("http://127.0.0.1:8080/"))
-  debug_assert(!is_valid_public_url("https://localhost/"))
-  debug_assert(is_valid_public_url("https://afk-surf.github.io/pion/"))
+test "parse_site_args_errors" {
+  debug_assert(parse_site_args(["invar_site", "--wasm"]) is Err(_))
+  debug_assert(parse_site_args(["invar_site", "--bogus"]) is Err(_))
+  debug_assert(parse_site_args(["invar_site", "a", "b"]) is Err(_))
+}
+
+test "content_names" {
+  debug_assert(fnv1a_32_hex("".to_bytes()) == "811c9dc5")
+  debug_assert(fnv1a_32_hex("a".to_bytes()) == "e40c292c")
+  debug_assert(hashed_name("host.js", "0011aabb") == "host.0011aabb.js")
+  debug_assert(hashed_name("pion_wasm_rt_web.min.mjs", "0011aabb") == "pion_wasm_rt_web.min.0011aabb.mjs")
+  debug_assert(hashed_name("noext", "0011aabb") == "noext.0011aabb")
+}
+
+test "valid_public_urls" {
+  debug_assert(is_valid_public_url("https://pion.run"))
   debug_assert(is_valid_public_url("./studio/"))
-  match render_index_html("bad · dot __SIBLING_URL__ __STUDIO_URL__", "https://github.com/AFK-surf/pion", "./studio/", true, true) {
-    Ok(_) => panic("expected forbidden middot rejection")
-    Err(_) => ()
+  debug_assert(!is_valid_public_url("http://example.com"))
+  debug_assert(!is_valid_public_url("//evil.example"))
+  debug_assert(!is_valid_public_url("https://a\"b"))
+  debug_assert(!is_valid_public_url("https://localhost/x"))
+}
+
+test "render_index_html_fills_every_placeholder" {
+  let tpl = "<link href=\"./assets/__WASM_FILE__\"><script src=\"./assets/__HOST_JS__\"></script><script>A=__ASSET_MAP__</script>"
+  let map = render_asset_map([("a.webp", "a.1.webp")], "https://pion.run", "./studio/")
+  match render_index_html(tpl, [("__WASM_FILE__", "app.1.wasm"), ("__HOST_JS__", "host.2.js")], map, "https://pion.run", "./studio/") {
+    Ok(h) => {
+      debug_assert(h.contains("./assets/app.1.wasm") && h.contains("./assets/host.2.js"))
+      debug_assert(h.contains("\"asset:a.webp\":\"a.1.webp\"") && h.contains("\"site:pion\":\"https://pion.run\""))
+    }
+    Err(e) => panic(e)
   }
+  debug_assert(render_index_html(tpl, [], map, "https://pion.run", "./studio/") is Err(_))
+  debug_assert(render_index_html("x\u{00b7}y", [], "{}", "https://pion.run", "./studio/") is Err(_))
+  debug_assert(render_index_html("x", [], "{}", "javascript:alert(1)", "./studio/") is Err(_))
 }
 
-test "render_headers_and_redirects" {
+test "json_string_escapes" {
+  debug_assert(json_string("a\"b\\c<d\n") == "\"a\\\"b\\\\c\\u003cd\\u000a\"")
+}
+
+test "headers_cache_forever_but_the_page" {
   let h = render_headers()
-  debug_assert(h.contains("application/wasm"))
-  debug_assert(h.contains("/phone/*.wasm"))
-  debug_assert(h.contains("/studio/*.wasm"))
-  debug_assert(h.contains("nosniff"))
-  debug_assert(render_redirects().contains("301"))
+  debug_assert(h.contains("/assets/*\n  Cache-Control: public, max-age=31536000, immutable"))
+  debug_assert(h.contains("/index.html\n  Cache-Control: no-cache"))
+  debug_assert(h.contains("/assets/*.wasm\n  Content-Type: application/wasm"))
+  debug_assert(h.contains("/studio/*.wasm\n  Content-Type: application/wasm"))
 }
 
-test "site_manifest_lists_expected_counts" {
-  debug_assert(site_web_files().length() == 3)
-  debug_assert(site_asset_files().length() == 9)
-  debug_assert(phone_bundle_files().length() == 6)
-  debug_assert(studio_bundle_files().length() == 6)
+test "media_list_is_the_apps" {
+  debug_assert(site_media_files().length() == 17)
+  for m in site_media_files() {
+    debug_assert(m.ends_with(".webp") || m.ends_with(".mp4"))
+  }
 }

@@ -94,26 +94,32 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
   let seq = 0;
   const pending = new Map();
   const waiters = new Map();
+  const listeners = new Map();
   ws.onmessage = (m) => {
     const msg = JSON.parse(m.data);
     if (msg.id && pending.has(msg.id)) {
       const { r, j } = pending.get(msg.id);
       pending.delete(msg.id);
       if (msg.error) j(new Error(JSON.stringify(msg.error))); else r(msg.result);
-    } else if (msg.method && waiters.has(msg.method)) {
-      const list = waiters.get(msg.method);
-      waiters.delete(msg.method);
-      list.forEach((r) => r(msg.params));
+    } else if (msg.method) {
+      for (const f of listeners.get(msg.method) || []) f(msg.params);
+      if (waiters.has(msg.method)) {
+        const list = waiters.get(msg.method);
+        waiters.delete(msg.method);
+        list.forEach((r) => r(msg.params));
+      }
     }
   };
   const send = (method, params = {}) => new Promise((r, j) => { const id = ++seq; pending.set(id, { r, j }); ws.send(JSON.stringify({ id, method, params })); });
   // Resolves on the next event of that name (subscribe before the command that causes it).
   const next = (method) => new Promise((r) => { if (!waiters.has(method)) waiters.set(method, []); waiters.get(method).push(r); });
+  // Calls `f` on every event of that name from now on.
+  const on = (method, f) => { if (!listeners.has(method)) listeners.set(method, []); listeners.get(method).push(f); };
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) throw new Error(`${expression}: ${JSON.stringify(r.exceptionDetails)}`);
     return r.result.value;
   };
   const pass = (msg) => { console.log(`PASS: ${msg}`); cleanup(); process.exit(0); };
-  return { origin, send, next, evaluate, fail, pass, cleanup };
+  return { origin, send, next, on, evaluate, fail, pass, cleanup };
 }

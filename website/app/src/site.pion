@@ -1,0 +1,691 @@
+// The page: one full-height scroll whose first screen is a live GPU stage (four scenes, switched from its HUD), then
+// the wall of shipped apps and the agent handoff, under a thin dark bar. Everything is the tree's: words, pictures,
+// the shaders and the controls are drawn by the same retained GPU pipeline.
+
+import "headless"
+import "lg"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// ── Palette: a darkroom (obsidian, white and silver type, ice light, one amber for what is wasted) ─────────────
+
+pub let void : Int64 = 0x050608FFL
+pub let wall : Int64 = 0x0A0B0FFFL
+pub let plate : Int64 = 0x111319FFL
+pub let white : Int64 = 0xFFFFFFFFL
+pub let ink : Int64 = 0xF5F6FAFFL
+pub let ink_soft : Int64 = 0xF5F6FAA6L
+pub let ink_faint : Int64 = 0xF5F6FA66L
+pub let silver : Int64 = 0x7E8696FFL
+pub let hairline : Int64 = 0xFFFFFF1FL
+pub let hairline_faint : Int64 = 0xFFFFFF12L
+pub let cobalt : Int64 = 0x3B82F6FFL
+pub let sky : Int64 = 0x7DD3FCFFL
+pub let ice_blue : Int64 = 0x9DB8E8FFL
+pub let pulse : Int64 = 0xDCE8FFFFL
+pub let amber : Int64 = 0xF5A524FFL
+pub let paper_ink : Int64 = 0x0B0E14FFL
+// the mark's one colour on a dark ground (assets/invar-favicon.svg, its dark scheme)
+pub let mark_ink : Int64 = 0xF5F5F7FFL
+
+///|
+/// `a` toward `b` by `t` (0..1), each channel of RGBA.
+pub fn mix(a : Int64, b : Int64, t : Double) -> Int64 {
+  let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+  let mut out = 0L
+  let mut sh = 0
+  while sh < 32 {
+    let ca = ((a >> sh) & 255L).to_double()
+    let cb = ((b >> sh) & 255L).to_double()
+    let c = (ca + (cb - ca) * k).round().to_int64()
+    out = out | (c << sh)
+    sh = sh + 8
+  }
+  out
+}
+
+// The widths the page reflows at (its own room: the window's).
+pub let wide_min : Double = 960.0
+pub let roomy_min : Double = 640.0
+
+// The bar's height, and how many parts of the page there are to make (0: the bar, the stage's words and its HUD;
+// 1: the scene; 2: the wall; 3: the handoff).
+pub let bar_h : Double = 64.0
+pub let made_all : Int = 3
+
+///|
+/// What the page is given: its language at start, its links, where its media is, and whether motion is reduced.
+pub struct SiteConfig {
+  pub zh : Bool
+  pub pion_url : String
+  pub studio_url : String
+  pub media : (String) -> String
+  pub reduce_motion : () -> Bool
+  // whether the parts under the stage's words are made a frame at a time after the first (the browser's start), or
+  // all at once (tests)
+  pub staged : Bool
+  // where the page opens (its address's `?at=scenes|apps|signals|gates|handoff`), or ""
+  pub start_at : String
+}
+
+///|
+/// The page's state, shared by its parts.
+pub struct Site {
+  pub cfg : SiteConfig
+  pub zh : signals::Signal[Bool]
+  pub scroll : view::Scroll
+  pub root : view::View
+  // each part's node by its anchor ("scenes", "apps", "handoff"), and the controls the tests press
+  pub anchors : Array[(String, view::View)]
+  // the media each lazy node has asked for so far, in order (none before it nears the screen)
+  pub asked : Array[String]
+  // where a glide of the page (a link's) goes: its start, its end and when it set out (none: still)
+  pub glide : signals::Ref[Option[(Double, Double, Double)]]
+  // (how many glides and jumps were started: a glide's step goes on only while it is still the newest)
+  pub glides : signals::Ref[Int]
+  // the stage's scene, 0..3
+  pub scene : signals::Signal[Int]
+  // the lens over the silk: where it is dragged (from its resting place), and its index of refraction
+  pub lens_at : signals::Signal[(Double, Double)]
+  pub ior : signals::Signal[Double]
+  // the deck's card in front, 0..2
+  pub deck_focus : signals::Signal[Int]
+  // the matrix: nodes touched by Invar so far, and by a whole-tree redraw
+  pub touched_one : signals::Signal[Int]
+  pub touched_all : signals::Signal[Int]
+  // where the darkroom's dark frame is cut, 0..1 of its width
+  pub split : signals::Signal[Double]
+  // how much of the page is made (see `made_all`)
+  pub made : signals::Signal[Int]
+  // where the page goes once all of it is made: a part's key, whether it glides (a link's) or is put there (the
+  // address's `?at=`), and where the page was when it was asked; a hand scrolling it since lets it go
+  pub pending : signals::Ref[Option[(String, Bool, Double)]]
+}
+
+///|
+/// `en` or `zh` as the page's language is now.
+pub fn Site::tr(self : Site, en : String, zh : String) -> () -> String {
+  let z = self.zh
+  fn() { if z.get() { zh } else { en } }
+}
+
+///|
+/// Whether a page in `root`'s window is laid out wide.
+pub fn wide(root : view::View) -> Bool {
+  root.window_w() >= wide_min
+}
+
+///|
+/// Whether a page in `root`'s window has a tablet's room or more.
+pub fn roomy(root : view::View) -> Bool {
+  root.window_w() >= roomy_min
+}
+
+///|
+/// The page's side margin in `root`'s window (Rive's 120 on a desktop).
+pub fn gutter(root : view::View) -> Double {
+  let w = root.window_w()
+  if w >= 1280.0 { 120.0 } else if w >= wide_min { 64.0 } else if w >= roomy_min { 32.0 } else { 20.0 }
+}
+
+///|
+/// A picture's or a clip's URL by its plain name (hashed by the build).
+pub fn Site::media(self : Site, name : String) -> String {
+  (self.cfg.media)(name)
+}
+
+///|
+/// Opens `url` (a public page, or the Studio) with the system.
+pub fn Site::open(_self : Site, url : String) -> Unit {
+  ui::open_url(url) |> ignore
+}
+
+// ── Words ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+///|
+/// Words `s` in a box of their own: `size` points, `weight`, `color`, wrapped unless `lines` says how many at most.
+pub fn words(
+  parent : view::View,
+  s : () -> String,
+  size : Double,
+  weight~ : Int = 400,
+  color~ : () -> Int64 = fn() { ink },
+  lines~ : Int = 0,
+  centered~ : Bool = false,
+  tracking~ : Double = 0.0,
+  line~ : Double = 0.0,
+  tabular~ : Bool = false,
+  size_by? : () -> Double,
+  leading~ : Double = 0.0,
+) -> view::View {
+  let look = fn(sz : Double) -> view::WordsLook {
+    view::WordsLook::of(
+      sz,
+      weight=weight,
+      line=if leading > 0.0 { (sz * leading).round() } else { line },
+      wrap=lines != 1,
+      max_lines=lines,
+      tracking=view::Spacing::Ems(tracking),
+      tabular=if tabular { Some(true) } else { None },
+    )
+  }
+  parent.box(fn(t : view::View) {
+    t.words(s, look=look(size))
+    match size_by {
+      Some(f) => t.words_look(fn() { look(f()) }) |> ignore
+      None => ()
+    }
+    t.ink(color)
+    if centered {
+      t.words_centered(true)
+    }
+  })
+}
+
+///|
+/// A chapter's eyebrow: its number and name in cobalt capitals ("01 / REAL APPS").
+pub fn eyebrow(parent : view::View, s : () -> String, color~ : () -> Int64 = fn() { cobalt }, centered~ : Bool = false) -> view::View {
+  words(parent, s, 12.5, weight=600, color=color, lines=1, tracking=0.08, centered=centered)
+}
+
+///|
+/// The page's column: as wide as the window leaves, at most 1200 points, centered, its sides the page's gutter.
+pub fn column(site : Site, parent : view::View, body : (view::View) -> Unit) -> view::View {
+  let root = site.root
+  parent.box(fn(outer : view::View) {
+    outer.width_share(1.0).lines_up(Some(view::Along::Middle)).padding(fn() {
+      let g = gutter(root)
+      (g, 0.0, g, 0.0)
+    })
+    outer.box(fn(col : view::View) {
+      col.width_share(1.0).max_width(Some(1200.0))
+      body(col)
+    })
+  })
+}
+
+///|
+/// Spaced capitals (the bar's links, the HUD's labels, the eyebrows).
+pub fn caps(parent : view::View, s : () -> String, size : Double, color~ : () -> Int64 = fn() { ink }, weight~ : Int = 500, tracking~ : Double = 0.08) -> view::View {
+  words(parent, s, size, weight=weight, color=color, lines=1, tracking=tracking)
+}
+
+///|
+/// A hard white button (Rive's): square-cornered, dark capitals, `h` points tall; `ghost` outlined instead.
+pub fn hard_button(
+  parent : view::View,
+  label : () -> String,
+  press : () -> Unit,
+  h~ : Double = 40.0,
+  pad_x~ : Double = 18.0,
+  size~ : Double = 12.5,
+  ghost~ : Bool = false,
+  radius~ : Double = 3.0,
+) -> view::View {
+  headless::button(
+    parent,
+    label,
+    fn(_v : view::View) { press() },
+    fn(b : view::View, _s : headless::Button) {
+      b.height(Some(h)).shrink(0.0).padding((pad_x, 0.0, pad_x, 0.0)).radius(radius).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).cursor(Some(view::Cursor::Hand))
+      if ghost {
+        b.ground(fn() { if b.pointed_in() { 0xFFFFFF14L } else { 0x00000000L } }).edge((1.0, 0xFFFFFF4DL))
+      } else {
+        b.ground(fn() { if b.pointed_in() { 0xE6E9F0FFL } else { white } })
+      }
+      words(b, label, size, weight=600, lines=1, tracking=0.1, color=fn() { if ghost { ink } else { paper_ink } }) |> ignore
+    },
+  )
+}
+
+// ── The page ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+///|
+/// The whole site in `root`: the stage, the wall and the handoff under the bar. Its state given back (tests read it).
+pub fn build_site(root : view::View, cfg : SiteConfig) -> Site {
+  let site = Site::{
+    cfg,
+    zh: signals::broadcast_signal(cfg.zh),
+    scroll: view::Scroll::new(),
+    root,
+    anchors: [],
+    asked: [],
+    glide: signals::ref_new(None),
+    glides: signals::ref_new(0),
+    scene: signals::signal(start_scene(cfg.start_at)),
+    lens_at: signals::signal((0.0, 0.0)),
+    ior: signals::signal(1.52),
+    deck_focus: signals::signal(1),
+    touched_one: signals::signal(0),
+    touched_all: signals::signal(0),
+    split: signals::signal(0.5),
+    made: signals::signal(if cfg.staged { 0 } else { made_all }),
+    pending: signals::ref_new(
+      if cfg.start_at == "apps" || cfg.start_at == "handoff" { Some((cfg.start_at, false, 0.0)) } else { None },
+    ),
+  }
+  root.ground(void)
+  lg::page_shell_node(
+    root,
+    fn(body : view::View) {
+      body.ground(void)
+      stage(site, body)
+      // (what is under the stage made one part a frame after the first: the first frame is the bar's, the stage's
+      // words' and its HUD's alone; the scene (1), the wall (2) and the handoff (3) after it)
+      let parts : Array[(Site, view::View) -> Unit] = [gallery, handoff]
+      let made = site.made
+      let mut k = 0
+      while k < parts.length() {
+        let i = k
+        body.show(fn() { made.get() > i + 1 }, fn(slot : view::View) {
+          slot.width_share(1.0)
+          parts[i](site, slot)
+        }, at_once=true)
+        k = k + 1
+      }
+      if cfg.staged {
+        let next : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+        next.v = fn() {
+          made.set(made.untracked() + 1)
+          if made.untracked() < made_all {
+            body.at_moment(body.cause_at() + 16.0, next.v) |> ignore
+          } else {
+            site.settle_pending(body)
+          }
+        }
+        body.at_moment(body.cause_at() + 16.0, next.v) |> ignore
+      }
+    },
+    top_inset=0.0,
+    scroll=site.scroll,
+    top_edge_blur=false,
+  ) |> ignore
+  top_bar(site, root)
+  site
+}
+
+///|
+/// The scene an address opens on (`?at=deck`, `?at=signals` the matrix, `?at=gates` the pixel gates), else the silk.
+pub fn start_scene(at : String) -> Int {
+  if at == "deck" { 1 } else if at == "signals" { 2 } else if at == "gates" { 3 } else { 0 }
+}
+
+///|
+/// The node a chapter's anchor names, its top this far under the bar as the page glides to it.
+pub fn Site::anchor(self : Site, key : String, v : view::View) -> Unit {
+  // (one node a key: a part made again takes its key over, and lets it go as it goes, so the list stays bounded)
+  self.forget(key, None)
+  self.anchors.push((key, v))
+  let id = v.id()
+  v.owns(fn() { self.forget(key, Some(id)) })
+}
+
+///|
+/// Drops `key`'s anchor (only while it is still the node `id`, where one is given).
+fn Site::forget(self : Site, key : String, id : Option[view::NodeId]) -> Unit {
+  let kept : Array[(String, view::View)] = []
+  for a in self.anchors {
+    let gone = a.0 == key &&
+    (match id {
+      Some(i) => a.1.id() == i
+      None => true
+    })
+    if !gone {
+      kept.push(a)
+    }
+  }
+  if kept.length() != self.anchors.length() {
+    self.anchors.clear()
+    for a in kept {
+      self.anchors.push(a)
+    }
+  }
+}
+
+///|
+/// The node registered under `key` (a chapter's anchor, or a control the tests press), if made.
+pub fn Site::node(self : Site, key : String) -> Option[view::View] {
+  let mut found : Option[view::View] = None
+  for a in self.anchors {
+    if a.0 == key {
+      found = Some(a.1)
+    }
+  }
+  found
+}
+
+///|
+/// Goes where the page was asked to before all of it was made (none where a hand has scrolled it since): a link's
+/// glide, or the address's chapter put at once and put there again twice as what is under it settles.
+pub fn Site::settle_pending(self : Site, at : view::View) -> Unit {
+  guard self.pending.v is Some((key, glide, from)) else { return }
+  self.pending.v = None
+  let moved = fn() { self.scroll.in_hand() || (self.scroll.at(self.root.tree) - from).abs() > 1.0 }
+  if moved() {
+    return
+  }
+  if glide {
+    at.at_moment(at.cause_at() + 1.0, fn() { if !moved() { self.go_to(key) } }) |> ignore
+    return
+  }
+  // (where the page is expected to be: where it was asked, then where each put left it; a hand moving it from there,
+  // or on it, gives up every put after)
+  let expected : signals::Ref[Double] = signals::ref_new(from)
+  let cancelled = signals::ref_new(false)
+  let put = fn() {
+    if cancelled.v || self.scroll.in_hand() || (self.scroll.at(self.root.tree) - expected.v).abs() > 1.0 {
+      cancelled.v = true
+      return
+    }
+    self.jump(key)
+    expected.v = self.scroll.at(self.root.tree)
+  }
+  let t = at.cause_at()
+  at.at_moment(t + 1.0, put) |> ignore
+  at.at_moment(t + 200.0, put) |> ignore
+  at.at_moment(t + 600.0, put) |> ignore
+}
+
+///|
+/// Puts the page at `key`'s chapter at once (its top just under the floating bar).
+pub fn Site::jump(self : Site, key : String) -> Unit {
+  self.glides.v = self.glides.v + 1
+  self.glide.v = None
+  match self.node(key) {
+    Some(v) => {
+      let (_, y, _, _) = v.laid_window_now()
+      self.scroll.put(self.scroll.at(self.root.tree) + y - bar_h)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Glides the page to `key`'s chapter (its top just under the floating bar); at once where motion is reduced.
+pub fn Site::go_to(self : Site, key : String) -> Unit {
+  // (pressed before its chapter is made: gone to once it is)
+  if self.made.untracked() < made_all {
+    self.pending.v = Some((key, true, self.scroll.at(self.root.tree)))
+    return
+  }
+  let to = match self.node(key) {
+    Some(v) => {
+      let (_, y, _, _) = v.laid_window_now()
+      self.scroll.at(self.root.tree) + y - bar_h
+    }
+    None => 0.0
+  }
+  self.glide_to(to)
+}
+
+///|
+/// Glides the page's scroll to `to` (clamped to where it can go) over a moment eased out, or puts it there at once
+/// where motion is reduced.
+pub fn Site::glide_to(self : Site, to : Double) -> Unit {
+  let most = self.scroll.most()
+  let end = if to < 0.0 { 0.0 } else if most > 0.0 && to > most { most } else { to }
+  let from = self.scroll.at(self.root.tree)
+  // (a new glide, or a put at once, ends the one before it: its next step finds a newer number and stops)
+  self.glides.v = self.glides.v + 1
+  let mine = self.glides.v
+  self.glide.v = None
+  if (self.cfg.reduce_motion)() || (end - from).abs() < 1.0 {
+    self.scroll.put(end)
+    return
+  }
+  let t0 = self.root.cause_at()
+  self.glide.v = Some((from, end, t0))
+  // (where the glide left the page; a hand on it, or a page moved from there, gives the glide up)
+  let expected : signals::Ref[Double] = signals::ref_new(from)
+  let step : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  step.v = fn() {
+    match self.glide.v {
+      Some((a, b, s)) if s == t0 && self.glides.v == mine => {
+        if self.scroll.in_hand() || (self.scroll.at(self.root.tree) - expected.v).abs() > 1.0 {
+          self.glide.v = None
+          return
+        }
+        let t = self.root.cause_at()
+        let p = (t - s) / 560.0
+        if p >= 1.0 {
+          self.scroll.put(b)
+          self.glide.v = None
+        } else {
+          // (ease out quint: quick to leave, long to settle)
+          let q = 1.0 - p
+          let e = 1.0 - q * q * q * q * q
+          self.scroll.put(a + (b - a) * e)
+          expected.v = self.scroll.at(self.root.tree)
+          self.root.at_moment(t + 16.0, step.v) |> ignore
+        }
+      }
+      _ => ()
+    }
+  }
+  self.root.at_moment(t0 + 16.0, step.v) |> ignore
+}
+
+// ── The bar ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+///|
+/// The Invar mark, as `assets/invar-favicon.svg` draws it on a 100 unit square: a diamond cut into four petals by a
+/// ring of radius 16.2 round its middle, and a dot of radius 8.2 in it; `size` points square, all in `color`.
+pub fn mark_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let k = size / 100.0
+  // (an arc round (50, 50) of radius 16.2 from (x0, y0) to (x1, y1), the short way, its inner points only)
+  let arc = fn(pts : Array[Double], x0 : Double, y0 : Double, x1 : Double, y1 : Double) {
+    let a0 = (y0 - 50.0).atan2(x0 - 50.0)
+    let a1 = (y1 - 50.0).atan2(x1 - 50.0)
+    let n = 16
+    let mut i = 1
+    while i < n {
+      let a = a0 + (a1 - a0) * i.to_double() / n.to_double()
+      pts.push((50.0 + 16.2 * a.cos()) * k)
+      pts.push((50.0 + 16.2 * a.sin()) * k)
+      i = i + 1
+    }
+  }
+  let at = fn(pts : Array[Double], x : Double, y : Double) {
+    pts.push(x * k)
+    pts.push(y * k)
+  }
+  let p1 : Array[Double] = []
+  at(p1, 48.0, 6.5)
+  at(p1, 20.0, 41.5)
+  at(p1, 36.2, 41.5)
+  arc(p1, 36.2, 41.5, 48.0, 34.0)
+  at(p1, 48.0, 34.0)
+  let p2 : Array[Double] = []
+  at(p2, 52.0, 6.5)
+  at(p2, 52.0, 34.0)
+  arc(p2, 52.0, 34.0, 63.8, 41.5)
+  at(p2, 63.8, 41.5)
+  at(p2, 80.0, 41.5)
+  let p3 : Array[Double] = []
+  at(p3, 20.0, 58.5)
+  at(p3, 36.2, 58.5)
+  arc(p3, 36.2, 58.5, 48.0, 66.0)
+  at(p3, 48.0, 66.0)
+  at(p3, 48.0, 93.5)
+  let p4 : Array[Double] = []
+  at(p4, 52.0, 66.0)
+  arc(p4, 52.0, 66.0, 63.8, 58.5)
+  at(p4, 63.8, 58.5)
+  at(p4, 80.0, 58.5)
+  at(p4, 52.0, 93.5)
+  let dot : Array[Double] = []
+  let mut i = 0
+  while i < 48 {
+    let a = i.to_double() * 6.283185307179586 / 48.0
+    at(dot, 50.0 + 8.2 * a.cos(), 50.0 + 8.2 * a.sin())
+    i = i + 1
+  }
+  [
+    paint::shape_of([(p1, true)], fill=color),
+    paint::shape_of([(p2, true)], fill=color),
+    paint::shape_of([(p3, true)], fill=color),
+    paint::shape_of([(p4, true)], fill=color),
+    paint::shape_of([(dot, true)], fill=color),
+  ]
+}
+
+///|
+/// The mark as a node `size` points square.
+pub fn mark(parent : view::View, size : Double, color~ : Int64 = mark_ink) -> view::View {
+  parent.box(fn(m : view::View) {
+    m.width(Some(size)).height(Some(size)).shrink(0.0).shapes(mark_shapes(size, color)).points(false)
+  })
+}
+
+///|
+/// The bar, Apple's way since iOS 26 / macOS 26: no long glass strip, only small glass islands in the corners,
+/// floating in the page's column (its gutter, at most 1200 points): leading, the mark and the name (home); trailing,
+/// the language and GitHub, two capsules 8 points apart. Its middle stays open: the four places are bare words on
+/// the stage (`places`) and scroll away with it. Over a white picture the islands stay readable: each bends and
+/// darkens what passes under it.
+pub fn top_bar(site : Site, root : view::View) -> Unit {
+  let zh = site.zh
+  root.box(fn(over : view::View) {
+    over.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), None)).points(false).padding((0.0, 12.0, 0.0, 0.0))
+    column(site, over, fn(row : view::View) {
+      row.row(true).lines_up(Some(view::Along::Middle)).points(false)
+      // (the two corners: the mark on the left, the trailing pair kept whole on the right, the middle left open)
+      row.box(fn(lead : view::View) {
+        lead.grow(1.0).shrink(1.0).min_width(Some(0.0)).row(true).lines_up(Some(view::Along::Middle)).points(false)
+        island(lead, site.tr("Home", "首页"), fn(g : view::View) {
+          site.anchor(
+            "nav:home",
+            lg::liquid_button_node(
+              g,
+              fn() { "Invar" },
+              fn() { site.go_to("scenes") },
+              flat=true,
+              ghost=true,
+              height=island_h - 6.0,
+              pad_x=12.0,
+              content=fn(c : view::View) {
+                c.row(true).gap(8.0).lines_up(Some(view::Along::Middle))
+                mark(c, 18.0) |> ignore
+                // (under 360 points wide the name gives its room to the trailing pair: the mark alone, the button
+                // still said "Invar")
+                c.show(fn() { root.window_w() >= tiny_max }, fn(n : view::View) {
+                  words(n, fn() { "Invar" }, 15.0, weight=600, lines=1, tracking=-0.01) |> ignore
+                })
+              },
+            ),
+          )
+        })
+      })
+      row.box(fn(trail : view::View) {
+        trail.grow(1.0).shrink(0.0).row(true).gap(8.0).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::End).points(false)
+        island(trail, site.tr("Language", "语言"), fn(g : view::View) {
+          // (one radio group: one Tab stop, the arrows move and choose, each choice said checked or not)
+          site.anchor(
+            "lang",
+            headless::radio_group(
+              g,
+              fn() { if zh.get() { "语言" } else { "Language" } },
+              fn() { zh.get() },
+              fn(v : Bool) { zh.set(v) },
+              fn(pair : view::View, rg : headless::RadioGroup[Bool]) {
+                pair.row(true).gap(0.0).lines_up(Some(view::Along::Middle))
+                lang_choice(site, pair, rg, "lang:en", "EN", false)
+                lang_choice(site, pair, rg, "lang:zh", "中文", true)
+              },
+            ),
+          )
+        })
+        island(trail, fn() { "GitHub" }, fn(g : view::View) {
+          site.anchor(
+            "nav:github",
+            lg::liquid_button_node(g, fn() { "GitHub ↗" }, fn() { site.open("https://github.com/AFK-surf/invar") }, flat=true, ghost=true, height=island_h - 6.0, pad_x=12.0),
+          )
+        })
+      })
+    }) |> ignore
+  })
+}
+
+///|
+/// One of the language island's two choices: flat words (no glass of their own, so pressing or dragging never puts
+/// glass in the island's glass) on `lg`'s quiet neutral wash when chosen, a lighter one under the pointer, and the
+/// focus ring where the keyboard is.
+fn lang_choice(site : Site, parent : view::View, rg : headless::RadioGroup[Bool], key : String, label : String, zh : Bool) -> Unit {
+  let b = rg.item(parent, fn() { zh }, fn() { label }, fn(c : view::View, it : headless::RadioItem) {
+    let h = island_h - 6.0
+    c
+    .height(Some(h))
+    .padding((12.0, 0.0, 12.0, 0.0))
+    .radius(h / 2.0)
+    .lines_up(Some(view::Along::Middle))
+    .lies_along(view::Lies::Middle)
+    .cursor(Some(view::Cursor::Hand))
+    .ground(fn() { if it.chosen() { 0xFFFFFF22L } else if it.pressed() { 0xFFFFFF1AL } else if it.hovered() { 0xFFFFFF10L } else { 0x00000000L } })
+    .edge(fn() { if it.focus_shown() { (2.0, lg::colors_for(true).accent) } else { (0.0, 0x00000000L) } })
+    words(c, fn() { label }, 15.0, lines=1) |> ignore
+  })
+  site.anchor(key, b)
+}
+
+///|
+/// How tall each of the bar's glass islands is.
+let island_h : Double = 42.0
+
+///|
+/// Under this window width the home island shows the mark alone.
+let tiny_max : Double = 360.0
+
+///|
+/// One of the bar's glass islands: an `lg::liquid_bar_pill_group_node`, whose adaptive glass darkens over a white
+/// picture so its white words stay readable, holding flat controls (no glass in glass).
+fn island(parent : view::View, label : () -> String, body : (view::View) -> Unit) -> Unit {
+  lg::liquid_bar_pill_group_node(parent, body, height=island_h, pad=3.0, gap=0.0, label=label) |> ignore
+}
+
+///|
+/// The four places on wide screens: bare words, no glass, no plate, no edge, on the stage's top line between the bar's
+/// corner islands (the same middle line), scrolling away with the stage so nothing sits over the white pictures below.
+pub fn places(site : Site, parent : view::View) -> Unit {
+  let root = site.root
+  parent.show(
+    fn() { wide(root) },
+    fn(row : view::View) {
+      row
+      .over(true, edges=(Some(0.0), Some(12.0), Some(0.0), None))
+      .height(Some(island_h))
+      .row(true)
+      .gap(4.0)
+      .lies_along(view::Lies::Middle)
+      .lines_up(Some(view::Along::Middle))
+      .points(false)
+      .says(fn() { Some(view::said(view::Role::Navigation, label=if site.zh.get() { "网站导航" } else { "Site navigation" })) })
+      place(site, row, "nav:scenes", site.tr("Scenes", "场景"), fn() { site.go_to("scenes") })
+      place(site, row, "nav:apps", site.tr("Apps", "应用"), fn() { site.go_to("apps") })
+      place(site, row, "nav:signals", site.tr("Signals", "信号"), fn() {
+        site.scene.set(2)
+        site.go_to("scenes")
+      })
+      place(site, row, "nav:handoff", site.tr("Handoff", "交接"), fn() { site.go_to("handoff") })
+    },
+    at_once=true,
+  )
+}
+
+///|
+/// One of the places: 14 point medium words at 72 % white, whole under the pointer.
+fn place(site : Site, parent : view::View, key : String, label : () -> String, press : () -> Unit) -> Unit {
+  let b = headless::button(parent, label, fn(_v : view::View) { press() }, fn(b : view::View, s : headless::Button) {
+    b
+    .row(true)
+    .height(Some(island_h - 6.0))
+    .padding((14.0, 0.0, 14.0, 0.0))
+    .radius((island_h - 6.0) / 2.0)
+    .lines_up(Some(view::Along::Middle))
+    .cursor(Some(view::Cursor::Hand))
+    .edge(fn() { if s.focus_shown() { (2.0, lg::colors_for(true).accent) } else { (0.0, 0x00000000L) } })
+    words(b, label, 14.0, weight=500, lines=1, color=fn() { if b.pointed_in() || s.pressed() { ink } else { 0xF5F6FAB8L } }) |> ignore
+  })
+  site.anchor(key, b)
+}
