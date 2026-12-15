@@ -1,0 +1,160 @@
+import "signals"
+
+test "said snapshots keep insertion order across removals and a held update" {
+  let (t, scroll, held, button) = said_scroll_doc(true)
+  t.said_pass(fn(_) { false }, said_hosted_none)
+  let id = t.handle(button).id()
+  let body = t.handle(held).id()
+  t.said_again.set(button, id.gen)
+  t.said_again.set(0, -1)
+  t.said_again.set(held, body.gen)
+  let pass = t.said_pass(fn(_) { true }, said_hosted_none)
+  swc_check(pass.entries.length() == 2 && pass.entries[0].id == id && pass.entries[1].id == body, "entry order")
+  swc_check(t.said_again.is_empty(), "removed stale and reread entries")
+  let was = t.said_held_seen(body, None)
+  t.said_helds.clear()
+  t.said_helds.set(button, was)
+  t.said_helds.set(held, was)
+  scroll.put(40.0)
+  t.frame(200.0, 100.0, now=16.0)
+  let moved = t.said_pass(fn(_) { true }, said_hosted_none)
+  swc_check(t.said_helds.get(button) is None && t.said_helds.get(held) != Some(was), "held snapshot advanced")
+  swc_check(moved.entries.length() == 1 && moved.entries[0].id == body, "moved body only")
+  t.handle(button).sticky(Some(0.0))
+  let c = SaidCheck::new(t)
+  scroll.put(0.0)
+  t.frame(200.0, 100.0, now=32.0)
+  c.step("sticky released")
+  t.dispose()
+}
+
+test "section headings move and slots fall back when the stack closes" {
+  let l = swc_list(60, 5)
+  let t = l.tree
+  let c = SaidCheck::new(t)
+  swc_frames(l, 50.0, 16.0)
+  c.step("stacked")
+  let mut shifted = false
+  for at in swc_headings(t) {
+    if t.section_sticky_dy(at) != 0.0 {
+      shifted = true
+    }
+  }
+  swc_check(shifted && !t.section_slots.is_empty() && swc_marks_match(t), "displaced slots")
+  l.rows.set((0, 0))
+  swc_frames(l, 0.0, 48.0)
+  c.step("unstacked")
+  swc_check(t.section_slots.is_empty() && swc_marks_match(t), "cleared slots")
+  t.dispose()
+}
+
+test "section chrome translates edge and push keys and preserves absence" {
+  let place : ListPlace[Int] = ListPlace::new()
+  let i = place.ids.id(91)
+  let j = place.ids.id(43)
+  let seen : Array[SectionChrome[Int]] = []
+  place.set_sections(fn(_) { true }, chrome=fn(_, read) { seen.push(read()) })
+  let t = Tree::new(fn(_) { })
+  guard place.at.sections is Some(sec) && sec.chrome is Some(show) else { panic("missing chrome") }
+  for on in [true, false] {
+    show(t.root(), fn() {
+      SectionChrome::{
+        active: if on { Some(i) } else { None },
+        above_count: 1, below_count: 2, above_overflow: 0, below_overflow: 0,
+        top_edge: 3.0, bottom_edge: 4.0, top_stack_h: 5.0, bot_stack_h: 6.0,
+        top_edge_key: if on { Some(j) } else { None },
+        bot_edge_key: if on { Some(i) } else { None },
+        top_push: if on { Some((i, 7.0)) } else { None },
+        bot_push: if on { Some((j, 8.0)) } else { None },
+        active_bottom: 9.0, next_top: 10.0,
+      }
+    })
+  }
+  let a = seen[0]
+  let b = seen[1]
+  swc_check(a.active == Some(91) && a.top_edge_key == Some(43) && a.bot_edge_key == Some(91), "mapped edges")
+  swc_check(a.top_push == Some((91, 7.0)) && a.bot_push == Some((43, 8.0)), "mapped pushes")
+  swc_check(b.active is None && b.top_edge_key is None && b.bot_edge_key is None && b.top_push is None && b.bot_push is None, "absent chrome")
+  t.dispose()
+}
+
+test "duplicate down keeps the leader and middle lift preserves order" {
+  let (t, s, id) = make_scroll_column()
+  for finger in [1, 3, 2, 3] {
+    t.drag_at(id, Down, 100.0, 160.0, 10.0, finger~)
+  }
+  swc_check(s.hand_fingers.length() == 3 && s.hand_fingers[0].0 == 1 && s.hand_fingers[1].0 == 3 && s.hand_fingers[2].0 == 2, "last down leads")
+  t.drag_at(id, Up, 100.0, 160.0, 20.0, finger=3)
+  t.drag_at(id, Moved, 100.0, 140.0, 30.0, finger=2)
+  swc_check(s.hand_fingers.length() == 2 && s.hand_fingers[0].0 == 1 && s.hand_fingers[1].0 == 2 && s.at(t) == 20.0, "leader retained")
+  t.drag_at(id, Up, 100.0, 140.0, 40.0, finger=2)
+  t.drag_at(id, Up, 100.0, 160.0, 50.0, finger=1)
+  swc_check(s.hand_fingers.is_empty(), "all fingers lifted")
+  let positions = t.lists_reckoned()
+  swc_check(positions.length() == 1 && positions[0].2 == s.at(t) && t.lists_at_foot() == [s.at_foot_now()], "dragged list")
+  let empty = Tree::new(fn(_) { })
+  swc_check(empty.lists_reckoned().is_empty() && empty.lists_at_foot().is_empty(), "empty")
+  empty.dispose()
+  t.dispose()
+  let (list, sc, _, _) = said_scroll_doc(true)
+  let rows = list.lists_reckoned()
+  swc_check(rows.length() == 1 && rows[0].2 == sc.at(list) && list.lists_at_foot() == [sc.at_foot_now()], "list position")
+  list.dispose()
+}
+
+test "hold collection, live and settled faults, cancellation and clear are tree local" {
+  let t = Tree::new(fn(_) { })
+  let other = Tree::new(fn(_) { })
+  let v = t.root()
+  let gate = HoldGate::new()
+  let ready = signals::signal(false)
+  let done = signals::ref_new(0)
+  swc_check(t.hold_faults().is_empty() && t.waterfall_faults().is_empty(), "no log")
+  gate.collect(fn() {
+    hold_note(fn() { ready.get() })
+    gate.seal(v)
+    gate.collect(fn() { hold_note(fn() { true }) })
+  })
+  gate.go(v, most=800.0, fn() { done.v += 1 })
+  swc_check(gate.is_pending() && !hold_marks_left(), "nested collection kept the first condition")
+  t.advance(silent_hold_ms)
+  swc_check(t.hold_faults().length() == 1, "silent at threshold")
+  ready.set(true)
+  t.advance(160.0)
+  swc_check(done.v == 1 && t.hold_faults().length() == 1 && t.hold_log().active.is_empty(), "settled once")
+  gate.collect(fn() { })
+  gate.seal(v)
+  gate.go(v, most=10.0, fn() { done.v += 1 })
+  swc_check(done.v == 2, "new round")
+  gate.open_when(v, most=900.0, fn() { false }, fn() { panic("cancelled") })
+  gate.cancel()
+  swc_check(t.hold_log().active.is_empty(), "cancelled sample removed")
+  t.hold_log().waterfalls.push("read")
+  let copy = t.waterfall_faults()
+  copy.clear()
+  swc_check(t.waterfall_faults() == ["read"] && other.waterfall_faults().is_empty(), "independent logs")
+  t.hold_log_clear()
+  t.hold_log_clear()
+  swc_check(t.hold_faults().is_empty() && t.waterfall_faults().is_empty(), "cleared")
+  other.dispose()
+  t.dispose()
+}
+
+test "reset clears retained diagnostics for every tree" {
+  let first = Tree::new(fn(_) { })
+  let second = Tree::new(fn(_) { })
+  let a = first.hold_log()
+  let b = second.hold_log()
+  for log in [a, b] {
+    log.faults.push("settled")
+    log.waterfalls.push("serial")
+    log.active.push(HoldSample::{ loc: "pending", start: 0.0, acknowledged: signals::ref_new(false) })
+  }
+  hold_reset()
+  for log in [a, b] {
+    swc_check(log.faults.is_empty() && log.waterfalls.is_empty() && log.active.is_empty(), "reset retained log")
+  }
+  swc_check(first.find_hold_log() is None && second.find_hold_log() is None, "removed logs")
+  first.dispose()
+  second.dispose()
+}

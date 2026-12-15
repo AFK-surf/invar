@@ -425,7 +425,7 @@ fn Scroll::rest_now(self : Scroll) -> Option[Double] {
     // (a page's list's notches easing in and what shows past an end going back, each its own: at rest as the later is)
     // (a page's list's notches easing in and what shows past an end going back, each its own: at rest as the later is)
     Option::None => {
-      let eased = collections::opt_map(self.notch.get(), fn(n) { n.t0 + n.end })
+      let eased = match self.notch.get() { Some(n) => Some(n.t0 + n.end), None => None }
       let back = match self.past.get() {
         Option::Some(payload_3) if (match payload_3.back { Some(p) => true, _ => false }) => match payload_3.back { Some(p) => Some(p.rest), _ => panic("unreachable") }
         _ => None
@@ -1595,9 +1595,20 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     let base = whole - press_room.untracked()
     match press_pin.v {
       // (moved since by the hand, or put elsewhere, or what was pressed or what was over it let go: held no more)
-      Some((v, over, _, _, _)) if x != press_put.v || !v.alive() || collections::arr_iter(over).any(fn(o) { !o.alive() }) => {
-        press_pin.v = Option::None
-        (press_unpin.v)()
+      Some((v, over, _, _, _)) => {
+        let mut release = x != press_put.v || !v.alive()
+        if !release {
+          for o in over {
+            if !o.alive() {
+              release = true
+              break
+            }
+          }
+        }
+        if release {
+          press_pin.v = Option::None
+          (press_unpin.v)()
+        }
       }
       _ => ()
     }
@@ -1970,7 +1981,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how far it can go told otherwise as it is laid out: where it is put within that, then and after, a fling under way
   // stopped where it is then; as an old view's box kept to a height is, sideways_after_layout)
   // (not laid out yet: how far it can go not known, nothing put)
-  self.reacts(fn() { collections::opt_map((s.room)(), fn(r) { dmax(r, 0.0) }) }, fn(known) {
+  self.reacts(fn() { match (s.room)() { Some(r) => Some(dmax(r, 0.0)), None => None } }, fn(known) {
     guard known is Some(most) else { return }
     let t = self.tree.logic_said()
     // (the hand past its edge: on from where it has it now as far as it can go now, its end then; parked at its end, on
@@ -2214,7 +2225,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             Option::None => s.hand_track.add(d.at, 0.0)
           }
         }
-        collections::arr_retain(s.hand_fingers, fn(f) { f.0 != d.finger })
+        s.remove_finger(d.finger)
         s.hand_fingers.push((d.finger, hy, hwy))
       }
       DragIs::Moved => {
@@ -2269,7 +2280,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             break
           }
         }
-        collections::arr_retain(s.hand_fingers, fn(f) { f.0 != d.finger })
+        s.remove_finger(d.finger)
         if !s.hand_fingers.is_empty() {
           return
         }
@@ -2459,13 +2470,15 @@ fn lists_scrolled_ats(lists : Array[(Int, Scroll)]) -> Array[Int] {
 pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Double)] {
   let ats = lists_scrolled_ats(self.lists_scrolled)
   ats.sort()
-  collections::arr_filter_map(ats, fn(at) {
+  let out : Array[(Double, Double, Double, Double)] = []
+  for at in ats {
     let n = self.nodes[at]
     guard n.is_live() && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
-      return Option::None
+      continue
     }
-    Some((self.nodes[n.scroll_held()].flex.height, n.flex.height, s.at(self), s.corrected))
-  })
+    out.push((self.nodes[n.scroll_held()].flex.height, n.flex.height, s.at(self), s.corrected))
+  }
+  out
 }
 
 ///|
@@ -2474,13 +2487,15 @@ pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Doubl
 pub fn Tree::lists_at_foot(self : Tree) -> Array[Bool] {
   let ats = lists_scrolled_ats(self.lists_scrolled)
   ats.sort()
-  collections::arr_filter_map(ats, fn(at) {
+  let out : Array[Bool] = []
+  for at in ats {
     let n = self.nodes[at]
     guard n.is_live() && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
-      return Option::None
+      continue
     }
-    Some(s.at_foot_now())
-  })
+    out.push(s.at_foot_now())
+  }
+  out
 }
 
 ///|
@@ -2597,4 +2612,19 @@ pub fn Scroll::foot_hides_now(self : Scroll) -> Double {
 /// over that foot (`View::beside`'s `piece`, asked as it is placed, in the layout that laid the foot out).
 pub fn Scroll::foot_tall(self : Scroll) -> Double {
   self.foot_tall
+}
+
+///|
+fn Scroll::remove_finger(self : Scroll, finger : Int) -> Unit {
+  let fingers = self.hand_fingers
+  let mut kept = 0
+  for i in 0..<fingers.length() {
+    if fingers[i].0 != finger {
+      if kept != i {
+        fingers[kept] = fingers[i]
+      }
+      kept += 1
+    }
+  }
+  fingers.truncate(kept)
 }

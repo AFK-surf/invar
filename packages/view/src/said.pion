@@ -730,45 +730,91 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   let sticks_any = !self.stickies.is_empty() || !self.section_stickies.is_empty()
   if sticks_any || !self.said_sticky_dy.is_empty() {
     let cur_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
-    if !self.stickies.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
-      if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == e.0 {
-        let (_, py, _, _) = self.projected(at)
-        let mut sh = self.nodes[at].parent()
-        while sh >= 0 && sh < self.nodes.length() {
-          if self.nodes[sh].interact.motion.scroll_off is Some(_) {
-            break
+    if !self.stickies.is_empty() {
+      // Section edge callbacks can change sticky registrations during projection.
+      let keys = if !self.section_stickies.is_empty() && !self.section_lists.is_empty() { Some(self.stickies.keys()) } else { None }
+      let count = match keys { Some(ats) => ats.length(), None => self.stickies.slot_len() }
+      for i in 0..<count {
+        let (at, e) = match keys {
+          Some(ats) => {
+            let at = ats[i]
+            guard self.stickies.get(at) is Some(value) else { continue }
+            (at, value)
           }
-          sh = self.nodes[sh].parent()
+          None => {
+            guard self.stickies.slot_live(i) else { continue }
+            (self.stickies.slot_key(i), self.stickies.slot_val(i))
+          }
         }
-        let hy = if sh >= 0 { self.projected(sh).1 } else { 0.0 }
-        cur_dy.set(at, py - hy)
-      }
-    }, None => break } } }
-    if !self.section_stickies.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
-      if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == g {
-        let dy = self.section_sticky_dy(at)
-        if dy != 0.0 || collections::ordered_map_contains_mapkey(self.said_sticky_dy, at) {
-          cur_dy.set(at, dy)
+        if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == e.0 {
+          let (_, py, _, _) = self.projected(at)
+          let mut sh = self.nodes[at].parent()
+          while sh >= 0 && sh < self.nodes.length() {
+            if self.nodes[sh].interact.motion.scroll_off is Some(_) {
+              break
+            }
+            sh = self.nodes[sh].parent()
+          }
+          let hy = if sh >= 0 { self.projected(sh).1 } else { 0.0 }
+          cur_dy.set(at, py - hy)
         }
       }
-    }, None => break } } }
+    }
+    if !self.section_stickies.is_empty() {
+      // Section edge callbacks can change sticky registrations during projection.
+      let keys = if !self.section_lists.is_empty() { Some(self.section_stickies.keys()) } else { None }
+      let count = match keys { Some(ats) => ats.length(), None => self.section_stickies.slot_len() }
+      for i in 0..<count {
+        let (at, g) = match keys {
+          Some(ats) => {
+            let at = ats[i]
+            guard self.section_stickies.get(at) is Some(value) else { continue }
+            (at, value)
+          }
+          None => {
+            guard self.section_stickies.slot_live(i) else { continue }
+            (self.section_stickies.slot_key(i), self.section_stickies.slot_val(i))
+          }
+        }
+        if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == g {
+          let dy = self.section_sticky_dy(at)
+          if dy != 0.0 || collections::ordered_map_contains_mapkey(self.said_sticky_dy, at) {
+            cur_dy.set(at, dy)
+          }
+        }
+      }
+    }
     if !whole {
-      if !cur_dy.is_empty() { let iter_3 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_3.next)() { Some((at, dy)) => {
-        let prev = collections::ordered_map_get_mapkey(self.said_sticky_dy, at)
-        if prev != Some(dy) {
-          self.said_marked(at, words=false, state=true)
+      if !cur_dy.is_empty() {
+        for i in 0..<cur_dy.slot_len() {
+          guard cur_dy.slot_live(i) else { continue }
+          let at = cur_dy.slot_key(i)
+          let dy = cur_dy.slot_val(i)
+          let prev = collections::ordered_map_get_mapkey(self.said_sticky_dy, at)
+          if prev != Some(dy) {
+            self.said_marked(at, words=false, state=true)
+          }
         }
-      }, None => break } } }
-      if !self.said_sticky_dy.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (iter_4.next)() { Some((at, _)) => {
-        if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() {
-          self.said_marked(at, words=false, state=true)
+      }
+      if !self.said_sticky_dy.is_empty() {
+        for i in 0..<self.said_sticky_dy.slot_len() {
+          guard self.said_sticky_dy.slot_live(i) else { continue }
+          let at = self.said_sticky_dy.slot_key(i)
+          if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() {
+            self.said_marked(at, words=false, state=true)
+          }
         }
-      }, None => break } } }
+      }
     }
     self.said_sticky_dy.clear()
-    if !cur_dy.is_empty() { let iter_5 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_5.next)() { Some((at, dy)) => {
-      self.said_sticky_dy.set(at, dy)
-    }, None => break } } }
+    if !cur_dy.is_empty() {
+      for i in 0..<cur_dy.slot_len() {
+        guard cur_dy.slot_live(i) else { continue }
+        let at = cur_dy.slot_key(i)
+        let dy = cur_dy.slot_val(i)
+        self.said_sticky_dy.set(at, dy)
+      }
+    }
   }
   let seen = self.said_seen
   self.said_seen = self.said_revs
@@ -888,46 +934,42 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     Option::None
   }
   // (gone through as they were as this began: `entry` sets and takes from them as it goes; none, nothing made)
-  let again_now = if self.said_again.is_empty() {
-    self.said_again
-  } else {
-    self.said_again.to_array() |> collections::ordered_map_from_array
+  if !self.said_again.is_empty() {
+    for item in self.said_again.to_array() {
+      let (at, gen) = item
+      if collections::ordered_map_contains_mapkey(visited, at) {
+        continue
+      }
+      if !shown(at, gen) {
+        self.said_again.remove(at)
+        continue
+      }
+      let (x, y, _, s) = self.projected(at)
+      entry(at, parent_of(at), x, y, s, true, true)
+    }
   }
-  if !again_now.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(again_now); while true { match (iter_6.next)() { Some((at, gen)) => {
-    if collections::ordered_map_contains_mapkey(visited, at) {
-      continue
+  if !self.said_helds.is_empty() {
+    for item in self.said_helds.to_array() {
+      let (at, was) = item
+      let gen = was.gen
+      if collections::ordered_map_contains_mapkey(visited, at) {
+        continue
+      }
+      let n = self.nodes[at]
+      if !shown(at, gen) || n.parent() < 0 || self.nodes[n.parent()].scroll_held() != at {
+        self.said_helds.remove(at)
+        continue
+      }
+      // (scrolled, or what holds it scrolled, since it was read out, as what tells a screen reader of it sees it: it
+      // again, where it is now; nothing of that, nothing)
+      let up = parent_of(at)
+      if self.said_held_seen(NodeId::{ at: at, gen: gen }, up) == was {
+        continue
+      }
+      let (x, y, _, s) = self.projected(at)
+      entry(at, up, x, y, s, false, false)
     }
-    if !shown(at, gen) {
-      self.said_again.remove(at)
-      continue
-    }
-    let (x, y, _, s) = self.projected(at)
-    entry(at, parent_of(at), x, y, s, true, true)
-  }, None => break } } }
-  let helds_now = if self.said_helds.is_empty() {
-    self.said_helds
-  } else {
-    self.said_helds.to_array() |> collections::ordered_map_from_array
   }
-  if !helds_now.is_empty() { let iter_7 = collections::ordered_map_iter_lazy(helds_now); while true { match (iter_7.next)() { Some((at, was)) => {
-    let gen = was.gen
-    if collections::ordered_map_contains_mapkey(visited, at) {
-      continue
-    }
-    let n = self.nodes[at]
-    if !shown(at, gen) || n.parent() < 0 || self.nodes[n.parent()].scroll_held() != at {
-      self.said_helds.remove(at)
-      continue
-    }
-    // (scrolled, or what holds it scrolled, since it was read out, as what tells a screen reader of it sees it: it
-    // again, where it is now; nothing of that, nothing)
-    let up = parent_of(at)
-    if self.said_held_seen(NodeId::{ at: at, gen: gen }, up) == was {
-      continue
-    }
-    let (x, y, _, s) = self.projected(at)
-    entry(at, up, x, y, s, false, false)
-  }, None => break } } }
   // (what the window holds: each of its layers' in their order, with its place in the window's stack)
   let root = if whole || self.kids_rev_at(0) > seen || collections::ordered_map_contains_mapkey(self.said_again, 0) {
     let out : Array[(Int, Array[SaidKid])] = []

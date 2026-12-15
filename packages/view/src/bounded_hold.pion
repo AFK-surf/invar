@@ -99,10 +99,18 @@ fn collecting_hold[T](collection : HoldCollection, make : () -> T) -> T {
 /// Run `make` with this gate collecting readiness conditions for its next `go`.
 pub fn HoldGate::collect(self : HoldGate, make : () -> Unit) -> Unit {
   // Nested collection for the same gate adds to this round. After a seal, a new collection needs a new owner.
-  if self.sealed_in is Some(_) &&
-  !collections::arr_iter(hold_gates.v).any(fn(entry) { entry is .Staged(gate) && physical_equal(gate, self) }) {
-    self.sealed_in = Option::None
-    self.staged = []
+  if self.sealed_in is Some(_) {
+    let mut nested = false
+    for entry in hold_gates.v {
+      if entry is .Staged(gate) && physical_equal(gate, self) {
+        nested = true
+        break
+      }
+    }
+    if !nested {
+      self.sealed_in = Option::None
+      self.staged = []
+    }
   }
   collecting_hold(.Staged(self), make)
 }
@@ -340,7 +348,7 @@ fn HoldGate::start(self : HoldGate, run : HoldRun) -> Unit {
     return
   }
 
-  run.first = collections::opt_map(collections::arr_get(run.conds, 0), fn(c) { c.loc })
+  run.first = match collections::arr_get(run.conds, 0) { Some(c) => Some(c.loc), None => None }
   let log = node.tree.hold_log()
   if self.holding.watched() {
     run.acknowledged.v = true
@@ -379,8 +387,11 @@ fn HoldGate::finish(self : HoldGate, run : HoldRun, result : HoldRead) -> Unit {
   unwatch()
   (run.unown)()
   if run.sample is Some((log, sample)) {
-    if collections::arr_search_by(log.active, fn(it) { physical_equal(it, sample) }) is Some(i) {
-      collections::arr_remove(log.active, i) |> ignore
+    for i in 0..<log.active.length() {
+      if physical_equal(log.active[i], sample) {
+        ignore(collections::arr_remove(log.active, i))
+        break
+      }
     }
     if result == .Ready && sample.fault(run.node.tree.logic_said()) is Some(fault) {
       hold_log_push(log.faults, fault)
@@ -448,9 +459,18 @@ fn hold_log_push(list : Array[String], said : String) -> Unit {
 
 ///|
 // key hold_logs by Tree.phys_id instead of Tree reference so module global never freezes Tree
+fn Tree::find_hold_log(self : Tree) -> Option[HoldLog] {
+  for log in hold_logs.v {
+    if log.tree_id == self.phys_id {
+      return Some(log)
+    }
+  }
+  None
+}
+
 fn Tree::hold_log(self : Tree) -> HoldLog {
   let tid = self.phys_id
-  if collections::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) {
+  if self.find_hold_log() is Some(log) {
     return log
   }
   let log : HoldLog = HoldLog::{ tree_id: tid, active: [], faults: [], waterfalls: [] }
@@ -460,11 +480,13 @@ fn Tree::hold_log(self : Tree) -> HoldLog {
 
 fn Tree::hold_log_clear(self : Tree) -> Unit {
   let tid = self.phys_id
-  if collections::arr_search_by(hold_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+  for i in 0..<hold_logs.v.length() {
+    guard hold_logs.v[i].tree_id == tid else { continue }
     let log = collections::arr_remove(hold_logs.v, i)
     log.active.clear()
     log.faults.clear()
     log.waterfalls.clear()
+    break
   }
 }
 
@@ -485,8 +507,7 @@ fn HoldSample::fault(self : HoldSample, end : Double) -> Option[String] {
 ///|
 /// Settled faults and those of currently pending transitions, read at the tree's logic time.
 pub fn Tree::hold_faults(self : Tree) -> Array[String] {
-  let tid = self.phys_id
-  guard collections::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) else { return [] }
+  guard self.find_hold_log() is Some(log) else { return [] }
   let out = log.faults.copy()
   for sample in log.active {
     if sample.fault(self.logic_said()) is Some(fault) {
@@ -499,8 +520,7 @@ pub fn Tree::hold_faults(self : Tree) -> Array[String] {
 ///|
 /// The serial async reads recorded on this tree.
 pub fn Tree::waterfall_faults(self : Tree) -> Array[String] {
-  let tid = self.phys_id
-  match collections::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) {
+  match self.find_hold_log() {
     Some(log) => log.waterfalls.copy()
     None => []
   }
