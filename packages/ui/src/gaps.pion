@@ -397,10 +397,16 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       b.y + b.fh <= a.y + a.fh + gap_slack &&
       (b.fw >= a.fw * gap_spans || b.fh >= a.fh * gap_spans)
     }
-    let lit = collections::arr_filter(lit, fn(o) {
-      dmin(self.nodes[o].fw, self.nodes[o].fh) >= gap_lit_least &&
-      !collections::arr_iter(lit).any(fn(i) { i != o && layer[i] == layer[o] && holds(o, i) })
-    })
+    let leaves : Array[Int] = []
+    for o in lit {
+      guard dmin(self.nodes[o].fw, self.nodes[o].fh) >= gap_lit_least else { continue }
+      let mut contains_lit = false
+      for i in lit {
+        if i != o && layer[i] == layer[o] && holds(o, i) { contains_lit = true; break }
+      }
+      if !contains_lit { leaves.push(o) }
+    }
+    let lit = leaves
     // (the parts of one control: what lights up in a ground that is theirs alone, as large as they are with its few in
     // round them, a segmented choice's options in its track: one thing, its parts edge to edge on purpose, what is
     // chosen shown by its thumb)
@@ -453,10 +459,11 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     // pointer: one lit at a time)
     // (nor one whose ground is the hand's now: the pointer resting on it, a frame drawn with a hand on it, a picture's
     // hover, lights it as it would any of them, one at a time)
-    let kept = collections::arr_filter(lit, fn(i) {
+    let kept : Array[Int] = []
+    for i in lit {
       let id = self.nodes[i].id
-      self.nodes[i].grounded() && !self.hand_chooses.contains(id) && (self.lit_every || !self.hand_at(id))
-    })
+      if self.nodes[i].grounded() && !self.hand_chooses.contains(id) && (self.lit_every || !self.hand_at(id)) { kept.push(i) }
+    }
     // (what holds both, the nearest; one kept lit is of theirs where it parts from them there and is of their kind, in
     // their column as wide or in their line as high: a row of their list, not a tool or a filter kept on over it)
     let holder = fn(a : Int, b : Int) {
@@ -478,9 +485,10 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         ((kn.x - n.x).abs() <= gap_slack && (kn.fw - n.fw).abs() <= gap_slack) ||
         ((kn.y - n.y).abs() <= gap_slack && (kn.fh - n.fh).abs() <= gap_slack)
       }
-      arr_find_first(kept, fn(k) {
-        k == a || k == b || (within(k, o) && holder(a, k) == o && (like(k, a) || like(k, b)))
-      })
+      for k in kept {
+        if k == a || k == b || (within(k, o) && holder(a, k) == o && (like(k, a) || like(k, b))) { return Some(k) }
+      }
+      None
     }
     for x in 0..<lit.length() {
       for y in (x + 1)..<lit.length() {
@@ -568,8 +576,11 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       q = a.parent
     }
   }
-  { let iter_1 = collections::ordered_map_iter_lazy(held); while true { match (iter_1.next)() { Some(entry) => {
-    let (gi, kids) = entry
+  let slots = if held.is_empty() { 0 } else { held.slot_len() }
+  for slot in 0..<slots {
+    guard held.slot_live(slot) else { continue }
+    let gi = held.slot_key(slot)
+    let kids = held.slot_val(slot)
     let gb = self.nodes[gi]
     if !whole[gi] {
       continue
@@ -661,7 +672,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         return None
       }
       let n = self.nodes[i]
- // (words are held by their box, however short, and so is a box holding words alone: a value "" at a 36
+      // (words are held by their box, however short, and so is a box holding words alone: a value "" at a 36
       // row's end as far in as the row's start; a mark stands concentric with a capsule's end)
       if self.words_only(i) {
         return None
@@ -680,8 +691,8 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     // here: each end held as it stands, the mark by its middle, on its end's centre; the lines by their box, its
     // corners as clear of the curve at that end as its top and foot of the capsule's (Ctx::capsule_words_reach). Lines
     // as far in from that end as the mark's box from its own reach into its curve: a file's name 14 from its card's
- // end, its last tall letter 10 from the curve, the mark 15 from its own (the app's user, 2026-11-03: 
- // ). One line of words stands by its box as at the other end, below: its line's room over and under the letters
+    // end, its last tall letter 10 from the curve, the mark 15 from its own (the app's user, 2026-11-03:
+    // ). One line of words stands by its box as at the other end, below: its line's room over and under the letters
     // is most of a small capsule's height (a tag's 18 of its 20).)
     if capsule && first >= 0 && last >= 0 && first != last {
       let mark_at = fn(i : Int, left : Bool) -> Bool {
@@ -872,7 +883,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       out.push("rule 4: what \{self.named(gi)} holds stands \{l.to_string()} in from its left, \{r.to_string()} from its right" + shown)
     }
-  }, None => break } } }
+  }
   // 5. one column's blocks aligned: the blocks that show their edges (a ground, an edge, what lights up) half as wide
   // as what they stand on at least (its ground, the nearest; the layer's where none), whatever boxes lay them out (a
   // page's head and its cards, a sheet's rows), stand on the same left and right edges as the most of them (no two
@@ -916,8 +927,11 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       Option::None => groups.set(on, [k])
     }
   }
-  { let iter_2 = collections::ordered_map_iter_lazy(groups); while true { match (iter_2.next)() { Some(entry) => {
-    let (on, all) = entry
+  let slots = if groups.is_empty() { 0 } else { groups.slot_len() }
+  for slot in 0..<slots {
+    guard groups.slot_live(slot) else { continue }
+    let on = groups.slot_key(slot)
+    let all = groups.slot_val(slot)
     // (what one of them holds is laid by it, not beside it: only the outermost)
     let within = fn(i : Int, o : Int) {
       let mut q = self.nodes[i].parent
@@ -926,15 +940,14 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       q == o
     }
-    let outer = collections::arr_filter(all, fn(k) {
-      for j in 0..<all.length() {
-        let o = all[j]
-        if o != k && within(k, o) {
-          return false
-        }
+    let outer : Array[Int] = []
+    for k in all {
+      let mut nested = false
+      for o in all {
+        if o != k && within(k, o) { nested = true; break }
       }
-      true
-    })
+      if !nested { outer.push(k) }
+    }
     // (a band across all of it, edge to edge, a bar, is not in its column; nor one as wide as what it holds, far
     // narrower than the column's widest (a bubble, a card hugging its words): only what the column lays out across)
     let g = self.nodes[on]
@@ -948,7 +961,10 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         widest = dmax(widest, self.nodes[k].fw)
       }
     }
-    let blocks = collections::arr_filter(outer, fn(k) { !band(k) && self.nodes[k].fw >= widest - 2.0 * gap_align_step })
+    let blocks : Array[Int] = []
+    for k in outer {
+      if !band(k) && self.nodes[k].fw >= widest - 2.0 * gap_align_step { blocks.push(k) }
+    }
     if blocks.length() < 2 {
       continue
     }
@@ -960,7 +976,10 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       let mut best = at(blocks[0])
       let mut most = 0
       for k in blocks {
-        let here = collections::arr_filter(blocks, fn(o) { (at(o) - at(k)).abs() <= gap_slack }).length()
+        let mut here = 0
+        for o in blocks {
+          if (at(o) - at(k)).abs() <= gap_slack { here = here + 1 }
+        }
         if here > most {
           most = here
           best = at(k)
@@ -985,7 +1004,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         }
       }
     }
-  }, None => break } } }
+  }
   // 2 and 6. neighbours equally apart, on the scale
   self.gap_steps(whole, layer, out)
   // 7. a column of rows that light up, the theme's lit_reach in from the edges of the box with a ground round them
@@ -1059,8 +1078,11 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       most
     }
-    { let iter_3 = collections::ordered_map_iter_lazy(rows); while true { match (iter_3.next)() { Some(entry) => {
-      let (q, list) = entry
+    let slots = if rows.is_empty() { 0 } else { rows.slot_len() }
+    for slot in 0..<slots {
+      guard rows.slot_live(slot) else { continue }
+      let q = rows.slot_key(slot)
+      let list = rows.slot_val(slot)
       let a = self.nodes[q]
       let seam_over = piece_by(q, true) is Some(_)
       let seam_under = piece_by(q, false) is Some(_)
@@ -1104,12 +1126,15 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
           out.push("rule 7: \{self.named(i)} lights up in \{self.named(q)}, " + off.join(", ") + " (\{reach_of(i).to_string()} in)",)
         }
       }
-    }, None => break } } }
+    }
     // 8. what else stands in a box with such rows (a section's heading and words, a control under them) stands as far
     // in as the rows' words: the rows' grounds are the rows shown under the hand, their words where the box's words
     // stand
-    { let iter_4 = collections::ordered_map_iter_lazy(rows); while true { match (iter_4.next)() { Some(entry) => {
-      let (q, list) = entry
+    let slots = if rows.is_empty() { 0 } else { rows.slot_len() }
+    for slot in 0..<slots {
+      guard rows.slot_live(slot) else { continue }
+      let q = rows.slot_key(slot)
+      let list = rows.slot_val(slot)
       let a = self.nodes[q]
       // A page or a pane can have rows too, but its other content follows the page's own layout, not the rows'. This
       // rule is for a rounded list card or panel: use its drawn ground, which may be a layer beneath the layout box.
@@ -1119,11 +1144,13 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       // Its rows are the ones inset from both sides by the list-card reach. A rounded pane may hold a narrower list
       // beside its own rail; those rows do not set the alignment of the pane's other contents.
-      let list = collections::arr_filter(list, fn(i) {
+      let inset : Array[Int] = []
+      for i in list {
         let row = self.nodes[i]
         let reach = self.lit_reach_in(ground, i)
-        (row.x - a.x - reach).abs() <= gap_slack && (a.x + a.fw - row.x - row.fw - reach).abs() <= gap_slack
-      })
+        if (row.x - a.x - reach).abs() <= gap_slack && (a.x + a.fw - row.x - row.fw - reach).abs() <= gap_slack { inset.push(i) }
+      }
+      let list = inset
       if list.is_empty() {
         continue
       }
@@ -1202,7 +1229,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
           out.push("rule 8: \{self.named(k)} stands \{d.to_string()} in from \{self.named(q)}'s left, its rows' words \{words_in.to_string()}")
         }
       }
-    }, None => break } } }
+    }
   }
   out
 }
@@ -1263,10 +1290,16 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       b.y + b.fh <= a.y + a.fh + gap_slack &&
       (b.fw >= a.fw * gap_spans || b.fh >= a.fh * gap_spans)
     }
-    let lit = collections::arr_filter(lit, fn(o) {
-      dmin(self.nodes[o].fw, self.nodes[o].fh) >= gap_lit_least &&
-      !collections::arr_iter(lit).any(fn(i) { i != o && layer[i] == layer[o] && holds(o, i) })
-    })
+    let leaves : Array[Int] = []
+    for o in lit {
+      guard dmin(self.nodes[o].fw, self.nodes[o].fh) >= gap_lit_least else { continue }
+      let mut contains_lit = false
+      for i in lit {
+        if i != o && layer[i] == layer[o] && holds(o, i) { contains_lit = true; break }
+      }
+      if !contains_lit { leaves.push(o) }
+    }
+    let lit = leaves
     let ground_of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
     let parts : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
     for i in lit {
@@ -1316,7 +1349,11 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       dmin(b.fw, b.fh) >= gap_lit_least &&
       !chooses_set.contains(i) &&
       (self.lit_every || !hand_set.contains(i)) {
-        if !collections::arr_iter(lit).any(fn(ch) { ch != i && layer[ch] == layer[i] && holds(i, ch) }) {
+        let mut contains_lit = false
+        for ch in lit {
+          if ch != i && layer[ch] == layer[i] && holds(i, ch) { contains_lit = true; break }
+        }
+        if !contains_lit {
           kept.push(i)
         }
       }
@@ -1339,17 +1376,20 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       if o < start {
         return None
       }
-      arr_find_first(kept, fn(k) {
-        k == a || k == b || (within(k, o) && holder(a, k) == o && (like(k, a) || like(k, b)))
-      })
+      for k in kept {
+        if k == a || k == b || (within(k, o) && holder(a, k) == o && (like(k, a) || like(k, b))) { return Some(k) }
+      }
+      None
     }
     let all_rows : Array[Int] = []
     for i in lit {
       all_rows.push(i)
     }
     for k in kept {
-      if !all_rows.contains(k) && collections::arr_iter(lit).any(fn(i) { holder(k, i) >= start && like(k, i) }) {
-        all_rows.push(k)
+      if !all_rows.contains(k) {
+        for i in lit {
+          if holder(k, i) >= start && like(k, i) { all_rows.push(k); break }
+        }
       }
     }
     for x in 0..<all_rows.length() {
@@ -1437,7 +1477,12 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
     // 6. each gap a step of the scale, or none
     for g in gaps {
       let (a, b, d) = g
-      if d > gap_slack && !arr_any(scale, fn(s) { (d - s.px()).abs() <= gap_slack }) {
+      guard d > gap_slack else { continue }
+      let mut on_scale = false
+      for s in scale {
+        if (d - s.px()).abs() <= gap_slack { on_scale = true; break }
+      }
+      if !on_scale {
         out.push("rule 6: \{self.named(a)} and \{self.named(b)} \{d.to_string()} apart, off the scale, in \{self.named(i)}")
       }
     }
@@ -1458,8 +1503,10 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
         }
       }
     }
-    { let iter_5 = collections::ordered_map_iter_lazy(kinds); while true { match (iter_5.next)() { Some(entry) => {
-      let (_, list) = entry
+    let slots = if kinds.is_empty() { 0 } else { kinds.slot_len() }
+    for slot in 0..<slots {
+      guard kinds.slot_live(slot) else { continue }
+      let list = kinds.slot_val(slot)
       if list.length() < 2 {
         continue
       }
@@ -1467,7 +1514,10 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
       let mut most = 0
       let mut usual = list[0].2
       for g in list {
-        let here = collections::arr_filter(list, fn(o) { (o.2 - g.2).abs() <= gap_slack }).length()
+        let mut here = 0
+        for o in list {
+          if (o.2 - g.2).abs() <= gap_slack { here = here + 1 }
+        }
         if here > most {
           most = here
           usual = g.2
@@ -1479,7 +1529,7 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
           out.push("rule 2: \{self.named(a)} and \{self.named(b)} \{d.to_string()} apart, the others of their kind \{usual.to_string()}, in \{self.named(i)}")
         }
       }
-    }, None => break } } }
+    }
   }
 }
 

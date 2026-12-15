@@ -237,17 +237,15 @@ pub fn image_bytes_for(key : String) -> Option[Bytes] {
 }
 
 pub fn images_pending() -> Bool {
-  let it = collections::ordered_map_iter_lazy(image_cache)
-  while true {
-    match (it.next)() {
-      Some((_, list)) => {
-        for e in list {
-          if e.state == 0 {
-            return true
-          }
+  if !image_cache.is_empty() {
+    for slot in 0..<image_cache.slot_len() {
+      guard image_cache.slot_live(slot) else { continue }
+      let list = image_cache.slot_val(slot)
+      for e in list {
+        if e.state == 0 {
+          return true
         }
       }
-      None => break
     }
   }
   false
@@ -262,17 +260,15 @@ pub fn set_image_wait_hook(hook : Option[() -> ((() -> Bool) -> Unit)]) -> Unit 
 }
 
 fn has_unsettled_pending_images() -> Bool {
-  let it = collections::ordered_map_iter_lazy(image_cache)
-  while true {
-    match (it.next)() {
-      Some((_, list)) => {
-        for e in list {
-          if e.state == 0 && !image_wait_settled.contains(e.id) {
-            return true
-          }
+  if !image_cache.is_empty() {
+    for slot in 0..<image_cache.slot_len() {
+      guard image_cache.slot_live(slot) else { continue }
+      let list = image_cache.slot_val(slot)
+      for e in list {
+        if e.state == 0 && !image_wait_settled.contains(e.id) {
+          return true
         }
       }
-      None => break
     }
   }
   false
@@ -280,51 +276,44 @@ fn has_unsettled_pending_images() -> Bool {
 
 fn poll_pending_images(now : Double) -> Bool {
   let mut polled_ready = false
-  let it = collections::ordered_map_iter_lazy(image_cache)
-  while true {
-    match (it.next)() {
-      Some((src, list)) => {
-        for e in list {
-          if e.state == 0 {
-            image_done(src, e, now)
-            if e.state != 0 {
-              polled_ready = true
-            }
-          }
+  // Completion may discard stand-ins and notify observers that change the cache.
+  if !images_pending() { return false }
+  for src in image_cache.keys() {
+    guard image_cache.get(src) is Some(list) else { continue }
+    for e in list {
+      if e.state == 0 {
+        image_done(src, e, now)
+        if e.state != 0 {
+          polled_ready = true
         }
       }
-      None => break
     }
   }
   polled_ready
 }
 
 fn mark_pending_images_settled() -> Unit {
-  let it = collections::ordered_map_iter_lazy(image_cache)
-  while true {
-    match (it.next)() {
-      Some((_, list)) => {
-        for e in list {
-          if e.state == 0 {
-            image_wait_settled[e.id] = true
-          }
+  if !image_cache.is_empty() {
+    for slot in 0..<image_cache.slot_len() {
+      guard image_cache.slot_live(slot) else { continue }
+      let list = image_cache.slot_val(slot)
+      for e in list {
+        if e.state == 0 {
+          image_wait_settled[e.id] = true
         }
       }
-      None => break
     }
   }
 }
 
 pub fn images_reset() -> Unit {
-  let it = collections::ordered_map_iter_lazy(image_cache)
-  while true {
-    match (it.next)() {
-      Some((_, list)) => {
-        for e in list {
-          hostapi::image_free(e.id)
-        }
+  if !image_cache.is_empty() {
+    for slot in 0..<image_cache.slot_len() {
+      guard image_cache.slot_live(slot) else { continue }
+      let list = image_cache.slot_val(slot)
+      for e in list {
+        hostapi::image_free(e.id)
       }
-      None => break
     }
   }
   image_cache.clear()
@@ -731,24 +720,7 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
   }
   // Poll any pending native image decodes before encoding the frame (needed when
   // an offscreen host pumps decodes via pump_main_loop without invoking image_decoded).
-  let mut polled_ready = false
-  let img_it = collections::ordered_map_iter_lazy(image_cache)
-  while true {
-    match (img_it.next)() {
-      Some((src, list)) => {
-        for e in list {
-          if e.state == 0 {
-            image_done(src, e, now)
-            if e.state != 0 {
-              polled_ready = true
-            }
-          }
-        }
-      }
-      None => break
-    }
-  }
-  if polled_ready {
+  if poll_pending_images(now) {
     view_blocks.clear()
     view_slide_lost.clear()
     paint_watch_of().touch()
@@ -862,11 +834,10 @@ pub fn Tester::a11y_faults(self : Tester) -> Array[String] {
 
 pub fn image_cache_count() -> Int {
   let mut n = image_data.length()
-  let it = collections::ordered_map_iter_lazy(image_cache)
-  while true {
-    match (it.next)() {
-      Some((_, list)) => n = n + list.length()
-      None => break
+  if !image_cache.is_empty() {
+    for slot in 0..<image_cache.slot_len() {
+      guard image_cache.slot_live(slot) else { continue }
+      n = n + image_cache.slot_val(slot).length()
     }
   }
   n
@@ -1173,26 +1144,38 @@ pub fn Tester::drawn(self : Tester) -> Array[view::Drawn] {
       // at (CycleLook::at): the last frame's where the app draws it, the host clock's now where the compositor turns
       // it, frame or none)
       let looks : collections::OrderedMap[Int, CycleLook] = collections::ordered_map_new()
-      { let it = collections::ordered_map_iter_lazy(cycle_frame); while true { match (it.next)() { Some((_, cy)) => match cy.node {
-        Some(v) if v.alive() && v.tree_id() == tr.phys_id() => looks.set(v.id().at, cy)
-        _ => ()
-      }, None => break } } }
+      if !cycle_frame.is_empty() {
+        for slot in 0..<cycle_frame.slot_len() {
+          guard cycle_frame.slot_live(slot) else { continue }
+          let cy = cycle_frame.slot_val(slot)
+          match cy.node {
+            Some(v) if v.alive() && v.tree_id() == tr.phys_id() => looks.set(v.id().at, cy)
+            _ => ()
+          }
+        }
+      }
       if looks.is_empty() {
         return ds
       }
       let clock = g().clock
       let shown = self.fake.spin_shown
-      collections::arr_map(ds, fn(d) {
-        match looks.get(d.id.at) {
+      let out : Array[view::Drawn] = Array::with_capacity(ds.length())
+      for d in ds {
+        let drawn = match looks.get(d.id.at) {
           Some(cy) if cy.node is Some(v) && v.id().gen == d.id.gen => {
-            let handed = collections::arr_iter(shown).any(fn(l) { l.key == d.id.at })
+            let mut handed = false
+            for l in shown {
+              if l.key == d.id.at { handed = true; break }
+            }
             let (f, _) = cy.at(if handed { self.fake.time } else { clock })
             let rot = (cy.look)(f).rot
             if rot == 0.0 { d } else { view::Drawn::{ ..d, turn: d.turn + rot } }
           }
           _ => d
         }
-      })
+        out.push(drawn)
+      }
+      out
     }
     None => []
   }
