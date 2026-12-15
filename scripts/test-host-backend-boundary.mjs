@@ -78,7 +78,8 @@ function createTrackedGl({
   g.fenceSync = () => { const s = { kind: 'sync', id: nextHandle++ }; created.sync.add(s); return s; };
   g.deleteSync = (s) => { if (s) deleted.sync.add(s); };
   g.getSyncParameter = () => g.UNSIGNALED;
-  g.getBufferSubData = (_t, _o, dst) => { dst.fill(0); };
+  // (never called: a PBO read back is a synchronous GPU round trip on WebGL2, CommandBufferHelper::Finish)
+  g.getBufferSubData = () => { throw new Error('getBufferSubData called'); };
   g.readPixels = (x, y, w, h, fmt, type, dst) => {
     readPixelsCalls++;
     if (readPixelsFill) readPixelsFill(x, y, w, h, fmt, type, dst);
@@ -445,7 +446,7 @@ test('context loss before first present does not consume first-present callbacks
   assert.deepEqual(fired, ['legacy', 'sub', 'late-while-lost']);
 });
 
-test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensLv, cv, cv2, adRb, and shiftHas', async () => {
+test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensLv, cv, cv2, and shiftHas', async () => {
   const env = createHostEnv();
   const { H, mainGl, popups, setNow } = env;
   env.win.navigator.webdriver = true;
@@ -460,7 +461,7 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
         H.renderDirty(0, 0, 200, 100);
         H.present(f1.buf, f1.n, 1, 1, 1);
       } else {
-        // Popup Frame 2: scrollShift + partial dirty allocates popup cv2 + triggers adRb PBO & fenceSync
+        // Popup Frame 2: scrollShift + partial dirty allocates popup cv2 + eases its adaptive slot
         setNow(320);
         const f2 = lensAndAdaptiveFrame(0.7);
         H.renderScrollShift(0, 0, 400, 300, 0, -16);
@@ -491,12 +492,11 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
   assert.equal(popupFrameCount, 1);
   assert.equal(pop.gl.canvasTextures(800, 600).length, 1, 'popup Frame 1 allocated cv only (did not inherit main shiftHas)');
 
-  // Now present Window 0 Frame 2: pending shiftHas survived popup switch -> allocates main cv2 + triggers adRb fenceSync
+  // Now present Window 0 Frame 2: pending shiftHas survived popup switch -> allocates main cv2 + eases its adaptive slot
   setNow(210);
   const mf2 = lensAndAdaptiveFrame(0.8);
   H.present(mf2.buf, mf2.n, 1, 1, 1);
   assert.equal(mainGl.canvasTextures(1280, 800).length, 2, 'main window preserved shiftHas and allocated cv2');
-  assert.ok(mainGl.created.sync.size >= 1, 'main window created adRb fenceSync');
 
   const mainDeletedBeforePopupClose = {
     tex: mainGl.deleted.tex.size,
@@ -505,21 +505,20 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
     sync: mainGl.deleted.sync.size,
   };
 
-  // Run Popup Frame 2 -> allocates popup cv2 + triggers popup adRb PBO & fenceSync
+  // Run Popup Frame 2 -> allocates popup cv2 + eases the popup's adaptive slot
   H.requestFrame();
   pop.rafs.shift()();
   assert.equal(popupFrameCount, 2);
   assert.equal(pop.gl.canvasTextures(800, 600).length, 2, 'popup Frame 2 allocated both cv and cv2');
   assert.ok(pop.gl.created.fb.size >= 10, 'popup allocated lensLv (4) + cv/cv2 (2) + lv/ad FBOs');
-  assert.ok(pop.gl.created.buf.size >= 4, 'popup allocated quadBuf + 3 adRb PBOs');
-  assert.ok(pop.gl.created.sync.size >= 1, 'popup created adRb fenceSync');
+  assert.ok(pop.gl.created.buf.size >= 1, 'popup allocated quadBuf');
   assert.deepEqual(
     { tex: mainGl.deleted.tex.size, fb: mainGl.deleted.fb.size, buf: mainGl.deleted.buf.size, sync: mainGl.deleted.sync.size },
     mainDeletedBeforePopupClose,
     'popup frames must not delete or clobber main window GL resources',
   );
 
-  // Close popup -> slotGone (queued in microtask) must delete popup's lensLv, cv, cv2 textures/FBOs & adRb PBOs/fences
+  // Close popup -> slotGone (queued in microtask) must delete popup's lensLv, cv, cv2 textures/FBOs & buffers/fences
   const popupCvPair = pop.gl.canvasTextures(800, 600);
   H.windows(3, wid);
   await Promise.resolve();
@@ -533,10 +532,10 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
     assert.ok(pop.gl.deleted.fb.has(fb), `popup framebuffer ${fb.id} must be deleted in slotGone`);
   }
   for (const buf of pop.gl.created.buf) {
-    assert.ok(pop.gl.deleted.buf.has(buf), `popup buffer ${buf.id} (quadBuf/adRb PBO) must be deleted in slotGone`);
+    assert.ok(pop.gl.deleted.buf.has(buf), `popup buffer ${buf.id} (quadBuf) must be deleted in slotGone`);
   }
   for (const sync of pop.gl.created.sync) {
-    assert.ok(pop.gl.deleted.sync.has(sync), `popup sync ${sync.id} (adRb fence) must be deleted in slotGone`);
+    assert.ok(pop.gl.deleted.sync.has(sync), `popup sync ${sync.id} must be deleted in slotGone`);
   }
   assert.deepEqual(
     { tex: mainGl.deleted.tex.size, fb: mainGl.deleted.fb.size, buf: mainGl.deleted.buf.size, sync: mainGl.deleted.sync.size },

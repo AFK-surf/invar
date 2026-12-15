@@ -57,8 +57,6 @@
   let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, quadBuf, instTex, instTexRows = 0, blCompTex, glBound = null, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
-  // the contexts a glyph was put in since their errors were last read (H.glyphPut: read as the frame ends, glyphsOwed)
-  const glyphOwed = new Set();
   let extParallel = null, pvs = null, progsAll = false;
   let pendingFlat = null, pendingRect = null, pendingPostProgs = new Array(POST_MODES + 1).fill(null), pendingAd = null, pendingAdPeak = null;
   // (the programs linking in the background, pendingProgs/pendingPostProgs, adopted as a frame first asks for one;
@@ -160,7 +158,6 @@
     cb.frame(cssW, Math.max(1, cssH - keyboardOver()), dpr, t);
     buildingFor = -1;
     inFrame = false;
-    glyphsOwed();
     if (stopped) return;
     frames++;
     if (shotAt === -2) {
@@ -5033,11 +5030,37 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   // The glyphs' atlas in context `g`, `pages` pages ATLAS square: a texture array however many, as the shader takes it;
   // null where the context could not make it.
+  // The atlas's texture of `pages` pages in `g`, or null where GL could not make it (out of memory, the context lost).
+  // Its storage is immutable (texStorage3D): this is the one place the atlas's memory is taken, so the one place GL's
+  // errors are read for it (each read a synchronous GPU round trip on WebGL2: never as glyphs are put, putGlyph).
+  // While a window has no atlas (atlasMake refused), it is tried again on a timer as well as at the next put
+  // (atlasAgain): no put may come, and a popup opened with none would show none of the glyphs the page already has.
+  let atlasAgainTimer = 0;
+  function atlasWatch() {
+    if (atlasAgainTimer || typeof setTimeout !== 'function') return;
+    atlasAgainTimer = setTimeout(() => {
+      atlasAgainTimer = 0;
+      atlasAgain();
+    }, ATLAS_AGAIN_MS);
+  }
   function atlasMake(g, pages) {
+    glDrainError(g);  // (another's error before it not taken for its own)
     const t = g.createTexture();
     if (!t) return null;
     g.bindTexture(g.TEXTURE_2D_ARRAY, t);
     g.texStorage3D(g.TEXTURE_2D_ARRAY, 1, g.RGBA8, ATLAS, ATLAS, Math.max(1, pages));
+    let bad = g.isContextLost() === true;
+    for (let i = 0; i < 8 && !bad; i++) {
+      const e = g.getError();
+      if (typeof e !== 'number' || e === g.NO_ERROR) break;
+      bad = true;
+    }
+    if (bad) {
+      g.deleteTexture(t);
+      glDrainError(g);
+      atlasWatch();
+      return null;
+    }
     g.texParameteri(g.TEXTURE_2D_ARRAY, g.TEXTURE_MIN_FILTER, g.LINEAR);
     g.texParameteri(g.TEXTURE_2D_ARRAY, g.TEXTURE_MAG_FILTER, g.LINEAR);
     g.texParameteri(g.TEXTURE_2D_ARRAY, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
@@ -5241,172 +5264,33 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const MB_X4_SG = 1.5, MB_BLUR_2D_SG = 3.5, MB_BLUR_2D_PX = 32768, MB_BLUR_7X7_SG = 1.45;
   const AD_MAX = 16, AD_PEAK_W = 32, AD_SETTLE_SEC = 0.42, AD_MATCH_DIST = 64.0;
   const VEIL_MAX = 32, VEIL_TAU = 0.09, VEIL_SETTLE_SEC = 0.5;
-  const AD_RB_N = 3, AD_RB_HOLD_SEC = 0.06, AD_RB_MIN_DT = 0.004;
-  const AD_RB_AD_BYTES = AD_MAX * 4;
-  const AD_RB_VEIL_BYTES = VEIL_MAX * 4;
-  // PBO layout: [0..63] ad prev, [64..127] ad next, [128..255] veil next (b=done flag, a=valid).
-  const AD_RB_TOTAL_BYTES = AD_RB_AD_BYTES * 2 + AD_RB_VEIL_BYTES;
-  const adRbBuf = new Uint8Array(AD_RB_TOTAL_BYTES);
-  function makeAdRb() {
-    const arr = [];
-    for (let i = 0; i < AD_RB_N; i++) arr.push({ pbo: null, fence: null, adMask: 0, veilMask: 0, serial: 0 });
-    return arr;
-  }
+  // Settling ends by time alone (AD_SETTLE_SEC, VEIL_SETTLE_SEC), as on D3D11: never by reading the state back. On
+  // WebGL2 gl.getBufferSubData (a PBO read back, even after its fenceSync is SIGNALED) and gl.getError are synchronous
+  // round trips to the GPU process (CommandBufferHelper::Finish): each stalled the main thread for 100 ms to 1 s.
   function makeAdSlots() {
     const arr = [];
-    for (let i = 0; i < AD_MAX; i++) arr.push({ active: false, cx: 0, cy: 0, hx: 0, hy: 0, isDark: 0, isInverting: 0, through: 0, tintA: 0, lastBd: null, settleLeft: 0, settleSerial: 0, sinceChange: AD_RB_HOLD_SEC, sinceSerial: 0, updatedSerial: 0, seenSerial: 0 });
+    for (let i = 0; i < AD_MAX; i++) arr.push({ active: false, cx: 0, cy: 0, hx: 0, hy: 0, isDark: 0, isInverting: 0, through: 0, tintA: 0, lastBd: null, settleLeft: 0, updatedSerial: 0, seenSerial: 0 });
     return arr;
   }
   let adProg = null, ADU = {}, adPeakProg = null, ADPU = {};
   let adTex = [null, null], adFb = [null, null], adPeakTex = null, adPeakFb = null, adCur = 0;
-  let adRb = makeAdRb(), adRbCur = -1, adRbIdx = 0, adRbAdCopied = false, adTrackMask = 0, veilTrackMask = 0;
-  let adConvSerial = new Float64Array(AD_MAX), veilConvSerial = new Float64Array(VEIL_MAX);
   let adSlots = makeAdSlots(), adLastTime = 0, adFrameSerial = 0, adSettling = false, adRaf = 0;
   let adCurDt = 0, adMode = 1;
+  // (a frame drawn again from the one kept, scheduleAdRaf, or one the app told unchanged (adToldSame), with no
+  // stream's frame shown since the last drawn: what is behind the glass is what it was, though a capture over a stream
+  // (never kept, unstableUnder) is blurred again; that is no change of backdrop, or settling over a still stream would
+  // never end. streamShows: H.streamShow's and H.streamClose's count)
+  let adStreamsSeen = 0, adSameAgain = false, adToldSame = false;
   // ---- bare adaptive words' state over time (packages/ui glass.pion bare_text_who): a slot each, its texel in veil.tex
   // (VEIL_FS), which side of grey their one ink is on eased (tau 90 ms) as what is behind them changes, not flipped
   function makeVeil() {
     const slots = [];
-    for (let i = 0; i < VEIL_MAX; i++) slots.push({ who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0, settleSerial: 0, sinceChange: AD_RB_HOLD_SEC, sinceSerial: 0, cx: 0, cy: 0, hx: 0, hy: 0 });
+    for (let i = 0; i < VEIL_MAX; i++) slots.push({ who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0, cx: 0, cy: 0, hx: 0, hy: 0 });
     return { prog: null, pending: null, U: {}, tex: [null, null], fb: [null, null], cur: 0, slots };
   }
   let veil = makeVeil();
   function veilForget() {
-    for (const v of veil.slots) Object.assign(v, { who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0, settleSerial: 0, sinceChange: AD_RB_HOLD_SEC, sinceSerial: 0 });
-    veilConvSerial.fill(0);
-    veilTrackMask = 0;
-  }
-  function hasAdReadback() {
-    return !!(gl && hasFenceSync() && typeof gl.createBuffer === 'function' &&
-      typeof gl.bindBuffer === 'function' && typeof gl.bufferData === 'function' &&
-      typeof gl.getBufferSubData === 'function' && typeof gl.readPixels === 'function' &&
-      gl.PIXEL_PACK_BUFFER === 0x88eb && gl.STREAM_READ === 0x88e1);
-  }
-  function ensureAdRb() {
-    if (!hasAdReadback() || adRb[0].pbo) return adRb[0].pbo !== null;
-    for (let i = 0; i < AD_RB_N; i++) {
-      const pbo = gl.createBuffer();
-      if (!pbo) return false;
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, AD_RB_TOTAL_BYTES, gl.STREAM_READ);
-      adRb[i].pbo = pbo;
-    }
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    return true;
-  }
-  function adRbAcquire() {
-    if (adRbCur >= 0) return adRbCur;
-    if (!ensureAdRb()) return -1;
-    for (let k = 0; k < AD_RB_N; k++) {
-      const idx = (adRbIdx + k) % AD_RB_N;
-      if (!adRb[idx].fence && adRb[idx].pbo) {
-        adRbCur = idx;
-        return idx;
-      }
-    }
-    return -1;
-  }
-  function adPollReadbacks() {
-    if (!gl || !hasFenceSync()) return;
-    for (let i = 0; i < AD_RB_N; i++) {
-      const e = adRb[i];
-      if (!e.fence) continue;
-      let st;
-      try { st = gl.getSyncParameter(e.fence, gl.SYNC_STATUS); } catch (err) { st = 0; }
-      if (st === gl.UNSIGNALED) continue;
-      if (st === gl.SIGNALED && e.pbo && (e.adMask || e.veilMask)) {
-        try {
-          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, e.pbo);
-          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, adRbBuf);
-          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-          if (e.adMask) {
-            for (let s = 0; s < AD_MAX; s++) {
-              if (!(e.adMask & (1 << s))) continue;
-              const po = s * 4, no = AD_RB_AD_BYTES + s * 4;
-              const pt = adRbBuf[po] * 256 + adRbBuf[po + 1];
-              const nt = adRbBuf[no] * 256 + adRbBuf[no + 1];
-              if (Math.abs(nt - pt) <= 1 && adRbBuf[po + 2] === adRbBuf[no + 2]) {
-                if (e.serial > adConvSerial[s]) adConvSerial[s] = e.serial;
-              }
-            }
-          }
-          if (e.veilMask) {
-            const vBase = AD_RB_AD_BYTES * 2;
-            for (let s = 0; s < VEIL_MAX; s++) {
-              if (!((e.veilMask >>> s) & 1)) continue;
-              const vo = vBase + s * 4;
-              // VEIL_FS writes b=1.0 iff now == want and a=1.0 once initialized.
-              if (adRbBuf[vo + 2] >= 128 && adRbBuf[vo + 3] >= 128) {
-                if (e.serial > veilConvSerial[s]) veilConvSerial[s] = e.serial;
-              }
-            }
-          }
-        } catch (err) {
-          try { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); } catch (e2) { /* context gone */ }
-        }
-      }
-      try { gl.deleteSync(e.fence); } catch (err) { /* context gone */ }
-      e.fence = null;
-      e.adMask = 0;
-      e.veilMask = 0;
-    }
-  }
-  function adSettleRead() {
-    if (!adSettling) return;
-    let settling = false;
-    for (let i = 0; i < AD_MAX; i++) {
-      const s = adSlots[i];
-      if (!s.active || s.settleLeft <= 0) continue;
-      if (adConvSerial[i] >= s.settleSerial) s.settleLeft = 0;
-      else settling = true;
-    }
-    for (let i = 0; i < VEIL_MAX; i++) {
-      const v = veil.slots[i];
-      if (v.who === 0 || v.settleLeft <= 0) continue;
-      if (veilConvSerial[i] >= v.settleSerial) v.settleLeft = 0;
-      else settling = true;
-    }
-    adSettling = settling;
-  }
-  function adRbFinish(serial) {
-    const wantAd = !!(adRbAdCopied && adTrackMask && adFb[adCur]);
-    const wantVeil = !!(veilTrackMask && veil.fb[veil.cur]);
-    if ((wantAd || wantVeil) && hasAdReadback()) {
-      const slot = adRbCur >= 0 ? adRbCur : adRbAcquire();
-      const e = slot >= 0 ? adRb[slot] : null;
-      if (e && e.pbo) {
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, e.pbo);
-        if (wantAd) {
-          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, adFb[adCur]);
-          gl.readPixels(0, 0, AD_MAX, 1, gl.RGBA, gl.UNSIGNED_BYTE, AD_RB_AD_BYTES);
-        }
-        if (wantVeil) {
-          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, veil.fb[veil.cur]);
-          gl.readPixels(0, 0, VEIL_MAX, 1, gl.RGBA, gl.UNSIGNED_BYTE, AD_RB_AD_BYTES * 2);
-        }
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
-        e.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-        e.adMask = wantAd ? adTrackMask : 0;
-        e.veilMask = wantVeil ? veilTrackMask : 0;
-        e.serial = serial;
-        adRbIdx = (slot + 1) % AD_RB_N;
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
-      }
-    }
-    adRbCur = -1;
-    adRbAdCopied = false;
-    adTrackMask = 0;
-    veilTrackMask = 0;
-  }
-  function adRbWanted(isNew, slotChanged, tintA, settleLeft, dt, settleSec) {
-    if (isNew || slotChanged || tintA >= 0.88 || !(dt >= AD_RB_MIN_DT)) return false;
-    return settleLeft > 0 && settleLeft <= settleSec - AD_RB_HOLD_SEC + 1e-9;
-  }
-  function adRbAtChange(isNew, slotChanged, tintA, dt, sinceChange) {
-    if (isNew || !slotChanged || tintA >= 0.88 || !(dt >= AD_RB_MIN_DT)) return false;
-    return sinceChange >= AD_RB_HOLD_SEC - 1e-9;
+    for (const v of veil.slots) Object.assign(v, { who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0 });
   }
   function ensureVeilTex() {
     if (veil.tex[0]) return;
@@ -5477,7 +5361,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (v.seen !== serial && v.seen < oldest) { oldest = v.seen; sl = k; }
         }
         if (sl < 0) continue;
-        Object.assign(veil.slots[sl], { who, isNew: true, seen: 0, updated: 0, settleLeft: 0, settleSerial: 0, sinceChange: AD_RB_HOLD_SEC, sinceSerial: 0 });
+        Object.assign(veil.slots[sl], { who, isNew: true, seen: 0, updated: 0, settleLeft: 0 });
       }
       veil.slots[sl].seen = serial;
       f32[a + 6] = -(sl + 1);
@@ -5495,7 +5379,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function veilRunUpdates(start, end, count, backdropChanged, dt, serial, donorOf = null) {
     if (adMode <= 0 || !bdTex || !veil.tex[0]) return;
     const tid = f32[start * INST + 20];
-    let ran = false, past = false, batchMask = 0;
+    let ran = false, past = false;
     for (let i = end; i < count; i++) {
       const b = i * INST;
       const bk = Math.round(f32[b + 5]);
@@ -5514,18 +5398,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (sl < 0 || sl >= VEIL_MAX) continue;
       const v = veil.slots[sl];
       if (v.updated === serial) continue;
-      if (v.isNew) {
-        v.sinceChange = AD_RB_HOLD_SEC;
-        v.sinceSerial = serial;
-      } else if (v.sinceSerial !== serial) {
-        if (dt > 0) v.sinceChange = Math.min(v.sinceChange + dt, 1.0);
-        v.sinceSerial = serial;
-      }
-      const since = v.sinceChange;
-      if (!v.isNew && backdropChanged) v.sinceChange = 0;
-      if (!v.isNew && !backdropChanged && v.settleLeft > 0 && veilConvSerial[sl] >= v.settleSerial) {
-        v.settleLeft = 0;
-      }
       if (!ran) {
         if (!veil.prog) {
           ensureVeilProg();
@@ -5557,19 +5429,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.uniform4f(veil.U.u_ink, f32[b + 8], f32[b + 9], f32[b + 10], 1);
       gl.uniform4f(veil.U.u_param, v.isNew ? 1 : 0, dt, sl, VEIL_TAU);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      const wasNew = v.isNew;
-      if (wasNew) { v.settleLeft = 0; v.settleSerial = serial; }
-      else if (backdropChanged) { v.settleLeft = VEIL_SETTLE_SEC; v.settleSerial = serial; }
+      if (v.isNew) v.settleLeft = 0;
+      else if (backdropChanged) v.settleLeft = VEIL_SETTLE_SEC;
       else v.settleLeft = Math.max(v.settleLeft - dt, 0);
-      if (adRbWanted(wasNew, backdropChanged, 0, v.settleLeft, dt, VEIL_SETTLE_SEC) ||
-          adRbAtChange(wasNew, backdropChanged, 0, dt, since)) {
-        batchMask = (batchMask | (1 << sl)) >>> 0;
-      }
       v.isNew = false;
       v.updated = serial;
       v.cx = cx; v.cy = cy; v.hx = hx; v.hy = hy;
     }
-    if (batchMask) veilTrackMask = (veilTrackMask | batchMask) >>> 0;
     if (ran) veil.cur = 1 - veil.cur;
   }
   // (the slots of a whole frame no bare words took let go; whether any eases on)
@@ -5578,8 +5444,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < VEIL_MAX; i++) {
       const v = veil.slots[i];
       if (v.who === 0) continue;
-      if (wholeFrame && v.seen !== serial) { Object.assign(v, { who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0, settleSerial: 0, sinceChange: AD_RB_HOLD_SEC, sinceSerial: 0 }); continue; }
-      if (v.settleLeft > 0 && veilConvSerial[i] >= v.settleSerial) v.settleLeft = 0;
+      if (wholeFrame && v.seen !== serial) { Object.assign(v, { who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0 }); continue; }
       if (v.settleLeft > 0) settling = true;
     }
     return settling;
@@ -5594,10 +5459,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function adForget() {
     for (let i = 0; i < AD_MAX; i++) {
       const s = adSlots[i];
-      s.active = false; s.settleLeft = 0; s.settleSerial = 0; s.sinceChange = AD_RB_HOLD_SEC; s.sinceSerial = 0; s.updatedSerial = 0; s.seenSerial = 0; s.lastBd = null;
+      s.active = false; s.settleLeft = 0; s.updatedSerial = 0; s.seenSerial = 0; s.lastBd = null;
     }
-    adConvSerial.fill(0);
-    adRbCur = -1; adRbAdCopied = false; adTrackMask = 0; veilTrackMask = 0;
     adLastTime = 0; adSettling = false; gadN = 0; adCurMask = 0;
   }
   function ensureAdTex() {
@@ -5647,7 +5510,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   // (curBd: the capture the glass is seen through now; a slot last eased over another, one kept from another frame's
   // glass, eases again as if what is behind it changed)
-  function adCollectAndMatch(start, count, m, backdropChanged, curBd, dt, serial) {
+  function adCollectAndMatch(start, count, m, backdropChanged, curBd, dt, serial, sameAgain = false) {
     if (adMode <= 0 || dt < 0) return [];
     const a = start * INST;
     const kind = Math.round(f32[a + 5]);
@@ -5721,7 +5584,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
           isNew = 1;
           const s = adSlots[sid];
-          s.active = true; s.isDark = it.isDark; s.isInverting = it.isInverting; s.through = curThrough; s.tintA = it.tintA; s.lastBd = null; s.settleLeft = 0; s.settleSerial = 0; s.sinceChange = AD_RB_HOLD_SEC; s.sinceSerial = 0; s.updatedSerial = 0;
+          s.active = true; s.isDark = it.isDark; s.isInverting = it.isInverting; s.through = curThrough; s.tintA = it.tintA; s.lastBd = null; s.settleLeft = 0; s.updatedSerial = 0;
         } else if (adSlots[sid].isDark !== it.isDark || adSlots[sid].isInverting !== it.isInverting || Math.abs(adSlots[sid].tintA - it.tintA) > 0.002 || adSlots[sid].through !== curThrough) {
           adSlots[sid].isDark = it.isDark;
           adSlots[sid].isInverting = it.isInverting;
@@ -5733,29 +5596,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         s.cx = it.cx; s.cy = it.cy; s.hx = it.hx; s.hy = it.hy; s.seenSerial = serial;
       }
       const s = adSlots[sid];
-      if (isNew) {
-        s.sinceChange = AD_RB_HOLD_SEC;
-        s.sinceSerial = serial;
-      } else if (s.sinceSerial !== serial) {
-        if (dt > 0) s.sinceChange = Math.min(s.sinceChange + dt, 1.0);
-        s.sinceSerial = serial;
-      }
       if (!isNew && !modeChanged && s.updatedSerial === serial) continue;
-      const slotChanged = backdropChanged || modeChanged || (s.lastBd !== curBd);
-      const since = s.sinceChange;
-      if (!isNew && slotChanged) s.sinceChange = 0;
-      if (!isNew && !slotChanged && s.settleLeft > 0 && adConvSerial[sid] >= s.settleSerial) {
-        s.settleLeft = 0;
-      }
+      // (a capture blurred again the same, sameAgain, is in another texture of the slots': not another backdrop)
+      const slotChanged = backdropChanged || modeChanged || (!sameAgain && s.lastBd !== curBd);
       if (isNew || slotChanged || s.settleLeft > 0) {
-        if (isNew || s.tintA >= 0.88) { s.settleLeft = 0; s.settleSerial = serial; }
-        else if (slotChanged) { s.settleLeft = AD_SETTLE_SEC; s.settleSerial = serial; }
+        if (isNew || s.tintA >= 0.88) s.settleLeft = 0;
+        else if (slotChanged) s.settleLeft = AD_SETTLE_SEC;
         else s.settleLeft = Math.max(0, s.settleLeft - dt);
-        const trackRb = adRbWanted(isNew, slotChanged, s.tintA, s.settleLeft, dt, AD_SETTLE_SEC) ||
-          adRbAtChange(isNew, slotChanged, s.tintA, dt, since);
         s.lastBd = curBd;
         s.updatedSerial = serial;
-        pend.push({ sid, isNew, isDark: s.isDark, isInverting: s.isInverting, through: s.through, trackRb, tintA: s.tintA, cx: s.cx, cy: s.cy, hx: s.hx, hy: s.hy });
+        pend.push({ sid, isNew, isDark: s.isDark, isInverting: s.isInverting, through: s.through, tintA: s.tintA, cx: s.cx, cy: s.cy, hx: s.hx, hy: s.hy });
       }
     }
     return pend;
@@ -5808,9 +5658,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!pend.length || !bdTex || !ensureAdProg()) return;
     ensureAdTex();
     const cur = adCur, nxt = 1 - cur;
-    let batchMask = 0;
     const hasDark = pend.some((p) => p.isDark > 0);
-    for (const p of pend) if (p.trackRb) batchMask |= (1 << p.sid);
     gl.disable(gl.BLEND);
     gl.disable(gl.SCISSOR_TEST);
     let peakOk = false;
@@ -5837,19 +5685,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.disable(gl.SCISSOR_TEST);
       peakOk = true;
     }
-    if (batchMask && !adRbAdCopied && hasAdReadback()) {
-      const slot = adRbAcquire();
-      if (slot >= 0) {
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, adFb[cur]);
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, adRb[slot].pbo);
-        gl.readPixels(0, 0, AD_MAX, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
-        adRbAdCopied = true;
-      }
-    }
-    adTrackMask |= batchMask;
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, adFb[cur]);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, adFb[nxt]);
     gl.blitFramebuffer(0, 0, AD_MAX, 1, 0, 0, AD_MAX, 1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -5889,15 +5724,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   function scheduleAdRaf(wid) {
     if (adRaf || shotAt >= 0) return;
-    const raf = wid === 0 ? requestAnimationFrame : (f) => { if (wins[wid] && !wins[wid].closed) wins[wid].win.requestAnimationFrame(f); };
+    // (the handle kept, a popup's too: adRaf set is what keeps a second one from being asked for)
+    const raf = wid === 0 ? requestAnimationFrame : (f) => (wins[wid] && !wins[wid].closed ? wins[wid].win.requestAnimationFrame(f) : 0);
     adRaf = raf(() => {
       inWin(wid, () => {
         adRaf = 0;
         if (!adSettling || lastN <= 0) return;
         if (shaderWaitRaf || shaderDeferred) return;
-        adPollReadbacks();
-        adSettleRead();
-        if (!adSettling) return;
         if (wid === 0 ? pending : wins[wid]?.pending) {
           scheduleAdRaf(wid);
           return;
@@ -5913,9 +5746,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const s = adSlots[i];
       if (!s.active) continue;
       if (wholeFrame && s.seenSerial !== serial) {
-        s.active = false; s.settleLeft = 0; s.settleSerial = 0; s.sinceChange = AD_RB_HOLD_SEC; s.sinceSerial = 0; s.lastBd = null; continue;
+        s.active = false; s.settleLeft = 0; s.lastBd = null; continue;
       }
-      if (s.settleLeft > 0 && adConvSerial[i] >= s.settleSerial) s.settleLeft = 0;
       if (s.settleLeft > 0) settling = true;
     }
     if (veilFinalize(wholeFrame, serial)) settling = true;
@@ -5957,7 +5789,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.lastFrame = 0;
     }
     adTex = [null, null]; adFb = [null, null]; adPeakTex = null; adPeakFb = null; adCur = 0;
-    adRb = makeAdRb();
     slotsInvalidate();
     adForget();
     if (!keepFrame) {
@@ -5985,11 +5816,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (adTex[i]) gl.deleteTexture(adTex[i]);
         if (!keepFrame && veil.fb[i]) gl.deleteFramebuffer(veil.fb[i]);
         if (!keepFrame && veil.tex[i]) gl.deleteTexture(veil.tex[i]);
-      }
-      for (let i = 0; i < AD_RB_N; i++) {
-        const e = adRb[i];
-        if (e.fence && typeof gl.deleteSync === 'function') { try { gl.deleteSync(e.fence); } catch (err) { /* context gone */ } }
-        if (e.pbo) gl.deleteBuffer(e.pbo);
       }
       if (adPeakFb) gl.deleteFramebuffer(adPeakFb);
       if (adPeakTex) gl.deleteTexture(adPeakTex);
@@ -7406,9 +7232,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     lastCapturedSlotIdx = glassSlots.indexOf(s);
     slotShow(m, s);
-    const adPend = adCollectAndMatch(start, count, m, reblurred, bdTex, adCurDt, adFrameSerial);
+    // (blurred again only as what is under it could not be kept, in a frame drawn again the same: not changed)
+    const backdropChanged = reblurred && (known || !adSameAgain);
+    const adPend = adCollectAndMatch(start, count, m, backdropChanged, bdTex, adCurDt, adFrameSerial, reblurred && !backdropChanged);
     if (adPend.length) adRunUpdates(adPend, adCurDt);
-    veilRunUpdates(start, end, count, reblurred, adCurDt, adFrameSerial, donorOf);
+    veilRunUpdates(start, end, count, backdropChanged, adCurDt, adFrameSerial, donorOf);
     adFillUniforms();
     mainState();
     return true;
@@ -9481,26 +9309,15 @@ void main() {
         }
       }
     }
-    adPollReadbacks();
-    adSettleRead();
     adMode = 1;
     adCurDt = adNextDt();
+    adSameAgain = (fromCache || adToldSame) && adStreamsSeen === streamShows;
+    adToldSame = false;
+    adStreamsSeen = streamShows;
     // A deferred frame keeps its assigned bare-ink slots and serial through
     // link batches and private draws. A replacement frame needs a fresh scan.
     if (!cold || !shaderDeferred || startNeededGen !== f32Gen || startNeededScale !== dpr) {
       adFrameSerial++;
-      for (let i = 0; i < AD_MAX; i++) {
-        const s = adSlots[i];
-        if (!s.active || s.sinceSerial === adFrameSerial) continue;
-        if (adCurDt > 0) s.sinceChange = Math.min(s.sinceChange + adCurDt, 1.0);
-        s.sinceSerial = adFrameSerial;
-      }
-      for (let i = 0; i < VEIL_MAX; i++) {
-        const v = veil.slots[i];
-        if (v.who === 0 || v.sinceSerial === adFrameSerial) continue;
-        if (adCurDt > 0) v.sinceChange = Math.min(v.sinceChange + adCurDt, 1.0);
-        v.sinceSerial = adFrameSerial;
-      }
       veilAssign(n, adFrameSerial);
     }
     const pendingProgsForFrame = startNeeded(n, dpr, !!cold);
@@ -9631,7 +9448,6 @@ void main() {
       drawFrame(n, r, g, b, false);
       donorPlanReady = false;
       missing = drewMissing;
-      adRbFinish(adFrameSerial);
       adFinalizeFrame(true, adFrameSerial);
       glassIdleTick();
       return finishPresent();
@@ -9675,7 +9491,6 @@ void main() {
     donorPlanReady = false;
     damagePinnedSlots.clear();
     damageHits.clear();
-    adRbFinish(adFrameSerial);
     adFinalizeFrame(!parts || (doShift && !shifted), adFrameSerial);
     glassIdleTick();
     cvOk = !missing;
@@ -9695,7 +9510,10 @@ void main() {
   // A frame presented: whole frames normally straight onto the default framebuffer (null); once the app reports partial
   // dirty rects, into cv (building a baseline if !cvOk, then scissor-updating dirty rects) and blitted onto null.
   function webglPresent(buf, n, r, g, b) {
+    // (told unchanged while adaptive glass eases: drawn, but the same again as one settling draws, presentCached)
+    adToldSame = toldUnchanged();
     if (presentQuiet()) {
+      adToldSame = false;
       // (the frame counted still: its clock for adaptive glass's easing, and glass not drawn for GLASS_IDLE frames let
       // go of, as a frame drawn with no part did)
       adNextDt();
@@ -9742,10 +9560,14 @@ void main() {
   // into keeps showing the last frame drawn into it). Not where a picture is read back after it (a run to a declared
   // moment, mbui-render, H.refFrame): those read the drawing buffer, which only a frame drawn fills.
   // A pointer moved over the canvas, changing nothing, uploaded the whole frame and its shapes' pieces each time.
+  // Whether the frame being presented was told to draw nothing again over the picture kept whole in cv.
+  function toldUnchanged() {
+    return dirtyTold && !dirtyWhole && !shiftHas && dirty.length === 0 && !missing && !!cv && cvOk &&
+      cv.w === canvas.width && cv.h === canvas.height;
+  }
   function presentQuiet() {
-    if (adSettling) { adPollReadbacks(); adSettleRead(); }
-    if (!dirtyTold || dirtyWhole || shiftHas || dirty.length !== 0 || missing || adSettling || !cv || !cvOk) return false;
-    if (cv.w !== canvas.width || cv.h !== canvas.height || shotAt >= 0 || rendering || refFrameName !== null) return false;
+    if (!toldUnchanged() || adSettling) return false;
+    if (shotAt >= 0 || rendering || refFrameName !== null) return false;
     dirtyTold = false;
     return true;
   }
@@ -11096,8 +10918,6 @@ void main() {
   }
   function glDrainError(g) {
     if (!g || typeof g.getError !== 'function') return;
-    // (what a glyph's put owes read first: its out of memory not drained away unseen, glyphsOwed)
-    if (glyphOwed.has(g)) glyphOwedRead(g);
     const noErr = typeof g.NO_ERROR === 'number' ? g.NO_ERROR : 0;
     for (let i = 0; i < 8; i++) {
       const e = g.getError();
@@ -11592,7 +11412,7 @@ void main() {
   const OVERRUN_DUE = 10;
   const OVERRUN_STAY_MS = 180;
   const streams = new Map();
-  let nextStream = 0;
+  let nextStream = 0, streamShows = 0;
   // (a VideoDecoder that takes no H.264, as Chromium's own build has: asked once as the page loads, the app's first
   // frame held until it is answered, so that h264_here is the same from the app's start). Asked of what a station
   // sends: High (its helper's VideoToolbox and Windows' Media Foundation ask for it first, AutoLevel: ScreenView.swift,
@@ -11945,6 +11765,7 @@ void main() {
     s.shown = f.frame;
     // (what a window beside the page holds of it uploaded again as it next draws it: slotTex)
     s.shownGen = (s.shownGen || 0) + 1;
+    streamShows++;
     uploadStream(s);
   };
   H.streamClose = (id) => {
@@ -11960,6 +11781,7 @@ void main() {
     if (s.shown) s.shown.close();
     if (s.tex) mainGl().deleteTexture(s.tex);
     streams.delete(id);
+    streamShows++;
     slotsForget(STREAM_TEX + id);
   };
 
@@ -13022,8 +12844,9 @@ void main() {
   // the glyph drawn last put in the atlas, its top left at x, y (y: its page, ATLAS down for each, and where on it)
   // (the atlas is the run's, one for every window: put in each open window's texture of it, and how far each page is
   // filled kept, for a window opened later to copy that much of the page's: slotAtlas)
-  // (false where it did not reach `tex`: its context lost, no texture, or the upload threw; GL's out of memory is read
-  // after, glyphsOwed)
+  // (false where it did not reach `tex`: its context lost, no texture, or the upload threw. No getError after it: on
+  // WebGL2 that is a synchronous round trip to the GPU process, CommandBufferHelper::Finish, and a put into the
+  // immutable texStorage3D pages allocates nothing, so out of memory is read only where they are made, atlasMake)
   const putGlyph = (g, tex, x, y, src) => {
     if (!tex || g.isContextLost() === true) return false;
     const page = Math.floor(y / ATLAS);
@@ -13039,24 +12862,10 @@ void main() {
     // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
     // each times its four's last, and every icon after the first glyph drawn came out torn)
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    if (ok) glyphOwed.add(g);
     return ok;
   };
-  // Whether GL said it ran out of memory (or lost the context) since `g`'s errors were last read: each flag it holds
-  // read off (getError waits on the GPU: asked once a frame for a glyph's put, glyphsOwed, at once for a cover's).
-  // Another error (an operation of something else refused) says nothing of the atlas.
-  const glOom = (g) => {
-    if (g.isContextLost() === true) return true;
-    let oom = false;
-    for (let i = 0; i < 8; i++) {
-      const e = g.getError();
-      if (typeof e !== 'number' || e === g.NO_ERROR) break;
-      if (e === g.OUT_OF_MEMORY || e === g.CONTEXT_LOST_WEBGL) oom = true;
-    }
-    return oom;
-  };
-  // A glyph's put that did not reach every window's texture of the atlas (a context lost, no texture, it threw, or GL
-  // ran out of memory): what the app placed there holds nothing in one at least. The generation moves on, so every
+  // A glyph's put that did not reach every window's texture of the atlas (a context lost, no texture, or it threw):
+  // what the app placed there holds nothing in one at least. The generation moves on, so every
   // glyph is drawn and put again in every window, this one with them, and a frame is asked for to do it. Asked once
   // however many are refused in a frame, and not again while no frame of that window has gone by with none refused:
   // where the frame drawn to put them back is refused too, it asks nothing more (apple_text.m, linux_text.c
@@ -13078,20 +12887,40 @@ void main() {
     if (!r.inFrame) r.asked = false;
     r.inFrame = 0;
   };
-  // What a glyph's put in `g` owes read: refused where GL ran out of memory since.
-  function glyphOwedRead(g) {
-    glyphOwed.delete(g);
-    if (glOom(g)) putRefused();
-  }
-  // As a frame ends (tick, tickSlot), or at once for a put outside one: every context a glyph was put in since asked
-  // once whether GL ran out of memory, not once a glyph (a page of Han puts hundreds in its first frame).
-  const glyphsOwed = () => {
-    for (const g of [...glyphOwed]) glyphOwedRead(g);
+  // A window's atlas GL could not make (atlasMake: out of memory, or its context lost then) made again as a glyph or a
+  // cover is next put, or on a timer (atlasWatch), at most every ATLAS_AGAIN_MS (each try reads GL's errors).
+  const ATLAS_AGAIN_MS = 500;
+  let atlasTriedAt = -Infinity;
+  const atlasMissing = () => atlasContexts().some(([g, s]) => g && !g.isContextLost() && !(s ? s.atlasTex : atlasTex));
+  // A window's atlas made where it had none: every glyph put again, in every window (what the others' hold was never
+  // put in it), and a frame asked for to do it, whatever refusals asked before.
+  const atlasRemade = () => {
+    putRefused();
+    H.requestFrame();
   };
-  // (false where it is known now not to be in every window's texture: refused, putRefused; GL's out of memory in a
-  // frame is known as it ends, refused then)
+  const atlasAgain = () => {
+    if (!atlasMissing()) return;
+    const now = performance.now();
+    if (now - atlasTriedAt < ATLAS_AGAIN_MS) {
+      atlasWatch();
+      return;
+    }
+    atlasTriedAt = now;
+    let made = false;
+    for (const [g, s] of atlasContexts()) {
+      if (!g || g.isContextLost() || (s ? s.atlasTex : atlasTex)) continue;
+      const t = atlasMake(g, atlasPagesN);
+      if (!t) continue;
+      if (s) s.atlasTex = t;
+      else atlasTex = t;
+      made = true;
+    }
+    if (made) atlasRemade();
+  };
+  // (false where it is not in every window's texture: refused, putRefused)
   H.glyphPut = (key, x, y) => {
     if (!held || held.key !== key) return false;
+    atlasAgain();
     const page = Math.floor(y / ATLAS);
     if (page < 0 || page >= atlasPagesN || x + held.pw > ATLAS || y - page * ATLAS + held.ph > ATLAS) {
       held = null;
@@ -13116,11 +12945,6 @@ void main() {
     const used = atlasUsed[page];
     used[0] = Math.min(ATLAS, Math.max(used[0], x + pw));
     used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + ph));
-    if (!inFrame) {
-      const gen = generation;
-      glyphsOwed();
-      return generation === gen;
-    }
     return true;
   };
 
@@ -13151,8 +12975,8 @@ void main() {
   // Cover made by MoonBit (a halo: `w` by `h`, a byte a pixel) put in the atlas at x, y (y: its page, ATLAS down for
   // each, and where on it), as a glyph's mask is (each pixel's colour its cover), in every open window's texture of it.
   // False, nothing put, where it is outside the pages the atlas has or `px` is short; false too where it did not reach
-  // every window's texture (a context lost, no texture, the upload threw, GL ran out of memory: asked of each at once,
-  // the answer wanted now), the app asking again as where there was no room (halo.pion), as apple_text.m and
+  // every window's texture (a context lost, no texture, or the upload threw: no getError, as for a glyph's, putGlyph),
+  // the app asking again as where there was no room (halo.pion), as apple_text.m and
   // linux_text.c refuse one their queue had no memory for.
   let atlasPutBuf = null;
   let atlasPutU8 = null;
@@ -13177,6 +13001,7 @@ void main() {
       atlasPutU32[i] = ((px[i] & 0xff) * 0x01010101) >>> 0;
     }
     const rgba = atlasPutU8.subarray(0, n * 4);
+    atlasAgain();
     const put = (g, tex) => {
       if (!tex || g.isContextLost() === true) return false;
       g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
@@ -13185,10 +13010,7 @@ void main() {
       } catch (e) {
         return false;
       }
-      // (what a glyph's put in it owed is read with it: an out of memory refuses both, glyphOwedRead)
-      const oom = glOom(g);
-      if (glyphOwed.delete(g) && oom) putRefused();
-      return !oom;
+      return true;
     };
     let ok = put(gl, atlasTex);
     if (winsOpen) {
@@ -13234,10 +13056,8 @@ void main() {
     for (const [g, s] of atlasContexts()) {
       if (!g || g.isContextLost()) continue;
       const old = s ? s.atlasTex : atlasTex;
-      glDrainError(g);  // (what was owed before)
       const t = atlasMake(g, n);
-      if (!t || g.getError() !== g.NO_ERROR) {
-        if (t) g.deleteTexture(t);
+      if (!t) {
         ok = false;
         break;
       }
@@ -13263,14 +13083,18 @@ void main() {
       for (const [g, , t] of made) g.deleteTexture(t);
       return false;
     }
+    let remade = false;
     for (const [g, s, t, old] of made) {
       if (s) s.atlasTex = t;
       else atlasTex = t;
       if (old) g.deleteTexture(old);
+      else remade = true;
     }
     atlasPagesN = n;
     atlasUsed.length = Math.min(atlasUsed.length, n);
     while (atlasUsed.length < n) atlasUsed.push([0, 0]);
+    // (a window that had none given one, empty: what the others' hold put again, atlasRemade)
+    if (remade) atlasRemade();
     return true;
   };
 
@@ -14997,7 +14821,7 @@ void main() {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adRb, adRbCur, adRbIdx, adRbAdCopied, adTrackMask, veilTrackMask, adConvSerial, veilConvSerial, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -15008,7 +14832,7 @@ void main() {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adRb, adRbCur, adRbIdx, adRbAdCopied, adTrackMask, veilTrackMask, adConvSerial, veilConvSerial, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -15185,7 +15009,7 @@ void main() {
   // The atlas of the window in place (just made, or given back after its context was lost) made what the page's
   // holds: as much of it as is filled copied.
   function slotAtlas() {
-    if (!wins[0]) return;
+    if (!wins[0] || !wins[0].atlasTex || !atlasTex) return;
     for (let p = 0; p < atlasUsed.length && p < atlasPagesN; p++) {
       const [w, h] = atlasUsed[p];
       if (!w || !h) continue;
@@ -15228,10 +15052,6 @@ void main() {
         }
         for (const fb of s.adFb || []) if (fb) sg.deleteFramebuffer(fb);
         for (const t of s.adTex || []) if (t) sg.deleteTexture(t);
-        for (const e of s.adRb || []) {
-          if (e.fence && typeof sg.deleteSync === 'function') { try { sg.deleteSync(e.fence); } catch (err) { /* gone */ } }
-          if (e.pbo) sg.deleteBuffer(e.pbo);
-        }
         if (s.adPeakFb) sg.deleteFramebuffer(s.adPeakFb);
         if (s.adPeakTex) sg.deleteTexture(s.adPeakTex);
         if (s.cv) { sg.deleteTexture(s.cv.t); sg.deleteFramebuffer(s.cv.fb); }
@@ -15272,8 +15092,8 @@ void main() {
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
-      adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adRb: makeAdRb(), adRbCur: -1, adRbIdx: 0, adRbAdCopied: false, adTrackMask: 0, veilTrackMask: 0, adConvSerial: new Float64Array(AD_MAX), veilConvSerial: new Float64Array(VEIL_MAX), adSlots: makeAdSlots(), veil: makeVeil(),
-      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
+      adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
+      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0,
     });
     // (the views it showed, the app's still where it keeps them: out of its document, placed again where it next shows
@@ -15328,7 +15148,6 @@ void main() {
         buildingFor = -1;
         inFrame = false;
       }
-      glyphsOwed();
     });
   }
 
@@ -15399,8 +15218,8 @@ void main() {
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
-      adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adRb: makeAdRb(), adRbCur: -1, adRbIdx: 0, adRbAdCopied: false, adTrackMask: 0, veilTrackMask: 0, adConvSerial: new Float64Array(AD_MAX), veilConvSerial: new Float64Array(VEIL_MAX), adSlots: makeAdSlots(), veil: makeVeil(),
-      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
+      adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
+      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false,
       uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',

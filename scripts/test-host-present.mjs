@@ -569,86 +569,167 @@ test('once cv is allocated, dirtyWhole keeps cvOk valid so the next partial fram
     'partial frame right after dirtyWhole uses scissor instead of a second whole redraw');
 });
 
-test('async PBO + fenceSync readback ends adaptive settling early when state converges and keeps easing while moving', () => {
+// A page, a liquid capsule over it (`adaptive`: its tint following what is behind it) and, where `words`, bare adaptive
+// words beside it, the capsule's capture serving them (their ink eased: veil); where `stream`, a picture of that
+// stream under the capsule. Its frames presented to a host whose clock the test moves, each a background `bg`.
+const STREAM_TEX = 4194304;
+function settleScene({ adaptive = true, words = false, stream = 0 } = {}) {
   const W = 400, Hh = 300;
   const page = inst(0, 0, W, Hh, 0);
   page[8] = page[9] = page[10] = 1;
+  const parts = [page];
+  if (stream) parts.push(inst(180, 0, 160, 60, 0, STREAM_TEX + stream));
   const pill = liquid(200, 10, 120, 36, -1);
-  const words = inst(20, 10, 16, 16, 7);
-  words[6] = 7; words[14] = 16; words[15] = 16; words[21] = 28; words[22] = 18; words[23] = -(8 * 4096 + 8);
-  const buildFrame = (bg) => {
+  if (!adaptive) pill[14] = 0;
+  parts.push(pill);
+  if (words) {
+    const w = inst(20, 10, 16, 16, 7);
+    w[6] = 7; w[14] = 16; w[15] = 16; w[21] = 28; w[22] = 18; w[23] = -(8 * 4096 + 8);
+    parts.push(w);
+  }
+  return (bg) => {
     page[8] = bg;
-    const f = { buf: new Float64Array(3 * INST), n: 3 };
-    f.buf.set(page, 0); f.buf.set(pill, INST); f.buf.set(words, 2 * INST);
+    const f = { buf: new Float64Array(parts.length * INST), n: parts.length };
+    parts.forEach((p, i) => f.buf.set(p, i * INST));
     return f;
   };
-  let now = 100;
-  let fenceSignaled = false;
-  // 256-byte PBO mock data: [0..63] ad prev, [64..127] ad next, [128..255] veil next (b=done, a=valid)
-  const pboData = new Uint8Array(256);
-  const host = makeHost({ w: W, h: Hh });
-  const { H, gl, rafs, win } = host;
-  win.navigator.webdriver = true; // draw synchronously without deferring on mock shader fences
-  win.performance.now = () => now;
-  const g = gl.gl;
-  g.SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
-  g.SYNC_STATUS = 0x9114;
-  g.UNSIGNALED = 0x9118;
-  g.SIGNALED = 0x9119;
-  g.PIXEL_PACK_BUFFER = 0x88eb;
-  g.STREAM_READ = 0x88e1;
-  let fencesCreated = 0, fencesDeleted = 0;
-  g.fenceSync = () => ({ id: ++fencesCreated });
-  g.deleteSync = () => { fencesDeleted++; };
-  g.getSyncParameter = () => (fenceSignaled ? g.SIGNALED : g.UNSIGNALED);
-  g.getBufferSubData = (_target, _off, dst) => { dst.set(pboData.subarray(0, dst.length)); };
+}
+function settleHost() {
+  const host = makeHost({ w: 400, h: 300 });
+  const clock = { now: 100 };
+  host.win.navigator.webdriver = true; // draw synchronously without deferring on mock shader fences
+  host.win.performance.now = () => clock.now;
+  host.win.createImageBitmap = async () => ({ width: 4, height: 4, close() {} });
+  const g = host.gl.gl;
+  // (each a synchronous round trip to the GPU process in Chromium, CommandBufferHelper::Finish: 100 ms to 1 s of the
+  // main thread each on a real page, so the settling loop must never call them)
+  const sync = { getBufferSubData: 0, getError: 0, readPixels: 0, finish: 0, clientWaitSync: 0 };
+  for (const name of Object.keys(sync)) g[name] = () => { sync[name]++; return 0; };
+  // (a context with everything an async PBO + fence read back would take, its fences signalled at once)
+  Object.assign(g, { SYNC_GPU_COMMANDS_COMPLETE: 0x9117, SYNC_STATUS: 0x9114, UNSIGNALED: 0x9118, SIGNALED: 0x9119,
+    PIXEL_PACK_BUFFER: 0x88eb, STREAM_READ: 0x88e1 });
+  g.fenceSync = () => ({});
+  g.getSyncParameter = () => g.SIGNALED;
+  // the frames asked for by settling drawn, 16 ms apart, till none is asked (or 2 s): when the last one drew, in ms
+  // from now
+  // `each` (if given) run before each frame, `quiet` (if given) presented told unchanged every frame as well, as an
+  // app that presents each frame though nothing of it changed
+  const pump = ({ each = null, quiet = null } = {}) => {
+    const start = clock.now;
+    let lastDrawn = -1;
+    while ((host.rafs.length || quiet) && clock.now - start < 2000) {
+      clock.now += 16;
+      if (each) each(clock.now - start);
+      host.gl.reset();
+      if (quiet) presentQuiet(host.H, quiet);
+      const f = host.rafs.shift();
+      if (f) f();
+      if (host.gl.stats.draws > 0) lastDrawn = clock.now - start;
+      else if (quiet && !host.rafs.length && clock.now - start > 1000) break;
+    }
+    return lastDrawn;
+  };
+  return { ...host, clock, sync, pump };
+}
+const noSync = { getBufferSubData: 0, getError: 0, readPixels: 0, finish: 0, clientWaitSync: 0 };
 
-  // Frame 1: initial adaptive + bare-text slots (isNew=1 -> settled immediately, no readback)
-  presentDamaged(H, buildFrame(1.0));
-  assert.equal(rafs.length, 0, 'new slots settle immediately without adRaf');
-  assert.equal(fencesCreated, 0, 'no readback issued for new slots');
-
-  // Short-dt guard (< 4ms): backdrop change after 1ms must NOT issue readback (avoids false convergence)
-  now = 101;
-  presentDamaged(H, buildFrame(0.9));
-  assert.equal(fencesCreated, 0, 'dt < 4ms does not issue async readback');
-  assert.equal(rafs.length, 1, 'adRaf armed while easing');
-
-  // Frame 3 (after 100ms >= AD_RB_HOLD_SEC): backdrop changes -> adRbAtChange packs PBO + issues fenceSync
-  now = 201;
-  fenceSignaled = false;
-  presentDamaged(H, buildFrame(0.8));
-  assert.equal(fencesCreated, 1, 'adRbAtChange issued async PBO fenceSync');
-  assert.equal(rafs.length, 1, 'adRaf stays armed while waiting for async readback');
-
-  // Next rAF while fence is UNSIGNALED: non-blocking, continues easing without stalling
-  now = 217;
+test('adaptive glass settles by time on WebGL2 (AD_SETTLE_SEC, 0.42 s): no getBufferSubData, getError or readPixels', () => {
+  const frame = settleScene();
+  const { H, gl, rafs, clock, sync, pump } = settleHost();
+  presentDamaged(H, frame(1.0));
+  assert.equal(rafs.length, 0, 'a new slot settles at once, no frame asked');
+  clock.now = 201;
+  presentDamaged(H, frame(0.8));
+  assert.equal(rafs.length, 1, 'what is behind it changed: frames asked while it eases');
+  const last = pump();
+  assert.equal(rafs.length, 0, 'settling ends by itself');
+  assert.ok(last >= 420 - 16 && last <= 420 + 32, `eased for AD_SETTLE_SEC, no longer (last eased frame at ${last} ms)`);
+  assert.deepEqual(sync, noSync, 'no synchronous GPU read in the settling loop');
+  // settled (adSettling false): a frame told unchanged now draws nothing at all
   gl.reset();
-  rafs.shift()();
-  assert.ok(gl.stats.draws > 0, 'unsignaled fence does not block or drop easing frame');
-  assert.ok(rafs.length >= 1, 'still settling while fence unsignaled');
-
-  // Fence signals with AD converged (0==0) but VEIL NOT done (b=0, a=255): must keep easing!
-  pboData.fill(0);
-  pboData[0] = 200; pboData[64] = 200;
-  pboData[128 + 2] = 0; pboData[128 + 3] = 255;
-  fenceSignaled = true;
-  now = 233;
-  gl.reset();
-  rafs.shift()();
-  assert.equal(fencesDeleted, 1, 'signaled fence consumed and deleted');
-  assert.ok(gl.stats.draws > 0, 'veil done=0 keeps easing even when AD converged');
-
-  // After hold window (now=297), adRbWanted issues readback; veil signals done=255, a=255 -> stops immediately!
-  now = 297;
-  pboData[128 + 2] = 255; pboData[128 + 3] = 255;
-  fenceSignaled = false;
-  rafs.shift()();
-  assert.ok(fencesCreated >= 2, 'adRbWanted issued readback after hold window');
-  fenceSignaled = true;
-  now = 313;
-  gl.reset();
-  rafs.shift()();
-  assert.equal(gl.stats.draws, 0, 'converged AD + veil done=1 stops adRaf immediately with zero draws');
-  assert.equal(rafs.length, 0, 'no further adRaf scheduled once both AD and veil converged');
+  presentQuiet(H, frame(0.8));
+  assert.equal(gl.stats.draws, 0, 'settled: a frame told unchanged draws nothing');
+  assert.equal(rafs.length, 0);
 });
+
+test('bare adaptive words settle by time on WebGL2 (VEIL_SETTLE_SEC, 0.5 s): no getBufferSubData, getError or readPixels', () => {
+  const frame = settleScene({ adaptive: false, words: true });
+  const { H, gl, rafs, clock, sync, pump } = settleHost();
+  presentDamaged(H, frame(1.0));
+  assert.equal(rafs.length, 0, 'new words settle at once, no frame asked');
+  clock.now = 201;
+  presentDamaged(H, frame(0.8));
+  assert.equal(rafs.length, 1, 'what is behind them changed: frames asked while their ink eases');
+  const last = pump();
+  assert.equal(rafs.length, 0, 'settling ends by itself');
+  assert.ok(last >= 500 - 16 && last <= 500 + 32, `eased for VEIL_SETTLE_SEC, no longer (last eased frame at ${last} ms)`);
+  assert.deepEqual(sync, noSync, 'no synchronous GPU read in the settling loop');
+  gl.reset();
+  presentQuiet(H, frame(0.8));
+  assert.equal(gl.stats.draws, 0, 'settled: a frame told unchanged draws nothing');
+  assert.equal(rafs.length, 0);
+});
+
+// A still stream under the glass: its capture is never kept (unstableUnder), so each frame settling draws blurs it
+// again; that is no change of what is behind it, or settling would never end. A frame the stream shows is one.
+for (const [what, opts, sec] of [['adaptive glass', { adaptive: true }, 420], ['bare adaptive words', { adaptive: false, words: true }, 500]]) {
+  test(`${what} over a still stream stops settling after ${sec} ms, and settles again as the stream shows a frame`, async () => {
+    const { H, rafs, clock, sync, pump } = settleHost();
+    const id = H.streamOpen();
+    const frame = settleScene({ ...opts, stream: id });
+    const show = async (ts) => {
+      H.streamJpeg(id, new Uint8Array([0xff, 0xd8]), ts);
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      H.streamShow(id, ts);
+    };
+    await show(1);
+    presentDamaged(H, frame(1.0));
+    clock.now = 201;
+    presentDamaged(H, frame(0.8));
+    assert.ok(rafs.length >= 1, 'eases');
+    let last = pump();
+    assert.equal(rafs.length, 0, 'settling over a still stream ends by itself');
+    assert.ok(last <= sec + 32, `stopped once its time was past (last eased frame at ${last} ms)`);
+    // the stream shows a frame, the app presents it: what is behind changed, settling again, and stopping again
+    await show(2);
+    clock.now += 16;
+    presentDamaged(H, frame(0.8));
+    assert.ok(rafs.length >= 1, 'a frame of the stream shown: eases again');
+    last = pump();
+    assert.equal(rafs.length, 0, 'and stops again');
+    assert.ok(last >= sec - 16 && last <= sec + 32, `eased for its time again (last eased frame at ${last} ms)`);
+    assert.deepEqual(sync, noSync, 'no synchronous GPU read in the settling loop');
+  });
+
+  test(`${what} over a still stream stops settling after ${sec} ms though the app presents every frame told unchanged`, async () => {
+    const { H, rafs, clock, pump } = settleHost();
+    const id = H.streamOpen();
+    const frame = settleScene({ ...opts, stream: id });
+    presentDamaged(H, frame(1.0));
+    clock.now = 201;
+    presentDamaged(H, frame(0.8));
+    assert.ok(rafs.length >= 1, 'eases');
+    const last = pump({ quiet: frame(0.8) });
+    assert.equal(rafs.length, 0, 'settling ends by itself');
+    assert.ok(last >= sec - 16 && last <= sec + 32, `eased for its time, no longer (last eased frame at ${last} ms)`);
+  });
+
+  test(`${what} over a stream settles again as the stream shows a frame while it settles, nothing else presented`, async () => {
+    const { H, rafs, clock, pump } = settleHost();
+    const id = H.streamOpen();
+    const frame = settleScene({ ...opts, stream: id });
+    let shown = false;
+    presentDamaged(H, frame(1.0));
+    clock.now = 201;
+    presentDamaged(H, frame(0.8));
+    assert.ok(rafs.length >= 1, 'eases');
+    // (a frame of the stream shown 200 ms in, as H.streamShow does: no frame presented by the app for it)
+    H.streamJpeg(id, new Uint8Array([0xff, 0xd8]), 7);
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    const last = pump({ each: (t) => { if (!shown && t >= 200) { shown = true; H.streamShow(id, 7); } } });
+    assert.ok(shown);
+    assert.equal(rafs.length, 0, 'settling ends by itself');
+    assert.ok(last >= 200 + sec - 16 && last <= 200 + sec + 48,
+      `settled again from the frame the stream showed (last eased frame at ${last} ms)`);
+  });
+}
