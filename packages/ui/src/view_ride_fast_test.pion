@@ -1,0 +1,57 @@
+import "view"
+
+fn ride_test_kept(inst : FixedArray[Float], bits : Int64) -> RideKept {
+  RideKept::{
+    clip: FixedArray::make(clip_n, 0.0),
+    inst: inst,
+    moves: FixedArray::make(0, 0),
+    kept: empty_ride_kept,
+    extra: no_ride_kept_extra,
+    x: 0.0,
+    y: 0.0,
+    ux: 0.0,
+    uy: 0.0,
+    scale: 1.0,
+    reach_x0: 0.0,
+    reach_y0: 0.0,
+    reach_x1: 0.0,
+    reach_y1: 0.0,
+    rev_group: 0L,
+    held: rk_held_none,
+    bits: bits,
+  }
+}
+
+test "list headers: stale, unheld and held checks never write" {
+  let id = view::NodeId::{ at: 23, gen: 5 }
+  let other = view::NodeId::{ at: 23, gen: 4 }
+  let a = ride_test_kept(empty_view_inst, 0L)
+  let b = ride_test_kept(empty_view_inst, 0L)
+  let data = FixedArray::make(3 * inst_size, 0.0f)
+  data[5] = 13.0f
+  data[12] = 700001.0f
+  data[2 * inst_size + 5] = 13.0f
+  data[2 * inst_size + 12] = 700002.0f
+  let list = ride_test_kept(data, rk_heads)
+  if ride_groups.contains(700001) || ride_groups.contains(700002) {
+    panic("test group collision")
+  }
+  a.set_held_by(other)
+  ride_groups.set(700001, a)
+  if ride_heads_live_and_hold(list, id) != 0 || a.held_by() != Some(other) {
+    panic("stale tail changed earlier holder")
+  }
+  ride_groups.set(700002, b)
+  if ride_heads_live_and_hold(list, id) != 1 || a.held_by() != Some(other) || b.held != rk_held_none {
+    panic("live but not held")
+  }
+  ride_heads_held(list, id)
+  if ride_heads_live_and_hold(list, id) != 2 || a.held_by() != Some(id) || b.held_by() != Some(id) {
+    panic("held")
+  }
+  if ride_heads_live_and_hold(list, other) != 1 || ride_heads_live_and_hold(a, other) != 2 {
+    panic("generation and headless")
+  }
+  ride_groups.remove(700001)
+  ride_groups.remove(700002)
+}

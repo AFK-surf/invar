@@ -1,0 +1,118 @@
+import "paint"
+import "signals"
+
+fn walk_check(ok : Bool, label : String) -> Unit {
+  if !ok {
+    panic(label)
+  }
+}
+
+test "paint walk: shared defaults and independent flag sources" {
+  walk_check(Prop::Turn.ord() == 60, "turn mask ordinal")
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    for i in 0..<4 {
+      root.box(fn(v) {
+        ids.push(v.id())
+        v.width(Some(40.0)).height(Some(10.0))
+      })
+    }
+  })
+  t.at(0.0)
+  t.laid_out(120.0)
+  let id = ids[0]
+  let n = t.nodes[id.at]
+  let flags = fn() { t.node_paint_flags_fast(id.at, 0, -1, n, n.look, n.paint_map_bits(), true) }
+  walk_check(flags() == 0, "plain")
+  n.prop_mark_once(Prop::Turn.ord())
+  walk_check(flags() == PAINT_TURN, "bound turn")
+  n.set_look_stretch(1.0)
+  n.set_look_group_alpha(t, id.at, 0.5)
+  let transform = PAINT_TURN | PAINT_STRETCH | PAINT_GROUP_ALPHA
+  walk_check(flags() == transform, "transform only")
+  n.set_look_cut_soft(true)
+  n.set_look_content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: 1.0 })
+  let rare = transform | PAINT_LENS | PAINT_FADES_OR_SOFT
+  walk_check(flags() == rare, "rare")
+  n.set_over_all(true)
+  n.set_input_bit(input_over_scrim, true)
+  n.set_draw_flag(node_corners_round, true)
+  let input = rare | PAINT_ROOT_STACK | PAINT_OVER_SCRIM | PAINT_CORNERS_ROUND
+  walk_check(flags() == input, "input")
+  n.set_flip_in((0.0, 3.0, 1.0, 1.0))
+  let moving = input | PAINT_GROUND_DRAWN | PAINT_GROWN_CUT
+  walk_check(flags() == moving, "flip")
+  t.words_edges.set(id.at, (id.gen, (1.0, 0xFFL)))
+  t.section_slots.set(id.at, (id.gen, 0, 0))
+  n.paint_map_set(paint_map_words_edge | paint_map_section_slot)
+  let mapped = moving | PAINT_WORDS_EDGE | PAINT_SECTION_SLOT
+  walk_check(flags() == mapped, "maps")
+  let rect = (0.0, 0.0, 40.0, 10.0)
+  n.motion_mut().lift = Some(Lift::{
+    follow: id.at, top: 0, top_gen: 0, top_watches: None, host: 0, box: false,
+    kids_a: 1.0, old: false, from_s: 1.0, hang: rect, d: rect, late: 0.0,
+    k: 1.0, ky: 1.0, fixed: None, a: 1.0, from: t.look_from(id.at, 1.0),
+    stays: None, within: None, from_cut: None, particle: false, bare_ground: false,
+    origin: rect, t_lin: 0.0, has_old: false,
+  })
+  walk_check(flags() == (mapped | PAINT_LIFT), "flying lift")
+  walk_check(t.paint_flags_of(id) == mapped, "no flights")
+  n.motion_mut().lift = None
+  let other = t.nodes[ids[1].at]
+  other.set_stack(0)
+  other.set_look_turn(t, ids[1].at, 0.5)
+  walk_check(t.paint_flags_of(ids[1]) == (PAINT_ROOT_STACK | PAINT_TURN), "stack and static turn")
+  t.dispose()
+}
+
+test "paint walk: sibling holders and reused plain, ring and rare cursors" {
+  let ids : Array[NodeId] = []
+  let holders : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    for i in 0..<2 {
+      root.box(fn(col) {
+        holders.push(col.id())
+        col.width(Some(100.0)).height(Some(80.0))
+        for j in 0..<4 {
+          col.box(fn(v) {
+            ids.push(v.id())
+            v.width(Some(40.0)).height(Some(12.0)).ground(0x112233FFL)
+            if j == 0 {
+              v.ground_over(0xAABBCC88L).words("rare")
+            } else if j == 1 {
+              v.ring((2.0, 1.0, 0xFFFFFFFFL))
+            }
+          })
+        }
+      })
+    }
+  })
+  t.at(0.0)
+  t.laid_out(120.0)
+  t.nodes[holders[0].at].paint_map_set(paint_map_scroll_rows)
+  let seen = signals::ref_new(0)
+  t.each_drawn_paint_nodes_ord(fn(_, flags, p, _, _, _, _, _, _) {
+    for j in 0..<ids.length() {
+      if p.id == ids[j] {
+        seen.v += 1
+        walk_check(((flags & PAINT_RIDES_SCROLL) != 0) == (j < 4), "holder switch")
+        walk_check(flags == t.paint_flags_of(p.id), "uncached holder")
+        let c = t.paint_content_at(p.at)
+        let q = PaintNode::of_content(c)
+        walk_check(p.at == q.at && p.id == q.id && p.w == q.w && p.h == q.h && p.draws_any == q.draws_any, "geometry")
+        walk_check(p.clips == q.clips && p.clips_self == q.clips_self && p.clips_way == q.clips_way && p.radius == q.radius && p.corners == q.corners, "clip")
+        walk_check(p.ground == q.ground && p.hosted == q.hosted && p.bones == q.bones && p.bone_as == q.bone_as, "ground")
+        walk_check(p.blur == q.blur && p.ring_w == q.ring_w && p.halo_w == q.halo_w && p.adaptive_ink == q.adaptive_ink, "effects")
+        walk_check(p.has_glass == q.has_glass && p.has_image == q.has_image && p.has_picture == q.has_picture, "media")
+        walk_check(p.has_words_or_runs == q.has_words_or_runs && p.has_runs == q.has_runs && p.has_words_drawn == q.has_words_drawn, "words")
+        walk_check(p.has_shadow == q.has_shadow && p.shadow_blur == q.shadow_blur && p.shadow_dy == q.shadow_dy, "shadow")
+        walk_check(p.edge_w == q.edge_w && p.edge_color == q.edge_color && p.has_extra_draw == q.has_extra_draw, "edge")
+        // of_content conservatively sets this bit until the tree is consulted.
+        walk_check(q.words_framed && p.words_framed == t.words_framed(p.id), "words frame")
+      }
+    }
+    false
+  })
+  walk_check(seen.v == 8, "all siblings")
+  t.dispose()
+}

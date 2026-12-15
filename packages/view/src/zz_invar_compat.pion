@@ -2282,15 +2282,14 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.clips_self = (df & content_clips_self) != 0L
       p.clips_way = ((df >> content_clips_way_shift) & 3L).to_int()
       p.radius = l.radius
-      p.ground = blend_ground(l.ground, l.ground_over())
       p.hosted = n.hosted()
-      p.has_image = !physical_equal(l.image_part(), no_look_image) && l.image_part().image is Some(_)
       p.edge_w = l.edge.0
       p.edge_color = l.edge.1
-      p.has_words_drawn = l.words_drawn() is Some(_)
       p.words_framed = n.words_framed()
-      let ext = l.extra_part
-      if physical_equal(ext, default_look_extra) {
+      if physical_equal(l.extra_part, default_look_extra) {
+        p.ground = l.ground
+        p.has_image = false
+        p.has_words_drawn = false
         if !p_plain {
           p.corners = Option::None
           p.bones = 0L
@@ -2310,20 +2309,37 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
         p.has_words_or_runs = n.words != ""
         true
       } else {
+        let ext = l.extra_part
         p.corners = ext.corners
         p.bones = 0L
         p.bone_as = 0
-        p.blur = ext.rare.blur
-        p.ring_w = if (df & content_focused) != 0L {
-          match ext.rare.focus_ring {
-            Some(r) => r.0
-            Option::None => ext.ring.0
-          }
+        if physical_equal(ext.rare, default_look_rare) {
+          p.ground = l.ground
+          p.has_image = false
+          p.has_words_drawn = false
+          p.blur = 0.0
+          p.halo_w = 0.0
+          p.adaptive_ink = false
+          p.ring_w = ext.ring.0
         } else {
-          ext.ring.0
+          let rare = ext.rare
+          let over = rare.ground_over
+          p.ground = if over == 0L { l.ground } else { blend_ground(l.ground, over) }
+          let img = rare.image_part
+          p.has_image = !physical_equal(img, no_look_image) && img.image is Some(_)
+          p.has_words_drawn = rare.words_drawn is Some(_)
+          p.blur = rare.blur
+          p.ring_w = if (df & content_focused) != 0L {
+            match rare.focus_ring {
+              Some(r) => r.0
+              Option::None => ext.ring.0
+            }
+          } else {
+            ext.ring.0
+          }
+          p.halo_w = rare.halo.0
+          p.adaptive_ink = rare.adaptive_ink
         }
-        p.halo_w = ext.rare.halo.0
-        p.adaptive_ink = ext.rare.adaptive_ink
         p.has_glass = ext.glass is Some(_)
         p.has_picture = ext.picture is Some(_)
         let has_runs = !n.effective_runs().is_empty()
@@ -2406,7 +2422,13 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
     Option::None => {
       let l = n.look
       pw.words = n.words
-      pw.words_drawn = l.words_drawn()
+      if physical_equal(l.extra_part, default_look_extra) || physical_equal(l.extra_part.rare, default_look_rare) {
+        pw.words_drawn = None
+        pw.ellipsis_past = false
+      } else {
+        pw.words_drawn = l.extra_part.rare.words_drawn
+        pw.ellipsis_past = l.extra_part.rare.ellipsis_past
+      }
       pw.ink = l.ink
       pw.words_look = l.words_look
       pw.words_center = l.words_center()
@@ -2417,8 +2439,6 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.words_optical_ink = l.words_optical_ink()
       pw.words_tabular = l.words_tabular()
       pw.words_face = l.words_face()
-      let ext = l.extra_part
-      pw.ellipsis_past = if physical_equal(ext, default_look_extra) { false } else { ext.rare.ellipsis_past }
     }
   }
 }

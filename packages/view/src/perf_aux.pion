@@ -1068,56 +1068,90 @@ fn Tree::hand_ends_max(self : Tree) -> Double {
 }
 
 ///|
+let prop_turn_bit : Int64 = 1L << 60
+
+///|
+fn Tree::holder_rides_scroll(self : Tree, at : Int) -> Int {
+  let holder = self.nodes[at]
+  let bits = holder.draw_flags
+  if (bits & node_paint_scroll_rows) != 0L {
+    return 1
+  }
+  if (bits & node_paint_scroll_held) != 0L {
+    let parent = holder.parent()
+    if parent >= 0 && self.nodes[parent].scroll_held() == at {
+      return 1
+    }
+  }
+  0
+}
+
+///|
 fn Tree::node_paint_flags_fast(
   self : Tree,
   at : Int,
   holder_at : Int,
+  holder_rides : Int,
   n : Node,
   look : Look,
   map_bits : Int,
   flying : Bool,
 ) -> Int {
   let mut flags = 0
-  if look.extra_part.xform.turn != 0.0 || n.prop_has(Prop::Turn.ord()) {
+  if (n.life.prop_mask_lo & prop_turn_bit) != 0L {
     flags = flags | PAINT_TURN
   }
-  let fi1 = n.interact.motion.flip_in.1
-  if fi1 != 0.0 {
-    flags = flags | PAINT_GROUND_DRAWN
-    if fi1 > 0.0 {
-      flags = flags | PAINT_GROWN_CUT
+  let mut has_lift = false
+  if (n.interact.motion.motion_flags & motion_owned) != 0 {
+    let motion = n.interact.motion
+    let fi = motion.flip_in.1
+    if fi != 0.0 {
+      flags = flags | PAINT_GROUND_DRAWN
+      if fi > 0.0 {
+        flags = flags | PAINT_GROWN_CUT
+      }
+    } else if motion.overlay_ground_drawn is Some(_) || motion.overlay_ground_drawn_fn is Some(_) ||
+    motion.flip_across.1 != 0.0 || motion.flip_round is Some(_) {
+      flags = flags | PAINT_GROUND_DRAWN
     }
-  } else if ((map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at)) ||
-  look.extra_part.xform.ground_drawn.dx != 0.0 ||
-  look.extra_part.xform.ground_drawn.dy != 0.0 ||
-  look.extra_part.xform.ground_drawn.dw != 0.0 ||
-  look.extra_part.xform.ground_drawn.dh != 0.0 ||
-  look.extra_part.xform.ground_drawn.corners is Some(_) ||
-  n.interact.motion.overlay_ground_drawn is Some(_) ||
-  n.interact.motion.overlay_ground_drawn_fn is Some(_) ||
-  n.interact.motion.flip_across.1 != 0.0 ||
-  n.interact.motion.flip_round is Some(_) {
+    has_lift = flying && motion.lift is Some(_)
+    if has_lift {
+      flags = flags | PAINT_LIFT
+    }
+  }
+  if !physical_equal(look.extra_part, default_look_extra) {
+    let ext = look.extra_part
+    let xf = ext.xform
+    if !physical_equal(xf, default_look_xform) {
+      if xf.turn != 0.0 {
+        flags = flags | PAINT_TURN
+      }
+      if xf.stretch != 0.0 {
+        flags = flags | PAINT_STRETCH
+      }
+      if (flags & PAINT_GROUND_DRAWN) == 0 {
+        let g = xf.ground_drawn
+        if !physical_equal(g, ground_as_laid) &&
+        (g.dx != 0.0 || g.dy != 0.0 || g.dw != 0.0 || g.dh != 0.0 || g.corners is Some(_)) {
+          flags = flags | PAINT_GROUND_DRAWN
+        }
+      }
+    }
+    let rare = ext.rare
+    if !physical_equal(rare, default_look_rare) {
+      if rare.content_lens.blur > 0.05 || rare.content_lens.refraction > 0.05 {
+        flags = flags | PAINT_LENS
+      }
+      if rare.cut_soft || rare.fades.0 > 0.0 || rare.fades.1 > 0.0 || rare.fades.2 > 0.0 || rare.fades.3 > 0.0 {
+        flags = flags | PAINT_FADES_OR_SOFT
+      }
+    }
+    if ext.group_alpha < 1.0 {
+      flags = flags | PAINT_GROUP_ALPHA
+    }
+  }
+  if (flags & PAINT_GROUND_DRAWN) == 0 && (map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at) {
     flags = flags | PAINT_GROUND_DRAWN
-  }
-  let has_lift = flying && n.interact.motion.lift is Some(_)
-  if has_lift {
-    flags = flags | PAINT_LIFT
-  }
-  if look.extra_part.rare.content_lens.blur > 0.05 || look.extra_part.rare.content_lens.refraction > 0.05 {
-    flags = flags | PAINT_LENS
-  }
-  if look.extra_part.rare.cut_soft ||
-  look.extra_part.rare.fades.0 > 0.0 ||
-  look.extra_part.rare.fades.1 > 0.0 ||
-  look.extra_part.rare.fades.2 > 0.0 ||
-  look.extra_part.rare.fades.3 > 0.0 {
-    flags = flags | PAINT_FADES_OR_SOFT
-  }
-  if look.extra_part.xform.stretch != 0.0 {
-    flags = flags | PAINT_STRETCH
-  }
-  if look.extra_part.group_alpha < 1.0 {
-    flags = flags | PAINT_GROUP_ALPHA
   }
   if n.interact.input.bit(input_over_scrim) {
     flags = flags | PAINT_OVER_SCRIM
@@ -1143,68 +1177,21 @@ fn Tree::node_paint_flags_fast(
   }
   // Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
   let is_scroll_rows_box = (map_bits & paint_map_scroll_rows) != 0
-  if holder_at >= 0 && !has_lift && !is_sec_slot {
-    if holder_at == 0 {
-      if at > 0 && !n.slot() && (n.interact.input.bit(input_over_all) || n.interact.motion.stack >= 0) {
-        flags = flags | PAINT_ROOT_STACK
-      }
-    } else if !is_scroll_rows_box {
-      let nodes = self.nodes
-      let hn = nodes[holder_at]
-      let hb = hn.draw_flags
-      if (hb & node_paint_scroll_rows) != 0L {
-        flags = flags | PAINT_RIDES_SCROLL
-      } else if (hb & node_paint_scroll_held) != 0L {
-        let s = hn.parent()
-        if s >= 0 && nodes[s].scroll_held() == holder_at {
-          flags = flags | PAINT_RIDES_SCROLL
-        }
-      }
+  let mut p = holder_at
+  let mut rides = holder_rides
+  if holder_at < 0 || has_lift || is_sec_slot {
+    p = n.parent()
+    while p > 0 && self.nodes[p].slot() {
+      p = self.nodes[p].parent()
     }
-    return flags
+    rides = -1
   }
-  let mut p = n.parent()
   if p == 0 {
     if at > 0 && !n.slot() && (n.interact.input.bit(input_over_all) || n.interact.motion.stack >= 0) {
       flags = flags | PAINT_ROOT_STACK
     }
-  } else if p > 0 {
-    let nodes = self.nodes
-    let mut pn = nodes[p]
-    if pn.slot() {
-      while pn.slot() {
-        p = pn.parent()
-        if p < 0 {
-          break
-        }
-        pn = nodes[p]
-      }
-      if p == 0 {
-        if at > 0 && !n.slot() && (n.interact.input.bit(input_over_all) || n.interact.motion.stack >= 0) {
-          flags = flags | PAINT_ROOT_STACK
-        }
-      } else if !is_scroll_rows_box && p > 0 {
-        let hpb = pn.draw_flags
-        if (hpb & node_paint_scroll_rows) != 0L {
-          flags = flags | PAINT_RIDES_SCROLL
-        } else if (hpb & node_paint_scroll_held) != 0L {
-          let s = pn.parent()
-          if s >= 0 && nodes[s].scroll_held() == p {
-            flags = flags | PAINT_RIDES_SCROLL
-          }
-        }
-      }
-    } else if !is_scroll_rows_box {
-      let hpb = pn.draw_flags
-      if (hpb & node_paint_scroll_rows) != 0L {
-        flags = flags | PAINT_RIDES_SCROLL
-      } else if (hpb & node_paint_scroll_held) != 0L {
-        let s = pn.parent()
-        if s >= 0 && nodes[s].scroll_held() == p {
-          flags = flags | PAINT_RIDES_SCROLL
-        }
-      }
-    }
+  } else if p > 0 && !is_scroll_rows_box && (rides == 1 || (rides < 0 && self.holder_rides_scroll(p) == 1)) {
+    flags = flags | PAINT_RIDES_SCROLL
   }
   flags
 }
@@ -1216,5 +1203,5 @@ fn Tree::node_paint_flags(
   n : Node,
   look : Look,
 ) -> Int {
-  self.node_paint_flags_fast(at, -1, n, look, n.paint_map_bits(), self.flights.length() > 0)
+  self.node_paint_flags_fast(at, -1, -1, n, look, n.paint_map_bits(), self.flights.length() > 0)
 }
