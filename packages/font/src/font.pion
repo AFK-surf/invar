@@ -454,14 +454,25 @@ pub fn Face::metrics(self : Face, coords? : Array[Int]) -> Metrics {
     }
   }
   if coords.length() > 0 && self.tables.contains("MVAR") {
-    let d = fn(t : String) { self.metric_delta(t, coords) }
-    ascent = ascent + d("hasc")
-    descent = descent + d("hdsc")
-    leading = leading + d("hlgp")
-    cap_height = collections::opt_map(cap_height, fn(v) { v + d("cpht") })
-    x_height = collections::opt_map(x_height, fn(v) { v + d("xhgt") })
-    underline = collections::opt_map(underline, fn(u) { (u.0 + d("undo"), u.1 + d("unds")) })
-    strikeout = collections::opt_map(strikeout, fn(u) { (u.0 + d("stro"), u.1 + d("strs")) })
+    ascent = ascent + self.metric_delta("hasc", coords)
+    descent = descent + self.metric_delta("hdsc", coords)
+    leading = leading + self.metric_delta("hlgp", coords)
+    match cap_height {
+      Some(v) => cap_height = Some(v + self.metric_delta("cpht", coords))
+      None => ()
+    }
+    match x_height {
+      Some(v) => x_height = Some(v + self.metric_delta("xhgt", coords))
+      None => ()
+    }
+    match underline {
+      Some(u) => underline = Some((u.0 + self.metric_delta("undo", coords), u.1 + self.metric_delta("unds", coords)))
+      None => ()
+    }
+    match strikeout {
+      Some(u) => strikeout = Some((u.0 + self.metric_delta("stro", coords), u.1 + self.metric_delta("strs", coords)))
+      None => ()
+    }
   }
   Metrics::{
     units_per_em: self.units_per_em,

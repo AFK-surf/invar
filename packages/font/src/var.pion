@@ -1,5 +1,3 @@
-import "collections"
-
 // Variable fonts (read-fonts' fvar, avar, item variation stores, HVAR, MVAR and gvar; font-types' fixed point
 // numbers): a location's normalized coordinates, deltas for metrics, advances and layout values, and the deltas
 // gvar moves a glyph's points by, with untouched points interpolated (IUP). Coordinates are F2Dot14 bits; deltas
@@ -152,7 +150,10 @@ pub fn Face::coords(self : Face, settings : Array[(String, Float)]) -> Array[Int
     }
     Option::None => ()
   }
-  collections::arr_map(fixed, fn(v) { (v + 2) >> 2 })
+  for i in 0..<fixed.length() {
+    fixed[i] = (fixed[i] + 2) >> 2
+  }
+  fixed
 }
 
 ///|
@@ -695,8 +696,14 @@ fn Face::simple_deltas(self : Face, glyph : Int, xs : Array[Int], ys : Array[Int
         }
       }
       Some(pts) => {
-        let ix = collections::arr_map(xs, fn(v) { v << 16 })
-        let iy = collections::arr_map(ys, fn(v) { v << 16 })
+        let ix : Array[Int] = Array::with_capacity(xs.length())
+        for i in 0..<xs.length() {
+          ix.push(xs[i] << 16)
+        }
+        let iy : Array[Int] = Array::with_capacity(ys.length())
+        for i in 0..<ys.length() {
+          iy.push(ys[i] << 16)
+        }
         let touched = Array::make(n, false)
         for i in pts {
           let d = r.next()

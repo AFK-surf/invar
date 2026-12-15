@@ -864,8 +864,6 @@ fn Face::cff_glyph_outline(self : Face, glyph : Int, coords : Array[Int]) -> Opt
   if ev.is_open {
     ev.emit(3, [])
   }
-  // TransformSink without a scale: each coordinate to whole units ((x × 1/64) >> 10, then << 16)
-  let unit = fn(v : Int) { fx_mul(v, 0x400) >> 10 }
   // NopFilterSink: drops lines to where the pen already is, and the closing line back to the start
   let out : Array[PathCmd] = []
   let mut pending : Option[(Int, Array[Int])] = Option::None
@@ -891,7 +889,10 @@ fn Face::cff_glyph_outline(self : Face, glyph : Int, coords : Array[Int]) -> Opt
   }
   for cmd in ev.out {
     let (kind, pts) = cmd
-    let pts = collections::arr_map(pts, unit)
+    // Each emitted command owns its points. Convert to whole units before filtering.
+    for i in 0..<pts.length() {
+      pts[i] = fx_mul(pts[i], 0x400) >> 10
+    }
     match kind {
       0 => pending = Some((0, pts))
       1 => {

@@ -224,6 +224,14 @@ fn Face::color_line(self : Face, at : Int, varied : Bool) -> (Array[ColorStop], 
 }
 
 ///|
+fn normalize_stops(stops : Array[ColorStop], first : Float, scale : Float) -> Unit {
+  for i in 0..<stops.length() {
+    let stop = stops[i]
+    stops[i] = ColorStop::{ ..stop, offset: (stop.offset - first) * scale }
+  }
+}
+
+///|
 /// The transform a transform paint stands for, and its child paint.
 fn Face::paint_transform(self : Face, p : Int) -> Option[(Matrix, Int)] {
   let b = self.data
@@ -330,7 +338,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         stops.push(ColorStop::{ ..last, offset: last.offset + 1.0 })
         range = 1.0
       }
-      let stops = if range != 1.0 || first.offset != 0.0 {
+      if range != 1.0 || first.offset != 0.0 {
         let dx = x3 - x0
         let dy = y3 - y0
         x3 = x0 + dx * last.offset
@@ -338,9 +346,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         x0 = x0 + dx * first.offset
         y0 = y0 + dy * first.offset
         let scale : Float = 1.0 / range
-        collections::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
-      } else {
-        stops
+        normalize_stops(stops, first.offset, scale)
       }
       Some(Some(Brush::LinearGradient(x0, y0, x3, y3, stops, ext)))
     }
@@ -365,7 +371,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         stops.push(ColorStop::{ ..last, offset: last.offset + 1.0 })
         range = 1.0
       }
-      let stops = if range != 1.0 || first.offset != 0.0 {
+      if range != 1.0 || first.offset != 0.0 {
         let dx = x1 - x0
         let dy = y1 - y0
         let dr = r1 - r0
@@ -376,9 +382,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         y0 = y0 + dy * first.offset
         r1 = r0 + dr * last.offset
         r0 = r0 + dr * first.offset
-        collections::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
-      } else {
-        stops
+        normalize_stops(stops, first.offset, scale)
       }
       Some(Some(Brush::RadialGradient(x0, y0, r0, x1, y1, r1, stops, ext)))
     }
@@ -405,7 +409,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         range = 1.0
       }
       let scale : Float = 1.0 / range
-      let mut stops = collections::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: (st.offset - first.offset) * scale } })
+      normalize_stops(stops, first.offset, scale)
       s = 360.0 - s
       e = 360.0 - e
       if s >= e {
@@ -413,7 +417,10 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         s = e
         e = t
         stops.reverse()
-        stops = collections::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: 1.0 - st.offset } })
+        for i in 0..<stops.length() {
+          let stop = stops[i]
+          stops[i] = ColorStop::{ ..stop, offset: 1.0 - stop.offset }
+        }
       }
       if s == e && ext != 0 {
         return Some(Option::None)
