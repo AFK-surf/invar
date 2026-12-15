@@ -827,3 +827,223 @@ test "a ground of drawings alone is centred on what they draw, of one run and of
     })
   }
 }
+
+///|
+/// The runs of a link led by `icons` marks of no text, on no ground, and titled `title`, between `before` and `after`.
+fn rk_led(before : String, icons : Int, title : String, after : String, href : String) -> Array[text::Run] {
+  let out = [text::plain(before)]
+  for _ in 0..<icons {
+    out.push(text::span("", drawing=Some(rk_mark()), link=href))
+  }
+  out.push(text::span(title, link=href))
+  out.push(text::plain(after))
+  out
+}
+
+///|
+/// Whether the paragraph of `runs` in `w`, found by `s`, is laid out in lines that each take a cluster or more, one
+/// after another from its first to its last (none lost, none empty).
+fn rk_lines_whole(t : Tester, s : String) -> Bool {
+  let rl = rk_rich(t, s)
+  let n = rl.starts.length()
+  let lines = rl.line_start.length()
+  if lines == 0 || rl.line_start[0] != 0 || rl.line_end[lines - 1] != n {
+    return false
+  }
+  for l in 0..<lines {
+    if rl.line_end[l] <= rl.line_start[l] || (l + 1 < lines && rl.line_end[l] != rl.line_start[l + 1]) {
+      return false
+    }
+  }
+  for c in 0..<n {
+    if rl.line_of[c] < 0 || rl.line_of[c] >= lines || c < rl.line_start[rl.line_of[c]] || c >= rl.line_end[rl.line_of[c]] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether, at some width from 20 to 139, the paragraph of `runs` (found by `s`) puts cluster `run_c0[at]` on another
+/// line than the cluster before it.
+fn rk_ever_parted_by(runs : Array[text::Run], s : String, at : Int) -> Bool {
+  for w in 20..<140 {
+    let t = rk_view(runs, w.to_double())
+    let rl = rk_rich(t, s)
+    let c = rl.run_c0[at]
+    if rl.line_of[c] != rl.line_of[c - 1] {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "a link's leading mark of no text stays on the line of its title, in Chinese or Latin words" {
+  let href = "https://example.com/docs"
+  for title in ["集群监控面板", "Dashboard"] {
+    let held = rk_led("see ", 1, title, " ok", href)
+    for w in 20..<140 {
+      let t = rk_view(held, w.to_double())
+      let rl = rk_rich(t, "see")
+      let mark = rl.run_c0[1]
+      let first = rl.run_c0[2]
+      rk_check(rl.line_of[mark] == rl.line_of[first], "\{title} width \{w}: the mark on line \{rl.line_of[mark]}, its title on \{rl.line_of[first]}")
+      rk_check(rk_lines_whole(t, "see"), "\{title} width \{w}: lines whole")
+    }
+  }
+  // (the width where the title's first cluster just misses the line: the mark goes down with it, not left at its end)
+  let t = rk_view(rk_led("see ", 1, "Dashboard", " ok", href), 60.0)
+  rk_check(rk_lines_eq(t.lines_of("see"), ["see ", "Dashboard ", "ok"]), "lines \{t.lines_of("see").join(" | ")}")
+  let rl = rk_rich(t, "see")
+  rk_check(rl.line_of[rl.run_c0[1]] == 1, "the mark on the second line")
+}
+
+///|
+test "a link's marks leading it side by side stay on the line of its title" {
+  let href = "https://example.com/docs"
+  for title in ["集群监控面板", "Dashboard"] {
+    let held = rk_led("see ", 2, title, " ok", href)
+    for w in 25..<140 {
+      let t = rk_view(held, w.to_double())
+      let rl = rk_rich(t, "see")
+      let m1 = rl.run_c0[1]
+      let m2 = rl.run_c0[2]
+      let first = rl.run_c0[3]
+      rk_check(
+        rl.line_of[m1] == rl.line_of[m2] && rl.line_of[m2] == rl.line_of[first],
+        "\{title} width \{w}: marks on lines \{rl.line_of[m1]}, \{rl.line_of[m2]}, the title on \{rl.line_of[first]}",
+      )
+      rk_check(rk_lines_whole(t, "see"), "\{title} width \{w}: lines whole")
+    }
+  }
+}
+
+///|
+/// Whether some rect of `rects` holds the middle of cluster `c` of `rl`.
+fn rk_covers(rl : RichLayout, rects : Array[(Double, Double, Double, Double)], c : Int) -> Bool {
+  let mid = rl.xs[c] + rl.adv[c] / 2.0
+  for r in rects {
+    if mid > r.0 && mid < r.0 + r.2 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "a link's marks leading it side by side go with its words in a caret or a selection, left to right or not" {
+  let href = "https://example.com/docs"
+  for before in ["see ", "אבג "] {
+    let t = rk_view(rk_led(before, 2, "Docs", " ok", href), 200.0)
+    let rl = rk_rich(t, "Docs")
+    let m1 = rl.run_c0[1]
+    let m2 = rl.run_c0[2]
+    let first = rl.run_c0[3]
+    // (neither mark trails: the second is held to the first, the words to both)
+    rk_check(!rich_trails(rl.run_trails, rl.run_of, m1) && !rich_trails(rl.run_trails, rl.run_of, m2), "\{before}: no mark trails")
+    rk_check(rl.line_count() == 1, "\{before}: one line")
+    // (side by side, in the order the line reads: left to right after "see ", right to left after Hebrew words)
+    rk_check((rl.xs[m2] - rl.xs[m1]).abs() == rl.adv[m1], "\{before}: the marks side by side: \{rl.xs[m1]}, \{rl.xs[m2]}")
+    // (the words before the link selected: neither mark in it; the link selected: both marks and its words)
+    let words = rl.rects(0, 4)
+    rk_check(!rk_covers(rl, words, m1) && !rk_covers(rl, words, m2), "\{before}: the words before the link hold no mark")
+    let link = rl.rects(4, 8)
+    rk_check(rk_covers(rl, link, m1) && rk_covers(rl, link, m2) && rk_covers(rl, link, first), "\{before}: the link holds its marks and words")
+    if before == "see " {
+      // ("see " 20, the marks 10 each, "Docs" 20, " ok" 15: a caret at the link's start before its first mark)
+      rk_check(rl.xs[m1] == 20.0 && rl.xs[m2] == 30.0 && rl.xs[first] == 40.0 && rk_near(rl.line_w[0], 75.0, 0.01), "marks at 20, the words at 40, 75 wide")
+      rk_check(rl.caret(4).0 == 20.0, "caret at 4: \{rl.caret(4).0} == 20")
+      rk_check(link.length() == 1 && link[0].0 == 20.0 && link[0].2 == 40.0, "the link selected from 20, 40 wide")
+    }
+  }
+  // (a link's trailing mark after its words still goes with them, and keeps to their line)
+  let t = rk_view([text::span("Docs", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain(" next")], 200.0)
+  let rl = rk_rich(t, "Docs")
+  let arrow = rl.run_c0[1]
+  rk_check(rich_trails(rl.run_trails, rl.run_of, arrow), "the trailing mark trails its words")
+  rk_check(rk_covers(rl, rl.rects(0, 4), arrow) && !rk_covers(rl, rl.rects(4, 9), arrow), "the trailing mark selected with its words")
+  rk_check(rl.caret(4).0 == 30.0, "caret at the link's end after its mark: \{rl.caret(4).0}")
+  let narrow = rk_view([text::span("Docs", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain(" next")], 25.0)
+  let nl = rk_rich(narrow, "Docs")
+  rk_check(nl.line_of[nl.run_c0[1]] == nl.line_of[nl.run_c0[1] - 1], "the trailing mark on its words' line")
+}
+
+///|
+test "a mark of no text before another link's words, or before words of no link, still breaks there" {
+  let href = "https://example.com/docs"
+  rk_check(
+    rk_ever_parted_by(
+      [
+        text::plain("see "),
+        text::span("", drawing=Some(rk_mark()), link=href),
+        text::span("集群监控面板", link=href + "/other"),
+        text::plain(" ok"),
+      ],
+      "see",
+      2,
+    ),
+    "a mark of one link breaks before the next link's words somewhere",
+  )
+  rk_check(
+    rk_ever_parted_by(
+      [text::plain("see "), text::span("", drawing=Some(rk_mark())), text::plain("集群监控面板"), text::plain(" ok")],
+      "see",
+      2,
+    ),
+    "a mark of no link breaks before plain words somewhere",
+  )
+  // (a run of the link of no text and no drawing before its words leads nothing: they break from the words before)
+  rk_check(
+    rk_ever_parted_by([text::plain("see "), text::span("", link=href), text::span("Docs", link=href), text::plain(" ok")], "see", 2),
+    "a link's words after a run of it of no text or drawing break from the words before somewhere",
+  )
+}
+
+///|
+test "a link's trailing mark keeps to the words before it, and words of the link after it still break from it" {
+  let href = "https://example.com/docs"
+  // (the mark trails 群: never on another line; 面 of the same link after it: no rule holds it to the mark)
+  let runs = [
+    text::plain("see "),
+    text::span("集群", link=href),
+    text::span("", drawing=Some(rk_mark()), link=href),
+    text::span("面板", link=href),
+    text::plain(" ok"),
+  ]
+  let mut parted = false
+  for w in 20..<140 {
+    let t = rk_view(runs, w.to_double())
+    let rl = rk_rich(t, "see")
+    let mark = rl.run_c0[2]
+    rk_check(rl.line_of[mark] == rl.line_of[mark - 1], "width \{w}: the trailing mark on its words' line")
+    rk_check(rk_lines_whole(t, "see"), "width \{w}: lines whole")
+    if rl.line_of[rl.run_c0[3]] != rl.line_of[mark] {
+      parted = true
+    }
+  }
+  rk_check(parted, "the words after a trailing mark break from it somewhere")
+  // (and before words of no link: still with the link, they on the next line)
+  let t = rk_view([text::span("bbbb", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain("你好")], 35.0)
+  rk_check(rk_lines_eq(t.lines_of("bbbb"), ["bbbb", "你好"]), "lines bbbb | 你好")
+}
+
+///|
+test "a link's leading mark or a mention's @ and the first cluster of its title too wide for a line: on one, overflowing" {
+  let href = "https://example.com/docs"
+  for runs in [
+    [text::span("", drawing=Some(rk_mark()), link=href), text::span("集群监控", link=href)],
+    [text::span("", drawing=Some(rk_mark()), link=href), text::span("", drawing=Some(rk_mark()), link=href), text::span("集群", link=href)],
+    [text::span("@", link=href), text::span("集群监控", link=href)],
+    rk_led("见 ", 1, "集群", " 好", href),
+  ] {
+    for w in 1..<25 {
+      let t = rk_view(runs, w.to_double())
+      rk_check(rk_lines_whole(t, "集群"), "width \{w}: lines whole")
+      let rl = rk_rich(t, "集群")
+      let title = runs.length() - (if runs.length() == 4 { 2 } else { 1 })
+      let first = rl.run_c0[title]
+      rk_check(rl.line_of[first] == rl.line_of[first - 1], "width \{w}: the title's first cluster parted from what holds it")
+    }
+  }
+}
