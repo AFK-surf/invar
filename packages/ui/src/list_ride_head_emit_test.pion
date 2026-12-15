@@ -62,7 +62,7 @@ fn lrh_list() -> Option[RideKept] {
   let mut out : Option[RideKept] = None
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(k) if k.group >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
+      Some(k) if k.group() >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
       _ => ()
     }
   }
@@ -90,7 +90,7 @@ fn lrh_rows_grouped() -> Int {
   let mut n = 0
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(k) if k.group >= 0 && tree.scroll_off_by(id) < 0 => n = n + 1
+      Some(k) if k.group() >= 0 && tree.scroll_off_by(id) < 0 => n = n + 1
       _ => ()
     }
   }
@@ -137,7 +137,7 @@ test "list ride heads: a list_uniform's rows each kept by a header in its group,
   match lrh_list() {
     Some(k) => {
       let (heads, bare) = lrh_heads(k)
-      lrh_check(k.heads && heads >= 20 && bare == 0, "first frame: rows' headers \{heads}, bare \{bare}")
+      lrh_check(k.heads() && heads >= 20 && bare == 0, "first frame: rows' headers \{heads}, bare \{bare}")
     }
     None => lrh_check(false, "first frame: the list kept whole as one")
   }
@@ -151,7 +151,7 @@ test "list ride heads: a list_uniform's rows each kept by a header in its group,
     match lrh_list() {
       Some(k) => {
         let (heads, bare) = lrh_heads(k)
-        lrh_check(k.heads && heads >= 20 && bare == 0, "step \{step}: rows' headers \{heads}, bare \{bare}")
+        lrh_check(k.heads() && heads >= 20 && bare == 0, "step \{step}: rows' headers \{heads}, bare \{bare}")
       }
       None => lrh_check(false, "step \{step}: the list kept whole as one")
     }

@@ -17,18 +17,18 @@ fn vm_blocks_equal(a : ViewBlock, b : ViewBlock, label : String) -> Unit {
     vm_check(a.inst[i] == b.inst[i], label + ": inst[" + i.to_string() + "] mismatch")
   }
   vm_check(a.ground_n == b.ground_n, label + ": ground_n mismatch")
-  vm_check(a.ring_at == b.ring_at && a.ring_count == b.ring_count, label + ": ring mismatch")
-  vm_check(a.cut_from == b.cut_from && a.cut_to == b.cut_to, label + ": cut mismatch")
-  vm_check(a.drawn_mid_x == b.drawn_mid_x && a.drawn_mid_y == b.drawn_mid_y, label + ": drawn_mid mismatch")
+  vm_check(a.ring_at() == b.ring_at() && a.ring_count() == b.ring_count(), label + ": ring mismatch")
+  vm_check(a.cut_from() == b.cut_from() && a.cut_to() == b.cut_to(), label + ": cut mismatch")
+  vm_check(a.drawn_mid_x() == b.drawn_mid_x() && a.drawn_mid_y() == b.drawn_mid_y(), label + ": drawn_mid mismatch")
   vm_check(a.w == b.w && a.h == b.h, label + ": w/h mismatch")
   vm_check(a.glyphs.length() == b.glyphs.length(), label + ": glyphs.length mismatch")
-  vm_check(a.glyph_color_locked.length() == b.glyph_color_locked.length(), label + ": glyph_color_locked length mismatch")
-  for i in 0..<a.glyph_color_locked.length() {
-    vm_check(a.glyph_color_locked[i] == b.glyph_color_locked[i], label + ": glyph_color_locked[" + i.to_string() + "] mismatch")
+  vm_check(a.glyph_color_locked().length() == b.glyph_color_locked().length(), label + ": glyph_color_locked length mismatch")
+  for i in 0..<a.glyph_color_locked().length() {
+    vm_check(a.glyph_color_locked()[i] == b.glyph_color_locked()[i], label + ": glyph_color_locked[" + i.to_string() + "] mismatch")
   }
-  vm_check(a.marks.length() == b.marks.length(), label + ": marks.length mismatch")
-  for i in 0..<a.marks.length() {
-    vm_check(a.marks[i] == b.marks[i], label + ": marks[" + i.to_string() + "] mismatch")
+  vm_check(a.marks().length() == b.marks().length(), label + ": marks.length mismatch")
+  for i in 0..<a.marks().length() {
+    vm_check(a.marks()[i] == b.marks()[i], label + ": marks[" + i.to_string() + "] mismatch")
   }
 }
 
@@ -266,7 +266,7 @@ test "needs_content gate preserves bones text bars and words_halo instances in r
     Option::None => { vm_check(false, "expected cached ViewBlock for bones node"); return }
   }
   let mut bone_marks = 0
-  for m in bblk.marks {
+  for m in bblk.marks() {
     if m == 3 {
       bone_marks = bone_marks + 1
     }

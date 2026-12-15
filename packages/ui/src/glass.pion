@@ -574,7 +574,10 @@ fn glass_ride_blocks(group : Int, first : Int, count : Int, dx : Double, dy : Do
   match ride_groups.get(group) {
     Option::None => true
     Some(rk) => {
-      let (rx0, ry0, rx1, ry1) = rk.reach
+      let rx0 = rk.reach_x0
+      let ry0 = rk.reach_y0
+      let rx1 = rk.reach_x1
+      let ry1 = rk.reach_y1
       if rx1 + dx <= kx0 || kx1 <= rx0 + dx || ry1 + dy <= ky0 || ky1 <= ry0 + dy {
         return false
       }

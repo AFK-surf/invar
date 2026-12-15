@@ -33,7 +33,7 @@ fn rgb_owned_exactly() -> (Int, Bool) {
   let owned : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
-      Some(k) if k.group >= 0 => owned.set(k.group, true)
+      Some(k) if k.group() >= 0 => owned.set(k.group(), true)
       _ => ()
     }
   }

@@ -35,7 +35,7 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
   inst_a[1 * inst_size + 26] = 8.0
   inst_a[1 * inst_size + 27] = 8.0
   let mv_a : FixedArray[Int] = [0, 0, 0]
-  let k_a : RideKept = RideKept::{ ..u86_make_ride_kept(inst_a, clip, mv_a, 0), clips_match_e: true }
+  let k_a : RideKept = u86_make_ride_kept(inst_a, clip, mv_a, 0).remade(clips_match_e=true)
 
   let cases_a : Array[(Double, Double, Double, Double, Double, Double)] = [
     // Strictly inside (h0..h3) -> triggers O(1) elision (`has_cut = false`), even with rounded clip.
@@ -75,11 +75,7 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
   inst_b[42] = 400.0
   inst_b[43] = 400.0
   let mv_b : FixedArray[Int] = [0, 0]
-  let k_b : RideKept = RideKept::{
-    ..u86_make_ride_kept(inst_b, clip, mv_b, 0),
-    has_outer_clip: true,
-    clips_match_e: true,
-  }
+  let k_b : RideKept = u86_make_ride_kept(inst_b, clip, mv_b, 0).remade(has_outer_clip=true, clips_match_e=true)
   let got_b : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   let want_b : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   ride_put(k_b, 0, 2, got_b, 0, 0.0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
