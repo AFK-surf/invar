@@ -1,0 +1,116 @@
+import "collections"
+import "signals"
+
+test "window cleanup preserves survivors and collects hidden heights in insertion order" {
+  let seen : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let heights : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+  let showing : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  list_trim_seen(seen, [])
+  debug_assert(list_hidden_heights(heights, showing) is None, "empty table")
+  for k in [4, 1, 7, 2] {
+    seen.set(k, k + 10)
+    heights.set(k, 40.0)
+    showing.set(k, true)
+  }
+  debug_assert(list_hidden_heights(heights, showing) is None, "all visible")
+  showing.remove(4)
+  showing.remove(7)
+  list_trim_seen(seen, [1, 2])
+  debug_assert(seen.keys() == [1, 2] && seen.get(1) == Some(11), "surviving rows")
+  seen.set(7, 27)
+  list_trim_seen(seen, [2, 7])
+  debug_assert(seen.keys() == [2, 7] && seen.get(7) == Some(27), "re-entered row")
+  debug_assert(list_needs_mount([1, 7], showing) && !list_needs_mount([1, 2], showing), "missing mount")
+  debug_assert(list_hidden_heights(heights, showing) == Some([4, 7]), "eviction order")
+  heights.remove(4)
+  heights.remove(7)
+  debug_assert(list_rows_ready([1, 2], showing, heights), "measured rows")
+  showing.set(7, true)
+  debug_assert(!list_rows_ready([1, 7], showing, heights), "unmeasured mount")
+  list_trim_seen(seen, [])
+  debug_assert(seen.is_empty(), "all rows gone")
+}
+
+test "whole rows compact in place and retain the published paint order" {
+  let views : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    views.push(root)
+    for i in 0..<4 {
+      root.box(fn(v : View) { views.push(v) })
+    }
+  })
+  let list = views[0]
+  let rows = [views[1], views[2], views[3], views[4]]
+  let alias = rows
+  let ways : Array[(View, Int, Option[Int])] = [(views[4], 4, None), (views[2], 2, None)]
+  list_keep_whole(rows, ways)
+  debug_assert(alias.length() == 2 && alias[0].same(views[2]) && alias[1].same(views[4]), "stable order")
+  tree.raise_in_list(list.at, list_row_ids(rows))
+  let published = tree.list_raised.get(list.at).unwrap_or([])
+  list_raise_row(list, rows, views[2])
+  debug_assert(published == [views[2].id(), views[4].id()], "old paint order is immutable")
+  debug_assert(tree.list_raised.get(list.at) == Some([views[4].id(), views[2].id()]), "raise once")
+  list_remove_way(ways, views[2].at)
+  list_keep_whole(rows, ways)
+  debug_assert(rows.length() == 1 && rows[0].same(views[4]), "one way remains")
+  ways.clear()
+  list_keep_whole(rows, ways)
+  tree.raise_in_list(list.at, list_row_ids(rows))
+  debug_assert(rows.is_empty() && tree.list_raised.get(list.at) is None, "last lift cleared")
+  tree.dispose()
+}
+
+test "continuous scroll and insertion settle with immediate, flip and curtain layouts" {
+  for mode in 0..<3 {
+    let clock = signals::ref_new(0.0)
+    let base : Array[Int] = []
+    for k in 0..<40 { base.push(k) }
+    let keys = signals::signal(base)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let tree = Tree::new(fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(300.0).height(200.0)
+        p.scrolls_window(sc, fn() { keys.get() }, fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.height(40.0)
+            ()
+          })
+          ()
+        }, est=40.0, place=place, at_once=mode == 0, flips=mode == 1)
+        ()
+      })
+      ()
+    }, time=fn() { clock.v })
+    if mode == 2 { place.set_curtain(fn(k) { k >= 100 }) }
+    tree.frame(300.0, 200.0, now=clock.v)
+    for step in 1..<21 {
+      clock.v = clock.v + 16.0
+      let x = step.to_double() * 8.0
+      sc.put(x)
+      tree.frame(300.0, 200.0, now=clock.v)
+      debug_assert((sc.at(tree) - x).abs() < 0.01, "continuous scroll")
+    }
+    sc.put(0.0)
+    clock.v = clock.v + 16.0
+    tree.frame(300.0, 200.0, now=clock.v)
+    let next : Array[Int] = [0, 1]
+    for k in 100..<112 { next.push(k) }
+    for k in 2..<40 { next.push(k) }
+    transition(fn() { keys.set(next) })
+    tree.frame(300.0, 200.0, now=clock.v)
+    if mode == 2 { debug_assert((sc.most() - 1400.0).abs() < 0.01, "closed curtain") }
+    for step in 0..<2 {
+      clock.v = clock.v + 3000.0
+      tree.frame(300.0, 200.0, now=clock.v)
+    }
+    debug_assert((sc.most() - 1880.0).abs() < 0.01, "settled insertion")
+    transition(fn() { keys.set(base) })
+    tree.frame(300.0, 200.0, now=clock.v)
+    clock.v = clock.v + 3000.0
+    tree.frame(300.0, 200.0, now=clock.v)
+    debug_assert((sc.most() - 1400.0).abs() < 0.01, "settled removal")
+    tree.dispose()
+  }
+}
