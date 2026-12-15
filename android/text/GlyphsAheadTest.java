@@ -730,7 +730,62 @@ public final class GlyphsAheadTest {
         verifyWake(ga, () -> check(ga.endShape(), "standalone endShape wakes immediately outside frame"), e0, 1 << 1);
     }
 
+    private static int waiters(GlyphsAhead<TestSlot, FakeDrawn> ga) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = GlyphsAhead.class.getDeclaredField("detachedWaiters");
+        field.setAccessible(true);
+        synchronized (ga.lock) {
+            return field.getInt(ga);
+        }
+    }
+
+    private static void detachedGate() throws Exception {
+        GlyphsAhead<TestSlot, FakeDrawn> ga = new GlyphsAhead<>(FakeDrawn::release);
+        check(ga.awaitForegroundIdle(), "idle");
+        for (String exit : new String[] {"frame", "flush", "forget", "interrupt"}) {
+            List<TestSlot> slots = new ArrayList<>();
+            slots.add(new TestSlot(0));
+            if (exit.equals("flush") || exit.equals("forget")) {
+                ga.ahead(slots, new int[] {0}, 1, 2f, 1, 0);
+                ga.takeDrawn(slots.get(0), 0, 2f, 1);
+                check(ga.inPaint, "paint miss");
+            } else {
+                ga.beginFrame();
+                ga.beginFrame();
+                check(ga.awaitForegroundIdle(), "frame owner can reenter");
+                check(!ga.endFrame(), "inner frame");
+            }
+            // The latch fires while holding the monitor. The test can acquire it only
+            // once wait() releases it, or if the gate incorrectly returns early.
+            CountDownLatch entered = new CountDownLatch(1);
+            boolean interrupt = exit.equals("interrupt");
+            FutureTask<Boolean> result = new FutureTask<>(() -> {
+                synchronized (ga.lock) {
+                    entered.countDown();
+                    boolean ok = ga.awaitForegroundIdle();
+                    return ok == !interrupt && Thread.currentThread().isInterrupted() == interrupt;
+                }
+            });
+            Thread worker = new Thread(result);
+            worker.setDaemon(true);
+            worker.start();
+            check(entered.await(5, TimeUnit.SECONDS), "entered " + exit);
+            check(waiters(ga) == 1, "blocked until " + exit);
+            switch (exit) {
+                case "frame": check(!ga.endFrame(), "no raster work"); break;
+                case "flush": ga.flushPending(null, 2f, 1, 0); break;
+                case "forget": ga.forget(slots); break;
+                case "interrupt": worker.interrupt(); break;
+                default: throw new AssertionError(exit);
+            }
+            check(result.get(5, TimeUnit.SECONDS), "return and interrupt status after " + exit);
+            check(waiters(ga) == 0, "no leaked waiter after " + exit);
+            if (interrupt) ga.endFrame();
+            check(ga.awaitForegroundIdle(), "idle after " + exit);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        detachedGate();
         evictionReenqueue();
         movedExpandsRemainingPhases();
         skipRaceBothOrders();

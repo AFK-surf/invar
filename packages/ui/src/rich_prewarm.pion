@@ -102,7 +102,8 @@ pub fn prewarm_shapes_kept() -> Int {
 /// runs, size and weight, line (0: its font's own), trim, wrap, code's ground and scale, letter spacing, most lines,
 /// faces (style bits: hostapi::style_*), the CJK companions, whether it reads right to left, and the width it is laid
 /// out in (`max_w`). What tells one paragraph's layout from another's (rich_geom_eq): what does not (colours, links)
-/// is not asked for.
+/// is not asked for. Give either constructor the paragraph’s horizontal origin in points (origin_x) to warm the
+/// quarter-pixel phases it will draw at. This does not change wrapping or the layout cache key.
 pub struct RichPrewarmSpec {
   runs : Array[text::Run]
   size : Double
@@ -119,6 +120,8 @@ pub struct RichPrewarmSpec {
   code_cjk_override : Option[view::CjkOverride]
   rtl : Bool
   max_w : Double
+  origin_x : Double
+  origin_known : Bool
   // (of_words: the node's width, its paragraph cut to it as it is drawn, view_runs_cut; < 0: none)
   fit_w : Double
   // (of_words, right to left: its tree measures it left to right (view_runs_measure_set, view_runs_least), so that
@@ -147,6 +150,7 @@ pub fn RichPrewarmSpec::new(
   cjk_override~ : Option[view::CjkOverride] = Option::None,
   code_cjk_override~ : Option[view::CjkOverride] = Option::None,
   rtl~ : Bool = false,
+  origin_x? : Double,
 ) -> RichPrewarmSpec {
   RichPrewarmSpec::{
     runs: runs.copy(),
@@ -166,6 +170,8 @@ pub fn RichPrewarmSpec::new(
     max_w,
     fit_w: -1.0,
     ltr_too: false,
+    origin_x: origin_x.unwrap_or(0.0),
+    origin_known: origin_x is Some(_),
     follow: 0,
   }
 }
@@ -189,6 +195,7 @@ pub fn RichPrewarmSpec::of_words(
   tabular? : Option[Bool],
   rtl~ : Bool = false,
   face~ : Int = 0,
+  origin_x? : Double,
 ) -> RichPrewarmSpec {
   let tabular = match tabular { Some(v) => v, None => Option::None }
   let r = signals::untracked(fn() { view_rich_in(runs, look, set, scale, kept, tabular, rtl, face, words_shaped_in.untracked()) })
@@ -210,6 +217,8 @@ pub fn RichPrewarmSpec::of_words(
     max_w: if r.wrap { max_w } else { 1.0e9 },
     fit_w: max_w,
     ltr_too: r.rtl,
+    origin_x: origin_x.unwrap_or(0.0),
+    origin_known: origin_x is Some(_),
     follow: 0,
   }
 }
@@ -277,6 +286,12 @@ fn RichPrewarmSpec::riches_kept(self : RichPrewarmSpec) -> Bool {
 /// all of it laid out). On the frames' thread: nothing shaped there where its shapes were shaped ahead, unless `force`.
 fn RichPrewarmSpec::lay_ahead(self : RichPrewarmSpec, force : Bool) -> Array[RichPrewarmReq] {
   let miss : Array[RichPrewarmReq] = []
+  let old_x = measuring_origin_x.v
+  let old_known = measuring_origin_known.v
+  if self.origin_known {
+    measuring_origin_x.v = self.origin_x
+    measuring_origin_known.v = true
+  }
   for r in self.riches() {
     let lay = layout_rich(r, self.max_w)
     if self.fit_w >= 0.0 {
@@ -284,6 +299,10 @@ fn RichPrewarmSpec::lay_ahead(self : RichPrewarmSpec, force : Bool) -> Array[Ric
         miss.push(q)
       }
     }
+  }
+  if self.origin_known {
+    measuring_origin_x.v = old_x
+    measuring_origin_known.v = old_known
   }
   miss
 }
@@ -295,7 +314,8 @@ fn RichPrewarmSpec::kept_all(self : RichPrewarmSpec, miss : Array[RichPrewarmReq
   if !self.riches_kept() {
     return false
   }
-  if self.fit_w < 0.0 {
+  // A kept layout may still need its glyphs at a different origin (layout_rich).
+  if self.fit_w < 0.0 && !self.origin_known {
     return true
   }
   let m = self.lay_ahead(false)
@@ -779,7 +799,9 @@ pub fn RichPrewarmer::submit(self : RichPrewarmer, specs : Array[RichPrewarmSpec
   let todo : Array[RichPrewarmSpec] = []
   let reqs : Array[RichPrewarmReq] = []
   let asked : collections::OrderedMap[String, Array[Int64]] = collections::ordered_map_new()
+  let mut phased = false
   for spec in specs {
+    phased = phased || spec.origin_known
     let cut_miss : Array[RichPrewarmReq] = []
     if spec.kept_all(cut_miss) {
       self.stats.already_kept = self.stats.already_kept + 1
@@ -798,6 +820,10 @@ pub fn RichPrewarmer::submit(self : RichPrewarmer, specs : Array[RichPrewarmSpec
       }
     }
     prewarm_add_reqs(mine, asked, reqs)
+  }
+  // A cache hit can rephase without scheduling any work for drain.
+  if phased && !glyphs_laid.is_empty() {
+    glyphs_ahead()
   }
   if todo.is_empty() {
     return 0
@@ -1082,6 +1108,7 @@ pub fn RichPrewarmer::drain(self : RichPrewarmer, max_items? : Int, budget_ms? :
   let started = hostapi::now()
   // (the budget counted by the work done, a step at least: an answer kept, a piece taken, a paragraph gone through;
   // looking at an empty queue is none, so a drain with no budget always gets one step done)
+  let mut phased = false
   let mut work = 0
   let spent = fn() -> Bool { work > 0 && hostapi::now() - started >= budget_ms }
   let over = fn() -> Bool {
@@ -1123,6 +1150,7 @@ pub fn RichPrewarmer::drain(self : RichPrewarmer, max_items? : Int, budget_ms? :
       self.ready_at = self.ready_at + 1
     }
     work = work + 1
+    phased = phased || spec.origin_known
     let was = spec.fit_w < 0.0 && spec.riches_kept()
     // (laid out, cut as its node cuts it; a cut asking what is not shaped yet asked of the worker again (its ellipsis,
     // then its first try), laid out as that is answered: nothing shaped here, but what a cut tried and found too wide
@@ -1156,7 +1184,7 @@ pub fn RichPrewarmer::drain(self : RichPrewarmer, max_items? : Int, budget_ms? :
       self.let_go_dots()
     }
   }
-  if laid > 0 {
+  if laid > 0 || (phased && !glyphs_laid.is_empty()) {
     // (their glyphs to the host's threads ahead now, not at the next layout's batch)
     glyphs_ahead()
   }

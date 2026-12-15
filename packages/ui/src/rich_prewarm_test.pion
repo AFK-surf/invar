@@ -925,3 +925,45 @@ test "RichPrewarmer::new: the ellipses of batches cancelled let go, none kept by
   t.detached_shaper(false)
   t.dispose()
 }
+
+fn rpw_phases(spec : RichPrewarmSpec, asked : Array[Int], x : Double) -> Unit {
+  let lay = layout_rich(spec.rich(), spec.max_w)
+  let expected : Array[Int] = []
+  for i, key in lay.keys {
+    if key >= 0 {
+      expected.push(glyph_sub_at(key, x + lay.xs[i] + lay.pre[i], 3.077, 1.0))
+    }
+  }
+  rpw_check(!expected.is_empty() && rpw_int_eq(asked, expected), "each glyph and its quarter-pixel phase at \{x}: \{asked.length()} of \{expected.length()}")
+  asked.clear()
+}
+
+test "RichPrewarmer dispatches the phases drawn at the paragraph origin, including kept layouts" {
+  let t = rpw_tester()
+  t.set_scale(3.077)
+  t.frame()
+  let runs = [text::plain("abcdefghijk")]
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let p = RichPrewarmer::new_inline()
+  for spec in [
+    RichPrewarmSpec::new(runs, max_w=200.0),
+    RichPrewarmSpec::new(runs, max_w=200.0, origin_x=16.0),
+    RichPrewarmSpec::of_words(runs, max_w=200.0, origin_x=54.5),
+  ] {
+    rpw_cold()
+    rpw_check(p.submit([spec]) > 0 && p.drain() == 1, "laid out cold")
+    rpw_check(!measuring_origin_known.v && measuring_origin_x.v == 0.0, "measurement restored")
+    rpw_phases(spec, asked, spec.origin_x)
+    if spec.fit_w < 0.0 {
+      let moved = RichPrewarmSpec::new(runs, max_w=200.0, origin_x=54.5)
+      rpw_check(p.submit([moved]) == 0, "kept, no shaping")
+      rpw_phases(moved, asked, 54.5)
+      rpw_check(p.submit([moved]) == 0 && asked.is_empty(), "same phases already requested")
+    }
+  }
+  fake_ahead.v = None
+  p.close()
+  t.detached_shaper(false)
+  t.dispose()
+}
