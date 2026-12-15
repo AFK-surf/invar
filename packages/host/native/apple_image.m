@@ -244,6 +244,56 @@ int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
   });
 }
 
+// The longest texture side `dev` makes.
+static int device_max_side(id<MTLDevice> dev) {
+  int device_max = 8192;
+  if (@available(macOS 10.15, iOS 13.0, *)) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if ([dev supportsFamily:MTLGPUFamilyApple3] || [dev supportsFamily:MTLGPUFamilyMac2]) {
+      device_max = 16384;
+    }
+#pragma clang diagnostic pop
+  }
+  return device_max;
+}
+
+// A small MBRAWPRE image needing no downscale (raw_premul.h's mb_raw_premul_sync_ok) uploaded here, on the calling
+// (main) thread, ready as the load returns: its id, or 0 where it is not one (left to decode_raw_premul on decode_q).
+// Bytes with the magic that do not parse fail here too (state -1 at once), never handed to ImageIO. Neither is told by
+// mb_host_outside: the app reads its state as it asks (mb_host_image_info), at once.
+static int load_raw_premul_now(const uint8_t *d, size_t n, int max_px) {
+  if (!mb_raw_premul_is(d, n)) return 0;
+  int w = 0, h = 0;
+  if (!mb_raw_premul_parse(d, n, &w, &h)) {
+    setup();
+    int iid = ++next_id;
+    MBImage *im = [MBImage new];
+    im.state = -1;
+    images[@(iid)] = im;
+    return iid;
+  }
+  id<MTLDevice> dev = mb_render_device();
+  if (!dev) return 0;
+  int tw = 0, th = 0;
+  mb_raw_premul_target_size(w, h, max_px, device_max_side(dev), &tw, &th);
+  if (!mb_raw_premul_sync_ok(w, h, tw, th)) return 0;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:(NSUInteger)w height:(NSUInteger)h mipmapped:YES];
+  td.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
+  if (!tex) return 0;
+  upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
+  setup();
+  int iid = ++next_id;
+  MBImage *im = [MBImage new];
+  im.w = w; im.h = h; im.ow = w; im.oh = h;
+  im.tex = tex;
+  im.state = 1;
+  images[@(iid)] = im;
+  return iid;
+}
+
 // Fast-path upload for MBRAWPRE premultiplied RGBA8888: zero PNG encode/decode and zero channel swizzle.
 // Once the 8-byte magic matches, malformed payloads fail directly without falling through to ImageIO.
 static BOOL decode_raw_premul(int iid, const uint8_t *d, size_t n, int max_px) {
@@ -258,17 +308,8 @@ static BOOL decode_raw_premul(int iid, const uint8_t *d, size_t n, int max_px) {
     finish(iid, -1, 0, 0, 0, 0, nil);
     return YES;
   }
-  int device_max = 8192;
-  if (@available(macOS 10.15, iOS 13.0, *)) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if ([dev supportsFamily:MTLGPUFamilyApple3] || [dev supportsFamily:MTLGPUFamilyMac2]) {
-      device_max = 16384;
-    }
-#pragma clang diagnostic pop
-  }
   int tw = 0, th = 0;
-  mb_raw_premul_target_size(w, h, max_px, device_max, &tw, &th);
+  mb_raw_premul_target_size(w, h, max_px, device_max_side(dev), &tw, &th);
   if (tw == w && th == h) {
     MTLTextureDescriptor *td = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:(NSUInteger)w height:(NSUInteger)h mipmapped:YES];
@@ -324,6 +365,8 @@ static BOOL decode_raw_bgra(int iid, const uint8_t *d, size_t n, int max_px) {
 }
 
 int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
+  int now = (data && len > 0) ? load_raw_premul_now(data, len, max_px) : 0;
+  if (now) return now;
   NSData *d = (data && len > 0) ? [NSData dataWithBytes:data length:len] : [NSData data];
   return start(^(int iid) {
     const uint8_t *bytes = (const uint8_t *)d.bytes;
