@@ -125,16 +125,31 @@ fn View::same(self : View, other : View) -> Bool {
 ///|
 /// What its innermost parts that show words or a drawing (words, a picture, shapes, lines) span across, in the window
 /// (left, right), of those within its own box: none of them laid out nowhere (View::laid_nowhere, left out of its
-/// row: View::drops; or what holds them so), none clear (alpha 0), none within `but`; None where none shows. As things are at the moment it is read (Tree::laid_now: what changed since the last frame laid out with it,
-/// as an event finds them), not as the last frame drew them. The old view's Ctx::shown_across for a node of the tree,
-/// of these parts alone (an old view hosted in it, a field, a native view: none counted). Read where its cause asks it
-/// (as a sidebar is shown a while), not each frame.
-pub fn View::shown_across(self : View, but? : View) -> Option[(Double, Double)] {
+/// row: View::drops; or what holds them so), none clear (alpha 0), none within `but`; None where none shows. By
+/// default (`laid=true`), lays the tree out as of the moment it is read (Tree::laid_now: what changed since the last
+/// frame laid out with it, as an event finds them); with `laid=false`, reads purely from the tree's last committed
+/// placement (`lx`/`ly`/`lw`/`lh`) without running layout or observing dirty uncommitted signals or unplaced
+/// `measured_now` sizes (skipping unplaced nodes and returning None if this node has not been placed yet). The old
+/// view's Ctx::shown_across for a node of the tree, of these parts alone (an old view hosted in it, a field, a native
+/// view: none counted). Read where its cause asks it (as a sidebar is shown a while), not each frame.
+pub fn View::shown_across(self : View, but? : View, laid? : Bool) -> Option[(Double, Double)] {
+  let laid = laid.unwrap_or(true)
   // (held by no node from the root (put by: View::park): nothing of it shows)
   guard self.alive() && self.tree.held_from_root(self.at) else { return Option::None }
-  // (laid out as of the moment it is read, what changed since the last frame with it: where an event finds things)
-  self.tree.laid_now(via=11)
-  let (left, top, w0, h0) = self.rect()
+  if laid {
+    // (laid out as of the moment it is read, what changed since the last frame with it: where an event finds things)
+    self.tree.laid_now(via=11)
+  }
+  if !laid {
+    let n = self.tree.nodes[self.at]
+    if !n.placed() && !n.slot() {
+      return Option::None
+    }
+  }
+  let (left, top, w0, h0) = if laid { self.rect() } else { self.placed_rect() }
+  if !laid && (w0 <= 0.0 || h0 <= 0.0) {
+    return Option::None
+  }
   let right = left + w0
   let foot = top + h0
   let lo = signals::ref_new(1.0e9)
@@ -151,12 +166,67 @@ pub fn View::shown_across(self : View, but? : View) -> Option[(Double, Double)] 
   let kn_11 = if kid0_11 >= 0 { 1 } else { kids_11.length() }
   for ki_11 in 0..<kn_11 {
     let k = if kid0_11 >= 0 { kid0_11 } else { kids_11[ki_11] }
-    view_shown_across_walk(but_cap, foot_cap, hi_cap_1, left_cap, lo_cap, right_cap, self_cap, top_cap_1, k)
+    view_shown_across_walk(but_cap, foot_cap, hi_cap_1, laid, left_cap, lo_cap, right_cap, self_cap, top_cap_1, k)
   }
   if hi.v < lo.v {
     Option::None
   } else {
     Some((lo.v, hi.v))
+  }
+}
+
+///|
+/// Last committed placement rectangle of `self` (`lx`/`ly`/`lw`/`lh` scaled by `placed`), ignoring unplaced
+/// `measured_now` flex sizes and unplaced children of a slot.
+fn View::placed_rect(self : View) -> (Double, Double, Double, Double) {
+  guard self.live() is Some(n) && self.tree.held_from_root(self.at) else { return (0.0, 0.0, 0.0, 0.0) }
+  if n.slot() {
+    return self.tree.held_placed_span(self.at)
+  }
+  if !n.placed() {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  let (x, y, s) = self.tree.placed(self.at)
+  (x, y, n.lw * s, n.lh * s)
+}
+
+///|
+/// Committed-placement span of a slot's placed descendants (like `Tree::held_span`, using `lw`/`lh` and skipping
+/// unplaced nodes).
+fn Tree::held_placed_span(self : Tree, at : Int) -> (Double, Double, Double, Double) {
+  let mut x0 = 1.0e30
+  let mut y0 = 1.0e30
+  let mut x1 = -1.0e30
+  let mut y1 = -1.0e30
+  let kid0 = self.kid0(at)
+  let kids = self.nodes[at].kids_arr()
+  let kn = if kid0 >= 0 { 1 } else { kids.length() }
+  for ki in 0..<kn {
+    let k = if kid0 >= 0 { kid0 } else { kids[ki] }
+    let n = self.nodes[k]
+    if !n.is_live() {
+      continue
+    }
+    let (x, y, w, h) = if n.slot() {
+      self.held_placed_span(k)
+    } else if !n.placed() {
+      (0.0, 0.0, 0.0, 0.0)
+    } else {
+      let (px, py, s) = self.placed(k)
+      (px, py, n.lw * s, n.lh * s)
+    }
+    if w <= 0.0 || h <= 0.0 {
+      continue
+    }
+    x0 = dmin(x0, x)
+    y0 = dmin(y0, y)
+    x1 = dmax(x1, x + w)
+    y1 = dmax(y1, y + h)
+  }
+  if x1 < x0 {
+    (0.0, 0.0, 0.0, 0.0)
+  } else {
+    (x0, y0, x1 - x0, y1 - y0)
   }
 }
 
@@ -219,10 +289,13 @@ pub fn Scroll::shown_by(self : Scroll) -> Option[View] {
 pub fn View::shown_nowhere(self : View) -> Bool {
   !self.alive() || !self.tree.held_from_root(self.at) || self.tree.out_at(self.at)
 }
-fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : signals::Ref[Double], left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : View, top_cap_1 : Double, at : Int) -> Unit {
+fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : signals::Ref[Double], laid : Bool, left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : View, top_cap_1 : Double, at : Int) -> Unit {
   let v = self_cap.tree.handle(at)
   let n = self_cap.tree.nodes[at]
   if !n.is_live() || n.out() || n.look.alpha <= 0.0 {
+    return
+  }
+  if !laid && !n.placed() && !n.slot() {
     return
   }
   match but_cap {
@@ -235,7 +308,7 @@ fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : 
   let kn_103 = if kid0_103 >= 0 { 1 } else { kids_103.length() }
   for ki_103 in 0..<kn_103 {
     let k = if kid0_103 >= 0 { kid0_103 } else { kids_103[ki_103] }
-    view_shown_across_walk(but_cap, foot_cap, hi_cap_1, left_cap, lo_cap, right_cap, self_cap, top_cap_1, k)
+    view_shown_across_walk(but_cap, foot_cap, hi_cap_1, laid, left_cap, lo_cap, right_cap, self_cap, top_cap_1, k)
   }
   let shows = n.words != "" ||
   n.look.extra_part.runs.length() > 0 ||
@@ -245,7 +318,7 @@ fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : 
   n.look.image_part().image is Some(_) ||
   n.look.extra_part.picture is Some(_)
   guard shows else { return }
-  let (x, y, w, h) = v.rect()
+  let (x, y, w, h) = if laid { v.rect() } else { v.placed_rect() }
   if w <= 0.0 || h <= 0.0 || y + h <= top_cap_1 || y >= foot_cap || x + w <= left_cap || x >= right_cap {
     return
   }

@@ -1,0 +1,181 @@
+// `View::shown_across(laid=false)` reads the horizontal span of visible content strictly from the last committed
+// placement (`lx`/`ly`/`lw`/`lh`) without invoking `Tree::laid_now`, re-evaluating dirty bindings, or observing
+// half-committed signal writes or unplaced `measured_now` sizes.
+
+import "signals"
+
+fn sal_fmt_span(s : Option[(Double, Double)]) -> String {
+  match s {
+    Some((a, b)) => "Some(\{a}, \{b})"
+    Option::None => "None"
+  }
+}
+
+fn sal_run_reacts_probe(laid : Bool) -> (Option[(Double, Double)], Int, Int) {
+  let col_w = signals::signal(200.0)
+  let bar_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let pane_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let col_evals = signals::ref_new(0)
+  let span_read : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  let passes_during_read = signals::ref_new(-1)
+  let evals_during_read = signals::ref_new(-1)
+
+  let t = Tree::new(fn(root : View) {
+    root.row(true).width(800.0).height(400.0)
+    root.box(fn(col : View) {
+      col.width(fn() {
+        col_evals.v = col_evals.v + 1
+        Some(col_w.get())
+      }).height(400.0)
+    })
+    root.box(fn(pane : View) {
+      pane.fill()
+      pane_ref.v = Some(pane)
+      pane.box(fn(bar : View) {
+        bar.width(500.0).height(30.0)
+        bar.words("header", look=words_plain)
+        bar_ref.v = Some(bar)
+      })
+      pane.box(fn(body : View) {
+        body.margin((40.0, 0.0, 0.0, 0.0)).width(160.0).height(40.0)
+        body.words("content", look=words_plain)
+      })
+    })
+    root.reacts(fn() { col_w.get() }, fn(w) {
+      if w != 200.0 {
+        let p0 = root.tree.work.passes
+        let e0 = col_evals.v
+        span_read.v = match pane_ref.v {
+          Some(p) =>
+          match bar_ref.v {
+            Some(b) => p.shown_across(but=b, laid=laid)
+            Option::None => p.shown_across(laid=laid)
+          }
+          Option::None => Option::None
+        }
+        passes_during_read.v = root.tree.work.passes - p0
+        evals_during_read.v = col_evals.v - e0
+      }
+    })
+  })
+
+  t.frame(800.0, 400.0, now=0.0)
+  col_w.set(60.0)
+  let out = (span_read.v, passes_during_read.v, evals_during_read.v)
+  t.dispose()
+  out
+}
+
+test "shown_across(laid=false): reads last committed placement with zero relayout vs laid=true negative control" {
+  // With laid=false: zero layout passes, zero dirty binding evals, pre-transition committed span (240, 400).
+  let (span_false, passes_false, evals_false) = sal_run_reacts_probe(false)
+  debug_assert(passes_false == 0, "shown_across(laid=false) ran \{passes_false} layout passes")
+  debug_assert(evals_false == 0, "shown_across(laid=false) evaluated dirty binding \{evals_false} times")
+  debug_assert(span_false == Some((240.0, 400.0)), "expected pre-transition span (240, 400), got \{sal_fmt_span(span_false)}")
+
+  // Negative control with laid=true: runs layout, evaluates dirty col_w=60, observes post-write span (100, 260).
+  let (span_true, passes_true, evals_true) = sal_run_reacts_probe(true)
+  debug_assert(passes_true > 0, "expected laid=true negative control to run layout")
+  debug_assert(evals_true > 0, "expected laid=true negative control to evaluate dirty binding")
+  debug_assert(span_true == Some((100.0, 260.0)), "expected laid=true span (100, 260), got \{sal_fmt_span(span_true)}")
+}
+
+test "shown_across(laid=false): ignores unplaced measured_now sizes on self, resized nodes, and newly mounted children" {
+  let body_w = signals::signal(160.0)
+  let show_new_page = signals::signal(false)
+  let show_new_child = signals::signal(false)
+  let main_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let body_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let new_page_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let new_child_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+
+  let t = Tree::new(fn(root : View) {
+    root.width(500.0).height(300.0)
+    root.box(fn(main_box : View) {
+      main_box.width(500.0).height(150.0)
+      main_ref.v = Some(main_box)
+      main_box.box(fn(hidden : View) {
+        hidden.width(450.0).height(20.0).alpha(0.0)
+        hidden.words("invisible", look=words_plain)
+      })
+      main_box.box(fn(nowhere : View) {
+        nowhere.width(460.0).height(20.0).laid_nowhere(true)
+        nowhere.words("nowhere", look=words_plain)
+      })
+      main_box.box(fn(body : View) {
+        body.margin((30.0, 0.0, 0.0, 0.0)).width(fn() { Some(body_w.get()) }).height(20.0)
+        body.words("visible", look=words_plain)
+        body_ref.v = Some(body)
+      })
+      // Fresh child mounted inside an already-placed parent.
+      main_box.show(fn() { show_new_child.get() }, fn(child : View) {
+        child.width(400.0).height(20.0)
+        child.words("unplaced child", look=words_plain)
+        new_child_ref.v = Some(child)
+      })
+    })
+    // Fresh subtree mounted at root without placement.
+    root.show(fn() { show_new_page.get() }, fn(p : View) {
+      p.width(300.0).height(100.0)
+      p.box(fn(c : View) {
+        c.margin((20.0, 0.0, 0.0, 0.0)).width(120.0).height(20.0)
+        c.words("fresh page", look=words_plain)
+      })
+      new_page_ref.v = Some(p)
+    })
+  })
+
+  t.frame(500.0, 300.0, now=0.0)
+  let main_v = match main_ref.v {
+    Some(v) => v
+    Option::None => abort("missing main")
+  }
+  let body_v = match body_ref.v {
+    Some(v) => v
+    Option::None => abort("missing body")
+  }
+  // At rest after frame, laid=false and laid=true agree on visible span (30, 190) (alpha=0 and laid_nowhere excluded).
+  let rest_false = main_v.shown_across(laid=false)
+  let rest_true = main_v.shown_across()
+  debug_assert(rest_false == Some((30.0, 190.0)), "expected rest span (30, 190), got \{sal_fmt_span(rest_false)}")
+  debug_assert(rest_false == rest_true, "expected laid=false to match laid=true at rest")
+
+  // P1-1: Mutate body width and trigger `measured_now` via `laid_size()` (updates flex.width without placing lw).
+  // `shown_across(laid=false)` must still read committed lw (30..190), NOT mixed old x + new flex.width (30..310).
+  body_w.set(280.0)
+  let (measured_w, _) = body_v.laid_size()
+  debug_assert(measured_w == 280.0, "expected measured_now flex width 280, got \{measured_w}")
+  let after_measure = main_v.shown_across(laid=false)
+  debug_assert(after_measure == Some((30.0, 190.0)), "laid=false must ignore unplaced measured_now width, got \{sal_fmt_span(after_measure)}")
+
+  // P1-2: Mount a fresh child inside already-placed `main_v` and call `laid_size()` so its flex.width > 0 while !placed().
+  show_new_child.set(true)
+  let child_v = match new_child_ref.v {
+    Some(v) => v
+    Option::None => abort("missing child")
+  }
+  let (cw, _) = child_v.laid_size()
+  debug_assert(cw == 400.0, "expected unplaced child measured width 400, got \{cw}")
+  let with_unplaced_child = main_v.shown_across(laid=false)
+  debug_assert(with_unplaced_child == Some((30.0, 190.0)), "laid=false must skip unplaced child, got \{sal_fmt_span(with_unplaced_child)}")
+
+  // P2-3: Mount a fresh root page and call `laid_size()` so flex.width > 0 while !placed().
+  // `!placed()` guard must return None without running layout.
+  show_new_page.set(true)
+  let page_v = match new_page_ref.v {
+    Some(v) => v
+    Option::None => abort("missing page")
+  }
+  let (pw, _) = page_v.laid_size()
+  debug_assert(pw == 300.0, "expected unplaced page measured width 300, got \{pw}")
+  let p0 = t.work.passes
+  debug_assert(page_v.shown_across(laid=false) is Option::None, "unplaced page with measured flex size must still return None")
+  debug_assert(t.work.passes == p0, "unplaced laid=false must not run layout")
+
+  // After a real frame places everything, `laid=false` matches `laid=true`.
+  t.frame(500.0, 300.0, now=16.0)
+  let page_span = page_v.shown_across(laid=false)
+  debug_assert(page_span == Some((20.0, 140.0)), "expected placed page span (20, 140), got \{sal_fmt_span(page_span)}")
+  debug_assert(page_span == page_v.shown_across(), "expected placed page laid=false == laid=true")
+  t.dispose()
+}
