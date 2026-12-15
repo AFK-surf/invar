@@ -92,11 +92,15 @@ fn named_image_state(name : String) -> (Int, Array[String]) {
   if image_cache.contains(name) {
     named.push(name)
   } else {
-    { let iter_1 = collections::ordered_map_iter_lazy(image_cache); while true { match (iter_1.next)() { Some((src, _)) => {
-      if src.starts_with(name) || src.ends_with(name) {
-        named.push(src)
+    if !image_cache.is_empty() {
+      for i in 0..<image_cache.slot_len() {
+        if !image_cache.slot_live(i) { continue }
+        let src = image_cache.slot_key(i)
+        if src.starts_with(name) || src.ends_with(name) {
+          named.push(src)
+        }
       }
-    }, None => break } } }
+    }
   }
   if named.length() > 1 {
     named.sort()
@@ -199,6 +203,27 @@ fn image_bytes_changed(key : String, data : Bytes) -> Bool {
 }
 
 ///|
+/// Redrawing a vector keeps pending decodes too. Replacing its bytes keeps only ready ones.
+fn image_keep_standins(list : Array[ImageEntry], redraw : Bool) -> Unit {
+  for e in list {
+    if e.state == -1 || (!redraw && e.state != 1) {
+      h_image_free(e.id)
+      image_dropped(e)
+    }
+  }
+  let mut write = 0
+  for read in 0..<list.length() {
+    let e = list[read]
+    if e.state == 1 || (redraw && e.state != -1) {
+      e.px = 0
+      if write != read { list[write] = e }
+      write = write + 1
+    }
+  }
+  if write < list.length() { list.truncate(write) }
+}
+
+///|
 /// The decodes of `key` made from what it showed before let go of, as other bytes are handed over for it: one still
 /// coming or failed at once, one ready kept only to stand in (px 0, as redraw_vector_pictures has it) until a decode of
 /// the new bytes is ready (image_done lets it go then), so no frame shows nothing between them; what was read back of
@@ -208,16 +233,7 @@ fn image_cache_renew(key : String) -> Unit {
   pixels_forget(key)
   match image_cache.get(key) {
     Some(list) => {
-      for e in list {
-        if e.state != 1 {
-          h_image_free(e.id)
-          image_dropped(e)
-        }
-      }
-      collections::arr_retain(list, fn(e) { e.state == 1 })
-      for e in list {
-        e.px = 0
-      }
+      image_keep_standins(list, false)
       if list.is_empty() {
         image_cache.remove(key)
       }
@@ -363,14 +379,19 @@ fn vector_parsed_lookup(src : String, data : Bytes) -> Option[(Int) -> Option[(I
   // Reuse parsed SVG documents across distinct `mem:` keys holding identical bytes (e.g. Chat tile -> Viewer).
   // Cache has at most `vector_parsed_max_entries` (4) entries and is cleared on `redraw_vector_pictures()`.
   let mut hit : Option[(Int) -> Option[(Int, Int, FixedArray[Byte])]] = Option::None
-  { let iter_vpl = collections::ordered_map_iter_lazy(vector_parsed_cache); while true { match (iter_vpl.next)() { Some((k, v)) => {
-    let (cached_bytes, draw) = v
-    if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && (cached_bytes == data)) {
-      vector_parsed_touch(k)
-      hit = Some(draw)
-      break
+  if !vector_parsed_cache.is_empty() {
+    for i in 0..<vector_parsed_cache.slot_len() {
+      if !vector_parsed_cache.slot_live(i) { continue }
+      let k = vector_parsed_cache.slot_key(i)
+      let v = vector_parsed_cache.slot_val(i)
+      let (cached_bytes, draw) = v
+      if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && (cached_bytes == data)) {
+        vector_parsed_touch(k)
+        hit = Some(draw)
+        break
+      }
     }
-  }, None => break } } }
+  }
   match hit {
     Some(draw) => {
       // Register `src -> (data, draw)` so subsequent bucket upgrades on `src` hit O(1) physical_equal instead of
@@ -532,28 +553,22 @@ fn host_bytes(src : String, data : Bytes, px : Int) -> Bytes {
 pub fn redraw_vector_pictures() -> Unit {
   vector_parsed_clear()
   signals::start_batch()
-  { let iter_2 = collections::ordered_map_iter_lazy(image_data); while true { match (iter_2.next)() { Some((src, d)) => {
-    guard looks_like_svg(d) else { continue }
-    pixels_forget(src)
-    match image_cache.get(src) {
-      Some(list) => {
-        for e in list {
-          if e.state == -1 {
-            h_image_free(e.id)
-            image_dropped(e)
-          }
+  if !image_data.is_empty() {
+    for src in image_data.keys() {
+      guard image_data.get(src) is Some(d) else { continue }
+      guard looks_like_svg(d) else { continue }
+      pixels_forget(src)
+      match image_cache.get(src) {
+        Some(list) => {
+          image_keep_standins(list, true)
         }
-        collections::arr_retain(list, fn(e) { e.state != -1 })
-        for e in list {
-          e.px = 0
-        }
+        Option::None => ()
       }
-      Option::None => ()
+      let said = image_said(src)
+      said.decodes.set(said.decodes.untracked() + 1)
+      sizes_told(src, said)
     }
-    let said = image_said(src)
-    said.decodes.set(said.decodes.untracked() + 1)
-    sizes_told(src, said)
-  }, None => break } } }
+  }
   signals::end_batch()
 }
 
@@ -959,7 +974,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
       oh: 0.0,
       used: used,
       ready_at: 0.0,
-      follows: collections::opt_map(fallback, fn(f) { f.ready_at }),
+      follows: match fallback { Some(f) => Some(f.ready_at); Option::None => Option::None },
       mover: Mover::new(),
       fade_told: false,
     }
@@ -997,6 +1012,16 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
 }
 
 ///|
+fn cached_image_ready(src : String) -> Bool {
+  if image_cache.get(src) is Some(list) {
+    for e in list {
+      if e.state == 1 { return true }
+    }
+  }
+  false
+}
+
+///|
 /// Whether a decode of the image at `src` is ready, of any size (what Ctx::image_ready finds once one is asked: that
 /// size's, or one standing in for it), followed as the host's word on its decodes comes (image_decoded), asking for
 /// none: what waits for a picture a build asked for reads it so, between frames.
@@ -1005,10 +1030,7 @@ pub fn image_any_ready(src : String) -> Bool {
   if is_snapshot_src(src) {
     return snapshot_entry(src) is Some(_)
   }
-  match image_cache.get(src) {
-    Some(list) => collections::arr_iter(list).any(fn(e) { e.state == 1 })
-    Option::None => false
-  }
+  cached_image_ready(src)
 }
 
 ///|
@@ -1080,13 +1102,18 @@ fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
     return
   }
   let all : Array[(String, ImageEntry)] = []
-  { let iter_3 = collections::ordered_map_iter_lazy(image_cache); while true { match (iter_3.next)() { Some((src, list)) => {
-    for e in list {
-      if e.used < self.frame_no && e.state != 0 {
-        all.push((src, e))
+  if !image_cache.is_empty() {
+    for i in 0..<image_cache.slot_len() {
+      if !image_cache.slot_live(i) { continue }
+      let src = image_cache.slot_key(i)
+      let list = image_cache.slot_val(i)
+      for e in list {
+        if e.used < self.frame_no && e.state != 0 {
+          all.push((src, e))
+        }
       }
     }
-  }, None => break } } }
+  }
   collections::arr_sort_by(all, fn(a, b) { (if a.1.used < b.1.used { -1 } else if a.1.used > b.1.used { 1 } else { 0 }) })
   for item in all {
     if total <= budget {
@@ -1098,7 +1125,15 @@ fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
     image_dropped(e)
     match image_cache.get(src) {
       Some(list) => {
-        collections::arr_retain(list, fn(x) { x.id != e.id })
+        let mut write = 0
+        for read in 0..<list.length() {
+          let x = list[read]
+          if x.id != e.id {
+            if write != read { list[write] = x }
+            write = write + 1
+          }
+        }
+        if write < list.length() { list.truncate(write) }
         if list.length() == 0 {
           image_cache.remove(src)
           image_forget(src)
@@ -1291,8 +1326,8 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
       let mut catch_up_at = cu_at0
       let mut catch_up_shown = cu_shown0
       if last_used_at < 0.0 ||
-        self.clock < last_used_at ||
-        self.clock - last_used_at > dmax(want_delay, 250.0) {
+      self.clock < last_used_at ||
+      self.clock - last_used_at > dmax(want_delay, 250.0) {
         catch_up_at = -1.0
         catch_up_shown = -1
       }
@@ -1540,17 +1575,17 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   }
   let (x, y) = match snap_origin {
     Some((snap_bx, snap_by, snap_s)) if !matte &&
-      snap_s > 0.0 &&
-      self.scale > 0.0 &&
-      u0 == 0.0 &&
-      v0 == 0.0 &&
-      du == 1.0 &&
-      dv == 1.0 &&
-      e.w > 0.0 &&
-      e.h > 0.0 &&
-      e.w <= 256.0 &&
-      e.h <= 256.0 &&
-      is_vector_image(src) => {
+    snap_s > 0.0 &&
+    self.scale > 0.0 &&
+    u0 == 0.0 &&
+    v0 == 0.0 &&
+    du == 1.0 &&
+    dv == 1.0 &&
+    e.w > 0.0 &&
+    e.h > 0.0 &&
+    e.w <= 256.0 &&
+    e.h <= 256.0 &&
+    is_vector_image(src) => {
       let rest_w = w / snap_s
       let rest_h = h / snap_s
       let sc = self.scale
@@ -1655,11 +1690,15 @@ fn ImageSaid::watched(self : ImageSaid) -> Bool {
   if self.size.watched() || self.decodes.watched() || self.bytes.watched() {
     return true
   }
-  { let iter_4 = collections::ordered_map_iter_lazy(self.sizes); while true { match (iter_4.next)() { Some((_, s)) => {
-    if s.watched() {
-      return true
+  if !self.sizes.is_empty() {
+    for i in 0..<self.sizes.slot_len() {
+      if !self.sizes.slot_live(i) { continue }
+      let s = self.sizes.slot_val(i)
+      if s.watched() {
+        return true
+      }
     }
-  }, None => break } } }
+  }
   false
 }
 
@@ -1683,13 +1722,13 @@ fn image_bytes_here(key : String) -> Unit {
 /// How the decode of `src` to the size `want` (a bucket) stands, as its cache has it now.
 fn decode_state_now(src : String, want : Int) -> DecodeState {
   match image_cache.get(src) {
-    Some(list) =>
-    if collections::arr_iter(list).any(fn(e) { image_entry_serves(src, e, want) }) {
-      .DecodeDone
-    } else if arr_any(list, fn(e) { e.state == -1 && e.px >= want }) {
-      .DecodeFailed
-    } else {
-      .DecodeComing
+    Some(list) => {
+      let mut failed = false
+      for e in list {
+        if image_entry_serves(src, e, want) { return .DecodeDone }
+        if e.state == -1 && e.px >= want { failed = true }
+      }
+      if failed { .DecodeFailed } else { .DecodeComing }
     }
     Option::None => .DecodeComing
   }
@@ -1713,9 +1752,12 @@ fn decode_state(src : String, want : Int) -> signals::Signal[DecodeState] {
 /// The states of `src`'s decodes to the sizes followed, told as its cache now has them (one done or failed, as the host
 /// says; or let go to be drawn again).
 fn sizes_told(src : String, said : ImageSaid) -> Unit {
-  { let iter_5 = collections::ordered_map_iter_lazy(said.sizes); while true { match (iter_5.next)() { Some((want, s)) => {
-    s.set(decode_state_now(src, want))
-  }, None => break } } }
+  if !said.sizes.is_empty() {
+    for want in said.sizes.keys() {
+      guard said.sizes.get(want) is Some(s) else { continue }
+      s.set(decode_state_now(src, want))
+    }
+  }
 }
 
 ///|
@@ -1731,14 +1773,22 @@ fn image_forget(src : String) -> Unit {
 ///|
 /// What is said of the pictures no longer kept and followed by nothing (one read of a picture never decoded, say).
 fn images_said_trim() -> Unit {
-  let gone = []
-  { let iter_6 = collections::ordered_map_iter_lazy(images_said); while true { match (iter_6.next)() { Some((src, s)) => {
-    if !s.watched() && !image_cache.contains(src) {
-      gone.push(src)
+  if images_said.is_empty() {
+    return
+  }
+  let mut gone : Option[Array[String]] = Option::None
+  for i in 0..<images_said.slot_len() {
+    if !images_said.slot_live(i) { continue }
+    let src = images_said.slot_key(i)
+    if !images_said.slot_val(i).watched() && !image_cache.contains(src) {
+      match gone {
+        Some(keys) => keys.push(src)
+        Option::None => gone = Some([src])
+      }
     }
-  }, None => break } } }
-  for src in gone {
-    images_said.remove(src)
+  }
+  if gone is Some(keys) {
+    for src in keys { images_said.remove(src) }
   }
 }
 
@@ -1806,7 +1856,15 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
       h_image_free(e.id)
       image_dropped(e)
       if image_cache.get(src) is Some(list) {
-        collections::arr_retain(list, fn(x) { !physical_equal(x, e) })
+        let mut write = 0
+        for read in 0..<list.length() {
+          let x = list[read]
+          if !physical_equal(x, e) {
+            if write != read { list[write] = x }
+            write = write + 1
+          }
+        }
+        if write < list.length() { list.truncate(write) }
       }
     } else {
       e.state = -1
@@ -1817,14 +1875,19 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
   // (a decode of what it showed before, ready now (px 0, only standing in): its size no longer this picture's)
   let current = e.state == 1 && e.px > 0
   // (a decode of what it shows now ready: what stood in for it, of what it showed before, let go of)
-  if current && image_cache.get(src) is Some(list) && collections::arr_iter(list).any(fn(x) { x.px == 0 }) {
-    for x in list {
+  if current && image_cache.get(src) is Some(list) {
+    let mut write = 0
+    for read in 0..<list.length() {
+      let x = list[read]
       if x.px == 0 {
         h_image_free(x.id)
         image_dropped(x)
+      } else {
+        if write != read { list[write] = x }
+        write = write + 1
       }
     }
-    collections::arr_retain(list, fn(x) { x.px != 0 })
+    if write < list.length() { list.truncate(write) }
   }
   // (what was read of it as failed, for want of a decode this one now makes: read back from it as it is asked again,
   // before what follows its decodes is told)
@@ -1868,10 +1931,7 @@ fn image_ready_asking_none(src : String) -> Bool {
   if src.starts_with("mem:") && !image_data.contains(src) {
     return false
   }
-  match image_cache.get(src) {
-    Some(list) => collections::arr_iter(list).any(fn(e) { e.state == 1 })
-    Option::None => false
-  }
+  cached_image_ready(src)
 }
 
 ///|
@@ -1945,7 +2005,12 @@ pub fn image_decoding(src : String) -> Bool {
     return true
   }
   match image_cache.get(src) {
-    Some(list) => collections::arr_iter(list).any(fn(e) { e.state == 0 }) && !collections::arr_iter(list).any(fn(e) { e.state != 0 })
+    Some(list) => {
+      for e in list {
+        if e.state != 0 { return false }
+      }
+      !list.is_empty()
+    }
     Option::None => false
   }
 }
