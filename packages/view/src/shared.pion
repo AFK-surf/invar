@@ -186,6 +186,7 @@ struct StaysEnd {
   clear : Option[(Double, Double)]
   mut route : Option[FlightRoute]
   mut ends : FlightEnds
+  overhang : (Double, Double, Double, Double)
 }
 
 ///|
@@ -274,7 +275,16 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
     guard n.is_live() && n.gen() == gen else { return }
     match n.motion.share {
       Some(was) if was == s => return
-      Some(was) => tree.share_counted(at, was, -1)
+      Some(was) => {
+        // (one that stays on its way back to its place under its old id: that way over, none of the new id's)
+        if n.motion.share_stays && n.motion.lift is Some(l) && l.stays is Some(e) && !e.at_start {
+          match tree.flying_of(at) {
+            Some(f) => tree.flight_over(f)
+            Option::None => ()
+          }
+        }
+        tree.share_counted(at, was, -1)
+      }
       Option::None => ()
     }
     // ("": shared by nothing while it says so, made or let go of as any node is)
@@ -285,6 +295,19 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
     }
     n.motion_mut().share = Some(s)
     tree.share_counted(at, s, 1)
+    // (one that moves taking this id outside what pairs it (its id said anew By, or made outside a change): what stays of
+    // its id on its way back there at once, drawn nowhere while this one lives)
+    if !n.motion.share_stays && (!first.v || !tree.in_change()) {
+      tree.stays_flights_over(s)
+    }
+    // (one that stays taking an id one that moves of lives under: drawn nowhere at once, whatever flight it was on (one
+    // flying in, View::flies_in) over)
+    if n.motion.share_stays && tree.stays_hidden(n) {
+      match tree.flying_of(at) {
+        Some(f) => tree.flight_over(f)
+        Option::None => ()
+      }
+    }
     // (made in a change: one that may pair with one let go of in it, as it is committed whole; one that stays never)
     if first.v && tree.in_change() && !n.motion.share_stays {
       tree.arrivals.push(NodeId::{ at: at, gen: gen })
@@ -440,6 +463,8 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
   for j, i in all {
     guard ends[j] is Some((from, to)) else { continue }
     let n = self.nodes[i.node.at]
+    // (one that stays drawn nowhere as one of its id that moves lives: nothing of it flies in)
+    guard !(n.motion.share_stays && self.stays_hidden(n)) else { continue }
     let (led, leads_it) = led_of(j, i)
     let (a, b, c, d) = self.seen_corners(i.node.at)
     let look : FromLook = FromLook::{
@@ -474,6 +499,9 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
 fn Tree::incoming_ends(self : Tree, all : Array[Incoming]) -> Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]] {
   collections::arr_map(all, fn(i) {
     guard self.alive_id(i.node) && self.attached(i.node.at) else { return Option::None }
+    // (one that stays drawn nowhere as one of its id that moves lives: none, so it neither leads nor carries)
+    let n = self.nodes[i.node.at]
+    guard !(n.motion.share_stays && self.stays_hidden(n)) else { return Option::None }
     let to = self.handle(i.node.at).laid_window_now()
     collections::opt_map((i.from)(to), fn(from) { (from, to) })
   })
@@ -869,10 +897,12 @@ pub fn Tree::lift_cut_corners(self : Tree, id : NodeId) -> Option[(Double, Doubl
         e.ends.from
       }
       let (lx, ly, lw, lh) = self.lift_rect(l)
-      let vx0 = lx + dmax(0.0, x0 - ox) * t
-      let vy0 = ly + dmax(0.0, y0 - oy) * t
-      let vx1 = lx + lw - dmax(0.0, ox + ow - x1) * t
-      let vy1 = ly + lh - dmax(0.0, oy + oh - y1) * t
+      // (what a flight turned back on its way had taken off then (StaysEnd's `overhang`) going over to this one's own)
+      let (o0, o1, o2, o3) = e.overhang
+      let vx0 = lx + dmax(0.0, x0 - ox) * t + o0 * (1.0 - t)
+      let vy0 = ly + dmax(0.0, y0 - oy) * t + o1 * (1.0 - t)
+      let vx1 = lx + lw - dmax(0.0, ox + ow - x1) * t - o2 * (1.0 - t)
+      let vy1 = ly + lh - dmax(0.0, oy + oh - y1) * t - o3 * (1.0 - t)
       let dl = dmax(0.0, q0 - vx0)
       let dt = dmax(0.0, q1 - vy0)
       let dr = dmax(0.0, vx1 - q2)
@@ -1073,8 +1103,19 @@ fn Tree::stays_end(self : Tree, id : String) -> Option[Int] {
   for at in all {
     let n = self.nodes[at]
     guard n.is_live() && n.placed() && self.attached(at) else { continue }
-    let (x, y, _, s) = self.projected(at, drawn=true)
-    let (w, h) = (n.lw * s, n.lh * s)
+    // (on its way back to its place (Tree::to_stays): where it rests, not where that way has it drawn now, as what is
+    // seen of it is where it rests)
+    let (x, y, w, h) = match n.motion.lift {
+      Some(_) => {
+        let (rest, _, _) = self.resting_in_clip(at)
+        let (rx, ry, rs) = rest
+        (rx, ry, n.lw * rs, n.lh * rs)
+      }
+      Option::None => {
+        let (x, y, _, s) = self.projected(at, drawn=true)
+        (x, y, n.lw * s, n.lh * s)
+      }
+    }
     let (bx0, by0, bx1, by1) = self.stays_bounds(at)
     // (and within its layer, the window's part it is drawn in)
     let (lx, ly, lw, lh) = self.placed_window(self.top_node_of(at))
@@ -1206,6 +1247,10 @@ fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
 pub fn Tree::stays_drawn(self : Tree, id : String) -> Option[((Double, Double, Double, Double), (Double, Double, Double, Double))] {
   guard self.stays_end(id) is Some(at) else { return Option::None }
   let n = self.nodes[at]
+  // (on its way back to its place: where that way has it drawn now, as it looks there)
+  if n.motion.lift is Some(l) {
+    return Some((self.lift_rect(l), self.look_from(at, 1.0).corners))
+  }
   let (x, y, _, s) = self.projected(at, drawn=true)
   Some(((x, y, n.lw * s, n.lh * s), self.look_from(at, s).corners))
 }
@@ -1271,6 +1316,7 @@ fn Tree::stays_of(self : Tree, at : Int, at_start : Bool) -> StaysEnd {
     clear: self.stays_clear(at),
     route: Option::None,
     ends: FlightEnds::{ from: (0.0, 0.0, 0.0, 0.0), to: (0.0, 0.0, 0.0, 0.0), from_stays: at_start, clear: Option::None },
+    overhang: (0.0, 0.0, 0.0, 0.0),
   }
 }
 
@@ -1975,6 +2021,17 @@ fn Tree::pairs_now(self : Tree) -> Unit {
       }
     }
   }
+  // (one that moves made in this change, whatever it set out from (one of its id that moves made again in its place, one
+  // stepped to from another id, one there at once): what stays of its id on its way back is there at once, that way
+  // over, drawn nowhere while it lives (Tree::stays_flights_over))
+  for a in made {
+    if self.alive_id(a) && !self.nodes[a.at].motion.share_stays {
+      match self.nodes[a.at].motion.share {
+        Some(id) => self.stays_flights_over(id)
+        Option::None => ()
+      }
+    }
+  }
   // (what each paired copy was let go of with, let go of only now: one of it going back to where its id stays takes its
   // own out of it first, Tree::to_stays)
   for h in held_go {
@@ -2245,11 +2302,111 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
 /// meanwhile, as one of its id that moves lives.
 fn Tree::from_stays(self : Tree, st : Int, to : NodeId) -> Unit {
   let n = self.nodes[st]
-  let (x, y, _, s) = self.projected(st, drawn=true)
   let e = self.stays_of(st, true)
   e.route = self.nodes[to.at].motion.share_route
-  if self.fly_stays(to, (x, y, n.lw * s, n.lh * s), self.look_from(st, s), e) {
+  let (from, look, e) = match n.motion.lift {
+    // (still on its way back to its place (Tree::to_stays), opened again: from where that way has it drawn as the
+    // change came, as big (its own height, not its width's scale of it), as it looks there; what is seen of it as cut
+    // there (that way's cut, opened as far as it was), so its cut and corners go on from there with no jump; one that had
+    // come out from under what covers its column (its route's `in_stays` over) is under it no more, never slid back
+    // under it (no `clear`); that way over, so that it is drawn nowhere while this one lives)
+    Some(l) => {
+      match self.flying_of(st) {
+        Some(f) => self.flight_at(f, self.cause_now())
+        Option::None => ()
+      }
+      let from = self.lift_rect(l)
+      let look = self.look_from(st, 1.0)
+      let e = match l.stays {
+        Some(prev) => {
+          let p = 1.0 - l.k
+          let was_in_stays = match prev.route {
+            Some(r) => (r.in_stays)(prev.ends, p)
+            Option::None => false
+          }
+          let t = dclamp(
+            match prev.route {
+              Some(r) => (r.opened)(prev.ends, p)
+              Option::None => l.from_stays_end()
+            },
+            0.0,
+            1.0,
+          )
+          let (bx0, by0, bx1, by1) = self.lift_bounds(l)
+          let (raw_cut, raw_r) = match prev.route {
+            Some(_) => (prev.held_cut, prev.held_corners)
+            Option::None => (prev.cut, prev.cut_corners)
+          }
+          let (c0, c1, c2, c3) = (dmax(raw_cut.0, bx0), dmax(raw_cut.1, by0), dmin(raw_cut.2, bx1), dmin(raw_cut.3, by1))
+          let cut = (c0 + (bx0 - c0) * t, c1 + (by0 - c1) * t, c2 + (bx1 - c2) * t, c3 + (by1 - c3) * t)
+          // (a corner round only where it was: where the clip's own edges met, not where the window cut them first, as
+          // Tree::lift_cut_corners has it)
+          let edge_is = fn(a : Double, q : Double) { (a - q).abs() < 1.0e-6 }
+          let left = edge_is(c0, raw_cut.0)
+          let top = edge_is(c1, raw_cut.1)
+          let right = edge_is(c2, raw_cut.2)
+          let foot = edge_is(c3, raw_cut.3)
+          let kept = fn(r : Double, a : Bool, b : Bool) { if a && b { r * (1.0 - t) } else { 0.0 } }
+          let corners = (kept(raw_r.0, left, top), kept(raw_r.1, right, top), kept(raw_r.2, right, foot), kept(raw_r.3, left, foot))
+          // (how much of that flight past the window its corners were measured without then, its other end's overhang
+          // as far as it had opened: this one sets out with that, going over to its own)
+          let (ox, oy, ow, oh) = if prev.at_start {
+            let (fx, fy, fw, fh) = self.placed_window(l.follow)
+            let (hx, hy) = self.held_off(l.follow)
+            (fx + hx, fy + hy, fw, fh)
+          } else {
+            prev.ends.from
+          }
+          let (p0, p1, p2, p3) = prev.overhang
+          let overhang = (
+            dmax(0.0, bx0 - ox) * t + p0 * (1.0 - t),
+            dmax(0.0, by0 - oy) * t + p1 * (1.0 - t),
+            dmax(0.0, ox + ow - bx1) * t + p2 * (1.0 - t),
+            dmax(0.0, oy + oh - by1) * t + p3 * (1.0 - t),
+          )
+          StaysEnd::{
+            ..e,
+            cut: cut,
+            held_cut: cut,
+            cut_corners: corners,
+            held_corners: corners,
+            clear: if was_in_stays { e.clear } else { Option::None },
+            overhang: overhang,
+          }
+        }
+        Option::None => e
+      }
+      (from, look, e)
+    }
+    Option::None => {
+      let (x, y, _, s) = self.projected(st, drawn=true)
+      ((x, y, n.lw * s, n.lh * s), self.look_from(st, s), e)
+    }
+  }
+  match n.motion.share {
+    Some(id) => self.stays_flights_over(id)
+    Option::None =>
+    match self.flying_of(st) {
+      Some(f) => self.flight_over(f)
+      Option::None => ()
+    }
+  }
+  if self.fly_stays(to, from, look, e) {
     self.stays_told(to.at, to.at)
+  }
+}
+
+///|
+/// Every one of id `id` that stays (View::shared's `stays`) on its way back to its place (Tree::to_stays) there at once,
+/// that way over: one of its id that moves lives again, so it is drawn nowhere (Tree::stays_hidden), never on that way
+/// over the one that moves.
+fn Tree::stays_flights_over(self : Tree, id : String) -> Unit {
+  guard collections::ordered_map_get_mapkey(self.shared_stays, id) is Some(all) else { return }
+  for at in all.copy() {
+    match self.flying_of(at) {
+      Some(f) => self.flight_over(f)
+      Option::None => ()
+    }
   }
 }
 

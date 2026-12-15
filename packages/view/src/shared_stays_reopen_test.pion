@@ -1,0 +1,812 @@
+import "collections"
+import "dmath"
+import "signals"
+
+// A picture opened over everything from a thumbnail that stays (View::shared's `stays` / `with_stays`), closed, and
+// opened again before its way back to the thumbnail is over: one picture moves, so every frame draws exactly one of
+// them, the reopened one setting out from where the returning one is drawn at that moment, as big as it is drawn then.
+
+struct ReopenFixture {
+  tree : Tree
+  open : signals::Signal[Bool]
+  thumb : signals::Ref[Option[NodeId]]
+  pic : signals::Ref[Option[NodeId]]
+}
+
+fn reopen_linear(ms : Double) -> Flight {
+  Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (ms, fn(t : Double) -> Double { if ms <= 0.0 { 1.0 } else { dclamp(t / ms, 0.0, 1.0) } })
+  } }
+}
+
+/// A page holding a 60×40 thumbnail that stays at (20, 30); over it a layer of the root's that lives on (stacked(1)),
+/// showing the picture opened (240×200 at (80, 40)) while `open` says so.
+fn reopen_fixture(flight : Flight, route? : FlightRoute, pic_at? : (Double, Double, Double, Double), thumb_radius? : Double, clock? : signals::Ref[Double]) -> ReopenFixture {
+  let (px, py, pw, ph) = pic_at.unwrap_or((80.0, 40.0, 240.0, 200.0))
+  let thumb_radius = thumb_radius.unwrap_or(0.0)
+  let open = signals::signal(false)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        thumb.v = Some(t.id())
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).radius(thumb_radius).ground(0x3366CCFFL).shared("photo", flight, stays=true)
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { open.get() }, fn(p : View) {
+        pic.v = Some(p.id())
+        p.over(true).offset((px, py)).width(pw).height(ph).ground(0x3366CCFFL)
+        match route {
+          Some(r) => p.shared("photo", flight, with_stays=true, route=r) |> ignore
+          Option::None => p.shared("photo", flight, with_stays=true) |> ignore
+        }
+      })
+    })
+  }, time?=collections::opt_map(clock, fn(c) { fn() { c.v } }))
+  ReopenFixture::{ tree: tree, open: open, thumb: thumb, pic: pic }
+}
+
+/// How many of the thumbnail and the picture are drawn seen (alpha above nothing) in the last frame.
+fn reopen_seen(f : ReopenFixture) -> Int {
+  let tid = collections::opt_unwrap(f.thumb.v)
+  let pid = f.pic.v
+  let k : signals::Ref[Int] = ref_new(0)
+  f.tree.each_drawn_in_order(fn(_i : Int, _pflags : Int, c : Content, _x : Double, _y : Double, a : Double, _s : Double, _ux : Double, _uy : Double) -> Bool {
+    let mine = c.id == tid || (match pid { Some(p) => c.id == p && f.tree.alive_id(p), None => false })
+    if mine && a > 0.01 {
+      k.v = k.v + 1
+    }
+    false
+  })
+  k.v
+}
+
+/// How many of `ids` (those alive) are drawn seen (alpha above nothing) in the last frame.
+fn seen_of(tree : Tree, ids : Array[NodeId]) -> Int {
+  let k : signals::Ref[Int] = ref_new(0)
+  tree.each_drawn_in_order(fn(_i : Int, _pflags : Int, c : Content, _x : Double, _y : Double, a : Double, _s : Double, _ux : Double, _uy : Double) -> Bool {
+    if a > 0.01 && collections::arr_iter(ids).any(fn(id) { id == c.id && tree.alive_id(id) }) {
+      k.v = k.v + 1
+    }
+    false
+  })
+  k.v
+}
+
+fn reopen_rect_s(r : (Double, Double, Double, Double)) -> String {
+  "(\{r.0}, \{r.1}, \{r.2}, \{r.3})"
+}
+
+fn reopen_rect_close(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double), tol : Double) -> Bool {
+  (a.0 - b.0).abs() <= tol && (a.1 - b.1).abs() <= tol && (a.2 - b.2).abs() <= tol && (a.3 - b.3).abs() <= tol
+}
+
+/// Opened, then closed at 300 (its way back 200 ms long): the frame at `reopen_at` drawn, where the returning thumbnail
+/// is drawn then read, and the picture opened again in that moment.
+fn reopen_after_close(f : ReopenFixture, reopen_at : Double) -> (Double, Double, Double, Double) {
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.tree.frame(400.0, 300.0, now=250.0)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.open.set(false)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  debug_assert(f.tree.flight_ends_at("photo") == Some(500.0), "its way back set out at 300")
+  f.tree.frame(400.0, 300.0, now=reopen_at)
+  debug_assert(reopen_seen(f) == 1, "one picture drawn on its way back")
+  let back = collections::opt_unwrap(f.tree.flight_drawn("photo")).0
+  f.open.set(true)
+  back
+}
+
+fn reopen_frames(f : ReopenFixture, reopen_at : Double, back : (Double, Double, Double, Double), label : String) -> Unit {
+  let tid = collections::opt_unwrap(f.thumb.v)
+  f.tree.frame(400.0, 300.0, now=reopen_at)
+  // (the thumbnail's way back over at once: drawn nowhere, as the picture lives)
+  debug_assert(!f.tree.lifted_at(tid.at), "\{label}: thumbnail still flying back after the picture opened again")
+  debug_assert(reopen_seen(f) == 1, "\{label}: thumbnail and picture both drawn as it opens again")
+  // (setting out from where the thumbnail was drawn, as big, height and all)
+  let out = collections::opt_unwrap(f.tree.flight_drawn("photo")).0
+  debug_assert(reopen_rect_close(out, back, 0.5), "\{label}: opened again from \{reopen_rect_s(out)}, not where it was drawn \{reopen_rect_s(back)}")
+  let mut t = reopen_at
+  let mut last = out
+  while t < reopen_at + 500.0 {
+    t = t + 16.0
+    f.tree.frame(400.0, 300.0, now=t)
+    debug_assert(reopen_seen(f) == 1, "\{label}: \{reopen_seen(f)} pictures drawn at \{t}")
+    debug_assert(!f.tree.lifted_at(tid.at), "\{label}: thumbnail flying at \{t}")
+    match f.tree.flight_drawn("photo") {
+      Some((r, _)) => {
+        debug_assert(reopen_rect_close(r, last, 40.0), "\{label}: jumped from \{reopen_rect_s(last)} to \{reopen_rect_s(r)} at \{t}")
+        last = r
+      }
+      None => ()
+    }
+  }
+  debug_assert(f.tree.flights.is_empty(), "\{label}: flights left once all is over")
+}
+
+test "stays reopened halfway back: one picture, from where it is drawn" {
+  let f = reopen_fixture(reopen_linear(200.0))
+  let back = reopen_after_close(f, 400.0)
+  reopen_frames(f, 400.0, back, "halfway")
+  f.tree.dispose()
+}
+
+test "stays reopened in the tail of its way back: one picture, from where it is drawn" {
+  let f = reopen_fixture(reopen_linear(200.0))
+  let back = reopen_after_close(f, 470.0)
+  reopen_frames(f, 470.0, back, "tail")
+  f.tree.dispose()
+}
+
+test "stays closed and reopened five times in quick turns: one picture each frame, nothing left flying" {
+  let f = reopen_fixture(reopen_linear(200.0))
+  let tid = collections::opt_unwrap(f.thumb.v)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  let mut t = 0.0
+  for i in 0..<5 {
+    f.open.set(true)
+    f.tree.frame(400.0, 300.0, now=t)
+    for _ in 0..<(3 + i) {
+      t = t + 16.0
+      f.tree.frame(400.0, 300.0, now=t)
+      debug_assert(reopen_seen(f) == 1, "cycle \{i} open: \{reopen_seen(f)} drawn at \{t}")
+      debug_assert(!f.tree.lifted_at(tid.at), "cycle \{i} open: thumbnail flying at \{t}")
+    }
+    f.open.set(false)
+    f.tree.frame(400.0, 300.0, now=t)
+    for _ in 0..<(2 + i) {
+      t = t + 16.0
+      f.tree.frame(400.0, 300.0, now=t)
+      debug_assert(reopen_seen(f) == 1, "cycle \{i} closed: \{reopen_seen(f)} drawn at \{t}")
+    }
+    debug_assert(f.tree.flights.length() <= 1, "cycle \{i}: \{f.tree.flights.length()} flights")
+  }
+  t = t + 400.0
+  f.tree.frame(400.0, 300.0, now=t)
+  debug_assert(f.tree.flights.is_empty(), "flights left once all is over")
+  debug_assert(!f.tree.lifted_at(tid.at), "thumbnail at rest")
+  debug_assert(reopen_seen(f) == 1, "thumbnail drawn at rest")
+  f.tree.dispose()
+}
+
+test "stays reopened halfway back with motion reduced: there at once, the way back over" {
+  let dur : signals::Ref[Double] = ref_new(200.0)
+  let flight = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    let ms = dur.v
+    (ms, fn(t : Double) -> Double { if ms <= 0.0 { 1.0 } else { dclamp(t / ms, 0.0, 1.0) } })
+  } }
+  let f = reopen_fixture(flight)
+  let tid = collections::opt_unwrap(f.thumb.v)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.open.set(false)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.tree.frame(400.0, 300.0, now=400.0)
+  debug_assert(f.tree.lifted_at(tid.at), "thumbnail flying back")
+  dur.v = 0.0
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=400.0)
+  debug_assert(!f.tree.lifted_at(tid.at), "thumbnail still flying back")
+  debug_assert(f.tree.flights.is_empty(), "nothing flies with motion reduced")
+  debug_assert(reopen_seen(f) == 1, "\{reopen_seen(f)} drawn with motion reduced")
+  for i in 1..<10 {
+    f.tree.frame(400.0, 300.0, now=400.0 + 16.0 * i.to_double())
+    debug_assert(reopen_seen(f) == 1, "\{reopen_seen(f)} drawn at frame \{i}")
+  }
+  f.tree.dispose()
+}
+
+test "stays reached while flying back outside what holds it: seen, drawn where its way has it" {
+  // (the thumbnail in a box that cuts it, low in the page; the picture well away from that box, so its way back sets
+  // out wholly outside it)
+  let open = signals::signal(false)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let flight = reopen_linear(200.0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(holder : View) {
+        holder.over(true).offset((0.0, 200.0)).width(100.0).height(100.0).clips(true)
+        holder.box(fn(t : View) {
+          thumb.v = Some(t.id())
+          t.over(true).offset((20.0, 20.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared("photo", flight, stays=true)
+        })
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { open.get() }, fn(p : View) {
+        p.over(true).offset((180.0, 20.0)).width(200.0).height(150.0).ground(0x3366CCFFL).shared("photo", flight, with_stays=true)
+      })
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=304.0)
+  let tid = collections::opt_unwrap(thumb.v)
+  debug_assert(tree.lifted_at(tid.at), "thumbnail flying back")
+  debug_assert(tree.stays_seen("photo"), "thumbnail seen where it rests while its way back is outside what holds it")
+  let back = collections::opt_unwrap(tree.flight_drawn("photo")).0
+  let (drawn, _) = collections::opt_unwrap(tree.stays_drawn("photo"))
+  debug_assert(reopen_rect_close(drawn, back, 0.01), "stays_drawn \{reopen_rect_s(drawn)}, its way has it at \{reopen_rect_s(back)}")
+  open.set(true)
+  tree.frame(400.0, 300.0, now=304.0)
+  debug_assert(!tree.lifted_at(tid.at), "thumbnail still flying back")
+  let out = collections::opt_unwrap(tree.flight_drawn("photo")).0
+  debug_assert(reopen_rect_close(out, back, 0.5), "opened again from \{reopen_rect_s(out)}, not \{reopen_rect_s(back)}")
+  tree.dispose()
+}
+
+test "stays: one closed and another opened in one change while that one's thumbnail flies back" {
+  let flight = reopen_linear(200.0)
+  let open_a = signals::signal(false)
+  let open_b = signals::signal(false)
+  let thumb_a : signals::Ref[Option[NodeId]] = ref_new(None)
+  let thumb_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        thumb_a.v = Some(t.id())
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared("a", flight, stays=true)
+      })
+      page.box(fn(t : View) {
+        thumb_b.v = Some(t.id())
+        t.over(true).offset((20.0, 200.0)).width(60.0).height(40.0).ground(0xCC6633FFL).shared("b", flight, stays=true)
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { open_a.get() }, fn(p : View) {
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("a", flight, with_stays=true)
+      })
+      layer.show(fn() { open_b.get() }, fn(p : View) {
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0xCC6633FFL).shared("b", flight, with_stays=true)
+      })
+    })
+  })
+  let tb = collections::opt_unwrap(thumb_b.v)
+  tree.frame(400.0, 300.0, now=0.0)
+  open_b.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  open_b.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=320.0)
+  open_a.set(true)
+  tree.frame(400.0, 300.0, now=320.0)
+  tree.frame(400.0, 300.0, now=340.0)
+  debug_assert(tree.lifted_at(tb.at), "b's thumbnail flying back")
+  // (a stepped to b in one change: neither flies, b's thumbnail drawn nowhere at once)
+  signals::batch(fn() {
+    open_a.set(false)
+    open_b.set(true)
+  })
+  tree.frame(400.0, 300.0, now=340.0)
+  debug_assert(!tree.lifted_at(tb.at), "b's thumbnail still flying back over b opened")
+  for i in 1..<20 {
+    tree.frame(400.0, 300.0, now=340.0 + 16.0 * i.to_double())
+    debug_assert(!tree.lifted_at(tb.at), "b's thumbnail flying at frame \{i}")
+  }
+  tree.dispose()
+}
+
+test "stays: one that moves said anew By to an id whose thumbnail flies back" {
+  let flight = reopen_linear(200.0)
+  let open = signals::signal(false)
+  let sel = signals::signal("b")
+  let thumb_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared("a", flight, stays=true)
+      })
+      page.box(fn(t : View) {
+        thumb_b.v = Some(t.id())
+        t.over(true).offset((20.0, 200.0)).width(60.0).height(40.0).ground(0xCC6633FFL).shared("b", flight, stays=true)
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { open.get() }, fn(p : View) {
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL)
+        .shared(Live::By(fn() { sel.get() }), flight, with_stays=true)
+      })
+    })
+  })
+  let tb = collections::opt_unwrap(thumb_b.v)
+  tree.frame(400.0, 300.0, now=0.0)
+  open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=320.0)
+  debug_assert(tree.lifted_at(tb.at), "b's thumbnail flying back")
+  // (opened on a, then stepped to b while b's thumbnail still flies back)
+  sel.set("a")
+  open.set(true)
+  tree.frame(400.0, 300.0, now=320.0)
+  tree.frame(400.0, 300.0, now=340.0)
+  sel.set("b")
+  tree.frame(400.0, 300.0, now=340.0)
+  debug_assert(!tree.lifted_at(tb.at), "b's thumbnail still flying back as the one open is said b")
+  for i in 1..<20 {
+    tree.frame(400.0, 300.0, now=340.0 + 16.0 * i.to_double())
+    debug_assert(!tree.lifted_at(tb.at), "b's thumbnail flying at frame \{i}")
+  }
+  tree.dispose()
+}
+
+/// A thumbnail in a column (the lower 200 points of the page, cutting what it holds) whose top 44 points a bar covers (so its flights have a `clear`), and a route that slides it
+/// out from under that bar over the first fifth of its way from it, back under it over the last fifth of its way to it;
+/// `seen` told the ends each flight from the thumbnail sets out with.
+fn reopen_route_fixture(seen : signals::Ref[Option[FlightEnds]]) -> ReopenFixture {
+  let open = signals::signal(false)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic : signals::Ref[Option[NodeId]] = ref_new(None)
+  let flight = reopen_linear(200.0)
+  let route = FlightRoute::{
+    far: fn(_e) { 100.0 },
+    place: fn(e, p) {
+      let (a, b) = (e.from, e.to)
+      (a.0 + (b.0 - a.0) * p, a.1 + (b.1 - a.1) * p, a.2 + (b.2 - a.2) * p, a.3 + (b.3 - a.3) * p)
+    },
+    opened: fn(e, p) { if e.from_stays { p } else { 1.0 - p } },
+    in_stays: fn(e, p) {
+      if e.from_stays && p <= 0.0 {
+        seen.v = Some(e)
+      }
+      e.clear is Some(_) && (if e.from_stays { p < 0.2 } else { p > 0.8 })
+    },
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(gap : View) { gap.width(400.0).height(100.0) |> ignore })
+      page.box(fn(col : View) {
+        col.width(400.0).height(200.0)
+        col.scrolls(Scroll::new(), fn(list : View) {
+          list.width(400.0).height(600.0)
+          list.box(fn(t : View) {
+            thumb.v = Some(t.id())
+            t.over(true).offset((20.0, 60.0)).width(60.0).height(40.0).radius(8.0).ground(0x3366CCFFL).shared("photo", flight, stays=true)
+          })
+        }, top_covered=fn() { 44.0 })
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { open.get() }, fn(p : View) {
+        pic.v = Some(p.id())
+        p.over(true).offset((80.0, 0.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("photo", flight, with_stays=true, route=route)
+      })
+    })
+  })
+  ReopenFixture::{ tree: tree, open: open, thumb: thumb, pic: pic }
+}
+
+fn reopen_route_case(reopen_at : Double, in_stays : Bool, label : String) -> Unit {
+  let seen : signals::Ref[Option[FlightEnds]] = ref_new(None)
+  let f = reopen_route_fixture(seen)
+  let tid = collections::opt_unwrap(f.thumb.v)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  debug_assert(seen.v is Some(e) && e.clear is Some(_), "\{label}: opened from under the bar")
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.open.set(false)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.tree.frame(400.0, 300.0, now=reopen_at)
+  debug_assert(f.tree.lifted_at(tid.at), "\{label}: thumbnail flying back")
+  let back = collections::opt_unwrap(f.tree.flight_drawn("photo")).0
+  let cut = collections::opt_unwrap(f.tree.lift_cut(tid))
+  let corners = collections::opt_unwrap(f.tree.lift_cut_corners(tid))
+  seen.v = None
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=reopen_at)
+  let pid = collections::opt_unwrap(f.pic.v)
+  debug_assert(!f.tree.lifted_at(tid.at), "\{label}: thumbnail still flying back")
+  debug_assert(reopen_seen(f) == 1, "\{label}: \{reopen_seen(f)} drawn as it opens again")
+  let out = collections::opt_unwrap(f.tree.flight_drawn("photo")).0
+  debug_assert(reopen_rect_close(out, back, 0.5), "\{label}: opened again from \{reopen_rect_s(out)}, not \{reopen_rect_s(back)}")
+  // (out from under the bar already: never slid back under it; still under it: slides out as it would)
+  let ends = collections::opt_unwrap(seen.v)
+  debug_assert((ends.clear is Some(_)) == in_stays, "\{label}: clear said \{ends.clear is Some(_)}, under the bar \{in_stays}")
+  // (what is seen of it, and its corners, go on from where they were)
+  let cut2 = collections::opt_unwrap(f.tree.lift_cut(pid))
+  let corners2 = collections::opt_unwrap(f.tree.lift_cut_corners(pid))
+  debug_assert(reopen_rect_close(cut2, cut, 0.5), "\{label}: cut jumped from \{reopen_rect_s(cut)} to \{reopen_rect_s(cut2)}")
+  debug_assert(reopen_rect_close(corners2, corners, 0.5), "\{label}: corners jumped from \{reopen_rect_s(corners)} to \{reopen_rect_s(corners2)}")
+  let mut t = reopen_at
+  let mut last = cut2
+  while t < reopen_at + 300.0 {
+    t = t + 16.0
+    f.tree.frame(400.0, 300.0, now=t)
+    debug_assert(reopen_seen(f) == 1, "\{label}: \{reopen_seen(f)} drawn at \{t}")
+    match f.tree.lift_cut(pid) {
+      Some(c) => {
+        debug_assert(reopen_rect_close(c, last, 60.0), "\{label}: cut jumped from \{reopen_rect_s(last)} to \{reopen_rect_s(c)} at \{t}")
+        last = c
+      }
+      None => ()
+    }
+  }
+  debug_assert(f.tree.flights.is_empty(), "\{label}: flights left")
+  f.tree.dispose()
+}
+
+test "stays with a route reopened halfway back, out from under the bar: stays out, its cut goes on" {
+  reopen_route_case(400.0, false, "out")
+}
+
+test "stays with a route reopened at the end of its way back, under the bar: slides out again" {
+  reopen_route_case(480.0, true, "under")
+}
+
+test "stays reopened between frames: from where its way back is at that moment" {
+  let clock : signals::Ref[Double] = ref_new(0.0)
+  let f = reopen_fixture(reopen_linear(200.0), clock=clock)
+  let tid = collections::opt_unwrap(f.thumb.v)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  clock.v = 300.0
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.open.set(false)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  clock.v = 380.0
+  f.tree.frame(400.0, 300.0, now=380.0)
+  debug_assert(f.tree.lifted_at(tid.at), "thumbnail flying back")
+  // (no frame drawn at 410: the change comes then, as the host's clock says, its way back read as of then, 110 of its
+  // 200 ms along)
+  clock.v = 410.0
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=410.0)
+  debug_assert(!f.tree.lifted_at(tid.at), "thumbnail still flying back")
+  debug_assert(reopen_seen(f) == 1, "\{reopen_seen(f)} drawn as it opens again")
+  let k = 1.0 - 110.0 / 200.0
+  let want = (20.0 + 60.0 * k, 30.0 + 10.0 * k, 60.0 + 180.0 * k, 40.0 + 160.0 * k)
+  let out = collections::opt_unwrap(f.tree.flight_drawn("photo")).0
+  debug_assert(reopen_rect_close(out, want, 0.5), "opened again from \{reopen_rect_s(out)}, not \{reopen_rect_s(want)}")
+  f.tree.dispose()
+}
+
+test "stays reopened in a spring's long tail: one picture, from where it is drawn" {
+  // (a spring seen at rest by about 200 ms that runs 400: reopened at 260 of it)
+  let spring = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (400.0, fn(t : Double) -> Double {
+      let x = t / 40.0
+      if t >= 400.0 { 1.0 } else { 1.0 - (1.0 + x) * dmath::exp(-x) }
+    })
+  } }
+  let f = reopen_fixture(spring)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.tree.frame(400.0, 300.0, now=450.0)
+  f.tree.frame(400.0, 300.0, now=500.0)
+  f.open.set(false)
+  f.tree.frame(400.0, 300.0, now=500.0)
+  f.tree.frame(400.0, 300.0, now=760.0)
+  debug_assert(reopen_seen(f) == 1, "one picture drawn on its way back")
+  let back = collections::opt_unwrap(f.tree.flight_drawn("photo")).0
+  debug_assert(reopen_rect_close(back, (20.0, 30.0, 60.0, 40.0), 8.0), "about at rest at 260 ms: \{reopen_rect_s(back)}")
+  f.open.set(true)
+  reopen_frames(f, 760.0, back, "spring tail")
+  f.tree.dispose()
+}
+
+test "stays reopened halfway back from a picture past the window: its corners go on" {
+  let f = reopen_fixture(reopen_linear(200.0), pic_at=(-40.0, 40.0, 480.0, 200.0), thumb_radius=8.0)
+  let tid = collections::opt_unwrap(f.thumb.v)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=0.0)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.open.set(false)
+  f.tree.frame(400.0, 300.0, now=300.0)
+  f.tree.frame(400.0, 300.0, now=400.0)
+  let corners = collections::opt_unwrap(f.tree.lift_cut_corners(tid))
+  let cut = collections::opt_unwrap(f.tree.lift_cut(tid))
+  f.open.set(true)
+  f.tree.frame(400.0, 300.0, now=400.0)
+  let pid = collections::opt_unwrap(f.pic.v)
+  debug_assert(!f.tree.lifted_at(tid.at), "thumbnail still flying back")
+  let corners2 = collections::opt_unwrap(f.tree.lift_cut_corners(pid))
+  let cut2 = collections::opt_unwrap(f.tree.lift_cut(pid))
+  debug_assert(reopen_rect_close(cut2, cut, 0.5), "cut jumped from \{reopen_rect_s(cut)} to \{reopen_rect_s(cut2)}")
+  debug_assert(reopen_rect_close(corners2, corners, 0.05), "corners jumped from \{reopen_rect_s(corners)} to \{reopen_rect_s(corners2)}")
+  let mut last = corners2
+  for i in 1..<14 {
+    f.tree.frame(400.0, 300.0, now=400.0 + 16.0 * i.to_double())
+    match f.tree.lift_cut_corners(pid) {
+      Some(c) => {
+        debug_assert(reopen_rect_close(c, last, 2.0), "corners jumped from \{reopen_rect_s(last)} to \{reopen_rect_s(c)} at frame \{i}")
+        last = c
+      }
+      None => ()
+    }
+  }
+  f.tree.dispose()
+}
+
+test "stays reopened halfway back into a rounded clip its layer cuts: no round corner where the layer cut it" {
+  let open = signals::signal(false)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic : signals::Ref[Option[NodeId]] = ref_new(None)
+  let flight = reopen_linear(200.0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      // (a rounded box that cuts what it holds, its right 40 points past its layer's edge, in a window wider than both
+      // layers; the thumbnail in it hanging 40 points over its top)
+      page.box(fn(holder : View) {
+        holder.over(true).offset((300.0, 180.0)).width(140.0).height(100.0).radius(12.0).clips(true)
+        holder.box(fn(t : View) {
+          thumb.v = Some(t.id())
+          t.over(true).offset((0.0, -40.0)).width(140.0).height(100.0).ground(0x3366CCFFL).shared("photo", flight, stays=true)
+        })
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { open.get() }, fn(p : View) {
+        pic.v = Some(p.id())
+        p.over(true).offset((300.0, 0.0)).width(200.0).height(160.0).ground(0x3366CCFFL).shared("photo", flight, with_stays=true)
+      })
+    })
+  })
+  let tid = collections::opt_unwrap(thumb.v)
+  tree.frame(500.0, 300.0, now=0.0)
+  open.set(true)
+  tree.frame(500.0, 300.0, now=0.0)
+  tree.frame(500.0, 300.0, now=300.0)
+  open.set(false)
+  tree.frame(500.0, 300.0, now=300.0)
+  tree.frame(500.0, 300.0, now=400.0)
+  let corners = collections::opt_unwrap(tree.lift_cut_corners(tid))
+  open.set(true)
+  tree.frame(500.0, 300.0, now=400.0)
+  let pid = collections::opt_unwrap(pic.v)
+  let corners2 = collections::opt_unwrap(tree.lift_cut_corners(pid))
+  debug_assert(reopen_rect_close(corners2, corners, 0.05), "corners jumped from \{reopen_rect_s(corners)} to \{reopen_rect_s(corners2)}")
+  tree.dispose()
+}
+
+/// A thumbnail whose id is said By `tsel`, flying back under "b"; the picture of "a" opened meanwhile.
+fn stays_by_case(to : String) -> Unit {
+  let flight = reopen_linear(200.0)
+  let tsel = signals::signal("b")
+  let open_a = signals::signal(false)
+  let open_b = signals::signal(false)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic_a : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        thumb.v = Some(t.id())
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL).shared(Live::By(fn() { tsel.get() }), flight, stays=true)
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { open_a.get() }, fn(p : View) {
+        pic_a.v = Some(p.id())
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("a", flight, with_stays=true)
+      })
+      layer.show(fn() { open_b.get() }, fn(p : View) {
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("b", flight, with_stays=true)
+      })
+    })
+  })
+  let tid = collections::opt_unwrap(thumb.v)
+  tree.frame(400.0, 300.0, now=0.0)
+  open_b.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  open_b.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=320.0)
+  if to == "a" {
+    open_a.set(true)
+    tree.frame(400.0, 300.0, now=320.0)
+  }
+  debug_assert(tree.lifted_at(tid.at), "\{to}: thumbnail flying back under b")
+  tsel.set(to)
+  tree.frame(400.0, 300.0, now=330.0)
+  debug_assert(!tree.lifted_at(tid.at), "\{to}: thumbnail still flying back under its old id")
+  for i in 1..<16 {
+    tree.frame(400.0, 300.0, now=330.0 + 16.0 * i.to_double())
+    debug_assert(!tree.lifted_at(tid.at), "\{to}: thumbnail flying at frame \{i}")
+    let ids = match pic_a.v { Some(p) => [tid, p], None => [tid] }
+    debug_assert(seen_of(tree, ids) == 1, "\{to}: \{seen_of(tree, ids)} drawn at frame \{i}")
+  }
+  if to == "" {
+    debug_assert(tree.flights.is_empty(), "flights left")
+  }
+  tree.dispose()
+}
+
+test "stays: one that stays said anew By, from the id it flies back under to one open" {
+  stays_by_case("a")
+}
+
+test "stays: one that stays said anew By to none while it flies back" {
+  stays_by_case("")
+}
+
+/// The thumbnail (flying in from the page's foot, View::flies_in) and the picture of its id made in one change, the
+/// thumbnail built first or last.
+fn stays_flies_in_case(thumb_first : Bool) -> Unit {
+  let flight = reopen_linear(200.0)
+  let shown = signals::signal(false)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic : signals::Ref[Option[NodeId]] = ref_new(None)
+  let make_thumb = fn(root : View) {
+    root.show(fn() { shown.get() }, fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.box(fn(t : View) {
+        thumb.v = Some(t.id())
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL)
+        .shared("photo", flight, stays=true)
+        .flies_in(flight, fn(to) { Some((to.0, 300.0, to.2, to.3)) })
+        |> ignore
+      })
+    })
+  }
+  let make_pic = fn(root : View) {
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.show(fn() { shown.get() }, fn(p : View) {
+        pic.v = Some(p.id())
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("photo", flight, with_stays=true)
+      })
+    })
+  }
+  let tree = Tree::new(fn(root : View) {
+    if thumb_first {
+      make_thumb(root)
+      make_pic(root)
+    } else {
+      make_pic(root)
+      make_thumb(root)
+    }
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  shown.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  let tid = collections::opt_unwrap(thumb.v)
+  let pid = collections::opt_unwrap(pic.v)
+  for i in 0..<14 {
+    tree.frame(400.0, 300.0, now=16.0 * i.to_double())
+    debug_assert(!tree.lifted_at(tid.at), "thumb first \{thumb_first}: hidden thumbnail flying in at frame \{i}")
+    debug_assert(seen_of(tree, [tid, pid]) == 1, "thumb first \{thumb_first}: \{seen_of(tree, [tid, pid])} drawn at frame \{i}")
+  }
+  tree.dispose()
+}
+
+test "stays: a hidden thumbnail made with flies_in in the change its picture is made never flies in" {
+  stays_flies_in_case(true)
+  stays_flies_in_case(false)
+}
+
+/// A picture of "a" open throughout; a thumbnail whose id is said By `tsel` (from `start`) made flying in from below
+/// (View::flies_in, 200 ms), said `to` 40 ms along: drawn nowhere at once where `to` is open, flying on where it is not.
+fn stays_flying_in_by_case(start : String, to : String) -> Unit {
+  let flight = reopen_linear(200.0)
+  let tsel = signals::signal(start)
+  let shown = signals::signal(false)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.show(fn() { shown.get() }, fn(t : View) {
+        thumb.v = Some(t.id())
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL)
+        .shared(Live::By(fn() { tsel.get() }), flight, stays=true)
+        .flies_in(flight, fn(to) { Some((to.0, 260.0, to.2, to.3)) })
+        |> ignore
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.box(fn(p : View) {
+        pic.v = Some(p.id())
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("a", flight, with_stays=true)
+      })
+    })
+  })
+  let label = "\{start} -> \{to}"
+  tree.frame(400.0, 300.0, now=0.0)
+  shown.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=40.0)
+  let tid = collections::opt_unwrap(thumb.v)
+  let pid = collections::opt_unwrap(pic.v)
+  debug_assert(tree.lifted_at(tid.at), "\{label}: thumbnail flying in")
+  tsel.set(to)
+  tree.frame(400.0, 300.0, now=40.0)
+  if to == "a" {
+    for i in 0..<14 {
+      tree.frame(400.0, 300.0, now=40.0 + 16.0 * i.to_double())
+      debug_assert(!tree.lifted_at(tid.at), "\{label}: thumbnail flying in over the picture at frame \{i}")
+      debug_assert(seen_of(tree, [tid, pid]) == 1, "\{label}: \{seen_of(tree, [tid, pid])} drawn at frame \{i}")
+    }
+  } else {
+    debug_assert(tree.lifted_at(tid.at), "\{label}: thumbnail's flight in stopped though nothing of its id is open")
+    tree.frame(400.0, 300.0, now=120.0)
+    debug_assert(tree.lifted_at(tid.at), "\{label}: thumbnail still flying in at 120")
+    tree.frame(400.0, 300.0, now=260.0)
+    debug_assert(!tree.lifted_at(tid.at), "\{label}: thumbnail landed")
+  }
+  tree.dispose()
+}
+
+test "stays: one flying in said anew By to an id open: drawn nowhere at once" {
+  stays_flying_in_by_case("b", "a")
+  stays_flying_in_by_case("", "a")
+}
+
+test "stays: one flying in said anew By to an id none opens: flies on" {
+  stays_flying_in_by_case("b", "c")
+}
+
+test "stays: a hidden thumbnail said to lead those flying in leads none of them" {
+  // (a Flight as long as twice how far it goes; the hidden thumbnail far, the one seen near)
+  let flight = Flight::{ way: fn(far : Double) -> (Double, (Double) -> Double) {
+    let ms = far * 2.0
+    (ms, fn(t : Double) -> Double { dclamp(t / ms, 0.0, 1.0) })
+  } }
+  let shown = signals::signal(false)
+  let seen : signals::Ref[Option[NodeId]] = ref_new(None)
+  let thumb : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(page : View) {
+      page.width(400.0).height(300.0)
+      page.show(fn() { shown.get() }, fn(t : View) {
+        thumb.v = Some(t.id())
+        t.over(true).offset((20.0, 30.0)).width(60.0).height(40.0).ground(0x3366CCFFL)
+        .shared("a", flight, stays=true)
+        .flies_in(flight, fn(to) { Some((to.0, to.1 + 200.0, to.2, to.3)) }, lead=true)
+        |> ignore
+      })
+      page.show(fn() { shown.get() }, fn(b : View) {
+        seen.v = Some(b.id())
+        b.over(true).offset((200.0, 30.0)).width(60.0).height(40.0).ground(0xCC6633FFL)
+        .flies_in(flight, fn(to) { Some((to.0, to.1 + 50.0, to.2, to.3)) })
+        |> ignore
+      })
+    })
+    root.box(fn(layer : View) {
+      layer.over(true).stacked(1).width(400.0).height(300.0)
+      layer.box(fn(p : View) {
+        p.over(true).offset((80.0, 40.0)).width(240.0).height(200.0).ground(0x3366CCFFL).shared("a", flight, with_stays=true)
+      })
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  shown.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  let tid = collections::opt_unwrap(thumb.v)
+  let sid = collections::opt_unwrap(seen.v)
+  debug_assert(!tree.lifted_at(tid.at), "hidden thumbnail flying in")
+  let ends = collections::opt_unwrap(tree.handle(sid.at).flight_ends_now())
+  debug_assert((ends - 100.0).abs() < 0.5, "the one seen flies as long as its own way (100 ms), not the hidden lead's: ends at \{ends}")
+  tree.dispose()
+}
