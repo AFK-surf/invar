@@ -528,7 +528,7 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/build_cas.ready" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/build_cas.ready" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_film.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
           # runs in this shell, never in a $(...) child, whose counts start at zero.
@@ -567,33 +567,63 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; cpu_s; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
-            # linux-x86_64 runs all ~58 workspace packages (`invar test --json` + `--only-ws-test-json`).
-            # On 3-core macos-arm64, run Stage 1 (`lg` and `host`, two workers) first: `lg` warms the shared CAS
-            # (`flex`/`view`/`ui`/`hostapi`/`lg`) and `host`, which `lg` does not depend on, compiles host's Apple
-            # C/ObjC stubs once. Then release `native_cas.ready` for downstream Apple/Metal gates and run the remaining
-            # macOS-linked + core packages reusing Stage 1 CAS.
+            CHILD=""; FILM_PID=""
+            stop_tests() {
+              trap - TERM INT
+              for pid in "$CHILD" "$FILM_PID"; do
+                if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+              done
+              wait || true
+              exit 143
+            }
+            trap stop_tests TERM INT
+            # Release the shared ui and host objects before either Stage 2 run starts.
             STAGE1_OUT="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            [ -n "$STAGE1_OUT" ] || { echo "empty macOS Stage 1 package list" >&2; exit 1; }
+            STAGE1_EXCLUDES="$(python3 scripts/ci-macos-pkgs.py --exclude-for-stage1)"
             STAGE1_ARGS=()
             while IFS= read -r pkg; do
-              [ -n "$pkg" ] && STAGE1_ARGS+=(--pkg "$pkg")
-            done <<< "$STAGE1_OUT"
-            [ "${#STAGE1_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 1 package list" >&2; exit 1; }
+              [ -n "$pkg" ] && STAGE1_ARGS+=(--exclude "$pkg")
+            done <<< "$STAGE1_EXCLUDES"
+            [ "${#STAGE1_ARGS[@]}" -gt 0 ] || { echo "empty macOS STAGE1 exclusion list" >&2; exit 1; }
             STAGE1_T0=$SECONDS
-            python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+            python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
+            CHILD=$!
+            wait "$CHILD"
+            CHILD=""
             echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
             touch "$CI_JSON_DIR/native_cas.ready"
             progress "done ws-test-stage1 (${STAGE1_OUT//$'\n'/ }, $(( SECONDS - STAGE1_T0 ))s); released native_cas.ready"
             REST_OUT="$(python3 scripts/ci-macos-pkgs.py --rest)"
+            [ -n "$REST_OUT" ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
+            REST_EXCLUDES="$(python3 scripts/ci-macos-pkgs.py --exclude-for-rest)"
             REST_ARGS=()
             while IFS= read -r pkg; do
-              [ -n "$pkg" ] && REST_ARGS+=(--pkg "$pkg")
-            done <<< "$REST_OUT"
-            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
-            STAGE2_T0=$SECONDS
-            # --jobs 2: two test-mode compiles next to the non-test builds below (jsx-build, then cli-macos-native's
-            # step 11 and embed-host at one compile job each), so the 3-core / 7 GB runner is never oversubscribed.
-            python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
-            echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+              [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg")
+            done <<< "$REST_EXCLUDES"
+            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS REST exclusion list" >&2; exit 1; }
+            # Workspace test binaries execute serially. Run film alongside the remaining
+            # workspace tests, with one compile worker each. Time each child independently.
+            timed_test() {
+              local name=$1 start=$SECONDS rc=0 child
+              shift
+              "$@" &
+              child=$!
+              trap 'kill "$child" 2>/dev/null || true; wait "$child" || true; exit 143' TERM INT
+              wait "$child" || rc=$?
+              echo "ws-test-$name $(( SECONDS - start ))s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
+              return "$rc"
+            }
+            timed_test film python3 scripts/invar test --jobs 1 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
+            FILM_PID=$!
+            timed_test rest python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err" &
+            CHILD=$!
+            RC=0
+            wait "$CHILD" || RC=$?
+            CHILD=""
+            wait "$FILM_PID" || RC=$?
+            FILM_PID=""
+            exit "$RC"
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
@@ -687,24 +717,19 @@ jobs:
           WS_TEST_OK=1
           wait "$PID_WS_TEST" || { echo "::error::macOS targeted unit tests failed"; FAIL=1; WS_TEST_OK=0; }
           if [ "$WS_TEST_OK" -eq 1 ]; then
-            python3 scripts/ci-macos-pkgs.py --verify-json "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
+            python3 scripts/ci-macos-pkgs.py --verify-json "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_film.json" "$CI_JSON_DIR/ws_test_rest.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
               || { echo "::error::macOS targeted test JSON validation failed"; FAIL=1; }
           fi
           # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
-          echo "=== macOS targeted unit tests (Stage 1) ==="
-          if [ -s "$CI_JSON_DIR/ws_test_stage1.json" ]; then
-            cat "$CI_JSON_DIR/ws_test_stage1.json"
-          fi
-          if [ -s "${{ runner.temp }}/ci-logs/ws-test-stage1.err" ]; then
-            cat "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
-          fi
-          echo "=== macOS targeted unit tests (Stage 2: macOS-linked + core) ==="
-          if [ -s "$CI_JSON_DIR/ws_test_rest.json" ]; then
-            cat "$CI_JSON_DIR/ws_test_rest.json"
-          fi
-          if [ -s "${{ runner.temp }}/ci-logs/ws-test-rest.err" ]; then
-            cat "${{ runner.temp }}/ci-logs/ws-test-rest.err"
-          fi
+          for st in stage1 film rest; do
+            echo "=== macOS targeted unit tests ($st) ==="
+            if [ -s "$CI_JSON_DIR/ws_test_$st.json" ]; then
+              cat "$CI_JSON_DIR/ws_test_$st.json"
+            fi
+            if [ -s "${{ runner.temp }}/ci-logs/ws-test-$st.err" ]; then
+              cat "${{ runner.temp }}/ci-logs/ws-test-$st.err"
+            fi
+          done
           if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
             cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
           fi
@@ -1034,28 +1059,46 @@ jobs:
           # macos-arm64's own targeted commands, so what they leave in the CAS is what that job looks up.
           (
             set -euo pipefail
-            CHILD=""
-            trap '[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null || true; exit 143' TERM INT
+            CHILD=""; FILM_PID=""
+            stop_tests() {
+              trap - TERM INT
+              for pid in "$CHILD" "$FILM_PID"; do
+                if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+              done
+              wait || true
+              exit 143
+            }
+            trap stop_tests TERM INT
             STAGE1_OUT="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            [ -n "$STAGE1_OUT" ] || { echo "empty macOS Stage 1 package list" >&2; exit 1; }
+            STAGE1_EXCLUDES="$(python3 scripts/ci-macos-pkgs.py --exclude-for-stage1)"
             STAGE1_ARGS=()
             while IFS= read -r pkg; do
-              [ -n "$pkg" ] && STAGE1_ARGS+=(--pkg "$pkg")
-            done <<< "$STAGE1_OUT"
-            [ "${#STAGE1_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 1 package list" >&2; exit 1; }
+              [ -n "$pkg" ] && STAGE1_ARGS+=(--exclude "$pkg")
+            done <<< "$STAGE1_EXCLUDES"
+            [ "${#STAGE1_ARGS[@]}" -gt 0 ] || { echo "empty macOS STAGE1 exclusion list" >&2; exit 1; }
             python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json > "$RUNNER_TEMP/seed_stage1.json" 2> "$RUNNER_TEMP/seed.err" &
             CHILD=$!
             wait "$CHILD"
             CHILD=""
             REST_OUT="$(python3 scripts/ci-macos-pkgs.py --rest)"
+            [ -n "$REST_OUT" ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
+            REST_EXCLUDES="$(python3 scripts/ci-macos-pkgs.py --exclude-for-rest)"
             REST_ARGS=()
             while IFS= read -r pkg; do
-              [ -n "$pkg" ] && REST_ARGS+=(--pkg "$pkg")
-            done <<< "$REST_OUT"
-            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
-            python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$RUNNER_TEMP/seed_rest.json" 2>> "$RUNNER_TEMP/seed.err" &
+              [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg")
+            done <<< "$REST_EXCLUDES"
+            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS REST exclusion list" >&2; exit 1; }
+            python3 scripts/invar test --jobs 1 --pkg film --json > "$RUNNER_TEMP/seed_film.json" 2>> "$RUNNER_TEMP/seed.err" &
+            FILM_PID=$!
+            python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$RUNNER_TEMP/seed_rest.json" 2>> "$RUNNER_TEMP/seed.err" &
             CHILD=$!
-            wait "$CHILD"
+            RC=0
+            wait "$CHILD" || RC=$?
             CHILD=""
+            wait "$FILM_PID" || RC=$?
+            FILM_PID=""
+            exit "$RC"
           ) &
           PID=$!
           echo "$PID" > "$RUNNER_TEMP/ci-bg.pids"

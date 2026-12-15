@@ -17,16 +17,19 @@ This script computes the exact macOS-targeted testable package set dynamically:
          (`.m`/`.mm` sources, `frameworks`, or `objc` flags inside those link sections), OR
        - belongs to `CORE_PKGS` (`flex`, `view`, `ui`, `player`, `lg`, `halt`).
   3. Split into two stages:
-       - Stage 1 (`--stage1`): run the large `ui` suite and warm its shared dependencies.
-         Build and test `host` here so its native stubs are cached before `native_cas.ready`.
-       - Stage 2 (`--rest`): schedule the longest remaining suites first using measured CI
-         runtimes, then submit the smaller packages in alphabetical order.
+       - Stage 1 (`--stage1`): warm `ui` and the native `host` stubs before releasing
+         `native_cas.ready`.
+       - Stage 2: run `film` separately alongside the remaining suites (`--rest`).
+  4. For each workspace invocation, exclude every testable package outside its slice.
+     The separate `--pkg film` invocation can overlap the workspace's serial test execution.
 
 Usage:
   python3 scripts/ci-macos-pkgs.py [--all]                 # print all selected packages (Stage 1 first)
   python3 scripts/ci-macos-pkgs.py --stage1                # print Stage 1 warm-core packages (`ui`, `host`)
-  python3 scripts/ci-macos-pkgs.py --rest                  # print Stage 2 packages (one per line)
-  python3 scripts/ci-macos-pkgs.py --verify-json a.json b.json
+  python3 scripts/ci-macos-pkgs.py --rest                  # print Stage 2 packages except film (one per line)
+  python3 scripts/ci-macos-pkgs.py --exclude-for-stage1    # testable packages outside Stage 1
+  python3 scripts/ci-macos-pkgs.py --exclude-for-rest      # testable packages outside the Stage 2 workspace run
+  python3 scripts/ci-macos-pkgs.py --verify-json stage1.json film.json rest.json
   python3 scripts/ci-macos-pkgs.py --self-test
 """
 
@@ -38,6 +41,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -45,7 +49,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 STAGE1_PKGS = ("ui", "host")
-STAGE2_PRIORITY = ("film", "lg", "view", "examples/atlas_pages_check", "lg_shots", "player")
+STAGE2_PARALLEL_PKGS = ("film",)
+STAGE2_PRIORITY = ("lg", "view", "examples/atlas_pages_check", "lg_shots", "player")
 CORE_PKGS = ("flex", "view", "ui", "player", "lg", "halt")
 
 # Matches all Apple-relevant and target-agnostic link sections supported by pionc manifest parser:
@@ -243,14 +248,17 @@ def select_from_graph(
     return list(stage1_pkgs), rest
 
 
-def select_macos_pkgs(root: Path = ROOT) -> tuple[list[str], list[str]]:
-    """Return `(stage1_pkgs, rest_pkgs)` for macos-arm64 targeted tests."""
+def select_macos_pkgs(root: Path = ROOT) -> tuple[list[str], list[str], list[str]]:
+    """Return `(stage1, parallel, rest)` for macos-arm64 targeted tests."""
     invar = _load_invar_module(root)
     all_check_pkgs, _ = invar.discover_workspace_pkgs("check")
     testable = discover_macos_testable_workspace_pkgs(root)
     all_specs = sorted(set(all_check_pkgs) | set(testable))
     all_pkg_dirs = {spec: Path(invar.resolve_pkg_dir(spec)) for spec in all_specs}
-    return select_from_graph(all_pkg_dirs, testable, core_pkgs=CORE_PKGS, stage1_pkgs=STAGE1_PKGS)
+    stage1, remaining = select_from_graph(all_pkg_dirs, testable)
+    if not set(STAGE2_PARALLEL_PKGS) <= set(remaining):
+        raise RuntimeError("parallel packages must be selected for macOS Stage 2")
+    return stage1, list(STAGE2_PARALLEL_PKGS), [p for p in remaining if p not in STAGE2_PARALLEL_PKGS]
 
 
 def _strict_int(value) -> int | None:
@@ -396,17 +404,30 @@ def self_test(root: Path = ROOT) -> list[str]:
             problems.append(f"synthetic transitive graph: got {sorted(got_set)}, want {sorted(want_set)}")
 
     # 3. Live workspace selection checks.
-    stage1, rest = select_macos_pkgs(root)
-    all_pkgs = [*stage1, *rest]
-    if stage1 != ["ui", "host"]:
-        problems.append(f"expected ui and host in stage1, got {stage1!r}")
-    if rest[:3] != ["film", "lg", "view"] or rest[:len(STAGE2_PRIORITY)] != list(STAGE2_PRIORITY):
+    stage1, parallel, rest = select_macos_pkgs(root)
+    all_pkgs = [*stage1, *parallel, *rest]
+    testable = set(discover_macos_testable_workspace_pkgs(root))
+
+    def output(flag: str) -> list[str]:
+        return subprocess.check_output(
+            [sys.executable, str(root / "scripts" / "ci-macos-pkgs.py"), flag], text=True
+        ).splitlines()
+
+    if not all((stage1, parallel, rest)) or set(all_pkgs) != set(output("--all")):
+        problems.append("three nonempty slices must cover the selected macOS packages")
+    if not set(all_pkgs) <= testable or len(set(all_pkgs)) != len(all_pkgs):
+        problems.append("stages must partition the selected macOS packages")
+    for flag, stage in (("--exclude-for-stage1", stage1), ("--exclude-for-rest", rest)):
+        excluded = output(flag)
+        if excluded != sorted(testable - set(stage)) or testable - set(excluded) != set(stage):
+            problems.append(f"{flag} must exclude exactly the testable packages outside {stage!r}")
+    if stage1 != ["ui", "host"] or parallel != ["film"]:
+        problems.append(f"unexpected warm or parallel slice: {stage1!r}, {parallel!r}")
+    if rest[:2] != ["lg", "view"] or rest[:len(STAGE2_PRIORITY)] != list(STAGE2_PRIORITY):
         problems.append(f"expected the longest suites first in stage2, got {rest!r}")
     tail = rest[len(STAGE2_PRIORITY):]
     if tail != sorted(tail):
         problems.append(f"expected alphabetical order after priority packages, got {tail!r}")
-    if len(set(all_pkgs)) != len(all_pkgs):
-        problems.append(f"duplicate packages in selection: {all_pkgs}")
     for req in (*CORE_PKGS, "bench", "film", "host", "hostapi", "lg_shots", "updater_sys", "updater_cli", "halt"):
         if req not in all_pkgs:
             problems.append(f"expected package {req!r} missing from selection: {all_pkgs}")
@@ -430,6 +451,10 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 0,
             "packages": [{"pkg": p, "ok": True, "passed": 100, "failed": 0} for p in stage1],
         })
+        ok_film = write_json("film.json", {
+            "ok": True, "total_failed": 0,
+            "packages": [{"pkg": "film", "ok": True, "passed": 1, "failed": 0}],
+        })
         ok_stage2 = write_json("ok2.json", {
             "ok": True,
             "elapsed_ms": 3400,
@@ -437,11 +462,16 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 0,
             "packages": [{"pkg": p, "ok": True, "passed": 5, "failed": 0} for p in rest],
         })
-        errs, summary = verify_json_files([ok_stage1, ok_stage2], all_pkgs)
+        errs, summary = verify_json_files([ok_stage1, ok_film, ok_stage2], all_pkgs)
         if errs:
-            problems.append(f"valid 2-stage JSON unexpectedly failed: {errs}")
-        elif summary["packages"] != len(all_pkgs) or summary["passed"] != 100 * len(stage1) + 5 * len(rest):
+            problems.append(f"valid three-file JSON unexpectedly failed: {errs}")
+        elif summary["packages"] != len(all_pkgs) or summary["passed"] != 100 * len(stage1) + 1 + 5 * len(rest):
             problems.append(f"unexpected summary for valid JSON: {summary}")
+
+        for files in ([ok_stage1, ok_stage2], [ok_stage1, ok_film, ok_film, ok_stage2]):
+            errs, _ = verify_json_files(files, all_pkgs)
+            if not errs:
+                problems.append("verify_json_files accepted missing or duplicate film results")
 
         # Missing one package must fail.
         missing_stage2 = write_json("missing.json", {
@@ -451,7 +481,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 0,
             "packages": [{"pkg": p, "ok": True, "passed": 5, "failed": 0} for p in rest[:-1]],
         })
-        errs, _ = verify_json_files([ok_stage1, missing_stage2], all_pkgs)
+        errs, _ = verify_json_files([ok_stage1, ok_film, missing_stage2], all_pkgs)
         if not errs:
             problems.append("verify_json_files accepted JSON missing an expected package")
 
@@ -463,7 +493,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 0,
             "packages": [{"pkg": stage1[0], "ok": True, "passed": 0, "failed": 0}] + [{"pkg": p, "ok": True, "passed": 100, "failed": 0} for p in stage1[1:]],
         })
-        errs, _ = verify_json_files([zero_stage1, ok_stage2], all_pkgs)
+        errs, _ = verify_json_files([zero_stage1, ok_film, ok_stage2], all_pkgs)
         if not errs:
             problems.append("verify_json_files accepted package with passed=0")
 
@@ -475,7 +505,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 0,
             "packages": [{"pkg": stage1[0], "ok": True, "passed": True, "failed": 0}] + [{"pkg": p, "ok": True, "passed": 100, "failed": 0} for p in stage1[1:]],
         })
-        errs, _ = verify_json_files([bool_passed, ok_stage2], all_pkgs)
+        errs, _ = verify_json_files([bool_passed, ok_film, ok_stage2], all_pkgs)
         if not errs:
             problems.append("verify_json_files accepted bool True for passed")
 
@@ -486,7 +516,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": False,
             "packages": [{"pkg": stage1[0], "ok": True, "passed": 100, "failed": False}] + [{"pkg": p, "ok": True, "passed": 100, "failed": 0} for p in stage1[1:]],
         })
-        errs, _ = verify_json_files([bool_failed, ok_stage2], all_pkgs)
+        errs, _ = verify_json_files([bool_failed, ok_film, ok_stage2], all_pkgs)
         if not errs:
             problems.append("verify_json_files accepted bool False for total_failed/failed")
 
@@ -498,7 +528,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 1,
             "packages": [{"pkg": stage1[0], "ok": False, "passed": 99, "failed": 1}] + [{"pkg": p, "ok": True, "passed": 100, "failed": 0} for p in stage1[1:]],
         })
-        errs, _ = verify_json_files([fail_stage1, ok_stage2], all_pkgs)
+        errs, _ = verify_json_files([fail_stage1, ok_film, ok_stage2], all_pkgs)
         if not errs:
             problems.append("verify_json_files accepted failed stage")
 
@@ -510,7 +540,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 0,
             "packages": [{"pkg": p, "ok": True, "passed": 5, "failed": 0} for p in [stage1[0], *rest]],
         })
-        errs, _ = verify_json_files([ok_stage1, dup_stage2], all_pkgs)
+        errs, _ = verify_json_files([ok_stage1, ok_film, dup_stage2], all_pkgs)
         if not errs:
             problems.append("verify_json_files accepted duplicate package across stages")
 
@@ -522,7 +552,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "total_failed": 0,
             "packages": [{"pkg": p, "ok": True, "passed": 5, "failed": 0} for p in [*rest, "unexpected_pkg"]],
         })
-        errs, _ = verify_json_files([ok_stage1, extra_stage2], all_pkgs)
+        errs, _ = verify_json_files([ok_stage1, ok_film, extra_stage2], all_pkgs)
         if not errs:
             problems.append("verify_json_files accepted unexpected extra package")
 
@@ -539,7 +569,9 @@ def main(argv: list[str]) -> int:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--all", action="store_true", help="Print all selected packages (Stage 1 first)")
     group.add_argument("--stage1", action="store_true", help="Print Stage 1 warm-core packages (one per line)")
-    group.add_argument("--rest", action="store_true", help="Print Stage 2 packages (one per line)")
+    group.add_argument("--rest", action="store_true", help="Print Stage 2 packages except film (one per line)")
+    group.add_argument("--exclude-for-stage1", action="store_true", help="Print testable packages outside Stage 1")
+    group.add_argument("--exclude-for-rest", action="store_true", help="Print testable packages outside the Stage 2 workspace run")
     group.add_argument("--verify-json", nargs="+", metavar="PATH", help="Verify one or more `invar test --json` files")
     group.add_argument("--self-test", action="store_true", help="Run self-tests")
     args = parser.parse_args(argv)
@@ -550,12 +582,12 @@ def main(argv: list[str]) -> int:
             for p in problems:
                 print(f"FAIL: {p}", file=sys.stderr)
             return 1
-        stage1, rest = select_macos_pkgs(ROOT)
-        print(f"OK: ci-macos-pkgs.py self-test (stage1={','.join(stage1)}, rest={len(rest)}, total={len(stage1) + len(rest)})")
+        stage1, parallel, rest = select_macos_pkgs(ROOT)
+        print(f"OK: ci-macos-pkgs.py self-test (stage1={','.join(stage1)}, parallel={','.join(parallel)}, rest={len(rest)}, total={len(stage1) + len(parallel) + len(rest)})")
         return 0
 
-    stage1, rest = select_macos_pkgs(ROOT)
-    all_pkgs = [*stage1, *rest]
+    stage1, parallel, rest = select_macos_pkgs(ROOT)
+    all_pkgs = [*stage1, *parallel, *rest]
 
     if args.verify_json:
         errors, summary = verify_json_files(args.verify_json, all_pkgs)
@@ -569,15 +601,13 @@ def main(argv: list[str]) -> int:
         )
         return 0
 
-    if args.stage1:
-        for p in stage1:
-            print(p)
-    elif args.rest:
-        for p in rest:
-            print(p)
+    if args.exclude_for_stage1 or args.exclude_for_rest:
+        stage = stage1 if args.exclude_for_stage1 else rest
+        packages = sorted(set(discover_macos_testable_workspace_pkgs(ROOT)) - set(stage))
     else:
-        for p in all_pkgs:
-            print(p)
+        packages = stage1 if args.stage1 else rest if args.rest else all_pkgs
+    for pkg in packages:
+        print(pkg)
     return 0
 
 
