@@ -1,0 +1,115 @@
+import "collections"
+import "signals"
+import "view"
+
+///|
+fn nav_image_check(ok : Bool, message : String) -> Unit {
+  if !ok { halt::saying(message) }
+}
+
+///|
+test "decode states prefer a serving bucket and drop only superseded stand-ins" {
+  let src = "photo/buckets.png"
+  let t = Tester::new(fn(_) { () }, images=[(src, 1024, 512)], finish=false)
+  signals::untracked(fn() {
+    nav_image_check(!image_decoding(src), "missing source")
+    image_cache.set(src, [])
+    nav_image_check(!image_decoding(src), "empty list")
+    for px in [64, 128, 256, 512] {
+      ignore(image_entry_for_opts(src, px.to_double(), t.ctx().frame_no, t.ctx().clock, track=false))
+    }
+    t.finish_all()
+    t.frame(ms=16.0)
+    let list = collections::opt_unwrap(image_cache.get(src))
+    nav_image_check(list.length() == 4, "four buckets")
+    for e in list { e.state = 0 }
+    nav_image_check(image_decoding(src), "all pending")
+    list[0].state = -1
+    nav_image_check(!image_decoding(src), "failure and pending")
+    nav_image_check(decode_state_now(src, 64) == DecodeState::DecodeFailed, "failure covers request")
+    nav_image_check(decode_state_now(src, 128) == DecodeState::DecodeComing, "smaller failure")
+    list[0].px = 256
+    list[1].state = 1
+    nav_image_check(decode_state_now(src, 128) == DecodeState::DecodeDone, "later ready wins")
+    nav_image_check(!image_decoding(src) && image_ready_asking_none(src) && image_any_ready(src), "mixed readiness")
+    for e in list { e.state = 1 }
+    let first = list[1]
+    let last = list[3]
+    let old = list[0].id
+    let other = list[2].id
+    list[0].px = 0
+    list[2].px = 0
+    let watched = decode_state(src, 128)
+    image_done(src, last, 32.0)
+    nav_image_check(list.length() == 2 && physical_equal(list[0], first) && physical_equal(list[1], last), "stable compaction")
+    nav_image_check(!image_by_id.contains(old) && !image_by_id.contains(other), "stand-ins freed")
+    nav_image_check(watched.untracked() == DecodeState::DecodeDone, "size still ready")
+    forget_image(src)
+  })
+  t.dispose()
+}
+
+///|
+test "nav views preserve shelf identity and clean up returning pages" {
+  for flat in [false, true] {
+    let nav = Nav::new(0)
+    let make = fn(_p : Int) {
+      Some(("page", fn(v : view::View, _page : () -> Int, _under : Option[Int], _stint : () -> Int, _serial : Int) { ignore(v.fill()) }))
+    }
+    let t = view::Tree::new(fn(root : view::View) {
+      if flat {
+        ignore(nav_flat_view(root, nav, fn(_, _) { () }, fn(_) { true }, 0.0, keeps_made=true, made=make))
+      } else {
+        ignore(nav_view(root, nav, fn(_, _) { () }, keeps_made=true, made=make))
+      }
+    })
+    t.frame(320.0, 640.0, now=0.0)
+    let root = nav.pages[0].serial
+    nav.replace_kept(1)
+    t.frame(320.0, 640.0, now=500.0)
+    signals::untracked(fn() {
+      nav_image_check(nav.shelved(0) == Some(root) && !nav.has_active_serial(root), "shelved root")
+      nav_image_check(nav.is_parked_shelf(root) && !nav.takes(root) && nav.page_of(root) == Some((0, None)), "parked lookup")
+    })
+    nav.replace_kept(0)
+    nav.push(2)
+    t.frame(320.0, 640.0, now=1000.0)
+    let child = nav.pages[1].serial
+    nav_image_check(nav.has_active_serial(root) && nav.has_active_serial(child), "active stack")
+    nav_image_check(nav.pop(), "return")
+    t.frame(320.0, 640.0, now=2000.0)
+    t.frame(320.0, 640.0, now=3000.0)
+    nav_image_check(!nav.pop() && !nav.has_active_serial(child) && nav.entry(child) is Option::None, "root boundary")
+    t.dispose()
+    nav.clear_side_tables()
+  }
+}
+
+///|
+test "flat navigation keeps a departing stay until parked and reuses its serial" {
+  let t = Tester::new(fn(_) { () })
+  let nav = Nav::new(0)
+  nav.flat_owned(true)
+  nav.keeps_left = Some(fn(p) { Some((p.to_string(), "page")) })
+  let e = nav_page(1, Some(0))
+  e.shown_once = true
+  let stint = e.stint
+  nav.leaves(e)
+  signals::untracked(fn() {
+    nav_image_check(nav.is_kept_left(e.serial) && nav.stint_of(e.serial) == Some(stint), "about to park")
+    nav.flat_keep(Some((e.serial, stint)))
+    nav_image_check(nav.flat_entries().contains(e.serial), "stay still visible")
+    nav.flat_keep(Some((e.serial, stint + 1)))
+    nav_image_check(nav.flat_kept_entry() is Option::None, "stale stay")
+    nav.flat_keep(None)
+    ignore(nav.gone.pop())
+    nav_image_check(nav.try_park_left(e) && !nav.takes(e.serial), "parked")
+    nav_image_check(nav.entry(e.serial) is Some(found) && physical_equal(found, e), "kept lookup")
+    let reused = nav.take_kept_left(1, Some(0))
+    nav_image_check(physical_equal(reused, e) && reused.stint != stint && nav.kept_left.is_empty(), "new stint")
+    nav.entry_left(reused)
+    nav_image_check(!nav.try_park_left(reused), "ended stays gone")
+  })
+  nav.clear_side_tables()
+  t.dispose()
+}

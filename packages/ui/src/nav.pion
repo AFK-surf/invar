@@ -508,14 +508,17 @@ pub fn Nav::evict_shelf[P](self : Nav[P], should_evict : (Int) -> Bool) -> Unit 
 ///|
 /// Serial of the outgoing root page currently in an in-flight `replace_tab` cross-transition, if any.
 pub fn Nav::swapping_out_serial[P](self : Nav[P]) -> Option[Int] {
-  collections::opt_map(self.swap_out, fn(e) { e.serial })
+  match self.swap_out { Some(e) => Some(e.serial); Option::None => Option::None }
 }
 
 ///|
 /// Whether `serial` is currently on the active navigation stack (`self.pages` only; never `leaving`, `swap_out`,
 /// `shelf`, or `kept_left`).
 pub fn Nav::has_active_serial[P](self : Nav[P], serial : Int) -> Bool {
-  collections::arr_iter(self.pages).any(fn(e) { e.serial == serial })
+  for e in self.pages {
+    if e.serial == serial { return true }
+  }
+  false
 }
 
 ///|
@@ -533,7 +536,10 @@ pub fn Nav::clear_side_tables[P](self : Nav[P]) -> Unit {
 pub fn Nav::is_kept_left[P](self : Nav[P], serial : Int) -> Bool {
   self.said.get()
   self.shown.get()
-  collections::arr_iter(self.kept_left).any(fn(x) { x.2.serial == serial }) || self.parks_soon(serial) is Some(_)
+  for x in self.kept_left {
+    if x.2.serial == serial { return true }
+  }
+  self.parks_soon(serial) is Some(_)
 }
 
 ///|
@@ -543,16 +549,18 @@ pub fn Nav::is_kept_left[P](self : Nav[P], serial : Int) -> Bool {
 /// for good from the kept left (its leaving told) or never shown is none.
 fn Nav::parks_soon[P](self : Nav[P], serial : Int) -> Option[NavPage[P]] {
   guard self.flat_owner && self.keeps_left is Some(keeps) else { return Option::None }
-  arr_find_first(self.gone, fn(e) {
-    e.serial == serial &&
+  for i = 0; i < self.gone.length(); i = i + 1 {
+    let e = self.gone[i]
+    if e.serial == serial &&
     e.shown_once &&
     !e.ended &&
     !e.told_left &&
     (match keeps(e.page) {
       Some((key, kind)) => nav_kept_left_guard_allows(self.said, e.serial, key, kind)
       Option::None => false
-    })
-  })
+    }) { return Some(e) }
+  }
+  Option::None
 }
 
 ///|
@@ -562,7 +570,7 @@ fn Nav::parks_soon[P](self : Nav[P], serial : Int) -> Option[NavPage[P]] {
 /// what the entry holds may be kept for it; on_leave), as it would be were it let go, and its keyboard's focus given up. Whether it was kept; else it is the caller's to let go.
 fn Nav::try_park_left[P](self : Nav[P], e : NavPage[P]) -> Bool {
   // (one let go for good from the kept left, its leaving told, is never put by again)
-  if !e.shown_once || e.ended || e.told_left || collections::arr_iter(self.pages).any(fn(x) { x.serial == e.serial }) {
+  if !e.shown_once || e.ended || e.told_left || self.has_active_serial(e.serial) {
     return false
   }
   guard self.keeps_left is Some(keeps) && keeps(e.page) is Some((key, kind)) else { return false }
@@ -684,8 +692,12 @@ fn Nav::shelf_clear_gone[P](self : Nav[P]) -> Unit {
 /// Whether entry `serial` is on the shelf (Nav::replace_kept) and not kept shown in place meanwhile (Nav::flat_keep):
 /// at rest there, building nothing.
 fn Nav::is_parked_shelf[P](self : Nav[P], serial : Int) -> Bool {
-  collections::arr_iter(self.shelf).any(fn(e) { e.serial == serial }) &&
-  !(self.flat_kept_entry() is Some(kept) && kept.serial == serial)
+  for e in self.shelf {
+    if e.serial == serial {
+      return !(self.flat_kept_entry() is Some(kept) && kept.serial == serial)
+    }
+  }
+  false
 }
 
 ///|
@@ -712,7 +724,9 @@ pub fn Nav::depth[P](self : Nav[P]) -> Int {
 /// The pages, bottom to top.
 pub fn Nav::pages[P](self : Nav[P]) -> Array[P] {
   self.said.get()
-  collections::arr_map(self.pages, fn(e) { e.page })
+  let pages : Array[P] = []
+  for e in self.pages { pages.push(e.page) }
+  pages
 }
 
 ///|
@@ -1090,19 +1104,16 @@ fn Nav::flat_kept_entry[P](self : Nav[P]) -> Option[NavPage[P]] {
   if top.serial == serial {
     return Option::None
   }
-  let find = fn(es : Array[NavPage[P]]) -> Option[NavPage[P]] {
-    collections::arr_iter(es).find_first(fn(e) { e.serial == serial && e.stint == stint })
+  for e in self.pages {
+    if e.serial == serial && e.stint == stint { return Some(e) }
   }
-  match find(self.pages) {
-    Some(e) => Some(e)
-    Option::None =>
-    match find(self.gone) {
-      Some(e) => Some(e)
-      // (put on the shelf as the one put in its place waits: kept shown till its owner lets it go)
-      // (put on the shelf as the one put in its place waits: kept shown till its owner lets it go)
-      Option::None => find(self.shelf)
-    }
+  for e in self.gone {
+    if e.serial == serial && e.stint == stint { return Some(e) }
   }
+  for e in self.shelf {
+    if e.serial == serial && e.stint == stint { return Some(e) }
+  }
+  Option::None
 }
 
 ///|
@@ -1187,7 +1198,10 @@ fn Nav::focus_follows[P](self : Nav[P], before : NavPage[P]) -> Unit {
     return
   }
   let c = g()
-  let covered = collections::arr_iter(self.pages).any(fn(e) { physical_equal(e, before) })
+  let mut covered = false
+  for e in self.pages {
+    if physical_equal(e, before) { covered = true; break }
+  }
   if covered {
     // (what had it in the page covered: put aside with that page, under the one put over it)
     if c.focus != 0 && (h.holds)(c.focus) {
@@ -1397,7 +1411,7 @@ fn Nav::replace_now[P](self : Nav[P], page : P) -> Unit {
     Some(e) => self.leaves(e)
     Option::None => ()
   }
-  let e = self.take_kept_left(page, collections::opt_map(collections::arr_last(self.pages), fn(e) { e.page }))
+  let e = self.take_kept_left(page, if self.pages.is_empty() { Option::None } else { Some(self.pages[self.pages.length() - 1].page) })
   // (in its place: over the one under it as it was, Nav::push_over)
   match was {
     Some(w) => e.over = w.over
@@ -1455,7 +1469,10 @@ fn Nav::replace_kept_now[P : Eq](self : Nav[P], page : P) -> Unit {
 /// The serial of the entry on the shelf whose page is `page` (Nav::replace_kept), if one is: what putting it at the
 /// root takes back.
 pub fn Nav::shelved[P : Eq](self : Nav[P], page : P) -> Option[Int] {
-  collections::opt_map(arr_find_first(self.shelf, fn(e) { e.page == page }), fn(e) { e.serial })
+  for e in self.shelf {
+    if e.page == page { return Some(e.serial) }
+  }
+  Option::None
 }
 
 ///|
@@ -1594,7 +1611,7 @@ fn Nav::replace_above_now[P](self : Nav[P], keep : Int, pages : Array[P]) -> Uni
     self.kept_left_empty()
   }
   for page in pages {
-    self.pages.push(self.take_kept_left(page, collections::opt_map(collections::arr_last(self.pages), fn(e) { e.page })))
+    self.pages.push(self.take_kept_left(page, if self.pages.is_empty() { Option::None } else { Some(self.pages[self.pages.length() - 1].page) }))
   }
   // (none put on: the one now on top come back to, as a pop's is)
   if pages.is_empty() {
