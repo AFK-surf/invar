@@ -73,30 +73,21 @@ fn RasterPipelineBlitter::get_anti_h_rp(self : RasterPipelineBlitter) -> RasterP
   match self.blit_anti_h_rp {
     Some(rp) => rp
     Option::None => {
-      let rp = if self.is_mask {
-        let p = RasterPipelineBuilder::new()
-        p.push_uniform_color(color_white.premultiply())
-        p.push(.LoadDestinationU8)
-        p.push(.Lerp1Float)
-        p.push(.StoreU8)
-        p.compile()
+      let (p, cs) = self.new_shader_builder()
+      if self.blend_mode.should_pre_scale_coverage() {
+        p.push(.Scale1Float)
+        p.push(.LoadDestination)
+        push_stage_opt(p, cs.expand_dest_stage())
+        push_stage_opt(p, self.blend_mode.to_stage())
       } else {
-        let (p, cs) = self.new_shader_builder()
-        if self.blend_mode.should_pre_scale_coverage() {
-          p.push(.Scale1Float)
-          p.push(.LoadDestination)
-          push_stage_opt(p, cs.expand_dest_stage())
-          push_stage_opt(p, self.blend_mode.to_stage())
-        } else {
-          p.push(.LoadDestination)
-          push_stage_opt(p, cs.expand_dest_stage())
-          push_stage_opt(p, self.blend_mode.to_stage())
-          p.push(.Lerp1Float)
-        }
-        push_stage_opt(p, cs.compress_stage())
-        p.push(.Store)
-        p.compile()
+        p.push(.LoadDestination)
+        push_stage_opt(p, cs.expand_dest_stage())
+        push_stage_opt(p, self.blend_mode.to_stage())
+        p.push(.Lerp1Float)
       }
+      push_stage_opt(p, cs.compress_stage())
+      p.push(.Store)
+      let rp = p.compile()
       self.blit_anti_h_rp = Some(rp)
       rp
     }
@@ -284,6 +275,15 @@ fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y :
     match aa[offset] {
       0 => ()
       255 => self.blit_rect_xywh(x, y, width, 1)
+      // Opaque white on A8. The run already holds the coverage byte the
+      // lowp pipeline would recover from a float. Preserve its lerp rounding.
+      alpha if self.is_mask => {
+        let data = self.pixmap.data
+        let start = self.pixmap.offset_at(x, y)
+        for i in start..<(start + width) {
+          data[i] = lerp16(data[i].to_int(), 255, alpha).to_byte()
+        }
+      }
       alpha => {
         let rp = self.get_anti_h_rp()
         rp.ctx.current_coverage = fi(alpha) * (1.0 / 255.0)
