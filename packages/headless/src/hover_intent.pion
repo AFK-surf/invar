@@ -1,4 +1,3 @@
-import "collections"
 import "signals"
 import "view"
 
@@ -174,7 +173,12 @@ fn HoverIntent::hovered[K](self : HoverIntent[K]) -> Bool {
   }
   // (a kept node that takes no press of its own is pointed at all the same, as a trigger is: View::pointed beside
   // View::pointed_in)
-  collections::arr_any((self.keeps_)(), fn(k) { k.alive() && (k.pointed() || k.pointed_in()) })
+  for k in (self.keeps_)() {
+    if k.alive() && (k.pointed() || k.pointed_in()) {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -223,7 +227,17 @@ pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, ke
     }
   })
   node.owns(fn() {
-    collections::arr_retain(self.triggers, fn(t) { t.id() != node.id() })
+    let mut write = 0
+    for let mut read = 0; read < self.triggers.length(); read = read + 1 {
+      let t = self.triggers[read]
+      if t.id() != node.id() {
+        if read != write {
+          self.triggers[write] = t
+        }
+        write = write + 1
+      }
+    }
+    self.triggers.truncate(write)
     // (a wait for its item to open goes with it: `View::at_moment`'s is the node's)
     if over.v {
       self.hovers.set(self.hovers.untracked() - 1)

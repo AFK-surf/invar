@@ -1,4 +1,3 @@
-import "collections"
 import "signals"
 import "view"
 
@@ -256,7 +255,17 @@ pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label
     // keep listbox entries in visual tree order as dynamic options mount.
     insert_last_by_tree_order(self.entries, fn(e) { e.node })
     v.owns(fn() {
-      collections::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
+      let mut write = 0
+      for let mut read = 0; read < self.entries.length(); read = read + 1 {
+        let e = self.entries[read]
+        if e.node.id() != v.id() {
+          if read != write {
+            self.entries[write] = e
+          }
+          write = write + 1
+        }
+      }
+      self.entries.truncate(write)
       if self.entries.is_empty() {
         self.entries = []
       }

@@ -1,7 +1,6 @@
 import "collections"
 import "signals"
 
-
 // Selection model: pure headless state transitions for single and multiple selection with anchor memory (toggle,
 // contiguous range selection skipping disabled items, select all, clear). Nothing here is drawn, laid out or read out.
 
@@ -41,9 +40,18 @@ pub fn SelectionModel::toggle[K : Eq](self : SelectionModel[K], current : Array[
     return [key]
   }
   if current.contains(key) {
-    collections::arr_filter(current, fn(x) { x != key })
+    let out : Array[K] = Array::with_capacity(current.length())
+    for x in current {
+      if x != key {
+        out.push(x)
+      }
+    }
+    out
   } else {
-    collections::arr_concat(current, [key])
+    let out : Array[K] = Array::with_capacity(current.length() + 1)
+    out.extend(current)
+    out.push(key)
+    out
   }
 }
 
@@ -94,7 +102,13 @@ pub fn SelectionModel::select_all[K](self : SelectionModel[K], keys : Array[K], 
   if !self.multiple {
     return []
   }
-  collections::arr_filter(keys, fn(k) { !disabled(k) })
+  let out : Array[K] = Array::with_capacity(keys.length())
+  for k in keys {
+    if !disabled(k) {
+      out.push(k)
+    }
+  }
+  out
 }
 
 ///|

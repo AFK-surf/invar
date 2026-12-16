@@ -286,7 +286,12 @@ fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
   let cur = signals::untracked(self.now)
   // sort radio/tab entries in visual tree order and exclude parked/leaving items on close fallback.
   sort_views_by_tree_order(self.items, fn(e) { e.node })
-  let live = collections::arr_filter(self.items, fn(e) { view_attached(e.node) && signals::untracked(fn() { e.node.takes_input() }) && e.node.id() != gone.id() && !signals::untracked(e.off) })
+  let live : Array[GroupEntry[K]] = Array::with_capacity(self.items.length())
+  for e in self.items {
+    if view_attached(e.node) && signals::untracked(fn() { e.node.takes_input() }) && e.node.id() != gone.id() && !signals::untracked(e.off) {
+      live.push(e)
+    }
+  }
   let mut matched : Option[GroupEntry[K]] = Option::None
   for let mut i = 0; i < live.length(); i = i + 1 {
     let e = live[i]
@@ -333,8 +338,28 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     insert_last_by_tree_order(self.items, fn(e) { e.node })
     self.rove.add(v, disabled=off)
     v.owns(fn() {
-      collections::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
-      collections::arr_retain(self.stops, fn(s) { s.0.id() != v.id() })
+      let mut write = 0
+      for let mut read = 0; read < self.items.length(); read = read + 1 {
+        let e = self.items[read]
+        if e.node.id() != v.id() {
+          if read != write {
+            self.items[write] = e
+          }
+          write = write + 1
+        }
+      }
+      self.items.truncate(write)
+      let mut stop_write = 0
+      for let mut read = 0; read < self.stops.length(); read = read + 1 {
+        let s = self.stops[read]
+        if s.0.id() != v.id() {
+          if read != stop_write {
+            self.stops[stop_write] = s
+          }
+          stop_write = stop_write + 1
+        }
+      }
+      self.stops.truncate(stop_write)
     })
     |> ignore
     let close = match on_close {
