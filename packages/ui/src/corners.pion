@@ -322,14 +322,44 @@ fn Ctx::with_tree_nodes_then_ground_drawn[A, B](self : Ctx, f_plain : () -> A, f
 }
 
 ///|
+/// What Ctx::tree_nodes_enter put in place for Ctx::tree_nodes_leave to take back.
+struct TreeNodesScope {
+  prev_scope : (Bool, Bool, Bool, Bool, Int)
+  laid : Bool
+  facts : Bool
+  spare : Bool
+  count : Int
+  prev_nodes_len : Int
+  pool : Array[Node]
+  reparented : Array[(Int, Int)]
+  kept : Array[Node]
+  at : Array[Int]
+  held_ids : Array[view::NodeId]
+  scales : Array[Double]
+  tree : view::Tree
+}
+
+///|
 fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : Bool, ground_drawn : Bool, f : (() -> Unit) -> T) -> T {
+  guard self.tree_nodes_enter(laid, fresh, facts, ground_drawn) is Some(taken) else { return f(fn() { () }) }
+  // (what the old views hold where it is drawn, as big, as the window draws it: Ctx::with_old_drawn; laid out, where
+  // their nodes are laid out, as the tree's: each old view's carried back from where it is drawn, Ctx::moved_carries)
+  let promote_gd = fn() { taken.promote_gd(self.nodes) }
+  let run = fn() { f(promote_gd) }
+  let out = if laid { self.with_old_laid(taken.count, run) } else { self.with_old_drawn(run) }
+  self.tree_nodes_leave(taken)
+  out
+}
+
+///|
+fn Ctx::tree_nodes_enter(self : Ctx, laid : Bool, fresh : Bool, facts : Bool, ground_drawn : Bool) -> Option[TreeNodesScope] {
   let prev_scope = tree_nodes_scope.v
   if prev_scope.0 && !fresh && laid == prev_scope.1 && facts == prev_scope.2 && ground_drawn == prev_scope.3 {
-    return f(fn() { () })
+    return None
   }
   let tree = match view_app.v {
     Some(t) if !old_whole.v => t
-    _ => return f(fn() { () })
+    _ => return None
   }
   let count = self.count
   let prev_nodes_len = self.nodes.length()
@@ -670,18 +700,30 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       }
     }
   }
-  // (what the old views hold where it is drawn, as big, as the window draws it: Ctx::with_old_drawn; laid out, where
-  // their nodes are laid out, as the tree's: each old view's carried back from where it is drawn, Ctx::moved_carries)
   tree_nodes_scope.v = (true, laid, facts, ground_drawn, count)
-  let promote_gd = fn() {
-    if !laid && !tree_nodes_scope.v.3 {
-      apply_ground_drawn_to_nodes(self.nodes, at, held_ids, scales, tree)
-      tree_nodes_scope.v = (true, laid, facts, true, count)
-    }
+  Some(TreeNodesScope::{ prev_scope, laid, facts, spare, count, prev_nodes_len, pool, reparented, kept, at, held_ids, scales, tree })
+}
+
+///|
+/// Promote the nodes Ctx::tree_nodes_enter put the tree's in (drawn, without `ground_drawn`) to `ground_drawn_of`, once.
+fn TreeNodesScope::promote_gd(self : TreeNodesScope, nodes : Array[Node]) -> Unit {
+  if !self.laid && !tree_nodes_scope.v.3 {
+    apply_ground_drawn_to_nodes(nodes, self.at, self.held_ids, self.scales, self.tree)
+    tree_nodes_scope.v = (true, self.laid, self.facts, true, self.count)
   }
-  let run = fn() { f(promote_gd) }
-  let out = if laid { self.with_old_laid(count, run) } else { self.with_old_drawn(run) }
-  tree_nodes_scope.v = prev_scope
+}
+
+///|
+/// Take back what Ctx::tree_nodes_enter put there: the frame's nodes as they were, the tree's kept for the next call.
+fn Ctx::tree_nodes_leave(self : Ctx, taken : TreeNodesScope) -> Unit {
+  let laid = taken.laid
+  let spare = taken.spare
+  let count = taken.count
+  let prev_nodes_len = taken.prev_nodes_len
+  let pool = taken.pool
+  let reparented = taken.reparented
+  let kept = taken.kept
+  tree_nodes_scope.v = taken.prev_scope
   tree_pictures.clear()
   if !laid {
     tree_frame_ids.clear()
@@ -728,7 +770,6 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
     self.nodes.truncate(prev_nodes_len)
   }
   self.count = count
-  out
 }
 
 ///|
@@ -2496,6 +2537,15 @@ fn Ctx::lies_in_bare(self : Ctx, i : Int, p : Int) -> Bool {
 /// nodes are laid out, as the tree's nodes are (Tree::laid_origin): carried back from where it is drawn by what carries
 /// it there (Ctx::moved_carries, as the frame is laid out: Ctx::moved_now); put back after.
 fn Ctx::with_old_laid[T](self : Ctx, count : Int, f : () -> T) -> T {
+  let carried = self.old_laid_enter(count)
+  let out = f()
+  self.old_laid_leave(carried)
+  out
+}
+
+///|
+/// Carry each old view's nodes below `count` back from where they are drawn to where they are laid out.
+fn Ctx::old_laid_enter(self : Ctx, count : Int) -> Array[(Int, Double, Double)] {
   let carried : Array[(Int, Double, Double)] = []
   if !old_boxes.is_empty() {
     for slot in 0..<old_boxes.slot_len() {
@@ -2510,11 +2560,15 @@ fn Ctx::with_old_laid[T](self : Ctx, count : Int, f : () -> T) -> T {
   for c in carried {
     ctx_with_old_laid_go(-c.1, -c.2, self, c.0)
   }
-  let out = f()
+  carried
+}
+
+///|
+/// Carry what Ctx::old_laid_enter carried back to where it is drawn again.
+fn Ctx::old_laid_leave(self : Ctx, carried : Array[(Int, Double, Double)]) -> Unit {
   for c in carried {
     ctx_with_old_laid_go(c.1, c.2, self, c.0)
   }
-  out
 }
 
 ///|

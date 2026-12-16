@@ -12316,9 +12316,19 @@ fn old_hits_place(c : Ctx, tree : Option[view::Tree]) -> Unit {
 /// off by as big; for a check of where things stand and how big (the corner rule, a press's room). The frame's nodes as
 /// they were after, what holds each and what follows it untouched.
 fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
+  guard self.old_drawn_enter() is Some(moved_back) else { return f() }
+  let out = f()
+  self.old_drawn_leave(moved_back)
+  out
+}
+
+///|
+/// Draw each old view's nodes where and as big as the window's tree draws it, giving what each was to put back; `None`
+/// with no tree of the window's.
+fn Ctx::old_drawn_enter(self : Ctx) -> Option[Array[(Int, Double, Double, Double, Double, Double, Option[FixedArray[Double]], Double, Double, Double, Double)]] {
   let tree = match view_app.v {
     Some(t) if !old_whole.v => t
-    _ => return f()
+    _ => return None
   }
   let count = self.count
   let moved_back : Array[(Int, Double, Double, Double, Double, Double, Option[FixedArray[Double]], Double, Double, Double, Double)] = []
@@ -12364,7 +12374,12 @@ fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
       }
     }
   }
-  let out = f()
+  Some(moved_back)
+}
+
+///|
+/// Put back what Ctx::old_drawn_enter moved.
+fn Ctx::old_drawn_leave(self : Ctx, moved_back : Array[(Int, Double, Double, Double, Double, Double, Option[FixedArray[Double]], Double, Double, Double, Double)]) -> Unit {
   for m in moved_back {
     let o = self.nodes[m.0]
     corner_scale_at.remove(m.0)
@@ -12379,7 +12394,6 @@ fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
     o.border_w = m.9
     o.opacity = m.10
   }
-  out
 }
 ///|
 fn Ctx::bar_for_thumb(self : Ctx, thumb : Int) -> Option[BarAt] {

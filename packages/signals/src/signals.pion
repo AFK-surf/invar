@@ -804,40 +804,60 @@ pub fn isolate_flush[T](f : () -> T) -> T {
   if g.notify_index >= g.queued_length {
     return f()
   }
-  let saved : Array[(Int, Int)] = []
+  isolate_flush_enter()
+  let out = f()
+  isolate_flush_leave()
+  out
+}
+
+/// What each `isolate_flush` under way took off the queue, innermost last, each run of entries followed by its length
+/// as `(n, 0)` (kept here, not in the generic caller, so its free path holds nothing to let go).
+let isolate_flush_saved : Array[(Int, Int)] = []
+
+/// Takes what waits in the queue off it, for `isolate_flush_leave` to put back.
+fn isolate_flush_enter() -> Unit {
+  let saved = isolate_flush_saved
+  let n = g.queued_length - g.notify_index
   let mut i = g.notify_index
   while i < g.queued_length {
     saved.push(g.queued[i])
     g.queued[i] = (-1, 0)
     i += 1
   }
+  saved.push((n, 0))
   g.notify_index = 0
   g.queued_length = 0
   // (queued_causes stays shared, keyed by node: a flush inside leaves it to the outermost one to clear, so what waits
   // keeps its cause, and a caused write in `f` reaching it still wins as the last)
   g.isolating += 1
-  let out = f()
+}
+
+/// Puts back what `isolate_flush_enter` took, before what `f` left queued.
+fn isolate_flush_leave() -> Unit {
+  let saved = isolate_flush_saved
+  let n = match saved.pop() {
+    Some(e) => e.0
+    None => 0
+  }
+  let from = saved.length() - n
   g.isolating -= 1
   // (left by `f` in a batch: after what waited, as it was told after it)
-  let left : Array[(Int, Int)] = []
   let mut j = g.notify_index
   while j < g.queued_length {
-    left.push(g.queued[j])
+    saved.push(g.queued[j])
     g.queued[j] = (-1, 0)
     j += 1
   }
   let mut k = 0
-  for e in saved {
-    queue_at(k, e)
+  let mut i = from
+  while i < saved.length() {
+    queue_at(k, saved[i])
     k += 1
+    i += 1
   }
-  for e in left {
-    queue_at(k, e)
-    k += 1
-  }
+  saved.truncate(from)
   g.notify_index = 0
   g.queued_length = k
-  out
 }
 
 fn queue_at(i : Int, e : (Int, Int)) -> Unit {
@@ -1457,12 +1477,9 @@ fn update_computed[T](c : Int, state : Computed[T]) -> Bool {
   let value = if physical_equal(state.ctx_enter, ctx_no_enter) {
     (state.getter)(old_value)
   } else {
-    let enter = state.ctx_enter
-    let leave = enter()
+    let leave = (state.ctx_enter)()
     let v = (state.getter)(old_value)
-    if !physical_equal(leave, reactive_context_noop_leave) {
-      leave()
-    }
+    ctx_leave(leave)
     v
   }
   let mid = computed_take_mid(c, prev_sub)
@@ -1969,6 +1986,37 @@ fn computed_missing_value_halt(made_at : String) -> Unit {
   halt::saying("a computed read as its first value is worked out: " + made_at, loc="signals.pion")
 }
 
+/// Leave a reactive context entered with `ctx_enter_leave`, unless it was none.
+fn ctx_leave(leave : () -> Unit) -> Unit {
+  if !physical_equal(leave, reactive_context_noop_leave) {
+    leave()
+  }
+}
+
+/// Enter a captured reactive context, giving its leave (`reactive_context_noop_leave` for none).
+fn ctx_enter_leave(enter : () -> (() -> Unit)) -> () -> Unit {
+  if physical_equal(enter, ctx_no_enter) { reactive_context_noop_leave } else { enter() }
+}
+
+/// What a read of the computed on `node_id` (its node `state_node_id` as read) does next: `1` bring it up to date (stale),
+/// `2` work it out a first time, `0` nothing (up to date; marked read mid-update if its update is under way).
+fn computed_get_step(ndata : Array[NodeVal], node_id : Int, state_node_id : Int) -> Int {
+  let cn = ndata[node_id]
+  let flags = meta_flags(cn.meta)
+  if (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && computed_check_pending(node_id, unpack_lo(cn.gen_watch), state_node_id)) {
+    1
+  } else if flags == 0 {
+    2
+  } else {
+    if (flags & flag_recursed_check) != 0 {
+      // (read while its own update is under way, from inside it: the reader gets the old value, so it is told again if
+      // the update changes it)
+      nd_add_flags(ndata, node_id, flag_read_mid_update)
+    }
+    0
+  }
+}
+
 pub fn Computed::get[T](self : Computed[T]) -> T {
   // (`1`: read detached, from `get_detached`; `2`: a detached read reading through a node a reader took meanwhile,
   // straight to that node; taken once)
@@ -1989,8 +2037,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       }
     }
     let depth = computed_detached_begin(self.meta.to_int())
-    let enter = self.ctx_enter
-    let leave = if physical_equal(enter, ctx_no_enter) { reactive_context_noop_leave } else { enter() }
+    let leave = ctx_enter_leave(self.ctx_enter)
     let read = match self.untracked_read {
       Some(r) => r()
       None => None
@@ -2024,9 +2071,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
         v
       }
     }
-    if !physical_equal(leave, reactive_context_noop_leave) {
-      leave()
-    }
+    ctx_leave(leave)
     // (a node made meanwhile that nothing follows, by whatever way it was read: let go while the read's owner stands)
     computed_release_detached(self.meta.to_int())
     computed_detached_end(depth)
@@ -2038,12 +2083,9 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
         let r = if physical_equal(self.ctx_enter, ctx_no_enter) {
           read()
         } else {
-          let enter = self.ctx_enter
-          let leave = enter()
+          let leave = (self.ctx_enter)()
           let v = read()
-          if !physical_equal(leave, reactive_context_noop_leave) {
-            leave()
-          }
+          ctx_leave(leave)
           v
         }
         match r {
@@ -2061,66 +2103,51 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   }
   let own = self.meta.to_int()
   let node_id = if own >= 0 { own } else { ensure_computed_slot(self) }
-  let ndata = g.node_data
-  let cn = ndata[node_id]
-  let node_gen = unpack_lo(cn.gen_watch)
   let is_untracked = (self.meta & computed_untracked_dispose) != 0L && !has_sub
-  let flags = meta_flags(cn.meta)
-  let stale = if (flags & flag_dirty) != 0 {
-    true
-  } else if (flags & flag_pending) != 0 {
-    computed_check_pending(node_id, node_gen, self.meta.to_int())
-  } else {
-    false
-  }
-  if stale {
-    let nid = if self.meta.to_int() == node_id && nd_alive(ndata, node_id) && nd_gen(ndata, node_id) == node_gen {
-      node_id
-    } else {
-      ensure_computed_slot(self)
-    }
-    // (what after_computing put off held till its same is asked and its readers are told: a computed a same or a
-    // reader reads meanwhile runs none of it, afters_held)
-    g.afters_held += 1
-    if update_computed(nid, self) {
-      computed_after_update(nid, self.meta.to_int())
-    }
-    g.afters_held -= 1
-  } else if flags == 0 {
-    // (held as an update is: what after_computing put off runs once its readers are told, not from a read its same or a
-    // let go makes)
-    g.afters_held += 1
-    let prev_sub = computed_init_begin(node_id)
-    let init_val = if physical_equal(self.ctx_enter, ctx_no_enter) {
-      (self.getter)(None)
-    } else {
-      let enter = self.ctx_enter
-      let leave = enter()
-      let v = (self.getter)(None)
-      if !physical_equal(leave, reactive_context_noop_leave) {
-        leave()
+  let ndata = g.node_data
+  let flags = nd_flags(ndata, node_id)
+  if flags == 0 || (flags & (flag_dirty | flag_pending | flag_recursed_check)) != 0 {
+    let step = computed_get_step(ndata, node_id, self.meta.to_int())
+    if step == 1 {
+      // (its node as it stands after the check: one a reader took meanwhile, or a new one if it was let go)
+      let now = self.meta.to_int()
+      let nid = if now >= 0 { now } else { ensure_computed_slot(self) }
+      // (what after_computing put off held till its same is asked and its readers are told: a computed a same or a
+      // reader reads meanwhile runs none of it, afters_held)
+      g.afters_held += 1
+      if update_computed(nid, self) {
+        computed_after_update(nid, self.meta.to_int())
       }
-      v
-    }
-    let mid = computed_init_take_mid(node_id, prev_sub)
-    // (stored before any callback runs, as update_computed does: its same, or one a let go runs, may work it out again)
-    let held = if mid < 0 { None } else { self.value }
-    self.value = Some(init_val)
-    finish_computed_read(node_id)
-    if mid >= 0 {
-      let differs = match held {
-        Some(h) => !(self.same)(h, init_val)
-        None => true
+      g.afters_held -= 1
+    } else if step == 2 {
+      // (held as an update is: what after_computing put off runs once its readers are told, not from a read its same or a
+      // let go makes)
+      g.afters_held += 1
+      let prev_sub = computed_init_begin(node_id)
+      let init_val = if physical_equal(self.ctx_enter, ctx_no_enter) {
+        (self.getter)(None)
+      } else {
+        let leave = (self.ctx_enter)()
+        let v = (self.getter)(None)
+        ctx_leave(leave)
+        v
       }
-      if differs {
-        computed_mid_read_differs(node_id, mid, self.meta.to_int())
+      let mid = computed_init_take_mid(node_id, prev_sub)
+      // (stored before any callback runs, as update_computed does: its same, or one a let go runs, may work it out again)
+      let held = if mid < 0 { None } else { self.value }
+      self.value = Some(init_val)
+      finish_computed_read(node_id)
+      if mid >= 0 {
+        let differs = match held {
+          Some(h) => !(self.same)(h, init_val)
+          None => true
+        }
+        if differs {
+          computed_mid_read_differs(node_id, mid, self.meta.to_int())
+        }
       }
+      g.afters_held -= 1
     }
-    g.afters_held -= 1
-  } else if (flags & flag_recursed_check) != 0 {
-    // (read while its own update is under way, from inside it: the reader gets the old value, so it is told again if
-    // the update changes it)
-    nd_add_flags(ndata, node_id, flag_read_mid_update)
   }
   if self.meta.to_int() >= 0 {
     track(self.meta.to_int())
@@ -2184,10 +2211,7 @@ pub fn Computed::made_at[T](self : Computed[T]) -> String {
 /// are exempt from `fanout_limit` checks (unrelated non-broadcast subscribers of other signals remain checked).
 pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
   self.meta = signal_meta_set_flag(self.meta, signal_broadcast, on)
-  let id = self.meta.to_int()
-  if id >= 0 && nd_alive(g.node_data, id) {
-    nd_set_broadcast(g.node_data, id, on)
-  }
+  node_set_broadcast(self.meta.to_int(), on)
 }
 
 /// Mark this computed as an intentional subtree/theme broadcast hub (e.g. a theme `ui::Context` memo)
@@ -2195,7 +2219,11 @@ pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
 /// upstream signals remain strictly audited.
 pub fn Computed::set_broadcast[T](self : Computed[T], on : Bool) -> Unit {
   self.meta = signal_meta_set_flag(self.meta, computed_broadcast, on)
-  let id = self.meta.to_int()
+  node_set_broadcast(self.meta.to_int(), on)
+}
+
+/// Marks the live node `id` (if any) of a signal or computed as a broadcast, or not.
+fn node_set_broadcast(id : Int, on : Bool) -> Unit {
   if id >= 0 && nd_alive(g.node_data, id) {
     nd_set_broadcast(g.node_data, id, on)
   }
