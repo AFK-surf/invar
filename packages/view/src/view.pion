@@ -23534,6 +23534,23 @@ pub fn Tree::holds(self : Tree, outer : NodeId, inner : NodeId) -> Bool {
 }
 
 ///|
+/// Exclusive end of a subtree in the current paint order, or -1 while the order is stale.
+pub fn Tree::order_end_at(self : Tree, ord : Int) -> Int {
+  if !self.order_due && ord >= 0 && ord < self.order_end.length() { self.order_end[ord] } else { -1 }
+}
+
+///|
+/// As order_end_at, for a scope which may no longer be live.
+pub fn Tree::order_end_of_id(self : Tree, id : NodeId) -> Int {
+  if !self.order_due && self.alive_id(id) && id.at < self.order_of.length() {
+    let o = self.order_of[id.at]
+    if o >= 0 { self.order_end[o] } else { -1 }
+  } else {
+    -1
+  }
+}
+
+///|
 /// Whether node `inner` is `outer` or held by it, as Tree::holds says, read off the order as it was last worked out
 /// (where each is in it, and where what it holds ends there) for two drawn in it, not gone up to through what holds
 /// `inner`: for what is asked of each drawn as the scene is gone through (ui's view_paint, each drawn asked of all

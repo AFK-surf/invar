@@ -1286,46 +1286,74 @@ fn glyphs_forget(told~ : Bool = true, reason~ : AtlasResetReason = Other) -> Uni
 /// Flat 2-array scalar layout of atlas glyphs drawn by a kept block or row (`key[i]`, `uv[2*i..2*i+1]`),
 /// avoiding per-glyph tuple heap allocs while minimizing array-growth checks and headers.
 struct KeptGlyphs {
-  key : Array[Int]
-  uv : Array[Double]
+  mut key : FixedArray[Int]
+  mut uv : FixedArray[Double]
+  mut len : Int
   mut gen : Int
 }
 
 fn KeptGlyphs::new() -> KeptGlyphs {
-  KeptGlyphs::{ key: [], uv: [], gen: text_cache.forget_gen }
+  KeptGlyphs::{ key: empty_kept_glyphs.key, uv: empty_kept_glyphs.uv, len: 0, gen: text_cache.forget_gen }
 }
 
 fn KeptGlyphs::with_capacity(n : Int) -> KeptGlyphs {
-  KeptGlyphs::{ key: Array::with_capacity(n), uv: Array::with_capacity(n * 2), gen: text_cache.forget_gen }
+  if n <= 0 {
+    return KeptGlyphs::new()
+  }
+  KeptGlyphs::{ key: FixedArray::make(n, 0), uv: FixedArray::make(n * 2, 0.0), len: 0, gen: text_cache.forget_gen }
 }
 
 fn KeptGlyphs::length(self : KeptGlyphs) -> Int {
-  self.key.length()
+  self.len
 }
 
 fn KeptGlyphs::is_empty(self : KeptGlyphs) -> Bool {
-  self.key.is_empty()
+  self.len == 0
 }
 
-fn KeptGlyphs::clear(self : KeptGlyphs) -> Unit {
-  self.key.clear()
-  self.uv.clear()
-  self.gen = text_cache.forget_gen
-}
-
-fn KeptGlyphs::push(self : KeptGlyphs, key : Int, u : Double, v : Double) -> Unit {
+fn KeptGlyphs::grow(self : KeptGlyphs, need : Int) -> Unit {
   if physical_equal(self, empty_kept_glyphs) {
     panic("must not mutate shared empty_kept_glyphs sentinel")
   }
-  if self.key.is_empty() {
+  let twice = self.len * 2
+  let n = if need > twice { need } else { twice }
+  let keys = FixedArray::make(n, 0)
+  let values = FixedArray::make(n * 2, 0.0)
+  if self.len > 0 {
+    self.key.blit_to(keys, len=self.len)
+    self.uv.blit_to(values, len=self.len * 2)
+  }
+  self.key = keys
+  self.uv = values
+}
+
+fn KeptGlyphs::push(self : KeptGlyphs, key : Int, u : Double, v : Double) -> Unit {
+  let i = self.len
+  if i >= self.key.length() {
+    self.grow(i + 1)
+  }
+  if i == 0 {
     self.gen = text_cache.forget_gen
   }
-  self.key.push(key)
-  self.uv.push(u)
-  self.uv.push(v)
+  self.key[i] = key
+  let p = i * 2
+  self.uv[p] = u
+  self.uv[p + 1] = v
+  self.len = i + 1
+}
+
+fn KeptGlyphs::clear(self : KeptGlyphs) -> Unit {
+  if physical_equal(self, empty_kept_glyphs) {
+    panic("must not clear shared empty_kept_glyphs sentinel")
+  }
+  self.len = 0
+  self.gen = text_cache.forget_gen
 }
 
 fn KeptGlyphs::set_at(self : KeptGlyphs, i : Int, key : Int, u : Double, v : Double) -> Unit {
+  if i < 0 || i >= self.len {
+    panic("kept glyph index out of bounds")
+  }
   self.key[i] = key
   let p = i * 2
   self.uv[p] = u
@@ -1333,7 +1361,10 @@ fn KeptGlyphs::set_at(self : KeptGlyphs, i : Int, key : Int, u : Double, v : Dou
 }
 
 fn KeptGlyphs::copy(self : KeptGlyphs) -> KeptGlyphs {
-  KeptGlyphs::{ key: self.key.copy(), uv: self.uv.copy(), gen: self.gen }
+  let out = KeptGlyphs::with_capacity(self.len)
+  out.extend(self)
+  out.gen = self.gen
+  out
 }
 
 fn KeptGlyphs::extend(self : KeptGlyphs, other : KeptGlyphs) -> Unit {
@@ -1348,13 +1379,19 @@ fn KeptGlyphs::extend(self : KeptGlyphs, other : KeptGlyphs) -> Unit {
   } else if other.gen != self.gen {
     self.gen = -1
   }
-  self.key.extend(other.key)
-  self.uv.extend(other.uv)
+  let at = self.len
+  let n = other.len
+  if at + n > self.key.length() {
+    self.grow(at + n)
+  }
+  other.key.blit_to(self.key, len=n, dst_offset=at)
+  other.uv.blit_to(self.uv, len=n * 2, dst_offset=at * 2)
+  self.len = at + n
 }
 
 // kept across runs: shared immutable empty sentinel for non-text blocks
 // invar-process-global: immutable shared empty sentinel
-let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::{ key: [], uv: [], gen: 0 }
+let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::{ key: FixedArray::make(0, 0), uv: FixedArray::make(0, 0.0), len: 0, gen: 0 }
 
 ///|
 /// Glyph `key` drawn from where `g` is, told to what is made to be kept (glyphs_kept).
@@ -1402,7 +1439,7 @@ fn check_kept_glyphs(kept : KeptGlyphs, sc : Double, draw : Bool, scan_all : Boo
   let uv = kept.uv
   let mut last_mono_plot = -1
   let mut valid = true
-  for i in 0..<keys.length() {
+  for i in 0..<kept.len {
     let slot = glyphs.find_slot(keys[i])
     if slot >= 0 {
       let g = glyphs.val_at(slot)

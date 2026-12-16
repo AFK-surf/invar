@@ -426,10 +426,10 @@ fn rft_emit(r : Rich, lay : RichLayout, ox : Double, oy : Double, alpha : Double
   inst_owners.truncate(n0)
   RftRun::{
     slots,
-    unplaced_meta: un.meta.copy(),
-    unplaced_vals: un.vals.copy(),
-    kept_key: kept.key.copy(),
-    kept_uv: kept.uv.copy(),
+    unplaced_meta: glyph_ints(un.meta, un.length() * 2),
+    unplaced_vals: glyph_doubles(un.vals, un.length() * 7),
+    kept_key: glyph_ints(kept.key, kept.length()),
+    kept_uv: glyph_doubles(kept.uv, kept.length() * 2),
     owners,
     culled: paint_culled.v - culled0,
     n,

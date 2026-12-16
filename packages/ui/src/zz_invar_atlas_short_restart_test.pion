@@ -32,13 +32,13 @@ test "atlas short on paint_frame restarts via frame_drawn without paint_watch to
     fn(root : view::View) {
       root.box(fn(b1 : view::View) {
         let _ = b1
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(b2 : view::View) {
         let _ = b2
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
       })
     },
     w=1800.0,
@@ -99,13 +99,13 @@ test "atlas short on paint_frame recovers cleanly with Tester check_looks(true)"
     fn(root : view::View) {
       root.box(fn(b1 : view::View) {
         let _ = b1
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(b2 : view::View) {
         let _ = b2
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
       })
     },
     w=1800.0,
@@ -143,8 +143,8 @@ test "paint_frame clears too_much when leaving an overflow screen" {
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
         let _ = b
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
       })
     },
     w=1800.0,
@@ -182,13 +182,13 @@ test "overflow screen locked in too_much still recovers when navigating directly
     fn(root : view::View) {
       root.box(fn(b1 : view::View) {
         let _ = b1
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(b2 : view::View) {
         let _ = b2
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
       })
     },
     w=1800.0,
@@ -258,8 +258,8 @@ test "scrolling overflow screen with per-frame content changes does not thrash a
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
         let _ = b
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
       })
     },
     w=1800.0,
@@ -302,8 +302,8 @@ test "single-shelf atlas overflow sets too_much and settles without infinite fra
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
         let _ = b
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
       })
     },
     w=1800.0,
@@ -338,15 +338,15 @@ test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree f
       // would prune the entire wrapper subtree unless `draws` includes `ride_kept.contains(c.id)`.
       root.box(fn(extra : view::View) {
         let _ = extra
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(wrap : view::View) {
         let _ = old(wrap, fn(c : Ctx) {
           c.text(atlas_run(0x4E00, 4)) |> ignore
         })
-          .width(view::Live::Is(Some(400.0)))
-          .height(view::Live::Is(Some(200.0)))
+        .width(view::Live::Is(Some(400.0)))
+        .height(view::Live::Is(Some(200.0)))
       })
     },
     w=1800.0,
@@ -372,7 +372,8 @@ test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree f
     match ride_kept.get(id) {
       Option::Some(k) => {
         for g in k.kept {
-          for key in g.key {
+          for gi in 0..<g.length() {
+            let key = g.key[gi]
             island_keys.push(key)
           }
         }
@@ -405,8 +406,8 @@ test "list_ride_kept preserves child ride_again glyphs against same-frame atlas 
     fn(root : view::View) {
       root.box(fn(sidebar : view::View) {
         let _ = sidebar
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -451,29 +452,30 @@ test "list_ride_kept preserves child ride_again glyphs against same-frame atlas 
   let heading_keys : Array[Int] = []
   match heading_id.v {
     Some(hid) =>
-      match view_blocks.get(hid) {
-        Option::Some(b) => {
-          for key in b.kept.key {
-            heading_keys.push(key)
-          }
+    match view_blocks.get(hid) {
+      Option::Some(b) => {
+        for gi in 0..<b.kept.length() {
+          let key = b.kept.key[gi]
+          heading_keys.push(key)
         }
-        Option::None => ()
       }
+      Option::None => ()
+    }
     None => ()
   }
   debug_assert(heading_keys.length() == 4, "heading ViewBlock must hold 4 glyphs, got \{heading_keys.length()}")
   let list_kept_glyphs = match list_held_id.v {
     Some(lid) =>
-      match ride_kept.get(lid) {
-        Option::Some(k) => {
-          let mut n = 0
-          for g in k.kept {
-            n = n + g.length()
-          }
-          n
+    match ride_kept.get(lid) {
+      Option::Some(k) => {
+        let mut n = 0
+        for g in k.kept {
+          n = n + g.length()
         }
-        Option::None => -1
+        n
       }
+      Option::None => -1
+    }
     None => -1
   }
   debug_assert(
@@ -529,10 +531,10 @@ test "glyphs_mark_drawn protects later live glyphs when an earlier glyph is miss
   t.frame()
   let kept = match box_id.v {
     Some(id) =>
-      match view_blocks.get(id) {
-        Option::Some(b) => b.kept.copy()
-        Option::None => KeptGlyphs::new()
-      }
+    match view_blocks.get(id) {
+      Option::Some(b) => b.kept.copy()
+      Option::None => KeptGlyphs::new()
+    }
     None => KeptGlyphs::new()
   }
   debug_assert(kept.length() == 3, "expected 3 glyphs in KeptGlyphs, got \{kept.length()}")
@@ -580,8 +582,8 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
     fn(root : view::View) {
       root.box(fn(sidebar : view::View) {
         let _ = sidebar
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -615,23 +617,24 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
   }
   match ride_kept.get(lid) {
     Option::Some(k) =>
-      ride_kept.put(lid, k.remade(anew=true, kept=empty_ride_kept))
+    ride_kept.put(lid, k.remade(anew=true, kept=empty_ride_kept))
     Option::None => panic("Scroll::list held container must be in ride_kept")
   }
   let heading_uvs : Array[(Int, Double, Double)] = []
   match heading_id.v {
     Some(hid) =>
-      match view_blocks.get(hid) {
-        Option::Some(b) => {
-          for key in b.kept.key {
-            match text_cache.glyphs.get(key) {
-              Some(g) => heading_uvs.push((key, g.u, g.v))
-              None => ()
-            }
+    match view_blocks.get(hid) {
+      Option::Some(b) => {
+        for gi in 0..<b.kept.length() {
+          let key = b.kept.key[gi]
+          match text_cache.glyphs.get(key) {
+            Some(g) => heading_uvs.push((key, g.u, g.v))
+            None => ()
           }
         }
-        Option::None => ()
       }
+      Option::None => ()
+    }
     None => ()
   }
   debug_assert(heading_uvs.length() == 4, "expected 4 heading glyphs before fill")
@@ -670,23 +673,23 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
         // Paint-time callback (`morph_overlay`) runs inside `view_paint` AFTER `view_glyphs_held` has
         // already returned and BEFORE `view_paint` reaches `main_pane` / `Scroll::list`.
         let _ = sidebar
-          .width(view::Live::Is(Some(40.0)))
-          .height(view::Live::Is(Some(40.0)))
-          .ground(view::Live::Is(0xFF333333L))
-          .morph_overlay(
-            ground_drawn_fn=fn(_px : Double, _py : Double, _w : Double, _h : Double) -> view::GroundShape {
-              match evict_target.v {
-                Some(key) => {
-                  evict_target.v = None
-                  gone_at_evict.v = ride_glyphs_gone.v
-                  text_cache.glyphs.remove(key)
-                  glyphs_lost.v = true
-                }
-                None => ()
+        .width(view::Live::Is(Some(40.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .ground(view::Live::Is(0xFF333333L))
+        .morph_overlay(
+          ground_drawn_fn=fn(_px : Double, _py : Double, _w : Double, _h : Double) -> view::GroundShape {
+            match evict_target.v {
+              Some(key) => {
+                evict_target.v = None
+                gone_at_evict.v = ride_glyphs_gone.v
+                text_cache.glyphs.remove(key)
+                glyphs_lost.v = true
               }
-              view::ground_as_laid
-            },
-          )
+              None => ()
+            }
+            view::ground_as_laid
+          },
+        )
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -720,10 +723,10 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
   debug_assert(ride_kept.get(rid) is Option::Some(_), "row must be cached in ride_kept")
   let evicted_key = match heading_id.v {
     Some(hid) =>
-      match view_blocks.get(hid) {
-        Option::Some(b) => b.kept.key[0]
-        Option::None => panic("missing heading ViewBlock")
-      }
+    match view_blocks.get(hid) {
+      Option::Some(b) => b.kept.key[0]
+      Option::None => panic("missing heading ViewBlock")
+    }
     None => panic("missing heading_id")
   }
   debug_assert(!glyphs_lost.v, "Frame 2 must start with glyphs_lost == false so view_glyphs_held does not pre-evict")
@@ -758,8 +761,8 @@ test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph 
     fn(root : view::View) {
       root.box(fn(sidebar : view::View) {
         let _ = sidebar
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let b = root.box(fn(v : view::View) {
         let _ = v.words(view::Live::By(fn() { heading_words.get() }), look=view::words_plain)
@@ -777,17 +780,17 @@ test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph 
   t.frame()
   let (missing_key, live_key, live_u, live_v) = match box_id.v {
     Some(id) =>
-      match view_blocks.get(id) {
-        Option::Some(b) => {
-          let mk = b.kept.key[0]
-          let lk = b.kept.key[3]
-          match text_cache.glyphs.get(lk) {
-            Some(g) => (mk, lk, g.u, g.v)
-            None => panic("missing live glyph 3")
-          }
+    match view_blocks.get(id) {
+      Option::Some(b) => {
+        let mk = b.kept.key[0]
+        let lk = b.kept.key[3]
+        match text_cache.glyphs.get(lk) {
+          Some(g) => (mk, lk, g.u, g.v)
+          None => panic("missing live glyph 3")
         }
-        Option::None => panic("missing heading ViewBlock")
       }
+      Option::None => panic("missing heading ViewBlock")
+    }
     None => panic("missing box_id")
   }
   // Remove only glyph 0 without setting glyphs_lost.v so Frame 2 enters before_full -> glyphs_held_drawn()
@@ -878,8 +881,8 @@ test "replaying a hosted island via ride_again spoils enclosing list_riding" {
           old(s, fn(ctx : Ctx) {
             ctx.text("island") |> ignore
           })
-            .width(view::Live::Is(Some(200.0)))
-            .height(view::Live::Is(Some(40.0)))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(40.0)))
           let _ = s.box(fn(sib : view::View) {
             let _ = sib.words(view::Live::By(fn() { list_sibling.get() }), look=view::words_plain)
           })
@@ -935,23 +938,23 @@ test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
     fn(root : view::View) {
       root.box(fn(sidebar : view::View) {
         let _ = sidebar
-          .width(view::Live::Is(Some(40.0)))
-          .height(view::Live::Is(Some(40.0)))
-          .ground(view::Live::Is(0xFF333333L))
-          .morph_overlay(
-            ground_drawn_fn=fn(_px : Double, _py : Double, _w : Double, _h : Double) -> view::GroundShape {
-              match evict_target.v {
-                Some(key) => {
-                  evict_target.v = None
-                  gone_at_evict.v = ride_glyphs_gone.v
-                  text_cache.glyphs.remove(key)
-                  glyphs_lost.v = true
-                }
-                None => ()
+        .width(view::Live::Is(Some(40.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .ground(view::Live::Is(0xFF333333L))
+        .morph_overlay(
+          ground_drawn_fn=fn(_px : Double, _py : Double, _w : Double, _h : Double) -> view::GroundShape {
+            match evict_target.v {
+              Some(key) => {
+                evict_target.v = None
+                gone_at_evict.v = ride_glyphs_gone.v
+                text_cache.glyphs.remove(key)
+                glyphs_lost.v = true
               }
-              view::ground_as_laid
-            },
-          )
+              None => ()
+            }
+            view::ground_as_laid
+          },
+        )
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -982,10 +985,10 @@ test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
   debug_assert(ride_kept.get(lid) is Option::Some(_), "Scroll::list must be cached in ride_kept")
   let evicted_key = match heading_id.v {
     Some(hid) =>
-      match view_blocks.get(hid) {
-        Option::Some(b) => b.kept.key[0]
-        Option::None => panic("missing heading ViewBlock")
-      }
+    match view_blocks.get(hid) {
+      Option::Some(b) => b.kept.key[0]
+      Option::None => panic("missing heading ViewBlock")
+    }
     None => panic("missing heading_id")
   }
   debug_assert(!glyphs_lost.v, "Frame 2 must start with glyphs_lost == false")
@@ -1013,8 +1016,8 @@ test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlie
     fn(root : view::View) {
       root.box(fn(sidebar : view::View) {
         let _ = sidebar
-          .width(view::Live::Is(Some(1600.0)))
-          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -1046,17 +1049,17 @@ test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlie
   debug_assert(ride_kept.get(rid) is Option::Some(_), "row must be cached in ride_kept")
   let (missing_key, live_key, live_u, live_v) = match heading_id.v {
     Some(hid) =>
-      match view_blocks.get(hid) {
-        Option::Some(b) => {
-          let mk = b.kept.key[0]
-          let lk = b.kept.key[3]
-          match text_cache.glyphs.get(lk) {
-            Some(g) => (mk, lk, g.u, g.v)
-            None => panic("missing live glyph 3")
-          }
+    match view_blocks.get(hid) {
+      Option::Some(b) => {
+        let mk = b.kept.key[0]
+        let lk = b.kept.key[3]
+        match text_cache.glyphs.get(lk) {
+          Some(g) => (mk, lk, g.u, g.v)
+          None => panic("missing live glyph 3")
         }
-        Option::None => panic("missing heading ViewBlock")
       }
+      Option::None => panic("missing heading ViewBlock")
+    }
     None => panic("missing heading_id")
   }
   // Remove glyph 0 without setting glyphs_lost.v so Frame 2 enters before_full -> glyphs_held_drawn()
