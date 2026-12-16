@@ -1,0 +1,76 @@
+// A push sent while a pop goes takes the page the pop reveals back under from where it is drawn, as fast, not from
+// where it rests: no page jumps between two frames (the Tester's sizes-steady gate holds each frame), the new page
+// coming in where the popped one was.
+
+import "ui"
+import "view"
+
+///|
+test "nav: a push sent while a pop goes takes the page it reveals back from where it is drawn" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("home", "Home")
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        let _ = page.ground(view::Live::Is(0xFFFFFFFFL))
+        for i = 0; i < 12; i = i + 1 {
+          let _ = page.box(fn(row : view::View) {
+            let _ = row.height(view::Live::Is(Some(44.0)))
+            let _ = row.words(view::Live::Is(entry.route + " row \{i}"), look=view::words_plain)
+          })
+        }
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+  let _ = t.frames(10, ms=16.0)
+  ctrl.push("detail", "Detail")
+  while ctrl.mode() != NavMode::Idle {
+    let _ = t.frame_as_host()
+  }
+  debug_assert(ctrl.pop(), "pop")
+  for _ in 0..<9 {
+    let _ = t.frame_as_host()
+  }
+  let p = ctrl.progress_at(t.time())
+  debug_assert(p > 0.2 && p < 0.95, "the pop part way: \{p}")
+  ctrl.push("again", "Again")
+  // (the push takes it on from there, the page under going back as it came)
+  debug_assert((ctrl.progress_at(t.time()) - p).abs() < 1.0e-9, "the push begins where the pop was: \{p} then \{ctrl.progress_at(t.time())}")
+  while ctrl.mode() != NavMode::Idle {
+    let _ = t.frame_as_host()
+  }
+  debug_assert(ctrl.depth() == 2, "the popped page gone, the new one on the root")
+  t.dispose()
+}
+
+///|
+test "nav: a push sent with a pop in the same moment comes in from a whole width off" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("home", "Home")
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        let _ = page.words(view::Live::Is(entry.route), look=view::words_plain)
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+  let _ = t.frames(10, ms=16.0)
+  ctrl.push("detail", "Detail")
+  while ctrl.mode() != NavMode::Idle {
+    let _ = t.frame_as_host()
+  }
+  // (the pop not yet on its way: nothing of it drawn)
+  debug_assert(ctrl.pop(), "pop")
+  ctrl.push("next", "Next")
+  debug_assert(ctrl.mode() == NavMode::Pushing, "pushing, not cut")
+  debug_assert(ctrl.progress_at(t.time()) == 1.0, "from a whole width off: \{ctrl.progress_at(t.time())}")
+  while ctrl.mode() != NavMode::Idle {
+    let _ = t.frame_as_host()
+  }
+  debug_assert(ctrl.depth() == 2, "the popped page gone, the new one on the root")
+  t.dispose()
+}
