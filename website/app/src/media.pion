@@ -64,7 +64,7 @@ pub fn picture(
     }
     p.image(fn() { if near() { Some((media(name()), "", 4096)) } else { None } })
     // (what the tests read: the URL as it is first asked for)
-    p.show(near, fn(_mark : view::View) { site.note_asked(media(signals::untracked(name))) }, at_once=true)
+    p.reacts(near, fn(on : Bool) { if on { site.note_asked(media(signals::untracked(name))) } })
     p.image_covers(true).image_fades(true)
   })
 }
