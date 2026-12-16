@@ -1593,7 +1593,57 @@ assert '<noscript><p>Please <a href=\"/help\">enable JS</a></p></noscript>' in i
 assert 'href=\"./boot-icon.svg\"' in idx and 'data-wasm=\"./my_web_app.wasm\"' in idx
 " "$TMP/boot_custom_html.json" "$BOOT_OUT"
     rm -rf "$BOOT_WEB_DIR/web"
-    echo "OK: web boot customization (--title escaping, XSS guard, Tier 1 boot.json+icon+color guard, Tier 2 bespoke index.html)"
+
+    # --precompress emits .gz (and .br when brotli is available) sidecars matching raw assets, and a rebuild without --precompress reconciles them away.
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --precompress --json > "$TMP/boot_precompress.json"
+    assert_py "
+import gzip, json, os, shutil, subprocess, sys
+res = json.load(open(sys.argv[1]))
+out = sys.argv[2]
+assert res['ok'] is True, res
+pf = res.get('precompress_files')
+assert isinstance(pf, list) and len(pf) > 0, res
+for rel in ('my_web_app.wasm', 'index.html', 'host.js', 'pion_host_bridge.mjs', 'pion_wasm_rt_web.min.mjs'):
+    gz = rel + '.gz'
+    assert gz in pf and os.path.isfile(os.path.join(out, gz)), f'missing {gz}: {pf}'
+    assert gzip.decompress(open(os.path.join(out, gz), 'rb').read()) == open(os.path.join(out, rel), 'rb').read(), f'gz mismatch on {rel}'
+if shutil.which('brotli') and res.get('brotli_bytes') is not None:
+    for rel in ('my_web_app.wasm', 'index.html', 'host.js'):
+        br = rel + '.br'
+        assert br in pf and os.path.isfile(os.path.join(out, br)), f'missing {br}: {pf}'
+        dec = subprocess.check_output(['brotli', '-dc', os.path.join(out, br)])
+        assert dec == open(os.path.join(out, rel), 'rb').read(), f'br mismatch on {rel}'
+" "$TMP/boot_precompress.json" "$BOOT_OUT"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json > "$TMP/boot_no_precompress.json"
+    assert_py "
+import json, os, sys
+res = json.load(open(sys.argv[1]))
+out = sys.argv[2]
+assert res['ok'] is True and 'precompress_files' not in res, res
+assert 'my_web_app.wasm.gz' in res.get('stale_removed', []), res
+assert not os.path.exists(os.path.join(out, 'my_web_app.wasm.gz'))
+assert not os.path.exists(os.path.join(out, 'index.html.gz'))
+assert not os.path.exists(os.path.join(out, 'my_web_app.wasm.br'))
+" "$TMP/boot_no_precompress.json" "$BOOT_OUT"
+
+    # Security: invalid multi-segment pkg_name and existing output symlinks must be rejected cleanly.
+    BAD_PKG_DIR="$TMP/bad_pkg"
+    mkdir -p "$BAD_PKG_DIR/src"
+    printf 'name = "../escape"\n' > "$BAD_PKG_DIR/pion.toml"
+    if "$INVAR" web build --pkg "$BAD_PKG_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --precompress --json >/dev/null 2>&1; then
+      echo "FAIL: invar web build should reject traversal pkg_name ../escape" >&2
+      exit 1
+    fi
+    SYM_TARGET="$TMP/sym_target.txt"
+    printf 'DO_NOT_TOUCH\n' > "$SYM_TARGET"
+    ln -sf "$SYM_TARGET" "$BOOT_OUT/my_web_app.wasm.gz"
+    if "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --precompress --json >/dev/null 2>&1; then
+      echo "FAIL: invar web build --precompress should refuse writing to existing symlink sidecar" >&2
+      exit 1
+    fi
+    test "$(cat "$SYM_TARGET")" = "DO_NOT_TOUCH"
+    rm -f "$BOOT_OUT/my_web_app.wasm.gz"
+    echo "OK: web boot customization & --precompress (--title escaping, XSS guard, Tier 1/2, .gz/.br sidecars + reconciliation + traversal/symlink guard)"
   ) > "$TMP/log_step8b_boot.txt" 2>&1 &
   PID_8B_BOOT=$!
 

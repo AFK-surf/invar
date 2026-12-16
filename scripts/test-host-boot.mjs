@@ -18,6 +18,9 @@ const htmlPath = path.resolve(import.meta.dirname, "..", "web", "index.html");
 const hostPath = path.resolve(import.meta.dirname, "..", "web", "host.js");
 const html = fs.readFileSync(htmlPath, "utf8");
 const hostSrc = fs.readFileSync(hostPath, "utf8");
+const headPreMatch = html.match(/<script>(\{[\s\S]*?\})<\/script><script defer src="\.\/host\.js"><\/script>/);
+assert.ok(headPreMatch, "web/index.html must contain t=0 inline wasm pre-starter before deferred host.js");
+const headPreBody = headPreMatch[1];
 const m = html.match(/<script type="module">([\s\S]*?)<\/script>/);
 assert.ok(m, "web/index.html must contain <script type=\"module\">");
 const bootBody = m[1]
@@ -58,7 +61,7 @@ function makeHostBootApi() {
   return w.__mbhost;
 }
 
-function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost = false, deferFont = false, fontMode = "ok", deferInstantiate = false, bootConfig = null } = {}) {
+function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost = false, deferFont = false, fontMode = "ok", deferInstantiate = false, bootConfig = null, search = "", contentType = "application/wasm", httpStatus = 200, hasCompileStreaming = true } = {}) {
   const listeners = new Map();
   const bootClasses = new Set();
   const bootAttrs = new Map();
@@ -73,6 +76,10 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
   const faceAddCalls = [];
   const fetchUrls = [];
   const timers = [];
+  let cloneCalls = 0;
+  let compileStreamingCalls = 0;
+  let compileCalls = 0;
+  let instantiateCalls = 0;
 
   const statusWrites = [];
   const mkEl = (id, attrMap = bootAttrs) => {
@@ -188,8 +195,8 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
     },
     location: {
       origin: "https://app.example",
-      href: "https://app.example/demo/",
-      search: "",
+      href: "https://app.example/demo/" + search,
+      search,
       reload: () => {},
     },
     URL,
@@ -217,15 +224,32 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
       RuntimeError: WebAssembly.RuntimeError,
       CompileError: WebAssembly.CompileError,
       LinkError: WebAssembly.LinkError,
-      instantiateStreaming: () =>
-        deferInstantiate
+      ...(hasCompileStreaming
+        ? {
+            compileStreaming: () => {
+              compileStreamingCalls++;
+              return deferInstantiate
+                ? new Promise((resolve) => {
+                    resolveInstantiate = () => resolve({ __wasmMod: true });
+                  })
+                : Promise.resolve({ __wasmMod: true });
+            },
+          }
+        : {}),
+      compile: () => {
+        compileCalls++;
+        return deferInstantiate
           ? new Promise((resolve) => {
-              resolveInstantiate = resolve;
+              resolveInstantiate = () => resolve({ __wasmMod: true });
             })
-          : Promise.resolve({ instance: { exports: { main: () => {} } } }),
-      instantiate: async () => ({
-        instance: { exports: { main: () => {} } },
-      }),
+          : Promise.resolve({ __wasmMod: true });
+      },
+      instantiate: async (mod) => {
+        instantiateCalls++;
+        // Real WebAssembly.instantiate(Module, imports) returns Instance directly (exports on top level).
+        if (mod && mod.__wasmMod) return { exports: { main: () => {} } };
+        return { instance: { exports: { main: () => {} } } };
+      },
     },
     fetch: (url) => {
       fetchUrls.push(String(url));
@@ -245,9 +269,11 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
     },
   };
 
+  vm.runInNewContext(headPreBody, ctx, { filename: "web/index.html#head" });
   vm.runInNewContext(bootBody, ctx, { filename: "web/index.html" });
   return {
     win,
+    ctx,
     els,
     events,
     entered,
@@ -259,6 +285,18 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
     bootClasses,
     bootAttrs,
     barAttrs,
+    get cloneCalls() {
+      return cloneCalls;
+    },
+    get compileStreamingCalls() {
+      return compileStreamingCalls;
+    },
+    get compileCalls() {
+      return compileCalls;
+    },
+    get instantiateCalls() {
+      return instantiateCalls;
+    },
     runTimers: () => {
       for (const t of timers) {
         if (!t.cleared && !t.ran) {
@@ -278,14 +316,24 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
     },
     finishWasmFetch: () =>
       resolveWasmFetch({
-        ok: true,
-        status: 200,
-        headers: { get: () => "1024" },
-        clone: () => ({}),
+        ok: httpStatus >= 200 && httpStatus < 300,
+        status: httpStatus,
+        headers: {
+          get: (k) => {
+            const lk = String(k).toLowerCase();
+            if (lk === "content-type") return contentType;
+            if (lk === "content-length") return "1024";
+            return null;
+          },
+        },
+        clone: () => {
+          cloneCalls++;
+          return {};
+        },
         body: { cancel: () => Promise.resolve() },
-        arrayBuffer: async () => new ArrayBuffer(8),
+        arrayBuffer: async () => new ArrayBuffer(2048),
       }),
-    finishInstantiate: () => resolveInstantiate({ instance: { exports: { main: () => {} } } }),
+    finishInstantiate: () => resolveInstantiate(),
     finishFontFetch: () => resolveFontAdd(true),
     failFontFetch: (e = new Error("font load failed")) => rejectFontAdd(e),
     emitHostStage: (stage, ready, total) => mbhost.emitHostStage?.(stage, ready, total),
@@ -296,7 +344,7 @@ function runBootHarness({ bootOpacity = "0", reducedMotion = false, useRealHost 
 }
 
 async function flushMicrotasks() {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
 }
 
 // 1. Third-party & cross-origin errors/rejections before ready must be ignored.
@@ -614,4 +662,114 @@ console.log("test-host-boot: base 5/5 PASS");
   }
 }
 
-console.log("test-host-boot: 9/9 PASS");
+// 10. t=0 parallel zero-clone streaming compile:
+//     - no crossorigin wasm <link rel="preload">, deferred host.js in <head>
+//     - application/wasm uses WebAssembly.compileStreaming with zero r.clone()
+//     - non-wasm MIME falls back cleanly to arrayBuffer() + WebAssembly.compile with zero r.clone() and single fetch
+//     - ?wasm=./custom.wasm and ?dark=1 are resolved at t=0; HTTP error surfaces cleanly on #boot.err
+{
+  assert.ok(!html.includes('rel="preload" href="./lg_web.wasm"'), "no redundant crossorigin wasm preload");
+  assert.ok(html.includes('<script defer src="./host.js"></script>'), "host.js loaded with defer in head");
+  assert.ok(!html.includes(".clone()"), "boot script never calls Response.clone()");
+
+  const hStream = runBootHarness({ bootOpacity: "0", search: "?wasm=./custom_app.wasm&dark=1" });
+  assert.equal(hStream.ctx.document.documentElement.className, "d", "?dark=1 applied at t=0");
+  assert.deepEqual(hStream.fetchUrls, ["./custom_app.wasm"], "?wasm= fetched at t=0");
+  hStream.finishWasmFetch();
+  await flushMicrotasks();
+  assert.equal(hStream.cloneCalls, 0, "streaming compile never calls r.clone()");
+  assert.equal(hStream.compileStreamingCalls, 1, "application/wasm uses compileStreaming");
+  assert.equal(hStream.compileCalls, 0, "application/wasm skips arrayBuffer compile");
+  assert.equal(hStream.instantiateCalls, 1, "instantiates compiled module once");
+  assert.equal(hStream.win.__perf.wasmUrl, "./custom_app.wasm");
+  assert.equal(hStream.win.__perf.wasmBytes, 1024);
+  assert.equal(hStream.win._wp, undefined, "internal _wp slot cleaned up");
+  assert.equal(hStream.entered.length, 1);
+
+  const hFallback = runBootHarness({ bootOpacity: "0", contentType: "application/octet-stream" });
+  hFallback.finishWasmFetch();
+  await flushMicrotasks();
+  assert.equal(hFallback.fetchUrls.length, 1, "non-wasm MIME fallback never re-fetches");
+  assert.equal(hFallback.cloneCalls, 0, "non-wasm MIME fallback never calls r.clone()");
+  assert.equal(hFallback.compileStreamingCalls, 0, "non-wasm MIME skips compileStreaming");
+  assert.equal(hFallback.compileCalls, 1, "non-wasm MIME compiles arrayBuffer");
+  assert.equal(hFallback.win.__perf.wasmBytes, 2048, "fallback records actual arrayBuffer byteLength");
+  assert.equal(hFallback.entered.length, 1);
+
+  const h404 = runBootHarness({ bootOpacity: "1", httpStatus: 404 });
+  h404.finishWasmFetch();
+  await flushMicrotasks();
+  assert.equal(h404.bootClasses.has("err"), true, "HTTP 404 from t=0 pre-starter surfaces #boot.err");
+  assert.ok(h404.bootErrorText.includes("HTTP 404"), "boot error shows HTTP 404");
+  assert.equal(h404.events.at(-1)?.phase, "error");
+
+  // Real Node Response + real WebAssembly.compileStreaming/compile verification for MIME edge cases:
+  // WebAssembly Web API rejects parameterized MIME (e.g. "application/wasm; charset=utf-8") in compileStreaming,
+  // so only exact parameterless "application/wasm" (with optional OWS) may take compileStreaming.
+  const minWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  for (const [ct, expectStreaming] of [
+    ["application/wasm", true],
+    ["  application/wasm  ", true],
+    ["APPLICATION/WASM", false],
+    ["application/wasm; charset=utf-8", false],
+    ["application/wasmfoo", false],
+    ["application/octet-stream", false],
+  ]) {
+    let csCalls = 0, cCalls = 0;
+    const realWin = {
+      document: { documentElement: { className: "" } },
+      location: { search: "" },
+      URLSearchParams,
+      performance: { now: () => 10 },
+      fetch: async () => new Response(minWasm, { status: 200, headers: { "content-type": ct, "content-length": String(minWasm.byteLength) } }),
+      WebAssembly: {
+        compileStreaming: (r) => { csCalls++; return WebAssembly.compileStreaming(r); },
+        compile: (a) => { cCalls++; return WebAssembly.compile(a); },
+      },
+    };
+    realWin.window = realWin;
+    vm.runInNewContext(headPreBody, realWin, { filename: "web/index.html#head-real" });
+    const mod = await realWin._wp.p;
+    assert.ok(mod instanceof WebAssembly.Module, `compiled valid WebAssembly.Module for Content-Type=${ct}`);
+    assert.equal(csCalls, expectStreaming ? 1 : 0, `compileStreaming call count for Content-Type=${ct}`);
+    assert.equal(cCalls, expectStreaming ? 0 : 1, `compile fallback call count for Content-Type=${ct}`);
+  }
+
+  // Missing window._wp (e.g. inline head blocked): module must not throw synchronously; async boot surfaces #boot.err.
+  {
+    const errClasses = new Set();
+    let errEvents = [];
+    const noPreCtx = {
+      window: null,
+      document: {
+        documentElement: { className: "" },
+        getElementById: (id) => id === "boot" ? {
+          classList: { add: (c) => errClasses.add(c), remove: (c) => errClasses.delete(c), contains: (c) => errClasses.has(c) },
+          setAttribute() {}, querySelector: () => null,
+        } : null,
+        createElement: () => ({}),
+        createTextNode: () => ({}),
+        body: { append() {} },
+      },
+      location: { origin: "https://app.example", href: "https://app.example/", search: "", reload() {} },
+      URL, URLSearchParams, CustomEvent: class { constructor(t, i) { this.type = t; this.detail = i?.detail; } },
+      performance: { now: () => 0 }, console: { log() {}, error() {} },
+      matchMedia: () => ({ matches: false }), getComputedStyle: () => ({ opacity: "1" }),
+      setTimeout: () => 1, clearTimeout() {}, queueMicrotask,
+      WebAssembly,
+      R: () => ({ imports: {}, getMemory: () => null, bindExports() {} }),
+      B: () => ({ frameTimes: [], enter() {} }),
+    };
+    noPreCtx.window = {
+      __invarBoot: (d) => errEvents.push(d),
+      addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    };
+    // Must not throw synchronously at module evaluation
+    vm.runInNewContext(bootBody, noPreCtx, { filename: "web/index.html#no-pre" });
+    await flushMicrotasks();
+    assert.equal(errClasses.has("err"), true, "missing _wp surfaces #boot.err cleanly via async catch");
+    assert.equal(errEvents.at(-1)?.phase, "error", "missing _wp emits error boot event");
+  }
+}
+
+console.log("test-host-boot: 10/10 PASS");

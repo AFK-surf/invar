@@ -369,11 +369,13 @@ function frameOf(...insts) {
 
 const flushMicrotasks = () => new Promise((r) => setImmediate(r));
 
-// Background idle prewarm plan: lightweight UI kinds first, then post modes 1-2, then glass/lens kinds.
-// Never prewarms the fallback uber-shader (-1) or rare modes (hole 9, bubble-tail 13, post 3..6, adaptive).
+// Background idle prewarm plan: lightweight UI kinds first, then blur passes (basic + dual-scale),
+// then glass/lens kinds and adaptive ink samplers. Never prewarms the fallback uber-shader (-1) or
+// rare modes (hole 9, bubble-tail 13, contained post 3, progressive post 4/7).
 const PREWARM_KINDS = [0, 1, 2, 7, 11, 4, 10, 3, 5, 20, 21, 6, 8];
-const PREWARM_POST_MODES = [1, 2, 8];
-const PREWARM_TOTAL = PREWARM_KINDS.length + PREWARM_POST_MODES.length;
+const PREWARM_POST_MODES = [1, 2, 8, 5, 6];
+const PREWARM_AD_COUNT = 2;
+const PREWARM_TOTAL = PREWARM_KINDS.length + PREWARM_POST_MODES.length + PREWARM_AD_COUNT;
 
 // The shader as the GLSL preprocessor leaves it for given macro definitions.
 function preprocess(src, defsInit) {
@@ -2257,7 +2259,7 @@ test('prewarm is deferred past first paint, paced strictly one program at a time
   assert.ok(![...b.gl.shaderSrc.values()].some((src) => src.includes('#define MB_PLAIN_CLIP')), 'plain clip variants compile only on demand');
   assert.ok(![...b.gl.shaderSrc.values()].some((src) => src.includes('#define MB_ROUND_CLIP')), 'round clips compile only on demand');
   assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS, 'prewarms common UI + glass kinds in order, never -1 or 9');
-  assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'prewarms basic blur post modes 1, 2 and 8 only');
+  assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'prewarms basic and dual-scale blur post modes 1, 2, 8, 5, 6');
   assert.equal(count('linkProgram'), linksAfterFrame1 + PREWARM_TOTAL);
   const warmed = instanceVertices(b.gl);
   assert.equal(warmed.get(6), warmed.get(20), 'idle prewarm shares the liquid vertex');
@@ -2891,7 +2893,7 @@ test('a full box ready or linking keeps the original idle order', () => {
     b.drainTasks(400);
     const expected = PREWARM_KINDS.filter((k) => k !== kind);
     assert.deepEqual(b.gl.oneKinds(), [16, kind, ...expected]);
-    assert.equal(b.gl.count('linkProgram'), links + expected.length + PREWARM_POST_MODES.length);
+    assert.equal(b.gl.count('linkProgram'), links + expected.length + PREWARM_POST_MODES.length + PREWARM_AD_COUNT);
   }
 });
 
@@ -3531,4 +3533,65 @@ test('an opaque viewport fill replaces the clear and only its matching prefix di
     const changed = floor.slice(); changed[slot] = -1;
     assert.ok(draws(changed).length > 0);
   }
+});
+
+test('idle prewarm covers glass menu morph (dual-scale post 5/6, lens, dark adaptive ink) and clear fade-out with zero deferral', () => {
+  const b = makeBrowser({ parallel: true, completionStatus: () => true });
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  b.drainTasks(400);
+  const linksAfterPrewarm = b.gl.count('linkProgram');
+
+  // 1. First open: dual-scale liquid menu morph (a=0.404, blur=2.0 -> post 5 & 6) + dark adaptive ink (adProg & adPeakProg) + content_lens (kind 8)
+  const openMenu = makeInst(6, 0, -1);
+  openMenu[2] = 180; openMenu[3] = 120;
+  openMenu[7] = 2.0;
+  openMenu[8] = 0.12; openMenu[9] = 0.12; openMenu[10] = 0.14; openMenu[11] = 0.404;
+  openMenu[14] = -1.0; // adaptive ink
+  const lens = makeInst(8, 0, 0);
+  lens[2] = 180; lens[3] = 120; lens[7] = 4.0;
+  assert.equal(b.H.present(frameOf(makeInst(0), openMenu, lens), 3, 1, 1, 1), 'presented', 'first open presents immediately without deferral');
+  assert.equal(b.H.isShaderWaiting(), false, 'first open triggers zero shader wait');
+  assert.equal(b.gl.count('linkProgram'), linksAfterPrewarm, 'first open links zero new shaders');
+
+  // 2. First close: clear-liquid fade-out (a=0.06 <= 0.104 -> MB_KIND_LIQUID_CLEAR) + lens
+  const closeMenu = makeInst(6, 0, -2);
+  closeMenu[2] = 180; closeMenu[3] = 120;
+  closeMenu[7] = 1.2;
+  closeMenu[8] = 0.12; closeMenu[9] = 0.12; closeMenu[10] = 0.14; closeMenu[11] = 0.06;
+  assert.equal(b.H.present(frameOf(makeInst(0), closeMenu, lens), 3, 1, 1, 1), 'presented', 'first close presents immediately without deferral');
+  assert.equal(b.H.isShaderWaiting(), false, 'first close triggers zero shader wait');
+  assert.equal(b.gl.count('linkProgram'), linksAfterPrewarm, 'first close links zero new shaders');
+});
+
+test('H.stop() cancels idle prewarm timers and drops unadopted pending links across main and child windows', async () => {
+  let completeNow = true;
+  const b = makeBrowser({
+    parallel: true,
+    completionStatus: () => completeNow,
+    onFrame(H) { if (H.windows(4, 0, '') === 1) H.present(frameOf(makeInst(0)), 1, 1, 1, 1); },
+  });
+  await flushMicrotasks();
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  // Start 1 in-flight prewarm link on main window
+  completeNow = false;
+  b.runNextTask();
+  const mainLinksAtStop = b.gl.count('linkProgram');
+  assert.ok(mainLinksAtStop > 2, 'main window started an in-flight prewarm program');
+
+  // Open a popup window and present 1 frame so its prewarm timer is also armed
+  completeNow = true;
+  const wid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  assert.equal(wid, 1);
+  const popup = b.popups[0];
+  b.H.requestFrame();
+  while (popup.rafs.length) popup.rafs.shift()(16);
+  const popupLinksAtStop = popup.gl.count('linkProgram');
+
+  b.H.stop();
+  assert.equal(b.pendingTasks().length, 0, 'H.stop() cancels all scheduled prewarm timers');
+  b.drainTasks(400);
+  assert.equal(b.gl.count('linkProgram'), mainLinksAtStop, 'H.stop() prevents any further main linkProgram calls');
+  assert.equal(popup.gl.count('linkProgram'), popupLinksAtStop, 'H.stop() prevents any further popup linkProgram calls');
+  // Unadopted in-flight prewarm program on main window was deleted on stop
+  assert.ok(b.gl.deletedProgs.size >= 1, 'H.stop() deletes unadopted pending prewarm program');
 });
