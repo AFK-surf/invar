@@ -1,0 +1,115 @@
+// The fake host's GB18030 decoder (fake_gb18030.pion) held to what a system's tables decode: the code points of the
+// valid sequences as Python's `gb18030` codec gives them, what is not GB18030 as U+FFFD, and every two-byte code and
+// every four-byte index of the BMP folded into one sum that the same codec gives too.
+
+///|
+fn gbt_bytes(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = xs[i].to_byte()
+  }
+  b
+}
+
+///|
+fn gbt_decode(xs : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  for c in utf16::scalars(gb18030_decode(gbt_bytes(xs))) {
+    out.push(c.to_int())
+  }
+  out
+}
+
+///|
+fn gbt_hex(xs : Array[Int]) -> String {
+  let sb = StringBuilder()
+  for x in xs {
+    sb.write_string(" \{x}")
+  }
+  sb.to_string()
+}
+
+///|
+fn gbt_same(xs : Array[Int], want : Array[Int], what : String) -> Unit {
+  let got = gbt_decode(xs)
+  debug_assert(got == want, "\{what}:\{gbt_hex(xs)} decodes to\{gbt_hex(got)}, not\{gbt_hex(want)}")
+}
+
+test "gb18030: ascii and two-byte codes, lead and trail bytes at their ends" {
+  gbt_same([0x41, 0x62, 0x31, 0x7E], [0x41, 0x62, 0x31, 0x7E], "ascii")
+  gbt_same([0xD6, 0xD0, 0xCE, 0xC4], [0x4E2D, 0x6587], "中文")
+  gbt_same([0xB0, 0xA1], [0x554A], "啊")
+  gbt_same([0xA1, 0xA1], [0x3000], "ideographic space")
+  gbt_same([0xF7, 0xFE], [0x9F44], "last GB2312 row")
+  gbt_same([0x81, 0x40], [0x4E02], "first lead, first trail")
+  gbt_same([0x81, 0x7E], [0x4E8A], "first lead, trail before 0x7F")
+  gbt_same([0x81, 0x80], [0x4E90], "first lead, trail after 0x7F")
+  gbt_same([0x81, 0xFE], [0x4FA2], "first lead, last trail")
+  gbt_same([0xFE, 0x40], [0xFA0C], "last lead, first trail")
+  gbt_same([0xFE, 0x7E], [0xE843], "last lead, trail before 0x7F")
+  gbt_same([0xFE, 0x80], [0x4723], "last lead, trail after 0x7F")
+  gbt_same([0xFE, 0xFE], [0xE4C5], "last lead, last trail")
+}
+
+test "gb18030: four-byte codes of the BMP at the ends of their runs, and past them" {
+  gbt_same([0x81, 0x30, 0x81, 0x30], [0x80], "index 0, the first run")
+  gbt_same([0x81, 0x30, 0x84, 0x35], [0xA3], "the end of the first run")
+  gbt_same([0x81, 0x30, 0x84, 0x36], [0xA5], "the start of the second run")
+  gbt_same([0x81, 0x38, 0xFE, 0x34], [0x2E89], "a run in the middle")
+  gbt_same([0x81, 0x38, 0xFE, 0x35], [0x2E8A], "the one after it")
+  gbt_same([0x84, 0x31, 0xA2, 0x34], [0xFFE6], "the last run")
+  gbt_same([0x84, 0x31, 0xA4, 0x39], [0xFFFF], "index 39419, the last of the BMP")
+  gbt_same([0x84, 0x31, 0xA5, 0x30], [0xFFFD], "index 39420, none")
+  // (the run below the surrogates ends at U+D7FF; the next index is the next run's: no surrogate is ever decoded)
+  gbt_same([0x83, 0x36, 0xC7, 0x38], [0xD7FF], "the last before the surrogates")
+  gbt_same([0x83, 0x36, 0xC7, 0x39], [0xE76C], "the first after them")
+  debug_assert(gb_four(-1) == 0xFFFD, "an index below the first run")
+}
+
+test "gb18030: four-byte codes of the planes above the BMP, and past U+10FFFF" {
+  gbt_same([0x90, 0x30, 0x81, 0x30], [0x10000], "U+10000")
+  gbt_same([0x94, 0x39, 0xFC, 0x36], [0x1F600], "U+1F600")
+  gbt_same([0xE3, 0x32, 0x9A, 0x35], [0x10FFFF], "U+10FFFF")
+  gbt_same([0xE3, 0x32, 0x9A, 0x36], [0xFFFD], "past U+10FFFF")
+  gbt_same([0xFE, 0x39, 0xFE, 0x39], [0xFFFD], "the last four-byte index")
+  debug_assert(gb_four(189000) == 0x10000 && gb_four(188999) == 0xFFFD, "where the planes above start")
+}
+
+test "gb18030: what is not GB18030, cut short or out of range" {
+  gbt_same([0x80], [0xFFFD], "0x80")
+  gbt_same([0xFF], [0xFFFD], "0xFF")
+  gbt_same([0x81], [0xFFFD], "a lead byte alone")
+  gbt_same([0x81, 0x7F], [0xFFFD, 0x7F], "trail 0x7F: the lead alone, then the byte")
+  gbt_same([0x81, 0x20], [0xFFFD, 0x20], "a trail below 0x40")
+  gbt_same([0x81, 0xFF], [0xFFFD, 0xFFFD], "trail 0xFF")
+  gbt_same([0x81, 0x30, 0x81], [0xFFFD, 0x30, 0xFFFD], "a four-byte code cut after three")
+  gbt_same([0x81, 0x30], [0xFFFD, 0x30], "a four-byte code cut after two")
+  gbt_same([0x81, 0x30, 0x7F, 0x30], [0xFFFD, 0x30, 0x7F, 0x30], "a third byte out of range")
+  gbt_same([0x81, 0x30, 0x81, 0x41], [0xFFFD, 0x30, 0x4E04], "a fourth byte out of range: the lead alone, then a two-byte code")
+  gbt_same([0x41, 0xD6, 0xD0, 0x81], [0x41, 0x4E2D, 0xFFFD], "a code cut at the end after others")
+}
+
+test "gb18030: every two-byte code and every four-byte index of the BMP, as Python's codec decodes them" {
+  let mut h = 0L
+  let mut sur = 0
+  for a in 0x81..<0xFF {
+    for b in 0x40..<0xFF {
+      if b == 0x7F {
+        continue
+      }
+      let got = gbt_decode([a, b])
+      debug_assert(got.length() == 1, "\{a} \{b} decodes to one")
+      h = (h * 1000003L + got[0].to_int64()) % 2147483647L
+    }
+  }
+  debug_assert(h == 995684165L, "the two-byte codes' sum \{h}")
+  for i in 0..<39420 {
+    let c = gb_four(i)
+    if c >= 0xD800 && c <= 0xDFFF {
+      sur += 1
+    }
+    h = (h * 1000003L + c.to_int64()) % 2147483647L
+  }
+  debug_assert(h == 972224616L, "the four-byte BMP indices' sum \{h}")
+  debug_assert(sur == 0, "no surrogate decoded")
+}

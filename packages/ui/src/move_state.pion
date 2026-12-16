@@ -20,11 +20,49 @@ import "collections"
 /// The properties a move takes, by their CSS names (one name may stand for several: `margin` for its four,
 /// `box-shadow` for the blur, the fall and the colour). A size moves only between two of the same kind (points or a
 /// share); between others (what it holds, what is left) it is at once what it is built as.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: move_props
+/// Each name's numbers are a MoveSaid's `on` indices (static tables: nothing made as the program starts).
+fn move_prop_slots(p : String) -> Option[ImmArray[Int]] {
+  match p {
+    "width" => Some([0])
+    "height" => Some([1])
+    "min-width" => Some([2])
+    "max-width" => Some([3])
+    "min-height" => Some([4])
+    "max-height" => Some([5])
+    "margin-left" => Some([6])
+    "margin-inline-start" => Some([6])
+    "margin-top" => Some([7])
+    "margin-right" => Some([8])
+    "margin-inline-end" => Some([8])
+    "margin-bottom" => Some([9])
+    "margin" => Some([6, 7, 8, 9])
+    "padding-left" => Some([10])
+    "padding-inline-start" => Some([10])
+    "padding-top" => Some([11])
+    "padding-right" => Some([12])
+    "padding-inline-end" => Some([12])
+    "padding-bottom" => Some([13])
+    "padding" => Some([10, 11, 12, 13])
+    "left" => Some([14])
+    "top" => Some([15])
+    "right" => Some([16])
+    "bottom" => Some([17])
+    "inset" => Some([14, 15, 16, 17])
+    "gap" => Some([18])
+    "background-color" => Some([19])
+    // (each corner its own: top left, top right, bottom right, bottom left)
+    "border-radius" => Some([20, 29, 30, 31])
+    "border-width" => Some([21])
+    "border-color" => Some([22])
+    "box-shadow" => Some([23, 24, 25])
+    "opacity" => Some([26])
+    "transform" => Some([27, 28])
+    _ => Option::None
+  }
+}
 
 ///|
-/// How many numbers a box is shown as (move_props' indices), and where a size's kind is kept.
+/// How many numbers a box is shown as (move_prop_slots' indices), and where a size's kind is kept.
 // moved to 00_init_order.pion: move_count
 
 ///|
@@ -40,7 +78,7 @@ fn move_is_colour(k : Int) -> Bool {
 }
 
 ///|
-/// What a box named to be moved was shown as: its properties' numbers (move_props' indices), its sizes' kinds after
+/// What a box named to be moved was shown as: its properties' numbers (move_prop_slots' indices), its sizes' kinds after
 /// them; or a value moved by its own name (Ctx::moved): one number.
 pub struct MoveShown {
   priv v : FixedArray[Double]
@@ -48,7 +86,7 @@ pub struct MoveShown {
 
 ///|
 /// A move going on: when it set out, for how long, by what curve; what of each name it moves (indices into
-/// move_props' numbers), the values it moves (their `--` names); where the boxes and values were shown as it set out.
+/// move_prop_slots' numbers), the values it moves (their `--` names); where the boxes and values were shown as it set out.
 /// Its start moved on by how late its first frame reached the screen: whether that is still to be, and that frame's
 /// time (-1: not drawn yet).
 pub struct MoveRun {
@@ -201,7 +239,7 @@ pub fn Ctx::move_state(self : Ctx, moves : Array[(String, Array[String])], durat
         }
         continue
       }
-      match move_props.get(p) {
+      match move_prop_slots(p) {
         Some(ks) => { for k in ks { on[k] = true } }
         Option::None => halt::saying("move_state: \{name}'s \{p} is no property a box moves by", loc="move_state.pion:245:17")
       }
@@ -426,7 +464,7 @@ fn mix_colour(a : Int64, b : Int64, p : Double) -> Int64 {
 }
 
 ///|
-/// What box `n` is built as, as a move takes it (move_props' indices; its sizes' kinds after them).
+/// What box `n` is built as, as a move takes it (move_prop_slots' indices; its sizes' kinds after them).
 fn node_shown(n : Node) -> FixedArray[Double] {
   let v = FixedArray::make(move_count + 2, 0.0)
   let size = fn(s : Size, at : Int, kind : Int) {

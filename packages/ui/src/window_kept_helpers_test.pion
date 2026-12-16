@@ -1,0 +1,131 @@
+// The plain kinds a window keeps (window_kept.pion: kept_int, kept_bool, kept_str, kept_double, kept_i64, and
+// kept_array with or without fresh): a window made anew starts with each one's first, the one taken out is put back
+// whole, and two windows each hold their own.
+
+import "signals"
+import "view"
+
+test "window kept: a window made anew starts with each kept value's first, and the one taken out is put back whole" {
+  let t = Tester::tree(fn(root : view::View) { let _ = root.words(view::Live::Is("first"), look=view::words_plain) })
+  ensure_windows_kept_init()
+  let was = (
+    touch_extra_next.v,
+    view_input_to.v,
+    tree_said_next.v,
+    old_whole.v,
+    presented_share.v,
+    window_zoom_drawn.v,
+    aside_why.v,
+    host_hash_last.v,
+  )
+  touch_extra_next.v = 77
+  view_input_to.v = 78
+  tree_said_next.v = 79
+  old_whole.v = false
+  presented_share.v = 0.25
+  window_zoom_drawn.v = 3.0
+  aside_why.v = "held"
+  host_hash_last.v = 80L
+  looks_nodes.push((0.0, 0.0, 0.0, 0.0, "", 0, 0.0, 0.0, 0.0))
+  let looks_held = looks_nodes.length()
+  window_switching.v = true
+  let moves = glyph_moves.v
+  let saved = collect_window_slots()
+  fresh_all_window_slots()
+  window_switching.v = false
+  debug_assert(touch_extra_next.v == 2, "kept_int: touch_extra_next starts at 2, got \{touch_extra_next.v}")
+  debug_assert(view_input_to.v == -3, "kept_int: view_input_to starts at -3, got \{view_input_to.v}")
+  debug_assert(tree_said_next.v == -2_000_000_000, "kept_int: tree_said_next starts at its floor")
+  debug_assert(old_whole.v, "kept_bool: old_whole starts true")
+  debug_assert(presented_share.v == 1.0, "kept_double: presented_share starts at 1")
+  debug_assert(window_zoom_drawn.v == 1.0, "kept_double: window_zoom_drawn starts at 1")
+  debug_assert(aside_why.v == "", "kept_str: aside_why starts empty")
+  debug_assert(host_hash_last.v == 0L, "kept_i64 (a Tester's): host_hash_last starts at 0")
+  debug_assert(looks_nodes.length() == 0, "kept_array (a Tester's): looks_nodes starts empty")
+  window_switching.v = true
+  run_window_restores(saved)
+  window_switching.v = false
+  debug_assert(touch_extra_next.v == 77 && view_input_to.v == 78 && tree_said_next.v == 79, "the ints put back")
+  debug_assert(!old_whole.v && presented_share.v == 0.25 && window_zoom_drawn.v == 3.0, "the rest put back")
+  debug_assert(aside_why.v == "held" && host_hash_last.v == 80L, "the words and a Tester's put back")
+  debug_assert(looks_nodes.length() == looks_held, "the array put back")
+  touch_extra_next.v = was.0
+  view_input_to.v = was.1
+  tree_said_next.v = was.2
+  old_whole.v = was.3
+  presented_share.v = was.4
+  window_zoom_drawn.v = was.5
+  aside_why.v = was.6
+  host_hash_last.v = was.7
+  looks_nodes.clear()
+  debug_assert(glyph_moves.v == moves, "the glyph moves of the run left as they were")
+  t.dispose()
+}
+
+test "window kept: kept_array with and without fresh, and the plain kinds, take and start anew" {
+  let a = [1, 2]
+  let k = kept_array(a)
+  let put = (k.take)()
+  a.push(3)
+  (k.fresh)()
+  debug_assert(a.length() == 0, "no fresh: starts empty")
+  put()
+  debug_assert(a == [1, 2], "put back whole")
+  let b = [5]
+  let kb = kept_array(b, fresh=fn() { [8, 9] })
+  (kb.fresh)()
+  debug_assert(b == [8, 9], "fresh: starts with fresh()")
+  let r = signals::ref_new(5)
+  let kr = kept_int(r, -1)
+  let put_r = (kr.take)()
+  r.v = 9
+  (kr.fresh)()
+  debug_assert(r.v == -1, "kept_int starts at its first")
+  put_r()
+  debug_assert(r.v == 5, "kept_int put back")
+  let s = signals::ref_new("x")
+  let ks = kept_str(s, "y")
+  (ks.fresh)()
+  debug_assert(s.v == "y", "kept_str starts at its first")
+  let d = signals::ref_new(2.5)
+  (kept_double(d, -1.0).fresh)()
+  debug_assert(d.v == -1.0, "kept_double starts at its first")
+  let l = signals::ref_new(4L)
+  (kept_i64(l, 6L).fresh)()
+  debug_assert(l.v == 6L, "kept_i64 starts at its first")
+  let o = signals::ref_new(false)
+  (kept_bool(o, true).fresh)()
+  debug_assert(o.v, "kept_bool starts at its first")
+}
+
+test "window kept: values held apart in a window beside the first, each window's its own" {
+  let t = Tester::tree(fn(root : view::View) { let _ = root.words(view::Live::Is("first"), look=view::words_plain) }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { let _ = root.words(view::Live::Is("beside"), look=view::words_plain) }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  debug_assert(w1 > 0, "a window beside the first opened")
+  host_hash_last.v = 42L
+  aside_why.v = "first's"
+  let seen : Array[Int64] = []
+  let seen_why : Array[String] = []
+  t.in_window(w1, fn() {
+    seen.push(host_hash_last.v)
+    seen_why.push(aside_why.v)
+    host_hash_last.v = 9L
+    aside_why.v = "beside's"
+  })
+  debug_assert(seen[0] == 0L, "a Tester's value: the window beside's own, got \{seen[0]}")
+  debug_assert(seen_why[0] != "first's", "the runtime's value: the window beside's own")
+  debug_assert(host_hash_last.v == 42L && aside_why.v == "first's", "the first's put back")
+  t.in_window(w1, fn() {
+    seen.push(host_hash_last.v)
+    seen_why.push(aside_why.v)
+  })
+  debug_assert(seen[1] == 9L && seen_why[1] == "beside's", "the window beside's kept")
+  host_hash_last.v = 0L
+  aside_why.v = ""
+  window_close_here(w1)
+  t.dispose()
+}
