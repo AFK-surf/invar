@@ -687,6 +687,43 @@ fn turned_cfg(moving : signals::Signal[Bool]) -> SiteConfig {
   }
 }
 
+test "picture requests follow proximity without changing the tree" {
+  let live = signals::signal(true)
+  let near = signals::signal(true)
+  let name = signals::signal("first.webp")
+  let got : Array[Site] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let site = build_site(root, cfg())
+    got.push(site)
+    root.show(fn() { live.get() }, fn(v : view::View) {
+      v.over(true).points(false)
+      picture(site, v, fn() { name.get() }, 1.6, fn() { near.get() }) |> ignore
+    }, at_once=true)
+  }, w=380.0, h=723.0)
+  let site = got[0]
+  settle(t)
+  debug_assert(site.asked.join(",") == "./assets/first.webp")
+  let structure = site.root.tree.work().structure
+  name.set("second.webp")
+  t.frame(ms=16.0)
+  debug_assert(site.asked.join(",") == "./assets/first.webp")
+  near.set(false)
+  t.frame(ms=16.0)
+  near.set(true)
+  t.frame(ms=16.0)
+  debug_assert(site.root.tree.work().structure == structure)
+  near.set(false)
+  t.frame(ms=16.0)
+  live.set(false)
+  t.frame(ms=16.0)
+  name.set("gone.webp")
+  t.frame(ms=16.0)
+  near.set(true)
+  t.frame(ms=16.0)
+  debug_assert(site.asked.join(",") == "./assets/first.webp,./assets/second.webp")
+  t.dispose()
+}
+
 test "a clip's corners blend with its card's own white alone, its poster gone once its player shows" {
   let moving = signals::signal(false)
   let got : Array[Site] = []
