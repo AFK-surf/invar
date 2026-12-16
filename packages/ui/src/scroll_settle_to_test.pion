@@ -328,3 +328,47 @@ test "settle_to: near its foot, what grows above it as it goes keeps its moved e
   debug_assert((s.drawn(tree) - want).abs() < 0.5, "at rest at \{s.drawn(tree)}, \{want} (its foot \{s.most()})")
   t.dispose()
 }
+
+test "settle_to: let go of still and drawn far, its last step as it comes to rest under half a pixel" {
+  let s = view::Scroll::list().settle_to(fn(p, _v) { p + 500.0 })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mut now = t.time()
+  t.touch_at(0, 150.0, 300.0, now)
+  for i in 1..=3 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 300.0 - 10.0 * i.to_double(), now)
+    t.frame_at(now)
+  }
+  for _ in 0..<12 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 270.0, now)
+    t.frame_at(now)
+  }
+  let held = s.drawn(tree)
+  now = now + 16.0
+  t.touch_at(2, 150.0, 270.0, now)
+  // (a frame each 8⅓ ms, as a 120 Hz display draws them)
+  let at = [held]
+  let mut tf = now
+  for _ in 0..<120 {
+    tf = tf + 1000.0 / 120.0
+    t.frame_at(tf)
+    at.push(s.drawn(tree))
+  }
+  debug_assert((at[at.length() - 1] - held - 500.0).abs() < 0.5, "drawn 500 on: \{held} to \{at[at.length() - 1]}")
+  // (the last step it takes, its end come: under half a pixel at 3 pixels a point)
+  let mut last = 0.0
+  for i in 1..<at.length() {
+    let d = (at[i] - at[i - 1]).abs()
+    // (a step at all: not the rounding of where it rests)
+    if d > 1.0e-6 {
+      last = d
+    }
+  }
+  debug_assert(last * 3.0 < 0.5, "its last step: \{last} points, \{last * 3.0} pixels")
+  t.dispose()
+}

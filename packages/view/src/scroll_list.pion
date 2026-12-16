@@ -506,10 +506,10 @@ fn list_planned(t : Double, x0 : Double, speed : Double, way : ListWay, same : D
         Some(Past::{ feel: feel, edge: edge, over: same, back: Some(p), h: way.h, px: way.px })
       }
     }
-    Fling::{ x0: x0, v0: speed, t0: t, end_t: end_t, end_x: bound, till: bound, way: Some(ListWay::{ ..way, hit, same }), aim: 0.0, spring: false, way_end: 0.0 }
+    Fling::{ x0: x0, v0: speed, t0: t, end_t: end_t, end_x: bound, till: bound, way: Some(ListWay::{ ..way, hit, same }), aim: 0.0, spring: 0.0, way_end: 0.0 }
   } else {
     let end_x = x0 + sign * dmax(0.0, way.gone(speed, len) - way.eats)
-    Fling::{ x0: x0, v0: speed, t0: t, end_t: t + len, end_x: end_x, till: bound, way: Some(ListWay::{ ..way, same }), aim: 0.0, spring: false, way_end: 0.0 }
+    Fling::{ x0: x0, v0: speed, t0: t, end_t: t + len, end_x: end_x, till: bound, way: Some(ListWay::{ ..way, same }), aim: 0.0, spring: 0.0, way_end: 0.0 }
   }
   if f.end_t <= t && collections::opt_unwrap(f.way).hit is Option::None {
     return Option::None
@@ -588,7 +588,8 @@ fn Scroll::wheel_stops(self : Scroll, v : View, t : Double) -> Unit {
         _ => ()
       }
     }
-    // (drawn to where it was told to rest, let go of still (Scroll::settle_to): stopped where it is)
+    // (a page's list's fling without a way of its own is only one drawn to where it was told to rest, let go of
+    // still (Scroll::settle_to): a wheel stops it where it is)
     Option::None => self.stopped(t) |> ignore
     _ => panic("unreachable")
   }
