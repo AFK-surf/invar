@@ -79,7 +79,7 @@ test "span shift: blur runs and a translating inner clip at all three scales" {
 }
 
 test "span shift: a stream, dirty layer texture or turned leaf invalidates the composite" {
-  for mode in ["stream", "dirty", "turned"] {
+  for mode in ["clean", "stream", "dirty", "turned"] {
     let d = Damage::new()
     let a = sb_frame("rigid", 0.0)
     let b = sb_frame("rigid", -24.0)
@@ -92,13 +92,17 @@ test "span shift: a stream, dirty layer texture or turned leaf invalidates the c
         frame[o + 34] = frame[o + 1]
       } else {
         frame[o + 5] = Float::from_int(4)
-        frame[o + 20] = (if mode == "dirty" { layer_tex_base } else { stream_tex_base }).to_float()
+        frame[o + 20] = (if mode == "stream" { stream_tex_base } else { layer_tex_base }).to_float()
       }
     }
     let _ = d.next(a, a.length() / 64, 380.0, 844.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
     if mode == "dirty" { d.mark_tex_dirty(layer_tex_base.to_int()) }
     let parts = d.next(b, b.length() / 64, 380.0, 844.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
-    debug_assert(d.shift() is Some(_) && sp_covers(parts, 130.0, 626.0, 186.0, 682.0), "repaint the layer with \{mode}")
+    if mode == "clean" {
+      debug_assert(d.shift() is Some(_) && parts.length() == 1 && parts[0].1 > 810.0, "carry a clean layer")
+    } else {
+      debug_assert(d.shift() is Some(_) && sp_covers(parts, 130.0, 626.0, 186.0, 682.0), "repaint the layer with \{mode}")
+    }
   }
 }
 

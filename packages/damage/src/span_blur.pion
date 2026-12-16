@@ -102,6 +102,7 @@ fn span_pop_fits(a : FixedArray[Float], layer : SpanBlur, clean : Rect, r : Rect
 fn span_blur_fits(
   prev : FixedArray[Float], a : SpanBlur, inst : FixedArray[Float], b : SpanBlur,
   window : Rect, clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool,
+  dirty_tids : Array[Double], has_dirty_tids : Bool,
 ) -> Bool {
   let n = a.end - a.start
   if n <= 1 || n != b.end - b.start || a.after - a.first != n - 1 || b.after != a.after ||
@@ -137,7 +138,7 @@ fn span_blur_fits(
       }
       if prev[oi + 32] != f0 || prev[oi + 20] != f0 { return false }
     } else {
-      if kind_at(inst, j) == 13 || !span_alike(prev, i, inst, j) { return false }
+      if kind_at(inst, j) == 13 || !span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) { return false }
       r.clear()
       s.clear()
       reach(prev, i, r, cut=false)

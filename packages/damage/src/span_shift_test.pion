@@ -858,7 +858,7 @@ test "span shift: a changing count at 3x skips glass, turns and streams between 
   let run = list_scratch.run_new
   debug_assert(win == Some((0, -27)), "scroll by nine points")
   debug_assert(run.contains(nb - 6) && run.contains(nb - 4), "both neighbours match")
-  debug_assert(!run.contains(nb - 5) && !span_can_pair(b, nb - 1), "stream and glass excluded")
+  debug_assert(!run.contains(nb - 5) && !span_can_pair(b, nb - 1, false, [], false), "stream and glass excluded")
   for j in run {
     debug_assert(b[j * inst_size + 32] == f0, "no turned mark")
   }
@@ -890,4 +890,96 @@ test "span shift: the scroll cut contains a majority moving inner cut but exclud
   guard d.shift() is Some(sh) else { panic("missing outer shift") }
   debug_assert(sh.clip_y == 60.0 && sh.clip_h == sp_h - 60.0, "only the scroll viewport")
   debug_assert(parts.length() == 1 && parts[0].1 > 620.0, "only the exposed strip")
+}
+
+test "span shift: clean textures and local picture colours only at exact scales" {
+  let d = Damage::new()
+  let f = SpFrame::new()
+  let _ = f.put(4, 0.0, 0.0, 380.0, 725.0, 1.0, (0.0, 0.0, 380.0, 844.0))
+  let a = f.done()
+  let tid = layer_tex_base + 1.0
+  for t in [view_tex_base, tid, stream_tex_base, view_tex_base - 1.0, 0.0 / 0.0] {
+    a[20] = t.to_float()
+    debug_assert(span_can_pair(a, 0, true, [], false) == (t >= view_tex_base), "stable texture")
+    debug_assert(!span_can_pair(a, 0, false, [], false), "inexact scale")
+  }
+  a[20] = tid.to_float()
+  d.mark_tex_dirty(tid.to_int())
+  debug_assert(!span_can_pair(a, 0, true, d.dirty_tids, true), "changed layer")
+  a[20] = f1
+  for mode in [1.0, -1.0] {
+    a[21] = f1
+    a[22] = mode.to_float()
+    for kind in 0..<5 {
+      a[5] = Float::from_int(kind)
+      debug_assert(span_can_pair(a, 0, true, [], false) == (kind == 4), "picture only")
+      debug_assert(!span_can_pair(a, 0, false, [], false), "scaled sampling")
+    }
+  }
+}
+
+test "span shift: a large fourth picture moves with the column" {
+  for mode in [0.0, 1.0, -1.0] {
+    let frame = fn(off : Double) {
+      let f = SpFrame::new()
+      let win = (0.0, 0.0, 380.0, 844.0)
+      for i in 0..<8 {
+        if i == 3 {
+          let k = f.put(4, 0.0, off, 380.0, 725.0, 1.0, win)
+          f.set(k, 20, if mode == 0.0 { layer_tex_base + 1.0 } else { 42.0 })
+          f.set(k, 14, 1.0)
+          f.set(k, 15, 1.0)
+          f.set(k, 22, mode)
+        } else {
+          let _ = f.put(0, 10.0, i.to_double() * 90.0 + off, 30.0, 22.0, 0.5, win)
+        }
+      }
+      f.done()
+    }
+    for scale in [1.0, 2.0, 3.0, 4.0] {
+      let d = Damage::new()
+      let _ = d.next(frame(0.0), 8, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+      let parts = d.next(frame(-6.0), 8, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+      debug_assert((d.shift() is Some(_) && parts.length() == 1 && parts[0].1 > 830.0) == (scale != 3.0), "only exposed strip at exact scales")
+    }
+  }
+}
+
+test "span shift: an ambiguous shared clip is checked against each uncut footprint" {
+  let win = (0.0, 0.0, 380.0, 844.0)
+  let clean = Rect::none()
+  clean.add(0.0, 0.0, 380.0, 838.0)
+  for scale in [1.0, 2.0, 3.0] {
+    let frame = fn(off : Double) {
+      let f = SpFrame::new()
+      for x in [2.0, 8.0] { let _ = f.put(0, x, 40.0 + off, 4.0, 12.0, 0.2, win) }
+      let clip = (0.0, 0.0, 380.0, 694.484863 + (if scale == 2.0 { 0.0 } else { off }))
+      let _ = f.put(0, 18.0, 140.67 + off, 344.0, 459.81, 0.25, clip)
+      for h in [48.0, 34.0] {
+        let _ = f.put(0, 18.0, 660.0 + off, 344.0, h, 0.5, clip)
+      }
+      for i in 0..<10 {
+        let _ = f.put(0, 2.0, 30.0 + i.to_double() * 70.0 + off, 10.0, 12.0, 0.2, win)
+      }
+      f.done()
+    }
+    let a = frame(0.0)
+    let b = frame(-6.0)
+    let px = -6.0 * scale
+    let exact = scale != 3.0
+    debug_assert(!span_clip_moved(a, 128, b, 128, 16, false, clean, 0.0, -6.0, 0.0, px, scale, exact), "no shared proof")
+    for k in 0..<3 {
+      debug_assert(span_loose_fits(a, k + 2, b, k + 2, clean, 0.0, -6.0, 0.0, px, scale, exact, ShiftKeep::new()) == (k == 0), "only the inner box")
+    }
+    let d = Damage::new()
+    let _ = d.next(a, 15, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+    let parts = d.next(b, 15, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+    debug_assert(d.shift() is Some(_) && sp_covers(parts, 20.0, 655.0, 360.0, 685.0) && !sp_covers(parts, 20.0, 200.0, 360.0, 500.0), "repair only the edge")
+    for bad in [(5, 14.0), (3, -1.0), (16, 380.0), (18, 1.0 / 0.0), (17, 0.0 / 0.0), (3, 560.0)] {
+      let old = a[128 + bad.0]
+      a[128 + bad.0] = bad.1.to_float()
+      debug_assert(!span_clip_moved(a, 128, b, 128, 16, false, clean, 0.0, -6.0, 0.0, px, scale, exact, check_reach=true), "invalid or touching old footprint")
+      a[128 + bad.0] = old
+    }
+  }
 }
