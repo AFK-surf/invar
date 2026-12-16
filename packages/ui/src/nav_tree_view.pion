@@ -1,4 +1,3 @@
-import "collections"
 import "view"
 
 // A stack of pages for a window that is the tree alone (run_tree): every page made once as nodes (nav_view's `made`),
@@ -15,12 +14,21 @@ import "view"
 /// nodes as a page of that key and kind is put on (nav_kept_left_most at most). `transition`: layered (parallax, veil,
 /// leading edge, both ends of a tab's swap moving).
 pub fn nav_tree_view[P](v : view::View, nav : Nav[P], kind : (P) -> String, make : (view::View, () -> P, Option[P], () -> Int, Int) -> Unit, bg? : () -> Int64, edge? : Double, ready? : (P) -> Bool, most? : Double, keeps_made? : Bool, keeps_left? : (P) -> Option[String], transition? : NavTransition, tab_moves_slot? : Bool) -> view::View {
-  let bg = match bg { Some(v) => v, None => fn() { tree_theme().bg } }
+  let bg = match bg { Some(v) => v, None => nav_tree_default_bg }
   let edge = edge.unwrap_or(20.0)
   let most = most.unwrap_or(0.0)
   let keeps_made = keeps_made.unwrap_or(true)
   let transition = match transition { Some(v) => v, None => NavTransition::layered() }
   let tab_moves_slot = tab_moves_slot.unwrap_or(true)
 
-  nav_view(v, nav, fn(_, _) { }, bg=bg, edge=edge, ready?=ready, most=most, made=fn(p) { Some((kind(p), make)) }, keeps_made=keeps_made, keeps_left?=collections::opt_map(keeps_left, fn(key) { fn(p) { collections::opt_map(key(p), fn(id) { (id, kind(p)) }) } }), transition=transition, tab_moves_slot=tab_moves_slot)
+  let keep : Option[(P) -> Option[(String, String)]] = match keeps_left {
+    Some(key) => Some(fn(p) {
+      match key(p) {
+        Some(id) => Some((id, kind(p)))
+        None => None
+      }
+    })
+    None => None
+  }
+  nav_view(v, nav, fn(_, _) { }, bg=bg, edge=edge, ready?=ready, most=most, made=fn(p) { Some((kind(p), make)) }, keeps_made=keeps_made, keeps_left?=keep, transition=transition, tab_moves_slot=tab_moves_slot)
 }

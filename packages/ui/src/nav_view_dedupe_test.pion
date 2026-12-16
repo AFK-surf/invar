@@ -1,0 +1,163 @@
+import "signals"
+import "view"
+
+///|
+test "nav views unregister only their own frame callbacks on unmount" {
+  let a = Nav::new("a")
+  let b = Nav::new("b")
+  let first = signals::signal(true)
+  let second = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(at_once=true, fn() { first.get() }, fn(v) {
+      nav_view(v, a, fn(_, _) { })
+    })
+    root.show(at_once=true, fn() { second.get() }, fn(v) {
+      nav_flat_view(v, b, fn(_, _) { }, fn(_) { true }, 0.0)
+    })
+  })
+  t.draw()
+  debug_assert(nav_views.length() == 2, "both registered")
+  let last = nav_views[1].0
+  first.set(false)
+  t.draw()
+  debug_assert(nav_views.length() == 1 && nav_views[0].0 == last, "second survived")
+  debug_assert(a.hosted is None && b.hosted is Some(_), "only first detached")
+  second.set(false)
+  t.draw()
+  debug_assert(nav_views.is_empty() && b.hosted is None, "both detached")
+  t.dispose()
+}
+
+///|
+test "nav tree restores roots and keyed pages and follows predictive back at fixed x" {
+  let nav = Nav::new("root")
+  let t = Tester::tree(fn(root : view::View) {
+    nav_tree_view(root, nav, fn(_) { "page" }, fn(_, _, _, _, _) { }, keeps_left=fn(p) {
+      if p == "detail" { Some(p) } else { None }
+    })
+  }, w=320.0, h=480.0, platform=2)
+  t.draw()
+  let original = nav.pages[0].serial
+  nav.replace_kept("tab")
+  t.draw()
+  debug_assert(nav.shelved("root") == Some(original), "default keeps_made")
+  nav.replace_kept("root")
+  t.draw()
+  debug_assert(nav.pages[0].serial == original, "same root")
+  nav.push("detail")
+  t.run_for(move_most_ms)
+  let detail = nav.pages[1].serial
+  on_back(0, 0.0, 0.0, 0)
+  on_back(1, 0.0, 0.625, 0)
+  debug_assert(nav.mode == 3 && nav.p == 0.625, "progress without displacement")
+  on_back(3, 0.0, 0.0, 0)
+  t.run_for(move_most_ms)
+  debug_assert(nav.depth() == 2, "cancel keeps detail")
+  nav.push("other")
+  t.run_for(move_most_ms)
+  nav.pop()
+  t.run_for(move_most_ms)
+  debug_assert(nav.kept_left.is_empty(), "no key for other")
+  t.back_gesture(240.0, true)
+  t.run_for(move_most_ms)
+  debug_assert(nav.depth() == 1 && nav.kept_left.length() == 1, "detail parked")
+  nav.push("detail")
+  debug_assert(nav.pages[1].serial == detail, "same keyed page")
+  t.dispose()
+}
+
+///|
+test "flat stack switches between in-place and stacked while an overlay moves" {
+  let nav = Nav::new("root")
+  let stacks = signals::signal(true)
+  let visible = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    nav_flat_view(root, nav, fn(_, _) { }, fn(_) { true }, 0.0, stacks=fn() { stacks.get() }, shown=fn(keys) {
+      visible.v = keys.length()
+    }, transition=NavTransition::layered())
+  }, w=320.0, h=480.0)
+  t.draw()
+  nav.push_over("sheet")
+  t.frame(ms=16.0)
+  debug_assert(visible.v == 2, "slide shows both pages")
+  stacks.set(false)
+  t.frame(ms=16.0)
+  debug_assert(visible.v == 1 && nav.mode == 0, "in-place settles")
+  stacks.set(true)
+  t.draw()
+  nav.pop()
+  t.frame(ms=16.0)
+  debug_assert(visible.v == 2, "slide resumes on pop")
+  t.run_for(move_most_ms)
+  debug_assert(visible.v == 1 && nav.top() == "root", "back at root")
+  t.dispose()
+}
+
+///|
+test "edge drag uses displacement and forwards to an outside back taker" {
+  let active = signals::signal(true)
+  let kinds : Array[Int] = []
+  let forwarded : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.follows_back(fn(step) {
+      match step {
+        .Began(_, _) => forwarded.push(0)
+        .Moved(_, _) => forwarded.push(1)
+        .LetGo(_, _) => forwarded.push(2)
+        _ => forwarded.push(3)
+      }
+    })
+    root.box(fn(m) {
+      m.width(300.0).height(300.0)
+      nav_backs_over_core(m, 20.0, nav_noop, fn(leaving) { active.get() && !leaving }, fn(kind, _, _, _, progress) {
+        debug_assert(progress == -1.0, "drag has no system progress")
+        kinds.push(kind)
+      })
+    })
+  }, w=300.0, h=300.0, platform=1)
+  t.draw()
+  nbh_edge_swipe(t, 0.0)
+  let n = kinds.length()
+  debug_assert(n >= 3 && kinds[0] == 0 && kinds[1] == 1 && kinds[n - 1] == 2, "local drag")
+  active.set(false)
+  t.draw()
+  nbh_edge_swipe(t, 0.0)
+  let count = forwarded.length()
+  debug_assert(kinds.length() == n && count >= 3 && forwarded[0] == 0 && forwarded[1] == 1 && forwarded[count - 1] == 2, "outside drag")
+  t.dispose()
+}
+
+///|
+test "explicit page keys still run in their own page context" {
+  for flat in [false, true] {
+    let nav = Nav::new("root")
+    let seen : Array[String] = []
+    let key = fn(p : String) {
+      debug_assert(nav.built is Some(e) && e.page == p, "key belongs to its entry")
+      seen.push(p)
+      p
+    }
+    let t = Tester::tree(fn(root : view::View) {
+      if flat {
+        nav_flat_view(root, nav, fn(_, _) { }, fn(_) { true }, 0.0, page_key=key)
+      } else {
+        nav_view(root, nav, fn(_, _) { }, page_key=key)
+      }
+    })
+    // A single whole-window island may bypass its cache key. Exercise the
+    // installed key directly for each page, independently of that fast path.
+    let read_keys = fn() {
+      for o in old_islands {
+        if o.made.island is Some((_, read, _, _)) { ignore(read()) }
+      }
+    }
+    t.draw()
+    read_keys()
+    nav.push("second")
+    t.run_for(move_most_ms)
+    read_keys()
+    debug_assert(seen.contains("root") && seen.contains("second"), "both keys read")
+    debug_assert(nav.built is None, "page context restored")
+    t.dispose()
+  }
+}

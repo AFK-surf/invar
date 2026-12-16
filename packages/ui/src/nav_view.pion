@@ -187,6 +187,112 @@ fn nav_views_framed(c : Ctx) -> Unit {
 }
 
 ///|
+fn nav_default_bg() -> Int64 { 0L }
+
+///|
+fn nav_tree_default_bg() -> Int64 { tree_theme().bg }
+
+///|
+fn nav_default_true() -> Bool { true }
+
+///|
+fn nav_default_empty_str() -> String { "" }
+
+///|
+fn nav_default_gone(_ : Int) -> Unit { () }
+
+///|
+fn nav_default_shown(_ : Array[Int]) -> Unit { () }
+
+///|
+fn nav_key_id(k : Int) -> Int { k }
+
+///|
+fn nav_noop() -> Unit { () }
+
+///|
+fn nav_fill_y(v : view::View) -> Unit {
+  v.grow(1.0).shrink(1.0).basis(0.0).min_height(0.0)
+}
+
+///|
+fn nav_fill_clip_y(v : view::View) -> Unit {
+  nav_fill_y(v)
+  v.clips(true)
+}
+
+///|
+fn nav_grow_y(v : view::View) -> Unit {
+  v.grow(1.0).basis(0.0).min_height(0.0)
+}
+
+///|
+fn nav_grow_clip_y(v : view::View) -> Unit {
+  nav_grow_y(v)
+  v.clips(true)
+}
+
+///|
+fn nav_views_register(s : view::View, on_frame : (Ctx) -> Unit) -> Unit {
+  let k = nav_views_made.v
+  nav_views_made.v = k + 1
+  nav_views.push((k, on_frame))
+  s.owns(fn() {
+    for i in 0..<nav_views.length() {
+      if nav_views[i].0 == k {
+        ignore(collections::arr_remove(nav_views, i))
+        break
+      }
+    }
+  })
+}
+
+///|
+fn nav_view_logic_at_fn(s : view::View) -> () -> Double {
+  fn() { s.logic_at() }
+}
+
+///|
+fn nav_view_laid_size_fn(s : view::View) -> () -> (Double, Double) {
+  fn() { s.laid_size() }
+}
+
+///|
+fn nav_view_window_open_fn(s : view::View) -> () -> Bool {
+  fn() { s.window_w() > 0.0 }
+}
+
+///|
+fn nav_hosted_holds_fn(sid : view::NodeId) -> (Int) -> Bool {
+  fn(id) {
+    match (view_app.v, focus_node_of(id)) {
+      (Some(t), Some(n)) => t.holds(sid, n)
+      _ => false
+    }
+  }
+}
+
+///|
+fn nav_hosted_still(id : Int) -> Bool {
+  match tree_said_ids.get(id) {
+    Some(n) =>
+    match view_app.v {
+      Some(t) => t.holds(n, n)
+      Option::None => false
+    }
+    Option::None => true
+  }
+}
+
+///| Match View::shift's half-up rounding before applying the parent scale.
+fn nav_slide_snap_x(pv : view::View, shift_x : Double) -> Double {
+  let w = match pv.laid_size_told() { Some((w, _)) => w; None => 0.0 }
+  let dx = w * shift_x
+  let sc = g().scale
+  if sc > 0.0 { (dx * sc + 0.5).floor() / sc } else { dx }
+}
+
+///|
 /// Stack `nav` as a node of `v`'s, filling the room it is given (nav_view.pion above): each page built by `page` (its
 /// old view, built again as `page_key` of it changes besides what it reads), on a ground of `bg`; back taken within
 /// `edge` of its left side. A page pushed slides in once `ready` says it has what it shows, `most` ms after it was
@@ -202,17 +308,16 @@ fn nav_views_framed(c : Ctx) -> Unit {
 /// ever), its nodes put by at rest, and taken in again as a page of that key and kind is put on (Nav::take_kept_left),
 /// nav_kept_left_most at most; each let go for good as this node is.
 pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : () -> Int64, edge? : Double, ready? : (P) -> Bool, most? : Double, page_key? : (P) -> String, page_for? : (view::View, Int) -> (view::View) -> (Ctx, P) -> Unit, made? : (P) -> Option[(String, (view::View, () -> P, Option[P], () -> Int, Int) -> Unit)], keeps_made? : Bool, keeps_left? : (P) -> Option[(String, String)], transition? : NavTransition, tab_moves_slot? : Bool) -> view::View {
-  let bg = match bg { Some(v) => v, None => fn() { 0L } }
+  let bg = match bg { Some(v) => v, None => nav_default_bg }
   let edge = edge.unwrap_or(20.0)
   let most = most.unwrap_or(0.0)
-  let page_key = match page_key { Some(v) => v, None => fn(_) { "" } }
   let made = match made { Some(v) => v, None => fn(_) { Option::None } }
   let keeps_made = keeps_made.unwrap_or(false)
   let transition = match transition { Some(v) => v, None => NavTransition::flat() }
   let tab_moves_slot = tab_moves_slot.unwrap_or(true)
 
   v.box(fn(s) {
-    s.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+    nav_fill_y(s)
     nav.floor = 0
     if keeps_left is Some(_) {
       nav.keeps_left = keeps_left
@@ -237,22 +342,14 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
       })
       |> ignore
     }
-    nav.held_by(s, fn() { s.laid_size() }, ready, most)
-    let k = nav_views_made.v
-    nav_views_made.v = k + 1
-    nav_views.push((k, fn(c) {
+    nav.held_by(s, nav_view_laid_size_fn(s), ready, most)
+    nav_views_register(s, fn(c) {
       if nav.mode == 3 {
         c.page_in_hand = true
       }
       let r = nav.rested_at(c.frame_no)
       if r > c.nav_rest {
         c.nav_rest = r
-      }
-    }))
-    s.owns(fn() {
-      match arr_search_by(nav_views, fn(e) { e.0 == k }) {
-        Some(i) => collections::arr_remove(nav_views, i) |> ignore
-        Option::None => ()
       }
     })
     s.each(
@@ -275,9 +372,10 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         }
         all
       },
-      fn(k) { k },
+      nav_key_id,
       fn(pv, serial) {
         let k = serial.untracked()
+        let drawn_at = fn() { pv.drawn_at() }
         let entry = nav.entry(k)
         // A page made as nodes can move as one. Old pages, sheets, waits and tab swaps keep
         // their placement and paint bindings. Never let both transforms move the same page.
@@ -291,22 +389,19 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
           let (top, beside) = nav.top_beside()
           !top.rise && beside is Some(b) && (top.serial == k || b.serial == k)
         }
-        // View::shift rounds half up on the host pixel grid before applying the parent scale.
         let slide_x = fn(t : Double) {
-          let w = match pv.laid_size_told() { Some((w, _)) => w; None => 0.0 }
-          let dx = w * nav.shift_of(k, fn() { t }, under_parallax=transition.under_parallax).0
-          let sc = g().scale
-          if sc > 0.0 { (dx * sc + 0.5).floor() / sc } else { dx }
+          nav_slide_snap_x(pv, nav.shift_of(k, fn() { t }, under_parallax=transition.under_parallax).0)
         }
+        let ends = fn() { nav.shift_ends_of(k) }
         pv.over(true)
         .shift(view::Live::By(fn() {
-          if sliding() { (0.0, 0.0) } else { nav.shift_of(k, fn() { pv.drawn_at() }, under_parallax=transition.under_parallax) }
-        }), ends=fn() { nav.shift_ends_of(k) })
+          if sliding() { (0.0, 0.0) } else { nav.shift_of(k, drawn_at, under_parallax=transition.under_parallax) }
+        }), ends=ends)
         .presses(view::Live::By(fn() { nav.takes(k) }))
         if layered {
           signals::untracked(fn() { pv.laid_size_told() })
           // A finger moves the slide and its veil by their looks alone: wake those in the same watch.
-          pv.slides(slide_x, fn() { nav.shift_ends_of(k) }, sliding=sliding, woke=fn() { if nav.mode == 3 { nav.finger.get() } else { -1.0 } })
+          pv.slides(slide_x, ends, sliding=sliding, woke=fn() { if nav.mode == 3 { nav.finger.get() } else { -1.0 } })
         }
         if transition.rise_under_scale != 1.0 {
           pv
@@ -385,7 +480,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
             _ => ""
           }
         }, fn(b, kind) {
-          b.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+          nav_fill_y(b)
           match signals::untracked(fn() { match nav.entry(k) { Some(e) => Some((e, made(e.page))); Option::None => Option::None } }) {
             Some((e, Some((_, f)))) if kind != "" => {
               // (made the first time it shows, as its old view would first be built: a page put on under another before
@@ -399,27 +494,29 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
                 shown.v
               }, fn(m) {
                 // (covered made pages are parked at rest via EachKept rather than laid_nowhere, keeping their layout cache)
-                m.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+                nav_fill_y(m)
                 nav.made(m, k, e, f, bg, edge)
               })
             }
             _ =>
             b.show(at_once=true, fn() { nav.shows(k) }, fn(o) {
-              o.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+              nav_fill_y(o)
               let draw_page = draw_for(o)
-              let key = fn() {
-                match nav.entry(k) {
-                  // (as the page is built: what it asks of where it stands, Nav::under, its own)
-                  // (as the page is built: what it asks of where it stands, Nav::under, its own)
-                  Some(e) => {
-                    let said = signals::ref_new("")
-                    nav.built_by(e, fn() { said.v = page_key(e.page) })
-                    said.v
+              let key = match page_key {
+                None => nav_default_empty_str
+                Some(page_key) => fn() {
+                  match nav.entry(k) {
+                    // (as the page is built: what it asks of where it stands, Nav::under, its own)
+                    Some(e) => {
+                      let said = signals::ref_new("")
+                      nav.built_by(e, fn() { said.v = page_key(e.page) })
+                      said.v
+                    }
+                    Option::None => ""
                   }
-                  Option::None => ""
                 }
               }
-              old(o, fn(c) { nav.page_built(c, k, draw_page, bg(), edge) }, key=key, loc="nav_view.pion:393:19").grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
+              old(o, fn(c) { nav.page_built(c, k, draw_page, bg(), edge) }, key=key, loc="nav_view.pion:393:19") |> nav_fill_y
             })
           }
         })
@@ -467,8 +564,8 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
 fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double), ready : Option[(P) -> Bool], most : Double) -> Unit {
   let nav : Nav[P] = self
   // (what is due of it on the tree's timeline: its slide's end, or the end of its wait)
-  let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let swap_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = signals::ref_new(nav_noop)
+  let swap_due : signals::Ref[() -> Unit] = signals::ref_new(nav_noop)
   // a slide set out (at its start, said once): over at its end, the page that went let go
   let sets_out = fn() {
     (due.v)()
@@ -481,7 +578,7 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
   }
   let swap_sets_out = fn() {
     (swap_due.v)()
-    swap_due.v = fn() { }
+    swap_due.v = nav_noop
     if nav.swap_out is Some(_) && nav.swap_t0 >= 0.0 && nav.swap_dur > 0.0 {
       let t0 = nav.swap_t0
       swap_due.v = s.at_moment(nav.swap_t0 + nav.swap_dur, fn() {
@@ -502,28 +599,14 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
     }
   }
   let hosted : NavHosted = NavHosted::{
-    now: fn() { s.logic_at() },
+    now: nav_view_logic_at_fn(s),
     room: room,
     swap_went: swap_sets_out,
-    holds: fn(id) {
-      match (view_app.v, focus_node_of(id)) {
-        (Some(t), Some(n)) => t.holds(s.id(), n)
-        _ => false
-      }
-    },
-    still: fn(id) {
-      match tree_said_ids.get(id) {
-        Some(n) =>
-        match view_app.v {
-          Some(t) => t.holds(n, n)
-          Option::None => false
-        }
-        Option::None => true
-      }
-    },
+    holds: nav_hosted_holds_fn(s.id()),
+    still: nav_hosted_still,
     went: fn() {
       (due.v)()
-      due.v = fn() { }
+      due.v = nav_noop
       // (no frame has given the window yet: how far it goes and so how long, not known; set out once it is)
       if signals::untracked(fn() { s.window_w() }) <= 0.0 {
         nav.t0 = -1.0
@@ -561,7 +644,7 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
     }
   }
   // (one told before the window was known sets out as the first frame gives it, at that moment)
-  s.reacts(fn() { s.window_w() > 0.0 }, fn(laid) {
+  s.reacts(nav_view_window_open_fn(s), fn(laid) {
     if laid && nav.t0 == -1.0 && (nav.mode == 1 || nav.mode == 2 || nav.mode == 4) {
       nav.go(nav.mode, nav.p1, v=nav.v0)
     }
@@ -584,9 +667,9 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
   }
   s.owns(fn() {
     (due.v)()
-    due.v = fn() { }
+    due.v = nav_noop
     (swap_due.v)()
-    swap_due.v = fn() { }
+    swap_due.v = nav_noop
     // (held by another node since, made before this one was let go: that one's still)
     match nav.hosted {
       Some(h) if physical_equal(h, hosted) => nav.hosted = Option::None
@@ -672,7 +755,7 @@ fn Nav::page_built[P](self : Nav[P], c : Ctx, serial : Int, page : (Ctx, P) -> U
 /// as before. `natural`, `gives`, `over`, `reshaped`: as tall as what it holds, giving way where it is short of room,
 /// drawing past it, told as what it holds comes to another height (old's: the rest of the page under it nodes).
 pub fn Nav::page_island[P](self : Nav[P], v : view::View, serial : Int, build : (Ctx, P) -> Unit, key? : () -> String, natural? : Bool, gives? : Bool, over? : Bool, reshaped? : (Double, Double) -> Unit) -> view::View {
-  let key = match key { Some(v) => v, None => fn() { "" } }
+  let key = match key { Some(v) => v, None => nav_default_empty_str }
   let natural = natural.unwrap_or(false)
   let gives = gives.unwrap_or(false)
   let over = over.unwrap_or(false)
@@ -717,20 +800,14 @@ pub fn Nav::page_island[P](self : Nav[P], v : view::View, serial : Int, build : 
 /// page is as that changes; back the stack's as Nav::backs_over has it (from `floor`, where `when` says), the whole of
 /// `m`. With `head`: what the frame puts over it made first in its flow, the page in the room left under it, cut to it.
 fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f : (view::View, () -> P, Option[P], () -> Int, Int) -> Unit, bg : () -> Int64, edge : Double, floor? : () -> Int, when? : () -> Bool, head? : (view::View) -> Unit) -> Unit {
-  let when = match when { Some(v) => v, None => fn() { true } }
+  let when = match when { Some(v) => v, None => nav_default_true }
 
   let nav = self
-  m
-  .grow(.Is(1.0))
-  .shrink(.Is(1.0))
-  .basis(.Is(Some(0.0)))
-  .min_height(.Is(Some(0.0)))
-  // (cut to its room, its ground and all it holds, as the old view of a page is by the island it is built in)
-  .clips(view::Live::Is(true))
+  nav_fill_clip_y(m)
   // (its ground, under all it holds; transparent while another root fades out beneath it in replace_tab)
   m.box(fn(g) {
     g
-    .over(view::Live::Is(true))
+    .over(true)
     .ground(view::Live::By(fn() { if nav.is_swapping_in(serial) { 0L } else { bg() } }))
     |> ignore
   })
@@ -755,7 +832,7 @@ fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f :
       Some(h) => {
         m.box(h)
         m.box(fn(rest) {
-          rest.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
+          nav_grow_clip_y(rest)
           nav.built_by(e, fn() { f(rest, page, e.under, stint, serial) })
         })
         |> ignore
@@ -772,7 +849,7 @@ fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f :
 /// edge (within `edge`, a finger's on a platform with none of the system's, a mouse's where it drags) taken over from
 /// whatever of `m` it went down on once it goes across more than up or down, past the old view's slop, as wide as `m`.
 fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double, build : () -> Unit, floor? : () -> Int, when? : () -> Bool) -> Unit {
-  let when = match when { Some(v) => v, None => fn() { true } }
+  let when = match when { Some(v) => v, None => nav_default_true }
 
   let nav = self
   let floor = match floor {
@@ -793,20 +870,28 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
     (n > fl + 1 || nav.mode >= 3 || (fl == 0 && nav.mode != 0)) &&
     (nav.leaving is Some(_)) == leaving
   }
+  nav_backs_over_core(m, edge, build, backs, fn(kind, x, w, t, p) {
+    nav.gesture(kind, x, w, t, progress=p, floor=floor())
+  })
+}
+
+///|
+fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
   // (each step to the stack as one of the old frame's (Ctx::back_gesture's kinds), x from the page's left, as wide as it
   // is laid out)
+  let size = nav_view_laid_size_fn(m)
   let step = fn(s : view::BackStep) {
-    let w = signals::untracked(fn() { m.laid_size() }).0
+    let w = signals::untracked(size).0
     let p = back_progress.v
     match s {
-      view::BackStep::Began(x, t) => nav.gesture(0, x, w, t, progress=p, floor=floor())
-      view::BackStep::Moved(x, t) => nav.gesture(1, x, w, t, progress=p, floor=floor())
-      .LetGo(x, t) => nav.gesture(2, x, w, t, progress=p, floor=floor())
-      view::BackStep::CalledOff => nav.gesture(3, 0.0, w, m.cause_at(), progress=p, floor=floor())
-      view::BackStep::Back => nav.gesture(4, 0.0, w, m.cause_at(), progress=p, floor=floor())
+      view::BackStep::Began(x, t) => on_gesture(0, x, w, t, p)
+      view::BackStep::Moved(x, t) => on_gesture(1, x, w, t, p)
+      .LetGo(x, t) => on_gesture(2, x, w, t, p)
+      view::BackStep::CalledOff => on_gesture(3, 0.0, w, m.cause_at(), p)
+      view::BackStep::Back => on_gesture(4, 0.0, w, m.cause_at(), p)
     }
   }
-  let back_node = fn(b : view::View) { b.over(.Is(true)).follows_back(step) |> ignore }
+  let back_node = fn(b : view::View) { b.over(true).follows_back(step) |> ignore }
   // (back not the stack's but another's of the tree's, outside the page (a tape's panel's: what the frame takes it by,
   // View::follows_back): the swipe from the page's edge is its, as the old frame's edge gives a page's swipe to what
   // takes back then (Ctx::back_gesture: Tree::back_taker))
@@ -841,7 +926,7 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
     // before it is taken over)
     match m.tree.drawn_of(m.id()) {
       Some(o) => {
-        let lw = signals::untracked(fn() { m.laid_size() }).0
+        let lw = signals::untracked(size).0
         down_left.v = o.x
         down_scale.v = if lw > 0.0 { o.w / lw } else { 1.0 }
       }
@@ -868,20 +953,20 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
               to_other(id, view::BackStep::Moved(d.wx - left, d.at), d.at)
             }
             Option::None => {
-              nav.gesture(0, down_x.v, w, d.at, floor=floor())
-              nav.gesture(1, from_down(d), w, d.at, floor=floor())
+              on_gesture(0, down_x.v, w, d.at, -1.0)
+              on_gesture(1, from_down(d), w, d.at, -1.0)
             }
           }
         }
         view::DragIs::Moved =>
         match other.v {
           Some((id, left)) => to_other(id, view::BackStep::Moved(d.wx - left, d.at), d.at)
-          Option::None => nav.gesture(1, from_down(d), w, d.at, floor=floor())
+          Option::None => on_gesture(1, from_down(d), w, d.at, -1.0)
         }
         view::DragIs::Up => {
           match other.v {
             Some((id, left)) => to_other(id, view::BackStep::LetGo(d.wx - left, d.at), d.at)
-            Option::None => nav.gesture(2, from_down(d), w, d.at, floor=floor())
+            Option::None => on_gesture(2, from_down(d), w, d.at, -1.0)
           }
           swiped.v = false
           other.v = None
@@ -889,7 +974,7 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
         view::DragIs::Off => {
           match other.v {
             Some((id, _)) => to_other(id, view::BackStep::CalledOff, d.at)
-            Option::None => nav.gesture(3, from_down(d), w, d.at, floor=floor())
+            Option::None => on_gesture(3, from_down(d), w, d.at, -1.0)
           }
           swiped.v = false
           other.v = None
