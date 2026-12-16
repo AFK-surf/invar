@@ -12845,8 +12845,12 @@ void main() {
     let c = fontMetricsCache.get(f);
     if (c === undefined) {
       setMFont(f);
-      const m = mctx.measureText('Hg国');
-      c = [m.fontBoundingBoxAscent, m.fontBoundingBoxDescent, Math.round(size * 1.42)];
+      // The font box is the first available font's. Probe H for its ink
+      // ascent too, without making Latin-only pages load a Han fallback.
+      const m = mctx.measureText('H');
+      const a = m.actualBoundingBoxAscent;
+      c = [m.fontBoundingBoxAscent, m.fontBoundingBoxDescent, Math.round(size * 1.42),
+        Number.isFinite(a) && a > 0 ? a : -1];
       if (fontMetricsCache.size > 256) fontMetricsCache.clear();
       fontMetricsCache.set(f, c);
     }
@@ -12869,11 +12873,6 @@ void main() {
       H.fontMetrics(size, weight, style, capScratch);
       c = fontMetricsCache.get(f);
       if (c === undefined) return -1;
-    }
-    if (c[3] === undefined) {
-      setMFont(f);
-      const a = mctx.measureText('H').actualBoundingBoxAscent;
-      c[3] = Number.isFinite(a) && a > 0 ? a : -1;
     }
     return c[3];
   };
