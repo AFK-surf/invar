@@ -20,7 +20,7 @@ let window_state_sigs : collections::OrderedMap[Int, signals::Signal[Int]] = col
 /// them (window_focused_id, a window's fallback to the app's), so a window opened or closed is met as it is.
 // kept across runs: only counts
 // invar-process-global: process-wide multi-window lifecycle and reactive context state
-let windows_set_rev : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+let windows_set_rev : signals::Signal[Int] = signals::signal(0)
 
 ///|
 /// A window of the run opened or closed (window_slots.pion): what goes through the windows told.
@@ -60,7 +60,7 @@ fn window_state_sig(wid : Int) -> signals::Signal[Int] {
   match window_state_sigs.get(wid) {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(hostapi::window_state_id(wid), same=fn(a, b) { a == b })
+      let s = signals::signal(hostapi::window_state_id(wid))
       window_state_sigs.set(wid, s)
       s
     }

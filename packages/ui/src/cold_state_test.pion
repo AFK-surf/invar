@@ -1,0 +1,84 @@
+import "hostapi"
+import "signals"
+
+test "window signal equality preserves NaN writes and coalesces equal finite values" {
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  let pair = (nan, 2.0)
+  let s = signals::signal_by(pair, same=ui_same_d2)
+  let before = signals::sets_said()
+  s.set(pair)
+  debug_assert(signals::sets_said() == before + 1, "aliased NaN pair is a write")
+  s.set((1.0, 2.0))
+  s.set((1.0, 2.0))
+  debug_assert(signals::sets_said() == before + 2, "finite pair coalesces")
+  debug_assert(!kept_same_double(nan, nan), "scalar NaN")
+  debug_assert(!ui_same_grid((nan, true), (nan, true)), "grid NaN")
+  debug_assert(!ui_same_point(Some(pair), Some(pair)), "optional point NaN")
+  debug_assert(ui_same_point(None, None), "empty point")
+}
+
+test "identity map starts empty, grows, and swaps windows" {
+  let m = IdentMap::new()
+  let empty = IdentMap::new()
+  debug_assert(physical_equal(m.state, empty.state) && physical_equal(m.vals, empty.vals), "shared empty storage")
+  m.remove(1)
+  m.clear()
+  debug_assert(m.state.length() == 0 && (m.get(1) is None), "reads do not allocate")
+  let n = Node::new()
+  m.set(1, n)
+  debug_assert(m.state.length() == 1024 && m.held == 1, "first insertion")
+  for i in 0..<513 { m.set(i, n) }
+  debug_assert(m.state.length() == 2048 && m.held == 513, "grow once")
+  for i in 0..<513 {
+    debug_assert(m.get(i) is Some(_), "rehash preserves entry")
+  }
+  let saved = IdentMap::{ ..m }
+  m.window_put(empty)
+  debug_assert(m.state.length() == 0 && (m.get(1) is None), "new window")
+  m.window_put(saved)
+  m.remove(1)
+  debug_assert(m.held == 512 && (m.get(1) is None), "restored window")
+  m.clear()
+  debug_assert(m.held == 0 && m.taken == 0 && (m.get(2) is None), "clear")
+}
+
+test "journal storage waits for the first entry" {
+  let old_ring = journal_ring.v
+  let old_at = journal_at[0]
+  let old_from = journal_at[1]
+  journal_ring.v = []
+  journal_at.fill(0)
+  debug_assert(journal().is_empty() && journal_ring.v.length() == 0, "empty journal")
+  journal_put(Entry::Boundary(Seal::Idle, 0.0))
+  debug_assert(journal_ring.v.length() == journal_cap && journal().length() == 1, "first entry")
+  journal_ring.v = old_ring
+  journal_at[0] = old_at
+  journal_at[1] = old_from
+}
+
+test "empty keys leave the hash cache cold" {
+  let old_keys = key_hashes_of.v
+  let old_hashes = key_hashes.v
+  key_hashes_of.v = []
+  key_hashes.v = []
+  key_hash("") |> ignore
+  debug_assert(key_hashes_of.v.length() == 0 && key_hashes.v.length() == 0, "empty key")
+  let h = key_hash("first")
+  debug_assert(key_hashes_of.v.length() == 512 && key_hashes.v.length() == 512 && key_hash("first") == h, "cache hit")
+  key_hashes_of.v = old_keys
+  key_hashes.v = old_hashes
+}
+
+test "input buffers allocate independently" {
+  let midi = midi_poll_buf.v
+  let mic = mic_poll_buf.v
+  midi_poll_buf.v = []
+  mic_poll_buf.v = []
+  let messages = midi_buf()
+  debug_assert(messages.length() == 388 && physical_equal(messages, midi_buf()), "reuse MIDI buffer")
+  debug_assert(mic_poll_buf.v.length() == 0, "microphone still cold")
+  let bands = mic_buf()
+  debug_assert(bands.length() == 4 + hostapi::mic_max_bands && physical_equal(bands, mic_buf()), "reuse microphone buffer")
+  midi_poll_buf.v = midi
+  mic_poll_buf.v = mic
+}

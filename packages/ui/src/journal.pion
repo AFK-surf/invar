@@ -656,7 +656,7 @@ pub fn touch_moves_told(f : Option[() -> Unit]) -> Unit {
 
 ///|
 fn journal_reset() -> Unit {
-  journal_ring.fill(Boundary(Seal::Idle, 0.0))
+  if journal_ring.v.length() > 0 { journal_ring.v.fill(Boundary(Seal::Idle, 0.0)) }
   journal_at.fill(0)
   journal_small.fill(0.0)
   journal_dirty_at.v = -1.0
@@ -719,8 +719,10 @@ pub fn journal() -> Array[Entry] {
   let n = journal_at[0]
   let from = if n > journal_cap { n - journal_cap } else { 0 }
   let entries : Array[Entry] = Array::with_capacity(n - from)
+  let ring = journal_ring.v
+  if ring.length() == 0 { return entries }
   for i in from..<n {
-    entries.push(journal_ring[i % journal_cap])
+    entries.push(ring[i % journal_cap])
   }
   entries
 }
@@ -733,7 +735,10 @@ pub fn hangs() -> Array[Hang] {
 
 ///|
 fn journal_put(e : Entry) -> Unit {
-  journal_ring[(journal_at[0] % journal_cap)] = e
+  if journal_ring.v.length() == 0 {
+    journal_ring.v = FixedArray::make(journal_cap, Entry::Boundary(Seal::Idle, 0.0))
+  }
+  journal_ring.v[(journal_at[0] % journal_cap)] = e
   journal_at[0] += 1
 }
 
@@ -1245,7 +1250,8 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool
   journal_laid.v = false
   journal_put(Entry::Boundary(seal, at))
   journal_at[1] = journal_at[0]
-  if to == from {
+  let ring = journal_ring.v
+  if to == from || ring.length() == 0 {
     journal_mlo8_took.fill(0.0)
     journal_maybe_roll_summary(seal, at, hidden, away=away)
     return
@@ -1260,7 +1266,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool
   // all of the interval)
   let mut waited = 0.0
   for i in first..<to {
-    match journal_ring[(i % journal_cap)] {
+    match ring[(i % journal_cap)] {
       Entry::Work(payload_1) if (match payload_1.what { Small(k, ms) => true, _ => false }) => match payload_1.what { Small(k, ms) => {
         small += k
         small_ms += ms
@@ -1304,7 +1310,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool
   }
   let mut contributors : Array[Worked] = []
   for i in first..<to {
-    if journal_ring[(i % journal_cap)] is Entry::Work(w) && !(w.what is Small(_, _)) {
+    if ring[(i % journal_cap)] is Entry::Work(w) && !(w.what is Small(_, _)) {
       let made = match trigger {
         Stall => w.ms() >= hang_stall_ms
         LateFrame => dirty < 0.0 || w.end >= dirty

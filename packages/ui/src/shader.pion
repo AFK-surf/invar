@@ -255,7 +255,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     mipmaps,
     stream: 0,
     rev_n: 0,
-    rev_sig: signals::signal(0, same=fn(a, b) { a == b }),
+    rev_sig: signals::signal(0),
     alive,
   }
   if alive {

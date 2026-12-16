@@ -285,7 +285,7 @@ fn Ctx::bar_hand(self : Ctx, id : Int) -> (Bool, Bool) {
         }
         bars_hand_kept.v = bars_hand.length()
       }
-      let s = signals::signal(now, same=fn(a, b) { a == b })
+      let s = signals::signal(now)
       bars_hand.set(id, s)
       island_said_id(2, id)
       s
@@ -605,13 +605,13 @@ fn Ctx::paint_bar_with(self : Ctx, b : BarAt, bar : Bar, until : Double, theme :
   // that it is drawn again as the pointer comes over it or leaves it, whatever moved it there: hand.pion)
   // (`pointed`: a field of the tree's thumb the pointer is on, as its field finds it, tree_field.pion)
   let lit = bar.held ||
-    hand.over.has(b.thumb) ||
-    pointed ||
-    (tree_bar_at >= 0 &&
-      tree_bar_idx >= 0 &&
-      tree_bar_idx < self.next_bars.length() &&
-      self.next_bars[tree_bar_idx].id == b.id &&
-      tree_field_thumb_pointed(view::NodeId::{ at: tree_bar_at, gen: tree_bar_gen }, self.next_bars[tree_bar_idx]))
+  hand.over.has(b.thumb) ||
+  pointed ||
+  (tree_bar_at >= 0 &&
+    tree_bar_idx >= 0 &&
+    tree_bar_idx < self.next_bars.length() &&
+    self.next_bars[tree_bar_idx].id == b.id &&
+    tree_field_thumb_pointed(view::NodeId::{ at: tree_bar_at, gen: tree_bar_gen }, self.next_bars[tree_bar_idx]))
   self.emit_rect(b.tx, b.ty, b.tw, b.th, scroll_bar_size / 2.0, theme.fg, 0.0, 0L, (if lit { 0.45 } else { 0.26 }) * shown)
   // (a target where it is drawn as placed; a field of the tree's finds its own where it is drawn: tree_field.pion)
   if target {

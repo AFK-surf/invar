@@ -351,7 +351,6 @@ fn row_picked_reader(row_v : view::View, list : view::NodeId, number : () -> Int
             }
             let s = signals::signal(
               picked_row_has_any(tree_id, list, n) || picked_all_in(row_scope),
-              same=fn(a, b) { a == b },
             )
             picked_row_said.set(rk, (s, row_scope))
             s
@@ -511,7 +510,7 @@ fn words_picked_span(v : view::View) -> view::Live[(Int, Int)] {
             picked_spans_said.remove(gk)
           }
         }
-        let s = signals::signal(picked_span_of_in(k, v_scope), same=fn(a, b) { a == b })
+        let s = signals::signal(picked_span_of_in(k, v_scope))
         picked_spans_said.set(k, (s, v_scope))
         s
       }

@@ -426,7 +426,7 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     surface_view: Option::None,
     tree: Option::None,
     read_only: fn() { false },
-    focused_sig: signals::signal(false, same=fn(a, b) { a == b }),
+    focused_sig: signals::signal(false),
     drawn: signals::signal(0),
     drawn_rev: 0,
     marked_rev: 0,

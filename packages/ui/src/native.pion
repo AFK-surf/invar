@@ -325,8 +325,8 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     scale: 1.0,
     told_zoom: 1.0,
     told_page_scale: 1.0,
-    info: collections::fixed_array_makei(10, fn(_) { signals::signal(0.0, same=fn(a, b) { a == b }) }),
-    state: signals::signal(0, same=fn(a, b) { a == b }),
+    info: collections::fixed_array_makei(10, fn(_) { signals::signal_by(0.0, same=kept_same_double) }),
+    state: signals::signal(0),
     decode_since: -1.0,
     grab_since: -1.0,
     at: FixedArray::make(12, 0.0),
@@ -339,7 +339,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     closed: false,
     frames_asked: false,
     frame_times: Option::None,
-    frames_told: signals::signal(false, same=fn(a, b) { a == b }),
+    frames_told: signals::signal(false),
     page_told: signals::signal(0),
   }
   if v.id == 0 {

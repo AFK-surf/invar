@@ -36,7 +36,7 @@ fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit) -> HostSaid[T
 /// effect's cleanup, a computed made there) has the window's as its last frame had it, the host not asked for another
 /// window's. Cheap to ask (the window's own flags), no probe of the system's.
 fn host_said_kept[T : Eq](first : T, ask : () -> T) -> HostSaid[T] {
-  HostSaid::{ said: Some(signals::signal(first, same=fn(a, b) { a == b })), first: first, ask: ask, told: fn() { () } }
+  HostSaid::{ said: Some(signals::signal_by(first, same=fn(a, b) { a == b })), first: first, ask: ask, told: fn() { () } }
 }
 
 ///|
@@ -67,7 +67,7 @@ fn HostSaid::now[T : Eq](self : HostSaid[T]) -> T {
     }
     Option::None => {
       let now = if host_said_detached.v { self.first } else { (self.ask)() }
-      let sig = signals::signal(now, same=fn(a, b) { a == b })
+      let sig = signals::signal_by(now, same=fn(a, b) { a == b })
       self.said = Some(sig)
       sig.get()
     }

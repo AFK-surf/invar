@@ -497,7 +497,7 @@ fn Ctx::new() -> Ctx {
     window_w: 800.0,
     window_h: 600.0,
     scale: 2.0,
-    scale_sig: signals::signal(2.0, same=fn(a, b) { a == b }),
+    scale_sig: signals::signal_by(2.0, same=kept_same_double),
     whole_px: false,
     corners_round: false,
     clock: 0.0,
@@ -925,12 +925,16 @@ fn key_hash(key : String) -> Int {
     return stable_hash(key).to_int()
   }
   let at = (n * 31 + utf16::code_unit_at(key, 0).to_int() * 7 + utf16::code_unit_at(key, n - 1).to_int()) & (key_hashes_n - 1)
-  if physical_equal(key_hashes_of[at], key) {
-    return key_hashes[at]
+  if key_hashes_of.v.length() == 0 {
+    key_hashes_of.v = FixedArray::make(key_hashes_n, "")
+    key_hashes.v = FixedArray::make(key_hashes_n, 0)
+  }
+  if physical_equal(key_hashes_of.v[at], key) {
+    return key_hashes.v[at]
   }
   let h = stable_hash(key).to_int()
-  key_hashes_of[at] = key
-  key_hashes[at] = h
+  key_hashes_of.v[at] = key
+  key_hashes.v[at] = h
   h
 }
 
