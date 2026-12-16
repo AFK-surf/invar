@@ -1,0 +1,429 @@
+import "hostapi"
+import "signals"
+import "text"
+
+// A symbol a monospaced face draws wider than its cell ("↔" 130% of it, as some code faces draw their arrows) is drawn
+// narrowed into its cell where something not blank stands beside it on its line ("station↔client"), and as it is
+// where its neighbours are blank ("station ↔ client"), in words that are not monospaced, or where its ink is hardly
+// wider than its cell; ASCII, box drawing and powerline marks never are. Each path that draws words: one line of
+// words (Ctx::emit_text_line_core), lines of them and words with a look of their own (Ctx::emit_text), code in words
+// in pieces (Ctx::emit_rich_glyphs_plain, emit_rich_glyphs_each), and words placed again as they slide (view_blit) and
+// taken at their new phase at rest (rephased).
+
+///|
+fn mft_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("mono_fit_test: " + what)
+  }
+}
+
+///|
+let mft_sc : Double = 3.0
+
+///|
+/// The glyph instances of the last frame in the order drawn: x, y, w, h.
+fn mft_glyphs() -> Array[(Double, Double, Double, Double)] {
+  let c = g()
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    let kind = c.inst[b + 5]
+    if kind == 1.0f || kind == 7.0f || kind == 3.0f {
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double()))
+    }
+  }
+  out
+}
+
+///|
+/// The host's glyphs from now each a picture of ink `adv` * 0.4 wide in the middle of a cell `adv` wide, a pixel (at
+/// `sc`) of room round it, as a host trims it; the code points of `wide` (cp, share of the cell) as wide as said.
+fn mft_host(adv : Double, sc : Double, wide : Array[(Int, Double)]) -> Unit {
+  let h = hostapi::host()
+  let orig = h.glyph
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    orig(key, out)
+    let cp = key & 0x01FFFFFF
+    let pad = 1.0 / sc
+    let mut ink = adv * 0.4
+    for w in wide {
+      if w.0 == cp {
+        ink = adv * w.1
+      }
+    }
+    out[2] = ink + 2.0 * pad
+    out[4] = adv * 0.5 - ink * 0.5 - pad
+  }
+  reset_glyph_atlas()
+}
+
+///|
+/// A Tester drawing what `build` makes at mft_sc, its glyphs measured with the fake host's own (none wider, each where
+/// its pen is): the cells' width from the first glyph to the last of `n` on one line (fewer than 2: the fake code face's
+/// 12 pt), the first's pen; then drawn again
+/// with mft_host's glyphs (`wide`).
+fn mft_tester(build : (view::View) -> Unit, n : Int, wide : Array[(Int, Double)]) -> (Tester, Double, Double) {
+  let t = Tester::tree(build, w=900.0, h=300.0, scale=mft_sc)
+  t.frame()
+  let gs = mft_glyphs()
+  mft_check(gs.length() >= n, "expected \{n} glyphs measured, got \{gs.length()}")
+  // (one glyph measured: the fake host's code face's cell at 20 pt, 0.6 em)
+  let adv = if n >= 2 { (gs[n - 1].0 - gs[0].0) / (n - 1).to_double() } else { 12.0 }
+  mft_host(adv, mft_sc, wide)
+  t.frame()
+  (t, adv, gs[0].0)
+}
+
+///|
+/// Glyph `i` of the last frame drawn narrowed into its cell from `pen0` + `i` cells (`adv` each): its ink 96% of the
+/// cell, its middle on the cell's (to half a device pixel: where the first's pen was measured), with half the horizontal scale reduction applied vertically.
+fn mft_fitted(i : Int, adv : Double, pen0 : Double, wide : Double, what : String) -> Unit {
+  let gs = mft_glyphs()
+  let (x, y, w, h) = gs[i]
+  let pad = 1.0 / mft_sc
+  let raw_w = adv * wide + 2.0 * pad
+  let sx = w / raw_w
+  let ink = (raw_w - 2.0 * pad) * sx
+  mft_check((ink - adv * 0.96).abs() < adv * 0.02, "\{what}: expected the ink 96% of its cell (\{adv * 0.96}), got \{ink}")
+  let mid = pen0 + (i.to_double() + 0.5) * adv
+  mft_check((x + w * 0.5 - mid).abs() <= 0.5 / mft_sc + 1.0e-3, "\{what}: expected its middle on its cell's \{mid}, got \{x + w * 0.5}")
+  mft_check(x + pad * sx >= mid - adv * 0.5 - 0.5 / mft_sc && x + w - pad * sx <= mid + adv * 0.5 + 0.5 / mft_sc, "\{what}: expected its ink within its cell")
+  let raw_h = gs[i - 1].3
+  mft_check((h - raw_h * (0.5 + 0.5 * sx)).abs() < 1.0e-4, "height compensation")
+  mft_check((y + h * 0.5 - gs[i - 1].1 - raw_h * 0.5).abs() < 1.0e-4, "vertical centre")
+  let ctx = g()
+  let mut index = 0
+  for k in 0..<ctx.ninst {
+    let b = k * inst_size
+    if ctx.inst[b + 5] == 1.0f || ctx.inst[b + 5] == 7.0f {
+      if index == i {
+        mft_check((ctx.inst[b + 14].to_double() - raw_w * mft_sc).abs() < 1.0e-3, "atlas width")
+        mft_check((ctx.inst[b + 15].to_double() - raw_h * mft_sc).abs() < 1.0e-3, "atlas height")
+        return
+      }
+      index += 1
+    }
+  }
+  panic("missing glyph")
+}
+
+///|
+/// Glyph `i` of the last frame drawn as wide as made (`wide` of a cell `adv`).
+fn mft_whole(i : Int, adv : Double, wide : Double, what : String) -> Unit {
+  let gs = mft_glyphs()
+  let w = gs[i].2
+  let raw_w = adv * wide + 2.0 / mft_sc
+  mft_check((w - raw_w).abs() < 1.0e-3, "\{what}: expected it as wide as made (\{raw_w}), got \{w}")
+}
+
+///|
+let mft_arrow : Array[(Int, Double)] = [(0x2194, 1.3)]
+
+///|
+/// A code field (monospaced) holding `s`: one line of it drawn by Ctx::emit_text_line_core, more by Ctx::emit_text.
+fn mft_code_words(s : String) -> (view::View) -> Unit {
+  let f = Field::new(text=s)
+  fn(root : view::View) {
+    let _ = field(root, f, font_size=20.0, min_lines=1, max_lines=6, mono=true).width(view::Live::Is(Some(800.0)))
+  }
+}
+
+test "mono_fit: a code arrow set against letters on one line is narrowed into its cell" {
+  let (t, adv, pen0) = mft_tester(mft_code_words("station↔client"), 14, mft_arrow)
+  mft_fitted(7, adv, pen0, 1.3, "station↔client")
+  mft_whole(6, adv, 0.4, "the letter before it")
+  mft_whole(8, adv, 0.4, "the letter after it")
+  t.dispose()
+}
+
+test "mono_fit: a code arrow with a space either side is drawn as wide as made" {
+  let (t, adv, _) = mft_tester(mft_code_words("station ↔ client"), 7, mft_arrow)
+  mft_whole(7, adv, 1.3, "station ↔ client")
+  t.dispose()
+  // (alone on its line, nothing beside it)
+  let (t, adv, _) = mft_tester(mft_code_words("a\n↔\nb"), 1, mft_arrow)
+  mft_whole(1, adv, 1.3, "an arrow alone on its line")
+  t.dispose()
+}
+
+test "mono_fit: an arrow set against letters in words not monospaced is drawn as wide as made" {
+  let (t, adv, _) = mft_tester(
+    fn(root) {
+      let _ = root.words("station↔client", look=view::WordsLook::of(20.0, line=28.0))
+    },
+    14,
+    mft_arrow,
+  )
+  mft_whole(7, adv, 1.3, "proportional station↔client")
+  t.dispose()
+}
+
+test "mono_fit: a code arrow hardly wider than its cell is drawn as made" {
+  let (t, adv, _) = mft_tester(mft_code_words("station↔client"), 14, [(0x2194, 1.05)])
+  mft_whole(7, adv, 1.05, "an arrow 105% of its cell")
+  t.dispose()
+  let (t, adv, pen0) = mft_tester(mft_code_words("station↔client"), 14, [(0x2194, 1.16)])
+  mft_fitted(7, adv, pen0, 1.16, "an arrow 116% of its cell")
+  t.dispose()
+}
+
+test "mono_fit: ASCII, a cluster of more than one code point, box drawing and powerline marks are never narrowed" {
+  let wide = [(0x3E, 1.4), (0x2500, 1.4), (0xE0B0, 1.4), (0x2194, 1.4)]
+  // (">" of "->", "─", a private-use mark set against letters; "↔" with a mark over it: a cluster of two code points)
+  let (t, adv, _) = mft_tester(mft_code_words("a->b─c\u{E0B0}d↔\u{0301}e"), 6, wide)
+  mft_whole(2, adv, 1.4, "'>' of '->'")
+  mft_whole(4, adv, 1.4, "box drawing")
+  mft_whole(6, adv, 1.4, "a powerline mark")
+  mft_whole(8, adv, 1.4, "an arrow with a mark over it")
+  t.dispose()
+}
+
+test "mono_fit: a code arrow at the end of a line and at the start of the next, blank beside it on its own, is drawn as made" {
+  // ("x ↔" then "↔ y": what is beside each on its line blank, the letters of the line before and after not)
+  let (t, adv, _) = mft_tester(mft_code_words("x ↔\n↔ y"), 1, mft_arrow)
+  mft_whole(1, adv, 1.3, "an arrow ending its line")
+  mft_whole(2, adv, 1.3, "an arrow starting its line")
+  t.dispose()
+  // (lines of words, the generic path: one set against letters still narrowed)
+  let (t, adv, _) = mft_tester(mft_code_words("x\nab↔cd"), 1, mft_arrow)
+  let gs = mft_glyphs()
+  let w = gs[3].2
+  mft_check((w - (adv * 1.3 + 2.0 / mft_sc)).abs() > 0.5, "expected an arrow set against letters on the second line narrowed")
+  t.dispose()
+}
+
+test "mono_fit: a symbol beyond the BMP (a surrogate pair) set against letters is narrowed" {
+  // (the fake host keys a cluster by its first UTF-16 unit: U+1F858's high surrogate)
+  // (the fake host's cells: "a" and "b" 0.6 em, U+1F858 a whole one, 20 pt)
+  let t = Tester::tree(mft_code_words("a\u{1F858}b"), w=900.0, h=300.0, scale=mft_sc)
+  t.frame()
+  let pen0 = mft_glyphs()[0].0
+  let shaped = shape("a\u{1F858}b", 20.0, 400, style=hostapi::style_mono)
+  mft_check(shaped.count() == 3 && shaped.len_at(1) == 2, "one surrogate-pair cluster")
+  mft_host(20.0, mft_sc, [(0xD83E, 1.3)])
+  t.frame()
+  let (x, _, w, _) = mft_glyphs()[1]
+  let raw_w = 26.0 + 2.0 / mft_sc
+  let ink = 26.0 * (w / raw_w)
+  mft_check((ink - 20.0 * 0.96).abs() < 1.0e-3, "U+1F858: expected its ink 96% of its cell, got \{ink}")
+  mft_check((x + w * 0.5 - (pen0 + 22.0)).abs() <= 0.5 / mft_sc + 1.0e-3, "U+1F858: expected its middle on its cell's")
+  t.dispose()
+}
+
+test "mono_fit: a code arrow narrowed in lines of code" {
+  // (lines of words: Ctx::emit_text a glyph at a time)
+  let (t, adv, _) = mft_tester(mft_code_words("ab\nstation↔client"), 1, mft_arrow)
+  let gs = mft_glyphs()
+  let pen0 = gs[2].0 - (adv * 0.5 - adv * 0.2 - 1.0 / mft_sc)
+  let raw_w = adv * 1.3 + 2.0 / mft_sc
+  let (x, _, w, _) = gs[9]
+  let ink = adv * 1.3 * (w / raw_w)
+  mft_check((ink - adv * 0.96).abs() < adv * 0.02, "second line: expected the ink 96% of its cell, got \{ink}")
+  mft_check((x + w * 0.5 - (pen0 + 7.5 * adv)).abs() <= 0.5 / mft_sc + 1.0e-3, "second line: expected its middle on its cell's")
+  t.dispose()
+}
+
+///|
+fn mft_code_runs(s : String, own : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    let v = root.words_runs([text::code(s)], ink=0x222222FFL, look=view::WordsLook::of(20.0, line=28.0))
+    if own {
+      let _ = v.glyphs_by(view::Live::Is(0), fn(_, _) { view::GlyphLook::still() })
+    }
+  }
+}
+
+test "mono_fit: a code arrow in words in pieces is narrowed, glyph at a time or not" {
+  for own in [false, true] {
+    let (t, adv, pen0) = mft_tester(mft_code_runs("station↔client", own), 14, mft_arrow)
+    mft_fitted(7, adv, pen0, 1.3, "code run (own look \{own})")
+    t.dispose()
+    let (t, adv, _) = mft_tester(mft_code_runs("station ↔ client", own), 7, mft_arrow)
+    mft_whole(7, adv, 1.3, "spaced code run (own look \{own})")
+    t.dispose()
+  }
+}
+
+///|
+/// Code in words in pieces in a column `w` wide, centred, something reading the clock while `moving` holds (as a panel springing
+/// open beside it): its words slide as one block (view_blit) until it rests.
+fn mft_slide_app(w : signals::Signal[Double], moving : signals::Signal[Bool]) -> Unit {
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(clock) {
+        let _ = clock.width(fn() {
+          if moving.get() {
+            let _ = clock.drawn_while(fn(_) { true })
+          }
+          Some(1.0)
+        })
+      })
+      let _ = p.width(fn() { Some(w.get()) }).align_items(view::Along::Middle)
+      let _ = p.box(fn(v) {
+        let _ = v.words_runs([text::code("station↔client")], ink=0x222222FFL, look=view::WordsLook::of(20.0, line=28.0))
+      })
+    })
+  })
+}
+
+test "mono_fit: a narrowed code arrow keeps to its cell as its words slide and once they rest at their new phase" {
+  let sc = 1.5
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=300.0, scale=sc)
+  let w = signals::signal(300.0)
+  let mv = signals::signal(true)
+  mft_slide_app(w, mv)
+  t.draw()
+  t.frame(ms=16.0)
+  let gs0 = mft_glyphs()
+  let adv = (gs0[13].0 - gs0[0].0) / 13.0
+  mft_host(adv, sc, mft_arrow)
+  t.draw()
+  t.frame(ms=16.0)
+  let check = fn(what : String) {
+    let gs = mft_glyphs()
+    mft_check(gs.length() == 14, "\{what}: expected 14 glyphs")
+    // (the letters' ink in the middle of their cells: the arrow's middle half way between its neighbours')
+    let mid = (gs[6].0 + gs[6].2 * 0.5 + gs[8].0 + gs[8].2 * 0.5) * 0.5
+    let (x, _, aw, _) = gs[7]
+    mft_check((x + aw * 0.5 - mid).abs() <= 0.5 / sc + 1.0e-3, "\{what}: expected the arrow's middle at \{mid}, got \{x + aw * 0.5}")
+    let ink = (aw / (adv * 1.3 + 2.0 / sc)) * adv * 1.3
+    mft_check((ink - adv * 0.96).abs() < adv * 0.02, "\{what}: expected the arrow's ink 96% of its cell, got \{ink / adv}")
+  }
+  check("before sliding")
+  let block = find_cached_view_block(14)
+  let original = block.kept.key[7]
+  for i in 1..=11 {
+    w.set(300.0 + i.to_double() / sc)
+    t.frame(ms=16.0)
+    check("frame \{i}")
+    mft_check(physical_equal(block, find_cached_view_block(14)), "slide reused the text block")
+  }
+  mv.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  check("at rest")
+  mft_check(physical_equal(block, find_cached_view_block(14)) && block.kept.key[7] != original, "settled block rephased in place")
+  let settled = mft_glyphs()
+  // (the same words laid out where they ended, drawn whole from nothing: as settled)
+  let t2 = Tester::new(fn(_c) { () }, w=600.0, h=300.0, scale=sc)
+  mft_host(adv, sc, mft_arrow)
+  let w2 = signals::signal(300.0 + 11.0 / sc)
+  mft_slide_app(w2, signals::signal(false))
+  t2.draw()
+  let fresh = mft_glyphs()
+  mft_check(fresh.length() == settled.length(), "expected as many glyphs as drawn fresh")
+  for i in 0..<fresh.length() {
+    let (fx, fy, fw, fh) = fresh[i]
+    let (sx, sy, sw, sh) = settled[i]
+    mft_check((fx - sx).abs() < 1.0e-3 && (fy - sy).abs() < 1.0e-3 && (fw - sw).abs() < 1.0e-3 && (fh - sh).abs() < 1.0e-3, "glyph \{i}: settled (\{sx}, \{sy}, \{sw}, \{sh}) vs fresh (\{fx}, \{fy}, \{fw}, \{fh})")
+  }
+  t2.dispose()
+  t.dispose()
+}
+
+test "mono_fit: a single ligature glyph for three ASCII characters keeps its full image" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=mft_sc)
+  let host = hostapi::host()
+  let original = host.shape
+  host.shape = fn(s, size, weight, style, out) {
+    let n = original(s, size, weight, style, out)
+    if s != "n<->c" || n != 5 {
+      return n
+    }
+    out[5] = 3.0
+    out[6] = 36.0
+    out[7] = 8596.0
+    for j in 0..<4 {
+      out[8 + j] = out[16 + j]
+    }
+    3
+  }
+  mft_host(36.0, mft_sc, [(0x2194, 1.4)])
+  let s = shape("n<->c", 20.0, 400, style=hostapi::style_mono)
+  mft_check(s.count() == 3 && s.len_at(1) == 3, "one ligature cluster")
+  set_view_app(mft_code_words("n<->c"))
+  t.draw()
+  mft_check(mft_glyphs().length() == 3, "one glyph for <->")
+  mft_whole(1, 36.0, 1.4, "ligature")
+  t.dispose()
+}
+
+test "mono_fit: named code face, colour glyph and whitelist boundaries" {
+  mft_check(style_is_mono(hostapi::style_face(hostapi::face_code)), "named code face")
+  for cp in [0x2190, 0x21FF, 0x2200, 0x22FF, 0x2300, 0x23FF, 0x27F0, 0x27FF, 0x2900, 0x297F, 0x2B00, 0x2BFF] {
+    mft_check(mono_fit_symbol("", 0, 1, cp), "symbol")
+  }
+  for cp in [0x239B, 0x23AF, 0x23B3, 0x2500, 0x2580, 0x2800, 0xE0B0, 0x4E00, 0xD83E] {
+    mft_check(!mono_fit_symbol("", 0, 1, cp), "excluded")
+  }
+  let t = Tester::new(fn(_) { () }, w=900.0, h=300.0, scale=mft_sc)
+  mft_host(12.0, mft_sc, mft_arrow)
+  let h = hostapi::host()
+  let original = h.glyph
+  h.glyph = fn(key, out) {
+    original(key, out)
+    out[6] = 1.0
+  }
+  set_view_app(mft_code_words("a↔b"))
+  t.draw()
+  mft_whole(1, 12.0, 1.3, "colour")
+  t.dispose()
+}
+
+test "mono_fit: padded code and letter spacing keep their own room" {
+  let t = Tester::new(fn(_) { () }, scale=1.0)
+  let runs = [text::plain("中文"), text::code("↔"), text::plain("中文")]
+  let r = Rich::{ ..rft_rich(runs), code_bg: 0x222222FFL, spacing: 2.0 }
+  let lay = layout_rich(r, 400.0)
+  let run = lay.prep.runs[1]
+  let (left, right) = r.run_pill_edges(1, run.size)
+  mft_check(left > 0.0 && right > 0.0 && mono_fit_rich(r, lay, run.c0, 1) == 0.0, "padded arrow")
+  let plain = Rich::{ ..r, spacing: 0.0 }
+  let ref_lay = layout_rich(plain, 400.0)
+  mft_check((rich_cell_adv(r, lay, run.c0, 1) - (ref_lay.adv[run.c0] - left - right)).abs() < 1.0e-6, "tracking excluded")
+  let (words, sets) = doc_runs_to_sets(runs, 400)
+  mft_check(!mono_fit_set(sets, 1) && mono_fit_set(sets, 2) && !mono_fit_set(sets, 3), "only the document code range")
+  mft_host(12.0, 1.0, mft_arrow)
+  let tl = layout_text(words, 20.0, 400, 400.0, false, set=sets)
+  g().emit_text(tl, 0.0, 0.0, 0x222222FFL, 1.0, sets=sets)
+  mft_check(mft_glyphs()[2].2 < 15.0, "document code arrow narrowed")
+  t.dispose()
+}
+
+test "mono_fit: phase zero fixes the scale across all four phases at 1x and 1.5x" {
+  for sc in [1.0, 1.5] {
+    for wide in [false, true] {
+      let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=sc)
+      let h = hostapi::host()
+      let orig = h.glyph
+      let ink = 7.8 * sc * (if wide { 1.32 } else { 0.96 })
+      let px = ink.ceil()
+      h.glyph = fn(key, out) {
+        orig(key, out)
+        if (key & 0x01FFFFFF) == 0x2194 {
+          // A fractional left bearing can round even phase zero up to 9 or 13 pixels.
+          let phase = ((key >> 26) + (if wide { 0 } else { 3 }) & 3).to_double() / 4.0
+          out[2] = ((ink + phase).ceil() + 2.0) / sc
+        }
+      }
+      set_view_app(fn(root) {
+        let _ = root.words_runs([text::span("a↔b", mono=true)], look=view::WordsLook::of(13.0))
+      })
+      t.draw()
+      let b = find_cached_view_block(3)
+      if !wide {
+        mft_check(b.glyphs.fit.length() == 0 && (b.bits & vb_dense_plain_glyphs) != 0L, "normal arrow stays dense")
+      }
+      let sx = if wide { 7.8 * sc * 0.96 / px } else { 1.0 }
+      for phase in 0..<4 {
+        let ox = phase.to_double() * 0.25 / sc - b.glyphs.vals[7]
+        mft_check(g().view_rephase_at(b, ox, sc, 1.0), "rephase")
+        mft_check((b.kept.key[1] >> 26 & 3) == phase, "phase reached")
+        let off = b.glyphs.meta[2] * inst_size
+        let actual = b.inst[off + 2].to_double() * sc / b.inst[off + 14].to_double()
+        mft_check((actual - sx).abs() < 1.0e-5, "scale at \{sc}x phase \{phase}: \{actual} vs \{sx}")
+      }
+      t.dispose()
+    }
+  }
+}

@@ -2107,7 +2107,7 @@ let empty_f64_fixed : FixedArray[Double] = FixedArray::make(0, 0.0)
 let empty_bool_fixed : FixedArray[Bool] = FixedArray::make(0, false)
 
 ///|
-fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0, spans~ : Array[(Int, Int, Int64)] = empty_text_spans, font? : (Double, Int, Int, Double), unplaced~ : UnplacedGlyphs = empty_unplaced_glyphs) -> Unit {
+fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0, spans~ : Array[(Int, Int, Int64)] = empty_text_spans, sets~ : Array[WordsSet] = empty_words_set, font? : (Double, Int, Int, Double), unplaced~ : UnplacedGlyphs = empty_unplaced_glyphs, mono~ : Bool = false) -> Unit {
 
   let s = tl.shaped
   let n = s.count()
@@ -2136,6 +2136,12 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       Option::None => ()
     }
   }
+  // (in a monospaced face, said or by its font: a symbol wider than its cell kept to it, mono_fit.pion)
+  let mono = mono ||
+  (match font {
+    Some((_, _, style, _)) => style_is_mono(style)
+    Option::None => false
+  })
   let mark_line = glass_paint.ink_r > 0.0 || glass_paint.ink_line
   let mut word_cx = empty_f64_fixed
   let mut has_word_cx = empty_bool_fixed
@@ -2179,7 +2185,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   if n > 0 && k >= 0 && z == 1.0 && !mark_line && !has_inl && (tl.lines.line_start.is_empty() || tl.lines.line_start.length() == 1) && spans.is_empty() && glyph_look.v is Option::None && !rec_whole.v && halos.gather is Option::None && clip_out_top() < 0 {
     // (TextLayout::line_count, line_w_of: one line kept in no array as wide as the words)
     let line_w = if tl.lines.line_start.is_empty() { tl.w } else { tl.lines.line_w[0] }
-    self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, keys, ox, oy, color, alpha, center_in, unplaced, k)
+    self.emit_text_line_core(s, line_w, tl.ascent, tl.line_h, tl.xs_raw, tl.lines.lead, keys, ox, oy, color, alpha, center_in, unplaced, k, mono, sets)
     return
   }
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
@@ -2258,6 +2264,18 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     // glyph stays in its place while that place changes width)
     let set_x = gx
     let set_y = gy
+    // (a monospaced symbol wider than its cell kept to it where something stands beside it: mono_fit.pion)
+    let cell = if !g.color && (mono || !sets.is_empty()) { mono_fit_shaped(s, c, tl.lines.line_of, adv - 2.0 * pad, mono, sets) } else { 0.0 }
+    let fit_sx = if cell > 0.0 { mono_fit_scale(base_key, cell, sc / zoom, z) } else { 1.0 }
+    if fit_sx != 1.0 {
+      let (fx, fy, fw, fh) = mono_fit_rect(gy, gw, gh, ox + dx + pen, cell, fit_sx)
+      gx = fx
+      gy = fy
+      gw = fw
+      gh = fh
+    }
+    let grad_x = gx
+    let grad_w = gw
     let mut ga = alpha
     let mut g_turn = 0.0
     let mut g_color : Option[Int64] = None
@@ -2287,11 +2305,12 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         g.ox / z,
         top + tl.ascent,
         g.oy / z,
-        gx - set_x,
+        gx - (if fit_sx == 1.0 { set_x } else { ox + dx + pen }),
         gy - set_y,
         base_key,
         z,
       )
+      if fit_sx != 1.0 { unplaced.fit_last(cell) }
     }
     // (its halo's, where its words have one: halo.pion)
     halo_told(self.ninst, key)
@@ -2336,7 +2355,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       g.gw * (sc / zoom), g.gh * (sc / zoom))
     if !g.color {
       match g_color_right {
-        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + dx + xc, adv, ga)
+        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, grad_x, grad_w, ox + dx + xc, adv, ga)
         Option::None => ()
       }
     }
@@ -2436,6 +2455,8 @@ fn Ctx::emit_text_line_core(
   center_in : Double,
   unplaced : UnplacedGlyphs,
   k : Int,
+  mono_face : Bool,
+  sets : Array[WordsSet],
 ) -> Unit {
   let n = s.count()
   let top = oy + 0.0 * line_h
@@ -2567,10 +2588,28 @@ fn Ctx::emit_text_line_core(
       last_oy = g.oy
       last_gy = (row_base_px + (g.oy * sc + 0.5).floor()) / sc + carried_y
     }
-    let gy = last_gy
+    let mut gx = gx
+    let mut gy = last_gy
+    let mut gw = g.gw
+    let mut gh = g.gh
+    // (a monospaced symbol wider than its cell kept to it where something stands beside it: mono_fit.pion)
+    let cell = if !g.color && (mono_face || !sets.is_empty()) { mono_fit_shaped(s, c, empty_shape_ints, adv[c] - 2.0 * pad - dx_lead, mono_face, sets) } else { 0.0 }
+    let fit_sx = if cell > 0.0 { mono_fit_scale(base_key, cell, sc_z, 1.0) } else { 1.0 }
+    if fit_sx != 1.0 {
+      let (fx, fy, fw, fh) = mono_fit_rect(gy, g.gw, g.gh, pen, cell, fit_sx)
+      gx = fx
+      gy = fy
+      gw = fw
+      gh = fh
+    }
     let i = self.ninst
     if track {
-      unplaced.push(i, pen, g.ox, unplaced_base, g.oy, 0.0, 0.0, base_key, 1.0)
+      if fit_sx == 1.0 {
+        unplaced.push(i, pen, g.ox, unplaced_base, g.oy, 0.0, 0.0, base_key, 1.0)
+      } else {
+        unplaced.push(i, pen, g.ox, unplaced_base, g.oy, gx - pen, gy - last_gy, base_key, 1.0)
+      }
+      if fit_sx != 1.0 { unplaced.fit_last(cell) }
     }
     let b = i * inst_size
     if first < 0 {
@@ -2597,8 +2636,8 @@ fn Ctx::emit_text_line_core(
     }
     a[b] = gx.to_float()
     a[b + 1] = gy.to_float()
-    a[b + 2] = g.gw.to_float()
-    a[b + 3] = g.gh.to_float()
+    a[b + 2] = gw.to_float()
+    a[b + 3] = gh.to_float()
     if g.color {
       a[b + 5] = 3.0f
       a[b + 8] = white
@@ -2622,7 +2661,7 @@ fn Ctx::emit_text_line_core(
     self.ninst = i + 1
     if keep_owners {
       let x0 = x_line + xc + pad
-      inst_cell(i, gx, g.gw, x0, x0 + adv[c] - 2.0 * pad)
+      inst_cell(i, gx, gw, x0, x0 + adv[c] - 2.0 * pad)
     }
   }
   if ready_hits > 0 {
@@ -2639,7 +2678,7 @@ fn Ctx::emit_text_line_core(
 /// measured them so): their glyphs asked for ahead as it asks while painting, then each as laid out
 /// (Ctx::emit_text_line_core), where emit_text draws such a line so (its keys their own, at the zoom they are made at,
 /// none marked, no spans, looks, halos or cut-outs, in the clip at `k`).
-fn Ctx::emit_text_single_line(self : Ctx, s : Shaped, line_w : Double, ascent : Double, line_h : Double, ox : Double, oy : Double, color : Int64, alpha : Double, center_in : Double, unplaced : UnplacedGlyphs, k : Int) -> Unit {
+fn Ctx::emit_text_single_line(self : Ctx, s : Shaped, line_w : Double, ascent : Double, line_h : Double, ox : Double, oy : Double, color : Int64, alpha : Double, center_in : Double, unplaced : UnplacedGlyphs, k : Int, mono : Bool) -> Unit {
   let n = s.adv.length()
   if n == 0 {
     return
@@ -2668,7 +2707,7 @@ fn Ctx::emit_text_single_line(self : Ctx, s : Shaped, line_w : Double, ascent : 
     }
     paint_ahead_flush()
   }
-  self.emit_text_line_core(s, line_w, ascent, line_h, empty_shape_doubles, empty_shape_doubles, s.keys, ox, oy, color, alpha, center_in, unplaced, k)
+  self.emit_text_line_core(s, line_w, ascent, line_h, empty_shape_doubles, empty_shape_doubles, s.keys, ox, oy, color, alpha, center_in, unplaced, k, mono, empty_words_set)
 }
 
 ///|

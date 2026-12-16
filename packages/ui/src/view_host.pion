@@ -261,21 +261,23 @@ fn view_handed_comes(c : Ctx) -> Unit {
 /// Compact 2-array flat layout of glyphs recorded before final composition (`view_made` -> `view_rephase` / `view_blit`):
 /// `meta` holds stride-2 `(at, key)` ints and `vals` holds a contiguous 56-byte stride-7 `(x, ox, base, oy, own_x, own_y, z)`
 /// double layout with zero per-glyph heap allocs or RC ops in `view_blit`'s tight loop.
+/// `fit` (empty where none is): cell advance for fitted symbols, zero for other glyphs.
 struct UnplacedGlyphs {
   mut meta : FixedArray[Int]
   mut vals : FixedArray[Double]
   mut len : Int
+  mut fit : FixedArray[Double]
 }
 
 fn UnplacedGlyphs::new() -> UnplacedGlyphs {
-  UnplacedGlyphs::{ meta: empty_unplaced_glyphs.meta, vals: empty_unplaced_glyphs.vals, len: 0 }
+  UnplacedGlyphs::{ meta: empty_unplaced_glyphs.meta, vals: empty_unplaced_glyphs.vals, len: 0, fit: empty_unplaced_glyphs.fit }
 }
 
 fn UnplacedGlyphs::with_capacity(n : Int) -> UnplacedGlyphs {
   if n <= 0 {
     return UnplacedGlyphs::new()
   }
-  UnplacedGlyphs::{ meta: FixedArray::make(n * 2, 0), vals: FixedArray::make(n * 7, 0.0), len: 0 }
+  UnplacedGlyphs::{ meta: FixedArray::make(n * 2, 0), vals: FixedArray::make(n * 7, 0.0), len: 0, fit: empty_unplaced_glyphs.fit }
 }
 
 fn UnplacedGlyphs::length(self : UnplacedGlyphs) -> Int {
@@ -300,6 +302,11 @@ fn UnplacedGlyphs::grow(self : UnplacedGlyphs, need : Int) -> Unit {
   }
   self.meta = keys
   self.vals = values
+  if self.fit.length() > 0 {
+    let fit = FixedArray::make(n, 0.0)
+    self.fit.blit_to(fit, len=self.len)
+    self.fit = fit
+  }
 }
 
 fn UnplacedGlyphs::push(
@@ -331,12 +338,24 @@ fn UnplacedGlyphs::push(
   vals[p + 4] = own_x
   vals[p + 5] = own_y
   vals[p + 6] = z
+  if i < self.fit.length() {
+    self.fit[i] = 0.0
+  }
   self.len = i + 1
+}
+
+///|
+/// Only narrowed glyphs use pen-relative own_x, at every phase.
+fn UnplacedGlyphs::fit_last(self : UnplacedGlyphs, cell : Double) -> Unit {
+  if self.fit.length() == 0 {
+    self.fit = FixedArray::make(self.meta.length() / 2, 0.0)
+  }
+  self.fit[self.len - 1] = cell
 }
 
 // kept across runs: shared immutable empty sentinels for non-text / non-shape / non-owner blocks
 // invar-process-global: immutable empty sentinel guarded by UnplacedGlyphs::grow
-let empty_unplaced_glyphs : UnplacedGlyphs = UnplacedGlyphs::{ meta: FixedArray::make(0, 0), vals: FixedArray::make(0, 0.0), len: 0 }
+let empty_unplaced_glyphs : UnplacedGlyphs = UnplacedGlyphs::{ meta: FixedArray::make(0, 0), vals: FixedArray::make(0, 0.0), len: 0, fit: FixedArray::make(0, 0.0) }
 
 let view_paint_words_cur : view::PaintWords = view::PaintWords::new()
 // invar-process-global: immutable shared empty sentinel
@@ -8072,18 +8091,18 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         for o in words_edge_ways {
           glyph_n.v = n_was
           if one {
-            self.emit_text_single_line(one_s, one_w, set_at.ascent, set_at.line_h, text_x + o.0 * edge_out, text_y + o.1 * edge_out, edge_ink, 1.0, center_in, glyphs, clip_top())
+            self.emit_text_single_line(one_s, one_w, set_at.ascent, set_at.line_h, text_x + o.0 * edge_out, text_y + o.1 * edge_out, edge_ink, 1.0, center_in, glyphs, clip_top(), style_is_mono(style))
           } else {
-            self.emit_text(tl, text_x + o.0 * edge_out, text_y + o.1 * edge_out, edge_ink, 1.0, unplaced=glyphs, center_in=center_in, font?=emit_font)
+            self.emit_text(tl, text_x + o.0 * edge_out, text_y + o.1 * edge_out, edge_ink, 1.0, unplaced=glyphs, center_in=center_in, font?=emit_font, mono=style_is_mono(style))
           }
         }
         glyph_n.v = n_was
       }
       // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
       if one {
-        self.emit_text_single_line(one_s, one_w, set_at.ascent, set_at.line_h, text_x, text_y, ink, 1.0, center_in, glyphs, clip_top())
+        self.emit_text_single_line(one_s, one_w, set_at.ascent, set_at.line_h, text_x, text_y, ink, 1.0, center_in, glyphs, clip_top(), style_is_mono(style))
       } else {
-        self.emit_text(tl, text_x, text_y, ink, 1.0, unplaced=glyphs, center_in=center_in, font?=emit_font)
+        self.emit_text(tl, text_x, text_y, ink, 1.0, unplaced=glyphs, center_in=center_in, font?=emit_font, mono=style_is_mono(style))
       }
       self.scale = saved_scale
       words_zoom.v = saved_zoom
@@ -8571,7 +8590,7 @@ fn vb_layout_bits(inst : FixedArray[Float], glyphs : UnplacedGlyphs, ground_n : 
       return vb_has_rot
     }
   }
-  if n == 0 || ground_n != 0 || glyphs.len != n {
+  if n == 0 || ground_n != 0 || glyphs.len != n || glyphs.fit.length() > 0 {
     return 0L
   }
   let v = glyphs.vals
@@ -8780,8 +8799,20 @@ fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Op
   gls.vals[vp + 1] = g.ox / z
   gls.vals[vp + 3] = g.oy / z
   let off = gls.meta[i * 2] * inst_size
-  b.inst[off + 2] = (g.gw / z).to_float()
-  b.inst[off + 3] = (g.gh / z).to_float()
+  let cell = if i < gls.fit.length() { gls.fit[i] } else { 0.0 }
+  let gw = g.gw / z
+  let gh = g.gh / z
+  if cell > 0.0 {
+    let sx = mono_fit_scale(gls.meta[i * 2 + 1], cell, sc / zoom, z)
+    let (dx, dy, w, h) = mono_fit_rect(0.0, gw, gh, 0.0, cell, sx)
+    gls.vals[vp + 4] = dx
+    gls.vals[vp + 5] = dy
+    b.inst[off + 2] = w.to_float()
+    b.inst[off + 3] = h.to_float()
+  } else {
+    b.inst[off + 2] = gw.to_float()
+    b.inst[off + 3] = gh.to_float()
+  }
   b.inst[off + 12] = g.u.to_float()
   b.inst[off + 13] = g.v.to_float()
   b.inst[off + 14] = (g.gw * (sc / zoom)).to_float()
@@ -9826,6 +9857,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             }
             col + last_ox_div
           }
+          let gx_col = if gi < gls.fit.length() && gls.fit[gi] > 0.0 { x_src + gl_x } else { gx_col }
           let nx = ((if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]).to_float()
           s[b] = nx
           let mut row_changed = false
