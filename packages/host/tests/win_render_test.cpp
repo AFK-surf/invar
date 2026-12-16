@@ -2481,6 +2481,25 @@ static int run_warp_smoke(int pass) {
         (*n)++;
         return o;
       };
+      // Right semicircle, with both round caps on the vertical diameter.
+      {
+        float buf[INST_SIZE];
+        int count = 0;
+        float *arc = add_sc(buf, &count, 0, 0, 64, 64, 10, 1, 1, 1, 0);
+        arc[4] = 2.0f; arc[6] = 2.0f;
+        arc[12] = arc[14] = 1.0f;
+        arc[36] = arc[37] = 32.0f; arc[38] = 20.0f;
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(buf, count, 0, 0, 0);
+        int arc_ok = invar_win_offscreen_read_rgba(part_px, NBYTES) &&
+                     part_px[4 * (64 * PW + 104)] == 255 &&
+                     part_px[4 * (64 * PW + 24)] == 0 &&
+                     part_px[4 * (24 * PW + 62)] == 255 &&
+                     part_px[4 * (64 * PW + 64)] == 0;
+        printf("  [%s] analytic semicircle and caps\n", arc_ok ? "PASS" : "FAIL");
+        v18_ok &= arc_ok;
+      }
       auto build_page = [&](float *buf, int *n) {
         add_sc(buf, n, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0);
         for (int i = 0; i < 24; i++) {

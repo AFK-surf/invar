@@ -2573,7 +2573,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (kind == 10) {
     let lp = p - in.v_rect.xy;
     var d: f32 = 0.0;
-    if (v_p.z > 0.5) {
+    if (v_p.z > 1.5) {
+      let q0 = lp - in.v_rr.xy;
+      let q = vec2<f32>(abs(-q0.x * in.v_c2.y + q0.y * in.v_c2.x), q0.x * in.v_c2.x + q0.y * in.v_c2.y);
+      let sc = in.v_c2.zw;
+      let ra = in.v_rr.z;
+      let cap = (sc.x <= 0.0 && sc.y > 0.0) || (sc.y * q.x > sc.x * q.y);
+      d = select(abs(length(q) - ra), length(q - sc * ra), cap) - v_p.x;
+    } else if (v_p.z > 0.5) {
       let s = max(max(in.v_rect.z, in.v_rect.w), 1.0);
       let sz = in.v_rect.zw / s;
       d = mb_sd_quad_bezier(lp / s, in.v_c2.xy * sz, in.v_rr.xy * sz, in.v_c2.zw * sz) * s - v_p.x;

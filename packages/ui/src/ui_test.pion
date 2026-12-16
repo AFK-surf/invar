@@ -2378,7 +2378,10 @@ test "55 adaptive liquid glass slot 14, kind 7 glyphs, kind 10 lines, kind 11 sh
         let _ = lbl.words(view::Live::Is("Hi"))
       })
       pill.box(fn(ln : view::View) {
-        let _ = ln.size(20.0, 20.0).lines(view::Live::Is([paint::Line::{ points: [(2.0, 2.0), (18.0, 18.0)], width: 2.0, color: 0x000000FFL, upto: 1.0 }]))
+        ln.size(20.0, 20.0).lines([
+          paint::line([(2.0, 2.0), (18.0, 18.0)], width=2.0, color=0x000000FFL),
+          paint::arc_line(10.0, 10.0, 6.0, from=0.0, sweep=2.0, width=2.0, color=0x000000FFL),
+        ])
       })
       pill.box(fn(sh : view::View) {
         let _ = sh.size(20.0, 20.0).shapes(view::Live::Is([paint::Shape::{ outlines: [([2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0], true)], fill: 0x000000FFL, fill_gradient: Option::None, stroke: 0L, width: 0.0, even_odd: false }]))
@@ -2432,7 +2435,7 @@ test "55 adaptive liquid glass slot 14, kind 7 glyphs, kind 10 lines, kind 11 sh
   }
   debug_assert(k6_count == 2, "2 liquid glass instances")
   debug_assert(k7_ok == 2, "kind=7 glyphs carry adaptive ink (80, 40, 20)")
-  debug_assert(k10_ok >= 1, "kind=10 line carries adaptive ink (80, 40, 20)")
+  debug_assert(k10_ok == 2, "kind=10 line and arc carry adaptive ink (80, 40, 20)")
   debug_assert(k11_ok >= 1, "kind=11 shape carries adaptive ink (80, 40, 20)")
   debug_assert(k1_count == 1, "opaque badge child suspends adaptive ink and emits kind=1 glyph for 'X'")
   t.dispose()

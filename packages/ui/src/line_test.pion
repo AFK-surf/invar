@@ -264,3 +264,79 @@ test "single-line ellipsized words leave glyphs unclipped when fitting box and c
   debug_assert(past_glyphs > 0, "expected glyph instances for ellipsis_past text")
   t_past.dispose()
 }
+
+test "analytic arc emits one tight instance per sweep and dots for degeneracies" {
+  let pi = 3.141592653589793
+  let arc = fn(r : Double, sweep : Double, upto : Double) {
+    paint::arc_line(20.0, 20.0, r, from=0.0, sweep=sweep, width=2.0, color=0x224466FFL, upto=upto)
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.over_xy(5.0, 10.0).size(40.0, 40.0).lines([
+        arc(10.0, -pi, 0.5), arc(10.0, 2.0 * pi, 2.0), arc(10.0, 0.0, 1.0),
+        arc(0.0, pi, 1.0), arc(-1.0, pi, 1.0), arc(10.0, pi, 0.0),
+      ])
+    })
+  })
+  let arcs = t.drawn_arcs()
+  let lines = t.drawn_lines()
+  debug_assert(arcs.length() == 2 && lines.length() == 4, "two arcs and two dots")
+  let a = arcs[0]
+  debug_assert(a.0 == 25.0 && a.1 == 30.0 && a.2 == 10.0 && (a.3 + pi / 4.0).abs() < 0.00001 && (a.4 - pi / 4.0).abs() < 0.00001 && a.5 == 2.0 && a.6 == 0x224466FFL, "signed progress")
+  debug_assert((arcs[1].4 - pi).abs() < 0.00001, "full ring")
+  let l = lines[0]
+  debug_assert((l.0 - 25.0).abs() < 0.00001 && (l.1 - 20.0).abs() < 0.00001 && (l.2 - 35.0).abs() < 0.00001 && (l.3 - 30.0).abs() < 0.00001, "clockwise endpoints")
+  debug_assert(lines[2].0 == 35.0 && lines[2].2 == 35.0 && lines[3].0 == 25.0 && lines[3].2 == 25.0, "dots")
+  for row in t.drawn_instances() {
+    if row[5] == 10.0 && row[6] == 2.0 {
+      if row[15] < 0.0 {
+        debug_assert(row[0] == 13.0 && row[1] == 18.0 && row[2] == 24.0 && row[3] == 24.0, "full bounds")
+      } else {
+        debug_assert(row[0] == 23.0 && row[1] == 18.0 && row[2] == 14.0 && row[3] == 14.0, "quarter bounds")
+      }
+    }
+  }
+  t.dispose()
+}
+
+test "analytic arc centres and endpoints follow scale and turn" {
+  let q = 1.5707963267948966
+  let a = paint::arc_line(24.0, 20.0, 8.0, from=0.0, sweep=q, width=4.0, color=0xFFFFFFFFL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.over_xy(0.0, 0.0).size(40.0, 40.0).turn(q).lines([a])
+    })
+    root.box(fn(v : view::View) {
+      v.over_xy(0.0, 0.0).size(40.0, 40.0).scale(0.25, about=view::Pivot::At(0.0, 0.0)).lines([a])
+    })
+  })
+  let arcs = t.drawn_arcs()
+  debug_assert(arcs.length() == 2, "scale keeps the stroke type")
+  let r = arcs[0]
+  debug_assert((r.0 - 20.0).abs() < 0.00001 && (r.1 - 24.0).abs() < 0.00001 && (r.3 - q * 1.5).abs() < 0.00001, "turned centre and angle")
+  let l = t.drawn_lines()[0]
+  debug_assert((l.0 - 20.0).abs() < 0.00001 && (l.1 - 32.0).abs() < 0.00001, "turned endpoint")
+  let s = arcs[1]
+  debug_assert(s.0 == 6.0 && s.1 == 5.0 && s.2 == 2.0 && s.5 == 1.0, "scaled centre, radius and width")
+  t.dispose()
+}
+
+test "analytic arc bounds include only crossed axes across a turn boundary" {
+  let pi = 3.141592653589793
+  let a = paint::arc_line(20.0, 20.0, 10.0, from=1.75 * pi, sweep=1.5 * pi, width=2.0, color=0xFFFFFFFFL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.over_xy(0.0, 0.0).size(40.0, 40.0).lines([a])
+    })
+  })
+  let mut count = 0
+  for row in t.drawn_instances() {
+    if row[5] == 10.0 && row[6] == 2.0 {
+      count += 1
+      debug_assert(row[0] == 8.0 && row[2] == 24.0, "both horizontal axes")
+      debug_assert((row[1] - (18.0 - (50.0).sqrt())).abs() < 0.00001 && (row[1] + row[3] - 32.0).abs() < 0.00001, "bottom axis and top endpoints")
+    }
+  }
+  debug_assert(count == 1, "one major arc")
+  t.dispose()
+}

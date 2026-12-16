@@ -128,3 +128,11 @@ test "a knob and its track as one drop: the disc alone when hardly held; held, o
     neck_start(drop) < neck_start(soft),
   ); let actual_6 = (1, true, true, true, true, true, true, true, true); if !(actual_5 == actual_6) { panic("assert_eq failed at line_test.pion:129") } }
 }
+
+test "analytic arc keeps signed angles, stroke and progress in equality" {
+  let a = arc_line(1.0, 2.0, 3.0, from=4.0, sweep=-5.0, width=2.0, color=123L)
+  debug_assert(a.points.is_empty() && a.upto == 1.0 && a.width == 2.0 && a.color == 123L, "whole by default")
+  debug_assert(a.arc == Some(Arc::{ cx: 1.0, cy: 2.0, r: 3.0, from: 4.0, sweep: -5.0 }), "signed arc")
+  debug_assert(a == arc_line(1.0, 2.0, 3.0, from=4.0, sweep=-5.0, width=2.0, color=123L, upto=1.0), "equal arcs")
+  debug_assert(a != arc_line(1.0, 2.0, 3.0, from=4.0, sweep=5.0, width=2.0, color=123L), "direction matters")
+}

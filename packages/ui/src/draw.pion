@@ -1334,9 +1334,22 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
       a[b + 34] = oyf + (a[b + 34] - oyf) * syf + dyf
     }
     if scales {
-      a[b + 2] = a[b + 2] * sxf
-      a[b + 3] = a[b + 3] * syf
       let kind = a[b + 5]
+      let arc = kind == 10.0f && a[b + 6] > 1.5f
+      if arc {
+        // A circular stroke follows the smaller scale about its transformed centre.
+        let pad = dmax(0.0, 1.0 - sm).to_float()
+        a[b] = a[b] + (sxf - smf) * a[b + 36] - pad
+        a[b + 1] = a[b + 1] + (syf - smf) * a[b + 37] - pad
+        a[b + 2] = a[b + 2] * smf + 2.0f * pad
+        a[b + 3] = a[b + 3] * smf + 2.0f * pad
+        a[b + 36] = a[b + 36] * smf + pad
+        a[b + 37] = a[b + 37] * smf + pad
+        a[b + 38] = a[b + 38] * smf
+      } else {
+        a[b + 2] = a[b + 2] * sxf
+        a[b + 3] = a[b + 3] * syf
+      }
       // preserve >= 1pt screen-space AA margin on shrunk kind=10 line segments without moving endpoints
       if a[b + 5] == 10.0f && a[b + 6] < 0.5f && (sx < 1.0 || sy < 1.0) {
         let old_x = a[b].to_double()
@@ -1368,7 +1381,7 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
       // only its corners, moved above, are scaled)
       if kind != 1.0f && kind != 17.0f {
         a[b + 4] = a[b + 4] * smf
-        if kind != 11.0f {
+        if kind != 11.0f && !arc {
           a[b + 36] = a[b + 36] * smf
           a[b + 37] = a[b + 37] * smf
           a[b + 38] = a[b + 38] * smf
@@ -1377,7 +1390,7 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
       }
       // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow; a picture (kind 4)
       // has neither (its 7 its cycle look's tag, while it has one: cycle_tag_slot)
-      if kind != 4.0f && kind != 5.0f && kind != 6.0f && kind != 17.0f {
+      if kind != 10.0f && kind != 4.0f && kind != 5.0f && kind != 6.0f && kind != 17.0f {
         a[b + 6] = a[b + 6] * smf
         a[b + 7] = a[b + 7] * smf
       } else if kind == 4.0f {
