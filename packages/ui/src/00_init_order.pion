@@ -1151,6 +1151,10 @@ let paint_base : PaintBase = PaintBase::{ sig: 0L, had: false, laid_same: false,
 
 let in_looks : signals::Ref[Bool] = signals::ref_new(false)
 
+// invar-process-global: the app's idle work, one queue for the program as its render thread is one (when_idle)
+let idle_works : Array[IdleWork] = []
+// invar-process-global: the last idle task's number (when_idle)
+let idle_next : signals::Ref[Int] = signals::ref_new(0)
 let looks_own : LooksOwn = LooksOwn::{ wake: -1.0, cycling: false, node_pace_hz: 0.0, node_full: false, cycle_paced: false }
 // invar-process-global: a test's saying, as ui's reduced motion is (set_self_drive)
 let self_drive_said : signals::Ref[Option[Bool]] = signals::ref_new(None)
