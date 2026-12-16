@@ -1311,6 +1311,27 @@ pub fn View::shrink(self : View, into s : Live[Double], loc~ : String = "") -> V
   self
 }
 
+fn apply_cuts(tree : Tree, at : Int, c : Bool) -> Unit {
+  let n = tree.nodes[at]
+  n.set_cut(c)
+  if c {
+    // (how it gives way its row's: Tree::cut_applied)
+    n.set_shrink_said(Option::None)
+    tree.cut_applied(at)
+  } else {
+    // (said not to give way: so, whatever else would have it give way, View::shorter's; nothing of it kept as cut)
+    n.set_shrink_said(Some(0.0))
+    if n.flex.style.cut_least() == n.flex.style.cut_least() {
+      n.flex.set_style_cut_least(0.0 / 0.0)
+      tree.layout_marked_at(at)
+    }
+    tree.give_way_applied(at)
+  }
+  // (no wider than its column while cut short there, or as it was: Tree::capped_applied)
+  tree.capped_applied(at)
+  tree.structure_row_sync(at)
+}
+
 ///|
 /// Cut short where what holds it has not the room across (an old view's w=Cut: ui's layout.pion, `Cut => if in_row {
 /// shrink = 1.0 }`): in a row it gives way along the row's length; in a column it keeps its own height, never squeezed
@@ -1323,26 +1344,7 @@ pub fn View::shrink(self : View, into s : Live[Double], loc~ : String = "") -> V
 pub fn View::cuts(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   // (how it gives way, as View::shrink says it: one binding of the two, the last said taking it; not cut short, it
   // gives way nowhere, as a node says nothing of it)
-  self.bind(loc=loc, .Shrink, on, .Layout, fn(tree, at, c) {
-    let n = tree.nodes[at]
-    n.set_cut(c)
-    if c {
-      // (how it gives way its row's: Tree::cut_applied)
-      n.set_shrink_said(Option::None)
-      tree.cut_applied(at)
-    } else {
-      // (said not to give way: so, whatever else would have it give way, View::shorter's; nothing of it kept as cut)
-      n.set_shrink_said(Some(0.0))
-      if n.flex.style.cut_least() == n.flex.style.cut_least() {
-        n.flex.set_style_cut_least(0.0 / 0.0)
-        tree.layout_marked_at(at)
-      }
-      tree.give_way_applied(at)
-    }
-    // (no wider than its column while cut short there, or as it was: Tree::capped_applied)
-    tree.capped_applied(at)
-    tree.structure_row_sync(at)
-  })
+  self.bind(loc=loc, .Shrink, on, .Layout, apply_cuts)
   self
 }
 
@@ -1604,23 +1606,25 @@ pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "")
   self
 }
 
+fn apply_lines_up(tree : Tree, at : Int, a : Option[Along]) -> Unit {
+  tree.nodes[at].flex.set_style_align_items(match a {
+    Option::None => flex::Align::Stretch
+    Some(Along::Start) => .FlexStart
+    Some(Along::Middle) => .Center
+    Some(Along::End) => .FlexEnd
+  })
+  // (across a column right to left, its start its right: View::dir_box)
+  if tree.dirs_touched {
+    tree.handle(at).dir_intent_lines(a)
+  }
+}
+
 ///|
 /// How what it holds lines up across it (None: stretched across it; their starts, middles or ends), as it changes:
 /// layout's. Across a column right to left (View::dir) its start is its right and its end its left.
 
 pub fn View::lines_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .LinesUp, along, .Layout, fn(tree, at, a) {
-    tree.nodes[at].flex.set_style_align_items(match a {
-      Option::None => flex::Align::Stretch
-      Some(Along::Start) => .FlexStart
-      Some(Along::Middle) => .Center
-      Some(Along::End) => .FlexEnd
-    })
-    // (across a column right to left, its start its right: View::dir_box)
-    if tree.dirs_touched {
-      tree.handle(at).dir_intent_lines(a)
-    }
-  })
+  self.bind(loc=loc, .LinesUp, along, .Layout, apply_lines_up)
   if self.tree.dir_said_n > 0 {
     self.dir_box_follow()
   }
@@ -1703,20 +1707,22 @@ pub enum Lies {
   End
   Between
 }
+fn apply_lies_along(tree : Tree, at : Int, a : Lies) -> Unit {
+  tree.nodes[at].flex.set_style_justify(match a {
+    Lies::Start => .FlexStart
+    Lies::Middle => .Center
+    Lies::End => .FlexEnd
+    Lies::Between => .SpaceBetween
+  })
+}
+
 ///|
 /// Where what it holds lies along it, as it changes (its start, by default; their middle; its end; spread from its
 /// start to its end, Lies's Between): what is left of its room on its main way before it, round it, after it or between
 /// them. Layout's.
 
 pub fn View::lies_along(self : View, into along : Live[Lies], loc~ : String = "") -> View {
-  self.bind(loc=loc, .LiesAlong, along, .Layout, fn(tree, at, a) {
-    tree.nodes[at].flex.set_style_justify(match a {
-      Lies::Start => .FlexStart
-      Lies::Middle => .Center
-      Lies::End => .FlexEnd
-      Lies::Between => .SpaceBetween
-    })
-  })
+  self.bind(loc=loc, .LiesAlong, along, .Layout, apply_lies_along)
   self
 }
 

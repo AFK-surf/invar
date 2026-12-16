@@ -1,17 +1,19 @@
 // Layout ergonomics: common flex composition helpers that prevent intrinsic-size overflow in nested flex containers
 // (`View::fill`) and center children along both axes (`View::center`).
+// Each says its properties as the setters it is equivalent to say them as values (`Live::Is`), one after another, in
+// the same order and with every side effect (`View::said_now`): nothing boxed for them, no `Live` and no `Option`.
 
 ///|
 /// Fill the remaining space in a flex container while allowing it to shrink below its content's intrinsic size:
 /// equivalent to `self.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).min_height(Is(Some(0.0)))`.
 
 pub fn View::fill(self : View, loc~ : String = "") -> View {
+  self.said_now(SaidNow::Grow, 1.0, loc)
+  self.said_now(SaidNow::Shrink, 1.0, loc)
+  self.said_now(SaidNow::Basis, 0.0, loc)
+  self.said_now(SaidNow::MinWidth, 0.0, loc)
+  self.said_now(SaidNow::MinHeight, 0.0, loc)
   self
-  .grow(Live::Is(1.0), loc=loc)
-  .shrink(Live::Is(1.0), loc=loc)
-  .basis(Live::Is(Some(0.0)), loc=loc)
-  .min_width(Live::Is(Some(0.0)), loc=loc)
-  .min_height(Live::Is(Some(0.0)), loc=loc)
 }
 
 ///|
@@ -19,7 +21,9 @@ pub fn View::fill(self : View, loc~ : String = "") -> View {
 /// equivalent to `self.lies_along(Is(Middle)).lines_up(Is(Some(Middle)))`.
 
 pub fn View::center(self : View, loc~ : String = "") -> View {
-  self.lies_along(Live::Is(Lies::Middle), loc=loc).lines_up(Live::Is(Some(Along::Middle)), loc=loc)
+  self.said_now(SaidNow::LiesMiddle, 0.0, loc)
+  self.said_now(SaidNow::LinesUpMiddle, 0.0, loc)
+  self
 }
 
 ///|
@@ -27,7 +31,10 @@ pub fn View::center(self : View, loc~ : String = "") -> View {
 /// equivalent to `self.width(Is(Some(w))).height(Is(Some(h))).shrink(Is(0.0))`.
 
 pub fn View::fixed(self : View, w : Double, h : Double, loc~ : String = "") -> View {
-  self.width(Live::Is(Some(w)), loc=loc).height(Live::Is(Some(h)), loc=loc).shrink(Live::Is(0.0), loc=loc)
+  self.said_now(SaidNow::Width, w, loc)
+  self.said_now(SaidNow::Height, h, loc)
+  self.said_now(SaidNow::Shrink, 0.0, loc)
+  self
 }
 
 ///|
@@ -35,7 +42,8 @@ pub fn View::fixed(self : View, w : Double, h : Double, loc~ : String = "") -> V
 /// equivalent to `self.shrink(Is(0.0))`.
 
 pub fn View::rigid(self : View, loc~ : String = "") -> View {
-  self.shrink(Live::Is(0.0), loc=loc)
+  self.said_now(SaidNow::Shrink, 0.0, loc)
+  self
 }
 
 ///|
@@ -43,7 +51,8 @@ pub fn View::rigid(self : View, loc~ : String = "") -> View {
 /// equivalent to `self.row(Is(true))`.
 
 pub fn View::as_row(self : View, loc~ : String = "") -> View {
-  self.row(Live::Is(true), loc=loc)
+  self.said_now(SaidNow::Row, 0.0, loc)
+  self
 }
 
 ///|
@@ -51,7 +60,8 @@ pub fn View::as_row(self : View, loc~ : String = "") -> View {
 /// equivalent to `self.clips(Is(true))`.
 
 pub fn View::clip(self : View, loc~ : String = "") -> View {
-  self.clips(Live::Is(true), loc=loc)
+  self.said_now(SaidNow::Clips, 0.0, loc)
+  self
 }
 
 ///|
@@ -59,5 +69,83 @@ pub fn View::clip(self : View, loc~ : String = "") -> View {
 /// equivalent to `self.cuts(Is(true))`.
 
 pub fn View::cut(self : View, loc~ : String = "") -> View {
-  self.cuts(Live::Is(true), loc=loc)
+  self.said_now(SaidNow::Cuts, 0.0, loc)
+  self
+}
+
+///|
+/// One property the helpers above say, as its setter says it (View::said_now): the numbers in points or shares, the
+/// flags and alignments the ones the helpers say.
+enum SaidNow {
+  Grow
+  Shrink
+  Basis
+  MinWidth
+  MinHeight
+  Width
+  Height
+  LiesMiddle
+  LinesUpMiddle
+  Row
+  Clips
+  Cuts
+}
+
+///|
+/// Property `what` said of the node as a value (`x` where it takes a number), as its setter says `Live::Is` of it: what
+/// it does before and after its say (View::grow's mark, View::min_width's `within`, View::row's and View::lines_up's
+/// direction followed) with it, each said and counted alone (View::bind_is_begin / View::bind_is_finish).
+fn View::said_now(self : View, what : SaidNow, x : Double, loc : String) -> Unit {
+  match what {
+    .Grow =>
+    if self.live() is Some(n) {
+      n.set_draw_flag(node_grow_said, true)
+    }
+    .MinWidth =>
+    if self.live() is Some(n) {
+      n.set_min_w_within(false)
+    }
+    _ => ()
+  }
+  let prop : Prop = match what {
+    .Grow => .Grow
+    .Shrink | .Cuts => .Shrink
+    .Basis => .Basis
+    .MinWidth => .MinWidth
+    .MinHeight => .MinHeight
+    .Width => .Width
+    .Height => .Height
+    .LiesMiddle => .LiesAlong
+    .LinesUpMiddle => .LinesUp
+    .Row => Prop::Row
+    .Clips => .Clips
+  }
+  let phase : Phase = if what is SaidNow::Clips { .Paint } else { .Layout }
+  let mode = self.bind_is_begin(prop, loc)
+  if mode != 0 {
+    let tree = self.tree
+    let at = self.at
+    match what {
+      .Grow => apply_grow(tree, at, x)
+      .Shrink => apply_shrink(tree, at, x)
+      // (apply_basis's, apply_min_height's, apply_width's, apply_height's `Some(x)`, no Option made)
+      .Basis => tree.nodes[at].flex.set_style_basis_pt(x)
+      .MinWidth => apply_min_width(tree, at, Some(x))
+      .MinHeight => tree.nodes[at].flex.set_style_min_height_pt(x)
+      .Width => {
+        tree.nodes[at].flex.set_style_width_pt(x)
+        tree.capped_applied(at)
+      }
+      .Height => tree.nodes[at].flex.set_style_height_pt(x)
+      .LiesMiddle => apply_lies_along(tree, at, Lies::Middle)
+      .LinesUpMiddle => apply_lines_up(tree, at, Some(Along::Middle))
+      .Row => apply_row(tree, at, true)
+      .Clips => apply_clips(tree, at, true, false)
+      .Cuts => apply_cuts(tree, at, true)
+    }
+    self.bind_is_finish(prop, phase, mode)
+  }
+  if (what is SaidNow::Row || what is SaidNow::LinesUpMiddle) && self.tree.dir_said_n > 0 {
+    self.dir_box_follow()
+  }
 }
