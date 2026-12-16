@@ -1,0 +1,186 @@
+// What an app picks in a focused field (Field::pick: a whole amount picked to be typed over) drawn in the frame that
+// follows, the field's own part drawn again (its selection's rects in its selection colour), nothing laid out: picked
+// forwards and backwards, folded back to a point, picked again the same (no frame asked), from an app's moment
+// (View::at_moment) and after the field let go of and focused again.
+
+import "view"
+
+///|
+fn fpd_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("field_pick_drawn_test: " + msg, loc="field_pick_drawn_test.pion")
+  }
+}
+
+///|
+/// The rects drawn in the field's selection colour: how many and how wide they are together.
+fn fpd_sel(t : Tester) -> (Int, Double) {
+  let mut n = 0
+  let mut w = 0.0
+  for r in t.drawn_rects() {
+    if r.4 == 0x007AFF40L {
+      n = n + 1
+      w = w + r.2
+    }
+  }
+  (n, w)
+}
+
+///|
+/// A field of an amount, focused and at rest.
+fn fpd_tester(f : Field, at_ms : Double, act? : (Field) -> Unit) -> Tester {
+  let act = match act {
+    Some(a) => a
+    Option::None => fn(f : Field) { f.pick(0, 5) }
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(320.0)).height(Some(120.0)) |> ignore
+      field(col, f, label="Amount", max_lines=1, caret_color=0x007AFFFFL) |> ignore
+      // (an app's moment: the amount picked there, `at_ms` after the field is made)
+      col.box(fn(b : view::View) {
+        b.width(Some(1.0)).height(Some(1.0)) |> ignore
+        b.at_moment(b.cause_at() + at_ms, fn() { act(f) }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  f.focus()
+  t.run_as_host(300.0, skip_unasked=true)
+  t
+}
+
+///|
+/// Frames as a host draws them till it rests: whether any was drawn, and the nodes they laid out.
+fn fpd_frames(t : Tester) -> (Bool, Int) {
+  t.tree_frames_from_now()
+  let mut drawn = false
+  for _ in 0..<6 {
+    if t.frame_as_host() {
+      drawn = true
+    }
+  }
+  let mut laid = 0
+  for f in t.tree_frames() {
+    laid = laid + f.laid
+  }
+  (drawn, laid)
+}
+
+///|
+test "field pick drawn: an app's pick in a focused field drawn in the next frame, its part alone, nothing laid out" {
+  let f = Field::new(text="12.50")
+  let t = fpd_tester(f, 1.0e9)
+  fpd_check(fpd_sel(t).0 == 0, "nothing picked at first")
+  // (0..5: the whole amount)
+  f.pick(0, 5)
+  let (drawn, laid) = fpd_frames(t)
+  let (n, w) = fpd_sel(t)
+  fpd_check(drawn, "a frame drawn for the pick")
+  fpd_check(n >= 1 && w > 20.0, "the pick drawn: \{n} rects \{w} wide")
+  fpd_check(laid == 0, "nothing laid out for it: \{laid}")
+  let whole = w
+  // (backwards: the same drawn)
+  f.pick(5, 0)
+  let _ = fpd_frames(t)
+  let (n2, w2) = fpd_sel(t)
+  fpd_check(n2 >= 1 && (w2 - whole).abs() < 0.5, "picked backwards drawn the same: \{n2} \{w2}")
+  // (picked the same again: nothing to draw, no frame asked)
+  f.pick(5, 0)
+  let (again, _) = fpd_frames(t)
+  fpd_check(!again, "the same pick asks no frame")
+  // (folded back to a point: no pick drawn)
+  f.pick(3, 3)
+  let _ = fpd_frames(t)
+  fpd_check(fpd_sel(t).0 == 0, "folded to a caret: nothing picked drawn")
+  // (let go of and focused again: picked, drawn)
+  f.let_go()
+  t.run_as_host(200.0, skip_unasked=true)
+  f.focus()
+  t.run_as_host(200.0, skip_unasked=true)
+  f.pick(1, 4)
+  let _ = fpd_frames(t)
+  let (n3, w3) = fpd_sel(t)
+  fpd_check(n3 >= 1 && w3 > 5.0 && w3 < whole, "picked again after focusing again: \{n3} \{w3}")
+  t.dispose()
+}
+
+///|
+test "field pick drawn: a pick from an app's moment drawn in that frame or the next" {
+  let f = Field::new(text="12.50")
+  let t = fpd_tester(f, 500.0)
+  fpd_check(f.selection() == (5, 5), "not picked before its moment")
+  t.run_as_host(400.0, skip_unasked=true)
+  let (n, w) = fpd_sel(t)
+  fpd_check(f.selection() == (0, 5), "picked")
+  fpd_check(n >= 1 && w > 20.0, "the moment's pick drawn: \{n} rects \{w} wide")
+  t.dispose()
+}
+
+///|
+/// An app's other writes to a focused field at its moment: drawn in that frame or the next, as a whole build draws them
+/// (the Tester's check of each frame against one built whole).
+fn fpd_moment(act : (Field) -> Unit, want : String, picked : Bool) -> Unit {
+  let f = Field::new(text="12.50")
+  let t = fpd_tester(f, 500.0, act~)
+  t.run_as_host(400.0, skip_unasked=true)
+  fpd_check(f.text() == want, "its words: " + f.text())
+  let (n, _) = fpd_sel(t)
+  fpd_check((n >= 1) == picked, "picked drawn: \{n}")
+  t.dispose()
+}
+
+///|
+test "field pick drawn: put with only the anchor moved, at an app's moment, drawn" {
+  fpd_moment(fn(f) { f.put("12.50", 5, anchor=0) }, "12.50", true)
+}
+
+///|
+test "field pick drawn: an insert at an app's moment drawn" {
+  fpd_moment(fn(f) { f.insert("8") }, "12.508", false)
+}
+
+///|
+test "field pick drawn: select all by its key at an app's moment drawn" {
+  fpd_moment(fn(f) { f.handle_key(key_of_char('a'), mod_cmd) |> ignore }, "12.50", true)
+}
+
+///|
+/// The same, each frame as a host draws it looked at (the Tester's check of looks against a whole build off, so a
+/// late draw is not covered by it): the frame the moment comes in, or the next drawn, draws the pick.
+fn fpd_moment_frames(act : (Field) -> Unit, what : String) -> Unit {
+  let f = Field::new(text="12.50")
+  let t = fpd_tester(f, 500.0, act~)
+  t.check_looks(false)
+  let mut moment = -1
+  let mut drawn_at = -1
+  for k in 0..<60 {
+    let drew = t.frame_as_host()
+    if moment < 0 && f.selection() != (5, 5) {
+      moment = k
+    }
+    if moment >= 0 && drawn_at < 0 && drew && fpd_sel(t).0 >= 1 {
+      drawn_at = k
+    }
+  }
+  fpd_check(moment >= 0, what + ": its moment came")
+  fpd_check(drawn_at >= 0 && drawn_at - moment <= 1, what + ": drawn the frame it came in or the next: \{moment} \{drawn_at}")
+  t.dispose()
+}
+
+///|
+test "field pick drawn: each frame looked at, a pick, a put's anchor and select all at an app's moment drawn at once" {
+  fpd_moment_frames(fn(f) { f.pick(0, 5) }, "pick")
+  fpd_moment_frames(fn(f) { f.put("12.50", 5, anchor=0) }, "put")
+  fpd_moment_frames(fn(f) { f.handle_key(key_of_char('a'), mod_cmd) |> ignore }, "select all")
+}
+
+///|
+test "field pick drawn: what an app composes at its moment drawn as a whole build draws it" {
+  // (each frame checked against one built whole, the Tester's default: what is composed missing from a frame of its
+  // looks alone fails it)
+  let f = Field::new(text="12.50")
+  let t = fpd_tester(f, 500.0, act=fn(f) { f.compose("3") })
+  t.run_as_host(400.0, skip_unasked=true)
+  fpd_check(f.composing(), "composing")
+  t.dispose()
+}

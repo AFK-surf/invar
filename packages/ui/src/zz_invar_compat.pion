@@ -421,6 +421,7 @@ pub fn Field::handle_key(self : Field, code : Int, mods : Int) -> Bool {
   if changed {
     self.st.ime_let_go_owed()
     self.st.bump_app_edit()
+    tree_field_redraw_st(self.st)
     sync_ime_if_focused_outside_build(self.st)
   }
   changed

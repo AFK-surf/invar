@@ -260,6 +260,7 @@ pub fn Field::put(
     Option::None => []
   }
   let st = self.st
+  let (was_text, was_anchor, was_caret) = (st.text, st.anchor, st.caret)
   signals::start_batch()
   self.set(text, caret=caret, spans?=spans)
   let at = st.caret
@@ -285,5 +286,10 @@ pub fn Field::put(
   st.words_told()
   st.written.set(st.written.untracked() + 1)
   field_written()
+  // (its own part drawn again where its selection moved: Field::set draws nothing where its words and caret are the
+  // same, the anchor all that changed; nothing changed, no frame)
+  if st.text == was_text && (st.anchor != was_anchor || st.caret != was_caret) {
+    tree_field_redraw_st(st)
+  }
   signals::end_batch()
 }

@@ -3642,6 +3642,8 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   st.written.set(st.written.untracked() + 1)
   signals::end_batch()
   field_written()
+  // (its own part drawn again, the pick with it: a tree's field keeps what it drew till told, nothing laid out)
+  tree_field_redraw_st(st)
   sync_ime_if_focused_outside_build(st)
   if had_marked {
     st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
@@ -3661,6 +3663,7 @@ fn Field::commit_composing_inner(self : Field, flush : Bool) -> String {
     st.blink_again = true
     st.written.set(st.written.untracked() + 1)
     field_written()
+    tree_field_redraw_st(st)
     signals::end_batch()
   }
   st.bump_app_edit()
