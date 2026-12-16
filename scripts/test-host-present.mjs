@@ -892,3 +892,78 @@ test('a permanently denied video stays a hole across subsequent decoded frames',
   assert.equal(attempts, 1);
   assert.equal(gl.held.inst[5], 9);
 });
+
+test('origin blur draws plain children into the first pyramid level, including on partial redraw', () => {
+  const { H, gl } = makeHost({ w: 380, h: 723, dpr: 3 });
+  const g = gl.gl, attachments = new Map();
+  const begin = (x = 19, y = 550, h = 173, sigma = 36) => {
+    const b = inst(x, y, 342, h, 14);
+    b[6] = 1; b[7] = sigma;
+    return b;
+  };
+  const fill = inst(30, 600, 90, 55, 0), end = inst(0, 0, 0, 0, 15);
+  function draw(rows, dirty) {
+    const buf = new Float64Array(rows.length * INST);
+    rows.forEach((row, i) => buf.set(row, i * INST));
+    gl.recording(true);
+    presentDamaged(H, { buf, n: rows.length }, dirty);
+    // Track both binding points: showing the retained canvas is a separate blit to null.
+    let read, target, texture, child, source;
+    const copies = [], screen = [];
+    for (const [op, a, b, c, d, ...rest] of gl.ops) {
+      if (op === 'bindFramebuffer') {
+        if (a !== g.DRAW_FRAMEBUFFER) read = b;
+        if (a !== g.READ_FRAMEBUFFER) target = b;
+      }
+      if (op === 'framebufferTexture2D') attachments.set(d, target);
+      if (op === 'bindTexture') texture = b;
+      if (op === 'drawArraysInstanced' && !child) child = target;
+      if (op === 'drawArrays' && !source) source = attachments.get(texture);
+      if (op === 'blitFramebuffer') (target === null ? screen : copies).push({
+        read, target, rect: [a, b, c, d, ...rest.slice(0, 4)],
+      });
+    }
+    return { child, source, copies, screen };
+  }
+  function direct(rows, dirty) {
+    const r = draw(rows, dirty);
+    assert.equal(r.copies.length, 0, 'no layer-to-pyramid copy');
+    assert.ok(r.child);
+    assert.equal(r.child, r.source, 'first downsample reads the child draw target');
+    return r;
+  }
+  const layer = [begin(), fill, end];
+  direct(layer);
+  const large = direct([begin(19, 425, 298), ...Array(8).fill(fill), end]);
+  assert.ok(gl.ops.some(([op, x, y, w, h]) => op === 'scissor' && x === 0 && y === 0 && w === 1140 && h === 1224));
+  assert.equal(direct(layer).child, large.child, 'reuse the larger pyramid when the layer shrinks');
+  const damage = [[30, 600, 60, 40]];
+  direct(layer, damage);
+  const part = direct(layer, damage);
+  assert.equal(part.screen.length, 1);
+  assert.ok(part.screen[0].read && part.screen[0].read !== part.child);
+  assert.deepEqual(part.screen[0].rect, [0, 0, 1140, 2169, 0, 0, 1140, 2169]);
+  assert.ok(gl.ops.some(([op, x, y, w, h]) => op === 'scissor' && w < 1140 && h < 849));
+
+  for (const [rows, x, y] of [
+    [[begin(111), fill, end], 3, 0],
+    [[begin(19, 425), fill, end], 0, 45],
+    [[begin(19, 550, 50), fill, end], 0, 39],
+    [[begin(), ...Array(9).fill(fill), end], 0, 0],
+    [[begin(), fill, inst(30, 600, 90, 55, 0, 1), end], 0, 0],
+    [[begin(), fill, inst(30, 600, 90, 55, 1), end], 0, 0],
+  ]) {
+    const { child, source, copies } = draw(rows);
+    assert.equal(copies.length, 1);
+    assert.deepEqual(copies[0].rect.slice(0, 2), [x, y]);
+    assert.deepEqual(copies[0].rect.slice(4, 6), [0, 0]);
+    assert.ok(child && source && child !== source);
+    assert.equal(copies[0].read, child);
+    assert.equal(copies[0].target, source);
+  }
+  assert.equal(draw([begin(), ...layer, end]).copies.length, 2);
+  assert.equal(draw([begin(), end]).copies.length, 1);
+  const pass = draw([begin(19, 550, 173, 0), fill, end]);
+  assert.equal(pass.copies.length, 0);
+  assert.equal(pass.source, undefined);
+});
