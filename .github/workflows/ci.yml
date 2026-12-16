@@ -2267,7 +2267,7 @@ jobs:
             PURE_ARGS=()
             while IFS= read -r pkg; do [ -n "$pkg" ] && PURE_ARGS+=(--exclude "$pkg"); done <<< "$PURE_EXCL"
             [ -n "$PURE_OUT" ] && [ "${#PURE_ARGS[@]}" -gt 0 ] || { echo "empty Linux ws-test-pure stage" >&2; exit 1; }
-            PION_NO_FAST_LD=1 nice -n 5 python3 scripts/invar test "${PURE_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_pure.json" 2> "${{ runner.temp }}/ci-logs/ws-test-pure.err"
+            PION_NO_FAST_LD=1 python3 scripts/invar test "${PURE_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_pure.json" 2> "${{ runner.temp }}/ci-logs/ws-test-pure.err"
           ) &
           PID_WS_PURE=$!; track_pid "$PID_WS_PURE"
 
@@ -2275,9 +2275,9 @@ jobs:
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
             # worker_app/mt_stress only depends on hostapi (wake_bridge.c) + ui (zero GTK/apt deps) and
-            # is a root workspace member: build --release immediately at nice +5 while its debug build
+            # is a root workspace member: build --release immediately at nice +10 while its debug build
             # waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
-            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 5 bash examples/worker_app/scripts/verify-mt.sh
+            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
@@ -2302,8 +2302,8 @@ jobs:
             SECONDS=0; trap 'rc=$?; cpu_s; echo "damage-parity ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
             # packages/damage/parity has zero GTK/apt deps and its own anchor_root (distinct CAS keys);
             # run both debug and --release checks during the apt window.
-            nice -n 5 "$PIONC" test packages/damage/parity
-            nice -n 5 "$PIONC" test --release packages/damage/parity
+            nice -n 10 "$PIONC" test packages/damage/parity
+            nice -n 10 "$PIONC" test --release packages/damage/parity
           ) > "${{ runner.temp }}/ci-logs/damage-parity-rel.log" 2>&1 &
           PID_DAMAGE_REL=$!; track_pid "$PID_DAMAGE_REL"
 
@@ -2355,27 +2355,8 @@ jobs:
               while IFS= read -r pkg; do [ -n "$pkg" ] && STAGE1_ARGS+=(--exclude "$pkg"); done <<< "$STAGE1_EXCL"
               while IFS= read -r pkg; do [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg"); done <<< "$REST_EXCL"
               [ -n "$STAGE1_OUT" ] && [ -n "$REST_OUT" ] && [ "${#STAGE1_ARGS[@]}" -gt 0 ] && [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty Linux ws-test stage" >&2; exit 1; }
-              if [ "${CAS_EXACT_HIT:-}" = "true" ]; then
-                # Exact -full- CAS hit: native_cas.ready was released at T=0; run stage1 and rest concurrently.
-                RC=0
-                (
-                  STAGE1_T0=$SECONDS
-                  python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
-                  echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-                ) &
-                S1_PID=$!
-                (
-                  STAGE2_T0=$SECONDS
-                  python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
-                  echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-                ) &
-                S2_PID=$!
-                wait "$S1_PID" || RC=$?
-                wait "$S2_PID" || RC=$?
-                exit "$RC"
-              else
-                # Partial/cold CAS: wait for ws-test-pure to finish warming shared pure-Pion deps before stage1
-                # (zero duplicate compile contention), release native_cas.ready after stage1, then run rest.
+              if [ "${CAS_EXACT_HIT:-}" != "true" ]; then
+                # Wait for shared pure dependencies, then warm native CAS without waiting for tests.
                 PURE_WAIT_T0=$SECONDS
                 while [ ! -f "$CI_JSON_DIR/ws_test_pure.ready" ]; do
                   if ! kill -0 "$PID_WS_PURE" 2>/dev/null; then
@@ -2384,15 +2365,37 @@ jobs:
                   sleep 0.1
                 done
                 echo "ws-test-wait-pure $(( SECONDS - PURE_WAIT_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-                STAGE1_T0=$SECONDS
-                python3 scripts/invar test "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
-                echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+                BUILD_T0=$SECONDS
+                BUILD_LOG="${{ runner.temp }}/ci-logs/ws-test-stage1-build.log"
+                BUILD_RC=0
+                python3 scripts/invar test --no-run "${STAGE1_ARGS[@]}" > "$BUILD_LOG" 2>&1 || BUILD_RC=$?
+                echo "ws-test-stage1-build $(( SECONDS - BUILD_T0 ))s rc=$BUILD_RC" >> "$RUNNER_TEMP/timings.txt" || true
+                if [ "$BUILD_RC" -ne 0 ]; then
+                  echo "::error::ws-test-stage1-build failed (rc=$BUILD_RC)"
+                  tail -n 100 "$BUILD_LOG" || true
+                  exit "$BUILD_RC"
+                fi
                 touch "$CI_JSON_DIR/native_cas.ready"
-                progress "done ws-test-stage1 (${STAGE1_OUT//$'\n'/ }, $(( SECONDS - STAGE1_T0 ))s); released native_cas.ready"
-                STAGE2_T0=$SECONDS
-                python3 scripts/invar test "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
-                echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+                progress "done ws-test-stage1-build ($(( SECONDS - BUILD_T0 ))s); released native_cas.ready"
               fi
+
+              # Exact hits released native_cas.ready at T=0. Both paths run the same suites.
+              RC=0
+              (
+                STAGE1_T0=$SECONDS
+                python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+                echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+              ) &
+              S1_PID=$!
+              (
+                STAGE2_T0=$SECONDS
+                python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
+                echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+              ) &
+              S2_PID=$!
+              wait "$S1_PID" || RC=$?
+              wait "$S2_PID" || RC=$?
+              exit "$RC"
             ) &
             PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
           else
