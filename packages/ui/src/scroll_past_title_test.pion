@@ -1,0 +1,81 @@
+// A large title in a bar over a page's list on iOS, slid by what the list shows moved past its top (View::slides by
+// Scroll::past_moved_by): down with the list as it is pulled past its top, back with it as it lets go, each frame of
+// the way back of its looks alone (nothing built, laid out or painted), each compared with the frame drawn whole after
+// it by the Tester.
+
+import "view"
+
+test "past title: a title slid by what its list shows past its top goes with it and back, the way back of its looks alone" {
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(frame : view::View) {
+        frame.width(Some(320.0)).height(Some(480.0))
+        frame.scrolls(s, fn(col : view::View) {
+          for i in 0..<40 {
+            col.box(fn(r : view::View) {
+              r.width(Some(320.0)).height(Some(44.0)).words("row \{i}") |> ignore
+            })
+          }
+        }, slop=touch_slop())
+      })
+      root.box(fn(title : view::View) {
+        title.over(true).width(Some(200.0)).height(Some(40.0))
+        title.box(fn(w : view::View) { w.words("Big title", look=view::WordsLook::of(34.0, line=40.0)) |> ignore })
+        title.slides(fn(at) { s.past_moved_by(at) }, fn() { s.glides_till().unwrap_or(-1.0) }, across=false) |> ignore
+      })
+    },
+    w=320.0,
+    h=480.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  let _ = t.frames(3, ms=16.0)
+  let y_of = fn(words : String) -> Double {
+    match t.shown_of(words) {
+      Some((_, y, _, _)) => y
+      None => -1.0
+    }
+  }
+  let row0 = y_of("row 0")
+  let title0 = y_of("Big title")
+  // (pulled down past its top)
+  let mut now = t.time()
+  t.touch_at(0, 160.0, 100.0, now)
+  for k in 1..=10 {
+    now = now + 16.0
+    t.touch_at(1, 160.0, 100.0 + 12.0 * k.to_double(), now)
+    t.frame_at(now)
+  }
+  let pulled = y_of("row 0") - row0
+  debug_assert(pulled > 20.0, "pulled past its top: \{pulled}")
+  debug_assert(((y_of("Big title") - title0) - pulled).abs() < 0.5, "the title with it: \{y_of("Big title") - title0}, \{pulled}")
+  // (let go: back to its top with the title, frame by frame, of its looks alone)
+  now = now + 16.0
+  t.touch_at(2, 160.0, 220.0, now)
+  t.tree_frames_from_now()
+  let mut frames = 0
+  let mut looks = 0
+  for _ in 0..<80 {
+    let was = t.looks_alone()
+    if t.frame_as_host() {
+      frames = frames + 1
+      if t.looks_alone() > was {
+        looks = looks + 1
+      }
+      let moved = y_of("row 0") - row0
+      debug_assert(((y_of("Big title") - title0) - moved).abs() < 0.5, "the title with it going back: \{y_of("Big title") - title0}, \{moved}")
+    }
+  }
+  debug_assert(frames > 5 && looks >= frames - 2, "\{looks} of \{frames} frames back of their looks alone")
+  let mut made = 0
+  let mut laid = 0
+  for w in t.tree_frames() {
+    made = made + w.made
+    laid = laid + w.laid
+  }
+  debug_assert(made == 0 && laid == 0, "nothing made or laid out going back: \{made} made, \{laid} laid")
+  debug_assert((y_of("Big title") - title0).abs() < 0.5, "back where it was")
+  t.dispose()
+}

@@ -383,23 +383,28 @@ fn Scroll::dragged(self : Scroll, v : View, t : Double, d : Double) -> Unit {
   let (feel, density) = (v.tree.by_host.list_feel)()
   let h = dmax((self.tall)(), 1.0)
   let mut d = d
+  // (what shows past an end changed where it moves what is drawn (iOS's rubber band; Android's stretch moves nothing):
+  // told as a change of where it is would be, once, where where it is did not change as well)
+  let mut past_told = false
   match self.past.untracked() {
     Some(p) if (p.edge > 0 && d > 0.0) || (p.edge < 0 && d < 0.0) => {
       let used = if p.feel == ListFeel::Android { dmin(d.abs(), p.over * h) } else { dmin(d.abs(), p.over) }
       let left = if p.feel == ListFeel::Android { dmax(0.0, p.over - d.abs() / h) } else { p.over - used }
       if left > 0.0 {
         self.past.set(Some(Past::{ ..p, over: left }))
+        past_told = p.feel == ListFeel::Ios
         // (Android's: the whole move taken by the stretch)
         d = if p.feel == ListFeel::Android { 0.0 } else if d > 0.0 { d - used } else { d + used }
       } else {
         self.past.set(Option::None)
+        past_told = p.feel == ListFeel::Ios
         d = if d > 0.0 { d - used } else { d + used }
       }
     }
     _ => ()
   }
   let want = x + d
-  self.moved(t, d)
+  let moved = self.moved(t, d)
   let to = self.x.untracked()
   let by = (want - to).abs()
   // (Compose leaves out less than half a pixel)
@@ -411,6 +416,10 @@ fn Scroll::dragged(self : Scroll, v : View, t : Double, d : Double) -> Unit {
     }
     let over = if feel == Android { dmin(1.0, over + by / h) } else { over + by }
     self.past.set(Some(Past::{ feel: feel, edge: edge, over: over, back: Option::None, h: h, px: h * density }))
+    past_told = past_told || feel == ListFeel::Ios
+  }
+  if past_told && !moved {
+    self.offset_said()
   }
 }
 
