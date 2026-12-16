@@ -10343,6 +10343,14 @@ void main() {
         start = end;
         continue;
       }
+      // FS_RECT premultiplies by the fill alpha. Trim transparent ends (often a
+      // full-window input surface), keeping a single draw across interior gaps.
+      const next = end;
+      if (simple) {
+        while (start < end && f32[start * INST + 11] === 0) start++;
+        if (start === end) continue;
+        while (f32[(end - 1) * INST + 11] === 0) end--;
+      }
       // (bare words a donor serves: drawn over its capture, the one bound put back after)
       if (cutOn && cutPt && bstack.length === 0 && !h && kind !== 17 && (tid === 0 || tid > STREAM_TEX || (images.get(tid)?.tex))) {
         const cbox = cutBox || (cutBox = frameBoxes(frameIndex(n)));
@@ -10351,7 +10359,7 @@ void main() {
           if (boxHits(cbox, ci, cutPt)) { hitCut = true; break; }
         }
         if (!hitCut) {
-          start = end;
+          start = next;
           continue;
         }
       }
@@ -10398,7 +10406,7 @@ void main() {
       if (!h && tid > STREAM_TEX && !tex) {
         if (tid > LAYER_TEX) drewMissing = true;
         unswapDonor();
-        start = end;
+        start = next;
         continue;
       }
       if (!h && tid > 0 && tid <= STREAM_TEX && !tex) drewMissing = true;
@@ -10417,7 +10425,7 @@ void main() {
         drawRun(start, end - start);
       }
       unswapDonor();
-      start = end;
+      start = next;
     }
     donorPinnedSlots.clear();
     if (bstack.length > 0) {

@@ -3448,3 +3448,21 @@ test('partial draws omit a disjoint opacity layer but retain intersecting and ne
   const blurred = open.slice(); blurred[7] = 1.5;
   assert.equal(draw([blurred, child, close], 90), 2);
 });
+
+test('simple rect runs skip transparent ends without splitting visible siblings', () => {
+  const b = makeBrowser({ webdriver: true });
+  const clear = makeInst(0); clear[4] = 0; clear[11] = 0;
+  const ink = clear.slice(); ink[11] = 0.001;
+  const hole = makeInst(9); hole[11] = 0;
+  function draws(...items) {
+    const before = b.gl.ops.length;
+    b.H.present(frameOf(...items), items.length, 1, 1, 1);
+    return b.gl.ops.slice(before).filter(op => op[0] === 'drawArraysInstanced').map(op => op[4]);
+  }
+  assert.deepEqual(draws(clear, clear), []);
+  assert.deepEqual(draws(clear, ink, clear, ink, clear, clear, hole), [3, 1]);
+  assert.deepEqual(draws(ink, clear), [1]);
+  assert.deepEqual(draws(clear, ink), [1]);
+  const gradient = clear.slice(); gradient[6] = 1; gradient[15] = 1;
+  assert.deepEqual(draws(gradient), [1]);
+});
