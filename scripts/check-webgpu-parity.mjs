@@ -610,6 +610,72 @@ function buildHarnessHtml() {
       return { gpu: s, gl: s };
     });
 
+    // V23: Multi-kind interleaved batching (ONE_KIND = -1, SHORT_CLIP = true):
+    // kind 2 shadow -> kind 0 bordered rounded card -> kind 11 atlas icon -> kind 1 glyph ->
+    // kind 16 linear gradient pill -> semi-transparent overlapping kind 0 -> kind 1 glyph
+    await runParityCase(report.vectors, 'V23_multikind_interleaved_batching', (Hg, Hl) => {
+      const solid16 = new Uint8Array(16 * 16 * 4);
+      for (let pi = 0; pi < 16 * 16; pi++) {
+        solid16[pi * 4 + 0] = 255; solid16[pi * 4 + 1] = 255; solid16[pi * 4 + 2] = 255;
+        solid16[pi * 4 + 3] = ((pi % 16) + ((pi / 16) | 0)) % 2 === 0 ? 235 : 140;
+      }
+      Hg.atlasPut(0, 0, 16, 16, solid16);
+      Hl.atlasPut(0, 0, 16, 16, solid16);
+
+      const bg = makeRect(0, 0, W, Hh, 0.10, 0.11, 0.14, 1);
+      const sh = makeInst(14, 18, 100, 92, 2);
+      sh[4] = 14; sh[7] = 5; sh[8] = 0; sh[9] = 0; sh[10] = 0; sh[11] = 0.35;
+      sh[36] = sh[37] = sh[38] = sh[39] = 14;
+      const card = makeRect(14, 14, 100, 92, 0.18, 0.20, 0.25, 1, 14);
+      card[6] = 1.5; card[12] = 0.45; card[13] = 0.50; card[14] = 0.62; card[15] = 0.9;
+      const ico = makeInst(24, 24, 16, 16, 11);
+      ico[8] = 0.30; ico[9] = 0.78; ico[10] = 0.96; ico[11] = 1.0;
+      ico[12] = 0; ico[13] = 0; ico[14] = 16; ico[15] = 16;
+      const gl1 = makeInst(46, 25, 16, 14, 1);
+      gl1[8] = 0.95; gl1[9] = 0.96; gl1[10] = 0.98; gl1[11] = 1.0;
+      gl1[12] = 0; gl1[13] = 0; gl1[14] = 16; gl1[15] = 16;
+      const pill = makeInst(24, 52, 80, 22, 16);
+      pill[4] = 11; pill[8] = 0.22; pill[9] = 0.48; pill[10] = 0.95; pill[11] = 0.92;
+      pill[12] = 0.68; pill[13] = 0.24; pill[14] = 0.85; pill[15] = 0.92;
+      pill[21] = 1; pill[22] = 0;
+      pill[36] = pill[37] = pill[38] = pill[39] = 11;
+      const overlay = makeRect(54, 44, 52, 48, 0.96, 0.42, 0.22, 0.45, 10);
+      const gl2 = makeInst(64, 60, 16, 14, 1);
+      gl2[8] = 1.0; gl2[9] = 0.98; gl2[10] = 0.85; gl2[11] = 0.9;
+      gl2[12] = 0; gl2[13] = 0; gl2[14] = 16; gl2[15] = 16;
+      const s = pack(bg, sh, card, ico, gl1, pill, overlay, gl2);
+      return { gpu: s, gl: s };
+    });
+
+    // V24: Multi-kind interleaved batching with rounded clip & scissor (ONE_KIND = -1, SHORT_CLIP = false)
+    await runParityCase(report.vectors, 'V24_multikind_rounded_clip_and_alpha', () => {
+      const bg = makeRect(0, 0, W, Hh, 0.08, 0.09, 0.12, 1);
+      const clipBox = (inst) => {
+        inst[16] = 18; inst[17] = 18; inst[18] = 110; inst[19] = 110;
+        inst[24] = 22; inst[25] = 22; inst[26] = 22; inst[27] = 22;
+        inst[60] = 18; inst[61] = 18; inst[62] = 110; inst[63] = 110;
+        return inst;
+      };
+      const sh = clipBox(makeInst(8, 12, 112, 104, 2));
+      sh[4] = 16; sh[7] = 6; sh[8] = 0; sh[9] = 0; sh[10] = 0; sh[11] = 0.4;
+      sh[36] = sh[37] = sh[38] = sh[39] = 16;
+      const grad = clipBox(makeInst(10, 10, 108, 108, 16));
+      grad[4] = 8; grad[8] = 0.16; grad[9] = 0.52; grad[10] = 0.88; grad[11] = 0.95;
+      grad[12] = 0.82; grad[13] = 0.25; grad[14] = 0.56; grad[15] = 0.95;
+      grad[21] = 1; grad[22] = 1;
+      grad[36] = grad[37] = grad[38] = grad[39] = 8;
+      const badge = clipBox(makeRect(28, 34, 72, 60, 0.12, 0.14, 0.18, 0.65, 12));
+      badge[6] = 2; badge[12] = 0.95; badge[13] = 0.85; badge[14] = 0.4; badge[15] = 0.85;
+      const ico = clipBox(makeInst(42, 48, 16, 16, 11));
+      ico[8] = 0.98; ico[9] = 0.98; ico[10] = 1.0; ico[11] = 0.95;
+      ico[12] = 0; ico[13] = 0; ico[14] = 16; ico[15] = 16;
+      const gl = clipBox(makeInst(64, 50, 16, 14, 1));
+      gl[8] = 0.40; gl[9] = 0.95; gl[10] = 0.72; gl[11] = 0.95;
+      gl[12] = 0; gl[13] = 0; gl[14] = 16; gl[15] = 16;
+      const s = pack(bg, sh, grad, badge, ico, gl);
+      return { gpu: s, gl: s };
+    });
+
     // ==================== 17 HOST E2E CHECKS (H1..H17) ====================
     // H1: layerRender + async layerReadStart/Take + WebGL2 layerReadRgba 0-diff
     {

@@ -1372,11 +1372,11 @@ test('PR4 perf: fromCache partial damage, multi-dirty render-pass coalescing, an
   assert.equal(passLog.length, 2, 'two disjoint dirty regions must coalesce into a single scene RenderPass (+1 blit present pass)');
   assert.equal(passLog[0].loadOp, 'load', 'partial dirty update must use loadOp=load');
   assert.ok(passLog[0].scissors.length >= 2, 'coalesced pass must switch scissor rect per dirty region');
-  // inst 2 (middle 120,80,40,40) does not intersect either dirty rect -> must be culled (fi=2 never drawn).
-  const drawnFirstInsts = passLog[0].draws.map((d) => d.fi);
-  assert.ok(drawnFirstInsts.includes(0), 'top-left inst 0 must be drawn');
-  assert.ok(drawnFirstInsts.includes(1), 'bottom-right inst 1 must be drawn');
-  assert.ok(!drawnFirstInsts.includes(2), 'non-intersecting middle inst 2 must be culled by cutPt');
+  // inst 2 (middle 120,80,40,40) does not intersect either dirty rect -> must be culled (inst 2 never drawn).
+  const instDrawn = (idx) => passLog[0].draws.some((d) => idx >= d.fi && idx < d.fi + d.ic);
+  assert.ok(instDrawn(0), 'top-left inst 0 must be drawn');
+  assert.ok(instDrawn(1), 'bottom-right inst 1 must be drawn');
+  assert.ok(!instDrawn(2), 'non-intersecting middle inst 2 must be culled by cutPt');
 
   // Frame 3: missing LAYER_TEX outside dirty rect must NOT be culled by cutPt so missing=true persists
   // and the subsequent empty-dirty frame does NOT return 'quiet'.
@@ -2893,4 +2893,471 @@ test('PR7 R3 P2-1: pending/failed mipmaps bind level-0 view during draw and inva
     }
     env2.H.stop();
   }
+});
+
+test('PR8 multi-kind batching: interleaved basic kinds merge into 1 ONE_KIND=-1 draw while large fastRect runs stay on fastRect and cold start omits ONE_KIND=-1', async () => {
+  const createdPipelines = [];
+  const drawsByPass = [];
+  const mock = makeMockGpu();
+  const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const adapter = await origReqAdapter(...a);
+    const origReqDev = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async (...da) => {
+      const dev = await origReqDev(...da);
+      const tagPipe = (desc, pipe) => {
+        const ep = desc && desc.fragment && desc.fragment.entryPoint;
+        const c = desc && desc.fragment && desc.fragment.constants;
+        const label = ep === 'fs_rect' ? 'fastRect'
+          : ep === 'fs_glyph' ? 'fastGlyph'
+          : (c && typeof c.ONE_KIND === 'number' ? `ONE_KIND=${c.ONE_KIND}:SC=${c.SHORT_CLIP ? 1 : 0}` : (ep || 'other'));
+        createdPipelines.push(label);
+        if (pipe && typeof pipe === 'object') pipe._tag = label;
+        return pipe;
+      };
+      const origCreatePipe = dev.createRenderPipeline.bind(dev);
+      dev.createRenderPipeline = (desc) => tagPipe(desc, origCreatePipe(desc));
+      const origCreatePipeAsync = dev.createRenderPipelineAsync.bind(dev);
+      dev.createRenderPipelineAsync = async (desc) => tagPipe(desc, await origCreatePipeAsync(desc));
+
+      const origCreateEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origCreateEnc();
+        const origBegin = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const p = origBegin(desc);
+          const rec = [];
+          drawsByPass.push(rec);
+          let curPipeTag = '';
+          const origSetPipe = p.setPipeline.bind(p);
+          p.setPipeline = (pipe) => {
+            curPipeTag = (pipe && pipe._tag) || '';
+            return origSetPipe(pipe);
+          };
+          const origDraw = p.draw.bind(p);
+          p.draw = (vc, ic, fv, fi) => {
+            rec.push({ vc, ic, fi, pipe: curPipeTag });
+            return origDraw(vc, ic, fv, fi);
+          };
+          return p;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return adapter;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: mock });
+  env.H.run('pr8-multikind', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+  assert.equal(env.H.backendKind(), 'webgpu');
+
+  // 1) Cold-start minimal warmup must NOT eagerly compile ONE_KIND=-1 before an interleaved frame appears.
+  assert.ok(!createdPipelines.some((t) => t.startsWith('ONE_KIND=-1')),
+    `cold-start minimal warmup must not compile ONE_KIND=-1 (saw: ${createdPipelines.join(', ')})`);
+
+  // 2) Pure large homogeneous fastRect run (80 rects) must stay on fastRect in 1 draw call.
+  const rectBuf = new Float32Array(80 * 64);
+  for (let i = 0; i < 80; i++) {
+    const b = i * 64;
+    rectBuf[b + 0] = (i % 10) * 20; rectBuf[b + 1] = ((i / 10) | 0) * 20;
+    rectBuf[b + 2] = 16; rectBuf[b + 3] = 16;
+    rectBuf[b + 5] = 0;
+    rectBuf[b + 8] = 0.2; rectBuf[b + 9] = 0.5; rectBuf[b + 10] = 0.9; rectBuf[b + 11] = 1.0;
+    rectBuf[b + 16] = 0; rectBuf[b + 17] = 0; rectBuf[b + 18] = 300; rectBuf[b + 19] = 200;
+  }
+  drawsByPass.length = 0;
+  env.H.present(rectBuf, 80, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const rectDraws = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(rectDraws.length, 1, `80 homogeneous rects should issue 1 draw, got ${rectDraws.length}`);
+  assert.equal(rectDraws[0].pipe, 'fastRect', `80 homogeneous rects must stay on fastRect, got ${rectDraws[0].pipe}`);
+  assert.equal(rectDraws[0].ic, 80);
+
+  // 3) Interleaved basic kinds (0 -> 11 -> 1 -> 16 -> 0 -> 1, repeated 4x = 24 instances)
+  // must merge into 1 single draw call using ONE_KIND=-1 (while kind=2 shadows stay on specialized ONE_KIND=2).
+  const kinds = [0, 11, 1, 16, 0, 1];
+  const mixN = kinds.length * 4;
+  const mixBuf = new Float32Array(mixN * 64);
+  for (let i = 0; i < mixN; i++) {
+    const b = i * 64;
+    const k = kinds[i % kinds.length];
+    mixBuf[b + 0] = 10 + (i % 6) * 20; mixBuf[b + 1] = 10 + ((i / 6) | 0) * 25;
+    mixBuf[b + 2] = 18; mixBuf[b + 3] = 18;
+    mixBuf[b + 5] = k;
+    mixBuf[b + 8] = 0.3; mixBuf[b + 9] = 0.6; mixBuf[b + 10] = 0.9; mixBuf[b + 11] = 1.0;
+    if (k === 16) mixBuf[b + 21] = 1;
+    mixBuf[b + 16] = 0; mixBuf[b + 17] = 0; mixBuf[b + 18] = 300; mixBuf[b + 19] = 200;
+  }
+  // First present triggers non-blocking ONE_KIND=-1 background compile; second present draws with it.
+  env.H.present(mixBuf, mixN, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  drawsByPass.length = 0;
+  env.H.present(mixBuf, mixN, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const mixDraws = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(mixDraws.length, 1, `24 interleaved basic instances must merge into 1 draw, got ${mixDraws.length}`);
+  assert.ok(mixDraws[0].pipe.startsWith('ONE_KIND=-1:'), `interleaved draw must use ONE_KIND=-1, got ${mixDraws[0].pipe}`);
+  assert.equal(mixDraws[0].fi, 0);
+  assert.equal(mixDraws[0].ic, mixN);
+  env.H.stop();
+});
+
+test('PR8 negative controls: adaptive kind=1 (slot 23 < 0) stays on full-core and ONE_KIND=-1 falls back to SC=0 without deferring when SC=1 is pending then upgrades', async () => {
+  const drawsByPass = [];
+  let holdShortMulti = true;
+  let sc1Requested = false;
+  let releaseShortMulti = null;
+  const mock = makeMockGpu();
+  const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const adapter = await origReqAdapter(...a);
+    const origReqDev = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async (...da) => {
+      const dev = await origReqDev(...da);
+      const origShader = dev.createShaderModule.bind(dev);
+      dev.createShaderModule = (sDesc) => {
+        const mod = origShader(sDesc);
+        if (mod && typeof mod === 'object') mod._label = (sDesc && sDesc.label) || '';
+        return mod;
+      };
+      const tagPipe = (desc, pipe) => {
+        const ep = desc && desc.fragment && desc.fragment.entryPoint;
+        const c = desc && desc.fragment && desc.fragment.constants;
+        const modLabel = (desc && desc.fragment && desc.fragment.module && desc.fragment.module._label) || '';
+        const label = ep === 'fs_rect' ? 'fastRect'
+          : ep === 'fs_glyph' ? 'fastGlyph'
+          : (c && typeof c.ONE_KIND === 'number' ? `${modLabel}:ONE_KIND=${c.ONE_KIND}:SC=${c.SHORT_CLIP ? 1 : 0}` : (ep || 'other'));
+        if (pipe && typeof pipe === 'object') pipe._tag = label;
+        return pipe;
+      };
+      const origCreatePipe = dev.createRenderPipeline.bind(dev);
+      dev.createRenderPipeline = (desc) => tagPipe(desc, origCreatePipe(desc));
+      const origCreatePipeAsync = dev.createRenderPipelineAsync.bind(dev);
+      dev.createRenderPipelineAsync = async (desc) => {
+        const c = desc && desc.fragment && desc.fragment.constants;
+        if (c && c.ONE_KIND === -1 && c.SHORT_CLIP === true) {
+          sc1Requested = true;
+          if (holdShortMulti) {
+            await new Promise((resolve) => { releaseShortMulti = resolve; });
+          }
+        }
+        return tagPipe(desc, await origCreatePipeAsync(desc));
+      };
+      const origCreateEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origCreateEnc();
+        const origBegin = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const p = origBegin(desc);
+          const rec = [];
+          drawsByPass.push(rec);
+          let curPipeTag = '';
+          const origSetPipe = p.setPipeline.bind(p);
+          p.setPipeline = (pipe) => {
+            curPipeTag = (pipe && pipe._tag) || '';
+            return origSetPipe(pipe);
+          };
+          const origDraw = p.draw.bind(p);
+          p.draw = (vc, ic, fv, fi) => {
+            rec.push({ vc, ic, fi, pipe: curPipeTag });
+            return origDraw(vc, ic, fv, fi);
+          };
+          return p;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return adapter;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: mock });
+  env.H.run('pr8-neg', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+  assert.equal(env.H.backendKind(), 'webgpu');
+
+  // Helper to build a plain-clipped instance
+  const mkInst = (x, y, k, padW = 0) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = 16; a[3] = 16; a[5] = k;
+    a[8] = 0.8; a[9] = 0.8; a[10] = 0.9; a[11] = 1;
+    a[16] = 0; a[17] = 0; a[18] = 300; a[19] = 200;
+    a[23] = padW;
+    return a;
+  };
+
+  // (b) Interleaved basic frame when ONE_KIND=-1 SC=0 is ready but SC=1 is still pending:
+  // Frame 1 establishes firstFrameSubmitted (cold start never triggers ONE_KIND=-1);
+  // Frame 2 kicks off non-blocking SC=0 compile; Frame 3 must present immediately in 1 draw
+  // using ONE_KIND=-1:SC=0 with ZERO deferral even though SC=1 is held pending.
+  const bPlain = new Float32Array(4 * 64);
+  bPlain.set(mkInst(10, 10, 0), 0);
+  bPlain.set(mkInst(30, 10, 11), 64);
+  bPlain.set(mkInst(50, 10, 1), 128);
+  bPlain.set(mkInst(70, 10, 16), 192);
+  env.H.present(bPlain, 4, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  env.H.present(bPlain, 4, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  drawsByPass.length = 0;
+  const pendingRes = env.H.present(bPlain, 4, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  assert.equal(pendingRes, 'presented', 'SC=1 pending frame must return presented without deferring');
+  assert.equal(sc1Requested, true, 'SC=1 async compile must have been kicked off in background');
+  const sc0Draws = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(sc0Draws.length, 1, `interleaved frame with SC=1 pending must still present in 1 draw without deferring, got ${sc0Draws.length}`);
+  assert.equal(sc0Draws[0].pipe, 'invar-basic:ONE_KIND=-1:SC=0', `must smoothly fall back to SC=0, got ${sc0Draws[0].pipe}`);
+
+  // Release SC=1 and confirm the next frame upgrades cleanly to SC=1.
+  holdShortMulti = false;
+  if (releaseShortMulti) releaseShortMulti();
+  await flushMicrotasks(16);
+  drawsByPass.length = 0;
+  const upgRes = env.H.present(bPlain, 4, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  assert.equal(upgRes, 'presented');
+  const sc1Draws = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(sc1Draws.length, 1);
+  assert.equal(sc1Draws[0].pipe, 'invar-basic:ONE_KIND=-1:SC=1', `must upgrade to SC=1 after resolve, got ${sc1Draws[0].pipe}`);
+
+  // (a) Interleaved kind=0 / 1 / 11 containing an adaptive kind=1 glyph (arr[b+23] = -1):
+  // the adaptive glyph must NOT be merged into ONE_KIND=-1 and must route to invar-core-full.
+  const bAd = new Float32Array(5 * 64);
+  bAd.set(mkInst(10, 10, 0), 0);
+  bAd.set(mkInst(30, 10, 11), 64);
+  bAd.set(mkInst(50, 10, 1, -1.0), 128); // adaptive kind=1 glyph
+  bAd.set(mkInst(70, 10, 0), 192);
+  bAd.set(mkInst(90, 10, 11), 256);
+  // First present triggers lazy invar-core-full + ONE_KIND=1 compile; second present draws all 3 runs.
+  env.H.present(bAd, 5, 0.1, 0.1, 0.1);
+  await flushMicrotasks(32);
+  drawsByPass.length = 0;
+  env.H.present(bAd, 5, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const adDraws = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(adDraws.length, 3, `adaptive kind=1 must split multi-kind run into 3 draws (prefix, adaptive, suffix), got ${JSON.stringify(adDraws)}`);
+  assert.ok(adDraws[0].pipe.startsWith('invar-basic:ONE_KIND=-1:'), `prefix must use ONE_KIND=-1, got ${adDraws[0].pipe}`);
+  assert.equal(adDraws[0].fi, 0);
+  assert.equal(adDraws[0].ic, 2);
+  assert.ok(adDraws[1].pipe.startsWith('invar-core-full:ONE_KIND=1:'), `adaptive kind=1 must route to invar-core-full ONE_KIND=1, got ${adDraws[1].pipe}`);
+  assert.equal(adDraws[1].fi, 2);
+  assert.equal(adDraws[1].ic, 1);
+  assert.ok(adDraws[2].pipe.startsWith('invar-basic:ONE_KIND=-1:'), `suffix must use ONE_KIND=-1, got ${adDraws[2].pipe}`);
+  assert.equal(adDraws[2].fi, 3);
+  assert.equal(adDraws[2].ic, 2);
+  env.H.stop();
+});
+
+test('PR8 R2 guards: layerRender syncCompile safety, redundantClearRect anti-black-flash, 63/64 fast-run split, and kind=2/4 exclusion', async () => {
+  const syncCompiled = [];
+  const drawsByPass = [];
+  let submitCalls = 0;
+  let holdKind3 = true;
+  const mock = makeMockGpu();
+  const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const adapter = await origReqAdapter(...a);
+    const origReqDev = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async (...da) => {
+      const dev = await origReqDev(...da);
+      const origSubmit = dev.queue.submit.bind(dev.queue);
+      dev.queue.submit = (...sa) => { submitCalls++; return origSubmit(...sa); };
+      const tagPipe = (desc, pipe) => {
+        const ep = desc && desc.fragment && desc.fragment.entryPoint;
+        const c = desc && desc.fragment && desc.fragment.constants;
+        const fmt = desc && desc.fragment && desc.fragment.targets && desc.fragment.targets[0] && desc.fragment.targets[0].format;
+        const label = ep === 'fs_rect' ? `fastRect:${fmt}`
+          : ep === 'fs_glyph' ? `fastGlyph:${fmt}`
+          : (c && typeof c.ONE_KIND === 'number' ? `ONE_KIND=${c.ONE_KIND}:SC=${c.SHORT_CLIP ? 1 : 0}:${fmt}` : (ep || 'other'));
+        if (pipe && typeof pipe === 'object') pipe._tag = label;
+        return pipe;
+      };
+      const origCreatePipe = dev.createRenderPipeline.bind(dev);
+      dev.createRenderPipeline = (desc) => {
+        const ep = desc && desc.fragment && desc.fragment.entryPoint;
+        const c = desc && desc.fragment && desc.fragment.constants;
+        const fmt = desc && desc.fragment && desc.fragment.targets && desc.fragment.targets[0] && desc.fragment.targets[0].format;
+        const label = ep === 'fs_rect' ? `fastRect:${fmt}`
+          : ep === 'fs_glyph' ? `fastGlyph:${fmt}`
+          : (c && typeof c.ONE_KIND === 'number' ? `ONE_KIND=${c.ONE_KIND}:SC=${c.SHORT_CLIP ? 1 : 0}:${fmt}` : (ep || 'other'));
+        syncCompiled.push(label);
+        // Throwing on sync -1/SC=1 proves layerRender never attempts sync compilation of -1/SC=1.
+        if (c && c.ONE_KIND === -1 && c.SHORT_CLIP === true) {
+          throw new Error('forbidden sync compile of ONE_KIND=-1 SC=1');
+        }
+        return tagPipe(desc, origCreatePipe(desc));
+      };
+      const origCreatePipeAsync = dev.createRenderPipelineAsync.bind(dev);
+      dev.createRenderPipelineAsync = async (desc) => {
+        const c = desc && desc.fragment && desc.fragment.constants;
+        if (holdKind3 && c && c.ONE_KIND === 3) {
+          await new Promise(() => {}); // keep kind=3 uncompiled
+        }
+        return tagPipe(desc, await origCreatePipeAsync(desc));
+      };
+      const origCreateEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origCreateEnc();
+        const origBegin = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const p = origBegin(desc);
+          const rec = [];
+          drawsByPass.push(rec);
+          let curPipeTag = '';
+          const origSetPipe = p.setPipeline.bind(p);
+          p.setPipeline = (pipe) => {
+            curPipeTag = (pipe && pipe._tag) || '';
+            return origSetPipe(pipe);
+          };
+          const origDraw = p.draw.bind(p);
+          p.draw = (vc, ic, fv, fi) => {
+            rec.push({ vc, ic, fi, pipe: curPipeTag });
+            return origDraw(vc, ic, fv, fi);
+          };
+          return p;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return adapter;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: mock });
+  env.H.run('pr8-r2', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+  assert.equal(env.H.backendKind(), 'webgpu');
+
+  const mk = (x, y, w, h, k, opts = {}) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = k;
+    a[8] = opts.r ?? 0.3; a[9] = opts.g ?? 0.5; a[10] = opts.b ?? 0.8; a[11] = opts.a ?? 1;
+    a[16] = 0; a[17] = 0; a[18] = opts.cw ?? 300; a[19] = opts.ch ?? 200;
+    if (opts.rot) a[32] = opts.rot;
+    if (opts.tid) a[20] = opts.tid;
+    if (k === 2) a[7] = 4;
+    if (k === 16) a[21] = 1;
+    return a;
+  };
+
+  // 1) Pure rect layerRender must NOT sync-compile fastGlyph, and 2-frame layerRender (rotated -> unrotated)
+  // must never attempt sync ONE_KIND=-1 SC=1 compilation and must return 1 drawing both instances.
+  syncCompiled.length = 0;
+  const pureRectLayer = mk(4, 4, 24, 24, 0, { cw: 64, ch: 64 });
+  assert.equal(env.H.layerRender(10, 64, 64, 1, pureRectLayer, 1), 1);
+  assert.ok(!syncCompiled.some((s) => s.startsWith('fastGlyph:')),
+    `pure rect layerRender must not sync-compile fastGlyph (saw: ${syncCompiled.join(', ')})`);
+
+  const layerMix = new Float32Array(2 * 64);
+  layerMix.set(mk(4, 4, 20, 20, 0, { cw: 64, ch: 64 }), 0);
+  layerMix.set(mk(28, 8, 16, 16, 1, { cw: 64, ch: 64, rot: 0.5 }), 64);
+  assert.equal(env.H.layerRender(11, 64, 64, 1, layerMix, 2), 1);
+  // Second call clears rotation so run.allShort becomes true; must still return 1 with 0 sync -1/SC=1.
+  layerMix[64 + 32] = 0;
+  drawsByPass.length = 0;
+  assert.equal(env.H.layerRender(11, 64, 64, 1, layerMix, 2), 1);
+  assert.ok(!syncCompiled.some((s) => s.startsWith('ONE_KIND=-1:SC=1:')),
+    `layerRender must never sync-compile ONE_KIND=-1 SC=1 (saw: ${syncCompiled.join(', ')})`);
+  const layerDrawnCount = drawsByPass.flat().filter((d) => d.vc === 6).reduce((acc, d) => acc + d.ic, 0);
+  assert.equal(layerDrawnCount, 2, 'layerRender frame 2 must draw both instances');
+
+  // Warm ONE_KIND=-1 on main surface via two interleaved [0, 11] presents.
+  const warmMix = new Float32Array(2 * 64);
+  warmMix.set(mk(10, 10, 20, 20, 0), 0);
+  warmMix.set(mk(40, 10, 16, 16, 11), 64);
+  env.H.present(warmMix, 2, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  env.H.present(warmMix, 2, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+
+  // 2) [redundantClearRect (matching clear color), kind=3 (uncompiled)] must NOT defer/black-flash:
+  // both prescanFrame and encodeFramePasses must reuse ready ONE_KIND=-1 and submit cleanly.
+  const redBuf = new Float32Array(2 * 64);
+  redBuf.set(mk(0, 0, 300, 200, 0, { r: 0.1, g: 0.1, b: 0.1, a: 1 }), 0);
+  redBuf.set(mk(20, 20, 16, 16, 3), 64);
+  const submitsBefore = submitCalls;
+  const redRes = env.H.present(redBuf, 2, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  assert.equal(redRes, 'presented', '[redundantClearRect, kind=3] must return presented, never deferred');
+  assert.ok(submitCalls > submitsBefore, '[redundantClearRect, kind=3] must submit command buffer');
+
+  // 3) 63/64 fast-run threshold (both prefix and mid/suffix, rect and glyph) when ONE_KIND=-1 is hot:
+  const makeSeq = (list) => {
+    const out = new Float32Array(list.length * 64);
+    for (let i = 0; i < list.length; i++) out.set(list[i], i * 64);
+    return out;
+  };
+  // [11, 0x63] -> 1 single ONE_KIND=-1 draw
+  const seq63 = makeSeq([mk(4, 4, 16, 16, 11), ...Array.from({ length: 63 }, (_, i) => mk(20 + (i % 8) * 12, 10 + ((i / 8) | 0) * 12, 10, 10, 0))]);
+  drawsByPass.length = 0;
+  env.H.present(seq63, 64, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const d63 = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(d63.length, 1, `[11, 0x63] must merge into 1 ONE_KIND=-1 draw, got ${JSON.stringify(d63)}`);
+  assert.ok(d63[0].pipe.startsWith('ONE_KIND=-1:'), `got ${d63[0].pipe}`);
+
+  // [11, 0x64] -> splits out 64-rect fastRect
+  const seq64r = makeSeq([mk(4, 4, 16, 16, 11), ...Array.from({ length: 64 }, (_, i) => mk(20 + (i % 8) * 12, 10 + ((i / 8) | 0) * 12, 10, 10, 0))]);
+  drawsByPass.length = 0;
+  env.H.present(seq64r, 65, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const d64r = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(d64r.length, 2, `[11, 0x64] must split into 2 draws, got ${JSON.stringify(d64r)}`);
+  assert.ok(d64r[1].pipe.startsWith('fastRect:'), `tail 0x64 must use fastRect, got ${d64r[1].pipe}`);
+  assert.equal(d64r[1].ic, 64);
+
+  // [11, 1x64] -> splits out 64-glyph fastGlyph
+  const seq64g = makeSeq([mk(4, 4, 16, 16, 11), ...Array.from({ length: 64 }, (_, i) => mk(20 + (i % 8) * 12, 10 + ((i / 8) | 0) * 12, 10, 10, 1))]);
+  drawsByPass.length = 0;
+  env.H.present(seq64g, 65, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const d64g = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(d64g.length, 2, `[11, 1x64] must split into 2 draws, got ${JSON.stringify(d64g)}`);
+  assert.ok(d64g[1].pipe.startsWith('fastGlyph:'), `tail 1x64 must use fastGlyph, got ${d64g[1].pipe}`);
+  assert.equal(d64g[1].ic, 64);
+
+  // [0x64, 11] -> prefix 0x64 stays on fastRect
+  const seqPre = makeSeq([...Array.from({ length: 64 }, (_, i) => mk(20 + (i % 8) * 12, 10 + ((i / 8) | 0) * 12, 10, 10, 0)), mk(4, 4, 16, 16, 11)]);
+  drawsByPass.length = 0;
+  env.H.present(seqPre, 65, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const dPre = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(dPre.length, 2, `[0x64, 11] must split into 2 draws, got ${JSON.stringify(dPre)}`);
+  assert.ok(dPre[0].pipe.startsWith('fastRect:'), `prefix 0x64 must use fastRect, got ${dPre[0].pipe}`);
+  assert.equal(dPre[0].ic, 64);
+
+  // 4) kind=2 (shadow) and kind=4 (image) stay on specialized ONE_KIND=2 / ONE_KIND=4 while
+  // surrounding {0,11}, {1,16}, {0,1} batch into ONE_KIND=-1.
+  const rawImg = new Uint8Array(16 + 4 * 4 * 4);
+  rawImg.set([77, 66, 82, 65, 87, 80, 82, 69, 4, 0, 0, 0, 4, 0, 0, 0], 0);
+  rawImg.fill(255, 16);
+  const imgTid = env.H.imageLoadBytes(rawImg, 0);
+  const k24Buf = makeSeq([
+    mk(10, 10, 20, 20, 0),
+    mk(35, 10, 16, 16, 11),
+    mk(10, 40, 40, 20, 2),
+    mk(60, 10, 14, 14, 1),
+    mk(80, 10, 30, 16, 16),
+    mk(120, 10, 16, 16, 4, { tid: imgTid }),
+    mk(150, 10, 20, 20, 0),
+    mk(175, 10, 14, 14, 1),
+  ]);
+  env.H.present(k24Buf, 8, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  drawsByPass.length = 0;
+  env.H.present(k24Buf, 8, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  const d24 = drawsByPass.flat().filter((d) => d.vc === 6);
+  assert.equal(d24.length, 5, `expected 5 draws ([-1], [kind=2], [-1], [kind=4], [-1]), got ${JSON.stringify(d24)}`);
+  assert.ok(d24[0].pipe.startsWith('ONE_KIND=-1:') && d24[0].ic === 2);
+  assert.ok(d24[1].pipe.startsWith('ONE_KIND=2:') && d24[1].ic === 1);
+  assert.ok(d24[2].pipe.startsWith('ONE_KIND=-1:') && d24[2].ic === 2);
+  assert.ok(d24[3].pipe.startsWith('ONE_KIND=4:') && d24[3].ic === 1);
+  assert.ok(d24[4].pipe.startsWith('ONE_KIND=-1:') && d24[4].ic === 2);
+  env.H.stop();
 });
