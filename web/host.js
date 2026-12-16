@@ -4102,11 +4102,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1) or rare modes (hole, bubble-tail liquid, contained,
   // progressive, dual-scale, dark adaptive peak): those compile on demand in parallel if a frame ever draws them.
   const PREWARM_PLAN = [
-    { type: 'kind', idx: 0 },
+    { type: 'kind', idx: 16 },
     { type: 'kind', idx: 1 },
     { type: 'kind', idx: 2 },
     { type: 'kind', idx: 7 },
     { type: 'kind', idx: 11 },
+    { type: 'kind', idx: 0 },
     { type: 'kind', idx: 4 },
     { type: 'kind', idx: 10 },
     { type: 'kind', idx: 3 },
@@ -4995,10 +4996,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     while (prewarmCursor < PREWARM_PLAN.length) {
       const item = PREWARM_PLAN[prewarmCursor++];
       if (item.type === 'kind') {
-        if (progs[item.idx] || pendingProgs[item.idx]) continue;
-        const pend = startProg(item.idx);
-        pendingProgs[item.idx] = pend;
-        prewarmInFlight = { type: 'kind', idx: item.idx, pend };
+        // Give the full box the first slot only after a plain box draw and
+        // before either full variant has started. Otherwise keep kind 0 first.
+        let idx = item.idx;
+        if (idx === 16 && (!progs[PLAIN_BOX] || progs[0] || pendingProgs[0] || progs[16] || pendingProgs[16])) idx = 0;
+        if (progs[idx] || pendingProgs[idx]) continue;
+        const pend = startProg(idx);
+        pendingProgs[idx] = pend;
+        prewarmInFlight = { type: 'kind', idx, pend };
         prewarmPolls = 0;
         armPrewarmStep(wid, gen, PREWARM_POLL_MS);
         return;
