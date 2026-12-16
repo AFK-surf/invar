@@ -72,9 +72,9 @@ pub fn ToastItem::dx[T](self : ToastItem[T]) -> Double {
 pub fn ToastItem::action[T](self : ToastItem[T], a : view::View, label : () -> String) -> view::View {
   let s = self
   a
-  .presses(.Is(true))
-  .focusable(.Is(true))
-  .says(.By(fn() { Some(view::said(view::Role::Button, label=label())) }))
+  .presses(true)
+  .focusable(true)
+  .says(fn() { Some(view::said(view::Role::Button, label=label())) })
   .on_press(fn() { (s.leave)(s.acted) })
   |> ignore
   s.holds_focus(a)
@@ -188,147 +188,227 @@ pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) ->
     })
     |> ignore
     region(v)
-    v.says(.Is(Some(view::said(.Region, label=label)))) |> ignore
+    v.says(Some(view::said(.Region, label=label))) |> ignore
     v.each(toasts, id, fn(row, item) { toast_lives(row, item, id, said, duration, held, times, look, acted, gone, loc) }, leave=leave)
   })
 }
 
 ///|
-/// Toast `item` in `row` (toaster's): its time, its hold, its swipe, what it is read out as; its node in `row`, built by
-/// `look`.
+/// Toast `item` in `row` (toaster's): its time, its hold, its swipe (`ToastLife`, the same for every kind of toast), what
+/// it is read out as; its node in `row`, built by `look`.
 fn toast_lives[T](row : view::View, item : signals::Signal[T], id_of : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, held : signals::Signal[Int], times : ToasterTimes, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, loc : String) -> Unit {
-  let id = signals::untracked(fn() { id_of(item.get()) })
-  let live = signals::signal(true)
-  let dx = signals::signal(0.0)
-  let focus_in = signals::signal(0)
+  let t = toast_life(row, signals::untracked(fn() { id_of(item.get()) }), fn() { duration(item.get()) }, held, times, gone)
+  let s : ToastItem[T] = ToastItem::{ item: item, row: row, dx: t.dx, live: t.live, focus_in: t.focus_in, leave: t.leaver(), acted: acted, gone: gone, rest: t.rest }
+  row.box(made_for=loc, fn(b) {
+    look(b, s)
+    b
+    .presses(true)
+    .says(fn() {
+      let (title, description) = said(item.get())
+      Some(view::said(.Status, label=title, description=description))
+    })
+    |> ignore
+    t.bind(b, held)
+  })
+  |> ignore
+}
+
+///|
+/// A toast's wake while none is set: nothing to let go (one for all of them, not one made for each).
+let toast_noop : () -> Unit = fn() { }
+
+///|
+/// A toast's look's way while it says none (ToastItem::moves): nothing of it moves (-1).
+let toast_no_rest : (Double) -> Double = fn(_) { -1.0 }
+
+///|
+/// A toast's life in its toaster as it is whatever it says (toast_lives): its time, whether it is still there, how far a
+/// finger draws it, what holds the toasts' time in it; the time and the swipe kept in it, not in a cell each.
+struct ToastLife {
+  row : view::View
+  id : String
+  live : signals::Signal[Bool]
+  dx : signals::Signal[Double]
+  focus_in : signals::Signal[Int]
+  gone : (String) -> Unit
+  rest : signals::Ref[(Double) -> Double]
   // its time: how long it stays (as it says now), what is left of it while it is stopped, when it is out while it
   // counts (None: stopped: one moment kept, not worked out again as nothing changes), its wake (let go as it stops, as
   // it goes)
-  let stays = signals::ref_new(signals::untracked(fn() { duration(item.get()) }))
-  let left = signals::ref_new(stays.v)
-  let ends : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
-  let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let stop = fn(at : Double) {
-    (due.v)()
-    due.v = fn() { }
-    match ends.v {
-      Some(e) => {
-        left.v = e - at
-        ends.v = Option::None
-      }
-      Option::None => ()
-    }
-  }
-  // (going out from this moment: its time let go; told once, its own)
-  let leave = fn(f : (String) -> Unit) {
-    if live.untracked() {
-      live.set(false)
-      dx.set(0.0)
-      stop(row.cause_at())
-      f(id)
-    }
+  mut stays : Double
+  mut left : Double
+  mut ends : Option[Double]
+  mut due : () -> Unit
+  mut was_leaving : Bool
+  // its swipe: where the finger came down, where and when it was last, how quick it went
+  mut x0 : Double
+  mut last_x : Double
+  mut last_at : Double
+  mut quick : Double
+}
+
+///|
+/// Toast `id` in `row`: its time counted (`duration` as it says now, followed; all of them stopped while `held`), told
+/// `gone` as it is out, kept in `times` while it lives.
+fn toast_life(row : view::View, id : String, duration : () -> Double, held : signals::Signal[Int], times : ToasterTimes, gone : (String) -> Unit) -> ToastLife {
+  let stays = signals::untracked(duration)
+  let t = ToastLife::{
+    row,
+    id,
+    live: signals::signal(true),
+    dx: signals::signal(0.0),
+    focus_in: signals::signal(0),
+    gone,
+    rest: signals::ref_new(toast_no_rest),
+    stays,
+    left: stays,
+    ends: Option::None,
+    due: toast_noop,
+    was_leaving: false,
+    x0: 0.0,
+    last_x: 0.0,
+    last_at: 0.0,
+    quick: 0.0,
   }
   // (the one place its time is counted from: as it is made, as the toasts are held and let go, as it says it stays
   // otherwise, as it goes)
-  row.reacts(fn() { (held.get() > 0 || !live.get(), duration(item.get())) }, fn(now) {
-    let (stopped, d) = now
-    let at = row.cause_at()
-    let more = d - stays.v
-    stays.v = d
-    // (its time on screen: what is shown does not wait for it; toaster_due says it)
-    let count = fn(e : Double) {
-      (due.v)()
-      ends.v = Some(e)
-      due.v = row.at_moment(e, fn() { leave(gone) }, later=true)
-    }
-    match (stopped, ends.v) {
-      (true, _) => {
-        stop(at)
-        left.v = left.v + more
-      }
-      // (counting on: its moment as it was, moved only by how much longer it says it stays)
-      // (counting on: its moment as it was, moved only by how much longer it says it stays)
-      (false, Some(e)) => if more != 0.0 { count(e + more) }
-      (false, None) => {
-        left.v = left.v + more
-        count(at + left.v)
-      }
-    }
-  })
+  row.reacts(fn() { (held.get() > 0 || !t.live.get(), duration()) }, fn(now) { t.counts(now.0, now.1) })
   // (no longer given, it goes; given again by its id as it goes, it is there again, its time from what it had left)
-  let was_leaving = signals::ref_new(false)
-  row.reacts(fn() { row.leaving() }, fn(l) {
-    if l && !was_leaving.v {
-      live.set(false)
-      dx.set(0.0)
-    } else if !l && was_leaving.v {
-      live.set(true)
-    }
-    was_leaving.v = l
-  })
-  let rest : signals::Ref[(Double) -> Double] = signals::ref_new(fn(_) { -1.0 })
+  row.reacts(fn() { t.row.leaving() }, fn(l) { t.leaving(l) })
   // (done, as of the moment the frames are at, when its look's way ends and, going out, as it is let go: the later)
-  times.rows.set(id, (fn() { ends.v.unwrap_or(-1.0) }, fn() {
-    let now = row.logic_at()
-    let way = (rest.v)(now)
-    let let_go = row.leaves_at()
-    if let_go > now && let_go > way {
-      let_go
-    } else {
-      way
-    }
-  }))
+  times.rows.set(id, (fn() { t.ends.unwrap_or(-1.0) }, fn() { t.done_at() }))
   row.owns(fn() {
-    (due.v)()
+    (t.due)()
     if collections::ordered_map_get_mapkey(times.rows, id) is Some(_) {
       times.rows.remove(id)
     }
   })
   |> ignore
-  let s : ToastItem[T] = ToastItem::{ item: item, row: row, dx: dx, live: live, focus_in: focus_in, leave: leave, acted: acted, gone: gone, rest: rest }
-  row.box(made_for=loc, fn(b) {
-    look(b, s)
-    b
-    .presses(.Is(true))
-    .says(.By(fn() {
-      let (title, description) = said(item.get())
-      Some(view::said(.Status, label=title, description=description))
-    }))
-    |> ignore
-    // (held: the pointer on it (on its action too, nothing over it there) or the focus on its action, one of the
-    // toasts holding them all)
-    hold_while(b, held, fn() { b.pointed_in() || focus_in.get() > 0 })
-    // swiped: followed while held, put away past a third of it (as wide as it is) or quick, else back
-    let x0 = signals::ref_new(0.0)
-    let last = signals::ref_new((0.0, 0.0))
-    let quick = signals::ref_new(0.0)
-    b.on_drag(fn(d) {
-      match d.kind {
-        .Down => {
-          x0.v = d.x
-          last.v = (d.x, d.at)
-          quick.v = 0.0
-        }
-        view::DragIs::Moved => {
-          dx.set(if d.x - x0.v > 0.0 { d.x - x0.v } else { 0.0 })
-          let (lx, lt) = last.v
-          if d.at > lt {
-            quick.v = (d.x - lx) / (d.at - lt)
-          }
-          last.v = (d.x, d.at)
-        }
-        .Up =>
-        if toast_put_away(d.x - x0.v, d.w, quick.v) {
-          leave(gone)
-        } else {
-          dx.set(0.0)
-        }
-        view::DragIs::Off => dx.set(0.0)
+  t
+}
+
+///|
+/// Its time stopped at moment `at`: its wake let go, what is left of it kept.
+fn ToastLife::stop(self : ToastLife, at : Double) -> Unit {
+  (self.due)()
+  self.due = toast_noop
+  match self.ends {
+    Some(e) => {
+      self.left = e - at
+      self.ends = Option::None
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Going out from this moment: its time let go; `f` told its id, once, its own.
+fn ToastLife::go(self : ToastLife, f : (String) -> Unit) -> Unit {
+  if self.live.untracked() {
+    self.live.set(false)
+    self.dx.set(0.0)
+    self.stop(self.row.cause_at())
+    f(self.id)
+  }
+}
+
+///|
+/// Its going out, as its look's item calls it (ToastItem's `leave`; held by the item, not by the life: none holds itself).
+fn ToastLife::leaver(self : ToastLife) -> ((String) -> Unit) -> Unit {
+  fn(f) { self.go(f) }
+}
+
+///|
+/// Its time out at moment `e` (on screen: what is shown does not wait for it; toaster_due says it).
+fn ToastLife::count(self : ToastLife, e : Double) -> Unit {
+  (self.due)()
+  self.ends = Some(e)
+  self.due = self.row.at_moment(e, fn() { self.go(self.gone) }, later=true)
+}
+
+///|
+/// Its time as it is `stopped` (held, or going) or not, saying it stays `d` ms.
+fn ToastLife::counts(self : ToastLife, stopped : Bool, d : Double) -> Unit {
+  let at = self.row.cause_at()
+  let more = d - self.stays
+  self.stays = d
+  match (stopped, self.ends) {
+    (true, _) => {
+      self.stop(at)
+      self.left = self.left + more
+    }
+    // (counting on: its moment as it was, moved only by how much longer it says it stays)
+    (false, Some(e)) => if more != 0.0 { self.count(e + more) }
+    (false, None) => {
+      self.left = self.left + more
+      self.count(at + self.left)
+    }
+  }
+}
+
+///|
+/// Its row leaving (`l`, no longer given) or there again.
+fn ToastLife::leaving(self : ToastLife, l : Bool) -> Unit {
+  if l && !self.was_leaving {
+    self.live.set(false)
+    self.dx.set(0.0)
+  } else if !l && self.was_leaving {
+    self.live.set(true)
+  }
+  self.was_leaving = l
+}
+
+///|
+/// When it is done moving: its look's way, or as it is let go going out, the later (-1: none).
+fn ToastLife::done_at(self : ToastLife) -> Double {
+  let now = self.row.logic_at()
+  let way = (self.rest.v)(now)
+  let let_go = self.row.leaves_at()
+  if let_go > now && let_go > way {
+    let_go
+  } else {
+    way
+  }
+}
+
+///|
+/// Its node `b` (in its row, taking a press, read out as its look and toast_lives said): holding the toasts' time (`held`) while the pointer is on it or the focus
+/// on its action, swiped away.
+fn ToastLife::bind(self : ToastLife, b : view::View, held : signals::Signal[Int]) -> Unit {
+  let t = self
+  // (held: the pointer on it (on its action too, nothing over it there) or the focus on its action, one of the
+  // toasts holding them all)
+  hold_while(b, held, fn() { b.pointed_in() || t.focus_in.get() > 0 })
+  // swiped: followed while held, put away past a third of it (as wide as it is) or quick, else back
+  b.on_drag(fn(d) { t.dragged(d) }) |> ignore
+}
+
+///|
+/// A finger's drag `d` on it.
+fn ToastLife::dragged(self : ToastLife, d : view::Drag) -> Unit {
+  match d.kind {
+    .Down => {
+      self.x0 = d.x
+      self.last_x = d.x
+      self.last_at = d.at
+      self.quick = 0.0
+    }
+    view::DragIs::Moved => {
+      self.dx.set(if d.x - self.x0 > 0.0 { d.x - self.x0 } else { 0.0 })
+      if d.at > self.last_at {
+        self.quick = (d.x - self.last_x) / (d.at - self.last_at)
       }
-    })
-    |> ignore
-  })
-  |> ignore
+      self.last_x = d.x
+      self.last_at = d.at
+    }
+    .Up =>
+    if toast_put_away(d.x - self.x0, d.w, self.quick) {
+      self.go(self.gone)
+    } else {
+      self.dx.set(0.0)
+    }
+    view::DragIs::Off => self.dx.set(0.0)
+  }
 }
 
 ///|
