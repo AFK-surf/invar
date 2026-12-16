@@ -36,7 +36,8 @@ test "worker frame: a draw deadline samples the delivered value and preserves it
       after_frame(fn() { marked.push(card.tree.props_answered_seen(now, now).contains(card.id().at)) })
     })
     debug_assert(t.get(.Group, label="Card").rect.3 == 40.0, "the card starts short")
-    debug_assert(worker.send(100.0), "queued the reply")
+    let sent = worker.send(100.0)
+    debug_assert(sent, "queued the reply")
     t.frame(ms=16.0)
     stop()
     remove_before_frame(hook)
@@ -81,7 +82,8 @@ fn check_reply_at_resize(lead : Double) -> Unit {
   let stop_shown = signals::effect(fn() {
     if card.drawn_past(shown) { shown_samples.push(height.untracked()) }
   })
-  debug_assert(worker.send(100.0), "reply queued")
+  let sent = worker.send(100.0)
+  debug_assert(sent, "reply queued")
   t.resize_next(800.0, 800.0)
   if lead > 0.0 { t.frame_shown_at(now, shown) } else { t.frame(ms=16.0) }
   stop()
@@ -146,7 +148,8 @@ fn check_resize_branch_reply(watches_size : Bool) -> Unit {
   debug_assert(opened.is_empty(), "the branch starts closed")
   shift.set(true)
   t.resize_next(800.0, 800.0)
-  debug_assert(worker.send(100.0), "reply queued")
+  let sent = worker.send(100.0)
+  debug_assert(sent, "reply queued")
   t.frame(ms=16.0)
   stop()
   remove_before_frame(hook)
@@ -192,7 +195,8 @@ test "worker frame: an unchanged binding at the reply time does not excuse a lat
   deadline.set(t.time() + 96.0)
   for _ in 0..<4 { t.frame(ms=16.0) }
   let card = cards[0]
-  debug_assert(worker.send(100.0), "queue the new height one frame early")
+  let sent = worker.send(100.0)
+  debug_assert(sent, "queue the new height one frame early")
   t.frame(ms=16.0)
   debug_assert(reads.contains(t.time()), "the binding read the reply with the clock already caught up")
   debug_assert(t.get(.Group, label="Card").rect.3 == 40.0, "the reply did not change the height")
@@ -202,7 +206,8 @@ test "worker frame: an unchanged binding at the reply time does not excuse a lat
   let hook = on_before_frame(fn() {
     after_frame(fn() { marked.push(card.tree.props_answered_seen(now, now).contains(card.id().at)) })
   })
-  debug_assert(worker.send(-1.0), "queue the unrelated reply")
+  let unrelated_sent = worker.send(-1.0)
+  debug_assert(unrelated_sent, "queue the unrelated reply")
   t.frame(ms=16.0)
   remove_before_frame(hook)
   debug_assert(other.untracked() == -1.0 && marked == [false], "the clock step is not an answer")
@@ -239,12 +244,14 @@ fn check_later_clock_step(gap : Int, resize : Bool) -> Unit {
   for _ in 0..<5 { t.frame(ms=16.0) }
   shift.set(true)
   if resize { t.resize_next(800.0, 800.0) }
-  debug_assert(worker.send(100.0), "queue the reply")
+  let sent = worker.send(100.0)
+  debug_assert(sent, "queue the reply")
   t.frame(ms=16.0)
   debug_assert(height.untracked() == 100.0 && t.get(.Group, label="Card").rect.3 == 40.0, "the reply arrived before the deadline")
   // Ask for the remaining frames without writing the signal again.
   for _ in 1..<gap {
-    debug_assert(worker.send(-1.0), "wake before the deadline")
+    let wake_sent = worker.send(-1.0)
+    debug_assert(wake_sent, "wake before the deadline")
     t.frame(ms=16.0)
   }
   let card = cards[0]
@@ -252,7 +259,8 @@ fn check_later_clock_step(gap : Int, resize : Bool) -> Unit {
   let hook = on_before_frame(fn() {
     after_frame(fn() { marked.push(card.tree.props_answered_seen(due, due).contains(card.id().at)) })
   })
-  debug_assert(worker.send(-1.0), "wake at the deadline")
+  let deadline_sent = worker.send(-1.0)
+  debug_assert(deadline_sent, "wake at the deadline")
   t.frame(ms=16.0)
   remove_before_frame(hook)
   debug_assert(t.time() == due && t.get(.Group, label="Card").rect.3 == 100.0, "only the deadline changes the height")
