@@ -6,15 +6,17 @@ import "signals"
 // same nodes, and finds the same. Of a node's making, not followed: what changes is a signal's, read through it.
 
 ///|
-/// A kind of value nodes lend what they hold (View::lends), each lender's kept by it till it is let go.
+/// A kind of value nodes lend what they hold (View::lends), each lender's kept by it till it is let go: the lenders
+/// and their values side by side (what finds a lender has no value in it, made once for every kind: View::lent_find).
 pub struct Lent[T] {
-  priv lenders : Array[(View, T)]
+  priv views : Array[View]
+  priv vals : Array[T]
 }
 
 ///|
 /// A kind of value lent, none lent yet.
 pub fn Lent::new[T]() -> Lent[T] {
-  Lent::{ lenders: [] }
+  Lent::{ views: [], vals: [] }
 }
 
 ///|
@@ -22,37 +24,26 @@ pub fn Lent::new[T]() -> Lent[T] {
 /// given as it is made, followed by nothing: what changes in it is a signal's to say (a reading of one lent), a lender
 /// whose value is another made again (View::pick); lent again, those made before read the new one only as they read
 /// it again.
-// zero-alloc integer parent loop + O(1) swap-remove teardown on Lent (preserves Lent struct ABI)
 pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
   guard self.alive() else { return self }
-  let lenders = key.lenders
-  let n = lenders.length()
-  let mut found = -1
-  for i in 0..<n {
-    if lenders[i].0.same(self) {
-      found = i
-      break
-    }
-  }
-  if found >= 0 {
-    lenders[found] = (self, value)
+  let i = self.lent_index(key.views)
+  if i >= 0 {
+    key.vals[i] = value
     self.tree.sel_rev = self.tree.sel_rev + 1
   } else {
-    lenders.push((self, value))
+    key.views.push(self)
+    key.vals.push(value)
     self.tree.sel_rev = self.tree.sel_rev + 1
+    // (let go with it: taken out in place of the last, O(1))
     self.owns(fn() {
-      let ls = key.lenders
-      let len = ls.length()
-      for i in 0..<len {
-        if ls[i].0.same(self) {
-          let last = len - 1
-          if i != last {
-            ls[i] = ls[last]
-          }
-          ls.pop()
-          self.tree.sel_rev = self.tree.sel_rev + 1
-          break
+      let j = self.lent_drop(key.views)
+      if j >= 0 {
+        let vals = key.vals
+        let last = vals.length() - 1
+        if j != last {
+          vals[j] = vals[last]
         }
+        vals.pop()
       }
     })
     |> ignore
@@ -63,57 +54,95 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
 ///|
 /// What of kind `key` is lent to it: its own, else the nearest of what holds it that lends one; None where none does.
 pub fn View::lent[T](self : View, key : Lent[T]) -> Option[T] {
-  let lenders = key.lenders
-  let n_lenders = lenders.length()
-  guard n_lenders > 0 else { return Option::None }
+  let i = self.lent_find(key.views)
+  if i >= 0 {
+    Some(key.vals[i])
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Where it is among `views` (the lenders of a kind): -1 where it is not.
+fn View::lent_index(self : View, views : Array[View]) -> Int {
+  for i in 0..<views.length() {
+    if views[i].same(self) {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+/// It let go as a lender among `views`: taken out in place of the last (where its value is to be taken out too), what
+/// reads what is lent told; where it was, -1 where it was not.
+fn View::lent_drop(self : View, views : Array[View]) -> Int {
+  let i = self.lent_index(views)
+  if i >= 0 {
+    let last = views.length() - 1
+    if i != last {
+      views[i] = views[last]
+    }
+    views.pop()
+    self.tree.sel_rev = self.tree.sel_rev + 1
+  }
+  i
+}
+
+///|
+/// Which of `views` (the lenders of a kind) lends to it: itself, else the nearest of what holds it that lends; -1
+/// where none does (none of its tree, or one let go on the way up).
+fn View::lent_find(self : View, views : Array[View]) -> Int {
+  let n_lenders = views.length()
+  guard n_lenders > 0 else { return -1 }
   let tree = self.tree
   let nodes = tree.nodes
   let nlen = nodes.length()
   if n_lenders == 1 {
-    let (lender, value) = lenders[0]
-    guard physical_equal(lender.tree, tree) else { return Option::None }
+    let lender = views[0]
+    guard physical_equal(lender.tree, tree) else { return -1 }
     let lat = lender.at
     let lgen = lender.gen
     if self.at == lat && self.gen == lgen {
-      return Some(value)
+      return 0
     }
-    guard self.live() is Some(first_n) else { return Option::None }
+    guard self.live() is Some(first_n) else { return -1 }
     let mut cur = first_n.parent()
     while cur >= 0 && cur < nlen {
       let n = nodes[cur]
       if !n.is_live() {
-        return Option::None
+        return -1
       }
       if cur == lat && n.gen() == lgen {
-        return Some(value)
+        return 0
       }
       cur = n.parent()
     }
-    return Option::None
+    return -1
   }
   for j in 0..<n_lenders {
-    let (lender, value) = lenders[j]
+    let lender = views[j]
     if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
-      return Some(value)
+      return j
     }
   }
-  guard self.live() is Some(first_n) else { return Option::None }
+  guard self.live() is Some(first_n) else { return -1 }
   let mut cur = first_n.parent()
   while cur >= 0 && cur < nlen {
     let n = nodes[cur]
     if !n.is_live() {
-      return Option::None
+      return -1
     }
     let gen = n.gen()
     for j in 0..<n_lenders {
-      let (lender, value) = lenders[j]
+      let lender = views[j]
       if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
-        return Some(value)
+        return j
       }
     }
     cur = n.parent()
   }
-  Option::None
+  -1
 }
 
 ///|

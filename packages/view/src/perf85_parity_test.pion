@@ -20,21 +20,21 @@ test "perf85: Lent O(1) teardown handles index 0, middle, last, and single-eleme
     })
     vs.push(made)
   }
-  v85_check(key.lenders.length() == 8, "8 lenders")
+  v85_check(key.views.length() == 8, "8 lenders")
   // Remove index 0 first.
   vs[0].let_go()
-  v85_check(key.lenders.length() == 7, "7 lenders after idx 0")
+  v85_check(key.views.length() == 7, "7 lenders after idx 0")
   v85_check(vs[0].lent(key) is None, "removed idx 0 lent is None")
   for i in 1..<8 {
     v85_check(vs[i].lent(key) == Some(i * 100), "remaining lender value")
   }
   // Remove middle element.
   vs[3].let_go()
-  v85_check(key.lenders.length() == 6, "6 lenders after mid")
+  v85_check(key.views.length() == 6, "6 lenders after mid")
   v85_check(vs[3].lent(key) is None, "removed mid lent is None")
   // Remove current last element.
   vs[7].let_go()
-  v85_check(key.lenders.length() == 5, "5 lenders after last")
+  v85_check(key.views.length() == 5, "5 lenders after last")
   v85_check(vs[7].lent(key) is None, "removed last lent is None")
   for i in [1, 2, 4, 5, 6] {
     v85_check(vs[i].lent(key) == Some(i * 100), "remaining lender after mid/last")
@@ -48,10 +48,10 @@ test "perf85: Lent O(1) teardown handles index 0, middle, last, and single-eleme
   for i in [2, 1, 5, 6] {
     vs[i].let_go()
   }
-  v85_check(key.lenders.length() == 1, "1 lender left")
+  v85_check(key.views.length() == 1, "1 lender left")
   v85_check(grand.lent(key) == Some(400), "single-lender fast-path ancestor walk")
   vs[4].let_go()
-  v85_check(key.lenders.length() == 0, "0 lenders left")
+  v85_check(key.views.length() == 0, "0 lenders left")
   v85_check(grand.lent(key) is None, "no lender after all disposed")
   t.dispose()
 }

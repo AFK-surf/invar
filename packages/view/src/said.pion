@@ -344,19 +344,12 @@ fn Tree::combobox_scope_bump_subtree(self : Tree, root : Int) -> Unit {
 /// Returns a disposer that removes `cb` and cancels `self`'s teardown hook (zero leaked `owns` entries).
 pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit {
   guard self.alive() else { return fn() { () } }
-  let lenders = combobox_scope_key.lenders
-  let n = lenders.length()
-  let mut found = -1
-  for i in 0..<n {
-    if lenders[i].0.same(self) {
-      found = i
-      break
-    }
-  }
+  let found = self.lent_index(combobox_scope_key.views)
   if found >= 0 {
-    lenders[found] = (self, cb)
+    combobox_scope_key.vals[found] = cb
   } else {
-    lenders.push((self, cb))
+    combobox_scope_key.views.push(self)
+    combobox_scope_key.vals.push(cb)
     self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders + 1
   }
   if self.tree.combobox_scope_reparented {
@@ -372,15 +365,18 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
     }
     removed.v = true
     (cancel_own.v)()
-    let ls = combobox_scope_key.lenders
-    let len = ls.length()
+    let views = combobox_scope_key.views
+    let vals = combobox_scope_key.vals
+    let len = views.length()
     for i in 0..<len {
-      if ls[i].0.same(self) && physical_equal(ls[i].1, cb) {
+      if views[i].same(self) && physical_equal(vals[i], cb) {
         let last = len - 1
         if i != last {
-          ls[i] = ls[last]
+          views[i] = views[last]
+          vals[i] = vals[last]
         }
-        ls.pop()
+        views.pop()
+        vals.pop()
         if self.tree.combobox_scope_lenders > 0 {
           self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders - 1
         }
