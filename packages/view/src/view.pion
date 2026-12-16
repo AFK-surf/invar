@@ -10297,6 +10297,12 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         let prev_origin_x = tree.measuring_origin_x
         let prev_origin_known = tree.measuring_origin_known
         let aux = tree.perf_aux()
+        let prev_exact = aux.exact_words
+        aux.exact_words = if wm == .Exactly && !look.words_look.wrap && !look.words_breaks() && look.extra_part.runs.is_empty() {
+          NodeId::{ at: at, gen: nd.gen() }
+        } else {
+          NodeId::{ at: -1, gen: 0 }
+        }
         let prev_measuring_at = aux.measuring_at
         let prev_measuring_ready = aux.measuring_ox_ready
         aux.measuring_at = at
@@ -10318,6 +10324,7 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
             scale,
           )
         }
+        aux.exact_words = prev_exact
         if t0 >= 0.0 {
           let t1 = tree.part_began()
           if t1 > t0 {

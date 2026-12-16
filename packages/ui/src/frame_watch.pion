@@ -1384,7 +1384,7 @@ fn frame_redraw_settled(c : Ctx, w : Double, h : Double, scale : Double, t : Dou
   looks_heads_only.v = false
   view_arrived()
   if !frame_unseen.v {
-    glyphs_ahead()
+    view_flush_glyphs_ahead()
   }
   view_blocks.clear()
   view_slide_lost.clear()

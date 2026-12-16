@@ -185,7 +185,7 @@ fn current_cut_source(tl : TextLayout) -> Bool {
 ///|
 /// One-line words (`s`, laid out as `tl` by `lay`) cut to fit `w`, ending in an ellipsis; with `dots` false, cut after
 /// the last whole cluster that fits, nothing added (WordsLook's `ellipsis`).
-fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> TextLayout, dots~ : Bool = true) -> TextLayout {
+fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> TextLayout, dots~ : Bool = true, force_tabular~ : Bool = false) -> TextLayout {
   if tl.w <= w + 0.5 {
     return tl
   }
@@ -216,7 +216,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
   while end > 0 && shaped.cu_at(end - 1) == 32 {
     end = end - 1
   }
-  let keep_tabular = has_digit(s)
+  let keep_tabular = force_tabular || has_digit(s)
   let cut_at = fn(end : Int) {
     if end == 0 {
       return if keep_tabular { lay(mark, true) } else { marker }

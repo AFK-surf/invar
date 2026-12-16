@@ -914,6 +914,13 @@ fn view_tree_measure(made : signals::Ref[Option[view::Tree]], words : String, lo
   let prev_known = measuring_origin_known.v
   let result = match made.v {
     Some(tree) => {
+      let id = tree.perf.exact_words
+      if id.at >= 0 && !look.wrap {
+        if words != "" && laid_ahead_enabled() && !paint_ahead_able() {
+          tree.perf.words_pending.set(id.at, id)
+        }
+        return view_exact_line(words, look, width, scale, tree.measuring_tabular(), tree.measuring_face(), tree.measuring_trim())
+      }
       let known = tree.measuring_origin_known()
       measuring_origin_x.v = view_measure_origin(tree, known)
       measuring_origin_known.v = known
@@ -1263,6 +1270,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   }
   match old_tree {
     Some(t) => {
+      t.perf.words_pending.clear()
       t.on_look_set(None)
       dispose_primary_tree(t)
       // the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
@@ -1458,6 +1466,23 @@ fn view_forget() -> Unit {
 }
 
 ///|
+/// A single line has the same metrics after folding hard breaks into spaces.
+/// Preserve the shape dependency even when the line metrics memo hits.
+fn view_exact_line(words : String, look : view::WordsLook, width : Double, scale : Double, tabular : Option[Bool], face : Int, trim : Bool) -> (Double, Double) {
+  words_shaped_in.get()
+  let style = view_words_style_for(tabular, look, face=face)
+  let size = view_sp(scale, look.size)
+  if words_trimmed_lines(trim, look, 1, size, style) is Some((h, base)) {
+    view_trimmed_first_told(base, h)
+    return (width, h)
+  }
+  let cjk = (scan_shape_flags(words) & shape_flag_cjk) != 0
+  let m = words_line_set(size, look.weight, style, view_line(scale, look), cjk)
+  view_words_first_told_at(m.ascent, m.line_h)
+  (width, m.line_h + m.extra)
+}
+
+///|
 /// Words of a node made once measured as they are drawn (text.pion), in `width` (< 0: as wide as they are): at the
 /// size of words `scale` its node's are at (View::words_scale's: the system's, as an old view's are, Ctx::sp, but where
 /// it says its words are as said), the look's size and line said at 1.
@@ -1578,18 +1603,10 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     view_words_style(tabular=tabular, look=look, face=face),
     view_spacing(scale, look),
   )
-  let max_w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
-  let tl = layout_words(text, size, look.weight, max_w, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
-  let tl = if !look.wrap && width >= 0.0 && tl.w > width + 0.5 {
-    ellipsized(
-      text,
-      tl,
-      width,
-      fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) },
-      dots=look.ellipsis(),
-    )
+  let tl = if width < 0.0 {
+    layout_words(text, size, look.weight, 1.0e9, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
   } else {
-    tl
+    view_line_layout(text, look, size, line, style, spacing, width, false)
   }
   // Explicitly re-enqueue laid phases even when layout_text hit its memo at the same origin_x, so callers can retry
   // after host backpressure/eviction (`AHEAD_MOST`) that does not bump `glyph_moves`.
@@ -1609,12 +1626,100 @@ fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Doubl
   let style = view_words_style_for(tabular, look, face=face)
   let spacing = view_spacing(scale, look)
   let words = view_words_set(shown, look, breaks)
-  let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
-  if !look.wrap && tl.w > tw + 0.5 {
-    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=rtl) }, dots=look.ellipsis())
+  view_line_layout(words, look, size, line, style, spacing, tw, rtl)
+}
+
+///|
+/// Common to paint, the visible paint scan, and explicit prewarming. A
+/// successful probe is only the source of ellipsized: the output is still
+/// shaped afresh with the original digit choice, including a bare marker.
+fn view_line_layout(words : String, look : view::WordsLook, size : Double, line : Double, style : Int, spacing : Double, tw : Double, rtl : Bool) -> TextLayout {
+  if look.wrap {
+    return layout_words(words, size, look.weight, tw, true, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
+  }
+  let lay = fn(s : String, keep : Bool) {
+    layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep, rtl=rtl)
+  }
+  if !rtl && single_cold(words, size, look.weight, style, spacing, tw) {
+    let (end, digit) = cold_probe_end(words, size, spacing, tw)
+    if end > 0 {
+      let prefix = words.slice(0, end)
+      let prev = text_cache.defer_glyphs
+      text_cache.defer_glyphs = true
+      let probe = lay(prefix, digit)
+      text_cache.defer_glyphs = prev
+      if cold_probe_overflows(probe, tw) {
+        return ellipsized(prefix, probe, tw, lay, dots=look.ellipsis(), force_tabular=digit)
+      }
+    }
+  }
+  let tl = lay(words, false)
+  if tl.w > tw + 0.5 {
+    ellipsized(words, tl, tw, lay, dots=look.ellipsis())
   } else {
     tl
   }
+}
+
+///|
+/// Drain only the exact-width leaves measured since the last placement.
+/// drawn_one checks the generation and walks the ancestor path, not siblings.
+fn view_exact_ahead(tree : view::Tree) -> Unit {
+  let pending = tree.perf.words_pending
+  if pending.is_empty() { return }
+  let ids = pending.values()
+  pending.clear()
+  if !laid_ahead_enabled() || paint_ahead_able() { return }
+  let (w, h) = view_window.v
+  let prev = text_cache.defer_glyphs
+  let prev_x = measuring_origin_x.v
+  let prev_known = measuring_origin_known.v
+  measuring_origin_known.v = false
+  for id in ids {
+    guard tree.drawn_one(id) is Some((c, x, y, a, s, ux, _, _)) else { continue }
+    if !(a > 0.0 && s > 0.0 && x < w && y < h && x + c.w * s > 0.0 && y + c.h * s > 0.0) ||
+    c.words_look.wrap || c.words_breaks || !c.runs.is_empty() { continue }
+    let (tx, ty, tw, th, _) = words_box_of(tree, id, c.w, c.h)
+    let (x0, y0, x1, y1) = tree.draw_clip_bounds(id)
+    if !(tw > 0.0 && th > 0.0 && dmax(x + tx * s, dmax(x0, 0.0)) < dmin(x + (tx + tw) * s, dmin(x1, w)) &&
+      dmax(y + ty * s, dmax(y0, 0.0)) < dmin(y + (ty + th) * s, dmin(y1, h))) { continue }
+    let shown = c.words_drawn.unwrap_or(c.words)
+    if shown == "" { continue }
+    text_cache.defer_glyphs = true
+    let scale = tree.words_scale_of(id)
+    let k = c.words_look
+    let tl = view_words_drawn_layout(shown, k, scale, tw, false, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+    text_cache.defer_glyphs = prev
+    let dx = words_line_dx(words_align_in(c.words_center, c.words_rtl, tw), tl.w)
+    measuring_origin_x.v = ux - glyphs_carried[0] + tx + dx
+    if tl.xs_raw.is_empty() && s <= 1.0 && words_zoom.v == 1.0 {
+      laid_ahead_single(tl.shaped, max_w=tw)
+      ()
+    } else {
+      let bucket = if s <= 1.0 { 1.0 } else { glyph_zoom_bucket(s) }
+      let z = words_zoom.v
+      words_zoom.v = z * bucket
+      let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
+      words_zoom.v = z
+      let mut xc = 0.0
+      for i in 0..<tl.shaped.count() {
+        if glyphs_laid.length() >= glyphs_ahead_most { break }
+        let pen = tl.pen_x_at(i, if tl.xs_raw.is_empty() { xc } else { tl.xs_raw[i] })
+        xc = xc + tl.shaped.adv[i]
+        let key = keys.unwrap_or(tl.shaped.keys)[i]
+        if key >= 0 { laid_ahead_enqueue(key, pen, measuring_origin_x.v, g().scale * bucket, if keys is Some(_) { z * bucket } else { 1.0 }) }
+      }
+      laid_ahead_finish()
+    }
+  }
+  measuring_origin_known.v = prev_known
+  measuring_origin_x.v = prev_x
+}
+
+///|
+fn view_flush_glyphs_ahead() -> Unit {
+  if paint_phase.v != 1 && view_app.v is Some(tree) { view_exact_ahead(tree) }
+  glyphs_ahead()
 }
 
 ///|
@@ -2318,7 +2423,7 @@ fn view_told_as_built(c : Ctx) -> Unit {
       let was = view_island_said()
       view_brought(tree)
       // (what it shaped laying itself out again handed to the host to draw ahead, as view_frame's: on_frame)
-      glyphs_ahead()
+      view_flush_glyphs_ahead()
       // (what a still pointer is over, the tree laid out again as told: view_arrived's)
       view_pointed_again()
       if view_island_said() != was {
@@ -9139,32 +9244,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       let tl = if one {
         empty_text_layout
       } else {
-        let tl = layout_words(
-          words,
-          size,
-          k.weight,
-          if k.wrap { tw } else { 1.0e9 },
-          k.wrap,
-          balance=k.balance,
-          line=line,
-          style=style,
-          spacing=spacing,
-          max_lines=k.max_lines,
-          rtl=c.words_rtl,
-        )
-        if !k.wrap && tl.w > tw + 0.5 {
-          ellipsized(
-            words,
-            tl,
-            tw,
-            fn(ws, keep_tabular) {
-              layout_text(ws, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=c.words_rtl)
-            },
-            dots=k.ellipsis(),
-          )
-        } else {
-          tl
-        }
+        view_line_layout(words, k, size, line, style, spacing, tw, c.words_rtl)
       }
       // (its one line's, as words_measured measures it, or its layout's)
       let set_at = if one {
@@ -9230,6 +9310,10 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
 /// (shaped_one_line_ahead), or by the layout kept of them where the origin is not known, as layout_text's hit would.
 /// empty_shaped where they are not.
 fn view_words_one_line_shaped(words : String, k : view::WordsLook, size : Double, style : Int, spacing : Double, tw : Double) -> Shaped {
+  // Let the shared cut path decide whether a cold source needs shaping.
+  if !k.wrap && single_cold(words, size, k.weight, style, spacing, tw) && cold_probe_end(words, size, spacing, tw).0 > 0 {
+    return empty_shaped
+  }
   let s = shape(words, size, k.weight, style=style, spacing=spacing)
   if s.has_inl() || !(s.one_line_w() >= 0.0) {
     return empty_shaped
@@ -12039,7 +12123,7 @@ fn view_event_said(
       }
     }
     if !more && !deferred {
-      glyphs_ahead()
+      view_flush_glyphs_ahead()
     }
   }
   // (what after_frame_app was told: as the outermost event ends outside any frame, app.pion app_afters_run)

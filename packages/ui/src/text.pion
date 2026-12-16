@@ -970,6 +970,10 @@ struct Lay0Table {
 
 ///|
 struct TextCache {
+  // Synchronous source/probe layouts. Only their final cut is drawn ahead.
+  mut defer_glyphs : Bool
+  // Only partial, no-layout measurements need a cursor. Cleared with shapes.
+  partial_ahead : collections::OrderedMap[String, (Shaped, Int, Bool, Bool, Int, Double)]
   fonts : Array[FontShapes]
   mut last_font : Option[FontShapes]
   mut shaped : Int
@@ -2050,6 +2054,7 @@ fn shapes_thin() -> Unit {
   if text_cache.thinned == text_cache.frame {
     return
   }
+  text_cache.partial_ahead.clear()
   text_cache.thinned = text_cache.frame
   let now = text_cache.frame
   let mut oldest = now
@@ -2096,6 +2101,7 @@ fn shapes_thin() -> Unit {
 
 ///|
 fn clear_shapes() -> Unit {
+  text_cache.partial_ahead.clear()
   text_cache.rich_thinned = -1
   // (and what was shaped ahead off this thread: in the faces and glyphs of before, and what is asked in them yet)
   prewarm_face_gen.v = prewarm_face_gen.v + 1
@@ -2140,6 +2146,7 @@ fn clear_shapes() -> Unit {
 /// Surgically evict shape, metric, and mark caches referencing preview/try `face` without incrementing
 /// `words_shaped_in` or evicting unrelated global window text caches.
 fn forget_words_for_face(face : Int) -> Unit {
+  text_cache.partial_ahead.clear()
   for f in text_cache.fonts {
     // (how lines of its words were set: its faces' metrics may be other now)
     f.line_memo.known = false
@@ -3376,6 +3383,82 @@ fn shape_style(text : String, style : Int, spacing : Double, keep_tabular : Bool
 }
 
 ///|
+/// Look in exactly the bucket shape() would use, including a companion face.
+fn single_cold(words : String, size : Double, weight : Int, style : Int, spacing : Double, tw : Double) -> Bool {
+  if words.length() <= 48 || !(tw >= 0.0 && tw < 1.0e8 && spacing >= 0.0 && size > 0.0) {
+    return false
+  }
+  words_shaped_in.get()
+  let st = shape_style(words, style, spacing, false)
+  let (slot, pct, off) = match effective_cjk(st, Option::None) {
+    Some((id, scale, delta)) => (id, (scale * 100.0).round().to_int(), delta)
+    None => (0, 100, 0)
+  }
+  !font_shapes(size, weight, st, spacing, slot, pct, off, false).contains(words)
+}
+
+///|
+/// Estimate a probe end, never a drawn end. Require standalone scalars on
+/// both sides, including the entire suffix (width_runs can look arbitrarily
+/// far ahead). The allowed non-ASCII subset matches scan_shape_info's simple
+/// CJK ranges, excluding combining kana and tone marks.
+fn cold_probe_end(words : String, size : Double, spacing : Double, tw : Double) -> (Int, Bool) {
+  let n = words.length()
+  let mut p = 0
+  let mut cut = 0
+  let mut digit = false
+  let mut cjk = false
+  let mut width = 0.0
+  while p < n {
+    let b = words.code_unit_at(p)
+    let c = if b < 128 {
+      p = p + 1
+      b
+    } else {
+      let (ch, next) = utf16::cursor_step(words, p)
+      p = next
+      ch.to_int()
+    }
+    if c >= 32 && c <= 126 {
+      digit = digit || (c >= 48 && c <= 57)
+    } else if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3000 && c <= 0x3029) ||
+    (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FF) ||
+    (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xFF01 && c <= 0xFF60) {
+      if !cjk && cut > 0 { return (0, false) }
+      cjk = true
+    } else {
+      return (0, false)
+    }
+    if cut == 0 {
+      let em = if c >= 0x4E00 && c <= 0x9FFF { 0.8 } else if c >= 128 { 0.15 } else {
+        match c {
+          32 | 33 | 34 | 39 | 44 | 46 | 58 | 59 | 73 | 102 | 105 | 106 | 108 | 114 | 116 | 124 => 0.15
+          _ => 0.35
+        }
+      }
+      width = width + em * size + spacing
+      if p >= n - 16 { return (0, false) }
+      if width >= tw + 4.0 * size && c != 0x3002 { cut = p }
+    }
+  }
+  (cut, digit)
+}
+
+///|
+/// Require overflow even without reserving the marker, before the last
+/// cluster. Thus the original right neighbour survives even on a memo hit.
+fn cold_probe_overflows(tl : TextLayout, tw : Double) -> Bool {
+  let s = tl.shaped
+  if !(tl.w > tw + 0.5) || !tl.xs_raw.is_empty() || s.count() < 2 { return false }
+  let mut x = 0.0
+  for i in 0..<(s.count() - 1) {
+    x = x + s.adv[i]
+    if x > tw { return true }
+  }
+  false
+}
+
+///|
 fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false) -> Shaped {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
@@ -3947,7 +4030,7 @@ fn shape_made(
   view::meter_add(view::WorkCount::ShapeChars, u16_len)
   view::meter_add(view::WorkCount::ShapeClusters, n)
   // its glyphs not drawn yet: drawn ahead unless this frame draws them (glyphs_ahead)
-  if hostapi::glyphs_ahead_able() {
+  if !text_cache.defer_glyphs && hostapi::glyphs_ahead_able() {
     for i in 0..<n {
       let k = keys[i]
       if k >= 0 && text_cache.fresh.length() < glyphs_ahead_most && !glyph_drawn_any_sub(k) {
@@ -4263,7 +4346,7 @@ fn ahead_origin_same(a : Double, b : Double, sc : Double) -> Bool {
 
 ///|
 fn laid_ahead_enabled() -> Bool {
-  hostapi::glyphs_ahead_able() && !(paint_phase.v == 1 && paint_ahead_able())
+  !text_cache.defer_glyphs && hostapi::glyphs_ahead_able() && !(paint_phase.v == 1 && paint_ahead_able())
 }
 
 ///|
@@ -4368,7 +4451,7 @@ fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
 ///|
 /// laid_ahead_layout's for a layout of `s` on one line from its start, left to right (x_one_line), with none made:
 /// each cluster's pen the advances before it added up as it goes, its spacing's half and its own shift on.
-fn laid_ahead_single(s : Shaped) -> Bool {
+fn laid_ahead_single(s : Shaped, max_w~ : Double = 1.0e9, resume~ : Bool = false) -> Bool {
   if !laid_ahead_enabled() {
     return false
   }
@@ -4379,12 +4462,27 @@ fn laid_ahead_single(s : Shaped) -> Bool {
   let pad = s.extra.pad
   let mut complete = true
   let mut x_cur = 0.0
-  for c in 0..<s.adv.length() {
+  let mut start = 0
+  let known = measuring_origin_known.v && paint_phase.v != 1
+  let partial = text_cache.partial_ahead
+  if resume && !partial.is_empty() && partial.get(s.text) is Some((same, moves, zoom, here, next, x)) &&
+  physical_equal(s, same) && moves == glyph_moves.v && zoom == (z != 1.0) && (!known || here) {
+    start = next
+    x_cur = x
+  }
+  for c in start..<s.adv.length() {
     if glyphs_laid.length() >= glyphs_ahead_most {
       complete = false
       break
     }
     let xc = x_cur
+    if max_w >= 0.0 && max_w < 1.0e8 && xc > max_w + 0.5 {
+      if resume && c > start {
+        partial.set(s.text, (s, glyph_moves.v, z != 1.0, known, c, xc))
+      }
+      complete = false
+      break
+    }
     x_cur = x_cur + s.adv[c]
     let k = keys[c]
     if k >= 0 {
@@ -5838,7 +5936,7 @@ fn ahead_origin_exact_int() -> Bool {
 /// what was drawn ahead kept on `s` (Shaped::set_ahead). `false`, nothing drawn, where they are not to be drawn so: more
 /// glyph moves than its bits keep, or an origin a kept layout alone keeps exactly (where its glyphs fall from it not as
 /// from any other origin, ahead_origin_exact_int), unzoomed: to be laid out (words_measured, Ctx::view_made).
-fn shaped_one_line_ahead(s : Shaped, zoomed : Bool) -> Bool {
+fn shaped_one_line_ahead(s : Shaped, zoomed : Bool, max_w~ : Double = 1.0e9) -> Bool {
   let moves = glyph_moves.v
   if moves < 0 || moves > shaped_ahead_moves_most || !(zoomed || ahead_origin_exact_int()) {
     return false
@@ -5846,11 +5944,11 @@ fn shaped_one_line_ahead(s : Shaped, zoomed : Bool) -> Bool {
   let here = measuring_origin_known.v && paint_phase.v != 1
   if !s.ahead_same_phase(zoomed) {
     // (none drawn ahead yet at the phases they fall at now: drawn, and kept so where all of them were)
-    if laid_ahead_single(s) {
+    if laid_ahead_single(s, max_w=max_w, resume=true) {
       s.set_ahead(here, zoomed)
     }
   } else if here && (s.len_flags & shaped_ahead_known) == 0L {
-    if laid_ahead_single(s) {
+    if laid_ahead_single(s, max_w=max_w, resume=true) {
       s.set_ahead(true, zoomed)
     }
   }
@@ -5874,7 +5972,11 @@ val struct WordsMeasured {
 /// they stand on one line from its start, left to right (x_one_line), with no layout made or kept (none in TextCache's
 /// lay0 columns: a list's rows measured and never drawn make none); else read off the one layout_words lays out.
 fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, spacing~ : Double, style~ : Int, max_lines~ : Int = 0) -> WordsMeasured {
+  // Do not let the phase-less fallback queue the hidden suffix either.
+  let prev = text_cache.defer_glyphs
+  text_cache.defer_glyphs = prev || (!wrap && w >= 0.0 && w < 1.0e8)
   let s = shape(text, size, weight, style=style, spacing=spacing)
+  text_cache.defer_glyphs = prev
   // (none of its advances below 0: a layout kept in one width serves a narrower one only where its words would fit it,
   // layout_text's, as they do here)
   if s.lay0_id() < 0 && s.one_line_w() >= 0.0 {
@@ -5886,7 +5988,7 @@ fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap :
     let mut fast = one_w >= 0.0
     // (none drawn ahead on this host now: nothing to keep of it)
     if fast && laid_ahead_enabled() {
-      fast = shaped_one_line_ahead(s, words_zoom.v != 1.0)
+      fast = shaped_one_line_ahead(s, words_zoom.v != 1.0, max_w=if wrap { 1.0e9 } else { w })
     }
     if fast {
       let set_at = words_line_set(size, weight, style, line, s.has_cjk())

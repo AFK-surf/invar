@@ -3068,6 +3068,8 @@ let view_words_one_line : collections::Cell[Bool] = collections::cell(true)
 
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
 let text_cache : TextCache = TextCache::{
+  defer_glyphs: false,
+  partial_ahead: collections::ordered_map_new(),
   fonts: [],
   last_font: Option::None,
   shaped: 0,

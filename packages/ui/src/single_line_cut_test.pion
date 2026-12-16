@@ -1,0 +1,180 @@
+import "view"
+import "flex"
+import "hostapi"
+
+fn cut_repeat(s : String, n : Int) -> String {
+  let b = StringBuilder()
+  for _ in 0..<n { b.write_string(s) }
+  b.to_string()
+}
+
+fn cut_reference(words : String, k : view::WordsLook, tw : Double) -> TextLayout {
+  let style = view_words_style_for(Some(true), k)
+  let lay = fn(s : String, keep : Bool) {
+    layout_text(s, view_sp(1.0, k.size), k.weight, 1.0e9, false, line=view_line(1.0, k), style=style, spacing=view_spacing(1.0, k), keep_tabular=keep)
+  }
+  ellipsized(words, lay(words, false), tw, lay, dots=k.ellipsis())
+}
+
+fn cut_same(a : TextLayout, b : TextLayout) -> Unit {
+  let tag = a.text() + " vs " + b.text()
+  mwf_check(a.text() == b.text() && a.shaped.keys == b.shaped.keys && a.shaped.count() == b.shaped.count(), tag)
+  mwf_check(mwf_same(a.w,b.w) && mwf_same(a.h,b.h) && mwf_same(a.ascent,b.ascent) && mwf_same(a.line_h,b.line_h), tag)
+  for i in 0..<a.shaped.count() {
+    mwf_check(mwf_same(a.shaped.adv[i],b.shaped.adv[i]) && mwf_same(a.pen_x(i),b.pen_x(i)), tag)
+  }
+}
+
+test "cold single line matches full shaping and keeps the original digit bucket" {
+  let t = Tester::new(fn(_c) { () }, w=360.0, h=120.0)
+  let latin = cut_repeat("plain ", 40)
+  let han = cut_repeat("中", 250)
+  let k = view::WordsLook::{ ..view::words_plain, size: 16.0, line: 21.0, wrap: false }
+  for words in [han, latin, cut_repeat("中A中B", 100), cut_repeat("i", 300), latin + "7", han + "7", latin + "汉", "", "abc", "中A" + cut_repeat("·",200) + "中", han + "·", han + "“", han + "\n", "👩‍💻" + han, "e\u{0301}" + latin, han + "אב", han + "ع", han + "\u{200D}", han + "\u{FE0F}"] {
+    for tw in [0.0, 260.0, 9000.0] {
+      clear_shapes()
+      let actual = view_words_drawn_layout(words, k, 1.0, tw, true, Some(true))
+      let again = view_words_drawn_layout(words, k, 1.0, tw, true, Some(true))
+      cut_same(actual, again)
+      clear_shapes()
+      let expected = cut_reference(words,k,tw)
+      cut_same(actual,expected)
+      cut_same(view_words_drawn_layout(words,k,1.0,tw,true,Some(true)), expected)
+    }
+  }
+  for suffix in ["·","“","\n","👩‍💻","\u{0301}","אב","\u{200D}","\u{FE0F}"] {
+    mwf_check(cold_probe_end(han + suffix, 16.0, 0.0, 260.0).0 == 0, suffix)
+  }
+  mwf_check(cold_probe_end(latin + "汉",16.0,0.0,260.0).0 == 0,"CJK only beyond cut")
+  t.dispose()
+}
+
+test "cold single line exact width measures without shaping and prewarms only visible final phases" {
+  let words = cut_repeat("中",249) + "7"
+  let far = cut_repeat("远",250)
+  let look = view::WordsLook::{ ..view::words_plain, size: 16.0, line: 22.0, wrap: false }
+  for platform in [0, 2, 3] {
+    let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0, scale=2.0, platform=platform)
+    t.check_looks(false)
+    let asked : Array[Int] = []
+    fake_ahead.v = Some(asked)
+    set_view_app(fn(root) {
+      root.as_col().clip()
+      root.box(fn(p) { p.width(260.0).shrink(0.0).words(words,look=look).words_trim(true).words_middle(true).words_tabular(true); () })
+      root.box(fn(p) { p.height(130.0).shrink(0.0); () })
+      root.box(fn(p) { p.width(260.0).shrink(0.0).words(far,look=look); () })
+      ()
+    })
+    guard view_tree() is Some(tree) else { panic("missing tree") }
+    clear_shapes()
+    t.fake.shape_log.clear()
+    view_window.v = (320.0,100.0)
+    tree.frame(320.0,100.0)
+    mwf_check(t.fake.shape_log.is_empty() && text_cache.shaped == 0, "exact measurement shaped words")
+    let windows = platform == 3
+    mwf_check(tree.perf.words_pending.length() == (if windows { 0 } else { 2 }), "pending exact leaves")
+    let scans = paint_ahead_scans.v
+    view_flush_glyphs_ahead()
+    mwf_check(tree.perf.words_pending.is_empty() && paint_ahead_scans.v == scans, "list drained without tree scan")
+    mwf_check(asked.is_empty() == windows, "platform prewarm")
+    let before = t.fake.shape_log.length()
+    mwf_check(view_words_one_line.v, "default paint path")
+    t.draw()
+    mwf_check(!asked.is_empty(), "no visible glyphs")
+    if windows {
+      mwf_check(paint_ahead_scans.v > scans, "missing Windows scan")
+    } else {
+      mwf_check(before == t.fake.shape_log.length(), "paint reshaped a prewarmed title")
+    }
+    let mut prefix = 0
+    for e in t.fake.shape_log {
+      mwf_check(!e.0.contains("远") && e.0 != words, "shaped invisible source")
+      if e.0.starts_with("中") && !e.0.contains("…") {
+        prefix = prefix + 1
+        mwf_check((e.1 & hostapi::style_tabular) != 0, "lost suffix digit")
+      }
+    }
+    mwf_check(prefix == 1, "expected one cold prefix")
+    fake_ahead.v = None
+    t.dispose()
+  }
+}
+
+test "cold single line finite prewarm does not mark the hidden suffix complete" {
+  let t = Tester::new(fn(_c) { () }, w=360.0, h=120.0)
+  fake_ahead.v = Some([])
+  let s = shape(cut_repeat("x",300),16.0,400)
+  glyphs_laid.clear()
+  mwf_check(!laid_ahead_single(s,max_w=40.0), "expected partial prewarm")
+  let count = glyphs_laid.length()
+  mwf_check(count > 0 && count < 12 && !s.ahead_made(), "offscreen glyphs")
+  glyphs_laid.clear()
+  mwf_check(shaped_one_line_ahead(s,false,max_w=100.0) && glyphs_laid.length() > count && !s.ahead_made(),"wider prewarm")
+  let sent = glyphs_laid.length()
+  glyphs_laid.clear()
+  mwf_check(shaped_one_line_ahead(s,false,max_w=100.0) && glyphs_laid.is_empty(), "repeated partial")
+  mwf_check(shaped_one_line_ahead(s,false) && s.ahead_made() && sent + glyphs_laid.length() + glyphs_ahead_laid_keys.length() > sent, "full prewarm")
+  fake_ahead.v = None
+  t.dispose()
+}
+
+fn cut_metrics(words : String, k : view::WordsLook, scale : Double, trim : Bool, exact : Bool, middle : Bool) -> (Double, Double, Double) {
+  let n = flex::Node::new()
+  n.set_measure(fn(width, mode, _, _) {
+    mwf_check(mode == .Exactly, "expected exact width")
+    let m = if exact {
+      view_exact_line(words,k,width,scale,None,0,trim)
+    } else {
+      view_words_measure(words,k,width,scale,trim=trim)
+    }
+    if middle { flex::first_line_moved((80.0 - m.1) / 2.0) }
+    m
+  })
+  let row = flex::Node::new()
+  row.set_style_direction(.Row)
+  row.set_style_align_items(.Baseline)
+  n.set_style_width_pt(260.0)
+  row.add(n)
+  flex::compute(row,width=260.0,round=false)
+  (n.height,n.first_baseline(),n.first_line_mid())
+}
+
+test "cold single line exact metrics match shaped height baseline and middle" {
+  let t = Tester::new(fn(_c) { () }, w=360.0,h=120.0)
+  let web = web_lines.v
+  for on in [true,false] {
+    web_lines.v = on
+    for words in ["","abc","中A7","a\nb","👩‍💻",cut_repeat("标题",150)] {
+      for trim in [false,true] {
+        for scale in [1.0,1.25] {
+          let k = view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 600, line: 22.0, wrap: false, tabular: Some(true) }
+          for middle in [true,false] {
+            clear_shapes()
+            t.fake.shape_log.clear()
+            let a = cut_metrics(words,k,scale,trim,true,middle)
+            mwf_check(t.fake.shape_log.is_empty() && text_cache.shaped == 0, "exact metrics shaped")
+            let b = cut_metrics(words,k,scale,trim,false,middle)
+            mwf_check(!a.1.is_nan() && mwf_same(a.0,b.0) && mwf_same(a.1,b.1) && mwf_same(a.2,b.2), "metrics \{a.0},\{a.1},\{a.2} vs \{b.0},\{b.1},\{b.2} " + words)
+          }
+        }
+      }
+    }
+  }
+  web_lines.v = web
+  t.dispose()
+}
+
+test "cold single line fitting a wide box needs no layout, a narrow box defers shaping" {
+  let t = Tester::new(fn(_c) { () }, w=800.0, h=120.0)
+  let words = cut_repeat("中", 20)
+  let k = view::WordsLook::{ ..view::words_plain, size: 20.0, wrap: false }
+  let style = view_words_style_for(None, k)
+  clear_shapes()
+  let wide = view_words_one_line_shaped(words, k, k.size, style, 0.0, 800.0)
+  mwf_check(!physical_equal(wide, empty_shaped) && wide.lay0_id() < 0, "fitting title lost the layout-free path")
+  clear_shapes()
+  t.fake.shape_log.clear()
+  let narrow = view_words_one_line_shaped(words, k, k.size, style, 0.0, 120.0)
+  mwf_check(physical_equal(narrow, empty_shaped) && text_cache.shaped == 0 && t.fake.shape_log.is_empty(), "narrow title shaped before probing")
+  t.dispose()
+}
