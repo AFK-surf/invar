@@ -168,6 +168,21 @@ fn said_in(said : String, tl : TextLayout, shorter : Array[String], w : Double, 
 }
 
 ///|
+/// Only the latest cut of the current unwrapped layout. Its shape fixes the font, spacing,
+/// direction and text (including the digit test), and lay0 fixes line height and trim.
+struct KeptCut {
+  width : Double
+  dots : Bool
+  layout : TextLayout
+}
+
+///|
+fn current_cut_source(tl : TextLayout) -> Bool {
+  let id = tl.shaped.lay0_id()
+  id >= 0 && physical_equal(text_cache.lay0s.tl[id], tl)
+}
+
+///|
 /// One-line words (`s`, laid out as `tl` by `lay`) cut to fit `w`, ending in an ellipsis; with `dots` false, cut after
 /// the last whole cluster that fits, nothing added (WordsLook's `ellipsis`).
 fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> TextLayout, dots~ : Bool = true) -> TextLayout {
@@ -175,9 +190,18 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
     return tl
   }
   let shaped = tl.shaped
+  // At a known measuring origin, let layout_text refresh glyph phases for both the
+  // mark and the cut. During paint the caller handles its own glyphs.
+  let reuse = (!measuring_origin_known.v || paint_phase.v == 1) &&
+  current_cut_source(tl) && !shaped.has_inl() && s == shaped.text
+  if reuse && shaped.extra.cut is Some(k) && k.width == w && k.dots == dots &&
+  k.layout.shaped.lay0_id() >= 0 {
+    k.layout.shaped.set_used(text_cache.frame)
+    return k.layout
+  }
   let mark = if dots { "…" } else { "" }
-  let dots = lay(mark, false)
-  let room = w - dots.w
+  let marker = lay(mark, false)
+  let room = w - marker.w
   let mut end = 0
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let summed = tl.xs_raw.is_empty()
@@ -195,7 +219,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
   let keep_tabular = has_digit(s)
   let cut_at = fn(end : Int) {
     if end == 0 {
-      return if keep_tabular { lay(mark, true) } else { dots }
+      return if keep_tabular { lay(mark, true) } else { marker }
     }
     let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len() }
     lay(utf16::exact_view(s, end=cut) + mark, keep_tabular)
@@ -209,6 +233,16 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
       end = end - 1
     }
     out = cut_at(end)
+  }
+  // A miss can thin the shape cache. Recheck ownership, and only retain strictly
+  // shorter strings so even a mark cut to itself cannot form a reference cycle.
+  if reuse && current_cut_source(tl) && out.shaped.len() < shaped.len() {
+    let cut = Some(KeptCut::{ width: w, dots: dots, layout: out })
+    if physical_equal(shaped.extra, no_shaped_extra) {
+      shaped.extra = ShapedExtra::{ ..no_shaped_extra, cut: cut }
+    } else {
+      shaped.extra.cut = cut
+    }
   }
   out
 }

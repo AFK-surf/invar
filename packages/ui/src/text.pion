@@ -78,6 +78,8 @@ fn KeptTextLay::set_ahead(self : KeptTextLay, ox : Double, zoomed : Bool, moves 
 /// its glyphs are placed or spaced otherwise than by their advances (see Shaped). Most shapes share
 /// no_shaped_extra, never written. A shape gets its own before keeping breaks or a second layout.
 struct ShapedExtra {
+  // A single truncation of the current lay0, discarded whenever that layout changes.
+  mut cut : Option[KeptCut]
   // Only the most recent Web raster font, released with this shape's layouts.
   mut zoom_run : Option[WebZoomRun]
   starts_raw : Array[Int]
@@ -395,6 +397,7 @@ fn Shaped::lay_at(self : Shaped, i : Int) -> KeptTextLay {
 ///|
 /// `k` put in its slot (one taken for it where it has none), the layout it keeps first.
 fn Shaped::lay0_put(self : Shaped, k : KeptTextLay) -> Unit {
+  if self.extra.cut is Some(_) { self.extra.cut = None }
   let c = text_cache.lay0s
   let e = Lay0::{ max_w: k.max_w, line: k.line, w: k.lay.w, ahead_ox: k.ahead_ox, flags: k.flags }
   let mut id = self.lay0_id()
@@ -492,6 +495,7 @@ let no_shaped_inl : ShapedInl = ShapedInl::{ draw: [], drawings: [], strokes: []
 let empty_kept_lays : Array[KeptTextLay] = []
 // invar-process-global: immutable shared empty sentinel
 let no_shaped_extra : ShapedExtra = ShapedExtra::{
+  cut: None,
   zoom_run: None,
   starts_raw: empty_shape_ints,
   lens_raw: empty_shape_ints,
@@ -549,6 +553,7 @@ fn sparse_put(a : Array[Double], c : Int, v : Double) -> Unit {
 ///|
 /// Release the backing slots too. Each cached layout refers to this shape.
 fn Shaped::clear_lays(self : Shaped) -> Unit {
+  if self.extra.cut is Some(_) { self.extra.cut = None }
   if self.extra.zoom_run is Some(_) { self.extra.zoom_run = None }
   let id = self.lay0_id()
   if id >= 0 {
@@ -3332,6 +3337,7 @@ fn shaped_make(
     no_shaped_extra
   } else {
     ShapedExtra::{
+      cut: None,
       zoom_run: None,
       starts_raw: if unit { empty_shape_ints } else { starts },
       lens_raw: if unit { empty_shape_ints } else { lens },
