@@ -177,6 +177,9 @@ static atomic_int atlas_held[2] = {1, 1};
 // half floats), the copies they work in (level j is 1/2^j of the largest capture yet, the glass and the blur's margin
 // round it, not of the target: a composer's strip, not the window; tmp for a Gaussian's first half), the GPU's time of
 // the last frame done
+#ifdef MB_REMOTE_UPLOAD
+static id<MTLRenderPipelineState> csub_mask;
+#endif
 static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, csub_bgra, csub_rgba, csub_deep, adpipe, adpeakpipe, veilpipe;
 static id<MTLTexture> lv[4], ltmp;
 static int lv_w, lv_h;
@@ -885,8 +888,15 @@ MB_CORNER_SL
 "  mb_cr5(uv.y * msz.y - 0.5, 1.0 / msz.y, max(s.y, 1.0), uy, wy);\n"
 "  float4 c = float4(0.0);\n"
 "  float lv = float(L);\n"
+// Keep the 25 samples looped to reduce transient driver allocations on Apple GPUs.
+#ifdef MB_REMOTE_UPLOAD
+"#pragma clang loop unroll(disable)\n"
+#endif
 "  for (int j = 0; j < 5; j++) {\n"
 "    float4 row = float4(0.0);\n"
+#ifdef MB_REMOTE_UPLOAD
+"#pragma clang loop unroll(disable)\n"
+#endif
 "    for (int i = 0; i < 5; i++)\n"
 "      row += img.sample(si, float2(ux[i], uy[j]), level(lv)) * wx[i];\n"
 "    c += row * wy[j];\n"
@@ -2676,7 +2686,7 @@ static id<MTLBuffer> mb_new_buf(size_t len, MTLResourceOptions opts) {
   return [dev newBufferWithLength:len options:opts];
 }
 
-static id<MTLBuffer> mb_new_buf_bytes(const void *bytes, size_t len, MTLResourceOptions opts) {
+static inline id<MTLBuffer> mb_new_buf_bytes(const void *bytes, size_t len, MTLResourceOptions opts) {
   if (!dev || !bytes || len == 0) return nil;
 #ifdef MB_RENDER_TEST_HOOKS
   if (mb_test_fail_alloc != 0) {
@@ -2757,6 +2767,10 @@ static void prepare_pipelines(void) {
   csd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
   csub_deep = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
   if (!csub_deep) NSLog(@"copy sub deep pipeline: %@", err);
+#ifdef MB_REMOTE_UPLOAD
+  csd.colorAttachments[0].pixelFormat = MTLPixelFormatR8Unorm;
+  csub_mask = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
+#endif
   MTLRenderPipelineDescriptor *ad = [MTLRenderPipelineDescriptor new];
   ad.vertexFunction = [lib newFunctionWithName:@"vpost"];
   ad.fragmentFunction = [lib newFunctionWithName:@"fad"];
@@ -3226,6 +3240,9 @@ static int copy_rect_render(id<MTLCommandBuffer> cb, id<MTLTexture> src, int sx,
   if (!cb || !src || !dst) return 0;
   if (w <= 0 || h <= 0) return 1;
   id<MTLRenderPipelineState> pipe =
+#ifdef MB_REMOTE_UPLOAD
+      dst.pixelFormat == MTLPixelFormatR8Unorm ? csub_mask :
+#endif
       dst.pixelFormat == MTLPixelFormatRGBA8Unorm     ? csub_rgba
       : dst.pixelFormat == MTLPixelFormatRGBA16Float ? csub_deep
                                                      : csub_bgra;
