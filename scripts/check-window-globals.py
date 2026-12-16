@@ -39,7 +39,7 @@ TOP_LET_RE = re.compile(r"^(?:pub\s+)?let\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 PROCESS_GLOBAL_RE = re.compile(r"//\s*invar-process-global:\s*(\S.+)")
 
 KEPT_CALL_RE = re.compile(
-    r"\b(?:kept_ref|kept_map|kept_set|kept_array|kept_fixed|kept_by_node"
+    r"\b(?:kept_ref|kept_int|kept_bool|kept_str|kept_double|kept_i64|kept_map|kept_set|kept_array|kept_fixed|kept_by_node"
     r"|window_kept_ref|window_kept_sref|window_kept_array|window_kept_map"
     r"|window_kept_set|window_kept_std_map)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\b"
 )
@@ -221,7 +221,7 @@ def run_self_test() -> int:
             f.write(
                 """
 fn window_kept_ui() -> Array[WindowKept] {
-  [kept_ref(good_ref, fn() { 0 }), kept_struct(fn() { let h = MutBox::{ ..good_struct }; fn() { good_struct.window_put(h) } }, fn() { () })]
+  [kept_ref(good_ref, fn() { 0 }), kept_int(good_int, 0), kept_str(good_str, ""), kept_struct(fn() { let h = MutBox::{ ..good_struct }; fn() { good_struct.window_put(h) } }, fn() { () })]
 }
 """
             )
@@ -237,6 +237,8 @@ struct PureBox {
 }
 
 let good_ref : signals::Ref[Int] = signals::ref_new(0)
+let good_int : signals::Ref[Int] = signals::ref_new(0)
+let good_str : signals::Ref[String] = signals::ref_new("")
 let good_struct : MutBox = MutBox::{ n: 0 }
 let good_slot : WindowSlot[Int] = WindowSlot::new(fn() { 0 })
 let good_host_said : HostSaid[Bool] = HostSaid::new()

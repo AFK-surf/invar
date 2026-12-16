@@ -3444,11 +3444,23 @@ fn FakeHost::share(self : FakeHost, text : String, name : String, mime : String,
 }
 
 ///|
+/// A PNG of one clear pixel: what a Tester's host gives for an image with marks drawn on it (it draws none). Made
+/// as it is asked for, not as the program starts.
+fn marked_png() -> Bytes {
+  "\x89\x50\x4E\x47\x0D\x0A\x1A\x0A\x00\x00\x00\x0D\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1F\x15\xC4\x89\x00\x00\x00\x0A\x49\x44\x41\x54\x78\x9C\x63\x00\x01\x00\x00\x05\x00\x01\x0D\x0A\x2D\xB4\x00\x00\x00\x00\x49\x45\x4E\x44\xAE\x42\x60\x82".to_bytes()
+}
+
+///|
 /// Marks drawn onto an image: kept (Tester::marks_drawn), drawn by the frame after (or as the test says,
 /// Tester::marks_by_hand); its PNG the test's (Tester::marks_make) or one clear pixel (its id, from 1: its place).
 fn FakeHost::mk_start(self : FakeHost, _ : Bytes, marks : String) -> Int {
   self.marks.push((marks, g().frame_no))
-  self.marks_out.push(self.marks_next.unwrap_or(marked_png))
+  self.marks_out.push(
+    match self.marks_next {
+      Some(png) => png
+      Option::None => marked_png()
+    },
+  )
   self.marks_next = Option::None
   self.wants = true
   self.marks.length()

@@ -235,9 +235,6 @@ pub struct MarkedImage {
 }
 
 ///|
-/// A PNG of one clear pixel: what a Tester's host gives for an image with marks drawn on it (it draws none).
-// moved to 00_init_order.pion: marked_png
-
 ///|
 /// `image` with `marks` drawn on it (@hostapi.draw_marks: their JSON as marks.pion says it), None where the host cannot.
 /// Under a Tester the marks are kept (Tester::marks_drawn) and a PNG is made by the next frame.

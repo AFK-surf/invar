@@ -1,0 +1,69 @@
+// The properties a move takes (move_state.pion's move_prop_slots), each name's numbers as the table they were
+// first said in gave them, and no other name.
+
+///|
+fn mps_table() -> Array[(String, Array[Int])] {
+  [
+    ("width", [0]),
+    ("height", [1]),
+    ("min-width", [2]),
+    ("max-width", [3]),
+    ("min-height", [4]),
+    ("max-height", [5]),
+    ("margin-left", [6]),
+    ("margin-inline-start", [6]),
+    ("margin-top", [7]),
+    ("margin-right", [8]),
+    ("margin-inline-end", [8]),
+    ("margin-bottom", [9]),
+    ("margin", [6, 7, 8, 9]),
+    ("padding-left", [10]),
+    ("padding-inline-start", [10]),
+    ("padding-top", [11]),
+    ("padding-right", [12]),
+    ("padding-inline-end", [12]),
+    ("padding-bottom", [13]),
+    ("padding", [10, 11, 12, 13]),
+    ("left", [14]),
+    ("top", [15]),
+    ("right", [16]),
+    ("bottom", [17]),
+    ("inset", [14, 15, 16, 17]),
+    ("gap", [18]),
+    ("background-color", [19]),
+    ("border-radius", [20, 29, 30, 31]),
+    ("border-width", [21]),
+    ("border-color", [22]),
+    ("box-shadow", [23, 24, 25]),
+    ("opacity", [26]),
+    ("transform", [27, 28]),
+  ]
+}
+
+test "move_prop_slots: every property's numbers, in order" {
+  let table = mps_table()
+  debug_assert(table.length() == 33, "the properties a move takes")
+  let seen : Array[Bool] = Array::make(move_count, false)
+  for row in table {
+    let (name, want) = row
+    match move_prop_slots(name) {
+      Some(got) => {
+        debug_assert(got.length() == want.length(), "\{name}: \{got.length()} numbers, not \{want.length()}")
+        for i in 0..<want.length() {
+          debug_assert(got[i] == want[i], "\{name}'s number \{i}: \{got[i]}, not \{want[i]}")
+          seen[got[i]] = true
+        }
+      }
+      Option::None => debug_assert(false, "\{name} is a property a move takes")
+    }
+  }
+  for k in 0..<move_count {
+    debug_assert(seen[k], "number \{k} is some property's")
+  }
+}
+
+test "move_prop_slots: no other name, nor a name written otherwise" {
+  for name in ["", "--x", "colour", "Width", "width ", "margin-start", "border-top-left-radius", "background", "shadow"] {
+    debug_assert(move_prop_slots(name) is Option::None, "'\{name}' is no property a move takes")
+  }
+}
