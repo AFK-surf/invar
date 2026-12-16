@@ -1,5 +1,5 @@
-// IVDELTA1. All integers are little endian. Hashes on the wire are raw bytes.
-export const MAGIC = "IVDELTA1";
+// SFDELTA1. All integers are little endian. Hashes on the wire are raw bytes.
+export const MAGIC = "SFDELTA1";
 export const CHUNK_MAX = 1 << 20;
 export const DEFAULT_MAX_OUTPUT = 64 << 20;
 export const DEFAULT_STALL_TIMEOUT_MS = 15000;
@@ -12,30 +12,60 @@ const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLen
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
 const sha = async bytes => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 
+export function checkDeltaPath(name) {
+  check(typeof name === "string" && !/^[a-z]:|[\\\0]/i.test(name) &&
+    name.split("/").every(part => part && part !== ".."), "Invalid delta path");
+}
+
+export function targetDigest(value) {
+  check(typeof value === "string" && /^[a-f0-9]{64}$/i.test(value),
+    "Expected a 64-digit hex SHA-256");
+  return value.toLowerCase();
+}
+
 export function parseDeltaHeader(delta) {
-  check(delta.length >= 88, "Truncated delta header");
+  check(delta.length >= 68, "Truncated delta header");
   check(String.fromCharCode(...delta.subarray(0, 8)) === MAGIC, "Bad delta magic");
   const data = view(delta);
-  const oldSize = Number(data.getBigUint64(8, true));
-  const newSize = Number(data.getBigUint64(48, true));
-  check(Number.isSafeInteger(oldSize) && Number.isSafeInteger(newSize) && newSize > 0,
+  const count = data.getUint32(8, true);
+  const files = [];
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let pos = 12;
+  // Reserve the fixed 56-byte suffix before consuming any variable-length paths.
+  const end = delta.length - 56;
+  check(count <= (end - pos) / 3, "Truncated file table");
+  for (let i = 0; i < count; i++) {
+    check(pos + 2 <= end, "Truncated path length");
+    const length = data.getUint16(pos, true);
+    pos += 2;
+    check(pos + length <= end, "Truncated delta path");
+    const name = utf8.decode(delta.subarray(pos, pos + length));
+    checkDeltaPath(name);
+    files.push(name);
+    pos += length;
+  }
+  check(data.getUint32(pos, true) === 0, "Unsupported n_inflate");
+  check(data.getUint32(pos + 44, true) === 0, "Unsupported n_deflate");
+  const oldSize = Number(data.getBigUint64(pos + 4, true));
+  const oldSha256 = hex(delta.subarray(pos + 12, pos + 44));
+  const madeSize = Number(data.getBigUint64(pos + 48, true));
+  check(Number.isSafeInteger(oldSize) && Number.isSafeInteger(madeSize) && madeSize > 0,
     "Invalid delta size");
-  return { oldSize, oldSha256: hex(delta.subarray(16, 48)),
-    newSize, newSha256: hex(delta.subarray(56, 88)) };
+  return { files, oldSize, oldSha256, madeSize, headerSize: pos + 56 };
 }
 
 // Shared by the synchronous build tool and the asynchronous Web decoder.
 // A block can end anywhere, even in the middle of a signed record field.
 export function* decodeBlocks(old, delta, header, maxOutputBytes = DEFAULT_MAX_OUTPUT) {
   check(header.oldSize === old.length, "Wrong base size");
-  check(Number.isSafeInteger(maxOutputBytes) && header.newSize <= maxOutputBytes,
+  check(Number.isSafeInteger(maxOutputBytes) && header.madeSize <= maxOutputBytes,
     "Output exceeds limit");
-  const output = new Uint8Array(header.newSize);
+  const output = new Uint8Array(header.madeSize);
   const data = view(delta);
   const control = new Uint8Array(24);
   const fields = view(control);
-  let remaining = 2 * header.newSize + 24 * 1024;
-  let pos = 88, used = 0, src = 0, dst = 0, diff = 0, extra = 0, seek = 0;
+  let remaining = 2 * header.madeSize + 24 * 1024;
+  let pos = header.headerSize, used = 0, src = 0, dst = 0, diff = 0, extra = 0, seek = 0;
   for (;;) {
     check(pos + 8 <= delta.length, "Missing block header");
     const size = data.getUint32(pos, true);
@@ -63,15 +93,12 @@ export function* decodeBlocks(old, delta, header, maxOutputBytes = DEFAULT_MAX_O
         seek = Number(fields.getBigInt64(16, true));
         check(diff >= 0 && extra >= 0 && diff + extra <= output.length - dst,
           "Invalid record length");
-        // Only the initial seek into the base may consume no output.
-        check(diff + extra > 0 || (dst === 0 && src === 0 && seek > 0),
-          "Empty record");
-        check(src + diff <= old.length && Number.isSafeInteger(seek) &&
-          src + diff + seek >= 0 && src + diff + seek <= old.length,
-          "Invalid base offset");
+        // SFDELTA1 permits seeks outside the base. Missing bytes count as zero.
+        check(Number.isSafeInteger(seek) && Number.isSafeInteger(src + diff) &&
+          Number.isSafeInteger(src + diff + seek), "Invalid base offset");
       }
       while (diff && i < size) {
-        output[dst++] = raw[i++] + old[src++];
+        output[dst++] = raw[i++] + (old[src++] ?? 0);
         diff--;
       }
       const n = Math.min(extra, size - i);
@@ -106,13 +133,14 @@ async function inflate({ size, bytes }) {
   }
 }
 
-export async function applyWasmDelta(old, delta, { maxOutputBytes } = {}) {
+export async function applyWasmDelta(old, delta, { expectedSha256, maxOutputBytes } = {}) {
+  const expected = targetDigest(expectedSha256);
   const header = parseDeltaHeader(delta);
   check(old.length === header.oldSize && await sha(old) === header.oldSha256, "Wrong base");
   const blocks = decodeBlocks(old, delta, header, maxOutputBytes);
   let step = blocks.next();
   while (!step.done) step = blocks.next(await inflate(step.value));
-  check(await sha(step.value) === header.newSha256, "Wrong output SHA-256");
+  check(await sha(step.value) === expected, "Wrong output SHA-256");
   return step.value;
 }
 
@@ -191,12 +219,8 @@ export async function fetchWasmWithDelta({
   cacheKey = url, stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
   maxOutputBytes = DEFAULT_MAX_OUTPUT, onProgress, signal,
 }) {
-  if (expectedSha256 !== undefined) {
-    check(typeof expectedSha256 === "string" && /^[a-f0-9]{64}$/i.test(expectedSha256),
-      "Expected a 64-digit hex SHA-256");
-    check(globalThis.crypto?.subtle, "Web Crypto is required to verify SHA-256");
-  }
-  const expected = expectedSha256?.toLowerCase();
+  const expected = expectedSha256 === undefined ? undefined : targetDigest(expectedSha256);
+  if (expected) check(globalThis.crypto?.subtle, "Web Crypto is required to verify SHA-256");
   async function finish(bytes, source, deltaBytes) {
     check(bytes.length > 0 && bytes.length <= maxOutputBytes, "Invalid WASM size");
     if (expected && source !== "delta") {
@@ -224,8 +248,7 @@ export async function fetchWasmWithDelta({
       if (old) {
         const delta = await download(deltaUrl, "delta", fetchImpl, signal,
           stallTimeoutMs, 2 * maxOutputBytes + CHUNK_MAX, onProgress);
-        check(parseDeltaHeader(delta).newSha256 === expected, "Unexpected delta target");
-        const bytes = await applyWasmDelta(old, delta, { maxOutputBytes });
+        const bytes = await applyWasmDelta(old, delta, { expectedSha256: expected, maxOutputBytes });
         return await finish(bytes, "delta", delta.length);
       }
     } catch {}
