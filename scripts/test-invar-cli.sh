@@ -46,6 +46,23 @@ wait_native_cas() {
   fi
 }
 
+# Optional pure-CAS readiness sentinel for Stage 0 pure packages (damage, halt) that have zero
+# apt/native dependencies. Falls back to INVAR_CLI_WAIT_NATIVE_CAS_FILE when unset.
+wait_pure_cas() {
+  local sentinel="${INVAR_CLI_WAIT_PURE_CAS_FILE:-${INVAR_CLI_WAIT_NATIVE_CAS_FILE:-}}"
+  if [ -z "$sentinel" ]; then
+    return 0
+  fi
+  local start="$SECONDS"
+  local deadline=$((start + 150))
+  while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$deadline" ]; do
+    sleep 0.1
+  done
+  if [ "${1:-}" != "quiet" ] && [ -n "${RUNNER_TEMP:-}" ]; then
+    echo "cli-wait-pure-cas $((SECONDS - start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+  fi
+}
+
 wait_ready_file() {
   local sentinel="$1"
   local timing_name="$2"
@@ -857,7 +874,7 @@ PID_S4=$!
 
 (
   set -euo pipefail
-  wait_native_cas quiet
+  wait_pure_cas quiet
   echo "=== 5. invar test --pkg damage --json ==="
   TST_JSON="$("$INVAR" test --pkg damage --json)"
   assert_py "
@@ -975,7 +992,7 @@ PID_S5B_WS=$!
 
 (
   set -euo pipefail
-  wait_native_cas quiet
+  wait_pure_cas quiet
   MULTI_TST_JSON="$("$INVAR" test --pkg damage --pkg halt --json)"
   assert_py "
 import glob, json, sys
@@ -992,7 +1009,7 @@ PID_S5B_MULTI=$!
 
 (
   set -euo pipefail
-  wait_native_cas quiet
+  wait_pure_cas quiet
   ZERO_FLT_JSON="$("$INVAR" test --pkg damage --filter __no_such_test_xyz__ --json)"
   assert_py "
 import json, sys

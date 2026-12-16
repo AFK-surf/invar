@@ -11,22 +11,27 @@ linux-x86_64 runs every testable workspace package across three disjoint stages:
   Stage 1 (`--stage1`): `ui`, `host`, `lg`, `film`, `lg_pages`, whose dependency closure (with `--pure`)
                         holds every package the `native_cas.ready` waiters build (examples/jsx_app,
                         lg_shots, examples/worker_app/mt_stress, damage, halt: the self-test proves it).
+                        After `invar test --no-run --jobs 2` warms Stage 1, test execution fans out across
+                        balanced 1-worker lanes (`--pkg ui`, `--pkg film`, `--stage1-other`, `--rest`) so
+                        `ui`'s suite does not serialize behind `film`/`lg`/`lg_pages`/`host`.
   Stage 2 (`--rest`):   apt-dependent packages and damage/parity (reuse the Stage 1 ui build).
 
-Each stage is one whole-workspace `invar test --json --exclude <the other stages' packages>...` call (one
+Each workspace slice is one `invar test --json --exclude <the other slices' packages>...` call (one
 `pionc test --exclude ...` run: shared objects built once, as in a single-stage run).
 
 Usage:
-  python3 scripts/ci-linux-pkgs.py [--all]                 # every testable package (pure, stage1, rest)
-  python3 scripts/ci-linux-pkgs.py --pure                  # Stage 0 (zero-apt) packages, one per line
-  python3 scripts/ci-linux-pkgs.py --stage1                # Stage 1 packages, one per line
-  python3 scripts/ci-linux-pkgs.py --rest                  # Stage 2 packages, one per line
-  python3 scripts/ci-linux-pkgs.py --exclude-for-pure      # testable packages outside Stage 0
-  python3 scripts/ci-linux-pkgs.py --exclude-for-stage1    # testable packages outside Stage 1
-  python3 scripts/ci-linux-pkgs.py --exclude-for-rest      # testable packages outside Stage 2
-  python3 scripts/ci-linux-pkgs.py --verify-json a.json b.json c.json [--merge-out ws_test.json]
-                                                           # every package exactly once, none failed, each > 0 passed;
-                                                           # --merge-out writes the stages as one `invar test --json`
+  python3 scripts/ci-linux-pkgs.py [--all]                   # every testable package (pure, stage1, rest)
+  python3 scripts/ci-linux-pkgs.py --pure                    # Stage 0 (zero-apt) packages, one per line
+  python3 scripts/ci-linux-pkgs.py --stage1                  # Stage 1 packages, one per line
+  python3 scripts/ci-linux-pkgs.py --stage1-other            # Stage 1 packages outside ui/film (`host`, `lg`, `lg_pages`)
+  python3 scripts/ci-linux-pkgs.py --rest                    # Stage 2 packages, one per line
+  python3 scripts/ci-linux-pkgs.py --exclude-for-pure        # testable packages outside Stage 0
+  python3 scripts/ci-linux-pkgs.py --exclude-for-stage1      # testable packages outside Stage 1
+  python3 scripts/ci-linux-pkgs.py --exclude-for-stage1-other # testable packages outside Stage 1 other (`host`, `lg`, `lg_pages`)
+  python3 scripts/ci-linux-pkgs.py --exclude-for-rest        # testable packages outside Stage 2
+  python3 scripts/ci-linux-pkgs.py --verify-json a.json b.json ... [--merge-out ws_test.json]
+                                                             # every package exactly once, none failed, each > 0 passed;
+                                                             # --merge-out writes the stages as one `invar test --json`
   python3 scripts/ci-linux-pkgs.py --self-test
 """
 
@@ -46,6 +51,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 STAGE1_PKGS = ("ui", "host", "lg", "film", "lg_pages")
+STAGE1_PARALLEL_PKGS = ("ui", "film")
+STAGE1_OTHER_PKGS = tuple(p for p in STAGE1_PKGS if p not in STAGE1_PARALLEL_PKGS)
 # What waits on native_cas.ready and builds against ws-test's CAS: cli-e2e step 11 (lg_shots), step 6 / 5b
 # (examples/jsx_app, damage, halt) and mt-stress's debug build (examples/worker_app/mt_stress).
 CAS_WAITERS = ("examples/jsx_app", "lg_shots", "examples/worker_app/mt_stress", "damage", "halt")
@@ -322,12 +329,25 @@ def self_test(root: Path = ROOT) -> list[str]:
 
     # 3. CLI --exclude-for-* flags match exact complements of each slice.
     testable_set = set(testable)
-    for flag, sl in (("--exclude-for-pure", pure), ("--exclude-for-stage1", stage1), ("--exclude-for-rest", rest)):
+    stage1_other = [p for p in stage1 if p not in STAGE1_PARALLEL_PKGS]
+    if tuple(stage1_other) != STAGE1_OTHER_PKGS or not set(STAGE1_PARALLEL_PKGS) <= set(stage1):
+        problems.append(f"stage1_other mismatch: got {stage1_other}, expected {STAGE1_OTHER_PKGS}")
+    for flag, sl in (
+        ("--exclude-for-pure", pure),
+        ("--exclude-for-stage1", stage1),
+        ("--exclude-for-stage1-other", stage1_other),
+        ("--exclude-for-rest", rest),
+    ):
         excluded = subprocess.check_output(
             [sys.executable, str(root / "scripts" / "ci-linux-pkgs.py"), flag], text=True
         ).splitlines()
         if excluded != sorted(testable_set - set(sl)):
             problems.append(f"{flag} does not match complement of slice")
+    out_other = subprocess.check_output(
+        [sys.executable, str(root / "scripts" / "ci-linux-pkgs.py"), "--stage1-other"], text=True
+    ).splitlines()
+    if out_other != stage1_other:
+        problems.append(f"--stage1-other returned {out_other}, want {stage1_other}")
 
     # 4. Every dependency the native_cas.ready waiters build is warmed by (pure U stage1)'s closure.
     warm = closure([*pure, *stage1], edges)
@@ -372,6 +392,9 @@ def self_test(root: Path = ROOT) -> list[str]:
 
         s0 = write("s0.json", pure, passed=7)
         s1 = write("s1.json", stage1, passed=100)
+        s1_ui = write("s1_ui.json", ["ui"], passed=3000)
+        s1_film = write("s1_film.json", ["film"], passed=100)
+        s1_other = write("s1_other.json", stage1_other, passed=50)
         s2 = write("s2.json", rest, passed=5)
         errs, summary = verify([s0, s1, s2], all_pkgs)
         want_passed = 7 * len(pure) + 100 * len(stage1) + 5 * len(rest)
@@ -379,6 +402,12 @@ def self_test(root: Path = ROOT) -> list[str]:
             problems.append(f"valid 3-stage JSON failed: {errs}")
         elif summary["packages"] != len(all_pkgs) or summary["passed"] != want_passed:
             problems.append(f"unexpected summary: {summary}")
+        errs5, summary5 = verify([s0, s1_ui, s1_film, s1_other, s2], all_pkgs)
+        want_passed5 = 7 * len(pure) + 3000 + 100 + 50 * len(stage1_other) + 5 * len(rest)
+        if errs5:
+            problems.append(f"valid 5-slice JSON failed: {errs5}")
+        elif summary5["packages"] != len(all_pkgs) or summary5["passed"] != want_passed5:
+            problems.append(f"unexpected 5-slice summary: {summary5}")
         m = merge([s0, s1, s2])
         if not (m["ok"] is True and m["total_failed"] == 0 and len(m["packages"]) == len(all_pkgs)
                 and m["total_passed"] == want_passed and m["elapsed_ms"] == 300):
@@ -422,9 +451,11 @@ def main(argv: list[str]) -> int:
     group.add_argument("--all", action="store_true", help="Print every testable package (pure, stage1, rest)")
     group.add_argument("--pure", action="store_true", help="Print Stage 0 (zero-apt) packages (one per line)")
     group.add_argument("--stage1", action="store_true", help="Print Stage 1 packages (one per line)")
+    group.add_argument("--stage1-other", action="store_true", help="Print Stage 1 packages outside ui/film (one per line)")
     group.add_argument("--rest", action="store_true", help="Print Stage 2 packages (one per line)")
     group.add_argument("--exclude-for-pure", action="store_true", help="Print testable packages outside Stage 0")
     group.add_argument("--exclude-for-stage1", action="store_true", help="Print testable packages outside Stage 1")
+    group.add_argument("--exclude-for-stage1-other", action="store_true", help="Print testable packages outside Stage 1 other")
     group.add_argument("--exclude-for-rest", action="store_true", help="Print testable packages outside Stage 2")
     group.add_argument("--verify-json", nargs="+", metavar="PATH", help="Verify the stages' `invar test --json` files")
     group.add_argument("--self-test", action="store_true", help="Run self-tests")
@@ -458,11 +489,30 @@ def main(argv: list[str]) -> int:
         print(f"OK: linux-x86_64 workspace tests ({summary['packages']} packages, {summary['passed']} passed,"
               f" {summary['elapsed_ms']} ms across {len(args.verify_json)} stages)")
         return 0
-    if args.exclude_for_pure or args.exclude_for_stage1 or args.exclude_for_rest:
-        sl = pure if args.exclude_for_pure else stage1 if args.exclude_for_stage1 else rest
+    stage1_other = [p for p in stage1 if p not in STAGE1_PARALLEL_PKGS]
+    if args.exclude_for_pure or args.exclude_for_stage1 or args.exclude_for_stage1_other or args.exclude_for_rest:
+        sl = (
+            pure
+            if args.exclude_for_pure
+            else stage1
+            if args.exclude_for_stage1
+            else stage1_other
+            if args.exclude_for_stage1_other
+            else rest
+        )
         out_pkgs = sorted(set(all_pkgs) - set(sl))
     else:
-        out_pkgs = pure if args.pure else stage1 if args.stage1 else rest if args.rest else all_pkgs
+        out_pkgs = (
+            pure
+            if args.pure
+            else stage1
+            if args.stage1
+            else stage1_other
+            if args.stage1_other
+            else rest
+            if args.rest
+            else all_pkgs
+        )
     for p in out_pkgs:
         print(p)
     return 0
