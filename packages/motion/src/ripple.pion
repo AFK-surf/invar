@@ -35,7 +35,7 @@ struct Ripple {
 ///|
 /// The ripples going, by the id of what was pressed (put back by layer.pion's reset: a test that ended with one going
 /// left it to the next Tester's box of the same id, its Anim not at rest).
-// moved to 00_init_order.pion: ripples
+// PressMaps.ripples, made as it is first needed (00_init_order.pion: measure_maps, cause_maps, press_maps)
 
 ///|
 /// How long a ripple takes to its middle as the finger goes down.
@@ -62,7 +62,28 @@ struct PointerPress {
 
 ///|
 /// The pointers' presses going, by the id of what was pressed (put back by layer.pion's reset, as `ripples`).
-// moved to 00_init_order.pion: pointer_presses
+// PressMaps.pointer_presses, made as it is first needed (00_init_order.pion: measure_maps, cause_maps, press_maps)
+
+///|
+/// The ripples and the pointers' presses going, by the id of what was pressed: made as the first press shows
+/// (presses), none before.
+struct PressMaps {
+  ripples : collections::OrderedMap[Int, Array[Ripple]]
+  pointer_presses : collections::OrderedMap[Int, PointerPress]
+}
+
+///|
+/// The presses' maps, made now if they are not yet.
+fn presses() -> PressMaps {
+  match press_maps.v {
+    Some(m) => m
+    Option::None => {
+      let m = PressMaps::{ ripples: collections::ordered_map_new(), pointer_presses: collections::ordered_map_new() }
+      press_maps.v = Some(m)
+      m
+    }
+  }
+}
 
 ///|
 /// How long a pointer's press takes to show whole as the button goes down.
@@ -150,8 +171,8 @@ fn keep_ripples(c : ui::Ctx, id : Int, list : Array[Ripple]) -> Unit {
     }
   }
   list.truncate(write)
-  if write == 0 {
-    ripples.remove(id)
+  if write == 0 && press_maps.v is Some(m) {
+    m.ripples.remove(id)
   }
 }
 
@@ -177,11 +198,16 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
   let bottom = out_bottom.unwrap_or(out_y)
   // (the box it is called in: what sinks)
   let holder = c.building()
-  if ui::pointing() is .Mouse && collections::ordered_map_get_mapkey(ripples, id) is Option::None {
+  // (none pressed yet, the maps not made: none going)
+  let going = match press_maps.v {
+    Some(m) => collections::ordered_map_get_mapkey(m.ripples, id)
+    Option::None => Option::None
+  }
+  if ui::pointing() is .Mouse && going is Option::None {
     pointer_press(c, id, holder, corner, ink, out_x, top, bottom)
     return
   }
-  let list = match collections::ordered_map_get_mapkey(ripples, id) {
+  let list = match going {
     Some(l) => l
     Option::None => []
   }
@@ -203,7 +229,7 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
     p.name = "ripple"
     p.animate(c, 0.5, tween(ripple_enter_ms, ease=.Out))
     list.push(Ripple::{ x: px - bx + out_x, y: py - by + top, progress: p, at: c.moment(), lifted: false, lifted_at: 0.0, leaving: false })
-    ripples.set(id, list)
+    presses().ripples.set(id, list)
   }
   // let go (or the press taken by a scroll): on to its end from where its way in ended, once that is over (the way
   // in's own end brings the frame that sees it)
@@ -295,8 +321,11 @@ fn pointer_press(c : ui::Ctx, id : Int, holder : Int, corner : Double, ink : Int
   let down = c.pressed(id)
   // the button down on it, or a click let go before its frame (watched: what takes the press is what `id` is drawn
   // for): its way in from where the one before had got to
-  let now = collections::ordered_map_get_mapkey(pointer_presses, id)
-  if c.watch_press(id) && (now is Option::None || collections::opt_map(now, fn(p) { p.lifted }).unwrap_or(true)) {
+  let now = match press_maps.v {
+    Some(m) => collections::ordered_map_get_mapkey(m.pointer_presses, id)
+    Option::None => Option::None
+  }
+  if c.watch_press(id) && (match now { Some(p) => p.lifted, Option::None => true }) {
     // (pressed again on its way out: in again from where that way has it, the same value going on)
     let k = match now {
       Some(p) => p.k
@@ -307,9 +336,9 @@ fn pointer_press(c : ui::Ctx, id : Int, holder : Int, corner : Double, ink : Int
       }
     }
     k.animate(c, 1.0, tween(pointer_enter_ms, ease=.Out))
-    pointer_presses.set(id, PointerPress::{ k: k, at: c.moment(), lifted: false, lifted_at: 0.0, leaving: false })
+    presses().pointer_presses.set(id, PointerPress::{ k: k, at: c.moment(), lifted: false, lifted_at: 0.0, leaving: false })
   }
-  guard collections::ordered_map_get_mapkey(pointer_presses, id) is Some(p) else { return }
+  guard press_maps.v is Some(m) && collections::ordered_map_get_mapkey(m.pointer_presses, id) is Some(p) else { return }
   // let go: out from then, or from its way in's end where that is later (the way in's own end brings the frame that
   // sees it)
   if !down && !p.lifted {
@@ -326,7 +355,7 @@ fn pointer_press(c : ui::Ctx, id : Int, holder : Int, corner : Double, ink : Int
   }
   // gone by its way out's declared end (built again then: Anim::over)
   if p.leaving && p.k.over(c) {
-    pointer_presses.remove(id)
+    m.pointer_presses.remove(id)
     return
   }
   guard c.laid_size(id) is Some((bw, bh)) else { return }

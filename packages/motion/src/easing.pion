@@ -26,30 +26,34 @@ pub fn cubic_bezier(x1 : Double, y1 : Double, x2 : Double, y2 : Double) -> (Doub
   if x1 == y1 && x2 == y2 {
     return linear
   }
-  fn(x : Double) {
-    let mut lower = 0.0
-    let mut upper = 1.0
-    let mut t = x
-    let mut i = 0
-    while true {
-      // outside the bracket (x out of range, or a step overshot where the slope is ~0): bisect
-      if !(t >= lower && t <= upper) {
-        t = (lower + upper) / 2.0
-      }
-      let current = calc_bezier(t, x1, x2) - x
-      if current * current < 1.0e-28 || i == 40 {
-        break
-      }
-      if current > 0.0 {
-        upper = t
-      } else {
-        lower = t
-      }
-      t = t - current * 1.0e-7 / (calc_bezier(t + 1.0e-7, x1, x2) - x - current)
-      i = i + 1
+  fn(x : Double) { cubic_bezier_at(x, x1, y1, x2, y2) }
+}
+
+///|
+/// cubic_bezier's curve at `x`, its points said each time (no closure kept for them).
+fn cubic_bezier_at(x : Double, x1 : Double, y1 : Double, x2 : Double, y2 : Double) -> Double {
+  let mut lower = 0.0
+  let mut upper = 1.0
+  let mut t = x
+  let mut i = 0
+  while true {
+    // outside the bracket (x out of range, or a step overshot where the slope is ~0): bisect
+    if !(t >= lower && t <= upper) {
+      t = (lower + upper) / 2.0
     }
-    calc_bezier(t, y1, y2)
+    let current = calc_bezier(t, x1, x2) - x
+    if current * current < 1.0e-28 || i == 40 {
+      break
+    }
+    if current > 0.0 {
+      upper = t
+    } else {
+      lower = t
+    }
+    t = t - current * 1.0e-7 / (calc_bezier(t + 1.0e-7, x1, x2) - x - current)
+    i = i + 1
   }
+  calc_bezier(t, y1, y2)
 }
 
 ///|
@@ -72,13 +76,7 @@ pub fn reverse_easing(easing : (Double) -> Double) -> (Double) -> Double {
 
 ///|
 /// CSS's ease-in, ease-out, ease-in-out (Motion's easeIn, easeOut, easeInOut).
-// moved to 00_init_order.pion: ease_in
-
-///|
-// moved to 00_init_order.pion: ease_out
-
-///|
-// moved to 00_init_order.pion: ease_in_out
+// moved to 00_init_order.pion: ease_in, ease_out, ease_in_out (cubic_bezier_at with their points, no closure made)
 
 ///|
 /// Circular (Motion's circIn, circOut, circInOut).
@@ -87,20 +85,17 @@ pub fn circ_in(p : Double) -> Double {
 }
 
 ///|
-// moved to 00_init_order.pion: circ_out
-
-///|
-// moved to 00_init_order.pion: circ_in_out
+// moved to 00_init_order.pion: circ_out, circ_in_out (reverse_easing / mirror_easing of circ_in, written out)
 
 ///|
 /// Back: past its end and back (Motion's backOut, backIn, backInOut).
-// moved to 00_init_order.pion: back_out
+// moved to 00_init_order.pion: back_out, back_in, back_in_out (cubic_bezier_at, reversed and mirrored, written out)
 
 ///|
-// moved to 00_init_order.pion: back_in
-
-///|
-// moved to 00_init_order.pion: back_in_out
+/// back_in at `p` (reverse_easing(back_out)), op for op.
+fn back_in_at(p : Double) -> Double {
+  1.0 - cubic_bezier_at(1.0 - p, 0.33, 1.53, 0.69, 0.99)
+}
 
 ///|
 /// Back a little first, then out (Motion's anticipate).
@@ -110,7 +105,7 @@ pub fn anticipate(p : Double) -> Double {
   }
   let q = p * 2.0
   if q < 1.0 {
-    0.5 * back_in(q)
+    0.5 * back_in_at(q)
   } else {
     0.5 * (2.0 - dmath::pow(2.0, -10.0 * (q - 1.0)))
   }

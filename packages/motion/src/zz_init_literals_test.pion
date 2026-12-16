@@ -1,0 +1,334 @@
+// The named springs, transitions and curves are written as values (no factory call, no closure made at start): each
+// is the same, bit for bit, as what its factory makes; the closure-free spring and tween sampling the same as before.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn lit_ok(cond : Bool, msg : String) -> Unit {
+  debug_assert(cond, msg)
+}
+
+///|
+fn same_bits(a : Double, b : Double) -> Bool {
+  a.to_bits() == b.to_bits()
+}
+
+///|
+fn same_spec_bits(a : Spec, b : Spec) -> Bool {
+  match (a, b) {
+    (Spec::Spring(r, k, t, d), Spec::Spring(r2, k2, t2, d2)) =>
+    same_bits(r, r2) && same_bits(k, k2) && same_bits(t, t2) && same_bits(d, d2)
+    (Spec::Tween(ms, e, d), Spec::Tween(ms2, e2, d2)) => same_bits(ms, ms2) && e == e2 && same_bits(d, d2)
+    _ => false
+  }
+}
+
+///|
+test "named springs are their factories' values bit for bit" {
+  let pairs : Array[(String, Spec, Spec)] = [
+    ("snappy_damped", snappy_damped, spring(ratio=1.0, stiffness=420.0, threshold=0.001)),
+    ("popover_bloom_spring", popover_bloom_spring, spring(ratio=1.0, stiffness=540.0, threshold=0.001)),
+    ("popover_neck_spring", popover_neck_spring, spring(ratio=1.0, stiffness=540.0, threshold=0.001)),
+    ("liquid_merge_spring", liquid_merge_spring, spring(ratio=0.78, stiffness=520.0, threshold=0.01)),
+    ("liquid_split_spring", liquid_split_spring, spring(ratio=1.0, stiffness=1200.0, threshold=0.01)),
+    ("liquid_recoil_spring", liquid_recoil_spring, spring(ratio=0.42, stiffness=560.0, threshold=0.001)),
+    ("liquid_auto_split_spring", liquid_auto_split_spring, spring(ratio=0.82, stiffness=380.0, threshold=0.05)),
+    ("liquid_auto_fuse_spring", liquid_auto_fuse_spring, spring(ratio=0.76, stiffness=420.0, threshold=0.05)),
+    ("liquid_snap_back_spring", liquid_snap_back_spring, spring(ratio=0.72, stiffness=460.0, threshold=0.05)),
+    ("liquid_toggle_spring", liquid_toggle_spring, spring(ratio=0.85, stiffness=260.0, threshold=0.05)),
+    ("liquid_lens_lift_spring", liquid_lens_lift_spring, spring(ratio=1.0, stiffness=631.654682, threshold=0.001)),
+    ("liquid_flex_spring", liquid_flex_spring, spring(ratio=0.65, stiffness=125.0, threshold=0.001)),
+    ("liquid_wall_flex_in_spring", liquid_wall_flex_in_spring, spring(ratio=0.70, stiffness=180.0, threshold=0.001)),
+    ("liquid_wall_flex_out_spring", liquid_wall_flex_out_spring, spring(ratio=0.62, stiffness=180.0, threshold=0.001)),
+    ("tab_menu_open_spring", tab_menu_open_spring, spring(ratio=0.72, stiffness=322.272797, threshold=0.03)),
+    ("tab_menu_close_spring", tab_menu_close_spring, spring(ratio=0.94, stiffness=503.551245, threshold=0.03)),
+    ("tab_menu_pinch_open_spring", tab_menu_pinch_open_spring, spring(ratio=1.0, stiffness=157.913670, threshold=0.0001)),
+    ("tab_menu_pinch_close_spring", tab_menu_pinch_close_spring, spring(ratio=1.0, stiffness=304.617420, threshold=0.0001)),
+    ("tab_menu_row_spring", tab_menu_row_spring, spring(ratio=0.58, stiffness=273.396244, threshold=0.01)),
+    ("tab_press_down_spring", tab_press_down_spring, spring(ratio=0.9, stiffness=520.0, threshold=0.002)),
+    ("tab_pill_in_spring", tab_pill_in_spring, spring(ratio=1.0, stiffness=246.740110, threshold=0.001)),
+    ("animate_spring", animate_spring, spring()),
+    ("backdrop_press_spring", backdrop_press_spring, spring(ratio=1.0, stiffness=1000.0, threshold=0.001)),
+    ("backdrop_scale_x_spring", backdrop_scale_x_spring, spring(ratio=0.6, stiffness=250.0, threshold=0.001)),
+    ("backdrop_scale_y_spring", backdrop_scale_y_spring, spring(ratio=0.7, stiffness=250.0, threshold=0.001)),
+    ("move_damped", move_damped, motion_spring(0.28, threshold=0.5)),
+    ("carousel_spring", carousel_spring, motion_spring(0.32, threshold=0.5)),
+    ("tactile_bounce", tactile_bounce, motion_spring(0.25, bounce=0.35)),
+    ("hand_spring", hand_spring, motion_spring(0.09, threshold=0.5)),
+    ("sink_spring", sink_spring, motion_spring(0.25, bounce=0.35)),
+    ("knob_spring", knob_spring, motion_spring(0.2, bounce=0.12)),
+    ("digit_spring", digit_spring, motion_spring(0.2)),
+  ]
+  for p in pairs {
+    lit_ok(same_spec_bits(p.1, p.2), "spring \{p.0}")
+  }
+  lit_ok(same_spec_bits(press_in, tween(70.0, ease=.Out)), "press_in")
+}
+
+///|
+fn same_trans_bits(a : Trans, b : Trans) -> Bool {
+  a == b &&
+  same_bits(a.fade, b.fade) &&
+  same_bits(a.scale, b.scale) &&
+  same_bits(a.ox, b.ox) &&
+  same_bits(a.oy, b.oy) &&
+  same_bits(a.dx, b.dx) &&
+  same_bits(a.dy, b.dy) &&
+  same_spec_bits(a.fade_spec, b.fade_spec) &&
+  same_spec_bits(a.spec, b.spec) &&
+  a.ground_first == b.ground_first
+}
+
+///|
+test "named transitions are trans()'s values" {
+  let pairs : Array[(String, Trans, Trans)] = [
+    ("pop_in", pop_in, trans(fade=0.0, scale=0.97, spec=tween(pop_ms, ease=.Out), ground_first=true)),
+    ("dialog_out", dialog_out, trans(fade=0.0, scale=0.98, dy=6.0, spec=tween(dialog_out_ms, ease=.Leave), ground_first=true)),
+    ("tip_out", tip_out, trans(fade=0.0, spec=tween(tip_out_ms, ease=.Leave), ground_first=true)),
+    ("pop_out", pop_out, trans(fade=0.0, scale=0.97, spec=tween(pop_out_ms, ease=.Leave), ground_first=true)),
+    ("glass_pop_in", glass_pop_in, trans(fade=0.0, scale=0.97, spec=tween(pop_ms, ease=.Out))),
+    ("glass_pop_out", glass_pop_out, trans(fade=0.0, scale=0.97, spec=tween(pop_out_ms, ease=.InOut))),
+    ("tip_in", tip_in, trans(fade=0.0, spec=tween(120.0, ease=.Out), ground_first=true)),
+    ("dialog_in", dialog_in, trans(fade=0.0, scale=0.98, dy=6.0, spec=tween(dialog_ms, ease=.Out), ground_first=true)),
+    ("ground_in", ground_in, trans(fade=0.0, spec=tween(180.0, ease=.Out))),
+    ("ground_out", ground_out, trans(fade=0.0, scale=0.97, spec=tween(pop_out_ms, ease=.Leave))),
+  ]
+  for p in pairs {
+    lit_ok(same_trans_bits(p.1, p.2), "trans \{p.0}")
+  }
+}
+
+///|
+fn easing_points() -> Array[Double] {
+  let xs = []
+  for i in 0..=200 {
+    xs.push(-0.25 + i.to_double() * 1.5 / 200.0)
+  }
+  xs.push(0.0)
+  xs.push(0.5)
+  xs.push(1.0)
+  xs.push(-0.0)
+  xs.push(1.0e-12)
+  xs.push(1.0 - 1.0e-12)
+  xs.push(0.4999999999999999)
+  xs.push(0.5000000000000001)
+  xs.push(2.0)
+  xs.push(-1.0)
+  xs.push(1.0e300)
+  xs.push(-1.0e300)
+  xs
+}
+
+///|
+test "named curves are the closures they replace, bit for bit" {
+  let old_back_out = cubic_bezier(0.33, 1.53, 0.69, 0.99)
+  let old_back_in = reverse_easing(old_back_out)
+  let pairs : Array[(String, (Double) -> Double, (Double) -> Double)] = [
+    ("ease_in", ease_in, cubic_bezier(0.42, 0.0, 1.0, 1.0)),
+    ("ease_out", ease_out, cubic_bezier(0.0, 0.0, 0.58, 1.0)),
+    ("ease_in_out", ease_in_out, cubic_bezier(0.42, 0.0, 0.58, 1.0)),
+    ("circ_out", circ_out, reverse_easing(circ_in)),
+    ("circ_in_out", circ_in_out, mirror_easing(circ_in)),
+    ("back_out", back_out, old_back_out),
+    ("back_in", back_in, old_back_in),
+    ("back_in_out", back_in_out, mirror_easing(old_back_in)),
+  ]
+  let xs = easing_points()
+  for p in pairs {
+    for x in xs {
+      let (got, want) = ((p.1)(x), (p.2)(x))
+      lit_ok(same_bits(got, want) || (got.is_nan() && want.is_nan()), "\{p.0}(\{x})")
+    }
+  }
+  // anticipate's back_in, called directly now
+  for x in xs {
+    let q = x * 2.0
+    let want = if x >= 1.0 {
+      1.0
+    } else if q < 1.0 {
+      0.5 * old_back_in(q)
+    } else {
+      0.5 * (2.0 - dmath::pow(2.0, -10.0 * (q - 1.0)))
+    }
+    let got = anticipate(x)
+    lit_ok(same_bits(got, want) || (got.is_nan() && want.is_nan()), "anticipate(\{x})")
+  }
+  // the same function values as before for what compares them by identity
+  lit_ok(physical_equal(easing_named("easeInOut").unwrap_or(linear), ease_in_out), "named easeInOut")
+  lit_ok(tween_to() == tween_to(ease=ease_in_out), "tween_to default ease")
+}
+
+///|
+/// spring_duration as it was: its sampling through closures.
+fn spring_duration_before(ratio : Double, stiffness : Double, d : Double, v : Double, threshold : Double) -> Double {
+  if d == 0.0 && v == 0.0 {
+    return 0.0
+  }
+  let p0 = (d / threshold).abs()
+  let v0 = if d < 0.0 { -v / threshold } else { v / threshold }
+  let w = stiffness.sqrt()
+  if ratio < 1.0 {
+    let r = -ratio * w
+    let wd = w * (1.0 - ratio * ratio).sqrt()
+    let c2 = (v0 - r * p0) / wd
+    let c = (p0 * p0 + c2 * c2).sqrt()
+    let t = dmath::ln(1.0 / c) / r
+    return if t > 0.0 { (t * 1000.0).floor() } else { 0.0 }
+  }
+  let x_at = fn(t : Double) { spring_at(ratio, stiffness, p0, v0, t) }
+  let b = v0 + w * p0
+  let single_exit = ratio == 1.0 && p0 >= 1.0 && b >= 0.0 && (p0 + 60.0 * b).is_finite()
+  let last = if single_exit {
+    let position = fn(t : Double) { spring_at(1.0, stiffness, p0, v0, t).0 }
+    let mut t = 0.0
+    while true {
+      let mut next = t
+      for _ in 0..<32 {
+        next += 0.001
+      }
+      if next >= 60.0 || position(next) < 1.0 {
+        break
+      }
+      t = next
+    }
+    let mut last = t
+    while t < 60.0 {
+      let x = position(t)
+      if x >= 1.0 {
+        last = t
+      } else if x < 0.99 {
+        break
+      }
+      t += 0.001
+    }
+    last
+  } else {
+    let mut last = -1.0
+    let mut t = 0.0
+    while t < 60.0 {
+      let (x, vel) = x_at(t)
+      if x.abs() >= 1.0 {
+        last = t
+      } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
+        break
+      }
+      t = t + 0.001
+    }
+    last
+  }
+  if last < 0.0 {
+    return 0.0
+  }
+  let mut lo = last
+  let mut hi = last + 0.001
+  for _ in 0..<40 {
+    let m = (lo + hi) / 2.0
+    let (x, _) = x_at(m)
+    if x.abs() >= 1.0 {
+      lo = m
+    } else {
+      hi = m
+    }
+  }
+  (lo * 1000.0).floor()
+}
+
+///|
+test "spring_duration without closures is the same as with them" {
+  for ratio in [0.42, 0.9, 1.0, 1.2, 2.5] {
+    for k in [125.0, 420.0, 1500.0] {
+      for d in [-300.0, -1.0, 0.0, 0.3, 1.0, 100.0] {
+        for v in [-2000.0, -10.0, 0.0, 10.0, 2000.0] {
+          for thr in [0.001, 0.01, 0.5] {
+            let got = spring_duration(ratio, k, d, v, thr)
+            lit_ok(same_bits(got, spring_duration_before(ratio, k, d, v, thr)), "spring_duration \{ratio} \{k} \{d} \{v} \{thr}")
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Spec::value_at's tween as it was: sampled through a closure.
+fn tween_value_before(len : Double, ease : ui::Ease, delay : Double, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> (Double, Double) {
+  let t = ui::gone_ms(ms)
+  if t >= ui::gone_ms(dur) {
+    return (to, 0.0)
+  }
+  let at = fn(p : Double) {
+    let q = dclamp(p - delay, 0.0, len)
+    let f = if len <= 0.0 { 1.0 } else { q / len }
+    from + (to - from) * ease.at(f)
+  }
+  if t < delay {
+    return (from, v)
+  }
+  let x = at(t)
+  (x, (x - at(t - 1.0)) * 1000.0)
+}
+
+///|
+test "Spec::value_at's tween without a closure is the same as with one" {
+  let eases : Array[ui::Ease] = [.Out, .Leave, .InOut, .Move]
+  for ease in eases {
+    for len in [0.0, 70.0, 140.0, 300.0] {
+      for delay in [0.0, 30.0] {
+        let spec = Spec::Tween(len, ease, delay)
+        let dur = spec.duration(-4.0, 120.0, 3.0)
+        let mut ms = -5.0
+        while ms <= dur + 20.0 {
+          let (x, xv) = spec.value_at(ms, dur, -4.0, 120.0, 3.0)
+          let (y, yv) = tween_value_before(len, ease, delay, ms, dur, -4.0, 120.0, 3.0)
+          lit_ok(same_bits(x, y) && same_bits(xv, yv), "tween \{len} \{delay} at \{ms}")
+          ms += 4.1666
+        }
+      }
+    }
+  }
+}
+
+///|
+test "presence_look carries what moves, and plays the same looks" {
+  lit_ok(!trans_moves(tip_in) && !trans_moves(ground_in), "fades carry nothing")
+  lit_ok(trans_moves(pop_in) && trans_moves(dialog_out) && trans_moves(trans(dx=1.0)), "moves and scales carry")
+  ui::set_reduced_motion(Some(false))
+  let open = signals::signal(true)
+  let seen : Array[ui::Look] = []
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.show(fn() { open.get() }, leave=pop_out_ms * 2.0, fn(s : view::View) -> Unit {
+      let look = presence_look(s, tip_in, exit=dialog_out)
+      s.alpha(view::Live::By(fn() -> Double {
+        let l = look()
+        seen.push(l)
+        l.alpha
+      })).words("x") |> ignore
+    })
+  }, transitions_only=false)
+  t.run_shown(60.0)
+  lit_ok(seen.length() > 0 && seen[seen.length() - 1].alpha > 0.0, "in")
+  open.set(false)
+  t.run_shown(pop_out_ms * 3.0)
+  lit_ok(seen[seen.length() - 1].alpha < 1.0, "out")
+  t.dispose()
+}
+
+///|
+test "spring_to says its numbers as before" {
+  let s = spring_to(stiffness=300.0, mass=2.0, bounce=0.2, rest_delta=0.5)
+  match s {
+    Spec::Motion(tr) => {
+      lit_ok(tr.kind == "spring", "kind")
+      match tr.said {
+        Some((nums, fns)) =>
+        lit_ok(nums == [1.0, 300.0, 0.0, 1.0, 2.0, 0.0, 1.0, 0.2, 0.0, 0.0, 1.0, 0.5] && fns.is_empty(), "said")
+        None => lit_ok(false, "said")
+      }
+      lit_ok(tr.to_string() == "Transition(spring, delay 0)", "to_string \{tr.to_string()}")
+    }
+    _ => lit_ok(false, "a Motion spec")
+  }
+  lit_ok(spring_to() == spring_to() && spring_to(stiffness=1.0) != spring_to(damping=1.0), "equality by what is said")
+}

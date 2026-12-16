@@ -54,12 +54,7 @@ fn said_num(nums : Array[Double], v : Option[Double]) -> Unit {
 
 ///|
 pub fn Transition::to_string(self : Transition) -> String {
-  let logger = StringBuilder()
-  let show_run : () -> Unit = fn() -> Unit {
-    logger.write_string("Transition(\{self.kind}, delay \{self.delay.to_string()})")
-  }
-  show_run()
-  logger.to_string()
+  "Transition(\{self.kind}, delay \{self.delay.to_string()})"
 }
 
 ///|
@@ -96,9 +91,14 @@ pub fn spring_to(stiffness? : Double, damping? : Double, mass? : Double, duratio
   let delay = delay.unwrap_or(0.0)
 
   let nums = []
-  for v in [stiffness, damping, mass, duration, bounce, visual_duration, rest_speed, rest_delta] {
-    said_num(nums, v)
-  }
+  said_num(nums, stiffness)
+  said_num(nums, damping)
+  said_num(nums, mass)
+  said_num(nums, duration)
+  said_num(nums, bounce)
+  said_num(nums, visual_duration)
+  said_num(nums, rest_speed)
+  said_num(nums, rest_delta)
   Spec::Motion(Transition::{
     kind: "spring",
     delay: delay,

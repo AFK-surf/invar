@@ -1,4 +1,3 @@
-import "collections"
 import "ui"
 import "view"
 
@@ -17,7 +16,7 @@ import "view"
 pub fn presence_in(v : view::View, enter : Spec, exit? : Spec, from? : Double, carries? : Bool, gate? : (() -> Unit) -> Unit, stop_gate? : () -> Unit) -> () -> Double {
   let from = from.unwrap_or(0.0)
   let carries = carries.unwrap_or(false)
-  let stop_gate = match stop_gate { Some(v) => v, None => fn() { } }
+  let stop_gate = match stop_gate { Some(v) => v, None => motion_noop }
 
   let way = NodeWay::new(from)
   let come = fn() { way.go(v, 1.0, enter) }
@@ -42,15 +41,12 @@ pub fn presence_in(v : view::View, enter : Spec, exit? : Spec, from? : Double, c
 /// Node `v`'s look as it comes and goes (presence_in's way): in as `enter` says, out as `exit` does (else `enter` played
 /// back), each Trans's own spec; said to carry what it holds where either moves or scales it.
 pub fn presence_look(v : view::View, enter : Trans, exit? : Trans, gate? : (() -> Unit) -> Unit, stop_gate? : () -> Unit) -> () -> ui::Look {
-  let stop_gate = match stop_gate { Some(v) => v, None => fn() { } }
-
-  let moves = fn(t : Trans) { t.scale != 1.0 || t.dx != 0.0 || t.dy != 0.0 }
-  let carries = moves(enter) ||
-  (match exit {
-    Some(o) => moves(o)
-    Option::None => false
-  })
-  let shown = presence_in(v, enter.spec, exit?=collections::opt_map(exit, fn(o) { o.spec }), carries=carries, gate?=gate, stop_gate=stop_gate)
+  let carries = trans_moves(enter) || exit is Some(o) && trans_moves(o)
+  let exit_spec = match exit {
+    Some(o) => Some(o.spec)
+    Option::None => Option::None
+  }
+  let shown = presence_in(v, enter.spec, exit?=exit_spec, carries=carries, gate?=gate, stop_gate?=stop_gate)
   fn() {
     let p = shown()
     match exit {
@@ -58,4 +54,15 @@ pub fn presence_look(v : view::View, enter : Trans, exit? : Trans, gate? : (() -
       _ => enter.at(p, p)
     }
   }
+}
+
+///|
+/// Whether a Trans moves or scales what it shows (so its way carries it).
+fn trans_moves(t : Trans) -> Bool {
+  t.scale != 1.0 || t.dx != 0.0 || t.dy != 0.0
+}
+
+///|
+/// Nothing: the stop_gate said when none is.
+fn motion_noop() -> Unit {
 }

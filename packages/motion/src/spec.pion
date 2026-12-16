@@ -253,19 +253,18 @@ pub fn spring_duration(ratio : Double, stiffness : Double, d : Double, v : Doubl
     return if t > 0.0 { (t * 1000.0).floor() } else { 0.0 }
   }
   // Bracket the last threshold crossing on the millisecond grid, then bisect.
-  let x_at = fn(t : Double) { spring_at(ratio, stiffness, p0, v0, t) }
   // For critical damping x = (p0 + b*t) exp(-w*t). With b >= 0 it stays
   // positive and its derivative changes sign at most once, from + to -.
   // Starting at or above one, it can only leave that range once.
   let b = v0 + w * p0
   let single_exit = ratio == 1.0 && p0 >= 1.0 && b >= 0.0 && (p0 + 60.0 * b).is_finite()
   let last = if single_exit {
-    spring_critical_last(fn(t) { spring_at(1.0, stiffness, p0, v0, t).0 })
+    spring_critical_last(stiffness, p0, v0)
   } else {
     let mut last = -1.0
     let mut t = 0.0
     while t < 60.0 {
-      let (x, vel) = x_at(t)
+      let (x, vel) = spring_at(ratio, stiffness, p0, v0, t)
       if x.abs() >= 1.0 {
         last = t
       } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
@@ -282,7 +281,7 @@ pub fn spring_duration(ratio : Double, stiffness : Double, d : Double, v : Doubl
   let mut hi = last + 0.001
   for _ in 0..<40 {
     let m = (lo + hi) / 2.0
-    let (x, _) = x_at(m)
+    let (x, _) = spring_at(ratio, stiffness, p0, v0, m)
     if x.abs() >= 1.0 {
       lo = m
     } else {
@@ -293,7 +292,11 @@ pub fn spring_duration(ratio : Double, stiffness : Double, d : Double, v : Doubl
 }
 
 ///|
-fn spring_critical_last(position : (Double) -> Double) -> Double {
+/// The last millisecond-grid moment a critically damped spring (`stiffness`, let go `p0` from rest at `v0`, in the
+/// threshold's units) is at or past 1: its displacement as spring_at's (ratio 1) works it out, op for op.
+fn spring_critical_last(stiffness : Double, p0 : Double, v0 : Double) -> Double {
+  let w = stiffness.sqrt()
+  let b = v0 + w * p0
   // Advance by the original additions, not multiplication: the exact
   // accumulated millisecond grid feeds the final bisection and floor.
   let mut t = 0.0
@@ -302,14 +305,14 @@ fn spring_critical_last(position : (Double) -> Double) -> Double {
     for _ in 0..<32 {
       next += 0.001
     }
-    if next >= 60.0 || position(next) < 1.0 {
+    if next >= 60.0 || (p0 + b * next) * dmath::exp(-w * next) < 1.0 {
       break
     }
     t = next
   }
   let mut last = t
   while t < 60.0 {
-    let x = position(t)
+    let x = (p0 + b * t) * dmath::exp(-w * t)
     if x >= 1.0 {
       last = t
     } else if x < 0.99 {
@@ -375,17 +378,15 @@ pub fn Spec::value_at(self : Spec, ms : Double, dur : Double, from : Double, to 
       (to + x, vel)
     }
     Spec::Tween(len, ease, delay) => {
-      let at = fn(p : Double) {
-        let q = dclamp(p - delay, 0.0, len)
-        let f = if len <= 0.0 { 1.0 } else { q / len }
-        from + (to - from) * ease.at(f)
-      }
       if t < delay {
         return (from, v)
       }
       // its speed as Compose's tween says it: over the millisecond before
-      let x = at(t)
-      (x, (x - at(t - 1.0)) * 1000.0)
+      let span = to - from
+      let q = dclamp(t - delay, 0.0, len)
+      let x = from + span * ease.at(if len <= 0.0 { 1.0 } else { q / len })
+      let q0 = dclamp(t - 1.0 - delay, 0.0, len)
+      (x, (x - (from + span * ease.at(if len <= 0.0 { 1.0 } else { q0 / len }))) * 1000.0)
     }
     Spec::Moved(per, over, delay) => {
       if t < delay {
