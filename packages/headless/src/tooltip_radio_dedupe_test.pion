@@ -1,0 +1,162 @@
+import "signals"
+import "view"
+
+test "tooltip cold delay, warm glide, disabled, Escape and disposal" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let tips = TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=50.0)
+  let off = signals::signal(false)
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    root.keymap(view::Keymap::new(tooltip_keys))
+    for i in [1, 2] {
+      nodes.push(root.box(fn(v) {
+        v.width(80.0).height(40.0).points(true)
+        if i == 1 {
+          tips.trigger(v, i, within=false, touch_hold=false)
+        } else {
+          tips.trigger(v, i, within=true, disabled=fn() { off.get() }, says=fn() { "More" })
+        }
+      }))
+    }
+  })
+  tree.frame(200.0, 120.0, now=0.0)
+  tree.at(10.0)
+  tree.pointed_to(Some(nodes[0].id()))
+  tree.frame(200.0, 120.0, now=40.0)
+  assert(shown.untracked() == None, "cold delay")
+  tree.frame(200.0, 120.0, now=70.0)
+  assert(tips.is_open(1), "cold open")
+  tree.at(80.0)
+  tree.pointed_to(None)
+  tree.pointed_to(Some(nodes[1].id()))
+  assert(tips.is_open(2), "warm open")
+  guard tips.glided_from() is Some((from, _)) else { panic("missing glide") }
+  assert(from == nodes[0].id(), "glide origin")
+  off.set(true)
+  assert(shown.untracked() == None, "disable closes")
+  off.set(false)
+  tree.pointed_to(None)
+  tree.pointed_to(Some(nodes[0].id()))
+  assert(tree.stroke(17, 0, 90.0) && shown.untracked() == None, "Escape closes")
+  assert(!tree.stroke(17, 0, 91.0), "Escape passes when closed")
+  tree.pointed_to(None)
+  tree.pointed_to(Some(nodes[0].id()))
+  assert(tips.is_open(1), "open before unmount")
+  tree.dispose()
+  assert(shown.untracked() == None && tips.last.v == None, "release tip and anchor")
+}
+
+test "tooltip repeats and matching text suppress uncut labels" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let tips = TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=1.0)
+  let hover = signals::signal(0)
+  let tree = make_tree(fn(root) {
+    root.box(fn(v) {
+      v.words("A").width(100.0).height(40.0)
+      tips.trigger(v, 1, hovered=fn() { hover.get() == 1 }, repeats=true, says=fn() { panic("repeats skips says") })
+    })
+    root.box(fn(v) {
+      v.words("B").width(100.0).height(40.0)
+      tips.trigger(v, 2, hovered=fn() { hover.get() == 2 }, says=fn() { "B" })
+    })
+  })
+  tree.frame(240.0, 120.0, now=0.0)
+  hover.set(1)
+  tree.frame(240.0, 120.0, now=10.0)
+  assert(shown.untracked() == None, "uncut repeated text")
+  hover.set(2)
+  tree.frame(240.0, 120.0, now=20.0)
+  assert(shown.untracked() == None, "visible matching text")
+  tree.dispose()
+}
+
+test "tooltip hold survives release until lifted timeout" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let tips = TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) })
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    nodes.push(root.box(fn(v) {
+      v.width(100.0).height(40.0)
+      tips.trigger(v, 1, touch_hold=true)
+    }))
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  let id = nodes[0].id()
+  tree.drag_at(id, .Down, 10.0, 10.0, 10.0)
+  tree.frame(200.0, 100.0, now=520.0)
+  assert(tips.is_open(1), "hold opens")
+  tree.drag_at(id, .Up, 10.0, 10.0, 530.0)
+  tree.frame(200.0, 100.0, now=540.0)
+  assert(tips.is_open(1), "lift keeps tip")
+  tree.frame(200.0, 100.0, now=540.0 + tooltip_lifted_ms)
+  assert(shown.untracked() == None, "lift expires")
+  tree.dispose()
+}
+
+test "tab item close keys, group and item disable, semantics and cleanup" {
+  let off = signals::signal(false)
+  let second_off = signals::signal(true)
+  let chosen = signals::signal(1)
+  let closed : Array[Int] = []
+  let nodes : Array[view::View] = []
+  let groups : Array[RadioGroup[Int]] = []
+  let tree = make_tree(fn(root) {
+    radio_group(root, fn() { "Tabs" }, fn() { chosen.get() }, fn(k) { chosen.set(k) }, fn(parent, group) {
+      groups.push(group)
+      let look = fn(v : view::View, _ : RadioItem) { v.width(80.0).height(32.0) |> ignore }
+      nodes.push(group.item(parent, fn() { 1 }, fn() { "One" }, look, on_close=fn() { closed.push(1)
+        chosen.set(2) }))
+      nodes.push(group.item(parent, fn() { 2 }, fn() { "Two" }, look, disabled=fn() { second_off.get() }, on_close=fn() { closed.push(2) }))
+    }, kind=.Tab, disabled=fn() { off.get() })
+  })
+  tree.frame(240.0, 120.0, now=0.0)
+  guard tree.said_of(nodes[0].id()) is Some(s) else { panic("missing tab") }
+  assert(s.role == .Tab && s.label == "One" && s.selected == Some(true), "selected tab")
+  nodes[1].press()
+  assert(chosen.untracked() == 1, "item disabled")
+  second_off.set(false)
+  nodes[1].press()
+  off.set(true)
+  nodes[0].press()
+  assert(chosen.untracked() == 2, "group disables default item")
+  off.set(false)
+  nodes[0].press()
+  nodes[0].ask_focus(visible=true)
+  assert(tree.key_at(group_key_delete, 0, 10.0), "Delete")
+  assert(nodes[1].focused(), "focus handed on")
+  assert(tree.key_at(group_key_backspace, 0, 20.0), "Backspace")
+  assert(closed.length() == 2 && closed[0] == 1 && closed[1] == 2, "close order")
+  tree.dispose()
+  assert(groups[0].items.is_empty() && groups[0].stops.is_empty(), "dispose item and stop")
+}
+
+test "radio tap and slide choose items and clear preview" {
+  let chosen = signals::signal(2)
+  let preview = signals::ref_new(false)
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    radio_group(root, fn() { "Options" }, fn() { chosen.get() }, fn(k) { chosen.set(k) }, fn(parent, group) {
+      let look = fn(v : view::View, _ : RadioItem) { v.width(80.0).height(32.0) |> ignore }
+      nodes.push(group.item(parent, fn() { 1 }, fn() { "A" }, look, slop=8.0))
+      nodes.push(group.item(parent, fn() { 2 }, fn() { "B" }, look, slop=8.0, slide=(500.0, fn(d) {
+        preview.v = d is Some(_)
+        if preview.v { Some(2) } else { None }
+      })))
+    })
+  })
+  tree.frame(240.0, 120.0, now=0.0)
+  let (x, y, _, _) = nodes[0].placed_window_now()
+  tree.drag_at(nodes[0].id(), .Down, x + 5.0, y + 5.0, 10.0)
+  tree.drag_at(nodes[0].id(), .Up, x + 5.0, y + 5.0, 20.0)
+  assert(chosen.untracked() == 1, "tap selects target")
+  tree.frame(240.0, 120.0, now=21.0)
+  guard tree.said_of(nodes[0].id()) is Some(s) else { panic("missing radio") }
+  assert(s.role == .Radio && s.label == "A" && s.check == Some(.On), "checked radio")
+  let id = nodes[1].id()
+  tree.drag_at(id, .Down, 5.0, 5.0, 30.0)
+  tree.drag_at(id, .Moved, 35.0, 5.0, 40.0)
+  assert(preview.v, "horizontal preview")
+  tree.drag_at(id, .Up, 45.0, 5.0, 50.0)
+  assert(chosen.untracked() == 2 && !preview.v, "release chooses and clears")
+  tree.dispose()
+}
