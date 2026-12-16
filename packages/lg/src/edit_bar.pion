@@ -120,7 +120,7 @@ pub fn lg_edit_bar(
             view::Live::By(fn() {
               if b.pressed() {
                 if is_dark_in(btn) { 0xFFFFFF28L } else { 0x00000018L }
-              } else if b.hovered() {
+              } else if (b.hovered() || (!b.disabled() && b.open())) {
                 if is_dark_in(btn) { 0xFFFFFF16L } else { 0x0000000CL }
               } else {
                 clear

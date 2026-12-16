@@ -1011,7 +1011,7 @@ pub fn surface_code_block_node(
           },
           loc=loc,
           fn(b : view::View, btn : headless::Button) -> Unit {
-            let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
+            let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
             let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
             b
             .row(view::Live::Is(true))

@@ -35,7 +35,7 @@ pub fn liquid_checkbox_node(
     let hover_way = motion::NodeWay::new(0.0)
     let press_way = motion::NodeWay::new(0.0)
     let check_way = motion::NodeWay::new(if signals::untracked(checked) || signals::untracked(mixed) { 1.0 } else { 0.0 })
-    row.reacts(at_start=false, fn() { !cb.disabled() && (cb.hovered() || cb.pressed()) }, fn(on : Bool) -> Unit {
+    row.reacts(at_start=false, fn() { !cb.disabled() && ((cb.hovered() || cb.open()) || cb.pressed()) }, fn(on : Bool) -> Unit {
       hover_way.go(row, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
     })
     row.reacts(at_start=false, fn() { !cb.disabled() && cb.pressed() }, fn(on : Bool) -> Unit {
@@ -164,7 +164,7 @@ pub fn liquid_radio_group_node(
               let hover_way = motion::NodeWay::new(0.0)
               let press_way = motion::NodeWay::new(0.0)
               let dot_way = motion::NodeWay::new(if signals::untracked(fn() { it.chosen() }) { 1.0 } else { 0.0 })
-              row.reacts(at_start=false, fn() { !it.disabled() && (it.hovered() || it.pressed()) }, fn(on : Bool) -> Unit {
+              row.reacts(at_start=false, fn() { !it.disabled() && ((it.hovered() || it.open()) || it.pressed()) }, fn(on : Bool) -> Unit {
                 hover_way.go(row, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
               })
               row.reacts(at_start=false, fn() { !it.disabled() && it.pressed() }, fn(on : Bool) -> Unit {
@@ -322,7 +322,7 @@ pub fn liquid_stepper_node(
         is_plus : Bool,
       ) -> Unit {
         let _ = headless::button(loc=loc, cap, btn_label, fn(_e) -> Unit { on_tap() }, disabled=btn_disabled, fn(b : view::View, btn : headless::Button) -> Unit {
-          let hover_t = motion::hover_fade(b, fn() { !btn.disabled() && btn.hovered() })
+          let hover_t = motion::hover_fade(b, fn() { !btn.disabled() && (btn.hovered() || btn.open()) })
           let press_t = motion::hover_fade(b, fn() { !btn.disabled() && btn.pressed() }, duration_ms=motion::pointer_tap_ms)
           let press_way = motion::NodeWay::new(0.0)
           b.reacts(at_start=false, fn() { !btn.disabled() && btn.pressed() }, fn(on : Bool) -> Unit {
@@ -541,11 +541,11 @@ pub fn liquid_chip_node(
       }
       if toggleable {
         headless::toggle(loc=loc, parent, headless::ToggleKind::Button, label, selected, fn(_b : Bool) -> Unit { on_press() }, disabled=disabled, fn(c : view::View, tg : headless::Toggle) -> Unit {
-          build_chip(c, fn() { tg.disabled() }, fn() { tg.hovered() }, fn() { tg.pressed() }, fn() { tg.focus_shown() })
+          build_chip(c, fn() { tg.disabled() }, fn() { (tg.hovered() || tg.open()) }, fn() { tg.pressed() }, fn() { tg.focus_shown() })
         })
       } else {
         headless::button(loc=loc, parent, label, fn(_e) -> Unit { on_press() }, disabled=disabled, fn(c : view::View, btn : headless::Button) -> Unit {
-          build_chip(c, fn() { btn.disabled() }, fn() { btn.hovered() }, fn() { btn.pressed() }, fn() { btn.focus_shown() })
+          build_chip(c, fn() { btn.disabled() }, fn() { (btn.hovered() || btn.open()) }, fn() { btn.pressed() }, fn() { btn.focus_shown() })
         })
       }
     }
@@ -620,15 +620,15 @@ pub fn liquid_chip_node(
         }
         if toggleable {
           let _ = headless::toggle(loc=loc, cap, headless::ToggleKind::Button, label, selected, fn(_b : Bool) -> Unit { on_press() }, disabled=disabled, fn(m : view::View, tg : headless::Toggle) -> Unit {
-            build_main(m, fn() { tg.disabled() }, fn() { tg.hovered() }, fn() { tg.pressed() }, fn() { tg.focus_shown() })
+            build_main(m, fn() { tg.disabled() }, fn() { (tg.hovered() || tg.open()) }, fn() { tg.pressed() }, fn() { tg.focus_shown() })
           })
         } else {
           let _ = headless::button(loc=loc, cap, label, fn(_e) -> Unit { on_press() }, disabled=disabled, fn(m : view::View, btn : headless::Button) -> Unit {
-            build_main(m, fn() { btn.disabled() }, fn() { btn.hovered() }, fn() { btn.pressed() }, fn() { btn.focus_shown() })
+            build_main(m, fn() { btn.disabled() }, fn() { (btn.hovered() || btn.open()) }, fn() { btn.pressed() }, fn() { btn.focus_shown() })
           })
         }
         let _ = headless::button(loc=loc, cap, remove_label, fn(_e) -> Unit { rm() }, disabled=disabled, fn(rb : view::View, btn : headless::Button) -> Unit {
-          let hover_t = motion::hover_fade(rb, fn() { !btn.disabled() && btn.hovered() })
+          let hover_t = motion::hover_fade(rb, fn() { !btn.disabled() && (btn.hovered() || btn.open()) })
           let press_t = motion::hover_fade(rb, fn() { !btn.disabled() && btn.pressed() }, duration_ms=motion::pointer_tap_ms)
           // 36pt wide hit target (`ctrl_hit_least()` tall) with 0pt left overhang (zero overlap with main label) and
           // 6pt right overhang past the capsule edge so adjacent chips spaced >= 8pt apart never collide.

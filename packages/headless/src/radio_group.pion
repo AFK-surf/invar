@@ -107,6 +107,11 @@ pub fn RadioItem::hovered(self : RadioItem) -> Bool {
   self.node.pointed()
 }
 
+/// Whether a layer currently activates this control as its opener.
+pub fn RadioItem::open(self : RadioItem) -> Bool {
+  self.node.opener_active()
+}
+
 ///|
 /// Whether this item has the keyboard's focus and that shows (View::focus_shown).
 pub fn RadioItem::focus_shown(self : RadioItem) -> Bool {

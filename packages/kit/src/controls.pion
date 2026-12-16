@@ -24,7 +24,7 @@ pub fn button(
     parent,
     fn() -> String { label },
     fn(_v : view::View) -> Unit { on_press() },
-    fn(v : view::View, _b : headless::Button) -> Unit {
+    fn(v : view::View, b : headless::Button) -> Unit {
       motion::press_feel(v, live=fn() -> Bool { !disabled() })
       let _ = v
       .center()
@@ -33,7 +33,9 @@ pub fn button(
       .corners(view::Live::Is(Some((8.0, 8.0, 8.0, 8.0))))
       .ground(view::Live::By(fn() -> Int64 {
         let th = ui::tree_theme()
-        if primary { th.accent } else { th.surface }
+        if !b.disabled() && b.open() {
+          if primary { th.primary } else { th.border }
+        } else if primary { th.accent } else { th.surface }
       }))
       .edge(view::Live::By(fn() -> (Double, Int64) {
         (1.0, ui::tree_theme().border)
@@ -41,7 +43,9 @@ pub fn button(
       .alpha(view::Live::By(fn() -> Double { if disabled() { 0.45 } else { 1.0 } }))
       .words(view::Live::Is(label))
       .ink(view::Live::By(fn() -> Int64 {
-        if primary { ui::rgba(255, 255, 255, 255) } else { ui::tree_theme().fg }
+        if primary && !b.disabled() && b.open() {
+          ui::tree_theme().on_primary
+        } else if primary { ui::rgba(255, 255, 255, 255) } else { ui::tree_theme().fg }
       }))
     },
     disabled=disabled,
@@ -462,13 +466,13 @@ pub fn text_field(
       if description != "" {
         let _ = tf.description(col, fn(dv : view::View) -> Unit {
           let _ = dv.words(view::Live::By(fn() -> String { tf.description_text() }))
-            .ink(view::Live::By(fn() -> Int64 { ui::tree_theme().muted }))
+          .ink(view::Live::By(fn() -> Int64 { ui::tree_theme().muted }))
         })
       }
       if error != "" {
         let _ = tf.error(col, fn(ev : view::View) -> Unit {
           let _ = ev.words(view::Live::By(fn() -> String { tf.error_text() }))
-            .ink(view::Live::Is(ui::rgba(220, 53, 69, 255)))
+          .ink(ui::rgba(220, 53, 69, 255))
         })
       }
     })

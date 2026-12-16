@@ -146,7 +146,7 @@ pub fn liquid_toast_node(
             .padding(view::Live::Is((ovl_toast_action_px, 0.0, ovl_toast_action_px, 0.0)))
             .radius(view::Live::Is(ovl_toast_action_h / 2.0))
             .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
-            let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
+            let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
             let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
             b.ground(
               view::Live::By(fn() {
@@ -183,7 +183,7 @@ pub fn liquid_toast_node(
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
             .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
-            ovl_attach_row_ground(b, fn() { btn.hovered() }, fn() { btn.pressed() })
+            ovl_attach_row_ground(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) }, fn() { btn.pressed() })
             lg_focus_ring(b, fn() { btn.focus_shown() })
             let _ = b.box(fn(ic : view::View) -> Unit {
               let _ = ic
@@ -848,7 +848,7 @@ pub fn liquid_list_node(
               .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
               ovl_attach_row_ground(
                 r,
-                fn() { btn.hovered() },
+                fn() { (btn.hovered() || (!btn.disabled() && btn.open())) },
                 fn() { btn.pressed() },
                 selected=fn() { item_sig.get().row.active },
                 disabled=fn() { btn.disabled() },
@@ -944,7 +944,7 @@ pub fn liquid_disclosure_node(
         .alpha(view::Live::By(fn() { if d.disabled() { ovl_disabled_alpha } else { 1.0 } }))
         ovl_attach_row_ground(
           hdr,
-          fn() { d.hovered() },
+          fn() { d.hovered() || (!d.disabled() && hdr.opener_active()) },
           fn() { d.pressed() },
           disabled=fn() { d.disabled() },
         )

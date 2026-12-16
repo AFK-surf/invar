@@ -15,9 +15,9 @@ pub struct Disclosure {
 }
 
 ///|
-/// Whether what it opens is open now (as its caller says).
+/// Whether its controlled content or a layer opened from it is active.
 pub fn Disclosure::open(self : Disclosure) -> Bool {
-  (self.now)()
+  (self.now)() || self.node.opener_active()
 }
 
 ///|

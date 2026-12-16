@@ -47,6 +47,11 @@ pub fn Choice::hovered(self : Choice) -> Bool {
   self.node.pointed()
 }
 
+/// Whether a layer currently activates this control as its opener.
+pub fn Choice::open(self : Choice) -> Bool {
+  self.node.opener_active()
+}
+
 ///|
 /// Whether it has the keyboard's focus and that shows (it came by the keyboard: View::focus_shown).
 pub fn Choice::focus_shown(self : Choice) -> Bool {

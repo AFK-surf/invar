@@ -1,0 +1,192 @@
+import "collections"
+import "signals"
+
+/// Whether a live layer activates this node. Independent of pointer and focus feedback.
+pub fn View::opener_active(self : View) -> Bool {
+  self.read_opener(false)
+}
+
+/// Whether a live layer activates this node or a descendant.
+pub fn View::opener_active_in(self : View) -> Bool {
+  self.read_opener(true)
+}
+
+/// Untracked counterpart of opener_active.
+pub fn View::has_opener_active(self : View) -> Bool {
+  self.live() is Some(_) && self.tree.active_openers.contains(self.id())
+}
+
+/// Untracked counterpart of opener_active_in.
+pub fn View::has_opener_active_in(self : View) -> Bool {
+  self.live() is Some(_) && self.tree.active_openers_in.contains(self.id())
+}
+
+fn View::read_opener(self : View, subtree : Bool) -> Bool {
+  guard self.live() is Some(n) else { return false }
+  let extra = n.interact.input.extra
+  let was = if subtree { extra.opener_active_in_slot } else { extra.opener_active_slot }
+  let live = signals::bool_slot_read_live(was)
+  if live >= 0 {
+    return live != 0
+  }
+  let initial = if subtree { self.has_opener_active_in() } else { self.has_opener_active() }
+  let h = signals::bool_slot_ensure(was, initial)
+  if h != was {
+    if subtree {
+      n.input_extra_mut().opener_active_in_slot = h
+    } else {
+      n.input_extra_mut().opener_active_slot = h
+    }
+  }
+  signals::bool_slot_read(h, initial)
+}
+
+fn change_opener_count(counts : collections::OrderedMap[NodeId, Int], id : NodeId, delta : Int, slot : Int64) -> Unit {
+  let old = counts.get(id).unwrap_or(0)
+  let next = old + delta
+  if next > 0 {
+    counts.set(id, next)
+  } else {
+    counts.remove(id)
+  }
+  if slot != -1L && (old > 0) != (next > 0) {
+    signals::bool_slot_set(slot, next > 0, old > 0)
+  }
+}
+
+fn Tree::opener_chain(self : Tree, start : Int, delta : Int) -> Unit {
+  let mut i = start
+  while i >= 0 {
+    let n = self.nodes[i]
+    if !n.is_live() {
+      break
+    }
+    change_opener_count(self.active_openers_in, NodeId::{ at: i, gen: n.gen() }, delta, n.interact.input.extra.opener_active_in_slot)
+    i = n.parent()
+  }
+}
+
+// Transfer the entire subtree's references once its physical parent and the child lists agree.
+fn Tree::move_openers(self : Tree, id : NodeId, parent : Int, sign : Int) -> Unit {
+  if self.active_openers_in.get(id) is Some(count) {
+    signals::batch(fn() { self.opener_chain(parent, sign * count) })
+  }
+}
+
+fn Tree::drop_openers(self : Tree, id : NodeId, parent : Int) -> Unit {
+  let count = self.active_openers_in.get(id).unwrap_or(0)
+  self.active_openers.remove(id)
+  self.active_openers_in.remove(id)
+  if count > 0 && parent >= 0 {
+    signals::batch(fn() { self.opener_chain(parent, -count) })
+  }
+}
+
+fn Tree::change_opener(self : Tree, id : NodeId, delta : Int) -> Unit {
+  guard self.alive_id(id) else { return }
+  signals::batch(fn() {
+    change_opener_count(self.active_openers, id, delta, self.nodes[id.at].interact.input.extra.opener_active_slot)
+    self.opener_chain(id.at, delta)
+  })
+}
+
+// A layer can outlive its input. Only a cause still pending dispatch can be retracted.
+fn Tree::implicit_opener(self : Tree, layer : NodeId) -> (Option[NodeId], Int) {
+  let mut i = layer.at
+  while i >= 0 {
+    let anc = NodeId::{ at: i, gen: self.nodes[i].gen() }
+    if self.acted_opener_of(anc) is Some(id) && self.alive_id(id) && id != layer && !self.holds(layer, id) {
+      for pair in self.acted_layers {
+        if pair.1 == anc {
+          return (Some(id), pair.0)
+        }
+      }
+      return (Some(id), 0)
+    }
+    i = self.nodes[i].parent()
+  }
+  if self.acted_on_now() is Some(id) && id != layer && !self.holds(layer, id) && !self.holds(id, layer) {
+    return (Some(id), signals::current_cause())
+  }
+  (Option::None, 0)
+}
+
+/// Keep the target, nearest declared opener, or node acted on active while this layer is present.
+/// A late-mounted trigger can supply target_by, followed while this layer lives. A fixed target wins.
+/// Leaving releases immediately. A reversal restores the reference while the layer is enabled.
+pub fn View::activates_opener(self : View, active? : () -> Bool, target? : NodeId, target_by? : () -> Option[NodeId]) -> View {
+  guard self.live() is Some(_) else { return self }
+  let tree = self.tree
+  let layer = self.id()
+  let fallback : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let held : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let release = fn() {
+    if held.v is Some(id) {
+      held.v = Option::None
+      tree.change_opener(id, -1)
+    }
+  }
+  let resolve = fn() -> Option[NodeId] {
+    if target is Some(id) {
+      return Some(id)
+    }
+    if target_by is Some(read) && signals::untracked(read) is Some(id) {
+      return Some(id)
+    }
+    if tree.opener_of(layer) is Some(Opener::ByNode(id)) {
+      return Some(id)
+    }
+    let (implicit, cause) = tree.implicit_opener(layer)
+    if implicit is Some(id) {
+      fallback.v = Some(id)
+      if cause != 0 {
+        tree.acted_activators.push((cause, fn() {
+          fallback.v = Option::None
+          release()
+        }))
+      }
+    }
+    // A leave reversal may happen long after the original input.
+    fallback.v
+  }
+  let acquire = fn() {
+    if held.v is Some(_) || self.leaving_now() {
+      return
+    }
+    if resolve() is Some(id) && tree.alive_id(id) && id != layer && !tree.holds(layer, id) {
+      held.v = Some(id)
+      tree.change_opener(id, 1)
+    }
+  }
+  let enabled = active.unwrap_or(fn() { true })
+  let refresh = fn() {
+    if !self.leaving_now() && signals::untracked(enabled) {
+      acquire()
+    } else {
+      release()
+    }
+  }
+  self.on_leaving(release).on_back(refresh).owns(release)
+  if target is None && target_by is Some(read_target) {
+    self.reacts(read_target, at_start=false, fn(_) {
+      signals::batch(fn() {
+        release()
+        refresh()
+      })
+    })
+  }
+  if active is Some(read) {
+    self.reacts(read, at_start=false, fn(on) {
+      if on {
+        acquire()
+      } else {
+        if !self.leaving_now() {
+          fallback.v = Option::None
+        }
+        release()
+      }
+    })
+  }
+  refresh()
+  self
+}

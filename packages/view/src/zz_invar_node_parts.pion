@@ -1635,6 +1635,8 @@ struct NodeInputExtra {
   mut beside_piece : Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]
   // (bool slot of View::focus_within)
   mut focus_within_slot : Int64
+  mut opener_active_slot : Int64
+  mut opener_active_in_slot : Int64
   mut row_cell : Option[signals::Signal[Bool]]
   mut size_cell : Option[signals::Signal[Option[(Double, Double)]]]
   mut tucked_under : Option[(Int, () -> Double)]
@@ -1690,6 +1692,8 @@ fn NodeInputExtra::new() -> NodeInputExtra {
     beside_point: Option::None,
     beside_piece: Option::None,
     focus_within_slot: -1L,
+    opener_active_slot: -1L,
+    opener_active_in_slot: -1L,
     row_cell: Option::None,
     size_cell: Option::None,
     tucked_under: Option::None,
@@ -3058,6 +3062,8 @@ fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
   self.beside_point is Option::None &&
   self.beside_piece is Option::None &&
   self.focus_within_slot == -1L &&
+  self.opener_active_slot == -1L &&
+  self.opener_active_in_slot == -1L &&
   self.row_cell is Option::None &&
   self.size_cell is Option::None &&
   self.tucked_under is Option::None &&
@@ -5014,6 +5020,8 @@ fn NodeInputExtra::mend_from(self : NodeInputExtra, d : NodeInputExtra) -> Unit 
   self.beside_point = d.beside_point
   self.beside_piece = d.beside_piece
   self.focus_within_slot = d.focus_within_slot
+  self.opener_active_slot = d.opener_active_slot
+  self.opener_active_in_slot = d.opener_active_in_slot
   self.row_cell = d.row_cell
   self.size_cell = d.size_cell
   self.tucked_under = d.tucked_under

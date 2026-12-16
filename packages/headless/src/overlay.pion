@@ -374,7 +374,7 @@ pub fn overlays_open(tree : view::Tree) -> Int {
 /// beside it). Its node is made at `loc` (`made_for` where a library's part over it was asked for), as the button's is.
 /// Its caller makes it while it shows (View::show). The node.
 
-pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look : (view::View, Overlay) -> Unit, modal? : Bool, dismiss_on_escape? : Bool, dismiss_on_outside? : Bool, inert? : () -> Bool, anchor? : view::View, auto_focus? : Bool, return_focus? : Bool, label? : () -> String, before_dismiss? : (OverlayDismiss) -> Bool, keeps? : () -> Array[view::View], leaves_typing? : Bool, held_back_goes_on? : Bool, first_takes? : (view::Said) -> Bool, initial_focus? : view::View, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look : (view::View, Overlay) -> Unit, modal? : Bool, dismiss_on_escape? : Bool, dismiss_on_outside? : Bool, inert? : () -> Bool, anchor? : view::View, auto_focus? : Bool, return_focus? : Bool, label? : () -> String, before_dismiss? : (OverlayDismiss) -> Bool, keeps? : () -> Array[view::View], leaves_typing? : Bool, held_back_goes_on? : Bool, first_takes? : (view::Said) -> Bool, initial_focus? : view::View, activates_opener? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let modal = modal.unwrap_or(false)
   let dismiss_on_escape = dismiss_on_escape.unwrap_or(true)
   let dismiss_on_outside = dismiss_on_outside.unwrap_or(true)
@@ -401,6 +401,9 @@ pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look 
     }
     if return_focus && anchor is Some(a) {
       v.opened_by(.ByNode(a.id())) |> ignore
+    }
+    if activates_opener.unwrap_or(false) {
+      v.activates_opener(active=live, target?=match anchor { Some(a) => Some(a.id()), None => None })
     }
     if leaves_typing {
       v.leaves_typing() |> ignore

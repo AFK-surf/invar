@@ -111,7 +111,7 @@ pub fn liquid_swatch_grid_node(
             fn(cell : view::View, it : headless::RadioItem) -> Unit {
               let hover_way = motion::NodeWay::new(0.0)
               let press_way = motion::NodeWay::new(0.0)
-              cell.reacts(at_start=false, fn() { !it.disabled() && it.hovered() }, fn(on : Bool) -> Unit {
+              cell.reacts(at_start=false, fn() { !it.disabled() && (it.hovered() || it.open()) }, fn(on : Bool) -> Unit {
                 hover_way.go(cell, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
               })
               cell.reacts(at_start=false, fn() { !it.disabled() && it.pressed() }, fn(on : Bool) -> Unit {

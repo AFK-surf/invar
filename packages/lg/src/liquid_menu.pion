@@ -754,7 +754,7 @@ pub fn liquid_menu_button_node(
       about=view::Pivot::At(0.5, 0.5),
     )
     if flat && ghost {
-      let hover_t = motion::hover_fade(t, fn() { disc.hovered() && !disc.disabled() })
+      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t.ground(view::Live::By(fn() {
         let d = is_dark_in(t)
@@ -762,7 +762,7 @@ pub fn liquid_menu_button_node(
         if et != clear {
           et
         } else {
-          let base = if open() { ovl_action_pill_ground(d) } else { clear }
+          let base = if disc.open() { ovl_action_pill_ground(d) } else { clear }
           let h = hover_t()
           let p = press_t()
           let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
@@ -770,7 +770,7 @@ pub fn liquid_menu_button_node(
         }
       }))
     } else if flat {
-      let hover_t = motion::hover_fade(t, fn() { disc.hovered() && !disc.disabled() })
+      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t
       .ground(view::Live::By(fn() {
@@ -779,7 +779,7 @@ pub fn liquid_menu_button_node(
         if et != clear {
           et
         } else {
-          let base = if open() {
+          let base = if disc.open() {
             ovl_action_pill_ground(d)
           } else if d {
             0xFFFFFF22L
@@ -974,7 +974,7 @@ pub fn liquid_select_node(
         .radius(view::Live::Is(ovl_select_radius))
         .scale(view::Live::By(fn() { 1.0 - 0.02 * clamp(press_way.shown(pill), 0.0, 1.0) }))
         if is_flat {
-          let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
+          let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && (disc.hovered() || disc.open()) })
           let press_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.pressed() }, duration_ms=motion::pointer_tap_ms)
           let _ = pill
           .ground(view::Live::By(fn() {

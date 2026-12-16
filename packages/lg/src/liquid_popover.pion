@@ -2130,7 +2130,7 @@ pub fn liquid_popover_button_node(
       about=view::Pivot::At(0.5, 0.5),
     )
     if flat && ghost {
-      let hover_t = motion::hover_fade(t, fn() { disc.hovered() && !disc.disabled() })
+      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t.ground(view::Live::By(fn() {
         let d = is_dark_in(t)
@@ -2138,7 +2138,7 @@ pub fn liquid_popover_button_node(
         if et != clear {
           et
         } else {
-          let base = if open() || (active() && neutral_active) { ovl_action_pill_ground(d) } else { clear }
+          let base = if disc.open() || (active() && neutral_active) { ovl_action_pill_ground(d) } else { clear }
           let h = hover_t()
           let p = press_t()
           let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
@@ -2146,7 +2146,7 @@ pub fn liquid_popover_button_node(
         }
       }))
     } else if flat {
-      let hover_t = motion::hover_fade(t, fn() { disc.hovered() && !disc.disabled() })
+      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t
       .ground(view::Live::By(fn() {
@@ -2155,7 +2155,7 @@ pub fn liquid_popover_button_node(
         if et != clear {
           et
         } else {
-          let base = if open() || (active() && neutral_active) {
+          let base = if disc.open() || (active() && neutral_active) {
             ovl_action_pill_ground(d)
           } else if d {
             0xFFFFFF22L

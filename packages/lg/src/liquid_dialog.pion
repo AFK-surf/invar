@@ -106,7 +106,7 @@ fn dialog_button(
 ) -> view::View {
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, fn(b : view::View, btn : headless::Button) -> Unit {
     let btn_r = button_h / 2.0
-    let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
+    let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
     let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
     // `ctrl_hit_least()` hit area around the 32pt visual capsule: negative vertical margins keep layout height and the
     // 12 + 16 = 28 concentric edge.

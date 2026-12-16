@@ -417,7 +417,7 @@ pub fn liquid_icon_button_node(
     ih.attach(b)
     let hover_way = motion::NodeWay::new(0.0)
     let press_way = motion::NodeWay::new(0.0)
-    b.reacts(at_start=false, fn() { !btn.disabled() && btn.hovered() }, fn(on : Bool) -> Unit {
+    b.reacts(at_start=false, fn() { !btn.disabled() && (btn.hovered() || btn.open()) }, fn(on : Bool) -> Unit {
       hover_way.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
     })
     let eff_tint = fn(d : Bool) -> Int64 {
@@ -665,7 +665,7 @@ pub fn liquid_button_group_node(
                 0.0
               } else if btn.pressed() {
                 1.0
-              } else if btn.hovered() {
+              } else if btn.hovered() || btn.open() {
                 0.5
               } else {
                 0.0

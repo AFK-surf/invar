@@ -161,7 +161,7 @@ pub fn liquid_button_node(
         about=view::Pivot::At(0.5, 0.5),
       )
       if is_flat && ghost {
-        let hover_t = motion::hover_fade(b, fn() { btn.hovered() && !btn.disabled() })
+        let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || btn.open()) && !btn.disabled() })
         let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
         let _ = pill.ground(view::Live::By(fn() {
           let d = is_dark_in(pill)
@@ -182,7 +182,7 @@ pub fn liquid_button_node(
           }
         }))
       } else if is_flat {
-        let hover_t = motion::hover_fade(b, fn() { btn.hovered() && !btn.disabled() })
+        let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || btn.open()) && !btn.disabled() })
         let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
         let _ = pill
         .ground(view::Live::By(fn() {
@@ -272,6 +272,14 @@ pub fn liquid_button_node(
               clamp(press_way.shown(ov), 0.0, 1.0)
             }
           }))
+        })
+      }
+      if !is_flat {
+        let hover = motion::hover_fade(b, fn() { !btn.disabled() && (btn.hovered() || btn.open()) })
+        pill.box(fn(wash) {
+          wash.over(true).points(false).radius(r)
+          .ground(fn() { ctrl_hover_ink(is_dark_in(wash)) })
+          .alpha(fn() { clamp(hover(), 0.0, 1.0) * ctrl_hover_alpha })
         })
       }
       let _ = pill.box(fn(c : view::View) -> Unit {

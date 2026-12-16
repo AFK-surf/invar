@@ -500,7 +500,7 @@ fn composer_flat_icon_btn(
     fn() { label },
     fn(_e) -> Unit { press() },
     fn(b : view::View, btn : headless::Button) -> Unit {
-      let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
+      let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
       let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
       // (`ctrl_hit_least()` tall but 36pt wide whatever the input, laid out at 34pt: the field beside it starts right
       // after, so the press area grows only up and down)

@@ -1,0 +1,166 @@
+import "signals"
+
+test "opener references follow nested layers, leave reversal and target destruction" {
+  let t = Tree::new(fn(_) { })
+  let root = t.root()
+  let row = root.box(fn(_) { })
+  let target = row.box(fn(_) { })
+  let changes : Array[Bool] = []
+  root.reacts(fn() { target.opener_active() }, at_start=false, fn(on) { changes.push(on) })
+  t.lit_all(true)
+  debug_assert(!target.opener_active() && !row.opener_active_in(), "inspection cannot activate an opener")
+  t.lit_all(false)
+  let outer = root.box(fn(v) { v.opened_by(.ByNode(target.id())).activates_opener() })
+  let inner = outer.box(fn(v) { v.activates_opener() })
+  debug_assert(target.has_opener_active() && target.opener_active_in(), "target")
+  debug_assert(!row.opener_active() && row.opener_active_in() && root.has_opener_active_in(), "ancestors")
+  outer.drop(inner)
+  debug_assert(target.opener_active() && changes.length() == 1, "one reference left")
+  root.leave(outer, 100.0)
+  debug_assert(!target.opener_active() && !row.opener_active_in(), "immediate release")
+  root.come_back(outer)
+  debug_assert(target.opener_active() && changes.length() == 3, "reversal")
+  root.drop(row)
+  debug_assert(!root.opener_active_in() && t.active_openers.length() == 0 && t.active_openers_in.length() == 0, "no dead references")
+  root.drop(outer)
+  t.dispose()
+}
+
+test "pointer and keyboard menu requests activate the handling node but programmatic requests do not" {
+  let t = Tree::new(fn(_) { })
+  let root = t.root()
+  let layers : Array[View] = []
+  let row = root.box(fn(v) {
+    v.width(100.0).height(60.0).on_menu(fn(_) {
+      layers.push(root.box(fn(layer) { layer.activates_opener() }))
+    })
+  })
+  let child = row.box(fn(v) { v.width(20.0).height(20.0) })
+  t.frame(200.0, 200.0, now=0.0)
+  t.from_person(fn() { t.menu_at(10.0, 10.0, 1.0) |> ignore })
+  debug_assert(row.opener_active(), "secondary button")
+  root.drop(layers[0])
+  t.from_person(fn() { t.menu_for(child.id(), 2.0, by=.Keys) |> ignore })
+  debug_assert(row.opener_active() && !child.opener_active(), "ContextMenu and Shift+F10")
+  root.drop(layers[1])
+  t.from_person(fn() { t.menu_for(child.id(), 3.0, by=.Asked) |> ignore })
+  debug_assert(!row.opener_active() && layers.length() == 3, "asked by code")
+  t.dispose()
+}
+
+test "gesture hold activates its opener without attributing unrelated timers" {
+  let t = Tree::new(fn(_) { })
+  let root = t.root()
+  let item = root.box(fn(v) {
+    v.width(100.0).height(50.0).gesture(6.0, hold=(100.0, fn(_) {
+      root.box(fn(layer) { layer.activates_opener() })
+    }))
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  t.drag_at(item.id(), .Down, 10.0, 10.0, 1.0)
+  root.at_moment(110.0, fn() { debug_assert(t.acted_on_now() is None, "ordinary timer") }) |> ignore
+  t.advance(120.0)
+  debug_assert(item.opener_active(), "long press")
+  t.dispose()
+}
+
+test "a rejected key retracts synchronous activation and cannot activate another tree" {
+  let a = Tree::new(fn(_) { })
+  let b = Tree::new(fn(_) { })
+  let key = a.root().box(fn(v) {
+    v.on_key(fn(_) {
+      a.root().box(fn(layer) {
+        layer.focus_returns()
+        layer.box(fn(child) { child.activates_opener() })
+      })
+      a.root().box(fn(layer) { layer.activates_opener() })
+      b.root().box(fn(layer) { layer.activates_opener() })
+      debug_assert(v.has_opener_active() && !b.root().has_opener_active_in(), "local only")
+      false
+    })
+  })
+  a.from_person(fn() { a.key_at(65, 0, 1.0, within=Some(key.id())) |> ignore })
+  debug_assert(!key.has_opener_active() && a.acted_activators.length() == 0, "retracted")
+  a.dispose()
+  b.dispose()
+}
+
+test "a retained layer resolves its opener on each activation" {
+  let t = Tree::new(fn(_) { })
+  let root = t.root()
+  let shown = signals::signal(false)
+  let first = root.box(fn(v) { v.on_press(fn() { shown.set(true) }) })
+  let second = root.box(fn(v) { v.on_press(fn() { shown.set(true) }) })
+  root.box(fn(v) { v.activates_opener(active=fn() { shown.get() }) })
+  t.from_person(fn() { t.run_press_at(first.id(), 1.0) |> ignore })
+  debug_assert(first.has_opener_active(), "first input")
+  shown.set(false)
+  t.from_person(fn() { t.run_press_at(second.id(), 2.0) |> ignore })
+  debug_assert(!first.has_opener_active() && second.has_opener_active(), "second input")
+  t.dispose()
+}
+
+test "activation observers see coherent parent and child links through park, take and drop" {
+  let t = Tree::new(fn(_) { })
+  let root = t.root()
+  let panel = root.box(fn(_) { })
+  let row = panel.box(fn(_) { })
+  let target = row.box(fn(_) { })
+  let layer = root.box(fn(v) { v.activates_opener(target=target.id()) })
+  let seen : Array[Bool] = []
+  panel.reacts(fn() { panel.opener_active_in() }, at_start=false, fn(on) {
+    debug_assert(root.opener_active_in() == on, "ancestor counts already agree")
+    if on {
+      debug_assert(row.parent() is Some(p) && p.id() == panel.id(), "attached")
+      debug_assert(panel.kids().length() == 1 && panel.kids()[0].id() == row.id(), "listed")
+      debug_assert(!t.parked_slots.contains(row.at), "not parked")
+    } else {
+      debug_assert(panel.kids().is_empty() && row.parent() is None, "fully detached")
+      debug_assert(t.parked_slots.contains(row.at) == row.alive(), "park bookkeeping")
+    }
+    seen.push(on)
+    let transient = panel.box(fn(_) { })
+    panel.drop(transient)
+  })
+  let wake = panel.park(row)
+  panel.take_in(row)
+  wake()
+  panel.drop(row)
+  debug_assert(seen.length() == 3 && !seen[0] && seen[1] && !seen[2], "only three transitions")
+  debug_assert(panel.kids().is_empty() && !target.alive() && !root.opener_active_in(), "no stale descendants")
+  root.drop(layer)
+  t.dispose()
+}
+
+test "activation observers may dispose their parent while a target is detached" {
+  let t = Tree::new(fn(_) { })
+  let root = t.root()
+  let panel = root.box(fn(_) { })
+  let row = panel.box(fn(_) { })
+  let target = row.box(fn(_) { })
+  root.box(fn(v) { v.activates_opener(target=target.id()) })
+  panel.reacts(fn() { panel.opener_active_in() }, at_start=false, fn(on) {
+    if !on {
+      debug_assert(!root.opener_active_in() && panel.kids().is_empty(), "consistent before disposal")
+      root.drop(panel)
+    }
+  })
+  panel.drop(row)
+  debug_assert(!panel.alive() && root.kids().length() == 1, "parent released")
+  t.dispose()
+}
+
+test "invalid implicit openers never register a cause rollback" {
+  let t = Tree::new(fn(_) { })
+  let layer = t.root().box(fn(_) { })
+  let child = layer.box(fn(_) { })
+  t.from_person(fn() {
+    for id in [child.id(), layer.id(), t.root().id()] {
+      t.with_acted(id, None, fn() {
+        layer.activates_opener()
+        debug_assert(t.acted_activators.is_empty() && !t.root().opener_active_in(), "invalid target")
+      })
+    }
+  })
+  t.dispose()
+}
