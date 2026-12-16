@@ -19,35 +19,15 @@ cd "$WORK"
 
 REUSE_ARCHIVE=0
 INCREMENTAL=1
-STAMP_DIR="$WORK/stamps"
 COMPILER_ID="cc 1|sdk 1"
 NATIVE_FINGERPRINT="$ROOT/scripts/native-fingerprint.py"
 cc_slot_acquire() { :; }
 cc_slot_release() { :; }
 # shellcheck source=native-build-one.sh
 source "$ROOT/scripts/native-build-one.sh"
-mkdir -p "$STAMP_DIR" inc q sys a b out
 
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
-w inc/pre.h '#define PRE 1\n'
-w inc/angle.h '#define ANGLE 1\n'
-w inc/macro.h '#define MACRO 1\n'
-w inc/comment.h '#define COMMENT 1\n'
-w inc/cont.h '#define CONT 1\n'
-w a/nx.h '#include_next "nx.h"\n'
-w b/nx.h '#define NEXT 1\n'
-w b/shadow.h '#define SHADOW 1\n'
-w q/quoted.h '#define QUOTED 1\n'
-w sys/sysh.h '#define SYSH 1\n'
-w inc/tbl.inc '#include "deep.h"\n'
-w inc/deep.h '#define DEEP 1\n'
-w inc/unused.h '#define UNUSED 1\n'
-w main.c '#include <angle.h>\n#define HDR "macro.h"\n#include HDR\n/* c */ #include "comment.h"\n#include \\\n  "cont.h"\n#include "nx.h"\n#include "shadow.h"\n#include "quoted.h"\n#include <sysh.h>\n#include "tbl.inc"\nint main(void) { return PRE + ANGLE + MACRO + COMMENT + CONT + NEXT + SHADOW + QUOTED + SYSH + DEEP; }\n'
 
-FLAGS=(-O0)
-COMPILER="$CC"
-FAILS=0
-TARGET=main
 # expect <REBUILD|FRESH> <case>: builds the target once and checks what build_one said.
 expect() {
   local want="$1" what="$2" got
@@ -79,197 +59,251 @@ change() {
   expect FRESH "  then unchanged"
 }
 
-expect REBUILD "first build"
-expect FRESH "nothing changed"
-printf '#define UNUSED 2\n' > inc/unused.h
-expect FRESH "a header it does not include changed"
-change inc/angle.h "an angle include found through -I"
-change inc/macro.h "a macro include"
-change inc/comment.h "an include after a block comment"
-change inc/cont.h "an include continued on the next line"
-change b/nx.h "the header #include_next reaches"
-change inc/pre.h "the file -include names"
-change q/quoted.h "a header found through -iquote"
-change sys/sysh.h "a header found through -isystem"
-change inc/deep.h "a header included by a .inc file"
-w a/shadow.h '#define SHADOW 2\n'
-expect REBUILD "a new header shadows the one found later on the path"
-expect FRESH "  then unchanged"
-FLAGS=(-O0 -DNEW_FLAG)
-expect REBUILD "its command line changed"
-expect FRESH "  then unchanged"
-COMPILER_ID="cc 1|sdk 2"
-expect REBUILD "the SDK identity changed"
-COMPILER_ID="cc 2|sdk 2"
-expect REBUILD "the compiler identity changed"
-expect FRESH "  then unchanged"
-# (values the compiler still works with: an empty include directory, the same SDK path spelled with a trailing /,
-# another deployment target)
-SDK_NOW="${SDKROOT:-$(xcrun --show-sdk-path 2>/dev/null || echo /usr)}"
-for var in CPATH SDKROOT MACOSX_DEPLOYMENT_TARGET; do
-  old="${!var-}"
-  case "$var" in
-    CPATH) new="$WORK/empty-include-dir" ;;
-    SDKROOT) new="$SDK_NOW/" ;;
-    MACOSX_DEPLOYMENT_TARGET) new="13.0"; [ "$old" != 13.0 ] || new=14.0 ;;
-  esac
-  mkdir -p "$WORK/empty-include-dir"
-  export "$var=$new"
-  expect REBUILD "\$$var changed"
-  if [ -n "$old" ]; then export "$var=$old"; else unset "$var"; fi
-  expect REBUILD "  and back"
-done
-rm out/main.o
-expect REBUILD "its output is gone"
-rm -f "$STAMP_DIR/main"
-expect REBUILD "its stamp is gone"
-printf 'not json' > "$STAMP_DIR/main"
-expect REBUILD "its stamp cannot be read"
-expect FRESH "  then unchanged"
-# a compiler whose dependency pass (-M) fails: never stamped fresh
-cat > failm <<EOF
+# Run the three independent test groups in parallel, each in its own isolated working directory.
+(
+  set -euo pipefail
+  G="$WORK/g1"
+  STAMP_DIR="$G/stamps"
+  mkdir -p "$STAMP_DIR" "$G/inc" "$G/q" "$G/sys" "$G/a" "$G/b" "$G/out"
+  cd "$G"
+
+  w inc/pre.h '#define PRE 1\n'
+  w inc/angle.h '#define ANGLE 1\n'
+  w inc/macro.h '#define MACRO 1\n'
+  w inc/comment.h '#define COMMENT 1\n'
+  w inc/cont.h '#define CONT 1\n'
+  w a/nx.h '#include_next "nx.h"\n'
+  w b/nx.h '#define NEXT 1\n'
+  w b/shadow.h '#define SHADOW 1\n'
+  w q/quoted.h '#define QUOTED 1\n'
+  w sys/sysh.h '#define SYSH 1\n'
+  w inc/tbl.inc '#include "deep.h"\n'
+  w inc/deep.h '#define DEEP 1\n'
+  w inc/unused.h '#define UNUSED 1\n'
+  w main.c '#include <angle.h>\n#define HDR "macro.h"\n#include HDR\n/* c */ #include "comment.h"\n#include \\\n  "cont.h"\n#include "nx.h"\n#include "shadow.h"\n#include "quoted.h"\n#include <sysh.h>\n#include "tbl.inc"\nint main(void) { return PRE + ANGLE + MACRO + COMMENT + CONT + NEXT + SHADOW + QUOTED + SYSH + DEEP; }\n'
+
+  FLAGS=(-O0)
+  COMPILER="$CC"
+  FAILS=0
+  TARGET=main
+
+  expect REBUILD "first build"
+  expect FRESH "nothing changed"
+  printf '#define UNUSED 2\n' > inc/unused.h
+  expect FRESH "a header it does not include changed"
+  change inc/angle.h "an angle include found through -I"
+  change inc/macro.h "a macro include"
+  change inc/comment.h "an include after a block comment"
+  change inc/cont.h "an include continued on the next line"
+  change b/nx.h "the header #include_next reaches"
+  change inc/pre.h "the file -include names"
+  change q/quoted.h "a header found through -iquote"
+  change sys/sysh.h "a header found through -isystem"
+  change inc/deep.h "a header included by a .inc file"
+  w a/shadow.h '#define SHADOW 2\n'
+  expect REBUILD "a new header shadows the one found later on the path"
+  expect FRESH "  then unchanged"
+  FLAGS=(-O0 -DNEW_FLAG)
+  expect REBUILD "its command line changed"
+  expect FRESH "  then unchanged"
+  COMPILER_ID="cc 1|sdk 2"
+  expect REBUILD "the SDK identity changed"
+  COMPILER_ID="cc 2|sdk 2"
+  expect REBUILD "the compiler identity changed"
+  expect FRESH "  then unchanged"
+  # (values the compiler still works with: an empty include directory, the same SDK path spelled with a trailing /,
+  # another deployment target)
+  SDK_NOW="${SDKROOT:-$(xcrun --show-sdk-path 2>/dev/null || echo /usr)}"
+  for var in CPATH SDKROOT MACOSX_DEPLOYMENT_TARGET; do
+    old="${!var-}"
+    case "$var" in
+      CPATH) new="$G/empty-include-dir" ;;
+      SDKROOT) new="$SDK_NOW/" ;;
+      MACOSX_DEPLOYMENT_TARGET) new="13.0"; [ "$old" != 13.0 ] || new=14.0 ;;
+    esac
+    mkdir -p "$G/empty-include-dir"
+    export "$var=$new"
+    expect REBUILD "\$$var changed"
+    if [ -n "$old" ]; then export "$var=$old"; else unset "$var"; fi
+    expect REBUILD "  and back"
+  done
+  rm out/main.o
+  expect REBUILD "its output is gone"
+  rm -f "$STAMP_DIR/main"
+  expect REBUILD "its stamp is gone"
+  printf 'not json' > "$STAMP_DIR/main"
+  expect REBUILD "its stamp cannot be read"
+  expect FRESH "  then unchanged"
+  # a compiler whose dependency pass (-M) fails: never stamped fresh
+  cat > failm <<EOF
 #!/bin/sh
 for a in "\$@"; do [ "\$a" = -M ] && exit 1; done
 exec "$CC" "\$@"
 EOF
-chmod +x failm
-COMPILER="$WORK/failm"
-expect REBUILD "the dependency pass fails"
-expect REBUILD "  and still fails (never fresh)"
-COMPILER="$CC"
-expect REBUILD "back to a working compiler"
-expect FRESH "  then unchanged"
+  chmod +x failm
+  COMPILER="$G/failm"
+  expect REBUILD "the dependency pass fails"
+  expect REBUILD "  and still fails (never fresh)"
+  COMPILER="$CC"
+  expect REBUILD "back to a working compiler"
+  expect FRESH "  then unchanged"
 
-# A source in a directory of its own, built without -I for it (as the test programs are): a quoted include and
-# __has_include look in the including file's own directory first, so a header new there under a name it looks up
-# must rebuild, and so must one new next to an included header under such a name; and an object given on the
-# command line from outside the repository is an input too.
-mkdir -p src hdr
-w hdr/inner.h '#include "leaf.h"\n'
-w hdr/leaf.h '#define LEAF 1\n'
-w inc/Table.dat '0\n'
-w src/own.c '#include "foo.h"\n#include "inner.h"\n#if __has_include("opt.h")\n#define OPT 1\n#else\n#define OPT 0\n#endif\n#if __has_include("config") || __has_include("extra.c") || __has_include("Bar.H") || __has_include(<sub/angled.h>)\n#define ASKED 1\n#else\n#define ASKED 0\n#endif\n/* __has_include(MACRO_IN_A_COMMENT) */\nint own(void) { return VAL + LEAF + OPT + ASKED +\n#include "Table.dat"\n; }\n'
-w inc/foo.h '#define VAL 0\n'
-OUTSIDE="$(mktemp -d "${TMPDIR:-/tmp}/native-incr-out.XXXXXX")"
-printf 'int outside_v = 1;\n' > "$OUTSIDE/obj.c"
-"$CC" -c -o "$OUTSIDE/obj.o" "$OUTSIDE/obj.c"
-TARGET=own
-expect REBUILD "first build of a source in its own directory, with an object from outside the repository"
-expect FRESH "  then unchanged"
-w src/foo.h '#define VAL 1\n'
-expect REBUILD "a new header beside the source shadows the -I one"
-expect FRESH "  then unchanged"
-w src/opt.h '#define OPTV 1\n'
-expect REBUILD "a new header __has_include looks for appears beside the source"
-expect FRESH "  then unchanged"
-w src/LEAF.H '#define LEAF 1\n'
-expect REBUILD "a new file named as an included header but for case"
-expect FRESH "  then unchanged"
-w hdr/leaf2.h '\n'
-expect FRESH "a new header beside an included one, under a name nothing looks up"
-# Names __has_include asks about, whatever their suffix or case (the review's counterexamples), a case-insensitive
-# shadow of a file read, a search directory that did not exist yet, a new directory holding a header looked up,
-# and a symbolic link. (Contents that still compile where they are found: a case-insensitive file system finds them.)
-for f in src/config src/extra.c src/Bar.H src/bar.h hdr/sub/angled.h src/table.dat; do
-  mkdir -p "$(dirname "$f")"
-  printf '0\n' > "$f"
-  expect REBUILD "a new file $f, a name it looks up"
-  rm -f "$f"
-  expect REBUILD "  and its removal"
-done
-w src/Table.dat '1\n'
-expect REBUILD "a new src/Table.dat shadows inc/Table.dat"
-rm -f src/Table.dat
-expect REBUILD "  and its removal"
-w newdir/foo.h '#define VAL 2\n'
-expect REBUILD "a search directory that did not exist appears, with a shadowing header"
-expect FRESH "  then unchanged"
-mkdir -p inc/xpc && w inc/xpc/inner.h '\n'
-expect REBUILD "a new directory holding a header of a name it reads"
-expect FRESH "  then unchanged"
-mkdir -p hdr/other && w hdr/other/unrelated.h '\n'
-expect FRESH "a new directory holding only a header of a name nothing looks up"
-ln -s ../inc src/linked
-expect REBUILD "a new symbolic link in a searched directory"
-expect FRESH "  then unchanged"
-# Not an enumeration: in a random directory the stamp covers, a file with a random name nothing looks up leaves it
-# fresh, and one named as a random name it looks up (in random case) rebuilds, and so does its removal.
-mapfile -t DIRS < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dirs"]))' "$STAMP_DIR/own")
-mapfile -t NAMES < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["names"]))' \
-  "$STAMP_DIR/own")
-SUFFIXES=("" ".h" ".c" ".H" ".inc" ".bin" ".dat")
-for i in $(seq 1 12); do
-  d="${DIRS[$((RANDOM % ${#DIRS[@]}))]}"
-  mkdir -p "$d"
-  n="$d/r${RANDOM}_$i${SUFFIXES[$((RANDOM % ${#SUFFIXES[@]}))]}"
-  printf 'x\n' > "$n"
-  expect FRESH "random unasked name $n"
-  rm -f "$n"
-  nm="${NAMES[$((RANDOM % ${#NAMES[@]}))]}"
-  [ $((RANDOM % 2)) -eq 0 ] && nm="$(printf '%s' "$nm" | tr '[:lower:]' '[:upper:]')"
-  n="$d/rnd$i/$nm"
-  mkdir -p "$d/rnd$i"
-  if [ ! -e "$n" ]; then
-    printf 'x\n' > "$n"
-    expect REBUILD "random asked name $n"
-    rm -f "$n"
+  echo "$FAILS" > "$WORK/g1.fails"
+  [ "$FAILS" -eq 0 ]
+) > "$WORK/g1.log" 2>&1 &
+PID_G1=$!
+
+(
+  set -euo pipefail
+  G="$WORK/g2"
+  STAMP_DIR="$G/stamps"
+  mkdir -p "$STAMP_DIR" "$G/inc" "$G/out" "$G/src" "$G/hdr"
+  cd "$G"
+
+  COMPILER="$CC"
+  FAILS=0
+  # A source in a directory of its own, built without -I for it (as the test programs are): a quoted include and
+  # __has_include look in the including file's own directory first, so a header new there under a name it looks up
+  # must rebuild, and so must one new next to an included header under such a name; and an object given on the
+  # command line from outside the repository is an input too.
+  w hdr/inner.h '#include "leaf.h"\n'
+  w hdr/leaf.h '#define LEAF 1\n'
+  w inc/Table.dat '0\n'
+  w src/own.c '#include "foo.h"\n#include "inner.h"\n#if __has_include("opt.h")\n#define OPT 1\n#else\n#define OPT 0\n#endif\n#if __has_include("config") || __has_include("extra.c") || __has_include("Bar.H") || __has_include(<sub/angled.h>)\n#define ASKED 1\n#else\n#define ASKED 0\n#endif\n/* __has_include(MACRO_IN_A_COMMENT) */\nint own(void) { return VAL + LEAF + OPT + ASKED +\n#include "Table.dat"\n; }\n'
+  w inc/foo.h '#define VAL 0\n'
+  OUTSIDE="$(mktemp -d "${TMPDIR:-/tmp}/native-incr-out.XXXXXX")"
+  trap 'rm -rf "$OUTSIDE"' EXIT
+  printf 'int outside_v = 1;\n' > "$OUTSIDE/obj.c"
+  "$CC" -c -o "$OUTSIDE/obj.o" "$OUTSIDE/obj.c"
+  TARGET=own
+  expect REBUILD "first build of a source in its own directory, with an object from outside the repository"
+  expect FRESH "  then unchanged"
+  w src/foo.h '#define VAL 1\n'
+  expect REBUILD "a new header beside the source shadows the -I one"
+  expect FRESH "  then unchanged"
+  w src/opt.h '#define OPTV 1\n'
+  expect REBUILD "a new header __has_include looks for appears beside the source"
+  expect FRESH "  then unchanged"
+  w src/LEAF.H '#define LEAF 1\n'
+  expect REBUILD "a new file named as an included header but for case"
+  expect FRESH "  then unchanged"
+  w hdr/leaf2.h '\n'
+  expect FRESH "a new header beside an included one, under a name nothing looks up"
+  # Names __has_include asks about, whatever their suffix or case (the review's counterexamples), a case-insensitive
+  # shadow of a file read, a search directory that did not exist yet, a new directory holding a header looked up,
+  # and a symbolic link. (Contents that still compile where they are found: a case-insensitive file system finds them.)
+  for f in src/config src/extra.c src/Bar.H src/bar.h hdr/sub/angled.h src/table.dat; do
+    mkdir -p "$(dirname "$f")"
+    printf '0\n' > "$f"
+    expect REBUILD "a new file $f, a name it looks up"
+    rm -f "$f"
     expect REBUILD "  and its removal"
+  done
+  w src/Table.dat '1\n'
+  expect REBUILD "a new src/Table.dat shadows inc/Table.dat"
+  rm -f src/Table.dat
+  expect REBUILD "  and its removal"
+  w newdir/foo.h '#define VAL 2\n'
+  expect REBUILD "a search directory that did not exist appears, with a shadowing header"
+  expect FRESH "  then unchanged"
+  mkdir -p inc/xpc && w inc/xpc/inner.h '\n'
+  expect REBUILD "a new directory holding a header of a name it reads"
+  expect FRESH "  then unchanged"
+  mkdir -p hdr/other && w hdr/other/unrelated.h '\n'
+  expect FRESH "a new directory holding only a header of a name nothing looks up"
+  ln -s ../inc src/linked
+  expect REBUILD "a new symbolic link in a searched directory"
+  expect FRESH "  then unchanged"
+  # Not an enumeration: in a random directory the stamp covers, a file with a random name nothing looks up leaves it
+  # fresh, and one named as a random name it looks up (in random case) rebuilds, and so does its removal.
+  mapfile -t DIRS < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dirs"]))' "$STAMP_DIR/own")
+  mapfile -t NAMES < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["names"]))' \
+    "$STAMP_DIR/own")
+  SUFFIXES=("" ".h" ".c" ".H" ".inc" ".bin" ".dat")
+  for i in $(seq 1 12); do
+    d="${DIRS[$((RANDOM % ${#DIRS[@]}))]}"
+    mkdir -p "$d"
+    n="$d/r${RANDOM}_$i${SUFFIXES[$((RANDOM % ${#SUFFIXES[@]}))]}"
+    printf 'x\n' > "$n"
+    expect FRESH "random unasked name $n"
+    rm -f "$n"
+    nm="${NAMES[$((RANDOM % ${#NAMES[@]}))]}"
+    [ $((RANDOM % 2)) -eq 0 ] && nm="$(printf '%s' "$nm" | tr '[:lower:]' '[:upper:]')"
+    n="$d/rnd$i/$nm"
+    mkdir -p "$d/rnd$i"
+    if [ ! -e "$n" ]; then
+      printf 'x\n' > "$n"
+      expect REBUILD "random asked name $n"
+      rm -f "$n"
+      expect REBUILD "  and its removal"
+    fi
+    rmdir "$d/rnd$i" 2>/dev/null || true
+  done
+  expect FRESH "  then unchanged"
+  printf 'int outside_v = 2;\n' > "$OUTSIDE/obj.c"
+  "$CC" -c -o "$OUTSIDE/obj.o" "$OUTSIDE/obj.c"
+  expect REBUILD "the object from outside the repository was rebuilt"
+  expect FRESH "  then unchanged"
+
+  echo "$FAILS" > "$WORK/g2.fails"
+  [ "$FAILS" -eq 0 ]
+) > "$WORK/g2.log" 2>&1 &
+PID_G2=$!
+
+(
+  set -euo pipefail
+  G="$WORK/g3"
+  STAMP_DIR="$G/stamps"
+  mkdir -p "$STAMP_DIR" "$G/inc" "$G/out"
+  cd "$G"
+
+  COMPILER="$CC"
+  FAILS=0
+  w inc/deep.h '#define DEEP 1\n'
+
+  # A __has_include whose argument is a macro cannot be named: that target keeps whole directory listings, so any new
+  # file under a directory it searches rebuilds it.
+  w mq/macroq.c '#define WANT "maybe.h"\n#if __has_include(WANT)\n#define M 1\n#else\n#define M 0\n#endif\nint macroq(void) { return M; }\n'
+  TARGET=macroq
+  expect REBUILD "first build of a source with __has_include(MACRO)"
+  expect FRESH "  then unchanged"
+  w mq/anything.txt 'x\n'
+  expect REBUILD "  any new file beside it (whole listing)"
+  expect FRESH "  then unchanged"
+  w mq/maybe.h '#define MAYBE 1\n'
+  expect REBUILD "  the header the macro names appears"
+
+  # A test program built in one call (compile and link) with -Werror and a link-only flag (-lm): the dependency pass
+  # drops what only the link uses, so the program is stamped like any other target.
+  w linkapp.c '#include "deep.h"\nint main(void) { return DEEP - 1; }\n'
+  TARGET=link
+  expect REBUILD "first build of a compile-and-link program with -Werror -lm"
+  expect FRESH "  then unchanged"
+  printf '/* changed */\n' >> inc/deep.h
+  expect REBUILD "  a header it includes changed"
+
+  # #embed (C23): only where the compiler has it
+  printf 'abc' > blob.bin
+  w embed.c 'static const unsigned char d[] = {\n#embed "blob.bin"\n};\nint embed_size(void) { return (int)sizeof d; }\n'
+  if "$CC" -std=c23 -c -o out/probe.o embed.c 2>/dev/null; then
+    TARGET=embed
+    expect REBUILD "first #embed build"
+    expect FRESH "  then unchanged"
+    printf 'abcd' > blob.bin
+    expect REBUILD "the file #embed reads changed"
+    expect FRESH "  then unchanged"
+    printf 'x' > other.bin
+    expect REBUILD "  any new file beside it (#embed: whole listing)"
+  else
+    echo "SKIP: $CC has no #embed"
   fi
-  rmdir "$d/rnd$i" 2>/dev/null || true
-done
-expect FRESH "  then unchanged"
-printf 'int outside_v = 2;\n' > "$OUTSIDE/obj.c"
-"$CC" -c -o "$OUTSIDE/obj.o" "$OUTSIDE/obj.c"
-expect REBUILD "the object from outside the repository was rebuilt"
-expect FRESH "  then unchanged"
-rm -rf "$OUTSIDE"
-TARGET=main
 
-# A __has_include whose argument is a macro cannot be named: that target keeps whole directory listings, so any new
-# file under a directory it searches rebuilds it.
-w mq/macroq.c '#define WANT "maybe.h"\n#if __has_include(WANT)\n#define M 1\n#else\n#define M 0\n#endif\nint macroq(void) { return M; }\n'
-TARGET=macroq
-expect REBUILD "first build of a source with __has_include(MACRO)"
-expect FRESH "  then unchanged"
-w mq/anything.txt 'x\n'
-expect REBUILD "  any new file beside it (whole listing)"
-expect FRESH "  then unchanged"
-w mq/maybe.h '#define MAYBE 1\n'
-expect REBUILD "  the header the macro names appears"
-TARGET=main
-
-# A test program built in one call (compile and link) with -Werror and a link-only flag (-lm): the dependency pass
-# drops what only the link uses, so the program is stamped like any other target.
-w linkapp.c '#include "deep.h"\nint main(void) { return DEEP - 1; }\n'
-TARGET=link
-expect REBUILD "first build of a compile-and-link program with -Werror -lm"
-expect FRESH "  then unchanged"
-printf '/* changed */\n' >> inc/deep.h
-expect REBUILD "  a header it includes changed"
-TARGET=main
-
-# #embed (C23): only where the compiler has it
-printf 'abc' > blob.bin
-w embed.c 'static const unsigned char d[] = {\n#embed "blob.bin"\n};\nint embed_size(void) { return (int)sizeof d; }\n'
-if "$CC" -std=c23 -c -o out/probe.o embed.c 2>/dev/null; then
-  TARGET=embed
-  expect REBUILD "first #embed build"
-  expect FRESH "  then unchanged"
-  printf 'abcd' > blob.bin
-  expect REBUILD "the file #embed reads changed"
-  expect FRESH "  then unchanged"
-  printf 'x' > other.bin
-  expect REBUILD "  any new file beside it (#embed: whole listing)"
-  TARGET=main
-else
-  echo "SKIP: $CC has no #embed"
-fi
-
-# The scan cache (system headers' __has_include names, by path, size and time) is taken only from this fingerprint
-# version: an entry another version wrote, or one in the unversioned layout, is scanned again.
-SCAN_OUT="$(mktemp -d "${TMPDIR:-/tmp}/native-scan.XXXXXX")"
-printf '#define OUTER 1\n' > "$SCAN_OUT/outer.h"
-if python3 - "$NATIVE_FINGERPRINT" "$SCAN_OUT" <<'PY'
+  # The scan cache (system headers' __has_include names, by path, size and time) is taken only from this fingerprint
+  # version: an entry another version wrote, or one in the unversioned layout, is scanned again.
+  SCAN_OUT="$(mktemp -d "${TMPDIR:-/tmp}/native-scan.XXXXXX")"
+  trap 'rm -rf "$SCAN_OUT"' EXIT
+  printf '#define OUTER 1\n' > "$SCAN_OUT/outer.h"
+  if python3 - "$NATIVE_FINGERPRINT" "$SCAN_OUT" <<'PY'
 import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("nf", sys.argv[1])
 nf = importlib.util.module_from_spec(spec)
@@ -296,25 +330,42 @@ if "planted.h" not in names_with({"version": nf.VERSION, "entries": entry}):
 print("\n".join(bad))
 sys.exit(1 if bad else 0)
 PY
-then
-  echo "OK: the scan cache is taken only from this fingerprint version"
-else
-  echo "FAIL: the scan cache's version" >&2
-  FAILS=$((FAILS + 1))
-fi
-rm -rf "$SCAN_OUT"
+  then
+    echo "OK: the scan cache is taken only from this fingerprint version"
+  else
+    echo "FAIL: the scan cache's version" >&2
+    FAILS=$((FAILS + 1))
+  fi
 
-# The compiler identity check-ios-host.sh hands the fingerprint must name both clangs and both SDK versions.
-ID_LINE="$(grep -E '^ *COMPILER_ID="\$\(' "$ROOT/scripts/check-ios-host.sh" || true)"
-for part in '"$IOS_CLANG" --version' 'cc --version' 'IOS_SDK_VER' 'xcrun --sdk macosx --show-sdk-version'; do
-  case "$ID_LINE" in
-    *"$part"*) ;;
-    *) echo "FAIL: check-ios-host.sh's COMPILER_ID does not include $part" >&2; FAILS=$((FAILS + 1)) ;;
-  esac
+  # The compiler identity check-ios-host.sh hands the fingerprint must name both clangs and both SDK versions.
+  ID_LINE="$(grep -E '^ *COMPILER_ID="\$\(' "$ROOT/scripts/check-ios-host.sh" || true)"
+  for part in '"$IOS_CLANG" --version' 'cc --version' 'IOS_SDK_VER' 'xcrun --sdk macosx --show-sdk-version'; do
+    case "$ID_LINE" in
+      *"$part"*) ;;
+      *) echo "FAIL: check-ios-host.sh's COMPILER_ID does not include $part" >&2; FAILS=$((FAILS + 1)) ;;
+    esac
+  done
+  [ "$FAILS" -ne 0 ] || echo "OK: check-ios-host.sh's COMPILER_ID names both clangs and both SDK versions"
+
+  echo "$FAILS" > "$WORK/g3.fails"
+  [ "$FAILS" -eq 0 ]
+) > "$WORK/g3.log" 2>&1 &
+PID_G3=$!
+
+RC_G1=0 RC_G2=0 RC_G3=0
+wait "$PID_G1" || RC_G1=$?
+wait "$PID_G2" || RC_G2=$?
+wait "$PID_G3" || RC_G3=$?
+cat "$WORK/g1.log" "$WORK/g2.log" "$WORK/g3.log"
+
+FAILS=0
+for g in g1 g2 g3; do
+  if [ -f "$WORK/$g.fails" ]; then
+    FAILS=$((FAILS + $(cat "$WORK/$g.fails")))
+  fi
 done
-[ "$FAILS" -ne 0 ] || echo "OK: check-ios-host.sh's COMPILER_ID names both clangs and both SDK versions"
-
-if [ "$FAILS" -ne 0 ]; then
+if [ "$RC_G1" -ne 0 ] || [ "$RC_G2" -ne 0 ] || [ "$RC_G3" -ne 0 ] || [ "$FAILS" -ne 0 ]; then
+  if [ "$FAILS" -eq 0 ]; then FAILS=1; fi
   echo "FAIL: $FAILS incremental native build case(s)" >&2
   exit 1
 fi

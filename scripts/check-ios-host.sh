@@ -73,8 +73,11 @@ COMMON_FLAGS=(
 # checks): the tests used to compile all at once whatever INVAR_IOS_CC_JOBS said.
 CC_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
+RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
+if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
 SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
-trap 'rm -rf "$SLOT_DIR"' EXIT
+RUN_SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-run-slots.XXXXXX")"
+trap 'rm -rf "$SLOT_DIR" "$RUN_SLOT_DIR"' EXIT
 cc_slot_acquire() {
   local i
   while :; do
@@ -90,6 +93,21 @@ cc_slot_acquire() {
   done
 }
 cc_slot_release() { rmdir "$SLOT_DIR/s$CC_SLOT" 2>/dev/null || true; }
+run_slot_acquire() {
+  local i
+  while :; do
+    i=1
+    while [ "$i" -le "$RUN_JOBS" ]; do
+      if mkdir "$RUN_SLOT_DIR/r$i" 2>/dev/null; then
+        RUN_SLOT="$i"
+        return 0
+      fi
+      i=$((i + 1))
+    done
+    sleep 0.05
+  done
+}
+run_slot_release() { rmdir "$RUN_SLOT_DIR/r$RUN_SLOT" 2>/dev/null || true; }
 
 # What the fingerprints take as the compiler: both clangs and both SDKs (system headers are not hashed).
 COMPILER_ID=""
@@ -358,13 +376,17 @@ print(f"  OK   iOS film_bridge.o exports all {len(want_film)} pion_film_* symbol
 PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 
-# Runs one test program, or nothing under --build-only.
+# Runs one test program (bounded by RUN_JOBS), or nothing under --build-only.
 run_t() {
   if [ "$BUILD_ONLY" = "1" ]; then
     echo "  BUILT  $(basename "$1") (not run: --build-only)"
     return 0
   fi
-  "$@"
+  run_slot_acquire
+  local rc=0
+  "$@" || rc=$?
+  run_slot_release
+  return "$rc"
 }
 
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
@@ -374,18 +396,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   mkdir -p "$TEST_LOG_DIR"
   # --reuse-archive trusts the caller's content-hash invalidation (CI's NATIVE_HASH) for libinvar_host_ios.a
   # and these test binaries; --incremental checks each one's fingerprint; neither rebuilds everything.
-  echo "==> Building (-j$CC_JOBS) & running Apple native tests in parallel"
+  echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS) Apple native tests in parallel"
 
-  (
-    set -euo pipefail
-    build_one apple_grab_nav_test "$OUT_DIR/apple_grab_nav_test" \
-      cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
-      -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
-      -o "$OUT_DIR/apple_grab_nav_test"
-    run_t "$OUT_DIR/apple_grab_nav_test"
-  ) > "$TEST_LOG_DIR/grab-nav.log" 2>&1 &
-  PID_GRAB=$!
-
+  # Launch heavy Metal/AppKit/WebKit/CoreText/MIDI tests first so RUN_JOBS slots never stall on a late tail.
   (
     set -euo pipefail
     build_one apple_text_test "$OUT_DIR/apple_text_test" \
@@ -395,6 +408,132 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_text_test"
   ) > "$TEST_LOG_DIR/text.log" 2>&1 &
   PID_TEXT=$!
+
+  (
+    set -euo pipefail
+    build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_batch_test"
+    run_t "$OUT_DIR/apple_render_batch_test"
+  ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
+  PID_BATCH=$!
+
+  (
+    set -euo pipefail
+    build_one apple_views_test "$OUT_DIR/apple_views_test" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
+      -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
+      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+      -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
+    run_t "$OUT_DIR/apple_views_test"
+  ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
+  PID_VIEWS=$!
+
+  (
+    set -euo pipefail
+    build_one apple_midi_test "$OUT_DIR/apple_midi_test" \
+      cc -Wall -Wextra -Werror -Wno-unused-parameter -mmacosx-version-min=13.0 -fobjc-arc \
+      -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_midi_test.m \
+      -framework Foundation -framework CoreMIDI -framework QuartzCore \
+      -o "$OUT_DIR/apple_midi_test"
+    run_t "$OUT_DIR/apple_midi_test"
+  ) > "$TEST_LOG_DIR/apple-midi.log" 2>&1 &
+  PID_APPLE_MIDI=$!
+
+  (
+    set -euo pipefail
+    build_one apple_render_sleep_test "$OUT_DIR/apple_render_sleep_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_sleep_test"
+    run_t "$OUT_DIR/apple_render_sleep_test"
+  ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
+  PID_SLEEP=$!
+
+  (
+    set -euo pipefail
+    build_one apple_render_atlas_test "$OUT_DIR/apple_render_atlas_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_atlas_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_atlas_test"
+    run_t "$OUT_DIR/apple_render_atlas_test"
+  ) > "$TEST_LOG_DIR/apple-render-atlas.log" 2>&1 &
+  PID_ATLAS=$!
+
+  (
+    set -euo pipefail
+    build_one apple_render_veil_test "$OUT_DIR/apple_render_veil_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
+      -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_veil_test"
+    run_t "$OUT_DIR/apple_render_veil_test"
+  ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
+  PID_VEIL=$!
+
+  (
+    set -euo pipefail
+    build_one apple_spin_test "$OUT_DIR/apple_spin_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_spin_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_spin_test"
+    run_t "$OUT_DIR/apple_spin_test"
+  ) > "$TEST_LOG_DIR/apple-spin.log" 2>&1 &
+  PID_SPIN=$!
+
+  (
+    set -euo pipefail
+    build_one apple_image_test "$OUT_DIR/apple_image_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_image_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
+      -framework CoreText -framework CoreVideo -o "$OUT_DIR/apple_image_test"
+    run_t "$OUT_DIR/apple_image_test"
+  ) > "$TEST_LOG_DIR/apple-image.log" 2>&1 &
+  PID_APPLE_IMAGE=$!
+
+  (
+    set -euo pipefail
+    build_one apple_stream_ack_test "$OUT_DIR/apple_stream_ack_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_stream_ack_test.m \
+      -framework Foundation -framework AppKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
+      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework VideoToolbox \
+      -o "$OUT_DIR/apple_stream_ack_test"
+    run_t "$OUT_DIR/apple_stream_ack_test"
+  ) > "$TEST_LOG_DIR/apple-stream-ack.log" 2>&1 &
+  PID_STREAM_ACK=$!
+
+  (
+    set -euo pipefail
+    build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/mac_tray_panel_test.m \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_tray_panel_test"
+    run_t "$OUT_DIR/mac_tray_panel_test"
+  ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
+  PID_MAC_TRAY_PANEL=$!
+
+  (
+    set -euo pipefail
+    build_one mac_updater_test "$OUT_DIR/mac_updater_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/mac_updater_test.m \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_updater_test"
+    run_t "$OUT_DIR/mac_updater_test"
+  ) > "$TEST_LOG_DIR/mac-updater.log" 2>&1 &
+  PID_MAC_UPDATER=$!
+
+  # Lightweight tests follow once heavy tests have claimed initial slots.
+  (
+    set -euo pipefail
+    build_one apple_grab_nav_test "$OUT_DIR/apple_grab_nav_test" \
+      cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
+      -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
+      -o "$OUT_DIR/apple_grab_nav_test"
+    run_t "$OUT_DIR/apple_grab_nav_test"
+  ) > "$TEST_LOG_DIR/grab-nav.log" 2>&1 &
+  PID_GRAB=$!
 
   (
     set -euo pipefail
@@ -477,88 +616,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    build_one apple_render_sleep_test "$OUT_DIR/apple_render_sleep_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
-      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-      -o "$OUT_DIR/apple_render_sleep_test"
-    run_t "$OUT_DIR/apple_render_sleep_test"
-  ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
-  PID_SLEEP=$!
-
-  (
-    set -euo pipefail
-    build_one apple_spin_test "$OUT_DIR/apple_spin_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_spin_test.m \
-      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-      -o "$OUT_DIR/apple_spin_test"
-    run_t "$OUT_DIR/apple_spin_test"
-  ) > "$TEST_LOG_DIR/apple-spin.log" 2>&1 &
-  PID_SPIN=$!
-
-  (
-    set -euo pipefail
-    build_one apple_render_atlas_test "$OUT_DIR/apple_render_atlas_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_atlas_test.m \
-      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-      -o "$OUT_DIR/apple_render_atlas_test"
-    run_t "$OUT_DIR/apple_render_atlas_test"
-  ) > "$TEST_LOG_DIR/apple-render-atlas.log" 2>&1 &
-  PID_ATLAS=$!
-
-  (
-    set -euo pipefail
-    build_one apple_image_test "$OUT_DIR/apple_image_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_image_test.m \
-      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
-      -framework CoreText -framework CoreVideo -o "$OUT_DIR/apple_image_test"
-    run_t "$OUT_DIR/apple_image_test"
-  ) > "$TEST_LOG_DIR/apple-image.log" 2>&1 &
-  PID_APPLE_IMAGE=$!
-
-  (
-    set -euo pipefail
-    build_one apple_render_veil_test "$OUT_DIR/apple_render_veil_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
-      -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-      -o "$OUT_DIR/apple_render_veil_test"
-    run_t "$OUT_DIR/apple_render_veil_test"
-  ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
-  PID_VEIL=$!
-
-  (
-    set -euo pipefail
-    build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
-      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-      -o "$OUT_DIR/apple_render_batch_test"
-    run_t "$OUT_DIR/apple_render_batch_test"
-  ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
-  PID_BATCH=$!
-
-  (
-    set -euo pipefail
-    build_one apple_views_test "$OUT_DIR/apple_views_test" \
-      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
-      -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
-      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
-      -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
-    run_t "$OUT_DIR/apple_views_test"
-  ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
-  PID_VIEWS=$!
-
-  (
-    set -euo pipefail
-    build_one apple_stream_ack_test "$OUT_DIR/apple_stream_ack_test" \
-      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_stream_ack_test.m \
-      -framework Foundation -framework AppKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
-      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework VideoToolbox \
-      -o "$OUT_DIR/apple_stream_ack_test"
-    run_t "$OUT_DIR/apple_stream_ack_test"
-  ) > "$TEST_LOG_DIR/apple-stream-ack.log" 2>&1 &
-  PID_STREAM_ACK=$!
-
-  (
-    set -euo pipefail
     # Prove pure-UTF-8 public headers compile in strict C99 with zero moonbit.h on the include path.
     printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
       | cc -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
@@ -598,34 +655,12 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    build_one mac_updater_test "$OUT_DIR/mac_updater_test" \
-      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/mac_updater_test.m \
-      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
-      -o "$OUT_DIR/mac_updater_test"
-    run_t "$OUT_DIR/mac_updater_test"
-  ) > "$TEST_LOG_DIR/mac-updater.log" 2>&1 &
-  PID_MAC_UPDATER=$!
-
-  (
-    set -euo pipefail
     build_one update_delta_test "$OUT_DIR/update_delta_test" \
       cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/update_delta_test.c \
       -o "$OUT_DIR/update_delta_test"
     run_t "$OUT_DIR/update_delta_test"
   ) > "$TEST_LOG_DIR/update-delta.log" 2>&1 &
   PID_UPDATE_DELTA=$!
-
-  (
-    set -euo pipefail
-    build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
-      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/mac_tray_panel_test.m \
-      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
-      -o "$OUT_DIR/mac_tray_panel_test"
-    run_t "$OUT_DIR/mac_tray_panel_test"
-  ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
-  PID_MAC_TRAY_PANEL=$!
 
   (
     set -euo pipefail
@@ -637,17 +672,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_share_pick_test"
   ) > "$TEST_LOG_DIR/apple-share-pick.log" 2>&1 &
   PID_APPLE_SHARE_PICK=$!
-
-  (
-    set -euo pipefail
-    build_one apple_midi_test "$OUT_DIR/apple_midi_test" \
-      cc -Wall -Wextra -Werror -Wno-unused-parameter -mmacosx-version-min=13.0 -fobjc-arc \
-      -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_midi_test.m \
-      -framework Foundation -framework CoreMIDI -framework QuartzCore \
-      -o "$OUT_DIR/apple_midi_test"
-    run_t "$OUT_DIR/apple_midi_test"
-  ) > "$TEST_LOG_DIR/apple-midi.log" 2>&1 &
-  PID_APPLE_MIDI=$!
 
   PID_MAC_SYNTAX=""
   : > "$TEST_LOG_DIR/mac-syntax.log"

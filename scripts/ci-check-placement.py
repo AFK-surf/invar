@@ -124,11 +124,47 @@ def cli_args(rest: str) -> list[str]:
     return shlex.split(rest)
 
 
+_PLAN_CACHE: dict[tuple[tuple[str, ...], str], list[str]] = {}
+
+
 def plan(args: list[str], root: Path) -> list[str]:
+    key = (tuple(args), str(root.resolve()))
+    cached = _PLAN_CACHE.get(key)
+    if cached is not None:
+        return list(cached)
     p = subprocess.run(["bash", str(root / CLI), *args, "--plan"], capture_output=True, text=True, cwd=root)
     if p.returncode != 0:
         raise SystemExit(f"FAIL: `{CLI} {' '.join(args)} --plan` exited {p.returncode}: {p.stderr.strip()}")
-    return p.stdout.split()
+    res = p.stdout.split()
+    _PLAN_CACHE[key] = res
+    return list(res)
+
+
+_JOB_PLACEMENTS_CACHE: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+
+
+def _job_placements(at: str, lines: list[str], root: Path) -> list[tuple[str, str]]:
+    key = (at, "\n".join(lines), str(root.resolve()))
+    cached = _JOB_PLACEMENTS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    hits: list[tuple[str, str]] = []
+    for line in lines:
+        for check, pat in COMMANDS.items():
+            if pat.search(line):
+                hits.append((check, at))
+        m = CLI_CALL_RE.search(line)
+        if not m:
+            continue
+        args = cli_args(m.group(1))
+        if args[:1] == ["--only-ws-test-json"]:
+            continue  # validates a saved JSON, runs no step
+        steps = plan(args, root)
+        for s in CLI_WEB_STEPS:
+            if s in steps:
+                hits.append((f"cli-{s}", f"{at} (" + " ".join([CLI, *args]) + ")"))
+    _JOB_PLACEMENTS_CACHE[key] = hits
+    return hits
 
 
 def placements(workflows: dict[str, str], root: Path) -> dict[str, list[str]]:
@@ -138,21 +174,8 @@ def placements(workflows: dict[str, str], root: Path) -> dict[str, list[str]]:
         where[f"cli-{s}"] = []
     for wf, text in sorted(workflows.items()):
         for job, lines in jobs_of(text).items():
-            at = f"{wf}:{job}"
-            for line in lines:
-                for check, pat in COMMANDS.items():
-                    if pat.search(line):
-                        where[check].append(at)
-                m = CLI_CALL_RE.search(line)
-                if not m:
-                    continue
-                args = cli_args(m.group(1))
-                if args[:1] == ["--only-ws-test-json"]:
-                    continue  # validates a saved JSON, runs no step
-                steps = plan(args, root)
-                for s in CLI_WEB_STEPS:
-                    if s in steps:
-                        where[f"cli-{s}"].append(f"{at} (" + " ".join([CLI, *args]) + ")")
+            for check, place in _job_placements(f"{wf}:{job}", lines, root):
+                where[check].append(place)
     return where
 
 

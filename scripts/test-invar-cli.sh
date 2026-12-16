@@ -264,20 +264,22 @@ PYEOF
 
 run_step11_shot() {
   echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
-  local shot_bin="$TMP/lg_shots_bin"
-  local shot_list
-  shot_list="$("$INVAR" shot --list --out-bin "$shot_bin" --json)"
-  assert_py "
+  (
+    set -euo pipefail
+    local shot_bin="$TMP/lg_shots_bin"
+    local shot_list
+    shot_list="$("$INVAR" shot --list --out-bin "$shot_bin" --json)"
+    assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and 'ios27-parity' in d['output'], f'shot --list failed: {d}'
 print('OK: invar shot --list (build %d ms)' % d['build_ms'])
 " "$shot_list"
 
-  local shot_dir="$TMP/shots"
-  mkdir -p "$shot_dir"
-  # Place a stale PNG in shot_dir and verify unknown --only fails and never reports stale PNG as fresh
-  python3 - "$shot_dir/stale_old.png" <<'PYEOF'
+    local shot_dir="$TMP/shots"
+    mkdir -p "$shot_dir"
+    # Place a stale PNG in shot_dir and verify unknown --only fails and never reports stale PNG as fresh
+    python3 - "$shot_dir/stale_old.png" <<'PYEOF'
 import struct, sys, zlib
 def chunk(ct, body):
     crc = zlib.crc32(body, zlib.crc32(ct)) & 0xFFFFFFFF
@@ -286,24 +288,24 @@ data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6,
 with open(sys.argv[1], "wb") as f:
     f.write(data)
 PYEOF
-  local bogus_rc=0
-  local bogus_json
-  bogus_json="$("$INVAR" shot --only __no_such_preset__ --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)" || bogus_rc=$?
-  if [ "$bogus_rc" -eq 0 ]; then
-    echo "FAIL: invar shot --only __no_such_preset__ must exit non-zero" >&2
-    exit 1
-  fi
-  assert_py "
+    local bogus_rc=0
+    local bogus_json
+    bogus_json="$("$INVAR" shot --only __no_such_preset__ --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)" || bogus_rc=$?
+    if [ "$bogus_rc" -eq 0 ]; then
+      echo "FAIL: invar shot --only __no_such_preset__ must exit non-zero" >&2
+      exit 1
+    fi
+    assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is False and d['pngs'] == [] and d['mp4s'] == [], f'stale PNG leaked on failure: {d}'
 print('OK: unknown preset rejected cleanly without leaking stale PNG')
 " "$bogus_json"
 
-  # A quarter of the preset's 390x844 page: the run steps 1 s of frames through llvmpipe on Linux (Metal on macOS).
-  local shot_ok
-  shot_ok="$("$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)"
-  assert_py "
+    # A quarter of the preset's 390x844 page: the run steps 1 s of frames through llvmpipe on Linux (Metal on macOS).
+    local shot_ok
+    shot_ok="$("$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)"
+    assert_py "
 import json, os, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'ios27-parity-light shot failed: {d}'
@@ -314,21 +316,37 @@ assert p['width'] == 195 and p['height'] == 422, f'scale=1 / size override faile
 print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d ms, run %d ms)' % (p['width'], p['height'], d['build_ms'], d['run_ms']))
 " "$shot_ok"
 
-  # Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
-  local shot_rel
-  shot_rel="$(cd "$TMP" && "$INVAR" shot --list --prebuilt-bin ./lg_shots_bin --json)"
-  assert_py "
+    # Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
+    local shot_rel
+    shot_rel="$(cd "$TMP" && "$INVAR" shot --list --prebuilt-bin ./lg_shots_bin --json)"
+    assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['build_ms'] == 0 and 'ios27-parity' in d['output'], f'relative prebuilt-bin failed: {d}'
 print('OK: invar shot relative --prebuilt-bin works across cwd')
 " "$shot_rel"
-  if "$INVAR" shot --list --prebuilt-bin "$shot_bin" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
-    echo "FAIL: invar shot should reject combining --prebuilt-bin and --out-bin" >&2
-    exit 1
+    if "$INVAR" shot --list --prebuilt-bin "$shot_bin" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
+      echo "FAIL: invar shot should reject combining --prebuilt-bin and --out-bin" >&2
+      exit 1
+    fi
+    echo "OK: invar shot rejects --prebuilt-bin + --out-bin combination"
+  ) > "$TMP/step11_shots.log" 2>&1 &
+  local pid_shots=$!
+
+  (
+    set -euo pipefail
+    python3 "$ROOT/scripts/test-invar-shot-preview.py"
+  ) > "$TMP/step11_preview.log" 2>&1 &
+  local pid_preview=$!
+
+  local rc_shots=0 rc_preview=0
+  wait "$pid_shots" || rc_shots=$?
+  wait "$pid_preview" || rc_preview=$?
+  cat "$TMP/step11_shots.log" "$TMP/step11_preview.log"
+  if [ "$rc_shots" -ne 0 ] || [ "$rc_preview" -ne 0 ]; then
+    echo "FAIL: step11 shot sub-tasks failed (shots_rc=$rc_shots, preview_rc=$rc_preview)" >&2
+    return 1
   fi
-  echo "OK: invar shot rejects --prebuilt-bin + --out-bin combination"
-  python3 "$ROOT/scripts/test-invar-shot-preview.py"
 }
 
 if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then
@@ -1612,8 +1630,8 @@ PID_STEP7_8B=$!
   set -euo pipefail
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step8c ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 8c. invar web build --opt (no double wasm-opt, fallback, accurate status) & optional esbuild JS minification ==="
-  nice -n 10 python3 -B - "$INVAR" "$ROOT" <<'PY'
-import hashlib, json, os, shutil, stat, subprocess, sys, tempfile
+  python3 -B - "$INVAR" "$ROOT" <<'PY'
+import concurrent.futures, hashlib, json, os, runpy, shutil, stat, subprocess, sys, tempfile
 
 invar_cli, invar_root = sys.argv[1], sys.argv[2]
 orig_js_files = ("host.js", "host_webgpu.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs")
@@ -1629,6 +1647,12 @@ def run_cli(args, env):
     p = subprocess.run([sys.executable, invar_cli, *args], capture_output=True, text=True, env=env)
     return p.returncode, json.loads(p.stdout), p.stderr
 
+# Read process umask once on the main thread before spawning worker threads.
+cur_umask = None
+if os.name == "posix":
+    cur_umask = os.umask(0)
+    os.umask(cur_umask)
+
 with tempfile.TemporaryDirectory() as td:
     # Tiny dependency-free wasm32 package for fast real-pionc wasm-opt tests
     tiny_pkg = os.path.join(td, "tiny_wasm")
@@ -1636,10 +1660,10 @@ with tempfile.TemporaryDirectory() as td:
     open(os.path.join(tiny_pkg, "pion.toml"), "w").write('[package]\nname = "tiny_wasm"\nversion = "0.1.0"\n')
     open(os.path.join(tiny_pkg, "src", "main.pion"), "w").write("pub fn main() -> Int {\n  0\n}\n")
 
-    wopt_log = os.path.join(td, "wopt.log")
+    wopt_default_log = os.path.join(td, "wopt.log")
     wopt_spy = os.path.join(td, "wasm-opt-spy")
     write_exec(wopt_spy, f"""#!{sys.executable}
-import shutil, sys
+import os, shutil, sys
 args = sys.argv[1:]
 if args == ['--version']:
     print('wasm-opt version 123 (spy)')
@@ -1647,7 +1671,8 @@ if args == ['--version']:
 if args == ['--help']:
     print('--one-caller-inline-max-function-size --skip-pass')
     sys.exit(0)
-with open({wopt_log!r}, 'a', encoding='utf-8') as f:
+log_path = os.environ.get('WOPT_SPY_LOG', {wopt_default_log!r})
+with open(log_path, 'a', encoding='utf-8') as f:
     f.write(' '.join(args) + '\\n')
 out_i = args.index('-o')
 shutil.copy2(args[out_i - 1], args[out_i + 1])
@@ -1693,6 +1718,12 @@ out_i = args.index('-o')
 shutil.copy2(args[out_i - 1], args[out_i + 1])
 """)
 
+    node_only_bin = os.path.join(td, "node_only_bin")
+    os.makedirs(node_only_bin)
+    real_node = shutil.which("node")
+    if real_node:
+        os.symlink(real_node, os.path.join(node_only_bin, "node"))
+
     base_env = os.environ.copy()
     base_env["INVAR_WEB_BROTLI"] = "0"
     base_env.pop("PION_NO_WASM_OPT", None)
@@ -1700,122 +1731,157 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
     base_env.pop("INVAR_ESBUILD", None)
     base_env.pop("INVAR_WEB_JS_MINIFY", None)
 
-    # 1. Release --opt must NOT invoke wasm-opt a second time (pionc already ran it with safe flags)
-    e1 = base_env.copy()
-    e1["PION_WASM_OPT"] = wopt_spy
-    e1["PION_CACHE_DIR"] = os.path.join(td, "cas_rel_opt")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_opt"), "--opt", "--no-minify-js", "--json"], e1)
-    assert rc == 0 and d["ok"] is True, f"release --opt failed: {d}"
-    assert d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc" and "wasm_opt_skipped" not in d, f"bad release --opt status: {d}"
-    calls = open(wopt_log, encoding="utf-8").read().splitlines()
-    assert len(calls) == 1, f"expected exactly 1 wasm-opt call (pionc only), got {len(calls)}: {calls}"
-    assert "--skip-pass=memory-packing" in calls[0] and "--one-caller-inline-max-function-size=100" in calls[0], f"missing safe flags: {calls[0]}"
-
-    # 2. Default release (without --opt) accurately reports wasm_opt_ran=True, wasm_opt_by='pionc'
-    open(wopt_log, "w").close()
-    e2 = base_env.copy()
-    e2["PION_WASM_OPT"] = wopt_spy
-    e2["PION_CACHE_DIR"] = os.path.join(td, "cas_rel_def")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_def"), "--no-minify-js", "--json"], e2)
-    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc", f"default release wasm_opt status wrong: {d}"
-    assert len(open(wopt_log, encoding="utf-8").read().splitlines()) == 1
-    my_web_wasm = os.path.join(td, "out_rel_def", "tiny_wasm.wasm")
-
-    # 3. PION_NO_WASM_OPT=1 disables wasm-opt uniformly (default and --opt)
-    open(wopt_log, "w").close()
-    e3 = base_env.copy()
-    e3["PION_WASM_OPT"] = wopt_spy
-    e3["PION_NO_WASM_OPT"] = "1"
-    e3["PION_CACHE_DIR"] = os.path.join(td, "cas_no_opt")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_no_opt"), "--opt", "--no-minify-js", "--json"], e3)
-    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is False and d["wasm_opt_by"] is None and d.get("wasm_opt_skipped") == "PION_NO_WASM_OPT=1", f"PION_NO_WASM_OPT=1 wrong: {d}"
-    assert open(wopt_log, encoding="utf-8").read().splitlines() == [], "spy must not run under PION_NO_WASM_OPT=1"
-
-    # 4. Missing wasm-opt reports wasm_opt_ran=False, wasm_opt_skipped='wasm-opt not found'
-    node_only_bin = os.path.join(td, "node_only_bin")
-    os.makedirs(node_only_bin)
-    real_node = shutil.which("node")
-    if real_node:
-        os.symlink(real_node, os.path.join(node_only_bin, "node"))
-    e4 = base_env.copy()
-    e4["PATH"] = node_only_bin
-    e4["HOME"] = os.path.join(td, "empty_home")
-    e4["PION_CACHE_DIR"] = os.path.join(td, "cas_missing_opt")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_missing_opt"), "--no-minify-js", "--json"], e4)
-    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is False and d.get("wasm_opt_skipped") == "wasm-opt not found", f"missing wasm-opt wrong: {d}"
-
-    # 5. --debug --opt runs post-pass wasm-opt ONCE with --skip-pass=memory-packing + --one-caller-inline-max-function-size=100
-    # and preserves non-0600 file permissions (matching unoptimized wasm output, not mkstemp 0600)
-    open(wopt_log, "w").close()
-    e5 = base_env.copy()
-    e5["PION_WASM_OPT"] = wopt_spy
-    e5["PION_CACHE_DIR"] = os.path.join(td, "cas_dbg_opt")
+    cas_dbg = os.path.join(td, "cas_dbg")
     dbg_plain_out = os.path.join(td, "out_dbg_plain")
-    rc0, d0, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_plain_out, "--debug", "--json"], e5)
-    assert rc0 == 0 and d0["ok"] is True and d0["wasm_opt_ran"] is False, f"debug plain failed: {d0}"
     dbg_opt_out = os.path.join(td, "out_dbg_opt")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_opt_out, "--debug", "--opt", "--json"], e5)
-    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"debug --opt wrong: {d}"
-    calls5 = open(wopt_log, encoding="utf-8").read().splitlines()
-    assert len(calls5) == 1 and "--skip-pass=memory-packing" in calls5[0] and "--one-caller-inline-max-function-size=100" in calls5[0], f"debug --opt args wrong: {calls5}"
-    if os.name == "posix":
-        cur_umask = os.umask(0)
-        os.umask(cur_umask)
-        plain_mode = stat.S_IMODE(os.stat(os.path.join(dbg_plain_out, "tiny_wasm.wasm")).st_mode)
-        opt_mode = stat.S_IMODE(os.stat(os.path.join(dbg_opt_out, "tiny_wasm.wasm")).st_mode)
-        assert opt_mode == plain_mode, f"debug --opt wasm mode regressed: got {oct(opt_mode)}, want {oct(plain_mode)}"
-        if (0o666 & ~cur_umask) & 0o044:
-            assert (opt_mode & 0o044) != 0, f"debug --opt wasm mode unexpectedly private: {oct(opt_mode)}"
 
-    # A SIMD input can require explicit validation features even without a target_features section.
-    import runpy
-    optimize = runpy.run_path(invar_cli)["_run_wasm_opt"]
-    simd = os.path.join(td, "simd.wasm")
-    # () -> v128, returning i32x4.splat(0)
-    module = bytes.fromhex("0061736d01000000 0105016000017b 03020100 0a080106004100fd110b")
-    open(simd, "wb").write(module)
-    simd_opt = os.path.join(td, "wasm-opt-simd")
-    write_exec(simd_opt, f"""#!{sys.executable}
+    def case1_rel_opt():
+        # 1. Release --opt must NOT invoke wasm-opt a second time (pionc already ran it with safe flags)
+        log1 = os.path.join(td, "wopt_1.log")
+        e1 = base_env.copy()
+        e1["PION_WASM_OPT"] = wopt_spy
+        e1["WOPT_SPY_LOG"] = log1
+        e1["PION_CACHE_DIR"] = os.path.join(td, "cas_rel_opt")
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_opt"), "--opt", "--no-minify-js", "--json"], e1)
+        assert rc == 0 and d["ok"] is True, f"release --opt failed: {d}"
+        assert d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc" and "wasm_opt_skipped" not in d, f"bad release --opt status: {d}"
+        calls = open(log1, encoding="utf-8").read().splitlines()
+        assert len(calls) == 1, f"expected exactly 1 wasm-opt call (pionc only), got {len(calls)}: {calls}"
+        assert "--skip-pass=memory-packing" in calls[0] and "--one-caller-inline-max-function-size=100" in calls[0], f"missing safe flags: {calls[0]}"
+
+    def case2_rel_def():
+        # 2. Default release (without --opt) accurately reports wasm_opt_ran=True, wasm_opt_by='pionc'
+        log2 = os.path.join(td, "wopt_2.log")
+        e2 = base_env.copy()
+        e2["PION_WASM_OPT"] = wopt_spy
+        e2["WOPT_SPY_LOG"] = log2
+        e2["PION_CACHE_DIR"] = os.path.join(td, "cas_rel_def")
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_def"), "--no-minify-js", "--json"], e2)
+        assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc", f"default release wasm_opt status wrong: {d}"
+        assert len(open(log2, encoding="utf-8").read().splitlines()) == 1
+        return os.path.join(td, "out_rel_def", "tiny_wasm.wasm")
+
+    def case3_no_opt():
+        # 3. PION_NO_WASM_OPT=1 disables wasm-opt uniformly (default and --opt)
+        log3 = os.path.join(td, "wopt_3.log")
+        open(log3, "w").close()
+        e3 = base_env.copy()
+        e3["PION_WASM_OPT"] = wopt_spy
+        e3["WOPT_SPY_LOG"] = log3
+        e3["PION_NO_WASM_OPT"] = "1"
+        e3["PION_CACHE_DIR"] = os.path.join(td, "cas_no_opt")
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_no_opt"), "--opt", "--no-minify-js", "--json"], e3)
+        assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is False and d["wasm_opt_by"] is None and d.get("wasm_opt_skipped") == "PION_NO_WASM_OPT=1", f"PION_NO_WASM_OPT=1 wrong: {d}"
+        assert open(log3, encoding="utf-8").read().splitlines() == [], "spy must not run under PION_NO_WASM_OPT=1"
+
+    def case4_missing_opt():
+        # 4. Missing wasm-opt reports wasm_opt_ran=False, wasm_opt_skipped='wasm-opt not found'
+        e4 = base_env.copy()
+        e4["PATH"] = node_only_bin
+        e4["HOME"] = os.path.join(td, "empty_home")
+        e4["PION_CACHE_DIR"] = os.path.join(td, "cas_missing_opt")
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_missing_opt"), "--no-minify-js", "--json"], e4)
+        assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is False and d.get("wasm_opt_skipped") == "wasm-opt not found", f"missing wasm-opt wrong: {d}"
+
+    def case5a_dbg_plain():
+        # 5a. Warm shared cas_dbg with plain --debug build
+        e5a = base_env.copy()
+        e5a["PION_WASM_OPT"] = wopt_spy
+        e5a["PION_CACHE_DIR"] = cas_dbg
+        rc0, d0, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_plain_out, "--debug", "--json"], e5a)
+        assert rc0 == 0 and d0["ok"] is True and d0["wasm_opt_ran"] is False, f"debug plain failed: {d0}"
+
+    def case5b_dbg_opt():
+        # 5b. --debug --opt runs post-pass wasm-opt ONCE with --skip-pass=memory-packing + --one-caller-inline-max-function-size=100
+        # and preserves non-0600 file permissions (matching unoptimized wasm output, not mkstemp 0600)
+        log5 = os.path.join(td, "wopt_5.log")
+        e5b = base_env.copy()
+        e5b["PION_WASM_OPT"] = wopt_spy
+        e5b["WOPT_SPY_LOG"] = log5
+        e5b["PION_CACHE_DIR"] = cas_dbg
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_opt_out, "--debug", "--opt", "--json"], e5b)
+        assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"debug --opt wrong: {d}"
+        calls5 = open(log5, encoding="utf-8").read().splitlines()
+        assert len(calls5) == 1 and "--skip-pass=memory-packing" in calls5[0] and "--one-caller-inline-max-function-size=100" in calls5[0], f"debug --opt args wrong: {calls5}"
+        if os.name == "posix":
+            plain_mode = stat.S_IMODE(os.stat(os.path.join(dbg_plain_out, "tiny_wasm.wasm")).st_mode)
+            opt_mode = stat.S_IMODE(os.stat(os.path.join(dbg_opt_out, "tiny_wasm.wasm")).st_mode)
+            assert opt_mode == plain_mode, f"debug --opt wasm mode regressed: got {oct(opt_mode)}, want {oct(plain_mode)}"
+            if (0o666 & ~cur_umask) & 0o044:
+                assert (opt_mode & 0o044) != 0, f"debug --opt wasm mode unexpectedly private: {oct(opt_mode)}"
+
+    def case6a_dbg_mid():
+        # 6a. Binaryen mid-era (<v112) per-flag fallback on --debug --opt (reusing cas_dbg)
+        e6m = base_env.copy()
+        e6m["PION_WASM_OPT"] = wopt_mid
+        e6m["PION_CACHE_DIR"] = cas_dbg
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_mid"), "--debug", "--opt", "--json"], e6m)
+        assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"mid fallback failed: {d}"
+        mid_calls = open(wopt_mid_log, encoding="utf-8").read().splitlines()
+        assert len(mid_calls) == 2 and "--one-caller-inline-max-function-size=100" in mid_calls[1] and "--skip-pass" not in mid_calls[1], f"unexpected mid fallback calls: {mid_calls}"
+
+    def case6b_dbg_old():
+        # 6b. Binaryen legacy (<v98) per-flag fallback on --debug --opt (reusing cas_dbg)
+        e6o = base_env.copy()
+        e6o["PION_WASM_OPT"] = wopt_old
+        e6o["PION_CACHE_DIR"] = cas_dbg
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_old"), "--debug", "--opt", "--json"], e6o)
+        assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"old fallback failed: {d}"
+        old_calls = open(wopt_old_log, encoding="utf-8").read().splitlines()
+        assert len(old_calls) == 2 and "one-caller-inline-max-function-size" not in old_calls[1] and "--skip-pass" not in old_calls[1], f"unexpected old fallback calls: {old_calls}"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        f5a = pool.submit(case5a_dbg_plain)
+        f1 = pool.submit(case1_rel_opt)
+        f2 = pool.submit(case2_rel_def)
+        f3 = pool.submit(case3_no_opt)
+        f4 = pool.submit(case4_missing_opt)
+
+        # A SIMD input can require explicit validation features even without a target_features section.
+        optimize = runpy.run_path(invar_cli)["_run_wasm_opt"]
+        simd = os.path.join(td, "simd.wasm")
+        # () -> v128, returning i32x4.splat(0)
+        module = bytes.fromhex("0061736d01000000 0105016000017b 03020100 0a080106004100fd110b")
+        open(simd, "wb").write(module)
+        simd_opt = os.path.join(td, "wasm-opt-simd")
+        write_exec(simd_opt, f"""#!{sys.executable}
 import sys, shutil
 if '--enable-simd' not in sys.argv:
     sys.exit('[wasm-validator error in function 0] all used features should be allowed')
 i = sys.argv.index('-o')
 shutil.copyfile(sys.argv[i - 1], sys.argv[i + 1])
 """)
-    ok, err = optimize(simd_opt, simd)
-    assert ok and open(simd, "rb").read() == module, err
-    write_exec(simd_opt, f"""#!{sys.executable}
+        ok, err = optimize(simd_opt, simd)
+        assert ok and open(simd, "rb").read() == module, err
+        write_exec(simd_opt, f"""#!{sys.executable}
 import sys
 sys.exit('[wasm-validator error in function 0] invalid module')
 """)
-    ok, err = optimize(simd_opt, simd)
-    assert not ok and "invalid module" in err and open(simd, "rb").read() == module
-    real_opt = shutil.which("wasm-opt") or shutil.which("moon-wasm-opt")
-    if real_opt:
-        ok, err = optimize(real_opt, simd)
-        assert ok, err
+        ok, err = optimize(simd_opt, simd)
+        assert not ok and "invalid module" in err and open(simd, "rb").read() == module
+        real_opt = shutil.which("wasm-opt") or shutil.which("moon-wasm-opt")
+        if real_opt:
+            ok, err = optimize(real_opt, simd)
+            assert ok, err
 
-    # 6. Binaryen mid-era (<v112) & legacy (<v98) per-flag fallback on --debug --opt
-    e6m = base_env.copy()
-    e6m["PION_WASM_OPT"] = wopt_mid
-    e6m["PION_CACHE_DIR"] = os.path.join(td, "cas_dbg_mid")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_mid"), "--debug", "--opt", "--json"], e6m)
-    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"mid fallback failed: {d}"
-    mid_calls = open(wopt_mid_log, encoding="utf-8").read().splitlines()
-    assert len(mid_calls) == 2 and "--one-caller-inline-max-function-size=100" in mid_calls[1] and "--skip-pass" not in mid_calls[1], f"unexpected mid fallback calls: {mid_calls}"
+        # Once cas_dbg is warmed by 5a, fan out 5b, 6a, 6b concurrently on the same pool.
+        f5a.result()
+        f5b = pool.submit(case5b_dbg_opt)
+        f6a = pool.submit(case6a_dbg_mid)
+        f6b = pool.submit(case6b_dbg_old)
 
-    e6o = base_env.copy()
-    e6o["PION_WASM_OPT"] = wopt_old
-    e6o["PION_CACHE_DIR"] = os.path.join(td, "cas_dbg_old")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_old"), "--debug", "--opt", "--json"], e6o)
-    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"old fallback failed: {d}"
-    old_calls = open(wopt_old_log, encoding="utf-8").read().splitlines()
-    assert len(old_calls) == 2 and "one-caller-inline-max-function-size" not in old_calls[1] and "--skip-pass" not in old_calls[1], f"unexpected old fallback calls: {old_calls}"
+        f1.result()
+        my_web_wasm = f2.result()
+        f3.result()
+        f4.result()
+        f5b.result()
+        f6a.result()
+        f6b.result()
 
     # 7. Fail-closed invalid PION_WASM_OPT on --debug --opt leaves existing out_dir untouched
     e7 = base_env.copy()
     e7["PION_WASM_OPT"] = os.path.join(td, "no_such_wasm_opt")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_opt"), "--debug", "--opt", "--json"], e7)
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_opt_out, "--debug", "--opt", "--json"], e7)
     assert rc != 0 and d["ok"] is False and "PION_WASM_OPT" in d.get("error", ""), f"invalid PION_WASM_OPT should fail closed: {d}"
 
     # 8. Optional esbuild JS minification (success, exact filenames, --no-minify-js, INVAR_WEB_JS_MINIFY=0, missing, fail-closed, atomic failure, web check --minify-js)
