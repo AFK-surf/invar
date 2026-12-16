@@ -1,3 +1,4 @@
+import "signals"
 import "halt"
 import "hostapi"
 import "collections"
@@ -119,6 +120,20 @@ fn Ctx::grow(self : Ctx) -> Unit {
 // kept across runs: pushed and popped with `clip_stack`'s levels, its base the only one left between frames
 // moved to 00_init_order.pion: clip_apart
 
+// invar-process-global: generation of the shared clip stack. Every push ends
+// in clip_say_apart. Pops, in-place edits, island swaps and paint boundaries
+// already invalidate the window clip through clip_off_forget.
+let clip_stack_ver : signals::Ref[Int] = signals::ref_new(0)
+
+fn clip_changed() -> Unit {
+  if clip_stack_ver.v == 2147483647 {
+    ride_clips.top = -1
+    clip_stack_ver.v = 0
+  } else {
+    clip_stack_ver.v += 1
+  }
+}
+
 ///|
 /// Whether the clip at `k` (in `clip_stack`) has its outer apart from it (clip_apart).
 fn clip_is_apart(k : Int) -> Bool {
@@ -129,6 +144,7 @@ fn clip_is_apart(k : Int) -> Bool {
 ///|
 /// The level just pushed said to have its outer apart from it, or not (clip_apart).
 fn clip_say_apart(apart : Bool) -> Unit {
+  clip_changed()
   let levels = (clip_stack.length() / clip_n)
   if clip_apart.length() > levels {
     clip_apart.truncate(levels)

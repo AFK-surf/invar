@@ -672,8 +672,10 @@ test "rich_fast: whatever a glyph may be given beyond its place goes the glyph-a
   rft_check(plain(), "plain again")
   // no clip pushed: the glyph-at-a-time way, push_inst's own word for it
   let clips_were = clip_stack.copy()
+  clip_changed()
   clip_stack.clear()
   rft_check(clip_top() < 0 && !plain(), "no clip")
+  clip_changed()
   for v in clips_were {
     clip_stack.push(v)
   }

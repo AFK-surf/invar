@@ -187,7 +187,7 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
       shift_append_coord(self.py, a[o + 1])
     }
   }
-  if a[o + 20].to_double() >= stream_tex_base {
+  if a[o + 20] >= f_stream_tex_base {
     self.live = true
   }
   if kind != 5 && kind != 6 && kind != 7 && (a[o + 21] != f0 || a[o + 22] != f0) {
@@ -279,6 +279,13 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
 
 /// A clip at `at` of `a` (x0 y0 x1 y1), its edges moving by bits `m` (1 x0, 2 y0, 4 x1, 8 y1).
 fn ShiftNote::edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int) -> Unit {
+  if (m & 15) == 0 {
+    self.fx0 = dmax(self.fx0, a[at].to_double())
+    self.fy0 = dmax(self.fy0, a[at + 1].to_double())
+    self.fx1 = dmin(self.fx1, a[at + 2].to_double())
+    self.fy1 = dmin(self.fy1, a[at + 3].to_double())
+    return
+  }
   // Adjacent glyphs commonly share all four moving edges.
   if (m & 15) == 15 {
     if self.mx.length() == 2 && self.my.length() == 2 &&

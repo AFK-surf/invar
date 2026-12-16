@@ -103,5 +103,6 @@ fn clip_top_off_window(w : Double, h : Double) -> Bool {
 /// Forgets what clip_top_off_window found: as a clip is popped, changed where it is, or the window's size may differ
 /// (each paint begins so).
 fn clip_off_forget() -> Unit {
+  clip_changed()
   clip_off_k.v = -2
 }
