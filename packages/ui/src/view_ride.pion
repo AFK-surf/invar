@@ -2741,13 +2741,19 @@ fn ride_spoil() -> Unit {
   }
 }
 
+///| A look driven by input sleeps until look_woke, but must remain independently
+///| drawable. Reserve the no-wake boundary for it; still looks return 1.0e300.
+fn look_by_input() -> Double {
+  1.0e299
+}
+
 ///|
 /// Node `cid`'s `NodeLook`, drawn now in list `l` as instances `i0` up to the frame's count, `s` times as big:
 /// where it is still (neither moving nor waiting for a moment), its `(alpha, dx, dy)` written into them as
 /// `node_looks_apply` would write them (bit for bit) and kept in list_folded_node_looks with the list and the rows it is
 /// drawn in; neither the row nor the list spoiled for it. False where it moves or waits, nothing written.
 fn Ctx::node_look_fold(self : Ctx, tree : view::Tree, l : ListRiding, cid : view::NodeId, i0 : Int, s : Double, alpha_only : Bool) -> Bool {
-  guard tree.node_look_at(cid, self.clock) is Some((alpha, dx, dy, next_at)) && next_at >= 1.0e299 else {
+  guard tree.node_look_at(cid, self.clock) is Some((alpha, dx, dy, next_at)) && next_at > look_by_input() else {
     return false
   }
   let a = self.inst
@@ -2817,7 +2823,7 @@ fn folded_node_looks_woke(t : view::Tree) -> Unit {
   while i < list_folded_node_looks.length() {
     let e = list_folded_node_looks[i]
     let still = match t.node_look_at(e.id, now) {
-      Some((alpha, dx, dy, next_at)) => next_at >= 1.0e299 && alpha == e.alpha && dx == e.dx && dy == e.dy
+      Some((alpha, dx, dy, next_at)) => next_at > look_by_input() && alpha == e.alpha && dx == e.dx && dy == e.dy
       Option::None => false
     }
     if still {
@@ -3182,6 +3188,7 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
 /// cut in its place (Ctx::list_ride_end).
 fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, n : Int, e : FixedArray[Double], h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   ride_let_go(l.id)
+  let (h0, h2) = nav_flat_strip(l.id, self.clock, h0, h2)
   self.flat_from(l.k0)
   let s = self.inst
   for i in 0..<n {
@@ -3233,6 +3240,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // their paint order and place both kinds from the list offset in list_looks.
   let scroll_looks = l.cycle_marks && !l.anew
   if moving_gif || l.cycle_marks {
+    let (h0, h2) = if scroll_looks { (h0, h2) } else { nav_flat_strip(l.id, self.clock, h0, h2) }
     ride_let_go(l.id)
     let s = self.inst
     guard l.k0 >= 0 && (l.k0 + n) * inst_size <= s.length() && e.length() >= clip_n else {

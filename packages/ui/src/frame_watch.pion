@@ -790,7 +790,7 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
             } else {
               looks_own.node_full = true
             }
-          } else if next_at < 1.0e299 && app_visible() {
+          } else if next_at < look_by_input() && app_visible() {
             c.wake_at_time(next_at, later=true)
           }
           Option::None => ()
@@ -879,12 +879,16 @@ fn list_looks(c : Ctx) -> Unit {
   let mut last = view::NodeId::{ at: -1, gen: -1 }
   let mut offset : Option[(Double, Double)] = None
   let mut path : Option[(view::HeadPath, Bool)] = None
+  let mut strip : Option[(Double, Double)] = None
   for h in list_heads {
     if h.at >= c.ninst {
       continue
     }
     if last != h.id {
       last = h.id
+      if !nav_clips.is_empty() { strip = nav_group_strip(h.id, c.clock) }
+      // The host can move a header by its path, but cannot change its exposed strip.
+      if strip is Some(_) { head_drive.pathless = true }
       offset = tree.scroll_off_of(h.id, c.clock)
       path = Option::None
       match tree.glide_end_of(tree.scroll_off_by(h.id)) {
@@ -930,7 +934,7 @@ fn list_looks(c : Ctx) -> Unit {
         let dy = h.s * oy - h.ay
         // looks_frame restored the final paint, including later material and
         // texture assignments. Replace only the geometry affected by list_put.
-        if dx != h.applied_x || dy != h.applied_y {
+        if dx != h.applied_x || dy != h.applied_y || strip is Some(_) {
           h.head.blit_to(a, len=2, dst_offset=b)
           h.head.blit_to(a, len=4, src_offset=16, dst_offset=b + 16)
           h.head.blit_to(a, len=inst_size - 24, src_offset=24, dst_offset=b + 24)
@@ -959,6 +963,10 @@ fn list_looks(c : Ctx) -> Unit {
           collections::arr_insert(ride_spans, j, h.at)
         }
       }
+    }
+    if strip is Some((l, r)) {
+      a[b + 16] = dmax(a[b + 16].to_double(), l).to_float()
+      a[b + 18] = dmin(a[b + 18].to_double(), r).to_float()
     }
   }
 }
