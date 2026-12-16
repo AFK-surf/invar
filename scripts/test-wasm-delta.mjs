@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,9 +22,11 @@ function random(n) {
   return bytes;
 }
 
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 async function roundTrip(old, next, delta = makeDelta(old, next)) {
-  assert.deepEqual(applyDeltaSync(old, delta), next);
-  assert.deepEqual(Buffer.from(await applyWasmDelta(old, delta)), next);
+  const verify = { expectedSha256: hash(next) };
+  assert.deepEqual(applyDeltaSync(old, delta, verify), next);
+  assert.deepEqual(Buffer.from(await applyWasmDelta(old, delta, verify)), next);
 }
 for (const n of [1, 15, 16, 255, 256, 257, 16384, CHUNK_MAX - 24, CHUNK_MAX]) {
   const bytes = random(n);
@@ -57,9 +60,57 @@ assert(elapsed < 10000);
 await roundTrip(old, next, delta);
 console.log("Round trips passed");
 
+// Reproduce update_delta_test.c's inputs independently of the JS writer.
+function lcg(seed, length) {
+  const bytes = Buffer.alloc(length);
+  for (let i = 0; i < length; i++) {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    bytes[i] = seed >>> 16;
+  }
+  return bytes;
+}
+const fixture = await readFile("packages/host/tests/fixtures/update_delta_tree.sfdelta");
+const alpha = Buffer.from("alpha\n".repeat(40));
+const lib = lcg(1, 3000);
+const tree = Buffer.concat([alpha, lib, lcg(2, 1500)]);
+for (let i = 1000; i < 1016; i++) lib[i] ^= 0x5a;
+const made = Buffer.concat([alpha, lib, lcg(3, 700), lcg(2, 1200)]);
+assert.deepEqual(parseDeltaHeader(fixture), {
+  files: ["a.txt", "lib/b.bin", "lib/sub/c.dat"], oldSize: 4740, oldSha256: hash(tree),
+  madeSize: 5140, headerSize: 101,
+});
+await roundTrip(tree, made, fixture);
+for (let i = 0; i < 101; i++) assert.throws(() => parseDeltaHeader(fixture.subarray(0, i)));
+console.log("Native tree fixture passed");
+
 const base = Buffer.from([2]);
 const target = Buffer.from([3]);
 const patch = makeDelta(base, target);
+const expectedSha256 = hash(target);
+const verify = { expectedSha256 };
+const name = "lib/界.wasm";
+const named = makeDelta(base, target, { name });
+const path = Buffer.from(name);
+assert.equal(patch.subarray(0, 8).toString(), "SFDELTA1");
+assert.equal(patch.readUInt32LE(8), 0);
+assert.equal(patch.readUInt32LE(12), 0);
+assert.equal(patch.readBigUInt64LE(16), 1n);
+assert.equal(patch.subarray(24, 56).toString("hex"), hash(base));
+assert.equal(patch.readUInt32LE(56), 0);
+assert.equal(patch.readBigUInt64LE(60), 1n);
+assert.equal(named.readUInt32LE(8), 1);
+assert.equal(named.readUInt16LE(12), path.length);
+assert.deepEqual(named.subarray(14, 14 + path.length), path);
+assert.deepEqual(named.subarray(14 + path.length), patch.subarray(12));
+assert.deepEqual(parseDeltaHeader(named).files, [name]);
+await roundTrip(base, target, named);
+for (const name of ["", "../a", "a//b", "a\\b", "C:x", "界".repeat(21846)]) {
+  assert.throws(() => makeDelta(base, target, { name }), /path/);
+}
+for (const expectedSha256 of [undefined, "x", hash(base)]) {
+  assert.throws(() => applyDeltaSync(base, patch, { expectedSha256 }), /SHA-256/);
+  await assert.rejects(applyWasmDelta(base, patch, { expectedSha256 }), /SHA-256/);
+}
 function frame(raw) {
   const packed = deflateRawSync(raw);
   const lengths = Buffer.alloc(8);
@@ -73,7 +124,7 @@ function record(x, y, z, byte = 1) {
   raw[24] = byte;
   return raw;
 }
-const framed = (...blocks) => Buffer.concat([patch.subarray(0, 88), ...blocks.map(frame), Buffer.alloc(8)]);
+const framed = (...blocks) => Buffer.concat([patch.subarray(0, 68), ...blocks.map(frame), Buffer.alloc(8)]);
 const valid = record(1, 0, 0);
 await roundTrip(base, target, framed(valid.subarray(0, 7), valid.subarray(7)));
 function edit(offset, value) {
@@ -81,26 +132,40 @@ function edit(offset, value) {
   bytes.writeUInt32LE(value, offset);
   return bytes;
 }
+// Native bsdiff zero-fills outside the old blob and permits seek-only records.
+await roundTrip(base, target, framed(record(0, 0, -1).subarray(0, 24), record(1, 0, 0, 3)));
+await roundTrip(base, target, framed(record(1, 0, -2)));
+const badPath = Buffer.from(named);
+badPath[14] = 0xff;
+const longPath = Buffer.from(named);
+longPath.writeUInt16LE(65535, 12);
 for (const bad of [
-  edit(12, 0x200001), edit(52, 0x200001), framed(record(1, 0, -2)),
-  framed(Buffer.alloc(24), valid), framed(record(0, 0, 1).subarray(0, 24), Buffer.alloc(24), valid),
-  edit(0, 0), patch.subarray(0, 87), edit(8, 2), edit(16, 0), edit(48, 0),
-  edit(48, 67108865), edit(56, 0), edit(88, CHUNK_MAX + 1), edit(88, 24),
-  edit(88, 26), edit(92, 0), patch.subarray(0, -1), Buffer.concat([patch, base]),
+  badPath, longPath, edit(8, 0xffffffff), edit(12, 1), edit(56, 1),
+  edit(20, 0x200000), edit(64, 0x200000), framed(record(1, 0, 2 ** 53)),
+  framed(record(1, 0, Number.MAX_SAFE_INTEGER)),
+  edit(0, 0), patch.subarray(0, 67), edit(16, 2), edit(24, 0), edit(60, 0),
+  edit(60, 67108865), edit(68, CHUNK_MAX + 1), edit(68, 24),
+  edit(68, 26), edit(72, 0), patch.subarray(0, -1), Buffer.concat([patch, base]),
   framed(record(-1, 1, 0)), framed(record(1, -1, 0)), framed(record(2, 0, 0)),
-  framed(record(1, 0, 1)), framed(record(1, 0, 0, 2)), framed(valid.subarray(0, 24)),
-  framed(Buffer.alloc(2048)).map((b, i) => i === 89 ? 0 : i === 88 ? 1 : b),
+  framed(record(1, 0, 0, 2)), framed(valid.subarray(0, 24)),
+  framed(Buffer.alloc(2048)).map((b, i) => i === 69 ? 0 : i === 68 ? 1 : b),
 ]) {
-  assert.throws(() => applyDeltaSync(base, bad));
-  await assert.rejects(applyWasmDelta(base, bad));
+  assert.throws(() => applyDeltaSync(base, bad, verify));
+  await assert.rejects(applyWasmDelta(base, bad, verify));
 }
 const oversized = framed(valid.subarray(0, 1), Buffer.alloc(24 * 1024 + 2));
-assert.throws(() => applyDeltaSync(base, oversized), /inflation budget/);
-await assert.rejects(applyWasmDelta(base, oversized), /inflation budget/);
-await assert.rejects(applyWasmDelta(base, patch, { maxOutputBytes: 0 }));
+assert.throws(() => applyDeltaSync(base, oversized, verify), /inflation budget/);
+await assert.rejects(applyWasmDelta(base, oversized, verify), /inflation budget/);
+await assert.rejects(applyWasmDelta(base, patch, { expectedSha256, maxOutputBytes: 0 }), /limit/);
 console.log("Malformed inputs rejected");
 
-const expectedSha256 = parseDeltaHeader(patch).newSha256;
+for (let i = 0; i < 420; i++) {
+  const a = random(i % 301);
+  const b = Buffer.concat([random(1 + i % 19), a.subarray(i % 31), random(i % 53)]);
+  await roundTrip(a, b, makeDelta(a, b, i % 2 ? { name } : {}));
+}
+console.log("420 seeded round trips passed");
+
 const options = { url: "full", deltaUrl: "delta", baseBytes: base, expectedSha256 };
 const progress = [];
 async function fetchCase(source, reply, overrides = {}) {
@@ -126,7 +191,10 @@ assert.deepEqual(await fetchCase("delta", () => new Response(patch),
 assert.deepEqual(progress, [{ loaded: patch.length, total: 0, stage: "delta" }]);
 assert.deepEqual(await fetchCase("cache", null, { cache }), []);
 assert.deepEqual(await fetchCase("full", null, { baseBytes: undefined }), ["full"]);
-for (const reply of [() => new Response(null, { status: 404 }), () => new Response(edit(56, 0)),
+for (const reply of [() => new Response(null, { status: 404 }),
+  () => new Response(edit(56, 1)), // Unsupported n_deflate.
+  () => new Response(edit(24, 0)), // Corrupted base digest.
+  () => new Response(makeDelta(base, base)), // Valid patch, wrong target digest.
   () => { throw new Error("Offline"); }]) {
   assert.deepEqual(await fetchCase("full", reply), ["delta", "full"]);
 }
@@ -161,10 +229,6 @@ try {
 assert.equal(requests, 0);
 const native = globalThis.DecompressionStream;
 try {
-  let inflations = 0;
-  globalThis.DecompressionStream = class { constructor() { inflations++; } };
-  await fetchCase("full", () => new Response(makeDelta(base, base)));
-  assert.equal(inflations, 0);
   globalThis.DecompressionStream = undefined;
   assert.deepEqual(await fetchCase("full", null), ["full"]);
 } finally { globalThis.DecompressionStream = native; }
@@ -241,8 +305,11 @@ try {
   await writeFile(a, base);
   await writeFile(b, target);
   cli("make", "--old", a, "--new", b, "--out", d);
-  assert.equal(JSON.parse(cli("info", d)).newSha256, expectedSha256);
-  cli("apply", "--old", a, "--delta", d, "--out", d + ".out");
+  assert.deepEqual(JSON.parse(cli("info", d)).files, []);
+  cli("make", "--old", a, "--new", b, "--out", d, "--name", name);
+  assert.deepEqual(JSON.parse(cli("info", d)).files, [name]);
+  assert.throws(() => cli("apply", "--old", a, "--delta", d, "--out", d + ".out"), /SHA-256/);
+  cli("apply", "--old", a, "--delta", d, "--out", d + ".out", "--expected-sha256", expectedSha256);
   assert.deepEqual(await readFile(d + ".out"), target);
   cli("batch", "--dir", dir, "--targets", "a.wasm,b.wasm", "--store", join(dir, "store"));
   assert.equal(JSON.parse(await store.get("b.wasm/bases.json")).length, 1);

@@ -96,8 +96,18 @@ await WebAssembly.instantiateStreaming(response, imports);
 A cache miss tries the cached base (or supplied `baseBytes`) only with a trusted
 `expectedSha256`. Supplying a digest requires 64 hex digits and Web Crypto
 before any request. Without a digest, a cache miss fetches the full URL.
-IVDELTA1 verifies
-both SHA-256 digests and inflates at most 1 MiB per block. Missing capabilities,
+SFDELTA1 stores the base SHA-256 and inflates at most 1 MiB per block.
+Both `applyWasmDelta(old, patch, { expectedSha256 })` and the Node equivalent
+`applyDeltaSync` verify the target against this external digest before returning.
+For CLI use, pass `--expected-sha256 <hex>` to `apply --old a --delta patch --out b`.
+
+`makeDelta(old, next, { name })` and CLI `make --name app.wasm` include the
+relative path of the base, as required by the native tree reader. Batch uses
+the target file path. Omitting the name writes an empty file table for a
+caller-supplied base. For multi-file patches concatenate the base files in
+`parseDeltaHeader(patch).files` order. Both transformation counts must be zero.
+
+Missing capabilities,
 a missing base, a stalled patch (15 seconds by default), or an invalid patch
 fall back to the full URL. The default output limit is 64 MiB. Caller cancellation
 and failure to verify a requested digest on the full download propagate to the caller.

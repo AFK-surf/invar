@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { brotliCompressSync, deflateRawSync, inflateRawSync } from "node:zlib";
-import { MAGIC, CHUNK_MAX, DEFAULT_MAX_OUTPUT, parseDeltaHeader, decodeBlocks }
+import { MAGIC, CHUNK_MAX, DEFAULT_MAX_OUTPUT, parseDeltaHeader, decodeBlocks, checkDeltaPath, targetDigest }
   from "../web/wasm-delta.mjs";
 
 export { MAGIC, CHUNK_MAX, DEFAULT_MAX_OUTPUT, parseDeltaHeader };
@@ -179,16 +179,28 @@ function* matches(old, next) {
   }
 }
 
-export function makeDelta(oldBytes, newBytes) {
+export function makeDelta(oldBytes, newBytes, { name } = {}) {
   if (!newBytes.length || newBytes.length > DEFAULT_MAX_OUTPUT) throw new Error("Invalid output size");
   const old = Buffer.from(oldBytes.buffer, oldBytes.byteOffset, oldBytes.byteLength);
   const next = Buffer.from(newBytes.buffer, newBytes.byteOffset, newBytes.byteLength);
-  const header = Buffer.alloc(88);
+  let path;
+  if (name !== undefined) {
+    checkDeltaPath(name);
+    path = Buffer.from(name);
+    if (path.length > 65535 || path.toString() !== name) throw new Error("Invalid delta path");
+  }
+  const pos = 12 + (path ? 2 + path.length : 0);
+  const header = Buffer.alloc(pos + 56);
   header.write(MAGIC);
-  header.writeBigUInt64LE(BigInt(old.length), 8);
-  header.write(hash(old), 16, "hex");
-  header.writeBigUInt64LE(BigInt(next.length), 48);
-  header.write(hash(next), 56, "hex");
+  if (path) {
+    header.writeUInt32LE(1, 8);
+    header.writeUInt16LE(path.length, 12);
+    path.copy(header, 14);
+  }
+  // n_inflate and n_deflate stay zero for uncompressed WASM inputs.
+  header.writeBigUInt64LE(BigInt(old.length), pos + 4);
+  header.write(hash(old), pos + 12, "hex");
+  header.writeBigUInt64LE(BigInt(next.length), pos + 48);
   const parts = [header];
   const raw = Buffer.allocUnsafe(CHUNK_MAX);
   let used = 0;
@@ -237,7 +249,8 @@ export function makeDelta(oldBytes, newBytes) {
   return Buffer.concat(parts);
 }
 
-export function applyDeltaSync(old, delta, { maxOutputBytes } = {}) {
+export function applyDeltaSync(old, delta, { expectedSha256, maxOutputBytes } = {}) {
+  const expected = targetDigest(expectedSha256);
   const header = parseDeltaHeader(delta);
   if (old.length !== header.oldSize || hash(old) !== header.oldSha256) throw new Error("Wrong base");
   const blocks = decodeBlocks(old, delta, header, maxOutputBytes);
@@ -248,7 +261,7 @@ export function applyDeltaSync(old, delta, { maxOutputBytes } = {}) {
     if (engine.bytesWritten !== bytes.length) throw new Error("Trailing compressed bytes");
     step = blocks.next(buffer);
   }
-  if (hash(step.value) !== header.newSha256) throw new Error("Wrong output SHA-256");
+  if (hash(step.value) !== expected) throw new Error("Wrong output SHA-256");
   return Buffer.from(step.value.buffer);
 }
 
@@ -332,7 +345,7 @@ export async function generateWebDeltas({
           if (!old || hash(old) !== id.toLowerCase()) { warn("Missing or invalid base " + id); continue; }
           full ??= brotliCompressSync(next).length;
           if (performance.now() >= end) return generated;
-          const delta = makeDelta(old, next);
+          const delta = makeDelta(old, next, { name: file });
           if (delta.length > keepBelow * full) { log("Skipped " + key); continue; }
           if (!dryRun) await store.put(key, delta);
           generated.push(key);
@@ -346,15 +359,16 @@ export async function generateWebDeltas({
 
 async function main([action, ...args]) {
   const options = Object.fromEntries(
-    ["old", "new", "out", "delta", "dir", "targets", "store", "bases", "keep-below"]
+    ["old", "new", "out", "name", "expected-sha256", "delta", "dir", "targets", "store", "bases", "keep-below"]
       .map(key => [key, { type: "string" }]));
   options["dry-run"] = { type: "boolean" };
   const { values: v, positionals } = parseArgs({ args, options, allowPositionals: true });
   switch (action) {
     case "make":
-      return writeFile(v.out, makeDelta(await readFile(v.old), await readFile(v.new)));
+      return writeFile(v.out, makeDelta(await readFile(v.old), await readFile(v.new), { name: v.name }));
     case "apply":
-      return writeFile(v.out, applyDeltaSync(await readFile(v.old), await readFile(v.delta)));
+      return writeFile(v.out, applyDeltaSync(await readFile(v.old), await readFile(v.delta),
+        { expectedSha256: v["expected-sha256"] }));
     case "info":
       return console.log(JSON.stringify(parseDeltaHeader(await readFile(positionals[0]))));
     case "batch":
