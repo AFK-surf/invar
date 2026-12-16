@@ -44,6 +44,8 @@ struct GapWay {
   mut top_fading : Option[Array[view::NodeId]]
   mut under_fading : Option[Array[view::NodeId]]
   mut at : Double
+  mut holder : Option[view::NodeId]
+  mut scale : Double
   mut room : Double
   mut way : Double
   mut went : Double
@@ -174,13 +176,20 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     let key = a.0 + "\u{1}" + b.0
     let said = gaps_said(a.0) + " | " + gaps_said(b.0)
     here.insert(key)
-    let room = b.2 - (a.2 + a.4)
+    // Compare in the nearest common holder's units on every frame. Local
+    // zooms still move the edges, even if the final line scales happen to match.
+    let (holder, scale) = match (tree, a.6, b.6) {
+      (Some(tr), Some(top), Some(bottom)) => tr.shared_drawn_scale(top, bottom)
+      _ => (None, 1.0)
+    }
+    let room = (b.2 - (a.2 + a.4)) / scale
     let top_fading = gaps_fading_of(fading, a.0)
     let under_fading = gaps_fading_of(fading, b.0)
     // (either line now another node's words, the two crossing as one fades out while the other fades in: two ways, not
     // one seen to jump between them; words gone from one node at once and shown by another, faded or not, are one way)
     let w = match gaps_steady.ways.get(key) {
       Some(w) if now - w.at <= 2.5 * period &&
+      (w.holder == holder || (w.scale == 1.0 && scale == 1.0)) &&
       !gaps_crossfading(w.top_id, a.6, w.top_fading, top_fading) &&
       !gaps_crossfading(w.under_id, b.6, w.under_fading, under_fading) => w
       _ => {
@@ -192,6 +201,8 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
           top_fading,
           under_fading,
           at: now,
+          holder,
+          scale,
           room: room,
           way: 0.0,
           went: 0.0,
@@ -211,6 +222,8 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     w.under_fading = under_fading
     w.at = now
     let was = w.room
+    w.holder = holder
+    w.scale = scale
     w.room = room
     if !both {
       // (one standing: the other's own way; from here anew)
