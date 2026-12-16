@@ -99,6 +99,11 @@ final class UpdatesQueue {
         /** This build's version code (PackageManager); <= 0 not known. */
         int versionCode(Object ctx);
 
+        /** Whether the app's manifest asks for the leave to install apps (REQUEST_INSTALL_PACKAGES). */
+        default boolean asksToInstall(Object ctx) {
+            return true;
+        }
+
         /** Whether the app may install apps (PackageManager.canRequestPackageInstalls). */
         boolean canInstall(Object ctx);
 
@@ -819,6 +824,19 @@ final class UpdatesQueue {
     }
 
     private void runApply(Object c, String said, String file) {
+        if (!ops.asksToInstall(c)) {
+            cachedCanInstall = false;
+            synchronized (stateLock) {
+                applyQueued = false;
+                Snapshot s = snap;
+                if (!s.file.equals(file) || !(s.phase.equals(INSTALLING) || s.phase.equals(ALLOW) || s.phase.equals(READY))) return;
+                snap = new Snapshot(FAILED, s.percent, "not_declared", s.file);
+                nowSaid = null;
+            }
+            ops.log("update: cannot install: REQUEST_INSTALL_PACKAGES not declared");
+            changed(-1);
+            return;
+        }
         boolean may = ops.canInstall(c);
         cachedCanInstall = may;
         synchronized (stateLock) {
@@ -862,6 +880,17 @@ final class UpdatesQueue {
         if (inSight || !snap.phase.equals(READY)) return;
         if (ops.loginListening()) {
             ops.scheduleAway(c);
+            return;
+        }
+        if (!ops.asksToInstall(c)) {
+            cachedCanInstall = false;
+            synchronized (stateLock) {
+                Snapshot s = snap;
+                if (!s.phase.equals(READY)) return;
+                snap = new Snapshot(FAILED, s.percent, "not_declared", s.file);
+            }
+            ops.log("update: ready, cannot install: REQUEST_INSTALL_PACKAGES not declared");
+            changed(-1);
             return;
         }
         boolean may = ops.canInstall(c);
