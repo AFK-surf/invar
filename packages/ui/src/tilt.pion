@@ -195,15 +195,13 @@ let tilt_hw_running : signals::Ref[Bool] = signals::ref_new(false)
 let tilt_poll_buf : FixedArray[Double] = FixedArray::make(5, 0.0)
 
 fn tilt_has_running_stream() -> Bool {
-  let it = collections::ordered_map_iter_lazy(tilt_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.running && !s.destroyed {
-          return true
-        }
+  if !tilt_streams.is_empty() {
+    for slot_index in 0..<tilt_streams.slot_len() {
+      guard tilt_streams.slot_live(slot_index) else { continue }
+      let s = tilt_streams.slot_val(slot_index)
+      if s.running && !s.destroyed {
+        return true
       }
-      None => break
     }
   }
   false
@@ -413,16 +411,12 @@ pub fn TiltStream::is_active(self : TiltStream) -> Bool {
 /// Dispatches a host `outside_tilt` (21) notification to all running `TiltStream` instances.
 pub fn tilt_on_outside(state_code : Int, seq : Int) -> Unit {
   let n = hostapi::tilt_poll(tilt_poll_buf, 5)
-  let running_list : Array[TiltStream] = []
-  let it = collections::ordered_map_iter_lazy(tilt_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.running && !s.destroyed {
-          running_list.push(s)
-        }
-      }
-      None => break
+  let running_list : Array[TiltStream] = Array::with_capacity(tilt_streams.length())
+  for slot_index in 0..<tilt_streams.slot_len() {
+    guard tilt_streams.slot_live(slot_index) else { continue }
+    let s = tilt_streams.slot_val(slot_index)
+    if s.running && !s.destroyed {
+      running_list.push(s)
     }
   }
   let eff_code = if n >= 5 { tilt_poll_buf[0].to_int() } else { state_code }
@@ -446,15 +440,13 @@ pub fn tilt_on_outside(state_code : Int, seq : Int) -> Unit {
 /// Number of currently running `TiltStream` instances.
 pub fn tilt_active_count() -> Int {
   let mut cnt = 0
-  let it = collections::ordered_map_iter_lazy(tilt_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.running && !s.destroyed {
-          cnt = cnt + 1
-        }
+  if !tilt_streams.is_empty() {
+    for slot_index in 0..<tilt_streams.slot_len() {
+      guard tilt_streams.slot_live(slot_index) else { continue }
+      let s = tilt_streams.slot_val(slot_index)
+      if s.running && !s.destroyed {
+        cnt = cnt + 1
       }
-      None => break
     }
   }
   cnt
@@ -467,16 +459,12 @@ pub fn tilt_stream_live_count() -> Int {
 
 /// Destroys all `TiltStream` instances owned by secondary window `wid`.
 fn tilt_clear_window(wid : Int) -> Unit {
-  let to_drop : Array[TiltStream] = []
-  let it = collections::ordered_map_iter_lazy(tilt_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.wid == wid {
-          to_drop.push(s)
-        }
-      }
-      None => break
+  let to_drop : Array[TiltStream] = Array::with_capacity(tilt_streams.length())
+  for slot_index in 0..<tilt_streams.slot_len() {
+    guard tilt_streams.slot_live(slot_index) else { continue }
+    let s = tilt_streams.slot_val(slot_index)
+    if s.wid == wid {
+      to_drop.push(s)
     }
   }
   for s in to_drop {
@@ -486,15 +474,9 @@ fn tilt_clear_window(wid : Int) -> Unit {
 
 /// Stops and destroys all live `TiltStream` instances and resets fake test tilt state.
 pub fn tilt_clear_all() -> Unit {
-  let all : Array[TiltStream] = []
-  let it = collections::ordered_map_iter_lazy(tilt_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => all.push(s)
-      None => break
-    }
-  }
-  for s in all {
+  for slot_index in 0..<tilt_streams.slot_len() {
+    guard tilt_streams.slot_live(slot_index) else { continue }
+    let s = tilt_streams.slot_val(slot_index)
     s.running = false
     s.destroyed = true
   }

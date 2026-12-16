@@ -416,7 +416,10 @@ fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw
   let (has, bx0, by0, bx1, by1) = shape_outlines_bounds(outlines, fill, if fill { 0.0 } else { hw })
   let id = shapes_cache.next_content_id
   shapes_cache.next_content_id = id + 1
-  let outlines_copy = collections::arr_map(outlines, fn(o) { (o.0.copy(), o.1) })
+  let outlines_copy : Array[(Array[Double], Bool)] = Array::with_capacity(outlines.length())
+  for o in outlines {
+    outlines_copy.push((o.0.copy(), o.1))
+  }
   let key_copy = ShapeContentKey::{ outlines: outlines_copy, fill: fill, hw: hw, even_odd: even_odd }
   let c = ShapeContent::{
     id: id,
@@ -435,13 +438,11 @@ fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw
   if shapes_cache.content_ids.length() >= 2048 {
     let mut oldest_key : Option[ShapeContentKey] = Option::None
     let mut oldest_id = -1
-    let iter = collections::ordered_map_iter_lazy(shapes_cache.content_ids)
-    match (iter.next)() {
-      Some((ok, oid)) => {
-        oldest_key = Some(ok)
-        oldest_id = oid
-      }
-      Option::None => ()
+    for slot_index in 0..<shapes_cache.content_ids.slot_len() {
+      guard shapes_cache.content_ids.slot_live(slot_index) else { continue }
+      oldest_key = Some(shapes_cache.content_ids.slot_key(slot_index))
+      oldest_id = shapes_cache.content_ids.slot_val(slot_index)
+      break
     }
     match oldest_key {
       Some(ok) => {
@@ -752,10 +753,10 @@ fn shape_lru_insert(key : ShapeRasterKey, r : ShapeRaster) -> Unit {
   }
   while shapes_cache.raster_bytes + r.bytes > shape_lru_bytes_max && !shapes_cache.rasters.is_empty() {
     let mut oldest : Option[(ShapeRasterKey, ShapeRaster)] = Option::None
-    let iter = collections::ordered_map_iter_lazy(shapes_cache.rasters)
-    match (iter.next)() {
-      Some((ok, ov)) => oldest = Some((ok, ov))
-      Option::None => ()
+    for slot_index in 0..<shapes_cache.rasters.slot_len() {
+      guard shapes_cache.rasters.slot_live(slot_index) else { continue }
+      oldest = Some((shapes_cache.rasters.slot_key(slot_index), shapes_cache.rasters.slot_val(slot_index)))
+      break
     }
     match oldest {
       Some((ok, ov)) => {
@@ -1299,8 +1300,14 @@ fn shape_resolve_tiles(
           let p = shape_mask_patches(tile, r, compact)
           if compact || p.is_empty() {
             if shapes_cache.patches.length() >= 4096 {
-              let it = collections::ordered_map_iter_lazy(shapes_cache.patches)
-              if (it.next)() is Some((old, _)) { shapes_cache.patches.remove(old) }
+              let mut first = 0
+              while first < shapes_cache.patches.slot_len() && !shapes_cache.patches.slot_live(first) {
+                first += 1
+              }
+              if first < shapes_cache.patches.slot_len() {
+                let old = shapes_cache.patches.slot_key(first)
+                shapes_cache.patches.remove(old)
+              }
             }
             shapes_cache.patches.set(tile, p)
           }
@@ -2357,7 +2364,7 @@ fn Ctx::shift_shape_tile_spans_remove(self : Ctx, k : Int) -> Unit {
 
 ///|
 /// Sample coverage of a `kind 11` atlas tile at logical point `(x, y)` from the L1 raster cache.
-fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, scale : Double) -> Double {
+fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _scale : Double) -> Double {
   let mut px = x
   let mut py = y
   let rot = a[b + 32].to_double()
@@ -2386,45 +2393,42 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, s
     return 0.0
   }
   // Find matching glyph key in `text_cache.glyphs` by `(u, v)`.
-  let iter = collections::ordered_map_iter_lazy(shapes_cache.glyph_to_tile)
-  while true {
-    match (iter.next)() {
-      Some((gk, (rkey, content, tile_sc, sx, sy, sw, sh))) =>
-      match text_cache.glyphs.get(gk) {
-        Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tw.round().to_int() && sh == th.round().to_int() => {
-          let lx = ((px - rx) / rw * sw.to_double()).floor().to_int()
-          let ly = ((py - ry) / rh * sh.to_double()).floor().to_int()
-          let cx = if lx < 0 { 0 } else if lx >= sw { sw - 1 } else { lx }
-          let cy = if ly < 0 { 0 } else if ly >= sh { sh - 1 } else { ly }
-          let _ = scale
-          match shapes_cache.rasters.get(rkey) {
-            Some(r) => return r.cover[(sy + cy) * r.tw + (sx + cx)].to_int().to_double() / 255.0
-            Option::None =>
-            // L1 was evicted while L2 atlas tile is still live: transiently rasterise this tile (test-only path, never writes L1).
-            match shape_rasterize_subtile_pure(
-              content.outlines,
-              content.fill,
-              content.hw,
-              content.even_odd,
-              content.bx0,
-              content.by0,
-              tile_sc,
-              rkey.px_q,
-              rkey.py_q,
-              rkey.tile_sx + sx,
-              rkey.tile_sy + sy,
-              sw,
-              sh,
-              local=rkey.local,
-            ) {
-              Some(data) => return data[cy * sw + cx].to_int().to_double() / 255.0
-              Option::None => return 0.0
-            }
+  for slot_index in 0..<shapes_cache.glyph_to_tile.slot_len() {
+    guard shapes_cache.glyph_to_tile.slot_live(slot_index) else { continue }
+    let gk = shapes_cache.glyph_to_tile.slot_key(slot_index)
+    let (rkey, content, tile_sc, sx, sy, sw, sh) = shapes_cache.glyph_to_tile.slot_val(slot_index)
+    match text_cache.glyphs.get(gk) {
+      Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tw.round().to_int() && sh == th.round().to_int() => {
+        let lx = ((px - rx) / rw * sw.to_double()).floor().to_int()
+        let ly = ((py - ry) / rh * sh.to_double()).floor().to_int()
+        let cx = if lx < 0 { 0 } else if lx >= sw { sw - 1 } else { lx }
+        let cy = if ly < 0 { 0 } else if ly >= sh { sh - 1 } else { ly }
+        match shapes_cache.rasters.get(rkey) {
+          Some(r) => return r.cover[(sy + cy) * r.tw + (sx + cx)].to_int().to_double() / 255.0
+          Option::None =>
+          // L1 was evicted while L2 atlas tile is still live: transiently rasterise this tile (test-only path, never writes L1).
+          match shape_rasterize_subtile_pure(
+            content.outlines,
+            content.fill,
+            content.hw,
+            content.even_odd,
+            content.bx0,
+            content.by0,
+            tile_sc,
+            rkey.px_q,
+            rkey.py_q,
+            rkey.tile_sx + sx,
+            rkey.tile_sy + sy,
+            sw,
+            sh,
+            local=rkey.local,
+          ) {
+            Some(data) => return data[cy * sw + cx].to_int().to_double() / 255.0
+            Option::None => return 0.0
           }
         }
-        _ => ()
       }
-      Option::None => break
+      _ => ()
     }
   }
   0.0
@@ -2437,25 +2441,23 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, s
 fn shape_tile_snapshot_key(u : Double, v : Double, tw : Double, th : Double) -> Double {
   let tiw = tw.round().to_int()
   let tih = th.round().to_int()
-  let iter = collections::ordered_map_iter_lazy(shapes_cache.glyph_to_tile)
-  while true {
-    match (iter.next)() {
-      Some((gk, (rkey, content, _tile_sc, sx, sy, sw, sh))) =>
-      match text_cache.glyphs.get(gk) {
-        Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tiw && sh == tih => {
-          let mut h = 0x811C9DC5
-          h = (h ^ content.geom_hash) * 0x01000193
-          h = (h ^ (rkey.tile_sx + sx)) * 0x01000193
-          h = (h ^ (rkey.tile_sy + sy)) * 0x01000193
-          h = (h ^ sw) * 0x01000193
-          h = (h ^ sh) * 0x01000193
-          h = (h ^ rkey.px_q) * 0x01000193
-          h = (h ^ rkey.py_q) * 0x01000193
-          return (h & 0x3FFFFFFF).to_double()
-        }
-        _ => ()
+  for slot_index in 0..<shapes_cache.glyph_to_tile.slot_len() {
+    guard shapes_cache.glyph_to_tile.slot_live(slot_index) else { continue }
+    let gk = shapes_cache.glyph_to_tile.slot_key(slot_index)
+    let (rkey, content, _tile_sc, sx, sy, sw, sh) = shapes_cache.glyph_to_tile.slot_val(slot_index)
+    match text_cache.glyphs.get(gk) {
+      Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tiw && sh == tih => {
+        let mut h = 0x811C9DC5
+        h = (h ^ content.geom_hash) * 0x01000193
+        h = (h ^ (rkey.tile_sx + sx)) * 0x01000193
+        h = (h ^ (rkey.tile_sy + sy)) * 0x01000193
+        h = (h ^ sw) * 0x01000193
+        h = (h ^ sh) * 0x01000193
+        h = (h ^ rkey.px_q) * 0x01000193
+        h = (h ^ rkey.py_q) * 0x01000193
+        return (h & 0x3FFFFFFF).to_double()
       }
-      Option::None => break
+      _ => ()
     }
   }
   let mut h = 0x811C9DC5

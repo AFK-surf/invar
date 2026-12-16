@@ -1,0 +1,154 @@
+import "collections"
+import "signals"
+import "text"
+import "view"
+
+test "list hand cleanup visits watches past holes and keeps only non-row entries in order" {
+  let t = Tester::new(fn(_) { () })
+  list_hand_forget()
+  t.ctx().list_hand_end()
+  let a = signals::watch(fn() { () })
+  let b = signals::watch(fn() { () })
+  list_hand_watches.set(1, a)
+  list_hand_watches.set(2, b)
+  list_hand_watches.remove(1)
+  list_hand_watches.set(3, a)
+  list_hand_dirty.set(2, true)
+  list_hand_dirty.set(3, true)
+  t.ctx().list_hand_end()
+  debug_assert(a.gone() && b.gone() && list_hand_dirty.is_empty() && list_hand_watches.is_empty(), "both watches stopped")
+  let last = signals::watch(fn() { () })
+  list_hand_watches.set(4, last)
+  list_hand_forget()
+  debug_assert(last.gone() && list_hand_watches.is_empty(), "forget stops remaining watches")
+  nodes_run.kept_at.clear()
+  list_keep_parts()
+  nodes_run.kept_at.extend([(4, 0), (8, -1), (5, 2), (7, -3)])
+  list_keep_parts()
+  let parts = nodes_run.kept_at
+  debug_assert(parts.length() == 2 && parts[0].0 == 8 && parts[1].1 == -3, "stable negative items")
+  parts.clear()
+}
+
+test "prewarm counts pending specs and releases only its own dots and cancelled shapes" {
+  let p = RichPrewarmer::new_inline()
+  debug_assert(p.pending() == 0, "empty queue")
+  let spec = RichPrewarmSpec::new([text::plain("a")], max_w=10.0)
+  let batch = RichPrewarmBatch::{ gen: 0, face_gen: 0, sc: 1.0, web: false, specs: [spec, spec], reqs: ImmArray::new(), takes: collections::ordered_map_new() }
+  let asked : collections::OrderedMap[String, Array[Int64]] = collections::ordered_map_new()
+  for i in 0..<6 {
+    p.pending.set(i, batch)
+    asked.set(i.to_string(), [1L, 2L])
+  }
+  for i in [1, 3] {
+    p.pending.remove(i)
+    asked.remove(i.to_string())
+  }
+  asked.set("once", [1L])
+  let takes = prewarm_takes(asked)
+  debug_assert(takes.length() == 4 && takes.get("5").unwrap_or(0) == 2 && p.pending() == 8, "live batches and repeated requests")
+  prewarm_shapes.clear()
+  for key in ["gone", "dot", "old", "other", "new"] {
+    let owner = if key == "other" { p.id + 1 } else { p.id }
+    let seq = if key == "new" { p.next_seq } else { 0 }
+    prewarm_shape_put(key, PrewarmShape::{ gen: 0, face_gen: 0, owner, seq, n: 0, data: ImmArray::new(), takes: 1 })
+  }
+  prewarm_shapes.remove("gone")
+  for key in ["gone", "dot", "other"] { p.dots.set(key, true) }
+  p.dots.remove("gone")
+  p.let_go_dots()
+  debug_assert(p.dots.is_empty() && !prewarm_shapes.contains("dot") && prewarm_shapes.contains("old"), "only owned dots")
+  p.cancel_pending()
+  debug_assert(p.pending() == 0 && p.stats.dropped == 8, "all pending specs dropped")
+  debug_assert(prewarm_shapes.length() == 2 && prewarm_shapes.contains("other") && prewarm_shapes.contains("new"), "owner and sequence boundary")
+  p.close()
+  prewarm_shapes.clear()
+}
+
+test "shape outlines are owned and LRU eviction skips the holes left by hits" {
+  shapes_forget_all()
+  let points = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+  let first = shape_content_intern([(points, true)], true, 0.0, false)
+  points[0] = 9.0
+  debug_assert(first.outlines[0].0[0] == 0.0 && first.outlines[0].1, "deep copy")
+  for i in 1..<2048 {
+    shape_content_intern([([i.to_double(), 0.0, 1.0, 0.0, 1.0, 1.0], true)], true, 0.0, false)
+  }
+  shape_content_intern(first.outlines, true, 0.0, false)
+  shape_content_intern([([2048.0, 0.0, 1.0, 0.0, 1.0, 1.0], true)], true, 0.0, false)
+  debug_assert(shapes_cache.contents.length() == 2048 && shapes_cache.contents.contains(first.id) && !shapes_cache.contents.contains(first.id + 1), "oldest live content evicted")
+  shapes_forget_all()
+}
+
+test "window snapshots restore in registration order and open windows sort independently of insertion order" {
+  let t = Tester::new(fn(_) { () }, windows_beside=true)
+  t.draw()
+  debug_assert(windows_open_here().is_empty(), "no secondary windows")
+  for id in [8, 3, 6, 4, 2] { windows_beside.set(id, id.to_string()) }
+  windows_beside.remove(3)
+  windows_beside.remove(4)
+  let open = windows_open_here()
+  windows_beside.clear()
+  debug_assert(open.length() == 3 && open[0].0 == 2 && open[1].1 == "6" && open[2].0 == 8, "sorted detached snapshot")
+  window_put_in(2)
+  let value = signals::ref_new(21)
+  window_kept_ref(value, fn() { 10 })
+  window_put_in(0)
+  debug_assert(value.v == 10, "existing slot extended with fresh state")
+  value.v = 11
+  window_put_in(2)
+  debug_assert(value.v == 21, "secondary state restored")
+  window_put_in(0)
+  debug_assert(value.v == 11, "main state restored")
+  window_slots.remove(2)
+  windows_kept.pop()
+}
+
+test "perspective prunes only matching strips across sparse buckets" {
+  perspective_clear_all()
+  perspective_clear_window(3)
+  let bucket : collections::OrderedMap[view::NodeId, PerspectiveStripsState] = collections::ordered_map_new()
+  for i in 0..<6 {
+    bucket.set(view::NodeId::{ at: i, gen: 1 }, PerspectiveStripsState::{ wid: if i == 5 { 4 } else { 3 }, draw: fn(_, _, _, _) { [] } })
+  }
+  bucket.remove(view::NodeId::{ at: 1, gen: 1 })
+  bucket.remove(view::NodeId::{ at: 3, gen: 1 })
+  perspective_strip_nodes.set(1, bucket)
+  perspective_strip_nodes.set(2, bucket)
+  perspective_strip_nodes.remove(1)
+  perspective_clear_window(3)
+  debug_assert(bucket.length() == 1 && perspective_strip_has(2, view::NodeId::{ at: 5, gen: 1 }), "other window survives")
+  perspective_clear_window(4)
+  debug_assert(perspective_strip_nodes.is_empty(), "empty tree removed")
+}
+
+test "tilt and mic count surviving streams and destroy each once across holes" {
+  tilt_clear_all()
+  mic_clear_all()
+  debug_assert(!tilt_has_running_stream() && !mic_has_running_stream(), "no active streams")
+  let tilts : Array[TiltStream] = []
+  let mics : Array[MicStream] = []
+  for i in 0..<7 {
+    let tilt = TiltStream::new()
+    let mic = MicStream::new()
+    tilts.push(tilt)
+    mics.push(mic)
+    if i == 1 || i == 4 {
+      tilt.destroy()
+      mic.destroy()
+    } else {
+      tilt.running = i > 0
+      mic.running = i > 0
+    }
+  }
+  debug_assert(tilt_active_count() == 4 && mic_active_count() == 4, "skip dead and idle streams")
+  tilt_clear_window(current_window_id())
+  mic_clear_window(current_window_id())
+  debug_assert(tilt_stream_live_count() == 0 && mic_stream_live_count() == 0, "no skipped removals")
+  for i in 0..<7 { debug_assert(tilts[i].destroyed && mics[i].destroyed, "destroyed") }
+  let last_tilt = TiltStream::new()
+  let last_mic = MicStream::new()
+  tilt_clear_all()
+  mic_clear_all()
+  debug_assert(last_tilt.destroyed && last_mic.destroyed, "global cleanup")
+}
