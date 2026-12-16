@@ -10,8 +10,6 @@ import "view"
 
 struct SelectOptionNode[K] {
   key : K
-  label : () -> String
-  off : () -> Bool
   node : view::View
   active_cell : signals::Signal[Bool]
   selected_cell : signals::Signal[Bool]
@@ -48,64 +46,116 @@ fn select_same_node_id_opt(a : Option[view::NodeId], b : Option[view::NodeId]) -
   }
 }
 
+let selector_no_descendant : () -> Option[view::NodeId] = fn() { Option::None }
+let selector_noop : () -> Unit = fn() { () }
+let selector_true : () -> Bool = fn() { true }
+let selector_false : () -> Bool = fn() { false }
+let selector_clear_label : () -> String = fn() { "Clear" }
+let selector_no_key : (view::Key, Double) -> Bool = fn(_, _) { false }
+
+struct ScopeCleanup {
+  mut cleaned : Bool
+  mut cancel_self : () -> Unit
+  mut cancel_v : () -> Unit
+}
+
+struct SelectorCore {
+  mut dispatch_key : (view::Key, Double) -> Bool
+  mut active_descendant : () -> Option[view::NodeId]
+  mut land_active : () -> Unit
+  node : view::View
+  label_ : () -> String
+  multiple : Bool
+  filterable : Bool
+  wraps : Bool
+  off : () -> Bool
+  able : () -> Bool
+  composing : () -> Bool
+  open_by : Option[() -> Bool]
+  open_sig : signals::Signal[Bool]
+  query_sig : signals::Signal[String]
+  on_open_change : Option[(Bool) -> Unit]
+  on_query_change : Option[(String) -> Unit]
+  listbox_id : signals::Signal[Option[view::NodeId]]
+  options_rev : signals::Signal[Int]
+  scope_nodes : Array[view::View]
+  scope_rev : signals::Signal[Int]
+  mut trigger_at : Option[view::View]
+  clears : Array[view::View]
+  popups : Array[view::View]
+  layers : Array[view::View]
+  mut stack_at : Option[OverlayStack]
+  alive_sig : signals::Signal[Bool]
+  mut ta_buf : String
+  mut ta_at : Double
+  ta_window_ms : Double
+}
+
+fn selector_focus_now(v : view::View) -> Bool {
+  let prev = signals::start_untracked()
+  let result = v.focus_within()
+  signals::end_untracked(prev)
+  result
+}
+
+fn selector_remove(nodes : Array[view::View], id : view::NodeId) -> Unit {
+  let mut w = 0
+  let mut i = 0
+  while i < nodes.length() {
+    if nodes[i].id() != id {
+      if i != w { nodes[w] = nodes[i] }
+      w += 1
+    }
+    i += 1
+  }
+  while nodes.length() > w { let _ = nodes.pop() }
+}
+
+fn selector_inside(nodes : Array[view::View], n : view::View) -> Bool {
+  for layer in nodes {
+    if layer.alive() && n.tree.holds(layer.id(), n.id()) { return true }
+  }
+  false
+}
+
 /// Unified selector controller for `Select`, `ComboBox`, and `Autocomplete`.
 pub struct Selector[K] {
-  priv node : view::View
-  priv label_ : () -> String
-  priv multiple : Bool
-  priv filterable : Bool
-  priv wraps : Bool
-  priv off : () -> Bool
-  priv composing : () -> Bool
-  priv open_by : Option[() -> Bool]
+  priv core : SelectorCore
   priv selected_by : Option[() -> Array[K]]
-  priv open_sig : signals::Signal[Bool]
-  priv query_sig : signals::Signal[String]
   priv active_sig : signals::Signal[Option[K]]
   priv selected_sig : signals::Signal[Array[K]]
   priv all_keys : () -> Array[K]
   priv visible_keys : () -> Array[K]
   priv key_label : (K) -> String
-  priv key_disabled : (K) -> Bool
-  priv on_open_change : Option[(Bool) -> Unit]
+  priv key_disabled : Option[(K) -> Bool]
   priv on_selection_change : Option[(Array[K]) -> Unit]
-  priv on_query_change : Option[(String) -> Unit]
-  priv listbox_id : signals::Signal[Option[view::NodeId]]
   priv option_nodes : Array[SelectOptionNode[K]]
-  priv options_rev : signals::Signal[Int]
-  priv scope_nodes : Array[view::View]
-  priv scope_rev : signals::Signal[Int]
-  priv trigger_at : signals::Ref[Option[view::View]]
-  priv clears : Array[view::View]
-  priv popups : Array[view::View]
-  priv layers : Array[view::View]
-  priv stack_at : signals::Ref[Option[OverlayStack]]
-  priv alive_sig : signals::Signal[Bool]
-  priv ta_buf : signals::Ref[String]
-  priv ta_at : signals::Ref[Double]
-  priv ta_window_ms : Double
 }
 
 pub fn Selector::node[K](self : Selector[K]) -> view::View {
-  self.node
+  self.core.node
 }
 
 pub fn Selector::disabled[K](self : Selector[K]) -> Bool {
-  (self.off)()
+  (self.core.off)()
 }
 
 pub fn Selector::multiple[K](self : Selector[K]) -> Bool {
-  self.multiple
+  self.core.multiple
 }
 
 pub fn Selector::is_open[K](self : Selector[K]) -> Bool {
+  self.core.is_open()
+}
+
+fn SelectorCore::is_open(self : SelectorCore) -> Bool {
   match self.open_by {
     Some(f) => f()
     Option::None => self.open_sig.get()
   }
 }
 
-fn Selector::is_open_now[K](self : Selector[K]) -> Bool {
+fn SelectorCore::is_open_now(self : SelectorCore) -> Bool {
   match self.open_by {
     Some(f) => signals::untracked(f)
     Option::None => self.open_sig.untracked()
@@ -113,7 +163,7 @@ fn Selector::is_open_now[K](self : Selector[K]) -> Bool {
 }
 
 pub fn Selector::query[K](self : Selector[K]) -> String {
-  self.query_sig.get()
+  self.core.query_sig.get()
 }
 
 pub fn Selector::active_key[K](self : Selector[K]) -> Option[K] {
@@ -125,80 +175,81 @@ fn Selector::set_active[K : Eq](self : Selector[K], next : Option[K]) -> Unit {
   if select_opt_key_eq(prev, next) {
     return
   }
-  signals::batch(fn() {
-    self.active_sig.set(next)
-    for e in self.option_nodes {
-      let was = match prev {
-        Some(pk) => e.key == pk
-        Option::None => false
-      }
-      let now = match next {
-        Some(nk) => e.key == nk
-        Option::None => false
-      }
-      if was != now {
-        e.active_cell.set(now)
-      }
+  signals::start_batch()
+  self.active_sig.set(next)
+  for e in self.option_nodes {
+    let was = match prev {
+      Some(pk) => e.key == pk
+      Option::None => false
     }
-  })
+    let now = match next {
+      Some(nk) => e.key == nk
+      Option::None => false
+    }
+    if was != now {
+      e.active_cell.set(now)
+    }
+  }
+  signals::end_batch()
 }
 
 fn Selector::sync_selected_cells[K : Eq](self : Selector[K], cur : Array[K]) -> Unit {
-  signals::batch(fn() {
-    if cur.length() == 0 {
-      for e in self.option_nodes {
-        if e.selected_cell.untracked() {
-          e.selected_cell.set(false)
-        }
-      }
-    } else if cur.length() == 1 {
-      let only = cur[0]
-      for e in self.option_nodes {
-        let now = e.key == only
-        if e.selected_cell.untracked() != now {
-          e.selected_cell.set(now)
-        }
-      }
-    } else {
-      for e in self.option_nodes {
-        let now = view::array_any(cur, fn(k : K) -> Bool { k == e.key })
-        if e.selected_cell.untracked() != now {
-          e.selected_cell.set(now)
-        }
-      }
-    }
-  })
-}
-
-fn Selector::sync_selected_key[K : Eq](self : Selector[K], key : K, selected : Bool) -> Unit {
-  signals::batch(fn() {
-    for e in self.option_nodes {
-      if e.key == key && e.selected_cell.untracked() != selected {
-        e.selected_cell.set(selected)
-      }
-    }
-  })
-}
-
-fn Selector::sync_selected_single[K : Eq](self : Selector[K], key : K) -> Unit {
-  signals::batch(fn() {
-    for e in self.option_nodes {
-      let now = e.key == key
-      if e.selected_cell.untracked() != now {
-        e.selected_cell.set(now)
-      }
-    }
-  })
-}
-
-fn Selector::clear_selected_cells[K](self : Selector[K]) -> Unit {
-  signals::batch(fn() {
+  signals::start_batch()
+  if cur.length() == 0 {
     for e in self.option_nodes {
       if e.selected_cell.untracked() {
         e.selected_cell.set(false)
       }
     }
-  })
+  } else if cur.length() == 1 {
+    let only = cur[0]
+    for e in self.option_nodes {
+      let now = e.key == only
+      if e.selected_cell.untracked() != now {
+        e.selected_cell.set(now)
+      }
+    }
+  } else {
+    for e in self.option_nodes {
+      let mut now = false
+      for k in cur { if k == e.key { now = true; break } }
+      if e.selected_cell.untracked() != now {
+        e.selected_cell.set(now)
+      }
+    }
+  }
+  signals::end_batch()
+}
+
+fn Selector::sync_selected_key[K : Eq](self : Selector[K], key : K, selected : Bool) -> Unit {
+  signals::start_batch()
+  for e in self.option_nodes {
+    if e.key == key && e.selected_cell.untracked() != selected {
+      e.selected_cell.set(selected)
+    }
+  }
+  signals::end_batch()
+}
+
+fn Selector::sync_selected_single[K : Eq](self : Selector[K], key : K) -> Unit {
+  signals::start_batch()
+  for e in self.option_nodes {
+    let now = e.key == key
+    if e.selected_cell.untracked() != now {
+      e.selected_cell.set(now)
+    }
+  }
+  signals::end_batch()
+}
+
+fn Selector::clear_selected_cells[K](self : Selector[K]) -> Unit {
+  signals::start_batch()
+  for e in self.option_nodes {
+    if e.selected_cell.untracked() {
+      e.selected_cell.set(false)
+    }
+  }
+  signals::end_batch()
 }
 
 /// Sync mounted option `selected_cell` signals from `prev -> cur` in linear O(|prev| + |cur| + |options|)
@@ -240,9 +291,8 @@ fn Selector::sync_selected_diff[K : Eq](self : Selector[K], prev : Array[K], cur
       j = j + 1
     }
     if j == cn {
-      if !view::array_any(cur, fn(k : K) -> Bool { k == removed }) {
-        self.sync_selected_key(removed, false)
-      }
+      for k in cur { if k == removed { return } }
+      self.sync_selected_key(removed, false)
       return
     }
   } else if pn == cn {
@@ -258,20 +308,21 @@ fn Selector::sync_selected_diff[K : Eq](self : Selector[K], prev : Array[K], cur
       if j == pn {
         let old_k = prev[i]
         let new_k = cur[i]
-        signals::batch(fn() {
-          let keep_old = view::array_any(cur, fn(k : K) -> Bool { k == old_k })
-          for e in self.option_nodes {
-            if e.key == new_k {
-              if !e.selected_cell.untracked() {
-                e.selected_cell.set(true)
-              }
-            } else if !keep_old && e.key == old_k {
-              if e.selected_cell.untracked() {
-                e.selected_cell.set(false)
-              }
+        signals::start_batch()
+        let mut keep_old = false
+        for k in cur { if k == old_k { keep_old = true; break } }
+        for e in self.option_nodes {
+          if e.key == new_k {
+            if !e.selected_cell.untracked() {
+              e.selected_cell.set(true)
+            }
+          } else if !keep_old && e.key == old_k {
+            if e.selected_cell.untracked() {
+              e.selected_cell.set(false)
             }
           }
-        })
+        }
+        signals::end_batch()
         return
       }
     } else {
@@ -298,36 +349,55 @@ fn Selector::selected_now[K](self : Selector[K]) -> Array[K] {
 
 /// The visible, enabled keys in their order (tracked: reading it follows the filter and items).
 fn Selector::live_visible[K](self : Selector[K]) -> Array[K] {
-  view::array_filter((self.visible_keys)(), fn(k : K) -> Bool { !(self.key_disabled)(k) })
+  let out : Array[K] = []
+  for k in (self.visible_keys)() {
+    if self.key_disabled is Some(off) && off(k) { continue }
+    out.push(k)
+  }
+  out
 }
 
 fn Selector::live_visible_now[K](self : Selector[K]) -> Array[K] {
-  signals::untracked(fn() -> Array[K] { self.live_visible() })
+  let prev = signals::start_untracked()
+  let result = self.live_visible()
+  signals::end_untracked(prev)
+  result
 }
 
 /// Whether `key` is visible and enabled now: what Enter / Space may still choose.
 pub fn Selector::can_choose[K : Eq](self : Selector[K], key : K) -> Bool {
-  view::array_any(self.live_visible_now(), fn(k : K) -> Bool { k == key })
+  for k in self.live_visible_now() { if k == key { return true } }
+  false
 }
 
 /// Whether keyboard focus is currently in this selector's scope (its trigger/input or popup), tracked.
 pub fn Selector::focus_in_scope[K](self : Selector[K]) -> Bool {
+  self.core.focus_in_scope()
+}
+
+fn SelectorCore::focus_in_scope(self : SelectorCore) -> Bool {
   let _ = self.scope_rev.get()
-  view::array_any(self.scope_nodes, fn(n : view::View) -> Bool { n.alive() && n.focus_within() })
+  for n in self.scope_nodes { if n.alive() && n.focus_within() { return true } }
+  false
 }
 
 /// Whether keyboard focus is in this selector's scope now (untracked): key handlers take keys only so.
 pub fn Selector::owns_focus[K](self : Selector[K]) -> Bool {
-  signals::untracked(fn() -> Bool { self.focus_in_scope() })
+  self.core.owns_focus()
 }
 
-fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_combobox : Bool) -> Unit {
+fn SelectorCore::owns_focus(self : SelectorCore) -> Bool {
+  let prev = signals::start_untracked()
+  let result = self.focus_in_scope()
+  signals::end_untracked(prev)
+  result
+}
+
+fn SelectorCore::add_scope_inner(self : SelectorCore, v : view::View, lend_combobox : Bool) -> Unit {
   if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !physical_equal(v.tree, self.node.tree) {
     return
   }
-  if view::array_any(self.scope_nodes, fn(n : view::View) -> Bool { n.id() == v.id() }) {
-    return
-  }
+  for n in self.scope_nodes { if n.id() == v.id() { return } }
   self.scope_nodes.push(v)
   self.scope_rev.set(self.scope_rev.untracked() + 1)
   let drop_cb : () -> Unit = if lend_combobox {
@@ -335,41 +405,39 @@ fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_co
       active: fn() -> Bool { self.alive_sig.get() && self.node.alive() },
       expanded: fn() -> Bool { self.is_open() },
       controls: fn() -> Option[view::NodeId] { self.controls_id() },
-      active_descendant: fn() -> Option[view::NodeId] { self.active_descendant_id() },
+      active_descendant: self.active_descendant,
     })
   } else {
-    fn() { () }
+    selector_noop
   }
   let drop_key : () -> Unit = if !self.node.tree.holds(self.node.id(), v.id()) {
     v.on_key_removable(fn(k : view::Key) -> Bool {
-      if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) {
+      if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !selector_focus_now(v) {
         return false
       }
-      self.handle_key(k, v.cause_at())
+      (self.dispatch_key)(k, v.cause_at())
     })
   } else {
-    fn() { () }
+    selector_noop
   }
-  let cleaned = signals::ref_new(false)
-  let cancel_self : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
-  let cancel_v : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+  let state = ScopeCleanup::{ cleaned: false, cancel_self: selector_noop, cancel_v: selector_noop }
   let cleanup = fn() -> Unit {
-    if cleaned.v {
+    if state.cleaned {
       return
     }
-    cleaned.v = true
-    (cancel_self.v)()
-    (cancel_v.v)()
+    state.cleaned = true
+    (state.cancel_self)()
+    (state.cancel_v)()
     drop_cb()
     drop_key()
-    view::array_retain(self.scope_nodes, fn(n : view::View) -> Bool { n.id() != v.id() })
+    selector_remove(self.scope_nodes, v.id())
     if self.node.alive() {
       self.scope_rev.set(self.scope_rev.untracked() + 1)
     }
   }
-  cancel_self.v = self.node.owns_while(cleanup)
+  state.cancel_self = self.node.owns_while(cleanup)
   if v.id() != self.node.id() {
-    cancel_v.v = v.owns_while(cleanup)
+    state.cancel_v = v.owns_while(cleanup)
   }
 }
 
@@ -380,7 +448,7 @@ fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_co
 /// enclosed editable `ui::field` exposes `Role::Combobox` + `controls` + `active_descendant`
 /// directly on the focused input element.
 pub fn Selector::add_scope[K : Eq](self : Selector[K], v : view::View) -> Unit {
-  self.add_scope_inner(v, self.filterable)
+  self.core.add_scope_inner(v, self.core.filterable)
 }
 
 pub fn Selector::is_selected[K : Eq](self : Selector[K], key : K) -> Bool {
@@ -388,10 +456,15 @@ pub fn Selector::is_selected[K : Eq](self : Selector[K], key : K) -> Bool {
     Some(f) => f()
     Option::None => self.selected_sig.get()
   }
-  view::array_any(cur, fn(k : K) -> Bool { k == key })
+  for k in cur { if k == key { return true } }
+  false
 }
 
 pub fn Selector::controls_id[K](self : Selector[K]) -> Option[view::NodeId] {
+  self.core.controls_id()
+}
+
+fn SelectorCore::controls_id(self : SelectorCore) -> Option[view::NodeId] {
   if self.is_open() { self.listbox_id.get() } else { Option::None }
 }
 
@@ -411,8 +484,8 @@ pub fn Selector::active_option_view[K : Eq](self : Selector[K]) -> Option[view::
 }
 
 pub fn Selector::active_descendant_id[K : Eq](self : Selector[K]) -> Option[view::NodeId] {
-  let _ = self.options_rev.get()
-  if !self.is_open() {
+  let _ = self.core.options_rev.get()
+  if !self.core.is_open() {
     return Option::None
   }
   match self.active_sig.get() {
@@ -431,41 +504,36 @@ pub fn Selector::active_descendant_id[K : Eq](self : Selector[K]) -> Option[view
 /// Set open state; when opening, ensures `active_key` points to a live visible enabled option.
 /// In controlled mode (`open_by` set), only emits `on_open_change(next)` without mutating internal state.
 pub fn Selector::set_open[K : Eq](self : Selector[K], next : Bool) -> Unit {
-  if next && signals::untracked(self.off) {
-    return
+  if self.core.begin_open(next) {
+    if next && self.core.open_by is Option::None { self.land_active() }
+    self.core.notify_open(next)
   }
-  let prev = self.is_open_now()
-  if prev == next {
-    return
-  }
-  match self.open_by {
-    Some(_) =>
-      match self.on_open_change {
-        Some(f) => f(next)
-        Option::None => ()
-      }
-    Option::None => {
-      self.open_sig.set(next)
-      if next {
-        self.land_active()
-      }
-      match self.on_open_change {
-        Some(f) => f(next)
-        Option::None => ()
-      }
-    }
-  }
+}
+
+fn SelectorCore::begin_open(self : SelectorCore, next : Bool) -> Bool {
+  if next && signals::untracked(self.off) { return false }
+  if self.is_open_now() == next { return false }
+  if self.open_by is Option::None { self.open_sig.set(next) }
+  true
+}
+
+fn SelectorCore::notify_open(self : SelectorCore, next : Bool) -> Unit {
+  if self.on_open_change is Some(f) { f(next) }
+}
+
+fn SelectorCore::close(self : SelectorCore) -> Unit {
+  if self.begin_open(false) { self.notify_open(false) }
 }
 
 /// Update the filter query without touching `selected_keys`. `on_query_change` is notified first
 /// (so it may filter items synchronously), then `active_key` is reconciled against visible options.
 pub fn Selector::set_query[K : Eq](self : Selector[K], next : String, open_if_closed~ : Bool = false) -> Unit {
-  self.query_sig.set(next)
-  match self.on_query_change {
+  self.core.query_sig.set(next)
+  match self.core.on_query_change {
     Some(f) => f(next)
     Option::None => ()
   }
-  if open_if_closed && !self.is_open_now() && !signals::untracked(self.off) {
+  if open_if_closed && !self.core.is_open_now() && !signals::untracked(self.core.off) {
     self.set_open(true)
   }
   self.reconcile_active()
@@ -476,15 +544,12 @@ pub fn Selector::set_query[K : Eq](self : Selector[K], next : String, open_if_cl
 fn Selector::land_active[K : Eq](self : Selector[K]) -> Unit {
   let vis = self.live_visible_now()
   let chosen = self.selected_now()
-  match view::array_find_first(vis, fn(k : K) -> Bool { view::array_any(chosen, fn(c : K) -> Bool { c == k }) }) {
-    Some(k) => self.set_active(Some(k))
-    Option::None =>
-      if vis.length() > 0 {
-        self.set_active(Some(vis[0]))
-      } else {
-        self.set_active(Option::None)
-      }
+  for k in vis {
+    for c in chosen {
+      if c == k { self.set_active(Some(k)); return }
+    }
   }
+  self.set_active(if vis.length() > 0 { Some(vis[0]) } else { Option::None })
 }
 
 /// Ensure `active_key` is still in `visible_keys` and enabled, or fall back to the first enabled visible key.
@@ -492,9 +557,7 @@ pub fn Selector::reconcile_active[K : Eq](self : Selector[K]) -> Unit {
   let vis = self.live_visible_now()
   match self.active_sig.untracked() {
     Some(ak) => {
-      if view::array_any(vis, fn(k : K) -> Bool { k == ak }) {
-        return
-      }
+      for k in vis { if k == ak { return } }
     }
     Option::None => ()
   }
@@ -508,13 +571,17 @@ pub fn Selector::reconcile_active[K : Eq](self : Selector[K]) -> Unit {
 /// Choose `key`: in single-select replaces `selected_keys` and closes; in multi-select toggles `key`
 /// in `selected_keys` WITHOUT discarding any previously selected keys (even if currently filtered out).
 pub fn Selector::choose[K : Eq](self : Selector[K], key : K) -> Unit {
-  if signals::untracked(self.off) || signals::untracked(fn() -> Bool { (self.key_disabled)(key) }) {
-    return
+  if signals::untracked(self.core.off) { return }
+  if self.key_disabled is Some(off) {
+    let prev = signals::start_untracked()
+    let disabled = off(key)
+    signals::end_untracked(prev)
+    if disabled { return }
   }
   let cur = self.selected_now()
   let next : Array[K] = []
   let mut toggled_on = true
-  if self.multiple {
+  if self.core.multiple {
     let mut found = false
     for k in cur {
       if k == key {
@@ -534,7 +601,7 @@ pub fn Selector::choose[K : Eq](self : Selector[K], key : K) -> Unit {
   }
   if self.selected_by is Option::None {
     self.selected_sig.set(next)
-    if self.multiple {
+    if self.core.multiple {
       self.sync_selected_key(key, toggled_on)
     } else {
       self.sync_selected_single(key)
@@ -545,14 +612,14 @@ pub fn Selector::choose[K : Eq](self : Selector[K], key : K) -> Unit {
     Some(f) => f(next.copy())
     Option::None => ()
   }
-  if !self.multiple {
+  if !self.core.multiple {
     self.set_open(false)
   }
 }
 
 /// Clear selection (and query when `clear_query=true`). NEVER opens the popup.
 pub fn Selector::clear[K : Eq](self : Selector[K], clear_query~ : Bool = true) -> Unit {
-  if signals::untracked(self.off) {
+  if signals::untracked(self.core.off) {
     return
   }
   let empty : Array[K] = []
@@ -561,12 +628,12 @@ pub fn Selector::clear[K : Eq](self : Selector[K], clear_query~ : Bool = true) -
     self.clear_selected_cells()
   }
   if clear_query {
-    self.query_sig.set("")
-    match self.on_query_change {
+    self.core.query_sig.set("")
+    match self.core.on_query_change {
       Some(f) => f("")
       Option::None => ()
     }
-    if self.is_open_now() {
+    if self.core.is_open_now() {
       self.reconcile_active()
     }
   }
@@ -584,23 +651,15 @@ pub fn Selector::step_active[K : Eq](self : Selector[K], delta : Int) -> Option[
     self.set_active(Option::None)
     return Option::None
   }
-  let at = match self.active_sig.untracked() {
-    Some(ak) => view::array_search_eq(vis, ak)
-    Option::None => Option::None
+  let mut at = -1
+  if self.active_sig.untracked() is Some(ak) {
+    for i in 0..<n { if vis[i] == ak { at = i; break } }
   }
-  let j = match at {
-    Option::None => if delta >= 0 { 0 } else { n - 1 }
-    Some(i) => {
-      let raw = i + delta
-      if raw < 0 {
-        if self.wraps { n - 1 } else { 0 }
-      } else if raw >= n {
-        if self.wraps { 0 } else { n - 1 }
-      } else {
-        raw
-      }
-    }
-  }
+  let raw = at + delta
+  let j = if at < 0 { if delta >= 0 { 0 } else { n - 1 } }
+  else if raw < 0 { if self.core.wraps { n - 1 } else { 0 } }
+  else if raw >= n { if self.core.wraps { 0 } else { n - 1 } }
+  else { raw }
   let k = vis[j]
   self.set_active(Some(k))
   Some(k)
@@ -626,13 +685,9 @@ pub fn Selector::page_active[K : Eq](self : Selector[K], delta : Int) -> Option[
     self.set_active(Option::None)
     return Option::None
   }
-  let at = match self.active_sig.untracked() {
-    Some(ak) => view::array_search_eq(vis, ak)
-    Option::None => Option::None
-  }
-  let raw = match at {
-    Some(i) => i + delta
-    Option::None => if delta >= 0 { delta - 1 } else { n + delta }
+  let mut raw = if delta >= 0 { delta - 1 } else { n + delta }
+  if self.active_sig.untracked() is Some(ak) {
+    for i in 0..<n { if vis[i] == ak { raw = i + delta; break } }
   }
   let j = if raw < 0 { 0 } else if raw >= n { n - 1 } else { raw }
   let k = vis[j]
@@ -655,54 +710,70 @@ fn Selector::choose_active[K : Eq](self : Selector[K]) -> Bool {
   }
 }
 
-fn Selector::closed_typeahead[K : Eq](self : Selector[K], k : view::Key, now : Double) -> Bool {
+// Empty rejects the key. A shorter prefix than the full buffer requests cycling.
+fn SelectorCore::typeahead_step(self : SelectorCore, k : view::Key, now : Double) -> String {
   if self.filterable || self.multiple {
-    return false
+    return ""
   }
   if k.code <= headless_core::key_char_base ||
   k.code == headless_core::key_space ||
   (k.mods != 0 && k.mods != headless_core::mod_shift) {
-    return false
+    return ""
   }
   let cp = k.code - headless_core::key_char_base
   if cp <= 0 || cp == 32 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
-    return false
+    return ""
   }
   let ch = cp.unsafe_to_char()
   let sb = StringBuilder()
   sb.write_char(ch)
   let piece = typeahead_small(sb.to_string())
-  let next_buf = if now >= self.ta_at.v && now - self.ta_at.v <= self.ta_window_ms {
-    self.ta_buf.v + piece
+  let next_buf = if now >= self.ta_at && now - self.ta_at <= self.ta_window_ms {
+    self.ta_buf + piece
   } else {
     piece
   }
-  self.ta_buf.v = next_buf
-  self.ta_at.v = now
-  let live = view::array_filter(signals::untracked(self.all_keys), fn(x : K) -> Bool {
-    !signals::untracked(fn() -> Bool { (self.key_disabled)(x) })
-  })
+  self.ta_buf = next_buf
+  self.ta_at = now
+  // Repeated single character cycles to the next matching option after the currently selected one.
+  let repeat_cycle = next_buf.length() > piece.length() &&
+  typeahead_all(next_buf, if ch >= 'A' && ch <= 'Z' { (ch.to_int() + 32).unsafe_to_char() } else { ch })
+  if repeat_cycle { piece } else { next_buf }
+}
+
+fn Selector::closed_typeahead[K : Eq](self : Selector[K], k : view::Key, now : Double) -> Bool {
+  let piece = self.core.typeahead_step(k, now)
+  if piece.length() == 0 { return false }
+  let next_buf = self.core.ta_buf
+  let repeat_cycle = piece.length() < next_buf.length()
+  let live : Array[K] = []
+  for x in signals::untracked(self.all_keys) {
+    if self.key_disabled is Some(off) {
+      let prev = signals::start_untracked()
+      let disabled = off(x)
+      signals::end_untracked(prev)
+      if disabled { continue }
+    }
+    live.push(x)
+  }
   let n = live.length()
   if n == 0 {
     return false
   }
-  // Repeated single character cycles to the next matching option after the currently selected one.
-  let repeat_cycle = next_buf.length() > piece.length() &&
-    typeahead_all(next_buf, if ch >= 'A' && ch <= 'Z' { (ch.to_int() + 32).unsafe_to_char() } else { ch })
   if repeat_cycle {
     let cur_sel = self.selected_now()
-    let start = if cur_sel.length() > 0 {
-      match view::array_search_eq(live, cur_sel[0]) {
-        Some(idx) => (idx + 1) % n
-        Option::None => 0
-      }
-    } else {
-      0
+    let mut start = 0
+    if cur_sel.length() > 0 {
+      let first = cur_sel[0]
+      for i in 0..<n { if live[i] == first { start = (i + 1) % n; break } }
     }
     let mut step = 0
     while step < n {
       let item = live[(start + step) % n]
-      let lbl = typeahead_small(signals::untracked(fn() -> String { (self.key_label)(item) }))
+      let prev = signals::start_untracked()
+      let label = (self.key_label)(item)
+      signals::end_untracked(prev)
+      let lbl = typeahead_small(label)
       if lbl.starts_with(piece) {
         self.choose(item)
         return true
@@ -711,7 +782,10 @@ fn Selector::closed_typeahead[K : Eq](self : Selector[K], k : view::Key, now : D
     }
   }
   for item in live {
-    let lbl = typeahead_small(signals::untracked(fn() -> String { (self.key_label)(item) }))
+    let prev = signals::start_untracked()
+    let label = (self.key_label)(item)
+    signals::end_untracked(prev)
+    let lbl = typeahead_small(label)
     if lbl.starts_with(next_buf) {
       self.choose(item)
       return true
@@ -723,66 +797,155 @@ fn Selector::closed_typeahead[K : Eq](self : Selector[K], k : view::Key, now : D
 /// Selector keys go a page at a time by this many options (PageUp / PageDown).
 let select_page_step : Int = 10
 
-/// Handle keyboard events on the trigger/input node (preserving keyboard focus on trigger/input).
-pub fn Selector::handle_key[K : Eq](self : Selector[K], k : view::Key, now : Double) -> Bool {
+enum SelectorAction {
+  SelectIgnore
+  SelectOpen
+  SelectEscape
+  SelectTab
+  SelectClear
+  SelectNext
+  SelectPrevious
+  SelectFirst
+  SelectLast
+  SelectPageUp
+  SelectPageDown
+  SelectChoose
+  SelectTypeahead
+}
+
+fn SelectorCore::handle_key_action(self : SelectorCore, k : view::Key) -> SelectorAction {
   if !self.alive_sig.untracked() || !self.node.alive() || signals::untracked(self.off) || signals::untracked(self.composing) {
-    return false
+    return .SelectIgnore
   }
   let open = self.is_open_now()
-  if k.code == headless_core::key_escape && k.mods == 0 {
-    if open {
-      self.set_open(false)
-      return true
-    }
-    return false
-  }
   if k.code == headless_core::key_tab {
+    return if open { .SelectTab } else { .SelectIgnore }
+  }
+  if k.mods == 0 {
+    if k.code == headless_core::key_escape { return if open { .SelectEscape } else { .SelectIgnore } }
+    if !open && !self.filterable && (k.code == headless_core::key_delete || k.code == headless_core::key_backspace) { return .SelectClear }
+    if k.code == headless_core::key_down { return if open { .SelectNext } else { .SelectOpen } }
+    if k.code == headless_core::key_up { return if open { .SelectPrevious } else { .SelectOpen } }
     if open {
-      self.set_open(false)
+      if k.code == headless_core::key_home { return .SelectFirst }
+      if k.code == headless_core::key_end { return .SelectLast }
+      if k.code == headless_core::key_page_up { return .SelectPageUp }
+      if k.code == headless_core::key_page_down { return .SelectPageDown }
     }
-    return false
-  }
-  if !open &&
-  !self.filterable &&
-  k.mods == 0 &&
-  (k.code == headless_core::key_delete || k.code == headless_core::key_backspace) {
-    self.clear(clear_query=false)
-    return true
-  }
-  if k.mods == 0 && (k.code == headless_core::key_down || k.code == headless_core::key_up) {
-    if !open {
-      self.set_open(true)
-      return true
+    if k.code == headless_core::key_enter || (k.code == headless_core::key_space && !self.filterable) {
+      return if open { .SelectChoose } else { .SelectOpen }
     }
-    let _ = self.step_active(if k.code == headless_core::key_down { 1 } else { -1 })
-    return true
   }
-  if open && k.mods == 0 && (k.code == headless_core::key_home || k.code == headless_core::key_end) {
-    let _ = self.edge_active(k.code == headless_core::key_end)
-    return true
+  if open { .SelectIgnore } else { .SelectTypeahead }
+}
+
+/// Handle keyboard events on the trigger/input node (preserving keyboard focus on trigger/input).
+pub fn Selector::handle_key[K : Eq](self : Selector[K], k : view::Key, now : Double) -> Bool {
+  match self.core.handle_key_action(k) {
+    .SelectIgnore => return false
+    .SelectOpen => self.set_open(true)
+    .SelectEscape => self.set_open(false)
+    .SelectTab => { self.set_open(false); return false }
+    .SelectClear => self.clear(clear_query=false)
+    .SelectNext => { self.step_active(1); () }
+    .SelectPrevious => { self.step_active(-1); () }
+    .SelectFirst => { self.edge_active(false); () }
+    .SelectLast => { self.edge_active(true); () }
+    .SelectPageUp => { self.page_active(-select_page_step); () }
+    .SelectPageDown => { self.page_active(select_page_step); () }
+    .SelectChoose => return self.choose_active()
+    .SelectTypeahead => return self.closed_typeahead(k, now)
   }
-  if open && k.mods == 0 && (k.code == headless_core::key_page_up || k.code == headless_core::key_page_down) {
-    let _ = self.page_active(if k.code == headless_core::key_page_down { select_page_step } else { -select_page_step })
-    return true
+  true
+}
+
+fn SelectorCore::new(v : view::View, label : () -> String, multiple : Bool, filterable : Bool, wraps : Bool, disabled : () -> Bool, composing : () -> Bool, open_by : Option[() -> Bool], on_open_change : Option[(Bool) -> Unit], on_query_change : Option[(String) -> Unit]) -> SelectorCore {
+  SelectorCore::{
+    dispatch_key: selector_no_key,
+    active_descendant: selector_no_descendant,
+    land_active: selector_noop,
+    node: v,
+    label_: label,
+    multiple,
+    filterable,
+    wraps,
+    off: disabled,
+    able: if physical_equal(disabled, selector_false) { selector_true } else { fn() { !disabled() } },
+    composing,
+    open_by,
+    open_sig: signals::signal(false),
+    query_sig: signals::signal(""),
+    on_open_change,
+    on_query_change,
+    listbox_id: signals::signal_by(Option::None, same=select_same_node_id_opt),
+    options_rev: signals::signal(0),
+    scope_nodes: [],
+    scope_rev: signals::signal(0),
+    trigger_at: Option::None,
+    clears: [],
+    popups: [],
+    layers: [],
+    stack_at: Option::None,
+    alive_sig: signals::signal(true),
+    ta_buf: "",
+    ta_at: -10000.0,
+    ta_window_ms: 500.0,
   }
-  if k.mods == 0 && k.code == headless_core::key_enter {
-    if !open {
-      self.set_open(true)
-      return true
+}
+
+fn SelectorCore::own_root(self : SelectorCore) -> Unit {
+  self.node.owns(fn() {
+    self.alive_sig.set(false)
+    // Break the cycle through the typed selector even if a scope outlives the root.
+    self.dispatch_key = selector_no_key
+    self.active_descendant = selector_no_descendant
+    self.land_active = selector_noop
+  })
+}
+
+fn SelectorCore::wire_root(self : SelectorCore) -> Unit {
+  let v = self.node
+  // Chain keyboard dispatch on the selector container so both trigger and any descendant
+  // `ui::Field` registered via `add_scope` receive ancestor-scoped (`within=held`) host key events
+  // without clobbering any key handler installed by `look`.
+  let drop_root_key = v.on_key_removable(fn(k : view::Key) -> Bool {
+    if !self.alive_sig.untracked() || !v.alive() {
+      return false
     }
-    return self.choose_active()
-  }
-  if k.mods == 0 && k.code == headless_core::key_space && !self.filterable {
-    if !open {
-      self.set_open(true)
-      return true
+    if !(selector_focus_now(v) && self.owns_focus()) && !self.keys_from_nowhere() {
+      return false
     }
-    return self.choose_active()
+    (self.dispatch_key)(k, v.cause_at())
+  })
+  let _ = v.owns(drop_root_key)
+  // Controlled open_by: land active_key whenever the parent opens the popup.
+  match self.open_by {
+    Some(og) => {
+      if signals::untracked(og) {
+        (self.land_active)()
+      }
+      v.reacts(og, fn(now_open : Bool) -> Unit {
+        if now_open {
+          (self.land_active)()
+        }
+      }, at_start=false)
+    }
+    Option::None => ()
   }
-  if !open {
-    return self.closed_typeahead(k, now)
-  }
-  false
+}
+
+fn SelectorCore::wire_blur(self : SelectorCore) -> Unit {
+  let v = self.node
+  // Blur-close: while it is open, the focus gone to another node outside the selector's scope (Tab, a field
+  // clicked, the app moving it) closes the popup. The focus only let go of (a press on the popup's ground or scroll
+  // bar, the app letting go of it) closes nothing: a press outside is the overlay stack's to close it for
+  // (Selector::popup), and the keys are taken from nowhere while it is open.
+  v.reacts(fn() -> (Bool, Bool) { (self.focus_in_scope(), v.tree.root().focus_within()) }, fn(now : (Bool, Bool)) {
+    let (inside, anywhere) = now
+    if !inside && anywhere && self.is_open_now() {
+      self.close()
+    }
+  }, at_start=false)
 }
 
 /// Mount a unified headless `Selector` (`Select` / `ComboBox` / `Autocomplete`) in `parent`.
@@ -798,8 +961,8 @@ pub fn selector[K : Eq](
   filterable~ : Bool = false,
   wraps~ : Bool = true,
   key_disabled? : (K) -> Bool,
-  disabled~ : () -> Bool = fn() { false },
-  composing~ : () -> Bool = fn() { false },
+  disabled~ : () -> Bool = selector_false,
+  composing~ : () -> Bool = selector_false,
   open_by? : () -> Bool,
   selected_by? : () -> Array[K],
   on_open_change? : (Bool) -> Unit,
@@ -809,99 +972,56 @@ pub fn selector[K : Eq](
   made_for? : String,
   loc~ : String = "",
 ) -> view::View {
-  let key_off_fn : (K) -> Bool = match key_disabled {
-    Some(f) => f
-    Option::None => fn(_k : K) -> Bool { false }
-  }
   let init_sel : Array[K] = if !multiple && initial_selected.length() > 0 {
     let all = signals::untracked(all_keys)
     if all.length() > 0 {
-      match view::array_find_first(initial_selected, fn(k : K) -> Bool {
-        view::array_any(all, fn(ak : K) -> Bool { ak == k })
-      }) {
-        Some(k) => [k]
-        Option::None => []
+      let first : Array[K] = []
+      for k in initial_selected {
+        for ak in all { if ak == k { first.push(k); break } }
+        if first.length() > 0 { break }
       }
+      first
     } else {
       [initial_selected[0]]
     }
   } else {
     let dedup : Array[K] = []
     for k in initial_selected {
-      if !view::array_any(dedup, fn(x : K) -> Bool { x == k }) {
+      let mut found = false
+      for x in dedup { if x == k { found = true; break } }
+      if !found {
         dedup.push(k)
       }
     }
     dedup
   }
   let setup = fn(v : view::View) {
+    let core = SelectorCore::new(v, label, multiple, filterable, wraps, disabled, composing, open_by, on_open_change, on_query_change)
     let sel = Selector::{
-      node: v,
-      label_: label,
-      multiple,
-      filterable,
-      wraps,
-      off: disabled,
-      composing,
-      open_by,
+      core,
       selected_by,
-      open_sig: signals::signal(false),
-      query_sig: signals::signal(""),
       active_sig: signals::signal_by(Option::None, same=fn(a : Option[K], b : Option[K]) -> Bool { select_opt_key_eq(a, b) }),
       selected_sig: signals::signal_by(init_sel, same=fn(a : Array[K], b : Array[K]) -> Bool { select_key_array_eq(a, b) }),
       all_keys,
       visible_keys,
       key_label,
-      key_disabled: key_off_fn,
-      on_open_change,
+      key_disabled,
       on_selection_change,
-      on_query_change,
-      listbox_id: signals::signal_by(Option::None, same=select_same_node_id_opt),
       option_nodes: [],
-      options_rev: signals::signal(0),
-      scope_nodes: [],
-      scope_rev: signals::signal(0),
-      trigger_at: signals::ref_new(Option::None),
-      clears: [],
-      popups: [],
-      layers: [],
-      stack_at: signals::ref_new(Option::None),
-      alive_sig: signals::signal(true),
-      ta_buf: signals::ref_new(""),
-      ta_at: signals::ref_new(-10000.0),
-      ta_window_ms: 500.0,
     }
-    let _ = v.owns(fn() {
-      sel.alive_sig.set(false)
-    })
+    // Only a live owner can release these callbacks when the selector unmounts.
+    if v.alive() {
+      core.dispatch_key = fn(k, now) { sel.handle_key(k, now) }
+      if filterable {
+        core.active_descendant = fn() { sel.active_descendant_id() }
+      }
+      if open_by is Some(_) {
+        core.land_active = fn() { sel.land_active() }
+      }
+      core.own_root()
+    }
     look(v, sel)
-    // Chain keyboard dispatch on the selector container so both trigger and any descendant
-    // `ui::Field` registered via `add_scope` receive ancestor-scoped (`within=held`) host key events
-    // without clobbering any key handler installed by `look`.
-    let drop_root_key = v.on_key_removable(fn(k : view::Key) -> Bool {
-      if !sel.alive_sig.untracked() || !v.alive() {
-        return false
-      }
-      if !(signals::untracked(fn() -> Bool { v.focus_within() }) && sel.owns_focus()) && !sel.keys_from_nowhere() {
-        return false
-      }
-      sel.handle_key(k, v.cause_at())
-    })
-    let _ = v.owns(drop_root_key)
-    // Controlled open_by: land active_key whenever the parent opens the popup.
-    match open_by {
-      Some(og) => {
-        if signals::untracked(og) {
-          sel.land_active()
-        }
-        v.reacts(og, fn(now_open : Bool) -> Unit {
-          if now_open {
-            sel.land_active()
-          }
-        }, at_start=false)
-      }
-      Option::None => ()
-    }
+    core.wire_root()
     // Controlled selected_by: keep per-option selected_cell signals synced in O(N) on single-item toggles.
     match selected_by {
       Some(sg) => {
@@ -923,22 +1043,13 @@ pub fn selector[K : Eq](
       fn() -> Array[K] { sel.live_visible() },
       fn(a : Array[K], b : Array[K]) -> Bool { select_key_array_eq(a, b) },
       fn(_vis : Array[K]) {
-        if sel.is_open_now() {
+        if sel.core.is_open_now() {
           sel.reconcile_active()
         }
       },
       at_start=false,
     )
-    // Blur-close: while it is open, the focus gone to another node outside the selector's scope (Tab, a field
-    // clicked, the app moving it) closes the popup. The focus only let go of (a press on the popup's ground or scroll
-    // bar, the app letting go of it) closes nothing: a press outside is the overlay stack's to close it for
-    // (Selector::popup), and the keys are taken from nowhere while it is open.
-    v.reacts(fn() -> (Bool, Bool) { (sel.focus_in_scope(), v.tree.root().focus_within()) }, fn(now : (Bool, Bool)) {
-      let (inside, anywhere) = now
-      if !inside && anywhere && sel.is_open_now() {
-        sel.set_open(false)
-      }
-    }, at_start=false)
+    core.wire_blur()
   }
   if in_node {
     setup(parent)
@@ -946,6 +1057,47 @@ pub fn selector[K : Eq](
   } else {
     parent.box(setup, made_for?=made_for, loc=loc)
   }
+}
+
+fn SelectorCore::register_trigger(self : SelectorCore, v : view::View) -> Bool {
+  let same_tree = v.alive() && physical_equal(v.tree, self.node.tree)
+  if same_tree {
+    self.trigger_at = Some(v)
+    v.owns(fn() {
+      if self.trigger_at is Some(t) && t.id() == v.id() {
+        self.trigger_at = Option::None
+      }
+    })
+  }
+  same_tree
+}
+
+fn SelectorCore::wire_trigger(
+  self : SelectorCore,
+  v : view::View,
+  same_tree : Bool,
+  active_descendant : () -> Option[view::NodeId],
+  set_open : (Bool) -> Unit,
+) -> Unit {
+  let able = self.able
+  let _ = v
+  .presses(view::Live::By(able))
+  .focusable(view::Live::By(able), keys=0)
+  .says(view::Live::By(fn() -> Option[view::Said] {
+    Some(view::said(
+      view::Role::Combobox,
+      label=(self.label_)(),
+      expanded=self.is_open(),
+      controls?=self.controls_id(),
+      active_descendant?=active_descendant(),
+    ))
+  }))
+  .on_press(fn() {
+    if same_tree && !signals::untracked(self.off) {
+      let _ = v.ask_focus(visible=false)
+      set_open(!self.is_open_now())
+    }
+  })
 }
 
 /// Mount the focusable trigger / combobox input (`Role::Combobox`); `controls_id()` and `active_descendant_id()` expose virtual focus targets.
@@ -958,36 +1110,11 @@ pub fn Selector::trigger[K : Eq](
   loc~ : String = "",
 ) -> view::View {
   let setup = fn(v : view::View) {
-    let same_tree = v.alive() && physical_equal(v.tree, self.node.tree)
-    let able = fn() -> Bool { !(self.off)() }
-    if same_tree {
-      self.trigger_at.v = Some(v)
-      v.owns(fn() {
-        if self.trigger_at.v is Some(t) && t.id() == v.id() {
-          self.trigger_at.v = Option::None
-        }
-      })
-    }
+    let same_tree = self.core.register_trigger(v)
     look(v, self)
-    let _ = v
-    .presses(view::Live::By(able))
-    .focusable(view::Live::By(able), keys=0)
-    .says(view::Live::By(fn() -> Option[view::Said] {
-      Some(view::said(
-        view::Role::Combobox,
-        label=(self.label_)(),
-        expanded=self.is_open(),
-        controls?=self.controls_id(),
-        active_descendant?=self.active_descendant_id(),
-      ))
-    }))
-    .on_press(fn() {
-      if same_tree && !signals::untracked(self.off) {
-        let _ = v.ask_focus(visible=false)
-        self.set_open(!self.is_open_now())
-      }
-    })
-    self.add_scope(v)
+    // A trigger outside the root can outlive it. Its callbacks belong to the trigger.
+    self.core.wire_trigger(v, same_tree, fn() { self.active_descendant_id() }, fn(next) { self.set_open(next) })
+    self.core.add_scope_inner(v, self.core.filterable)
   }
   if in_node {
     setup(parent)
@@ -1002,7 +1129,7 @@ pub fn Selector::clear_button[K : Eq](
   self : Selector[K],
   parent : view::View,
   look : (view::View, Button) -> Unit,
-  label~ : () -> String = fn() { "Clear" },
+  label~ : () -> String = selector_clear_label,
   clear_query~ : Bool = true,
   in_node~ : Bool = false,
   made_for? : String,
@@ -1012,16 +1139,16 @@ pub fn Selector::clear_button[K : Eq](
     parent,
     label,
     fn(v : view::View) {
-      if v.alive() && physical_equal(v.tree, self.node.tree) {
+      if v.alive() && physical_equal(v.tree, self.core.node.tree) {
         self.clear(clear_query=clear_query)
-        self.focus_back_if_none()
+        self.core.focus_back_if_none()
       }
     },
     fn(v : view::View, b : Button) {
-      self.keep_while_alive(self.clears, v)
+      self.core.keep_while_alive(self.core.clears, v)
       look(v, b)
     },
-    disabled=self.off,
+    disabled=self.core.off,
     in_node=in_node,
     made_for?=made_for,
     loc=loc,
@@ -1029,21 +1156,21 @@ pub fn Selector::clear_button[K : Eq](
 }
 
 /// `v` (of this selector's tree) in `nodes` till it is let go.
-fn Selector::keep_while_alive[K](self : Selector[K], nodes : Array[view::View], v : view::View) -> Unit {
+fn SelectorCore::keep_while_alive(self : SelectorCore, nodes : Array[view::View], v : view::View) -> Unit {
   if !v.alive() || !physical_equal(v.tree, self.node.tree) {
     return
   }
   nodes.push(v)
-  v.owns(fn() { view::array_retain(nodes, fn(n : view::View) -> Bool { n.id() != v.id() }) })
+  v.owns(fn() { selector_remove(nodes, v.id()) })
 }
 
 /// What a press on is not outside the popup (headless::overlay's `keeps`): each node of its scope but its layers and
 /// what they hold (its trigger, a field added to it: a layer is found where it is pressed, as what clips it shows it)
 /// and its clear buttons, wherever each is mounted.
-fn Selector::kept_nodes[K](self : Selector[K]) -> Array[view::View] {
+fn SelectorCore::kept_nodes(self : SelectorCore) -> Array[view::View] {
   let out : Array[view::View] = []
   for n in self.scope_nodes {
-    if n.alive() && !view::array_any(self.layers, fn(l : view::View) -> Bool { l.alive() && n.tree.holds(l.id(), n.id()) }) {
+    if n.alive() && !selector_inside(self.layers, n) {
       out.push(n)
     }
   }
@@ -1060,18 +1187,18 @@ fn Selector::kept_nodes[K](self : Selector[K]) -> Array[view::View] {
 /// scope keeps it, and a press outside leaves it where that press puts it): a press outside it, its trigger (the
 /// anchor) and what it keeps (Selector::kept_nodes) closes it, one layer at a time, as Escape and back do; a press on
 /// its own ground is its own.
-fn Selector::popup_layer[K : Eq](self : Selector[K], v : view::View) -> Unit {
+fn SelectorCore::popup_layer(self : SelectorCore, v : view::View) -> Unit {
   self.keep_while_alive(self.layers, v)
   let (stack, entry) = overlay_join(
     v,
-    fn(_how : OverlayDismiss) { self.set_open(false) },
-    fn() { false },
+    fn(_how : OverlayDismiss) { self.close() },
+    selector_false,
     true,
     true,
-    self.trigger_at.v,
+    self.trigger_at,
     keeps=fn() { self.kept_nodes() },
   )
-  self.stack_at.v = Some(stack)
+  self.stack_at = Some(stack)
   let off = entry.inert
   v.hides(.By(off)).presses(.By(fn() { !off() })).on_drag(fn(_) { () })
   overlay_wire_dismiss(v, stack, entry)
@@ -1079,26 +1206,44 @@ fn Selector::popup_layer[K : Eq](self : Selector[K], v : view::View) -> Unit {
 
 /// Whether the keys come to it with the focus nowhere: while it is open (a press on its popup's ground or scroll bar
 /// let go of the focus; the app did), as a menu's and a combobox's come (their `focus_in`, or none).
-fn Selector::keys_from_nowhere[K](self : Selector[K]) -> Bool {
+fn SelectorCore::keys_from_nowhere(self : SelectorCore) -> Bool {
   self.is_open_now() && self.node.tree.focused_now().0 is Option::None && self.popup_on_top()
 }
 
 /// Whether a layer of its popup is the topmost of its overlay stack that Escape or a press outside closes and that is
 /// not inert (OverlayStack::top_where, as the stack decides those): none of another's over it to take the keys.
-fn Selector::popup_on_top[K](self : Selector[K]) -> Bool {
-  guard self.stack_at.v is Some(stack) else { return false }
+fn SelectorCore::popup_on_top(self : SelectorCore) -> Bool {
+  guard self.stack_at is Some(stack) else { return false }
   let i = stack.top_where(fn(e) { e.escape || e.outside })
   guard i >= 0 else { return false }
   let top = stack.entries[i].id
-  view::array_any(self.layers, fn(l : view::View) -> Bool { l.alive() && l.id() == top })
+  for l in self.layers { if l.alive() && l.id() == top { return true } }
+  false
 }
 
 /// The focus to the trigger, unshown, where nothing has it now: after something was done in the popup by the pointer
 /// (an option chosen, the clear button pressed), so the keys go on from the trigger. A field of its scope that has it
 /// keeps it.
-fn Selector::focus_back_if_none[K](self : Selector[K]) -> Unit {
-  if self.node.tree.focused_now().0 is Option::None && self.trigger_at.v is Some(t) && t.alive() {
+fn SelectorCore::focus_back_if_none(self : SelectorCore) -> Unit {
+  if self.node.tree.focused_now().0 is Option::None && self.trigger_at is Some(t) && t.alive() {
     t.ask_focus(visible=false)
+  }
+}
+
+fn SelectorCore::wire_popup(self : SelectorCore, parent : view::View, look : (view::View) -> Unit, in_node : Bool, made_for : Option[String], loc : String) -> view::View {
+  let setup = fn(v : view::View) {
+    if v.alive() && physical_equal(v.tree, self.node.tree) {
+      self.keep_while_alive(self.popups, v)
+      self.add_scope_inner(v, false)
+      self.popup_layer(v)
+    }
+    look(v)
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
   }
 }
 
@@ -1117,41 +1262,17 @@ pub fn Selector::popup[K : Eq](
   made_for? : String,
   loc~ : String = "",
 ) -> view::View {
-  let setup = fn(v : view::View) {
-    if v.alive() && physical_equal(v.tree, self.node.tree) {
-      self.keep_while_alive(self.popups, v)
-      self.add_scope_inner(v, false)
-      self.popup_layer(v)
-    }
-    look(v)
-  }
-  if in_node {
-    setup(parent)
-    parent
-  } else {
-    parent.box(setup, made_for?=made_for, loc=loc)
-  }
+  self.core.wire_popup(parent, look, in_node, made_for, loc)
 }
 
-/// Mount the popup listbox (`Role::Listbox`) tracked by `Selector::controls_id`. Not in a `Selector::popup` of its
-/// selector, it is a layer of the overlay stack itself (a press outside it closes it): then a scroll bar or padding
-/// round it is outside it, so a popup that scrolls or pads it puts it in a `Selector::popup`.
-pub fn Selector::listbox[K : Eq](
-  self : Selector[K],
-  parent : view::View,
-  look : (view::View) -> Unit,
-  label? : () -> String,
-  in_node~ : Bool = false,
-  made_for? : String,
-  loc~ : String = "",
-) -> view::View {
+fn SelectorCore::wire_listbox(self : SelectorCore, parent : view::View, look : (view::View) -> Unit, in_node : Bool, made_for : Option[String], loc : String, label : Option[() -> String]) -> view::View {
   let setup = fn(v : view::View) {
     if v.alive() && physical_equal(v.tree, self.node.tree) {
       self.listbox_id.set(Some(v.id()))
       self.add_scope_inner(v, false)
       // (not in a popup of its own (Selector::popup): a layer of the overlay stack itself, so that a press outside
       // closes it all the same)
-      if !view::array_any(self.popups, fn(p : view::View) -> Bool { p.alive() && v.tree.holds(p.id(), v.id()) }) {
+      if !selector_inside(self.popups, v) {
         self.popup_layer(v)
       }
       let _ = v.owns(fn() {
@@ -1177,6 +1298,45 @@ pub fn Selector::listbox[K : Eq](
   }
 }
 
+/// Mount the popup listbox (`Role::Listbox`) tracked by `Selector::controls_id`. Not in a `Selector::popup` of its
+/// selector, it is a layer of the overlay stack itself (a press outside it closes it): then a scroll bar or padding
+/// round it is outside it, so a popup that scrolls or pads it puts it in a `Selector::popup`.
+pub fn Selector::listbox[K : Eq](
+  self : Selector[K],
+  parent : view::View,
+  look : (view::View) -> Unit,
+  label? : () -> String,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  self.core.wire_listbox(parent, look, in_node, made_for, loc, label)
+}
+
+fn SelectorCore::wire_option(self : SelectorCore, v : view::View, same_tree : Bool, label : () -> String, able : () -> Bool, active_cell : signals::Signal[Bool], selected_cell : signals::Signal[Bool], look : (view::View, () -> Bool, () -> Bool) -> Unit, activate : (Bool) -> Unit) -> Unit {
+  let is_active = fn() -> Bool { active_cell.get() }
+  let is_sel = fn() -> Bool { selected_cell.get() }
+  look(v, is_active, is_sel)
+  if same_tree {
+    v.reacts(fn() -> Bool { v.pointed() }, fn(over : Bool) {
+      if over && signals::untracked(able) {
+        activate(false)
+      }
+    }, at_start=false)
+  }
+  let _ = v
+  .presses(view::Live::By(able))
+  .says(view::Live::By(fn() -> Option[view::Said] {
+    Some(view::said(view::Role::Option, label=label(), selected=is_sel()))
+  }))
+  .on_press(fn() {
+    if same_tree && signals::untracked(able) {
+      activate(true)
+      self.focus_back_if_none()
+    }
+  })
+}
+
 /// Mount one option (`Role::Option`) tracked by `Selector::active_descendant_id` with O(1) active/selected cells.
 pub fn Selector::option[K : Eq](
   self : Selector[K],
@@ -1189,30 +1349,28 @@ pub fn Selector::option[K : Eq](
   loc~ : String = "",
 ) -> view::View {
   let setup = fn(v : view::View) {
-    let same_tree = v.alive() && physical_equal(v.tree, self.node.tree)
-    let off = fn() -> Bool { (self.off)() || (self.key_disabled)(key) }
-    let able = fn() -> Bool { !off() }
+    let same_tree = v.alive() && physical_equal(v.tree, self.core.node.tree)
+    let able = match self.key_disabled {
+      Some(off) => fn() -> Bool { !(self.core.off)() && !off(key) }
+      Option::None => self.core.able
+    }
     let active_cell = signals::signal(match self.active_sig.untracked() {
       Some(ak) => ak == key
       Option::None => false
     })
-    let selected_cell = signals::signal(
-      view::array_any(self.selected_now(), fn(k : K) -> Bool { k == key }),
-    )
-    let is_active = fn() -> Bool { active_cell.get() }
-    let is_sel = fn() -> Bool { selected_cell.get() }
+    let mut selected = false
+    for k in self.selected_now() { if k == key { selected = true; break } }
+    let selected_cell = signals::signal(selected)
     if same_tree {
       let entry = SelectOptionNode::{
         key,
-        label,
-        off,
         node: v,
         active_cell,
         selected_cell,
         idx: self.option_nodes.length(),
       }
       self.option_nodes.push(entry)
-      self.options_rev.set(self.options_rev.untracked() + 1)
+      self.core.options_rev.set(self.core.options_rev.untracked() + 1)
       let _ = v.owns(fn() {
         let i = entry.idx
         let n = self.option_nodes.length()
@@ -1225,28 +1383,12 @@ pub fn Selector::option[K : Eq](
           }
           let _ = self.option_nodes.pop()
           entry.idx = -1
-          self.options_rev.set(self.options_rev.untracked() + 1)
+          self.core.options_rev.set(self.core.options_rev.untracked() + 1)
         }
       })
     }
-    look(v, is_active, is_sel)
-    if same_tree {
-      v.reacts(fn() -> Bool { v.pointed() }, fn(over : Bool) {
-        if over && signals::untracked(able) {
-          self.set_active(Some(key))
-        }
-      }, at_start=false)
-    }
-    let _ = v
-    .presses(view::Live::By(able))
-    .says(view::Live::By(fn() -> Option[view::Said] {
-      Some(view::said(view::Role::Option, label=label(), selected=is_sel()))
-    }))
-    .on_press(fn() {
-      if same_tree && signals::untracked(able) {
-        self.choose(key)
-        self.focus_back_if_none()
-      }
+    self.core.wire_option(v, same_tree, label, able, active_cell, selected_cell, look, fn(choose) {
+      if choose { self.choose(key) } else { self.set_active(Some(key)) }
     })
   }
   if in_node {
