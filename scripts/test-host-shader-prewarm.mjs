@@ -3466,3 +3466,37 @@ test('simple rect runs skip transparent ends without splitting visible siblings'
   const gradient = clear.slice(); gradient[6] = 1; gradient[15] = 1;
   assert.deepEqual(draws(gradient), [1]);
 });
+
+test('large rounded fills shade their interior flat only for substantial visible area', () => {
+  const b = makeBrowser({ webdriver: true });
+  b.canvas.width = 3200; b.canvas.height = 2400;
+  const item = makeInst(0);
+  item[2] = 1200; item[3] = 600;
+  item.fill(40, 36, 40); item[4] = 40;
+  function draws(rect) {
+    const before = b.gl.ops.length;
+    b.H.present(frameOf(rect), 1, 1, 1, 1);
+    return b.gl.ops.slice(before).filter(op => op[0] === 'drawArraysInstanced').length;
+  }
+  assert.ok(draws(item) > 1);
+  const turned = item.slice(); turned[32] = Math.PI / 2;
+  assert.equal(draws(turned), 1);
+  const pivot = item.slice(); pivot[33] = 600;
+  assert.ok(draws(pivot) > 1);
+  const top = item.slice(); top[4] = 0; top.set([-40, -40, 0, 0], 36);
+  assert.ok(draws(top) > 1);
+  const faded = item.slice(); faded[53] = -1;
+  assert.equal(draws(faded), 1);
+  const small = item.slice(); small[2] = 250;
+  assert.equal(draws(small), 1);
+  const cut = item.slice(); cut[18] = 240;
+  assert.equal(draws(cut), 1);
+  const clipped = item.slice(); clipped.fill(24, 24, 28);
+  assert.equal(draws(clipped), 1);
+  // A flat strip over (550, 300) would paint the background inside this hole.
+  const excluded = item.slice(); excluded[11] = 0.5;
+  excluded.set([450, 200, 650, 400], 40); excluded.fill(-24, 44, 48);
+  assert.equal(draws(excluded), 1);
+  const sharp = item.slice(); sharp[4] = 0; sharp.fill(0, 36, 40);
+  assert.equal(draws(sharp), 1);
+});
