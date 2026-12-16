@@ -1958,7 +1958,7 @@ pub fn MeasureHook::ctx(f : (Int, Double, MeasureMode, Double, MeasureMode) -> (
 ///|
 /// What only some nodes keep beyond a flex box's own (Node's `extra`): where a leaf's first line is, as its measure
 /// told it (words: first_kept, first_line_at), the grid a root was last laid out on unrounded (compute), and where a
-/// container's items were laid out at the height it was measured to (`pre`, of the compute `pre_gen`: layout_flex).
+/// tagged or measured container's items were laid out at the height it was measured to (`pre`, of the compute `pre_gen`: layout_flex).
 /// Shared, never written, as `no_node_extra` by every node keeping none of them; one of its own made the first time
 /// one is written known (Node::extra_mut).
 struct NodeExtra {
@@ -1994,7 +1994,7 @@ fn NodeExtra::new() -> NodeExtra {
 /// word (`cache_gens`, `gens`), its switches, `cache_used`, whether it was hidden as last laid out, its line and
 /// `measure_tag` one Int64 (`cache_meta`), the sizes it was last laid out at (p_*) the first six slots of its `cache`
 /// (shared with every node laid out and measured alike: cache_store_p), and what only some keep (first-line metrics, a
-/// root's grid, a container's `pre`) in `extra`, the shared `no_node_extra` till one is written.
+/// root's grid, a tagged or measured container's fallback `pre`) in `extra`, the shared `no_node_extra` till one is written.
 pub struct Node {
   // (Style::new, its own, for Node::new; the shared default_style or a style_intern for Node::new_shared, never
   // written: write it through Node::style_mut or a Node::set_style_<name>)
@@ -2109,9 +2109,41 @@ pub fn Node::p_h(self : Node) -> Double {
   if c.length() >= CACHE_P_SLOTS { c[5] } else { 0.0 }
 }
 
+// Only an untagged container can lend its high word. Check identity and
+// liveness too: a caller can install any negative tag, even its old slot.
+fn Node::pre_slab_slot(self : Node) -> Int {
+  let tag = (self.cache_meta >> 32).to_int()
+  if tag >= -1 {
+    return -1
+  }
+  let slot = -2 - tag
+  if slot >= 0 && slot < pre_slab.nodes.length() && physical_equal(pre_slab.nodes[slot], self) && pre_slab.gens[slot] != -1 {
+    slot
+  } else {
+    -1
+  }
+}
+
+fn Node::release_pre_slot(self : Node) -> Unit {
+  let slot = self.pre_slab_slot()
+  if slot >= 0 {
+    pre_slab.gens[slot] = -1
+    self.cache_meta = self.cache_meta | CACHE_TAG
+  }
+}
+
 ///|
 /// Where its items were laid out at the height it was measured to come to (layout_flex's fast path: empty, none).
 pub fn Node::pre(self : Node) -> Array[Double] {
+  let slot = self.pre_slab_slot()
+  if slot >= 0 && pre_slab.gens[slot] >= 0 {
+    let off = pre_slab.offs[slot]
+    let copy : Array[Double] = []
+    for i in 0..<pre_slab.lens[slot] {
+      copy.push(pre_slab.vals[off + i])
+    }
+    return copy
+  }
   self.extra.pre
 }
 
@@ -2140,13 +2172,25 @@ pub fn Node::set_m_out_gen(self : Node, v : Int) -> Unit {
 ///|
 /// The compute() its `pre` is of (-1: none).
 pub fn Node::pre_gen(self : Node) -> Int {
-  // (NodeExtra::pre_gen written out: inlined where other packages call it)
+  let slot = self.pre_slab_slot()
+  if slot >= 0 {
+    return pre_slab.gens[slot]
+  }
   (self.extra.pre_gen_line & 0xFFFFFFFFL).to_int()
 }
 
 ///|
 /// (-1 written to one keeping no NodeExtra: nothing made, the shared one reading -1 already)
 pub fn Node::set_pre_gen(self : Node, v : Int) -> Unit {
+  let slot = self.pre_slab_slot()
+  if slot >= 0 {
+    if v == -1 {
+      self.clear_pre_gen()
+    } else {
+      pre_slab.gens[slot] = v
+    }
+    return
+  }
   let e = self.extra
   if physical_equal(e, no_node_extra) {
     if v == -1 {
@@ -2159,8 +2203,15 @@ pub fn Node::set_pre_gen(self : Node, v : Int) -> Unit {
 }
 
 ///|
-/// Its `pre` forgotten (pre_gen -1): one pointer compare where it keeps no NodeExtra.
+/// Its `pre` forgotten (pre_gen -1).
 fn Node::clear_pre_gen(self : Node) -> Unit {
+  if (self.cache_meta >> 32) < -1L {
+    self.release_pre_slot()
+  }
+  self.clear_extra_pre_gen()
+}
+
+fn Node::clear_extra_pre_gen(self : Node) -> Unit {
   let e = self.extra
   if !physical_equal(e, no_node_extra) {
     e.pre_gen_line = e.pre_gen_line | LO32
@@ -2170,11 +2221,15 @@ fn Node::clear_pre_gen(self : Node) -> Unit {
 ///|
 /// What a shared measure hook (Node::set_measure_ctx) is handed for it (-1: none).
 pub fn Node::measure_tag(self : Node) -> Int {
+  if self.pre_slab_slot() >= 0 {
+    return -1
+  }
   (self.cache_meta >> 32).to_int()
 }
 
 ///|
 pub fn Node::set_measure_tag(self : Node, v : Int) -> Unit {
+  self.release_pre_slot()
   self.cache_meta = (self.cache_meta & LO32) | (v.to_int64() << 32)
 }
 
@@ -2187,6 +2242,9 @@ pub fn Node::dirty(self : Node) -> Bool {
 
 ///|
 pub fn Node::set_dirty(self : Node, v : Bool) -> Unit {
+  if v && (self.cache_meta >> 32) < -1L {
+    self.release_pre_slot()
+  }
   self.cache_meta = if v { self.cache_meta | CACHE_DIRTY } else { self.cache_meta & CACHE_DIRTY.lnot() }
 }
 
@@ -2493,6 +2551,7 @@ pub fn Node::set_measure(
   self : Node,
   f : (Double, MeasureMode, Double, MeasureMode) -> (Double, Double),
 ) -> Unit {
+  self.release_pre_slot()
   self.measure_hook = MeasureHook::plain(f)
   self.cache_meta = self.cache_meta | CACHE_TAG
 }
@@ -2501,7 +2560,7 @@ pub fn Node::set_measure(
 /// Measured by `hook` (a MeasureHook::ctx, shared by many: nothing made here) handed `tag`.
 pub fn Node::set_measure_ctx(self : Node, hook : MeasureHook, tag : Int) -> Unit {
   self.measure_hook = hook
-  self.cache_meta = (self.cache_meta & LO32) | (tag.to_int64() << 32)
+  self.set_measure_tag(tag)
 }
 
 ///|

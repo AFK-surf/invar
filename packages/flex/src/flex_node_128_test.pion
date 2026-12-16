@@ -102,7 +102,7 @@ test "flex node 128: measure_tag in cache_meta's high half, apart from every swi
   }
 }
 
-test "flex node 128: pre_gen -1 makes no NodeExtra, a pre written keeps its own" {
+test "flex node 128: pre_gen -1 makes no NodeExtra, placement stays transient" {
   let n = Node::new()
   n.set_pre_gen(-1)
   n.clear_pre_gen()
@@ -127,9 +127,16 @@ test "flex node 128: pre_gen -1 makes no NodeExtra, a pre written keeps its own"
   root.add(col)
   compute(root, round=false)
   n128_check(no_node_extra.pre_gen() == -1 && no_node_extra.pre.length() == 0, "the shared one never written")
+  n128_check(!col.has_own_extra() && col.pre_gen() == -1 && col.pre().is_empty(), "no retained placement")
+  let outer = start_layout()
+  let box = box_for(col, undef, undef)
+  layout_flex(col, box, 50.0, undef, 50.0, undef, false)
   let pre = col.pre()
-  n128_check(col.has_own_extra() && pre.length() >= 6 + 3 * 4 && pre[3] == 3.0, "pre kept on its own: \{pre.length()}")
-  n128_check(pre[0] == 50.0 && pre[2] == 33.0 && col.pre_gen() >= 0, "measured at: \{pre[0]} x \{pre[2]}")
+  n128_check(!col.has_own_extra() && pre.length() >= 18 && pre[3] == 3.0, "three items")
+  n128_check(pre[0] == 50.0 && pre[2] == 33.0 && col.pre_gen() == generation.v, "measured in this layout")
+  layout_flex(col, box, 50.0, 33.0, 50.0, 33.0, true)
+  finish_layout(outer)
+  n128_check(!col.has_own_extra() && col.pre_gen() == -1, "released")
   for k in col.children_copy() {
     n128_check(!k.has_own_extra(), "leaves keep none")
   }

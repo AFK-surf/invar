@@ -16,6 +16,29 @@ let reusing : collections::Cell[Bool] = collections::cell(false)
 
 let pre_enabled : collections::Cell[Bool] = collections::cell(true)
 
+// One layout's precomputed placements. Mutable fields let an isolated large layout
+// return the backing buffers, including the one holding node references.
+struct PreSlab {
+  mut nodes : Array[Node]
+  mut offs : Array[Int]
+  mut lens : Array[Int]
+  mut gens : Array[Int]
+  mut vals : Array[Double]
+  mut reserved : Bool
+  mut used : Int
+  mut active : Bool
+}
+
+let pre_slab : PreSlab = PreSlab::{ nodes: [], offs: [], lens: [], gens: [], vals: [], reserved: false, used: 0, active: false }
+
+let pre_big_now : collections::Cell[Bool] = collections::cell(false)
+
+let pre_big_before : collections::Cell[Bool] = collections::cell(false)
+
+let PRE_KEEP_NODES : Int = 256
+
+let PRE_KEEP_VALS : Int = 4096
+
 let spill_gen : collections::Cell[Int] = collections::cell(0)
 
 let placing_grid : collections::Cell[Double] = collections::cell(0.0)
