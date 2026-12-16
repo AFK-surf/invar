@@ -164,3 +164,42 @@ test "invalid implicit openers never register a cause rollback" {
   })
   t.dispose()
 }
+
+test "gesture tap and drag release activate the opener but cancellation does not" {
+  for mode in ["tap", "move", "jump", "cancel"] {
+    let t = Tree::new(fn(_) { })
+    let root = t.root()
+    let ends : Array[DragIs] = []
+    let item = root.box(fn(v) {
+      let open = fn(d : Drag) {
+        ends.push(d.kind)
+        if d.kind == DragIs::Off {
+          debug_assert(t.acted_on_now() is None, "no action on cancel")
+        } else {
+          debug_assert(t.acted_on_now() is Some(id) && id == v.id(), "release action")
+        }
+        root.box(fn(layer) { layer.activates_opener() })
+      }
+      v.width(100.0).height(50.0).gesture(6.0, tap=fn(d) {
+        debug_assert(mode == "tap", "unexpected tap")
+        open(d)
+      }, drag=fn(d) {
+        if d.kind == DragIs::Up || d.kind == DragIs::Off {
+          debug_assert(mode != "tap", "unexpected drag")
+          open(d)
+        }
+      })
+    })
+    t.frame(200.0, 200.0, now=0.0)
+    t.drag_at(item.id(), .Down, 10.0, 10.0, 1.0)
+    if mode == "move" {
+      t.drag_at(item.id(), .Moved, 30.0, 10.0, 2.0)
+    }
+    let end = if mode == "cancel" { DragIs::Off } else { DragIs::Up }
+    let x = if mode == "tap" { 10.0 } else { 30.0 }
+    t.from_person(fn() { t.drag_at(item.id(), end, x, 10.0, 3.0) |> ignore })
+    debug_assert(ends.length() == 1 && ends[0] == end, "one end")
+    debug_assert(item.opener_active() == (mode != "cancel"), "implicit opener")
+    t.dispose()
+  }
+}

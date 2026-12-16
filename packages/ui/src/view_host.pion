@@ -11318,7 +11318,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       view_held.v = None
       tree.gesture_tap_taken()
       match g {
-        Some(f) => tree.drag_at(id, view::DragIs::Up, x, y, at, finger=f) |> ignore
+        Some(f) => tree.from_person(fn() { tree.drag_at(id, view::DragIs::Up, x, y, at, finger=f) |> ignore })
         Option::None => ()
       }
       tapped.v = tree.gesture_tap_taken()
@@ -11335,7 +11335,11 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       view_held.v = None
       view_fingers_extra.clear()
       tree.gesture_tap_taken()
-      tree.drag_at(id, if kind == 2 { view::DragIs::Up } else { view::DragIs::Off }, x, y, at, finger=view_fingers[0])
+      if kind == 2 {
+        tree.from_person(fn() { tree.drag_at(id, view::DragIs::Up, x, y, at, finger=view_fingers[0]) |> ignore })
+      } else {
+        tree.drag_at(id, view::DragIs::Off, x, y, at, finger=view_fingers[0]) |> ignore
+      }
       tapped.v = tree.gesture_tap_taken()
       h_frame_owed()
       true

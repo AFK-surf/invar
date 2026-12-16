@@ -50,3 +50,44 @@ test "open primary button keeps readable text on the dark theme" {
   ui::clear_tree_theme()
   t.dispose()
 }
+
+test "a button with a hold owns its layer through pointer exit and regains focus on Escape" {
+  let shown = signals::signal(false)
+  let buttons : Array[headless::Button] = []
+  let nodes : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    nodes.push(headless::button(root, fn() { "Actions" }, fn(_) { shown.set(true) }, fn(v, b) {
+      buttons.push(b)
+      v.width(100.0).height(50.0)
+    }, hold=headless::Hold::new(6.0, 500.0, fn() { false })))
+    root.show(fn() { shown.get() }, fn(layer) {
+      layer.width(180.0).height(100.0).activates_opener().focus_opens_first().modal(true)
+      layer.on_key(fn(k) {
+        guard k.code == ui::key_escape else { return false }
+        shown.set(false)
+        true
+      })
+      nodes.push(headless::button(layer, fn() { "Inside" }, fn(_) { }, fn(v, _) {
+        v.width(180.0).height(100.0)
+      }))
+    })
+  }, w=320.0, h=240.0)
+  let trigger = nodes[0]
+  t.press_at(10.0, 10.0)
+  t.move_to(200.0, 90.0)
+  t.touch(3, 200.0, 90.0)
+  t.frame()
+  debug_assert(!shown.get() && !trigger.opener_active() && !buttons[0].open(), "drag cancelled")
+  t.press_at(10.0, 10.0)
+  t.release(10.0, 10.0)
+  t.frame()
+  debug_assert(shown.get() && nodes[1].focused(), "focus inside the layer")
+  let (x, y, w, h) = nodes[1].rect()
+  t.move_to(x + w * 0.5, y + h * 0.5)
+  debug_assert(trigger.opener_active() && buttons[0].open(), "open away from the button")
+  t.press("Escape")
+  t.frame()
+  debug_assert(!shown.get() && !trigger.opener_active() && !buttons[0].open(), "closed")
+  debug_assert(trigger.focused(), "focus returned to the button")
+  t.dispose()
+}

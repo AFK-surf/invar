@@ -12531,6 +12531,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
           // (let go, or called off, after a drag or a hold: its end, where it went down said with it)
           Some(o) if went || was_held || d.kind == DragIs::Off =>
           match drag {
+            Some(f) if d.kind == DragIs::Up => self.tree.with_acted(id, Option::None, fn() { word(f, d, o) })
             Some(f) => word(f, d, o)
             Option::None => ()
           }
@@ -12540,7 +12541,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
           // it went down with it, how far the finger went theirs to work out)
           Some(o) if (d.wx - o.wx).abs() > slop || (d.wy - o.wy).abs() > slop =>
           match drag {
-            Some(f) => word(f, d, o)
+            Some(f) => self.tree.with_acted(id, Option::None, fn() { word(f, d, o) })
             Option::None => ()
           }
           Some(o) => {
@@ -12549,7 +12550,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
               Some(f) => {
                 // (what the tap presses held where it is, press_stays.pion)
                 let stays = self.tree.press_stays(id)
-                word(f, d, o)
+                self.tree.with_acted(id, Option::None, fn() { word(f, d, o) })
                 stays()
               }
               Option::None => ()
