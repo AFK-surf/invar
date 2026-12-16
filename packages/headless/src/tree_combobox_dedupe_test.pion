@@ -1,0 +1,413 @@
+// Combobox and tree behavior across several key types: actions, keys, presses, what is read out, focus recovery,
+// typeahead and clean-up, the same for each key type.
+
+import "signals"
+import "view"
+
+fn dd_said(t : view::Tree, v : view::View, msg : String) -> view::Said {
+  match said_of(t, v.id()) {
+    Some(s) => s
+    None => panic(msg)
+  }
+}
+
+fn dd_view(r : signals::Ref[Option[view::View]], msg : String) -> view::View {
+  match r.v {
+    Some(v) => v
+    None => panic(msg)
+  }
+}
+
+fn dd_never[T](_a : T, _b : T) -> Bool {
+  false
+}
+
+// keys `ks` (4 of them, the second disabled): a combobox with a field that wraps and closes.
+fn dd_combo_field[K : Eq](ks : Array[K], names : Array[String]) -> Unit {
+  let active : signals::Signal[Option[K]] = signals::signal_by(None, same=dd_never)
+  let chosen : signals::Signal[Option[K]] = signals::signal_by(None, same=dd_never)
+  let list_shown = signals::signal(true)
+  let moved : Array[K] = []
+  let closed = signals::ref_new(0)
+  let cbox : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let lbox : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let opts : Array[view::View] = []
+  let reads : Array[ComboOption] = []
+  let t = make_tree(fn(root : view::View) {
+    cbox.v = Some(combobox(
+      root,
+      fn() { "Pick" },
+      fn() { ks },
+      fn() { active.get() },
+      fn(k) { active.set(k) },
+      fn(k) { chosen.set(Some(k)) },
+      fn(v : view::View, cb : Combobox[K]) {
+        v.show(fn() { list_shown.get() }, fn(s : view::View) {
+          lbox.v = Some(cb.listbox(s, fn(lv : view::View) {
+            for i in 0..<ks.length() {
+              let k = ks[i]
+              let name = names[i]
+              opts.push(cb.option(lv, fn() { k }, fn() { name }, fn(_n : view::View, o : ComboOption) { reads.push(o) }))
+            }
+          }))
+        }, at_once=true)
+        |> ignore
+      },
+      chosen=fn() { chosen.get() },
+      key_disabled=fn(k) { k == ks[1] },
+      on_close=fn() { closed.v = closed.v + 1 },
+      moved=fn(k) { moved.push(k) },
+    ))
+  })
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  let cv = dd_view(cbox, "combobox")
+  let from = Some(cv.id())
+  let mut at = 10.0
+  let act = fn(name : String) -> Bool {
+    at = at + 10.0
+    t.ask_action(name, at, from=from)
+  }
+  // (the actions: the disabled one passed by, around the ends)
+  assert(act(combobox_next) && active.get() == Some(ks[2]), "next skips the disabled option")
+  assert(moved.length() == 1 && moved[0] == ks[2], "moved told the key made active")
+  assert(act(combobox_next) && active.get() == Some(ks[3]), "next to the last")
+  assert(act(combobox_next) && active.get() == Some(ks[0]), "next wraps to the first")
+  assert(act(combobox_prev) && active.get() == Some(ks[3]), "prev wraps to the last")
+  assert(act(combobox_first) && active.get() == Some(ks[0]), "first")
+  assert(act(combobox_last) && active.get() == Some(ks[3]), "last")
+  assert(act(combobox_choose) && chosen.get() == Some(ks[3]), "choose the active one")
+  assert(act(combobox_close) && closed.v == 1, "close told on_close")
+  // (the keys: Home, End and Space are the field's)
+  assert(t.key_at(menu_key_down, 0, 200.0) && active.get() == Some(ks[0]), "Down wraps")
+  assert(t.key_at(menu_key_up, 0, 210.0) && active.get() == Some(ks[3]), "Up wraps")
+  assert(!t.key_at(menu_key_home, 0, 220.0) && active.get() == Some(ks[3]), "Home is the field's")
+  assert(!t.key_at(menu_key_end, 0, 230.0), "End is the field's")
+  assert(!t.key_at(combo_key_space, 0, 240.0) && chosen.get() == Some(ks[3]), "Space is the field's")
+  assert(!t.key_at(menu_key_down, mod_shift, 250.0) && active.get() == Some(ks[3]), "a held modifier takes nothing")
+  assert(t.key_at(combo_key_enter, 0, 260.0) && chosen.get() == Some(ks[3]), "Enter chooses")
+  assert(t.key_at(menu_key_escape, 0, 270.0) && closed.v == 2, "Escape closes")
+  assert(moved.length() == 8, "each move told once")
+  // (what an option reads and a press)
+  assert(reads.length() == 4 && opts.length() == 4, "an option each")
+  assert(reads[3].active() && reads[3].chosen() && !reads[3].disabled(), "the last active and chosen")
+  assert(reads[1].disabled() && !reads[0].active() && !reads[0].chosen(), "the second disabled")
+  opts[1].press() |> ignore
+  assert(active.get() == Some(ks[3]) && chosen.get() == Some(ks[3]), "a disabled option takes no press")
+  opts[2].press() |> ignore
+  assert(active.get() == Some(ks[2]) && chosen.get() == Some(ks[2]), "a press makes it active and chooses it")
+  t.frame(300.0, 200.0, now=300.0) |> ignore
+  let lv = dd_view(lbox, "listbox")
+  let s = dd_said(t, cv, "combobox said")
+  assert(s.role == view::Role::Combobox && s.label == "Pick" && s.expanded == Some(true), "combobox said")
+  assert(s.controls == Some(lv.id()), "it controls its list while open")
+  let ls = dd_said(t, lv, "listbox said")
+  assert(ls.role == view::Role::Listbox && ls.label == "Pick", "listbox called by the combobox's label")
+  let os = dd_said(t, opts[2], "option said")
+  assert(os.role == view::Role::Option && os.label == names[2] && os.selected == Some(true), "option said selected")
+  assert(dd_said(t, opts[0], "option 0").selected == Some(false), "other option not selected")
+  assert(!lv.takes_input() || !lv.ask_focus(visible=true), "a list beside a field takes no focus")
+  // (its list let go: it controls none)
+  list_shown.set(false)
+  t.frame(300.0, 200.0, now=320.0) |> ignore
+  assert(dd_said(t, cv, "combobox said after").controls == None, "list let go, none controlled")
+  t.dispose()
+}
+
+// keys `ks` (4 of them, the second disabled): a combobox with no field, no wrap, no on_close, made in its node.
+fn dd_combo_list[K : Eq](ks : Array[K]) -> Unit {
+  let active : signals::Signal[Option[K]] = signals::signal_by(None, same=dd_never)
+  let chosen : signals::Ref[Option[K]] = signals::ref_new(None)
+  let open = signals::signal(true)
+  let off = signals::signal(false)
+  let cbox : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let lbox : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = make_tree(fn(root : view::View) {
+    root.box(fn(holder : view::View) {
+      cbox.v = Some(combobox(
+        holder,
+        fn() { "Size" },
+        fn() { ks },
+        fn() { active.get() },
+        fn(k) { active.set(k) },
+        fn(k) { chosen.v = Some(k) },
+        fn(v : view::View, cb : Combobox[K]) {
+          lbox.v = Some(cb.listbox(v, fn(lv : view::View) {
+            for i in 0..<ks.length() {
+              let k = ks[i]
+              cb.option(lv, fn() { k }, fn() { "opt" }, fn(_n : view::View, _o : ComboOption) { () }) |> ignore
+            }
+          }, label=fn() { "Sizes" }))
+        },
+        open=fn() { open.get() },
+        disabled=fn() { off.get() },
+        key_disabled=fn(k) { k == ks[1] },
+        wraps=false,
+        field=false,
+        in_node=true,
+      ))
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  let cv = dd_view(cbox, "combobox")
+  let lv = dd_view(lbox, "listbox")
+  assert(lv.ask_focus(visible=true) && lv.focused(), "a list with no field takes the focus")
+  assert(t.key_at(menu_key_down, 0, 10.0) && active.get() == Some(ks[2]), "Down skips the disabled option")
+  assert(t.key_at(menu_key_down, 0, 20.0) && active.get() == Some(ks[3]), "Down to the last")
+  assert(t.key_at(menu_key_down, 0, 30.0) && active.get() == Some(ks[3]), "Down stays at the last")
+  assert(t.key_at(menu_key_up, 0, 40.0) && active.get() == Some(ks[2]), "Up")
+  assert(t.key_at(menu_key_up, 0, 50.0) && active.get() == Some(ks[0]), "Up skips the disabled option")
+  assert(t.key_at(menu_key_up, 0, 60.0) && active.get() == Some(ks[0]), "Up stays at the first")
+  assert(t.key_at(menu_key_end, 0, 70.0) && active.get() == Some(ks[3]), "End with no field")
+  assert(t.key_at(menu_key_home, 0, 80.0) && active.get() == Some(ks[0]), "Home with no field")
+  assert(t.key_at(combo_key_space, 0, 90.0) && chosen.v == Some(ks[0]), "Space chooses with no field")
+  assert(!t.key_at(menu_key_escape, 0, 100.0), "Escape takes nothing with no on_close")
+  assert(!t.ask_action(combobox_close, 110.0, from=Some(cv.id())), "close can not with no on_close")
+  assert(t.ask_action(combobox_last, 120.0, from=Some(cv.id())) && active.get() == Some(ks[3]), "last by action")
+  assert(t.ask_action(combobox_next, 130.0, from=Some(cv.id())) && active.get() == Some(ks[3]), "next does not wrap")
+  assert(dd_said(t, lv, "listbox said").label == "Sizes", "listbox's own label")
+  // (closed: no keys, no actions)
+  open.set(false)
+  t.frame(300.0, 200.0, now=140.0) |> ignore
+  let s = dd_said(t, cv, "closed said")
+  assert(s.expanded == Some(false) && s.controls == None, "closed says no list")
+  assert(!t.key_at(menu_key_up, 0, 150.0) && active.get() == Some(ks[3]), "closed takes no key")
+  assert(!t.ask_action(combobox_first, 160.0, from=Some(cv.id())), "closed takes no action")
+  // (disabled: nothing)
+  open.set(true)
+  off.set(true)
+  t.frame(300.0, 200.0, now=170.0) |> ignore
+  assert(!t.key_at(menu_key_up, 0, 180.0) && active.get() == Some(ks[3]), "disabled takes no key")
+  assert(!t.ask_action(combobox_choose, 190.0, from=Some(cv.id())), "disabled takes no action")
+  t.dispose()
+}
+
+// keys `ks` (6: a branch, its two children, one shown by a switch, one last, one disabled): a tree that selects
+// several, in `rtl` or not.
+fn dd_tree_many[K : Eq](ks : Array[K], names : Array[String], rtl : Bool) -> Unit {
+  let expanded = signals::signal(false)
+  let mid_shown = signals::signal(true)
+  let selected : signals::Signal[Array[K]] = signals::signal_by([], same=dd_never)
+  let picks = signals::ref_new(0)
+  let nodes : Array[signals::Ref[Option[view::View]]] = []
+  for _ in 0..<ks.length() {
+    nodes.push(signals::ref_new(None))
+  }
+  let items : Array[TreeItem] = []
+  let tree_ref : signals::Ref[Option[Tree[K]]] = signals::ref_new(None)
+  let look = fn(_n : view::View, it : TreeItem) { items.push(it) }
+  let t = make_tree(fn(root : view::View) {
+    tree(
+      root,
+      fn() { "Files" },
+      fn(k) { selected.get().contains(k) },
+      fn(k) {
+        picks.v = picks.v + 1
+        selected.set([k])
+      },
+      fn(k) { k == ks[0] && expanded.get() },
+      fn(k, b) { if k == ks[0] { expanded.set(b) } },
+      fn(v : view::View, tr : Tree[K]) {
+        tree_ref.v = Some(tr)
+        nodes[0].v = Some(tr.item(v, ks[0], fn() { names[0] }, look, has_children=fn() { true }))
+        v.show(fn() { expanded.get() }, fn(s : view::View) {
+          nodes[1].v = Some(tr.item(s, ks[1], fn() { names[1] }, look, parent_key=ks[0], level=2, check=fn() { Some(TreeCheckState::Checked) }))
+          nodes[2].v = Some(tr.item(s, ks[2], fn() { names[2] }, look, parent_key=ks[0], level=2))
+        }, at_once=true)
+        |> ignore
+        v.show(fn() { mid_shown.get() }, fn(s : view::View) { nodes[3].v = Some(tr.item(s, ks[3], fn() { names[3] }, look)) }, at_once=true)
+        |> ignore
+        nodes[4].v = Some(tr.item(v, ks[4], fn() { names[4] }, look))
+        nodes[5].v = Some(tr.item(v, ks[5], fn() { names[5] }, look, disabled=fn() { true }))
+      },
+      rtl=rtl,
+      multiple=true,
+      on_select_many=fn(next) { selected.set(next) },
+    )
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=0.0) |> ignore
+  let expand_key = if rtl { group_key_left } else { group_key_right }
+  let collapse_key = if rtl { group_key_right } else { group_key_left }
+  let n0 = dd_view(nodes[0], "item 0")
+  let s0 = dd_said(t, n0, "item 0 said")
+  assert(s0.role == view::Role::TreeItem && s0.description == "level 1" && s0.expanded == Some(false), "a closed branch")
+  assert(s0.check == None && s0.label == names[0], "no check by default")
+  assert(n0.ask_focus(visible=true), "focus the branch")
+  assert(!t.key_at(collapse_key, 0, 10.0) && n0.focused(), "collapse on a closed root takes nothing")
+  assert(t.key_at(expand_key, 0, 20.0) && expanded.get(), "expand opens the branch")
+  t.frame(300.0, 300.0, now=30.0) |> ignore
+  let n1 = dd_view(nodes[1], "item 1")
+  let n2 = dd_view(nodes[2], "item 2")
+  let n3 = dd_view(nodes[3], "item 3")
+  let n4 = dd_view(nodes[4], "item 4")
+  let s1 = dd_said(t, n1, "item 1 said")
+  assert(s1.description == "level 2" && s1.check == Some(view::Check::On) && s1.expanded == None, "a checked leaf")
+  assert(t.key_at(expand_key, 0, 40.0) && n1.focused(), "expand again goes into the first child")
+  assert(!t.key_at(expand_key, 0, 50.0) && n1.focused(), "expand on a leaf takes nothing")
+  assert(t.key_at(collapse_key, 0, 60.0) && n0.focused(), "collapse on a leaf goes to its parent")
+  // (the keys walk what shows, in order: the disabled one passed by)
+  assert(t.key_at(group_key_down, 0, 70.0) && n1.focused(), "Down")
+  assert(t.key_at(group_key_end, 0, 80.0) && n4.focused(), "End passes the disabled one by")
+  assert(t.key_at(group_key_home, 0, 90.0) && n0.focused(), "Home")
+  // (selecting several)
+  assert(t.key_at(group_key_down, mod_shift, 100.0) && n1.focused(), "Shift+Down moves")
+  assert(selected.get().length() == 2 && selected.get()[0] == ks[0] && selected.get()[1] == ks[1], "Shift+Down selects a range")
+  assert(t.key_at(listbox_key_select_all, mod_ctrl, 110.0), "select all")
+  let all = selected.get()
+  assert(all.length() == 5 && all[0] == ks[0] && all[1] == ks[1] && all[2] == ks[2] && all[3] == ks[3] && all[4] == ks[4], "select all in order, the disabled one left")
+  assert(t.key_at(typeahead_key_char + 'a'.to_int(), mod_ctrl, 120.0) && selected.get().length() == 5, "Ctrl+A selects all")
+  // (typeahead)
+  assert(t.key_at(typeahead_key_char + 'z'.to_int(), 0, 1000.0) && n4.focused(), "typeahead")
+  // (a press picks, several or not)
+  n2.press() |> ignore
+  assert(picks.v == 1 && selected.get().length() == 1 && selected.get()[0] == ks[2], "a press picks")
+  n2.press() |> ignore
+  assert(picks.v == 2, "a press picks again where several are selected")
+  dd_view(nodes[5], "item 5").press() |> ignore
+  assert(picks.v == 2, "a disabled item takes no press")
+  // (made as they show: the branch, the switched one, the last, the disabled one, then the two children)
+  assert(items.length() == 6 && items[3].disabled() && !items[0].disabled(), "an item's reading of disabled")
+  assert(items[0].has_children() && !items[2].has_children() && items[0].level() == 1, "a root's readings")
+  assert(items[4].level() == 2 && items[4].check() == Some(TreeCheckState::Checked) && items[5].check() == None, "a child's readings")
+  // (focus kept as what has it goes: to its parent, else beside it)
+  assert(n2.ask_focus(visible=true), "focus a child")
+  expanded.set(false)
+  t.frame(300.0, 300.0, now=1100.0) |> ignore
+  assert(n0.focused(), "a collapsed child's focus goes to its parent")
+  assert(n3.ask_focus(visible=true), "focus the switched one")
+  mid_shown.set(false)
+  t.frame(300.0, 300.0, now=1200.0) |> ignore
+  assert(n4.focused(), "a root's focus goes to the one beside it")
+  let tr = match tree_ref.v {
+    Some(x) => x
+    None => panic("tree")
+  }
+  assert(!tr.focus_key(ks[3]) && !tr.focus_key(ks[5]) && tr.focus_key(ks[0]), "focus_key: gone and disabled take none")
+  t.dispose()
+  assert(!tr.focus_key(ks[0]) && !tr.focus_key(ks[4]), "nothing kept after dispose")
+}
+
+// keys `ks` (2): a tree that selects one, made in its node, disabled by a switch.
+fn dd_tree_one[K : Eq](ks : Array[K]) -> Unit {
+  let selected : signals::Signal[Option[K]] = signals::signal_by(None, same=dd_never)
+  let off = signals::signal(false)
+  let picks = signals::ref_new(0)
+  let a : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let b : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = make_tree(fn(root : view::View) {
+    root.box(fn(holder : view::View) {
+      tree(
+        holder,
+        fn() { "One" },
+        fn(k) { selected.get() == Some(k) },
+        fn(k) {
+          picks.v = picks.v + 1
+          selected.set(Some(k))
+        },
+        fn(_) { false },
+        fn(_, _) { () },
+        fn(v : view::View, tr : Tree[K]) {
+          a.v = Some(tr.item(v, ks[0], fn() { "First" }, fn(_n : view::View, _i : TreeItem) { () }, in_node=false))
+          b.v = Some(tr.item(v, ks[1], fn() { "Second" }, fn(_n : view::View, _i : TreeItem) { () }))
+        },
+        disabled=fn() { off.get() },
+        in_node=true,
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  let na = dd_view(a, "a")
+  let nb = dd_view(b, "b")
+  na.press() |> ignore
+  assert(picks.v == 1 && selected.get() == Some(ks[0]), "a press picks")
+  na.press() |> ignore
+  assert(picks.v == 1, "a press on the one selected picks nothing")
+  t.frame(300.0, 200.0, now=10.0) |> ignore
+  assert(dd_said(t, na, "a said").selected == Some(true), "read out selected")
+  assert(na.ask_focus(visible=true), "focus")
+  assert(!t.key_at(listbox_key_select_all, mod_ctrl, 20.0), "select all takes nothing with one selected")
+  assert(t.key_at(group_key_down, 0, 30.0) && nb.focused(), "Down")
+  off.set(true)
+  t.frame(300.0, 200.0, now=40.0) |> ignore
+  nb.press() |> ignore
+  assert(picks.v == 1 && !t.key_at(group_key_up, 0, 50.0), "disabled: no press, no key")
+  t.dispose()
+}
+
+test "tree and combobox dedupe: Int keys" {
+  dd_combo_field([1, 2, 3, 4], ["One", "Two", "Three", "Four"])
+  dd_combo_list([10, 20, 30, 40])
+  dd_tree_many([1, 2, 3, 4, 5, 6], ["Alpha", "Beta", "Gamma", "Mid", "Zeta", "Off"], false)
+  dd_tree_one([7, 8])
+}
+
+test "tree and combobox dedupe: String keys" {
+  dd_combo_field(["a", "b", "c", "d"], ["A", "B", "C", "D"])
+  dd_combo_list(["s", "m", "l", "xl"])
+  dd_tree_many(["r", "c1", "c2", "m", "z", "x"], ["Root", "Child", "Cousin", "Mid", "Zeta", "Off"], true)
+  dd_tree_one(["p", "q"])
+}
+
+test "tree and combobox dedupe: Double keys" {
+  dd_combo_field([0.5, 1.5, 2.5, 3.5], ["Half", "One and a half", "Two and a half", "Three and a half"])
+  dd_combo_list([1.0, 2.0, 3.0, 4.0])
+  dd_tree_many([0.1, 0.2, 0.3, 0.4, 0.5, 0.6], ["Alpha", "Beta", "Gamma", "Mid", "Zeta", "Off"], false)
+  dd_tree_one([9.0, 9.5])
+}
+
+test "tree and combobox dedupe: pair keys" {
+  dd_combo_field([(1, "a"), (1, "b"), (2, "a"), (2, "b")], ["1a", "1b", "2a", "2b"])
+  dd_combo_list([(0, "s"), (0, "m"), (1, "s"), (1, "m")])
+  dd_tree_many([(0, "r"), (1, "c"), (2, "c"), (3, "m"), (4, "z"), (5, "x")], ["Root", "Child", "Cousin", "Mid", "Zeta", "Off"], true)
+  dd_tree_one([(1, "p"), (2, "q")])
+}
+
+test "combobox: each action and key told apart" {
+  assert(combo_action_step(combobox_next) == Some(ComboStep::Next), "next")
+  assert(combo_action_step(combobox_prev) == Some(ComboStep::Prev), "prev")
+  assert(combo_action_step(combobox_first) == Some(ComboStep::First), "first")
+  assert(combo_action_step(combobox_last) == Some(ComboStep::Last), "last")
+  assert(combo_action_step(combobox_choose) == Some(ComboStep::Choose), "choose")
+  assert(combo_action_step(combobox_close) == Some(ComboStep::Close), "close")
+  assert(combo_action_step("") == None && combobox_context != combobox_next, "none for no action")
+  let key = fn(code : Int) { view::Key::{ code: code, mods: 0, at: 0.0 } }
+  assert(combo_key_step(key(menu_key_home), true) == None && combo_key_step(key(menu_key_home), false) == Some(ComboStep::First), "Home")
+  assert(combo_key_step(key(menu_key_end), true) == None && combo_key_step(key(menu_key_end), false) == Some(ComboStep::Last), "End")
+  assert(combo_key_step(key(combo_key_space), true) == None && combo_key_step(key(combo_key_space), false) == Some(ComboStep::Choose), "Space")
+  assert(combo_key_step(key(combo_key_enter), true) == Some(ComboStep::Choose) && combo_key_step(key(menu_key_escape), true) == Some(ComboStep::Close), "Enter and Escape")
+  assert(combo_key_step(key(menu_key_down), true) == Some(ComboStep::Next) && combo_key_step(key(menu_key_up), false) == Some(ComboStep::Prev), "Down and Up")
+  assert(combo_key_step(key(group_key_left), true) == None, "not a combobox key")
+}
+
+test "combobox: close with no on_close still asks disabled and open" {
+  let asked = signals::ref_new(0)
+  let cbox : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = make_tree(fn(root : view::View) {
+    cbox.v = Some(combobox(
+      root,
+      fn() { "Quiet" },
+      fn() { [1, 2] },
+      fn() { None },
+      fn(_) { () },
+      fn(_) { () },
+      fn(_v : view::View, _cb : Combobox[Int]) { () },
+      disabled=fn() {
+        asked.v = asked.v + 1
+        false
+      },
+      open=fn() {
+        asked.v = asked.v + 10
+        true
+      },
+    ))
+  })
+  t.frame(200.0, 200.0, now=0.0) |> ignore
+  let cv = dd_view(cbox, "combobox")
+  asked.v = 0
+  assert(!t.ask_action(combobox_close, 10.0, from=Some(cv.id())), "close takes nothing with no on_close")
+  assert(asked.v == 11, "close's can asks disabled and open as before")
+  t.dispose()
+}

@@ -457,8 +457,7 @@ fn tree_check_to_said(state : Option[TreeCheckState]) -> Option[view::Check] {
 pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K) -> Bool, pick : (K) -> Unit, is_expanded : (K) -> Bool, set_expanded : (K, Bool) -> Unit, look : (view::View, Tree[K]) -> Unit, rtl? : Bool, multiple? : Bool, on_select_many? : (Array[K]) -> Unit, typeahead_ms? : Double, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let multiple = multiple.unwrap_or(false)
   let typeahead_ms = typeahead_ms.unwrap_or(500.0)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
-  let in_node = in_node.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => tree_false }
 
   let tr : Tree[K] = Tree::{
     is_selected: is_selected,
@@ -473,11 +472,10 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
     typeahead: Typeahead::new(window_ms=typeahead_ms),
     selection: SelectionModel::new(multiple=multiple),
   }
-  let setup = fn(v : view::View) {
+  mount_part(parent, in_node.unwrap_or(false), made_for, loc, fn(v : view::View) {
     look(v, tr)
-    v
-    .says(.By(fn() { Some(view::said(.Tree, label=label())) }))
-    .on_key(fn(k) {
+    tree_wire_root(v, label)
+    v.on_key(fn(k) {
       if disabled() || !focus_in(v, false) {
         return false
       }
@@ -486,17 +484,13 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
       let expand_key = if rtl { group_key_left } else { group_key_right }
       let collapse_key = if rtl { group_key_right } else { group_key_left }
       if multiple && on_select_many is Some(many) {
-        let is_select_all = (k.code == listbox_key_select_all && (k.mods == 0 || k.mods == mod_ctrl || k.mods == mod_cmd)) ||
-        ((k.mods == mod_ctrl || k.mods == mod_cmd) &&
-          (k.code == typeahead_key_char + 'a'.to_int() || k.code == typeahead_key_char + 'A'.to_int()))
-        if is_select_all {
+        if tree_is_select_all_key(k) {
           let (all_ids, _, is_off) = tr.selection_inputs()
           let next_ids = tr.selection.select_all(all_ids, disabled=is_off)
           many(tr.keys_of(next_ids))
           return true
         }
-        if k.mods == mod_shift &&
-        (k.code == group_key_down || k.code == group_key_up || k.code == group_key_home || k.code == group_key_end) {
+        if tree_is_shift_move_key(k) {
           if tr.selection.anchor() is Option::None {
             if v.tree.focused_now().0 is Some(f) {
               tr.selection.set_anchor(Some(f))
@@ -589,13 +583,63 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
       })
     })
     |> ignore
-  }
-  if in_node {
-    setup(parent)
-    parent
-  } else {
-    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
-  }
+  })
+}
+
+///|
+let tree_false : () -> Bool = fn() { false }
+
+///|
+let tree_no_check : () -> Option[TreeCheckState] = fn() { None }
+
+///|
+/// Whether `k` selects every item: the select-all key (alone, with Ctrl or Cmd), or Ctrl or Cmd with A.
+fn tree_is_select_all_key(k : view::Key) -> Bool {
+  (k.code == listbox_key_select_all && (k.mods == 0 || k.mods == mod_ctrl || k.mods == mod_cmd)) ||
+  ((k.mods == mod_ctrl || k.mods == mod_cmd) &&
+    (k.code == typeahead_key_char + 'a'.to_int() || k.code == typeahead_key_char + 'A'.to_int()))
+}
+
+///|
+/// Whether `k` grows the selection as it moves: Shift with ↓ ↑ Home or End.
+fn tree_is_shift_move_key(k : view::Key) -> Bool {
+  k.mods == mod_shift &&
+  (k.code == group_key_down || k.code == group_key_up || k.code == group_key_home || k.code == group_key_end)
+}
+
+///|
+/// What a tree's node `v` says: a `Tree` called `label`.
+fn tree_wire_root(v : view::View, label : () -> String) -> Unit {
+  v.says(.By(fn() { Some(view::said(.Tree, label=label())) })) |> ignore
+}
+
+///|
+/// Whether a tree item's node `node` (none of `self_id`'s) can take the focus now, enabled where `off` says not.
+fn tree_node_takes(node : view::View, self_id : view::NodeId, off : () -> Bool) -> Bool {
+  node.id() != self_id && node.alive() && view_attached(node) && node.takes_input() && !off()
+}
+
+///|
+/// Disabled while the whole tree is (`tree_off`) or the item is (`disabled`).
+fn tree_item_off(tree_off : () -> Bool, disabled : () -> Bool) -> () -> Bool {
+  fn() { tree_off() || disabled() }
+}
+
+///|
+/// What a tree item's node `v` says and takes: pressed and focused (not by Tab) while not `off`, read out as a
+/// `TreeItem` at `level`, `on_press` told as it is pressed.
+fn tree_wire_item(v : view::View, off : () -> Bool, has_children : () -> Bool, exp : () -> Bool, chk : () -> Option[TreeCheckState], level : Int, label : () -> String, on : () -> Bool, on_press : () -> Unit) -> Unit {
+  let able = fn() { !off() }
+  v
+  .presses(.By(able))
+  .focusable(.By(able), tab=false)
+  .says(.By(fn() {
+    let expanded : Option[Bool] = if has_children() { Some(exp()) } else { Option::None }
+    let check_said = tree_check_to_said(chk())
+    Some(view::said(view::Role::TreeItem, label=label(), description="level \{level}", selected=on(), expanded?=expanded, check?=check_said),)
+  }))
+  .on_press(on_press)
+  |> ignore
 }
 
 ///|
@@ -604,20 +648,15 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
 /// optional tri-state `check`, optional typeahead `text`, and `disabled`. Its node.
 
 pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : () -> String, look : (view::View, TreeItem) -> Unit, parent_key? : K, has_children? : () -> Bool, level? : Int, check? : () -> Option[TreeCheckState], text? : () -> String, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let has_children = match has_children { Some(v) => v, None => fn() { false } }
+  let has_children = match has_children { Some(v) => v, None => tree_false }
   let level = level.unwrap_or(1)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
-  let in_node = in_node.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => tree_false }
+  let chk = match check { Some(f) => f, None => tree_no_check }
 
-  let setup = fn(v : view::View) {
-    let off = fn() { (self.off)() || disabled() }
-    let able = fn() { !off() }
+  mount_part(parent, in_node.unwrap_or(false), made_for, loc, fn(v : view::View) {
+    let off = tree_item_off(self.off, disabled)
     let on = fn() { (self.is_selected)(key) }
     let exp = fn() { (self.is_expanded)(key) }
-    let chk = match check {
-      Some(f) => f
-      Option::None => fn() { None }
-    }
     let removed_pos : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
     self.entries.push(TreeEntry::{ node: v, key: key, parent_key: parent_key, has_children: has_children, off: off, text: text.unwrap_or(label) })
     // keep tree entries in visual tree order as dynamic branches mount.
@@ -655,16 +694,17 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
           (p, p - 1)
         }
       }
+      let vid = v.id()
       for i in start_fwd..<n {
         let e = self.entries[i]
-        if e.node.id() != v.id() && e.node.alive() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
+        if tree_node_takes(e.node, vid, e.off) {
           return Some(e.node)
         }
       }
       let mut i = if start_bwd < n { start_bwd } else { n - 1 }
       while i >= 0 {
         let e = self.entries[i]
-        if e.node.id() != v.id() && e.node.alive() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
+        if tree_node_takes(e.node, vid, e.off) {
           return Some(e.node)
         }
         i = i - 1
@@ -672,15 +712,7 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
       Option::None
     }
     look(v, TreeItem::{ node: v, on: on, exp: exp, has_kids: has_children, lvl: level, chk: chk, off: off })
-    v
-    .presses(.By(able))
-    .focusable(.By(able), tab=false)
-    .says(.By(fn() {
-      let expanded : Option[Bool] = if has_children() { Some(exp()) } else { Option::None }
-      let check_said = tree_check_to_said(chk())
-      Some(view::said(view::Role::TreeItem, label=label(), description="level \{level}", selected=on(), expanded?=expanded, check?=check_said),)
-    }))
-    .on_press(fn() {
+    tree_wire_item(v, off, has_children, exp, chk, level, label, on, fn() {
       if off() {
         return
       }
@@ -689,7 +721,6 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
         (self.pick)(key)
       }
     })
-    |> ignore
     // Register ancestor-first focus recovery before `rove.add` so parent collapse returns focus to the parent node
     // rather than jumping to the next sibling.
     self.recovery.track_with(v, ancestor_fallback, false)
@@ -719,11 +750,5 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
     })
     |> ignore
     self.rove.add(v, disabled=off, preferred=on)
-  }
-  if in_node {
-    setup(parent)
-    parent
-  } else {
-    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
-  }
+  })
 }

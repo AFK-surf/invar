@@ -169,22 +169,7 @@ fn Combobox::step[K : Eq](self : Combobox[K], step : ComboStep, wraps : Bool, on
         Some(a) => collections::arr_search(live, a)
         Option::None => Option::None
       }
-      let j = match step {
-        .Next =>
-        match at {
-          Option::None => 0
-          Option::Some(i) if i + 1 < n => i + 1
-          Option::Some(_) => if wraps { 0 } else { n - 1 }
-        }
-        .Prev =>
-        match at {
-          Option::None => n - 1
-          Option::Some(i) if i > 0 => i - 1
-          Option::Some(_) => if wraps { n - 1 } else { 0 }
-        }
-        .First => 0
-        _ => n - 1
-      }
+      let j = combo_step_index(step, at, n, wraps)
       (self.activate)(Some(live[j]))
       (self.moved)(live[j])
       true
@@ -206,15 +191,15 @@ fn Combobox::step[K : Eq](self : Combobox[K], step : ComboStep, wraps : Bool, on
 
 pub fn combobox[K : Eq](parent : view::View, label : () -> String, keys : () -> Array[K], active : () -> Option[K], activate : (Option[K]) -> Unit, choose : (K) -> Unit, look : (view::View, Combobox[K]) -> Unit, chosen? : () -> Option[K], open? : () -> Bool, key_disabled? : (K) -> Bool, disabled? : () -> Bool, on_close? : () -> Unit, wraps? : Bool, field? : Bool, moved? : (K) -> Unit, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let chosen = match chosen { Some(v) => v, None => fn() { Option::None } }
-  let open = match open { Some(v) => v, None => fn() { true } }
+  let open = match open { Some(v) => v, None => combo_true }
   let key_disabled = match key_disabled { Some(v) => v, None => fn(_) { false } }
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => combo_false }
   let wraps = wraps.unwrap_or(true)
   let field = field.unwrap_or(true)
   let moved = match moved { Some(v) => v, None => fn(_) { } }
-  let in_node = in_node.unwrap_or(false)
+  let has_close = on_close is Some(_)
 
-  let setup = fn(v : view::View) {
+  mount_part(parent, in_node.unwrap_or(false), made_for, loc, fn(v : view::View) {
     let now = fn() { active_of(keys(), active(), key_disabled) }
     let cb : Combobox[K] = Combobox::{
       node: v,
@@ -231,54 +216,128 @@ pub fn combobox[K : Eq](parent : view::View, label : () -> String, keys : () -> 
       list_at: signals::signal_by(Option::None, same=select_same_node_id_opt),
     }
     look(v, cb)
-    let takes = fn() { !disabled() && open() && focus_in(v, true) }
-    let act = fn(step : ComboStep) { fn(_ : view::ActionAt) { cb.step(step, wraps, on_close) } }
-    v
-    .says(
-      .By(fn() {
-        let is_open = open()
-        Some(view::said(.Combobox, label=label(), expanded=is_open, controls?=if is_open { cb.list_at.get() } else { Option::None }))
-      }),
-    )
-    .key_context(combobox_context)
-    .on_action(combobox_next, act(.Next), can=takes)
-    .on_action(combobox_prev, act(.Prev), can=takes)
-    .on_action(combobox_first, act(.First), can=takes)
-    .on_action(combobox_last, act(.Last), can=takes)
-    .on_action(combobox_choose, act(.Choose), can=takes)
-    .on_action(combobox_close, act(.Close), can=fn() { takes() && on_close is Some(_) })
-    .on_key(fn(k) {
-      if k.mods != 0 || !takes() {
-        return false
-      }
-      let step = if k.code == menu_key_down {
-        Some(Next)
-      } else if k.code == menu_key_up {
-        Some(Prev)
-      } else if k.code == menu_key_home && !field {
-        Some(First)
-      } else if k.code == menu_key_end && !field {
-        Some(Last)
-      } else if k.code == combo_key_enter || (k.code == combo_key_space && !field) {
-        Some(Choose)
-      } else if k.code == menu_key_escape {
-        Some(Close)
-      } else {
-        None
-      }
-      match step {
-        Some(s) => cb.step(s, wraps, on_close)
-        None => false
-      }
-    })
-    |> ignore
-  }
+    combobox_wire_root(v, label, open, disabled, cb.list_at, has_close, field, fn(s : ComboStep) { cb.step(s, wraps, on_close) })
+  })
+}
+
+///|
+/// `make` given the node of a part: `parent` itself where `in_node`, else a box made in it.
+fn mount_part(parent : view::View, in_node : Bool, made_for : Option[String], loc : String, make : (view::View) -> Unit) -> view::View {
   if in_node {
-    setup(parent)
+    make(parent)
     parent
   } else {
-    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
+    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), make)
   }
+}
+
+///|
+let combo_true : () -> Bool = fn() { true }
+
+///|
+let combo_false : () -> Bool = fn() { false }
+
+///|
+/// Where what is active goes among `n` enabled options shown for a move `step`, from `at` (none: none is active).
+fn combo_step_index(step : ComboStep, at : Option[Int], n : Int, wraps : Bool) -> Int {
+  match step {
+    .Next =>
+    match at {
+      Option::None => 0
+      Option::Some(i) if i + 1 < n => i + 1
+      Option::Some(_) => if wraps { 0 } else { n - 1 }
+    }
+    .Prev =>
+    match at {
+      Option::None => n - 1
+      Option::Some(i) if i > 0 => i - 1
+      Option::Some(_) => if wraps { n - 1 } else { 0 }
+    }
+    .First => 0
+    _ => n - 1
+  }
+}
+
+///|
+/// What key `k` (none held) does in a combobox: Home, End and Space only where no field keeps the keyboard.
+fn combo_key_step(k : view::Key, field : Bool) -> Option[ComboStep] {
+  if k.code == menu_key_down {
+    Some(Next)
+  } else if k.code == menu_key_up {
+    Some(Prev)
+  } else if k.code == menu_key_home && !field {
+    Some(First)
+  } else if k.code == menu_key_end && !field {
+    Some(Last)
+  } else if k.code == combo_key_enter || (k.code == combo_key_space && !field) {
+    Some(Choose)
+  } else if k.code == menu_key_escape {
+    Some(Close)
+  } else {
+    None
+  }
+}
+
+///|
+/// What a combobox's action does, `action` one of its six (View::on_action hands a handler only the action it was
+/// given for): told apart by the letter after `combobox.`, and for `choose` and `close` the one after that, with no
+/// whole name compared.
+fn combo_action_step(action : String) -> Option[ComboStep] {
+  if action.length() < 11 {
+    return None
+  }
+  let c = action.code_unit_at(9)
+  if c == 'n'.to_int() {
+    Some(Next)
+  } else if c == 'p'.to_int() {
+    Some(Prev)
+  } else if c == 'f'.to_int() {
+    Some(First)
+  } else if c == 'l'.to_int() {
+    Some(Last)
+  } else if c == 'c'.to_int() {
+    if action.code_unit_at(10) == 'h'.to_int() { Some(Choose) } else { Some(Close) }
+  } else {
+    None
+  }
+}
+
+///|
+/// What a combobox's node `v` says and takes: its role, its key context, its actions and its keys, each step done by
+/// `run_step` while it takes keys (enabled, `open`, the focus in it or nowhere).
+fn combobox_wire_root(v : view::View, label : () -> String, open : () -> Bool, disabled : () -> Bool, list_at : signals::Signal[Option[view::NodeId]], has_close : Bool, field : Bool, run_step : (ComboStep) -> Bool) -> Unit {
+  let takes = fn() { !disabled() && open() && focus_in(v, true) }
+  let act = fn(a : view::ActionAt) {
+    match combo_action_step(a.action) {
+      Some(s) => run_step(s)
+      None => false
+    }
+  }
+  v
+  .says(
+    .By(fn() {
+      let is_open = open()
+      Some(view::said(.Combobox, label=label(), expanded=is_open, controls?=if is_open { list_at.get() } else { Option::None }))
+    }),
+  )
+  .key_context(combobox_context)
+  .on_action(combobox_next, act, can=takes)
+  .on_action(combobox_prev, act, can=takes)
+  .on_action(combobox_first, act, can=takes)
+  .on_action(combobox_last, act, can=takes)
+  .on_action(combobox_choose, act, can=takes)
+  // (close can only with an `on_close`, its `disabled` and `open` asked either way: with one, `takes` itself)
+  .on_action(combobox_close, act, can=if has_close { takes } else { fn() { takes() && has_close } })
+  .on_key(fn(k) {
+    if k.mods != 0 || !takes() {
+      return false
+    }
+    match combo_key_step(k, field) {
+      Some(s) => run_step(s)
+      None => false
+    }
+  })
+  |> ignore
 }
 
 ///|
@@ -296,35 +355,35 @@ pub fn combobox[K : Eq](parent : view::View, label : () -> String, keys : () -> 
 /// once as it is made. Its node.
 
 pub fn Combobox::listbox[K](self : Combobox[K], parent : view::View, look : (view::View) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = in_node.unwrap_or(false)
+  combobox_listbox_at(parent, self.node, self.list_at, label.unwrap_or(self.label), self.field, self.off, look, in_node.unwrap_or(false), made_for, loc)
+}
 
-  let setup = fn(v : view::View) {
-    // (the list the combobox says it controls while open, until it is let go; one in another window's tree is no
-    // node of the combobox's tree to name)
-    if v.alive() && physical_equal(v.tree, self.node.tree) {
-      let id = Some(v.id())
-      self.list_at.set(id)
-      v.owns(fn() {
-        if select_same_node_id_opt(self.list_at.untracked(), id) {
-          self.list_at.set(Option::None)
-        }
-      })
-      |> ignore
-    }
-    look(v)
-    v
-    .says(.By(fn() { Some(view::said(.Listbox, label=label.unwrap_or(self.label)())) }))
+///|
+/// Combobox::listbox's part, of no key type: the list made in `parent` for the combobox whose node is `node`.
+fn combobox_listbox_at(parent : view::View, node : view::View, list_at : signals::Signal[Option[view::NodeId]], label : () -> String, field : Bool, off : () -> Bool, look : (view::View) -> Unit, in_node : Bool, made_for : Option[String], loc : String) -> view::View {
+  mount_part(parent, in_node, made_for, loc, fn(v : view::View) { combobox_wire_listbox(v, node, list_at, label, field, off, look) })
+}
+
+///|
+/// What a combobox's list `v` says and takes, its look given it.
+fn combobox_wire_listbox(v : view::View, node : view::View, list_at : signals::Signal[Option[view::NodeId]], label : () -> String, field : Bool, off : () -> Bool, look : (view::View) -> Unit) -> Unit {
+  // (the list the combobox says it controls while open, until it is let go; one in another window's tree is no
+  // node of the combobox's tree to name)
+  if v.alive() && physical_equal(v.tree, node.tree) {
+    let id = Some(v.id())
+    list_at.set(id)
+    v.owns(fn() {
+      if select_same_node_id_opt(list_at.untracked(), id) {
+        list_at.set(Option::None)
+      }
+    })
     |> ignore
-    if !self.field {
-      let able = fn() { !(self.off)() }
-      v.presses(.By(able)).focusable(.By(able), keys=0) |> ignore
-    }
   }
-  if in_node {
-    setup(parent)
-    parent
-  } else {
-    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
+  look(v)
+  v.says(.By(fn() { Some(view::said(.Listbox, label=label())) })) |> ignore
+  if !field {
+    let able = fn() { !off() }
+    v.presses(.By(able)).focusable(.By(able), keys=0) |> ignore
   }
 }
 
@@ -380,30 +439,26 @@ pub fn ComboOption::press(self : ComboOption) -> Unit {
 /// it is made active and chosen. `look` is given its node and its `ComboOption` once as it is made. Its node.
 
 pub fn Combobox::option[K : Eq](self : Combobox[K], parent : view::View, key : () -> K, label : () -> String, look : (view::View, ComboOption) -> Unit, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = in_node.unwrap_or(false)
-
-  let setup = fn(v : view::View) {
+  mount_part(parent, in_node.unwrap_or(false), made_for, loc, fn(v : view::View) {
     let off = fn() { (self.off)() || (self.key_off)(key()) }
-    let able = fn() { !off() }
-    let is_active = fn() { (self.now)() == Some(key()) }
     let is_chosen = fn() { (self.chosen)() == Some(key()) }
-    look(v, ComboOption::{ node: v, is_active: is_active, is_chosen: is_chosen, off: off })
-    v
-    .presses(.By(able))
-    .says(.By(fn() { Some(view::said(.Option, label=label(), selected=is_chosen())) }))
-    .on_press(fn() {
+    look(v, ComboOption::{ node: v, is_active: fn() { (self.now)() == Some(key()) }, is_chosen: is_chosen, off: off })
+    combobox_wire_option(v, off, label, is_chosen, fn() {
       if !off() {
         let k = key()
         (self.activate)(Some(k))
         (self.choose)(k)
       }
     })
-    |> ignore
-  }
-  if in_node {
-    setup(parent)
-    parent
-  } else {
-    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
-  }
+  })
+}
+
+///|
+/// What an option's node `v` says and takes: pressed while not `off` (`on_press`, which tells nothing while it is).
+fn combobox_wire_option(v : view::View, off : () -> Bool, label : () -> String, is_chosen : () -> Bool, on_press : () -> Unit) -> Unit {
+  v
+  .presses(.By(fn() { !off() }))
+  .says(.By(fn() { Some(view::said(.Option, label=label(), selected=is_chosen())) }))
+  .on_press(on_press)
+  |> ignore
 }
