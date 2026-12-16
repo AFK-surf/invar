@@ -1,0 +1,121 @@
+import "signals"
+import "collections"
+
+// Exercise the membership watch before the column consumes the same keys.
+fn index_host(keys : signals::Signal[Array[Int]], head : (Int) -> Bool, tail : (Int) -> Bool) -> SectionWindowHost {
+  let list = Tree::new(fn(_) { }).root()
+  let place = PlaceAt::new()
+  place.sections = Some(SectionConfig::{
+    head: head, tail: tail, top_edge: fn() { 0.0 }, bottom_edge: fn() { 0.0 },
+    rows: fn() { (2, 1) }, air: fn(_) { 0.0 }, chrome: Option::None,
+  })
+  let col : Column[Int] = Column::new()
+  let host = SectionWindowHost::{
+    list: list, scroll: Scroll::list(), place_at: place, from_end: false,
+    keys: fn() { keys.get() }, laid_get: fn() { col }, laid_untracked: fn() { col },
+    laid_at: LaidIndex::new(), places_of: signals::ref_new(fn(c) { Places::counted(c) }),
+    sec_under_of: signals::ref_new(fn() { 0.0 }), laid_rev: signals::ref_new(0),
+    keys_rev: signals::ref_new(0), sec_config_rev: signals::ref_new(0),
+    sections_ver: signals::signal(0), members_ver: signals::signal(0), config_ver: signals::signal(0),
+    pinned_sections: signals::signal([]), held_node: signals::ref_new(list.at),
+    sec_index_cache: signals::ref_new(Option::None), sec_head_set: collections::ordered_map_new(),
+    sec_cache: signals::ref_new(Option::None), hooks_attached: signals::ref_new(false),
+    chrome_v: signals::ref_new(Option::None), walk_kept: signals::ref_new(Option::None), walk_edges: signals::ref_new(Option::None),
+  }
+  host.ensure_hooks(list, signals::signal([]), collections::ordered_map_new(), collections::ordered_map_new(), fn() { })
+  host
+}
+
+fn index_lay(h : SectionWindowHost, ks : Array[Int]) -> Places[Int] {
+  let col = (h.laid_untracked)()
+  let p = col.refill(ks, 1.0)
+  for i in p..<ks.length() {
+    col.put(i, 40.0, true)
+  }
+  col.summed()
+  h.keys_rev.v += 1
+  h.laid_rev.v += 1
+  Places::counted(col)
+}
+
+test "section index: append, shift, remove, replace and clear" {
+  let keys = signals::signal([1, 10, 11])
+  let heads = signals::ref_new(0)
+  let tails = signals::ref_new(0)
+  let h = index_host(keys, fn(k) { heads.v += 1
+    k % 10 == 0 }, fn(k) { tails.v += 1
+    k == 13 })
+  let check = fn(ks : Array[Int], want : Array[Int], end : Int, hc : Int, tc : Int) {
+    heads.v = 0
+    tails.v = 0
+    keys.set(ks)
+    let all = index_lay(h, ks)
+    h.solve_now(all, 0.0, 480.0)
+    let (got, t) = h.indices_now(all)
+    if got != want || t != end || heads.v != hc || tails.v != tc {
+      panic("heads=\{heads.v}/\{hc} tails=\{tails.v}/\{tc} end=\{t}/\{end}")
+    }
+    got
+  }
+  let before = h.indices_now(index_lay(h, keys.untracked())).0
+  let rev = h.srev_now()
+  let after = check([1, 10, 11, 12], [1], -1, 1, 1)
+  if !physical_equal(before, after) || h.srev_now() != rev { panic("ordinary append") }
+  check([1, 10, 11, 12, 13], [1], 4, 1, 1)
+  check([1, 10, 11, 12, 13, 14], [1], 4, 1, 0)
+  check([1, 20, 9, 10, 11, 12, 13, 14], [1, 3], 6, 2, 0)
+  check([1, 10, 11, 12, 13, 14], [1], 4, 0, 0)
+  check([1, 10, 11, 12, 13, 14, 30, 31], [1, 6], -1, 2, 1)
+  if before != [1] { panic("published heads mutated") }
+  check([1, 10, 11, 12, 13, 14, 31], [1], 4, 0, 3)
+  check([1, 40, 11, 12, 13, 14, 31], [1], 4, 7, 3)
+  if !collections::ordered_map_contains_mapkey(h.sec_head_set, 40) || collections::ordered_map_contains_mapkey(h.sec_head_set, 10) { panic("replaced header") }
+  h.clear_cache()
+  h.sec_head_set.clear()
+  check([1, 40, 11, 12, 13, 14, 31, 32], [1], 4, 1, 0)
+  if !collections::ordered_map_contains_mapkey(h.sec_head_set, 40) { panic("wake") }
+  check([], [], -1, 0, 0)
+  h.list.tree.dispose()
+}
+
+test "section index: newly reached reactive head and tail stay subscribed" {
+  let keys = signals::signal([1, 2])
+  let head = signals::signal(false)
+  let tail = signals::signal(false)
+  let h = index_host(keys, fn(k) { k == 1 || (k == 3 && head.get()) }, fn(k) { k == 4 && tail.get() })
+  keys.set([1, 2, 4])
+  let a = index_lay(h, keys.untracked())
+  tail.set(true)
+  if h.indices_now(a) != ([0], 2) { panic("tail subscription") }
+  keys.set([1, 2])
+  keys.set([1, 2, 3, 4])
+  let b = index_lay(h, keys.untracked())
+  head.set(true)
+  if h.indices_now(b) != ([0, 2], 3) { panic("head subscription") }
+  tail.set(false)
+  if h.indices_now(b) != ([0, 2], -1) { panic("tail after head") }
+  h.list.tree.dispose()
+}
+
+test "section index: equal snapshots, prefix edits without a surviving suffix heading and configuration reset" {
+  let keys = signals::signal([10, 2, 3])
+  let reads = signals::ref_new(0)
+  let h = index_host(keys, fn(k) {
+    reads.v += 1
+    k == 10
+  }, fn(k) { k == 3 || k == 4 })
+  guard h.place_at.sections is Some(sec) else { panic("missing sections") }
+  let initial = SectionIndex::{ version: 0, keys: keys.untracked(), heads: [0], head_keys: [10], tail: 2, pure: true }
+  reads.v = 0
+  let same = section_read_index(sec, [10, 2, 3], 0, initial)
+  if reads.v != 0 || !physical_equal(same.heads, initial.heads) || !physical_equal(same.head_keys, initial.head_keys) { panic("equal sequence") }
+  keys.set([10, 4, 2, 3])
+  if h.indices_now(index_lay(h, keys.untracked())) != ([0], 1) || reads.v != 1 { panic("inserted tail") }
+  keys.set([10, 2, 3])
+  if h.indices_now(index_lay(h, keys.untracked())) != ([0], 2) || reads.v != 1 { panic("removed tail") }
+  h.sections_ver.set(1)
+  if reads.v != 4 { panic("configuration did not rescan") }
+  keys.set([3, 2, 10])
+  if h.indices_now(index_lay(h, keys.untracked())) != ([2], -1) || reads.v != 7 { panic("reorder") }
+  h.list.tree.dispose()
+}
