@@ -11,7 +11,8 @@ Path A — identical-tree same-repo PR reuse (all workflows/jobs):
   3. In that PR run, the target job's status is `completed` and its
      conclusion is strictly `success` (`skipped` never qualifies), and a job
      that a pull request may run in part (macos-native skips apple-native and
-     web-shaders-metal, linux-native skips linux-host or gles_render_test, when no
+     web-shaders-metal, linux-native skips linux-host or gles_render_test,
+     linux-static-js-java skips wire, web-js, or android-static/java when no
      input of theirs changed) carries its
      full-coverage step with conclusion `success`.
   4. `compare/{before}...{head}` is a forward (`status == "ahead"`) diff
@@ -26,9 +27,9 @@ Path A — identical-tree same-repo PR reuse (all workflows/jobs):
      inspecting at most the 4 most recent main runs within that window.
 
 Path B — unchanged-input main baseline reuse (PURE_NATIVE_JOBS in ci.yml only):
-  When macos-native or linux-native still needs to run after Path A (for example
-  because a rebase merge changed the tree SHA or the PR skipped/partially ran
-  the native job), inspect up to 12 recent push:main runs within 2 hours to find
+  When macos-native, linux-native, or linux-static-js-java still needs to run after Path A
+  (for example because a rebase merge changed the tree SHA or the PR skipped/partially ran
+  the job), inspect up to 12 recent push:main runs within 2 hours to find
   the newest non-skipped run of that job. If that first non-skipped run
   completed with `conclusion == "success"`, passed its full-coverage step,
   finished within 2 hours, has a valid 40-char `head_sha`, and
@@ -61,7 +62,7 @@ PR_RUN_MAX_AGE_S = 86400  # 24 hours
 MAIN_CACHE_MAX_AGE_S = 7200  # 2 hours
 MAX_MAIN_RUNS_TO_INSPECT = 4
 MAX_NATIVE_MAIN_RUNS_TO_INSPECT = 12
-PURE_NATIVE_JOBS = frozenset({"macos-native", "linux-native"})
+PURE_NATIVE_JOBS = frozenset({"macos-native", "linux-native", "linux-static-js-java"})
 
 # Windows-prefixed headers under packages/host/native/ that are also compiled by
 # cross-platform native host tests on macOS and Linux (e.g. hotkey_and_single_instance_test.c,
@@ -114,6 +115,7 @@ CORE_CAS_JOBS = frozenset({
 
 ALL_NATIVE_JOBS = frozenset({
     "linux-native",
+    "linux-static-js-java",
     "macos-native",
     "macos-arm64",
     "linux-x86_64",
@@ -186,7 +188,27 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/pion.toml",
     ),
     "linux-static-js-java": (
+        "packages/host/wire/**",
+        "web/**",
+        "packages/host_web/**",
+        "packages/lg_web/**",
+        "packages/shader_source/**",
+        "packages/hostapi/src/invar_ext.pion",
+        "scripts/*.mjs",
+        "android/**",
+        "packages/host/compat/**",
+        "packages/host/tests/egl_age_test.c",
+        "packages/host/tests/android_*",
+        "packages/host/src/*.pion",
+        "packages/hostapi/native/**",
+        "packages/film/**",
+        "scripts/check-android-host.sh",
         "scripts/fetch-android-compile-jars.py",
+        "scripts/test-fetch-android-compile-jars.sh",
+        "scripts/test-ci-install-linux-deps.sh",
+        "scripts/ci-install-linux-deps.sh",
+        "scripts/ci-linux-relevant.py",
+        "scripts/ci-linux-pkgs.py",
     ),
     "win-shaders": (
         "packages/host/tools/bake_win_shaders.c",
@@ -218,6 +240,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
 FULL_COVERAGE_STEPS: dict[str, str] = {
     "macos-native": "Full macOS native coverage (apple-native and web-shaders-metal ran)",
     "linux-native": "Full Linux coverage (linux-host and gles_render_test ran)",
+    "linux-static-js-java": "Full Linux static coverage (wire, web-js, and android-static/java ran)",
 }
 
 NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java", "macos-smoke"})
@@ -328,16 +351,16 @@ def native_path_jobs(norm: str) -> frozenset[str]:
     ):
         return frozenset({"win-shaders", "win-host-tests", "win-embed-smoke"})
     if rel.startswith("gles_"):
-        return frozenset({"linux-native", "linux-x86_64", "linux-web-android"})
+        return frozenset({"linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"})
     if rel.startswith("egl_"):
-        return frozenset({"linux-native", "linux-x86_64", "linux-web-android", "macos-arm64", "macos-native"})
+        return frozenset({"linux-native", "linux-x86_64", "linux-web-android", "macos-arm64", "macos-native", "linux-static-js-java"})
     if (
         rel == "linux.h"
         or rel.startswith(("linux_", "gtk_", "wayland_", "x11_"))
     ):
         return frozenset({"linux-native", "linux-x86_64"})
     if rel.startswith(("android_", "android/", "jni_", "web_", "wasm_")):
-        return frozenset({"linux-web-android"})
+        return frozenset({"linux-web-android", "linux-static-js-java"})
     # Cross-platform shared headers/shaders/sources fail open to all native jobs.
     return ALL_NATIVE_JOBS
 
@@ -1364,22 +1387,23 @@ def self_test() -> int:
         ("ci.yml", "scripts/ci-macos-relevant.py", ["macos-arm64", "macos-smoke", "macos-native"], True),
         ("ci.yml", "scripts/check-ios-host.sh", ["macos-native"], True),
         ("ci.yml", "scripts/check-ios-host.sh", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
-        ("ci.yml", "scripts/check-web-shaders.mjs", ["macos-native"], True),
-        ("ci.yml", "packages/film/native/film_bridge.c", ["macos-native"], True),
-        ("ci.yml", "packages/view/src/view.pion", ["macos-native"], False),
-        ("ci.yml", "packages/signals/src/signal.pion", ["macos-native"], False),
+        ("ci.yml", "scripts/check-web-shaders.mjs", ["macos-native", "linux-static-js-java"], True),
+        ("ci.yml", "packages/film/native/film_bridge.c", ["macos-native", "linux-static-js-java"], True),
+        ("ci.yml", "packages/view/src/view.pion", ["macos-native", "linux-static-js-java"], False),
+        ("ci.yml", "packages/signals/src/signal.pion", ["macos-native", "linux-static-js-java"], False),
         ("ci.yml", "scripts/check-linux-host.sh", ["linux-native"], True),
-        ("ci.yml", "scripts/ci-linux-relevant.py", ["linux-native"], True),
+        ("ci.yml", "scripts/ci-linux-relevant.py", ["linux-native", "linux-static-js-java"], True),
+        ("ci.yml", "scripts/ci-linux-pkgs.py", ["linux-x86_64", "linux-static-js-java"], True),
         ("ci.yml", "scripts/ci-linux-mesa-env.sh", ["linux-native", "linux-x86_64"], True),
         ("ci.yml", "scripts/check-linux-host.sh", ["linux-x86_64"], False),
-        ("ci.yml", "packages/flex/src/layout.pion", ["linux-native"], False),
+        ("ci.yml", "packages/flex/src/layout.pion", ["linux-native", "linux-static-js-java"], False),
         ("ci.yml", "packages/host/native/win_backdrop.h", ["macos-native", "linux-native"], True),
         ("ci.yml", "packages/host/native/win_backdrop.h", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
         ("ci.yml", "scripts/ci-ccache-stats.sh", ["linux-native"], True),
         ("ci.yml", "scripts/ci-ccache-stats.sh", ["macos-native", "macos-arm64"], False),
         ("ci.yml", "scripts/check-linux-host.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
-        ("ci.yml", "scripts/ci-install-linux-deps.sh", ["linux-native", "linux-x86_64"], True),
-        ("ci.yml", "scripts/ci-install-linux-deps.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "scripts/ci-install-linux-deps.sh", ["linux-native", "linux-x86_64", "linux-static-js-java"], True),
+        ("ci.yml", "scripts/ci-install-linux-deps.sh", ["macos-arm64", "linux-web-android"], False),
         ("ci.yml", "scripts/ci-bootstrap-pion-linux.sh", ["linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "scripts/ci-bootstrap-pion-linux.sh", ["macos-arm64", "linux-static-js-java"], False),
         ("ci.yml", "scripts/fetch-android-compile-jars.py", ["linux-static-js-java"], True),
@@ -1399,8 +1423,7 @@ def self_test() -> int:
         ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-shaders", "win-embed-smoke"], False),
         ("win-shaders.yml", "scripts/ci-win-relevant.py", all_win_jobs, True),
         ("win-shaders.yml", "SCRIPTS/CI-WIN-RELEVANT.PY", all_win_jobs, True),
-        ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["linux-static-js-java"], False),
+        ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
         ("win-shaders.yml", "packages/host/compat/pion_mb_compat.c", all_win_jobs, True),
         ("ci.yml", "packages/host/pion.toml", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/host/pion.toml", ["linux-static-js-java"], False),
@@ -1440,12 +1463,15 @@ def self_test() -> int:
         ("ci.yml", "packages/host/tests/linux_idle_test.c", ["linux-native"], True),
         ("ci.yml", "packages/host/tests/linux_idle_test.c", ["macos-native", "macos-arm64", "linux-x86_64"], False),
         ("ci.yml", "packages/host/tests/android_host_test.c", ["macos-native"], False),
+        ("ci.yml", "packages/host/tests/android_host_test.c", ["linux-static-js-java"], True),
+        ("ci.yml", "packages/host/tests/egl_age_test.c", ["linux-static-js-java"], True),
         ("ci.yml", "packages/host/tests/README.md", all_ci_jobs, False),
         ("ci.yml", "packages/host/tests/win_render_test.cpp", all_ci_jobs, False),
         ("win-shaders.yml", "packages/host/tests/win_render_test.cpp", all_win_jobs, False),
         ("ci.yml", "packages/host/tests/gles_render_test.c", ["linux-native"], True),
-        ("ci.yml", "packages/host/tests/gles_render_test.c", ["macos-native", "linux-x86_64", "linux-web-android"], False),
-        ("ci.yml", "packages/film/tests/win_film_bridge_test.c", all_ci_jobs, False),
+        ("ci.yml", "packages/host/tests/gles_render_test.c", ["macos-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "packages/film/tests/win_film_bridge_test.c", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
+        ("ci.yml", "packages/film/tests/win_film_bridge_test.c", ["linux-static-js-java"], True),
         ("win-shaders.yml", "packages/film/tests/win_film_bridge_test.c", all_win_jobs, False),
         # packages/host/native/ platform isolation.
         ("ci.yml", "packages/host/native/apple_render.m", ["macos-arm64", "macos-native"], True),
@@ -1463,24 +1489,22 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/host/native/win_shaders_baked.h", ["win-host-tests"], False),
         ("ci.yml", "packages/host/native/win_app.c", all_ci_jobs, False),
         ("ci.yml", "packages/host/native/win_render.h", all_ci_jobs, False),
-        ("ci.yml", "packages/host/native/gles_render.h", ["linux-native", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/host/native/gles_render.h", ["macos-arm64", "linux-static-js-java"], False),
+        ("ci.yml", "packages/host/native/gles_render.h", ["linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
+        ("ci.yml", "packages/host/native/gles_render.h", ["macos-arm64"], False),
         ("win-shaders.yml", "packages/host/native/gles_render.h", all_win_jobs, False),
-        ("ci.yml", "packages/host/native/egl_age.h", ["linux-native", "linux-x86_64", "linux-web-android", "macos-arm64", "macos-native"], True),
-        ("ci.yml", "packages/host/native/egl_age.h", ["linux-static-js-java"], False),
+        ("ci.yml", "packages/host/native/egl_age.h", ["linux-native", "linux-x86_64", "linux-web-android", "macos-arm64", "macos-native", "linux-static-js-java"], True),
         ("win-shaders.yml", "packages/host/native/egl_age.h", all_win_jobs, False),
         ("ci.yml", "packages/host/native/linux_app.c", ["linux-native", "linux-x86_64"], True),
         ("ci.yml", "packages/host/native/linux_app.c", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
         ("win-shaders.yml", "packages/host/native/linux_app.c", all_win_jobs, False),
-        ("ci.yml", "packages/host/native/android_host.c", ["linux-web-android"], True),
-        ("ci.yml", "packages/host/native/android_host.c", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
+        ("ci.yml", "packages/host/native/android_host.c", ["linux-web-android", "linux-static-js-java"], True),
+        ("ci.yml", "packages/host/native/android_host.c", ["macos-arm64", "linux-x86_64"], False),
         ("win-shaders.yml", "packages/host/native/android_host.c", all_win_jobs, False),
-        ("ci.yml", "packages/host/native/web_bridge.c", ["linux-web-android"], True),
-        ("ci.yml", "packages/host/native/web_bridge.c", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
+        ("ci.yml", "packages/host/native/web_bridge.c", ["linux-web-android", "linux-static-js-java"], True),
+        ("ci.yml", "packages/host/native/web_bridge.c", ["macos-arm64", "linux-x86_64"], False),
         ("win-shaders.yml", "packages/host/native/web_bridge.c", all_win_jobs, False),
         # Cross-platform shared native headers/shaders fail open to all native jobs.
-        ("ci.yml", "packages/host/native/bands.h", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/host/native/bands.h", ["linux-static-js-java"], False),
+        ("ci.yml", "packages/host/native/bands.h", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
         ("win-shaders.yml", "packages/host/native/bands.h", all_win_jobs, True),
         ("ci.yml", "packages/host/native/corner.sl", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("win-shaders.yml", "packages/host/native/corner.sl", all_win_jobs, True),
@@ -1495,7 +1519,8 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/damage/src/damage.pion", all_win_jobs, False),
         ("ci.yml", "packages/text/src/font.pion", all_ci_jobs, False),
         ("win-shaders.yml", "packages/text/src/font.pion", all_win_jobs, False),
-        ("ci.yml", "packages/film/src/film.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/film/src/film.pion", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
+        ("ci.yml", "packages/film/src/film.pion", ["linux-static-js-java"], True),
         ("win-shaders.yml", "packages/film/native/film_bridge.c", all_win_jobs, False),
         ("ci.yml", "packages/updater_sys/native/updater_sys_win.c", all_ci_jobs, False),
         ("win-shaders.yml", "packages/updater_sys/native/updater_sys_win.c", all_win_jobs, False),
@@ -1512,16 +1537,19 @@ def self_test() -> int:
         ("ci.yml", "packages/host/native/egl_age.h", ["macos-smoke"], False),
         ("ci.yml", "packages/host/native/bands.h", ["macos-smoke"], False),
         ("win-shaders.yml", "examples/embed_host/host_win.c", all_win_jobs, False),
-        ("ci.yml", "packages/lg_web/src/main.pion", all_ci_jobs, False),
-        ("ci.yml", "packages/host_web/src/host.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/lg_web/src/main.pion", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
+        ("ci.yml", "packages/lg_web/src/main.pion", ["linux-static-js-java"], True),
+        ("ci.yml", "packages/host_web/src/host.pion", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
+        ("ci.yml", "packages/host_web/src/host.pion", ["linux-static-js-java"], True),
         ("ci.yml", "packages/lg_pages/src/recipes.pion", all_ci_jobs, False),
         ("ci.yml", "website/src/main.pion", all_ci_jobs, False),
-        ("ci.yml", "web/host.js", ["macos-native"], True),
-        ("ci.yml", "web/host.js", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
-        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-native"], True),
-        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "web/host.js", ["macos-native", "linux-static-js-java"], True),
+        ("ci.yml", "web/host.js", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
+        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-native", "linux-static-js-java"], True),
+        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "packages/zip/src/zip.pion", all_ci_jobs, False),
-        ("ci.yml", "packages/shader_source/src/shader_source.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/shader_source/src/shader_source.pion", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
+        ("ci.yml", "packages/shader_source/src/shader_source.pion", ["linux-static-js-java"], True),
         ("ci.yml", "packages/bench/src/bench.pion", all_ci_jobs, False),
         ("win-shaders.yml", "packages/bench/src/bench.pion", all_win_jobs, False),
         ("ci.yml", "packages/docs/src/docs.pion", all_ci_jobs, False),
@@ -2147,13 +2175,140 @@ def self_test() -> int:
             {"macos-native": True},
         )
 
-    # 10f. Structural closure guard (when full repo checkout is present; skipped in sparse checkout):
-    # every source & local #include/#import compiled by check-ios-host.sh / check-linux-host.sh must
-    # invalidate macos-native / linux-native respectively.
+    # 10f. linux-static-js-java Path B unchanged-input main baseline reuse:
+    # pure .pion diff skips; touching any wire/web-js/android-java/self-test input reruns;
+    # stale (>2h) or partial baseline reruns; skipped runs in between are traversed.
+    expect(
+        "static-unchanged-pion-skips",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree="b" * 40,
+            jobs=["linux-static-js-java"],
+            fetcher=make_mock(
+                main_runs={"workflow_runs": [native_main_run(801, base_sha)]},
+                main_jobs_by_id={801: {"jobs": [native_main_job("linux-static-js-java")]}},
+                compare_by_base={
+                    base_sha: {"status": "ahead", "files": [{"filename": "packages/ui/src/app.pion"}]}
+                },
+            ),
+            now_epoch=now,
+        ),
+        {"linux-static-js-java": False},
+    )
+    for label, touched in (
+        ("static-diff-web-host", "web/host.js"),
+        ("static-diff-android-java", "android/app/src/main/java/dev/invar/FramePacer.java"),
+        ("static-diff-wire", "packages/host/wire/iv_wire.c"),
+        ("static-diff-invar-ext", "packages/hostapi/src/invar_ext.pion"),
+        ("static-diff-test-mjs", "scripts/test-foo.mjs"),
+        ("static-diff-wasm-delta", "scripts/wasm-delta.mjs"),
+        ("static-diff-host-native-pion", "packages/host/src/host_native.pion"),
+        ("static-diff-ci-linux-pkgs", "scripts/ci-linux-pkgs.py"),
+    ):
+        expect(
+            label,
+            evaluate_reuse(
+                repo=repo,
+                workflow="ci.yml",
+                before=before,
+                head=head,
+                head_tree="b" * 40,
+                jobs=["linux-static-js-java"],
+                fetcher=make_mock(
+                    main_runs={"workflow_runs": [native_main_run(802, base_sha)]},
+                    main_jobs_by_id={802: {"jobs": [native_main_job("linux-static-js-java")]}},
+                    compare_by_base={base_sha: {"status": "ahead", "files": [{"filename": touched}]}},
+                ),
+                now_epoch=now,
+            ),
+            {"linux-static-js-java": True},
+        )
+    expect(
+        "static-stale-baseline-reruns",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree="b" * 40,
+            jobs=["linux-static-js-java"],
+            fetcher=make_mock(
+                main_runs={"workflow_runs": [native_main_run(803, base_sha, ts=iso_stale)]},
+                main_jobs_by_id={
+                    803: {"jobs": [native_main_job("linux-static-js-java", completed_at=iso_stale)]}
+                },
+                compare_by_base={
+                    base_sha: {"status": "ahead", "files": [{"filename": "packages/ui/src/app.pion"}]}
+                },
+            ),
+            now_epoch=now,
+        ),
+        {"linux-static-js-java": True},
+    )
+    expect(
+        "static-missing-full-coverage-reruns",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree="b" * 40,
+            jobs=["linux-static-js-java"],
+            fetcher=make_mock(
+                main_runs={"workflow_runs": [native_main_run(804, base_sha)]},
+                main_jobs_by_id={
+                    804: {"jobs": [native_main_job("linux-static-js-java", with_full_step=False)]}
+                },
+                compare_by_base={
+                    base_sha: {"status": "ahead", "files": [{"filename": "packages/ui/src/app.pion"}]}
+                },
+            ),
+            now_epoch=now,
+        ),
+        {"linux-static-js-java": True},
+    )
+    expect(
+        "static-traverse-skipped-finds-fresh-baseline",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree="b" * 40,
+            jobs=["linux-static-js-java"],
+            fetcher=make_mock(
+                main_runs={
+                    "workflow_runs": [
+                        native_main_run(805, base_sha_older),
+                        native_main_run(806, base_sha_older),
+                        native_main_run(807, base_sha),
+                    ]
+                },
+                main_jobs_by_id={
+                    805: {"jobs": [native_main_job("linux-static-js-java", conclusion="skipped")]},
+                    806: {"jobs": [native_main_job("linux-static-js-java", conclusion="skipped")]},
+                    807: {"jobs": [native_main_job("linux-static-js-java", conclusion="success")]},
+                },
+                compare_by_base={
+                    base_sha: {"status": "ahead", "files": [{"filename": "packages/ui/src/app.pion"}]}
+                },
+            ),
+            now_epoch=now,
+        ),
+        {"linux-static-js-java": False},
+    )
+
+    # 10g. Structural closure guard (when full repo checkout is present; skipped in sparse checkout):
+    # every source & local #include/#import compiled by check-ios-host.sh / check-linux-host.sh /
+    # check-android-host.sh / packages/host/wire must invalidate its respective job.
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for script_rel, job_name in (
         ("scripts/check-ios-host.sh", "macos-native"),
         ("scripts/check-linux-host.sh", "linux-native"),
+        ("scripts/check-android-host.sh", "linux-static-js-java"),
     ):
         script_path = os.path.join(repo_root, script_rel)
         if not os.path.isfile(script_path):
@@ -2187,12 +2342,31 @@ def self_test() -> int:
         for p in sorted(seen):
             if not path_invalidates_job(job_name, "ci.yml", p):
                 errors.append(f"{job_name} closure: {p} (from {script_rel}) does not invalidate {job_name}")
+    wire_test_path = os.path.join(repo_root, "packages", "host", "wire", "iv_wire_test.c")
+    if os.path.isfile(wire_test_path):
+        inc_re = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
+        seen_wire: set[str] = set()
+        todo_wire = ["packages/host/wire/iv_wire.c", "packages/host/wire/iv_wire_test.c"]
+        while todo_wire:
+            rel = todo_wire.pop()
+            if rel in seen_wire:
+                continue
+            seen_wire.add(rel)
+            with open(os.path.join(repo_root, rel), encoding="utf-8", errors="replace") as sf:
+                src_text = sf.read()
+            for inc_name in inc_re.findall(src_text):
+                cand = os.path.normpath(os.path.join(os.path.dirname(rel), inc_name)).replace(os.sep, "/")
+                if os.path.isfile(os.path.join(repo_root, cand)):
+                    todo_wire.append(cand)
+        for p in sorted(seen_wire):
+            if not path_invalidates_job("linux-static-js-java", "ci.yml", p):
+                errors.append(f"linux-static-js-java wire closure: {p} does not invalidate linux-static-js-java")
 
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 42} scenarios)")
+    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 54} scenarios)")
     return 0
 
 
