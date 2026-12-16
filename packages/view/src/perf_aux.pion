@@ -6,6 +6,19 @@ import "collections"
 // held by the tree itself (Tree's `perf`): read with no lookup, let go with it.
 
 ///|
+struct HandEndSlot {
+  mut says : Int
+  live : signals::Ref[Bool]
+  owners : collections::OrderedMap[Int, (NodeId, Int)]
+}
+
+///|
+struct NodeHandEnds {
+  tree : Tree
+  entries : collections::OrderedMap[Int, (Double, Int)]
+}
+
+///|
 /// Reusable scratch buffers for `Tree::target_in_core`, avoiding per-call Array / Ref / 4-tuple allocations.
 /// Guarded by `PerfAux::target_scratch_busy` so nested re-entrant hit tests fall back cleanly to fresh buffers.
 struct TargetScratch {
@@ -101,10 +114,13 @@ struct PerfAux {
   come_set_out_val : Array[Double]
   come_set_out_left : Array[Bool]
   // O(1) hand_ends max tracking for Tree::hand_at_end / Tree::ways_end (Perf-86)
-  hand_ends_arr : Array[Double]
   mut hand_ends_max : Double
-  // each end waited for (Tree::hand_at_end_off): its moment, how many say it still, and its moment's live
-  hand_ends_said : Array[(Double, signals::Ref[Int], signals::Ref[Bool])]
+  mut hand_ends_max_dirty : Bool
+  // each end waited for (Tree::hand_at_end_off / View::own_hand_at_end), keyed by moment
+  hand_ends_said : collections::OrderedMap[Double, HandEndSlot]
+  mut hand_end_next_owner : Int
+  mut timeline_dead : Int
+  mut timeline_cleanup_moves : Int
   // drag handoff destination across modal layer opening (View::continue_drag_from)
   mut drag_destination : Option[NodeId]
   // floating margin items grouped by column owner (View::in_margin)
@@ -206,9 +222,12 @@ fn perf_aux_new() -> PerfAux {
     come_set_out_seen: [],
     come_set_out_val: [],
     come_set_out_left: [],
-    hand_ends_arr: [],
     hand_ends_max: -1.0,
-    hand_ends_said: [],
+    hand_ends_max_dirty: false,
+    hand_ends_said: collections::ordered_map_new(),
+    hand_end_next_owner: 1,
+    timeline_dead: 0,
+    timeline_cleanup_moves: 0,
     drag_destination: Option::None,
     margin_items: collections::ordered_map_new(),
     pressless_marks: 0,
@@ -287,9 +306,12 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.come_set_out_seen.clear()
   self.come_set_out_val.clear()
   self.come_set_out_left.clear()
-  self.hand_ends_arr.clear()
   self.hand_ends_max = -1.0
+  self.hand_ends_max_dirty = false
   self.hand_ends_said.clear()
+  self.hand_end_next_owner = 1
+  self.timeline_dead = 0
+  self.timeline_cleanup_moves = 0
   self.drag_destination = Option::None
   self.margin_items.clear()
   self.pressless_marks = 0
@@ -1009,8 +1031,7 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
 // Perf-86 O(1) hand_ends max tracking
 fn Tree::hand_ends_add(self : Tree, at : Double) -> Unit {
   let aux = self.perf_aux()
-  aux.hand_ends_arr.push(at)
-  if at > aux.hand_ends_max {
+  if !aux.hand_ends_max_dirty && at > aux.hand_ends_max {
     aux.hand_ends_max = at
   }
 }
@@ -1029,46 +1050,39 @@ fn Tree::hand_ends_scan_fallback(self : Tree) -> Double {
 }
 
 ///|
-fn Tree::hand_ends_remove(self : Tree, at : Double) -> Double {
+fn Tree::hand_ends_remove_lazy(self : Tree, at : Double) -> Unit {
   match self.perf_aux_opt() {
-    Some(aux) => {
-      let arr = aux.hand_ends_arr
-      let n = arr.length()
-      for i in 0..<n {
-        if arr[i] == at {
-          let last = n - 1
-          if i != last {
-            arr[i] = arr[last]
-          }
-          arr.pop()
-          break
-        }
-      }
-      if arr.is_empty() {
-        aux.hand_ends_max = -1.0
-      } else if at >= aux.hand_ends_max {
-        let mut m = -1.0
-        for i in 0..<arr.length() {
-          let v = arr[i]
-          if v > m {
-            m = v
-          }
-        }
-        aux.hand_ends_max = m
-      }
-      aux.hand_ends_max
+    Some(aux) =>
+    if self.hand_ends.is_empty() {
+      aux.hand_ends_max = -1.0
+      aux.hand_ends_max_dirty = false
+    } else if at >= aux.hand_ends_max {
+      aux.hand_ends_max_dirty = true
     }
-    Option::None => self.hand_ends_scan_fallback()
+    Option::None => ()
   }
 }
 
 ///|
 fn Tree::hand_ends_max(self : Tree) -> Double {
   if self.hand_ends.is_empty() {
+    match self.perf_aux_opt() {
+      Some(aux) => {
+        aux.hand_ends_max = -1.0
+        aux.hand_ends_max_dirty = false
+      }
+      Option::None => ()
+    }
     return -1.0
   }
   match self.perf_aux_opt() {
-    Some(aux) => aux.hand_ends_max
+    Some(aux) => {
+      if aux.hand_ends_max_dirty {
+        aux.hand_ends_max = self.hand_ends_scan_fallback()
+        aux.hand_ends_max_dirty = false
+      }
+      aux.hand_ends_max
+    }
     Option::None => self.hand_ends_scan_fallback()
   }
 }

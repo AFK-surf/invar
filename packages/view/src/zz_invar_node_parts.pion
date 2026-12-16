@@ -2208,6 +2208,7 @@ struct NodeMotion {
   mut going : Option[signals::Signal[Int]]
   mut come_said : Option[signals::Signal[Int]]
   mut come_off : () -> Unit
+  mut hand_ends : Option[NodeHandEnds]
   mut come_wake : Option[() -> Unit]
   mut clips_said : Bool
   mut clips_down : Bool
@@ -2339,6 +2340,7 @@ fn NodeMotion::new() -> NodeMotion {
     going: Option::None,
     come_said: Option::None,
     come_off: come_off_none,
+    hand_ends: Option::None,
     come_wake: Option::None,
     clips_said: false,
     clips_down: false,
@@ -3133,6 +3135,7 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.going is Option::None &&
   self.come_said is Option::None &&
   physical_equal(self.come_off, come_off_none) &&
+  self.hand_ends is Option::None &&
   self.come_wake is Option::None &&
   self.clips_said == false &&
   self.clips_down == false &&
@@ -5093,6 +5096,7 @@ fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
   self.going = d.going
   self.come_said = d.come_said
   self.come_off = d.come_off
+  self.hand_ends = d.hand_ends
   self.come_wake = d.come_wake
   self.clips_said = d.clips_said
   self.clips_down = d.clips_down

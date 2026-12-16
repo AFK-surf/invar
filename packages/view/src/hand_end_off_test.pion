@@ -31,3 +31,261 @@ test "view: disposing a coming-in node cancels its hand_at_end wake" {
   debug_assert(t.ways_end() < 0.0, "disposing coming-in node cancelled hand_at_end: \{t.ways_end()}")
   t.dispose()
 }
+
+test "view: moved_by unmount, resize, replacement, holds_leaving, shared deadline, and multi-window isolation" {
+  // 1) Unmount cancels moved_by deadline
+  let shown = signals::signal(true)
+  let end_sig = signals::signal(400.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { shown.get() }, fn(v : View) {
+      v.width(Live::Is(Some(100.0))).height(Live::Is(Some(40.0)))
+      .moved_by(
+        fn(_w, _h, _t) { (10.0, 0.0) },
+        fn(w, _h) { if w > 120.0 { 600.0 } else { end_sig.get() } },
+      )
+      |> ignore
+    }, at_once=true)
+  })
+  t.frame(200.0, 200.0, now=50.0) |> ignore
+  debug_assert(t.ways_end() == 400.0, "moved_by armed 400.0, got \{t.ways_end()}")
+
+  // 2) Re-layout / resize changes deadline from 400.0 -> 250.0 (old 400.0 cancelled!)
+  end_sig.set(250.0)
+  t.frame(200.0, 200.0, now=60.0) |> ignore
+  debug_assert(t.ways_end() == 250.0, "moved_by resize/re-arm updated 400.0 -> 250.0, got \{t.ways_end()}")
+
+  // 3) Immediate unmount cancels remaining 250.0 deadline
+  shown.set(false)
+  t.frame(200.0, 200.0, now=70.0) |> ignore
+  debug_assert(t.ways_end() < 0.0, "unmounting moved_by node cancelled deadline, got \{t.ways_end()}")
+  t.dispose()
+
+  // 4) Leaving node with holds_leaving=true: stays armed while leaving, cancelled once leaving finishes
+  let show_lv = signals::signal(true)
+  let t_lv = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { show_lv.get() }, fn(v : View) {
+      v.width(Live::Is(Some(100.0))).height(Live::Is(Some(40.0)))
+      .moved_by(fn(_w, _h, _t) { (0.0, 0.0) }, fn(_w, _h) { 500.0 }, holds_leaving=true)
+      |> ignore
+    }, leave=100.0)
+  })
+  t_lv.frame(200.0, 200.0, now=50.0) |> ignore
+  debug_assert(t_lv.ways_end() == 500.0, "holds_leaving armed 500.0: \{t_lv.ways_end()}")
+  show_lv.set(false)
+  t_lv.frame(200.0, 200.0, now=60.0) |> ignore
+  debug_assert(t_lv.ways_end() == 500.0, "still alive while leaving: \{t_lv.ways_end()}")
+  t_lv.frame(200.0, 200.0, now=510.0) |> ignore
+  debug_assert(t_lv.ways_end() < 0.0, "cleared after leaving ends: \{t_lv.ways_end()}")
+  t_lv.dispose()
+
+  // 5) Shared deadline across two nodes: unmounting A keeps B's deadline; unmounting B clears it
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(true)
+  let t2 = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { show_a.get() }, fn(v : View) {
+      v.width(Live::Is(Some(50.0))).height(Live::Is(Some(40.0)))
+      .moved_by(fn(_w, _h, _t) { (0.0, 0.0) }, fn(_w, _h) { 500.0 })
+      |> ignore
+    }, at_once=true)
+    root.show(fn() { show_b.get() }, fn(v : View) {
+      v.width(Live::Is(Some(50.0))).height(Live::Is(Some(40.0)))
+      .moved_by(fn(_w, _h, _t) { (0.0, 0.0) }, fn(_w, _h) { 500.0 })
+      |> ignore
+    }, at_once=true)
+  })
+  t2.frame(200.0, 200.0, now=50.0) |> ignore
+  debug_assert(t2.ways_end() == 500.0, "shared deadline armed: \{t2.ways_end()}")
+  show_a.set(false)
+  t2.frame(200.0, 200.0, now=60.0) |> ignore
+  debug_assert(t2.ways_end() == 500.0, "unmounting A must preserve B's shared deadline: \{t2.ways_end()}")
+  show_b.set(false)
+  t2.frame(200.0, 200.0, now=70.0) |> ignore
+  debug_assert(t2.ways_end() < 0.0, "unmounting B must clear shared deadline: \{t2.ways_end()}")
+  t2.dispose()
+
+  // 6) Multi-window isolation: unmounting on tree A never affects tree B
+  let show_w1 = signals::signal(true)
+  let w1 = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { show_w1.get() }, fn(v : View) {
+      v.width(Live::Is(Some(50.0))).height(Live::Is(Some(40.0)))
+      .moved_by(fn(_w, _h, _t) { (0.0, 0.0) }, fn(_w, _h) { 700.0 })
+      |> ignore
+    }, at_once=true)
+  })
+  let w2 = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { true }, fn(v : View) {
+      v.width(Live::Is(Some(50.0))).height(Live::Is(Some(40.0)))
+      .moved_by(fn(_w, _h, _t) { (0.0, 0.0) }, fn(_w, _h) { 700.0 })
+      |> ignore
+    }, at_once=true)
+  })
+  w1.frame(200.0, 200.0, now=50.0) |> ignore
+  w2.frame(200.0, 200.0, now=50.0) |> ignore
+  show_w1.set(false)
+  w1.frame(200.0, 200.0, now=60.0) |> ignore
+  debug_assert(w1.ways_end() < 0.0, "w1 deadline cancelled: \{w1.ways_end()}")
+  debug_assert(w2.ways_end() == 700.0, "w2 deadline unaffected: \{w2.ways_end()}")
+  w1.dispose()
+  w2.dispose()
+}
+
+test "view: own_hand_at_end same-at no-op, replacement, and multi-action per node" {
+  let t = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+  })
+  t.frame(200.0, 200.0, now=10.0) |> ignore
+  let v = t.root()
+  // Two independent actions on the same node (e.g. Way 1 and Way 2)
+  v.own_hand_at_end(1, 300.0)
+  v.own_hand_at_end(1, 300.0) // same-at O(1) no-op
+  v.own_hand_at_end(2, 500.0)
+  debug_assert(t.ways_end() == 500.0, "max of 300 and 500: \{t.ways_end()}")
+  // Replacing action 2 to shorter 200.0 cancels 500.0 while keeping action 1's 300.0
+  v.own_hand_at_end(2, 200.0)
+  debug_assert(t.ways_end() == 300.0, "action 2 shortened to 200, action 1 still 300: \{t.ways_end()}")
+  // Cancelling action 1 leaves action 2's 200.0
+  v.cancel_hand_at_end(1)
+  debug_assert(t.ways_end() == 200.0, "action 1 cancelled, action 2 still 200: \{t.ways_end()}")
+  // Cancelling action 2 clears all
+  v.cancel_hand_at_end(2)
+  debug_assert(t.ways_end() < 0.0, "all cancelled: \{t.ways_end()}")
+  t.dispose()
+}
+
+test "view: own_hand_at_end releases node entries on natural expiry (1000 rounds)" {
+  let t = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+  })
+  t.frame(200.0, 200.0, now=1.0) |> ignore
+  let v = t.root()
+  for i in 1..<1001 {
+    let at = i.to_double() * 10.0
+    v.own_hand_at_end(i, at)
+    t.advance(at + 1.0)
+  }
+  debug_assert(t.wake() is Option::None, "no pending wakes after expiry")
+  debug_assert(t.due_count() == 0, "due_count 0 after expiry: \{t.due_count()}")
+  match v.live() {
+    Some(n) =>
+    debug_assert(
+      n.interact.motion.hand_ends is Option::None,
+      "node hand_ends must be empty after 1000 natural expiries",
+    )
+    Option::None => debug_assert(false, "root must remain live")
+  }
+  // Shared deadline & replacement still intact after natural expiry cleanup
+  v.own_hand_at_end(2001, 20000.0)
+  let off_peer = t.hand_at_end_off(20000.0)
+  v.own_hand_at_end(2001, 20500.0)
+  debug_assert(t.ways_end() == 20500.0, "replaced to 20500.0: \{t.ways_end()}")
+  off_peer()
+  debug_assert(t.ways_end() == 20500.0, "peer cancel keeps 20500.0: \{t.ways_end()}")
+  t.advance(20501.0)
+  match v.live() {
+    Some(n) =>
+    debug_assert(
+      n.interact.motion.hand_ends is Option::None,
+      "replaced entry released on natural expiry",
+    )
+    Option::None => debug_assert(false, "root must remain live")
+  }
+  t.dispose()
+}
+
+test "view: own_hand_at_end multi-key re-read and bulk distinct-deadline unmount" {
+  // 1) K keys on one node re-read at same deadline: O(1) per key, no extra timeline entries
+  let t = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+  })
+  t.frame(200.0, 200.0, now=10.0) |> ignore
+  let v = t.root()
+  let k_count = 256
+  for k in 1..<(k_count + 1) {
+    v.own_hand_at_end(k, 500.0)
+  }
+  debug_assert(t.due_count() == 1, "shared deadline uses 1 timeline entry: \{t.due_count()}")
+  for k in 1..<(k_count + 1) {
+    v.own_hand_at_end(k, 500.0)
+  }
+  debug_assert(t.due_count() == 1, "re-reading K keys does not re-arm: \{t.due_count()}")
+  match v.live() {
+    Some(n) =>
+    match n.interact.motion.hand_ends {
+      Some(he) => debug_assert(he.entries.length() == k_count, "expected \{k_count} entries, got \{he.entries.length()}")
+      Option::None => debug_assert(false, "expected hand_ends map")
+    }
+    Option::None => debug_assert(false, "root must remain live")
+  }
+  t.advance(501.0)
+  match v.live() {
+    Some(n) => debug_assert(n.interact.motion.hand_ends is Option::None, "all K entries cleared on expiry")
+    Option::None => debug_assert(false, "root must remain live")
+  }
+  t.dispose()
+
+  // 2) Bulk unmount of N nodes each owning a distinct deadline: amortized O(N), compacted timeline
+  let shown = signals::signal(true)
+  let n_nodes = 512
+  let t2 = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { shown.get() }, fn(box : View) {
+      box.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+      for i in 1..<(n_nodes + 1) {
+        let at = 100.0 + i.to_double()
+        box.box(fn(child : View) {
+          child.width(Live::Is(Some(10.0))).height(Live::Is(Some(10.0))) |> ignore
+          child.own_hand_at_end(1, at)
+        }) |> ignore
+      }
+    }, at_once=true)
+  })
+  t2.frame(200.0, 200.0, now=10.0) |> ignore
+  debug_assert(t2.due_count() == n_nodes, "expected \{n_nodes} distinct deadlines, got \{t2.due_count()}")
+  debug_assert(t2.ways_end() == 100.0 + n_nodes.to_double(), "ways_end max: \{t2.ways_end()}")
+  shown.set(false)
+  t2.frame(200.0, 200.0, now=20.0) |> ignore
+  debug_assert(t2.wake() is Option::None, "no wakes after bulk unmount")
+  debug_assert(t2.ways_end() < 0.0, "ways_end cleared after bulk unmount: \{t2.ways_end()}")
+  debug_assert(t2.due_count() == 0, "due_count 0 after bulk unmount: \{t2.due_count()}")
+  debug_assert(t2.timeline.length() < 64, "timeline compacted during bulk unmount: \{t2.timeline.length()}")
+  match t2.perf_aux_opt() {
+    Some(aux) => debug_assert(aux.hand_ends_said.is_empty(), "hand_ends_said empty after bulk unmount")
+    Option::None => ()
+  }
+  t2.dispose()
+}
+
+test "view: advancing after just under half the deadlines are cancelled moves each survivor once" {
+  let children : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    for i in 0..<1024 {
+      root.box(fn(child : View) { children.push(child) }) |> ignore
+    }
+  })
+  t.frame(200.0, 200.0, now=10.0) |> ignore
+  for i in 0..<1024 {
+    children[i].own_hand_at_end(1, 100.0 + i.to_double())
+  }
+  let aux = t.perf_aux()
+  let before = aux.timeline_cleanup_moves
+  for i in 0..<511 {
+    children[i].cancel_hand_at_end(1)
+  }
+  t.advance(20.0)
+  let moved = aux.timeline_cleanup_moves - before
+  debug_assert(moved == 513, "cleanup moved \{moved} entries")
+  debug_assert(t.timeline.length() == 513 && t.due_count() == 513, "live deadlines")
+  debug_assert(t.wake() is Some(at) && at == 611.0, "earliest survivor")
+  let order : Array[Int] = []
+  for i in 0..<3 {
+    t.root().at_moment(611.0, fn() { order.push(i) }) |> ignore
+  }
+  t.advance(611.0)
+  debug_assert(order.length() == 3 && order[0] == 0 && order[1] == 1 && order[2] == 2, "same-time order")
+  t.dispose()
+}

@@ -12,6 +12,7 @@ import "view"
 
 ///|
 pub struct Way {
+  priv id : Int
   priv mut from : Double
   priv mut v0 : Double
   priv mut to : Double
@@ -25,7 +26,9 @@ pub struct Way {
 ///|
 /// At `v`, still.
 pub fn Way::new(v : Double) -> Way {
+  ways_id_next.v = ways_id_next.v + 1
   Way::{
+    id: ways_id_next.v,
     from: v,
     v0: 0.0,
     to: v,
@@ -251,10 +254,12 @@ pub fn Way::motion_on(self : Way, n : view::View) -> (Double, Double) {
   self.said()
   let t = n.drawn_while(fn(at) { self.goes_at(at) })
   if t == Double::from_bits(0x7ff0000000000000L) {
+    n.cancel_hand_at_end(self.id)
     (self.target(), 0.0)
   } else {
-    // (what it moves, if under a still pointer, worked out again as it ends, not as it goes)
-    n.hand_at_end(self.end())
+    // (what it moves, if under a still pointer, worked out again as it ends, not as it goes;
+    // owned by (node, self.id) so interrupting, reversing, settling, or unmounting cancels it)
+    n.own_hand_at_end(self.id, self.end())
     self.at(t)
   }
 }
