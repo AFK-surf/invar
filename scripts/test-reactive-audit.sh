@@ -25,6 +25,7 @@ cat > "$ALL_WS/pion.toml" <<'EOF'
 [workspace]
 members = ["packages/glass", "glass_pos_all", "glass_neg_all", "pos_all_errors", "neg_all_clean"]
 EOF
+[ ! -f "$ROOT_DIR/pion.lock" ] || cp "$ROOT_DIR/pion.lock" "$ALL_WS/pion.lock"
 
 init_multi_pkg() {
   local name="$1"
@@ -1213,6 +1214,7 @@ from pathlib import Path
 from unittest.mock import patch
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -1539,6 +1541,12 @@ def check_analysis_failures():
     return ["[PASS] analysis failures, legacy queries and usable graphs with diagnostics"]
 
 
+def copy_workspace_lock(pkg_dir):
+    lock = os.path.join(root_dir, "pion.lock")
+    if os.path.isfile(lock):
+        shutil.copy2(lock, pkg_dir)
+
+
 def check_worker_non_send_spawn_rejected():
     pkg_dir = os.path.join(tmp_dir, "worker_send_neg")
     os.makedirs(os.path.join(pkg_dir, "src"), exist_ok=True)
@@ -1548,6 +1556,7 @@ def check_worker_non_send_spawn_rejected():
             '[dependencies]\n'
             f'ui = {{ path = "{os.path.join(root_dir, "packages", "ui")}" }}\n'
         )
+    copy_workspace_lock(pkg_dir)
     with open(os.path.join(pkg_dir, "src", "main.pion"), "w", encoding="utf-8") as f:
         f.write(
             'import "ui"\n\n'
@@ -1581,6 +1590,7 @@ def check_e008_lookalike_signals_pkg():
     with open(os.path.join(app, "pion.toml"), "w") as f:
         f.write('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
                 f'signals = {{ path = "../fake_signals" }}\nview = {{ path = "{os.path.join(root_dir, "packages", "view")}" }}\n')
+    copy_workspace_lock(app)
     with open(os.path.join(app, "src", "m.pion"), "w") as f:
         f.write('import "signals"\nimport "view"\n\npub struct LookalikeModel {\n  s : signals::Signal[Int]\n}\n\n'
                 'pub fn lookalike(root : view::View, k : LookalikeModel) -> Unit {\n'
@@ -1591,6 +1601,7 @@ def check_e008_lookalike_signals_pkg():
     with open(os.path.join(pure, "pion.toml"), "w") as f:
         f.write('[package]\nname = "pure"\nversion = "0.1.0"\n\n[dependencies]\n'
                 f'signals = {{ path = "{os.path.join(root_dir, "packages", "signals")}" }}\n')
+    copy_workspace_lock(pure)
     with open(os.path.join(pure, "src", "m.pion"), "w") as f:
         f.write('import "signals"\n\npub struct PureModel {\n  s : signals::Signal[Int]\n}\n\n'
                 'pub fn pure_read(k : PureModel) -> signals::Computed[Int] {\n'
@@ -1625,6 +1636,7 @@ def check_e008_self_root_workspace_signals():
             f.write(f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n[workspace]\nmembers = []\n\n'
                     f'[workspace.dependencies]\nsignals = {ws_signals}\n\n[dependencies]\n'
                     f'signals = {{ workspace = true }}\nview = {{ path = "{view_dir}" }}\n')
+        copy_workspace_lock(app)
         with open(os.path.join(app, "src", "m.pion"), "w") as f:
             f.write('import "signals"\nimport "view"\n\npub struct RootWsModel {\n  s : signals::Signal[Int]\n}\n\n'
                     'pub fn root_ws(root : view::View, k : RootWsModel) -> Unit {\n'
