@@ -110,7 +110,7 @@ public class MainActivity extends Activity {
         Host.shotAt = shotArg instanceof Integer ? (Integer) shotArg : -1;
         // what another app shared into this one (ACTION_SEND or SEND_MULTIPLE: text, files), for the app to take
         Shares.take(getIntent());
-        FrameLayout root = new FrameLayout(this);
+        FrameLayout root = rootLayout = new FrameLayout(this);
         // over another app (OverActivity): nothing of the app's own ground, the app draws what is over it alone; else
         // the ground of the theme the person chose (or explicit setDark if already set), the system's where none
         boolean dark = Host.effectiveDark(this, night(getResources().getConfiguration()));
@@ -135,6 +135,7 @@ public class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout());
+            windowBars = bars;
             final int barsBottom = bars.bottom;
             if (over()) {
                 sayBars(bars);
@@ -167,7 +168,7 @@ public class MainActivity extends Activity {
             // hiding the IME inset does not blur the focused field.
             int imeInset = insets.getInsets(WindowInsets.Type.ime()).bottom;
             int overPx = ImeRequest.imeOverPx(false, imeInset, barsBottom);
-            float overDp = mbView.density > 0f ? overPx / mbView.density : 0f;
+            float overDp = overPx / mbView.density;
             boolean shown = insets.isVisible(WindowInsets.Type.ime());
             final int epoch = Host.imeSession.mainSession;
             final int vgen = mbView.viewGen;
@@ -528,6 +529,7 @@ public class MainActivity extends Activity {
 
     /** This activity's own view and native views' layer: the host's (Host.view, NativeViews.layer) while it is resumed. */
     private MBView mbView;
+    private FrameLayout rootLayout;
     private FrameLayout layer;
     /** The window's size classes and the device's fold as the system says them (Folds). */
     private Folds folds;
@@ -540,14 +542,19 @@ public class MainActivity extends Activity {
     /** What was last said of being over another app (src/hostapi/system.mbt `over`): null nothing yet. */
     private static Boolean saidOver;
 
-    /** The bars last said to the app (over another app: sayBars), in pixels; null none yet. */
+    /** This window's bar insets in pixels, from its last insets dispatch. */
+    private Insets windowBars;
+    /** The pixels and density last used to tell the app about the bars. */
     private static Insets saidBars;
+    private static float saidBarsDensity;
 
     /** The system bars over the view, said to the app as they change (src/hostapi/system.mbt `bars`): in points. */
     private void sayBars(Insets bars) {
-        if (bars.equals(saidBars)) return;
-        saidBars = bars;
+        if (Host.view != mbView) return;
         float d = mbView.density;
+        if (d == saidBarsDensity && bars.equals(saidBars)) return;
+        saidBars = bars;
+        saidBarsDensity = d;
         Native.post("system", String.format(java.util.Locale.ROOT,
                 "{\"bars\":{\"top\":%.2f,\"bottom\":%.2f,\"left\":%.2f,\"right\":%.2f}}",
                 bars.top / d, bars.bottom / d, bars.left / d, bars.right / d));
@@ -750,6 +757,7 @@ public class MainActivity extends Activity {
     /** This activity's host again before `onResume` runs (a system answer arrives ahead of `onResume`). */
     private void takeHost() {
         Host.attachView(this, mbView);
+        syncDensity();
         ownCorners();
     }
 
@@ -789,10 +797,23 @@ public class MainActivity extends Activity {
         return (c.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
     }
 
-    /** The system's theme changed (configChanges has uiMode: the activity is not made again): the app asks it next frame. */
+    /** Refresh the pixel-to-point conversion while Android keeps the activity and its surface. */
+    private void syncDensity() {
+        float next = getResources().getDisplayMetrics().density;
+        if (!mbView.updateDensity(next)) return;
+        Host.log("density " + next);
+        boolean active = Host.view == mbView;
+        if (active) saidBars = null;
+        if ((edge || over()) && windowBars != null) sayBars(windowBars);
+        tellCorners(corners.rescale(next, active, WindowCorners.TOLD));
+        rootLayout.requestApplyInsets();
+    }
+
+    /** Configuration changed without recreating the activity. */
     @Override
     public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
+        syncDensity();
         // a fold opened or closed: a phone's screen upright only, a tablet's as turned (Host.upright)
         Host.holdUpright(this);
         // the system's size of words changed (configChanges has fontScale): the next frame draws words at it
@@ -832,7 +853,10 @@ public class MainActivity extends Activity {
         Tilt.onResume();
         // the host's this activity's again (the app over another app, OverActivity, came and went meanwhile)
         Host.attachView(this, mbView);
+        syncDensity();
+        if ((edge || over()) && windowBars != null) sayBars(windowBars);
         ownCorners();
+        folds.laidOut();
         // Re-apply effective dark state in case OverActivity called setDark or system dark changed while paused.
         Host.applyDark(this, Host.effectiveDark(this, night(getResources().getConfiguration())));
         NativeViews.moveTo(layer);

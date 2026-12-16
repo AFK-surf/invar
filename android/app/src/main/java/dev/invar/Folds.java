@@ -61,8 +61,8 @@ final class Folds {
 
     private void sizeClasses() {
         Rect b = WindowMetricsCalculator.Companion.getOrCreate().computeCurrentWindowMetrics(activity).getBounds();
-        float d = activity.getResources().getDisplayMetrics().density;
-        if (b.isEmpty() || d <= 0) return;
+        float d = view.density;
+        if (b.isEmpty()) return;
         float w = b.width() / d, h = b.height() / d;
         String wide = w >= WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND ? "expanded"
                 : w >= WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND ? "medium" : "compact";

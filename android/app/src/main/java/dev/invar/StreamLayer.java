@@ -114,6 +114,7 @@ final class StreamLayer {
         boolean pointerShown;
         /** where its view is (device pixels: x y w h, clip x0 y0 x1 y1), whether shown, and its place in the stack */
         float[] at;
+        float placedDensity;
         boolean shown;
         int z;
 
@@ -192,9 +193,8 @@ final class StreamLayer {
     }
 
     /** Where view `vid` shows (points, as NativeViews.place), as the app paints it (its thread, in the frame). */
-    static void place(int vid, float x, float y, float w, float h, float cx0, float cy0, float cx1, float cy1, boolean shown) {
-        MBView v = Host.view;
-        float d = v != null ? v.density : 1;
+    static void place(int vid, float x, float y, float w, float h, float cx0, float cy0, float cx1, float cy1,
+                      boolean shown, float d) {
         Layer grab = null;
         SurfaceControl.Transaction t = new SurfaceControl.Transaction();
         synchronized (lock) {
@@ -203,11 +203,12 @@ final class StreamLayer {
             Layer l = layers.get(sid);
             if (l == null) return;
             float[] to = {x * d, y * d, w * d, h * d, cx0 * d, cy0 * d, cx1 * d, cy1 * d};
-            boolean same = l.shown == shown && l.at != null;
+            boolean same = l.shown == shown && l.at != null && l.placedDensity == d;
             for (int i = 0; i < to.length && same; i++) same = Math.abs(l.at[i] - to[i]) < 0.01f;
             if (same) return;
             if (l.shown && !shown && l.rendered) grab = l;
             l.at = to;
+            l.placedDensity = d;
             l.shown = shown;
             // the frame shown as this frame was built: its picture set with where it goes, in one transaction
             boolean framed = l.framed != null && set(l, l.framed, t);
@@ -217,6 +218,23 @@ final class StreamLayer {
         }
         commit(t, true);
         if (grab != null) grab(grab);
+    }
+
+    /** App thread, after placement callbacks: reproject stream views whose point geometry stayed the same. */
+    static void rescale(float d) {
+        SurfaceControl.Transaction t = null;
+        synchronized (lock) {
+            for (Layer l : layers.values()) {
+                if (l.at == null || l.placedDensity == d) continue;
+                float ratio = d / l.placedDensity;
+                for (int i = 0; i < l.at.length; i++) l.at[i] *= ratio;
+                l.placedDensity = d;
+                if (l.vid == 0 || !l.shown) continue;
+                if (t == null) t = new SurfaceControl.Transaction();
+                put(l, t);
+            }
+        }
+        if (t != null) commit(t, true);
     }
 
     /** View `vid` closed: its layer hidden (the stream's own goes with the stream: drop). */
@@ -485,8 +503,7 @@ final class StreamLayer {
 
     /** Stream `sid`'s pointer: picture `png` (empty: none), `w` × `h` points, its hot spot (`hx`, `hy`). */
     static void pointer(int sid, byte[] png, float w, float h, float hx, float hy) {
-        MBView v = Host.view;
-        float d = v != null ? v.density : 1;
+        float d = MBView.appDensity;
         Bitmap image = png.length > 0 ? BitmapFactory.decodeByteArray(png, 0, png.length) : null;
         SurfaceControl.Transaction t = new SurfaceControl.Transaction();
         Surface draw = null;
@@ -585,13 +602,17 @@ final class StreamLayer {
         if (l.pointer != null) {
             boolean on = shows && l.pointerShown;
             if (on) {
-                float d = parentView != null ? parentView.density : 1;
+                float d = l.placedDensity;
                 float px = (float) (a[0] + l.px * a[2]) - l.hx * d, py = (float) (a[1] + l.py * a[3]) - l.hy * d;
-                int cl = (int) Math.floor(Math.max(0, x0 - px)), ct = (int) Math.floor(Math.max(0, y0 - py));
-                int cr = (int) Math.ceil(Math.min(l.pbw, x1 - px)), cb = (int) Math.ceil(Math.min(l.pbh, y1 - py));
+                // The pointer buffer can still be at its original density. Crop in its own pixels.
+                float sx = (float) Math.max(1, Math.round(l.pw * d)) / l.pbw;
+                float sy = (float) Math.max(1, Math.round(l.ph * d)) / l.pbh;
+                int cl = (int) Math.floor(Math.max(0, (x0 - px) / sx)), ct = (int) Math.floor(Math.max(0, (y0 - py) / sy));
+                int cr = (int) Math.ceil(Math.min(l.pbw, (x1 - px) / sx)), cb = (int) Math.ceil(Math.min(l.pbh, (y1 - py) / sy));
                 on = cr > cl && cb > ct;
                 if (on) {
                     t.setPosition(l.pointer, px, py);
+                    t.setScale(l.pointer, sx, sy);
                     t.setCrop(l.pointer, new Rect(cl, ct, cr, cb));
                     t.setLayer(l.pointer, BASE + 2 * l.z + 1);
                 }

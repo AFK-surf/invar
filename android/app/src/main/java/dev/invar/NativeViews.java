@@ -255,6 +255,7 @@ public final class NativeViews {
          * being drawn; told and not put there yet (it moves with what holds it: its frame follows once it rests, settle).
          */
         float[] toldTo;
+        float toldDensity;
         boolean toldShown, movedNow;
         volatile boolean unsettled;
         /** Where it was last told to go, for the main thread (whether its frame is there: TouchFrame). */
@@ -1039,23 +1040,28 @@ public final class NativeViews {
     static void place(int id, float x, float y, float w, float h, float cx0, float cy0, float cx1, float cy1,
                       float r0, float r1, float r2, float r3, boolean shown) {
         NView v = views.get(id);
+        float d = MBView.appDensity;
         if (v == null) {
-            StreamLayer.place(id, x, y, w, h, cx0, cy0, cx1, cy1, shown);
+            StreamLayer.place(id, x, y, w, h, cx0, cy0, cx1, cy1, shown, d);
             return;
         }
-        float d = Host.view.density;
         float a0 = Math.abs(r0), a1 = Math.abs(r1), a2 = Math.abs(r2), a3 = Math.abs(r3);
         float most = Math.max(Math.max(a0, a1), Math.max(a2, a3));
         float[] to = {x * d, y * d, w * d, h * d, cx0 * d, cy0 * d, cx1 * d, cy1 * d, most * d, 0, 0,
                 a0 * d, a1 * d, a2 * d, a3 * d};
+        place(v, to, shown, d);
+    }
+
+    private static void place(NView v, float[] to, boolean shown, float d) {
         float[] was = v.toldTo;
         v.partOf(to, was, shown);
-        boolean moved = was != null && shown && v.toldShown && Math.abs(to[2] - was[2]) < 0.5f
+        boolean moved = was != null && d == v.toldDensity && shown && v.toldShown && Math.abs(to[2] - was[2]) < 0.5f
                 && Math.abs(to[3] - was[3]) < 0.5f && Math.abs(to[8] - was[8]) < 0.5f
                 && Math.abs(to[9] - was[9]) < 0.5f && Math.abs(to[10] - was[10]) < 0.5f
                 && Math.abs(to[11] - was[11]) < 0.5f && Math.abs(to[12] - was[12]) < 0.5f
                 && Math.abs(to[13] - was[13]) < 0.5f && Math.abs(to[14] - was[14]) < 0.5f;
         v.toldTo = to;
+        v.toldDensity = d;
         v.toldShown = shown;
         v.lastTo = to;
         if (moved) {
@@ -1065,6 +1071,19 @@ public final class NativeViews {
         }
         v.unsettled = false;
         tellPut(v, to, shown);
+    }
+
+    /** App thread, after placement callbacks: the app only re-sends views whose point geometry changed. */
+    static void rescale(float d) {
+        for (NView v : views.values()) {
+            if (v.toldTo == null || v.toldDensity == d) continue;
+            float[] to = v.toldTo.clone();
+            float ratio = d / v.toldDensity;
+            for (int i = 0; i < to.length; i++) {
+                if (i != 9 && i != 10) to[i] *= ratio; // The page's captured portion is recomputed by partOf.
+            }
+            place(v, to, v.toldShown, d);
+        }
     }
 
     /**
@@ -2908,7 +2927,7 @@ public final class NativeViews {
         static int partMost() {
             int most = textureMost > 0 ? textureMost : 2048;
             MBView m = Host.view;
-            int screen = m != null ? m.getHeight() : 0;
+            int screen = m != null ? m.layoutHeight : 0;
             return screen > 0 ? Math.min(3 * screen, most) : most;
         }
 

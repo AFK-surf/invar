@@ -110,6 +110,12 @@ public final class WindowCornersTest {
         // B back as the host's: its 40 told again
         check(is(b.owned(shared), 40, 40, 40, 40), "B again: its own told");
 
+        // Android can keep the same pixel radii and insets through a density-only change.
+        check(is(b.rescale(2f, true, shared), 60, 60, 60, 60), "new density republished at the same pixel radii");
+        check(b.measured(round, 0, 0, 0, 0, 2f, true, shared) == null, "insets redispatch is idempotent");
+        check(b.rescale(4f, false, shared) == null, "inactive view keeps its change private");
+        check(is(b.owned(shared), 30, 30, 30, 30), "activation republishes corners at the new density");
+
         if (failed > 0) {
             System.err.println("WindowCornersTest: " + failed + " failed");
             System.exit(1);
