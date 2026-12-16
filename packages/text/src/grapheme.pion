@@ -102,7 +102,29 @@ pub fn next_grapheme(s : String, i : Int) -> Int {
   }
   let i = if i < 0 { 0 } else { i }
   let c0 = code_point_at(s, i)
-  let mut p = grapheme_table.get(c0)
+  let mut a = grapheme_fast(c0)
+  if a < 0 { return next_grapheme_with(s, i, grapheme_table()) }
+  let mut j = i + cp_len(c0)
+  while j < n {
+    let cj = code_point_at(s, j)
+    let b = grapheme_fast(cj)
+    if b < 0 { return next_grapheme_with(s, i, grapheme_table()) }
+    if pair_breaks(gcb(a), gcb(b)) { return j }
+    a = b
+    j += cp_len(cj)
+  }
+  n
+}
+
+///|
+fn next_grapheme_with(s : String, i : Int, t : RangeTable) -> Int {
+  let n = utf16::len(s)
+  if i >= n {
+    return n
+  }
+  let i = if i < 0 { 0 } else { i }
+  let c0 = code_point_at(s, i)
+  let mut p = grapheme_with(t, c0)
   let mut j = i + cp_len(c0)
   // context for GB12/13 (regional indicators so far, odd or even), GB11
   // (0: none, 1: ExtPict Extend*, 2: ExtPict Extend* ZWJ) and GB9c
@@ -112,7 +134,7 @@ pub fn next_grapheme(s : String, i : Int) -> Int {
   let mut linker = incb(p) == INCB_LINKER
   while j < n {
     let c = code_point_at(s, j)
-    let q = grapheme_table.get(c)
+    let q = grapheme_with(t, c)
     let a = gcb(p)
     let b = gcb(q)
     let brk = if pair_breaks(a, b) {
@@ -149,9 +171,9 @@ pub fn next_grapheme(s : String, i : Int) -> Int {
 ///|
 /// Whether offset `i` (0 < i < length) is a boundary whatever comes before
 /// the code point preceding it.
-fn certain_boundary(s : String, i : Int) -> Bool {
-  let a = grapheme_table.get(code_point_at(s, cp_before(s, i)))
-  let b = grapheme_table.get(code_point_at(s, i))
+fn certain_boundary_with(s : String, i : Int, t : RangeTable) -> Bool {
+  let a = grapheme_with(t, code_point_at(s, cp_before(s, i)))
+  let b = grapheme_with(t, code_point_at(s, i))
   if !pair_breaks(gcb(a), gcb(b)) {
     return false
   }
@@ -172,12 +194,24 @@ pub fn prev_grapheme(s : String, i : Int) -> Int {
     return 0
   }
   let mut p = cp_before(s, i)
-  while p > 0 && !certain_boundary(s, p) {
+  while p > 0 {
+    let before = cp_before(s, p)
+    let ca = code_point_at(s, before)
+    let cb = code_point_at(s, p)
+    let a = grapheme_fast(ca)
+    let b = grapheme_fast(cb)
+    if a < 0 || b < 0 { break }
+    if pair_breaks(gcb(a), gcb(b)) { return p }
+    p = before
+  }
+  if p == 0 { return 0 }
+  let t = grapheme_table()
+  while p > 0 && !certain_boundary_with(s, p, t) {
     p = cp_before(s, p)
   }
   let mut b = p
   while true {
-    let q = next_grapheme(s, b)
+    let q = next_grapheme_with(s, b, t)
     if q >= i {
       break
     }
@@ -206,7 +240,33 @@ fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
     c0 = packed >> 3
     u = if bi == 4 { 2 } else { 1 }
   }
-  let mut p = grapheme_table.get(c0)
+  let mut p = grapheme_fast(c0)
+  while p >= 0 && bi < n_bytes {
+    let byte = s.code_unit_at(bi)
+    let mut c = byte
+    let mut blen = 1
+    let mut ulen = 1
+    if byte >= 0x80 {
+      let packed = utf8_decode_nonascii(s, bi, n_bytes, byte)
+      blen = packed & 7
+      c = packed >> 3
+      ulen = if blen == 4 { 2 } else { 1 }
+    }
+    let q = grapheme_fast(c)
+    if q < 0 { break }
+    if (p | q) == 0 || pair_breaks(gcb(p), gcb(q)) {
+      out.push(if utf16_offsets { u } else { bi })
+    }
+    p = q
+    bi += blen
+    u += ulen
+  }
+  if bi == n_bytes && p >= 0 {
+    out.push(if utf16_offsets { u } else { n_bytes })
+    return out
+  }
+  let t = grapheme_table()
+  if p < 0 { p = grapheme_with(t, c0) }
   let mut ri = gcb(p) == G_RI
   let mut emoji = if is_xpict(p) { 1 } else { 0 }
   let mut linker = incb(p) == INCB_LINKER
@@ -221,7 +281,7 @@ fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
       c = packed >> 3
       ulen = if blen == 4 { 2 } else { 1 }
     }
-    let q = grapheme_table.get(c)
+    let q = grapheme_with(t, c)
     if (p | q) == 0 {
       // Both code points have GCB=Other, ExtPict=false, InCB=None (ASCII printable, CJK Han, etc.):
       // invariant guarantees ri=false, emoji=0, linker=false and unconditional break.

@@ -87,7 +87,7 @@ fn RangeTable::range_uniform(self : RangeTable, lo_cp : Int, hi_cp : Int, want :
   let mut lo = 0
   let mut hi = starts.length() - 1
   while lo < hi {
-    let mid = (lo + hi + 1) / 2
+    let mid = (lo + hi + 1) >> 1
     if starts[mid] <= lo_cp {
       lo = mid
     } else {
@@ -113,14 +113,16 @@ fn RangeTable::search(self : RangeTable, c : Int) -> Int {
   let mut lo = 0
   let mut hi = starts.length() - 1
   while lo < hi {
-    let mid = (lo + hi + 1) / 2
+    let mid = (lo + hi + 1) >> 1
     if starts[mid] <= c {
       lo = mid
     } else {
       hi = mid - 1
     }
   }
-  self.vals[lo]
+  let v = self.vals[lo]
+  // The packed Hangul syllable range stores one marked LV/H2 base class.
+  if v < 0x8000 { v } else { (v - 0x8000) + (if (c - 0xAC00) % 28 == 0 { 0 } else { 1 }) }
 }
 
 ///|
@@ -133,12 +135,6 @@ fn RangeTable::get(self : RangeTable, c : Int) -> Int {
     self.search(c)
   }
 }
-
-///|
-// moved to 00_init_order.pion: grapheme_table
-
-///|
-// moved to 00_init_order.pion: line_table
 
 ///|
 /// Decodes one non-ASCII (`b0 >= 0x80`) UTF-8 scalar at byte offset `i` in `s` (byte length `n`),
@@ -228,4 +224,75 @@ fn cp_before(s : String, i : Int) -> Int {
     }
   }
   i - 1
+}
+
+///|
+fn grapheme_table() -> RangeTable {
+  let slot = grapheme_table_once.lock()
+  let t = match slot {
+    Some(t) => t
+    None => {
+      let t = RangeTable::decode(grapheme_data)
+      grapheme_table_once.set(Some(t))
+      t
+    }
+  }
+  grapheme_table_once.unlock()
+  t
+}
+
+///|
+fn grapheme_fast(c : Int) -> Int {
+  if c < 128 {
+    return if c >= 32 && c < 127 { 0 } else if c == 13 { G_CR } else if c == 10 { G_LF } else { G_CONTROL }
+  }
+  if c == 0x200D { return G_ZWJ | (INCB_EXTEND << 5) }
+  if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) {
+    return 0
+  }
+  if c >= 0xAC00 && c <= 0xD7A3 {
+    return if (c - 0xAC00) % 28 == 0 { G_LV } else { G_LVT }
+  }
+  -1
+}
+
+///|
+fn grapheme_with(t : RangeTable, c : Int) -> Int {
+  let v = grapheme_fast(c)
+  if v >= 0 { v } else if c < 256 { t.low[c] } else { t.search(c) }
+}
+
+///|
+fn line_table() -> RangeTable {
+  let slot = line_table_once.lock()
+  let t = match slot {
+    Some(t) => t
+    None => {
+      let t = RangeTable::decode(line_data)
+      line_table_once.set(Some(t))
+      t
+    }
+  }
+  line_table_once.unlock()
+  t
+}
+
+///|
+fn line_fast(c : Int) -> Int {
+  if c < 128 {
+    return line_ascii[if c < 0 { 0 } else { c }].to_int()
+  }
+  if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) {
+    return 94
+  }
+  if c >= 0xAC00 && c <= 0xD7A3 {
+    return if (c - 0xAC00) % 28 == 0 { 100 } else { 101 }
+  }
+  -1
+}
+
+///|
+fn line_with(t : RangeTable, c : Int) -> Int {
+  let v = line_fast(c)
+  if v >= 0 { v } else if c < 256 { t.low[c] } else { t.search(c) }
 }

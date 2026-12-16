@@ -181,7 +181,7 @@ pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
   for k in 0..<m {
     let t = classes.get(cps[k])
     cls[k] = t
-    if complex_class(t) {
+    if t != B_L && !complex && complex_class(t) {
       complex = true
     }
   }

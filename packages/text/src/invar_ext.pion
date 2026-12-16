@@ -126,15 +126,134 @@ pub fn next_grapheme_utf8(s : String, byte_off : Int) -> Int {
   }
   let l0 = utf8_seq_len(s, i)
   let c0 = utf8_scalar(s, i, l0)
-  let mut p = grapheme_table.get(c0)
+  let mut a = if c0 < 128 {
+    if c0 >= 32 && c0 < 127 {
+      0
+    } else if c0 == 13 {
+      G_CR
+    } else if c0 == 10 {
+      G_LF
+    } else {
+      G_CONTROL
+    }
+  } else if c0 == 0x200D {
+    G_ZWJ | (INCB_EXTEND << 5)
+  } else if (c0 >= 0x4E00 && c0 <= 0x9FFF) || (c0 >= 0x3400 && c0 <= 0x4DBF) {
+    0
+  } else if c0 >= 0xAC00 && c0 <= 0xD7A3 {
+    if (c0 - 0xAC00) % 28 == 0 {
+      G_LV
+    } else {
+      G_LVT
+    }
+  } else {
+    -1
+  }
+  if a < 0 {
+    let t = grapheme_table()
+    let p = if c0 < 256 { t.low[c0] } else { t.search(c0) }
+    return next_utf8_from(s, i + l0, p, t)
+  }
   let mut j = i + l0
+  while j < n {
+    let lj = utf8_seq_len(s, j)
+    let cj = utf8_scalar(s, j, lj)
+    let b = if cj < 128 {
+      if cj >= 32 && cj < 127 {
+        0
+      } else if cj == 13 {
+        G_CR
+      } else if cj == 10 {
+        G_LF
+      } else {
+        G_CONTROL
+      }
+    } else if cj == 0x200D {
+      G_ZWJ | (INCB_EXTEND << 5)
+    } else if (cj >= 0x4E00 && cj <= 0x9FFF) || (cj >= 0x3400 && cj <= 0x4DBF) {
+      0
+    } else if cj >= 0xAC00 && cj <= 0xD7A3 {
+      if (cj - 0xAC00) % 28 == 0 {
+        G_LV
+      } else {
+        G_LVT
+      }
+    } else {
+      -1
+    }
+    if b < 0 {
+      let t = grapheme_table()
+      let q = if cj < 256 { t.low[cj] } else { t.search(cj) }
+      if pair_breaks(gcb(a), gcb(q)) { return j }
+      return next_utf8_from(s, j + lj, q, t)
+    }
+    if pair_breaks(gcb(a), gcb(b)) { return j }
+    a = b
+    j += lj
+  }
+  n
+}
+
+///|
+fn next_grapheme_utf8_with(s : String, byte_off : Int, t : RangeTable) -> Int {
+  let n = s.length()
+  if byte_off >= n {
+    return n
+  }
+  let i = if byte_off < 0 { 0 } else { byte_off }
+  let b0 = s.code_unit_at(i)
+  if b0 >= 0x20 && b0 <= 0x7E {
+    let j0 = i + 1
+    if j0 >= n || s.code_unit_at(j0) < 0x80 {
+      return j0
+    }
+  }
+  let l0 = utf8_seq_len(s, i)
+  let c0 = utf8_scalar(s, i, l0)
+  let p = if c0 < 256 {
+    t.low[c0]
+  } else if c0 == 0x200D {
+    G_ZWJ | (INCB_EXTEND << 5)
+  } else if (c0 >= 0x4E00 && c0 <= 0x9FFF) || (c0 >= 0x3400 && c0 <= 0x4DBF) {
+    0
+  } else if c0 >= 0xAC00 && c0 <= 0xD7A3 {
+    if (c0 - 0xAC00) % 28 == 0 {
+      G_LV
+    } else {
+      G_LVT
+    }
+  } else {
+    t.search(c0)
+  }
+  next_utf8_from(s, i + l0, p, t)
+}
+
+///|
+fn next_utf8_from(s : String, offset : Int, initial : Int, t : RangeTable) -> Int {
+  let n = s.length()
+  let mut p = initial
+  let mut j = offset
   let mut ri = gcb(p) == G_RI
   let mut emoji = if is_xpict(p) { 1 } else { 0 }
   let mut linker = incb(p) == INCB_LINKER
   while j < n {
     let lj = utf8_seq_len(s, j)
     let cj = utf8_scalar(s, j, lj)
-    let q = grapheme_table.get(cj)
+    let q = if cj < 256 {
+      t.low[cj]
+    } else if cj == 0x200D {
+      G_ZWJ | (INCB_EXTEND << 5)
+    } else if (cj >= 0x4E00 && cj <= 0x9FFF) || (cj >= 0x3400 && cj <= 0x4DBF) {
+      0
+    } else if cj >= 0xAC00 && cj <= 0xD7A3 {
+      if (cj - 0xAC00) % 28 == 0 {
+        G_LV
+      } else {
+        G_LVT
+      }
+    } else {
+      t.search(cj)
+    }
     let a = gcb(p)
     let b = gcb(q)
     let brk = if pair_breaks(a, b) {
@@ -168,12 +287,7 @@ pub fn next_grapheme_utf8(s : String, byte_off : Int) -> Int {
   n
 }
 
-fn certain_boundary_utf8(s : String, i : Int) -> Bool {
-  let prev = utf8_cp_before(s, i)
-  let ca = utf8_scalar(s, prev, utf8_seq_len(s, prev))
-  let cb = utf8_scalar(s, i, utf8_seq_len(s, i))
-  let a = grapheme_table.get(ca)
-  let b = grapheme_table.get(cb)
+fn certain_pair(a : Int, b : Int) -> Bool {
   if !pair_breaks(gcb(a), gcb(b)) {
     return false
   }
@@ -194,12 +308,101 @@ pub fn prev_grapheme_utf8(s : String, byte_off : Int) -> Int {
     return 0
   }
   let mut p = utf8_cp_before(s, i)
-  while p > 0 && !certain_boundary_utf8(s, p) {
-    p = utf8_cp_before(s, p)
+  if p == 0 { return 0 }
+  let mut cb = utf8_scalar(s, p, utf8_seq_len(s, p))
+  let mut b_fast = if cb < 128 {
+    if cb >= 32 && cb < 127 {
+      0
+    } else if cb == 13 {
+      G_CR
+    } else if cb == 10 {
+      G_LF
+    } else {
+      G_CONTROL
+    }
+  } else if cb == 0x200D {
+    G_ZWJ | (INCB_EXTEND << 5)
+  } else if (cb >= 0x4E00 && cb <= 0x9FFF) || (cb >= 0x3400 && cb <= 0x4DBF) {
+    0
+  } else if cb >= 0xAC00 && cb <= 0xD7A3 {
+    if (cb - 0xAC00) % 28 == 0 {
+      G_LV
+    } else {
+      G_LVT
+    }
+  } else {
+    -1
+  }
+  while p > 0 {
+    let before = utf8_cp_before(s, p)
+    let ca = utf8_scalar(s, before, utf8_seq_len(s, before))
+    let a_fast = if ca < 128 {
+      if ca >= 32 && ca < 127 {
+        0
+      } else if ca == 13 {
+        G_CR
+      } else if ca == 10 {
+        G_LF
+      } else {
+        G_CONTROL
+      }
+    } else if ca == 0x200D {
+      G_ZWJ | (INCB_EXTEND << 5)
+    } else if (ca >= 0x4E00 && ca <= 0x9FFF) || (ca >= 0x3400 && ca <= 0x4DBF) {
+      0
+    } else if ca >= 0xAC00 && ca <= 0xD7A3 {
+      if (ca - 0xAC00) % 28 == 0 {
+        G_LV
+      } else {
+        G_LVT
+      }
+    } else {
+      -1
+    }
+    if a_fast < 0 || b_fast < 0 {
+      let t = grapheme_table()
+      let a = if a_fast >= 0 { a_fast } else if ca < 256 { t.low[ca] } else { t.search(ca) }
+      let b = if b_fast >= 0 { b_fast } else if cb < 256 { t.low[cb] } else { t.search(cb) }
+      if certain_pair(a, b) { return p }
+      return prev_utf8_from(s, before, i, a, t)
+    }
+    if pair_breaks(gcb(a_fast), gcb(b_fast)) { return p }
+    p = before
+    cb = ca
+    b_fast = a_fast
+  }
+  0
+}
+
+///|
+fn prev_utf8_from(s : String, offset : Int, i : Int, prop : Int, t : RangeTable) -> Int {
+  let mut p = offset
+  let mut b_prop = prop
+  while p > 0 {
+    let before = utf8_cp_before(s, p)
+    let ca = utf8_scalar(s, before, utf8_seq_len(s, before))
+    let a = if ca < 256 {
+      t.low[ca]
+    } else if ca == 0x200D {
+      G_ZWJ | (INCB_EXTEND << 5)
+    } else if (ca >= 0x4E00 && ca <= 0x9FFF) || (ca >= 0x3400 && ca <= 0x4DBF) {
+      0
+    } else if ca >= 0xAC00 && ca <= 0xD7A3 {
+      if (ca - 0xAC00) % 28 == 0 {
+        G_LV
+      } else {
+        G_LVT
+      }
+    } else {
+      t.search(ca)
+    }
+    if certain_pair(a, b_prop) { break }
+    p = before
+    b_prop = a
   }
   let mut b = p
   while true {
-    let q = next_grapheme_utf8(s, b)
+    let q = next_grapheme_utf8_with(s, b, t)
     if q >= i {
       break
     }
