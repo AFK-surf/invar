@@ -137,6 +137,7 @@ static dispatch_semaphore_t inflight;
   int32_t count;
   double bg[3], w, h, scale;
   int tw, th, glass, has_veil, lat, clear;
+  uint32_t scan_flags;
   // (a settle step's frame, mb_render_adaptive_step's: the last frame drawn again for glass easing out, never one the
   // app built, so one that takes its place before it is drawn is no frame dropped)
   int is_settle;
@@ -1172,7 +1173,7 @@ static float *next_room(int32_t count) {
 // with), read only from here (MBInstBuf): next_inst handed over whole, nothing copied, and the largest buffer the pool
 // keeps taken as the next (the last frame's before, once no frame waiting to be drawn holds it: two or three buffers
 // going round, none made). Returns the last frame's buffer, for the frame handed to be shown to hold.
-static MBInstBuf *keep_last(int32_t count, double r, double g, double b, int has_ext_tex) {
+static MBInstBuf *keep_last(int32_t count, double r, double g, double b, int has_ext_tex, uint32_t sf) {
   MBInstBuf *ib = nil;
   if (next_inst) {
     ib = [MBInstBuf new];
@@ -1182,6 +1183,7 @@ static MBInstBuf *keep_last(int32_t count, double r, double g, double b, int has
   last_set(rw, ib);
   next_inst = pool_take_existing(&next_cap);
   last_count = count;
+  rw->last_scan_flags = sf;
   rw->last_has_ext_tex = ib && count > 0 && has_ext_tex;
   last_bg[0] = r; last_bg[1] = g; last_bg[2] = b;
   return ib;
@@ -1193,13 +1195,15 @@ static int32_t keep_offscreen(float *f, const float *inst, int32_t count, double
   count = frame_instances_scan(f, inst, count, 1, &sf);
   int streams = 0, has_ext_tex = 0;
   if (sf & MB_SCAN_POS_TEX) mb_scan_frame_tex(f, count, &streams, &has_ext_tex);
-  keep_last(count, r, g, b, has_ext_tex);
+  keep_last(count, r, g, b, has_ext_tex, sf);
   return count;
 }
 
-// Instances `f` (`count` of them) into the next buffer of the ring, and the frame's ground after them: a rect over all
-// the frame (at_w × at_h), opaque, a part drawn again first.
-static id<MTLBuffer> ring_put(const float *f, int32_t count, double r, double g, double b, float ga) {
+#ifdef MB_RENDER_TEST_HOOKS
+static atomic_int mb_test_partial_ring_hits, mb_test_partial_ring_kept;
+#endif
+
+static id<MTLBuffer> ring_reserve(int32_t count) {
   buf_i = (buf_i + 1) % 3;
   size_t need = (size_t)(count > 0 ? count : 1) * MB_INST * sizeof(float);
   size_t room = need + MB_INST * sizeof(float);
@@ -1210,13 +1214,46 @@ static id<MTLBuffer> ring_put(const float *f, int32_t count, double r, double g,
     bufs[buf_i] = nb;
     buf_cap[buf_i] = cap;
   }
-  float *d = (float *)bufs[buf_i].contents;
-  if (!d) return nil;
-  int32_t n = count * MB_INST;
-  if (n > 0) memcpy(d, f, (size_t)n * sizeof(float));
-  float *gr = d + n;
-  write_ground(gr, r, g, b, ga);
   return bufs[buf_i];
+}
+
+// Instances `f` (`count` of them) into the next buffer of the ring, and the frame's ground after them: a rect over all
+// the frame (at_w × at_h), opaque, a part drawn again first.
+static id<MTLBuffer> ring_put(const float *f, int32_t count, double r, double g, double b, float ga) {
+  id<MTLBuffer> buf = ring_reserve(count);
+  float *d = buf.contents;
+  if (!d) return nil;
+  if (count) memcpy(d, f, (size_t)count * MB_INST * sizeof(float));
+  write_ground(d + (size_t)count * MB_INST, r, g, b, ga);
+  return buf;
+}
+
+// Keep painter order. Reserve the full slot so a late lens, segment row, layer boundary or texture
+// can replace the prefix with the original list without consuming a second in-flight ring slot.
+static id<MTLBuffer> ring_put_parts(const float *f, int32_t count, float sx, float sy, int x0, int y0, int x1, int y1,
+                                    double r, double g, double b, float ga, int32_t *kept) {
+  id<MTLBuffer> buf = ring_reserve(count);
+  float *d = buf.contents;
+  if (!d) return nil;
+  int32_t k = 0;
+  for (int32_t i = 0; i < count; i++) {
+    const float *row = f + (size_t)i * MB_INST;
+    int kind = (int)(row[5] + 0.5f);
+    if (kind == 8 || kind == 12 || kind == 14 || kind == 15 || row[20] != 0.0f) {
+      memcpy(d, f, (size_t)count * MB_INST * sizeof(float));
+      k = count;
+      break;
+    }
+    if (inst_in_px_rect(row, sx, sy, x0, y0, x1, y1))
+      memcpy(d + (size_t)k++ * MB_INST, row, MB_INST * sizeof(float));
+  }
+  write_ground(d + (size_t)k * MB_INST, r, g, b, ga);
+  *kept = k;
+#ifdef MB_RENDER_TEST_HOOKS
+  if (k < count) atomic_fetch_add(&mb_test_partial_ring_hits, 1);
+  atomic_store(&mb_test_partial_ring_kept, k);
+#endif
+  return buf;
 }
 
 // Whether a frame is the one last handed to be shown to the last number: then it draws nothing and takes no drawable
@@ -1968,9 +2005,6 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   double r = fr->bg[0], g = fr->bg[1], b = fr->bg[2];
   double ga = fr->clear ? 0 : 1;
   if (fr->clear) r = g = b = 0;
-  id<MTLBuffer> buf = ring_put(fr->inst, count, r, g, b, (float)ga);
-  if (!buf) return drop_frame(w, 1, 1, DROP_RESOURCE);
-  double e0 = CACurrentMediaTime();
   // A frame drawn whole (nothing said of its parts, all of it said, a picture missing from the last) with no glass in
   // it is drawn straight into the drawable once it is had: the canvas would only be drawn whole and copied again, a
   // pass reading and writing every pixel twice more (30-45 MB a frame of a Retina window, as it scrolls), and the
@@ -1982,6 +2016,14 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   int direct = !fr->glass && tw > 0 && th > 0 && (fr->clear || !fr->parts.told || fr->parts.whole || pictures_missing);
   int single_cb_partial = !direct && !fr->glass && !tx && !check && tw > 0 && th > 0 && w->cv_ok && fr->parts.told &&
                           !fr->parts.whole;
+  int defer_ring = single_cb_partial && !MB_ENC_PLAIN && at_frame_no_veil &&
+                   !(fr->scan_flags & (MB_SCAN_GLASS | MB_SCAN_POS_TEX | MB_SCAN_VEIL | MB_SCAN_BLUR_LAYER));
+  id<MTLBuffer> buf = nil;
+  if (!defer_ring) {
+    buf = ring_put(fr->inst, count, r, g, b, (float)ga);
+    if (!buf) return drop_frame(w, 1, 1, DROP_RESOURCE);
+  }
+  double e0 = CACurrentMediaTime(), late_upload = 0;
   // drawn into the canvas and committed before asking for the drawable, so the GPU draws the canvas while nextDrawable
   // waits on the swapchain and the drawable is held only for the final copy; a drawable of another size than the
   // canvas (a resize between) redraws the canvas at that size before copying. Non-glass partial frames with a valid
@@ -2031,6 +2073,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   } else if (drawable) {
     int dw = (int)drawable.texture.width, dh = (int)drawable.texture.height;
     if (dw != tw || dh != th || !w->cv || (int)w->cv.width != dw || (int)w->cv.height != dh) {
+      if (defer_ring) {
+        double start = CACurrentMediaTime();
+        buf = ring_put(fr->inst, count, r, g, b, (float)ga);
+        late_upload = CACurrentMediaTime() - start;
+        if (!buf) return drop_frame(w, 1, 1, DROP_RESOURCE);
+      }
       ensure_canvas(w, dw, dh);
       if (w->cv) {
         encode(pcb, w->cv, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
@@ -2049,8 +2097,44 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
         checked = 0;
       }
     } else if (single_cb_partial) {
-      checked = draw_parts(pcb, w->cv, buf, count, r, g, b, ga, w->cv_ok, &fr->parts, ad_dt, ad_serial);
-      frame_degraded |= draw_parts_degraded;
+      if (!defer_ring) {
+        checked = draw_parts(pcb, w->cv, buf, count, r, g, b, ga, w->cv_ok, &fr->parts, ad_dt, ad_serial);
+        frame_degraded |= draw_parts_degraded;
+      } else {
+        MBDirty expanded = fr->parts;
+        mb_parts_cut_to(expanded.r, &expanded.n, tw / at_scale, th / at_scale);
+        MTLScissorRect parts[MB_PARTS];
+        checked = take_parts(&expanded, tw, th, w->cv_ok, parts);
+        if (checked != 0) {
+          int32_t kept = count;
+          double start = CACurrentMediaTime();
+          if (checked < 0) {
+            buf = ring_put(fr->inst, count, r, g, b, (float)ga);
+          } else {
+            int x0 = tw, y0 = th, x1 = 0, y1 = 0;
+            for (int i = 0; i < checked; i++) {
+              MTLScissorRect p = parts[i];
+              x0 = MIN(x0, (int)p.x);
+              y0 = MIN(y0, (int)p.y);
+              x1 = MAX(x1, (int)(p.x + p.width));
+              y1 = MAX(y1, (int)(p.y + p.height));
+            }
+            float sx = at_w > 0 ? (float)tw / (float)at_w : (float)at_scale;
+            float sy = at_h > 0 ? (float)th / (float)at_h : (float)at_scale;
+            buf = ring_put_parts(fr->inst, count, sx, sy, x0, y0, x1, y1, r, g, b, (float)ga, &kept);
+          }
+          late_upload = CACurrentMediaTime() - start;
+          if (!buf) return drop_frame(w, 1, 1, DROP_RESOURCE);
+          donor_plan_ok = donor_elig_n = donor_delegated_count = 0;
+          donor_plan_ready = 1;
+          damage_pins.mask = 0;
+          encode_rects(pcb, w->cv, mpipe, buf, kept, r, g, b, ga, checked < 0 ? NULL : parts, checked, ad_dt, ad_serial);
+          damage_pins.mask = 0;
+          donor_plan_ready = 0;
+          pictures_missing = encode_missing;
+          frame_degraded |= encode_degraded;
+        }
+      }
       w->cv_ok = frame_degraded ? 0 : 1;
 #ifdef MB_RENDER_TEST_HOOKS
       atomic_fetch_add(&mb_test_single_cb_partial_hits, 1);
@@ -2143,7 +2227,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   glass_idle_tick(fr->glass);
   present_drawn++;
   double p4 = CACurrentMediaTime();
-  present_probe(p1 - p0, e0 - p1, p3 - p2, (p2 - e0) + (p4 - p3));
+  present_probe(p1 - p0, e0 - p1 + late_upload, p3 - p2, (p2 - e0) + fmax(0, p4 - p3 - late_upload));
   // what the screen does with it, kept till the system says (none for a frame with no drawable: it never reaches the
   // screen, its drawing counted below); where its drawing's time went, against the display's frame
   double period_s = fr->period_s > 0 ? fr->period_s : (fr->top_hz > 0 ? 1.0 / fr->top_hz : 0);
@@ -2305,6 +2389,7 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   rw->ps_quiet = 0;
   ps_next_clear(rw);
   fr->glass = glass;
+  fr->scan_flags = sf;
   fr->has_veil = has_veil;
   if (has_ad) atomic_store(&rw->ad_has_adaptive, 1);
   if (atomic_load(&rw->ad_settling) && rw->said.told && !rw->said.whole) {
@@ -2334,7 +2419,7 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
       int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
       fr->inst = NULL;
       if (with_views) mlayer.presentsWithTransaction = NO;
-      keep_last(count, r, g, b, has_ext_tex);
+      keep_last(count, r, g, b, has_ext_tex, sf);
       shown_ok = had;
       result = had;
     }
@@ -2342,7 +2427,7 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
     result = 1;
     if (has_ext_tex) frame_texs(&fr->texs, f, count);
     // (the frame's floats handed over as they are, the window's last frame's buffer, read only: nothing copied)
-    fr->buf = keep_last(count, r, g, b, has_ext_tex);
+    fr->buf = keep_last(count, r, g, b, has_ext_tex, sf);
     fr->inst = fr->buf ? fr->buf->inst : NULL;
     shown_ok = 1;
     MBRenderWin *w = rw;
@@ -2453,6 +2538,7 @@ int mb_render_adaptive_step(int wid) {
     fr->tw = (int)w->layer.drawableSize.width;
     fr->th = (int)w->layer.drawableSize.height;
     fr->glass = 1;
+    fr->scan_flags = w->last_scan_flags;
     fr->has_veil = 1;
     fr->is_settle = 1;
     fr->handed_at = CACurrentMediaTime();
