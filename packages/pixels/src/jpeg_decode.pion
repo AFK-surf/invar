@@ -1,5 +1,3 @@
-import "collections"
-
 // JPEG decoding as zune-jpeg 0.5 gives an image (what resvg reads JPEGs with), so a picture comes out the same bytes:
 // baseline and progressive Huffman JPEGs, restart intervals, any sampling; its integer IDCT (stb_image's) and the
 // 1×1 and 4×4 shortcuts it takes for a baseline block by how far its coefficients reach, chroma upsampled as it does
@@ -154,6 +152,15 @@ fn jpeg_quant_tables() -> Array[FixedArray[Int]] {
   [FixedArray::make(64, 1), FixedArray::make(64, 1), FixedArray::make(64, 1), FixedArray::make(64, 1)]
 }
 
+fn header_byte(b : Bytes, n : Int, i : Int) -> Int { if i < n { b[i].to_int() } else { 0 } }
+
+fn header_be16(b : Bytes, n : Int, i : Int) -> Int { (header_byte(b, n, i) << 8) | header_byte(b, n, i + 1) }
+
+fn jpeg_blinn(a : Int, m : Int) -> Byte {
+  let t = a * m + 128
+  ((t + (t >> 8)) >> 8).to_byte()
+}
+
 ///|
 /// The image's width, height and RGBA bytes, None where it is not a JPEG this reads.
 pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
@@ -161,8 +168,6 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   if n < 4 || b[0] != 255.to_byte() || b[1] != 216.to_byte() {
     return Option::None
   }
-  let u8 = fn(i : Int) -> Int { if i < n { b[i].to_int() } else { 0 } }
-  let be16 = fn(i : Int) -> Int { (u8(i) << 8) | u8(i + 1) }
   let qt : Array[FixedArray[Int]] = jpeg_quant_tables()
   let dc_tables : Array[Option[JHuff]] = [Option::None, Option::None, Option::None, Option::None]
   let ac_tables : Array[Option[JHuff]] = [Option::None, Option::None, Option::None, Option::None]
@@ -179,11 +184,11 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   let mut i = 2
   let mut seen_sos = false
   while i + 3 < n {
-    if u8(i) != 0xFF {
+    if header_byte(b, n, i) != 0xFF {
       i += 1
       continue
     }
-    let m = u8(i + 1)
+    let m = header_byte(b, n, i + 1)
     if m == 0xFF || m == 0 {
       i += 1
       continue
@@ -195,21 +200,21 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
       i += 2
       continue
     }
-    let len = be16(i + 2)
+    let len = header_be16(b, n, i + 2)
     let seg = i + 4
     let seg_end = i + 2 + len
     if m == 0xC0 || m == 0xC1 || m == 0xC2 {
       progressive = m == 0xC2
-      height = be16(seg + 1)
-      width = be16(seg + 3)
-      let nc = u8(seg + 5)
+      height = header_be16(b, n, seg + 1)
+      width = header_be16(b, n, seg + 3)
+      let nc = header_byte(b, n, seg + 5)
       for k in 0..<nc {
         let o = seg + 6 + k * 3
         comps.push(JComp::{
-          id: u8(o),
-          h: u8(o + 1) >> 4,
-          v: u8(o + 1) & 15,
-          tq: u8(o + 2) & 3,
+          id: header_byte(b, n, o),
+          h: header_byte(b, n, o + 1) >> 4,
+          v: header_byte(b, n, o + 1) & 15,
+          tq: header_byte(b, n, o + 2) & 3,
           td: 0,
           ta: 0,
           dc_pred: 0,
@@ -259,15 +264,17 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
     } else if m == 0xC4 {
       let mut p = seg
       while p < seg_end {
-        let tc = u8(p) >> 4
-        let th = u8(p) & 3
-        let counts = collections::fixed_array_makei(16, fn(k) { u8(p + 1 + k) })
+        let tc = header_byte(b, n, p) >> 4
+        let th = header_byte(b, n, p) & 3
+        let counts = FixedArray::make(16, 0)
         let mut total = 0
         for k in 0..<16 {
+          counts[k] = header_byte(b, n, p + 1 + k)
           total += counts[k]
         }
         let start = p + 17
-        let values = collections::fixed_array_makei(total, fn(k) { u8(start + k) })
+        let values = FixedArray::make(total, 0)
+        for k in 0..<total { values[k] = header_byte(b, n, start + k) }
         let t = JHuff::new(counts, values)
         if tc == 0 {
           dc_tables[th] = Some(t)
@@ -279,33 +286,33 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
     } else if m == 0xDB {
       let mut p = seg
       while p < seg_end {
-        let pq = u8(p) >> 4
-        let tq = u8(p) & 3
+        let pq = header_byte(b, n, p) >> 4
+        let tq = header_byte(b, n, p) & 3
         let t = FixedArray::make(64, 0)
         for k in 0..<64 {
-          let v = if pq == 0 { u8(p + 1 + k) } else { be16(p + 1 + k * 2) }
-          t[jpeg_unzigzag[k]] = v
+          let v = if pq == 0 { header_byte(b, n, p + 1 + k) } else { header_be16(b, n, p + 1 + k * 2) }
+          t[jpeg_unzigzag[k].to_int()] = v
         }
         qt[tq] = t
         p += 1 + (if pq == 0 { 64 } else { 128 })
       }
     } else if m == 0xDD {
-      restart = be16(seg)
+      restart = header_be16(b, n, seg)
     } else if m == 0xEE {
-      if len >= 12 && u8(seg) == 0x41 && u8(seg + 1) == 0x64 && u8(seg + 2) == 0x6F && u8(seg + 3) == 0x62 &&
-      u8(seg + 4) == 0x65 {
-        adobe_transform = u8(seg + 11)
+      if len >= 12 && header_byte(b, n, seg) == 0x41 && header_byte(b, n, seg + 1) == 0x64 && header_byte(b, n, seg + 2) == 0x6F && header_byte(b, n, seg + 3) == 0x62 &&
+      header_byte(b, n, seg + 4) == 0x65 {
+        adobe_transform = header_byte(b, n, seg + 11)
       }
     } else if m == 0xDA {
       if comps.is_empty() {
         return Option::None
       }
       seen_sos = true
-      let ns = u8(seg)
+      let ns = header_byte(b, n, seg)
       let scomps : Array[JComp] = []
       for k in 0..<ns {
-        let cid = u8(seg + 1 + k * 2)
-        let t = u8(seg + 2 + k * 2)
+        let cid = header_byte(b, n, seg + 1 + k * 2)
+        let t = header_byte(b, n, seg + 2 + k * 2)
         for c in comps {
           if c.id == cid {
             c.td = t >> 4
@@ -315,15 +322,15 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
         }
       }
       let p = seg + 1 + ns * 2
-      let ss = u8(p)
-      let se = u8(p + 1)
-      let ah = u8(p + 2) >> 4
-      let al = u8(p + 2) & 15
+      let ss = header_byte(b, n, p)
+      let se = header_byte(b, n, p + 1)
+      let ah = header_byte(b, n, p + 2) >> 4
+      let al = header_byte(b, n, p + 2) & 15
       let r : JReader = JReader::{ data: b, pos: seg_end, acc: 0, bits: 0, marker: 0 }
       jpeg_scan(r, comps, scomps, dc_tables, ac_tables, qt, progressive, restart, mcux, mcuy, width, height, ss, se, ah, al)
       // past the scan's data
       i = r.pos
-      while i + 1 < n && !(u8(i) == 0xFF && u8(i + 1) != 0 && !(u8(i + 1) >= 0xD0 && u8(i + 1) <= 0xD7)) {
+      while i + 1 < n && !(header_byte(b, n, i) == 0xFF && header_byte(b, n, i + 1) != 0 && !(header_byte(b, n, i + 1) >= 0xD0 && header_byte(b, n, i + 1) <= 0xD7)) {
         i += 1
       }
       continue
@@ -352,71 +359,68 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   }
   // each component at the image's sampling, as wide as the widest plane
   let full : Array[FixedArray[Int]] = Array::with_capacity(comps.length())
-  for c in comps {
+  let strides = FixedArray::make(comps.length(), 0)
+  for k, c in comps {
+    strides[k] = c.bw * 8 * (if comps.length() == 1 { 1 } else { hmax / c.h })
     full.push(jpeg_upsample(c, hmax, vmax, comps.length() == 1))
   }
   let out = FixedArray::make(width * height * 4, 255.to_byte())
-  let at = fn(k : Int, x : Int, y : Int) -> Int {
-    let c = comps[k]
-    let w = c.bw * 8 * (if comps.length() == 1 { 1 } else { (hmax / c.h) })
-    full[k][y * w + x]
-  }
-  let clamp8 = fn(v : Int) -> Byte { (if v < 0 { 0 } else if v > 255 { 255 } else { v }).to_byte() }
   let ncomp = comps.length()
   let is_rgb = (ncomp == 3 && comps[0].id == 0x52 && comps[1].id == 0x47 && comps[2].id == 0x42) ||
   (ncomp == 3 && adobe_transform == 0)
+  let p0 = full[0]
+  let p1 = if ncomp >= 3 { full[1] } else { p0 }
+  let p2 = if ncomp >= 3 { full[2] } else { p0 }
+  let p3 = if ncomp == 4 { full[3] } else { p0 }
+  let w0 = strides[0]
+  let w1 = if ncomp >= 3 { strides[1] } else { 0 }
+  let w2 = if ncomp >= 3 { strides[2] } else { 0 }
+  let w3 = if ncomp == 4 { strides[3] } else { 0 }
   for y in 0..<height {
     for x in 0..<width {
       let o = (y * width + x) * 4
-      if ncomp == 1 {
-        let v = clamp8(at(0, x, y))
+      let c0 = p0[y * w0 + x]
+      if ncomp < 3 {
+        let v = jclamp(c0).to_byte()
         out[o] = v
         out[o + 1] = v
         out[o + 2] = v
-      } else if ncomp == 3 && is_rgb {
-        out[o] = clamp8(at(0, x, y))
-        out[o + 1] = clamp8(at(1, x, y))
-        out[o + 2] = clamp8(at(2, x, y))
-      } else if ncomp >= 3 {
-        let yy = at(0, x, y)
-        let cb = at(1, x, y) - 128
-        let cr = at(2, x, y) - 128
-        let y0 = yy * 16384 + 8191
-        let r = (y0 + cr * 22970) >> 14
-        let g = (y0 + cr * -11700 + cb * -5638) >> 14
-        let bl = (y0 + cb * 29032) >> 14
-        if ncomp == 4 {
-          let k = at(3, x, y)
-          let blinn = fn(a : Int, m : Int) -> Byte {
-            let t = a * m + 128
-            ((t + (t >> 8)) >> 8).to_byte()
-          }
-          if adobe_transform == 2 {
-            out[o] = blinn(255 - clamp8(r).to_int(), k)
-            out[o + 1] = blinn(255 - clamp8(g).to_int(), k)
-            out[o + 2] = blinn(255 - clamp8(bl).to_int(), k)
-          } else {
-            out[o] = blinn(clamp8(at(0, x, y)).to_int(), k)
-            out[o + 1] = blinn(clamp8(at(1, x, y)).to_int(), k)
-            out[o + 2] = blinn(clamp8(at(2, x, y)).to_int(), k)
-          }
+        continue
+      }
+      let c1 = p1[y * w1 + x]
+      let c2 = p2[y * w2 + x]
+      let (r, g, b) = if is_rgb || (ncomp == 4 && adobe_transform != 2) {
+        (c0, c1, c2)
+      } else {
+        let yy = c0 * 16384 + 8191
+        let cb = c1 - 128
+        let cr = c2 - 128
+        ((yy + cr * 22970) >> 14, (yy - cr * 11700 - cb * 5638) >> 14, (yy + cb * 29032) >> 14)
+      }
+      let red = jclamp(r)
+      let green = jclamp(g)
+      let blue = jclamp(b)
+      if ncomp == 4 {
+        let k = p3[y * w3 + x]
+        if adobe_transform == 2 {
+          out[o] = jpeg_blinn(255 - red, k)
+          out[o + 1] = jpeg_blinn(255 - green, k)
+          out[o + 2] = jpeg_blinn(255 - blue, k)
         } else {
-          out[o] = clamp8(r)
-          out[o + 1] = clamp8(g)
-          out[o + 2] = clamp8(bl)
+          out[o] = jpeg_blinn(red, k)
+          out[o + 1] = jpeg_blinn(green, k)
+          out[o + 2] = jpeg_blinn(blue, k)
         }
       } else {
-        let v = clamp8(at(0, x, y))
-        out[o] = v
-        out[o + 1] = v
-        out[o + 2] = v
+        out[o] = red.to_byte()
+        out[o + 1] = green.to_byte()
+        out[o + 2] = blue.to_byte()
       }
     }
   }
   Some((width, height, out))
 }
 
-///|
 fn jpeg_scan(r : JReader, comps : Array[JComp], scomps : Array[JComp], dc_tables : Array[Option[JHuff]], ac_tables : Array[Option[JHuff]], qt : Array[FixedArray[Int]], progressive : Bool, restart : Int, mcux : Int, mcuy : Int, width : Int, height : Int, ss : Int, se : Int, ah : Int, al : Int) -> Unit {
   for c in scomps {
     c.dc_pred = 0
@@ -455,7 +459,7 @@ fn jpeg_scan(r : JReader, comps : Array[JComp], scomps : Array[JComp], dc_tables
         if size != 0 {
           pos += run
           let v = jextend(r.get_bits(size), size)
-          let t = jpeg_unzigzag[pos & 63]
+          let t = jpeg_unzigzag[pos & 63].to_int()
           tmp[t] = v * q[t]
           pos += 1
         } else if run != 15 {
@@ -520,7 +524,7 @@ fn jpeg_scan(r : JReader, comps : Array[JComp], scomps : Array[JComp], dc_tables
           if k > 63 {
             break
           }
-          coef[base + jpeg_unzigzag[k]] = jextend(r.get_bits(size), size) * (1 << al)
+          coef[base + jpeg_unzigzag[k].to_int()] = jextend(r.get_bits(size), size) * (1 << al)
           k += 1
         }
       }
@@ -548,7 +552,7 @@ fn jpeg_scan(r : JReader, comps : Array[JComp], scomps : Array[JComp], dc_tables
           value = if r.get_bit() == 1 { p1 } else { m1 }
         }
         while k <= se {
-          let z = base + jpeg_unzigzag[k]
+          let z = base + jpeg_unzigzag[k].to_int()
           if coef[z] != 0 {
             if r.get_bit() == 1 && (coef[z] & p1) == 0 {
               coef[z] = if coef[z] >= 0 { coef[z] + p1 } else { coef[z] + m1 }
@@ -569,7 +573,7 @@ fn jpeg_scan(r : JReader, comps : Array[JComp], scomps : Array[JComp], dc_tables
     }
     if c.eobrun > 0 {
       while k <= se {
-        let z = base + jpeg_unzigzag[k]
+        let z = base + jpeg_unzigzag[k].to_int()
         if coef[z] != 0 {
           if r.get_bit() == 1 && (coef[z] & p1) == 0 {
             coef[z] = if coef[z] >= 0 { coef[z] + p1 } else { coef[z] + m1 }
@@ -833,6 +837,26 @@ fn jpeg_idct_4x4(inp : FixedArray[Int], out : FixedArray[Int], at : Int, stride 
   }
 }
 
+fn jpeg_horizontal(w : Int, input : FixedArray[Int], dst : FixedArray[Int], at : Int) -> Unit {
+  // input w long, written 2w long at `at`
+  if w == 1 {
+    dst[at] = input[0]
+    dst[at + 1] = input[0]
+    return
+  }
+  dst[at] = input[0]
+  dst[at + 1] = (input[0] * 3 + input[1] + 2) >> 2
+  for k in 1..<(w - 1) {
+    let sample = 3 * input[k] + 2
+    dst[at + 2 * k] = (sample + input[k - 1]) >> 2
+    dst[at + 2 * k + 1] = (sample + input[k + 1]) >> 2
+  }
+  dst[at + 2 * w - 2] = (3 * input[w - 1] + input[w - 2] + 2) >> 2
+  dst[at + 2 * w - 1] = input[w - 1]
+}
+
+fn jpeg_row(h : Int, y : Int) -> Int { if y < 0 { 0 } else if y >= h { h - 1 } else { y } }
+
 // ── upsampling ─────────────
 
 ///|
@@ -849,38 +873,20 @@ fn jpeg_upsample(c : JComp, hmax : Int, vmax : Int, lone : Bool) -> FixedArray[I
   let ow = w * hs
   let oh = h * vs
   let out = FixedArray::make(ow * oh, 0)
-  let row = fn(y : Int) -> Int { if y < 0 { 0 } else if y >= h { h - 1 } else { y } }
-  let horizontal = fn(input : FixedArray[Int], dst : FixedArray[Int], at : Int) {
-    // input w long, written 2w long at `at`
-    if w == 1 {
-      dst[at] = input[0]
-      dst[at + 1] = input[0]
-      return
-    }
-    dst[at] = input[0]
-    dst[at + 1] = (input[0] * 3 + input[1] + 2) >> 2
-    for k in 1..<(w - 1) {
-      let sample = 3 * input[k] + 2
-      dst[at + 2 * k] = (sample + input[k - 1]) >> 2
-      dst[at + 2 * k + 1] = (sample + input[k + 1]) >> 2
-    }
-    dst[at + 2 * w - 2] = (3 * input[w - 1] + input[w - 2] + 2) >> 2
-    dst[at + 2 * w - 1] = input[w - 1]
-  }
   if hs == 2 && vs == 1 {
     let line = FixedArray::make(w, 0)
     for y in 0..<h {
       for x in 0..<w {
         line[x] = src[y * w + x]
       }
-      horizontal(line, out, y * ow)
+      jpeg_horizontal(w, line, out, y * ow)
     }
   } else if vs == 2 && (hs == 1 || hs == 2) {
     let top = FixedArray::make(w, 0)
     let bottom = FixedArray::make(w, 0)
     for y in 0..<h {
-      let up = row(y - 1)
-      let down = row(y + 1)
+      let up = jpeg_row(h, y - 1)
+      let down = jpeg_row(h, y + 1)
       for x in 0..<w {
         let near = src[y * w + x]
         top[x] = (3 * near + 2 + src[up * w + x]) >> 2
@@ -892,8 +898,8 @@ fn jpeg_upsample(c : JComp, hmax : Int, vmax : Int, lone : Bool) -> FixedArray[I
           out[(2 * y + 1) * ow + x] = bottom[x]
         }
       } else {
-        horizontal(top, out, (2 * y) * ow)
-        horizontal(bottom, out, (2 * y + 1) * ow)
+        jpeg_horizontal(w, top, out, (2 * y) * ow)
+        jpeg_horizontal(w, bottom, out, (2 * y + 1) * ow)
       }
     }
   } else {

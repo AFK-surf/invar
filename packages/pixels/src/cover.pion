@@ -96,50 +96,48 @@ fn span(cover : FixedArray[Double], pw : Int, row : Int, xa : Double, xb : Doubl
   cover[base + ib] = cover[base + ib] + (b - ib.to_double()) * k
 }
 
+fn stroke_segment(cover : FixedArray[Double], pw : Int, ph : Int, hw : Double, ax : Double, ay : Double, bx : Double, by : Double) -> Unit {
+  let x0 = cover_imax((cover_dmin(ax, bx) - hw - 1.0).floor().to_int(), 0)
+  let x1 = cover_imin((cover_dmax(ax, bx) + hw + 1.0).ceil().to_int(), pw - 1)
+  let y0 = cover_imax((cover_dmin(ay, by) - hw - 1.0).floor().to_int(), 0)
+  let y1 = cover_imin((cover_dmax(ay, by) + hw + 1.0).ceil().to_int(), ph - 1)
+  for y in y0..=y1 {
+    for x in x0..=x1 {
+      let d = seg_dist(x.to_double() + 0.5, y.to_double() + 0.5, ax, ay, bx, by)
+      let v = hw - d + 0.5
+      if v > 0.0 {
+        let v = if v > 1.0 { 1.0 } else { v }
+        if v > cover[y * pw + x] {
+          cover[y * pw + x] = v
+        }
+      }
+    }
+  }
+}
+
 ///|
 /// How much of each pixel of `cover` a stroke along `pts` (x y …, in pixels; `closed` back to its first) `hw` wide
 /// either side of its line covers (round ends and joins), as the most any of its segments does, where that is more
 /// than it holds.
 pub fn stroke_cover(cover : FixedArray[Double], pw : Int, ph : Int, pts : Array[Double], closed : Bool, hw : Double) -> Unit {
   let n = pts.length() / 2
-  let seg = fn(ax : Double, ay : Double, bx : Double, by : Double) {
-    let x0 = cover_imax((cover_dmin(ax, bx) - hw - 1.0).floor().to_int(), 0)
-    let x1 = cover_imin((cover_dmax(ax, bx) + hw + 1.0).ceil().to_int(), pw - 1)
-    let y0 = cover_imax((cover_dmin(ay, by) - hw - 1.0).floor().to_int(), 0)
-    let y1 = cover_imin((cover_dmax(ay, by) + hw + 1.0).ceil().to_int(), ph - 1)
-    let s = [ax, ay, bx, by]
-    for y in y0..=y1 {
-      for x in x0..=x1 {
-        let d = seg_dist(x.to_double() + 0.5, y.to_double() + 0.5, s, 0)
-        let v = hw - d + 0.5
-        if v > 0.0 {
-          let v = if v > 1.0 { 1.0 } else { v }
-          if v > cover[y * pw + x] {
-            cover[y * pw + x] = v
-          }
-        }
-      }
-    }
-  }
   if n == 1 {
-    seg(pts[0], pts[1], pts[0], pts[1])
+    stroke_segment(cover, pw, ph, hw, pts[0], pts[1], pts[0], pts[1])
     return
   }
   for k in 0..<(n - 1) {
-    seg(pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3])
+    stroke_segment(cover, pw, ph, hw, pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3])
   }
   if closed {
-    seg(pts[2 * n - 2], pts[2 * n - 1], pts[0], pts[1])
+    stroke_segment(cover, pw, ph, hw, pts[2 * n - 2], pts[2 * n - 1], pts[0], pts[1])
   }
 }
 
 ///|
-/// How far (px, py) is from the segment of `s` at `k` (x0 y0 x1 y1).
-fn seg_dist(px : Double, py : Double, s : Array[Double], k : Int) -> Double {
-  let ax = s[k]
-  let ay = s[k + 1]
-  let dx = s[k + 2] - ax
-  let dy = s[k + 3] - ay
+/// How far (px, py) is from the segment from (ax, ay) to (bx, by).
+fn seg_dist(px : Double, py : Double, ax : Double, ay : Double, bx : Double, by : Double) -> Double {
+  let dx = bx - ax
+  let dy = by - ay
   let l2 = dx * dx + dy * dy
   let t = if l2 <= 0.0 {
     0.0

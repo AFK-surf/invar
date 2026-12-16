@@ -1,48 +1,32 @@
 import "collections"
 import "png"
-import "utf16"
 
 // Pixels made here written as a PNG (a picture to hand to the host, as @ui.add_image takes it, or to a clipboard): its
 // rows in stored deflate blocks, nothing compressed (what is made here is small; every decoder reads it).
 
-///|
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: png_crc_table
-
-///|
-struct PngOut {
-  buf : Array[Byte]
-}
-
-///|
-fn PngOut::byte(self : PngOut, v : Int) -> Unit {
-  self.buf.push((v & 0xFF).to_byte())
-}
-
-///|
-fn PngOut::u32(self : PngOut, v : UInt) -> Unit {
-  self.byte((v >> 24).reinterpret_as_int())
-  self.byte((v >> 16).reinterpret_as_int())
-  self.byte((v >> 8).reinterpret_as_int())
-  self.byte(v.reinterpret_as_int())
-}
-
-///|
-fn PngOut::chunk(self : PngOut, kind : String, data : Array[Byte]) -> Unit {
-  self.u32(data.length().reinterpret_as_uint())
-  let start = self.buf.length()
-  { let text = kind; let text_len = text.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text, pos_1); pos_1 = next_pos; let ch = cp_1;
-    self.byte(ch.to_int())
-  } }
-  for b in data {
-    self.buf.push(b)
+///| Reflected CRC-32. Each pass fills the indices with one more input bit set.
+fn png_crc_table() -> ImmArray[UInt] {
+  let slot = png_crc_once.lock()
+  let table = match slot {
+    Some(t) => t
+    None => {
+      let t = FixedArray::make(256, 0U)
+      let mut bit = 0xEDB88320U
+      let mut mask = 128
+      while mask > 0 {
+        for k = 0; k < 256; k = k + 2 * mask {
+          t[k + mask] = t[k] ^ bit
+        }
+        bit = (bit >> 1) ^ (if (bit & 1U) != 0U { 0xEDB88320U } else { 0U })
+        mask = mask >> 1
+      }
+      let table = t.to_imm()
+      png_crc_once.set(Some(table))
+      table
+    }
   }
-  let mut c = 0xFFFFFFFFU
-  for i in start..<self.buf.length() {
-    c = png_crc_table[((c ^ self.buf[i].to_int().reinterpret_as_uint()) & 0xFFU).reinterpret_as_int()] ^
-    (c >> 8)
-  }
-  self.u32(c ^ 0xFFFFFFFFU)
+  png_crc_once.unlock()
+  table
 }
 
 ///|
@@ -65,10 +49,10 @@ fn png_u32(out : FixedArray[Byte], at : Int, v : Int) -> Unit {
 
 ///|
 /// A chunk's CRC written after its kind and body (`out` from `from` to `until`).
-fn png_crc(out : FixedArray[Byte], from : Int, until : Int) -> Unit {
+fn png_crc(out : FixedArray[Byte], from : Int, until : Int, table : ImmArray[UInt]) -> Unit {
   let mut c = 0xFFFFFFFFU
   for i in from..<until {
-    c = png_crc_table[((c ^ out[i].to_int().reinterpret_as_uint()) & 0xFFU).reinterpret_as_int()] ^ (c >> 8)
+    c = table[((c ^ out[i].to_int().reinterpret_as_uint()) & 0xFFU).reinterpret_as_int()] ^ (c >> 8)
   }
   png_u32(out, until, (c ^ 0xFFFFFFFFU).reinterpret_as_int())
 }
@@ -78,6 +62,24 @@ fn png_crc(out : FixedArray[Byte], from : Int, until : Int) -> Unit {
 fn png_chunk_head(out : FixedArray[Byte], at : Int, length : Int, kind : Int) -> Unit {
   png_u32(out, at, length)
   png_u32(out, at + 4, kind)
+}
+
+///|
+fn png_buffer(w : Int, h : Int, zlen : Int, color_type : Byte, table : ImmArray[UInt]) -> FixedArray[Byte] {
+  let out = FixedArray::make(8 + 25 + (12 + zlen) + 12, 0.to_byte())
+  for i, b in [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+    out[i] = b.to_byte()
+  }
+  // (IHDR)
+  png_chunk_head(out, 8, 13, 0x49484452)
+  png_u32(out, 16, w)
+  png_u32(out, 20, h)
+  out[24] = 8.to_byte()
+  out[25] = color_type
+  png_crc(out, 12, 29, table)
+  // (IDAT)
+  png_chunk_head(out, 33, zlen, 0x49444154)
+  out
 }
 
 ///|
@@ -91,19 +93,8 @@ pub fn png(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
   let raw = h * (stride + 1)
   let blocks = if raw == 0 { 1 } else { (raw + 65534) / 65535 }
   let zlen = 2 + 5 * blocks + raw + 4
-  let out = FixedArray::make(8 + 25 + (12 + zlen) + 12, 0.to_byte())
-  for i, b in [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
-    out[i] = b.to_byte()
-  }
-  // (IHDR)
-  png_chunk_head(out, 8, 13, 0x49484452)
-  png_u32(out, 16, w)
-  png_u32(out, 20, h)
-  out[24] = 8.to_byte()
-  out[25] = 6.to_byte()
-  png_crc(out, 12, 29)
-  // (IDAT)
-  png_chunk_head(out, 33, zlen, 0x49444154)
+  let table = png_crc_table()
+  let out = png_buffer(w, h, zlen, 6.to_byte(), table)
   out[41] = 120.to_byte()
   out[42] = 1.to_byte()
   let mut o = 43
@@ -177,21 +168,25 @@ pub fn png(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
   b = b % 65521U
   png_u32(out, o, ((b << 16) | a).reinterpret_as_int())
   o = o + 4
-  png_crc(out, 37, o)
-  o = o + 4
-  // (IEND)
+  png_finish(out, o, table)
+}
+
+fn png_finish(out : FixedArray[Byte], idat_end : Int, table : ImmArray[UInt]) -> Bytes {
+  png_crc(out, 37, idat_end, table)
+  let o = idat_end + 4
   png_chunk_head(out, o, 0, 0x49454E44)
-  png_crc(out, o + 4, o + 8)
-  collections::bytes_from_array(collections::fixed_array_slice_clamp(out, 0, out.length()))
+  // The empty IEND chunk always has the same CRC.
+  png_u32(out, o + 8, 0xAE426082U.reinterpret_as_int())
+  collections::bytes_from_fixed_array(out)
 }
 
 ///|
 /// 4-bit indexed-colour pixels (`w` × `h`, `indices` 0..15 per pixel, `palette` 3 bytes per colour, `alphas` 1 byte per
 /// colour) as a PNG (color type 3, bit depth 4, PLTE + tRNS), delegated to official `png` (`png-v0.1.2`).
 pub fn png_indexed(w : Int, h : Int, palette : FixedArray[Byte], alphas : FixedArray[Byte], indices : FixedArray[Byte]) -> Bytes {
-  let pal_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(palette, 0, palette.length()))
-  let trns_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(alphas, 0, alphas.length()))
-  let idx_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(indices, 0, indices.length()))
+  let pal_b = collections::bytes_from_fixed_array(palette)
+  let trns_b = collections::bytes_from_fixed_array(alphas)
+  let idx_b = collections::bytes_from_fixed_array(indices)
   match png::encode_indexed(w, h, 4, pal_b, trns_b, idx_b) {
     Ok(b) => b
     Err(_) => Bytes::new(0)

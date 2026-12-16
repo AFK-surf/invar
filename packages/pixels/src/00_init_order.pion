@@ -1,19 +1,16 @@
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
-let jpeg_unzigzag : FixedArray[Int] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+let jpeg_unzigzag : ImmArray[Byte] = [
+  b'\x00', b'\x01', b'\x08', b'\x10', b'\x09', b'\x02', b'\x03', b'\x0a', b'\x11', b'\x18', b'\x20', b'\x19',
+  b'\x12', b'\x0b', b'\x04', b'\x05', b'\x0c', b'\x13', b'\x1a', b'\x21', b'\x28', b'\x30', b'\x29', b'\x22',
+  b'\x1b', b'\x14', b'\x0d', b'\x06', b'\x07', b'\x0e', b'\x15', b'\x1c', b'\x23', b'\x2a', b'\x31', b'\x38',
+  b'\x39', b'\x32', b'\x2b', b'\x24', b'\x1d', b'\x16', b'\x0f', b'\x17', b'\x1e', b'\x25', b'\x2c', b'\x33',
+  b'\x3a', b'\x3b', b'\x34', b'\x2d', b'\x26', b'\x1f', b'\x27', b'\x2e', b'\x35', b'\x3c', b'\x3d', b'\x36',
+  b'\x2f', b'\x37', b'\x3e', b'\x3f',
+]
 
-let png_crc_table : FixedArray[UInt] = {
-  let t = FixedArray::make(256, 0U)
-  for n in 0..<256 {
-    let mut c = n.reinterpret_as_uint()
-    for _ in 0..<8 {
-      c = if (c & 1U) != 0U { 0xEDB88320U ^ (c >> 1) } else { c >> 1 }
-    }
-    t[n] = c
-  }
-  t
-}
+let png_crc_once : Mutex[Option[ImmArray[UInt]]] = Mutex::new(Option::None)
 
 let z_window : Int = 32768
 
@@ -27,62 +24,31 @@ let z_chain : Int = 6
 
 let z_block : Int = 16384
 
-let len_base : Array[Int] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+let len_base : ImmArray[Int] = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17,
+  19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+  131, 163, 195, 227, 258,
+]
 
-let len_extra : Array[Int] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+let len_extra : ImmArray[Byte] = [
+  b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x00', b'\x01', b'\x01', b'\x01', b'\x01',
+  b'\x02', b'\x02', b'\x02', b'\x02', b'\x03', b'\x03', b'\x03', b'\x03', b'\x04', b'\x04', b'\x04', b'\x04',
+  b'\x05', b'\x05', b'\x05', b'\x05', b'\x00',
+]
 
-let dist_base : Array[Int] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+let dist_base : ImmArray[Int] = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49,
+  65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073,
+  4097, 6145, 8193, 12289, 16385, 24577,
+]
 
-let dist_extra : Array[Int] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+let dist_extra : ImmArray[Byte] = [
+  b'\x00', b'\x00', b'\x00', b'\x00', b'\x01', b'\x01', b'\x02', b'\x02', b'\x03', b'\x03', b'\x04', b'\x04',
+  b'\x05', b'\x05', b'\x06', b'\x06', b'\x07', b'\x07', b'\x08', b'\x08', b'\x09', b'\x09', b'\x0a', b'\x0a',
+  b'\x0b', b'\x0b', b'\x0c', b'\x0c', b'\x0d', b'\x0d',
+]
 
-let cl_order : Array[Int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-
-let len_code : FixedArray[Int] = {
-  let t = FixedArray::make(z_max + 1, 0)
-  for c in 0..<29 {
-    let top = if c == 28 { z_max } else { len_base[c + 1] - 1 }
-    for l in len_base[c]..=top {
-      t[l] = c
-    }
-  }
-  // (258 its own code, not the last of 227's)
-  t[z_max] = 28
-  t
-}
-
-let dist_near : FixedArray[Int] = {
-  let t = FixedArray::make(256, 0)
-  for c in 0..<30 {
-    for d in dist_base[c]..<(dist_base[c] + (1 << dist_extra[c])) {
-      if d <= 256 {
-        t[d - 1] = c
-      }
-    }
-  }
-  t
-}
-
-let dist_far : FixedArray[Int] = {
-  let t = FixedArray::make(256, 0)
-  for c in 0..<30 {
-    for d in dist_base[c]..<(dist_base[c] + (1 << dist_extra[c])) {
-      if d > 256 {
-        t[(d - 1) >> 7] = c
-      }
-    }
-  }
-  t
-}
-
-let fixed_lens : FixedArray[Int] = {
-  let t = FixedArray::make(288, 8)
-  for i in 144..<256 {
-    t[i] = 9
-  }
-  for i in 256..<280 {
-    t[i] = 7
-  }
-  t
-}
-
-let fixed_dist_lens : FixedArray[Int] = FixedArray::make(30, 5)
+let cl_order : ImmArray[Byte] = [
+  b'\x10', b'\x11', b'\x12', b'\x00', b'\x08', b'\x07', b'\x09', b'\x06', b'\x0a', b'\x05', b'\x0b', b'\x04',
+  b'\x0c', b'\x03', b'\x0d', b'\x02', b'\x0e', b'\x01', b'\x0f',
+]

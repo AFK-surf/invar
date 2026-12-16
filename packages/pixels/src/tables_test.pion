@@ -1,0 +1,112 @@
+test "JPEG diagonals and PNG reflected CRC lookup" {
+  let mut slot = 0
+  for diagonal in 0..<15 {
+    for j in 0..<8 {
+      let row = if diagonal % 2 == 0 { 7 - j } else { j }
+      let col = diagonal - row
+      if col >= 0 && col < 8 {
+        if jpeg_unzigzag[slot].to_int() != row * 8 + col { panic("zigzag") }
+        slot += 1
+      }
+    }
+  }
+  let table = png_crc_table()
+  for n in 0..<256 {
+    let mut crc = n.reinterpret_as_uint()
+    for _ in 0..<8 {
+      crc = (crc >> 1) ^ (if (crc & 1U) == 0U { 0U } else { 0xEDB88320U })
+    }
+    if table[n] != crc { panic("CRC") }
+  }
+}
+
+test "RFC 1951 length and distance ranges and code lengths" {
+  let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  for i, v in order { if cl_order[i].to_int() != v { panic("code length order") } }
+  let mut length = 3
+  for i in 0..<29 {
+    let extra = if i < 8 || i == 28 { 0 } else { i / 4 - 1 }
+    if len_base[i] != length || len_extra[i].to_int() != extra { panic("length bounds") }
+    let end = if i == 27 { 258 } else { length + (1 << extra) }
+    for n in length..<end { if length_code(n) != i { panic("length code") } }
+    length = end
+  }
+  let mut distance = 1
+  for i in 0..<30 {
+    let extra = if i < 4 { 0 } else { i / 2 - 1 }
+    if dist_base[i] != distance || dist_extra[i].to_int() != extra { panic("distance bounds") }
+    let end = distance + (1 << extra)
+    for n in distance..<end { if dist_code(n) != i { panic("distance code") } }
+    distance = end
+  }
+  let lens = FixedArray::make(288, 8)
+  for i in 144..<256 { lens[i] = 9 }
+  for i in 256..<280 { lens[i] = 7 }
+  let codes = codes_of(lens)
+  for i in 0..<288 {
+    if fixed_literal_length(i) != lens[i] || fixed_literal_code(i) != codes[i] { panic("fixed literal") }
+  }
+  let distances = codes_of(FixedArray::make(30, 5))
+  for i in 0..<30 { if reverse_bits(i, 5) != distances[i] { panic("fixed distance") } }
+}
+
+fn matches_fixed_png(png : Bytes) -> Bool {
+  let expected : ImmArray[Byte] = [
+    b'\x89', b'\x50', b'\x4e', b'\x47', b'\x0d', b'\x0a', b'\x1a', b'\x0a', b'\x00', b'\x00', b'\x00', b'\x0d',
+    b'\x49', b'\x48', b'\x44', b'\x52', b'\x00', b'\x00', b'\x00', b'\x03', b'\x00', b'\x00', b'\x00', b'\x02',
+    b'\x08', b'\x02', b'\x00', b'\x00', b'\x00', b'\x12', b'\x16', b'\xf1', b'\x4d', b'\x00', b'\x00', b'\x00',
+    b'\x12', b'\x49', b'\x44', b'\x41', b'\x54', b'\x78', b'\x01', b'\x63', b'\x64', b'\x60', b'\xf8', b'\xcf',
+    b'\x00', b'\x06', b'\x4c', b'\x10', b'\x0a', b'\x08', b'\x00', b'\x11', b'\x2b', b'\x01', b'\x03', b'\xff',
+    b'\x02', b'\xe7', b'\x25', b'\x00', b'\x00', b'\x00', b'\x00', b'\x49', b'\x45', b'\x4e', b'\x44', b'\xae',
+    b'\x42', b'\x60', b'\x82',
+  ]
+  if png.length() != expected.length() { return false }
+  for i in 0..<png.length() { if png[i] != expected[i] { return false } }
+  true
+}
+
+test "streaming PNG fixed block wire bytes" {
+  let (png, _) = written(3, 2, 2, fn(_, _) { 255 })
+  if !matches_fixed_png(png) { panic("fixed PNG bytes") }
+}
+
+test "streaming PNG dynamic block wire bytes" {
+  let (png, _) = written(10, 5, 5, fn(x, y) {
+    let i = y * 10 + x
+    (((i / 9) % 23) << 16) | (((i / 64) % 13) << 8) | 255
+  })
+  let expected : ImmArray[Byte] = [
+    b'\x89', b'\x50', b'\x4e', b'\x47', b'\x0d', b'\x0a', b'\x1a', b'\x0a', b'\x00', b'\x00', b'\x00', b'\x0d',
+    b'\x49', b'\x48', b'\x44', b'\x52', b'\x00', b'\x00', b'\x00', b'\x0a', b'\x00', b'\x00', b'\x00', b'\x05',
+    b'\x08', b'\x02', b'\x00', b'\x00', b'\x00', b'\xf3', b'\x06', b'\xea', b'\x3f', b'\x00', b'\x00', b'\x00',
+    b'\x2d', b'\x49', b'\x44', b'\x41', b'\x54', b'\x78', b'\x01', b'\x75', b'\xc9', b'\x51', b'\x0e', b'\x00',
+    b'\x10', b'\x0c', b'\x44', b'\xc1', b'\x5d', b'\xdc', b'\xff', b'\xca', b'\x3c', b'\x91', b'\x08', b'\x69',
+    b'\x3b', b'\xbf', b'\x63', b'\x69', b'\xaa', b'\xc0', b'\xd9', b'\x45', b'\x73', b'\x70', b'\xcb', b'\xfa',
+    b'\xdc', b'\xee', b'\x1e', b'\xfa', b'\x1e', b'\x3c', b'\xfe', b'\x7e', b'\x0f', b'\x0b', b'\xc6', b'\x7e',
+    b'\x05', b'\x10', b'\x8f', b'\xef', b'\x90', b'\xf6', b'\x00', b'\x00', b'\x00', b'\x00', b'\x49', b'\x45',
+    b'\x4e', b'\x44', b'\xae', b'\x42', b'\x60', b'\x82',
+  ]
+  if png.length() != expected.length() { panic("PNG size") }
+  for i in 0..<png.length() { if png[i] != expected[i] { panic("PNG wire bytes") } }
+}
+
+test "eight concurrent first PNG encodes agree with the reference bytes" (world : World) {
+  let ready : Channel[Int] = Channel::new(8)
+  let start : Channel[Int] = Channel::new(8)
+  let finished : Channel[Bool] = Channel::new(8)
+  scope(world, fn(s : Scope) -> Unit {
+    for _ in 0..<8 {
+      spawn(s, fn() -> Unit {
+        let _ = ready.send(1)
+        let _ = start.recv()
+        let (png, _) = written(3, 2, 2, fn(_, _) { 255 })
+        let _ = finished.send(matches_fixed_png(png))
+      })
+    }
+    for _ in 0..<8 { let _ = ready.recv() }
+    for _ in 0..<8 { let _ = start.send(1) }
+    for _ in 0..<8 {
+      if finished.recv() != Some(true) { panic("concurrent PNG bytes") }
+    }
+  })
+}

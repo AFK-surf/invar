@@ -48,12 +48,12 @@ pub fn png_with_phys(png : Bytes, ppm_x : Int, ppm_y : Int) -> Bytes {
     return png
   }
   // Build the 9-byte pHYs payload (x_ppm, y_ppm, unit=1 meter) as a 21-byte PNG chunk.
-  let phys_out : PngOut = PngOut::{ buf: [] }
-  let phys_data : PngOut = PngOut::{ buf: [] }
-  phys_data.u32(ppm_x.reinterpret_as_uint())
-  phys_data.u32(ppm_y.reinterpret_as_uint())
-  phys_data.byte(1)
-  phys_out.chunk("pHYs", phys_data.buf)
+  let phys = FixedArray::make(21, 0.to_byte())
+  png_chunk_head(phys, 0, 9, 0x70485973)
+  png_u32(phys, 8, ppm_x)
+  png_u32(phys, 12, ppm_y)
+  phys[16] = 1.to_byte()
+  png_crc(phys, 4, 17, png_crc_table())
 
   let out : Array[Byte] = []
   let mut i = 0
@@ -61,7 +61,7 @@ pub fn png_with_phys(png : Bytes, ppm_x : Int, ppm_y : Int) -> Bytes {
     out.push(png[i])
     i = i + 1
   }
-  for b in phys_out.buf {
+  for b in phys {
     out.push(b)
   }
   // Copy remaining chunks, stripping any pre-existing pHYs (at most one allowed) and Apple's private iDOT
