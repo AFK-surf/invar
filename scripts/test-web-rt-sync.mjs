@@ -13,13 +13,15 @@ import * as min from "../web/pion_wasm_rt_web.min.mjs";
 import { attachHostBridge } from "../web/pion_host_bridge.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const SYMS = ["pion_rt_trim_thread", "pion_rt_allocator_stats", "pion_str_slice_to_double", "pion_strbuf_push_double", "pion_rt_allocator_slab_classes"];
+const SYMS = ["pion_rt_trim_thread", "pion_rt_allocator_stats", "pion_str_slice_to_double", "pion_strbuf_push_double", "pion_rt_allocator_slab_classes", "__pion_rt_abi_v6"];
 
 // --- the two files: same pion_rt keys, all tested imports present ---
 const keysOf = (m) => Object.keys(m.createPionRuntime({}).imports.pion_rt).sort();
 const fullKeys = keysOf(full), minKeys = keysOf(min);
 assert.deepEqual(minKeys, fullKeys, "pion_wasm_rt_web.min.mjs and pion_wasm_rt_web.mjs offer different pion_rt imports");
 for (const s of SYMS) assert.ok(fullKeys.includes(s), `pion_rt.${s} missing from the browser runtime`);
+assert.equal(full.PION_WASM_RT_ABI, 6);
+assert.ok(!fullKeys.includes("__pion_rt_abi_v5"));
 assert.equal(min.PION_WASM_RT_ABI, full.PION_WASM_RT_ABI, "runtime ABI differs between the two files");
 // (the dist page imports the .min file: it must not lag the readable one)
 assert.equal(fs.readFileSync(path.join(root, "web/pion_wasm_rt_web.min.mjs"), "utf8").includes("pion_strbuf_push_double"), true);
@@ -31,12 +33,12 @@ const leb = (n) => { const o = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 
 const vec = (items) => [...leb(items.length), ...items.flat()];
 const str = (s) => [...leb(s.length), ...Buffer.from(s)];
 const section = (id, body) => [id, ...leb(body.length), ...body];
-const types = [[], [I64, I32], [I64, I64, I64, I64], [I64, F64], [I64, I32]];
-const results = [[], [], [F64], [], [I32]];
+const types = [[], [I64, I32], [I64, I64, I64, I64], [I64, F64], [I64, I32], []];
+const results = [[], [], [F64], [], [I32], []];
 const typeSec = section(1, vec(types.map((p, i) => [0x60, ...vec(p.map((t) => [t])), ...vec(results[i].map((t) => [t]))])));
 const importSec = section(2, vec(SYMS.map((s, i) => [...str("pion_rt"), ...str(s), 0x00, i])));
 const funcSec = section(3, vec(SYMS.map((_, i) => [i])));
-const names = ["trim", "stats", "slice", "push", "slabs"];
+const names = ["trim", "stats", "slice", "push", "slabs", "abi"];
 const exportSec = section(7, vec(names.map((n, i) => [...str(n), 0x00, SYMS.length + i])));
 const body = (i) => { const b = [0x00, ...types[i].flatMap((_, k) => [0x20, k]), 0x10, i, 0x0b]; return [b.length, ...b]; };
 const codeSec = section(10, vec(SYMS.map((_, i) => body(i))));
@@ -87,8 +89,24 @@ async function check(label, m) {
   { dv().setInt32(scratch, 7, true); assert.equal(x.slice(0n, 0n, 0n, BigInt(scratch)), 0); assert.equal(dv().getInt32(scratch, true), 0, `${label}: null string fails`); }
   assert.equal(x.slice(BigInt(rt.mkStr("2.5")), 0n, 3n, 0n), 2.5, `${label}: null okOut is allowed`);
 
-  // pion_strbuf_push_double(sb, v): shortest round-trip text, appended
   const imp = rt.imports.pion_rt;
+  x.abi();
+  // ABI v6 encodes the owned slots as ~mask. Keep an extra reference to
+  // each child so we can inspect the local count after dropping the parent.
+  const parent = imp.pion_alloc(31 * 8, 0, ~0b101n);
+  const children = [0, 1, 2].map((slot) => {
+    const child = imp.pion_alloc(8, 0, 0n);
+    imp.pion_rc_inc(child);
+    dv().setBigInt64(Number(parent) + slot * 8, child, true);
+    return child;
+  });
+  imp.pion_rc_dec(parent);
+  const localCount = (ptr) => dv().getUint32(Number(ptr) - 24 + 4, true);
+  assert.deepEqual(children.map(localCount), [1, 2, 1], label + ": tagged slot drop mask");
+  imp.pion_rc_dec(children[1]);
+  children.forEach((child) => imp.pion_rc_dec(child));
+
+  // pion_strbuf_push_double(sb, v): shortest round-trip text, appended
   const pushed = (vals) => {
     const sb = imp.pion_strbuf_new(0n);
     for (const v of vals) x.push(BigInt(sb), v);
