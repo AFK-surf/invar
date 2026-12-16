@@ -27,6 +27,28 @@ fn Ctx::paint_lines(self : Ctx, n : Node, alpha : Double) -> Unit {
 /// `lines` drawn from (`ox`, `oy`) (an old view's box's, a node of the window's tree's), each as far along it as it says.
 fn Ctx::emit_lines(self : Ctx, ox : Double, oy : Double, lines : Array[paint::Line], alpha : Double) -> Unit {
   for ln in lines {
+    match ln.arc {
+      Some(a) => {
+        let upto = dclamp(ln.upto, 0.0, 1.0)
+        if upto <= 0.0 || ln.width <= 0.0 || a.r < 0.0 {
+          continue
+        }
+        let hw = ln.width / 2.0
+        let (cx, cy) = (ox + a.cx, oy + a.cy)
+        let sweep = a.sweep * upto
+        if a.r == 0.0 {
+          self.emit_line(cx, cy, cx, cy, hw, ln.color, alpha)
+        } else if sweep.abs() < 1.0e-6 {
+          let x = cx + a.r * dmath::cos(a.from)
+          let y = cy + a.r * dmath::sin(a.from)
+          self.emit_line(x, y, x, y, hw, ln.color, alpha)
+        } else {
+          self.emit_arc(cx, cy, a.r, a.from, sweep, hw, ln.color, alpha)
+        }
+        continue
+      }
+      None => ()
+    }
     let pts = ln.points
     if pts.is_empty() || ln.upto <= 0.0 || ln.width <= 0.0 {
       continue
@@ -74,6 +96,48 @@ fn Ctx::emit_line(self : Ctx, ax : Double, ay : Double, bx : Double, by : Double
   let w = (ax - bx).abs() + 2.0 * (hw + 1.0)
   let h = (ay - by).abs() + 2.0 * (hw + 1.0)
   self.push_inst(x0, y0, w, h, hw, 10.0, 0.0, 0.0, color, alpha, (ax - x0) / w, (ay - y0) / h, (bx - x0) / w, (by - y0) / h)
+  self.line_ink()
+}
+
+///|
+/// Fold the stroke about its bisector in the shader. The centre is relative to the
+/// padded box so translating a cached instance only needs to move its rectangle.
+fn Ctx::emit_arc(self : Ctx, cx : Double, cy : Double, r : Double, from : Double, sweep : Double, hw : Double, color : Int64, alpha : Double) -> Unit {
+  let pi = 3.141592653589793
+  let full = sweep.abs() >= 2.0 * pi - 1.0e-5
+  let mid = from + 0.5 * sweep
+  let half = dmin(sweep.abs() * 0.5, pi)
+  let (cm, sm) = (dmath::cos(mid), dmath::sin(mid))
+  let (sh, ch) = if full { (0.0, -1.0) } else { (dmath::sin(half), dmath::cos(half)) }
+  let mut left = -r
+  let mut right = r
+  let mut top = -r
+  let mut bottom = r
+  if !full {
+    // Endpoint extrema, then the cardinal directions crossed by the sweep.
+    left = r * (cm * ch - (sm * sh).abs())
+    right = r * (cm * ch + (sm * sh).abs())
+    top = r * (sm * ch - (cm * sh).abs())
+    bottom = r * (sm * ch + (cm * sh).abs())
+    if cm >= ch { right = r }
+    if -cm >= ch { left = -r }
+    if sm >= ch { bottom = r }
+    if -sm >= ch { top = -r }
+  }
+  let pad = hw + 1.0
+  let x = cx + left - pad
+  let y = cy + top - pad
+  self.push_inst(x, y, right - left + 2.0 * pad, bottom - top + 2.0 * pad, hw, 10.0, 2.0, 0.0, color, alpha, cm, sm, sh, ch)
+  let b = (self.ninst - 1) * inst_size
+  self.inst[b + 36] = (pad - left).to_float()
+  self.inst[b + 37] = (pad - top).to_float()
+  self.inst[b + 38] = r.to_float()
+  self.inst[b + 39] = 0.0f
+  self.line_ink()
+}
+
+///|
+fn Ctx::line_ink(self : Ctx) -> Unit {
   if glass_paint.ink_r > 0.0 {
     let idx = (self.ninst - 1) * inst_size
     self.inst[idx + 21] = glass_paint.ink_x.to_float()
@@ -112,13 +176,53 @@ pub fn Tester::drawn_lines(self : Tester) -> Array[(Double, Double, Double, Doub
       let by = a[b + 1].to_double()
       let bw = a[b + 2].to_double()
       let bh = a[b + 3].to_double()
-      let (x0, y0) = at(bx + a[b + 12].to_double() * bw, by + a[b + 13].to_double() * bh)
-      let (x1, y1) = at(bx + a[b + 14].to_double() * bw, by + a[b + 15].to_double() * bh)
+      let (u, v) = (a[b + 12].to_double(), a[b + 13].to_double())
+      let (s, t) = (a[b + 14].to_double(), a[b + 15].to_double())
+      let (p0, p1) = if a[b + 6] > 1.5f {
+        let x = bx + a[b + 36].to_double()
+        let y = by + a[b + 37].to_double()
+        let r = a[b + 38].to_double()
+        (at(x + r * (u * t + v * s), y + r * (v * t - u * s)), at(x + r * (u * t - v * s), y + r * (v * t + u * s)))
+      } else {
+        (at(bx + u * bw, by + v * bh), at(bx + s * bw, by + t * bh))
+      }
+      let (x0, y0) = p0
+      let (x1, y1) = p1
       out.push((
         x0,
         y0,
         x1,
         y1,
+        a[b + 4].to_double() * 2.0,
+        (byte(a[b + 8]) << 24) | (byte(a[b + 9]) << 16) | (byte(a[b + 10]) << 8) | byte(a[b + 11]),
+      ))
+    }
+  }
+  out
+}
+
+///|
+/// Circular strokes in window coordinates (centre, radius, bisector angle, unsigned
+/// half sweep, width, RRGGBBAA). Angles are radians. Dots appear only in drawn_lines.
+pub fn Tester::drawn_arcs(self : Tester) -> Array[(Double, Double, Double, Double, Double, Double, Int64)] {
+  self.reads_own()
+  let c = g()
+  let a = c.inst
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if a[b + 5] == 10.0f && a[b + 6] > 1.5f {
+      let byte = fn(v : Float) { (v.to_double() * 255.0 + 0.5).to_int64() & 0xFFL }
+      let ang = a[b + 32].to_double()
+      let px = a[b + 33].to_double()
+      let py = a[b + 34].to_double()
+      let dx = a[b].to_double() + a[b + 36].to_double() - px
+      let dy = a[b + 1].to_double() + a[b + 37].to_double() - py
+      let (ca, sa) = (dmath::cos(ang), dmath::sin(ang))
+      out.push((
+        px + ca * dx - sa * dy, py + sa * dx + ca * dy, a[b + 38].to_double(),
+        dmath::atan2(a[b + 13].to_double(), a[b + 12].to_double()) + ang,
+        dmath::atan2(a[b + 14].to_double(), a[b + 15].to_double()),
         a[b + 4].to_double() * 2.0,
         (byte(a[b + 8]) << 24) | (byte(a[b + 9]) << 16) | (byte(a[b + 10]) << 8) | byte(a[b + 11]),
       ))

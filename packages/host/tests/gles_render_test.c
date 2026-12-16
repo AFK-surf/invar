@@ -12523,8 +12523,17 @@ int main(int argc, char **argv) {
     sc[sn * MB_INST + 36] = 0.0f; sc[sn * MB_INST + 37] = 1.0f;
     sc[sn * MB_INST + 38] = 0.0f; sc[sn * MB_INST + 39] = 1.0f;
     sn++;
+    // Black right semicircle on white, centred at (112, 32).
+    float *arc = sc + sn++ * MB_INST;
+    rect_at(arc, 80, 0, 64, 64, 10, 0, 0, 0, 0, 150, 300);
+    arc[4] = 2.0f; arc[6] = 2.0f;
+    arc[12] = arc[14] = 1.0f;
+    arc[36] = arc[37] = 32.0f; arc[38] = 20.0f;
     gl_present(sc, sn, 1.0, 1.0, 1.0);
     unsigned char *px = pixels_of_fb(test_fb);
+    CHECK(px[4 * ((fb_h - 1 - 64) * fb_w + 264)] == 0);
+    CHECK(px[4 * ((fb_h - 1 - 64) * fb_w + 184)] == 255);
+    CHECK(px[4 * ((fb_h - 1 - 24) * fb_w + 222)] == 0);
     // Check kind 11 center at (14, 14) pt = (28, 28) px (remember GL y is flipped in pixels_of_fb)
     int k11_y = fb_h - 1 - 28;
     int k11_off = (k11_y * fb_w + 28) * 4;

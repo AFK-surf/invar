@@ -19,7 +19,7 @@ fn d88_ref_slot_is(kind : Int, j : Int) -> Int {
     2
   } else if j == 5 || j == 20 || j == 35 {
     3
-  } else if j == 6 && kind == 11 {
+  } else if j == 6 && (kind == 10 || kind == 11) {
     3
   } else if j < 8 {
     0

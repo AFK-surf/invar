@@ -1432,7 +1432,7 @@ fn Damage::pair_step_from(
     let a6 = a[oa + 6].to_double()
     let b6 = b[ob + 6].to_double()
     if a6 != b6 {
-      if kind == 11 {
+      if kind == 10 || kind == 11 {
         self.step_known = false
         return
       }
@@ -1494,6 +1494,25 @@ fn Damage::pair_step_from(
             far = dmax(far, (v - u).abs())
           }
         }
+      } else if kind == 10 && (a[oa + 6] > 1.5f || b[ob + 6] > 1.5f) {
+        // Arc directions are unit vectors, so their changes act at the larger radius.
+        let ra = a[oa + 38].to_double()
+        let rb = b[ob + 38].to_double()
+        if !(ra >= 0.0 && ra <= 1.0e6 && rb >= 0.0 && rb <= 1.0e6) {
+          self.step_known = false
+          return
+        }
+        let mut delta = 0.0
+        for j in 12..<16 {
+          let u = a[oa + j].to_double()
+          let v = b[ob + j].to_double()
+          if !(u.abs() <= 1.0e6 && v.abs() <= 1.0e6) {
+            self.step_known = false
+            return
+          }
+          delta = delta + (v - u).abs()
+        }
+        far = dmax(far, dmax(ra, rb) * delta)
       } else if kind == 10 {
         let w = b[ob + 2].to_double()
         let h = b[ob + 3].to_double()
@@ -1751,7 +1770,7 @@ fn Damage::pair_step_from(
     let h = b[ob + 3].to_double()
     let px = b[ob + 33].to_double()
     let py = b[ob + 34].to_double()
-    let reach = if kind == 10 {
+    let reach = if kind == 10 && b[ob + 6] <= 1.5f {
       let mut rr = 0.0
       for e in 0..<2 {
         let sx = b[ob + 12 + 2 * e].to_double()

@@ -4,6 +4,17 @@ import "dmath"
 // window's tree (View::lines) draw, each piece of one an instance the renderers draw as it is (ui's scene.pion kind 10).
 
 ///|
+/// A circular centreline in box coordinates. Angles run clockwise from the right in radians.
+#derive(Eq)
+pub struct Arc {
+  pub cx : Double
+  pub cy : Double
+  pub r : Double
+  pub from : Double
+  pub sweep : Double
+}
+
+///|
 /// A line through `points` (from the top left of the box it is drawn in), `width` wide, its ends and joins round, in
 /// `color` (RRGGBBAA), drawn as far along its length as `upto` (a share of it, 0 … 1: a line as it is being drawn).
 /// Its pieces' round ends lie over each other where they join: a colour that lets what is under it show (its alpha
@@ -11,6 +22,7 @@ import "dmath"
 
 #derive(Eq)
 pub struct Line {
+  pub arc : Option[Arc]
   pub points : Array[(Double, Double)]
   pub width : Double
   pub color : Int64
@@ -21,7 +33,14 @@ pub struct Line {
 pub fn line(points : Array[(Double, Double)], width~ : Double, color~ : Int64, upto? : Double) -> Line {
   let upto = upto.unwrap_or(1.0)
 
-  Line::{ points: points, width: width, color: color, upto: upto }
+  Line::{ arc: None, points: points, width: width, color: color, upto: upto }
+}
+
+///|
+/// A round-capped arc drawn once, even where its ends overlap. As in `arc`, a negative sweep
+/// runs counterclockwise. Progress clips the sweep before a whole turn becomes a closed ring.
+pub fn arc_line(cx : Double, cy : Double, r : Double, from~ : Double, sweep~ : Double, width~ : Double, color~ : Int64, upto? : Double) -> Line {
+  Line::{ points: [], width, color, upto: upto.unwrap_or(1.0), arc: Some(Arc::{ cx, cy, r, from, sweep }) }
 }
 
 ///|

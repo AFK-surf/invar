@@ -2014,11 +2014,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 10
     if (kind == 10) {
-      // a line segment (p.z == 0) or analytic quadratic Bezier stroke (p.z > 0.5, control point in rr.xy)
+      // stroke type in p.z: segment (0), quadratic Bezier (1), circular arc (2)
       // Evaluate in rect-local coordinates (translation-stable to ~1 ulp of world coords).
       vec2 lp = p - v_rect.xy;
       float d;
-      if (v_p.z > 0.5) {
+      if (v_p.z > 1.5) {
+        vec2 q0 = lp - v_rr.xy;
+        vec2 q = vec2(abs(-q0.x * v_c2.y + q0.y * v_c2.x), q0.x * v_c2.x + q0.y * v_c2.y);
+        vec2 sc = v_c2.zw;
+        float ra = v_rr.z;
+        bool cap = (sc.x <= 0.0 && sc.y > 0.0) || (sc.y * q.x > sc.x * q.y);
+        d = (cap ? length(q - sc * ra) : abs(length(q) - ra)) - v_p.x;
+      } else if (v_p.z > 0.5) {
         float s = max(max(v_rect.z, v_rect.w), 1.0);
         vec2 sz = v_rect.zw / s;
         d = mb_sd_quad_bezier(lp / s, v_c2.xy * sz, v_rr.xy * sz, v_c2.zw * sz) * s - v_p.x;

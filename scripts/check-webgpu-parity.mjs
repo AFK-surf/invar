@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Real-GPU Chromium pixel-parity verification for WebGPU vs WebGL2 across:
- *   - All 24 V1..V22 optical / glass / adaptive / surface / custom-shader vectors
+ *   - All V1..V22 optical / glass / adaptive / surface / custom-shader vectors
  *   - All 17 Host E2E checks (H1..H17)
  *   - Async layer export (H.layerReadStart / Take / Cancel + OUTSIDE_LAYER_READ = 26)
  *   - Foreground refractive lens (kind 8), blur layers (kind 14/15), merged liquid glass,
@@ -334,7 +334,7 @@ function buildHarnessHtml() {
       }
     }
 
-    // ==================== 24 V1..V22 OPTICAL & SHADER VECTORS ====================
+    // ==================== V1..V22 OPTICAL & SHADER VECTORS ====================
     // V1: dark regular on #000000
     await runParityCase(report.vectors, 'V1_dark_regular_on_black', () => {
       const s = pack(
@@ -498,6 +498,18 @@ function buildHarnessHtml() {
       soft[52] = 0; soft[53] = 0; soft[54] = 80; soft[55] = 80; // fade bottom over 80pt
       const s = pack(...bg, soft);
       return { gpu: s, gl: s };
+    });
+
+    await runParityCase(report.vectors, 'V17_analytic_arc', () => {
+      const arc = makeInst(32, 32, 64, 64, 10);
+      arc[4] = 2; arc[6] = 2;
+      arc[8] = arc[9] = arc[10] = arc[11] = 1;
+      arc[12] = arc[14] = 1; arc[15] = 0;
+      arc[36] = arc[37] = 32; arc[38] = 20;
+      const s = pack(arc);
+      const check = ({ px }) => px[4 * (128 * 256 + 168)] === 255 &&
+        px[4 * (128 * 256 + 88)] === 0 && px[4 * (88 * 256 + 126)] === 255;
+      return { gpu: s, gl: s, check: (gpu, gl) => check(gpu) && check(gl) };
     });
 
     // V17: VS_AD adaptive ink over dark & light glass (kind 10 + kind 0 adaptive tint)
