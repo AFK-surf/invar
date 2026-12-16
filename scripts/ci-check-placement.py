@@ -49,7 +49,6 @@ COMMANDS = {
     # linux-x86_64's workspace unit tests: disjoint slices (scripts/ci-linux-pkgs.py) and the check of their union.
     "ws-test-linux-pure": re.compile(r"scripts/ci-linux-pkgs\.py --pure\b"),
     "ws-test-linux-stage1": re.compile(r"scripts/ci-linux-pkgs\.py --stage1(?![-\w])"),
-    "ws-test-linux-stage1-other": re.compile(r"scripts/ci-linux-pkgs\.py --stage1-other(?![-\w])"),
     "ws-test-linux-stage2": re.compile(r"scripts/ci-linux-pkgs\.py --rest\b"),
     "ws-test-linux-verify": re.compile(r"scripts/ci-linux-pkgs\.py --verify-json\b"),
     "ws-test-linux-run-pure": re.compile(r'PION_NO_FAST_LD=1 python3 scripts/invar test "\$\{PURE_ARGS\[@\]\}" --json\b'),
@@ -79,7 +78,6 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "android-static": "ci.yml:linux-static-js-java",
     "ws-test-linux-pure": "ci.yml:linux-x86_64",
     "ws-test-linux-stage1": "ci.yml:linux-x86_64",
-    "ws-test-linux-stage1-other": "ci.yml:linux-x86_64",
     "ws-test-linux-stage2": "ci.yml:linux-x86_64",
     "ws-test-linux-verify": "ci.yml:linux-x86_64",
     "ws-test-linux-run-pure": "ci.yml:linux-x86_64",
@@ -309,6 +307,12 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     return errors
 
 
+LINUX_EXACT_CAS = (
+    "CAS_EXACT_HIT: ${{ startsWith(steps.cas-cache.outputs.cache-matched-key, "
+    "format('{0}-full-', steps.pion-env.outputs.cas_base)) }}"
+)
+
+
 def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     """Require linux-x86_64 to run three-stage workspace tests with apt overlap and CAS_EXACT_HIT dual path."""
     errors: list[str] = []
@@ -320,10 +324,10 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     def position(prefix: str, seq: list[str] = lines, start_at: int = 0) -> int:
         return next((i for i in range(start_at, len(seq)) if seq[i].startswith(prefix)), -1)
 
-    if not re.search(r"^\s*CAS_EXACT_HIT:\s*\$\{\{", job_text, re.M) or "steps.cas-cache.outputs.cache-matched-key" not in job_text:
-        errors.append("ci.yml:linux-x86_64 must pass CAS_EXACT_HIT from steps.cas-cache.outputs.cache-matched-key")
+    if LINUX_EXACT_CAS not in lines:
+        errors.append("ci.yml:linux-x86_64 must match the current cas_base and full suffix for CAS_EXACT_HIT")
 
-    for stage, var in (("pure", "PURE"), ("stage1", "STAGE1"), ("stage1-other", "STAGE1_OTHER"), ("rest", "REST")):
+    for stage, var in (("pure", "PURE"), ("stage1", "STAGE1"), ("rest", "REST")):
         for flag in (f"--{stage}", f"--exclude-for-{stage}"):
             if not re.search(rf"scripts/ci-linux-pkgs\.py {flag}(?![-\w])", job_text):
                 errors.append(f"ci.yml:linux-x86_64 does not invoke `scripts/ci-linux-pkgs.py {flag}`")
@@ -349,7 +353,7 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     elif 'touch "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/pure_cas.ready"' not in lines[t0_if + 1:t0_fi]:
         errors.append("ci.yml:linux-x86_64 T=0 CAS_EXACT_HIT branch must touch native_cas.ready and pure_cas.ready")
 
-    # Only partial/cold caches need a build before the shared test launches.
+    # All non-exact cache restores need a build before the shared test launches.
     ws_if = position('if [ "${CAS_EXACT_HIT:-}" != "true" ]; then', start_at=max(0, apt_wait))
     ws_else = -1
     ws_fi = -1
@@ -367,7 +371,7 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
                     ws_fi = idx
                     break
     if ws_if < 0 or ws_else >= 0 or ws_fi <= ws_if:
-        errors.append("ci.yml:linux-x86_64 must guard only the partial/cold CAS warmup with CAS_EXACT_HIT != true")
+        errors.append("ci.yml:linux-x86_64 must guard only the non-exact CAS warmup with CAS_EXACT_HIT != true")
     else:
         cold = lines[ws_if + 1:ws_fi]
         build = position('python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" >', cold)
@@ -381,9 +385,7 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
         end = position("PID_WS_TEST=$!", start_at=ws_fi + 1)
         shared = lines[ws_fi + 1:end] if end >= 0 else []
         lanes = [
-            ("ui", 'python3 scripts/invar test --jobs 1 --pkg ui --json > "$CI_JSON_DIR/ws_test_ui.json"', "UI_PID"),
-            ("film", 'python3 scripts/invar test --jobs 1 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json"', "FILM_PID"),
-            ("stage1_other", 'python3 scripts/invar test --jobs 1 "${STAGE1_OTHER_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1_other.json"', "S1_OTHER_PID"),
+            ("stage1", 'python3 scripts/invar test --jobs 3 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json"', "STAGE1_PID"),
             ("rest", 'python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json"', "REST_PID"),
         ]
         rc_pos = position("RC=0", shared)
@@ -401,12 +403,12 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
                 and max(pids) < min(waits)
                 and max(waits) < exit_pos
                 and all(p > 0 and shared[p - 1] == ") &" for p in pids)):
-            errors.append("ci.yml:linux-x86_64 must launch ui, film, stage1_other and rest in parallel with --jobs 1 and propagate all failures")
+            errors.append("ci.yml:linux-x86_64 must launch stage1 and rest in parallel with 3 + 1 workers and propagate all failures")
         elif any(re.search(r"(?:^|[;&]\s*)wait(?:\s|$)", line) for line in shared[min(cmds):max(pids) + 1]):
             errors.append("ci.yml:linux-x86_64 must not wait between stage1/rest lane launches")
 
     verify = next((line for line in raw_lines if "ci-linux-pkgs.py --verify-json" in line), "")
-    for part in ("pure", "ui", "film", "stage1_other", "rest"):
+    for part in ("pure", "stage1", "rest"):
         if f'"$CI_JSON_DIR/ws_test_{part}.json"' not in verify:
             errors.append(f"ci.yml:linux-x86_64 must verify ws_test_{part}.json")
     return errors
@@ -552,19 +554,22 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     linux_verify_lines = [l for l in ci_text.splitlines() if "scripts/ci-linux-pkgs.py --verify-json" in l and not l.lstrip().startswith("#")]
     linux_start = ci_text.find(linux_marker)
     if len(linux_verify_lines) == 1 and linux_start >= 0:
-        for part in ("pure", "ui", "film", "stage1_other", "rest"):
+        for part in ("pure", "stage1", "rest"):
             missing = linux_verify_lines[0].replace(f' "$CI_JSON_DIR/ws_test_{part}.json"', "")
             broken = ci_text.replace(linux_verify_lines[0], missing, 1)
             cases.append((f"Linux {part} JSON unchecked", {**workflows, "ci.yml": broken}))
-        for stage in ("pure", "stage1", "stage1-other", "rest"):
+        for stage in ("pure", "stage1", "rest"):
             call = f"scripts/ci-linux-pkgs.py --exclude-for-{stage}"
             broken = ci_text[:linux_start] + ci_text[linux_start:].replace(call, "", 1)
             cases.append((f"linux-x86_64 --exclude-for-{stage} removed", {**workflows, "ci.yml": broken}))
         for name, old, new in [
             ("apt wait before pure", "PURE_ARGS=()", 'while [ ! -f "${{ runner.temp }}/apt.rc" ]; do\n            :\n          done\n          PURE_ARGS=()'),
-            ("ui lane foreground", ") &\n              UI_PID=$!", ")\n              UI_PID=$!"),
+            ("stage1 lane foreground", ") &\n              STAGE1_PID=$!", ")\n              STAGE1_PID=$!"),
             ("pure deprioritized", "PION_NO_FAST_LD=1 python3", "PION_NO_FAST_LD=1 nice -n 5 python3"),
-            ("CAS_EXACT_HIT env removed", "CAS_EXACT_HIT:", "CAS_EXACT_DISABLED:"),
+            ("CAS_EXACT_HIT env removed", "CAS_EXACT_HIT:", "CAS_DISABLED:"),
+            ("cross-tree full CAS treated as exact", LINUX_EXACT_CAS,
+             "CAS_EXACT_HIT: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') }}"),
+            ("partial CAS treated as exact", LINUX_EXACT_CAS, LINUX_EXACT_CAS.replace("-full-", "-partial-")),
             ("release CAS signal dropped", "INVAR_MT_RELEASE_CAS_FILE=", "UNUSED="),
             ("release CAS wait dropped", 'while [ ! -f "$CI_JSON_DIR/release_cas.ready" ]', 'while false'),
             ("warmup condition inverted", 'if [ "${CAS_EXACT_HIT:-}" != "true" ]; then', "if false; then"),
@@ -572,14 +577,10 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("stage1 build --no-run dropped", 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --jobs 2 "${STAGE1_ARGS[@]}"'),
             ("stage1 build --jobs 2 dropped", 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run "${STAGE1_ARGS[@]}"'),
             ("CAS released early", "BUILD_T0=$SECONDS", 'touch "$CI_JSON_DIR/native_cas.ready"\n                BUILD_T0=$SECONDS'),
-            ("ui lane serialized", "UI_PID=$!", 'UI_PID=$!\n              wait "$UI_PID"'),
-            ("ui --jobs 1 dropped", 'test --jobs 1 --pkg ui', 'test --pkg ui'),
-            ("film --jobs 1 dropped", 'test --jobs 1 --pkg film', 'test --pkg film'),
-            ("stage1_other --jobs 1 dropped", 'test --jobs 1 "${STAGE1_OTHER_ARGS[@]}"', 'test "${STAGE1_OTHER_ARGS[@]}"'),
+            ("stage1 lane serialized", "STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"'),
+            ("stage1 --jobs 3 dropped", 'test --jobs 3 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
             ("rest --jobs 1 dropped", 'test --jobs 1 "${REST_ARGS[@]}"', 'test "${REST_ARGS[@]}"'),
-            ("ui failure ignored", 'wait "$UI_PID" || RC=$?', 'wait "$UI_PID" || true'),
-            ("film failure ignored", 'wait "$FILM_PID" || RC=$?', 'wait "$FILM_PID" || true'),
-            ("stage1_other failure ignored", 'wait "$S1_OTHER_PID" || RC=$?', 'wait "$S1_OTHER_PID" || true'),
+            ("stage1 failure ignored", 'wait "$STAGE1_PID" || RC=$?', 'wait "$STAGE1_PID" || true'),
             ("rest failure ignored", 'wait "$REST_PID" || RC=$?', 'wait "$REST_PID" || true'),
         ]:
             broken = ci_text[:linux_start] + ci_text[linux_start:].replace(old, new, 1)

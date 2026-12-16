@@ -46,7 +46,7 @@ wait_native_cas() {
   fi
 }
 
-# Optional pure-CAS readiness sentinel for Stage 0 pure packages (damage, halt) that have zero
+# Optional pure-CAS readiness sentinel for Stage 0 pure packages (color, damage, halt) that have zero
 # apt/native dependencies. Falls back to INVAR_CLI_WAIT_NATIVE_CAS_FILE when unset.
 wait_pure_cas() {
   local sentinel="${INVAR_CLI_WAIT_PURE_CAS_FILE:-${INVAR_CLI_WAIT_NATIVE_CAS_FILE:-}}"
@@ -400,8 +400,20 @@ if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then
   exit 0
 fi
 
+# Report waited child CPU separately from wall time (including CAS waits).
+# These are nested under cli-e2e and must not be added to the job total.
+cli_timing() {
+  [ -n "${RUNNER_TEMP:-}" ] || return 0
+  local file="$TMP/$1.times"
+  times > "$file" || return 0
+  awk -v name="$1" -v wall="$SECONDS" -v rc="$2" 'NR == 2 {
+    for (i = 1; i <= 2; i++) { split($i, a, "m"); cpu += a[1] * 60 + a[2] }
+    printf "%s %ds rc=%d child_cpu=%.2fs\n", name, wall, rc, cpu
+  }' "$file" >> "$RUNNER_TEMP/timings.txt" || true
+}
+
 # Run all independent E2E groups in parallel:
-#   1-5b: help/doctor/audit/view-check/damage-test/workspace-sync/multi-pkg/filter
+#   1-5b: help/doctor/audit/view-check/halt-test/workspace-sync/multi-pkg/filter
 #   6:    jsx-app scaffold + parallel check/test/audit + dependency-free fail propagation
 #   7-8b: web-app build + lg_web check + stale-file reconciliation
 #   9/10/12: diff, install.sh, compare (three independent parallel subshells)
@@ -411,7 +423,7 @@ PID_STEP1_5B=""; PID_STEP6=""; PID_STEP7_8B=""; PID_STEP8C=""; PID_STEP9=""; PID
 if cli_runs rest; then
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step1-5b ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'cli_timing cli-step1-5b "$?"' EXIT
 
 (
   set -euo pipefail
@@ -859,6 +871,7 @@ PID_S1_3=$!
 
 (
   set -euo pipefail
+  SECONDS=0; trap 'cli_timing cli-step4 "$?"' EXIT
   echo "=== 4. invar check --pkg view --json ==="
   CHK_JSON="$("$INVAR" check --pkg view --json)"
   assert_py "
@@ -875,14 +888,15 @@ PID_S4=$!
 (
   set -euo pipefail
   wait_pure_cas quiet
-  echo "=== 5. invar test --pkg damage --json ==="
-  TST_JSON="$("$INVAR" test --pkg damage --json)"
+  SECONDS=0; trap 'cli_timing cli-step5 "$?"' EXIT
+  echo "=== 5. invar test --pkg halt --json ==="
+  TST_JSON="$("$INVAR" test --pkg halt --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
-assert d['ok'] is True, f'test damage failed: {d}'
+assert d['ok'] is True, f'test halt failed: {d}'
 assert d['total_passed'] > 0 and d['total_failed'] == 0
-print('OK: test damage (%d passed, %d ms)' % (d['total_passed'], d['elapsed_ms']))
+print('OK: test halt (%d passed, %d ms)' % (d['total_passed'], d['elapsed_ms']))
 " "$TST_JSON"
 ) > "$TMP/log_s5.txt" 2>&1 &
 PID_S5=$!
@@ -993,15 +1007,20 @@ PID_S5B_WS=$!
 (
   set -euo pipefail
   wait_pure_cas quiet
-  MULTI_TST_JSON="$("$INVAR" test --pkg damage --pkg halt --json)"
+  SECONDS=0; trap 'cli_timing cli-step5b-multi "$?"' EXIT
+  # color depends on halt, which has tests of its own. Counting both catches
+  # accidental dependency runs without repeating the workspace damage suite.
+  MULTI_TST_JSON="$("$INVAR" test --pkg color --pkg halt --json)"
   assert_py "
 import glob, json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_failed'] == 0, f'multi-pkg test failed: {d}'
-assert [p['pkg'] for p in d['packages']] == ['damage', 'halt'], f'order mismatch: {d}'
+assert [p['pkg'] for p in d['packages']] == ['color', 'halt'], f'order mismatch: {d}'
 # --only-pkg must run only each package's own tests without re-running transitive deps
-own_damage = sum(1 for p in glob.glob('packages/damage/src/*.pion') for ln in open(p) if ln.startswith('test '))
-assert d['packages'][0]['passed'] == own_damage and d['packages'][1]['passed'] >= 1, f'unexpected counts: {d} (own_damage={own_damage})'
+def own(pkg):
+    return sum(1 for p in glob.glob(f'packages/{pkg}/src/*.pion') for ln in open(p) if ln.startswith('test '))
+counts = [own('color'), own('halt')]
+assert min(counts) > 0 and [p['passed'] for p in d['packages']] == counts, f'unexpected counts: {d} (expected={counts})'
 print('OK: parallel multi-pkg --only-pkg (%d passed, %d ms)' % (d['total_passed'], d['elapsed_ms']))
 " "$MULTI_TST_JSON"
 ) > "$TMP/log_s5b_multi.txt" 2>&1 &
@@ -1010,13 +1029,16 @@ PID_S5B_MULTI=$!
 (
   set -euo pipefail
   wait_pure_cas quiet
+  SECONDS=0; trap 'cli_timing cli-step5b-filter "$?"' EXIT
   ZERO_FLT_JSON="$("$INVAR" test --pkg damage --filter __no_such_test_xyz__ --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_passed'] == 0 and d['total_failed'] == 0, f'zero-match filter failed: {d}'
-print('OK: zero-match filter')
+print('OK: zero-match filter (%d ms)' % d['elapsed_ms'])
 " "$ZERO_FLT_JSON"
+  trap - EXIT
+  cli_timing cli-step5b-filter 0
   cat > "$TMP/fake_pionc.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" = "test" ] && [ "${2:-}" = "--json" ]; then
@@ -1097,7 +1119,7 @@ PID_STEP1_5B=$!
 
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step6 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'cli_timing cli-step6 "$?"' EXIT
 echo "=== 6. invar new jsx-app + check + test + audit + no-overwrite ==="
 JSX_DIR="$TMP/my_jsx_app"
 run_step6_jsx_new "$JSX_DIR"
@@ -2078,14 +2100,14 @@ if cli_runs rest; then
 (
 set -euo pipefail
 wait_native_cas
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step11 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'cli_timing cli-step11 "$?"' EXIT
 run_step11_shot
 ) > "$TMP/log_step11.txt" 2>&1 &
 PID_STEP11=$!
 
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step13 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'cli_timing cli-step13 "$?"' EXIT
 echo "=== 13. invar docs (topics/catalog/design/symbols/search/misses) ==="
 python3 -B - "$INVAR" <<'PY'
 import contextlib, importlib.machinery, importlib.util, io, json, re, subprocess, sys
@@ -2340,7 +2362,7 @@ PID_STEP13=$!
 
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step9 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'cli_timing cli-step9 "$?"' EXIT
 echo "=== 9. invar diff --json --out --sbs (synthetic PNGs) ==="
 python3 - "$TMP" << 'PYEOF'
 import os, struct, sys, zlib
@@ -2403,7 +2425,7 @@ PID_STEP9=$!
 
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step10 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'cli_timing cli-step10 "$?"' EXIT
 echo "=== 10. scripts/install.sh symlink verification ==="
 INST_BIN="$TMP/bin"
 INVAR_BIN_DIR="$INST_BIN" bash "$ROOT/scripts/install.sh" >/dev/null
@@ -2419,7 +2441,7 @@ PID_STEP10=$!
 
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step12 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'cli_timing cli-step12 "$?"' EXIT
 echo "=== 12. invar compare (full, multi-ROI @2x + zoom + with-diff, exact luma spread, error gates) ==="
 CMP_DIR="$TMP/cmp"
 mkdir -p "$CMP_DIR"
