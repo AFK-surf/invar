@@ -1673,9 +1673,9 @@ fn image_said(src : String) -> ImageSaid {
         _ => Option::None
       }
       let s = ImageSaid::{
-        size: signals::signal(init_size, same=fn(a, b) { a == b }),
+        size: signals::signal_by(init_size, same=ui_same_point),
         decodes: signals::signal(0),
-        bytes: signals::signal(!src.starts_with("mem:") || image_data.contains(src), same=fn(a, b) { a == b }),
+        bytes: signals::signal(!src.starts_with("mem:") || image_data.contains(src)),
         sizes: collections::ordered_map_new(),
       }
       images_said.set(src, s)
@@ -1741,7 +1741,7 @@ fn decode_state(src : String, want : Int) -> signals::Signal[DecodeState] {
   match said.sizes.get(want) {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(decode_state_now(src, want), same=fn(a, b) { a == b })
+      let s = signals::signal(decode_state_now(src, want))
       said.sizes.set(want, s)
       s
     }

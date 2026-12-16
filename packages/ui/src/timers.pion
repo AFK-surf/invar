@@ -53,7 +53,7 @@ fn mark_of(id : Int) -> signals::Signal[Double] {
   match marks_at.get(id) {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), same=fn(a, b) { a == b })
+      let s = signals::signal_by(Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), same=kept_same_double)
       marks_at.set(id, s)
       s
     }

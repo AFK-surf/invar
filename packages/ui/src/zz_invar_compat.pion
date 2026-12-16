@@ -844,7 +844,7 @@ pub fn image_cache_count() -> Int {
   n
 }
 
-let glass_frost_said : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
+let glass_frost_said : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(0.0, same=kept_same_double))
 
 pub fn set_glass_frost(frost : Double) -> Unit {
   let v = if frost != frost || frost <= 0.0 {

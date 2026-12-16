@@ -246,7 +246,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   // composed in it, drawn, in a transition where only one moves it) goes out over placeholder_fade_ms and the new one
   // comes in over as long, where it stands; else it is the new one at once (placeholder_crossfade, below))
   let shown_hint : Option[signals::Signal[String]] = match placeholder_by {
-    Some(f) => Some(signals::signal(signals::untracked(f), same=fn(a, b) { a == b }))
+    Some(f) => Some(signals::signal(signals::untracked(f)))
     Option::None => Option::None
   }
   let hint = match shown_hint {

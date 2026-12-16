@@ -13,35 +13,29 @@ struct IdentMap {
 
 ///|
 fn IdentMap::new() -> IdentMap {
-  let cap = 1024
-  IdentMap::{
-    state: FixedArray::make(cap, 0),
-    keys: FixedArray::make(cap, 0),
-    vals: FixedArray::make(cap, Option::None),
-    held: 0,
-    taken: 0,
-  }
+  IdentMap::{ state: ident_no_slots, keys: ident_no_slots, vals: ident_no_nodes, held: 0, taken: 0 }
 }
 
 ///|
 /// The first slot `k` is looked for at (the slots a power of two: the ident is a hash already, spread once more).
-fn IdentMap::home(self : IdentMap, k : Int) -> Int {
+fn ident_home(k : Int, mask : Int) -> Int {
   let h = k.reinterpret_as_uint() * 2654435769U
-  (h ^ (h >> 16)).reinterpret_as_int() & (self.state.length() - 1)
+  (h ^ (h >> 16)).reinterpret_as_int() & mask
 }
 
 ///|
 /// Where `k` is held, -1 where it is not.
 fn IdentMap::find(self : IdentMap, k : Int) -> Int {
   let mask = self.state.length() - 1
-  let mut at = self.home(k)
+  if mask < 0 { return -1 }
+  let mut at = ident_home(k, mask)
   while true {
     let s = self.state[at]
     if s == 0 {
       return -1
     }
-    if s == 1 && self.keys[at] == k {
-      return at
+    if s == 1 {
+      if self.keys[at] == k { return at }
     }
     at = (at + 1) & mask
   }
@@ -69,7 +63,7 @@ fn IdentMap::set(self : IdentMap, k : Int, v : Node) -> Unit {
     self.grow()
   }
   let mask = self.state.length() - 1
-  let mut at = self.home(k)
+  let mut at = ident_home(k, mask)
   while self.state[at] == 1 {
     at = (at + 1) & mask
   }
@@ -94,6 +88,7 @@ fn IdentMap::remove(self : IdentMap, k : Int) -> Unit {
 
 ///|
 fn IdentMap::clear(self : IdentMap) -> Unit {
+  if self.state.length() == 0 { return }
   self.state.fill(0)
   self.vals.fill(None)
   self.held = 0
@@ -106,7 +101,7 @@ fn IdentMap::grow(self : IdentMap) -> Unit {
   let state = self.state
   let keys = self.keys
   let vals = self.vals
-  let cap = if self.held * 4 > state.length() { state.length() * 2 } else { state.length() }
+  let cap = if state.length() == 0 { 1024 } else if self.held * 4 > state.length() { state.length() * 2 } else { state.length() }
   self.state = FixedArray::make(cap, 0)
   self.keys = FixedArray::make(cap, 0)
   self.vals = FixedArray::make(cap, Option::None)

@@ -805,7 +805,7 @@ fn Ctx::catcher_of(self : Ctx, id : Int) -> Catcher {
     Option::None => {
       let st = Catcher::{
         composing: "",
-        composing_sig: signals::signal("", same=fn(a, b) { a == b }),
+        composing_sig: signals::signal(""),
         came: [],
         keys: [],
         frame: -1,
@@ -1093,9 +1093,9 @@ fn catcher_key_up(c : Ctx, code : Int, mods : Int) -> Bool {
   let focused = c.focus_allowed()
   match c.dev.catchers.get(focused) {
     Option::Some(st) =>
-      if st.up(code, m) {
-        return true
-      }
+    if st.up(code, m) {
+      return true
+    }
     Option::None => ()
   }
   let mut matched : Option[Catcher] = Option::None

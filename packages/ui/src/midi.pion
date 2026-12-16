@@ -187,7 +187,14 @@ let midi_devices : signals::Ref[Array[MidiDevice]] = signals::ref_new([])
 let midi_last_seq : signals::Ref[Int] = signals::ref_new(-1)
 let midi_poll_cap : Int = 128
 // invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
-let midi_poll_buf : FixedArray[Double] = FixedArray::make(4 + 3 * 128, 0.0)
+let midi_poll_buf : signals::Ref[FixedArray[Double]] = signals::ref_new([])
+
+fn midi_buf() -> FixedArray[Double] {
+  if midi_poll_buf.v.length() == 0 {
+    midi_poll_buf.v = FixedArray::make(4 + 3 * midi_poll_cap, 0.0)
+  }
+  midi_poll_buf.v
+}
 
 fn midi_live_list(running_only : Bool) -> Array[MidiAccess] {
   if midi_accesses.is_empty() { return [] }
@@ -310,12 +317,13 @@ fn midi_refresh_inputs() -> Unit {
 }
 
 fn midi_dispatch(n : Int) -> Unit {
-  let count = midi_poll_buf[3].to_int()
+  let buf = midi_poll_buf.v
+  let count = buf[3].to_int()
   let mut i = 0
   while i < count && 4 + i * 3 + 2 < n {
-    let handle = midi_poll_buf[4 + i * 3].to_int()
-    let packed = midi_poll_buf[5 + i * 3].to_int()
-    let time = midi_poll_buf[6 + i * 3]
+    let handle = buf[4 + i * 3].to_int()
+    let packed = buf[5 + i * 3].to_int()
+    let time = buf[6 + i * 3]
     i = i + 1
     let input = match midi_shared_ids.get(handle) { Some(s) => s, None => continue }
     let len = (packed >> 24) & 0xFF
@@ -361,14 +369,15 @@ fn midi_drain_host(state_code : Int, seq : Int) -> Unit {
   let mut code = state_code
   let mut inputs_seq = seq
   while midi_hw_running.v {
-    let n = hostapi::midi_poll(midi_poll_buf, 4 + 3 * midi_poll_cap)
+    let buf = midi_buf()
+    let n = hostapi::midi_poll(buf, 4 + 3 * midi_poll_cap)
     if n < 4 {
       break
     }
-    code = midi_poll_buf[0].to_int()
-    inputs_seq = midi_poll_buf[1].to_int()
+    code = buf[0].to_int()
+    inputs_seq = buf[1].to_int()
     // (read before what is told runs: an on_message that drains again overwrites the buffer)
-    let count = midi_poll_buf[3].to_int()
+    let count = buf[3].to_int()
     midi_dispatch(n)
     if count < midi_poll_cap {
       break
@@ -416,9 +425,10 @@ pub fn MidiAccess::start(self : MidiAccess) -> Bool {
   }
   if !midi_hw_running.v {
     if !hostapi::midi_start() {
-      let n = hostapi::midi_poll(midi_poll_buf, 4)
-      let code = if n >= 4 && midi_is_terminal_code(midi_poll_buf[0].to_int()) {
-        midi_poll_buf[0].to_int()
+      let buf = midi_buf()
+      let n = hostapi::midi_poll(buf, 4)
+      let code = if n >= 4 && midi_is_terminal_code(buf[0].to_int()) {
+        buf[0].to_int()
       } else {
         hostapi::midi_state_unavailable
       }
@@ -426,8 +436,9 @@ pub fn MidiAccess::start(self : MidiAccess) -> Bool {
       return false
     }
     midi_hw_running.v = true
-    let n = hostapi::midi_poll(midi_poll_buf, 4)
-    midi_last_seq.v = if n >= 4 { midi_poll_buf[1].to_int() } else { -1 }
+    let buf = midi_buf()
+    let n = hostapi::midi_poll(buf, 4)
+    midi_last_seq.v = if n >= 4 { buf[1].to_int() } else { -1 }
     midi_devices.v = midi_parse_inputs(hostapi::midi_inputs())
   }
   self.running = true

@@ -11657,7 +11657,7 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
   v.hosted(make=fn(n) {
     // (as tall as what it holds at the width it is given, as the old frame last laid that out: old_natural_after_layout)
     let natural_h : Option[signals::Signal[Option[Double]]] = if natural {
-      let s = signals::signal(None, same=fn(a, b) { a == b })
+      let s = signals::signal_by(None, same=fn(a, b) { a == b })
       // (`unlaid`: how tall it is taken to be till the old frame has laid it out, in that frame's first pass (built
       // again with it once known, never drawn so): what lays out by the room it leaves (a list making its rows as far
       // as they show) making nothing for room it does not leave)
@@ -11731,8 +11731,8 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
       room: room,
       natural: natural_h,
       gives: natural && gives,
-      given: signals::signal(Option::None, same=fn(a, b) { a == b }),
-      went: signals::signal(Option::None, same=fn(a, b) { a == b }),
+      given: signals::signal_by(Option::None, same=ui_same_point),
+      went: signals::signal(Option::None),
       fits: if natural { fits } else { Option::None },
       held_box: -1,
       reshaped: if natural { reshaped } else { Option::None },
@@ -15690,7 +15690,7 @@ pub fn old_anchor(parent : view::View, id : Int, nowhere : (Double, Double, Doub
       s
     }
     Option::None => {
-      let s = signals::signal(g().rect_of(id).unwrap_or(nowhere), same=fn(a, b) { a == b })
+      let s = signals::signal_by(g().rect_of(id).unwrap_or(nowhere), same=fn(a, b) { a == b })
       old_anchor_rects.set(id, (s, 1))
       s
     }

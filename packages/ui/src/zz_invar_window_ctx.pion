@@ -36,10 +36,10 @@ let tree_window_size_sig : signals::Ref[signals::Signal[(Double, Double)]] = sig
   make_window_size_sig((0.0, 0.0)),
 )
 let tree_narrow_below_sig : signals::Ref[signals::Signal[Double]] = signals::ref_new(
-  signals::signal(700.0, same=fn(a, b) { a == b }),
+  signals::signal_by(700.0, same=kept_same_double),
 )
 let tree_narrow_enabled_sig : signals::Ref[signals::Signal[Bool]] = signals::ref_new(
-  signals::signal(false, same=fn(a, b) { a == b }),
+  signals::signal(false),
 )
 
 // invar-process-global: process-wide multi-window lifecycle and reactive context state
@@ -316,16 +316,16 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
   ensure_windows_kept_init()
   let base = collect_window_slots()
   let saved_win_size = make_window_size_sig(tree_window_size_sig.v.untracked())
-  let saved_narrow_below = signals::signal(tree_narrow_below_sig.v.untracked(), same=fn(a, b) { a == b })
-  let saved_narrow_enabled = signals::signal(tree_narrow_enabled_sig.v.untracked(), same=fn(a, b) { a == b })
-  let saved_corner = signals::signal(tree_window_corner.v.untracked(), same=fn(a, b) { a == b })
-  let saved_zoom = signals::signal(tree_window_zoom.v.untracked(), same=fn(a, b) { a == b })
+  let saved_narrow_below = signals::signal_by(tree_narrow_below_sig.v.untracked(), same=kept_same_double)
+  let saved_narrow_enabled = signals::signal(tree_narrow_enabled_sig.v.untracked())
+  let saved_corner = signals::signal_by(tree_window_corner.v.untracked(), same=kept_same_double)
+  let saved_zoom = signals::signal_by(tree_window_zoom.v.untracked(), same=kept_same_double)
   let saved_theme_said = signals::signal_ref(tree_theme_said.v.untracked())
   let saved_theme_of = signals::signal_ref(tree_theme_provider_detached())
-  let saved_inset_said = signals::signal(tree_inset_said.v.untracked(), same=fn(a, b) { a == b })
-  let saved_glass = signals::signal(glass_forced_said.v.untracked(), same=fn(a, b) { a == b })
-  let saved_material = signals::signal(glass_material_said.v.untracked(), same=fn(a, b) { a == b })
-  let saved_edge_blurs = signals::signal(glass_edge_blurs_said.v.untracked(), same=fn(a, b) { a == b })
+  let saved_inset_said = signals::signal(tree_inset_said.v.untracked())
+  let saved_glass = signals::signal(glass_forced_said.v.untracked())
+  let saved_material = signals::signal(glass_material_said.v.untracked())
+  let saved_edge_blurs = signals::signal(glass_edge_blurs_said.v.untracked())
   let saved_inset = host_said_detached_clone(inset_said.v)
   let saved_zoomed = host_said_detached_clone(zoomed_said.v)
   let saved_snap = host_said_detached_clone(snap_said.v)
@@ -367,10 +367,10 @@ fn register_invar_window_reactive_ctx() -> Unit {
     make_window_size_sig((0.0, 0.0))
   })
   window_kept_ref(tree_narrow_below_sig, fn() {
-    signals::signal(700.0, same=fn(a, b) { a == b })
+    signals::signal_by(700.0, same=kept_same_double)
   })
   window_kept_ref(tree_narrow_enabled_sig, fn() {
-    signals::signal(false, same=fn(a, b) { a == b })
+    signals::signal(false)
   })
   view::register_window_action_hook(in_reactive_window)
   signals::register_reactive_context(fn() -> (() -> (() -> Unit)) {
@@ -1608,7 +1608,7 @@ let field_menu_now_said : WindowSlot[Option[FieldMenuNow]] = WindowSlot::new(
 
 let ime_said : WindowSlot[Double] = WindowSlot::new(
   fn() { 0.0 },
-  same=fn(a, b) { a == b },
+  same=kept_same_double,
 )
 
 let ime_up : WindowSlot[signals::Computed[Bool]] = WindowSlot::new(fn() {

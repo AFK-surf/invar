@@ -79,16 +79,16 @@ let wheel_old_target : signals::Ref[Int] = signals::ref_new(0)
 let app_state : signals::Ref[Int] = signals::ref_new(3)
 
 // invar-process-global: process-wide app/message/event/fiber state
-let app_shown_said : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
+let app_shown_said : signals::Signal[Bool] = signals::signal(true)
 
 // invar-process-global: process-wide app/message/event/fiber state
-let app_front_said : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
+let app_front_said : signals::Signal[Bool] = signals::signal(true)
 
 // invar-process-global: process-wide app/message/event/fiber state
-let app_on_said : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
+let app_on_said : signals::Signal[Bool] = signals::signal(true)
 
 // invar-process-global: process-wide shared runtime state
-let permission_rev : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+let permission_rev : signals::Signal[Int] = signals::signal(0)
 
 // invar-process-global: process-wide app/message/event/fiber state
 let app_change : signals::Ref[Option[(Bool, Bool) -> Unit]] = signals::ref_new(None)
@@ -250,9 +250,9 @@ let icon_groups : collections::OrderedMap[Int, collections::OrderedSet[view::Nod
 
 let icon_most : Double = 48.0
 
-let tree_window_corner : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
+let tree_window_corner : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(0.0, same=kept_same_double))
 
-let tree_window_zoom : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(1.0, same=fn(a, b) { a == b }))
+let tree_window_zoom : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(1.0, same=kept_same_double))
 
 let tree_theme_said : signals::Ref[signals::Signal[Option[Theme]]] = signals::ref_new(signals::signal_by(None, same=fn(a, b) {
   match (a, b) {
@@ -264,7 +264,7 @@ let tree_theme_said : signals::Ref[signals::Signal[Option[Theme]]] = signals::re
 
 let tree_theme_of : signals::Ref[signals::Signal[Option[TreeThemeProvider]]] = signals::ref_new(signals::signal_ref(None))
 
-let tree_inset_said : signals::Ref[signals::Signal[Option[Bool]]] = signals::ref_new(signals::signal(None, same=fn(a, b) { a == b }))
+let tree_inset_said : signals::Ref[signals::Signal[Option[Bool]]] = signals::ref_new(signals::signal(None))
 
 let tree_links : ByNode[() -> Option[FixedArray[paint::CornerOf]]] = ByNode::new()
 
@@ -328,10 +328,16 @@ pub let cover_slide_ms : Double = cover_spring_end(-1.0, 0.0)
 let key_hashes_n : Int = 512
 
 // invar-process-global: process-wide shared runtime state
-let key_hashes_of : FixedArray[String] = FixedArray::make(512, "")
+let key_hashes_of : signals::Ref[FixedArray[String]] = signals::ref_new([])
 
 // invar-process-global: process-wide shared runtime state
-let key_hashes : FixedArray[Int] = FixedArray::make(512, 0)
+let key_hashes : signals::Ref[FixedArray[Int]] = signals::ref_new([])
+
+// invar-process-global: zero-length sentinels shared by all unused windows
+let ident_no_slots : FixedArray[Int] = []
+
+// invar-process-global: zero-length sentinel, never written
+let ident_no_nodes : FixedArray[Option[Node]] = []
 
 let known_nodes : IdentMap = IdentMap::new()
 
@@ -963,7 +969,7 @@ let gallery_changed : signals::Signal[Int] = signals::signal(0)
 let update_asked : Array[String] = []
 
 // invar-process-global: process-wide host bridge/service registry
-let update_told : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+let update_told : signals::Signal[String] = signals::signal("")
 
 let finger_held : signals::Ref[Double] = signals::ref_new(-1.0)
 
@@ -1305,13 +1311,13 @@ let glass_paint : GlassPaint = GlassPaint::{
   ink_line: false,
 }
 
-let glass_forced_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(-1, same=fn(a, b) { a == b }))
+let glass_forced_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(-1))
 
-let glass_light_angle_said : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
+let glass_light_angle_said : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(0.0, same=kept_same_double))
 
-let glass_material_said : signals::Ref[signals::Signal[GlassMaterial]] = signals::ref_new(signals::signal(Liquid, same=fn(a, b) { a == b }),)
+let glass_material_said : signals::Ref[signals::Signal[GlassMaterial]] = signals::ref_new(signals::signal(Liquid),)
 
-let glass_edge_blurs_said : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(false, same=fn(a, b) { a == b }))
+let glass_edge_blurs_said : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(false))
 
 let frosted_frost : Double = 0.22
 
@@ -1403,9 +1409,9 @@ let feeds_said : HostSaid[Bool] = host_said(false, fn() { hostapi::stream_feeds(
 
 let layers_said : HostSaid[Bool] = host_said(false, fn() { hostapi::stream_layers() })
 
-let window_size : signals::Ref[signals::Signal[(Double, Double)]] = signals::ref_new(signals::signal((0.0, 0.0), same=fn(a, b) { a == b }))
+let window_size : signals::Ref[signals::Signal[(Double, Double)]] = signals::ref_new(signals::signal_by((0.0, 0.0), same=ui_same_d2))
 
-let pixel_grid : signals::Ref[signals::Signal[(Double, Bool)]] = signals::ref_new(signals::signal((0.0, false), same=fn(a, b) { a == b }))
+let pixel_grid : signals::Ref[signals::Signal[(Double, Bool)]] = signals::ref_new(signals::signal_by((0.0, false), same=ui_same_grid))
 
 let live_turns_most : Int = 3000
 
@@ -1705,7 +1711,7 @@ let journal_notes_kept : Int = 4
 let journal_notes : collections::OrderedMap[String, Double] = collections::ordered_map_new()
 
 // invar-process-global: process-wide performance/telemetry/journal state
-let journal_ring : FixedArray[Entry] = FixedArray::make(journal_cap, Entry::Boundary(Seal::Idle, 0.0))
+let journal_ring : signals::Ref[FixedArray[Entry]] = signals::ref_new([])
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let journal_at : FixedArray[Int] = FixedArray::make(2, 0)
@@ -2377,7 +2383,7 @@ let bench_measuring : signals::Ref[Bool] = signals::ref_new(false)
 let perf_frames_on : signals::Ref[Int] = signals::ref_new(-1)
 
 // invar-process-global: process-wide performance/telemetry/journal state
-let perf_bytes_said : signals::Signal[Double] = signals::signal(-1.0, same=fn(a, b) { a == b })
+let perf_bytes_said : signals::Signal[Double] = signals::signal_by(-1.0, same=kept_same_double)
 
 // invar-process-global: process-wide shared image/media/native-view registry keyed by id
 let pixels_read : collections::OrderedMap[String, PixelsKept] = collections::ordered_map_new()
@@ -2873,7 +2879,7 @@ let stream_tickets : signals::Ref[Int] = signals::ref_new(0)
 let pointers_told : collections::OrderedMap[Int, PointerTold] = collections::ordered_map_new()
 
 // invar-process-global: process-wide shared runtime state
-let system_bars_now : signals::Signal[SystemBars] = signals::signal(SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }, same=fn(a, b) { a == b })
+let system_bars_now : signals::Signal[SystemBars] = signals::signal_by(SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }, same=ui_same_bars)
 
 // invar-process-global: process-wide shared runtime state
 let system_nav_action_now : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None, same=fn(a, b) {
@@ -2881,10 +2887,10 @@ let system_nav_action_now : signals::Signal[Option[(Double, Double, Double, Doub
 })
 
 // invar-process-global: process-wide shared runtime state
-let system_size_class_now : signals::Signal[Option[SystemSizeClass]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+let system_size_class_now : signals::Signal[Option[SystemSizeClass]] = signals::signal(Option::None)
 
 // invar-process-global: process-wide shared runtime state
-let system_fold_now : signals::Signal[SystemFold] = signals::signal(SystemFold::{ hinge: .NoHinge, divisions: [] }, same=fn(a, b) { a == b })
+let system_fold_now : signals::Signal[SystemFold] = signals::signal_by(SystemFold::{ hinge: .NoHinge, divisions: [] }, same=ui_same_fold)
 
 // invar-process-global: shared immutable empty paint result
 let empty_old_drawn : Array[(view::Content, Double, Double, Double, Double, Double, Double, Int)] = []
@@ -3325,7 +3331,7 @@ let field_menu_bars : view::Lent[Bool] = view::Lent::new()
 
 let keeps_field_menus : view::Lent[Bool] = view::Lent::new()
 
-let tree_finger_read : signals::Ref[signals::Signal[Option[(Double, Double)]]] = signals::ref_new(signals::signal(None, same=fn(a, b) { a == b }))
+let tree_finger_read : signals::Ref[signals::Signal[Option[(Double, Double)]]] = signals::ref_new(signals::signal_by(None, same=ui_same_point))
 
 // moved to zz_invar_window_ctx.pion: field_menu_now_said (WindowSlot[Option[FieldMenuNow]])
 
@@ -3343,7 +3349,7 @@ let picked_wholes : view::Lent[Bool] = view::Lent::new()
 
 let picked_shown : collections::OrderedMap[SelKey, (view::NodeId, Option[String], view::NodeId)] = collections::ordered_map_new()
 
-let picked_now_said : signals::Ref[signals::Signal[Option[WordsPicked]]] = signals::ref_new(signals::signal(None, same=fn(a, b) { a == b }))
+let picked_now_said : signals::Ref[signals::Signal[Option[WordsPicked]]] = signals::ref_new(signals::signal_by(None, same=ui_same_picked))
 
 // invar-process-global: process-wide shared runtime state
 let picked_menus : view::Lent[(WordsPicked) -> Array[(String, () -> Unit)]] = view::Lent::new()
@@ -3370,10 +3376,10 @@ let picked_row_said : collections::OrderedMap[(Int, view::NodeId, Int), (signals
 let select_all_scopes : collections::OrderedMap[view::NodeId, SelectAllDoc] = collections::ordered_map_new()
 
 // origin: tree_select.pion:select_all_owed
-let select_all_owed : signals::Ref[signals::Signal[Option[(view::NodeId, Bool)]]] = signals::ref_new(signals::signal(Option::None, same=fn(a, b) { a == b }))
+let select_all_owed : signals::Ref[signals::Signal[Option[(view::NodeId, Bool)]]] = signals::ref_new(signals::signal(Option::None))
 
 // origin: tree_select.pion:select_all_failed
-let select_all_failed : signals::Ref[signals::Signal[Option[view::NodeId]]] = signals::ref_new(signals::signal(Option::None, same=fn(a, b) { a == b }))
+let select_all_failed : signals::Ref[signals::Signal[Option[view::NodeId]]] = signals::ref_new(signals::signal(Option::None))
 
 // origin: tree_select.pion:select_all_pressed
 let select_all_pressed : signals::Ref[SelectAllPress] = signals::ref_new(SelectAllPress::NotYet)
@@ -3538,7 +3544,7 @@ let view_window : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
 // key old_place_seen by view::Tree.phys_id instead of Tree reference so module global never freezes Tree
 let old_place_seen : signals::Ref[Option[(Int, (Int, Int, Double, Double))]] = signals::ref_new(None)
 
-let old_laid : signals::Ref[signals::Signal[String]] = signals::ref_new(signals::signal("", same=fn(a, b) { a == b }))
+let old_laid : signals::Ref[signals::Signal[String]] = signals::ref_new(signals::signal(""))
 
 let view_island_seen : signals::Ref[(Bool, Array[(view::NodeId, Double, Double, Double, Double)], String)] = signals::ref_new((
   false,
@@ -3762,7 +3768,7 @@ let island_watches : ByNode[IslandWatch] = ByNode::new()
 let list_ride_at : Array[Int] = []
 
 // invar-process-global: process-wide shared runtime state
-let wall_ahead : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+let wall_ahead : signals::Signal[Double] = signals::signal_by(0.0, same=kept_same_double)
 
 pub let tester_wall : Double = 1790000000000.0
 
@@ -3813,7 +3819,7 @@ let window_zero_tree : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
 
 let glyph_moves_seen : signals::Ref[Int] = signals::ref_new(0)
 
-let window_zoom_wanted : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(1.0, same=fn(a, b) { a == b }))
+let window_zoom_wanted : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(1.0, same=kept_same_double))
 
 let window_zoom_drawn : signals::Ref[Double] = signals::ref_new(1.0)
 
@@ -3840,7 +3846,7 @@ let words_over_closing_pairs : Array[(String, String, String)] = []
 
 // origin: shader.pion: monotonic GPU offscreen surface epoch (bumped on context reset)
 // invar-process-global: process-wide performance/telemetry/journal state
-let gpu_surface_epoch_sig : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+let gpu_surface_epoch_sig : signals::Signal[Int] = signals::signal(0)
 
 // origin: hostcall.pion: outside-event kind (22) posted on GPU context/surface reset (e.g. WebGL contextRestored)
 let outside_gpu_reset : Int = 22
