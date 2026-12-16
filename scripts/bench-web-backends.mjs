@@ -300,6 +300,35 @@ function buildIframeHtml() {
               pass.drawIndexed = (...pa) => { B.allDrawCalls++; if (B.collecting) B.drawCalls++; return oDI(...pa); };
               return pass;
             };
+            const origCP = enc.beginComputePass ? enc.beginComputePass.bind(enc) : null;
+            if (origCP) {
+              enc.beginComputePass = (cpDesc) => {
+                let useDesc = cpDesc;
+                if (B.collecting && B.wgpuHasTimestamp && B.wgpuQuerySet) {
+                  encTotalPasses++;
+                  if (encPairs < B.wgpuMaxPairs) {
+                    const base = encPairs * 2;
+                    encPairs++;
+                    useDesc = {
+                      ...(cpDesc || {}),
+                      timestampWrites: {
+                        querySet: B.wgpuQuerySet,
+                        beginningOfPassWriteIndex: base,
+                        endOfPassWriteIndex: base + 1,
+                      },
+                    };
+                  }
+                }
+                const pass = origCP(useDesc);
+                const oDisp = pass.dispatchWorkgroups.bind(pass);
+                pass.dispatchWorkgroups = (...pa) => {
+                  B.allDrawCalls++;
+                  if (B.collecting) B.drawCalls++;
+                  return oDisp(...pa);
+                };
+                return pass;
+              };
+            }
             const origCopyT2T = enc.copyTextureToTexture.bind(enc);
             enc.copyTextureToTexture = (src, dst, size) => {
               const so = (src && src.origin) || [0, 0, 0];
@@ -496,6 +525,24 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
         items = makeGrid(W, Hh, 320, oy, false);
         items.push(makeLiquid(80, 80, W * 0.42, Hh - 160, 32, { blur: 8, a: 0.35, refract: 12, tid: -1 }));
         items.push(makeLiquid(W * 0.52, 80, W * 0.42, Hh - 160, 32, { r: 0.08, g: 0.08, b: 0.10, a: 0.42, blur: 8, adapt: -1.0, tid: -2 }));
+      } else if (sc.type === 'multi_glass_4k') {
+        items = makeGrid(W, Hh, 360, oy, false);
+        // 10 dynamic frosted & liquid glass cards (5x2 grid) over scrolling 4K backdrop
+        const cols = 5, rows = 2;
+        const padX = 28, padY = 36, gapX = 20, gapY = 24;
+        const cw = (W - padX * 2 - gapX * (cols - 1)) / cols;
+        const ch = (Hh - padY * 2 - gapY * (rows - 1)) / rows;
+        for (let gi = 0; gi < cols * rows; gi++) {
+          const col = gi % cols;
+          const row = (gi / cols) | 0;
+          const gx = padX + col * (cw + gapX);
+          const gy = padY + row * (ch + gapY);
+          if (row === 0) {
+            items.push(makeFrosted(gx, gy, cw, ch, 20, { blur: 14, tid: -(gi + 1) }));
+          } else {
+            items.push(makeLiquid(gx, gy, cw, ch, 24, { blur: 3, a: 0.34, refract: 12, tid: -(gi + 1) }));
+          }
+        }
       } else if (sc.type === 'interleaved_solid_cards') {
         items = [];
         const cols = 2;
@@ -574,6 +621,7 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
     { name: 'S12_frosted_scroll_4K_3840',       cssW: 1920, cssH: 1080, dpr: 2, type: 'frosted',       idle: false, scrollShift: false },
     { name: 'S13_liquid_scroll_4K_3840',        cssW: 1920, cssH: 1080, dpr: 2, type: 'liquid_4k',     idle: false, scrollShift: false },
     { name: 'S14_interleaved_solid_cards_2880', cssW: 1440, cssH: 900,  dpr: 2, type: 'interleaved_solid_cards', idle: false, scrollShift: false, needsAtlas: true },
+    { name: 'S15_multi_glass_blur_4K',          cssW: 1920, cssH: 1080, dpr: 2, type: 'multi_glass_4k', idle: false, scrollShift: false },
   ].filter((sc) => !FILTER || sc.name.includes(FILTER));
 
   // Pre-build all scenario frame banks before any timing starts
@@ -1140,7 +1188,7 @@ async function main() {
     loadAfter,
     hostSizes,
     metricScopes: {
-      wgpuGpuTimer: 'Merged render-pass timestamp intervals (ms) within a single WebGPU command encoder (excludes standalone copy/writeBuffer work outside render passes; per-encoder count may exceed display frames when auxiliary submits occur).',
+      wgpuGpuTimer: 'Merged render-pass and compute-pass timestamp intervals (ms) within a single WebGPU command encoder (excludes standalone copy/writeBuffer work outside passes; per-encoder count may exceed display frames when auxiliary submits occur).',
       glGpuTimer: 'EXT_disjoint_timer_query_webgl2 TIME_ELAPSED_EXT (ms) bracketing the entire WebGL2 H.present() call.',
       batchMsPerFrame: '30-frame continuous batch throughput (ms/frame) with a single trailing GPU sync (queue.onSubmittedWorkDone vs 1x1 gl.readPixels), not per-frame display latency.',
       devGpuPct: 'Whole-device IOAccelerator Device Utilization % sampled every 120ms over the timed window (null on invalid runs; raw value preserved in devGpuPctRaw; not app power draw).',

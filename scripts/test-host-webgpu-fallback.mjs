@@ -98,6 +98,8 @@ function makeMockGpu({
       createBindGroup: () => ({}),
       createRenderPipeline: () => ({}),
       async createRenderPipelineAsync() { return {}; },
+      createComputePipeline: () => ({}),
+      async createComputePipelineAsync() { return {}; },
       createTexture: () => ({
         createView: () => ({}),
         destroy() {},
@@ -115,6 +117,12 @@ function makeMockGpu({
           setViewport() {},
           setScissorRect() {},
           draw() {},
+          end() {},
+        }),
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
           end() {},
         }),
         copyTextureToTexture() {},
@@ -3392,5 +3400,741 @@ test('PR8 R2 guards: layerRender syncCompile safety, redundantClearRect anti-bla
   assert.ok(d24[2].pipe.startsWith('ONE_KIND=-1:') && d24[2].ic === 2);
   assert.ok(d24[3].pipe.startsWith('ONE_KIND=4:') && d24[3].ic === 1);
   assert.ok(d24[4].pipe.startsWith('ONE_KIND=-1:') && d24[4].ic === 2);
+  env.H.stop();
+});
+
+test('PR9 compute blur: zero cold-start compile, zero-blit compute hit path, rgba8unorm+STORAGE pyramid, and negative fallbacks', async () => {
+  const mkRect = (x, y, w, h, r = 0.3, g = 0.5, b = 0.8) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = 0;
+    a[8] = r; a[9] = g; a[10] = b; a[11] = 1;
+    a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
+    return a;
+  };
+  const mkFrosted = (x, y, w, h, blur, tid = -1) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = 5;
+    a[4] = 16; a[6] = 1.2; a[7] = blur;
+    a[8] = 1; a[9] = 1; a[10] = 1; a[11] = 0.32;
+    a[15] = 1; a[20] = tid;
+    a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
+    a[36] = a[37] = a[38] = a[39] = 16;
+    return a;
+  };
+  const mkLiquid = (x, y, w, h, blur, tid = -2) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = 6;
+    a[4] = 20; a[6] = 1; a[7] = blur;
+    a[8] = 1; a[9] = 1; a[10] = 1; a[11] = 0.35;
+    a[12] = 0.6; a[13] = 8; a[15] = 1; a[20] = tid; a[21] = 12; a[22] = 0.04;
+    a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
+    a[36] = a[37] = a[38] = a[39] = 20;
+    return a;
+  };
+  const pack = (list) => {
+    const out = new Float32Array(list.length * 64);
+    for (let i = 0; i < list.length; i++) out.set(list[i], i * 64);
+    return out;
+  };
+
+  function makeInstrumentedMock({ holdCompute = false, rejectCompute = false } = {}) {
+    let releaseCompute = null;
+    const shaderLabels = [];
+    const computeAsyncEntries = [];
+    const computeDispatches = [];
+    const renderPipesUsed = [];
+    const createdTextures = [];
+    const copyFormats = [];
+    const mock = makeMockGpu();
+    const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const adapter = await origReqAdapter(...a);
+      const origReqDev = adapter.requestDevice.bind(adapter);
+      adapter.requestDevice = async (...da) => {
+        const dev = await origReqDev(...da);
+        const origMod = dev.createShaderModule.bind(dev);
+        dev.createShaderModule = (desc) => {
+          if (desc && desc.label) shaderLabels.push(desc.label);
+          return origMod(desc);
+        };
+        const origRP = dev.createRenderPipeline.bind(dev);
+        dev.createRenderPipeline = (desc) => {
+          const p = origRP(desc);
+          const ep = desc && desc.fragment && desc.fragment.entryPoint;
+          const pm = desc && desc.fragment && desc.fragment.constants && desc.fragment.constants.POST_MODE;
+          const fmt = desc && desc.fragment && desc.fragment.targets && desc.fragment.targets[0] && desc.fragment.targets[0].format;
+          p._tag = ep === 'fs_blit' ? `blit:${fmt}` : (ep === 'fs_post' ? `post:${pm}:${fmt}` : (ep || 'other'));
+          return p;
+        };
+        const origCPAsync = dev.createComputePipelineAsync.bind(dev);
+        dev.createComputePipelineAsync = async (desc) => {
+          const ep = desc && desc.compute && desc.compute.entryPoint;
+          computeAsyncEntries.push(ep);
+          if (rejectCompute) throw new Error('mock compute compile fail');
+          if (holdCompute) {
+            await new Promise((r) => {
+              const prev = releaseCompute;
+              releaseCompute = () => { if (prev) prev(); r(); };
+            });
+          }
+          const p = await origCPAsync(desc);
+          p._tag = ep;
+          return p;
+        };
+        const origTex = dev.createTexture.bind(dev);
+        dev.createTexture = (desc) => {
+          const t = origTex(desc);
+          t._fmt = desc && desc.format;
+          t._usage = desc && desc.usage;
+          createdTextures.push({ format: desc && desc.format, usage: desc && desc.usage, size: desc && desc.size });
+          return t;
+        };
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBeginRP = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const p = origBeginRP(desc);
+            let curTag = '';
+            const origSP = p.setPipeline.bind(p);
+            p.setPipeline = (pipe) => { curTag = (pipe && pipe._tag) || ''; return origSP(pipe); };
+            const origDraw = p.draw.bind(p);
+            p.draw = (...pa) => { renderPipesUsed.push(curTag); return origDraw(...pa); };
+            return p;
+          };
+          const origBeginCP = enc.beginComputePass.bind(enc);
+          enc.beginComputePass = (desc) => {
+            const p = origBeginCP(desc);
+            let curTag = '';
+            const origSP = p.setPipeline.bind(p);
+            p.setPipeline = (pipe) => { curTag = (pipe && pipe._tag) || ''; return origSP(pipe); };
+            const origDisp = p.dispatchWorkgroups.bind(p);
+            p.dispatchWorkgroups = (x, y, z) => { computeDispatches.push({ ep: curTag, x, y, z }); return origDisp(x, y, z); };
+            return p;
+          };
+          const origCopy = enc.copyTextureToTexture.bind(enc);
+          enc.copyTextureToTexture = (src, dst, size) => {
+            copyFormats.push({ src: src && src.texture && src.texture._fmt, dst: dst && dst.texture && dst.texture._fmt });
+            return origCopy(src, dst, size);
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return adapter;
+    };
+    return {
+      mock, shaderLabels, computeAsyncEntries, computeDispatches, renderPipesUsed, createdTextures, copyFormats,
+      releaseCompute: () => { if (releaseCompute) releaseCompute(); },
+    };
+  }
+
+  // 1) Cold start (solid UI) compiles 0 compute shaders & makes 0 compute dispatches;
+  //    layerRender (syncCompile=true) on cold device also compiles 0 compute shaders;
+  //    first glass frame while compute pipelines are pending smoothly falls back to RenderPass;
+  //    once resolved, frosted + dual-scale liquid glass hit compute with 0 lv[0] blit and 0 post RenderPass!
+  {
+    const tr = makeInstrumentedMock({ holdCompute: true });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: tr.mock });
+    env.H.run('pr9-main', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    assert.equal(env.H.backendKind(), 'webgpu');
+
+    // Solid UI frame: 0 invar-blur-cs compile, 0 compute dispatches.
+    const solid = pack([mkRect(0, 0, 200, 200, 0.2, 0.3, 0.4)]);
+    env.H.present(solid, 1, 0.1, 0.1, 0.1);
+    await flushMicrotasks(12);
+    assert.ok(!tr.shaderLabels.includes('invar-blur-cs'), 'solid cold start must not compile invar-blur-cs');
+    assert.equal(tr.computeAsyncEntries.length, 0);
+    assert.equal(tr.computeDispatches.length, 0);
+
+    // layerRender (syncCompile=true) with frosted glass must NOT trigger compute shader compile.
+    const layerGlass = pack([mkRect(0, 0, 128, 128, 0.3, 0.4, 0.5), mkFrosted(16, 16, 96, 96, 12, -1)]);
+    assert.equal(env.H.layerRender(20, 128, 128, 1, layerGlass, 2), 1);
+    assert.ok(!tr.shaderLabels.includes('invar-blur-cs'), 'layerRender syncCompile must not trigger compute blur compile');
+    assert.equal(tr.computeDispatches.length, 0);
+
+    // First main glass frame while compute pipelines are held pending: kicks off async compile and
+    // seamlessly renders via RenderPass without deferring.
+    const glassScene = pack([
+      mkRect(0, 0, 300, 200, 0.25, 0.45, 0.75),
+      mkFrosted(20, 20, 120, 120, 12, -1),
+      mkLiquid(150, 20, 120, 120, 3, -2),
+    ]);
+    // Warm core glass pipelines first
+    env.H.present(glassScene, 3, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    tr.renderPipesUsed.length = 0;
+    tr.computeDispatches.length = 0;
+    const pendingRes = env.H.present(glassScene, 3, 0.1, 0.1, 0.1);
+    assert.equal(pendingRes, 'presented', 'glass frame while compute pipelines are pending must present via RenderPass');
+    assert.ok(tr.shaderLabels.includes('invar-blur-cs'), 'glass frame must lazily compile invar-blur-cs');
+    assert.equal(tr.computeAsyncEntries.length, 5, 'must compile all 5 compute entry points asynchronously');
+    assert.equal(tr.computeDispatches.length, 0, 'must not dispatch compute while pipelines are pending');
+    assert.ok(tr.renderPipesUsed.some((t) => t.startsWith('post:')), 'pending frame must use RenderPass fallback');
+
+    // Release compute pipelines; next frame with changed background must hit compute with 0 rgba8unorm lv[0] blit and 0 post passes!
+    tr.releaseCompute();
+    await flushMicrotasks(24);
+    const glassScene2 = pack([
+      mkRect(0, 0, 300, 200, 0.65, 0.35, 0.25),
+      mkFrosted(20, 20, 120, 120, 12, -1),
+      mkLiquid(150, 20, 120, 120, 3, -2),
+    ]);
+    tr.renderPipesUsed.length = 0;
+    tr.computeDispatches.length = 0;
+    tr.copyFormats.length = 0;
+    const csRes = env.H.present(glassScene2, 3, 0.1, 0.1, 0.1);
+    assert.equal(csRes, 'presented');
+    assert.ok(tr.computeDispatches.length >= 4, `expected compute dispatches for frosted + liquid glass, got ${JSON.stringify(tr.computeDispatches)}`);
+    assert.ok(tr.computeDispatches.some((d) => d.ep === 'cs_blur_hv'), 'frosted glass must dispatch cs_blur_hv');
+    assert.ok(tr.computeDispatches.some((d) => d.ep === 'cs_blur_hv_dual'), 'liquid glass must dispatch cs_blur_hv_dual');
+    assert.ok(!tr.renderPipesUsed.includes('blit:rgba8unorm'), `compute hit path must have 0 full-res lv[0] blit:rgba8unorm, saw ${JSON.stringify(tr.renderPipesUsed)}`);
+    assert.ok(!tr.renderPipesUsed.some((t) => t.startsWith('post:')), `compute hit path must have 0 post RenderPasses, saw ${JSON.stringify(tr.renderPipesUsed)}`);
+    // Verify no rgb10a2unorm blur textures were created and all copyTextureToTexture have matching formats.
+    assert.ok(!tr.createdTextures.some((t) => t.format === 'rgb10a2unorm'), 'blur pyramid must be unified to rgba8unorm (0 rgb10a2unorm)');
+    for (const cf of tr.copyFormats) {
+      assert.equal(cf.src, cf.dst, `copyTextureToTexture format mismatch: ${JSON.stringify(cf)}`);
+    }
+
+    // Negative control: oversized sigma (blur=100 -> sg > 10.33 at k=3 -> radius > 32) falls back to RenderPass cleanly.
+    const hugeBlurScene = pack([
+      mkRect(0, 0, 300, 200, 0.15, 0.55, 0.85),
+      mkFrosted(20, 20, 200, 150, 100, -1),
+    ]);
+    tr.renderPipesUsed.length = 0;
+    tr.computeDispatches.length = 0;
+    const hugeRes = env.H.present(hugeBlurScene, 2, 0.1, 0.1, 0.1);
+    assert.equal(hugeRes, 'presented');
+    assert.ok(!tr.computeDispatches.some((d) => d.ep === 'cs_blur_hv'), 'oversized sigma must not dispatch cs_blur_hv');
+    assert.ok(tr.renderPipesUsed.some((t) => t.startsWith('post:2:')), 'oversized sigma must fall back to RenderPass POST_MODE 2');
+
+    env.H.stop();
+  }
+
+  // 2) Negative control: MBUI_WEB_COMPUTE_BLUR=0 disables compute blur completely.
+  {
+    const tr = makeInstrumentedMock();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEB_COMPUTE_BLUR=0', mockGpu: tr.mock });
+    env.H.run('pr9-off', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const glassScene = pack([mkRect(0, 0, 300, 200, 0.3, 0.5, 0.7), mkFrosted(20, 20, 120, 120, 12, -1)]);
+    env.H.present(glassScene, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    env.H.present(glassScene, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    tr.renderPipesUsed.length = 0;
+    tr.computeDispatches.length = 0;
+    assert.equal(env.H.present(glassScene, 2, 0.1, 0.1, 0.1), 'presented');
+    assert.ok(!tr.shaderLabels.includes('invar-blur-cs'), 'MBUI_WEB_COMPUTE_BLUR=0 must not compile invar-blur-cs');
+    assert.equal(tr.computeDispatches.length, 0);
+    env.H.stop();
+  }
+
+  // 3) Negative control: compute pipeline compile rejection stays on WebGPU RenderPass (no WebGL2 fallback).
+  {
+    const tr = makeInstrumentedMock({ rejectCompute: true });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: tr.mock });
+    env.H.run('pr9-reject', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const glassScene = pack([mkRect(0, 0, 300, 200, 0.3, 0.5, 0.7), mkFrosted(20, 20, 120, 120, 12, -1)]);
+    env.H.present(glassScene, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    env.H.present(glassScene, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    assert.equal(env.H.backendKind(), 'webgpu', 'compute compile rejection must stay on webgpu RenderPass');
+    assert.equal(env.H.present(glassScene, 2, 0.1, 0.1, 0.1), 'presented');
+    assert.equal(tr.computeDispatches.length, 0);
+    env.H.stop();
+  }
+});
+
+test('PR9 R2 guards: m.through rgb10a2unorm invariant, 2-texel POP_BLUR_LAYER border, error-scope isolation, and zero empty ComputePass', async () => {
+  const WGPU_TEX_STORAGE = 0x08;
+  const mkRect = (x, y, w, h, r = 0.3, g = 0.5, b = 0.8) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = 0;
+    a[8] = r; a[9] = g; a[10] = b; a[11] = 1;
+    a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
+    return a;
+  };
+  const mkLiquid = (x, y, w, h, blur, opts = {}) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = 6;
+    a[4] = 16; a[6] = opts.sat ?? 1; a[7] = blur;
+    a[8] = 1; a[9] = 1; a[10] = 1; a[11] = opts.a ?? 0.35;
+    a[12] = 0.6; a[13] = 8; a[14] = opts.adapt ?? 0; a[15] = 1;
+    a[20] = opts.tid ?? -1; a[21] = 12; a[22] = 0.04;
+    a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
+    a[36] = a[37] = a[38] = a[39] = 16;
+    return a;
+  };
+  const mkInst = (x, y, w, h, k) => {
+    const a = new Float32Array(64);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = k; a[15] = 1;
+    a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
+    return a;
+  };
+  const pack = (list) => {
+    const out = new Float32Array(list.length * 64);
+    for (let i = 0; i < list.length; i++) out.set(list[i], i * 64);
+    return out;
+  };
+
+  // 1) m.through -> rgb10a2unorm without STORAGE_BINDING + RenderPass; non-through -> rgba8unorm with STORAGE_BINDING;
+  //    clear droplet (k=0, sg=0) -> 0 beginComputePass calls; POP_BLUR_LAYER -> 2-texel border dispatch (dw+2, dh+2).
+  {
+    const createdTextures = [];
+    const computePasses = [];
+    const renderPipesUsed = [];
+    const mock = makeMockGpu();
+    const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const adapter = await origReqAdapter(...a);
+      const origReqDev = adapter.requestDevice.bind(adapter);
+      adapter.requestDevice = async (...da) => {
+        const dev = await origReqDev(...da);
+        const origRP = dev.createRenderPipeline.bind(dev);
+        dev.createRenderPipeline = (desc) => {
+          const p = origRP(desc);
+          const ep = desc && desc.fragment && desc.fragment.entryPoint;
+          const pm = desc && desc.fragment && desc.fragment.constants && desc.fragment.constants.POST_MODE;
+          const fmt = desc && desc.fragment && desc.fragment.targets && desc.fragment.targets[0] && desc.fragment.targets[0].format;
+          p._tag = ep === 'fs_blit' ? `blit:${fmt}` : (ep === 'fs_post' ? `post:${pm}:${fmt}` : (ep || 'other'));
+          return p;
+        };
+        const origCPAsync = dev.createComputePipelineAsync.bind(dev);
+        dev.createComputePipelineAsync = async (desc) => {
+          const p = await origCPAsync(desc);
+          p._tag = desc && desc.compute && desc.compute.entryPoint;
+          return p;
+        };
+        const origTex = dev.createTexture.bind(dev);
+        dev.createTexture = (desc) => {
+          const t = origTex(desc);
+          createdTextures.push({ format: desc && desc.format, usage: (desc && desc.usage) || 0, size: desc && desc.size });
+          return t;
+        };
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBeginRP = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const p = origBeginRP(desc);
+            let curTag = '';
+            const origSP = p.setPipeline.bind(p);
+            p.setPipeline = (pipe) => { curTag = (pipe && pipe._tag) || ''; return origSP(pipe); };
+            const origDraw = p.draw.bind(p);
+            p.draw = (...pa) => { renderPipesUsed.push(curTag); return origDraw(...pa); };
+            return p;
+          };
+          const origBeginCP = enc.beginComputePass.bind(enc);
+          enc.beginComputePass = (desc) => {
+            const rec = { dispatches: [] };
+            computePasses.push(rec);
+            const p = origBeginCP(desc);
+            let curTag = '';
+            const origSP = p.setPipeline.bind(p);
+            p.setPipeline = (pipe) => { curTag = (pipe && pipe._tag) || ''; return origSP(pipe); };
+            const origDisp = p.dispatchWorkgroups.bind(p);
+            p.dispatchWorkgroups = (x, y, z) => { rec.dispatches.push({ ep: curTag, x, y, z }); return origDisp(x, y, z); };
+            return p;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return adapter;
+    };
+
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.H.run('pr9-r2', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+
+    // Warm compute pipelines with a standard blurred liquid glass frame
+    const warmGlass = pack([mkRect(0, 0, 300, 200, 0.2, 0.5, 0.8), mkLiquid(20, 20, 100, 100, 6, { tid: -1 })]);
+    env.H.present(warmGlass, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    env.H.present(warmGlass, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+
+    // (a) m.through (kind=9 hole + sat=-1) must bypass compute and use rgb10a2unorm RenderPass without STORAGE_BINDING
+    const hole = mkInst(30, 30, 80, 80, 9);
+    const throughScene = pack([mkRect(0, 0, 300, 200, 0.3, 0.6, 0.9), hole, mkLiquid(20, 20, 100, 100, 6, { sat: -1, tid: -2 })]);
+    env.H.present(throughScene, 3, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    computePasses.length = 0;
+    renderPipesUsed.length = 0;
+    createdTextures.length = 0;
+    assert.equal(env.H.present(throughScene, 3, 0.1, 0.1, 0.1), 'presented');
+    assert.equal(computePasses.length, 0, 'm.through glass must not open any ComputePass');
+    assert.ok(renderPipesUsed.some((t) => t.endsWith(':rgb10a2unorm')), `m.through must render into rgb10a2unorm, saw ${JSON.stringify(renderPipesUsed)}`);
+    for (const tex of createdTextures) {
+      if (tex.format === 'rgb10a2unorm' || tex.format === 'bgra8unorm') {
+        assert.equal(tex.usage & WGPU_TEX_STORAGE, 0, `non-rgba8unorm texture (${tex.format}) must never request STORAGE_BINDING`);
+      }
+    }
+
+    // Alternating back to standard non-through glass must rebuild rgba8unorm + STORAGE_BINDING cleanly
+    const backStd = pack([mkRect(0, 0, 300, 200, 0.7, 0.3, 0.2), mkLiquid(20, 20, 100, 100, 6, { tid: -3 })]);
+    computePasses.length = 0;
+    assert.equal(env.H.present(backStd, 2, 0.1, 0.1, 0.1), 'presented');
+    assert.ok(computePasses.length >= 1 && computePasses.every((cp) => cp.dispatches.length > 0), 'standard glass after m.through must use compute with non-empty passes');
+
+    // (b) P2-2: Clear zoom droplet (blur=-64 -> k=0, sg=0) must make 0 beginComputePass calls (no empty compute pass)
+    const droplet = pack([mkRect(0, 0, 300, 200, 0.4, 0.7, 0.5), mkLiquid(40, 40, 80, 80, -64, { a: 0.03, tid: -4 })]);
+    env.H.present(droplet, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    const droplet2 = pack([mkRect(0, 0, 300, 200, 0.5, 0.6, 0.4), mkLiquid(40, 40, 80, 80, -64, { a: 0.03, tid: -4 })]);
+    computePasses.length = 0;
+    assert.equal(env.H.present(droplet2, 2, 0.1, 0.1, 0.1), 'presented');
+    assert.equal(computePasses.length, 0, `k=0, sg=0 clear droplet must open 0 ComputePasses, got ${JSON.stringify(computePasses)}`);
+
+    // (c) P1-3: POP_BLUR_LAYER (kind=14/15) shrinking large -> small dispatches with 2-texel border (dw+2, dh+2)
+    const pushBig = mkInst(10, 10, 180, 140, 14); pushBig[7] = 6.0;
+    const popBig = mkInst(10, 10, 180, 140, 15); popBig[11] = 1.0;
+    const bigBlurLayer = pack([mkRect(0, 0, 300, 200, 0.1, 0.1, 0.1), pushBig, mkRect(16, 16, 160, 120, 1, 0.9, 0.1), popBig]);
+    env.H.present(bigBlurLayer, 4, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    env.H.present(bigBlurLayer, 4, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+
+    // Choose a smaller blur layer whose downsampled dw=31, dh=63 at @2x (sigma=4 -> margin=14, k=2):
+    // 1-ring would give effW=32 -> wgW=8, effH=64 -> wgH=1; 2-ring gives effW=33 -> wgW=9, effH=65 -> wgH=2.
+    const pushExact = mkInst(15, 15, 34, 98, 14); pushExact[7] = 4.0;
+    const popExact = mkInst(15, 15, 34, 98, 15); popExact[11] = 1.0;
+    const exactBlurLayer = pack([mkRect(0, 0, 300, 200, 0.1, 0.1, 0.1), pushExact, mkRect(18, 18, 28, 92, 0.1, 0.3, 0.9), popExact]);
+    computePasses.length = 0;
+    assert.equal(env.H.present(exactBlurLayer, 4, 0.1, 0.1, 0.1), 'presented');
+    const exactHv = computePasses.flatMap((cp) => cp.dispatches).find((d) => d.ep === 'cs_blur_hv');
+    assert.ok(exactHv && exactHv.x === 9 && exactHv.y === 2, `dw=31,dh=63 with 2-ring clearBorder (effW=33,effH=65) must dispatch 9x2 workgroups (1-ring would be 8x1), got ${JSON.stringify(exactHv)}`);
+    env.H.stop();
+  }
+
+  // 2) P2-1: ensureBlurCsResources() isolates validation scope error without triggering WebGL2 fallback
+  {
+    const mock = makeMockGpu();
+    let csScopeInjected = false;
+    const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const adapter = await origReqAdapter(...a);
+      const origReqDev = adapter.requestDevice.bind(adapter);
+      adapter.requestDevice = async (...da) => {
+        const dev = await origReqDev(...da);
+        const scopeStack = [];
+        dev.pushErrorScope = (filter) => { scopeStack.push({ filter, err: null }); };
+        dev.popErrorScope = async () => {
+          const top = scopeStack.pop();
+          return top ? top.err : null;
+        };
+        const origMod = dev.createShaderModule.bind(dev);
+        dev.createShaderModule = (desc) => {
+          if (desc && desc.label === 'invar-blur-cs') {
+            csScopeInjected = true;
+            // Deliver a validation error to the innermost validation scope (must be ensureBlurCsResources' own scope!)
+            for (let i = scopeStack.length - 1; i >= 0; i--) {
+              if (scopeStack[i].filter === 'validation') {
+                scopeStack[i].err = { message: 'mock invar-blur-cs validation error' };
+                break;
+              }
+            }
+          }
+          return origMod(desc);
+        };
+        return dev;
+      };
+      return adapter;
+    };
+
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.H.run('pr9-r2-scope', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const glassScene = pack([mkRect(0, 0, 300, 200, 0.2, 0.4, 0.6), mkLiquid(20, 20, 100, 100, 6, { tid: -1 })]);
+    env.H.present(glassScene, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    env.H.present(glassScene, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+    assert.equal(csScopeInjected, true, 'invar-blur-cs validation error must have been injected');
+    assert.equal(env.H.backendKind(), 'webgpu', 'isolated invar-blur-cs validation scope error must NOT fall back to WebGL2');
+    assert.equal(env.H.present(glassScene, 2, 0.1, 0.1, 0.1), 'presented');
+    env.H.stop();
+  }
+});
+
+test('PR9 R3: per-format ww.lvSets caches interleaved m.through + standard glass (0 steady-state createTexture & clean destroy) and lens lk=0,sg<=0.3 opens 0 ComputePass', async () => {
+  const INST = 64;
+  const mkInst = (x, y, w, h, kind) => {
+    const a = new Float32Array(INST);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = kind;
+    a[16] = 0; a[17] = 0; a[18] = 320; a[19] = 200;
+    return a;
+  };
+  const mkRect = (x, y, w, h, r, g, b, al = 1) => {
+    const a = mkInst(x, y, w, h, 0);
+    a[8] = r; a[9] = g; a[10] = b; a[11] = al;
+    return a;
+  };
+  const mkLiquid = (x, y, w, h, blur, opts = {}) => {
+    const a = mkInst(x, y, w, h, 6);
+    a[4] = opts.rad ?? 10;
+    a[6] = opts.sat ?? 1;
+    a[7] = blur;
+    a[8] = opts.r ?? 1; a[9] = opts.g ?? 1; a[10] = opts.b ?? 1; a[11] = opts.a ?? 0.35;
+    a[12] = 0.6; a[13] = 8; a[14] = opts.adapt ?? 0; a[15] = 1;
+    a[20] = opts.tid ?? -1; a[21] = 12; a[22] = 0.04;
+    a[36] = a[37] = a[38] = a[39] = opts.rad ?? 10;
+    return a;
+  };
+  const pack = (items) => {
+    const out = new Float32Array(items.length * INST);
+    for (let i = 0; i < items.length; i++) out.set(items[i], i * INST);
+    return out;
+  };
+
+  const mock = makeMockGpu();
+  const computePasses = [];
+  const texRecords = [];
+  let createTexCount = 0;
+  const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const adapter = await origReqAdapter(...a);
+    const origReqDev = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async (...da) => {
+      const dev = await origReqDev(...da);
+      const origTex = dev.createTexture.bind(dev);
+      dev.createTexture = (desc) => {
+        const t = origTex(desc);
+        createTexCount++;
+        const rec = { format: desc && desc.format, usage: (desc && desc.usage) || 0, size: desc && desc.size, destroyCalls: 0 };
+        texRecords.push(rec);
+        const origDestroy = t.destroy.bind(t);
+        t.destroy = () => { rec.destroyCalls++; return origDestroy(); };
+        return t;
+      };
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origBeginCP = enc.beginComputePass.bind(enc);
+        enc.beginComputePass = (desc) => {
+          const rec = { dispatches: [] };
+          computePasses.push(rec);
+          const p = origBeginCP(desc);
+          const origDisp = p.dispatchWorkgroups.bind(p);
+          p.dispatchWorkgroups = (x, y, z) => { rec.dispatches.push({ x, y, z }); return origDisp(x, y, z); };
+          return p;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return adapter;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: mock });
+  env.H.run('pr9-r3', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  // Build a frame with 5 m.through (kind=9 hole + sat=-1) interleaved with 5 standard glass items and dynamic background
+  const buildInterleaved = (step) => {
+    const items = [mkRect(0, 0, 320, 200, 0.1 + step * 0.08, 0.25 + step * 0.05, 0.6 - step * 0.04)];
+    for (let i = 0; i < 5; i++) {
+      const y = 8 + i * 36;
+      items.push(mkInst(14, y + 4, 88, 22, 9));
+      items.push(mkLiquid(10, y, 100, 30, 5, { sat: -1, tid: -(i * 2 + 1) }));
+      items.push(mkLiquid(160, y, 120, 30, 5, { sat: 1.2, tid: -(i * 2 + 2) }));
+    }
+    return { buf: pack(items), n: items.length };
+  };
+
+  // Warm up compute pipelines + both format groups in ww.lvSets and all 32 glassSlots
+  for (let w = 0; w < 6; w++) {
+    const f = buildInterleaved(w);
+    env.H.present(f.buf, f.n, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+  }
+
+  // Steady-state frames with changing background: 0 createTexture calls across all 4 frames!
+  createTexCount = 0;
+  for (let s = 6; s < 10; s++) {
+    computePasses.length = 0;
+    const f = buildInterleaved(s);
+    assert.equal(env.H.present(f.buf, f.n, 0.1, 0.1, 0.1), 'presented');
+    assert.ok(computePasses.length >= 5, `steady interleaved frame must run compute passes for 5 standard glass items, got ${computePasses.length}`);
+    assert.ok(computePasses.every((cp) => cp.dispatches.length > 0), 'every steady-state compute pass must have >= 1 dispatch');
+  }
+  assert.equal(createTexCount, 0, `interleaved 5 m.through + 5 standard glass steady-state frames must allocate 0 textures, got ${createTexCount}`);
+
+  // Confirm both format groups (rgb10a2unorm for m.through + rgba8unorm for standard) were allocated during warmup
+  const rgb10Texes = texRecords.filter((t) => t.format === 'rgb10a2unorm');
+  const rgba8LvTexes = texRecords.filter((t) => t.format === 'rgba8unorm' && (t.usage & 0x08) !== 0);
+  assert.ok(rgb10Texes.length >= 7, `expected >= 7 rgb10a2unorm pyramid textures for m.through group, got ${rgb10Texes.length}`);
+  assert.ok(rgba8LvTexes.length >= 8, `expected >= 8 rgba8unorm+STORAGE pyramid textures for standard group, got ${rgba8LvTexes.length}`);
+
+  // P2-1: lens (kind=8) with blur=0.14 @2x -> sp=0.28 (0.25 < sp <= 0.3, lk=0, sg=0) must open 0 ComputePasses
+  const buildLens = (r) => {
+    const lens = mkInst(40, 40, 80, 80, 8);
+    lens[7] = 0.14;
+    lens[8] = 1; lens[9] = 1; lens[10] = 1; lens[11] = 1;
+    lens[12] = 1;
+    lens[14] = 4;
+    lens[15] = 1;
+    const child = mkRect(48, 48, 40, 40, r, 0.3, 0.7);
+    return { buf: pack([mkRect(0, 0, 320, 200, 0.15, 0.2, 0.25), lens, child]), n: 3 };
+  };
+  const lf0 = buildLens(0.8);
+  env.H.present(lf0.buf, lf0.n, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  computePasses.length = 0;
+  const lf1 = buildLens(0.4);
+  assert.equal(env.H.present(lf1.buf, lf1.n, 0.1, 0.1, 0.1), 'presented');
+  assert.equal(computePasses.length, 0, `lens blur=0.14 @2x (sp=0.28, lk=0, sg=0) must open 0 ComputePasses, got ${JSON.stringify(computePasses)}`);
+
+  // destroyWgpuWin (via H.stop) must destroy every texture in both ww.lvSets format groups exactly once
+  env.H.stop();
+  for (const t of rgb10Texes) {
+    assert.equal(t.destroyCalls, 1, `m.through rgb10a2unorm pyramid texture must be destroyed exactly once on stop, got ${t.destroyCalls}`);
+  }
+  for (const t of rgba8LvTexes) {
+    assert.equal(t.destroyCalls, 1, `standard rgba8unorm pyramid texture must be destroyed exactly once on stop, got ${t.destroyCalls}`);
+  }
+});
+
+test('PR9 R4: wgpuSlotSame refreshes lastFrame and frameGlassClock ticks once per encodeFramePasses (no false eviction of static top bar under 31 stale slots or multi-dirty)', async () => {
+  const INST = 64;
+  const mkInst = (x, y, w, h, kind) => {
+    const a = new Float32Array(INST);
+    a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[5] = kind;
+    a[16] = 0; a[17] = 0; a[18] = 320; a[19] = 200;
+    return a;
+  };
+  const mkRect = (x, y, w, h, r, g, b, al = 1) => {
+    const a = mkInst(x, y, w, h, 0);
+    a[8] = r; a[9] = g; a[10] = b; a[11] = al;
+    return a;
+  };
+  const mkFrosted = (x, y, w, h, blur, tid, sat = 1) => {
+    const a = mkInst(x, y, w, h, 5);
+    a[4] = 8; a[6] = sat; a[7] = blur;
+    a[8] = 1; a[9] = 1; a[10] = 1; a[11] = 0.25;
+    a[15] = 1; a[20] = tid;
+    a[36] = a[37] = a[38] = a[39] = 8;
+    return a;
+  };
+  const pack = (items) => {
+    const out = new Float32Array(items.length * INST);
+    for (let i = 0; i < items.length; i++) out.set(items[i], i * INST);
+    return out;
+  };
+
+  const mock = makeMockGpu();
+  const blurDispatches = [];
+  let createTexCount = 0;
+  const origReqAdapter = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const adapter = await origReqAdapter(...a);
+    const origReqDev = adapter.requestDevice.bind(adapter);
+    adapter.requestDevice = async (...da) => {
+      const dev = await origReqDev(...da);
+      const origCPAsync = dev.createComputePipelineAsync.bind(dev);
+      dev.createComputePipelineAsync = async (desc) => {
+        const p = await origCPAsync(desc);
+        p._tag = desc && desc.compute && desc.compute.entryPoint;
+        return p;
+      };
+      const origTex = dev.createTexture.bind(dev);
+      dev.createTexture = (desc) => {
+        createTexCount++;
+        return origTex(desc);
+      };
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origBeginCP = enc.beginComputePass.bind(enc);
+        enc.beginComputePass = (desc) => {
+          const p = origBeginCP(desc);
+          let curTag = '';
+          const origSP = p.setPipeline.bind(p);
+          p.setPipeline = (pipe) => { curTag = (pipe && pipe._tag) || ''; return origSP(pipe); };
+          const origDisp = p.dispatchWorkgroups.bind(p);
+          p.dispatchWorkgroups = (x, y, z) => {
+            if (curTag === 'cs_blur_hv') blurDispatches.push({ x, y, z });
+            return origDisp(x, y, z);
+          };
+          return p;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return adapter;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: mock });
+  env.H.run('pr9-r4', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  // Step 1: pre-fill 31 stale slots with mismatched format (m.through rgb10a2unorm) so all 32 slots fill up
+  const staleItems = [mkRect(0, 0, 320, 200, 0.15, 0.2, 0.25), mkInst(4, 4, 300, 190, 9)];
+  for (let i = 0; i < 31; i++) {
+    staleItems.push(mkFrosted(8 + (i % 8) * 32, 8 + Math.floor(i / 8) * 40, 24, 24, 5, -(100 + i), -1));
+  }
+  const staleBuf = pack(staleItems);
+  for (let w = 0; w < 2; w++) {
+    env.H.present(staleBuf, staleItems.length, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+  }
+
+  // Step 2: scene with 1 static k=2 top bar + 1 dynamic k=2 bottom bar (matching size & rgba8unorm format)
+  const buildBars = (step) => {
+    const items = [
+      mkRect(0, 0, 320, 90, 0.2, 0.4, 0.6),
+      mkFrosted(10, 10, 200, 32, 6, -1, 1),
+      mkRect(0, 110, 320, 90, 0.1 + ((step % 10) * 0.08), 0.35, 0.55),
+      mkFrosted(10, 150, 200, 32, 6, -2, 1),
+    ];
+    return { buf: pack(items), n: items.length };
+  };
+
+  // Warm up compute pipelines and populate both static top bar + dynamic bottom bar slots
+  for (let w = 0; w < 3; w++) {
+    const f = buildBars(w);
+    env.H.present(f.buf, f.n, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+  }
+
+  // Step 3: 12 consecutive frames where only bottom bar backdrop changes -> static top bar must NEVER be evicted
+  createTexCount = 0;
+  for (let s = 3; s < 15; s++) {
+    blurDispatches.length = 0;
+    const f = buildBars(s);
+    assert.equal(env.H.present(f.buf, f.n, 0.1, 0.1, 0.1), 'presented');
+    assert.equal(blurDispatches.length, 1, `frame ${s}: only dynamic bottom bar should run cs_blur_hv (static top bar must stay cached), got ${blurDispatches.length}`);
+  }
+  assert.equal(createTexCount, 0, `12 steady-state frames must allocate 0 textures, got ${createTexCount}`);
+
+  // Step 4: multi-dirty-region frame (3 disjoint dirty rects) must increment frameGlassClock only once
+  // so static top bar is not aged out and evicted by the dynamic bottom bar on the next frame
+  env.H.renderDirty(260, 0, 40, 40);
+  env.H.renderDirty(260, 50, 40, 40);
+  env.H.renderDirty(0, 110, 320, 90);
+  blurDispatches.length = 0;
+  const fMulti = buildBars(15);
+  assert.equal(env.H.present(fMulti.buf, fMulti.n, 0.1, 0.1, 0.1), 'presented');
+  assert.equal(blurDispatches.length, 1, `multi-dirty frame must run cs_blur_hv once, got ${blurDispatches.length}`);
+
+  // Next whole frame with changed bottom bar must still hit static top bar cache (cs_blur_hv === 1)
+  blurDispatches.length = 0;
+  const fAfter = buildBars(16);
+  assert.equal(env.H.present(fAfter.buf, fAfter.n, 0.1, 0.1, 0.1), 'presented');
+  assert.equal(blurDispatches.length, 1, `frame after multi-dirty must still keep static top bar cached, got ${blurDispatches.length}`);
+  assert.equal(createTexCount, 0, `multi-dirty + follow-up frame must allocate 0 textures, got ${createTexCount}`);
+
   env.H.stop();
 });
