@@ -712,6 +712,46 @@ test('F4: runtime device.lost replaces #c, recovers resources, rebinds input, ig
   assert.equal(gpu.requestAdapterCalls, adapterCallsBeforeLoss, 'must never re-probe WebGPU after fallback');
 });
 
+test('coalesced touch moves close once per batch and leave no stale pointers on fallback', async () => {
+  const gpu = makeMockGpu();
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
+  const events = [];
+  env.H.run('touch-batch', () => drawOneRect(env.H),
+    (kind, x, y, id) => events.push([kind, x, y, id, env.H.eventTime()]),
+    () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(12);
+  const touch = (type, pointerId, timeStamp, samples) => env.currentCanvas().dispatch(type, {
+    pointerType: 'touch', pointerId, timeStamp, clientX: 10, clientY: 12, preventDefault() {},
+    ...(samples && { getCoalescedEvents: () => samples }),
+  });
+  touch('pointerdown', 8, 1);
+  touch('pointerdown', 9, 2);
+  touch('pointermove', 9, 6, [
+    { clientX: 15, clientY: 16, timeStamp: 3 },
+    { clientX: 17, clientY: 18, timeStamp: 4 },
+    { clientX: 19, clientY: 20, timeStamp: 5 },
+  ]);
+  assert.deepEqual(events.splice(0), [
+    [10, 10, 12, 8, 1], [10, 10, 12, 9, 2],
+    [14, 15, 16, 9, 3], [14, 17, 18, 9, 4], [11, 19, 20, 9, 5],
+  ]);
+  touch('pointercancel', 9, 7);
+  touch('pointermove', 8, 8, [{ clientX: 21, clientY: 22, timeStamp: 0 }]);
+  touch('pointermove', 8, 9, []);
+  touch('pointermove', 8, 10);
+  touch('pointerup', 8, 11);
+  assert.equal(env.H.eventTime(), -1);
+  gpu.triggerLost('unknown');
+  await flushMicrotasks(12);
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.deepEqual(events, [
+    [13, 10, 12, 9, 7], [11, 21, 22, 8, 8], [11, 10, 12, 8, 9],
+    [11, 10, 12, 8, 10], [12, 10, 12, 8, 11],
+  ], 'fallback must not cancel either finished pointer again');
+  env.H.stop();
+});
+
 test('F4b: intentional device.destroy() on H.stop() (reason: destroyed) does NOT trigger WebGL2 fallback', async () => {
   const gpu = makeMockGpu();
   const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });

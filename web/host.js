@@ -14180,7 +14180,10 @@ void main() {
         if (touch(e)) {
           const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
           if (list && list.length > 0) {
-            for (const ce of list) ptr(11, ce, e.pointerId, e.timeStamp);
+            // 14 records a move with more samples to come. Only the last (11) settles layout.
+            for (let i = 0; i < list.length; i++) {
+              ptr(i + 1 < list.length ? 14 : 11, list[i], e.pointerId, e.timeStamp);
+            }
           } else {
             ptr(11, e, e.pointerId);
           }
