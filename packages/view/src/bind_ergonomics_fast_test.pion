@@ -1,0 +1,291 @@
+// View::bind's run reads its node, phase, watch and what its property does off its Bound (Bound::said_of: the flags'
+// bits 8..12, no field more), and the layout helpers (View::fill and the rest) say their properties as values without
+// a Live or an Option made for them (View::said_now): both just as before, checked against what they stand for.
+
+import "signals"
+
+///|
+fn bef_view(r : Option[View]) -> View {
+  match r {
+    Some(v) => v
+    Option::None => abort("bind_ergonomics_fast_test: no view held")
+  }
+}
+
+///|
+fn bef_drawn(tree : Tree, v : View) -> Drawn {
+  match tree.drawn_of(v.id()) {
+    Some(d) => d
+    Option::None => abort("bind_ergonomics_fast_test: not drawn")
+  }
+}
+
+///|
+fn bef_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    abort("bind_ergonomics_fast_test: " + msg)
+  }
+}
+
+test "bind ergonomics: Bound still seven fields, its said-of bits above its eight flags" {
+  // (a field added fails to build here: a literal must name every one)
+  let lit : Bound = Bound::{
+    at_pass: -1L,
+    flags: 0,
+    told_at: -1.0,
+    answered_at: -1.0,
+    moved: [],
+    watch: signals::Watch::none(),
+    run: fn() { },
+  }
+  bef_check(lit.phase() is Phase::Layout && !lit.affects_sel() && !lit.is_turn(), "bare literal")
+  bef_check(bound_phase_shift == 8 && bound_affects_sel == 1 << 11 && bound_is_turn == 1 << 12, "bits 8..12")
+  let phases = [Phase::Layout, Phase::Paint, Phase::Place, Phase::Both, Phase::Said]
+  let props = [Prop::Width, Prop::Words, Prop::Turn, Prop::Ground, Prop::Clips, Prop::Offset]
+  for at in [-1, 0, 7, 65535] {
+    for i, phase in phases {
+      for prop in props {
+        let b = Bound::live_at(at, prop.moves_hits(phase), prop.may_draw())
+        let low = b.flags
+        b.said_of(prop, phase)
+        bef_check((b.flags & 255) == low, "low flags kept \{i}")
+        bef_check(((b.flags >> 8) & 7) == i, "phase code \{i}")
+        let back = b.phase()
+        let same = match (back, phase) {
+          (.Layout, .Layout) | (.Paint, .Paint) | (.Place, .Place) | (.Both, .Both) | (Phase::Said, Phase::Said) => true
+          _ => false
+        }
+        bef_check(same, "phase round trip \{i}")
+        bef_check(b.affects_sel() == prop.affects_sel(), "affects_sel")
+        bef_check(b.is_turn() == (prop is Prop::Turn), "is_turn")
+        bef_check(b.moves_hits() == prop.moves_hits(phase) && b.may_draw() == prop.may_draw(), "moves/draws")
+        bef_check(b.at() == at && b.pointer_pass() == -1 && b.live(), "at kept")
+        // (the eight flags set and cleared leave what it is alone)
+        b.set_queued(true)
+        b.set_marked(true)
+        b.set_answered(true)
+        b.set_by_clock(true)
+        b.set_unowned(true)
+        b.set_queued(false)
+        b.set_marked(false)
+        b.set_answered(false)
+        b.set_by_clock(false)
+        b.set_unowned(false)
+        bef_check(((b.flags >> 8) & 7) == i && b.affects_sel() == prop.affects_sel(), "flags leave said-of alone")
+      }
+    }
+  }
+}
+
+test "bind ergonomics: a live binding set again, the same skipped, its phase and selection marked" {
+  let w = signals::signal(0)
+  let words = signals::signal(0)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      held.v = Some(v)
+      // (read anew each step, the same every other step)
+      v.width(By(fn() { Some((10 + w.get() / 2).to_double()) })).height(20.0)
+      v.words(By(fn() { "a" + (words.get() / 3).to_string() }))
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  let v = bef_view(held.v)
+  bef_check(bef_drawn(tree, v).w == 10.0, "first width")
+  let n = tree.nodes[v.at]
+  let b = match n.life.prop0_bound {
+    Some(b) => b
+    Option::None => {
+      abort("width bound kept first")
+    }
+  }
+  bef_check(b.phase() is Phase::Layout && !b.affects_sel() && !b.is_turn() && b.at() == v.at, "width's bound")
+  let mut now = 16.0
+  for k in 1..=100 {
+    let same0 = tree.work.same
+    let bound0 = tree.work.bound
+    let sel0 = tree.sel_rev
+    // (every other one the same value: skipped, counted the same)
+    w.set(k)
+    words.set(k)
+    tree.frame(400.0, 300.0, now=now)
+    now = now + 16.0
+    bef_check(bef_drawn(tree, v).w == 10.0 + (k / 2).to_double(), "width followed \{k}")
+    bef_check(tree.work.bound > bound0, "run \{k}")
+    if k % 2 == 1 {
+      bef_check(tree.work.same > same0, "same width skipped \{k}")
+    }
+    if k % 3 == 0 {
+      bef_check(tree.sel_rev > sel0, "words moved what is selected \{k}")
+    }
+  }
+  tree.dispose()
+}
+
+test "bind ergonomics: a constant closure set once, a turn by the fast path, a stop as it runs" {
+  let r = signals::signal(0.0)
+  let on = signals::signal(true)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let stops = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      held.v = Some(v)
+      v.width(By(fn() { Some(30.0) })).height(30.0).turn(By(fn() { r.get() }))
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  let v = bef_view(held.v)
+  bef_check(bef_drawn(tree, v).w == 30.0, "constant width set")
+  bef_check(tree.work.bound_once >= 1, "set once")
+  tree.turn_fast_set(v.id(), true)
+  let n = tree.nodes[v.at]
+  let mut found = false
+  for p in n.life.extra.bounds {
+    if p.0 == Prop::Turn.ord() {
+      bef_check(p.1.is_turn() && p.1.phase() is Phase::Place, "turn's bound")
+      found = true
+    }
+  }
+  match n.life.prop0_bound {
+    Some(b) if b.is_turn() => found = true
+    _ => ()
+  }
+  bef_check(found, "turn bound kept")
+  let turns0 = tree.turns_only_said
+  r.set(0.5)
+  tree.frame(400.0, 300.0, now=16.0)
+  bef_check(tree.turns_only_said == turns0 + 1, "turn alone moved: fast path")
+  bef_check(n.look.extra_part.xform.turn == 0.5, "turned")
+  // (a binding that stops itself as it reads: said again in its place, nothing set after)
+  let w2 = signals::signal(1.0)
+  let held2 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree2 = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(c : View) {
+      held2.v = Some(c)
+      c.height(10.0)
+      c.width(By(fn() {
+        let x = w2.get()
+        if x > 2.0 && on.untracked() {
+          on.set(false)
+          stops.v = stops.v + 1
+          c.width(Is(Some(77.0)))
+        }
+        Some(x)
+      }))
+    })
+  })
+  tree2.frame(400.0, 300.0, now=0.0)
+  let c = bef_view(held2.v)
+  bef_check(bef_drawn(tree2, c).w == 1.0, "first width")
+  w2.set(5.0)
+  tree2.frame(400.0, 300.0, now=16.0)
+  bef_check(stops.v == 1, "stopped once")
+  bef_check(bef_drawn(tree2, c).w == 77.0, "what took its place stands")
+  tree.dispose()
+  tree2.dispose()
+}
+
+///|
+/// What a node is said to be by its flex style and marks, compared across two trees (bef_same).
+fn bef_node(tree : Tree, v : View) -> (Double, Double, Double, Double, Double, Bool, Int64) {
+  let n = tree.nodes[v.at]
+  let s = n.flex.style
+  let d = bef_drawn(tree, v)
+  (s.grow, s.shrink, d.x, d.w, d.h, n.draw_flag(node_grow_said), n.draw_flags)
+}
+
+///|
+/// Build a tree whose box `say`s its properties (one way, or the other), its child of words 200 wide: what layout and
+/// marks came out, said_count and the box's style kept the same object (interned) or not.
+fn bef_build(row : Bool, say : (View) -> Unit) -> (Tree, View) {
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).row(row)
+    root.box(fn(b : View) {
+      held.v = Some(b)
+      say(b)
+      b.box(fn(k : View) { k.width(200.0).height(50.0) })
+    })
+    root.box(fn(o : View) { o.width(50.0).height(40.0) })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  (tree, bef_view(held.v))
+}
+
+///|
+fn bef_same(label : String, row : Bool, fast : (View) -> Unit, slow : (View) -> Unit) -> Unit {
+  let (ta, a) = bef_build(row, fast)
+  let (tb, b) = bef_build(row, slow)
+  let na = ta.nodes[a.at]
+  let nb = tb.nodes[b.at]
+  bef_check(ta.said_count == tb.said_count, label + ": said_count \{ta.said_count} vs \{tb.said_count}")
+  bef_check(bef_node(ta, a) == bef_node(tb, b), label + ": node")
+  bef_check(physical_equal(na.flex.style, nb.flex.style) == !na.flex.style.is_owned(), label + ": interned style")
+  bef_check(na.flex.style.direction() == nb.flex.style.direction(), label + ": direction")
+  bef_check(na.flex.style.justify() == nb.flex.style.justify(), label + ": justify")
+  bef_check(na.flex.style.align_items() == nb.flex.style.align_items(), label + ": align")
+  bef_check(na.life.prop_mask_lo == nb.life.prop_mask_lo && na.life.prop_mask_hi == nb.life.prop_mask_hi, label + ": props")
+  bef_check(na.interact.motion.clips_said == nb.interact.motion.clips_said, label + ": clips")
+  bef_check(na.interact.input.bits == nb.interact.input.bits, label + ": input bits")
+  ta.dispose()
+  tb.dispose()
+}
+
+test "bind ergonomics: fill, fixed, center, rigid, as_row, clip and cut as the setters they stand for" {
+  for row in [true, false] {
+    bef_same("fill", row, fn(v) { v.fill() |> ignore }, fn(v) {
+      v.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).min_height(Is(Some(0.0))) |> ignore
+    })
+    bef_same("fixed", row, fn(v) { v.fixed(120.0, 33.0) |> ignore }, fn(v) {
+      v.width(Is(Some(120.0))).height(Is(Some(33.0))).shrink(Is(0.0)) |> ignore
+    })
+    bef_same("center", row, fn(v) { v.center() |> ignore }, fn(v) {
+      v.lies_along(Is(Lies::Middle)).lines_up(Is(Some(Along::Middle))) |> ignore
+    })
+    bef_same("rigid", row, fn(v) { v.rigid() |> ignore }, fn(v) { v.shrink(Is(0.0)) |> ignore })
+    bef_same("as_row", row, fn(v) { v.as_row() |> ignore }, fn(v) { v.row(Is(true)) |> ignore })
+    bef_same("clip", row, fn(v) { v.clip() |> ignore }, fn(v) { v.clips(Is(true)) |> ignore })
+    bef_same("cut", row, fn(v) { v.cut() |> ignore }, fn(v) { v.cuts(Is(true)) |> ignore })
+    // (over a live binding of the same properties: it let go, the value standing)
+    let g = signals::signal(3.0)
+    bef_same("fill over bound", row, fn(v) { v.grow(By(fn() { g.get() })).width(By(fn() { Some(g.get()) })).fill() |> ignore }, fn(v) {
+      v.grow(By(fn() { g.get() })).width(By(fn() { Some(g.get()) }))
+      v.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).min_height(Is(Some(0.0))) |> ignore
+    })
+    bef_same("fixed over cut", row, fn(v) { v.cut().fixed(40.0, 20.0) |> ignore }, fn(v) {
+      v.cuts(Is(true)).width(Is(Some(40.0))).height(Is(Some(20.0))).shrink(Is(0.0)) |> ignore
+    })
+    // (said together: the first say of each its, the rest not)
+    bef_same("fill together", row, fn(v) { v.sets_together(fn() { g.get() }, fn(x) { v.fill().width(Is(Some(x))) |> ignore }) |> ignore }, fn(v) {
+      v.sets_together(fn() { g.get() }, fn(x) {
+        v.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).min_height(Is(Some(0.0))).width(Is(Some(x))) |> ignore
+      }) |> ignore
+    })
+    // (a direction said: what follows it followed after as_row and center alike)
+    bef_same("center rtl", row, fn(v) { v.dir(Is(Some(Direction::Rtl))).center().as_row() |> ignore }, fn(v) {
+      v.dir(Is(Some(Direction::Rtl))).lies_along(Is(Lies::Middle)).lines_up(Is(Some(Along::Middle))).row(Is(true)) |> ignore
+    })
+  }
+}
+
+test "bind ergonomics: a helper said of a node let go, and of a slot, says nothing as its setters" {
+  let kept : signals::Ref[Option[View]] = signals::ref_new(None)
+  let on = signals::signal(true)
+  let tree = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    root.show(fn() { on.get() }, fn(s : View) {
+      s.box(fn(b : View) { kept.v = Some(b) })
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  on.set(false)
+  tree.frame(100.0, 100.0, now=16.0)
+  let gone = bef_view(kept.v)
+  let said0 = tree.said_count
+  gone.fill().fixed(1.0, 2.0).center().rigid().as_row().clip().cut() |> ignore
+  bef_check(tree.said_count == said0, "nothing said of a node let go")
+  tree.dispose()
+}
