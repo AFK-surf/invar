@@ -73,6 +73,7 @@ struct Notch {
   tau : Double
   end : Double
   by_user : Bool
+  dock : Bool
 }
 
 ///|
@@ -430,6 +431,15 @@ fn Scroll::dragged(self : Scroll, v : View, t : Double, d : Double) -> Unit {
 fn Scroll::let_go(self : Scroll, v : View, t : Double) -> Unit {
   let x0 = self.stopped(t)
   let speed = self.hand_v
+  if self.hold.v is Some(h) && x0 <= 0.0 && (x0 < 0.0 || h.height.untracked() > 0.0) {
+    if self.past.untracked() is Some(p) {
+      self.past_back(v, Past::{ ..p, over: p.shows(t) }, if p.feel == ListFeel::Ios { -speed } else { 0.0 }, t)
+      self.snap_top(v, t, x0, 0.0, h.height.untracked())
+    } else {
+      self.snap_top(v, t, x0, speed, h.height.untracked())
+    }
+    return
+  }
   let (feel, density) = (v.tree.by_host.list_feel)()
   let h = dmax((self.tall)(), 1.0)
   let past = self.past.untracked()
@@ -629,7 +639,7 @@ fn Scroll::notched(self : Scroll, v : View, t : Double, d : Double) -> Bool {
   (self.settle_off.v)()
   self.settle_off.v = fn() { }
   self.x.set(x0)
-  self.notch.set(Some(Notch::{ x0: x0, total: total, v0: v0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x0, total, v0), by_user: true }))
+  self.notch.set(Some(Notch::{ x0: x0, total: total, v0: v0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x0, total, v0), dock: false, by_user: true }))
   self.scrolled_at(t)
   self.list_settles(v, t)
   true
@@ -645,7 +655,7 @@ fn Scroll::glide_to(self : Scroll, v : View, t : Double, to : Double) -> Unit {
   }
   (self.settle_off.v)()
   self.settle_off.v = fn() { }
-  self.notch.set(Some(Notch::{ x0: x, total: to - x, v0: 0.0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x, to - x, 0.0, most=dmax(self.most(), to)), by_user: false }))
+  self.notch.set(Some(Notch::{ x0: x, total: to - x, v0: 0.0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x, to - x, 0.0, most=dmax(self.most(), to)), dock: false, by_user: false }))
   self.scrolled_at(t, by_user=false)
   self.list_settles(v, t)
 }
@@ -672,7 +682,7 @@ fn Scroll::glide_on(self : Scroll, v : View, t : Double, to : Double, most : Dou
     return
   }
   let tau = if speed > 0.0 && speed * wheel_ease_ms > total { total / speed } else { wheel_ease_ms }
-  self.notch.set(Some(Notch::{ x0: x, total: total, v0: speed, t0: t, tau: tau, end: self.ease_drawn_end(x, total, speed, tau=tau, most=most), by_user: n.by_user }))
+  self.notch.set(Some(Notch::{ x0: x, total: total, v0: speed, t0: t, tau: tau, end: self.ease_drawn_end(x, total, speed, tau=tau, most=most), dock: n.dock, by_user: n.by_user }))
   self.list_settles(v, t)
 }
 

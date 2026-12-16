@@ -1,0 +1,302 @@
+import "signals"
+
+///|
+test "a held top follows the pull, docks and can be caught on its way back without layout" {
+  for feel in [ListFeel::Ios, ListFeel::Android] {
+    let scroll = Scroll::list()
+    let height = signals::signal(0.0)
+    scroll.holds_top(fn() { height.get() })
+    let id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+    let row : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+    let indicator : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).height(400.0)
+      root.box(fn(frame : View) {
+        id.v = Some(frame.id())
+        frame.width(300.0).height(400.0).scrolls(scroll, fn(held : View) {
+          held.box(fn(r : View) {
+            row.v = Some(r.id())
+            r.width(300.0).height(900.0) |> ignore
+          }) |> ignore
+        })
+      })
+      root.box(fn(i : View) {
+        indicator.v = Some(i.id())
+        i.over(Live::Is(true)).width(20.0).height(20.0).offset(Live::By(fn() { (0.0, scroll.pull_now()) })) |> ignore
+      })
+    })
+    tree.lists_feel(fn() { (feel, 3.0) })
+    let host = match id.v { Some(i) => i, None => abort("no scroll") }
+    let y = fn() {
+      guard row.v is Some(i) && tree.drawn_of(i) is Some(d) else { abort("no row") }
+      d.y
+    }
+    let shown = fn() {
+      guard indicator.v is Some(i) && tree.drawn_of(i) is Some(d) else { abort("no indicator") }
+      d.y
+    }
+    let frame = fn(t : Double) {
+      tree.at(t)
+      let _ = tree.frame(300.0, 400.0, now=t)
+    }
+    frame(1000.0)
+    let layout = tree.work.laid
+    tree.drag_at(host, Down, 100.0, 50.0, 1000.0, finger=0)
+    tree.drag_at(host, Moved, 100.0, 170.0, 1030.0, finger=0)
+    frame(1030.0)
+    let pull = signals::untracked(fn() { scroll.pull_now() })
+    debug_assert(pull > 20.0, "top pull in points: \{pull}")
+    debug_assert((shown() - pull).abs() < 0.01, "the binding follows the pull")
+    let before = y()
+    tree.drag_at(host, Up, 100.0, 170.0, 1030.0, finger=0)
+    height.set(56.0)
+    frame(1030.0)
+    debug_assert((y() - before).abs() < 0.01, "continuous on release")
+    for i in 1..<121 {
+      frame(1030.0 + i.to_double() * (1000.0 / 120.0))
+      let expected = signals::untracked(fn() { scroll.pull_now() })
+      debug_assert((shown() - expected).abs() < 0.01, "indicator follows every frame")
+    }
+    debug_assert((y() - 56.0).abs() < 0.01, "docked at 56: \{y()}")
+    height.set(0.0)
+    frame(2030.0)
+    debug_assert((y() - 56.0).abs() < 0.01, "continuous when released")
+    frame(2100.0)
+    let caught = y()
+    debug_assert(caught > 0.0 && caught < 56.0, "spring in flight: \{caught}")
+    tree.drag_at(host, Down, 100.0, 100.0, 2100.0, finger=0)
+    frame(2300.0)
+    debug_assert((caught - y()).abs() < 0.01, "held where caught")
+    tree.drag_at(host, Up, 100.0, 100.0, 2300.0, finger=0)
+    for i in 1..<121 {
+      frame(2300.0 + i.to_double() * (1000.0 / 120.0))
+    }
+    debug_assert(y().abs() < 0.01 && scroll.glides_till() is None, "at rest")
+    debug_assert(tree.work.laid == layout, "no layout while pulling or settling")
+  }
+}
+
+///|
+test "a held top retargets from the shown position and velocity" {
+  let s = Scroll::new()
+  let height = signals::signal(0.0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.box(fn(v : View) {
+      v.width(300.0).height(400.0).scrolls(s, fn(held : View) {
+        held.box(fn(row : View) { row.width(300.0).height(900.0) |> ignore }) |> ignore
+      })
+    })
+    s.holds_top(fn() { height.get() })
+  })
+  let at = fn(t : Double) {
+    tree.at(t)
+    let _ = tree.frame(300.0, 400.0, now=t)
+    s.at(tree)
+  }
+  at(1000.0) |> ignore
+  height.set(64.0)
+  at(1000.0) |> ignore
+  let x0 = at(1039.0)
+  let x1 = at(1040.0)
+  debug_assert(x1 < x0 && x0 < 0.0, "moving to the dock: \{x0} \{x1}")
+  height.set(0.0)
+  let x2 = at(1040.0)
+  let x3 = at(1041.0)
+  debug_assert(x1 == x2 && (x3 - x2 - (x1 - x0)).abs() < 0.06, "continuous handover: \{x0} \{x1} \{x2} \{x3}")
+  debug_assert(at(2000.0) == 0.0, "back to the beginning")
+  s.put(120.0)
+  height.set(40.0)
+  debug_assert(at(2100.0) == 120.0, "no jump to the top from below")
+}
+
+///|
+test "a held top preserves a fling already bouncing at its edge" {
+  for feel in [ListFeel::Ios, ListFeel::Android] {
+    let s = Scroll::list()
+    let height = signals::signal(0.0)
+    s.holds_top(fn() { height.get() })
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).height(400.0).scrolls(s, fn(held : View) {
+        held.box(fn(row : View) { row.width(300.0).height(900.0) })
+      })
+    })
+    tree.lists_feel(fn() { (feel, 3.0) })
+    let frame = fn(t : Double) {
+      tree.at(t)
+      tree.frame(300.0, 400.0, now=t) |> ignore
+      signals::untracked(fn() { s.pull_now() })
+    }
+    frame(1000.0) |> ignore
+    s.put(60.0)
+    guard s.host is Some(v) else { abort("no host") }
+    s.hand_v = -1.0
+    s.let_go(v, 1000.0)
+    guard s.fling.untracked() is Some(f) else { abort("no fling") }
+    let t = f.end_t + 20.0
+    let shown = frame(t)
+    debug_assert(shown > 0.0, "top rebound")
+    height.set(56.0)
+    let after = frame(t)
+    debug_assert((shown - after).abs() < 0.01, "same pull on handoff: \{shown} \{after}")
+    debug_assert(frame(t + 1500.0) == 56.0, "held")
+  }
+}
+
+///|
+test "a held top still closes when its release velocity carries it through zero" {
+  let s = Scroll::list()
+  let height = signals::signal(56.0)
+  s.holds_top(fn() { height.get() })
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0).scrolls(s, fn(held : View) {
+      held.box(fn(row : View) { row.width(300.0).height(900.0) })
+    })
+  })
+  let frame = fn(t : Double) {
+    tree.at(t)
+    tree.frame(300.0, 400.0, now=t) |> ignore
+    s.at(tree)
+  }
+  frame(1000.0) |> ignore
+  guard s.host is Some(v) else { abort("no host") }
+  s.dragged(v, 1000.0, 51.0)
+  debug_assert(s.at(tree) == -5.0, "dragged 51 points from dock")
+  s.hand_v = 2.0
+  s.let_go(v, 1000.0)
+  let x = frame(1010.0)
+  debug_assert(x > 0.0, "through zero: \{x}")
+  height.set(0.0)
+  debug_assert(frame(1010.0) == x, "no jump")
+  let end = frame(2000.0)
+  debug_assert(end == 0.0, "closed: \{end}")
+}
+
+///|
+test "a held top updates a fling before it meets the top" {
+  let s = Scroll::list()
+  let height = signals::signal(0.0)
+  s.holds_top(fn() { height.get() })
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0).scrolls(s, fn(held : View) {
+      held.box(fn(row : View) { row.width(300.0).height(900.0) })
+    })
+  })
+  tree.lists_feel(fn() { (ListFeel::Ios, 3.0) })
+  let frame = fn(t : Double) {
+    tree.at(t)
+    tree.frame(300.0, 400.0, now=t) |> ignore
+    s.at(tree)
+  }
+  frame(1000.0) |> ignore
+  s.put(120.0)
+  guard s.host is Some(v) else { abort("no host") }
+  s.hand_v = -1.0
+  s.let_go(v, 1000.0)
+  let x = frame(1010.0)
+  height.set(56.0)
+  debug_assert(x > 0.0 && frame(1010.0) == x, "same position")
+  debug_assert(frame(3000.0) == -56.0, "new bound")
+}
+
+///|
+test "a held top transfers with its timer to a surviving peer" {
+  let s = Scroll::list()
+  let p = s.beside()
+  let height = signals::signal(0.0)
+  let live = signals::signal(true)
+  let mount = fn(v : View, sc : Scroll) {
+    v.width(300.0).height(400.0).scrolls(sc, fn(held : View) {
+      held.box(fn(row : View) { row.width(300.0).height(900.0) })
+    })
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(800.0)
+    root.show(fn() { live.get() }, fn(v : View) { mount(v, s) })
+    root.box(fn(v : View) { mount(v, p) })
+  })
+  let frame = fn(t : Double) {
+    tree.at(t)
+    tree.frame(300.0, 800.0, now=t) |> ignore
+    p.at(tree)
+  }
+  frame(1000.0) |> ignore
+  s.holds_top(fn() { height.get() })
+  height.set(56.0)
+  frame(1000.0) |> ignore
+  let x = frame(1050.0)
+  debug_assert(x < 0.0 && x == s.at(tree), "same dock on both sides")
+  guard p.host is Some(other) else { abort("no peer") }
+  tree.drag_at(other.id(), Down, 100.0, 50.0, 1050.0, finger=0)
+  debug_assert(frame(1150.0) == x && s.at(tree) == x, "the other hand catches both")
+  tree.drag_at(other.id(), Up, 100.0, 50.0, 1150.0, finger=0)
+  frame(1200.0) |> ignore
+  guard s.host is Some(first) else { abort("no host") }
+  let here = s.at(tree)
+  tree.drag_at(first.id(), Down, 100.0, 50.0, 1200.0, finger=0)
+  debug_assert(frame(1300.0) == here && s.at(tree) == here, "the first hand catches both")
+  tree.drag_at(first.id(), Up, 100.0, 50.0, 1300.0, finger=0)
+  live.set(false)
+  debug_assert(frame(1300.0) == here, "no jump at transfer")
+  debug_assert(frame(2000.0) == -56.0, "peer lands at held edge")
+  height.set(0.0)
+  debug_assert(frame(3000.0) == 0.0, "peer still watches the height")
+}
+
+///|
+test "a held top survives a window refill when more rows arrive" {
+  let s = Scroll::list()
+  let height = signals::signal(0.0)
+  let rows = fn(n : Int) {
+    let keys : Array[Int] = []
+    for i in 0..<n { keys.push(i) }
+    keys
+  }
+  let keys = signals::signal(rows(80))
+  let first : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.scrolls_window(s, fn() { keys.get() }, fn(row : View, k : Int) {
+      if k == 0 { first.v = Some(row.id()) }
+      row.height(44.0)
+    }, est_by=fn() { 44.0 })
+  })
+  let frame = fn(t : Double) {
+    tree.at(t)
+    tree.frame(300.0, 400.0, now=t) |> ignore
+  }
+  let check = fn(expected : Double) {
+    guard first.v is Some(i) && tree.drawn_of(i) is Some(d) else { abort("no first row") }
+    let pull = signals::untracked(fn() { s.pull_now() })
+    debug_assert(d.y == expected && pull == expected, "expected \{expected}, first \{d.y}, pull \{pull}")
+  }
+  frame(1000.0)
+  frame(1016.0)
+  s.holds_top(fn() { height.get() })
+  height.set(56.0)
+  frame(1016.0)
+  frame(2016.0)
+  check(56.0)
+  let most = s.most()
+  keys.set(rows(90))
+  frame(2032.0)
+  frame(2048.0)
+  debug_assert(s.most() > most && most > 0.0, "a longer scrolling window")
+  check(56.0)
+  height.set(0.0)
+  frame(2048.0)
+  check(56.0)
+  frame(2100.0)
+  let moving = signals::untracked(fn() { s.pull_now() })
+  debug_assert(moving > 0.0 && moving < 56.0, "closing")
+  keys.set(rows(100))
+  frame(2100.0)
+  debug_assert(signals::untracked(fn() { s.pull_now() }) == moving, "refill during return")
+  frame(3048.0)
+  check(0.0)
+  s.put(120.0)
+  frame(3064.0)
+  keys.set(rows(110))
+  frame(3080.0)
+  debug_assert(s.at(tree) == 120.0, "ordinary positive offset preserved")
+}
