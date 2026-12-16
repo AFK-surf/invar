@@ -146,46 +146,72 @@ fn TooltipGroup::close[K : Eq](self : TooltipGroup[K], key : K, now : Double) ->
 /// then.
 // per-trigger `open_delay_ms?` and custom `hovered?` predicate for kit tip_node.
 pub fn TooltipGroup::trigger[K : Eq](self : TooltipGroup[K], node : view::View, key : K, disabled? : () -> Bool, within? : Bool, repeats? : Bool, says? : () -> String, touch_hold? : Bool, open_delay_ms? : Double, hovered? : () -> Bool) -> Unit {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
-  let within = within.unwrap_or(false)
-  let repeats = repeats.unwrap_or(false)
-  let says = match says { Some(v) => v, None => fn() { "" } }
-  let touch_hold = touch_hold.unwrap_or(false)
-  let delay = match open_delay_ms { Some(v) => v, None => self.open_delay_ms }
+  tooltip_trigger_core(node, disabled, within.unwrap_or(false), repeats.unwrap_or(false), says, touch_hold.unwrap_or(false), open_delay_ms.unwrap_or(self.open_delay_ms), hovered, self.gen, self.last,
+    fn(now, warm) { self.open(node, key, now, warm) },
+    fn(now) { self.close(key, now) },
+    fn(now) { self.warm(now) },
+    fn() { self.is_open(key) })
+}
+
+let tooltip_noop : () -> Unit = fn() { }
+
+// Only long presses can keep a tip open after the pointer leaves.
+struct TooltipTouch {
+  mut held : Bool
+  lifted : signals::Signal[Bool]
+  mut cancel : () -> Unit
+}
+
+fn TooltipTouch::stop_lifted(self : TooltipTouch) -> Unit {
+  (self.cancel)()
+  self.cancel = tooltip_noop
+  self.lifted.set(false)
+}
+
+fn tooltip_trigger_core(node : view::View, disabled : Option[() -> Bool], within : Bool, repeats : Bool, says : Option[() -> String], touch_hold : Bool, delay : Double, hovered : Option[() -> Bool], gen : signals::Ref[Int], last : signals::Ref[Option[view::NodeId]], show : (Double, Bool) -> Unit, hide : (Double) -> Unit, warm : (Double) -> Bool, is_open : () -> Bool) -> Unit {
   if within {
-    node.points(view::Live::Is(true)) |> ignore
+    node.points(true) |> ignore
   }
 
   // (what is waited for: the tip's opening, called off by whatever closes it)
-  let waiting : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let waiting : signals::Ref[() -> Unit] = signals::ref_new(tooltip_noop)
   let call_off = fn() {
     (waiting.v)()
-    waiting.v = fn() { }
+    waiting.v = tooltip_noop
   }
-  let touch_held = signals::ref_new(false)
-  let touch_lifted = signals::signal(false)
-  let lifted_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let stop_lifted = fn() {
-    (lifted_cancel.v)()
-    lifted_cancel.v = fn() { }
-    touch_lifted.set(false)
+  let touch = if touch_hold {
+    Some(TooltipTouch::{ held: false, lifted: signals::signal(false), cancel: tooltip_noop })
+  } else {
+    None
   }
   let close = fn() {
     call_off()
-    touch_held.v = false
-    stop_lifted()
-    self.close(key, node.cause_at())
+    if touch is Some(t) {
+      t.held = false
+      t.stop_lifted()
+    }
+    hide(node.cause_at())
+  }
+  let takes_input = fn() { node.takes_input() }
+  let enabled = fn() {
+    if disabled is Some(off) {
+      if off() { return false }
+    }
+    signals::untracked(takes_input)
   }
   let may_open = fn() {
-    !disabled() &&
-    signals::untracked(fn() { node.takes_input() }) &&
-    (!(repeats || node.shows_words_now(says())) || node.words_cut_now())
+    if !enabled() { return false }
+    if repeats { return node.words_cut_now() }
+    match says {
+      Some(words) => !node.shows_words_now(words()) || node.words_cut_now()
+      None => true
+    }
   }
   let open_now = fn() {
     call_off()
     if may_open() {
       let now = node.cause_at()
-      self.open(node, key, now, self.warm(now))
+      show(now, warm(now))
     }
   }
   let hover_sig = match hovered {
@@ -194,20 +220,21 @@ pub fn TooltipGroup::trigger[K : Eq](self : TooltipGroup[K], node : view::View, 
   }
   node.reacts(hover_sig, at_start=false, fn(over) {
     if !over {
-      if !touch_held.v && !touch_lifted.untracked() {
-        close()
+      match touch {
+        Some(t) if t.held || t.lifted.untracked() => ()
+        _ => close()
       }
-    } else if !disabled() && signals::untracked(fn() { node.takes_input() }) {
+    } else if enabled() {
       let now = node.cause_at()
-      if self.warm(now) {
+      if warm(now) {
         open_now()
       } else {
         call_off()
-        let g = self.gen.v
+        let g = gen.v
         waiting.v = node.at_moment(now + delay, fn() {
-          waiting.v = fn() { }
-          if self.gen.v == g && may_open() {
-            self.open(node, key, now + delay, false)
+          waiting.v = tooltip_noop
+          if gen.v == g && may_open() {
+            show(now + delay, false)
           }
         })
       }
@@ -221,25 +248,27 @@ pub fn TooltipGroup::trigger[K : Eq](self : TooltipGroup[K], node : view::View, 
       close()
     }
   })
-  node.reacts(fn() { node.takes_input() }, at_start=false, fn(takes) { if !takes { close() } })
-  node.reacts(disabled, at_start=false, fn(off) { if off { close() } })
-  if touch_hold {
+  node.reacts(takes_input, at_start=false, fn(takes) { if !takes { close() } })
+  if disabled is Some(off) {
+    node.reacts(off, at_start=false, fn(off) { if off { close() } })
+  }
+  if touch is Some(t) {
     node
     .gesture(8.0, hold=(500.0, fn(_) {
       if may_open() {
-        stop_lifted()
-        touch_held.v = true
+        t.stop_lifted()
+        t.held = true
         open_now()
       }
     }), drag=fn(d) {
-      if touch_held.v && (d.kind == .Up || d.kind == .Off) {
-        touch_held.v = false
+      if t.held && (d.kind == .Up || d.kind == .Off) {
+        t.held = false
         if d.kind == .Up {
-          touch_lifted.set(true)
-          lifted_cancel.v = node.at_moment(node.cause_at() + tooltip_lifted_ms, fn() {
-            lifted_cancel.v = fn() { }
-            touch_lifted.set(false)
-            self.close(key, node.cause_at())
+          t.lifted.set(true)
+          t.cancel = node.at_moment(node.cause_at() + tooltip_lifted_ms, fn() {
+            t.cancel = tooltip_noop
+            t.lifted.set(false)
+            hide(node.cause_at())
           })
         } else {
           close()
@@ -247,20 +276,20 @@ pub fn TooltipGroup::trigger[K : Eq](self : TooltipGroup[K], node : view::View, 
       }
     })
     |> ignore
-    window_downs_while(node, fn() { touch_lifted.get() }, fn(_, _) { close() })
+    window_downs_while(node, fn() { t.lifted.get() }, fn(_, _) { close() })
   }
   node
   .on_action(tooltip_close, fn(_ : view::ActionAt) {
     close()
     true
-  }, can=fn() { self.is_open(key) })
+  }, can=is_open)
   .owns(fn() {
     call_off()
-    stop_lifted()
-    self.close(key, node.cause_at())
+    if touch is Some(t) { t.stop_lifted() }
+    hide(node.cause_at())
     // (a trigger let go is where no tip comes from)
-    if self.last.v == Some(node.id()) {
-      self.last.v = Option::None
+    if last.v == Some(node.id()) {
+      last.v = Option::None
     }
   })
   |> ignore
@@ -274,7 +303,7 @@ pub fn TooltipGroup::trigger[K : Eq](self : TooltipGroup[K], node : view::View, 
 pub fn tooltip_bubble(parent : view::View, label : () -> String, look : (view::View) -> Unit, made_for? : String, loc~ : String = "") -> view::View {
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     look(v)
-    v.presses(.Is(false)).says(.By(fn() { Some(view::said(.Tooltip, label=label())) })) |> ignore
+    v.presses(false).says(.By(fn() { Some(view::said(.Tooltip, label=label())) })) |> ignore
   })
 }
 

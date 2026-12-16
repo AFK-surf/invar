@@ -163,10 +163,10 @@ pub fn RadioItem::press(self : RadioItem) -> Unit {
 pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : () -> K, choose : (K) -> Unit, look : (view::View, RadioGroup[K]) -> Unit, kind? : GroupKind, axis? : GroupAxis, rtl? : Bool, shown? : () -> Bool, selected? : Bool, in_node? : Bool, disabled? : () -> Bool, manual? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let kind = match kind { Some(v) => v, None => GroupKind::Radio }
   let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
-  let shown = match shown { Some(v) => v, None => fn() { true } }
+  let shown = match shown { Some(v) => v, None => radio_default_true }
   let selected = selected.unwrap_or(false)
   let in_node = in_node.unwrap_or(false)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => radio_default_false }
   let manual = manual.unwrap_or(false)
 
   let setup = fn(v : view::View) {
@@ -329,16 +329,16 @@ fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
 /// is and no node more, as `radio_group`'s and a menu's items are. Its node.
 
 pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key : () -> K, label : () -> String, look : (view::View, RadioItem) -> Unit, disabled? : () -> Bool, space_only? : Bool, slop? : Double, slide? : (Double, (Option[view::Drag]) -> Option[K]), on_close? : () -> Unit, closes? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let item_off = match disabled { Some(v) => v, None => radio_default_false }
   let space_only = space_only.unwrap_or(false)
-  let closes = match closes { Some(v) => v, None => fn() { true } }
+  let closes = match closes { Some(v) => v, None => radio_default_true }
   let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
-    let off = fn() { (self.off)() || disabled() }
-    let able = fn() { !off() }
+    let off = match disabled { Some(f) => radio_item_off(self.off, f), None => self.off }
+    let able = radio_item_able(off)
     let on = fn() { (self.now)() == key() }
-    self.items.push(GroupEntry::{ node: v, key: key, off: disabled })
+    self.items.push(GroupEntry::{ node: v, key: key, off: item_off })
     // keep radio/tab items in visual tree order as dynamic items mount.
     insert_last_by_tree_order(self.items, fn(e) { e.node })
     self.rove.add(v, disabled=off)
@@ -354,17 +354,7 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
         }
       }
       self.items.truncate(write)
-      let mut stop_write = 0
-      for let mut read = 0; read < self.stops.length(); read = read + 1 {
-        let s = self.stops[read]
-        if s.0.id() != v.id() {
-          if read != stop_write {
-            self.stops[stop_write] = s
-          }
-          stop_write = stop_write + 1
-        }
-      }
-      self.stops.truncate(stop_write)
+      radio_item_prune_stops(self.stops, v.id())
     })
     |> ignore
     let close = match on_close {
@@ -379,31 +369,20 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
           self.hand_on()
         }
       }
-      _ => fn() { }
+      _ => radio_noop
     }
     look(v, RadioItem::{ node: v, now: on, off: off, close_: close })
     if on_close is Some(_) && self.kind is GroupKind::Tab {
-      v.on_key(fn(e) {
-        if e.mods == 0 && (e.code == group_key_delete || e.code == group_key_backspace) && v.focused() && !off() && closes() {
-          close()
-          true
-        } else {
-          false
-        }
-      })
-      |> ignore
+      radio_item_bind_close_key(v, off, closes, close)
     }
     if slop is Some(s) {
-      let on_it = fn(d : view::Drag) { v.finger_target(d.wx, d.wy) }
       match slide {
         Option::None =>
-        v.gesture(s, tap=fn(d) { if on_it(d) { v.press() |> ignore } }, drag=fn(d) { if d.kind == view::DragIs::Up && on_it(d) { v.press() |> ignore } })
-        |> ignore
+        radio_item_bind_slop_tap(v, s)
         Some((hold_ms, preview)) => {
           let horizontal : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
-          let across = fn(d : view::Drag) { (d.x - d.ox).abs() > (d.y - d.oy).abs() }
           let tap = fn(d : view::Drag) {
-            if on_it(d) {
+            if v.finger_target(d.wx, d.wy) {
               v.press() |> ignore
             }
             preview(None) |> ignore
@@ -412,11 +391,11 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
             match d.kind {
               .Down | view::DragIs::Moved => {
                 if d.kind == view::DragIs::Down {
-                  horizontal.v = Some(across(d))
+                  horizontal.v = Some(radio_across(d))
                 }
                 preview(if horizontal.v == Some(true) { Some(d) } else { None }) |> ignore
               }
-              .Up if horizontal.v.unwrap_or(across(d)) => {
+              .Up if horizontal.v.unwrap_or(radio_across(d)) => {
                 match preview(Some(d)) {
                   Some(k) =>
                   { for let mut i = 0; i < self.items.length(); i = i + 1 {
@@ -426,7 +405,7 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
                       break
                     }
                   } }
-                  None => if on_it(d) { v.press() |> ignore }
+                  None => if v.finger_target(d.wx, d.wy) { v.press() |> ignore }
                 }
                 preview(None) |> ignore
               }
@@ -438,22 +417,8 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
         }
       }
     }
-    let keys = if space_only { view::focus_space } else { view::focus_enter | view::focus_space }
+    radio_item_bind_a11y(v, self.kind, self.selected, label, on, able, space_only)
     v
-    .presses(.By(able))
-    .focusable(.By(able), keys=keys)
-    .says(.By(fn() {
-      let now = on()
-      Some(match self.kind {
-        GroupKind::Radio =>
-        if self.selected {
-          view::said(view::Role::Radio, label=label(), selected=now)
-        } else {
-          view::said(view::Role::Radio, label=label(), check=if now { .On } else { .Off })
-        }
-        GroupKind::Tab => view::said(view::Role::Tab, label=label(), selected=now)
-      },)
-    }))
     .on_press(fn() {
       if !off() {
         let k = key()
@@ -466,7 +431,7 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     let bind_stop = fn() {
       // share one rest-aware Keyed Tab-stop selector across all items of this RadioGroup.
       let stop_sel = rove_stop_keyed_with(self.rove, v, fn(prev) { self.stop_at_id(prev) })
-      v.tab_stop(.By(fn() { stop_sel.has(v.id()) })) |> ignore
+      radio_bind_stop(v, stop_sel)
     }
     self.stops.push((v, bind_stop))
     if !self.building.v {
@@ -484,4 +449,74 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
   } else {
     parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
   }
+}
+
+let radio_default_false : () -> Bool = fn() { false }
+let radio_default_true : () -> Bool = fn() { true }
+let radio_noop : () -> Unit = fn() { }
+
+fn radio_item_off(group : () -> Bool, item : () -> Bool) -> () -> Bool {
+  fn() { group() || item() }
+}
+
+fn radio_item_prune_stops(stops : Array[(view::View, () -> Unit)], vid : view::NodeId) -> Unit {
+  let mut stop_write = 0
+  for let mut read = 0; read < stops.length(); read = read + 1 {
+    let s = stops[read]
+    if s.0.id() != vid {
+      if read != stop_write {
+        stops[stop_write] = s
+      }
+      stop_write = stop_write + 1
+    }
+  }
+  stops.truncate(stop_write)
+}
+
+fn radio_item_bind_close_key(v : view::View, off : () -> Bool, closes : () -> Bool, close : () -> Unit) -> Unit {
+  v.on_key(fn(e) {
+    if e.mods == 0 && (e.code == group_key_delete || e.code == group_key_backspace) && v.focused() && !off() && closes() {
+      close()
+      true
+    } else {
+      false
+    }
+  })
+  |> ignore
+}
+
+fn radio_item_bind_a11y(v : view::View, kind : GroupKind, selected : Bool, label : () -> String, on : () -> Bool, able : () -> Bool, space_only : Bool) -> Unit {
+  let keys = if space_only { view::focus_space } else { view::focus_enter | view::focus_space }
+  v
+  .presses(.By(able))
+  .focusable(.By(able), keys=keys)
+  .says(.By(fn() {
+    let now = on()
+    Some(match kind {
+      GroupKind::Radio =>
+      if selected {
+        view::said(view::Role::Radio, label=label(), selected=now)
+      } else {
+        view::said(view::Role::Radio, label=label(), check=if now { .On } else { .Off })
+      }
+      GroupKind::Tab => view::said(view::Role::Tab, label=label(), selected=now)
+    },)
+  })) |> ignore
+}
+
+fn radio_item_bind_slop_tap(v : view::View, s : Double) -> Unit {
+  v.gesture(s, tap=fn(d) { if v.finger_target(d.wx, d.wy) { v.press() |> ignore } }, drag=fn(d) { if d.kind == view::DragIs::Up && v.finger_target(d.wx, d.wy) { v.press() |> ignore } })
+  |> ignore
+}
+
+fn radio_item_able(off : () -> Bool) -> () -> Bool {
+  fn() { !off() }
+}
+
+fn radio_across(d : view::Drag) -> Bool {
+  (d.x - d.ox).abs() > (d.y - d.oy).abs()
+}
+
+fn radio_bind_stop(v : view::View, stop_sel : signals::Keyed[view::NodeId]) -> Unit {
+  v.tab_stop(.By(fn() { stop_sel.has(v.id()) })) |> ignore
 }
