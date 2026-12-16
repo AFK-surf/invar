@@ -734,6 +734,42 @@ for (const [what, opts, sec] of [['adaptive glass', { adaptive: true }, 420], ['
   });
 }
 
+test('viewPlace reads layout for VIEWAT only for a shown view with MBUI_DRAW_LOG=1', () => {
+  const { H, win, canvas } = makeHost({ dpr: 2 });
+  const doc = win.document, create = doc.createElement;
+  const reads = [], logs = [];
+  const rect = (name, box) => () => { reads.push(name); return box; };
+  doc.body.insertBefore = () => {};
+  win.TextEncoder = TextEncoder;
+  doc.createElement = tag => {
+    const el = create(tag);
+    el.getBoundingClientRect = tag === 'video'
+      ? rect('video', { left: 12, top: 10, width: 160, height: 90 })
+      : rect('clip', { left: 12, top: 20, right: 172, bottom: 100 });
+    return el;
+  };
+  const id = H.viewOpen(1, 'video/mp4');
+  canvas.getBoundingClientRect = rect('canvas', { left: 10, top: 20 });
+  win.getComputedStyle = () => {
+    reads.push('style');
+    return { borderTopLeftRadius: '1px', borderTopRightRadius: '4px',
+      borderBottomRightRadius: '2.5px', borderBottomLeftRadius: '3px' };
+  };
+  H.log = line => logs.push(line);
+  const place = shown => H.viewPlace(id, 2, -10, 160, 90, 2, 0, 162, 80, shown);
+  place(true);
+  win.location.search = '?MBUI_DRAW_LOG=0';
+  place(true);
+  win.location.search = '?MBUI_DRAW_LOG=1';
+  place(false);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(logs, []);
+  place(true);
+  assert.deepEqual(reads, ['video', 'clip', 'canvas', 'style']);
+  assert.deepEqual(logs, [`VIEWAT ${id} 4.0000 -20.0000 320.0000 180.0000 4.0000 0.0000 324.0000 160.0000 ` +
+    '8.0000 2.0000 8.0000 5.0000 6.0000']);
+});
+
 const videoScene = (...rows) => ({ buf: Float64Array.from(rows.flatMap(r => [...r])), n: rows.length });
 function videoFixture() {
   const { H, gl, win, rafs } = makeHost({ shadow: true });
