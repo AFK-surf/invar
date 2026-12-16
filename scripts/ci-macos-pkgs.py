@@ -2,7 +2,7 @@
 """Dynamic package selector and JSON verifier for macos-arm64 targeted workspace tests.
 
 linux-x86_64 runs the full workspace test suite (`invar test --json` + `--only-ws-test-json`).
-On 3-core macos-arm64 (180s hard timeout), running all ~58 pure-Pion packages duplicates Linux
+On 3-core macos-arm64 (180s hard timeout), running all 60 workspace packages duplicates Linux
 coverage and delays `native_cas.ready` for downstream Apple/Metal gates (`embed-host`,
 `cli-macos-native`, `jsx-build`, `mt-stress`).
 
@@ -407,6 +407,8 @@ def self_test(root: Path = ROOT) -> list[str]:
     stage1, parallel, rest = select_macos_pkgs(root)
     all_pkgs = [*stage1, *parallel, *rest]
     testable = set(discover_macos_testable_workspace_pkgs(root))
+    if len(testable) < 60:
+        problems.append(f"expected >= 60 testable packages, found {len(testable)}")
 
     def output(flag: str) -> list[str]:
         return subprocess.check_output(
@@ -428,10 +430,10 @@ def self_test(root: Path = ROOT) -> list[str]:
     tail = rest[len(STAGE2_PRIORITY):]
     if tail != sorted(tail):
         problems.append(f"expected alphabetical order after priority packages, got {tail!r}")
-    for req in (*CORE_PKGS, "bench", "film", "host", "hostapi", "lg_shots", "updater_sys", "updater_cli", "halt"):
+    for req in (*CORE_PKGS, "damage/parity", "bench", "film", "host", "hostapi", "lg_shots", "updater_sys", "updater_cli", "halt"):
         if req not in all_pkgs:
             problems.append(f"expected package {req!r} missing from selection: {all_pkgs}")
-    for forbidden in ("bench_gpu", "damage/parity", "packages/damage/parity", "host_web", "lg_web"):
+    for forbidden in ("bench_gpu", "packages/damage/parity", "host_web", "lg_web"):
         if forbidden in all_pkgs:
             problems.append(f"non-testable/non-workspace package {forbidden!r} leaked into selection")
 
@@ -479,7 +481,7 @@ def self_test(root: Path = ROOT) -> list[str]:
             "elapsed_ms": 1000,
             "total_passed": 5 * max(0, len(rest) - 1),
             "total_failed": 0,
-            "packages": [{"pkg": p, "ok": True, "passed": 5, "failed": 0} for p in rest[:-1]],
+            "packages": [{"pkg": p, "ok": True, "passed": 5, "failed": 0} for p in rest if p != "damage/parity"],
         })
         errs, _ = verify_json_files([ok_stage1, ok_film, missing_stage2], all_pkgs)
         if not errs:

@@ -67,11 +67,7 @@ def _pkg_has_tests(pkg_dir):
 
 
 def discover_workspace_pkgs(mode):
-    """Discover packages from packages/*/pion.toml, examples/*/pion.toml, and examples/*/*/pion.toml.
-
-    Only `examples/*` is scanned one extra level (e.g. `examples/worker_app/mt_stress`);
-    `packages/*` stays flat and is cross-checked against root `pion.toml` in CLI E2E.
-    """
+    """Scan packages and examples up to two levels deep, including damage/parity and worker_app/mt_stress."""
     discovered = []
     for base, prefix in (("packages", ""), ("examples", "examples/")):
         base_dir = os.path.join(INVAR_ROOT, base)
@@ -84,11 +80,10 @@ def discover_workspace_pkgs(mode):
             if os.path.isfile(os.path.join(pdir, "pion.toml")):
                 spec = f"{prefix}{name}"
                 discovered.append((spec, name, pdir))
-            if base == "examples":
-                for sub in sorted(os.listdir(pdir)):
-                    sdir = os.path.join(pdir, sub)
-                    if os.path.isfile(os.path.join(sdir, "pion.toml")):
-                        discovered.append((f"{prefix}{name}/{sub}", f"{name}/{sub}", sdir))
+            for sub in sorted(os.listdir(pdir)):
+                sdir = os.path.join(pdir, sub)
+                if os.path.isfile(os.path.join(sdir, "pion.toml")):
+                    discovered.append((f"{prefix}{name}/{sub}", f"{name}/{sub}", sdir))
 
     sys_os = platform.system().lower()
     pkgs = []

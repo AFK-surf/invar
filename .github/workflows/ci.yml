@@ -579,15 +579,6 @@ jobs:
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; echo "damage-parity ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
-            # groups.h and head_way.h against the app's numbers on arm64 (linux-x86_64 runs it on x86_64): a header's path
-            # worked out by a host alone the same bits as the app's.
-            nice -n 5 "$PIONC" test packages/damage/parity
-          ) > "${{ runner.temp }}/ci-logs/damage-parity.log" 2>&1 &
-          PID_DAMAGE=$!; track_pid "$PID_DAMAGE"
-
           FAIL=0
           WS_TEST_OK=1
           wait "$PID_WS_TEST" || { echo "::error::macOS targeted unit tests failed"; FAIL=1; WS_TEST_OK=0; }
@@ -610,12 +601,9 @@ jobs:
           fi
 
           wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
-          wait "$PID_DAMAGE" || { echo "::error::packages/damage/parity tests failed"; FAIL=1; }
 
           echo "=== invar doctor ==="
           cat "${{ runner.temp }}/ci-logs/doctor.log"
-          echo "=== damage/parity ==="
-          cat "${{ runner.temp }}/ci-logs/damage-parity.log"
           exec 3>&-
           exit "$FAIL"
 
@@ -2230,6 +2218,7 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
+          rm -f "$CI_JSON_DIR/release_cas.ready"
           rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/ws_test_pure.ready" "$CI_JSON_DIR/audit.ready" "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.json" "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/ws_check.ready" "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.json" "$CI_JSON_DIR/ws_check.json.tmp" "$CI_JSON_DIR/ws_test.json" "$CI_JSON_DIR/ws_test_pure.json" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
@@ -2273,10 +2262,11 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/release_cas.ready" || true; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
             # worker_app/mt_stress only depends on hostapi (wake_bridge.c) + ui (zero GTK/apt deps) and
             # is a root workspace member: build --release immediately at nice +10 while its debug build
             # waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
+            INVAR_MT_RELEASE_CAS_FILE="$CI_JSON_DIR/release_cas.ready" \
             INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
@@ -2300,9 +2290,12 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "damage-parity ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
-            # packages/damage/parity has zero GTK/apt deps and its own anchor_root (distinct CAS keys);
-            # run both debug and --release checks during the apt window.
-            nice -n 10 "$PIONC" test packages/damage/parity
+            # Debug runs in ws-test-rest. Reuse mt_stress release objects as soon as its build exits.
+            while [ ! -f "$CI_JSON_DIR/release_cas.ready" ] && [ "$SECONDS" -lt 160 ]; do
+              sleep 0.2
+            done
+            [ -f "$CI_JSON_DIR/release_cas.ready" ] || echo "WARN: proceeding with cold parity build after 160s"
+            echo "release CAS wait: ${SECONDS}s"
             nice -n 10 "$PIONC" test --release packages/damage/parity
           ) > "${{ runner.temp }}/ci-logs/damage-parity-rel.log" 2>&1 &
           PID_DAMAGE_REL=$!; track_pid "$PID_DAMAGE_REL"
@@ -2476,7 +2469,7 @@ jobs:
             FAIL=1
           }
 
-          wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (debug + --release) tests failed"; FAIL=1; }
+          wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (--release) tests failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           if [ -n "$PID_DOCTOR" ]; then
             wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
@@ -2499,7 +2492,7 @@ jobs:
           fi
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
-          echo "=== damage/parity (debug + --release) ==="
+          echo "=== damage/parity (--release) ==="
           cat "${{ runner.temp }}/ci-logs/damage-parity-rel.log"
           echo "=== MT stress ==="
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"

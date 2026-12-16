@@ -165,8 +165,7 @@ trap cleanup_bg EXIT
 if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
   (
     set -euo pipefail
-    # packages/damage/parity is not a root workspace member, so pionc assigns it its own anchor_root
-    # and distinct CAS keys; run it directly in parallel without blocking on ws-test.
+    # Standalone host checks run parity directly. CI covers it in the workspace suite.
     echo "==> Running $PIONC test packages/damage/parity (groups.h against damage::Groups)"
     "$PIONC" test packages/damage/parity
   ) > "$TEST_LOG_DIR/damage_parity.log" 2>&1 &
