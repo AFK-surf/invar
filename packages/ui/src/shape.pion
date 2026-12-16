@@ -2201,9 +2201,8 @@ fn Ctx::view_blit_shapes(
   } else {
     Option::None
   }
-  // A clock anywhere in the window can tick. Only a block that moved
-  // (or just entered) needs a shared phase-zero mask. The reference paint
-  // replays the decision of the real paint without advancing its history.
+  // A fresh shapes-only block has no previous placement to compare with.
+  // It may never be cached, leaving the reference paint no history to replay.
   let eligible = post_s == 1.0 && !shooting.v && !rec_whole.v && !dry_run_glyphs.v
   let shapes_only = made.glyphs.is_empty()
   let sliding = if !eligible {
@@ -2213,9 +2212,9 @@ fn Ctx::view_blit_shapes(
     // Leave its history and any outstanding glyph budget wait untouched.
     made.rephase_pending() && !made.rephase_waits() && (looks_ref_pass.v || view_slide_moving.v)
   } else if looks_ref_pass.v {
-    made.rephase_pending() && made.want_ux() == x && made.want_uy() == y
+    !fresh && made.rephase_pending() && made.want_ux() == x && made.want_uy() == y
   } else {
-    view_slide_moving.v && (fresh || made.want_ux() != x || made.want_uy() != y ||
+    !fresh && view_slide_moving.v && (made.want_ux() != x || made.want_uy() != y ||
       (made.rephase_pending() && made.want_at() == self.clock))
   }
   let mut deferred = false
