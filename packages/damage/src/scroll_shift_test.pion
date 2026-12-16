@@ -370,7 +370,7 @@ test "scroll_shift: moving clip edge with Float32 rounding drift rejects ScrollS
   debug_assert(d2.shift() is Some(_), "exact moving clip edge must accept ScrollShift")
 }
 
-test "scroll_shift: reject one pixel of drift from rounding a nested header before its leaf" {
+test "scroll_shift: nested antialiased leaf can cross a pixel center" {
   let d = Damage::new()
   let leaf = FixedArray::make(64, Float::from_int(0))
   ss_rect(leaf, 0, 16.0, 10.5, 120.0, 32.0)
@@ -383,8 +383,102 @@ test "scroll_shift: reject one pixel of drift from rounding a nested header befo
   let _ = d.next(f, 1, 150.0, 300.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   f[1] = (-32.0 / 3.0).to_float()
   let _ = d.next(f, 1, 150.0, 300.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  // Rounding once gives 391 -> 360. The host rounds twice and sees 390 -> 360.
-  debug_assert(d.shift() is None, "a 30px row move cannot be carried by a 31px blit")
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == -31, "nested leaf shift")
+    None => debug_assert(false, "continuous coverage across the pixel center")
+  }
+}
+
+test "scroll_shift: moving hard edges, large Float32 drift and glyph sampling changes reject reuse" {
+  for scale in [3.0, 3.077] {
+    let edge = if scale == 3.0 { 130.5 } else { 500.0 }
+    // At 3x only the Double product crosses the exact threshold for
+    // 10.0166664, and only the shader's Float product for 10.65.
+    let ys = if scale == 3.0 { [edge, 65536.0, 10.0166664, 10.65] } else { [edge, 65536.0, 10.38349056, 10.70848274] }
+    for i in 0..<4 {
+      for y in [10.2, ys[i]] {
+        let d = Damage::new()
+        let row = FixedArray::make(64, 0.0f)
+        ss_rect(row, 0, 16.0, y, 16.0 / scale, 16.0 / scale)
+        row[19] = 805.0f
+        if i == 0 {
+          row[1] = (y - 2.0).to_float()
+          row[17] = y.to_float()
+        } else if i >= 2 {
+          row[0] = (48.0 / scale).to_float()
+          row[5] = 1.0f
+          row[14] = 16.0f
+          row[15] = 16.0f
+        }
+        d.group_set(1, row, 1, moves=FixedArray::make(1, if i == 0 { 2 } else { 0 }))
+        let f = FixedArray::make(64, 0.0f)
+        ss_head(f, 0, 1, 1, 0.0, 0.0, 0.0, 0.0, 351.0, 805.0)
+        let _ = d.next(f, 1, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+        f[1] = (-1.0 / scale).to_float()
+        let _ = d.next(f, 1, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+        if y == 10.2 {
+          debug_assert(d.shift() is Some(_), "safe coordinate must allow a shift")
+        } else {
+          debug_assert(d.shift() is None, "unsafe coordinate must prevent a shift")
+        }
+      }
+    }
+  }
+}
+
+test "scroll_shift: non-finite leaf positions never allow reuse" {
+  for scale in [3.0, 3.077, 2.0] {
+    for y in [10.2, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
+      let d = Damage::new()
+      let row = FixedArray::make(64, 0.0f)
+      ss_rect(row, 0, 16.0, y, 48.0, 80.0)
+      row[19] = 805.0f
+      d.group_set(1, row, 1)
+      let f = FixedArray::make(64, 0.0f)
+      ss_head(f, 0, 1, 1, 0.0, 0.0, 0.0, 0.0, 351.0, 805.0)
+      let _ = d.next(f, 1, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+      f[1] = (-1.0 / scale).to_float()
+      let _ = d.next(f, 1, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+      if y == 10.2 {
+        debug_assert(d.shift() is Some(_), "finite leaf position")
+      } else {
+        debug_assert(d.shift() is None, "non-finite leaf position")
+      }
+    }
+  }
+}
+
+test "scroll_shift: continuous leaves shift on every whole pixel step across half pixels" {
+  for scale in [3.0, 3.077, 3.6] {
+    for step in [1, 2, 7] {
+      let d = Damage::new()
+      let ys = [10.0, 10.5, 130.5, 500.0, 500.5]
+      let n = ys.length()
+      let rows = FixedArray::make(n * 64, 0.0f)
+      for i in 0..<n {
+        ss_rect(rows, i, 16.0 + i.to_double() * 60.0, ys[i], 48.0, 80.0)
+        rows[i * 64 + 19] = 805.0f
+      }
+      d.group_set(1, rows, n)
+      let f = FixedArray::make(n * 64, 0.0f)
+      ss_head(f, 0, 1, n, 0.0, 0.0, 0.0, 0.0, 351.0, 805.0)
+      let _ = d.next(f, n, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+      for k in 1..<31 {
+        f[1] = (-(k * step).to_double() / scale).to_float()
+        let parts = d.next(f, n, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+        match d.shift() {
+          Some(s) => debug_assert(s.dy_px == -step, "whole pixel step")
+          None => debug_assert(false, "half-pixel leaf blocked a shift")
+        }
+        let mut area = 0.0
+        for p in parts {
+          debug_assert(p.2 >= 0.0, "whole repaint")
+          area += p.2 * p.3
+        }
+        debug_assert(area < 0.15 * 351.0 * 805.0, "repaint budget")
+      }
+    }
+  }
 }
 
 test "scroll_shift: nested rows at fractional point offsets stay within the repaint budget" {
