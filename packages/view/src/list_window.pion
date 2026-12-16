@@ -4763,6 +4763,80 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let prefetch_defer_streak = signals::ref_new(0)
   let prefetch_retry_most = 4
   let bump_prefetch_frontier = fn() { prefetch_frontier_gen.v = prefetch_frontier_gen.v + 1 }
+  // (per-key slot handles for `keep_alive` offscreen draw-skip: only allocated when `keep_alive` is given)
+  let kept_slot_views : Option[collections::OrderedMap[Int, View]] = if keep_alive is Some(_) {
+    Some(collections::ordered_map_new())
+  } else {
+    None
+  }
+  // (keys temporarily revealed while a budgeted fill yielded: empty at steady state)
+  let deferred_revealed : Array[Int] = []
+  let sync_kept_hidden = fn() {
+    guard kept_slot_views is Some(slots) && !slots.is_empty() else { return }
+    let kept = pinned_kept.untracked()
+    guard !kept.is_empty() else { return }
+    let shown_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(shown_now)
+    let pf_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(prefetch_keys)
+    let sec_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(pinned_sections.untracked())
+    let def_set : Option[collections::OrderedSet[Int]] = if deferred_revealed.is_empty() {
+      None
+    } else {
+      Some(collections::ordered_set_from_array(deferred_revealed))
+    }
+    let pk = pinned_key.untracked()
+    let mut changed = false
+    for k in kept {
+      if collections::ordered_map_get_mapkey(slots, k) is Some(sv) {
+        let in_def = match def_set {
+          Some(ds) => ds.contains(k)
+          None => false
+        }
+        let hide = !shown_set.contains(k) && !pf_set.contains(k) && !in_def && pk != Some(k) && !sec_set.contains(k)
+        if sv.set_spare_hidden(hide) {
+          changed = true
+        }
+      }
+    }
+    if changed {
+      self.tree.marked()
+    }
+  }
+  let set_deferred_reveal = fn(ks : Array[Int]) {
+    guard kept_slot_views is Some(_) else { return }
+    if deferred_revealed == ks { return }
+    deferred_revealed.clear()
+    deferred_revealed.extend(ks)
+    sync_kept_hidden()
+  }
+  let clear_deferred_reveal = fn() {
+    guard !deferred_revealed.is_empty() else { return }
+    deferred_revealed.clear()
+    sync_kept_hidden()
+  }
+  let set_deferred_reveal_geom = fn(all : Places[Int], top : Double, vh : Double, cur_x : Double) {
+    guard kept_slot_views is Some(_) else { return }
+    let kept = pinned_kept.untracked()
+    if kept.is_empty() || vh <= 0.0 || all.length() == 0 {
+      clear_deferred_reveal()
+      return
+    }
+    let has_ways = !ways.is_empty()
+    let end_places = if has_ways { Some(counted(all.col)) } else { None }
+    let top_end = if has_ways { top_now(counted(all.col), cur_x) } else { 0.0 }
+    let vis : Array[Int] = []
+    for k in kept {
+      if laid_at.get(k) is Some(idx) && idx >= 0 && idx < all.length() {
+        let mut hit = all.meets_top(idx, top) && all.top(idx) < top + vh
+        if !hit && end_places is Some(ep) && idx < ep.length() {
+          hit = ep.meets_top(idx, top_end) && ep.top(idx) < top_end + vh
+        }
+        if hit {
+          vis.push(k)
+        }
+      }
+    }
+    set_deferred_reveal(vis)
+  }
   let clear_prefetch = fn() {
     prefetch_defer_streak.v = 0
     prefetch_retry_cap.v = 0
@@ -4780,6 +4854,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     signals::end_batch()
+    sync_kept_hidden()
   }
   let reset_prefetch_scroll = fn() {
     clear_prefetch()
@@ -4873,6 +4948,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     signals::end_batch()
+    sync_kept_hidden()
   }
   let pick_prefetch_cand = fn(all : Places[Int], dir : Int, ignore_existing : Bool, limit : Int) -> Option[Int] {
     let frontier = prefetch_frontier(all, shown_now, dir, limit)
@@ -4895,7 +4971,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (told only to those that come or go, each found among the others by looking: what shows is a screen of them, and
   // those that stay were told as they came, or made so: `shown`'s cell made by `shown_now`)
-  let show_only = fn(now : Array[Int]) {
+  let show_only_core = fn(now : Array[Int], clear_deferred : Bool) {
     if !prefetch_keys.is_empty() {
       let mut any_promoted = false
       for k in prefetch_keys {
@@ -4922,6 +4998,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         bump_prefetch_frontier()
       }
     }
+    if clear_deferred {
+      clear_deferred_reveal()
+    }
     guard now != shown_now else { return }
     let p = pinned_key.untracked()
     let ps = pinned_sections.untracked()
@@ -4941,7 +5020,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     shown_now.clear()
     shown_now.extend(now)
     bump_prefetch_frontier()
+    sync_kept_hidden()
   }
+  let show_only = fn(now : Array[Int]) { show_only_core(now, true) }
   // (the anchor put where the top of what shows is `top`, `vh` of it showing, the scroll at `x` then, by the blocks as
   // they are counted now: the first that holds what shows, how far down its top the top of what shows is; what is
   // measured anew over it from now on moving none of what shows. One never measured holds nothing sure, the top of what
@@ -5298,9 +5379,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let secs = pinned_sections.untracked()
     let next_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(next_kept)
     for old in prev_kept {
-      if !next_set.contains(old) && !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
-        if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
-          c.set(false, loc="ui/src/view/list_window.pion:kept_off")
+      if !next_set.contains(old) {
+        if kept_slot_views is Some(slots) && collections::ordered_map_get_mapkey(slots, old) is Some(sv) {
+          if sv.set_spare_hidden(false) {
+            self.tree.marked()
+          }
+        }
+        if !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
+          if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+            c.set(false, loc="ui/src/view/list_window.pion:kept_off")
+          }
         }
       }
     }
@@ -5317,6 +5405,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     keep_leaving(next_mounted)
     pinned_kept.set(next_kept, loc="ui/src/view/list_window.pion:kept_set")
+    sync_kept_hidden()
   }
   let sync_pinned_kept = fn() {
     guard keep_alive is Some(_) else { return }
@@ -5385,6 +5474,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         _ => ()
       }
+      sync_kept_hidden()
     }
     if pin {
       ensure_sticky_all()
@@ -5396,6 +5486,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         pinned_sections.set([], loc="ui/src/view/list_window.pion:3655:9")
       }
       if !pinned_kept.untracked().is_empty() {
+        deferred_revealed.clear()
+        if kept_slot_views is Some(slots) {
+          let mut changed = false
+          for old in pinned_kept.untracked() {
+            if collections::ordered_map_get_mapkey(slots, old) is Some(sv) && sv.set_spare_hidden(false) {
+              changed = true
+            }
+          }
+          if changed {
+            self.tree.marked()
+          }
+        }
         keep_leaving([])
         pinned_kept.set([], loc="ui/src/view/list_window.pion:kept_empty")
       }
@@ -5481,6 +5583,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if place_at.sections is Option::None {
         if !pinned_sections.untracked().is_empty() {
           pinned_sections.set([], loc="ui/src/view/list_window.pion:3737:11")
+          sync_kept_hidden()
         }
         return
       }
@@ -5513,6 +5616,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           }
         }
+        sync_kept_hidden()
       }
     }
     if covered {
@@ -5636,6 +5740,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
         signals::end_batch()
+        sync_kept_hidden()
       }
     }
     keep_leaving(with_pinned(ks))
@@ -5930,6 +6035,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return
     }
     if yielded_this_frame() {
+      if kept_slot_views is Some(_) {
+        let all = places(laid.untracked())
+        let cur_x = signals::untracked(at)
+        let x = if s.at_foot() { foot_top(all, vh) } else { dclamp(top_now(all, cur_x), 0.0, foot_top(all, vh)) }
+        set_deferred_reveal_geom(all, x, vh, cur_x)
+      }
       self.tree.defer_fill_next_frame(self.id())
       return
     }
@@ -6040,6 +6151,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if self.tree.frame_hydration_blocked(self.at) {
           yielded_frame.v = self.tree.frame_seq()
           set_yielded_incomplete(true)
+          set_deferred_reveal_geom(all, x, vh, cur_x)
           self.tree.defer_fill_next_frame(self.id())
           return
         }
@@ -6286,6 +6398,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       signals::start_batch()
       c.set(true, loc="view/src/list_window.pion:prefetch_on")
       signals::end_batch()
+      sync_kept_hidden()
       if self.tree.frame_budget_active() {
         self.tree.note_frame_row_mounted_at(self.at)
       }
@@ -6327,6 +6440,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return
     }
     if yielded_this_frame() {
+      if kept_slot_views is Some(_) && s.seen.untracked() is Some((_, vh)) && vh > 0.0 {
+        let all = places(laid.untracked())
+        let cur_x = signals::untracked(at)
+        let x = if s.at_foot() { foot_top(all, vh) } else { dclamp(top_now(all, cur_x), 0.0, foot_top(all, vh)) }
+        set_deferred_reveal_geom(all, x, vh, cur_x)
+      }
       self.tree.room_bindings_run()
       return
     }
@@ -7175,6 +7294,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         shown_now.clear()
         shown_now.extend(found)
         bump_prefetch_frontier()
+        sync_kept_hidden()
       }
       // (each that shows measured, once in this fill, its height counted where it came out otherwise. One never measured
       // that comes out as tall as it was counted, on the host's pixels, moves nothing: every block is where this pass put
@@ -7408,6 +7528,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             shown_now.clear()
             shown_now.extend(found)
             bump_prefetch_frontier()
+            sync_kept_hidden()
           }
           if !step_aborted {
             short = false
@@ -7726,7 +7847,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         prefetch_warm_cap.v = 0
       }
     }
-    show_only(found)
+    show_only_core(found, !budget_yielded)
     self.tree.room_bindings_run()
     // (the first slice kept worked out where the fill comes to rest: one kept anew made in this frame, held at the top
     // as it shows, not a frame later)
@@ -7869,6 +7990,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         _ => ()
       }
       capped.set(binds, loc="ui/src/view/list_window.pion:4942:5")
+    }
+    if budget_yielded {
+      set_deferred_reveal_geom(all, top, vh, signals::untracked(at))
+    } else {
+      clear_deferred_reveal()
     }
     // (how tall the column is as this fill leaves it and where its blocks are: what a floor armed next is held to)
     laid_whole.v = blocks_foot(all) + foot_room.untracked()
@@ -10300,6 +10426,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let cell = signals::signal_by(shown_now.contains(k) || prefetch_keys.contains(k) || pinned_key.untracked() == Some(k) || pinned_sections.untracked().contains(k) || pinned_kept.untracked().contains(k), same=view_eq_same)
       shown.set(k, cell)
       slot.owns(fn() { if collections::ordered_map_get_mapkey(shown, k) is Some(c) && physical_equal(c, cell) { shown.remove(k) } })
+      if kept_slot_views is Some(slots) {
+        slots.set(k, slot)
+        slot.owns(fn() {
+          if collections::ordered_map_get_mapkey(slots, k) is Some(sv) && sv.at == slot.at && sv.gen == slot.gen {
+            slots.remove(k)
+          }
+        })
+        let hide_init = pinned_kept.untracked().contains(k) &&
+        !shown_now.contains(k) &&
+        !prefetch_keys.contains(k) &&
+        !deferred_revealed.contains(k) &&
+        pinned_key.untracked() != Some(k) &&
+        !pinned_sections.untracked().contains(k)
+        if hide_init {
+          slot.set_spare_hidden(true) |> ignore
+        }
+      }
       // (unified out-of-band positioning for `pinned_sections`, `keep_first`, and `keep_alive`: bound at most once per
       // slot so callers never overwrite each other's `.over`/`.offset` bindings)
       let oob_bound = signals::ref_new(false)
