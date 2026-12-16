@@ -2311,7 +2311,7 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
   t.draw()
   let c = t.ctx()
   let saved_spans = ride_spans.copy()
-  let saved_heads = list_heads.copy()
+  let saved_heads = list_heads_lend()
   let saved_groups = ride_groups.copy()
   let saved_ninst = c.ninst
 
@@ -2387,7 +2387,7 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
   let h_trail = FixedArray::make(inst_size, 0.0f)
   h_trail[5] = 13.0f
   h_trail[14] = 2.0f
-  list_heads.push(ListHead::{ loose: None, at: 8, head: h_trail, id: view::NodeId::{ at: 3, gen: 0 }, bx: 0.0, by: 0.0, ax: 0.0, ay: 0.0, applied_x: 0.0, applied_y: 0.0, s: 1.0 })
+  list_heads.push(ListHead::{ loose_moves: -1, loose_clip: empty_list_head_clip, at: 8, head: h_trail, id: view::NodeId::{ at: 3, gen: 0 }, bx: 0.0, by: 0.0, ax: 0.0, ay: 0.0, applied_x: 0.0, applied_y: 0.0, s: 1.0, lent: false })
 
   // Raise range [(4, 6)] (straddles group 9992 at [3, 7), disjoint from group 9991 at [0, 3), precedes trailing [8, 10)).
   c.raise_ranges([(4, 6)])

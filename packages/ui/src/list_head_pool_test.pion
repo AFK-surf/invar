@@ -1,0 +1,322 @@
+import "collections"
+import "signals"
+import "view"
+
+// List headers (ListHead) are reused once let go: what a frame draws is the same whether they are reused or made anew,
+// and a header held by a copy kept elsewhere (a nested paint's saved headers, a window's slot) is never reused.
+
+fn lhp_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("list_head_pool: " + what)
+  }
+}
+
+fn lhp_has(a : Array[ListHead], h : ListHead) -> Bool {
+  for x in a {
+    if physical_equal(x, h) {
+      return true
+    }
+  }
+  false
+}
+
+// 30 rows of a reused list, a spinner turned by `cycle_look` in every fifth (its column scrolled by `list_looks`, the
+// other rows kept as groups), the first row's words changing each frame.
+fn lhp_scene() -> Tester {
+  let tick = signals::signal(0)
+  lhp_tick.v = Some(tick)
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=300.0, h=600.0, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  let keys = collections::arr_makei(30, fn(i) { i })
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(300.0).height(400.0).shrink(0.0).clips(true)
+      panel.scrolls_reused(
+        scroll,
+        fn() { keys },
+        fn(row : view::View, key : () -> Int) {
+          row.width(300.0).height(40.0).shrink(0.0).ground(0xF0F0F5FFL).as_row()
+          if row.reused_kind() == Some(1) {
+            row.box(fn(spin : view::View) {
+              spin.width(24.0).height(24.0).ground(0x2266EEFFL)
+              cycle_look(spin, 800.0, fn(p) { look(rot=p * 6.0) }, resident=true)
+            })
+          }
+          row.words(fn() { "Item " + key().to_string() + (if key() == 0 { " " + tick.get().to_string() } else { "" }) })
+        },
+        shape=fn(k) { if k % 5 == 2 { 1 } else { 0 } },
+        est=40.0,
+        at_once=true,
+      )
+      lhp_scroll.v = Some(scroll)
+    })
+  })
+  t.draw()
+  t
+}
+
+// One frame of the scene, the first row's words changed (its list painted anew), scrolled to `f`.
+fn lhp_frame(t : Tester, f : Int) -> Unit {
+  match lhp_scroll.v {
+    Some(s) => s.put(f.to_double())
+    None => ()
+  }
+  match lhp_tick.v {
+    Some(tick) => tick.set(f + 1)
+    None => ()
+  }
+  t.frame_at((f + 1).to_double() * 16.0)
+}
+
+let lhp_scroll : signals::Ref[Option[view::Scroll]] = signals::ref_new(None)
+
+let lhp_tick : signals::Ref[Option[signals::Signal[Int]]] = signals::ref_new(None)
+
+// Frames of the scene: what each drew, and per frame the headers reused from the frame before, how many are spare and
+// how many are said; `fresh`, the headers of the frame before never reused.
+fn lhp_run(frames : Int, fresh : Bool) -> (Array[Array[Float]], Array[Int], Array[Int], Array[Int]) {
+  let t = lhp_scene()
+  let drawn : Array[Array[Float]] = []
+  let reused : Array[Int] = []
+  let spare : Array[Int] = []
+  let count : Array[Int] = []
+  let mut prev : Array[ListHead] = []
+  for f in 0..<frames {
+    if fresh {
+      // (the frame before's headers held as if kept elsewhere: none reused, each made anew)
+      list_heads_lend() |> ignore
+      list_heads_spare.clear()
+    }
+    lhp_frame(t, f)
+    let c = g()
+    let shot : Array[Float] = Array::with_capacity(c.ninst * inst_size)
+    for i in 0..<(c.ninst * inst_size) {
+      shot.push(c.inst[i])
+    }
+    drawn.push(shot)
+    let mut n = 0
+    for h in list_heads {
+      if lhp_has(prev, h) {
+        n = n + 1
+      }
+    }
+    reused.push(n)
+    spare.push(list_heads_spare.length())
+    count.push(list_heads.length())
+    // (held only to tell the headers apart by identity next frame, never read back)
+    prev = list_heads.copy()
+  }
+  t.dispose()
+  list_heads_spare.clear()
+  (drawn, reused, spare, count)
+}
+
+test "scroll_looks list headers reused frame to frame draw the same as headers made anew" {
+  let (a, a_reused, a_spare, a_count) = lhp_run(60, false)
+  let (b, b_reused, _, _) = lhp_run(60, true)
+  lhp_check(a.length() == b.length(), "frame counts")
+  for f in 0..<a.length() {
+    lhp_check(a[f].length() == b[f].length(), "frame \{f}: \{a[f].length()} vs \{b[f].length()} floats")
+    for i in 0..<a[f].length() {
+      if a[f][i] != b[f][i] {
+        abort("list_head_pool: frame \{f} float \{i}: reused \{a[f][i]} vs anew \{b[f][i]}")
+      }
+    }
+  }
+  // (a frame painting the list anew with the frame before's headers lent draws none of them again; reused, it draws
+  // each of them again)
+  let mut painted = 0
+  for f in 1..<a_reused.length() {
+    if b_reused[f] == 0 {
+      painted = painted + 1
+      lhp_check(a_reused[f] == a_count[f - 1] || a_count[f] < a_count[f - 1], "frame \{f}: \{a_reused[f]} of \{a_count[f - 1]} headers reused")
+    }
+  }
+  lhp_check(painted >= 30, "the list painted anew in only \{painted} of 59 frames")
+  // (the spare stays bounded in the steady state: it never grows frame over frame)
+  for f in 10..<a_spare.length() {
+    lhp_check(a_spare[f] <= a_spare[9] + 2, "spare grew to \{a_spare[f]} at frame \{f} from \{a_spare[9]}")
+  }
+}
+
+test "loose scroll_looks headers keep their moves and clip unboxed" {
+  let t = lhp_scene()
+  lhp_frame(t, 0)
+  lhp_frame(t, 1)
+  let mut loose = 0
+  let mut grouped = 0
+  for h in list_heads {
+    if h.loose_moves >= 0 {
+      loose = loose + 1
+      lhp_check(h.loose_clip.length() >= 4, "loose header without its list's clip")
+    } else {
+      grouped = grouped + 1
+      lhp_check(physical_equal(h.loose_clip, empty_list_head_clip), "group header holding a clip")
+    }
+  }
+  lhp_check(loose > 0 && grouped > 0, "expected loose spinners and row groups, got \{loose} loose, \{grouped} grouped")
+  t.dispose()
+  list_heads_spare.clear()
+}
+
+test "headers lent to a nested paint's saved copy are never reused under it" {
+  let t = lhp_scene()
+  lhp_frame(t, 0)
+  lhp_frame(t, 1)
+  lhp_check(!list_heads.is_empty(), "no list headers")
+  // (as app.pion, shot.pion and snapshot.pion do around a nested paint)
+  let saved = list_heads_lend()
+  let ats : Array[Int] = []
+  let heads : Array[FixedArray[Float]] = []
+  for h in saved {
+    ats.push(h.at)
+    heads.push(h.head.copy())
+  }
+  list_heads.clear()
+  let c = g()
+  let saved_ninst = c.ninst
+  // (headers said and let go under it, again and again: what the nested paint does)
+  for round in 0..<4 {
+    for i in 0..<saved.length() {
+      list_heads_push(c.inst, 0, i, if i % 2 == 0 { -1 } else { round }, empty_list_head_clip, view::NodeId::{ at: 9000 + i, gen: 0 }, round.to_double(), 0.0, 0.0, 0.0, 1.0)
+    }
+    c.ninst = 0
+    c.spans_cut()
+    c.ninst = saved_ninst
+  }
+  for h in saved {
+    lhp_check(!lhp_has(list_heads_spare, h), "a lent header was put among the spare")
+  }
+  for i in 0..<saved.length() {
+    lhp_check(saved[i].at == ats[i], "lent header \{i} moved: \{ats[i]} -> \{saved[i].at}")
+    for j in 0..<inst_size {
+      lhp_check(saved[i].head[j] == heads[i][j], "lent header \{i} rewritten at \{j}")
+    }
+  }
+  list_heads.clear()
+  list_heads.extend(saved)
+  // (put back, they are let go for good once the frame drops them, never reused)
+  c.ninst = 0
+  c.spans_cut()
+  c.ninst = saved_ninst
+  for h in saved {
+    lhp_check(!lhp_has(list_heads_spare, h), "a header once lent was reused")
+  }
+  t.dispose()
+  list_heads_spare.clear()
+}
+
+test "a window's headers stay its own across another window's frames" {
+  let t = lhp_scene()
+  lhp_frame(t, 0)
+  lhp_frame(t, 1)
+  let mine = list_heads.copy()
+  let ats : Array[Int] = []
+  for h in mine {
+    ats.push(h.at)
+  }
+  lhp_check(!mine.is_empty(), "no list headers")
+  windows_beside.set(2, "aux")
+  window_put_in(2)
+  lhp_check(list_heads.is_empty(), "a fresh window starts with no list headers")
+  let c = g()
+  let saved_ninst = c.ninst
+  for round in 0..<3 {
+    for i in 0..<40 {
+      list_heads_push(c.inst, 0, i, -1, empty_list_head_clip, view::NodeId::{ at: 7000 + i, gen: 0 }, round.to_double(), 0.0, 0.0, 0.0, 1.0)
+    }
+    c.ninst = 0
+    c.spans_cut()
+    c.ninst = saved_ninst
+  }
+  for h in mine {
+    lhp_check(!lhp_has(list_heads_spare, h), "the other window reused this window's header")
+  }
+  window_put_in(0)
+  lhp_check(list_heads.length() == mine.length(), "this window's headers not put back")
+  for i in 0..<mine.length() {
+    lhp_check(physical_equal(list_heads[i], mine[i]) && mine[i].at == ats[i], "header \{i} changed across the other window")
+  }
+  // (taken into a window's slot once, any copy of that slot may be put back again: never reused)
+  let c0 = g()
+  let n0 = c0.ninst
+  c0.ninst = 0
+  c0.spans_cut()
+  c0.ninst = n0
+  for h in mine {
+    lhp_check(!lhp_has(list_heads_spare, h), "a header once taken into a window's slot was reused")
+  }
+  window_gone(2)
+  t.dispose()
+  list_heads_spare.clear()
+}
+
+test "headers dropped by raise_ranges and cut by spans_cut are reused, the kept ones not" {
+  let t = Tester::tree(fn(_r : view::View) -> Unit { () }, w=200.0, h=200.0)
+  t.draw()
+  let c = t.ctx()
+  let saved_heads = list_heads_lend()
+  let saved_spans = ride_spans.copy()
+  let saved_ninst = c.ninst
+  list_heads_spare.clear()
+  ride_spans.clear()
+  c.ninst = 0
+  for idx in 0..<10 {
+    c.emit_rect((idx * 10).to_double(), 0.0, 8.0, 8.0, 0.0, 0xFF0000FFL, 0.0, 0L, 1.0)
+  }
+  list_heads.clear()
+  let hc = FixedArray::make(4, 0.0)
+  c.list_head_put(0, 9991, 0, 3, 0.0, 0.0, 0.0, view::NodeId::{ at: 1, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(3, 9992, 0, 4, 0.0, 0.0, 0.0, view::NodeId::{ at: 2, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(8, 9993, 0, 2, 0.0, 0.0, 0.0, view::NodeId::{ at: 3, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  let h0 = list_heads[0]
+  let h1 = list_heads[1]
+  let h2 = list_heads[2]
+  c.raise_ranges([(4, 6)])
+  lhp_check(list_heads.length() == 2 && physical_equal(list_heads[0], h0) && physical_equal(list_heads[1], h2), "raise kept the wrong headers")
+  lhp_check(list_heads[1].at == 6, "trailing header not moved to 6")
+  lhp_check(list_heads_spare.length() == 1 && physical_equal(list_heads_spare[0], h1), "the dropped header not kept for reuse")
+  // (said again: the dropped one reused, its numbers written anew)
+  c.list_head_put(7, 9994, 0, 1, 0.0, 5.0, 6.0, view::NodeId::{ at: 4, gen: 0 }, 2.0, 0.0, 0.0, hc)
+  lhp_check(list_heads_spare.is_empty() && physical_equal(list_heads[2], h1), "the spare header not reused")
+  lhp_check(h1.at == 7 && h1.bx == 5.0 && h1.by == 6.0 && h1.s == 2.0 && h1.loose_moves < 0 && h1.head[12] == 9994.0f, "the reused header kept old numbers")
+  // (cut where the frame's instances end now: the headers past it kept for reuse, the last one first)
+  c.ninst = 5
+  c.spans_cut()
+  lhp_check(list_heads.length() == 1 && physical_equal(list_heads[0], h0), "spans_cut kept the wrong headers")
+  lhp_check(list_heads_spare.length() == 2 && physical_equal(list_heads_spare[0], h1) && physical_equal(list_heads_spare[1], h2), "spans_cut headers not kept for reuse")
+  list_heads.clear()
+  list_heads.extend(saved_heads)
+  ride_spans.clear()
+  ride_spans.extend(saved_spans)
+  c.ninst = saved_ninst
+  list_heads_spare.clear()
+  t.dispose()
+}
+
+test "the spare holds at most list_heads_spare_max headers" {
+  let saved_heads = list_heads_lend()
+  list_heads.clear()
+  list_heads_spare.clear()
+  let src = FixedArray::make(inst_size, 0.0f)
+  for i in 0..<(list_heads_spare_max + 100) {
+    list_heads_push(src, 0, i, -1, empty_list_head_clip, view::NodeId::{ at: i, gen: 0 }, 0.0, 0.0, 0.0, 0.0, 1.0)
+  }
+  while list_heads.pop() is Some(h) {
+    list_head_spare(h)
+  }
+  lhp_check(list_heads_spare.length() == list_heads_spare_max, "spare holds \{list_heads_spare.length()}")
+  // (a loose header's clip let go as it is kept)
+  let clip = FixedArray::make(4, 1.0)
+  list_heads_spare.clear()
+  list_heads_push(src, 0, 0, 3, clip, view::NodeId::{ at: 0, gen: 0 }, 0.0, 0.0, 0.0, 0.0, 1.0)
+  let h = list_heads[0]
+  lhp_check(physical_equal(h.loose_clip, clip), "loose clip not kept")
+  list_heads.clear()
+  list_head_spare(h)
+  lhp_check(physical_equal(h.loose_clip, empty_list_head_clip), "spare header still holds its list's clip")
+  list_heads_spare.clear()
+  list_heads.extend(saved_heads)
+}

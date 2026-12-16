@@ -25,7 +25,7 @@ test "scrolls_reused spare glass no longer prevents a whole list group" {
   t.set_groups(true)
   t.check_looks(false)
   t.draw()
-  let grouped = fn() -> Bool { list_heads.length() == 1 && list_heads[0].loose.is_none() }
+  let grouped = fn() -> Bool { list_heads.length() == 1 && list_heads[0].loose_moves < 0 }
   if t.drawn_glass().is_empty() || grouped() {
     abort("the visible glass row must keep the list flat")
   }

@@ -39,7 +39,7 @@ test "deep vertical scroll at -270000pt @3x hits ScrollShift for 8px and 23px st
   // Scroll deep to y = -270000pt (scroll.put takes positive scroll distance down).
   scroll.put(270000.0)
   t.frame_at(16.0)
-  debug_assert(list_heads.length() == 1 && list_heads[0].loose.is_none(), "deep list must stay grouped")
+  debug_assert(list_heads.length() == 1 && list_heads[0].loose_moves < 0, "deep list must stay grouped")
   let c0 = g()
   let h0_y = c0.inst[list_heads[0].at * inst_size + 1].to_double()
   debug_assert(h0_y.abs() <= 512.5, "initial anchored ListHead dy must be within [-512, 512], got \{h0_y}")
@@ -65,7 +65,7 @@ test "deep vertical scroll at -270000pt @3x hits ScrollShift for 8px and 23px st
   // Step 3: scroll past the 1024pt hysteresis window from anchor (-270336) -> re-anchors cleanly.
   scroll.put(271500.0)
   t.frame_at(64.0)
-  debug_assert(list_heads.length() == 1 && list_heads[0].loose.is_none(), "list stays grouped after anchor crossing")
+  debug_assert(list_heads.length() == 1 && list_heads[0].loose_moves < 0, "list stays grouped after anchor crossing")
   let h1_y = g().inst[list_heads[0].at * inst_size + 1].to_double()
   debug_assert(h1_y.abs() <= 512.5, "re-anchored ListHead dy must be within [-512, 512], got \{h1_y}")
 
@@ -177,14 +177,14 @@ test "deep vertical scroll with cycle_marks keeps loose and kind-13 list_looks a
   // Row 3375 starts at y = 3375 * 80 = 270000pt.
   scroll.put(270000.0)
   t.frame_at(16.0)
-  debug_assert(arr_any(list_heads, fn(h) { h.loose is Some(_) }), "cycle_marks row must emit loose ListHead")
+  debug_assert(arr_any(list_heads, fn(h) { h.loose_moves >= 0 }), "cycle_marks row must emit loose ListHead")
   // Advance scroll by 20pt in list_looks; verify loose instance moves from y=0 to y=-20.
   scroll.put(270020.0)
   t.frame_at(32.0)
   let mut found_spin = false
   let c = g()
   for h in list_heads {
-    if h.loose is Some(_) {
+    if h.loose_moves >= 0 {
       let b = h.at * inst_size
       let w = c.inst[b + 2].to_double()
       let ht = c.inst[b + 3].to_double()

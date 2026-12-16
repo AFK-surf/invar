@@ -3683,6 +3683,12 @@ let tree_glide_movers : collections::OrderedMap[Int, (Mover, () -> Option[Double
 
 let list_heads : Array[ListHead] = []
 
+// invar-process-global: headers let go by every window and held by none, kept for reuse
+let list_heads_spare : Array[ListHead] = []
+
+// invar-process-global: an empty clip shared by every list header without one, never written
+let empty_list_head_clip : FixedArray[Double] = FixedArray::make(0, 0.0)
+
 let node_looks : Array[NodeLookHead] = []
 
 let node_turns : Array[NodeTurnHead] = []

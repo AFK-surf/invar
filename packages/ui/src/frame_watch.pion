@@ -911,7 +911,7 @@ fn list_looks(c : Ctx) -> Unit {
     guard offset is Some((ox, oy)) else { continue }
     match path {
       Some((p, across)) =>
-      if h.loose is Some(_) {
+      if h.loose_moves >= 0 {
         head_drive.pathless = true
       } else {
         let group = h.head[12].to_double().to_int()
@@ -928,40 +928,38 @@ fn list_looks(c : Ctx) -> Unit {
       Option::None => ()
     }
     let b = h.at * inst_size
-    match h.loose {
-      Some((moves, clip)) => {
-        let dx = h.s * ox - h.ax
-        let dy = h.s * oy - h.ay
-        // looks_frame restored the final paint, including later material and
-        // texture assignments. Replace only the geometry affected by list_put.
-        if dx != h.applied_x || dy != h.applied_y || strip is Some(_) {
-          h.head.blit_to(a, len=2, dst_offset=b)
-          h.head.blit_to(a, len=4, src_offset=16, dst_offset=b + 16)
-          h.head.blit_to(a, len=inst_size - 24, src_offset=24, dst_offset=b + 24)
-          list_put(a, b, moves, dx, dy, clip[0], clip[1], clip[2], clip[3])
-          h.applied_x = dx
-          h.applied_y = dy
-          if !node_looks.is_empty() {
-            for nl in node_looks {
-              if nl.at == h.at && !nl.alpha_only {
-                nl.anchor_valid = false
-              }
+    if h.loose_moves >= 0 {
+      let dx = h.s * ox - h.ax
+      let dy = h.s * oy - h.ay
+      // looks_frame restored the final paint, including later material and
+      // texture assignments. Replace only the geometry affected by list_put.
+      if dx != h.applied_x || dy != h.applied_y || strip is Some(_) {
+        let clip = h.loose_clip
+        h.head.blit_to(a, len=2, dst_offset=b)
+        h.head.blit_to(a, len=4, src_offset=16, dst_offset=b + 16)
+        h.head.blit_to(a, len=inst_size - 24, src_offset=24, dst_offset=b + 24)
+        list_put(a, b, h.loose_moves, dx, dy, clip[0], clip[1], clip[2], clip[3])
+        h.applied_x = dx
+        h.applied_y = dy
+        if !node_looks.is_empty() {
+          for nl in node_looks {
+            if nl.at == h.at && !nl.alpha_only {
+              nl.anchor_valid = false
             }
           }
         }
       }
-      None => {
-        h.head.blit_to(a, len=inst_size, dst_offset=b)
-        a[b] = (h.bx + h.s * ox).to_float()
-        a[b + 1] = (h.by + h.s * oy).to_float()
-        a[b + 11] = head_fade_of(h.id, c.clock)
-        if !ride_spans.contains(h.at) {
-          let mut j = ride_spans.length()
-          while j > 0 && ride_spans[j - 1] > h.at {
-            j = j - 1
-          }
-          collections::arr_insert(ride_spans, j, h.at)
+    } else {
+      h.head.blit_to(a, len=inst_size, dst_offset=b)
+      a[b] = (h.bx + h.s * ox).to_float()
+      a[b + 1] = (h.by + h.s * oy).to_float()
+      a[b + 11] = head_fade_of(h.id, c.clock)
+      if !ride_spans.contains(h.at) {
+        let mut j = ride_spans.length()
+        while j > 0 && ride_spans[j - 1] > h.at {
+          j = j - 1
         }
+        collections::arr_insert(ride_spans, j, h.at)
       }
     }
     if strip is Some((l, r)) {
@@ -1187,7 +1185,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     ride_spans.clear()
     ride_spans.extend(looks_base.spans)
     for h in list_heads {
-      if h.loose is Some(_) {
+      if h.loose_moves >= 0 {
         h.applied_x = h.bx
         h.applied_y = h.by
       }
