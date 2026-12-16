@@ -445,8 +445,8 @@ fn Rich::run_ink_middle_rule(self : Rich, j : Int, runs : Array[RichRun]) -> Dou
 
 ///|
 /// The ink middle over its baseline of each run of a capsule in paragraph `r` laid out as `lay` (a run with a ground:
-/// Rich::pill_mid, rich_pill_rises), as its glyphs' pictures at this scale weigh it (ink_middle_y, as
-/// Ctx::words_ink_shift centres a line: lower-case letters, an "@" and descenders pull it under the capitals' middle),
+/// Rich::pill_mid, rich_pill_rises), as in Ctx::words_ink_shift (ink_middle_y_each anchors the top to
+/// substantial glyphs and weights the bottom by ink area, using each picture's own scale),
 /// of the glyphs already laid out (`lay`'s keys; larger where words are drawn larger than the host makes glyphs,
 /// rich_zoomed_keys), each asked for as Ctx::emit_rich_glyphs draws it from `ox0` (each line placed in `center_in` as
 /// there, so its picture's phase is the one drawn: none made only for this), none kept by this asking, those of a run

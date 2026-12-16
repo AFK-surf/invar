@@ -7326,9 +7326,8 @@ fn words_trimmed_lines(trim : Bool, look : view::WordsLook, lines : Int, size : 
 /// anew), no further than 0.35 em (`size`). Each glyph placed as Ctx::emit_text places it, larger where its words are
 /// drawn larger than the host makes glyphs (words_zoom, `font` its words' size, weight, style and spacing: zoomed_keys),
 /// its picture asked for as it will be drawn (made once, here or there), none kept by this asking (glyphs_kept's, as it
-/// is drawn). Up and down by where its ink weighs most (ink_middle_y: its glyphs' pictures' middles weighed by their
-/// ink's areas), not by the box they make together: lower-case letters, by far most of a word's ink, and its descenders
-/// pull it down, a mark standing high or a small "·" hardly at all. None moved where it draws no glyph.
+/// is drawn). Vertically, ink_middle_y anchors the top mostly to capitals and ascenders, with the bottom
+/// weighted by ink area so descenders move the line gently. None moved where it draws no glyph.
 fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, center_in : Double, frame : (Double, Double, Double, Double), across : Bool, size : Double, font? : (Double, Int, Int, Double)) -> (Double, Double) {
   let s = tl.shaped
   let sc = self.scale
@@ -7396,46 +7395,82 @@ fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, c
 }
 
 ///|
-/// Where the ink of a line of glyphs whose pictures are `boxes` (top, height, width each, drawn at `sc` pixels a point)
-/// weighs most up and down: each picture's middle weighed by its ink's area, the room a host leaves round its ink (a
-/// pixel a side: each host trims a glyph's picture to its ink with a pixel of room, glyph_trim.h) taken off each side
-/// first. A word's lower-case letters, most of its ink, and its descenders
-/// pull it below its capitals' middle; a mark standing high ("'", "°") or a small "·" hardly moves it; glyphs alike
-/// ("1", "99", "通知") have it where the box they make together has it.
+/// Anchor the upper edge mostly to the tallest-reaching substantial glyph, so a narrow
+/// capital still counts beside many short letters. Ignore small marks for that anchor.
+/// Keep the lower edge area-weighted so a lone descender only nudges the middle.
 fn ink_middle_y(boxes : Array[(Double, Double, Double)], sc : Double) -> Double {
   let mut weight = 0.0
-  let mut sum = 0.0
+  let mut sum_top = 0.0
+  let mut sum_bot = 0.0
+  let mut max_h = 0.0
   for b in boxes {
     let (y, h, w) = b
-    let area = ink_area(h, w, sc)
+    let (ih, top, bot, area) = ink_edges(y, h, w, sc)
     weight = weight + area
-    sum = sum + area * (y + h * 0.5)
+    sum_top = sum_top + area * top
+    sum_bot = sum_bot + area * bot
+    max_h = dmax(max_h, ih)
   }
-  if weight > 0.0 { sum / weight } else { 0.0 }
+  if weight <= 0.0 {
+    return 0.0
+  }
+  let min_h = 0.55 * max_h
+  let mut env_top = 1.0e18
+  for b in boxes {
+    let (y, h, w) = b
+    let (ih, top, _, _) = ink_edges(y, h, w, sc)
+    if ih >= min_h {
+      env_top = dmin(env_top, top)
+    }
+  }
+  let w_top = sum_top / weight
+  let w_bot = sum_bot / weight
+  let top = if env_top < 1.0e17 { 0.75 * env_top + 0.25 * w_top } else { w_top }
+  (top + w_bot) * 0.5
 }
 
 ///|
-/// ink_middle_y's, each picture (top, height, width, and the pixels a point it was made at) with the room round its ink
-/// taken off by its own pixels (a glyph made larger beside one that is not: Ctx::rich_ink_mids): the same whatever
-/// order they come in.
+/// As ink_middle_y, with each picture's own pixels per point.
 fn ink_middle_y_each(boxes : Array[(Double, Double, Double, Double)]) -> Double {
   let mut weight = 0.0
-  let mut sum = 0.0
+  let mut sum_top = 0.0
+  let mut sum_bot = 0.0
+  let mut max_h = 0.0
   for b in boxes {
     let (y, h, w, sc) = b
-    let area = ink_area(h, w, sc)
+    let (ih, top, bot, area) = ink_edges(y, h, w, sc)
     weight = weight + area
-    sum = sum + area * (y + h * 0.5)
+    sum_top = sum_top + area * top
+    sum_bot = sum_bot + area * bot
+    max_h = dmax(max_h, ih)
   }
-  if weight > 0.0 { sum / weight } else { 0.0 }
+  if weight <= 0.0 {
+    return 0.0
+  }
+  let min_h = 0.55 * max_h
+  let mut env_top = 1.0e18
+  for b in boxes {
+    let (y, h, w, sc) = b
+    let (ih, top, _, _) = ink_edges(y, h, w, sc)
+    if ih >= min_h {
+      env_top = dmin(env_top, top)
+    }
+  }
+  let w_top = sum_top / weight
+  let w_bot = sum_bot / weight
+  let top = if env_top < 1.0e17 { 0.75 * env_top + 0.25 * w_top } else { w_top }
+  (top + w_bot) * 0.5
 }
 
 ///|
-/// The area of the ink of a glyph's picture `h` high and `w` wide, made at `sc` pixels a point: a pixel of room a side
-/// taken off (glyph_trim.h), no less than a pixel each way (ink_middle_y).
-fn ink_area(h : Double, w : Double, sc : Double) -> Double {
+/// Remove one host pixel per side (glyph_trim.h). Keep tiny pictures centred.
+fn ink_edges(y : Double, h : Double, w : Double, sc : Double) -> (Double, Double, Double, Double) {
   let pad = if sc > 0.0 { 1.0 / sc } else { 0.0 }
-  dmax(w - 2.0 * pad, pad) * dmax(h - 2.0 * pad, pad)
+  let ih = dmax(h - 2.0 * pad, pad)
+  let iw = dmax(w - 2.0 * pad, pad)
+  let top = if h > 2.0 * pad { y + pad } else { y + h * 0.5 - ih * 0.5 }
+  let bot = if h > 2.0 * pad { y + h - pad } else { y + h * 0.5 + ih * 0.5 }
+  (ih, top, bot, iw * ih)
 }
 
 ///|
