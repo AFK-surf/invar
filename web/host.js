@@ -7497,8 +7497,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     bandWhole.y1 = Math.min(y1, toY1);
   }
 
-  function mbPieces(a, scale, toX0, toY0, toX1, toY1, out) {
-    for (let k = 0; k < 4; k++) if (f32[a + 24 + k] > 0 || f32[a + 44 + k] > 0) return -1;
+  function mbPieces(a, scale, toX0, toY0, toX1, toY1, out, minFlat) {
+    for (let k = 0; k < 4; k++) if (f32[a + 24 + k] > 0 || f32[a + 44 + k] !== 0) return -1;
     if (f32[a + 53] !== 0 || f32[a + 55] !== 0 || f32[a + 57] !== 0 || f32[a + 59] !== 0 || f32[a + 35] > 0.5) return -1;
     mbWhole(a, 0, scale, toX0, toY0, toX1, toY1);
     const hw = f32[a + 2] * 0.5, hh = f32[a + 3] * 0.5, room = Math.min(hw, hh);
@@ -7551,7 +7551,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (k < 3) flat += (px1 - px0) * (py1 - py0);
       n++;
     }
-    if (flat < n * MB_PIECE_COST) return -1;
+    if (flat < minFlat || flat < n * MB_PIECE_COST) return -1;
     return n;
   }
 
@@ -7562,7 +7562,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   let stripsOn = true, fastRectOn = true;
 
-  function mbBands(i, count, scale, toX0, toY0, toX1, toY1, out) {
+  function mbBands(i, count, scale, toX0, toY0, toX1, toY1, out, minFlat) {
     if (!stripsOn) return -1;
     const a = i * INST;
     const kind = Math.round(f32[a + 5]);
@@ -7588,7 +7588,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (f32[a + 22] > 0) return -1;
       if (f32[a + 11] > 0 && f32[a + 6] <= 0) {
         if (Math.abs(f32[a + 2]) * Math.abs(f32[a + 3]) * scale * scale < MB_PIECE_COST) return -1;
-        return mbPieces(a, scale, toX0, toY0, toX1, toY1, out);
+        return mbPieces(a, scale, toX0, toY0, toX1, toY1, out, minFlat);
       }
       if (f32[a + 11] !== 0 || f32[a + 6] <= 0) return -1;
       if (!mbInside(a, 0, f32[a + 6], scale, bandHole)) return -1;
@@ -7713,18 +7713,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const toY0 = cutOn ? Hh - (cut[1] + cut[3]) : 0;
     const toX1 = cutOn ? cut[0] + cut[2] : W;
     const toY1 = cutOn ? Hh - cut[1] : Hh;
-    // Splitting a filled rounded rect into up to 11 scissored flat+SDF pieces still shades every pixel while multiplying
-    // WebGL2 draw/program/scissor IPC calls; keep piece-splitting only for software renderers (coldDraws on main window;
-    // child windows stay on batched hardware draws) or explicit INVAR_STRIPS=pieces, while keeping shadow/border holes.
-    const pieceSplit = !!(coldDraws && winActive === 0) || H.env('INVAR_STRIPS') === 'pieces';
+    // On hardware the extra scissors and draws only pay for large rounded fills.
+    // Count flat device pixels after clipping, keeping small damage in one batch.
+    const minFlat = (coldDraws && winActive === 0) || H.env('INVAR_STRIPS') === 'pieces' ? 0 : 1024 * 1024;
     let s = start;
     for (let i = start; i < end; i++) {
       if (!mbBandKind(i)) continue;
-      if (!pieceSplit) {
+      if (minFlat) {
         const a = i * INST;
-        if (Math.round(f32[a + 5]) === 0 && f32[a + 11] > 0 && f32[a + 6] <= 0) continue;
+        if (Math.round(f32[a + 5]) === 0 && f32[a + 11] > 0 && f32[a + 6] <= 0 &&
+            (f32[a + 2] * f32[a + 3] * sc * sc < minFlat ||
+             (f32[a + 36] === 0 && f32[a + 37] === 0 && f32[a + 38] === 0 && f32[a + 39] === 0) ||
+             f32[a + 22] !== 0 || f32[a + 23] !== 0)) continue;
       }
-      const n = mbBands(i, count, sc, toX0, toY0, toX1, toY1, bandOut);
+      const n = mbBands(i, count, sc, toX0, toY0, toX1, toY1, bandOut, minFlat);
       if (n < 0) continue;
       if (i > s) drawRun(s, i - s);
       gl.enable(gl.SCISSOR_TEST);
