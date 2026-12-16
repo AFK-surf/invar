@@ -1,0 +1,372 @@
+import "signals"
+import "view"
+
+// The toaster's life and the navigation menu's keys as their shared (item-free) parts run them: a toast's time counted,
+// stopped and let go on, its length changed, its row leaving and given again, swiped away and back, all let go with
+// the tree; a content's Tab and Shift+Tab across triggers, Tab out past the list's last trigger, the arrows, Home and
+// End, Escape and back, RTL, all let go with the tree.
+
+fn tn_tree(make : (view::View) -> Unit) -> view::Tree {
+  view::Tree::new(make, measure=view::words_measure, measure_runs=view::runs_measure, measure_runs_least=view::runs_least_measure)
+}
+
+fn tn_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("toaster/navigation menu: " + msg)
+  }
+}
+
+fn tn_due(key : String) -> Double {
+  match toaster_due(key) {
+    Some(d) => d
+    None => -2.0
+  }
+}
+
+fn tn_focused(tree : view::Tree, v : view::View) -> Bool {
+  tree.focused_now().0 == Some(v.id())
+}
+
+/// Key `code` (`mods` held) 10 ms on, as a host hands it in: Tab through the keymap from where the focus is, the rest
+/// to the nodes' keys; then a frame. Whether it was taken.
+fn tn_key(tree : view::Tree, clock : signals::Ref[Double], code : Int, mods : Int) -> Bool {
+  clock.v = clock.v + 10.0
+  let took = if code == 18 {
+    tree.stroke(code, mods, clock.v, from=tree.focused_now().0)
+  } else {
+    tree.key_at(code, mods, clock.v)
+  }
+  tree.frame(600.0, 400.0, now=clock.v) |> ignore
+  took
+}
+
+fn tn_strings_same(a : Array[String], b : Array[String]) -> Bool {
+  a == b
+}
+
+test "toaster life: counted, held by the focus and let go on, its length changed, leaving and given again, swiped, let go" {
+  let toasts : signals::Signal[Array[String]] = signals::signal_by(["a"], same=tn_strings_same)
+  let lasts = signals::signal(1000.0)
+  let gone : Array[String] = []
+  let acted : Array[String] = []
+  let items : Array[ToastItem[String]] = []
+  let actions : Array[view::View] = []
+  let rows : Array[view::View] = []
+  let tree = tn_tree(fn(root : view::View) {
+    root.width(400.0).height(400.0) |> ignore
+    toaster(
+      root,
+      fn() { toasts.get() },
+      fn(s) { s },
+      fn(s) { ("Saved " + s, "") },
+      fn(_) { lasts.get() },
+      fn(r) { r.width(300.0) |> ignore },
+      fn(b, item) {
+        items.push(item)
+        rows.push(b)
+        b.width(300.0).height(50.0).row(true) |> ignore
+        b.box(fn(a : view::View) {
+          a.width(60.0).height(30.0) |> ignore
+          actions.push(item.action(a, fn() { "Undo" }))
+        })
+        |> ignore
+      },
+      fn(id) { acted.push(id) },
+      fn(id) { gone.push(id) },
+      key="tn_toaster",
+      leave=200.0,
+    )
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0) |> ignore
+  tn_assert(items.length() == 1 && items[0].live(), "a toast made, live")
+  tn_assert(tn_due("tn_toaster") == 1000.0, "out 1000 ms after it came: \{tn_due("tn_toaster")}")
+  tn_assert(toaster_rest("tn_toaster") == Some(-1.0), "nothing moves")
+  // held by the focus on its action from 300 to 800: 700 left
+  tree.advance(300.0)
+  tree.focus_to(Some(actions[0].id()), visible=true) |> ignore
+  tree.frame(400.0, 400.0, now=300.0) |> ignore
+  tn_assert(tn_due("tn_toaster") == -1.0, "stopped while the focus is on its action")
+  tree.frame(400.0, 400.0, now=2000.0) |> ignore
+  tn_assert(gone.length() == 0, "not gone while held")
+  tree.advance(2100.0)
+  tree.focus_to(None) |> ignore
+  tree.frame(400.0, 400.0, now=2100.0) |> ignore
+  tn_assert(tn_due("tn_toaster") == 2800.0, "on from what it had left: \{tn_due("tn_toaster")}")
+  // said to stay 500 longer while counting: its moment moved by as much
+  tree.advance(2200.0)
+  lasts.set(1500.0)
+  tree.frame(400.0, 400.0, now=2200.0) |> ignore
+  tn_assert(tn_due("tn_toaster") == 3300.0, "moved by how much longer: \{tn_due("tn_toaster")}")
+  // no longer given: leaving, not live; given again before it is let go: live again, its time on
+  tree.advance(2300.0)
+  toasts.set([])
+  tree.frame(400.0, 400.0, now=2300.0) |> ignore
+  tn_assert(!items[0].live() && tn_due("tn_toaster") == -1.0, "leaving: not live, its time stopped")
+  tn_assert(toaster_rest("tn_toaster") == Some(2500.0), "let go 200 ms on: \{toaster_rest("tn_toaster").unwrap_or(-2.0)}")
+  tree.advance(2400.0)
+  toasts.set(["a"])
+  tree.frame(400.0, 400.0, now=2400.0) |> ignore
+  tn_assert(items.length() == 1 && items[0].live(), "given again: the same toast, live")
+  tn_assert(tn_due("tn_toaster") == 3400.0, "its time on from what it had left: \{tn_due("tn_toaster")}")
+  tn_assert(gone.length() == 0, "nothing told gone yet")
+  // a drag short of a third and slow: back to 0
+  let b = rows[0]
+  tree.drag_at(b.id(), view::DragIs::Down, 20.0, 25.0, 2500.0) |> ignore
+  tree.drag_at(b.id(), view::DragIs::Moved, 40.0, 25.0, 2600.0) |> ignore
+  tn_assert(items[0].dx() == 20.0, "followed: \{items[0].dx()}")
+  tree.drag_at(b.id(), view::DragIs::Moved, 10.0, 25.0, 2700.0) |> ignore
+  tn_assert(items[0].dx() == 0.0, "never to the left")
+  tree.drag_at(b.id(), view::DragIs::Moved, 50.0, 25.0, 2800.0) |> ignore
+  tree.drag_at(b.id(), view::DragIs::Up, 50.0, 25.0, 2900.0) |> ignore
+  tn_assert(items[0].dx() == 0.0 && items[0].live() && gone.length() == 0, "let go short: back, still there")
+  // drawn past a third: gone, once
+  tree.drag_at(b.id(), view::DragIs::Down, 20.0, 25.0, 3000.0) |> ignore
+  tree.drag_at(b.id(), view::DragIs::Moved, 140.0, 25.0, 3100.0) |> ignore
+  tree.drag_at(b.id(), view::DragIs::Up, 140.0, 25.0, 3200.0) |> ignore
+  tn_assert(gone == ["a"] && !items[0].live() && items[0].dx() == 0.0, "swiped away: gone once: " + gone.join(",") + " \{items[0].live()} \{items[0].dx()}")
+  items[0].close()
+  tn_assert(gone == ["a"] && acted.length() == 0, "closed after it went: told nothing more")
+  tree.frame(400.0, 400.0, now=4100.0) |> ignore
+  tn_assert(tn_due("tn_toaster") == -1.0, "none counting")
+  tree.dispose()
+  tn_assert(toaster_due("tn_toaster") is None && toaster_rest("tn_toaster") is None, "let go with the tree")
+}
+
+test "toaster life: goes by itself once, its action taken once, the time of all held by one" {
+  let toasts : signals::Signal[Array[Int]] = signals::signal_by([1, 2], same=fn(a : Array[Int], b : Array[Int]) { a == b })
+  let gone : Array[String] = []
+  let acted : Array[String] = []
+  let items : Array[ToastItem[Int]] = []
+  let actions : Array[view::View] = []
+  let tree = tn_tree(fn(root : view::View) {
+    toaster(root, fn() { toasts.get() }, fn(n) { n.to_string() }, fn(n) { ("N \{n}", "d") }, fn(n) { 1000.0 * n.to_double() }, fn(_) { () }, fn(b, item) {
+      items.push(item)
+      b.width(100.0).height(40.0) |> ignore
+      b.box(fn(a : view::View) {
+        a.width(40.0).height(20.0) |> ignore
+        actions.push(item.action(a, fn() { "Do" }))
+      })
+      |> ignore
+      item.moves(fn(now) { if now < 50.0 { 50.0 } else { -1.0 } })
+    }, fn(id) { acted.push(id) }, fn(id) { gone.push(id) }, key="tn_ints")
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0) |> ignore
+  tn_assert(tn_due("tn_ints") == 1000.0, "the first out first")
+  tn_assert(toaster_rest("tn_ints") == Some(50.0), "its look's way asked: \{toaster_rest("tn_ints").unwrap_or(-2.0)}")
+  // one held holds them all
+  tree.advance(100.0)
+  tree.focus_to(Some(actions[1].id()), visible=true) |> ignore
+  tree.frame(400.0, 400.0, now=100.0) |> ignore
+  tn_assert(tn_due("tn_ints") == -1.0, "all stopped while one holds them")
+  tree.advance(600.0)
+  tree.focus_to(None) |> ignore
+  tree.frame(400.0, 400.0, now=600.0) |> ignore
+  tn_assert(tn_due("tn_ints") == 1500.0, "on: \{tn_due("tn_ints")}")
+  tree.frame(400.0, 400.0, now=1600.0) |> ignore
+  tn_assert(gone == ["1"] && !items[0].live() && items[1].live(), "1 out by itself, once: " + gone.join(","))
+  tree.frame(400.0, 400.0, now=1700.0) |> ignore
+  tn_assert(gone == ["1"], "told once")
+  actions[1].press() |> ignore
+  tn_assert(acted == ["2"] && !items[1].live(), "its action taken once")
+  actions[1].press() |> ignore
+  items[1].close()
+  tn_assert(acted == ["2"] && gone == ["1"], "nothing told after it went")
+  tree.dispose()
+  tn_assert(toaster_due("tn_ints") is None, "let go with the tree")
+}
+
+test "toaster row takes a press before it is read out: a look's reading of it as it is made sees it pressable" {
+  let toasts : signals::Signal[Array[String]] = signals::signal_by(["a"], same=tn_strings_same)
+  let rows : Array[view::View] = []
+  let tree = tn_tree(fn(root : view::View) {
+    root.width(400.0).height(400.0) |> ignore
+    toaster(root, fn() { toasts.get() }, fn(s) { s }, fn(s) { ("Saved " + s, "") }, fn(_) { 1000.0 }, fn(_) { () }, fn(b, _item) {
+      rows.push(b)
+      b
+      .width(300.0)
+      .height(50.0)
+      .presses(false)
+      .says_over(fn(s) { if signals::untracked(fn() { b.takes_input() }) { s } else { view::said(.Status, label="disabled") } })
+      |> ignore
+    }, fn(_) { () }, fn(_) { () }, key="tn_said")
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0) |> ignore
+  let label = tree.said_label(rows[0].id())
+  tn_assert(label == "Saved a", "read out as it says on its first frame: " + label)
+  tree.dispose()
+}
+
+/// A menu for the keys: `Docs` (a link), triggers `a`, `b` (the list's last), each content two links.
+struct TnMenu {
+  tree : view::Tree
+  open : signals::Signal[Option[String]]
+  navs : Array[NavigationMenu[String]]
+  nodes : signals::Ref[Array[(String, view::View)]]
+}
+
+fn TnMenu::node(self : TnMenu, name : String) -> view::View {
+  for p in self.nodes.v {
+    if p.0 == name && p.1.alive() {
+      return p.1
+    }
+  }
+  panic("no node " + name)
+}
+
+fn TnMenu::focused(self : TnMenu, name : String) -> Bool {
+  tn_focused(self.tree, self.node(name))
+}
+
+fn tn_menu(rtl? : Bool, open? : Option[String]) -> TnMenu {
+  let open : signals::Signal[Option[String]] = signals::signal_by(open.unwrap_or(None), same=fn(a : Option[String], b : Option[String]) { a == b })
+  let navs : Array[NavigationMenu[String]] = []
+  let nodes : signals::Ref[Array[(String, view::View)]] = signals::ref_new([])
+  let tree = tn_tree(fn(root : view::View) {
+    root.width(600.0).height(400.0).keymap(view::Keymap::new(navigation_menu_keys)) |> ignore
+    navigation_menu(root, fn() { "Main" }, fn() { open.get() }, fn(k) { open.set(k) }, fn(v, nm) {
+      navs.push(nm)
+      v.width(600.0).height(400.0) |> ignore
+      nm.list(v, fn(l) {
+        l.row(true).height(30.0).width(240.0) |> ignore
+        nm.link(l, fn() { "Docs" }, fn(_) { () }, fn(lv, _) {
+          nodes.v.push(("Docs", lv))
+          lv.width(80.0).height(30.0) |> ignore
+        })
+        |> ignore
+        for key in ["a", "b"] {
+          nm.trigger(l, key, fn() { "Open \{key}" }, fn(tv, _) {
+            nodes.v.push(("Open \{key}", tv))
+            tv.width(80.0).height(30.0) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+      v.box(fn(area : view::View) {
+        area.over_at((Some(0.0), Some(40.0), None, None)).width(200.0).height(90.0) |> ignore
+        for key in ["a", "b"] {
+          let here : signals::Ref[Option[NavigationContent]] = signals::ref_new(None)
+          nm.content(area, key, fn(c, nc) {
+            here.v = Some(nc)
+            nodes.v.push(("Content \{key}", c))
+            c.width(200.0).height(90.0) |> ignore
+          }, fn(c) {
+            match here.v {
+              Some(nc) => {
+                for w in ["one", "two"] {
+                  nc.link(c, fn() { "\{key} \{w}" }, fn(_) { () }, fn(lv, _) {
+                    nodes.v.push(("\{key} \{w}", lv))
+                    lv.width(200.0).height(30.0) |> ignore
+                  })
+                  |> ignore
+                }
+              }
+              None => ()
+            }
+          })
+        }
+      })
+      |> ignore
+    }, rtl?=rtl)
+    |> ignore
+  })
+  tree.frame(600.0, 400.0, now=0.0) |> ignore
+  TnMenu::{ tree, open, navs, nodes }
+}
+
+test "navigation menu content keys: Tab and Shift+Tab across triggers, Tab out past the last, arrows, Escape, back" {
+  let m = tn_menu(open=Some("a"))
+  let tree = m.tree
+  let nm = m.navs[0]
+  let clock = signals::ref_new(10.0)
+  let key = fn(code : Int, mods : Int) { tn_key(tree, clock, code, mods) |> ignore }
+  tree.focus_to(Some(m.node("Open a").id()), visible=true) |> ignore
+  // Tab from an open trigger into its content, along its links, on past the last to the trigger after it
+  key(18, 0)
+  tn_assert(m.focused("a one"), "Tab into the open content")
+  key(18, 0)
+  tn_assert(m.focused("a two"), "Tab along its links")
+  key(18, 0)
+  tn_assert(m.focused("Open b"), "Tab past the last to the next trigger")
+  // Shift+Tab from the trigger after an open one: into its last link, along back, past the first to its trigger
+  key(18, 1)
+  tn_assert(m.focused("a two"), "Shift+Tab into the open content's last link")
+  key(18, 1)
+  tn_assert(m.focused("a one"), "Shift+Tab along back")
+  key(18, 1)
+  tn_assert(m.focused("Open a"), "Shift+Tab past the first to its trigger")
+  // ↓ on the open trigger into its content; the arrows, Home End along its links, at the ends too
+  key(group_key_down, 0)
+  tn_assert(m.focused("a one"), "↓ into the content")
+  key(group_key_down, 0)
+  tn_assert(m.focused("a two"), "↓ along")
+  key(group_key_down, 0)
+  tn_assert(m.focused("a two"), "never round")
+  key(group_key_home, 0)
+  tn_assert(m.focused("a one"), "Home")
+  key(group_key_end, 0)
+  tn_assert(m.focused("a two"), "End")
+  key(group_key_up, 0)
+  tn_assert(m.focused("a one"), "↑ back")
+  // Escape: closed, the focus back on its trigger
+  key(menu_key_escape, 0)
+  tn_assert(m.open.get() is None && m.focused("Open a"), "Escape closes it, the focus on its trigger")
+  // the back: closed as Escape does
+  m.open.set(Some("a"))
+  tree.frame(600.0, 400.0, now=clock.v + 5.0) |> ignore
+  tree.focus_to(Some(m.node("a one").id()), visible=true) |> ignore
+  clock.v = clock.v + 10.0
+  tree.back_step(m.node("Content a").id(), view::BackStep::Back, clock.v) |> ignore
+  tree.frame(600.0, 400.0, now=clock.v) |> ignore
+  tn_assert(m.open.get() is None && m.focused("Open a"), "back closes it, the focus on its trigger")
+  // the list's last trigger: Tab past its content's last goes to it and on out, the list not taking it back in
+  m.open.set(Some("b"))
+  tree.frame(600.0, 400.0, now=clock.v + 5.0) |> ignore
+  tree.focus_to(Some(m.node("b two").id()), visible=true) |> ignore
+  tn_assert(!tn_key(tree, clock, 18, 0), "Tab past the last link of the last trigger's content: left to Tab's own way")
+  // (asked of the list from there in the same key: not taken into the content again, the mark cleared)
+  tn_assert(m.focused("Open b") && nm.tab_out.v == -1.0, "the focus on its trigger, passed on out, the mark cleared")
+  // a later Tab from the open last trigger: into its content again
+  key(18, 0)
+  tn_assert(m.focused("b one"), "a later Tab into the content")
+  // the list's arrows, from Docs on
+  tree.focus_to(Some(m.node("Docs").id()), visible=true) |> ignore
+  key(group_key_right, 0)
+  tn_assert(m.focused("Open a"), "→ along the list")
+  key(group_key_end, 0)
+  tn_assert(m.focused("Open b"), "End")
+  key(group_key_home, 0)
+  tn_assert(m.focused("Docs"), "Home")
+  tree.dispose()
+  tn_assert(nm.row.items.is_empty() && nm.triggers.is_empty() && nm.contents.v.is_empty(), "let go with the tree")
+}
+
+test "navigation menu keys in RTL: ← on along the list and its content, a closed content no Tab stop" {
+  let m = tn_menu(rtl=true)
+  let tree = m.tree
+  let nm = m.navs[0]
+  let clock = signals::ref_new(10.0)
+  let key = fn(code : Int, mods : Int) { tn_key(tree, clock, code, mods) |> ignore }
+  tree.focus_to(Some(m.node("Docs").id()), visible=true) |> ignore
+  key(group_key_left, 0)
+  tn_assert(m.focused("Open a"), "← on in RTL")
+  key(group_key_right, 0)
+  tn_assert(m.focused("Docs"), "→ back in RTL")
+  // closed: Tab not into a content
+  tree.focus_to(Some(m.node("Open a").id()), visible=true) |> ignore
+  key(18, 0)
+  tn_assert(m.open.get() is None, "the focus moving opens nothing")
+  m.open.set(Some("a"))
+  tree.frame(600.0, 400.0, now=clock.v + 5.0) |> ignore
+  tree.focus_to(Some(m.node("a one").id()), visible=true) |> ignore
+  key(group_key_left, 0)
+  tn_assert(m.focused("a two"), "← on along the content in RTL")
+  key(group_key_right, 0)
+  tn_assert(m.focused("a one"), "→ back in RTL")
+  // the menu disabled: its keys pass
+  tree.dispose()
+  tn_assert(nm.row.items.is_empty() && nm.contents.v.is_empty(), "let go with the tree")
+}
