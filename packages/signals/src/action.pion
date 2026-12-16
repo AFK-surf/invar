@@ -87,7 +87,7 @@ pub fn Action::clear_error[Res, Err](self : Action[Res, Err]) -> Unit {
 }
 
 fn Action::dec_in_flight[Res, Err](self : Action[Res, Err]) -> Unit {
-  let cur = self.in_flight_sig.state.pending
+  let cur = self.in_flight_sig.pending
   if cur > 0 {
     self.in_flight_sig.set(cur - 1)
   }
@@ -124,7 +124,7 @@ pub fn Action::begin[Res, Err](
   }
   self.active.push(entry)
   batch(fn() -> Unit {
-    self.in_flight_sig.set(self.in_flight_sig.state.pending + 1)
+    self.in_flight_sig.set(self.in_flight_sig.pending + 1)
     if clear_err {
       self.error_sig.set(None)
     }
@@ -138,7 +138,7 @@ pub fn Action::begin_if_idle[Res, Err](
   self : Action[Res, Err],
   clear_err~ : Bool = true,
 ) -> Option[ActionTicket[Res, Err]] {
-  if self.in_flight_sig.state.pending > 0 {
+  if self.in_flight_sig.pending > 0 {
     return None
   }
   Some(self.begin(clear_err=clear_err))

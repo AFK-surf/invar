@@ -59,7 +59,7 @@ test "owned computed: made under a lazy owner (as a View makes it), let go as th
     None => panic("expected the lazy owner")
   }
   oc_same_counts(before, "the computed is let go with the lazy owner")
-  oc_check(c.state.retired && c.state.node_id < 0, "retired, holding no node")
+  oc_check((c.meta & computed_retired) != 0L && c.meta.to_int() < 0, "retired, holding no node")
   // (still readable: worked out anew, followed by nothing, let go again as it is read untracked by an effect's end)
   src.set(4)
   oc_check(c.get() == 8, "a retired computed read again works its value out anew")
@@ -81,15 +81,15 @@ test "owned computed: an owner stopping never freezes readers outside it; their 
   let stop_outer = detached(fn() { effect(fn() -> Unit { seen.push(c.get()) }) })
   oc_check(seen == [10], "the outside effect reads it")
   stop_scope()
-  oc_check(c.state.retired, "retired as its owner stopped")
+  oc_check((c.meta & computed_retired) != 0L, "retired as its owner stopped")
   oc_check(c.watched(), "still followed by the outside effect")
   src.set(2)
   oc_check(seen == [10, 20], "the outside reader is still told after the owner stopped")
   src.set(3)
   oc_check(seen == [10, 20, 30], "and again")
   stop_outer()
-  oc_check(c.state.node_id < 0, "let go once its last reader went")
-  oc_check(physical_equal(c.state.ctx_enter, ctx_no_enter) && !c.state.cached_clean, "its reactive context let go with its node")
+  oc_check(c.meta.to_int() < 0, "let go once its last reader went")
+  oc_check(physical_equal(c.ctx_enter, ctx_no_enter) && (c.meta & computed_cached_clean) == 0L, "its reactive context let go with its node")
   oc_same_counts(before, "nothing left once the outside reader went")
 }
 
@@ -119,7 +119,7 @@ test "owned computed: retire while it works its value out (untracked and followe
   })
   me.item = Some(c)
   oc_check(c.get() == 101, "value worked out while retiring itself")
-  oc_check(c.state.node_id < 0, "let go as its read ended")
+  oc_check(c.meta.to_int() < 0, "let go as its read ended")
   oc_same_counts(before, "nothing left after retiring mid-read")
 
   // (retired from inside its getter while an effect follows it: kept for the effect, let go as the effect goes)
@@ -141,10 +141,10 @@ test "owned computed: retire while it works its value out (untracked and followe
   let c3 = computed(fn(_) { src.get() })
   let _ = c3.reading(fn() -> Int {
     c3.retire()
-    c3.state.node_id
+    c3.meta.to_int()
   })
   stop()
-  oc_check(c2.state.node_id < 0 && c3.state.node_id < 0, "both let go")
+  oc_check(c2.meta.to_int() < 0 && c3.meta.to_int() < 0, "both let go")
   oc_same_counts(before, "nothing left after the reader went")
 }
 
@@ -177,7 +177,7 @@ test "owned computed: one made lazily inside a reader's read is not hung on whoe
     None => panic("expected the watch")
   }
   match lazy.item {
-    Some(c) => oc_check(!c.state.retired, "made inside a computed's getter: hung on no owner")
+    Some(c) => oc_check((c.meta & computed_retired) == 0L, "made inside a computed's getter: hung on no owner")
     None => panic("expected the lazy computed")
   }
   oc_check(w.gone(), "the watch went with its scope")
@@ -257,7 +257,7 @@ test "detached: never materializes an outer lazy owner; what it makes outlives t
   })
   pop_owner(depth)
   oc_check(calls[0] == 0, "detached made nothing of the outer lazy owner")
-  oc_check(!c.state.retired, "a computed made detached is owned by nobody")
+  oc_check((c.meta & computed_retired) == 0L, "a computed made detached is owned by nobody")
   oc_check(!cleaned[0], "on_cleanup inside detached hangs on no owner")
   oc_check(g.owner_depth == 0, "owner stack balanced")
 
@@ -301,8 +301,8 @@ test "broadcast_signal / broadcast_computed: marked as broadcasts, so writes rea
     stops.push(effect(fn() -> Unit { let _ = plain.get() }))
     stops.push(effect(fn() -> Unit { let _ = lang.get() }))
   }
-  oc_check(((theme.state.meta & signal_broadcast) != 0L) && nd_broadcast(ndata, theme.state.meta.to_int()), "broadcast_signal marks its node")
-  oc_check(lang.state.broadcast && nd_broadcast(ndata, lang.state.node_id), "broadcast_computed marks its node")
+  oc_check(((theme.meta & signal_broadcast) != 0L) && nd_broadcast(ndata, theme.meta.to_int()), "broadcast_signal marks its node")
+  oc_check((lang.meta & computed_broadcast) != 0L && nd_broadcast(ndata, lang.meta.to_int()), "broadcast_computed marks its node")
   theme.set(1)
   oc_check(hits.length() == 0, "a broadcast signal's write is no fan-out")
   base.set(2)
@@ -354,7 +354,7 @@ test "lexical owner: nothing made inside a Watch::read (tracked, untracked, rest
   stop()
   oc_check(made.length() == 3, "three made")
   for c in made {
-    oc_check(!c.state.retired, "made inside a watch's read: hung on no owner")
+    oc_check((c.meta & computed_retired) == 0L, "made inside a watch's read: hung on no owner")
   }
   wake()
   scope_stop(rest_scope)
@@ -393,7 +393,7 @@ test "lexical owner: cleanups never make an outer lazy owner (effect_oper, run_c
   oc_check(calls[0] == 0, "no cleanup made the outer lazy owner: \{calls[0]}")
   oc_check(made.length() == 3, "the cleanups ran: \{made.length()}")
   for c in made {
-    oc_check(!c.state.retired, "made in a cleanup: hung on no owner")
+    oc_check((c.meta & computed_retired) == 0L, "made in a cleanup: hung on no owner")
   }
 }
 
@@ -420,7 +420,7 @@ test "lexical owner: an effect_scope made inside a computed's getter owns what i
   oc_check(c.get() == 1, "worked out")
   stops[0]()
   oc_check(order == ["scope cleanup"], "the scope's on_cleanup ran as it stopped")
-  oc_check(inner[0].state.retired && inner[0].state.node_id < 0, "the scope's computed let go with it")
+  oc_check((inner[0].meta & computed_retired) != 0L && inner[0].meta.to_int() < 0, "the scope's computed let go with it")
   c.dispose()
   oc_same_counts(before, "nothing left")
 }

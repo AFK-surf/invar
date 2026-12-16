@@ -9,7 +9,7 @@ fn cs_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-let cs_values : Array[Int] = [-1, -2, 0, 1, 2, 2147483647, -2147483648]
+let cs_values : Array[Int] = [-1, -2, 0, 1, 2, 12345, 2147483647, -2147483648]
 
 test "compact slots: pack_i32_pair round-trips every pair of edge values, halves never touch" {
   for lo in cs_values {
@@ -225,12 +225,12 @@ test "compact slots: a computed retired by its lexical owner as it stops, then r
     effect(fn() -> Unit { cs_check(c.get() % 3 == 0, "in step") }) |> ignore
   })
   let c = held[0]
-  let id = c.state.node_id
+  let id = c.meta.to_int()
   cs_check(id >= 0 && nd_alive(ndata, id) && nd_kind(ndata, id) == kind_computed, "a live computed node")
   let gen = nd_gen(ndata, id)
   stop()
-  cs_check(c.state.retired, "retired as its owner stopped")
-  cs_check(c.state.node_id < 0 && (!nd_alive(ndata, id) || nd_gen(ndata, id) != gen), "its node let go")
+  cs_check((c.meta & computed_retired) != 0L, "retired as its owner stopped")
+  cs_check(c.meta.to_int() < 0 && (!nd_alive(ndata, id) || nd_gen(ndata, id) != gen), "its node let go")
   // (read again: worked out anew, on whatever slot is free)
   src.set(5)
   cs_check(c.get() == 15, "a retired computed reads anew")
@@ -336,11 +336,11 @@ test "compact slots: watch slot gen, stale, gone, resting, has_causes and use_ev
   w2.stop()
 }
 
-fn cs_holds(st : SignalState[Int]) -> Bool {
+fn cs_holds(st : Signal[Int]) -> Bool {
   (st.meta & signal_holds) != 0L
 }
 
-fn cs_broadcast(st : SignalState[Int]) -> Bool {
+fn cs_broadcast(st : Signal[Int]) -> Bool {
   (st.meta & signal_broadcast) != 0L
 }
 
@@ -380,19 +380,19 @@ test "compact slots: a node is 32 B inline and 2 closures, a link 32 B inline, n
   cs_check(h.node_id() == 3 && h.node_gen() == 7 && !h.is_none(), "a Watch of 1: node and gen apart")
   let hn = Watch::{ id_gen: pack_i32_pair(-1, 7) }
   cs_check(hn.is_none() && Watch::none().is_none() && Watch::none().id_gen == -1L, "empty watch sentinel")
-  let s : SignalState[Int] = SignalState::{
+  let s : Signal[Int] = Signal::{
     current: 1,
     pending: 1,
     same: never_same,
     meta: 0xFFFFFFFFL,
     on_unwatched_cb: no_node_cb,
   }
-  cs_check(s.meta.to_int() == -1 && !cs_holds(s) && !cs_broadcast(s), "a SignalState of 5")
+  cs_check(s.meta.to_int() == -1 && !cs_holds(s) && !cs_broadcast(s), "a Signal of 5")
   // (what a new signal, a followed one and a freed node hold: the shared sentinels, never a box)
   let sig = signal(0)
-  cs_check(sig.state.meta.to_int() == -1 && physical_equal(sig.state.on_unwatched_cb, no_node_cb), "a new signal")
+  cs_check(sig.meta.to_int() == -1 && physical_equal(sig.on_unwatched_cb, no_node_cb), "a new signal")
   let stop = effect(fn() -> Unit { sig.get() |> ignore })
-  let id = sig.state.meta.to_int()
+  let id = sig.meta.to_int()
   cs_check(physical_equal(nd_cleanup(id), no_node_cb) && physical_equal(nd_on_dispose(id), no_node_cb), "followed")
   cs_check(!physical_equal(nd_update_fn(id), no_update_fn), "followed: its one update closure")
   stop()
@@ -400,9 +400,8 @@ test "compact slots: a node is 32 B inline and 2 closures, a link 32 B inline, n
     "freed: nothing kept")
 }
 
-test "compact slots: SignalState node_id, holds and broadcast read back alone" {
-  let s = signal(0)
-  let st = s.state
+test "compact slots: Signal node_id, holds and broadcast read back alone" {
+  let st = signal(0)
   cs_check(st.meta.to_int() == -1 && !cs_holds(st) && !cs_broadcast(st), "made with no node")
   for v in cs_values {
     st.meta = pack_set_lo(st.meta, v)
@@ -423,7 +422,7 @@ test "compact slots: SignalState node_id, holds and broadcast read back alone" {
   cs_check(st.meta.to_int() == -1 && cs_holds(st), "back to -1, holds kept")
   st.meta = signal_meta_set_flag(st.meta, signal_holds, false)
   let b = broadcast_signal(0)
-  cs_check(cs_broadcast(b.state) && !cs_holds(b.state) && b.state.meta.to_int() == -1, "broadcast_signal")
+  cs_check(cs_broadcast(b) && !cs_holds(b) && b.meta.to_int() == -1, "broadcast_signal")
 }
 
 /// How many nodes hold a cleanup, each with its bit.
@@ -577,4 +576,39 @@ test "compact slots: marked and ctx_enter held by a watch while it lives, let go
     reactive_context_hooks.push(h)
   }
   reset_reactive_context_cache()
+}
+
+test "compact slots: signed computed node id and five flags stay independent" {
+  let c = computed(fn(_) { 0 })
+  let bits = [computed_holds, computed_broadcast, computed_cached_clean, computed_untracked_dispose, computed_retired]
+  cs_check(c.meta == 0xFFFFFFFFL, "no node or flags")
+  for id in cs_values {
+    for mask in 0..<32 {
+      c.meta = pack_i32_pair(0, mask)
+      c.meta = pack_set_lo(c.meta, id)
+      cs_check(c.meta.to_int() == id && unpack_hi(c.meta) == mask, "signed id preserves all flags")
+      for i, bit in bits {
+        let on = signal_meta_set_flag(c.meta, bit, true)
+        let off = signal_meta_set_flag(c.meta, bit, false)
+        cs_check(on == pack_i32_pair(id, mask | (1 << i)), "set only flag \{i}")
+        cs_check(off == pack_i32_pair(id, mask & (31 ^ (1 << i))), "clear only flag \{i}")
+      }
+    }
+  }
+  c.meta = 0xFFFFFFFFL
+}
+
+test "compact slots: identity and broadcast survive detached reads and slot release" {
+  let s = signal(0)
+  let get = fn(_ : Option[Int]) { s.get() + 1 }
+  let c = broadcast_computed(get)
+  let a = s
+  let b = c
+  cs_check(!physical_equal(s, signal(0)) && !physical_equal(c, broadcast_computed(get)), "distinct objects")
+  cs_check(c.get_detached() == 1 && c.meta.to_int() == -1 && s.meta.to_int() == -1, "no slots detached")
+  let stop = effect(fn() { c.get() |> ignore })
+  cs_check(s.meta.to_int() >= 0 && c.meta.to_int() >= 0 && nd_broadcast(g.node_data, c.meta.to_int()), "tracked")
+  stop()
+  cs_check(s.meta.to_int() == -1 && c.meta.to_int() == -1 && (c.meta & computed_broadcast) != 0L, "released")
+  cs_check(physical_equal(s, a) && physical_equal(c, b), "same objects")
 }

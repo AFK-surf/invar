@@ -1,5 +1,5 @@
 // Bool slots (bool_slot.pion) against `Signal[Bool]`: the same reads, writes, batches, causes and readers told, side by
-// side, with nothing made but the graph node (no `SignalState`, no update closure), let go of with its last reader.
+// side, with nothing made but the graph node (no update closure), let go of with its last reader.
 
 fn bs_check(ok : Bool, what : String) -> Unit {
   if !ok {
@@ -210,7 +210,7 @@ test "bool slot: handles and marks" {
   stop()
   let s = signal(false)
   let stop2 = effect(fn() { s.get() })
-  let sid = s.state.meta.to_int()
+  let sid = s.meta.to_int()
   bs_check(sid == id, "the same slot taken again")
   bs_check((g.node_data[sid].meta & (meta_bool_inline | meta_bool_cur | meta_bool_pend)) == 0L, "no mark left")
   s.set(true)
@@ -241,7 +241,7 @@ test "bool slot: a read's value taken before it is followed, its last reader let
   set_on_untracked_read(None)
   bs_check(fired[0] == 1, "told as it was read")
   bs_check(v, "its own value read, not the new node's")
-  bs_check(taken.length() == 1 && taken[0].state.meta.to_int() == id, "the slot taken again meanwhile")
+  bs_check(taken.length() == 1 && taken[0].meta.to_int() == id, "the slot taken again meanwhile")
   bs_check(!bool_slot_live(b.h), "its handle dead after")
   stops[1]()
 }
@@ -308,6 +308,6 @@ test "bool slot: read_live takes its value before it is followed, its slot taken
   let v = bool_slot_read_live(b.h)
   set_on_untracked_read(None)
   bs_check(fired[0] == 1 && v == 1, "its own value, not the new node's")
-  bs_check(taken[0].state.meta.to_int() == id && bool_slot_read_live(b.h) == -1, "slot taken again, handle dead")
+  bs_check(taken[0].meta.to_int() == id && bool_slot_read_live(b.h) == -1, "slot taken again, handle dead")
   stops[1]()
 }

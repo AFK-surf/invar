@@ -104,15 +104,15 @@ pub fn DerivedSignal::made_at[T](self : DerivedSignal[T]) -> String {
 
 pub fn DerivedSignal::set[T](self : DerivedSignal[T], value : T, loc~ : String = "") -> Unit {
   let base = self.upstream.untracked_releasing()
-  let node_id = self.value.state.node_id
+  let node_id = self.value.meta.to_int()
   if node_id >= 0 {
     release_unwatched_resource(node_id)
   }
   let before = derived_value(base, self.written.item)
-  if !(self.value.state.same)(before, value) {
+  if !(self.value.same)(before, value) {
     self.written.item = Some((base.0, value))
-    self.value.state.cached_clean = false
-    let nid = self.value.state.node_id
+    self.value.meta = signal_meta_set_flag(self.value.meta, computed_cached_clean, false)
+    let nid = self.value.meta.to_int()
     if nid >= 0 {
       nd_add_flags(g.node_data, nid, flag_dirty)
       tell_set(nid, loc)
@@ -221,7 +221,7 @@ pub fn Optimistic::read[T](self : Optimistic[T]) -> ReadSignal[T] {
 }
 
 fn Optimistic::bump[T](self : Optimistic[T], loc~ : String = "") -> Unit {
-  self.revision.set(self.revision.state.pending + 1.to_int64(), loc=loc)
+  self.revision.set(self.revision.pending + 1.to_int64(), loc=loc)
 }
 
 pub fn Optimistic::push[T](self : Optimistic[T], apply : (T) -> T, loc~ : String = "") -> () -> Unit {
