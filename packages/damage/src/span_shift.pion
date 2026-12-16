@@ -12,19 +12,27 @@
 //   changed is drawn again as any change is; what changed under the first as well, and where the pixels moved took it.
 
 let f3 : Float = Float::from_double(3.0)
+let f4 : Float = Float::from_double(4.0)
 
 /// Only headers and unturned loose units with stable contents can vote.
-fn span_can_pair(a : FixedArray[Float], k : Int) -> Bool {
+fn span_can_pair(a : FixedArray[Float], k : Int, exact : Bool, dirty_tids : Array[Double], has_dirty_tids : Bool) -> Bool {
   let o = k * inst_size
   let kind = a[o + 5]
-  kind == f13 || (kind >= f0 && kind < f4_5 && a[o + 20] < f_stream_tex_base && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 32] == f0)
+  if kind == f13 { return true }
+  if !(kind >= f0 && kind < f4_5 && a[o + 32] == f0) { return false }
+  let tf = a[o + 20]
+  // A scaled texture can sample a different texel fraction after a whole-pixel
+  // shift at scales such as 3. Keep the old exclusions on that path.
+  if tf < f_stream_tex_base && a[o + 21] == f0 && a[o + 22] == f0 { return true }
+  exact && tf == tf && !inst_tex_dirty(a, k, dirty_tids, has_dirty_tids) &&
+  (kind == f4 || (a[o + 21] == f0 && a[o + 22] == f0))
 }
 
 /// Whether unit `kb` of `inst` is unit `ka` of the kept frame `prev` but for where it is: a header only moved
 /// (offset_only), or a box, glyph, line, path or picture the same in number in all but its place and its clips' and
 /// fades' places (span_loose_fits asks those), unturned (a turn's pivot may stay where it is), drawn from no picture
 /// that changes nor reading ink from under it.
-fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int) -> Bool {
+fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, exact : Bool, dirty_tids : Array[Double], has_dirty_tids : Bool) -> Bool {
   let oa = ka * inst_size
   let ob = kb * inst_size
   let kind = inst[ob + 5]
@@ -34,7 +42,7 @@ fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb :
   if kind == f13 {
     return offset_only(prev, ka, inst, kb)
   }
-  if prev[oa + 2] != inst[ob + 2] || prev[oa + 3] != inst[ob + 3] || !span_can_pair(inst, kb) {
+  if prev[oa + 2] != inst[ob + 2] || prev[oa + 3] != inst[ob + 3] {
     return false
   }
   // (its numbers 4 to 51 but its clips' places (16 to 19, 40 to 43), four at a time as pair_diff compares them)
@@ -58,6 +66,7 @@ fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb :
     }
     j += if j == 12 || j == 36 { 8 } else { 4 }
   }
+  span_can_pair(inst, kb, exact, dirty_tids, has_dirty_tids) &&
   prev[oa + 53] == inst[ob + 53] &&
   prev[oa + 55] == inst[ob + 55] &&
   prev[oa + 57] == inst[ob + 57] &&
@@ -131,10 +140,28 @@ fn span_edge_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float],
   }
 }
 
+/// A hard edge outside the entire uncut footprint cannot change this
+/// unit's coverage. Never use this proof for another unit sharing the clip.
+fn span_edge_clear(a : FixedArray[Float], o : Int, e : Int) -> Bool {
+  let kind = a[o + 5]
+  if !(kind >= f0 && kind <= f4 && a[o + 2] >= f0 && a[o + 3] >= f0) { return false }
+  let x0 = a[o + 16].to_double()
+  let y0 = a[o + 17].to_double()
+  let x1 = a[o + 18].to_double()
+  let y1 = a[o + 19].to_double()
+  if !(x1 > x0 && y1 > y0 && x1 - x1 == 0.0 && y1 - y1 == 0.0 && x0 - x0 == 0.0 && y0 - y0 == 0.0) {
+    return false
+  }
+  let r = Rect::none()
+  reach(a, o / inst_size, r, cut=false)
+  if r.empty() { return false }
+  if e == 0 { x0 <= r.x0 } else if e == 1 { y0 <= r.y0 } else if e == 2 { x1 >= r.x1 } else { y1 >= r.y1 }
+}
+
 /// Whether the four edges of a clip at `at` (x0, y0, x1, y1) of loose unit `ka` of `prev` (at `oa`) and of `kb` of
 /// `inst` (at `ob`) are each where they were or moved with it (`whole`: all four the one or all the other); those where
 /// they were clear of `clean` across the way it moves.
-fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, whole : Bool, clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool) -> Bool {
+fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, whole : Bool, clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool, check_reach~ : Bool = false) -> Bool {
   let mut moved = 0
   for e in 0..<4 {
     let along_x = (e & 1) == 0
@@ -143,13 +170,10 @@ fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float],
     } else {
       span_edge_moved(prev, oa, inst, ob, at + e, dy, dy_px, scale, exact, true)
     }
-    if m == 2 {
-      return false
-    }
-    if m == 0 {
+    let blocked = if m == 0 {
       let v = prev[oa + at + e].to_double()
       // (one left where it is cutting into the pixels moved across the way it moves: what it cuts stays as they move)
-      let cuts = if e == 0 {
+      if e == 0 {
         dx != 0.0 && v > clean.x0
       } else if e == 1 {
         dy != 0.0 && v > clean.y0
@@ -158,9 +182,12 @@ fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float],
       } else {
         dy != 0.0 && v < clean.y1
       }
-      if cuts {
-        return false
+    } else { m == 2 }
+    if blocked {
+      if check_reach && at == 16 && !whole && span_edge_clear(prev, oa, e) && span_edge_clear(inst, ob, e) {
+        continue
       }
+      return false
     }
     moved = moved | (m << e)
   }
@@ -229,7 +256,7 @@ fn span_loose_fits(
   ) {
     return false
   }
-  if !clip_checked && !span_clip_moved(prev, oa, inst, ob, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact) {
+  if !clip_checked && !span_clip_moved(prev, oa, inst, ob, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact, check_reach=true) {
     return false
   }
   // (a rounded shape moves whole or not at all, as ride_moves moves it)
@@ -631,7 +658,7 @@ fn Damage::span_find(
     if layer.first == layer.after { continue }
     while b < new_layers.length() && new_layers[b].after <= layer.first { b += 1 }
     if b < new_layers.length() && new_layers[b].first == layer.first &&
-    span_blur_fits(prev, layer, inst, new_layers[b], window, clean, dx, dy, dx_px, dy_px, scale, exact) {
+    span_blur_fits(prev, layer, inst, new_layers[b], window, clean, dx, dy, dx_px, dy_px, scale, exact, dirty_tids, !dirty_tids.is_empty()) {
       layer.carry = true
       new_layers[b].carry = true
       n_carried += layer.after - layer.first
@@ -790,6 +817,8 @@ fn Damage::span_pairs(
 ) -> Option[(Int, Int)] {
   // (each pair alike but for where it is: how far it moved, by whole pixels of the window; the move most of them share,
   // by how many instances they draw, taken)
+  let dirty_tids = self.dirty_tids
+  let has_dirty_tids = !dirty_tids.is_empty()
   let pair_old = list_scratch.pair_old
   let pair_new = list_scratch.pair_new
   let pair_key = list_scratch.pair_key
@@ -810,7 +839,7 @@ fn Damage::span_pairs(
     prev_hash.clear()
     new_hash.clear()
     for i in head..<end_old {
-      if !span_can_pair(prev, i) {
+      if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
         prev_hash.push(0L)
         continue
       }
@@ -824,7 +853,7 @@ fn Damage::span_pairs(
       }
     }
     for j in head..<end_new {
-      if !span_can_pair(inst, j) {
+      if !span_can_pair(inst, j, exact, dirty_tids, has_dirty_tids) {
         new_hash.push(0L)
         continue
       }
@@ -864,7 +893,7 @@ fn Damage::span_pairs(
     pair_key.clear()
     by_key.clear()
     for i in head..<end_old {
-      if !span_can_pair(prev, i) {
+      if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
         continue
       }
       let o = i * inst_size
@@ -880,7 +909,7 @@ fn Damage::span_pairs(
     // (at a scale not a power of two a place on a pixel's middle rounds either way: the pixels either side asked too)
     let probes = if exact { 1 } else { 5 }
     for j in head..<end_new {
-      if !span_can_pair(inst, j) {
+      if !span_can_pair(inst, j, exact, dirty_tids, has_dirty_tids) {
         continue
       }
       let bh = new_hash[j - head]
@@ -895,7 +924,7 @@ fn Damage::span_pairs(
         }
         match by_key.get(span_placed_key(bh, px0 - (win_x + ex), py0 - (win_y + ey))) {
           Some(i) =>
-          if i >= 0 && span_alike(prev, i, inst, j) && self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) {
+          if i >= 0 && span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) && self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) {
             pair_old.push(i)
             pair_new.push(j)
             break
@@ -947,7 +976,7 @@ fn Damage::span_delta(self : Damage, prev : FixedArray[Float], ka : Int, inst : 
 fn Damage::span_vote(self : Damage, prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, scale : Double, exact : Bool) -> Unit {
   let oa = ka * inst_size
   let ob = kb * inst_size
-  if (prev[oa] == inst[ob] && prev[oa + 1] == inst[ob + 1]) || !span_alike(prev, ka, inst, kb) {
+  if (prev[oa] == inst[ob] && prev[oa + 1] == inst[ob + 1]) || !span_alike(prev, ka, inst, kb, exact, self.dirty_tids, !self.dirty_tids.is_empty()) {
     return
   }
   let (x, y) = self.span_delta(prev, ka, inst, kb, scale, exact)
