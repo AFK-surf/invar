@@ -1084,3 +1084,78 @@ test "cycle spin: a spinner holding another turning on its own carries the cut-o
   debug_assert(bar[44] < 0.0 && bar[11] == 1.0 && n <= 1, "the bar carries it, drawn here: \{bar[44]} \{bar[11]} \{n}")
   t.dispose()
 }
+
+fn spin_slow_mark(mark : view::View) -> Unit {
+  mark.size(14.0, 14.0).ground(0xff8800ffL)
+  cycle_spin(mark, 2400.0)
+}
+
+test "cycle spin keeps 60 Hz under a translucent scrim until handed back" {
+  for check in [false, true] {
+    let over = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      for i in 0..<6 {
+        let x = 12.0 + i.to_double() * 28.0
+        root.box(fn(mark) {
+          mark.over(true, edges=(Some(x), Some(20.0), None, None))
+          spin_slow_mark(mark)
+        })
+      }
+      root.show(fn() { over.get() }, fn(sheet) {
+        sheet.box(fn(s) { s.over(true).ground(0x0000001AL) })
+      })
+    }, w=180.0, h=60.0, time=0.0)
+    t.check_looks(check)
+    t.set_spin_layers_able(true)
+    t.frame_at(16.0)
+    debug_assert(t.spin_layers().length() == 6 && t.frames_paced() == 0.0 && t.wanted_after() == spin_inf(), "all handed \{t.spin_layers().length()} hz \{t.frames_paced()} wake \{t.wanted_after()}")
+    over.set(true)
+    t.frame_at(32.0)
+    for i in 1..<21 {
+      t.frame_at(32.0 + i.to_double() * 1000.0 / 60.0)
+      debug_assert(t.spin_layers().is_empty() && t.wanted_after() == 0.0, "all drawn here")
+      debug_assert(t.frames_paced() == 60.0, "frame \{i} paced at \{t.frames_paced()} Hz")
+    }
+    over.set(false)
+    t.frame_at(384.0)
+    debug_assert(t.spin_layers().length() == 6 && t.frames_paced() == 0.0 && t.wanted_after() == spin_inf(), "all handed back")
+    t.dispose()
+  }
+}
+
+test "cycle spin without compositor layers respects thermal pacing and releases its floor when removed" {
+  let here = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { here.get() }, fn(holder) { holder.box(spin_slow_mark) })
+    root.box(fn(v) {
+      v.size(14.0, 14.0).ground(0x3366CCFFL).alpha(fn() { v.cycle(6000.0) })
+    })
+  }, w=180.0, h=60.0, time=0.0)
+  t.set_spin_layers_able(false)
+  t.frame_at(16.0)
+  for i in 2..<22 {
+    t.frame_at(i.to_double() * 16.0)
+    debug_assert(t.frames_paced() == 60.0, "app-drawn spin at \{t.frames_paced()} Hz")
+  }
+  t.set_thermal_throttled(true)
+  t.frame_at(352.0)
+  debug_assert(t.frames_paced() == 15.0, "thermal limit takes precedence")
+  t.set_thermal_throttled(false)
+  here.set(false)
+  for i in 23..<31 {
+    t.frame_at(i.to_double() * 16.0)
+  }
+  debug_assert(t.frames_paced() == 15.0, "only the slow fade remains")
+  t.dispose()
+}
+
+test "cycle spin held for reduced motion asks for no frames" {
+  set_reduced_motion(Some(true))
+  let t = Tester::tree(fn(root : view::View) { root.box(spin_slow_mark) }, w=180.0, h=60.0, time=0.0)
+  t.set_spin_layers_able(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  debug_assert(t.wanted_after() == spin_inf() && t.frames_paced() == 0.0 && looks_own.node_pace_hz == 0.0, "held spin stays idle")
+  t.dispose()
+  set_reduced_motion(None)
+}
