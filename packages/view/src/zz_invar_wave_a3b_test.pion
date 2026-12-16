@@ -10,10 +10,10 @@ test "wave_a3b: View::ring_gap_color, View::ring_inset, View::group_alpha getter
     root.box(fn(b : View) {
       target_ids.push(b.id())
       let _ = b.size(100.0, 40.0)
-        .ring(Is((2.0, 2.0, 0x007AFFFFL)))
-        .ring_gap_color(By(fn() { gap_sig.get() }))
-        .ring_inset(By(fn() { inset_sig.get() }))
-        .group_alpha(By(fn() { alpha_sig.get() }))
+      .ring(Is((2.0, 2.0, 0x007AFFFFL)))
+      .ring_gap_color(By(fn() { gap_sig.get() }))
+      .ring_inset(By(fn() { inset_sig.get() }))
+      .group_alpha(By(fn() { alpha_sig.get() }))
     })
     let _ = root.box(fn(w : View) {
       wrapper_ids.push(w.id())
@@ -56,15 +56,18 @@ test "wave_a3b: View::ring_gap_color, View::ring_inset, View::group_alpha getter
 
 test "wave_a3b: free-pool node recycle resets ring_gap_color, ring_inset, and group_alpha to defaults" {
   let phase = signals::signal(0)
+  let old_ids : Array[NodeId] = []
   let reused_ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
     let _ = root.pick(fn() { phase.get() }, fn(slot : View, p : Int) {
       if p == 0 {
         let _ = slot.box(fn(b : View) {
+          old_ids.push(b.id())
           let _ = b.size(60.0, 30.0)
-            .ring_gap_color_is(0xABCDEF99L)
-            .ring_inset_is(true)
-            .group_alpha_is(0.4)
+          .ring_gap_color_is(0xABCDEF99L)
+          .ring_inset_is(true)
+          .group_alpha_is(0.4)
+          .alpha_is(0.35)
         })
       } else {
         let _ = slot.box(fn(b : View) {
@@ -75,12 +78,15 @@ test "wave_a3b: free-pool node recycle resets ring_gap_color, ring_inset, and gr
     })
   })
   t.laid_out(200.0)
+  debug_assert((t.alpha_of(old_ids[0]) - 0.35).abs() < 1.0e-6, "live alpha_of 0.35")
   phase.set(1)
   t.laid_out(200.0)
   let rid = reused_ids[0]
+  debug_assert(t.alpha_of(old_ids[0]) == 1.0, "stale node alpha_of returns 1.0")
   debug_assert(t.ring_gap_color_of(rid) == 0L, "recycled node resets ring_gap_color to 0L")
   debug_assert(!t.ring_inset_of(rid), "recycled node resets ring_inset to false")
   debug_assert(t.group_alpha_of(rid) == 1.0, "recycled node resets group_alpha to 1.0")
+  debug_assert(t.alpha_of(rid) == 1.0, "recycled node resets alpha_of to 1.0")
   debug_assert((t.paint_flags_of(rid) & PAINT_GROUP_ALPHA) == 0, "recycled node clears PAINT_GROUP_ALPHA")
   t.dispose()
 }

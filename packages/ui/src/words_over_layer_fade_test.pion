@@ -71,7 +71,16 @@ fn wolf_run(
         if !stacked {
           stage.box(fn(over : view::View) {
             over.over(true).width(300.0).height(40.0) |> ignore
-            top(over)
+            if late {
+              over.show(fn() { shown.get() }, fn(slot : view::View) {
+                slot.box(fn(b : view::View) {
+                  b.width(300.0).height(40.0) |> ignore
+                  top(b)
+                }) |> ignore
+              }) |> ignore
+            } else {
+              top(over)
+            }
           }) |> ignore
         }
       }) |> ignore
