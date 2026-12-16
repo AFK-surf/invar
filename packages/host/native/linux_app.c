@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include "linux.h"
 #include "invar_env.h"
+#include "linux_spawn_env.h"  // the software-rendering fallback: whether on it, and what a spawned program gets
 #include "wake_slots.h"  // each window's wake its own (@hostapi.wake_after)
 #include "role_size.h"
 #include "window_place.h"
@@ -879,14 +880,9 @@ static void canvas_resized(int pw, int ph) {
   schedule();
 }
 
-static int linux_sw_fallback(void) {
-  const char *v = invar_getenv("INVAR_SW_FALLBACK");
-  return v && strcmp(v, "1") == 0;
-}
-
 // Re-execs the process once with Mesa software GLES3 (llvmpipe) if initial hardware GLES3 context creation fails.
 static void linux_try_software_reexec(const char *reason) {
-  if (linux_sw_fallback()) return;
+  if (mb_linux_sw_fallback()) return;
   const char *sw = getenv("LIBGL_ALWAYS_SOFTWARE");
   if (sw && strcmp(sw, "1") == 0) return;
   FILE *f = fopen("/proc/self/cmdline", "rb");
@@ -4074,10 +4070,13 @@ GAppLaunchContext *mb_linux_launch_context(void) {
   GtkWidget *w = ws && ws->win ? ws->win : (ws ? ws->area : NULL);
   GdkDisplay *display = w ? gtk_widget_get_display(w) : NULL;
   GAppLaunchContext *lctx = display ? G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(display)) : NULL;
-  if (lctx && g_strcmp0(g_getenv("INVAR_SW_FALLBACK"), "1") == 0) {
-    g_app_launch_context_unsetenv(lctx, "INVAR_SW_FALLBACK");
-    g_app_launch_context_unsetenv(lctx, "LIBGL_ALWAYS_SOFTWARE");
-    g_app_launch_context_unsetenv(lctx, "LP_NUM_THREADS");
+  // (no window yet: a plain context on the fallback, so what it starts still goes without the fallback's variables)
+  if (!lctx && mb_linux_sw_fallback()) lctx = g_app_launch_context_new();
+  if (lctx && mb_linux_sw_fallback()) {
+    const char *vars[4];
+    char old[64];
+    int n = mb_linux_sw_fallback_vars(vars, old, sizeof old);
+    for (int i = 0; i < n; i++) g_app_launch_context_unsetenv(lctx, vars[i]);
   }
   return lctx;
 }
@@ -4990,7 +4989,7 @@ int32_t mb_host_increase_contrast(void) { return 0; }
 // Returns 1 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s GPU recovery
 // so glass switches immediately to solid fill (zero effect on normal hardware or CI llvmpipe renders).
 int32_t mb_host_thermal_throttled(void) {
-  if (linux_sw_fallback()) return 1;
+  if (mb_linux_sw_fallback()) return 1;
   return (linux_solid_until_ns > 0 && linux_monotonic_ns() < linux_solid_until_ns) ? 1 : 0;
 }
 
