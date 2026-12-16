@@ -189,3 +189,29 @@ bench "damage grouped idle 1200" {
     black_box(zb_present(d, black_box(a), n, groups=true)) |> ignore
   }
 }
+
+bench "damage solid scroll hit" {
+  let a = make_floats(inst_size, f0)
+  zb_put(a, 0, 0.0, -20.0, zb_w, 6541.3, 0, 1.0)
+  let d = Damage::new()
+  let _ = d.next(a, 1, zb_w, zb_h, 2.0, 1.0, 1.0, 1.0)
+  bench_loop {
+    a[1] = if a[1] == -10.0 { -30.0 } else { -10.0 }
+    black_box(d.next(black_box(a), 1, zb_w, zb_h, 2.0, 1.0, 1.0, 1.0)) |> ignore
+  }
+}
+
+bench "damage solid scroll miss" {
+  let a = zb_page(300, 120.0, 0)
+  let d = Damage::new()
+  let n = 1203
+  let _ = d.next(a, n, zb_w, zb_h, 2.0, 1.0, 1.0, 1.0)
+  let mut dy : Float = 0.5
+  bench_loop {
+    dy = -dy
+    for k in 1..<41 {
+      a[k * inst_size + 1] += dy
+    }
+    black_box(d.next(black_box(a), n, zb_w, zb_h, 2.0, 1.0, 1.0, 1.0)) |> ignore
+  }
+}
