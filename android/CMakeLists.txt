@@ -20,6 +20,7 @@ target_include_directories(invar_android PRIVATE
 
 target_compile_options(invar_android PRIVATE
     -O2
+    -ffp-contract=off
     -Wall
     -Wextra
     -Wno-unused-parameter

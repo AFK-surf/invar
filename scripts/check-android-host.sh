@@ -71,6 +71,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/FrameScheduler.java \
     android/app/src/main/java/dev/invar/RateVoter.java \
     android/app/src/main/java/dev/invar/FrameTelemetry.java \
+    android/app/src/main/java/dev/invar/DriveScheduler.java \
     android/app/src/main/java/dev/invar/ImeRequest.java \
     android/app/src/main/java/dev/invar/ImeSession.java \
     android/app/src/main/java/dev/invar/FrameMail.java \
@@ -104,6 +105,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/ShareStore.java \
     android/app/src/main/java/dev/invar/WebFileChooser.java \
     android/pacer/FramePacerTest.java \
+    android/pacer/DriveSchedulerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/pacer/PresentTrackerTest.java \
     android/pacer/ThermalStateTest.java \
@@ -136,6 +138,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/grab/GrabStateTest.java \
     android/shares/ShareStoreTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DriveSchedulerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.PresentTrackerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThermalStateTest
@@ -224,7 +227,7 @@ if [ -n "$NDK_CC" ]; then
     -c packages/host/compat/pion_mb_compat.c -o "$OBJ_DIR/pion_mb_compat.o"
   "$NDK_CC" -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -Ipackages/host/compat -Ipackages/host/native \
     -c packages/host/native/film_none.c -o "$OBJ_DIR/film_none.o"
-  "$NDK_CC" -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
+  "$NDK_CC" -O2 -fPIC -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
     -c packages/host/native/android_host.c -o "$OBJ_DIR/android_host.o"
 
   "$NDK_AR" rcs "$LIB" \
@@ -240,6 +243,9 @@ if [ -n "$NDK_CC" ]; then
     invar_android_vm
     mb_host_run
     mb_host_present
+    mb_host_ways_here
+    mb_host_group_way
+    mb_host_self_drive
     mb_host_render_dirty
     mb_host_render_scroll_shift
     mb_host_layer_supported

@@ -12,6 +12,8 @@ final class FrameTelemetry {
     private volatile long continuityGen;
     /** Minimum valid vsync timestamp (ns) after resume; older timestamps are treated as 0. */
     private volatile long minValidVsyncNs;
+    /** Latest timestamp (ms) drawn alone by the host on the GL thread; app frames never step before it. */
+    private volatile double drivenAtMs;
 
     // Drawing-thread frame-history state.
     private long seenContinuityGen;
@@ -35,6 +37,11 @@ final class FrameTelemetry {
         if (nowNs > 0L && nowNs > minValidVsyncNs) {
             minValidVsyncNs = nowNs;
         }
+    }
+
+    /** Records the moment (ms) of a host-driven frame so the next app frame never runs at an earlier clock. */
+    void noteDrivenAt(double atMs) {
+        if (atMs > drivenAtMs) drivenAtMs = atMs;
     }
 
     /** Records whether the just-ended app frame asked for another frame. */
@@ -74,6 +81,8 @@ final class FrameTelemetry {
         long minV = minValidVsyncNs;
         if (v != 0L && minV != 0L && v < minV) v = 0L;
         double now = v != 0L ? v / 1e6 : began / 1e6;
+        double driven = drivenAtMs;
+        if (now < driven) now = driven;
         if (now < lastFrame) now = lastFrame;
         lastFrame = now;
         // how late the frame before reached the screen (@hostapi.frame_late): the display's frames that passed past the one

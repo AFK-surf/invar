@@ -62,7 +62,7 @@ static jmethodID m_text_menu_own;
 static jmethodID m_posted;
 // (Host.clipboardSetHtmlResult; NULL with an app's Host from before it: plain text only)
 static jmethodID m_clipboard_html_result;
-static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard_result, m_log, m_bench,
+static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_start_drive, m_set_ime, m_clipboard_result, m_log, m_bench,
     m_exit, m_metrics, m_metrics_base, m_cap_height, m_shape, m_shape_detached, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
     m_pk_end, m_pk_read, m_pk_release, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
@@ -95,6 +95,7 @@ static int32_t g_tilt_seq = 0;
 static double g_tilt_pitch = 0.0, g_tilt_roll = 0.0, g_tilt_yaw = 0.0;
 static int g_tilt_dirty = 0;
 static void mb_tilt_tell_android(void);
+void mb_host_request_frame(void);
 void mb_host_wake_now(void);
 static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_ahead, m_flush, m_atlas_pages;
 static jmethodID m_cs_known, m_cs_decode;
@@ -138,6 +139,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_posted = (*env)->GetStaticMethodID(env, host_cls, "posted", "()V");
   m_wake_after = (*env)->GetStaticMethodID(env, host_cls, "wakeAfter", "(D)V");
   m_frames_paced = (*env)->GetStaticMethodID(env, host_cls, "framesPaced", "(D)Z");
+  m_start_drive = (*env)->GetStaticMethodID(env, host_cls, "startDrive", "(J)Z");
   m_set_ime = (*env)->GetStaticMethodID(env, host_cls, "setIme", "(ZDDDDLjava/lang/String;II)V");
   m_clipboard_result = (*env)->GetStaticMethodID(env, host_cls, "clipboardSetResult", "(Ljava/lang/String;)Z");
   m_clipboard_html_result =
@@ -463,9 +465,38 @@ static int image_new(void) {
 #define MB_HOST_THREADS 1
 // the programs the GL thread has none of made ahead on a thread of their own (progs_ahead_start below)
 #define MB_PROGS_AHEAD 1
+// Android draws a slide's frames alone on the GL thread while the app sleeps (@hostapi.self_drive, groups.h mb_drive)
+#define MB_DRIVE_HOST
 #include "gles_render.h"
 // (frame_mail.h's, below: whether the surface shows the frame kept whole, told as it is drawn, made or sized anew)
 static void fm_shown(int ok);
+
+// ---- The frames a slide drawn alone (@hostapi.self_drive, groups.h's mb_drive) ----
+// Shared between the app thread (group_way, self_drive, present, group_set/drop) and the GL thread (drawDrive).
+// Holding drive_mu while stopping acts as a barrier against any in-flight GL-thread group expansion.
+static pthread_mutex_t drive_mu = PTHREAD_MUTEX_INITIALIZER;
+static mb_drive drive;
+static float *drive_out;
+static int32_t drive_out_cap;
+static double drive_r, drive_g, drive_b, drive_w, drive_h, drive_scale;
+static int64_t drive_gen = 0;
+static atomic_int drive_active = 0;
+static atomic_llong drive_frames = 0;
+void (*mb_render_drive_seen)(double at, const float *inst, int32_t n);
+
+static void drive_stop_locked(void) {
+  mb_drive_stop(&drive);
+  drive_gen++;
+  atomic_store_explicit(&drive_active, 0, memory_order_release);
+}
+
+static void drive_stop(void) {
+  pthread_mutex_lock(&drive_mu);
+  drive_stop_locked();
+  pthread_mutex_unlock(&drive_mu);
+}
+
+static void mb_drive_group_said(void) { drive_stop(); }
 
 #ifdef MB_PROGS_AHEAD
 // Programs made ahead (gles_render.h gl_progs_ahead): a thread of their own, low in priority, in a context of its own
@@ -591,6 +622,7 @@ static void progs_ahead_start(unsigned gen) {
 
 // (UI thread, MBView.surfaceDestroyed) the programs being made ahead stopped (gles_render.h gl_progs_ahead_fence)
 JNIEXPORT void JNICALL Java_dev_invar_Native_surfaceGone(JNIEnv *env, jclass c) {
+  drive_stop();
 #ifdef MB_PROGS_AHEAD
   gl_progs_ahead_fence();
 #endif
@@ -776,6 +808,7 @@ static void window_set_damage(const int (*rects)[4], int n) {
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
+  drive_stop();
   fm_shown(0);
   canvas_invalidate();
   fb_w = w;
@@ -851,6 +884,13 @@ void mb_host_glass_light_angle(double rad) {
 
 // (the frame as the app gave it, its groups' headers drawn out as it is taken: groups.h)
 void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
+  drive_stop();
+  drive_r = r;
+  drive_g = g;
+  drive_b = b;
+  drive_w = app_w;
+  drive_h = app_h;
+  drive_scale = app_scale;
   JNIEnv *env = env_();
   if (one_thread) {
     // the glyphs placed in the atlas as the frame was painted, uploaded before it is drawn (MBText.flush)
@@ -970,6 +1010,113 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint vi
   window_present_note(can_age);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
+}
+
+// It draws a slide's frames alone (@hostapi.ways_here): only in normal two-thread mode, not on ownClock/ONE shots.
+int32_t mb_host_ways_here(void) { return (!one_thread && !own_clock) ? 1 : 0; }
+
+void mb_host_group_way(int32_t id, const double *way, int32_t n) {
+  pthread_mutex_lock(&drive_mu);
+  mb_drive_way(&drive, id, way, n);
+  pthread_mutex_unlock(&drive_mu);
+}
+
+void mb_host_self_drive(double until, const float *inst, int32_t n) {
+  JNIEnv *env = env_();
+  int started = 0;
+  int64_t gen = 0;
+  if (!one_thread && !own_clock) {
+    pthread_mutex_lock(&drive_mu);
+    mb_drive_keep(&drive, inst, n);
+    mb_drive_start(&drive, until);
+    started = drive.on;
+    if (started) gen = ++drive_gen;
+    atomic_store_explicit(&drive_active, started, memory_order_release);
+    pthread_mutex_unlock(&drive_mu);
+  }
+  if (!started || !(*env)->CallStaticBooleanMethod(env, host_cls, m_start_drive, (jlong)gen)) {
+    pthread_mutex_lock(&drive_mu);
+    if (!started || drive_gen == gen) drive_stop_locked();
+    pthread_mutex_unlock(&drive_mu);
+    mb_host_request_frame();
+  }
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_driveActive(JNIEnv *env, jclass c) {
+  return atomic_load_explicit(&drive_active, memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_driveStop(JNIEnv *env, jclass c) { drive_stop(); }
+
+// Generation-scoped stop: only stops if `expected_gen` is still the active native generation (stale callbacks dropped).
+JNIEXPORT void JNICALL Java_dev_invar_Native_driveStopGen(JNIEnv *env, jclass c, jlong expected_gen) {
+  pthread_mutex_lock(&drive_mu);
+  if (drive_gen == (int64_t)expected_gen) drive_stop_locked();
+  pthread_mutex_unlock(&drive_mu);
+}
+
+JNIEXPORT jlong JNICALL Java_dev_invar_Native_driveFrames(JNIEnv *env, jclass c) {
+  return (jlong)atomic_load_explicit(&drive_frames, memory_order_relaxed);
+}
+
+// (GL thread) draw one self-driven frame for `expected_gen` at `at_ms` without waking the app thread.
+// Returns: 1 = drew frame, 0 = ended or OOM (wake app), -1 = stale generation (ignored, do not disturb active drive).
+JNIEXPORT jint JNICALL Java_dev_invar_Native_drawDrive(JNIEnv *env, jclass c, jlong expected_gen, jdouble at_ms,
+                                                      jint view_gen) {
+  pthread_mutex_lock(&drive_mu);
+  if (drive_gen != (int64_t)expected_gen) {
+    pthread_mutex_unlock(&drive_mu);
+    return -1;
+  }
+  if (!mb_drive_due(&drive, at_ms)) {
+    drive_stop_locked();
+    pthread_mutex_unlock(&drive_mu);
+    return 0;
+  }
+  if (drive_out_cap < drive.n) {
+    float *grown = (float *)realloc(drive_out, sizeof(float) * (size_t)drive.n * MB_GROUP_INST);
+    if (!grown) {
+      drive_stop_locked();
+      pthread_mutex_unlock(&drive_mu);
+      return 0;
+    }
+    drive_out = grown;
+    drive_out_cap = drive.n;
+  }
+  int32_t n = mb_drive_frame(&drive, drive_out, at_ms);
+  if (mb_render_drive_seen) mb_render_drive_seen(at_ms, drive_out, n);
+  size_t need = gl_frame_floats(n);
+  if (fcap < need) {
+    fm_pool_give(fbuf, fcap);
+    fbuf = fm_pool_take(need, &fcap);
+    if (!fbuf) {
+      fcap = 0;
+      kept_count = 0;
+      drive_stop_locked();
+      pthread_mutex_unlock(&drive_mu);
+      return 0;
+    }
+  }
+  kept_count = mb_groups_floats_scan(fbuf, drive_out, n, 1, &kept_scan_flags);
+  if (kept_scan_flags & MB_SCAN_POS_TEX) flip_layer_uvs(fbuf, kept_count);
+  kept_r = drive_r;
+  kept_g = drive_g;
+  kept_b = drive_b;
+  cur_w = drive_w;
+  cur_h = drive_h;
+  cur_scale = drive_scale;
+  atomic_fetch_add_explicit(&drive_frames, 1, memory_order_relaxed);
+  pthread_mutex_unlock(&drive_mu);
+
+  gl_dirty_add(0.0, 0.0, -1.0, -1.0);
+  android_retry_glass();
+  int can_age = window_can_age();
+  gl_present_window_damage(view_gen, can_age ? window_age : NULL,
+                           can_age && window_egl.has_partial_update ? window_set_damage : NULL);
+  drain_pending_layer_destroys();
+  window_present_note(can_age);
+  fm_shown(!encode_missing);
+  return 1;
 }
 
 void mb_render_adaptive_reset(void) { gl_adaptive_reset(); }
@@ -1257,6 +1404,7 @@ static atomic_int post_woken;
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jfloat w, jfloat h,
                                                      jfloat scale, jdouble now, jdouble late) {
+  drive_stop();
   frame_late = late;
   // (the size it is laid out at: the GL thread's to draw at as it takes the frame, its own with both on one thread)
   app_w = w;
@@ -1282,8 +1430,15 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
 // mb_host_now), which MoonBit asks for while handling it (mb_host_event_time).
 static double event_time = -1;
 
+static void drive_take_back(void) {
+  if (!atomic_load_explicit(&drive_active, memory_order_acquire)) return;
+  drive_stop();
+  mb_host_request_frame();
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_pointer(JNIEnv *env, jclass c, jint kind, jfloat x,
                                                    jfloat y, jdouble t) {
+  drive_take_back();
   event_time = t;
   if (cb.pointer) cb.pointer(0, kind, x, y, 0);
   event_time = -1;
@@ -1292,6 +1447,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_pointer(JNIEnv *env, jclass c, jint
 // A touch screen's finger (kinds 10-14, touches.pion), by its pointer id (where a press's button goes), at its time.
 JNIEXPORT void JNICALL Java_dev_invar_Native_touch(JNIEnv *env, jclass c, jint kind, jint id, jfloat x, jfloat y,
                                                  jdouble t) {
+  drive_take_back();
   event_time = t;
   if (cb.pointer) cb.pointer(0, kind, x, y, id);
   event_time = -1;
@@ -1307,6 +1463,7 @@ double mb_host_frame_late(void) { return frame_late; }
 int32_t mb_host_platform(void) { return 2; }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_key(JNIEnv *env, jclass c, jint code, jint mods) {
+  drive_take_back();
   if (cb.key) cb.key(0, code, mods);
 }
 
@@ -1342,6 +1499,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_postBytes(JNIEnv *env, jclass c, js
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_back(JNIEnv *env, jclass c, jint kind, jfloat x, jfloat progress,
                                                 jint edge) {
+  drive_take_back();
   if (back_cb) back_cb(0, kind, x, progress, edge);
 }
 
@@ -4193,6 +4351,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_tiltState(JNIEnv *env, jclass c, ji
 }
 
 void mb_host_wake_now(void) {
+  if (atomic_load_explicit(&drive_active, memory_order_acquire)) drive_stop();
   if (!vm || !host_cls || !m_request_frame) return;
   JNIEnv *env = NULL;
   int attached = 0;
