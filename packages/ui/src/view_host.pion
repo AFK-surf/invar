@@ -14320,13 +14320,15 @@ fn sync_ctx_focus_from_tree() -> Unit {
 
 fn focus_told_tree(c : Ctx) -> Unit {
   guard view_app.v is Some(tree) else { return }
+  // Restore the pointer opener for Tab traversal without moving the list under the pointer.
+  let show_in_sight = !(c.focus_returned && !c.focus_visible)
   match tree_said_ids.get(c.focus) {
     Some(nid) => {
       let within : Option[() -> Option[(Double, Double)]] = match tree_doc_surfaces.get(nid) {
         Some(ds) => Some(fn() { doc_surface_hook_focus_within(ds) })
         Option::None => Option::None
       }
-      if !tree.focus_to(Some(nid), visible=c.focus_visible, within?=within) {
+      if !tree.focus_to(Some(nid), visible=c.focus_visible, within?=within, show_in_sight=show_in_sight) {
         c.focus = 0
         c.focus_returned = false
         tree.focus_to(Option::None) |> ignore
@@ -14346,7 +14348,7 @@ fn focus_told_tree(c : Ctx) -> Unit {
       }
       // (come to an old view's stop hosted in it: that brought into sight by what of the tree holds it, once laid out)
       // (where it is in the old view found once that is laid out as it is next: old_show_after_layout)
-      if c.focus != 0 && c.focus != old_focus_shown.v {
+      if c.focus != 0 && c.focus != old_focus_shown.v && show_in_sight {
         old_show_due.v = Some(c.focus)
       }
     }

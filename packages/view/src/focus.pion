@@ -223,8 +223,8 @@ pub fn Tree::focus_order(self : Tree) -> Array[FocusAt] {
 /// what the changes committed so far said (whether it takes the focus, or presses, or a modal layer is over it: each
 /// said as the change saying it is committed, View::focusable, View::presses), whatever frame comes: in an event, what
 /// that event set and has not committed yet is not seen. The one that had it and the one that has it told, nothing
-/// else. Whether `id` has it now.
-pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within? : () -> Option[(Double, Double)]) -> Bool {
+/// else. Set `show_in_sight=false` to move focus without scrolling its ancestors. Whether `id` has it now.
+pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true) -> Bool {
   let visible = visible.unwrap_or(false)
 
   let ok = match id {
@@ -236,7 +236,7 @@ pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within?
   if !ok {
     return false
   }
-  self.focus_set(id, visible && id is Some(_), within?=within)
+  self.focus_set(id, visible && id is Some(_), within?=within, show_in_sight=show_in_sight)
   true
 }
 
@@ -308,7 +308,7 @@ pub fn View::ask_focus(self : View, visible? : Bool) -> Bool {
 }
 
 ///|
-fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : () -> Option[(Double, Double)]) -> Unit {
+fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true) -> Unit {
   // (come to another: what waited for its node no longer does)
   if id is Some(_) {
     self.focus_parked = Option::None
@@ -404,8 +404,7 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : (
   // (come to one: brought into sight by what holds it, once laid out: Tree::show_in_sight)
   match id {
     // (kept in sight by what brings it as its room changes, while the focus stays on it: Tree::holds_now)
-    // (kept in sight by what brings it as its room changes, while the focus stays on it: Tree::holds_now)
-    Some(to) if was != id => self.show_in_sight(to, within?=within, holds=fn() { self.focused == Some(to) })
+    Some(to) if was != id && show_in_sight => self.show_in_sight(to, within?=within, holds=fn() { self.focused == Some(to) })
     _ => ()
   }
   signals::end_batch()
