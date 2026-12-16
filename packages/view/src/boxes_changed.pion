@@ -125,7 +125,7 @@ fn Tree::box_changed(self : Tree, h : Int, kid? : Int) -> Unit {
   let id = NodeId::{ at: h, gen: self.nodes[h].gen() }
   let all = self.boxes_changed
   let last = all.length() - 1
-  if last >= 0 && all[last].id == id && all[last].at == t && all[last].kid.at < 0 {
+  if last >= 0 && all[last].id == id && all[last].at == t && ((kid.at < 0 && all[last].kid.at < 0) || all[last].kid == kid) {
     return
   }
   if all.length() >= 4096 {
@@ -893,9 +893,10 @@ fn Tree::list_keys_changed(self : Tree, at : Int) -> Unit {
 
 ///|
 /// Whether what changes in node `at` now is there at once as an answer's is, marked so where it is (View::comes's
-/// quiet): an answer told it, or it is where only a transition moves it and none holds it (transition.pion).
+/// quiet): an answer told it, it is where only a transition moves it and none holds it (transition.pion), or motion is
+/// reduced (where ways are skipped and structural changes settle at once).
 fn Tree::answer_quiet(self : Tree, at : Int) -> Bool {
-  answered.v || self.answer_holds(at) || !self.transition_gate(at)
+  answered.v || self.answer_holds(at) || !self.transition_gate(at) || signals::untracked(self.by_host.motion_reduced)
 }
 
 ///|
