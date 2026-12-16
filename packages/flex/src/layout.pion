@@ -1856,6 +1856,15 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
     let sized = clamp_size(pbh + (natural - pbh) * share, b.min_h, b.max_h)
     return layout_flex(node, b, if known(w) { w } else { fw }, sized, aw, ah, perform)
   }
+  // When measuring without performing layout (`perform == false`) on a container whose
+  // own border-box width and height are both definitely resolved (and no baseline/probe/
+  // room/gone_empty side effect applies), `layout_flex` returns `(fmax(w - pbw, 0) + pbw,
+  // fmax(h - pbh, 0) + pbh)` identically without needing to size its subtree.
+  if !perform && known(w) && known(h) && first_asked.v == 0 && !probe_active.v &&
+  !s.gone_empty() && !(node.has_measure() && (node.cache_meta & CACHE_ROOM) != 0L) {
+    out_h.v = fmax(h - pbh, 0.0) + pbh
+    return fmax(w - pbw, 0.0) + pbw
+  }
   layout_flex(node, b, w, h, aw, ah, perform)
 }
 
