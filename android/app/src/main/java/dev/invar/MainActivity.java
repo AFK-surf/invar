@@ -898,9 +898,9 @@ public class MainActivity extends Activity {
      */
     private boolean testHooks() {
         boolean emulator = Build.HARDWARE.equals("ranchu") || Build.HARDWARE.equals("goldfish");
-        if (emulator && !"1".equals(debugProperty("debug.invar.as_phone"))) return true;
         boolean debug = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-        boolean open = debug && "1".equals(debugProperty("debug.invar.hooks"));
+        boolean open = DebugProps.hooksOpen(emulator, debug, () -> debugProperty("debug.invar.as_phone"),
+                () -> debugProperty("debug.invar.hooks"));
         if (!open && getIntent().getExtras() != null) {
             Bundle x = getIntent().getExtras();
             if (x.containsKey("env") || x.containsKey("script") || x.containsKey("bench") || x.containsKey("shot_at"))
@@ -909,18 +909,29 @@ public class MainActivity extends Activity {
         return open;
     }
 
-    /** A system property (getprop's), or null. */
+    /** A debug property switch (getprop's), else its old name's: DebugProps.said; null where it is not known. */
     private static String debugProperty(String name) {
-        String v = debugPropertyOne(name), old = Env.oldProp(name);
-        return (v == null || v.isEmpty()) && old != null ? debugPropertyOne(old) : v;
+        return DebugProps.said(name, Env.oldProp(name), MainActivity::debugPropertyOne, MainActivity::debugProperties);
     }
 
     private static String debugPropertyOne(String name) {
         try {
             Process p = new ProcessBuilder("getprop", name).start();
             String v = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream())).readLine();
-            p.waitFor();
-            return v == null ? null : v.trim();
+            if (p.waitFor() != 0) return null;
+            return v == null ? "" : v.trim();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The names of every set property (getprop -Z's listing), or null where it was not read whole (getprop failed). */
+    private static java.util.Set<String> debugProperties() {
+        try {
+            Process p = new ProcessBuilder("getprop", "-Z").start();
+            java.util.Set<String> names =
+                    DebugProps.parse(new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream())));
+            return p.waitFor() == 0 ? names : null;
         } catch (Exception e) {
             return null;
         }
