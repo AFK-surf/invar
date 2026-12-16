@@ -37,14 +37,30 @@ const[{createPionRuntime:R},{attachHostBridge:B}]=await Promise.all([import("./a
 // app as hostapi::env, never taken from the address
 const e0=H.env;H.env=n=>n.includes(":")?A[n]||"":e0(n);
 const rt=window.__pionRt=R({print:console.log,println:console.log,eprintln:console.error}),mb=()=>+(rt.getMemory()?.buffer.byteLength/1048576||0).toFixed(2);
-// Let the opening follow only time on the uncovered, visible page.
+// Only advance the opening while the uncovered page can show its frames.
+let playing, waitFrame=null;
+function syncOpening(){
+  const visible=D.visibilityState==="visible";
+  const waiting=visible&&H.isShaderWaiting?.();
+  const next=visible&&!waiting;
+  if(next!==playing){
+    playing=next;
+    H.post("site:visible",JSON.stringify(next));
+  }
+  // The host can replay the cached frame without another Wasm onFrame.
+  if(waiting&&waitFrame===null)waitFrame=requestAnimationFrame(checkWait);
+  if(!waiting&&waitFrame!==null){cancelAnimationFrame(waitFrame);waitFrame=null}
+}
+function checkWait(){
+  waitFrame=null;
+  syncOpening();
+}
 function uncover(){
   b?.remove();
-  const visible=()=>H.post("site:visible",JSON.stringify(document.visibilityState==="visible"));
-  document.addEventListener("visibilitychange",visible);
-  visible();
+  D.addEventListener("visibilitychange",syncOpening);
+  syncOpening();
 }
-const hb=window.__hostBridge=B(rt,{onFirstFrame(d){H.faceAddAsync?.(3,"./assets/__MONO_FONT__",0);p.firstFrameMs=d;p.navToFirstFrameMs=ms(0);p.memoryMB=mb();window.__invarReady=true;removeEventListener("error",oe);removeEventListener("unhandledrejection",or);if(!b||matchMedia("(prefers-reduced-motion:reduce)").matches)uncover();else{b.classList.add("out");setTimeout(uncover,240)}},onFrame(){p.frameCount++;p.frameTimesMs=hb.frameTimes;p.memoryMB=mb()}});
+const hb=window.__hostBridge=B(rt,{onFirstFrame(d){H.faceAddAsync?.(3,"./assets/__MONO_FONT__",0);p.firstFrameMs=d;p.navToFirstFrameMs=ms(0);p.memoryMB=mb();window.__invarReady=true;removeEventListener("error",oe);removeEventListener("unhandledrejection",or);if(!b||matchMedia("(prefers-reduced-motion:reduce)").matches)uncover();else{b.classList.add("out");setTimeout(uncover,240)}},onFrame(){p.frameCount++;p.frameTimesMs=hb.frameTimes;p.memoryMB=mb();if(playing&&H.isShaderWaiting?.())syncOpening()}});
 // Inter (preloaded, 41 KB) waited for at most 80 ms; the code face asked for
 // once the first frame is drawn, never in the way of the .wasm
 const fp=Promise.resolve(H.faceAddAsync?.(1,"./assets/__INTER_FONT__",0)).then(()=>fd=1,()=>fd=1);
