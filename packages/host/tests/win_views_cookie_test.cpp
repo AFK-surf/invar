@@ -66,10 +66,12 @@ int mb_app_call(void (*fn)(void *), void *arg) {
   g_calls.push_back(PendingAppCall{fn, arg});
   return 1;
 }
-void *mb_app_hwnd(void) { return NULL; }
-void *mb_app_hwnd_now(void) { return NULL; }
-void *mb_app_hwnd_of(int) { return NULL; }
+static HWND g_stub_hwnds[2] = {NULL, NULL};
+void *mb_app_hwnd(void) { return g_stub_hwnds[0]; }
+void *mb_app_hwnd_now(void) { return (g_stub_wid >= 0 && g_stub_wid < 2) ? g_stub_hwnds[g_stub_wid] : NULL; }
+void *mb_app_hwnd_of(int wid) { return (wid >= 0 && wid < 2) ? g_stub_hwnds[wid] : NULL; }
 double mb_app_scale(void) { return g_stub_wid == 1 ? 1.5 : 1.0; }
+double mb_app_scale_for(int wid) { return wid == 1 ? 1.5 : 1.0; }
 int mb_app_top_inset_px(int) { return 0; }
 int mb_app_wid(void) { return g_stub_wid; }
 // (whether a press on the window in place gives it the keys: win_app.c's, a non-activating embedded surface's 0)
@@ -2743,6 +2745,142 @@ static void test_download_target() {
   CHECK(RemoveDirectoryW(dir));
 }
 
+// Secondary-window WebView2 placement regression:
+// When a view is opened in window 0, moved & placed in window 1 before async WebView2 creation completes,
+// and `made()` later fires on the message loop while window 0 is current (`mb_app_wid() == 0`),
+// `made()` MUST still apply bounds, rasterization scale, visibility, and commit DComp for window 1
+// (otherwise subsequent identical `mb_host_view_place` calls early-return and leave the WebView2 at 0x0
+// until the user resizes the window). Device lost/restored while window 0 is current must also restore it.
+static void test_live_secondary_window_webview_place(void) {
+  if (!env) return;
+  ComPtr<ICoreWebView2Environment3> e3;
+  if (FAILED(env.As(&e3)) || !e3) return;
+  printf("win_views_cookie_test: running secondary-window WebView2 made() + device-restore placement...\n");
+  HWND hw0 = win_cookie_create_hidden_hwnd();
+  HWND hw1 = win_cookie_create_hidden_hwnd();
+  CHECK(hw0 != NULL && hw1 != NULL);
+  if (!hw0 || !hw1) {
+    if (hw0) DestroyWindow(hw0);
+    if (hw1) DestroyWindow(hw1);
+    return;
+  }
+  ComPtr<ICoreWebView2CompositionController> cc;
+  bool cc_done = false;
+  CHECK(SUCCEEDED(e3->CreateCoreWebView2CompositionController(
+      hw0,
+      Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+          [&cc, &cc_done](HRESULT r, ICoreWebView2CompositionController *c) -> HRESULT {
+            if (SUCCEEDED(r) && c) cc = c;
+            cc_done = true;
+            return S_OK;
+          }).Get())));
+  ULONGLONG dl = GetTickCount64() + 15000;
+  while (!cc_done && GetTickCount64() < dl) {
+    drain_calls_and_messages();
+    Sleep(10);
+  }
+  CHECK(cc_done && cc != NULL);
+  if (cc) {
+    D3D_FEATURE_LEVEL fl;
+    HRESULT dhr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_bg_dev, &fl,
+                                    &g_bg_ctx);
+    CHECK(SUCCEEDED(dhr) && g_bg_dev && g_bg_ctx);
+    if (SUCCEEDED(dhr) && g_bg_dev && g_bg_ctx) {
+      FakeDComp dcomp;
+      FakeVisual root, side;
+      g_stub_dcomp = &dcomp;
+      g_stub_ctx = g_bg_ctx;
+      g_stub_under = static_cast<IDCompositionVisual *>(&root);
+      g_side_under = static_cast<IDCompositionVisual *>(&side);
+      g_stub_hwnds[0] = hw0;
+      g_stub_hwnds[1] = hw1;
+      g_stub_wid = 0;
+
+      // 1. Open site view while window 0 is active (before WebView2 controller is ready).
+      View *v = new View;
+      v->vid = ++next_vid;
+      v->kind = 3;
+      v->wid = 0;
+      v->start = L"/";
+      views[v->vid] = v;
+      CHECK(ensure_web_visuals(v));
+
+      // 2. Window 1's frame places the view (moves it to window 1 while v->ctl is still NULL).
+      g_stub_wid = 1;
+      mb_host_view_place(v->vid, 0, 0, 326, 188, 2, 4, 322, 184, 8, 6, 4, 2, 1);
+      CHECK(v->wid == 1 && v->placed && v->shown && !v->ctl);
+      CHECK(kid_of(&side, v->box));
+
+      // 3. Async WebView2 creation completes on the message loop while window 0 is current.
+      g_stub_wid = 0;
+      int commits_before = g_commits;
+      made(v, cc.Get());
+
+      CHECK(v->ctl != NULL && v->web != NULL);
+      CHECK(v->raster == 1.5);
+      CHECK(g_commits > commits_before);
+      RECT rc = {0, 0, 0, 0};
+      CHECK(v->ctl && SUCCEEDED(v->ctl->get_Bounds(&rc)));
+      CHECK(rc.left == 0 && rc.top == 0 && rc.right == 489 && rc.bottom == 282);
+      BOOL vis = FALSE;
+      CHECK(v->ctl && SUCCEEDED(v->ctl->get_IsVisible(&vis)) && vis == TRUE);
+      ComPtr<ICoreWebView2Controller3> c3;
+      double rs = 0.0;
+      CHECK(v->ctl && SUCCEEDED(v->ctl.As(&c3)) && SUCCEEDED(c3->get_RasterizationScale(&rs)) && rs == 1.5);
+      FakeVisual *box = fv(v->box);
+      CHECK(box && box->has_rect && box->ox == 3 && box->oy == 6 && box->rect.right == 480 && box->rect.bottom == 270);
+
+      // 4. Subsequent frame in window 1 with identical geometry still keeps non-zero bounds.
+      g_stub_wid = 1;
+      mb_host_view_place(v->vid, 0, 0, 326, 188, 2, 4, 322, 184, 8, 6, 4, 2, 1);
+      rc = {0, 0, 0, 0};
+      CHECK(v->ctl && SUCCEEDED(v->ctl->get_Bounds(&rc)));
+      CHECK(rc.right == 489 && rc.bottom == 282);
+
+      // 5. Device lost + restored while window 0 is current restores window 1's web view clip & bounds.
+      g_stub_wid = 0;
+      mb_views_device_lost();
+      CHECK(!v->box && side.kids.empty());
+      int restore_commits = g_commits;
+      mb_views_device_restored();
+      CHECK(g_commits > restore_commits);
+      CHECK(v->box && kid_of(&side, v->box));
+      box = fv(v->box);
+      CHECK(box && box->has_rect && box->ox == 3 && box->oy == 6 && box->rect.right == 480 && box->rect.bottom == 270);
+      rc = {0, 0, 0, 0};
+      CHECK(v->ctl && SUCCEEDED(v->ctl->get_Bounds(&rc)) && rc.right == 489 && rc.bottom == 282);
+
+      int vid = v->vid;
+      mb_host_view_close(vid);
+      CHECK(!find(vid) && side.kids.empty());
+      drain_calls_and_messages();
+
+      g_stub_hwnds[0] = g_stub_hwnds[1] = NULL;
+      g_stub_dcomp = g_stub_ctx = g_stub_under = NULL;
+      g_side_under = NULL;
+      g_stub_wid = 0;
+      told.clear();
+      stoods.clear();
+      for (FakeSurface *s : g_fake_surfaces) delete s;
+      for (FakeScale *s : g_fake_scales) delete s;
+      for (FakeRectClip *c : g_fake_clips) delete c;
+      for (FakeVisual *f : g_fake_visuals) delete f;
+      g_fake_surfaces.clear();
+      g_fake_scales.clear();
+      g_fake_clips.clear();
+      g_fake_visuals.clear();
+      g_bg_ctx->Release();
+      g_bg_dev->Release();
+      g_bg_ctx = NULL;
+      g_bg_dev = NULL;
+    }
+    cc.Reset();
+  }
+  DestroyWindow(hw0);
+  DestroyWindow(hw1);
+  drain_calls_and_messages();
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -2759,6 +2897,7 @@ int main(void) {
   test_site_media();
   printf("win_views_cookie_test: Part 4 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
   test_live_webview2_e2e();
+  test_live_secondary_window_webview_place();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
   // Release all static WebView2 ComPtrs BEFORE CoUninitialize() so process exit destructors
   // never call Release() on COM proxies after COM teardown.
