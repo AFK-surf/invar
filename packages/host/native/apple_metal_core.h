@@ -101,6 +101,7 @@ typedef struct {
   MBInstBuf *last_buf;
   const float *inst;
   int32_t count;
+  uint32_t last_scan_flags;
   size_t cap;
   double bg[3];
   double shown_w, shown_h, shown_scale;

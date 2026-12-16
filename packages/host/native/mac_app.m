@@ -1,3 +1,4 @@
+#ifndef MB_WIN_SLOTS_ONLY
 // macOS host: an NSWindow whose view is a CAMetalLayer, frames from the
 // view's display link, input from AppKit, and the system input method
 // through NSTextInputClient. The window's content is a plain view holding
@@ -319,6 +320,7 @@ static void mac_install_settings_active_observer(void) {
               }];
 }
 _Static_assert(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS), "a window's number fits its key");
+#endif
 static NSMutableDictionary<NSNumber *, MBWinSlot *> *win_slots;
 // The windows of the run by number, mirrored for the frame's hot paths (win_slot_of): a slot of a number under
 // MB_WINS read straight from an array, never boxed into an NSNumber and hashed. win_slots keeps each slot alive; the
@@ -387,6 +389,37 @@ static inline MBWinSlot *win_slot_of(int wid) {
 static inline BOOL win_slot_mirror_complete(void) {
   return win_slots != nil && win_slots == win_slots_mirror_owner && win_slot_overflow_count == 0;
 }
+
+// Snapshot live window slots so re-entrant callbacks / synchronous drawFrame / AppKit
+// notifications that open or close windows cannot mutate win_slots during fast enumeration
+// or dispatch into a slot that was already closed (or replaced at the same wid).
+static void for_each_live_win_slot(void (^fn)(NSNumber *key, MBWinSlot *slot)) {
+  if (win_slot_mirror_complete()) {
+    int wids[MB_WINS], n = 0;
+    // Strong references keep removed slots alive until the identity checks finish.
+    MBWinSlot *snap[MB_WINS];
+    for (int wid = 0; wid <= win_slot_max_wid; wid++) {
+      if (!win_slot_by_wid[wid]) continue;
+      wids[n] = wid;
+      snap[n++] = win_slot_by_wid[wid];
+    }
+    for (int i = 0; i < n; i++) {
+      int wid = wids[i];
+      if (win_slot_of(wid) != snap[i]) continue;
+      fn(@(wid), snap[i]);
+    }
+    return;
+  }
+  if (!win_slots.count) return;
+  NSDictionary<NSNumber *, MBWinSlot *> *snap = [win_slots copy];
+  for (NSNumber *k in snap) {
+    MBWinSlot *slot = snap[k];
+    if (win_slots[k] != slot) continue;
+    fn(k, slot);
+  }
+}
+
+#ifndef MB_WIN_SLOTS_ONLY
 static uint8_t win_close_pending[MB_WINS];
 static unsigned win_close_gen[MB_WINS];
 static unsigned win_close_gen_next = 1;
@@ -414,19 +447,6 @@ static void win_use(int wid) {
   the_box = to.box;
   mb_views_use(wid);
   mb_render_use(wid);
-}
-
-// Snapshot live window slots so re-entrant callbacks / synchronous drawFrame / AppKit
-// notifications that open or close windows cannot mutate win_slots during fast enumeration
-// or dispatch into a slot that was already closed (or replaced at the same wid).
-static void for_each_live_win_slot(void (^fn)(NSNumber *key, MBWinSlot *slot)) {
-  if (!win_slots.count) return;
-  NSDictionary<NSNumber *, MBWinSlot *> *snap = [win_slots copy];
-  for (NSNumber *k in snap) {
-    MBWinSlot *slot = snap[k];
-    if (win_slots[k] != slot) continue;
-    fn(k, slot);
-  }
 }
 
 static int go_back(int wid) {
@@ -1752,14 +1772,16 @@ static void pump(void) {
   v.lastTick = -1.0;
   [v drawFrame];
   // (each window of the run beside the first drawn at the same moment, on the same clock)
-  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
-    if (k.intValue > 0) {
-      MBView *ov = slot.view;
-      frame_late = 0;
-      ov.lastTick = -1.0;
-      [ov drawFrame];
-    }
-  });
+  if (win_slots && !(win_slot_mirror_complete() && win_slot_max_wid <= 0)) {
+    for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+      if (k.intValue > 0) {
+        MBView *ov = slot.view;
+        frame_late = 0;
+        ov.lastTick = -1.0;
+        [ov drawFrame];
+      }
+    });
+  }
   frames_drawn++;
   run_script_step(frames_drawn);
   if (app_wants || script_wants || settle_wake >= 0) pump_soon();
@@ -1826,11 +1848,13 @@ static void pump(void) {
     wake_met();
     self.wantFrame = YES;
     // (a wake is the run's, not one window's: each window draws its frame for it, and says its own again)
-    for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
-      (void)k;
-      MBView *o = slot.view;
-      if (o != self) [o requestFrame];
-    });
+    if (win_slots && !(win_slots.count == 1 && win_slot_of(self.wid).view == self)) {
+      for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+        (void)k;
+        MBView *o = slot.view;
+        if (o != self) [o requestFrame];
+      });
+    }
     if ((win_slots && win_slot_of(self.wid).view != self) || self.link != l) {
       l.paused = YES;
       self.linkAskedAt = 0;
@@ -11434,3 +11458,4 @@ int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out,
 }
 
 void mb_host_picked_release(int32_t file) { (void)file; }
+#endif

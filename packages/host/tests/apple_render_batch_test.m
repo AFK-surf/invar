@@ -3524,6 +3524,76 @@ static void test_scan_holes_and_frost(CAMetalLayer *layer) {
 }
 @end
 
+// Start both canvases with the same retained pixels. Compare each update to the unfiltered
+// upload and the normal damage planner, including instances that depend on adjacent rows.
+static void test_partial_ring(id<MTLTexture> ref) {
+  Scene s = {.W = 320, .H = 240};
+  for (int i = 0; i < 1500; i++)
+    add(&s, 6 * (i % 50), 8 * (i / 50), 5, 7, 0, 0.2, 0.4, 0.7, 0);
+  MBFrame *fr = [MBFrame new];
+  fr->w = 320; fr->h = 240; fr->scale = 2;
+  fr->tw = 640; fr->th = 480;
+  fr->bg[0] = fr->bg[1] = fr->bg[2] = 1;
+  const int modes[] = {0, 1, 8, 12, 14, 2, 6};
+  for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) @autoreleasepool {
+    int mode = modes[i];
+    s.n = 1500;
+    s.d[8] = (float)i * 0.1f;
+    if (mode == 8 || mode == 12 || mode == 14)
+      add(&s, 270, 200, 12, 12, mode, 0, 0, 0, 0);
+    if (mode == 14) add(&s, 270, 200, 12, 12, 15, 0, 0, 0, 0);
+    if (mode == 2) add(&s, 270, 200, 12, 12, 0, 1, 1, 1, 42);
+    if (mode == 6) liquid(&s, 270, 200, 12, 12, 3, 0.3, -31);
+    fr->inst = s.d;
+    fr->count = s.n;
+    fr->scan_flags = mb_scan_frame_flags(s.d, s.n);
+    fr->glass = !!(fr->scan_flags & MB_SCAN_GLASS);
+    fr->parts = (MBDirty){.told = 1, .n = mode == 1 ? 2 : 1, .r = {{0, 0, 16, 16}, {30, 24, 12, 12}}};
+    pictures_missing = 0;
+    at_frame_no_glass = !fr->glass;
+    at_frame_no_veil = 1;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:rw->cv toTexture:ref];
+    [bl endEncoding];
+    id<MTLBuffer> full = ring_put(s.d, s.n, 1, 1, 1, 1);
+    draw_parts(cb, ref, full, s.n, 1, 1, 1, 1, 1, &fr->parts, -1, 0);
+    [cb commit];
+    [cb waitUntilCompleted];
+    pictures_missing = 0;
+    int hits = atomic_load(&mb_test_partial_ring_hits);
+    int before = buf_i;
+    CHECK(draw_frame(rw, fr, 0, 0));
+    CHECK(buf_i == (before + 1) % 3);
+    CHECK(atomic_load(&mb_test_partial_ring_hits) == hits + (mode <= 1));
+    if (mode <= 1) {
+      int kept = atomic_load(&mb_test_partial_ring_kept);
+      CHECK(kept > 0 && kept < 100);
+      printf("apple_render_batch_test: %d parts kept %d/1500\n", fr->parts.n, kept);
+    } else {
+      CHECK(memcmp(bufs[buf_i].contents, s.d, (size_t)s.n * MB_INST * sizeof(float)) == 0);
+    }
+    uint8_t *got = read_region(rw->cv, 640, 480, 4);
+    uint8_t *want = read_region(ref, 640, 480, 4);
+    CHECK(memcmp(got, want, 640 * 480 * 4) == 0);
+    free(got);
+    free(want);
+  }
+  pictures_missing = 0;
+  fr->count = 1500;
+  fr->glass = fr->scan_flags = 0;
+  fr->parts.n = 0;
+  int before = buf_i;
+  CHECK(draw_frame(rw, fr, 0, 0));
+  CHECK(buf_i == before && rw->cv_ok);
+  fr->parts.n = 1;
+  fr->tw--;
+  CHECK(draw_frame(rw, fr, 0, 0));
+  CHECK(buf_i == (before + 1) % 3 && !rw->cv_ok);
+  CHECK(memcmp(bufs[buf_i].contents, s.d, 1500 * MB_INST * sizeof(float)) == 0);
+  free(s.d);
+}
+
 static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
   int f0 = failed;
   // 1. mb_reuse_rp(): reused per thread (main vs present_q) and never retains target textures after pass creation.
@@ -3639,6 +3709,8 @@ static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
   free(got);
   free(ref);
 
+  test_partial_ring(ref_tex);
+
   // 3. !drawable failure on single_cb_partial path must clear w->cv_ok so next frame never trusts stale canvas.
   MockNilDrawableLayer *nil_layer = [MockNilDrawableLayer layer];
   nil_layer.device = dev;
@@ -3660,7 +3732,9 @@ static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
   fr->glass = 0; fr->has_veil = 0; fr->clear = 0;
   fr->parts.told = 1; fr->parts.whole = 0; fr->parts.n = 1;
   fr->parts.r[0][0] = 58; fr->parts.r[0][1] = 118; fr->parts.r[0][2] = 94; fr->parts.r[0][3] = 54;
+  int before = buf_i;
   int ok = draw_frame(rw, fr, 0, 0);
+  CHECK(buf_i == before);
   CHECK(ok == 0);
   CHECK(rw->cv_ok == 0);
   CHECK(at_frame_no_glass == 0 && at_frame_no_veil == 0);
