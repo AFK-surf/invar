@@ -762,6 +762,15 @@ fn ShiftKeep::reset(self : ShiftKeep) -> Unit {
   self.fit = true
 }
 
+/// `o`'s corners and fades taken in as well (a row's, a list's or a span's shift asks each it carries).
+fn ShiftKeep::take(self : ShiftKeep, o : ShiftKeep) -> Unit {
+  self.round = dmax(self.round, o.round)
+  self.clean.x0 = dmax(self.clean.x0, o.clean.x0)
+  self.clean.y0 = dmax(self.clean.y0, o.clean.y0)
+  self.clean.x1 = dmin(self.clean.x1, o.clean.x1)
+  self.clean.y1 = dmin(self.clean.y1, o.clean.y1)
+}
+
 /// No units of the frame compared stand in for those of the kept frame (Damage::shift_try): read alone, never written.
 let shift_no_swaps : Array[Int] = []
 
@@ -1061,13 +1070,13 @@ fn Damage::shift_ground_one_trim(self : Damage, a : FixedArray[Float], k : Int, 
 
 /// The part of `clip` under header unit `k` that is the same single colour in both the kept frame `prev` and this one
 /// `inst`, what is drawn under it trimmed clear of (Damage::shift_ground_one_trim): this frame's first, the kept
-/// frame's within it. None where there is none.
-fn Damage::shift_ground_clean(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, scale : Double) -> Option[Rect] {
+/// frame's within it (under its unit `k_old`, where given: `k` else). None where there is none.
+fn Damage::shift_ground_clean(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, scale : Double, k_old~ : Int = -1) -> Option[Rect] {
   let (gi, clean_i) = self.shift_ground_one_trim(inst, k, clip, scale, false)
   if gi == -2 || clean_i.empty() {
     return None
   }
-  let (gp, clean_p) = self.shift_ground_one_trim(prev, k, clean_i, scale, true)
+  let (gp, clean_p) = self.shift_ground_one_trim(prev, if k_old < 0 { k } else { k_old }, clean_i, scale, true)
   if gp == -2 || clean_p.empty() {
     return None
   }
@@ -1151,7 +1160,8 @@ fn put_shift_part(clip : Rect, more : Array[Rect], more_at : Array[Int], x0 : Do
 }
 
 /// As Damage::shift_parts, where unit `swap_u[m]` of this frame is instance `swap_k[m]` of `raw` and each other unit is
-/// that of `inst` (Damage::moved: `inst` the kept frame, `raw` the frame given, its headers moved at `swap_k`).
+/// that of `inst` (Damage::moved: `inst` the kept frame, `raw` the frame given, its headers moved at `swap_k`); what is
+/// over it in the kept frame after its unit `k_old` where given (`k` else).
 fn Damage::shift_parts_from(
   self : Damage,
   prev : FixedArray[Float],
@@ -1172,6 +1182,7 @@ fn Damage::shift_parts_from(
   keep : ShiftKeep,
   more : Array[Rect],
   more_at : Array[Int],
+  k_old~ : Int = -1,
 ) -> Bool {
   let (bx0, by0, bx1, by1) = px_box
   let px = 1.0 / scale
@@ -1249,7 +1260,7 @@ fn Damage::shift_parts_from(
       }
     }
   }
-  for j in (k + 1)..<seg_old {
+  for j in ((if k_old < 0 { k } else { k_old }) + 1)..<seg_old {
     if kind_at(prev, j) != 12 {
       if !self.shift_reach(prev, j, r, scale, old=true) { return false }
       if r.meets(clip) {

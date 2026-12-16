@@ -1,0 +1,132 @@
+// A list holding turning marks (cycle_look) is drawn unit by unit, its rows' headers and loose instances each in the
+// frame (list_ride_end's scroll_looks): scrolled, it is moved by the host as one shift all the same.
+
+fn span_ui_build(root : view::View, scroll : view::Scroll, marks : Bool) -> Unit {
+  root.fill().ground(0xFFFFFFFFL).box(fn(panel : view::View) {
+    panel.width(320.0).height(480.0).shrink(0.0).clips(true)
+    panel.scrolls(scroll, fn(held : view::View) {
+      held.as_col().gap(8.0).pad(12.0)
+      for i in 0..<30 {
+        let color = if i % 2 == 0 { 0xE8EEF5FFL } else { 0xDCE6F2FFL }
+        held.box(fn(row : view::View) {
+          row.row(true).width(296.0).height(44.0).shrink(0.0).ground(color).pad(8.0).gap(8.0)
+          row.box(fn(label : view::View) { label.words("Row \{i}").size(120.0, 20.0) })
+          if marks && i % 4 == 1 {
+            row.box(fn(mark : view::View) {
+              mark.size(16.0, 16.0).ground(0xFF8800FFL)
+              cycle_look(mark, 800.0, fn(p) { look(rot=p * 6.283185307179586) }, resident=true)
+            })
+          }
+        })
+      }
+    })
+  })
+}
+
+/// A Tester showing the list (`marks`: rows holding a turning mark), scrolled a little and left to settle.
+fn span_ui_tester(scroll : view::Scroll, marks : Bool) -> Tester {
+  let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) { span_ui_build(root, scroll, marks) })
+  t.draw()
+  scroll.put(10.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  t
+}
+
+test "ui: a list holding turning marks, scrolled, is moved by the host" {
+  let scroll = view::Scroll::list()
+  let t = span_ui_tester(scroll, true)
+  let mut at = 48.0
+  let mut off = 10.0
+  let mut whole = 0
+  let shifts = t.scroll_shift_count(fn() {
+    for _ in 0..<20 {
+      off += 6.0
+      scroll.put(off)
+      t.frame_at(at)
+      at += 16.0
+      if presented_whole_reason.v != 0 {
+        whole += 1
+      }
+    }
+  })
+  let blocks = t.scroll_shift_blocks()
+  t.dispose()
+  debug_assert(shifts >= 18, "the list moved by the host as it scrolls: \{shifts} of 20 (\{blocks.join(" | ")})")
+  debug_assert(whole == 0, "no frame drawn whole: \{whole}")
+}
+
+test "ui: a list holding turning marks keeps them turning where it is moved" {
+  let scroll = view::Scroll::list()
+  let t = span_ui_tester(scroll, true)
+  t.assert_scroll_shift(fn() {
+    scroll.put(40.0)
+    t.frame_at(48.0)
+  }, label="a list holding turning marks")
+  // (its marks still turning, frame by frame, the list still: each turned by another angle)
+  let turns = fn() {
+    let out : Array[Double] = []
+    for i in t.drawn_instances() {
+      if i.length() > 32 && i[32] != 0.0 {
+        out.push(i[32])
+      }
+    }
+    out
+  }
+  t.frame_at(300.0)
+  let before = turns()
+  t.frame_at(450.0)
+  let after = turns()
+  t.dispose()
+  debug_assert(!before.is_empty() && before.length() == after.length(), "its marks drawn turned: \{before.length()}, \{after.length()}")
+  debug_assert(before != after, "its marks turned on")
+}
+
+test "ui: a list painted anew as it ends says why" {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).box(fn(panel : view::View) {
+      panel.width(320.0).height(480.0).shrink(0.0).clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.as_col().gap(8.0).pad(12.0)
+        for i in 0..<30 {
+          held.box(fn(row : view::View) {
+            row.width(296.0).height(44.0).shrink(0.0).ground(0xE8EEF5FFL)
+            if i == 2 {
+              // (a node cycling each frame: drawn as a moving picture is)
+              row.box(fn(mark : view::View) {
+                mark.size(16.0, 16.0).ground(0xFF8800FFL)
+                mark.alpha(view::Live::By(fn() { 0.5 + 0.5 * mark.cycle(300.0) }))
+              })
+            }
+          })
+        }
+      })
+    })
+  })
+  t.draw()
+  scroll.put(10.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let _ = t.scroll_shift_count(fn() {
+    scroll.put(20.0)
+    t.frame_at(48.0)
+  })
+  let blocks = t.scroll_shift_blocks()
+  t.dispose()
+  let mut said = false
+  for b in blocks {
+    if b.contains("flattened at list_ride_end: it holds a moving picture") {
+      said = true
+    }
+  }
+  debug_assert(said, "why it is painted anew said: \{blocks.join(" | ")}")
+}

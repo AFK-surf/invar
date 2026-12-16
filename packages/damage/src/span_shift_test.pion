@@ -1,0 +1,814 @@
+// A list drawn unit by unit (its rows' headers and loose instances each in the frame, all moved by its column's offset
+// and cut to its clip, as a list holding a turning look is drawn) said as one pixel shift (Damage::span_shift_try), and
+// a shift so said drawing, to the pixel, what the frame drawn whole draws.
+
+let sp_w : Double = 360.0
+let sp_h : Double = 640.0
+
+/// A frame being made: its instances, 64 numbers each.
+struct SpFrame {
+  a : Array[Float]
+}
+
+fn SpFrame::new() -> SpFrame {
+  SpFrame::{ a: [] }
+}
+
+fn SpFrame::count(self : SpFrame) -> Int {
+  self.a.length() / 64
+}
+
+/// An instance put: all its numbers 0 but its kind, box and colour, cut to `clip`.
+fn SpFrame::put(self : SpFrame, kind : Int, x : Double, y : Double, w : Double, h : Double, tone : Double, clip : (Double, Double, Double, Double)) -> Int {
+  let k = self.count()
+  for _ in 0..<64 {
+    self.a.push(0.0)
+  }
+  let o = k * 64
+  self.a[o] = x.to_float()
+  self.a[o + 1] = y.to_float()
+  self.a[o + 2] = w.to_float()
+  self.a[o + 3] = h.to_float()
+  self.a[o + 5] = Float::from_int(kind)
+  self.a[o + 8] = tone.to_float()
+  self.a[o + 11] = 1.0
+  self.a[o + 16] = clip.0.to_float()
+  self.a[o + 17] = clip.1.to_float()
+  self.a[o + 18] = clip.2.to_float()
+  self.a[o + 19] = clip.3.to_float()
+  k
+}
+
+fn SpFrame::set(self : SpFrame, k : Int, slot : Int, v : Double) -> Unit {
+  self.a[k * 64 + slot] = v.to_float()
+}
+
+fn SpFrame::done(self : SpFrame) -> FixedArray[Float] {
+  let f = FixedArray::make(self.a.length(), Float::from_int(0))
+  for i in 0..<self.a.length() {
+    f[i] = self.a[i]
+  }
+  f
+}
+
+/// How a list is drawn: its column's clip, which rows (from the first) it draws, which of them spin a mark, and what
+/// else it holds.
+struct SpList {
+  clip : (Double, Double, Double, Double)
+  rows : Int
+  first : Int
+  spin : Array[Int]
+  // (rows drawing a picture, kind 4, and a shadow, kind 2)
+  picture : Array[Int]
+  // (where the rows are laid along: across where `across`)
+  across : Bool
+}
+
+fn sp_list() -> SpList {
+  SpList::{ clip: (0.0, 0.0, sp_w, sp_h), rows: 12, first: 0, spin: [3, 7], picture: [1, 5, 9], across: false }
+}
+
+/// Row `r`'s group (a box 224 x 40), set in `d`.
+fn sp_groups(d : Damage, rows : Int) -> Unit {
+  for r in 0..<rows {
+    let g = FixedArray::make(64, Float::from_int(0))
+    g[0] = 8.0
+    g[2] = 224.0
+    g[3] = 40.0
+    g[8] = (0.3 + r.to_double() * 0.01).to_float()
+    g[11] = 1.0
+    g[16] = -10000.0
+    g[17] = -10000.0
+    g[18] = 10000.0
+    g[19] = 10000.0
+    d.group_set(100 + r, g, 1, moves=FixedArray::make(1, 0))
+  }
+}
+
+/// The ground, the list `l` scrolled by `off` (and its marks turned by `turn`), then a scroll bar's thumb and, where
+/// `bars`, glass over its top and foot.
+fn sp_frame(l : SpList, off : Double, turn~ : Double = 0.0, bars~ : Bool = true, thumb~ : Bool = true, ground~ : Double = 0.95, more~ : (SpFrame) -> Unit = fn(_) { () }, pre~ : (SpFrame) -> Unit = fn(_) { () }) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, ground, (0.0, 0.0, sp_w, sp_h))
+  pre(f)
+  for r in l.first..<(l.first + l.rows) {
+    let along = r.to_double() * 44.0 + off
+    let (x, y) = if l.across { (along, 0.0) } else { (0.0, along) }
+    let h = f.put(13, x, y, 0.0, 0.0, 0.0, l.clip)
+    f.set(h, 8, 0.0)
+    f.set(h, 11, 0.0)
+    f.set(h, 12, (100 + r).to_double())
+    f.set(h, 14, 1.0)
+    // (its words, loose)
+    for i in 0..<3 {
+      let _ = f.put(1, x + 16.0 + i.to_double() * 20.0, y + 12.0, 10.0, 14.0, 0.1 + i.to_double() * 0.05, l.clip)
+    }
+    if l.picture.contains(r) {
+      let p = f.put(4, x + 180.0, y + 6.0, 28.0, 28.0, 0.6, l.clip)
+      f.set(p, 20, 7.0)
+      let _ = f.put(2, x + 120.0, y + 30.0, 40.0, 6.0, 0.4, l.clip)
+    }
+    if l.spin.contains(r) {
+      // (a mark turning: three spokes about its middle)
+      for s in 0..<3 {
+        let k = f.put(0, x + 150.0, y + 18.0, 12.0, 4.0, 0.2, l.clip)
+        f.set(k, 32, turn + s.to_double() * 1.0471975511965976)
+        f.set(k, 33, x + 156.0)
+        f.set(k, 34, y + 20.0)
+      }
+    }
+  }
+  more(f)
+  if thumb {
+    let _ = f.put(0, sp_w - 6.0, 10.0 - off * 0.25, 4.0, 60.0, 0.5, (0.0, 0.0, sp_w, sp_h))
+  }
+  if bars {
+    let top = f.put(6, 0.0, 0.0, sp_w, 40.0, 0.8, (0.0, 0.0, sp_w, sp_h))
+    f.set(top, 11, 0.5)
+    f.set(top, 20, -1.0)
+    let foot = f.put(6, 40.0, sp_h - 44.0, sp_w - 80.0, 36.0, 0.7, (0.0, 0.0, sp_w, sp_h))
+    f.set(foot, 11, 0.5)
+    f.set(foot, 20, -2.0)
+  }
+  f.done()
+}
+
+fn sp_next(d : Damage, a : FixedArray[Float], scale : Double, shift_ok~ : Bool = true) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / 64, sp_w, sp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok~)
+}
+
+/// Whether some part holds the rect from `x0`, `y0` to `x1`, `y1`.
+fn sp_covers(parts : Array[(Double, Double, Double, Double)], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  for p in parts {
+    if p.0 <= x0 && p.1 <= y0 && p.0 + p.2 >= x1 && p.1 + p.3 >= y1 {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether the frame compared last was said as a span's shift (told).
+fn sp_said(d : Damage) -> Bool {
+  for line in d.seen {
+    if line.contains(" shifted ") {
+      return true
+    }
+  }
+  false
+}
+
+fn sp_whole(parts : Array[(Double, Double, Double, Double)]) -> Bool {
+  parts.length() == 1 && parts[0].2 < 0.0
+}
+
+fn sp_share(parts : Array[(Double, Double, Double, Double)]) -> Double {
+  if sp_whole(parts) {
+    return 1.0
+  }
+  let mut area = 0.0
+  for p in parts {
+    area += p.2 * p.3
+  }
+  area / (sp_w * sp_h)
+}
+
+// ---- A renderer of these frames, pixel by pixel: each instance a box (turned about its pivot where it turns), cut to
+// its clip, its colour over what is under it by its opacity; a header's group moved by it and cut to its clip; glass
+// its tint over what its capture took in round it (taken as it is drawn).
+
+struct SpRaster {
+  w : Int
+  h : Int
+  s : Double
+  px : FixedArray[Double]
+}
+
+fn SpRaster::new(scale : Double) -> SpRaster {
+  let w = (sp_w * scale).to_int()
+  let h = (sp_h * scale).to_int()
+  SpRaster::{ w, h, s: scale, px: FixedArray::make(w * h, -1.0) }
+}
+
+/// One instance (`a` at `o`) moved by `mx`, `my`, cut also to `cut`, drawn where `mask` holds.
+fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, my : Double, cut : (Double, Double, Double, Double), mask : FixedArray[Bool]) -> Unit {
+  let kind = a[o + 5].to_int()
+  let x0 = a[o].to_double() + mx
+  let y0 = a[o + 1].to_double() + my
+  let x1 = x0 + a[o + 2].to_double()
+  let y1 = y0 + a[o + 3].to_double()
+  let c0 = dmax(a[o + 16].to_double(), cut.0)
+  let c1 = dmax(a[o + 17].to_double(), cut.1)
+  let c2 = dmin(a[o + 18].to_double(), cut.2)
+  let c3 = dmin(a[o + 19].to_double(), cut.3)
+  let rot = a[o + 32].to_double()
+  let cx = a[o + 33].to_double() + mx
+  let cy = a[o + 34].to_double() + my
+  let tone = a[o + 8].to_double()
+  let alpha = a[o + 11].to_double()
+  // (the pixels it may touch)
+  let reach = if rot != 0.0 { 40.0 } else { 0.0 }
+  let bx0 = (dmax(dmax(x0 - reach, c0), 0.0) * self.s).floor().to_int()
+  let by0 = (dmax(dmax(y0 - reach, c1), 0.0) * self.s).floor().to_int()
+  let bx1 = (dmin(dmin(x1 + reach, c2), sp_w) * self.s).ceil().to_int()
+  let by1 = (dmin(dmin(y1 + reach, c3), sp_h) * self.s).ceil().to_int()
+  let bx1 = if bx1 > self.w { self.w } else { bx1 }
+  let by1 = if by1 > self.h { self.h } else { by1 }
+  if bx1 <= bx0 || by1 <= by0 {
+    return
+  }
+  let glass = kind == 5 || kind == 6 || kind == 7
+  // (glass: what is under it as its capture takes it, before any of it is drawn)
+  let taken = if glass { self.px.copy() } else { self.px }
+  for py in by0..<by1 {
+    for qx in bx0..<bx1 {
+      let i = py * self.w + qx
+      if !mask[i] {
+        continue
+      }
+      let fx = (qx.to_double() + 0.5) / self.s
+      let fy = (py.to_double() + 0.5) / self.s
+      if fx < c0 || fx >= c2 || fy < c1 || fy >= c3 {
+        continue
+      }
+      let (ux, uy) = if rot != 0.0 {
+        let dxp = fx - cx
+        let dyp = fy - cy
+        (cx + dxp * (-rot).cos() - dyp * (-rot).sin(), cy + dxp * (-rot).sin() + dyp * (-rot).cos())
+      } else {
+        (fx, fy)
+      }
+      if ux < x0 || ux >= x1 || uy < y0 || uy >= y1 {
+        continue
+      }
+      let under = if glass {
+        // (two points round it each way, as far as the window goes)
+        let d = (2.0 * self.s).to_int()
+        let mut sum = 0.0
+        let mut n = 0.0
+        for e in [(0, 0), (d, 0), (-d, 0), (0, d), (0, -d)] {
+          let gx = qx + e.0
+          let gy = py + e.1
+          if gx >= 0 && gx < self.w && gy >= 0 && gy < self.h {
+            sum += taken[gy * self.w + gx]
+            n += 1.0
+          }
+        }
+        sum / n
+      } else {
+        self.px[i]
+      }
+      self.px[i] = tone * alpha + under * (1.0 - alpha)
+    }
+  }
+}
+
+/// Frame `a` (its headers' groups those of `groups`) drawn where `mask` holds, over its ground colour.
+fn SpRaster::frame(self : SpRaster, a : FixedArray[Float], groups : Map[Int, FixedArray[Float]], ground : Double, mask : FixedArray[Bool]) -> Unit {
+  for i in 0..<(self.w * self.h) {
+    if mask[i] {
+      self.px[i] = ground
+    }
+  }
+  let n = a.length() / 64
+  let none = (-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+  for k in 0..<n {
+    let o = k * 64
+    if a[o + 5] == 13.0 {
+      match groups.get(a[o + 12].to_int()) {
+        Some(g) => {
+          for j in 0..<(g.length() / 64) {
+            self.inst(g, j * 64, a[o].to_double(), a[o + 1].to_double(), (a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double()), mask)
+          }
+        }
+        None => ()
+      }
+    } else {
+      self.inst(a, o, 0.0, 0.0, none, mask)
+    }
+  }
+}
+
+fn sp_mask(r : SpRaster, all : Bool) -> FixedArray[Bool] {
+  FixedArray::make(r.w * r.h, all)
+}
+
+/// The groups `sp_groups` sets, for the renderer.
+fn sp_group_map(rows : Int) -> Map[Int, FixedArray[Float]] {
+  let m : Map[Int, FixedArray[Float]] = Map::new()
+  let d = Damage::new()
+  sp_groups(d, rows)
+  for r in 0..<rows {
+    let g = FixedArray::make(64, Float::from_int(0))
+    g[0] = 8.0
+    g[2] = 224.0
+    g[3] = 40.0
+    g[8] = (0.3 + r.to_double() * 0.01).to_float()
+    g[11] = 1.0
+    g[16] = -10000.0
+    g[17] = -10000.0
+    g[18] = 10000.0
+    g[19] = 10000.0
+    m.set(100 + r, g)
+  }
+  m
+}
+
+/// What a host keeping its pixels shows of frame `b` after `a`, told `parts` and the shift said: `a` drawn whole, its
+/// clip's pixels moved, what the move bares left unknown (-1), then `parts` drawn of `b`; how many pixels differ from
+/// `b` drawn whole.
+fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> Int {
+  let whole = SpRaster::new(scale)
+  whole.frame(b, groups, 0.95, sp_mask(whole, true))
+  let kept = SpRaster::new(scale)
+  kept.frame(a, groups, 0.95, sp_mask(kept, true))
+  match sh {
+    Some(s) => {
+      let x0 = (s.clip_x * scale - 1.0e-6).ceil().to_int()
+      let y0 = (s.clip_y * scale - 1.0e-6).ceil().to_int()
+      let x1 = ((s.clip_x + s.clip_w) * scale + 1.0e-6).floor().to_int()
+      let y1 = ((s.clip_y + s.clip_h) * scale + 1.0e-6).floor().to_int()
+      let was = kept.px.copy()
+      for py in y0..<y1 {
+        for qx in x0..<x1 {
+          let sx = qx - s.dx_px
+          let sy = py - s.dy_px
+          kept.px[py * kept.w + qx] = if sx >= x0 && sx < x1 && sy >= y0 && sy < y1 { was[sy * kept.w + sx] } else { -1.0 }
+        }
+      }
+    }
+    None => ()
+  }
+  let mask = sp_mask(kept, sp_whole(parts))
+  if !sp_whole(parts) {
+    for p in parts {
+      let x0 = (p.0 * scale).floor().to_int()
+      let y0 = (p.1 * scale).floor().to_int()
+      let x1 = ((p.0 + p.2) * scale).ceil().to_int()
+      let y1 = ((p.1 + p.3) * scale).ceil().to_int()
+      for py in (if y0 < 0 { 0 } else { y0 })..<(if y1 > kept.h { kept.h } else { y1 }) {
+        for qx in (if x0 < 0 { 0 } else { x0 })..<(if x1 > kept.w { kept.w } else { x1 }) {
+          mask[py * kept.w + qx] = true
+        }
+      }
+    }
+  }
+  kept.frame(b, groups, 0.95, mask)
+  let mut differ = 0
+  for i in 0..<(kept.w * kept.h) {
+    if kept.px[i] != whole.px[i] {
+      differ += 1
+    }
+  }
+  differ
+}
+
+test "span shift: a list drawn unit by unit, scrolled, is one shift at 1x, 2x and 3x" {
+  for scale in [1.0, 2.0, 3.0] {
+    let d = Damage::new()
+    sp_groups(d, 12)
+    let l = sp_list()
+    let _ = sp_next(d, sp_frame(l, 0.0), scale)
+    let mut off = 0.0
+    for step in 1..<6 {
+      let dy = -7.0 - step.to_double()
+      off += dy
+      let parts = sp_next(d, sp_frame(l, off, turn=step.to_double() * 0.3), scale)
+      match d.shift() {
+        Some(s) => {
+          debug_assert(s.dx_px == 0 && s.dy_px == (dy * scale).to_int(), "moved by the column at \{scale}x: \{s.dy_px}")
+          debug_assert(s.clip_w > 200.0 && s.clip_h > 300.0, "the list's clip moved: \{s.clip_w} x \{s.clip_h}")
+        }
+        None => debug_assert(false, "no shift at \{scale}x step \{step}: \{d.whole_reason()}")
+      }
+      debug_assert(!sp_whole(parts) && sp_share(parts) < 0.45, "a part of the window drawn again at \{scale}x: \{sp_share(parts)}")
+    }
+  }
+}
+
+test "span shift: what it moves and what it draws again draw the frame whole, to the pixel" {
+  let groups = sp_group_map(14)
+  for scale in [1.0, 2.0, 3.0] {
+    let d = Damage::new()
+    sp_groups(d, 14)
+    let l = sp_list()
+    let mut a = sp_frame(l, 0.0)
+    let _ = sp_next(d, a, scale)
+    let mut off = 0.0
+    let mut shifts = 0
+    for step in 1..<5 {
+      off -= 9.0
+      // (from the third step two rows gone at the top and two come at the foot: fewer units, the rest found by what
+      // they are and where they were)
+      let ls = if step >= 3 { SpList::{ ..l, first: 2, rows: 12 } } else { l }
+      let b = sp_frame(ls, off, turn=step.to_double() * 0.4)
+      d.tell(true)
+      let parts = sp_next(d, b, scale)
+      match d.shift() {
+        Some(sh) =>
+        if sp_said(d) && sh.dx_px == 0 && sh.dy_px == (-9.0 * scale).to_int() {
+          shifts += 1
+        }
+        None => ()
+      }
+      let differ = sp_kept_differs(a, b, parts, d.shift(), scale, groups)
+      debug_assert(differ == 0, "\{differ} pixels differ at \{scale}x step \{step}")
+      a = b
+    }
+    debug_assert(shifts == 4, "each step a shift at \{scale}x: \{shifts}")
+  }
+}
+
+test "span shift: a list laid across, scrolled across, is one shift" {
+  let groups = sp_group_map(12)
+  let d = Damage::new()
+  sp_groups(d, 12)
+  let l = SpList::{ ..sp_list(), across: true }
+  let a = sp_frame(l, 0.0, bars=false, thumb=false)
+  let _ = sp_next(d, a, 2.0)
+  let b = sp_frame(l, -12.0, turn=0.5, bars=false, thumb=false)
+  let parts = sp_next(d, b, 2.0)
+  match d.shift() {
+    Some(s) => debug_assert(s.dx_px == -24 && s.dy_px == 0, "moved across: \{s.dx_px}, \{s.dy_px}")
+    None => debug_assert(false, "no shift across: \{d.whole_reason()}")
+  }
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, groups) == 0, "drawn as whole")
+}
+
+test "span shift: none where a layer, a quad or turned glass is among what it moves, or the ground under it is recoloured" {
+  let l = sp_list()
+  let cases : Array[(String, (SpFrame, Double) -> Unit)] = [
+    ("a blur layer among the rows", fn(f : SpFrame, y : Double) {
+      let _ = f.put(14, 20.0, y, 100.0, 40.0, 0.0, l.clip)
+      let _ = f.put(1, 30.0, y + 10.0, 10.0, 14.0, 0.2, l.clip)
+      let _ = f.put(15, 20.0, y, 100.0, 40.0, 0.0, l.clip)
+    }),
+    ("a projected quad", fn(f : SpFrame, y : Double) {
+      let _ = f.put(17, 20.0, y, 40.0, 40.0, 0.3, l.clip)
+    }),
+    ("turned glass", fn(f : SpFrame, y : Double) {
+      let g = f.put(6, 20.0, y, 40.0, 40.0, 0.3, l.clip)
+      f.set(g, 32, 0.5)
+      f.set(g, 20, -3.0)
+    }),
+  ]
+  for c in cases {
+    let d = Damage::new()
+    sp_groups(d, 14)
+    // (put between the rows: drawn among what moves)
+    let more = c.1
+    let mk = fn(off : Double) {
+      let f = SpFrame::new()
+      let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+      for r in 0..<14 {
+        let y = r.to_double() * 44.0 + off
+        let h = f.put(13, 0.0, y, 0.0, 0.0, 0.0, l.clip)
+        f.set(h, 8, 0.0)
+        f.set(h, 11, 0.0)
+        f.set(h, 12, (100 + r).to_double())
+        f.set(h, 14, 1.0)
+        let _ = f.put(1, 16.0, y + 12.0, 10.0, 14.0, 0.1, l.clip)
+        if r == 6 {
+          more(f, y + 2.0)
+        }
+      }
+      f.done()
+    }
+    let _ = sp_next(d, mk(0.0), 2.0)
+    d.tell(true)
+    let _ = sp_next(d, mk(-10.0), 2.0)
+    debug_assert(!sp_said(d), "no span shift with \{c.0}")
+    debug_assert(d.shift() is None, "no shift with \{c.0}")
+  }
+  // (the ground recoloured, or two grounds where one was)
+  for recolour in [true, false] {
+    let d = Damage::new()
+    sp_groups(d, 12)
+    let _ = sp_next(d, sp_frame(l, 0.0), 2.0)
+    let b = if recolour {
+      sp_frame(l, -10.0, ground=0.5)
+    } else {
+      let f = sp_frame(l, -10.0)
+      // (half the ground another colour, under the rows)
+      let g2 = FixedArray::make(64, Float::from_int(0))
+      g2[2] = sp_w.to_float()
+      g2[3] = 180.0
+      g2[8] = 0.6
+      g2[11] = 1.0
+      g2[18] = sp_w.to_float()
+      g2[19] = sp_h.to_float()
+      let out = FixedArray::make(f.length() + 64, Float::from_int(0))
+      for i in 0..<64 {
+        out[i] = f[i]
+        out[64 + i] = g2[i]
+      }
+      for i in 64..<f.length() {
+        out[i + 64] = f[i]
+      }
+      out
+    }
+    let a = sp_frame(l, 0.0)
+    let parts = sp_next(d, b, 2.0)
+    if recolour {
+      debug_assert(d.shift() is None, "no shift where the ground is recoloured")
+    } else {
+      // (a pane come under the rows: what is shifted, if anything, drawn as the frame whole)
+      debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, sp_group_map(12)) == 0, "a pane come under the rows drawn as whole")
+    }
+  }
+}
+
+test "span shift: a turned, streamed or cut loose one is drawn again where it was moved to and where it is" {
+  let groups = sp_group_map(12)
+  let l = sp_list()
+  let extra = fn(off : Double) {
+    fn(f : SpFrame) {
+      // (words of a field cut by its own clip, moving with it, but cut by a pane's top it scrolls under)
+      let top = dmax(120.0 + off, 100.0)
+      let _ = f.put(1, 30.0, 114.0 + off, 30.0, 14.0, 0.15, (0.0, top, sp_w, sp_h))
+      // (a stream)
+      let s = f.put(4, 60.0, 200.0 + off, 30.0, 20.0, 0.25, l.clip)
+      f.set(s, 20, 4194400.0)
+    }
+  }
+  for scale in [1.0, 2.0] {
+    let d = Damage::new()
+    sp_groups(d, 12)
+    let a = sp_frame(l, -12.0, more=extra(-12.0), bars=false)
+    let _ = sp_next(d, a, scale)
+    let b = sp_frame(l, -22.0, turn=0.7, more=extra(-22.0), bars=false)
+    let parts = sp_next(d, b, scale)
+    debug_assert(d.shift() is Some(_), "a shift said at \{scale}x")
+    // (the stream drawn again where it is, though its numbers moved with the list)
+    debug_assert(sp_covers(parts, 60.0, 178.0, 90.0, 198.0), "the stream drawn again at \{scale}x")
+    debug_assert(sp_kept_differs(a, b, parts, d.shift(), scale, groups) == 0, "drawn as whole at \{scale}x")
+  }
+}
+
+test "span shift: a loose one's rounded clip moved with it asks a band at the edges across the way" {
+  let l = sp_list()
+  let extra = fn(off : Double) {
+    fn(f : SpFrame) {
+      let k = f.put(0, 20.0, 60.0 + off, 100.0, 30.0, 0.3, l.clip)
+      for c in 0..<4 {
+        f.set(k, 24 + c, 12.0)
+        f.set(k, 28 + c, -1.0)
+      }
+      f.set(k, 60, 20.0)
+      f.set(k, 61, 60.0 + off)
+      f.set(k, 62, 120.0)
+      f.set(k, 63, 90.0 + off)
+    }
+  }
+  let d = Damage::new()
+  sp_groups(d, 12)
+  let _ = sp_next(d, sp_frame(l, 0.0, more=extra(0.0), bars=false, thumb=false), 2.0)
+  let parts = sp_next(d, sp_frame(l, -10.0, more=extra(-10.0), bars=false, thumb=false), 2.0)
+  match d.shift() {
+    Some(s) => {
+      debug_assert(s.dy_px == -20, "moved: \{s.dy_px}")
+      // (12 points round: a band as deep at the top edge, across the way it moves)
+      let mut top = false
+      for p in parts {
+        if p.1 <= 0.0 && p.1 + p.3 >= 12.0 && p.2 >= sp_w - 1.0 {
+          top = true
+        }
+      }
+      debug_assert(top, "a band at the top as deep as its corners")
+    }
+    None => debug_assert(false, "no shift: \{d.whole_reason()}")
+  }
+}
+
+test "span shift: the thumb over the list and glass over its ends drawn again, their captures closed" {
+  let d = Damage::new()
+  sp_groups(d, 12)
+  let l = sp_list()
+  let _ = sp_next(d, sp_frame(l, 0.0), 2.0)
+  let parts = sp_next(d, sp_frame(l, -10.0), 2.0)
+  debug_assert(d.shift() is Some(_), "a shift said: \{d.whole_reason()}")
+  let covers = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double) {
+    let mut ok = false
+    for p in parts {
+      if p.0 <= x0 && p.1 <= y0 && p.0 + p.2 >= x1 && p.1 + p.3 >= y1 {
+        ok = true
+      }
+    }
+    ok
+  }
+  // (the thumb where it was and where it is; the bars with what their captures take in)
+  debug_assert(covers(sp_w - 6.0, 10.0, sp_w - 2.0, 70.0), "the thumb where it was")
+  debug_assert(covers(sp_w - 6.0, 12.5, sp_w - 2.0, 72.5), "the thumb where it is")
+  debug_assert(covers(0.0, 0.0, sp_w, 40.0), "the top bar")
+  debug_assert(covers(40.0, sp_h - 44.0, sp_w - 40.0, sp_h - 8.0), "the foot bar")
+}
+
+test "span shift: a list kept by one header is shifted as before, the span never asked" {
+  // (one header moved and a thumb: the header's own shift, as a list moved whole)
+  let d = Damage::new()
+  sp_groups(d, 1)
+  let mk = fn(off : Double) {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    let h = f.put(13, 0.0, off, 0.0, 0.0, 0.0, (0.0, 0.0, sp_w, sp_h))
+    f.set(h, 8, 0.0)
+    f.set(h, 11, 0.0)
+    f.set(h, 12, 100.0)
+    f.set(h, 14, 1.0)
+    let _ = f.put(0, sp_w - 6.0, 10.0 - off * 0.25, 4.0, 60.0, 0.5, (0.0, 0.0, sp_w, sp_h))
+    f.done()
+  }
+  let _ = sp_next(d, mk(0.0), 2.0)
+  let _ = sp_next(d, mk(-10.0), 2.0)
+  debug_assert(d.telling() == false, "not told")
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == -20, "moved")
+    None => debug_assert(false, "a list moved whole is shifted")
+  }
+}
+
+/// Frames `fs` given in turn at `scale`: how many after the first are said as a span's shift moved `dy_px`, and how many
+/// pixels a host keeping its pixels shows other than each drawn whole, in all.
+fn sp_run(fs : Array[FixedArray[Float]], scale : Double, dy_px : Int, rows~ : Int = 14) -> (Int, Int) {
+  let groups = sp_group_map(rows)
+  let d = Damage::new()
+  sp_groups(d, rows)
+  let _ = sp_next(d, fs[0], scale)
+  let mut shifts = 0
+  let mut differ = 0
+  for i in 1..<fs.length() {
+    d.tell(true)
+    let parts = sp_next(d, fs[i], scale)
+    match d.shift() {
+      Some(sh) => if sp_said(d) && sh.dx_px == 0 && sh.dy_px == dy_px { shifts += 1 }
+      None => ()
+    }
+    differ += sp_kept_differs(fs[i - 1], fs[i], parts, d.shift(), scale, groups)
+  }
+  (shifts, differ)
+}
+
+test "span shift: a loose one turned about a pivot left where it is is not carried" {
+  let l = sp_list()
+  let mark = fn(off : Double) {
+    fn(f : SpFrame) {
+      // (turned the same in both frames, about a pivot that does not move with it)
+      let k = f.put(0, 150.0, 120.0 + off, 30.0, 6.0, 0.2, l.clip)
+      f.set(k, 32, 0.6)
+      f.set(k, 33, 165.0)
+      f.set(k, 34, 140.0)
+    }
+  }
+  for scale in [1.0, 2.0] {
+    let fs = [sp_frame(l, 0.0, more=mark(0.0), bars=false), sp_frame(l, -10.0, more=mark(-10.0), bars=false)]
+    let (shifts, differ) = sp_run(fs, scale, (-10.0 * scale).to_int())
+    debug_assert(shifts == 1 && differ == 0, "a shift drawing as whole at \{scale}x: \{shifts} shifts, \{differ} pixels")
+  }
+}
+
+test "span shift: the first row turning, or cut at the top as rows come and go, is drawn again among what moves" {
+  let l = sp_list()
+  // (before the first row: a mark turning, moving with the list)
+  let turning = fn(off : Double, turn : Double) {
+    fn(f : SpFrame) {
+      for s in 0..<3 {
+        let k = f.put(0, 300.0, 10.0 + off, 12.0, 4.0, 0.2, l.clip)
+        f.set(k, 32, turn + s.to_double())
+        f.set(k, 33, 306.0)
+        f.set(k, 34, 12.0 + off)
+      }
+    }
+  }
+  for scale in [1.0, 2.0, 3.0] {
+    let fs = [sp_frame(l, 0.0, pre=turning(0.0, 0.0)), sp_frame(l, -9.0, turn=0.3, pre=turning(-9.0, 0.3)), sp_frame(l, -18.0, turn=0.6, pre=turning(-18.0, 0.6))]
+    let (shifts, differ) = sp_run(fs, scale, (-9.0 * scale).to_int())
+    debug_assert(shifts == 2 && differ == 0, "turning first at \{scale}x: \{shifts} shifts, \{differ} pixels")
+  }
+  // (before the first row: words cut by a pane's top they scroll under; from the second frame a row gone, one come)
+  let cut = fn(off : Double) {
+    fn(f : SpFrame) {
+      let _ = f.put(1, 30.0, 114.0 + off, 30.0, 14.0, 0.15, (0.0, dmax(120.0 + off, 100.0), sp_w, sp_h))
+    }
+  }
+  for scale in [1.0, 2.0, 3.0] {
+    let fs = [
+      sp_frame(l, -12.0, pre=cut(-12.0)),
+      sp_frame(SpList::{ ..l, first: 1 }, -21.0, turn=0.3, pre=cut(-21.0)),
+      sp_frame(SpList::{ ..l, first: 1 }, -30.0, turn=0.6, pre=cut(-30.0)),
+    ]
+    let (shifts, differ) = sp_run(fs, scale, (-9.0 * scale).to_int())
+    debug_assert(shifts == 2 && differ == 0, "cut first at \{scale}x: \{shifts} shifts, \{differ} pixels")
+  }
+}
+
+test "span shift: what is the same under the list is never taken among what moves" {
+  let l = SpList::{ ..sp_list(), clip: (0.0, 100.0, sp_w, sp_h) }
+  // (a bar over the list's top changing, then a pane under the list the same in both frames, cut to its clip)
+  let under = fn(tone : Double) {
+    fn(f : SpFrame) {
+      let _ = f.put(0, 0.0, 0.0, sp_w, 100.0, tone, (0.0, 0.0, sp_w, sp_h))
+      let _ = f.put(0, 0.0, 100.0, sp_w, 540.0, 0.9, l.clip)
+    }
+  }
+  let fs = [sp_frame(l, 100.0, pre=under(0.5), bars=false, thumb=false), sp_frame(l, 90.0, turn=0.3, pre=under(0.6), bars=false, thumb=false)]
+  let groups = sp_group_map(14)
+  let d = Damage::new()
+  sp_groups(d, 14)
+  let _ = sp_next(d, fs[0], 2.0)
+  d.tell(true)
+  let parts = sp_next(d, fs[1], 2.0)
+  debug_assert(sp_said(d), "a shift said: \{d.whole_reason()}")
+  debug_assert(sp_share(parts) < 0.3, "the pane not drawn again: \{sp_share(parts)}")
+  debug_assert(sp_kept_differs(fs[0], fs[1], parts, d.shift(), 2.0, groups) == 0, "drawn as whole")
+}
+
+test "span shift: rows come and gone at a scale not a power of two" {
+  let l = sp_list()
+  for scale in [3.0, 3.077] {
+    let dy = -27.0 / scale
+    let fs = [sp_frame(l, 0.0), sp_frame(SpList::{ ..l, first: 1, rows: 13 }, dy, turn=0.3), sp_frame(SpList::{ ..l, first: 2, rows: 12 }, 2.0 * dy, turn=0.6)]
+    let (shifts, differ) = sp_run(fs, scale, -27)
+    debug_assert(shifts == 2 && differ == 0, "at \{scale}x: \{shifts} shifts, \{differ} pixels")
+  }
+}
+
+test "span shift: rows alike in many places, many turning, as many units: those in the same place moved" {
+  let mk = fn(off : Double, turn : Double) {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    for r in 0..<10 {
+      let y = r.to_double() * 52.0 + off
+      // (a placeholder row: the same box and words in each, and a mark turning)
+      let _ = f.put(0, 8.0, y, 224.0, 40.0, 0.3, (0.0, 0.0, sp_w, sp_h))
+      for i in 0..<3 {
+        let _ = f.put(1, 16.0 + i.to_double() * 20.0, y + 12.0, 10.0, 14.0, 0.1, (0.0, 0.0, sp_w, sp_h))
+      }
+      for s in 0..<2 {
+        let k = f.put(0, 250.0, y + 18.0, 12.0, 4.0, 0.2, (0.0, 0.0, sp_w, sp_h))
+        f.set(k, 32, turn + s.to_double())
+        f.set(k, 33, 256.0)
+        f.set(k, 34, y + 20.0)
+      }
+    }
+    f.done()
+  }
+  for scale in [1.0, 2.0] {
+    let (shifts, differ) = sp_run([mk(20.0, 0.0), mk(10.0, 0.4), mk(0.0, 0.8)], scale, (-10.0 * scale).to_int())
+    debug_assert(shifts == 2 && differ == 0, "placeholder rows at \{scale}x: \{shifts} shifts, \{differ} pixels")
+  }
+}
+
+test "span shift: a row gone at the top over a pane the same in both is not taken with the pane" {
+  let l = SpList::{ ..sp_list(), clip: (0.0, 100.0, sp_w, sp_h), first: 1 }
+  let under = fn(tone : Double) {
+    fn(f : SpFrame) {
+      let _ = f.put(0, 0.0, 0.0, sp_w, 100.0, tone, (0.0, 0.0, sp_w, sp_h))
+      let _ = f.put(0, 0.0, 100.0, sp_w, 540.0, 0.9, l.clip)
+    }
+  }
+  // (its first row, drawing a picture, gone; one more come at the foot: fewer units)
+  let fs = [
+    sp_frame(l, 56.0, pre=under(0.5), bars=false, thumb=false),
+    sp_frame(SpList::{ ..l, first: 2 }, 46.0, turn=0.3, pre=under(0.6), bars=false, thumb=false),
+  ]
+  let groups = sp_group_map(14)
+  let d = Damage::new()
+  sp_groups(d, 14)
+  let _ = sp_next(d, fs[0], 2.0)
+  d.tell(true)
+  let parts = sp_next(d, fs[1], 2.0)
+  debug_assert(sp_said(d), "a shift said: \{d.whole_reason()}")
+  debug_assert(sp_share(parts) < 0.3, "the pane not drawn again: \{sp_share(parts)}")
+  debug_assert(sp_kept_differs(fs[0], fs[1], parts, d.shift(), 2.0, groups) == 0, "drawn as whole")
+}
+
+test "span shift: a glyph or tile with an edge on a pixel's middle is drawn again, one on the pixels carried" {
+  let l = sp_list()
+  // (four of kind `kind` at `y`, `h` high, moved with the list)
+  let loose = fn(kind : Int, y : Double, h : Double, off : Double) {
+    fn(f : SpFrame) {
+      for i in 0..<4 {
+        let k = f.put(kind, 10.0 + i.to_double() * 32.0, y + off, 20.0, h, 0.3, l.clip)
+        f.set(k, 14, 60.0)
+        f.set(k, 15, 30.0)
+      }
+    }
+  }
+  for kind in [1, 3] {
+    // (its top on a pixel's middle at 3x, its foot, and neither)
+    for edge in [(128.166015625, 10.0, false), (128.0 + 1.0 / 6.0, 10.0, false), (128.0, 10.166015625, false), (128.0, 10.0, true)] {
+      let (y, h, carried) = edge
+      let fs = [
+        sp_frame(l, 0.0, more=loose(kind, y, h, 0.0), bars=false, thumb=false),
+        sp_frame(l, -9.0, turn=0.3, more=loose(kind, y, h, -9.0), bars=false, thumb=false),
+      ]
+      let (shifts, differ) = sp_run(fs, 3.0, -27)
+      debug_assert(shifts == 1 && differ == 0, "kind \{kind} at \{y}, \{h}: \{shifts} shifts, \{differ} pixels")
+      // (drawn again where it is, or carried: not)
+      let d = Damage::new()
+      sp_groups(d, 14)
+      let _ = sp_next(d, fs[0], 3.0)
+      let parts = sp_next(d, fs[1], 3.0)
+      debug_assert(sp_covers(parts, 10.0, y - 9.0, 30.0, y + h - 9.0) != carried, "kind \{kind} at \{y}, \{h} drawn again: \{!carried}")
+    }
+  }
+}
