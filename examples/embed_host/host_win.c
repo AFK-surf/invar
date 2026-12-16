@@ -23,6 +23,7 @@ typedef int (*frames_fn)(int wid);
 typedef int (*has_str_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
 typedef void (*poke_fn)(int wid);
+typedef int32_t (*inject_vk_fn)(int32_t wid, uint32_t vk, uint32_t lparam, int32_t is_up);
 typedef void (*tick_fn)(void);
 typedef void (*pump_fn)(int on);
 // the host's receipt of a surface's next frame presented (win.h mb_embed_request_presented), the library's own calls
@@ -267,6 +268,68 @@ int main(int argc, const char **argv) {
   SendMessageW(childA, WM_KEYUP, VK_RETURN, 0);
   pump_ms(80);
   int submitOk = guest_has_submit(widA, "\xe4\xbd\xa0\xe5\xa5\xbdInvar");
+
+  // Forward native keys to a texture surface without a child HWND.
+  {
+    init_fn attach_texture = (init_fn)GetProcAddress(lib, "guest_embed_attach_texture");
+    frames_fn ime_action = (frames_fn)GetProcAddress(lib, "mb_embed_get_ime_action");
+    inject_vk_fn inject_vk = (inject_vk_fn)GetProcAddress(lib, "mb_embed_inject_vk");
+    init_fn held = (init_fn)GetProcAddress(lib, "mb_host_non_mod_keys_held");
+    frames_fn downs = (frames_fn)GetProcAddress(lib, "guest_embed_key_down_count");
+    frames_fn ups = (frames_fn)GetProcAddress(lib, "guest_embed_key_up_count");
+    frames_fn last_key = (frames_fn)GetProcAddress(lib, "guest_embed_last_key");
+    if (!last_key || !attach_texture || !ime_action || !inject_vk || !held || !downs || !ups) {
+      fprintf(stderr, "FAIL: missing texture keyboard exports\n");
+      return 1;
+    }
+    int tex = attach_texture();
+    if (tex <= 0 || guest_view(tex) || pump_until_frame(guest_frames, tex, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: texture input fixture did not draw (wid=%d)\n", tex);
+      return 1;
+    }
+    int before = held();
+    inject_vk(tex, VK_PROCESSKEY, 0x002A0001u, 0);  // IME-wrapped Shift without a HIMC
+    if (held() != before) {
+      fprintf(stderr, "FAIL: texture IME modifier counted as a held key\n");
+      return 1;
+    }
+    inject_vk(tex, VK_SHIFT, 0xC02A0001u, 1);
+    int consumed = inject_vk(tex, VK_SPACE, 0x00390001u, 0);
+    if (consumed != 1 || held() != before + 1 || downs(tex) != 1) {
+      fprintf(stderr, "FAIL: texture Space down (held=%d, downs=%d)\n", held(), downs(tex));
+      return 1;
+    }
+    inject_vk(tex, VK_SPACE, 0xC0390001u, 1);
+    inject_vk(tex, VK_SPACE, 0xC0390001u, 1);
+    if (held() != before || ups(tex) != 1) {
+      fprintf(stderr, "FAIL: texture Space release (held=%d, ups=%d)\n", held(), ups(tex));
+      return 1;
+    }
+    consumed = inject_vk(tex, VK_RIGHT, 0x214D0001u, 0);
+    if (consumed != 1 || last_key(tex) != 40) {
+      fprintf(stderr, "FAIL: texture Alt+Right (consumed=%d, key=%d)\n", consumed, last_key(tex));
+      return 1;
+    }
+    inject_vk(tex, VK_RIGHT, 0xE14D0001u, 1);
+    if (inject_vk(tex, VK_F4, 0x203E0001u, 0) != 0) {
+      fprintf(stderr, "FAIL: texture consumed Alt+F4\n");
+      return 1;
+    }
+    inject_vk(tex, VK_F4, 0xE03E0001u, 1);
+    guest_focus(tex, 1);
+    inject_vk(tex, VK_RIGHT, 0x014D0001u, 0);  // flush the focus frame before mapping the key
+    inject_vk(tex, VK_RIGHT, 0xC14D0001u, 1);
+    if (ime_action(tex) != 7 || ime_action(widB) != 0) {
+      fprintf(stderr, "FAIL: decimal IME action was not specific to the focused surface\n");
+      return 1;
+    }
+    guest_detach(tex);
+    consumed = inject_vk(tex, VK_SPACE, 0, 0);
+    if (consumed != 0 || held() != before || ime_action(tex) || ime_action(-1) || ime_action(0) || ime_action(999)) {
+      fprintf(stderr, "FAIL: detached or invalid texture accepted keyboard input or kept an IME action\n");
+      return 1;
+    }
+  }
 
   // Detach Surface A and verify Surface B keeps rendering after resize!
   guest_detach(widA);

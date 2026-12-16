@@ -13,6 +13,7 @@ let frames_by_wid : Map[Int, Int] = Map::new()
 let fields_by_wid : Map[Int, ui::Field] = Map::new()
 let submits_by_wid : Map[Int, String] = Map::new()
 let labels_by_wid : Map[Int, String] = Map::new()
+let last_key_by_wid : Map[Int, Int] = Map::new()
 let key_down_by_wid : Map[Int, Int] = Map::new()
 let key_up_by_wid : Map[Int, Int] = Map::new()
 let space_on_by_wid : Map[Int, Int] = Map::new()
@@ -94,6 +95,7 @@ fn ensure_started() -> Unit {
           },
         )
         let _ = root.on_key(fn(ev : view::Key) -> Bool {
+          last_key_by_wid[wid] = ev.code
           if ev.code == ui::key_space {
             let n = match key_down_by_wid.get(wid) { Some(v) => v; None => 0 }
             key_down_by_wid[wid] = n + 1
@@ -109,6 +111,10 @@ fn ensure_started() -> Unit {
           }
           false
         })
+        if what == "TextureKeys" {
+          ui::field(root, f, max_lines=1, ime_action=hostapi::ime_action_decimal)
+          return
+        }
         <ui::Col in={root} fill pad={16.0} gap={10.0}>
           <ui::Text
             text="Embedded Surface #\{wid} · \{label_title}"
@@ -170,6 +176,11 @@ pub extern "C" fn guest_embed_attach(parent_view : Ptr, label_cstr : Ptr, clear_
   ui::embed_attach(parent_view, label, clear_bg=clear_bg != 0, opaque_fallback=clear_bg == 2)
 }
 
+pub extern "C" fn guest_embed_attach_texture() -> Int {
+  ensure_started()
+  ui::embed_attach_texture(160, 96, 1.0, "TextureKeys")
+}
+
 pub extern "C" fn guest_embed_composed(wid : Int) -> Int {
   if hostapi::render_composed(wid) { 1 } else { 0 }
 }
@@ -185,6 +196,7 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   fields_by_wid.remove(wid)
   submits_by_wid.remove(wid)
   labels_by_wid.remove(wid)
+  last_key_by_wid.remove(wid)
   key_down_by_wid.remove(wid)
   key_up_by_wid.remove(wid)
   space_on_by_wid.remove(wid)
@@ -259,6 +271,10 @@ pub extern "C" fn guest_embed_has_label(wid : Int, expected_cstr : Ptr) -> Int {
     Some(s) => if s == expected { 1 } else { 0 }
     None => 0
   }
+}
+
+pub extern "C" fn guest_embed_last_key(wid : Int) -> Int {
+  match last_key_by_wid.get(wid) { Some(n) => n; None => 0 }
 }
 
 pub extern "C" fn guest_embed_key_down_count(wid : Int) -> Int {

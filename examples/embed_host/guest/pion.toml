@@ -16,12 +16,14 @@ view = { path = "../../../packages/view" }
 flags = [
   "-Wl,/EXPORT:guest_embed_init",
   "-Wl,/EXPORT:guest_embed_attach",
+  "-Wl,/EXPORT:guest_embed_attach_texture",
   "-Wl,/EXPORT:guest_embed_detach",
   "-Wl,/EXPORT:guest_embed_view",
   "-Wl,/EXPORT:guest_embed_frames",
   "-Wl,/EXPORT:guest_embed_has_ime_text",
   "-Wl,/EXPORT:guest_embed_has_submitted_text",
   "-Wl,/EXPORT:guest_embed_has_label",
+  "-Wl,/EXPORT:guest_embed_last_key",
   "-Wl,/EXPORT:guest_embed_key_down_count",
   "-Wl,/EXPORT:guest_embed_key_up_count",
   "-Wl,/EXPORT:guest_embed_space_on_count",
@@ -45,4 +47,7 @@ flags = [
   "-Wl,/EXPORT:mb_embed_clear_visual",
   "-Wl,/EXPORT:mb_embed_set_bounds",
   "-Wl,/EXPORT:mb_embed_set_root_cloaked",
+  "-Wl,/EXPORT:mb_embed_inject_vk",
+  "-Wl,/EXPORT:mb_embed_get_ime_action",
+  "-Wl,/EXPORT:mb_host_non_mod_keys_held",
 ]
