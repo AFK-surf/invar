@@ -1,6 +1,5 @@
 import "collections"
 
-
 // Pixels written as a PNG a few rows at a time, compressed: a long picture made here (a shot, Ctx::take_shot) whose
 // pixels are never all held at once, only what is written of them so far. Each row filtered as PNG's encoders choose
 // (of its five filters, the one whose bytes, read as signed, sum smallest), then deflated (RFC 1951): what repeats
@@ -54,36 +53,22 @@ import "collections"
 // moved to 00_init_order.pion: cl_order
 
 ///|
-/// By a match's length (3 to 258), its code's index among the lengths' codes.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: len_code
-
-///|
-/// By a distance's 1 to 256, then by (its distance - 1) / 128 past that, its code.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: dist_near
-
-///|
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: dist_far
-
-///|
+/// The low distance codes cover one value each. Each successive pair doubles its range.
 fn dist_code(d : Int) -> Int {
-  if d <= 256 {
-    dist_near[d - 1]
-  } else {
-    dist_far[(d - 1) >> 7]
-  }
+  let n = d - 1
+  if n < 4 { return n }
+  let shift = 30 - n.leading_zeros()
+  2 * shift + (n >> shift)
 }
 
-///|
-/// The fixed codes' lengths (RFC 1951 3.2.6): the literals and lengths', the distances'.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: fixed_lens
-
-///|
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: fixed_dist_lens
+/// Above length ten, each group of four codes doubles its range. Length 258 has its own code.
+fn length_code(len : Int) -> Int {
+  let n = len - 3
+  if n < 8 { return n }
+  if len == 258 { return 28 }
+  let shift = 29 - n.leading_zeros()
+  4 * shift + (n >> shift)
+}
 
 ///|
 /// `code`'s `len` bits the other way round: a Huffman code as deflate writes it, its first bit lowest.
@@ -430,6 +415,16 @@ fn cl_extra(s : Int) -> Int {
   }
 }
 
+///| RFC 1951 section 3.2.6.
+fn fixed_literal_length(symbol : Int) -> Int {
+  if symbol < 144 { 8 } else if symbol < 256 { 9 } else if symbol < 280 { 7 } else { 8 }
+}
+
+fn fixed_literal_code(symbol : Int) -> Int {
+  let code = if symbol < 144 { 48 + symbol } else if symbol < 256 { 400 + symbol - 144 } else if symbol < 280 { symbol - 256 } else { 192 + symbol - 280 }
+  reverse_bits(code, fixed_literal_length(symbol))
+}
+
 ///|
 /// The block's symbols written, ended; the last block of all where `last`: in codes of its own made of how often each
 /// is used, or the fixed ones where those make it shorter.
@@ -440,7 +435,7 @@ fn Deflater::block(self : Deflater, last : Bool) -> Unit {
     if self.lens[i] == 0 {
       lf[self.vals[i]] = lf[self.vals[i]] + 1
     } else {
-      let lc = 257 + len_code[self.lens[i]]
+      let lc = 257 + length_code(self.lens[i])
       lf[lc] = lf[lc] + 1
       let dc = dist_code(self.vals[i])
       df[dc] = df[dc] + 1
@@ -448,21 +443,19 @@ fn Deflater::block(self : Deflater, last : Bool) -> Unit {
   }
   lf[256] = 1
   // (each code of two symbols at least: a code of one is one every decoder takes)
-  let seen = fn(f : FixedArray[Int]) {
-    let mut k = 0
-    for v in f {
-      if v > 0 {
-        k = k + 1
-      }
-    }
-    k
+  let mut literal_count = 0
+  for frequency in lf {
+    if frequency > 0 { literal_count += 1 }
   }
-  if seen(lf) < 2 {
-    lf[if lf[0] > 0 { 1 } else { 0 }] = 1
+  let extra_literal = if literal_count == 1 { if lf[0] > 0 { 1 } else { 0 } } else { -1 }
+  if extra_literal >= 0 { lf[extra_literal] = 1 }
+  let mut dist_count = 0
+  for frequency in df {
+    if frequency > 0 { dist_count += 1 }
   }
-  while seen(df) < 2 {
-    df[if df[0] > 0 { 1 } else { 0 }] = 1
-  }
+  let first_extra_dist = if df[0] > 0 { 1 } else { 0 }
+  if dist_count < 2 { df[first_extra_dist] = 1 }
+  if dist_count == 0 { df[1] = 1 }
   let ll = huff_lengths(lf, 15)
   let dl = huff_lengths(df, 15)
   let mut nl = 286
@@ -480,64 +473,62 @@ fn Deflater::block(self : Deflater, last : Bool) -> Unit {
   }
   let cl = huff_lengths(cf, 7)
   let mut nc = 19
-  while nc > 4 && cl[cl_order[nc - 1]] == 0 {
+  while nc > 4 && cl[cl_order[nc - 1].to_int()] == 0 {
     nc = nc - 1
   }
-  // how long each way is
-  let data_bits = fn(l : FixedArray[Int], d : FixedArray[Int]) {
-    let mut b = l[256]
-    for i in 0..<self.nsym {
-      if self.lens[i] == 0 {
-        b = b + l[self.vals[i]]
-      } else {
-        let lc = len_code[self.lens[i]]
-        let dc = dist_code(self.vals[i])
-        b = b + l[257 + lc] + len_extra[lc] + d[dc] + dist_extra[dc]
-      }
-    }
-    b
-  }
-  let mut head = 14 + 3 * nc
-  for s in cs {
-    head = head + cl[s] + cl_extra(s)
-  }
-  let own = head + data_bits(ll, dl) < data_bits(fixed_lens.copy(), fixed_dist_lens.copy())
+  // Only symbols in the block contribute to its size. Both encodings use the same extra bits.
+  if extra_literal >= 0 { lf[extra_literal] = 0 }
+  if dist_count < 2 { df[first_extra_dist] = 0 }
+  if dist_count == 0 { df[1] = 0 }
+  let mut excess = 14 + 3 * nc
+  for s in cs { excess += cl[s] + cl_extra(s) }
+  for s in 0..<nl { excess += lf[s] * (ll[s] - fixed_literal_length(s)) }
+  for s in 0..<nd { excess += df[s] * (dl[s] - 5) }
+  let own = excess < 0
   self.put(if last { 1 } else { 0 }, 1)
   self.put(if own { 2 } else { 1 }, 2)
-  let (l, d) = if own {
+  let (lcodes, dcodes) = if own {
     self.put(nl - 257, 5)
     self.put(nd - 1, 5)
     self.put(nc - 4, 4)
     for k in 0..<nc {
-      self.put(cl[cl_order[k]], 3)
+      self.put(cl[cl_order[k].to_int()], 3)
     }
     let ccodes = codes_of(cl)
     for k, s in cs {
       self.put(ccodes[s], cl[s])
       self.put(ce[k], cl_extra(s))
     }
-    (ll, dl)
+    (codes_of(ll), codes_of(dl))
   } else {
-    (fixed_lens.copy(), fixed_dist_lens.copy())
+    for i in 0..<nl {
+      if lf[i] == 0 { continue }
+      ll[i] = fixed_literal_length(i)
+      lf[i] = fixed_literal_code(i)
+    }
+    for i in 0..<nd {
+      if df[i] == 0 { continue }
+      dl[i] = 5
+      df[i] = reverse_bits(i, 5)
+    }
+    (lf, df)
   }
-  let lcodes = codes_of(l)
-  let dcodes = codes_of(d)
   for i in 0..<self.nsym {
     if self.lens[i] == 0 {
       let v = self.vals[i]
-      self.put(lcodes[v], l[v])
+      self.put(lcodes[v], ll[v])
     } else {
       let len = self.lens[i]
-      let lc = len_code[len]
-      self.put(lcodes[257 + lc], l[257 + lc])
-      self.put(len - len_base[lc], len_extra[lc])
+      let lc = length_code(len)
+      self.put(lcodes[257 + lc], ll[257 + lc])
+      self.put(len - len_base[lc], len_extra[lc].to_int())
       let dist = self.vals[i]
       let dc = dist_code(dist)
-      self.put(dcodes[dc], d[dc])
-      self.put(dist - dist_base[dc], dist_extra[dc])
+      self.put(dcodes[dc], dl[dc])
+      self.put(dist - dist_base[dc], dist_extra[dc].to_int())
     }
   }
-  self.put(lcodes[256], l[256])
+  self.put(lcodes[256], ll[256])
   self.nsym = 0
 }
 
@@ -706,31 +697,12 @@ pub fn PngRows::end(self : PngRows) -> Bytes {
   }
   self.z.finish()
   let z = self.z
-  let o : PngOut = PngOut::{ buf: [] }
-  for v in [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
-    o.byte(v)
-  }
-  let ihdr : PngOut = PngOut::{ buf: [] }
-  ihdr.u32(self.w.reinterpret_as_uint())
-  ihdr.u32(self.h.reinterpret_as_uint())
-  // 8 bits, RGB, deflate, filtered by row, not interlaced
-  for v in [8, 2, 0, 0, 0] {
-    ihdr.byte(v)
-  }
-  o.chunk("IHDR", ihdr.buf)
-  // zlib's head (deflate, a 32 KB window), the deflated bytes, the Adler-32 of what was deflated
-  let idat : Array[Byte] = Array::with_capacity(z.nout + 6)
-  idat.push(120.to_byte())
-  idat.push(1.to_byte())
-  for i in 0..<z.nout {
-    idat.push(z.out[i])
-  }
+  let table = png_crc_table()
+  let out = png_buffer(self.w, self.h, z.nout + 6, 2.to_byte(), table)
+  out[41] = 120.to_byte()
+  out[42] = 1.to_byte()
+  z.out.blit_to(out, len=z.nout, src_offset=0, dst_offset=43)
   let check = (self.b << 16) | self.a
-  idat.push(((check >> 24) & 0xFF).to_byte())
-  idat.push(((check >> 16) & 0xFF).to_byte())
-  idat.push(((check >> 8) & 0xFF).to_byte())
-  idat.push((check & 0xFF).to_byte())
-  o.chunk("IDAT", idat)
-  o.chunk("IEND", [])
-  collections::bytes_from_array(o.buf)
+  png_u32(out, 43 + z.nout, check)
+  png_finish(out, 47 + z.nout, table)
 }

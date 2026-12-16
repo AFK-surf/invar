@@ -2,60 +2,60 @@
 // at as their header gives it (PNG, GIF, WebP, JPEG, HEIC/HEIF, AVIF: turned as its EXIF note or irot says, as hosts
 // decode it).
 
+fn image_le16(b : Bytes, i : Int) -> Int { b[i].to_int() | (b[i + 1].to_int() << 8) }
+
+fn image_be32(b : Bytes, i : Int) -> Int { (box_be16(b, i) << 16) | box_be16(b, i + 2) }
+
 ///|
 /// The width and height a picture's bytes say it is shown at (PNG, JPEG, GIF, WebP, HEIC/HEIF, AVIF), or None: a
 /// JPEG's or HEIF's frame, its sides swapped where its EXIF orientation (5–8) or `irot` (1, 3) turns it a quarter.
 pub fn image_size(b : Bytes) -> Option[(Int, Int)] {
   let n = b.length()
-  let u8 = fn(i : Int) -> Int { if i < n { b[i].to_int() } else { 0 } }
-  let be16 = fn(i : Int) -> Int { (u8(i) << 8) | u8(i + 1) }
-  let le16 = fn(i : Int) -> Int { u8(i) | (u8(i + 1) << 8) }
-  let be32 = fn(i : Int) -> Int { (be16(i) << 16) | be16(i + 2) }
-  if n >= 24 && u8(0) == 0x89 && u8(1) == 0x50 && u8(2) == 0x4E && u8(3) == 0x47 {
-    return Some((be32(16), be32(20)))
+  if n >= 24 && b[0].to_int() == 0x89 && b[1].to_int() == 0x50 && b[2].to_int() == 0x4E && b[3].to_int() == 0x47 {
+    return Some((image_be32(b, 16), image_be32(b, 20)))
   }
-  if n >= 10 && u8(0) == 0x47 && u8(1) == 0x49 && u8(2) == 0x46 {
-    return Some((le16(6), le16(8)))
+  if n >= 10 && b[0].to_int() == 0x47 && b[1].to_int() == 0x49 && b[2].to_int() == 0x46 {
+    return Some((image_le16(b, 6), image_le16(b, 8)))
   }
-  if n >= 30 && u8(0) == 0x52 && u8(1) == 0x49 && u8(8) == 0x57 && u8(9) == 0x45 {
+  if n >= 30 && b[0].to_int() == 0x52 && b[1].to_int() == 0x49 && b[8].to_int() == 0x57 && b[9].to_int() == 0x45 {
     // RIFF….WEBP: VP8 , VP8L, VP8X
-    let kind = u8(15)
+    let kind = b[15].to_int()
     if kind == 0x20 {
-      return Some((le16(26) & 0x3FFF, le16(28) & 0x3FFF))
+      return Some((image_le16(b, 26) & 0x3FFF, image_le16(b, 28) & 0x3FFF))
     } else if kind == 0x4C {
-      let bits = u8(21) | (u8(22) << 8) | (u8(23) << 16) | (u8(24) << 24)
+      let bits = b[21].to_int() | (b[22].to_int() << 8) | (b[23].to_int() << 16) | (b[24].to_int() << 24)
       return Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
     } else if kind == 0x58 {
-      return Some(((u8(24) | (u8(25) << 8) | (u8(26) << 16)) + 1, (u8(27) | (u8(28) << 8) | (u8(29) << 16)) + 1),)
+      return Some(((b[24].to_int() | (b[25].to_int() << 8) | (b[26].to_int() << 16)) + 1, (b[27].to_int() | (b[28].to_int() << 8) | (b[29].to_int() << 16)) + 1),)
     }
     return Option::None
   }
-  if n >= 4 && u8(0) == 0xFF && u8(1) == 0xD8 {
+  if n >= 4 && b[0].to_int() == 0xFF && b[1].to_int() == 0xD8 {
     let mut i = 2
     let mut turned = false
     while i + 9 < n {
-      if u8(i) != 0xFF {
+      if b[i].to_int() != 0xFF {
         i += 1
         continue
       }
-      let m = u8(i + 1)
+      let m = b[i + 1].to_int()
       if m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7) || m == 0xFF {
         i += if m == 0xFF { 1 } else { 2 }
         continue
       }
       // an EXIF note (APP1): which way up it is shown
       if m == 0xE1 {
-        match exif_turned(b, i + 4, i + 2 + be16(i + 2)) {
+        match exif_turned(b, i + 4, i + 2 + box_be16(b, i + 2)) {
           Some(t) => turned = t
           Option::None => ()
         }
       }
       // a start of frame (not DHT C4, JPG C8, DAC CC)
       if m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC {
-        let (w, h) = (be16(i + 7), be16(i + 5))
+        let (w, h) = (box_be16(b, i + 7), box_be16(b, i + 5))
         return Some(if turned { (h, w) } else { (w, h) })
       }
-      i += 2 + be16(i + 2)
+      i += 2 + box_be16(b, i + 2)
     }
   }
   if n >= 16 && box_is(b, 4, "ftyp".to_bytes()) {
@@ -74,26 +74,26 @@ fn box_is(b : Bytes, at : Int, tag : Bytes) -> Bool {
   b[at + 3] == tag[3]
 }
 
+fn box_be32(b : Bytes, i : Int) -> Int {
+  let value = image_be32(b, i)
+  if value < 0 { -1 } else { value }
+}
+
+fn box_be16(b : Bytes, i : Int) -> Int { (box_byte(b, i) << 8) | box_byte(b, i + 1) }
+
+fn box_byte(b : Bytes, i : Int) -> Int { b[i].to_int() }
+
 ///|
 fn next_box(b : Bytes, at : Int, end : Int) -> Option[(Int, Int, Int)] {
   if at < 0 || at + 8 > end || end > b.length() {
     return Option::None
   }
-  let u8 = fn(i : Int) -> Int { b[i].to_int() }
-  let be16 = fn(i : Int) -> Int { (u8(i) << 8) | u8(i + 1) }
-  let be32 = fn(i : Int) -> Int {
-    if be16(i) >= 0x8000 {
-      -1
-    } else {
-      (be16(i) << 16) | be16(i + 2)
-    }
-  }
-  let sz = be32(at)
+  let sz = box_be32(b, at)
   if sz == 1 {
-    if at + 16 > end || be32(at + 8) != 0 {
+    if at + 16 > end || box_be32(b, at + 8) != 0 {
       return Option::None
     }
-    let big = be32(at + 12)
+    let big = box_be32(b, at + 12)
     if big < 16 || at + big > end {
       return Option::None
     }
@@ -122,15 +122,6 @@ fn heif_brand(b : Bytes, at : Int) -> Bool {
 /// shown at (`pitm` → `iprp` `ipco`/`ipma`: `ispe`, turned a quarter where `irot` is 90° or 270°).
 fn heif_size(b : Bytes) -> Option[(Int, Int)] {
   let n = b.length()
-  let u8 = fn(i : Int) -> Int { b[i].to_int() }
-  let be16 = fn(i : Int) -> Int { (u8(i) << 8) | u8(i + 1) }
-  let be32 = fn(i : Int) -> Int {
-    if be16(i) >= 0x8000 {
-      -1
-    } else {
-      (be16(i) << 16) | be16(i + 2)
-    }
-  }
   guard next_box(b, 0, n) is Some((ft_tag, ft_body, ft_end)) &&
   box_is(b, ft_tag, "ftyp".to_bytes()) &&
   ft_body + 8 <= ft_end else {
@@ -158,11 +149,11 @@ fn heif_size(b : Bytes) -> Option[(Int, Int)] {
     while next_box(b, c, bend) is Some((ctag, cbody, cend)) {
       c = cend
       if box_is(b, ctag, "pitm".to_bytes()) && cbody + 4 <= cend {
-        let ver = u8(cbody)
+        let ver = box_byte(b, cbody)
         if ver == 0 && cbody + 6 <= cend {
-          primary = be16(cbody + 4)
+          primary = box_be16(b, cbody + 4)
         } else if ver >= 1 && cbody + 8 <= cend {
-          primary = be32(cbody + 4)
+          primary = box_be32(b, cbody + 4)
         }
       } else if box_is(b, ctag, "iprp".to_bytes()) {
         let mut ip = cbody
@@ -173,17 +164,17 @@ fn heif_size(b : Bytes) -> Option[(Int, Int)] {
             while next_box(b, kp, pend) is Some((ktag, kbody, kend)) {
               kp = kend
               if box_is(b, ktag, "ispe".to_bytes()) && kbody + 12 <= kend {
-                props.push((be32(kbody + 4), be32(kbody + 8), -1))
+                props.push((box_be32(b, kbody + 4), box_be32(b, kbody + 8), -1))
               } else if box_is(b, ktag, "irot".to_bytes()) && kbody + 1 <= kend {
-                props.push((0, 0, u8(kbody) & 3))
+                props.push((0, 0, box_byte(b, kbody) & 3))
               } else {
                 props.push((0, 0, -1))
               }
             }
           } else if box_is(b, ptag, "ipma".to_bytes()) && pbody + 8 <= pend {
-            let ver = u8(pbody)
-            let wide = (u8(pbody + 3) & 1) != 0
-            let count = be32(pbody + 4)
+            let ver = box_byte(b, pbody)
+            let wide = (box_byte(b, pbody + 3) & 1) != 0
+            let count = box_be32(b, pbody + 4)
             let mut q = pbody + 8
             if count > 0 {
               for _ in 0..<count {
@@ -191,8 +182,8 @@ fn heif_size(b : Bytes) -> Option[(Int, Int)] {
                 if q + id_len + 1 > pend {
                   break
                 }
-                let item_id = if ver < 1 { be16(q) } else { be32(q) }
-                let m = u8(q + id_len)
+                let item_id = if ver < 1 { box_be16(b, q) } else { box_be32(b, q) }
+                let m = box_byte(b, q + id_len)
                 q += id_len + 1
                 let step = if wide { 2 } else { 1 }
                 if q + m * step > pend {
@@ -200,7 +191,7 @@ fn heif_size(b : Bytes) -> Option[(Int, Int)] {
                 }
                 let idxs : Array[Int] = []
                 for _ in 0..<m {
-                  let idx = if wide { be16(q) & 0x7FFF } else { u8(q) & 0x7F }
+                  let idx = if wide { box_be16(b, q) & 0x7FFF } else { box_byte(b, q) & 0x7F }
                   idxs.push(idx)
                   q += step
                 }
@@ -255,57 +246,47 @@ fn heif_size(b : Bytes) -> Option[(Int, Int)] {
   Option::None
 }
 
+fn exif_u16(b : Bytes, end : Int, t : Int, le : Bool, i : Int) -> Int {
+  let at = t + i
+  if at < 0 || at >= end - 1 { return -1 }
+  if le { image_le16(b, at) } else { box_be16(b, at) }
+}
+
+fn exif_u32(b : Bytes, end : Int, t : Int, le : Bool, i : Int) -> Int {
+  let at = t + i
+  if at < 0 || at >= end - 3 { return -1 }
+  let value = if le { image_le16(b, at) | (image_le16(b, at + 2) << 16) } else { image_be32(b, at) }
+  if value < 0 { -1 } else { value }
+}
+
 ///|
 /// Whether the APP1 note in `b` from `at` to `end` (`Exif\0\0`, then a TIFF) says its picture is shown turned a quarter
 /// (orientation 5–8); None for one that is not EXIF or says no orientation.
 fn exif_turned(b : Bytes, at : Int, end : Int) -> Option[Bool] {
   let end = if end < b.length() { end } else { b.length() }
-  let u8 = fn(i : Int) -> Int { if i >= 0 && i < end { b[i].to_int() } else { -1 } }
-  let exif = [0x45, 0x78, 0x69, 0x66, 0, 0]
-  for k, v in exif {
-    if u8(at + k) != v {
-      return Option::None
-    }
+  if at < 0 || end < 8 || at > end - 8 || image_be32(b, at) != 0x45786966 || box_be16(b, at + 4) != 0 {
+    return Option::None
   }
-  // the TIFF: its byte order, 42, where its first directory is
   let t = at + 6
-  let le = if u8(t) == 0x49 && u8(t + 1) == 0x49 {
+  let le = if box_be16(b, t) == 0x4949 {
     true
-  } else if u8(t) == 0x4D && u8(t + 1) == 0x4D {
+  } else if box_be16(b, t) == 0x4D4D {
     false
   } else {
     return Option::None
   }
-  let u16 = fn(i : Int) -> Int {
-    let (x, y) = (u8(t + i), u8(t + i + 1))
-    if x < 0 || y < 0 {
-      -1
-    } else if le {
-      x | (y << 8)
-    } else {
-      (x << 8) | y
-    }
-  }
-  let u32 = fn(i : Int) -> Int {
-    let (lo, hi) = if le { (u16(i), u16(i + 2)) } else { (u16(i + 2), u16(i)) }
-    if lo < 0 || hi < 0 || hi >= 0x8000 {
-      -1
-    } else {
-      (hi << 16) | lo
-    }
-  }
-  if u16(2) != 42 {
+  if exif_u16(b, end, t, le, 2) != 42 {
     return Option::None
   }
-  let ifd = u32(4)
-  let count = if ifd < 0 { -1 } else { u16(ifd) }
+  let ifd = exif_u32(b, end, t, le, 4)
+  let count = if ifd < 0 { -1 } else { exif_u16(b, end, t, le, ifd) }
   if count < 0 {
     return Option::None
   }
   for k in 0..<count {
     let e = ifd + 2 + k * 12
-    if u16(e) == 0x0112 {
-      let o = u16(e + 8)
+    if exif_u16(b, end, t, le, e) == 0x0112 {
+      let o = exif_u16(b, end, t, le, e + 8)
       return if o < 0 { Option::None } else { Some(o >= 5 && o <= 8) }
     }
   }
@@ -315,14 +296,5 @@ fn exif_turned(b : Bytes, at : Int, end : Int) -> Option[Bool] {
 ///|
 /// Whether `b` starts as a PNG does (its eight bytes' signature).
 pub fn is_png(b : Bytes) -> Bool {
-  let sig = [137, 80, 78, 71, 13, 10, 26, 10]
-  if b.length() < sig.length() {
-    return false
-  }
-  for i, v in sig {
-    if b[i].to_int() != v {
-      return false
-    }
-  }
-  true
+  b.length() >= 8 && image_be32(b, 0) == 0x89504E47U.reinterpret_as_int() && image_be32(b, 4) == 0x0D0A1A0A
 }
