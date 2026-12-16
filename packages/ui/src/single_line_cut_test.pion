@@ -178,3 +178,105 @@ test "cold single line fitting a wide box needs no layout, a narrow box defers s
   mwf_check(physical_equal(narrow, empty_shaped) && text_cache.shaped == 0 && t.fake.shape_log.is_empty(), "narrow title shaped before probing")
   t.dispose()
 }
+
+fn cap_metrics(words : String, look : view::WordsLook, cap : Bool, trim : Bool) -> (Double, Double, Double, Double) {
+  let row = flex::Node::new()
+  row.set_style_direction(.Row)
+  row.set_style_align_items(.Baseline)
+  let n = flex::Node::new()
+  n.set_style_shrink(1.0)
+  n.set_style_min_width(.Pt(0.0))
+  n.set_measure(fn(w, wm, _, _) {
+    if wm == .Exactly { return view_exact_line(words, look, w, 1.0, Some(true), 0, trim) }
+    view_words_measure_set(words, look, false, w, 1.0, tabular=Some(true), trim=trim, capped=cap && flex::measure_width_capped())
+  })
+  row.add(n)
+  // Ask for an exact baseline once so the node keeps reporting it
+  // after the row stops requesting baseline alignment.
+  n.set_style_width_pt(260.0)
+  flex::compute(row, width=260.0, round=false)
+  n.set_style_width_auto()
+  row.set_style_align_items(.FlexStart)
+  flex::compute(row, width=260.0, round=false)
+  (n.width, n.height, n.first_baseline(), n.first_line_mid())
+}
+
+test "capped width measures only a prefix and preserves single line metrics" {
+  let t = Tester::new(fn(_) { () }, w=260.0, h=80.0)
+  let k = view::WordsLook::{ ..view::words_plain, size: 16.0, line: 22.0, wrap: false }
+  for words in [cut_repeat("中", 249) + "7", cut_repeat("W", 250)] {
+    for trim in [false, true] {
+      clear_shapes()
+      t.fake.shape_log.clear()
+      let actual = cap_metrics(words, k, true, trim)
+      let mut units = 0
+      for e in t.fake.shape_log {
+        units += e.0.length()
+        if e.0.starts_with("中") { mwf_check((e.1 & hostapi::style_tabular) != 0, "suffix digit") }
+      }
+      mwf_check(units > 0 && units < 125, "unexpected shaping \{units}")
+      clear_shapes()
+      let expected = cap_metrics(words, k, false, trim)
+      mwf_check(!actual.2.is_nan() && actual == expected, "capped metrics")
+      t.fake.shape_log.clear()
+      mwf_check(cap_metrics(words, k, true, trim) == expected && t.fake.shape_log.is_empty(), "warm path")
+    }
+  }
+  let narrow = FixedArray::make(95, 0.05)
+  t.latin_advances(narrow, narrow)
+  let words = cut_repeat("i", 250)
+  clear_shapes()
+  t.fake.shape_log.clear()
+  let actual = cap_metrics(words, k, true, false)
+  let mut prefix = false
+  let mut full = false
+  for e in t.fake.shape_log {
+    if e.0.starts_with("i") {
+      if e.0 == words { full = true } else { prefix = true }
+    }
+  }
+  mwf_check(prefix && full && actual.0 < 260.0 && actual == cap_metrics(words, k, false, false), "compressed face fallback")
+  t.dispose()
+}
+
+test "capped width through the tree host matches warm full shaping with and without a structure box" {
+  let words = cut_repeat("中", 250)
+  let k = view::WordsLook::{ ..view::words_plain, size: 16.0, line: 22.0, wrap: false }
+  let layout = fn(wrapped : Bool, warm : Bool) {
+    let t = Tester::new(fn(_) { () }, w=260.0, h=80.0)
+    t.check_looks(false)
+    let leaves : Array[view::View] = []
+    set_view_app(fn(root) {
+      root.as_row()
+      let make = fn(p : view::View) {
+        p.box(fn(v) {
+          v.words(words, look=k).min_width(Some(0.0))
+          if wrapped { v.cut() } else { v.shrink(1.0) }
+          leaves.push(v)
+        })
+        ()
+      }
+      if wrapped { root.show(fn() { true }, make, at_once=true) } else { make(root) }
+      root.box(fn(v) { v.width(40.0).height(16.0); leaves.push(v) })
+      ()
+    })
+    guard view_tree() is Some(tree) else { panic("missing tree") }
+    clear_shapes()
+    if warm { view_words_measure(words, k, 260.0, 1.0) }
+    t.fake.shape_log.clear()
+    view_window.v = (260.0, 80.0)
+    tree.frame(260.0, 80.0)
+    let mut units = 0
+    for e in t.fake.shape_log { units += e.0.length() }
+    mwf_check(if warm { units == 0 } else { units > 0 && units < 125 }, "wrapped \{wrapped} warm \{warm} shaped \{units}")
+    view_flush_glyphs_ahead()
+    t.draw()
+    for e in t.fake.shape_log { mwf_check(e.0 != words, "full shape on first paint") }
+    let boxes = (leaves[0].rect(), leaves[1].rect())
+    t.dispose()
+    boxes
+  }
+  for wrapped in [false, true] {
+    mwf_check(layout(wrapped, false) == layout(wrapped, true), "tree geometry changed")
+  }
+}

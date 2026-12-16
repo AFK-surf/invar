@@ -12,6 +12,8 @@ let out_h : collections::Cell[Double] = collections::cell(0.0)
 
 let out_b : collections::Cell[Double] = collections::cell(0.0)
 
+let measure_cap_w : collections::Cell[Bool] = collections::cell(false)
+let measure_capped_hit : collections::Cell[Bool] = collections::cell(false)
 let reusing : collections::Cell[Bool] = collections::cell(false)
 
 let pre_enabled : collections::Cell[Bool] = collections::cell(true)

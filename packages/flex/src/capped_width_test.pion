@@ -1,0 +1,160 @@
+test "capped width stays out of leaf and wrapper caches across reuse" {
+  for depth in 0..<3 {
+    let root = Node::new()
+    root.style.set_direction(.Row)
+    let leaf = Node::new()
+    let mut caps = 0
+    let mut full = 0
+    leaf.set_measure(fn(w, mode, _, _) {
+      if measure_width_capped() {
+        debug_assert(mode == .AtMost, "only at most")
+        caps += 1
+        note_measure_width_capped()
+        let nested = Node::new()
+        nested.set_measure(fn(_, _, _, _) {
+          debug_assert(!measure_width_capped() && !measure_capped_hit.v, "nested scope")
+          (20.0, 10.0)
+        })
+        compute(nested, round=false)
+        debug_assert(measure_width_capped() && measure_capped_hit.v, "outer scope")
+        return (w + 10.0, 20.0)
+      }
+      if mode == .AtMost { full += 1 }
+      (1000.0, 20.0)
+    })
+    leaf.style.shrink = 1.0
+    let item = if depth == 0 { leaf } else {
+      let box = Node::new()
+      box.style.set_direction(if depth == 1 { .Column } else { .Row })
+      box.style.shrink = 1.0
+      box.add(leaf)
+      box
+    }
+    root.add(item)
+    let peer = Node::new()
+    peer.style.shrink = 0.0
+    peer.style.set_width(.Pt(100.0))
+    root.add(peer)
+    compute(root, width=220.0, reuse=true, round=false)
+    debug_assert(caps > 0 && full == 0 && item.width == 120.0, "wrapper \{depth}, \{caps} probes \{full} full")
+    debug_assert(!measure_width_capped() && !measure_capped_hit.v, "scope ended")
+    let before = caps
+    peer.style.shrink = 1.0
+    peer.set_dirty(true)
+    root.set_dirty(true)
+    compute(root, width=220.0, reuse=true, round=false)
+    // A fit-content row first clamps to 220, then shrinks again at
+    // its assigned width. That inner, now definite row can probe again.
+    let expected = if depth == 2 { 151.25 } else { 200.0 }
+    debug_assert((depth == 2 || caps == before) && full > 0 && item.width == expected, "stale basis \{depth} \{item.width}")
+  }
+}
+
+test "capped width excludes basis dependent layouts" {
+  for mode in 0..<10 {
+    let root = Node::new()
+    root.style.set_direction(.Row)
+    let leaf = Node::new()
+    leaf.style.shrink = if mode == 0 { 0.5 } else { 1.0 }
+    let mut seen = false
+    leaf.set_measure(fn(_, _, _, _) {
+      seen = true
+      debug_assert(!measure_width_capped(), "unexpected probe \{mode}")
+      (1000.0, 20.0)
+    })
+    if mode == 1 { root.style.set_wrap(.Wrap) }
+    if mode == 2 { root.style.set_overflow(.Scroll) }
+    if mode == 3 {
+      let box = Node::new()
+      box.style.set_direction(.Column)
+      box.style.set_align_items(.Stretch)
+      box.style.shrink = 1.0
+      box.add(leaf)
+      let peer = Node::new()
+      peer.set_measure(fn(w, _, _, _) { (w, if w < 300.0 { 40.0 } else { 20.0 }) })
+      box.add(peer)
+      root.add(box)
+    } else { root.add(leaf) }
+    if mode == 8 { root.style.set_align_items(.Baseline) }
+    if mode == 9 { root.style.set_align_items(.FirstLineCenter) }
+    if mode >= 5 {
+      let peer = Node::new()
+      peer.style.shrink = if mode == 5 { 1.0 } else { 0.0 }
+      if mode == 6 { peer.style.set_margin_left(.Pt(-5.0)) }
+      if mode == 7 { root.style.set_gap_col(.Pt(-5.0)) }
+      root.add(peer)
+    }
+    if mode == 4 { compute(root, round=false) } else { compute(root, width=260.0, round=false) }
+    debug_assert(seen, "unmeasured leaf")
+  }
+}
+
+test "capped width preserves crowded row geometry after last resort" {
+  let layout = fn(enabled : Bool) {
+    let root = Node::new()
+    root.style.set_direction(.Row)
+    let leaf = Node::new()
+    leaf.style.shrink = 1.0
+    leaf.style.set_min_width(.Pt(180.0))
+    leaf.style.set_soft_min(0.0)
+    let mut hit = false
+    leaf.set_measure(fn(w, _, _, _) {
+      if enabled && measure_width_capped() {
+        hit = true
+        note_measure_width_capped()
+        return (w + 20.0, 24.0)
+      }
+      (4000.0, 24.0)
+    })
+    root.add(leaf)
+    let peer = Node::new()
+    peer.style.shrink = 0.0
+    peer.style.set_width(.Pt(200.0))
+    peer.style.set_soft_min(0.0)
+    root.add(peer)
+    compute(root, width=260.0, round=false)
+    debug_assert(hit == enabled && peer.width < 200.0, "last resort")
+    (leaf.left, leaf.width, leaf.height, peer.left, peer.width, peer.height)
+  }
+  debug_assert(layout(true) == layout(false), "crowded row changed")
+}
+
+test "capped width leaves a definite row measurement reusable" {
+  let row = Node::new()
+  row.style.set_direction(.Row)
+  let leaf = Node::new()
+  leaf.style.shrink = 1.0
+  let mut probes = 0
+  leaf.set_measure(fn(w, _, _, _) {
+    if measure_width_capped() {
+      probes += 1
+      note_measure_width_capped()
+      return (w + 10.0, 24.0)
+    }
+    (1000.0, 24.0)
+  })
+  row.add(leaf)
+  debug_assert(measured_height(row, 260.0) == 24.0 && probes == 1, "missing probe")
+  debug_assert(measured_height(row, 260.0) == 24.0 && probes == 1, "exact row was measured twice")
+  debug_assert(!measure_width_capped() && !measure_capped_hit.v, "probe escaped the definite row")
+}
+
+test "capped width skips a nonshrinking leaf in an auto width row wrapper" {
+  let root = Node::new()
+  root.style.set_direction(.Row)
+  let wrapper = Node::new()
+  wrapper.style.set_direction(.Row)
+  wrapper.style.shrink = 1.0
+  let leaf = Node::new()
+  leaf.style.shrink = 0.0
+  let mut measured = false
+  leaf.set_measure(fn(_, mode, _, _) {
+    if mode == .AtMost { measured = true }
+    debug_assert(!measure_width_capped(), "row forwarded a probe to a nonshrinking leaf")
+    (1000.0, 20.0)
+  })
+  wrapper.add(leaf)
+  root.add(wrapper)
+  compute(root, width=260.0, round=false)
+  debug_assert(measured && leaf.width == 1000.0, "expected the intrinsic text width")
+}

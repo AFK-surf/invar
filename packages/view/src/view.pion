@@ -10297,6 +10297,10 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         let prev_origin_x = tree.measuring_origin_x
         let prev_origin_known = tree.measuring_origin_known
         let aux = tree.perf_aux()
+        let prev_capped = aux.capped_words
+        aux.capped_words = wm == .AtMost && offered >= 0.0 && flex::measure_width_capped() &&
+        !look.words_look.wrap && !look.words_breaks() && look.extra_part.runs.is_empty() &&
+        (physical_equal(nd.interact, no_node_interact) || nd.interact.motion.shorter.length() == 0)
         let prev_exact = aux.exact_words
         aux.exact_words = if wm == .Exactly && !look.words_look.wrap && !look.words_breaks() && look.extra_part.runs.is_empty() {
           NodeId::{ at: at, gen: nd.gen() }
@@ -10324,6 +10328,7 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
             scale,
           )
         }
+        aux.capped_words = prev_capped
         aux.exact_words = prev_exact
         if t0 >= 0.0 {
           let t1 = tree.part_began()
