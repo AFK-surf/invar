@@ -678,6 +678,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     }
     close_inner(open)
   }
+  let has_nav_veils = !nav_veils.is_empty() && view_app.v is Some(app) && app.root().tree_id() == tree.root().tree_id()
   tree.each_drawn_laid(fn(c, x, y, a, s, ux, uy) {
     match only_under {
       Some(rid) => if !tree.holds_in_order(rid, c.id) { return }
@@ -817,6 +818,22 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
           rings.push((c.id, taken[ti]))
           ring_folds.push((0, ring_at, 0))
           ti = ti - 1
+        }
+      }
+    }
+    if has_nav_veils && nav_veils.get(c.id) is Some(veil) &&
+    veil(x, y, c.w * s, c.h * s, self.clock) is Some((vx, vy, vw, vh, ink)) {
+      let alpha = match nav_veil_look_at(c.id, self.clock) {
+        Some((opacity, _, _, _)) => opacity
+        None => 1.0
+      }
+      let veil_a = a_eff * alpha
+      if veil_a > 0.0 {
+        let at = self.ninst
+        self.emit_rect(vx, vy, vw, vh, 0.0, ink, 0.0, 0L, veil_a)
+        if at < self.ninst {
+          rings.push((c.id, self.shot_ring_take(at)))
+          ring_folds.push((0, at, 0))
         }
       }
     }

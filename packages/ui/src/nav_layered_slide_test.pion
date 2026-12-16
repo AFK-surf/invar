@@ -1,5 +1,6 @@
 import "view"
 import "signals"
+import "hostapi"
 
 ///| Compare the old placement path with the same slide on the pixel grid. Keep the
 ///| window-space strip as well as the ink: a missing cut may be hidden by an opaque page.
@@ -55,7 +56,10 @@ test "layered slides keep both pages moving by their looks" {
   set_reduced_motion(Some(false))
   for left in [false, true] {
     let baseline : Array[LayeredFrame] = []
-    for fast in [false, true] {
+    // The third pass draws looks-only frames without a whole reference build after them,
+    // as a host does: the veil's opacity must come from its look alone.
+    for pass in [0, 1, 2] {
+      let fast = pass > 0
       let samples : Array[LayeredFrame] = if fast { [] } else { baseline }
       // A custom preset stays on shift. Its tab duration does not affect push/pop.
       let preset = NavTransition::layered()
@@ -74,6 +78,7 @@ test "layered slides keep both pages moving by their looks" {
         })
       }, w=390.0, h=844.0, platform=2)
       t.set_frame_period(1000.0 / (if left { 120.0 } else { 60.0 }))
+      t.check_looks(pass != 2)
       t.frames(5, ms=16.0)
       nav.push("detail")
       layered_frames(t, nav, "push", samples, fast)
@@ -134,6 +139,7 @@ test "layered slides keep both pages moving by their looks" {
           debug_assert(old.words == got.words, "visible words at \{i}")
         }
       }
+      t.check_looks(true)
       nav.rise("modal")
       t.run_for(move_most_ms)
       debug_assert(nav.risen(), "sheet rose")
@@ -334,4 +340,152 @@ test "a row clip narrower than its column's on any one edge is drawn loose" {
       debug_assert(slide_row_clip_case(across, false, Some(cut)) == 0, "edge \{edge}, across \{across}: neither made nor reused rows are drawn by a header")
     }
   }
+}
+
+///| What a layered page costs: no node of its own for the veil, nothing more laid out, no
+///| more bindings run than a page that slides by its placement, as it opens and as it slides.
+test "layered pages make, lay out and bind no more than shifted pages" {
+  set_reduced_motion(Some(false))
+  let costs : Array[(Int, Int, Int, Int, Int, Int)] = []
+  for layered in [false, true] {
+    let preset = NavTransition::layered()
+    // A custom preset stays on shift. Its tab duration does not affect push/pop.
+    let tr = if layered { preset } else { NavTransition::{ ..preset, tab_ms: 261.0 } }
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let t = Tester::tree(fn(root : view::View) {
+      nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, most=120.0, transition=tr, keeps_made=true, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) {
+          for i = 0; i < 8; i = i + 1 {
+            m.box(fn(row) { row.height(44.0).words(p + " row \{i}") })
+          }
+        }))
+      })
+    }, w=390.0, h=844.0, platform=2)
+    t.frames(3, ms=16.0)
+    guard view_app.v is Some(tree) else { abort("no tree") }
+    let open = tree.work()
+    t.tree_frames_from_now()
+    nav.push("detail")
+    t.run_for(move_most_ms + 200.0)
+    debug_assert(nav.mode == 0, "push settled")
+    let mut made = 0
+    let mut laid = 0
+    let mut bindings = 0
+    for f in t.tree_frames() {
+      made += f.made
+      laid += f.laid
+      bindings += f.bindings
+    }
+    costs.push((open.made, open.laid, open.bindings_run, made, laid, bindings))
+    t.dispose()
+  }
+  let (base, got) = (costs[0], costs[1])
+  debug_assert(got.0 == base.0 && got.1 == base.1 && got.2 <= base.2, "open: \{got.0} made \{got.1} laid \{got.2} bindings, shifted \{base.0} \{base.1} \{base.2}")
+  debug_assert(got.3 == base.3 && got.4 == base.4 && got.5 <= base.5, "push: \{got.3} made \{got.4} laid \{got.5} bindings, shifted \{base.3} \{base.4} \{base.5}")
+  set_reduced_motion(None)
+}
+
+test "a layered page look leaves its veil and edge at their gesture opacity in a snapshot" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("home", from_left=fn(_, _) { false })
+  let stacks : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let stack = nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, transition=NavTransition::layered(), keeps_made=true, made=fn(p) {
+      Some(("page", fn(m, _, _, _, _) { m.words(p) |> ignore }))
+    })
+    stacks.push(stack)
+  }, w=390.0, h=844.0, platform=2)
+  t.frames(5, ms=16.0)
+  nav.push("detail")
+  t.run_for(move_most_ms + 150.0)
+  t.back_raw(0, 0.0, t.time())
+  debug_assert(t.frame_as_host(), "gesture began")
+  guard view_tree() is Some(tree) else { abort("missing tree") }
+  let mut count = 0
+  for h in node_looks {
+    if h.is_nav_veil && tree.view_of(h.id) is Some(pv) {
+      pv.visual_look(alpha_only=true, fn(_) { (1.0, 0.0, 0.0, 1.0e300) })
+      count += 1
+    }
+  }
+  debug_assert(count == 2, "both pages have a veil")
+  t.back_raw(1, 195.0, t.time())
+  debug_assert(t.frame_as_host(), "gesture advanced")
+  let veils = fn(inst : FixedArray[Float], count : Int) {
+    let rects = []
+    for i in 0..<count {
+      let b = i * inst_size
+      if inst[b + 5] == 0.0f && inst[b + 3] == 844.0f && (inst[b + 2] == 1.0f || inst[b + 2] == 390.0f) &&
+      inst[b + 8] == 0.0f && inst[b + 9] == 0.0f && inst[b + 10] == 0.0f && inst[b + 11] > 0.0f {
+        rects.push((inst[b], inst[b + 1], inst[b + 2], inst[b + 3], inst[b + 11]))
+      }
+    }
+    rects
+  }
+  let ctx = t.ctx()
+  let screen = veils(ctx.inst, ctx.ninst)
+  debug_assert(screen.length() == 2 && screen[0].4 < 1.0f && screen[1].4 < 1.0f && screen[0].2 != screen[1].2, "both the scrim and the edge stay translucent")
+  let captured = []
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_, _, _, _, inst, count) {
+    captured.extend(veils(inst, count))
+    true
+  }
+  ext.layer_destroy = fn(_) { () }
+  guard capture_node_snapshot(stacks[0]) is Some(snapshot) else { abort("the held stack has a snapshot") }
+  debug_assert(captured == screen, "snapshot keeps both screen rectangles, order and opacity")
+  snapshot.release()
+  t.back_raw(1, 390.0, t.time())
+  debug_assert(t.frame_as_host() && nav.p_at(ctx.clock) == 1.0, "the held page has moved one width")
+  captured.clear()
+  guard capture_node_snapshot(stacks[0]) is Some(end) else { abort("the held stack has a snapshot at the endpoint") }
+  debug_assert(captured.is_empty(), "fully uncovered snapshot contains no visible black scrim or edge")
+  end.release()
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "wide layered pages keep their scrim and leading edge aligned through push and pop" {
+  set_reduced_motion(Some(false))
+  let w = 768.0
+  let h = 844.0
+  for left in [false, true] {
+    let nav = Nav::new("home", from_left=fn(_, _) { left })
+    let preset = NavTransition::layered()
+    let t = Tester::tree(fn(root : view::View) {
+      nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, transition=preset, keeps_made=true, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) { m.words(p) |> ignore }))
+      })
+    }, w=w, h=h, platform=2, scale=1.0)
+    t.check_looks(false)
+    t.frames(4, ms=16.0)
+    let way = if left { -1.0 } else { 1.0 }
+    for push in [true, false] {
+      if push { nav.push("detail") } else { nav.pop() }
+      let mut samples = 0
+      for i in 0..<150 {
+        if nav.mode == 0 { break }
+        if !t.frame_as_host() || nav.mode == 0 { continue }
+        let p = nav.p_at(t.ctx().clock)
+        if p <= 0.02 || p >= 0.90 { continue }
+        let edge = (way * w * p + 0.5).floor() + (if left { w - 1.0 } else { 0.0 })
+        let scrim = (way * w * (p - 1.0) * preset.under_parallax + 0.5).floor()
+        let mut seen = 0
+        for rect in t.drawn_rects() {
+          if rect.3 != h || rect.4 <= 0L || rect.4 > 255L { continue }
+          if rect.2 == w || rect.2 == 1.0 {
+            let want = if rect.2 == w { scrim } else { edge }
+            debug_assert(rect.0 == want && rect.1 == 0.0, "wide page: x=\{rect.0}, expected \{want}, width=\{rect.2}")
+            seen += 1
+          }
+        }
+        debug_assert(seen == 2, "both page decorations visible")
+        samples += 1
+      }
+      debug_assert(samples > 2 && nav.mode == 0, "the wide slide settled after sampling its motion")
+    }
+    t.dispose()
+  }
+  set_reduced_motion(None)
 }

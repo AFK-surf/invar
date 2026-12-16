@@ -1,0 +1,14 @@
+import "signals"
+
+test "slides wakes looks on input without a sliding predicate" {
+  let input = signals::signal(0.0)
+  let wakes = signals::ref_new(0)
+  let tree = Tree::new(fn(root) {
+    root.slides(fn(_) { input.untracked() }, fn() { -1.0 }, woke=fn() { input.get() }) |> ignore
+  })
+  tree.on_look_set(Some(fn() { wakes.v += 1 }))
+  input.set(24.0)
+  tree.pull()
+  debug_assert(wakes.v == 1, "the input asks for one look frame")
+  tree.dispose()
+}

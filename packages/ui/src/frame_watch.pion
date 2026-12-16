@@ -769,14 +769,16 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
   let a = c.inst
   let mut mutated = false
   let mut last = view::NodeId::{ at: -1, gen: -1 }
+  let mut last_is_veil = false
   let mut cur : Option[(Double, Double, Double, Double)] = None
   for h in node_looks {
     if h.at >= c.ninst {
       continue
     }
-    if last != h.id {
+    if last != h.id || last_is_veil != h.is_nav_veil {
       last = h.id
-      cur = tree.node_look_at(h.id, c.clock)
+      last_is_veil = h.is_nav_veil
+      cur = if h.is_nav_veil { nav_veil_look_at(h.id, c.clock) } else { tree.node_look_at(h.id, c.clock) }
       if apply_wakes {
         match cur {
           Some((_, _, _, next_at)) =>

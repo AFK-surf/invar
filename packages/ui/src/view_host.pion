@@ -1347,6 +1347,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   old_bars.clear()
   nav_views.clear()
   nav_veils.clear()
+  nav_veil_looks.clear()
   nav_clips.clear()
   nav_clips_now.clear()
   old_boxes.clear()
@@ -2492,6 +2493,7 @@ fn old_frame(c : Ctx) -> Unit {
 ///|
 /// One render-thread loan. Reentrant paint owns a separate set of stacks.
 struct ViewPaintScratch {
+  mut nav_veil_rings : Array[(Int, view::NodeId, Double)]
   mut ring_buf : RingBuf
   mut oversized : Bool
   mut clipping : Array[view::NodeId]
@@ -2526,6 +2528,7 @@ struct ViewPaintScratch {
 ///|
 fn ViewPaintScratch::new() -> ViewPaintScratch {
   ViewPaintScratch::{
+    nav_veil_rings: [],
     ring_buf: RingBuf::new(),
     oversized: false,
     clipping: [],
@@ -2560,6 +2563,7 @@ fn ViewPaintScratch::new() -> ViewPaintScratch {
 
 ///|
 fn ViewPaintScratch::reset(self : ViewPaintScratch) -> Unit {
+  self.nav_veil_rings.clear()
   if self.ring_buf.slab.length() > inst_size * 16 || !self.ring_buf.ids.is_empty() {
     self.ring_buf = RingBuf::new()
   }
@@ -2831,7 +2835,7 @@ fn paint_walk_close_to_node(self : Ctx, st : ViewPaintScratch, tree : view::Tree
     } else if lens_first {
       paint_walk_close_lens_top(self, st)
     } else {
-      self.view_ring_pop_put(ring_buf)
+      self.view_ring_pop_put(ring_buf, st.nav_veil_rings)
     }
   }
   while clipping_out.length() > 0 && !tree.holds_in_order(clipping_out[clipping_out.length() - 1], next) {
@@ -2875,7 +2879,7 @@ fn paint_walk_close_all(self : Ctx, st : ViewPaintScratch, tree : view::Tree) ->
     } else if lens_first {
       paint_walk_close_lens_top(self, st)
     } else {
-      self.view_ring_pop_put(ring_buf)
+      self.view_ring_pop_put(ring_buf, st.nav_veil_rings)
     }
   }
   while clipping_out.length() > 0 {
@@ -2919,7 +2923,7 @@ fn paint_walk_close_scopes_inside(self : Ctx, st : ViewPaintScratch, tree : view
     } else if lens_first {
       paint_walk_close_lens_top(self, st)
     } else {
-      self.view_ring_pop_put(ring_buf)
+      self.view_ring_pop_put(ring_buf, st.nav_veil_rings)
     }
   }
   while clipping_out.length() > 0 && tree.holds_in_order(owner, clipping_out[clipping_out.length() - 1]) {
@@ -2962,7 +2966,7 @@ fn paint_walk_close_down(self : Ctx, st : ViewPaintScratch, tree : view::Tree, o
     } else if lens_first {
       paint_walk_close_lens_top(self, st)
     } else {
-      self.view_ring_pop_put(ring_buf)
+      self.view_ring_pop_put(ring_buf, st.nav_veil_rings)
     }
   }
 }
@@ -3934,14 +3938,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // all it holds passed over; else drawn, and kept as it ends where it can be drawn so again. So too what else holds
     // others, gone through again and again with nothing of it changed (ride_holder), in a row or in none, not in a list
     // drawn whole as one but in its rows; one found holding a row or an old view let be, never begun again)
-    let nav_veil = if has_nav_veils {
-      match nav_veils.get_at(cat, cgen) {
-        Some(veil) => veil(x, y, cw * s, ch * s, self.clock)
-        Option::None => None
-      }
-    } else {
-      None
-    }
     let nav_clip = if has_nav_clips {
       match nav_clips.get_at(cat, cgen) {
         Some(clip) => clip(x, cw * s, self.clock)
@@ -3956,6 +3952,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         y = y + l.ay
       }
       Option::None => ()
+    }
+    let nav_veil = if has_nav_veils {
+      match nav_veils.get_at(cat, cgen) {
+        Some(veil) => veil(x, y, cw * s, ch * s, self.clock)
+        Option::None => None
+      }
+    } else {
+      None
     }
     if (pflags & view::PAINT_SECTION_SLOT) != 0 {
       match tree.section_clip_of(cid) {
@@ -5044,6 +5048,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let vk = self.ninst
         self.emit_rect(vx, vy, vw, vh, 0.0, ink, 0.0, 0L, a)
         if vk < self.ninst {
+          // (a sliding page's veil: its opacity a look by the clock as a node's is, written as the ring is put back,
+          // the list it slides in kept apart to its headers as for a look that moves: View::visual_look's)
+          if !nav_veil_looks.is_empty() && nav_veil_looks.get_at(cat, cgen) is Some(look) && look(self.clock) is Some(_) {
+            st.nav_veil_rings.push((st.ring_buf.ids.length(), cid, s))
+            ride_spoil()
+            match list_riding.v {
+              Some(l) => l.cycle_marks = true
+              None => ()
+            }
+          }
           paint_walk_take_ring(self, st, cid, vk, 0)
         }
       }
@@ -6127,6 +6141,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     let pace_hz = tree.node_look_pace(cid)
     for q in i0..<self.ninst {
       node_looks.push(NodeLookHead::{
+        is_nav_veil: false,
         at: q,
         base_a: self.inst[q * inst_size + 11],
         id: cid,
@@ -6762,7 +6777,7 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
 
 ///|
 /// Top held ring instance (view_ring_take_into's) put at the frame's end, who drew it with it.
-fn Ctx::view_ring_pop_put(self : Ctx, buf : RingBuf) -> Unit {
+fn Ctx::view_ring_pop_put(self : Ctx, buf : RingBuf, nav_veil_rings : Array[(Int, view::NodeId, Double)]) -> Unit {
   let last = buf.ids.length() - 1
   if buf.folds[last] != 0 && self.view_ring_fold(buf.slab, last * inst_size, buf.froms[last], buf.depths[last], buf.folds[last] == 2, buf.clips[last], buf.clip_flags[last]) {
     buf.ids.truncate(last)
@@ -6785,6 +6800,9 @@ fn Ctx::view_ring_pop_put(self : Ctx, buf : RingBuf) -> Unit {
   let k = self.ninst
   buf.slab.blit_to(self.inst, len=inst_size, src_offset=last * inst_size, dst_offset=k * inst_size)
   self.ninst = k + 1
+  if !nav_veil_rings.is_empty() {
+    nav_veil_ring_put(nav_veil_rings, buf.ids[last], last, k, self.inst[k * inst_size + 11])
+  }
   // (who drew it, where who drew what is kept as far as this: inst_owned's)
   if inst_owners_kept() || inst_owners.len() >= k {
     inst_owners.set_entry(k, buf.owners[last], buf.cell_x0[last], buf.cell_x1[last], buf.tree_at[last], buf.tree_gen[last], buf.marks[last])

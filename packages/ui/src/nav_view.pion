@@ -305,8 +305,8 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         .presses(view::Live::By(fn() { nav.takes(k) }))
         if layered {
           signals::untracked(fn() { pv.laid_size_told() })
-          pv.slides(slide_x, fn() { nav.shift_ends_of(k) }, sliding=sliding)
-          pv.reacts(fn() { if sliding() && nav.mode == 3 { nav.finger.get() } else { -1.0 } }, fn(_) { pv.look_woke() })
+          // A finger moves the slide and its veil by their looks alone: wake those in the same watch.
+          pv.slides(slide_x, fn() { nav.shift_ends_of(k) }, sliding=sliding, woke=fn() { if nav.mode == 3 { nav.finger.get() } else { -1.0 } })
         }
         if transition.rise_under_scale != 1.0 {
           pv
@@ -331,7 +331,11 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         // (let go as it leaves the stack: what it made forgotten, the app told; let go with the stack's node, kept)
         let pv_id = pv.id()
         if transition.under_dim > 0.0 || transition.rise_dim > 0.0 || transition.edge_shadow {
-          nav_veils.put(pv_id, fn(x, y, w, h, now) { if sliding() { None } else { nav.veil_of(k, transition, x, y, w, h, now) } })
+          nav_veils.put(pv_id, fn(x, y, w, h, now) { if sliding() { nav.slide_veil_of(k, transition, x, y, w, h) } else { nav.veil_of(k, transition, x, y, w, h, now) } })
+          // A sliding page's veil is drawn once in its group, its opacity then by the clock (node_looks_apply).
+          if layered {
+            nav_veil_looks.put(pv_id, fn(t) { if sliding() { Some(nav.slide_veil_look(k, transition, t)) } else { None } })
+          }
         }
         if transition.under_parallax < 1.0 {
           nav_clips.put(pv_id, fn(x, w, now) {
@@ -350,6 +354,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         }
         pv.owns(fn() {
           nav_veils.remove(pv_id)
+          nav_veil_looks.remove(pv_id)
           nav_clips.remove(pv_id)
           let here = nav.has_active_serial(k) ||
           (nav.leaving is Some(e) && e.serial == k) ||
@@ -418,9 +423,6 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
             })
           }
         })
-        if layered {
-          nav.slide_veils(pv, k, transition, sliding)
-        }
       },
       // (covered made pages on the stack, those on the shelf (Nav::replace_kept), and those on the kept left
       // (Nav::try_park_left): put by at rest so layout cache is kept and bindings rest while not shown)

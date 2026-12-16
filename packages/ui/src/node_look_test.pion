@@ -184,6 +184,7 @@ test "node_look_raise_ranges_remaps_indices_without_drift" {
   let tracked = [1, 2, 3, 4, 6, 8]
   for idx in tracked {
     node_looks.push(NodeLookHead::{
+      is_nav_veil: false,
       at: idx,
       base_a: 1.0f,
       id: view::NodeId::{ at: idx, gen: 0 },

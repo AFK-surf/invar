@@ -583,6 +583,7 @@ struct ListHead {
 /// Per-instance record for a node carrying a visual-only `view::NodeLook`, updated in place
 /// during `looks_apply` without copying the full scene or re-running `view_paint`.
 struct NodeLookHead {
+  is_nav_veil : Bool
   mut at : Int
   base_a : Float
   id : view::NodeId
