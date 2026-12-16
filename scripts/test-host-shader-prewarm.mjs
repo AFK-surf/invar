@@ -2834,6 +2834,75 @@ function clippedBasic(kind, inset = 5) {
   return item;
 }
 
+test('idle links cover the first rounded box, then outer clips on kinds 7, 11 and 0', () => {
+  let ready = true;
+  const b = makeBrowser({ completionStatus: () => ready });
+  const box = makeInst(0); box[36] = 4;
+  const plain = frameOf(box);
+  b.H.present(plain, 1, 1, 1, 1);
+  assert.deepEqual(kindDraws(b.gl), [['16:plain', 1]]);
+  const links = b.gl.count('linkProgram');
+
+  ready = false;
+  b.runNextTask();
+  assert.deepEqual(b.gl.oneKinds(), [16, 16]);
+  b.H.present(plain, 1, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), false);
+  assert.deepEqual(kindDraws(b.gl), [['16:plain', 1], ['16:plain', 1]]);
+
+  ready = true;
+  b.runNextTask(); // completion of full 16
+  const clips = clipInstances();
+  for (const [i, kind] of [16, 1, 2, 7, 11, 0].entries()) {
+    if (i > 0) b.drainTasks(3); // cooldown, idle link, completion
+    assert.equal(b.gl.oneKinds().at(-1), kind);
+    assert.equal(b.gl.count('linkProgram'), links + i + 1);
+    if (kind === 1 || kind === 2) continue;
+    const item = kind === 16 ? clippedBasic(0, 0) : clips[clipKinds.indexOf(kind)];
+    if (kind !== 16) item[44] = 1;
+    assert.equal(b.H.present(frameOf(item), 1, 1, 1, 1), 'presented');
+    assert.equal(b.H.isShaderWaiting(), false);
+    assert.deepEqual(kindDraws(b.gl).at(-1), [String(kind), 1]);
+    assert.equal(b.gl.count('linkProgram'), links + i + 1, 'first use reuses the completed link');
+  }
+});
+
+test('a full box ready or linking keeps the original idle order', () => {
+  for (const kind of [0, 16]) for (const pending of [false, true]) {
+    let hold = false, blocked;
+    const b = makeBrowser({ completionStatus: (p) => {
+      if (hold) blocked = p.id;
+      return p.id !== blocked;
+    } });
+    const box = makeInst(0); box[36] = 4;
+    const plain = frameOf(box);
+    b.H.present(plain, 1, 1, 1, 1);
+    assert.deepEqual(kindDraws(b.gl), [['16:plain', 1]]);
+    const full = makeInst(0, kind === 0 ? -8 : 0);
+    full[44] = 1;
+    hold = pending;
+    assert.equal(b.H.present(frameOf(full), 1, 1, 1, 1), pending ? 'deferred' : 'presented');
+    hold = false;
+    // Replace the deferred frame without completing its link.
+    if (pending) assert.equal(b.H.present(plain, 1, 1, 1, 1), 'presented');
+    assert.equal(b.H.isShaderWaiting(), false);
+    const links = b.gl.count('linkProgram');
+    b.drainTasks(400);
+    const expected = PREWARM_KINDS.filter((k) => k !== kind);
+    assert.deepEqual(b.gl.oneKinds(), [16, kind, ...expected]);
+    assert.equal(b.gl.count('linkProgram'), links + expected.length + PREWARM_POST_MODES.length);
+  }
+});
+
+test('a plain box without parallel compilation never arms idle links', () => {
+  const b = makeBrowser({ parallel: false });
+  const box = makeInst(0); box[36] = 4;
+  assert.equal(b.H.present(frameOf(box), 1, 1, 1, 1), 'presented');
+  assert.equal(b.drainTasks(), 0);
+  assert.deepEqual(b.gl.oneKinds(), [16]);
+  assert.deepEqual(kindDraws(b.gl), [['16:plain', 1]]);
+});
+
 test('smooth clip interiors use the plain links on the first frame and reuse them at a straight edge', () => {
   let ready = false;
   const b = makeBrowser({ completionStatus: () => ready });
@@ -3045,13 +3114,16 @@ test('a lost context cancels scheduled prewarm and shader wait, and the context 
   b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
   b.canvas.dispatch('webglcontextrestored', {});
   const linksAfterFastRestore = count('linkProgram');
+  const kindsBeforeRestoreFrame = b.gl.oneKinds().length;
   b.drainTasks();
   assert.equal(count('linkProgram'), linksAfterFastRestore, 'a prewarm scheduled for an older context never links');
 
   b.H.present(frame, 2, 1, 1, 1);
   assert.deepEqual(b.gl.oneKinds().slice(-2), [16, 1], 'both plain programs rebuilt');
   b.drainTasks(400);
-  assert.equal(count('linkProgram'), linksAfterFastRestore + 2 + PREWARM_TOTAL, 'the restored context prewarms all planned programs');
+  const restoredPlan = [16, 1, 2, 7, 11, 0, ...PREWARM_KINDS.slice(5)];
+  assert.deepEqual(b.gl.oneKinds().slice(kindsBeforeRestoreFrame), [16, 1, ...restoredPlan]);
+  assert.equal(count('linkProgram'), linksAfterFastRestore + 2 + 1 + PREWARM_TOTAL, 'the restored context prewarms all planned programs');
 });
 
 test('a failed link says its program\'s and shader\'s logs and lets go of both; a closed window cancels prewarm and lets go of all it made', async () => {
