@@ -2645,6 +2645,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         // A. Entering curtain segments in `ks`.
         if came_curtain is Some(came_curtain) && !came_curtain.is_empty() {
           let mut prev_s : Option[Int] = Option::None
+          let mut remaining = came_curtain.length()
+          let mut folded_hi = win_hi
+          let mut opening : Option[flex::CurtainRun] = Option::None
           let i : collections::Cell[Int] = collections::Cell::{ v: 0 }
           while i.v < ks.length() {
             if collections::ordered_map_contains_mapkey(came_curtain, ks[i.v]) {
@@ -2718,9 +2721,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   curtain_for_key.set(k, (run, j))
                   (curtain_rebind.v)(k, run, j)
                 }
+                if remaining > b - a { opening = Some(run) }
                 if vis_hi < b {
                   curtain_tail_spans.push((vis_hi, b - 1, run))
                 }
+              } else if opening is Some(run) && column.top(a) >= win_hi {
+                // Once the intervening survivors fill the window, no later
+                // segment can flash into view even with every curtain folded.
+                if column.top(a) >= folded_hi { break }
+                curtain_tail_spans.push((a, b - 1, run))
+              }
+              remaining = remaining - (b - a)
+              if remaining <= 0 { break }
+              // Count only rows that can fold, including deferred segments
+              // and their gaps. The next segment guarantees a successor at b.
+              if vis_lo < b && b < ks.length() {
+                folded_hi = folded_hi + (column.top(b) - column.top(vis_lo))
               }
               i.v = b
             } else {

@@ -1872,3 +1872,134 @@ test "list_window gap: mid-slice window start preserves top_spacer seen=1.0 for 
   debug_assert(checked_frames >= 300, "expected >= 300 checked frames, got \{checked_frames}")
   debug_assert(fails == 0, "diff fuzz failed: \{fails} / \{checked_frames} :: \{first_fail}")
 }
+
+fn lwg_split_curtain(first : Int, gap : Double, distant : Bool, reduced : Bool) -> Unit {
+  let clock = signals::ref_new(0.0)
+  let old = [0, 1, 2]
+  if distant {
+    for k in 3..<15 { old.push(k) }
+  }
+  let keys = signals::signal(old)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let mounted = signals::ref_new(0)
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(300.0).height(400.0)
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            if k >= 200 && k < 400 { mounted.v = mounted.v + 1 }
+            slot.box(fn(b : View) {
+              b.height(66.0)
+              b.words("grow\{k}") |> ignore
+            }) |> ignore
+          },
+          est=66.0,
+          gap=gap,
+          place=place,
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  place.set_curtain(fn(k) { k >= 100 })
+  t.by_host.motion_reduced = fn() { reduced }
+  let frame = fn(ms : Double) {
+    clock.v = clock.v + ms
+    t.frame(300.0, 400.0, now=clock.v) |> ignore
+  }
+  frame(0.0)
+  frame(16.0)
+  let stride = 66.0 + gap
+  if distant {
+    // An insertion entirely below the window has no opening run to follow.
+    let appended = old.copy()
+    for k in 400..<410 { appended.push(k) }
+    transition(fn() { keys.set(appended) })
+    frame(0.0)
+    lwg_assert_close(sc.most(), 25.0 * stride - gap - 400.0, "offscreen only")
+    keys.set(old)
+    frame(3000.0)
+  }
+  let expanded = [0]
+  for k in 100..<(100 + first) { expanded.push(k) }
+  expanded.push(1)
+  for k in 200..<221 { expanded.push(k) }
+  expanded.push(2)
+  if distant {
+    for k in 300..<310 { expanded.push(k) }
+    for k in 3..<15 { expanded.push(k) }
+    for k in 400..<410 { expanded.push(k) }
+  }
+  let full = expanded.length().to_double() * stride - gap - 400.0
+  transition(fn() { keys.set(expanded) })
+  frame(0.0)
+  if !reduced {
+    // Only the separate group after twelve retained rows contributes new height.
+    let want = if distant { 25.0 * stride - gap - 400.0 } else { 0.0 }
+    lwg_assert_close(sc.most(), want, "split curtain on frame zero")
+    debug_assert(mounted.v == 0, "mounted \{mounted.v} later rows")
+    let mut retained = 0
+    for row in lwg_rows(t) {
+      if row.0 < 3 {
+        lwg_assert_close(row.1, row.0.to_double() * stride, "retained row top")
+        retained = retained + 1
+      }
+    }
+    debug_assert(retained == 3, "all retained rows must stay in place")
+    frame(32.0)
+    debug_assert(mounted.v == 0, "later rows mounted during reveal")
+    if distant {
+      // Split a deferred span around a retained row while the run is active.
+      let reordered = collections::arr_filter(expanded, fn(k) { k != 2 })
+      reordered.insert(first + 5, 2)
+      transition(fn() { keys.set(reordered) })
+      frame(0.0)
+      debug_assert(mounted.v == 0, "reorder exposed hidden rows")
+    }
+    transition(fn() { keys.set(old) })
+    frame(0.0)
+    frame(3000.0)
+    lwg_assert_close(sc.most(), if distant { 15.0 * stride - gap - 400.0 } else { 0.0 }, "reversed")
+    transition(fn() { keys.set(expanded) })
+    frame(0.0)
+    lwg_assert_close(sc.most(), want, "reopened")
+    frame(3000.0)
+  }
+  lwg_assert_close(sc.most(), full, "fully expanded")
+  frame(3000.0)
+  sc.put((first + 2).to_double() * stride)
+  frame(16.0)
+  frame(3000.0)
+  let mut found = false
+  for row in lwg_rows(t) {
+    if row.0 == 200 {
+      lwg_assert_close(row.1, 0.0, "later segment scroll target")
+      found = true
+    }
+  }
+  debug_assert(found, "later segment unreachable")
+  t.dispose()
+}
+
+test "split curtain keeps later insertions below the opening edge" {
+  lwg_split_curtain(13, 8.0, false, false)
+}
+
+test "split curtain handles a survivor crossing the overscan edge" {
+  lwg_split_curtain(6, 0.0, false, false)
+}
+
+test "split curtain keeps distant groups independent" {
+  lwg_split_curtain(13, 8.0, true, false)
+}
+
+test "split curtain respects reduced motion" {
+  lwg_split_curtain(13, 8.0, false, true)
+}
