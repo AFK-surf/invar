@@ -4823,7 +4823,7 @@ pub fn outside_post(channel : String, json : String) -> Unit {
     Some(h) => fake_post(h, channel, json, Option::None)
     Option::None => {
       if frame_running.v {
-        messages_in.push(PendingMessage::{ channel, json, bytes: Option::None, epoch: channel_epoch(channel), taped: false, ahead_group: 0, order: 0, billed_seq: 0, deferred: false })
+        messages_in_push(PendingMessage::{ channel, json, bytes: Option::None, epoch: channel_epoch(channel), taped: false, ahead_group: 0, order: 0, billed_seq: 0, deferred: false, said_blocked: message_said.contains(channel) })
         outside_left()
         return
       }

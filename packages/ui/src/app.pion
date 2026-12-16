@@ -3861,6 +3861,8 @@ fn app_state_taken(s : Int) -> Unit {
   }
   let was_shown = (app_state.v & 1) != 0
   let now_shown = (s & 1) != 0
+  let was_awake = (app_state.v & 5) != 0
+  let now_awake = (s & 5) != 0
   journal_away.v = !now_shown
   // (true falling edge to not shown: the window thread's interval closed as the event that said so ends, journal.pion)
   if was_shown && !now_shown {
@@ -3881,6 +3883,9 @@ fn app_state_taken(s : Int) -> Unit {
   match app_change.v {
     Some(f) => f((s & 1) != 0, (s & 2) != 0)
     Option::None => ()
+  }
+  if was_awake && !now_awake && !app_awake() {
+    messages_on_host_stopped()
   }
   // (a frame asked for only where a window is shown: not shown, the host gives back what drawing holds after telling
   // this, and a frame asked for now would make it again for no one; the host asks for one as a window is shown again)
