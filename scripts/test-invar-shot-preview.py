@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit and end-to-end tests for generalized `invar shot` + `film::preview`."""
 
+import concurrent.futures
 import importlib.machinery
 import importlib.util
 import json
@@ -391,244 +392,8 @@ pub fn main() -> Int {
             with open(drive_path, "w", encoding="utf-8") as f:
                 f.write("wait 34\ntap =Activate\nwait 120\n")
 
-            out_ok = os.path.join(td, "out_ok")
-            bin_cache = os.path.join(td, "ext_preview_bin")
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    INVAR_CLI,
-                    "shot",
-                    "--pkg",
-                    pkg_dir,
-                    "--out-bin",
-                    bin_cache,
-                    "--sizes",
-                    "240x160,320x200",
-                    "--themes",
-                    "light,dark",
-                    "--scale",
-                    "1",
-                    "--drive",
-                    drive_path,
-                    "--frames",
-                    "0,3,6",
-                    "--out",
-                    out_ok,
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc.returncode, 0, f"positive E2E shot failed: stdout={proc.stdout}\nstderr={proc.stderr}")
-            res = json.loads(proc.stdout)
-            self.assertTrue(res["ok"], f"expected ok=True: {res}")
-            sys_name = platform.system().lower()
-            if sys_name == "darwin":
-                self.assertEqual(res["backend"], "metal")
-            elif sys_name == "linux" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-                self.assertEqual(res["backend"], "gles-llvmpipe")
-            self.assertEqual(len(res["viewports"]), 4)
-            self.assertEqual(res["total_faults"], 0)
-            self.assertTrue(os.path.isfile(res["sheet"]))
-            self.assertEqual(len(res["strips"]), 4)
-            for sp in res["strips"]:
-                self.assertTrue(os.path.isfile(sp))
-            self.assertTrue(os.path.isfile(res["audit_json"]))
-            with open(res["audit_json"], "r", encoding="utf-8") as af:
-                audit = json.load(af)
-            self.assertTrue(audit["ok"])
-            self.assertEqual(audit["total_faults"], 0)
-            self.assertEqual(len(audit["viewports"]), 4)
-
-            # Negative run reusing prebuilt binary: out-of-range frame + --video must hard-fail,
-            # write audit.json with video="", and leave no stale MP4 on disk.
-            out_fail = os.path.join(td, "out_fail")
-            proc_fail = subprocess.run(
-                [
-                    sys.executable,
-                    INVAR_CLI,
-                    "shot",
-                    "--prebuilt-bin",
-                    bin_cache,
-                    "--sizes",
-                    "240x160",
-                    "--themes",
-                    "light",
-                    "--scale",
-                    "1",
-                    "--drive",
-                    "wait 50",
-                    "--frames",
-                    "999",
-                    "--video",
-                    "--out",
-                    out_fail,
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(proc_fail.returncode, 0, "out-of-range frame must exit non-zero")
-            res_fail = json.loads(proc_fail.stdout)
-            self.assertFalse(res_fail["ok"])
-            audit_fail_path = os.path.join(out_fail, "audit.json")
-            self.assertTrue(os.path.isfile(audit_fail_path), "audit.json must be written even on failure")
-            with open(audit_fail_path, "r", encoding="utf-8") as af:
-                audit_fail = json.load(af)
-            self.assertFalse(audit_fail["ok"])
-            self.assertEqual(audit_fail["viewports"][0]["missing_frames"], [999])
-            self.assertEqual(audit_fail["viewports"][0]["video"], "")
-            self.assertFalse(any(fn.endswith(".mp4") for fn in os.listdir(out_fail)))
-
-            # P1-5 (a): re-running same successful out_ok dir with missing @gone.drive must overwrite audit.json to ok=False
-            proc_stale = subprocess.run(
-                [
-                    sys.executable,
-                    INVAR_CLI,
-                    "shot",
-                    "--prebuilt-bin",
-                    bin_cache,
-                    "--drive",
-                    f"@{os.path.join(td, 'gone.drive')}",
-                    "--out",
-                    out_ok,
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(proc_stale.returncode, 0)
-            res_stale = json.loads(proc_stale.stdout)
-            self.assertFalse(res_stale["ok"])
-            with open(os.path.join(out_ok, "audit.json"), "r", encoding="utf-8") as af:
-                self.assertFalse(json.load(af)["ok"], "stale ok=True audit.json must be overwritten with ok=False")
-
-            # P1-5 (b): blocking sheet.png as a directory must return valid JSON (ok=False) and write audit.json (ok=False)
-            out_dir_err = os.path.join(td, "out_sheet_dir_err")
-            os.makedirs(os.path.join(out_dir_err, "sheet.png"), exist_ok=True)
-            proc_sheet_err = subprocess.run(
-                [
-                    sys.executable,
-                    INVAR_CLI,
-                    "shot",
-                    "--prebuilt-bin",
-                    bin_cache,
-                    "--sizes",
-                    "240x160",
-                    "--themes",
-                    "light",
-                    "--scale",
-                    "1",
-                    "--sheet",
-                    "--out",
-                    out_dir_err,
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(proc_sheet_err.returncode, 0)
-            res_sheet_err = json.loads(proc_sheet_err.stdout)
-            self.assertFalse(res_sheet_err["ok"])
-            self.assertIn("sheet.png", res_sheet_err["error"])
-            with open(os.path.join(out_dir_err, "audit.json"), "r", encoding="utf-8") as af:
-                self.assertFalse(json.load(af)["ok"])
-
-            # P1-1 reverse + P1-2 + P2-1 + P2-3: reusing a successful out_dir with --list, --all, --only,
-            # --sheet --no-sheet, --drive '', --drive '  ' must all exit 1, emit ok=False JSON, overwrite
-            # audit.json to ok=False, and (--list/--all) must not render any new PNGs.
-            out_reuse = os.path.join(td, "out_reuse")
-            proc_seed = subprocess.run(
-                [
-                    sys.executable,
-                    INVAR_CLI,
-                    "shot",
-                    "--prebuilt-bin",
-                    bin_cache,
-                    "--sizes",
-                    "240x160",
-                    "--themes",
-                    "light",
-                    "--scale",
-                    "1",
-                    "--out",
-                    out_reuse,
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc_seed.returncode, 0)
-            pngs_before = sorted(fn for fn in os.listdir(out_reuse) if fn.endswith(".png"))
-            reuse_cases = [
-                ("list", ["--list"]),
-                ("all", ["--all"]),
-                ("only", ["--only", "abc"]),
-                ("sheet_conflict", ["--sheet", "--no-sheet"]),
-                ("drive_empty", ["--drive", ""]),
-                ("drive_spaces", ["--drive", "   "]),
-            ]
-            for cname, extra_flags in reuse_cases:
-                # Re-seed audit.json to ok=True before each check so we prove every failure overwrites it
-                with open(os.path.join(out_reuse, "audit.json"), "w", encoding="utf-8") as af:
-                    json.dump({"ok": True}, af)
-                proc_c = subprocess.run(
-                    [
-                        sys.executable,
-                        INVAR_CLI,
-                        "shot",
-                        "--prebuilt-bin",
-                        bin_cache,
-                        *extra_flags,
-                        "--out",
-                        out_reuse,
-                        "--json",
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertNotEqual(proc_c.returncode, 0, f"{cname} must fail with non-zero exit code")
-                res_c = json.loads(proc_c.stdout)
-                self.assertFalse(res_c["ok"], f"{cname} must emit ok=False JSON")
-                with open(os.path.join(out_reuse, "audit.json"), "r", encoding="utf-8") as af:
-                    self.assertFalse(json.load(af)["ok"], f"{cname} must overwrite audit.json to ok=False")
-                if cname in ("list", "all"):
-                    pngs_after = sorted(fn for fn in os.listdir(out_reuse) if fn.endswith(".png"))
-                    self.assertEqual(pngs_after, pngs_before, f"{cname} must not render extra PNGs")
-
-            # P2-2: inline multiline script ending in .drive and `log doc.drive` succeed
-            for d_name, d_script in (
-                ("multiline_drive_suffix", "wait 24\\ngone =x.drive"),
-                ("log_drive_suffix", "log doc.drive"),
-            ):
-                out_d = os.path.join(td, f"out_{d_name}")
-                proc_d = subprocess.run(
-                    [
-                        sys.executable,
-                        INVAR_CLI,
-                        "shot",
-                        "--prebuilt-bin",
-                        bin_cache,
-                        "--sizes",
-                        "240x160",
-                        "--themes",
-                        "light",
-                        "--scale",
-                        "1",
-                        "--drive",
-                        d_script,
-                        "--out",
-                        out_d,
-                        "--json",
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(proc_d.returncode, 0, f"{d_name} should succeed: {proc_d.stdout}\n{proc_d.stderr}")
-                self.assertTrue(json.loads(proc_d.stdout)["ok"])
-
-            # P1-1 E2E: explicit unnamed Button+Activate in dark theme only + --strict --drive --video
-            # must NOT panic (returns both viewports in JSON, dark has [UNNAMED_PRESS] & video="", no .tmp.mp4 left)
+            # Set up the independent semantic-mix package upfront so both external Pion builds
+            # overlap concurrently while sharing only the atomic PION_CACHE_DIR.
             sem_pkg = os.path.join(td, "sem_mix_app")
             os.makedirs(os.path.join(sem_pkg, "src"), exist_ok=True)
             with open(os.path.join(sem_pkg, "pion.toml"), "w", encoding="utf-8") as f:
@@ -658,31 +423,227 @@ pub fn main() -> Int {
                     '  film::preview(app, name="semmix")\n'
                     '}\n'
                 )
+
+            def _run_shot(args):
+                return subprocess.run(
+                    [sys.executable, INVAR_CLI, "shot", *args],
+                    capture_output=True,
+                    text=True,
+                )
+
+            out_ok = os.path.join(td, "out_ok")
+            bin_cache = os.path.join(td, "ext_preview_bin")
             out_sem = os.path.join(td, "out_sem_mix")
-            proc_sem = subprocess.run(
-                [
-                    sys.executable,
-                    INVAR_CLI,
-                    "shot",
-                    "--pkg",
-                    sem_pkg,
-                    "--sizes",
-                    "200x120",
-                    "--themes",
-                    "light,dark",
-                    "--scale",
-                    "1",
-                    "--drive",
-                    "wait 50",
+            out_fail = os.path.join(td, "out_fail")
+            out_dir_err = os.path.join(td, "out_sheet_dir_err")
+            out_reuse = os.path.join(td, "out_reuse")
+            out_dot = os.path.join(td, "out_dot_name")
+
+            reuse_cases = [
+                ("list", ["--list"]),
+                ("all", ["--all"]),
+                ("only", ["--only", "abc"]),
+                ("sheet_conflict", ["--sheet", "--no-sheet"]),
+                ("drive_empty", ["--drive", ""]),
+                ("drive_spaces", ["--drive", "   "]),
+            ]
+
+            def _run_reuse_group():
+                proc_seed = _run_shot([
+                    "--prebuilt-bin", bin_cache,
+                    "--sizes", "240x160",
+                    "--themes", "light",
+                    "--scale", "1",
+                    "--out", out_reuse,
+                    "--json",
+                ])
+                if proc_seed.returncode != 0:
+                    return proc_seed, [], []
+                pngs_before = sorted(fn for fn in os.listdir(out_reuse) if fn.endswith(".png"))
+                case_results = []
+                for cname, extra_flags in reuse_cases:
+                    # Re-seed audit.json to ok=True before each check so we prove every failure overwrites it
+                    with open(os.path.join(out_reuse, "audit.json"), "w", encoding="utf-8") as af:
+                        json.dump({"ok": True}, af)
+                    proc_c = _run_shot([
+                        "--prebuilt-bin", bin_cache,
+                        *extra_flags,
+                        "--out", out_reuse,
+                        "--json",
+                    ])
+                    with open(os.path.join(out_reuse, "audit.json"), "r", encoding="utf-8") as af:
+                        audit_ok = json.load(af)["ok"]
+                    pngs_after = sorted(fn for fn in os.listdir(out_reuse) if fn.endswith(".png"))
+                    case_results.append((cname, proc_c, audit_ok, pngs_after))
+                return proc_seed, pngs_before, case_results
+
+            max_workers = min(3, os.cpu_count() or 2)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                # Phase 1: overlap the two independent external package builds (2 workers x INVAR_PION_BUILD_JOBS).
+                fut_ok = pool.submit(_run_shot, [
+                    "--pkg", pkg_dir,
+                    "--out-bin", bin_cache,
+                    "--sizes", "240x160,320x200",
+                    "--themes", "light,dark",
+                    "--scale", "1",
+                    "--drive", drive_path,
+                    "--frames", "0,3,6",
+                    "--out", out_ok,
+                    "--json",
+                ])
+                fut_sem = pool.submit(_run_shot, [
+                    "--pkg", sem_pkg,
+                    "--sizes", "200x120",
+                    "--themes", "light,dark",
+                    "--scale", "1",
+                    "--drive", "wait 50",
                     "--video",
                     "--strict",
-                    "--out",
-                    out_sem,
+                    "--out", out_sem,
                     "--json",
-                ],
-                capture_output=True,
-                text=True,
-            )
+                ])
+
+                # Wait for ext_preview_app first and verify all positive assertions on out_ok
+                # before proc_stale overwrites out_ok/audit.json.
+                proc = fut_ok.result()
+                self.assertEqual(proc.returncode, 0, f"positive E2E shot failed: stdout={proc.stdout}\nstderr={proc.stderr}")
+                res = json.loads(proc.stdout)
+                self.assertTrue(res["ok"], f"expected ok=True: {res}")
+                sys_name = platform.system().lower()
+                if sys_name == "darwin":
+                    self.assertEqual(res["backend"], "metal")
+                elif sys_name == "linux" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+                    self.assertEqual(res["backend"], "gles-llvmpipe")
+                self.assertEqual(len(res["viewports"]), 4)
+                self.assertEqual(res["total_faults"], 0)
+                self.assertTrue(os.path.isfile(res["sheet"]))
+                self.assertEqual(len(res["strips"]), 4)
+                for sp in res["strips"]:
+                    self.assertTrue(os.path.isfile(sp))
+                self.assertTrue(os.path.isfile(res["audit_json"]))
+                with open(res["audit_json"], "r", encoding="utf-8") as af:
+                    audit = json.load(af)
+                self.assertTrue(audit["ok"])
+                self.assertEqual(audit["total_faults"], 0)
+                self.assertEqual(len(audit["viewports"]), 4)
+
+                # Phase 2: fan out all disjoint --prebuilt-bin subtests concurrently (bin_cache is read-only).
+                os.makedirs(os.path.join(out_dir_err, "sheet.png"), exist_ok=True)
+                fut_fail = pool.submit(_run_shot, [
+                    "--prebuilt-bin", bin_cache,
+                    "--sizes", "240x160",
+                    "--themes", "light",
+                    "--scale", "1",
+                    "--drive", "wait 50",
+                    "--frames", "999",
+                    "--video",
+                    "--out", out_fail,
+                    "--json",
+                ])
+                fut_stale = pool.submit(_run_shot, [
+                    "--prebuilt-bin", bin_cache,
+                    "--drive", f"@{os.path.join(td, 'gone.drive')}",
+                    "--out", out_ok,
+                    "--json",
+                ])
+                fut_sheet_err = pool.submit(_run_shot, [
+                    "--prebuilt-bin", bin_cache,
+                    "--sizes", "240x160",
+                    "--themes", "light",
+                    "--scale", "1",
+                    "--sheet",
+                    "--out", out_dir_err,
+                    "--json",
+                ])
+                fut_reuse = pool.submit(_run_reuse_group)
+                drive_suffix_cases = (
+                    ("multiline_drive_suffix", "wait 24\\ngone =x.drive"),
+                    ("log_drive_suffix", "log doc.drive"),
+                )
+                fut_drive_suffix = [
+                    (
+                        d_name,
+                        pool.submit(_run_shot, [
+                            "--prebuilt-bin", bin_cache,
+                            "--sizes", "240x160",
+                            "--themes", "light",
+                            "--scale", "1",
+                            "--drive", d_script,
+                            "--out", os.path.join(td, f"out_{d_name}"),
+                            "--json",
+                        ]),
+                    )
+                    for d_name, d_script in drive_suffix_cases
+                ]
+                fut_dot = pool.submit(_run_shot, [
+                    "--prebuilt-bin", bin_cache,
+                    "--name", ".demo",
+                    "--sizes", "200x120",
+                    "--themes", "light",
+                    "--scale", "1",
+                    "--drive", "wait 40",
+                    "--video",
+                    "--out", out_dot,
+                    "--json",
+                ])
+
+                # Collect all results and run every assertion on the main thread.
+                proc_fail = fut_fail.result()
+                proc_stale = fut_stale.result()
+                proc_sheet_err = fut_sheet_err.result()
+                proc_seed, pngs_before, reuse_results = fut_reuse.result()
+                drive_suffix_results = [(d_name, f.result()) for d_name, f in fut_drive_suffix]
+                proc_sem = fut_sem.result()
+                proc_dot = fut_dot.result()
+
+            # Negative run reusing prebuilt binary: out-of-range frame + --video must hard-fail,
+            # write audit.json with video="", and leave no stale MP4 on disk.
+            self.assertNotEqual(proc_fail.returncode, 0, "out-of-range frame must exit non-zero")
+            res_fail = json.loads(proc_fail.stdout)
+            self.assertFalse(res_fail["ok"])
+            audit_fail_path = os.path.join(out_fail, "audit.json")
+            self.assertTrue(os.path.isfile(audit_fail_path), "audit.json must be written even on failure")
+            with open(audit_fail_path, "r", encoding="utf-8") as af:
+                audit_fail = json.load(af)
+            self.assertFalse(audit_fail["ok"])
+            self.assertEqual(audit_fail["viewports"][0]["missing_frames"], [999])
+            self.assertEqual(audit_fail["viewports"][0]["video"], "")
+            self.assertFalse(any(fn.endswith(".mp4") for fn in os.listdir(out_fail)))
+
+            # P1-5 (a): re-running same successful out_ok dir with missing @gone.drive must overwrite audit.json to ok=False
+            self.assertNotEqual(proc_stale.returncode, 0)
+            res_stale = json.loads(proc_stale.stdout)
+            self.assertFalse(res_stale["ok"])
+            with open(os.path.join(out_ok, "audit.json"), "r", encoding="utf-8") as af:
+                self.assertFalse(json.load(af)["ok"], "stale ok=True audit.json must be overwritten with ok=False")
+
+            # P1-5 (b): blocking sheet.png as a directory must return valid JSON (ok=False) and write audit.json (ok=False)
+            self.assertNotEqual(proc_sheet_err.returncode, 0)
+            res_sheet_err = json.loads(proc_sheet_err.stdout)
+            self.assertFalse(res_sheet_err["ok"])
+            self.assertIn("sheet.png", res_sheet_err["error"])
+            with open(os.path.join(out_dir_err, "audit.json"), "r", encoding="utf-8") as af:
+                self.assertFalse(json.load(af)["ok"])
+
+            # P1-1 reverse + P1-2 + P2-1 + P2-3: reusing a successful out_dir with --list, --all, --only,
+            # --sheet --no-sheet, --drive '', --drive '  ' must all exit 1, emit ok=False JSON, overwrite
+            # audit.json to ok=False, and (--list/--all) must not render any new PNGs.
+            self.assertEqual(proc_seed.returncode, 0, f"out_reuse seed failed: {proc_seed.stdout}\n{proc_seed.stderr}")
+            for cname, proc_c, audit_ok, pngs_after in reuse_results:
+                self.assertNotEqual(proc_c.returncode, 0, f"{cname} must fail with non-zero exit code")
+                res_c = json.loads(proc_c.stdout)
+                self.assertFalse(res_c["ok"], f"{cname} must emit ok=False JSON")
+                self.assertFalse(audit_ok, f"{cname} must overwrite audit.json to ok=False")
+                if cname in ("list", "all"):
+                    self.assertEqual(pngs_after, pngs_before, f"{cname} must not render extra PNGs")
+
+            # P2-2: inline multiline script ending in .drive and `log doc.drive` succeed
+            for d_name, proc_d in drive_suffix_results:
+                self.assertEqual(proc_d.returncode, 0, f"{d_name} should succeed: {proc_d.stdout}\n{proc_d.stderr}")
+                self.assertTrue(json.loads(proc_d.stdout)["ok"])
+
+            # P1-1 E2E: explicit unnamed Button+Activate in dark theme only + --strict --drive --video
+            # must NOT panic (returns both viewports in JSON, dark has [UNNAMED_PRESS] & video="", no .tmp.mp4 left)
             self.assertNotEqual(proc_sem.returncode, 0)
             res_sem = json.loads(proc_sem.stdout)
             self.assertFalse(res_sem["ok"])
@@ -697,32 +658,6 @@ pub fn main() -> Int {
             self.assertFalse(any(fn.endswith(".tmp.mp4") for fn in os.listdir(out_sem)))
 
             # P2-1 regression: --name .demo must keep dot-prefixed PNG & MP4 while excluding .tmp.*
-            out_dot = os.path.join(td, "out_dot_name")
-            proc_dot = subprocess.run(
-                [
-                    sys.executable,
-                    INVAR_CLI,
-                    "shot",
-                    "--prebuilt-bin",
-                    bin_cache,
-                    "--name",
-                    ".demo",
-                    "--sizes",
-                    "200x120",
-                    "--themes",
-                    "light",
-                    "--scale",
-                    "1",
-                    "--drive",
-                    "wait 40",
-                    "--video",
-                    "--out",
-                    out_dot,
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-            )
             self.assertEqual(proc_dot.returncode, 0, f"--name .demo failed: {proc_dot.stdout}\n{proc_dot.stderr}")
             res_dot = json.loads(proc_dot.stdout)
             self.assertTrue(res_dot["ok"])

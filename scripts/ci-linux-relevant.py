@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Which parts of linux-native and linux-static-js-java a pull request's changed files can reach.
+"""Which parts of Linux CI jobs a pull request's changed files can reach.
 
   ci-linux-relevant.py --pr-files < gh-output
                                             reads `gh api --paginate repos/R/pulls/N/files` (one JSON array per
-                                            page) and prints, for linux-native's and linux-static-js-java's scope steps:
+                                            page) and prints, for linux-gate and linux-native scope steps:
                                               count=N             the files listed
                                               failopen=REASON     non-empty when nothing may be skipped
                                               linux_native=true|false
@@ -20,6 +20,15 @@
                                               static_android_java=true|false
                                                                   whether an input of the pure-JDK / Android static host
                                                                   checks is touched
+                                              linux_x86_64=true|false
+                                                                  whether linux-x86_64 must run on this PR (fail-open
+                                                                  for every file outside LINUX_X86_64_IRRELEVANT)
+                                              linux_web_android=true|false
+                                                                  whether linux-web-android must run on this PR (fail-open
+                                                                  for every file outside LINUX_WEB_ANDROID_IRRELEVANT)
+                                              linux_static_js_java=true|false
+                                                                  whether any of static_wire, static_web_js, or
+                                                                  static_android_java is true
                                               hits=P1 P2 P3[ ...] the first linux_native inputs touched
                                             A renamed file counts under its old name too. An empty list, one of 3000
                                             files or more (GitHub's cap: it may be cut) or a malformed record fails
@@ -28,10 +37,10 @@
                                             check-linux-host.sh, check-android-host.sh, iv_wire, every scripts/*.mjs
                                             invoked by linux-static-js-java, and cross-checks ci-main-reuse.py
 
-linux-native skips the Linux native host check on a pull request only when linux_native is false AND main's native
-host cache holds this exact NATIVE_HASH (main built all the test binaries); it passes --skip-gles when
-gles_render is false. linux-static-js-java gates wire codec, web-js, and android-static/java independently on pull
-requests. push:main never skips anything. The lists err wide, as ci-macos-relevant.py's do.
+linux-gate gates linux-x86_64, linux-web-android, and linux-static-js-java on pull requests. linux-native skips
+the Linux native host check on a pull request only when linux_native is false AND main's native host cache holds
+this exact NATIVE_HASH (main built all the test binaries); it passes --skip-gles when gles_render is false.
+push:main never skips via linux-gate. The lists err wide, as ci-macos-relevant.py's do.
 """
 import json
 import os
@@ -176,6 +185,92 @@ WIRE_ROOTS = (
     "packages/host/wire/iv_wire_test.c",
 )
 
+# Conservative PR-only skip list for linux-x86_64: any path NOT matched here fails open to True
+# (including every .pion file, website/**, pion.toml, pion.lock, .pion-rev, .github/workflows/ci.yml,
+# scripts/ci-linux-*, and scripts/invar). Uses ordered hashFiles-style negation so files inspected by
+# `invar audit` E002/W002 (win_render.cpp, win_shaders_baked.h, apple_metal_core.h) stay covered.
+LINUX_X86_64_IRRELEVANT = (
+    "**/*.md",
+    # Pure Windows host sources, tests, tools, and workflows/scripts.
+    "packages/host/native/win.h",
+    "packages/host/native/win_*",
+    "packages/host/native/webview2/**",
+    "packages/host/tests/win_*",
+    "packages/host/tools/bake_win_shaders.c",
+    "packages/host/tools/fetch-webview2.sh",
+    "examples/embed_host/host_win.c",
+    ".github/workflows/win-shaders.yml",
+    "scripts/ci-win-*",
+    "!packages/host/native/win_render.cpp",
+    "!packages/host/native/win_shaders_baked.h",
+    # Pure Apple host sources, tests, and workflows/scripts.
+    "packages/host/native/apple.h",
+    "packages/host/native/apple_*",
+    "packages/host/native/mac_*",
+    "packages/host/native/ios_*",
+    "packages/host/tests/apple_*",
+    "packages/host/tests/mac_*",
+    "packages/host/tests/ios_*",
+    "examples/embed_host/host.m",
+    ".github/workflows/macos-ready.yml",
+    "scripts/ci-macos-*",
+    "scripts/check-ios-host.sh",
+    "scripts/test-ios-edit-menu.sh",
+    "!packages/host/native/apple_metal_core.h",
+    # Pure Android Java/native host sources, tests, and scripts.
+    "android/**",
+    "packages/host/native/android_*",
+    "packages/host/native/android/**",
+    "packages/host/tests/android_*",
+    "scripts/check-android-host.sh",
+    "scripts/fetch-android-compile-jars.py",
+    "scripts/test-fetch-android-compile-jars.sh",
+    # Standalone Node web/JS test scripts (linux-x86_64 passes --skip-web to test-invar-cli.sh;
+    # web/** itself stays covered because `invar audit` in linux-x86_64 checks web/host.js,
+    # web/pion_host_bridge.mjs, web/pion_wasm_rt_web.min.mjs, and web/index.html).
+    "scripts/check-web-shaders.mjs",
+    "scripts/wasm-delta.mjs",
+    "scripts/test-wasm-delta.mjs",
+    "scripts/test-web-*.mjs",
+    "scripts/test-host-*.mjs",
+    "scripts/test-a11y-bridge.mjs",
+    "scripts/test-http-bridge.mjs",
+    "scripts/test-clipboard-bridge.mjs",
+    "scripts/test-share-bridge.mjs",
+    "scripts/test-pick-web.mjs",
+)
+
+# Conservative PR-only skip list for linux-web-android (wasm32 web check, website E2E, CLI web steps,
+# reactive audit, test-web-fail-stop.mjs, test-native-incremental.sh): any path NOT matched here fails
+# open to True. Shared shader corner.sl is excluded via `!` so web shader checks always run on it,
+# and scripts/check-ios-host.sh stays covered because test-native-incremental.sh reads it directly.
+LINUX_WEB_ANDROID_IRRELEVANT = (
+    "**/*.md",
+    "packages/host/native/**",
+    "!packages/host/native/corner.sl",
+    "packages/host/tests/**",
+    "packages/host/wire/**",
+    "packages/host/tools/**",
+    "packages/hostapi/native/**",
+    "packages/damage/parity/native/**",
+    "packages/film/native/**",
+    "packages/film/tests/**",
+    "android/**",
+    "examples/embed_host/**",
+    ".github/workflows/win-shaders.yml",
+    ".github/workflows/macos-ready.yml",
+    "scripts/ci-win-*",
+    "scripts/ci-macos-*",
+    "scripts/check-linux-host.sh",
+    "scripts/check-android-host.sh",
+    "scripts/ci-install-linux-deps.sh",
+    "scripts/ci-ccache-stats.sh",
+    "scripts/ci-linux-mesa-env.sh",
+    "scripts/fetch-android-compile-jars.py",
+    "scripts/test-fetch-android-compile-jars.sh",
+    "scripts/test-ios-edit-menu.sh",
+)
+
 
 _GLOB_CACHE = {}
 
@@ -239,6 +334,14 @@ def needs_static_android_java(path):
     return hashed(path, STATIC_ANDROID_JAVA) and not match(path, ("**/*.md",))
 
 
+def needs_linux_x86_64(path):
+    return not hashed(path, LINUX_X86_64_IRRELEVANT)
+
+
+def needs_linux_web_android(path):
+    return not hashed(path, LINUX_WEB_ANDROID_IRRELEVANT)
+
+
 PR_FILES_CAP = 3000
 
 
@@ -277,12 +380,18 @@ def parse_pr_files(text):
 
 def decide(paths):
     hits = [p for p in paths if needs_linux_native(p)]
+    static_wire = any(needs_static_wire(p) for p in paths)
+    static_web_js = any(needs_static_web_js(p) for p in paths)
+    static_android_java = any(needs_static_android_java(p) for p in paths)
     return {
         "linux_native": bool(hits),
         "gles_render": any(needs_gles_render(p) for p in paths),
-        "static_wire": any(needs_static_wire(p) for p in paths),
-        "static_web_js": any(needs_static_web_js(p) for p in paths),
-        "static_android_java": any(needs_static_android_java(p) for p in paths),
+        "static_wire": static_wire,
+        "static_web_js": static_web_js,
+        "static_android_java": static_android_java,
+        "linux_x86_64": any(needs_linux_x86_64(p) for p in paths),
+        "linux_web_android": any(needs_linux_web_android(p) for p in paths),
+        "linux_static_js_java": static_wire or static_web_js or static_android_java,
         "hits": hits,
     }
 
@@ -308,6 +417,9 @@ def pr_files_decision(text):
             "static_wire": True,
             "static_web_js": True,
             "static_android_java": True,
+            "linux_x86_64": True,
+            "linux_web_android": True,
+            "linux_static_js_java": True,
             "hits": [],
         }
     return {"count": count, "failopen": "", **decide(paths)}
@@ -324,6 +436,9 @@ def format_decision(d):
         f"static_wire={b(d['static_wire'])}",
         f"static_web_js={b(d['static_web_js'])}",
         f"static_android_java={b(d['static_android_java'])}",
+        f"linux_x86_64={b(d['linux_x86_64'])}",
+        f"linux_web_android={b(d['linux_web_android'])}",
+        f"linux_static_js_java={b(d['linux_static_js_java'])}",
         f"hits={hits}",
     ]) + "\n"
 
@@ -478,188 +593,209 @@ def _rec(fn, prev=None):
     return r
 
 
-# path: (linux_native, gles_render, static_wire, static_web_js, static_android_java)
+# path: (linux_native, gles_render, static_wire, static_web_js, static_android_java, linux_x86_64, linux_web_android)
 SELF_TEST = {
-    "packages/ui/src/view_host.pion": (False, False, False, False, False),
-    "packages/ui/src/app.pion": (False, False, False, False, False),
-    "packages/lg/src/page_shell.pion": (False, False, False, False, False),
-    "packages/host/src/host.pion": (False, False, False, False, True),
-    "packages/host/src/host_native.pion": (False, False, False, False, True),
-    "packages/hostapi/src/host.pion": (False, False, False, False, False),
-    "packages/hostapi/src/invar_ext.pion": (False, False, False, True, False),
-    "web/host.js": (False, False, False, True, False),
-    "web/pion_host_bridge.mjs": (False, False, False, True, True),
-    "web/README.md": (False, False, False, False, False),
-    "packages/host_web/src/host.pion": (False, False, False, True, True),
-    "packages/lg_web/src/main.pion": (False, False, False, True, False),
-    "packages/shader_source/src/shader_source.pion": (False, False, False, True, False),
-    "packages/host/wire/iv_wire.c": (False, False, True, False, False),
-    "packages/host/wire/iv_wire_test.c": (False, False, True, False, False),
-    "packages/host/wire/README.md": (False, False, False, False, False),
-    "android/app/src/main/java/dev/invar/FramePacer.java": (False, False, False, False, True),
-    "android/README.md": (False, False, False, False, False),
-    "packages/film/native/film_bridge.c": (False, False, False, False, True),
-    "packages/film/src/film_native.pion": (False, False, False, False, True),
-    "packages/film/pion.toml": (False, False, False, False, True),
-    "packages/film/tests/win_film_bridge_test.c": (False, False, False, False, True),
-    "scripts/check-web-shaders.mjs": (False, False, False, True, False),
-    "scripts/test-web-rt-sync.mjs": (False, False, False, True, False),
-    "scripts/wasm-delta.mjs": (False, False, False, True, False),
-    "scripts/check-android-host.sh": (False, False, False, False, True),
-    "scripts/fetch-android-compile-jars.py": (False, False, False, False, True),
-    "scripts/test-fetch-android-compile-jars.sh": (False, False, False, False, True),
-    "scripts/test-ci-install-linux-deps.sh": (False, False, False, False, True),
-    "scripts/ci-main-reuse.py": (False, False, True, True, True),
-    "README.md": (False, False, False, False, False),
-    "packages/host/native/linux_app.c": (True, False, False, False, False),
-    "packages/host/native/linux_text.c": (True, False, False, False, False),
-    "packages/host/native/linux_image.c": (True, False, False, False, False),
-    "packages/host/native/wire_codec.c": (True, False, False, False, True),
-    "packages/host/native/egl_age.h": (True, False, False, False, True),
-    "packages/host/tests/linux_idle_test.c": (True, False, False, False, False),
-    "packages/host/tests/groups_test.c": (True, False, False, False, False),
-    "packages/host/tests/egl_age_test.c": (True, False, False, False, True),
-    "packages/host/tests/android_corners_test.c": (True, False, False, False, True),
-    "packages/hostapi/native/wake_bridge.c": (True, False, False, False, True),
-    "packages/host/pion.toml": (True, False, False, False, False),
-    "packages/host/native/gles_render.h": (True, True, False, False, True),
-    "packages/host/native/groups.h": (True, True, True, False, True),
-    "packages/host/native/head_way.h": (True, True, True, False, True),
-    "packages/host/native/corner_sl.h": (True, True, False, False, True),
-    "packages/host/native/corner.sl": (True, True, False, True, True),
-    "packages/host/native/linux_render.c": (True, True, False, False, False),
-    "packages/host/native/linux.h": (True, True, False, False, False),
-    "packages/host/tests/gles_render_test.c": (True, True, False, False, False),
-    "packages/host/compat/moonbit.h": (True, True, False, False, True),
-    "packages/host/compat/pion_mb_compat.c": (True, True, False, False, True),
-    "scripts/check-linux-host.sh": (True, True, False, False, False),
-    "scripts/ci-linux-mesa-env.sh": (True, True, False, False, False),
-    "scripts/ci-linux-relevant.py": (True, True, True, True, True),
-    ".github/workflows/ci.yml": (True, True, True, True, True),
-    "packages/host/native/README.md": (False, False, False, False, False),
-    "packages/host/native/apple_render.m": (False, False, False, False, False),
-    "packages/host/native/apple.h": (False, False, False, False, False),
-    "packages/host/native/mac_app.m": (False, False, False, False, False),
-    "packages/host/native/ios_app.m": (False, False, False, False, False),
-    "packages/host/native/win_render.cpp": (False, False, False, False, False),
-    "packages/host/native/win_text.cpp": (False, False, False, False, False),
-    "packages/host/native/win_backdrop.h": (True, False, False, False, False),
-    "packages/host/native/win_cookie_buf.h": (True, False, False, False, False),
-    "packages/host/native/win_app.c": (False, False, False, False, False),
-    "scripts/ci-install-linux-deps.sh": (True, True, False, False, True),
-    "packages/host/native/win.h": (False, False, False, False, False),
-    "packages/host/native/android_host.c": (False, False, False, False, True),
-    "packages/host/native/android/Foo.java": (False, False, False, False, True),
-    "packages/host/tests/apple_idle_test.m": (False, False, False, False, False),
-    "packages/host/tests/win_idle_test.c": (False, False, False, False, False),
-    "scripts/check-ios-host.sh": (False, False, False, False, False),
-    "scripts/ci-macos-relevant.py": (False, False, False, False, False),
-    ".github/workflows/win-shaders.yml": (False, False, False, False, False),
+    "packages/ui/src/view_host.pion": (False, False, False, False, False, True, True),
+    "packages/ui/src/app.pion": (False, False, False, False, False, True, True),
+    "packages/lg/src/page_shell.pion": (False, False, False, False, False, True, True),
+    "website/app/src/hero.pion": (False, False, False, False, False, True, True),
+    "packages/host/src/host.pion": (False, False, False, False, True, True, True),
+    "packages/host/src/host_native.pion": (False, False, False, False, True, True, True),
+    "packages/hostapi/src/host.pion": (False, False, False, False, False, True, True),
+    "packages/hostapi/src/invar_ext.pion": (False, False, False, True, False, True, True),
+    "web/host.js": (False, False, False, True, False, True, True),
+    "web/pion_host_bridge.mjs": (False, False, False, True, True, True, True),
+    "web/README.md": (False, False, False, False, False, False, False),
+    "packages/host_web/src/host.pion": (False, False, False, True, True, True, True),
+    "packages/lg_web/src/main.pion": (False, False, False, True, False, True, True),
+    "packages/shader_source/src/shader_source.pion": (False, False, False, True, False, True, True),
+    "packages/host/wire/iv_wire.c": (False, False, True, False, False, True, False),
+    "packages/host/wire/iv_wire_test.c": (False, False, True, False, False, True, False),
+    "packages/host/wire/README.md": (False, False, False, False, False, False, False),
+    "android/app/src/main/java/dev/invar/FramePacer.java": (False, False, False, False, True, False, False),
+    "android/README.md": (False, False, False, False, False, False, False),
+    "packages/film/native/film_bridge.c": (False, False, False, False, True, True, False),
+    "packages/film/src/film_native.pion": (False, False, False, False, True, True, True),
+    "packages/film/pion.toml": (False, False, False, False, True, True, True),
+    "packages/film/tests/win_film_bridge_test.c": (False, False, False, False, True, True, False),
+    "scripts/check-web-shaders.mjs": (False, False, False, True, False, False, True),
+    "scripts/test-web-rt-sync.mjs": (False, False, False, True, False, False, True),
+    "scripts/test-web-fail-stop.mjs": (False, False, False, True, False, False, True),
+    "scripts/wasm-delta.mjs": (False, False, False, True, False, False, True),
+    "scripts/check-android-host.sh": (False, False, False, False, True, False, False),
+    "scripts/fetch-android-compile-jars.py": (False, False, False, False, True, False, False),
+    "scripts/test-fetch-android-compile-jars.sh": (False, False, False, False, True, False, False),
+    "scripts/test-ci-install-linux-deps.sh": (False, False, False, False, True, True, True),
+    "scripts/native-build-one.sh": (False, False, False, False, False, True, True),
+    "scripts/test-native-incremental.sh": (False, False, False, False, False, True, True),
+    "scripts/ci-main-reuse.py": (False, False, True, True, True, True, True),
+    "README.md": (False, False, False, False, False, False, False),
+    "packages/host/native/linux_app.c": (True, False, False, False, False, True, False),
+    "packages/host/native/linux_text.c": (True, False, False, False, False, True, False),
+    "packages/host/native/linux_image.c": (True, False, False, False, False, True, False),
+    "packages/host/native/wire_codec.c": (True, False, False, False, True, True, False),
+    "packages/host/native/egl_age.h": (True, False, False, False, True, True, False),
+    "packages/host/tests/linux_idle_test.c": (True, False, False, False, False, True, False),
+    "packages/host/tests/groups_test.c": (True, False, False, False, False, True, False),
+    "packages/host/tests/egl_age_test.c": (True, False, False, False, True, True, False),
+    "packages/host/tests/android_corners_test.c": (True, False, False, False, True, False, False),
+    "packages/hostapi/native/wake_bridge.c": (True, False, False, False, True, True, False),
+    "packages/host/pion.toml": (True, False, False, False, False, True, True),
+    "packages/host/native/gles_render.h": (True, True, False, False, True, True, False),
+    "packages/host/native/groups.h": (True, True, True, False, True, True, False),
+    "packages/host/native/head_way.h": (True, True, True, False, True, True, False),
+    "packages/host/native/corner_sl.h": (True, True, False, False, True, True, False),
+    "packages/host/native/corner.sl": (True, True, False, True, True, True, True),
+    "packages/host/native/linux_render.c": (True, True, False, False, False, True, False),
+    "packages/host/native/linux.h": (True, True, False, False, False, True, False),
+    "packages/host/tests/gles_render_test.c": (True, True, False, False, False, True, False),
+    "packages/host/compat/moonbit.h": (True, True, False, False, True, True, True),
+    "packages/host/compat/pion_mb_compat.c": (True, True, False, False, True, True, True),
+    "scripts/check-linux-host.sh": (True, True, False, False, False, True, False),
+    "scripts/ci-linux-mesa-env.sh": (True, True, False, False, False, True, False),
+    "scripts/ci-linux-relevant.py": (True, True, True, True, True, True, True),
+    ".github/workflows/ci.yml": (True, True, True, True, True, True, True),
+    "packages/host/native/README.md": (False, False, False, False, False, False, False),
+    "packages/host/native/apple_render.m": (False, False, False, False, False, False, False),
+    "packages/host/native/apple_metal_core.h": (False, False, False, False, False, True, False),
+    "packages/host/native/apple.h": (False, False, False, False, False, False, False),
+    "packages/host/native/mac_app.m": (False, False, False, False, False, False, False),
+    "packages/host/native/ios_app.m": (False, False, False, False, False, False, False),
+    "packages/host/native/win_render.cpp": (False, False, False, False, False, True, False),
+    "packages/host/native/win_shaders_baked.h": (False, False, False, False, False, True, False),
+    "packages/host/native/win_text.cpp": (False, False, False, False, False, False, False),
+    "packages/host/native/win_backdrop.h": (True, False, False, False, False, False, False),
+    "packages/host/native/win_cookie_buf.h": (True, False, False, False, False, False, False),
+    "packages/host/native/win_app.c": (False, False, False, False, False, False, False),
+    "scripts/ci-install-linux-deps.sh": (True, True, False, False, True, True, False),
+    "packages/host/native/win.h": (False, False, False, False, False, False, False),
+    "packages/host/native/android_host.c": (False, False, False, False, True, False, False),
+    "packages/host/native/android/Foo.java": (False, False, False, False, True, False, False),
+    "packages/host/tests/apple_idle_test.m": (False, False, False, False, False, False, False),
+    "packages/host/tests/win_idle_test.c": (False, False, False, False, False, False, False),
+    "examples/embed_host/host.m": (False, False, False, False, False, False, False),
+    "examples/embed_host/host_win.c": (False, False, False, False, False, False, False),
+    "scripts/check-ios-host.sh": (False, False, False, False, False, False, True),
+    "scripts/ci-macos-relevant.py": (False, False, False, False, False, False, False),
+    ".github/workflows/win-shaders.yml": (False, False, False, False, False, False, False),
 }
 
-# name: (gh output, linux_native, gles_render, static_wire, static_web_js, static_android_java, failopen set)
+# name: (gh output, linux_native, gles_render, static_wire, static_web_js, static_android_java,
+#        linux_x86_64, linux_web_android, linux_static_js_java, failopen set)
 PR_FILES_SELF_TEST = {
     "pion only": (
         json.dumps([_rec("packages/ui/src/view_host.pion"), _rec("packages/lg/src/a.pion")]),
-        False, False, False, False, False, False,
+        False, False, False, False, False, True, True, False, False,
+    ),
+    "website hero.pion": (
+        json.dumps([_rec("website/app/src/hero.pion")]),
+        False, False, False, False, False, True, True, False, False,
     ),
     "pure ui app.pion": (
         json.dumps([_rec("packages/ui/src/app.pion")]),
-        False, False, False, False, False, False,
+        False, False, False, False, False, True, True, False, False,
+    ),
+    "docs only": (
+        json.dumps([_rec("README.md"), _rec("packages/host/DESKTOP.md")]),
+        False, False, False, False, False, False, False, False, False,
     ),
     "win_text.cpp only": (
         json.dumps([_rec("packages/host/native/win_text.cpp")]),
-        False, False, False, False, False, False,
+        False, False, False, False, False, False, False, False, False,
     ),
     "web host.js only": (
         json.dumps([_rec("web/host.js")]),
-        False, False, False, True, False, False,
+        False, False, False, True, False, True, True, True, False,
     ),
     "web pion_host_bridge.mjs": (
         json.dumps([_rec("web/pion_host_bridge.mjs")]),
-        False, False, False, True, True, False,
+        False, False, False, True, True, True, True, True, False,
     ),
     "android FramePacer.java only": (
         json.dumps([_rec("android/app/src/main/java/dev/invar/FramePacer.java")]),
-        False, False, False, False, True, False,
+        False, False, False, False, True, False, False, True, False,
     ),
     "wire iv_wire.c only": (
         json.dumps([_rec("packages/host/wire/iv_wire.c")]),
-        False, False, True, False, False, False,
+        False, False, True, False, False, True, False, True, False,
     ),
     "hostapi invar_ext.pion": (
         json.dumps([_rec("packages/hostapi/src/invar_ext.pion")]),
-        False, False, False, True, False, False,
+        False, False, False, True, False, True, True, True, False,
     ),
     "host host_native.pion": (
         json.dumps([_rec("packages/host/src/host_native.pion")]),
-        False, False, False, False, True, False,
+        False, False, False, False, True, True, True, True, False,
     ),
     "linux_app.c": (
         json.dumps([_rec("packages/host/native/linux_app.c")]),
-        True, False, False, False, False, False,
+        True, False, False, False, False, True, False, False, False,
     ),
     "linux_text.c": (
         json.dumps([_rec("packages/host/native/linux_text.c")]),
-        True, False, False, False, False, False,
+        True, False, False, False, False, True, False, False, False,
     ),
     "gles_render.h": (
         json.dumps([_rec("packages/host/native/gles_render.h")]),
-        True, True, False, False, True, False,
+        True, True, False, False, True, True, False, True, False,
     ),
     "groups.h": (
         json.dumps([_rec("packages/host/native/groups.h")]),
-        True, True, True, False, True, False,
+        True, True, True, False, True, True, False, True, False,
     ),
     "corner_sl.h": (
         json.dumps([_rec("packages/host/native/corner_sl.h")]),
-        True, True, False, False, True, False,
+        True, True, False, False, True, True, False, True, False,
+    ),
+    "corner.sl": (
+        json.dumps([_rec("packages/host/native/corner.sl")]),
+        True, True, False, True, True, True, True, True, False,
     ),
     "check-linux-host.sh": (
         json.dumps([_rec("scripts/check-linux-host.sh")]),
-        True, True, False, False, False, False,
+        True, True, False, False, False, True, False, False, False,
     ),
     "ci.yml": (
         json.dumps([_rec(".github/workflows/ci.yml")]),
-        True, True, True, True, True, False,
+        True, True, True, True, True, True, True, True, False,
     ),
     "apple only": (
-        json.dumps([_rec("packages/host/native/mac_app.m"), _rec("packages/host/native/apple_text.m")]),
-        False, False, False, False, False, False,
+        json.dumps([_rec("packages/host/native/mac_app.m"), _rec("packages/host/native/apple_render.m")]),
+        False, False, False, False, False, False, False, False, False,
     ),
     "gles header renamed away": (
         json.dumps([_rec("old/groups.h", "packages/host/native/groups.h")]),
-        True, True, True, False, True, False,
+        True, True, True, False, True, True, True, True, False,
     ),
     "native file renamed in": (
         json.dumps([_rec("packages/host/native/linux_new.c", "tmp/x.c")]),
-        True, False, False, False, False, False,
+        True, False, False, False, False, True, True, False, False,
     ),
     "two pages": (
         json.dumps([_rec("docs/a.md")]) + "\n" + json.dumps([_rec("packages/host/native/linux_views.c")]),
-        True, False, False, False, False, False,
+        True, False, False, False, False, True, False, False, False,
     ),
-    "empty list": ("[]", True, True, True, True, True, True),
-    "empty output": ("", True, True, True, True, True, True),
-    "3000 docs": (json.dumps([_rec(f"docs/{i}.md") for i in range(PR_FILES_CAP)]), True, True, True, True, True, True),
-    "not json": ("<html>rate limited</html>", True, True, True, True, True, True),
-    "object not array": (json.dumps({"message": "Not Found"}), True, True, True, True, True, True),
-    "record without filename": (json.dumps([{"status": "added"}]), True, True, True, True, True, True),
-    "empty filename": (json.dumps([_rec("")]), True, True, True, True, True, True),
-    "blank filename": (json.dumps([{"filename": "   "}]), True, True, True, True, True, True),
+    "empty list": ("[]", True, True, True, True, True, True, True, True, True),
+    "empty output": ("", True, True, True, True, True, True, True, True, True),
+    "3000 docs": (json.dumps([_rec(f"docs/{i}.md") for i in range(PR_FILES_CAP)]), True, True, True, True, True, True, True, True, True),
+    "not json": ("<html>rate limited</html>", True, True, True, True, True, True, True, True, True),
+    "object not array": (json.dumps({"message": "Not Found"}), True, True, True, True, True, True, True, True, True),
+    "record without filename": (json.dumps([{"status": "added"}]), True, True, True, True, True, True, True, True, True),
+    "empty filename": (json.dumps([_rec("")]), True, True, True, True, True, True, True, True, True),
+    "blank filename": (json.dumps([{"filename": "   "}]), True, True, True, True, True, True, True, True, True),
     "renamed without previous_filename": (
-        json.dumps([{"filename": "a.md", "status": "renamed"}]), True, True, True, True, True, True
+        json.dumps([{"filename": "a.md", "status": "renamed"}]), True, True, True, True, True, True, True, True, True
     ),
     "renamed with null previous_filename": (
         json.dumps([{"filename": "a.md", "status": "renamed", "previous_filename": None}]),
-        True, True, True, True, True, True,
+        True, True, True, True, True, True, True, True, True,
     ),
     "renamed with blank previous_filename": (
         json.dumps([{"filename": "a.md", "status": "renamed", "previous_filename": "  "}]),
-        True, True, True, True, True, True,
+        True, True, True, True, True, True, True, True, True,
     ),
     "non-string previous_filename": (
-        json.dumps([{"filename": "a.md", "previous_filename": 7}]), True, True, True, True, True, True
+        json.dumps([{"filename": "a.md", "previous_filename": 7}]), True, True, True, True, True, True, True, True, True
     ),
 }
 
@@ -673,10 +809,12 @@ def self_test(root):
             needs_static_wire(p),
             needs_static_web_js(p),
             needs_static_android_java(p),
+            needs_linux_x86_64(p),
+            needs_linux_web_android(p),
         )
         if got != want:
             bad.append(f"{p}: {got} (want {want})")
-    for name, (text, native, gles, wire, web_js, android_java, failopen) in PR_FILES_SELF_TEST.items():
+    for name, (text, native, gles, wire, web_js, android_java, x86_64, web_android, static_all, failopen) in PR_FILES_SELF_TEST.items():
         d = pr_files_decision(text)
         got = (
             d["linux_native"],
@@ -684,9 +822,12 @@ def self_test(root):
             d["static_wire"],
             d["static_web_js"],
             d["static_android_java"],
+            d["linux_x86_64"],
+            d["linux_web_android"],
+            d["linux_static_js_java"],
             bool(d["failopen"]),
         )
-        want = (native, gles, wire, web_js, android_java, failopen)
+        want = (native, gles, wire, web_js, android_java, x86_64, web_android, static_all, failopen)
         if got != want:
             bad.append(f"pr-files {name}: {got} (want {want})")
         if "\n" in d["failopen"]:
@@ -738,6 +879,8 @@ def self_test(root):
         for p in cstub_files:
             if not hashed(p, cstub):
                 bad.append(f"linux cstub closure: {p} is not in CSTUB_HASH")
+            if not needs_linux_x86_64(p):
+                bad.append(f"linux cstub closure: {p} does not trigger linux_x86_64")
     # Every scripts/*.mjs invoked by linux-static-js-java (plus local relative JS imports) hits STATIC_WEB_JS.
     mjs_direct, mjs_closure = static_web_js_scripts(root)
     if len(mjs_direct) < 25:
@@ -775,6 +918,12 @@ def self_test(root):
             if needs_static_wire(p) or needs_static_web_js(p) or needs_static_android_java(p):
                 if not mod.path_invalidates_job("linux-static-js-java", "ci.yml", p):
                     bad.append(f"ci-main-reuse drift: {p} triggers linux-static-js-java PR scope but not main reuse")
+    # Regression guards for cross-job inputs read by test-native-incremental.sh and invar audit.
+    if not needs_linux_web_android("scripts/check-ios-host.sh"):
+        bad.append("linux_web_android drift: scripts/check-ios-host.sh is read by test-native-incremental.sh")
+    for p in ("web/host.js", "web/pion_host_bridge.mjs", "web/index.html"):
+        if not needs_linux_x86_64(p):
+            bad.append(f"linux_x86_64 drift: {p} is audited by invar audit")
     # Each named file on GLES_RENDER still exists (a rename must move the rule with it).
     for p in GLES_RENDER:
         if not any(c in p for c in "*?[") and not os.path.isfile(os.path.join(root, p)):
