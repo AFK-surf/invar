@@ -683,7 +683,7 @@ struct SectionWindowHost {
   config_ver : signals::Signal[Int]
   pinned_sections : signals::Signal[Array[Int]]
   held_node : signals::Ref[Int]
-  sec_index_cache : signals::Ref[Option[(Int, Int, Array[Int], Int)]]
+  sec_index_cache : signals::Ref[Option[(Array[Int], Int, Array[Int], Int)]]
   sec_head_set : collections::OrderedMap[Int, Bool]
   sec_cache : signals::Ref[Option[(Int, Int, Bool, Double, Double, Double, Double, Double, Double, Int, Int, Double, Double, SectionSolved)]]
   hooks_attached : signals::Ref[Bool]
@@ -821,12 +821,143 @@ fn SectionWindowHost::clear_cache(self : SectionWindowHost) -> Unit {
 }
 
 ///|
+/// The key snapshot the membership watch last published. Its arrays are immutable
+/// once published, even when the next append adds a heading.
+struct SectionIndex {
+  version : Int
+  keys : Array[Int]
+  heads : Array[Int]
+  head_keys : Array[Int]
+  tail : Int
+  pure : Bool
+}
+
+// Publish new key snapshots even when all headings stayed in place. Keep
+// View::reacts ownership and answer handling, comparing keys by identity.
+impl Eq for SectionIndex {
+  fn equal(a : SectionIndex, b : SectionIndex) -> Bool {
+    physical_equal(a.keys, b.keys) && a.version == b.version && a.pure == b.pure &&
+    a.heads == b.heads && a.head_keys == b.head_keys && a.tail == b.tail
+  }
+}
+
+///|
+fn section_tail_from(sec : SectionConfig, ks : Array[Int], start : Int) -> Int {
+  for i in start..<ks.length() {
+    if (sec.tail)(ks[i]) {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+/// A full scan unless the old predicates read no signals and the edit is
+/// an append or a single insertion/deletion near the front. Verifying the
+/// unchanged keys still takes linear comparisons, but no predicate calls.
+fn section_indices(sec : SectionConfig, ks : Array[Int], prev : SectionIndex, reuse : Bool) -> (Array[Int], Array[Int], Int) {
+  let n = ks.length()
+  let was = prev.keys
+  let m = was.length()
+  let mut p = 0
+  if reuse {
+    while p < m && p < n && was[p] == ks[p] {
+      p += 1
+    }
+    if p == m {
+      let mut heads = prev.heads
+      let mut names = prev.head_keys
+      for i in p..<n {
+        if (sec.head)(ks[i]) {
+          if physical_equal(heads, prev.heads) {
+            heads = heads.copy()
+            names = names.copy()
+          }
+          heads.push(i)
+          names.push(ks[i])
+        }
+      }
+      let tail = if heads.length() > prev.heads.length() {
+        section_tail_from(sec, ks, heads[heads.length() - 1] + 1)
+      } else if n > m && !heads.is_empty() && prev.tail < 0 {
+        section_tail_from(sec, ks, p)
+      } else {
+        prev.tail
+      }
+      return (heads, names, tail)
+    }
+  }
+  let delta = n - m
+  let mut shifted = false
+  let mut old_end = m
+  let mut new_end = n
+  if reuse && p <= 8 && delta != 0 && n > 0 {
+    let a = if delta < 0 { p - delta } else { p }
+    let mut i = a
+    while i < m && was[i] == ks[i + delta] {
+      i += 1
+    }
+    if i == m {
+      shifted = true
+      old_end = a
+      new_end = a + delta
+    }
+  }
+  if !shifted {
+    p = 0
+  }
+  let heads : Array[Int] = []
+  let names : Array[Int] = []
+  let mut j = if shifted { 0 } else { prev.heads.length() }
+  while j < prev.heads.length() && prev.heads[j] < p {
+    heads.push(prev.heads[j])
+    names.push(prev.head_keys[j])
+    j += 1
+  }
+  for i in p..<new_end {
+    if (sec.head)(ks[i]) {
+      heads.push(i)
+      names.push(ks[i])
+    }
+  }
+  while j < prev.heads.length() && prev.heads[j] < old_end {
+    j += 1
+  }
+  let kept_last = j < prev.heads.length()
+  while j < prev.heads.length() {
+    heads.push(prev.heads[j] + delta)
+    names.push(prev.head_keys[j])
+    j += 1
+  }
+  let tail = if kept_last {
+    if prev.tail < 0 { -1 } else { prev.tail + delta }
+  } else if heads.is_empty() {
+    -1
+  } else {
+    section_tail_from(sec, ks, heads[heads.length() - 1] + 1)
+  }
+  (heads, names, tail)
+}
+
+///|
+fn section_read_index(sec : SectionConfig, ks : Array[Int], v : Int, prev : SectionIndex) -> SectionIndex {
+  let pf = signals::probe_enter()
+  let scanned = section_indices(sec, ks, prev, prev.pure && prev.version == v)
+  let pure = !signals::probe_has_deps(pf)
+  signals::probe_cancel(pf)
+  // A newly visited key can read a signal even if every earlier key was
+  // constant. Replay the entire read under the membership watch in that case.
+  let (heads, names, tail) = if pure { scanned } else { section_indices(sec, ks, prev, false) }
+  SectionIndex::{ version: v, keys: ks, heads: heads, head_keys: names, tail: tail, pure: pure }
+}
+
+///|
 fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -> (Array[Int], Int) {
   guard self.place_at.sections is Some(sec) else { return ([], -1) }
-  let krev = self.keys_rev.v
+  let ks = all.col.keys
   let srev = self.place_at.sections_rev + self.sec_config_rev.v
   match self.sec_index_cache.v {
-    Some((c_krev, c_srev, heads, tail_idx)) if c_krev == krev && c_srev == srev => return (heads, tail_idx)
+    Some((c_ks, c_srev, heads, tail_idx)) if physical_equal(c_ks, ks) && c_srev == srev => return (heads, tail_idx)
     _ => ()
   }
   let n = all.length()
@@ -840,18 +971,9 @@ fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -
       self.sec_head_set.set(k, true)
     }
   }
-  let mut tail_idx = -1
-  if !heads.is_empty() {
-    let last_sec_idx = heads[heads.length() - 1]
-    for t in (last_sec_idx + 1)..<n {
-      if (sec.tail)(all.key(t)) {
-        tail_idx = t
-        break
-      }
-    }
-  }
+  let tail_idx = if heads.is_empty() { -1 } else { section_tail_from(sec, ks, heads[heads.length() - 1] + 1) }
   signals::end_untracked(prev)
-  self.sec_index_cache.v = Some((krev, srev, heads, tail_idx))
+  self.sec_index_cache.v = Some((ks, srev, heads, tail_idx))
   (heads, tail_idx)
 }
 
@@ -1090,52 +1212,42 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
       },
     })
     held.owns(fn() { tree.section_lists.remove(held_at) })
-    let mem_watch_init = signals::ref_new(true)
-    let prev_members : signals::Ref[(Array[Int], Int)] = signals::ref_new(([], -1))
+    let previous = signals::ref_new(SectionIndex::{ version: -1, keys: [], heads: [], head_keys: [], tail: -1, pure: false })
     self.list.reacts(fn() {
       let v = self.sections_ver.get()
       let ks = (self.keys)()
       match self.place_at.sections {
-        Some(sec) => {
-          let n = ks.length()
-          let heads : Array[Int] = []
-          let head_keys : Array[Int] = []
-          for i in 0..<n {
-            let k = ks[i]
-            if (sec.head)(k) {
-              heads.push(i)
-              head_keys.push(k)
-            }
-          }
-          let mut tail_idx = -1
-          if !heads.is_empty() {
-            let last_sec_idx = heads[heads.length() - 1]
-            for t in (last_sec_idx + 1)..<n {
-              if (sec.tail)(ks[t]) {
-                tail_idx = t
-                break
-              }
-            }
-          }
-          (v, heads, head_keys, tail_idx)
+        Some(sec) => section_read_index(sec, ks, v, previous.v)
+        Option::None => SectionIndex::{ version: v, keys: ks, heads: [], head_keys: [], tail: -1, pure: false }
+      }
+    }, fn(next) {
+      let prev = previous.v
+      let first = prev.version < 0
+      let moved = !(physical_equal(prev.heads, next.heads) || prev.heads == next.heads) || prev.tail != next.tail
+      let renamed = !(physical_equal(prev.head_keys, next.head_keys) || prev.head_keys == next.head_keys)
+      let changed = prev.version != next.version || moved || renamed
+      previous.v = next
+      // Rest can clear the set, and indices_now may have filled it for a
+      // different column while this watch was waiting to publish.
+      let intact = match self.sec_index_cache.v {
+        Some((keys, _, heads, _)) => physical_equal(keys, prev.keys) && physical_equal(heads, prev.heads)
+        Option::None => false
+      }
+      if renamed || !intact {
+        self.sec_head_set.clear()
+        for hk in next.head_keys {
+          self.sec_head_set.set(hk, true)
         }
-        Option::None => (v, [], [], -1)
       }
-    }, fn(res) {
-      let (_, heads, head_keys, tail_idx) = res
-      let changed = mem_watch_init.v || prev_members.v != (heads, tail_idx)
-      prev_members.v = (heads, tail_idx)
-      self.sec_config_rev.v = self.sec_config_rev.v + 1
-      self.sec_head_set.clear()
-      for hk in head_keys {
-        self.sec_head_set.set(hk, true)
+      if changed {
+        self.sec_config_rev.v = self.sec_config_rev.v + 1
       }
-      self.sec_index_cache.v = Some((self.keys_rev.v, self.place_at.sections_rev + self.sec_config_rev.v, heads, tail_idx),)
-      self.sec_cache.v = Option::None
-      self.sync_slots(held, slot_views, slot_oob_bind)
-      if mem_watch_init.v {
-        mem_watch_init.v = false
-      } else if changed {
+      self.sec_index_cache.v = Some((next.keys, self.srev_now(), next.heads, next.tail))
+      if changed {
+        self.sec_cache.v = Option::None
+        self.sync_slots(held, slot_views, slot_oob_bind)
+      }
+      if !first && moved {
         self.members_ver.set(self.members_ver.untracked() + 1)
         tree.order_marked_in(held_at)
         laid_again()
