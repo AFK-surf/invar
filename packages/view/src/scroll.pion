@@ -206,7 +206,7 @@ pub struct Scroll {
   priv mut put_at : Double
   // (how many times its caller put it somewhere (Scroll::put), shared with those beside it: a page's list on any of them
   // reads where it is then as it is in its column as counted then, not by its anchor)
-  priv put_rev : signals::Ref[Int]
+  priv put_rev : signals::Signal[Int]
   priv mut wheel_at : Double
   priv mut keys_at : Double
   priv mut shared : Bool
@@ -403,7 +403,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     top_cover: fn() { 0.0 },
     foot_at: -1,
     put_at: -1.0e9,
-    put_rev: signals::ref_new(0),
+    put_rev: signals::signal_by(0, same=view_eq_same),
     wheel_at: -1.0e9,
     keys_at: -1.0e9,
     shared: false,
@@ -893,7 +893,7 @@ fn Scroll::stopped(self : Scroll, t : Double) -> Double {
 /// it there, not as moved by as much from where its anchor was, so blocks counted otherwise since they were measured
 /// (`heights_version`) move it none (`put(0.0)`: at its top, its head and all, wherever it was).
 pub fn Scroll::put(self : Scroll, to : Double) -> Unit {
-  self.put_rev.v = self.put_rev.v + 1
+  self.put_rev.set(self.put_rev.untracked() + 1, loc="view/src/scroll.pion:put_rev")
   self.put_quiet(to)
 }
 

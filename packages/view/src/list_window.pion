@@ -1648,7 +1648,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let parked_blocks : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   // (the blocks made, each with its key as it is now: what is measured as the column is laid out)
   let blocks : Array[(View, () -> Int)] = []
+  // Clean already-measured row cache: `k -> (v.at, v.gen, width)` valid while `!v.flex.dirty()` and
+  // `words_redone` is unchanged; invalidated whenever a block is claimed/released/recycled or `alone_asks`
+  // observes a height change.
+  let measured_clean : collections::OrderedMap[Int, (Int, Int, Double)] = collections::ordered_map_new()
+  let head_clean : signals::Ref[Option[(Int, Int, Double)]] = signals::ref_new(Option::None)
+  let foot_clean : signals::Ref[Option[(Int, Int, Double)]] = signals::ref_new(Option::None)
+  let measured_words_rev = signals::ref_new(-1)
+  let measured_grid = signals::ref_new(-1.0)
   let claim_showing = fn(k : Int, v : View) {
+    measured_clean.remove(k)
     match collections::ordered_map_get_mapkey(showing_block, k) {
       Some(v_prev) if !v_prev.same(v) => superseded.set(v_prev.at, true)
       _ => ()
@@ -1664,6 +1673,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let release_showing = fn(k : Int, v : View) -> Bool {
     if is_showing_owner(k, v) {
+      measured_clean.remove(k)
       showing_block.remove(k)
       showing.remove(k)
       true
@@ -1798,6 +1808,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // `reused`): what its parts kept of `was` kept, what they kept of `k` given back, each at once (answering.pion), as
   // were it made anew for `k`; `wake` waking what it binds, `key` saying its key)
   let taken_for = fn(v : View, was : Int, k : Int, wake : () -> Unit, key : signals::Signal[Int], stale_key : Bool) {
+    measured_clean.remove(was)
+    measured_clean.remove(k)
     guard (stale_key || was != k) && v.alive() && collections::ordered_map_get_mapkey(self.tree.reused_slots, v.at) is Some(rs) else {
       answering(within=v, fn() {
         wake()
@@ -1882,6 +1894,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       _ => false
     }
+    measured_clean.clear()
+    head_clean.v = Option::None
+    foot_clean.v = Option::None
     let expired = list_hidden_heights(heights, showing)
     if expired is Some(gone) {
       for k in gone {
@@ -3167,6 +3182,19 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   places_of.v = places
   let held_node = signals::ref_new(-1)
+  let held_eff_w = fn(w : Double) -> Double {
+    let pt = fn(k : Int, x : Double) { if k == flex::LEN_PT { x } else { 0.0 } }
+    if held_node.v >= 0 && held_node.v < self.tree.nodes.length() && self.tree.nodes[held_node.v].is_live() {
+      let hs = self.tree.nodes[held_node.v].flex.style
+      let pad = pt(hs.margin_left_kind(), hs.margin_left_value()) +
+      pt(hs.margin_right_kind(), hs.margin_right_value()) +
+      pt(hs.padding_left_kind(), hs.padding_left_value()) +
+      pt(hs.padding_right_kind(), hs.padding_right_value())
+      dmax(0.0, w - pad)
+    } else {
+      w
+    }
+  }
   let sec_host : SectionWindowHost = SectionWindowHost::{
     list: self,
     scroll: s,
@@ -3290,7 +3318,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // since, its fill reads where it is (moved since by the hand or the wheel too) as it is in the column as counted then,
   // not by what it moved by from where the anchor was, which blocks counted otherwise meanwhile (heights_version: what
   // was measured out of sight forgotten) would carry; put at its top, it is at it, its head and all)
-  let put_seen = signals::ref_new(s.put_rev.v)
+  let put_seen = signals::ref_new(s.put_rev.untracked())
   // (an ask put back by the last fill as it was cut short by its foot still going down (the fill's end): not at its
   // foot meanwhile, nothing following it; and the ask so put back, which the hand lets go of)
   let ask_cut = signals::ref_new(false)
@@ -4948,7 +4976,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_x.v = Some(x)
     scrolled_from_anchor.v = false
     // (where the caller put it taken by the anchor now)
-    put_seen.v = s.put_rev.v
+    put_seen.v = s.put_rev.untracked()
     anchor_keys.v = all.col.keys
     anchor_pure_mono.v = true
     anchor_base.v = anchor.v
@@ -5118,7 +5146,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_else_h.clear()
     anchor_start.v = Option::None
     anchor_x.v = Some(signals::untracked(at))
-    put_seen.v = s.put_rev.v
+    put_seen.v = s.put_rev.untracked()
     top_came.v = true
     top_rev.v = top_rev.v + 1
   }
@@ -5699,6 +5727,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return now
     }
     let mut a = lo
+    let mut b = hi
     if all.known(lo) || up_first {
       let i : collections::Cell[Int] = collections::Cell::{ v: lo - 1 }
       while i.v >= 0 {
@@ -5723,7 +5752,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     } else {
       window_short.v = meets(if has_tails { all.tail_skip_bwd(lo - 1) } else { lo - 1 })
     }
-    let mut b = hi
     if all.known(hi) {
       let i : collections::Cell[Int] = collections::Cell::{ v: hi + 1 }
       while i.v < all.length() {
@@ -6031,14 +6059,39 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // A window cut short at an unmeasured row needs a fill even if its slot was already there.
     if raw_x < -0.5 || raw_x > max_x + 0.5 || past_made.untracked() is Some(_) {
       laid_again()
-    } else if list_needs_mount(shown_now, showing) {
-      check_coverage()
-    } else if list_rows_ready(shown_now, showing, heights) {
-      filled_rev.v = laid_rev.v
+    } else {
+      if list_needs_mount(shown_now, showing) {
+        check_coverage()
+      } else if list_rows_ready(shown_now, showing, heights) {
+        filled_rev.v = laid_rev.v
+      }
     }
     // (those come in not seen yet: seen as they are laid out, Tree::alone_asks)
     list_trim_seen(seen_rows, now)
   })
+  // Retire any explicit Scroll::put (including same-position puts that do not change `s.x` or trigger `s.fill`)
+  // at the end of that frame's layout pass, so same-frame layout changes still honor `put_by_caller` while
+  // later frames (e.g. a subsequent thumb drag or prepend) anchor cleanly.
+  let put_retire_due = signals::ref_new(false)
+  self.reacts(fn() { s.put_rev.get() }, fn(rev) {
+    guard put_seen.v != rev && !put_retire_due.v else { return }
+    put_retire_due.v = true
+    self.tree.once_laid_out(fn() {
+      put_retire_due.v = false
+      guard self.alive() else { return }
+      let cur_rev = s.put_rev.untracked()
+      guard put_seen.v != cur_rev else { return }
+      guard s.seen.untracked() is Some((_, vh_now)) && vh_now > 0.0 else { return }
+      put_seen.v = cur_rev
+      if !s.at_foot() {
+        let cur_all = places(laid.untracked())
+        let cur_x = signals::untracked(at)
+        let x_now = dclamp(top_now(cur_all, cur_x), 0.0, foot_top(cur_all, vh_now))
+        anchor_put(cur_all, x_now, vh_now, cur_x)
+      }
+    })
+  }, at_start=false)
+  |> ignore
   // Directional offscreen prefetch (GapWorker prewarm): on idle scroll frames where no visible row mounts
   // (`past_made` is `None`) and `!window_short.v`, pre-mount at most 1 offscreen frontier row per frame (up to 2 rows
   // ahead in the active scroll direction) inside its already-allocated slot so measurement, shaping, and background
@@ -6312,8 +6365,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if !row_holds {
       row_hand_moved.v = false
     }
-    let put_by_caller = put_seen.v != s.put_rev.v
-    put_seen.v = s.put_rev.v
+    let put_by_caller = put_seen.v != s.put_rev.untracked()
+    put_seen.v = s.put_rev.untracked()
     let mut held = (s.held || row_holds) && s.at_foot()
     // (its glide back to its foot landed in this fill, not taken by another way meanwhile: following its foot from
     // here, as it was on its way, what came at its foot in the same frame followed too)
@@ -6676,6 +6729,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let mut first_pass = true
     let mut budget_yielded = false
+    let wr_now = signals::untracked(fn() { self.words_redone() })
+    let g_fill = self.tree.rows_grid_now()
+    if wr_now != measured_words_rev.v || g_fill != measured_grid.v {
+      measured_words_rev.v = wr_now
+      measured_grid.v = g_fill
+      measured_clean.clear()
+      head_clean.v = Option::None
+      foot_clean.v = Option::None
+    }
+    let eff_w = held_eff_w(w)
     // (whether it follows its foot as this fill begins: a limit (ListPlace::follow_from) that only what a block not
     // measured yet is counted at reaches lets go of the foot within a pass, before that block is measured)
     let followed_foot = follows_foot
@@ -6696,33 +6759,62 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         first_pass = false
         match head_v.v {
           Some(hv) if hv.alive() => {
-            let hh = rows_slot_on(self.tree.height_in(hv.at, self.at, w), self.tree.rows_grid_now())
-            let start = hh + room_above()
-            if start != column.start {
-              let was = places(laid.untracked())
-              if was.length() > 0 {
-                let i = collections::int_max(collections::int_min(ai, was.length() - 1), 0)
-                let shown_from = was.top(i) + aoff
-                if shown_from < column.start || shown_from <= 0.0 {
-                  aoff = aoff - (start - column.start)
+            let head_is_clean = !self.tree.nodes[hv.at].flex.dirty() && self.tree.nodes[hv.at].flex.p_ok() && (match head_clean.v {
+              Some((cat, cgen, cw)) => cat == hv.at && cgen == hv.gen && cw == eff_w
+              Option::None => false
+            })
+            if !head_is_clean {
+              let hh = rows_slot_on(self.tree.height_in(hv.at, self.at, w), self.tree.rows_grid_now())
+              head_clean.v = Some((hv.at, hv.gen, eff_w))
+              let start = hh + room_above()
+              if start != column.start {
+                let was = places(laid.untracked())
+                if was.length() > 0 {
+                  let i = collections::int_max(collections::int_min(ai, was.length() - 1), 0)
+                  let shown_from = was.top(i) + aoff
+                  if shown_from < column.start || shown_from <= 0.0 {
+                    aoff = aoff - (start - column.start)
+                  }
                 }
+                column.start_at(start)
+                head_tall.set(hh, loc="ui/src/view/list_window.pion:4637:13")
+                tell()
               }
-              column.start_at(start)
-              head_tall.set(hh, loc="ui/src/view/list_window.pion:4637:13")
-              tell()
+            } else {
+              let hh = head_tall.untracked()
+              let start = hh + room_above()
+              if start != column.start {
+                let was = places(laid.untracked())
+                if was.length() > 0 {
+                  let i = collections::int_max(collections::int_min(ai, was.length() - 1), 0)
+                  let shown_from = was.top(i) + aoff
+                  if shown_from < column.start || shown_from <= 0.0 {
+                    aoff = aoff - (start - column.start)
+                  }
+                }
+                column.start_at(start)
+                tell()
+              }
             }
           }
-          _ => ()
+          _ => head_clean.v = Option::None
         }
         match foot_v.v {
           // (the foot's on the host's pixels as the head's is, the one reading of the room under the last block: the foot
           // placed that tall, so its top lies where the last block ends)
           Some(fv) if fv.alive() => {
-            let fh = rows_slot_on(self.tree.height_in(fv.at, self.at, w), self.tree.rows_grid_now())
-            s.foot_tall = fh
-            foot_h.set(fh, loc="ui/src/view/list_window.pion:4651:11")
+            let foot_is_clean = !self.tree.nodes[fv.at].flex.dirty() && self.tree.nodes[fv.at].flex.p_ok() && (match foot_clean.v {
+              Some((cat, cgen, cw)) => cat == fv.at && cgen == fv.gen && cw == eff_w
+              Option::None => false
+            })
+            if !foot_is_clean {
+              let fh = rows_slot_on(self.tree.height_in(fv.at, self.at, w), self.tree.rows_grid_now())
+              foot_clean.v = Some((fv.at, fv.gen, eff_w))
+              s.foot_tall = fh
+              foot_h.set(fh, loc="ui/src/view/list_window.pion:4651:11")
+            }
           }
-          _ => ()
+          _ => foot_clean.v = Option::None
         }
       }
       let all = places(laid.untracked())
@@ -7099,9 +7191,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           continue
         }
         measured.set(k, true)
+        let row_is_clean = !self.tree.nodes[v.at].flex.dirty() &&
+        self.tree.nodes[v.at].flex.p_ok() &&
+        collections::ordered_map_contains_mapkey(heights, k) &&
+        (match collections::ordered_map_get_mapkey(measured_clean, k) {
+          Some((cat, cgen, cw)) => cat == v.at && cgen == v.gen && cw == eff_w
+          Option::None => false
+        })
+        if row_is_clean {
+          continue
+        }
         let mark = self.tree.list_mount_opened()
         let bh = self.tree.height_in(v.at, self.at, w)
         self.tree.list_mount_closed(mark, 0, true)
+        measured_clean.set(k, (v.at, v.gen, eff_w))
         if collections::ordered_map_get_mapkey(heights, k) != Some(bh) {
           let first = collections::ordered_map_get_mapkey(heights, k) is Option::None
           heights.set(k, bh)
@@ -7111,25 +7214,204 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               Some(hv) if hv.alive() => s.put_at = hv.tree.logic_said()
               _ => ()
             }
-          } else if flips && !flip_setting_out.v {
-            let t_flip = self.tree.logic_said()
-            match flip_way.untracked() {
-              Some(fw) if fw.ends() > t_flip => {
-                quiet_height_flip = true
-                if collections::ordered_map_get_mapkey(flip_items, k) is Some(it) && fw.drawn(it, t_flip).0 .3.abs() > 0.5 {
-                  quiet_height_conflict = true
+          } else {
+            if flips && !flip_setting_out.v {
+              let t_flip = self.tree.logic_said()
+              match flip_way.untracked() {
+                Some(fw) if fw.ends() > t_flip => {
+                  quiet_height_flip = true
+                  if collections::ordered_map_get_mapkey(flip_items, k) is Some(it) && fw.drawn(it, t_flip).0 .3.abs() > 0.5 {
+                    quiet_height_conflict = true
+                  }
                 }
+                _ => ()
               }
-              _ => ()
             }
           }
           if collections::ordered_map_get_mapkey(tall, k) is Some(c) {
             c.set(Some(bh), loc="ui/src/view/list_window.pion:4925:13")
           }
-          if first && rows_slot_on(bh, g) == rows_slot_on(est_for(k), g) && k != held_key {
+          let exact_est = first && rows_slot_on(bh, g) == rows_slot_on(est_for(k), g)
+          if exact_est && (k != held_key || (!asked && !pressed_holds && s0 is Option::None)) {
             told_only = true
           } else {
             again = true
+          }
+        }
+      }
+      // Strict one-by-one exact-est stepping: when the unmeasured row `window()` stopped at matched
+      // its estimated slot height exactly, positions of all subsequent rows in `all` are unchanged.
+      // Mount and measure the remaining visible rows one at a time inside this pass, stopping
+      // immediately before mounting the next row if any row's measured height differs from `est`,
+      // and coalescing the single `tell()` call at the end of the pass.
+      if short && !again && told_only && !asked && !foot && !centring && !spans_unknown && !pressed_holds &&
+      ways.is_empty() && all.tail_spans.is_empty() && !budget_yielded {
+        let (wnow, wlo, whi) = window_found.v
+        if physical_equal(wnow, visible) && wlo <= whi && visible.length() == whi - wlo + 1 {
+          let up_added : Array[Int] = []
+          let dn_added : Array[Int] = []
+          let mut cur_lo = wlo
+          let mut cur_hi = whi
+          let mut step_aborted = false
+          let step_one = fn(idx : Int, out : Array[Int]) -> Int {
+            let k = all.key(idx)
+            let is_new_mount = !collections::ordered_map_contains_mapkey(showing, k)
+            if self.tree.frame_budget_active() {
+              if is_new_mount && !foot_arrival && self.tree.frame_hydration_blocked(self.at) {
+                budget_yielded = true
+                yielded_frame.v = self.tree.frame_seq()
+                return 0
+              }
+            } else if !foot_arrival && self.tree.frame_budget_exceeded() {
+              budget_yielded = true
+              yielded_frame.v = self.tree.frame_seq()
+              return 0
+            }
+            if !shown_now.contains(k) {
+              guard collections::ordered_map_get_mapkey(shown, k) is Some(c) else { return 0 }
+              if !prefetch_keys.is_empty() && prefetch_keys.contains(k) {
+                if collections::ordered_map_contains_mapkey(showing, k) &&
+                collections::ordered_map_contains_mapkey(heights, k) &&
+                !collections::ordered_map_contains_mapkey(seen_rows, k) {
+                  seen_rows.set(k, self.tree.alone_pass)
+                }
+                let mut kept_pf = 0
+                for read, pk in prefetch_keys {
+                  if pk != k {
+                    if read != kept_pf { prefetch_keys[kept_pf] = pk }
+                    kept_pf = kept_pf + 1
+                  }
+                }
+                if kept_pf != prefetch_keys.length() {
+                  prefetch_keys.truncate(kept_pf)
+                }
+                bump_prefetch_frontier()
+              }
+              signals::start_batch()
+              c.set(true, loc="ui/src/view/list_window.pion:3338:9")
+              signals::end_batch()
+              shown_now.push(k)
+              self.tree.room_bindings_run()
+              if is_new_mount && self.tree.frame_budget_active() {
+                if foot_arrival {
+                  if !self.tree.frame_defer_hydration() {
+                    self.tree.note_frame_work_done()
+                  }
+                } else {
+                  self.tree.note_frame_row_mounted_at(self.at)
+                }
+              }
+            }
+            out.push(k)
+            if !collections::ordered_map_contains_mapkey(measured, k) {
+              guard collections::ordered_map_get_mapkey(showing_block, k) is Some(v) &&
+              v.alive() &&
+              !collections::ordered_map_contains_mapkey(parked_blocks, v.at) &&
+              !collections::ordered_map_contains_mapkey(superseded, v.at) &&
+              collections::ordered_map_contains_mapkey(showing, k) else {
+                return -1
+              }
+              measured.set(k, true)
+              let row_is_clean = !self.tree.nodes[v.at].flex.dirty() &&
+              self.tree.nodes[v.at].flex.p_ok() &&
+              collections::ordered_map_contains_mapkey(heights, k) &&
+              (match collections::ordered_map_get_mapkey(measured_clean, k) {
+                Some((cat, cgen, cw)) => cat == v.at && cgen == v.gen && cw == eff_w
+                Option::None => false
+              })
+              if !row_is_clean {
+                let mark = self.tree.list_mount_opened()
+                let bh = self.tree.height_in(v.at, self.at, w)
+                self.tree.list_mount_closed(mark, 0, true)
+                measured_clean.set(k, (v.at, v.gen, eff_w))
+                if collections::ordered_map_get_mapkey(heights, k) != Some(bh) {
+                  let first = collections::ordered_map_get_mapkey(heights, k) is Option::None
+                  heights.set(k, bh)
+                  heights_changed.push(k)
+                  if first {
+                    match s.host {
+                      Some(hv) if hv.alive() => s.put_at = hv.tree.logic_said()
+                      _ => ()
+                    }
+                  } else if flips && !flip_setting_out.v {
+                    let t_flip = self.tree.logic_said()
+                    match flip_way.untracked() {
+                      Some(fw) if fw.ends() > t_flip => {
+                        quiet_height_flip = true
+                        if collections::ordered_map_get_mapkey(flip_items, k) is Some(it) && fw.drawn(it, t_flip).0 .3.abs() > 0.5 {
+                          quiet_height_conflict = true
+                        }
+                      }
+                      _ => ()
+                    }
+                  }
+                  if collections::ordered_map_get_mapkey(tall, k) is Some(tc) {
+                    tc.set(Some(bh), loc="ui/src/view/list_window.pion:4925:13")
+                  }
+                  let exact_est = first && rows_slot_on(bh, g) == rows_slot_on(est_for(k), g)
+                  if !exact_est || k == held_key {
+                    return -1
+                  }
+                }
+              }
+            }
+            1
+          }
+          let mut up = wlo - 1
+          while up >= 0 && all.meets_top(up, top) {
+            let rc = step_one(up, up_added)
+            if rc == 1 {
+              cur_lo = up
+              up = up - 1
+            } else {
+              if rc == -1 { cur_lo = up }
+              step_aborted = true
+              if !budget_yielded { again = true }
+              break
+            }
+          }
+          if !step_aborted {
+            let mut dn = whi + 1
+            while dn < all.length() && all.top(dn) < top + vh {
+              let rc = step_one(dn, dn_added)
+              if rc == 1 {
+                cur_hi = dn
+                dn = dn + 1
+              } else {
+                if rc == -1 { cur_hi = dn }
+                step_aborted = true
+                if !budget_yielded { again = true }
+                break
+              }
+            }
+          }
+          if !up_added.is_empty() || !dn_added.is_empty() {
+            let next_vis : Array[Int] = []
+            for let mut ui = up_added.length() - 1; ui >= 0; ui = ui - 1 {
+              next_vis.push(up_added[ui])
+            }
+            for vk in visible {
+              next_vis.push(vk)
+            }
+            for dk in dn_added {
+              next_vis.push(dk)
+            }
+            visible = next_vis
+            window_found.v = (visible, cur_lo, cur_hi)
+            let next_found = visible.copy()
+            for fk in found {
+              if !next_found.contains(fk) {
+                next_found.push(fk)
+              }
+            }
+            found = next_found
+            shown_now.clear()
+            shown_now.extend(found)
+            bump_prefetch_frontier()
+          }
+          if !step_aborted {
+            short = false
+            window_short.v = false
           }
         }
       }
@@ -10278,9 +10560,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 Option::None => est_untracked(est_for, k)
               }
               if h != counted_h {
+                measured_clean.remove(k)
                 true
               } else {
                 // (as tall as it was counted, never measured: measured now, what shows under it worked out by that)
+                measured_clean.set(k, (v.at, v.gen, held_eff_w(w)))
                 if collections::ordered_map_get_mapkey(heights, k) is Option::None {
                   heights.set(k, h)
                   heights_changed.push(k)

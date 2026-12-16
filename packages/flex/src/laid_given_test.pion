@@ -456,3 +456,66 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   lg_check(!leaf.dirty() && leaf.p_ok(), "invalidated: leaf laid out cleanly")
   lg_check(leaf.height == 48.0, "invalidated: leaf height updated to 48, got \{leaf.height}")
 }
+
+///|
+test "measured_height: definite width+height non-room container skips child layout while preserving padding floor and room/gone_empty/baseline hooks" {
+  let child_measures = [0]
+  let row = Node::new()
+  row.style.set_height(Dim::Pt(44.0))
+  row.style.set_padding_pt(16.0, 0.0, 44.0, 0.0)
+  let label = Node::new()
+  label.set_measure(fn(_w, _wm, _h, _hm) {
+    child_measures[0] = child_measures[0] + 1
+    (120.0, 20.0)
+  })
+  row.add(label)
+
+  // Non-performing measured_height on definite-height container returns 44.0 without measuring children.
+  let h_def = measured_height(row, 390.0)
+  lg_check(h_def == 44.0, "definite height container returns 44.0, got \{h_def}")
+  lg_check(child_measures[0] == 0, "definite height measured_height must skip child measure, got \{child_measures[0]}")
+
+  // Padding floor when declared height < vertical padding matches layout_flex identically.
+  let padded = Node::new()
+  padded.style.set_height(Dim::Pt(10.0))
+  padded.style.set_padding_pt(0.0, 12.0, 0.0, 14.0)
+  let p_leaf = Node::new()
+  p_leaf.set_measure(fn(_w, _wm, _h, _hm) {
+    child_measures[0] = child_measures[0] + 1
+    (50.0, 50.0)
+  })
+  padded.add(p_leaf)
+  let h_pad = measured_height(padded, 200.0)
+  lg_check(h_pad == 26.0, "padding floor must return 26.0, got \{h_pad}")
+  lg_check(child_measures[0] == 0, "padded definite container must skip child measure, got \{child_measures[0]}")
+
+  // Performing compute still lays out and measures the child label (stretched across 390 - 16 - 44 = 330pt).
+  compute(row, width=390.0, height=44.0)
+  lg_check(child_measures[0] == 1, "perform=true compute must measure child once, got \{child_measures[0]}")
+  lg_check(label.width == 330.0 && label.height == 20.0, "child placed with measured size \{label.width}x\{label.height}")
+
+  // Auto-height container still measures its children.
+  let auto_row = Node::new()
+  let auto_leaf = Node::new()
+  let auto_calls = [0]
+  auto_leaf.set_measure(fn(_w, _wm, _h, _hm) {
+    auto_calls[0] = auto_calls[0] + 1
+    (100.0, 36.0)
+  })
+  auto_row.add(auto_leaf)
+  let h_auto = measured_height(auto_row, 390.0)
+  lg_check(h_auto == 36.0 && auto_calls[0] == 1, "auto-height container must still measure child: h=\{h_auto} calls=\{auto_calls[0]}")
+
+  // CACHE_ROOM container with definite width+height still invokes its room measure hook.
+  let room_calls = [0]
+  let room_node = Node::new()
+  room_node.style.set_width(Dim::Pt(200.0))
+  room_node.style.set_height(Dim::Pt(80.0))
+  room_node.set_room(true)
+  room_node.set_measure(fn(_w, _wm, _h, _hm) {
+    room_calls[0] = room_calls[0] + 1
+    (0.0, 0.0)
+  })
+  let h_room = measured_height(room_node, 200.0)
+  lg_check(h_room == 80.0 && room_calls[0] == 1, "CACHE_ROOM definite container must still run room hook: h=\{h_room} calls=\{room_calls[0]}")
+}
