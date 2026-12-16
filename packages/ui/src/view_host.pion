@@ -1202,6 +1202,8 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let start_epoch = ui_ctx_epoch.v
   // the viewport skip's measures let go with the trees they are of (zz_invar_view_skip.pion)
   view_skip_forget()
+  // (and the covers kept of them, zz_invar_overlay_occlude.pion)
+  occlude_forget()
   alpha_zero_walked.clear()
   alpha_zero_written.clear()
   flat_why_on.v = false
@@ -3733,6 +3735,31 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // under a reveal on its way; a fade, blur or scrim over what emits nothing changes nothing)
   let skip_block = rm_cull_block | rm_unveiling
   let cycle_nodes = view_cycle_looks.get(tree_phys_id)
+  // full-window cover occlusion (zz_invar_overlay_occlude.pion): what is drawn before a cover the frame before drew,
+  // found still one, passed over whole; only the paint's own walk, never where anything may be drawn apart from its
+  // order (as the viewport skip has it, and no scrim of the tree's); never the Tester's frame drawn whole to compare
+  // (looks_ref_pass: what the paint keeps left as it is)
+  let occlude_paint = dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !looks_ref_pass.v
+  occlude_begin(
+    self,
+    tree,
+    tree_phys_id,
+    root,
+    occlude_paint,
+    occlude_paint &&
+    revealing is Option::None &&
+    !reveals &&
+    !has_perspectives &&
+    !has_perspective_strips &&
+    !has_particles &&
+    !has_nav_veils &&
+    !has_nav_clips &&
+    !has_raised &&
+    !has_tree_scrims &&
+    !tree.flights_now() &&
+    view::magnifiers_kept().is_empty(),
+    cycle_nodes,
+  )
   // a measured skip can bypass Content only when the visitor has no draw scopes to close.
   // Measurements themselves close in paint order before the skipped extent is added to its ancestor.
   let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
@@ -3790,12 +3817,21 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   } else {
     None
   }
-  tree.each_drawn_paint_nodes_ord(fn(_ord, pflags, p, x_in, y_in, a, s_in, ux_in, uy_in) {
+  tree.each_drawn_paint_nodes_ord(fn(walk_ord, pflags, p, x_in, y_in, a, s_in, ux_in, uy_in) {
     let node_at = p.at
     let cid = p.id
     let cat = cid.at
     let cgen = cid.gen
     close_before(cid)
+    // (drawn before the frame's cover, holding neither it nor the focus: passed over whole, zz_invar_overlay_occlude.pion)
+    if occlude_ord.v > 0 &&
+    occlude_passes(tree, walk_ord, cat, cgen, ridings.is_empty() && list_riding.v is Option::None && st.grouping is Option::None) {
+      if view_skip_active.v {
+        view_skip_close_to_at(tree, cat, cgen)
+        view_skip_spoil()
+      }
+      return true
+    }
     paint_nodes_walked.v = paint_nodes_walked.v + 1
     if tree_sticks {
       match tree.sticky_room_of(cid) {
@@ -4024,8 +4060,33 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                 Option::None => ()
               }
             }
-            self.ride_again(k, x - k.x, y - k.y)
+            let k_before = self.ninst
+            let k_dx = x - k.x
+            let k_dy = y - k.y
+            self.ride_again(k, k_dx, k_dy)
             view_paint_work.copied = view_paint_work.copied + k.nodes()
+            // (the frame's cover, or what holds it, drawn again as kept, as it was drawn when found one: still one,
+            // zz_invar_overlay_occlude.pion)
+            if occlude_ord.v > 0 {
+              self.occlude_kept_again(
+                tree,
+                p,
+                pflags,
+                x,
+                y,
+                a,
+                s,
+                k_before,
+                k_dx,
+                k_dy,
+                (st.rare_open & (rm_sticky_room | rm_nav_scope).lnot()) == 0 &&
+                lens_open.is_empty() &&
+                glass_open.is_empty() &&
+                clipping_out.is_empty() &&
+                dr.raised.is_empty(),
+                cycle_mark,
+              )
+            }
             // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
             view_skip_spoil()
             return true
@@ -4627,6 +4688,30 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       let k_block = self.ninst
       let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
+      // (a cover drawn, nothing open round it: kept for the next frame, zz_invar_overlay_occlude.pion)
+      if occlude_live.v && (p.ground & 0xFFL) == 0xFFL && x <= 0.0 && y <= 0.0 && x + cw * s >= self.width &&
+      y + ch * s >= self.height {
+        occlude_verify(
+          self,
+          tree,
+          p,
+          pflags,
+          x,
+          y,
+          a_eff,
+          s,
+          k_block,
+          (st.rare_open & (rm_sticky_room | rm_nav_scope).lnot()) == 0 &&
+          occlude_ridings_hold(tree, cid) &&
+          list_riding.v is Option::None &&
+          st.grouping is Option::None &&
+          lens_open.is_empty() &&
+          glass_open.is_empty() &&
+          clipping_out.is_empty() &&
+          dr.raised.is_empty(),
+          cycle_mark,
+        )
+      }
       self.corners_round = prev_round
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
@@ -5164,6 +5249,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   tree.section_pass_end(sec_pass)
   // what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
+  // (the cover drawn kept for the next frame, zz_invar_overlay_occlude.pion)
+  occlude_end(tree_phys_id, occlude_paint)
   // (whether what was walked hidden at 0 had all its unseen words asked ahead: else walked again the next frame)
   if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v {
     if !hidden_words_budget_left(frame_serial.v) {

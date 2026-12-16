@@ -14,6 +14,33 @@ struct UnaskedSeen {
   inst : FixedArray[Float]
   n : Int
   nodes : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)]
+  /// Where what a full-window cover leaves seen of `inst` begins (unasked_cut), and whether the paint that drew it
+  /// passed over anything under one (occlude_hid_now).
+  cut : Int
+  passed : Bool
+}
+
+///|
+/// Where what a full-window cover leaves seen of the screen of `c` begins in what looks_seen keeps of it (0: none).
+fn unasked_cut(c : Ctx) -> Int {
+  let from = occlude_shown_from(c.inst, c.ninst, c.window_w, c.window_h, c.scale)
+  if from > 0 {
+    looks_seen_before(c.inst, from, c.window_w, c.window_h)
+  } else {
+    0
+  }
+}
+
+///|
+/// What is kept of `a` (`n` instances) from `from` on.
+fn unasked_from(a : FixedArray[Float], n : Int, from : Int) -> (FixedArray[Float], Int) {
+  if from <= 0 {
+    return (a, n)
+  }
+  let m = n - from
+  let out = FixedArray::make(m * inst_size + 1, 0.0f)
+  a.blit_to(out, len=m * inst_size, src_offset=from * inst_size)
+  (out, m)
 }
 
 ///|
@@ -21,7 +48,7 @@ struct UnaskedSeen {
 fn unasked_seen(c : Ctx) -> UnaskedSeen {
   c.flat_from(0)
   let (inst, n) = looks_seen(c.inst, c.ninst, c.window_w, c.window_h)
-  UnaskedSeen::{ inst: inst, n: n, nodes: looks_nodes_of(c) }
+  UnaskedSeen::{ inst: inst, n: n, nodes: looks_nodes_of(c), cut: unasked_cut(c), passed: occlude_hid_now() }
 }
 
 ///|
@@ -32,7 +59,16 @@ fn Tester::unasked_said(self : Tester, seen : UnaskedSeen, at : Double, how : St
   let c = g()
   c.flat_from(0)
   let (now, m) = looks_seen(c.inst, c.ninst, c.window_w, c.window_h)
-  let (q, slot) = drawn_parted(seen.inst, seen.n, now, m)
+  // (where the paint of either passed over what a full-window cover hides: both compared from the cover on, what is
+  // under it never seen; else all of both)
+  let (seen_inst, seen_n, now, m) = if seen.passed || occlude_hid_now() {
+    let (si, sn) = unasked_from(seen.inst, seen.n, seen.cut)
+    let (ni, nm) = unasked_from(now, m, unasked_cut(c))
+    (si, sn, ni, nm)
+  } else {
+    (seen.inst, seen.n, now, m)
+  }
+  let (q, slot) = drawn_parted(seen_inst, seen_n, now, m)
   if q < 0 {
     return Option::None
   }
@@ -46,9 +82,9 @@ fn Tester::unasked_said(self : Tester, seen : UnaskedSeen, at : Double, how : St
     }
   }
   // (what is drawn there: the middle of the instance as drawn after, else as before)
-  let (a, b) = if q < m { (now, q * inst_size) } else { (seen.inst, q * inst_size) }
+  let (a, b) = if q < m { (now, q * inst_size) } else { (seen_inst, q * inst_size) }
   let there = self.sources_at(a[b].to_double() + a[b + 2].to_double() / 2.0, a[b + 1].to_double() + a[b + 3].to_double() / 2.0)
-  Some("unasked-frame: the screen at rest at \{at.to_int()} ms (\{seen.n} instances) is not what \{how} draws (\{m}) at instance \{q}: \{inst(seen.inst, seen.n)}, drawn so \{inst(now, m)}; \{looks_node_moved(c, seen.nodes)}; drawn there: \{there}",)
+  Some("unasked-frame: the screen at rest at \{at.to_int()} ms (\{seen_n} instances) is not what \{how} draws (\{m}) at instance \{q}: \{inst(seen_inst, seen_n)}, drawn so \{inst(now, m)}; \{looks_node_moved(c, seen.nodes)}; drawn there: \{there}",)
 }
 
 ///|

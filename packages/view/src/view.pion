@@ -24294,6 +24294,20 @@ pub fn Tree::has_node_look(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Each live node of the tree carrying a `NodeLook` pushed onto `out` (none carried: nothing pushed, nothing walked).
+pub fn Tree::node_look_ids_into(self : Tree, out : Array[NodeId]) -> Unit {
+  if self.node_looks_n == 0 {
+    return
+  }
+  self.node_looks.each(fn(at, gl) {
+    let (gen, _) = gl
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen {
+      out.push(NodeId::{ at, gen })
+    }
+  })
+}
+
+///|
 /// Whether live node `at`'s `NodeLook` modulates alpha only (safe to compose with `list_looks`).
 pub fn Tree::node_look_alpha_only(self : Tree, at : Int) -> Bool {
   if self.node_looks_n == 0 || at < 0 || at >= self.nodes.length() {

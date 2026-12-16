@@ -385,3 +385,12 @@ fn Tree::each_drawn_found_nodes_raw(
 pub fn Tree::flies_now(self : Tree) -> Bool {
   self.flights.length() > 0 || !self.shared_moving.is_empty()
 }
+
+///|
+/// Whether anything of the tree is on a flight's way now (Tree::flies_now's flights alone: a shared node that moves at
+/// rest where it is laid out, what stays of its id drawn nowhere, is none). What passes over whole what a full-window
+/// cover hides as it paints (ui's overlay occlusion) passes over nothing while this holds: what flies is drawn where its
+/// flight has it, apart from the order of what holds it.
+pub fn Tree::flights_now(self : Tree) -> Bool {
+  self.flights.length() > 0
+}

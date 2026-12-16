@@ -1,0 +1,816 @@
+// Paint-walk occlusion by a full-window opaque cover (zz_invar_overlay_occlude.pion): what is drawn before a cover the
+// frame before drew is passed over whole, and the frame shows exactly what it showed going through all of it.
+
+import "damage"
+import "paint"
+import "signals"
+import "view"
+
+fn occ_scene_copy(sc : Scene) -> Array[Float] {
+  let out : Array[Float] = []
+  for i in 0..<(sc.ninst * inst_size) {
+    out.push(sc.inst[i])
+  }
+  out
+}
+
+/// The place of the last instance of `a` that is a solid square fill over the whole window (`w` x `h` points, `scale`
+/// pixels to the point) drawn in no layer, group or lens, as the Tester takes it (occlude_shown_from): all before it is
+/// never seen (-1: none).
+fn occ_cover_at(a : Array[Float], w : Double, h : Double, scale~ : Double = 2.0) -> Int {
+  let fa = FixedArray::make(a.length(), 0.0f)
+  for i in 0..<a.length() {
+    fa[i] = a[i]
+  }
+  let n = a.length() / inst_size
+  let from = occlude_shown_from(fa, n, w, h, scale)
+  if from > 0 || (n > 0 && occlude_exact_pixels(w, h, scale) && damage::inst_covers_window(fa, 0, w, h)) {
+    from
+  } else {
+    -1
+  }
+}
+
+/// Whether frames `a` and `b` show the same: the same instances from the last cover of the window on (each in no
+/// layer: a cover's instance is checked as damage's), all of them where neither has one.
+fn occ_same_shown(a : Array[Float], b : Array[Float], w : Double, h : Double) -> Bool {
+  let ka = occ_cover_at(a, w, h)
+  let kb = occ_cover_at(b, w, h)
+  if (ka < 0) != (kb < 0) {
+    return false
+  }
+  let fa = if ka < 0 { 0 } else { ka * inst_size }
+  let fb = if kb < 0 { 0 } else { kb * inst_size }
+  if a.length() - fa != b.length() - fb {
+    return false
+  }
+  for i in 0..<(a.length() - fa) {
+    if a[fa + i] != b[fb + i] {
+      return false
+    }
+  }
+  true
+}
+
+fn occ_same_all(a : Array[Float], b : Array[Float]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// One frame of `t` painted, occlusion on or off: its instances, how many nodes it walked and passed over under a cover
+/// (the walk of the Tester's whole frame drawn to compare counted too, where it checks the looks).
+fn occ_frame(t : Tester, on : Bool) -> (Array[Float], Int, Int) {
+  occlude_enabled.v = on
+  let w0 = paint_nodes_walked.v
+  let p0 = occlude_passed.v
+  // (painted, not drawn of its looks alone: the walk is what is looked at)
+  match view_tree() {
+    Some(tr) => tr.repaint_node(tr.root().id())
+    None => ()
+  }
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let out = (occ_scene_copy(t.scene()), paint_nodes_walked.v - w0, occlude_passed.v - p0)
+  occlude_enabled.v = true
+  out
+}
+
+/// A page of `rows` cards (each a few boxes deep with words), then, over all of the window, the cover `cover` builds.
+fn occ_page(root : view::View, rows : Int, cover : (view::View) -> Unit) -> Unit {
+  root.scroll_box(fn(body : view::View) {
+    for i in 0..<rows {
+      let idx = i
+      body.box(fn(card : view::View) {
+        card.row(view::Live::Is(true)).height(view::Live::Is(Some(44.0))).pad_xy(8.0, 4.0).bg(0xF4F6FAFFL).r(8.0)
+        card.box(fn(cell : view::View) {
+          let _ = cell.width(view::Live::Is(Some(160.0))).box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("card \{idx}"))
+          })
+        })
+        let _ = card.box(fn(pill : view::View) {
+          let _ = pill.bg(0xE8EEF8FFL).r(6.0).words(view::Live::Is("#\{idx}"))
+        })
+      })
+    }
+  })
+  root.box(fn(v : view::View) {
+    v.over(view::Live::Is(true))
+    cover(v)
+    let _ = v.box(fn(w : view::View) { let _ = w.words(view::Live::Is("viewer")) })
+  })
+}
+
+let occ_w : Double = 390.0
+let occ_h : Double = 640.0
+
+fn occ_full(v : view::View) -> Unit {
+  let _ = v.width(view::Live::Is(Some(occ_w))).height(view::Live::Is(Some(occ_h)))
+}
+
+test "overlay occlude: a full-window opaque cover at rest passes over the page under it, showing the same" {
+  set_view_cull_enabled(true)
+  let t = Tester::tree(fn(root : view::View) {
+    // (a light cover: its own words read on it, so the faults found on and off are the page's alike)
+    occ_page(root, 120, fn(v) {
+      occ_full(v)
+      let _ = v.bg(0xFAFAFAFFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  // (the nodes the paint alone walks counted)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  let (whole, walked_whole, p_whole) = occ_frame(t, false)
+  debug_assert(p_whole == 0, "nothing passed over with it off")
+  // (the first frame on finds the cover drawn; the next passes over what it hides)
+  occ_frame(t, true)
+  let (skipped, walked_skipped, passed) = occ_frame(t, true)
+  debug_assert(occ_cover_at(whole, occ_w, occ_h) >= 0, "the cover is drawn as one")
+  debug_assert(occ_same_shown(whole, skipped, occ_w, occ_h), "the same shown over the cover")
+  debug_assert(passed >= 1, "the page passed over (\{passed})")
+  debug_assert(walked_skipped * 4 < walked_whole, "nodes walked: \{walked_skipped} under the cover vs \{walked_whole}")
+  debug_assert(skipped.length() < whole.length(), "fewer instances made: \{skipped.length() / inst_size} vs \{whole.length() / inst_size}")
+  // (laid out, found and hit as ever: the page is still there under it)
+  debug_assert(t.find("card 3") is Some(_), "what is under the cover still found")
+  debug_assert(t.find("viewer") is Some(_), "the cover's own words found")
+  let faults_on = t.contrast_faults()
+  let over_on = t.words_over_faults()
+  occ_frame(t, false)
+  let faults_off = t.contrast_faults()
+  let over_off = t.words_over_faults()
+  debug_assert(faults_on == faults_off, "the same contrast faults: \{faults_on.length()} vs \{faults_off.length()}: \{faults_on.join(" / ")} | \{faults_off.join(" / ")}")
+  debug_assert(over_on == over_off, "the same words-over faults: \{over_on.length()} vs \{over_off.length()}")
+  occ_frame(t, true)
+  // (still there frame after frame)
+  let (again, _, passed2) = occ_frame(t, true)
+  debug_assert(passed2 >= 1 && occ_same_shown(whole, again, occ_w, occ_h), "passed over again, the same shown")
+  t.dispose()
+}
+
+/// A cover changed by `set` (from a cover at rest): the first frame after it, and every frame of it then, draws
+/// exactly what the walk through all of it draws, passing over nothing.
+fn occ_never_passed(label : String, cover : (view::View, signals::Signal[Int]) -> Unit) -> Unit {
+  set_view_cull_enabled(true)
+  let k = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { occ_page(root, 60, fn(v) { cover(v, k) }) }, w=occ_w, h=occ_h, scale=2.0)
+  // (and each frame painted alone held, as it is drawn, to the same frame drawn whole with nothing passed over:
+  // looks_ref_pass)
+  t.check_looks(true)
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  let (_, _, passed_rest) = occ_frame(t, true)
+  debug_assert(passed_rest >= 1, "\{label}: passed over at rest")
+  k.set(1)
+  // (the first frame of the change: nothing passed over, the same as the whole walk's)
+  let (first, _, passed_first) = occ_frame(t, true)
+  let (first_whole, _, _) = occ_frame(t, false)
+  debug_assert(passed_first == 0, "\{label}: nothing passed over the frame it changes (\{passed_first})")
+  debug_assert(occ_same_all(first, first_whole), "\{label}: the frame it changes the same instances as the whole walk's")
+  for _ in 0..<3 {
+    let (s, _, passed) = occ_frame(t, true)
+    let (w, _, _) = occ_frame(t, false)
+    debug_assert(passed == 0, "\{label}: nothing passed over (\{passed})")
+    debug_assert(occ_same_all(s, w), "\{label}: the same instances")
+  }
+  t.dispose()
+}
+
+test "overlay occlude: a cover not quite opaque, round, blurred, glass, cut short, moved or turned is never one" {
+  let by_k = fn(k : signals::Signal[Int], rest : Double, changed : Double) -> view::Live[Double] {
+    view::Live::By(fn() { if k.get() == 0 { rest } else { changed } })
+  }
+  for a in [0.99, 0.5, 0.0] {
+    occ_never_passed("alpha \{a}", fn(v, k) {
+      occ_full(v)
+      let _ = v.bg(0x101418FFL).alpha(by_k(k, 1.0, a))
+    })
+  }
+  occ_never_passed("group alpha 0.99", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).group_alpha(by_k(k, 1.0, 0.99))
+  })
+  occ_never_passed("radius 12", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).radius(by_k(k, 0.0, 12.0))
+  })
+  occ_never_passed("blur", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).blur(by_k(k, 0.0, 8.0))
+  })
+  occ_never_passed("glass", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).glass(view::Live::By(fn() { if k.get() == 0 { None } else { Some(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF40L, solid=0L)) } }))
+  })
+  occ_never_passed("translucent ground", fn(v, k) {
+    occ_full(v)
+    let _ = v.ground(view::Live::By(fn() { if k.get() == 0 { 0x101418FFL } else { 0x101418F0L } }))
+  })
+  occ_never_passed("short of the window", fn(v, k) {
+    let _ = v.bg(0x101418FFL).width(view::Live::Is(Some(occ_w)))
+    .height(view::Live::By(fn() { Some(if k.get() == 0 { occ_h } else { occ_h - 20.0 }) }))
+  })
+  occ_never_passed("moved", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).offset(view::Live::By(fn() { if k.get() == 0 { (0.0, 0.0) } else { (12.0, 0.0) } }))
+  })
+  occ_never_passed("turned", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).turn(by_k(k, 0.0, 0.05))
+  })
+  occ_never_passed("notch 24", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).notch(view::Live::By(fn() { if k.get() == 0 { (0.0, 0.0, 0.0) } else { (0.0, 24.0, 0.0) } }))
+  })
+  occ_never_passed("edge 8 translucent", fn(v, k) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL).edge(view::Live::By(fn() { if k.get() == 0 { (0.0, 0L) } else { (8.0, 0x80C0FF80L) } }))
+  })
+  occ_never_passed("sliding at half opacity", fn(v, k) {
+    occ_full(v)
+    v.bg(0x101418FFL)
+    v.slides(fn(_t) { 0.0 }, fn() { -1.0 }, sliding=fn() { k.get() == 1 }, alpha=fn(_t) { 0.5 }) |> ignore
+  })
+}
+
+test "overlay occlude: what is put over all or stacked over the cover from the page is drawn over it" {
+  set_view_cull_enabled(true)
+  let t = Tester::tree(fn(root : view::View) {
+    // (a toast built before the cover, over all of the window, and a layer stacked over it: both drawn after it)
+    root.box(fn(toast : view::View) {
+      let _ = toast.over_all(view::Live::Is(true)).over(view::Live::Is(true)).offset(view::Live::Is((20.0, 500.0)))
+      .width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0))).bg(0x2050C0FFL)
+      .words(view::Live::Is("toast over all"))
+    })
+    root.box(fn(top : view::View) {
+      let _ = top.stacked(view::Live::Is(5)).over(view::Live::Is(true)).offset(view::Live::Is((20.0, 100.0)))
+      .width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0))).bg(0x20A050FFL)
+      .words(view::Live::Is("stacked layer"))
+    })
+    occ_page(root, 60, fn(v) {
+      occ_full(v)
+      let _ = v.bg(0x101418FFL).stacked(view::Live::Is(2))
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.frames(3, ms=16.0)
+  let (whole, _, _) = occ_frame(t, false)
+  occ_frame(t, true)
+  let (skipped, _, passed) = occ_frame(t, true)
+  debug_assert(passed >= 1, "the page passed over (\{passed})")
+  debug_assert(occ_same_shown(whole, skipped, occ_w, occ_h), "the same shown over the cover")
+  debug_assert(t.shown_of("toast over all") is Some(_), "the toast over all drawn")
+  debug_assert(t.shown_of("stacked layer") is Some(_), "the layer stacked over the cover drawn")
+  t.dispose()
+}
+
+test "overlay occlude: nothing passed over while a shared flight to the cover is on its way, nor as it goes" {
+  set_view_cull_enabled(true)
+  let linear = view::Flight::{
+    way: fn(_far : Double) -> (Double, (Double) -> Double) {
+      (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+    },
+  }
+  let open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.scroll_box(fn(body : view::View) {
+      for i in 0..<60 {
+        let idx = i
+        body.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL)
+          row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
+          if idx == 2 {
+            let _ = row.box(fn(thumb : view::View) {
+              let _ = thumb.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0))).bg(0xCC3333FFL)
+              .shared(view::Live::Is("pic"), linear, stays=true)
+            })
+          }
+        })
+      }
+    })
+    root.show(fn() { open.get() }, fn(v : view::View) {
+      let _ = v.over(view::Live::Is(true)).width(view::Live::Is(Some(occ_w))).height(view::Live::Is(Some(occ_h)))
+      .bg(0x101418FFL).shared(view::Live::Is("pic"), linear, with_stays=true)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.frames(3, ms=16.0)
+  open.set(true)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => {
+      debug_assert(false, "tree")
+      return
+    }
+  }
+  let mut flew = 0
+  let mut landed_passed = 0
+  for _ in 0..<30 {
+    // (on its way still as the frame is painted: the flight begun before it and not over by its end)
+    let (s, _, passed) = occ_frame(t, true)
+    if tree.flights_now() {
+      flew = flew + 1
+      debug_assert(passed == 0, "nothing passed over while it flies (\{passed})")
+      let _ = s
+    } else {
+      landed_passed = landed_passed + passed
+    }
+  }
+  debug_assert(flew > 0, "a flight on its way (\{flew} frames)")
+  debug_assert(landed_passed >= 1, "passed over once it landed (\{landed_passed})")
+  // (closed: the first frame it goes draws the page again)
+  open.set(false)
+  let (s, _, passed) = occ_frame(t, true)
+  debug_assert(passed == 0, "nothing passed over as it goes")
+  debug_assert(t.shown_of("row 0") is Some(_), "the page drawn again the frame it goes")
+  let (w, _, _) = occ_frame(t, false)
+  let _ = s
+  let _ = w
+  t.dispose()
+}
+
+test "overlay occlude: off with the cull, nothing passed over; a hit's walk passes over nothing" {
+  set_view_cull_enabled(false)
+  let pressed = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    occ_page(root, 40, fn(v) {
+      occ_full(v)
+      let _ = v.bg(0x101418FFL).on_press(fn() { pressed.set(pressed.get() + 1) })
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  let (_, _, passed) = occ_frame(t, true)
+  debug_assert(passed == 0, "nothing passed over with the cull off")
+  set_view_cull_enabled(true)
+  occ_frame(t, true)
+  let (_, _, passed_on) = occ_frame(t, true)
+  debug_assert(passed_on >= 1, "passed over with it on")
+  t.tap(100.0, 100.0)
+  t.frames(2, ms=16.0)
+  debug_assert(pressed.get() == 1, "the cover takes the press as ever")
+  t.dispose()
+}
+
+test "overlay occlude: what holds the focus is drawn under the cover, the rest passed over" {
+  set_view_cull_enabled(true)
+  let shown = signals::signal(false)
+  let f = Field::new(text="typed here")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      for i in 0..<30 {
+        let idx = i
+        page.box(fn(row : view::View) {
+          let _ = row.height(view::Live::Is(Some(20.0))).words(view::Live::Is("row \{idx}"))
+        })
+      }
+      let _ = field(page, f, font_size=14.0, label="Note")
+    })
+    root.show(fn() { shown.get() }, fn(v : view::View) {
+      occ_full(v)
+      let _ = v.over(view::Live::Is(true)).bg(0x101418FFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.frames(3, ms=16.0)
+  f.focus()
+  t.frames(3, ms=16.0)
+  debug_assert(g().focus != 0, "the field has the focus")
+  shown.set(true)
+  t.frames(2, ms=16.0)
+  occ_frame(t, true)
+  let (_, _, passed) = occ_frame(t, true)
+  let said = match tree_said_ids.get(g().focus) {
+    Some(id) => id.at
+    None => -1
+  }
+  let mut kept = false
+  for id in occlude_keeps {
+    if id.at == said {
+      kept = true
+    }
+  }
+  debug_assert(said >= 0 && kept, "the focused field kept (\{said})")
+  // (the page holding it gone through, each of its 30 rows passed over on its own, the field drawn: 30 a paint)
+  debug_assert(passed >= 30 && passed % 30 == 0, "each row passed over, not the page holding the field (\{passed})")
+  t.dispose()
+}
+
+/// A Tester of the page under a full-window cover (`cover` built in it), `w` x `h` points, `scale` pixels to the point.
+fn occ_tester(w : Double, h : Double, scale : Double, cover : (view::View) -> Unit) -> Tester {
+  set_view_cull_enabled(true)
+  Tester::tree(fn(root : view::View) { occ_page(root, 60, cover) }, w=w, h=h, scale=scale)
+}
+
+test "overlay occlude: a window not a whole number of pixels each way passes over nothing" {
+  // (391 points at 1.25 pixels to the point: 488.75 pixels, its last column drawn in part over the page)
+  let t = occ_tester(391.0, occ_h, 1.25, fn(v) {
+    let _ = v.width(view::Live::Is(Some(391.0))).height(view::Live::Is(Some(occ_h))).bg(0x101418FFL)
+  })
+  t.frames(3, ms=16.0)
+  for _ in 0..<3 {
+    let (s, _, passed) = occ_frame(t, true)
+    let (w, _, _) = occ_frame(t, false)
+    debug_assert(passed == 0, "nothing passed over at 1.25 (\{passed})")
+    debug_assert(occ_same_all(s, w), "the same instances as the whole walk's at 1.25")
+  }
+  debug_assert(occ_cover_at(occ_frame(t, true).0, 391.0, occ_h, scale=1.25) < 0, "the Tester compares all of a frame at 1.25")
+  t.dispose()
+}
+
+test "overlay occlude: an outer clip short of the window, or a negative place, is never a cover" {
+  let a = FixedArray::make(inst_size * 2, 0.0f)
+  // (a solid square fill over a 100 x 100 window, its clip over all of it)
+  a[2] = 100.0f
+  a[3] = 100.0f
+  a[11] = 1.0f
+  a[18] = 100.0f
+  a[19] = 100.0f
+  debug_assert(damage::inst_covers_window(a, 0, 100.0, 100.0), "a solid square fill over the window covers it")
+  debug_assert(!damage::inst_covers_window(a, -1, 100.0, 100.0), "no instance at -1")
+  a[42] = 60.0f
+  a[43] = 100.0f
+  debug_assert(!damage::inst_covers_window(a, 0, 100.0, 100.0), "an outer clip short of the window: not a cover")
+  a[42] = 100.0f
+  debug_assert(damage::inst_covers_window(a, 0, 100.0, 100.0), "an outer clip over the window: a cover")
+}
+
+test "overlay occlude: a spinner and a node look beside the cover drawn as ever, their looks asking the same" {
+  set_view_cull_enabled(true)
+  set_reduced_motion(Some(false))
+  let spin_id : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let look_id : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark : view::View) {
+      mark.over(view::Live::Is(true)).size(20.0, 20.0).ground(0xFF8800FFL).offset(fn() { (360.0, 10.0) })
+      cycle_spin(mark, 800.0)
+      spin_id.v = mark.id()
+    })
+    root.box(fn(dot : view::View) {
+      dot.over(view::Live::Is(true)).size(12.0, 12.0).ground(0x2288FFFFL).offset(fn() { (10.0, 10.0) })
+      dot.visual_look(alpha_only=true, fn(_t : Double) { (1.0, 0.0, 0.0, -1.0) })
+      look_id.v = dot.id()
+    })
+    occ_page(root, 60, fn(v) {
+      occ_full(v)
+      let _ = v.bg(0x101418FFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.check_looks(true)
+  t.frames(3, ms=16.0)
+  let mut passed = 0
+  for _ in 0..<12 {
+    let p0 = occlude_passed.v
+    t.frame_as_host()
+    passed = passed + (occlude_passed.v - p0)
+  }
+  debug_assert(passed >= 1, "the page passed over beside them (\{passed})")
+  let mut spin_kept = false
+  let mut look_kept = false
+  for id in occlude_keeps {
+    if id.at == spin_id.v.at && id.gen == spin_id.v.gen {
+      spin_kept = true
+    }
+    if id.at == look_id.v.at && id.gen == look_id.v.gen {
+      look_kept = true
+    }
+  }
+  debug_assert(spin_kept && look_kept, "the spinner and the node look kept (\{spin_kept}, \{look_kept})")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "overlay occlude: a cover held in a box with others, drawn again as kept, a toast over it changing, passed over every frame" {
+  set_view_cull_enabled(true)
+  let n = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    occ_page(root, 60, fn(_v) { () })
+    // (what holds the cover holds others too: drawn again as kept where nothing of it changed)
+    root.box(fn(holder : view::View) {
+      holder.over(view::Live::Is(true))
+      occ_full(holder)
+      holder.box(fn(v : view::View) {
+        occ_full(v)
+        v.bg(0x101418FFL)
+      })
+      for i in 0..<3 {
+        let idx = i
+        holder.box(fn(badge : view::View) {
+          badge.over(view::Live::Is(true)).offset(view::Live::Is((20.0, 40.0 + 30.0 * idx.to_double())))
+          .width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(24.0))).bg(0xFAFAFAFFL)
+          .words(view::Live::Is("badge \{idx}"))
+        })
+      }
+    })
+    root.box(fn(toast : view::View) {
+      toast.over(view::Live::Is(true)).offset(view::Live::Is((20.0, 500.0))).width(view::Live::Is(Some(200.0)))
+      .height(view::Live::Is(Some(40.0))).bg(0x2050C0FFL).words(view::Live::By(fn() { "toast \{n.get()}" }))
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  occ_frame(t, true)
+  let mut copied = 0
+  for i in 0..<6 {
+    n.set(i + 1)
+    let p0 = occlude_passed.v
+    let c0 = view_paint_work.copied
+    t.fake.wants = true
+    t.frame(ms=16.0)
+    let passed = occlude_passed.v - p0
+    copied = copied + (if view_paint_work.copied > c0 { view_paint_work.copied - c0 } else { view_paint_work.copied })
+    debug_assert(passed >= 1, "passed over the frame the toast reads \{i + 1} (\{passed})")
+  }
+  debug_assert(copied > 0, "what holds the cover drawn again as kept (\{copied})")
+  t.dispose()
+}
+
+/// A cover held in a clipping box over all of the window, the box changed by `set` (from at rest): never passed over
+/// the frame it changes nor after, each frame the same instances as the whole walk's; changed back, passed over again.
+fn occ_never_passed_held(label : String, set : (view::View, signals::Signal[Int]) -> Unit) -> Unit {
+  set_view_cull_enabled(true)
+  let k = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    occ_page(root, 60, fn(_v) { () })
+    root.box(fn(holder : view::View) {
+      holder.over(view::Live::Is(true)).clips(view::Live::Is(true))
+      occ_full(holder)
+      set(holder, k)
+      holder.box(fn(v : view::View) {
+        occ_full(v)
+        v.bg(0x101418FFL)
+      })
+      holder.box(fn(w : view::View) { w.words(view::Live::Is("viewer")) })
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  let (_, _, passed_rest) = occ_frame(t, true)
+  debug_assert(passed_rest >= 1, "\{label}: passed over at rest (\{passed_rest})")
+  k.set(1)
+  for _ in 0..<3 {
+    let (s, _, passed) = occ_frame(t, true)
+    let (w, _, _) = occ_frame(t, false)
+    debug_assert(passed == 0, "\{label}: nothing passed over (\{passed})")
+    debug_assert(occ_same_all(s, w), "\{label}: the same instances as the whole walk's")
+  }
+  k.set(0)
+  occ_frame(t, true)
+  occ_frame(t, true)
+  let (_, _, passed_back) = occ_frame(t, true)
+  debug_assert(passed_back >= 1, "\{label}: passed over again changed back (\{passed_back})")
+  t.dispose()
+}
+
+test "overlay occlude: a clipping box holding the cover cut across, past its foot or its ground drawn short passes over nothing" {
+  occ_never_passed_held("cut across", fn(v, k) {
+    v.cut_across(view::Live::By(fn() { if k.get() == 0 { None } else { Some((0.0, 195.0)) } }))
+  })
+  occ_never_passed_held("clips past -20", fn(v, k) {
+    v.clips_past(view::Live::By(fn() { if k.get() == 0 { 0.0 } else { -20.0 } }))
+  })
+  occ_never_passed_held("ground drawn short", fn(v, k) {
+    v.ground_drawn(view::Live::By(fn() {
+      if k.get() == 0 {
+        view::ground_as_laid
+      } else {
+        view::GroundShape::{ ..view::ground_as_laid, dw: -40.0, corners: Some((12.0, 12.0, 12.0, 12.0)) }
+      }
+    }))
+  })
+}
+
+/// A Tester of the page under a full-window cover with a magnifier (`magnifier` builds it, `over` the cover or after
+/// it): every frame drawn as the host draws them passes over nothing, the same instances as the whole walk's.
+fn occ_magnified(label : String, build : (view::View) -> Unit) -> Unit {
+  set_view_cull_enabled(true)
+  let t = Tester::tree(fn(root : view::View) {
+    occ_page(root, 60, fn(_v) { () })
+    root.box(fn(red : view::View) {
+      red.over(view::Live::Is(true)).offset(view::Live::Is((180.0, 300.0))).width(view::Live::Is(Some(30.0)))
+      .height(view::Live::Is(Some(30.0))).bg(0xE02020FFL)
+    })
+    build(root)
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  for _ in 0..<4 {
+    let (s, _, passed) = occ_frame(t, true)
+    let (w, _, _) = occ_frame(t, false)
+    debug_assert(passed == 0, "\{label}: nothing passed over (\{passed})")
+    debug_assert(occ_same_all(s, w), "\{label}: the same instances as the whole walk's")
+  }
+  t.dispose()
+}
+
+test "overlay occlude: a magnifier, the cover's own or over it, shows what is drawn before it: nothing passed over" {
+  occ_magnified("the cover magnifies", fn(root) {
+    root.box(fn(v : view::View) {
+      v.over(view::Live::Is(true))
+      occ_full(v)
+      v.bg(0x000000FFL).magnifies(view::Live::Is(Some((195.0, 320.0, 2.0))))
+    })
+  })
+  occ_magnified("a half opaque loupe over the cover", fn(root) {
+    root.box(fn(v : view::View) {
+      v.over(view::Live::Is(true))
+      occ_full(v)
+      v.bg(0x101418FFL)
+    })
+    root.box(fn(loupe : view::View) {
+      loupe.over(view::Live::Is(true)).offset(view::Live::Is((150.0, 260.0))).width(view::Live::Is(Some(90.0)))
+      .height(view::Live::Is(Some(90.0))).alpha(view::Live::Is(0.5)).magnifies(view::Live::Is(Some((195.0, 320.0, 2.0))))
+    })
+  })
+}
+
+test "overlay occlude: more nodes in looks before the cover than are kept, nothing passed over" {
+  set_view_cull_enabled(true)
+  set_reduced_motion(Some(false))
+  let t = Tester::tree(fn(root : view::View) {
+    for i in 0..<(occlude_keeps_most + 8) {
+      let idx = i
+      root.box(fn(dot : view::View) {
+        dot.over(view::Live::Is(true)).size(8.0, 8.0).ground(0x2288FFFFL).offset(fn() { (10.0 * idx.to_double(), 10.0) })
+        cycle_spin(dot, 800.0)
+      })
+    }
+    occ_page(root, 20, fn(v) {
+      occ_full(v)
+      v.bg(0x101418FFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  // (the spinners turning frame to frame: what is drawn compared where nothing turns, the passing over counted here)
+  for _ in 0..<3 {
+    let (_, _, passed) = occ_frame(t, true)
+    debug_assert(passed == 0, "nothing passed over (\{passed})")
+  }
+  debug_assert(occlude_keeps.length() == 0, "none kept (\{occlude_keeps.length()})")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "overlay occlude: a window grown past its cover, and back, passes over only where it covers" {
+  let t = occ_tester(occ_w, occ_h, 2.0, fn(v) {
+    occ_full(v)
+    let _ = v.bg(0x101418FFL)
+  })
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  let (_, _, passed_rest) = occ_frame(t, true)
+  debug_assert(passed_rest >= 1, "passed over at rest (\{passed_rest})")
+  t.resize(occ_w + 40.0, occ_h + 60.0)
+  for _ in 0..<3 {
+    let (s, _, passed) = occ_frame(t, true)
+    let (w, _, _) = occ_frame(t, false)
+    debug_assert(passed == 0, "nothing passed over grown past the cover (\{passed})")
+    debug_assert(occ_same_all(s, w), "the same instances grown past the cover")
+  }
+  t.resize(occ_w, occ_h)
+  occ_frame(t, true)
+  occ_frame(t, true)
+  let (_, _, passed_back) = occ_frame(t, true)
+  debug_assert(passed_back >= 1, "passed over again once covered (\{passed_back})")
+  t.dispose()
+}
+
+test "overlay occlude: one cover gone and another made the same frame, maybe in its slot, is found anew" {
+  set_view_cull_enabled(true)
+  let which = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    occ_page(root, 60, fn(_v) { () })
+    root.show(fn() { which.get() == 0 }, fn(v : view::View) {
+      occ_full(v)
+      let _ = v.over(view::Live::Is(true)).bg(0x101418FFL)
+    })
+    root.show(fn() { which.get() == 1 }, fn(v : view::View) {
+      occ_full(v)
+      let _ = v.over(view::Live::Is(true)).bg(0x181410FFL).alpha(view::Live::Is(0.5))
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  let (_, _, passed_rest) = occ_frame(t, true)
+  debug_assert(passed_rest >= 1, "passed over at rest (\{passed_rest})")
+  which.set(1)
+  for _ in 0..<3 {
+    let (s, _, passed) = occ_frame(t, true)
+    let (w, _, _) = occ_frame(t, false)
+    debug_assert(passed == 0, "nothing passed over under the half opaque one (\{passed})")
+    debug_assert(occ_same_all(s, w), "the same instances under the half opaque one")
+  }
+  which.set(0)
+  let (s, _, passed) = occ_frame(t, true)
+  let (w, _, _) = occ_frame(t, false)
+  debug_assert(passed == 0, "nothing passed over the frame a new cover is made (\{passed})")
+  debug_assert(occ_same_all(s, w), "the same instances the frame a new cover is made")
+  t.dispose()
+}
+
+test "overlay occlude: each window's cover its own, let go as it closes" {
+  set_view_cull_enabled(true)
+  let t = Tester::tree(fn(root : view::View) {
+    occ_page(root, 60, fn(v) {
+      occ_full(v)
+      v.bg(0x101418FFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      occ_page(root, 40, fn(v) {
+        occ_full(v)
+        v.bg(0x181410FFL)
+      })
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.set_window_beside_size(w1, occ_w, occ_h)
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  let (_, _, passed) = occ_frame(t, true)
+  debug_assert(passed >= 1, "the pages passed over (\{passed})")
+  let phys0 = match view_tree() {
+    Some(tr) => tr.phys_id()
+    None => -1
+  }
+  let phys1 = signals::ref_new(-1)
+  t.in_window(w1, fn() {
+    match view_tree() {
+      Some(tr) => phys1.v = tr.phys_id()
+      None => ()
+    }
+  })
+  debug_assert(phys1.v >= 0 && phys1.v != phys0, "each window a tree of its own (\{phys0}, \{phys1.v})")
+  debug_assert(occlude_seen.contains(phys0) && occlude_seen.contains(phys1.v), "each window's cover kept")
+  debug_assert(occlude_hid.contains(phys1.v), "the window beside passed over its page")
+  window_close_here(w1)
+  t.frames(2, ms=16.0)
+  debug_assert(!occlude_seen.contains(phys1.v) && !occlude_hid.contains(phys1.v), "the closed window's cover let go")
+  let (_, _, passed_after) = occ_frame(t, true)
+  debug_assert(passed_after >= 1, "the first window's page still passed over (\{passed_after})")
+  t.dispose()
+}
+
+test "overlay occlude: a focus in a document surface, or one the tree does not name, passes over nothing" {
+  set_view_cull_enabled(true)
+  let shown = signals::signal(false)
+  let text = signals::signal("hello world")
+  let sel : signals::Signal[Option[DocSelection]] = signals::signal(Some(DocSelection::caret("b0", 0)))
+  let ds = DocSurface::new(
+    DocModel::new(
+      block_keys=fn() { ["b0"] },
+      block_text=fn(_k) { text.get() },
+      selection=fn() { sel.get() },
+      on_select=fn(s) { sel.set(Some(s)) },
+      on_insert=fn(_s) { () },
+      on_delete=fn(_d) { () },
+      on_split=fn() { () },
+      on_paste=fn(_p, _h, _f) { () },
+    ),
+  )
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      for i in 0..<30 {
+        let idx = i
+        page.box(fn(row : view::View) { let _ = row.height(view::Live::Is(Some(20.0))).words(view::Live::Is("row \{idx}")) })
+      }
+      page.box(fn(doc : view::View) {
+        doc_surface(doc, ds)
+        doc.width(300.0)
+        doc.box(fn(b : view::View) { doc_block(b, ds, "b0", fn() { text.get() }) |> ignore })
+      })
+    })
+    root.show(fn() { shown.get() }, fn(v : view::View) {
+      occ_full(v)
+      let _ = v.over(view::Live::Is(true)).bg(0x101418FFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0, platform=1, pointing=Pointing::Finger)
+  t.frames(3, ms=16.0)
+  ds.focus()
+  t.frames(2, ms=16.0)
+  sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t.frames(2, ms=16.0)
+  debug_assert(g().focus != 0, "the document surface has the focus")
+  shown.set(true)
+  t.frames(2, ms=16.0)
+  for _ in 0..<3 {
+    let (s, _, passed) = occ_frame(t, true)
+    let (w, _, _) = occ_frame(t, false)
+    debug_assert(passed == 0, "nothing passed over, a document surface focused (\{passed})")
+    debug_assert(occ_same_all(s, w), "the same instances, a document surface focused")
+  }
+  // (a focus the tree names nothing by: an old view's)
+  let unnamed = 0x7FFF0001
+  g().focus = unnamed
+  let (_, _, passed_unnamed) = occ_frame(t, true)
+  if g().focus == unnamed {
+    debug_assert(passed_unnamed == 0, "nothing passed over, a focus the tree does not name (\{passed_unnamed})")
+  }
+  t.dispose()
+}
