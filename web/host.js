@@ -5217,6 +5217,21 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     return false;
   }
+  // Only a short, self-contained run of shapes. A nested layer, texture or
+  // capture may have work outside its composite, so leave those to drawFrame.
+  function plainLayerEnd(start, n) {
+    const last = Math.min(n - 1, start + DIRECT_BLUR_CHILDREN + 1);
+    for (let i = start + 1; i <= last; i++) {
+      const b = i * INST, kind = Math.round(f32[b + 5]);
+      if (kind === 15) {
+        // The composite uses the opening bounds, but may carry a perspective quad.
+        for (let j = 40; j < INST; j++) if (f32[b + j] !== 0) return -1;
+        return i;
+      }
+      if ((kind !== 0 && kind !== 2) || f32[b + 20] !== 0) return -1;
+    }
+    return -1;
+  }
   let blTex = [null, null, null, null], blFb = [null, null, null, null], blW = 0, blH = 0;
   let blPy = null, blPyW = 0, blPyH = 0;
   let maxTex2d = 2048;
@@ -9987,6 +10002,14 @@ void main() {
           bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: false });
           start++;
           continue;
+        }
+        // A top-level opacity layer writes only its composite to this cut.
+        // Both rectangles are in bottom-left device pixels. Keep two pixels of slack.
+        if (part && passthrough && bstack.length === 0 &&
+            (px1 + 2 <= cut[0] || px0 >= cut[0] + cut[2] + 2 ||
+             pb0 + bh + 2 <= cut[1] || pb0 >= cut[1] + cut[3] + 2)) {
+          const last = plainLayerEnd(start, n);
+          if (last >= 0) { start = last + 1; continue; }
         }
         const depth = bstack.length;
         // At the GL origin the scissored pixels already line up with level zero.
