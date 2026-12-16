@@ -74,7 +74,7 @@ pub struct HttpHost {
 pub fn HttpHost::none() -> HttpHost {
   HttpHost::{
     open: fn(_id : Int, _method : String, _url : String, _headers : String, _body : Bytes) -> Int { 0 },
-    cancel: fn(_id : Int) -> Unit { () },
+    cancel: noop_unit_int,
   }
 }
 

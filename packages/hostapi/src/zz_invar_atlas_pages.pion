@@ -259,7 +259,7 @@ pub fn PagedAtlas::clear(self : PagedAtlas) -> Unit {
     let host = atlas_pages_now(self.colour)
     let want = if host < 1 { 1 } else { host }
     while self.pages > want {
-      self.drop_page(fn(_k) { () })
+      self.drop_page(noop_unit_int)
     }
     while self.pages < want {
       self.add_page(self.pages)
