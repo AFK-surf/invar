@@ -1,0 +1,691 @@
+import "signals"
+import "collections"
+
+// View::bind, Tree::queued, View::sets_together, View::each_by and View::each_of keep in their generic bodies only what
+// reads, compares or sets a `T` (or keys a `K`): what they save, give back, mark and ask of their rows is made once for
+// every type. What each does, checked here against what it did before, for several types.
+
+///|
+fn gd_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("view_generic_dedupe: " + what)
+  }
+}
+
+///|
+fn gd_view(r : Option[View]) -> View {
+  match r {
+    Some(v) => v
+    Option::None => abort("view_generic_dedupe: no view held")
+  }
+}
+
+///|
+/// The live binding of node `at`'s property `ord`, if any.
+fn gd_bound(tree : Tree, at : Int, ord : Int) -> Option[Bound] {
+  let n = tree.nodes[at]
+  match n.life.prop0_bound {
+    Some(b) if n.life.prop0_ord() == ord => return Some(b)
+    _ => ()
+  }
+  for p in n.life.extra.bounds {
+    if p.0 == ord {
+      return Some(p.1)
+    }
+  }
+  Option::None
+}
+
+///|
+fn gd_top(tree : Tree, at : Int) -> Double {
+  tree.nodes[at].flex.top
+}
+
+///|
+fn gd_leaving(tree : Tree, at : Int) -> Bool {
+  let n = tree.nodes[at]
+  n.is_live() && n.left_at() >= 0.0
+}
+
+///|
+test "dedupe: View::bind By reads for its node, sets a value come out otherwise alone, gives the tree back as it was" {
+  let s = signals::signal(2)
+  let got : Array[Int] = []
+  let read_for : Array[Int] = []
+  let looks_in_read : Array[Bool] = []
+  let running_in_apply : Array[Int] = []
+  let untracked_in_apply : Array[Bool] = []
+  let answered_in_apply : Array[Bool] = []
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    root.box(fn(v : View) {
+      held.v = Some(v)
+      v.height(10.0)
+      v.bind(
+        Prop::Words,
+        By(fn() {
+          read_for.push(v.tree.binding_reading)
+          looks_in_read.push(v.tree.looks_reading)
+          s.get() / 2
+        }),
+        Phase::Paint,
+        fn(t : Tree, at : Int, x : Int) {
+          gd_check(at == v.at, "applied to its node")
+          got.push(x)
+          running_in_apply.push(t.binding_running)
+          untracked_in_apply.push(signals::active_sub() is Option::None)
+          answered_in_apply.push(t.binding_answered)
+        },
+      )
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  let v = gd_view(held.v)
+  let looks = !Prop::Words.moves_hits(Phase::Paint)
+  gd_check(got == [1], "first set at once")
+  gd_check(read_for == [v.at] && looks_in_read == [looks], "first read for its node, its looks alone where it moves no hit")
+  let b = match gd_bound(tree, v.at, Prop::Words.ord()) {
+    Some(b) => b
+    Option::None => abort("view_generic_dedupe: no live binding kept")
+  }
+  gd_check(b.affects_sel() && b.phase() is Phase::Paint, "its bound said of its property")
+  let reading0 = tree.binding_reading
+  let looks0 = tree.looks_reading
+  let running0 = tree.binding_running
+  let cause0 = tree.cause_at
+  let clock0 = tree.bound_by_clock
+  let answered0 = tree.binding_answered
+  let room0 = current_tree_room_ref.v
+  let back = fn(what : String) {
+    gd_check(tree.binding_reading == reading0, what + ": reading")
+    gd_check(tree.looks_reading == looks0, what + ": looks")
+    gd_check(tree.binding_running == running0, what + ": running")
+    gd_check(tree.cause_at == cause0, what + ": cause")
+    gd_check(tree.bound_by_clock == clock0, what + ": by clock")
+    gd_check(tree.binding_answered == answered0, what + ": answered")
+    gd_check(physical_equal(current_tree_room_ref.v, room0), what + ": room")
+    gd_check(physical_equal(b.moved, empty_transition_scopes), what + ": scopes let go")
+    gd_check(b.told_at == -1.0 && b.answered_at == -1.0, what + ": told and answer time let go")
+  }
+  back("first")
+  // (read the same: nothing set, nothing selected anew, counted as same)
+  let same0 = tree.work.same
+  let sel0 = tree.sel_rev
+  s.set(3)
+  tree.frame(100.0, 100.0, now=16.0)
+  gd_check(got == [1] && read_for.length() == 2, "the same read: nothing set")
+  gd_check(tree.work.same == same0 + 1 && tree.sel_rev == sel0, "the same read: counted same, selection kept")
+  gd_check(read_for[1] == v.at && looks_in_read[1] == looks, "run read for its node")
+  back("same")
+  // (read otherwise: set, the selection told)
+  let bound0 = tree.work.bound
+  s.set(4)
+  tree.frame(100.0, 100.0, now=32.0)
+  gd_check(got == [1, 2], "read otherwise: set")
+  gd_check(tree.sel_rev == sel0 + 1, "affects_sel: selection told")
+  gd_check(tree.work.bound == bound0 + 1, "counted bound")
+  gd_check(running_in_apply == [running0 + 1, running0 + 1], "running while it sets")
+  gd_check(untracked_in_apply == [true, true], "set untracked")
+  gd_check(answered_in_apply == [false, false], "answering nothing")
+  back("otherwise")
+  // (answered: set answering, given back after)
+  b.set_answered(true)
+  s.set(6)
+  tree.frame(100.0, 100.0, now=48.0)
+  gd_check(got == [1, 2, 3] && answered_in_apply[2], "answered: its set answers")
+  back("answered")
+  // (answered at a time a step at or past it carried: answering nothing)
+  b.set_answered(true)
+  b.answered_at = 0.0
+  s.set(8)
+  tree.frame(100.0, 100.0, now=64.0)
+  gd_check(got == [1, 2, 3, 4] && !answered_in_apply[3], "carried past its answer time: not answering")
+  back("carried")
+  // (a run inside another's: what that one had set given back as it was)
+  tree.binding_answered = true
+  tree.bound_by_clock = true
+  tree.cause_at = 3.0
+  tree.binding_reading = 7
+  (b.run)()
+  gd_check(tree.binding_answered && tree.bound_by_clock && tree.cause_at == 3.0 && tree.binding_reading == 7, "an outer run's state given back")
+  tree.binding_answered = answered0
+  tree.bound_by_clock = clock0
+  tree.cause_at = cause0
+  tree.binding_reading = reading0
+  back("inside")
+  tree.dispose()
+}
+
+///|
+test "dedupe: View::bind Is and a constant By set once, no binding kept; one stopped as it reads sets nothing after" {
+  let got_is : Array[String] = []
+  let got_by : Array[(Int, Bool)] = []
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let w = signals::signal(1.0)
+  let stops = signals::ref_new(0)
+  let once_by : signals::Ref[Int] = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(v : View) {
+      held.v = Some(v)
+      v.height(10.0)
+      v.bind(Prop::Words, Is("is"), Phase::Paint, fn(_t : Tree, _at : Int, x : String) { got_is.push(x) })
+      let once0 = v.tree.work.bound_once
+      v.bind(Prop::Alpha, By(fn() { (7, true) }), Phase::Paint, fn(_t : Tree, _at : Int, x : (Int, Bool)) {
+        got_by.push(x)
+      })
+      once_by.v = v.tree.work.bound_once - once0
+      v.width(
+        By(fn() {
+          let x = w.get()
+          if x > 2.0 && stops.v == 0 {
+            stops.v = stops.v + 1
+            v.width(Is(Some(77.0)))
+          }
+          Some(x)
+        }),
+      )
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let v = gd_view(held.v)
+  gd_check(got_is == ["is"] && got_by == [(7, true)], "each set once")
+  gd_check(gd_bound(tree, v.at, Prop::Words.ord()) is Option::None, "Is: no binding")
+  gd_check(gd_bound(tree, v.at, Prop::Alpha.ord()) is Option::None, "constant By: no binding")
+  gd_check(once_by.v == 1, "constant By counted set once (\{once_by.v})")
+  gd_check(tree.nodes[v.at].flex.width == 1.0, "first width")
+  w.set(5.0)
+  tree.frame(200.0, 200.0, now=16.0)
+  gd_check(stops.v == 1, "stopped once as it read")
+  gd_check(tree.nodes[v.at].flex.width == 77.0, "what took its place stands")
+  w.set(9.0)
+  tree.frame(200.0, 200.0, now=32.0)
+  gd_check(tree.nodes[v.at].flex.width == 77.0, "stopped: sets nothing after")
+  tree.dispose()
+}
+
+///|
+test "dedupe: View::bind turn of a node turned fast told as a turn alone; the same turn nothing; a slow one marked" {
+  let r = signals::signal(0.0)
+  let r2 = signals::signal(0.0)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let held2 : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      held.v = Some(v)
+      v.width(30.0).height(30.0).turn(By(fn() { r.get() }))
+    })
+    root.box(fn(v : View) {
+      held2.v = Some(v)
+      v.width(30.0).height(30.0).turn(By(fn() { r2.get() }))
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  let v = gd_view(held.v)
+  let v2 = gd_view(held2.v)
+  tree.turn_fast_set(v.id(), true)
+  let n = tree.nodes[v.at]
+  let turns0 = tree.turns_only_said
+  r.set(0.5)
+  tree.frame(400.0, 300.0, now=16.0)
+  gd_check(tree.turns_only_said == turns0 + 1, "turned fast: a turn alone told")
+  gd_check(n.look.extra_part.xform.turn == 0.5, "turned")
+  let same0 = tree.work.same
+  r.set(0.25)
+  r.set(0.5)
+  tree.frame(400.0, 300.0, now=32.0)
+  gd_check(tree.turns_only_said == turns0 + 1, "the same turn: nothing told")
+  gd_check(tree.work.same == same0 + 1, "the same turn: nothing set (\{tree.work.same - same0})")
+  r2.set(0.75)
+  tree.frame(400.0, 300.0, now=48.0)
+  gd_check(tree.turns_only_said == turns0 + 1, "a node not turned fast: no turn alone told")
+  gd_check(tree.nodes[v2.at].look.extra_part.xform.turn == 0.75, "the slow one turned")
+  tree.dispose()
+}
+
+///|
+test "dedupe: Tree::queued of several types reads its looks as they were, keeps its answer time, gives all back" {
+  let t = Tree::new(fn(root : View) { root.width(100.0).height(100.0) |> ignore }, time=fn() { 0.0 })
+  t.frame(100.0, 100.0, now=0.0)
+  let reading0 = t.binding_reading
+  let running0 = t.binding_running
+  let cause0 = t.cause_at
+  let clock0 = t.bound_by_clock
+  let answered0 = t.binding_answered
+  let room0 = current_tree_room_ref.v
+  let bindings0 = t.bindings
+  let si = signals::signal(1)
+  let ss = signals::signal("a")
+  let sp = signals::signal((1, true))
+  let gi : Array[Int] = []
+  let gs : Array[String] = []
+  let gp : Array[(Int, Bool)] = []
+  let looks_in_read : Array[Bool] = []
+  let cause_in_then : Array[Double] = []
+  let answered_in_then : Array[Bool] = []
+  let running_after_inner : Array[Int] = []
+  let held_s : signals::Ref[Option[Bound]] = signals::ref_new(None)
+  let stop_s = t.queued(fn() { ss.get() }, fn(v) { gs.push(v) }, bound=fn(b) { held_s.v = Some(b) })
+  let inner = match held_s.v {
+    Some(b) => b
+    Option::None => abort("view_generic_dedupe: inner bound")
+  }
+  let held_i : signals::Ref[Option[Bound]] = signals::ref_new(None)
+  let stop_i = t.queued(
+    fn() {
+      looks_in_read.push(t.looks_reading)
+      si.get()
+    },
+    fn(v) {
+      gi.push(v)
+      cause_in_then.push(t.cause_at)
+      answered_in_then.push(t.binding_answered)
+      gd_check(signals::active_sub() is Option::None, "then untracked")
+      gd_check(
+        match current_tree_room_ref.v {
+          Some(r) => physical_equal(r, t.room)
+          Option::None => false
+        },
+        "then in the tree's room",
+      )
+      if v == 2 {
+        (inner.run)()
+        running_after_inner.push(t.binding_running)
+      }
+    },
+    at=0,
+    bound=fn(b) { held_i.v = Some(b) },
+  )
+  let outer = match held_i.v {
+    Some(b) => b
+    Option::None => abort("view_generic_dedupe: outer bound")
+  }
+  let stop_p = t.queued(fn() { sp.get() }, fn(v) { gp.push(v) })
+  gd_check(t.bindings == bindings0 + 3, "three counted")
+  gd_check(gi == [1] && gs == ["a"] && gp == [(1, true)], "each run at once")
+  let back = fn(what : String) {
+    gd_check(t.binding_reading == reading0, what + ": reading")
+    gd_check(t.binding_running == running0, what + ": running")
+    gd_check(t.cause_at == cause0, what + ": cause")
+    gd_check(t.bound_by_clock == clock0, what + ": by clock")
+    gd_check(t.binding_answered == answered0, what + ": answered")
+    gd_check(physical_equal(current_tree_room_ref.v, room0), what + ": room")
+    gd_check(physical_equal(outer.moved, empty_transition_scopes), what + ": scopes let go")
+    gd_check(outer.told_at == -1.0, what + ": told let go")
+  }
+  back("first")
+  // (its looks read as they are: only View::bind says its reads are looks alone)
+  t.looks_reading = true
+  (outer.run)()
+  gd_check(looks_in_read == [false, true], "looks read as they were")
+  gd_check(t.looks_reading, "looks left as they were")
+  t.looks_reading = false
+  // (told at a time: that its cause; answered: answering, its answer time kept as it was)
+  outer.told_at = 7.0
+  outer.set_answered(true)
+  outer.answered_at = 0.0
+  (outer.run)()
+  gd_check(cause_in_then[2] == 7.0, "its cause the time it was told")
+  gd_check(answered_in_then[2], "answering, no answer time carried")
+  gd_check(outer.answered_at == 0.0, "its answer time kept")
+  gd_check(!outer.answered(), "its answer let go")
+  back("told")
+  outer.answered_at = -1.0
+  // (a run inside another's then: the outer's given back after it)
+  si.set(2)
+  sp.set((2, false))
+  t.frame(100.0, 100.0, now=16.0)
+  gd_check(gi == [1, 1, 1, 2] && gs == ["a", "a"], "the inner run inside the outer's then")
+  gd_check(gp == [(1, true), (2, false)], "a pair read anew")
+  gd_check(running_after_inner == [running0 + 1], "running given back after the inner run")
+  back("nested")
+  stop_i()
+  stop_s()
+  stop_p()
+  gd_check(t.bindings == bindings0, "all let go")
+  si.set(3)
+  t.frame(100.0, 100.0, now=32.0)
+  gd_check(gi == [1, 1, 1, 2], "stopped: never run again")
+  back("stopped")
+  t.dispose()
+}
+
+///|
+test "dedupe: View::sets_together setting nothing let go at once; taken by others one by one, let go as the last is" {
+  let g = signals::signal(10.0)
+  let empty_left : signals::Ref[Int] = signals::ref_new(-1)
+  let sets : signals::Ref[Int] = signals::ref_new(0)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(v : View) {
+      held.v = Some(v)
+      let before = v.tree.bindings
+      v.sets_together(fn() { g.get() }, fn(_x : Double) { }) |> ignore
+      empty_left.v = v.tree.bindings - before
+      v.sets_together(fn() { g.get() }, fn(x : Double) {
+        sets.v = sets.v + 1
+        v.width(Some(x)).height(Some(x * 2.0)) |> ignore
+      })
+      |> ignore
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let v = gd_view(held.v)
+  let n = tree.nodes[v.at]
+  gd_check(empty_left.v == 0, "set nothing: let go at once (\{empty_left.v})")
+  gd_check(n.flex.width == 10.0 && n.flex.height == 20.0, "set together")
+  let bindings0 = tree.bindings
+  g.set(10.0)
+  tree.frame(200.0, 200.0, now=16.0)
+  gd_check(sets.v == 1, "the same read: not set again")
+  // (one bound by another: that one's, the other still set)
+  v.width(Some(77.0)) |> ignore
+  g.set(20.0)
+  tree.frame(200.0, 200.0, now=32.0)
+  gd_check(sets.v == 2 && n.flex.width == 77.0 && n.flex.height == 40.0, "partly taken: \{n.flex.width} \{n.flex.height}")
+  gd_check(tree.bindings == bindings0, "partly taken: still bound")
+  // (all bound by others: let go)
+  v.height(Some(33.0)) |> ignore
+  gd_check(tree.bindings == bindings0 - 1, "all taken: let go (\{tree.bindings} of \{bindings0})")
+  g.set(30.0)
+  tree.frame(200.0, 200.0, now=48.0)
+  gd_check(sets.v == 2 && n.flex.width == 77.0 && n.flex.height == 33.0, "let go: sets nothing")
+  tree.dispose()
+}
+
+///|
+test "dedupe: each_by asks splits of staying keys alone, from_of of rows making their way, keeps what it keeps" {
+  let items = signals::signal([1, 2, 3])
+  let keeps = signals::signal([3])
+  let split_keys : signals::Ref[Array[Int]] = signals::ref_new([])
+  let made : Array[Int] = []
+  let rows_at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let split_asked : Array[Int] = []
+  let from_asked : Array[Int] = []
+  let ways_asked : Array[(Int, Bool)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(400.0)
+    root.box(fn(host : View) {
+      host.each_by(
+        fn() { items.get() },
+        fn(i) { i },
+        fn(row : View, sig : signals::Signal[Int]) {
+          let k = signals::untracked(fn() { sig.get() })
+          made.push(k)
+          rows_at.set(k, row.at)
+          row.height(Some(20.0)) |> ignore
+        },
+        keeps=fn() { keeps.get() },
+        splits=fn(k) {
+          split_asked.push(k)
+          split_keys.v.contains(k)
+        },
+        from_of=fn(k, _v) {
+          from_asked.push(k)
+          0.0
+        },
+        way_of=fn(k, _v, coming) {
+          ways_asked.push((k, coming))
+          true
+        },
+      )
+    })
+  })
+  tree.frame(200.0, 400.0, now=0.0)
+  gd_check(made == [1, 2, 3], "first rows made")
+  gd_check(split_asked.is_empty() && from_asked.is_empty() && ways_asked.is_empty(), "first rows at once: nothing asked")
+  items.set([1, 2, 3, 4])
+  tree.frame(200.0, 400.0, now=16.0)
+  gd_check(made == [1, 2, 3, 4], "4 made")
+  gd_check(split_asked == [1, 2, 3], "splits asked of staying keys alone: \{split_asked.length()}")
+  gd_check(from_asked == [4] && ways_asked == [(4, true)], "4 makes its way, from where from_of says")
+  // (split: its row closing where it was, one made anew for it)
+  split_asked.clear()
+  split_keys.v = [1]
+  let old1 = rows_at.get(1).unwrap_or(-1)
+  items.set([2, 1, 3, 4])
+  tree.frame(200.0, 400.0, now=32.0)
+  gd_check(made == [1, 2, 3, 4, 1], "1 split: made anew")
+  gd_check(split_asked == [2, 1, 3, 4], "splits asked again: \{split_asked.length()}")
+  gd_check(rows_at.get(1).unwrap_or(-1) != old1, "a new node for 1")
+  gd_check(ways_asked.contains((1, false)) && ways_asked.contains((1, true)), "its way out and in asked")
+  split_keys.v = []
+  // (kept: put by as it leaves, taken in again, not made anew)
+  let at3 = rows_at.get(3).unwrap_or(-1)
+  items.set([2, 1, 4])
+  tree.frame(200.0, 400.0, now=48.0)
+  gd_check(!ways_asked.contains((3, false)), "kept: no way out asked")
+  items.set([2, 1, 3, 4])
+  tree.frame(200.0, 400.0, now=64.0)
+  gd_check(made == [1, 2, 3, 4, 1], "3 taken in again, not made")
+  gd_check(rows_at.get(3).unwrap_or(-1) == at3 && tree.nodes[at3].is_live(), "3 the same node")
+  // (not kept: its way out asked once)
+  ways_asked.clear()
+  items.set([2, 1, 3])
+  tree.frame(200.0, 400.0, now=80.0)
+  gd_check(ways_asked == [(4, false)], "4 gone: its way out asked once: \{ways_asked.length()}")
+  tree.frame(200.0, 400.0, now=2000.0)
+  gd_check(!tree.nodes[rows_at.get(4).unwrap_or(0)].is_live(), "4 let go")
+  tree.dispose()
+}
+
+///|
+test "dedupe: each_by of string keys over a time: a key back as it leaves is its row come back, else made anew" {
+  let items = signals::signal(["a", "b", "c"])
+  let made : Array[String] = []
+  let rows_at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(400.0)
+    root.box(fn(host : View) {
+      host.each_by(
+        fn() { items.get() },
+        fn(s) { s },
+        fn(row : View, sig : signals::Signal[String]) {
+          let k = signals::untracked(fn() { sig.get() })
+          made.push(k)
+          rows_at.set(k, row.at)
+          row.height(Some(20.0)) |> ignore
+        },
+        leave=100.0,
+      )
+    })
+  })
+  tree.frame(200.0, 400.0, now=0.0)
+  let at_b = rows_at.get("b").unwrap_or(-1)
+  items.set(["a", "c"])
+  tree.frame(200.0, 400.0, now=16.0)
+  gd_check(gd_leaving(tree, at_b), "b leaving")
+  items.set(["a", "b", "c"])
+  tree.frame(200.0, 400.0, now=32.0)
+  gd_check(made == ["a", "b", "c"], "b come back, not made anew")
+  gd_check(tree.nodes[at_b].is_live() && !gd_leaving(tree, at_b), "b the same row, no more leaving")
+  items.set(["c", "a"])
+  tree.frame(200.0, 400.0, now=48.0)
+  tree.frame(200.0, 400.0, now=1000.0)
+  gd_check(!tree.nodes[at_b].is_live(), "b let go once it left")
+  items.set(["c", "b", "a"])
+  tree.frame(200.0, 400.0, now=1016.0)
+  gd_check(made == ["a", "b", "c", "b"], "b made anew")
+  let at_c = rows_at.get("c").unwrap_or(-1)
+  let at_a = rows_at.get("a").unwrap_or(-1)
+  let at_b2 = rows_at.get("b").unwrap_or(-1)
+  gd_check(gd_top(tree, at_c) < gd_top(tree, at_b2) && gd_top(tree, at_b2) < gd_top(tree, at_a), "in their order")
+  tree.dispose()
+}
+
+///|
+test "dedupe: each_of by object: moved, gone over a time, back as it leaves, an alike other its own row" {
+  let a = [1]
+  let b = [2]
+  let c = [3]
+  let items = signals::signal([a, b, c])
+  let made : Array[Int] = []
+  let rows : Array[(Array[Int], Int)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(400.0)
+    root.box(fn(host : View) {
+      host.each_of(fn() { items.get() }, fn(row : View, it : Array[Int]) {
+        made.push(it[0])
+        rows.push((it, row.at))
+        row.height(Some(20.0)) |> ignore
+      }, leave=100.0)
+    })
+  })
+  tree.frame(200.0, 400.0, now=0.0)
+  gd_check(made == [1, 2, 3], "made")
+  let at_a = rows[0].1
+  let at_b = rows[1].1
+  let at_c = rows[2].1
+  items.set([c, a, b])
+  tree.frame(200.0, 400.0, now=16.0)
+  gd_check(made == [1, 2, 3], "moved: none made")
+  gd_check(gd_top(tree, at_c) < gd_top(tree, at_a) && gd_top(tree, at_a) < gd_top(tree, at_b), "in the new order")
+  items.set([c, a])
+  tree.frame(200.0, 400.0, now=32.0)
+  gd_check(gd_leaving(tree, at_b), "b leaving")
+  items.set([c, a, b])
+  tree.frame(200.0, 400.0, now=48.0)
+  gd_check(made == [1, 2, 3], "b back as it leaves, not made")
+  gd_check(tree.nodes[at_b].is_live() && !gd_leaving(tree, at_b), "b the same row")
+  // (one alike, another object: a row of its own)
+  let a2 = [1]
+  items.set([c, a, b, a2])
+  tree.frame(200.0, 400.0, now=64.0)
+  gd_check(made == [1, 2, 3, 1], "an alike other made")
+  items.set([a2, b])
+  tree.frame(200.0, 400.0, now=80.0)
+  tree.frame(200.0, 400.0, now=2000.0)
+  gd_check(!tree.nodes[at_a].is_live() && !tree.nodes[at_c].is_live(), "a and c let go once they left")
+  gd_check(tree.nodes[at_b].is_live(), "b kept")
+  items.set([c, b])
+  tree.frame(200.0, 400.0, now=2016.0)
+  gd_check(made == [1, 2, 3, 1, 3], "c gone before: made anew")
+  tree.dispose()
+}
+
+///|
+test "dedupe: each_of of rows of no box, moved as the items are" {
+  let one = ["x"]
+  let two = ["y"]
+  let three = ["z"]
+  let items = signals::signal([one, two])
+  let got : Array[View] = []
+  let made : signals::Ref[Int] = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.row(true).gap(5.0).width(Some(400.0)).height(Some(100.0)) |> ignore
+      r.each_of(fn() { items.get() }, fn(row : View, _it : Array[String]) {
+        made.v = made.v + 1
+        got.push(row.box(fn(x : View) { x.width(Some(20.0)).height(Some(20.0)) |> ignore }))
+      }, contents=true)
+    })
+    |> ignore
+  })
+  tree.frame(500.0, 200.0, now=0.0)
+  gd_check(tree.nodes[got[0].at].flex.left == 0.0 && tree.nodes[got[1].at].flex.left == 25.0, "laid out by the row")
+  items.set([three, two, one])
+  tree.frame(500.0, 200.0, now=16.0)
+  gd_check(made.v == 3, "three made")
+  gd_check(
+    tree.nodes[got[2].at].flex.left == 0.0 &&
+    tree.nodes[got[1].at].flex.left == 25.0 &&
+    tree.nodes[got[0].at].flex.left == 50.0,
+    "moved",
+  )
+  items.set([two])
+  tree.frame(500.0, 200.0, now=32.0)
+  gd_check(!tree.nodes[got[0].at].is_live() && !tree.nodes[got[2].at].is_live(), "gone at once")
+  gd_check(tree.nodes[got[1].at].flex.left == 0.0, "the one left first")
+  tree.dispose()
+}
+
+///|
+test "dedupe: View::sets_together of a node let go sets nothing" {
+  let g = signals::signal(10.0)
+  let on = signals::signal(true)
+  let sets : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.show(fn() { on.get() }, fn(s : View) {
+      s.box(fn(v : View) {
+        v.sets_together(fn() { g.get() }, fn(x : Double) {
+          sets.push(x)
+          v.width(Some(x)) |> ignore
+        })
+        |> ignore
+      })
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  gd_check(sets == [10.0], "set at once")
+  signals::batch(fn() {
+    g.set(20.0)
+    on.set(false)
+  })
+  tree.frame(200.0, 200.0, now=16.0)
+  g.set(30.0)
+  tree.frame(200.0, 200.0, now=32.0)
+  gd_check(sets == [10.0], "let go: set nothing (\{sets.length()})")
+  tree.dispose()
+}
+
+///|
+test "dedupe: Lent of several kinds: the nearest lender's, lent again in place, let go in place of the last, selection told" {
+  let words : Lent[String] = Lent::new()
+  let nums : Lent[(Int, Bool)] = Lent::new()
+  let held : Array[View] = []
+  let t = Tree::new(fn(_) { () })
+  // (outer lends both; mid lends words alone; inner lends nothing)
+  let mut inner = t.root()
+  let mut mid = t.root()
+  let mut outer = t.root()
+  t.root().box(fn(o : View) {
+    outer = o
+    o.lends(words, "outer").lends(nums, (1, true)) |> ignore
+    o.box(fn(m : View) {
+      mid = m
+      m.lends(words, "mid") |> ignore
+      m.box(fn(i : View) { inner = i }) |> ignore
+    })
+    |> ignore
+  })
+  for i in 0..<3 {
+    t.root().box(fn(v : View) {
+      v.lends(words, "side" + i.to_string()) |> ignore
+      held.push(v)
+    })
+    |> ignore
+  }
+  gd_check(inner.lent(words) == Some("mid") && inner.lent(nums) == Some((1, true)), "nearest of each kind")
+  gd_check(mid.lent(words) == Some("mid") && outer.lent(words) == Some("outer"), "its own")
+  gd_check(t.root().lent(words) is Option::None, "none above the lenders")
+  gd_check(words.views.length() == 5 && words.vals.length() == 5, "five lenders side by side")
+  // (lent again: in place, told)
+  let sel0 = t.sel_rev
+  mid.lends(words, "mid2") |> ignore
+  gd_check(t.sel_rev == sel0 + 1 && words.views.length() == 5, "lent again in place, told")
+  gd_check(inner.lent(words) == Some("mid2"), "the new value read")
+  // (one let go: the last put in its place, its value with it, told)
+  let sel1 = t.sel_rev
+  held[0].let_go()
+  gd_check(t.sel_rev > sel1, "let go: told")
+  gd_check(words.views.length() == 4 && words.vals.length() == 4, "taken out with its value")
+  gd_check(held[1].lent(words) == Some("side1") && held[2].lent(words) == Some("side2"), "the others' values kept")
+  gd_check(held[0].lent(words) is Option::None, "let go: none lent")
+  mid.let_go()
+  gd_check(words.views.length() == 3 && words.vals.length() == 3, "mid taken out")
+  gd_check(outer.lent(words) == Some("outer"), "outer's still")
+  gd_check(inner.lent(words) is Option::None, "under one let go: none")
+  // (another tree's node finds none of this tree's lenders)
+  let t2 = Tree::new(fn(_) { () })
+  gd_check(t2.root().lent(words) is Option::None && t2.root().lent(nums) is Option::None, "another tree: none")
+  outer.let_go()
+  held[1].let_go()
+  held[2].let_go()
+  gd_check(words.views.length() == 0 && words.vals.length() == 0 && nums.views.length() == 0, "all let go: none kept")
+  t2.dispose()
+  t.dispose()
+}

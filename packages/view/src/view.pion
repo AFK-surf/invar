@@ -5290,12 +5290,39 @@ fn SetsTogether::own(self : SetsTogether, k : Int, on : Bool) -> Unit {
 /// to set). Once none is its (none set the first time, or all bound by others) the binding is let go. What `set` sets
 /// on another node is set alone, once.
 pub fn View::sets_together[T : Eq](self : View, read : () -> T, set : (T) -> Unit) -> View {
-  guard self.live() is Some(_) else { return self }
+  guard self.sets_together_begin() is Some(g) else { return self }
+  let tree = self.tree
+  let last : signals::Ref[Option[T]] = signals::ref_new(Option::None)
+  let stop = tree.queued(at=self.at, read, fn(v) {
+    match last.v {
+      Some(prev) if prev == v => return
+      _ => ()
+    }
+    last.v = Some(v)
+    let n = tree.nodes[g.at]
+    if !n.is_live() || n.gen() != g.gen {
+      return
+    }
+    let was = setting_together.v
+    setting_together.v = Some(g)
+    set(v)
+    setting_together.v = was
+    g.first = false
+  })
+  g.sets_held(stop)
+  self
+}
+
+///|
+/// What View::sets_together sets with (no `T` in it): none where the node is let go or holds no box of its own (said
+/// so); else its own, owning nothing yet, stopping nothing yet.
+fn View::sets_together_begin(self : View) -> Option[SetsTogether] {
+  guard self.live() is Some(_) else { return Option::None }
   if !self.mark_structure_own() {
     self.slot_said("View::sets_together", "")
-    return self
+    return Option::None
   }
-  let g : SetsTogether = SetsTogether::{
+  Some(SetsTogether::{
     at: self.at,
     gen: self.gen,
     first: true,
@@ -5306,31 +5333,19 @@ pub fn View::sets_together[T : Eq](self : View, read : () -> T, set : (T) -> Uni
     gone_hi: 0L,
     gone_top: 0L,
     left: 0,
-    stop: fn() { },
-  }
-  let last : signals::Ref[Option[T]] = signals::ref_new(Option::None)
-  let stop = self.tree.queued(at=self.at, read, fn(v) {
-    match last.v {
-      Some(prev) if prev == v => return
-      _ => ()
-    }
-    last.v = Some(v)
-    let n = self.tree.nodes[g.at]
-    if !n.is_live() || n.gen() != g.gen {
-      return
-    }
-    let was = setting_together.v
-    setting_together.v = Some(g)
-    set(v)
-    setting_together.v = was
-    g.first = false
+    stop: bound_runs_not,
   })
-  if g.left == 0 {
+}
+
+///|
+/// View::sets_together's binding, its first run done: let go where it set none its own (none set, or all bound by
+/// others as it set them); else kept to be let go as the last is.
+fn SetsTogether::sets_held(self : SetsTogether, stop : () -> Unit) -> Unit {
+  if self.left == 0 {
     stop()
   } else {
-    g.stop = stop
+    self.stop = stop
   }
-  self
 }
 
 /// Prepare a static `Live::Is` property write without allocating an `apply` closure.
@@ -5500,23 +5515,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         tree.looks_reading = looks_was
         tree.binding_reading = reading_was
         let was = tree.cause_at
-        let told_at = b.told_at
-        tree.cause_at = told_at
-        b.told_at = -1.0
-        let by_clock_was = tree.bound_by_clock
-        tree.bound_by_clock = b.by_clock()
-        let answered_was = tree.binding_answered
-        let carried_at = b.answered_at
-        b.answered_at = -1.0
-        tree.binding_answered = b.answered()
-        b.set_answered(false)
-        // A delayed read may still belong to the step that crossed the reply time,
-        // including a predicted presentation. A step starting there or later cannot.
-        if carried_at >= 0.0 && tree.clock.untracked() >= carried_at && tree.clock_from >= carried_at {
-          tree.binding_answered = false
-        }
-        tree.binding_running = tree.binding_running + 1
-        let was_sub = signals::push_untracked()
+        let saves = tree.bind_apply_enter(b)
         let n = tree.nodes[at]
         // (stopped as it read: said again in its place by what it read, or by what stopping what it read did)
         if b.live() && n.is_live() && n.gen() == gen {
@@ -5528,32 +5527,12 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
             last.v = v
             let turn_fast = b.is_turn() && tree.turn_fast_has(at, gen)
             let old_turn_r = if turn_fast { n.look.extra_part.xform.turn } else { 0.0 }
-            let old_turn_drawn = if turn_fast { n.look.extra_part.xform.turn_drawn } else { false }
+            let old_turn_drawn = turn_fast && n.look.extra_part.xform.turn_drawn
             apply(tree, at, v)
-            if b.affects_sel() {
-              tree.sel_rev = tree.sel_rev + 1
-            }
-            let phase = b.phase()
-            if turn_fast && n.look.extra_part.xform.turn_drawn == old_turn_drawn {
-              if n.look.extra_part.xform.turn != old_turn_r {
-                tree.turns_only_bump()
-              }
-            } else {
-              tree.bound_marked(at, phase, moves_hits=moves_hits)
-            }
-            if tree.binding_answered && !(phase is Phase::Said) {
-              tree.prop_answered(at)
-            }
+            tree.bind_run_set(b, n, turn_fast, old_turn_r, old_turn_drawn)
           }
         }
-        signals::pop_untracked(was_sub)
-        tree.bound_by_clock = by_clock_was
-        tree.binding_answered = answered_was
-        tree.binding_running = tree.binding_running - 1
-        tree.cause_at = was
-        current_tree_room_ref.v = prev_room
-        bound_pop_scopes(scopes)
-        tree.change_ended()
+        tree.bind_apply_leave(saves, was, prev_room, scopes)
       }
       tree.bind_first_hold(n, prop, b)
       // (its first set, of what it read: as its run sets it, the value it read the first)
@@ -5770,6 +5749,28 @@ fn Tree::bind_first_done(self : Tree, b : Bound) -> Unit {
   }
   let phase = b.phase()
   self.bound_marked(at, phase, moves_hits=b.moves_hits())
+  if self.binding_answered && !(phase is Phase::Said) {
+    self.prop_answered(at)
+  }
+}
+
+///|
+/// What binding `b` of node `n` marks as its run sets what it read anew (View::bind): a turn alone of a node turned
+/// fast (`turn_fast`, as it was turned before: `old_turn_r`, `old_turn_drawn`) told as a turn and nothing laid out or
+/// painted again for it; else marked as its phase says.
+fn Tree::bind_run_set(self : Tree, b : Bound, n : Node, turn_fast : Bool, old_turn_r : Double, old_turn_drawn : Bool) -> Unit {
+  let at = b.at()
+  if b.affects_sel() {
+    self.sel_rev = self.sel_rev + 1
+  }
+  let phase = b.phase()
+  if turn_fast && n.look.extra_part.xform.turn_drawn == old_turn_drawn {
+    if n.look.extra_part.xform.turn != old_turn_r {
+      self.turns_only_bump()
+    }
+  } else {
+    self.bound_marked(at, phase, moves_hits=b.moves_hits())
+  }
   if self.binding_answered && !(phase is Phase::Said) {
     self.prop_answered(at)
   }
@@ -14152,13 +14153,9 @@ fn Tree::boxes_put(self : Tree, at : Int) -> Unit {
 /// ends, not as each is made: n rows made into a list's slot, each walking all the rows before it, were n² (a list of
 /// thousands made at once, as a page comes, seconds in the press that opened it).
 fn Tree::holding_boxes(self : Tree, change : () -> Unit) -> Unit {
-  self.boxes_held = self.boxes_held + 1
+  self.holding_boxes_enter()
   change()
-  self.boxes_held = self.boxes_held - 1
-  if self.boxes_held == 0 {
-    self.boxes_one_by_one = 0
-    self.boxes_flushed()
-  }
+  self.holding_boxes_leave()
 }
 
 ///|
@@ -15477,13 +15474,12 @@ pub fn View::each[T : Eq, K : collections::Hash + Eq + collections::MapKey](self
   let leave = if contents { 0.0 } else { leave.unwrap_or(0.0) }
   let at_once = contents || at_once.unwrap_or(false)
   let along_row = !contents && along_row.unwrap_or(false)
-  let keeps_holds = match keeps_holds { Some(v) => v, None => fn(_) { false } }
   let pop_leave = !contents && pop_leave.unwrap_or(false)
   let uncut = !contents && uncut.unwrap_or(false)
   let come_way = if contents { Option::None } else { come_way }
   let go_way = if contents { Option::None } else { go_way }
 
-  self.each_by(items, key, row, leave=leave, at_once=at_once, along_row=along_row, keeps?=keeps, keeps_holds=keeps_holds, pop_leave=pop_leave, contents=contents, uncut=uncut, come_way?=come_way, go_way?=go_way, loc=loc)
+  self.each_by(items, key, row, leave=leave, at_once=at_once, along_row=along_row, keeps?=keeps, keeps_holds?=keeps_holds, pop_leave=pop_leave, contents=contents, uncut=uncut, come_way?=come_way, go_way?=go_way, loc=loc)
 }
 
 ///|
@@ -15516,6 +15512,126 @@ fn each_try_pop_leave(slot : View, v : View, pop_leave : Bool, leave : Double, n
   }
 }
 
+///|
+/// How an each's rows come and go (View::each_by, View::each_of; no item or key in it, made once for all): the slot
+/// they are made in, what was said of their ways, and whether those made from now make their way (`way`: once made
+/// with what holds them, where it is not `at_once` and they take no time) or are marked as they come and go at once
+/// (`marks`: once made with what holds them).
+struct EachWayState {
+  slot : View
+  leave : Double
+  at_once : Bool
+  uncut : Bool
+  contents : Bool
+  come_way : Option[(Double, (Double) -> Double)]
+  go_way : Option[(Double, (Double) -> Double)]
+  mut way : Bool
+  // (once made with what holds it, what comes or goes at once with no way in a change told where only a transition
+  // moves it outside one, or as an answer, kept as its box's change: boxes_changed.pion)
+  mut marks : Bool
+}
+
+///|
+/// How an each's rows come and go as said, none made with what holds them yet.
+fn EachWayState::new(slot : View, leave : Double, at_once : Bool, uncut : Bool, contents : Bool, come_way : Option[(Double, (Double) -> Double)], go_way : Option[(Double, (Double) -> Double)]) -> EachWayState {
+  EachWayState::{ slot, leave, at_once, uncut, contents, come_way, go_way, way: false, marks: false }
+}
+
+///|
+/// Whether a row coming (else going) may make its way, before the each's own `way_of` is asked.
+fn EachWayState::way_ok(self : EachWayState, coming : Bool) -> Bool {
+  self.way || (self.marks && !self.at_once && (if coming { self.come_way is Some(_) } else { self.go_way is Some(_) }))
+}
+
+///|
+/// The each made with what holds it (its first rows made at once): those made from now make their way, as said.
+fn EachWayState::settled(self : EachWayState) -> Unit {
+  self.way = !self.at_once && self.leave <= 0.0
+  self.marks = true
+}
+
+///|
+/// Row `v` coming, its way made from a height of `from`.
+fn EachWayState::row_came(self : EachWayState, v : View, from : Double) -> Unit {
+  self.slot.comes(v, from, 1.0, spec?=self.come_way, uncut=self.uncut, list_way=true) |> ignore
+}
+
+///|
+/// Row `v`, leaving, come back.
+fn EachWayState::row_back(self : EachWayState, v : View) -> Unit {
+  self.slot.come_back(v, spec?=self.come_way, uncut=self.uncut, list_way=true)
+}
+
+///|
+/// Row `v` going (at once where `no_way`): whether it is leaving (kept till it has left), else gone.
+fn EachWayState::row_goes(self : EachWayState, v : View, no_way : Bool) -> Bool {
+  self.slot.goes(v, self.leave, no_way, spec?=self.go_way, uncut=self.uncut, list_way=true)
+}
+
+///|
+/// More rows going than are taken out one by one: the slot's kids taken out together (each_end_batch_removal).
+fn each_begin_batch_removal(slot : View, sn : Node, going : Int) -> Unit {
+  if going > boxes_one_by_one_most && slot.alive() {
+    sn.begin_kids_removal()
+  }
+}
+
+///|
+/// The rows gone taken out together (each_begin_batch_removal) ended.
+fn each_end_batch_removal(slot : View, sn : Node) -> Unit {
+  if slot.alive() {
+    sn.finish_kids_removal()
+  }
+}
+
+///|
+/// View::each_of's start (no item in it): its rows' ways as said (none of no box, `contents`, which come and go at
+/// once); none where the node is let go.
+fn each_of_slot(self : View, leave : Option[Double], at_once : Option[Bool], contents : Option[Bool], uncut : Option[Bool], come_way : Option[(Double, (Double) -> Double)], go_way : Option[(Double, (Double) -> Double)], loc : String) -> Option[EachWayState] {
+  guard self.alive() else { return Option::None }
+  let contents = contents.unwrap_or(false)
+  // (rows of no box: at once, any way said a fault, branch_contents.pion)
+  if contents {
+    self.contents_way_said(
+      "each_of",
+      contents_way_of(
+        leave.unwrap_or(0.0),
+        false,
+        false,
+        false,
+        uncut=uncut.unwrap_or(false),
+        come_way=come_way is Some(_),
+        go_way=go_way is Some(_),
+      ),
+      loc,
+    ) |> ignore
+    guard self.alive() else { return Option::None }
+  }
+  let leave = if contents { 0.0 } else { leave.unwrap_or(0.0) }
+  let at_once = contents || at_once.unwrap_or(false)
+  let uncut = !contents && uncut.unwrap_or(false)
+  let come_way = if contents { Option::None } else { come_way }
+  let go_way = if contents { Option::None } else { go_way }
+  Some(EachWayState::new(self.slot(loc), leave, at_once, uncut, contents, come_way, go_way))
+}
+
+///|
+/// A change holding the boxes it puts in begun (Tree::holding_boxes, with no closure made for it).
+fn Tree::holding_boxes_enter(self : Tree) -> Unit {
+  self.boxes_held = self.boxes_held + 1
+}
+
+///|
+/// A change holding the boxes it puts in ended: the last to end puts them (Tree::boxes_flushed).
+fn Tree::holding_boxes_leave(self : Tree) -> Unit {
+  self.boxes_held = self.boxes_held - 1
+  if self.boxes_held == 0 {
+    self.boxes_one_by_one = 0
+    self.boxes_flushed()
+  }
+}
+
+///|
 fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
   self : View,
   key_at : (Int) -> K,
@@ -15536,49 +15652,35 @@ fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
   go_way? : (Double, (Double) -> Double),
   loc~ : String = "",
 ) -> (View, Option[(() -> Array[K], (Array[K]) -> Unit)], (Int) -> Unit, (() -> Unit) -> Unit) {
-  let leave = leave.unwrap_or(0.0)
-  let at_once = at_once.unwrap_or(false)
-  let along_row = along_row.unwrap_or(false)
-  let keeps_holds = match keeps_holds { Some(v) => v, None => fn(_) { false } }
-  let splits = match splits { Some(v) => v, None => fn(_) { false } }
   let pop_leave = pop_leave.unwrap_or(false)
-  let uncut = uncut.unwrap_or(false)
-
   let slot = self.slot(loc)
-  let from = match from_of {
-    Some(f) => f
-    Option::None => fn(_, _) { 0.0 }
-  }
-  slot.along_row_said(along_row, at_once, "each", loc)
+  let st = EachWayState::new(slot, leave.unwrap_or(0.0), at_once.unwrap_or(false), uncut.unwrap_or(false), false, come_way, go_way)
+  slot.along_row_said(along_row.unwrap_or(false), st.at_once, "each", loc)
   let rows : collections::OrderedMap[K, (View, Int)] = collections::ordered_map_new()
   // (the rows leaving, by key: one whose key comes back as it leaves is the same row, come back)
   let gone_rows : collections::OrderedMap[K, (View, Int)] = collections::ordered_map_new()
-  // (the rows made with what holds them: there at once)
-  let way = signals::ref_new(false)
-  // (once made with what holds it, what comes or goes at once with no way in a change told where only a transition
-  // moves it outside one, or as an answer, kept as its box's change: boxes_changed.pion)
-  let marks = signals::ref_new(false)
-  let ways = fn(k : K, v : View, coming : Bool) {
-    let way_ok = way.v || (marks.v && !at_once && (if coming { come_way is Some(_) } else { go_way is Some(_) }))
-    way_ok &&
-    (match way_of {
-      Some(f) => f(k, v, coming)
-      Option::None => true
-    })
+  let kept : Option[EachKept[K]] = match keeps {
+    Some(keys_of) => {
+      let holds = match keeps_holds {
+        Some(h) => h
+        Option::None => fn(_) { false }
+      }
+      Some(EachKept::new(slot, keys_of, holds))
+    }
+    Option::None => Option::None
   }
-  let kept : Option[EachKept[K]] = collections::opt_map(keeps, fn(keys_of) { EachKept::new(slot, keys_of, keeps_holds) })
   let kept_hooks : Option[(() -> Array[K], (Array[K]) -> Unit)] = match kept {
     Some(e) => Some((e.keys_of, fn(ks) { e.keys = ks }))
     Option::None => Option::None
   }
   let on_len = fn(len : Int) {
-    slot.tree.holding_boxes(fn() {
-      each_change_k(slot, len, rows, gone_rows, key_at, make_row, set_row, drop_row, leave, ways, from, loc, kept, splits, pop_leave, marks.v, uncut, come_way, go_way)
-    })
+    let tree = slot.tree
+    tree.holding_boxes_enter()
+    each_change_k(len, rows, gone_rows, key_at, make_row, set_row, drop_row, st, way_of, from_of, loc, kept, splits, pop_leave)
+    tree.holding_boxes_leave()
   }
   let finish = fn(stop : () -> Unit) {
-    way.v = !at_once && leave <= 0.0
-    marks.v = true
+    st.settled()
     slot.owns(stop)
     // (what it put by let go with it: held by nothing, let go by nothing else)
     match kept {
@@ -15662,25 +15764,14 @@ fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self 
 ///|
 /// What View::each does as its items are `0..len`: rows made for keys come, kept for keys staying, let go for keys gone,
 /// put in their order. Parameterized only on `K` (item `T` signals stay in `View::each_by`'s dense `row_sigs` table).
-fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, len : Int, rows : collections::OrderedMap[K, (View, Int)], gone_rows : collections::OrderedMap[K, (View, Int)], key_at : (Int) -> K, make_row : (View, Int, String) -> (View, Int, Bool), set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit, leave : Double, way : (K, View, Bool) -> Bool, from : (K, View) -> Double, loc : String, kept : Option[EachKept[K]], splits : (K) -> Bool, pop_leave : Bool, marks : Bool, uncut : Bool, come_way : Option[(Double, (Double) -> Double)], go_way : Option[(Double, (Double) -> Double)]) -> Unit {
+fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, rows : collections::OrderedMap[K, (View, Int)], gone_rows : collections::OrderedMap[K, (View, Int)], key_at : (Int) -> K, make_row : (View, Int, String) -> (View, Int, Bool), set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit, st : EachWayState, way_of : Option[(K, View, Bool) -> Bool], from_of : Option[(K, View) -> Double], loc : String, kept : Option[EachKept[K]], splits : Option[(K) -> Bool], pop_leave : Bool) -> Unit {
+  let slot = st.slot
   guard slot.live() is Some(sn) else { return }
   slot.tree.work.structure = slot.tree.work.structure + 1
   let seen : collections::OrderedMap[K, Bool] = collections::ordered_map_new()
   let order : Array[Int] = []
   // (the rows made by this change, each its own box put in where it goes: each_place)
   let made_now : Array[Int] = []
-  // (a row made for key `k`, item `idx`, making its way in where its way says so)
-  let fresh = fn(k : K, idx : Int) {
-    let (v, id, has_content) = make_row(slot, idx, loc)
-    if has_content && way(k, v, true) {
-      slot.comes(v, from(k, v), 1.0, spec?=come_way, uncut=uncut, list_way=true) |> ignore
-    } else if has_content && marks {
-      // (there in this change at once, no way made: marked as View::comes marks one)
-    }
-    rows.set(k, (v, id))
-    made_now.push(v.at)
-    order.push(v.at)
-  }
   signals::start_batch()
   let mut idx = 0
   while idx < len {
@@ -15692,24 +15783,32 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
       continue
     }
     seen.set(k, true)
+    // (a row to be made for key `k`, item `idx`, making its way in where its way says so)
+    let mut fresh = false
     match rows.get(k) {
-      // (moved among them, said to split: closing its way where it was, pressed and read out no more, never come back
-      // to; a row made anew for it opening its way where it is now, in the same change)
-      Some((v, id)) if splits(k) => {
-        rows.remove(k)
-        drop_row(id)
-        each_split_leave(slot, v, leave, !way(k, v, false), spec?=go_way, uncut=uncut)
-        fresh(k, idx)
-      }
       Some((v, id)) => {
-        set_row(id, idx)
-        order.push(v.at)
+        let split = match splits {
+          Some(f) => f(k)
+          Option::None => false
+        }
+        // (moved among them, said to split: closing its way where it was, pressed and read out no more, never come
+        // back to; a row made anew for it opening its way where it is now, in the same change)
+        if split {
+          rows.remove(k)
+          drop_row(id)
+          let no_way = !st.way_ok(false) || (way_of is Some(f) && !f(k, v, false))
+          each_split_leave(slot, v, st.leave, no_way, spec?=st.go_way, uncut=st.uncut)
+          fresh = true
+        } else {
+          set_row(id, idx)
+          order.push(v.at)
+        }
       }
       Option::None =>
       match gone_rows.get(k) {
         Some((v, id)) if each_can_come_back(slot, v) => {
           gone_rows.remove(k)
-          slot.come_back(v, spec?=come_way, uncut=uncut, list_way=true)
+          st.row_back(v)
           set_row(id, idx)
           rows.set(k, (v, id))
           order.push(v.at)
@@ -15727,17 +15826,28 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
             }
             Option::None => ()
           }
-          fresh(k, idx)
+          fresh = true
         }
       }
+    }
+    if fresh {
+      let (v, id, has_content) = make_row(slot, idx, loc)
+      if has_content && st.way_ok(true) && !(way_of is Some(f) && !f(k, v, true)) {
+        let from = match from_of {
+          Some(f) => f(k, v)
+          Option::None => 0.0
+        }
+        st.row_came(v, from)
+      }
+      rows.set(k, (v, id))
+      made_now.push(v.at)
+      order.push(v.at)
     }
     idx = idx + 1
   }
   signals::end_batch()
   if rows.size() > seen.size() {
-    if rows.size() - seen.size() > boxes_one_by_one_most && slot.alive() {
-      sn.begin_kids_removal()
-    }
+    each_begin_batch_removal(slot, sn, rows.size() - seen.size())
     let no_kept = kept is Option::None
     let gone : Array[K] = []
     let ks = rows.keys()
@@ -15748,21 +15858,17 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
             gone.push(k)
             // (said to leave out of the flow: from where it stands, never come back to: pop_leave.pion)
             // (skip only when the holding slot itself is already leaving, so it is not put back where it stood twice)
-            if each_try_pop_leave(slot, r.0, pop_leave, leave, no_kept) {
+            if each_try_pop_leave(slot, r.0, pop_leave, st.leave, no_kept) {
               drop_row(r.1)
               continue
             }
             // (gone at once with no way closed, or put by (each_kept_parks, before any `leave`): marked as View::comes
             // marks one, asked before it goes)
-            let put_by = match kept {
-              Some(e) => e.keys.contains(k)
-              Option::None => false
-            }
             if !each_kept_parks(slot, kept, k, r) {
               // (its way asked once, as ever (a page's list's `goes` is asked once of a key): none, said `at_once` or not
               // (a page's list's key said simply gone), it is gone at once, marked so before it goes)
-              let no_way = !way(k, r.0, false)
-              if slot.goes(r.0, leave, no_way, spec?=go_way, uncut=uncut, list_way=true) {
+              let no_way = !st.way_ok(false) || (way_of is Some(f) && !f(k, r.0, false))
+              if st.row_goes(r.0, no_way) {
                 gone_rows.set(k, r)
               } else {
                 drop_row(r.1)
@@ -15776,7 +15882,7 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
     for k in gone {
       rows.remove(k)
     }
-    if slot.alive() { sn.finish_kids_removal() }
+    each_end_batch_removal(slot, sn)
   }
   // (those whose leaving ended, let go: forgotten)
   if !gone_rows.is_empty() {
@@ -15901,48 +16007,19 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
 /// (View::contents), laid out by the box holding this each_of, at once (any way in or out is a fault).
 
 pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> Unit, leave? : Double, at_once? : Bool, contents? : Bool, uncut? : Bool, come_way? : (Double, (Double) -> Double), go_way? : (Double, (Double) -> Double), loc~ : String = "") -> Unit {
-  guard self.alive() else { return }
-  let contents = contents.unwrap_or(false)
-  // (rows of no box: at once, any way said a fault, branch_contents.pion)
-  if contents {
-    self.contents_way_said(
-      "each_of",
-      contents_way_of(
-        leave.unwrap_or(0.0),
-        false,
-        false,
-        false,
-        uncut=uncut.unwrap_or(false),
-        come_way=come_way is Some(_),
-        go_way=go_way is Some(_),
-      ),
-      loc,
-    ) |> ignore
-    guard self.alive() else { return }
-  }
-  let leave = if contents { 0.0 } else { leave.unwrap_or(0.0) }
-  let at_once = contents || at_once.unwrap_or(false)
-  let uncut = !contents && uncut.unwrap_or(false)
-  let come_way = if contents { Option::None } else { come_way }
-  let go_way = if contents { Option::None } else { go_way }
-
-  let slot = self.slot(loc)
+  guard each_of_slot(self, leave, at_once, contents, uncut, come_way, go_way, loc) is Some(st) else { return }
   let rows : Array[(T, View)] = []
   // (the rows leaving: one whose object comes back as it leaves is the same row, come back)
   let gone_rows : Array[(T, View)] = []
-  // (the rows made with what holds them: there at once)
-  let way = signals::ref_new(false)
-  // (once made with what holds it, what comes or goes at once with no way in a change told where only a transition
-  // moves it outside one, or as an answer, kept as its box's change: boxes_changed.pion)
-  let marks = signals::ref_new(false)
-  let stop = slot.tree.structured(fn() { TheseItems::{ _0: items() } }, fn(all) {
-    let way_in = way.v || (marks.v && !at_once && come_way is Some(_))
-    let way_out = way.v || (marks.v && !at_once && go_way is Some(_))
-    slot.tree.holding_boxes(fn() { each_of_change(slot, all._0, rows, gone_rows, row, leave, way_in, way_out, loc, marks.v && at_once, marks.v, contents, uncut, come_way, go_way) })
+  let tree = st.slot.tree
+  let stop = tree.structured(fn() { TheseItems::{ _0: items() } }, fn(all) {
+    tree.holding_boxes_enter()
+    each_of_change(st, all._0, rows, gone_rows, row, loc)
+    tree.holding_boxes_leave()
   })
-  way.v = !at_once && leave <= 0.0
-  marks.v = true
-  slot.owns(stop) |> ignore
+  // (the rows made with what holds them: there at once)
+  st.settled()
+  st.slot.owns(stop) |> ignore
 }
 
 ///|
@@ -15968,59 +16045,60 @@ impl[T] Eq for TheseItems[T] {
 ///|
 /// What View::each_of does as its items are `all`: rows made for objects come, kept for those staying, let go for those
 /// gone, put in their order; an object found among `rows` by being it (physical_equal).
-fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_rows : Array[(T, View)], row : (View, T) -> Unit, leave : Double, way_in : Bool, way_out : Bool, loc : String, at_once : Bool, marks : Bool, contents : Bool, uncut : Bool, come_way : Option[(Double, (Double) -> Double)], go_way : Option[(Double, (Double) -> Double)]) -> Unit {
+fn each_of_change[T](st : EachWayState, all : Array[T], rows : Array[(T, View)], gone_rows : Array[(T, View)], row : (View, T) -> Unit, loc : String) -> Unit {
+  let slot = st.slot
   guard slot.live() is Some(sn) else { return }
   slot.tree.work.structure = slot.tree.work.structure + 1
+  let way_in = st.way_ok(true)
+  let way_out = st.way_ok(false)
   let now : Array[(T, View)] = []
   let order : Array[Int] = []
   signals::start_batch()
   for it in all {
-    match collections::arr_search_by(rows, fn(r) { physical_equal(r.0, it) }) {
-      Some(i) => {
-        now.push(rows[i])
-        order.push(rows[i].1.at)
-        collections::arr_remove(rows, i) |> ignore
-      }
-      None =>
-      match collections::arr_search_by(gone_rows, fn(r) { physical_equal(r.0, it) }) {
-        Some(i) if gone_rows[i].1.alive() && slot.tree.nodes[gone_rows[i].1.at].left_at() >= 0.0 => {
-          let (_, v) = collections::arr_remove(gone_rows, i)
-          slot.come_back(v, spec?=come_way, uncut=uncut, list_way=true)
-          now.push((it, v))
-          order.push(v.at)
-        }
-        found => {
-          if found is Some(i) {
-            collections::arr_remove(gone_rows, i) |> ignore
-          }
-          let v = slot.branch_made(fn(v) {
-            // (a row by its object: what is made in it known by it, View::row_place)
-            v.tree.nodes[v.at].set_draw_flag(node_each_row, true)
-            row(v, it)
-          }, contents, loc=loc)
-          if way_in {
-            slot.comes(v, 0.0, 1.0, spec?=come_way, uncut=uncut, list_way=true) |> ignore
-          } else if marks {
-            // (there in this change at once, no way made: marked as View::comes marks one)
-          }
-          now.push((it, v))
-          order.push(v.at)
-        }
+    let mut i = 0
+    while i < rows.length() && !physical_equal(rows[i].0, it) {
+      i = i + 1
+    }
+    if i < rows.length() {
+      let r = collections::arr_remove(rows, i)
+      now.push(r)
+      order.push(r.1.at)
+      continue
+    }
+    let mut g = 0
+    while g < gone_rows.length() && !physical_equal(gone_rows[g].0, it) {
+      g = g + 1
+    }
+    if g < gone_rows.length() {
+      let (_, v) = collections::arr_remove(gone_rows, g)
+      if each_can_come_back(slot, v) {
+        st.row_back(v)
+        now.push((it, v))
+        order.push(v.at)
+        continue
       }
     }
+    let v = slot.branch_made(fn(v) {
+      // (a row by its object: what is made in it known by it, View::row_place)
+      v.tree.nodes[v.at].set_draw_flag(node_each_row, true)
+      row(v, it)
+    }, st.contents, loc=loc)
+    if way_in {
+      st.row_came(v, 0.0)
+    }
+    now.push((it, v))
+    order.push(v.at)
   }
   signals::end_batch()
   // (what is left of the rows before: gone)
-  if rows.length() > boxes_one_by_one_most && slot.alive() {
-    sn.begin_kids_removal()
-  }
+  each_begin_batch_removal(slot, sn, rows.length())
   for r in rows {
     // (gone at once, no way closed: marked as View::comes marks one, asked before it goes)
-    if slot.goes(r.1, leave, !way_out, spec?=go_way, uncut=uncut, list_way=true) {
+    if st.row_goes(r.1, !way_out) {
       gone_rows.push(r)
     }
   }
-  if slot.alive() { sn.finish_kids_removal() }
+  each_end_batch_removal(slot, sn)
   rows.clear()
   for r in now {
     rows.push(r)
