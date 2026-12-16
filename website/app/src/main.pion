@@ -4,8 +4,24 @@
 import "host_web"
 import "hostapi"
 import "lg"
+import "signals"
 import "ui"
 import "view"
+
+// A hide and a return can both be delivered at the start of one frame. Keep the
+// change of interval even then, so the opening never charges that gap.
+fn opening_visibility() -> () -> Int {
+  let interval = signals::signal(0)
+  ui::on_message("site:visible", fn(json, _) {
+    let last = interval.untracked()
+    if json == "true" && last <= 0 {
+      interval.set(1 - last)
+    } else if json == "false" && last > 0 {
+      interval.set(-last)
+    }
+  })
+  fn() { interval.get() }
+}
 
 fn main() -> Unit {
   host_web::install()
@@ -21,6 +37,7 @@ fn main() -> Unit {
     },
     // (followed as it changes: the stage's frames and the clips start and stop with it)
     reduce_motion: fn() { ui::reduced_motion() },
+    opening: opening_visibility(),
     staged: true,
     start_at: ui::env("at"),
   }
