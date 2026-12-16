@@ -738,17 +738,31 @@ fn journal_flush_small() -> Unit {
 
 ///|
 /// Drains accumulated `@hostapi.work_part` notes for the piece just finished, keeping the longest `journal_notes_kept`
-/// parts that took at least `journal_floor_ms`. None noted: the shared empty_journal_notes, which nothing pushes to
-/// (journal_notes_own).
+/// parts that took at least `journal_floor_ms`. Also keep "paint glyphs" whenever it meets that floor, even outside
+/// the longest parts, so frame_notes_why and mlo8_dom_glyph can separate glyphs from the rest of painting.
+/// If none qualify, share empty_journal_notes (see journal_notes_own).
 fn journal_take_notes() -> Array[(String, Double)] {
   if journal_notes.is_empty() {
     empty_journal_notes
   } else {
     let all = collections::arr_filter(journal_notes.to_array(), fn(n) { n.1 >= journal_floor_ms })
     journal_notes.clear()
+    if all.is_empty() {
+      return empty_journal_notes
+    }
     collections::arr_sort_by(all, fn(a, b) { b.1.compare(a.1) })
     if all.length() > journal_notes_kept {
-      collections::array_slice_clamp(all, 0, journal_notes_kept)
+      let kept = collections::array_slice_clamp(all, 0, journal_notes_kept)
+      let mut i = journal_notes_kept
+      while i < all.length() {
+        let n = all[i]
+        if n.0 == "paint glyphs" {
+          kept.push(n)
+          break
+        }
+        i += 1
+      }
+      kept
     } else {
       all
     }

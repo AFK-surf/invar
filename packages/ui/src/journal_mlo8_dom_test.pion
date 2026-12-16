@@ -248,7 +248,15 @@ test "mlo8 dom: a slow moved_laid frame through journal_frame counted by its own
   c.t_build = 0.0
   c.t_layout = 0.0
   c.t_paint = 6.0
-  journal_frame(c, tw, tw + 3.0, tw + 12.0, tw + 13.0, frame_notes=Some([("paint glyphs", 5.0), ("tree layout", 1.0)]))
+  // Nested work can put glyphs below the four longest notes even when glyphs dominate the frame.
+  journal_notes.set("paint/view", 6.0)
+  journal_notes.set("part outer", 5.9)
+  journal_notes.set("part middle", 5.8)
+  journal_notes.set("part inner", 5.7)
+  journal_notes.set("paint glyphs", 5.0)
+  let notes = journal_take_notes()
+  jmd_check(notes.length() == journal_notes_kept + 1 && notes[4] == ("paint glyphs", 5.0), "glyphs kept after the four longest notes")
+  journal_frame(c, tw, tw + 3.0, tw + 12.0, tw + 13.0, frame_notes=Some(notes))
   jmd_check(jmd_took_clear(), "the parts read and put back by the seal")
   jmd_check(jmd_counted() == (0, 1, 0, 0, 0), "glyphs' most")
   journal_said_shown(tw + 20.0)
@@ -260,8 +268,25 @@ test "mlo8 dom: a slow moved_laid frame through journal_frame counted by its own
     Some(wf) => jmd_check(wf.total_ms == 12.0, "worst_frame total of the same frame: \{wf.total_ms}")
     None => jmd_check(false, "a worst frame")
   }
+  match s.worst_frame_why() {
+    Some(why) => jmd_check(why.glyph_ms == 5.0, "worst frame glyphs: \{why.glyph_ms}")
+    None => jmd_check(false, "missing worst frame attribution")
+  }
   jmd_check(jmd_json_keys(s).get("mlo8_dom_glyph") == Some(1.0) && jmd_json_keys(s).length() == 1, "json: glyph alone")
   hang_summary_told(None)
   journal_reset()
   t.dispose()
+}
+
+///|
+test "mlo8 dom: glyphs in the longest notes occur once and below the floor share the empty notes" {
+  journal_notes.set("paint/view", 6.0)
+  journal_notes.set("paint glyphs", 5.0)
+  journal_notes.set("tree layout", 4.0)
+  journal_notes.set("tree structures", 3.0)
+  journal_notes.set("tree bindings", 2.0)
+  let notes = journal_take_notes()
+  jmd_check(notes.length() == journal_notes_kept && notes[1] == ("paint glyphs", 5.0) && notes[3] == ("tree structures", 3.0), "glyphs once in the top four")
+  journal_notes.set("paint glyphs", journal_floor_ms / 2.0)
+  jmd_check(physical_equal(journal_take_notes(), empty_journal_notes), "below the floor: shared empty notes")
 }
