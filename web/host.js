@@ -5182,6 +5182,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   let lv = null, lvW = 0, lvH = 0, bdTex = null;
   let lensLv = null, lensW = 0, lensH = 0, lensOx = 0, lensOy = 0, lensVpW = 0, lensVpH = 0, lensPh = 0;
   const BLUR_LAYERS = 4;
+  // Bound the lookahead to a small batch of plain fills and its end marker.
+  // A nested layer or capture could reuse the pyramid before this layer ends.
+  const DIRECT_BLUR_CHILDREN = 8;
+  function simpleBlurLayer(start, n) {
+    const last = Math.min(n - 1, start + DIRECT_BLUR_CHILDREN + 1);
+    for (let i = start + 1; i <= last; i++) {
+      const kind = Math.round(f32[i * INST + 5]);
+      if (kind === 15) return i > start + 1;
+      if (kind !== 0 || f32[i * INST + 20] !== 0) return false;
+    }
+    return false;
+  }
   let blTex = [null, null, null, null], blFb = [null, null, null, null], blW = 0, blH = 0;
   let blPy = null, blPyW = 0, blPyH = 0;
   let maxTex2d = 2048;
@@ -9948,9 +9960,14 @@ void main() {
           continue;
         }
         const depth = bstack.length;
-        ensureBlurLayer(depth, tw, th);
-        bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true });
-        target = blFb[depth];
+        // At the GL origin the scissored pixels already line up with level zero.
+        // Keep the full viewport for drawing and the pyramid's own texture size
+        // for postPass: normalizing by the canvas size can round differently.
+        const direct = depth === 0 && !passthrough && px0 === 0 && pb0 === 0 && simpleBlurLayer(start, n);
+        if (direct) ensureBlurPy(bw, bh);
+        else ensureBlurLayer(depth, tw, th);
+        bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true, direct });
+        target = direct ? blPy[0].fb : blFb[depth];
         cutOn = true;
         cut[0] = px0; cut[1] = pb0; cut[2] = bw; cut[3] = bh;
         gl.bindFramebuffer(gl.FRAMEBUFFER, target);
@@ -9980,7 +9997,7 @@ void main() {
         const passthrough = L.sigma < 0;
         let k = 0;
         if (!passthrough) {
-          ensureBlurPy(L.w, L.h);
+          if (!L.direct) ensureBlurPy(L.w, L.h);
           const bp = blurDownsamplePlan(L.sigma * sc, 3, false);
           k = bp.k;
           const sg = bp.sg;
@@ -9991,12 +10008,14 @@ void main() {
           }
           gl.disable(gl.BLEND);
           gl.disable(gl.SCISSOR_TEST);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, blPy[0].fb);
-          gl.clearColor(0, 0, 0, 0);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, blFb[depth]);
-          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
-          gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          if (!L.direct) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, blPy[0].fb);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, blFb[depth]);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
+            gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          }
           // (no passes where the context is lost: the copy shown as it is)
           let postOk = true;
           for (let j = 1; j <= k && postOk; j++) {
