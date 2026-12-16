@@ -2477,31 +2477,101 @@ fn Ctx::emit_text_line_core(
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let summed = xs_raw.is_empty()
   let pad = s.extra.pad
+  let a = self.inst
+  let adv = s.adv
+  let shift = s.extra.shift
+  let has_shift = !shift.is_empty()
+  let has_lead = !lead.is_empty()
+  let glyphs = text_cache.glyphs
+  let kept = glyphs_kept.v
+  let carried_y = glyphs_carried[1]
+  let row_t = (oy - carried_y) * sc
+  let row_tp = row_t.round()
+  let row_base_px = row_tp + (row_t - row_tp + base * sc + 0.5 + tie_slack).floor()
+  let origin_x = glyph_origin_x.v
+  let carried_x = glyphs_carried[0]
+  let m_x = carried_x - origin_x
+  // With both translations in play, preserve the distinct addition orders
+  // in glyph_sub and glyph_x at quarter-pixel boundaries.
+  let same_x_assoc = (origin_x == 0.0 || carried_x == 0.0) && sc > 0.0
+  let mut last_ox = 0.0
+  let mut last_ox_div = 0.0
+  let mut last_oy = 0.0
+  let mut last_gy = 0.0
+  let mut mono = text_cache.atlas
+  let mut last_mono_plot = -1
+  let mut ready_hits = 0
+  let mut no_glyph_hits = 0
   let mut x_cur = 0.0
   for c in 0..<n {
     let xc = if summed { x_cur } else { xs_raw[c] }
     if summed {
-      x_cur = x_cur + s.adv[c]
+      x_cur = x_cur + adv[c]
     }
     let base_key = keys[c]
     if base_key < 0 {
       continue
     }
-    let pen = x_line + (xc + pad + sparse_at(s.extra.shift, c) - sparse_at(lead, c))
-    let g = glyph(glyph_sub(base_key, pen, sc, 1.0), sc_z)
+    let dx_shift = if has_shift { sparse_at(shift, c) } else { 0.0 }
+    let dx_lead = if has_lead { sparse_at(lead, c) } else { 0.0 }
+    let pen = x_line + (xc + pad + dx_shift - dx_lead)
+    let mut col_px = 0.0
+    let key = if same_x_assoc {
+      let qf = glyph_qf((pen - m_x) * sc)
+      col_px = glyph_col_of(qf)
+      (base_key & 0x03FFFFFF) | (glyph_sub_of_col(qf, col_px) << 26)
+    } else {
+      glyph_sub(base_key, pen, sc, 1.0)
+    }
+    let slot = glyphs.find_slot(key)
+    let cached = if slot >= 0 { glyphs.val_at(slot) } else { no_glyph }
+    let g = if slot < 0 || glyph_other_scale(cached, sc_z) {
+      // A raster may create the atlas or recycle a shelf.
+      let placed = glyph(key, sc_z)
+      mono = text_cache.atlas
+      last_mono_plot = -1
+      placed
+    } else {
+      if cached.plot >= 0 {
+        if cached.in_colour {
+          atlas_of(true).drawn(cached.plot)
+        } else if cached.plot != last_mono_plot {
+          match mono {
+            Some(atlas) => atlas.drawn(cached.plot)
+            None => atlas_of(false).drawn(cached.plot)
+          }
+          last_mono_plot = cached.plot
+        }
+        ready_hits += 1
+      } else {
+        no_glyph_hits += 1
+      }
+      if kept is Some(record) {
+        record.push(key, cached.u, cached.v)
+      }
+      cached
+    }
     if g.gw <= 0.0 {
       continue
     }
-    let gx = glyph_x(pen, g.ox, sc)
-    let gy = glyph_row(oy, base, g.oy, sc)
+    let gx = if same_x_assoc {
+      if first < 0 || last_ox.reinterpret_as_int64() != g.ox.reinterpret_as_int64() {
+        last_ox = g.ox
+        last_ox_div = (g.ox * sc).round() / sc
+      }
+      col_px / sc + last_ox_div + m_x
+    } else {
+      glyph_x(pen, g.ox, sc)
+    }
+    if first < 0 || last_oy != g.oy {
+      last_oy = g.oy
+      last_gy = (row_base_px + (g.oy * sc + 0.5).floor()) / sc + carried_y
+    }
+    let gy = last_gy
     let i = self.ninst
     if track {
       unplaced.push(i, pen, g.ox, unplaced_base, g.oy, 0.0, 0.0, base_key, 1.0)
     }
-    if (i + 1) * inst_size > self.inst.length() {
-      self.grow()
-    }
-    let a = self.inst
     let b = i * inst_size
     if first < 0 {
       // (what every glyph of the line has alike: square, unbordered, unblurred, its clip and its outer's, its rounded
@@ -2552,8 +2622,14 @@ fn Ctx::emit_text_line_core(
     self.ninst = i + 1
     if keep_owners {
       let x0 = x_line + xc + pad
-      inst_cell(i, gx, g.gw, x0, x0 + s.adv[c] - 2.0 * pad)
+      inst_cell(i, gx, g.gw, x0, x0 + adv[c] - 2.0 * pad)
     }
+  }
+  if ready_hits > 0 {
+    view::meter_add(view::WorkCount::GlyphReadyHit, ready_hits)
+  }
+  if no_glyph_hits > 0 {
+    view::meter_add(view::WorkCount::GlyphNoGlyph, no_glyph_hits)
   }
 }
 

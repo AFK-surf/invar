@@ -1,0 +1,123 @@
+import "hostapi"
+import "view"
+
+fn map_sample(u : Int, plot : Int, colour : Bool, scale : Double) -> Glyph {
+  Glyph::{
+    u: u.to_double(),
+    v: 7.0,
+    gw: 8.0,
+    gh: 10.0,
+    ox: if u % 3 == 0 { -0.25 } else { 0.5 },
+    oy: if u % 3 == 1 { -9.75 } else { -10.0 },
+    color: colour,
+    plot,
+    in_colour: colour,
+    sc: scale,
+  }
+}
+
+test "GlyphMap keeps signed keys and phases through collisions, churn and clear" {
+  let map = GlyphMap::new()
+  let keys = [-2147483648, -1, 0, 2147483647]
+  for phase in 0..<4 {
+    keys.push(31 | (phase << 26))
+  }
+  for k in keys {
+    etf_check(map.find_slot(k) == -1, "new key")
+    map.set(k, map_sample(k, -1, false, 1.0))
+  }
+  let mut rebuilt = false
+  for k in 100..<4100 {
+    let used = map.used
+    map.set(k, map_sample(k, -1, false, 1.0))
+    if map.used < used {
+      rebuilt = true
+    }
+    let slot = map.find_slot(k)
+    map.remove(k)
+    map.remove(k)
+    etf_check(!map.contains(k) && map.get(k) is None && physical_equal(map.val_at(slot), no_glyph), "deleted slot")
+  }
+  etf_check(rebuilt && map.states.length() == 64, "recycle tombstones without growth")
+  map.set(-1, map_sample(42, -1, false, 1.0))
+  let mut visited = 0
+  map.each(fn(k, value) {
+    visited += 1
+    let expected = if k == -1 { 42 } else { k }
+    etf_check(value.u == expected.to_double() && map.contains(k), "live value")
+    etf_check(map.get(k) is Some(v) && physical_equal(v, map.val_at(map.find_slot(k))), "same slot")
+  })
+  etf_check(visited == keys.length() && visited == map.length(), "each live key once")
+  map.clear()
+  etf_check(map.states.length() == 64 && map.used == 0 && map.length() == 0, "reuse small storage")
+  for k in keys {
+    etf_check(!map.contains(k), "small clear")
+  }
+  for k in 0..<2000 {
+    map.set(k, map_sample(k, -1, false, 1.0))
+  }
+  for k in 0..<2000 {
+    etf_check(map.val_at(map.find_slot(k)).u == k.to_double(), "rehash")
+  }
+  map.clear()
+  etf_check(map.states.length() == 0 && map.used == 0 && map.length() == 0 && !map.contains(0), "release large storage")
+}
+
+// Start each path from the same two monochrome shelves and one colour shelf.
+// D misses, E has no ink and G must be rasterized again at the current scale.
+fn mixed_line(general : Bool, origin : Double, carried : Double) -> EtfRun {
+  let t = etf_tester()
+  let tl = layout_text("ABCDEFGHI", 15.0, 400, 1.0e9, false)
+  let keys = tl.shaped.keys_all()
+  let mono = hostapi::PagedAtlas::new(false, 1024, fn() { () })
+  let colour = hostapi::PagedAtlas::new(true, 1024, fn() { () })
+  text_cache.atlas = Some(mono)
+  text_cache.colour_atlas = Some(colour)
+  text_cache.glyphs.clear()
+  guard mono.place(1, 512, 20, glyph_gone) is Some(a) && mono.place(2, 512, 20, glyph_gone) is Some(b) && colour.place(3, 16, 20, glyph_gone) is Some(c) else { abort("test shelves") }
+  etf_check(a.0 != b.0, "two shelves")
+  for i in 0..<keys.length() {
+    if i == 3 {
+      continue
+    }
+    let plot = if i == 2 { c.0 } else if i < 5 { a.0 } else { b.0 }
+    let value = if i == 4 { no_glyph } else { map_sample(i, plot, i == 2, if i == 6 { 1.0 } else { 2.0 }) }
+    for phase in 0..<4 {
+      text_cache.glyphs.set((keys[i] & 0x03FFFFFF) | (phase << 26), value)
+    }
+  }
+  let old_origin = glyph_origin_x.v
+  let old_x = glyphs_carried[0]
+  let old_y = glyphs_carried[1]
+  let told = glyph_scale_told.v
+  glyph_scale_told.v = false
+  glyph_origin_x.v = origin
+  glyphs_carried[0] = carried
+  glyphs_carried[1] = -0.375
+  let moves = glyph_moves.v
+  let meter = view::WorkMeter::new()
+  meter.set_on(true)
+  meter.enter()
+  let run = etf_emit(tl, 10.0625, 20.375, 0x223344FFL, 0.8, general=general)
+  meter.exit()
+  etf_check(run.n == 8 && run.kept_key.length() == 9, "no ink is still kept")
+  etf_check(glyph_scale_told.v && glyph_moves.v == moves + 1, "scale replacement")
+  etf_check(meter.count(view::WorkCount::GlyphReadyHit) == 6 && meter.count(view::WorkCount::GlyphNoGlyph) == 1, "cache counters")
+  etf_check(meter.count(view::WorkCount::GlyphUploads) == 2, "miss and scale change")
+  glyph_scale_told.v = told
+  glyph_origin_x.v = old_origin
+  glyphs_carried[0] = old_x
+  glyphs_carried[1] = old_y
+  etf_done(t)
+  run
+}
+
+test "emit_text_line matches individual glyphs across shelves, misses and translations" {
+  for pair in [(0.0, 0.0), (0.0, 0.375), (1.125, 0.0), (0.1, 0.35)] {
+    let fast = mixed_line(false, pair.0, pair.1)
+    let slow = mixed_line(true, pair.0, pair.1)
+    etf_check(etf_same_ints(fast.slots, slow.slots), etf_first_diff(fast, slow))
+    etf_check(etf_same_ints(fast.kept_key, slow.kept_key) && etf_same_doubles(fast.kept_uv, slow.kept_uv), "kept")
+    etf_check(etf_same_ints(fast.unplaced_meta, slow.unplaced_meta) && etf_same_doubles(fast.unplaced_vals, slow.unplaced_vals), "unplaced")
+  }
+}

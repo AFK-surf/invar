@@ -3099,7 +3099,7 @@ let text_cache : TextCache = TextCache::{
   rich_thinned: -1,
   seg_thinned: -1,
   metrics: collections::ordered_map_new(),
-  glyphs: collections::ordered_map_new(),
+  glyphs: GlyphMap::new(),
   atlas: Option::None,
   colour_atlas: Option::None,
   fresh: [],
