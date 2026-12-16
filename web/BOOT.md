@@ -72,3 +72,33 @@ Whatever is thrown out of a call into the Wasm instance (a trap, a Pion panic or
 - after it, the default boot script shows the same boot screen again over the last frame, in its error state (`role="alert"`), headed `stoppedTitle` ("This page stopped after an error.") with its Reload button. A page that says it its own way calls `preventDefault()` on `invar:fatal`, and nothing is shown.
 
 Nothing reloads the page. A custom template calling `x.main(...)` itself rather than `hb.enter(x.main, 0, 0n)` keeps a throw out of `main` its own to handle.
+
+## Optional WASM delta delivery
+
+Run `node scripts/wasm-delta.mjs batch --dir dist --targets app.wasm --store releases`
+after each build. The first run saves a base. Subsequent runs use up to ten
+recent hashes from `app.wasm/bases.json`, keeping patches at most 80% of the
+Brotli size. Publish `app.wasm/<oldSha256>-<newSha256>.delta` alongside the full
+download. The history limit controls generation, not deletion of stored files.
+For a single pair use `node scripts/wasm-delta.mjs make --old a --new b --out patch`.
+
+Copy `web/wasm-delta.mjs` into your deployment and opt in from a custom boot
+module or service worker. Use versioned cache keys and a trusted hex digest.
+
+```js
+import { fetchWasmWithDelta } from "./wasm-delta.mjs";
+const { response } = await fetchWasmWithDelta({
+  url, expectedSha256, cache: await caches.open("wasm"), baseUrl, deltaUrl,
+});
+await WebAssembly.instantiateStreaming(response, imports);
+```
+
+A cache miss tries the cached base (or supplied `baseBytes`) only with a trusted
+`expectedSha256`. Supplying a digest requires 64 hex digits and Web Crypto
+before any request. Without a digest, a cache miss fetches the full URL.
+IVDELTA1 verifies
+both SHA-256 digests and inflates at most 1 MiB per block. Missing capabilities,
+a missing base, a stalled patch (15 seconds by default), or an invalid patch
+fall back to the full URL. The default output limit is 64 MiB. Caller cancellation
+and failure to verify a requested digest on the full download propagate to the caller.
+The default boot path is unchanged.
