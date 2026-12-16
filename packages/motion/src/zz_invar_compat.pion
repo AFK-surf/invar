@@ -204,23 +204,8 @@ pub fn Snap::index(self : Snap) -> Int {
 /// Position-only counterpart of `spring_at` (same closed-form displacement, no velocity or tuple allocation).
 /// Keep formulas and branch conditions in sync with `spring_at` in `spec.pion`.
 fn spring_pos_at(ratio : Double, stiffness : Double, d : Double, v : Double, t : Double) -> Double {
-  let w = stiffness.sqrt()
-  let r = -ratio * w
-  if ratio > 1.0 {
-    let s = w * (ratio * ratio - 1.0).sqrt()
-    let gp = r + s
-    let gm = r - s
-    let b = (gm * d - v) / (gm - gp)
-    let a = d - b
-    a * dmath::exp(gm * t) + b * dmath::exp(gp * t)
-  } else if ratio == 1.0 {
-    (d + (v + w * d) * t) * dmath::exp(-w * t)
-  } else {
-    let wd = w * (1.0 - ratio * ratio).sqrt()
-    let sn = 1.0 / wd * (-r * d + v)
-    let wdt = wd * t
-    dmath::exp(r * t) * (d * dmath::cos(wdt) + sn * dmath::sin(wdt))
-  }
+  // (one way of working it out, a header's path's too: what a host moves a header by alone is the app's to the bit)
+  ui::head_spring_pos_at(ratio, stiffness, d, v, t)
 }
 
 ///|
@@ -733,11 +718,11 @@ pub fn hold_drive(
       // Use on_focused_key_first so Space/Enter drives hold-to-confirm instead of triggering focusable's instant on_press.
       let _ = v.on_focused_key_first(fn(k : view::Key) -> Bool {
         if k.mods != 0 ||
-          !signals::untracked(live) ||
-          !signals::untracked(ui::app_focused) ||
-          !signals::untracked(ui::app_visible) ||
-          !signals::untracked(fn() { v.takes_input() }) ||
-          !hold_key_matches(key_codes, k.code) {
+        !signals::untracked(live) ||
+        !signals::untracked(ui::app_focused) ||
+        !signals::untracked(ui::app_visible) ||
+        !signals::untracked(fn() { v.takes_input() }) ||
+        !hold_key_matches(key_codes, k.code) {
           return false
         }
         if key_down.untracked() {

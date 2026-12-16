@@ -526,6 +526,30 @@ struct LooksOwn {
 }
 
 ///|
+/// What of a frame of its looks alone a host can draw alone (H2, @hostapi.self_drive), as the looks are applied
+/// (looks_apply): the headers of what columns scroll by their offsets alone that glide on, each its group and its path's
+/// numbers (head_way_numbers), all together till `until`; whether one glides on by no such path (`pathless`: a page in
+/// the hand, a list's rows moved loose, a column's fling); whether anything else drawn by the clock moved or goes on
+/// (`others`: a look, a turn, a spinner, a decoration).
+struct HeadDrive {
+  mut ways : Array[(Int, FixedArray[Double])]
+  mut until : Double
+  mut pathless : Bool
+  mut others : Bool
+  // (why the frame just drawn handed the host none of the frames to come: "" where it did)
+  mut why : String
+  // (whether the frame being drawn is of its looks alone: looks_frame)
+  mut looks : Bool
+  // (that frame's instances as it was drawn, its headers not yet drawn out, how many, and where its headers stand:
+  // what a host drawing alone draws from, where it may)
+  mut inst : FixedArray[Float]
+  mut n : Int
+  mut spans : Array[Int]
+  // (whether the host is one that draws from it (a Tester's fake host): a native one keeps its own frame)
+  mut kept_for_host : Bool
+}
+
+///|
 // kept across runs: written each time the looks are applied (looks_apply)
 // moved to 00_init_order.pion: looks_own
 
@@ -647,12 +671,24 @@ fn looks_apply(c : Ctx) -> Bool {
   looks_own.node_full = false
   looks_own.cycle_paced = false
   in_looks.v = true
-  // (what columns scroll by their offsets alone moved by their headers to where they have them now: list_looks)
+  head_drive.ways = []
+  head_drive.until = -1.0
+  head_drive.pathless = false
+  head_drive.others = false
+  // (what columns scroll by their offsets alone moved by their headers to where they have them now: list_looks; what
+  // they ask for kept apart from what the rest asks, so a host knows whether it can draw them alone: head_drive)
+  let cycling_before = c.cycling
   list_looks(c)
+  let cycling_by_heads = c.cycling && !cycling_before
+  c.cycling = cycling_before
   let node_mutated = node_looks_apply(c)
   let turn_mutated = turn_looks_apply(c)
   // (the window's spinners the compositor may turn: cycle_spin.pion)
   c.cycle_looks(spin=true)
+  // (a spinner handed to the compositor (spin_frame) moves with no cycling said: drawn by the frame, as what slides past
+  // it, never by the host alone)
+  head_drive.others = c.cycling || node_mutated || turn_mutated || view_resident_read() || !spin_frame.keys.is_empty()
+  c.cycling = c.cycling || cycling_by_heads
   // (the window's tree's endless decorations on the resident clock (View::cycle_resident): its next step woken for,
   // said later, as a look's here is: nothing built for it; a step nobody can see waits)
   if view_resident_read() {
@@ -842,6 +878,7 @@ fn list_looks(c : Ctx) -> Unit {
   // All pieces from a mixed list share one offset and glide deadline.
   let mut last = view::NodeId::{ at: -1, gen: -1 }
   let mut offset : Option[(Double, Double)] = None
+  let mut path : Option[(view::HeadPath, Bool)] = None
   for h in list_heads {
     if h.at >= c.ninst {
       continue
@@ -849,17 +886,43 @@ fn list_looks(c : Ctx) -> Unit {
     if last != h.id {
       last = h.id
       offset = tree.scroll_off_of(h.id, c.clock)
+      path = Option::None
       match tree.glide_end_of(tree.scroll_off_by(h.id)) {
         Some(end) if c.clock < end => {
           c.cycling = true
           looks_own.cycling = true
           looks_own.node_full = true
           c.wake_at_time(end, later=true)
+          // (where it glides on by a path a host works out alone, its header told it: head_drive)
+          path = tree.scroll_off_path_of(h.id)
+          if path is Option::None {
+            head_drive.pathless = true
+          } else if head_drive.until < 0.0 || end < head_drive.until {
+            head_drive.until = end
+          }
         }
         _ => ()
       }
     }
     guard offset is Some((ox, oy)) else { continue }
+    match path {
+      Some((p, across)) =>
+      if h.loose is Some(_) {
+        head_drive.pathless = true
+      } else {
+        let group = h.head[12].to_double().to_int()
+        let base = if across { h.bx } else { h.by }
+        head_drive.ways.push((group, head_way_numbers(if across { 0 } else { 1 }, base, h.s, p)))
+        // (and how far it fades out as one, where it says: by its path too, 1 - it)
+        if tree.scroll_off_alpha_of(h.id, c.clock) is Some(_) {
+          match tree.scroll_off_alpha_path_of(h.id) {
+            Some(ap) => head_drive.ways.push((group, head_way_numbers(2, 1.0, -1.0, ap)))
+            Option::None => head_drive.pathless = true
+          }
+        }
+      }
+      Option::None => ()
+    }
     let b = h.at * inst_size
     match h.loose {
       Some((moves, clip)) => {
@@ -887,6 +950,7 @@ fn list_looks(c : Ctx) -> Unit {
         h.head.blit_to(a, len=inst_size, dst_offset=b)
         a[b] = (h.bx + h.s * ox).to_float()
         a[b + 1] = (h.by + h.s * oy).to_float()
+        a[b + 11] = head_fade_of(h.id, c.clock)
         if !ride_spans.contains(h.at) {
           let mut j = ride_spans.length()
           while j > 0 && ride_spans[j - 1] > h.at {
@@ -1202,6 +1266,19 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
   c.t_layout = 0.0
   c.t_paint = work_now() - t0
   looks_drawn.v = true
+  head_drive.looks = true
+  // (as drawn, its headers not drawn out yet (a Tester's checks and the host draw them out): kept where a host may
+  // draw the frames after it alone, from it)
+  head_drive.n = 0
+  if head_drive.kept_for_host && !head_drive.ways.is_empty() && !head_drive.pathless && !head_drive.others {
+    let len = c.ninst * inst_size
+    if head_drive.inst.length() < len {
+      head_drive.inst = FixedArray::make(len, 0.0f)
+    }
+    c.inst.blit_to(head_drive.inst, len=len)
+    head_drive.n = c.ninst
+    head_drive.spans = ride_spans.copy()
+  }
   painted_alone.v = false
   looks_frames.v = looks_frames.v + 1
   // (a frame as any: told at its end, as frame_paint tells the others)
@@ -1242,6 +1319,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
 /// The frame at `t`: runs once-per-frame arrivals (messages, `on_frame_take`, host answers, hand) and draws the scene.
 fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> Double {
   looks_heads_only.v = false
+  head_drive.looks = false
   // (the atlases' pages looked at as any frame begins, built whole, painted alone or of its looks alone: an idle app's
   // own wakes are frames of its looks alone)
   text_atlas_trim(t)
@@ -1793,4 +1871,60 @@ fn gpu_frames_reset() -> Unit {
 /// GpuFrames as a line of a log (a key=value each, as the probe's PERF line).
 pub fn GpuFrames::said(self : GpuFrames) -> String {
   "GPU frames=\{self.timed} over_8ms=\{self.over_120} over_16ms=\{self.over_60} over_24ms=\{self.over_hang} worst=\{self.worst_ms.to_string()} dropped=\{self.dropped}"
+}
+
+///|
+/// Whether the frame just drawn at `t` leaves nothing to come but what a host can draw alone (H2): drawn of its looks
+/// alone where the host keeps groups and moves their headers by paths (@hostapi.ways_here); every column gliding on
+/// moved by a path (head_drive: none in the hand, none loose, none by a fling) and at least one; nothing else drawn by
+/// the clock moved or going on (a motion, a fiber, a look, a turn, a spinner, a decoration); no finger or pointer down,
+/// no page in the hand; no wake before they end. Else (fail-open) the app draws each frame as before.
+fn head_drive_admits(c : Ctx, t : Double) -> Bool {
+  let why = if !head_drive.looks {
+    "a frame built or painted"
+  } else if head_drive.ways.is_empty() {
+    "no header moved by a path"
+  } else if head_drive.pathless {
+    "a column glides by no path"
+  } else if head_drive.others {
+    "something else drawn by the clock"
+  } else if !(head_drive.until > t) {
+    "at its end"
+  } else if c.motion_left || c.fiber_frame || c.cycling_by_clock {
+    "a motion, a fiber or the tree's cycle"
+  } else if c.down || c.page_in_hand {
+    "in the hand"
+  } else if c.wake_at >= 0.0 && c.wake_at < head_drive.until - due_hair {
+    "a wake before its end"
+  } else if !groups_on() || !hostapi::ways_here() {
+    "a host that moves no header alone"
+  } else {
+    ""
+  }
+  head_drive.why = why
+  why == ""
+}
+
+///|
+/// The frames till what columns glide on ends handed to the host (@hostapi.self_drive): each header told its path
+/// (@hostapi.group_way), the host woken for at their end.
+fn head_drive_hand_over() -> Unit {
+  for w in head_drive.ways {
+    hostapi::group_way(w.0, w.1)
+  }
+  hostapi::self_drive(head_drive.until)
+}
+
+///|
+/// What a frame handed the host (head_drive) let go: none, its frame's instances dropped.
+fn head_drive_reset() -> Unit {
+  head_drive.ways = []
+  head_drive.until = -1.0
+  head_drive.pathless = false
+  head_drive.others = false
+  head_drive.why = ""
+  head_drive.looks = false
+  head_drive.inst = FixedArray::make(0, 0.0f)
+  head_drive.n = 0
+  head_drive.spans = []
 }

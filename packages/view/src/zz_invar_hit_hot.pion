@@ -211,6 +211,11 @@ struct ScrollOff {
   across : Bool
   // (when it is at rest from, said where nothing else says it, a column's Scroll: View::slides; -1 at rest)
   till : Option[() -> Double]
+  // (what `by` is now as a path a host works out alone (HeadPath), where it is one: View::slides' `path`)
+  path : Option[() -> Option[HeadPath]]
+  // (how opaque what it holds is drawn at `t`, as one, where it says (View::slides' `alpha`), and that as a path)
+  alpha : Option[(Double) -> Double]
+  alpha_path : Option[() -> Option[HeadPath]]
 }
 
 ///|

@@ -659,6 +659,52 @@ fn NavController::page_shift_at[T](self : NavController[T], serial : Int, t : Do
   }
 }
 
+/// How far page `serial` is moved across at every moment while a push, a pop or a cancel goes, `w` its width, as a path
+/// a host works out alone (view::HeadPath, ui::head_path_at: its spring kept in 0 to 1, then the page's own share of it
+/// in points, as page_shift_at has it); none in the hand, at rest, or for a page that does not move.
+fn NavController::page_path[T](self : NavController[T], serial : Int, w : Double) -> Option[view::HeadPath] {
+  match self.mode {
+    NavMode::Pushing | NavMode::Popping | NavMode::Cancelling => ()
+    NavMode::Idle | NavMode::Dragging => return None
+  }
+  guard self.way.head_path() is Some(p) else { return None }
+  let p = p.kept_in(0.0, 1.0)
+  let (fg, bg) = self.active_pair()
+  if serial == fg {
+    Some(p.then(w, 0.0))
+  } else {
+    match bg {
+      // (-parallax · (1 - p), in points)
+      Some(b) if b == serial => Some(p.then(self.transition.parallax, -self.transition.parallax).then(w, 0.0))
+      _ => None
+    }
+  }
+}
+
+/// How opaque the scrim over page `serial` (scrim_max its whole), or the leading edge's hairline on it (`edge`), is at
+/// every moment while a push, a pop or a cancel goes, as a path a host works out alone (1 - its spring kept in 0 to 1,
+/// as scrim_look_at and edge_look_at have it); none in the hand or at rest.
+fn NavController::fade_path[T](self : NavController[T], serial : Int, edge : Bool) -> Option[view::HeadPath] {
+  match self.mode {
+    NavMode::Pushing | NavMode::Popping | NavMode::Cancelling => ()
+    NavMode::Idle | NavMode::Dragging => return None
+  }
+  let (fg, bg) = self.active_pair()
+  let mine = if edge { serial == fg } else { bg == Some(serial) }
+  guard mine else { return None }
+  guard self.way.head_path() is Some(p) else { return None }
+  Some(p.kept_in(0.0, 1.0).then(-1.0, 1.0))
+}
+
+/// How opaque the scrim over page `serial` or the edge's hairline on it (`edge`) is drawn at `t`, its whole 1: by its
+/// path where it goes by one (fade_path, to the bit as the host draws it), else as its look has it.
+fn NavController::fade_at[T](self : NavController[T], serial : Int, edge : Bool, t : Double) -> Double {
+  match self.fade_path(serial, edge) {
+    Some(p) => ui::head_path_at(p, t)
+    None => (if edge { self.edge_look_at(serial, t) } else { self.scrim_look_at(serial, t) }).0
+  }
+}
+
 /// The progress a look drawn at moment `t` reads (untracked: a look is asked each frame it is drawn), and whether it
 /// still moves then.
 fn NavController::look_progress_at[T](self : NavController[T], t : Double) -> (Double, Bool) {

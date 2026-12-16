@@ -146,7 +146,7 @@ test "node compact 192: defaults written back make no motion part; any other val
     ("left_at", fn(m) { m.set_left_at(40.0) }, fn(m) { m.left_at() == 40.0 }),
     (
       "scroll_off",
-      fn(m) { m.set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { 5.0 }, till: Option::None })) },
+      fn(m) { m.set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { 5.0 }, till: Option::None, path: Option::None, alpha: Option::None, alpha_path: Option::None })) },
       fn(m) { m.interact.motion.scroll_off is Some(_) },
     ),
   ]

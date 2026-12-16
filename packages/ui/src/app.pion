@@ -651,6 +651,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   looks_left(c, held)
   let needs_frame = c.wants_frame || c.took_input || bench.mode > 0 || held || paint_left() || layout_left() || glyphs_short_owed()
   let clock_running = c.motion_left || c.cycling || c.fiber_frame
+  if !clock_running || needs_frame {
+    head_drive.why = if needs_frame { "a frame owed" } else { "nothing moves" }
+  }
   let trim_due = tree_trim_after_frame(t, quiet=frame_quiet.v && !needs_frame && !clock_running && !c.down && !c.page_in_hand)
   if needs_frame {
     prev_frame_wake.v = (if c.took_input {
@@ -675,6 +678,12 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     } else {
       h_request_frame_here()
     }
+  } else if clock_running && head_drive_admits(c, t) {
+    // (all that moves on is what columns scroll by their offsets alone, each moved by its header along a path a host
+    // works out alone: the host draws their frames alone till they end, the app asleep, woken by anything else)
+    prev_frame_wake.v = "self drive"
+    pace_none()
+    head_drive_hand_over()
   } else if clock_running {
     // what moves on (a motion, a fiber stepping a frame at a time) is drawn as the clock goes, on the host's next
     // frame: no frame is owed at this moment (a Tester's draw draws none for it; its run_for does, as its time goes);

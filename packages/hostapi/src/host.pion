@@ -106,6 +106,9 @@ pub struct Host {
   pub mut groups_here : () -> Bool
   pub mut group_set : (Int, FixedArray[Float], FixedArray[Double], Int) -> Unit
   pub mut group_drop : (Int) -> Unit
+  pub mut ways_here : () -> Bool
+  pub mut group_way : (Int, FixedArray[Double]) -> Unit
+  pub mut self_drive : (Double) -> Unit
   pub mut set_ime : (Bool, Double, Double, Double, Double, String, Int, Int) -> Unit
   pub mut text_menu : (Bool, Double, Double, Double, Double, Int) -> Unit
   pub mut text_menu_own : (String) -> Unit
@@ -480,6 +483,9 @@ pub fn Host::noop() -> Host {
     groups_here: fn() { false },
     group_set: fn(_, _, _, _) { () },
     group_drop: fn(_) { () },
+    ways_here: fn() { false },
+    group_way: fn(_, _) { () },
+    self_drive: fn(_) { () },
     set_ime: fn(_, _, _, _, _, _, _, _) { () },
     text_menu: fn(_, _, _, _, _, _) { () },
     text_menu_own: fn(_) { () },
@@ -2008,6 +2014,32 @@ pub fn group_set(id : Int, inst : FixedArray[Float], moves : FixedArray[Double],
 /// Group `id` let go: no frame presented from here on has a header of it.
 pub fn group_drop(id : Int) -> Unit {
   (current.v.group_drop)(id)
+}
+
+///|
+/// Whether the host moves a header of a group it keeps by a path alone (group_way), frame by frame, the app asleep
+/// (self_drive): only where it keeps groups (groups_here) as well.
+pub fn ways_here() -> Bool {
+  (current.v.ways_here)()
+}
+
+///|
+/// The header of group `id` among the frame just presented moved by a path from here on, as the app would have drawn
+/// it at each frame's moment, while the host drives its frames alone (self_drive): `way`, its numbers (ui's
+/// head_way_numbers: which of the header's place it moves (0 across, 1 down), where it is besides and the window's
+/// scale of the path, and the path, view::HeadPath's), the same on every host. Its frames end where the app presents
+/// a frame of its own; a header with no path said stays where it was drawn.
+pub fn group_way(id : Int, way : FixedArray[Double]) -> Unit {
+  (current.v.group_way)(id, way)
+}
+
+///|
+/// The frames from the next on drawn by the host alone till `until` (ms, the one clock): the frame just presented, its
+/// headers moved by their paths (group_way) at each frame's moment, the app not woken; at `until` it is woken for a
+/// frame of its own (as a wake). Ended at once, the app woken, by anything the app is told or asks (an input, a frame
+/// asked for, a wake of the worker's, a group set).
+pub fn self_drive(until : Double) -> Unit {
+  (current.v.self_drive)(until)
 }
 
 ///|
@@ -3688,9 +3720,9 @@ pub fn render_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, d
   match current.v.rn_scroll_shift {
     Some(f) => f(cx, cy, cw, ch, dx_px, dy_px)
     None =>
-      if dx_px != 0 || dy_px != 0 {
-        (current.v.rn_dirty)(0.0, 0.0, -1.0, -1.0)
-      }
+    if dx_px != 0 || dy_px != 0 {
+      (current.v.rn_dirty)(0.0, 0.0, -1.0, -1.0)
+    }
   }
 }
 

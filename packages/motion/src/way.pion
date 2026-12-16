@@ -73,6 +73,42 @@ pub fn Way::value_at(self : Way, t : Double) -> Double {
 }
 
 ///|
+/// Where it is at any moment as a path a host works out alone (view::HeadPath, ui::head_path_at: Way::value_at's to the bit), where its
+/// spec is a spring or a tween and it goes: none put there at once, at rest, or of any other spec.
+pub fn Way::head_path(self : Way) -> Option[view::HeadPath] {
+  if self.dur <= 0.0 {
+    return Option::None
+  }
+  match self.spec {
+    Spec::Spring(ratio, k, _, delay) =>
+    Some(
+      view::HeadPath::new(
+        view::HeadPathKind::Spring(ratio, k),
+        delay~,
+        from=self.from,
+        to=self.to,
+        v0=self.v0,
+        start=self.start,
+        dur=self.dur,
+      ),
+    )
+    Spec::Tween(len, ease, delay) =>
+    Some(
+      view::HeadPath::new(
+        view::HeadPathKind::Tween(len, ui::ease_number(ease)),
+        delay~,
+        from=self.from,
+        to=self.to,
+        v0=self.v0,
+        start=self.start,
+        dur=self.dur,
+      ),
+    )
+    _ => Option::None
+  }
+}
+
+///|
 /// Where it goes.
 pub fn Way::target(self : Way) -> Double {
   self.to

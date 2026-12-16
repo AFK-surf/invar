@@ -81,6 +81,11 @@ pub fn host_let_go() -> Unit {
 /// one. A live host used here must be dedicated to the test: a face the run replaced on it cannot be restored.
 fn end_active_tester_run(restore : hostapi::Host) -> Unit {
   run_let_go()
+  // (what the test said of the host's own frames is its own: the next one's host as it says, ui::set_self_drive; the
+  // frame kept for the fake host let go)
+  self_drive_said.v = None
+  head_drive_reset()
+  head_drive.kept_for_host = false
   snapshot_clear_all()
   perspective_clear_all()
   shader_clear_all()
@@ -123,6 +128,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   let keep_glyph_atlas = keep_glyph_atlas.unwrap_or(false)
   // (the fake host's pointer and controllers of the run before: fake_host.pion)
   fake_pointer_reset()
+  // (what the run before's last frame handed its host, let go: frame_watch.pion)
+  head_drive_reset()
   // (the run before's windows beside its first let go of, its first window's state in place: window_slots.pion)
   windows_reset()
   // (the host's settings the run before read, read by nothing: this run asks the host only what it reads: host_said.pion)
@@ -722,6 +729,13 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     picks_by_hand: false,
     rows_on_pixels: false,
     groups: true,
+    drive_ways: collections::ordered_map_new(),
+    drive_until: -1.0,
+    drive_inst: FixedArray::make(0, 0.0f),
+    drive_n: 0,
+    drive_spans: [],
+    host_frames: 0,
+    ways_on: true,
     keeps_sources: keeps_sources,
     shares: [],
     perf: -1,
@@ -1217,6 +1231,22 @@ fn Tester::clock_frame(self : Tester, ms? : Double) -> Unit {
 /// (set_frame_period). Whether it drew.
 pub fn Tester::frame_as_host(self : Tester) -> Bool {
   let at = self.at_due(self.tick_after(self.fake.time))
+  // (drawing its own frames (@hostapi.self_drive): one more of them where the app owes none, else the app woken)
+  if self.fake.drive_until >= 0.0 {
+    let mine = at < self.fake.drive_until - due_hair
+    if mine && self.fake.ways_on && self.frame_unasked(at) {
+      self.fake.time = at
+      self.fake.drive_frame(at)
+      return true
+    }
+    self.fake.drive_stop()
+    // (handed the frames by the app but told to draw none alone: the app draws this one, as a host that moves no
+    // header alone has it draw each)
+    if mine && !self.fake.ways_on {
+      self.frame_at(at)
+      return true
+    }
+  }
   if self.frame_unasked(at) {
     self.fake.time = at
     false
@@ -1224,6 +1254,61 @@ pub fn Tester::frame_as_host(self : Tester) -> Bool {
     self.frame_at(at)
     true
   }
+}
+
+///|
+/// Whether the fake host draws the frames the app hands it alone (@hostapi.self_drive): as every host that moves
+/// headers by paths does (true, as it is made), or not, the app drawing each frame of the same tree as before (to
+/// compare one with the other).
+pub fn Tester::set_self_drive(self : Tester, on : Bool) -> Unit {
+  self.fake.ways_on = on
+  if !on {
+    self.fake.drive_stop()
+  }
+}
+
+///|
+/// Where each glyph of the frame presented last is (x, y), in the order drawn, as the host drew it out (a frame the
+/// host drew alone too): what one way of drawing a frame and another are compared by.
+pub fn Tester::presented_glyphs(self : Tester) -> Array[(Double, Double)] {
+  ignore(self)
+  let c = g()
+  let out : Array[(Double, Double)] = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    let kind = c.inst[b + 5]
+    if kind == 1.0f || kind == 3.0f {
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double()))
+    }
+  }
+  out
+}
+
+///|
+/// Why the frame just drawn handed the host none of the frames to come (@hostapi.self_drive): "" where it did.
+pub fn Tester::self_drive_why(self : Tester) -> String {
+  ignore(self)
+  head_drive.why
+}
+
+///|
+/// Every number of every instance of the frame presented last, as the host drew it out (a frame the host drew alone
+/// too), in a Float32 each as the renderers take them: two ways of drawing a frame that give the same are drawn the
+/// same to the pixel.
+pub fn Tester::presented_instances(self : Tester) -> Array[Float] {
+  ignore(self)
+  let c = g()
+  let out : Array[Float] = []
+  for k in 0..<(c.ninst * inst_size) {
+    out.push(c.inst[k])
+  }
+  out
+}
+
+///|
+/// How many frames the fake host drew alone (@hostapi.self_drive), the app asleep, since the Tester was made.
+pub fn Tester::self_driven_frames(self : Tester) -> Int {
+  self.fake.host_frames
 }
 
 ///|
