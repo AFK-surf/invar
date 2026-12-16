@@ -156,19 +156,78 @@ test "each: a row taken out and put back on its way goes on from where it is dra
 test "each: with motion reduced, or outside a transition, a row taken out is gone at once" {
   for kind in [0, 1, 2] {
     let label = ear_kind_said(kind)
-    let (_, two) = ear_ends(kind)
+    let (three, two) = ear_ends(kind)
     let (t, keys) = ear_scene(kind, ["a", "b", "c"], 120.0)
     t.set_reduce_motion(true)
     t.frame(ms=1000.0 / 120.0)
     view::transition(fn() { keys.set(["a", "c"]) })
-    t.frame(ms=1000.0 / 120.0)
-    debug_assert((ear_last(t, kind) - two).abs() < 0.01, "\{label} reduced: at \{ear_last(t, kind)}")
+    // Multiple frames after the immediate step so sizes_steady sees the full 4-sample window.
+    t.frames(4, ms=1000.0 / 120.0) |> ignore
+    debug_assert((ear_last(t, kind) - two).abs() < 0.01, "\{label} reduced remove: at \{ear_last(t, kind)}")
+    debug_assert(t.idle_said() is None, "\{label} reduced remove: at rest, still asks: \{ear_idle(t)}")
+    view::transition(fn() { keys.set(["a", "b", "c"]) })
+    t.frames(4, ms=1000.0 / 120.0) |> ignore
+    debug_assert((ear_last(t, kind) - three).abs() < 0.01, "\{label} reduced insert: at \{ear_last(t, kind)}")
+    debug_assert(t.idle_said() is None, "\{label} reduced insert: at rest, still asks: \{ear_idle(t)}")
     t.dispose()
     let (u, keys) = ear_scene(kind, ["a", "b", "c"], 120.0)
     keys.set(["a", "c"])
-    u.frame(ms=1000.0 / 120.0)
+    u.frames(4, ms=1000.0 / 120.0) |> ignore
     debug_assert((ear_last(u, kind) - two).abs() < 0.01, "\{label} outside a transition: at \{ear_last(u, kind)}")
     debug_assert(u.idle_said() is None, "\{label}: at rest, still asks: \{ear_idle(u)}")
     u.dispose()
   }
+}
+
+test "show: with motion reduced in a transition, showing and hiding settle at once without sizes_steady faults" {
+  let shown = signals::signal(true)
+  let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill().gap(8.0)
+      p.box(fn(b : view::View) { b.fixed(200.0, 40.0).ground(0x112233FFL) }) |> ignore
+      p.show(fn() { shown.get() }, fn(b : view::View) { b.fixed(200.0, 40.0).ground(0x224488FFL) })
+      p.box(fn(b : view::View) { b.fixed(200.0, 40.0).ground(0x3366FFFFL) }) |> ignore
+    }) |> ignore
+  })
+  t.set_frame_period(1000.0 / 120.0)
+  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  t.set_reduce_motion(true)
+  t.frame(ms=1000.0 / 120.0)
+  view::transition(fn() { shown.set(false) })
+  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  debug_assert((ear_last(t, 2) - 48.0).abs() < 0.01, "reduced show hide: at \{ear_last(t, 2)}")
+  view::transition(fn() { shown.set(true) })
+  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  debug_assert((ear_last(t, 2) - 96.0).abs() < 0.01, "reduced show reveal: at \{ear_last(t, 2)}")
+  debug_assert(t.idle_said() is None, "reduced show: at rest, still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "pick: with motion reduced in a transition, switching branch heights settles at once without sizes_steady faults" {
+  let branch = signals::signal(0)
+  let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill().gap(8.0)
+      p.pick(fn() { branch.get() }, fn(b : view::View, k : Int) {
+        if k == 0 {
+          b.fixed(200.0, 80.0).ground(0x112233FFL) |> ignore
+        } else {
+          b.fixed(200.0, 32.0).ground(0x224488FFL) |> ignore
+        }
+      })
+      p.box(fn(b : view::View) { b.fixed(200.0, 40.0).ground(0x3366FFFFL) }) |> ignore
+    }) |> ignore
+  })
+  t.set_frame_period(1000.0 / 120.0)
+  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  t.set_reduce_motion(true)
+  t.frame(ms=1000.0 / 120.0)
+  view::transition(fn() { branch.set(1) })
+  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  debug_assert((ear_last(t, 2) - 40.0).abs() < 0.01, "reduced pick shrink: at \{ear_last(t, 2)}")
+  view::transition(fn() { branch.set(0) })
+  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  debug_assert((ear_last(t, 2) - 88.0).abs() < 0.01, "reduced pick grow: at \{ear_last(t, 2)}")
+  debug_assert(t.idle_said() is None, "reduced pick: at rest, still asks: \{ear_idle(t)}")
+  t.dispose()
 }
