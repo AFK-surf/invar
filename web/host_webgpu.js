@@ -108,6 +108,8 @@
   const WGPU_BASIC_KINDS = [0, 1, 2, 3, 4, 11, 16];
   const WGPU_BASIC_KIND_SET = new Set(WGPU_BASIC_KINDS);
   const WGPU_FAST_START_KINDS = [0, 1, 2, 4, 11, 16];
+  const WGPU_FAST_RUN_MIN = 64;
+  const isBasicPipeKind = (k) => k === -1 || WGPU_BASIC_KIND_SET.has(k);
   const WGPU_ALL_INST_KIND_SET = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18]);
   const WGPU_PIPELINE_CONCURRENCY = 8;
 
@@ -1364,7 +1366,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     d = notch_cut(d, p, in.v_rect, in.v_pad);
   }
 
-  if (kind == 4) {
+  if (ONE_KIND == 4) {
     let uv = in.v_c2.xy + clamp((p - in.v_rect.xy) / in.v_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
     let inv_rect = vec2<f32>(1.0) / max(in.v_rect.zw, vec2<f32>(1e-6));
     let dudx = dpdx_p * inv_rect * in.v_c2.zw;
@@ -1403,7 +1405,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return o * cover;
   }
 
-  if (kind == 2) {
+  if (ONE_KIND == 2) {
     if (in.v_c2.x < -0.5) {
       let q = p - c - in.v_c2.yz;
       let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
@@ -3567,7 +3569,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  if (kind == 4) {
+  if (ONE_KIND == 4) {
     let uv = in.v_c2.xy + clamp((p - in.v_rect.xy) / in.v_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
     let inv_rect = vec2<f32>(1.0) / max(in.v_rect.zw, vec2<f32>(1e-6));
     let dudx = dpdx_p * inv_rect * in.v_c2.zw;
@@ -3606,7 +3608,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return o * cover;
   }
 
-  if (kind == 2) {
+  if (ONE_KIND == 2) {
     if (in.v_c2.x < -0.5) {
       let q = p - c - in.v_c2.yz;
       let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
@@ -4716,9 +4718,142 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
     function needsFullCoreForInst(arr, b, kind) {
       if (!WGPU_BASIC_KIND_SET.has(kind)) return true;
-      if (kind === 0 && arr[b + 23] < 0) return true;
+      if (arr[b + 23] < 0) return true;
       if (kind === 11 && arr[b + 23] !== 0) return true;
       return false;
+    }
+
+    function isBasicMultiKind(arr, b, kind) {
+      if (kind !== 0 && kind !== 1 && kind !== 3 && kind !== 11 && kind !== 16) return false;
+      if (arr[b + 23] < 0) return false;
+      if (needsFullCoreForInst(arr, b, kind)) return false;
+      return true;
+    }
+
+    // Shared run-batching decision used by both prescanFrame and encodeFramePasses so
+    // pipeline readiness, UBO capacity pre-allocation, and pass encoding stay 100% in sync.
+    // Computes allShort and bandableCount in the same single pass to avoid repeated scans.
+    function scanBatchRun(arr, start, n, sc, donorOf, fastRectReady, fastGlyphReady, allowMulti) {
+      const b0 = start * INST;
+      const tid = arr[b0 + 20] | 0;
+      const kind = Math.round(arr[b0 + 5]);
+      const runDonor = donorOf ? donorOf[start] : 0;
+
+      if (tid === 0 && isBasicMultiKind(arr, b0, kind)) {
+        const simpleRect = !!(fastRectReady && kind === 0 && isFastWgpuRect(arr, b0, sc));
+        const simpleGlyph = !!(fastGlyphReady && kind === 1 && isSimpleGlyph(arr, b0, sc));
+        let allShort = !simpleRect && !simpleGlyph && isShortClipInst(arr, b0, kind, sc);
+        let bandableCount = (kind === 0 && arr[b0 + 11] === 0 && arr[b0 + 6] > 0) ? 1 : 0;
+        let sameEnd = start + 1;
+        while (sameEnd < n && (arr[sameEnd * INST + 20] | 0) === 0) {
+          const eb = sameEnd * INST;
+          const ek = Math.round(arr[eb + 5]);
+          if (ek !== kind) break;
+          if (donorOf && donorOf[sameEnd] !== runDonor) break;
+          if (kind === 0 && fastRectReady && isFastWgpuRect(arr, eb, sc) !== simpleRect) break;
+          if (kind === 1 && fastGlyphReady && isSimpleGlyph(arr, eb, sc) !== simpleGlyph) break;
+          if (!isBasicMultiKind(arr, eb, ek)) break;
+          if (allShort && !isShortClipInst(arr, eb, ek, sc)) allShort = false;
+          if (ek === 0 && arr[eb + 11] === 0 && arr[eb + 6] > 0) bandableCount++;
+          sameEnd++;
+        }
+        const canMergeNext = sameEnd < n &&
+          (arr[sameEnd * INST + 20] | 0) === 0 &&
+          (!donorOf || donorOf[sameEnd] === runDonor) &&
+          isBasicMultiKind(arr, sameEnd * INST, Math.round(arr[sameEnd * INST + 5]));
+        const wantMulti = canMergeNext && !((simpleRect || simpleGlyph) && (sameEnd - start) >= WGPU_FAST_RUN_MIN);
+        if (!wantMulti || !allowMulti) {
+          return {
+            end: sameEnd,
+            pipeKind: kind,
+            fastTag: simpleRect ? 'rect' : (simpleGlyph ? 'glyph' : ''),
+            runCore: false,
+            multi: false,
+            wantMulti,
+            allShort,
+            bandableCount,
+          };
+        }
+        // Entering multi-kind run: if the prefix was simpleRect/simpleGlyph, those instances
+        // already satisfy isShortClipInst (plain clip, no rot, no fade, no notch), so allShort = true.
+        if (simpleRect || simpleGlyph) allShort = true;
+        let end = sameEnd;
+        let fastKind = -1;
+        let fastStart = -1;
+        while (end < n && (arr[end * INST + 20] | 0) === 0) {
+          const eb = end * INST;
+          const ek = Math.round(arr[eb + 5]);
+          if (donorOf && donorOf[end] !== runDonor) break;
+          if (!isBasicMultiKind(arr, eb, ek)) break;
+          const isFast = (ek === 0 && fastRectReady && isFastWgpuRect(arr, eb, sc))
+            ? 0
+            : ((ek === 1 && fastGlyphReady && isSimpleGlyph(arr, eb, sc)) ? 1 : -1);
+          if (isFast >= 0) {
+            if (isFast !== fastKind) {
+              fastKind = isFast;
+              fastStart = end;
+            }
+            if (end - fastStart + 1 >= WGPU_FAST_RUN_MIN) {
+              end = fastStart;
+              break;
+            }
+          } else {
+            fastKind = -1;
+            fastStart = -1;
+          }
+          if (allShort && !isShortClipInst(arr, eb, ek, sc)) allShort = false;
+          if (ek === 0 && arr[eb + 11] === 0 && arr[eb + 6] > 0) bandableCount++;
+          end++;
+        }
+        if (end === sameEnd) {
+          return {
+            end: sameEnd,
+            pipeKind: kind,
+            fastTag: simpleRect ? 'rect' : (simpleGlyph ? 'glyph' : ''),
+            runCore: false,
+            multi: false,
+            wantMulti: false,
+            allShort,
+            bandableCount,
+          };
+        }
+        return {
+          end,
+          pipeKind: -1,
+          fastTag: '',
+          runCore: false,
+          multi: true,
+          wantMulti: true,
+          allShort,
+          bandableCount,
+        };
+      }
+
+      const runCore = needsFullCoreForInst(arr, b0, kind);
+      let allShort = kind !== 9 && isShortClipInst(arr, b0, kind, sc);
+      let bandableCount = (tid === 0 && (kind === 2 || (kind === 0 && arr[b0 + 11] === 0 && arr[b0 + 6] > 0))) ? 1 : 0;
+      let end = start + 1;
+      while (end < n && (arr[end * INST + 20] | 0) === tid) {
+        const eb = end * INST;
+        const ek = Math.round(arr[eb + 5]);
+        if (ek === 8 || ek === 14 || ek === 15) break;
+        if (ek !== kind) break;
+        if (needsFullCoreForInst(arr, eb, ek) !== runCore) break;
+        if (donorOf && donorOf[end] !== runDonor) break;
+        if (allShort && !isShortClipInst(arr, eb, ek, sc)) allShort = false;
+        if (tid === 0 && (ek === 2 || (ek === 0 && arr[eb + 11] === 0 && arr[eb + 6] > 0))) bandableCount++;
+        end++;
+      }
+      return {
+        end,
+        pipeKind: kind,
+        fastTag: '',
+        runCore,
+        multi: false,
+        wantMulti: false,
+        allShort,
+        bandableCount,
+      };
     }
 
     function triggerFullCoreFallback(gen, detail) {
@@ -4819,10 +4954,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function pipeIndex(kind, format, blendMode, shortClip, useCore = false) {
-      if (kind < 0 || kind > 31) return -1;
+      const ki = kind === -1 ? 31 : kind;
+      if (ki < 0 || ki > 31) return -1;
       const fb = format === surfFmt ? 0 : (format === 'rgba8unorm' ? 4 : -1);
       if (fb < 0) return -1;
-      return (useCore ? 256 : 0) | (kind << 3) | fb | (blendMode === 'destout' ? 2 : 0) | (shortClip ? 1 : 0);
+      return (useCore ? 256 : 0) | (ki << 3) | fb | (blendMode === 'destout' ? 2 : 0) | (shortClip ? 1 : 0);
     }
 
     function isShortClipInst(arr, b, kind, sc = 0) {
@@ -4997,7 +5133,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function ensurePipelineAsync(kind, format, blendMode, urgent = false, shortClip = false, useCore = false) {
-      if (!WGPU_BASIC_KIND_SET.has(kind)) useCore = true;
+      if (!isBasicPipeKind(kind)) useCore = true;
       const idx = pipeIndex(kind, format, blendMode, shortClip, useCore);
       if (idx >= 0) {
         const fast = st.pipeArr[idx];
@@ -5056,7 +5192,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function getPipelineSync(kind, format, blendMode, shortClip = false, useCore = false) {
-      if (!WGPU_BASIC_KIND_SET.has(kind)) useCore = true;
+      if (!isBasicPipeKind(kind)) useCore = true;
       const idx = pipeIndex(kind, format, blendMode, shortClip, useCore);
       if (idx >= 0) {
         const fast = st.pipeArr[idx];
@@ -5122,7 +5258,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function hasPipelineReady(kind, format, blendMode, shortClip = false, useCore = false) {
-      if (!WGPU_BASIC_KIND_SET.has(kind)) useCore = true;
+      if (!isBasicPipeKind(kind)) useCore = true;
       const idx = pipeIndex(kind, format, blendMode, shortClip, useCore);
       if (idx >= 0 && st.pipeArr[idx]) return true;
       const key = `${kind}:${format}:${blendMode}:${shortClip ? 1 : 0}:${useCore ? 1 : 0}`;
@@ -5141,6 +5277,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const tasks = [
         () => ensureFastPipelineAsync('rect', surfFmt),
         () => ensureFastPipelineAsync('glyph', surfFmt),
+        () => ensurePipelineAsync(-1, surfFmt, 'premul', false, false, false),
+        () => ensurePipelineAsync(-1, surfFmt, 'premul', false, true, false),
       ];
       for (const k of WGPU_BASIC_KINDS) {
         tasks.push(() => ensurePipelineAsync(k, surfFmt, 'premul', false, false, false));
@@ -5149,6 +5287,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         tasks.push(() => ensurePipelineAsync(k, surfFmt, 'premul', false, true, false));
       }
       if (surfFmt !== 'rgba8unorm') {
+        tasks.push(() => ensurePipelineAsync(-1, 'rgba8unorm', 'premul', false, false, false));
         for (const k of WGPU_BASIC_KINDS) {
           tasks.push(() => ensurePipelineAsync(k, 'rgba8unorm', 'premul', false, false, false));
         }
@@ -5182,6 +5321,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         proms.push(ensureFastPipelineAsync('glyph', surfFmt));
         const formats = surfFmt === 'rgba8unorm' ? ['rgba8unorm'] : [surfFmt, 'rgba8unorm'];
         for (const fmt of formats) {
+          proms.push(ensurePipelineAsync(-1, fmt, 'premul', false, false, false));
+          if (fmt === surfFmt) {
+            proms.push(ensurePipelineAsync(-1, fmt, 'premul', false, true, false));
+          }
           for (const k of WGPU_CORE_KINDS) {
             const isReq0 = requireKind0 && fmt === surfFmt && k === 0;
             const useCore = !WGPU_BASIC_KIND_SET.has(k);
@@ -5457,7 +5600,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function getPipelineFor(kind, format, blendMode, syncCompile = false, shortClip = false, useCore = false) {
-      if (!WGPU_BASIC_KIND_SET.has(kind)) useCore = true;
+      if (!isBasicPipeKind(kind)) useCore = true;
       const idx = pipeIndex(kind, format, blendMode, shortClip, useCore);
       if (idx >= 0) {
         const fast = st.pipeArr[idx];
@@ -6319,7 +6462,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         for (let i = startIdx; i < endIdx; i++) {
           const a = i * INST;
           const k0 = Math.round(arr[a + 5]);
-          if (k0 === 0 && arr[a + 11] > 0 && arr[a + 6] <= 0) continue;
+          if (k0 !== 2 && !(k0 === 0 && arr[a + 11] === 0 && arr[a + 6] > 0)) continue;
           const nb = mbBands(i, n, sc, toX0, toY0, toX1, toY1, bandOut);
           if (nb < 0) continue;
           if (i > s) {
@@ -6669,29 +6812,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           }
 
           const h = kind === 9;
-          const fastRectPipe = (tid === 0 && kind === 0 && B.fastRectOn)
-            ? getFastPipeline('rect', curFormat, syncCompile)
-            : null;
-          const fastGlyphPipe = (tid === 0 && kind === 1)
-            ? getFastPipeline('glyph', curFormat, syncCompile)
-            : null;
-          const simpleRect = !!(fastRectPipe && isFastWgpuRect(arr, start * INST, sc));
-          const simpleGlyph = !!(fastGlyphPipe && isSimpleGlyph(arr, start * INST, sc));
-          const runCore = tid < 0 || (!simpleRect && !simpleGlyph && needsFullCoreForInst(arr, start * INST, kind));
-          const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
-          let end = start + 1;
-          while (end < n && (arr[end * INST + 20] | 0) === tid) {
-            const ek = Math.round(arr[end * INST + 5]);
-            if (ek === 8 || ek === 14 || ek === 15) break;
-            if (ek !== kind) break;
-            if (fastRectPipe && isFastWgpuRect(arr, end * INST, sc) !== simpleRect) break;
-            if (fastGlyphPipe && isSimpleGlyph(arr, end * INST, sc) !== simpleGlyph) break;
-            if (!simpleRect && !simpleGlyph && tid >= 0 && needsFullCoreForInst(arr, end * INST, ek) !== runCore) break;
-            if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
-            end++;
-          }
-
           if (tid < 0) {
+            let end = start + 1;
+            while (end < n && (arr[end * INST + 20] | 0) === tid) {
+              const ek = Math.round(arr[end * INST + 5]);
+              if (ek === 8 || ek === 14 || ek === 15) break;
+              if (ek !== kind) break;
+              end++;
+            }
             const newCapture = tid !== bound;
             B.glassDrawn = true;
             if (newCapture) {
@@ -6779,6 +6907,22 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             continue;
           }
 
+          const fastRectPipe = (tid === 0 && kind === 0 && B.fastRectOn)
+            ? getFastPipeline('rect', curFormat, syncCompile)
+            : null;
+          const fastGlyphPipe = (tid === 0 && kind === 1)
+            ? getFastPipeline('glyph', curFormat, syncCompile)
+            : null;
+          const fastRectReady = !!(fastRectPipe || (tid === 0 && B.fastRectOn && st.fastPipes.has('rect:' + curFormat)));
+          const fastGlyphReady = !!(fastGlyphPipe || (tid === 0 && st.fastPipes.has('glyph:' + curFormat)));
+          const allowMulti = hasPipelineReady(-1, curFormat, 'premul', false, false);
+          const run = scanBatchRun(arr, start, n, sc, donorOf, fastRectReady, fastGlyphReady, allowMulti);
+          if (run.wantMulti && !allowMulti && B.firstFrameSubmitted) {
+            ensurePipelineAsync(-1, curFormat, 'premul', false, false, false);
+          }
+          const end = run.end;
+          const runDonor = donorOf ? donorOf[start] : 0;
+
           if (cutPt && bstack.length === 0 && !h && kind !== 17 &&
               (tid === 0 || (tid > STREAM_TEX && tid <= LAYER_TEX) || !!(texSourceOf(tid)?.wgpuView))) {
             const cbox = cutBox || (cutBox = frameBoxes(frameIndex(n)));
@@ -6815,18 +6959,24 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
           const blendMode = h ? 'destout' : 'premul';
           let pipe = null;
-          if (simpleRect) {
+          if (run.fastTag === 'rect') {
             pipe = fastRectPipe;
-          } else if (simpleGlyph) {
+          } else if (run.fastTag === 'glyph') {
             pipe = fastGlyphPipe;
           } else {
-            let useShort = !h && (WGPU_SHORT_CLIP_MASK & (1 << kind)) !== 0;
-            if (useShort) {
-              for (let ri = start; ri < end; ri++) {
-                if (!isShortClipInst(arr, ri * INST, kind, sc)) { useShort = false; break; }
-              }
+            let pipeKind = run.pipeKind;
+            if (tid === 0 && !run.multi && !run.runCore && !h && allowMulti &&
+                isBasicMultiKind(arr, start * INST, pipeKind) &&
+                !hasPipelineReady(pipeKind, curFormat, blendMode, false, false)) {
+              if (B.firstFrameSubmitted) ensurePipelineAsync(pipeKind, curFormat, blendMode, false, false, false);
+              pipeKind = -1;
             }
-            pipe = getPipelineFor(kind, curFormat, blendMode, syncCompile, useShort, runCore);
+            let useShort = !h && run.allShort;
+            if (pipeKind === -1 && useShort && !hasPipelineReady(-1, curFormat, blendMode, true, false)) {
+              if (B.firstFrameSubmitted) ensurePipelineAsync(-1, curFormat, blendMode, false, true, false);
+              useShort = false;
+            }
+            pipe = getPipelineFor(pipeKind, curFormat, blendMode, syncCompile, useShort, run.runCore);
           }
           if (!pipe) { unswapDonor(); endPass(); return 0; }
 
@@ -6849,7 +6999,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             }
           }
           if (!skip) {
-            const useBanded = B.stripsOn && tid === 0 && !h && (kind === 2 || (kind === 0 && !simpleRect));
+            const useBanded = B.stripsOn && tid === 0 && !h && run.bandableCount > 0;
             const drawOk = useBanded
               ? drawBandedWgpu(pipe, view, mips, start, end)
               : drawInstRange(pipe, view, mips, start, end - start);
@@ -6889,6 +7039,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let unsupKind = -1;
       const fastRectSurf = B.fastRectOn ? getFastPipeline('rect', origFormat, false) : null;
       const fastGlyphSurf = getFastPipeline('glyph', origFormat, false);
+      const fastRectRgba8 = (B.fastRectOn && origFormat !== 'rgba8unorm') ? st.fastPipes.get('rect:rgba8unorm') || null : fastRectSurf;
+      const fastGlyphRgba8 = origFormat !== 'rgba8unorm' ? st.fastPipes.get('glyph:rgba8unorm') || null : fastGlyphSurf;
       let ready = !!(fastRectSurf || getPipelineFor(0, origFormat, 'premul', false, false, false));
       let blurPops = 0;
       let glassCaptures = 0;
@@ -6912,8 +7064,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let checkedRgba8Core = 0;
       let checkedRgba8CoreShort = 0;
       const checkPipe = (k, isRgba8, blendMode, sc, useCore = false) => {
-        if (!WGPU_BASIC_KIND_SET.has(k)) useCore = true;
-        const bit = 1 << k;
+        if (!isBasicPipeKind(k)) useCore = true;
+        const bit = 1 << (k === -1 ? 30 : k);
         const fmt = isRgba8 ? 'rgba8unorm' : origFormat;
         if (sc) {
           if (isRgba8) {
@@ -7011,32 +7163,58 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           continue;
         }
         if (kind === 5 || kind === 6) hasGlass = true;
-        if ((kind === 7 || kind === 2) && arr[b + 23] < 0 && arr[b + 6] !== 0) hasVeil = true;
-        if (kind === 6 && tid < 0 && arr[b + 23] <= 0) {
-          const gk = liquidKindFor(b);
-          if (gk !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = gk; prevRunTid = tid; prevRunSub = 0; }
-          checkPipe(gk, isRgba8, 'premul', isShortClipInst(arr, b, gk, B.dpr), true);
-        } else {
-          const sub = tid === 0
-            ? (kind === 0 ? (isFastWgpuRect(arr, b, B.dpr) ? 1 : 0) : (kind === 1 ? (isSimpleGlyph(arr, b, B.dpr) ? 1 : 0) : 0))
-            : 0;
-          const useCore = tid < 0 || (sub === 0 && needsFullCoreForInst(arr, b, kind));
-          if (tid === 0 && (kind === 2 || (kind === 0 && arr[b + 11] === 0 && arr[b + 6] > 0))) bandable++;
-          if (tid >= 0 && arr[b + 23] < 0) adaptiveNonGlass++;
-          if (kind !== prevRunKind || tid !== prevRunTid || sub !== prevRunSub || (hasGlass && kind === 7)) {
-            runCount++;
-            prevRunKind = kind;
-            prevRunTid = tid;
-            prevRunSub = sub;
+        if (tid < 0) {
+          if ((kind === 7 || kind === 2) && arr[b + 23] < 0 && arr[b + 6] !== 0) hasVeil = true;
+          if (kind === 6 && arr[b + 23] <= 0) {
+            const gk = liquidKindFor(b);
+            if (gk !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = gk; prevRunTid = tid; prevRunSub = 0; }
+            checkPipe(gk, isRgba8, 'premul', isShortClipInst(arr, b, gk, B.dpr), true);
+          } else {
+            if (kind !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = kind; prevRunTid = tid; prevRunSub = 0; }
+            checkPipe(kind, isRgba8, kind === 9 ? 'destout' : 'premul', kind !== 9 && isShortClipInst(arr, b, kind, B.dpr), true);
           }
-          const fastReady = sub === 1 && !isRgba8 &&
-            ((kind === 0 && !!fastRectSurf) || (kind === 1 && !!fastGlyphSurf));
-          if (!fastReady) {
-            const blendMode = kind === 9 ? 'destout' : 'premul';
-            checkPipe(kind, isRgba8, blendMode, kind !== 9 && isShortClipInst(arr, b, kind, B.dpr), useCore);
+          i++;
+          continue;
+        }
+        prevRunKind = -1;
+        prevRunTid = 0;
+        prevRunSub = 0;
+        const fastRectReady = !!(isRgba8 ? fastRectRgba8 : fastRectSurf);
+        const fastGlyphReady = !!(isRgba8 ? fastGlyphRgba8 : fastGlyphSurf);
+        const curFmt = isRgba8 ? 'rgba8unorm' : origFormat;
+        const allowMulti = hasPipelineReady(-1, curFmt, 'premul', false, false);
+        const run = scanBatchRun(arr, i, n, B.dpr, null, fastRectReady, fastGlyphReady, allowMulti);
+        if (run.wantMulti && !allowMulti && B.firstFrameSubmitted) {
+          ensurePipelineAsync(-1, curFmt, 'premul', false, false, false);
+        }
+        runCount++;
+        bandable += run.bandableCount;
+        if (!run.multi) {
+          for (let j = i; j < run.end; j++) {
+            const jb = j * INST;
+            if (arr[jb + 23] < 0) {
+              adaptiveNonGlass++;
+              if ((kind === 7 || kind === 2) && arr[jb + 6] !== 0) hasVeil = true;
+            }
           }
         }
-        i++;
+        if (!run.fastTag) {
+          const blendMode = run.pipeKind === 9 ? 'destout' : 'premul';
+          let pipeKind = run.pipeKind;
+          if (tid === 0 && !run.multi && !run.runCore && pipeKind !== 9 && allowMulti &&
+              isBasicMultiKind(arr, i * INST, pipeKind) &&
+              !hasPipelineReady(pipeKind, curFmt, blendMode, false, false)) {
+            if (B.firstFrameSubmitted) ensurePipelineAsync(pipeKind, curFmt, blendMode, false, false, false);
+            pipeKind = -1;
+          }
+          let useShort = pipeKind !== 9 && run.allShort;
+          if (pipeKind === -1 && useShort && !hasPipelineReady(-1, curFmt, blendMode, true, false)) {
+            if (B.firstFrameSubmitted) ensurePipelineAsync(-1, curFmt, blendMode, false, true, false);
+            useShort = false;
+          }
+          checkPipe(pipeKind, isRgba8, blendMode, useShort, run.runCore);
+        }
+        i = run.end;
       }
       return { unsupKind, ready, blurPops, glassCaptures, lensCount, runCount, bandable, adaptiveNonGlass, hasGlass, hasVeil };
     }

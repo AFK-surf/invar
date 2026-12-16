@@ -35,6 +35,10 @@ function argNum(prefix, def) {
 }
 const ROUNDS = Math.max(1, Math.round(argNum('--rounds', 3)));
 const WINDOW_MS = Math.round(argNum('--window-ms', 1800));
+const FILTER = (() => {
+  const hit = process.argv.find((a) => a.startsWith('--filter='));
+  return hit ? hit.slice('--filter='.length) : '';
+})();
 
 function isExecutable(p) {
   if (!p) return false;
@@ -360,12 +364,13 @@ function buildIframeHtml() {
 </body></html>`;
 }
 
-function buildHarnessHtml(rounds, windowMs) {
+function buildHarnessHtml(rounds, windowMs, filter = '') {
   return `<!doctype html><html><body><script>
 (async () => {
   const INST = 64;
   const ROUNDS = ${rounds};
   const WINDOW_MS = ${windowMs};
+  const FILTER = ${JSON.stringify(filter)};
 
   function loadIframe(src, cssW, cssH) {
     return new Promise((res, rej) => {
@@ -491,6 +496,63 @@ function buildHarnessHtml(rounds, windowMs) {
         items = makeGrid(W, Hh, 320, oy, false);
         items.push(makeLiquid(80, 80, W * 0.42, Hh - 160, 32, { blur: 8, a: 0.35, refract: 12, tid: -1 }));
         items.push(makeLiquid(W * 0.52, 80, W * 0.42, Hh - 160, 32, { r: 0.08, g: 0.08, b: 0.10, a: 0.42, blur: 8, adapt: -1.0, tid: -2 }));
+      } else if (sc.type === 'interleaved_solid_cards') {
+        items = [];
+        const cols = 2;
+        const rows = 12;
+        const cw = (W - 48) / cols;
+        const ch = 78;
+        const totalH = rows * (ch + 10);
+        for (let i = 0; i < cols * rows; i++) {
+          const col = i % cols;
+          const row = (i / cols) | 0;
+          const x = 16 + col * (cw + 16);
+          const y = ((row * (ch + 10) + oy) % totalH) - ch * 0.5;
+          // 1) kind=2 drop shadow
+          const sh = makeInst(x, y + 2, cw, ch, 2);
+          sh[4] = 12; sh[7] = 4; sh[8] = 0; sh[9] = 0; sh[10] = 0; sh[11] = 0.18;
+          sh[36] = sh[37] = sh[38] = sh[39] = 12;
+          items.push(sh);
+          // 2) kind=0 rounded card body with 1pt border
+          const card = makeRect(x, y, cw, ch, 0.14, 0.15, 0.18, 1, 12);
+          card[6] = 1; card[12] = 0.28; card[13] = 0.30; card[14] = 0.36; card[15] = 0.9;
+          items.push(card);
+          // 3) kind=11 status icon (atlas mask)
+          const ico = makeInst(x + 12, y + 12, 16, 16, 11);
+          ico[8] = 0.35; ico[9] = 0.72; ico[10] = 0.98; ico[11] = 1;
+          ico[12] = 0; ico[13] = 0; ico[14] = 16; ico[15] = 16;
+          items.push(ico);
+          // 4) kind=1 title glyphs (12)
+          for (let g = 0; g < 12; g++) {
+            const gl = makeInst(x + 36 + g * 9, y + 13, 8, 14, 1);
+            gl[8] = 0.92; gl[9] = 0.94; gl[10] = 0.97; gl[11] = 1;
+            gl[12] = 0; gl[13] = 0; gl[14] = 16; gl[15] = 16;
+            items.push(gl);
+          }
+          // 5) kind=16 linear gradient status pill
+          const pill = makeInst(x + cw - 96, y + 10, 84, 20, 16);
+          pill[4] = 10; pill[8] = 0.22; pill[9] = 0.45; pill[10] = 0.92; pill[11] = 0.95;
+          pill[12] = 0.42; pill[13] = 0.28; pill[14] = 0.88; pill[15] = 0.95;
+          pill[21] = 1; pill[22] = 0;
+          pill[36] = pill[37] = pill[38] = pill[39] = 10;
+          items.push(pill);
+          // 6) kind=1 pill label glyphs (5)
+          for (let g = 0; g < 5; g++) {
+            const gl = makeInst(x + cw - 84 + g * 9, y + 14, 7, 12, 1);
+            gl[8] = 1; gl[9] = 1; gl[10] = 1; gl[11] = 1;
+            gl[12] = 0; gl[13] = 0; gl[14] = 16; gl[15] = 16;
+            items.push(gl);
+          }
+          // 7) kind=0 hairline divider
+          items.push(makeRect(x + 12, y + 40, cw - 24, 1, 0.26, 0.28, 0.34, 0.8, 0));
+          // 8) kind=1 subtitle/metadata glyphs (16)
+          for (let g = 0; g < 16; g++) {
+            const gl = makeInst(x + 12 + g * 8, y + 50, 7, 12, 1);
+            gl[8] = 0.65; gl[9] = 0.68; gl[10] = 0.74; gl[11] = 1;
+            gl[12] = 0; gl[13] = 0; gl[14] = 16; gl[15] = 16;
+            items.push(gl);
+          }
+        }
       }
       frames.push(pack(items));
     }
@@ -511,7 +573,8 @@ function buildHarnessHtml(rounds, windowMs) {
     { name: 'S11_lens_and_blur_layer_2880',     cssW: 1440, cssH: 900,  dpr: 2, type: 'lens_blur',     idle: false, scrollShift: false },
     { name: 'S12_frosted_scroll_4K_3840',       cssW: 1920, cssH: 1080, dpr: 2, type: 'frosted',       idle: false, scrollShift: false },
     { name: 'S13_liquid_scroll_4K_3840',        cssW: 1920, cssH: 1080, dpr: 2, type: 'liquid_4k',     idle: false, scrollShift: false },
-  ];
+    { name: 'S14_interleaved_solid_cards_2880', cssW: 1440, cssH: 900,  dpr: 2, type: 'interleaved_solid_cards', idle: false, scrollShift: false, needsAtlas: true },
+  ].filter((sc) => !FILTER || sc.name.includes(FILTER));
 
   // Pre-build all scenario frame banks before any timing starts
   for (const sc of scenarios) sc.bank = buildScenarioBank(sc);
@@ -616,6 +679,13 @@ function buildHarnessHtml(rounds, windowMs) {
     const isGpu = backendKind === 'webgpu';
     H.run('bench', () => {}, () => {}, () => {}, () => {}, () => {});
     await H.ready;
+    if (sc.needsAtlas) {
+      const solid16 = new Uint8Array(16 * 16 * 4);
+      for (let pi = 0; pi < 16 * 16; pi++) {
+        solid16[pi * 4 + 0] = 255; solid16[pi * 4 + 1] = 255; solid16[pi * 4 + 2] = 255; solid16[pi * 4 + 3] = 220;
+      }
+      H.atlasPut(0, 0, 16, 16, solid16);
+    }
     const backendBefore = H.backendKind();
     const renderer = H.backendInfo().renderer;
     const hasGpuTimer = isGpu ? B.wgpuHasTimestamp : !!B.glTimerExt;
@@ -959,7 +1029,7 @@ async function main() {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (u.pathname === '/') {
       res.writeHead(200, { ...headers, 'content-type': 'text/html; charset=utf-8' });
-      res.end(buildHarnessHtml(ROUNDS, WINDOW_MS));
+      res.end(buildHarnessHtml(ROUNDS, WINDOW_MS, FILTER));
       return;
     }
     if (u.pathname === '/iframe') {
@@ -1106,13 +1176,13 @@ async function main() {
   console.log(`loadavg: before=[${loadBefore.join(', ')}] after=[${loadAfter.join(', ')}]`);
   console.log(`web/host.js size: raw=${(hostSizes.rawBytes / 1024).toFixed(1)} KB (${hostSizes.rawBytes} B) | gzip-9=${(hostSizes.gzip9Bytes / 1024).toFixed(1)} KB (${hostSizes.gzip9Bytes} B) | br-q5=${(hostSizes.br5Bytes / 1024).toFixed(1)} KB (${hostSizes.br5Bytes} B)\n`);
 
-  console.log('| Scenario | Res | WGPU RenderPass Union p50/p95/total (ms) | GL TIME_ELAPSED_EXT p50/p95/total (ms) | p50 Δ | 30f Batch Throughput (ms/f) GPU / GL (Δ) | IOAccelerator DevGPU% GPU / GL (Δ) | CPU p50 (ms) GPU / GL (Δ) | Samples (GPU/GL) | Invalid |');
-  console.log('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  console.log('| Scenario | Res | WGPU RenderPass Union p50/p95/total (ms) | GL TIME_ELAPSED_EXT p50/p95/total (ms) | p50 Δ | 30f Batch Throughput (ms/f) GPU / GL (Δ) | IOAccelerator DevGPU% GPU / GL (Δ) | CPU p50 (ms) GPU / GL (Δ) | Draws/f GPU / GL | Samples (GPU/GL) | Invalid |');
+  console.log('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   const fmt1 = (v) => (v === null || v === undefined ? 'null' : v.toFixed(1));
   for (const r of out.summary) {
     const inv = (r.gpu.invalidRuns || 0) + (r.gl.invalidRuns || 0);
     console.log(
-      `| ${r.name} | ${r.res} | ${fmt(r.gpu.gpuP50)}/${fmt(r.gpu.gpuP95)}/${fmt(r.gpu.gpuTotalMs)} | ${fmt(r.gl.gpuP50)}/${fmt(r.gl.gpuP95)}/${fmt(r.gl.gpuTotalMs)} | ${pctStr(r.gpu.gpuP50, r.gl.gpuP50)} | ${fmt(r.gpu.batchMsPerFrame)} / ${fmt(r.gl.batchMsPerFrame)} (${pctStr(r.gpu.batchMsPerFrame, r.gl.batchMsPerFrame)}) | ${fmt1(r.gpu.devGpuPct)}% / ${fmt1(r.gl.devGpuPct)}% (${pctStr(r.gpu.devGpuPct, r.gl.devGpuPct)}) | ${fmt(r.gpu.cpuP50)} / ${fmt(r.gl.cpuP50)} (${pctStr(r.gpu.cpuP50, r.gl.cpuP50)}) | ${r.gpu.gpuSamplesCount}/${r.gl.gpuSamplesCount} | ${inv} |`
+      `| ${r.name} | ${r.res} | ${fmt(r.gpu.gpuP50)}/${fmt(r.gpu.gpuP95)}/${fmt(r.gpu.gpuTotalMs)} | ${fmt(r.gl.gpuP50)}/${fmt(r.gl.gpuP95)}/${fmt(r.gl.gpuTotalMs)} | ${pctStr(r.gpu.gpuP50, r.gl.gpuP50)} | ${fmt(r.gpu.batchMsPerFrame)} / ${fmt(r.gl.batchMsPerFrame)} (${pctStr(r.gpu.batchMsPerFrame, r.gl.batchMsPerFrame)}) | ${fmt1(r.gpu.devGpuPct)}% / ${fmt1(r.gl.devGpuPct)}% (${pctStr(r.gpu.devGpuPct, r.gl.devGpuPct)}) | ${fmt(r.gpu.cpuP50)} / ${fmt(r.gl.cpuP50)} (${pctStr(r.gpu.cpuP50, r.gl.cpuP50)}) | ${fmt1(r.gpu.drawsPerFrame)} / ${fmt1(r.gl.drawsPerFrame)} | ${r.gpu.gpuSamplesCount}/${r.gl.gpuSamplesCount} | ${inv} |`
     );
   }
   console.log('\nScope notes:');
