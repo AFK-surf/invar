@@ -1,0 +1,211 @@
+import "signals"
+
+///|
+// Reference table from the full rebuild implementation.
+fn full_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, total : () -> (Double, Double), laid_read : () -> Unit) -> BarMetric {
+  // (each item's last block, in order, and whose item each block is read as part of: for the column's keys as filled)
+  let item_end_row : Array[Int] = []
+  let row_owner : Array[Int] = []
+  let built_for = signals::ref_new(-1)
+  let rebuild = fn() {
+    guard built_for.v != column.refills || row_owner.length() != column.length() else { return }
+    built_for.v = column.refills
+    let n = column.length()
+    item_end_row.clear()
+    row_owner.clear()
+    for r in 0..<n {
+      if counts(column.key(r)) {
+        item_end_row.push(r)
+      }
+    }
+    let items = item_end_row.length()
+    let mut j = 0
+    for r in 0..<n {
+      while j < items && item_end_row[j] < r {
+        j = j + 1
+      }
+      row_owner.push(if j < items { j } else { collections::int_max(items - 1, 0) })
+    }
+  }
+  let foot_of = fn(r : Int) { column.top(r) + column.h(r) }
+  BarMetric::{
+    // (read as its keys change too, as the column that takes them is laid out: whether what it says stands is told
+    // again then, its thumb sized anew)
+    total: fn() {
+      laid_read()
+      total()
+    },
+    at: fn(y : Double) {
+      rebuild()
+      let n = column.length()
+      let items = item_end_row.length()
+      if n == 0 || items == 0 || y <= 0.0 {
+        return 0.0
+      }
+      let vh = match signals::untracked(fn() { s.seen.get() }) {
+        Some((_, ch)) => ch
+        Option::None => 0.0
+      }
+      let loaded_end = dmax(vh + s.most_now(), foot_of(n - 1))
+      if y >= loaded_end {
+        return items.to_double()
+      }
+      let r = collections::int_min(column.first_past(y), n - 1)
+      let j = row_owner[r]
+      let lo = if j == 0 { 0.0 } else { foot_of(item_end_row[j - 1]) }
+      let hi = if j == items - 1 { loaded_end } else { foot_of(item_end_row[j]) }
+      let frac = if hi > lo { dclamp((y - lo) / (hi - lo), 0.0, 1.0) } else { 0.0 }
+      j.to_double() + frac
+    },
+  }
+}
+
+///|
+test "incremental item counts agree pointwise across shifts, capacity changes and missed fills" {
+  for mode in 0..<3 {
+    let col : Column[Int] = Column::new()
+    let sc = Scroll::list()
+    let calls = signals::ref_new(0)
+    let counts = fn(k : Int) { mode != 2 && k % 2 == mode }
+    let metric = column_bar_metric(col, sc, fn(k) {
+      calls.v = calls.v + 1
+      counts(k)
+    }, fn() { (500.0, 4.0) }, fn() {})
+    let reference = full_bar_metric(col, sc, counts, fn() { (500.0, 4.0) }, fn() {})
+    let check = fn(keys : Array[Int], skip : Bool) {
+      col.refill(keys, 0.0)
+      for i in 0..<keys.length() {
+        col.put(i, 2.0 + (keys[i] % 4).to_double(), true)
+      }
+      col.set_gap(1.0)
+      col.summed()
+      if !skip {
+        calls.v = 0
+        for step in -1..<(keys.length() * 12 + 4) {
+          let y = step.to_double() * 0.5
+          debug_assert((metric.at)(y) == (reference.at)(y), "item fraction differs")
+        }
+      }
+    }
+    check([], false)
+    let initial : Array[Int] = []
+    for i in 0..<30 { initial.push(i) }
+    check(initial, false)
+    let longer = initial.copy()
+    longer.push(30)
+    check(longer, false)
+    debug_assert(calls.v == 1, "one count per append")
+    let mut seed = 97
+    for step in 0..<90 {
+      seed = (seed * 137 + 73) % 65521
+      let p = step % 9
+      let n = 1 + seed % 7
+      let out : Array[Int] = []
+      for i in 0..<p { out.push(longer[i]) }
+      for i in 0..<n { out.push(200 + step * 10 + i) }
+      for i in p..<longer.length() { out.push(longer[i]) }
+      check(out, step % 5 == 4)
+      check(longer, false)
+      let edit = longer.copy()
+      edit[seed % 31] = 400 + step
+      check(edit, false)
+      check(longer, false)
+    }
+    // Cross several capacity boundaries in both directions with no headroom.
+    check([], false)
+    let mut tail : Array[Int] = []
+    for step in 0..<48 {
+      seed = (seed * 137 + 73) % 65521
+      let out = tail.copy()
+      if step % 4 == 3 {
+        out.truncate(out.length() - 1 - seed % 3)
+      } else {
+        for i in 0..<(1 + seed % 6) { out.push(10 * step + i) }
+      }
+      check(out, step % 7 == 0)
+      tail = out
+    }
+    check([], false)
+  }
+}
+
+///|
+test "changing slice count reclassifies the last common block" {
+  let sl = SliceIds::new()
+  sl.on = true
+  let col : Column[Int] = Column::new()
+  let sc = Scroll::list()
+  let counts = fn(i : Int) { sl.slice_of(i) == sl.count_of(sl.kid_of(i)) - 1 }
+  let metric = column_bar_metric(col, sc, counts, fn() { (3.0, 4.0) }, fn() {}, sliced=true)
+  let reference = full_bar_metric(col, sc, counts, fn() { (3.0, 4.0) }, fn() {})
+  for n in [2, 3, 1, 4, 2] {
+    let keys = sl.all([0, 1, 2], fn(k) { if k == 1 { n } else { 2 } })
+    col.refill(keys, 0.0)
+    for i in 0..<keys.length() { col.put(i, 2.0, true) }
+    col.summed()
+    for y in 0..<20 {
+      debug_assert((metric.at)(y.to_double()) == (reference.at)(y.to_double()), "slice boundary")
+    }
+  }
+}
+
+///|
+test "aligned duplicate suffix still checks last occurrence ranks" {
+  let at = LaidIndex::new()
+  let keys = [9, 3, 4, 3]
+  for i, k in keys { at.set(k, i) }
+  debug_assert(list_moved_among([3, 4, 3], keys, at, 0) is Some(_), "duplicate ranks")
+  debug_assert(list_moved_among([4, 3], keys, at, 0) is None, "increasing ranks")
+}
+
+///|
+test "active section pin ignores prepend and moved preceding rows but accounts for local edits" {
+  let initial : Array[Int] = []
+  for i in 0..<30 { initial.push(i) }
+  let keys = signals::signal(initial)
+  let next = signals::ref_new(initial)
+  let clock = signals::ref_new(0.0)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let header = fn(k : Int) { k == 3 || k == 20 }
+  let t = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(Some(300.0)).height(Some(220.0))
+      p.scrolls_window(sc, fn() { keys.get() }, fn(slot : View, k : Int) {
+        slot.box(fn(b : View) {
+          if header(k) {
+            b.sticky_section()
+            b.says(Some(said(Role::Button, label="Section", expanded=true)))
+            b.on_press(fn() { keys.set(next.v) })
+          }
+          b.height(Some(36.0))
+          b.words("row \{k}")
+        })
+      }, est=36.0, gap=12.0, place=place)
+    })
+  }, time=fn() { clock.v })
+  place.set_sections(header, rows=fn() { (1, 0) })
+  t.frame(300.0, 220.0, now=0.0)
+  sc.put(480.0)
+  let frame = fn() {
+    clock.v = clock.v + 16.0
+    t.frame(300.0, 220.0, now=clock.v)
+    ()
+  }
+  frame()
+  frame()
+  let change = fn(prefix : Array[Int], x : Double) {
+    for i in 6..<30 { prefix.push(i) }
+    next.v = prefix
+    debug_assert(place.section_state(3) == SectionState::Active, "active heading")
+    debug_assert(t.press(150.0, 18.0), "pin heading")
+    frame()
+    debug_assert(sc.drawn(t) == x, "pin offset")
+  }
+  change([30, 0, 1, 2, 3, 4, 5], 480.0)
+  change([30, 0, 1, 2, 3, 5], 432.0)
+  change([30, 0, 1, 2, 3, 4, 5], 480.0)
+  change([30, 0, 1, 3, 2, 4, 5], 480.0)
+  t.dispose()
+}
