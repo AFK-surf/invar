@@ -78,6 +78,8 @@ fn KeptTextLay::set_ahead(self : KeptTextLay, ox : Double, zoomed : Bool, moves 
 /// its glyphs are placed or spaced otherwise than by their advances (see Shaped). Most shapes share
 /// no_shaped_extra, never written. A shape gets its own before keeping breaks or a second layout.
 struct ShapedExtra {
+  // Only the most recent Web raster font, released with this shape's layouts.
+  mut zoom_run : Option[WebZoomRun]
   starts_raw : Array[Int]
   lens_raw : Array[Int]
   mut lays_more : Array[KeptTextLay]
@@ -490,6 +492,7 @@ let no_shaped_inl : ShapedInl = ShapedInl::{ draw: [], drawings: [], strokes: []
 let empty_kept_lays : Array[KeptTextLay] = []
 // invar-process-global: immutable shared empty sentinel
 let no_shaped_extra : ShapedExtra = ShapedExtra::{
+  zoom_run: None,
   starts_raw: empty_shape_ints,
   lens_raw: empty_shape_ints,
   lays_more: empty_kept_lays,
@@ -546,6 +549,7 @@ fn sparse_put(a : Array[Double], c : Int, v : Double) -> Unit {
 ///|
 /// Release the backing slots too. Each cached layout refers to this shape.
 fn Shaped::clear_lays(self : Shaped) -> Unit {
+  if self.extra.zoom_run is Some(_) { self.extra.zoom_run = None }
   let id = self.lay0_id()
   if id >= 0 {
     // (its slot let go of what it kept, and free for another shape's)
@@ -889,6 +893,8 @@ fn GlyphMap::clear(self : GlyphMap) -> Unit {
 /// read as paragraphs left to right or, `rtl`, right to left (View::dir): each its own shapes, kept, counted, thinned
 /// and let go alike.
 struct FontShapes {
+  // Web raster keys use the same lifetime as shapes of this face.
+  mut zoom_ascii : Option[FixedArray[Int]]
   size : Double
   weight : Int
   style : Int
@@ -1498,6 +1504,65 @@ fn view_glyph_raster(scale : Double, zoom : Double, node_scale : Double) -> (Dou
 }
 
 ///|
+struct WebZoomRun {
+  size : Double
+  weight : Int
+  style : Int
+  spacing : Double
+  face_gen : Int
+  keys : Array[Int]
+}
+
+///|
+/// Web's shape and textKey use the same one-character keys for printable
+/// ASCII. The layout already has advances at its actual size. Only the
+/// keys are needed at the raster size. Leave other clusters to the shaper.
+fn web_ascii_zoom_keys(text : String, s : Shaped, size : Double, weight : Int, style : Int, spacing : Double) -> Option[Array[Int]] {
+  let n = s.count()
+  guard n > 0 && n == text.length() && s.keys.length() == n && s.bidi() is None && (physical_equal(text, s.text) || text == s.text) else { return None }
+  words_shaped_in.get()
+  // A retained shape can outlive the font cache. Check its generation even
+  // when the same shape is drawn again after a face change.
+  if s.extra.zoom_run is Some(run) &&
+  run.face_gen == prewarm_face_gen.v && run.size == size && run.weight == weight &&
+  run.style == style && run.spacing == spacing {
+    return Some(run.keys)
+  }
+  for i in 0..<n {
+    let c = text.code_unit_at(i)
+    if c < 32 || c > 126 { return None }
+  }
+  let original_style = style
+  let style = shape_style(text, style, spacing, false)
+  let font = font_shape_entry(size, weight, style, 0.0, 0, 100, 0, false)
+  let ascii = match font.zoom_ascii {
+    Some(a) => a
+    None => {
+      let a = FixedArray::make(95, -1)
+      font.zoom_ascii = Some(a)
+      a
+    }
+  }
+  let keys = Array::make(n, -1)
+  for i in 0..<n {
+    let c = text.code_unit_at(i)
+    if c != 32 {
+      if ascii[c - 32] < 0 {
+        ascii[c - 32] = h_text_key(c.unsafe_to_char().to_string(), size, weight, style)
+      }
+      keys[i] = ascii[c - 32]
+    }
+  }
+  let run = WebZoomRun::{ size, weight, style: original_style, spacing, face_gen: prewarm_face_gen.v, keys }
+  if physical_equal(s.extra, no_shaped_extra) {
+    s.extra = ShapedExtra::{ ..no_shaped_extra, zoom_run: Some(run) }
+  } else {
+    s.extra.zoom_run = Some(run)
+  }
+  Some(keys)
+}
+
+///|
 /// The glyphs of words `text`, shaped as `s` is in `size`, `weight`, `style` and `spacing`, shaped again words_zoom
 /// times as large, cluster for cluster: a shot drawn at more pixels a point than the window's draws its words by them,
 /// each made by the host as crisp as that. None at 1, or where they do not come to as many clusters.
@@ -1507,6 +1572,10 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
   let k = words_zoom.v
   if k == 1.0 {
     return Option::None
+  }
+  if hostapi::platform() == 4 && !rec_whole.v && text_table.v is None &&
+  web_ascii_zoom_keys(text, s, size * k, weight, style, spacing * k) is Some(keys) {
+    return Some(keys)
   }
   let big = shape(text, size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override)
   if big.count() != s.count() {
@@ -1851,8 +1920,13 @@ fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, 
 ///|
 /// The shapes of one font (with its effective CJK companion config): looked up by the string alone, no key to build.
 fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool) -> collections::OrderedMap[String, Shaped] {
+  font_shape_entry(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl).map
+}
+
+///|
+fn font_shape_entry(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool) -> FontShapes {
   match text_cache.last_font {
-    Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off && f.rtl == rtl => return f.map
+    Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off && f.rtl == rtl => return f
     _ => ()
   }
   for f in text_cache.fonts {
@@ -1865,14 +1939,14 @@ fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_s
     f.cjk_weight_off == cjk_weight_off &&
     f.rtl == rtl {
       text_cache.last_font = Some(f)
-      return f.map
+      return f
     }
   }
   let map : collections::OrderedMap[String, Shaped] = collections::ordered_map_new()
-  let f : FontShapes = FontShapes::{ size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, map: map, line_memo: line_set_memo_new() }
+  let f : FontShapes = FontShapes::{ zoom_ascii: None, size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, map: map, line_memo: line_set_memo_new() }
   text_cache.fonts.push(f)
   text_cache.last_font = Some(f)
-  map
+  f
 }
 
 ///|
@@ -2036,6 +2110,7 @@ fn clear_shapes() -> Unit {
   for f in text_cache.fonts {
     // (how lines of its words were set: its metrics may be other now)
     f.line_memo.known = false
+    f.zoom_ascii = None
     // a shape and its last layout refer to each other (reference counts
     // never free a cycle): let go of the layout first
     if !f.map.is_empty() {
@@ -2055,10 +2130,6 @@ fn clear_shapes() -> Unit {
   ()
   text_cache.seg_shaped = 0
 }
-
-///|
-// kept across runs: empty placeholder for Array::release_unused on text_cache.fonts
-// moved to 00_init_order.pion: font_shapes_gone
 
 ///|
 /// Surgically evict shape, metric, and mark caches referencing preview/try `face` without incrementing
@@ -3261,6 +3332,7 @@ fn shaped_make(
     no_shaped_extra
   } else {
     ShapedExtra::{
+      zoom_run: None,
       starts_raw: if unit { empty_shape_ints } else { starts },
       lens_raw: if unit { empty_shape_ints } else { lens },
       lays_more: empty_kept_lays,
@@ -3285,18 +3357,23 @@ fn shaped_make(
 ///|
 /// With `spacing` (letter spacing, as Android's: each cluster's advance has it, half before its piece and half
 /// after), shaped with no ligatures (@hostapi.style_no_ligatures): a ligature's letters would not be spaced.
-fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false) -> Shaped {
-  // (measured in what the host measures in now, followed: measured again as that changes)
-  words_shaped_in.get()
+fn shape_style(text : String, style : Int, spacing : Double, keep_tabular : Bool) -> Int {
   let style = if spacing != 0.0 { style | hostapi::style_no_ligatures } else { style }
   // (digits all one width only where they would not be: the code face's are, and words with none have none unless
   // keep_tabular preserves the pre-truncation choice)
-  let style = if (style & hostapi::style_tabular) != 0 &&
+  if (style & hostapi::style_tabular) != 0 &&
   ((style & hostapi::style_mono) != 0 || (!keep_tabular && !has_digit(text))) {
     style & hostapi::style_tabular.lnot()
   } else {
     style
   }
+}
+
+///|
+fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false) -> Shaped {
+  // (measured in what the host measures in now, followed: measured again as that changes)
+  words_shaped_in.get()
+  let style = shape_style(text, style, spacing, keep_tabular)
   let eff = effective_cjk(style, cjk_override)
   let mut cjk_slot = 0
   let mut cjk_scale_pct = 100
