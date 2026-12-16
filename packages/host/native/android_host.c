@@ -350,7 +350,9 @@ static void img_texs_hold(int id) {
 // native view's picture (NativeViews.Picture; MB_VIEW_TEX + its id: packages/hostapi/src/host.pion view_tex_base), below
 #define MB_STREAM_TEX 4194304
 #define MB_VIEW_TEX 8388608
+#define MB_LAYER_TEX 12582912
 static GLuint stream_tex(int id);
+static GLuint mb_layer_gl_tex(int id);
 static void streams_lost(JNIEnv *env);
 static GLuint view_tex(int id);
 static void view_parts_in(int tid, int32_t start, int32_t end);
@@ -387,6 +389,7 @@ JNIEXPORT void JNICALL Java_dev_invar_StreamLayer_under(JNIEnv *env, jclass c, j
 }
 
 static GLuint image_tex(int id) {
+  if (id > MB_LAYER_TEX) return mb_layer_gl_tex(id - MB_LAYER_TEX);
   if (id > MB_VIEW_TEX && view_under(id)) {
     if (!white_tex) {
       static const uint8_t white[4] = {255, 255, 255, 255};
