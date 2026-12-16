@@ -252,6 +252,9 @@ extern "C" fn mb_web_face_clear(face : Int) -> Unit = "mb_web_face_clear"
 extern "C" fn mb_web_face_set_ligatures(face : Int, on : Int) -> Unit = "mb_web_face_set_ligatures"
 
 // Presentation & WebGL2 glass
+extern "C" fn mb_web_groups_here() -> Int = "mb_web_groups_here"
+extern "C" fn mb_web_group_set(id : Int, inst : Ptr, moves : Ptr, n : Int) -> Unit = "mb_web_group_set"
+extern "C" fn mb_web_group_drop(id : Int) -> Unit = "mb_web_group_drop"
 extern "C" fn mb_web_present(buf : Ptr, count : Int, r : Double, g : Double, b : Double) -> Unit = "mb_web_present"
 extern "C" fn mb_web_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_web_dirty"
 extern "C" fn mb_web_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit = "mb_web_scroll_shift"
@@ -730,6 +733,11 @@ pub fn web_host() -> hostapi::Host {
   h.face_set_ligatures = fn(face : Int, on : Bool) -> Unit { mb_web_face_set_ligatures(face, if on { 1 } else { 0 }) }
 
   // Presentation & WebGL2 glass
+  h.groups_here = fn() { mb_web_groups_here() != 0 }
+  h.group_set = fn(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
+    mb_web_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)
+  }
+  h.group_drop = fn(id : Int) -> Unit { mb_web_group_drop(id) }
   h.present = fn(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
     mb_web_present(array_data_ptr(buf), count, r, g, b)
   }

@@ -230,7 +230,7 @@ function createHostEnv({
   };
   win.window = win;
 
-  vm.runInNewContext(hostSource, win, { filename: 'web/host.js' });
+  vm.runInNewContext(hostSource.replace('const groups = new Map();', 'const groups = H.testGroups = new Map();'), win, { filename: 'web/host.js' });
   return {
     H: win.__mbhost,
     win,
@@ -477,6 +477,7 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
     if (H.windows(4) === 1) {
       popupFrameCount++;
       if (popupFrameCount === 1) {
+        H.groupSet(92, inst(1, 2, 3, 4, 0), [0], 1);
         // Popup Frame 1: partial dirty rect builds cv baseline + lensLv + initial adaptive slot (no scrollShift)
         const f1 = lensAndAdaptiveFrame(1.0);
         H.renderDirty(0, 0, 200, 100);
@@ -492,6 +493,7 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
     }
   }, () => {}, () => {}, () => {}, () => {});
 
+  H.groupSet(91, inst(1, 2, 3, 4, 0), [0], 1);
   // Window 0 Frame 1: partial dirty rect builds main cv baseline (1280x800) + lensLv + initial adaptive slot
   setNow(100);
   const mf1 = lensAndAdaptiveFrame(1.0);
@@ -540,9 +542,12 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
   );
 
   // Close popup -> slotGone (queued in microtask) must delete popup's lensLv, cv, cv2 textures/FBOs & buffers/fences
+  assert.equal(H.testGroups.get(91).owner, 0);
+  assert.equal(H.testGroups.get(92).owner, wid);
   const popupCvPair = pop.gl.canvasTextures(800, 600);
   H.windows(3, wid);
   await Promise.resolve();
+  assert.deepEqual([...H.testGroups.keys()], [91]);
   for (const tex of popupCvPair) {
     assert.ok(pop.gl.deleted.tex.has(tex), `popup cv/cv2 texture ${tex.id} must be deleted in slotGone`);
   }

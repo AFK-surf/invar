@@ -9484,6 +9484,22 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return { status: 'presented' };
     }
 
+    function wgpuHasSurface(W, Hh) {
+      return (B.wgpuWin.cv && B.wgpuWin.cvOk && B.wgpuWin.cv.w === W && B.wgpuWin.cv.h === Hh && B.wgpuWin.cvDpr === B.dpr) ||
+        (B.wgpuWin.swapOk && B.wgpuWin.swapW === W && B.wgpuWin.swapH === Hh && B.wgpuWin.swapDpr === B.dpr);
+    }
+
+    function wgpuQuiet(same) {
+      return same && !B.adSettling && !B.videoPending() && shotAt < 0 && !B.rendering && B.refFrameName === null;
+    }
+
+    function canPresentQuiet() {
+      if (!B.wgpuWin || !B.dirtyTold || B.dirtyWhole || B.shiftHas || B.dirty.length || B.missing) return false;
+      const W = B.canvas.width | 0, Hh = B.canvas.height | 0;
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      return W <= maxDim && Hh <= maxDim && wgpuQuiet(wgpuHasSurface(W, Hh));
+    }
+
     function wgpuPresentInternal(fromCache, buf, n, r, g, b, forceCv = false) {
       if (st.lost || !B.wgpuWin || !B.wgpuWin.ctx) return 'deferred';
       syncWgpuEnvFlags();
@@ -9493,13 +9509,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       if (W > maxDim || Hh > maxDim) {
         return wgpuFallbackAndMaybeReplay('wgpu-canvas-oversized:' + W + 'x' + Hh, buf, n, r, g, b);
       }
-      const haveSurface = (B.wgpuWin.cv && B.wgpuWin.cvOk && B.wgpuWin.cv.w === W && B.wgpuWin.cv.h === Hh && B.wgpuWin.cvDpr === B.dpr) ||
-        (B.wgpuWin.swapOk && B.wgpuWin.swapW === W && B.wgpuWin.swapH === Hh && B.wgpuWin.swapDpr === B.dpr);
+      const haveSurface = wgpuHasSurface(W, Hh);
       let preDiff = null;
       if (!fromCache) {
         B.adToldSame = B.dirtyTold && !B.dirtyWhole && !B.shiftHas && B.dirty.length === 0 && !B.missing && haveSurface;
-        const quiet = B.adToldSame && !B.adSettling && !B.videoPending() && shotAt < 0 && !B.rendering && B.refFrameName === null;
-        if (quiet) {
+        if (wgpuQuiet(B.adToldSame)) {
           B.adToldSame = false;
           B.dirtyTold = false;
           adNextDt();
@@ -10334,6 +10348,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return false;
       },
       present: wgpuPresent,
+      canPresentQuiet,
       presentFromCache: wgpuPresentFromCache,
       renderDirty: webglRenderDirty,
       renderScrollShift: webglRenderScrollShift,

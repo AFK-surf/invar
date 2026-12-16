@@ -4,7 +4,7 @@
 // blurred again only as what is under them changes, on a dense canvas under many glass islands.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { INST, inst, liquid, makeHost, presentDamaged, presentQuiet, whiteboard } from './test-host-present-lib.mjs';
+import { INST, inst, liquid, makeHost, shiftGroup, presentDamaged, presentQuiet, whiteboard } from './test-host-present-lib.mjs';
 
 const small = (o = {}) => whiteboard({ elements: 120, glyphs: 6, ...o });
 // (a card's box: whiteboard's grid)
@@ -28,6 +28,9 @@ test('a frame told unchanged copies, uploads, draws and shows nothing; the next 
   const { H, gl } = settled(frame);
   gl.reset();
   for (let i = 0; i < 3; i++) presentQuiet(H, frame);
+  H.renderDirty(0, 0, 0, 0);
+  const unread = new Proxy({}, { get() { throw new Error('quiet frame scanned for groups'); } });
+  assert.equal(H.present(unread, frame.n, 0, 0, 0), 'quiet');
   assert.equal(gl.stats.calls, 0, 'not a call to the context');
   assert.equal(gl.stats.bufferData + gl.stats.bufferSubData + gl.stats.inst, 0, 'no instance bytes');
   assert.equal(gl.stats.texSub, 0, 'no pieces');
@@ -98,7 +101,13 @@ test('adaptive glass easing draws the frame kept again without copying or upload
   const frame = frameOf();
   const { H, gl, rafs } = makeHost({ w: 400, h: 300, shadow: true });
   presentDamaged(H, before);
-  presentDamaged(H, frame);
+  H.groupSet(83, frame.buf, new Int32Array(frame.n), frame.n);
+  const header = new Float32Array(frame.n * INST);
+  header[5] = 13;
+  header[12] = 83;
+  header[14] = frame.n;
+  presentDamaged(H, { buf: header, n: frame.n });
+  H.groupSet(83, null, null, 0);
   assert.ok(rafs.length > 0, 'the words ease: a frame asked for');
   let eased = 0;
   for (let i = 0; i < 4 && rafs.length; i++) {
@@ -500,9 +509,9 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   // Non-zero renderScrollShift uses ping-pong cv2 scroll-blit + scissored partial redraw of exposed strip (dpr=1)
   gl.reset();
   gl.recording(true);
-  H.renderScrollShift(0, 0, W, Hh, 0, -32);
+  const shifted = await shiftGroup(H, f.buf, f.n, W, Hh, -32);
   H.renderDirty(0, Hh - 32, W, 32);
-  H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
+  H.present(shifted, f.n, 18 / 255, 24 / 255, 26 / 255);
   const shiftBlits = gl.ops.filter((o) => o[0] === 'blitFramebuffer');
   assert.ok(shiftBlits.length >= 2, 'ping-pong renderScrollShift blits shifted interior into cv2 and presents cv2 to default FB');
   // Shifted interior blit: dy_px = -32 (upward scroll -> dy_gl = +32), trimmed against bottom exposed strip [0, 33)
@@ -1135,4 +1144,81 @@ test('merged glass uses the whole group for each cut and only measures distant c
   assert.deepEqual(draw([[150, 30, 4, 4], [700, 200, 4, 4]]), [0]);
   assert.equal(win.grabs.filter(start => start === 2).length, 1);
   assert.deepEqual(draw([[150, 30, 4, 4], [530, 460, 4, 4]]), [0, 2]);
+});
+
+test('retained groups expand before presentation, with float32 moves, cuts and lens accounting', async () => {
+  const { H } = makeHost({ instrument: src => src.replace('const status = renderBackend.present(buf, n, r, g, b);',
+    'H.flat = buf; H.count = n; const status = "presented";') });
+  const { attachHostBridge } = await import('../web/pion_host_bridge.mjs');
+  const mem = new WebAssembly.Memory({ initial: 1 });
+  const prev = globalThis.__mbhost;
+  const { bridge } = attachHostBridge({ imports: { pion_rt: {} }, getMemory: () => mem });
+  const head = (id, n = 1, dx = 0, dy = 0) => {
+    const h = new Float32Array(INST);
+    h.set([dx, dy]); h[5] = 13; h.set([id, 0, n, 9], 12);
+    return h;
+  };
+  const show = (h, n = 1) => {
+    const frame = new Float32Array(n * INST);
+    frame.set(h);
+    H.present(frame, n, 1, 1, 1);
+    return H.flat;
+  };
+  try {
+    globalThis.__mbhost = {};
+    assert.equal(bridge.mb_web_groups_here(), 0);
+    globalThis.__mbhost = H;
+    assert.equal(bridge.mb_web_groups_here(), 1);
+    const row = Float32Array.from(inst(-0, 1.3, 10, 10, 11));
+    row.set([7, 8, 9, 10], 12);
+    row.set([-10, -20, 50, 60], 16);
+    row.set([1, 2, 3, 4], 40);
+    row.set([5, 6, 7, 8], 60);
+    new Float32Array(mem.buffer, 8, INST).set(row);
+    new Float64Array(mem.buffer, 512, 1)[0] = 0x3dfff;
+    bridge.mb_web_group_set(1, 8, 512, 1);
+    mem.grow(1);
+    const nested = head(1, 1, 0.2, -0.2);
+    nested.set([-4, -8, 100, 100], 16);
+    H.groupSet(2, nested, [0], 1);
+    const top = head(2, 1, 0.1, -0.1);
+    top.set([-6, -9, 40, 80], 16);
+    const expected = row.slice(), dx = Math.fround(top[0] + nested[0]);
+    for (const j of [0, 33, 40, 42, 56, 58, 60, 62]) expected[j] += dx;
+    for (const j of [1, 19, 34, 41, 43, 52, 54, 61, 63]) expected[j] -= dx;
+    expected.set([-4, -8, 40], 16);
+    const flat = show(top);
+    assert.equal(H.count, 1);
+    assert.deepEqual(Array.from(new Uint32Array(flat.buffer, flat.byteOffset, INST)), Array.from(new Uint32Array(expected.buffer)));
+    assert.equal(show(head(1)), flat);
+    assert.ok(Object.is(flat[0], 0), 'adding +0 must clear a negative zero');
+    const slice = head(1);
+    slice[13] = 1;
+    show(slice); assert.equal(H.count, 0);
+    for (let i = 3; i <= 9; i++) H.groupSet(i, head(i - 1), [0], 1);
+    show(head(8)); assert.equal(H.count, 1);
+    show(head(9)); assert.equal(H.count, 0);
+    H.groupSet(9, head(9), [0], 1);
+    show(head(9)); assert.equal(H.count, 0);
+    bridge.mb_web_group_drop(1);
+    show(top); assert.equal(H.count, 0);
+    const tail = new Float32Array(3 * INST);
+    tail.set(inst(200, 200, 1, 1, 0)); tail.set(inst(200, 200, 1, 1, 12), INST);
+    tail.set(inst(0, 0, 1, 1, 17), 2 * INST);
+    new Uint32Array(tail.buffer)[INST + 47] = 0x7fa12345;
+    H.groupSet(1, tail, [0, 0, 256], 3);
+    const cut = head(1, 3, 1, 2);
+    cut.set([0, 0, 20, 20], 16);
+    const kept = show(cut, 3);
+    assert.equal(H.count, 2);
+    assert.equal(kept[5], 12);
+    assert.equal(new Uint32Array(kept.buffer)[47], 0x7fa12345);
+    assert.deepEqual(Array.from(kept.slice(INST + 32, INST + 40)), [1, 2, 1, 2, 1, 2, 1, 2]);
+    const lens = new Float32Array(2 * INST);
+    lens[5] = 8; lens[12] = 2; lens.set(cut, INST);
+    show(lens, 4); assert.equal(H.count, 4);
+    H.groupSet(1, null, null, 0);
+    show(lens, 4); assert.equal(H.count, 3);
+    assert.ok(H.flat.slice(INST, 3 * INST).every(x => x === 0));
+  } finally { globalThis.__mbhost = prev; }
 });

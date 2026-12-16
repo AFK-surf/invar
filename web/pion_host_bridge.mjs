@@ -1742,6 +1742,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const view = f32View(bufPtr, n * INST);
       H.present(view, n, r, g, b);
     },
+    mb_web_groups_here() {
+      return typeof host()?.groupSet === 'function' ? 1 : 0;
+    },
+    mb_web_group_set(id, inst, moves, n) {
+      const H = host();
+      if (H?.groupSet) H.groupSet(id | 0, f32View(inst, n * INST), f64View(moves, n), n | 0);
+    },
+    mb_web_group_drop(id) {
+      host()?.groupSet?.(id | 0, null, null, 0);
+    },
     mb_web_dirty(x, y, w, h) {
       const H = host();
       if (H && H.renderDirty) H.renderDirty(x, y, w, h);

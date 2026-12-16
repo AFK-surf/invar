@@ -3874,6 +3874,48 @@ function buildHtmlPage(programs) {
               red(uncut, 52, 12) === 255 && nearRgba(pxAt(clipped, cw, 52, ch - 13), [0, 255, 255, 255], 0);
             if (clipOk) hostPassed++;
             hostChecks.push({ name: 'host:glyph_clips_partial', ok: clipOk, identical, scissor: clipScissor, glErrors: clipErrors });
+
+            // A nested list shifted up eight physical pixels. The red row must
+            // move by blit and the green row must enter in the exposed strip.
+            const rows = new Float32Array(2 * INST);
+            setRect(rows, 0, 0, 20 / dpr, 40 / dpr, 12 / dpr, 1, 0, 0, 1);
+            setRect(rows, 1, 0, lph, 40 / dpr, 8 / dpr, 0, 1, 0, 1);
+            H.groupSet(71, rows, [0, 0], 2);
+            const list = new Float32Array(2 * INST);
+            list[0] = 4 / dpr; list[5] = 13;
+            list.set([71, 0, 2], 12);
+            H.groupSet(72, list, [0], 1);
+            list[0] = 0; list[12] = 72;
+            list.set([8 / dpr, 0, 36 / dpr, lph], 16);
+            H.renderDirty(0, 0, -1, -1);
+            H.present(list, 2, 0, 0, 0);
+            H.renderDirty(0, 0, 1, 1);
+            H.present(list, 2, 0, 0, 0);
+            list[1] = -8 / dpr;
+            hgl.scissor(0, 0, cw, ch);
+            H.renderScrollShift(0, 0, lpw, lph, 0, -8);
+            H.renderDirty(0, lph - 8 / dpr, lpw, 8 / dpr);
+            H.present(list, 2, 0, 0, 0);
+            const shifted = readFrame();
+            const strip = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+            H.groupSet(71, null, null, 0);
+            H.groupSet(72, null, null, 0);
+            for (const b of [0, INST]) {
+              rows[b] += 4 / dpr; rows[b + 1] -= 8 / dpr;
+              rows.set(list.subarray(16, 20), b + 16);
+            }
+            H.renderDirty(0, 0, -1, -1);
+            H.present(rows, 2, 0, 0, 0);
+            const reference = readFrame(), groupErrors = drainHostErr();
+            let groupDiff = 0;
+            for (let i = 0; i < shifted.length; i += 4) {
+              if (shifted[i] !== reference[i] || shifted[i + 1] !== reference[i + 1] ||
+                  shifted[i + 2] !== reference[i + 2] || shifted[i + 3] !== reference[i + 3]) groupDiff++;
+            }
+            const groupOk = groupDiff === 0 && !groupErrors.length && strip[3] > 0 && strip[3] < ch &&
+              red(shifted, 12, 15) === 255 && red(shifted, 6, 15) === 0 && pxAt(shifted, cw, 12, 3)[1] === 255;
+            if (groupOk) hostPassed++;
+            hostChecks.push({ name: 'host:retained_group_scroll', ok: groupOk, cw, ch, groupDiff, strip, glErrors: groupErrors });
           } finally {
             if (prevMbRender === undefined) delete globalThis.__mbrender;
             else globalThis.__mbrender = prevMbRender;
@@ -3885,7 +3927,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 17,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 18,
       passed,
       total: programs.length,
       attribPassed,
