@@ -116,6 +116,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/scroll_phase_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
   && [ -x "$OUT_DIR/linux_idle_test" ] \
+  && [ -x "$OUT_DIR/linux_spawn_env_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
   && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
   && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
@@ -552,6 +553,14 @@ PID_GROUPS=$!
   fi
   run_t "$OUT_DIR/linux_keep_awake_test"
   run_t "$OUT_DIR/linux_keep_awake_bus_test"
+  echo "==> what a spawned program gets in a run on the software-rendering fallback (linux_spawn_env.h) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046
+    cc_link "$CC" packages/host/tests/linux_spawn_env_test.c "$OUT_DIR/linux_spawn_env_test" \
+      -O2 -Wall -Wextra -Werror -Ipackages/host/native $(pkg-config --cflags glib-2.0) \
+      -- $(pkg-config --libs glib-2.0)
+  fi
+  run_t env -i "$OUT_DIR/linux_spawn_env_test"
   echo "==> the system's idle seconds (linux_idle.h: GNOME's idle monitor, the X screen saver extension) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046
