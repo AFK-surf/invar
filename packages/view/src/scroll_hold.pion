@@ -1,0 +1,105 @@
+import "signals"
+
+///|
+struct ScrollHold {
+  read : () -> Double
+  height : signals::Signal[Double]
+  mut owner : Int
+  mut stop : () -> Unit
+}
+
+///|
+/// Keep a vertical list's top open by the given height in points. Bind before
+/// mounting or while mounted. The watch lives with the scroll host.
+pub fn Scroll::holds_top(self : Scroll, h : () -> Double) -> Unit {
+  guard self.as_list && !self.across else { return }
+  let height = match self.hold.v {
+    Some(old) => {
+      (old.stop)()
+      old.height
+    }
+    None => signals::signal(0.0)
+  }
+  self.hold.v = Some(ScrollHold::{ owner: 0, read: h, height: height, stop: fn() { } })
+  if self.host is Some(v) {
+    self.watch_top(v)
+  } else {
+    // The shared handle itself need not be mounted.
+    self.peers_hosts.each(fn(_, pair) {
+      if self.hold.v is Some(h) && h.owner == 0 && pair.0.alive() {
+        pair.1.watch_top(pair.0)
+      }
+    })
+  }
+}
+
+///|
+/// Top pull in points at the drawn frame, including a held inset. Android
+/// expresses the stretch in viewport heights, so convert back to points.
+pub fn Scroll::pull_now(self : Scroll) -> Double {
+  self.mount_gen.get()
+  guard self.host is Some(v) else { return 0.0 }
+  let t = if self.goes_on() { v.tree.drawn_said() } else { 0.0 }
+  let extra = match self.past_at(t) {
+    Some((edge, x, feel)) if edge > 0 =>
+    if feel == ListFeel::Android { x * dmax((self.tall)(), 1.0) } else { x }
+    _ => 0.0
+  }
+  dmax(0.0, extra - self.where_at(t))
+}
+
+///|
+fn Scroll::watch_top(self : Scroll, v : View) -> Unit {
+  guard self.hold.v is Some(h) else { return }
+  h.owner = self.host_peer_key
+  (h.stop)()
+  h.stop = v.reacts_while(h.read, fn(raw) {
+    let to = if raw.is_finite() && raw > 0.0 { raw } else { 0.0 }
+    let t = v.tree.shown_by(v.tree.logic_said())
+    let x = signals::untracked(fn() { self.where_at(t) })
+    let prev = h.height.untracked()
+    h.height.set(to)
+    if self.hand_on.untracked() { return }
+    let docking = match self.notch.untracked() {
+      Some(n) => n.dock
+      None => false
+    }
+    if prev == to && (docking || x == -to) { return }
+    // Until impact, keep the original flight and recompute only the hit.
+    if self.fling.untracked() is Some(f) && f.v0 < 0.0 && t < f.end_t && f.way is Some(w) && x > -to {
+      let density = w.px / dmax(w.h, 1.0)
+      if list_planned(f.t0, f.x0, f.v0, w, w.same, density, -to) is Some(g) {
+        self.fling.set(Some(fling_aim_kept(f, g, -to, self.most())))
+        self.list_settles(v, t)
+      }
+      return
+    }
+    if docking || (x <= 0.0 && (to > 0.0 || prev > 0.0 || x < 0.0)) {
+      let speed = match self.notch.untracked() {
+        Some(n) => ease_state(n.total, n.v0, t - n.t0, tau=n.tau).1
+        None => self.fling_speed_at(t)
+      }
+      self.snap_top(v, t, x, speed, to)
+    }
+  })
+}
+
+///|
+/// The existing interruptible wheel ease is the critically damped solution.
+/// A 300 ms response gives tau = 300 / (2 pi) ms. A rubber band or stretch
+/// already returning remains independent of the moving inset.
+fn Scroll::snap_top(self : Scroll, v : View, t : Double, x : Double, speed : Double, height : Double) -> Unit {
+  // The rebound still belongs to the fling until it settles. Carry it
+  // across before stopping the fling, as when content grows above it.
+  if self.fling.untracked() is Some(f) && t >= f.end_t && f.way is Some(w) {
+    self.past.set(w.hit)
+  }
+  self.stopped(t) |> ignore
+  let total = -height - x
+  let tau = 47.7464829275686
+  self.x.set(x)
+  if total != 0.0 || speed != 0.0 {
+    self.notch.set(Some(Notch::{ x0: x, total: total, v0: speed, t0: t, tau: tau, end: ease_end(total, speed, tau=tau), by_user: false, dock: true }))
+  }
+  self.list_settles(v, t)
+}

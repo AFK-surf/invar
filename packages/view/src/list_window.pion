@@ -3049,8 +3049,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let solve_section_pin_x = fn(all : Places[Int], vh : Double, pk : Int, raw_proj_y : Double, r_j : Double, cur_tx : Double, was_pushed : Bool) -> Double {
     sec_host.solve_pin_x(all, vh, pk, raw_proj_y, r_j, cur_tx, was_pushed, section_pin_span0)
   }
-  // (where it is scrolled to, as what it holds is drawn now)
-  let at = fn() { s.drawn(self.tree) }
+  // The window anchors rows in content coordinates. A negative offset is
+  // space held open above the first row, not growth for the fill to undo.
+  let at = fn() { dmax(0.0, s.drawn(self.tree)) }
   // (made at its foot where it follows it: Scroll::to_foot, there however far that comes to be)
   if signals::untracked(follows) {
     s.to_foot()

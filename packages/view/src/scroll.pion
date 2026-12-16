@@ -175,6 +175,7 @@ pub struct Scroll {
   priv across : Bool
   priv edge : signals::Signal[Option[ScrollEdge]]
   priv tuck_at : signals::Signal[Option[Double]]
+  priv hold : signals::Ref[Option[ScrollHold]]
   priv mut tuck_owed : Bool
   priv tuck_room : signals::Signal[Double]
   priv tuck_exact : signals::Signal[Bool]
@@ -311,6 +312,7 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     ..Scroll::made(self.as_list, across=self.across, rows_list=self.rows_list),
     shared: true,
     x: self.x,
+    hold: self.hold,
     fling: self.fling,
     hand_on: self.hand_on,
     edge: self.edge,
@@ -374,6 +376,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     mount_gen: signals::signal_by(0, same=view_eq_same),
     edge: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tuck_at: signals::signal_by(Option::None, same=view_eq_same),
+    hold: signals::ref_new(None),
     tuck_owed: false,
     tuck_room: signals::signal_by(0.0, same=view_eq_same),
     tuck_exact: signals::signal_by(false, same=view_eq_same),
@@ -559,8 +562,16 @@ fn Scroll::where_at(self : Scroll, t : Double) -> Double {
     }
     Option::None =>
     match self.notch.get() {
-      Some(n) =>
-      dclamp(n.x0 + (if t - n.t0 >= n.end { n.total } else { ease_come(n.total, n.v0, t - n.t0, tau=n.tau) }), top, most)
+      Some(n) => {
+        let x = n.x0 + (if t - n.t0 >= n.end { n.total } else { ease_come(n.total, n.v0, t - n.t0, tau=n.tau) })
+        // A dock retargeted while travelling out must be able to keep its
+        // velocity for the turn, even past its new top.
+        if n.dock {
+          dmin(x, most)
+        } else {
+          dclamp(x, top, most)
+        }
+      }
       Option::None => dclamp(self.x.get(), top, most)
     }
   }
@@ -680,7 +691,7 @@ pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
         _ => ()
       }
       match self.notch.get() {
-        Some(n) => self.notch.set(Some({ let base_1 : Notch = n; Notch::{ x0: n.x0 + d, total: base_1.total, v0: base_1.v0, t0: base_1.t0, tau: base_1.tau, end: base_1.end, by_user: base_1.by_user } }))
+        Some(n) => self.notch.set(Some({ let base_1 : Notch = n; Notch::{ x0: n.x0 + d, total: base_1.total, v0: base_1.v0, t0: base_1.t0, tau: base_1.tau, end: base_1.end, by_user: base_1.by_user, dock: base_1.dock } }))
         Option::None => ()
       }
       self.offset_said()
@@ -745,7 +756,7 @@ fn Scroll::most_now(self : Scroll) -> Double {
 /// How far up the hand takes it, followed (0 when nothing is tucked or while pulled open / active): for top fade-out
 /// and overflow checks that should ignore a tucked header.
 pub fn Scroll::tuck_height(self : Scroll) -> Double {
-  self.top_now()
+  dmax(0.0, self.top_now())
 }
 
 ///|
@@ -771,6 +782,11 @@ fn Scroll::tuck_origin(self : Scroll) -> Double {
 /// the hand took that out of sight, till it pulls on past there anew (Scroll::pulled): scrolled back up, what is tucked
 /// stays out of sight (scrolling up does not reveal the search header; only pulling down again at the top reveals it).
 fn Scroll::top_now(self : Scroll) -> Double {
+  if self.hold.v is Some(h) {
+    // Keep the part still exposed when a hand catches a closing inset.
+    let bound = dmin(-h.height.get(), self.x.get())
+    if bound < 0.0 { return bound }
+  }
   guard self.tuck_shut.get() && self.tuck_at.get() is Some(at) && (self.tuck_kept)() else { return 0.0 }
   dmax(0.0, dmin(at, self.most_now()))
 }
@@ -1236,7 +1252,14 @@ fn Scroll::other_live_peer(self : Scroll, skip : View) -> Option[(View, Scroll)]
 /// transfers to that peer; otherwise all shared motion (`edge` including parked bounds, `fling`, `past`, `notch`)
 /// and its settle wake are settled to rest at `t` and cancelled so a new host never inherits an old host's gesture.
 fn Scroll::release_host(self : Scroll, old : View, t : Double) -> Unit {
-  match self.other_live_peer(old) {
+  let peer = self.other_live_peer(old)
+  if self.hold.v is Some(h) && h.owner == self.host_peer_key && self.host is Some(current) && current.same(old) {
+    (h.stop)()
+    h.stop = fn() { }
+    h.owner = 0
+    if peer is Some((v, s)) { s.watch_top(v) }
+  }
+  match peer {
     Some((peer_v, peer_s)) =>
     match self.settle_owner.v {
       Some((owner, end_t, on_end)) if owner.same(old) => {
@@ -1618,6 +1641,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let peer_key = scrolls_made.v
   s.host = Some(self)
   s.host_peer_key = peer_key
+  if s.hold.v is Some(h) && h.owner == 0 { s.watch_top(self) }
   s.peers_hosts.set(peer_key, (self, s))
   // (at its foot, told only as that changes: a page's list says it by its blocks (View::scrolls_window); else by how
   // far it can go as last laid out, where it is drawn)
