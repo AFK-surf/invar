@@ -59,7 +59,6 @@
       images,
       inWin,
       invalidateWgpuSurfaces,
-      isRedundantClearRect,
       isSimpleRect,
       isWgpuActive,
       layers,
@@ -67,7 +66,6 @@
       mbBands,
       meshExactInt,
       mipCount,
-      plainClip,
       resetsGlassBinding,
       rtH,
       rtScale,
@@ -110,18 +108,34 @@
   const WGPU_CULL_BATCH_MIN = 1024;
   const WGPU_CULL_WG_SIZE = 256;
   const WGPU_CULL_SLICE_MAX = 65536;
+  const WGPU_ZERO_RESCAN_MAX_DIRTY = 256;
+  const typedArrayNameGet = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)?.get || null;
+  const getTypedArrayName = (v) => {
+    if (!ArrayBuffer.isView(v)) return '';
+    if (typedArrayNameGet) return typedArrayNameGet.call(v) || '';
+    const s = Object.prototype.toString.call(v);
+    return s.startsWith('[object ') ? s.slice(8, -1) : '';
+  };
   const isGpuDrivenEnabled = () => H.env('INVAR_WEB_GPU_DRIVEN') !== '0';
   function invalidateInstShadow(st) {
     if (!st) return;
     st.instShadowValid = false;
     st.instShadowN = -1;
     st.instShadowWin = null;
+    st.instShadowF32Ref = null;
+    st.instShadowF32Gen = -1;
   }
   function invalidateUboShadow(st) {
     if (!st) return;
     st.uboShadowValid = false;
     st.uboShadowLen = 0;
     st.uboShadowWin = null;
+  }
+  function invalidateCullUboShadow(st) {
+    if (!st) return;
+    st.cullUboShadowValid = false;
+    st.cullUboShadowLen = 0;
+    st.cullUboShadowWin = null;
   }
   const WGPU_CORE_KINDS = [0, 1, 2, 3, 4, 7, 9, 10, 11, 16, 17, 18];
   const WGPU_BASIC_KINDS = [0, 1, 2, 3, 4, 11, 16];
@@ -4537,6 +4551,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     try { if (st.standTex) st.standTex.destroy(); } catch {}
     try { if (st.instBuf) st.instBuf.destroy(); } catch {}
     st.instShadowU32 = null;
+    st.instShadowI32 = null;
+    st.instShadowF32 = null;
     invalidateInstShadow(st);
     try { if (st.uboBuf) st.uboBuf.destroy(); } catch {}
     st.uboShadowU32 = null;
@@ -4559,6 +4575,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     st.indirectBuf = null;
     try { if (st.cullUboBuf) st.cullUboBuf.destroy(); } catch {}
     st.cullUboBuf = null;
+    st.cullUboShadowU32 = null;
+    invalidateCullUboShadow(st);
     st.cullBg = null;
     try { if (st.meshVbo) st.meshVbo.destroy(); } catch {}
     try { if (st.meshIbo) st.meshIbo.destroy(); } catch {}
@@ -5158,7 +5176,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       standTex, standView, standImgBg, standOptBg,
       atlasTex, atlasView,
       instBuf, instBufBytes, maxStorageBytes,
-      instShadowU32: null, instShadowN: -1, instShadowWin: null, instShadowValid: false,
+      instShadowU32: null, instShadowI32: null, instShadowF32: null, instShadowN: -1, instShadowWin: null, instShadowValid: false, instShadowF32Ref: null, instShadowF32Gen: -1,
       uboAlign, uboStride, uboFloats, uboCapSlots, maxUboBufBytes, uboBuf, uboCpu, uboI32,
       uboShadowU32: null, uboShadowLen: 0, uboShadowWin: null, uboShadowValid: false,
       postUboStride, postUboFloats, postUboCap, postUboBuf, postUboCpu,
@@ -5170,6 +5188,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       blurCsPipes: null, blurCsReady: false, blurCsCompiling: false, blurCsFailed: false,
       cullDummyIdxBuf,
       cullUboStride, cullUboFloats, cullUboCap: 0, cullUboBuf: null, cullUboCpu: null, cullUboU32: null,
+      cullUboShadowU32: null, cullUboShadowLen: 0, cullUboShadowWin: null, cullUboShadowValid: false,
       cullIdxBuf: null, cullIdxCap: 0,
       wgCountsBuf: null, wgOffsetsBuf: null, cullWgCap: 0,
       indirectBuf: null, indirectCap: 0,
@@ -5321,10 +5340,56 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
     const WGPU_SHORT_CLIP_MASK = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 11) | (1 << 13) | (1 << 16) | (1 << 20) | (1 << 21);
 
+    function plainClipArr(arr, o, sc) {
+      if (arr[o + 44] !== 0 || arr[o + 45] !== 0 || arr[o + 46] !== 0 || arr[o + 47] !== 0) return false;
+      if (arr[o + 24] === 0 && arr[o + 25] === 0 && arr[o + 26] === 0 && arr[o + 27] === 0) return true;
+      const kind = arr[o + 5];
+      const box = kind === 0 || kind === 16;
+      if ((!box && kind !== 1 && kind !== 11) || arr[o + 20] !== 0 || arr[o + 23] !== 0 ||
+          (kind === 0 && arr[o + 22] !== 0) || arr[o + 32] !== 0 || arr[o + 35] !== 0 ||
+          !(sc >= 0.25 && sc <= 16)) return false;
+      const x = arr[o], y = arr[o + 1], w = arr[o + 2], h = arr[o + 3];
+      const x0 = arr[o + 60], y0 = arr[o + 61], x1 = arr[o + 62], y1 = arr[o + 63];
+      if (!(w > 0 && h > 0 && x0 < x1 && y0 < y1 &&
+            x >= -32768 && y >= -32768 && x + w <= 32768 && y + h <= 32768 &&
+            x0 >= -32768 && y0 >= -32768 && x1 <= 32768 && y1 <= 32768)) return false;
+      const grow = (box ? 1 : 0) + 0.5 / sc + 0.125;
+      const left = x - x0 - grow, top = y - y0 - grow;
+      const right = x1 - (x + w) - grow, bottom = y1 - (y + h) - grow;
+      const band = 1 + 2 / sc;
+      for (let i = 0; i < 4; i++) {
+        const r = arr[o + 24 + i];
+        if (r === 0) continue;
+        const R = 1.25 * r;
+        if (!(R > 0 && R <= 32768 && arr[o + 28 + i] === 1)) return false;
+        const a = i === 0 || i === 3 ? left : right, b = i < 2 ? top : bottom;
+        if (a > R || b > R) continue;
+        const dx = Math.max(R - a, 0), dy = Math.max(R - b, 0);
+        if (!(R > band && dx * dx + dy * dy < (R - band) * (R - band))) return false;
+      }
+      return true;
+    }
+
+    function isRedundantClearRectArr(arr, i, cw, ch, cr, cg, cb) {
+      if (!(cw > 0 && ch > 0)) return false;
+      const b = i * INST;
+      return Math.round(arr[b + 5]) === 0 && arr[b + 2] > 0 && arr[b + 3] > 0 && arr[b + 4] === 0 && arr[b + 6] <= 0 &&
+        arr[b + 20] === 0 && arr[b + 21] === 0 && arr[b + 22] === 0 && arr[b + 23] === 0 &&
+        arr[b + 24] <= 0 && arr[b + 25] <= 0 && arr[b + 26] <= 0 && arr[b + 27] <= 0 &&
+        arr[b + 32] === 0 &&
+        arr[b + 36] === 0 && arr[b + 37] === 0 && arr[b + 38] === 0 && arr[b + 39] === 0 &&
+        arr[b + 44] === 0 && arr[b + 45] === 0 && arr[b + 46] === 0 && arr[b + 47] === 0 &&
+        arr[b + 53] === 0 && arr[b + 55] === 0 && arr[b + 57] === 0 && arr[b + 59] === 0 &&
+        arr[b] <= 0 && arr[b + 1] <= 0 && arr[b] + arr[b + 2] >= cw && arr[b + 1] + arr[b + 3] >= ch &&
+        arr[b + 16] <= 0 && arr[b + 17] <= 0 && arr[b + 18] >= cw && arr[b + 19] >= ch &&
+        Math.abs(arr[b + 11] - 1) <= 1e-6 &&
+        Math.abs(arr[b + 8] - cr) <= 1e-6 && Math.abs(arr[b + 9] - cg) <= 1e-6 && Math.abs(arr[b + 10] - cb) <= 1e-6;
+    }
+
     function isInsidePlainClip(arr, b, sc) {
       if (arr[b + 44] !== 0 || arr[b + 45] !== 0 || arr[b + 46] !== 0 || arr[b + 47] !== 0) return false;
       if (arr[b + 24] <= 0 && arr[b + 25] <= 0 && arr[b + 26] <= 0 && arr[b + 27] <= 0) return true;
-      if (!(sc > 0 && plainClip(b, sc))) return false;
+      if (!(sc > 0 && plainClipArr(arr, b, sc))) return false;
       const k = Math.round(arr[b + 5]);
       const pad = (k === 0 || k === 16 ? 1 : 0) + 1.0 / sc + 0.25;
       const x = arr[b], y = arr[b + 1], w = arr[b + 2], h = arr[b + 3];
@@ -5363,6 +5428,89 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return true;
     }
 
+    function instStructurallySame(oldArr, newArr, idx, sc, r, g, b, cw, ch, sb) {
+      const off = idx * INST;
+      // 1) kind exact equality (catches NaN / kind switch / kind===12 continuation)
+      if (oldArr[off + 5] !== newArr[off + 5]) return false;
+      const kind = Math.round(oldArr[off + 5]);
+      // 2) tid exact equality (catches texture / glass switch)
+      if (oldArr[off + 20] !== newArr[off + 20]) return false;
+      const tid = oldArr[off + 20] | 0;
+      // 3) adaptive / veil sign & veil enable equality
+      const oldNeg23 = oldArr[off + 23] < 0;
+      const newNeg23 = newArr[off + 23] < 0;
+      if (oldNeg23 !== newNeg23) return false;
+      if (newNeg23 && (kind === 7 || kind === 2) && ((oldArr[off + 6] !== 0) !== (newArr[off + 6] !== 0))) return false;
+      // 4) full-core requirement equality
+      if (needsFullCoreForInst(oldArr, off, kind) !== needsFullCoreForInst(newArr, off, kind)) return false;
+      // 5) basic multi-kind eligibility equality
+      if (isBasicMultiKind(oldArr, off, kind) !== isBasicMultiKind(newArr, off, kind)) return false;
+      // 6) SHORT_CLIP eligibility equality (covers rot, plainClip/rclip, oclip, fade, kind0/5 params)
+      if (isShortClipInst(oldArr, off, kind, sc) !== isShortClipInst(newArr, off, kind, sc)) return false;
+      // 7) kind === 0: fastRect & bandable (strips) equality
+      if (kind === 0) {
+        if (sb.fastRectReady && isFastWgpuRect(oldArr, off, sc) !== isFastWgpuRect(newArr, off, sc)) return false;
+        const oldBand = tid === 0 && oldArr[off + 11] === 0 && oldArr[off + 6] > 0;
+        const newBand = tid === 0 && newArr[off + 11] === 0 && newArr[off + 6] > 0;
+        if (oldBand !== newBand) return false;
+      }
+      // 8) kind === 1: simpleGlyph equality
+      if (kind === 1 && sb.fastGlyphReady) {
+        if (isSimpleGlyph(oldArr, off, sc) !== isSimpleGlyph(newArr, off, sc)) return false;
+      }
+      // 9) leading redundant clear rect boundary equality
+      if (idx < sb.firstClearSkipped) {
+        if (!isRedundantClearRectArr(newArr, idx, cw, ch, r, g, b)) return false;
+      } else if (idx === sb.firstClearSkipped) {
+        if (isRedundantClearRectArr(newArr, idx, cw, ch, r, g, b)) return false;
+      }
+      return true;
+    }
+
+    function scanDiffRangeI32(aI32, bI32, len) {
+      let first = 0;
+      const lim4 = len - 3;
+      while (first < lim4 &&
+             aI32[first] === bI32[first] &&
+             aI32[first + 1] === bI32[first + 1] &&
+             aI32[first + 2] === bI32[first + 2] &&
+             aI32[first + 3] === bI32[first + 3]) {
+        first += 4;
+      }
+      while (first < len && aI32[first] === bI32[first]) first++;
+      if (first >= len) return { first: len, last: -1 };
+      let last = len - 1;
+      while (last > first + 3 &&
+             aI32[last] === bI32[last] &&
+             aI32[last - 1] === bI32[last - 1] &&
+             aI32[last - 2] === bI32[last - 2] &&
+             aI32[last - 3] === bI32[last - 3]) {
+        last -= 4;
+      }
+      while (last > first && aI32[last] === bI32[last]) last--;
+      return { first, last };
+    }
+
+    function resolveSampledTex(src, fallbackMips, mipEncodedSet = null) {
+      if (!src || !src.wgpuView) return null;
+      const tex = src.wgpuTex;
+      if (tex && ((st.pendingMipTex.size > 0 && st.pendingMipTex.has(tex) && !(mipEncodedSet && mipEncodedSet.has(tex))) ||
+          (st.mipBaseOnlyTex.size > 0 && st.mipBaseOnlyTex.has(tex)))) {
+        if (!src.wgpuView0) {
+          src.wgpuView0 = tex.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+        }
+        return { view: src.wgpuView0, mips: 1 };
+      }
+      return { view: src.wgpuView, mips: fallbackMips };
+    }
+
+    function getOptBgForWin(ww, bdView = null) {
+      const adV = ww && ww.adTex ? ww.adTex[ww.adCur].view : st.standView;
+      const veilV = ww && ww.veilTex ? ww.veilTex[ww.veilCur].view : st.standView;
+      const bV = bdView || st.standView;
+      return makeOptBg(bV, adV, veilV);
+    }
+
     // Shared run-batching decision used by both prescanFrame and encodeFramePasses so
     // pipeline readiness, UBO capacity pre-allocation, and pass encoding stay 100% in sync.
     // Computes allShort and bandableCount in the same single pass to avoid repeated scans.
@@ -5397,6 +5545,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         const wantMulti = canMergeNext && !((simpleRect || simpleGlyph) && (sameEnd - start) >= WGPU_FAST_RUN_MIN);
         if (!wantMulti || !allowMulti) {
           return {
+            start,
             end: sameEnd,
             pipeKind: kind,
             fastTag: simpleRect ? 'rect' : (simpleGlyph ? 'glyph' : ''),
@@ -5440,6 +5589,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         if (end === sameEnd) {
           return {
+            start,
             end: sameEnd,
             pipeKind: kind,
             fastTag: simpleRect ? 'rect' : (simpleGlyph ? 'glyph' : ''),
@@ -5451,6 +5601,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           };
         }
         return {
+          start,
           end,
           pipeKind: -1,
           fastTag: '',
@@ -5478,6 +5629,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         end++;
       }
       return {
+        start,
         end,
         pipeKind: kind,
         fastTag: '',
@@ -6535,6 +6687,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         st.cullUboCpu = nextCpu;
         st.cullUboU32 = new Uint32Array(nextCpu.buffer);
         st.cullBg = null;
+        invalidateCullUboShadow(st);
         if (had) grew = true;
       }
       return grew ? 2 : 1;
@@ -7494,23 +7647,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 1;
     }
 
-    function encodeFramePasses(enc, state, ww, origTargetTex, origTargetView, origFormat, tw, th, sc, arr, n, r, g, b, partsTopLeft, clearAlpha = 1, syncCompile = false, hasGlass = true, mipEncodedSet = null, hasBlurLayer = false, hasLens = false, doShift = false, hasVeil = false) {
+    function encodeFramePasses(enc, state, ww, origTargetTex, origTargetView, origFormat, tw, th, sc, arr, n, r, g, b, partsTopLeft, clearAlpha = 1, syncCompile = false, hasGlass = true, mipEncodedSet = null, hasBlurLayer = false, hasLens = false, doShift = false, hasVeil = false, scanRuns = null, scanRunsMeta = null) {
       const bgPipe = (B.fastRectOn ? getFastPipeline('rect', origFormat, syncCompile) : null) ||
         getPipelineFor(0, origFormat, 'premul', syncCompile);
       if (!bgPipe) return 0;
-
-      const resolveSampledTex = (src, fallbackMips) => {
-        if (!src || !src.wgpuView) return null;
-        const tex = src.wgpuTex;
-        if (tex && ((st.pendingMipTex.size > 0 && st.pendingMipTex.has(tex) && !(mipEncodedSet && mipEncodedSet.has(tex))) ||
-            (st.mipBaseOnlyTex.size > 0 && st.mipBaseOnlyTex.has(tex)))) {
-          if (!src.wgpuView0) {
-            src.wgpuView0 = tex.createView({ baseMipLevel: 0, mipLevelCount: 1 });
-          }
-          return { view: src.wgpuView0, mips: 1 };
-        }
-        return { view: src.wgpuView, mips: fallbackMips };
-      };
 
       const writeUbo = (vpW, vpH, scaleV, mips, ox, oy, cullBase = 0) => {
         const slot = state.uboCursor++;
@@ -7595,12 +7735,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (!activePass) beginPass('load');
       };
 
-      const getOptBg = () => {
-        const adV = ww.adTex ? ww.adTex[ww.adCur].view : st.standView;
-        const veilV = ww.veilTex ? ww.veilTex[ww.veilCur].view : st.standView;
-        const bV = bdView || st.standView;
-        return makeOptBg(bV, adV, veilV);
-      };
+      const getOptBg = () => getOptBgForWin(ww, bdView);
 
       const prepareDraw = (pipe, imgView, mips, optBgOverride = null, cullBase = 0) => {
         ensurePass();
@@ -7740,8 +7875,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         let start = 0;
         if (clearAlpha >= 1 && sc > 0 && !drawBg) {
           const cw = tw / sc, ch = th / sc;
-          while (start < pieces && isRedundantClearRect(start, cw, ch, r, g, b)) start++;
+          while (start < pieces && isRedundantClearRectArr(arr, start, cw, ch, r, g, b)) start++;
         }
+        const canReuseRegionRuns = !!(scanRuns && scanRunsMeta && !syncCompile &&
+          !hasGlass && !hasBlurLayer && !hasLens && !hasVeil &&
+          scanRunsMeta.format === origFormat && scanRunsMeta.sc === sc);
+        let regionRunIdx = 0;
 
         while (start < n) {
           const tid = arr[start * INST + 20] | 0;
@@ -7981,7 +8120,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               let cView = st.standView, cmips = 1, cSkip = false;
               if (ctid > 0) {
                 const src = texSourceOf(ctid);
-                const resolved = resolveSampledTex(src, (ctid <= STREAM_TEX && src && src.mips) ? src.mips : 1);
+                const resolved = resolveSampledTex(src, (ctid <= STREAM_TEX && src && src.mips) ? src.mips : 1, mipEncodedSet);
                 if (resolved) {
                   cView = resolved.view;
                   cmips = resolved.mips;
@@ -8181,7 +8320,19 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           const fastRectReady = !!(fastRectPipe || (tid === 0 && B.fastRectOn && st.fastPipes.has('rect:' + curFormat)));
           const fastGlyphReady = !!(fastGlyphPipe || (tid === 0 && st.fastPipes.has('glyph:' + curFormat)));
           const allowMulti = hasPipelineReady(-1, curFormat, 'premul', false, false);
-          const run = scanBatchRun(arr, start, n, sc, donorOf, fastRectReady, fastGlyphReady, allowMulti);
+          let run = null;
+          if (canReuseRegionRuns && bstack.length === 0 && curFormat === origFormat &&
+              ((B.fastRectOn && st.fastPipes.has('rect:' + curFormat)) === scanRunsMeta.fastRectReady) &&
+              (st.fastPipes.has('glyph:' + curFormat) === scanRunsMeta.fastGlyphReady) &&
+              (allowMulti === scanRunsMeta.allowMulti)) {
+            while (regionRunIdx < scanRuns.length && scanRuns[regionRunIdx].start < start) regionRunIdx++;
+            if (regionRunIdx < scanRuns.length && scanRuns[regionRunIdx].start === start) {
+              run = scanRuns[regionRunIdx++];
+            }
+          }
+          if (!run) {
+            run = scanBatchRun(arr, start, n, sc, donorOf, fastRectReady, fastGlyphReady, allowMulti);
+          }
           if (run.wantMulti && !allowMulti && B.firstFrameSubmitted) {
             ensurePipelineAsync(-1, curFormat, 'premul', false, false, false);
           }
@@ -8250,7 +8401,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           let skip = false;
           if (!h && tid > 0) {
             const src = texSourceOf(tid);
-            const resolved = resolveSampledTex(src, (tid <= STREAM_TEX && src && src.mips) ? src.mips : 1);
+            const resolved = resolveSampledTex(src, (tid <= STREAM_TEX && src && src.mips) ? src.mips : 1, mipEncodedSet);
             if (!resolved) {
               if (tid > STREAM_TEX) {
                 if (tid > LAYER_TEX) B.drewMissing = true;
@@ -8295,14 +8446,30 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           let start = 0;
           if (clearAlpha >= 1 && sc > 0) {
             const cw = tw / sc, ch = th / sc;
-            while (start < pieces && isRedundantClearRect(start, cw, ch, r, g, b)) start++;
+            while (start < pieces && isRedundantClearRectArr(arr, start, cw, ch, r, g, b)) start++;
           }
+          const firstClearSkipped = start;
+
+          const fastRectPipe = B.fastRectOn ? getFastPipeline('rect', curFormat, false) : null;
+          const fastGlyphPipe = getFastPipeline('glyph', curFormat, false);
+          const fastRectReady = !!fastRectPipe;
+          const fastGlyphReady = !!fastGlyphPipe;
+          const allowMulti = hasPipelineReady(-1, curFormat, 'premul', false, false);
+          const canReuseRuns = !!(scanRuns && scanRunsMeta &&
+            scanRunsMeta.format === curFormat && scanRunsMeta.sc === sc &&
+            scanRunsMeta.fastRectReady === fastRectReady &&
+            scanRunsMeta.fastGlyphReady === fastGlyphReady &&
+            scanRunsMeta.allowMulti === allowMulti);
+          let scanRunIdx = 0;
 
           const ops = [];
           const cullJobs = [];
+          const usedTids = [];
+          let seenTids = null;
           let cullIdxCursor = 0;
           let cullWgCursor = 0;
           let canBundle = true;
+          let hasPendingUpgrade = false;
           const vpW = tw / sc;
           const vpH = th / sc;
 
@@ -8311,18 +8478,24 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             const kind = Math.round(arr[start * INST + 5]);
             if (kind === 12) { start++; continue; }
             const h = kind === 9;
-            const fastRectPipe = (tid === 0 && kind === 0 && B.fastRectOn)
-              ? getFastPipeline('rect', curFormat, false)
-              : null;
-            const fastGlyphPipe = (tid === 0 && kind === 1)
-              ? getFastPipeline('glyph', curFormat, false)
-              : null;
-            const fastRectReady = !!(fastRectPipe || (tid === 0 && B.fastRectOn && st.fastPipes.has('rect:' + curFormat)));
-            const fastGlyphReady = !!(fastGlyphPipe || (tid === 0 && st.fastPipes.has('glyph:' + curFormat)));
-            const allowMulti = hasPipelineReady(-1, curFormat, 'premul', false, false);
-            const run = scanBatchRun(arr, start, n, sc, null, fastRectReady, fastGlyphReady, allowMulti);
-            if (run.wantMulti && !allowMulti && B.firstFrameSubmitted) {
-              ensurePipelineAsync(-1, curFormat, 'premul', false, false, false);
+            if (tid === 0 && kind === 0 && B.fastRectOn && !fastRectReady) hasPendingUpgrade = true;
+            if (tid === 0 && kind === 1 && !fastGlyphReady) hasPendingUpgrade = true;
+            let run = null;
+            if (canReuseRuns) {
+              while (scanRunIdx < scanRuns.length && scanRuns[scanRunIdx].start < start) scanRunIdx++;
+              if (scanRunIdx < scanRuns.length && scanRuns[scanRunIdx].start === start) {
+                run = scanRuns[scanRunIdx++];
+              }
+            }
+            if (!run) {
+              run = scanBatchRun(arr, start, n, sc, null, fastRectReady, fastGlyphReady, allowMulti);
+            }
+            if (run.wantMulti && !allowMulti) {
+              hasPendingUpgrade = true;
+              if (B.firstFrameSubmitted) ensurePipelineAsync(-1, curFormat, 'premul', false, false, false);
+            }
+            if (run.multi && ((B.fastRectOn && !fastRectReady) || !fastGlyphReady)) {
+              hasPendingUpgrade = true;
             }
             const end = run.end;
             const blendMode = h ? 'destout' : 'premul';
@@ -8338,13 +8511,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               if (tid === 0 && !run.multi && !run.runCore && !h && allowMulti &&
                   isBasicMultiKind(arr, start * INST, pipeKind) &&
                   !hasPipelineReady(pipeKind, curFormat, blendMode, false, false)) {
+                hasPendingUpgrade = true;
                 if (B.firstFrameSubmitted) ensurePipelineAsync(pipeKind, curFormat, blendMode, false, false, false);
                 pipeKind = -1;
               }
               let useShort = !h && run.allShort;
               if (pipeKind === -1 && useShort && !hasPipelineReady(-1, curFormat, blendMode, true, false)) {
+                hasPendingUpgrade = true;
                 if (B.firstFrameSubmitted) ensurePipelineAsync(-1, curFormat, blendMode, false, true, false);
                 useShort = false;
+              } else if (useShort && !hasPipelineReady(pipeKind, curFormat, blendMode, true, run.runCore)) {
+                hasPendingUpgrade = true;
               }
               resolvedPipeKind = pipeKind;
               resolvedUseShort = useShort;
@@ -8357,7 +8534,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             let skip = false;
             if (!h && tid > 0) {
               const src = texSourceOf(tid);
-              const resolved = resolveSampledTex(src, (tid <= STREAM_TEX && src && src.mips) ? src.mips : 1);
+              const resolved = resolveSampledTex(src, (tid <= STREAM_TEX && src && src.mips) ? src.mips : 1, mipEncodedSet);
+              if (!seenTids) seenTids = new Set();
+              if (!seenTids.has(tid)) {
+                seenTids.add(tid);
+                usedTids.push({ tid, view: resolved ? resolved.view : null, mips: resolved ? resolved.mips : 0 });
+              }
               if (!resolved) {
                 if (tid > STREAM_TEX) {
                   if (tid > LAYER_TEX) B.drewMissing = true;
@@ -8426,6 +8608,13 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                     ops.push({ pipe, imgView: view, mips, start: s0, count: end - s0, indirectOff: -1, cullBase: 0, bandable: isBandable, uboSlot: -1 });
                   }
                   handled = true;
+                } else {
+                  const cullKey = run.fastTag
+                    ? `fast:${run.fastTag}:${curFormat}`
+                    : `basic:${resolvedPipeKind}:${curFormat}:${blendMode}:${resolvedUseShort ? 1 : 0}`;
+                  if (!st.cullCsFailed && !st.cullRenderFailed.has(cullKey)) {
+                    hasPendingUpgrade = true;
+                  }
                 }
               }
               if (!handled) {
@@ -8467,6 +8656,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           }
 
           if (ops.length === 0) {
+            if (ww) ww.solidBundle = null;
             beginPass('clear', { r, g, b, a: clearAlpha });
             endPass();
             return 1;
@@ -8509,12 +8699,61 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 const a = sb.ops[oi], bOp = ops[oi];
                 if (a.pipe !== bOp.pipe || a.imgView !== bOp.imgView || a.mips !== bOp.mips ||
                     a.start !== bOp.start || a.count !== bOp.count ||
-                    a.indirectOff !== bOp.indirectOff || a.uboSlot !== bOp.uboSlot) {
+                    a.indirectOff !== bOp.indirectOff || a.uboSlot !== bOp.uboSlot ||
+                    a.cullBase !== bOp.cullBase) {
                   hit = false;
                   break;
                 }
               }
             }
+            const fullyUpgraded = !!(B.firstFrameSubmitted && !B.drewMissing && !B.missing && !hasPendingUpgrade && B.gadN === 0);
+            const uboCount = state.uboCursor;
+            const cullCount = state.cullCursor;
+            const snapshotBundleMeta = (bundleObj) => {
+              const uboLen = uboCount * st.uboFloats;
+              const uboSnapshot = uboLen > 0 ? new Uint32Array(st.uboCpu.buffer, st.uboCpu.byteOffset, uboLen).slice() : null;
+              const cullLen = cullCount * st.cullUboFloats;
+              const cullUboSnapshot = (cullLen > 0 && st.cullUboU32) ? st.cullUboU32.slice(0, cullLen) : null;
+              return {
+                bundle: bundleObj,
+                fmt: origFormat,
+                gen: st.gen,
+                instBuf: st.instBuf,
+                uboBuf: st.uboBuf,
+                atlasView: st.atlasView,
+                cullIdxBuf: curCullIdxBuf,
+                indirectBuf: st.indirectBuf,
+                cullUboBuf: cullJobs.length > 0 ? st.cullUboBuf : null,
+                wgCountsBuf: cullJobs.length > 0 ? st.wgCountsBuf : null,
+                wgOffsetsBuf: cullJobs.length > 0 ? st.wgOffsetsBuf : null,
+                optBg,
+                W: tw,
+                Hh: th,
+                sc,
+                n,
+                cssW: B.cssW,
+                cssH: B.cssH,
+                r,
+                g,
+                b,
+                glassLightAngle: B.glassLightAngle,
+                firstClearSkipped,
+                stripsOn: B.stripsOn,
+                fastRectOn: B.fastRectOn,
+                fastRectReady,
+                fastGlyphReady,
+                allowMulti,
+                cullCsReady: st.cullCsReady,
+                fullyUpgraded,
+                cullJobs,
+                cullCount,
+                cullUboSnapshot,
+                uboCount,
+                uboSnapshot,
+                usedTids,
+                ops,
+              };
+            };
             if (!hit) {
               const rbe = device.createRenderBundleEncoder({ colorFormats: [origFormat] });
               const fbg = ensureFrameBg();
@@ -8536,21 +8775,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 }
               }
               const bundle = rbe.finish();
-              ww.solidBundle = {
-                bundle,
-                fmt: origFormat,
-                gen: st.gen,
-                instBuf: st.instBuf,
-                uboBuf: st.uboBuf,
-                atlasView: st.atlasView,
-                cullIdxBuf: curCullIdxBuf,
-                indirectBuf: st.indirectBuf,
-                optBg,
-                W: tw,
-                Hh: th,
-                sc,
-                ops,
-              };
+              ww.solidBundle = snapshotBundleMeta(bundle);
+            } else {
+              ww.solidBundle = snapshotBundleMeta(sb.bundle);
             }
             beginPass('clear', { r, g, b, a: clearAlpha });
             activePass.executeBundles([ww.solidBundle.bundle]);
@@ -8605,6 +8832,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const fastGlyphSurf = getFastPipeline('glyph', origFormat, false);
       const fastRectRgba8 = (B.fastRectOn && origFormat !== 'rgba8unorm') ? st.fastPipes.get('rect:rgba8unorm') || null : fastRectSurf;
       const fastGlyphRgba8 = origFormat !== 'rgba8unorm' ? st.fastPipes.get('glyph:rgba8unorm') || null : fastGlyphSurf;
+      const allowMultiSurf = hasPipelineReady(-1, origFormat, 'premul', false, false);
       let ready = !!(fastRectSurf || getPipelineFor(0, origFormat, 'premul', false, false, false));
       let blurPops = 0;
       let glassCaptures = 0;
@@ -8615,6 +8843,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let hasGlass = false;
       let hasBlurLayer = false;
       let hasVeil = false;
+      const runs = [];
+      let collectRuns = true;
       let blurDepth = 0;
       let prevGlassTid = 0;
       let prevRunKind = -1;
@@ -8749,7 +8979,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         const fastRectReady = !!(isRgba8 ? fastRectRgba8 : fastRectSurf);
         const fastGlyphReady = !!(isRgba8 ? fastGlyphRgba8 : fastGlyphSurf);
         const curFmt = isRgba8 ? 'rgba8unorm' : origFormat;
-        const allowMulti = hasPipelineReady(-1, curFmt, 'premul', false, false);
+        const allowMulti = isRgba8 ? hasPipelineReady(-1, curFmt, 'premul', false, false) : allowMultiSurf;
         const run = scanBatchRun(arr, i, n, B.dpr, null, fastRectReady, fastGlyphReady, allowMulti);
         if (run.wantMulti && !allowMulti && B.firstFrameSubmitted) {
           ensurePipelineAsync(-1, curFmt, 'premul', false, false, false);
@@ -8764,6 +8994,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               if ((kind === 7 || kind === 2) && arr[jb + 6] !== 0) hasVeil = true;
             }
           }
+        }
+        if (collectRuns) {
+          if (hasGlass || hasBlurLayer || lensCount > 0 || hasVeil || isRgba8) collectRuns = false;
+          else runs.push(run);
         }
         if (!run.fastTag) {
           const blendMode = run.pipeKind === 9 ? 'destout' : 'premul';
@@ -8783,7 +9017,273 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         i = run.end;
       }
-      return { unsupKind, ready, blurPops, glassCaptures, lensCount, runCount, bandable, adaptiveNonGlass, hasGlass, hasBlurLayer, hasLens: lensCount > 0, hasVeil };
+      const pureSolidRuns = (collectRuns && !hasGlass && !hasBlurLayer && lensCount === 0 && !hasVeil && unsupKind < 0);
+      return {
+        unsupKind, ready, blurPops, glassCaptures, lensCount, runCount, bandable, adaptiveNonGlass,
+        hasGlass, hasBlurLayer, hasLens: lensCount > 0, hasVeil,
+        runs: pureSolidRuns ? runs : null,
+        runsMeta: pureSolidRuns ? {
+          format: origFormat,
+          sc: B.dpr,
+          fastRectReady: !!fastRectSurf,
+          fastGlyphReady: !!fastGlyphSurf,
+          allowMulti: allowMultiSurf,
+        } : null,
+      };
+    }
+
+    function syncUboBuffer(srcU32, uboLen, curWin) {
+      let sameUbo = st.uboShadowValid && st.uboShadowWin === curWin && st.uboShadowLen === uboLen &&
+        st.uboShadowU32 && st.uboShadowU32.length >= uboLen;
+      if (sameUbo) {
+        const sh = st.uboShadowU32;
+        for (let ui = 0; ui < uboLen; ui++) {
+          if (srcU32[ui] !== sh[ui]) { sameUbo = false; break; }
+        }
+      }
+      if (!sameUbo) {
+        if (!st.uboShadowU32 || st.uboShadowU32.length < uboLen) {
+          st.uboShadowU32 = new Uint32Array(Math.max(uboLen, st.uboCapSlots * st.uboFloats));
+        }
+        st.uboShadowU32.set(srcU32, 0);
+        st.uboShadowLen = uboLen;
+        st.uboShadowWin = curWin;
+        st.uboShadowValid = true;
+        queue.writeBuffer(st.uboBuf, 0, srcU32, 0, uboLen);
+      }
+    }
+
+    function syncCullUboBuffer(srcU32, cullLen, curWin) {
+      let sameCull = st.cullUboShadowValid && st.cullUboShadowWin === curWin && st.cullUboShadowLen === cullLen &&
+        st.cullUboShadowU32 && st.cullUboShadowU32.length >= cullLen;
+      if (sameCull) {
+        const sh = st.cullUboShadowU32;
+        for (let ci = 0; ci < cullLen; ci++) {
+          if (srcU32[ci] !== sh[ci]) { sameCull = false; break; }
+        }
+      }
+      if (!sameCull) {
+        if (!st.cullUboShadowU32 || st.cullUboShadowU32.length < cullLen) {
+          st.cullUboShadowU32 = new Uint32Array(Math.max(cullLen, st.cullUboCap * st.cullUboFloats));
+        }
+        st.cullUboShadowU32.set(srcU32, 0);
+        st.cullUboShadowLen = cullLen;
+        st.cullUboShadowWin = curWin;
+        st.cullUboShadowValid = true;
+        queue.writeBuffer(st.cullUboBuf, 0, srcU32, 0, cullLen);
+      }
+    }
+
+    function tryZeroRescanSolidFastPath(buf, n, r, g, b, forceCv, W, Hh) {
+      if (forceCv || !isGpuDrivenEnabled() || !(n > 0)) return null;
+      const bufTag = getTypedArrayName(buf);
+      const isF32 = bufTag === 'Float32Array' && (buf.byteOffset & 3) === 0;
+      const isF64 = bufTag === 'Float64Array';
+      if (!isF32 && !isF64) return null;
+      const len = n * INST;
+      const totalU32 = len + INST;
+      if (buf.length < len) return null;
+      const curWin = B.wgpuWin;
+      const sb = curWin && curWin.solidBundle;
+      if (!sb || !sb.fullyUpgraded || sb.n !== n || sb.fmt !== surfFmt || sb.gen !== st.gen ||
+          sb.W !== W || sb.Hh !== Hh || sb.sc !== B.dpr) return null;
+      const curCullIdxBuf = st.cullIdxBuf || st.cullDummyIdxBuf;
+      if (sb.instBuf !== st.instBuf || sb.uboBuf !== st.uboBuf || sb.atlasView !== st.atlasView ||
+          sb.cullIdxBuf !== curCullIdxBuf || sb.indirectBuf !== st.indirectBuf) return null;
+      if (sb.stripsOn !== B.stripsOn || sb.fastRectOn !== B.fastRectOn || sb.glassLightAngle !== B.glassLightAngle) return null;
+      const curFastRectReady = !!(B.fastRectOn && st.fastPipes.has('rect:' + surfFmt));
+      const curFastGlyphReady = st.fastPipes.has('glyph:' + surfFmt);
+      const curAllowMulti = hasPipelineReady(-1, surfFmt, 'premul', false, false);
+      if (sb.fastRectReady !== curFastRectReady || sb.fastGlyphReady !== curFastGlyphReady ||
+          sb.allowMulti !== curAllowMulti || sb.cullCsReady !== st.cullCsReady) return null;
+      if (sb.cullJobs.length > 0 && (!st.cullCsReady || !st.cullCsPipes ||
+          sb.cullUboBuf !== st.cullUboBuf || sb.wgCountsBuf !== st.wgCountsBuf || sb.wgOffsetsBuf !== st.wgOffsetsBuf)) {
+        return null;
+      }
+      const needValidate = !curWin.firstValidated || curWin.validatedW !== W || curWin.validatedH !== Hh;
+      if (B.shiftHas || (B.dirtyTold && !B.dirtyWhole) || B.missing || B.rendering ||
+          B.refFrameName !== null || views.size !== 0 || B.videoPending() || B.adSettling || B.gadN !== 0 ||
+          (st.pendingMipmaps && st.pendingMipmaps.length > 0) || needValidate) {
+        return null;
+      }
+      if (!st.instShadowValid || st.instShadowWin !== curWin || st.instShadowN !== n ||
+          !B.lastKept || B.lastN !== n || B.f32.length < totalU32 ||
+          !st.instShadowU32 || st.instShadowU32.length < totalU32 || !st.instShadowI32 || !st.instShadowF32 ||
+          B.f32 !== st.instShadowF32Ref || B.f32Gen !== st.instShadowF32Gen) {
+        return null;
+      }
+      if (sb.optBg !== getOptBgForWin(curWin, null)) return null;
+      if (sb.usedTids.length > 0) {
+        for (let ti = 0; ti < sb.usedTids.length; ti++) {
+          const ut = sb.usedTids[ti];
+          const src = texSourceOf(ut.tid);
+          const res = resolveSampledTex(src, (ut.tid <= STREAM_TEX && src && src.mips) ? src.mips : 1, null);
+          const curView = res ? res.view : null;
+          const curMips = res ? res.mips : 0;
+          if (curView !== ut.view || curMips !== ut.mips) return null;
+        }
+      }
+
+      let diff;
+      let newArr;
+      if (isF32) {
+        const srcI32 = new Int32Array(buf.buffer, buf.byteOffset, len);
+        diff = scanDiffRangeI32(srcI32, st.instShadowI32, len);
+        newArr = buf;
+      } else {
+        st.instShadowF32Gen = -1;
+        B.f32.set(buf.subarray(0, len), 0);
+        const f32I32 = new Int32Array(B.f32.buffer, B.f32.byteOffset, len);
+        diff = scanDiffRangeI32(f32I32, st.instShadowI32, len);
+        newArr = B.f32;
+      }
+
+      const sentinelDirty = !Object.is(r, B.lastR) || !Object.is(g, B.lastG) || !Object.is(b, B.lastB) ||
+        !Object.is(B.cssW, sb.cssW) || !Object.is(B.cssH, sb.cssH);
+      const cw = W / B.dpr, ch = Hh / B.dpr;
+      let structuralOk = true;
+      if (r !== sb.r || g !== sb.g || b !== sb.b) {
+        if (sb.firstClearSkipped > 0 || isRedundantClearRectArr(newArr, 0, cw, ch, r, g, b)) {
+          structuralOk = false;
+        }
+      }
+      const hasDirty = diff.first < len;
+      const firstInst = hasDirty ? ((diff.first / INST) | 0) : 0;
+      const lastInst = hasDirty ? ((diff.last / INST) | 0) : -1;
+      const dirtyInsts = hasDirty ? (lastInst - firstInst + 1) : 0;
+      if (structuralOk && dirtyInsts > Math.min(WGPU_ZERO_RESCAN_MAX_DIRTY, n)) {
+        structuralOk = false;
+      }
+      if (structuralOk && hasDirty) {
+        const oldArr = st.instShadowF32;
+        for (let idx = firstInst; idx <= lastInst; idx++) {
+          if (!instStructurallySame(oldArr, newArr, idx, B.dpr, r, g, b, cw, ch, sb)) {
+            structuralOk = false;
+            break;
+          }
+        }
+      }
+      if (!structuralOk) {
+        return { status: null, copiedF32: isF64, diff, sentinelDirty };
+      }
+
+      try {
+        const swapTex = curWin.ctx.getCurrentTexture();
+        const swapView = swapTex.createView();
+        const enc = device.createCommandEncoder();
+        if (sb.cullJobs.length > 0) {
+          const cullBg = ensureCullBg();
+          const cp = enc.beginComputePass();
+          cp.setPipeline(st.cullCsPipes.count);
+          for (let ji = 0; ji < sb.cullJobs.length; ji++) {
+            const job = sb.cullJobs[ji];
+            cp.setBindGroup(0, cullBg, [job.uboSlot * st.cullUboStride]);
+            cp.dispatchWorkgroups(job.wgCount, 1, 1);
+          }
+          cp.setPipeline(st.cullCsPipes.scan);
+          for (let ji = 0; ji < sb.cullJobs.length; ji++) {
+            const job = sb.cullJobs[ji];
+            cp.setBindGroup(0, cullBg, [job.uboSlot * st.cullUboStride]);
+            cp.dispatchWorkgroups(1, 1, 1);
+          }
+          cp.setPipeline(st.cullCsPipes.scatter);
+          for (let ji = 0; ji < sb.cullJobs.length; ji++) {
+            const job = sb.cullJobs[ji];
+            cp.setBindGroup(0, cullBg, [job.uboSlot * st.cullUboStride]);
+            cp.dispatchWorkgroups(job.wgCount, 1, 1);
+          }
+          cp.end();
+        }
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{
+            view: swapView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r, g, b, a: 1 },
+          }],
+        });
+        pass.setViewport(0, 0, W, Hh, 0, 1);
+        pass.setScissorRect(0, 0, W, Hh);
+        pass.executeBundles([sb.bundle]);
+        pass.end();
+        const cmdBuf = enc.finish();
+
+        st.instShadowF32Gen = -1;
+        if (hasDirty) {
+          const firstU32 = diff.first;
+          const lastU32 = diff.last;
+          const dirtyLen = lastU32 + 1 - firstU32;
+          if (isF32) {
+            B.f32.set(buf.subarray(firstU32, lastU32 + 1), firstU32);
+          }
+          const srcU32 = new Uint32Array(newArr.buffer, newArr.byteOffset, len);
+          if (dirtyLen * 10 < totalU32 * 6) {
+            st.instShadowU32.set(srcU32.subarray(firstU32, lastU32 + 1), firstU32);
+            queue.writeBuffer(st.instBuf, firstU32 * 4, srcU32, firstU32, dirtyLen);
+          } else {
+            st.instShadowU32.set(srcU32, 0);
+            queue.writeBuffer(st.instBuf, 0, srcU32, 0, len);
+          }
+        }
+        if (sentinelDirty) {
+          B.f32.fill(0, len, len + INST);
+          B.f32[len] = -16; B.f32[len + 1] = -16; B.f32[len + 2] = B.cssW + 32; B.f32[len + 3] = B.cssH + 32;
+          B.f32[len + 8] = r; B.f32[len + 9] = g; B.f32[len + 10] = b; B.f32[len + 11] = 1;
+          B.f32[len + 16] = -1e9; B.f32[len + 17] = -1e9; B.f32[len + 18] = 1e9; B.f32[len + 19] = 1e9;
+          const sentU32 = new Uint32Array(B.f32.buffer, B.f32.byteOffset + len * 4, INST);
+          st.instShadowU32.set(sentU32, len);
+          queue.writeBuffer(st.instBuf, len * 4, sentU32, 0, INST);
+          sb.r = r; sb.g = g; sb.b = b;
+          sb.cssW = B.cssW; sb.cssH = B.cssH;
+        }
+        if (sb.uboCount > 0 && sb.uboSnapshot) {
+          syncUboBuffer(sb.uboSnapshot, sb.uboCount * st.uboFloats, curWin);
+        }
+        if (sb.cullCount > 0 && sb.cullUboSnapshot && st.cullUboBuf) {
+          syncCullUboBuffer(sb.cullUboSnapshot, sb.cullCount * st.cullUboFloats, curWin);
+        }
+        queue.submit([cmdBuf]);
+      } catch (e) {
+        invalidateInstShadow(st);
+        invalidateUboShadow(st);
+        invalidateCullUboShadow(st);
+        curWin.solidBundle = null;
+        H.log('invar webgpu present error: ' + e);
+        return { status: wgpuFallbackAndMaybeReplay('wgpu-present-error', buf, n, r, g, b) };
+      }
+
+      B.f32Gen++;
+      st.instShadowF32Ref = B.f32;
+      st.instShadowF32Gen = B.f32Gen;
+      B.lastN = n; B.lastR = r; B.lastG = g; B.lastB = b; B.lastKept = true;
+      B.adMode = 1;
+      B.adCurDt = adNextDt();
+      B.adFrameSerial++;
+      B.adSameAgain = false;
+      B.adToldSame = false;
+      B.adStreamsSeen = B.streamShows;
+      B.shiftHas = false;
+      B.dirty = [];
+      B.dirtyWhole = false;
+      B.dirtyTold = false;
+      B.curW = W; B.curH = Hh; B.curScale = B.dpr;
+      B.donorPlanReady = true;
+      B.drewMissing = false;
+      B.glassDrawn = false;
+      B.missing = false;
+      adFinalizeFrame(true, B.adFrameSerial);
+      curWin.swapOk = true;
+      curWin.swapW = W;
+      curWin.swapH = Hh;
+      curWin.swapDpr = B.dpr;
+      curWin.cvOk = false;
+      if (B.winActive === 0) B.firstFrameSubmitted = true;
+      curWin.validatedW = W;
+      curWin.validatedH = Hh;
+      curWin.firstValidated = true;
+      if (B.firstFrameSubmitted) scheduleWgpuPrewarm();
+      finishPresent();
+      return { status: 'presented' };
     }
 
     function wgpuPresentInternal(fromCache, buf, n, r, g, b, forceCv = false) {
@@ -8796,6 +9296,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
       const haveSurface = (B.wgpuWin.cv && B.wgpuWin.cvOk && B.wgpuWin.cv.w === W && B.wgpuWin.cv.h === Hh && B.wgpuWin.cvDpr === B.dpr) ||
         (B.wgpuWin.swapOk && B.wgpuWin.swapW === W && B.wgpuWin.swapH === Hh && B.wgpuWin.swapDpr === B.dpr);
+      let preDiff = null;
       if (!fromCache) {
         B.adToldSame = B.dirtyTold && !B.dirtyWhole && !B.shiftHas && B.dirty.length === 0 && !B.missing && haveSurface;
         const quiet = B.adToldSame && !B.adSettling && !B.videoPending() && shotAt < 0 && !B.rendering && B.refFrameName === null;
@@ -8806,10 +9307,27 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           glassIdleTick();
           return 'quiet';
         }
+        const fastRes = tryZeroRescanSolidFastPath(buf, n, r, g, b, forceCv, W, Hh);
+        if (fastRes && fastRes.status !== null) {
+          return fastRes.status;
+        }
         const len = n * INST;
-        if (B.f32.length < len + INST) B.f32 = new Float32Array(len * 2 + INST);
-        if (typeof buf.subarray === 'function') B.f32.set(buf.subarray(0, len), 0);
-        else for (let i = 0; i < len; i++) B.f32[i] = buf[i];
+        st.instShadowF32Gen = -1;
+        if (fastRes) {
+          if (!fastRes.copiedF32 && fastRes.diff.first < len) {
+            const dirtyLen = fastRes.diff.last + 1 - fastRes.diff.first;
+            if (dirtyLen * 10 < len * 6) {
+              B.f32.set(buf.subarray(fastRes.diff.first, fastRes.diff.last + 1), fastRes.diff.first);
+            } else {
+              B.f32.set(buf.subarray(0, len), 0);
+            }
+          }
+          preDiff = { first: fastRes.diff.first, last: fastRes.diff.last, sentinelDirty: fastRes.sentinelDirty };
+        } else {
+          if (B.f32.length < len + INST) B.f32 = new Float32Array(len * 2 + INST);
+          if (typeof buf.subarray === 'function') B.f32.set(buf.subarray(0, len), 0);
+          else for (let i = 0; i < len; i++) B.f32[i] = buf[i];
+        }
         B.f32Gen++;
         B.f32.fill(0, len, len + INST);
         B.f32[len] = -16; B.f32[len + 1] = -16; B.f32[len + 2] = B.cssW + 32; B.f32[len + 3] = B.cssH + 32;
@@ -8820,10 +9338,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (!B.lastKept) return 'deferred';
         n = B.lastN; r = B.lastR; g = B.lastG; b = B.lastB;
       }
-      return withVideoPictures(n, () => drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface));
+      return withVideoPictures(n, () => drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface, preDiff));
     }
 
-    function drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface) {
+    function drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface, preDiff = null) {
       const scan = prescanFrame(B.f32, n, surfFmt);
       if (st.lost || B.stopped || B.deviceGen !== st.gen || B.activeBackendKind !== 'webgpu' || !B.wgpuWin) {
         return 'deferred';
@@ -8844,7 +9362,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       B.adSameAgain = (fromCache || B.adToldSame) && B.adStreamsSeen === B.streamShows;
       B.adToldSame = false;
       B.adStreamsSeen = B.streamShows;
-      if (scan.hasVeil) veilAssign(n, B.adFrameSerial);
+      if (views.size !== 0) preDiff = null;
+      if (scan.hasVeil) {
+        veilAssign(n, B.adFrameSerial);
+        preDiff = null;
+      }
 
       let doShift = B.shiftHas;
       B.shiftHas = false;
@@ -8973,7 +9495,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             enc, state, curWin, targetTex, targetView, surfFmt,
             W, Hh, B.dpr, B.f32, n, r, g, b,
             (!partsTopLeft || (doShift && !shifted)) ? null : partsTopLeft,
-            1, false, scan.hasGlass, mipEncodedSet, scan.hasBlurLayer, scan.hasLens, doShift, scan.hasVeil
+            1, false, scan.hasGlass, mipEncodedSet, scan.hasBlurLayer, scan.hasLens, doShift, scan.hasVeil,
+            scan.runs, scan.runsMeta
           );
           if (encRes !== 1) {
             slotsInvalidate();
@@ -9033,28 +9556,28 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         } else {
           const srcU32 = new Uint32Array(B.f32.buffer, B.f32.byteOffset, totalU32);
           if (st.instShadowValid && st.instShadowWin === curWin && st.instShadowN === n &&
-              st.instShadowU32 && st.instShadowU32.length >= totalU32) {
+              st.instShadowU32 && st.instShadowU32.length >= totalU32 && st.instShadowI32) {
             const shadow = st.instShadowU32;
-            let firstU32 = 0;
-            const lim4 = totalU32 - 3;
-            while (firstU32 < lim4 &&
-                   srcU32[firstU32] === shadow[firstU32] &&
-                   srcU32[firstU32 + 1] === shadow[firstU32 + 1] &&
-                   srcU32[firstU32 + 2] === shadow[firstU32 + 2] &&
-                   srcU32[firstU32 + 3] === shadow[firstU32 + 3]) {
-              firstU32 += 4;
-            }
-            while (firstU32 < totalU32 && srcU32[firstU32] === shadow[firstU32]) firstU32++;
-            if (firstU32 < totalU32) {
-              let lastU32 = totalU32 - 1;
-              while (lastU32 > firstU32 + 3 &&
-                     srcU32[lastU32] === shadow[lastU32] &&
-                     srcU32[lastU32 - 1] === shadow[lastU32 - 1] &&
-                     srcU32[lastU32 - 2] === shadow[lastU32 - 2] &&
-                     srcU32[lastU32 - 3] === shadow[lastU32 - 3]) {
-                lastU32 -= 4;
+            let firstU32;
+            let lastU32;
+            if (preDiff) {
+              const len = n * INST;
+              firstU32 = preDiff.first;
+              lastU32 = preDiff.last;
+              for (let si = len; si < totalU32; si++) {
+                if (srcU32[si] !== shadow[si]) {
+                  if (lastU32 < 0) firstU32 = si;
+                  lastU32 = si;
+                }
               }
-              while (lastU32 > firstU32 && srcU32[lastU32] === shadow[lastU32]) lastU32--;
+              if (firstU32 >= len && lastU32 < 0) firstU32 = totalU32;
+            } else {
+              const srcI32 = new Int32Array(B.f32.buffer, B.f32.byteOffset, totalU32);
+              const d = scanDiffRangeI32(srcI32, st.instShadowI32, totalU32);
+              firstU32 = d.first;
+              lastU32 = d.last;
+            }
+            if (firstU32 < totalU32) {
               const dirtyLen = lastU32 + 1 - firstU32;
               if (dirtyLen * 10 < totalU32 * 6) {
                 shadow.set(srcU32.subarray(firstU32, lastU32 + 1), firstU32);
@@ -9064,16 +9587,22 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 queue.writeBuffer(st.instBuf, 0, srcU32, 0, totalU32);
               }
             }
+            st.instShadowF32Ref = B.f32;
+            st.instShadowF32Gen = B.f32Gen;
           } else {
             if (!st.instShadowU32 || st.instShadowU32.length < totalU32) {
               let cap = st.instShadowU32 ? st.instShadowU32.length : 4096 * INST;
               while (cap < totalU32) cap *= 2;
               st.instShadowU32 = new Uint32Array(cap);
+              st.instShadowI32 = new Int32Array(st.instShadowU32.buffer);
+              st.instShadowF32 = new Float32Array(st.instShadowU32.buffer);
             }
             st.instShadowU32.set(srcU32, 0);
             st.instShadowN = n;
             st.instShadowWin = curWin;
             st.instShadowValid = true;
+            st.instShadowF32Ref = B.f32;
+            st.instShadowF32Gen = B.f32Gen;
             queue.writeBuffer(st.instBuf, 0, srcU32, 0, totalU32);
           }
         }
@@ -9084,24 +9613,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             invalidateUboShadow(st);
           } else {
             const srcUbo = new Uint32Array(st.uboCpu.buffer, st.uboCpu.byteOffset, uboLen);
-            let sameUbo = st.uboShadowValid && st.uboShadowWin === curWin && st.uboShadowLen === uboLen &&
-              st.uboShadowU32 && st.uboShadowU32.length >= uboLen;
-            if (sameUbo) {
-              const sh = st.uboShadowU32;
-              for (let ui = 0; ui < uboLen; ui++) {
-                if (srcUbo[ui] !== sh[ui]) { sameUbo = false; break; }
-              }
-            }
-            if (!sameUbo) {
-              if (!st.uboShadowU32 || st.uboShadowU32.length < uboLen) {
-                st.uboShadowU32 = new Uint32Array(Math.max(uboLen, st.uboCapSlots * st.uboFloats));
-              }
-              st.uboShadowU32.set(srcUbo, 0);
-              st.uboShadowLen = uboLen;
-              st.uboShadowWin = curWin;
-              st.uboShadowValid = true;
-              queue.writeBuffer(st.uboBuf, 0, srcUbo, 0, uboLen);
-            }
+            syncUboBuffer(srcUbo, uboLen, curWin);
           }
         }
         if (state.postCursor > 0) {
@@ -9117,7 +9629,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           queue.writeBuffer(st.blurCsUboBuf, 0, st.blurCsUboCpu.subarray(0, state.blurCsCursor * st.blurCsUboFloats));
         }
         if (state.cullCursor > 0 && st.cullUboBuf) {
-          queue.writeBuffer(st.cullUboBuf, 0, st.cullUboU32.subarray(0, state.cullCursor * st.cullUboFloats));
+          const cullLen = state.cullCursor * st.cullUboFloats;
+          const srcCull = st.cullUboU32.subarray(0, cullLen);
+          if (!gpuDriven) {
+            queue.writeBuffer(st.cullUboBuf, 0, srcCull);
+            invalidateCullUboShadow(st);
+          } else {
+            syncCullUboBuffer(srcCull, cullLen, curWin);
+          }
         }
         queue.submit([enc.finish()]);
         mipBatch = null;
@@ -9125,6 +9644,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (mipFailed && mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
         flushDeferDestroy(state, true);
       } catch (e) {
+        invalidateInstShadow(st);
+        invalidateUboShadow(st);
+        invalidateCullUboShadow(st);
+        if (curWin) curWin.solidBundle = null;
         if (mipBatch) {
           requeueFailedMipmaps(st, mipBatch);
           mipBatch = null;
@@ -9359,6 +9882,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       try {
         invalidateInstShadow(st);
         invalidateUboShadow(st);
+        invalidateCullUboShadow(st);
         queue.writeBuffer(st.instBuf, 0, copyBuf.subarray(0, (count + 1) * INST));
         for (let ci = 0; ci < state.compInsts.length; ci++) {
           queue.writeBuffer(st.instBuf, (count + 1 + ci) * INST * 4, state.compInsts[ci]);

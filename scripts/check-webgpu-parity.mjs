@@ -96,12 +96,15 @@ function findChrome() {
   return null;
 }
 
-function buildIframeHtml() {
+function buildIframeHtml(probeScan = false) {
+  const probeScript = probeScan
+    ? `\n  window.__scanCounts = { prescan: 0, scanRun: 0 };\n  window.__invarWebgpuUrl = '/host_webgpu.js?probe_scan=1';`
+    : '';
   return `<!doctype html><html><body style="margin:0;background:#000">
 <canvas id="c" width="256" height="256"></canvas>
 <script>
   window.__uncaptured = [];
-  window.__hostLogs = [];
+  window.__hostLogs = [];${probeScript}
   // Deterministic virtual clock for lockstep dt comparison without shot_at=0 (keeps normal adRaf/cv/quiet paths).
   let __vNow = 1000.0;
   window.__stepClock = (ms) => { __vNow += ms; return __vNow; };
@@ -2151,6 +2154,258 @@ function buildHarnessHtml() {
       if (!pass) { report.ok = false; report.errors.push('E23 failed: ' + JSON.stringify(d)); }
     }
 
+    // E24: Stage 3b zero-rescan — 2048-node retained Float32Array canvas:
+    //      (a) color/position mutation hits zero-rescan fast path (dPrescan===0 && dScanRun===0,
+    //          single dirty subarray slice <=128 floats, 0 re-recorded bundles, <=512 B instBuf upload,
+    //          0-diff swapchain readback vs WebGL2)
+    //      (b) structural mutations (rclip, rotation, kind switch) force exit & bundle re-record
+    //          (dPrescan>0 && dScanRun>0) with per-step swapchain readback parity vs WebGL2 (0 stale replay)
+    //      (c) renderPixelsAsync() cache readback matches WebGL2 with 0-diff
+    {
+      const f3b = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu&probe_scan=1');
+      const w3b = f3b.contentWindow;
+      const H3b = w3b.__mbhost;
+      const scanCounts = w3b.__scanCounts;
+      let dev3b = null;
+      let ctx3b = null;
+      let bundleCreates = 0;
+      let executeBundlesCalls = 0;
+      let cullDispatches = 0;
+      const instWriteSizes = [];
+      let trackingWrites = false;
+      const origCfg = w3b.GPUCanvasContext.prototype.configure;
+      const origRbe = w3b.GPUDevice.prototype.createRenderBundleEncoder;
+      const origExB = w3b.GPURenderPassEncoder.prototype.executeBundles;
+      const origDisp = w3b.GPUComputePassEncoder.prototype.dispatchWorkgroups;
+      const origWb = w3b.GPUQueue.prototype.writeBuffer;
+      w3b.GPUCanvasContext.prototype.configure = function(cfg) {
+        dev3b = cfg && cfg.device;
+        ctx3b = this;
+        const usage = ((cfg && cfg.usage) || 0x10) | 0x01; // RENDER_ATTACHMENT | COPY_SRC
+        return origCfg.call(this, Object.assign({}, cfg, { usage }));
+      };
+      w3b.GPUDevice.prototype.createRenderBundleEncoder = function(...a) {
+        bundleCreates++;
+        return origRbe.apply(this, a);
+      };
+      w3b.GPURenderPassEncoder.prototype.executeBundles = function(bundles) {
+        executeBundlesCalls += bundles ? bundles.length : 0;
+        return origExB.call(this, bundles);
+      };
+      w3b.GPUComputePassEncoder.prototype.dispatchWorkgroups = function(...a) {
+        cullDispatches++;
+        return origDisp.apply(this, a);
+      };
+      w3b.GPUQueue.prototype.writeBuffer = function(buf, off, data, dataOff, size) {
+        if (trackingWrites) {
+          const bytes = size !== undefined ? size * (data.BYTES_PER_ELEMENT || 1) : (data && data.byteLength) || 0;
+          instWriteSizes.push(bytes);
+        }
+        return origWb.apply(this, arguments);
+      };
+      const captureSwap3b = () => {
+        const tex = ctx3b.getCurrentTexture();
+        const tw = tex.width, th = tex.height;
+        const bpr = Math.ceil(tw / 64) * 256;
+        const dst = dev3b.createBuffer({ size: th * bpr, usage: 0x09 }); // MAP_READ | COPY_DST
+        const enc = dev3b.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: tex }, { buffer: dst, bytesPerRow: bpr }, [tw, th, 1]);
+        dev3b.queue.submit([enc.finish()]);
+        const isBgra = typeof tex.format === 'string' && tex.format.startsWith('bgra');
+        return dst.mapAsync(1).then(() => {
+          const mapped = new Uint8Array(dst.getMappedRange());
+          const px = new Uint8Array(tw * th * 4);
+          for (let y = 0; y < th; y++) px.set(mapped.subarray(y * bpr, y * bpr + tw * 4), y * tw * 4);
+          if (isBgra) {
+            for (let i = 0; i < px.length; i += 4) { const tmp = px[i]; px[i] = px[i + 2]; px[i + 2] = tmp; }
+          }
+          dst.unmap();
+          dst.destroy();
+          return { px, w: tw, h: th };
+        });
+      };
+
+      const items = [];
+      for (let i = 0; i < 2048; i++) {
+        const vis = i < 64;
+        const x = vis ? ((i % 8) * 15 + 4) : (600 + (i % 32) * 16);
+        const y = vis ? (Math.floor(i / 8) * 15 + 4) : (600 + Math.floor(i / 32) * 16);
+        items.push(makeRect(x, y, 12, 12, 0.16, 0.36, 0.78, 1, 2));
+      }
+      const f32Buf = new w3b.Float32Array(items.length * INST);
+      for (let i = 0; i < items.length; i++) f32Buf.set(items[i], i * INST);
+      const n3b = items.length;
+      const subarrayRanges = [];
+      let trackingSubarray = false;
+      const origSubarray = f32Buf.subarray.bind(f32Buf);
+      f32Buf.subarray = (s, e) => {
+        if (trackingSubarray) subarrayRanges.push([s, e]);
+        return origSubarray(s, e);
+      };
+
+      let step = 0;
+      let warmCount = 0;
+      let bundlesBeforeHit = 0;
+      let execsBeforeHit = 0;
+      let hitZeroRescanOk = false;
+      let hitSubarrayOk = false;
+      let hitWriteBytes = -1;
+      let hitCullDispatches = 0;
+      let rclipRebuilt = false;
+      let rotRebuilt = false;
+      let kindRebuilt = false;
+      const stepScanCounts = { warm: null, step1: null, step2: null, step3: null, step4: null };
+      const stepReads = [];
+      const stepSnaps = [];
+      let done3b;
+      const p3b = new Promise((r) => { done3b = r; });
+
+      H3b.run('e24-stage3b', () => {
+        if (step === 0) {
+          const st0 = H3b.present(f32Buf, n3b, 0.08, 0.09, 0.11);
+          if (st0 === 'presented' || st0 === 'pending-scope') {
+            warmCount++;
+            if (warmCount >= 6 && executeBundlesCalls >= 2 && cullDispatches >= 3) {
+              stepScanCounts.warm = { prescan: scanCounts.prescan, scanRun: scanCounts.scanRun };
+              step = 1;
+              bundlesBeforeHit = bundleCreates;
+              execsBeforeHit = executeBundlesCalls;
+            }
+          }
+          setTimeout(() => H3b.requestFrame(), 15);
+        } else if (step === 1) {
+          // (a) Color + position mutation on 2 visible nodes -> MUST hit zero-rescan fast path!
+          f32Buf[9 * INST + 0] = 21;
+          f32Buf[9 * INST + 8] = 0.96; f32Buf[9 * INST + 9] = 0.14; f32Buf[9 * INST + 10] = 0.10;
+          f32Buf[10 * INST + 8] = 0.12; f32Buf[10 * INST + 9] = 0.92; f32Buf[10 * INST + 10] = 0.32;
+          instWriteSizes.length = 0;
+          subarrayRanges.length = 0;
+          const c0 = cullDispatches;
+          const ps0 = scanCounts.prescan, sr0 = scanCounts.scanRun;
+          trackingWrites = true;
+          trackingSubarray = true;
+          H3b.present(f32Buf, n3b, 0.08, 0.09, 0.11);
+          trackingSubarray = false;
+          trackingWrites = false;
+          const dPrescan = scanCounts.prescan - ps0;
+          const dScanRun = scanCounts.scanRun - sr0;
+          stepScanCounts.step1 = { dPrescan, dScanRun };
+          hitCullDispatches = cullDispatches - c0;
+          hitWriteBytes = instWriteSizes.reduce((a, b) => a + b, 0);
+          hitSubarrayOk = subarrayRanges.length === 1 && (subarrayRanges[0][1] - subarrayRanges[0][0]) <= 128;
+          hitZeroRescanOk = hitSubarrayOk &&
+            dPrescan === 0 && dScanRun === 0 &&
+            (bundleCreates === bundlesBeforeHit) &&
+            (executeBundlesCalls === execsBeforeHit + 1) &&
+            hitCullDispatches >= 3 &&
+            hitWriteBytes > 0 && hitWriteBytes <= 512;
+          stepSnaps.push({ label: 'step1_hit', buf: new Float32Array(f32Buf) });
+          stepReads.push(captureSwap3b());
+          step = 2;
+          H3b.requestFrame();
+        } else if (step === 2) {
+          // (b1) Structural mutation: rounded clip (rclip) on visible node 12
+          const b0 = bundleCreates;
+          const ps0 = scanCounts.prescan, sr0 = scanCounts.scanRun;
+          f32Buf[12 * INST + 24] = 5; f32Buf[12 * INST + 25] = 5; f32Buf[12 * INST + 26] = 5; f32Buf[12 * INST + 27] = 5;
+          f32Buf[12 * INST + 60] = 62; f32Buf[12 * INST + 61] = 18; f32Buf[12 * INST + 62] = 74; f32Buf[12 * INST + 63] = 30;
+          H3b.present(f32Buf, n3b, 0.08, 0.09, 0.11);
+          const dPrescan = scanCounts.prescan - ps0;
+          const dScanRun = scanCounts.scanRun - sr0;
+          stepScanCounts.step2 = { dPrescan, dScanRun };
+          rclipRebuilt = bundleCreates > b0 && dPrescan > 0 && dScanRun > 0;
+          stepSnaps.push({ label: 'step2_rclip', buf: new Float32Array(f32Buf) });
+          stepReads.push(captureSwap3b());
+          step = 3;
+          H3b.requestFrame();
+        } else if (step === 3) {
+          // (b2) Structural mutation: rotation on visible node 13
+          const b0 = bundleCreates;
+          const ps0 = scanCounts.prescan, sr0 = scanCounts.scanRun;
+          f32Buf[13 * INST + 32] = 0.45;
+          f32Buf[13 * INST + 33] = f32Buf[13 * INST + 0] + 6;
+          f32Buf[13 * INST + 34] = f32Buf[13 * INST + 1] + 6;
+          H3b.present(f32Buf, n3b, 0.08, 0.09, 0.11);
+          const dPrescan = scanCounts.prescan - ps0;
+          const dScanRun = scanCounts.scanRun - sr0;
+          stepScanCounts.step3 = { dPrescan, dScanRun };
+          rotRebuilt = bundleCreates > b0 && dPrescan > 0 && dScanRun > 0;
+          stepSnaps.push({ label: 'step3_rot', buf: new Float32Array(f32Buf) });
+          stepReads.push(captureSwap3b());
+          step = 4;
+          H3b.requestFrame();
+        } else if (step === 4) {
+          // (b3) Structural mutation: kind switch (0 -> 16 linear gradient) on visible node 14
+          const b0 = bundleCreates;
+          const ps0 = scanCounts.prescan, sr0 = scanCounts.scanRun;
+          f32Buf[14 * INST + 5] = 16;
+          f32Buf[14 * INST + 8] = 0.95; f32Buf[14 * INST + 9] = 0.55; f32Buf[14 * INST + 10] = 0.12;
+          f32Buf[14 * INST + 12] = 0.20; f32Buf[14 * INST + 13] = 0.15; f32Buf[14 * INST + 14] = 0.90; f32Buf[14 * INST + 15] = 1;
+          f32Buf[14 * INST + 21] = 1; f32Buf[14 * INST + 22] = 0;
+          H3b.present(f32Buf, n3b, 0.08, 0.09, 0.11);
+          const dPrescan = scanCounts.prescan - ps0;
+          const dScanRun = scanCounts.scanRun - sr0;
+          stepScanCounts.step4 = { dPrescan, dScanRun };
+          kindRebuilt = bundleCreates > b0 && dPrescan > 0 && dScanRun > 0;
+          stepSnaps.push({ label: 'step4_kind', buf: new Float32Array(f32Buf) });
+          stepReads.push(captureSwap3b());
+          step = 5;
+          done3b();
+        }
+      }, () => {}, () => {}, () => {}, () => {});
+      await H3b.ready;
+      await Promise.race([p3b, new Promise((_, rej) => setTimeout(() => rej(new Error('E24 timeout')), 12000))]);
+      const stepPxG = await Promise.all(stepReads);
+      // (c) renderPixelsAsync() cache readback
+      const pxG = await H3b.renderPixelsAsync();
+      w3b.GPUCanvasContext.prototype.configure = origCfg;
+      w3b.GPUDevice.prototype.createRenderBundleEncoder = origRbe;
+      w3b.GPURenderPassEncoder.prototype.executeBundles = origExB;
+      w3b.GPUComputePassEncoder.prototype.dispatchWorkgroups = origDisp;
+      w3b.GPUQueue.prototype.writeBuffer = origWb;
+      const b3bBackend = H3b.backendKind();
+      const b3bUncap = w3b.__uncaptured.length;
+      const b3bW = w3b.document.getElementById('c').width;
+      const b3bH = w3b.document.getElementById('c').height;
+      const b3bDpr = w3b.devicePixelRatio || 1;
+      H3b.stop();
+      f3b.remove();
+
+      await Hgl.renderInitAsync(Math.round(b3bW / b3bDpr), Math.round(b3bH / b3bDpr), b3bDpr);
+      const stepDiffs = [];
+      let maxStepDiff = 0;
+      let totalStepDiffPixels = 0;
+      let pxLFinal = null;
+      for (let si = 0; si < stepSnaps.length; si++) {
+        Hgl.present(stepSnaps[si].buf, n3b, 0.08, 0.09, 0.11);
+        const pxLStep = Hgl.renderPixels();
+        const ds = diffPixels(stepPxG[si], pxLStep);
+        stepDiffs.push({ label: stepSnaps[si].label, diffPixels: ds.diffPixels, maxDiff: ds.maxDiff });
+        if (ds.diffPixels < 0 || ds.maxDiff > maxStepDiff) maxStepDiff = ds.diffPixels < 0 ? 255 : ds.maxDiff;
+        if (ds.diffPixels > 0) totalStepDiffPixels += ds.diffPixels;
+        if (si === stepSnaps.length - 1) pxLFinal = pxLStep;
+      }
+      const d = diffPixels(pxG, pxLFinal);
+      const probeActiveOk = !!(stepScanCounts.warm && stepScanCounts.warm.prescan > 0 && stepScanCounts.warm.scanRun > 0);
+      const allStepsOk = stepDiffs.length === 4 && stepDiffs.every((sd) => sd.diffPixels >= 0 && sd.maxDiff <= 1);
+      const pass = probeActiveOk && hitZeroRescanOk && rclipRebuilt && rotRebuilt && kindRebuilt && allStepsOk &&
+        d.diffPixels >= 0 && d.maxDiff <= 1 && b3bBackend === 'webgpu' && b3bUncap === 0;
+      report.extras.push({
+        name: 'E24_stage3b_zero_rescan_structural_invalidation',
+        pass, diffPixels: d.diffPixels + totalStepDiffPixels, totalPixels: d.totalPixels,
+        maxDiff: Math.max(d.maxDiff, maxStepDiff),
+        backend: b3bBackend, probeActiveOk, hitZeroRescanOk, hitSubarrayOk, hitWriteBytes, hitCullDispatches,
+        rclipRebuilt, rotRebuilt, kindRebuilt, stepScanCounts, stepDiffs,
+      });
+      if (!pass) {
+        report.ok = false;
+        report.errors.push('E24 failed: ' + JSON.stringify({
+          probeActiveOk, hitZeroRescanOk, hitSubarrayOk, hitWriteBytes, hitCullDispatches,
+          rclipRebuilt, rotRebuilt, kindRebuilt, stepScanCounts, stepDiffs, b3bBackend, b3bUncap, ...d,
+        }));
+      }
+    }
+
     report.uncapturedErrors.push(...wGpu.__uncaptured);
     report.hostLogs = wGpu.__hostLogs.slice();
     report.fallbackReason = Hgpu.backendInfo().fallbackReason;
@@ -2185,6 +2440,16 @@ async function main() {
   }
   const hostJs = fs.readFileSync(HOST_JS_PATH, 'utf8');
   const hostWebgpuJs = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
+  const prescanRe = /function\s+prescanFrame\s*\([^)]*\)\s*\{/g;
+  const scanRunRe = /function\s+scanBatchRun\s*\([^)]*\)\s*\{/g;
+  const prescanMatches = hostWebgpuJs.match(prescanRe) || [];
+  const scanRunMatches = hostWebgpuJs.match(scanRunRe) || [];
+  if (prescanMatches.length !== 1 || scanRunMatches.length !== 1) {
+    throw new Error(`Expected exactly 1 prescanFrame and 1 scanBatchRun definition in web/host_webgpu.js, got prescan=${prescanMatches.length}, scanRun=${scanRunMatches.length}`);
+  }
+  const hostWebgpuJsProbed = hostWebgpuJs
+    .replace(prescanRe, "$& if (typeof window !== 'undefined' && window.__scanCounts) window.__scanCounts.prescan++;")
+    .replace(scanRunRe, "$& if (typeof window !== 'undefined' && window.__scanCounts) window.__scanCounts.scanRun++;");
   let resolveResult, rejectResult;
   const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
 
@@ -2197,7 +2462,7 @@ async function main() {
     }
     if (u.pathname === '/iframe') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(buildIframeHtml());
+      res.end(buildIframeHtml(u.searchParams.get('probe_scan') === '1'));
       return;
     }
     if (u.pathname === '/host.js') {
@@ -2207,7 +2472,7 @@ async function main() {
     }
     if (u.pathname === '/host_webgpu.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
-      res.end(hostWebgpuJs);
+      res.end(u.searchParams.get('probe_scan') === '1' ? hostWebgpuJsProbed : hostWebgpuJs);
       return;
     }
     if (req.method === 'POST' && u.pathname === '/result') {
