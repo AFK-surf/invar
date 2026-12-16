@@ -1398,7 +1398,7 @@ jobs:
               exit 0
             fi
             SECONDS=0; trap 'rc=$?; cpu_s; echo "web-shaders-metal ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-shaders-metal (${SECONDS}s, rc=$rc)"' EXIT
-            WEB_SHADER_TIMEOUT_MS=140000 nice -n 15 node scripts/check-web-shaders.mjs
+            WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs
           ) > "${{ runner.temp }}/ci-logs/web-shaders.log" 2>&1 &
           PID_WEB_SHADERS=$!
 
@@ -1421,14 +1421,14 @@ jobs:
               IOS_HOST_ARGS+=(--reuse-archive)
             elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
               BUILD_T0=$SECONDS
-              INVAR_NATIVE_RECORD=1 INVAR_IOS_CC_JOBS=2 nice -n 15 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental
+              INVAR_NATIVE_RECORD=1 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental
               echo "apple-native-build $(( SECONDS - BUILD_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
               printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
               IOS_HOST_ARGS+=(--reuse-archive)
             else
               IOS_HOST_ARGS+=(--incremental)
             fi
-            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 nice -n 15 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
+            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!
 

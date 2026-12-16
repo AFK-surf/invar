@@ -770,15 +770,18 @@ jobs:
       - name: Check Windows cstub save budget
         id: cstub-save-budget
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
-        shell: bash
+        shell: pwsh
         run: |
-          rem=$(( JOB_START_EPOCH + 170 - $(date +%s) ))
-          if [ "$rem" -ge 20 ] && compgen -G "$RUNNER_TEMP/pion-cas/obj/cstub_*.o" >/dev/null; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Skipping Windows Pion cstub save: ${rem}s left before the 170s mark (need 20s) or no cstub objects"
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
+          $rem = [int64]$env:JOB_START_EPOCH + 170 - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $cstubGlob = Join-Path $env:RUNNER_TEMP 'pion-cas\obj\cstub_*.o'
+          $cstubCount = @(Get-Item -Path $cstubGlob -ErrorAction SilentlyContinue).Count
+          if ($rem -ge 20 -and $cstubCount -gt 0) {
+            Write-Host "Allowing Windows Pion cstub save: ${rem}s left, $cstubCount cstub object(s)"
+            'ok=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            Write-Host "Skipping Windows Pion cstub save: ${rem}s left before the 170s mark (need 20s), $cstubCount cstub object(s)"
+            'ok=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
 
       - name: Save Windows Pion cstub cache
         id: cstub-save

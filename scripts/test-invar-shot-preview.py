@@ -2,6 +2,7 @@
 """Unit and end-to-end tests for generalized `invar shot` + `film::preview`."""
 
 import concurrent.futures
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -39,6 +40,45 @@ def _write_external_manifest(pkg_dir, manifest):
     lock = os.path.join(INVAR_ROOT, "pion.lock")
     if os.path.isfile(lock):
         shutil.copy2(lock, pkg_dir)
+
+
+@contextlib.contextmanager
+def _preview_work_dir():
+    raw = os.environ.get("INVAR_CLI_TEST_TMP_DIR", "").strip()
+    if not raw:
+        with tempfile.TemporaryDirectory(prefix="invar_ext_preview_app_") as td:
+            yield td
+        return
+    cand = os.path.realpath(os.path.abspath(raw))
+    home = os.path.realpath(os.path.expanduser("~")) if os.environ.get("HOME") else ""
+    cwd = os.path.realpath(os.getcwd())
+    root_real = os.path.realpath(INVAR_ROOT)
+
+    def _is_same_or_ancestor(a, b):
+        if not a or not b:
+            return False
+        try:
+            return os.path.commonpath([a, b]) == a
+        except ValueError:
+            return False
+
+    if (
+        cand == os.path.sep
+        or raw in (".", "..")
+        or _is_same_or_ancestor(cand, home)
+        or _is_same_or_ancestor(cand, root_real)
+        or _is_same_or_ancestor(cand, cwd)
+        or _is_same_or_ancestor(root_real, cand)
+    ):
+        raise RuntimeError(f"FAIL: unsafe INVAR_CLI_TEST_TMP_DIR={raw} (resolved={cand})")
+
+    td = os.path.join(cand, "shot_preview")
+    shutil.rmtree(td, ignore_errors=True)
+    os.makedirs(td, exist_ok=True)
+    try:
+        yield td
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def _make_solid_png(path, w, h, rgba_pixel):
@@ -336,7 +376,13 @@ class TestInvarShotPreviewE2E(unittest.TestCase):
         if not pionc["found"]:
             self.fail("pionc not found (set PIONC or add to PATH); pass --unit-only to run unit tests only")
 
-        with tempfile.TemporaryDirectory(prefix="invar_ext_preview_app_") as td:
+        with _preview_work_dir() as td:
+            # Share one external [workspace] so ext_preview_app warms the dependency CAS once
+            # and sem_mix_app reuses it instead of cold-compiling the entire invar stack twice.
+            _write_external_manifest(
+                td,
+                '[workspace]\nmembers = ["ext_preview_app", "sem_mix_app"]\n',
+            )
             pkg_dir = os.path.join(td, "ext_preview_app")
             src_dir = os.path.join(pkg_dir, "src")
             os.makedirs(src_dir, exist_ok=True)
@@ -494,20 +540,44 @@ pub fn main() -> Int {
                     case_results.append((cname, proc_c, audit_ok, pngs_after))
                 return proc_seed, pngs_before, case_results
 
+            # Phase 1: build & run ext_preview_app first to warm the shared external workspace CAS once
+            # and verify all positive assertions on out_ok before proc_stale overwrites out_ok/audit.json.
+            proc = _run_shot([
+                "--pkg", pkg_dir,
+                "--out-bin", bin_cache,
+                "--sizes", "240x160,320x200",
+                "--themes", "light,dark",
+                "--scale", "1",
+                "--drive", drive_path,
+                "--frames", "0,3,6",
+                "--out", out_ok,
+                "--json",
+            ])
+            self.assertEqual(proc.returncode, 0, f"positive E2E shot failed: stdout={proc.stdout}\nstderr={proc.stderr}")
+            res = json.loads(proc.stdout)
+            self.assertTrue(res["ok"], f"expected ok=True: {res}")
+            sys_name = platform.system().lower()
+            if sys_name == "darwin":
+                self.assertEqual(res["backend"], "metal")
+            elif sys_name == "linux" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+                self.assertEqual(res["backend"], "gles-llvmpipe")
+            self.assertEqual(len(res["viewports"]), 4)
+            self.assertEqual(res["total_faults"], 0)
+            self.assertTrue(os.path.isfile(res["sheet"]))
+            self.assertEqual(len(res["strips"]), 4)
+            for sp in res["strips"]:
+                self.assertTrue(os.path.isfile(sp))
+            self.assertTrue(os.path.isfile(res["audit_json"]))
+            with open(res["audit_json"], "r", encoding="utf-8") as af:
+                audit = json.load(af)
+            self.assertTrue(audit["ok"])
+            self.assertEqual(audit["total_faults"], 0)
+            self.assertEqual(len(audit["viewports"]), 4)
+
             max_workers = min(3, os.cpu_count() or 2)
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-                # Phase 1: overlap the two independent external package builds (2 workers x INVAR_PION_BUILD_JOBS).
-                fut_ok = pool.submit(_run_shot, [
-                    "--pkg", pkg_dir,
-                    "--out-bin", bin_cache,
-                    "--sizes", "240x160,320x200",
-                    "--themes", "light,dark",
-                    "--scale", "1",
-                    "--drive", drive_path,
-                    "--frames", "0,3,6",
-                    "--out", out_ok,
-                    "--json",
-                ])
+                # Phase 2: build/run sem_mix_app (reusing the warmed workspace dependency CAS) concurrently
+                # with all disjoint --prebuilt-bin subtests (bin_cache is read-only).
                 fut_sem = pool.submit(_run_shot, [
                     "--pkg", sem_pkg,
                     "--sizes", "200x120",
@@ -519,32 +589,6 @@ pub fn main() -> Int {
                     "--out", out_sem,
                     "--json",
                 ])
-
-                # Wait for ext_preview_app first and verify all positive assertions on out_ok
-                # before proc_stale overwrites out_ok/audit.json.
-                proc = fut_ok.result()
-                self.assertEqual(proc.returncode, 0, f"positive E2E shot failed: stdout={proc.stdout}\nstderr={proc.stderr}")
-                res = json.loads(proc.stdout)
-                self.assertTrue(res["ok"], f"expected ok=True: {res}")
-                sys_name = platform.system().lower()
-                if sys_name == "darwin":
-                    self.assertEqual(res["backend"], "metal")
-                elif sys_name == "linux" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-                    self.assertEqual(res["backend"], "gles-llvmpipe")
-                self.assertEqual(len(res["viewports"]), 4)
-                self.assertEqual(res["total_faults"], 0)
-                self.assertTrue(os.path.isfile(res["sheet"]))
-                self.assertEqual(len(res["strips"]), 4)
-                for sp in res["strips"]:
-                    self.assertTrue(os.path.isfile(sp))
-                self.assertTrue(os.path.isfile(res["audit_json"]))
-                with open(res["audit_json"], "r", encoding="utf-8") as af:
-                    audit = json.load(af)
-                self.assertTrue(audit["ok"])
-                self.assertEqual(audit["total_faults"], 0)
-                self.assertEqual(len(audit["viewports"]), 4)
-
-                # Phase 2: fan out all disjoint --prebuilt-bin subtests concurrently (bin_cache is read-only).
                 os.makedirs(os.path.join(out_dir_err, "sheet.png"), exist_ok=True)
                 fut_fail = pool.submit(_run_shot, [
                     "--prebuilt-bin", bin_cache,
