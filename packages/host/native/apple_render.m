@@ -1,4 +1,8 @@
 #import "apple.h"
+#if TARGET_OS_IOS
+// (iOS draws a slide's frames alone, the app asleep: its drive kept here, below; ios_app.m's mb_host_ways_here)
+#define MB_DRIVE_HOST
+#endif
 #include "groups.h"
 #include "frame_snap_ids.h"
 #import <ImageIO/ImageIO.h>
@@ -4160,3 +4164,53 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   if (n < 1 || n > mb_host_atlas_pages_most(colour)) return 0;
   return atlas_resize(c, n);
 }
+
+#if TARGET_OS_IOS
+// ---- The frames a slide drawn alone (@hostapi.self_drive, groups.h's mb_drive): the one window's ----
+
+static mb_drive drive;
+static float *drive_out;
+static int32_t drive_out_cap;
+static int64_t drive_frames;
+// (a test's: each frame drawn alone as it is drawn, its moment and its instances before they are drawn out)
+void (*mb_render_drive_seen)(double at, const float *inst, int32_t n);
+
+// (a group set by the app: it draws again, the frames it handed over ended: groups.h's mb_host_group_set)
+static void mb_drive_group_said(void) { mb_drive_stop(&drive); }
+
+void mb_render_drive_way(int32_t id, const double *way, int32_t n) { mb_drive_way(&drive, id, way, n); }
+
+int mb_render_drive_start(double until, const float *inst, int32_t n) {
+  mb_drive_keep(&drive, inst, n);
+  mb_drive_start(&drive, until);
+  return drive.on;
+}
+
+void mb_render_drive_stop(void) { mb_drive_stop(&drive); }
+
+int mb_render_drive_on(void) { return drive.on; }
+
+int64_t mb_render_drive_frames(void) { return drive_frames; }
+
+int mb_render_drive_present(double at, double r, double g, double b) {
+  if (!mb_drive_due(&drive, at)) return 0;
+  if (drive_out_cap < drive.n) {
+    float *grown = (float *)realloc(drive_out, sizeof(float) * (size_t)drive.n * MB_GROUP_INST);
+    // (no room for it: the app draws it, as it would have)
+    if (!grown) {
+      mb_drive_stop(&drive);
+      return 0;
+    }
+    drive_out = grown;
+    drive_out_cap = drive.n;
+  }
+  int32_t n = mb_drive_frame(&drive, drive_out, at);
+  if (mb_render_drive_seen) mb_render_drive_seen(at, drive_out, n);
+  // (its headers moved: the whole window drawn again, as a frame the app says nothing of)
+  if (rw) dirty_add(&rw->said, 0.0, 0.0, -1.0, -1.0);
+  mb_render_present(drive_out, n, r, g, b);
+  drive_frames++;
+  return 1;
+}
+#endif
+

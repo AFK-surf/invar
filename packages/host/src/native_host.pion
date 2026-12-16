@@ -143,6 +143,9 @@ pub fn native_host() -> hostapi::Host {
   h.groups_here = groups_here
   h.group_set = group_set
   h.group_drop = group_drop
+  h.ways_here = ways_here
+  h.group_way = group_way
+  h.self_drive = self_drive
   h.set_ime = set_ime
   h.text_menu = text_menu
   h.text_menu_own = text_menu_own

@@ -1147,6 +1147,12 @@ static void test_drive(void) {
   mb_drive_start(&d, 1100.0);
   CHECK(d.n == 0 && !mb_drive_due(&d, 1050.0));
   mb_drive_free(&d);
+  // (the frame kept for its own frames, the paths said before it kept with it: @hostapi.self_drive's order)
+  mb_drive_way(&d, 7, way, MB_WAY_NUMBERS);
+  mb_drive_keep(&d, frame, 4);
+  mb_drive_start(&d, 1100.0);
+  CHECK(d.nways == 1 && d.n == 4 && mb_drive_due(&d, 1050.0));
+  mb_drive_free(&d);
   // (exp, sin and cos where their reductions take every way, and a spring of each damping: as the sanitizers see them)
   const double xs[] = {2.0e6, -2.0e6, 5.0e6, 8.0e6, 1.0e22, -720.0, -745.0, 709.8, 3.0, 1.0e-9, NAN, INFINITY, -INFINITY};
   for (size_t i = 0; i < sizeof xs / sizeof xs[0]; i++) {
@@ -1161,6 +1167,49 @@ static void test_drive(void) {
     CHECK(at0 == 300.0f && atend == 0.0f);
     for (int i = 1; i < 72; i++) CHECK(isfinite(mb_way_at(spring, i * 8.333)));
   }
+}
+
+// A header's 11th (how far what it holds fades out as one: a slide's alpha where the host moves headers by paths) drawn
+// out as the app's ride_fade_out: each instance's opacity times 1 - fade, a rect's border and a horizontal-gradient
+// glyph's right alpha with it, inside a layer of its own only the layer's close; 0, nothing touched.
+static void test_fade(void) {
+  forget();
+  float g[5 * N];
+  memset(g, 0, sizeof g);
+  for (int i = 0; i < 5; i++) {
+    g[i * N + 2] = 10.0f;
+    g[i * N + 3] = 10.0f;
+    g[i * N + 11] = 0.8f;
+    g[i * N + 15] = 0.6f;
+    g[i * N + 39] = 0.4f;
+  }
+  g[0 * N + 5] = 0.0f;   // a rect: its alpha and its border's
+  g[1 * N + 5] = 1.0f;   // a glyph with a horizontal gradient: its alpha and its right alpha
+  g[1 * N + 4] = 1.0f;
+  g[2 * N + 5] = 14.0f;  // a layer of its own opened
+  g[3 * N + 5] = 0.0f;   // inside it: untouched
+  g[4 * N + 5] = 15.0f;  // its close: its alpha
+  double moves[5] = {0};
+  mb_host_group_set(3, g, moves, 5);
+  float h[5 * N];
+  memset(h, 0, sizeof h);
+  h[5] = MB_GROUP_HEAD;
+  h[12] = 3.0f;
+  h[13] = 0.0f;
+  h[14] = 5.0f;
+  h[11] = 0.25f;
+  float out[5 * N];
+  CHECK(mb_groups_floats_all(out, h, 5) == 5);
+  float keep = (float)((double)0.8f * (1.0 - (double)0.25f));
+  CHECK(out[0 * N + 11] == keep && out[0 * N + 15] == (float)((double)0.6f * 0.75) && out[0 * N + 39] == 0.4f);
+  CHECK(out[1 * N + 11] == keep && out[1 * N + 39] == (float)((double)0.4f * 0.75) && out[1 * N + 15] == 0.6f);
+  CHECK(out[2 * N + 11] == 0.8f);
+  CHECK(out[3 * N + 11] == 0.8f && out[3 * N + 15] == 0.6f);
+  CHECK(out[4 * N + 11] == keep);
+  h[11] = 0.0f;
+  CHECK(mb_groups_floats_all(out, h, 5) == 5);
+  for (int i = 0; i < 5; i++) CHECK(out[i * N + 11] == 0.8f);
+  forget();
 }
 
 int main(void) {
@@ -1180,6 +1229,7 @@ int main(void) {
   test_stationary();
   test_stationary_random();
   test_drive();
+  test_fade();
   printf("groups_test: ok, %d checks\n", checks);
   return 0;
 }

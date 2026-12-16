@@ -1,0 +1,470 @@
+// A nav stack's pushes and pops on the real iOS host (scripts/test-ios-nav-drive.sh), the app handing the frames of
+// each slide over to it (@hostapi.self_drive) as ui does on any host that moves headers by paths. Checked from the
+// app's side, through the host as a person and the system use it (native/probe.m):
+// - a push and the pop back (the same start and end): the host draws the slide alone, the app woken at its end;
+// - a push turned back half way (a frame asked for in the middle, the app popping): the host's frames end at once;
+// - a finger on the view in the middle: the app woken for it, the host's frames ended;
+// - the app sent away and back in the middle: the host's frames ended, the app drawing as it comes back;
+// - a hand-over the host refuses (nothing to draw from): the app draws the slide itself, frame by frame;
+// - the view resized in the middle (a rotation's): the frame it draws there never before the host's last;
+// - every frame the host drew alone is the app's frame handed over with each header moved by its path at that moment
+//   (ui::head_way_at), number for number; a sample of them (each hand-over's first, every 7th, the last) drawn again
+//   offscreen by the renderer (400 × 860 at 1×) the same to the pixel as the app's;
+// - the app's first frame after the host's is drawn whole (what the host drew meanwhile never compared with).
+
+import "host"
+import "hostapi"
+import "nav"
+import "signals"
+import "ui"
+import "view"
+
+extern "C" fn probe_begin() -> Unit = "probe_begin"
+
+extern "C" fn probe_seen_count() -> Int = "probe_seen_count"
+
+extern "C" fn probe_seen_at(i : Int) -> Double = "probe_seen_at"
+
+extern "C" fn probe_seen_n(i : Int) -> Int = "probe_seen_n"
+
+extern "C" fn probe_seen_inst(i : Int, out : Ptr, room : Int) -> Int = "probe_seen_inst"
+
+extern "C" fn probe_drag_after(ms : Double, x : Double, y : Double, x2 : Double) -> Unit = "probe_drag_after"
+
+extern "C" fn probe_away_after(ms : Double, back : Double) -> Unit = "probe_away_after"
+
+extern "C" fn probe_resize_after(ms : Double, dh : Double) -> Unit = "probe_resize_after"
+
+extern "C" fn probe_frame_after(ms : Double) -> Unit = "probe_frame_after"
+
+extern "C" fn probe_say(s : Ptr, n : Int) -> Unit = "probe_say"
+
+///|
+fn say(s : String) -> Unit {
+  let b = s.to_bytes()
+  let a = FixedArray::make(b.length() + 1, b'\x00')
+  for i in 0..<b.length() {
+    a[i] = b[i]
+  }
+  probe_say(array_data_ptr(a), b.length())
+}
+
+///|
+/// A frame handed over: when, till when, the frame, the paths said for it (id, numbers).
+struct Handover {
+  at : Double
+  until : Double
+  inst : FixedArray[Float]
+  n : Int
+  ways : Array[(Int, FixedArray[Double])]
+  refused : Bool
+}
+
+///|
+struct Run {
+  mut failed : Int
+  mut frames : Int
+  mut phase : Int
+  mut phase_at : Double
+  mut acted : Bool
+  mut refuse_next : Bool
+  // (the app's frames: when each was drawn and whether it was said whole)
+  app_at : Array[Double]
+  // (how many frames the host had drawn alone as each was drawn)
+  app_seen : Array[Int]
+  app_whole : Array[Bool]
+  mut dirty_whole : Bool
+  mut dirty_said : Bool
+  handovers : Array[Handover]
+  pending : Array[(Int, FixedArray[Double])]
+  // (what each step saw: the host's frames when it acted, the app's frame after)
+  mut seen_mark : Int
+  mut app_mark : Int
+  mut bg : (Double, Double, Double)
+}
+
+///|
+fn Run::check(self : Run, ok : Bool, what : String) -> Unit {
+  if !ok {
+    self.failed = self.failed + 1
+    say("NAVDRIVE FAIL " + what)
+  }
+}
+
+///|
+/// The frame the app handed over with each header moved by its path at `at` (the last said for a number), as the
+/// host's mb_drive_frame has it: what each frame drawn alone should be.
+fn expected(h : Handover, at : Double) -> FixedArray[Float] {
+  let out = FixedArray::make(h.n * 64, 0.0f)
+  for i in 0..<(h.n * 64) {
+    out[i] = h.inst[i]
+  }
+  let mut k = 0
+  while k < h.n {
+    let b = k * 64
+    if out[b + 5] != 13.0f {
+      k = k + 1
+      continue
+    }
+    let id = out[b + 12].to_double().to_int()
+    for w in h.ways {
+      if w.0 == id {
+        let slot = w.1[0].to_int()
+        out[b + (if slot == 0 { 0 } else if slot == 1 { 1 } else { 11 })] = ui::head_way_at(w.1, at)
+      }
+    }
+    let n = out[b + 14].to_double().to_int()
+    k = k + (if n < 1 { 1 } else { n })
+  }
+  out
+}
+
+///|
+fn verify(run : Run) -> Unit {
+  let count = probe_seen_count()
+  let mut compared = 0
+  let mut pixels = 0
+  let mut i = 0
+  while i < count {
+    let at = probe_seen_at(i)
+    let n = probe_seen_n(i)
+    // (the hand-over it was drawn from: the last before it)
+    let mut which = -1
+    for j in 0..<run.handovers.length() {
+      let h = run.handovers[j]
+      if !h.refused && h.at <= at && at < h.until {
+        which = j
+      }
+    }
+    run.check(which >= 0, "frame \{i} at \{at} drawn alone from no hand-over")
+    if which >= 0 {
+      let h = run.handovers[which]
+      run.check(n == h.n, "frame \{i}: \{n} instances, handed \{h.n}")
+      let got = FixedArray::make(n * 64, 0.0f)
+      let _ = probe_seen_inst(i, array_data_ptr(got), n * 64)
+      let want = expected(h, at)
+      let mut same = n == h.n
+      if same {
+        for q in 0..<(n * 64) {
+          if got[q].to_bits() != want[q].to_bits() {
+            if same {
+              run.check(false, "frame \{i} at \{at}: number \{q % 64} of instance \{q / 64}: \{got[q]}, the app's \{want[q]}")
+            }
+            same = false
+          }
+        }
+      }
+      compared = compared + 1
+      // (sampled: the first of each hand-over's, every 7th of all and the last of all, each drawn to pixels by the
+      // renderer offscreen at 400 × 860, 1 pixel a point, the host's and the app's alike: not the device's own frames)
+      let first = i == 0 || !(run.handovers[which].at <= probe_seen_at(i - 1))
+      if first || i % 7 == 0 || i + 1 == count {
+        let (r, g, b) = run.bg
+        let pa = FixedArray::make(400 * 860 * 4, b'\x00')
+        let pb = FixedArray::make(400 * 860 * 4, b'\x00')
+        let oa = hostapi::drawn_pixels_of(got, n, r, g, b, 1.0, 400, 860, pa)
+        let ob = hostapi::drawn_pixels_of(want, n, r, g, b, 1.0, 400, 860, pb)
+        run.check(oa && ob, "frame \{i}: drawn to pixels")
+        let mut diff = 0
+        for q in 0..<(400 * 860 * 4) {
+          if pa[q] != pb[q] {
+            diff = diff + 1
+          }
+        }
+        run.check(diff == 0, "frame \{i}: \{diff} bytes of its pixels unlike the app's")
+        pixels = pixels + 1
+      }
+    }
+    i = i + 1
+  }
+  say("NAVDRIVE frames drawn alone: \{count}, each the app's to the number; \{pixels} drawn to pixels, the same")
+  run.check(compared >= 30, "frames drawn alone compared: \{compared}")
+}
+
+///|
+fn ms_since(run : Run) -> Double {
+  ui::clock_now() - run.phase_at
+}
+
+///|
+fn next(run : Run) -> Unit {
+  run.phase = run.phase + 1
+  run.phase_at = ui::clock_now()
+  run.acted = false
+  run.seen_mark = probe_seen_count()
+  run.app_mark = run.app_at.length()
+}
+
+///|
+fn idle(ctrl : nav::NavController[String]) -> Bool {
+  ctrl.mode() == nav::NavMode::Idle
+}
+
+///|
+/// One step of the run, before each frame of the app's.
+fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int]) -> Unit {
+  run.frames = run.frames + 1
+  if run.frames == 1 {
+    run.phase_at = ui::clock_now()
+  }
+  if run.frames % 100 == 0 {
+    say("NAVDRIVE step \{run.frames} phase \{run.phase}")
+  }
+  if ms_since(run) > 8000.0 && run.phase < 20 {
+    run.check(false, "phase \{run.phase} never ended")
+    run.phase = 20
+  }
+  match run.phase {
+    0 => if run.frames > 20 { next(run) }
+    // a push, then the pop back: each slide the host's alone, the app woken at its end
+    1 =>
+    if !run.acted {
+      ctrl.push("detail", "Detail")
+      run.acted = true
+    } else if idle(ctrl) {
+      let drawn = probe_seen_count() - run.seen_mark
+      say("NAVDRIVE push: \{drawn} frames drawn alone")
+      run.check(drawn >= 10, "a push drawn alone: \{drawn}")
+      next(run)
+    }
+    2 =>
+    if !run.acted {
+      let _ = ctrl.pop()
+      run.acted = true
+    } else if idle(ctrl) {
+      let drawn = probe_seen_count() - run.seen_mark
+      say("NAVDRIVE pop back: \{drawn} frames drawn alone")
+      run.check(drawn >= 10, "the pop back drawn alone: \{drawn}")
+      next(run)
+    }
+    // a push turned back half way: a frame asked for in the middle, the app popping in it
+    3 =>
+    if !run.acted {
+      ctrl.push("detail", "Detail")
+      probe_frame_after(150.0)
+      run.acted = true
+    } else if run.app_mark >= 0 && probe_seen_count() > run.seen_mark && ctrl.mode() == nav::NavMode::Pushing {
+      let drawn = probe_seen_count() - run.seen_mark
+      say("NAVDRIVE turned back after \{drawn} frames drawn alone")
+      let _ = ctrl.pop()
+      run.app_mark = -1
+    } else if run.app_mark < 0 && idle(ctrl) {
+      run.check(ctrl.depth() == 1, "turned back to the root: \{ctrl.depth()}")
+      next(run)
+    }
+    // a finger on the view in the middle: the app woken for it
+    4 =>
+    if !run.acted {
+      ctrl.push("detail", "Detail")
+      // (from the screen's left edge: the page taken in the hand, as the back swipe takes it)
+      probe_drag_after(150.0, 3.0, 400.0, 120.0)
+      run.acted = true
+    } else if idle(ctrl) {
+      let drawn = probe_seen_count() - run.seen_mark
+      let woken = run.app_at.length() - run.app_mark
+      say("NAVDRIVE a finger: \{drawn} frames drawn alone, \{woken} of the app's")
+      // (the finger had the app draw, the host's frames ended: the slide handed over again after it)
+      let mut handed = 0
+      for h in run.handovers {
+        if h.at >= run.phase_at {
+          handed = handed + 1
+        }
+      }
+      say("NAVDRIVE a finger: handed over \{handed} times")
+      run.check(drawn >= 3 && woken >= 3 && handed >= 2, "the host's frames, the app's for the finger, handed over again: \{drawn}, \{woken}, \{handed}")
+      if ctrl.depth() > 1 {
+        let _ = ctrl.pop()
+      }
+      next(run)
+    }
+    5 => if idle(ctrl) { next(run) }
+    // sent away and back in the middle
+    6 =>
+    if !run.acted {
+      ctrl.push("detail", "Detail")
+      probe_away_after(150.0, 100.0)
+      run.acted = true
+    } else if idle(ctrl) {
+      let drawn = probe_seen_count() - run.seen_mark
+      let woken = run.app_at.length() - run.app_mark
+      say("NAVDRIVE away and back: \{drawn} frames drawn alone, \{woken} of the app's")
+      let mut handed = 0
+      for h in run.handovers {
+        if h.at >= run.phase_at {
+          handed = handed + 1
+        }
+      }
+      run.check(drawn >= 3 && woken >= 2 && handed >= 2, "away and back, handed over again after: \{drawn}, \{woken}, \{handed}")
+      let _ = ctrl.pop()
+      next(run)
+    }
+    7 => if idle(ctrl) { next(run) }
+    // a hand-over refused: the app draws the slide itself
+    8 =>
+    if !run.acted {
+      run.refuse_next = true
+      ctrl.push("detail", "Detail")
+      run.acted = true
+    } else if idle(ctrl) {
+      let drawn = probe_seen_count() - run.seen_mark
+      let woken = run.app_at.length() - run.app_mark
+      // (refused, the app woken at once for its next frame: it goes on, handing the frames after over again)
+      let mut refused_at = -1.0
+      let mut next_at = -1.0
+      for h in run.handovers {
+        if h.refused {
+          refused_at = h.at
+        }
+      }
+      for a in run.app_at {
+        if refused_at > 0.0 && a > refused_at && next_at < 0.0 {
+          next_at = a
+        }
+      }
+      say("NAVDRIVE refused: the app's next frame \{next_at - refused_at} ms after, then \{drawn} frames drawn alone, \{woken} of the app's, over \{ms_since(run)} ms")
+      run.check(refused_at > 0.0 && next_at > 0.0 && next_at - refused_at < 40.0, "refused, the app woken at once: \{next_at - refused_at}")
+      run.check(ms_since(run) < 1500.0, "refused, the slide never held: \{ms_since(run)} ms")
+      let _ = ctrl.pop()
+      next(run)
+    }
+    9 => if idle(ctrl) { next(run) }
+    // resized in the middle: the frame drawn there never before the host's last
+    10 =>
+    if !run.acted {
+      ctrl.push("detail", "Detail")
+      probe_resize_after(150.0, 40.0)
+      run.acted = true
+    } else if idle(ctrl) {
+      let drawn = probe_seen_count() - run.seen_mark
+      // (each of the app's frames on or after the host's frame drawn just before it: none back in time)
+      let mut before = 0
+      for i in run.app_mark..<run.app_at.length() {
+        let k = run.app_seen[i]
+        if k > run.seen_mark && run.app_at[i] < probe_seen_at(k - 1) {
+          before = before + 1
+        }
+      }
+      say("NAVDRIVE resized: \{drawn} frames drawn alone, \{before} of the app's drawn for a moment before the host's frame just before it")
+      run.check(drawn >= 3, "resized: drawn alone first: \{drawn}")
+      run.check(before == 0, "the app's frame never back in time: \{before}")
+      probe_resize_after(0.0, 0.0)
+      next(run)
+    }
+    11 => {
+      verify(run)
+      // (the app's first frame after each hand-over the host took said whole)
+      let mut not_whole = 0
+      for h in run.handovers {
+        if h.refused {
+          continue
+        }
+        for i in 0..<run.app_at.length() {
+          if run.app_at[i] >= h.at + 1.0 {
+            if !run.app_whole[i] {
+              not_whole = not_whole + 1
+            }
+            break
+          }
+        }
+      }
+      run.check(not_whole == 0, "the app's first frame after the host's drawn whole: \{not_whole} not")
+      say(if run.failed == 0 { "NAVDRIVE PASS" } else { "NAVDRIVE FAILED \{run.failed}" })
+      hostapi::exit(if run.failed == 0 { 0 } else { 1 })
+    }
+    _ => {
+      say("NAVDRIVE FAILED \{run.failed}")
+      hostapi::exit(1)
+    }
+  }
+  // (frames kept coming while the stack is at rest, each a step; never while it slides: the host's then)
+  // (asked as the frame ends, the stack's slide ended in it or not)
+  ui::after_frame(fn() {
+    if idle(ctrl) {
+      tick.set(tick.get() + 1)
+    }
+  })
+}
+
+///|
+pub fn main(_ : World) -> Int {
+  host::install()
+  probe_begin()
+  let run = Run::{
+    failed: 0,
+    frames: 0,
+    phase: 0,
+    phase_at: 0.0,
+    acted: false,
+    refuse_next: false,
+    app_at: [],
+    app_seen: [],
+    app_whole: [],
+    dirty_whole: false,
+    dirty_said: false,
+    handovers: [],
+    pending: [],
+    seen_mark: 0,
+    app_mark: 0,
+    bg: (1.0, 1.0, 1.0),
+  }
+  let h = hostapi::host()
+  let present = h.present
+  h.present = fn(buf, n, r, g, b) {
+    run.app_at.push(ui::clock_now())
+    run.app_seen.push(probe_seen_count())
+    run.app_whole.push(run.dirty_whole || !run.dirty_said)
+    run.dirty_whole = false
+    run.dirty_said = false
+    run.pending.clear()
+    run.bg = (r, g, b)
+    present(buf, n, r, g, b)
+  }
+  let dirty = h.rn_dirty
+  h.rn_dirty = fn(x, y, w, hh) {
+    run.dirty_said = true
+    if w < 0.0 {
+      run.dirty_whole = true
+    }
+    dirty(x, y, w, hh)
+  }
+  let way = h.group_way
+  h.group_way = fn(id, numbers) {
+    let c = FixedArray::make(numbers.length(), 0.0)
+    for i in 0..<numbers.length() {
+      c[i] = numbers[i]
+    }
+    run.pending.push((id, c))
+    way(id, numbers)
+  }
+  let drive = h.self_drive
+  h.self_drive = fn(until, inst, n) {
+    let refused = run.refuse_next
+    run.refuse_next = false
+    let c = FixedArray::make(n * 64, 0.0f)
+    for i in 0..<(n * 64) {
+      c[i] = inst[i]
+    }
+    run.handovers.push(Handover::{ at: ui::clock_now(), until, inst: c, n, ways: run.pending.copy(), refused })
+    drive(until, inst, if refused { 0 } else { n })
+  }
+  let ctrl = nav::NavController::new("home", "Home")
+  // (a step a frame: a frame drawn each while the stack is at rest, by a box that reads `tick`)
+  let tick = signals::signal(0)
+  let _ = ui::on_before_frame(fn() { step(run, ctrl, tick) })
+  ui::run("nav drive", fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(1.0))).height(view::Live::Is(Some(1.0)))
+      let _ = b.words(view::Live::By(fn() { if tick.get() % 2 == 0 { "." } else { ":" } }), look=view::words_plain)
+    })
+    let _ = nav::nav_stack(root, ctrl, fn(page : view::View, entry : nav::NavEntry[String]) {
+      let _ = page.ground(view::Live::Is(0xFFFFFFFFL))
+      for i = 0; i < 12; i = i + 1 {
+        let _ = page.box(fn(row : view::View) {
+          let _ = row.height(view::Live::Is(Some(44.0)))
+          let _ = row.words(view::Live::Is(entry.route + " row \{i}"), look=view::words_plain)
+        })
+      }
+    })
+  })
+  0
+}

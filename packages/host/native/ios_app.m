@@ -139,6 +139,8 @@ static NSArray<NSString *> *menu_own;  // the words of the app's own items in th
 static MBView *the_view;
 static void gesture_cancel(void);
 static const char *script;
+// (the clear of the frame the app presented last: the frames drawn alone after it the same)
+static double present_rgb[3];
 static void say(NSString *s);
 static int frames_drawn;
 // how much later than its time the frame before reached the screen (mb_host_frame_late), and that frame's time (the
@@ -154,6 +156,7 @@ static void wake_timer_sync(void);
 // (the display link told the frames' rate, and stopped by the host: below)
 static void link_rate(CADisplayLink *l);
 static void link_stop(CADisplayLink *l);
+void mb_ios_drive_away(void);
 // How far the soft keyboard reaches over the view's foot past the safe area's, in points, where it is on the screen
 // now (its motion followed frame by frame: the controller's), and whether it is moving.
 static double ime_over(void);
@@ -334,6 +337,11 @@ static int windows_said;
 
 - (void)tick:(CADisplayLink *)l {
   if (app_in_background()) {
+    // (away: the host's frames ended, the app drawing again as it comes back)
+    if (mb_render_drive_on()) {
+      mb_render_drive_stop();
+      self.wantFrame = YES;
+    }
     link_stop(l);
     last_target = -1;
     last_settle_ms = -1;
@@ -350,6 +358,27 @@ static int windows_said;
   // far from it (a link not paced, woken for something since let go of) leaves the link to stop below
   int t = mb_ios_wake_tick(&wk, l.targetTimestamp * 1000.0, (l.targetTimestamp - l.timestamp) * 1000.0,
                            self.wantFrame);
+  // the frames of a slide the app handed over (@hostapi.self_drive) drawn here alone, the app asleep, at the display's
+  // full rate, till the end it said; then (or anything else first: a frame asked for, a wake come due, a touch's) the
+  // app woken for a frame of its own, which ends them
+  // (the app drawing this one instead, its frame or a wake's: the host's frames end with it, whatever it presents)
+  if (mb_render_drive_on() && (self.wantFrame || t == MB_IOS_TICK_DRAW)) mb_render_drive_stop();
+  if (mb_render_drive_on() && !self.wantFrame && t != MB_IOS_TICK_DRAW) {
+    double at = l.targetTimestamp * 1000.0;
+    frame_late = mb_frame_late_from_target(last_target, l.timestamp * 1000.0);
+    mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
+                           (double)self.window.windowScene.screen.maximumFramesPerSecond, last_target >= 0, NO, 0);
+    if (mb_render_drive_present(at, present_rgb[0], present_rgb[1], present_rgb[2])) {
+      last_target = at;
+      last_settle_ms = -1;
+      // (the moment on the screen: a frame the app draws next, a resize's, never one before it)
+      if (at > drawn_for) drawn_for = at;
+      return;
+    }
+    mb_render_drive_stop();
+    self.wantFrame = YES;
+    t = MB_IOS_TICK_DRAW;
+  }
   if (t == MB_IOS_TICK_WAIT) {
     last_target = -1;
     return;
@@ -396,6 +425,11 @@ static int windows_said;
   // cycle is one wakeup a frame rather than the wake's timer and the link it woke; the timer only a backstop after it,
   // armed as the frame ended)
   if (mb_ios_wake_keeps_paced(&wk, self.wantFrame, app_in_background())) {
+    link_rate(l);
+    return;
+  }
+  // (the frames after it handed over to the host: its link kept running for them, at the display's rate)
+  if (mb_render_drive_on() && !self.wantFrame) {
     link_rate(l);
     return;
   }
@@ -1437,6 +1471,7 @@ static BOOL ios_other_subview_focused(void) {
 }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
   (void)scene;
+  mb_ios_drive_away();
   link_stop(the_view.link);
   mb_render_background();
   tell_state();
@@ -2301,10 +2336,45 @@ void mb_host_frames_paced(double hz) {
   if (!mb_ios_wake_pace(&wk, mb_now_ms(), top, hz, !script && !the_view.wantFrame)) mb_host_request_frame();
 }
 
-// (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
+// (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h; the app drawing,
+// the frames it handed over ended, its clear kept for those it hands over next)
 void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
+  mb_render_drive_stop();
+  present_rgb[0] = r;
+  present_rgb[1] = g;
+  present_rgb[2] = b;
   mb_render_present(buf, count, r, g, b);
 }
+
+// It draws a slide's frames alone (@hostapi.ways_here): not in a scripted run, whose frames are its steps.
+int32_t mb_host_ways_here(void) { return script ? 0 : 1; }
+
+void mb_host_group_way(int32_t id, const double *way, int32_t n) { mb_render_drive_way(id, way, n); }
+
+// The frames till `until` the host's (@hostapi.self_drive), from `inst` (the frame just presented as the app drew it):
+// the link kept running at the display's rate for them, though the app asks for none. Not taken (nothing to move, no
+// memory for it, away): the app asked for its next frame at once, as if it had asked itself (it asks none once it
+// hands its frames over), never left asleep mid-slide.
+void mb_host_self_drive(double until, const float *inst, int32_t n) {
+  MBView *v = the_view;
+  if (!v || app_in_background() || !mb_render_drive_start(until, inst, n)) {
+    mb_render_drive_stop();
+    if (v) mb_host_request_frame();
+    return;
+  }
+  link_rate(v.link);
+  v.link.paused = NO;
+}
+
+// Gone to the background: the host's frames ended, the app's next frame asked for (drawn as it comes back).
+void mb_ios_drive_away(void) {
+  if (!mb_render_drive_on()) return;
+  mb_render_drive_stop();
+  the_view.wantFrame = YES;
+}
+
+// How many frames it drew alone (tests: ios_edit_menu_app.m).
+int64_t mb_ios_drive_frames(void) { return mb_render_drive_frames(); }
 
 // Spinners turned by the compositor (apple_spin.h): over the one view's layer, on the main thread (else none: the app
 // draws them). Not in a scripted or driven run, nor one taking shots (what it reads back is the renderer's alone), nor
@@ -2647,6 +2717,7 @@ static void watch_shown(void) {
     (void)n;
     last_target = -1;
     last_settle_ms = -1;
+    mb_ios_drive_away();
     link_stop(the_view.link);
     mb_render_background();
     if (!hidden_at) hidden_at = clock_gettime_nsec_np(CLOCK_MONOTONIC);

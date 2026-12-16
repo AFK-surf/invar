@@ -42,6 +42,18 @@ void mb_render_set_clear(int wid, int on);
 id<MTLDevice> mb_render_device(void);
 void mb_render_set_size(double w, double h, double scale);
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b);
+#if TARGET_OS_IOS
+// The frames a slide drawn alone (@hostapi.self_drive, groups.h's mb_drive): a header's path kept, the frame handed
+// over and till when (whether it draws them), ended, whether on, how many drawn, and the one at `at` drawn (whether)
+void mb_render_drive_way(int32_t id, const double *way, int32_t n);
+int mb_render_drive_start(double until, const float *inst, int32_t n);
+void mb_render_drive_stop(void);
+int mb_render_drive_on(void);
+int64_t mb_render_drive_frames(void);
+int mb_render_drive_present(double at, double r, double g, double b);
+// (a test's: told each frame drawn alone, its moment and its instances before they are drawn out; none, NULL)
+extern void (*mb_render_drive_seen)(double at, const float *inst, int32_t n);
+#endif
 // The same, the frame told presented (mb_render_set_presented_hook: `receipt`, on the main thread, once it has a
 // drawable, not degraded, its command buffers completed, its window not let go of meanwhile) and never let go of as the
 // one shown; receipt 0: none, as mb_render_present
