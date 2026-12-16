@@ -1,0 +1,255 @@
+import "collections"
+
+// Independent full diff: rebuild both membership maps on each distinct input.
+struct OriginOracle {
+  priv is_anchor : (String) -> Bool
+  priv mut judged : Option[Array[String]]
+  priv mut last_origin : StageOrigin
+  priv mut had : Array[String]
+  priv mut settled : Bool
+}
+
+fn OriginOracle::new(is_anchor? : (String) -> Bool) -> OriginOracle {
+  let is_anchor = match is_anchor { Some(v) => v, None => fn(_) { true } }
+
+  OriginOracle::{ is_anchor: is_anchor, judged: Option::None, last_origin: .Initial, had: [], settled: false }
+}
+
+fn OriginOracle::classify(self : OriginOracle, keys : Array[String], settled : Bool, reopening : Bool, at_tail : Bool, classify_added : (String) -> StageArrivalKind, is_live_removable : (String) -> Bool) -> StageOrigin {
+  match self.judged {
+    Some(j) if physical_equal(j, keys) => return self.last_origin
+    _ => ()
+  }
+  self.judged = Some(keys)
+  let was_settled = self.settled
+  self.settled = settled
+  let now : Array[String] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for k in keys {
+    if !collections::ordered_map_contains_mapkey(seen, k) {
+      seen.set(k, true)
+      now.push(k)
+    }
+  }
+  let was = self.had
+  self.had = now
+  let in_was : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for k in was {
+    in_was.set(k, true)
+  }
+  let mut first_kept = -1
+  for i, k in was {
+    if collections::ordered_map_contains_mapkey(seen, k) && (self.is_anchor)(k) {
+      first_kept = i
+      break
+    }
+  }
+  let came : Array[String] = []
+  let mut prepended = false
+  if first_kept >= 0 {
+    match collections::arr_search(now, was[first_kept]) {
+      Option::Some(from) => {
+        for i in 0..<from {
+          if !collections::ordered_map_contains_mapkey(in_was, now[i]) {
+            prepended = true
+            break
+          }
+        }
+        for i in (from + 1)..<now.length() {
+          if !collections::ordered_map_contains_mapkey(in_was, now[i]) {
+            came.push(now[i])
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  let origin : StageOrigin = if !was_settled {
+    .Initial
+  } else if reopening {
+    .Reopen
+  } else if !at_tail {
+    .PageNewer
+  } else if first_kept < 0 {
+    .CatchUp
+  } else {
+    let mut has_catch_up = false
+    let mut has_local_send = false
+    let mut has_live = false
+    for k in came {
+      match classify_added(k) {
+        .ArrivalCatchUp => {
+          has_catch_up = true
+          break
+        }
+        .ArrivalLocalSend => has_local_send = true
+        .ArrivalLive => has_live = true
+        .ArrivalStructural | .ArrivalQuietActivity => ()
+      }
+    }
+    if has_catch_up {
+      .CatchUp
+    } else if has_local_send {
+      .LocalSend
+    } else if has_live {
+      .LivePush
+    } else {
+      let mut has_live_removed = false
+      for i in (first_kept + 1)..<was.length() {
+        let k = was[i]
+        if !collections::ordered_map_contains_mapkey(seen, k) && is_live_removable(k) {
+          has_live_removed = true
+          break
+        }
+      }
+      if has_live_removed {
+        .LivePush
+      } else if prepended {
+        .PageOlder
+      } else {
+        .CatchUp
+      }
+    }
+  }
+  self.last_origin = origin
+  origin
+}
+
+fn origin_add(log : Array[String], key : String) -> StageArrivalKind {
+  log.push("+" + key)
+  match key {
+    "catch" => .ArrivalCatchUp
+    "local" => .ArrivalLocalSend
+    "live" => .ArrivalLive
+    "quiet" => .ArrivalQuietActivity
+    _ => .ArrivalStructural
+  }
+}
+
+fn origin_drop(log : Array[String], key : String) -> Bool {
+  log.push("-" + key)
+  key == "live"
+}
+
+fn origin_compare(actual : Array[String], expected : Array[String], step : Int) -> Unit {
+  if actual.length() != expected.length() { panic("length at step \{step}") }
+  for i, key in expected {
+    if actual[i] != key { panic("step \{step}, item \{i}: \{actual[i]} != \{key}") }
+  }
+}
+
+fn origin_step(t : StageOriginTracker, oracle : OriginOracle, keys : Array[String], settled : Bool, reopening : Bool, tail : Bool, step : Int) -> Unit {
+  let actual : Array[String] = []
+  let expected : Array[String] = []
+  let a = t.classify(keys, settled, reopening, tail, fn(k) { origin_add(actual, k) }, fn(k) { origin_drop(actual, k) })
+  let b = oracle.classify(keys, settled, reopening, tail, fn(k) { origin_add(expected, k) }, fn(k) { origin_drop(expected, k) })
+  if a != b || t.settled != oracle.settled { panic("classification at step \{step}") }
+  origin_compare(actual, expected, step)
+  origin_compare(t.had, oracle.had, step)
+  if physical_equal(t.had, keys) || collections::ordered_map_size(t.had_set) != oracle.had.length() {
+    panic("snapshot at step \{step}")
+  }
+  for k in oracle.had {
+    if !collections::ordered_map_contains_mapkey(t.had_set, k) { panic("missing \{k} at step \{step}") }
+  }
+}
+
+fn origin_edit(keys : Array[String], pos : Int, count : Int, added : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<pos { out.push(keys[i]) }
+  for key in added { out.push(key) }
+  for i in (pos + count)..<keys.length() { out.push(keys[i]) }
+  out
+}
+
+test "origin insert and cut around retained anchors, duplicate rollback and snapshot isolation" {
+  let base = ["a","b","c","d","e","f","g","h","i","j","k","z"]
+  for p in [0,1,2,8,9,12] {
+    for anchor in ["a","z","missing","live"] {
+      let pred = fn(k : String) -> Bool { k == anchor }
+      let t = StageOriginTracker::new(is_anchor=pred)
+      let oracle = OriginOracle::new(is_anchor=pred)
+      origin_step(t, oracle, base.copy(), true, false, true, 0)
+      let set = t.had_set
+      let snapshot = t.had
+      origin_step(t, oracle, base.copy(), true, false, true, 1)
+      if !physical_equal(snapshot, t.had) || !physical_equal(set, t.had_set) { panic("equal input rebuilt") }
+      let next = origin_edit(base, p, 0, ["quiet","live","local","catch","after"])
+      origin_step(t, oracle, next, true, false, true, 2)
+      if physical_equal(set, t.had_set) == (p == 9) { panic("unexpected insert path") }
+      if p == 12 && !physical_equal(snapshot, t.had) { panic("append copied") }
+      next[0] = "mutated"
+      next.push("extra")
+      origin_step(t, oracle, next, false, true, false, 3)
+      let before_cut = t.had_set
+      origin_step(t, oracle, base.copy(), true, false, true, 4)
+      if physical_equal(before_cut, t.had_set) == (p == 9) { panic("unexpected cut path") }
+      for added in [["live","a"],["local","local"],["a","a","quiet"]] {
+        origin_step(t, oracle, origin_edit(base,p,0,added), true, false, true, 5)
+        origin_step(t, oracle, base.copy(), true, false, true, 6)
+      }
+    }
+  }
+}
+
+test "origin duplicate prefixes and all settlement combinations" {
+  for old in [true,false] {
+    for settled in [true,false] {
+      for reopening in [true,false] {
+        for tail in [true,false] {
+          let t = StageOriginTracker::new()
+          let oracle = OriginOracle::new()
+          origin_step(t,oracle,["a","a","b","live","c"],old,false,true,0)
+          origin_step(t,oracle,["a","a","c","quiet","b"],settled,reopening,tail,1)
+          origin_step(t,oracle,["a","c","b","live","local"],true,false,true,2)
+        }
+      }
+    }
+  }
+}
+
+test "origin deterministic differential edit sequences" {
+  let pred = fn(k : String) -> Bool { k != "quiet" && k != "header" }
+  let t = StageOriginTracker::new(is_anchor=pred)
+  let oracle = OriginOracle::new(is_anchor=pred)
+  let mut seed = 731
+  let mut keys = ["header","a","b","live","c","d","e","f","g","h","i","j","k"]
+  origin_step(t,oracle,keys.copy(),true,false,true,0)
+  for step in 1..<3001 {
+    seed = (seed * 16807) % 100003
+    let n = keys.length()
+    let p = (seed / 11) % (if n < 10 { n + 1 } else { 11 })
+    let pos = if n > 0 { (seed / 7) % n } else { 0 }
+    let kind = ["live","catch","local","quiet","k\{step}"]
+    let k = kind[(seed / 13) % 5]
+    let op = seed % 10
+    if n == 0 || op == 0 {
+      keys = origin_edit(keys, p, 0, ["p\{step}",k])
+    } else if op == 1 {
+      keys = origin_edit(keys, if p == n { 0 } else { p }, 1, [])
+    } else if op == 2 {
+      keys.push("t\{step}")
+    } else if op == 3 || n > 60 {
+      keys.truncate(n - 1)
+    } else if op == 4 {
+      keys = origin_edit(keys, pos, 0, [k,keys[pos],k])
+    } else if op == 5 {
+      keys[pos] = k
+    } else if op == 6 {
+      let tmp = keys[pos]
+      keys[pos] = keys[0]
+      keys[0] = tmp
+    } else if op == 7 {
+      keys = origin_edit(keys,pos,1,["r\{step}"])
+    } else if op == 8 {
+      keys.push(k)
+    }
+    let input = keys.copy()
+    origin_step(t,oracle,input,seed % 7 != 0,seed % 17 == 0,seed % 13 != 0,step)
+    if step % 23 == 0 {
+      input.push("mutated")
+      origin_step(t,oracle,input,false,true,false,step)
+    }
+    keys = oracle.had.copy()
+  }
+}

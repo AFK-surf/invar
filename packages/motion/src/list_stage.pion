@@ -1,6 +1,5 @@
 import "collections"
 
-
 // Generic, pure-data list presentation scheduler: coordinates barrier holding, co-moving activity items,
 // deferred trailer items, lingering anchor placeholders, predecessor-change rekeying, and bridged pair detection
 // on a deterministic logical clock (`now : Double` in ms) without depending on views, signals, or timers.
@@ -571,6 +570,7 @@ pub struct StageOriginTracker {
   priv mut judged : Option[Array[String]]
   priv mut last_origin : StageOrigin
   priv mut had : Array[String]
+  priv mut had_set : collections::OrderedMap[String, Bool]
   priv mut settled : Bool
 }
 
@@ -579,7 +579,7 @@ pub struct StageOriginTracker {
 pub fn StageOriginTracker::new(is_anchor? : (String) -> Bool) -> StageOriginTracker {
   let is_anchor = match is_anchor { Some(v) => v, None => fn(_) { true } }
 
-  StageOriginTracker::{ is_anchor: is_anchor, judged: Option::None, last_origin: .Initial, had: [], settled: false }
+  StageOriginTracker::{ is_anchor: is_anchor, judged: Option::None, last_origin: .Initial, had: [], had_set: collections::ordered_map_new(), settled: false }
 }
 
 ///|
@@ -594,6 +594,80 @@ pub fn StageOriginTracker::classify(self : StageOriginTracker, keys : Array[Stri
   self.judged = Some(keys)
   let was_settled = self.settled
   self.settled = settled
+  let active = was_settled && !reopening && at_tail
+  let change = self.update_keys(keys, active, classify_added, is_live_removable)
+  let origin : StageOrigin = if !was_settled {
+    .Initial
+  } else if reopening {
+    .Reopen
+  } else if !at_tail {
+    .PageNewer
+  } else {
+    change
+  }
+  self.last_origin = origin
+  origin
+}
+
+// A single contiguous edit needs no membership probes outside the edit.
+// Compare the full unchanged ranges before changing either snapshot.
+fn StageOriginTracker::update_keys(self : StageOriginTracker, keys : Array[String], active : Bool, classify_added : (String) -> StageArrivalKind, is_live_removable : (String) -> Bool) -> StageOrigin {
+  let was = self.had
+  let n = was.length()
+  let m = keys.length()
+  if n > 0 {
+    let mut p = 0
+    while p < n && p < m && was[p] == keys[p] {
+      p += 1
+    }
+    if p == n && p == m { return .CatchUp }
+    if m > n && (p == n || p <= 8) && stage_suffix_matches(was, keys, p) {
+      let end = p + m - n
+      if self.insert_unique(keys, p, end) {
+        let mut first = -1
+        if active {
+          for i in 0..<n {
+            if (self.is_anchor)(was[i]) {
+              first = i
+              break
+            }
+          }
+        }
+        if p == n {
+          for i in p..<end { was.push(keys[i]) }
+        } else {
+          self.had = keys.copy()
+        }
+        if first < 0 { return .CatchUp }
+        if first >= p { return .PageOlder }
+        return match stage_arrivals(self.had, p, end, classify_added) { Some(v) => v, None => .CatchUp }
+      }
+    } else if n > m && (p == m || p <= 8) && stage_suffix_matches(keys, was, p) {
+      let end = p + n - m
+      let mut removed = false
+      if active {
+        // Only an anchor before the cut can have a removed key after it.
+        for i in 0..<n {
+          if (i < p || i >= end) && (self.is_anchor)(was[i]) {
+            if i < p {
+              for j in p..<end {
+                if is_live_removable(was[j]) {
+                  removed = true
+                  break
+                }
+              }
+            }
+            break
+          }
+        }
+      }
+      for i in p..<end { self.had_set.remove(was[i]) }
+      if p == m { was.truncate(m) } else { self.had = keys.copy() }
+      return if removed { .LivePush } else { .CatchUp }
+    }
+  }
+
+  let in_was = self.had_set
   let now : Array[String] = []
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for k in keys {
@@ -602,12 +676,9 @@ pub fn StageOriginTracker::classify(self : StageOriginTracker, keys : Array[Stri
       now.push(k)
     }
   }
-  let was = self.had
   self.had = now
-  let in_was : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for k in was {
-    in_was.set(k, true)
-  }
+  self.had_set = seen
+  if !active { return .CatchUp }
   let mut first_kept = -1
   for i, k in was {
     if collections::ordered_map_contains_mapkey(seen, k) && (self.is_anchor)(k) {
@@ -615,73 +686,65 @@ pub fn StageOriginTracker::classify(self : StageOriginTracker, keys : Array[Stri
       break
     }
   }
-  let came : Array[String] = []
+  if first_kept < 0 { return .CatchUp }
+  let anchor = was[first_kept]
+  let mut from = 0
   let mut prepended = false
-  if first_kept >= 0 {
-    match collections::arr_search(now, was[first_kept]) {
-      Option::Some(from) => {
-        for i in 0..<from {
-          if !collections::ordered_map_contains_mapkey(in_was, now[i]) {
-            prepended = true
-            break
-          }
-        }
-        for i in (from + 1)..<now.length() {
-          if !collections::ordered_map_contains_mapkey(in_was, now[i]) {
-            came.push(now[i])
-          }
-        }
-      }
-      Option::None => ()
+  while now[from] != anchor {
+    if !prepended && !collections::ordered_map_contains_mapkey(in_was, now[from]) {
+      prepended = true
+    }
+    from += 1
+  }
+  let came : Array[String] = []
+  for i in (from + 1)..<now.length() {
+    if !collections::ordered_map_contains_mapkey(in_was, now[i]) {
+      came.push(now[i])
     }
   }
-  let origin : StageOrigin = if !was_settled {
-    .Initial
-  } else if reopening {
-    .Reopen
-  } else if !at_tail {
-    .PageNewer
-  } else if first_kept < 0 {
-    .CatchUp
-  } else {
-    let mut has_catch_up = false
-    let mut has_local_send = false
-    let mut has_live = false
-    for k in came {
-      match classify_added(k) {
-        .ArrivalCatchUp => {
-          has_catch_up = true
-          break
-        }
-        .ArrivalLocalSend => has_local_send = true
-        .ArrivalLive => has_live = true
-        .ArrivalStructural | .ArrivalQuietActivity => ()
-      }
-    }
-    if has_catch_up {
-      .CatchUp
-    } else if has_local_send {
-      .LocalSend
-    } else if has_live {
-      .LivePush
-    } else {
-      let mut has_live_removed = false
-      for i in (first_kept + 1)..<was.length() {
-        let k = was[i]
-        if !collections::ordered_map_contains_mapkey(seen, k) && is_live_removable(k) {
-          has_live_removed = true
-          break
-        }
-      }
-      if has_live_removed {
-        .LivePush
-      } else if prepended {
-        .PageOlder
-      } else {
-        .CatchUp
-      }
+  if came.length() > 0 {
+    match stage_arrivals(came, 0, came.length(), classify_added) { Some(v) => return v, None => () }
+  }
+  for i in (first_kept + 1)..<n {
+    let k = was[i]
+    if !collections::ordered_map_contains_mapkey(seen, k) && is_live_removable(k) {
+      return .LivePush
     }
   }
-  self.last_origin = origin
-  origin
+  if prepended { .PageOlder } else { .CatchUp }
+}
+
+fn stage_suffix_matches(shorter : Array[String], longer : Array[String], start : Int) -> Bool {
+  let delta = longer.length() - shorter.length()
+  for i in start..<shorter.length() {
+    if shorter[i] != longer[i + delta] { return false }
+  }
+  true
+}
+
+fn StageOriginTracker::insert_unique(self : StageOriginTracker, keys : Array[String], start : Int, end : Int) -> Bool {
+  for i in start..<end {
+    if collections::ordered_map_contains_mapkey(self.had_set, keys[i]) {
+      // Restore the old membership for the general diff, including duplicates
+      // within the new range itself.
+      for j in start..<i { self.had_set.remove(keys[j]) }
+      return false
+    }
+    self.had_set.set(keys[i], true)
+  }
+  true
+}
+
+fn stage_arrivals(keys : Array[String], start : Int, end : Int, classify_added : (String) -> StageArrivalKind) -> Option[StageOrigin] {
+  let mut local = false
+  let mut live = false
+  for i in start..<end {
+    match classify_added(keys[i]) {
+      .ArrivalCatchUp => return Some(.CatchUp)
+      .ArrivalLocalSend => local = true
+      .ArrivalLive => live = true
+      .ArrivalStructural | .ArrivalQuietActivity => ()
+    }
+  }
+  if local { Some(.LocalSend) } else if live { Some(.LivePush) } else { None }
 }
