@@ -1424,9 +1424,8 @@ fn Damage::expand_header_into(
   n
 }
 
-/// Expand slice `[from, from + n)` of `src` into reusable scratch buffer (`scratch_exp_a` if `old`, else
-/// `scratch_exp_b`). Returns `None` if any unit is glass/layer/piece/band or any `kind == 13` header cannot be safely
-/// expanded within `max_out`. Zero per-frame allocations once scratch capacity is reached.
+/// Keep captures, bands and non-expandable headers as single draws. Each
+/// scratch slot names its source draw k, encoded as -(k + 1) for a leaf.
 fn Damage::expand_units(
   self : Damage,
   src : FixedArray[Float],
@@ -1434,26 +1433,25 @@ fn Damage::expand_units(
   n : Int,
   old : Bool,
   max_out : Int,
-) -> Option[(FixedArray[Float], Int)] {
-  let mut total = 0
-  for i in 0..<n {
-    let o = (from + i) * inst_size
-    let kind = (src[o + 5] + f_half).to_int()
-    if kind == 13 {
-      let c = self.expand_header_count(src, o, old, 0, max_out - total)
-      if c < 0 {
-        return None
-      }
-      total += c
-    } else if kind == 12 || is_glass(kind) || is_layer(kind) || (kind == 11 && is_kind11_band(src, o)) {
-      return None
+) -> Option[(FixedArray[Float], Int, Bool)] {
+  let origins = if old { self.scratch_exp_orig_a } else { self.scratch_exp_orig_b }
+  origins.clear()
+  let mut expanded = false
+  for k in from..<(from + n) {
+    let o = k * inst_size
+    let c = if src[o + 5] == f13 {
+      self.expand_header_count(src, o, old, 0, max_out)
+    } else { -1 }
+    if c >= 0 {
+      if c > max_out - origins.length() { return None }
+      expanded = true
+      for j in 0..<c { origins.push(-(k + 1)) }
     } else {
-      total += 1
-      if total > max_out {
-        return None
-      }
+      if origins.length() >= max_out { return None }
+      origins.push(k)
     }
   }
+  let total = origins.length()
   let need = total * inst_size
   let out = if old {
     if self.scratch_exp_a.length() < need {
@@ -1470,7 +1468,7 @@ fn Damage::expand_units(
   let mut dst = 0
   for i in 0..<n {
     let o = (from + i) * inst_size
-    if src[o + 5] == f13 {
+    if origins[dst] < 0 {
       for j in 0..<20 {
         hv[j] = src[o + j]
       }
@@ -1480,5 +1478,5 @@ fn Damage::expand_units(
       dst += 1
     }
   }
-  Some((out, total))
+  Some((out, total, expanded))
 }
