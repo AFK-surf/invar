@@ -675,6 +675,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     window_close_hook: Option::None,
     window_state_owed: false,
     opened: [],
+    tabs_closed: 0,
     dark: dark,
     inset: window_inset,
     full: false,
@@ -3065,6 +3066,12 @@ pub fn Tester::touch_at(self : Tester, kind : Int, x : Double, y : Double, at : 
 /// The URLs the app handed to the system (Ctx::open_url), oldest first.
 pub fn Tester::opened(self : Tester) -> Array[String] {
   self.fake.opened
+}
+
+///|
+/// How many times the app asked the host to close an in-app browser tab (@hostapi.close_tab).
+pub fn Tester::tabs_closed(self : Tester) -> Int {
+  self.fake.tabs_closed
 }
 
 ///|

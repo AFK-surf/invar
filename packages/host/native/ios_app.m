@@ -3,6 +3,7 @@
 // methods through UITextInput. Built by scripts/ios.sh, not by moon. Under
 // it, as big, the native views' view (apple_views.m).
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <GameController/GameController.h>
@@ -19,6 +20,7 @@
 #import "apple_share_pick.h"
 #import "url_parts.h"
 #import "ios_theme_pref.h"
+#include "ios_open_tab_state.h"
 #include <fcntl.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -2543,22 +2545,324 @@ void mb_host_log(moonbit_string_t s) {
 // The app over another app done (@hostapi.over_done): it never is here.
 void mb_host_over_done(int32_t open_app) {}
 
+static __weak SFSafariViewController *g_open_tab = nil;
+static MBIosOpenTabState g_open_tab_state;
+static _Atomic uint64_t g_open_tab_atomic_gen = 0;
+static NSURL *g_pending_reopen_url = nil;
+static char kMBChildDismissObserverKey;
+
+static inline void sync_open_tab_atomic_gen(void) {
+  atomic_store_explicit(&g_open_tab_atomic_gen, mb_ios_open_tab_latest_gen(&g_open_tab_state), memory_order_release);
+}
+
+static void finish_open_tab_dismissed(uint64_t gen);
+static void dismiss_open_tab(SFSafariViewController *tab, uint64_t gen);
+static void retry_blocked_open_tab(SFSafariViewController *tab, uint64_t gen);
+static void watch_open_tab_dismiss_transition(SFSafariViewController *controller, uint64_t gen);
+
+@interface MBChildDismissObserver : NSObject <UIAdaptivePresentationControllerDelegate>
+@property(nonatomic, weak) id<UIAdaptivePresentationControllerDelegate> origDelegate;
+@property(nonatomic, weak) SFSafariViewController *tab;
+@property(nonatomic) uint64_t gen;
+@end
+
+@implementation MBChildDismissObserver
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  return [super respondsToSelector:aSelector] || [self.origDelegate respondsToSelector:aSelector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+  id<UIAdaptivePresentationControllerDelegate> orig = self.origDelegate;
+  return [orig respondsToSelector:aSelector] ? orig : [super forwardingTargetForSelector:aSelector];
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+  id<UIAdaptivePresentationControllerDelegate> orig = self.origDelegate;
+  if (presentationController.delegate == self) {
+    presentationController.delegate = orig;
+  }
+  if ([orig respondsToSelector:@selector(presentationControllerDidDismiss:)]) {
+    [orig presentationControllerDidDismiss:presentationController];
+  }
+  SFSafariViewController *tab = self.tab;
+  uint64_t gen = self.gen;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (tab && tab == g_open_tab && !tab.presentedViewController) {
+      retry_blocked_open_tab(tab, gen);
+    }
+  });
+}
+@end
+
+@interface MBOpenTabController : SFSafariViewController
+@property(nonatomic) uint64_t mbGen;
+@end
+
+@implementation MBOpenTabController
+- (void)viewDidAppear:(BOOL)animated {
+  [super viewDidAppear:animated];
+  if (!self.presentedViewController && self == g_open_tab) {
+    retry_blocked_open_tab(self, self.mbGen);
+  }
+}
+
+- (void)dismissViewControllerAnimated:(BOOL)flag completion:(void (^)(void))completion {
+  __weak MBOpenTabController *weakSelf = self;
+  [super dismissViewControllerAnimated:flag
+                            completion:^{
+                              if (completion) completion();
+                              MBOpenTabController *strongSelf = weakSelf;
+                              if (strongSelf && !strongSelf.presentedViewController && strongSelf == g_open_tab) {
+                                retry_blocked_open_tab(strongSelf, strongSelf.mbGen);
+                              }
+                            }];
+}
+@end
+
+@interface MBOpenTabDelegate : NSObject <SFSafariViewControllerDelegate>
+@property(nonatomic) uint64_t gen;
+@end
+
+@implementation MBOpenTabDelegate
+- (void)safariViewControllerDidFinish:(SFSafariViewController *)controller {
+  if (controller == g_open_tab || g_open_tab_state.active_gen == self.gen) {
+    uint64_t gen = self.gen;
+    mb_ios_open_tab_begin_dismiss(&g_open_tab_state, gen);
+    sync_open_tab_atomic_gen();
+    watch_open_tab_dismiss_transition(controller, gen);
+  }
+}
+@end
+
+static MBOpenTabDelegate *g_open_tab_delegate = nil;
+
+static void retry_blocked_open_tab(SFSafariViewController *tab, uint64_t gen) {
+  if (!tab || tab.presentedViewController != nil) return;
+  MBIosOpenTabAction act = mb_ios_open_tab_retry_blocked(&g_open_tab_state, gen);
+  sync_open_tab_atomic_gen();
+  if (act == MB_IOS_TAB_ACT_DISMISS) {
+    dismiss_open_tab(tab, gen);
+  }
+}
+
+static void watch_open_tab_dismiss_transition(SFSafariViewController *controller, uint64_t gen) {
+  id<UIViewControllerTransitionCoordinator> tc = controller.transitionCoordinator;
+  if (tc) {
+    [tc animateAlongsideTransition:nil
+                        completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                          if (ctx.isCancelled) {
+                            MBIosOpenTabAction act = mb_ios_open_tab_dismiss_cancelled(&g_open_tab_state, gen);
+                            sync_open_tab_atomic_gen();
+                            if (act == MB_IOS_TAB_ACT_DISMISS) {
+                              SFSafariViewController *cur = g_open_tab;
+                              if (cur == controller) {
+                                dismiss_open_tab(controller, gen);
+                              }
+                            }
+                          } else {
+                            finish_open_tab_dismissed(gen);
+                          }
+                        }];
+    return;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!controller.presentingViewController) {
+      finish_open_tab_dismissed(gen);
+      return;
+    }
+    id<UIViewControllerTransitionCoordinator> late_tc = controller.transitionCoordinator;
+    if (late_tc) {
+      watch_open_tab_dismiss_transition(controller, gen);
+      return;
+    }
+    MBIosOpenTabAction act = mb_ios_open_tab_dismiss_cancelled(&g_open_tab_state, gen);
+    sync_open_tab_atomic_gen();
+    if (act == MB_IOS_TAB_ACT_DISMISS) {
+      SFSafariViewController *cur = g_open_tab;
+      if (cur == controller) {
+        dismiss_open_tab(controller, gen);
+      }
+    }
+  });
+}
+
+static void present_open_tab_url(NSURL *url, uint64_t gen) {
+  MBController *c = the_controller;
+  if (!c) {
+    mb_ios_open_tab_reset(&g_open_tab_state);
+    sync_open_tab_atomic_gen();
+    return;
+  }
+  MBOpenTabController *tab = [[MBOpenTabController alloc] initWithURL:url];
+  tab.mbGen = gen;
+  MBOpenTabDelegate *del = [MBOpenTabDelegate new];
+  del.gen = gen;
+  tab.delegate = del;
+  g_open_tab = tab;
+  g_open_tab_delegate = del;
+  sync_open_tab_atomic_gen();
+  UIViewController *top = c;
+  while (top.presentedViewController) top = top.presentedViewController;
+  [top presentViewController:tab
+                    animated:YES
+                  completion:^{
+                    MBIosOpenTabAction act = mb_ios_open_tab_presented(&g_open_tab_state, gen);
+                    sync_open_tab_atomic_gen();
+                    if (act == MB_IOS_TAB_ACT_DISMISS) {
+                      SFSafariViewController *cur = g_open_tab;
+                      if (cur == tab) {
+                        dismiss_open_tab(tab, gen);
+                      } else {
+                        finish_open_tab_dismissed(gen);
+                      }
+                    }
+                  }];
+  say([NSString stringWithFormat:@"open-tab: %@://%@", url.scheme, url.host ?: @""]);
+}
+
+static void finish_open_tab_dismissed(uint64_t gen) {
+  if (g_open_tab_state.active_gen == gen) {
+    g_open_tab = nil;
+    g_open_tab_delegate = nil;
+  }
+  uint64_t next_gen = 0;
+  MBIosOpenTabAction act = mb_ios_open_tab_dismissed(&g_open_tab_state, gen, &next_gen);
+  sync_open_tab_atomic_gen();
+  if (act == MB_IOS_TAB_ACT_PRESENT) {
+    NSURL *next_url = g_pending_reopen_url;
+    g_pending_reopen_url = nil;
+    if (next_url) {
+      present_open_tab_url(next_url, next_gen);
+    } else {
+      mb_ios_open_tab_reset(&g_open_tab_state);
+      sync_open_tab_atomic_gen();
+    }
+  }
+}
+
+static void dismiss_open_tab(SFSafariViewController *tab, uint64_t gen) {
+  if (!tab || !tab.presentingViewController) {
+    finish_open_tab_dismissed(gen);
+    return;
+  }
+  UIViewController *child = tab.presentedViewController;
+  if (child != nil) {
+    // A child modal/sheet is presented above Safari; never dismiss it on Safari's behalf.
+    mb_ios_open_tab_dismiss_blocked(&g_open_tab_state, gen);
+    sync_open_tab_atomic_gen();
+    id<UIViewControllerTransitionCoordinator> child_tc = child.transitionCoordinator;
+    if (child_tc) {
+      [child_tc animateAlongsideTransition:nil
+                                completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                  (void)ctx;
+                                  SFSafariViewController *cur = g_open_tab;
+                                  if (cur == tab && !tab.presentedViewController) {
+                                    retry_blocked_open_tab(tab, gen);
+                                  }
+                                }];
+    }
+    UIPresentationController *pc = child.presentationController;
+    if (pc) {
+      MBChildDismissObserver *obs = objc_getAssociatedObject(child, &kMBChildDismissObserverKey);
+      if (obs) {
+        obs.tab = tab;
+        obs.gen = gen;
+      } else {
+        obs = [MBChildDismissObserver new];
+        id<UIAdaptivePresentationControllerDelegate> existing = pc.delegate;
+        if (existing && ![existing isKindOfClass:[MBChildDismissObserver class]]) {
+          obs.origDelegate = existing;
+        }
+        obs.tab = tab;
+        obs.gen = gen;
+        pc.delegate = obs;
+        objc_setAssociatedObject(child, &kMBChildDismissObserverKey, obs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      }
+    }
+    return;
+  }
+  if (tab.isBeingDismissed) {
+    watch_open_tab_dismiss_transition(tab, gen);
+    return;
+  }
+  [tab.presentingViewController dismissViewControllerAnimated:YES
+                                                   completion:^{
+                                                     finish_open_tab_dismissed(gen);
+                                                   }];
+  say(@"close-tab");
+}
+
+static void open_tab_on_main(NSURL *url) {
+  if (!the_controller) return;
+  if (!g_open_tab && g_open_tab_state.phase != MB_IOS_TAB_IDLE) {
+    g_open_tab_delegate = nil;
+    mb_ios_open_tab_reset(&g_open_tab_state);
+    sync_open_tab_atomic_gen();
+  }
+  uint64_t out_gen = 0;
+  MBIosOpenTabAction act = mb_ios_open_tab_request_open(&g_open_tab_state, &out_gen);
+  sync_open_tab_atomic_gen();
+  if (act == MB_IOS_TAB_ACT_PRESENT) {
+    g_pending_reopen_url = nil;
+    present_open_tab_url(url, out_gen);
+  } else {
+    g_pending_reopen_url = url;
+    if (act == MB_IOS_TAB_ACT_DISMISS) {
+      dismiss_open_tab(g_open_tab, out_gen);
+    }
+  }
+}
+
+static void close_open_tab_on_main(uint64_t expected_gen) {
+  SFSafariViewController *tab = g_open_tab;
+  if (!tab) {
+    if (expected_gen == 0 || mb_ios_open_tab_latest_gen(&g_open_tab_state) == expected_gen) {
+      g_pending_reopen_url = nil;
+      g_open_tab_delegate = nil;
+      mb_ios_open_tab_reset(&g_open_tab_state);
+      sync_open_tab_atomic_gen();
+    }
+    return;
+  }
+  uint64_t gen = g_open_tab_state.active_gen;
+  uint64_t prev_reopen = g_open_tab_state.reopen_gen;
+  MBIosOpenTabAction act = mb_ios_open_tab_request_close(&g_open_tab_state, expected_gen);
+  if (prev_reopen != 0 && g_open_tab_state.reopen_gen == 0) {
+    g_pending_reopen_url = nil;
+  }
+  sync_open_tab_atomic_gen();
+  if (act == MB_IOS_TAB_ACT_DISMISS) {
+    dismiss_open_tab(tab, gen);
+  }
+}
+
 // A page in a browser's tab over the app (@hostapi.open_tab, Android's Custom Tab): Safari's view over it
 // (SFSafariViewController), the app staying in front under it (a login's loopback listener answering the page), back
 // with its Done. Not a web page (another scheme): handed to the system, as open_url.
+// Must be called on the main thread.
 int32_t mb_host_open_url(moonbit_string_t s);
 int32_t mb_host_open_tab(moonbit_string_t s) {
+  if (![NSThread isMainThread]) return 0;
   NSURL *url = [NSURL URLWithString:mb_ns_from_string(s)];
   NSString *scheme = url.scheme.lowercaseString;
   if (!url || !([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) return mb_host_open_url(s);
-  MBController *c = the_controller;
-  if (!c) return 0;
-  SFSafariViewController *tab = [[SFSafariViewController alloc] initWithURL:url];
-  UIViewController *top = c;
-  while (top.presentedViewController) top = top.presentedViewController;
-  [top presentViewController:tab animated:YES completion:nil];
-  say([NSString stringWithFormat:@"open-tab: %@://%@", url.scheme, url.host ?: @""]);
+  if (!the_controller) return 0;
+  open_tab_on_main(url);
   return 1;
+}
+
+// Dismisses the SFSafariViewController opened by `mb_host_open_tab` (@hostapi.close_tab), if still presented.
+// No-op when the user already dismissed it or no tab is active; defers dismissal if presentation is still animating.
+void mb_host_close_tab(void) {
+  if (![NSThread isMainThread]) {
+    uint64_t captured_gen = atomic_load_explicit(&g_open_tab_atomic_gen, memory_order_acquire);
+    if (captured_gen == 0) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      close_open_tab_on_main(captured_gen);
+    });
+    return;
+  }
+  close_open_tab_on_main(0);
 }
 
 // What holds the app up while it listens for a browser (@hostapi.hold_words): iOS keeps no such notice.

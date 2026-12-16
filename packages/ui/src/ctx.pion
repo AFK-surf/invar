@@ -2674,6 +2674,14 @@ pub fn open_tab(url : String) -> Bool {
 }
 
 ///|
+/// Closes an in-app browser tab opened by `open_tab` on hosts that present one
+/// (iOS `SFSafariViewController`, Android Custom Tabs). No-op when none is open
+/// or on external-browser hosts.
+pub fn close_tab() -> Unit {
+  h_close_tab()
+}
+
+///|
 /// Puts `s` on the system's clipboard, felt (a light tap: copied_felt).
 pub fn Ctx::copy_text(self : Ctx, s : String) -> Unit {
   h_clipboard_set(s)

@@ -1130,6 +1130,7 @@ pub fn web_host() -> hostapi::Host {
   h.open_tab = fn(url : String) -> Bool {
     mb_web_open_url(str_data_ptr(url), url.length().to_int64()) != 0
   }
+  h.close_tab = fn() -> Unit { () }
   h.gpu_ms = fn() -> Double { mb_web_gpu_ms() }
   h.mem_bytes = fn() -> Double { mb_web_mem_bytes() }
   h.frames_dropped = fn() -> Int { mb_web_frames_dropped() }

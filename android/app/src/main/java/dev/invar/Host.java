@@ -969,7 +969,17 @@ public final class Host {
         @Override
         public boolean launch(
                 boolean customTab, String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
-            return launchUrlOnWorker(customTab, url, onFailed, stillWanted);
+            return launchUrlOnWorker(customTab, url, onFailed, stillWanted, null);
+        }
+
+        @Override
+        public boolean launch(
+                boolean customTab,
+                String url,
+                Runnable onFailed,
+                java.util.function.BooleanSupplier stillWanted,
+                Runnable onCustomTabLaunched) {
+            return launchUrlOnWorker(customTab, url, onFailed, stillWanted, onCustomTabLaunched);
         }
 
         @Override
@@ -1004,6 +1014,17 @@ public final class Host {
         return urlLaunchQueue.enqueue(false, url, onFailed, stillWanted);
     }
 
+    static boolean openCustomTab(
+            String url,
+            Runnable onFailed,
+            java.util.function.BooleanSupplier stillWanted,
+            Runnable onCustomTabLaunched) {
+        MainActivity a = activity;
+        if (a == null || url == null || url.isEmpty()) return false;
+        urlAppCtx = a.getApplicationContext();
+        return urlLaunchQueue.enqueue(true, url, onFailed, stillWanted, onCustomTabLaunched);
+    }
+
     private static void postNonWebUrl(
             Context appCtx,
             String url,
@@ -1030,22 +1051,37 @@ public final class Host {
             boolean customTab,
             String url,
             Runnable onFailed,
-            java.util.function.BooleanSupplier stillWanted) {
+            java.util.function.BooleanSupplier stillWanted,
+            Runnable onCustomTabLaunched) {
         Context appCtx = urlAppCtx;
         if (appCtx == null) return false;
-        if (customTab) {
-            android.content.Intent view = new android.content.Intent(
-                    android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+        android.net.Uri uri = android.net.Uri.parse(url);
+        String webScheme = UrlOpener.webScheme(uri.getScheme());
+        if (customTab && webScheme != null) {
+            android.net.Uri norm = uri.normalizeScheme();
+            android.content.Intent view = new android.content.Intent(android.content.Intent.ACTION_VIEW, norm);
             view.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
-            boolean hasTabHandler;
+            String customTabsPkg = null;
             try {
-                hasTabHandler = !appCtx.getPackageManager().queryIntentActivities(view, 0).isEmpty();
+                android.content.pm.PackageManager pm = appCtx.getPackageManager();
+                java.util.List<String> matched = queryPackages(appCtx, pm, view);
+                java.util.List<String> ctServices = queryCustomTabsServicePackages(pm);
+                android.content.Intent probe = new android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(webScheme + "://example.invalid/"))
+                        .addCategory(android.content.Intent.CATEGORY_BROWSABLE);
+                android.content.pm.ResolveInfo def =
+                        pm.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+                String defPkg = def != null && def.activityInfo != null ? def.activityInfo.packageName : null;
+                customTabsPkg = UrlOpener.pickCustomTabsPackage(
+                        appCtx.getPackageName(), matched, ctServices, defPkg);
             } catch (RuntimeException e) {
                 log("open-tab: " + e.getClass().getSimpleName());
-                hasTabHandler = false;
+                customTabsPkg = null;
             }
             if (stillWanted != null && !stillWanted.getAsBoolean()) return true;
-            if (hasTabHandler) {
+            if (customTabsPkg != null) {
+                view.setPackage(customTabsPkg);
                 android.os.Bundle session = new android.os.Bundle();
                 session.putBinder("android.support.customtabs.extra.SESSION", null);
                 view.putExtras(session);
@@ -1056,6 +1092,7 @@ public final class Host {
                     if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) {
                         try {
                             cur.startActivity(view);
+                            if (onCustomTabLaunched != null) onCustomTabLaunched.run();
                             log("open-tab: " + said(url));
                             return;
                         } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
@@ -1068,8 +1105,6 @@ public final class Host {
                 return true;
             }
         }
-        android.net.Uri uri = android.net.Uri.parse(url);
-        String webScheme = UrlOpener.webScheme(uri.getScheme());
         if (webScheme == null) {
             postNonWebUrl(appCtx, url, uri, onFailed, stillWanted);
             return true;
@@ -1115,6 +1150,20 @@ public final class Host {
         android.content.pm.ResolveInfo def = pm.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
         String defPkg = def != null && def.activityInfo != null ? def.activityInfo.packageName : null;
         return UrlOpener.plan(ctx.getPackageName(), matched, browsers, defPkg, pkg -> linkHandlingAllowed(ctx, pkg));
+    }
+
+    private static java.util.List<String> queryCustomTabsServicePackages(android.content.pm.PackageManager pm) {
+        android.content.Intent serviceIntent =
+                new android.content.Intent("android.support.customtabs.action.CustomTabsService");
+        java.util.List<android.content.pm.ResolveInfo> infos =
+                pm.queryIntentServices(serviceIntent, android.content.pm.PackageManager.MATCH_ALL);
+        java.util.List<String> out = new java.util.ArrayList<>(infos.size());
+        for (android.content.pm.ResolveInfo ri : infos) {
+            if (ri == null || ri.serviceInfo == null) continue;
+            if (!ri.serviceInfo.enabled || !ri.serviceInfo.exported) continue;
+            out.add(ri.serviceInfo.packageName);
+        }
+        return out;
     }
 
     private static java.util.List<String> queryPackages(

@@ -1546,6 +1546,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     window_close_hook: Option::None,
     window_state_owed: false,
     opened: [],
+    tabs_closed: 0,
     dark: false,
     inset: false,
     full: false,

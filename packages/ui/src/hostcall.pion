@@ -143,6 +143,7 @@ pub struct FakeHost {
   priv mut non_mod_keys : Int
   priv mut non_mod_key_down_seq : Int
   priv opened : Array[String]
+  priv mut tabs_closed : Int
   priv mut dark : Bool
   priv mut inset : Bool
   priv mut full : Bool
@@ -991,6 +992,12 @@ fn h_open_url(url : String) -> Bool {
 /// A page in a browser's tab over the app (@hostapi.open_tab).
 fn h_open_tab(url : String) -> Bool {
   hostapi::open_tab(url)
+}
+
+///|
+/// Closes an in-app browser tab opened by `open_tab` (@hostapi.close_tab).
+fn h_close_tab() -> Unit {
+  hostapi::close_tab()
 }
 
 ///|

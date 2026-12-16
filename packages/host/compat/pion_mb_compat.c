@@ -364,6 +364,7 @@ extern moonbit_bytes_t mb_host_shared_in_file(int32_t i);
 extern double mb_host_word_at(moonbit_string_t text, int32_t off);
 extern int32_t mb_host_open_url(moonbit_string_t url);
 extern int32_t mb_host_open_tab(moonbit_string_t url);
+extern void mb_host_close_tab(void);
 extern void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbit_string_t body);
 extern void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double size,
                                  moonbit_string_t name, int32_t now, moonbit_string_t delta);
@@ -1238,6 +1239,10 @@ int32_t pion_host_open_tab(const char *url, int64_t len) {
   int32_t r = mb_host_open_tab(ms);
   moonbit_decref(ms);
   return r;
+}
+
+void pion_host_close_tab(void) {
+  mb_host_close_tab();
 }
 
 void pion_host_hold_words(const char *ch, int64_t ch_len, const char *ti, int64_t ti_len,

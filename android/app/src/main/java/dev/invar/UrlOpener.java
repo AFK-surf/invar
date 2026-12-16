@@ -55,6 +55,41 @@ final class UrlOpener {
         return "https".equals(lower) || "http".equals(lower) ? lower : null;
     }
 
+    /**
+     * Picks a browser package that both handles the HTTP(S) URL and implements
+     * {@code android.support.customtabs.action.CustomTabsService}, preferring the default browser when eligible.
+     * Never returns {@code selfPackage} or the {@code "android"} resolver package. Returns {@code null} if no
+     * Custom Tabs browser is available so callers fall back to external {@code ACTION_VIEW}.
+     */
+    static String pickCustomTabsPackage(
+            String selfPackage,
+            List<String> matchedPackages,
+            Collection<String> customTabsServicePackages,
+            String defaultBrowserPackage) {
+        if (matchedPackages == null || customTabsServicePackages == null || customTabsServicePackages.isEmpty()) {
+            return null;
+        }
+        Set<String> supported = new HashSet<>();
+        for (String pkg : customTabsServicePackages) {
+            if (pkg != null && !pkg.isEmpty() && !"android".equals(pkg) && !pkg.equals(selfPackage)) {
+                supported.add(pkg);
+            }
+        }
+        if (supported.isEmpty()) return null;
+        if (defaultBrowserPackage != null
+                && !defaultBrowserPackage.isEmpty()
+                && supported.contains(defaultBrowserPackage)
+                && matchedPackages.contains(defaultBrowserPackage)) {
+            return defaultBrowserPackage;
+        }
+        for (String pkg : matchedPackages) {
+            if (pkg != null && supported.contains(pkg)) {
+                return pkg;
+            }
+        }
+        return null;
+    }
+
     static Plan plan(
             String selfPackage,
             List<String> matchedPackages,

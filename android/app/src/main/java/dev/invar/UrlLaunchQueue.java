@@ -22,6 +22,19 @@ final class UrlLaunchQueue {
          */
         boolean launch(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted);
 
+        /**
+         * Optional variant carrying a Custom Tab launch callback ({@code onCustomTabLaunched} invoked only when a
+         * Custom Tab was started on the host activity's task).
+         */
+        default boolean launch(
+                boolean customTab,
+                String url,
+                Runnable onFailed,
+                BooleanSupplier stillWanted,
+                Runnable onCustomTabLaunched) {
+            return launch(customTab, url, onFailed, stillWanted);
+        }
+
         /** Delivers {@code onFailed} (when non-null) on the caller's main thread. */
         void onFailure(Runnable onFailed);
 
@@ -38,12 +51,19 @@ final class UrlLaunchQueue {
         final String url;
         final Runnable onFailed;
         final BooleanSupplier stillWanted;
+        final Runnable onCustomTabLaunched;
 
-        Task(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
+        Task(
+                boolean customTab,
+                String url,
+                Runnable onFailed,
+                BooleanSupplier stillWanted,
+                Runnable onCustomTabLaunched) {
             this.customTab = customTab;
             this.url = url;
             this.onFailed = onFailed;
             this.stillWanted = stillWanted;
+            this.onCustomTabLaunched = onCustomTabLaunched;
         }
     }
 
@@ -79,10 +99,20 @@ final class UrlLaunchQueue {
 
     /** Enqueues a URL or Custom Tab launch with an optional cancellation gate. */
     boolean enqueue(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
+        return enqueue(customTab, url, onFailed, stillWanted, null);
+    }
+
+    /** Enqueues a URL or Custom Tab launch with optional cancellation and Custom Tab launch callback. */
+    boolean enqueue(
+            boolean customTab,
+            String url,
+            Runnable onFailed,
+            BooleanSupplier stillWanted,
+            Runnable onCustomTabLaunched) {
         if (url == null || url.isEmpty()) return false;
         synchronized (lock) {
             if (closed || pending.size() >= maxPending) return false;
-            pending.addLast(new Task(customTab, url, onFailed, stillWanted));
+            pending.addLast(new Task(customTab, url, onFailed, stillWanted, onCustomTabLaunched));
             if (autoStart && worker == null) {
                 Thread t = new Thread(this::workerLoop, "mbui-url-launch");
                 t.setDaemon(true);
@@ -203,7 +233,12 @@ final class UrlLaunchQueue {
         }
         boolean ok = false;
         try {
-            ok = ops.launch(task.customTab, task.url, task.onFailed, task.stillWanted);
+            ok = ops.launch(
+                    task.customTab,
+                    task.url,
+                    task.onFailed,
+                    task.stillWanted,
+                    task.onCustomTabLaunched);
         } catch (Throwable t) {
             logErrorSafely("url-launch worker failed", t);
         }

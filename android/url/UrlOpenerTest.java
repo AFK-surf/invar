@@ -119,6 +119,42 @@ public final class UrlOpenerTest {
                 pkg -> true);
         expect("no browser and only self returns NONE", none.kind, UrlOpener.Kind.NONE);
 
+        // Custom Tabs package picker: prefers default browser when it implements CustomTabsService.
+        expect("pickCustomTabsPackage prefers default browser",
+                UrlOpener.pickCustomTabsPackage(
+                        "dev.invar.demo",
+                        Arrays.asList("com.github.android", "org.mozilla.firefox", "com.android.chrome"),
+                        Arrays.asList("com.android.chrome", "org.mozilla.firefox"),
+                        "com.android.chrome"),
+                "com.android.chrome");
+
+        // Default browser lacks CustomTabsService -> picks another matched browser that supports it.
+        expect("pickCustomTabsPackage falls back to other CT browser",
+                UrlOpener.pickCustomTabsPackage(
+                        "dev.invar.demo",
+                        Arrays.asList("com.github.android", "com.plain.browser", "org.mozilla.firefox"),
+                        Collections.singletonList("org.mozilla.firefox"),
+                        "com.plain.browser"),
+                "org.mozilla.firefox");
+
+        // Only App Links or plain browsers without CustomTabsService -> returns null (external ACTION_VIEW fallback).
+        expect("pickCustomTabsPackage rejects non-CT handlers",
+                UrlOpener.pickCustomTabsPackage(
+                        "dev.invar.demo",
+                        Arrays.asList("com.github.android", "com.plain.browser"),
+                        Collections.emptyList(),
+                        "com.plain.browser"),
+                null);
+
+        // Never selects self package or Android resolver pseudo-package.
+        expect("pickCustomTabsPackage skips self and android",
+                UrlOpener.pickCustomTabsPackage(
+                        "dev.invar.demo",
+                        Arrays.asList("dev.invar.demo", "android"),
+                        Arrays.asList("dev.invar.demo", "android"),
+                        "dev.invar.demo"),
+                null);
+
         if (failures != 0) throw new AssertionError(failures + " UrlOpener test(s) failed");
         System.out.println("UrlOpener tests passed");
     }

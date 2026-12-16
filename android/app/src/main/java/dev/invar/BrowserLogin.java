@@ -40,6 +40,7 @@ final class BrowserLogin {
 
     private static final Map<Integer, Login> logins = new ConcurrentHashMap<>();
     private static final AtomicInteger next = new AtomicInteger(1);
+    private static final OpenTabState openTabState = new OpenTabState();
 
     private BrowserLogin() {}
 
@@ -101,14 +102,72 @@ final class BrowserLogin {
      * or in the system's browser where none takes a tab; package resolution runs off the UI thread.
      */
     static boolean openTab(String url) {
-        return openTab(url, Host::notifyUrlOpenFailed, null);
+        Activity a = Host.activity;
+        if (a == null || url == null || url.isEmpty()) return false;
+        return openTabState.tryOpen(myGen -> Host.openCustomTab(
+                url,
+                () -> {
+                    if (openTabState.markLaunchEnded(myGen)) {
+                        Host.notifyUrlOpenFailed();
+                    }
+                },
+                () -> openTabState.isStillWanted(myGen),
+                () -> {
+                    if (openTabState.markCustomTabLaunched(myGen, Host.isResumed())) {
+                        bringFrontForTab(myGen);
+                    }
+                }));
     }
 
     static boolean openTab(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
+        openTabState.invalidate();
         Activity a = Host.activity;
         if (a == null || url == null || url.isEmpty()) return false;
         Host.urlAppCtx = a.getApplicationContext();
         return Host.urlLaunchQueue.enqueue(true, url, onFailed, stillWanted);
+    }
+
+    /**
+     * Closes an active Custom Tab opened by {@link #openTab(String)} (@hostapi.close_tab)
+     * by bringing {@link MainActivity} back to the front of its task. Captures the active generation
+     * synchronously before posting to {@code Host.main} so stale closes never affect a later {@code openTab}.
+     */
+    static void closeTab() {
+        int targetGen = openTabState.snapshotActiveGen();
+        if (targetGen == 0) return;
+        Host.main.post(() -> {
+            int g = openTabState.requestClose(targetGen, Host.isResumed());
+            if (g != 0) {
+                bringFrontForTab(g);
+            }
+        });
+    }
+
+    static void onActivityPause() {
+        int g = openTabState.onActivityPause();
+        if (g != 0) {
+            bringFrontForTab(g);
+        }
+    }
+
+    static void onActivityResume() {
+        openTabState.onActivityResume();
+    }
+
+    private static void bringFrontForTab(int g) {
+        Host.main.post(() -> {
+            if (WebAuth.isWaiting()) return;
+            if (!openTabState.consumeFrontRequest(g, Host.isResumed())) return;
+            Activity a = Host.activity;
+            if (a == null) return;
+            try {
+                a.startActivity(new Intent(a, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                Host.log("open-tab: back in the app");
+            } catch (RuntimeException e) {
+                Host.log("open-tab: the app could not come forward: " + e);
+            }
+        });
     }
 
     static String back(int bid) {

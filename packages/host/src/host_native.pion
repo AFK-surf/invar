@@ -341,6 +341,7 @@ extern "C" fn c_shared_in_file(i : Int) -> Ptr = "pion_host_shared_in_file"
 extern "C" fn c_word_at(text : Ptr, text_len : Int64, off : Int) -> Double = "pion_host_word_at"
 extern "C" fn c_open_url(url : Ptr, url_len : Int64) -> Int = "pion_host_open_url"
 extern "C" fn c_open_tab(url : Ptr, url_len : Int64) -> Int = "pion_host_open_tab"
+extern "C" fn c_close_tab() -> Unit = "pion_host_close_tab"
 extern "C" fn c_over_done(open_app : Int) -> Unit = "mb_host_over_done"
 extern "C" fn c_hold_words(
   channel : Ptr,
@@ -1599,6 +1600,7 @@ fn word_at(text : String, off : Int) -> (Int, Int) {
 fn open_url(url : String) -> Bool { c_open_url(str_data_ptr(url), url.length().to_int64()) != 0 }
 fn over_done(open_app : Bool) -> Unit { c_over_done(if open_app { 1 } else { 0 }) }
 fn open_tab(url : String) -> Bool { c_open_tab(str_data_ptr(url), url.length().to_int64()) != 0 }
+fn close_tab() -> Unit { c_close_tab() }
 
 fn hold_words(channel : String, title : String, body : String) -> Unit {
   c_hold_words(

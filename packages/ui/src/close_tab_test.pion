@@ -1,0 +1,21 @@
+///|
+test "open_tab and close_tab update Tester opened and tabs_closed" {
+  let t = Tester::tree(fn(root) {
+    root.words("login")
+  })
+  debug_assert(t.opened().length() == 0, "opened starts empty")
+  debug_assert(t.tabs_closed() == 0, "tabs_closed starts at 0")
+  debug_assert(
+    open_tab("https://auth.example/login"),
+    "open_tab returns true under Tester",
+  )
+  debug_assert(t.opened().length() == 1, "opened has 1 entry")
+  debug_assert(
+    t.opened()[0] == "https://auth.example/login",
+    "opened records url",
+  )
+  close_tab()
+  debug_assert(t.tabs_closed() == 1, "tabs_closed incremented to 1")
+  close_tab()
+  debug_assert(t.tabs_closed() == 2, "tabs_closed incremented to 2")
+}
