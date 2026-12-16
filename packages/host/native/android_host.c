@@ -69,7 +69,7 @@ static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_start_drive, m
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
     m_v_site_chunk, m_v_site_end, m_v_site_state, m_v_site_load, m_v_tell, m_pdf_open, m_pdf_pages, m_pdf_size, m_pdf_load, m_pdf_close,
     m_save, m_system_dark, m_font_scale, m_native_pointing, m_keyboard, m_a11y_tree, m_set_dark, m_nt_show, m_nt_cancel, m_nt_state, m_nt_text, m_set_sideways, m_set_turnable, m_word_at,
-    m_open_url, m_open_tab, m_hold_words, m_clipboard_secret_result, m_clipboard_secret_off, m_over_done, m_text_scale, m_img_hold, m_img_pump, m_display_hz;
+    m_open_url, m_open_tab, m_close_tab, m_hold_words, m_clipboard_secret_result, m_clipboard_secret_off, m_over_done, m_text_scale, m_img_hold, m_img_pump, m_display_hz;
 static jclass updates_cls, shares_cls, keeps_cls, holds_cls;
 static jclass gallery_cls, marks_cls;
 static void device_init(JNIEnv *env);  // android_device.h
@@ -237,6 +237,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_tilt_start = (*env)->GetStaticMethodID(env, tilt_cls, "start", "(I)Z");
   m_tilt_stop = (*env)->GetStaticMethodID(env, tilt_cls, "stop", "()V");
   m_open_tab = (*env)->GetStaticMethodID(env, login_cls, "openTab", "(Ljava/lang/String;)Z");
+  m_close_tab = (*env)->GetStaticMethodID(env, login_cls, "closeTab", "()V");
   holds_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/LoginService"));
   m_hold_words = (*env)->GetStaticMethodID(env, holds_cls, "words",
                                           "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
@@ -1692,6 +1693,17 @@ int32_t mb_host_open_tab(moonbit_string_t url) {
   jboolean ok = (*env)->CallStaticBooleanMethod(env, login_cls, m_open_tab, u);
   (*env)->DeleteLocalRef(env, u);
   return ok ? 1 : 0;
+}
+
+// Closes an active Custom Tab opened by mb_host_open_tab (BrowserLogin.closeTab, @hostapi.close_tab).
+// Uses post_env() so calls from detached native threads safely attach (auto-detached on thread exit)
+// and never dereference a NULL JNIEnv.
+void mb_host_close_tab(void) {
+  if (!vm || !login_cls || !m_close_tab) return;
+  JNIEnv *env = post_env();
+  if (!env) return;
+  (*env)->CallStaticVoidMethod(env, login_cls, m_close_tab);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
 // What the notice that holds the app up while it listens for a browser says (LoginService.words, @hostapi.hold_words).

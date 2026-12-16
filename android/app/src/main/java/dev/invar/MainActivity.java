@@ -820,6 +820,7 @@ public class MainActivity extends Activity {
         super.onPause();
         // the core hears the app left the front (its drawing goes on until the window is off the screen: onStop)
         Host.resumed = false;
+        BrowserLogin.onActivityPause();
         Host.tellAppState();
         WebAuth.paused();
         Tilt.onPause();
@@ -842,6 +843,7 @@ public class MainActivity extends Activity {
         // back as the app has it now, whatever this activity was told before (Host.backWanted)
         setBackEnabled(Host.backWanted);
         Host.resumed = true;
+        BrowserLogin.onActivityResume();
         Notices.resumed(this);
         Host.tellAppState();
         // (after onNewIntent: the browser come back is told before this)

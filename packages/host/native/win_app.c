@@ -6397,6 +6397,7 @@ void mb_host_over_done(int32_t open_app) { (void)open_app; }
 // A page in a browser's tab over the app (@hostapi.open_tab): the default browser, as open_url.
 int32_t mb_host_open_url(moonbit_string_t s);
 int32_t mb_host_open_tab(moonbit_string_t s) { return mb_host_open_url(s); }
+void mb_host_close_tab(void) {}
 
 // What holds the app up while it listens for a browser (@hostapi.hold_words): nothing here, the app runs on.
 void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbit_string_t body) {

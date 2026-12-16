@@ -92,6 +92,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/DownloadNames.java \
     android/app/src/main/java/dev/invar/BrowserProfiles.java \
     android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
+    android/app/src/main/java/dev/invar/OpenTabState.java \
     android/app/src/main/java/dev/invar/UpdatesQueue.java \
     android/app/src/main/java/dev/invar/UpdateFetch.java \
     android/app/src/main/java/dev/invar/DexMetadata.java \
@@ -127,6 +128,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/url/DownloadNamesTest.java \
     android/url/BrowserProfilesTest.java \
     android/url/UrlLaunchQueueTest.java \
+    android/url/OpenTabStateTest.java \
     android/updates/UpdatesQueueTest.java \
     android/updates/UpdateFetchTest.java \
     android/updates/DexMetadataTest.java \
@@ -160,6 +162,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DownloadNamesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserProfilesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlLaunchQueueTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.OpenTabStateTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdatesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdateFetchTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DexMetadataTest
@@ -306,6 +309,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_recent
     mb_host_web_auth
     mb_host_web_auth_take_pending
+    mb_host_close_tab
     mb_stream_route_take
     mb_stream_route_acks
     mb_stream_route_acks_wait

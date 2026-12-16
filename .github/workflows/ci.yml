@@ -3421,6 +3421,7 @@ jobs:
                 android/app/src/main/java/dev/invar/DownloadNames.java android/app/src/main/java/dev/invar/BrowserProfiles.java android/url/BrowserSettingsTest.java android/url/DownloadNamesTest.java android/url/BrowserProfilesTest.java \
                 android/app/src/main/java/dev/invar/FrameMail.java android/mail/FrameMailTest.java \
                 android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
+                android/app/src/main/java/dev/invar/OpenTabState.java android/url/OpenTabStateTest.java \
                 android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
                 android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java \
@@ -3452,6 +3453,7 @@ jobs:
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlPartsTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FrameMailTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlLaunchQueueTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.OpenTabStateTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UpdatesQueueTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.NoticesQueueTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ThemePrefsTest

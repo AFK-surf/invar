@@ -26,6 +26,11 @@ final class WebAuth {
 
     private WebAuth() {}
 
+    /** Whether a WebAuth session is currently waiting for a browser callback. */
+    static boolean isWaiting() {
+        return waiting;
+    }
+
     /** The scheme the browser comes back on: the app's package (unique to each build: stable, beta, dev, invar). */
     static String scheme() {
         Activity a = Host.activity;

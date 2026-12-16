@@ -1593,6 +1593,12 @@ fn FakeHost::open_tab(self : FakeHost, url : String) -> Bool {
 }
 
 ///|
+/// Closes an in-app browser tab opened by `open_tab`: counted (Tester::tabs_closed).
+fn FakeHost::close_tab(self : FakeHost) -> Unit {
+  self.tabs_closed += 1
+}
+
+///|
 fn FakeHost::back_enabled(self : FakeHost, on : Bool) -> Unit {
   self.back_on = on
   self.back_on_by_wid.set(current_window_id(), on)
@@ -4989,6 +4995,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.word_at = fn(a0, a1) { self.word_at(a0, a1) }
   h.open_url = fn(a0) { self.open_url(a0) }
   h.open_tab = fn(a0) { self.open_tab(a0) }
+  h.close_tab = fn() { self.close_tab() }
   h.back_enabled = fn(a0) { self.back_enabled(a0) }
   h.wheel_kept = fn(a0) { self.wheel_kept(a0) }
   h.a11y_on = fn() { self.a11y_on() }

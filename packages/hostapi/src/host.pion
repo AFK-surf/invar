@@ -223,6 +223,7 @@ pub struct Host {
   pub mut open_url : (String) -> Bool
   pub mut over_done : (Bool) -> Unit
   pub mut open_tab : (String) -> Bool
+  pub mut close_tab : () -> Unit
   pub mut hold_words : (String, String, String) -> Unit
   pub mut post_take : () -> Int
   pub mut post_peek_bytes : () -> Int
@@ -600,6 +601,7 @@ pub fn Host::noop() -> Host {
     open_url: fn(_) { false },
     over_done: fn(_) { () },
     open_tab: fn(_) { false },
+    close_tab: fn() { () },
     hold_words: fn(_, _, _) { () },
     post_take: fn() { 0 },
     post_peek_bytes: fn() { -1 },
@@ -3188,6 +3190,15 @@ pub fn over_done(open_app~ : Bool) -> Unit {
 /// none takes one; iOS's SFSafariViewController); elsewhere as open_url. False when nothing took it.
 pub fn open_tab(url : String) -> Bool {
   (current.v.open_tab)(url)
+}
+
+///|
+/// Closes an in-app browser tab opened by `open_tab` on hosts that present one
+/// (such as iOS `SFSafariViewController` and Android Custom Tabs), for example
+/// after an in-app OAuth or loopback login flow completes. No-op when no tab is
+/// open or on hosts that open URLs in an external browser.
+pub fn close_tab() -> Unit {
+  (current.v.close_tab)()
 }
 
 ///|

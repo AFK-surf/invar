@@ -255,6 +255,7 @@ pub fn native_host() -> hostapi::Host {
   h.open_url = open_url
   h.over_done = over_done
   h.open_tab = open_tab
+  h.close_tab = close_tab
   h.hold_words = hold_words
   h.post_take = post_take
   h.post_peek_bytes = post_peek_bytes

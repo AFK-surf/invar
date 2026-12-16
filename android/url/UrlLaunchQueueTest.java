@@ -167,6 +167,40 @@ public final class UrlLaunchQueueTest {
             expect("worker thread name", tn, "mbui-url-launch");
         }
 
+        // 4. 5-arg enqueue forwards onCustomTabLaunched callback to Ops.launch.
+        AtomicInteger ctCallbacks = new AtomicInteger();
+        UrlLaunchQueue ctQueue = new UrlLaunchQueue(new UrlLaunchQueue.Ops() {
+            @Override
+            public boolean launch(boolean customTab, String url, Runnable onFailed, BooleanSupplier stillWanted) {
+                return false;
+            }
+
+            @Override
+            public boolean launch(
+                    boolean customTab,
+                    String url,
+                    Runnable onFailed,
+                    BooleanSupplier stillWanted,
+                    Runnable onCustomTabLaunched) {
+                if (customTab && onCustomTabLaunched != null) onCustomTabLaunched.run();
+                return true;
+            }
+
+            @Override
+            public void onFailure(Runnable onFailed) {
+                if (onFailed != null) onFailed.run();
+            }
+
+            @Override
+            public void logError(String msg, Throwable error) {
+            }
+        }, 4, false);
+        expect("5-arg enqueue succeeds",
+                ctQueue.enqueue(true, "https://auth.example/login", null, () -> true, ctCallbacks::incrementAndGet),
+                true);
+        expect("5-arg drain succeeds", ctQueue.drainOne(), true);
+        expect("onCustomTabLaunched invoked once", ctCallbacks.get(), 1);
+
         if (failures != 0) throw new AssertionError(failures + " UrlLaunchQueue test(s) failed");
         System.out.println("UrlLaunchQueue tests passed");
     }
