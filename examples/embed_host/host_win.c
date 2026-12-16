@@ -844,9 +844,9 @@ int main(int argc, const char **argv) {
   }
 
   // Gate 8: real-desktop regression for opaque fallback (clear_bg=2) -> runtime switch back to DComp composed.
-  // Parent window paints solid red RGB(255,0,0). Start with MBUI_NO_DCOMP=1 so the surface draws an opaque light
+  // Parent window paints solid red RGB(255,0,0). Start with INVAR_NO_DCOMP=1 so the surface draws an opaque light
   // (#edeae5) frame on its dedicated HTTRANSPARENT child HWND (own_hwnd), verify hit-testing stays on target_hwnd,
-  // clear MBUI_NO_DCOMP so backoff switches back to DComp composed with a dark (#29251e) rounded card (radius=18),
+  // clear INVAR_NO_DCOMP so backoff switches back to DComp composed with a dark (#29251e) rounded card (radius=18),
   // verify own_hwnd is destroyed, hit-testing still hits target_hwnd, and real desktop pixels on the rounded corner
   // blend with the red parent (partial > 0) instead of a frozen stale opaque redirection surface.
   {
@@ -867,29 +867,29 @@ int main(int argc, const char **argv) {
     UpdateWindow(winRed);
     pump_ms(60);
 
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
     int widOpt = guest_attach((void *)winRed, "OpaqueFallbackCard", 2);
     HWND childOpt = widOpt > 0 ? (HWND)guest_view(widOpt) : NULL;
     if (widOpt <= 0 || !childOpt) {
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
-      fprintf(stderr, "FAIL: Gate 8 attach clear_bg=2 under MBUI_NO_DCOMP=1 failed (wid=%d)\n", widOpt);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 attach clear_bg=2 under INVAR_NO_DCOMP=1 failed (wid=%d)\n", widOpt);
       return 1;
     }
     if (guest_composed(widOpt) != 0) {
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
-      fprintf(stderr, "FAIL: Gate 8 expected composed=0 under MBUI_NO_DCOMP=1, got %d\n", guest_composed(widOpt));
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
+      fprintf(stderr, "FAIL: Gate 8 expected composed=0 under INVAR_NO_DCOMP=1, got %d\n", guest_composed(widOpt));
       return 1;
     }
     int fOpaque = pump_until_frame(guest_frames, widOpt, 0, 2000);
     pump_ms(80);
     if (fOpaque <= 0) {
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
       fprintf(stderr, "FAIL: Gate 8 no opaque frame drawn (frames=%d)\n", fOpaque);
       return 1;
     }
     HWND ownChild = GetWindow(childOpt, GW_CHILD);
     if (!ownChild) {
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
       fprintf(stderr, "FAIL: Gate 8 expected dedicated own_hwnd child during opaque fallback\n");
       return 1;
     }
@@ -897,13 +897,13 @@ int main(int argc, const char **argv) {
     ClientToScreen(childOpt, &hitPt);
     HWND hitOpaque = WindowFromPoint(hitPt);
     if (hitOpaque != childOpt) {
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
       fprintf(stderr, "FAIL: Gate 8 mouse hit during opaque fallback went to %p instead of target_hwnd %p (own=%p)\n",
               (void *)hitOpaque, (void *)childOpt, (void *)ownChild);
       return 1;
     }
     if (!guest_has_label(widOpt, "OpaqueFallbackCard")) {
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
       fprintf(stderr, "FAIL: Gate 8 label check failed during opaque fallback\n");
       return 1;
     }
@@ -925,16 +925,16 @@ int main(int argc, const char **argv) {
       SetEnvironmentVariableW(L"INVAR_LONG_ENV_TEST", NULL);
       int clearedOk = guest_env_matches("INVAR_LONG_ENV_TEST", "");
       if (!longOk || !clearedOk) {
-        SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+        SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
         fprintf(stderr, "FAIL: Gate 8 long env (2048 chars) check failed (longOk=%d clearedOk=%d)\n", longOk, clearedOk);
         return 1;
       }
     }
 
-    // Clear MBUI_NO_DCOMP and wait for backoff recovery back to DirectComposition composed mode AND
+    // Clear INVAR_NO_DCOMP and wait for backoff recovery back to DirectComposition composed mode AND
     // destruction of own_hwnd (which happens only after the first composed frame Presents and commits).
     int fBeforeClear = guest_frames(widOpt);
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
     DWORD waitUntil = GetTickCount() + 4000;
     while ((LONG)(waitUntil - GetTickCount()) > 0 && !g_quit_seen) {
       pump_ms(20);
@@ -942,9 +942,9 @@ int main(int argc, const char **argv) {
     }
     if (guest_composed(widOpt) != 1) {
       WCHAR envBuf[32] = {0};
-      DWORD envLen = GetEnvironmentVariableW(L"MBUI_NO_DCOMP", envBuf, 32);
+      DWORD envLen = GetEnvironmentVariableW(L"INVAR_NO_DCOMP", envBuf, 32);
       fprintf(stderr,
-              "FAIL: Gate 8 did not recover to composed=1 after clearing MBUI_NO_DCOMP (fBefore=%d fNow=%d ownChild=%p envLen=%lu)\n",
+              "FAIL: Gate 8 did not recover to composed=1 after clearing INVAR_NO_DCOMP (fBefore=%d fNow=%d ownChild=%p envLen=%lu)\n",
               fBeforeClear, guest_frames(widOpt), (void *)GetWindow(childOpt, GW_CHILD), (unsigned long)envLen);
       return 1;
     }

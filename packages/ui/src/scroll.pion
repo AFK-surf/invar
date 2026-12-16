@@ -352,7 +352,7 @@ fn Ctx::step_scroll(self : Ctx, st : ListState) -> Unit {
     let d = pos - st.fling_done
     // where it is, put from where it set out as far on as it has come, as long as nothing else moved it since and no end
     // took any of it: each frame's step added on, frames at another rate added up to a rounding apart (a fling's rest
-    // a bit off at 60 against at 120 frames a second, let_go_test, MBUI_TEST_FPS)
+    // a bit off at 60 against at 120 frames a second, let_go_test, INVAR_TEST_FPS)
     let here = (st.anchor, st.anchor_off, st.pending)
     let from = match st.fling_from {
       Some(f) if here == (st.left.0, st.left.1, st.left.2) => f
@@ -568,7 +568,7 @@ fn ListState::offset(self : ListState) -> Double {
 }
 
 ///|
-/// MBUI_SCROLL_LOG=1 logs each touch (TOUCH kind ms x y, and when it was
+/// INVAR_SCROLL_LOG=1 logs each touch (TOUCH kind ms x y, and when it was
 /// handled), each fling
 /// (FLING velocity distance duration) and, each frame something moves, the
 /// first list's position (SCROLL ms offset stretch velocity): for comparing
@@ -578,7 +578,7 @@ fn ListState::offset(self : ListState) -> Double {
 ///|
 fn scroll_logging() -> Bool {
   if scroll_log.v < 0 {
-    scroll_log.v = (if hostapi::env("MBUI_SCROLL_LOG") == "1" { 1 } else { 0 })
+    scroll_log.v = (if hostapi::env("INVAR_SCROLL_LOG") == "1" { 1 } else { 0 })
   }
   scroll_log.v == 1
 }

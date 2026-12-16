@@ -2216,7 +2216,7 @@ pub fn EditorState::display_text(self : EditorState) -> String {
   sb.to_string()
 }
 
-let host_drop_channel : String = "mbui.drop"
+let host_drop_channel : String = "invar.drop"
 
 pub fn drop_host_pick(pick : Int, x~ : Double = 0.0, y~ : Double = 0.0, wid~ : Int = 0) -> Bool {
   let res = signals::ref_new(false)

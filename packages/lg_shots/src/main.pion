@@ -1,10 +1,10 @@
 // The gallery's pictures and film, drawn offscreen by invar's Apple Metal renderer (`film::picture`, `film::film`).
 // Ported from upstream libs/liquid-glass/src/shots/main.pion (see NOTICE).
 //
-//   MBUI_LG_OUT=<dir> (or MBUI_LG_SHOTS=<dir>, default "shots_out_latest")
-//   MBUI_LG_ONLY=<library|library-film|stage|stage-merge|sync-loupe|ios26|gallery|film|merge|overview|dialog|interactive|apple-chat|apple-titled|segmented-flat>
-//   MBUI_LG_W / MBUI_LG_H / MBUI_LG_SCALE  optional override for page picture size & scale
-//   MBUI_LG_FONT                           optional font file path registered via ui::face_add(hostapi::face_ui, ...)
+//   INVAR_LG_OUT=<dir> (or INVAR_LG_SHOTS=<dir>, default "shots_out_latest")
+//   INVAR_LG_ONLY=<library|library-film|stage|stage-merge|sync-loupe|ios26|gallery|film|merge|overview|dialog|interactive|apple-chat|apple-titled|segmented-flat>
+//   INVAR_LG_W / INVAR_LG_H / INVAR_LG_SCALE  optional override for page picture size & scale
+//   INVAR_LG_FONT                           optional font file path registered via ui::face_add(hostapi::face_ui, ...)
 
 import "film"
 import "host"
@@ -1765,12 +1765,12 @@ let all_shot_presets : String =
 
 fn main() -> Int {
   host::install()
-  if ui::env("MBUI_LG_LIST") != "" {
+  if ui::env("INVAR_LG_LIST") != "" {
     film::say("shots presets: \{all_shot_presets}")
     return 0
   }
-  let dir_out = ui::env("MBUI_LG_OUT")
-  let dir_shots = ui::env("MBUI_LG_SHOTS")
+  let dir_out = ui::env("INVAR_LG_OUT")
+  let dir_shots = ui::env("INVAR_LG_SHOTS")
   let dir = if dir_out != "" {
     dir_out
   } else if dir_shots != "" {
@@ -1778,14 +1778,14 @@ fn main() -> Int {
   } else {
     "shots_out_latest"
   }
-  let font = ui::env("MBUI_LG_FONT")
+  let font = ui::env("INVAR_LG_FONT")
   if font != "" {
     let _ = ui::face_add(hostapi::face_ui, font, weight=400)
   }
-  let only = ui::env("MBUI_LG_ONLY")
-  let page_w = env_double("MBUI_LG_W", 1280.0)
-  let page_h = env_double("MBUI_LG_H", 1040.0)
-  let page_scale = env_double("MBUI_LG_SCALE", 3.0)
+  let only = ui::env("INVAR_LG_ONLY")
+  let page_w = env_double("INVAR_LG_W", 1280.0)
+  let page_h = env_double("INVAR_LG_H", 1040.0)
+  let page_scale = env_double("INVAR_LG_SCALE", 3.0)
   let failed = ui::ref_new(0)
   let matched = ui::ref_new(0)
   let record = fn(path : String, ok : Bool) -> Unit {
@@ -2006,7 +2006,7 @@ fn main() -> Int {
   }
 
   if only == "drawer-sheet" {
-    let lib_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let lib_scale = env_double("INVAR_LG_SCALE", 2.0)
     let ds_shots : Array[(String, Bool, String)] = [
       ("drawer-dark", true, "tap Overlays\nwait 500\ntap Open Drawer\nwait 700"),
       ("drawer-light", false, "tap Overlays\nwait 500\ntap Open Drawer\nwait 700"),
@@ -2033,7 +2033,7 @@ fn main() -> Int {
   }
 
   if only == "library" {
-    let lib_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let lib_scale = env_double("INVAR_LG_SCALE", 2.0)
     let lib_shots : Array[(String, Bool, Double, Double, String)] = [
       ("lib-controls-dark", true, 1280.0, 800.0, "tap Controls\nwait 500"),
       ("lib-controls-light", false, 1280.0, 800.0, "tap Controls\nwait 500"),
@@ -2122,7 +2122,7 @@ fn main() -> Int {
   }
 
   if only == "content-layer" {
-    let cl_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let cl_scale = env_double("INVAR_LG_SCALE", 2.0)
     let sample_code = "let _ = lg::surface_code_block_node(card, fn() { \"pub fn build_two_layer_apple_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit\" }, lang=fn() { \"pion\" })"
     let cases : Array[(String, Bool, Double, Double)] = [
       ("content-layer-desktop-light", false, 640.0, 440.0),
@@ -2193,7 +2193,7 @@ fn main() -> Int {
   for item in apple_chat_cases {
     let (name, dark, w, h, pre_scroll) = item
     if only == "apple-chat" || only == name {
-      let ac_scale = env_double("MBUI_LG_SCALE", 2.0)
+      let ac_scale = env_double("INVAR_LG_SCALE", 2.0)
       lg::set_dark(Some(dark))
       let path = "\{dir}/\{name}.png"
       let ok = film::picture(
@@ -2211,7 +2211,7 @@ fn main() -> Int {
   }
 
   if only == "apple-titled" || only == "apple-titled-light" {
-    let at_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let at_scale = env_double("INVAR_LG_SCALE", 2.0)
     lg::set_dark(Some(false))
     let path = "\{dir}/apple-titled-light.png"
     let ok = film::picture(
@@ -2241,7 +2241,7 @@ fn main() -> Int {
           path=path,
           w=390.0,
           h=300.0,
-          scale=env_double("MBUI_LG_SCALE", 2.0),
+          scale=env_double("INVAR_LG_SCALE", 2.0),
           dark=dark,
           at=1000.0,
           theme=lg::ui_theme,
@@ -2263,7 +2263,7 @@ fn main() -> Int {
           path=path,
           w=600.0,
           h=560.0,
-          scale=env_double("MBUI_LG_SCALE", 2.0),
+          scale=env_double("INVAR_LG_SCALE", 2.0),
           dark=dark,
           at=1000.0,
           theme=lg::ui_theme,
@@ -2274,7 +2274,7 @@ fn main() -> Int {
   }
 
   if only == "content-controls" || only == "content-controls-light" || only == "content-controls-dark" {
-    let cc_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let cc_scale = env_double("INVAR_LG_SCALE", 2.0)
     for dark in [false, true] {
       let mode = if dark { "dark" } else { "light" }
       let name = "content-controls-\{mode}"
@@ -2297,7 +2297,7 @@ fn main() -> Int {
   }
 
   if only == "pressed-lens" || only == "pressed-lens-light" || only == "pressed-lens-dark" {
-    let pl_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let pl_scale = env_double("INVAR_LG_SCALE", 2.0)
     for dark in [false, true] {
       let mode = if dark { "dark" } else { "light" }
       let name = "pressed-lens-\{mode}"
@@ -2320,7 +2320,7 @@ fn main() -> Int {
   }
 
   if only == "pressed-lens-film" || only == "pressed-lens-film-light" || only == "pressed-lens-film-dark" {
-    let pf_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let pf_scale = env_double("INVAR_LG_SCALE", 2.0)
     for dark in [false, true] {
       let mode = if dark { "dark" } else { "light" }
       let name = "pressed-lens-film-\{mode}"
@@ -2344,9 +2344,9 @@ fn main() -> Int {
   }
 
   if only == "apple-parity" || only == "apple-parity-light" || only == "apple-parity-dark" {
-    let ap_w = env_double("MBUI_LG_W", 420.0)
-    let ap_h = env_double("MBUI_LG_H", 640.0)
-    let ap_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let ap_w = env_double("INVAR_LG_W", 420.0)
+    let ap_h = env_double("INVAR_LG_H", 640.0)
+    let ap_scale = env_double("INVAR_LG_SCALE", 2.0)
     for dark in [false, true] {
       let mode = if dark { "dark" } else { "light" }
       let name = "apple-parity-\{mode}"
@@ -2369,9 +2369,9 @@ fn main() -> Int {
   }
 
   if only == "tab-lens-film" || only == "tab-lens-film-light" || only == "tab-lens-film-dark" {
-    let tf_w = env_double("MBUI_LG_W", 420.0)
-    let tf_h = env_double("MBUI_LG_H", 140.0)
-    let tf_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let tf_w = env_double("INVAR_LG_W", 420.0)
+    let tf_h = env_double("INVAR_LG_H", 140.0)
+    let tf_scale = env_double("INVAR_LG_SCALE", 2.0)
     for dark in [false, true] {
       let mode = if dark { "dark" } else { "light" }
       let name = "tab-lens-film-\{mode}"
@@ -2395,9 +2395,9 @@ fn main() -> Int {
   }
 
   if only == "ios27-parity" || only == "ios27-parity-light" || only == "ios27-parity-dark" {
-    let p_w = env_double("MBUI_LG_W", 390.0)
-    let p_h = env_double("MBUI_LG_H", 844.0)
-    let p_scale = env_double("MBUI_LG_SCALE", 2.0)
+    let p_w = env_double("INVAR_LG_W", 390.0)
+    let p_h = env_double("INVAR_LG_H", 844.0)
+    let p_scale = env_double("INVAR_LG_SCALE", 2.0)
     for dark in [false, true] {
       let mode = if dark { "dark" } else { "light" }
       let name = "ios27-parity-\{mode}"
@@ -2420,7 +2420,7 @@ fn main() -> Int {
   }
 
   if matched.v == 0 {
-    film::say("shots: unknown MBUI_LG_ONLY='\{only}' (presets: \{all_shot_presets})")
+    film::say("shots: unknown INVAR_LG_ONLY='\{only}' (presets: \{all_shot_presets})")
     return 1
   }
   if failed.v > 0 {

@@ -6,7 +6,7 @@ import "view"
 // Files dragged in from outside the app (Finder, Explorer, a file manager) and let go on its window: the host says where
 // they are held as they move and, once let go, the pick their reading is (macOS's MBView, Windows' drop target in
 // win_files.h, Linux's GTK drop target in linux_app.c, a browser page's drag events in web/host.js: their
-// `mbui.drop` messages, {"type":"over","x","y"},
+// `invar.drop` messages, {"type":"over","x","y"},
 // {"type":"left"}, {"type":"drop","x","y","pick"}; each with "wid", the window of the run it is over where it is one
 // beside the first: window_slots.pion). A box follows them as the host says them, outside any build
 // (Ctx::on_files): told where they are held over it, and taking them as they are let go on it, their files read as a
@@ -30,7 +30,7 @@ import "view"
 
 ///|
 /// Whether files can be dragged in from outside and let go on the window here: the hosts that say so (macOS's,
-/// Windows', Linux's and a browser's: `mbui.drop`), what a setting of how they are taken is shown for. A browser says
+/// Windows', Linux's and a browser's: `invar.drop`), what a setting of how they are taken is shown for. A browser says
 /// no paths (`"paths":[]`): its files are taken only as files (Ctx::on_files, View::files_into), read as a box takes
 /// them, a folder left out, one over 16 MiB held (`Picked.held`, read through the page as a held pick's is).
 pub fn takes_drops() -> Bool {
@@ -798,8 +798,8 @@ pub fn Tester::hold_files(self : Tester, at : Option[(Double, Double)], wid? : I
 
   let on = if wid != 0 { ",\"wid\":\{wid}" } else { "" }
   match at {
-    Some((x, y)) => self.post("mbui.drop", "{\"type\":\"over\",\"x\":\{x.to_string()},\"y\":\{y.to_string()}\{on}}")
-    Option::None => self.post("mbui.drop", "{\"type\":\"left\"\{on}}")
+    Some((x, y)) => self.post("invar.drop", "{\"type\":\"over\",\"x\":\{x.to_string()},\"y\":\{y.to_string()}\{on}}")
+    Option::None => self.post("invar.drop", "{\"type\":\"left\"\{on}}")
   }
 }
 
@@ -836,7 +836,7 @@ pub fn Tester::drop_files(self : Tester, x : Double, y : Double, files : Array[(
       }),
     ))
   }
-  self.post("mbui.drop", codec::Json::object(m).stringify())
+  self.post("invar.drop", codec::Json::object(m).stringify())
 }
 
 ///|
@@ -849,5 +849,5 @@ pub fn Tester::drop_words(self : Tester, x : Double, y : Double, words : String,
   if wid != 0 {
     m.set("wid", codec::Json::number(wid.to_double()))
   }
-  self.post("mbui.drop", codec::Json::object(m).stringify())
+  self.post("invar.drop", codec::Json::object(m).stringify())
 }

@@ -57,7 +57,7 @@ final class Updates {
     static final int FETCH_JOB = 7201, AWAY_JOB = 7202;
     /**
      * How it goes (idle | waiting (for a network that is not metered) | downloading | retrying | ready | allow |
-     * installing | failed) and the self-update work, on the serial worker mbui-update-io: all self-update entry points
+     * installing | failed) and the self-update work, on the serial worker invar-update-io: all self-update entry points
      * read and change only what is in memory (UpdatesQueue), never a file or the system's services. (Chat-attachment
      * installs via {@link #installPackage} are separate user-initiated calls.)
      */
@@ -492,7 +492,7 @@ final class Updates {
                     Host.log("update job: " + e);
                 }
                 jobFinished(p, false);
-            }, "mbui-update-job").start();
+            }, "invar-update-job").start();
             return true;
         }
 
@@ -652,7 +652,7 @@ final class Updates {
             } catch (Exception e) {
                 installFailed(name, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             }
-        }, "mbui-install").start();
+        }, "invar-install").start();
     }
 
     /** A package's install failed: said to the app (src/hostapi/system.mbt `install`). */

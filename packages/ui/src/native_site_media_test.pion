@@ -163,7 +163,7 @@ test "site unbridged: bridged=false disables host bridge, ignores said, and refu
   })
   let id = v.id()
   debug_assert(id > 0 && v.here() && !t.site_bridged(id), "opened unbridged")
-  v.script("window.mbuiHost && mbuiHost.post('x')")
+  v.script("window.invarHost && invarHost.post('x')")
   t.frame()
   debug_assert(t.view_scripts(id).length() == 0, "ui ignores script on unbridged site")
   t.site_host_says(id, "{\"said\":\"leaked\"}")

@@ -909,7 +909,7 @@ fn atlas_pages(colour : Bool, n : Int) -> Bool { c_atlas_pages(if colour { 1 } e
 fn atlas_initial_size(colour : Bool) -> Int { c_atlas_initial_size(if colour { 1 } else { 0 }) }
 
 /// The most pages the host's glyph atlases may have (each at most 32, at most 128 MiB, at least 2; 0: the host's
-/// own): before the first glyph is drawn. MBUI_ATLAS_PAGES says the same where the program is run.
+/// own): before the first glyph is drawn. INVAR_ATLAS_PAGES says the same where the program is run.
 pub fn set_atlas_max_pages(n : Int) -> Unit { c_set_atlas_max_pages(n) }
 
 /// How many pages the renderer's glyph atlas texture has now, once what it was told before is done (pages it was told

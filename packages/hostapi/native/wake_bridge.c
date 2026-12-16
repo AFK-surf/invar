@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include "../../host/native/invar_env.h"
 #include <string.h>
 
 typedef void (*invar_hostapi_wake_fn)(void);
@@ -497,7 +498,7 @@ int64_t invar_hostapi_env_get(const char *name, int64_t name_len, char *out, int
 #if defined(_MSC_VER)
 #pragma warning(suppress : 4996)
 #endif
-  const char *v = getenv(key);
+  const char *v = invar_getenv(key);  // (a switch unset under its name: its old name's, invar_env.h)
   if (!v) return -1;
   size_t n = strlen(v);
   if ((int64_t)n <= cap && out && n > 0) memcpy(out, v, n);

@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "raw_premul.h"
+#include "invar_env.h"
 #include "cr_mips.h"
 #include "win.h"
 
@@ -104,7 +105,7 @@ static void setup(void) {
   SetThreadpoolThreadMinimum(pool, 1);
   InitializeThreadpoolEnvironment(&pool_env);
   SetThreadpoolCallbackPool(&pool_env, pool);
-  const char *b = getenv("MBUI_BENCH");
+  const char *b = invar_getenv("INVAR_BENCH");
   log_times = b && atoi(b) != 0;
 }
 

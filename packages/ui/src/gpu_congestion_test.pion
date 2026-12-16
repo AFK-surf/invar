@@ -2,7 +2,7 @@
 // - Frame-time spikes, dropped frames, and slow host presents never automatically downgrade liquid glass to solid
 //   on any platform (degradation is reserved for crash/OOM/TDR/software-fallback/thermal safety and explicit settings).
 // - GPU telemetry (`GpuFrames`) still records valid frame durations and drops accurately while rejecting invalid values.
-// - Native safety channels (`thermal_throttled`), OS accessibility (`reduce_transparency` / `MBUI_GLASS=solid`),
+// - Native safety channels (`thermal_throttled`), OS accessibility (`reduce_transparency` / `INVAR_GLASS=solid`),
 //   and explicit app overrides (`set_glass_solid`) still control `glass_solid()` immediately.
 
 import "paint"

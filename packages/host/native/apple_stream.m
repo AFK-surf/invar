@@ -28,6 +28,7 @@
 // and their bytes since it was last told). A config (or the sound's) stops the route until the app has taken it and
 // routes it again, so what it says of it is in order with what the decoder is fed.
 #import "apple.h"
+#include "invar_env.h"
 #import <VideoToolbox/VideoToolbox.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -738,8 +739,8 @@ int32_t mb_host_stream_open(void) {
 #endif
   MBStream *s = [MBStream new];
   s.sid = ++next_stream;
-  s.queue = dispatch_queue_create("mbui.stream", DISPATCH_QUEUE_SERIAL);
-  s.jpegQueue = dispatch_queue_create("mbui.stream.jpeg", DISPATCH_QUEUE_SERIAL);
+  s.queue = dispatch_queue_create("invar.stream", DISPATCH_QUEUE_SERIAL);
+  s.jpegQueue = dispatch_queue_create("invar.stream.jpeg", DISPATCH_QUEUE_SERIAL);
   s.events = [NSMutableArray new];
   s.decoded = [NSMutableArray new];
   s.retired = [NSMutableArray new];
@@ -747,7 +748,7 @@ int32_t mb_host_stream_open(void) {
   s.onLayer = [NSMutableArray new];
   s.pacedQueue = [NSMutableArray new];
   mb_pace_init(&s->_pace);
-  s.audioQueue = dispatch_queue_create("mbui.stream.audio", DISPATCH_QUEUE_SERIAL);
+  s.audioQueue = dispatch_queue_create("invar.stream.audio", DISPATCH_QUEUE_SERIAL);
   s.direct = [NSMutableDictionary new];
   s.directAt = s.directToldAt = -1;
   s.audioVolume = 1.0f;
@@ -1403,7 +1404,7 @@ int32_t mb_stream_external_pixels(int32_t sid, CVPixelBufferRef px, double ts) {
 // Audio belongs to the stream, not to its video decoder: changing picture size does not interrupt sound. Played on the
 // stream's audio queue, the app's packets and its route's alike.
 int32_t mb_host_stream_audio_here(void) {
-  const char *v = getenv("MBUI_STREAM_AUDIO");
+  const char *v = invar_getenv("INVAR_STREAM_AUDIO");
   return v && strcmp(v, "0") == 0 ? 0 : 1;
 }
 
@@ -1513,7 +1514,7 @@ static void audio_play(MBStream *s, NSData *data, NSUInteger expectedGen, BOOL c
   @try {
     audio_packet(s, data, expectedGen, counted);
   } @catch (NSException *e) {
-    NSLog(@"mbui stream: sound let go, made anew by the next packet: %@", e.reason);
+    NSLog(@"invar stream: sound let go, made anew by the next packet: %@", e.reason);
     audio_drop(s);
   }
 }

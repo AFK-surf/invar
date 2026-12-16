@@ -7,7 +7,7 @@
 // waiting, below), what the app asks of the GL context put on the GL thread's
 // queue in its order among the frames (MBView.toRender), or done there while
 // the app waits (gl_sync: a read back). A run to a declared moment and
-// mbui-render's (MBView.ONE) have both on the GL thread, as before. Built by
+// an offscreen render's (MBView.ONE) have both on the GL thread, as before. Built by
 // scripts/android.sh.
 #include <sys/resource.h>
 #include <dlfcn.h>
@@ -25,6 +25,7 @@
 #include <time.h>
 #include <zlib.h>
 #include "moonbit.h"
+#include "invar_env.h"
 #include "post.h"
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
@@ -166,7 +167,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_native_pointing = (*env)->GetStaticMethodID(env, host_cls, "nativePointing", "()I");
   m_keyboard = (*env)->GetStaticMethodID(env, host_cls, "keyboard", "()I");
   m_a11y_tree = (*env)->GetStaticMethodID(env, host_cls, "a11yTree", "(Ljava/lang/String;)V");
-  const char *a11y_env = getenv("MBUI_A11Y");
+  const char *a11y_env = invar_getenv("INVAR_A11Y");
   if (a11y_env && strcmp(a11y_env, "1") == 0) atomic_store_explicit(&g_a11y_enabled, 1, memory_order_release);
   m_set_dark = (*env)->GetStaticMethodID(env, host_cls, "setDark", "(Z)V");
   m_set_sideways = (*env)->GetStaticMethodID(env, host_cls, "setSideways", "(Z)V");
@@ -415,7 +416,7 @@ static GLuint image_tex(int id) {
 }
 
 // MBView's app thread makes the frames and the GL thread draws them (Native.twoThreads), or both are the GL thread's
-// (MBView.ONE: a run to a declared moment, mbui-render's)
+// (MBView.ONE: a run to a declared moment, an offscreen render's)
 static int one_thread = 1;
 
 // a new context has none of the old textures (GL thread): forget them and decode again; each told the app again as it
@@ -945,10 +946,10 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env,
 
 // surface_part's frames for @hostapi.present_sample (slots 53..92: android_sp_present.h),
 // noted by the GL thread after each frame drawn and taken whole by mb_host_present_sample, under sp_present_mu; sp_diag's own counts are left as
-// they are (MBUI_PROBE's surface_part line, mb_render_gpu_diag_take), read and reset under the same lock here.
+// they are (INVAR_PROBE's surface_part line, mb_render_gpu_diag_take), read and reset under the same lock here.
 static pthread_mutex_t sp_present_mu = PTHREAD_MUTEX_INITIALIZER;
 static MBSpPresent sp_present;
-// (MBUI_PROBE's surface_part line: its own span, noted, reset and taken under the same lock)
+// (INVAR_PROBE's surface_part line: its own span, noted, reset and taken under the same lock)
 static MBSpLog sp_log;
 
 // (the GL thread, after a frame drawn) what sp_diag gained since added to present_sample's span and the log's; the
@@ -1319,7 +1320,7 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
   return gl_sync(2, 0, inst, count, r, g, b, scale, 0, 0, w, h, out);
 }
 
-// Without the surface (mbui-render, src/render: started as an app, on the GL thread with the surface's context
+// Without the surface (an offscreen render: started as an app, on the GL thread with the surface's context
 // current): gles_render.h's framebuffer of its own, the text at the list's scale (MBText.setScale, not the screen's
 // density), the images' uploads done when it asks (Images.hold, mb_render_spin).
 double mb_host_now(void);
@@ -1566,7 +1567,7 @@ static void post_attached_key(void) { pthread_key_create(&post_attached, post_de
 static JNIEnv *post_env(void) {
   JNIEnv *env = NULL;
   if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) return env;
-  JavaVMAttachArgs args = {JNI_VERSION_1_6, "mbui post", NULL};
+  JavaVMAttachArgs args = {JNI_VERSION_1_6, "invar post", NULL};
   if ((*vm)->AttachCurrentThread(vm, &env, &args) != JNI_OK) return NULL;
   pthread_once(&post_attached_once, post_attached_key);
   pthread_setspecific(post_attached, (void *)1);
@@ -1879,7 +1880,7 @@ static void shape_buf_end(void *p) {
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) {
       (*env)->DeleteGlobalRef(env, b->arr);
     } else {
-      JavaVMAttachArgs args = {JNI_VERSION_1_6, "mbui shape end", NULL};
+      JavaVMAttachArgs args = {JNI_VERSION_1_6, "invar shape end", NULL};
       if ((*vm)->AttachCurrentThread(vm, &env, &args) == JNI_OK) {
         (*env)->DeleteGlobalRef(env, b->arr);
         (*vm)->DetachCurrentThread(vm);
@@ -2060,7 +2061,7 @@ int32_t mb_host_atlas_generation(void) {
   return (*env)->CallStaticIntMethod(env, text_cls, m_generation) + atlas_lost_bumps;
 }
 
-// The platform's own text drawing beside mbui's (textref_native.pion, src/textdiff): MBText's StaticLayout into a
+// The platform's own text drawing beside Invar's (textref_native.pion, src/textdiff): MBText's StaticLayout into a
 // bitmap, and the window's picture read back after the next frame.
 void mb_host_ref_begin(double w, double h, double scale, int32_t bg) {
   JNIEnv *env = env_();
@@ -2412,25 +2413,32 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_latencyTimes(JNIEnv *env, jclass c,
   return 1;
 }
 
+// Debug property `name` (debug.invar.<name>, else its old name: invar_env.h) into `out`: whether either is said.
+static int switch_prop(const char *name, char out[PROP_VALUE_MAX]) {
+  char old[64];
+  if (__system_property_get(name, out) > 0) return 1;
+  return invar_prop_old_name(name, old, sizeof old) && __system_property_get(old, out) > 0;
+}
+
 // MainActivity sets the intent's `env` extras as the process's environment before the app starts. A release build
-// takes no intent's on a phone (MainActivity.testHooks): the frame probe's switches (MBUI_PROBE, MBUI_PROBE_DAMAGE:
-// app.pion's slow_probe, on the log) are read from a debug property besides, `debug.mbui.probe` and the like, which only
-// adb sets (`adb shell setprop debug.mbui.probe 1`, the app started anew): how fast a phone draws, asked of that phone.
+// takes no intent's on a phone (MainActivity.testHooks): the frame probe's switches (INVAR_PROBE, INVAR_PROBE_DAMAGE:
+// app.pion's slow_probe, on the log) are read from a debug property besides, `debug.invar.probe` and the like, which only
+// adb sets (`adb shell setprop debug.invar.probe 1`, the app started anew): how fast a phone draws, asked of that phone.
 moonbit_string_t mb_host_env(moonbit_string_t name) {
   int n = Moonbit_array_length(name);
   char k[256];
   if (n >= (int)sizeof k) n = sizeof k - 1;
   for (int i = 0; i < n; i++) k[i] = name[i] < 128 ? (char)name[i] : '?';
   k[n] = 0;
-  const unsigned char *v = (const unsigned char *)getenv(k);
+  const unsigned char *v = (const unsigned char *)invar_getenv(k);
   char prop[PROP_VALUE_MAX];
-  if (!v && strncmp(k, "MBUI_PROBE", 10) == 0) {
-    char pn[64] = "debug.mbui.";
+  if (!v && strncmp(k, "INVAR_PROBE", 11) == 0) {
+    char pn[64] = INVAR_PROP_PREFIX;
     size_t at = strlen(pn);
-    for (const char *c = k + 5; *c && at + 1 < sizeof pn; c++)
+    for (const char *c = k + INVAR_ENV_PREFIX_LEN; *c && at + 1 < sizeof pn; c++)
       pn[at++] = (*c >= 'A' && *c <= 'Z') ? (char)(*c - 'A' + 'a') : *c;
     pn[at] = 0;
-    if (__system_property_get(pn, prop) > 0) v = (const unsigned char *)prop;
+    if (switch_prop(pn, prop)) v = (const unsigned char *)prop;
   }
   if (!v) return moonbit_make_string_raw(0);
   // UTF-8 to UTF-16
@@ -2457,7 +2465,7 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
   return out;
 }
 
-// Android has no setting asking for less transparency (MBUI_GLASS=solid stands in for it); the GPU's time is not
+// Android has no setting asking for less transparency (INVAR_GLASS=solid stands in for it); the GPU's time is not
 // measured here.
 int32_t mb_host_reduce_transparency(void) { return 0; }
 // Android has no setting asking an app for more contrast (high contrast text is the system's own, not told apps).
@@ -2618,7 +2626,7 @@ int32_t mb_host_gpu_sample(double *out) {
   return work_us >= 0 ? 1 : 0;
 }
 
-// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
+// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: INVAR_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {
   struct rusage u;
   if (getrusage(RUSAGE_SELF, &u) != 0) return -1;
@@ -3720,21 +3728,21 @@ int32_t mb_host_h264_here(void) {
 // The device beyond the window (device.pion): a key catcher, the soft keyboard, the clipboard, awake, haptics.
 #include "android_device.h"
 
-// Whether a switch of a run's says no (MBUI_<NAME>=0, or the debug property adb sets, `debug.mbui.<name>` 0: a phone's
+// Whether a switch of a run's says no (INVAR_<NAME>=0, or the debug property adb sets, `debug.invar.<name>` 0: a phone's
 // release build takes no environment of a run's): stream layers and H.265 turned off to compare, the app as before.
 static int switched_off(const char *env, const char *prop) {
-  const char *v = getenv(env);
+  const char *v = invar_getenv(env);
   char p[PROP_VALUE_MAX];
-  if (!v && __system_property_get(prop, p) > 0) v = p;
+  if (!v && switch_prop(prop, p)) v = p;
   return v && strcmp(v, "0") == 0;
 }
 
 // Sample once per process, before any GL thread starts. Set a switch to 0 to replay without it.
 static void init_surface_part_ab(void) {
   uint32_t mask = MB_SP_AB_ALL;
-  if (switched_off("MBUI_SP_AREA_45", "debug.mbui.sp_area_45")) mask &= ~MB_SP_AB_AREA_45;
-  if (switched_off("MBUI_SP_ADAPTIVE_SHIFT", "debug.mbui.sp_adaptive_shift")) mask &= ~MB_SP_AB_ADAPTIVE_SHIFT;
-  if (switched_off("MBUI_SP_KEEP_HISTORY", "debug.mbui.sp_keep_history")) mask &= ~MB_SP_AB_KEEP_HISTORY;
+  if (switched_off("INVAR_SP_AREA_45", "debug.invar.sp_area_45")) mask &= ~MB_SP_AB_AREA_45;
+  if (switched_off("INVAR_SP_ADAPTIVE_SHIFT", "debug.invar.sp_adaptive_shift")) mask &= ~MB_SP_AB_ADAPTIVE_SHIFT;
+  if (switched_off("INVAR_SP_KEEP_HISTORY", "debug.invar.sp_keep_history")) mask &= ~MB_SP_AB_KEEP_HISTORY;
   gl_surface_part_set_ab(mask);
 }
 
@@ -3743,7 +3751,7 @@ static void init_surface_part_ab(void) {
 // routed PCM delivery on the core thread.
 static pthread_mutex_t audio_deliver_lock = PTHREAD_MUTEX_INITIALIZER;
 static jmethodID m_st_audio;
-int32_t mb_host_stream_audio_here(void) { return switched_off("MBUI_STREAM_AUDIO", "debug.mbui.stream_audio") ? 0 : 1; }
+int32_t mb_host_stream_audio_here(void) { return switched_off("INVAR_STREAM_AUDIO", "debug.invar.stream_audio") ? 0 : 1; }
 void mb_host_stream_audio(int32_t id, moonbit_bytes_t data) {
   JNIEnv *env = streams_env();
   if (!m_st_audio) m_st_audio = (*env)->GetStaticMethodID(env, streams_cls, "audio", "(I[B)V");
@@ -3781,12 +3789,12 @@ static JNIEnv *layers_env(void) {
 }
 
 // A system video layer here where Android has what it takes (API 33: a SurfaceControl's crop, position and scale), an
-// H.264 decoder and the switch is not off (debug.mbui.stream_layers 0): a remote screen's frames decoded by MediaCodec
+// H.264 decoder and the switch is not off (debug.invar.stream_layers 0): a remote screen's frames decoded by MediaCodec
 // straight onto a layer under the canvas, nothing of the app's built or drawn for them; else drawn by the app as before.
 int32_t mb_host_stream_layers(void) {
   static int known = -1;
   if (known < 0) {
-    if (switched_off("MBUI_STREAM_LAYERS", "debug.mbui.stream_layers")) {
+    if (switched_off("INVAR_STREAM_LAYERS", "debug.invar.stream_layers")) {
       known = 0;
     } else {
       JNIEnv *env = layers_env();
@@ -3815,11 +3823,11 @@ void mb_host_stream_pointer_at(int32_t id, double x, double y, int32_t shown) {
 }
 
 // H.265 where streams show on their layers (decoded there by the host's own MediaCodec, not the framework's feed) and
-// the device decodes it in its hardware; the switch not off (debug.mbui.h265 0).
+// the device decodes it in its hardware; the switch not off (debug.invar.h265 0).
 int32_t mb_host_h265_here(void) {
   static int known = -1;
   if (known < 0) {
-    if (!mb_host_stream_layers() || switched_off("MBUI_H265", "debug.mbui.h265")) {
+    if (!mb_host_stream_layers() || switched_off("INVAR_H265", "debug.invar.h265")) {
       known = 0;
     } else {
       JNIEnv *env = layers_env();

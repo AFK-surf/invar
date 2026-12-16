@@ -1,6 +1,7 @@
 // Metal renderer: one instanced quad per scene instance (some drawn in strips: bands.h), by one shader made a pipeline
 // for each kind it draws most (kind_pipe).
 #import "apple.h"
+#include "invar_env.h"
 #include "corner_sl.h"
 #include "contained.h"
 #include "bands.h"
@@ -2608,7 +2609,7 @@ static id<MTLRenderPipelineState> make_fast_ui_pipe(id<MTLLibrary> lib, MTLPixel
 
 // The kinds drawn by a pipeline of their own: the shader with its kind fixed (one_kind), so each is compiled to its
 // kind's branch alone and a pixel of it is shaded with the registers that branch needs, not the most any kind's does.
-// So a frame's GPU time on an M2 Max fell (2026-11-09, mbui-render's bench, after bands.h and what is covered left
+// So a frame's GPU time on an M2 Max fell (2026-11-09, an offscreen render's bench, after bands.h and what is covered left
 // out: Home on Small 0.56 ms to 0.50, a chat on Large 0.43 to 0.37, a chat on Small 0.435 to 0.424), what it draws the
 // same to the byte; the draws one for each run of a kind instead of each run of an image, which cost next to nothing
 // (a hundred more, 0.01 ms). Rounded rects, glyphs,
@@ -3544,10 +3545,10 @@ typedef struct {
 // settle_left after this frame's, counted down from MB_AD_SETTLE_SEC), never as it changes nor in the still frames
 // between the moves of a scroll easing out, never a new slot or one too opaque to ease (tint_a 0.88 and past: settled
 // at once), nor a frame shorter than MB_AD_RB_MIN_DT, nor one past which it is settled by time anyway (gles_render.h's).
-static int ad_rb_force_off = -1;  // MBUI_AD_READBACK=0: settled by time alone, as before (tests compare)
+static int ad_rb_force_off = -1;  // INVAR_AD_READBACK=0: settled by time alone, as before (tests compare)
 static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settle_left, double dt) {
   if (ad_rb_force_off < 0) {
-    const char *e = getenv("MBUI_AD_READBACK");
+    const char *e = invar_getenv("INVAR_AD_READBACK");
     ad_rb_force_off = (e && e[0] == '0') ? 1 : 0;
   }
   if (ad_rb_force_off || is_new || slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
@@ -3561,7 +3562,7 @@ static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settl
 // `since_change` each time, even when a prior readback already ended settling, so its reads only fire once.
 static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt, double since_change) {
   if (ad_rb_force_off < 0) {
-    const char *e = getenv("MBUI_AD_READBACK");
+    const char *e = invar_getenv("INVAR_AD_READBACK");
     ad_rb_force_off = (e && e[0] == '0') ? 1 : 0;
   }
   if (ad_rb_force_off || is_new || !slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
@@ -5049,12 +5050,12 @@ static inline void enc_tex1(MBEncState *s, id<MTLTexture> want) {
 
 // The exponent a dark glyph's partial cover is raised to (fmain, ffast_ui: mb_text_cov), as Skia's mask gamma does
 // for dark words on light: its edge pixels a little fuller, none it does not cover; eased to 1 from luma 0.35 to 0.65,
-// so light words on dark are drawn with their bare cover. 1 where the cover is smoothed already (MBUI_FONT_SMOOTHING
+// so light words on dark are drawn with their bare cover. 1 where the cover is smoothed already (INVAR_FONT_SMOOTHING
 // set to anything but "0", as apple_text.m's mac_smooths_fonts), and on iOS.
 #define MB_TEXT_DARK_GAMMA 0.88f
 static inline float mb_text_dark_gamma(void) {
 #if TARGET_OS_OSX
-  const char *env = getenv("MBUI_FONT_SMOOTHING");
+  const char *env = invar_getenv("INVAR_FONT_SMOOTHING");
   return env && *env && strcmp(env, "0") != 0 ? 1.0f : MB_TEXT_DARK_GAMMA;
 #else
   return 1.0f;
@@ -5142,7 +5143,7 @@ static int fast_rect_enabled = -1;
 
 static int fast_rect_on(void) {
   if (fast_rect_enabled < 0) {
-    const char *v = getenv("MBUI_FAST_RECT");
+    const char *v = invar_getenv("INVAR_FAST_RECT");
     fast_rect_enabled = !(v && v[0] == '0');
   }
   return fast_rect_enabled;
@@ -5172,7 +5173,7 @@ static int mb_rect_avoids_clip_corners(float x0, float y0, float x1, float y1,
   return 1;
 }
 
-// (whether MBUI_FAST_RECT allows the fast pipeline at all, fast_rect_on, encode_rects asks once a frame)
+// (whether INVAR_FAST_RECT allows the fast pipeline at all, fast_rect_on, encode_rects asks once a frame)
 static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
@@ -5340,7 +5341,7 @@ static int lookahead_made;  // captures made ahead, all frames (tests)
 
 static int lookahead_on(void) {
   if (lookahead_force_off < 0) {
-    const char *e = getenv("MBUI_GLASS_LOOKAHEAD");
+    const char *e = invar_getenv("INVAR_GLASS_LOOKAHEAD");
     lookahead_force_off = (e && e[0] == '0') ? 1 : 0;
   }
   return !lookahead_force_off;

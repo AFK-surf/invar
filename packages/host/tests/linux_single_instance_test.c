@@ -8,14 +8,14 @@
 //   2. Duplicate unique launch hands over via `g_application_activate()` and `_exit(0)`s pre-`main`.
 //   3. Duplicate unique launch with scheme URI hands over via `g_application_open()` and `_exit(0)`s
 //      pre-`main`, delivering `say_link` (`{"link":"demoapp://open/42"}`) to primary.
-//   4. `MBUI_NO_SINGLE_INSTANCE=1` registers `G_APPLICATION_NON_UNIQUE`, reaches `main()`, keeps
+//   4. `INVAR_NO_SINGLE_INSTANCE=1` registers `G_APPLICATION_NON_UNIQUE`, reaches `main()`, keeps
 //      `life_app != NULL` + D-Bus connection + `started_link`, and does NOT wake primary.
-//   5. `MBUI_SINGLE_INSTANCE=gui` defers `life_ensure_single()` in constructor (`life_app == NULL`,
+//   5. `INVAR_SINGLE_INSTANCE=gui` defers `life_ensure_single()` in constructor (`life_app == NULL`,
 //      `prgname` set) so CLI subcommands reach `main()` concurrently even with DISPLAY/WAYLAND_DISPLAY
 //      unset (completely headless) without waking primary.
-//   6. `MBUI_SINGLE_INSTANCE=gui` calling `life_ensure_single()` explicitly in `main()` (simulating
+//   6. `INVAR_SINGLE_INSTANCE=gui` calling `life_ensure_single()` explicitly in `main()` (simulating
 //      `mb_host_run()`) hands over to primary and `_exit(0)`s cleanly.
-//   7. `MBUI_WINDOW=secondary` skips single-instance registration (`life_app == NULL`, reaches `main()`)
+//   7. `INVAR_WINDOW=secondary` skips single-instance registration (`life_app == NULL`, reaches `main()`)
 //      without waking primary.
 //   8. Clean primary shutdown with zero leaked child processes.
 // Before any of them, in the orchestrator: a notification clicked fronts the app once, and one shown says its words on
@@ -328,22 +328,22 @@ static int spawn_checked(char **argv, char **envp, int *exit_code_out, gchar **s
 
 static char **make_child_env(const char *no_single, const char *single_mode, const char *window_tag, int strip_display) {
   char **env = g_get_environ();
-  env = g_environ_setenv(env, "MBUI_APP_ID", "dev.invar.SingleInstanceE2E", TRUE);
-  env = g_environ_setenv(env, "MBUI_SCHEMES", "demoapp", TRUE);
+  env = g_environ_setenv(env, "INVAR_APP_ID", "dev.invar.SingleInstanceE2E", TRUE);
+  env = g_environ_setenv(env, "INVAR_SCHEMES", "demoapp", TRUE);
   if (window_tag) {
-    env = g_environ_setenv(env, "MBUI_WINDOW", window_tag, TRUE);
+    env = g_environ_setenv(env, "INVAR_WINDOW", window_tag, TRUE);
   } else {
-    env = g_environ_unsetenv(env, "MBUI_WINDOW");
+    env = g_environ_unsetenv(env, "INVAR_WINDOW");
   }
   if (no_single) {
-    env = g_environ_setenv(env, "MBUI_NO_SINGLE_INSTANCE", no_single, TRUE);
+    env = g_environ_setenv(env, "INVAR_NO_SINGLE_INSTANCE", no_single, TRUE);
   } else {
-    env = g_environ_unsetenv(env, "MBUI_NO_SINGLE_INSTANCE");
+    env = g_environ_unsetenv(env, "INVAR_NO_SINGLE_INSTANCE");
   }
   if (single_mode) {
-    env = g_environ_setenv(env, "MBUI_SINGLE_INSTANCE", single_mode, TRUE);
+    env = g_environ_setenv(env, "INVAR_SINGLE_INSTANCE", single_mode, TRUE);
   } else {
-    env = g_environ_unsetenv(env, "MBUI_SINGLE_INSTANCE");
+    env = g_environ_unsetenv(env, "INVAR_SINGLE_INSTANCE");
   }
   if (strip_display) {
     env = g_environ_unsetenv(env, "DISPLAY");
@@ -353,8 +353,8 @@ static char **make_child_env(const char *no_single, const char *single_mode, con
 }
 
 static int run_orchestrator(const char *argv0) {
-  if (getenv("MBUI_APP_ID") && *getenv("MBUI_APP_ID")) {
-    fprintf(stderr, "ERROR: linux_single_instance_test orchestrator must be run with MBUI_APP_ID unset\n");
+  if (getenv("INVAR_APP_ID") && *getenv("INVAR_APP_ID")) {
+    fprintf(stderr, "ERROR: linux_single_instance_test orchestrator must be run with INVAR_APP_ID unset\n");
     return 2;
   }
   if (!getenv("DBUS_SESSION_BUS_ADDRESS")) {
@@ -454,7 +454,7 @@ static int run_orchestrator(const char *argv0) {
     }
   }
 
-  // 4. MBUI_NO_SINGLE_INSTANCE=1 -> G_APPLICATION_NON_UNIQUE reaches main, keeps life_app + started_link
+  // 4. INVAR_NO_SINGLE_INSTANCE=1 -> G_APPLICATION_NON_UNIQUE reaches main, keeps life_app + started_link
   {
     int act_before = count_substr_in_file(events_path, "ACTIVATE");
     int open_before = count_substr_in_file(events_path, "OPEN");
@@ -469,7 +469,7 @@ static int run_orchestrator(const char *argv0) {
     }
     g_strfreev(env);
     if (code != 0 || !out || strstr(out, "NON_UNIQUE_OK") == NULL) {
-      fprintf(stderr, "ERROR: case 4 MBUI_NO_SINGLE_INSTANCE=1 failed (rc=%d, out=%s)\n", code, out ? out : "(null)");
+      fprintf(stderr, "ERROR: case 4 INVAR_NO_SINGLE_INSTANCE=1 failed (rc=%d, out=%s)\n", code, out ? out : "(null)");
       g_free(out);
       rc = 9;
       goto cleanup;
@@ -479,13 +479,13 @@ static int run_orchestrator(const char *argv0) {
     nanosleep(&ts, NULL);
     if (count_substr_in_file(events_path, "ACTIVATE") != act_before ||
         count_substr_in_file(events_path, "OPEN") != open_before) {
-      fprintf(stderr, "ERROR: case 4 MBUI_NO_SINGLE_INSTANCE=1 unexpectedly woke primary\n");
+      fprintf(stderr, "ERROR: case 4 INVAR_NO_SINGLE_INSTANCE=1 unexpectedly woke primary\n");
       rc = 10;
       goto cleanup;
     }
   }
 
-  // 5. MBUI_SINGLE_INSTANCE=gui (CLI subcommand) with DISPLAY & WAYLAND_DISPLAY stripped ->
+  // 5. INVAR_SINGLE_INSTANCE=gui (CLI subcommand) with DISPLAY & WAYLAND_DISPLAY stripped ->
   //    constructor defers life_ensure_single() so CLI runs completely headless & concurrently.
   {
     int act_before = count_substr_in_file(events_path, "ACTIVATE");
@@ -500,7 +500,7 @@ static int run_orchestrator(const char *argv0) {
     }
     g_strfreev(env);
     if (code != 0 || !out || strstr(out, "DEFERRED_CLI_OK") == NULL) {
-      fprintf(stderr, "ERROR: case 5 MBUI_SINGLE_INSTANCE=gui headless CLI failed (rc=%d, out=%s)\n", code,
+      fprintf(stderr, "ERROR: case 5 INVAR_SINGLE_INSTANCE=gui headless CLI failed (rc=%d, out=%s)\n", code,
               out ? out : "(null)");
       g_free(out);
       rc = 11;
@@ -508,13 +508,13 @@ static int run_orchestrator(const char *argv0) {
     }
     g_free(out);
     if (count_substr_in_file(events_path, "ACTIVATE") != act_before) {
-      fprintf(stderr, "ERROR: case 5 MBUI_SINGLE_INSTANCE=gui CLI unexpectedly woke primary\n");
+      fprintf(stderr, "ERROR: case 5 INVAR_SINGLE_INSTANCE=gui CLI unexpectedly woke primary\n");
       rc = 12;
       goto cleanup;
     }
   }
 
-  // 6. MBUI_SINGLE_INSTANCE=gui calling life_ensure_single() in main -> hands over to primary & _exit(0)s
+  // 6. INVAR_SINGLE_INSTANCE=gui calling life_ensure_single() in main -> hands over to primary & _exit(0)s
   {
     char *argv[] = {(char *)self_exe, "--check-deferred-gui", NULL};
     char **env = make_child_env(NULL, "gui", NULL, 0);
@@ -540,7 +540,7 @@ static int run_orchestrator(const char *argv0) {
     }
   }
 
-  // 7. MBUI_WINDOW=secondary -> window_run() skips single-instance registration cleanly
+  // 7. INVAR_WINDOW=secondary -> window_run() skips single-instance registration cleanly
   {
     int act_before = count_substr_in_file(events_path, "ACTIVATE");
     char *argv[] = {(char *)self_exe, "--check-window-run", NULL};
@@ -554,7 +554,7 @@ static int run_orchestrator(const char *argv0) {
     }
     g_strfreev(env);
     if (code != 0 || !out || strstr(out, "WINDOW_RUN_OK") == NULL) {
-      fprintf(stderr, "ERROR: case 7 MBUI_WINDOW=secondary failed (rc=%d, out=%s)\n", code, out ? out : "(null)");
+      fprintf(stderr, "ERROR: case 7 INVAR_WINDOW=secondary failed (rc=%d, out=%s)\n", code, out ? out : "(null)");
       g_free(out);
       rc = 18;
       goto cleanup;
@@ -563,7 +563,7 @@ static int run_orchestrator(const char *argv0) {
     struct timespec ts = {0, 80 * 1000 * 1000};
     nanosleep(&ts, NULL);
     if (count_substr_in_file(events_path, "ACTIVATE") != act_before) {
-      fprintf(stderr, "ERROR: case 7 MBUI_WINDOW=secondary unexpectedly woke primary\n");
+      fprintf(stderr, "ERROR: case 7 INVAR_WINDOW=secondary unexpectedly woke primary\n");
       rc = 19;
       goto cleanup;
     }

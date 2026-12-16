@@ -278,7 +278,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                     "spec = importlib.util.spec_from_loader(loader.name, loader)\n"
                     "mod = importlib.util.module_from_spec(spec)\n"
                     "loader.exec_module(mod)\n"
-                    "out = os.environ['MBUI_LG_OUT']\n"
+                    "out = os.environ['INVAR_LG_OUT']\n"
                     "mod.encode_png_rgba(os.path.join(out, 'legacy.png'), 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
                 )
             os.chmod(mock_bin, 0o755)

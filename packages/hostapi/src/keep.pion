@@ -7,7 +7,7 @@
 // picture or a film into the phone's photo album (iOS: Photos, the system asking once whether the app may add to it;
 // Android: Pictures/ or Movies/<the app's name> through MediaStore, nothing asked), as Downloads elsewhere. iOS has no downloads of its
 // own: Downloads and Choose both have the Files sheet ask where (UIDocumentPickerViewController exporting a copy).
-// MBUI_DOWNLOADS_DIR (macOS, iOS, Windows) is the downloads for scripted runs, nothing asked either way.
+// INVAR_DOWNLOADS_DIR (macOS, iOS, Windows) is the downloads for scripted runs, nothing asked either way.
 //
 // The bytes come a part at a time as they are read (`append`: into a file of the host's temporary directory, never
 // whole in memory), then `finish` hands the file to its place; the system may take a while (a panel, a sheet, a big
@@ -125,7 +125,7 @@ pub fn keep(name : String, mime : String, data : Bytes, way? : KeepWay) -> Optio
 // any part file of its own: the app checks what it must (a lease, a permission) and writes the file itself (its own
 // O_CREAT | O_EXCL | O_NOFOLLOW and rename), as `keep(..., way=Choose)` cannot let it. Through the keep's own calls
 // (kp_begin's way 4): macOS NSSavePanel over the window, Linux GtkFileDialog's save (a place with no local path, as a
-// GVFS one, Failed), Windows IFileSaveDialog on a thread of its own; MBUI_DOWNLOADS_DIR (scripted runs) answers at
+// GVFS one, Failed), Windows IFileSaveDialog on a thread of its own; INVAR_DOWNLOADS_DIR (scripted runs) answers at
 // once with that folder and the name made safe, nothing asked. None on iOS, Android and the web page (they have no
 // path of their own to give), and where the host keeps nothing.
 

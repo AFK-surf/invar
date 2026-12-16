@@ -4,6 +4,7 @@
 // (hostapi's atlas.pion) in an atlas: the words' (their cover, a byte a texel)
 // or colour glyphs' (RGBA).
 #import "apple.h"
+#include "invar_env.h"
 #include "glyph_trim.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
@@ -863,7 +864,7 @@ double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
   return fe->cap_height;
 }
 
-// Whether Core Text's own spacing of Chinese and Japanese words is left out (MBUI_AUTOSPACE=off or =mbui takes
+// Whether Core Text's own spacing of Chinese and Japanese words is left out (INVAR_AUTOSPACE=off or =invar takes
 // priority over runtime mb_host_set_host_autospace): the line said to be English, where Core Text (macOS 27) puts
 // no room between Han and a Latin letter and sets no full-width mark closer, its letters kerned as before.
 static int autospace_override = 1;  // 0: off, 1: on (default)
@@ -871,9 +872,10 @@ static int autospace_override = 1;  // 0: off, 1: on (default)
 static int env_said = -1;  // -1: unset, 0: forced on, 1: forced off
 static pthread_once_t env_said_once = PTHREAD_ONCE_INIT;
 static void env_said_read(void) {
-  const char *v = getenv("MBUI_AUTOSPACE");
+  const char *v = invar_getenv("INVAR_AUTOSPACE");
   if (!v || !*v) env_said = -1;
-  else env_said = (strcmp(v, "off") == 0 || strcmp(v, "mbui") == 0) ? 1 : 0;
+  // (=mbui: =invar's old word, TODO(remove after 2026-12-24) as invar_env.h's old names)
+  else env_said = (strcmp(v, "off") == 0 || strcmp(v, "invar") == 0 || strcmp(v, "mbui") == 0) ? 1 : 0;
 }
 
 // (the frames' thread's; else under key_lock)
@@ -2035,13 +2037,13 @@ static CGColorSpaceRef device_rgb_cs(void) {
 }
 
 // Whether words are drawn with the Mac's font smoothing (draw_cluster_with_attrs, mb_host_ref_begin): only where
-// MBUI_FONT_SMOOTHING asks for it (any value but "0"); never on iOS. Smoothed (black on white, 255 - red), every stem
+// INVAR_FONT_SMOOTHING asks for it (any value but "0"); never on iOS. Smoothed (black on white, 255 - red), every stem
 // of every face and weight was widened about a fifth, dark words on light and light on dark alike: words drew heavier
 // than asked. Bare, dark words are given their weight back in the shader instead (apple_render.m mb_text_dark_gamma).
 // Read where asked (no state kept): the words' atlas and its reference drawing agree.
 static bool mac_smooths_fonts(void) {
 #if TARGET_OS_OSX
-  const char *env = getenv("MBUI_FONT_SMOOTHING");
+  const char *env = invar_getenv("INVAR_FONT_SMOOTHING");
   return env && *env && strcmp(env, "0") != 0;
 #else
   return false;
@@ -2117,7 +2119,7 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   CGContextRef ctx =
       CGBitmapContextCreate(px, pw, ph, 8, bpr, device_rgb_cs(), (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
   // The cover is the words' own, drawn in white on nothing: the shader gives dark words their weight (apple_render.m
-  // mb_text_dark_gamma), light words on dark drawn with it as it is. Smoothed (MBUI_FONT_SMOOTHING=1 on the Mac), the
+  // mb_text_dark_gamma), light words on dark drawn with it as it is. Smoothed (INVAR_FONT_SMOOTHING=1 on the Mac), the
   // system's font smoothing widens every stem, about a fifth more ink for dark words on light and light on dark alike
   // (macOS 27): its cover taken as black words on white, (255 - red).
   CGContextScaleCTM(ctx, sc, sc);
@@ -2484,9 +2486,9 @@ static void ahead_go(NSMutableArray<MBAhead *> *asked, NSMutableArray<MBAhead *>
 static void ahead_ensure(void) {
   if (ahead_q) return;
   ahead_q = dispatch_queue_create(
-      "mbui glyphs", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+      "invar glyphs", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
   ahead_rest_q = dispatch_queue_create(
-      "mbui glyphs' phases", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+      "invar glyphs' phases", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
   ahead_of = [NSMutableDictionary new];
   ahead_order = [NSMutableOrderedSet new];
 }
@@ -2706,14 +2708,14 @@ int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_by
 // ---------------------------------------------------------------------------
 // The platform's own drawing of a line (textref_native.pion, for src/textdiff): Core Text's CTLineDraw into a bitmap
 // context, the same fonts as above and the same rasterizer settings (no font smoothing), so what differs from
-// mbui's picture is where and how mbui puts each cluster.
+// Invar's picture is where and how Invar puts each cluster.
 
 static CGContextRef ref_ctx;
 static uint8_t *ref_px;
 static double ref_h, ref_sc;
 
 static void ref_path(NSString *name, char *out, size_t cap) {
-  const char *dir = getenv("MBUI_SHOT_DIR");
+  const char *dir = invar_getenv("INVAR_SHOT_DIR");
   snprintf(out, cap, "%s/%s.png", dir ? dir : ".", name.UTF8String);
 }
 

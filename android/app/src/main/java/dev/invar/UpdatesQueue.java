@@ -10,11 +10,11 @@ import java.util.concurrent.CountDownLatch;
  * How the app keeping itself current goes (Updates.java), as plain Java with no Android in it, so
  * {@code UpdatesQueueTest} runs it on any JVM.
  *
- * The app's threads (mbui-logic: {@link #state}, {@link #fetch}, {@link #apply}; the main thread: {@link #started},
+ * The app's threads (invar-logic: {@link #state}, {@link #fetch}, {@link #apply}; the main thread: {@link #started},
  * {@link #stopped}, {@link #resumed}) never touch a file or the system's services (Binder): they read the
  * {@link Snapshot} as it is, change it at once to what the person should see next (downloading, waiting, allow,
- * installing), and hand the work to one serial daemon worker ({@code mbui-update-io}) that does it in order. A
- * download runs on a thread of its own ({@code mbui-update}), so the worker stays free for what the person does
+ * installing), and hand the work to one serial daemon worker ({@code invar-update-io}) that does it in order. A
+ * download runs on a thread of its own ({@code invar-update}), so the worker stays free for what the person does
  * meanwhile. Every file and system call is an {@link Ops} call, made only on the worker or the download's thread.
  *
  * {@link #stateLock} guards the state and the queue; nothing is read or written on disk, the network or Binder while
@@ -507,7 +507,7 @@ final class UpdatesQueue {
         queue.addLast(t);
         if (autoStart && !workerStarted) {
             workerStarted = true;
-            Thread w = new Thread(this::workerLoop, "mbui-update-io");
+            Thread w = new Thread(this::workerLoop, "invar-update-io");
             w.setDaemon(true);
             workerThread = w;
             w.start();
@@ -721,7 +721,7 @@ final class UpdatesQueue {
     private void spawnDownload(Object c, Download d) {
         changed(0);
         try {
-            ops.spawn(() -> runDownload(c, d), "mbui-update");
+            ops.spawn(() -> runDownload(c, d), "invar-update");
         } catch (Throwable e) {
             safeLog("update: the download's thread not started: " + e);
             endDownload(c, d, FAILED, why(e));

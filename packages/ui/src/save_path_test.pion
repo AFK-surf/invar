@@ -23,11 +23,11 @@ test "save_path: Picking then Picked the frame after, at where downloads go, not
     }
     Option::None => debug_assert(false, "the test's host gives a save panel")
   }
-  t.set_env("MBUI_DOWNLOADS_DIR", "/tmp/scripted")
+  t.set_env("INVAR_DOWNLOADS_DIR", "/tmp/scripted")
   match hostapi::pick_save_path("b.csv") {
     Some(p) => {
       t.draw()
-      debug_assert(p.result() == hostapi::SavePathResult::Picked("/tmp/scripted/b.csv"), "in MBUI_DOWNLOADS_DIR")
+      debug_assert(p.result() == hostapi::SavePathResult::Picked("/tmp/scripted/b.csv"), "in INVAR_DOWNLOADS_DIR")
       p.end()
     }
     Option::None => debug_assert(false, "second ask given")

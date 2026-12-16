@@ -141,7 +141,7 @@ final class StreamLayer {
 
     /** Where buffers the system let go of are given back (waiting on their fences), and late transactions looked at. */
     private static final ScheduledExecutorService released = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "mbui-stream-layers");
+        Thread t = new Thread(r, "invar-stream-layers");
         t.setDaemon(true);
         return t;
     });
@@ -290,7 +290,7 @@ final class StreamLayer {
             oldVideo = l.video;
             oldSurface = l.ownSurface ? l.surface : null;
             dropHeld(l);
-            SurfaceControl.Builder b = new SurfaceControl.Builder().setName("mbui stream " + sid).setBufferSize(w, h)
+            SurfaceControl.Builder b = new SurfaceControl.Builder().setName("invar stream " + sid).setBufferSize(w, h)
                     .setOpaque(true).setHidden(true);
             if (parent != null) b.setParent(parent);
             l.video = b.build();
@@ -333,7 +333,7 @@ final class StreamLayer {
             if (l.video == null || l.ownSurface) {
                 oldVideo = l.video;
                 oldSurface = l.ownSurface ? l.surface : null;
-                SurfaceControl.Builder b = new SurfaceControl.Builder().setName("mbui stream " + sid).setOpaque(true)
+                SurfaceControl.Builder b = new SurfaceControl.Builder().setName("invar stream " + sid).setOpaque(true)
                         .setHidden(true);
                 if (parent != null) b.setParent(parent);
                 l.video = b.build();
@@ -530,7 +530,7 @@ final class StreamLayer {
                         l.pointerSurface.release();
                         l.pointer.release();
                     }
-                    SurfaceControl.Builder b = new SurfaceControl.Builder().setName("mbui stream " + sid + " pointer")
+                    SurfaceControl.Builder b = new SurfaceControl.Builder().setName("invar stream " + sid + " pointer")
                             .setBufferSize(pbw, pbh).setFormat(PixelFormat.RGBA_8888).setOpaque(false).setHidden(true);
                     if (parent != null) b.setParent(parent);
                     l.pointer = b.build();

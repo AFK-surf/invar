@@ -491,7 +491,7 @@ test "liquid_segmented_node: finger drag to end segment settles smoothly without
   let r_rev = t.get(.Tab, label="Review").rect
   let r_off = t.get(.Tab, label="Off").rect
   // Finger drag from middle (1) to right end segment (2), stepped via `t.frame()` so default CI
-  // (`Tester::judges_motion` without `MBUI_TEST_MOTION=judge`) enforces every landing frame.
+  // (`Tester::judges_motion` without `INVAR_TEST_MOTION=judge`) enforces every landing frame.
   let start_x = r_idle.0 + r_idle.2 / 2.0
   let target_x = r_rev.0 + r_rev.2 / 2.0
   let y = r_rev.1 + r_rev.3 / 2.0
@@ -555,7 +555,7 @@ test "liquid_segmented_node: rapid reversed 4-segment tap bursts keep monotonic 
     )
   })
   // Burst 1: rapid 1-frame 1-hop reversals (20 -> 30 -> 20 -> 30 -> 20 -> 30), stepped via `t.frame()`
-  // so default CI judges every frame without requiring `MBUI_TEST_MOTION=judge`.
+  // so default CI judges every frame without requiring `INVAR_TEST_MOTION=judge`.
   for label in ["30", "20", "30", "20", "30"] {
     let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
     t.tap(rx + rw / 2.0, ry + rh / 2.0)

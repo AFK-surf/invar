@@ -1,5 +1,5 @@
-// Tests for the build-time switches in `tester_fps.pion` (`-D MBUI_TEST_FPS`,
-// `MBUI_TEST_MOTION`, `MBUI_TEST_BARS`, `MBUI_CORNERS_LOOK`).
+// Tests for the build-time switches in `tester_fps.pion` (`-D INVAR_TEST_FPS`,
+// `INVAR_TEST_MOTION`, `INVAR_TEST_BARS`, `INVAR_CORNERS_LOOK`).
 
 test "tester_fps: parse_fps_between parses positive finite JSON numbers only" {
   let eps = 1.0e-9
@@ -87,10 +87,10 @@ test "tester_fps: live Tester with omitted loc fails closed to Judge under count
   let motion_env = test_motion_defined.unwrap_or("")
   if motion_env == "count" {
     if omitted_motion != MotionJudged::Judge {
-      panic("omitted loc must fail closed to Judge under MBUI_TEST_MOTION=count")
+      panic("omitted loc must fail closed to Judge under INVAR_TEST_MOTION=count")
     }
     if explicit_motion != MotionJudged::Count {
-      panic("explicit registered loc must resolve to Count under MBUI_TEST_MOTION=count")
+      panic("explicit registered loc must resolve to Count under INVAR_TEST_MOTION=count")
     }
   } else {
     let expected = judge_motion_mode(motion_env, "")
@@ -108,26 +108,26 @@ test "tester_fps: motion_runs and corners_looked env predicates" {
     panic("empty motion and bars=0 must be false")
   }
   if !is_motion_run_env("count", "") {
-    panic("MBUI_TEST_MOTION=count must enable motion_runs")
+    panic("INVAR_TEST_MOTION=count must enable motion_runs")
   }
   if !is_motion_run_env("judge", "") {
-    panic("MBUI_TEST_MOTION=judge must enable motion_runs")
+    panic("INVAR_TEST_MOTION=judge must enable motion_runs")
   }
   if !is_motion_run_env("", "1") {
-    panic("MBUI_TEST_BARS=1 must enable motion_runs")
+    panic("INVAR_TEST_BARS=1 must enable motion_runs")
   }
   if !is_corners_looked_env("") {
     panic("default corners_looked must be true")
   }
   if !is_corners_looked_env("1") {
-    panic("MBUI_CORNERS_LOOK=1 must be true")
+    panic("INVAR_CORNERS_LOOK=1 must be true")
   }
   if is_corners_looked_env("0") {
-    panic("MBUI_CORNERS_LOOK=0 must be false")
+    panic("INVAR_CORNERS_LOOK=0 must be false")
   }
 }
 
-test "tester_fps: live Tester follows the MBUI_TEST_FPS, MBUI_TEST_MOTION and MBUI_CORNERS_LOOK defines" {
+test "tester_fps: live Tester follows the INVAR_TEST_FPS, INVAR_TEST_MOTION and INVAR_CORNERS_LOOK defines" {
   let loc = "tester_fps_test.pion:1:1"
   let t = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0, loc=loc)
   let fps_env = test_fps_defined.unwrap_or("")

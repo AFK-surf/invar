@@ -3,7 +3,7 @@ import "codec"
 import "collections"
 import "utf16"
 
-// The system's settings the app is drawn by, kept with its frames as its input is (MBUI_DRAW_LOG=1, a Tester's tape):
+// The system's settings the app is drawn by, kept with its frames as its input is (INVAR_DRAW_LOG=1, a Tester's tape):
 // motion reduced, transparency reduced, the system dark, the window's buttons in the app's top row; and whether the host
 // decodes H.264 (@ui.h264_here: what a stream asks its sender for, stream.pion). Read as each frame
 // begins; an ENV line before the first frame's DRAWHASH, and again before the frame where one of them changed. A

@@ -493,8 +493,8 @@ async function run() {
   };
 
   try {
-    const fWgpu = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
-    const fWgl = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgl2');
+    const fWgpu = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
+    const fWgl = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgl2');
     const Hgpu = fWgpu.contentWindow.__mbhost;
     const Hgl = fWgl.contentWindow.__mbhost;
 
@@ -762,10 +762,10 @@ async function run() {
       f.remove();
     };
 
-    await checkFallback('F1_no_navigator_gpu', 'f1', 'MBUI_WEB_BACKEND=webgpu', 'webgl2', false);
-    await checkFallback('F2_null_adapter', 'f2', 'MBUI_WEB_BACKEND=webgpu', 'webgl2', false);
-    await checkFallback('F3b_configure_throws_replaces_canvas', 'f3b', 'MBUI_WEB_BACKEND=webgpu', 'webgl2', true);
-    await checkFallback('F5_forced_webgl2_zero_probe', 'f5', 'MBUI_WEB_BACKEND=webgl2', 'webgl2', false);
+    await checkFallback('F1_no_navigator_gpu', 'f1', 'INVAR_WEB_BACKEND=webgpu', 'webgl2', false);
+    await checkFallback('F2_null_adapter', 'f2', 'INVAR_WEB_BACKEND=webgpu', 'webgl2', false);
+    await checkFallback('F3b_configure_throws_replaces_canvas', 'f3b', 'INVAR_WEB_BACKEND=webgpu', 'webgl2', true);
+    await checkFallback('F5_forced_webgl2_zero_probe', 'f5', 'INVAR_WEB_BACKEND=webgl2', 'webgl2', false);
 
     // Hardened F4: real WebGPU + popup + static red JPEG stream -> inject unknown -> verify BOTH main & popup recover red stream in new WebGL2 frames
     {
@@ -777,7 +777,7 @@ async function run() {
       const sampleAt = (p) => p ? Array.from(p.px.slice((10 * p.w + 10) * 4, (10 * p.w + 10) * 4 + 4)) : null;
       const isRed = (px) => px && px[0] >= 245 && px[1] <= 10 && px[2] <= 10 && px[3] === 255;
 
-      const f = await loadIframe('/iframe?mode=f4&MBUI_WEB_BACKEND=webgpu');
+      const f = await loadIframe('/iframe?mode=f4&INVAR_WEB_BACKEND=webgpu');
       const w = f.contentWindow, H = w.__mbhost;
       const origC = w.document.getElementById('c');
       let popup = null;
@@ -866,7 +866,7 @@ async function run() {
     // Real Chrome: pipeline rejection, dynamic oversized canvas, unsupported kind 5 offline replay, popup rebuild failure, and 5x 2048^2 PNG budget
     {
       // 1. Pipeline rejection -> WebGL2 fallback + first present
-      const f = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
+      const f = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
       const w = f.contentWindow, H = w.__mbhost;
       const origC = w.document.getElementById('c');
       w.GPUDevice.prototype.createRenderPipelineAsync = async function() { throw new Error('injected-pipe-reject'); };
@@ -885,7 +885,7 @@ async function run() {
     }
     {
       // 2. Dynamic oversized canvas -> WebGL2 fallback, never fires WebGPU first present
-      const f = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
+      const f = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
       const w = f.contentWindow, H = w.__mbhost;
       const origC = w.document.getElementById('c');
       const firstBackends = [];
@@ -905,8 +905,8 @@ async function run() {
     }
     {
       // 3. Unknown future kind 99 in offline renderInitAsync -> immediate WebGL2 fallback + replay (first renderPixelsAsync === 0 diff vs WebGL2!)
-      const f = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
-      const fRef = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgl2');
+      const f = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
+      const fRef = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgl2');
       const w = f.contentWindow, H = w.__mbhost;
       const Href = fRef.contentWindow.__mbhost;
       const origC = w.document.getElementById('c');
@@ -929,7 +929,7 @@ async function run() {
     }
     {
       // 4. Popup GL rebuild failure during F4 closes the real popup window (winId > 0 required!)
-      const f = await loadIframe('/iframe?mode=f4&MBUI_WEB_BACKEND=webgpu');
+      const f = await loadIframe('/iframe?mode=f4&INVAR_WEB_BACKEND=webgpu');
       const w = f.contentWindow, H = w.__mbhost;
       const origC = w.document.getElementById('c');
       let popup = null;
@@ -970,7 +970,7 @@ async function run() {
       ctxBig.fillStyle = '#336699'; ctxBig.fillRect(0, 0, 2048, 2048);
       const bigPng = new Uint8Array(await (await new Promise((r) => cBig.toBlob(r, 'image/png'))).arrayBuffer());
 
-      const f = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
+      const f = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
       const w = f.contentWindow, H = w.__mbhost;
       const origC = w.document.getElementById('c');
       await H.renderInitAsync(64, 64, 1);
@@ -997,7 +997,7 @@ async function run() {
         const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
         return Array.from(ctx.getImageData(4, 4, 1, 1).data);
       };
-      const f = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
+      const f = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
       const w = f.contentWindow, H = w.__mbhost;
       const origC = w.document.getElementById('c');
       await H.renderInitAsync(64, 64, 1);
@@ -1051,8 +1051,8 @@ async function run() {
       const pdfGreen = new Uint8Array(8 * 8 * 4);
       for (let i = 0; i < pdfGreen.length; i += 4) { pdfGreen[i] = 0; pdfGreen[i + 1] = 255; pdfGreen[i + 2] = 0; pdfGreen[i + 3] = 255; }
 
-      const f = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgpu');
-      const fRef = await loadIframe('/iframe?mode=core&MBUI_WEB_BACKEND=webgl2');
+      const f = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
+      const fRef = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgl2');
       const w = f.contentWindow, H = w.__mbhost, Href = fRef.contentWindow.__mbhost;
       const origC = w.document.getElementById('c');
       await H.renderInitAsync(64, 64, 1);

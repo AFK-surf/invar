@@ -743,10 +743,10 @@ PID_PREMUL=$!
     fi
     echo "  SKIP: dbus-run-session not found on this machine"
   elif [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    run_t env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
+    run_t env -u INVAR_APP_ID -u INVAR_NO_SINGLE_INSTANCE -u INVAR_SINGLE_INSTANCE -u INVAR_WINDOW \
       dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
   elif command -v xvfb-run >/dev/null 2>&1; then
-    run_t env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
+    run_t env -u INVAR_APP_ID -u INVAR_NO_SINGLE_INSTANCE -u INVAR_SINGLE_INSTANCE -u INVAR_WINDOW \
       xvfb-run -a dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
   elif [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then
     echo "ERROR: no DISPLAY/WAYLAND_DISPLAY and xvfb-run not found in CI / INVAR_REQUIRE_DBUS=1" >&2

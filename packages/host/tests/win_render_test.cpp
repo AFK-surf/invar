@@ -7,9 +7,9 @@
 //     /Fe:win_render_test.exe
 //
 // Modes:
-//   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty MBUI_SHADERS=<gen_dir>; compiles all 24
+//   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty INVAR_SHADERS=<gen_dir>; compiles all 24
 //             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs a 1-frame sanity draw.
-//   --pass2 : expects INVAR_IGNORE_BAKED unset + empty MBUI_SHADERS=<verify_dir>; asserts
+//   --pass2 : expects INVAR_IGNORE_BAKED unset + empty INVAR_SHADERS=<verify_dir>; asserts
 //             baked_hits == 24, disk_hits == 0, runtime_compiles == 0 & runs full WARP numerical smoke.
 
 #ifndef MB_NO_MOONBIT_H
@@ -2837,11 +2837,11 @@ int main(int argc, char **argv) {
          pass, mb_atlas_size, baked, disk, compiled, EXPECTED_SHADER_KEYS);
 
   int ok = 1;
-  const wchar_t *env_atlas = mb_win_env(L"MBUI_ATLAS_SIZE");
+  const wchar_t *env_atlas = mb_win_env(L"INVAR_ATLAS_SIZE");
   if (env_atlas && *env_atlas) {
     int want_atlas = (int)wcstol(env_atlas, NULL, 10);
     if (want_atlas >= 512 && want_atlas <= 4096 && (want_atlas & (want_atlas - 1)) == 0 && mb_atlas_size != want_atlas) {
-      fprintf(stderr, "FAIL: expected mb_atlas_size=%d from MBUI_ATLAS_SIZE, got %d\n", want_atlas, mb_atlas_size);
+      fprintf(stderr, "FAIL: expected mb_atlas_size=%d from INVAR_ATLAS_SIZE, got %d\n", want_atlas, mb_atlas_size);
       ok = 0;
     }
   }

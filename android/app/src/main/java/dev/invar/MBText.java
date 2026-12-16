@@ -1672,7 +1672,7 @@ final class MBText {
 
     // ---- the platform's own text drawing (textref_native.mbt, for src/textdiff) ----
     // A line drawn as an app's text is (StaticLayout, as Compose's Text and TextView draw it, with the default font
-    // features) into a bitmap at the places mbui draws it; and the window's own picture, read back from GL right after
+    // features) into a bitmap at the places Invar draws it; and the window's own picture, read back from GL right after
     // the next frame is drawn. PNGs in the app's files/textdiff.
 
     static Bitmap refBitmap;

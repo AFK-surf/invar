@@ -2477,7 +2477,7 @@ static void test_enc_state_tracking(void) {
 // 42. A list's rects (any corners, a border) and words of the words' atlas drawn in one run on rpipe_ui (is_fast_ui_inst):
 // the same bytes as each drawn by its own kind's pipeline (the plain frame), at a scale its glyphs sit on pixels and
 // one they do not; whatever it leaves to the kinds' own pipelines left to them; a part's instances that cannot reach
-// its scissor left out before a run is cut, the same bytes; MBUI_FAST_RECT=0: none of it, the same bytes.
+// its scissor left out before a run is cut, the same bytes; INVAR_FAST_RECT=0: none of it, the same bytes.
 static id<MTLTexture> fui_atlas(int side) {
   MTLTextureDescriptor *td = [MTLTextureDescriptor new];
   td.textureType = MTLTextureType2DArray;
@@ -2739,7 +2739,7 @@ static void test_fast_ui_coalesce_parity(void) {
     free(b1.d);
   }
 
-  // 4. MBUI_FAST_RECT=0: no rpipe_ui (nor frect), each kind on its own pipeline, the same bytes
+  // 4. INVAR_FAST_RECT=0: no rpipe_ui (nor frect), each kind on its own pipeline, the same bytes
   {
     double sc = 2.0;
     fui_setup(W, H, sc, &tw, &th);
@@ -2771,14 +2771,14 @@ static void test_fast_ui_coalesce_parity(void) {
 
 // Words' glyphs on the Mac drawn from their bare cover (apple_render.m mb_text_dark_gamma, the shader's mb_text_cov): a dark
 // glyph's partial texels raised to MB_TEXT_DARK_GAMMA, its empty ones and full ones as they are; a light glyph on dark
-// (luma 0.65 and over) to the byte as with no exponent (MBUI_FONT_SMOOTHING=1: the cover smoothed already, 1); the
+// (luma 0.65 and over) to the byte as with no exponent (INVAR_FONT_SMOOTHING=1: the cover smoothed already, 1); the
 // light pipeline (ffast_ui) to the byte as fmain; a colour glyph and a shape's mask (kind 11) left as they are; words
 // in a dark gradient fuller too, in a light one not; a mid grey (luma 0.5) halfway along the ease; a gradient from a
 // dark half-clear ink to a light whole one fuller at its dark end alone; words inked by what is under them (kind 7) as
-// kind 1. The run's own MBUI_FONT_SMOOTHING put back after.
+// kind 1. The run's own INVAR_FONT_SMOOTHING put back after.
 static uint8_t *tg_frame(const Scene *s, int smoothing, int plain) {
-  if (smoothing) setenv("MBUI_FONT_SMOOTHING", "1", 1);
-  else unsetenv("MBUI_FONT_SMOOTHING");
+  if (smoothing) setenv("INVAR_FONT_SMOOTHING", "1", 1);
+  else unsetenv("INVAR_FONT_SMOOTHING");
   MBDirty whole = {.told = 1, .whole = 1};
   return enc_frame(s, off_target, 0, &whole, plain, NULL);
 }
@@ -2808,7 +2808,7 @@ static void test_text_polarity_gamma(void) {
   const int side = 256;
   int saved_no_glass = at_frame_no_glass, saved_no_veil = at_frame_no_veil;
   id<MTLTexture> saved_atlas = atlas, saved_catlas = catlas;
-  const char *was_env = getenv("MBUI_FONT_SMOOTHING");
+  const char *was_env = getenv("INVAR_FONT_SMOOTHING");
   char *was = was_env ? strdup(was_env) : NULL;
   ad_rb_force_off = 1;
   at_frame_no_glass = 1; at_frame_no_veil = 1;
@@ -2962,8 +2962,8 @@ static void test_text_polarity_gamma(void) {
     free(s.d);
   }
 #undef TG_G
-  if (was) setenv("MBUI_FONT_SMOOTHING", was, 1);
-  else unsetenv("MBUI_FONT_SMOOTHING");
+  if (was) setenv("INVAR_FONT_SMOOTHING", was, 1);
+  else unsetenv("INVAR_FONT_SMOOTHING");
   free(was);
   atlas = saved_atlas;
   catlas = saved_catlas;

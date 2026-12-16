@@ -2,7 +2,7 @@
 // itself current, as a desktop host app does (electron-updater's NsisUpdater). A newer build the core found
 // (`app.update`, its signature checked there: the release's installer, its sha256 and size the signed ones) downloaded
 // into the app's own folder (<the app's data folder>\updates: win_life.h data_root, %LOCALAPPDATA%\<its id> unless
-// MBUI_DATA_DIR says another), picking up where a cut connection left off (the bytes so
+// INVAR_DATA_DIR says another), picking up where a cut connection left off (the bytes so
 // far kept in `<name>.part`, the rest asked for as a range, a few times over with a growing pause while each try gets
 // further), checked against its size and SHA-256, then run as the desktop app's updater ran its installer (`--updated
 // /S --force-run`: the Windows installer helper, which ends this app, puts the new one in its place and opens it) as
@@ -22,6 +22,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include "update_delta.h"
+#include "invar_env.h"
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -34,9 +35,9 @@ int32_t mb_host_app_version(void) {
   if (version >= 0) return version;
   version = 0;
   if (!*app_id()) return 0;
-  // Prefer full decimal `MBUI_BUILD` from embedded `MBUI_ENV` only (avoids 16-bit PE FILEVERSION wrap at 65536
-  // without letting an inherited shell `MBUI_BUILD` override the installed binary's real build number).
-  const WCHAR *env_build = own_env_get(L"MBUI_BUILD");
+  // Prefer full decimal `INVAR_BUILD` from embedded `INVAR_ENV` only (avoids 16-bit PE FILEVERSION wrap at 65536
+  // without letting an inherited shell `INVAR_BUILD` override the installed binary's real build number).
+  const WCHAR *env_build = own_env_get(L"INVAR_BUILD");
   if (env_build && *env_build) {
     wchar_t *end = NULL;
     long long parsed = _wcstoi64(env_build, &end, 10);
@@ -140,7 +141,7 @@ moonbit_string_t mb_host_update_state(void) {
 static int update_fmt_path(WCHAR *dst, size_t cap, const WCHAR *fmt, ...);
 
 // Durable updater state directory: `<the app's data folder>\updater` (win_life.h data_root: `%LOCALAPPDATA%\<app_id>`
-// unless MBUI_DATA_DIR says another).
+// unless INVAR_DATA_DIR says another).
 static int update_state_dir(WCHAR *out, size_t cap) {
   const WCHAR *id = app_id();
   if (!id || !*id) return 0;
@@ -277,7 +278,7 @@ static int update_find_helper_in_dir(const WCHAR *dir, WCHAR *out, size_t cap) {
 }
 
 static int update_find_helper(WCHAR *out, size_t cap) {
-  const WCHAR *override_bin = app_env(L"MBUI_UPDATER_BIN");
+  const WCHAR *override_bin = app_env(L"INVAR_UPDATER_BIN");
   if (override_bin && *override_bin && GetFileAttributesW(override_bin) != INVALID_FILE_ATTRIBUTES) {
     lstrcpynW(out, override_bin, (int)cap);
     return 1;
@@ -336,9 +337,9 @@ static DWORD WINAPI update_commit_health_thread(void *arg) {
 
 // First-frame Boot Commit: confirms health ONLY after the app explicitly confirmed core readiness via
 // `mb_host_update_mark_ready()` and the first real visible frame rendered cleanly (or main-loop wake for `window_hidden`).
-// Zero helper spawns during scripted runs (`MBUI_SCRIPT`) or when `state.json` has no active matching trial.
+// Zero helper spawns during scripted runs (`INVAR_SCRIPT`) or when `state.json` has no active matching trial.
 static void update_commit_health_once(void) {
-  const WCHAR *sc = _wgetenv(L"MBUI_SCRIPT");
+  const WCHAR *sc = invar_wgetenv(L"INVAR_SCRIPT");
   if (InterlockedCompareExchange(&update_health_sent, 0, 0) != 0) return;
   if (InterlockedCompareExchange(&update_app_ready, 0, 0) == 0 || window_run() || (sc && *sc)) return;
   int32_t cur = mb_host_app_version();
@@ -465,7 +466,7 @@ static int update_try(const WCHAR *url, ULONGLONG size, const WCHAR *part, WCHAR
   ULONGLONG have = file_size(part);
   if (have > size) DeleteFileW(part), have = 0;
   if (have == size) return 1;
-  HINTERNET s = WinHttpOpen(app_name(L"mbui"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  HINTERNET s = WinHttpOpen(app_name(L"invar"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   HINTERNET c = s ? WinHttpConnect(s, host, u.nPort, 0) : NULL;
   HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                        (u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) | (fresh ? WINHTTP_FLAG_REFRESH : 0))
@@ -1142,9 +1143,9 @@ static int update_write_pending_apply(const WCHAR *archive_path, const char *sha
 // Zero process spawns on normal startup (`idle`/`committed`/absent journal and no `pending-apply.json`).
 static int update_startup_check(void) {
   int32_t cur = mb_host_app_version();
-  const WCHAR *sc = _wgetenv(L"MBUI_SCRIPT");
-  const WCHAR *dr = _wgetenv(L"MBUI_DRIVE");
-  const WCHAR *drb = _wgetenv(L"MBUI_DRIVE_B64");
+  const WCHAR *sc = invar_wgetenv(L"INVAR_SCRIPT");
+  const WCHAR *dr = invar_wgetenv(L"INVAR_DRIVE");
+  const WCHAR *drb = invar_wgetenv(L"INVAR_DRIVE_B64");
   if (cur <= 0 || window_run() || (sc && *sc) || (dr && *dr) || (drb && *drb)) return 0;
 
   WCHAR sdir[MAX_PATH * 2], root[MAX_PATH * 2], exe_name[MAX_PATH];

@@ -1,6 +1,6 @@
 // The Linux host's renderer: GLES 3's (gles_render.h, Android's too) in the window's GtkGLArea, whose context GTK
 // makes (OpenGL ES 3, asked for: linux_app.c) and makes current while it renders; its functions through epoxy, as
-// GTK's own. Without a window (mbui-render, src/render) a context of its own on EGL's surfaceless platform (Mesa's),
+// GTK's own. Without a window (an offscreen render) a context of its own on EGL's surfaceless platform (Mesa's),
 // drawn into a framebuffer of its own.
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
@@ -13,7 +13,7 @@
 #include "linux.h"
 #include "corner_sl.h"
 
-#define LOG(...) (fprintf(stderr, "mbui: " __VA_ARGS__), fputc('\n', stderr))
+#define LOG(...) (fprintf(stderr, "invar: " __VA_ARGS__), fputc('\n', stderr))
 
 // The native views' pages are under the canvas (linux_views.c): where one shows, the canvas is taken away
 // (gles_render.h); a player's picture is drawn in it (linux_player.h), as Android's views' are.
@@ -577,7 +577,7 @@ void mb_yuv_draw(const mb_yuv *f, unsigned *tex, int *tw, int *th) {
 }
 
 // ---------------------------------------------------------------------------
-// Without a window (mbui-render, src/render): OpenGL ES 3 on EGL's surfaceless platform (Mesa's, its llvmpipe where
+// Without a window (an offscreen render): OpenGL ES 3 on EGL's surfaceless platform (Mesa's, its llvmpipe where
 // there is no GPU), current on this thread for the whole run, a framebuffer of its own (gles_render.h) the size the
 // window would be, the text at the list's scale.
 
@@ -590,7 +590,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   if (off_ctx == EGL_NO_CONTEXT) {
     EGLDisplay d = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     if (d == EGL_NO_DISPLAY || !eglInitialize(d, NULL, NULL)) {
-      LOG("mbui-render: no EGL display (surfaceless)");
+      LOG("offscreen render: no EGL display (surfaceless)");
       return 0;
     }
     eglBindAPI(EGL_OPENGL_ES_API);
@@ -601,7 +601,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
     static const EGLint attrs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE};
     EGLContext ctx = eglCreateContext(d, n > 0 ? cfg : EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, attrs);
     if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
-      LOG("mbui-render: no OpenGL ES 3 context");
+      LOG("offscreen render: no OpenGL ES 3 context");
       return 0;
     }
     off_dpy = d;
@@ -609,7 +609,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
     mb_render_setup();
   } else {
     if (!eglMakeCurrent(off_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, off_ctx)) {
-      LOG("mbui-render: failed to make offscreen EGL context current");
+      LOG("offscreen render: failed to make offscreen EGL context current");
       return 0;
     }
   }

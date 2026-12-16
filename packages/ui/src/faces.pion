@@ -485,11 +485,11 @@ fn faces_reset() -> Unit {
 }
 
 ///|
-/// Whether MBUI_FACES was read (once, as the first frame begins).
+/// Whether INVAR_FACES was read (once, as the first frame begins).
 // moved to 00_init_order.pion: faces_env_read
 
 ///|
-/// The faces a run is given from outside, as its first frame begins: MBUI_FACES, `face:path` or `face:path:weight`
+/// The faces a run is given from outside, as its first frame begins: INVAR_FACES, `face:path` or `face:path:weight`
 /// apart by `;` (a host's own check of a face, a screenshot in it). Nothing without it.
 fn faces_from_env() -> Unit {
   if faces_env_read.v {
@@ -497,7 +497,7 @@ fn faces_from_env() -> Unit {
   }
   faces_env_read.v = true
   faces_batch(fn() {
-    for item in h_env("MBUI_FACES").split(";") {
+    for item in h_env("INVAR_FACES").split(";") {
       let parts = item.split(":")
       if parts.length() < 2 {
         continue

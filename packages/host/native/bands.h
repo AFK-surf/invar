@@ -7,7 +7,7 @@
 // (MyGo's gpu/bands.go): what is shaded grows with the ring's length, not its area. The bands across its corners are
 // as many as pay for their draw calls (MB_BAND_COST). A large ground of one colour is drawn in nine pieces, the cross between its corners by a flat
 // pipeline (mb_pieces). The same quad drawn, only cut by the scissor: each pixel drawn is the pixel drawn whole, to the
-// byte (scripts/render_dl.sh render_strips: MBUI_STRIPS=0 draws every instance whole). The web's renderer
+// byte (scripts/render_dl.sh render_strips: INVAR_STRIPS=0 draws every instance whole). The web's renderer
 // (web/host.js) draws every instance whole.
 //
 // An inside's corners: a corner of radius r as smooth as its box has room for (corner.sl mb_sd_box), wholly smooth
@@ -16,6 +16,7 @@
 // mb_capsule_tail) and is not cut so.
 
 #include <math.h>
+#include "invar_env.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -289,10 +290,10 @@ static inline int mb_band_kind(const float *f, int32_t i) {
 // again; pixels, from the top left): how many, or -1 where it is drawn whole (what it leaves out too little to pay for
 // the draw calls, or nothing to leave out).
 static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStrip to, MBStrip out[MB_STRIPS]) {
-  // (MBUI_STRIPS=0: every instance whole, the picture to compare with: scripts/render_dl.sh render_strips)
+  // (INVAR_STRIPS=0: every instance whole, the picture to compare with: scripts/render_dl.sh render_strips)
   static int off = -1;
   if (off < 0) {
-    const char *e = getenv("MBUI_STRIPS");
+    const char *e = invar_getenv("INVAR_STRIPS");
     off = e && e[0] == '0';
   }
   if (off) return -1;

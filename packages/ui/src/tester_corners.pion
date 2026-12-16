@@ -130,7 +130,7 @@ fn corners_looked(c : Ctx) -> Unit {
 
 ///|
 /// Whether each frame's corners worked out with what is kept are worked out anew as well and the two compared
-/// (tester_corners.pion; on in every Tester unless MBUI_CORNERS_LOOK=0): off for a run measured as a host runs it
+/// (tester_corners.pion; on in every Tester unless INVAR_CORNERS_LOOK=0): off for a run measured as a host runs it
 /// (ui/src/film's bench and its pictures).
 pub fn Tester::corners_look(self : Tester, on : Bool) -> Unit {
   ignore(self)

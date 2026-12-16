@@ -47,7 +47,7 @@ static LRESULT send_data(HWND to, ULONG_PTR mark, const WCHAR *s) {
 int main(void) {
   // (a class of this test's own, so no other program's window is found)
   WCHAR cls[64];
-  _snwprintf(cls, 64, L"mbui handover test %lu", GetCurrentProcessId());
+  _snwprintf(cls, 64, L"invar handover test %lu", GetCurrentProcessId());
   cls[63] = 0;
   WNDCLASSEXW wc = {sizeof wc};
   wc.lpfnWndProc = proc;

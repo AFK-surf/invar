@@ -98,7 +98,7 @@ test "browser: no script and no bridge reach its page" {
   let v = collections::opt_unwrap(bv.v)
   debug_assert(v.here(), "opened")
   debug_assert(t.views().contains("open \{v.id()} 5 20"), "opened as kind 5 with its address: \{t.views().join(" | ")}")
-  v.script("window.mbuiHost && mbuiHost.post(document.cookie)")
+  v.script("window.invarHost && invarHost.post(document.cookie)")
   v.script("alert(1)")
   t.frame()
   debug_assert(t.view_scripts(v.id()).length() == 0, "no script run in a browser's page")

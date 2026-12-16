@@ -44,11 +44,11 @@ final class Images {
     }
 
     // local files and bytes already in memory (picked previews, icons, marks)
-    static final ExecutorService pool = Executors.newFixedThreadPool(3, bgFactory("mbui-img"));
+    static final ExecutorService pool = Executors.newFixedThreadPool(3, bgFactory("invar-img"));
     // content:// URIs (gallery thumbnails and video stills: MediaProvider IPC)
-    static final ExecutorService thumbs = Executors.newFixedThreadPool(2, bgFactory("mbui-thumb"));
+    static final ExecutorService thumbs = Executors.newFixedThreadPool(2, bgFactory("invar-thumb"));
     // http(s):// fetches, kept off local decodes when the network stalls
-    static final ExecutorService remote = Executors.newFixedThreadPool(2, bgFactory("mbui-remote"));
+    static final ExecutorService remote = Executors.newFixedThreadPool(2, bgFactory("invar-remote"));
 
     static final class Req {
         final String src;
@@ -91,7 +91,7 @@ final class Images {
         submit(id, r);
     }
 
-    // mbui-render (android_host.c mb_render_init_offscreen): its main holds the GL thread while it waits for its
+    // an offscreen render (android_host.c mb_render_init_offscreen): its main holds the GL thread while it waits for its
     // images, so their uploads are kept here and done when it asks (pump), on that thread
     static volatile boolean held;
     static final ConcurrentLinkedQueue<Runnable> heldUploads = new ConcurrentLinkedQueue<>();
@@ -104,7 +104,7 @@ final class Images {
         for (Runnable r; (r = heldUploads.poll()) != null; ) r.run();
     }
 
-    /** {@code r} on the GL thread (budgeted image upload queue), or kept for mbui-render's pump. */
+    /** {@code r} on the GL thread (budgeted image upload queue), or kept for an offscreen render's pump. */
     static void toRender(Runnable r) {
         if (held) {
             heldUploads.add(r);

@@ -587,7 +587,7 @@ pub fn Tester::browser_preload(self : Tester, id : Int) -> Option[String] {
 
 ///|
 /// Whether browser view `id` was opened with its page's way to the app (`NativeView::browser`'s `said`: its host told
-/// `bridge`, giving the page `mbuiHost.post` and a handler of its own); false where it was not, or `id` is no browser
+/// `bridge`, giving the page `invarHost.post` and a handler of its own); false where it was not, or `id` is no browser
 /// open.
 pub fn Tester::browser_bridged(self : Tester, id : Int) -> Bool {
   match self.fake.browsers.get(id) {
@@ -597,7 +597,7 @@ pub fn Tester::browser_bridged(self : Tester, id : Int) -> Bool {
 }
 
 ///|
-/// Browser view `id`'s page says `text` to the app (`mbuiHost.post(text)` in one of its frames), as its host tells it:
+/// Browser view `id`'s page says `text` to the app (`invarHost.post(text)` in one of its frames), as its host tells it:
 /// with the origin of the frame that said it (default: its page's own, `scheme://host[:port]`) and whether that frame
 /// is its main frame (default `true`), both as the host's web view gives them, and how long before a person's own input
 /// last reached the view (`input_age_ms`, ms; negative: none yet). Only a browser opened with `said` (its host told

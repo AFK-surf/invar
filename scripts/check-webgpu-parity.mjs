@@ -5,7 +5,7 @@
  *   - All 17 Host E2E checks (H1..H17)
  *   - Async layer export (H.layerReadStart / Take / Cancel + OUTSIDE_LAYER_READ = 26)
  *   - Foreground refractive lens (kind 8), blur layers (kind 14/15), merged liquid glass,
- *     H.meshDrawBatch (bm = 0..6), and MBUI_WEB_BLUR_FUSED=0|1
+ *     H.meshDrawBatch (bm = 0..6), and INVAR_WEB_BLUR_FUSED=0|1
  *
  * Usage:
  *   node scripts/check-webgpu-parity.mjs [--json]
@@ -301,8 +301,8 @@ function buildHarnessHtml() {
   }
 
   try {
-    const fGpu = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
-    const fGl = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+    const fGpu = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
+    const fGl = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgl2');
     const wGpu = fGpu.contentWindow, wGl = fGl.contentWindow;
     const Hgpu = wGpu.__mbhost, Hgl = wGl.__mbhost;
     attachOutsideTracker(Hgpu, wGpu);
@@ -587,7 +587,7 @@ function buildHarnessHtml() {
 
     // V21: Custom fragment shader + RGBA16F ping-pong (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader)
     {
-      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fIso = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
       await Hiso.renderInitAsync(W, Hh, 2);
       const wasWgpu = Hiso.backendKind() === 'webgpu';
@@ -791,7 +791,7 @@ function buildHarnessHtml() {
 
     // H6: shader_explicit_lod (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader)
     {
-      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fIso = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
       attachOutsideTracker(Hiso, wIso);
       await Hiso.renderInitAsync(W, Hh, 2);
@@ -821,7 +821,7 @@ function buildHarnessHtml() {
 
     // H7: shader_level_zero (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader)
     {
-      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fIso = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
       attachOutsideTracker(Hiso, wIso);
       await Hiso.renderInitAsync(W, Hh, 2);
@@ -851,7 +851,7 @@ function buildHarnessHtml() {
 
     // H8: shader_run_present_and_destroy (isolated WebGPU iframe -> one-way fallback wgpu-custom-shader + shaderDestroy/layerDestroy)
     {
-      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fIso = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
       await Hiso.renderInitAsync(W, Hh, 2);
       const wasWgpu = Hiso.backendKind() === 'webgpu';
@@ -1086,7 +1086,7 @@ function buildHarnessHtml() {
       const afterCancel = Hgpu.layerReadTake(reqCancel, new Uint8Array(64 * 64 * 4));
 
       // 3. Live-instance fallbackToWebGL2 cancels pending layer read and notifies OUTSIDE_LAYER_READ = 26 with state = -1
-      const fFb = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fFb = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wFb = fFb.contentWindow, Hfb = wFb.__mbhost;
       attachOutsideTracker(Hfb, wFb);
       await Hfb.renderInitAsync(64, 64, 1);
@@ -1099,7 +1099,7 @@ function buildHarnessHtml() {
       Hfb.stop(); fFb.remove();
 
       // 4. H.stop() teardown must NOT re-enter outside(26, ...)
-      const fSt = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fSt = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wSt = fSt.contentWindow, Hst = wSt.__mbhost;
       attachOutsideTracker(Hst, wSt);
       await Hst.renderInitAsync(64, 64, 1);
@@ -1152,7 +1152,7 @@ function buildHarnessHtml() {
 
     // E7: P1-2 regression — interactive H.run() directSwap invalidates quiet when a layer texture updates
     {
-      const fDs = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fDs = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wDs = fDs.contentWindow, Hds = wDs.__mbhost;
       Hds.run('ds-test', () => {}, () => {}, () => {}, () => {}, () => {});
       await Hds.ready;
@@ -1183,7 +1183,7 @@ function buildHarnessHtml() {
 
     // E8: Full native GLSL ES 3.0 compliance after one-way WebGPU -> WebGL2 fallback (wgpu-custom-shader)
     {
-      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fIso = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
       await Hiso.renderInitAsync(W, Hh, 2);
       const wasWgpu = Hiso.backendKind() === 'webgpu';
@@ -1278,7 +1278,7 @@ function buildHarnessHtml() {
       Hgpu.layerDestroy(64); Hgl.layerDestroy(64);
 
       // Part B: Pre-selected WebGL2 mipmapped ShaderTarget overwritten by meshDrawBatch + mip regeneration
-      const fIso = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+      const fIso = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgl2');
       const wIso = fIso.contentWindow, Hiso = wIso.__mbhost;
       await Hiso.renderInitAsync(W, Hh, 2);
       const glslFill = 'vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }';
@@ -1312,8 +1312,8 @@ function buildHarnessHtml() {
     // verifying exact same-size pixel parity against WebGL2 (zeroed pxReplay fails!) AND Frame 2 veil live-slot continuity
     // (switching backdrop dark->bright after cache replay must smoothly ease by dt=16ms rather than snapping as isNew=true).
     {
-      const fV = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
-      const fGl2 = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+      const fV = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
+      const fGl2 = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgl2');
       fV.style.width = W + 'px'; fV.style.height = Hh + 'px';
       fGl2.style.width = W + 'px'; fGl2.style.height = Hh + 'px';
       const wV = fV.contentWindow, Hv = wV.__mbhost;
@@ -1390,7 +1390,7 @@ function buildHarnessHtml() {
 
     // E11: P2-3 regression — event 26 fires at most once even if fallback occurs after read completed but before Take
     {
-      const fEv = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fEv = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wEv = fEv.contentWindow, Hev = wEv.__mbhost;
       attachOutsideTracker(Hev, wEv);
       await Hev.renderInitAsync(64, 64, 1);
@@ -1409,10 +1409,10 @@ function buildHarnessHtml() {
       if (!pass) { report.ok = false; report.errors.push('E11 failed: ' + JSON.stringify({ st1, evs })); }
     }
 
-    // E12: P2-6 + R2 P2-1 regression — MBUI_BLUR_FUSED=0 parity (both WebGPU and WebGL2 read MBUI_BLUR_FUSED)
+    // E12: P2-6 + R2 P2-1 regression — INVAR_BLUR_FUSED=0 parity (both WebGPU and WebGL2 read INVAR_BLUR_FUSED)
     {
-      const fG0 = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu&MBUI_BLUR_FUSED=0');
-      const fL0 = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2&MBUI_BLUR_FUSED=0');
+      const fG0 = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu&INVAR_BLUR_FUSED=0');
+      const fL0 = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgl2&INVAR_BLUR_FUSED=0');
       const wG0 = fG0.contentWindow;
       const Hg0 = wG0.__mbhost, Hl0 = fL0.contentWindow.__mbhost;
       await Hg0.renderInitAsync(W, Hh, 2);
@@ -1426,7 +1426,7 @@ function buildHarnessHtml() {
       const pxG0 = await Hg0.renderPixelsAsync();
       const d = diffPixels(pxG0, pxL0);
       if (wG0.__uncaptured.length) report.uncapturedErrors.push(...wG0.__uncaptured);
-      const pass = d.maxDiff <= 1 && Hg0.env('MBUI_BLUR_FUSED') === '0' && Hl0.env('MBUI_BLUR_FUSED') === '0' && Hg0.backendKind() === 'webgpu';
+      const pass = d.maxDiff <= 1 && Hg0.env('INVAR_BLUR_FUSED') === '0' && Hl0.env('INVAR_BLUR_FUSED') === '0' && Hg0.backendKind() === 'webgpu';
       Hg0.stop(); Hl0.stop(); fG0.remove(); fL0.remove();
       report.extras.push({ name: 'E12_blur_fused_off_parity', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: 'webgpu' });
       if (!pass) { report.ok = false; report.errors.push('E12 failed: ' + JSON.stringify(d)); }
@@ -1434,7 +1434,7 @@ function buildHarnessHtml() {
 
     // E13: R2 P1-1 regression — (A) 4094 instances w/ blur push/pop + 2 disjoint 2x2 dirty regions; (B) 4096 rects + 90 disjoint 2x2 dirty regions
     {
-      const fM = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fM = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wM = fM.contentWindow, Hm = wM.__mbhost;
       await Hm.renderInitAsync(W, Hh, 2);
       // Part A: kind 14 passthrough + 4092 1x1 rects + kind 15 = 4094 instances
@@ -1473,7 +1473,7 @@ function buildHarnessHtml() {
       // Part 1: Pre-init (!canvas) & invalid args on both webgl2 and webgpu -> returns 0, 0 invar:fatal, H.run() works
       const preInitResults = [];
       for (const mode of ['webgl2', 'webgpu']) {
-        const fP = await loadIframe('/iframe?MBUI_WEB_BACKEND=' + mode);
+        const fP = await loadIframe('/iframe?INVAR_WEB_BACKEND=' + mode);
         const wP = fP.contentWindow, Hp = wP.__mbhost;
         let fatalCount = 0;
         wP.addEventListener('invar:fatal', () => { fatalCount++; });
@@ -1498,7 +1498,7 @@ function buildHarnessHtml() {
       }
 
       // Part 2: Pending WebGPU state -> H.shaderCreate falls back to webgl2, returns 1, and runs without sync re-entry
-      const fPend = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fPend = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wPend = fPend.contentWindow, Hpend = wPend.__mbhost;
       let pendFatal = 0, pendSyncOutside = 0;
       let inPendCreate = false;
@@ -1524,7 +1524,7 @@ function buildHarnessHtml() {
       // to webgl2, compiles in same call, zero sync OUTSIDE_GPU_RESET/OUTSIDE_LAYER_READ re-entry;
       // shaderRun sampling missing pre-fallback layer 47 returns 0 (never binds standTex); recreating layer 47 on
       // WebGL2 then succeeds with exact green pixels; async events deliver OUTSIDE_GPU_RESET(id=1) & cancel.
-      const fAct = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fAct = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       const wAct = fAct.contentWindow, Hact = wAct.__mbhost;
       let actFatal = 0, inActCreate = false;
       const syncEvents = [], asyncEvents = [];
@@ -1566,8 +1566,8 @@ function buildHarnessHtml() {
     // and disjoint partial damage (corner 8x8) must converge to quiet within ~27-35 frames and match WebGL2 (maxDiff <= 1).
     {
       const runAdaptiveDamageCase = async (disjointCorner) => {
-        const fG = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
-        const fL = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgl2');
+        const fG = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
+        const fL = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgl2');
         fG.style.width = W + 'px'; fG.style.height = Hh + 'px';
         fL.style.width = W + 'px'; fL.style.height = Hh + 'px';
         const wG = fG.contentWindow, Hg = wG.__mbhost;
@@ -1737,7 +1737,7 @@ function buildHarnessHtml() {
         makeCard(68, 70, 48, 36, 0.55, 0.32, 0.78, 1, [16, 16, 16, 16], [76, 74, 108, 100])
       );
       // Use a dedicated H.run iframe (rendering=false) to exercise true directSwap -> directSwap -> partial -> scrollShift
-      const fLive = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      const fLive = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
       fLive.style.width = W + 'px'; fLive.style.height = Hh + 'px';
       const wLive = fLive.contentWindow;
       const liveDpr = wLive.devicePixelRatio || 1;

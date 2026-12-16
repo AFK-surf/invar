@@ -917,7 +917,7 @@ static void test_donor_survives_glass_free(void) {
 }
 
 // Flip-model triple buffering: verify descriptors, real mb_render_init(), ResizeBuffers(0, ...) preservation,
-// win_device_rebuild() preservation, MaxFrameLatency == 1 invariant, and MBUI_NO_DCOMP=1 FLIP_DISCARD path.
+// win_device_rebuild() preservation, MaxFrameLatency == 1 invariant, and INVAR_NO_DCOMP=1 FLIP_DISCARD path.
 static void test_win_triple_buffer_headroom(void) {
   CHECK(MB_WIN_FLIP_BUFFER_COUNT == 3);
 
@@ -975,7 +975,7 @@ static void test_win_triple_buffer_headroom(void) {
       }
     };
 
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
     CHECK(mb_render_init(hw) == 1);
     check_device_and_chain(0);
     printf("win_vbuf: real hwnd init dcomp=%d flip=%d\n", dcomp != NULL ? 1 : 0, flip_chain);
@@ -1019,14 +1019,14 @@ static void test_win_triple_buffer_headroom(void) {
     CHECK(!rw->dclip);
     rw->resizing = 0;
 
-    // MBUI_NO_DCOMP=1 (make_own_chain -> FLIP_DISCARD): must preserve MaxFrameLatency == 1, BufferCount == 3,
+    // INVAR_NO_DCOMP=1 (make_own_chain -> FLIP_DISCARD): must preserve MaxFrameLatency == 1, BufferCount == 3,
     // and present partial redraws via Present() (not Present1 DirtyRects, which fails on FLIP_DISCARD).
     win_device_teardown();
     rw = &render_wins[0];
     render_win_fresh(rw);
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
     int no_dcomp_ok = mb_render_init(hw);
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
     CHECK(no_dcomp_ok == 1);
     check_device_and_chain(1);
     mb_render_set_size(W, H, (double)W, (double)H, 1.0);
@@ -1048,7 +1048,7 @@ static void test_win_triple_buffer_headroom(void) {
 }
 
 // A strict transparent surface (clear_bg) whose composed swap chain cannot be made (DirectComposition gone: a remote
-// session, a driver's reset; here MBUI_NO_DCOMP) as the device is made again: the device stands and every other surface
+// session, a driver's reset; here INVAR_NO_DCOMP) as the device is made again: the device stands and every other surface
 // draws again, while it alone waits drawing nothing (never opaque), mb_render_composed 0, its presents 0 with no beat
 // owed; it tries again on its own backoff (100 ms doubling to 30 s, win_chain_wait.h), that surface alone woken, at
 // once on a display change; once DirectComposition is back it makes its chain and draws, the device not made again.
@@ -1102,7 +1102,7 @@ static int strict_present_drawn(int wid, double red) {
   return ok;
 }
 static void strict_lose_device_no_dcomp(void) {
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
   rw = &render_wins[0];
   win_handle_device_lost();
   for (int a = 0; a < 3 && !dev; a++) {
@@ -1116,8 +1116,8 @@ static void test_strict_surface_waits_for_dcomp(void) {
   win_device_teardown();
   for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
   rw = &render_wins[0];
-  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"INVAR_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
   HWND primary = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"strict primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL, NULL,
                                  NULL, NULL);
   HWND side = primary ? CreateWindowExW(0, L"STATIC", L"strict side", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
@@ -1177,7 +1177,7 @@ static void test_strict_surface_waits_for_dcomp(void) {
     mb_render_display_changed();
     CHECK(render_wins[1].chain_wait_at == 1.0 && test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0);
     // DirectComposition back: its chain made at its next try, drawn, the device not made again.
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
     CHECK(strict_present_drawn(1, 0.6) == 1);
     CHECK(strict_has_chain(1) && mb_render_composed(1) == 1 && render_wins[1].chain_wait_at == 0.0);
     CHECK(observed_composition == 1);
@@ -1202,11 +1202,11 @@ static void test_strict_surface_waits_for_dcomp(void) {
     CHECK(dev != NULL && dev_rebuild_count == rebuilds1 + 1);
     CHECK(!strict_has_chain(1) && render_wins[1].chain_wait_at > 0.0);
     CHECK(strict_present(1, 0.7) == 0);
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
     mb_render_chains_retry_now();
     CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 1 && dev_rebuild_count == rebuilds1 + 1);
   }
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
   test_present_time_ms = 0.0;
   win_device_teardown();
   for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
@@ -1219,7 +1219,7 @@ static void test_strict_surface_waits_for_dcomp(void) {
 
 // A transparent surface opted in to an opaque chain of its own where its composed one cannot be made (clear_bg 2,
 // hostapi embed_attach's opaque_fallback): with DirectComposition it is drawn as a strict one is, pixel for pixel;
-// with DirectComposition gone as the device is made again (here MBUI_NO_DCOMP) it is drawn opaque, mb_render_composed
+// with DirectComposition gone as the device is made again (here INVAR_NO_DCOMP) it is drawn opaque, mb_render_composed
 // 0, the first frame after the change showing nothing and asking for the next (so what reads mb_render_composed in the
 // next frame's on_before_frame, an embedding host's region, comes before the first opaque frame); its composed chain
 // tried again on the strict one's backoff, its own drawn on meanwhile and kept where a try fails; once one is made,
@@ -1275,8 +1275,8 @@ static void test_opaque_fallback_surface(void) {
   win_device_teardown();
   for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
   rw = &render_wins[0];
-  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"INVAR_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
   HWND primary = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"fallback primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL,
                                  NULL, NULL, NULL);
   HWND side = primary ? CreateWindowExW(0, L"STATIC", L"opted in", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
@@ -1332,7 +1332,7 @@ static void test_opaque_fallback_surface(void) {
     CHECK(render_wins[1].chain_wait_n == 2 && render_wins[1].chain_wait_at - at == 200.0);
     // DirectComposition back: at its next try its composed chain made, that frame showing nothing (its own chain kept
     // on screen), read 1 already; the next drawn composed, its own let go of, the device not made again.
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
     test_present_time_ms = render_wins[1].chain_wait_at;
     test_wake_window_last_wid = -1;
     CHECK(strict_present(1, 0.3) == 0);
@@ -1372,13 +1372,13 @@ static void test_opaque_fallback_surface(void) {
     if (late) {
       dev_lost_until_ms = GetTickCount64() + 600000;
       win_handle_device_lost();
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
       own_chain_refused = side;
       dev_lost_until_ms = 0;
       win_device_rebuild();
       own_chain_refused = NULL;
       CHECK(dev != NULL && !strict_has_chain(1) && render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
       mb_render_chains_retry_now();
       test_wake_window_last_wid = -1;
       CHECK(present_raw(1, 0.2) == 0 && mb_render_composed(1) == 1);
@@ -1390,7 +1390,7 @@ static void test_opaque_fallback_surface(void) {
       // win_chain_try falls back to make_own_chain so the opted-in surface is not stranded blank, and keeps retrying.
       dev_lost_until_ms = GetTickCount64() + 600000;
       win_handle_device_lost();
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
       own_chain_refused = side;
       dev_lost_until_ms = 0;
       win_device_rebuild();
@@ -1400,7 +1400,7 @@ static void test_opaque_fallback_surface(void) {
       CHECK(present_raw(1, 0.2) == 0 && strict_has_chain(1) && render_wins[1].own_hwnd != NULL &&
             render_wins[1].chain_wait_at > 0.0 && mb_render_composed(1) == 0);
       CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 0);
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
       mb_render_chains_retry_now();
       CHECK(present_raw(1, 0.2) == 0 && mb_render_composed(1) == 1);
       CHECK(strict_present_drawn(1, 0.2) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_hwnd == NULL);
@@ -1408,14 +1408,14 @@ static void test_opaque_fallback_surface(void) {
 
     // Forgetting an opted-in surface directly while in opaque fallback destroys own_hwnd synchronously.
     if (late) {
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
       mb_render_forget(2);
       CHECK(mb_render_open_ex(2, late, 2) == 1 && render_wins[2].own_hwnd != NULL);
       HWND saved_own = render_wins[2].own_hwnd;
       CHECK(IsWindow(saved_own) && strict_present_drawn(2, 0.6) == 1);
       mb_render_forget(2);
       CHECK(render_wins[2].own_hwnd == NULL && !IsWindow(saved_own));
-      SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+      SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
       DestroyWindow(late);
     }
 
@@ -1425,14 +1425,14 @@ static void test_opaque_fallback_surface(void) {
     win_device_teardown();
     for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
     rw = &render_wins[0];
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
     CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
     CHECK(mb_render_open_ex(1, side, 2) == 1 && mb_render_open_ex(3, strict, 1) == 0);
     CHECK(mb_render_composed(1) == 0 && render_wins[1].chain_wait_at > 0.0);
     CHECK(mb_render_views_retrying(1));
     CHECK(render_wins[1].own_hwnd != NULL && GetParent(render_wins[1].own_hwnd) == side);
     CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 0);
-    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
     mb_render_chains_retry_now();
     CHECK(strict_present(1, 0.7) == 0 && mb_render_composed(1) == 1 && render_wins[1].own_held != NULL);
     CHECK(!mb_render_views_retrying(1));
@@ -1440,7 +1440,7 @@ static void test_opaque_fallback_surface(void) {
     CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
     CHECK(render_wins[1].own_hwnd == NULL);
   }
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
   test_present_time_ms = 0.0;
   win_device_teardown();
   for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
@@ -1542,8 +1542,8 @@ static void test_preferred_adapter_luid(void) {
   win_device_teardown();
   for (int k = 0; k < 4; k++) render_win_fresh(&render_wins[k]);
   rw = &render_wins[0];
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
-  SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"INVAR_ALLOW_OPAQUE_CLEAR", NULL);
   mb_render_set_preferred_adapter_luid(0, 0);
   test_treat_adapter_as_hardware = 0;
   test_force_adapter_software = 0;
@@ -1816,11 +1816,11 @@ static void test_preferred_adapter_luid(void) {
   // requested adapter.
   win_device_teardown();
   mb_render_set_preferred_adapter_luid(target_luid.LowPart, target_luid.HighPart);
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
   CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
   CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
   CHECK(!preferred_luid_is_degraded(target_luid.LowPart, target_luid.HighPart));
-  SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
 
   // 4g. Cold-start preferred pipeline failure + default hardware failure falls back to WARP with using_warp_fallback=1
   // (not locked in initial_device_is_warp=1): steps along the real 60s frame probe gate across the 5-minute degraded
@@ -6327,8 +6327,8 @@ int main(void) {
 
     CHECK(mb_render_is_software_fallback() == 0);
     // A software adapter from the first (WARP made so, or the Basic Render Driver the system gave): said as the
-    // fallback is, glass drawn solid by it; not in an offscreen run (mbui-render's pictures, WARP whatever the machine
-    // has), nor with MBUI_GLASS=liquid (CI's WARP runs that check the glass's real drawing).
+    // fallback is, glass drawn solid by it; not in an offscreen run (an offscreen render's pictures, WARP whatever the machine
+    // has), nor with INVAR_GLASS=liquid (CI's WARP runs that check the glass's real drawing).
     {
       int offscreen_was = is_offscreen_mode;
       is_offscreen_mode = 0;
@@ -6338,9 +6338,9 @@ int main(void) {
       glass_kept = 1;
       CHECK(mb_render_is_software_fallback() == 0);
       glass_kept = -1;
-      SetEnvironmentVariableW(L"MBUI_GLASS", L"liquid");
+      SetEnvironmentVariableW(L"INVAR_GLASS", L"liquid");
       CHECK(mb_render_is_software_fallback() == 0 && glass_kept == 1);
-      SetEnvironmentVariableW(L"MBUI_GLASS", NULL);
+      SetEnvironmentVariableW(L"INVAR_GLASS", NULL);
       glass_kept = -1;
       CHECK(mb_render_is_software_fallback() == 1 && glass_kept == 0);
       is_offscreen_mode = 1;

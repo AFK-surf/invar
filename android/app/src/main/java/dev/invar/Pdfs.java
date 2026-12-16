@@ -36,7 +36,7 @@ final class Pdfs {
         Thread t = new Thread(() -> {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             r.run();
-        }, "mbui-pdf");
+        }, "invar-pdf");
         t.setDaemon(true);
         return t;
     });

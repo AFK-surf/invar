@@ -31,8 +31,9 @@ Each source file ported from it says so in its head
 file it comes from. The files were changed in the port: rewritten in MoonBit
 over mbui's headless components, motion and glass instead of Jetpack Compose.
 
-mbui (../mbui), the framework it is drawn with, is licensed under the MIT
-License; its own notices are in ../mbui/THIRD_PARTY_NOTICES.md.
+mbui (AFK-surf/monoid@1eec0cd3ce/libs/mbui, since retired), the framework it
+was drawn with, is licensed under the MIT License; its own notices are in
+AFK-surf/monoid@1eec0cd3ce/libs/mbui/THIRD_PARTY_NOTICES.md.
 
 Invar modifications: ported from MoonBit to Pion over Invar's retained-mode
 view tree, headless components, motion, and GPU glass pipeline. The Apache

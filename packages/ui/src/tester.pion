@@ -408,9 +408,9 @@ fn leaked_state() -> Array[String] {
 /// default its system's (the hand of the moment, `pointing`, changes none of it). `keyboard`: a keyboard at hand
 /// (@ui.keyboard), by default its system's (a desktop's yes, a phone's or a tablet's no). `seed`: the order the runtime's ready
 /// fibers run in is drawn from it (fx.pion; without, the order they became ready).
-/// `text`: a real host's text as it kept it (MBUI_TEXT_RECORD's lines, textrec.pion): its metrics, shaping and glyphs
+/// `text`: a real host's text as it kept it (INVAR_TEXT_RECORD's lines, textrec.pion): its metrics, shaping and glyphs
 /// in place of the fake host's. `scale`: device pixels a point. `time`: the clock before the first frame (drawn 16 ms
-/// later). `stable`: output the same on every run, as a host asked by MBUI_BENCH=-1 makes it (Ctx::stable).
+/// later). `stable`: output the same on every run, as a host asked by INVAR_BENCH=-1 makes it (Ctx::stable).
 /// `run`: a real host's run this Tester replays (Tester::replay_frames): the system's settings it began with (its ENV
 /// lines before its first frame) are set before the first frame is drawn, so that frame is the run's first (and only
 /// it: the run's next frames are its own).
@@ -421,7 +421,7 @@ fn leaked_state() -> Array[String] {
 /// `h264`: whether its host decodes H.264 (@ui.h264_here: a stream's frames, stream.pion).
 /// `copy_shown`: the system says itself that something was put on the clipboard (Android 13 and later: @ui.copy_shown).
 /// `live`: a real host asked in place of the fake for what is drawn by, its text and its pictures (Live: a film's,
-/// ui/src/film; never a test's), recorded as a host's are (MBUI_TEXT_RECORD=1 in `env`); `text` is then not read.
+/// ui/src/film; never a test's), recorded as a host's are (INVAR_TEXT_RECORD=1 in `env`); `text` is then not read.
 /// `corners_held`: whether every frame it draws with nothing moving is held to the corner rule where the theme says
 /// its ladder (Tester::hold_corners); false for a test that draws a fault on purpose, to find it.
 /// `corners_known`: the corner faults this Tester knows and keeps (said and compared as Tester::corners_known's), passed
@@ -1104,10 +1104,10 @@ pub fn Tester::finish_all(self : Tester) -> Unit {
 ///|
 /// Whether how what moves goes from frame to frame is judged on the frame being drawn (words_over.pion, rows_steady.pion,
 /// sizes_steady.pion: a step, a dead stop, words over words): on a display's own, 60 a second or more, and not on a
-/// frame of a run at a rate (MBUI_TEST_FPS, scripts/fps_check.sh), whose frames are not the default run's. Such a run holds only that what a
+/// frame of a run at a rate (INVAR_TEST_FPS, scripts/fps_check.sh), whose frames are not the default run's. Such a run holds only that what a
 /// test asserts at its moments is the same however many frames came between; its judging is the default run's, on the
 /// same frames .
-/// A run that judges motion (MBUI_TEST_MOTION, test_motion_judged) judges those too, at a display's rate (60 a second
+/// A run that judges motion (INVAR_TEST_MOTION, test_motion_judged) judges those too, at a display's rate (60 a second
 /// or more): every frame a host at that rate draws while something moves.
 pub fn Tester::judges_motion(self : Tester) -> Bool {
   // (a run whose frames are not judged: Tester::frames_unjudged; nor how what moves goes: Tester::motion_unjudged)
@@ -1124,7 +1124,7 @@ pub fn Tester::judges_motion(self : Tester) -> Bool {
 }
 
 ///|
-/// Whether this test program runs at a rate (MBUI_TEST_FPS, scripts/fps_check.sh): frames drawn on run_for's way. A
+/// Whether this test program runs at a rate (INVAR_TEST_FPS, scripts/fps_check.sh): frames drawn on run_for's way. A
 /// test that walks its frames itself (`frame()`, the display's at any rate) to judge how what moves goes from frame to
 /// frame (unit tests) is the default run's alone: at a rate it draws the very same frames and would only
 /// repeat itself .
@@ -1161,7 +1161,7 @@ pub enum MotionJudged {
 // moved to 00_init_order.pion: motion_counted_files
 
 ///|
-/// The files whose Testers still show faults of how what moves goes at 60 or 120 a second (MBUI_TEST_MOTION `count`,
+/// The files whose Testers still show faults of how what moves goes at 60 or 120 a second (INVAR_TEST_MOTION `count`,
 /// what CI's runs counted): only counted there, every other file judged. Said by a test package as it starts
 /// (`fn init`); only shrinks: a file mended to none leaves the list.
 /// Note: Pion has no compiler `#callsite(autofill(loc))` intrinsic; callers relying on `motion_counted` must pass
@@ -4057,7 +4057,7 @@ pub fn Tester::cjk_face_marks(self : Tester) -> Unit {
 /// Chinese and Japanese words spaced by ui (@hostapi.words_spaced_here: an eighth of an em between Han or kana and a
 /// Latin letter or digit, a full-width mark set closer before another), from now on, as on a host whose shaper spaces
 /// none (Android's, Windows', Linux's, the web's); `by_host` for a host whose shaper spaces the words but sets no mark
-/// closer (Core Text's since iOS 26 and macOS 27: ui sets only the marks); `none` for nobody's (MBUI_AUTOSPACE=off,
+/// closer (Core Text's since iOS 26 and macOS 27: ui sets only the marks); `none` for nobody's (INVAR_AUTOSPACE=off,
 /// and a Tester's own until it says: its fake's widths as they are).
 pub fn Tester::words_spaced_here(self : Tester, by_host? : Bool, none? : Bool) -> Unit {
   let by_host = by_host.unwrap_or(false)

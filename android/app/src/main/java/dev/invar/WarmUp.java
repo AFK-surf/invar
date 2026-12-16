@@ -55,7 +55,7 @@ final class WarmUp {
             if (d != EGL14.EGL_NO_DISPLAY) EGL14.eglInitialize(d, version, 0, version, 1);
             warmUpTextEngine();
             Streams.h264Here();
-        }, "mbui-warm-up");
+        }, "invar-warm-up");
         t.start();
     }
 }

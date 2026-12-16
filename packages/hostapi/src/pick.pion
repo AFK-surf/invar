@@ -114,7 +114,7 @@ pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
 }
 
 ///|
-/// Files let go on the window from outside (the host's `mbui.drop` message names the pick their reading is: ui's
+/// Files let go on the window from outside (the host's `invar.drop` message names the pick their reading is: ui's
 /// drop.pion), as an ask of the system's: read whole, a folder's by their way down from where it was dropped
 /// ("照片/2026/a.jpg"), each folder itself named with a "/" at its end and no bytes. Asked how it goes from now: a
 /// host may read them only once asked (macOS's: mac_app.m drop_pick), so a drop taken otherwise reads nothing.

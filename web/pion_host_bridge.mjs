@@ -10,6 +10,12 @@ const KEYMAP = {
 };
 const MOD_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "OS"]);
 
+// A page's own call (`invar.page.*`, packages/webpage) as it is named now: a caller may still use its old name
+// (`mbui.page.*`). TODO(remove after 2026-12-24): the old names, once no caller says them.
+function pageCallName(name) {
+  return name.startsWith("mbui.page.") ? "invar.page." + name.slice(10) : name;
+}
+
 function b64urlToU8(s) {
   const pad = s.length % 4 ? "=".repeat(4 - (s.length % 4)) : "";
   const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
@@ -1224,7 +1230,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
 
     // Files dragged in from outside and let go on a window: web/host.js's own input (setupInput), said on
-    // `mbui.drop` with a pick of their reading, as the desktop hosts say them (packages/ui/src/drop.pion).
+    // `invar.drop` with a pick of their reading, as the desktop hosts say them (packages/ui/src/drop.pion).
   }
 
   const bridge = {
@@ -1478,12 +1484,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
     // App callbacks, page lifecycle, appearance & badge
     mb_web_app_said(namePtr, nameLen) {
       const H = host();
-      const name = rt.readUtf8(namePtr, nameLen);
-      if (name === "mbui.page.location" || name === "invar.page.location") {
+      const name = pageCallName(rt.readUtf8(namePtr, nameLen));
+      if (name === "invar.page.location") {
         const v = H && H.historyLocation ? H.historyLocation() : (typeof location !== "undefined" ? location.pathname + location.search + location.hash : "");
         return rt.mkCStr(String(v || ""));
       }
-      if (name === "mbui.page.loaded_title" || name === "invar.page.loaded_title") {
+      if (name === "invar.page.loaded_title") {
         const v = H && H.loadedTitle ? H.loadedTitle() : (typeof document !== "undefined" ? document.title : "");
         return rt.mkCStr(String(v || ""));
       }
@@ -1493,19 +1499,19 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_app_tell(namePtr, nameLen, argPtr, argLen) {
       const H = host();
-      const name = rt.readUtf8(namePtr, nameLen);
+      const name = pageCallName(rt.readUtf8(namePtr, nameLen));
       const arg = rt.readUtf8(argPtr, argLen);
-      if (name === "mbui.page.title" || name === "invar.page.title") {
+      if (name === "invar.page.title") {
         state.lastTitle = arg;
         if (H && H.setPageTitle) H.setPageTitle(arg);
         else if (typeof document !== "undefined") document.title = arg;
         return;
       }
-      if (name === "mbui.page.theme_color" || name === "invar.page.theme_color") {
+      if (name === "invar.page.theme_color") {
         if (H && H.setThemeColor) H.setThemeColor(arg);
         return;
       }
-      if (name === "mbui.page.cjk_face" || name === "invar.page.cjk_face") {
+      if (name === "invar.page.cjk_face") {
         if (H && H.setCjkFace) {
           try {
             const o = JSON.parse(arg);
@@ -1514,17 +1520,17 @@ export function attachHostBridge(rt, perfHooks = {}) {
         }
         return;
       }
-      if (name === "mbui.page.history_push" || name === "invar.page.history_push") {
+      if (name === "invar.page.history_push") {
         if (H && H.historyPush) H.historyPush(arg);
         else if (typeof history !== "undefined") history.pushState(null, "", arg);
         return;
       }
-      if (name === "mbui.page.history_replace" || name === "invar.page.history_replace") {
+      if (name === "invar.page.history_replace") {
         if (H && H.historyReplace) H.historyReplace(arg);
         else if (typeof history !== "undefined") history.replaceState(null, "", arg);
         return;
       }
-      if (name === "mbui.page.history_back" || name === "invar.page.history_back") {
+      if (name === "invar.page.history_back") {
         if (H && H.historyBack) H.historyBack();
         else if (typeof history !== "undefined") history.back();
         return;

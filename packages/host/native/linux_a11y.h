@@ -7,7 +7,7 @@
 // is the node the app says has it (a platform state, read as it is asked). What a reader asks of a node is not taken here:
 // GTK 4.14 gives an accessible that is no widget no actions of AT-SPI's; the app's keys reach what has the focus.
 // The app tells its widgets while a screen reader runs (AT-SPI's bus says so: org.a11y.Status, its ScreenReaderEnabled,
-// a frame asked for as it changes). MBUI_A11Y_SELFCHECK=1 (host_contract.sh linux a11y): told as though one read them,
+// a frame asked for as it changes). INVAR_A11Y_SELFCHECK=1 (host_contract.sh linux a11y): told as though one read them,
 // the canvas's accessibles walked as AT-SPI walks them, each said ("A11Y node <role> <label>"), and the button named
 // "A11YCHECK press" asked to be pressed as the other hosts' readers ask it.
 // Included by linux_app.c (area, schedule).
@@ -349,7 +349,7 @@ static void a11y_status_changed(GDBusProxy *p, GVariant *changed, GStrv gone, gp
 }
 
 static int32_t a11y_screen_reader_enabled(void) {
-  if (getenv("MBUI_A11Y_SELFCHECK")) return 1;
+  if (invar_getenv("INVAR_A11Y_SELFCHECK")) return 1;
   if (!a11y_status_asked) {
     a11y_status_asked = TRUE;
     a11y_status = g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_NONE, NULL, "org.a11y.Bus",
@@ -373,7 +373,7 @@ int32_t mb_host_screen_reader_on(void) {
   return a11y_screen_reader_enabled();
 }
 
-// MBUI_A11Y_SELFCHECK (see above): the canvas's accessibles walked as AT-SPI walks them, each said
+// INVAR_A11Y_SELFCHECK (see above): the canvas's accessibles walked as AT-SPI walks them, each said
 static void a11y_walk(GtkAccessible *a, int depth, int *press) {
   for (GtkAccessible *c = gtk_accessible_get_first_accessible_child(a); c;) {
     if (G_TYPE_CHECK_INSTANCE_TYPE(c, mb_a11y_obj_get_type())) {
@@ -522,7 +522,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   g_ptr_array_free(told, TRUE);
   g_array_free(let_go, TRUE);
   g_hash_table_destroy(held);
-  if (getenv("MBUI_A11Y_SELFCHECK") && !a11y_selfcheck_done) {
+  if (invar_getenv("INVAR_A11Y_SELFCHECK") && !a11y_selfcheck_done) {
     a11y_selfcheck_done = TRUE;
     g_idle_add(a11y_selfcheck, NULL);
   }

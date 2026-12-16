@@ -533,7 +533,7 @@ static void test_linux_async_cookies(void) {
   assert(g_mkdtemp(tmp_root) != NULL);
   g_setenv("XDG_DATA_HOME", tmp_root, TRUE);
   g_setenv("XDG_CACHE_HOME", tmp_root, TRUE);
-  g_setenv("MBUI_APP_ID", "invar.cookie.test", TRUE);
+  g_setenv("INVAR_APP_ID", "invar.cookie.test", TRUE);
 
   wk_state = 1;
   sandbox_off = 0;

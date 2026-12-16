@@ -3,7 +3,7 @@ import "codec"
 import "collections"
 import "utf16"
 
-// What a real host gave the app between its frames, kept with them (MBUI_DRAW_LOG=1, frames.pion): each input as
+// What a real host gave the app between its frames, kept with them (INVAR_DRAW_LOG=1, frames.pion): each input as
 // the host handed it (a pointer's, a wheel's, a key's, the input method's, the system's back, the app shown or
 // hidden), with the host's own time for it, as an INPUT line between the DRAWHASH lines of the frames around it. A
 // Tester's `replay_frames` hands each on again at its place, at its time: the run's whole input, seen again frame by
@@ -17,7 +17,7 @@ import "utf16"
 ///|
 fn draw_logging() -> Bool {
   if draw_log.v < 0 {
-    draw_log.v = (if hostapi::env("MBUI_DRAW_LOG") == "1" { 1 } else { 0 })
+    draw_log.v = (if hostapi::env("INVAR_DRAW_LOG") == "1" { 1 } else { 0 })
   }
   draw_log.v == 1
 }
@@ -25,7 +25,7 @@ fn draw_logging() -> Bool {
 ///|
 /// An input came between two frames (any of the host's: a pointer's, a key's…): the next frame is the framework's to
 /// draw, and the one after it, for what was changed by what read the input late in a frame (a list's rows are built
-/// after the rest). Kept on the log when it is (MBUI_DRAW_LOG).
+/// after the rest). Kept on the log when it is (INVAR_DRAW_LOG).
 // moved to 00_init_order.pion: inputs_since
 
 ///|

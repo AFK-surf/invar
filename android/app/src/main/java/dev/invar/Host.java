@@ -144,21 +144,21 @@ public final class Host {
     static volatile int imeBottom;
 
     /**
-     * MBUI_IME_LOG=1: what the input method asks of the field, and what it is told (the person's words), on the log;
+     * INVAR_IME_LOG=1: what the input method asks of the field, and what it is told (the person's words), on the log;
      * taken only with the test hooks (as {@link #driven}), so no build's own environment turns it on for a person.
      */
-    static boolean imeLog() { return hooks && "1".equals(android.system.Os.getenv("MBUI_IME_LOG")); }
+    static boolean imeLog() { return hooks && "1".equals(Env.get("INVAR_IME_LOG")); }
 
     /**
      * Whether someone drives this run: the test hooks taken ({@link MainActivity}'s testHooks) and a script,
-     * MBUI_SCRIPT, MBUI_DRIVE or MBUI_DRIVE_B64 given. Only such a run's log has what the person gave (a
+     * INVAR_SCRIPT, INVAR_DRIVE or INVAR_DRIVE_B64 given. Only such a run's log has what the person gave (a
      * notification's words, a link they opened), which its script checks; any other's has how long it is (UTF-16 code
      * units) or of a link its scheme and host, as the log is logcat's and the app's file, and a bug report takes it.
      */
     static boolean driven() {
-        return hooks && (script != null || android.system.Os.getenv("MBUI_SCRIPT") != null
-                || android.system.Os.getenv("MBUI_DRIVE") != null
-                || android.system.Os.getenv("MBUI_DRIVE_B64") != null);
+        return hooks && (script != null || Env.get("INVAR_SCRIPT") != null
+                || Env.get("INVAR_DRIVE") != null
+                || Env.get("INVAR_DRIVE_B64") != null);
     }
 
     /** The activity resumed, and its window with the focus (MainActivity): what Native.appState is told. */
@@ -1304,24 +1304,24 @@ public final class Host {
                 }
             }
         }
-        Log.i("mbui", msg);
+        Log.i("invar", msg);
     }
 
     /**
-     * MBUI_LOG_FILE=NAME: the log also written, whole, to the app's files/NAME (a run's tape, MBUI_DRAW_LOG and
-     * MBUI_TEXT_RECORD: thousands of lines that logcat's ring would drop), each line there before logcat has it.
+     * INVAR_LOG_FILE=NAME: the log also written, whole, to the app's files/NAME (a run's tape, INVAR_DRAW_LOG and
+     * INVAR_TEXT_RECORD: thousands of lines that logcat's ring would drop), each line there before logcat has it.
      * Opened by MainActivity once the environment is set.
      */
     static volatile java.io.Writer logFile;
 
     static void openLogFile(Context c) {
-        String name = android.system.Os.getenv("MBUI_LOG_FILE");
+        String name = Env.get("INVAR_LOG_FILE");
         if (name == null || name.isEmpty() || logFile != null) return;
         try {
             logFile = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
                     new java.io.FileOutputStream(new java.io.File(c.getFilesDir(), name)), "UTF-8"));
         } catch (java.io.IOException e) {
-            Log.i("mbui", "MBUI_LOG_FILE " + name + ": " + e);
+            Log.i("invar", "INVAR_LOG_FILE " + name + ": " + e);
         }
     }
 

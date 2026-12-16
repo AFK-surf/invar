@@ -734,7 +734,7 @@ for (const [what, opts, sec] of [['adaptive glass', { adaptive: true }, 420], ['
   });
 }
 
-test('viewPlace reads layout for VIEWAT only for a shown view with MBUI_DRAW_LOG=1', () => {
+test('viewPlace reads layout for VIEWAT only for a shown view with INVAR_DRAW_LOG=1', () => {
   const { H, win, canvas } = makeHost({ dpr: 2 });
   const doc = win.document, create = doc.createElement;
   const reads = [], logs = [];
@@ -758,9 +758,9 @@ test('viewPlace reads layout for VIEWAT only for a shown view with MBUI_DRAW_LOG
   H.log = line => logs.push(line);
   const place = shown => H.viewPlace(id, 2, -10, 160, 90, 2, 0, 162, 80, shown);
   place(true);
-  win.location.search = '?MBUI_DRAW_LOG=0';
+  win.location.search = '?INVAR_DRAW_LOG=0';
   place(true);
-  win.location.search = '?MBUI_DRAW_LOG=1';
+  win.location.search = '?INVAR_DRAW_LOG=1';
   place(false);
   assert.deepEqual(reads, []);
   assert.deepEqual(logs, []);

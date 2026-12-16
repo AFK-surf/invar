@@ -480,7 +480,7 @@ test "21 touch_slop, env, haptic, platform, pointing, stable_hash, and codec end
   haptic(Haptic::Confirm)
   debug_assert(haptics.v == 1, "haptic forwarded to hostapi")
   debug_assert(stable_hash("invar") == stable_hash("invar"), "stable_hash deterministic")
-  debug_assert(stable_hash("invar") != stable_hash("mbui"), "stable_hash distinguishes inputs")
+  debug_assert(stable_hash("invar") != stable_hash("other"), "stable_hash distinguishes inputs")
   // End-to-end paint + codec linkage
   let b64 = codec::base64("INV".to_bytes())
   debug_assert(b64 == "SU5W", "codec base64 round-trip")

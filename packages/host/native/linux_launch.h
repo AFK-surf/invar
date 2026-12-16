@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "invar_env.h"
 
 typedef int (*mb_linux_file_exists_fn)(const char *path);
 typedef const char *(*mb_linux_getenv_fn)(const char *name);
@@ -32,9 +33,20 @@ static inline int mb_linux_can_launch_uri(const char *scheme, mb_linux_has_handl
   return (has_handler_fn && has_handler_fn(scheme)) ? 1 : 0;
 }
 
+// Switch `name` as getenv_fn says it, else as it says its old name (invar_env.h).
+static inline const char *mb_linux_switch(mb_linux_getenv_fn getenv_fn, const char *name) {
+  const char *v = getenv_fn(name);
+  char old[64];
+  if (!v && invar_env_old_name(name, old, sizeof old)) v = getenv_fn(old);
+  return v;
+}
+
 static inline int mb_linux_scripted(mb_linux_getenv_fn getenv_fn) {
   if (!getenv_fn) return 0;
-  return (getenv_fn("MBUI_SCRIPT") || getenv_fn("MBUI_DRIVE") || getenv_fn("MBUI_DRIVE_B64")) ? 1 : 0;
+  return (mb_linux_switch(getenv_fn, "INVAR_SCRIPT") || mb_linux_switch(getenv_fn, "INVAR_DRIVE") ||
+          mb_linux_switch(getenv_fn, "INVAR_DRIVE_B64"))
+             ? 1
+             : 0;
 }
 
 // Formats a launch error with action, GError domain, and numeric code only (never GError.message,

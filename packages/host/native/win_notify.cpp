@@ -1,5 +1,5 @@
 // Notifications on Windows (packages/hostapi/src/notify.pion), as mac_app.m has them: the system's toasts (ToastNotificationManager,
-// WinRT through its ABI and WRL, nothing packaged) where the program is an app (its identity, MBUI_APP_ID: win_life.h),
+// WinRT through its ABI and WRL, nothing packaged) where the program is an app (its identity, INVAR_APP_ID: win_life.h),
 // one per tag (a newer one with the same tag takes its place in the system's list too), tapped it brings the app to
 // the front with what it was shown with (its Activated, on a thread of the system's: what it opens kept for the app's
 // next frame, the window brought back on its own thread: WM_MB_TAPPED). A program without one keeps them only. Either
@@ -44,6 +44,7 @@
 #include <string>
 #include <vector>
 #include "win.h"
+#include "invar_env.h"
 #include "tray_hide.h"
 #include "win_badge_sched.h"
 #include "win_launch_queue.h"
@@ -552,8 +553,8 @@ void mb_win_notify_start(void) {
   w->ops.aumid = id;
   w->ops.app_name = name ? name : L"";
   bool is_scripted =
-      mb_win_looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64");
-  const wchar_t *aux_win = _wgetenv(L"MBUI_WINDOW");
+      mb_win_looked_at_run() || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64");
+  const wchar_t *aux_win = invar_wgetenv(L"INVAR_WINDOW");
   w->ops.allow_com_activator = !is_scripted && !(aux_win && *aux_win);
   w->queue.set_initial_setting(5);
   w->queue.request_refresh();
@@ -640,7 +641,7 @@ int32_t mb_host_notice_state(int32_t what) {
     case 2: return -1;
     // the system's settings of notifications opened
     case 3:
-      if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+      if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
       return mb_win_launch_url(L"ms-settings:notifications");
     case 5: return mb_win_notice_claim();
     // the number on the app's icon: not shown here (the taskbar's overlay is not drawn)

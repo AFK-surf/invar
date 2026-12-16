@@ -397,7 +397,7 @@ static void mapped(GdkFrameClock *clock, gpointer data) {
   mb_host_exit(0);
 }
 
-// MBUI_WIN (and window_setup's size) is the first window's drawing area, whatever its frame: with an inset
+// INVAR_WIN (and window_setup's size) is the first window's drawing area, whatever its frame: with an inset
 // window's empty title bar and GTK's decorations, or GTK's own title bar, or none. The person can still make it as
 // small as its minimum.
 static int area_w, area_h, area_min_w, area_min_h, area_shrunk;
@@ -710,8 +710,8 @@ int main(int argc, char **argv) {
   phase = argv[1];
   g_timeout_add_seconds(8, timed_out, NULL);
   if (!strncmp(phase, "area-", 5)) {
-    // MBUI_WIN=<w>x<h> the area's size; the app's own (window_setup) where it is not set
-    const char *size = getenv("MBUI_WIN");
+    // INVAR_WIN=<w>x<h> the area's size; the app's own (window_setup) where it is not set
+    const char *size = getenv("INVAR_WIN");
     area_w = 640, area_h = 480;
     if (size) assert(sscanf(size, "%dx%d", &area_w, &area_h) == 2);
     int inset = strcmp(phase, "area-framed") != 0;

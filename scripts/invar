@@ -925,7 +925,7 @@ def _map_file_to_pkg_spec(file_path, pkg_dir_pairs):
     return None
 
 
-_STDERR_NOISE_RE = re.compile(r"^mbui:\s+program\s+\S+\s+made on the GL thread\b")
+_STDERR_NOISE_RE = re.compile(r"^(?:invar|mbui):\s+program\s+\S+\s+made on the GL thread\b")
 _STDERR_PANIC_PKG_RE = re.compile(r"\bpion panic at ([A-Za-z0-9_]+)/src/")
 _STDERR_DIAG_RE = re.compile(
     r"(?:^|\b)(?:panic|assertion|assert|fatal|abort(?:ed)?|sig(?:segv|abrt|bus|fpe|ill|kill|term|trap)"
@@ -4607,6 +4607,69 @@ def _run_downstream_redline_audit(target_dir, add_diag):
                 f"Delete entry {i} from `{DOWNSTREAM_ALLOWLIST_FILE}` so it cannot let the same thing back in.",
             )
 
+RETIRED_NAME_ALLOWLIST = "scripts/retired-name-allowlist.json"
+# The retired framework's name, split so this file is no hit of its own (E025).
+_RETIRED_NAME = "mb" + "ui"
+_RETIRED_NAME_BINARY_EXTS = {
+    ".png", ".webp", ".jpg", ".jpeg", ".gif", ".ico", ".mp4", ".mov", ".woff", ".woff2", ".ttf", ".otf", ".wasm",
+    ".jar", ".zip", ".gz", ".a", ".o", ".so", ".dylib", ".dll", ".exe", ".pdf",
+}
+
+
+def retired_name_audit(root, rel_files):
+    """INVAR_E025: the retired framework's name (any case) may stay only where RETIRED_NAME_ALLOWLIST says why.
+
+    Each allowlist entry is {"file", "text", "why"}: a line of `file` that is `text` (stripped; "*": any line of it) may name
+    it. Returns (file, line, message, fixit) for every other line naming it, every entry that no longer matches (so
+    the list shrinks as the old names go) and a list that cannot be read."""
+    out = []
+    allow_fp = os.path.join(root, RETIRED_NAME_ALLOWLIST)
+    entries = []
+    try:
+        with open(allow_fp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for i, e in enumerate(data.get("entries") if isinstance(data, dict) else None):
+            if not (isinstance(e, dict) and all(isinstance(e.get(k), str) and e.get(k) for k in ("file", "text", "why"))):
+                raise ValueError(f"entry {i} needs non-empty string file, text and why")
+            entries.append(e)
+    except FileNotFoundError:
+        entries = []
+    except (OSError, ValueError, TypeError) as ex:
+        return [(RETIRED_NAME_ALLOWLIST, 1, f"Cannot read the retired-name allowlist: {ex}",
+                 "Make it a JSON object {\"entries\": [{\"file\", \"text\", \"why\"}, ...]}.")]
+    used = [False] * len(entries)
+    by_file = {}
+    for i, e in enumerate(entries):
+        by_file.setdefault(e["file"], []).append(i)
+    needle = _RETIRED_NAME.encode()
+    for rel in sorted(rel_files):
+        if rel == RETIRED_NAME_ALLOWLIST or os.path.splitext(rel)[1].lower() in _RETIRED_NAME_BINARY_EXTS:
+            continue
+        fp = os.path.join(root, rel)
+        try:
+            with open(fp, "rb") as fb:
+                raw = fb.read()
+        except OSError:
+            continue
+        if b"\x00" in raw[:2048] or needle not in raw.lower():
+            continue
+        for ln, text in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+            if _RETIRED_NAME not in text.lower():
+                continue
+            hit = [i for i in by_file.get(rel, ()) if entries[i]["text"] in ("*", text.strip())]
+            for i in hit:
+                used[i] = True
+            if not hit:
+                out.append((rel, ln, f"The retired framework's name in `{text.strip()[:120]}`",
+                            "Say what is true now (Invar, its package, INVAR_<NAME>), or keep it with an entry in "
+                            f"{RETIRED_NAME_ALLOWLIST} saying why."))
+    for i, e in enumerate(entries):
+        if not used[i]:
+            out.append((RETIRED_NAME_ALLOWLIST, 1, f"Allowlist entry for `{e['file']}` (`{e['text']}`) matches nothing",
+                        "Remove the entry."))
+    return out
+
+
 def cmd_audit(args):
     diags = []
 
@@ -5075,6 +5138,14 @@ def _cmd_audit_body(
                             f"Framework source `{rel_gate}` uses `debug_assert(...)`, which is stripped under `--release` builds",
                             "Replace `debug_assert(...)` with `if !cond { panic(msg) }` so gates remain enforced in `--release`.",
                         )
+
+    # E025: the retired framework's name only where scripts/retired-name-allowlist.json says why
+    rc_rn, rn_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)
+    if rc_rn == 0 and rn_out:
+        for rn_file, rn_line, rn_msg, rn_fix in retired_name_audit(
+            INVAR_ROOT, [r for r in rn_out.split("\0") if r and not r.startswith("LICENSES/")]
+        ):
+            add_diag("INVAR_E025_RETIRED_NAME", "error", rn_file, rn_line, rn_msg, rn_fix)
 
     # W005: Stale brand & internal host leak check across tracked repository files
     w005_skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "LICENSES", "node_modules", "__pycache__", "build"}
@@ -6664,7 +6735,7 @@ def _collect_fresh_media(out_dir, before_snap, t_run_ns):
 
 
 def _parse_shot_presets(text):
-    """Parse the last `shots presets: a, b, c` line printed under MBUI_LG_LIST=1."""
+    """Parse the last `shots presets: a, b, c` line printed under INVAR_LG_LIST=1."""
     presets = None
     for line in text.splitlines():
         idx = line.find("shots presets:")
@@ -6675,12 +6746,46 @@ def _parse_shot_presets(text):
     return presets
 
 
+# film::preview's own INVAR_SHOT_* switches, cleared from what the shell hands a preview (cmd_shot).
+_PREVIEW_SHOT_KEYS = frozenset("INVAR_SHOT_" + k for k in (
+    "AUDIT", "CONTRAST", "DRIVE", "DRIVE_FILE", "FRAMES", "NAME", "OUT", "SCALE", "SIZES", "STRICT", "THEMES", "VIDEO",
+    "UNIT_ONLY"))
+# Their old names, cleared too: INVAR_SHOT_NAME is also the native hosts' shot name, read under its old name.
+_PREVIEW_SHOT_OLD_KEYS = frozenset("MBUI_" + k[len("INVAR_"):] for k in _PREVIEW_SHOT_KEYS)
+
+
+def _clear_preview_shot_env(env):
+    """Drop film::preview's own INVAR_SHOT_* switches from `env`, and their old names: nothing else of the shell's."""
+    for k in [k for k in env if k in _PREVIEW_SHOT_KEYS or k in _PREVIEW_SHOT_OLD_KEYS]:
+        env.pop(k, None)
+
+
+def _with_old_lg_names(env):
+    """`env` for a shot program, its INVAR_LG_* switches also said under their old names (MBUI_LG_*): a package built
+    on an Invar from before the new names reads only the old ones. One said only under its old name (inherited from
+    the shell) is kept and said under the new name too. TODO(remove after 2026-12-24): once no shot package pins an
+    Invar that old."""
+    out = dict(env)
+    for k, v in env.items():
+        if k.startswith("INVAR_LG_"):
+            out["MBUI_LG_" + k[len("INVAR_LG_"):]] = v
+        elif k.startswith("MBUI_LG_") and "INVAR_LG_" + k[len("MBUI_LG_"):] not in env:
+            out["INVAR_LG_" + k[len("MBUI_LG_"):]] = v
+    return out
+
+
+def _pop_lg(env, name):
+    """Drop switch INVAR_LG_<name> from `env`, its old name too (_with_old_lg_names)."""
+    env.pop("INVAR_LG_" + name, None)
+    env.pop("MBUI_LG_" + name, None)
+
+
 def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
     """Render every preset of one already-built shot binary (`invar shot --all`)."""
     list_env = dict(env)
-    list_env["MBUI_LG_LIST"] = "1"
-    list_env.pop("MBUI_LG_ONLY", None)
-    rc_l, out_l, err_l, list_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=list_env)
+    list_env["INVAR_LG_LIST"] = "1"
+    _pop_lg(list_env, "ONLY")
+    rc_l, out_l, err_l, list_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=_with_old_lg_names(list_env))
     list_out = (out_l + "\n" + err_l).strip()
     presets = _parse_shot_presets(list_out) if rc_l == 0 else None
     if not presets:
@@ -6688,7 +6793,7 @@ def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
         if p_vps or p_errs:
             return _shot_fail(
                 args,
-                p_errs[0] if p_errs else "--all is a preset flag for MBUI_LG_LIST/MBUI_LG_ONLY packages and is not supported by film::preview",
+                p_errs[0] if p_errs else "--all is a preset flag for INVAR_LG_LIST/INVAR_LG_ONLY packages and is not supported by film::preview",
                 explicit_preview=True,
                 out_dir=out_dir,
                 pkg_dir=pkg_dir,
@@ -6704,14 +6809,14 @@ def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
             "presets": [],
             "pngs": [],
             "mp4s": [],
-            "error": "cannot list shot presets (MBUI_LG_LIST=1 printed no `shots presets:` line): "
+            "error": "cannot list shot presets (INVAR_LG_LIST=1 printed no `shots presets:` line): "
             + (list_out or f"exit code {rc_l}"),
         }
         emit_json(res) if args.json else print(res["error"], file=sys.stderr)
         return 1
 
     run_env = dict(env)
-    run_env.pop("MBUI_LG_LIST", None)
+    _pop_lg(run_env, "LIST")
     reports = []
     all_pngs = []
     all_mp4s = []
@@ -6732,11 +6837,11 @@ def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
             except OSError as e:
                 errors.append(f"cannot create {preset_dir}: {e}")
         if not errors:
-            run_env["MBUI_LG_ONLY"] = preset
-            run_env["MBUI_LG_OUT"] = preset_dir
+            run_env["INVAR_LG_ONLY"] = preset
+            run_env["INVAR_LG_OUT"] = preset_dir
             before_snap = _snapshot_media_dir(preset_dir)
             t_run_ns = time.time_ns()
-            rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=run_env)
+            rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=_with_old_lg_names(run_env))
             total_run_ms += run_ms
             combined = (out + "\n" + err).strip()
             pngs, mp4s = _collect_fresh_media(preset_dir, before_snap, t_run_ns)
@@ -6768,7 +6873,7 @@ def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
     res = {
         "ok": ok,
         "out_dir": out_dir,
-        "scale": run_env.get("MBUI_LG_SCALE", ""),
+        "scale": run_env.get("INVAR_LG_SCALE", ""),
         "build_ms": build_ms,
         "total_run_ms": total_run_ms,
         "presets": reports,
@@ -7434,28 +7539,30 @@ def cmd_shot(args):
             backend=early_backend,
         )
 
-    # Isolate preview env from any stale INVAR_SHOT_* or MBUI_LG_LIST/ONLY inherited from the parent shell.
-    for k in [k for k in env if k.startswith("INVAR_SHOT_")]:
-        env.pop(k, None)
-    env.pop("MBUI_LG_LIST", None)
-    env.pop("MBUI_LG_ONLY", None)
+    # Isolate preview env from any stale INVAR_SHOT_* or INVAR_LG_LIST/ONLY inherited from the parent shell.
+    # (only film::preview's own: the native hosts' INVAR_SHOT_DIR / _AT / _MS / _SCREEN pass through)
+    # (INVAR_SHOT_NAME is also the native hosts' shot name, read under its old name where unset: a stale one under
+    # that name must not name a preview's pictures either, so the old names of these go too)
+    _clear_preview_shot_env(env)
+    _pop_lg(env, "LIST")
+    _pop_lg(env, "ONLY")
 
-    env["MBUI_LG_OUT"] = out_dir
+    env["INVAR_LG_OUT"] = out_dir
     env["INVAR_SHOT_OUT"] = out_dir
     if getattr(args, "list", False):
-        env["MBUI_LG_LIST"] = "1"
+        env["INVAR_LG_LIST"] = "1"
     if args.only:
-        env["MBUI_LG_ONLY"] = args.only
+        env["INVAR_LG_ONLY"] = args.only
     if args.w:
-        env["MBUI_LG_W"] = str(args.w)
+        env["INVAR_LG_W"] = str(args.w)
     if args.h:
-        env["MBUI_LG_H"] = str(args.h)
+        env["INVAR_LG_H"] = str(args.h)
     if args.scale:
-        env["MBUI_LG_SCALE"] = str(args.scale)
+        env["INVAR_LG_SCALE"] = str(args.scale)
         env["INVAR_SHOT_SCALE"] = str(args.scale)
     elif shot_all:
         # Batch evidence defaults to 3x native pixels; single-preset runs keep each preset's own default.
-        env["MBUI_LG_SCALE"] = "3"
+        env["INVAR_LG_SCALE"] = "3"
 
     if sizes_arg:
         env["INVAR_SHOT_SIZES"] = sizes_arg
@@ -7531,7 +7638,7 @@ def cmd_shot(args):
             return _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir=pkg_dir, backend=backend)
         before_snap = _snapshot_media_dir(out_dir)
         t_run_ns = time.time_ns()
-        rc2, out2, err2, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=env)
+        rc2, out2, err2, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=_with_old_lg_names(env))
         combined = (out2 + "\n" + err2).strip()
         if getattr(args, "list", False):
             ok = (rc2 == 0) and ("shots presets:" in combined)
@@ -7540,7 +7647,7 @@ def cmd_shot(args):
                 if p_vps or p_errs:
                     return _shot_fail(
                         args,
-                        p_errs[0] if p_errs else "--list is a preset flag for MBUI_LG_LIST packages and is not supported by film::preview",
+                        p_errs[0] if p_errs else "--list is a preset flag for INVAR_LG_LIST packages and is not supported by film::preview",
                         explicit_preview=True,
                         out_dir=out_dir,
                         pkg_dir=pkg_dir,
@@ -7554,7 +7661,7 @@ def cmd_shot(args):
                 "build_ms": build_ms,
                 "run_ms": run_ms,
                 "output": combined,
-                "error": "" if ok else (combined or "package does not support MBUI_LG_LIST"),
+                "error": "" if ok else (combined or "package does not support INVAR_LG_LIST"),
             }
             if args.json:
                 emit_json(res)
@@ -7616,7 +7723,7 @@ def cmd_shot(args):
         if args.only:
             return _shot_fail(
                 args,
-                "--only is a preset filter for MBUI_LG_ONLY packages and is not supported by film::preview",
+                "--only is a preset filter for INVAR_LG_ONLY packages and is not supported by film::preview",
                 explicit_preview=True,
                 out_dir=out_dir,
                 pkg_dir=pkg_dir,
@@ -9679,7 +9786,7 @@ def build_parser():
     sp.add_argument("--pkg", action="append", default=[], help="Package name or path (repeatable)")
     sp.add_argument("--filter", default="", help="Forward --filter <substr> to pionc test")
     sp.add_argument("-D", "--define", action="append", default=[], metavar="KEY=VALUE",
-                    help="Forward -D KEY=VALUE to pionc test (repeatable): build-time switches such as MBUI_TEST_FPS=120")
+                    help="Forward -D KEY=VALUE to pionc test (repeatable): build-time switches such as INVAR_TEST_FPS=120")
     sp.add_argument("-j", "--jobs", type=int, default=0, help="Parallel worker count (0 = auto)")
     sp.add_argument("--no-run", action="store_true", help="Build test binaries without running them")
     sp.add_argument("--with-deps", action="store_true", help="Also run transitive dependency tests for --pkg targets")
@@ -9749,7 +9856,7 @@ def build_parser():
     # shot
     sp = sub.add_parser("shot", help="Render offscreen GPU screenshots/videos via Metal / GLES3")
     sp.add_argument("--pkg", default="", help="Package directory (default: packages/lg_shots)")
-    sp.add_argument("--only", default="", help="Shot preset filter (MBUI_LG_ONLY)")
+    sp.add_argument("--only", default="", help="Shot preset filter (INVAR_LG_ONLY)")
     sp.add_argument("--out", default="", help="Output directory for PNGs/MP4s")
     sp.add_argument("--w", default="", help="Override width in pt")
     sp.add_argument("--h", default="", help="Override height in pt")
@@ -9772,7 +9879,7 @@ def build_parser():
     sp.add_argument(
         "--all",
         action="store_true",
-        help="Build once, then render every preset from MBUI_LG_LIST into --out/<preset>/ (default --scale 3); exclusive with --only/--list",
+        help="Build once, then render every preset from INVAR_LG_LIST into --out/<preset>/ (default --scale 3); exclusive with --only/--list",
     )
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_shot)

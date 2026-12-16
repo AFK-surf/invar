@@ -262,7 +262,7 @@ final class NoticesQueue {
         queue.addLast(task);
         if (autoStart && !workerStarted) {
             workerStarted = true;
-            Thread t = new Thread(this::workerLoop, "mbui-notices");
+            Thread t = new Thread(this::workerLoop, "invar-notices");
             t.setDaemon(true);
             t.start();
         }

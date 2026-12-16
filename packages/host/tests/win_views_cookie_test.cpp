@@ -39,7 +39,7 @@ int32_t mb_host_window_key(int32_t, int32_t) { return 0; }
 int32_t mb_host_mods_held(void) { return 0; }
 void mb_win_log_utf8(const char *, size_t) {}
 const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
-// (the app's data folder as the host finds it without MBUI_DATA_DIR: win_life.h data_root)
+// (the app's data folder as the host finds it without INVAR_DATA_DIR: win_life.h data_root)
 const wchar_t *mb_win_data_said(void) { return L""; }
 const wchar_t *mb_win_data_root(void) {
   static wchar_t root[MAX_PATH * 2];
@@ -1234,7 +1234,7 @@ static void test_live_webview2_e2e(void) {
 
   // D3. Live unbridged site (`bridged:false`) with sandboxed opaque-origin `<iframe sandbox="allow-scripts" src="/document">`:
   //     ICoreWebView2_22::AddWebResourceRequestedFilterWithRequestSourceKinds must intercept BOTH `/` and `/document`,
-  //     window.mbuiHost must be absent in top and subframe, WebMessageReceived must drop messages on unbridged sites,
+  //     window.invarHost must be absent in top and subframe, WebMessageReceived must drop messages on unbridged sites,
   //     and inline JS + button click + canvas draw inside the sandboxed subframe must work end-to-end.
   {
     HWND site_hwnd = win_cookie_create_hidden_hwnd();
@@ -1308,7 +1308,7 @@ static void test_live_webview2_e2e(void) {
                         "<button id=\"start\">Start</button>"
                         "<canvas id=\"c\" width=\"32\" height=\"32\"></canvas>"
                         "<script>"
-                        "window.__r = { origin: window.origin, parentBlocked: (function(){ try { void window.parent.document; return false; } catch (e) { return true; } })(), bridge: typeof window.mbuiHost !== 'undefined', started: false, green: 0 };"
+                        "window.__r = { origin: window.origin, parentBlocked: (function(){ try { void window.parent.document; return false; } catch (e) { return true; } })(), bridge: typeof window.invarHost !== 'undefined', started: false, green: 0 };"
                         "try { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('leak'); } catch (e) {}"
                         "document.getElementById('start').addEventListener('click', function() {"
                         "  var ctx = document.getElementById('c').getContext('2d');"
@@ -1411,11 +1411,11 @@ static void test_live_webview2_e2e(void) {
       mb_host_view_tell(sv->vid, 1, bad_js.ptr());
       CHECK(sv->scripts.empty());
 
-      // Verify top frame has no mbuiHost.
+      // Verify top frame has no invarHost.
       std::string top_probe;
       bool top_done = false;
       site_web->ExecuteScript(
-          L"JSON.stringify({bridge: typeof window.mbuiHost !== 'undefined', injected: !!window.__injected})",
+          L"JSON.stringify({bridge: typeof window.invarHost !== 'undefined', injected: !!window.__injected})",
           Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
               [&top_probe, &top_done](HRESULT, LPCWSTR res) -> HRESULT {
                 if (res) top_probe = utf8(res);

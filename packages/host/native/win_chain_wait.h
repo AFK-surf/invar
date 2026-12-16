@@ -2,7 +2,7 @@
 #define MB_WIN_CHAIN_WAIT_H
 
 // A strict transparent surface (clear_bg: never drawn opaque over what is under it) whose composed swap chain cannot be
-// made (no DirectComposition: a remote session, a driver's reset, MBUI_NO_DCOMP) waits for it alone, drawing nothing,
+// made (no DirectComposition: a remote session, a driver's reset, INVAR_NO_DCOMP) waits for it alone, drawing nothing,
 // while the device and every other surface go on (win_render.cpp win_device_rebuild, win_chain_try). It tries again
 // after each of these, doubling from 100 ms up to 30 s: past a few tries a DirectComposition that stays away costs
 // one wake of that surface's in 30 s, and what can bring it back (a display changed, a session connected or unlocked,

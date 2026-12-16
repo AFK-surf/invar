@@ -158,7 +158,7 @@ libs = [
 ]
 
 [link.windows]
-# Windows host backend (D3D11 + DirectWrite + WIC), ported from upstream libs/mbui/src/host/win_* (see THIRD_PARTY_NOTICES.md). Written
+# Windows host backend (D3D11 + DirectWrite + WIC), native/win_* (its origin: THIRD_PARTY_NOTICES.md). Written
 # for MSVC (WRL, WinRT, Windows SDK): build with clang for x86_64-pc-windows-msvc or aarch64-pc-windows-msvc (MinGW's headers lack
 # Windows.Data.Pdf, WRL's Callback and WebView2). Run tools/fetch-webview2.sh first (WebView2's header and x64/arm64 static loaders).
 c_sources = [

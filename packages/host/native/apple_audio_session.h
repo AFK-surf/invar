@@ -94,7 +94,7 @@ static BOOL mb_as_apply(void) {
     CFTimeInterval now = CACurrentMediaTime();
     if (now - logged >= 1.0) {
       logged = now;
-      NSLog(@"mbui audio session: not set: %@", err.localizedDescription);
+      NSLog(@"invar audio session: not set: %@", err.localizedDescription);
     }
   }
   return ok && recorded;

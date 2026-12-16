@@ -5,7 +5,7 @@ import "view"
 // Time in a test is said by the test: an input is handed in and the frames it causes drawn, at
 // its own moment; time goes on by `run_for` (a declared duration: a motion's, a timer's), straight to its end, a frame
 // there (and at each wake the view asked for on the way); `frame()` draws the display's next frame (1000/60 ms apart
-// by default). How many frames come before a moment changes nothing of what is so at it: MBUI_TEST_FPS draws frames
+// by default). How many frames come before a moment changes nothing of what is so at it: INVAR_TEST_FPS draws frames
 // at its rate on run_for's way too (only there: the moments the test walks are its own), and the tests come out the
 // same (scripts/fps_check.sh). At a test's end
 // nothing may go on asking for frames (`assert_idle`). Nothing waits for motion to end: motion only draws what the
@@ -269,7 +269,7 @@ pub fn Tester::input_at(self : Tester, at : Double) -> Unit {
 
 ///|
 /// `ms` on the frames' clock, straight to it: a frame at each moment something is due (a wake the view asked for, the
-/// end of what is said to move), and the last at `ms` itself, what is so at `ms` drawn there; with frames between (MBUI_TEST_FPS: a run at a frame rate, which comes
+/// end of what is said to move), and the last at `ms` itself, what is so at `ms` drawn there; with frames between (INVAR_TEST_FPS: a run at a frame rate, which comes
 /// out the same) a frame at each of the display's frames too. None after it: what that frame leaves owed (an input's
 /// frame after, a host's event) is drawn by what the test does next.
 pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
@@ -294,7 +294,7 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
     }
     return
   }
-  // (how far apart the frames on its way are: a rate's (MBUI_TEST_FPS); or, where the test asks for the frames a host
+  // (how far apart the frames on its way are: a rate's (INVAR_TEST_FPS); or, where the test asks for the frames a host
   // draws (Tester::run_shown), the display's own, a rate's only where it is closer: the frames a device draws)
   let between = if self.shown && !(self.between > 0.0 && self.between < self.period) {
     self.period
@@ -308,7 +308,7 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
   }
   while self.fake.time < end - 1.0e-9 {
     // the next of: what is due (a wake the view asked for, a motion's end), the end, and with frames between
-    // (MBUI_TEST_FPS) the display's next frame; each drawn at its own moment: what happens at a time happens at it,
+    // (INVAR_TEST_FPS) the display's next frame; each drawn at its own moment: what happens at a time happens at it,
     // at any frame rate or none, and the last frame is the end's
     // (frames on the way only while the app asks for them, as a host draws them: something moving, a frame asked
     // for; at rest, none till what is due)
@@ -355,7 +355,7 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
 ///|
 /// Whether the app asks for frames after the last one, as a host is asked: something said to move, a frame asked for
 /// between frames, a message posted that no frame took (Tester::rest_why says which). Where run_for draws the frames
-/// on its way (MBUI_TEST_FPS): none while it asks none.
+/// on its way (INVAR_TEST_FPS): none while it asks none.
 fn Tester::asks_frames(self : Tester) -> Bool {
   if !g().frame_unasked || self.fake.wanted() || posted_left() != "" {
     return true
@@ -388,7 +388,7 @@ fn Tester::asks_frames(self : Tester) -> Bool {
 }
 
 ///|
-/// The first of run_for's frames on its way after `t` (MBUI_TEST_FPS): `between` apart, counted from the Tester's
+/// The first of run_for's frames on its way after `t` (INVAR_TEST_FPS): `between` apart, counted from the Tester's
 /// origin, as the display's are.
 fn Tester::between_after(self : Tester, t : Double, between : Double) -> Double {
   let hair = grid_hair * between
@@ -403,7 +403,7 @@ fn Tester::between_after(self : Tester, t : Double, between : Double) -> Double 
 /// `ms` on the frames' clock as run_for, with the frames a host draws on its way: each of the display's frames while
 /// the app asks for frames (something moving, a frame asked for, a message posted), none while it is at rest, till
 /// what is due (a wake, a motion's end, what the outside says next: Tester::between_frames' `due`) or the end. At
-/// the default rate as at a rate (MBUI_TEST_FPS, whose frames between they are where they are closer than the
+/// the default rate as at a rate (INVAR_TEST_FPS, whose frames between they are where they are closer than the
 /// display's). For a test that looks at every frame a device draws after a cause (Tester::each_frame): a frame
 /// nobody draws shows nothing (design invariant, 2026-11-14), and walking the display's frames one by
 /// one through a rest draws them all. With a host's own frames (set_frame_times, set_frame_period) it is run_for: a

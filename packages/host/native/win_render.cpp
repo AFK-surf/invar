@@ -86,12 +86,12 @@ static void init_render_knobs(void) {
   static int done;
   if (done) return;
   done = 1;
-  const wchar_t *a = mb_win_env(L"MBUI_ATLAS_SIZE");
+  const wchar_t *a = mb_win_env(L"INVAR_ATLAS_SIZE");
   if (a && *a) {
     int sz = (int)wcstol(a, NULL, 10);
     if (valid_atlas_size(sz)) mb_atlas_size = sz;
   }
-  const wchar_t *nv = mb_win_env(L"MBUI_NO_VIDEO");
+  const wchar_t *nv = mb_win_env(L"INVAR_NO_VIDEO");
   if (nv && *nv && *nv != L'0') video_support = 0;
 }
 
@@ -180,12 +180,12 @@ static void win_sleep_short_ms(int ms) {
 static double cached_refresh_ms = 0.0;
 static uint64_t cached_refresh_at_ms = 0;
 
-// MBUI_GLASS=liquid: glass drawn as it is on a software adapter all the same (a run on one that checks the glass's
+// INVAR_GLASS=liquid: glass drawn as it is on a software adapter all the same (a run on one that checks the glass's
 // real drawing: CI's WARP runners); a fall back to WARP after the GPU failed is still said.
 static int glass_kept = -1;  // (asked once; -1 not yet)
 static int glass_kept_on_software(void) {
   if (glass_kept < 0) {
-    const wchar_t *v = mb_win_env(L"MBUI_GLASS");
+    const wchar_t *v = mb_win_env(L"INVAR_GLASS");
     glass_kept = v && _wcsicmp(v, L"liquid") == 0;
   }
   return glass_kept;
@@ -193,7 +193,7 @@ static int glass_kept_on_software(void) {
 
 // Whether the device draws in software now (@hostapi.thermal_throttled, as `ui` draws glass solid by it): fallen back
 // to WARP after the GPU failed, the device lost and not made again yet, or a software adapter from the first (unless
-// MBUI_GLASS=liquid). An offscreen run (mbui-render's pictures, on WARP whatever the machine has) is none of these.
+// INVAR_GLASS=liquid). An offscreen run (an offscreen render's pictures, on WARP whatever the machine has) is none of these.
 int mb_render_is_software_fallback(void) {
   if (using_warp_fallback) return 1;
   if (!dev && dev_lost_streak > 0) return 1;
@@ -3053,7 +3053,7 @@ static const char *rect_src =
 static int fast_rect_enabled(void) {
   static int enabled = -1;
   if (enabled < 0) {
-    const wchar_t *e = mb_win_env(L"MBUI_FAST_RECT");
+    const wchar_t *e = mb_win_env(L"INVAR_FAST_RECT");
     enabled = (e && e[0] == L'0' && e[1] == L'\0') ? 0 : 1;
   }
   return enabled;
@@ -3133,10 +3133,10 @@ static UINT64 shader_fnv(const void *p, size_t n, UINT64 h) {
 
 static const UINT64 shader_fnv_start = 1469598103934665603ULL;
 
-// The folder the bytecode is kept in, found once ("": none is kept). MBUI_SHADERS names it where the program says so
+// The folder the bytecode is kept in, found once ("": none is kept). INVAR_SHADERS names it where the program says so
 // (its environment or its own: win_life.h's app_env; %NAMES% in it read of the environment), for a program that keeps
 // its shaders and is no app (an app's id brings its one instance, its tray icon and its logs with it); else it is the
-// app's own: <MBUI_DATA_DIR>\shaders where the program says its data folder (win_life.h data_said), else
+// app's own: <INVAR_DATA_DIR>\shaders where the program says its data folder (win_life.h data_said), else
 // %LOCALAPPDATA%\<the app's id>\shaders. That %LOCALAPPDATA% is read of the environment, not asked of the shell as the
 // other folders of the app's data are (data_root): shell32 loaded for it here was 0.27 s of a start that took its
 // shaders from the folder (measured, 2026-11-13). Keep it so.
@@ -3145,7 +3145,7 @@ static INIT_ONCE shader_dir_once = INIT_ONCE_STATIC_INIT;
 
 static BOOL CALLBACK shader_dir_find(PINIT_ONCE, PVOID, PVOID *) {
   wchar_t dir[MAX_PATH * 2] = L"";
-  const wchar_t *said = mb_win_env(L"MBUI_SHADERS");
+  const wchar_t *said = mb_win_env(L"INVAR_SHADERS");
   const wchar_t *data = NULL;
   if (said && *said) {
     DWORD n = ExpandEnvironmentStringsW(said, dir, MAX_PATH * 2);
@@ -3722,9 +3722,9 @@ static DXGI_SWAP_CHAIN_DESC1 win_own_chain_desc(int flip) {
 
 // The window in place's canvas as a composition swap chain (premultiplied alpha) on top of a DirectComposition tree whose
 // other visual, under it, holds the native views, the composition's device made with the first; 0 (nothing made) where
-// that cannot be had. MBUI_NO_DCOMP=1: not tried.
+// that cannot be had. INVAR_NO_DCOMP=1: not tried.
 static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
-  const wchar_t *no = mb_win_env(L"MBUI_NO_DCOMP");
+  const wchar_t *no = mb_win_env(L"INVAR_NO_DCOMP");
   if (no && *no && *no != L'0') return 0;
   RECT rc;
   GetClientRect(hwnd, &rc);
@@ -3950,7 +3950,7 @@ static bool make_default_or_warp_device(void) {
 // app up to its window (its tree, CreateWindowEx): neither needs the window, and they were ~125 ms of a window's start
 // made after it, the driver loaded and the shaders handed to it (an RTX 4080's, 2026-11-22). mb_render_init waits for
 // it and makes only what is of the window (its swap chain, the composition); a program that draws without a window
-// (mb_render_init_offscreen: WARP's) lets what it made go. MBUI_NO_WARM=1: made in mb_render_init, as before.
+// (mb_render_init_offscreen: WARP's) lets what it made go. INVAR_NO_WARM=1: made in mb_render_init, as before.
 // Always warms the default adapter so a subsequent clear/missing preferred LUID before mb_render_init() never
 // inherits a stale non-default adapter.
 static HANDLE warm_thread;
@@ -3982,7 +3982,7 @@ static struct WarmStart {
         self_mod && self_mod != GetModuleHandleW(NULL)) {
       return;
     }
-    const wchar_t *no = mb_win_env(L"MBUI_NO_WARM");
+    const wchar_t *no = mb_win_env(L"INVAR_NO_WARM");
     if (no && *no && *no != L'0') return;
     warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
   }
@@ -4035,7 +4035,7 @@ static int win_finish_device_and_surface(void *hwnd, bool warm) {
   if (!hwnd) {
     // Embed host mode: initialize shared D3D11 device, DXGI factory, optional
     // DirectComposition device, and pipelines without creating a slot-0 swap chain.
-    const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
+    const wchar_t *no_dc = mb_win_env(L"INVAR_NO_DCOMP");
     if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp) {
       (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
     }
@@ -4229,7 +4229,7 @@ int mb_render_init(void *hwnd) {
 // Window `wid` of the run beside the first (win_app.c win_open), its HWND made: its swap chain as the first's is (in the
 // composition, the views under it, where the first's is), nothing drawn in it yet. Window 0 put back in place after.
 static int allow_opaque_clear_env(void) {
-  const wchar_t *v = mb_win_env(L"MBUI_ALLOW_OPAQUE_CLEAR");
+  const wchar_t *v = mb_win_env(L"INVAR_ALLOW_OPAQUE_CLEAR");
   return (v && *v && *v != L'0') ? 1 : 0;
 }
 
@@ -4268,7 +4268,7 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
     // allow opaque HWND swap-chain fallback when clear_bg == 0, the surface
     // opted in (clear_bg == 2: its composed chain tried again on its backoff
     // and taken back once made), or an explicit headless test opt-in
-    // (`MBUI_ALLOW_OPAQUE_CLEAR=1`) is set.
+    // (`INVAR_ALLOW_OPAQUE_CLEAR=1`) is set.
     if (!clear_bg || rw->opaque_ok || allow_opaque_clear_env()) {
       ok = make_own_chain((HWND)hwnd);
       if (ok && rw->opaque_ok) win_chain_wait_from(win_now_qpc_ms());
@@ -4581,7 +4581,7 @@ static int win_fence_poll(RenderWin *w);
 // what the fences saw since last asked (mb_render_flight_counts): frames presented, Presents refused, fences let go of
 // at their limit
 static int flight_presented, flight_refused, flight_released;
-// the same by window, and how long its fences took from marked to read (ms) since last asked (MBUI_FLIGHT_TRACE)
+// the same by window, and how long its fences took from marked to read (ms) since last asked (INVAR_FLIGHT_TRACE)
 static int flight_presented_w[MB_WINS], flight_refused_w[MB_WINS], fence_reads_w[MB_WINS], flight_held_ad_w[MB_WINS];
 static double fence_read_min_w[MB_WINS], fence_read_max_w[MB_WINS];
 
@@ -9330,7 +9330,7 @@ extern "C" void mb_render_flight_counts_win(int wid, int *presented, int *refuse
 }
 
 // Frames presented, Presents refused, fences let go of at their limit since last asked, and the frames in flight now
-// over all windows (win_app.c's line each second, MBUI_FLIGHT_TRACE).
+// over all windows (win_app.c's line each second, INVAR_FLIGHT_TRACE).
 extern "C" void mb_render_flight_counts(int *presented, int *refused, int *released, int *in_flight) {
   int n = 0;
   for (int k = 0; k < MB_WINS; k++) n += win_fence_poll(&render_wins[k]);
@@ -9581,7 +9581,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
 // second where the display shows twice that or more (240 Hz: two, 120 frames a second; 360: three; 144 and 165: one,
 // each of theirs, not half of them). No more than 120 by default, as the other hosts' displays show at most (the
 // user, 2026-11-13: 「给still fail/screenreplay默认最高120就行」): what a frame costs is paid for each, and past 120 it
-// is not seen (ScreenReplay's viewer playing: 24% of a core at 240). MBUI_FRAMES_MOST says another most (0: the
+// is not seen (ScreenReplay's viewer playing: 24% of a core at 240). INVAR_FRAMES_MOST says another most (0: the
 // display's every frame). Asked of the compositor again each second, a display's rate being the user's to change.
 int mb_frame_beats(void) {
   if (!dcomp) return 1;
@@ -9592,7 +9592,7 @@ int mb_frame_beats(void) {
   asked = now ? now : 1;
   static int most = -1;
   if (most < 0) {
-    const wchar_t *said = mb_win_env(L"MBUI_FRAMES_MOST");
+    const wchar_t *said = mb_win_env(L"INVAR_FRAMES_MOST");
     most = said && *said ? _wtoi(said) : 120;
     if (most < 0) most = 120;
   }
@@ -10641,7 +10641,7 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   else if (dcomp) {
     static LARGE_INTEGER last_beat;
     int beats = max_beats > 0 ? max_beats : 1;
-    // On high-refresh displays (>= 167 Hz, period < 6 ms) when uncapped to 1 beat (e.g. MBUI_FRAMES_MOST=0),
+    // On high-refresh displays (>= 167 Hz, period < 6 ms) when uncapped to 1 beat (e.g. INVAR_FRAMES_MOST=0),
     // DwmFlush() routinely blocks 5.7-6.6 ms (~1.5 vblanks), capping 240 Hz overlays to ~130 FPS.
     // Pace against the exact QPC refresh period using a high-resolution waitable timer instead.
     if (allow_skip_when_late && !must_flush && beats == 1) {
@@ -10719,18 +10719,18 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
 void mb_render_pace(void) { render_pace_beats(mb_frame_beats(), 1); }
 
 // Single-beat compositor sync for interactive live resize: keeps VBlank-aligned DwmFlush by default
-// (matching #612's zero-jitter alignment); set MBUI_RESIZE_PACE=skip to opt into skipping an extra
+// (matching #612's zero-jitter alignment); set INVAR_RESIZE_PACE=skip to opt into skipping an extra
 // vblank wait when a frame already exceeded one refresh period (for A/B testing).
 void mb_render_pace_resize(void) {
   static int mode = -1;
   if (mode < 0) {
-    const wchar_t *v = mb_win_env(L"MBUI_RESIZE_PACE");
+    const wchar_t *v = mb_win_env(L"INVAR_RESIZE_PACE");
     mode = (v && _wcsicmp(v, L"skip") == 0) ? 1 : 0;
   }
   render_pace_beats(1, mode);
 }
 
-// Without a window (mbui-render, src/render): WARP's device whatever the machine has (the same rasterizer on every
+// Without a window (an offscreen render): WARP's device whatever the machine has (the same rasterizer on every
 // Windows: what the references are of), a texture the size a window's swap chain would be as
 // the target, the text at the list's scale. A frame drawn there is drawn as a window's is, and its snapshot is of it.
 static ID3D11Texture2D *off_target;
@@ -11135,7 +11135,7 @@ static int win_device_rebuild_ex(bool force_warp) {
         }
         if (dxgi_factory && make_pipeline()) {
           flip_chain = 1;
-          const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
+          const wchar_t *no_dc = mb_win_env(L"INVAR_NO_DCOMP");
           if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp && xdev) {
             (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
           }
@@ -11644,7 +11644,7 @@ extern "C" void mb_render_finish(void) {
 }
 
 // The offscreen target as its frames left it (not the last frame drawn again: what drawing only the parts that differ
-// made of it, mbui-render's MBUI_DL_FROM), as a PNG.
+// made of it, an offscreen render's INVAR_DL_FROM), as a PNG.
 extern "C" int mb_render_snapshot_drawn(const wchar_t *path) {
   if (!off_target) return 0;
   D3D11_TEXTURE2D_DESC td = {};

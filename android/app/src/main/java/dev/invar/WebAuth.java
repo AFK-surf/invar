@@ -5,7 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 
 /**
- * The system's browser session on Android (an app's engine's web_auth, mbui/core's core_client.h; iOS's
+ * The system's browser session on Android (an app's engine's web_auth, an app's core; iOS's
  * ASWebAuthenticationSession): the page in a Custom Tab on the app's task, and the browser sent back to the app's own
  * scheme, its package's (&lt;package&gt;://auth/…, MainActivity's intent filter), which the system hands to the app
  * as an intent. Unlike a loopback listener ({@link BrowserLogin}), nothing has to keep running while the person is in

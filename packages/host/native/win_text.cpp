@@ -17,6 +17,7 @@
 #include <d2d1.h>
 #include <wincodec.h>
 #include "glyph_trim.h"
+#include "invar_env.h"
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -4251,7 +4252,7 @@ extern "C" int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h,
 // ---------------------------------------------------------------------------
 // The platform's own drawing of a line (textref_native.pion, for src/textdiff): DirectWrite's text layout with its
 // default features (ligatures as any app has them) and the fonts above, drawn by Direct2D into a WIC bitmap with the
-// rasterizer settings above, at the places mbui draws the same words.
+// rasterizer settings above, at the places Invar draws the same words.
 
 static IWICBitmap *ref_bmp;
 static ID2D1RenderTarget *ref_rt;
@@ -4259,7 +4260,7 @@ static ID2D1SolidColorBrush *ref_brush;
 static int ref_w, ref_h;
 
 static void ref_path(moonbit_string_t name, WCHAR *out, size_t cap) {
-  const WCHAR *dir = _wgetenv(L"MBUI_SHOT_DIR");
+  const WCHAR *dir = invar_wgetenv(L"INVAR_SHOT_DIR");
   int n = Moonbit_array_length(name);
   _snwprintf(out, cap, L"%ls\\%.*ls.png", dir ? dir : L".", n, (const WCHAR *)name);
 }

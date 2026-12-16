@@ -1,5 +1,5 @@
 // Lazy-loaded WebGPU backend companion module for web/host.js.
-// Loaded only when ?MBUI_WEB_BACKEND=webgpu is explicitly requested.
+// Loaded only when ?INVAR_WEB_BACKEND=webgpu is explicitly requested.
 (() => {
   'use strict';
   const WGPU_MODULE_ABI = 2;
@@ -5361,7 +5361,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function wgpuPipelineTimeoutMs() {
-      const rawTo = Number(H.env('MBUI_WEBGPU_TIMEOUT_MS'));
+      const rawTo = Number(H.env('INVAR_WEBGPU_TIMEOUT_MS'));
       return Number.isFinite(rawTo) && rawTo > 0 ? rawTo : 5000;
     }
 
@@ -6039,7 +6039,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function isComputeBlurReady(syncCompile = false) {
-      if (H.env('MBUI_WEB_COMPUTE_BLUR') === '0') return false;
+      if (H.env('INVAR_WEB_COMPUTE_BLUR') === '0') return false;
       if (st.blurCsFailed || st.lost || B.stopped) return false;
       if (st.blurCsReady && st.blurCsPipes) return true;
       if (!syncCompile) ensureBlurCsPipelinesAsync();
@@ -6626,7 +6626,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     function wgpuBlurGlass(enc, state, ww, targetView, targetFmt, targetW, targetH, m, syncCompile = false) {
       const w = m.w, h = m.h, k = m.k, contained = m.contained;
       const py0 = m.top - (m.pb0 + h);
-      const fusedOn = H.env('MBUI_WEB_BLUR_FUSED') !== '0' && H.env('MBUI_BLUR_FUSED') !== '0';
+      const fusedOn = H.env('INVAR_WEB_BLUR_FUSED') !== '0' && H.env('INVAR_BLUR_FUSED') !== '0';
       const csReady = !m.through && isComputeBlurReady(syncCompile);
       const csP = csReady ? st.blurCsPipes : null;
       const canSkipBlit = csReady && !contained && !m.progressive && (k >= 1 || ((m.dualScale || m.sg > 0.3) && canComputeBlurSg(m.sg)));

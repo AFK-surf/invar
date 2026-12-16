@@ -607,7 +607,7 @@ public final class NativeViews {
             }
         }
 
-        /** The page's own way to the app (`mbuiHost.post(text)`, in the page and its frames), on the bridge's thread. */
+        /** The page's own way to the app (`invarHost.post(text)`, in the page and its frames), on the bridge's thread. */
         final class Bridge {
             @JavascriptInterface
             public void post(String text) {
@@ -630,7 +630,9 @@ public final class NativeViews {
         /** The page bridged to the app, and told who takes a finger on it (main thread, as it is made). */
         @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface", "AddJavascriptInterface"})
         void bridge(WebView w) {
-            w.addJavascriptInterface(new Bridge(), "mbuiHost");
+            Bridge b = new Bridge();
+            w.addJavascriptInterface(b, "invarHost");
+            w.addJavascriptInterface(b, Env.HOST_OLD_NAME);  // (its old name, for a page still saying it)
         }
 
         /** A new page started: scripts wait for it (main thread). */
@@ -690,7 +692,7 @@ public final class NativeViews {
                     final byte[] got = bytes;
                     final String log = got != null ? "view " + id + ": page grabbed (" + got.length + " bytes)" : null;
                     finishGrab(gen, got, log);
-                }, "mbui-grab").start();
+                }, "invar-grab").start();
                 b = null;
             } catch (Throwable e) {
                 if (b != null) b.recycle();
@@ -984,7 +986,7 @@ public final class NativeViews {
             }
             // a WebView's first, made before the window first had the focus: the browser's engine starting on the main
             // thread (seconds on an emulator) held the window's FocusEvent past the input timeout, an ANR, the app
-            // ended (mbui-host-android's site contract, 39781713658): made once that event is handled
+            // ended (the Android host CI's site contract, 39781713658): made once that event is handled
             if (kind != 1 && !focusedOnce) {
                 afterFocus.add(() -> make(v, kind));
                 return;
@@ -1159,9 +1161,9 @@ public final class NativeViews {
         }
     }
 
-    /** Whether the run keeps a draw log (MBUI_DRAW_LOG): where each view is put said there. */
+    /** Whether the run keeps a draw log (INVAR_DRAW_LOG): where each view is put said there. */
     static boolean drawLog() {
-        return "1".equals(android.system.Os.getenv("MBUI_DRAW_LOG"));
+        return "1".equals(Env.get("INVAR_DRAW_LOG"));
     }
 
     /**
@@ -1921,7 +1923,7 @@ public final class NativeViews {
         /** No disk to keep it on (its file could not be made or written): each reader reads from its last run alone. */
         volatile boolean noDisk;
         static final java.util.concurrent.ExecutorService keepers = java.util.concurrent.Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "mbui-keep");
+            Thread t = new Thread(r, "invar-keep");
             t.setDaemon(true);
             return t;
         });
@@ -2309,7 +2311,7 @@ public final class NativeViews {
                 }
                 frames = out.toString();
                 Host.requestFrame();
-            }, "mbui-frames").start();
+            }, "invar-frames").start();
         }
 
         /**
@@ -2366,7 +2368,7 @@ public final class NativeViews {
          * which knows every format the device decodes (HDR's, a decoder's own); where it gives none, decoded here
          * (grabByCodec). The retriever decodes in the media server, which gives up on a decoder that has said nothing
          * for about a second of the clock (FrameDecoder's 100 waits of 10 ms): an emulator held up longer than that
-         * (CI's, 10 s seen) had it give none at random (mbui-host-android 43901247938, 44250621232).
+         * (CI's, 10 s seen) had it give none at random (the Android host CI 43901247938, 44250621232).
          */
         void grab(double ms) {
             final int gen = grab.begin();
@@ -2409,7 +2411,7 @@ public final class NativeViews {
                             ? "view " + id + ": frame at " + ms + " ms grabbed" + how + " (" + got.length + " bytes)"
                             : null;
                     finishGrab(gen, got, log);
-                }, "mbui-grab").start();
+                }, "invar-grab").start();
             } catch (Throwable e) {
                 Host.log("view " + id + ": frame not grabbed: " + e);
                 commitGrab(gen, null, null);
@@ -2624,7 +2626,7 @@ public final class NativeViews {
                             ? "view " + id + ": the frame shown grabbed (" + got.length + " bytes)"
                             : null;
                     finishGrab(gen, got, log);
-                }, "mbui-grab").start();
+                }, "invar-grab").start();
             } catch (Throwable e) {
                 b.recycle();
                 Host.log("view " + id + ": the frame shown not grabbed: " + e);
@@ -3741,9 +3743,9 @@ public final class NativeViews {
 
         /**
          * Its bridge given to `w` before anything loads (main thread): AndroidX WebKit's WebMessageListener
-         * (`mbuiHostPort`, every frame) behind `window.mbuiHost.post` where `bridge` was asked, each word told with the
+         * (`invarHostPort`, every frame) behind `window.invarHost.post` where `bridge` was asked, each word told with the
          * frame's origin and whether it is the main frame as the WebView gives them (`sourceOrigin`, `isMainFrame`),
-         * and its preload, a document-start script of its own after mbuiHost's (in the order added; its own first
+         * and its preload, a document-start script of its own after invarHost's (in the order added; its own first
          * statement its own, a "use strict" kept), in every frame. False where the system's WebView has not those
          * (none of it given).
          */
@@ -3756,16 +3758,16 @@ public final class NativeViews {
             java.util.Set<String> every = java.util.Collections.singleton("*");
             if (listen) {
                 // (text alone: a binary message's getData() throws, so its type is asked first and any other dropped)
-                androidx.webkit.WebViewCompat.addWebMessageListener(w, "mbuiHostPort", every,
+                androidx.webkit.WebViewCompat.addWebMessageListener(w, "invarHostPort", every,
                         (view, message, sourceOrigin, isMainFrame, reply) -> {
                             if (message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
                             pageSaid(message.getData(), sourceOrigin, isMainFrame);
                         });
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w,
-                        "window.mbuiHost={post:function(t){mbuiHostPort.postMessage(String(t))}};", every);
+                        "window.invarHost={post:function(t){invarHostPort.postMessage(String(t))}};" + Env.HOST_OLD_NAME_JS, every);
             }
             if (!settings.preload.isEmpty())
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, settings.preload, every);
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, settings.preload + Env.PRELOAD_TAIL_JS, every);
             return true;
         }
 

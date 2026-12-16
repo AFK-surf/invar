@@ -44,7 +44,7 @@ static char *g_last_drop_json = NULL;
 static void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
   (void)bytes;
   (void)blen;
-  if (channel && strcmp(channel, "mbui.drop") == 0 && json) {
+  if (channel && strcmp(channel, "invar.drop") == 0 && json) {
     free(g_last_drop_json);
     g_last_drop_json = (char *)malloc(len + 1);
     if (g_last_drop_json) {
@@ -301,7 +301,7 @@ int main(void) {
     _snwprintf(canned, MAX_PATH * 5, L"%ls|%ls|%ls", small_p, sub_dir, missing_p);
   }
   canned[MAX_PATH * 5 - 1] = 0;
-  CHECK(SetEnvironmentVariableW(L"MBUI_PICK_FILES", canned));
+  CHECK(SetEnvironmentVariableW(L"INVAR_PICK_FILES", canned));
 
   LONG reads_before = InterlockedCompareExchange(&win_files_read_calls, 0, 0);
   int32_t zc_kinds[2] = {2 + 16 + 32, 2 + 32};
@@ -422,7 +422,7 @@ int main(void) {
   mb_host_pick_end(after_evict);
   for (int iter = 0; iter < 36; iter++) mb_host_pick_end(leaked[iter]);
   CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before_drop);
-  SetEnvironmentVariableW(L"MBUI_PICK_FILES", NULL);
+  SetEnvironmentVariableW(L"INVAR_PICK_FILES", NULL);
 
   // 5. Cancellation while reading == 1 (mb_host_pick_end marks cancelled; worker frees slot cleanly).
   win_pick *cp = pick_new();
@@ -469,7 +469,7 @@ int main(void) {
     _snwprintf(sub_trailing, MAX_PATH, L"%ls\\", sub_dir);
     _snwprintf(missing_dir, MAX_PATH, L"%ls\\nope_dir", root);
     _snwprintf(fcanned, MAX_PATH * 4, L"%ls|%ls|%ls", small_p, sub_trailing, missing_dir);
-    SetEnvironmentVariableW(L"MBUI_PICK_FILES", fcanned);
+    SetEnvironmentVariableW(L"INVAR_PICK_FILES", fcanned);
 
     LONG reads_before_fzc = InterlockedCompareExchange(&win_files_read_calls, 0, 0);
     int32_t f_kinds[4] = {4, 4 + 16, 4 + 32, 4 + 16 + 32};
@@ -490,7 +490,7 @@ int main(void) {
       mb_host_pick_end(fpid);
     }
     CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before_fzc);
-    SetEnvironmentVariableW(L"MBUI_PICK_FILES", NULL);
+    SetEnvironmentVariableW(L"INVAR_PICK_FILES", NULL);
   }
 
   test_save_path(root);

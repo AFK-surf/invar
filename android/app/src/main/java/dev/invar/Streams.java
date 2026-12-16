@@ -241,7 +241,7 @@ final class Streams {
 
         Sound(int id) {
             this.id = id;
-            thread = new HandlerThread("mbui-sound-" + id);
+            thread = new HandlerThread("invar-sound-" + id);
             thread.start();
             handler = new Handler(thread.getLooper());
         }
@@ -363,9 +363,9 @@ final class Streams {
             s.video.command(cmd, data);
         });
         if (cmd.startsWith("latch ")) {
-            String throwShow = env("MBUI_STREAM_THROW_SHOW");
+            String throwShow = env("INVAR_STREAM_THROW_SHOW");
             if (throwShow != null && throwShow.equals(String.valueOf(++shows)))
-                throw new RuntimeException("MBUI_STREAM_THROW_SHOW: show " + shows);
+                throw new RuntimeException("INVAR_STREAM_THROW_SHOW: show " + shows);
         }
     }
 
@@ -389,10 +389,10 @@ final class Streams {
     // Read test env vars on demand via Os.getenv (not static final System.getenv) so class initialization
     // order (e.g. WarmUp calling h264Here() before MainActivity applies intent env) cannot freeze stale values.
     private static String env(String name) {
-        return android.system.Os.getenv(name);
+        return Env.get(name);
     }
 
-    // MBUI_STREAM_THROW_SHOW=N (a test's, android-streams.sh thrown): the Nth show() throws, for the host to clear
+    // INVAR_STREAM_THROW_SHOW=N (a test's, android-streams.sh thrown): the Nth show() throws, for the host to clear
     private static int shows;
 
     // A host contract injects a synchronous codec failure, which MediaCodec can throw instead of calling onError.
@@ -402,8 +402,8 @@ final class Streams {
         Stream s = streams.get(id);
         if (s != null && s.own != null) s.own.show(ts);
         else if (s != null) onGl(() -> s.show(ts));
-        String throwShow = env("MBUI_STREAM_THROW_SHOW");
-        if (throwShow != null && throwShow.equals(String.valueOf(++shows))) throw new RuntimeException("MBUI_STREAM_THROW_SHOW: show " + shows);
+        String throwShow = env("INVAR_STREAM_THROW_SHOW");
+        if (throwShow != null && throwShow.equals(String.valueOf(++shows))) throw new RuntimeException("INVAR_STREAM_THROW_SHOW: show " + shows);
     }
 
     static void close(int id) {
@@ -413,11 +413,11 @@ final class Streams {
         onGlRetire(s::close);
     }
 
-    // MBUI_STREAM_HOLD_DECODER=MS (a test's, android-streams.sh anew): as the context is lost each decoder's thread held
+    // INVAR_STREAM_HOLD_DECODER=MS (a test's, android-streams.sh anew): as the context is lost each decoder's thread held
     // that long first, as on a CPU it does not get, so the GL thread's frames after the new context come before
     // anything the decoder does about it
     private static int holdDecoder() {
-        String v = env("MBUI_STREAM_HOLD_DECODER");
+        String v = env("INVAR_STREAM_HOLD_DECODER");
         if (v == null || v.isEmpty()) return 0;
         try {
             return Integer.parseInt(v);
@@ -726,7 +726,7 @@ final class Streams {
         private int width, height;
         private boolean released;
         private static boolean scripted() {
-            return "script".equals(env("MBUI_STREAM_CODEC"));
+            return "script".equals(env("INVAR_STREAM_CODEC"));
         }
         /** The SurfaceTexture it draws on and its number (GL thread sets them; its frames arrive on this thread). */
         private volatile SurfaceTexture st;
@@ -734,7 +734,7 @@ final class Streams {
 
         H264(Stream stream) {
             this.stream = stream;
-            thread = new HandlerThread("mbui-h264-" + stream.id);
+            thread = new HandlerThread("invar-h264-" + stream.id);
             thread.start();
             handler = new Handler(thread.getLooper());
         }
@@ -756,7 +756,7 @@ final class Streams {
             for (Object[] o; (o = old.poll()) != null; ) letGo((SurfaceTexture) o[0], (Surface) o[1]);
         }
 
-        /** Its thread held `ms` from now (a test's: MBUI_STREAM_HOLD_DECODER). */
+        /** Its thread held `ms` from now (a test's: INVAR_STREAM_HOLD_DECODER). */
         void hold(int ms) {
             Host.log("stream " + stream.id + ": decoder held " + ms + " ms");
             handler.post(() -> android.os.SystemClock.sleep(ms));
@@ -822,8 +822,8 @@ final class Streams {
                         }
                         buffer.clear();
                         buffer.put(b);
-                        String failInput = env("MBUI_STREAM_FAIL_INPUT");
-                        if (failInput != null && failInput.equals(String.valueOf(++inputCalls))) throw new IllegalStateException("MBUI_STREAM_FAIL_INPUT: input " + inputCalls);
+                        String failInput = env("INVAR_STREAM_FAIL_INPUT");
+                        if (failInput != null && failInput.equals(String.valueOf(++inputCalls))) throw new IllegalStateException("INVAR_STREAM_FAIL_INPUT: input " + inputCalls);
                         c.queue(index, b.length, (long) ts, w[4].equals("1") ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
                     } catch (Exception e) {
                         Host.log("stream " + stream.id + ": the H.264 decoder failed: " + e);
@@ -867,9 +867,9 @@ final class Streams {
             }
             if (scripted()) {
                 // (the scripted decoder: what it says in an order of its own, a frame drawn for each it is told to show)
-                String failStart = env("MBUI_STREAM_FAIL_START");
+                String failStart = env("INVAR_STREAM_FAIL_START");
                 if (failStart != null && failStart.equals(String.valueOf(++startCalls))) {
-                    Host.log("stream " + stream.id + ": no H.264 decoder: java.lang.IllegalStateException: MBUI_STREAM_FAIL_START: start " + startCalls);
+                    Host.log("stream " + stream.id + ": no H.264 decoder: java.lang.IllegalStateException: INVAR_STREAM_FAIL_START: start " + startCalls);
                     stream.say("c nostart " + g);
                     return;
                 }
@@ -898,8 +898,8 @@ final class Streams {
                     format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1);
                     format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1);
                 }
-                String failStart = env("MBUI_STREAM_FAIL_START");
-                if (failStart != null && failStart.equals(String.valueOf(++startCalls))) throw new IllegalStateException("MBUI_STREAM_FAIL_START: start " + startCalls);
+                String failStart = env("INVAR_STREAM_FAIL_START");
+                if (failStart != null && failStart.equals(String.valueOf(++startCalls))) throw new IllegalStateException("INVAR_STREAM_FAIL_START: start " + startCalls);
                 made.setCallback(callback(g), handler);
                 made.configure(format, surface, null, 0);
                 made.start();
@@ -986,7 +986,7 @@ final class Streams {
         }
 
         /**
-         * MBUI_STREAM_CODEC=script (android-streams.sh's, the check CI holds to): a decoder whose callbacks come in an
+         * INVAR_STREAM_CODEC=script (android-streams.sh's, the check CI holds to): a decoder whose callbacks come in an
          * order of its own, not the system's: four input buffers free as it starts; a frame queued comes out at once
          * in the output buffer of its number, its input buffer free again; one released is drawn onto the surface
          * (a Canvas: its frame-available, as a decoder's). What the check then holds is this host's own: the commands
@@ -1150,7 +1150,7 @@ final class Streams {
         Own(Stream stream) {
             this.stream = stream;
             sid = stream.id;
-            thread = new HandlerThread("mbui-stream-" + sid);
+            thread = new HandlerThread("invar-stream-" + sid);
             thread.start();
             handler = new Handler(thread.getLooper());
         }
@@ -1808,7 +1808,7 @@ final class Streams {
 
         Jpeg(Stream stream) {
             this.stream = stream;
-            executor = Executors.newSingleThreadExecutor(r -> new Thread(r, "mbui-jpeg-" + stream.id));
+            executor = Executors.newSingleThreadExecutor(r -> new Thread(r, "invar-jpeg-" + stream.id));
         }
 
         void frame(byte[] data, double ts) {

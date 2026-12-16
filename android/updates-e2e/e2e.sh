@@ -114,9 +114,9 @@ check() {
     app_pid="$("$ADB" logcat -d -T "$start_ts" -v brief -s E2E:I | grep "run=$run_id " | head -1 | sed -n 's/.*( *\([0-9][0-9]*\)).*/\1/p')"
   fi
   if [ -n "$app_pid" ]; then
-    "$ADB" logcat -d -T "$start_ts" --pid="$app_pid" -v time -s E2E:I mbui:I AndroidRuntime:E | grep -v '^---------' > "$OUT/run.log" || true
+    "$ADB" logcat -d -T "$start_ts" --pid="$app_pid" -v time -s E2E:I invar:I AndroidRuntime:E | grep -v '^---------' > "$OUT/run.log" || true
   else
-    "$ADB" logcat -d -T "$start_ts" -v time -s E2E:I mbui:I AndroidRuntime:E | grep "run=$run_id" > "$OUT/run.log" || true
+    "$ADB" logcat -d -T "$start_ts" -v time -s E2E:I invar:I AndroidRuntime:E | grep "run=$run_id" > "$OUT/run.log" || true
   fi
   sed 's/^[0-9-]* //' "$OUT/run.log"
   grep -q "run=$run_id done$" "$OUT/run.log" || { echo "  not done in 30 s"; st=1; }

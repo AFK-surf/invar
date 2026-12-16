@@ -2,15 +2,16 @@
 // IFileOpenDialog over the window, on a thread of its own, so the window goes on drawing behind it — zero-copy
 // metadata + path when by_path=true (`kind & 32`), or read whole when by_path=false including hold=true), and let go
 // on the window from outside (packages/ui/src/drop.pion: the window an OLE drop target, Explorer's files as it holds
-// them over it), posting `mbui.drop` with `"paths":[{"path","dir","size"}]` queried via metadata only and reading file
+// them over it), posting `invar.drop` with `"paths":[{"path","dir","size"}]` queried via metadata only and reading file
 // bytes lazily only if the app actually consumes `dropped_pick` / `mb_host_pick_state` (`forget_dropped` /
 // `mb_host_pick_end` releases the slot with zero disk reads). Whole-file reads cap at 1 GB; folders let go come with
 // their files named by their way down from where they were dropped ("照片/2026/a.jpg"), each folder itself named with
 // a "/" at its end and no bytes; the system's hidden files of a folder (Thumbs.db, desktop.ini) left out, as the Mac
 // leaves out .DS_Store.
-// MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no dialog (scripted runs).
+// INVAR_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no dialog (scripted runs).
 // Included by win_app.c before win_device.h, whose clipboard reads read files with it (its hwnd, scale above).
 #include <ole2.h>
+#include "invar_env.h"
 #include <shobjidl.h>
 #include <stdint.h>
 
@@ -272,7 +273,7 @@ static win_pick *pick_of(int32_t id) {
 }
 
 // A slot for a new ask: prefer an empty slot; else evict the oldest finished non-lazy slot; else evict
-// the oldest unconsumed lazy_drop slot (so non-ui hosts ignoring mbui.drop cannot wedge the 32-slot pool).
+// the oldest unconsumed lazy_drop slot (so non-ui hosts ignoring invar.drop cannot wedge the 32-slot pool).
 static win_pick *pick_new(void) {
   AcquireSRWLockExclusive(&picks_lock);
   win_pick *p = NULL;
@@ -429,7 +430,7 @@ int32_t mb_host_pick_start(int32_t kind) {
   p->by_path = by_path;
   p->pick_folder = (kind == 4);
   p->reading = 1;
-  const WCHAR *canned = _wgetenv(L"MBUI_PICK_FILES");
+  const WCHAR *canned = invar_wgetenv(L"INVAR_PICK_FILES");
   if (canned && *canned) {
     WCHAR *all = _wcsdup(canned), *next = NULL;
     for (WCHAR *t = wcstok_s(all, L"|", &next); t; t = wcstok_s(NULL, L"|", &next)) pick_paths_add(p, t);
@@ -574,11 +575,11 @@ void mb_host_picked_release(int32_t file) { (void)file; }
 
 // ---- let go on the window ----
 
-// where it is held, posted on `mbui.drop` as it moves ({"type":"over","x","y","wid"}, {"type":"left","wid"}), then let
+// where it is held, posted on `invar.drop` as it moves ({"type":"over","x","y","wid"}, {"type":"left","wid"}), then let
 // go, with its metadata-only paths and lazy pick id ({"type":"drop","x","y","pick","paths":[{"path","dir","size"}],"wid"}).
 // Each window of the run takes what is let go on it (its own target: drop_targets, its number and whether what is held
 // over it has files), where it is said in that window's points and with its number.
-static void drop_post(const char *json) { mb_post("mbui.drop", json, strlen(json), NULL, 0); }
+static void drop_post(const char *json) { mb_post("invar.drop", json, strlen(json), NULL, 0); }
 
 typedef struct {
   char *buf;
@@ -638,7 +639,7 @@ static void win_drop_sb_put_json_str(win_drop_sb *sb, const char *s) {
   win_drop_sb_puts(sb, "\"");
 }
 
-// Builds `mbui.drop` payload with metadata-only `"paths":[{"path","dir","size"}]` (zero ReadFile).
+// Builds `invar.drop` payload with metadata-only `"paths":[{"path","dir","size"}]` (zero ReadFile).
 // Caller owns returned malloc'd UTF-8 JSON string (NULL on OOM).
 static char *win_drop_build_json(double x, double y, int pid, int wid, WCHAR *const *paths, int npaths) {
   win_drop_sb sb = {0};
@@ -942,7 +943,7 @@ static int save_ask_start(win_save_ask *a) {
   return 1;
 }
 
-// a scripted run's answer (MBUI_DOWNLOADS_DIR): `dir`\`name` into `out` (`cap` wide chars), nothing made there; 0
+// a scripted run's answer (INVAR_DOWNLOADS_DIR): `dir`\`name` into `out` (`cap` wide chars), nothing made there; 0
 // where it does not fit
 static int save_ask_scripted(const WCHAR *dir, const WCHAR *name, WCHAR *out, size_t cap) {
   if (!dir || !*dir || !name || !*name || !out || cap == 0) return 0;

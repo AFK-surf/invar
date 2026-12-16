@@ -11,8 +11,8 @@ its tag 1.1.3: github.com/ymnk/jzlib).
   manifest). The inflate and gzip classes stay: ZStream, which the deflater extends, names them, so dropping them
   would mean changing upstream's code; R8 leaves out of the app what it does not reach.
 - Why it is here: it is the deflater whose bytes an Android update's delta is checked against
-  (`libs/mbui/android/app/src/main/java/dev/mbui/Delta.java`); the same code repacks the release's APK on the
-  build machine (`libs/mbui/tools/apk`), so a phone deflating the entries it made comes to the released bytes.
+  (`android/app/src/main/java/dev/invar/Delta.java`); the same code repacks the release's APK on the
+  build machine (the app's release tooling), so a phone deflating the entries it made comes to the released bytes.
   The system's `java.util.zip.Deflater` differs between Android versions and CPUs. Its version and the parameters
   Delta.java gives it are part of the delta format: a change to either makes every installed app fall back to a
   whole download once.

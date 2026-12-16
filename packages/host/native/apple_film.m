@@ -1,4 +1,4 @@
-// mbui's film on Apple's systems (src/film): a frame's instances drawn by the host's renderer offscreen and read back
+// Invar's film on Apple's systems (src/film): a frame's instances drawn by the host's renderer offscreen and read back
 // (src/host/apple_render.m, mb_render_read), written into an H.264 MP4 by AVFoundation's writer at the frame it is to
 // be; and what a program run from the command line needs besides: its arguments, a line said, a file read or
 // written, the main queue turned for what the host tells there (a picture decoded).
@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "invar_env.h"
 #include <string.h>
 #include <stdatomic.h>
 #include <unistd.h>
@@ -281,7 +282,7 @@ void mbf_spin(double ms) { CFRunLoopRunInMode(kCFRunLoopDefaultMode, ms / 1000.0
 // The process's environment variable `name` ("" when unset).
 moonbit_string_t mbf_arg(moonbit_string_t name) {
   @autoreleasepool {
-    const char *v = getenv(ns(name).UTF8String);
+    const char *v = invar_getenv(ns(name).UTF8String);
     return mb(v ? [NSString stringWithUTF8String:v] ?: @"" : @"");
   }
 }

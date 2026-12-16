@@ -9,7 +9,7 @@ import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
 
 /**
- * A login of a site the app does not hold itself, from the system's autofill service (mbui/hostapi {@code autofill},
+ * A login of a site the app does not hold itself, from the system's autofill service (packages/hostapi {@code autofill},
  * src/hostapi/autofill.mbt): what a browser does for its pages. While the app asks, {@link MBView} says it holds a login
  * form of that site (two virtual fields, an account and a password, under the site's web domain), and the autofill
  * service (1Password, Google's, whichever the person chose in the system's settings) is asked for it as the person

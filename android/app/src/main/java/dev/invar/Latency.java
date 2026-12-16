@@ -11,7 +11,7 @@ import java.util.Random;
  * How long input takes to show on this phone's screen (a drive's {@code latency MODE TEXT}, Host.drive 12;
  * the app's scripts/latency.sh): from when an event arrives to when the frame showing it was presented by the
  * display, as the system says of the frame (EGL_ANDROID_get_frame_timestamps' display present time,
- * android_host.c's latencyFrame). mbui's src/host/mac_latency.h is the Mac's, and says why runs are compared by their
+ * android_host.c's latencyFrame). Invar's src/host/mac_latency.h is the Mac's, and says why runs are compared by their
  * medians. For people to read, never a check's condition.
  *
  * <p>Events come from a thread of their own at any time within a refresh, posted to the main thread as the system's
@@ -226,7 +226,7 @@ final class Latency {
     }
 
     private static int envInt(String name, int dflt) {
-        String v = System.getenv(name);
+        String v = Env.get(name);
         try {
             return v == null || v.isEmpty() ? dflt : Integer.parseInt(v);
         } catch (NumberFormatException e) {
@@ -235,8 +235,8 @@ final class Latency {
     }
 
     private static void run() {
-        events0 = envInt("MBUI_LATENCY_EVENTS", 300);
-        warmup0 = envInt("MBUI_LATENCY_WARMUP", 30);
+        events0 = envInt("INVAR_LATENCY_EVENTS", 300);
+        warmup0 = envInt("INVAR_LATENCY_WARMUP", 30);
         MBView v = Host.view;
         float refresh = v != null && v.getDisplay() != null ? v.getDisplay().getRefreshRate() : 60;
         float step = 3 * (v != null ? v.density : 1);
@@ -311,8 +311,8 @@ final class Latency {
 
     private static String report(float refresh) {
         synchronized (Latency.class) {
-            // (MBUI_LATENCY_SAY=1: the first frames as the system told them, for a run whose frames never show)
-            if ("1".equals(System.getenv("MBUI_LATENCY_SAY")))
+            // (INVAR_LATENCY_SAY=1: the first frames as the system told them, for a run whose frames never show)
+            if ("1".equals(Env.get("INVAR_LATENCY_SAY")))
                 for (int i = 0; i < Math.min(8, frames.size()); i++) {
                     Fr f = frames.get(i);
                     Host.log("LATENCY frame " + f.id + " end " + f.end + " times " + Arrays.toString(f.t));

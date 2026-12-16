@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Google Password Manager ({@code com.google.android.gms}) enforces its own static browser allowlist for
  * {@code setOrigin}, whereas third-party {@code CredentialProviderService} providers enabled in system settings
  * (1Password, Bitwarden, Proton Pass, KeePassDX, etc.) can sign when allowed by the user. {@link #able()} therefore
- * reports {@code 1} only when a non-GMS credential provider is enabled (or {@code MBUI_ANDROID_PASSKEYS=1}), leaving
+ * reports {@code 1} only when a non-GMS credential provider is enabled (or {@code INVAR_ANDROID_PASSKEYS=1}), leaving
  * GMS-only devices on the station's non-intercepted fallback so sign-in pages never stall.
  */
 final class Passkeys {
@@ -219,7 +219,7 @@ final class Passkeys {
         static boolean able(Context ctx) {
             CredentialManager cm = ctx.getSystemService(CredentialManager.class);
             if (cm == null) return false;
-            if ("1".equals(android.system.Os.getenv("MBUI_ANDROID_PASSKEYS"))) return true;
+            if ("1".equals(Env.get("INVAR_ANDROID_PASSKEYS"))) return true;
             ContentResolver cr = ctx.getContentResolver();
             boolean readSettings = false;
             try {

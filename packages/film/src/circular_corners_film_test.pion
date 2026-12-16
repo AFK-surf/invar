@@ -115,7 +115,7 @@ test "film: View::circular_corners draws circular arc box and clip on GPU" {
   ccf_check(cs_sh.2 > 200 && cs_sh.0 < 80, "smooth clip shoulder (24,16) must be blue, got (\{cs_sh.0},\{cs_sh.1},\{cs_sh.2})")
   ccf_check(cc_sh.0 > 250 && cc_sh.1 > 250 && cc_sh.2 > 250, "circular clip shoulder (24,16) must be clipped (white), got (\{cc_sh.0},\{cc_sh.1},\{cc_sh.2})")
 
-  // 3. Populated frame (triggers fast-rect batching / MBUI_FAST_RECT=1): negative radius must NOT enter is_simple_rect.
+  // 3. Populated frame (triggers fast-rect batching / INVAR_FAST_RECT=1): negative radius must NOT enter is_simple_rect.
   let px_fast = ccf_render(w, h, "box_circ_fast", fn(root : view::View) {
     root.box(fn(bg) {
       bg.width(100.0).height(100.0).ground(ui::rgba(255, 255, 255, 255)) |> ignore

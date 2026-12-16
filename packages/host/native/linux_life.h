@@ -1,7 +1,7 @@
 // The app's life on Linux, and what the system says of it (win_life.h's, the Linux way). Included by linux_app.c after
 // its keys (its window, schedule, app_state above).
 //
-// A program that is an app has an identity: MBUI_APP_ID (and MBUI_APP_NAME, MBUI_SCHEMES), from its environment (its
+// A program that is an app has an identity: INVAR_APP_ID (and INVAR_APP_NAME, INVAR_SCHEMES), from its environment (its
 // desktop entry runs it so: the Linux install script). Such an app:
 // - runs once for its person: started again, the one that runs is brought to the front and handed the link this one
 //   was started with, and this one ends, as the program starts, before any of it runs (its core on the same files:
@@ -14,9 +14,9 @@
 //   clicked, or the app started again, brings it back; the icon's menu (the app's words: menu_setup's `"role": "tray"`
 //   menu) brings it back or quits. Where the desktop shows none (GNOME's own), its window closed ends it, as apps
 //   there do: nothing would show that it runs;
-// - is opened with a link of its schemes (MBUI_SCHEMES, "myapp,myapp-beta"): as it starts, or the one running is.
+// - is opened with a link of its schemes (INVAR_SCHEMES, "myapp,myapp-beta"): as it starts, or the one running is.
 // A program without one (a demo, a test app's scripted run) ends as its window closes, as before. So does a window of
-// the app's own (@hostapi.window_open: the program run again with MBUI_WINDOW): it runs beside the app's one run, not
+// the app's own (@hostapi.window_open: the program run again with INVAR_WINDOW): it runs beside the app's one run, not
 // handed to it, with no icon among the desktop's and none of its notifications.
 // Said to the app on the system's channel (packages/hostapi/src/system.pion): `shown` with how long it was away as its window
 // comes back after it was put away and as the computer wakes from sleep (logind's PrepareForSleep), `link`, `network`
@@ -24,6 +24,7 @@
 // chosen.
 #include <arpa/inet.h>
 #include "linux_spawn_env.h"
+#include "invar_env.h"
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -45,17 +46,17 @@ static char *activation_token;  // the desktop's leave for the window to come to
 
 // the app's identity ("": the program is none), its name (else the window's title)
 static const char *app_id(void) {
-  const char *v = getenv("MBUI_APP_ID");
+  const char *v = invar_getenv("INVAR_APP_ID");
   return v ? v : "";
 }
 static const char *app_name(void) {
-  const char *v = getenv("MBUI_APP_NAME");
+  const char *v = invar_getenv("INVAR_APP_NAME");
   return v && *v ? v : window_title ? window_title : app_id();
 }
 
-// a link of the app's schemes (MBUI_SCHEMES: "myapp,myapp-beta"), else 0
+// a link of the app's schemes (INVAR_SCHEMES: "myapp,myapp-beta"), else 0
 static int app_link(const char *s) {
-  const char *schemes = getenv("MBUI_SCHEMES");
+  const char *schemes = invar_getenv("INVAR_SCHEMES");
   const char *colon = s ? strchr(s, ':') : NULL;
   if (!schemes || !colon || colon == s) return 0;
   size_t n = (size_t)(colon - s);
@@ -385,28 +386,28 @@ static int32_t notice_drive(int click, const char *words) {
 
 // ---- windows of its own ----
 
-// a window of the app's own (@hostapi.window_open): MBUI_WINDOW said by whoever started it
+// a window of the app's own (@hostapi.window_open): INVAR_WINDOW said by whoever started it
 static int window_run(void) {
-  const char *w = getenv("MBUI_WINDOW");
+  const char *w = invar_getenv("INVAR_WINDOW");
   return w && *w;
 }
 
 static int single_instance_disabled(void) {
-  return mb_single_instance_disabled_str(getenv("MBUI_NO_SINGLE_INSTANCE"));
+  return mb_single_instance_disabled_str(invar_getenv("INVAR_NO_SINGLE_INSTANCE"));
 }
 
 static int single_instance_deferred(void) {
-  return mb_single_instance_deferred_str(getenv("MBUI_SINGLE_INSTANCE"));
+  return mb_single_instance_deferred_str(invar_getenv("INVAR_SINGLE_INSTANCE"));
 }
 
 // Another window of the app's (@hostapi.window_open): the program run again (/proc/self/exe), its environment this
-// one's with MBUI_WINDOW=<what>; a run of its own beside this one (window_run), ending as its window closes or as this
-// run ends. (GLib reaps it: no G_SPAWN_DO_NOT_REAP_CHILD.) Its stdin is a pipe from this run (MBUI_WINDOW_OF says so): a
+// one's with INVAR_WINDOW=<what>; a run of its own beside this one (window_run), ending as its window closes or as this
+// run ends. (GLib reaps it: no G_SPAWN_DO_NOT_REAP_CHILD.) Its stdin is a pipe from this run (INVAR_WINDOW_OF says so): a
 // byte on it brings its window to the front (mb_host_window_front, window_front_heard), the pipe's end says this run
 // has ended, and writing to it finds whether it still runs.
 static GHashTable *window_pipes;  // what each was started for, the last for each: the pipe's end to write to (+1)
 // (the windows of this run, beside its first: linux_app.c mb_host_windows; a window of the app's own is another run of
-// it where the app says so, or where it is one itself: MBUI_WINDOW)
+// it where the app says so, or where it is one itself: INVAR_WINDOW)
 int32_t mb_host_window_opens(void) { return 1; }
 int32_t mb_host_window_open(moonbit_string_t what_s) {
   char *what = utf8(what_s);
@@ -414,8 +415,8 @@ int32_t mb_host_window_open(moonbit_string_t what_s) {
     g_free(what);
     return 0;
   }
-  char **env = g_environ_setenv(g_get_environ(), "MBUI_WINDOW", what, TRUE);
-  env = g_environ_setenv(env, "MBUI_WINDOW_OF", "1", TRUE);
+  char **env = g_environ_setenv(g_get_environ(), "INVAR_WINDOW", what, TRUE);
+  env = g_environ_setenv(env, "INVAR_WINDOW_OF", "1", TRUE);
   char *argv[] = {"/proc/self/exe", NULL};
   GError *e = NULL;
   int in = -1;
@@ -456,7 +457,7 @@ int32_t mb_host_window_front(moonbit_string_t what_s) {
 }
 
 // A window of the app's own, told by the run that opened it (its stdin: mb_host_window_front): to the front. That run
-// gone, however it ended, this one ends too (a window run by hand, with no MBUI_WINDOW_OF, reads nothing).
+// gone, however it ended, this one ends too (a window run by hand, with no INVAR_WINDOW_OF, reads nothing).
 static gboolean window_front_heard(gint fd, GIOCondition cond, gpointer data) {
   (void)cond;
   (void)data;
@@ -467,7 +468,7 @@ static gboolean window_front_heard(gint fd, GIOCondition cond, gpointer data) {
   return G_SOURCE_CONTINUE;
 }
 static void window_front_listen(void) {
-  if (window_run() && getenv("MBUI_WINDOW_OF")) g_unix_fd_add(0, G_IO_IN | G_IO_HUP, window_front_heard, NULL);
+  if (window_run() && invar_getenv("INVAR_WINDOW_OF")) g_unix_fd_add(0, G_IO_IN | G_IO_HUP, window_front_heard, NULL);
 }
 
 // ---- once for its person ----
@@ -517,7 +518,7 @@ static void life_ensure_single(void) {
   // (a window of its own: beside the one run, not handed to it, no tray/unique GApplication)
   if (window_run()) return;
   if (!g_application_id_is_valid(id)) {
-    fprintf(stdout, "linux: MBUI_APP_ID %s is no application id: not once for its person\n", id);
+    fprintf(stdout, "linux: INVAR_APP_ID %s is no application id: not once for its person\n", id);
     fflush(stdout);
     return;
   }
@@ -562,7 +563,7 @@ static void life_ensure_single(void) {
   _exit(0);
 }
 
-// As the program starts, before main (its constructors): set prgname and, unless MBUI_SINGLE_INSTANCE=gui
+// As the program starts, before main (its constructors): set prgname and, unless INVAR_SINGLE_INSTANCE=gui
 // defers registration to mb_host_run(), check whether this is the app's one run.
 __attribute__((constructor)) static void life_begin(void) {
   const char *id = app_id();
@@ -1013,7 +1014,7 @@ static void on_system_bus(GObject *o, GAsyncResult *r, gpointer data) {
 // Canonical's LauncherEntry, which Ubuntu's dock and KDE's task manager draw (GNOME's own dock shows none): the count
 // said on the session bus for the app's desktop entry (application://<id>.desktop) as it changes, and given to a dock
 // that asks for it (Query: one started after it was said). Only where the program is an app (its id: its entry's name).
-#define BADGE_PATH "/com/canonical/unity/launcherentry/mbui"
+#define BADGE_PATH "/com/canonical/unity/launcherentry/invar"
 static int badge_n;
 static guint badge_object;
 
@@ -1122,8 +1123,8 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
 
 // Self-heal an existing autostart `.desktop` entry that still points directly into `/releases/<build>/`.
 static void auto_launch_heal(void) {
-  const char *w = getenv("MBUI_WINDOW");
-  const char *wo = getenv("MBUI_WINDOW_OF");
+  const char *w = invar_getenv("INVAR_WINDOW");
+  const char *wo = invar_getenv("INVAR_WINDOW_OF");
   if ((w && *w) || (wo && *wo)) return;
   char resolved[1280];
   if (!launcher_exec_path(resolved, sizeof resolved) || strstr(resolved, "/releases/")) return;

@@ -650,7 +650,7 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
   }
 
   async function verifyScrollShiftParity(backendKind, sc) {
-    const f = await loadIframe('/iframe?MBUI_WEB_BACKEND=' + backendKind, sc.cssW, sc.cssH);
+    const f = await loadIframe('/iframe?INVAR_WEB_BACKEND=' + backendKind, sc.cssW, sc.cssH);
     const w = f.contentWindow;
     const H = w.__mbhost;
     const B = w.__bench;
@@ -720,7 +720,7 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
   }
 
   async function runScenarioWindow(backendKind, sc) {
-    const f = await loadIframe('/iframe?MBUI_WEB_BACKEND=' + backendKind, sc.cssW, sc.cssH);
+    const f = await loadIframe('/iframe?INVAR_WEB_BACKEND=' + backendKind, sc.cssW, sc.cssH);
     const w = f.contentWindow;
     const H = w.__mbhost;
     const B = w.__bench;

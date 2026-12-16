@@ -24,9 +24,10 @@ typedef struct {
   const char *snap;
   const char *gio_use_portals;
   const char *browser;
-  const char *mbui_script;
-  const char *mbui_drive;
-  const char *mbui_drive_b64;
+  const char *invar_script;
+  const char *invar_drive;
+  const char *invar_drive_b64;
+  const char *old_script;  // the switch said under its old name only (invar_env.h)
   int has_handler;
   int handler_queries;
   int browser_spawns;
@@ -46,9 +47,10 @@ static const char *fake_getenv(const char *name) {
   if (strcmp(name, "SNAP") == 0) return g_env.snap;
   if (strcmp(name, "GIO_USE_PORTALS") == 0) return g_env.gio_use_portals;
   if (strcmp(name, "BROWSER") == 0) return g_env.browser;
-  if (strcmp(name, "MBUI_SCRIPT") == 0) return g_env.mbui_script;
-  if (strcmp(name, "MBUI_DRIVE") == 0) return g_env.mbui_drive;
-  if (strcmp(name, "MBUI_DRIVE_B64") == 0) return g_env.mbui_drive_b64;
+  if (strcmp(name, "INVAR_SCRIPT") == 0) return g_env.invar_script;
+  if (strcmp(name, "INVAR_DRIVE") == 0) return g_env.invar_drive;
+  if (strcmp(name, "INVAR_DRIVE_B64") == 0) return g_env.invar_drive_b64;
+  if (strcmp(name, "MBUI_SCRIPT") == 0) return g_env.old_script;
   return NULL;
 }
 
@@ -138,10 +140,10 @@ static void test_flatpak_and_snap(void) {
 
 // 4. Browser login dispatch guard matrix.
 static void test_login_dispatch_guard_matrix(void) {
-  // BROWSER + MBUI_DRIVE_B64: BROWSER runs once, system launcher runs 0 times.
+  // BROWSER + INVAR_DRIVE_B64: BROWSER runs once, system launcher runs 0 times.
   reset_env();
   g_env.browser = "/usr/bin/fake-browser";
-  g_env.mbui_drive_b64 = "1";
+  g_env.invar_drive_b64 = "1";
   int ok = mb_linux_dispatch_browser_login("https://auth.example/login", "https", fake_getenv, fake_file_exists,
                                            fake_has_handler, fake_spawn_browser, fake_launch_system, NULL);
   CHECK(ok == 1);
@@ -149,13 +151,13 @@ static void test_login_dispatch_guard_matrix(void) {
   CHECK(g_env.system_launches == 0);
 
   // No BROWSER + any scripted env var: returns 1 without launching system browser.
-  const char *vars[3] = {"MBUI_SCRIPT", "MBUI_DRIVE", "MBUI_DRIVE_B64"};
+  const char *vars[3] = {"INVAR_SCRIPT", "INVAR_DRIVE", "INVAR_DRIVE_B64"};
   for (int i = 0; i < 3; i++) {
     reset_env();
     g_env.has_handler = 1;
-    if (i == 0) g_env.mbui_script = "1";
-    else if (i == 1) g_env.mbui_drive = "1";
-    else g_env.mbui_drive_b64 = "1";
+    if (i == 0) g_env.invar_script = "1";
+    else if (i == 1) g_env.invar_drive = "1";
+    else g_env.invar_drive_b64 = "1";
     (void)vars[i];
     ok = mb_linux_dispatch_browser_login("https://auth.example/login", "https", fake_getenv, fake_file_exists,
                                          fake_has_handler, fake_spawn_browser, fake_launch_system, NULL);
@@ -188,11 +190,29 @@ static void test_error_formatting_no_secret_leak(void) {
   CHECK(strcmp(buf, "open-url failed (unknown:0)\n") == 0);
 }
 
+// 5. A switch said under its old name only is read; its own name, said, wins; a name of no switch has no old name.
+static void test_switch_old_name(void) {
+  reset_env();
+  CHECK(!mb_linux_scripted(fake_getenv));
+  g_env.old_script = "1";
+  CHECK(mb_linux_scripted(fake_getenv));
+  CHECK(strcmp(mb_linux_switch(fake_getenv, "INVAR_SCRIPT"), "1") == 0);
+  g_env.invar_script = "2";
+  CHECK(strcmp(mb_linux_switch(fake_getenv, "INVAR_SCRIPT"), "2") == 0);
+  char old[32], tiny[8];
+  CHECK(invar_env_old_name("INVAR_SCRIPT", old, sizeof old) && strcmp(old, "MBUI_SCRIPT") == 0);
+  CHECK(!invar_env_old_name("BROWSER", old, sizeof old));
+  CHECK(!invar_env_old_name("INVAR_TOO_LONG", tiny, sizeof tiny));
+  CHECK(invar_prop_old_name("debug.invar.probe", old, sizeof old) && strcmp(old, "debug.mbui.probe") == 0);
+  CHECK(!invar_prop_old_name("debug.other.probe", old, sizeof old));
+}
+
 int main(void) {
   test_no_handler_desktop();
   test_gio_use_portals();
   test_flatpak_and_snap();
   test_login_dispatch_guard_matrix();
+  test_switch_old_name();
   test_error_formatting_no_secret_leak();
 
   if (!g_failed) {

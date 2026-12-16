@@ -93,7 +93,7 @@ pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View)
 ///|
 /// Opens the window and runs `tree`, made once, until it closes (`theme`: the theme its nodes are drawn in, followed
 /// as it changes). No old frame is built around it. `transitions_only` defaults to true so changes settle at once
-/// unless wrapped in `@view.transition`. On Windows under `MBUI_SINGLE_INSTANCE=gui`, `run` also starts the host log
+/// unless wrapped in `@view.transition`. On Windows under `INVAR_SINGLE_INSTANCE=gui`, `run` also starts the host log
 /// file and flushes any lines buffered before startup.
 pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, transitions_only? : Bool) -> Unit {
   let transitions_only = transitions_only.unwrap_or(true)
@@ -124,14 +124,14 @@ fn drive_init_or_fail_with(script : String, on_exit : (Int) -> Unit) -> Unit {
     Some(f) => f()
     None =>
     if script != "" {
-      h_log("DRIVE END 1: MBUI_DRIVE set but ui::enable_drive() was not called")
+      h_log("DRIVE END 1: INVAR_DRIVE set but ui::enable_drive() was not called")
       on_exit(1)
     }
   }
 }
 
 fn drive_init_or_fail() -> Unit {
-  drive_init_or_fail_with(hostapi::env_text("MBUI_DRIVE"), fn(code) { hostapi::exit(code) })
+  drive_init_or_fail_with(hostapi::env_text("INVAR_DRIVE"), fn(code) { hostapi::exit(code) })
 }
 
 ///|
@@ -3922,13 +3922,13 @@ pub fn on_app_change(f : (Bool, Bool) -> Unit) -> Unit {
 }
 
 ///|
-/// MBUI_BENCH's value for a bench of the app's own: the framework's bench (its list scrolled, its 630 frames timed)
+/// INVAR_BENCH's value for a bench of the app's own: the framework's bench (its list scrolled, its 630 frames timed)
 /// does not run, and the app's draws every frame it asks for (Ctx::bench_frames).
 // moved to 00_init_order.pion: bench_app
 
 ///|
 /// A bench of the app's own (a page's, as the app's chat bench scrolls its list) draws every frame while it asks
-/// (`on`, asked each frame): only where the host was opened for it (MBUI_BENCH=3, bench_app), with the app as it
+/// (`on`, asked each frame): only where the host was opened for it (INVAR_BENCH=3, bench_app), with the app as it
 /// ships, no other path. Anywhere else (a run of the app, the framework's own bench, a scripted run's stable output,
 /// a Tester, which runs no host's run) it does nothing: no frame is asked for by it.
 pub fn Ctx::bench_frames(self : Ctx, on : Bool) -> Unit {
@@ -3958,114 +3958,114 @@ pub fn Ctx::tell(self : Ctx, key : String, f : () -> Unit) -> Unit {
 }
 
 ///|
-/// The probe of frames slower than the display's (MBUI_PROBE=1, or always on a device build that sets it): a line on
+/// The probe of frames slower than the display's (INVAR_PROBE=1, or always on a device build that sets it): a line on
 /// the log for each frame whose work took longer than `probe_slow_ms`, or that came later than that after the one
 /// before (the main thread held between them), with where its time went.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_msgs_ms
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_last_t
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_on
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_frames
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_work
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_phase
 
 ///|
 /// The memory the process holds (@hostapi.mem_bytes, MB) at the most of the span's frames, and as its last was drawn:
 /// a rise and fall within a span shows, not only where it is every 5 s.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_mem
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_since
 
 ///|
 /// The probe's frames drawn whole, in part and not at all; the share of the window they drew; the GPU's times summed.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_parts
 
 ///|
 /// Why the frames drawn whole were (@damage.Damage::why), each its count.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_why
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_share
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_damage
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_gpu
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_gpu_n
 
 ///|
 /// The process's CPU time (every thread's: the core's too, @hostapi.cpu_ms) as the probe's 2 s began.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_cpu
 
 ///|
 /// The frames of the looks alone (frame_watch.pion) as the probe's 2 s began.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_steps
 
 ///|
 /// The frames painted alone (frame_watch.pion) as the probe's 2 s began.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_paints
 
 ///|
-/// Whether the probe ran the frame before (MBUI_PROBE=1, or the device's performance record kept): as it starts again
+/// Whether the probe ran the frame before (INVAR_PROBE=1, or the device's performance record kept): as it starts again
 /// (the record turned on), what it summed before is dropped.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_live
 
 ///|
 /// The frames slower than the display's since the last summary (the record's: one count, not a line each).
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_slow
 
 ///|
 /// The second of the summary's span the last frame was in, its frames, the most of any second (fps_peak).
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_sec
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_sec_n
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_peak
 
 ///|
 /// What the last frame was for (the summary's `last`).
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_last_why
 
 ///|
-/// Whether the frame probe counts (MBUI_PROBE=1, or the device's performance record kept): what else is counted for
+/// Whether the frame probe counts (INVAR_PROBE=1, or the device's performance record kept): what else is counted for
 /// its summary (perf_also) is counted only then.
 pub fn perf_counting() -> Bool {
   probe_live.v
@@ -4075,22 +4075,22 @@ pub fn perf_counting() -> Bool {
 /// What the frames since the last summary were for, each its count and work (ms), by why (`built: <built_why>`,
 /// `painted: <painted_why>`, `looks`: frame_watch.pion's, with where it was asked or read); the heaviest one's work and
 /// why; the messages posted to the app, by channel, each its count and bytes (messages_take).
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_whys
 
 ///|
 /// The motions the frames since the last summary were for, each its count and work (ms), by the motion their why names
 /// as what read the clock (frame_watch.pion's built_motion: an Anim's key and who told it), whether it was built, laid
 /// out or painted for it.
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_motions
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_worst
 
 ///|
-// kept across runs: the probe's (MBUI_PROBE, a host's run), read by nothing else
+// kept across runs: the probe's (INVAR_PROBE, a host's run), read by nothing else
 // moved to 00_init_order.pion: probe_channels
 
 ///|
@@ -4148,22 +4148,22 @@ fn probe_top[N : collections::Ord + collections::Show](m : collections::OrderedM
 // moved to 00_init_order.pion: probe_slow_ms
 
 ///|
-/// How often the probe sums up: on the log (MBUI_PROBE=1), into the performance record.
+/// How often the probe sums up: on the log (INVAR_PROBE=1), into the performance record.
 // moved to 00_init_order.pion: probe_log_ms
 
 ///|
 // moved to 00_init_order.pion: probe_record_ms
 
 ///|
-/// The probe (above): on the log every 2 s with MBUI_PROBE=1, a line for each slow frame too; into the device's
+/// The probe (above): on the log every 2 s with INVAR_PROBE=1, a line for each slow frame too; into the device's
 /// performance record every 5 s while it is kept, its slow frames counted
 /// only. Neither: nothing summed.
 fn slow_probe(c : Ctx, t : Double, work : Double, present : Double, tree? : Double) -> Unit {
   let tree = tree.unwrap_or(0.0)
 
   if probe_on.v < 0 {
-    probe_on.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 })
-    presented.tell(hostapi::env("MBUI_PROBE_DAMAGE") == "1")
+    probe_on.v = (if hostapi::env("INVAR_PROBE") == "1" { 1 } else { 0 })
+    presented.tell(hostapi::env("INVAR_PROBE_DAMAGE") == "1")
   }
   let recording = hostapi::perf_recording()
   if probe_on.v == 0 && !recording {
@@ -4214,7 +4214,7 @@ fn slow_probe(c : Ctx, t : Double, work : Double, present : Double, tree? : Doub
     probe_mem[0] = mem
   }
   probe_last_why.v = why
-  // (what the frames were for, by why: the record's, and the log's with MBUI_PROBE=1)
+  // (what the frames were for, by why: the record's, and the log's with INVAR_PROBE=1)
   if recording || probe_on.v == 1 {
     let (k, ms) = probe_whys.get(why).unwrap_or((0, 0.0))
     probe_whys.set(why, (k + 1, ms + work + present))
@@ -4266,7 +4266,7 @@ fn slow_probe(c : Ctx, t : Double, work : Double, present : Double, tree? : Doub
 
 ///|
 /// The probe's summary of the frames since `probe_since`, as the frame at `t` comes after its span: on the log
-/// (MBUI_PROBE=1), into the record (`recording`). Its CPU and fps are of the span to `t`, whatever was drawn in it;
+/// (INVAR_PROBE=1), into the record (`recording`). Its CPU and fps are of the span to `t`, whatever was drawn in it;
 /// `fps_peak` the most frames of one second of it; `last` what its last frame was for.
 fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
   let span = t - probe_since.v
@@ -4296,7 +4296,7 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
   "avg tree/msgs/build/layout/paint/present=[\{phase_avg}] nodes=\{c.count} " +
   "drawn whole/part/none=\{probe_parts[0]}/\{probe_parts[1]}/\{probe_parts[2]} whole_why=[\{why_str}] damage_avg=\{((probe_damage.v / n * 100.0).round() / 100.0).to_string()}ms share_avg=\{((probe_share.v * 100.0 / n).round()).to_string()}% " +
   "gpu_avg=\{(if probe_gpu_n.v > 0 { (probe_gpu.v / probe_gpu_n.v.to_double() * 100.0).round() / 100.0 } else { -1.0 }).to_string()}ms slow=\{probe_slow.v}"
-  // (each line into the record, and on the log with MBUI_PROBE=1: a Mac's, which keeps no record)
+  // (each line into the record, and on the log with INVAR_PROBE=1: a Mac's, which keeps no record)
   let say = fn(line : String) {
     if probe_on.v == 1 {
       h_log("PROBE " + line)
@@ -4418,11 +4418,11 @@ fn host_clock_now() -> Bool {
 }
 
 ///|
-/// MBUI_FLIGHT_TRACE=1: once a second, as a frame begins, how many timers were moved to their advance's moment in it
+/// INVAR_FLIGHT_TRACE=1: once a second, as a frame begins, how many timers were moved to their advance's moment in it
 /// (asked late by another's run: view::Tree::once_at_late) and the most one was behind, for a run on a real machine.
 fn timers_late_trace() -> Unit {
   if timers_trace_on.v < 0 {
-    let e = hostapi::env("MBUI_FLIGHT_TRACE")
+    let e = hostapi::env("INVAR_FLIGHT_TRACE")
     timers_trace_on.v = if e != "" && e != "0" { 1 } else { 0 }
     timers_trace_at.v = hostapi::now()
   }

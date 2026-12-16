@@ -1,4 +1,4 @@
-// Files dragged in from outside on a browser (platform 4: web/host.js's drag events): the page says them on `mbui.drop`
+// Files dragged in from outside on a browser (platform 4: web/host.js's drag events): the page says them on `invar.drop`
 // as the desktop hosts do, but with no paths (`"paths":[]`) and a pick made as they are let go, read once taken.
 
 import "hostapi"

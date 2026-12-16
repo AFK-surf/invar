@@ -44,7 +44,7 @@ import javax.microedition.khronos.opengles.GL10;
  * touches are handled (the input phase of a vsync) is made at that vsync, one
  * asked for by a frame (an animation) at the next; the system's back, said in
  * a vsync's animation phase, is made by the next (back()). A run to a declared
- * moment (Host.shotAt) and mbui-render's (MBUI_DL) make and draw each frame on
+ * moment (Host.shotAt) and an offscreen render's (INVAR_DL) make and draw each frame on
  * the GL thread, as one did before (ONE).
  */
 public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
@@ -69,7 +69,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     /**
      * The app made and drawn on the GL thread alone, as before there were two (a run to a declared moment: its frames
-     * on a clock of their own, each drawn as it is made; mbui-render's, whose MoonBit main holds that thread while it
+     * on a clock of their own, each drawn as it is made; an offscreen render's, whose MoonBit main holds that thread while it
      * draws): decided as the first view is made, once the activity has taken its hooks (MainActivity).
      */
     static boolean ONE;
@@ -85,9 +85,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         density = DisplayDensity.updated(1f, c.getResources().getDisplayMetrics().density);
         if (!decided) {
             decided = true;
-            ONE = Host.shotAt >= 0 || System.getenv("MBUI_DL") != null;
+            ONE = Host.shotAt >= 0 || Env.get("INVAR_DL") != null;
             if (!ONE) {
-                logicThread = new android.os.HandlerThread("mbui-logic", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+                logicThread = new android.os.HandlerThread("invar-logic", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
                 logicThread.start();
                 logic = new android.os.Handler(logicThread.getLooper());
                 logic.post(() -> logicTid = android.os.Process.myTid());
@@ -330,7 +330,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override public void failed(RuntimeException e) {
             Host.log("gl: " + e);
-            android.util.Log.e("mbui", "gl task", e);
+            android.util.Log.e("invar", "gl task", e);
         }
     });
 
@@ -340,7 +340,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     private static void logGlTaskError(RuntimeException e) {
         Host.log("gl: " + e);
-        android.util.Log.e("mbui", "gl task", e);
+        android.util.Log.e("invar", "gl task", e);
     }
 
     /**
@@ -1442,7 +1442,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 exec = adpfExecutor;
                 if (exec == null) {
                     exec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                        Thread t = new Thread(r, "mbui-adpf");
+                        Thread t = new Thread(r, "invar-adpf");
                         t.setDaemon(true);
                         return t;
                     });

@@ -1,13 +1,14 @@
 // The iOS app's share extension (the system's share sheet: "Share.appex" in the app's PlugIns, built by scripts/ios.sh
-// when the app names one: MBUI_IOS_SHARE_PLIST). What another app shares (words, a link, pictures and files) is kept
-// for the app in the inbox the two share (their app group's container, its Info.plist's MBUIAppGroup:
+// when the app names one: INVAR_IOS_SHARE_PLIST). What another app shares (words, a link, pictures and files) is kept
+// for the app in the inbox the two share (their app group's container, its Info.plist's InvarAppGroup:
 // share-inbox/<when>/, share.json written last), and the person is told to open the app, which takes it the next
 // time it comes to the front (ios_app.m's shared_in) and shows it as Android's app shows what is shared to it. A share
-// extension cannot open its app itself; it says so in the app's own words (its Info.plist's MBUIShareTaking,
-// MBUIShareTaken, MBUIShareFailed, MBUIShareDone).
+// extension cannot open its app itself; it says so in the app's own words (its Info.plist's InvarShareTaking,
+// InvarShareTaken, InvarShareFailed, InvarShareDone, or their old names: invar_env.h).
 #import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include "invar_env.h"
 
 @interface MBShareController : UIViewController
 @property(nonatomic, strong) UILabel *said;
@@ -17,14 +18,14 @@
 @end
 
 static NSString *words(NSString *key, NSString *otherwise) {
-  NSString *s = NSBundle.mainBundle.infoDictionary[key];
+  NSString *s = invar_info(NSBundle.mainBundle.infoDictionary, key);
   return [s isKindOfClass:NSString.class] && s.length ? s : otherwise;
 }
 
-// the app's page ground, light and dark (its Info.plist's MBUIGround, "#RRGGBB,#RRGGBB", as the app's own), else the
+// the app's page ground, light and dark (its Info.plist's InvarGround, "#RRGGBB,#RRGGBB", as the app's own), else the
 // system's
 static UIColor *ground(void) {
-  NSString *g = words(@"MBUIGround", @"");
+  NSString *g = words(@"InvarGround", @"");
   NSArray<NSString *> *two = [g componentsSeparatedByString:@","];
   if (two.count != 2) return UIColor.systemBackgroundColor;
   unsigned light = 0, dark = 0;
@@ -77,7 +78,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   self.said.font = [UIFont systemFontOfSize:17];
   self.said.translatesAutoresizingMaskIntoConstraints = NO;
   self.done = [UIButton buttonWithType:UIButtonTypeSystem];
-  [self.done setTitle:words(@"MBUIShareDone", @"OK") forState:UIControlStateNormal];
+  [self.done setTitle:words(@"InvarShareDone", @"OK") forState:UIControlStateNormal];
   self.done.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
   self.done.translatesAutoresizingMaskIntoConstraints = NO;
   [self.done addTarget:self action:@selector(finish) forControlEvents:UIControlEventTouchUpInside];
@@ -101,9 +102,9 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
 }
 
 - (void)show {
-  self.said.text = self.state == 0 ? words(@"MBUIShareTaking", @"…")
-                   : self.state > 0 ? words(@"MBUIShareTaken", @"OK")
-                                    : words(@"MBUIShareFailed", @"—");
+  self.said.text = self.state == 0 ? words(@"InvarShareTaking", @"…")
+                   : self.state > 0 ? words(@"InvarShareTaken", @"OK")
+                                    : words(@"InvarShareFailed", @"—");
   self.done.enabled = self.state != 0;
 }
 
@@ -121,7 +122,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
 // What is shared, into the inbox: its words (an item's text, a link's address after them, a title), its files (each
 // attachment that is neither, by its own name); share.json last, so the app never takes half of one.
 - (void)take {
-  NSString *group = words(@"MBUIAppGroup", @"");
+  NSString *group = words(@"InvarAppGroup", @"");
   NSURL *box = group.length ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group] : nil;
   if (!box) {
     NSLog(@"share: no container for the app group %@", group);

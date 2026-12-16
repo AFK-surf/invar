@@ -9,7 +9,7 @@ import java.util.function.BooleanSupplier;
  * so {@code UrlLaunchQueueTest} runs on any JVM).
  *
  * Keeps {@code PackageManager.queryIntentActivities}, {@code resolveActivity}, and
- * {@code DomainVerificationManager.getDomainVerificationUserState} Binder IPCs off both {@code mbui-logic} and the
+ * {@code DomainVerificationManager.getDomainVerificationUserState} Binder IPCs off both {@code invar-logic} and the
  * Android main Looper.
  */
 final class UrlLaunchQueue {
@@ -114,7 +114,7 @@ final class UrlLaunchQueue {
             if (closed || pending.size() >= maxPending) return false;
             pending.addLast(new Task(customTab, url, onFailed, stillWanted, onCustomTabLaunched));
             if (autoStart && worker == null) {
-                Thread t = new Thread(this::workerLoop, "mbui-url-launch");
+                Thread t = new Thread(this::workerLoop, "invar-url-launch");
                 t.setDaemon(true);
                 try {
                     starter.start(t);

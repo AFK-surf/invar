@@ -1,11 +1,12 @@
 // How many pages a glyph atlas may have: a texture array of squares `side` texels a side (hostapi's
 // zz_invar_atlas_pages.pion places glyphs in it, a glyph on page p said p * side down past its place in it). At least
 // 2, at most 32 and 128 MiB, and what the device takes; or what the program says (mb_render_set_atlas_max_pages,
-// else MBUI_ATLAS_PAGES: 1 is one page, as before pages).
+// else INVAR_ATLAS_PAGES: 1 is one page, as before pages).
 #ifndef MB_ATLAS_PAGES_H
 #define MB_ATLAS_PAGES_H
 
 #include <stdint.h>
+#include "invar_env.h"
 #include <stdlib.h>
 #ifdef _WIN32
 #include <wchar.h>
@@ -54,12 +55,12 @@ extern int mb_atlas_pages_said;
 #ifdef _WIN32
 const wchar_t *mb_win_env(const wchar_t *name);
 static inline int mb_atlas_pages_env(void) {
-  const wchar_t *v = mb_win_env(L"MBUI_ATLAS_PAGES");
+  const wchar_t *v = mb_win_env(L"INVAR_ATLAS_PAGES");
   return v && *v ? (int)wcstol(v, NULL, 10) : 0;
 }
 #else
 static inline int mb_atlas_pages_env(void) {
-  const char *v = getenv("MBUI_ATLAS_PAGES");
+  const char *v = invar_getenv("INVAR_ATLAS_PAGES");
   return v && *v ? atoi(v) : 0;
 }
 #endif

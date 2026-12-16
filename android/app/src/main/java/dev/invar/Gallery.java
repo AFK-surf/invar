@@ -228,7 +228,7 @@ final class Gallery {
                 r.state = -1;
             }
             Native.tell(Native.OUTSIDE_GALLERY, id, r.state);
-        }, "mbui-gallery");
+        }, "invar-gallery");
         t.setDaemon(true);
         t.start();
         return id;

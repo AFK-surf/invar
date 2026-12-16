@@ -1,9 +1,9 @@
 // Cross-platform unit tests for packages/host/native/hotkey_parse.h (including US ANSI
 // punctuation & editing keys checked against native macOS Carbon / Win32 SDK constants)
-// and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE),
-// packages/host/native/data_root.h (Windows' app data folder: MBUI_DATA_DIR, the folders as they were before it, this
+// and packages/host/native/single_instance_env.h (INVAR_NO_SINGLE_INSTANCE & INVAR_SINGLE_INSTANCE),
+// packages/host/native/data_root.h (Windows' app data folder: INVAR_DATA_DIR, the folders as they were before it, this
 // program's tag as win_views.cpp worked it out), and the foreground taken for what a hotkey asked
-// (packages/host/native/win_fg_take.h), and the keys MBUI_FG_TRACE may name (packages/host/native/win_key_trace.h).
+// (packages/host/native/win_fg_take.h), and the keys INVAR_FG_TRACE may name (packages/host/native/win_key_trace.h).
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -341,7 +341,7 @@ int main(void) {
     CHECK(slots[1].dt.phase == 0);
   }
 
-  // 4. Single-instance env flag predicates (MBUI_NO_SINGLE_INSTANCE / MBUI_SINGLE_INSTANCE).
+  // 4. Single-instance env flag predicates (INVAR_NO_SINGLE_INSTANCE / INVAR_SINGLE_INSTANCE).
   CHECK(mb_single_instance_disabled_str(NULL) == 0);
   CHECK(mb_single_instance_disabled_str("") == 0);
   CHECK(mb_single_instance_disabled_str("0") == 0);
@@ -951,7 +951,7 @@ int main(void) {
   {
     wchar_t out[256];
     const wchar_t *local = L"C:\\Users\\lin\\AppData\\Local";
-    // Without MBUI_DATA_DIR: the folders as they were made before, byte for byte.
+    // Without INVAR_DATA_DIR: the folders as they were made before, byte for byte.
     CHECK(mb_data_root_default(local, L"dev.example.app", L"", out, 256) == 1);
     CHECK(wcscmp(out, L"C:\\Users\\lin\\AppData\\Local\\dev.example.app") == 0);
     CHECK(mb_data_root_default(local, L"", L"6380ef25", out, 256) == 1);
@@ -965,7 +965,7 @@ int main(void) {
     CHECK(mb_webview2_dir(NULL, L"C:\\T\\", L"", out, 256) == 1 && wcscmp(out, L"C:\\T\\mbui-webview2") == 0);
     CHECK(mb_webview2_dir(L"D:\\Data\\Example", L"C:\\T\\", L"6380ef25", out, 256) == 1);
     CHECK(wcscmp(out, L"D:\\Data\\Example\\webview2") == 0);
-    // MBUI_DATA_DIR: an absolute folder, used as it is said (its trailing separators off, each a backslash: the
+    // INVAR_DATA_DIR: an absolute folder, used as it is said (its trailing separators off, each a backslash: the
     // shell's SHCreateDirectoryExW takes no other).
     CHECK(mb_data_root_said(L"D:\\Data\\Example", 1, out, 256) == MB_DATA_ROOT_USED);
     CHECK(wcscmp(out, L"D:\\Data\\Example") == 0);
@@ -1260,7 +1260,7 @@ int main(void) {
     CHECK(mb_win_close_tell_valid(-1, cg1, 0, 1, cg1) == 0);
   }
 
-  // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".
+  // The keys INVAR_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".
   {
     const unsigned named[] = {0x1B, 0x0D, 0x09, 0x08, 0x2E, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23, 0x21, 0x22,
                               0x70, 0x7B, 0x87, 0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C};

@@ -2,7 +2,7 @@
 // with OpenGL ES 3 (linux_render.c), over the native views (linux_views.c: web pages, shown through it); frames from GTK's frame clock, asked for only while the app has something to
 // draw; input from the area's events, and the input method (IBus, Fcitx: GTK's) through a GtkIMContext while a field
 // has the focus. The window keeps the system's title bar (GTK's own on GNOME's Wayland, the window manager's where it
-// draws them): none of its buttons in the app's top row. A program that is an app (MBUI_APP_ID) runs once for its
+// draws them): none of its buttons in the app's top row. A program that is an app (INVAR_APP_ID) runs once for its
 // person, put away to its icon among the desktop's as its window closes (linux_life.h).
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -27,10 +27,11 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "invar_env.h"
 #include "wake_slots.h"  // each window's wake its own (@hostapi.wake_after)
 #include "role_size.h"
 #include "window_place.h"
-#include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
+#include "start_marks.h"  // INVAR_START_MARKS: a start's stages said (on mb_now_ms's clock)
 #include "linux_launch.h"
 #include "locale_parse.h"
 #include "scroll_phase.h"
@@ -505,7 +506,7 @@ static int canvas_draw(GtkWidget *w, int lw, int lh, double k) {
   glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->id, 0);
   if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-    fprintf(stderr, "mbui: the canvas's framebuffer is not complete (%dx%d)\n", pw, ph);
+    fprintf(stderr, "invar: the canvas's framebuffer is not complete (%dx%d)\n", pw, ph);
     return 0;
   }
   canvas_resized(pw, ph);
@@ -879,7 +880,7 @@ static void canvas_resized(int pw, int ph) {
 }
 
 static int linux_sw_fallback(void) {
-  const char *v = getenv("INVAR_SW_FALLBACK");
+  const char *v = invar_getenv("INVAR_SW_FALLBACK");
   return v && strcmp(v, "1") == 0;
 }
 
@@ -927,10 +928,10 @@ static void on_realize(GtkWidget *w, gpointer data) {
   if (e) {
     if (!gl_ever_setup) {
       linux_try_software_reexec(e->message);
-      fprintf(stderr, "mbui: no OpenGL ES 3 context: %s\n", e->message);
+      fprintf(stderr, "invar: no OpenGL ES 3 context: %s\n", e->message);
       exit(1);
     }
-    fprintf(stderr, "mbui: OpenGL ES 3 context unavailable on re-realize: %s\n", e->message);
+    fprintf(stderr, "invar: OpenGL ES 3 context unavailable on re-realize: %s\n", e->message);
     win_put_back(back);
     return;
   }
@@ -1944,7 +1945,7 @@ static char *linux_dup(const char *s) {
 
 // The app's data folder, the updater's own (linux_update.h update_root_dir: $XDG_DATA_HOME/<id>, else
 // ~/.local/share/<id>), found once, its path alone and never made here (whoever writes in it makes it, on a thread of
-// its own); none for a program that is no app (no MBUI_APP_ID) or whose id is no folder's name.
+// its own); none for a program that is no app (no INVAR_APP_ID) or whose id is no folder's name.
 char *mb_host_data_root(void) {
   static gsize once;
   static char *root;
@@ -1964,9 +1965,9 @@ char *mb_host_preferred_languages(void) {
   return linux_dup(list);
 }
 
-// The version people read: MBUI_APP_VERSION where the program says one (as MBUI_APP_ID is said), else "".
+// The version people read: INVAR_APP_VERSION where the program says one (as INVAR_APP_ID is said), else "".
 char *mb_host_app_version_string(void) {
-  const char *v = getenv("MBUI_APP_VERSION");
+  const char *v = invar_getenv("INVAR_APP_VERSION");
   return linux_dup(v ? v : "");
 }
 // the system's idle seconds (hostapi::system_idle_seconds)
@@ -2081,7 +2082,7 @@ static void on_font_name(GObject *o, GParamSpec *p, gpointer data) {
 }
 
 // ---------------------------------------------------------------------------
-// Scripted runs (MBUI_SCRIPT=ime|shot): drive the same paths an input method takes and save snapshots, as the macOS
+// Scripted runs (INVAR_SCRIPT=ime|shot): drive the same paths an input method takes and save snapshots, as the macOS
 // and Windows hosts do.
 
 static void shot(const char *name) {
@@ -2123,7 +2124,7 @@ static void run_script_step(int step) {
     // from the 30th frame
     static int done;
     if (step >= 30 && !done) {
-      shot(getenv("MBUI_SHOT_NAME") ? getenv("MBUI_SHOT_NAME") : "main");
+      shot(invar_getenv("INVAR_SHOT_NAME") ? invar_getenv("INVAR_SHOT_NAME") : "main");
       done = step;
     } else if (done && step > done) {
       exit(0);
@@ -2404,13 +2405,13 @@ static void role_place_on(WinSlot *o, int wid, const LinuxPlaceTarget *t, int be
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                  mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
-  script = getenv("MBUI_SCRIPT");
-  shot_dir = getenv("MBUI_SHOT_DIR");
-  // this machine's name (MBUI_MACHINE, @ui.env): what a station added from here is called (sfbase local_machine_name)
-  if (!getenv("MBUI_MACHINE")) setenv("MBUI_MACHINE", g_get_host_name(), 0);
+  script = invar_getenv("INVAR_SCRIPT");
+  shot_dir = invar_getenv("INVAR_SHOT_DIR");
+  // this machine's name (INVAR_MACHINE, @ui.env): what a station added from here is called (sfbase local_machine_name)
+  if (!invar_getenv("INVAR_MACHINE")) setenv("INVAR_MACHINE", g_get_host_name(), 0);
   setlocale(LC_ALL, "");
-  // its icon's name its id (MBUI_APP_ID, as its desktop entry runs it: the Linux install script), which the
-  // desktop knows its window by too (life_begin); when MBUI_SINGLE_INSTANCE=gui deferred registration, run it now.
+  // its icon's name its id (INVAR_APP_ID, as its desktop entry runs it: the Linux install script), which the
+  // desktop knows its window by too (life_begin); when INVAR_SINGLE_INSTANCE=gui deferred registration, run it now.
   life_ensure_single();
   roles_begin();
   gtk_init();
@@ -2431,14 +2432,14 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   window_front_listen();
   char *t = utf8(title);
   gtk_window_set_title(GTK_WINDOW(ws->win), t);
-  // MBUI_FRAME=none: the main window without the system's frame (no title bar, no shadow, no resize edges: GTK's
+  // INVAR_FRAME=none: the main window without the system's frame (no title bar, no shadow, no resize edges: GTK's
   // decorations off), the app's content the whole window; a kiosk's, or a benchmark's that reads the window's pixels.
-  const char *frame_kind = getenv("MBUI_FRAME");
+  const char *frame_kind = invar_getenv("INVAR_FRAME");
   if (frame_kind && strcmp(frame_kind, "none") == 0) gtk_window_set_decorated(GTK_WINDOW(ws->win), FALSE);
-  // MBUI_WIN=<w>x<h>: the area's size in points (a phone's, for the narrow layouts); else the app's own
+  // INVAR_WIN=<w>x<h>: the area's size in points (a phone's, for the narrow layouts); else the app's own
   // (@hostapi.window_setup); 900 x 720 by default. The window's size for it is set once its parts are made (below).
   double ww = setup_w > 0 ? setup_w : 900, wh = setup_h > 0 ? setup_h : 720;
-  const char *size = getenv("MBUI_WIN");
+  const char *size = invar_getenv("INVAR_WIN");
   if (size) sscanf(size, "%lfx%lf", &ww, &wh);
   held_w = (int)lround(ww), held_h = (int)lround(wh);
   g_signal_connect(ws->win, "notify::is-active", G_CALLBACK(on_active), NULL);
@@ -2630,8 +2631,8 @@ static void places_save(int quitting) {
 
 static int primary_place_enabled(void) {
   if (!places_path[0]) return 0;
-  if (getenv("MBUI_WIN")) return 0;
-  const char *frame_kind = getenv("MBUI_FRAME");
+  if (invar_getenv("INVAR_WIN")) return 0;
+  const char *frame_kind = invar_getenv("INVAR_FRAME");
   if (frame_kind && strcmp(frame_kind, "none") == 0) return 0;
   return 1;
 }
@@ -3610,7 +3611,7 @@ static int win_open(moonbit_string_t what) {
 }
 
 // The windows of this run (host_native.pion's `windows`): 0 whether they open in it (yes, but in a window that is a run
-// of its own, MBUI_WINDOW), 1 one opened, 2 one to the front, 3 one closed by the app, 4 the window in place now, 5 a
+// of its own, INVAR_WINDOW), 1 one opened, 2 one to the front, 3 one closed by the app, 4 the window in place now, 5 a
 // window's title set to `what` (`wid` -1: the window in place's). 2 with `wid` 0 brings the first back (put away or
 // hidden: bring_back).
 static gboolean win_close_later(gpointer data) {
@@ -3719,13 +3720,13 @@ void mb_host_wake_now(void) { mb_app_wake(); }
 double mb_host_display_hz(void);
 
 // Scripted, driven, benched, recorded, or shot-taking runs stay unpaced so every frame advances deterministically.
-// (MBUI_SCRIPT read here too, as win_app.c does: `script` is set only as the window runs, and the answer is kept from
+// (INVAR_SCRIPT read here too, as win_app.c does: `script` is set only as the window runs, and the answer is kept from
 // the first time it is asked, which may be before.)
 static int looked_at_run(void) {
   static int cached = -1;
   if (cached >= 0) return cached;
-  cached = (script || shot_dir || getenv("MBUI_SCRIPT") || getenv("MBUI_BENCH") || getenv("MBUI_DRIVE") ||
-            getenv("MBUI_DRIVE_B64") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD"))
+  cached = (script || shot_dir || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_BENCH") || invar_getenv("INVAR_DRIVE") ||
+            invar_getenv("INVAR_DRIVE_B64") || invar_getenv("INVAR_SHOT_DIR") || invar_getenv("INVAR_WIN") || invar_getenv("INVAR_RECORD"))
                ? 1
                : 0;
   return cached;
@@ -4171,7 +4172,7 @@ int32_t mb_host_set_outside(mb_outside_fn f) {
 void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) { (void)awaiting, (void)what; }
 
 int32_t mb_host_bench_mode(void) {
-  const char *b = getenv("MBUI_BENCH");
+  const char *b = invar_getenv("INVAR_BENCH");
   return b ? atoi(b) : 0;
 }
 
@@ -4979,7 +4980,7 @@ void mb_host_set_cursor(int32_t kind) {
 
 moonbit_string_t mb_host_env(moonbit_string_t name) {
   char *k = utf8(name);
-  moonbit_string_t out = mstr(getenv(k));
+  moonbit_string_t out = mstr(invar_getenv(k));
   g_free(k);
   return out;
 }
@@ -5003,7 +5004,7 @@ int32_t mb_host_gpu_sample(double *out) {
 }
 
 // what the process keeps in memory (its resident pages)
-// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
+// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: INVAR_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {
   struct rusage u;
   if (getrusage(RUSAGE_SELF, &u) != 0) return -1;
@@ -5062,7 +5063,7 @@ double mb_host_mem_bytes(void) {
 // begins). Non-local GVFS GFiles under by_path=1 stage off the main thread with GCancellable cancellation: held in a
 // disk-backed immediately-unlinked fd under g_get_user_cache_dir()/invar/picked (<= 1 GiB/file, <= 2 GiB total,
 // readable via mb_host_picked_read / mb_host_picked_release) when hold=1 (`kind & 16`), or read into bytes up to
-// 16 MiB when hold=0. MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files, no dialog (scripted runs;
+// 16 MiB when hold=0. INVAR_PICK_FILES="<path>|<path>…" answers every ask with those files, no dialog (scripted runs;
 // host_contract.sh linux picked), told so too.
 #define LINUX_PICK_FILE_MOST (1ull << 30)
 #define LINUX_PICK_HELD_TOTAL_MAX (2ull << 30)
@@ -5623,7 +5624,7 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
       }
       if (files) g_object_unref(files);
       g_object_unref(src);
-      g_thread_unref(g_thread_new("mbui-pick-stage", pick_stage_run, j));
+      g_thread_unref(g_thread_new("invar-pick-stage", pick_stage_run, j));
       return;
     }
     for (guint i = 0; i < n_items; i++) {
@@ -5695,7 +5696,7 @@ int32_t mb_host_pick_start(int32_t kind) {
   int hold = (kind & 16) != 0;     // 16: allow staging non-local GVFS files as held handles under by_path=1
   int what = kind & 15;
   if (what != 1 && what != 2 && what != 4) return 0;
-  const char *canned = getenv("MBUI_PICK_FILES");
+  const char *canned = invar_getenv("INVAR_PICK_FILES");
   if ((!canned || !*canned) && (!ws || !ws->win)) return 0;
   // PickKind::Folder (4) always returns O(1) directory metadata + path in k->infos (zero recursive walk).
   pick *k = pick_new(by_path || what == 4, hold, NULL);
@@ -5841,7 +5842,7 @@ int32_t mb_linux_pick_stage_async_for_test(int32_t kind, GInputStream *in, const
   j->bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
   j->infos = g_ptr_array_new_with_free_func(g_free);
   j->held_ids = g_array_new(FALSE, FALSE, sizeof(int32_t));
-  g_thread_unref(g_thread_new("mbui-pick-stage", pick_stage_run, j));
+  g_thread_unref(g_thread_new("invar-pick-stage", pick_stage_run, j));
   return k->id;
 }
 int32_t mb_linux_pick_live_count_for_test(void) {
@@ -5864,16 +5865,16 @@ const char *mb_linux_held_dir_for_test(void) { return linux_held_dir(); }
 // ---- let go on the window ----
 
 // Files dragged in from outside (a file manager) and let go on the window (packages/ui/src/drop.pion), as macOS's MBView takes them:
-// where they are held, posted on `mbui.drop` as they move ({"type":"over","x","y"}, {"type":"left"}), then let go, with
+// where they are held, posted on `invar.drop` as they move ({"type":"over","x","y"}, {"type":"left"}), then let go, with
 // where each is and the pick their reading is, read once the app takes them as files ({"type":"drop","x","y","pick",
 // "paths":[{"path","dir","size"}]}: a field, or a chat as this station's files, takes them by their paths, unread).
 // Only files of this machine's are taken (a browser's link comes as a list of files too, of its own scheme: none of
 // them, so nothing let go, as macOS takes file URLs alone). Words dragged in (another app's text) are said only as
 // they are let go, with what they say ({"type":"words","x","y","text"}). Either let go here, the window comes to the
 // front with the keys, as a click on it would give them. GTK's drop target on the canvas, in its coordinates (points);
-// a scripted run's drop (MBUI_DRIVE `drop`: mb_host_drive 13) goes the same way from the files it names.
+// a scripted run's drop (INVAR_DRIVE `drop`: mb_host_drive 13) goes the same way from the files it names.
 
-static void drop_post(const char *json, size_t n) { mb_post("mbui.drop", json, n, NULL, 0); }
+static void drop_post(const char *json, size_t n) { mb_post("invar.drop", json, n, NULL, 0); }
 
 // A drop's files read (a thread's, walked into where they were let go: a folder's by their way down from it, "照片/2026/a.jpg",
 // each folder itself named with a "/" at its end and no bytes), then given to its pick on the main loop.
@@ -5960,7 +5961,7 @@ static void drop_read_start(int32_t id, GPtrArray *files) {
   r->files = files;
   r->names = g_ptr_array_new_with_free_func(g_free);
   r->bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
-  g_thread_unref(g_thread_new("mbui-drop", drop_read_run, r));
+  g_thread_unref(g_thread_new("invar-drop", drop_read_run, r));
 }
 
 // A pick of the files let go (GFile *, its own refs), read once the app asks how it goes
@@ -6147,11 +6148,11 @@ moonbit_string_t mb_host_charset_decode(moonbit_bytes_t data, moonbit_string_t c
 }
 
 // ---------------------------------------------------------------------------
-// Files kept (keep.pion) and saved (save_file): into the user's Downloads folder (XDG's; MBUI_DOWNLOADS_DIR instead,
+// Files kept (keep.pion) and saved (save_file): into the user's Downloads folder (XDG's; INVAR_DOWNLOADS_DIR instead,
 // for scripted runs), either way (no save dialog yet); a name taken gets " (2)", " (3)"… before its extension.
 
 static char *keep_dir(void) {
-  const char *over = getenv("MBUI_DOWNLOADS_DIR");
+  const char *over = invar_getenv("INVAR_DOWNLOADS_DIR");
   const char *d = over && *over ? over : g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
   char *dir = d ? g_strdup(d) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
   g_mkdir_with_parents(dir, 0755);
@@ -6258,7 +6259,7 @@ static void keep_save_done(GObject *src, GAsyncResult *res, gpointer data) {
 }
 
 static void keep_save_path(keep *k, int32_t id) {
-  const char *over = getenv("MBUI_DOWNLOADS_DIR");
+  const char *over = invar_getenv("INVAR_DOWNLOADS_DIR");
   if (over && *over) {
     k->where = g_build_filename(over, k->name, NULL);
     k->state = 1;

@@ -2,8 +2,8 @@
 // way, as a desktop host app does). Included by win_app.c after its keys (its
 // hwnd, want_frame, mb_now_ms above).
 //
-// A program that is an app has an identity: MBUI_APP_ID (and MBUI_APP_NAME, MBUI_SCHEMES), from its environment or,
-// as an app's are, its own (its resource RCDATA "MBUI_ENV": the Windows packaging script writes it, as a Mac app's
+// A program that is an app has an identity: INVAR_APP_ID (and INVAR_APP_NAME, INVAR_SCHEMES), from its environment or,
+// as an app's are, its own (its resource RCDATA "INVAR_ENV": the Windows packaging script writes it, as a Mac app's
 // Info.plist has LSEnvironment). Such an app:
 // - runs once for its person: started again, the one that runs is brought to the front and handed the link this one
 //   was started with (WM_COPYDATA), and this one ends, as the program starts, before any of it runs (its core on the
@@ -12,10 +12,10 @@
 // - goes on with its window closed, put away to its icon in the notification area (its core, its notifications on):
 //   the icon clicked, or the app started again, brings it back; the icon's menu (the app's words: menu_setup's
 //   `"role": "tray"` menu) brings it back or quits;
-// - is opened with a link of its schemes (MBUI_SCHEMES, "myapp,myapp-beta"): as it starts, or the one running is;
-//   built as the primary desktop app (MBUI_OWN), its schemes are claimed for it (links_claimed).
+// - is opened with a link of its schemes (INVAR_SCHEMES, "myapp,myapp-beta"): as it starts, or the one running is;
+//   built as the primary desktop app (INVAR_OWN), its schemes are claimed for it (links_claimed).
 // A program without one (a demo, a test app's scripted run) ends as its window closes, as before. So does a window of
-// the app's own (@hostapi.window_open: the program run again with MBUI_WINDOW): it runs beside the app's one run, not
+// the app's own (@hostapi.window_open: the program run again with INVAR_WINDOW): it runs beside the app's one run, not
 // handed to it, with no icon in the notification area and no schemes claimed, its window's class its own.
 // Said to the app on the system's channel (packages/hostapi/src/system.pion): `shown` with how long it was away as its window
 // comes back after it was put away and as the PC wakes from sleep, `link`, `network` as its default route goes
@@ -31,6 +31,7 @@
 #include <netioapi.h>
 #include <wtsapi32.h>
 #include "mini_json.h"  // the menu the app gives (menu_setup)
+#include "invar_env.h"
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
 #include "data_root.h"
@@ -47,7 +48,7 @@ enum { WM_MB_TRAY = WM_APP + 1, WM_MB_NETWORK = WM_APP + 2, WM_MB_STATE = WM_APP
 
 // ---- the program's own environment ----
 
-// RCDATA "MBUI_ENV"'s NAME=VALUE lines as UTF-16, each line's '=' and end made a NUL: names and values in turn
+// RCDATA "INVAR_ENV"'s NAME=VALUE lines as UTF-16, each line's '=' and end made a NUL: names and values in turn
 static WCHAR *own_env;
 static int own_env_n;  // how many WCHARs
 // (read once, whichever thread asks first: the renderer's start's may as the window's does, win_render.cpp warm_make)
@@ -58,7 +59,8 @@ static BOOL CALLBACK own_env_load(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
   (void)once;
   (void)arg;
   (void)ctx_out;
-  HRSRC r = FindResourceW(NULL, L"MBUI_ENV", MAKEINTRESOURCEW(10));  // RT_RCDATA
+  HRSRC r = FindResourceW(NULL, L"INVAR_ENV", MAKEINTRESOURCEW(10));  // RT_RCDATA
+  if (!r) r = FindResourceW(NULL, INVAR_OLD_ENV_RESOURCE, MAKEINTRESOURCEW(10));  // its old name (invar_env.h)
   HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
   const char *p = g ? (const char *)LockResource(g) : NULL;
   int n = r ? (int)SizeofResource(NULL, r) : 0;
@@ -81,8 +83,17 @@ static BOOL CALLBACK own_env_load(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
   return TRUE;
 }
 
-// NAME as the program's own embedded `MBUI_ENV` resource has it; NULL where absent
+static const WCHAR *own_env_get_one(const WCHAR *name);
+
+// NAME as the program's own embedded `INVAR_ENV` resource has it, else its old name (invar_env.h); NULL where absent
 static const WCHAR *own_env_get(const WCHAR *name) {
+  const WCHAR *v = own_env_get_one(name);
+  WCHAR old[256];
+  if (!v && invar_wenv_old_name(name, old, sizeof old / sizeof old[0])) v = own_env_get_one(old);
+  return v;
+}
+
+static const WCHAR *own_env_get_one(const WCHAR *name) {
   own_env_read();
   for (int i = 0; i < own_env_n;) {
     const WCHAR *k = own_env + i;
@@ -105,9 +116,19 @@ typedef struct WinEnvSlot {
   DWORD dyn_cap;
 } WinEnvSlot;
 
+static const WCHAR *app_env_into_one(const WCHAR *name, WinEnvSlot *s);
+
 // Reads NAME from the Win32 PEB into `s` (growing s->dyn_buf when the value is >= MAX_PATH*2 WCHARs so long
-// variables such as PATH are never truncated or dropped), falling back to the embedded MBUI_ENV resource.
+// variables such as PATH are never truncated or dropped), falling back to the embedded INVAR_ENV resource; neither
+// saying it, as both say its old name (invar_env.h).
 static const WCHAR *app_env_into(const WCHAR *name, WinEnvSlot *s) {
+  const WCHAR *v = app_env_into_one(name, s);
+  WCHAR old[256];
+  if (!v && invar_wenv_old_name(name, old, sizeof old / sizeof old[0])) v = app_env_into_one(old, s);
+  return v;
+}
+
+static const WCHAR *app_env_into_one(const WCHAR *name, WinEnvSlot *s) {
   WCHAR *dst = s->dyn_buf ? s->dyn_buf : s->inline_buf;
   DWORD cap = s->dyn_buf ? s->dyn_cap : (DWORD)(MAX_PATH * 2);
   for (int tries = 0; tries < 4; tries++) {
@@ -119,7 +140,7 @@ static const WCHAR *app_env_into(const WCHAR *name, WinEnvSlot *s) {
         dst[0] = 0;
         return dst;
       }
-      return own_env_get(name);
+      return own_env_get_one(name);
     }
     DWORD want = n + 1;
     WCHAR *grown = (WCHAR *)realloc(s->dyn_buf, (size_t)want * sizeof(WCHAR));
@@ -157,12 +178,12 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 // the app's identity ("": the program is none), its name (else the window's title)
 static const WCHAR *app_id(void) {
   static __declspec(thread) WinEnvSlot id_slot;
-  const WCHAR *v = app_env_into(L"MBUI_APP_ID", &id_slot);
+  const WCHAR *v = app_env_into(L"INVAR_APP_ID", &id_slot);
   return v ? v : L"";
 }
 static const WCHAR *app_name(const WCHAR *title) {
   static __declspec(thread) WinEnvSlot name_slot;
-  const WCHAR *v = app_env_into(L"MBUI_APP_NAME", &name_slot);
+  const WCHAR *v = app_env_into(L"INVAR_APP_NAME", &name_slot);
   return v && *v ? v : title;
 }
 const wchar_t *mb_win_app_id(void) { return app_id(); }
@@ -171,9 +192,9 @@ const wchar_t *mb_win_env(const wchar_t *name) { return app_env(name); }
 
 // ---- the folder the app's data is kept in (data_root.h) ----
 // One folder for all the host keeps (its logs, shaders, updates and updater state, notification icon, browsers'
-// partitions, and with MBUI_DATA_DIR its pages' WebView2 data), found once, by whichever thread asks first (the
+// partitions, and with INVAR_DATA_DIR its pages' WebView2 data), found once, by whichever thread asks first (the
 // renderer's warm start may, before the window's): so before any of them is written, as nothing is written before
-// life_logs but by what asks it first. MBUI_DATA_DIR where the program says a folder that can be used (data_said),
+// life_logs but by what asks it first. INVAR_DATA_DIR where the program says a folder that can be used (data_said),
 // else as before. What was kept where it was before is never read, moved or deleted from there.
 
 // This program's path and its tag (data_root.h's mb_program_tag): "" where its path cannot be had.
@@ -211,7 +232,7 @@ const wchar_t *mb_win_program_tag(void) {
   return program_tag;
 }
 
-// MBUI_DATA_DIR's folder where the program says one that can be used ("" none), what became of it (data_root.h's
+// INVAR_DATA_DIR's folder where the program says one that can be used ("" none), what became of it (data_root.h's
 // MB_DATA_ROOT_*), and whether it lies in the program's own folder. Asks nothing of the shell (no shell32 loaded for
 // it: win_render.cpp's shaders ask it as the renderer warms up).
 static WCHAR data_said_dir[MB_DATA_ROOT_MOST + 1];
@@ -241,7 +262,7 @@ static BOOL CALLBACK data_said_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) 
   (void)once;
   (void)arg;
   (void)ctx_out;
-  const WCHAR *said = app_env(L"MBUI_DATA_DIR");
+  const WCHAR *said = app_env(L"INVAR_DATA_DIR");
   if (!said || !*said) return TRUE;
   WCHAR x[MAX_PATH * 2];
   DWORD n = ExpandEnvironmentStringsW(said, x, MAX_PATH * 2);
@@ -282,12 +303,12 @@ static const WCHAR *data_said(void) {
 }
 const wchar_t *mb_win_data_said(void) { return data_said(); }
 
-// The folder the app's data is kept in ("" none): MBUI_DATA_DIR's, else %LOCALAPPDATA% asked of the shell
+// The folder the app's data is kept in ("" none): INVAR_DATA_DIR's, else %LOCALAPPDATA% asked of the shell
 // (SHGetKnownFolderPath) and <the app's id>, or invar-<this program's tag> for a program that is no app, as the host's
-// folders were made before it could be said. Two of them are not found here without MBUI_DATA_DIR, and stay as they
+// folders were made before it could be said. Two of them are not found here without INVAR_DATA_DIR, and stay as they
 // were: win_render.cpp's shaders (%LOCALAPPDATA% read of the environment, which keeps shell32 off the renderer's warm
 // start: measured, see there) and win_views.cpp's pages' WebView2 data (the temporary folder). Leave them so: without
-// MBUI_DATA_DIR nothing is where it was not before.
+// INVAR_DATA_DIR nothing is where it was not before.
 static WCHAR data_root_dir[MAX_PATH * 2];
 static INIT_ONCE data_root_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK data_root_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
@@ -314,45 +335,45 @@ static const WCHAR *data_root(void) {
 }
 const wchar_t *mb_win_data_root(void) { return data_root(); }
 
-// What the log says of MBUI_DATA_DIR where it is not used as it was said, or lies in the program's own folder (NULL:
+// What the log says of INVAR_DATA_DIR where it is not used as it was said, or lies in the program's own folder (NULL:
 // nothing to say), a sentence for each: never its path, which has the person's name in it.
 static const char *data_said_note(void) {
   data_said();
   switch (data_said_why) {
     case MB_DATA_ROOT_NOT_EXPANDED:
-      return "data: MBUI_DATA_DIR not used (a %NAME% in it the environment has none of): the default folder instead";
+      return "data: INVAR_DATA_DIR not used (a %NAME% in it the environment has none of): the default folder instead";
     case MB_DATA_ROOT_NOT_ABSOLUTE:
-      return "data: MBUI_DATA_DIR not used (not an absolute path): the default folder instead";
+      return "data: INVAR_DATA_DIR not used (not an absolute path): the default folder instead";
     case MB_DATA_ROOT_NOT_PLAIN:
-      return "data: MBUI_DATA_DIR not used (a . or .. or a name ending in a dot or a space in it, a separator twice, "
+      return "data: INVAR_DATA_DIR not used (a . or .. or a name ending in a dot or a space in it, a separator twice, "
              "a colon past the drive's, or a \\\\.\\ or \\\\?\\ path): the default folder instead";
     case MB_DATA_ROOT_TOO_LONG:
-      return "data: MBUI_DATA_DIR not used (longer than 160 characters): the default folder instead";
+      return "data: INVAR_DATA_DIR not used (longer than 160 characters): the default folder instead";
     case MB_DATA_ROOT_NOT_MADE:
-      return "data: MBUI_DATA_DIR not used (its folder could not be made): the default folder instead";
+      return "data: INVAR_DATA_DIR not used (its folder could not be made): the default folder instead";
     default:
       return data_said_inside
-                 ? "data: MBUI_DATA_DIR is in the program's own folder or the one it is installed in: uninstalling "
+                 ? "data: INVAR_DATA_DIR is in the program's own folder or the one it is installed in: uninstalling "
                    "it deletes the app's data"
                  : NULL;
   }
 }
 
-// a window of the app's own (@hostapi.window_open): MBUI_WINDOW said by whoever started it, never the program's own
+// a window of the app's own (@hostapi.window_open): INVAR_WINDOW said by whoever started it, never the program's own
 static int window_run(void) {
-  const WCHAR *w = _wgetenv(L"MBUI_WINDOW");
+  const WCHAR *w = invar_wgetenv(L"INVAR_WINDOW");
   return w && *w;
 }
 
-// opt out of single-instance handover (e.g. concurrent CLI/smoke-test runs that keep MBUI_APP_ID)
+// opt out of single-instance handover (e.g. concurrent CLI/smoke-test runs that keep INVAR_APP_ID)
 static int single_instance_disabled(void) {
-  return mb_single_instance_disabled_w(app_env(L"MBUI_NO_SINGLE_INSTANCE"));
+  return mb_single_instance_disabled_w(app_env(L"INVAR_NO_SINGLE_INSTANCE"));
 }
 
 // defer single-instance, AppUserModelID, and log startup from .CRT$XCU to mb_host_run() so CLI
 // subcommands run cleanly without env overrides while GUI launches keep full desktop integration
 static int single_instance_deferred(void) {
-  return mb_single_instance_deferred_w(app_env(L"MBUI_SINGLE_INSTANCE"));
+  return mb_single_instance_deferred_w(app_env(L"INVAR_SINGLE_INSTANCE"));
 }
 
 // the window's class, by which the app started again finds the one running (a window of its own's another)
@@ -401,9 +422,9 @@ static void say_shown(ULONGLONG at) {
   say_system(b, (size_t)n);
 }
 
-// a link of the app's schemes (MBUI_SCHEMES: "myapp,myapp-beta"), else 0
+// a link of the app's schemes (INVAR_SCHEMES: "myapp,myapp-beta"), else 0
 static int app_link(const WCHAR *s) {
-  const WCHAR *schemes = app_env(L"MBUI_SCHEMES");
+  const WCHAR *schemes = app_env(L"INVAR_SCHEMES");
   if (!schemes || !s) return 0;
   const WCHAR *colon = wcschr(s, L':');
   if (!colon || colon == s) return 0;
@@ -478,12 +499,12 @@ static int launcher_exe_path(WCHAR *out, size_t cap) {
   return 1;
 }
 
-// The app's links its own (MBUI_OWN: built as the primary desktop app, its schemes that app's): each of its
+// The app's links its own (INVAR_OWN: built as the primary desktop app, its schemes that app's): each of its
 // schemes opens the root stub launcher (HKCU\Software\Classes\<scheme>\shell\open\command "<launcher>" "%1"),
 // said again as it starts (it may have moved, or another taken them)
 static void links_claimed(void) {
   if (window_run()) return;
-  const WCHAR *own = app_env(L"MBUI_OWN"), *schemes = app_env(L"MBUI_SCHEMES");
+  const WCHAR *own = app_env(L"INVAR_OWN"), *schemes = app_env(L"INVAR_SCHEMES");
   if (!own || wcscmp(own, L"1") != 0 || !schemes || !*schemes) return;
   WCHAR exe[MAX_PATH * 2], command[MAX_PATH * 2 + 16], key[256], label[300];
   if (!launcher_exe_path(exe, MAX_PATH * 2)) return;
@@ -748,10 +769,10 @@ void mb_host_set_dark(int32_t dark) {
 // autosave, the Windows way): its placement kept in HKCU\Software\<the app's id> as the person leaves it (a move or
 // a resize let go, the window put away, the app quitting) and put back before it is first shown, unless no screen
 // shows it now. A run that stands for no one looking at it (scripted, driven, recorded, a bench's, one taking pictures
-// or told its size) and a window of its own (MBUI_WINDOW) keep the size they are given.
+// or told its size) and a window of its own (INVAR_WINDOW) keep the size they are given.
 static int place_kept(void) {
-  return *app_id() && !window_run() && !script && !shot_dir && !getenv("MBUI_WIN") && !getenv("MBUI_DRIVE") &&
-         !getenv("MBUI_DRIVE_B64") && !getenv("MBUI_BENCH") && !getenv("MBUI_RECORD");
+  return *app_id() && !window_run() && !script && !shot_dir && !invar_getenv("INVAR_WIN") && !invar_getenv("INVAR_DRIVE") &&
+         !invar_getenv("INVAR_DRIVE_B64") && !invar_getenv("INVAR_BENCH") && !invar_getenv("INVAR_RECORD");
 }
 
 static void place_key(WCHAR *out, size_t cap) {
@@ -1084,8 +1105,8 @@ static void life_logs_tick(void) {
   }
 }
 
-// <the app's data folder>\logs (data_root: %LOCALAPPDATA%\<the app's id> unless MBUI_DATA_DIR says another), for a
-// program that is an app (a demo has none, and keeps nothing); what became of MBUI_DATA_DIR said first, in it too.
+// <the app's data folder>\logs (data_root: %LOCALAPPDATA%\<the app's id> unless INVAR_DATA_DIR says another), for a
+// program that is an app (a demo has none, and keeps nothing); what became of INVAR_DATA_DIR said first, in it too.
 static void life_logs(void) {
   const char *note = data_said_note();
   if (note) {
@@ -1110,7 +1131,7 @@ static void life_logs(void) {
 
 static int life_started;
 
-// Started by a run of the app's that is quitting to be run again (@hostapi.relaunch, relaunch below): MBUI_RELAUNCH_WAIT
+// Started by a run of the app's that is quitting to be run again (@hostapi.relaunch, relaunch below): INVAR_RELAUNCH_WAIT
 // its process, as a handle it handed this one alone (life_begin, first). Waited for before anything of the app's is taken (its
 // single-instance mutex, its tray icon, its hot keys, its files), so this run never finds it still holding them:
 // the handle is signalled once that process is gone and all it held let go. Up to 5 s: the one quitting ends itself
@@ -1121,10 +1142,15 @@ static int life_started;
 // running none of the app's code (DESKTOP.md). The variable is anyone's to set: what it names is waited for only
 // where it is a process's handle, not this one's.
 static void relaunch_wait(void) {
-  WCHAR v[40];
-  DWORD n = GetEnvironmentVariableW(L"MBUI_RELAUNCH_WAIT", v, 40);
+  WCHAR v[40], old[64];
+  invar_wenv_old_name(L"INVAR_RELAUNCH_WAIT", old, 64);
+  // (said by the program before, under its old name where that one was built before the new: invar_env.h)
+  SetLastError(ERROR_SUCCESS);
+  DWORD n = GetEnvironmentVariableW(L"INVAR_RELAUNCH_WAIT", v, 40);
+  if (!n && GetLastError() == ERROR_ENVVAR_NOT_FOUND) n = GetEnvironmentVariableW(old, v, 40);  // (unset: not empty)
+  SetEnvironmentVariableW(L"INVAR_RELAUNCH_WAIT", NULL);
+  SetEnvironmentVariableW(old, NULL);
   if (!n || n >= 40) return;
-  SetEnvironmentVariableW(L"MBUI_RELAUNCH_WAIT", NULL);
   HANDLE h = (HANDLE)(uintptr_t)wcstoull(v, NULL, 16);
   DWORD pid = h ? GetProcessId(h) : 0;
   if (!pid || pid == GetCurrentProcessId()) {
@@ -1160,7 +1186,7 @@ static int win_is_embedded_dll(void) {
 }
 
 // As the program starts, before main (the C runtime's initializers, .CRT$XCU): its console, and unless
-// MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle to mb_host_run(), its single-instance handover, identity, and logs.
+// INVAR_SINGLE_INSTANCE=gui defers GUI lifecycle to mb_host_run(), its single-instance handover, identity, and logs.
 static void __cdecl life_begin(void) {
   // Never run process-wide console/single-instance/AUMID/log-thread bootstrap
   // when loaded as an embedded DLL inside a host process (e.g. Chromium) —
@@ -1192,9 +1218,9 @@ static VOID CALLBACK window_opener_ended(PVOID data, BOOLEAN timed) {
 }
 
 // A window of the app's own ends with the run that opened it, however that ends (a window run by hand, with no
-// MBUI_WINDOW_OF, is its own). Its opener gone before this looked: at once.
+// INVAR_WINDOW_OF, is its own). Its opener gone before this looked: at once.
 static void window_ends_with_opener(void) {
-  const WCHAR *of = _wgetenv(L"MBUI_WINDOW_OF");
+  const WCHAR *of = invar_wgetenv(L"INVAR_WINDOW_OF");
   DWORD pid = of ? wcstoul(of, NULL, 10) : 0;
   if (!pid) return;
   HANDLE opener = OpenProcess(SYNCHRONIZE, FALSE, pid);
@@ -1207,8 +1233,8 @@ static void window_ends_with_opener(void) {
 }
 
 // Another window of the app's (@hostapi.window_open): the program run again, its environment this one's with
-// MBUI_WINDOW=<what>; a run of its own beside this one (window_run), ending as its window closes or as this run ends
-// (MBUI_WINDOW_OF, this run's pid: window_ends_with_opener).
+// INVAR_WINDOW=<what>; a run of its own beside this one (window_run), ending as its window closes or as this run ends
+// (INVAR_WINDOW_OF, this run's pid: window_ends_with_opener).
 typedef struct WindowOpened {
   WCHAR *what;
   HANDLE process;
@@ -1234,7 +1260,7 @@ static void window_opened_drop(WindowOpened **at) {
 }
 
 // (the windows of this run, beside its first: win_app.c mb_host_windows; a window of the app's own is another run of it
-// where the app says so, or where it is one itself: MBUI_WINDOW)
+// where the app says so, or where it is one itself: INVAR_WINDOW)
 int32_t mb_host_window_opens(void) { return 1; }
 int32_t mb_host_window_open(moonbit_string_t what) {
   int wn = Moonbit_array_length(what);
@@ -1242,7 +1268,7 @@ int32_t mb_host_window_open(moonbit_string_t what) {
   WCHAR exe[MAX_PATH * 2];
   DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
   if (!n || n >= MAX_PATH * 2) return 0;
-  // this one's environment, its own MBUI_WINDOW left out, then the new one's (each NAME=VALUE ended by a NUL, all by
+  // this one's environment, its own INVAR_WINDOW left out, then the new one's (each NAME=VALUE ended by a NUL, all by
   // another)
   WCHAR *env = GetEnvironmentStringsW();
   if (!env) return 0;
@@ -1255,18 +1281,18 @@ int32_t mb_host_window_open(moonbit_string_t what) {
   }
   WCHAR *at = block;
   for (const WCHAR *e = env; *e; e += wcslen(e) + 1) {
-    if (!_wcsnicmp(e, L"MBUI_WINDOW=", 12)) continue;
+    if (!_wcsnicmp(e, L"INVAR_WINDOW=", 13)) continue;
     size_t len = wcslen(e);
     memcpy(at, e, (len + 1) * sizeof(WCHAR));
     at += len + 1;
   }
   FreeEnvironmentStringsW(env);
-  memcpy(at, L"MBUI_WINDOW=", 12 * sizeof(WCHAR));
-  at += 12;
+  memcpy(at, L"INVAR_WINDOW=", 13 * sizeof(WCHAR));
+  at += 13;
   memcpy(at, what, (size_t)wn * sizeof(WCHAR));
   at += wn;
   *at++ = 0;
-  at += _snwprintf(at, 40, L"MBUI_WINDOW_OF=%lu", GetCurrentProcessId()) + 1;
+  at += _snwprintf(at, 40, L"INVAR_WINDOW_OF=%lu", GetCurrentProcessId()) + 1;
   *at = 0;
   WCHAR command[MAX_PATH * 2 + 4];
   _snwprintf(command, MAX_PATH * 2 + 4, L"\"%ls\"", exe);
@@ -1623,12 +1649,12 @@ static int relaunch(void) {
   if (block) {
     WCHAR *at = block;
     for (const WCHAR *e = envs; *e; e += wcslen(e) + 1) {
-      if (!_wcsnicmp(e, L"MBUI_RELAUNCH_WAIT=", 19)) continue;
+      if (!_wcsnicmp(e, L"INVAR_RELAUNCH_WAIT=", 20)) continue;
       size_t len = wcslen(e);
       memcpy(at, e, (len + 1) * sizeof(WCHAR));
       at += len + 1;
     }
-    at += _snwprintf(at, 60, L"MBUI_RELAUNCH_WAIT=%llx", (unsigned long long)(uintptr_t)self) + 1;
+    at += _snwprintf(at, 60, L"INVAR_RELAUNCH_WAIT=%llx", (unsigned long long)(uintptr_t)self) + 1;
     *at = 0;
   }
   if (envs) FreeEnvironmentStringsW(envs);
@@ -1952,7 +1978,7 @@ static const WCHAR k_startup_approved_run_key[] =
 
 int32_t mb_host_auto_launch(void) {
   if (mb_win_has_package_identity()) {
-    return mb_win_startup_task_get(app_env(L"MBUI_STARTUP_TASK_ID"));
+    return mb_win_startup_task_get(app_env(L"INVAR_STARTUP_TASK_ID"));
   }
   WCHAR name[256];
   auto_launch_value_name(name, 256);
@@ -1993,7 +2019,7 @@ int32_t mb_host_auto_launch(void) {
 
 int32_t mb_host_set_auto_launch(int32_t enabled) {
   if (mb_win_has_package_identity()) {
-    return mb_win_startup_task_set(app_env(L"MBUI_STARTUP_TASK_ID"), enabled);
+    return mb_win_startup_task_set(app_env(L"INVAR_STARTUP_TASK_ID"), enabled);
   }
   WCHAR name[256];
   auto_launch_value_name(name, 256);
@@ -2209,7 +2235,7 @@ static void win_dt_hooks_maybe_stop(void) {
 }
 
 static int win_dt_hooks_ensure(void) {
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
   if (win_dt_thread) {
     AcquireSRWLockExclusive(&win_dt_lock);
     win_dt_hwnd = hk_hwnd;
@@ -2257,7 +2283,7 @@ static void hotkey_fired(int num_id) {
       size_t o = (size_t)snprintf(b, sizeof b, "{\"id\":\"");
       o = json_put(b, o, sizeof b - 3, w, n - 1);
       o += (size_t)snprintf(b + o, sizeof b - o, "\"}");
-      mb_post("mbui.hotkey", b, o, NULL, 0);
+      mb_post("invar.hotkey", b, o, NULL, 0);
       return;
     }
   }

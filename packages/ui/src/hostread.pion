@@ -50,7 +50,7 @@ pub fn keys_system() -> Int {
 ///|
 /// The system this program plays from now on, over its host's (None: its host's again), as a Tester plays its
 /// `platform`: a run on one system made as another's (a phone's screens and flows recorded on a Mac: sffix's and the
-/// app's MBUI_PLATFORM). What the app reads of the system (platform, and by it the hand: pointing, over what its host's
+/// app's INVAR_PLATFORM). What the app reads of the system (platform, and by it the hand: pointing, over what its host's
 /// events say they came from; set_pointing alone says otherwise) and how its touches and fields feel (feel_as) are that
 /// system's; the host's own keys and window stay its own. A program's, said as it starts (a Tester's own is
 /// Tester::new's `platform`, its host's).
@@ -146,7 +146,7 @@ pub fn native_pointing() -> Pointing {
 
 ///|
 /// The hand this program is pointed at with from now on, over its system's (None: its system's again): a run on one
-/// system made as another's (a phone's screens drawn on a Mac, pointed at as a phone is: sffix's MBUI_POINTING): a
+/// system made as another's (a phone's screens drawn on a Mac, pointed at as a phone is: sffix's INVAR_POINTING): a
 /// program's, said as it starts (a Tester's own is Tester::new's `pointing`).
 /// Said again as it runs (a component library's switch between a mouse and a finger), what reads the hand of the moment
 /// follows it from then on, as it follows the host's (pointing_said_by_host).
