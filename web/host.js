@@ -216,6 +216,8 @@
   let stopped = false;
   H.stop = () => {
     stopped = true;
+    groups.clear();
+    expanded = new Float32Array(0);
     bootStageCb = null;
     if (typeof cancelWgpuPreprobe === 'function') cancelWgpuPreprobe();
     // Teardown contract: H.stop() must NEVER re-enter WASM/JS outside callbacks
@@ -5975,6 +5977,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       });
     }
     // (and the frame's buffers grown for a long list let go back to their first size)
+    if (expanded.length > INST * 8192) expanded = new Float32Array(0);
     if (underIdx.length > 4096) underIdx = new Int32Array(256);
     if (fix.kind.length > 16384) frameIndexFree();
     if (f32.length > INST * 8192 && !(winActive === 0 && coldDraws && shaderDeferred)) f32 = new Float32Array(INST * 4096);
@@ -6166,6 +6169,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     readCanvasRgba: webglReadCanvasRgba,
     drive: webglDrive,
     present: webglPresent,
+    canPresentQuiet,
     renderDirty: webglRenderDirty,
     renderScrollShift: webglRenderScrollShift,
     glassLightAngle: webglGlassLightAngle,
@@ -7809,6 +7813,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   H.layerSupported = () => (activeBackendKind === 'webgpu' ? (isWgpuActive() ? 1 : 0) : (mainGl() ? 1 : 0));
   H.layerRender = (id, physW, physH, scale, f64, count) => {
+    if (expandGroups(f64, count)) { f64 = expanded; count = written; }
     const callerAngle = glassLightAngle;
     return inWin(0, () => {
       const prevAngle = glassLightAngle;
@@ -9872,7 +9877,199 @@ void main() {
     refFrameName = null;
     captureRefFrameNamed(name);
   }
+  // Group ids are reserved across windows by view_ride until group_drop (which
+  // may arrive in another window). Only the owning window can draw a group.
+  const groups = new Map();
+  let expanded = new Float32Array(0), written = 0, lensLeft = 0;
+  const groupDepth = 8;
+  const headers = new Float32Array(20 * groupDepth);
+
+  // Native groups.h: an unrotated quad with no side effects may be discarded.
+  function groupGrow(a, b) {
+    if (a[b + 32] !== 0 || a[b + 20] !== 0 || a[b + 23] !== 0 ||
+        a[b + 53] !== 0 || a[b + 55] !== 0 || a[b + 57] !== 0 || a[b + 59] !== 0) return -1;
+    switch (Math.trunc(Math.fround(a[b + 5] + 0.5))) {
+      case 0: return a[b + 21] !== 0 || a[b + 22] !== 0 ? -1 : 1;
+      case 16: return 1;
+      case 1: case 3: case 10: case 11: return 0;
+      case 2: return Math.abs(a[b + 7]) * 3 + 2;
+      default: return -1;
+    }
+  }
+
+  function groupOutside(a, b, grow) {
+    const x = a[b], y = a[b + 1], w = a[b + 2], h = a[b + 3];
+    let x0 = Math.min(x, x + w) - grow, y0 = Math.min(y, y + h) - grow;
+    let x1 = Math.max(x, x + w) + grow, y1 = Math.max(y, y + h) + grow;
+    if (a[b + 18] < a[b + 16] || a[b + 19] < a[b + 17]) return true;
+    for (const j of groupCuts) {
+      const r = b + (j === 60 ? 24 : 44);
+      if (j !== 16 && !(a[r] > 0 || a[r + 1] > 0 || a[r + 2] > 0 || a[r + 3] > 0)) continue;
+      const p = b + j;
+      x0 = Math.max(x0, a[p] - 2); y0 = Math.max(y0, a[p + 1] - 2);
+      x1 = Math.min(x1, Math.max(a[p], a[p + 2]) + 2);
+      y1 = Math.min(y1, Math.max(a[p + 1], a[p + 3]) + 2);
+      if (x1 < x0 || y1 < y0) return true;
+    }
+    return false;
+  }
+  const groupCuts = [16, 60, 40];
+
+  H.groupSet = (id, inst, moves, n) => {
+    if (id <= 0) return;
+    if (!(n > 0) || inst.length < n * INST || moves.length < n) {
+      groups.delete(id);
+      return;
+    }
+    // Own both arrays before Wasm can grow its memory or reuse its scratch.
+    const a = new Float32Array(n * INST), masks = new Int32Array(n);
+    a.set(inst.length === a.length ? inst : inst.subarray(0, a.length));
+    let heads = false, allCullable = true, copy = true;
+    for (let i = 0; i < n; i++) {
+      const b = i * INST, kind = a[b + 5];
+      masks[i] = moves[i];
+      if (kind === 13) heads = true;
+      const grow = groupGrow(a, b);
+      if (grow < 0 || !Number.isFinite(grow)) allCullable = false;
+      for (let j = 0; allCullable && j < 4; j++) {
+        if (!Number.isFinite(a[b + j]) || !Number.isFinite(a[b + 16 + j])) allCullable = false;
+      }
+      // Conservative stationary leaf proof. A lens changes child accounting,
+      // and adding +0 can change the bits of a negative zero or NaN.
+      if (Math.round(kind) === 8 || (grow >= 0 && groupOutside(a, b, grow))) copy = false;
+      for (let j = b; copy && j < b + INST; j++) {
+        if (Object.is(a[j], -0) || Number.isNaN(a[j])) copy = false;
+      }
+    }
+    groups.set(id, { owner: winActive, a, masks, n, heads, allCullable, copy });
+  };
+
+  function groupCut(a, b, h, p) {
+    for (let j = 16; j < 20; j++) {
+      if (j < 18 ? a[b + j] < h[p + j] : a[b + j] > h[p + j]) a[b + j] = h[p + j];
+    }
+  }
+
+  function groupEmit(a, b, mask, h, p, cut) {
+    const dx = h ? h[p] : 0, dy = h ? h[p + 1] : 0;
+    const grow = lensLeft ? -1 : groupGrow(a, b);
+    if (grow >= 0 && cut) {
+      const x = a[b], y = a[b + 1], w = a[b + 2], ht = a[b + 3];
+      if (h[p + 18] < h[p + 16] || h[p + 19] < h[p + 17] ||
+          Math.max(x, x + w) + dx + grow < h[p + 16] - 2 || Math.min(x, x + w) + dx - grow > h[p + 18] + 2 ||
+          Math.max(y, y + ht) + dy + grow < h[p + 17] - 2 || Math.min(y, y + ht) + dy - grow > h[p + 19] + 2) return;
+    }
+    const o = written * INST, f = expanded;
+    // Typed-array copy preserves untouched payload bits (including NaNs).
+    f.set(a.subarray(b, b + INST), o);
+    if (h) {
+      // Each assignment rounds to float32, including the addition of signed zero.
+      f[o] += dx; f[o + 1] += dy;
+      for (let j = 0; j < 4; j++) {
+        const d = j & 1 ? dy : dx;
+        if (mask & (1 << j)) f[o + 16 + j] += d;
+        if (mask & (16 << j)) f[o + 40 + j] += d;
+        if (mask & (16384 << j)) f[o + 60 + j] += d;
+      }
+      if (f[o + 5] === 17) {
+        for (let j = 32; j < 40; j += 2) { f[o + j] += dx; f[o + j + 1] += dy; }
+      } else {
+        if (mask & 256) { f[o + 33] += dx; f[o + 34] += dy; }
+        if (mask & 512) f[o + 52] += dy;
+        if (mask & 1024) f[o + 54] += dy;
+        if (mask & 2048) f[o + 56] += dx;
+        if (mask & 4096) f[o + 58] += dx;
+      }
+      if (cut) groupCut(f, o, h, p);
+    }
+    if (grow >= 0 && groupOutside(f, o, grow)) return;
+    written++;
+    if (lensLeft) lensLeft--;
+    else if (Math.round(f[o + 5]) === 8) lensLeft = Math.max(0, Math.trunc(Math.fround(f[o + 12] + 0.5)));
+  }
+
+  function groupOut(h, p, room, depth) {
+    const n = Math.min(room, Math.max(1, h[p + 14] | 0));
+    const g = depth < groupDepth && groups.get(h[p + 12] | 0);
+    const first = h[p + 13] | 0;
+    let used = 0;
+    if (g && g.owner === winActive && (g.heads || (first >= 0 && first <= g.n - n))) {
+      const cut = !!(h[p + 16] || h[p + 17] || h[p + 18] || h[p + 19]);
+      if (!depth && !lensLeft && h[p + 11] >= 1 && g.allCullable) return n;
+      if (!g.heads && g.copy && !lensLeft && !cut && h[p] === 0 && h[p + 1] === 0) {
+        expanded.set(first === 0 && n === g.n ? g.a : g.a.subarray(first * INST, (first + n) * INST), written * INST);
+        written += n;
+        return n;
+      }
+      for (let i = g.heads ? 0 : first; i < g.n && used < n; i++) {
+        const b = i * INST;
+        if (g.a[b + 5] !== 13) {
+          groupEmit(g.a, b, g.masks[i], h, p, cut);
+          used++;
+          continue;
+        }
+        const q = depth * 20;
+        headers.set(g.a.subarray(b, b + 20), q);
+        headers[q] += h[p]; headers[q + 1] += h[p + 1];
+        // Propagate the pieces offset through headers only. As in groups.h,
+        // kind 11 samples the atlas and its leaf index stays unchanged.
+        headers[q + 15] += h[p + 15];
+        if (cut) {
+          if (headers[q + 16] || headers[q + 17] || headers[q + 18] || headers[q + 19]) groupCut(headers, q, h, p);
+          else headers.set(h.subarray(p + 16, p + 20), q + 16);
+        }
+        used += groupOut(headers, q, n - used, depth + 1);
+      }
+    }
+    const pad = Math.min(n - used, lensLeft);
+    if (pad) {
+      expanded.fill(0, written * INST, (written + pad) * INST);
+      written += pad;
+      lensLeft -= pad;
+    }
+    return n;
+  }
+
+  function groupFade(start, fade) {
+    const f = expanded, keep = 1 - fade;
+    let depth = 0;
+    for (let i = start; i < written; i++) {
+      const b = i * INST, k = f[b + 5];
+      if (k === 14) { depth++; continue; }
+      if (k === 15) depth = Math.max(0, depth - 1);
+      if (depth) continue;
+      f[b + 11] *= keep;
+      if (k === 0 || k === 16) f[b + 15] *= keep;
+      else if ((k === 1 && f[b + 4] > 0.5) ||
+               (k === 11 && f[b + 23] === 0 && (f[b + 21] || f[b + 22]))) f[b + 39] *= keep;
+    }
+  }
+
+  // Scratch is consumed synchronously. Each backend keeps its own flat f32
+  // frame for replays, independent of subsequent group changes and drops.
+  function expandGroups(buf, n) {
+    let first = 0;
+    while (first < n && buf[first * INST + 5] !== 13) first++;
+    if (first >= n) return false;
+    if (expanded.length < n * INST) expanded = new Float32Array(2 * n * INST);
+    written = lensLeft = 0;
+    for (let i = 0; i < n;) {
+      const b = i * INST;
+      if (buf[b + 5] !== 13) {
+        groupEmit(buf, b, 0, null, 0, false);
+        i++;
+      } else {
+        const start = written;
+        i += groupOut(buf, b, n - i, 0);
+        if (buf[b + 11]) groupFade(start, buf[b + 11]);
+      }
+    }
+    return true;
+  }
+
   H.present = (buf, n, r, g, b) => {
+    // A quiet frame never reads its buffer. Keep this path independent of list size.
+    if (!(dirtyTold && renderBackend.canPresentQuiet?.()) && expandGroups(buf, n)) { buf = expanded; n = written; }
     const status = renderBackend.present(buf, n, r, g, b);
     if (status === 'deferred' && winActive === 0) frameDeferredThisTick = true;
     if (refFrameName !== null && status === 'presented') captureRefFrame();
@@ -9889,9 +10086,11 @@ void main() {
     return dirtyTold && !dirtyWhole && !shiftHas && dirty.length === 0 && !missing && !!cv && cvOk &&
       cv.w === canvas.width && cv.h === canvas.height;
   }
+  function canPresentQuiet() {
+    return toldUnchanged() && !adSettling && !videoPending() && shotAt < 0 && !rendering && refFrameName === null;
+  }
   function presentQuiet() {
-    if (!toldUnchanged() || adSettling || videoPending()) return false;
-    if (shotAt >= 0 || rendering || refFrameName !== null) return false;
+    if (!canPresentQuiet()) return false;
     dirtyTold = false;
     return true;
   }
@@ -17160,6 +17359,7 @@ void main() {
     if (s.closed) return;
     if (winActive === s.wid) winUse(0);
     s.closed = true;
+    for (const [id, g] of groups) if (g.owner === s.wid) groups.delete(id);
     winsOpen--;
     try {
       const w = s.win.innerWidth, h = s.win.innerHeight;

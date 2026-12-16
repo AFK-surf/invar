@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import vm from 'node:vm';
-import { makeGl, inst } from './test-host-present-lib.mjs';
+import { makeGl, inst, shiftGroup } from './test-host-present-lib.mjs';
 import { attachHostBridge } from '../web/pion_host_bridge.mjs';
 
 const hostPath = new URL('../web/host.js', import.meta.url);
@@ -2711,6 +2711,10 @@ test('PR7 R2 P1-1/P1-2/P1-4/P1-5/P2-2: stale ABI-1 fallback, kind=8 520-child UB
     env.H.renderDirty(5, 5, 50, 50);
     drawOneRect(env.H);
     await flushMicrotasks(12);
+    // An unchanged window skips even the group-header scan until the DPR changes.
+    env.H.renderDirty(0, 0, 0, 0);
+    const unread = new Proxy({}, { get() { throw new Error('quiet WebGPU frame scanned for groups'); } });
+    assert.equal(env.H.present(unread, 1, 1, 1, 1), 'quiet');
     env.win.devicePixelRatio = 1;
     env.currentCanvas().getBoundingClientRect = () => ({ width: 640, height: 400, left: 0, top: 0 });
     env.resizeObservers.at(-1).cb();
@@ -6829,12 +6833,19 @@ test('WebGPU: idempotent glassLightAngle preserves cvOk, partial renderDirty, re
     assert.ok(drawnIdx2(0), 'dirty top-left inst 0 must be drawn');
     assert.ok(!drawnIdx2(2), 'non-intersecting middle inst 2 must stay culled');
 
+    env.H.renderDirty(0, 0, 0, 0);
+    // Offscreen readback needs a fresh drawing buffer even without damage.
+    passLog.length = 0;
+    assert.notEqual(env.H.present(frameBuf, 3, 0.1, 0.1, 0.1), 'quiet');
+    await flushMicrotasks(8);
+    assert.ok(passLog.length > 0);
+
     // Frame 3: no-op glassLightAngle(0) before renderScrollShift must preserve shift copy path
     passLog.length = 0;
     env.H.glassLightAngle(0);
-    env.H.renderScrollShift(0, 0, 300, 200, 0, 20);
+    const shifted = await shiftGroup(env.H, frameBuf, 3, 300, 200, 20, 2);
     env.H.renderDirty(0, 0, 300, 12);
-    env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+    env.H.present(shifted, 3, 0.1, 0.1, 0.1);
     await flushMicrotasks(8);
     assert.equal(passLog.length, 3, 'no-op glassLightAngle before renderScrollShift must run shift copy + partial scene + blit (3 passes)');
     assert.equal(passLog[1].loadOp, 'load', 'scroll-shift scene pass must use loadOp=load');

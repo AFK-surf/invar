@@ -254,3 +254,25 @@ export function presentDamaged(H, frame, rects = null) {
   else for (const [x, y, w, h] of rects) H.renderDirty(x, y, w, h);
   H.present(frame.buf, frame.n, 0.97, 0.97, 0.97);
 }
+
+// Exercise the same bridge imports used by a retained scrolling list.
+export async function shiftGroup(H, buf, n, w, h, dy, scale = 1) {
+  const { attachHostBridge } = await import('../web/pion_host_bridge.mjs');
+  const prev = globalThis.__mbhost;
+  globalThis.__mbhost = H;
+  try {
+    const mem = new WebAssembly.Memory({ initial: 1 });
+    const { bridge } = attachHostBridge({ imports: { pion_rt: {} }, getMemory: () => mem });
+    if (!bridge.mb_web_groups_here()) throw new Error('host lacks retained groups');
+    const frame = new Float32Array(mem.buffer, 8, n * INST);
+    frame.set(buf);
+    bridge.mb_web_group_set(41, 8, 8 + frame.byteLength, n);
+    frame.fill(0);
+    frame[1] = dy / scale;
+    frame[5] = 13;
+    frame[12] = 41;
+    frame[14] = n;
+    bridge.mb_web_scroll_shift(0, 0, w, h, 0, dy);
+    return frame;
+  } finally { globalThis.__mbhost = prev; }
+}
