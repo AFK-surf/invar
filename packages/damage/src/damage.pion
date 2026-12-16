@@ -209,6 +209,7 @@ pub struct Damage {
   mut light_angle : Double
   mut has : Bool
   mut why : Int
+  mut whole_sub : Int
   mut seen : Array[String]
   mut telling : Bool
   /// What is known of each group a host keeps (`Damage::group_set`), what it holds of others asked as it is asked.
@@ -336,6 +337,7 @@ pub fn Damage::new() -> Damage {
     light_angle: 0.0,
     has: false,
     why: 0,
+    whole_sub: 0,
     seen: [],
     telling: false,
     groups: Map::new(),
@@ -435,6 +437,7 @@ pub fn Damage::occlude_moved_hits(self : Damage) -> Int {
 /// The next frame drawn whole, whatever it is.
 pub fn Damage::forget(self : Damage) -> Unit {
   self.has = false
+  self.whole_sub = 0
   self.dirty_tids.clear()
 }
 
@@ -485,6 +488,7 @@ pub fn Damage::next(
   shift_ok~ : Bool = false,
   step_skip? : Array[Int],
 ) -> Array[(Double, Double, Double, Double)] {
+  self.whole_sub = 0
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -535,6 +539,7 @@ pub fn Damage::next(
       step_skip?=step_skip,
     )
   } else {
+    self.whole_sub = if self.has { 2 } else { 1 }
     [(0.0, 0.0, -1.0, -1.0)]
   }
   if out.length() == 0 || (out.length() == 1 && out[0].2 < 0.0) {
@@ -710,6 +715,7 @@ pub fn Damage::moved(
   shift_ok~ : Bool = false,
   step_skip? : Array[Int],
 ) -> Option[Array[(Double, Double, Double, Double)]] {
+  self.whole_sub = 0
   self.shift_now = None
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -875,6 +881,8 @@ pub fn Damage::moved(
     p.cut_to(window)
     let _ = add_part(parts, p, orders=orders)
   }
+  let whole_from_known = parts_area(parts) > most_area
+  let mut whole_sub = if whole_from_known { 3 } else { 0 }
   let was = dmg_was
   let now = dmg_now
   was.clear()
@@ -916,9 +924,11 @@ pub fn Damage::moved(
       if u < self.prev_at.length() {
         self.prev_at[u] = -1
       }
+      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
       for m in 0..<more.length() {
         let _ = add_part(parts, more[m], orders=orders, order=more_at[m])
       }
+      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 5 }
       self.shift_now = shift_val
       continue
     }
@@ -944,9 +954,12 @@ pub fn Damage::moved(
     }
   }
   match was_bound {
-    Some(wb) =>
-    if self.rebound(wb, self.binds_of(prev, self.kept_seg, false), parts, orders, window, -1) {
-      self.step_known = false
+    Some(wb) => {
+      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
+      if self.rebound(wb, self.binds_of(prev, self.kept_seg, false), parts, orders, window, -1) {
+        if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 6 }
+        self.step_known = false
+      }
     }
     None => ()
   }
@@ -964,6 +977,7 @@ pub fn Damage::moved(
   !self.has_group_layers(false) &&
   layers_were.is_empty() {
     if parts_area(parts) > most_area {
+      self.whole_sub = if whole_sub != 0 { whole_sub } else { 4 }
       self.why = 5
       self.step_known = false
       self.shift_now = None
@@ -990,8 +1004,10 @@ pub fn Damage::moved(
   for br in layers_were {
     groups.push(br)
   }
+  let whole_before_capture = parts_area(parts) > most_area
   self.close_captures(parts, orders, groups, spans, window)
   if parts_area(parts) > most_area {
+    self.whole_sub = if whole_sub != 0 { whole_sub } else if whole_before_capture { 4 } else { 8 }
     self.why = 5
     self.step_known = false
     self.shift_now = None
@@ -1215,6 +1231,14 @@ fn add_fixed_rot_moved(
 /// Why the last frame was drawn whole: 0 no, 1 none before it, 3 frame changed, 5 > half window.
 pub fn Damage::why(self : Damage) -> Int {
   self.why
+}
+
+///|
+/// Why the last next or moved requested the whole frame. Zero for no whole frame,
+/// 1 first, 2 frame settings, 3 known damage, 4 diff, 5 list or shift,
+/// 6 glass rebind, 7 lighting, 8 capture expansion.
+pub fn Damage::whole_reason(self : Damage) -> Int {
+  self.whole_sub
 }
 
 /// Whether what changed is said (Damage::told).
@@ -2481,6 +2505,7 @@ fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, se
   }
   if grew && parts_area(parts) > most_area {
     self.scratch_whole = true
+    if self.whole_sub == 0 { self.whole_sub = 4 }
   }
 }
 
@@ -2526,6 +2551,7 @@ fn Damage::changed(
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
     if add_part(parts, p, orders=orders) && parts_area(parts) > most_area {
+      self.whole_sub = 3
       self.why = 5
       self.step_known = false
       return [(0.0, 0.0, -1.0, -1.0)]
@@ -2687,6 +2713,7 @@ fn Damage::changed(
       self.step_known = false
       if parts_area(parts) > most_area {
         self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 5 }
       }
       head += 1
     }
@@ -2817,6 +2844,7 @@ fn Damage::changed(
       }
       if parts_area(parts) > most_area {
         self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 5 }
       }
     } else if self.is_list_head_pair(prev, shift_k, inst, shift_k) &&
     self.list_diff_try(prev, seg_old, n_old, inst, seg, count, shift_k, scale, window, parts, orders, old_changed, shift_k, shift_ok && self.shift_now is None) {
@@ -2825,6 +2853,7 @@ fn Damage::changed(
       self.step_known = false
       if parts_area(parts) > most_area {
         self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 5 }
       }
     } else {
       self.note_rebind(prev, shift_k, inst, shift_k)
@@ -2841,6 +2870,7 @@ fn Damage::changed(
       self.step_known = false
       if parts_area(parts) > most_area {
         self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 5 }
       }
     } else {
       self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
@@ -2855,6 +2885,7 @@ fn Damage::changed(
       self.step_known = false
       if parts_area(parts) > most_area {
         self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 6 }
       }
     }
   }
@@ -2874,6 +2905,7 @@ fn Damage::changed(
     for gr in lit {
       if add_part(parts, gr.within(window), orders=orders) && parts_area(parts) > most_area {
         self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 7 }
         break
       }
     }
@@ -2974,6 +3006,7 @@ fn Damage::changed(
     if groups.length() > 0 {
       self.close_captures(parts, orders, groups, spans, window)
       if parts_area(parts) > most_area {
+        self.whole_sub = 8
         self.why = 5
         self.step_known = false
         return [(0.0, 0.0, -1.0, -1.0)]
@@ -3273,6 +3306,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     light_angle: self.light_angle,
     has: self.has,
     why: self.why,
+    whole_sub: self.whole_sub,
     seen: if self.seen.is_empty() { [] } else { self.seen.copy() },
     telling: self.telling,
     groups: self.groups,
@@ -3383,6 +3417,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.light_angle = o.light_angle
   self.has = o.has
   self.why = o.why
+  self.whole_sub = o.whole_sub
   self.seen = o.seen
   self.telling = o.telling
   self.groups = o.groups

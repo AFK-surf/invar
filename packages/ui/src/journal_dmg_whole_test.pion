@@ -1,0 +1,84 @@
+import "codec"
+import "hostapi"
+import "view"
+
+fn dmg_summary_json(s : HangSummary, counts : Array[Int]) -> Unit {
+  let names = ["first", "frame", "known", "diff", "list", "rebind", "light", "capture"]
+  match s.json() {
+    codec::Json::Object(o) => {
+      for i, name in names {
+        let key = "dmg_whole_" + name
+        match o.get(key) {
+          Some(codec::Json::Number(n, _)) => debug_assert(counts[i] > 0 && n == counts[i].to_double(), key)
+          Some(_) => panic(key)
+          None => debug_assert(counts[i] == 0, key)
+        }
+      }
+    }
+    _ => panic("expected summary object")
+  }
+}
+
+test "damage whole reasons count once in foreground and roll with the summary" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  t.draw()
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = g()
+  let was = hostapi::host().frame_hidden
+  hostapi::host().frame_hidden = Some(fn() { true })
+  presented_whole_reason.v = 8
+  journal_frame(c, 80.0, 81.0, 82.0, 83.0)
+  debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[7] == 0, "offscreen")
+  hostapi::host().frame_hidden = Some(fn() { false })
+  let unseen = frame_unseen.v
+  frame_unseen.v = true
+  presented_whole_reason.v = 5
+  journal_frame(c, 90.0, 91.0, 92.0, 93.0)
+  frame_unseen.v = unseen
+  debug_assert(presented_whole_reason.v == 0 && journal_dmg_whole[4] == 0, "not presented")
+  presented.forget()
+  h_present(c.inst, 0)
+  debug_assert(presented_whole_reason.v == 1, "first presentation")
+  journal_frame(c, 100.0, 101.0, 102.0, 103.0)
+  let mut at = 116.0
+  for reason in 2..=8 {
+    for _ in 0..<reason {
+      presented_whole_reason.v = reason
+      journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
+      debug_assert(presented_whole_reason.v == 0, "consumed")
+      at += 16.0
+    }
+  }
+  let counters = journal_dmg_whole
+  let pending = presented_whole_reason
+  for _ in 0..<8 {
+    h_present(c.inst, 0)
+    debug_assert(pending.v == 0, "unchanged frame")
+    journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
+    at += 16.0
+  }
+  debug_assert(physical_equal(counters, journal_dmg_whole) && physical_equal(pending, presented_whole_reason), "reuse existing storage")
+  presented_whole_reason.v = 3
+  journal_said_shown(at)
+  debug_assert(pending.v == 0 && summaries.length() == 1, "roll")
+  let s = summaries[0]
+  debug_assert(s.damage_whole_reasons() == (1, 2, 3, 4, 5, 6, 7, 8), "reason order")
+  dmg_summary_json(s, [1, 2, 3, 4, 5, 6, 7, 8])
+  presented_whole_reason.v = 4
+  journal_frame(c, at, at + 1.0, at + 2.0, at + 3.0)
+  journal_said_shown(at + 16.0)
+  dmg_summary_json(summaries[1], [0, 0, 0, 1, 0, 0, 0, 0])
+  debug_assert(s.damage_whole_reasons() == (1, 2, 3, 4, 5, 6, 7, 8), "stable snapshot")
+  hostapi::host().frame_hidden = was
+  hang_summary_told(None)
+  journal_dmg_whole_note(5)
+  presented_whole_reason.v = 6
+  journal_reset()
+  debug_assert(pending.v == 0 && counters[4] == 0, "reset")
+  debug_assert(s.damage_whole_reasons() == (0, 0, 0, 0, 0, 0, 0, 0), "expired")
+  dmg_summary_json(s, [0, 0, 0, 0, 0, 0, 0, 0])
+  t.dispose()
+}

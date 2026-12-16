@@ -769,6 +769,7 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
     Option::None =>
     presented.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty() || !list_heads.is_empty(), known=damage_known, light_angle=la, track_step=track_step, shift_ok=true, step_skip?=step_skip)
   }
+  presented_whole_reason.v = presented.whole_reason()
   damage_known.clear()
   presented_ms.v = h_now() - t0
   presented_parts.v = parts.length()
