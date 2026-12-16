@@ -1328,7 +1328,7 @@ fn Damage::shift_try(
   more_at.clear()
   match self.shift_find(prev, seg_old, inst, seg, k, inst, k, shift_no_swaps, shift_no_swaps, scale, window, more, more_at) {
     Some(sh) => {
-      add_parts_batch(parts, more, orders, more_at)
+      add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
       self.shift_now = Some(sh)
       true
     }

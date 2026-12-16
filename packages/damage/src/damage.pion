@@ -904,7 +904,7 @@ pub fn Damage::moved(
     let (x0, y0, x1, y1) = kr
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
-    let _ = add_part(parts, p, orders=orders)
+    let _ = add_part(parts, p, orders=orders, limit=most_area)
   }
   let whole_from_known = parts_area(parts) > most_area
   let mut whole_sub = if whole_from_known { 3 } else { 0 }
@@ -952,7 +952,7 @@ pub fn Damage::moved(
         self.prev_at[u] = -1
       }
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
-      add_parts_batch(parts, more, orders, more_at)
+      add_parts_batch(parts, more, orders, more_at, limit=most_area)
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 5 }
       self.shift_now = shift_val
       continue
@@ -972,10 +972,10 @@ pub fn Damage::moved(
     now.cut_to(window)
     if !was.empty() && !now.empty() && was.near(now) {
       was.add(now.x0, now.y0, now.x1, now.y1)
-      let _ = add_part(parts, was, orders=orders, order=u)
+      let _ = add_part(parts, was, orders=orders, order=u, limit=most_area)
     } else {
-      let _ = add_part(parts, was, orders=orders, order=u)
-      let _ = add_part(parts, now, orders=orders, order=u)
+      let _ = add_part(parts, was, orders=orders, order=u, limit=most_area)
+      let _ = add_part(parts, now, orders=orders, order=u, limit=most_area)
     }
   }
   match was_bound {
@@ -2634,10 +2634,10 @@ fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, se
   }
   let grew = if !was.empty() && !now.empty() && was.near(now) {
     was.add(now.x0, now.y0, now.x1, now.y1)
-    add_part(parts, was, orders=orders, order=order)
+    add_part(parts, was, orders=orders, order=order, limit=most_area)
   } else {
-    let a = add_part(parts, was, orders=orders, order=order)
-    add_part(parts, now, orders=orders, order=order) || a
+    let a = add_part(parts, was, orders=orders, order=order, limit=most_area)
+    add_part(parts, now, orders=orders, order=order, limit=most_area) || a
   }
   if grew && parts_area(parts) > most_area {
     self.scratch_whole = true
@@ -2737,7 +2737,7 @@ fn Damage::try_expanded_diff(
     r.cut_to(window)
     if !r.empty() {
       self.step_known = false
-      let grew = add_part(parts, r, orders=orders, order=emit_order)
+      let grew = add_part(parts, r, orders=orders, order=emit_order, limit=most_area)
       if grew && parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 4 }
@@ -2897,7 +2897,7 @@ fn Damage::changed(
     let (x0, y0, x1, y1) = r
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
-    if add_part(parts, p, orders=orders) && parts_area(parts) > most_area {
+    if add_part(parts, p, orders=orders, limit=most_area) && parts_area(parts) > most_area {
       self.whole_sub = 3
       self.why = 5
       self.step_known = false
@@ -3298,7 +3298,7 @@ fn Damage::changed(
       lit.push(gr)
     }
     for gr in lit {
-      if add_part(parts, gr.within(window), orders=orders) && parts_area(parts) > most_area {
+      if add_part(parts, gr.within(window), orders=orders, limit=most_area) && parts_area(parts) > most_area {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 7 }
         break
@@ -3476,7 +3476,7 @@ fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int
         }
       }
       if grew {
-        settle(parts, orders=orders)
+        settle(parts, orders=orders, limit=whole_share * window.area())
         break
       }
     }
@@ -3485,8 +3485,9 @@ fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int
 
 // The render thread computes one settled union at a time. Sort its x edges
 // and the rectangles by their lower y edge once, then sweep each x slab.
-let area_edges : FixedArray[Double] = FixedArray::make(2 * most_parts, 0.0)
-let area_by_y : FixedArray[Int] = FixedArray::make(most_parts, 0)
+let compact_at : Int = 2 * most_parts
+let area_edges : FixedArray[Double] = FixedArray::make(2 * compact_at, 0.0)
+let area_by_y : FixedArray[Int] = FixedArray::make(compact_at, 0)
 
 fn parts_area(parts : Array[Rect]) -> Double {
   let n = parts.length()
@@ -3497,8 +3498,8 @@ fn parts_area(parts : Array[Rect]) -> Double {
     let b = parts[1]
     return a.area() + b.area() - band_area(dmax(a.x0, b.x0), dmax(a.y0, b.y0), dmin(a.x1, b.x1), dmin(a.y1, b.y1))
   }
-  let xs = if n <= most_parts { area_edges } else { FixedArray::make(2 * n, 0.0) }
-  let ys = if n <= most_parts { area_by_y } else { FixedArray::make(n, 0) }
+  let xs = if n <= compact_at { area_edges } else { FixedArray::make(2 * n, 0.0) }
+  let ys = if n <= compact_at { area_by_y } else { FixedArray::make(n, 0) }
   for i, p in parts {
     xs[2 * i] = p.x0
     xs[2 * i + 1] = p.x1
@@ -3555,32 +3556,31 @@ fn append_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ 
   true
 }
 
-fn add_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
+fn add_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0, limit~ : Double = 1.0e300) -> Bool {
   if !append_part(parts, r, orders~, order~) { return false }
-  settle(parts, orders~)
+  settle(parts, orders~, limit~)
   true
 }
 
-fn add_parts_batch(parts : Array[Rect], more : Array[Rect], orders : Array[Int], more_at : Array[Int]) -> Unit {
+fn add_parts_batch(parts : Array[Rect], more : Array[Rect], orders : Array[Int], more_at : Array[Int], limit~ : Double = 1.0e300) -> Unit {
   let mut grew = false
-  let compact_at = 2 * most_parts
   for i, r in more {
     if append_part(parts, r, orders~, order=more_at[i]) {
       grew = true
       if parts.length() >= compact_at {
-        merge_near(parts, orders~)
+        merge_near(parts, orders~, limit~)
         if parts.length() >= compact_at { fewer(parts, orders~) }
       }
     }
   }
-  if grew { settle(parts, orders~) }
+  if grew { settle(parts, orders~, limit~) }
 }
 
-fn settle(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
-  merge_near(parts, orders=orders)
+fn settle(parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
+  merge_near(parts, orders~, limit~)
   if parts.length() > most_parts {
     fewer(parts, orders=orders)
-    merge_near(parts, orders=orders)
+    merge_near(parts, orders~, limit~)
   }
 }
 
@@ -3594,15 +3594,61 @@ fn compact_pair(a : Rect, b : Rect) -> Bool {
   joined_area(a, b) <= (a.area() + b.area()) * 1.5 + 4096.0
 }
 
-fn merge_near(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {
+// Zero means no bound computed yet. A negative result rejects this pair.
+// The gap can be smaller than the pair's extra area if a third part covers it.
+fn merge_bound(parts : Array[Rect], i : Int, j : Int, bound : Double, limit : Double) -> Double {
+  let a = parts[i]
+  let b = parts[j]
+  let overlap = band_area(dmax(a.x0, b.x0), dmax(a.y0, b.y0), dmin(a.x1, b.x1), dmin(a.y1, b.y1))
+  let extra = joined_area(a, b) - (a.area() + b.area() - overlap)
+  if extra <= 0.0 { return bound }
+  let mut area = bound
+  if area == 0.0 {
+    for p in parts { area += p.area() }
+  }
+  if area + extra <= limit { return area + extra }
+  if area > limit {
+    area = parts_area(parts)
+    if area > limit || area + extra <= limit { return area + extra }
+  }
+  // Probe in place. Duplicate the joined rectangle to omit b's interior
+  // sweep edges without removing an element or touching its draw order.
+  let x0 = a.x0
+  let y0 = a.y0
+  let x1 = a.x1
+  let y1 = a.y1
+  a.add(b.x0, b.y0, b.x1, b.y1)
+  parts[j] = a
+  let trial = parts_area(parts)
+  parts[j] = b
+  a.x0 = x0
+  a.y0 = y0
+  a.x1 = x1
+  a.y1 = y1
+  if trial > limit { -area } else { trial }
+}
+
+fn merge_near(parts : Array[Rect], orders~ : Array[Int] = [], limit~ : Double = 1.0e300) -> Unit {
+  // Sum of areas bounds the union. Tighten it only when a join risks
+  // crossing the whole-frame threshold. Each join keeps the bound valid.
+  let mut bound = 0.0
   let mut merged = true
   while merged {
     merged = false
-    for i in 0..<parts.length() {
-      for j in (i + 1)..<parts.length() {
-        let a = parts[i]
+    let n = parts.length()
+    for i in 0..<(n - 1) {
+      let a = parts[i]
+      for j in (i + 1)..<n {
         let b = parts[j]
         if a.near(b) && compact_pair(a, b) {
+          if limit < 1.0e299 {
+            let next = merge_bound(parts, i, j, bound, limit)
+            if next < 0.0 {
+              bound = -next
+              continue
+            }
+            bound = next
+          }
           if j < orders.length() {
             if orders[j] < orders[i] { orders[i] = orders[j] }
             let _ = orders.remove(j)

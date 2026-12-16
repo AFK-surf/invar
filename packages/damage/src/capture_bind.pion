@@ -247,7 +247,7 @@ fn Damage::rebound(
         for one in [wb, nb] {
           match one {
             Some(c) => {
-              if add_part(parts, c.box.within(window), orders~, order=at) {
+              if add_part(parts, c.box.within(window), orders~, order=at, limit=whole_share * window.area()) {
                 grew = true
               }
             }
