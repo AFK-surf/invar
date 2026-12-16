@@ -3421,3 +3421,30 @@ test('H.setBootStage reports real main-window startup stages (KHR shader N/M, fe
   assert.equal(bf.runNextRaf(), true);
   assert.deepEqual(fenceStages.at(-1), ['draw', -1, 0]);
 });
+
+test('partial draws omit a disjoint opacity layer but retain intersecting and nested layers', () => {
+  const b = makeBrowser({ webdriver: true });
+  const open = makeInst(14); open[6] = 1;
+  const close = makeInst(15);
+  const child = makeInst(0);
+  const shadow = makeInst(2); shadow[7] = 3;
+  const layer = [open, child, shadow, child, close];
+  function draw(items, x, y = 20) {
+    const frame = frameOf(...items);
+    b.H.renderDirty(0, 0, 200, 150);
+    b.H.present(frame, items.length, 1, 1, 1);
+    const before = b.gl.count('drawArraysInstanced');
+    b.H.renderDirty(x, y, 4, 4);
+    b.H.present(frame, items.length, 1, 1, 1);
+    return b.gl.count('drawArraysInstanced') - before;
+  }
+  assert.equal(draw(layer, 90), 0);
+  assert.equal(draw(layer, 69), 4);
+  assert.equal(draw(layer, 20, 90), 0);
+  assert.equal(draw(layer, 20, 49), 4);
+  assert.equal(draw([open, ...layer, close], 90), 5);
+  const transformed = close.slice(); transformed[44] = 1;
+  assert.equal(draw([open, child, transformed], 90), 2);
+  const blurred = open.slice(); blurred[7] = 1.5;
+  assert.equal(draw([blurred, child, close], 90), 2);
+});
