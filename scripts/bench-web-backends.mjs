@@ -280,8 +280,18 @@ function buildIframeHtml() {
                 }
               }
               const pass = origRP(useDesc);
+              let passScissor = null;
+              const oSc = pass.setScissorRect.bind(pass);
+              pass.setScissorRect = (x, y, w, h) => { passScissor = [x, y, w, h]; return oSc(x, y, w, h); };
               const oD = pass.draw.bind(pass);
-              pass.draw = (...pa) => { B.allDrawCalls++; if (B.collecting) B.drawCalls++; return oD(...pa); };
+              pass.draw = (...pa) => {
+                B.allDrawCalls++;
+                if (B.collecting) B.drawCalls++;
+                if (pa[0] === 3 && (pa[1] === undefined || pa[1] === 1) && passScissor && (passScissor[0] > 0 || passScissor[1] > 0)) {
+                  B.shiftedCopies++;
+                }
+                return oD(...pa);
+              };
               const oDI = pass.drawIndexed.bind(pass);
               pass.drawIndexed = (...pa) => { B.allDrawCalls++; if (B.collecting) B.drawCalls++; return oDI(...pa); };
               return pass;

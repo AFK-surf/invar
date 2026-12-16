@@ -1604,6 +1604,122 @@ function buildHarnessHtml() {
       if (!pass) { report.ok = false; report.errors.push('E16 failed: ' + JSON.stringify({ d, pxAbove, pxEdgeIn, pxCtrl })); }
     }
 
+    // E17: PR7 rounded solid cards (uniform, 4-corner, negative circular, translucent non-integer, plain-clipped) +
+    //      real H.run (rendering=false) repeated directSwap -> partial dirty -> scrollShift parity vs cold WebGL2.
+    {
+      const W = 128, Hh = 128;
+      const makeCard = (x, y, w, h, r, g, b, a, rr, clip = null) => {
+        const it = makeRect(x, y, w, h, r, g, b, a);
+        it[36] = rr[0]; it[37] = rr[1]; it[38] = rr[2]; it[39] = rr[3];
+        if (clip) { it[16] = clip[0]; it[17] = clip[1]; it[18] = clip[2]; it[19] = clip[3]; }
+        return it;
+      };
+      const s0 = pack(
+        makeRect(0, 0, W, Hh, 0.95, 0.96, 0.98, 1),
+        makeCard(10.35, 10.25, 48, 36, 0.18, 0.45, 0.88, 0.9333, [12, 12, 12, 12]),
+        makeCard(68, 10, 48, 36, 0.85, 0.28, 0.36, 0.88, [4, 14, 8, 18]),
+        makeCard(10, 58, 48, 36, 0.22, 0.68, 0.42, 1, [-10, -10, -10, -10]),
+        makeCard(68, 58, 48, 36, 0.55, 0.32, 0.78, 1, [16, 16, 16, 16], [76, 62, 108, 88])
+      );
+      const s1 = pack(
+        makeRect(0, 0, W, Hh, 0.95, 0.96, 0.98, 1),
+        makeCard(10.35, 10.25, 48, 36, 0.92, 0.52, 0.14, 0.9333, [12, 12, 12, 12]),
+        makeCard(68, 10, 48, 36, 0.85, 0.28, 0.36, 0.88, [4, 14, 8, 18]),
+        makeCard(10, 58, 48, 36, 0.22, 0.68, 0.42, 1, [-10, -10, -10, -10]),
+        makeCard(68, 58, 48, 36, 0.55, 0.32, 0.78, 1, [16, 16, 16, 16], [76, 62, 108, 88])
+      );
+      const s2 = pack(
+        makeRect(0, 0, W, Hh, 0.95, 0.96, 0.98, 1),
+        makeCard(10.35, 22.25, 48, 36, 0.92, 0.52, 0.14, 0.9333, [12, 12, 12, 12]),
+        makeCard(68, 22, 48, 36, 0.85, 0.28, 0.36, 0.88, [4, 14, 8, 18]),
+        makeCard(10, 70, 48, 36, 0.22, 0.68, 0.42, 1, [-10, -10, -10, -10]),
+        makeCard(68, 70, 48, 36, 0.55, 0.32, 0.78, 1, [16, 16, 16, 16], [76, 74, 108, 100])
+      );
+      // Use a dedicated H.run iframe (rendering=false) to exercise true directSwap -> directSwap -> partial -> scrollShift
+      const fLive = await loadIframe('/iframe?MBUI_WEB_BACKEND=webgpu');
+      fLive.style.width = W + 'px'; fLive.style.height = Hh + 'px';
+      const wLive = fLive.contentWindow;
+      const liveDpr = wLive.devicePixelRatio || 1;
+      const cLive = wLive.document.getElementById('c');
+      cLive.style.width = W + 'px'; cLive.style.height = Hh + 'px';
+      const Hlive = wLive.__mbhost;
+      let directSwapFrames = 0;
+      const origGetCur = wLive.GPUCanvasContext.prototype.getCurrentTexture;
+      const origBeginRP = wLive.GPUCommandEncoder.prototype.beginRenderPass;
+      const swapViews = new WeakSet();
+      const frameTargets = [];
+      let curFramePasses = null;
+      wLive.GPUCanvasContext.prototype.getCurrentTexture = function() {
+        const tex = origGetCur.call(this);
+        if (tex && !tex.__e17Wrapped) {
+          tex.__e17Wrapped = true;
+          const origCV = tex.createView.bind(tex);
+          tex.createView = (...a) => { const v = origCV(...a); swapViews.add(v); return v; };
+        }
+        return tex;
+      };
+      wLive.GPUCommandEncoder.prototype.beginRenderPass = function(desc) {
+        if (curFramePasses && desc && desc.colorAttachments && desc.colorAttachments[0]) {
+          curFramePasses.push(swapViews.has(desc.colorAttachments[0].view) ? 'swap' : 'offscreen');
+        }
+        return origBeginRP.call(this, desc);
+      };
+      let step = 0;
+      let doneLive;
+      const liveP = new Promise((r) => { doneLive = r; });
+      Hlive.run('e17-live', () => {
+        if (step === 0) {
+          // Frame 0: whole frame -> directSwap #1 (1 pass directly to swap, 0 offscreen/blit passes)
+          curFramePasses = [];
+          const r0 = Hlive.present(s0.buf, s0.n, 0.95, 0.96, 0.98);
+          if (r0 !== 'deferred') { frameTargets.push(curFramePasses); directSwapFrames++; step = 1; Hlive.requestFrame(); }
+          curFramePasses = null;
+        } else if (step === 1) {
+          // Frame 1: whole frame -> directSwap #2 (1 pass directly to swap, 0 offscreen/blit passes)
+          curFramePasses = [];
+          Hlive.renderDirty(0, 0, -1, -1);
+          const r1 = Hlive.present(s0.buf, s0.n, 0.95, 0.96, 0.98);
+          if (r1 !== 'deferred') { frameTargets.push(curFramePasses); directSwapFrames++; step = 2; Hlive.requestFrame(); }
+          curFramePasses = null;
+        } else if (step === 2) {
+          // Frame 2: partial dirty -> materializes cv + blit to swap
+          curFramePasses = [];
+          Hlive.renderDirty(8, 8, 52, 40);
+          Hlive.present(s1.buf, s1.n, 0.95, 0.96, 0.98);
+          frameTargets.push(curFramePasses);
+          curFramePasses = null;
+          step = 3; Hlive.requestFrame();
+        } else if (step === 3) {
+          // Frame 3: scroll shift down by +12pt (+12*liveDpr px)
+          curFramePasses = [];
+          Hlive.renderScrollShift(0, 0, W, Hh, 0, Math.round(12 * liveDpr));
+          Hlive.renderDirty(0, 0, W, 14);
+          Hlive.present(s2.buf, s2.n, 0.95, 0.96, 0.98);
+          frameTargets.push(curFramePasses);
+          curFramePasses = null;
+          step = 4; doneLive();
+        }
+      }, () => {}, () => {}, () => {}, () => {});
+      await Hlive.ready;
+      await Promise.race([liveP, new Promise((_, rej) => setTimeout(() => rej(new Error('E17 live timeout')), 8000))]);
+      const pxG = await Hlive.renderPixelsAsync();
+      wLive.GPUCanvasContext.prototype.getCurrentTexture = origGetCur;
+      wLive.GPUCommandEncoder.prototype.beginRenderPass = origBeginRP;
+      const liveBackend = Hlive.backendKind();
+      Hlive.stop();
+      fLive.remove();
+
+      await Hgl.renderInitAsync(W, Hh, liveDpr);
+      Hgl.present(s2.buf, s2.n, 0.95, 0.96, 0.98);
+      const pxL = Hgl.renderPixels();
+      const d = diffPixels(pxG, pxL);
+      const f0Direct = frameTargets[0] && frameTargets[0].length === 1 && frameTargets[0][0] === 'swap';
+      const f1Direct = frameTargets[1] && frameTargets[1].length === 1 && frameTargets[1][0] === 'swap';
+      const pass = directSwapFrames === 2 && f0Direct && f1Direct && d.maxDiff <= 1 && d.diffPixels === 0 && liveBackend === 'webgpu';
+      report.extras.push({ name: 'E17_pr7_rounded_card_directswap_partial_shift', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: liveBackend });
+      if (!pass) { report.ok = false; report.errors.push('E17 failed: ' + JSON.stringify({ directSwapFrames, frameTargets, ...d })); }
+    }
+
     report.uncapturedErrors.push(...wGpu.__uncaptured);
     report.hostLogs = wGpu.__hostLogs.slice();
     report.fallbackReason = Hgpu.backendInfo().fallbackReason;

@@ -768,8 +768,10 @@
   }
   function resizeOnly() {
     const scale = hostWin.devicePixelRatio || 1;
+    let dprChanged = false;
     if (scale !== dpr) {
       dpr = scale;
+      dprChanged = true;
       // Glyph pictures in the atlas were rasterized at the old scale. The UI keeps their boxes and atlas places until
       // the generation changes, so it must draw and place them again before presenting a frame at the new scale.
       textChanged();
@@ -783,12 +785,19 @@
     rectLeft = rect.left;
     rectTop = rect.top;
     rectValid = true;
+    const cssChanged = cssW !== rect.width || cssH !== rect.height;
     cssW = rect.width;
     cssH = rect.height;
     const w = Math.round(cssW * dpr), h = Math.round(cssH * dpr);
-    if (canvas.width !== w || canvas.height !== h) {
+    const physChanged = canvas.width !== w || canvas.height !== h;
+    if (physChanged) {
       canvas.width = w;
       canvas.height = h;
+    }
+    if (activeBackendKind === 'webgpu' && wgpuWin && (dprChanged || cssChanged || physChanged)) {
+      wgpuWin.cvOk = false;
+      wgpuWin.swapOk = false;
+      lastKept = false;
     }
     // (the system's bars as the page's size changes: a phone turned, a window moved)
     if (barsSetUp && winActive === 0) barsNow();
@@ -7830,7 +7839,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const L = layers.get(id);
       if (!L) return;
       layers.delete(id);
-      if (L.wgpuTex) { try { L.wgpuTex.destroy(); } catch {} }
+      if (L.wgpuTex) {
+        destroyWgpuTex(L.wgpuTex);
+      }
       if (gl) {
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
@@ -10390,7 +10401,7 @@ void main() {
       dirtyWhole = true;
     });
     if (v.tex) v.context.deleteTexture(v.tex);
-    if (v.wgpuTex) v.wgpuTex.destroy();
+    if (v.wgpuTex) destroyWgpuTex(v.wgpuTex);
     v.tex = v.context = v.wgpuTex = v.wgpuView = null;
     v.videoRect = null;
     v.inPicture = v.videoValid = false;
@@ -11581,7 +11592,7 @@ void main() {
         bmp.close();
         if (!wt || !cpuPixels) {
           cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - needBytes);
-          if (wt && wt.tex) { try { wt.tex.destroy(); } catch {} }
+          if (wt && wt.tex) destroyWgpuTex(wt.tex);
           im.state = -1;
         } else {
           Object.assign(im, {
@@ -11677,7 +11688,10 @@ void main() {
   H.imageFree = (id) => {
     const im = images.get(id);
     if (im) {
-      if (im.wgpuTex) { try { im.wgpuTex.destroy(); } catch {} im.wgpuTex = null; im.wgpuView = null; }
+      if (im.wgpuTex) {
+        destroyWgpuTex(im.wgpuTex);
+        im.wgpuTex = null; im.wgpuView = null;
+      }
       if (im.cpuPixelsOwned && im.cpuPixels) {
         cpuImagePixelsBytes = Math.max(0, cpuImagePixelsBytes - im.cpuPixels.byteLength);
       }
@@ -12341,7 +12355,7 @@ void main() {
     for (const f of s.decoded) f.frame.close();
     s.decoded = [];
     if (s.shown) s.shown.close();
-    if (s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} s.wgpuTex = null; s.wgpuView = null; }
+    if (s.wgpuTex) { destroyWgpuTex(s.wgpuTex); s.wgpuTex = null; s.wgpuView = null; }
     if (s.tex) {
       const g = mainGl();
       if (g) g.deleteTexture(s.tex);
@@ -15517,7 +15531,12 @@ void main() {
   const WGPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
   const WGPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
   const WGPU_TEX_RENDER = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
-  const WGPU_MODULE_ABI = 1;
+  const WGPU_MODULE_ABI = 2;
+  function destroyWgpuTex(tex) {
+    if (!tex) return;
+    if (wgpuState && wgpuState.cancelPendingMipmap) wgpuState.cancelPendingMipmap(tex);
+    try { tex.destroy(); } catch {}
+  }
   const WGPU_MOD_REQUIRED_FNS = [
     'compileCoreShader',
     'createWebGPUBackend',
@@ -16472,7 +16491,6 @@ void main() {
 
       let scopeError = null;
       let lostReason = null;
-      let canvasSwapCopySrc = false;
       const hasScopes = typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
       let scopesPushed = false;
       const lostRace = device.lost && typeof device.lost.then === 'function'
@@ -16486,25 +16504,13 @@ void main() {
           device.pushErrorScope('internal');
           scopesPushed = true;
         }
-        let swapCopySrc = true;
-        try {
-          ctx.configure({
-            device,
-            format: surfFmt,
-            alphaMode: 'premultiplied',
-            usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST,
-          });
-        } catch {
-          swapCopySrc = false;
-          ctx.configure({
-            device,
-            format: surfFmt,
-            alphaMode: 'premultiplied',
-            usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_DST,
-          });
-        }
+        ctx.configure({
+          device,
+          format: surfFmt,
+          alphaMode: 'premultiplied',
+          usage: WGPU_TEX_RENDER,
+        });
         canvasConfigured = true;
-        canvasSwapCopySrc = swapCopySrc;
         const probeEnc = device.createCommandEncoder();
         device.queue.submit([probeEnc.finish()]);
         if (scopesPushed) {
@@ -16565,7 +16571,7 @@ void main() {
       }
       wgpuState = backend.state;
       if (token && token.device === device) token.device = null;
-      wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapCopySrc: canvasSwapCopySrc, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false };
+      wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false };
       if (wins[0]) wins[0].wgpuWin = wgpuWin;
       renderBackend = backend;
 
@@ -17375,6 +17381,11 @@ void main() {
     canvas.height = Math.round(h * scale);
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
+    if (activeBackendKind === 'webgpu' && wgpuWin) {
+      wgpuWin.cvOk = false;
+      wgpuWin.swapOk = false;
+      lastKept = false;
+    }
     return initGraphicsBackendAsync({ warmPipelines: true });
   };
   H.renderPixels = () => renderBackend.readCanvasRgba();
