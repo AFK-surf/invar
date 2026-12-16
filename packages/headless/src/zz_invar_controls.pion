@@ -1,7 +1,6 @@
 // Style-agnostic headless primitives (`ScrollShadow`, `Breadcrumbs`, `Pagination`,
 // `Link`, `InputOtp`, `TagGroup`) kept out of generated files with zero `ui` dependency.
 
-import "collections"
 import "halt"
 import "headless_core"
 import "signals"
@@ -26,9 +25,9 @@ pub fn scroll_shadow(
   let scroll_vertical = !scroll.is_across()
   match vertical {
     Some(v) =>
-      if v != scroll_vertical {
-        halt::saying("scroll_shadow: vertical argument does not match scroll axis")
-      }
+    if v != scroll_vertical {
+      halt::saying("scroll_shadow: vertical argument does not match scroll axis")
+    }
     Option::None => ()
   }
   let t = if threshold.is_nan() || threshold < 0.0 { 0.0 } else { threshold }
@@ -223,17 +222,17 @@ pub fn Breadcrumbs::item(
     let interactive = fn() -> Bool { !disabled() && !is_current() }
     look(v, is_current)
     let _ = v
-      .presses(view::Live::By(not_disabled))
-      .focusable(view::Live::By(interactive), keys=view::focus_enter)
-      .says(view::Live::By(fn() -> Option[view::Said] {
-        let cur = is_current()
-        Some(view::said(
-          view::Role::Link,
-          label=label(),
-          description=if cur { "current page" } else { "" },
-          actions=if disabled() || cur { [] } else { [view::Action::Activate] },
-        ))
-      }))
+    .presses(view::Live::By(not_disabled))
+    .focusable(view::Live::By(interactive), keys=view::focus_enter)
+    .says(view::Live::By(fn() -> Option[view::Said] {
+      let cur = is_current()
+      Some(view::said(
+        view::Role::Link,
+        label=label(),
+        description=if cur { "current page" } else { "" },
+        actions=if disabled() || cur { [] } else { [view::Action::Activate] },
+      ))
+    }))
     v.reacts(at_start=true, is_current, fn(cur : Bool) {
       if cur {
         let _ = v.clear_on_press()
@@ -367,15 +366,15 @@ pub fn pagination(
     }
     look(v, pg)
     let _ = v
-      .says(view::Live::By(fn() -> Option[view::Said] {
-        Some(view::said(view::Role::Navigation, label=label()))
-      }))
-      .on_focused_key(fn(k : view::Key) -> Bool {
-        if signals::untracked(disabled) || k.mods != 0 {
-          return false
-        }
-        pg.roving.step(k.code) is Some(_)
-      })
+    .says(view::Live::By(fn() -> Option[view::Said] {
+      Some(view::said(view::Role::Navigation, label=label()))
+    }))
+    .on_focused_key(fn(k : view::Key) -> Bool {
+      if signals::untracked(disabled) || k.mods != 0 {
+        return false
+      }
+      pg.roving.step(k.code) is Some(_)
+    })
   }
   if in_node {
     setup(parent)
@@ -400,18 +399,18 @@ pub fn Pagination::page_button(
     let able = fn() -> Bool { !(self.off)() }
     look(v, active)
     let _ = v
-      .presses(view::Live::By(able))
-      .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
-      .says(view::Live::By(fn() -> Option[view::Said] {
-        let is_cur = active()
-        Some(view::said(
-          view::Role::Button,
-          label="Page \{page}",
-          description=if is_cur { "current page" } else { "" },
-          pressed=is_cur,
-        ))
-      }))
-      .on_press(fn() { self.go_to(page) })
+    .presses(view::Live::By(able))
+    .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
+    .says(view::Live::By(fn() -> Option[view::Said] {
+      let is_cur = active()
+      Some(view::said(
+        view::Role::Button,
+        label="Page \{page}",
+        description=if is_cur { "current page" } else { "" },
+        pressed=is_cur,
+      ))
+    }))
+    .on_press(fn() { self.go_to(page) })
     self.roving.add(v, disabled=self.off, preferred=active)
   }
   if in_node {
@@ -534,26 +533,26 @@ pub fn link(
     let able = fn() -> Bool { !disabled() }
     look(v, Link::{ node: v, off: disabled, href_: href })
     let _ = v
-      .presses(view::Live::By(able))
-      .says(view::Live::By(fn() -> Option[view::Said] {
-        let h = href()
-        let desc = if current() {
-          if h == "" { "current page" } else { h + " (current page)" }
-        } else {
-          h
-        }
-        Some(view::said(
-          view::Role::Link,
-          label=label(),
-          description=desc,
-          actions=if disabled() { [] } else { [view::Action::Activate] },
-        ))
-      }))
-      .on_press(fn() {
-        if !signals::untracked(disabled) {
-          on_press(v)
-        }
-      })
+    .presses(view::Live::By(able))
+    .says(view::Live::By(fn() -> Option[view::Said] {
+      let h = href()
+      let desc = if current() {
+        if h == "" { "current page" } else { h + " (current page)" }
+      } else {
+        h
+      }
+      Some(view::said(
+        view::Role::Link,
+        label=label(),
+        description=desc,
+        actions=if disabled() { [] } else { [view::Action::Activate] },
+      ))
+    }))
+    .on_press(fn() {
+      if !signals::untracked(disabled) {
+        on_press(v)
+      }
+    })
     if focusable {
       // ARIA Link: focusable with Enter-only keyboard activation routes cleanly through on_press once.
       let _ = v.focusable(view::Live::By(able), keys=view::focus_enter)
@@ -767,10 +766,10 @@ pub fn InputOtp::focus(self : InputOtp) -> Bool {
   match self.focus_target_ {
     Some(f) => f()
     Option::None =>
-      match self.node_.untracked() {
-        Some(n) => if n.alive() { n.ask_focus(visible=true) } else { false }
-        Option::None => false
-      }
+    match self.node_.untracked() {
+      Some(n) => if n.alive() { n.ask_focus(visible=true) } else { false }
+      Option::None => false
+    }
   }
 }
 
@@ -799,21 +798,21 @@ pub fn InputOtp::root(
     if owns_focus {
       let able = fn() -> Bool { !(self.disabled_)() }
       let _ = v
-        .presses(view::Live::By(able))
-        .focusable(view::Live::By(able), keys=0)
-        .says(view::Live::By(fn() -> Option[view::Said] {
-          Some(view::said(
-            view::Role::TextField,
-            label=(self.label_)(),
-            description=(self.description_)(),
-            value=self.value(),
-          ))
-        }))
-        .on_press(fn() {
-          if !signals::untracked(self.disabled_) {
-            let _ = v.ask_focus()
-          }
-        })
+      .presses(view::Live::By(able))
+      .focusable(view::Live::By(able), keys=0)
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(
+          view::Role::TextField,
+          label=(self.label_)(),
+          description=(self.description_)(),
+          value=self.value(),
+        ))
+      }))
+      .on_press(fn() {
+        if !signals::untracked(self.disabled_) {
+          v.ask_focus()
+        }
+      })
       v.reacts(
         fn() -> Bool { v.focused() },
         fn(now : Bool) {
@@ -848,21 +847,21 @@ pub fn InputOtp::slot_node(
       look(v, fn() -> headless_core::OtpSlot { self.slot(index) })
       let able = fn() -> Bool { !(self.disabled_)() }
       let _ = v
-        .presses(view::Live::By(able))
-        .says(view::Live::By(fn() -> Option[view::Said] {
-          let s = self.slot(index)
-          Some(view::said(
-            view::Role::Group,
-            label="Digit \{index + 1}",
-            value=if s.char == "" { "empty" } else { s.char },
-          ))
-        }))
-        .on_press(fn() {
-          if !signals::untracked(self.disabled_) {
-            self.set_selection(index, index + 1)
-            let _ = self.focus()
-          }
-        })
+      .presses(view::Live::By(able))
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        let s = self.slot(index)
+        Some(view::said(
+          view::Role::Group,
+          label="Digit \{index + 1}",
+          value=if s.char == "" { "empty" } else { s.char },
+        ))
+      }))
+      .on_press(fn() {
+        if !signals::untracked(self.disabled_) {
+          self.set_selection(index, index + 1)
+          self.focus()
+        }
+      })
     },
     made_for?=made_for,
     loc=loc,
@@ -961,9 +960,9 @@ pub fn TagGroup::remove_tag[K](self : TagGroup[K], _key : K, tag_node : view::Vi
     Option::None => return false
   }
   if !entry.node.alive() ||
-    entry.node.leaving() ||
-    !entry.node.takes_input() ||
-    signals::untracked(entry.off) {
+  entry.node.leaving() ||
+  !entry.node.takes_input() ||
+  signals::untracked(entry.off) {
     return false
   }
   match self.on_remove {
@@ -1013,19 +1012,19 @@ pub fn tag_group[K](
     }
     look(v, tg)
     let _ = v
-      .says(view::Live::By(fn() -> Option[view::Said] {
-        Some(view::said(
-          view::Role::Listbox,
-          label=label(),
-          description=if multiple { "multi-select" } else { "" },
-        ))
-      }))
-      .on_focused_key(fn(k : view::Key) -> Bool {
-        if signals::untracked(disabled) || k.mods != 0 {
-          return false
-        }
-        tg.roving.step(k.code) is Some(_)
-      })
+    .says(view::Live::By(fn() -> Option[view::Said] {
+      Some(view::said(
+        view::Role::Listbox,
+        label=label(),
+        description=if multiple { "multi-select" } else { "" },
+      ))
+    }))
+    .on_focused_key(fn(k : view::Key) -> Bool {
+      if signals::untracked(disabled) || k.mods != 0 {
+        return false
+      }
+      tg.roving.step(k.code) is Some(_)
+    })
   }
   if in_node {
     setup(parent)
@@ -1053,32 +1052,42 @@ pub fn TagGroup::tag[K](
     let sel = fn() -> Bool { (self.is_selected)(key) }
     self.entries.push(TagEntry::{ key, node: v, off })
     let _ = v.owns(fn() {
-      collections::arr_retain(self.entries, fn(e : TagEntry[K]) -> Bool { e.node.id() != v.id() })
+      let mut write = 0
+      for let mut read = 0; read < self.entries.length(); read = read + 1 {
+        let e = self.entries[read]
+        if e.node.id() != v.id() {
+          if read != write {
+            self.entries[write] = e
+          }
+          write = write + 1
+        }
+      }
+      self.entries.truncate(write)
     })
     look(v, sel, off)
     let _ = v
-      .presses(view::Live::By(able))
-      .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
-      .says(view::Live::By(fn() -> Option[view::Said] {
-        Some(view::said(view::Role::Option, label=label(), selected=sel()))
-      }))
-      .on_press(fn() {
-        if !signals::untracked(off) {
-          match self.on_select {
-            Some(f) => f(key)
-            Option::None => ()
-          }
+    .presses(view::Live::By(able))
+    .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
+    .says(view::Live::By(fn() -> Option[view::Said] {
+      Some(view::said(view::Role::Option, label=label(), selected=sel()))
+    }))
+    .on_press(fn() {
+      if !signals::untracked(off) {
+        match self.on_select {
+          Some(f) => f(key)
+          Option::None => ()
         }
-      })
-      .on_focused_key(fn(k : view::Key) -> Bool {
-        if signals::untracked(off) || k.mods != 0 || !signals::untracked(fn() { v.focused() }) {
-          return false
-        }
-        if k.code == headless_core::key_backspace || k.code == headless_core::key_delete {
-          return self.remove_tag(key, v)
-        }
-        false
-      })
+      }
+    })
+    .on_focused_key(fn(k : view::Key) -> Bool {
+      if signals::untracked(off) || k.mods != 0 || !signals::untracked(fn() { v.focused() }) {
+        return false
+      }
+      if k.code == headless_core::key_backspace || k.code == headless_core::key_delete {
+        return self.remove_tag(key, v)
+      }
+      false
+    })
     self.roving.add(v, disabled=off, preferred=sel)
   }
   if in_node {

@@ -154,7 +154,13 @@ fn Combobox::step[K : Eq](self : Combobox[K], step : ComboStep, wraps : Bool, on
       Option::None => false
     }
     _ => {
-      let live = collections::arr_filter((self.keys)(), fn(k) { !(self.key_off)(k) })
+      let keys = (self.keys)()
+      let live : Array[K] = Array::with_capacity(keys.length())
+      for k in keys {
+        if !(self.key_off)(k) {
+          live.push(k)
+        }
+      }
       let n = live.length()
       if n == 0 {
         return false

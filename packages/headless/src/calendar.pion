@@ -1,4 +1,3 @@
-import "collections"
 import "headless_core"
 import "signals"
 import "view"
@@ -554,7 +553,17 @@ pub fn CalendarGrid::day(self : CalendarGrid, parent : view::View, date : () -> 
     // dates as the month turns included)
     cal.days.push(CalendarDayEntry::{ node: v, key, own })
     v.owns(fn() {
-      collections::arr_retain(cal.days, fn(e) { e.node.id() != v.id() })
+      let mut write = 0
+      for let mut read = 0; read < cal.days.length(); read = read + 1 {
+        let e = cal.days[read]
+        if e.node.id() != v.id() {
+          if read != write {
+            cal.days[write] = e
+          }
+          write = write + 1
+        }
+      }
+      cal.days.truncate(write)
     })
     |> ignore
     v.reacts(fn() { v.pointed() }, fn(p : Bool) {
@@ -591,7 +600,15 @@ pub fn CalendarGrid::day(self : CalendarGrid, parent : view::View, date : () -> 
       let pointer = v.tree.press_by_now() == Some(view::MenuBy::Pointer)
       let before = v.tree.focused_now()
       // Two presses in one event can move the core's date before the old cell lets go.
-      let held_day = pointer && before.0 is Some(id) && collections::arr_any(cal.days, fn(e) { e.node.id() == id })
+      let mut held_day = false
+      if pointer && before.0 is Some(id) {
+        for e in cal.days {
+          if e.node.id() == id {
+            held_day = true
+            break
+          }
+        }
+      }
       // A selection callback may move or clear focus synchronously. Only the old
       // day can lose focus naturally when the tab stop changes at event commit.
       if cal.core.select(d) && pointer && v.tree.focused_now() == before {

@@ -112,5 +112,12 @@ pub fn format_stroke(stroke : view::Stroke, apple~ : Bool) -> String {
 /// Keys one after another (a binding of several strokes: G then I, ⌘K then ←) as a person reads them: each stroke
 /// (`format_stroke`) set apart by a space ("G I", "⌘K ←"; "Ctrl+K ←").
 pub fn format_chord(strokes : Array[view::Stroke], apple~ : Bool) -> String {
-  collections::arr_map(strokes, fn(s) { format_stroke(s, apple=apple) }).join(" ")
+  let buf = StringBuilder()
+  for let mut i = 0; i < strokes.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_string(" ")
+    }
+    buf.write_string(format_stroke(strokes[i], apple=apple))
+  }
+  buf.to_string()
 }

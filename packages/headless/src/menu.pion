@@ -1,4 +1,3 @@
-import "collections"
 import "view"
 
 // The menu: a list of things to do, one of them done by a press and the menu then the caller's to close. The menu says
@@ -245,7 +244,17 @@ fn Menu::ensure_corridor_watch(self : Menu) -> Unit {
 fn Menu::register_submenu(self : Menu, trigger : view::View, sub : Submenu) -> Unit {
   self.submenus.push(MenuSubmenu::{ trigger: trigger, sub: sub })
   trigger.owns(fn() {
-    collections::arr_retain(self.submenus, fn(s) { s.trigger.id() != trigger.id() })
+    let mut write = 0
+    for let mut read = 0; read < self.submenus.length(); read = read + 1 {
+      let s = self.submenus[read]
+      if s.trigger.id() != trigger.id() {
+        if read != write {
+          self.submenus[write] = s
+        }
+        write = write + 1
+      }
+    }
+    self.submenus.truncate(write)
     if self.submenus.is_empty() {
       self.submenus = []
     }
@@ -532,7 +541,17 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
     }
     self.entries.push(MenuEntry::{ node: v, text: label, off: off })
     v.owns(fn() {
-      collections::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
+      let mut write = 0
+      for let mut read = 0; read < self.entries.length(); read = read + 1 {
+        let e = self.entries[read]
+        if e.node.id() != v.id() {
+          if read != write {
+            self.entries[write] = e
+          }
+          write = write + 1
+        }
+      }
+      self.entries.truncate(write)
       if self.entries.is_empty() {
         self.entries = []
       }

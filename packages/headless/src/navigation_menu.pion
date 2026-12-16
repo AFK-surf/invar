@@ -1,4 +1,3 @@
-import "collections"
 import "signals"
 import "view"
 
@@ -38,7 +37,17 @@ fn NavRow::add(self : NavRow, v : view::View) -> Unit {
   self.items.push(v)
   self.made.set(self.made.untracked() + 1)
   v.owns(fn() {
-    collections::arr_retain(self.items, fn(e) { e.id() != v.id() })
+    let mut write = 0
+    for let mut read = 0; read < self.items.length(); read = read + 1 {
+      let e = self.items[read]
+      if e.id() != v.id() {
+        if read != write {
+          self.items[write] = e
+        }
+        write = write + 1
+      }
+    }
+    self.items.truncate(write)
     self.made.set(self.made.untracked() + 1)
   })
 }
@@ -49,7 +58,13 @@ fn NavRow::live(self : NavRow) -> Array[view::View] {
   self.made.get() |> ignore
   track_views_slot_order(self.items, fn(e) { e })
   sort_views_by_tree_order(self.items, fn(e) { e })
-  collections::arr_filter(self.items, fn(e) { view_attached(e) && e.takes_input() })
+  let out : Array[view::View] = Array::with_capacity(self.items.length())
+  for e in self.items {
+    if view_attached(e) && e.takes_input() {
+      out.push(e)
+    }
+  }
+  out
 }
 
 ///|
@@ -277,7 +292,11 @@ pub fn navigation_menu[K : Eq](
         if made.get() < 0 {
           return []
         }
-        collections::arr_map(contents.v, fn(c) { c.node })
+        let out : Array[view::View] = Array::with_capacity(contents.v.length())
+        for c in contents.v {
+          out.push(c.node)
+        }
+        out
       },
     )
     let nm : NavigationMenu[K] = NavigationMenu::{
@@ -420,7 +439,19 @@ pub fn NavigationMenu::trigger[K : Eq](self : NavigationMenu[K], parent : view::
     self.intent.open_now(v, if signals::untracked(is_open) { Option::None } else { Some(key) })
   }, fn(v, d) {
     self.triggers.push(NavTrigger::{ node: v, key })
-    v.owns(fn() { collections::arr_retain(self.triggers, fn(t) { t.node.id() != v.id() }) })
+    v.owns(fn() {
+      let mut write = 0
+      for let mut read = 0; read < self.triggers.length(); read = read + 1 {
+        let t = self.triggers[read]
+        if t.node.id() != v.id() {
+          if read != write {
+            self.triggers[write] = t
+          }
+          write = write + 1
+        }
+      }
+      self.triggers.truncate(write)
+    })
     self.row.add(v)
     self.intent.trigger(v, key, disabled=off)
     look(v, d)
@@ -495,7 +526,17 @@ pub fn NavigationMenu::content[K : Eq](self : NavigationMenu[K], parent : view::
     self.contents.v.push(NavContent::{ node: c, key, links })
     self.contents_made.set(self.contents_made.untracked() + 1)
     c.owns(fn() {
-      collections::arr_retain(self.contents.v, fn(e) { e.node.id() != c.id() })
+      let mut write = 0
+      for let mut read = 0; read < self.contents.v.length(); read = read + 1 {
+        let e = self.contents.v[read]
+        if e.node.id() != c.id() {
+          if read != write {
+            self.contents.v[write] = e
+          }
+          write = write + 1
+        }
+      }
+      self.contents.v.truncate(write)
       self.contents_made.set(self.contents_made.untracked() + 1)
     })
     // Tab and Shift+Tab along its links, past the first back to its trigger, past the last on to the member after

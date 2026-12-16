@@ -1,0 +1,131 @@
+import "headless_core"
+import "signals"
+import "view"
+
+test "selection and tree toggles preserve input, order and disabled descendants" {
+  let sm : SelectionModel[Int] = SelectionModel::new(multiple=true)
+  let keys = [3, 1, 3, 2]
+  let rest = sm.toggle(keys, 3)
+  assert(rest.length() == 2 && rest[0] == 1 && rest[1] == 2, "remove every match")
+  let added = sm.toggle(rest, 4)
+  assert(added.length() == 3 && added[2] == 4 && rest.length() == 2 && keys.length() == 4, "append on a copy")
+  let enabled = sm.select_all(added, disabled=fn(k) { k == 2 })
+  assert(enabled.length() == 2 && enabled[0] == 1 && enabled[1] == 4, "skip disabled")
+  let nodes : Array[TreeCheckNode[Int]] = [
+    TreeCheckNode::{ key: 0, children: [1, 2, 3], disabled: false },
+    TreeCheckNode::{ key: 1, children: [], disabled: false },
+    TreeCheckNode::{ key: 2, children: [], disabled: true },
+    TreeCheckNode::{ key: 3, children: [], disabled: false },
+  ]
+  let checked = toggle_tree_check(nodes, [9, 2], 0)
+  assert(checked.length() == 4 && checked[2] == 1 && checked[3] == 3, "enabled leaves")
+  let left = toggle_tree_check(nodes, checked, 0)
+  assert(left.length() == 2 && left[0] == 9 && left[1] == 2, "preserve excluded keys")
+  let branch = toggle_tree_check(nodes, left, 0, strategy=.Independent)
+  assert(branch.length() == 3 && branch[2] == 0, "independent branch")
+  assert(toggle_tree_check(nodes, branch, 0, strategy=.Independent).length() == 2, "remove branch")
+  let leaf = toggle_tree_check(nodes, left, 1)
+  assert(leaf.length() == 3 && toggle_tree_check(nodes, leaf, 1).length() == 2, "leaf toggle")
+}
+
+test "shortcut separates strokes only between keys" {
+  let g = view::Stroke::{ code: 1103, mods: 0 }
+  let i = view::Stroke::{ code: 1105, mods: 0 }
+  assert(format_chord([], apple=true) == "", "empty")
+  assert(format_chord([g], apple=false) == "G", "one stroke")
+  assert(format_chord([g, i], apple=true) == "G I", "two strokes")
+}
+
+test "focus and navigation skip disabled items and release registrations" {
+  let rf = RovingFocus::new()
+  let radios : Array[RadioGroup[Int]] = []
+  let boxes : Array[Combobox[Int]] = []
+  let navs : Array[NavigationMenu[Int]] = []
+  let active : signals::Ref[Option[Int]] = signals::ref_new(None)
+  let label = fn() { "item" }
+  let t = make_tree(fn(root) {
+    for k in 0..<3 {
+      root.box(fn(v) {
+        v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+        rf.add(v, disabled=fn() { k == 1 })
+      })
+    }
+    radio_group(root, label, fn() { 2 }, fn(_) { () }, fn(v : view::View, rg : RadioGroup[Int]) {
+      radios.push(rg)
+      rg.item(v, fn() { 1 }, label, fn(_, _) { () })
+      rg.item(v, fn() { 2 }, label, fn(_, _) { () })
+    })
+    combobox(root, label, fn() { [1, 2, 3] }, fn() { active.v }, fn(k) { active.v = k }, fn(_) { () }, fn(_ : view::View, cb : Combobox[Int]) {
+      boxes.push(cb)
+    }, key_disabled=fn(k) { k == 2 })
+    navigation_menu(root, label, fn() { Some(1) }, fn(_) { () }, fn(v : view::View, nav : NavigationMenu[Int]) {
+      navs.push(nav)
+      nav.list(v, fn(row) {
+        nav.trigger(row, 1, label, fn(_, _) { () })
+        nav.trigger(row, 2, label, fn(_, _) { () })
+      })
+      nav.content(v, 1, fn(_, _) { () }, fn(_) { () })
+    })
+  })
+  t.frame(400.0, 400.0, now=0.0)
+  let live = rf.live()
+  assert(live.length() == 2 && rf.stop_at() == Some(live[0].id()), "first enabled")
+  assert(rf.focus_first(), "initial focus")
+  rf.step(group_key_end)
+  assert(live[1].focused(), "end skips disabled")
+  let rg = radios[0]
+  rg.refocus.v = Some((rg.items[0].node, 1))
+  rg.hand_on()
+  assert(rg.items[1].node.focused(), "transfer focus to chosen radio")
+  let cb = boxes[0]
+  cb.step(.Next, true, None)
+  assert(active.v == Some(3), "skip disabled option")
+  cb.step(.Next, true, None)
+  assert(active.v == Some(1), "wrap to first enabled option")
+  let nav = navs[0]
+  assert(nav.row.live().length() == 2 && nav.row.step(group_key_end, false) is Some(_), "navigation targets")
+  assert(nav.contents.v.length() == 1 && !nav.intent.hovered(), "unpointed content")
+  t.dispose()
+  assert(rf.items.is_empty() && rg.items.is_empty() && rg.stops.is_empty(), "focus cleanup")
+  assert(nav.row.items.is_empty() && nav.triggers.is_empty() && nav.intent.triggers.is_empty() && nav.contents.v.is_empty(), "navigation cleanup")
+}
+
+test "calendar, menu, menubar, listbox and tree unregister disposed nodes" {
+  let date = headless_core::CalDate::new(2026, 6, 15)
+  let core = headless_core::CalendarCore::new(date, selected=fn() { None }, on_selected=fn(_) { () })
+  let counts : Array[() -> Int] = []
+  let label = fn() { "item" }
+  let t = make_tree(fn(root) {
+    calendar(root, core, label, fn(v, cal) {
+      counts.push(fn() { cal.days.length() })
+      cal.grid(v, 0, fn(gv, g) {
+        g.day(gv, fn() { date }, fn(_, _) { () })
+      })
+    })
+    menu(root, fn(v, m) {
+      counts.push(fn() { m.entries.length() })
+      m.item(v, label, fn(_) { () }, fn(_, _) { () })
+    })
+    menubar(root, label, fn() { None }, fn(_) { () }, fn(v : view::View, bar : Menubar[Int]) {
+      counts.push(fn() { bar.entries.length() })
+      bar.trigger(v, 1, label, fn(_, _) { () })
+    })
+    listbox(root, label, fn(_) { false }, fn(_) { () }, fn(v : view::View, box : Listbox[Int]) {
+      counts.push(fn() { box.entries.length() })
+      box.option(v, 1, label, fn(_, _) { () })
+    })
+    tree(root, label, fn(_) { false }, fn(_) { () }, fn(_) { false }, fn(_, _) { () }, fn(v : view::View, tr : Tree[Int]) {
+      counts.push(fn() { tr.entries.length() })
+      tr.item(v, 1, label, fn(_, _) { () })
+    })
+  })
+  t.frame(400.0, 400.0, now=0.0)
+  assert(counts.length() == 5, "all mounted")
+  for count in counts {
+    assert(count() == 1, "one registration")
+  }
+  t.dispose()
+  for count in counts {
+    assert(count() == 0, "registration removed")
+  }
+}

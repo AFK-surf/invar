@@ -1,4 +1,3 @@
-import "collections"
 import "signals"
 import "view"
 
@@ -118,7 +117,17 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
       }
     }
     removed_pos.v = pos
-    collections::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
+    let mut write = 0
+    for let mut read = 0; read < self.items.length(); read = read + 1 {
+      let e = self.items[read]
+      if e.node.id() != v.id() {
+        if read != write {
+          self.items[write] = e
+        }
+        write = write + 1
+      }
+    }
+    self.items.truncate(write)
     if self.items.is_empty() {
       self.items = []
       // dispose shared stop_at memo once the last member unmounts.
@@ -148,7 +157,13 @@ pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
   self.made.get() |> ignore
   track_views_slot_order(self.items, fn(e) { e.node })
   sort_views_by_tree_order(self.items, fn(e) { e.node })
-  collections::arr_filter_map(self.items, fn(e) { if view_attached(e.node) && e.node.takes_input() && !(e.off)() { Some(e.node) } else { Option::None } })
+  let out : Array[view::View] = Array::with_capacity(self.items.length())
+  for e in self.items {
+    if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
+      out.push(e.node)
+    }
+  }
+  out
 }
 
 ///|
@@ -160,7 +175,12 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
   // track ancestor slot order/park changes so parking `last` or reordering items updates the Tab stop,
   // while static subtrees and unrelated lists elsewhere in the tree subscribe to zero signals.
   track_views_slot_order(self.items, fn(e) { e.node })
-  let live = collections::arr_filter(self.items, fn(e) { view_attached(e.node) && e.node.takes_input() && !(e.off)() })
+  let live : Array[RoveEntry] = Array::with_capacity(self.items.length())
+  for e in self.items {
+    if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
+      live.push(e)
+    }
+  }
   match self.last.get() {
     Some(id) =>
     { for let mut i = 0; i < live.length(); i = i + 1 {
@@ -170,22 +190,20 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
     } }
     Option::None => ()
   }
-  // pick earliest preferred / live member in O(N) via bulk visual_ranks (0 comparisons for <=1 preferred).
-  let pref_nodes : Array[view::View] = []
-  for let mut i = 0; i < live.length(); i = i + 1 {
-    let e = live[i]
+  // Read preferences only when the last stop is unavailable. Reuse the
+  // candidate buffer for visual-order fallback if nobody is preferred.
+  let candidates : Array[view::View] = Array::with_capacity(live.length())
+  for e in live {
     if (e.first)() {
-      pref_nodes.push(e.node)
+      candidates.push(e.node)
     }
   }
-  if !pref_nodes.is_empty() {
-    return match earliest_view_by_tree_order(pref_nodes) {
-      Some(node) => Some(node.id())
-      Option::None => Option::None
+  if candidates.is_empty() {
+    for e in live {
+      candidates.push(e.node)
     }
   }
-  let live_nodes = collections::arr_map(live, fn(e) { e.node })
-  match earliest_view_by_tree_order(live_nodes) {
+  match earliest_view_by_tree_order(candidates) {
     Some(node) => Some(node.id())
     Option::None => Option::None
   }

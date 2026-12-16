@@ -1,4 +1,3 @@
-import "collections"
 import "signals"
 import "view"
 
@@ -157,9 +156,18 @@ pub fn toggle_tree_check[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Arra
   match strategy {
     TreeCheckStrategy::Independent =>
     if checked.contains(key) {
-      collections::arr_filter(checked, fn(k) { k != key })
+      let out : Array[K] = Array::with_capacity(checked.length())
+      for k in checked {
+        if k != key {
+          out.push(k)
+        }
+      }
+      out
     } else {
-      collections::arr_concat(checked, [key])
+      let out : Array[K] = Array::with_capacity(checked.length() + 1)
+      out.extend(checked)
+      out.push(key)
+      out
     }
     TreeCheckStrategy::Cascade =>
     match target {
@@ -182,24 +190,37 @@ pub fn toggle_tree_check[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Arra
         let subtree : Array[K] = []
         let visited_s : Array[K] = []
         collect_enabled_subtree(nodes, n.key, visited_s, subtree)
-        let base = collections::arr_filter(checked, fn(k) { !subtree.contains(k) })
+        let base : Array[K] = Array::with_capacity(checked.length())
+        for k in checked {
+          if !subtree.contains(k) {
+            base.push(k)
+          }
+        }
         if all_checked {
           base
         } else {
-          let next = base.copy()
           for leaf in leaves {
-            if !next.contains(leaf) {
-              next.push(leaf)
+            if !base.contains(leaf) {
+              base.push(leaf)
             }
           }
-          next
+          base
         }
       }
       _ =>
       if checked.contains(key) {
-        collections::arr_filter(checked, fn(k) { k != key })
+        let out : Array[K] = Array::with_capacity(checked.length())
+        for k in checked {
+          if k != key {
+            out.push(k)
+          }
+        }
+        out
       } else {
-        collections::arr_concat(checked, [key])
+        let out : Array[K] = Array::with_capacity(checked.length() + 1)
+        out.extend(checked)
+        out.push(key)
+        out
       }
     }
   }
@@ -681,7 +702,17 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
         }
       }
       removed_pos.v = pos
-      collections::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
+      let mut write = 0
+      for let mut read = 0; read < self.entries.length(); read = read + 1 {
+        let e = self.entries[read]
+        if e.node.id() != v.id() {
+          if read != write {
+            self.entries[write] = e
+          }
+          write = write + 1
+        }
+      }
+      self.entries.truncate(write)
       if self.entries.is_empty() {
         self.entries = []
       }
