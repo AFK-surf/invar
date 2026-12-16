@@ -1,0 +1,95 @@
+import "signals"
+
+test "shelf reuse preserves other open shelves and plot eviction removes all" {
+  let a = Atlas::new(32)
+  let removed : Array[Int] = []
+  let gone = fn(k : Int) { removed.push(k) }
+  for k in 0..<4 {
+    debug_assert(a.place(k, 32, 7, gone).is_some(), "fill")
+  }
+  a.next_frame()
+  a.drawn(0)
+  debug_assert(a.place(4, 32, 7, gone).is_some(), "reuse")
+  debug_assert(removed.length() == 1 && removed[0] == 1, "first unused")
+  debug_assert(a.opens.length() == 4 && a.opens[0] == 0 && a.opens[1] == 2 && a.opens[2] == 3 && a.opens[3] == 1, "stable order")
+  a.next_frame()
+  debug_assert(a.place(5, 32, 32, gone).is_some(), "replace plot")
+  debug_assert(a.opens.length() == 1 && removed.length() == 5, "only new shelf")
+}
+
+test "paged shelf eviction and dropping the last page preserve lower shelves" {
+  let h = PageHost::install(2)
+  let pages = PagedAtlas::new(false, 32, fn() { () })
+  let removed : Array[Int] = []
+  let gone = fn(k : Int) { removed.push(k) }
+  for k in 0..<5 {
+    debug_assert(pages.place(k, 32, 7, gone).is_some(), "fill and grow")
+  }
+  debug_assert(h.now == 2, "second page")
+  pages.next_frame()
+  debug_assert(pages.place(5, 32, 7, gone).is_some(), "reuse first shelf")
+  pages.drop_page(gone)
+  let opens = pages.atlas.opens
+  debug_assert(opens.length() == 4 && opens[0] == 1 && opens[1] == 2 && opens[2] == 3 && opens[3] == 0, "stable survivors")
+  debug_assert(removed.length() == 2 && removed[0] == 0 && removed[1] == 4, "eviction order")
+  pages.next_frame()
+  debug_assert(pages.place(6, 32, 32, gone).is_some(), "whole plot")
+  debug_assert(opens.length() == 1 && removed.length() == 6, "old shelves gone")
+  page_host_done()
+}
+
+test "host argument separators and filtered ids" {
+  let saved = host()
+  let h = Host::noop()
+  let sent : Array[String] = []
+  h.wa_get = fn(s) { sent.push(s); 0 }
+  h.pw_run = fn(s) { sent.push(s); 0 }
+  set_host(h)
+  debug_assert(passkey_get("r", "d", ["!", "AQ==", "", "!", "_w", "?"], "v").is_none(), "noop")
+  debug_assert(passkey_get("", "", [], "").is_none(), "empty")
+  debug_assert(op_run(["", "a", "例", ""]).is_none(), "empty arguments")
+  debug_assert(op_run([]).is_none(), "no arguments")
+  set_host(saved)
+  debug_assert(sent[0] == "r\u{1f}d\u{1f}v\u{1f}01,ff\u{1f}" && sent[1] == "\u{1f}\u{1f}\u{1f}\u{1f}", "valid ids only")
+  debug_assert(sent[2] == "\u{1f}a\u{1f}例\u{1f}\u{1f}" && sent[3] == "", "final separator")
+  let listed = "[{\"id\":\"a\",\"urls\":[]},{\"id\":\"b\",\"urls\":[{\"href\":\"other.test\"},{\"href\":\"example.com\"}]}]"
+  let matches = logins_for(listed, "example.com")
+  debug_assert(matches.length() == 1 && matches[0].id == "b", "later href")
+}
+
+test "navigation encodes floating items and empty groups" {
+  let item = NavItem::{ id: "a", title: "a", icon: "", dot: false, prominent: false, menu: [("1", "a", false, "", true), ("2", "b", true, "", false)] }
+  let button = NavFloating::{ item, x: 0.0, y: 1.0, w: 2.0, h: 3.0, blocked: true }
+  let bar = NavBar::{ floating: [button], groups: [NavGroup::{ items: [], foot: false, foldable: false }], selected: "", ink: 0.to_int64(), chosen_ink: 0.to_int64(), more_icon: "", bare: true, title: "" }
+  let spec = bar.to_json()
+  debug_assert(json_parse(spec).is_some(), "valid json")
+  debug_assert(spec.split("\"items\":[]").length() == 2 && spec.split("\"blocked\":true").length() == 2, "empty group and floating item")
+  debug_assert(spec.split("\"checked\":").length() == 3, "both menu entries")
+}
+
+test "short host responses preserve empty fields and file order" {
+  let saved = host()
+  let h = Host::noop()
+  h.wa_out = fn(_id) { "0\u{1f}01\u{1f}\u{1f}ff\u{1f}" }
+  h.pw_out = fn(_id) { "bad\u{1f}\u{1f}message\u{1f}" }
+  h.cl_state = fn(_id) { 1 }
+  h.cl_files = fn(id) { id }
+  h.cl_file_name = fn(_id, i) { "file\{i}" }
+  set_host(h)
+  let run = PasskeyRun::{ id: 1 }
+  let reply = run.done()
+  let op = OpRun::{ id: 2, said: signals::signal(Option::None) }
+  let taken = op.take()
+  let empty = ClipRead::{ id: 0 }
+  let pair = ClipRead::{ id: 2 }
+  let none = empty.got()
+  let both = pair.got()
+  set_host(saved)
+  guard reply is Some(r) else { panic("missing reply") }
+  debug_assert(r.code == 0 && r.credential == "AQ" && r.authenticator_data == "" && r.signature == "_w" && r.client_data == "", "missing fields")
+  guard op.said.untracked() is Some(done) else { panic("missing output") }
+  debug_assert(taken && done.code == -1 && done.out == "" && done.err == "message", "invalid code")
+  guard none is Some(first) else { panic("empty read") }
+  guard both is Some(second) else { panic("pair read") }
+  debug_assert(first.files.is_empty() && second.files.length() == 2 && second.files[0].0 == "file0" && second.files[1].0 == "file1", "file order")
+}

@@ -1,6 +1,5 @@
 import "collections"
 
-
 // tiny-skia's shaders (src/shaders/: solid colour, linear, radial and sweep gradients, patterns), after Skia's
 // SkGradientShader, SkTwoPointConicalGradient and SkImageShader.
 
@@ -31,6 +30,16 @@ struct Gradient {
 }
 
 ///|
+fn opaque_stops(stops : Array[GradientStop]) -> Bool {
+  for stop in stops {
+    if !stop.color.is_opaque() {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn Gradient::new(stops : Array[GradientStop], tile_mode : SpreadMode, transform : Transform, points_to_unit : Transform) -> Gradient {
   let stops = stops.copy()
   let dummy_first = stops[0].position != 0.0
@@ -41,7 +50,7 @@ fn Gradient::new(stops : Array[GradientStop], tile_mode : SpreadMode, transform 
   if dummy_last {
     stops.push(GradientStop::new(1.0, stops[stops.length() - 1].color))
   }
-  let colors_are_opaque = collections::arr_iter(stops).all(fn(p) { p.color.is_opaque() })
+  let colors_are_opaque = opaque_stops(stops)
   let start_index = if dummy_first { 0 } else { 1 }
   let mut prev : Float = 0.0
   let mut has_uniform_stops = true
@@ -125,7 +134,7 @@ fn Gradient::apply_opacity(self : Gradient, opacity : Float) -> Unit {
   for i, s in self.stops {
     self.stops[i] = GradientStop::{ position: s.position, color: s.color.with_opacity(opacity) }
   }
-  self.colors_are_opaque = collections::arr_iter(self.stops).all(fn(p) { p.color.is_opaque() })
+  self.colors_are_opaque = opaque_stops(self.stops)
 }
 
 ///|

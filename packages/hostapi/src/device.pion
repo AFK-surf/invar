@@ -82,7 +82,11 @@ pub fn ClipRead::got(self : ClipRead) -> Option[ClipGot] {
   match cl_state(self.id) {
     0 => Option::None
     1 => {
-      let files = collections::arr_makei(cl_files(self.id), fn(i) { (cl_file_name(self.id, i), cl_file(self.id, i)) })
+      let count = cl_files(self.id)
+      let files : Array[(String, Bytes)] = Array::with_capacity(count)
+      for i in 0..<count {
+        files.push((cl_file_name(self.id, i), cl_file(self.id, i)))
+      }
       let got = ClipGot::{ text: cl_text(self.id), picture: cl_picture(self.id), png: cl_png(self.id), files: files }
       cl_end(self.id)
       Some(got)

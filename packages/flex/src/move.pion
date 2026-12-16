@@ -1,4 +1,3 @@
-import "collections"
 import "dmath"
 
 // A Move's way (ui's Ease::Move, motion.pion: what is seen where it was and where it goes, going there) and how long it
@@ -690,9 +689,17 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
   let curtains : Array[CurtainRun] = []
   for m in g.members {
     match m.come_curtain() {
-      Some((run, _)) =>
-      if !collections::arr_iter(curtains).any(fn(o) { physical_equal(o, run) }) {
-        curtains.push(run)
+      Some((run, _)) => {
+        let mut seen = false
+        for other in curtains {
+          if physical_equal(other, run) {
+            seen = true
+            break
+          }
+        }
+        if !seen {
+          curtains.push(run)
+        }
       }
       Option::None => plain.push(m)
     }

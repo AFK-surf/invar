@@ -1,6 +1,5 @@
 import "collections"
 
-
 // Where glyphs go in a host's atlas (glyph, glyph_put): its square plots, each filled a shelf at a time, left to right
 // and top to bottom. Full, the shelf drawn from longest ago that is tall enough is emptied for what comes next and its
 // glyphs said gone (a plot emptied whole only for a glyph taller than any such shelf), never one the frame being drawn
@@ -190,7 +189,17 @@ fn Atlas::room(self : Atlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
     }
   }
   if best >= 0 {
-    collections::arr_retain(self.opens, fn(i) { i != best })
+    let mut write = 0
+    for read in 0..<self.opens.length() {
+      let i = self.opens[read]
+      if i != best {
+        if write != read {
+          self.opens[write] = i
+        }
+        write += 1
+      }
+    }
+    self.opens.truncate(write)
     let s = self.shelves[best]
     for k in s.keys {
       gone(k)
@@ -229,7 +238,17 @@ fn Atlas::room(self : Atlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
   }
   guard at >= 0 else { return Option::None }
   let p = self.plots[at]
-  collections::arr_retain(self.opens, fn(i) { self.shelves[i].plot != at })
+  let mut write = 0
+  for read in 0..<self.opens.length() {
+    let i = self.opens[read]
+    if self.shelves[i].plot != at {
+      if write != read {
+        self.opens[write] = i
+      }
+      write += 1
+    }
+  }
+  self.opens.truncate(write)
   for i in p.shelves {
     let s = self.shelves[i]
     for k in s.keys {

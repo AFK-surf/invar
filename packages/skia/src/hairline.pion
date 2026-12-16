@@ -1,6 +1,5 @@
 import "collections"
 
-
 // tiny-skia's hairlines (src/scan/hairline.rs, hairline_aa.rs, after Skia's SkScan_Hairline.cpp and
 // SkScan_Antihair.cpp): strokes thinner than a pixel drawn as lines, curves cut into lines; the anti-aliased ones
 // and anti-aliased rects with partial coverage at their edges.
@@ -436,10 +435,13 @@ fn hair_cubic2(points : Array[Point], clip : Option[ScreenIntRect], line_proc : 
     t = t + dt
     tmp[i] = coeff.eval(t)
   }
-  if collections::arr_iter(tmp).all(fn(p) { p.is_finite() }) {
-    tmp[lines] = points[3]
-    line_proc.call(tmp, clip, blitter)
+  for p in tmp {
+    if !p.is_finite() {
+      return
+    }
   }
+  tmp[lines] = points[3]
+  line_proc.call(tmp, clip, blitter)
 }
 
 ///|

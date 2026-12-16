@@ -785,7 +785,10 @@ pub fn Bidi::paragraph_level(self : Bidi, i : Int) -> Int {
 /// L2: the visual order, left to right, of a line's pieces at these levels (indices into `levels`).
 pub fn visual_order(levels : Array[Int]) -> Array[Int] {
   let n = levels.length()
-  let order = collections::arr_makei(n, fn(i) { i })
+  let order : Array[Int] = Array::with_capacity(n)
+  for i in 0..<n {
+    order.push(i)
+  }
   let mut hi = 0
   let mut lo_odd = 1000
   for l in levels {

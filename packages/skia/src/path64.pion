@@ -373,7 +373,7 @@ fn Cubic64::chop_at(self : Cubic64, t : Double) -> Array[(Double, Double)] {
   } else {
     let cx = interp_cubic_coords(xs, t)
     let cy = interp_cubic_coords(ys, t)
-    collections::arr_makei(7, fn(i) { (cx[i], cy[i]) })
+    [(cx[0], cy[0]), (cx[1], cy[1]), (cx[2], cy[2]), (cx[3], cy[3]), (cx[4], cy[4]), (cx[5], cy[5]), (cx[6], cy[6])]
   }
 }
 

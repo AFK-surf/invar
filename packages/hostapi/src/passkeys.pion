@@ -1,7 +1,6 @@
 import "collections"
 import "utf16"
 
-
 // This device's passkeys, for an app that signs a sign-in it does not make itself (for example: a page of a station's
 // browser seen and driven from the app asks for one): the platform's authenticator asked
 // to sign the client data the app gives for a relying party, as a browser asks it. Windows (win_passkeys.c: its WebAuthn
@@ -44,7 +43,19 @@ pub fn passkeys() -> Bool {
 pub fn passkey_get(rp_id : String, client_data : String, allow : Array[String], user_verification : String) -> Option[PasskeyRun] {
   // (to the host: the relying party, the client data, the verification, the ids in hex joined by commas, each ended
   // by a unit separator, U+001F)
-  let ids = collections::arr_filter(collections::arr_map(allow, hex_of_b64url), fn(h) { h != "" }).join(",")
+  let joined = StringBuilder()
+  let mut first = true
+  for entry in allow {
+    let hex = hex_of_b64url(entry)
+    if hex != "" {
+      if !first {
+        joined.write_string(",")
+      }
+      joined.write_string(hex)
+      first = false
+    }
+  }
+  let ids = joined.to_string()
   let id = wa_get("\{rp_id}\u{1f}\{client_data}\u{1f}\{user_verification}\u{1f}\{ids}\u{1f}")
   if id <= 0 {
     Option::None
@@ -63,7 +74,7 @@ pub fn PasskeyRun::done(self : PasskeyRun) -> Option[PasskeyDone] {
   }
   // (from the host: its code, the credential, the authenticator data, the signature, the user handle (hex), and why
   // it failed, then the client data it made where it made its own, each ended by a unit separator)
-  let parts = collections::arr_map(s.split("\u{1f}"), fn(p) { p })
+  let parts = s.split("\u{1f}")
   let part = fn(i : Int) { collections::arr_get(parts, i).unwrap_or("") }
   let code = match utf16::parse_int(({ let src_1 = part(0); utf16::slice(src_1, 0, utf16::len(src_1)) })) { Ok(v) => v, Err(_) => -1 }
   Some(PasskeyDone::{
@@ -143,9 +154,15 @@ pub fn hex_of_b64url(s : String) -> String {
     if c == '=' {
       continue
     }
-    let v = match collections::arr_search(alphabet, c) {
-      Option::Some(v) => v
-      Option::None => return ""
+    let mut v = -1
+    for i, symbol in alphabet {
+      if symbol == c {
+        v = i
+        break
+      }
+    }
+    if v < 0 {
+      return ""
     }
     acc = ((acc << 6) | v) & 0xFFFF
     held = held + 6
