@@ -208,9 +208,53 @@ final class Updates {
         }
     }
 
+    /**
+     * Whether the network is metered: taken as metered where it cannot be told (no ConnectivityManager, or no
+     * ACCESS_NETWORK_STATE in the app's manifest, where the system's answer is a SecurityException), so nothing is
+     * downloaded on it unless the person asked.
+     */
     private static boolean metered(Context c) {
+        if (!mayReadNetwork(c)) return true;
         ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
         return cm == null || cm.isActiveNetworkMetered();
+    }
+
+    /** Whether the app may ask the system about its network (ACCESS_NETWORK_STATE in its manifest). */
+    private static boolean mayReadNetwork(Context c) {
+        return c.checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Whether its manifest asks for the leave to install apps (REQUEST_INSTALL_PACKAGES), read once. */
+    private static volatile Boolean asksToInstall;
+
+    private static boolean asksToInstall(Context c) {
+        Boolean asks = asksToInstall;
+        if (asks != null) return asks;
+        asks = false;
+        try {
+            String[] wanted = c.getPackageManager().getPackageInfo(c.getPackageName(), PackageManager.GET_PERMISSIONS)
+                    .requestedPermissions;
+            if (wanted != null) {
+                for (String w : wanted) {
+                    if (android.Manifest.permission.REQUEST_INSTALL_PACKAGES.equals(w)) {
+                        asks = true;
+                        break;
+                    }
+                }
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            // (its own package: never)
+        }
+        asksToInstall = asks;
+        return asks;
+    }
+
+    /**
+     * Whether the app may install apps: the person's leave (unknown app sources), never where its manifest does not
+     * ask for it (the system's own check is a SecurityException then, and its page for the leave has nothing to give).
+     */
+    private static boolean mayInstall(Context c) {
+        return asksToInstall(c) && c.getPackageManager().canRequestPackageInstalls();
     }
 
     /**
@@ -284,8 +328,13 @@ final class Updates {
         }
 
         @Override
+        public boolean asksToInstall(Object ctx) {
+            return Updates.asksToInstall((Context) ctx);
+        }
+
+        @Override
         public boolean canInstall(Object ctx) {
-            return ((Context) ctx).getPackageManager().canRequestPackageInstalls();
+            return mayInstall((Context) ctx);
         }
 
         @Override
@@ -321,6 +370,12 @@ final class Updates {
         @Override
         public void scheduleFetchJob(Object ctx) {
             Context c = (Context) ctx;
+            // (a network it cannot tell is not metered, ever: no job waits for one; what was asked for waits for the
+            // person, or a later run's ask: JobScheduler refuses a network's rule to an app without ACCESS_NETWORK_STATE)
+            if (!mayReadNetwork(c)) {
+                log("update: no job waits for a network that is not metered: the app may not read its network");
+                return;
+            }
             JobScheduler js = c.getSystemService(JobScheduler.class);
             if (js != null) js.schedule(new JobInfo.Builder(FETCH_JOB, new ComponentName(c, Job.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setPersisted(false).build());
@@ -340,6 +395,7 @@ final class Updates {
         @Override
         public void openUnknownSources(Object ctx) {
             Context c = (Context) ctx;
+            if (!asksToInstall(c)) return;
             c.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
@@ -569,6 +625,11 @@ final class Updates {
         Context c = Host.activity;
         if (c == null) {
             installSaid(name, "error", "not_in_front");
+            return;
+        }
+        // (an app that never asks for the leave cannot be given it: said so, no page opened for it)
+        if (!asksToInstall(c)) {
+            installSaid(name, "error", "not_declared");
             return;
         }
         if (!c.getPackageManager().canRequestPackageInstalls()) {

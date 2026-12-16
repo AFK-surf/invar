@@ -40,6 +40,7 @@ public final class UpdatesQueueTest {
         final List<String> downloads = Collections.synchronizedList(new ArrayList<>());
         volatile boolean spawnThreads;
         volatile int versionCode = 42;
+        volatile boolean asksToInstall = true;
         volatile boolean canInstall = true;
         volatile boolean metered;
         volatile boolean listening;
@@ -69,6 +70,7 @@ public final class UpdatesQueueTest {
         }
 
         @Override public int versionCode(Object ctx) { io("versionCode"); return versionCode; }
+        @Override public boolean asksToInstall(Object ctx) { return asksToInstall; }
         @Override
         public boolean canInstall(Object ctx) {
             io("canInstall");
@@ -687,6 +689,81 @@ public final class UpdatesQueueTest {
                 snap(qJ).equals("waiting/-1/J") && opsJ.told.contains(1), "snap=" + snap(qJ) + " told=" + opsJ.told);
     }
 
+    /** 14. Undeclared install permission fails with not_declared (no ALLOW/settings page); metered vs unmetered fetch. */
+    private static void undeclaredInstallAndMeteredCase() throws Exception {
+        // apply when manifest does not declare REQUEST_INSTALL_PACKAGES: FAILED/not_declared, changed(-1), no openUnknownSources.
+        FakeOps ops = new FakeOps();
+        ops.restored = new UpdatesQueue.Restored("A", null, 0);
+        ops.asksToInstall = false;
+        ops.canInstall = false;
+        UpdatesQueue q = new UpdatesQueue(ops, false);
+        q.warmUp(CTX);
+        q.drainInline();
+        ops.log.clear();
+        ops.told.clear();
+        q.apply(CTX, "hello");
+        q.drainInline();
+        check("apply without REQUEST_INSTALL_PACKAGES fails not_declared without opening settings",
+                snap(q).equals("failed/-1/A/not_declared")
+                        && !ops.log.contains("openUnknownSources")
+                        && !ops.told.isEmpty() && ops.told.get(ops.told.size() - 1) == -1,
+                "snap=" + snap(q) + " log=" + ops.log + " told=" + ops.told);
+        ops.log.clear();
+        q.resumed(CTX);
+        q.drainInline();
+        check("resumed after undeclared apply does not re-enter allow or install",
+                snap(q).equals("failed/-1/A/not_declared") && ops.log.isEmpty(),
+                "snap=" + snap(q) + " log=" + ops.log);
+
+        // awayLong when manifest does not declare REQUEST_INSTALL_PACKAGES: FAILED/not_declared, changed(-1), no ALLOW.
+        FakeOps opsA = new FakeOps();
+        opsA.restored = new UpdatesQueue.Restored("A", null, 0);
+        opsA.asksToInstall = false;
+        opsA.canInstall = false;
+        UpdatesQueue qA = new UpdatesQueue(opsA, false);
+        qA.warmUp(CTX);
+        qA.drainInline();
+        qA.stopped(CTX);
+        qA.drainInline();
+        opsA.log.clear();
+        opsA.told.clear();
+        Thread away = new Thread(() -> {
+            try { qA.awayLong(CTX); } catch (InterruptedException ignored) {}
+        });
+        away.start();
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (qA.queued() == 0 && System.nanoTime() < end) Thread.sleep(2);
+        qA.drainInline();
+        away.join(2000);
+        check("awayLong without REQUEST_INSTALL_PACKAGES fails not_declared instead of ALLOW",
+                snap(qA).equals("failed/-1/A/not_declared")
+                        && !opsA.told.isEmpty() && opsA.told.get(opsA.told.size() - 1) == -1,
+                "snap=" + snap(qA) + " told=" + opsA.told);
+
+        // Metered vs unmetered fetch(now=false) are isolated and deterministic.
+        FakeOps opsMet = new FakeOps();
+        opsMet.metered = true;
+        UpdatesQueue qMet = new UpdatesQueue(opsMet, false);
+        qMet.fetch(CTX, fetchOf("M1", false));
+        qMet.drainInline();
+        check("metered fetch(now=false) waits and schedules fetch job",
+                snap(qMet).equals("waiting/-1/M1")
+                        && opsMet.log.contains("scheduleFetchJob")
+                        && opsMet.spawned.isEmpty(),
+                "snap=" + snap(qMet) + " log=" + opsMet.log);
+
+        FakeOps opsUnmet = new FakeOps();
+        opsUnmet.metered = false;
+        UpdatesQueue qUnmet = new UpdatesQueue(opsUnmet, false);
+        qUnmet.fetch(CTX, fetchOf("M2", false));
+        qUnmet.drainInline();
+        check("unmetered fetch(now=false) starts download without fetch job",
+                snap(qUnmet).equals("downloading/0/M2")
+                        && !opsUnmet.log.contains("scheduleFetchJob")
+                        && opsUnmet.spawned.size() == 1,
+                "snap=" + snap(qUnmet) + " log=" + opsUnmet.log);
+    }
+
     public static void main(String[] args) throws Exception {
         frozenWorkerCase();
         blockedWorkerCase();
@@ -702,6 +779,7 @@ public final class UpdatesQueueTest {
         awaitableCase();
         throwableIsolationCase();
         reviewEdgeCases();
+        undeclaredInstallAndMeteredCase();
         if (failures > 0) {
             System.out.println(failures + " failed");
             System.exit(1);
