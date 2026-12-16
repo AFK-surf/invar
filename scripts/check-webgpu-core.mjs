@@ -617,12 +617,23 @@ async function run() {
     // Partial dirty redraw & bidirectional scroll shift vs WebGPU cold full frame (must be 0 diff + prove scissor & copy!)
     const scissorCalls = [];
     const copyTexCalls = [];
+    const shiftUboOffsets = [];
     const gWin = fWgpu.contentWindow;
     const origSetScissor = gWin.GPURenderPassEncoder.prototype.setScissorRect;
     const origCopyTex = gWin.GPUCommandEncoder.prototype.copyTextureToTexture;
+    const origWriteBuf = gWin.GPUQueue.prototype.writeBuffer;
     gWin.GPURenderPassEncoder.prototype.setScissorRect = function(x, y, w, h) {
       scissorCalls.push([x, y, w, h]);
       return origSetScissor.call(this, x, y, w, h);
+    };
+    gWin.GPUQueue.prototype.writeBuffer = function(buf, off, data, dataOff, size) {
+      if (data && data.constructor && data.constructor.name === 'Int32Array' && data.length >= 2) {
+        // Blit UBO slots are stride-aligned Int32Arrays holding [ox, oy, 0, 0] per slot (64 i32s = 256B stride).
+        for (let i = 0; i + 1 < data.length; i += 64) {
+          if (data[i] !== 0 || data[i + 1] !== 0) shiftUboOffsets.push([data[i], data[i + 1]]);
+        }
+      }
+      return origWriteBuf.call(this, buf, off, data, dataOff, size);
     };
     gWin.GPUCommandEncoder.prototype.copyTextureToTexture = function(src, dst, size) {
       copyTexCalls.push({ srcOrigin: src.origin || [0, 0, 0], dstOrigin: dst.origin || [0, 0, 0], size });
@@ -673,6 +684,7 @@ async function run() {
 
       copyTexCalls.length = 0;
       scissorCalls.length = 0;
+      shiftUboOffsets.length = 0;
       Hgpu.renderScrollShift(16, 16, 224, 160, 0, dyPx);
       Hgpu.renderDirty(16, dirtyY, 224, dirtyH);
       Hgpu.present(s1.buf, s1.n, 0.96, 0.96, 0.98);
@@ -680,7 +692,7 @@ async function run() {
         const sy = Array.isArray(c.srcOrigin) ? c.srcOrigin[1] : (c.srcOrigin.y || 0);
         const dy = Array.isArray(c.dstOrigin) ? c.dstOrigin[1] : (c.dstOrigin.y || 0);
         return sy !== dy;
-      });
+      }) || shiftUboOffsets.some(([ox, oy]) => ox === 0 && oy === -dyPx);
       const usedSubScissor = scissorCalls.some(([x, y, w, h]) => h < 384);
       const shiftedPx = await Hgpu.renderPixelsAsync();
       const backendAfterScroll = Hgpu.backendKind();
@@ -698,6 +710,7 @@ async function run() {
       }
     }
     gWin.GPURenderPassEncoder.prototype.setScissorRect = origSetScissor;
+    gWin.GPUQueue.prototype.writeBuffer = origWriteBuf;
     gWin.GPUCommandEncoder.prototype.copyTextureToTexture = origCopyTex;
     if (wgpuUncaptured.length > 0 || Hgpu.backendKind() !== 'webgpu') {
       report.ok = false;

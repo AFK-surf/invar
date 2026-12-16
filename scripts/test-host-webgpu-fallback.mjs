@@ -335,21 +335,21 @@ function createEnv({
       queueMicrotask(() => {
         if (companionMode === '404') {
           if (typeof el.onerror === 'function') el.onerror(new Error('404'));
-        } else if (companionMode === 'abi-mismatch') {
+        } else if (companionMode === 'abi-mismatch' || companionMode === 'abi-v1-stale') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(999, () => ({}));
+            vmCtx.__mbhost._registerWebGPUFactory(companionMode === 'abi-v1-stale' ? 1 : 999, () => ({}));
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'no-register') {
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'factory-throws') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(1, () => { throw new Error('factory boom'); });
+            vmCtx.__mbhost._registerWebGPUFactory(2, () => { throw new Error('factory boom'); });
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'incomplete-factory') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(1, () => ({}));
+            vmCtx.__mbhost._registerWebGPUFactory(2, () => ({}));
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'hang') {
@@ -458,7 +458,7 @@ function createEnv({
 function drawOneRect(H) {
   const b = inst(10, 10, 60, 40, 0);
   b[8] = 0.2; b[9] = 0.5; b[10] = 0.9; b[11] = 1;
-  H.present(b, 1, 1, 1, 1);
+  return H.present(b, 1, 1, 1, 1);
 }
 
 test('F1: missing navigator.gpu falls back to WebGL2 without replacing #c', async () => {
@@ -1007,7 +1007,9 @@ test('R3 P0: per-job pipeline timeout (retry hang falls back, unused kind 18 han
     let k0Calls = 0;
     gpu.createdDevices[0].createRenderPipelineAsync = async (desc) => {
       const k = desc && desc.fragment && desc.fragment.constants ? desc.fragment.constants.ONE_KIND : -1;
+      const fsEp = desc && desc.fragment ? desc.fragment.entryPoint : '';
       const fmt = desc && desc.fragment && desc.fragment.targets && desc.fragment.targets[0] ? desc.fragment.targets[0].format : '';
+      if (fsEp === 'fs_rect') throw new Error('prewarm-fast-rect-reject');
       if (k === 0 && fmt === 'bgra8unorm') {
         k0Calls++;
         if (k0Calls === 1) throw new Error('prewarm-k0-reject');
@@ -1093,7 +1095,8 @@ test('shot_at advances when frame omits H.present(), and pauses only when H.pres
     await flushMicrotasks(8);
     gpu.createdDevices[0].createRenderPipelineAsync = (desc) => {
       const k = desc && desc.fragment && desc.fragment.constants ? desc.fragment.constants.ONE_KIND : -1;
-      if (k === 0) return new Promise((r) => { releaseK0s.push(() => r({})); });
+      const fsEp = desc && desc.fragment ? desc.fragment.entryPoint : '';
+      if (k === 0 || fsEp === 'fs_rect') return new Promise((r) => { releaseK0s.push(() => r({})); });
       return Promise.resolve({});
     };
     const statuses = [];
@@ -1346,11 +1349,11 @@ test('PR4 perf: fromCache partial damage, multi-dirty render-pass coalescing, an
   putRect(1, 240, 140, 40, 40);
   putRect(2, 120, 80, 40, 40);
 
-  // Frame 1: initial full present builds cv cleanly.
+  // Frame 1: initial full present builds cv cleanly (1 scene pass + 1 fullscreen blit present pass).
   passLog.length = 0;
   env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
   await flushMicrotasks(8);
-  assert.equal(passLog.length, 1, 'initial full present must open 1 pass');
+  assert.equal(passLog.length, 2, 'initial full present must open 1 scene pass + 1 blit present pass');
   assert.equal(passLog[0].loadOp, 'clear', 'initial full present must clear cv');
   const px = await env.H.renderPixelsAsync();
   assert.ok(px && px.w === 600 && px.h === 400, 'renderPixelsAsync must read materialized cv cleanly');
@@ -1366,7 +1369,7 @@ test('PR4 perf: fromCache partial damage, multi-dirty render-pass coalescing, an
   env.H.renderDirty(240, 140, 40, 40);
   env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
   await flushMicrotasks(8);
-  assert.equal(passLog.length, 1, 'two disjoint dirty regions must coalesce into a single RenderPass');
+  assert.equal(passLog.length, 2, 'two disjoint dirty regions must coalesce into a single scene RenderPass (+1 blit present pass)');
   assert.equal(passLog[0].loadOp, 'load', 'partial dirty update must use loadOp=load');
   assert.ok(passLog[0].scissors.length >= 2, 'coalesced pass must switch scissor rect per dirty region');
   // inst 2 (middle 120,80,40,40) does not intersect either dirty rect -> must be culled (fi=2 never drawn).
@@ -1691,7 +1694,7 @@ test('PR6 eager compile timeout, fail-fast vs hanging adapter, and late registra
     assert.equal(ready.backend, 'webgl2');
     assert.equal(ready.fallbackReason, wantReason, `mode=${mode} must fail-fast with ${wantReason}, not timeout`);
     // Late registration after settle/fallback must be completely ignored
-    env.H._registerWebGPUFactory(1, () => { throw new Error('late factory must never be called'); });
+    env.H._registerWebGPUFactory(2, () => { throw new Error('late factory must never be called'); });
     assert.equal(env.H.backendKind(), 'webgl2');
     env.H.stop();
   }
@@ -2095,5 +2098,799 @@ if (${JSON.stringify(mode)} === 'default') {
     if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     server.close();
     try { rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('PR7 Opt1: cold start compiles invar-basic only; invar-core-full compiles lazily and falls back on compile error', async () => {
+  // 1. Solid frame never compiles invar-core-full
+  {
+    const shaderLabels = [];
+    const gpu = makeMockGpu();
+    const origReq = gpu.gpu.requestAdapter.bind(gpu.gpu);
+    gpu.gpu.requestAdapter = async () => {
+      const a = await origReq();
+      const origDev = a.requestDevice.bind(a);
+      a.requestDevice = async () => {
+        const d = await origDev();
+        const origMod = d.createShaderModule.bind(d);
+        d.createShaderModule = (desc) => {
+          shaderLabels.push(desc && desc.label ? desc.label : 'unknown');
+          return origMod(desc);
+        };
+        return d;
+      };
+      return a;
+    };
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    let frames = 0;
+    env.H.run('pr7-basic-only', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(ready.backend, 'webgpu');
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await flushMicrotasks(12);
+    assert.ok(frames >= 1);
+    assert.ok(shaderLabels.includes('invar-basic'), 'cold start must compile invar-basic');
+    assert.ok(!shaderLabels.includes('invar-core-full'), 'solid UI must not compile invar-core-full');
+    env.H.stop();
+  }
+
+  // 2. First non-basic kind (kind=10 path) lazily compiles invar-core-full; compile error triggers lossless WebGL2 fallback
+  {
+    const shaderLabels = [];
+    const gpu = makeMockGpu();
+    const origReq = gpu.gpu.requestAdapter.bind(gpu.gpu);
+    gpu.gpu.requestAdapter = async () => {
+      const a = await origReq();
+      const origDev = a.requestDevice.bind(a);
+      a.requestDevice = async () => {
+        const d = await origDev();
+        const origMod = d.createShaderModule.bind(d);
+        d.createShaderModule = (desc) => {
+          const label = desc && desc.label ? desc.label : 'unknown';
+          shaderLabels.push(label);
+          if (label === 'invar-core-full') {
+            return {
+              async getCompilationInfo() {
+                return { messages: [{ type: 'error', lineNum: 1, linePos: 1, message: 'injected lazy core error' }] };
+              },
+            };
+          }
+          return origMod(desc);
+        };
+        return d;
+      };
+      return a;
+    };
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    let phase = 0;
+    env.H.run('pr7-lazy-core-err', () => {
+      if (phase === 0) {
+        drawOneRect(env.H);
+      } else {
+        const buf = new Float32Array(64);
+        buf[0] = 10; buf[1] = 10; buf[2] = 60; buf[3] = 40;
+        buf[4] = 2; buf[5] = 10; // kind=10 requires invar-core-full
+        buf[8] = 1; buf[9] = 0.2; buf[10] = 0.2; buf[11] = 1;
+        buf[12] = 0; buf[13] = 0; buf[14] = 1; buf[15] = 1;
+        buf[16] = 0; buf[17] = 0; buf[18] = 300; buf[19] = 200;
+        env.H.present(buf, 1, 0.1, 0.1, 0.1);
+      }
+    }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(ready.backend, 'webgpu');
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await flushMicrotasks(12);
+    assert.equal(env.H.backendKind(), 'webgpu');
+    assert.ok(!shaderLabels.includes('invar-core-full'));
+
+    phase = 1;
+    env.H.requestFrame();
+    while (env.rafs.length > 0) env.rafs.shift()(32);
+    await flushMicrotasks(16);
+    assert.ok(shaderLabels.includes('invar-core-full'), 'kind=10 must trigger lazy invar-core-full compilation');
+    assert.equal(env.H.backendKind(), 'webgl2', 'lazy invar-core-full compile error must fall back to WebGL2');
+    assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-shader-compile-error');
+    assert.equal(gpu.totalDestroyCalls, 1, 'lazy core compile error fallback must destroy device once');
+    env.H.stop();
+  }
+});
+
+test('PR7 Opt3 & Opt4: cv/swapTex omit COPY_SRC|COPY_DST, directSwap repeats on whole frames, and mipmaps coalesce', async () => {
+  const texUsages = [];
+  let submitCount = 0;
+  let copyTexCount = 0;
+  const gpu = makeMockGpu();
+  const origReq = gpu.gpu.requestAdapter.bind(gpu.gpu);
+  gpu.gpu.requestAdapter = async () => {
+    const a = await origReq();
+    const origDev = a.requestDevice.bind(a);
+    a.requestDevice = async () => {
+      const d = await origDev();
+      const origTex = d.createTexture.bind(d);
+      d.createTexture = (desc) => {
+        texUsages.push({ size: desc.size, format: desc.format, usage: desc.usage, mips: desc.mipLevelCount || 1 });
+        return origTex(desc);
+      };
+      const origEnc = d.createCommandEncoder.bind(d);
+      d.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origCopy = enc.copyTextureToTexture.bind(enc);
+        enc.copyTextureToTexture = (...args) => { copyTexCount++; return origCopy(...args); };
+        return enc;
+      };
+      const origSubmit = d.queue.submit.bind(d.queue);
+      d.queue.submit = (cbs) => { submitCount++; return origSubmit(cbs); };
+      return d;
+    };
+    return a;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+  let frameIdx = 0;
+  env.H.run('pr7-opt34', () => {
+    frameIdx++;
+    if (frameIdx === 2) {
+      env.H.renderDirty(10, 10, 40, 40);
+    }
+    drawOneRect(env.H);
+  }, () => {}, () => {}, () => {}, () => {});
+  const ready = await env.H.ready;
+  await flushMicrotasks(12);
+  assert.equal(ready.backend, 'webgpu');
+
+  // Frame 1: whole frame uses directSwap (no cv allocated)
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+  await flushMicrotasks(12);
+  const bgraBefore = texUsages.filter((t) => t.format === 'bgra8unorm');
+  assert.equal(bgraBefore.length, 0, 'Frame 1 directSwap must not allocate bgra8unorm cv');
+
+  // Frame 2: partial dirty materializes cv without COPY_SRC (0x01) or COPY_DST (0x02)
+  env.H.requestFrame();
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+  await flushMicrotasks(12);
+  const cvTex = texUsages.find((t) => t.format === 'bgra8unorm');
+  assert.ok(cvTex, 'partial dirty frame must allocate cv');
+  assert.equal(cvTex.usage & 0x03, 0, 'cv texture must omit COPY_SRC and COPY_DST');
+  assert.equal(copyTexCount, 0, 'present must use blit pass instead of copyTextureToTexture');
+
+  // Opt 4: 5 RGBA texture uploads (64x64, mips=7) in one tick coalesce into 1 batched mipmap submit (not 5)
+  const submitsBefore = submitCount;
+  const raw = new Uint8Array(16 + 64 * 64 * 4);
+  raw.set([77, 66, 82, 65, 87, 80, 82, 69, 64, 0, 0, 0, 64, 0, 0, 0], 0);
+  for (let i = 0; i < 5; i++) {
+    env.H.imageLoadBytes(raw, 0);
+  }
+  assert.equal(submitCount, submitsBefore, 'mipmap generation must not eagerly submit synchronously per image upload');
+  await flushMicrotasks(12);
+  assert.equal(submitCount, submitsBefore + 1, '5 pending mipmaps must coalesce into 1 single queue.submit');
+  env.H.requestFrame();
+  while (env.rafs.length > 0) env.rafs.shift()(48);
+  await flushMicrotasks(12);
+  assert.equal(submitCount, submitsBefore + 2, 'subsequent frame present adds only 1 queue.submit');
+  env.H.stop();
+});
+
+test('PR7 P1-1 & P1-3: imageFree after upload and bitmap cpuFail before mipmap flush cancel entry with zero createView-after-destroy', async () => {
+  for (const mode of ['freeAfterUpload', 'cpuFail']) {
+    let created = 0;
+    let destroyed = 0;
+    let submitCount = 0;
+    let passes = 0;
+    let createViewAfterDestroy = 0;
+    const gpu = makeMockGpu();
+    const origReq = gpu.gpu.requestAdapter.bind(gpu.gpu);
+    gpu.gpu.requestAdapter = async () => {
+      const a = await origReq();
+      const origDev = a.requestDevice.bind(a);
+      a.requestDevice = async () => {
+        const d = await origDev();
+        const origTex = d.createTexture.bind(d);
+        d.createTexture = (desc) => {
+          const tex = origTex(desc);
+          created++;
+          let isDestroyed = false;
+          const origDestroy = tex.destroy ? tex.destroy.bind(tex) : () => {};
+          const origView = tex.createView.bind(tex);
+          tex.destroy = () => { isDestroyed = true; destroyed++; return origDestroy(); };
+          tex.createView = (...va) => {
+            if (isDestroyed) createViewAfterDestroy++;
+            return origView(...va);
+          };
+          return tex;
+        };
+        const origEnc = d.createCommandEncoder.bind(d);
+        d.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origRP = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (a2) => { passes++; return origRP(a2); };
+          return enc;
+        };
+        const origSubmit = d.queue.submit.bind(d.queue);
+        d.queue.submit = (cbs) => { submitCount++; return origSubmit(cbs); };
+        return d;
+      };
+      return a;
+    };
+
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.win.createImageBitmap = async () => ({ width: 64, height: 64, close() {} });
+    env.win.OffscreenCanvas = class { getContext() { return null; } };
+    env.H.run(`pr7-p1-1-${mode}`, () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(ready.backend, 'webgpu');
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await flushMicrotasks(12);
+
+    created = 0; destroyed = 0; passes = 0;
+    const submitsBefore = submitCount;
+    const raw = new Uint8Array(16 + 64 * 64 * 4);
+    raw.set([77, 66, 82, 65, 87, 80, 82, 69, 64, 0, 0, 0, 64, 0, 0, 0], 0);
+    const id = env.H.imageLoadBytes(mode === 'cpuFail' ? new Uint8Array([137, 80, 78, 71]) : raw, 0);
+    if (mode === 'freeAfterUpload') {
+      env.win.queueMicrotask(() => env.H.imageFree(id));
+    }
+    await flushMicrotasks(32);
+    assert.equal(created, 1, `${mode}: texture must actually be uploaded before cleanup`);
+    assert.equal(destroyed, 1, `${mode}: texture must be destroyed`);
+    assert.equal(createViewAfterDestroy, 0, `${mode}: destroyed texture must never receive createView()`);
+    assert.equal(passes, 0, `${mode}: cancelled mipmap must encode 0 render passes`);
+    assert.equal(submitCount, submitsBefore, `${mode}: cancelled mipmap must produce 0 extra queue.submit calls`);
+    assert.equal(env.H.backendKind(), 'webgpu');
+    env.H.stop();
+  }
+});
+
+test('PR7 R2 P1-1/P1-2/P1-4/P1-5/P2-2: stale ABI-1 fallback, kind=8 520-child UBO grow safety, unified fullCoreMod fault paths, and resize readback invalidation', async () => {
+  // 1. Stale cached ABI-1 companion must be rejected cleanly with wgpu-module-abi-mismatch
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, companionMode: 'abi-v1-stale' });
+    env.H.run('pr7-abi-v1', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-module-abi-mismatch');
+    env.H.stop();
+  }
+
+  // 2. kind=8 with 520 alternating slot23=-1/0 children: zero dead-buffer binds and zero past-end UBO offsets
+  {
+    const count = 520;
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    await flushMicrotasks(12);
+    const d = gpu.createdDevices[0];
+    let binds = [];
+    let submits = [];
+    d.createBindGroup = ({ entries }) => entries[0].resource;
+    const origBuf = d.createBuffer.bind(d);
+    d.createBuffer = (a) => ({ ...origBuf(a), size: a.size, destroy() { this.dead = true; } });
+    const origEnc = d.createCommandEncoder.bind(d);
+    d.createCommandEncoder = () => {
+      const e = origEnc();
+      const rp = e.beginRenderPass.bind(e);
+      e.beginRenderPass = (rd) => ({
+        ...rp(rd),
+        setBindGroup(i, g, o) { if (i === 0 && g && g.size === 624) binds.push([g.buffer, o[0]]); },
+      });
+      return e;
+    };
+    d.queue.submit = () => {
+      submits.push({
+        dead: binds.filter(([b]) => b.dead).length,
+        pastEnd: binds.filter(([b, o]) => o + 624 > b.size).length,
+      });
+      binds = [];
+    };
+    env.H.run('pr7-lens-520', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(20);
+    submits = [];
+    const lens = new Float32Array(64);
+    lens[0] = 20; lens[1] = 20; lens[2] = 88; lens[3] = 88; lens[5] = 8;
+    lens[8] = 1; lens[9] = 1; lens[10] = 1; lens[11] = 1;
+    lens[12] = count; lens[14] = 8; lens[15] = 1;
+    lens[16] = 0; lens[17] = 0; lens[18] = 300; lens[19] = 200;
+    const buf = new Float32Array(64 * (count + 1));
+    buf.set(lens, 0);
+    for (let i = 1; i <= count; i++) {
+      const b = i * 64;
+      buf[b] = 25 + (i % 50); buf[b + 1] = 30 + Math.floor(i / 50); buf[b + 2] = 20; buf[b + 3] = 20;
+      buf[b + 5] = 0; buf[b + 8] = 0.5; buf[b + 9] = 0.5; buf[b + 10] = 0.5; buf[b + 11] = 1;
+      buf[b + 16] = 0; buf[b + 17] = 0; buf[b + 18] = 300; buf[b + 19] = 200;
+      buf[b + 23] = (i % 2) ? -1 : 0;
+    }
+    for (let i = 0; i < 4; i++) {
+      env.H.present(buf, count + 1, 1, 1, 1);
+      await flushMicrotasks(30);
+      if (submits.length > 0) break;
+    }
+    assert.ok(submits.length >= 1, '520-child lens frame must submit');
+    assert.equal(submits[0].dead, 0, 'submitted encoder must bind 0 destroyed UBO buffers');
+    assert.equal(submits[0].pastEnd, 0, 'submitted encoder must have 0 out-of-range UBO offsets');
+    env.H.stop();
+  }
+
+  // 3. Unified fullCoreMod: race (mods===1), asyncThrow (no TypeError), syncThrow/syncReject/syncHang -> webgl2 + destroy===1
+  for (const mode of ['race', 'asyncThrow', 'syncThrow', 'syncReject', 'syncHang']) {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=40', mockGpu: gpu });
+    env.H.run(`pr7-core-${mode}`, () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(16);
+    const d = gpu.createdDevices[0];
+    const origMod = d.createShaderModule.bind(d);
+    let mods = 0;
+    const never = new Promise(() => {});
+    d.createShaderModule = (a) => {
+      if (a.label !== 'invar-core-full') return origMod(a);
+      mods++;
+      if (mode.endsWith('Throw')) throw new Error('sync shader fail');
+      return {
+        getCompilationInfo() {
+          if (mode === 'syncReject') return Promise.reject(new Error('rejected'));
+          return never;
+        },
+      };
+    };
+    const b = new Float32Array(64);
+    b[0] = 1; b[1] = 1; b[2] = 10; b[3] = 10; b[4] = 2; b[5] = 10;
+    b[8] = 1; b[9] = 0; b[10] = 0; b[11] = 1;
+    b[16] = 0; b[17] = 0; b[18] = 100; b[19] = 100;
+    if (mode === 'asyncThrow' || mode === 'race') {
+      assert.doesNotThrow(() => env.H.present(b, 1, 0, 0, 0), `${mode}: H.present must not throw synchronously`);
+    }
+    if (mode.startsWith('sync') || mode === 'race') {
+      env.H.layerRender(12, 64, 64, 1, b, 1);
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(mods, 1, `${mode}: must create at most 1 invar-core-full module`);
+    assert.equal(env.H.backendKind(), 'webgl2', `${mode}: must fall back to webgl2`);
+    assert.equal(gpu.totalDestroyCalls, 1, `${mode}: must destroy device exactly once`);
+    env.H.stop();
+  }
+
+  // 4. Canvas resize via renderInitAsync(90, 60, 1) must invalidate prior 640x400 cv readback
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('pr7-resize-readback', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(16);
+    env.H.renderDirty(5, 5, 50, 50);
+    drawOneRect(env.H);
+    await flushMicrotasks(12);
+    const px1 = await env.H.renderPixelsAsync();
+    assert.ok(px1 && px1.w === 640 && px1.h === 400);
+    await env.H.renderInitAsync(90, 60, 1);
+    const px2 = await env.H.renderPixelsAsync();
+    assert.equal(px2, null, 'renderPixelsAsync after resize before new present must return null');
+    env.H.stop();
+  }
+
+  // 5. R2 P1: kind=8 with 510 [0, 9] pairs + glass backdrop -> submitted encoder never samples unwritten texture
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('pr7-r2-lens-glass', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(16);
+    const d = gpu.createdDevices[0];
+    const origTex = d.createTexture.bind(d);
+    let uid = 0;
+    d.createTexture = (a) => { const id = ++uid; return { ...origTex(a), createView: () => ({ id }) }; };
+    d.createBindGroup = ({ entries }) => entries;
+    d.createRenderPipeline = (desc) => desc;
+    d.createRenderPipelineAsync = async (desc) => desc;
+    const encs = [];
+    const origEnc = d.createCommandEncoder.bind(d);
+    d.createCommandEncoder = () => {
+      const e = origEnc();
+      const rec = { written: new Set(), glass: [], submitted: false };
+      encs.push(rec);
+      return {
+        ...e,
+        beginRenderPass(a) {
+          const p = e.beginRenderPass(a);
+          let pipe, back;
+          rec.written.add(a.colorAttachments[0].view.id);
+          return {
+            ...p,
+            setPipeline(v) { pipe = v; },
+            setBindGroup(i, entries) { if (i === 2) back = entries && entries[0] && entries[0].resource && entries[0].resource.id; },
+            draw() { if (pipe && pipe.fragment && pipe.fragment.constants && pipe.fragment.constants.ONE_KIND === 5) rec.glass.push(back); },
+          };
+        },
+        finish() { return rec; },
+      };
+    };
+    d.queue.submit = (arr) => arr.forEach((r) => { r.submitted = true; });
+
+    const mk = (x, y, w, h, k, tid = 0) => {
+      const b = new Float32Array(64);
+      b[0] = x; b[1] = y; b[2] = w; b[3] = h; b[5] = k;
+      b[8] = 0.5; b[9] = 0.5; b[10] = 0.5; b[11] = 1;
+      b[16] = 0; b[17] = 0; b[18] = 300; b[19] = 200; b[20] = tid;
+      return b;
+    };
+    const glass = mk(200, 36, 60, 60, 5, -2); glass[6] = 1; glass[7] = 3; glass[11] = 0.3;
+    const lens = mk(20, 20, 88, 88, 8); lens[14] = 8; lens[15] = 1;
+    const scene = [mk(188, 25, 90, 90, 0), glass, lens];
+    for (let i = 1; i <= 510; i++) {
+      scene.push(mk(25 + (i % 50), 30 + Math.floor(i / 50), 20, 20, 0), mk(45, 40, 10, 10, 9));
+    }
+    lens[12] = scene.length - 3;
+    const buf = new Float32Array(scene.length * 64);
+    scene.forEach((b, i) => buf.set(b, 64 * i));
+    for (let i = 0; i < 4; i++) {
+      env.H.present(buf, scene.length, 1, 1, 1);
+      await flushMicrotasks(30);
+      if (encs.some((e) => e.submitted)) break;
+    }
+    const sub = encs.find((e) => e.submitted);
+    assert.ok(sub, '510-pair [0,9] lens + glass frame must submit');
+    assert.deepEqual(sub.glass.filter((v) => !sub.written.has(v)), [], 'submitted encoder must never sample unwritten glass texture');
+    env.H.stop();
+  }
+
+  // 6. R2 P2-1 & P2-2: mipmap submit/createView fault recovery + runtime DPR/size change invalidation
+  for (const fault of ['microSubmit', 'layerSubmit', 'meshSubmit', 'createView']) {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run(`pr7-r2-mip-${fault}`, () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(16);
+    const d = gpu.createdDevices[0];
+    const origEnc = d.createCommandEncoder.bind(d);
+    const origTex = d.createTexture.bind(d);
+    let failed = false, mips = 0;
+    d.createTexture = (a) => {
+      const t = origTex(a);
+      return {
+        ...t,
+        createView(o) {
+          if (!failed && fault === 'createView' && o && o.baseMipLevel === 1) { failed = true; throw new Error('once'); }
+          return { mip: o && o.baseMipLevel };
+        },
+      };
+    };
+    d.createCommandEncoder = () => {
+      const e = origEnc();
+      let mip = 0;
+      return {
+        ...e,
+        beginRenderPass(a) { if (a.colorAttachments[0].view && a.colorAttachments[0].view.mip > 0) mip++; return e.beginRenderPass(a); },
+        finish: () => ({ mip }),
+      };
+    };
+    d.queue.submit = (arr) => {
+      if (!failed && fault.endsWith('Submit')) { failed = true; throw new Error('once'); }
+      mips += arr[0].mip;
+    };
+    const raw = new Uint8Array(16 + 64 * 64 * 4);
+    raw.set([77, 66, 82, 65, 87, 80, 82, 69, 64, 0, 0, 0, 64, 0, 0, 0], 0);
+    const id = env.H.imageLoadBytes(raw, 0);
+    env.win.queueMicrotask(() => {
+      const r0 = new Float32Array(64); r0[2] = 15; r0[3] = 15; r0[11] = 1; r0[18] = 32; r0[19] = 32;
+      if (fault === 'layerSubmit') env.H.layerRender(8, 32, 32, 1, r0, 1);
+      if (fault === 'meshSubmit') env.H.meshDrawBatch(8, 32, 32, 1, null, 0, null, 0, null, 0);
+    });
+    await flushMicrotasks(32);
+    const b = new Float32Array(64); b[2] = 4; b[3] = 4; b[5] = 4; b[11] = 1; b[14] = 1; b[15] = 1; b[18] = 100; b[19] = 100; b[20] = id;
+    env.H.present(b, 1, 1, 1, 1);
+    await flushMicrotasks(32);
+    assert.equal(failed, true, `${fault}: injected fault must trigger`);
+    assert.equal(mips, 6, `${fault}: all 6 mip levels must recover and complete`);
+    env.H.stop();
+  }
+
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('pr7-r2-dpr', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(16);
+    env.H.renderDirty(5, 5, 50, 50);
+    drawOneRect(env.H);
+    await flushMicrotasks(12);
+    env.win.devicePixelRatio = 1;
+    env.currentCanvas().getBoundingClientRect = () => ({ width: 640, height: 400, left: 0, top: 0 });
+    env.resizeObservers.at(-1).cb();
+    env.rafs.shift()(16);
+    await flushMicrotasks(16);
+    assert.equal(await env.H.renderPixelsAsync(), null, 'DPR change must invalidate stale cv readback before new present');
+    env.H.renderDirty(10, 10, 0, 0);
+    const stAfterDpr = drawOneRect(env.H);
+    assert.ok(stAfterDpr === 'presented' || stAfterDpr === 'pending-scope', `DPR change must force redraw instead of returning quiet, got ${stAfterDpr}`);
+    env.H.stop();
+  }
+});
+
+test('PR7 P1-2: readCanvasRgbaAsync returns null instead of stale cv when redraw after directSwap defers', async () => {
+  let copyToBufCalls = 0;
+  let holdKind10 = true;
+  const gpu = makeMockGpu();
+  const origReq = gpu.gpu.requestAdapter.bind(gpu.gpu);
+  gpu.gpu.requestAdapter = async () => {
+    const a = await origReq();
+    const origDev = a.requestDevice.bind(a);
+    a.requestDevice = async () => {
+      const d = await origDev();
+      const origPipe = d.createRenderPipelineAsync.bind(d);
+      d.createRenderPipelineAsync = (desc) => {
+        const k = desc && desc.fragment && desc.fragment.constants ? desc.fragment.constants.ONE_KIND : -1;
+        if (holdKind10 && k === 10) return new Promise(() => {});
+        return origPipe(desc);
+      };
+      const origEnc = d.createCommandEncoder.bind(d);
+      d.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origCopyBuf = enc.copyTextureToBuffer.bind(enc);
+        enc.copyTextureToBuffer = (...a2) => { copyToBufCalls++; return origCopyBuf(...a2); };
+        return enc;
+      };
+      return d;
+    };
+    return a;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=5000', mockGpu: gpu });
+  let phase = 0;
+  env.H.run('pr7-p1-2-stale-cv', () => {
+    if (phase === 0) {
+      // Partial dirty materializes cv (cvOk = true)
+      env.H.renderDirty(0, 0, 50, 50);
+      drawOneRect(env.H);
+    } else if (phase === 1) {
+      // Whole frame uses directSwap -> sets cvOk = false while cv still exists
+      env.H.renderDirty(0, 0, -1, -1);
+      drawOneRect(env.H);
+    } else {
+      // Whole frame with pending kind=10 -> defers, leaving cvOk = false
+      const buf = new Float32Array(64);
+      buf[0] = 10; buf[1] = 10; buf[2] = 60; buf[3] = 40;
+      buf[4] = 2; buf[5] = 10;
+      buf[8] = 1; buf[9] = 0.2; buf[10] = 0.2; buf[11] = 1;
+      buf[12] = 0; buf[13] = 0; buf[14] = 1; buf[15] = 1;
+      buf[16] = 0; buf[17] = 0; buf[18] = 300; buf[19] = 200;
+      env.H.present(buf, 1, 0.1, 0.1, 0.1);
+    }
+  }, () => {}, () => {}, () => {}, () => {});
+
+  const ready = await env.H.ready;
+  await flushMicrotasks(12);
+  assert.equal(ready.backend, 'webgpu');
+
+  // Phase 0: materialize cv
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+  await flushMicrotasks(12);
+  // Phase 1: directSwap invalidates cvOk while keeping cv
+  phase = 1;
+  env.H.requestFrame();
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+  await flushMicrotasks(12);
+  // Phase 2: deferred present keeps lastKept with pending kind=10 and cvOk=false
+  phase = 2;
+  env.H.requestFrame();
+  while (env.rafs.length > 0) env.rafs.shift()(48);
+  await flushMicrotasks(12);
+
+  copyToBufCalls = 0;
+  const px = await env.H.renderPixelsAsync();
+  assert.equal(px, null, 'renderPixelsAsync must return null when redraw after directSwap defers instead of reading stale cv');
+  assert.equal(copyToBufCalls, 0, 'must not issue copyTextureToBuffer on stale cv');
+  env.H.stop();
+});
+
+test('PR7 R3 P2-1: pending/failed mipmaps bind level-0 view during draw and invalidate surfaces once retry completes', async () => {
+  const gpu = makeMockGpu();
+  let imgTex = null;
+  let mipL1Throws = 1;
+  const boundViewsPerDraw = [];
+  const origReq = gpu.gpu.requestAdapter.bind(gpu.gpu);
+  gpu.gpu.requestAdapter = async () => {
+    const a = await origReq();
+    const origDev = a.requestDevice.bind(a);
+    a.requestDevice = async () => {
+      const d = await origDev();
+      const origTex = d.createTexture.bind(d);
+      d.createTexture = (desc) => {
+        const t = origTex(desc);
+        const tw = desc && desc.size ? (Array.isArray(desc.size) ? desc.size[0] : desc.size.width) : 0;
+        const th = desc && desc.size ? (Array.isArray(desc.size) ? desc.size[1] : desc.size.height) : 0;
+        if (desc && desc.mipLevelCount > 1 && tw === 64 && th === 64) {
+          imgTex = t;
+          const origView = t.createView.bind(t);
+          t.createView = (vd) => {
+            if (vd && vd.baseMipLevel === 1 && mipL1Throws > 0) {
+              mipL1Throws--;
+              throw new Error('simulated L1 createView fault');
+            }
+            const v = origView(vd);
+            v._vd = vd || null;
+            v._tex = t;
+            return v;
+          };
+        }
+        return t;
+      };
+      const origBg = d.createBindGroup.bind(d);
+      d.createBindGroup = (desc) => {
+        const bg = origBg(desc);
+        if (desc && Array.isArray(desc.entries)) {
+          for (const e of desc.entries) {
+            if (e && e.resource && e.resource._tex === imgTex) {
+              bg._sampledImgView = e.resource._vd;
+            }
+          }
+        }
+        return bg;
+      };
+      const origEnc = d.createCommandEncoder.bind(d);
+      d.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origBegin = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const p = origBegin(desc);
+          let curImgView = undefined;
+          const origSetBg = p.setBindGroup.bind(p);
+          p.setBindGroup = (slot, bg, ...rest) => {
+            if (bg && bg._sampledImgView !== undefined) curImgView = bg._sampledImgView;
+            return origSetBg(slot, bg, ...rest);
+          };
+          const origDraw = p.draw.bind(p);
+          p.draw = (vc, ...rest) => {
+            if (vc === 6 && curImgView !== undefined) boundViewsPerDraw.push(curImgView);
+            return origDraw(vc, ...rest);
+          };
+          return p;
+        };
+        return enc;
+      };
+      return d;
+    };
+    return a;
+  };
+
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu });
+  env.H.run('pr7-r3-mip-view0', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(16);
+
+  const raw = new Uint8Array(16 + 64 * 64 * 4);
+  raw.set([77, 66, 82, 65, 87, 80, 82, 69, 64, 0, 0, 0, 64, 0, 0, 0], 0);
+  raw.fill(200, 16);
+  const tid = env.H.imageLoadBytes(raw, 0);
+  assert.ok(tid > 0, 'imageLoadBytes must return positive texture id');
+
+  const drawImg = () => {
+    const b = inst(10, 10, 64, 64, 4);
+    b[8] = 1; b[9] = 1; b[10] = 1; b[11] = 1;
+    b[12] = 0; b[13] = 0; b[14] = 1; b[15] = 1;
+    b[20] = tid;
+    return env.H.present(b, 1, 0, 0, 0);
+  };
+
+  // Frame 1 runs in the microtask right after upload queues pendingMipmaps (before flush):
+  // L1 createView throws during coalesced mipmap pass; draw must bind level-0 view only.
+  let st1 = null;
+  env.win.queueMicrotask(() => {
+    assert.ok(imgTex !== null, '64x64 mipmapped image must be created on upload microtask');
+    env.H.renderDirty(0, 0, 100, 100);
+    st1 = drawImg();
+  });
+  await flushMicrotasks(20);
+  assert.ok(st1 === 'presented' || st1 === 'pending-scope', `frame 1 must present, got ${st1}`);
+  assert.equal(boundViewsPerDraw.length, 1, 'frame 1 must sample the image once');
+  assert.ok(boundViewsPerDraw[0] && boundViewsPerDraw[0].baseMipLevel === 0 && boundViewsPerDraw[0].mipLevelCount === 1, 'frame 1 must bind level-0 view while mipmaps are pending');
+  assert.ok(env.rafs.length > 0, 'completed mipmap retry must request a redraw frame');
+
+  // Frame 2 with empty dirty: must NOT return quiet, and must now bind the full mipmap view (null descriptor).
+  env.H.renderDirty(10, 10, 0, 0);
+  const st2 = drawImg();
+  assert.ok(st2 === 'presented' || st2 === 'pending-scope', `frame 2 after mip retry must redraw, got ${st2}`);
+  assert.equal(boundViewsPerDraw.length, 2, 'frame 2 must redraw the image');
+  assert.equal(boundViewsPerDraw[1], null, 'frame 2 must bind full mipmap view once mipmaps are ready');
+  env.H.stop();
+
+  // Negative control: if creating the single-level L0 view always throws while mipmaps are
+  // pending/degraded, neither present() nor layerRender() may fall back to the multi-level view.
+  for (const mode of ['frame', 'layer']) {
+    const gpu2 = makeMockGpu();
+    let multiLevelImageDraws = 0;
+    const origReq2 = gpu2.gpu.requestAdapter.bind(gpu2.gpu);
+    gpu2.gpu.requestAdapter = async () => {
+      const a = await origReq2();
+      const origDev = a.requestDevice.bind(a);
+      a.requestDevice = async () => {
+        const d = await origDev();
+        const origTex = d.createTexture.bind(d);
+        d.createTexture = (desc) => {
+          const t = origTex(desc);
+          const mipCount = (desc && desc.mipLevelCount) || 1;
+          const origView = t.createView.bind(t);
+          t.createView = (vd) => {
+            if (mipCount > 1 && vd && vd.baseMipLevel === 0 && vd.mipLevelCount === 1) {
+              throw new Error('simulated persistent L0 view fault');
+            }
+            if (mipCount > 1 && vd && vd.baseMipLevel === 1) {
+              throw new Error('simulated persistent L1 view fault');
+            }
+            const v = origView(vd);
+            v._levels = (vd && vd.mipLevelCount) || mipCount;
+            v._isImg = mipCount > 1;
+            return v;
+          };
+          return t;
+        };
+        const origBg = d.createBindGroup.bind(d);
+        d.createBindGroup = (desc) => {
+          const bg = origBg(desc);
+          if (desc && Array.isArray(desc.entries)) {
+            for (const e of desc.entries) {
+              if (e && e.resource && e.resource._isImg) bg._imgLevels = e.resource._levels;
+            }
+          }
+          return bg;
+        };
+        const origEnc = d.createCommandEncoder.bind(d);
+        d.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBegin = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const p = origBegin(desc);
+            let curLevels = 0;
+            const origSetBg = p.setBindGroup.bind(p);
+            p.setBindGroup = (slot, bg, ...rest) => {
+              if (bg && bg._imgLevels) curLevels = bg._imgLevels;
+              return origSetBg(slot, bg, ...rest);
+            };
+            const origDraw = p.draw.bind(p);
+            p.draw = (vc, ...rest) => {
+              if (vc === 6 && curLevels > 1) multiLevelImageDraws++;
+              return origDraw(vc, ...rest);
+            };
+            return p;
+          };
+          return enc;
+        };
+        return d;
+      };
+      return a;
+    };
+
+    const env2 = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu2 });
+    env2.H.run(`pr7-r4-l0-fault-${mode}`, () => {}, () => {}, () => {}, () => {}, () => {});
+    await env2.H.ready;
+    await flushMicrotasks(16);
+
+    const raw2 = new Uint8Array(16 + 64 * 64 * 4);
+    raw2.set([77, 66, 82, 65, 87, 80, 82, 69, 64, 0, 0, 0, 64, 0, 0, 0], 0);
+    raw2.fill(200, 16);
+    const tid2 = env2.H.imageLoadBytes(raw2, 0);
+    const b2 = inst(0, 0, 4, 4, 4);
+    b2[8] = 1; b2[9] = 1; b2[10] = 1; b2[11] = 1;
+    b2[12] = 0; b2[13] = 0; b2[14] = 1; b2[15] = 1;
+    b2[20] = tid2;
+
+    let layerRes = -1;
+    env2.win.queueMicrotask(() => {
+      if (mode === 'frame') {
+        env2.H.present(b2, 1, 1, 1, 1);
+      } else {
+        layerRes = env2.H.layerRender(8, 32, 32, 1, b2, 1);
+      }
+    });
+    await flushMicrotasks(32);
+
+    assert.equal(multiLevelImageDraws, 0, `${mode}: must never draw with multi-level view when L0 view creation fails`);
+    if (mode === 'frame') {
+      assert.equal(env2.H.backendKind(), 'webgl2', 'frame L0 view failure must fall back cleanly to WebGL2');
+    } else {
+      assert.equal(layerRes, 0, 'layerRender L0 view failure must roll back and return 0');
+    }
+    env2.H.stop();
   }
 });
