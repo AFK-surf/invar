@@ -779,6 +779,12 @@ int main(void) {
     CHECK(mb_screen_index_for_point(100.0, 0.0, stacked, 3, 1) == 2);
   }
 
+  CHECK(!mb_win_embed_vk_valid(0));
+  CHECK(mb_win_embed_vk_valid(1));
+  CHECK(mb_win_embed_vk_valid(0xFE));
+  CHECK(!mb_win_embed_vk_valid(0xFF));
+  CHECK(!mb_win_embed_vk_valid(0x10020u));
+  CHECK(!mb_win_embed_vk_valid(UINT32_MAX));
   CHECK(mb_win_embed_sys_key(0x79, 0, 0));  // F10 without Alt
   CHECK(mb_win_embed_sys_key(0x27, 1u << 29, 0));  // Alt+Right
   CHECK(!mb_win_embed_sys_key(0x27, 1u << 29, 1));  // Ctrl+Alt+Right

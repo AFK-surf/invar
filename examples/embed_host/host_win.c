@@ -272,13 +272,17 @@ int main(int argc, const char **argv) {
   // Forward native keys to a texture surface without a child HWND.
   {
     init_fn attach_texture = (init_fn)GetProcAddress(lib, "guest_embed_attach_texture");
+    focus_fn visible = (focus_fn)GetProcAddress(lib, "mb_embed_set_texture_visible");
     frames_fn ime_action = (frames_fn)GetProcAddress(lib, "mb_embed_get_ime_action");
     inject_vk_fn inject_vk = (inject_vk_fn)GetProcAddress(lib, "mb_embed_inject_vk");
     init_fn held = (init_fn)GetProcAddress(lib, "mb_host_non_mod_keys_held");
     frames_fn downs = (frames_fn)GetProcAddress(lib, "guest_embed_key_down_count");
     frames_fn ups = (frames_fn)GetProcAddress(lib, "guest_embed_key_up_count");
     frames_fn last_key = (frames_fn)GetProcAddress(lib, "guest_embed_last_key");
-    if (!last_key || !attach_texture || !ime_action || !inject_vk || !held || !downs || !ups) {
+    frames_fn space_on = (frames_fn)GetProcAddress(lib, "guest_embed_space_on_count");
+    frames_fn space_off = (frames_fn)GetProcAddress(lib, "guest_embed_space_off_count");
+    if (!space_on || !space_off || !visible || !last_key || !attach_texture || !ime_action || !inject_vk ||
+        !held || !downs || !ups) {
       fprintf(stderr, "FAIL: missing texture keyboard exports\n");
       return 1;
     }
@@ -288,6 +292,10 @@ int main(int argc, const char **argv) {
       return 1;
     }
     int before = held();
+    if (inject_vk(tex, 0, 0, 0) || inject_vk(tex, 0x10020u, 0x00390001u, 0) || held() != before) {
+      fprintf(stderr, "FAIL: invalid texture virtual key accepted or counted\n");
+      return 1;
+    }
     inject_vk(tex, VK_PROCESSKEY, 0x002A0001u, 0);  // IME-wrapped Shift without a HIMC
     if (held() != before) {
       fprintf(stderr, "FAIL: texture IME modifier counted as a held key\n");
@@ -305,6 +313,17 @@ int main(int argc, const char **argv) {
       fprintf(stderr, "FAIL: texture Space release (held=%d, ups=%d)\n", held(), ups(tex));
       return 1;
     }
+    if (!inject_vk(tex, VK_SPACE, 0x00390001u, 0) || held() != before + 1 ||
+        space_on(tex) != space_off(tex) + 1) {
+      fprintf(stderr, "FAIL: texture Space was not held before hide\n");
+      return 1;
+    }
+    visible(tex, 0);
+    if (held() != before || ups(tex) != 2 || space_on(tex) != space_off(tex)) {
+      fprintf(stderr, "FAIL: hiding texture left Space held or missed its release\n");
+      return 1;
+    }
+    visible(tex, 1);
     consumed = inject_vk(tex, VK_RIGHT, 0x214D0001u, 0);
     if (consumed != 1 || last_key(tex) != 40) {
       fprintf(stderr, "FAIL: texture Alt+Right (consumed=%d, key=%d)\n", consumed, last_key(tex));
