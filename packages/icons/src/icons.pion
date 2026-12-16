@@ -10,14 +10,76 @@ pub enum IconWeight {
   Semibold
 }
 
-// Each generated contour is a fresh array owned by its shape.
-fn scaled(points : Array[Double], scale : Double) -> Array[Double] {
-  if scale != 1.0 {
-    for i in 0..<points.length() {
-      points[i] = points[i] * scale
+// Records use unsigned varints for contour headers and zigzag-encoded
+// coordinate deltas. Each contour restarts both axes at zero.
+fn draw_icon(name : String, scale : Double, ink : Int64, width : Double) -> Array[paint::Shape] {
+  let mut lo = 0
+  let mut hi = lookup_names.length()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if lookup_names[mid] < name {
+      lo = mid + 1
+    } else {
+      hi = mid
     }
   }
-  points
+  if lo == lookup_names.length() || lookup_names[lo] != name {
+    return []
+  }
+  let data = geometry()
+  let mut pos = record_offsets[lo]
+  let layers = data.code_unit_at(pos)
+  pos = pos + 1
+  let shapes : Array[paint::Shape] = Array::with_capacity(layers)
+  for _ in 0..<layers {
+    let flags = data.code_unit_at(pos)
+    let count = data.code_unit_at(pos + 1)
+    pos = pos + 2
+    let outlines : Array[(Array[Double], Bool)] = Array::with_capacity(count)
+    for _ in 0..<count {
+      let mut header = 0
+      let mut shift = 0
+      while true {
+        let byte = data.code_unit_at(pos)
+        pos = pos + 1
+        header = header | ((byte & 127) << shift)
+        if byte < 128 { break }
+        shift = shift + 7
+      }
+      let coords = header & -2
+      let points : Array[Double] = Array::with_capacity(coords)
+      let mut x = 0
+      let mut y = 0
+      for i in 0..<coords {
+        let mut value = 0
+        let mut bits = 0
+        while true {
+          let byte = data.code_unit_at(pos)
+          pos = pos + 1
+          value = value | ((byte & 127) << bits)
+          if byte < 128 { break }
+          bits = bits + 7
+        }
+        let delta = (value >> 1) ^ -(value & 1)
+        let coordinate = if (i & 1) == 0 {
+          x = x + delta
+          x
+        } else {
+          y = y + delta
+          y
+        }
+        let point = coordinate.to_double() / 10000.0
+        points.push(if scale == 1.0 { point } else { point * scale })
+      }
+      outlines.push((points, (header & 1) != 0))
+    }
+    shapes.push(paint::shape_of(outlines,
+      fill=if (flags & 1) != 0 { ink } else { 0L },
+      stroke=if (flags & 2) != 0 { ink } else { 0L },
+      width=if (flags & 2) != 0 { width } else { 0.0 },
+      even_odd=(flags & 4) != 0))
+  }
+  shapes
 }
 
 /// Render a named symbol in a square of logical points. Unknown names return an empty array.
