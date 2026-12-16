@@ -567,16 +567,80 @@ struct ListRiding {
 struct ListHead {
   mut at : Int
   head : FixedArray[Float]
-  // A loose instance keeps its pre-scroll fields, move mask and list clip.
-  loose : Option[(Int, FixedArray[Double])]
-  id : view::NodeId
-  bx : Double
-  by : Double
-  ax : Double
-  ay : Double
+  // A loose instance keeps its pre-scroll fields, its move mask (`loose_moves`, -1 for a group's header) and its
+  // list's clip (`loose_clip`, empty for a group's header).
+  mut loose_moves : Int
+  mut loose_clip : FixedArray[Double]
+  mut id : view::NodeId
+  mut bx : Double
+  mut by : Double
+  mut ax : Double
+  mut ay : Double
   mut applied_x : Double
   mut applied_y : Double
-  s : Double
+  mut s : Double
+  // Seen by a copy of `list_heads` kept elsewhere (a window's slot, a nested paint's saved headers): never reused.
+  mut lent : Bool
+}
+
+///|
+/// Most headers kept for reuse once let go (list_heads_spare): past it, let go for good.
+let list_heads_spare_max : Int = 256
+
+///|
+/// Instance `b` of `src` said among the frame's list headers (ListHead), a header let go before reused with its numbers
+/// where there is one: `loose_moves` -1 for a group's header, else a loose instance's moves cut to `loose_clip`.
+fn list_heads_push(src : FixedArray[Float], b : Int, at : Int, loose_moves : Int, loose_clip : FixedArray[Double], id : view::NodeId, bx : Double, by : Double, ax : Double, ay : Double, s : Double) -> Unit {
+  let clip = if loose_moves < 0 { empty_list_head_clip } else { loose_clip }
+  match list_heads_spare.pop() {
+    Some(h) => {
+      src.blit_to(h.head, len=inst_size, src_offset=b)
+      h.at = at
+      h.loose_moves = loose_moves
+      h.loose_clip = clip
+      h.id = id
+      h.bx = bx
+      h.by = by
+      h.ax = ax
+      h.ay = ay
+      h.applied_x = bx
+      h.applied_y = by
+      h.s = s
+      h.lent = false
+      list_heads.push(h)
+    }
+    None => {
+      let head = FixedArray::make(inst_size, 0.0f)
+      src.blit_to(head, len=inst_size, src_offset=b)
+      list_heads.push(ListHead::{ at, head, loose_moves, loose_clip: clip, id, bx, by, ax, ay, applied_x: bx, applied_y: by, s, lent: false })
+    }
+  }
+}
+
+///|
+/// A header taken out of `list_heads` and held nowhere else kept for reuse (list_heads_push), its list's clip let go.
+fn list_head_spare(h : ListHead) -> Unit {
+  if h.lent || list_heads_spare.length() >= list_heads_spare_max {
+    return
+  }
+  h.loose_clip = empty_list_head_clip
+  list_heads_spare.push(h)
+}
+
+///|
+/// A copy of `list_heads` to keep while they are emptied and put back after (a window's slot, a nested paint): the
+/// headers in it never reused while it may be put back.
+fn list_heads_lend() -> Array[ListHead] {
+  list_heads_lent()
+  list_heads.copy()
+}
+
+///|
+/// The headers in `list_heads` held by a copy kept elsewhere from now on (a window's slot): never reused.
+fn list_heads_lent() -> Unit {
+  for h in list_heads {
+    h.lent = true
+  }
 }
 
 ///|
@@ -1232,7 +1296,10 @@ fn Ctx::spans_cut(self : Ctx) -> Unit {
     ride_spans.pop()
   }
   while list_heads.length() > 0 && list_heads[list_heads.length() - 1].at >= self.ninst {
-    list_heads.pop()
+    match list_heads.pop() {
+      Some(h) => list_head_spare(h)
+      None => ()
+    }
   }
   if !node_looks.is_empty() {
     let mut nl_w = 0
@@ -3344,18 +3411,14 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
           }
         }
         if scroll_looks {
-          let head = FixedArray::make(inst_size, 0.0f)
-          s.blit_to(head, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ at: l.k0 + q, head, loose: None, id: l.id, bx: bx - l.ax, by: by - l.ay, ax: 0.0, ay: 0.0, applied_x: bx - l.ax, applied_y: by - l.ay, s: l.s })
+          list_heads_push(s, b, l.k0 + q, -1, empty_list_head_clip, l.id, bx - l.ax, by - l.ay, 0.0, 0.0, l.s)
         }
         let c = s[b + 14].to_double().to_int()
         q = q + (if c < 1 { 1 } else { c })
       } else {
         let moves = ride_moves_fast(s, b, e)
         if scroll_looks {
-          let base = FixedArray::make(inst_size, 0.0f)
-          s.blit_to(base, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, ax: l.ax, ay: l.ay, applied_x: l.dx, applied_y: l.dy, s: l.s })
+          list_heads_push(s, b, l.k0 + q, moves, l.hc, l.id, l.dx, l.dy, l.ax, l.ay, l.s)
         }
         list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
         q = q + 1
@@ -3763,9 +3826,7 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
   }
   // (how far what it holds fades out, as one (View::slides' `alpha`): 0 none)
   a[b + 11] = head_fade_of(id, self.clock)
-  let head = FixedArray::make(inst_size, 0.0f)
-  a.blit_to(head, len=inst_size, src_offset=b)
-  list_heads.push(ListHead::{ loose: None, at: at, head: head, id: id, bx: bx, by: by, ax: 0.0, ay: 0.0, applied_x: bx, applied_y: by, s: s })
+  list_heads_push(a, b, at, -1, empty_list_head_clip, id, bx, by, 0.0, 0.0, s)
 }
 
 ///|

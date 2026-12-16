@@ -153,7 +153,7 @@ fn cycle_list_frames(fast : Bool) -> Array[FixedArray[Float]] {
   t.frame_at(232.0)
   frames.push(capture())
   if fast {
-    debug_assert(arr_any(list_heads, fn(h) { h.loose is None }), "missing static row group")
+    debug_assert(arr_any(list_heads, fn(h) { h.loose_moves < 0 }), "missing static row group")
     debug_assert(offsets_flat.is_empty(), "mixed list must track scroll without repaint")
     debug_assert(scrolling >= before + 2 && t.looks_alone() == scrolling + 1 && ride_groups_made.v == groups, "scroll or step repainted the list: \{t.painted_why()}")
   }

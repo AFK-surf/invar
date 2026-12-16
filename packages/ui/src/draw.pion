@@ -1807,7 +1807,7 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
     let mut write = 0
     for i in 0..<list_heads.length() {
       let h = list_heads[i]
-      let hn = if h.loose is None { h.head[14].to_double().to_int() } else { 1 }
+      let hn = if h.loose_moves < 0 { h.head[14].to_double().to_int() } else { 1 }
       let hend = if hn > 1 { h.at + hn } else { h.at + 1 }
       if hend <= from {
         if write != i {
@@ -1827,6 +1827,7 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
           }
         }
         if overlaps {
+          list_head_spare(h)
           match view_app.v {
             Some(tree) => {
               let by = tree.scroll_off_by(h.id)
