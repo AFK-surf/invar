@@ -2020,12 +2020,9 @@ fn computed_get_step(ndata : Array[NodeVal], node_id : Int, state_node_id : Int)
 pub fn Computed::get[T](self : Computed[T]) -> T {
   // (`1`: read detached, from `get_detached`; `2`: a detached read reading through a node a reader took meanwhile,
   // straight to that node; taken once)
-  let mode = g.detached_mode
-  if mode != 0 {
-    g.detached_mode = 0
-  }
-  let has_sub = has_live_active_sub()
-  if mode == 1 || (!has_sub && mode == 0 && computed_get_detours(self.meta.to_int())) {
+  let route = computed_get_route(self.meta.to_int())
+  let has_sub = (route & 4) != 0
+  if (route & 3) == 1 {
     if self.meta.to_int() == detached_running {
       // (read again from its own detached getter: what it held, as a read mid-update gets)
       match self.value {
@@ -2072,22 +2069,15 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       }
     }
     ctx_leave(leave)
-    // (a node made meanwhile that nothing follows, by whatever way it was read: let go while the read's owner stands)
-    computed_release_detached(self.meta.to_int())
-    computed_detached_end(depth)
+    computed_detached_finish(self.meta.to_int(), depth)
     return value
   }
-  if !has_sub && mode == 0 {
+  if (route & 3) == 0 {
     match self.untracked_read {
       Some(read) => {
-        let r = if physical_equal(self.ctx_enter, ctx_no_enter) {
-          read()
-        } else {
-          let leave = (self.ctx_enter)()
-          let v = read()
-          ctx_leave(leave)
-          v
-        }
+        let leave = ctx_enter_leave(self.ctx_enter)
+        let r = read()
+        ctx_leave(leave)
         match r {
           Some(v) => return v
           None => ()
@@ -2124,14 +2114,9 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       // let go makes)
       g.afters_held += 1
       let prev_sub = computed_init_begin(node_id)
-      let init_val = if physical_equal(self.ctx_enter, ctx_no_enter) {
-        (self.getter)(None)
-      } else {
-        let leave = (self.ctx_enter)()
-        let v = (self.getter)(None)
-        ctx_leave(leave)
-        v
-      }
+      let leave = ctx_enter_leave(self.ctx_enter)
+      let init_val = (self.getter)(None)
+      ctx_leave(leave)
       let mid = computed_init_take_mid(node_id, prev_sub)
       // (stored before any callback runs, as update_computed does: its same, or one a let go runs, may work it out again)
       let held = if mid < 0 { None } else { self.value }
@@ -2168,6 +2153,40 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   // (what after_computing put off runs once this computed is up to date and has told its readers, never between)
   computed_afters_due()
   value
+}
+
+/// How `Computed::get` reads the computed on `own` (non-generic): bits 0-1 `1` detached, `0` untracked (no reader, not
+/// detached), `2` as usual (through its node); bit 2 a live reader. Takes `g.detached_mode` once (`1`: from
+/// `get_detached`; `2`: a detached read reading through a node a reader took meanwhile, straight to that node).
+fn computed_get_route(own : Int) -> Int {
+  let mode = g.detached_mode
+  if mode != 0 {
+    g.detached_mode = 0
+  }
+  // (as has_live_active_sub, inline: read on every get)
+  let sub = g.active_sub
+  if sub >= 0 {
+    let ndata = g.node_data
+    if nd_alive(ndata, sub) && (nd_flags(ndata, sub) & flag_dispose_after_update) == 0 {
+      return if mode == 1 { 5 } else { 6 }
+    }
+  } else if sub == probe_sub_id {
+    return if mode == 1 { 5 } else { 6 }
+  }
+  if mode == 1 || (mode == 0 && computed_get_detours(own)) {
+    1
+  } else if mode == 0 {
+    0
+  } else {
+    2
+  }
+}
+
+/// The end of a detached read, its context left (non-generic): a node made meanwhile that nothing follows (by whatever
+/// way it was read) let go while the read's owner stands.
+fn computed_detached_finish(own : Int, depth : Int) -> Unit {
+  computed_release_detached(own)
+  computed_detached_end(depth)
 }
 
 fn signal_report_untracked_unallocated() -> Unit {
@@ -2508,18 +2527,32 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
     self.ctx_enter = ctx_no_enter
     return
   }
-  if (nd_flags(g.node_data, node_id) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
-    nd_add_flags(g.node_data, node_id, flag_dispose_after_update)
+  if computed_dispose_deferred(node_id) {
     nd_set_on_dispose(node_id, fn() -> Unit {
       self.meta = signal_meta_set_flag(self.meta, computed_cached_clean, false)
       self.ctx_enter = ctx_no_enter
     })
   } else {
     self.ctx_enter = ctx_no_enter
-    nd_set_on_dispose(node_id, no_node_cb)
-    nd_add_flags(g.node_data, node_id, flag_dirty)
-    unwatched_node(node_id)
+    computed_dispose_now(node_id)
   }
+}
+
+/// Whether the dispose of the computed on `node_id` waits for its update or an extra read under way to end (marked so,
+/// non-generic, for `Computed::dispose`).
+fn computed_dispose_deferred(node_id : Int) -> Bool {
+  if (nd_flags(g.node_data, node_id) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
+    nd_add_flags(g.node_data, node_id, flag_dispose_after_update)
+    return true
+  }
+  false
+}
+
+/// The computed on `node_id` disposed at once (non-generic, for `Computed::dispose`).
+fn computed_dispose_now(node_id : Int) -> Unit {
+  nd_set_on_dispose(node_id, no_node_cb)
+  nd_add_flags(g.node_data, node_id, flag_dirty)
+  unwatched_node(node_id)
 }
 
 /// Let this computed go as its owner does, safely (two-phase): what it read is let go of at once where nothing reads
@@ -2529,10 +2562,7 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
 /// later read works it out again, with no reactive context).
 pub fn Computed::retire[T](self : Computed[T]) -> Unit {
   self.meta = signal_meta_set_flag(self.meta, computed_retired, true)
-  let node_id = self.meta.to_int()
-  if node_id >= 0 {
-    computed_retire_node(node_id)
-  }
+  computed_retire_if(self.meta)
   if self.meta.to_int() < 0 {
     self.meta = signal_meta_set_flag(self.meta, computed_cached_clean, false)
     self.ctx_enter = ctx_no_enter
@@ -2603,7 +2633,10 @@ fn has_awake_sub(node_id : Int, seen : Array[Int]) -> Bool {
 pub fn Signal::on_unwatched[T](self : Signal[T], f : () -> Unit) -> Unit {
   self.on_unwatched_cb = f
   self.meta = signal_meta_set_flag(self.meta, signal_holds, true)
-  let nid = self.meta.to_int()
+  signal_attach_unwatched(self.meta.to_int(), f)
+}
+
+fn signal_attach_unwatched(nid : Int, f : () -> Unit) -> Unit {
   if nid >= 0 {
     nd_set_cleanup(nid, f)
     holds_up(nid)
@@ -2763,13 +2796,14 @@ fn release_unwatched_resource(node_id : Int) -> Unit {
 
 fn Computed::get_releasing[T](self : Computed[T]) -> T {
   let value = self.get()
-  if !has_live_active_sub() {
-    let nid = self.meta.to_int()
-    if nid >= 0 {
-      release_unwatched_resource(nid)
-    }
-  }
+  computed_release_if_untracked(self.meta.to_int())
   value
+}
+
+fn computed_release_if_untracked(nid : Int) -> Unit {
+  if nid >= 0 && !has_live_active_sub() {
+    release_unwatched_resource(nid)
+  }
 }
 
 fn Computed::untracked_releasing[T](self : Computed[T]) -> T {
@@ -2781,7 +2815,11 @@ fn Computed::untracked_releasing[T](self : Computed[T]) -> T {
 
 pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
   self.meta = signal_meta_set_flag(self.meta, computed_cached_clean, false)
-  let node_id = self.meta.to_int()
+  computed_invalidate_node(self.meta.to_int())
+}
+
+/// The computed on `node_id` (none if `< 0`) marked dirty and its readers told (non-generic, for `Computed::invalidate`).
+fn computed_invalidate_node(node_id : Int) -> Unit {
   if node_id < 0 {
     return
   }
@@ -2797,27 +2835,51 @@ pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
 }
 
 pub fn Computed::reading[T, U](self : Computed[T], f : () -> U) -> U {
-  if self.meta.to_int() == detached_running {
-    // (worked out detached, with no node and nothing followed: `f` reads as its getter does)
-    let was_blocked = owner_block()
-    let v = untracked(f)
-    owner_unblock(was_blocked)
-    return v
-  }
-  let node_id = ensure_computed_slot(self)
-  g.computed_extra_reads.push(node_id)
-  let prev = g.active_sub
-  g.active_sub = node_id
-  let was_blocked = owner_block()
+  // (worked out detached, with no node and nothing followed: `f` reads as its getter does)
+  let node_id = if self.meta.to_int() == detached_running { detached_running } else { ensure_computed_slot(self) }
+  let code = computed_reading_begin(node_id)
   let v = f()
-  owner_unblock(was_blocked)
+  if computed_reading_end(node_id, code) {
+    computed_retire_if(self.meta)
+  }
+  v
+}
+
+/// Non-generic entry of `Computed::reading`: lexical owners blocked and what follows read for the computed on `node_id`
+/// (untracked for `detached_running`). The code for `computed_reading_end`: its reader in the high 32 bits
+/// (`pack_i32_pair`), in the low bit 0 owners were blocked.
+fn computed_reading_begin(node_id : Int) -> Int64 {
+  let prev = if node_id == detached_running {
+    start_untracked()
+  } else {
+    g.computed_extra_reads.push(node_id)
+    let p = g.active_sub
+    g.active_sub = node_id
+    p
+  }
+  let blocked = if owner_block() { 1 } else { 0 }
+  pack_i32_pair(blocked, prev)
+}
+
+/// Non-generic exit of `Computed::reading`, undoing `computed_reading_begin`: whether it read through a node.
+fn computed_reading_end(node_id : Int, code : Int64) -> Bool {
+  owner_unblock((code & 1L) != 0L)
+  let prev = unpack_hi(code)
+  if node_id == detached_running {
+    end_untracked(prev)
+    return false
+  }
   g.active_sub = prev
   let _ = g.computed_extra_reads.pop()
   finish_computed_read(node_id)
-  if (self.meta & computed_retired) != 0L && self.meta.to_int() >= 0 {
-    computed_retire_node(self.meta.to_int())
+  true
+}
+
+/// A retired computed (`meta` its own) let go of as it may be once read: non-generic.
+fn computed_retire_if(meta : Int64) -> Unit {
+  if (meta & computed_retired) != 0L && meta.to_int() >= 0 {
+    computed_retire_node(meta.to_int())
   }
-  v
 }
 
 pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
@@ -2826,14 +2888,15 @@ pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
     return
   }
   let from_id = self.meta.to_int()
-  if from_id < 0 {
+  if from_id < 0 || nd_deps(g.node_data, from_id) < 0 {
     return
   }
+  computed_lend_deps(from_id, ensure_computed_slot(to))
+}
+
+/// What the computed on `from_id` reads followed by the one on `to_id` too (non-generic, for `Computed::lend`).
+fn computed_lend_deps(from_id : Int, to_id : Int) -> Unit {
   let mut l = nd_deps(g.node_data, from_id)
-  if l < 0 {
-    return
-  }
-  let to_id = ensure_computed_slot(to)
   while l >= 0 {
     link_nodes(lk_dep(g.link_data, l), to_id, g.cycle)
     l = lk_next_dep(g.link_data, l)
@@ -2962,16 +3025,20 @@ pub fn watch_events(on_event : (Bool) -> Unit) -> Watch {
 
 /// Run `f` inside the reactive context captured when this `Watch` was created (no-op if stopped).
 pub fn Watch::in_context[T](self : Watch, f : () -> T) -> T {
+  let leave = watch_in_context_begin(self)
+  let v = f()
+  ctx_leave(leave)
+  v
+}
+
+/// Non-generic entry of `Watch::in_context[T]`: its context entered, giving its leave (`reactive_context_noop_leave`
+/// for none, a stopped watch's included), held by the caller's own frame.
+fn watch_in_context_begin(self : Watch) -> () -> Unit {
   let wid = watch_live_id(self)
-  let enter = if wid < 0 { ctx_no_enter } else { watch_slot_enter(wid) }
-  if physical_equal(enter, ctx_no_enter) {
-    f()
-  } else {
-    let leave = enter()
-    let out = f()
-    leave()
-    out
+  if wid < 0 {
+    return reactive_context_noop_leave
   }
+  ctx_enter_leave(watch_slot_enter(wid))
 }
 
 /// The context `enter` of a watch slot (`ctx_no_enter` once gone): non-generic, for `Watch::in_context`.
@@ -2980,25 +3047,44 @@ fn watch_slot_enter(own : Int) -> () -> (() -> Unit) {
   if (o.gen_flags & watch_gone) != 0L { ctx_no_enter } else { o.ctx_enter }
 }
 
-/// Non-generic entry for `Watch::read[T]`:
-/// - `0`: dead or gone (caller runs `untracked(f)` without context)
-/// - `1`: resting, no context (caller runs `untracked(f)`)
-/// - `2`: resting, has context (caller enters watch context, runs `untracked(f)`, leaves context)
-/// - `>= 4`: active watch read started; `has_ctx = (code & 1) != 0`, its reader `watch_read_prev(code)`: a probe where
-///   `(code & 2) != 0`, else `((code - 4) >> 2) - 1`.
-fn watch_read_enter(self : Watch) -> Int {
+pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
+  let code = watch_read_begin(self)
+  if (code & 3L) == 0L {
+    // (an active read with no context: nothing more to enter or leave)
+    let v = f()
+    watch_read_end(self, code)
+    return v
+  }
+  // (its context's leave held by this frame)
+  let leave = watch_read_enter(self, code)
+  let code = watch_read_untracked(code)
+  let v = f()
+  watch_read_leave(code, leave)
+  watch_read_end(self, code)
+  v
+}
+
+/// Non-generic entry of `Watch::read[T]`. A live watch's read begun (its node read, not stale, the reader its node);
+/// lexical owners blocked (what its read makes lazily is hung on no owner, resting or gone as well). The code, its
+/// reader (the active read's; for a resting or gone watch the one now, put in place by `watch_read_untracked` once its
+/// context is entered) in the high 32 bits (`pack_i32_pair`), in the low: bit 0 a context to enter (`watch_read_enter`), bit 1 untracked (resting or gone), bit
+/// 2 owners were blocked, bit 3 an active read.
+fn watch_read_begin(self : Watch) -> Int64 {
+  let blocked = if g.lexical_owner_blocked { 4 } else { 0 }
+  g.lexical_owner_blocked = true
+  let sub = g.active_sub
   let wid = watch_live_id(self)
   if wid < 0 {
-    return 0
+    return pack_i32_pair(blocked | 2, sub)
   }
   let o = g.watches[wid]
   let flags = o.gen_flags
   if (flags & watch_gone) != 0L {
-    return 0
+    return pack_i32_pair(blocked | 2, sub)
   }
   let has_ctx = if physical_equal(o.ctx_enter, ctx_no_enter) { 0 } else { 1 }
   if (flags & watch_resting) != 0L {
-    return 1 + has_ctx
+    return pack_i32_pair(blocked | 2 | has_ctx, sub)
   }
   let e = self.node_id()
   if g.watch_read_depth == 0 {
@@ -3017,36 +3103,51 @@ fn watch_read_enter(self : Watch) -> Int {
     meta: meta_with_flags(n.meta, flag_watching | flag_recursed_check),
   }
   o.gen_flags = o.gen_flags & bit_not64(watch_stale)
-  let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
-  let probing = if g.active_sub == probe_sub_id { 2 } else { 0 }
+  // (its reader: what reads now, a probe's own id kept as it is, else none)
+  let prev_sub = if sub >= 0 || sub == probe_sub_id { sub } else { -1 }
   g.active_sub = e
   g.cycle += 1
-  4 + ((prev_sub + 1) << 2) + probing + has_ctx
+  pack_i32_pair(blocked | 8 | has_ctx, prev_sub)
 }
 
-/// The reader a watch read began on (`watch_read_enter`'s code): a probe's own id kept as it is.
-fn watch_read_prev(code : Int) -> Int {
-  if (code & 2) != 0 { probe_sub_id } else { ((code - 4) >> 2) - 1 }
-}
-
-// (only once `watch_read_enter` found it live, not gone: its node's slot read straight off it)
-fn watch_ctx_enter(self : Watch) -> () -> Unit {
-  let ndata = g.node_data
-  let enter = g.watches[nd_watch_id(ndata, self.id_gen.to_int())].ctx_enter
-  if physical_equal(enter, ctx_no_enter) {
-    reactive_context_noop_leave
+/// The rest of the entry of `Watch::read[T]` where `watch_read_begin`'s code has any (non-generic): its context
+/// entered, its leave given back to the caller's frame (`reactive_context_noop_leave` for none).
+fn watch_read_enter(self : Watch, code : Int64) -> () -> Unit {
+  let leave = if (code & 1L) != 0L {
+    // (only for a live watch, resting or reading: the slot `watch_read_begin` found)
+    let wid = watch_live_id(self)
+    if wid >= 0 { ctx_enter_leave(g.watches[wid].ctx_enter) } else { reactive_context_noop_leave }
   } else {
-    enter()
+    reactive_context_noop_leave
   }
+  leave
 }
 
-fn watch_ctx_leave(leave : () -> Unit) -> Unit {
-  if !physical_equal(leave, reactive_context_noop_leave) {
-    leave()
-  }
+/// A resting or gone watch's read made untracked once its context is entered (non-generic, for `Watch::read[T]`): its
+/// code with the reader `start_untracked` gave back (the one its context's enter may have set) in the high 32 bits, for
+/// `watch_read_leave` to give back before that context is left. An active read's code as it is.
+fn watch_read_untracked(code : Int64) -> Int64 {
+  if (code & 2L) != 0L { pack_set_hi(code, start_untracked()) } else { code }
 }
 
-fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
+/// Undoes `watch_read_enter`, innermost first: a resting or gone watch's untracked scope, then its context (`leave`, held
+/// by the caller's frame). Non-generic, for `Watch::read[T]`.
+fn watch_read_leave(code : Int64, leave : () -> Unit) -> Unit {
+  if (code & 2L) != 0L {
+    end_untracked(unpack_hi(code))
+  }
+  ctx_leave(leave)
+}
+
+/// Non-generic exit of `Watch::read[T]`, undoing `watch_read_begin` (after `watch_read_leave`): the owners' block, then
+/// (an active read) its read finished: what it no longer reads let go of, and it told if what it read changed as it
+/// read.
+fn watch_read_end(self : Watch, code : Int64) -> Unit {
+  let prev_sub = unpack_hi(code)
+  g.lexical_owner_blocked = (code & 4L) != 0L
+  if (code & 8L) == 0L {
+    return
+  }
   let ndata = g.node_data
   let wdata = g.watches
   let e = self.id_gen.to_int()
@@ -3085,35 +3186,6 @@ fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
       watch_told(wid)
     }
   }
-}
-
-pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
-  let code = watch_read_enter(self)
-  // (what its read makes lazily is hung on no owner, resting or gone as well)
-  let was_blocked = owner_block()
-  if code == 0 || code == 1 {
-    let v = untracked(f)
-    owner_unblock(was_blocked)
-    return v
-  }
-  if code == 2 {
-    let leave = watch_ctx_enter(self)
-    let v = untracked(f)
-    watch_ctx_leave(leave)
-    owner_unblock(was_blocked)
-    return v
-  }
-  let v = if (code & 1) != 0 {
-    let leave = watch_ctx_enter(self)
-    let out = f()
-    watch_ctx_leave(leave)
-    out
-  } else {
-    f()
-  }
-  owner_unblock(was_blocked)
-  watch_read_finish(self, watch_read_prev(code))
-  v
 }
 
 pub fn Watch::set_as_read(self : Watch) -> Array[String] {

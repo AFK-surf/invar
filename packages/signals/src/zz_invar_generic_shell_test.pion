@@ -1,0 +1,394 @@
+// The thin generic shells over non-generic helpers: `Watch::read` / `Watch::in_context` (contexts entered and left
+// innermost first, each leave held by its own call's frame, untracked scope, owners' block and reader all given back, nested, under
+// a probe, resting, gone and stopped from inside), `Computed::dispose` put off while it is worked out,
+// `Computed::invalidate` / `reading` / `lend`, and the `same_value` / `same_ref` defaults of the constructors.
+
+struct GsCtx {
+  mut depth : Int
+  mut entered : Int
+  log : Array[String]
+}
+
+/// A reactive context hook counting how deep its contexts are entered, registered alone for `body`, the hooks there
+/// before given back after.
+fn gs_with_ctx(body : (GsCtx) -> Unit) -> Unit {
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let ctx = GsCtx::{ depth: 0, entered: 0, log: [] }
+  let leave = fn() -> Unit {
+    ctx.log.push("leave \{ctx.depth}")
+    ctx.depth -= 1
+  }
+  let enter = fn() -> (() -> Unit) {
+    ctx.depth += 1
+    ctx.entered += 1
+    ctx.log.push("enter \{ctx.depth}")
+    leave
+  }
+  register_reactive_context(fn() { enter })
+  body(ctx)
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}
+
+fn gs_settled(label : String) -> Unit {
+  debug_assert(g.untracked_depth == 0, label + ": untracked scope left")
+  debug_assert(g.active_sub == -1, label + ": no reader left")
+  debug_assert(!g.lexical_owner_blocked, label + ": owners unblocked")
+  debug_assert(g.watch_read_depth == 0, label + ": no watch read under way")
+}
+
+/// A watch made in an effect scope (so it can rest), with the scope's node and its stop.
+fn gs_scoped_watch(notified : Array[Int]) -> (Watch, ReactiveNode, () -> Unit) {
+  let w_box : Array[Watch] = []
+  let node_box : Array[ReactiveNode] = []
+  let stop = effect_scope(fn() -> Unit {
+    match active_sub() {
+      Some(n) => node_box.push(n)
+      None => ()
+    }
+    w_box.push(watch(fn() -> Unit { notified[0] += 1 }))
+  })
+  (w_box[0], node_box[0], stop)
+}
+
+test "generic shells: nested Watch::read in context, active over resting over gone, given back innermost first" {
+  gs_with_ctx(fn(ctx) {
+    let s = signal(1)
+    let t = signal(10)
+    let u = signal(100)
+    let notified = [0]
+    let (active, _, stop_a) = gs_scoped_watch(notified)
+    let (resting, rnode, stop_r) = gs_scoped_watch(notified)
+    let (gone, _, stop_g) = gs_scoped_watch(notified)
+    stop_g()
+    let wake = rest(rnode)
+    debug_assert(resting.resting() && gone.gone(), "setup: one resting, one gone")
+    ctx.log.clear()
+    let total = active.read(fn() -> Int {
+      debug_assert(ctx.depth == 1, "active: its context entered")
+      debug_assert(g.lexical_owner_blocked, "active: owners blocked")
+      debug_assert(g.untracked_depth == 0, "active: tracked")
+      let a = s.get()
+      let b = resting.read(fn() -> Int {
+        debug_assert(ctx.depth == 2, "resting: its context entered inside the active one")
+        debug_assert(g.untracked_depth == 1 && g.active_sub == -1, "resting: untracked")
+        let c = gone.read(fn() -> Int {
+          debug_assert(ctx.depth == 2, "gone: no context entered")
+          debug_assert(g.untracked_depth == 2 && g.active_sub == -1, "gone: untracked")
+          u.get()
+        })
+        t.get() + c
+      })
+      debug_assert(ctx.depth == 1 && g.untracked_depth == 0, "back in the active read")
+      debug_assert(g.active_sub == active.node_id(), "the active read's reader given back")
+      a + b
+    })
+    debug_assert(total == 111, "the values read")
+    debug_assert(ctx.log == ["enter 1", "enter 2", "leave 2", "leave 1"], "left innermost first")
+    gs_settled("nested read")
+    // (only what the active read read is followed)
+    t.set(11)
+    u.set(101)
+    debug_assert(notified[0] == 0, "untracked reads not followed")
+    s.set(2)
+    debug_assert(notified[0] == 1 && active.is_stale(), "the active read followed s")
+    wake()
+    stop_r()
+    stop_a()
+    gs_settled("stopped")
+  })
+}
+
+test "generic shells: Watch::read and in_context under a probe give the probe back" {
+  gs_with_ctx(fn(ctx) {
+    let s = signal(1)
+    let notified = [0]
+    let (active, _, stop_a) = gs_scoped_watch(notified)
+    let (resting, rnode, stop_r) = gs_scoped_watch(notified)
+    let wake = rest(rnode)
+    let pf = probe_enter()
+    let v = resting.read(fn() -> Int {
+      debug_assert(g.active_sub == -1 && ctx.depth == 1, "resting under a probe: untracked, in context")
+      s.get()
+    })
+    debug_assert(g.active_sub == probe_sub_id, "probe given back after a resting read")
+    let v2 = active.read(fn() -> Int {
+      active.in_context(fn() -> Int {
+        debug_assert(ctx.depth == 2, "in_context inside a read: entered again")
+        s.get()
+      })
+    })
+    debug_assert(g.active_sub == probe_sub_id, "probe given back after an active read")
+    debug_assert(v == 1 && v2 == 1 && ctx.depth == 0, "values read, contexts left")
+    probe_cancel(pf)
+    gs_settled("probe")
+    wake()
+    stop_r()
+    stop_a()
+  })
+}
+
+test "generic shells: a watch stopped from inside its own read, and in_context of a stopped watch" {
+  gs_with_ctx(fn(ctx) {
+    let s = signal(1)
+    let notified = [0]
+    let (w, _, stop) = gs_scoped_watch(notified)
+    let v = w.read(fn() -> Int {
+      let x = s.get()
+      w.stop()
+      x
+    })
+    debug_assert(v == 1 && w.gone() && ctx.depth == 0, "stopped mid-read: read ends, context left")
+    gs_settled("stopped mid-read")
+    let entered = ctx.entered
+    let r = w.in_context(fn() -> Int { 7 })
+    debug_assert(r == 7 && ctx.entered == entered, "in_context of a stopped watch enters nothing")
+    s.set(2)
+    debug_assert(notified[0] == 0, "nothing told after the stop")
+    stop()
+    gs_settled("after stop")
+  })
+}
+
+test "generic shells: Computed::dispose put off while it is worked out, at once otherwise" {
+  let s = signal(1)
+  let runs = [0]
+  let self_box : Array[Computed[Int]] = []
+  let deferred = [false]
+  let c = computed(fn(_prev) {
+    runs[0] += 1
+    let v = s.get()
+    if v == 2 {
+      let me = self_box[0]
+      me.dispose()
+      // (put off: marked to be disposed once this update ends)
+      let nid = me.meta.to_int()
+      deferred[0] = nid >= 0 && (nd_flags(g.node_data, nid) & flag_dispose_after_update) != 0
+    }
+    v
+  })
+  self_box.push(c)
+  let seen = [0]
+  let stop = effect(fn() { seen[0] = c.get() })
+  debug_assert(seen[0] == 1 && runs[0] == 1, "first value")
+  s.set(2)
+  debug_assert(seen[0] == 2, "the update that disposed it ends on its value")
+  debug_assert(deferred[0], "disposed mid-update: put off")
+  debug_assert(physical_equal(c.ctx_enter, ctx_no_enter), "its context let go by the put-off dispose")
+  let at = runs[0]
+  s.set(3)
+  debug_assert(runs[0] == at, "cut off: not worked out again")
+  stop()
+  // (at once: no update under way)
+  let d = computed(fn(_prev) { s.get() * 10 })
+  let stop2 = effect(fn() { let _ = d.get() })
+  let nid = d.meta.to_int()
+  debug_assert(nid >= 0 && computed_dispose_deferred(nid) == false, "no update under way: not put off")
+  d.dispose()
+  debug_assert(physical_equal(d.ctx_enter, ctx_no_enter), "disposed at once")
+  stop2()
+  gs_settled("dispose")
+}
+
+test "generic shells: Computed::invalidate, reading and lend" {
+  let s = signal(1)
+  let extra = signal(5)
+  let runs = [0]
+  let c = computed(fn(_prev) {
+    runs[0] += 1
+    s.get()
+  })
+  let seen = [0]
+  let stop = effect(fn() { seen[0] = c.get() })
+  debug_assert(runs[0] == 1, "first run")
+  c.invalidate()
+  debug_assert(runs[0] == 2 && seen[0] == 1, "invalidated: worked out again")
+  // (reading: what f reads followed by c; owners blocked, the reader given back)
+  let r = c.reading(fn() -> Int {
+    debug_assert(g.active_sub == c.meta.to_int() && g.lexical_owner_blocked, "read for c")
+    extra.get()
+  })
+  debug_assert(r == 5 && g.active_sub == -1 && !g.lexical_owner_blocked, "reader and owners given back")
+  extra.set(6)
+  debug_assert(runs[0] == 3, "what reading read is followed by c")
+  // (reading under a probe gives the probe back)
+  let pf = probe_enter()
+  let r2 = c.reading(fn() -> Int { extra.get() })
+  debug_assert(r2 == 6 && g.active_sub == probe_sub_id, "probe given back after reading")
+  probe_cancel(pf)
+  // (lend: what c reads followed by d too)
+  let druns = [0]
+  let d = computed(fn(_prev) {
+    druns[0] += 1
+    7
+  })
+  let stop2 = effect(fn() { let _ = d.get() })
+  c.lend(d)
+  debug_assert(druns[0] == 1, "d worked out once")
+  s.set(2)
+  debug_assert(druns[0] == 2, "lent: d follows what c reads")
+  stop2()
+  stop()
+  gs_settled("reading")
+}
+
+test "generic shells: same_value and same_ref as the constructors' defaults" {
+  let v = signal([1, 2])
+  let vr = signal_ref([1, 2])
+  let told = [0, 0]
+  let stop = effect(fn() {
+    let _ = v.get()
+    told[0] += 1
+  })
+  let stop2 = effect(fn() {
+    let _ = vr.get()
+    told[1] += 1
+  })
+  v.set([1, 2])
+  vr.set([1, 2])
+  debug_assert(told[0] == 1, "signal: an equal value is the same")
+  debug_assert(told[1] == 2, "signal_ref: an equal other array is not the same")
+  let src = signal(1)
+  let c = computed(fn(_prev) { [src.get() % 2] })
+  let cr = computed_ref(fn(_prev) { [src.get() % 2] })
+  let m = memo(fn() { src.get() % 2 }, fn(k) { [k] })
+  let ctold = [0, 0, 0]
+  let s3 = effect(fn() {
+    let _ = c.get()
+    ctold[0] += 1
+  })
+  let s4 = effect(fn() {
+    let _ = cr.get()
+    ctold[1] += 1
+  })
+  let s5 = effect(fn() {
+    let _ = m.get()
+    ctold[2] += 1
+  })
+  src.set(3)
+  debug_assert(ctold[0] == 1, "computed: an equal value stops at it")
+  debug_assert(ctold[1] == 2, "computed_ref: an equal other array is told on")
+  debug_assert(ctold[2] == 1, "memo: an equal key is the same")
+  s5()
+  s4()
+  s3()
+  stop2()
+  stop()
+  gs_settled("same")
+}
+
+/// A hook whose enter is made per capture, numbered: what a watch made under it enters and leaves is told apart.
+fn gs_with_numbered_ctx(body : (Array[String], Ref[Int]) -> Unit) -> Unit {
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let log : Array[String] = []
+  let next = ref_new(0)
+  register_reactive_context(fn() {
+    next.v = next.v + 1
+    let id = next.v
+    fn() -> (() -> Unit) {
+      log.push("enter \{id}")
+      fn() -> Unit { log.push("leave \{id}") }
+    }
+  })
+  body(log, next)
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}
+
+test "generic shells: each read and in_context leaves its own context, even after an inner one never ended" {
+  gs_with_numbered_ctx(fn(log, _next) {
+    let notified = [0]
+    let (a, _, stop_a) = gs_scoped_watch(notified)
+    let (b, _, stop_b) = gs_scoped_watch(notified)
+    // (an inner entry that never ends, as one a trap unwinds past: its leave dropped with its frame)
+    log.clear()
+    a.in_context(fn() { let _ = watch_in_context_begin(b) })
+    debug_assert(log.length() == 3 && log[2] != log[1], "in_context: its own leave, not the inner one's")
+    debug_assert(log[0] == log[2].replace("leave", "enter"), "in_context: left what it entered")
+    log.clear()
+    let v = a.read(fn() -> Int {
+      let code = watch_read_begin(b)
+      let _ = watch_read_enter(b, code)
+      let code = watch_read_untracked(code)
+      // (the inner read's untracked scope, reader and owners given back by hand, as an unwinder would)
+      watch_read_leave(code, reactive_context_noop_leave)
+      watch_read_end(b, code)
+      3
+    })
+    debug_assert(v == 3 && log.length() == 3, "read: entered twice, left once")
+    debug_assert(log[2] == log[0].replace("enter", "leave"), "read: its own leave, not the inner one's")
+    gs_settled("dropped inner leave")
+    stop_b()
+    stop_a()
+  })
+}
+
+test "generic shells: any reader given back whole by Watch::read and Computed::reading" {
+  let notified = [0]
+  let (active, _, stop_a) = gs_scoped_watch(notified)
+  let (gone, _, stop_g) = gs_scoped_watch(notified)
+  stop_g()
+  let c = computed(fn(_p) { 1 })
+  for sub in [134_217_727, 536_870_911, 2_147_483_646, probe_sub_id, -1] {
+    g.active_sub = sub
+    let x = active.read(fn() -> Int { g.active_sub })
+    debug_assert(x == active.node_id() && g.active_sub == sub, "active read: reader \{sub} given back")
+    let y = gone.read(fn() -> Int { g.active_sub })
+    debug_assert(y == -1 && g.active_sub == sub, "gone read: reader \{sub} given back")
+    let z = c.reading(fn() -> Int { g.active_sub })
+    debug_assert(z == c.meta.to_int() && g.active_sub == sub, "reading: reader \{sub} given back")
+    g.active_sub = -1
+  }
+  gs_settled("readers")
+  stop_a()
+}
+
+test "generic shells: a resting watch's read is untracked inside its context, which reads tracked again as it leaves" {
+  let source = signal(9)
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let watched : Array[Watch] = []
+  let owners : Array[ReactiveNode] = []
+  let followed = [false]
+  let stop = effect_scope(fn() {
+    match active_sub() {
+      Some(n) => owners.push(n)
+      None => ()
+    }
+    // (a context whose enter starts a probe that its leave reads under and asks)
+    register_reactive_context(fn() {
+      fn() {
+        let pf = probe_enter()
+        fn() {
+          let _ = source.get()
+          followed[0] = probe_has_deps(pf)
+          probe_cancel(pf)
+        }
+      }
+    })
+    watched.push(watch(fn() { () }))
+  })
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+  let wake = rest(owners[0])
+  debug_assert(watched[0].resting(), "setup: resting")
+  watched[0].read(fn() { debug_assert(!has_active_sub(), "its read untracked") })
+  debug_assert(followed[0], "the context's own reader given back before it is left")
+  wake()
+  stop()
+  gs_settled("resting context reader")
+}
