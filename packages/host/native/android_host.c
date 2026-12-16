@@ -2414,11 +2414,13 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_latencyTimes(JNIEnv *env, jclass c,
   return 1;
 }
 
+#if __ANDROID_API__ >= 26
 static void prop_value(void *out, const char *name, const char *value, uint32_t serial) {
   (void)name;
   (void)serial;
   snprintf((char *)out, PROP_VALUE_MAX, "%s", value);
 }
+#endif
 
 // Property `name` into `out`: its length, or -1 where it is not set (__system_property_get says "" for both; the
 // property's record, __system_property_find, tells one set empty from one never set).
@@ -2426,8 +2428,12 @@ static int prop_read(const char *name, char *out) {
   const prop_info *pi = __system_property_find(name);
   out[0] = 0;
   if (!pi) return -1;
+#if __ANDROID_API__ >= 26
   __system_property_read_callback(pi, prop_value, out);
   return (int)strlen(out);
+#else
+  return __system_property_read(pi, NULL, out);
+#endif
 }
 
 // Debug property `name` (debug.invar.<name>, else its old name: invar_env.h's invar_prop_said) into `out`: whether
@@ -2753,7 +2759,7 @@ int32_t mb_host_image_info(int32_t id, double *out) {
 // (its texture let go on the GL thread, after the frames handed over before it: Images.free, MBView.toRender)
 void mb_host_image_free(int32_t id) {
   if (id <= 0 || id >= nimgs) return;
-  imgs[id] = (mb_image){-1};
+  imgs[id] = (mb_image){.state = -1};
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, images_cls, m_img_free, id);
 }
