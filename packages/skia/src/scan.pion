@@ -131,83 +131,55 @@ fn AlphaRuns::reset(self : AlphaRuns, width : Int) -> Unit {
 
 ///|
 fn AlphaRuns::add(self : AlphaRuns, x : Int, start_alpha : Int, middle_count : Int, stop_alpha : Int, max_value : Int, offset_x : Int) -> Int {
-  let mut x = x
-  let mut middle_count = middle_count
-  let mut runs_offset = offset_x
-  let mut alpha_offset = offset_x
-  let mut last_alpha_offset = offset_x
-  x -= offset_x
-  if start_alpha != 0 {
-    break_run(self.runs, runs_offset, self.alpha, alpha_offset, x, 1)
-    let tmp = self.alpha[alpha_offset + x] + start_alpha
-    self.alpha[alpha_offset + x] = (tmp - (tmp >> 8)) & 0xFF
-    runs_offset += x + 1
-    alpha_offset += x + 1
-    x = 0
-  }
-  if middle_count != 0 {
-    break_run(self.runs, runs_offset, self.alpha, alpha_offset, x, middle_count)
-    alpha_offset += x
-    runs_offset += x
-    x = 0
-    while true {
-      let a = catch_overflow(self.alpha[alpha_offset] + max_value)
-      self.alpha[alpha_offset] = a
-      let n = self.runs[runs_offset]
-      alpha_offset += n
-      runs_offset += n
-      middle_count -= n
-      if middle_count == 0 {
-        break
-      }
+  // Spans arrive left to right within each supersampled row. Split at x once,
+  // then split and update each covered run in the same forward pass.
+  let runs = self.runs
+  let alpha = self.alpha
+  let mut at = offset_x
+  while at < x {
+    let next = at + runs[at]
+    if next > x {
+      runs[at] = x - at
+      runs[x] = next - x
+      alpha[x] = alpha[at]
+      break
     }
-    last_alpha_offset = alpha_offset
+    at = next
+  }
+  at = x
+  if start_alpha != 0 {
+    if runs[at] > 1 {
+      runs[at + 1] = runs[at] - 1
+      alpha[at + 1] = alpha[at]
+      runs[at] = 1
+    }
+    alpha[at] = catch_overflow(alpha[at] + start_alpha)
+    if middle_count == 0 && stop_alpha == 0 {
+      // The next span may begin in this same pixel.
+      return at
+    }
+    at += 1
+  }
+  let end = at + middle_count
+  while at < end {
+    let next = at + runs[at]
+    if next > end {
+      runs[at] = end - at
+      runs[end] = next - end
+      alpha[end] = alpha[at]
+    }
+    alpha[at] = catch_overflow(alpha[at] + max_value)
+    at = next
   }
   if stop_alpha != 0 {
-    break_run(self.runs, runs_offset, self.alpha, alpha_offset, x, 1)
-    alpha_offset += x
-    self.alpha[alpha_offset] = (self.alpha[alpha_offset] + stop_alpha) & 0xFF
-    last_alpha_offset = alpha_offset
-  }
-  last_alpha_offset
-}
-
-///|
-fn break_run(runs : FixedArray[Int], ro : Int, alpha : FixedArray[Int], ao : Int, x : Int, count : Int) -> Unit {
-  let orig_x = x
-  let mut x = x
-  let mut runs_offset = ro
-  let mut alpha_offset = ao
-  while x > 0 {
-    let n = runs[runs_offset]
-    if x < n {
-      alpha[alpha_offset + x] = alpha[alpha_offset]
-      runs[runs_offset] = x & 0xFFFF
-      runs[runs_offset + x] = (n - x) & 0xFFFF
-      break
+    if runs[end] > 1 {
+      runs[end + 1] = runs[end] - 1
+      alpha[end + 1] = alpha[end]
+      runs[end] = 1
     }
-    runs_offset += n
-    alpha_offset += n
-    x -= n
+    alpha[end] = (alpha[end] + stop_alpha) & 0xFF
   }
-  runs_offset = ro + orig_x
-  alpha_offset = ao + orig_x
-  x = count
-  while true {
-    let n = runs[runs_offset]
-    if x < n {
-      alpha[alpha_offset + x] = alpha[alpha_offset]
-      runs[runs_offset] = x & 0xFFFF
-      runs[runs_offset + x] = (n - x) & 0xFFFF
-      break
-    }
-    x -= n
-    if x == 0 {
-      break
-    }
-    runs_offset += n
-    alpha_offset += n
-  }
+  end
 }
 
 ///|
