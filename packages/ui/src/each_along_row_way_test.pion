@@ -1,0 +1,174 @@
+import "signals"
+import "view"
+
+// An each's rows along a row said `along_row` make their way across as one comes or goes in a transition, the rows
+// after it moving on with it (view's along_row.pion): every row in the same slot, the others of the row the each's own
+// rows beside it, not only the row's own items. Down a column (no `along_row`) the same, its height's way.
+
+///|
+/// Keys `start`, each a box 60×32 (along a row: 8 between; `kind` 0 a row, 1 a row that scrolls across, 2 a column of
+/// boxes 200×40, 8 between), drawn at `hz` a second.
+fn ear_scene(kind : Int, start : Array[String], hz : Double) -> (Tester, signals::Signal[Array[String]]) {
+  let keys = signals::signal(start)
+  let row_of = fn(row : view::View) {
+    row.row(true).gap(8.0)
+    row.each(fn() { keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+      cell.fixed(60.0, 32.0).ground(0x3366FFFFL)
+    })
+  }
+  let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      if kind == 0 {
+        p.box(fn(row : view::View) { row_of(row) }) |> ignore
+      } else if kind == 1 {
+        scroll_row(p, fn(row : view::View) { row_of(row) }, fill=false, bar=false) |> ignore
+      } else {
+        p.gap(8.0)
+        p.each(fn() { keys.get() }, fn(k : String) { k }, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          cell.fixed(200.0, 40.0).ground(0x3366FFFFL)
+        })
+      }
+    }) |> ignore
+  })
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  (t, keys)
+}
+
+///|
+/// Where the last box is drawn: its left edge along a row, its top down a column.
+fn ear_last(t : Tester, kind : Int) -> Double {
+  let mut at = -1.0
+  for d in t.drawn() {
+    if d.ground == 0x3366FFFFL {
+      let a = if kind == 2 { d.y } else { d.x }
+      if a > at {
+        at = a
+      }
+    }
+  }
+  at
+}
+
+///|
+/// `n` frames at `hz`: where the last box is drawn on each, and that none of them laid a box out again (FramePerf's
+/// `laid`) nor more than a few nodes of the tree (its way's).
+fn ear_run(t : Tester, kind : Int, hz : Double, n : Int, label : String) -> Array[Double] {
+  let at : Array[Double] = []
+  for _ in 0..<n {
+    t.frame(ms=1000.0 / hz)
+    at.push(ear_last(t, kind))
+    let perf = t.frame_perf()
+    debug_assert(perf.laid == 0, "\{label}: a frame of the way laid \{perf.laid} boxes out")
+    debug_assert(perf.tree_laid <= 8, "\{label}: a frame of the way laid \{perf.tree_laid} nodes of the tree")
+  }
+  at
+}
+
+///|
+/// `at` goes from `from` to `to` on its way: no frame more than `most` from the one before, never back, and there at
+/// the end.
+fn ear_steady(at : Array[Double], from : Double, to : Double, most : Double, label : String) -> Unit {
+  let mut last = from
+  let down = to < from
+  for i, a in at {
+    let step = (a - last).abs()
+    debug_assert(step <= most, "\{label}: frame \{i} went \{step} (\{last} to \{a})")
+    debug_assert(if down { a <= last + 0.001 } else { a >= last - 0.001 }, "\{label}: frame \{i} went back (\{last} to \{a})")
+    last = a
+  }
+  debug_assert((at[at.length() - 1] - to).abs() < 0.01, "\{label}: ends at \{at[at.length() - 1]}, not \{to}")
+}
+
+///|
+/// Where the last box is with three keys and with two, by `kind`.
+fn ear_ends(kind : Int) -> (Double, Double) {
+  if kind == 2 { (96.0, 48.0) } else { (136.0, 68.0) }
+}
+
+///|
+fn ear_idle(t : Tester) -> String {
+  t.idle_said().unwrap_or("")
+}
+
+///|
+fn ear_kind_said(kind : Int) -> String {
+  if kind == 0 { "row" } else if kind == 1 { "scroll row" } else { "column" }
+}
+
+test "each: a row taken out in a transition, the one after it closes up on its way, along a row and down a column" {
+  for kind in [0, 1, 2] {
+    for hz in [120.0, 240.0] {
+      let label = "\{ear_kind_said(kind)} \{hz}Hz"
+      let (three, two) = ear_ends(kind)
+      let (t, keys) = ear_scene(kind, ["a", "b", "c"], hz)
+      debug_assert((ear_last(t, kind) - three).abs() < 0.01, "\{label}: at rest at \{ear_last(t, kind)}")
+      view::transition(fn() { keys.set(["a", "c"]) })
+      let at = ear_run(t, kind, hz, (hz * 0.7).to_int(), label)
+      // (its first frame still near where it was: no jump)
+      debug_assert(at[0] > three - (three - two) * 0.1, "\{label}: first frame at \{at[0]}")
+      ear_steady(at, three, two, (three - two) * 120.0 / hz * 0.15, label)
+      debug_assert(t.idle_said() is None, "\{label}: at rest, still asks: \{ear_idle(t)}")
+      t.dispose()
+    }
+  }
+}
+
+test "each: a row put in in a transition, the one after it makes room on its way, along a row and down a column" {
+  for kind in [0, 1, 2] {
+    for hz in [120.0, 240.0] {
+      let label = "\{ear_kind_said(kind)} \{hz}Hz"
+      let (three, two) = ear_ends(kind)
+      let (t, keys) = ear_scene(kind, ["a", "c"], hz)
+      view::transition(fn() { keys.set(["a", "b", "c"]) })
+      let at = ear_run(t, kind, hz, (hz * 0.7).to_int(), label)
+      debug_assert(at[0] < two + (three - two) * 0.1, "\{label}: first frame at \{at[0]}")
+      ear_steady(at, two, three, (three - two) * 120.0 / hz * 0.15, label)
+      debug_assert(t.idle_said() is None, "\{label}: at rest, still asks: \{ear_idle(t)}")
+      t.dispose()
+    }
+  }
+}
+
+test "each: a row taken out and put back on its way goes on from where it is drawn, as fast" {
+  for kind in [0, 1, 2] {
+    for hz in [120.0, 240.0] {
+      let label = "\{ear_kind_said(kind)} \{hz}Hz"
+      let (three, _) = ear_ends(kind)
+      let (t, keys) = ear_scene(kind, ["a", "b", "c"], hz)
+      view::transition(fn() { keys.set(["a", "c"]) })
+      let out = ear_run(t, kind, hz, (hz * 0.08).to_int(), label)
+      let mid = out[out.length() - 1]
+      debug_assert(mid < three - 1.0, "\{label}: not on its way yet at \{mid}")
+      view::transition(fn() { keys.set(["a", "b", "c"]) })
+      let back = ear_run(t, kind, hz, (hz * 0.8).to_int(), label)
+      // (from where it was drawn, on as fast as it went: no step bigger than one of its way's)
+      let most = (three - out[0]).abs() + 120.0 / hz * 10.0
+      debug_assert((back[0] - mid).abs() <= most, "\{label}: turned back from \{mid} to \{back[0]}")
+      debug_assert((back[back.length() - 1] - three).abs() < 0.01, "\{label}: back at \{back[back.length() - 1]}")
+      debug_assert(t.idle_said() is None, "\{label}: at rest, still asks: \{ear_idle(t)}")
+      t.dispose()
+    }
+  }
+}
+
+test "each: with motion reduced, or outside a transition, a row taken out is gone at once" {
+  for kind in [0, 1, 2] {
+    let label = ear_kind_said(kind)
+    let (_, two) = ear_ends(kind)
+    let (t, keys) = ear_scene(kind, ["a", "b", "c"], 120.0)
+    t.set_reduce_motion(true)
+    t.frame(ms=1000.0 / 120.0)
+    view::transition(fn() { keys.set(["a", "c"]) })
+    t.frame(ms=1000.0 / 120.0)
+    debug_assert((ear_last(t, kind) - two).abs() < 0.01, "\{label} reduced: at \{ear_last(t, kind)}")
+    t.dispose()
+    let (u, keys) = ear_scene(kind, ["a", "b", "c"], 120.0)
+    keys.set(["a", "c"])
+    u.frame(ms=1000.0 / 120.0)
+    debug_assert((ear_last(u, kind) - two).abs() < 0.01, "\{label} outside a transition: at \{ear_last(u, kind)}")
+    debug_assert(u.idle_said() is None, "\{label}: at rest, still asks: \{ear_idle(u)}")
+    u.dispose()
+  }
+}
