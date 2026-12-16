@@ -3,13 +3,38 @@
   "entries": [
     {
       "file": "NOTICE",
-      "text": "*",
-      "why": "legal attribution: the preserved liquid-glass NOTICE and the MIT notice of the historical libs/mbui it was ported over"
+      "text": "(catalog/components, catalog/utils, catalog/destinations) to mbui's window",
+      "why": "legal attribution: the preserved liquid-glass NOTICE and the MIT notice of the historical framework it was ported over"
+    },
+    {
+      "file": "NOTICE",
+      "text": "over mbui's headless components, motion and glass instead of Jetpack Compose.",
+      "why": "legal attribution: the preserved liquid-glass NOTICE and the MIT notice of the historical framework it was ported over"
+    },
+    {
+      "file": "NOTICE",
+      "text": "mbui (AFK-surf/monoid@1eec0cd3ce/libs/mbui, since retired), the framework it",
+      "why": "legal attribution: the preserved liquid-glass NOTICE and the MIT notice of the historical framework it was ported over"
+    },
+    {
+      "file": "NOTICE",
+      "text": "AFK-surf/monoid@1eec0cd3ce/libs/mbui/THIRD_PARTY_NOTICES.md.",
+      "why": "legal attribution: the preserved liquid-glass NOTICE and the MIT notice of the historical framework it was ported over"
     },
     {
       "file": "THIRD_PARTY_NOTICES.md",
-      "text": "*",
-      "why": "legal attribution to the historical libs/mbui at the commit THIRD_PARTY_NOTICES.md cites"
+      "text": "## 1. mbui (`AFK-surf/monoid`)",
+      "why": "legal attribution to the historical framework at the commit THIRD_PARTY_NOTICES.md cites"
+    },
+    {
+      "file": "THIRD_PARTY_NOTICES.md",
+      "text": "- **Source**: <https://github.com/AFK-surf/monoid/tree/1eec0cd3ce63e0c127930aa9b4136bd17e5c67ef/libs/mbui>",
+      "why": "legal attribution to the historical framework at the commit THIRD_PARTY_NOTICES.md cites"
+    },
+    {
+      "file": "THIRD_PARTY_NOTICES.md",
+      "text": "- Preserved intermediate upstream (`mbui`) notice: `Copyright © 1991-2025 Unicode, Inc.`",
+      "why": "legal attribution to the historical framework at the commit THIRD_PARTY_NOTICES.md cites"
     },
     {
       "file": "packages/hostapi/src/invar_ext.pion",

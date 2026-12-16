@@ -25,7 +25,7 @@ retain their respective copyright notices and licenses:
 
 - **Files**: `packages/host/native/*` (78 mapped host files),
   `packages/view/src/*`, `packages/ui/src/*`, `packages/flex/src/*`,
-  `packages/zip/src/*`, and other modules marked `Ported from libs/mbui/...`.
+  `packages/zip/src/*`, and the other modules ported from it at the commit below.
 - **Source**: <https://github.com/AFK-surf/monoid/tree/1eec0cd3ce63e0c127930aa9b4136bd17e5c67ef/libs/mbui>
 - **License**: MIT (full text in [`LICENSE`](LICENSE))
 - **Copyright**: `Copyright (c) 2026 still.fail contributors`
