@@ -14,6 +14,8 @@ fn nav_slide_tester(ctrl : NavController[String]) -> ui::Tester {
 ///| As nav_slide_tester, each page holding last of all `tail` (0: nothing more, 1: a card cut to rounded corners, 2: a
 ///| column that fades at its ends): what a page under another leaves open as the walk comes to the one over it.
 fn nav_slide_tester_with(ctrl : NavController[String], tail : Int) -> ui::Tester {
+  // (each frame the app's: what a slide costs the app where the host draws none alone)
+  ui::set_self_drive(Some(false))
   ui::Tester::tree(
     fn(root : view::View) {
       let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {

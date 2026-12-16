@@ -509,6 +509,9 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         by: fn(t) { if mirror() { -along_by(t) } else { along_by(t) } },
         across: across,
         till: Option::None,
+        path: Option::None,
+        alpha: Option::None,
+        alpha_path: Option::None,
       }))
       thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } })
       let held_y = signals::ref_new(0.0)

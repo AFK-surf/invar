@@ -1,0 +1,81 @@
+// A group's header fades what it holds as one (View::slides' alpha: its 11th number, 1 - the opacity), drawn out as the
+// host draws it: every opacity an instance has (a rect's border, a gradient glyph's end) times it, a list's kept rows
+// in it too; only where the host moves and fades headers by paths (ui::host_moves_heads), else drawn whole.
+
+import "view"
+
+///|
+fn hft_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("head_fade_test: " + msg, loc="head_fade_test.pion")
+  }
+}
+
+///|
+test "head fade: drawn out, each opacity of an instance is taken by the fade, a border's and a gradient glyph's end too" {
+  let s = FixedArray::make(3 * inst_size, 0.0f)
+  // (a rect with a border, a glyph with a horizontal gradient, a plain glyph)
+  s[5] = 0.0f
+  s[11] = 0.8f
+  s[15] = 0.5f
+  s[inst_size + 5] = 1.0f
+  s[inst_size + 4] = 1.0f
+  s[inst_size + 11] = 1.0f
+  s[inst_size + 39] = 0.6f
+  s[2 * inst_size + 5] = 1.0f
+  s[2 * inst_size + 11] = 0.9f
+  ride_fade_out(s, 0, 3, 0.75f)
+  hft_check(s[11] == (0.8f.to_double() * 0.25).to_float(), "the rect's opacity: \{s[11]}")
+  hft_check(s[15] == (0.5f.to_double() * 0.25).to_float(), "its border's: \{s[15]}")
+  hft_check(s[inst_size + 39] == (0.6f.to_double() * 0.25).to_float(), "the gradient glyph's end: \{s[inst_size + 39]}")
+  hft_check(s[2 * inst_size + 11] == (0.9f.to_double() * 0.25).to_float(), "the plain glyph's: \{s[2 * inst_size + 11]}")
+  hft_check(s[2 * inst_size + 39] == 0.0f, "a plain glyph's 39th untouched")
+}
+
+///|
+/// The opacities of the glyphs presented last, by their words' nodes in order drawn.
+fn hft_glyph_alphas(t : Tester) -> Array[Float] {
+  let a = t.presented_instances()
+  let out : Array[Float] = []
+  let n = a.length() / inst_size
+  for k in 0..<n {
+    if a[k * inst_size + 5] == 1.0f {
+      out.push(a[k * inst_size + 11])
+    }
+  }
+  out
+}
+
+///|
+/// A slid box at half opacity (View::slides' alpha) holding a page's list of rows (their own groups kept in it).
+fn hft_run(heads : Bool) -> Array[Float] {
+  set_self_drive(if heads { None } else { Some(false) })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.width(300.0).height(400.0).ground(0xFFFFFFFFL) |> ignore
+      v.slides(fn(_t) { 0.0 }, fn() { -1.0 }, alpha=fn(_t) { 0.5 }) |> ignore
+      v.box(fn(col : view::View) {
+        col.width(300.0).height(400.0).scrolls(view::Scroll::list(), fn(held : view::View) {
+          for i in 0..<20 {
+            held.box(fn(row : view::View) { row.height(40.0).words("Row \{i}") |> ignore }) |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let _ = t.frames(6, ms=16.0)
+  let out = hft_glyph_alphas(t)
+  t.dispose()
+  out
+}
+
+///|
+test "head fade: what a slid box holds faded as one where the host fades headers, a list's kept rows in it too; else whole" {
+  let faded = hft_run(true)
+  let whole = hft_run(false)
+  hft_check(faded.length() > 5 && faded.length() == whole.length(), "rows drawn: \{faded.length()} and \{whole.length()}")
+  for i in 0..<faded.length() {
+    hft_check(whole[i] > 0.9f, "no fade where the host fades no header: \{whole[i]}")
+    hft_check(faded[i] == (whole[i].to_double() * 0.5).to_float(), "glyph \{i} faded by half: \{faded[i]} of \{whole[i]}")
+  }
+}

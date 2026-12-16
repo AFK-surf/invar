@@ -3660,6 +3660,20 @@ fn FakeHost::clipboard_set_image_then(self : FakeHost, data : Bytes, done : (Boo
 /// cannot be seen (h_present, @damage's Damage::occlude), which draws the same.
 fn FakeHost::present(self : FakeHost, _ : FixedArray[Float], _ : Int, _ : Double, _ : Double, _ : Double) -> Unit {
   let c = g()
+  // (the app drew: its own frames, and the paths said for them, end; the frame kept as handed, its headers not drawn
+  // out, where it may hand the frames to come over to it: head_drive)
+  self.drive_stop()
+  if self.groups && head_drive.looks && head_drive.n > 0 {
+    let len = head_drive.n * inst_size
+    if self.drive_inst.length() < len {
+      self.drive_inst = FixedArray::make(len, 0.0f)
+    }
+    head_drive.inst.blit_to(self.drive_inst, len=len)
+    self.drive_n = head_drive.n
+    self.drive_spans = head_drive.spans.copy()
+  } else {
+    self.drive_n = 0
+  }
   c.flat_from(0)
   self.frames_on = self.frames_on + 1
   self.instances = c.ninst
@@ -3673,6 +3687,67 @@ fn FakeHost::present(self : FakeHost, _ : FixedArray[Float], _ : Int, _ : Double
   if self.present_ms > 0.0 {
     self.time = self.time + self.present_ms
   }
+}
+
+///|
+/// It moves a header by a path alone (@hostapi.ways_here) where it keeps groups, unless the test says not
+/// (ui::set_self_drive); handed frames, it draws them alone unless the test says not (Tester::set_self_drive).
+fn FakeHost::ways_here(self : FakeHost) -> Bool {
+  self.groups && self_drive_said.v != Some(false)
+}
+
+///|
+/// Group `id`'s header moved by path `way` (head_way_numbers) in the frames it draws alone (@hostapi.group_way).
+fn FakeHost::group_way(self : FakeHost, id : Int, way : FixedArray[Double]) -> Unit {
+  // (one path for each number of its header it moves)
+  self.drive_ways.set(id * 4 + way[0].to_int(), way)
+}
+
+///|
+/// Its own frames drawn till `until` (@hostapi.self_drive), from the frame the app presented last.
+fn FakeHost::self_drive(self : FakeHost, until : Double) -> Unit {
+  if self.drive_n > 0 && !self.drive_ways.is_empty() {
+    self.drive_until = until
+  }
+}
+
+///|
+/// Its own frames ended: the app draws from here on.
+fn FakeHost::drive_stop(self : FakeHost) -> Unit {
+  self.drive_until = -1.0
+  self.drive_ways.clear()
+}
+
+///|
+/// A frame at `at` drawn by it alone, as a host does (groups.h): the frame the app presented last, each header with a
+/// path moved to where its path has it at `at`, the rest as they were, drawn out; presented as any frame is.
+fn FakeHost::drive_frame(self : FakeHost, at : Double) -> Unit {
+  let c = g()
+  let len = self.drive_n * inst_size
+  if c.inst.length() < len {
+    return
+  }
+  self.drive_inst.blit_to(c.inst, len=len)
+  c.ninst = self.drive_n
+  ride_spans.clear()
+  ride_spans.extend(self.drive_spans)
+  for h in self.drive_spans {
+    let b = h * inst_size
+    if c.inst[b + 5] != 13.0f {
+      continue
+    }
+    let group = c.inst[b + 12].to_double().to_int()
+    for slot in 0..<3 {
+      match self.drive_ways.get(group * 4 + slot) {
+        Some(w) => c.inst[b + (if slot == 0 { 0 } else if slot == 1 { 1 } else { 11 })] = head_way_at(w, at)
+        Option::None => ()
+      }
+    }
+  }
+  c.flat_from(0)
+  self.host_frames = self.host_frames + 1
+  self.instances = c.ninst
+  host_presented_now(c.inst, c.ninst)
 }
 
 ///|
@@ -5101,6 +5176,12 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.set_outside = fn(a0) { self.set_outside(a0) }
   h.script_step = fn(a0, a1) { self.script_step(a0, a1) }
   h.groups_here = fn() { self.groups_here() }
+  h.ways_here = fn() { self.ways_here() }
+  h.group_way = fn(a0, a1) { self.group_way(a0, a1) }
+  h.self_drive = fn(a0) { self.self_drive(a0) }
+  // (it draws its own frames from the app's last as drawn: kept for it, head_drive)
+  head_drive.kept_for_host = true
+  h.group_set = fn(_, _, _, _) { self.drive_stop() }
   h.rows_on_pixels = fn() { self.rows_on_pixels() }
   h.keeps_sources = fn() { self.keeps_sources() }
   h.lines_on_pixels = Some(fn() { self.lines_on_pixels() })

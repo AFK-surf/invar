@@ -1,0 +1,178 @@
+// A push or a pop is drawn by the host alone, the app asleep, from its first frame of its looks alone to its end
+// (@hostapi.self_drive): its pages slid by their paths, the scrim and the edge's hairline each a group of their own slid
+// with their page and faded as one by theirs. Each frame the host draws is the app's own at that moment, every number
+// of every instance the same (the same run with the host drawing none alone): the same to the pixel, opacities
+// multiplied alike. The app is woken as it begins, as it hands the frames over and as it ends; at once by an input; a
+// pop sent back the other way in the middle goes on from where it was drawn.
+
+import "ui"
+import "view"
+
+///|
+/// What a run drew, frame by frame (every number of each frame presented), and how many frames the host drew alone.
+struct NsdRun {
+  frames : Array[Array[Float]]
+  alone : Int
+}
+
+///|
+/// A stack as nav_slide_tester's, the host drawing frames alone or not (`drive`), `steps` done to it, each frame as a
+/// host draws them till it is at rest after each.
+fn nsd_run(drive : Bool, steps : (NavController[String], ui::Tester, () -> Unit) -> Unit) -> NsdRun {
+  ui::set_reduced_motion(Some(false))
+  ui::set_self_drive(None)
+  let ctrl = NavController::new("home", "Home")
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        let _ = page.ground(view::Live::Is(0xFFFFFFFFL))
+        for i = 0; i < 12; i = i + 1 {
+          let _ = page.box(fn(row : view::View) {
+            let _ = row.height(view::Live::Is(Some(44.0)))
+            let _ = row.words(view::Live::Is(entry.route + " row \{i}"), look=view::words_plain)
+          })
+        }
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+  t.set_self_drive(drive)
+  let _ = t.frames(10, ms=16.0)
+  let frames : Array[Array[Float]] = []
+  let settle = fn() {
+    let mut n = 0
+    while ctrl.mode() != NavMode::Idle && n < 200 {
+      if t.frame_as_host() {
+        n = n + 1
+        frames.push(t.presented_instances())
+      }
+    }
+  }
+  steps(ctrl, t, settle)
+  let alone = t.self_driven_frames()
+  debug_assert(t.unasked_faults().length() == 0, "no frame unasked for")
+  t.dispose()
+  NsdRun::{ frames, alone }
+}
+
+///|
+/// Both runs drew as many frames, each the same, number for number.
+fn nsd_same(a : NsdRun, b : NsdRun, what : String) -> Unit {
+  debug_assert(a.frames.length() == b.frames.length(), "\{what}: \{a.frames.length()} frames and \{b.frames.length()}")
+  for i in 0..<a.frames.length() {
+    let x = a.frames[i]
+    let y = b.frames[i]
+    debug_assert(x.length() == y.length(), "\{what}: frame \{i}: \{x.length()} numbers and \{y.length()}")
+    for k in 0..<x.length() {
+      if x[k] != y[k] && !(x[k] != x[k] && y[k] != y[k]) {
+        abort("\{what}: frame \{i}, instance \{k / 64} number \{k % 64}: \{x[k]} drawn alone, the app's \{y[k]}")
+      }
+    }
+  }
+}
+
+///|
+test "nav self drive: a push and a pop with the scrim and the edge drawn by the host alone, each frame the app's to the number" {
+  let steps = fn(ctrl : NavController[String], _t : ui::Tester, settle : () -> Unit) {
+    ctrl.push("detail", "Detail")
+    settle()
+    debug_assert(ctrl.pop(), "pop")
+    settle()
+  }
+  let alone = nsd_run(true, steps)
+  let by_app = nsd_run(false, steps)
+  debug_assert(by_app.alone == 0, "with the host drawing none alone, none: \{by_app.alone}")
+  let n = alone.frames.length()
+  // (the app draws the frame each begins in, the first of its looks alone that hands the rest over, and its end)
+  debug_assert(n > 40 && alone.alone >= n - 8, "\{alone.alone} of \{n} frames drawn by the host alone")
+  nsd_same(alone, by_app, "push and pop")
+}
+
+///|
+test "nav self drive: a pop sent back by a push in the middle goes on from where it was drawn" {
+  let steps = fn(ctrl : NavController[String], t : ui::Tester, settle : () -> Unit) {
+    ctrl.push("detail", "Detail")
+    settle()
+    debug_assert(ctrl.pop(), "pop")
+    for _ in 0..<9 {
+      let _ = t.frame_as_host()
+    }
+    ctrl.push("again", "Again")
+    settle()
+  }
+  let alone = nsd_run(true, steps)
+  let by_app = nsd_run(false, steps)
+  debug_assert(alone.alone > 20, "drawn alone: \{alone.alone}")
+  nsd_same(alone, by_app, "a pop sent back")
+}
+
+///|
+test "nav self drive: a push sent back by a pop in the middle goes on from where it was drawn" {
+  let steps = fn(ctrl : NavController[String], t : ui::Tester, settle : () -> Unit) {
+    ctrl.push("detail", "Detail")
+    for _ in 0..<9 {
+      let _ = t.frame_as_host()
+    }
+    debug_assert(ctrl.pop(), "pop")
+    settle()
+  }
+  let alone = nsd_run(true, steps)
+  let by_app = nsd_run(false, steps)
+  debug_assert(alone.alone > 10, "drawn alone: \{alone.alone}")
+  nsd_same(alone, by_app, "a push sent back")
+}
+
+///|
+test "nav self drive: a press in the middle of a push wakes the app at once" {
+  let mut before = -1
+  let mut after = -1
+  let steps = fn(ctrl : NavController[String], t : ui::Tester, settle : () -> Unit) {
+    ctrl.push("detail", "Detail")
+    for _ in 0..<8 {
+      let _ = t.frame_as_host()
+    }
+    before = t.self_driven_frames()
+    // (drawn by the app at once: the host's own frames end there)
+    t.tap(200.0, 400.0)
+    after = t.self_driven_frames()
+    settle()
+  }
+  let r = nsd_run(true, steps)
+  debug_assert(before >= 4, "drawn alone before the press: \{before}")
+  debug_assert(after == before, "the press drawn by the app: \{before} then \{after}")
+  debug_assert(r.alone > before, "handed over again after it: \{r.alone}")
+}
+
+///|
+test "nav self drive: a spinner beside the stack, handed to the compositor or drawn, keeps each frame the app's" {
+  ui::set_reduced_motion(Some(false))
+  for able in [true, false] {
+    let ctrl = NavController::new("home", "Home")
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(mark : view::View) {
+          mark.over(view::Live::Is(true)).size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (360.0, 10.0) }) |> ignore
+          ui::cycle_spin(mark, 800.0)
+        }) |> ignore
+        let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+          let _ = page.ground(view::Live::Is(0xFFFFFFFFL)).words(view::Live::Is(entry.route), look=view::words_plain)
+        })
+      },
+      w=390.0,
+      h=844.0,
+    )
+    t.set_spin_layers_able(able)
+    let _ = t.frames(10, ms=16.0)
+    ctrl.push("detail", "Detail")
+    let mut n = 0
+    while ctrl.mode() != NavMode::Idle && n < 200 {
+      if t.frame_as_host() {
+        n = n + 1
+      }
+    }
+    debug_assert(n > 10, "the push drawn: \{n}")
+    debug_assert(t.self_driven_frames() == 0, "spinner \{if able { "handed over" } else { "drawn" }}: none drawn by the host alone: \{t.self_driven_frames()}")
+    t.dispose()
+  }
+}

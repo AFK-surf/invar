@@ -24102,6 +24102,64 @@ pub fn Tree::scroll_off_of(self : Tree, id : NodeId, t : Double) -> Option[(Doub
 }
 
 ///|
+/// How opaque all node `id` holds is drawn at `t` as one (View::slides' `alpha`), nothing followed: none where it
+/// says nothing so.
+pub fn Tree::scroll_off_alpha_of(self : Tree, id : NodeId, t : Double) -> Option[Double] {
+  guard self.alive_id(id) else { return Option::None }
+  match self.nodes[id.at].interact.motion.scroll_off {
+    Some(o) =>
+    match o.alpha {
+      Some(f) => Some(scroll_off_untracked(f, t))
+      Option::None => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// That opacity (Tree::scroll_off_alpha_of) as a path a host works out alone, where it says it is one now: nothing
+/// followed. None where it says no opacity, or no path for it.
+pub fn Tree::scroll_off_alpha_path_of(self : Tree, id : NodeId) -> Option[HeadPath] {
+  guard self.alive_id(id) else { return Option::None }
+  match self.nodes[id.at].interact.motion.scroll_off {
+    Some(o) =>
+    match o.alpha_path {
+      Some(f) => {
+        let prev = signals::start_untracked()
+        let p = f()
+        signals::end_untracked(prev)
+        p
+      }
+      Option::None => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// What node `id` is drawn off by its offset alone (Tree::scroll_off_of) as a path a host works out alone, where its
+/// offset says it is one now (View::slides' `path`), and whether across: nothing followed.
+pub fn Tree::scroll_off_path_of(self : Tree, id : NodeId) -> Option[(HeadPath, Bool)] {
+  guard self.alive_id(id) else { return Option::None }
+  match self.nodes[id.at].interact.motion.scroll_off {
+    Some(o) =>
+    match o.path {
+      Some(f) => {
+        let prev = signals::start_untracked()
+        let p = f()
+        signals::end_untracked(prev)
+        match p {
+          Some(p) => Some((p, o.across))
+          Option::None => Option::None
+        }
+      }
+      Option::None => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
 /// How big node `id` is drawn by its own scale alone, as it is placed now (View::scale, what grows it on its way in
 /// with it; 1 where it has none or is let go): what the window draws it at over what it draws its holder at. What
 /// moves the node in its holder's terms (a column's offset: Tree::scroll_off_of) is drawn as big as the holder.
@@ -24353,15 +24411,29 @@ pub fn Tree::glide_end_of(self : Tree, at : Int) -> Option[Double] {
 /// looks alone asked for till then (Tree::glide_end_of). `by` and `till` read nothing followed: what changes them asks
 /// its own frame (a push said). `sliding`, followed: only while it holds is it drawn off so, else drawn where it is laid
 /// out as any other node is (what it holds then never inside one drawn whole as one: a list in it keeps its own group
-/// and the walk that passes over what is far off the window). A page of a stack sliding in and out (packages/nav).
-pub fn View::slides(self : View, by : (Double) -> Double, till : () -> Double, across? : Bool, sliding? : () -> Bool) -> View {
+/// and the walk that passes over what is far off the window). `path`: what `by` is now as a path a host works out
+/// alone (HeadPath, ui::head_path_at: `by(t)` at every moment, to the bit), none where it is no such path (a page in the
+/// hand): where every column moving is moved so, the host draws their frames alone till `till` (@hostapi.self_drive).
+/// `alpha`: how opaque all it holds is drawn at the moment drawn, as one, by its group's header where the host moves
+/// headers by paths alone (@hostapi.ways_here; none else: say it where that holds), `alpha_path` that as a path (as
+/// `path` is `by`'s). A page of a stack sliding in and out, and what slides and fades with it (packages/nav).
+pub fn View::slides(
+  self : View,
+  by : (Double) -> Double,
+  till : () -> Double,
+  across? : Bool,
+  sliding? : () -> Bool,
+  path? : () -> Option[HeadPath],
+  alpha? : (Double) -> Double,
+  alpha_path? : () -> Option[HeadPath],
+) -> View {
   let across = across.unwrap_or(true)
   guard self.live() is Some(_) else { return self }
   let put = fn(on : Bool) {
     guard self.live() is Some(m) else { return }
     if on {
       m.set_scroll_by(self.at)
-      m.set_scroll_off(Some(ScrollOff::{ by, across, till: Some(till) }))
+      m.set_scroll_off(Some(ScrollOff::{ by, across, till: Some(till), path, alpha, alpha_path }))
     } else {
       m.set_scroll_off(Option::None)
       m.set_scroll_by(-1)

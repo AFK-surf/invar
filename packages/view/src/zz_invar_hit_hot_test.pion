@@ -457,7 +457,7 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
   debug_assert(held >= 0, "the row's column holder found")
   let was = t.nodes[held].interact.motion.scroll_off
   let nested = ref_new(0)
-  t.nodes[held].set_scroll_off(Some(ScrollOff::{ till: Option::None, across: false, by: fn(at : Double) {
+  t.nodes[held].set_scroll_off(Some(ScrollOff::{ till: Option::None, path: Option::None, alpha: Option::None, alpha_path: Option::None, across: false, by: fn(at : Double) {
     nested.v = nested.v + 1
     // (once: the nested call reads this offset too)
     if nested.v == 1 {

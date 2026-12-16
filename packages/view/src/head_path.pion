@@ -1,0 +1,65 @@
+// A group's header moved by a path the host can work out alone, frame by frame (H2): where a way (motion's Way, a
+// spring's or a tween's, said once as it sets out) has it at any moment, kept in `lo` to `hi`, then `a` times that and
+// `b` more. What a page sliding in or out reads (nav: its width times its progress) is that and nothing else, so what
+// hosts the tree can move its header to where the app would have drawn it at each frame's moment without waking the
+// app. Said here, worked out by ui (ui::head_path_at) exactly as the app's own way is (motion's Spec::pos_at and
+// Way::value_at, the same numbers in the same order), so the host's frames and the app's are the same to the bit.
+
+///|
+/// How a header's path goes (HeadPath's `kind`).
+pub enum HeadPathKind {
+  /// A spring by damping ratio and stiffness (Compose's SpringSimulation, mass 1).
+  Spring(Double, Double)
+  /// A tween of so many ms on a curve (ui's Ease, by its number: ui::ease_number).
+  Tween(Double, Int)
+}
+
+///|
+/// Where a way is at a moment, as Way::value_at works it out (`from`, `to`, `v0` per second, `start` its cause's
+/// moment, `dur` its length with its `delay`), kept in `lo` to `hi`, then times `a` and `b` more.
+pub struct HeadPath {
+  kind : HeadPathKind
+  delay : Double
+  from : Double
+  to : Double
+  v0 : Double
+  start : Double
+  dur : Double
+  lo : Double
+  hi : Double
+  a : Double
+  b : Double
+}
+
+///|
+/// A way with nothing done to what it says: kept nowhere, times 1, nothing more.
+pub fn HeadPath::new(
+  kind : HeadPathKind,
+  delay~ : Double,
+  from~ : Double,
+  to~ : Double,
+  v0~ : Double,
+  start~ : Double,
+  dur~ : Double,
+) -> HeadPath {
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  HeadPath::{ kind, delay, from, to, v0, start, dur, lo: -inf, hi: inf, a: 1.0, b: 0.0 }
+}
+
+///|
+/// The same way, what it says kept in `lo` to `hi` (before `a` and `b`).
+pub fn HeadPath::kept_in(self : HeadPath, lo : Double, hi : Double) -> HeadPath {
+  HeadPath::{ ..self, lo, hi }
+}
+
+///|
+/// The same way, what it says (kept) times `a` and `b` more, after what was said of it before.
+pub fn HeadPath::then(self : HeadPath, a : Double, b : Double) -> HeadPath {
+  HeadPath::{ ..self, a: self.a * a, b: self.b * a + b }
+}
+
+///|
+/// When it is at its end (Way::end: its time goes on the moments' grid, its length to a whole ms).
+pub fn HeadPath::end(self : HeadPath) -> Double {
+  self.start + self.dur.ceil()
+}

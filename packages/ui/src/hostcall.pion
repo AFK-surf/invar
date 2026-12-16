@@ -197,6 +197,16 @@ pub struct FakeHost {
   priv mut marks_next : Option[Bytes]
   priv mut rows_on_pixels : Bool
   priv mut groups : Bool
+  // (its own frames, H2: the headers' paths said (@hostapi.group_way), till when it draws alone (-1 none), the last
+  // frame the app presented as it handed it, its instances, how many and its headers' places, and how many frames it
+  // drew alone)
+  priv drive_ways : collections::OrderedMap[Int, FixedArray[Double]]
+  priv mut drive_until : Double
+  priv mut drive_inst : FixedArray[Float]
+  priv mut drive_n : Int
+  priv mut drive_spans : Array[Int]
+  priv mut host_frames : Int
+  priv mut ways_on : Bool
   priv keeps_sources : Bool
   priv mut marks_by_hand : Bool
   priv mut picks_by_hand : Bool

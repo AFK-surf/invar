@@ -1,0 +1,95 @@
+// A way's path as a host works it out alone (view::HeadPath, ui::head_path_at) is where the way is (Way::value_at), to the bit, at every
+// moment of 120 Hz and 60 Hz frames, on the moments' grid's edges, for springs under, critically and over damped and
+// for tweens on each curve, with a delay and with a speed it set out at.
+
+///|
+fn hpt_same(w : Way, what : String) -> Unit {
+  let p = match w.head_path() {
+    Some(p) => p
+    None => abort("\{what}: a path")
+  }
+  let s = w.starts_at()
+  let e = w.ends_at()
+  let ats : Array[Double] = []
+  for step in [1000.0 / 120.0, 1000.0 / 60.0, 1.0, 0.37] {
+    let mut t = s - 3.0 * step
+    while t < e + 3.0 * step {
+      ats.push(t)
+      t = t + step
+    }
+  }
+  for d in [-1.0e-7, -4.9e-7, 0.0, 4.9e-7, 5.1e-7, 1.0e-6] {
+    ats.push(s + d)
+    ats.push(e + d)
+    ats.push(s + 16.0 + d)
+  }
+  ats.push(1316.9999999999998)
+  ats.push(1317.0000000000002)
+  for t in ats {
+    let want = w.value_at(t)
+    let got = ui::head_path_at(p, t)
+    if want.to_bits() != got.to_bits() {
+      abort("\{what}: at \{t} the way is \{want}, its path \{got}")
+    }
+  }
+}
+
+///|
+test "head path: a way's path is where the way is, to the bit, for springs and tweens" {
+  for k in 0..<10 {
+    let spec = [
+      spring(ratio=1.0, stiffness=1500.0),
+      spring(ratio=0.5, stiffness=380.0),
+      spring(ratio=0.82, stiffness=700.0, delay=24.0),
+      spring(ratio=1.6, stiffness=900.0),
+      tween(300.0, ease=.Out),
+      tween(250.0, ease=.InOut, delay=40.0),
+      tween(120.0, ease=.Linear),
+      tween(350.0, ease=.Move),
+      tween(500.0, ease=.Flight),
+      tween(180.0, ease=.Leave),
+    ][k]
+    for start in [1000.0, 1316.4, 3.25] {
+      for v in [0.0, 2.7, -4.1] {
+        let w = Way::new(0.0)
+        w.go(1.0, spec, at=start, velocity=v)
+        hpt_same(w, "spec \{k} from \{start} at \{v}/s")
+        // (sent back on its way, from where it is then)
+        w.go(0.0, spec, at=start + 61.3)
+        hpt_same(w, "spec \{k} back from \{start + 61.3}")
+      }
+    }
+  }
+}
+
+///|
+test "head path: kept and moved by its holder after the way, as a page's slide reads it" {
+  let w = Way::new(0.0)
+  w.go(1.0, spring(ratio=0.5, stiffness=380.0), at=1000.0)
+  let p = match w.head_path() {
+    Some(p) => p.kept_in(0.0, 1.0).then(390.0, 0.0).then(1.0, -117.0)
+    None => abort("a path")
+  }
+  let mut t = 990.0
+  while t < w.ends_at() + 20.0 {
+    let x = w.value_at(t)
+    let k = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+    let want = 390.0 * k - 117.0
+    if (want - ui::head_path_at(p, t)).abs() > 1.0e-9 {
+      abort("at \{t}: \{want} and \{ui::head_path_at(p, t)}")
+    }
+    t = t + 1000.0 / 120.0
+  }
+}
+
+///|
+test "head path: none for a way put there at once, at rest, or of another spec" {
+  let w = Way::new(0.0)
+  if w.head_path() is Some(_) {
+    abort("at rest")
+  }
+  w.go(1.0, moved(points=300.0), at=1000.0)
+  if w.head_path() is Some(_) {
+    abort("a Moved spec")
+  }
+}

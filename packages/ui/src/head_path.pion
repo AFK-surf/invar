@@ -1,0 +1,163 @@
+// A group's header's path (view::HeadPath) worked out at a moment as the app's own way is (motion's Spec::pos_at and
+// Way::value_at, the same numbers in the same order): what a host moving a header alone draws is the app's, to the bit.
+
+///|
+/// Where the way alone is at `t` (ms, the one clock), as Way::value_at has it: before it set out, where it set out
+/// from; at its end and after, where its spec has it then.
+pub fn head_path_way_at(self : view::HeadPath, t : Double) -> Double {
+  if self.dur <= 0.0 {
+    self.to
+  } else if t >= self.end() {
+    head_path_pos_at(self, self.dur.ceil())
+  } else if t <= self.start {
+    self.from
+  } else {
+    head_path_pos_at(self, t - self.start)
+  }
+}
+
+///|
+/// What it says at `t`: the way kept in `lo` to `hi`, times `a`, `b` more (view::HeadPath).
+pub fn head_path_at(self : view::HeadPath, t : Double) -> Double {
+  let w = head_path_way_at(self, t)
+  let w = if w < self.lo { self.lo } else if w > self.hi { self.hi } else { w }
+  self.a * w + self.b
+}
+
+///|
+/// Where its spec has it `ms` after it set out (motion's Spec::pos_at, a spring's and a tween's).
+fn head_path_pos_at(self : view::HeadPath, ms : Double) -> Double {
+  let t = gone_ms(ms)
+  if t >= gone_ms(self.dur) {
+    return self.to
+  }
+  if t < self.delay {
+    return self.from
+  }
+  match self.kind {
+    view::HeadPathKind::Spring(ratio, k) =>
+    self.to + head_spring_pos_at(ratio, k, self.from - self.to, self.v0, (t - self.delay) / 1000.0)
+    view::HeadPathKind::Tween(len, ease) => {
+      let ease = ease_of_number(ease)
+      let q = dclamp(t - self.delay, 0.0, len)
+      let f = if len <= 0.0 { 1.0 } else { q / len }
+      self.from + (self.to - self.from) * ease.at(f)
+    }
+  }
+}
+
+///|
+/// Where a spring is `t` seconds after it was let go `d` from its rest with velocity `v` (per second): its displacement
+/// alone (Compose's SpringSimulation.updateValues, mass 1). What motion's springs are worked out by, and a header's
+/// path: one way of working it out for both.
+pub fn head_spring_pos_at(ratio : Double, stiffness : Double, d : Double, v : Double, t : Double) -> Double {
+  let w = stiffness.sqrt()
+  let r = -ratio * w
+  if ratio > 1.0 {
+    let s = w * (ratio * ratio - 1.0).sqrt()
+    let gp = r + s
+    let gm = r - s
+    let b = (gm * d - v) / (gm - gp)
+    let a = d - b
+    a * dmath::exp(gm * t) + b * dmath::exp(gp * t)
+  } else if ratio == 1.0 {
+    (d + (v + w * d) * t) * dmath::exp(-w * t)
+  } else {
+    let wd = w * (1.0 - ratio * ratio).sqrt()
+    let sn = 1.0 / wd * (-r * d + v)
+    let wdt = wd * t
+    dmath::exp(r * t) * (d * dmath::cos(wdt) + sn * dmath::sin(wdt))
+  }
+}
+
+///|
+/// Curve `e` as a number a header's path keeps it by (view::HeadPathKind's Tween), the same on every host.
+pub fn ease_number(e : Ease) -> Int {
+  match e {
+    Ease::Move => 0
+    Ease::Out => 1
+    Ease::Leave => 2
+    Ease::InOut => 3
+    Ease::Linear => 4
+    Ease::Flight => 5
+  }
+}
+
+///|
+/// The curve a number says (ease_number), Linear for none.
+pub fn ease_of_number(n : Int) -> Ease {
+  match n {
+    0 => Ease::Move
+    1 => Ease::Out
+    2 => Ease::Leave
+    3 => Ease::InOut
+    5 => Ease::Flight
+    _ => Ease::Linear
+  }
+}
+
+///|
+/// The numbers a host is told a header's path by (@hostapi.group_way), the same on every host: which of the header's
+/// numbers it moves (0 its place across, 1 down, 2 how far what it holds fades out as one: its 11th), where it is besides (`base`) and the window's scale of the path (`s`), then the
+/// path's: its kind (0 a spring: its damping ratio and stiffness; 1 a tween: its length and curve, ease_number), its
+/// delay, from, to, speed, start, length, kept in lo to hi, times a, b more. The header is at `base + s * path(t)`, as
+/// a Float32, as the app writes it (list_looks).
+pub fn head_way_numbers(slot : Int, base : Double, s : Double, p : view::HeadPath) -> FixedArray[Double] {
+  let (kind, p0, p1) = match p.kind {
+    view::HeadPathKind::Spring(ratio, k) => (0.0, ratio, k)
+    view::HeadPathKind::Tween(len, ease) => (1.0, len, ease.to_double())
+  }
+  [
+    slot.to_double(),
+    base,
+    s,
+    kind,
+    p0,
+    p1,
+    p.delay,
+    p.from,
+    p.to,
+    p.v0,
+    p.start,
+    p.dur,
+    p.lo,
+    p.hi,
+    p.a,
+    p.b,
+  ]
+}
+
+///|
+/// What head_way_numbers said, read back: which number it moves, where besides, the scale, the path.
+pub fn head_way_of_numbers(n : FixedArray[Double]) -> (Int, Double, Double, view::HeadPath) {
+  let kind = if n[3] == 0.0 {
+    view::HeadPathKind::Spring(n[4], n[5])
+  } else {
+    view::HeadPathKind::Tween(n[4], n[5].to_int())
+  }
+  let p = view::HeadPath::new(kind, delay=n[6], from=n[7], to=n[8], v0=n[9], start=n[10], dur=n[11])
+  (n[0].to_int(), n[1], n[2], view::HeadPath::{ ..p, lo: n[12], hi: n[13], a: n[14], b: n[15] })
+}
+
+///|
+/// What a header moved by its path (head_way_numbers) has at `t` of the number it moves: as the app writes it.
+pub fn head_way_at(n : FixedArray[Double], t : Double) -> Float {
+  let (_, base, s, p) = head_way_of_numbers(n)
+  (base + s * head_path_at(p, t)).to_float()
+}
+
+///|
+/// Whether what hosts the window moves the headers of groups it keeps by paths alone, and fades them as one by theirs
+/// (@hostapi.ways_here, groups kept): what slides and fades with a page (View::slides' `alpha`) is drawn so only there.
+pub fn host_moves_heads() -> Bool {
+  self_drive_said.v != Some(false) && groups_on() && hostapi::ways_here()
+}
+
+///|
+/// Whether the host may draw frames alone (@hostapi.self_drive) and fade what slides by paths, as a test says it:
+/// `Some(false)` never (each frame the app's, as on a host that moves no header alone), else as the host says
+/// (None, as a program starts). Said before what reads it is built (nav's pages read it as they are made); kept till
+/// said again or the Tester it was said for is let go.
+pub fn set_self_drive(on : Option[Bool]) -> Unit {
+  self_drive_said.v = on
+}

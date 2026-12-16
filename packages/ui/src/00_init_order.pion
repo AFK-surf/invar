@@ -1152,6 +1152,10 @@ let paint_base : PaintBase = PaintBase::{ sig: 0L, had: false, laid_same: false,
 let in_looks : signals::Ref[Bool] = signals::ref_new(false)
 
 let looks_own : LooksOwn = LooksOwn::{ wake: -1.0, cycling: false, node_pace_hz: 0.0, node_full: false, cycle_paced: false }
+// invar-process-global: a test's saying, as ui's reduced motion is (set_self_drive)
+let self_drive_said : signals::Ref[Option[Bool]] = signals::ref_new(None)
+// invar-process-global: written as the looks are applied and read as that frame ends, within one window's frame
+let head_drive : HeadDrive = HeadDrive::{ ways: [], until: -1.0, pathless: false, others: false, why: "", looks: false, inst: FixedArray::make(0, 0.0f), n: 0, spans: [], kept_for_host: false }
 
 let looks_drawn : signals::Ref[Bool] = signals::ref_new(false)
 

@@ -1070,18 +1070,79 @@ fn Ctx::flat_from(self : Ctx, i0 : Int) -> Unit {
 fn ride_draw_out(s : FixedArray[Float], at : Int) -> Unit {
   let b = at * inst_size
   let id = s[b + 12].to_double().to_int()
+  let fade = s[b + 11]
   match ride_groups.get(id) {
     Some(k) => {
 
       if k.heads() {
-        ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double()) |> ignore
+        let wrote = ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
+        if fade != 0.0f {
+          ride_fade_out(s, at, wrote, fade)
+        }
       } else {
         let first = s[b + 13].to_double().to_int()
         let n = s[b + 14].to_double().to_int()
         ride_put(k, first, n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
+        if fade != 0.0f {
+          ride_fade_out(s, at, n, fade)
+        }
       }
     }
     _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:378:47") }
+  }
+}
+
+///|
+/// The `n` instances of a group drawn out from instance `at` of `s` faded as one by its header's `fade` (how far it
+/// fades out, 1 - its opacity: View::slides' `alpha`), as the host draws them (groups.h's mb_group_out): each drawn at
+/// its opacity times 1 - fade, in a Float32 (its border's, a gradient's end and a gradient glyph's or shape's end too, as
+/// look_inst takes them); what lies in an offscreen layer in it faded by that layer's pop alone; a group of groups
+/// (its rows kept) drawn out whole first, each of theirs faded with it.
+fn ride_fade_out(s : FixedArray[Float], at : Int, n : Int, fade : Float) -> Unit {
+  let keep = 1.0 - fade.to_double()
+  let mut depth = 0
+  for j in at..<(at + n) {
+    let b = j * inst_size
+    let kind = s[b + 5]
+    if kind == 14.0f {
+      depth += 1
+      continue
+    }
+    if kind == 15.0f {
+      depth = if depth > 0 { depth - 1 } else { 0 }
+      if depth == 0 {
+        s[b + 11] = (s[b + 11].to_double() * keep).to_float()
+      }
+      continue
+    }
+    if depth == 0 {
+      s[b + 11] = (s[b + 11].to_double() * keep).to_float()
+      // (a rect's border colour, a gradient's end, a horizontal-gradient glyph's right alpha, or a gradient shape's end
+      // alpha: as a look's opacity takes them, look_inst)
+      if kind == 0.0f || kind == 16.0f {
+        s[b + 15] = (s[b + 15].to_double() * keep).to_float()
+      } else if (kind == 1.0f && s[b + 4] > 0.5f) || is_gradient_shape_inst(s, b) {
+        s[b + 39] = (s[b + 39].to_double() * keep).to_float()
+      }
+    }
+  }
+}
+
+///|
+/// How far what node `id` holds fades out as one at `t` (1 - View::slides' `alpha`, in a Float32): 0 where it says no
+/// opacity, or the host moves no header by a path alone (the header's own opacity then never drawn: what it holds is
+/// drawn whole).
+fn head_fade_of(id : view::NodeId, t : Double) -> Float {
+  if !host_moves_heads() {
+    return 0.0f
+  }
+  match view_app.v {
+    Some(tree) =>
+    match tree.scroll_off_alpha_of(id, t) {
+      Some(a) => (1.0 - a).to_float()
+      Option::None => 0.0f
+    }
+    Option::None => 0.0f
   }
 }
 
@@ -3612,6 +3673,8 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
   for j in 0..<4 {
     a[b + 16 + j] = hc[j].to_float()
   }
+  // (how far what it holds fades out, as one (View::slides' `alpha`): 0 none)
+  a[b + 11] = head_fade_of(id, self.clock)
   let head = FixedArray::make(inst_size, 0.0f)
   a.blit_to(head, len=inst_size, src_offset=b)
   list_heads.push(ListHead::{ loose: None, at: at, head: head, id: id, bx: bx, by: by, ax: 0.0, ay: 0.0, applied_x: bx, applied_y: by, s: s })
