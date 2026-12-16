@@ -1,6 +1,7 @@
 // The iOS host's field edit menu, end to end on a simulator (scripts/test-ios-edit-menu.sh): the real host
 // (libinvar_host_ios.a: MBView, its UITextInput, its UIEditMenuInteraction) driven as the app's field would drive it
-// (mb_host_ime_action, mb_host_set_ime, mb_host_text_menu, from a stand-in app's frames), the system's edit actions
+// (mb_host_ime_action, mb_host_set_ime, mb_host_text_menu, from a stand-in app's frames), the keyboard each kind of
+// field asks for, the system's edit actions
 // sent to the first responder as the menu sends them (select:, selectAll:, copy:, paste:), and what the host told
 // the app back (its text and key callbacks) checked: the menu presented with the system's suggested actions, the word
 // UIKit's own tokenizer picks for Select (adjacent words, the end, spaces, CJK, emoji, combining marks), nothing for
@@ -505,6 +506,34 @@ static void frame(int32_t wid, double w, double h, double scale, double at) {
     }
     case 2: {
       CHECK(![[v valueForKey:@"menuShown"] boolValue], "the menu put away");
+      // the keyboard each kind of field asks for (hostapi ime_action, said before every set_ime): a plain field's, a
+      // number's, a number with a fraction's the decimal pad, focus moving between them and back
+      struct {
+        int kind;
+        UIKeyboardType type;
+        UIReturnKeyType ret;
+        UITextAutocorrectionType correct;
+      } kinds[] = {
+          {0, UIKeyboardTypeDefault, UIReturnKeyDefault, UITextAutocorrectionTypeDefault},
+          {3, UIKeyboardTypeNumbersAndPunctuation, UIReturnKeyDone, UITextAutocorrectionTypeDefault},
+          {7, UIKeyboardTypeDecimalPad, UIReturnKeyDone, UITextAutocorrectionTypeNo},
+          {0, UIKeyboardTypeDefault, UIReturnKeyDefault, UITextAutocorrectionTypeDefault},
+          {7, UIKeyboardTypeDecimalPad, UIReturnKeyDone, UITextAutocorrectionTypeNo},
+          {3, UIKeyboardTypeNumbersAndPunctuation, UIReturnKeyDone, UITextAutocorrectionTypeDefault},
+      };
+      for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        field_says(@"1.5", 3, kinds[i].kind);
+        CHECK(v.isFirstResponder, "kind %d: the field's view keeps the keyboard", kinds[i].kind);
+        CHECK(v.keyboardType == kinds[i].type, "kind %d: keyboard %ld, want %ld", kinds[i].kind, (long)v.keyboardType,
+              (long)kinds[i].type);
+        CHECK(v.returnKeyType == kinds[i].ret, "kind %d: return key %ld, want %ld", kinds[i].kind, (long)v.returnKeyType,
+              (long)kinds[i].ret);
+        CHECK(v.autocorrectionType == kinds[i].correct, "kind %d: corrections %ld", kinds[i].kind,
+              (long)v.autocorrectionType);
+      }
+      fprintf(stderr, "EDITMENU keyboards: plain, number, decimal pad as each kind says\n");
+      // (a key catcher's keyboard the plain one, whatever kind was said)
+      field_says(@"hello world", 11, 0);
       // the word UIKit's tokenizer picks round the caret
       expect_word(v, @"hello world", 11, @"world");       // the end
       expect_word(v, @"hello world", 5, @"hello");        // a word's end, before a space

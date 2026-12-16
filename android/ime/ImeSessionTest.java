@@ -131,6 +131,29 @@ public final class ImeSessionTest {
             expectInt("clean action change adopts authoritative selEnd", s3.mainSelEnd, 2);
         }
 
+        // 4d. Focus moved between a plain field, a number's and a number with a fraction's (ime_action 0 -> 3 -> 7 -> 0,
+        //     the same session): each change makes the keyboard again (restartInput), so the input method is asked
+        //     for the new EditorInfo (ImeKinds), its words as the app says them.
+        {
+            ImeSession s = new ImeSession();
+            s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "ab", 2, 2, 0),
+                    0, false, false, false, false, false, true);
+            int[] kinds = {3, 7, 0, 7};
+            String[] texts = {"12", "1.5", "note", "2,25"};
+            for (int i = 0; i < kinds.length; i++) {
+                ImeSession.Snapshot next = new ImeSession.Snapshot(true, false, kinds[i], 1, false, texts[i],
+                        texts[i].length(), texts[i].length(), 0);
+                expectBool("kind change to " + kinds[i] + " detected", s.willRestartSameEpochEditorForActionChange(next), true);
+                ImeSession.Decision d = s.apply(next, 0, true, true, false, false, false, true);
+                expectEq("kind change to " + kinds[i] + " restarts input", d.action, ImeSession.Action.RESTART_INPUT);
+                expectInt("kind change to " + kinds[i] + " taken", s.mainImeAction, kinds[i]);
+                expectEq("kind change to " + kinds[i] + " takes the field's words", s.mainText, texts[i]);
+            }
+            // (the same kind said again, each frame: nothing made again)
+            ImeSession.Snapshot same = new ImeSession.Snapshot(true, false, 7, 1, false, "2,25", 4, 4, 0);
+            expectBool("same kind again no restart", s.willRestartSameEpochEditorForActionChange(same), false);
+        }
+
         // 5. Enter/exit secret mode (ime_action == 4) and unfocus clears mainText immediately.
         {
             ImeSession s = new ImeSession();

@@ -48,6 +48,8 @@ pub let ime_action_email : Int = 5
 
 pub let ime_action_plain : Int = 6
 
+pub let ime_action_decimal : Int = 7
+
 pub let haptic_long_press : Int = 0
 
 pub let haptic_context_click : Int = 1

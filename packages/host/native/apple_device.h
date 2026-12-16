@@ -383,7 +383,7 @@ void mb_host_keep_awake(int32_t on) {
 }
 
 // device.pion's haptic_*: long press, context click, a handle moved, confirm, reject, a key tapped.
-// the input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed): iOS's keyboard and return key
+// the input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a fraction's: the decimal pad): iOS's keyboard and return key
 // (ios_app.m returnKeyType), the keyboard told again as it changes; nothing on a Mac
 static int32_t ime_action_kind;
 void mb_host_ime_action(int32_t kind) {

@@ -1447,13 +1447,13 @@ static int frames_round(void) {
 
 static void ime_compose(const WCHAR *s, int n, int cursor);
 
-// The system's input method given the window while a field takes the keys, but one of digits (a code) or a secret (a
-// password; @hostapi.ime_action_number, ime_action_secret): an input method there catches the digits and letters
+// The system's input method given the window while a field takes the keys, but one of digits (a code, an amount) or a
+// secret (a password; @hostapi.ime_action_number, ime_action_decimal, ime_action_secret): an input method there catches the digits and letters
 // typed (a Chinese one, on by default, turned 1 into a candidate), and a secret's words would go through it. Without
 // one the keys still come as WM_CHAR, as a keyboard's own. Taken away, what it was composing is let go.
 static void ime_sync(void) {
   if (!ws->h) return;
-  int want = ws->ime_active && (ws->key_catching || (ws->ime_action != 3 && ws->ime_action != 4));
+  int want = ws->ime_active && (ws->key_catching || (ws->ime_action != 3 && ws->ime_action != 7 && ws->ime_action != 4));
   if (want == ws->ime_associated) return;
   if (want) {
     ImmAssociateContextEx(ws->h, NULL, IACE_DEFAULT);

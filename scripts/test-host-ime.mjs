@@ -767,4 +767,32 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   H.setIme(false, 0, 0, 0, 0, "", 0, 0);
 }
 
-console.log("test-host-ime: OK (12 cases)");
+// 13. The keyboard for each kind of field (@hostapi.ime_action): a plain field's, a number's, a number with a
+// fraction's (inputmode=decimal, its Enter key's word done) and back, the textarea's attributes as each says, its
+// words kept in the textarea, its Enter the field's Enter key (7).
+{
+  const want = {
+    0: { inputmode: null, enterkeyhint: null, autocorrect: null },
+    3: { inputmode: "numeric", enterkeyhint: "done", autocorrect: "off" },
+    7: { inputmode: "decimal", enterkeyhint: "done", autocorrect: "off" },
+  };
+  for (const [kind, text] of [[0, "note"], [3, "12"], [7, "1.5"], [0, "again"], [7, "2,25"], [3, "7"]]) {
+    H.imeAction(kind);
+    H.setIme(true, 10, 50, 100, 24, text, text.length, text.length);
+    for (const name of ["inputmode", "enterkeyhint", "autocorrect"]) {
+      assert.equal(ta.getAttribute(name), want[kind][name], `kind ${kind}: ${name}`);
+    }
+    assert.equal(doc.activeElement, ta, `kind ${kind}: the textarea has the focus`);
+    assert.equal(ta.value, text, `kind ${kind}: the field's words in the textarea`);
+    assert.equal(pw.value, "", `kind ${kind}: nothing in the password input`);
+  }
+  H.imeAction(7);
+  H.setIme(true, 10, 50, 100, 24, "3.5", 3, 3);
+  keys.length = 0;
+  ta.dispatch("keydown", { key: "Enter", code: "Enter", metaKey: false, shiftKey: false, ctrlKey: false, altKey: false });
+  assert.deepEqual(keys.slice(0, 1), [[7, 0]], `a decimal field's Enter (done) is the Enter key: ${JSON.stringify(keys)}`);
+  H.imeAction(0);
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
+
+console.log("test-host-ime: OK (13 cases)");

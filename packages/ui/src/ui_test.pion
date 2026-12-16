@@ -5568,3 +5568,42 @@ test "drawn_glass_droplet_roles follows glass order across zoom and contained fr
     t.dispose()
   }
 }
+
+///|
+test "a decimal Field tells the host its keyboard before every set_ime, focus moving between plain, number and decimal" {
+  let plain = Field::new(text="note")
+  let num = Field::new(text="12")
+  let dec = Field::new(text="1.5")
+  let mut sent = ""
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+      let _ = field(col, plain, label="Note", max_lines=1)
+      let _ = field(col, num, label="Count", max_lines=1, ime_action=hostapi::ime_action_number)
+      let _ = field(col, dec, label="Amount", max_lines=1, enter_sends=true, ime_action=hostapi::ime_action_decimal, submitted=fn(
+        s,
+      ) {
+        sent = s
+      })
+    })
+  })
+  t.frame()
+  debug_assert(hostapi::ime_action_decimal == 7, "the decimal kind is 7, the six before it as they were")
+  for step in [(dec, 7, "1.5"), (num, 3, "12"), (dec, 7, "1.5"), (plain, 0, "note"), (dec, 7, "1.5")] {
+    let (f, kind, words) = step
+    let n = t.fake.ime_trace.length()
+    f.focus()
+    t.frame()
+    let tr = ime_trace_from(t.fake.ime_trace, n)
+    debug_assert(t.fake.ime_kind == kind, "kind \{kind} said, got \{t.fake.ime_kind}")
+    debug_assert(tr.length() >= 2 && tr[0] == "action:\{kind}", "action:\{kind} said first: \{ime_trace_str(tr)}")
+    debug_assert(ime_first_on(tr) == "ime:1:\{kind}:\{words}", "its words told as its kind's: \{ime_trace_str(tr)}")
+  }
+  // (the decimal pad's done, a hardware keyboard's Enter: the field's Enter, what sends)
+  t.key(7)
+  t.frame()
+  debug_assert(sent == "1.5", "Enter in the decimal field sends its words: '\{sent}'")
+  dec.let_go()
+  debug_assert(t.fake.ime_kind == hostapi::ime_action_none, "kind cleared after let_go, got \{t.fake.ime_kind}")
+  t.dispose()
+}
