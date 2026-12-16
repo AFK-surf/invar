@@ -206,10 +206,10 @@ test "ui: picture_take_ring takes only a plain ring into a plain untinted pictur
     pic[20] = 3.0f
   }
   reset()
-  debug_assert(picture_take_ring(pic, 0, ring, 0, true).length() == fuse_size, "plain clipped picture takes the ring")
+  debug_assert(picture_take_ring(pic, 0, ring, 0, true, 1.0f).length() == fuse_size, "plain clipped picture takes the ring")
   debug_assert(pic[6] == 0.5f && pic[21] == 1.0f && pic[8] == 0.8f && pic[36] == 12.0f && pic[4] == 12.0f, "written into it")
   reset()
-  debug_assert(picture_take_ring(pic, 0, ring, 0, false).length() == 0, "square picture of an unclipped node keeps its corners")
+  debug_assert(picture_take_ring(pic, 0, ring, 0, false, 1.0f).length() == 0, "square picture of an unclipped node keeps its corners")
   // (each one thing off: nothing taken, the picture as it was)
   let offs : Array[(String, () -> Unit)] = [
     ("tinted", fn() { pic[9] = 0.5f }),
@@ -236,7 +236,7 @@ test "ui: picture_take_ring takes only a plain ring into a plain untinted pictur
     reset()
     f()
     let before = pic.copy()
-    debug_assert(picture_take_ring(pic, 0, ring, 0, true).length() == 0, "\{name}: nothing taken")
+    debug_assert(picture_take_ring(pic, 0, ring, 0, true, 1.0f).length() == 0, "\{name}: nothing taken")
     for j in 0..<inst_size {
       debug_assert(pic[j] == before[j], "\{name}: picture changed at \{j}")
     }
@@ -258,6 +258,7 @@ test "ui: a kept row's picture drawn again as nothing, or otherwise, draws the e
   fuse[12] = 100.0f
   fuse[13] = 60.0f
   fuse[22] = 1.0f
+  fuse[23] = 1.0f
   let c = g()
   let n0 = c.ninst
   push_clip(0.0, 0.0, 240.0, 200.0)
@@ -435,6 +436,154 @@ test "ui: a picture that takes its box's edge in keeps a navigation's cut of tha
       debug_assert(found, "\{path} ring=\{ring}: picture drawn")
     }
     check("view_paint", c.inst, c.ninst)
+    t.dispose()
+  }
+}
+
+fn prf_nested(frame : view::View, alpha : Double, edge : Int64, radius~ : Double = 6.0) -> Unit {
+  frame.size(48.0, 48.0).clips(true).radius(radius).alpha(alpha)
+  frame.box(fn(iv : view::View) {
+    iv.size(48.0, 48.0).clips(true).radius(radius).edge((0.5, edge))
+    iv.box(fn(i : view::View) { i.size(48.0, 48.0).image_covers(true).image_fades(false).image(Some(("mem:prf-nested", "", 256))) |> ignore }) |> ignore
+  }) |> ignore
+}
+
+test "ui: faded picture drops only the matching rounded clip and keeps an outer cut" {
+  for pair in [(0.0, 6.0), (12.0, 6.0), (0.0, 999.0)] {
+    let (outer, radius) = pair
+    let t = Tester::tree(
+      fn(root : view::View) {
+        add_image("mem:prf-nested", prf_png(40, 44, 47))
+        root.size(96.0, 96.0).pad_all(24.0)
+        root.box(fn(box : view::View) {
+          box.size(48.0, 48.0).clips(true).radius(outer)
+          box.box(fn(frame : view::View) { prf_nested(frame, 0.78, 0xDFE0E2FFL, radius=radius) }) |> ignore
+        }) |> ignore
+      },
+      w=96.0,
+      h=96.0,
+      scale=1.5,
+      finish=true,
+    )
+    t.draw()
+    t.frame(ms=16.0)
+    let a = g().inst
+    let seen = prf_seen(a, g().ninst)
+    debug_assert(seen.fused == 1 && seen.rings == 0, "nested picture folded")
+    let b = seen.fused_at * inst_size
+    debug_assert(a[b + 11] == 0.78f && a[b + 21] == 1.0f, "shared opacity applied once")
+    for j in 0..<4 {
+      debug_assert(a[b + 24 + j] == outer.to_float() && a[b + 44 + j] == 0.0f, "remaining radius \{outer} at \{j}: \{a[b + 24 + j]}, \{a[b + 44 + j]}")
+      let bound = if outer == 0.0 { 0.0f } else if j < 2 { 24.0f } else { 72.0f }
+      debug_assert(a[b + 60 + j] == bound && a[b + 28 + j] == (if outer == 0.0 { 0.0f } else { 1.0f }), "remaining clip bounds and smoothing")
+    }
+    t.dispose()
+  }
+}
+
+test "ui: faded picture replays its own border opacity in kept rows and lists" {
+  for alpha in [0.55, 0.78] {
+    let scroll = view::Scroll::list()
+    let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=700.0, scale=1.0, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(false)
+    t.motion_unjudged(true)
+    add_image("mem:prf-nested", prf_png(40, 44, 47))
+    set_view_app(fn(root : view::View) {
+      root.as_col().size(400.0, 700.0)
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 400 }, 60.0, fn(row : view::View, _i : () -> Int) {
+          row.height(60.0)
+          row.box(fn(frame : view::View) {
+            frame.over_xy(8.0, 6.0)
+            prf_nested(frame, alpha, 0xDFE0E266L)
+          }) |> ignore
+        }, scroll=scroll) |> ignore
+      }) |> ignore
+    })
+    t.draw()
+    for step in 1..<5 {
+      scroll.put(step.to_double() * 37.0)
+      t.frame_at(step.to_double() * 16.0)
+      let (a, n) = rcr_frame()
+      let seen = prf_seen(a, n)
+      debug_assert(seen.fused >= 8 && seen.rings == 0, "step \{step}: \{seen.fused} folded")
+      for i in 0..<n {
+        let b = i * inst_size
+        if a[b + 5] == 4.0f {
+          debug_assert(a[b + 11] == alpha.to_float() && prf_near(a[b + 21].to_double(), 0.4), "replayed opacity \{a[b + 11]}, \{a[b + 21]}")
+          debug_assert(a[b + 24] == 0.0f, "matching clip on replay")
+        }
+      }
+      let k = collections::opt_unwrap(rcr_list())
+      debug_assert(!k.pictures().is_empty() && g().list_pictures_same(k), "list pictures replay exactly")
+    }
+    t.dispose()
+  }
+}
+
+test "ui: a folded picture retains a different clip and promotes a second rounded shape intact" {
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[2] = 48.0f
+  a[3] = 48.0f
+  a[4] = 6.0f
+  a[5] = 4.0f
+  for j in 0..<4 {
+    a[60 + j] = if j < 2 { 0.0f } else { 48.0f }
+    a[24 + j] = 6.0f
+    a[28 + j] = 1.0f
+    a[40 + j] = if j < 2 { -1.0f } else { 49.0f }
+    a[44 + j] = 12.0f
+    a[48 + j] = -1.0f
+  }
+  for slot in [32, 60, 61, 62, 63, 25, 30] {
+    let changed = a.copy()
+    changed[slot] = if slot == 30 { -1.0f } else { changed[slot] + 0.01f }
+    let before = changed.copy()
+    strip_identical_rclip(changed, 0)
+    for j in 0..<inst_size {
+      debug_assert(changed[j] == before[j], "different shape at \{slot} changed slot \{j}")
+    }
+  }
+  strip_identical_rclip(a, 0)
+  for j in 0..<4 {
+    debug_assert(a[60 + j] == (if j < 2 { -1.0f } else { 49.0f }) && a[24 + j] == 12.0f && a[28 + j] == -1.0f, "outer corner \{j}")
+  }
+  for j in 40..<52 {
+    debug_assert(a[j] == 0.0f, "outer slot \{j} cleared")
+  }
+}
+
+test "ui: a translucent border stays separate while its picture fades independently" {
+  for alpha in [0.4, 0.5, 1.0] {
+    let fading = alpha == 1.0
+    let t = prf_tree(3.0, 0xDFE0E266L, fn(_iv, i, _l) {
+      i.alpha(alpha).image_fades(fading) |> ignore
+    })
+    if fading {
+      t.run_for(image_fade_ms * 0.5)
+    }
+    let c = g()
+    let check = fn() {
+      let seen = prf_seen(c.inst, c.ninst)
+      debug_assert(seen.pictures == 1 && seen.fused == 0 && seen.rings == 1, "independent alpha \{alpha}: pictures=\{seen.pictures}, fused=\{seen.fused}, rings=\{seen.rings}")
+      for i in 0..<c.ninst {
+        let b = i * inst_size
+        if c.inst[b + 5] == 4.0f {
+          let value = c.inst[b + 11].to_double()
+          debug_assert(if fading { value > 0.4 && value < 0.99 } else { prf_near(value, alpha) }, "independent picture opacity \{value}")
+          debug_assert(c.inst[b + 21] == 0.0f, "no border alpha in picture")
+        }
+      }
+    }
+    check()
+    c.ninst = 0
+    push_clip(0.0, 0.0, 240.0, 200.0)
+    c.tree_shot_paint(collections::opt_unwrap(view_tree()))
+    pop_clip()
+    check()
     t.dispose()
   }
 }

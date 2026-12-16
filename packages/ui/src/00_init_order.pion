@@ -3745,8 +3745,8 @@ let picture_last : FixedArray[Int] = [-1, -1, -1, -1, 0, 0, -1, -1]
 let ride_no_fuse : FixedArray[Float] = []
 
 // How many numbers what a picture took in is (view_host.pion picture_take_ring): the ring's width, colour (3), alpha,
-// corners (5), box (4), fades (8), and whether its node cut the picture.
-let fuse_size : Int = 23
+// corners (5), box (4), fades (8), whether its node cut the picture, and its node's effective opacity.
+let fuse_size : Int = 24
 
 // invar-process-global: immutable shared empty sentinel (the clip a ride spot's picture took its edge in under: none)
 let ride_no_fuse_clip : FixedArray[Double] = []

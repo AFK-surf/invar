@@ -191,3 +191,71 @@ test "picture_cut_short_of_its_foot_keeps_its_own_cut_gpu_offscreen" {
   }
   prf_check(result == "", "cut short of its foot:" + result)
 }
+
+test "faded_picture_under_matching_clip_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let dir = hostapi::process_env("INVAR_RING_FOLD_SHOT_DIR")
+  let dark = pixels::Canvas::new(32, 32)
+  dark.fill(ui::rgba(40, 44, 47, 255))
+  let png = pixels::png(32, 32, dark.pixels())
+  for sc in [1.5, 3.0] {
+    let mut reference = FixedArray::make(0, 0.to_byte())
+    for nested in [false, true] {
+      let tag = "\{(sc * 100.0).round().to_int()}_\{nested}"
+      let path = if dir != "" { dir + "/fade_\{tag}.png" } else { film_test_tmp("invar_fade_\{process_id()}_\{tag}.png") }
+      let ok = picture(
+        fn(root : view::View) {
+          ui::add_image("mem:prf-fade", png)
+          root.as_col().size(96.0, 96.0).bg(0xFFFFFFFFL).pad_all(16.0)
+          root.box(fn(frame : view::View) {
+            frame.size(64.0, 64.0).alpha(0.78).clips(nested).radius(6.0)
+            frame.box(fn(iv : view::View) {
+              iv.size(64.0, 64.0).clips(true).radius(6.0).edge((0.5, 0xDFE0E2FFL))
+              iv.box(fn(i : view::View) { i.size(64.0, 64.0).image_covers(true).image_fades(false).image(Some(("mem:prf-fade", "", 256))) |> ignore }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        },
+        path=path,
+        w=96.0,
+        h=96.0,
+        scale=sc,
+      )
+      prf_check(ok, "render failed at \{tag}")
+      let (w, h, px) = halo_load_rgba(path)
+      if dir == "" {
+        let _ = remove_file(path)
+      }
+      if !nested {
+        reference = px
+        continue
+      }
+      prf_check(w == (96.0 * sc).to_int() && h == w && px.length() == reference.length(), "size at \{tag}")
+      let border = [223, 224, 226]
+      let image = [40, 44, 47]
+      for y in 0..<h {
+        for x in 0..<w {
+          let o = (y * w + x) * 4
+          let dx = (x.to_double() + 0.5) / sc - 48.0
+          let dy = (y.to_double() + 0.5) / sc - 48.0
+          let sd = prf_sd_rrect(dx, dy, 32.0, 32.0, 6.0) * sc
+          let coverage = prf_dmax(0.0, prf_dmin(1.0, 0.5 - sd)) * 0.78
+          let inner = prf_dmax(0.0, prf_dmin(1.0, 0.5 - sd - 0.5 * sc))
+          for ch in 0..<3 {
+            let v = px[o + ch].to_int()
+            let band = border[ch].to_double() * (1.0 - inner) + image[ch].to_double() * inner
+            let want = (255.0 * (1.0 - coverage) + band * coverage).round().to_int()
+            // Allow one quantization step for the GPU blend. A second clip must change no pixel.
+            if px[o + ch] != reference[o + ch] || (v - want).abs() > 1 {
+              prf_check(false, "\{tag} (\{x},\{y}) channel \{ch}: \{v}, single clip \{reference[o + ch].to_int()}, expected \{want}")
+            }
+            if x > 0 && x < w / 2 && v > px[o + ch - 4].to_int() {
+              prf_check(false, "non-monotone rim at \{tag} (\{x},\{y})")
+            }
+          }
+        }
+      }
+    }
+  }
+}
