@@ -4605,18 +4605,18 @@ def _run_downstream_redline_audit(target_dir, add_diag):
 RETIRED_NAME_ALLOWLIST = "scripts/retired-name-allowlist.json"
 # The retired framework's name, split so this file is no hit of its own (E025).
 _RETIRED_NAME = "mb" + "ui"
-_RETIRED_NAME_BINARY_EXTS = {
-    ".png", ".webp", ".jpg", ".jpeg", ".gif", ".ico", ".mp4", ".mov", ".woff", ".woff2", ".ttf", ".otf", ".wasm",
-    ".jar", ".zip", ".gz", ".a", ".o", ".so", ".dylib", ".dll", ".exe", ".pdf",
-}
+# A file is binary, and its contents unread, when its first 8000 bytes hold a NUL: what `git grep -I` skips. Its name
+# says nothing (a plain-text `.pdf` is read).
+_RETIRED_NAME_BINARY_SNIFF = 8000
 
 
 def retired_name_audit(root, rel_files):
     """INVAR_E025: the retired framework's name (any case) may stay only where RETIRED_NAME_ALLOWLIST says why.
 
-    Each allowlist entry is {"file", "text", "why"}: a line of `file` that is `text` (stripped; "*": any line of it) may name
-    it. Returns (file, line, message, fixit) for every other line naming it, every entry that no longer matches (so
-    the list shrinks as the old names go) and a list that cannot be read."""
+    Each allowlist entry is {"file", "text", "why"}: the line of `file` that is exactly `text` (stripped) may name it;
+    there is no whole-file entry, so new prose in a kept file is still a hit. Returns (file, line, message, fixit) for
+    every other line naming it, every tracked path naming it (line 0; no entry allows one), every entry that no longer
+    matches (so the list shrinks as the old names go) and a list that cannot be read."""
     out = []
     allow_fp = os.path.join(root, RETIRED_NAME_ALLOWLIST)
     entries = []
@@ -4626,6 +4626,8 @@ def retired_name_audit(root, rel_files):
         for i, e in enumerate(data.get("entries") if isinstance(data, dict) else None):
             if not (isinstance(e, dict) and all(isinstance(e.get(k), str) and e.get(k) for k in ("file", "text", "why"))):
                 raise ValueError(f"entry {i} needs non-empty string file, text and why")
+            if e["text"].strip() == "*":
+                raise ValueError(f"entry {i} allows all of {e['file']}: list each line it keeps instead")
             entries.append(e)
     except FileNotFoundError:
         entries = []
@@ -4638,7 +4640,10 @@ def retired_name_audit(root, rel_files):
         by_file.setdefault(e["file"], []).append(i)
     needle = _RETIRED_NAME.encode()
     for rel in sorted(rel_files):
-        if rel == RETIRED_NAME_ALLOWLIST or os.path.splitext(rel)[1].lower() in _RETIRED_NAME_BINARY_EXTS:
+        if _RETIRED_NAME in rel.lower():
+            out.append((rel, 0, f"The retired framework's name in the path `{rel}`",
+                        "Rename the file or directory to say what is true now (Invar, its package)."))
+        if rel == RETIRED_NAME_ALLOWLIST:
             continue
         fp = os.path.join(root, rel)
         try:
@@ -4646,12 +4651,12 @@ def retired_name_audit(root, rel_files):
                 raw = fb.read()
         except OSError:
             continue
-        if b"\x00" in raw[:2048] or needle not in raw.lower():
+        if b"\x00" in raw[:_RETIRED_NAME_BINARY_SNIFF] or needle not in raw.lower():
             continue
         for ln, text in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
             if _RETIRED_NAME not in text.lower():
                 continue
-            hit = [i for i in by_file.get(rel, ()) if entries[i]["text"] in ("*", text.strip())]
+            hit = [i for i in by_file.get(rel, ()) if entries[i]["text"] == text.strip()]
             for i in hit:
                 used[i] = True
             if not hit:
@@ -4663,6 +4668,81 @@ def retired_name_audit(root, rel_files):
             out.append((RETIRED_NAME_ALLOWLIST, 1, f"Allowlist entry for `{e['file']}` (`{e['text']}`) matches nothing",
                         "Remove the entry."))
     return out
+
+
+def w005_allowlist_hits(content, skip_files, pat):
+    """W005 over the retired-name allowlist, read as JSON: every key and string value is checked (duplicate keys
+    included), except the `text` of a member of the top-level `entries` whose `file` is one W005 skips (its verbatim
+    quote of a notice line; E025 fails it once that line is gone). Of duplicate keys, as for E025, the last counts.
+
+    Returns [(line, match)], each at the first line holding that string as JSON writes it (else line 1), or None when
+    the file is not JSON (then it is checked line by line like any file, and E025 reports it)."""
+
+    class Obj(list):
+        """A JSON object as its (key, value) pairs, in order, duplicates kept."""
+
+    try:
+        data = json.loads(content, object_pairs_hook=Obj)
+    except ValueError:
+        return None
+    lines = content.splitlines()
+
+    at = [0]  # the walk follows the file, so each string is looked for from where the one before it was found
+
+    def line_of(value, key):
+        encs = (json.dumps(value, ensure_ascii=False), json.dumps(value))
+        wants = ([json.dumps(key, ensure_ascii=False) + ": " + e for e in encs] if key is not None else []) + list(encs)
+        for start in (at[0], 0):
+            for want in wants:
+                for i in range(start, len(lines)):
+                    if want in lines[i]:
+                        at[0] = i
+                        return i + 1
+        return 1
+
+    hits = []
+
+    def check(value, key=None):
+        m = pat.search(value)
+        if m:
+            hits.append((line_of(value, key), m.group(0)))
+
+    def exempt_text_index(entry):
+        """The index of the pair W005 does not check in a member of `entries`, or None."""
+        last = {k: i for i, (k, _v) in enumerate(entry)}
+        f, t = last.get("file"), last.get("text")
+        if f is None or t is None or not isinstance(entry[t][1], str):
+            return None
+        fv = entry[f][1]
+        return t if isinstance(fv, str) and fv in skip_files else None
+
+    def walk(node, key=None, entry=False):
+        if isinstance(node, Obj):
+            skip = exempt_text_index(node) if entry else None
+            for i, (k, v) in enumerate(node):
+                check(k)
+                if i == skip:
+                    line_of(v, k)
+                    continue
+                walk(v, k, entry=False)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+        elif isinstance(node, str):
+            check(node, key)
+
+    if isinstance(data, Obj):
+        last_entries = max((i for i, (k, _v) in enumerate(data) if k == "entries"), default=None)
+        for i, (k, v) in enumerate(data):
+            check(k)
+            if i == last_entries and isinstance(v, list) and not isinstance(v, Obj):
+                for e in v:
+                    walk(e, entry=True)
+            else:
+                walk(v, k)
+    else:
+        walk(data)
+    return sorted(hits)
 
 
 def cmd_audit(args):
@@ -5137,9 +5217,7 @@ def _cmd_audit_body(
     # E025: the retired framework's name only where scripts/retired-name-allowlist.json says why
     rc_rn, rn_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)
     if rc_rn == 0 and rn_out:
-        for rn_file, rn_line, rn_msg, rn_fix in retired_name_audit(
-            INVAR_ROOT, [r for r in rn_out.split("\0") if r and not r.startswith("LICENSES/")]
-        ):
+        for rn_file, rn_line, rn_msg, rn_fix in retired_name_audit(INVAR_ROOT, [r for r in rn_out.split("\0") if r]):
             add_diag("INVAR_E025_RETIRED_NAME", "error", rn_file, rn_line, rn_msg, rn_fix)
 
     # W005: Stale brand & internal host leak check across tracked repository files
@@ -5169,6 +5247,8 @@ def _cmd_audit_body(
         ]),
         re.IGNORECASE | re.ASCII,
     )
+    # Narrow exemption: a retired-name allowlist entry quoting a line of a file W005 skips (the legal notices) quotes
+    # it verbatim; E025 fails the entry once the quoted line is gone.
     w005_rel_files = []
     rc_ls, ls_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)
     if rc_ls == 0 and ls_out:
@@ -5214,23 +5294,31 @@ def _cmd_audit_body(
             # All W005 needles are pure ASCII; UTF-8 never emits ASCII bytes inside multi-byte sequences,
             # so bytes.lower() pre-filtering is exact for both ASCII and UTF-8 files.
             low = raw.lower()
-            if not any(needle in low for needle in w005_needles):
+            # (the allowlist is read as JSON, whose escapes such as `\u002e` hide a needle from this byte filter)
+            if rel != RETIRED_NAME_ALLOWLIST and not any(needle in low for needle in w005_needles):
                 continue
-            with open(fp, "r", encoding="utf-8", errors="replace") as f:
-                for ln, text in enumerate(f, 1):
+            content = raw.decode("utf-8", errors="replace")
+            hits = (
+                w005_allowlist_hits(content, w005_skip_files, stale_pat) if rel == RETIRED_NAME_ALLOWLIST else None
+            )
+            if hits is None:
+                hits = []
+                for ln, text in enumerate(content.splitlines(), 1):
                     # Narrow exemption: hygiene rule pattern definition line only
                     if rel == "scripts/check-android-host.sh" and text.lstrip().startswith("BAD_PATTERN="):
                         continue
                     m = stale_pat.search(text)
                     if m:
-                        add_diag(
-                            "INVAR_W005_STALE_BRAND",
-                            "error",
-                            rel,
-                            ln,
-                            f"Stale brand or internal host reference `{m.group(0)}` in public file",
-                            f"Remove or replace `{m.group(0)}` with a neutral public name.",
-                        )
+                        hits.append((ln, m.group(0)))
+            for ln, found in hits:
+                add_diag(
+                    "INVAR_W005_STALE_BRAND",
+                    "error",
+                    rel,
+                    ln,
+                    f"Stale brand or internal host reference `{found}` in public file",
+                    f"Remove or replace `{found}` with a neutral public name.",
+                )
         except OSError:
             continue
 
