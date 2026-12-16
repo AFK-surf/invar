@@ -110,6 +110,17 @@ function makeMockGpu({
         getMappedRange: () => new ArrayBuffer(256),
         unmap() {},
       }),
+      createRenderBundleEncoder: () => {
+        const cmds = [];
+        return {
+          setPipeline(p) { cmds.push(['setPipeline', p]); },
+          setBindGroup(i, bg, offs) { cmds.push(['setBindGroup', i, bg, offs]); },
+          draw(...a) { cmds.push(['draw', a]); },
+          drawIndexed(...a) { cmds.push(['drawIndexed', a]); },
+          drawIndirect(...a) { cmds.push(['drawIndirect', a]); },
+          finish: () => ({ _cmds: cmds }),
+        };
+      },
       createCommandEncoder: () => ({
         beginRenderPass: () => ({
           setPipeline() {},
@@ -117,6 +128,21 @@ function makeMockGpu({
           setViewport() {},
           setScissorRect() {},
           draw() {},
+          drawIndexed() {},
+          drawIndirect() {},
+          executeBundles(bundles) {
+            if (!bundles) return;
+            for (const b of bundles) {
+              if (!b || !b._cmds) continue;
+              for (const [op, a, c, d] of b._cmds) {
+                if (op === 'setPipeline') this.setPipeline(a);
+                else if (op === 'setBindGroup') this.setBindGroup(a, c, d);
+                else if (op === 'draw') this.draw(...a);
+                else if (op === 'drawIndexed') this.drawIndexed(...a);
+                else if (op === 'drawIndirect') this.drawIndirect(...a);
+              }
+            }
+          },
           end() {},
         }),
         beginComputePass: () => ({
@@ -4137,4 +4163,633 @@ test('PR9 R4: wgpuSlotSame refreshes lastFrame and frameGlassClock ticks once pe
   assert.equal(createTexCount, 0, `multi-dirty + follow-up frame must allocate 0 textures, got ${createTexCount}`);
 
   env.H.stop();
+});
+
+test('PR10 Stage 3: zero cold-start cull compile, error-scope isolation, and INVAR_WEB_GPU_DRIVEN=0 switch', async () => {
+  const mkRect = (x, y, w, h, r, g, b, a = 1) => {
+    const o = inst(x, y, w, h, 0, r, g, b, a);
+    o[16] = -1e9; o[17] = -1e9; o[18] = 1e9; o[19] = 1e9;
+    return o;
+  };
+  const pack = (items) => {
+    const buf = new Float64Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) buf.set(items[i], i * 64);
+    return buf;
+  };
+
+  // Part 1: Small UI (n < 1024) must trigger 0 Compute Cull shader/pipeline compilations
+  {
+    const mock = makeMockGpu();
+    const shaderLabels = [];
+    const computeEntries = [];
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origMod = dev.createShaderModule.bind(dev);
+        dev.createShaderModule = (desc) => {
+          if (desc && desc.label) shaderLabels.push(desc.label);
+          return origMod(desc);
+        };
+        const origCp = dev.createComputePipelineAsync.bind(dev);
+        dev.createComputePipelineAsync = async (desc) => {
+          if (desc && desc.compute && desc.compute.entryPoint) computeEntries.push(desc.compute.entryPoint);
+          return origCp(desc);
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.H.run('pr10-cold', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const items = [];
+    for (let i = 0; i < 200; i++) items.push(mkRect(i * 2, 10, 20, 20, 0.2, 0.5, 0.8));
+    const buf = pack(items);
+    for (let f = 0; f < 3; f++) {
+      env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+      await flushMicrotasks(24);
+    }
+    assert.equal(env.H.backendKind(), 'webgpu');
+    assert.ok(!shaderLabels.includes('invar-cull-cs'), 'small UI (n < 1024) must not compile invar-cull-cs');
+    assert.equal(computeEntries.filter((e) => e.startsWith('cs_cull_')).length, 0, 'small UI must compile 0 cs_cull_* pipelines');
+    env.H.stop();
+  }
+
+  // Part 2: ensureCullResources error-scope isolation (cull compile error stays on WebGPU direct draw, never falls back to WebGL2)
+  {
+    const mock = makeMockGpu();
+    let cullFailCount = 0;
+    let directDraws = 0;
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origCp = dev.createComputePipelineAsync.bind(dev);
+        dev.createComputePipelineAsync = async (desc) => {
+          if (desc && desc.compute && desc.compute.entryPoint && desc.compute.entryPoint.startsWith('cs_cull_')) {
+            cullFailCount++;
+            throw new Error('injected cull WGSL failure');
+          }
+          return origCp(desc);
+        };
+        const origRbe = dev.createRenderBundleEncoder.bind(dev);
+        dev.createRenderBundleEncoder = (desc) => {
+          const rbe = origRbe(desc);
+          const origDraw = rbe.draw.bind(rbe);
+          rbe.draw = (...pa) => { directDraws++; return origDraw(...pa); };
+          return rbe;
+        };
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = (...ea) => {
+          const enc = origEnc(...ea);
+          const origRp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (d) => {
+            const p = origRp(d);
+            const origDraw = p.draw.bind(p);
+            p.draw = (...pa) => { directDraws++; return origDraw(...pa); };
+            return p;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.H.run('pr10-cull-err', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const items = [];
+    for (let i = 0; i < 1200; i++) items.push(mkRect((i % 40) * 10, Math.floor(i / 40) * 10, 8, 8, 0.3, 0.6, 0.9));
+    const buf = pack(items);
+    for (let f = 0; f < 4; f++) {
+      env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+      await flushMicrotasks(24);
+    }
+    assert.equal(env.H.backendKind(), 'webgpu', 'cull compute failure must stay on WebGPU, never fall back to WebGL2');
+    assert.ok(cullFailCount > 0, 'expected cull compute compilation to be attempted on n >= 1024');
+    assert.ok(directDraws > 0, 'expected direct draw to keep rendering after cull compute failure');
+    env.H.stop();
+  }
+
+  // Part 3: INVAR_WEB_GPU_DRIVEN=0 disables incremental skip, RenderBundle, and Compute Cull
+  {
+    const mock = makeMockGpu();
+    let instWrites = 0;
+    let bundleEncodes = 0;
+    let cullCompiles = 0;
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origWb = dev.queue.writeBuffer.bind(dev.queue);
+        dev.queue.writeBuffer = (buf, off, data, dataOff, size) => {
+          const bytes = size !== undefined ? size * (data.BYTES_PER_ELEMENT || 1) : (data.byteLength || 0);
+          if (bytes >= 1200 * 256) instWrites++;
+          return origWb(buf, off, data, dataOff, size);
+        };
+        const origRbe = dev.createRenderBundleEncoder.bind(dev);
+        dev.createRenderBundleEncoder = (desc) => { bundleEncodes++; return origRbe(desc); };
+        const origCp = dev.createComputePipelineAsync.bind(dev);
+        dev.createComputePipelineAsync = async (desc) => {
+          if (desc && desc.compute && desc.compute.entryPoint && desc.compute.entryPoint.startsWith('cs_cull_')) cullCompiles++;
+          return origCp(desc);
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu&INVAR_WEB_GPU_DRIVEN=0', mockGpu: mock });
+    env.H.run('pr10-off', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const items = [];
+    for (let i = 0; i < 1200; i++) items.push(mkRect((i % 40) * 10, Math.floor(i / 40) * 10, 8, 8, 0.3, 0.6, 0.9));
+    const buf = pack(items);
+    for (let f = 0; f < 3; f++) {
+      env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+      await flushMicrotasks(24);
+    }
+    assert.equal(instWrites, 3, 'INVAR_WEB_GPU_DRIVEN=0 must upload full instBuf every frame');
+    assert.equal(bundleEncodes, 0, 'INVAR_WEB_GPU_DRIVEN=0 must not create GPURenderBundle');
+    assert.equal(cullCompiles, 0, 'INVAR_WEB_GPU_DRIVEN=0 must not compile Compute Cull');
+    env.H.stop();
+  }
+});
+
+test('PR10 Stage 3: incremental instBuf upload, GPURenderBundle reuse/invalidation, and layerRender/resize safety', async () => {
+  const mkRect = (x, y, w, h, r, g, b, a = 1) => {
+    const o = inst(x, y, w, h, 0, r, g, b, a);
+    o[16] = -1e9; o[17] = -1e9; o[18] = 1e9; o[19] = 1e9;
+    return o;
+  };
+  const pack = (items) => {
+    const buf = new Float64Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) buf.set(items[i], i * 64);
+    return buf;
+  };
+
+  const mock = makeMockGpu();
+  let instBufRef = null;
+  let uboBufRef = null;
+  const instWrites = [];
+  const uboWrites = [];
+  let bundleCreateCount = 0;
+  let executeBundlesCount = 0;
+  const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const ad = await origReq(...a);
+    const origDev = ad.requestDevice.bind(ad);
+    ad.requestDevice = async (...da) => {
+      const dev = await origDev(...da);
+      const origCreateBuf = dev.createBuffer.bind(dev);
+      dev.createBuffer = (desc) => {
+        const b = origCreateBuf(desc);
+        b._desc = desc;
+        if ((desc.usage & 0x80) && desc.size >= 4096 * 256) instBufRef = b;
+        if ((desc.usage & 0x40) && !uboBufRef && desc.size >= 624 * 16) uboBufRef = b;
+        return b;
+      };
+      const origWb = dev.queue.writeBuffer.bind(dev.queue);
+      dev.queue.writeBuffer = (buf, off, data, dataOff, size) => {
+        const bytes = size !== undefined ? size * (data.BYTES_PER_ELEMENT || 1) : (data.byteLength || 0);
+        if (buf === instBufRef) instWrites.push({ off, bytes });
+        if (buf === uboBufRef) uboWrites.push({ off, bytes });
+        return origWb(buf, off, data, dataOff, size);
+      };
+      const origRbe = dev.createRenderBundleEncoder.bind(dev);
+      dev.createRenderBundleEncoder = (desc) => {
+        bundleCreateCount++;
+        return origRbe(desc);
+      };
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = (...ea) => {
+        const enc = origEnc(...ea);
+        const origRp = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (d) => {
+          const p = origRp(d);
+          const origEx = p.executeBundles.bind(p);
+          p.executeBundles = (bundles) => {
+            executeBundlesCount += bundles.length;
+            return origEx(bundles);
+          };
+          return p;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return ad;
+  };
+
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+  env.H.run('pr10-inc', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const items = [];
+  for (let i = 0; i < 600; i++) items.push(mkRect((i % 30) * 10, Math.floor(i / 30) * 10, 8, 8, 0.2, 0.4, 0.7));
+  const buf = pack(items);
+
+  // Frame 1: firstValidated = false -> full upload, no bundle yet
+  env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  assert.equal(instWrites.length, 1);
+  assert.equal(instWrites[0].bytes, (items.length + 1) * 256);
+
+  // Frame 2: identical buffer, firstValidated = true -> 0-byte instBuf upload, records RenderBundle
+  instWrites.length = 0;
+  env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  assert.equal(instWrites.length, 0, 'identical frame must upload 0 bytes to instBuf');
+  // Warm up once more in case fastRect finished compiling after Frame 2
+  env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  const steadyBundleCount = bundleCreateCount;
+  const steadyExecBefore = executeBundlesCount;
+  assert.ok(steadyBundleCount >= 1, 'validated solid frame must record GPURenderBundle');
+
+  // Frame 3: mutate 1 instance (index 100) -> <= 256 B upload, hits cached RenderBundle, 0-byte uboBuf upload!
+  instWrites.length = 0;
+  uboWrites.length = 0;
+  buf[100 * 64 + 8] = 0.99;
+  buf[100 * 64 + 9] = 0.11;
+  env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  assert.equal(instWrites.length, 1, '1-instance mutation must trigger 1 dirty-range writeBuffer');
+  assert.ok(instWrites[0].bytes > 0 && instWrites[0].bytes <= 256, `expected <= 256 B upload for 1 instance, got ${instWrites[0].bytes}`);
+  assert.equal(bundleCreateCount, steadyBundleCount, '1-instance data mutation must hit cached GPURenderBundle without re-recording');
+  assert.equal(executeBundlesCount, steadyExecBefore + 1);
+  assert.equal(uboWrites.length, 0, 'unchanged UBO on bundle hit must upload 0 bytes');
+
+  // Frame 3b: negative control — +0.0 -> -0.0 bitwise change MUST trigger incremental upload (exact u32 equality)
+  instWrites.length = 0;
+  buf[100 * 64 + 21] = -0.0;
+  env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  assert.equal(instWrites.length, 1, '+0.0 -> -0.0 bitwise change must trigger incremental upload');
+  assert.equal(instWrites[0].bytes, 4, 'single -0.0 float bit flip must upload exact 4 bytes');
+
+  // Frame 4: renderPixelsAsync after directSwap triggers presentFromCache (fromCache=true) -> 0-byte instBuf upload, hits cached RenderBundle
+  instWrites.length = 0;
+  await env.H.renderPixelsAsync();
+  await flushMicrotasks(12);
+  assert.equal(instWrites.length, 0, 'fromCache must upload 0 bytes to instBuf');
+  assert.equal(bundleCreateCount, steadyBundleCount);
+  assert.equal(executeBundlesCount, steadyExecBefore + 3);
+
+  // Frame 5: layerRender overwrites instBuf -> invalidates shadow -> next present must full-upload
+  const layerBuf = pack([mkRect(0, 0, 32, 32, 0.9, 0.2, 0.2)]);
+  assert.equal(env.H.layerRender(1, 32, 32, 1, layerBuf, 1), 1);
+  instWrites.length = 0;
+  env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(12);
+  assert.equal(instWrites.length, 1);
+  assert.equal(instWrites[0].bytes, (items.length + 1) * 256, 'after layerRender, next frame must full-upload instBuf');
+
+  // Frame 6: canvas resize invalidates GPURenderBundle -> must re-record after re-validation
+  const mainCanvas = env.document.getElementById('c');
+  mainCanvas.width = 800;
+  mainCanvas.height = 500;
+  env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  const bundlesAfterResize = bundleCreateCount;
+  assert.ok(bundlesAfterResize > steadyBundleCount, `canvas resize must invalidate and re-record GPURenderBundle (got ${bundlesAfterResize} vs ${steadyBundleCount})`);
+
+  // Frame 7: instBuf capacity grow (> 4096 instances) invalidates shadow + bundle cleanly
+  const bigItems = [];
+  for (let i = 0; i < 4500; i++) bigItems.push(mkRect((i % 60) * 10, Math.floor(i / 60) * 10, 8, 8, 0.2, 0.5, 0.8));
+  const bigBuf = pack(bigItems);
+  instWrites.length = 0;
+  env.H.present(bigBuf, bigItems.length, 0.1, 0.1, 0.1);
+  await flushMicrotasks(24);
+  assert.equal(instWrites.length, 1);
+  assert.equal(instWrites[0].bytes, (bigItems.length + 1) * 256, 'after instBuf growth, must full-upload new buffer');
+  assert.ok(bundleCreateCount > bundlesAfterResize, 'instBuf growth must invalidate and re-record GPURenderBundle');
+
+  env.H.stop();
+});
+
+test('PR10 Stage 3: steady-state 2048-node compute cull + drawIndirect has 0 buffer/texture allocs, baseline firstInstance===0, and clean single destroy', async () => {
+  const mkRect = (x, y, w, h, r, g, b, a = 1) => {
+    const o = inst(x, y, w, h, 0, r, g, b, a);
+    o[16] = -1e9; o[17] = -1e9; o[18] = 1e9; o[19] = 1e9;
+    return o;
+  };
+  const pack = (items) => {
+    const buf = new Float64Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) buf.set(items[i], i * 64);
+    return buf;
+  };
+
+  // Verify WGSL baseline invariant: indirect_buf[base + 3u] = 0u (firstInstance === 0, no indirect-first-instance feature required)
+  assert.match(wgpuSource, /indirect_buf\[base \+ 0u\]\s*=\s*6u;/);
+  assert.match(wgpuSource, /indirect_buf\[base \+ 3u\]\s*=\s*0u;/);
+
+  const mock = makeMockGpu();
+  const createdBuffers = [];
+  let steadyCreateBuffer = 0;
+  let steadyCreateTexture = 0;
+  let trackingSteady = false;
+  const cullDispatches = [];
+  let drawIndirectCount = 0;
+  let executeBundlesCount = 0;
+
+  const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const ad = await origReq(...a);
+    const origDev = ad.requestDevice.bind(ad);
+    ad.requestDevice = async (...da) => {
+      const dev = await origDev(...da);
+      const origBuf = dev.createBuffer.bind(dev);
+      dev.createBuffer = (desc) => {
+        if (trackingSteady) steadyCreateBuffer++;
+        const b = origBuf(desc);
+        b._usage = desc.usage;
+        b._size = desc.size;
+        b._destroyCalls = 0;
+        const origD = b.destroy.bind(b);
+        b.destroy = () => { b._destroyCalls++; return origD(); };
+        createdBuffers.push(b);
+        return b;
+      };
+      const origTex = dev.createTexture.bind(dev);
+      dev.createTexture = (desc) => {
+        if (trackingSteady) steadyCreateTexture++;
+        return origTex(desc);
+      };
+      const origCp = dev.createComputePipelineAsync.bind(dev);
+      dev.createComputePipelineAsync = async (desc) => {
+        const p = await origCp(desc);
+        p._entry = desc && desc.compute && desc.compute.entryPoint;
+        return p;
+      };
+      const origRbe = dev.createRenderBundleEncoder.bind(dev);
+      dev.createRenderBundleEncoder = (desc) => {
+        const rbe = origRbe(desc);
+        const origDi = rbe.drawIndirect.bind(rbe);
+        rbe.drawIndirect = (buf, off) => { drawIndirectCount++; return origDi(buf, off); };
+        return rbe;
+      };
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = (...ea) => {
+        const enc = origEnc(...ea);
+        const origCompute = enc.beginComputePass.bind(enc);
+        enc.beginComputePass = (d) => {
+          const cp = origCompute(d);
+          let curEntry = null;
+          const origSetP = cp.setPipeline.bind(cp);
+          cp.setPipeline = (p) => { curEntry = p && p._entry; return origSetP(p); };
+          const origDisp = cp.dispatchWorkgroups.bind(cp);
+          cp.dispatchWorkgroups = (x, y, z) => {
+            if (curEntry && curEntry.startsWith('cs_cull_')) cullDispatches.push({ entry: curEntry, x });
+            return origDisp(x, y, z);
+          };
+          return cp;
+        };
+        const origRp = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (d) => {
+          const rp = origRp(d);
+          const origDi = rp.drawIndirect.bind(rp);
+          rp.drawIndirect = (buf, off) => { drawIndirectCount++; return origDi(buf, off); };
+          const origEx = rp.executeBundles.bind(rp);
+          rp.executeBundles = (bundles) => { executeBundlesCount += bundles.length; return origEx(bundles); };
+          return rp;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return ad;
+  };
+
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+  env.H.run('pr10-steady', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const items = [];
+  for (let i = 0; i < 2048; i++) items.push(mkRect((i % 64) * 16, Math.floor(i / 64) * 16, 12, 12, 0.2, 0.5, 0.8));
+  const buf = pack(items);
+
+  // Warm up: Frame 1 validates + triggers lazy cull compute & cull render pipeline compile; Frame 2 engages cull + records bundle
+  for (let w = 0; w < 3; w++) {
+    env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+  }
+  assert.ok(drawIndirectCount >= 1, `expected drawIndirect to be recorded after warmup, got ${drawIndirectCount}`);
+
+  // Steady-state: 5 frames with 1-node local mutation -> 0 createBuffer, 0 createTexture, 3 cull dispatches/frame, bundle hit!
+  trackingSteady = true;
+  const exBefore = executeBundlesCount;
+  for (let f = 0; f < 5; f++) {
+    cullDispatches.length = 0;
+    buf[10 * 64 + 8] = 0.1 + f * 0.15;
+    assert.equal(env.H.present(buf, items.length, 0.1, 0.1, 0.1), 'presented');
+    assert.equal(cullDispatches.length, 3, `frame ${f}: expected 3 cull passes (count, scan, scatter), got ${cullDispatches.length}`);
+    assert.deepEqual(cullDispatches.map((d) => d.entry), ['cs_cull_count', 'cs_cull_scan', 'cs_cull_scatter']);
+    assert.equal(cullDispatches[0].x, 8, '2048 instances / 256 = 8 workgroups');
+    assert.equal(cullDispatches[1].x, 1, 'cs_cull_scan runs 1 workgroup');
+    assert.equal(cullDispatches[2].x, 8, 'cs_cull_scatter runs 8 workgroups');
+  }
+  trackingSteady = false;
+  assert.equal(steadyCreateBuffer, 0, `steady-state 2048-node frames must allocate 0 buffers, got ${steadyCreateBuffer}`);
+  assert.equal(steadyCreateTexture, 0, `steady-state 2048-node frames must allocate 0 textures, got ${steadyCreateTexture}`);
+  assert.equal(executeBundlesCount - exBefore, 5, 'all 5 steady-state frames must execute cached GPURenderBundle');
+
+  // Stop & destroy: every created buffer must be destroyed exactly once (zero leak, zero double-destroy)
+  env.H.stop();
+  for (const b of createdBuffers) {
+    assert.equal(b._destroyCalls, 1, `buffer (usage=0x${b._usage.toString(16)}, size=${b._size}) must be destroyed exactly once, got ${b._destroyCalls}`);
+  }
+});
+
+test('PR10 R2 guards: deferred->fromCache upload, cull local-clip/neg-size/neg-sigma, hasVeil/optBg, and sync compute throw isolation', async () => {
+  const mkRect = (x, y, w, h, r, g, b, a = 1) => {
+    const o = inst(x, y, w, h, 0, r, g, b, a);
+    o[16] = -1e9; o[17] = -1e9; o[18] = 1e9; o[19] = 1e9;
+    return o;
+  };
+  const pack = (items) => {
+    const buf = new Float64Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) buf.set(items[i], i * 64);
+    return buf;
+  };
+
+  // 1) WGSL structural + math checks for P1-2 & P2-1:
+  //    - abs(inst.p.w) * 3.0 + 4.0 for kind == 2
+  //    - normalize rlo/rhi before expanding grow
+  //    - rot.w <= 0.5 uses pre-rotation local AABB (p0, p1) for a_clip
+  assert.match(wgpuSource, /grow = abs\(inst\.p\.w\) \* 3\.0 \+ 4\.0;/);
+  assert.match(wgpuSource, /let rlo = min\(inst\.rect\.xy, inst\.rect\.xy \+ inst\.rect\.zw\);/);
+  assert.match(wgpuSource, /let use_screen_clip = inst\.rot\.x != 0\.0 && inst\.rot\.w > 0\.5;/);
+  assert.match(wgpuSource, /let clip_lo = select\(p0, qlo, use_screen_clip\);/);
+
+  // 2) P1-1: 'deferred' frame followed by same-n fromCache (renderPixelsAsync) MUST upload updated B.f32
+  {
+    const mock = makeMockGpu();
+    let instBufRef = null;
+    const instWrites = [];
+    let releaseKind17 = null;
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origCreateBuf = dev.createBuffer.bind(dev);
+        dev.createBuffer = (desc) => {
+          const b = origCreateBuf(desc);
+          if ((desc.usage & 0x80) && desc.size >= 4096 * 256) instBufRef = b;
+          return b;
+        };
+        const origWb = dev.queue.writeBuffer.bind(dev.queue);
+        dev.queue.writeBuffer = (buf, off, data, dataOff, size) => {
+          const bytes = size !== undefined ? size * (data.BYTES_PER_ELEMENT || 1) : (data.byteLength || 0);
+          if (buf === instBufRef) instWrites.push({ off, bytes });
+          return origWb(buf, off, data, dataOff, size);
+        };
+        const origRpAsync = dev.createRenderPipelineAsync.bind(dev);
+        dev.createRenderPipelineAsync = (desc) => {
+          if (desc && desc.fragment && desc.fragment.constants && desc.fragment.constants.ONE_KIND === 17) {
+            return new Promise((res) => { releaseKind17 = () => res(origRpAsync(desc)); });
+          }
+          return origRpAsync(desc);
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.H.run('pr10-r2-def', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const f1 = pack([mkRect(10, 10, 40, 40, 0.2, 0.4, 0.8), mkRect(60, 10, 40, 40, 0.3, 0.5, 0.9)]);
+    env.H.present(f1, 2, 0.1, 0.1, 0.1);
+    await flushMicrotasks(24);
+
+    // Same n=2, but uses kind=17 whose pipeline is pending -> returns 'deferred' after mutating B.f32
+    const p17 = inst(10, 10, 40, 40, 17, 0.9, 0.1, 0.1, 1);
+    p17[16] = -1e9; p17[17] = -1e9; p17[18] = 1e9; p17[19] = 1e9;
+    const f2 = pack([mkRect(10, 10, 40, 40, 0.95, 0.1, 0.1), p17]);
+    instWrites.length = 0;
+    assert.equal(env.H.present(f2, 2, 0.1, 0.1, 0.1), 'deferred');
+    assert.equal(instWrites.length, 0, 'deferred frame must not upload');
+    await flushMicrotasks(8);
+    assert.ok(releaseKind17, 'expected kind=17 pipeline to be pending');
+    releaseKind17();
+    await flushMicrotasks(24);
+
+    // Now renderPixelsAsync triggers fromCache=true with same n=2 -> MUST upload the mutated f2 bytes!
+    instWrites.length = 0;
+    await env.H.renderPixelsAsync();
+    await flushMicrotasks(12);
+    assert.ok(instWrites.length >= 1 && instWrites[0].bytes > 0, 'fromCache after deferred same-n frame must upload updated instBuf bytes');
+    env.H.stop();
+  }
+
+  // 3) P1-3 & optBg guard: hasVeil frame skips solid fast path; glass->solid transition binds live optBg & invalidates solidBundle on optBg change
+  {
+    const mock = makeMockGpu();
+    let bundleCreateCount = 0;
+    const optBindGroupsUsed = [];
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origRbe = dev.createRenderBundleEncoder.bind(dev);
+        dev.createRenderBundleEncoder = (desc) => {
+          bundleCreateCount++;
+          const rbe = origRbe(desc);
+          const origSetBg = rbe.setBindGroup.bind(rbe);
+          rbe.setBindGroup = (idx, bg, offs) => {
+            if (idx === 2) optBindGroupsUsed.push(bg);
+            return origSetBg(idx, bg, offs);
+          };
+          return rbe;
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.H.run('pr10-r2-veil', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+
+    // Frame 1: glass + bare adaptive text (kind=7, slot 23 < 0, slot 6 != 0)
+    const fg = inst(10, 10, 120, 60, 5, 1, 1, 1, 0.35);
+    fg[4] = 12; fg[7] = 8; fg[20] = -1; fg[16] = -1e9; fg[17] = -1e9; fg[18] = 1e9; fg[19] = 1e9;
+    const bare = inst(20, 20, 40, 16, 7, 0.1, 0.1, 0.1, 1);
+    bare[6] = 1; bare[23] = -1; bare[16] = -1e9; bare[17] = -1e9; bare[18] = 1e9; bare[19] = 1e9;
+    const fGlass = pack([mkRect(0, 0, 320, 200, 0.95, 0.95, 0.95), fg, bare]);
+    for (let w = 0; w < 2; w++) {
+      env.H.present(fGlass, 3, 0.95, 0.95, 0.95);
+      await flushMicrotasks(24);
+    }
+
+    // Frame 2: drop glass, keep bare adaptive text (hasVeil=true) -> must NOT record solid RenderBundle
+    bundleCreateCount = 0;
+    const fBare = pack([mkRect(0, 0, 320, 200, 0.95, 0.95, 0.95), bare]);
+    env.H.present(fBare, 2, 0.95, 0.95, 0.95);
+    await flushMicrotasks(24);
+    assert.equal(bundleCreateCount, 0, 'hasVeil frame must bypass solid RenderBundle fast path');
+
+    // Frame 3: pure solid frame right after glass (ww.adTex exists) -> records solid RenderBundle with getOptBg()
+    optBindGroupsUsed.length = 0;
+    const fSolid = pack([mkRect(0, 0, 320, 200, 0.95, 0.95, 0.95), mkRect(20, 20, 60, 40, 0.2, 0.4, 0.8)]);
+    env.H.present(fSolid, 2, 0.95, 0.95, 0.95);
+    await flushMicrotasks(24);
+    assert.ok(bundleCreateCount >= 1 && optBindGroupsUsed.length >= 1, 'solid frame after glass must bind live optBg in RenderBundle');
+    env.H.stop();
+  }
+
+  // 4) P2-2: synchronous throw in createComputePipelineAsync stays on WebGPU direct draw, never falls back to WebGL2
+  {
+    const mock = makeMockGpu();
+    let syncThrowHits = 0;
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origCp = dev.createComputePipelineAsync.bind(dev);
+        dev.createComputePipelineAsync = (desc) => {
+          if (desc && desc.compute && desc.compute.entryPoint && desc.compute.entryPoint.startsWith('cs_cull_')) {
+            syncThrowHits++;
+            throw new Error('sync createComputePipelineAsync throw');
+          }
+          return origCp(desc);
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.H.run('pr10-r2-sync-throw', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const items = [];
+    for (let i = 0; i < 1200; i++) items.push(mkRect((i % 40) * 10, Math.floor(i / 40) * 10, 8, 8, 0.3, 0.6, 0.9));
+    const buf = pack(items);
+    for (let f = 0; f < 3; f++) {
+      const st = env.H.present(buf, items.length, 0.1, 0.1, 0.1);
+      assert.ok(st === 'presented' || st === 'pending-scope', `frame ${f} must stay on WebGPU, got ${st}`);
+      await flushMicrotasks(24);
+    }
+    assert.equal(env.H.backendKind(), 'webgpu', 'sync throw in createComputePipelineAsync must not fall back to WebGL2');
+    assert.ok(syncThrowHits > 0, 'expected sync throw path to be exercised');
+    env.H.stop();
+  }
 });

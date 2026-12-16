@@ -1848,6 +1848,309 @@ function buildHarnessHtml() {
       if (!pass) { report.ok = false; report.errors.push('E18 failed: ' + JSON.stringify(d)); }
     }
 
+    // E19: PR10 Stage 3 — >= 2048 mixed primitives (shadows, borders, rotated, nested inst.clip,
+    //      semi-transparent overlapping Z-order, 1px boundary nodes, ~85% offscreen/clipped)
+    //      verified against both WebGL2 and WebGPU with INVAR_WEB_GPU_DRIVEN=0 (0 false-cull, exact Z-order,
+    //      and asserts compute cull dispatchWorkgroups + drawIndirect actually engaged).
+    {
+      await Hgl.renderInitAsync(W, Hh, 2);
+      const items = [];
+      // Batch 1 (>= 1024): 1100 offscreen/clipped drop shadows + 65 visible drop shadows (kind=2)
+      for (let i = 0; i < 1100; i++) {
+        const sh = makeInst(i % 2 === 0 ? W + 60 + (i % 80) * 10 : 20, i % 2 === 0 ? Hh + 60 : 20, 40, 40, 2);
+        sh[4] = 8; sh[7] = 6; sh[8] = 0; sh[9] = 0; sh[10] = 0; sh[11] = 0.5;
+        if (i % 2 === 1) { sh[16] = 50; sh[17] = 50; sh[18] = 40; sh[19] = 40; } // empty clip
+        items.push(sh);
+      }
+      for (let i = 0; i < 65; i++) {
+        const col = i % 10;
+        const row = (i / 10) | 0;
+        const sh = makeInst(8 + col * 12, 10 + (row % 8) * 14, 22, 16, 2);
+        sh[4] = 5; sh[7] = 3.5; sh[8] = 0; sh[9] = 0; sh[10] = 0; sh[11] = 0.25;
+        sh[36] = sh[37] = sh[38] = sh[39] = 5;
+        items.push(sh);
+      }
+      // Batch 2 (>= 1024): 1200 offscreen/clip-rejected + 1px boundary + 195 visible mixed (bordered, rotated, nested clip, Z-order)
+      for (let i = 0; i < 1200; i++) {
+        if (i % 2 === 0) {
+          items.push(makeRect(W + 40 + (i % 100) * 12, Hh + 40 + Math.floor(i / 100) * 12, 24, 18, 0.9, 0.1, 0.1, 1, 4));
+        } else {
+          const r = makeRect(10 + (i % 20) * 4, 10 + (i % 15) * 4, 20, 20, 0.9, 0.9, 0.1, 1, 4);
+          r[16] = 200; r[17] = 200; r[18] = 220; r[19] = 220;
+          items.push(r);
+        }
+      }
+      // 1px viewport boundary nodes (must NOT be false-culled!)
+      items.push(makeRect(-19, 10, 20, 40, 1.0, 0.2, 0.2, 1, 0));       // 1px inside left edge
+      items.push(makeRect(W - 1, 10, 20, 40, 0.2, 1.0, 0.2, 1, 0));    // 1px inside right edge
+      items.push(makeRect(40, -19, 40, 20, 0.2, 0.4, 1.0, 1, 0));      // 1px inside top edge
+      items.push(makeRect(40, Hh - 1, 40, 20, 1.0, 0.8, 0.1, 1, 0));   // 1px inside bottom edge
+      for (let i = 0; i < 195; i++) {
+        const col = i % 10;
+        const row = (i / 10) | 0;
+        const x = 8 + col * 12;
+        const y = 8 + (row % 8) * 14;
+        if (i % 3 === 0) {
+          const card = makeRect(x, y, 24, 18, 0.2 + (col / 15), 0.35, 0.75 - (col / 20), 0.72, 6);
+          card[6] = 1.5; card[12] = 0.95; card[13] = 0.95; card[14] = 0.98; card[15] = 0.85;
+          card[16] = 6; card[17] = 6; card[18] = W - 6; card[19] = Hh - 6;
+          items.push(card);
+        } else if (i % 3 === 1) {
+          const rot = makeRect(x + 4, y + 4, 18, 12, 0.9 - (col / 15), 0.25 + (row % 5) * 0.12, 0.4, 0.55, 3);
+          rot[32] = 0.45; rot[33] = x + 13; rot[34] = y + 10;
+          items.push(rot);
+        } else {
+          items.push(makeRect(x + 2, y + 2, 20, 14, 0.15, 0.75 - (row % 6) * 0.08, 0.55 + (col / 25), 0.48, 4));
+        }
+      }
+      const bigMixed = pack(...items);
+
+      let cullDispatches = 0;
+      let indirectDraws = 0;
+      const origDisp = wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups;
+      const origDiRp = wGpu.GPURenderPassEncoder.prototype.drawIndirect;
+      const origDiRb = wGpu.GPURenderBundleEncoder.prototype.drawIndirect;
+      wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups = function(...a) { cullDispatches++; return origDisp.apply(this, a); };
+      wGpu.GPURenderPassEncoder.prototype.drawIndirect = function(...a) { indirectDraws++; return origDiRp.apply(this, a); };
+      wGpu.GPURenderBundleEncoder.prototype.drawIndirect = function(...a) { indirectDraws++; return origDiRb.apply(this, a); };
+
+      // Warm up Hgpu so async compute cull & cull render pipelines finish compiling and engage
+      let pxG = null;
+      for (let k = 0; k < 8; k++) {
+        pxG = await presentGpu(Hgpu, bigMixed.buf, bigMixed.n, 0.07, 0.08, 0.10);
+        if (cullDispatches >= 3 && indirectDraws >= 1) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups = origDisp;
+      wGpu.GPURenderPassEncoder.prototype.drawIndirect = origDiRp;
+      wGpu.GPURenderBundleEncoder.prototype.drawIndirect = origDiRb;
+      const pxL = presentGl(Hgl, bigMixed.buf, bigMixed.n, 0.07, 0.08, 0.10);
+
+      // Also compare against WebGPU with INVAR_WEB_GPU_DRIVEN=0 in an isolated iframe
+      const fOff = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu&INVAR_WEB_GPU_DRIVEN=0');
+      const wOff = fOff.contentWindow;
+      const Hoff = wOff.__mbhost;
+      await Hoff.renderInitAsync(W, Hh, 2);
+      const pxOff = await presentGpu(Hoff, bigMixed.buf, bigMixed.n, 0.07, 0.08, 0.10);
+      const offBackend = Hoff.backendKind();
+      const offUncap = wOff.__uncaptured.length;
+      Hoff.stop();
+      fOff.remove();
+
+      const dGl = diffPixels(pxG, pxL);
+      const dOff = diffPixels(pxG, pxOff);
+      const pass = cullDispatches >= 3 && indirectDraws >= 1 && dGl.maxDiff <= 1 && dOff.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu' && offBackend === 'webgpu' && offUncap === 0;
+      report.extras.push({ name: 'E19_stage3_compute_cull_2048_mixed_parity', pass, diffPixels: Math.max(dGl.diffPixels, dOff.diffPixels), totalPixels: dGl.totalPixels, maxDiff: Math.max(dGl.maxDiff, dOff.maxDiff), backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('E19 failed: ' + JSON.stringify({ cullDispatches, indirectDraws, dGl, dOff, offBackend, offUncap })); }
+    }
+
+    // E20: PR10 Stage 3 — GPURenderBundle reuse + 1-node local update (must reflect new color, zero stale replay)
+    {
+      const fBun = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
+      const wBun = fBun.contentWindow;
+      const Hbun = wBun.__mbhost;
+      let executeBundlesCalls = 0;
+      const origExB = wBun.GPURenderPassEncoder.prototype.executeBundles;
+      wBun.GPURenderPassEncoder.prototype.executeBundles = function(bundles) {
+        executeBundlesCalls += bundles ? bundles.length : 0;
+        return origExB.call(this, bundles);
+      };
+      const items = [];
+      for (let i = 0; i < 64; i++) {
+        items.push(makeRect((i % 8) * 16 + 2, Math.floor(i / 8) * 16 + 2, 12, 12, 0.15, 0.35, 0.75, 1, 3));
+      }
+      const s = pack(...items);
+      let step = 0;
+      let doneBun;
+      const bunP = new Promise((r) => { doneBun = r; });
+      Hbun.run('e20-bundle', () => {
+        if (step === 0) {
+          const st0 = Hbun.present(s.buf, s.n, 0.08, 0.09, 0.11);
+          if (st0 === 'presented' || st0 === 'pending-scope') { step = 1; Hbun.requestFrame(); }
+          else Hbun.requestFrame();
+        } else if (step === 1) {
+          // Validated solid frame -> records & executes GPURenderBundle
+          Hbun.present(s.buf, s.n, 0.08, 0.09, 0.11);
+          step = 2;
+          Hbun.requestFrame();
+        } else if (step === 2) {
+          // Mutate 1 node (index 9) from blue to bright red -> hits cached bundle + <=256B incremental upload
+          s.buf[9 * 64 + 8] = 0.98;
+          s.buf[9 * 64 + 9] = 0.12;
+          s.buf[9 * 64 + 10] = 0.08;
+          Hbun.present(s.buf, s.n, 0.08, 0.09, 0.11);
+          step = 3;
+          doneBun();
+        }
+      }, () => {}, () => {}, () => {}, () => {});
+      await Hbun.ready;
+      await Promise.race([bunP, new Promise((_, rej) => setTimeout(() => rej(new Error('E20 timeout')), 8000))]);
+      const pxG = await Hbun.renderPixelsAsync();
+      wBun.GPURenderPassEncoder.prototype.executeBundles = origExB;
+      const bunBackend = Hbun.backendKind();
+      const bunUncap = wBun.__uncaptured.length;
+      const bunW = wBun.document.getElementById('c').width;
+      const bunH = wBun.document.getElementById('c').height;
+      const bunDpr = wBun.devicePixelRatio || 1;
+      Hbun.stop();
+      fBun.remove();
+
+      await Hgl.renderInitAsync(Math.round(bunW / bunDpr), Math.round(bunH / bunDpr), bunDpr);
+      Hgl.present(s.buf, s.n, 0.08, 0.09, 0.11);
+      const pxL = Hgl.renderPixels();
+      const d = diffPixels(pxG, pxL);
+      const pass = executeBundlesCalls >= 2 && d.maxDiff <= 1 && bunBackend === 'webgpu' && bunUncap === 0;
+      report.extras.push({ name: 'E20_stage3_render_bundle_reuse_and_local_update', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: bunBackend });
+      if (!pass) { report.ok = false; report.errors.push('E20 failed: ' + JSON.stringify({ executeBundlesCalls, bunBackend, bunUncap, ...d })); }
+    }
+
+    // E21: PR10 R2 — rotated local clip (rot.w == 0) in single 1025-instance compute-culled batch
+    //      All 1025 instances share rotated basic batch (0..1023 offscreen, 1024 visible target);
+    //      verifies cull UBO range covers target index 1024 ([0, 1025)) and exact 0-diff vs WebGL2.
+    {
+      await Hgl.renderInitAsync(W, Hh, 2);
+      const target = makeRect(84, 54, 24, 20, 0.15, 0.88, 0.35, 1, 4);
+      target[16] = 80; target[17] = 50; target[18] = 112; target[19] = 78;
+      target[32] = Math.PI * 0.5; target[33] = 64; target[34] = 64; target[35] = 0;
+      const filler = target.slice();
+      filler[0] = 300; filler[1] = 300;
+      const items = [];
+      for (let i = 0; i < 1024; i++) items.push(filler);
+      items.push(target);
+      const s = pack(...items);
+
+      let cullDispatches = 0;
+      let indirectDraws = 0;
+      const cullRanges = [];
+      const origDisp = wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups;
+      const origDiRp = wGpu.GPURenderPassEncoder.prototype.drawIndirect;
+      const origDiRb = wGpu.GPURenderBundleEncoder.prototype.drawIndirect;
+      const origWb = wGpu.GPUQueue.prototype.writeBuffer;
+      wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups = function(...a) { cullDispatches++; return origDisp.apply(this, a); };
+      wGpu.GPURenderPassEncoder.prototype.drawIndirect = function(...a) { indirectDraws++; return origDiRp.apply(this, a); };
+      wGpu.GPURenderBundleEncoder.prototype.drawIndirect = function(...a) { indirectDraws++; return origDiRb.apply(this, a); };
+      wGpu.GPUQueue.prototype.writeBuffer = function(buf, off, data, dataOff, size) {
+        if (data instanceof wGpu.Uint32Array && data.length >= 64 && data[1] >= 1024 && data[1] <= 65536 && data[2] === Math.ceil(data[1] / 256)) {
+          for (let i = 0; i < data.length; i += 64) cullRanges.push([data[i], data[i + 1]]);
+        }
+        return origWb.apply(this, arguments);
+      };
+      let pxG = null;
+      for (let k = 0; k < 8; k++) {
+        cullRanges.length = 0;
+        pxG = await presentGpu(Hgpu, s.buf, s.n, 0.06, 0.07, 0.09);
+        if (cullDispatches >= 3 && indirectDraws >= 1 && cullRanges.some(([fi, cnt]) => fi <= 1024 && fi + cnt > 1024)) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups = origDisp;
+      wGpu.GPURenderPassEncoder.prototype.drawIndirect = origDiRp;
+      wGpu.GPURenderBundleEncoder.prototype.drawIndirect = origDiRb;
+      wGpu.GPUQueue.prototype.writeBuffer = origWb;
+      const pxL = presentGl(Hgl, s.buf, s.n, 0.06, 0.07, 0.09);
+      const d = diffPixels(pxG, pxL);
+      const targetCovered = cullRanges.some(([fi, cnt]) => fi <= 1024 && fi + cnt > 1024);
+      const pass = cullDispatches >= 3 && indirectDraws >= 1 && targetCovered && d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E21_stage3_cull_rotated_local_clip_parity', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind(), cullRanges });
+      if (!pass) { report.ok = false; report.errors.push('E21 failed: ' + JSON.stringify({ cullDispatches, indirectDraws, targetCovered, cullRanges, ...d })); }
+    }
+
+    // E22: PR10 R2 — inverted rect.zw (< 0) rotated glyph (1025 same-batch kind=1) + negative-sigma kind=2 shadow (1025 same-batch kind=2)
+    //      Verifies cull UBO covers target index 1024 for both batches, physical pixel (0, 128) renders [255,0,0,255], and 0-diff vs WebGL2.
+    {
+      await Hgl.renderInitAsync(W, Hh, 2);
+      const whiteAtlas = new Uint8Array(16 * 16 * 4).fill(255);
+      Hgpu.atlasPut(0, 0, 16, 16, whiteAtlas);
+      Hgl.atlasPut(0, 0, 16, 16, whiteAtlas);
+
+      // Sub-batch A: 1025 rotated kind=1 glyphs (0..1023 offscreen, 1024 inverted rect (0.31, 64.25, -16, -16) rotated -pi/4)
+      const negGlyph = makeInst(0.31, 64.25, -16, -16, 1);
+      negGlyph[8] = 1; negGlyph[9] = 0; negGlyph[10] = 0; negGlyph[11] = 1;
+      negGlyph[12] = 0; negGlyph[13] = 0; negGlyph[14] = 16; negGlyph[15] = 16;
+      negGlyph[32] = -Math.PI * 0.25; negGlyph[33] = 0.31; negGlyph[34] = 64.25; negGlyph[35] = 1;
+      const blankGlyph = negGlyph.slice();
+      blankGlyph[0] = -400;
+
+      // Sub-batch B: 1025 kind=2 negative-sigma shadows (0..1023 offscreen, 1024 visible at (30, 30, 50, 40), p.w = -5.0)
+      const visSh = makeInst(30, 30, 50, 40, 2);
+      visSh[4] = 6; visSh[7] = -5.0; visSh[8] = 0; visSh[9] = 0; visSh[10] = 0; visSh[11] = 0.45;
+      visSh[36] = visSh[37] = visSh[38] = visSh[39] = 6;
+      const offSh = visSh.slice();
+      offSh[0] = W + 200; offSh[1] = Hh + 200;
+
+      const items = [];
+      for (let i = 0; i < 1024; i++) items.push(offSh);
+      items.push(visSh);       // index 1024
+      for (let i = 0; i < 1024; i++) items.push(blankGlyph);
+      items.push(negGlyph);    // index 2049
+      const s = pack(...items);
+
+      let cullDispatches = 0;
+      let indirectDraws = 0;
+      const cullRanges = [];
+      const origDisp = wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups;
+      const origDiRp = wGpu.GPURenderPassEncoder.prototype.drawIndirect;
+      const origDiRb = wGpu.GPURenderBundleEncoder.prototype.drawIndirect;
+      const origWb = wGpu.GPUQueue.prototype.writeBuffer;
+      wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups = function(...a) { cullDispatches++; return origDisp.apply(this, a); };
+      wGpu.GPURenderPassEncoder.prototype.drawIndirect = function(...a) { indirectDraws++; return origDiRp.apply(this, a); };
+      wGpu.GPURenderBundleEncoder.prototype.drawIndirect = function(...a) { indirectDraws++; return origDiRb.apply(this, a); };
+      wGpu.GPUQueue.prototype.writeBuffer = function(buf, off, data, dataOff, size) {
+        if (data instanceof wGpu.Uint32Array && data.length >= 64 && data[1] >= 1024 && data[1] <= 65536 && data[2] === Math.ceil(data[1] / 256)) {
+          for (let i = 0; i < data.length; i += 64) cullRanges.push([data[i], data[i + 1]]);
+        }
+        return origWb.apply(this, arguments);
+      };
+      let pxG = null;
+      const bothCovered = () =>
+        cullRanges.some(([fi, cnt]) => fi <= 1024 && fi + cnt > 1024) &&
+        cullRanges.some(([fi, cnt]) => fi <= 2049 && fi + cnt > 2049);
+      for (let k = 0; k < 8; k++) {
+        cullRanges.length = 0;
+        pxG = await presentGpu(Hgpu, s.buf, s.n, 0.85, 0.88, 0.92);
+        if (cullDispatches >= 6 && indirectDraws >= 2 && bothCovered()) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      wGpu.GPUComputePassEncoder.prototype.dispatchWorkgroups = origDisp;
+      wGpu.GPURenderPassEncoder.prototype.drawIndirect = origDiRp;
+      wGpu.GPURenderBundleEncoder.prototype.drawIndirect = origDiRb;
+      wGpu.GPUQueue.prototype.writeBuffer = origWb;
+      const pxL = presentGl(Hgl, s.buf, s.n, 0.85, 0.88, 0.92);
+      const d = diffPixels(pxG, pxL);
+      const p0128 = pxG ? [pxG.px[(128 * pxG.w + 0) * 4], pxG.px[(128 * pxG.w + 0) * 4 + 1], pxG.px[(128 * pxG.w + 0) * 4 + 2], pxG.px[(128 * pxG.w + 0) * 4 + 3]] : null;
+      const edgePxOk = !!p0128 && p0128[0] === 255 && p0128[1] === 0 && p0128[2] === 0 && p0128[3] === 255;
+      const targetsCovered = bothCovered();
+      const pass = cullDispatches >= 6 && indirectDraws >= 2 && targetsCovered && edgePxOk && d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E22_stage3_cull_negative_rect_and_shadow_parity', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind(), cullRanges, p0128 });
+      if (!pass) { report.ok = false; report.errors.push('E22 failed: ' + JSON.stringify({ cullDispatches, indirectDraws, targetsCovered, edgePxOk, p0128, cullRanges, ...d })); }
+    }
+
+    // E23: PR10 R2 — bare adaptive text (kind=7) after dropping glass over white background (hasVeil guard)
+    {
+      await Hgl.renderInitAsync(W, Hh, 2);
+      const bg = makeRect(0, 0, W, Hh, 0.98, 0.98, 0.99, 1, 0);
+      const fg = makeInst(12, 12, 104, 104, 5);
+      fg[4] = 14; fg[6] = 1.1; fg[7] = 10; fg[8] = 0.05; fg[9] = 0.05; fg[10] = 0.08; fg[11] = 0.7;
+      fg[15] = 1; fg[20] = -1; fg[36] = fg[37] = fg[38] = fg[39] = 14;
+      const bare = makeInst(24, 48, 80, 24, 7);
+      bare[6] = 1.0; bare[8] = 0.95; bare[9] = 0.95; bare[10] = 0.95; bare[11] = 1.0;
+      bare[12] = 0; bare[13] = 0; bare[14] = 16; bare[15] = 16;
+      bare[21] = 64; bare[22] = 60; bare[23] = -1.0;
+
+      const withGlass = pack(bg, fg, bare);
+      for (let k = 0; k < 2; k++) {
+        await presentGpu(Hgpu, withGlass.buf, withGlass.n, 0.98, 0.98, 0.99);
+        presentGl(Hgl, withGlass.buf, withGlass.n, 0.98, 0.98, 0.99);
+      }
+      // Drop glass -> bare text over white background must adapt to dark ink (identical to WebGL2)
+      const withoutGlass = pack(bg, bare);
+      const pxG = await presentGpu(Hgpu, withoutGlass.buf, withoutGlass.n, 0.98, 0.98, 0.99);
+      const pxL = presentGl(Hgl, withoutGlass.buf, withoutGlass.n, 0.98, 0.98, 0.99);
+      const d = diffPixels(pxG, pxL);
+      const pass = d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E23_stage3_bare_text_drop_glass_parity', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('E23 failed: ' + JSON.stringify(d)); }
+    }
+
     report.uncapturedErrors.push(...wGpu.__uncaptured);
     report.hostLogs = wGpu.__hostLogs.slice();
     report.fallbackReason = Hgpu.backendInfo().fallbackReason;
