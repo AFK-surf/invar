@@ -209,12 +209,12 @@ static NSString *shader_src = @
 "// the same across (from its left, from its right)\n"
 "struct Inst { float4 rect; float4 p; float4 color; float4 c2; float4 clip; float4 pad; float4 rc; float4 rs; float4 rot; float4 rr; float4 oclip; float4 orc; float4 ors; float4 fade; float4 fadex; float4 rclip; };\n"
 "// (text_gamma: mb_text_cov's exponent for dark words, mb_text_dark_gamma below; 1 leaves every cover bare)\n"
-"struct U { float2 vp; float scale; float text_gamma; float2 origin; float2 _pad2; };\n"
+"struct U { float2 vp; float scale; float text_gamma; float2 origin; float blur_layer; float pad; };\n"
 "// glass: where a point's backdrop is in the blurred copy (uv = p * map.xy + map.zw, kept in uvc), a liquid group's\n"
 "// bounds, shapes and corners, how many (misc.x); misc.y 1 where what it copied of a native view's hole is let through\n"
 "// (glass_through)\n"
 "struct G { float4 map; float4 uvc; float4 gb; float4 shape[8]; float4 rad[8]; float4 misc; float4 ad_box[16]; float4 ad_meta; };\n"
-"struct VOut { float4 pos [[position]]; float2 rot_cs [[flat]]; float4 color [[flat]]; float2 pq; uint iid [[flat]]; uint clip_flags [[flat]]; float2 ad [[flat]]; };\n"
+"struct VOut { float4 pos [[position]]; float2 rot_cs [[flat]]; float4 color [[flat]]; float2 pq; float4 rect_px [[flat]]; float2 origin_px [[flat]]; uint iid [[flat]]; uint clip_flags [[flat]]; float2 ad [[flat]]; };\n"
 "static float4 backdrop4(texture2d<float> bd, constant G& g, float2 p) {\n"
 "  constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
 "  float2 uv = clamp(p * g.map.xy + g.map.zw, g.uvc.xy, g.uvc.zw);\n"
@@ -588,6 +588,8 @@ static NSString *shader_src = @
 "  o.color = col;\n"
 "  o.pq = pq;\n"
 "  o.iid = iid;\n"
+"  o.rect_px = I.rect * u.scale;\n"
+"  o.origin_px = u.origin * u.scale;\n"
 "  o.clip_flags = cflags;\n"
 "  o.ad = ad_out;\n"
 "  return o;\n"
@@ -984,12 +986,12 @@ MB_CORNER_SL
 "    float2 off = abs(I.rect.zw * u.scale - I.c2.zw);\n"
 "    float2 r0 = I.rect.xy * u.scale, r0i = floor(r0 + 0.5);\n"
 "    bool exact = I.rot.x == 0.0 && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
-"    float2 tex = exact ? floor(p * u.scale - r0i) + 0.5 : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
+"    float2 tex = exact ? floor((u.blur_layer > 0.0 ? in.pos.xy + in.origin_px : p * u.scale) - r0i) + 0.5 : (u.blur_layer > 0.0 && (kind == 1 || kind == 3) && I.rot.x == 0.0 ? (in.pos.xy + in.origin_px - in.rect_px.xy) / in.rect_px.zw * I.c2.zw : (p - I.rect.xy) / I.rect.zw * I.c2.zw);\n"
 "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
 "    // (a texel's centre, a power of two over: the same texel as its place in texels)\n"
 "    float4 t = colour ? catlas.sample(s, uv / side, uint(layer)) : float4(atlas.sample(s, uv / side, uint(layer)).r);\n"
 "    if (kind == 1 && I.p.x > 0.5) {\n"
-"      float gt = clamp((p.x - I.rect.x) / max(I.rect.z, 1e-6), 0.0, 1.0);\n"
+"      float gt = clamp(u.blur_layer > 0.0 && I.rot.x == 0.0 ? (in.pos.x + in.origin_px.x - in.rect_px.x) / max(in.rect_px.z, 1e-6) : (p.x - I.rect.x) / max(I.rect.z, 1e-6), 0.0, 1.0);\n"
 "      float4 c0 = float4(col.rgb * col.a, col.a);\n"
 "      float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
 "      float4 cm = mix(c0, c1, gt);\n"
@@ -1997,8 +1999,10 @@ MB_CORNER_SL
 "  // worked out as near the curve as its cover, its edge or its blur reaches\n"
 "  float band = 1.0 + 2.0 / u.scale + (kind == 2 ? max(I.p.w, 0.5) : max(I.p.z, 0.0));\n"
 "  // (its corner by p: rr, each its own)\n"
-"  float rad = mb_corner_of(p - c, I.rr);\n"
-"  float d = mb_sd_box(p - c, hs, rad, band);\n"
+"  float2 qlocal = (kind == 4 || (u.blur_layer > 0.0 && (kind == 0 || kind == 2))) && I.rot.x == 0.0\n"
+"      ? (in.pos.xy + in.origin_px - in.rect_px.xy) / u.scale - hs : p - c;\n"
+"  float rad = mb_corner_of(qlocal, I.rr);\n"
+"  float d = mb_sd_box(qlocal, hs, rad, band);\n"
 "  bool tail_05 = (kind == 0 || kind == 5) && I.pad.w < -0.5 && I.pad.w > -2.5 && I.pad.y == 0.0 && I.pad.z == 0.0;\n"
 "  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.p.x);\n"
 "  if (tail_05) {\n"
@@ -2011,9 +2015,9 @@ MB_CORNER_SL
 "  if (kind == 9) { float a = clamp(0.5 - d * u.scale, 0.0, 1.0); if (a <= 0.0) discard_fragment(); return float4(0.0, 0.0, 0.0, a) * cover; }\n"
 "  if (kind == 4) {\n"
 "    constexpr sampler si(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
-"    float2 uv = I.c2.xy + clamp((p - I.rect.xy) / I.rect.zw, 0.0, 1.0) * I.c2.zw;\n"
-"    float2 dudx = dfdx(p) / max(I.rect.zw, float2(1e-6)) * I.c2.zw;\n"
-"    float2 dudy = dfdy(p) / max(I.rect.zw, float2(1e-6)) * I.c2.zw;\n"
+"    float2 uv = I.c2.xy + clamp(I.rot.x == 0.0 ? (in.pos.xy + in.origin_px - in.rect_px.xy) / in.rect_px.zw : (p - I.rect.xy) / I.rect.zw, 0.0, 1.0) * I.c2.zw;\n"
+"    float2 dudx = (I.rot.x == 0.0 ? dfdx(in.pos.xy) / max(in.rect_px.zw, float2(1e-6)) : dfdx(p) / max(I.rect.zw, float2(1e-6))) * I.c2.zw;\n"
+"    float2 dudy = (I.rot.x == 0.0 ? dfdy(in.pos.xy) / max(in.rect_px.zw, float2(1e-6)) : dfdy(p) / max(I.rect.zw, float2(1e-6))) * I.c2.zw;\n"
 "    float4 pic = (one_kind == 4)\n"
 "      ? mb_sample_pic(img, si, clamp(uv, 0.0, 1.0), dudx, dudy)\n"
 "      : img.sample(si, clamp(uv, 0.0, 1.0), gradient2d(dudx, dudy));\n"
@@ -2022,6 +2026,10 @@ MB_CORNER_SL
 "      // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.\n"
 "      float2 size = I.rect.zw / I.c2.zw, lo = I.rect.xy - I.c2.xy * size, hi = lo + size;\n"
 "      float2 a = lo - p, b = p - hi;\n"
+"      if (I.rot.x == 0.0) {\n"
+"        float2 lp = (in.pos.xy + in.origin_px - in.rect_px.xy) / u.scale;\n"
+"        a = -I.c2.xy * size - lp; b = lp - (1.0 - I.c2.xy) * size;\n"
+"      }\n"
 "      if (I.c2.x >= 0.0) a.x = -1e9; if (I.c2.y >= 0.0) a.y = -1e9;\n"
 "      if (I.c2.x + I.c2.z <= 1.0) b.x = -1e9; if (I.c2.y + I.c2.w <= 1.0) b.y = -1e9;\n"
 "      float2 q = max(a, b);\n"
@@ -2069,7 +2077,7 @@ MB_CORNER_SL
 "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
 "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
 "    if (I.c2.x < -0.5) {\n"
-"      float2 q = p - c - I.c2.yz;\n"
+"      float2 q = qlocal - I.c2.yz;\n"
 "      float2 hh = max(hs - float2(I.c2.w), float2(0.0));\n"
 "      float r0 = mb_corner_of(q, I.rr); float hr_abs = max(abs(r0) - I.c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
 "      float inb = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
@@ -2078,10 +2086,10 @@ MB_CORNER_SL
 "      return (float4(col.rgb, 1.0) * col.a * sa) * cover;\n"
 "    }\n"
 "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
-"    float a = mb_shadow(p - c, hs, rad, max(I.p.w, 0.25));\n"
+"    float a = mb_shadow(qlocal, hs, rad, max(I.p.w, 0.25));\n"
 "    // glass's: only outside its box (c2.y above it)\n"
 "    if (I.c2.x > 0.5) {\n"
-"      float2 q = p - c + float2(0.0, I.c2.y);\n"
+"      float2 q = qlocal + float2(0.0, I.c2.y);\n"
 "      float db = mb_sd_box(q, hs, mb_corner_of(q, I.rr), band);\n"
 "      a *= clamp(0.5 + db * u.scale, 0.0, 1.0);\n"
 "    }\n"
@@ -2148,7 +2156,7 @@ MB_CORNER_SL
 "// The light pipeline for a list's rects and words (rpipe_ui, is_fast_ui_inst says which): a rect (kind 0: any corners,\n"
 "// any border) or a glyph of the words' atlas (kind 1), not turned, faded, cut by a rounded clip's corner or tinted by\n"
 "// what is under it, each as fmain draws it, so runs of the two taking turns are one draw on one pipeline\n"
-"struct FastUIOut { float4 pos [[position]]; uint iid [[flat]]; uint kind [[flat]]; };\n"
+"struct FastUIOut { float4 pos [[position]]; float4 rect_px [[flat]]; float2 origin_px [[flat]]; uint iid [[flat]]; uint kind [[flat]]; };\n"
 "vertex FastUIOut vfast_ui(uint vid [[vertex_id]], uint iid [[instance_id]],\n"
 "    const device Inst* inst [[buffer(0)]], constant U& u [[buffer(1)]]) {\n"
 "  Inst I = inst[iid];\n"
@@ -2156,6 +2164,8 @@ MB_CORNER_SL
 "  float grow = (kind == 0u) ? 1.0 : 0.0;\n"
 "  FastUIOut o;\n"
 "  o.iid = iid;\n"
+"  o.rect_px = I.rect * u.scale;\n"
+"  o.origin_px = u.origin * u.scale;\n"
 "  o.kind = kind;\n"
 "  float2 p0 = I.rect.xy - grow;\n"
 "  float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
@@ -2191,13 +2201,13 @@ MB_CORNER_SL
 "    float2 off = abs(I.rect.zw * u.scale - I.c2.zw);\n"
 "    float2 r0 = I.rect.xy * u.scale, r0i = floor(r0 + 0.5);\n"
 "    bool exact = max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
-"    float2 tex = exact ? floor(p * u.scale - r0i) + 0.5 : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
+"    float2 tex = exact ? floor((u.blur_layer > 0.0 ? in.pos.xy + in.origin_px : p * u.scale) - r0i) + 0.5 : u.blur_layer > 0.0 ? (in.pos.xy + in.origin_px - in.rect_px.xy) / in.rect_px.zw * I.c2.zw : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
 "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
 "    float ta = mb_text_cov(atlas.sample(s, uv / side, uint(layer)).r, col.rgb, u.text_gamma);\n"
 "    return float4(col.rgb, 1.0) * (ta * col.a);\n"
 "  }\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
-"  float2 c = p - (I.rect.xy + hs);\n"
+"  float2 c = u.blur_layer > 0.0 ? (in.pos.xy + in.origin_px - in.rect_px.xy) / u.scale - hs : p - (I.rect.xy + hs);\n"
 "  float rad = mb_corner_of(c, I.rr);\n"
 "  float d;\n"
 "  if (rad == 0.0) {\n"
@@ -2223,7 +2233,7 @@ MB_CORNER_SL
 "  float2 p = in.pos.xy / u.scale;\n"
 "  if (p.x < I.clip.x || p.y < I.clip.y || p.x > I.clip.z || p.y > I.clip.w) discard_fragment();\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
-"  float2 q = abs(p - (I.rect.xy + hs)) - hs;\n"
+"  float2 q = abs(u.blur_layer > 0.0 ? (in.pos.xy - in.rect_px.xy) / u.scale - hs : p - (I.rect.xy + hs)) - hs;\n"
 "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
 "  return (float4(I.color.rgb, 1.0) * I.color.a) * clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "}\n"
@@ -5078,10 +5088,11 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
     [enc setScissorRect:(MTLScissorRect){0, 0, (NSUInteger)vpw, (NSUInteger)vph}];
   }
   // (text_gamma: dark words' cover's exponent, mb_text_cov)
-  struct { float vp[2]; float scale; float text_gamma; float origin[2]; float pad2[2]; } u = {
-    {vp_w, vp_h}, (float)at_scale, mb_text_dark_gamma(), {ox, oy}, {0, 0}};
+  struct { float vp[2]; float scale; float text_gamma; float origin[2]; float blur_layer, pad; } u = {
+    {vp_w, vp_h}, (float)at_scale, mb_text_dark_gamma(), {ox, oy}, 0.0f, 0.0f};
   [enc setRenderPipelineState:p];
   [enc setVertexBuffer:buf offset:0 atIndex:0];
+  for (int i = 0; i < MB_BLUR_LAYERS; ++i) if (target == bl_tex[i]) u.blur_layer = 1.0f;
   [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
   [enc setVertexBytes:&gu length:sizeof(gu) atIndex:2];
   [enc setFragmentBuffer:buf offset:0 atIndex:0];
@@ -5297,8 +5308,10 @@ static void size_levels_once(const float *f, int32_t from, int32_t count, int tw
       float sigma = fmaxf(bl[7], 0.0f);
       if (sigma > 0.0f) {
         float margin = ceilf(3.0f * sigma) + 2.0f;
-        int px0 = (int)floorf((bl[0] - margin) * sc_f), py0 = (int)floorf((bl[1] - margin) * sc_f);
-        int px1 = (int)ceilf((bl[0] + bl[2] + margin) * sc_f), py1 = (int)ceilf((bl[1] + bl[3] + margin) * sc_f);
+        float x0 = bl[0] * sc_f, y0 = bl[1] * sc_f, mp = margin * sc_f;
+        float wm = (bl[2] + margin) * sc_f, hm = (bl[3] + margin) * sc_f;
+        int px0 = (int)floor((double)x0 - mp), py0 = (int)floor((double)y0 - mp);
+        int px1 = (int)ceil((double)x0 + wm), py1 = (int)ceil((double)y0 + hm);
         if (px0 < 0) px0 = 0;
         if (py0 < 0) py0 = 0;
         if (px1 > tw) px1 = tw;
@@ -5881,8 +5894,10 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         size_levels_once(f, start, count, tw, th, parts, n_parts);
       }
       float margin = sigma > 0.0f ? ceilf(3.0f * sigma) + 2.0f : 0.0f;
-      int px0 = (int)floorf((bl[0] - margin) * sc_f), py0 = (int)floorf((bl[1] - margin) * sc_f);
-      int px1 = (int)ceilf((bl[0] + bl[2] + margin) * sc_f), py1 = (int)ceilf((bl[1] + bl[3] + margin) * sc_f);
+      float x0 = bl[0] * sc_f, y0 = bl[1] * sc_f, mp = margin * sc_f;
+      float wm = (bl[2] + margin) * sc_f, hm = (bl[3] + margin) * sc_f;
+      int px0 = (int)floor((double)x0 - mp), py0 = (int)floor((double)y0 - mp);
+      int px1 = (int)ceil((double)x0 + wm), py1 = (int)ceil((double)y0 + hm);
       if (px0 < 0) px0 = 0;
       if (py0 < 0) py0 = 0;
       if (px1 > tw) px1 = tw;

@@ -1486,7 +1486,7 @@ struct FrameUniforms {
   _pad1: vec4<f32>,
   _pad2: vec4<f32>,
   _pad3: vec4<f32>,
-  _pad4: vec4<f32>,
+  opt_f: vec4<f32>,
   opt_i: vec4<u32>,
 };
 
@@ -1574,7 +1574,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
   }
   let pos = a_rect.xy - vec2<f32>(grow) + corner * (a_rect.zw + vec2<f32>(2.0 * grow));
   var at = pos;
-  var vrot = vec4<f32>(0.0);
+  // The unused pivot carries the pixel origin, rounded before fragment subtraction.
+  var vrot = vec4<f32>(0.0, 0.0, a_rect.xy * u.scale);
   if (a_rot.x != 0.0) {
     let cs = cos(a_rot.x);
     let sn = sin(a_rot.x);
@@ -1823,6 +1824,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   let at_p = in.pos.xy / u.scale + u.origin;
+  let axis_aligned = all(in.v_rot.xy == vec2<f32>(0.0));
+  let screen_px = in.pos.xy + u.origin * u.scale;
+  let local_px = screen_px - in.v_rot.zw;
+  let size_px = in.v_rect.zw * u.scale;
   var p = at_p;
   var cp = at_p;
   var dpdx_p = vec2<f32>(1.0 / u.scale, 0.0);
@@ -1894,13 +1899,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let r0 = in.v_rect.xy * u.scale;
     let r0i = floor(r0 + vec2<f32>(0.5));
     let exact = (v_p.x == 0.0) && (max(off.x, off.y) <= 0.05) && (max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05);
-    let tex = select((p - in.v_rect.xy) / in.v_rect.zw * in.v_c2.zw, floor(p * u.scale - r0i) + vec2<f32>(0.5), exact);
+    let local_glyph = u.opt_f.y > 0.0 && axis_aligned && (kind == 1 || kind == 3);
+    let tex = select(select((p - in.v_rect.xy) / in.v_rect.zw, local_px / size_px, local_glyph) * in.v_c2.zw,
+        floor(select(p * u.scale, screen_px, local_glyph) - r0i) + vec2<f32>(0.5), exact);
     let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
     let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
     let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
     let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
     if (kind == 1 && i32(floor(v_p.y + 0.5)) == 1 && v_p.w > 0.5) {
-      let gt = clamp((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), 0.0, 1.0);
+      let gt = clamp(select((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), local_px.x / max(size_px.x, 1e-6), local_glyph), 0.0, 1.0);
       let c0 = vec4<f32>(col.rgb * col.a, col.a);
       let c1 = vec4<f32>(in.v_rr.rgb * in.v_rr.a, in.v_rr.a);
       o = mix(c0, c1, gt) * t.a;
@@ -1923,18 +1930,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let hs = in.v_rect.zw * 0.5;
   let c = in.v_rect.xy + hs;
   let band = 1.0 + 2.0 / u.scale + select(max(v_p.z, 0.0), max(v_p.w, 0.5), kind == 2);
-  let rad = mb_corner_of(p - c, in.v_rr);
-  var d = mb_sd_box(p - c, hs, rad, band);
+  let local_q = select(p - c, local_px / u.scale - hs,
+      axis_aligned && (kind == 4 || (u.opt_f.y > 0.0 && (kind == 0 || kind == 2))));
+  let rad = mb_corner_of(local_q, in.v_rr);
+  var d = mb_sd_box(local_q, hs, rad, band);
 
   if (!SHORT_CLIP && kind == 0 && in.v_pad.w >= 0.0) {
     d = notch_cut(d, p, in.v_rect, in.v_pad);
   }
 
   if (ONE_KIND == 4) {
-    let uv = in.v_c2.xy + clamp((p - in.v_rect.xy) / in.v_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
-    let inv_rect = vec2<f32>(1.0) / max(in.v_rect.zw, vec2<f32>(1e-6));
-    let dudx = dpdx_p * inv_rect * in.v_c2.zw;
-    let dudy = dpdy_p * inv_rect * in.v_c2.zw;
+    let uv = in.v_c2.xy + clamp(select((p - in.v_rect.xy) / in.v_rect.zw, local_px / size_px, axis_aligned), vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
+    let extent = max(select(in.v_rect.zw, size_px, axis_aligned), vec2<f32>(1e-6));
+    let dudx = select(dpdx_p, vec2<f32>(1.0, 0.0), axis_aligned) / extent * in.v_c2.zw;
+    let dudy = select(dpdy_p, vec2<f32>(0.0, 1.0), axis_aligned) / extent * in.v_c2.zw;
     var pic = mb_sample_pic(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
     var edge = clamp(0.5 - d * u.scale, 0.0, 1.0);
     if (in.v_pad.z > 0.5) {
@@ -1943,6 +1952,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let hi = lo + size;
       var a = lo - p;
       var b = p - hi;
+      if (axis_aligned) {
+        a = -in.v_c2.xy * size - local_px / u.scale;
+        b = local_px / u.scale - (vec2<f32>(1.0) - in.v_c2.xy) * size;
+      }
       if (in.v_c2.x >= 0.0) { a.x = -1e9; }
       if (in.v_c2.y >= 0.0) { a.y = -1e9; }
       if (in.v_c2.x + in.v_c2.z <= 1.0) { b.x = -1e9; }
@@ -1971,7 +1984,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   if (ONE_KIND == 2) {
     if (in.v_c2.x < -0.5) {
-      let q = p - c - in.v_c2.yz;
+      let q = local_q - in.v_c2.yz;
       let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
       let r0 = mb_corner_of(q, in.v_rr);
       let hr_abs = max(abs(r0) - in.v_c2.w, 0.0);
@@ -1985,9 +1998,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
       return o * cover;
     }
-    var a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));
+    var a = mb_shadow(local_q, hs, rad, max(v_p.w, 0.25));
     if (in.v_c2.x > 0.5) {
-      let q = p - c + vec2<f32>(0.0, in.v_c2.y);
+      let q = local_q + vec2<f32>(0.0, in.v_c2.y);
       let db = mb_sd_box(q, hs, mb_corner_of(q, in.v_rr), band);
       a = a * clamp(0.5 + db * u.scale, 0.0, 1.0);
     }
@@ -2360,7 +2373,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
     pos = mix(u.gb.xy, u.gb.zw, corner);
   }
   var at = pos;
-  var vrot = vec4<f32>(0.0);
+  // The unused pivot carries the pixel origin, rounded before fragment subtraction.
+  var vrot = vec4<f32>(0.0, 0.0, a_rect.xy * u.scale);
   var pw: f32 = 1.0;
   var pq = vec2<f32>(0.0);
   if (kind == 17) {
@@ -3047,6 +3061,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   let at_p = in.pos.xy / u.scale + u.origin;
+  let axis_aligned = all(in.v_rot.xy == vec2<f32>(0.0));
+  let screen_px = in.pos.xy + u.origin * u.scale;
+  let local_px = screen_px - in.v_rot.zw;
+  let size_px = in.v_rect.zw * u.scale;
   var p = at_p;
   var cp = at_p;
   var dpdx_p = vec2<f32>(1.0 / u.scale, 0.0);
@@ -3164,13 +3182,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let r0 = in.v_rect.xy * u.scale;
     let r0i = floor(r0 + vec2<f32>(0.5));
     let exact = (v_p.x == 0.0) && (max(off.x, off.y) <= 0.05) && (max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05);
-    let tex = select((p - in.v_rect.xy) / in.v_rect.zw * in.v_c2.zw, floor(p * u.scale - r0i) + vec2<f32>(0.5), exact);
+    let local_glyph = u.opt_f.y > 0.0 && axis_aligned && (kind == 1 || kind == 3);
+    let tex = select(select((p - in.v_rect.xy) / in.v_rect.zw, local_px / size_px, local_glyph) * in.v_c2.zw,
+        floor(select(p * u.scale, screen_px, local_glyph) - r0i) + vec2<f32>(0.5), exact);
     let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
     let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
     let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
     let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
     if (kind == 1 && i32(floor(v_p.y + 0.5)) == 1 && v_p.w > 0.5) {
-      let gt = clamp((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), 0.0, 1.0);
+      let gt = clamp(select((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), local_px.x / max(size_px.x, 1e-6), local_glyph), 0.0, 1.0);
       let c0 = vec4<f32>(col.rgb * col.a, col.a);
       let c1 = vec4<f32>(in.v_rr.rgb * in.v_rr.a, in.v_rr.a);
       o = mix(c0, c1, gt) * t.a;
@@ -4127,8 +4147,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let hs = in.v_rect.zw * 0.5;
   let c = in.v_rect.xy + hs;
   let band = 1.0 + 2.0 / u.scale + select(max(v_p.z, 0.0), max(v_p.w, 0.5), kind == 2);
-  let rad = mb_corner_of(p - c, in.v_rr);
-  var d = mb_sd_box(p - c, hs, rad, band);
+  let local_q = select(p - c, local_px / u.scale - hs,
+      axis_aligned && (kind == 4 || (u.opt_f.y > 0.0 && (kind == 0 || kind == 2))));
+  let rad = mb_corner_of(local_q, in.v_rr);
+  var d = mb_sd_box(local_q, hs, rad, band);
 
   let tail_05 = (!SHORT_CLIP) && (kind == 0 || kind == 5) && (in.v_pad.w < -0.5) && (in.v_pad.w > -2.5) && (in.v_pad.y == 0.0) && (in.v_pad.z == 0.0);
   let s_rr0 = select(vec4<f32>(v_p.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
@@ -4141,10 +4163,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   if (ONE_KIND == 4) {
-    let uv = in.v_c2.xy + clamp((p - in.v_rect.xy) / in.v_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
-    let inv_rect = vec2<f32>(1.0) / max(in.v_rect.zw, vec2<f32>(1e-6));
-    let dudx = dpdx_p * inv_rect * in.v_c2.zw;
-    let dudy = dpdy_p * inv_rect * in.v_c2.zw;
+    let uv = in.v_c2.xy + clamp(select((p - in.v_rect.xy) / in.v_rect.zw, local_px / size_px, axis_aligned), vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
+    let extent = max(select(in.v_rect.zw, size_px, axis_aligned), vec2<f32>(1e-6));
+    let dudx = select(dpdx_p, vec2<f32>(1.0, 0.0), axis_aligned) / extent * in.v_c2.zw;
+    let dudy = select(dpdy_p, vec2<f32>(0.0, 1.0), axis_aligned) / extent * in.v_c2.zw;
     var pic = mb_sample_pic(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
     var edge = clamp(0.5 - d * u.scale, 0.0, 1.0);
     if (in.v_pad.z > 0.5) {
@@ -4153,6 +4175,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let hi = lo + size;
       var a = lo - p;
       var b = p - hi;
+      if (axis_aligned) {
+        a = -in.v_c2.xy * size - local_px / u.scale;
+        b = local_px / u.scale - (vec2<f32>(1.0) - in.v_c2.xy) * size;
+      }
       if (in.v_c2.x >= 0.0) { a.x = -1e9; }
       if (in.v_c2.y >= 0.0) { a.y = -1e9; }
       if (in.v_c2.x + in.v_c2.z <= 1.0) { b.x = -1e9; }
@@ -4181,7 +4207,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   if (ONE_KIND == 2) {
     if (in.v_c2.x < -0.5) {
-      let q = p - c - in.v_c2.yz;
+      let q = local_q - in.v_c2.yz;
       let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
       let r0 = mb_corner_of(q, in.v_rr);
       let hr_abs = max(abs(r0) - in.v_c2.w, 0.0);
@@ -4195,9 +4221,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
       return o * cover;
     }
-    var a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));
+    var a = mb_shadow(local_q, hs, rad, max(v_p.w, 0.25));
     if (in.v_c2.x > 0.5) {
-      let q = p - c + vec2<f32>(0.0, in.v_c2.y);
+      let q = local_q + vec2<f32>(0.0, in.v_c2.y);
       let db = mb_sd_box(q, hs, mb_corner_of(q, in.v_rr), band);
       a = a * clamp(0.5 + db * u.scale, 0.0, 1.0);
     }
@@ -4275,7 +4301,7 @@ struct FastUniforms {
   _pad1: vec4<f32>,
   _pad2: vec4<f32>,
   _pad3: vec4<f32>,
-  _pad4: vec4<f32>,
+  opt_f: vec4<f32>,
   opt_i: vec4<u32>,
 };
 struct FastInst {
@@ -4295,7 +4321,7 @@ struct FastInst {
 
 ${WGPU_CORNERS_WGSL}
 
-struct RectOut {
+struct RectOut {\n  @location(4) @interpolate(flat) rect_px: vec4<f32>,
   @builtin(position) pos: vec4<f32>,
   @location(0) @interpolate(flat) v_rect: vec4<f32>,
   @location(1) @interpolate(flat) v_color: vec4<f32>,
@@ -4327,7 +4353,7 @@ fn vs_rect(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
   let pos = p0 + corners[vid] * (a_rect.zw + vec2<f32>(2.0));
   let rel = pos - u.origin;
   let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
-  var out: RectOut;
+  var out: RectOut;\n  out.rect_px = a_rect * u.scale;
   out.pos = select(vec4<f32>(ndc, 0.0, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
   out.v_rect = a_rect;
   out.v_color = inst.color;
@@ -4343,7 +4369,7 @@ fn fs_rect(in: RectOut) -> @location(0) vec4<f32> {
     discard;
   }
   let hs = in.v_rect.zw * 0.5;
-  let rel = p - (in.v_rect.xy + hs);
+  let rel = select(p - (in.v_rect.xy + hs), (in.pos.xy + u.origin * u.scale - in.rect_px.xy) / u.scale - hs, u.opt_f.y > 0.0);
   let rad = mb_corner_of(rel, in.v_rr);
   var d: f32;
   if (rad == 0.0) {
@@ -4372,7 +4398,7 @@ struct FastUniforms {
   _pad1: vec4<f32>,
   _pad2: vec4<f32>,
   _pad3: vec4<f32>,
-  _pad4: vec4<f32>,
+  opt_f: vec4<f32>,
   opt_i: vec4<u32>,
 };
 struct FastInst {
@@ -4391,7 +4417,7 @@ struct FastInst {
 @group(0) @binding(3) var s_atlas: sampler;
 @group(0) @binding(4) var<storage, read> cull_idx: array<u32>;
 
-struct GlyphOut {
+struct GlyphOut {\n  @location(4) @interpolate(flat) rect_px: vec4<f32>,
   @builtin(position) pos: vec4<f32>,
   @location(0) @interpolate(flat) v_rect: vec4<f32>,
   @location(1) @interpolate(flat) v_color: vec4<f32>,
@@ -4421,7 +4447,7 @@ fn vs_glyph(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u3
   let pos = a_rect.xy + corners[vid] * a_rect.zw;
   let rel = pos - u.origin;
   let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
-  var out: GlyphOut;
+  var out: GlyphOut;\n  out.rect_px = a_rect * u.scale;
   out.pos = select(vec4<f32>(ndc, 0.0, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
   out.v_rect = a_rect;
   out.v_color = inst.color;
@@ -4440,7 +4466,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   let r0 = in.v_rect.xy * u.scale;
   let r0i = floor(r0 + vec2<f32>(0.5));
   let exact = (max(off.x, off.y) <= 0.05) && (max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05);
-  let tex = select((p - in.v_rect.xy) / in.v_rect.zw * in.v_c2.zw, floor(p * u.scale - r0i) + vec2<f32>(0.5), exact);
+  let px = in.pos.xy + u.origin * u.scale;
+  let tex = select(select((p - in.v_rect.xy) / in.v_rect.zw, (px - in.rect_px.xy) / in.rect_px.zw, u.opt_f.y > 0.0) * in.v_c2.zw,
+      floor(select(p * u.scale, px, u.opt_f.y > 0.0) - r0i) + vec2<f32>(0.5), exact);
   let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
   let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
   let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
@@ -7775,7 +7803,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         cpu[off + 8] = ggb[0]; cpu[off + 9] = ggb[1]; cpu[off + 10] = ggb[2]; cpu[off + 11] = ggb[3];
         cpu[off + 12] = gmap[0]; cpu[off + 13] = gmap[1]; cpu[off + 14] = gmap[2]; cpu[off + 15] = gmap[3];
         cpu[off + 16] = guvc[0]; cpu[off + 17] = guvc[1]; cpu[off + 18] = guvc[2]; cpu[off + 19] = guvc[3];
-        cpu[off + 20] = B.gthrough; cpu[off + 21] = 0; cpu[off + 22] = 0; cpu[off + 23] = 0;
+        cpu[off + 20] = B.gthrough; cpu[off + 21] = curTargetView !== origTargetView ? 1 : 0; cpu[off + 22] = 0; cpu[off + 23] = 0;
         i32[off + 24] = B.gn | 0;
         i32[off + 25] = B.gadN | 0;
         i32[off + 26] = B.adCurMask | 0;
@@ -8012,11 +8040,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             const bi = start * INST;
             const sigma = Math.abs(arr[bi + 7]);
             const passthrough = (sigma <= 0 && arr[bi + 6] > 0.5);
-            const margin = sigma > 0 ? Math.ceil(3 * sigma) + 2 : 0;
-            const px0 = Math.max(0, Math.floor((arr[bi] - margin) * sc));
-            const py0 = Math.max(0, Math.floor((arr[bi + 1] - margin) * sc));
-            const px1 = Math.min(tw, Math.ceil((arr[bi] + arr[bi + 2] + margin) * sc));
-            const py1 = Math.min(th, Math.ceil((arr[bi + 1] + arr[bi + 3] + margin) * sc));
+            const sf = Math.fround(sc);
+            const margin = sigma > 0 ? Math.fround(Math.ceil(Math.fround(3 * sigma)) + 2) : 0;
+            const mp = Math.fround(margin * sf);
+            // Round the origin and padded extent separately, as in the native hosts.
+            const x = Math.fround(arr[bi] * sf), y = Math.fround(arr[bi + 1] * sf);
+            const wm = Math.fround(Math.fround(arr[bi + 2] + margin) * sf);
+            const hm = Math.fround(Math.fround(arr[bi + 3] + margin) * sf);
+            const px0 = Math.max(0, Math.floor(x - mp));
+            const py0 = Math.max(0, Math.floor(y - mp));
+            const px1 = Math.min(tw, Math.ceil(x + wm));
+            const py1 = Math.min(th, Math.ceil(y + hm));
             const bw = px1 - px0, bh = py1 - py0;
             const pb0 = th - (py0 + bh);
             if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0)) {

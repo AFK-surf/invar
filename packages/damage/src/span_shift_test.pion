@@ -892,7 +892,7 @@ test "span shift: the scroll cut contains a majority moving inner cut but exclud
   debug_assert(parts.length() == 1 && parts[0].1 > 620.0, "only the exposed strip")
 }
 
-test "span shift: clean textures and local picture colours only at exact scales" {
+test "span shift: clean textures and local picture colours with a pixel-aligned shift" {
   let d = Damage::new()
   let f = SpFrame::new()
   let _ = f.put(4, 0.0, 0.0, 380.0, 725.0, 1.0, (0.0, 0.0, 380.0, 844.0))
@@ -901,7 +901,7 @@ test "span shift: clean textures and local picture colours only at exact scales"
   for t in [view_tex_base, tid, stream_tex_base, view_tex_base - 1.0, 0.0 / 0.0] {
     a[20] = t.to_float()
     debug_assert(span_can_pair(a, 0, true, [], false) == (t >= view_tex_base), "stable texture")
-    debug_assert(!span_can_pair(a, 0, false, [], false), "inexact scale")
+    debug_assert(span_can_pair(a, 0, false, [], false) == (t >= view_tex_base), "stable texture at 3x")
   }
   a[20] = tid.to_float()
   d.mark_tex_dirty(tid.to_int())
@@ -913,7 +913,7 @@ test "span shift: clean textures and local picture colours only at exact scales"
     for kind in 0..<5 {
       a[5] = Float::from_int(kind)
       debug_assert(span_can_pair(a, 0, true, [], false) == (kind == 4), "picture only")
-      debug_assert(!span_can_pair(a, 0, false, [], false), "scaled sampling")
+      debug_assert(span_can_pair(a, 0, false, [], false) == (kind == 4), "scaled sampling")
     }
   }
 }
@@ -939,8 +939,8 @@ test "span shift: a large fourth picture moves with the column" {
     for scale in [1.0, 2.0, 3.0, 4.0] {
       let d = Damage::new()
       let _ = d.next(frame(0.0), 8, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
-      let parts = d.next(frame(-6.0), 8, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
-      debug_assert((d.shift() is Some(_) && parts.length() == 1 && parts[0].1 > 830.0) == (scale != 3.0), "only exposed strip at exact scales")
+      let parts = d.next(frame(if scale == 3.0 { -22.0 / scale } else { -6.0 }), 8, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+      debug_assert(d.shift() is Some(_) && parts.length() == 1 && parts[0].1 > 830.0, "only exposed strip")
     }
   }
 }
@@ -982,4 +982,13 @@ test "span shift: an ambiguous shared clip is checked against each uncut footpri
       a[128 + bad.0] = old
     }
   }
+}
+
+test "span shift: a one-ulp residue cannot be hidden by a large move" {
+  let a = FixedArray::make(128, f0)
+  a[1] = (1.0 / 3.0).to_float()
+  a[65] = (23.0 / 3.0).to_float()
+  debug_assert(span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "rounded before subtraction")
+  a[1] = Float::from_double(0.3333333730697632)
+  debug_assert(!span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "residual")
 }
