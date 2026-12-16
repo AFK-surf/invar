@@ -138,6 +138,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_single_instance_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
+  && [ -x "$OUT_DIR/wake_slots_test" ] \
   && [ -f "$CACHE_META" ] \
   && [ "$(cat "$CACHE_META" 2>/dev/null || true)" = "$CURRENT_META" ]; then
   REUSE_OK=1
@@ -805,7 +806,7 @@ PID_IMAGE=$!
 (
   set -euo pipefail
   SECONDS=0
-  echo "==> Linux launch (linux_launch.h), updater (linux_update.h), delta applier (update_delta.h), stream pacing (stream_pace.h) and frame pacing (frame_pace.h) unit tests"
+  echo "==> Linux launch (linux_launch.h), updater (linux_update.h), delta applier (update_delta.h), stream pacing (stream_pace.h) frame pacing (frame_pace.h) and each window's wake (wake_slots.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/linux_launch_test.c "$OUT_DIR/linux_launch_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
@@ -820,6 +821,8 @@ PID_IMAGE=$!
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/frame_pace_test.c "$OUT_DIR/frame_pace_test" \
       -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
+    cc_link "$CC" packages/host/tests/wake_slots_test.c "$OUT_DIR/wake_slots_test" \
+      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
   fi
   if command -v readelf >/dev/null 2>&1 && readelf -d "$OUT_DIR/linux_updater_test" | grep -q 'libsoup'; then
     echo "ERROR: linux_updater_test unexpectedly has DT_NEEDED on libsoup!" >&2
@@ -885,6 +888,7 @@ EOF
   run_t "$OUT_DIR/update_delta_test"
   run_t "$OUT_DIR/stream_pace_test"
   run_t "$OUT_DIR/frame_pace_test"
+  run_t "$OUT_DIR/wake_slots_test"
   echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/pace_launch_test.log" 2>&1 &
 PID_PACE=$!

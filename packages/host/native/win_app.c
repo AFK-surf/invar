@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "wake_slots.h"  // each window's wake its own (@hostapi.wake_after)
 #include "win_render.h"
 #include "win_panel_backdrop.h"
 #include <dwmapi.h>
@@ -120,7 +121,9 @@ static int go_back(void);
 // The run's first window: its life (win_life.h: put away, brought back, its icon, its state told), its notifications,
 // what is posted to the run's thread
 static HWND hwnd;
-static double wake_at = -1;  // mb_now_ms() of the earliest wake_after, or -1
+// each window's wake (@hostapi.wake_after, mb_now_ms()'s clock), and the run's own where no window is in place
+static MBWakeSlots wakes;  // (none asked as made: zero, wake_slots.h)
+_Static_assert(MB_WINS <= MB_WAKE_SLOTS, "each window its own wake: MB_WAKE_SLOTS at least MB_WINS");
 static double building_for = -1.0;  // mb_now_ms() of the visible frame currently building, or -1
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -379,6 +382,7 @@ static void win_slot_fresh(WinSlot *w) {
   w->last_begin = -1.0;
   w->paced_at = -1.0;
   w->paced_margin = 0.0;
+  mb_wake_slots_drop(&wakes, (int)(w - win_slots));
   w->embed_resize_reconcile_at = -1.0;
   w->uncloak_retry_at = -1.0;
   w->live_gen = g_win_slot_gen++;
@@ -399,6 +403,22 @@ static MbWinSuspend win_suspend;
 static int win_render_suspended(void) { return !looked_at_run() && mb_win_suspend_active(&win_suspend); }
 static inline int win_slot_live(const WinSlot *w) {
   return w && (w->h != NULL || w->is_embedded_texture != 0);
+}
+
+void mb_host_request_frame_win(int wid);
+// A wake met (wake_slots.h): its own window's frame asked, the run's every window's.
+static void wake_met(int k, void *ctx) {
+  (void)ctx;
+  if (k == MB_WAKE_LOOSE) mb_host_request_frame();
+  else mb_host_request_frame_win(k);
+}
+// As an embedded run's tick meets it: an open window's its own frame; the run's (asked where no window was in place,
+// an embedded run's window 0 having no view), every open window's beside the first.
+static void embed_wake_met(int k, void *ctx) {
+  (void)ctx;
+  for (int j = 1; j < MB_WINS; j++) {
+    if ((k == MB_WAKE_LOOSE || k == j) && win_slot_live(&win_slots[j])) win_slots[j].want_frame = 1;
+  }
 }
 // An embedded child seen as its receipt counts it: shown with its ancestors (IsWindowVisible) and its root window not
 // minimized (a present to a child of a minimized window may still succeed).
@@ -938,6 +958,8 @@ static void draw_frame_here(void) {
     int away_wid = win_active;
     uint64_t away_gen = ws->live_gen;
     frame_depth++;
+    // (built out of sight, a frame as any: the wake its frame before asked let go of, asked again for what it waits on)
+    mb_wake_slots_frame_begun(&wakes, win_active);
     mb_cb.frame(win_active, ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     if (--frame_depth == 0 && presented_deferred) presented_post();
     presenting = 1;
@@ -985,6 +1007,8 @@ static void draw_frame_here(void) {
   ws->frame_buf_gen = ws->buf_gen;
   double begins = mb_now_ms();
   frame_late = ws->last_begin >= 0.0 && !script ? mb_frame_late_from_begin(ws->last_begin, begins, display_period(), 0) : 0.0;
+  // (its frame asks again for each moment it still waits on: the wake its frame before asked let go of, its alone)
+  mb_wake_slots_frame_begun(&wakes, win_active);
   double prev_building = building_for;
   building_for = begins;
   int orig_wid = win_active;
@@ -2907,10 +2931,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       // (a window being closed: nothing of it drawn, stepped or presented, its WM_CLOSE to come)
       if (ws->closing) return 0;
       // (inside the system's move or size loop, its window's frames: the others' as the loop ends)
-      if (wake_at >= 0 && mb_now_ms() >= wake_at) {
-        wake_at = -1;
-        mb_host_request_frame();
-      }
+      mb_wake_slots_due(&wakes, mb_now_ms(), wake_met, NULL);
       if (ws->paced_at >= 0.0 && mb_now_ms() >= ws->paced_at) {
         if (win_slot_away(ws)) {
           mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame, 0);
@@ -3510,10 +3531,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       DispatchMessageW(&move_msg);
     }
     double now = mb_now_ms();
-    if (wake_at >= 0.0 && now >= wake_at) {
-      wake_at = -1.0;
-      mb_host_request_frame();
-    }
+    mb_wake_slots_due(&wakes, now, wake_met, NULL);
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
@@ -3539,7 +3557,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     }
     // (the frames stopped: the next is no later than its time for what the one before took)
     reset_all_last_begin();
-    double next_wake = wake_at;
+    double next_wake = mb_wake_slots_next(&wakes);
     // (a closed window's resources kept till their fence maps: back to ask it, a beat on for its first second, then
     // longer, a second at most: win_flight.h mb_win_grave_ask_in_ms; no frame asked for it)
     double graves_in = mb_render_graves_ask_in_ms(display_period());
@@ -3725,6 +3743,7 @@ static double embed_deadlines(int *slot_live, double *paced) {
     if (rr > 0.0 && (p < 0.0 || rr < p)) p = rr;
     paced[k] = p;
   }
+  double wake_at = mb_wake_slots_next(&wakes);
   if (presented_retry_at > 0.0 && (wake_at < 0.0 || presented_retry_at < wake_at)) return presented_retry_at;
   return wake_at;
 }
@@ -3785,13 +3804,9 @@ static void embed_tick_internal(int from_host) {
     told_between(MB_OUTSIDE_POSTED, 0);
   }
   double now = mb_now_ms();
-  if (wake_at >= 0.0 && now >= wake_at) {
-    wake_at = -1.0;
-    for (int k = 1; k < MB_WINS; k++) {
-      if (win_slot_live(&win_slots[k])) win_slots[k].want_frame = 1;
-    }
-  }
-  int any_pending_deadline = (wake_at >= 0.0) || mb_render_graves_kept();
+  // (window 0's own drawn by this tick itself)
+  mb_wake_slots_due(&wakes, now, embed_wake_met, NULL);
+  int any_pending_deadline = (mb_wake_slots_next(&wakes) >= 0.0) || mb_render_graves_kept();
   // (a receipt's word that could not be posted: tried again as this tick ends)
   if (presented_retry_at > 0.0) {
     if (now >= presented_retry_at) {
@@ -5888,8 +5903,16 @@ void mb_host_wake_after(double ms) {
   if (ms < 0.0) ms = 0.0;
   double base = building_for >= 0.0 ? building_for : mb_now_ms();
   double t = base + ms;
-  if (isfinite(t) && (wake_at < 0.0 || t < wake_at)) {
-    wake_at = t;
+  double was = mb_wake_slots_next(&wakes);
+  // (the window in place's, else, the first not made yet, the run's own)
+  // (the window in place's where it is one open (not the first held back, not an embedded run's window 0, which has
+  // no view, not one closing), else the run's own: met, every open window's frame asked)
+  int slot = (win_active >= 0 && win_active < MB_WINS && !(embed_mode && win_active == 0) &&
+              win_slot_live(&win_slots[win_active]) && !win_slots[win_active].closing)
+                 ? win_active
+                 : MB_WAKE_LOOSE;
+  mb_wake_slots_ask(&wakes, slot, t);
+  if (isfinite(t) && (was < 0.0 || t < was)) {
     if (embed_mode && embed_msg_hwnd) {
       if (ms <= 0.0) {
         embed_schedule_wake();

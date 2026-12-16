@@ -279,6 +279,7 @@ if ($Suite -eq 'shaders') {
     @{ Name = 'midi_buf_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('midi_buf_test'); Env = @{} }
     @{ Name = 'locale_parse_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('locale_parse_test'); Env = @{} }
     @{ Name = 'embed_flags_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('embed_flags_test'); Env = @{} }
+    @{ Name = 'wake_slots_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('wake_slots_test'); Env = @{} }
     @{ Name = 'win_midi_test'; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_ime_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} }
     @{ Name = 'win_pointer_route_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} }

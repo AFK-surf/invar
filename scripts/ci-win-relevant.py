@@ -117,7 +117,7 @@ CASES = {
         "scripts/ci-win-pe-entry-check.ps1", "packages/host/tests/win_text_test.cpp",
         "packages/host/tests/win_idle_test.c", "packages/host/tests/win_clipboard_files_test.h",
         "packages/host/tests/fixtures/playcheck-hold.mp4", "packages/host/tests/first_window_test.c",
-        "packages/host/tests/embed_flags_test.c",
+        "packages/host/tests/embed_flags_test.c", "packages/host/tests/wake_slots_test.c",
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
     ),
