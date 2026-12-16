@@ -2399,10 +2399,12 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
       return false;
     }
     if (now < p->seek_deadline) return false;
-    // Pausing an engine MF never finished the ask on leaves it seeking for good (CI: 13 s and more). Build a new one
-    // at the target instead, outside this tick; the old one is only paused.
-    if (!landed && !p->has_pending_seek && p->seek_drive && engine->IsSeeking() && !p->has_seek_sample() &&
-        p->seek_rebuilds < WinPlayer::kSeekRebuilds && win_player_rebuild_wedged(v)) {
+    // MF can stay seeking forever or acknowledge repeated asks without ever supplying a frame.
+    // In either case pause the old engine and rebuild at the target outside this tick.
+    const bool wedged_seeking = !landed && engine->IsSeeking();
+    const bool wedged_empty = landed && !engine->IsSeeking() && engine->HasVideo() && p->seek_retries > 0;
+    if ((wedged_seeking || wedged_empty) && !p->has_pending_seek && p->seek_drive && !p->frame_current &&
+        !p->has_seek_sample() && p->seek_rebuilds < WinPlayer::kSeekRebuilds && win_player_rebuild_wedged(v)) {
       engine->Pause();
       return false;
     }
@@ -3436,8 +3438,8 @@ static void win_player_video_error(View *v, const char *why, HRESULT hr) {
   }
 }
 
-// A paused seek MF never finished within its budget, every retry spent: the engine is built again at the target, as
-// for a failed video frame but without giving up the hardware path, from a queued call (never inside the tick).
+// At the paused seek deadline, MF may still be seeking or have returned SEEKED with an empty video queue
+// even after retries. Queue a rebuild at the target without giving up the hardware path.
 static bool win_player_rebuild_wedged(View *v) {
   WinPlayer *p = v->player;
   if (p->recovering || v->failed || p->device_removed) return false;
@@ -3452,9 +3454,9 @@ static bool win_player_rebuild_wedged(View *v) {
     if (p->stream) io_blocked = p->cache->stream_blocked_io(p->stream.Get(), &blocked_ms);
   }
   vlog("view %d gen %d seek %.3f sec wedged, rebuilding the engine: io_blocked=%d (%llu ms) app_reads=%u "
-       "async_reads=%u scrub_decoding=%d scrub_served=%d retries=%d", v->vid, p->gen, p->seek_seconds,
+       "async_reads=%u scrub_decoding=%d scrub_served=%d retries=%d landed=%d", v->vid, p->gen, p->seek_seconds,
        (int)io_blocked, (unsigned long long)blocked_ms, (unsigned)reads, (unsigned)waits, (int)p->scrub_decoding,
-       (int)p->scrub_served, p->seek_retries);
+       (int)p->scrub_served, p->seek_retries, (int)(p->picture == WinPlayer::Picture::Landed));
   auto *retry = new WinVideoRetry{v->vid, p->gen};
   if (!mb_app_call(win_player_retry_ui, retry)) {
     delete retry;

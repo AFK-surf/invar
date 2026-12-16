@@ -1239,6 +1239,7 @@ static void check_seek_samples() {
       p.visible = true;
       CHECK(sample(true) && v.sample_pts == 2000000);
     } else {
+      p.seek_rebuilds = WinPlayer::kSeekRebuilds;  // isolate retry timing from deadline recovery
       // Every SEEKED lands an empty queue again: one retry more 500 ms after its landing. The next one would come
       // 1000 ms after the second landing, with 100 ms of the deadline left: less than any ask has ever needed, and
       // the deadline's Pause would follow its Play at once, so it is never made.
@@ -1259,6 +1260,7 @@ static void check_seek_samples() {
     }
     p.seek_drive_running = false;
   }
+  p.seek_rebuilds = 0;
 
   // A seek MF never finishes is asked again the same way, unacknowledged, keeping its preroll reference. Not while
   // bytes are awaited (the seek is then only slow): its wait starts again with the first tick that has them. Never
@@ -1395,6 +1397,51 @@ static void check_seek_samples() {
   engine.seeking = false;
   engine.sample = 2000000;
   CHECK(win_player_seek_frame(&v, &engine, 200, true) && p.frame_current && p.seek_rebuilds == 0);
+
+  // Hidden 1.5 s -> 0.2 s: each ask gets SEEKED immediately, but every video tick returns S_FALSE.
+  auto wedge_empty = [&] {
+    hidden_seek();
+    p.seek_drive_running = true;
+    count();
+    for (ULONGLONG now = 101; now < 2100; now += 7) {
+      CHECK(engine.sample < 0 && !engine.seeking && p.picture == WinPlayer::Picture::Landed);
+      CHECK(!win_player_seek_frame(&v, &engine, now, false));
+      if (engine.seeking) {
+        CHECK(landed_again(p.seek_retries));
+        engine.seeking = false;
+        p.land_seek(engine.target);
+      }
+    }
+    CHECK(restarted(2) && !p.has_seek_sample() && engine.video && !engine.seeking);
+  };
+  wedge_empty();
+  pauses = engine.pauses;
+  CHECK(!win_player_seek_frame(&v, &engine, 2100, false));
+  CHECK(p.recovering && p.seek_rebuilds == 1 && engine.paused && engine.pauses == pauses + 1);
+  CHECK(p.has_pending_seek && p.pending_seek_ms == 200 && !p.pending_seek_near && v.pos == 200);
+  CHECK(calls() == queued + 1 && queued_rebuild() && calls() == queued);
+  p.recovering = p.has_pending_seek = false;
+  wedge_empty();
+  CHECK(win_player_seek_frame(&v, &engine, 2100, false) && !p.recovering && !p.has_pending_seek);
+  CHECK(calls() == queued && p.seek_rebuilds == WinPlayer::kSeekRebuilds && v.pos == 1500 && !p.frame_current);
+
+  // An empty queue alone cannot justify rebuilding without a paused drive, video or a prior retry.
+  p.seek_rebuilds = 0;
+  auto settles_empty = [&] {
+    CHECK(win_player_seek_frame(&v, &engine, 2100, false) && !p.seeking && !p.frame_current);
+    CHECK(!p.recovering && !p.has_pending_seek && !p.seek_rebuilds && calls() == queued);
+  };
+  wedge_empty();
+  p.seek_drive = false;
+  settles_empty();
+  p.seek_drive = true;
+  wedge_empty();
+  engine.video = false;
+  settles_empty();
+  engine.video = true;
+  hidden_seek();
+  CHECK(!p.seek_retries);
+  settles_empty();
 
   p.seek_drive_running = false;
   engine.seeking = false;
