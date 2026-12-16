@@ -41,6 +41,11 @@ test "01 core: CoreEq, Ref, Rect, Point, array & UTF-16 helpers" {
   assert(pt == Point::{ x: 3.0, y: 4.0 }, "Point Eq")
   assert(str_trim("  hi \t\n") == "hi", "str_trim")
   assert(ascii_lower("AbC-123") == "abc-123", "ascii_lower")
+  assert(ascii_lower("A中🟢") == "a中🟢", "ascii_lower preserves UTF-8 CJK and emoji")
+  assert(ascii_lower("A中🟢").length() == 8, "ascii_lower keeps exact UTF-8 byte length 8")
+  assert(ascii_lower("中🟢Z文A") == "中🟢z文a", "ascii_lower mixed UTF-8 and ASCII")
+  assert(ascii_lower("中文🟢123") == "中文🟢123", "ascii_lower fast path without A..Z")
+  assert(ascii_lower("") == "", "ascii_lower empty")
   assert(str_has_prefix("foobar", "foo") && !str_has_prefix("foo", "foobar"), "str_has_prefix")
   let arr = [3, 1, 2]
   array_sort_by(arr, fn(a : Int, b : Int) -> Int { a - b })

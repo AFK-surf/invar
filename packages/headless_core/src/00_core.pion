@@ -282,19 +282,38 @@ pub fn str_trim(s : String) -> String {
   }
 }
 
-/// Lowercase ASCII A..Z in `s`.
+/// Lowercase ASCII A..Z in `s`, preserving all non-ASCII UTF-8 bytes verbatim.
 pub fn ascii_lower(s : String) -> String {
-  let sb = StringBuilder::new()
   let n = s.length()
+  let mut first_upper = -1
   let mut i = 0
   while i < n {
     let c = s.code_unit_at(i)
     if c >= 65 && c <= 90 {
-      sb.write_char((c + 32).unsafe_to_char())
-    } else {
-      sb.write_char(c.unsafe_to_char())
+      first_upper = i
+      break
     }
     i += 1
+  }
+  if first_upper < 0 {
+    return s
+  }
+  let sb = StringBuilder::new()
+  let mut seg_start = 0
+  i = first_upper
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c >= 65 && c <= 90 {
+      if i > seg_start {
+        sb.write_string(s.slice(seg_start, i))
+      }
+      sb.write_char((c + 32).unsafe_to_char())
+      seg_start = i + 1
+    }
+    i += 1
+  }
+  if seg_start < n {
+    sb.write_string(s.slice(seg_start, n))
   }
   sb.to_string()
 }
