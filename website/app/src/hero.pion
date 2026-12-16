@@ -56,7 +56,7 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
   let root = site.root
   let reduce = site.cfg.reduce_motion
   parent.box(fn(st : view::View) {
-    st.width_share(1.0).height(fn() { Some(hero_h(root)) }).clips(true).ground(ground)
+    st.width_share(1.0).height(fn() { Some(hero_h(root)) }).clips(true)
     site.anchor("hero", st)
     lg::provide_dark_by(st, fn() { Some(true) })
     // Only advance on visible draws. A late frame may cost a little of the
