@@ -369,10 +369,10 @@ fi
 #   1-5b: help/doctor/audit/view-check/damage-test/workspace-sync/multi-pkg/filter
 #   6:    jsx-app scaffold + parallel check/test/audit + dependency-free fail propagation
 #   7-8b: web-app build + lg_web check + stale-file reconciliation
-#   9,10,12: diff + install.sh + compare
+#   9/10/12: diff, install.sh, compare (three independent parallel subshells)
 #   11:   invar shot (--list, unknown preset, ios27-parity-light, prebuilt-bin)
 #   13:   invar docs (topics/symbols/search) + invar shot --all against a mock shot binary (no GPU, no pionc)
-PID_STEP1_5B=""; PID_STEP6=""; PID_STEP7_8B=""; PID_STEP8C=""; PID_STEP11=""; PID_STEP13=""; PID_STEP9_10_12=""
+PID_STEP1_5B=""; PID_STEP6=""; PID_STEP7_8B=""; PID_STEP8C=""; PID_STEP9=""; PID_STEP10=""; PID_STEP11=""; PID_STEP12=""; PID_STEP13=""
 if cli_runs rest; then
 (
 set -euo pipefail
@@ -2174,7 +2174,7 @@ PID_STEP13=$!
 
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step9-10-12 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step9 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 9. invar diff --json --out --sbs (synthetic PNGs) ==="
 python3 - "$TMP" << 'PYEOF'
 import os, struct, sys, zlib
@@ -2232,7 +2232,12 @@ print('OK: diff identical=True')
 " "$IDENT_JSON"
 
 python3 "$ROOT/scripts/test-invar-diff.py"
+) > "$TMP/log_step9.txt" 2>&1 &
+PID_STEP9=$!
 
+(
+set -euo pipefail
+SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step10 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 10. scripts/install.sh symlink verification ==="
 INST_BIN="$TMP/bin"
 INVAR_BIN_DIR="$INST_BIN" bash "$ROOT/scripts/install.sh" >/dev/null
@@ -2243,7 +2248,12 @@ d = json.loads(sys.argv[1])
 assert d['ok'] is True
 print('OK: installed symlink invar doctor passed')
 " "$SYM_JSON"
+) > "$TMP/log_step10.txt" 2>&1 &
+PID_STEP10=$!
 
+(
+set -euo pipefail
+SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step12 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 12. invar compare (full, multi-ROI @2x + zoom + with-diff, exact luma spread, error gates) ==="
 CMP_DIR="$TMP/cmp"
 mkdir -p "$CMP_DIR"
@@ -2480,16 +2490,16 @@ if "$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_e
   exit 1
 fi
 echo "OK: invar compare rejects empty --roi-file []"
-) > "$TMP/log_step9_10_12.txt" 2>&1 &
-PID_STEP9_10_12=$!
+) > "$TMP/log_step12.txt" 2>&1 &
+PID_STEP12=$!
 fi
 
 CLI_PAR_FAIL=0
-for pid in "$PID_STEP1_5B" "$PID_STEP6" "$PID_STEP7_8B" "$PID_STEP8C" "$PID_STEP9_10_12" "$PID_STEP11" "$PID_STEP13"; do
+for pid in "$PID_STEP1_5B" "$PID_STEP6" "$PID_STEP7_8B" "$PID_STEP8C" "$PID_STEP9" "$PID_STEP10" "$PID_STEP11" "$PID_STEP12" "$PID_STEP13"; do
   [ -z "$pid" ] || wait "$pid" || CLI_PAR_FAIL=1
 done
 
-for log in step1_5b step6 step7_8b step8c step9_10_12 step11 step13; do
+for log in step1_5b step6 step7_8b step8c step9 step10 step11 step12 step13; do
   [ ! -f "$TMP/log_$log.txt" ] || cat "$TMP/log_$log.txt"
 done
 if [ "$CLI_PAR_FAIL" -ne 0 ]; then

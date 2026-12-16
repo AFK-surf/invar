@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Fast pure-stdlib unit tests for `invar diff` (single-file & directory batch modes)."""
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import struct
@@ -25,7 +27,7 @@ def load_invar_module():
     return mod
 
 
-def run_diff(*args):
+def run_diff_subproc(*args):
     proc = subprocess.run(
         [sys.executable, INVAR_SCRIPT, "diff", *args],
         stdout=subprocess.PIPE,
@@ -50,6 +52,18 @@ def mutate_pixels(buf, w, coords, rgba):
 def main():
     invar_mod = load_invar_module()
     encode_png_rgba = invar_mod.encode_png_rgba
+    parser = invar_mod.build_parser()
+
+    def run_diff(*args):
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                ns = parser.parse_args(["diff", *args])
+                rc = invar_mod.cmd_diff(ns)
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else 1
+        return rc, out_buf.getvalue(), err_buf.getvalue()
 
     with tempfile.TemporaryDirectory(prefix="invar_diff_test_") as tmp:
         # 1. Single-file compatibility (identical, changed + out/sbs, size mismatch)
@@ -73,7 +87,7 @@ def main():
 
         f_out = os.path.join(tmp, "diff_out.png")
         f_sbs = os.path.join(tmp, "sbs_out.png")
-        rc, out, err = run_diff(f_a, f_b, "--out", f_out, "--sbs", f_sbs, "--json")
+        rc, out, err = run_diff_subproc(f_a, f_b, "--out", f_out, "--sbs", f_sbs, "--json")
         assert rc == 0, (rc, out, err)
         d = json.loads(out)
         assert d["ok"] is True and d["same_size"] is True and d["identical"] is False
@@ -91,7 +105,7 @@ def main():
         # 2. Dir vs file mismatch -> ok: false, exit 1
         d_only = os.path.join(tmp, "only_dir")
         os.makedirs(d_only, exist_ok=True)
-        rc, out, err = run_diff(d_only, f_a, "--json")
+        rc, out, err = run_diff_subproc(d_only, f_a, "--json")
         assert rc == 1, (rc, out, err)
         d = json.loads(out)
         assert d["ok"] is False and "directory" in d["error"].lower()
@@ -147,7 +161,7 @@ def main():
                 fb.write(sample_bytes)
 
         t0 = time.monotonic()
-        rc, out, err = run_diff(d_fast_a, d_fast_b, "--fail-above", "0.0", "--json")
+        rc, out, err = run_diff_subproc(d_fast_a, d_fast_b, "--fail-above", "0.0", "--json")
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         assert rc == 0, (rc, out, err)
         d = json.loads(out)
@@ -185,7 +199,7 @@ def main():
         assert td["changed_pixels"] == 1 and td["max_delta"] == 50
         assert td["tile_max_ratio"] == td["changed_ratio"]
 
-        rc, out, err = run_diff(d_s1, d_s2, "--fail-above", "0.0", "--json")
+        rc, out, err = run_diff_subproc(d_s1, d_s2, "--fail-above", "0.0", "--json")
         assert rc == 2, (rc, out, err)
         d = json.loads(out)
         assert d["ok"] is False and d["exceeded_fail_above"] is True
@@ -255,7 +269,7 @@ def main():
         assert d["top_drifts"] == [] and d["exceeded_fail_above"] is True
 
         # Human-readable output smoke check
-        rc, out, err = run_diff(d_m1, d_m2, "--top", "2")
+        rc, out, err = run_diff_subproc(d_m1, d_m2, "--top", "2")
         assert rc == 0, (rc, out, err)
         assert "total=5" in out and "identical=1" in out and "changed=4" in out
         assert "size_mismatch=1" in out and "added=1" in out and "removed=1" in out
