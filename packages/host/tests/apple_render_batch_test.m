@@ -67,6 +67,7 @@ static int failed;
   } while (0)
 
 // (the encoders a frame makes, counted as the command buffers make them)
+static long layer_clears, layer_copies, layer_posts;
 static long n_enc, n_blit, n_inst;
 static long n_enc_cv, n_enc_lv0_load, n_enc_lv0_dc, n_enc_adrb_load, n_enc_adrb_dc;
 static id<MTLTexture> watch_cv;
@@ -84,6 +85,11 @@ static id count_enc(id self, SEL cmd, MTLRenderPassDescriptor *d) {
   if (watch_load_actions && d) {
     id<MTLTexture> tex = d.colorAttachments[0].texture;
     MTLLoadAction la = d.colorAttachments[0].loadAction;
+    if (tex && la == MTLLoadActionClear) {
+      if (tex == bl_tex[0] || tex == bl_tex[1]) layer_clears++;
+      if (tex == lv[0]) layer_copies++;
+      if (tex == lv[1] || tex == lv[2] || tex == lv[3] || tex == ltmp) layer_posts++;
+    }
     if (watch_cv && tex == watch_cv) n_enc_cv++;
     if (lv[0] && tex == lv[0]) {
       if (la == MTLLoadActionLoad) n_enc_lv0_load++;
@@ -1933,6 +1939,97 @@ static void test_glass_overlay_damage(void) {
     free(px); free(all);
   }
   free(s.d);
+}
+
+// Every active blur here has k >= 1, so a clear of lv[0] is the layer copy alone.
+// Compare the old partial path, the culled partial path and a cold full frame.
+static void test_partial_blur_layers(void) {
+  float records[3][MB_INST] = {{0}};
+  records[0][5] = 14;
+  records[2][5] = 15;
+  CHECK(plain_blur_layer_end(*records, 0, 2) == -1);
+  for (int kind = 0; kind <= 18; kind++) {
+    if (kind == 15) continue;
+    records[1][5] = kind;
+    CHECK(plain_blur_layer_end(*records, 0, 3) == (kind == 0 || kind == 2 ? 2 : -1));
+  }
+  records[1][5] = 2;
+  records[1][23] = -1;
+  CHECK(plain_blur_layer_end(*records, 0, 3) == -1);
+  records[1][23] = 0;
+  records[1][20] = -1;
+  CHECK(plain_blur_layer_end(*records, 0, 3) == -1);
+  records[1][20] = 0;
+  records[2][40] = 1;
+  CHECK(plain_blur_layer_end(*records, 0, 3) == -1);
+
+  const int W = 320, H = 240;
+  for (int scale = 1; scale <= 3; scale++) @autoreleasepool {
+    mb_render_init_offscreen(W, H, scale);
+    at_w = W; at_h = H; at_scale = scale; at_through_n = 0;
+    ensure_canvas(rw, W * scale, H * scale);
+    MTLScissorRect part = {220 * scale, 80 * scale, 40 * scale, 80 * scale};
+    Scene s = {.W = W, .H = H};
+    for (int mixed = 0; mixed <= 1; mixed++) {
+      s.n = 0;
+      // Two misses, including a two-pixel gap, and a passthrough.
+      for (int i = 0; i < 3; i++) {
+        double x = i == 1 ? 166 - 2.0 / scale : 12;
+        double w = i == 1 ? 40 : 120;
+        float *push = add(&s, x, 40, w, 130, 14, 0, 0, 0, 0);
+        push[7] = i == 2 ? 0 : 4;
+        push[6] = i == 2;
+        add(&s, x, 40, w, 130, 0, 1, 0.2, 0.3, 0);
+        float *pop = add(&s, x, 40, w, 130, 15, 1, 1, 1, 0);
+        pop[11] = 0.65; pop[16] = x + 2;
+      }
+      if (mixed) {
+        // One pixel away, crossing, glass inside, nested and inactive (children draw on parent).
+        for (int i = 0; i < 5; i++) {
+          double x = i == 0 ? 166 - 1.0 / scale : i == 1 ? 210 : i == 4 ? -100 : 38;
+          add(&s, x, 96, 40, 48, 14, 0, 0, 0, 0)[7] = 4;
+          if (i == 3) add(&s, x, 96, 40, 48, 14, 0, 0, 0, 0)[7] = 4;
+          add(&s, i == 4 ? 238 : x, 96, 20, 48, 0, 0.3, 0.6, 1, 0);
+          if (i == 2) frosted(&s, x, 96, 38, 40, 4, -1);
+          if (i == 3) add(&s, x, 96, 40, 48, 15, 1, 1, 1, 0);
+          add(&s, x, 96, 40, 48, 15, 1, 1, 1, 0);
+        }
+      }
+      float *mark = add(&s, 228, 110, 8, 10, 0, 0, 0, 0, 0);
+      uint8_t *px[3];
+      int w, h;
+      for (int mode = 0; mode < 3; mode++) {
+        id<MTLTexture> dst = mode == 2 ? off_target : rw->cv;
+        for (int warm = mode != 2; warm >= 0; warm--) {
+          glass_free();
+          mark[8] = warm ? 0 : 1;
+          id<MTLBuffer> buf = ring_put(s.d, s.n, 1, 1, 1, 1);
+          id<MTLCommandBuffer> cb = [queue commandBuffer];
+          mb_test_enc_plain = mode == 0;
+          watch_load_actions = 1;
+          layer_clears = layer_copies = layer_posts = 0;
+          int before = blurs_made;
+          int partial = !warm && mode != 2;
+          encode_rects(cb, dst, mpipe, buf, s.n, 1, 1, 1, 1, partial ? &part : NULL, partial ? 1 : -1, -1, 0);
+          watch_load_actions = mb_test_enc_plain = 0;
+          CHECK(blurs_made - before == mixed);
+          [cb commit]; [cb waitUntilCompleted];
+          CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
+        }
+        px[mode] = read_texture(dst, &w, &h);
+        CHECK(w == W * scale && h == H * scale);
+        int keep = mode != 1;
+        CHECK(layer_clears == 3 * keep + 5 * mixed);
+        CHECK(layer_copies == 2 * keep + 5 * mixed);
+        CHECK(layer_posts == layer_copies * (scale == 1 ? 3 : 4));
+        printf("blur layers @%dx mixed=%d mode=%d clear/copy/post=%ld/%ld/%ld\n",
+               scale, mixed, mode, layer_clears, layer_copies, layer_posts);
+      }
+      for (int i = 0; i < 2; i++) CHECK(!memcmp(px[i], px[2], (size_t)w * h * 4));
+      for (int i = 0; i < 3; i++) free(px[i]);
+    }
+    free(s.d);
+  }
 }
 
 static void test_partial_encode_rects_cull_and_parity(void) {
@@ -4237,6 +4334,7 @@ int main(void) {
     test_shared_glass_binding(14);
     test_glass_overlay_damage();
     test_partial_encode_rects_cull_and_parity();
+    test_partial_blur_layers();
     test_enc_state_tracking();
     test_fast_ui_coalesce_parity();
     test_text_polarity_gamma();
