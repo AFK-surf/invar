@@ -1017,7 +1017,10 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
   // (its blocks by their numbers: a key's slices each a number of its own where it says them, else its key's own:
   // SliceIds, compiled once whatever its keys)
   let sl = place.slices
-  let count = collections::opt_map(slices, fn(f) { fn(kid : Int) { f(ids.key(kid)) } })
+  let count = match slices {
+    Some(f) => Some(fn(kid : Int) { f(ids.key(kid)) })
+    None => None
+  }
   let sliced = count is Some(_)
   if sliced {
     sl.on = true
@@ -1037,13 +1040,20 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
     _ => fn(v, i) { make(v, k(i)) }
-  }, est=est, est_by?=est_by, est_of?=collections::opt_map(est_of, fn(f) { fn(i : Int) { f(k(i)) } }), gap=gap, gap_by?=gap_by, heights_version=match heights_version {
+  }, est=est, est_by?=est_by, est_of?=match est_of {
+    Some(f) => Some(fn(i : Int) { f(k(i)) })
+    None => None
+  }, gap=gap, gap_by?=gap_by, heights_version=match heights_version {
     Some(f) => f
     Option::None => list_zero_int
-  }, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) {
-    // (a key drawn in several blocks counted once, at its last)
-    fn(i : Int) { (b.counts)(k(i)) && (!sliced || sl.slice_of(i) == sl.count_of(sl.kid_of(i)) - 1) }
-  }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=match top_covered {
+  }, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=match bar_items {
+    Some(b) => // (a key drawn in several blocks counted once, at its last)
+    Some(fn(i : Int) { (b.counts)(k(i)) && (!sliced || sl.slice_of(i) == sl.count_of(sl.kid_of(i)) - 1) })
+    None => None
+  }, bar_items_total?=match bar_items {
+    Some(b) => Some(b.total)
+    None => None
+  }, top_covered=match top_covered {
     Some(f) => f
     Option::None => list_zero_double
   }, bar_clear?=bar_clear, holds=match holds {
@@ -1078,26 +1088,35 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     Option::None => list_id_false
   }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
     (true, Some(rs)) => Some(fn(i) { rs(k(i), sl.slice_of(i)) })
-    _ => collections::opt_map(reused, fn(f) { fn(i) { f(k(i)) } })
+    _ => match reused {
+      Some(f) => Some(fn(i) { f(k(i)) })
+      None => None
+    }
   }, make_reused?=match (sliced, make_reused_slice, make_reused) {
     (true, Some(mr), _) =>
     Some(fn(v, i : () -> Int) { mr(sl.lent_to(v, place.at, i, taken=true), fn() { k(i()) }, fn() { sl.slice_of(i()) }) })
     (true, None, Some(f)) => Some(fn(v, i : () -> Int) { f(sl.lent_to(v, place.at, i, taken=true), fn() { k(i()) }) })
-    _ => collections::opt_map(make_reused, fn(f) { fn(v, i : () -> Int) { f(v, fn() { k(i()) }) } })
+    _ => match make_reused {
+      Some(f) => Some(fn(v, i : () -> Int) { f(v, fn() { k(i()) }) })
+      None => None
+    }
   }, head?=head, foot?=foot, foot_clear=match foot_clear {
     Some(f) => f
     Option::None => list_zero_double
   }, end_room=match end_room {
     Some(f) => f
     Option::None => list_zero_double
-  }, bands?=collections::opt_map(bands, fn(b) {
-    let (all, look) = b
-    (fn() { collections::arr_map(all(), band_ids) }, fn(v, band : () -> ListBand[Int]) { look(v, fn() { band_keys(band()) }) })
-  }), keep_first?=match (sliced, keep_first_slice) {
+  }, bands?=match bands {
+    Some(b) => {
+      let (all, look) = b
+      Some((fn() { collections::arr_map(all(), band_ids) }, fn(v, band : () -> ListBand[Int]) { look(v, fn() { band_keys(band()) }) }))
+    }
+    None => None
+  }, keep_first?=match (sliced, keep_first_slice) {
     (true, Some(f)) => Some(fn(i : Int) { f(k(i)) })
     _ => Option::None
-  }, slice_ends?=if sliced { Some(fn(i : Int) { sl.ends_of(i) }) } else { Option::None }, keep_alive?=collections::opt_map(keep_alive, fn(f) {
-    fn() -> Array[Int] {
+  }, slice_ends?=if sliced { Some(fn(i : Int) { sl.ends_of(i) }) } else { Option::None }, keep_alive?=match keep_alive {
+    Some(f) => Some(fn() -> Array[Int] {
       let raw = f()
       let out : Array[Int] = []
       for key in raw {
@@ -1118,8 +1137,9 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
         }
       }
       out
-    }
-  }))
+    })
+    None => None
+  })
   // Drops run in registration order. Window teardown can still read the keys.
   if sliced {
     self.owns(fn() { sl.dispose_chunks() })
@@ -1175,10 +1195,19 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
-    }, est=est, est_by?=est_by, est_of?=collections::opt_map(est_of, fn(f) { fn(i : Int) { f(k(i)) } }), gap=gap, gap_by?=gap_by, heights_version=match heights_version {
+    }, est=est, est_by?=est_by, est_of?=match est_of {
+      Some(f) => Some(fn(i : Int) { f(k(i)) })
+      None => None
+    }, gap=gap, gap_by?=gap_by, heights_version=match heights_version {
       Some(f) => f
       Option::None => list_zero_int
-    }, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) { fn(i : Int) { (b.counts)(k(i)) } }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=match top_covered {
+    }, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=match bar_items {
+      Some(b) => Some(fn(i : Int) { (b.counts)(k(i)) })
+      None => None
+    }, bar_items_total?=match bar_items {
+      Some(b) => Some(b.total)
+      None => None
+    }, top_covered=match top_covered {
       Some(f) => f
       Option::None => list_zero_double
     }, bar_clear?=bar_clear, holds=match holds {
@@ -1238,11 +1267,14 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     }, end_room=match end_room {
       Some(f) => f
       Option::None => list_zero_double
-    }, bands?=collections::opt_map(bands, fn(b) {
-      let (all, look) = b
-      (fn() { collections::arr_map(all(), band_ids) }, fn(v, band : () -> ListBand[Int]) { look(v, fn() { band_keys(band()) }) })
-    }), keep_alive?=collections::opt_map(keep_alive, fn(f) {
-      fn() -> Array[Int] {
+    }, bands?=match bands {
+      Some(b) => {
+        let (all, look) = b
+        Some((fn() { collections::arr_map(all(), band_ids) }, fn(v, band : () -> ListBand[Int]) { look(v, fn() { band_keys(band()) }) }))
+      }
+      None => None
+    }, keep_alive?=match keep_alive {
+      Some(f) => Some(fn() -> Array[Int] {
         let raw = f()
         let out : Array[Int] = []
         for key in raw {
@@ -1251,8 +1283,9 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
           }
         }
         out
-      }
-  }))
+      })
+      None => None
+  })
 }
 
 ///|

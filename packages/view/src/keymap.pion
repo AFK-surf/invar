@@ -523,6 +523,20 @@ pub fn Tree::stroke(
   took.v
 }
 
+fn Tree::key_action_run(self : Tree, i : Int, action : String, t : Double, keys : Array[Stroke]) -> Bool {
+  for f in self.action_at(i, action) {
+    guard self.nodes[i].is_live() else { break }
+    // (dispatched to it: what a person acted on where it takes them, Tree::with_acted_bool)
+    if self.with_acted_bool(NodeId::{ at: i, gen: self.nodes[i].gen() }, fn() {
+      signals::untracked(fn() { f(ActionAt::{ action: action, at: t, keys: keys, by: ActionBy::Keys }) })
+    }) {
+      self.keys_end(KeysEnd::Done(action))
+      return true
+    }
+  }
+  false
+}
+
 ///|
 /// Tree::stroke's, in its event.
 fn Tree::stroke_now(
@@ -547,26 +561,27 @@ fn Tree::stroke_now(
   let bindings = book.map.bindings
   // (whole: each node in turn, its later bindings first, the first that takes it; the app's, then where none of them
   // took it a column's own keys, as an old view's list took what no action did: scroll_keys.pion)
-  let passes = if single_scoped { [bindings] } else { [bindings, scroll_bindings] }
-  for pass in passes {
+  for i in nodes {
+    let mut b = bindings.length() - 1
+    while b >= 0 {
+      let bd = bindings[b]
+      b -= 1
+      guard (!single_scoped || key_when_scoped(bd.when)) &&
+      bd.keys == keys &&
+      bd.when.holds(fn(name) { self.key_has(i, facts, name) }) else { continue }
+      if self.key_action_run(i, bd.action, t, keys) { return true }
+    }
+  }
+  if !single_scoped {
     for i in nodes {
-      let mut b = pass.length() - 1
-      while b >= 0 {
-        let bd = pass[b]
-        b = b - 1
-        guard (!single_scoped || key_when_scoped(bd.when)) &&
-        bd.keys == keys &&
-        bd.when.holds(fn(name) { self.key_has(i, facts, name) }) else { continue }
-        for f in self.action_at(i, bd.action) {
-          guard self.nodes[i].is_live() else { break }
-          // (dispatched to it: what a person acted on where it takes them, Tree::with_acted_bool)
-          if self.with_acted_bool(NodeId::{ at: i, gen: self.nodes[i].gen() }, fn() {
-            signals::untracked(fn() { f(ActionAt::{ action: bd.action, at: t, keys: keys, by: ActionBy::Keys }) })
-          }) {
-            self.keys_end(KeysEnd::Done(bd.action))
-            return true
-          }
-        }
+      let mut before = 6
+      while true {
+        let index = scroll_key_index(keys)
+        if index < 0 || index >= before || self.key_has(i, facts, "Field") { break }
+        if self.key_action_run(i, scroll_key_action(index), t, keys) { return true }
+        // A handler can change the shared strokes and decline. Resume below the
+        // binding just visited, as in the reverse scan of the application map.
+        before = index
       }
     }
   }

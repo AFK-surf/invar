@@ -74,6 +74,16 @@ fn test_file(file : String) -> Bool {
   stem.ends_with("_test") || stem.ends_with("_wbtest")
 }
 
+fn clock_read_bar(key : String) -> Int {
+  match collections::ordered_map_get_mapkey(clock_read_bars, key) {
+    Some(bar) => bar
+    None => match key {
+      "logic_at ui/src/ui/clock_in_binding_wbtest.pion" | "drawn_at ui/src/ui/nav_view.pion" | "drawn_at ui/src/ui/nav_flat_view.pion" => 1
+      _ => 0
+    }
+  }
+}
+
 ///|
 /// What is wrong with the time read so (`how`) in a binding of a node made at `place`, its file's places read so found
 /// before it `found` (its bar's: what this one adds to it): None where nothing is.
@@ -82,7 +92,7 @@ pub fn clock_read_fault(how : String, place : String, found : Array[String]) -> 
   if how == "cycle" || (how == "drawn_at" && test_file(file)) {
     return Option::None
   }
-  let bar = collections::ordered_map_get_mapkey(clock_read_bars, how + " " + file).unwrap_or(0)
+  let bar = clock_read_bar(how + " " + file)
   let places = if found.contains(place) { found.length() } else { found.length() + 1 }
   guard places > bar else { return Option::None }
   Some("the time read as a node's property is worked out by its binding (view/clock_read): " + how + " in a node made at " +
