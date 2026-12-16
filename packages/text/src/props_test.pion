@@ -1,48 +1,100 @@
-// The range tables, each part's length and FNV-1a sum as the tables gave them when all three were decoded as the
-// program started: bidi's is now decoded the first time it is asked for (bidi_table()), grapheme's and line's still
-// at the start.
-
-///|
-fn range_part_sum(t : ImmArray[Int]) -> String {
-  let mut h = 0xcbf29ce484222325L
-  for i in 0..<t.length() {
-    h = (h ^ t[i].to_int64()) * 0x100000001b3L
+// FNV-1a over the original property values in code point order.
+test "Unicode properties match the full range" {
+  let g = grapheme_table()
+  let l = line_table()
+  let b = bidi_table()
+  let mut gh = 0xcbf29ce484222325L
+  let mut lh = gh
+  let mut bh = gh
+  for c in 0..<0x110000 {
+    gh = (gh ^ grapheme_with(g, c).to_int64()) * 0x100000001b3L
+    lh = (lh ^ line_with(l, c).to_int64()) * 0x100000001b3L
+    bh = (bh ^ b.get(c).to_int64()) * 0x100000001b3L
   }
-  "\{t.length()}:\{h}"
+  for c in 0xAC00..<0xD7A5 {
+    debug_assert(g.get(c) == grapheme_with(g, c) && l.get(c) == line_with(l, c), "packed Hangul interval")
+  }
+  debug_assert(gh == 0x3b79ab1cc175a84aL, "grapheme")
+  debug_assert(lh == 0x2a313240af673b65L, "line")
+  debug_assert(bh == 0xfd767fd82fdd4538L, "bidi")
 }
 
 ///|
-fn range_table_sum(t : RangeTable) -> String {
-  "\{range_part_sum(t.starts)}/\{range_part_sum(t.vals)}/\{range_part_sum(t.low)}/\{t.cjk_val}"
+test "fast text keeps Unicode tables cold and fallback publishes each table" {
+  let old_grapheme = grapheme_table_once.lock()
+  grapheme_table_once.set(None)
+  grapheme_table_once.unlock()
+  let old_line = line_table_once.lock()
+  line_table_once.set(None)
+  line_table_once.unlock()
+  let fast = "A漢각가힣\r\n"
+  graphemes(fast)
+  graphemes_utf8(fast)
+  let mut i = 0
+  while i < fast.length() { i = next_grapheme_utf8(fast, i) }
+  while i > 0 { i = prev_grapheme_utf8(fast, i) }
+  for i in 0..<7 {
+    next_grapheme(fast, i)
+    prev_grapheme(fast, i)
+  }
+  line_breaks(fast)
+  let cold_grapheme = grapheme_table_once.lock() is None
+  grapheme_table_once.unlock()
+  let cold_line = line_table_once.lock() is None
+  line_table_once.unlock()
+  graphemes("😀")
+  let warm_g = grapheme_table_once.lock() is Some(_)
+  grapheme_table_once.unlock()
+  let still_cold = line_table_once.lock() is None
+  line_table_once.unlock()
+  line_breaks("。")
+  let warm_l = line_table_once.lock() is Some(_)
+  line_table_once.unlock()
+  grapheme_table_once.lock()
+  grapheme_table_once.set(old_grapheme)
+  grapheme_table_once.unlock()
+  line_table_once.lock()
+  line_table_once.set(old_line)
+  line_table_once.unlock()
+  debug_assert(cold_grapheme && cold_line && warm_g && still_cold && warm_l, "lazy Unicode properties")
+}
+
+test "Unicode tables are shared across channels" {
+  let ch : Channel[RangeTable] = Channel::new(1)
+  for t in [grapheme_table(), line_table(), bidi_table()] {
+    if !ch.send(t) { abort("missing Unicode table") }
+    match ch.recv() {
+      Some(got) => if !physical_equal(got.starts, t.starts) { abort("Unicode table was copied") }
+      None => abort("missing Unicode table")
+    }
+  }
+  debug_assert(physical_equal(grapheme_table().starts, grapheme_table().starts), "shared grapheme")
+  debug_assert(physical_equal(line_table().starts, line_table().starts), "shared line")
+  debug_assert(physical_equal(bidi_table().starts, bidi_table().starts), "shared bidi")
 }
 
 ///|
-test "range tables decode to the same starts, values, Latin-1 table and CJK value" {
-  debug_assert(
-    range_table_sum(bidi_table()) == "1272:8644652120185622430/1272:-7521383012815261681/256:1790684576955059514/0",
-    "bidi",
-  )
-  debug_assert(
-    range_table_sum(grapheme_table) == "2183:6922130180190396512/2183:-1701246239823878362/256:1045001989026914198/0",
-    "grapheme",
-  )
-  debug_assert(
-    range_table_sum(line_table) == "2835:-7915726821215373017/2835:-1433622389899801680/256:7191833681743738695/94",
-    "line",
-  )
-  debug_assert(physical_equal(bidi_table().starts, bidi_table().starts), "bidi table kept")
-  // the Latin-1 table is what a search finds
-  for c in 0..<256 {
-    debug_assert(line_table.low[c] == line_table.search(c) && grapheme_table.low[c] == grapheme_table.search(c), "low \{c}")
+test "lookup bounds and static Unicode arrays" {
+  for c in [-2147483647 - 1, -2, -1] {
+    debug_assert(grapheme_fast(c) == G_CONTROL, "negative grapheme")
+    debug_assert(line_fast(c) == CM, "negative line")
   }
-  // Real non-move Channel::send() compile-time Send proof + runtime shared identity check.
-  // Keep side-effecting send() outside debug_assert so --release builds never deadlock in recv().
-  let bidi = bidi_table()
-  let ch_bidi : Channel[RangeTable] = Channel::new(1)
-  if !ch_bidi.send(bidi) { abort("send bidi RangeTable") }
-  if bidi.starts.length() != 1272 { abort("bidi still readable after Send") }
-  match ch_bidi.recv() {
-    Some(got) => if !physical_equal(got.starts, bidi.starts) { abort("bidi shared across channel") }
-    None => abort("missing bidi from channel")
+  for k in [-2147483647 - 1, -2, -1, 64, 65, 2147483647] {
+    debug_assert(!has(-1, k), "class set bounds")
   }
+  let mut class_sets_hash = 0xcbf29ce484222325L
+  for i in 0..<class_sets.length() {
+    class_sets_hash = (class_sets_hash ^ class_sets[i].to_int64()) * 0x100000001b3L
+  }
+  debug_assert(class_sets.length() == 64 && class_sets_hash == 0x7414410e12c755b9L, "class_sets")
+  let mut bidi_mirrors_hash = 0xcbf29ce484222325L
+  for i in 0..<bidi_mirrors.length() {
+    bidi_mirrors_hash = (bidi_mirrors_hash ^ bidi_mirrors[i].to_int64()) * 0x100000001b3L
+  }
+  debug_assert(bidi_mirrors.length() == 876 && bidi_mirrors_hash == 0xf08bf7ac25c5b8abL, "bidi_mirrors")
+  let mut bidi_brackets_hash = 0xcbf29ce484222325L
+  for i in 0..<bidi_brackets.length() {
+    bidi_brackets_hash = (bidi_brackets_hash ^ bidi_brackets[i].to_int64()) * 0x100000001b3L
+  }
+  debug_assert(bidi_brackets.length() == 390 && bidi_brackets_hash == 0x96d8e028e48f8262L, "bidi_brackets")
 }

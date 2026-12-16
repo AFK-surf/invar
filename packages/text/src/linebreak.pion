@@ -50,40 +50,8 @@
 // moved to 00_init_order.pion: JAMO
 
 ///|
-fn make_class_sets() -> FixedArray[Int] {
-  let m = FixedArray::make(64, 0)
-  let sets = [
-    (HARD, [BK, CR, LF, NL]),
-    (NO_BASE, [BK, CR, LF, NL, SP, ZW]),
-    (LB13, [CL, CP, EX, SY]),
-    (LB15A_BEFORE, [BK, CR, LF, NL, OP, QU, GL, SP, ZW]),
-    (LB15B_AFTER, [SP, GL, WJ, CL, QU, CP, EX, IS, SY, BK, CR, LF, NL, ZW]),
-    (LB20A_BEFORE, [BK, CR, LF, NL, SP, ZW, CB, GL]),
-    (LB21, [BA, HH, HY, NS]),
-    (AL_HL, [AL, HL]),
-    (AL_HL_NU, [AL, HL, NU]),
-    (HY_HH, [HY, HH]),
-    (CL_CP, [CL, CP]),
-    (PR_PO, [PR, PO]),
-    (SY_IS, [SY, IS]),
-    (ID_EB_EM, [ID, EB, EM]),
-    (JAMO, [JL, JV, JT, H2, H3]),
-  ]
-  for e in sets {
-    let (bit, ks) = e
-    for k in ks {
-      m[k] = m[k] | bit
-    }
-  }
-  m
-}
-
-///|
-// moved to 00_init_order.pion: class_sets
-
-///|
 fn has(set : Int, k : Int) -> Bool {
-  k >= 0 && (class_sets[k] & set) != 0
+  k >= 0 && k < class_sets.length() && (class_sets[k] & set) != 0
 }
 
 ///|
@@ -130,38 +98,93 @@ fn Units::make(s : String) -> Units {
     let mut c = b0
     let mut blen = 1
     let mut ulen = 1
-    if b0 >= 0x80 {
+    let p = if b0 < 128 {
+      line_ascii[b0].to_int()
+    } else {
       let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
       blen = packed & 7
       c = packed >> 3
       ulen = if blen == 4 { 2 } else { 1 }
+      if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) {
+        94
+      } else if c >= 0xAC00 && c <= 0xD7A3 {
+        if (c - 0xAC00) % 28 == 0 {
+          100
+        } else {
+          101
+        }
+      } else {
+        break
+      }
     }
-    let p = line_table.get(c)
+    // Of the fast classes only ASCII controls can be CM. None are ZWJ or RI.
     let k = p & 63
     let m = cls.length()
-    if (k == CM || k == ZWJ) && m > 0 && !has(NO_BASE, cls[m - 1]) {
-      // LB9: X (CM | ZWJ)* is X
-      let f = (flags[m - 1] | u_zwj_end) ^ u_zwj_end
-      flags[m - 1] = if k == ZWJ { f | u_zwj_end } else { f }
+    if k == CM && m > 0 && !has(NO_BASE, cls[m - 1]) {
+      flags[m - 1] = (flags[m - 1] | u_zwj_end) ^ u_zwj_end
     } else {
-      let (c_cls, c_flags) = if k == CM || k == ZWJ {
-        (AL, 0) // LB10
-      } else {
-        (k, (p >> 6) | (if c == 0x25CC { u_dotted } else { 0 }))
-      }
       start.push(u)
-      cls.push(c_cls)
-      flags.push(if k == ZWJ { c_flags | u_zwj_end } else { c_flags })
-      ri_run.push(if c_cls != RI {
-        0
-      } else if m > 0 {
-        ri_run[m - 1] + 1
-      } else {
-        1
-      })
+      cls.push(if k == CM { AL } else { k })
+      flags.push(p >> 6)
+      ri_run.push(0)
     }
     bi = bi + blen
     u = u + ulen
+  }
+  if bi < n_bytes {
+    let t = line_table()
+    while bi < n_bytes {
+      let b0 = s.code_unit_at(bi)
+      let mut c = b0
+      let mut blen = 1
+      let mut ulen = 1
+      let p = if b0 < 128 {
+        line_ascii[b0].to_int()
+      } else {
+        let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
+        blen = packed & 7
+        c = packed >> 3
+        ulen = if blen == 4 { 2 } else { 1 }
+        if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) {
+          94
+        } else if c >= 0xAC00 && c <= 0xD7A3 {
+          if (c - 0xAC00) % 28 == 0 {
+            100
+          } else {
+            101
+          }
+        } else if c < 256 {
+          t.low[c]
+        } else {
+          t.search(c)
+        }
+      }
+      let k = p & 63
+      let m = cls.length()
+      if (k == CM || k == ZWJ) && m > 0 && !has(NO_BASE, cls[m - 1]) {
+        // LB9: X (CM | ZWJ)* is X
+        let f = (flags[m - 1] | u_zwj_end) ^ u_zwj_end
+        flags[m - 1] = if k == ZWJ { f | u_zwj_end } else { f }
+      } else {
+        let (c_cls, c_flags) = if k == CM || k == ZWJ {
+          (AL, 0) // LB10
+        } else {
+          (k, (p >> 6) | (if c == 0x25CC { u_dotted } else { 0 }))
+        }
+        start.push(u)
+        cls.push(c_cls)
+        flags.push(if k == ZWJ { c_flags | u_zwj_end } else { c_flags })
+        ri_run.push(if c_cls != RI {
+          0
+        } else if m > 0 {
+          ri_run[m - 1] + 1
+        } else {
+          1
+        })
+      }
+      bi = bi + blen
+      u = u + ulen
+    }
   }
   Units::{ start: start, cls: cls, flags: flags, ri_run: ri_run, u16_len: u }
 }
