@@ -1301,6 +1301,9 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   })
   view_held.v = None
   view_nothing_down.v = None
+  pointer_buttons_down.v = 0
+  pointer_touch_slots.v = 0
+  pointer_extra_down.clear()
   view_pointer_down.v = false
   view_down.v = None
   view_down_slot0.v = false
@@ -11894,6 +11897,16 @@ fn view_hold_lost() -> Unit {
 }
 
 ///|
+/// Clear all active physical contacts (raw touches + mouse/pen/touch device masks) in the current window when it
+/// loses focus. Runs inside `as_window(wid, ...)` so only non-front windows are cleared and front windows stay intact.
+fn window_contacts_lost() -> Unit {
+  touches_off()
+  pointer_buttons_down.v = 0
+  pointer_touch_slots.v = 0
+  pointer_extra_down.clear()
+}
+
+///|
 /// The app's state `s` told (app_state_taken, as the app's or any one window's changes): each window not the key
 /// window of the app in front (@hostapi.window_state_id's 2; the app's `s` where the host does not tell its windows
 /// apart) has a sweep of the wheel its tree is deciding or under way called off, told once (View::on_wheel_sweep); the
@@ -11903,6 +11916,7 @@ fn view_sweeps_lost(s : Int) -> Unit {
     let ws = hostapi::window_state_id(wid)
     let front = if (ws & 8) != 0 { (ws & 2) != 0 && (s & 2) != 0 } else { (s & 2) != 0 }
     guard !front else { return }
+    window_contacts_lost()
     match view_app.v {
       Some(tree) if tree.wheel_sweep_live() => tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
       _ => ()
@@ -11927,6 +11941,7 @@ fn view_sweeps_lost(s : Int) -> Unit {
 /// press off says (view_buttons_took): the up the host will not send, the pointer released over another window.
 fn view_buttons_lost() -> Unit {
   let off = fn() {
+    window_contacts_lost()
     match view_app.v {
       Some(tree) => {
         let (x, y) = tree.pointer_said()

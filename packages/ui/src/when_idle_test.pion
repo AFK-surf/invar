@@ -348,3 +348,511 @@ test "when idle: tasks cancelled are let go at once, a window's as it closes" {
   wi_check(idle_works.length() == 0, "its window closed, none kept: \{idle_works.length()}")
   t.dispose()
 }
+
+///|
+test "when idle: retained View hold and drag block idle until release" {
+  let s = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(page : view::View) {
+        page.width(Some(320.0)).height(Some(400.0))
+        .scrolls(s, fn(col : view::View) {
+          for i = 0; i < 30; i = i + 1 {
+            col.box(fn(r : view::View) { r.height(Some(40.0)).words("row \{i}") |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.frame(ms=16.0)
+  let mut runs = 0
+  t.press_at(160.0, 240.0)
+  let task = when_idle(fn(_d) {
+    runs = runs + 1
+    true
+  })
+  // First frame while held and subsequent drag frames must not run when_idle
+  t.frame(ms=16.0)
+  wi_check(runs == 0, "must not run on first frame while held: \{runs}")
+  for k = 1; k <= 4; k = k + 1 {
+    t.hold_move(160.0, 240.0 - k.to_double() * 12.0)
+    wi_check(runs == 0, "must not run during drag step \{k}: \{runs}")
+  }
+  // Pause before release so no fling starts; releasing must still resume when_idle
+  for _p = 0; _p < 6; _p = _p + 1 {
+    t.frame(ms=16.0)
+    wi_check(runs == 0, "must not run while paused with finger still down: \{runs}")
+  }
+  t.release(160.0, 192.0)
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs == 1 && !task.waits(), "must resume and finish after release: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: touch cancel resumes deferred idle task" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(Some(200.0)).height(Some(200.0)).words("tap").on_press(fn() { () }) |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.frame(ms=16.0)
+  let mut runs = 0
+  let task = when_idle(fn(_d) {
+    runs = runs + 1
+    true
+  })
+  t.touch_raw(0, 1, 100.0, 100.0, t.time() + 4.0)
+  t.frame(ms=16.0)
+  wi_check(runs == 0, "must not run while touch is down: \{runs}")
+  t.touch_raw(3, 1, 100.0, 100.0, t.time() + 4.0)
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs == 1 && !task.waits(), "must resume after touch cancel: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: multi-finger touch keeps idle blocked until last finger lifts" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(Some(200.0)).height(Some(200.0)).on_drag(fn(_d) { () }, fingers=4) |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.frame(ms=16.0)
+  let mut runs = 0
+  let task = when_idle(fn(_d) {
+    runs = runs + 1
+    true
+  })
+  t.touch_raw(0, 1, 80.0, 100.0, t.time() + 4.0)
+  t.touch_raw(0, 2, 140.0, 100.0, t.time() + 6.0)
+  t.frame(ms=16.0)
+  wi_check(runs == 0, "must not run with two fingers down: \{runs}")
+  // Lift first finger while second remains down
+  t.touch_raw(2, 1, 80.0, 100.0, t.time() + 4.0)
+  t.frame(ms=16.0)
+  wi_check(runs == 0, "must remain blocked while second finger is still down: \{runs}")
+  // Lift second (last) finger: idle must now resume and run
+  t.touch_raw(2, 2, 140.0, 100.0, t.time() + 4.0)
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs == 1 && !task.waits(), "must resume once last finger lifts: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: secondary button held on retained View blocks idle until release" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(Some(200.0)).height(Some(200.0)).on_menu(fn(_) { () }) |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+  )
+  t.frame(ms=16.0)
+  let mut runs = 0
+  let task = when_idle(fn(_d) {
+    runs = runs + 1
+    true
+  })
+  t.button_down(100.0, 100.0, 2)
+  t.frame(ms=16.0)
+  wi_check(runs == 0, "must not run while secondary button is held: \{runs}")
+  t.button_up(100.0, 100.0, 2)
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs == 1 && !task.waits(), "must resume after secondary button release: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: middle button held on plain retained View without handler blocks idle until release" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    },
+    w=320.0,
+    h=400.0,
+  )
+  t.frame(ms=16.0)
+  let mut runs = 0
+  let task = when_idle(fn(_d) {
+    runs = runs + 1
+    true
+  })
+  t.button_down(100.0, 100.0, 3)
+  t.frame(ms=16.0)
+  wi_check(runs == 0, "must not run while middle button is held on plain View: \{runs}")
+  t.button_up(100.0, 100.0, 3)
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs == 1 && !task.waits(), "must resume after middle button release: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: final raw touch release requests at most one resume frame" {
+  let count_release_reqs = fn(with_idle : Bool) -> Int {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)).on_drag(fn(_d) { () }) |> ignore }) |> ignore
+      },
+      w=320.0,
+      h=400.0,
+      platform=1,
+      pointing=Pointing::Finger,
+      native=Pointing::Finger,
+    )
+    t.frame(ms=16.0)
+    let mut runs = 0
+    if with_idle {
+      let _ = when_idle(fn(_d) {
+        runs = runs + 1
+        true
+      })
+    }
+    t.touch_raw(0, 1, 100.0, 100.0, t.time() + 4.0)
+    t.frame(ms=16.0)
+    wi_check(runs == 0, "blocked while touch down: \{runs}")
+    let reqs = signals::ref_new(0)
+    let prev_req = hostapi::host().request_frame
+    hostapi::host().request_frame = fn() {
+      reqs.v = reqs.v + 1
+      prev_req()
+    }
+    on_pointer(12, 100.0, 100.0, 1)
+    hostapi::host().request_frame = prev_req
+    if with_idle {
+      t.run_as_host(200.0, skip_unasked=true)
+      wi_check(runs == 1, "resumed after release: \{runs}")
+    }
+    t.dispose()
+    reqs.v
+  }
+  let base = count_release_reqs(false)
+  let with_idle = count_release_reqs(true)
+  wi_check(with_idle == 1 && base <= 1, "final raw touch release must coalesce to 1 request_frame (base=\{base}, with_idle=\{with_idle})")
+}
+
+///|
+test "when idle: middle button held across focus loss without up clears aux_buttons_down on primary, secondary, and treeless windows" {
+  // 1. Primary window: middle button down on plain View, lose focus without up, return -> idle runs once.
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    }
+  })
+  t.frame(ms=16.0)
+  let w1 = window_open_here("side")
+  wi_check(w1 > 0, "secondary window opened")
+  let w_no_tree = window_open_here("notree")
+  wi_check(w_no_tree > w1, "treeless window opened")
+  // Draw w1 (has tree), leave w_no_tree without a mounted tree (view_app.v == None)
+  let _ = window_frame(w1, 320.0, 400.0, 2.0, t.time() + 1.0)
+
+  let mut primary_runs = 0
+  let mut side_runs = 0
+  let primary_task = when_idle(fn(_d) {
+    primary_runs = primary_runs + 1
+    true
+  })
+  t.in_window(w1, fn() {
+    let _ = when_idle(fn(_d) {
+      side_runs = side_runs + 1
+      true
+    })
+  })
+
+  // Hold middle button on primary, secondary, and treeless windows before drawing the next frame
+  as_window(w1, fn() { on_pointer(0, 100.0, 100.0, 3) })
+  as_window(w_no_tree, fn() { on_pointer(0, 100.0, 100.0, 3) })
+  t.button_down(100.0, 100.0, 3)
+  t.frame(ms=16.0)
+  let _ = window_frame(w1, 320.0, 400.0, 2.0, t.time() + 16.0)
+  wi_check(primary_runs == 0, "primary blocked while middle button held: \{primary_runs}")
+  wi_check(side_runs == 0, "secondary blocked while middle button held: \{side_runs}")
+  let mut nt_before = 0
+  as_window(w_no_tree, fn() { nt_before = pointer_buttons_down.v })
+  wi_check(nt_before != 0, "treeless window recorded middle button down")
+
+  // Lose focus and return without delivering any button_up
+  t.app_state(true, false)
+  let mut w1_after = -1
+  let mut nt_after = -1
+  as_window(w1, fn() { w1_after = pointer_buttons_down.v })
+  as_window(w_no_tree, fn() { nt_after = pointer_buttons_down.v })
+  wi_check(pointer_buttons_down.v == 0, "primary pointer_buttons_down cleared on focus loss")
+  wi_check(w1_after == 0, "secondary pointer_buttons_down cleared on focus loss")
+  wi_check(nt_after == 0, "treeless window pointer_buttons_down cleared on focus loss")
+  t.app_state(true, true)
+  t.run_as_host(200.0, skip_unasked=true)
+  let _ = window_frame(w1, 320.0, 400.0, 2.0, t.time() + 16.0)
+  wi_check(primary_runs == 1 && !primary_task.waits(), "primary idle resumes after focus return: \{primary_runs}")
+  wi_check(side_runs == 1, "secondary idle resumes after focus return: \{side_runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: focus loss without up resumes idle for left-button drag, empty space, right-button on_menu, scroll drag, and touch+mouse mix" {
+  // mode 0: left button on draggable View; mode 1: left button on empty space;
+  // mode 2: right button on View with on_menu (leaves ViewHeld::Nowhere);
+  // mode 3: scroll drag; mode 4: touch + mouse mixed.
+  let run_focus_case = fn(mode : Int) {
+    let sc = view::Scroll::new()
+    let t = Tester::tree(
+      fn(root : view::View) {
+        if mode == 3 {
+          root.box(fn(page : view::View) {
+            page.width(Some(320.0)).height(Some(300.0))
+            .scrolls(sc, fn(col : view::View) {
+              for i = 0; i < 20; i = i + 1 {
+                col.box(fn(r : view::View) { r.height(Some(40.0)).words("r\{i}") |> ignore }) |> ignore
+              }
+            })
+            |> ignore
+          })
+          |> ignore
+        } else {
+          root.box(fn(b : view::View) {
+            b.width(Some(160.0)).height(Some(160.0))
+            .on_drag(fn(_d) { () })
+            .on_menu(fn(_m) { () })
+            |> ignore
+          })
+          |> ignore
+        }
+      },
+      w=320.0,
+      h=400.0,
+    )
+    t.frame(ms=16.0)
+    let mut runs = 0
+    let task = when_idle(fn(_d) {
+      runs = runs + 1
+      true
+    })
+    if mode == 0 {
+      t.press_at(80.0, 80.0)
+      t.move_to(95.0, 80.0)
+    } else if mode == 1 {
+      t.press_at(260.0, 320.0)
+    } else if mode == 2 {
+      t.button_down(80.0, 80.0, 2)
+    } else if mode == 3 {
+      t.press_at(120.0, 200.0)
+      t.move_to(120.0, 150.0)
+    } else {
+      t.touch_raw(0, 1, 80.0, 80.0, t.time() + 4.0)
+      t.button_down(260.0, 320.0, 3)
+    }
+    t.frame(ms=16.0)
+    wi_check(runs == 0, "mode \{mode}: blocked while contact held: \{runs}")
+    // Lose focus without delivering up, then regain focus with no manual draw: idle must run once
+    t.app_state(true, false)
+    t.app_state(true, true)
+    t.run_as_host(200.0, skip_unasked=true)
+    wi_check(runs == 1 && !task.waits(), "mode \{mode}: idle must resume once after focus return: \{runs}")
+    t.dispose()
+  }
+  run_focus_case(0)
+  run_focus_case(1)
+  run_focus_case(2)
+  run_focus_case(3)
+  run_focus_case(4)
+}
+
+///|
+test "when idle: Tester::replay_frames matches live middle-button hold and defers idle until up" {
+  let make_rec = fn(run_tape : Option[String]) -> (Tester, signals::Signal[String]) {
+    let label = signals::signal("before")
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(b : view::View) {
+          b.width(Some(200.0)).height(Some(200.0)).words(view::Live::By(fn() { label.get() })) |> ignore
+        })
+        |> ignore
+      },
+      w=320.0,
+      h=400.0,
+      run?=run_tape,
+    )
+    (t, label)
+  }
+  let live_runs = signals::ref_new(0)
+  let (t, live_label) = make_rec(Option::None)
+  t.start_tape()
+  let _ = when_idle(fn(_d) {
+    live_runs.v = live_runs.v + 1
+    live_label.set("after")
+    true
+  })
+  t.button_down(100.0, 100.0, 3)
+  let _ = t.frame(ms=16.0)
+  wi_check(live_runs.v == 0 && live_label.get() == "before", "live: middle button down defers idle: \{live_runs.v}")
+  t.button_up(100.0, 100.0, 3)
+  let _ = t.frame(ms=16.0)
+  wi_check(live_runs.v == 1 && live_label.get() == "after", "live: middle button up runs idle once: \{live_runs.v}")
+  let tape = t.tape()
+  t.dispose()
+
+  let rep_runs = signals::ref_new(0)
+  let (r, rep_label) = make_rec(Some(tape))
+  let _ = when_idle(fn(_d) {
+    rep_runs.v = rep_runs.v + 1
+    rep_label.set("after")
+    true
+  })
+  let rows = r.replay_frames(tape)
+  r.dispose()
+  wi_check(rep_runs.v == 1 && rep_label.get() == "after", "replay: idle runs once after up: \{rep_runs.v}")
+  wi_check(rows.length() >= 3, "replay produced recorded frames: \{rows.length()}")
+  for row in rows {
+    wi_check(row.1 == row.2, "replay frame hash matches live (frame \{row.0}: \{row.1} vs \{row.2})")
+  }
+}
+
+///|
+test "when idle: single-device touch/mouse up or cancel does not clear the other device's active contact" {
+  // Case 1: middle button (3) held + raw touch down -> touch cancel only -> still blocked until middle button up
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    },
+    w=320.0,
+    h=400.0,
+  )
+  t1.frame(ms=16.0)
+  let mut runs1 = 0
+  let _ = when_idle(fn(_d) {
+    runs1 = runs1 + 1
+    true
+  })
+  t1.button_down(100.0, 100.0, 3)
+  t1.touch_raw(0, 1, 120.0, 120.0, t1.time() + 4.0)
+  t1.touch_raw(3, 1, 120.0, 120.0, t1.time() + 8.0)
+  t1.frame(ms=16.0)
+  wi_check(runs1 == 0, "touch cancel must not clear held middle button: \{runs1}")
+  t1.button_up(100.0, 100.0, 3)
+  t1.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs1 == 1, "idle runs once after middle button up: \{runs1}")
+  t1.dispose()
+
+  // Case 2: mouse button 0 held + raw touch down -> raw touch up -> still blocked until mouse button 0 up
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    },
+    w=320.0,
+    h=400.0,
+  )
+  t2.frame(ms=16.0)
+  let mut runs2 = 0
+  let _ = when_idle(fn(_d) {
+    runs2 = runs2 + 1
+    true
+  })
+  t2.button_down(100.0, 100.0, 0)
+  t2.touch_raw(0, 1, 120.0, 120.0, t2.time() + 4.0)
+  t2.touch_raw(2, 1, 120.0, 120.0, t2.time() + 8.0)
+  t2.frame(ms=16.0)
+  wi_check(runs2 == 0, "raw touch up must not clear held mouse button 0: \{runs2}")
+  t2.button_up(100.0, 100.0, 0)
+  t2.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs2 == 1, "idle runs once after mouse button 0 up: \{runs2}")
+  t2.dispose()
+
+  // Case 3: raw touch down + mouse middle button down -> mouse cancel only -> still blocked until raw touch up
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    },
+    w=320.0,
+    h=400.0,
+  )
+  t3.frame(ms=16.0)
+  let mut runs3 = 0
+  let _ = when_idle(fn(_d) {
+    runs3 = runs3 + 1
+    true
+  })
+  t3.touch_raw(0, 1, 120.0, 120.0, t3.time() + 4.0)
+  t3.button_down(100.0, 100.0, 3)
+  on_pointer(3, 100.0, 100.0, 3)
+  t3.frame(ms=16.0)
+  wi_check(runs3 == 0, "mouse cancel must not clear held raw touch: \{runs3}")
+  t3.touch_raw(2, 1, 120.0, 120.0, t3.time() + 8.0)
+  t3.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs3 == 1, "idle runs once after raw touch up: \{runs3}")
+  t3.dispose()
+}
+
+///|
+test "when idle: secondary window raw touch cancels on whole-app focus loss so idle resumes" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+    }
+  })
+  t.frame(ms=16.0)
+  let w1 = window_open_here("side_touch")
+  wi_check(w1 > 0, "secondary window opened")
+  let _ = window_frame(w1, 320.0, 400.0, 2.0, t.time() + 1.0)
+  let mut side_runs = 0
+  t.in_window(w1, fn() {
+    let _ = when_idle(fn(_d) {
+      side_runs = side_runs + 1
+      true
+    })
+    on_pointer(10, 100.0, 100.0, 1)
+  })
+  let _ = window_frame(w1, 320.0, 400.0, 2.0, t.time() + 16.0)
+  wi_check(side_runs == 0, "secondary window blocked while raw touch down: \{side_runs}")
+  // Whole-app focus loss reported on primary window without delivering touch up/cancel to w1
+  t.app_state(true, false)
+  let mut w1_touch_after = true
+  as_window(w1, fn() { w1_touch_after = touch_down[0] || touch_down[1] || !touch_extra.is_empty() })
+  wi_check(!w1_touch_after, "secondary window raw touch cleared on focus loss")
+  t.app_state(true, true)
+  let _ = window_frame(w1, 320.0, 400.0, 2.0, t.time() + 32.0)
+  wi_check(side_runs == 1, "secondary window idle resumes once after focus return: \{side_runs}")
+  t.dispose()
+}

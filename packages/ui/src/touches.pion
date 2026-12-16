@@ -210,6 +210,12 @@ fn touches_off() -> Unit {
 /// first, then what it comes to worked out and taken as the app's pointer's, in the same event (what was due never
 /// sees a finger not down yet, nor misses one that is). `phase` 4: moved, more of its batch after it.
 fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
+  let may_release = phase == 2 || phase == 3
+  let was_down = if may_release { pointer_or_touch_down(g()) } else { false }
+  let opened_woke = may_release && outside_event_woke.v < 0
+  if opened_woke {
+    outside_event_woke.v = 0
+  }
   let more = phase == 4
   let phase = if more { 1 } else { phase }
   if phase == 2 &&
@@ -242,5 +248,11 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
         input_taped("pointer-flush", h_event_time(), [])
       }
     }
+    if may_release {
+      idle_resume_after_hand(was_down)
+    }
   }, what=what, more=more)
+  if opened_woke {
+    outside_event_woke.v = -1
+  }
 }

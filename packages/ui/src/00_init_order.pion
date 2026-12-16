@@ -3477,6 +3477,9 @@ let old_box_of : ByNode[Int] = ByNode::new()
 let view_held : signals::Ref[Option[ViewHeld]] = signals::ref_new(None)
 
 let view_nothing_down : signals::Ref[Option[(Double, Double)]] = signals::ref_new(None)
+let pointer_buttons_down : signals::Ref[Int] = signals::ref_new(0)
+let pointer_touch_slots : signals::Ref[Int] = signals::ref_new(0)
+let pointer_extra_down : Array[Int] = []
 
 let view_pointer_down : signals::Ref[Bool] = signals::ref_new(false)
 
