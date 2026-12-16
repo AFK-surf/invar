@@ -1,9 +1,39 @@
-// Unit tests for packages/host/native/android_sp_present.h (surface_part's frames for present_sample slots 53..68).
+// Unit tests for packages/host/native/android_sp_present.h (surface_part's frames for present_sample slots 53..92).
 #include <assert.h>
 #include <stdio.h>
 #include "android_sp_present.h"
 
+static void test_diag(void) {
+  MBSpPresent p = {0};
+  uint32_t by[11] = {0}, bits[17] = {0}, area[6] = {0};
+  double out[6], reasons[10], diag[24];
+  by[1] = bits[1] = bits[2] = 1;
+  mb_sp_present_note_ex(&p, 0, 1, 1, 6, -1, 0, 0, 0, 0, by, bits, area, 7);
+  assert(mb_sp_present_take_diag(&p, out, reasons, diag));
+  assert(out[1] == 1 && reasons[0] == 1 && diag[1] == 1 && diag[2] == 1 && diag[23] == 7);
+  by[1]++;
+  bits[2]++;
+  bits[16]++;
+  by[4] = 10;
+  area[0] = 4;
+  area[1] = 6;
+  for (int i = 0; i < 4; i++) area[i + 2] = i + 1;
+  for (int i = 0; i < 2; i++)
+    mb_sp_present_note_ex(&p, 0, 12, 4, 950, -1, 0, 0, 0, 0, by, bits, area, 0);
+  assert(mb_sp_present_take_diag(&p, out, reasons, diag));
+  assert(out[1] == 11 && reasons[0] == 1 && reasons[3] == 10 && diag[23] == 0);
+  for (int i = 0; i < 17; i++) assert(diag[i] == (i == 2 || i == 16));
+  for (int i = 0; i < 6; i++) assert(diag[17 + i] == area[i]);
+  mb_sp_present_reset_seen(&p);
+  mb_sp_present_note_ex(&p, 0, 12, 4, 950, -1, 0, 0, 0, 0, by, bits, area, 5);
+  assert(mb_sp_present_take_diag(&p, out, reasons, diag));
+  for (int i = 0; i < 17; i++) assert(diag[i] == bits[i]);
+  for (int i = 0; i < 6; i++) assert(diag[17 + i] == area[i]);
+  assert(diag[23] == 5 && !mb_sp_present_take_diag(&p, out, reasons, diag));
+}
+
 int main(void) {
+  test_diag();
   MBSpPresent p = {0};
   double out[6];
 

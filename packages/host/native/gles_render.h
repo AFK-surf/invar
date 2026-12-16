@@ -10797,7 +10797,21 @@ typedef struct {
   int last_shown;
   // (the misses by reason, MB_SP_PRECOND..MB_SP_UNION_AREA; [MB_SP_HIT] stays 0)
   uint32_t miss_by_reason[11];
+  uint32_t pre_bits[17]; // One miss may fail several preconditions.
+  uint32_t cur_area_shift, cur_area_non_shift;
+  uint32_t cur_area_buckets[4]; // Upper bounds 45%, 70%, 90%, then the rest.
 } MBGlSurfacePartDiag;
+
+// Set once when Android loads the host, before drawing. Tests switch between frames.
+enum {
+  MB_SP_AB_AREA_45 = 1u << 0,
+  MB_SP_AB_ADAPTIVE_SHIFT = 1u << 1,
+  MB_SP_AB_KEEP_HISTORY = 1u << 2,
+  MB_SP_AB_ALL = 7u,
+};
+static uint32_t gl_sp_ab_mask = MB_SP_AB_ALL;
+static inline void gl_surface_part_set_ab(uint32_t mask) { gl_sp_ab_mask = mask & MB_SP_AB_ALL; }
+static inline uint32_t gl_surface_part_ab_mask(void) { return gl_sp_ab_mask; }
 
 // The last hit's sub, age and shown, kept apart from sp_diag's last_* (which keep the last miss once there is one):
 // what a span of hits alone says of its last frame (android_sp_present.h).
@@ -10830,6 +10844,10 @@ static inline void sp_diag_record(int reason, uint32_t sub, int age, int shown) 
     if (sp_diag.misses) return;
   } else {
     sp_diag.misses++;
+    if (reason == MB_SP_PRECOND) {
+      for (int b = 0; b < 17; b++)
+        if (sub & (1u << b)) sp_diag.pre_bits[b]++;
+    }
     if (reason > 0 && reason < 11) sp_diag.miss_by_reason[reason]++;
   }
   sp_diag.last_reason = reason;
@@ -10943,7 +10961,8 @@ static int gl_add_adaptive_settling_dirty(uint64_t previous, uint64_t seen) {
 // load and store only the tiles they touch, still well under a whole frame's traffic at nearly half the view.
 #define SURFACE_PART_MAX_AREA 0.45
 static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, const double state[9],
-                        double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed, int unsafe_settling) {
+                        double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed, int unsafe_settling,
+                        int shift_folded) {
   *inc_n = 0;
   *age_failed = 0;
   if (!dirty_told || dirty_whole || dirty_n <= 0 || dirty_n > MB_PARTS || canvas_ok ||
@@ -11010,9 +11029,14 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
       }
     }
   }
-  const double most = SURFACE_PART_MAX_AREA * cur_w * cur_h;
+  const double limit = (gl_surface_part_ab_mask() & MB_SP_AB_AREA_45) ? SURFACE_PART_MAX_AREA : 0.25;
+  const double most = limit * cur_w * cur_h;
   double cur_area = gl_dirty_union_area(cur, cur_n, cur_w, cur_h);
   if (cur_area > most) {
+    if (shift_folded) sp_diag.cur_area_shift++;
+    else sp_diag.cur_area_non_shift++;
+    double ratio = cur_area / (cur_w * cur_h);
+    sp_diag.cur_area_buckets[ratio <= 0.45 ? 0 : ratio <= 0.70 ? 1 : ratio <= 0.90 ? 2 : 3]++;
     sp_diag_record(MB_SP_CUR_AREA, (uint32_t)(cur_area * 1000.0 / (cur_w * cur_h)), -1, surface_run.shown);
     return 0;
   }
@@ -11125,7 +11149,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   }
   // (what the passes write all told, overlaps counted each time, held to the same share of what shows with room for
   // the pixel added round each part)
-  if (n <= 0 || drawn > (SURFACE_PART_MAX_AREA + 0.05) * fb_w * vhp) {
+  if (n <= 0 || drawn > (limit + 0.05) * fb_w * vhp) {
     sp_diag_record(MB_SP_UNION_AREA, 3u, a, shown);
     return 0;
   }
@@ -11172,12 +11196,15 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   // A tiler keeps no canvas to shift. Redraw the entire scroll clip along with any other damage.
   int stretched = shift_stretched();
   int parts_whole_now = gl_parts_whole;
+  int adaptive_shift = (gl_surface_part_ab_mask() & MB_SP_AB_ADAPTIVE_SHIFT) != 0;
+  int shift_folded = 0;
   if (shift_has && !offscreen && parts_whole_now) {
     shift_has = 0;
-    if (isfinite(shift_cx) && isfinite(shift_cy) && isfinite(shift_cw) && isfinite(shift_ch) &&
-        isfinite(shift_cx + shift_cw) && isfinite(shift_cy + shift_ch) && shift_cw > 0 && shift_ch > 0)
+    if (adaptive_shift && isfinite(shift_cx) && isfinite(shift_cy) && isfinite(shift_cw) && isfinite(shift_ch) &&
+        isfinite(shift_cx + shift_cw) && isfinite(shift_cy + shift_ch) && shift_cw > 0 && shift_ch > 0) {
       gl_dirty_add(shift_cx, shift_cy, shift_cw, shift_ch);
-    else
+      shift_folded = 1;
+    } else
       dirty_whole = 1;
   }
   int shift_warm = shift_has && !offscreen && !canvas_ok && !stretched;
@@ -11191,7 +11218,8 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   int try_surface = age && !offscreen && parts_whole_now && !stretched;
   int unsafe_settling = 0;
   if (gl_adaptive_settling() && (!whole || try_surface))
-    unsafe_settling = !dirty_told || dirty_whole || !gl_add_adaptive_settling_dirty(ad_frame_serial - 1, ad_frame_serial);
+    unsafe_settling = !adaptive_shift || !dirty_told || dirty_whole ||
+                      !gl_add_adaptive_settling_dirty(ad_frame_serial - 1, ad_frame_serial);
   if (!whole && unsafe_settling) dirty_whole = 1;
   damage_pins.mask = 0;
   // (read before surface_forget: a swap not reported after this frame leaves nothing of the run to the next)
@@ -11201,7 +11229,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   int inc_n = 0, direct_parts[MB_PARTS][4], age_failed = 0;
   int direct = 0;
   if (try_surface) {
-    direct = surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed, unsafe_settling);
+    direct = surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed, unsafe_settling, shift_folded);
   } else if (!offscreen) {
     uint32_t pre = 0;
     if (!age) pre |= MB_SP_PRE_NO_AGE;

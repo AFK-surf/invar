@@ -1,4 +1,4 @@
-// surface_part's frames as @hostapi.present_sample says them (slots 53..58, and 59..68 the misses by reason;
+// surface_part's frames as @hostapi.present_sample says them (slots 53..92;
 // android_host.c): the frames drawn as a part of the surface alone (hits) and drawn whole (misses) since the app's
 // thread last took them, the last frame's reason, sub, age and shown, and the misses of each reason. Fed from gles_render.h's sp_diag counts, which only grow but are put back to 0 as a
 // benchmark begins (gl_surface_part_diag_reset): what was seen of them is put back with them
@@ -18,6 +18,9 @@ typedef struct {
   uint32_t seen_by_reason[11];
   double acc[6];
   double acc_by_reason[10];
+  uint32_t seen_pre_bits[17], seen_cur_area[6];
+  double acc_pre_bits[17], acc_cur_area[6];
+  uint32_t ab_mask;
   int has;
 } MBSpPresent;
 
@@ -62,23 +65,55 @@ static inline void mb_sp_present_note(MBSpPresent *p, uint32_t hits, uint32_t mi
   p->has = 1;
 }
 
+// Each precondition counts independently. The area split counts the same misses twice:
+// once by scroll clip inclusion and once by fraction of the view.
+static inline void mb_sp_present_note_ex(MBSpPresent *p, uint32_t hits, uint32_t misses, int reason, uint32_t sub,
+                                         int age, int shown, uint32_t hit_sub, int hit_age, int hit_shown,
+                                         const uint32_t *by, const uint32_t bits[17], const uint32_t area[6],
+                                         uint32_t ab_mask) {
+  mb_sp_present_note(p, hits, misses, reason, sub, age, shown, hit_sub, hit_age, hit_shown, by);
+  for (int i = 0; i < 17; i++) {
+    p->acc_pre_bits[i] += bits[i] - p->seen_pre_bits[i];
+    p->seen_pre_bits[i] = bits[i];
+  }
+  for (int i = 0; i < 6; i++) {
+    p->acc_cur_area[i] += area[i] - p->seen_cur_area[i];
+    p->seen_cur_area[i] = area[i];
+  }
+  p->ab_mask = ab_mask;
+}
+
 // sp_diag's counts put back to 0 (gl_surface_part_diag_reset, with this under the same lock): seen from 0 again
 static inline void mb_sp_present_reset_seen(MBSpPresent *p) {
   p->seen_hits = 0;
   p->seen_misses = 0;
+  memset(p->seen_pre_bits, 0, sizeof p->seen_pre_bits);
+  memset(p->seen_cur_area, 0, sizeof p->seen_cur_area);
   memset(p->seen_by_reason, 0, sizeof p->seen_by_reason);
 }
 
 // what was added since the last taken into `out` (6) and the misses by reason into `reasons_out` (10, reasons 1..10;
-// NULL: let go of), put back to none: 1, else 0 (nothing drawn since, both left alone)
-static inline int mb_sp_present_take_ex(MBSpPresent *p, double out[6], double reasons_out[10]) {
+// NULL: let go of), put back to none: 1, else 0 (nothing drawn since, outputs left alone)
+// diag holds slots 69..92 (NULL to discard them).
+static inline int mb_sp_present_take_diag(MBSpPresent *p, double out[6], double reasons_out[10], double diag[24]) {
   if (!p->has) return 0;
   memcpy(out, p->acc, sizeof p->acc);
   if (reasons_out) memcpy(reasons_out, p->acc_by_reason, sizeof p->acc_by_reason);
+  if (diag) {
+    memcpy(diag, p->acc_pre_bits, sizeof p->acc_pre_bits);
+    memcpy(diag + 17, p->acc_cur_area, sizeof p->acc_cur_area);
+    diag[23] = p->ab_mask;
+  }
+  memset(p->acc_pre_bits, 0, sizeof p->acc_pre_bits);
+  memset(p->acc_cur_area, 0, sizeof p->acc_cur_area);
   memset(p->acc, 0, sizeof p->acc);
   memset(p->acc_by_reason, 0, sizeof p->acc_by_reason);
   p->has = 0;
   return 1;
+}
+
+static inline int mb_sp_present_take_ex(MBSpPresent *p, double out[6], double reasons_out[10]) {
+  return mb_sp_present_take_diag(p, out, reasons_out, NULL);
 }
 
 // (the same, the misses by reason let go of)

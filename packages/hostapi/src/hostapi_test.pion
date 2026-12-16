@@ -1913,7 +1913,7 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
 }
 
 test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buffer, -1 there or another host's leave it unknown" {
-  debug_assert(present_sample_slots == 69, "the slots a host fills: 69")
+  debug_assert(present_sample_slots == 93, "the slots a host fills: 93")
   // (a host's 53 slots, from before the surface's part: everything else read as before, it unknown)
   let old = FixedArray::make(53, 1.0)
   match PresentSample::of_slots(old) {
@@ -1997,6 +1997,36 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
   let hh = hit.add(hit2)
   debug_assert(hh.hits == 11 && hh.misses == 0 && hh.last_reason == 0 && hh.last_sub == 1L, "hit + hit: the later hit")
   debug_assert(hh.last_age == 3 && hh.last_shown == 5, "hit + hit: the later's age and shown")
+}
+
+test "present_sample: surface diagnostics extend the 69 slots as one block" {
+  let read = fn(a : FixedArray[Double]) -> SurfacePart {
+    match PresentSample::of_slots(a) {
+      Some(s) => s.surface_part
+      None => SurfacePart::unknown()
+    }
+  }
+  let old = read(FixedArray::make(69, 1.0))
+  debug_assert(old.miss_union_area == 1 && old.ab_mask == -1, "old host")
+  debug_assert(old == read(FixedArray::make(92, 1.0)), "ignore an incomplete tail")
+  let a = FixedArray::make(93, 1.0)
+  for i in 0..<23 {
+    a[69 + i] = (i + 1).to_double()
+  }
+  a[92] = 7.0
+  let first = read(a)
+  a[54] = 0.0
+  a[92] = 0.0
+  let sum = first.add(read(a)).add(old)
+  debug_assert(first.ab_mask == 7 && sum.ab_mask == 0, "latest known mask")
+  let bits = sum.precond_bits()
+  let split = sum.cur_area_split()
+  for i in 0..<17 {
+    debug_assert(bits[i] == 2 * (i + 1) && old.precond_bits()[i] == -1, "precondition order")
+  }
+  for i in 0..<6 {
+    debug_assert(split[i] == 2 * (i + 18) && old.cur_area_split()[i] == -1, "area order")
+  }
 }
 
 test "present_sample: the misses by reason from slot 59 (Android's); an older host's 59 slots or -1 there leave them unknown" {

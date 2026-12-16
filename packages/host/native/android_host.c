@@ -125,7 +125,10 @@ static JNIEnv *env_(void) {
   return env;
 }
 
+static void init_surface_part_ab(void);
+
 JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
+  init_surface_part_ab();
   vm = v;
   JNIEnv *env = env_();
   host_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Host"));
@@ -899,7 +902,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env,
   return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
 }
 
-// surface_part's frames for @hostapi.present_sample (slots 53..58, the misses by reason 59..68: android_sp_present.h),
+// surface_part's frames for @hostapi.present_sample (slots 53..92: android_sp_present.h),
 // noted by the GL thread after each frame drawn and taken whole by mb_host_present_sample, under sp_present_mu; sp_diag's own counts are left as
 // they are (MBUI_PROBE's surface_part line, mb_render_gpu_diag_take), read and reset under the same lock here.
 static pthread_mutex_t sp_present_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -915,8 +918,10 @@ static int sp_present_note(int64_t now_ns, double *log_out) {
   gl_surface_part_diag_take(&sp);
   MBGlSurfacePartHit hit;
   gl_surface_part_diag_take_hit(&hit);
-  mb_sp_present_note(&sp_present, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
-                     hit.sub, hit.age, hit.shown, sp.miss_by_reason);
+  const uint32_t area[6] = {sp.cur_area_shift, sp.cur_area_non_shift, sp.cur_area_buckets[0],
+                            sp.cur_area_buckets[1], sp.cur_area_buckets[2], sp.cur_area_buckets[3]};
+  mb_sp_present_note_ex(&sp_present, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
+                        hit.sub, hit.age, hit.shown, sp.miss_by_reason, sp.pre_bits, area, gl_surface_part_ab_mask());
   mb_sp_present_note(&sp_log.span, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
                      hit.sub, hit.age, hit.shown, sp.miss_by_reason);
   int due = mb_sp_log_due(&sp_log, now_ns, log_out);
@@ -933,11 +938,10 @@ static void sp_present_diag_reset(void) {
   pthread_mutex_unlock(&sp_present_mu);
 }
 
-// (the app's thread) what sp_present_note added since the last taken, into `out` (6) and the misses by reason into
-// `reasons_out` (10), put back to none: 1, else 0
-static int sp_present_take_ex(double *out, double *reasons_out) {
+// Drain the sample's contiguous surface slots while holding the same lock as note and reset.
+static int sp_present_take(double *out) {
   pthread_mutex_lock(&sp_present_mu);
-  int had = mb_sp_present_take_ex(&sp_present, out, reasons_out);
+  int had = mb_sp_present_take_diag(&sp_present, out + 53, out + 59, out + 69);
   pthread_mutex_unlock(&sp_present_mu);
   return had;
 }
@@ -952,9 +956,9 @@ static void window_present_note(int can_age) {
   // (the log's own span: its hits and misses and its kept frame, the span's last miss, else its last hit)
   double lg[6];
   if (sp_present_note(android_monotonic_ns(), lg))
-    LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d",
+    LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d ab=0x%x",
         (uint32_t)lg[0], (uint32_t)lg[1], (int)lg[2], (uint32_t)lg[3], (int)lg[4], (int)lg[5], can_age,
-        window_egl.has_partial_update);
+        window_egl.has_partial_update, gl_surface_part_ab_mask());
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
@@ -1022,7 +1026,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c, jint 
   }
   android_retry_glass();
   int settling = gl_adaptive_settling();
-  if (view_gen && settling) {
+  if (view_gen && settling && (gl_surface_part_ab_mask() & MB_SP_AB_KEEP_HISTORY)) {
     int can_age = window_can_age();
     gl_adaptive_step_window_damage(view_gen, can_age ? window_age : NULL,
                                    can_age && window_egl.has_partial_update ? window_set_damage : NULL);
@@ -2402,9 +2406,10 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // the GPU's time by stage, gles_render.h gl_gpu_stages_take's 22, left alone where it times none; then from 50 the true
 // GPU time summed, of the frames timed by stage summed and how many, left alone where none settled; then from 53
 // surface_part's hits and misses since and its kept frame's reason, sub, age and shown (the span's last miss, else
-// its last hit), sp_present_take_ex's 6, then from 59 its misses by reason (gles_render.h's MB_SP_PRECOND..
-// MB_SP_UNION_AREA, 10), left alone where it drew none), put back to none: 1, else 0 (nothing settled, timed or drawn
-// since). `out` holds @hostapi.present_sample_slots (69).
+// its last hit), slots 53..58, then from 59 its misses by reason (gles_render.h's MB_SP_PRECOND..
+// MB_SP_UNION_AREA, 10), from 69 its precondition bits, from 86 its area split and at 92 its A/B mask
+// (left alone where it drew none), put back to none: 1, else 0 (nothing settled, timed or drawn
+// since). `out` holds @hostapi.present_sample_slots (93).
 int32_t mb_host_present_sample(double *out) {
   if (!out) return 0;
   pthread_mutex_lock(&gl_drawn_mu);
@@ -2422,10 +2427,7 @@ int32_t mb_host_present_sample(double *out) {
     if (!had) memset(out, 0, 12 * sizeof(double));
     had = 1;
   }
-  double sp_out[6], sp_reasons[10];
-  if (sp_present_take_ex(sp_out, sp_reasons)) {
-    memcpy(out + 53, sp_out, sizeof sp_out);
-    memcpy(out + 59, sp_reasons, sizeof sp_reasons);
+  if (sp_present_take(out)) {
     if (!had) memset(out, 0, 12 * sizeof(double));
     had = 1;
   }
@@ -3555,6 +3557,15 @@ static int switched_off(const char *env, const char *prop) {
   char p[PROP_VALUE_MAX];
   if (!v && __system_property_get(prop, p) > 0) v = p;
   return v && strcmp(v, "0") == 0;
+}
+
+// Sample once per process, before any GL thread starts. Set a switch to 0 to replay without it.
+static void init_surface_part_ab(void) {
+  uint32_t mask = MB_SP_AB_ALL;
+  if (switched_off("MBUI_SP_AREA_45", "debug.mbui.sp_area_45")) mask &= ~MB_SP_AB_AREA_45;
+  if (switched_off("MBUI_SP_ADAPTIVE_SHIFT", "debug.mbui.sp_adaptive_shift")) mask &= ~MB_SP_AB_ADAPTIVE_SHIFT;
+  if (switched_off("MBUI_SP_KEEP_HISTORY", "debug.mbui.sp_keep_history")) mask &= ~MB_SP_AB_KEEP_HISTORY;
+  gl_surface_part_set_ab(mask);
 }
 
 // A stream's sound: played by an AudioTrack of its own (Streams.Sound), the app's packets and its route's alike.

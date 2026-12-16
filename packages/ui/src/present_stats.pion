@@ -252,9 +252,68 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
     if by.length() > 0 {
       sp.set("miss_by_reason", codec::Json::object(by))
     }
+    let bits = p.precond_bits()
+    let pre = collections::ordered_map_from_array([])
+    for i in 0..<bits.length() {
+      if bits[i] > 0 {
+        pre.set(surface_part_pre_name(i), n(bits[i]))
+      }
+    }
+    if pre.length() > 0 {
+      sp.set("precond_bits", codec::Json::object(pre))
+    }
+    if p.cur_area_shift + p.cur_area_non_shift > 0 {
+      let counts = p.cur_area_split()
+      let split = collections::ordered_map_from_array([])
+      for i in 0..<counts.length() {
+        if i < 2 || counts[i] > 0 {
+          split.set(surface_part_area_name(i), n(counts[i]))
+        }
+      }
+      sp.set("cur_area_split", codec::Json::object(split))
+    }
+    if p.ab_mask >= 0 {
+      sp.set("ab_mask", n(p.ab_mask))
+    }
     o.set("surface_part", codec::Json::object(sp))
   }
   codec::Json::object(o)
+}
+
+///|
+/// In SurfacePart::precond_bits and SurfacePart::cur_area_split order.
+fn surface_part_pre_name(i : Int) -> String {
+  match i {
+    0 => "dirty_told"
+    1 => "dirty_whole"
+    2 => "dirty_n"
+    3 => "shift_warm"
+    4 => "canvas_ok"
+    5 => "pictures"
+    6 => "cut_on"
+    7 => "over_other"
+    8 => "settling"
+    9 => "oom"
+    10 => "glass_fail"
+    11 => "views"
+    12 => "size"
+    13 => "vhp"
+    14 => "stretched"
+    15 => "no_age"
+    _ => "parts_whole"
+  }
+}
+
+///|
+fn surface_part_area_name(i : Int) -> String {
+  match i {
+    0 => "shift"
+    1 => "non_shift"
+    2 => "le_45"
+    3 => "45_70"
+    4 => "70_90"
+    _ => "gt_90"
+  }
 }
 
 ///|

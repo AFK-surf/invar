@@ -153,6 +153,33 @@ pub struct SurfacePart {
   pub miss_age_range : Int
   pub miss_hist_invalid : Int
   pub miss_union_area : Int
+  /// Frames failing each precondition (several may fail together).
+  pub pre_dirty_told : Int
+  pub pre_dirty_whole : Int
+  pub pre_dirty_n : Int
+  pub pre_shift_warm : Int
+  pub pre_canvas_ok : Int
+  pub pre_pictures : Int
+  pub pre_cut_on : Int
+  pub pre_over_other : Int
+  pub pre_settling : Int
+  pub pre_oom : Int
+  pub pre_glass_fail : Int
+  pub pre_views : Int
+  pub pre_size : Int
+  pub pre_vhp : Int
+  pub pre_stretched : Int
+  pub pre_no_age : Int
+  pub pre_parts_whole : Int
+  /// Current-area misses by scroll clip inclusion and by fraction of the view.
+  pub cur_area_shift : Int
+  pub cur_area_non_shift : Int
+  pub cur_area_le_45 : Int
+  pub cur_area_45_70 : Int
+  pub cur_area_70_90 : Int
+  pub cur_area_gt_90 : Int
+  /// Last known switches (bits 0..2: 45% limit, adaptive damage and shifts, redraw history).
+  pub ab_mask : Int
 }
 
 ///|
@@ -175,6 +202,30 @@ pub fn SurfacePart::unknown() -> SurfacePart {
     miss_age_range: -1,
     miss_hist_invalid: -1,
     miss_union_area: -1,
+    pre_dirty_told: -1,
+    pre_dirty_whole: -1,
+    pre_dirty_n: -1,
+    pre_shift_warm: -1,
+    pre_canvas_ok: -1,
+    pre_pictures: -1,
+    pre_cut_on: -1,
+    pre_over_other: -1,
+    pre_settling: -1,
+    pre_oom: -1,
+    pre_glass_fail: -1,
+    pre_views: -1,
+    pre_size: -1,
+    pre_vhp: -1,
+    pre_stretched: -1,
+    pre_no_age: -1,
+    pre_parts_whole: -1,
+    cur_area_shift: -1,
+    cur_area_non_shift: -1,
+    cur_area_le_45: -1,
+    cur_area_45_70: -1,
+    cur_area_70_90: -1,
+    cur_area_gt_90: -1,
+    ab_mask: -1,
   }
 }
 
@@ -185,6 +236,18 @@ pub fn SurfacePart::miss_by_reason(self : SurfacePart) -> FixedArray[Int] {
     self.miss_precond, self.miss_bad_rect, self.miss_inst_kind, self.miss_cur_area, self.miss_glass_plan,
     self.miss_run_key, self.miss_age_fail, self.miss_age_range, self.miss_hist_invalid, self.miss_union_area,
   ]
+}
+
+///|
+/// Per-bit counts in MB_SP_PRE_* order, from DIRTY_TOLD to PARTS_WHOLE.
+pub fn SurfacePart::precond_bits(self : SurfacePart) -> Array[Int] {
+  [self.pre_dirty_told, self.pre_dirty_whole, self.pre_dirty_n, self.pre_shift_warm, self.pre_canvas_ok, self.pre_pictures, self.pre_cut_on, self.pre_over_other, self.pre_settling, self.pre_oom, self.pre_glass_fail, self.pre_views, self.pre_size, self.pre_vhp, self.pre_stretched, self.pre_no_age, self.pre_parts_whole]
+}
+
+///|
+/// Shift, non-shift, then area up to 45%, (45%,70%], (70%,90%] and over 90%.
+pub fn SurfacePart::cur_area_split(self : SurfacePart) -> Array[Int] {
+  [self.cur_area_shift, self.cur_area_non_shift, self.cur_area_le_45, self.cur_area_45_70, self.cur_area_70_90, self.cur_area_gt_90]
 }
 
 ///|
@@ -214,6 +277,30 @@ fn part_reasons_added(p : SurfacePart, a : SurfacePart, b : SurfacePart) -> Surf
     miss_age_range: part_count_add(a.miss_age_range, b.miss_age_range),
     miss_hist_invalid: part_count_add(a.miss_hist_invalid, b.miss_hist_invalid),
     miss_union_area: part_count_add(a.miss_union_area, b.miss_union_area),
+    pre_dirty_told: part_count_add(a.pre_dirty_told, b.pre_dirty_told),
+    pre_dirty_whole: part_count_add(a.pre_dirty_whole, b.pre_dirty_whole),
+    pre_dirty_n: part_count_add(a.pre_dirty_n, b.pre_dirty_n),
+    pre_shift_warm: part_count_add(a.pre_shift_warm, b.pre_shift_warm),
+    pre_canvas_ok: part_count_add(a.pre_canvas_ok, b.pre_canvas_ok),
+    pre_pictures: part_count_add(a.pre_pictures, b.pre_pictures),
+    pre_cut_on: part_count_add(a.pre_cut_on, b.pre_cut_on),
+    pre_over_other: part_count_add(a.pre_over_other, b.pre_over_other),
+    pre_settling: part_count_add(a.pre_settling, b.pre_settling),
+    pre_oom: part_count_add(a.pre_oom, b.pre_oom),
+    pre_glass_fail: part_count_add(a.pre_glass_fail, b.pre_glass_fail),
+    pre_views: part_count_add(a.pre_views, b.pre_views),
+    pre_size: part_count_add(a.pre_size, b.pre_size),
+    pre_vhp: part_count_add(a.pre_vhp, b.pre_vhp),
+    pre_stretched: part_count_add(a.pre_stretched, b.pre_stretched),
+    pre_no_age: part_count_add(a.pre_no_age, b.pre_no_age),
+    pre_parts_whole: part_count_add(a.pre_parts_whole, b.pre_parts_whole),
+    cur_area_shift: part_count_add(a.cur_area_shift, b.cur_area_shift),
+    cur_area_non_shift: part_count_add(a.cur_area_non_shift, b.cur_area_non_shift),
+    cur_area_le_45: part_count_add(a.cur_area_le_45, b.cur_area_le_45),
+    cur_area_45_70: part_count_add(a.cur_area_45_70, b.cur_area_45_70),
+    cur_area_70_90: part_count_add(a.cur_area_70_90, b.cur_area_70_90),
+    cur_area_gt_90: part_count_add(a.cur_area_gt_90, b.cur_area_gt_90),
+    ab_mask: if b.ab_mask >= 0 { b.ab_mask } else { a.ab_mask },
   }
 }
 
@@ -257,6 +344,9 @@ fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
       -1
     }
   }
+  let diag = fn(i : Int) -> Int {
+    if a.length() >= at + 40 { a[at + 16 + i].to_int() } else { -1 }
+  }
   SurfacePart::{
     hits: a[at].to_int(),
     misses: a[at + 1].to_int(),
@@ -274,6 +364,30 @@ fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
     miss_age_range: r(7),
     miss_hist_invalid: r(8),
     miss_union_area: r(9),
+    pre_dirty_told: diag(0),
+    pre_dirty_whole: diag(1),
+    pre_dirty_n: diag(2),
+    pre_shift_warm: diag(3),
+    pre_canvas_ok: diag(4),
+    pre_pictures: diag(5),
+    pre_cut_on: diag(6),
+    pre_over_other: diag(7),
+    pre_settling: diag(8),
+    pre_oom: diag(9),
+    pre_glass_fail: diag(10),
+    pre_views: diag(11),
+    pre_size: diag(12),
+    pre_vhp: diag(13),
+    pre_stretched: diag(14),
+    pre_no_age: diag(15),
+    pre_parts_whole: diag(16),
+    cur_area_shift: diag(17),
+    cur_area_non_shift: diag(18),
+    cur_area_le_45: diag(19),
+    cur_area_45_70: diag(20),
+    cur_area_70_90: diag(21),
+    cur_area_gt_90: diag(22),
+    ab_mask: diag(23),
   }
 }
 
@@ -542,10 +656,9 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
 /// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
 /// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames), then the surface's part's six (SurfacePart's
-/// order) and its misses by reason's ten. A host that fills the twelve alone has its stages read as unknown, one that
-/// leaves the GPU's -1 (Apple's) its GPU stages and sums, one that leaves the last sixteen -1 (every host but
-/// Android's) its surface's part, one that fills 59 alone (an older Android host) its misses by reason.
-pub let present_sample_slots : Int = 69
+/// order), ten miss reasons, seventeen precondition counts, six area counts and the A/B mask. Older hosts may
+/// stop after any complete group (12, 28, 50, 53, 59 or 69 slots). Missing groups and slots left at -1 are unknown.
+pub let present_sample_slots : Int = 93
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
