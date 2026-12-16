@@ -743,6 +743,14 @@ pub fn Tree::group_alpha_of(self : Tree, id : NodeId) -> Double {
   if n.is_live() && n.gen() == id.gen { n.look.extra_part.group_alpha } else { 1.0 }
 }
 
+///|
+/// Node `id`'s own opacity (`View::alpha`; `1.0` where unset or gone).
+pub fn Tree::alpha_of(self : Tree, id : NodeId) -> Double {
+  guard id.at >= 0 && id.at < self.nodes.length() else { return 1.0 }
+  let n = self.nodes[id.at]
+  if n.is_live() && n.gen() == id.gen { n.look.alpha } else { 1.0 }
+}
+
 /// Priority key handler queried before keymap bindings, focused fields, and regular `View::on_key`.
 pub fn View::on_key_first(self : View, f : (Key) -> Bool) -> View {
   self.on_key(f)

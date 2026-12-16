@@ -4,6 +4,7 @@
 // `View::over` (a menu) fading out as a whole shows no words alone over the page's on any frame. Words fading alone,
 // their ground gone first or fading apart from them, are words over words still.
 
+import "paint"
 import "view"
 
 ///|
@@ -140,4 +141,365 @@ test "words over fading holder: a group said once at half, its own opacity movin
     }),
     "group_alpha_is(0.5) on a whole ground, its own alpha moving",
   )
+}
+
+///|
+/// A panel with a solid ground and a non-overlapping glass child below the words so `subtree_has_backdrop` forces
+/// `View::group_alpha` onto the non-GPU-layer multiply fallback.
+fn wofh_fallback_group(ga : (view::View) -> Unit, ground : Int64) -> (view::View) -> Unit {
+  fn(v : view::View) {
+    ga(v)
+    v.box(fn(card : view::View) {
+      card.width(300.0).height(60.0) |> ignore
+      if ground != 0L {
+        card.ground(ground) |> ignore
+      }
+      card.box(fn(w : view::View) {
+        w.width(300.0).height(40.0).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+      card.box(fn(gl : view::View) {
+        gl.over_xy(0.0, 50.0).width(4.0).height(4.0).glass(
+          view::Live::Is(Some(paint::Glass::frosted(blur=4.0, tint=0L, solid=0xFFFFFFFFL))),
+        ) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+///|
+test "words over fading holder: own alpha shown as its fade begins passes from its first frame drawn" {
+  if test_at_a_rate() {
+    return
+  }
+  for stacked in [false, true] {
+    let r_in = wolf_run(stacked, wofh_own(0.0, 1.0, 0xFFFFFFFFL), nav=true, late=true)
+    wolf_check(r_in.layered == 0, "own alpha draws no GPU layer (stacked=\{stacked}), got \{r_in.layered}")
+    wofh_moving_passes(r_in, "own alpha shown fading in (stacked=\{stacked})")
+    let r_out = wolf_run(stacked, wofh_own(0.7, 0.0, 0xFFFFFFFFL), nav=true, late=true)
+    wolf_check(r_out.layered == 0, "own alpha out draws no GPU layer (stacked=\{stacked}), got \{r_out.layered}")
+    wofh_moving_passes(r_out, "own alpha shown fading out (stacked=\{stacked})")
+  }
+}
+
+///|
+test "words over fading holder: own alpha held still when first drawn fails on the frame after, moving or at rest" {
+  if test_at_a_rate() {
+    return
+  }
+  let held = signals::signal(0.4)
+  let top = fn(v : view::View) {
+    v.alpha(view::Live::By(fn() { held.get() })) |> ignore
+    v.box(fn(card : view::View) {
+      card.width(300.0).height(40.0).ground(0xFFFFFFFFL) |> ignore
+      card.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    }) |> ignore
+  }
+  // (first drawn on the run's last frame: no next frame to tell yet)
+  let last = wolf_run(false, top, nav=true, frames=2, late=true)
+  wolf_check(last.layered == 0 && last.said is None, "own alpha first drawn on last frame waits, said=\{last.said.unwrap_or("")}")
+  // (held on the next frame while pages still move)
+  let next = wolf_run(false, top, nav=true, frames=3, late=true)
+  let said = next.said.unwrap_or("")
+  wolf_check(said.contains("held there on the frame after"), "own alpha held at 0.4 on next frame: said=\{said}")
+  // (Float32 step discrimination on first-drawn own alpha)
+  let sig = signals::signal(0.25)
+  let stepped = fn(v : view::View) {
+    v.alpha(view::Live::By(fn() { sig.get() })).ground(0xFFFFFFFFL).words("OverWords OverWords") |> ignore
+  }
+  let moved = [0.25, 0.25, 0.250005, 0.35, 0.5, 0.7]
+  wofh_moving_passes(
+    wolf_run(false, stepped, nav=true, late=true, each=fn(i) { sig.set(moved[i]) }),
+    "own alpha first drawn 0.25 then 0.250005",
+  )
+  let same_f32 = [0.25, 0.25, 0.250000001, 0.35, 0.5, 0.7]
+  let r_f32 = wolf_run(false, stepped, nav=true, late=true, each=fn(i) { sig.set(same_f32[i]) })
+  let s_f32 = r_f32.said.unwrap_or("")
+  wolf_check(s_f32.contains("held there on the frame after"), "own alpha 0.25 then 0.250000001: said=\{s_f32}")
+  // (shown on the push's last moving frame and held on the next at-rest frame, and switched to alpha_is(0.4))
+  let push_frames = wolf_push_frames()
+  for say_once in [false, true] {
+    let refs : Array[view::View] = []
+    let a = signals::signal(0.4)
+    let shown = signals::signal(false)
+    let pages = Nav::new("home")
+    let t = wolf_shown(fn(b : view::View) {
+      refs.push(b)
+      b.alpha(view::Live::By(fn() { a.get() })).ground(0xFFFFFFFFL) |> ignore
+      b.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    }, shown, pages)
+    pages.push("detail")
+    for i in 0..<push_frames {
+      if i == push_frames - 1 {
+        shown.set(true)
+      }
+      t.frame(ms=16.0)
+    }
+    wolf_check(g().motion_left || g().page_in_hand, "own alpha shown on last moving frame")
+    wolf_check(!t.words_over_now().is_empty() && t.hold_words_over_said() is None, "own alpha first drawn waits")
+    if say_once {
+      refs[refs.length() - 1].alpha_is(0.4) |> ignore
+    }
+    t.frame(ms=16.0)
+    wolf_check(!(g().motion_left || g().page_in_hand), "next frame at rest")
+    let s = t.hold_words_over_said().unwrap_or("")
+    wolf_check(s.contains("held there on the frame after"), "own alpha held at rest (say_once=\{say_once}): said=\{s}")
+    t.dispose()
+  }
+}
+
+///|
+test "words over fading holder: own alpha said once or without a whole ground fails on its own first frame" {
+  if test_at_a_rate() {
+    return
+  }
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.alpha_is(0.4).ground(0xFFFFFFFFL) |> ignore
+      v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    }, nav=true, frames=2, late=true),
+    "own alpha_is(0.4) first drawn",
+  )
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.alpha(view::Live::By(fn() { 0.4 })).ground(0xFFFFFFFFL) |> ignore
+      v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    }, nav=true, frames=2, late=true),
+    "own alpha constant By(0.4) first drawn",
+  )
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.alpha(wolf_way(v, 0.0, 1.0)) |> ignore
+      v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    }, nav=true, frames=2, late=true),
+    "own alpha fading in with no ground",
+  )
+  wolf_fails(
+    wolf_run(false, wofh_own(0.0, 1.0, 0xFFFFFF80L), nav=true, frames=2, late=true),
+    "own alpha fading in on a half ground",
+  )
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.alpha(wolf_way(v, 0.0, 1.0)) |> ignore
+      v.box(fn(g : view::View) { g.over(true).width(20.0).height(40.0).ground(0xFFFFFFFFL) |> ignore }) |> ignore
+      v.box(fn(w : view::View) {
+        w.width(300.0).height(40.0).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+    }, nav=true, frames=2, late=true),
+    "own alpha fading in on a 20 pt ground",
+  )
+}
+
+///|
+test "words over fading holder: own alpha first drawn, drawn again at the same moment, waits and tracks latest opacity" {
+  if test_at_a_rate() {
+    return
+  }
+  for back in [true, false] {
+    let a = signals::signal(0.28)
+    let shown = signals::signal(false)
+    let pages = Nav::new("home")
+    let t = wolf_shown(fn(b : view::View) {
+      b.alpha(view::Live::By(fn() { a.get() })).ground(0xFFFFFFFFL) |> ignore
+      b.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    }, shown, pages)
+    t.frame(ms=16.0)
+    pages.push("detail")
+    shown.set(true)
+    t.frame(ms=16.0)
+    wolf_check(!t.words_over_now().is_empty() && t.hold_words_over_said() is None, "own alpha first drawn at 0.28 waits")
+    a.set(0.51)
+    wolf_draw_again(t)
+    wolf_check(t.hold_words_over_said() is None, "own alpha redrawn at 0.51 at same moment waits")
+    if back {
+      a.set(0.28)
+    }
+    t.frame(ms=16.0)
+    let said = t.hold_words_over_said()
+    if back {
+      wolf_check(said is None, "0.51 then 0.28 on next frame is a fade, said=\{said.unwrap_or("")}")
+    } else {
+      let s = said.unwrap_or("")
+      wolf_check(s.contains("held there on the frame after") && s.contains("first drawn at 0.509"), "held at 0.51: said=\{s}")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "words over fading holder: fallback group_alpha without a GPU layer defers first drawn to the next frame" {
+  if test_at_a_rate() {
+    return
+  }
+  // (subtree_has_backdrop forces multiply fallback with zero GPU layers)
+  let r_in = wolf_run(
+    false,
+    wofh_fallback_group(fn(v) { v.group_alpha(wolf_way(v, 0.0, 1.0)) |> ignore }, 0xFFFFFFFFL),
+    nav=true,
+    late=true,
+  )
+  wolf_check(r_in.layered == 0, "fallback group_alpha draws no GPU layer, got \{r_in.layered}")
+  wofh_moving_passes(r_in, "fallback group_alpha shown fading in")
+  let r_out = wolf_run(
+    true,
+    wofh_fallback_group(fn(v) { v.group_alpha(wolf_way(v, 0.7, 0.0)) |> ignore }, 0xFFFFFFFFL),
+    nav=true,
+    late=true,
+  )
+  wolf_check(r_out.layered == 0, "stacked fallback group_alpha draws no GPU layer, got \{r_out.layered}")
+  wofh_moving_passes(r_out, "stacked fallback group_alpha shown fading out")
+  let held = signals::signal(0.4)
+  let held_top = wofh_fallback_group(fn(v) { v.group_alpha(view::Live::By(fn() { held.get() })) |> ignore }, 0xFFFFFFFFL)
+  let r_last = wolf_run(false, held_top, nav=true, frames=2, late=true)
+  wolf_check(r_last.layered == 0 && r_last.said is None, "fallback group_alpha held waits on last frame")
+  let r_next = wolf_run(false, held_top, nav=true, frames=3, late=true)
+  let s_next = r_next.said.unwrap_or("")
+  wolf_check(r_next.layered == 0 && s_next.contains("held there on the frame after"), "fallback group_alpha held fails on frame after: said=\{s_next}")
+  wolf_fails(
+    wolf_run(
+      false,
+      wofh_fallback_group(fn(v) { v.group_alpha_is(0.4) |> ignore }, 0xFFFFFFFFL),
+      nav=true,
+      frames=2,
+      late=true,
+    ),
+    "fallback group_alpha_is(0.4) fails on its own first frame",
+  )
+  wolf_fails(
+    wolf_run(
+      false,
+      wofh_fallback_group(fn(v) { v.group_alpha(wolf_way(v, 0.0, 1.0)) |> ignore }, 0xFFFFFF80L),
+      nav=true,
+      frames=2,
+      late=true,
+    ),
+    "fallback group_alpha fading in on a half ground fails on its first frame",
+  )
+}
+
+///|
+test "words over fading holder: a blur layer at own alpha shown mid-fade defers to the next frame" {
+  if test_at_a_rate() {
+    return
+  }
+  let r_pass = wolf_run(
+    true,
+    fn(v : view::View) {
+      v.blur(2.0).alpha(wolf_way(v, 0.0, 1.0)).ground(0xFFFFFFFFL) |> ignore
+      v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    },
+    nav=true,
+    late=true,
+  )
+  // (unlike group_alpha, a blur still takes a GPU layer once alpha reaches 1.0 where the solid ground hides under)
+  wolf_check(r_pass.layered >= 3 && r_pass.found_now >= 3, "blur layer fades in over at least 3 frames, got layered=\{r_pass.layered} found_now=\{r_pass.found_now}")
+  wofh_moving_passes(r_pass, "blur layer at own alpha shown fading in")
+  let held = signals::signal(0.4)
+  let r_held = wolf_run(
+    true,
+    fn(v : view::View) {
+      v.blur(2.0).alpha(view::Live::By(fn() { held.get() })).ground(0xFFFFFFFFL) |> ignore
+      v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    },
+    nav=true,
+    frames=3,
+    late=true,
+  )
+  let s_held = r_held.said.unwrap_or("")
+  wolf_check(r_held.layered >= 2 && s_held.contains("held there on the frame after"), "blur layer own alpha held fails on frame after: said=\{s_held}")
+  wolf_fails(
+    wolf_run(
+      true,
+      fn(v : view::View) {
+        v.blur(2.0).alpha_is(0.4).ground(0xFFFFFFFFL) |> ignore
+        v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+      },
+      nav=true,
+      frames=2,
+      late=true,
+    ),
+    "blur layer own alpha_is(0.4) fails on its own first frame",
+  )
+}
+
+///|
+test "words over fading holder: 0ms solid-backing cross-fade passes from frame 1 while bare text cross-fade fails" {
+  if test_at_a_rate() {
+    return
+  }
+  // (Step A fades out while newly mounted Step B overlaid with a solid backing fades in at 0ms: passes; without a
+  // solid backing, two translucent texts at the same place still fail immediately on frame 1)
+  for solid in [true, false] {
+    for use_fallback_ga in [false, true] {
+      let step_b = signals::signal(false)
+      let switch_at = signals::signal(0.0)
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.box(fn(tray : view::View) {
+            tray.width(300.0).height(80.0).ground(0xFFFFFFFFL) |> ignore
+            tray.box(fn(a : view::View) {
+              a.width(300.0).height(40.0).alpha(view::Live::By(fn() {
+                if step_b.get() {
+                  let s = switch_at.get()
+                  let now = a.drawn_while(fn(at) { at < s + 64.0 })
+                  1.0 - dclamp((now - s) / 64.0, 0.0, 1.0)
+                } else {
+                  1.0
+                }
+              })).words("StepOne StepOne StepOne StepOne") |> ignore
+            }) |> ignore
+            tray.box(fn(overlay : view::View) {
+              overlay.over(true).width(300.0).height(60.0) |> ignore
+              overlay.show(fn() { step_b.get() }, fn(slot : view::View) {
+                slot.box(fn(b : view::View) {
+                  b.width(300.0).height(60.0) |> ignore
+                  let fade = wolf_way(b, 0.0, 1.0)
+                  if use_fallback_ga {
+                    b.group_alpha(fade) |> ignore
+                  } else {
+                    b.alpha(fade) |> ignore
+                  }
+                  if solid {
+                    b.ground(0xFFFFFFFFL) |> ignore
+                  }
+                  b.box(fn(w : view::View) {
+                    w.width(300.0).height(40.0).words("StepTwo StepTwo StepTwo StepTwo") |> ignore
+                  }) |> ignore
+                  if use_fallback_ga {
+                    b.box(fn(gl : view::View) {
+                      gl.over_xy(0.0, 50.0).width(4.0).height(4.0).glass(
+                        view::Live::Is(Some(paint::Glass::frosted(blur=4.0, tint=0L, solid=0xFFFFFFFFL))),
+                      ) |> ignore
+                    }) |> ignore
+                  }
+                }) |> ignore
+              }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        },
+        words_over_held=false,
+      )
+      t.frame(ms=16.0)
+      wolf_check(t.hold_words_over_said() is None, "before switch: no overlap")
+      switch_at.set(t.time())
+      step_b.set(true)
+      let mut said : Option[String] = None
+      let mut overlap_frames = 0
+      for _ in 0..<5 {
+        t.frame(ms=16.0)
+        if !t.words_over_now().is_empty() {
+          overlap_frames += 1
+        }
+        if said is None {
+          said = t.hold_words_over_said()
+        }
+      }
+      t.dispose()
+      wolf_check(overlap_frames >= 2, "cross-fade must overlap at rest (solid=\{solid}, ga=\{use_fallback_ga}), got \{overlap_frames}")
+      if solid {
+        wolf_check(said is None, "solid-backing 0ms cross-fade must pass from frame 1 (ga=\{use_fallback_ga}), said=\{said.unwrap_or("")}")
+      } else {
+        wolf_check(said is Some(_), "bare 0ms cross-fade without solid backing must fail (ga=\{use_fallback_ga})")
+      }
+    }
+  }
 }
