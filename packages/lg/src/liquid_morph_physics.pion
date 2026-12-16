@@ -271,8 +271,15 @@ pub fn lm_closing_teardrop_geometry(
   let max_h = lm_close_height_envelope(u, tapered_core_h, menu_h)
   let compact = if horizontal_side { 0.0 } else { lm_close_compact(min_side) }
   let gather = compact * lm_smoothstep(1.0, 0.40, u) * lm_smoothstep(0.10, 0.34, u)
-  let scaled_w = clamp(menu_w * w_scale * (1.0 - 0.15 * gather), 0.0, menu_w)
-  let raw_h = menu_h * h_scale
+  // Small menus already start near the size of the returning lobe.
+  // Gather less at first so its curvature converges with larger menus.
+  let reach = lm_smoothstep(3.0 * min_side, 4.5 * min_side, menu_h)
+  let release = compact * (1.0 - reach) * lm_smoothstep(0.70, 0.32, u)
+  let shoulder = min_side * 0.18 * release * lm_smoothstep(0.045, 0.13, u) * lm_smoothstep(0.36, 0.18, u)
+  let scaled_w = clamp(menu_w * w_scale * (1.0 - 0.15 * gather * (1.0 - release)) + shoulder, 0.0, menu_w)
+  let cap_progress = lm_smoothstep(0.028, 0.074, u)
+  let hold = compact * (1.0 - reach) * lm_smoothstep(0.80, 0.25, u) * cap_progress
+  let raw_h = menu_h * lm_lerp(h_scale, 1.0, 0.30 * hold)
   let scaled_h = clamp(if raw_h < max_h { raw_h } else { max_h }, 0.0, menu_h)
   // The outer arc stays round while the shoulders take over. Draw only the
   // protruding lobe and its overlap, so the union cannot lift the opposite rim.
@@ -280,15 +287,27 @@ pub fn lm_closing_teardrop_geometry(
   let overlap = if horizontal_side { 0.0 } else { lm_lerp(0.21, 1.0, compact) * lm_smoothstep(0.108, 0.255, t) }
   // Limit the hanging depth relative to the core, including for tall menus.
   // At handoff the lobe fits inside the trigger even when merge reaches zero.
-  let cap = min_side * (1.0 + u * lm_lerp(5.2, 9.0, lm_smoothstep(0.028, 0.074, u)))
+  let cap = min_side * (1.0 + u * lm_lerp(5.2, 9.0, cap_progress))
   let limited_h = lm_lerp(scaled_h, dmin(scaled_h, cap), compact * lm_smoothstep(0.38, 0.14, u))
   let depth = lm_lerp(limited_h, dmin(limited_h, min_side), tuck)
   let inset = dmin(depth * 0.50, min_side * 0.43) * overlap
   let base_h = depth - inset
   // Keep the terminal arc diameter near 60% of a compact trigger height;
   // let the original width take over if it already exceeds that floor.
-  let round_w = dmin(base_h, min_side * (0.61 + 1.11 * lm_smoothstep(0.030, 0.145, u)))
-  let base_w = lm_lerp(scaled_w, clamp(round_w, scaled_w, menu_w), overlap * dmax(compact, lm_smoothstep(0.11, 0.035, u)))
+  let arc = lm_lerp(1.11 * lm_smoothstep(0.030, 0.145, u), 1.16 * lm_smoothstep(0.028, 0.130, u), compact * (1.0 - reach))
+  let round_w = dmin(base_h, min_side * (0.61 + arc))
+  let knee = 0.5 * min_side * compact * (1.0 - reach) * cap_progress
+  let joined_w = if knee <= 0.0 {
+    clamp(round_w, scaled_w, menu_w)
+  } else if scaled_w >= round_w + knee {
+    scaled_w
+  } else if scaled_w <= round_w - knee {
+    round_w
+  } else {
+    let q = (scaled_w - (round_w - knee)) / (2.0 * knee)
+    round_w + knee * q * q
+  }
+  let base_w = lm_lerp(scaled_w, dmin(joined_w, menu_w), overlap * dmax(compact, lm_smoothstep(0.11, 0.035, u)))
   let tail_scale = if menu_w > 0.0 { clamp(0.56 * min_side / menu_w, 0.08, 0.20) } else { 0.20 }
   let close_size_p = clamp((close_glass_scale - tail_scale) / (1.0 - tail_scale), 0.0, 1.0)
   let radius = lm_close_corner_radius(base_w, base_h, menu_w, menu_h, target_r, close_size_p)
@@ -309,7 +328,7 @@ pub fn lm_closing_teardrop_geometry(
   let above_pill = trig_cy - th * 0.5 > menu_h * 0.5
   // Keep the droplet toward the menu center as it gathers, then land on
   // the trigger axis. Inset the edge underneath the pill, mirrored above it.
-  let center_progress = u + 0.48 * compact * u * (1.0 - u)
+  let center_progress = u + (0.48 + 0.40 * (1.0 - reach) * lm_smoothstep(0.08, 0.32, u)) * compact * u * (1.0 - u)
   let centered = center_progress * lm_smoothstep(0.018, 0.080, u)
   let closed_cx = lm_lerp(trig_cx, menu_w * 0.5, centered) + recoil_catch_x
   let d_top = if !above_pill {

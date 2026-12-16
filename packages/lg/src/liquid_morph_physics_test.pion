@@ -328,3 +328,33 @@ test "choice reversal keeps the trigger until the panel covers it" {
     t.dispose()
   }
 }
+
+test "LiquidMorphPhysics short menu keeps its hanging arc on either side" {
+  for tw in [78.25, 68.8] {
+    let cx = 212.0 - tw * 0.5
+    for t in [0.200, 14.0 / 60.0] {
+      let down = lm_eval_pill_morph(212.0 - tw, 40.0, tw, 32.0, cx, 0.0, 40.0, 212.0, 108.0, 20.0, 1.0, true, t)
+      let up = lm_eval_pill_morph(212.0 - tw, 116.0, tw, 32.0, cx, 0.0, 40.0, 212.0, 108.0, 20.0, 1.0, true, t)
+      let rim = 16.0 * (1.0 + lm_impact_scale(t, down.final_dy.abs()))
+      let drop = down.my + down.cur_h - down.push_dy - rim
+      let rise = 108.0 - rim + up.push_dy - up.my
+      debug_assert(down.platter_active && up.platter_active, "the returning panel is still visible")
+      debug_assert((drop - rise).abs() < 1.0e-6 && (down.cur_w - up.cur_w).abs() < 1.0e-6, "the arc mirrors across the trigger")
+      debug_assert(drop > (if t == 0.200 { 36.0 } else { 21.0 }), "short menu loses its hanging depth at \{t}s")
+      debug_assert(down.cur_w > (if t == 0.200 { 54.0 } else { 36.0 }), "short menu narrows too early at \{t}s")
+      if t == 0.200 {
+        let before = lm_eval_pill_morph(212.0 - tw, 40.0, tw, 32.0, cx, 0.0, 40.0, 212.0, 108.0, 20.0, 1.0, true, 11.0 / 60.0)
+        let after = lm_eval_pill_morph(212.0 - tw, 40.0, tw, 32.0, cx, 0.0, 40.0, 212.0, 108.0, 20.0, 1.0, true, 13.0 / 60.0)
+        let bend = (before.cur_w - 2.0 * down.cur_w + after.cur_w).abs()
+        debug_assert(bend < 9.0, "short menu width changes too abruptly at the arc handoff: \{bend}pt")
+      }
+    }
+  }
+}
+
+test "LiquidMorphPhysics tall menus retain the original arc on compact triggers" {
+  for h in [146.0, 216.0, 360.0] {
+    let f = lm_eval_pill_morph(171.75, 40.0, 78.25, 32.0, 210.875, 0.0, 40.0, 250.0, h, 20.0, 1.0, true, 0.225)
+    debug_assert(f.platter_active && (f.cur_w - 39.26).abs() < 0.1 && (f.radius - 19.63).abs() < 0.1, "tall menu borrowed the short menu arc at height \{h}")
+  }
+}
