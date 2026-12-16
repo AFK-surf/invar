@@ -1,6 +1,5 @@
 import "collections"
 
-
 // The system's autofill, for an app that fills a login it does not hold itself (for example: a page of a station's
 // browser seen and driven from the app): Android's (android_host.c, dev.mbui.Autofills).
 // The app says the site the login is for; the host puts a login form of that site before the system's autofill service
@@ -44,7 +43,7 @@ fn autofill_took() -> Bool {
     return false
   }
   // (from the host: the host asked for, the account and the password, each ended by a unit separator)
-  let parts = collections::arr_map(s.split("\u{1f}"), fn(p) { p })
+  let parts = s.split("\u{1f}")
   autofill_said.set(Some((collections::arr_get(parts, 0).unwrap_or(""), collections::arr_get(parts, 1).unwrap_or(""), collections::arr_get(parts, 2).unwrap_or(""))))
   false
 }

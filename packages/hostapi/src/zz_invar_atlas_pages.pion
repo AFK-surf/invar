@@ -201,7 +201,17 @@ fn PagedAtlas::add_page(self : PagedAtlas, p : Int) -> Unit {
 fn PagedAtlas::drop_page(self : PagedAtlas, gone : (Int) -> Unit) -> Unit {
   let a = self.atlas
   let base = (self.pages - 1) * self.per_page
-  collections::arr_retain(a.opens, fn(i) { a.shelves[i].plot < base })
+  let mut write = 0
+  for read in 0..<a.opens.length() {
+    let i = a.opens[read]
+    if a.shelves[i].plot < base {
+      if write != read {
+        a.opens[write] = i
+      }
+      write += 1
+    }
+  }
+  a.opens.truncate(write)
   for pi in base..<a.plots.length() {
     let p = a.plots[pi]
     for i in p.shelves {
@@ -416,7 +426,17 @@ fn PagedAtlas::room_shelf(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> 
     }
   }
   guard best >= 0 else { return Option::None }
-  collections::arr_retain(a.opens, fn(i) { i != best })
+  let mut write = 0
+  for read in 0..<a.opens.length() {
+    let i = a.opens[read]
+    if i != best {
+      if write != read {
+        a.opens[write] = i
+      }
+      write += 1
+    }
+  }
+  a.opens.truncate(write)
   let s = a.shelves[best]
   for k in s.keys {
     gone(k)
@@ -459,7 +479,17 @@ fn PagedAtlas::room_plot(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> U
   }
   guard at >= 0 else { return Option::None }
   let p = a.plots[at]
-  collections::arr_retain(a.opens, fn(i) { a.shelves[i].plot != at })
+  let mut write = 0
+  for read in 0..<a.opens.length() {
+    let i = a.opens[read]
+    if a.shelves[i].plot != at {
+      if write != read {
+        a.opens[write] = i
+      }
+      write += 1
+    }
+  }
+  a.opens.truncate(write)
   for i in p.shelves {
     let s = a.shelves[i]
     for k in s.keys {

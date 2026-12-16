@@ -51,7 +51,7 @@ pub fn Path::bounds(self : Path) -> Rect {
 ///|
 /// The bounds of the curves themselves, not of their control points.
 pub fn Path::compute_tight_bounds(self : Path) -> Option[Rect] {
-  let extremas = collections::arr_makei(5, fn(_) { Point::zero() })
+  let extremas = [Point::zero(), Point::zero(), Point::zero(), Point::zero(), Point::zero()]
   let mut min = self.points[0]
   let mut max = self.points[0]
   let iter = self.segments()

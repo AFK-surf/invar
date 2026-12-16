@@ -1,0 +1,69 @@
+test "dash rejects bad intervals and wraps offsets" {
+  debug_assert(StrokeDash::new([], 0.0).is_none(), "empty")
+  debug_assert(StrokeDash::new([1.0, 2.0, 3.0], 0.0).is_none(), "odd")
+  debug_assert(StrokeDash::new([0.0, 0.0], 0.0).is_none(), "zero sum")
+  debug_assert(StrokeDash::new([3.0, -1.0], 0.0).is_none(), "negative tail")
+  debug_assert(StrokeDash::new([0.0, 2.0], -3.0).is_some(), "zero interval")
+}
+
+test "cubic subdivision, tight bounds and hairline pixel order" {
+  let curve = Cubic64::{ xs: [0.0, 4.0, 8.0, 12.0], ys: [12.0, 8.0, 4.0, 0.0] }
+  let cut = curve.chop_at(0.25)
+  debug_assert(cut.length() == 7, "two cubics")
+  let expected = [0.0, 1.0, 2.0, 3.0, 6.0, 9.0, 12.0]
+  for i, x in expected {
+    debug_assert(cut[i].0 == x && cut[i].1 == 12.0 - x, "ordered coordinates")
+  }
+  let builder = PathBuilder::new()
+  builder.move_to(1.0, 1.0)
+  builder.cubic_to(1.0, 13.0, 13.0, 13.0, 13.0, 1.0)
+  let path = unwrap_opt(builder.finish(), "curve")
+  let bounds = unwrap_opt(path.compute_tight_bounds(), "tight")
+  debug_assert(bounds.width() == 12.0f && bounds.height() == 9.0f, "interior extremum")
+  let image = unwrap_opt(Pixmap::new(16, 12), "image")
+  let stroke = Stroke::default()
+  stroke.width = 0.0
+  let paint = Paint::default()
+  paint.set_color_rgba8(201, 43, 17, 255)
+  image.stroke_path(path, paint, stroke, Transform::identity(), None)
+  let pixels = image.pixels()
+  debug_assert(pixels.length() == 192, "all rows")
+  let mut painted = 0
+  for i, p in pixels {
+    let q = unwrap_opt(image.pixel(i % 16, i / 16), "pixel")
+    debug_assert(p.r == q.r && p.g == q.g && p.b == q.b && p.a == q.a, "row order and channels")
+    if p.a > 0 {
+      painted += 1
+    }
+  }
+  debug_assert(painted > 0 && painted < 192, "hairline coverage")
+}
+
+test "gradient opacity and pipeline precision" {
+  let t = Transform::identity()
+  let black = Color::from_rgba8(0, 0, 0, 255)
+  let a = GradientStop::new(0.25, black)
+  let g = Gradient::new([a, GradientStop::new(0.75, black)], .Pad, t, t)
+  debug_assert(g.colors_are_opaque, "opaque padded endpoints")
+  g.apply_opacity(0.5)
+  debug_assert(!g.colors_are_opaque, "opacity updated")
+  let b = GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 254))
+  let mixed = Gradient::new([a, b], .Pad, t, t)
+  debug_assert(!mixed.colors_are_opaque, "translucent tail")
+  let pipeline = RasterPipelineBuilder::new()
+  debug_assert(!pipeline.compile().low, "empty")
+  pipeline.push(.Store)
+  debug_assert(pipeline.compile().low, "low precision")
+  pipeline.push(.Clamp0)
+  debug_assert(!pipeline.compile().low, "high precision stage")
+}
+
+test "nonfinite cubic samples skip the entire hairline" {
+  let image = unwrap_opt(Pixmap::new(8, 8), "image")
+  let raster = unwrap_opt(RasterPipelineBlitter::new(Paint::default(), None, image.as_subpixmap()), "raster")
+  let points = [Point::from_xy(1.0, 1.0), Point::from_xy(bits(0x7f800000U), 6.0), Point::from_xy(6.0, 6.0), Point::from_xy(6.0, 1.0)]
+  hair_cubic2(points, None, .PlainLines, .Raster(raster))
+  for pixel in image.pixels() {
+    debug_assert(pixel.a == 0, "invalid curve leaves image untouched")
+  }
+}
