@@ -61,7 +61,7 @@ test "span shift: blur runs and a translating inner clip at all three scales" {
         }
         guard d.shift() is Some(sh) else { panic("missing shift \{mode} \{scale} \{reverse}") }
         debug_assert(sh.dy_px == (if reverse { -delta } else { delta } * scale).round().to_int(), "whole pixels")
-        if mode == "empty" || mode == "rigid" || (mode == "precision" && scale < 3.0) {
+        if mode == "empty" || mode == "rigid" || ((mode == "precision" || mode == "clipped") && scale < 3.0) {
           debug_assert(parts.length() == 1 && parts[0].3 < 30.0 && parts[0].2 > 0.0, "only the exposed strip")
         } else if mode == "inner" {
           debug_assert(sh.clip_h == 723.0, "both extents")
@@ -140,4 +140,63 @@ test "span shift: overflowing ink accumulates both nested blur margins" {
   let window = Rect::{ x0: 0.0, y0: 0.0, x1: sp_w, y1: sp_h }
   debug_assert(d.span_blur_left(f.done(), layer, false, window, 0.0, 12.0, window, 0), "bounded layer")
   debug_assert(d.scratch_shift_more[0].x1 >= 220.0 + reach_pad + 22.0, "both 11 point margins")
+}
+
+fn sb_card(mode : String, dx : Double, dy : Double) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let win = (0.0, 0.0, 380.0, 723.0)
+  let x = 18.0 + dx
+  let y = (if mode == "edge" { 120.0 } else { 215.0 }) + dy
+  for i in 0..<12 {
+    let top = i.to_double() * 48.0 + dy
+    let clip = if i < 7 { (0.0, 0.0, 380.0, 400.0 + dy) } else { (0.0, 260.0 + dy, 380.0, 723.0) }
+    let _ = f.put(0, 16.0 + dx, top, 42.0, 24.0, 0.3, clip)
+  }
+  for kind in [14, 0, 15] {
+    let fixed = (mode == "child" && kind == 0) || (mode == "pop" && kind == 15)
+    let clip = (x, if fixed { 280.0 } else { y }, x + 344.0, y + 344.0)
+    let k = f.put(kind, x, if mode == "overflow" && kind == 0 { y - 112.0 } else { y }, 344.0, 344.0, 0.8, clip)
+    if kind != 0 { f.set(k, 7, 36.0) }
+    f.set(k, 40, x)
+    f.set(k, 41, if mode == "corner" { 215.0 } else { y })
+    f.set(k, 42, x + 344.0)
+    f.set(k, 43, y + 344.0)
+    for v in 44..<48 { f.set(k, v, 24.0) }
+  }
+  let _ = f.put(0, 22.0 + dx, 624.0 + dy, 64.0, 42.0, 0.6, win)
+  f.done()
+}
+
+test "span shift: wide blur carries only with invariant samples, children and pop" {
+  for mode in ["carry", "across", "edge", "child", "pop", "corner", "overflow"] {
+    let a = sb_card(mode, 0.0, 0.0)
+    let b = if mode == "across" { sb_card(mode, -7.0, 0.0) } else { sb_card(mode, 0.0, -21.0) }
+    let d = Damage::new()
+    let _ = d.next(a, 16, 380.0, 723.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+    let parts = d.next(b, 16, 380.0, 723.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
+    debug_assert(d.shift() is Some(_), "shift \{mode}")
+    if mode == "carry" {
+      debug_assert(parts.length() == 1 && parts[0].1 > 690.0, "only exposed pixels")
+    } else {
+      debug_assert(sp_covers(parts, 50.0, 300.0, 320.0, 400.0), "repair \{mode}")
+    }
+  }
+}
+
+test "span shift: a rounded card crossing a precision boundary repairs its composite at 3x" {
+  for scale in [2.0, 3.0] {
+    for reverse in [false, true] {
+      let d = Damage::new()
+      let a = sb_card("carry", 0.0, if reverse { -21.0 / scale } else { 0.0 })
+      let b = sb_card("carry", 0.0, if reverse { 0.0 } else { -21.0 / scale })
+      let _ = d.next(a, 16, 380.0, 723.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+      let parts = d.next(b, 16, 380.0, 723.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+      debug_assert(d.shift() is Some(_), "shift the surrounding list")
+      if scale == 2.0 {
+        debug_assert(parts.length() == 1 && parts[0].3 < 15.0, "carry the card")
+      } else {
+        debug_assert(sp_covers(parts, 18.0, 215.0, 362.0, 540.0), "repair samples whose centres drift")
+      }
+    }
+  }
 }

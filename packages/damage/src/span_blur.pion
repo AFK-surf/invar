@@ -68,14 +68,40 @@ fn span_centres_fit(lo : Double, hi : Double, pixels : Double, delta : Double, s
   true
 }
 
-fn span_blur_inside(a : FixedArray[Float], o : Int, r : Rect) -> Bool {
-  a[o + 16].to_double() <= r.x0 && a[o + 17].to_double() <= r.y0 &&
-  a[o + 18].to_double() >= r.x1 && a[o + 19].to_double() >= r.y1
+// WebGL and WebGPU round the bounds in JavaScript (Double). On moving
+// axes use one proof for both paths only when their sample boxes agree.
+fn span_web_sample_fits(a : FixedArray[Float], k : Int, box : Rect, dx : Double, dy : Double, scale : Double) -> Bool {
+  let o = k * inst_size
+  let m = (a[o + 7].to_double() * 3.0).ceil() + 2.0
+  let x = a[o].to_double()
+  let y = a[o + 1].to_double()
+  (dx == 0.0 || (((x - m) * scale).floor() == box.x0 && ((x + a[o + 2].to_double() + m) * scale).ceil() == box.x1)) &&
+  (dy == 0.0 || (((y - m) * scale).floor() == box.y0 && ((y + a[o + 3].to_double() + m) * scale).ceil() == box.y1))
+}
+
+// A stationary axis is scissored identically in both frames. On a moving
+// axis neither the target nor the layer scissor may truncate the input.
+fn span_sample_fits(box : Rect, bounds : Rect, dx : Double, dy : Double, scale : Double) -> Bool {
+  (dx == 0.0 || (box.x0 >= bounds.x0 * scale && box.x1 <= bounds.x1 * scale)) &&
+  (dy == 0.0 || (box.y0 >= bounds.y0 * scale && box.y1 <= bounds.y1 * scale))
+}
+
+// The pop inherits its clips but gets the push's padded geometry.
+fn span_pop_fits(a : FixedArray[Float], layer : SpanBlur, clean : Rect, r : Rect) -> Bool {
+  let o = layer.end * inst_size
+  if a[o + 18] <= a[o + 16] || a[o + 19] <= a[o + 17] { return false }
+  r.clear()
+  reach(a, layer.start, r, cut=false)
+  r.x0 = dmax(r.x0, a[o + 16].to_double())
+  r.y0 = dmax(r.y0, a[o + 17].to_double())
+  r.x1 = dmin(r.x1, a[o + 18].to_double())
+  r.y1 = dmin(r.y1, a[o + 19].to_double())
+  clean.holds(r)
 }
 
 fn span_blur_fits(
   prev : FixedArray[Float], a : SpanBlur, inst : FixedArray[Float], b : SpanBlur,
-  clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool,
+  window : Rect, clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool,
 ) -> Bool {
   let n = a.end - a.start
   if n <= 1 || n != b.end - b.start || a.after - a.first != n - 1 || b.after != a.after ||
@@ -86,10 +112,17 @@ fn span_blur_fits(
   let after = span_sample(inst, b.start, scale)
   if before.x0 + dx_px != after.x0 || before.y0 + dy_px != after.y0 ||
   before.x1 + dx_px != after.x1 || before.y1 + dy_px != after.y1 { return false }
+  if !span_web_sample_fits(prev, a.start, before, dx, dy, scale) || !span_web_sample_fits(inst, b.start, after, dx, dy, scale) { return false }
+  if !span_sample_fits(before, window, dx, dy, scale) || !span_sample_fits(after, window, dx, dy, scale) { return false }
   if !exact && (!span_centres_fit(before.x0, before.x1, dx_px, dx, scale) ||
     !span_centres_fit(before.y0, before.y1, dy_px, dy, scale)) { return false }
+  // The pop may hide ink that still contributes to the blur. Test fixed
+  // edges and fades against both input scissors as well as the output.
+  let scope_box = Rect::{ x0: clean.x0, y0: clean.y0, x1: clean.x1, y1: clean.y1 }
+  scope_box.add(dmin(before.x0, after.x0) / scale, dmin(before.y0, after.y0) / scale, dmax(before.x1, after.x1) / scale, dmax(before.y1, after.y1) / scale)
   let r = Rect::none()
   let s = Rect::none()
+  if !span_pop_fits(prev, a, clean, r) || !span_pop_fits(inst, b, clean, s) { return false }
   for t in 0..<(n + 1) {
     let i = a.start + t
     let j = b.start + t
@@ -99,20 +132,36 @@ fn span_blur_fits(
     inst[oj + 1].to_double() - prev[oi + 1].to_double() != dy { return false }
     if t == 0 || t == n {
       for v in 2..<inst_size {
-        if v >= 16 && v < 20 { continue }
+        if (v >= 16 && v < 20) || (v >= 40 && v < 44) || v >= 60 { continue }
         if prev[oi + v].reinterpret_as_int() != inst[oj + v].reinterpret_as_int() { return false }
       }
       if prev[oi + 32] != f0 || prev[oi + 20] != f0 { return false }
     } else {
       if kind_at(inst, j) == 13 || !span_alike(prev, i, inst, j) { return false }
+      r.clear()
+      s.clear()
+      reach(prev, i, r, cut=false)
+      reach(inst, j, s, cut=false)
+      if !span_sample_fits(r, before, dx, dy, 1.0 / scale) || !span_sample_fits(s, after, dx, dy, 1.0 / scale) { return false }
     }
-    reach(prev, i, r, cut=false)
-    reach(inst, j, s, cut=false)
-    if !clean.holds(r) || !clean.holds(s) { return false }
     let keep = span_unit_keep
-    if !span_loose_fits(prev, i, inst, j, clean, dx, dy, dx_px, dy_px, scale, exact, keep) ||
-    keep.round > 0.0 || !keep.clean.holds(clean) { return false }
-    if !span_blur_inside(prev, oi, r) || !span_blur_inside(inst, oj, s) { return false }
+    if !span_loose_fits(prev, i, inst, j, scope_box, dx, dy, dx_px, dy_px, scale, exact, keep) ||
+    !keep.clean.holds(scope_box) { return false }
+    for e in 0..<4 {
+      let change = inst[oj + 16 + e].to_double() - prev[oi + 16 + e].to_double()
+      if change != 0.0 && change != (if (e & 1) == 0 { dx } else { dy }) { return false }
+    }
+    // A fixed rounded corner can reach into the layer even when the
+    // corresponding straight edge stays outside the visible composite.
+    if keep.round > 0.0 {
+      for at in [40, 60] {
+        if at == 60 && span_round(prev, oi, 24) == 0.0 { continue }
+        if at == 40 && span_round(prev, oi, 44) == 0.0 { continue }
+        for e in 0..<4 {
+          if inst[oj + at + e].to_double() - prev[oi + at + e].to_double() != (if (e & 1) == 0 { dx } else { dy }) { return false }
+        }
+      }
+    }
   }
   true
 }
