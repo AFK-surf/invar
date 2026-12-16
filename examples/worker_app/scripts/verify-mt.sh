@@ -55,7 +55,12 @@ else
     "$PIONC" build -o "$DEBUG_BIN" "$STRESS_DIR"
   ) &
   PID_DBG=$!
-  "$PIONC" build --release -o "$RELEASE_BIN" "$STRESS_DIR" &
+  (
+    if [ -n "${INVAR_MT_RELEASE_CAS_FILE:-}" ]; then
+      trap 'touch "$INVAR_MT_RELEASE_CAS_FILE" || true' EXIT
+    fi
+    "$PIONC" build --release -o "$RELEASE_BIN" "$STRESS_DIR"
+  ) &
   PID_REL=$!
   BUILD_FAIL=0
   wait "$PID_DBG" || BUILD_FAIL=1

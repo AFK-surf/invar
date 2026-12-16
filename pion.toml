@@ -33,6 +33,7 @@ members = [
   "packages/pixels",
   "packages/paint",
   "packages/damage",
+  "packages/damage/parity",
   "packages/skia",
   "packages/svg",
 

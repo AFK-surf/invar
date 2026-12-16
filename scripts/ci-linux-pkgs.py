@@ -3,7 +3,7 @@
 
 linux-x86_64 runs every testable workspace package across three disjoint stages:
 
-  Stage 0 (`--pure`):   every testable package outside Stage 1 whose transitive dependency closure has
+  Stage 0 (`--pure`):   every testable package except damage/parity outside Stage 1 whose transitive dependency closure has
                         zero Linux apt/external-library native dependencies (no pkg_config, no non-base
                         system libs, no system include dirs, no precompiled objects). Runs at T=0 in
                         parallel with background apt install so idle cores warm pure-Pion CAS and finish
@@ -11,7 +11,7 @@ linux-x86_64 runs every testable workspace package across three disjoint stages:
   Stage 1 (`--stage1`): `ui`, `host`, `lg`, `film`, `lg_pages`, whose dependency closure (with `--pure`)
                         holds every package the `native_cas.ready` waiters build (examples/jsx_app,
                         lg_shots, examples/worker_app/mt_stress, damage, halt: the self-test proves it).
-  Stage 2 (`--rest`):   the remaining apt-dependent testable packages (examples/*, lg_shots).
+  Stage 2 (`--rest`):   apt-dependent packages and damage/parity (reuse the Stage 1 ui build).
 
 Each stage is one whole-workspace `invar test --json --exclude <the other stages' packages>...` call (one
 `pionc test --exclude ...` run: shared objects built once, as in a single-stage run).
@@ -211,7 +211,8 @@ def split(
     for p in sorted(testable):
         if p in stage1_set:
             continue
-        if closure([p], edges) & direct_apt_native:
+        # Parity needs no apt packages, but pulling ui into the apt window delays the pure suites.
+        if p == "damage/parity" or closure([p], edges) & direct_apt_native:
             rest.append(p)
         else:
             pure.append(p)
@@ -294,16 +295,19 @@ def self_test(root: Path = ROOT) -> list[str]:
         problems.append("stages overlap")
     if sorted([*pure, *stage1, *rest]) != sorted(testable) or len(set(testable)) != len(testable):
         problems.append("pure + stage1 + rest is not exactly the testable workspace packages")
-    if len(testable) < 50:
-        problems.append(f"only {len(testable)} testable packages found (expected ~59): discovery broke")
+    if len(testable) < 60:
+        problems.append(f"only {len(testable)} testable packages found (expected >= 60): discovery broke")
     if len(pure) < 30:
         problems.append(f"only {len(pure)} pure packages found (expected >= 30)")
-    if not rest:
-        problems.append("rest stage is unexpectedly empty")
+    if "damage/parity" not in rest:
+        problems.append("damage/parity must reuse stage1 ui in --rest")
+    cold = closure(edges.get("damage/parity", []), edges) - closure(["examples/worker_app/mt_stress"], edges)
+    if cold:
+        problems.append(f"mt_stress release build does not warm {sorted(cold)} for damage/parity")
     for req in ("host", "film", "ui", "lg", "examples/jsx_app", "examples/worker_app", "lg_shots", "damage"):
         if req not in testable:
             problems.append(f"expected testable package {req!r} missing: {testable}")
-    for forbidden in ("bench_gpu", "host_web", "lg_web", "damage/parity", "packages/damage/parity"):
+    for forbidden in ("bench_gpu", "host_web", "lg_web", "packages/damage/parity"):
         if forbidden in testable:
             problems.append(f"non-testable/non-workspace package {forbidden!r} leaked into selection")
 
@@ -380,7 +384,7 @@ def self_test(root: Path = ROOT) -> list[str]:
                 and m["total_passed"] == want_passed and m["elapsed_ms"] == 300):
             problems.append(f"merge of valid stages wrong: { {k: v for k, v in m.items() if k != 'packages'} }")
         cases = {
-            "missing package": [s0, s1, write("miss.json", rest[:-1])],
+            "missing package": [s0, s1, write("miss.json", [p for p in rest if p != "damage/parity"])],
             "duplicate across stages": [s0, s1, write("dup.json", [stage1[0], *rest])],
             "extra package": [s0, s1, write("extra.json", [*rest, "unexpected_pkg"])],
             "failed package": [s0, write("fail.json", stage1, failed=1, ok=False), s2],

@@ -53,6 +53,7 @@ COMMANDS = {
     "ws-test-linux-verify": re.compile(r"scripts/ci-linux-pkgs\.py --verify-json\b"),
     "ws-test-linux-run-pure": re.compile(r'PION_NO_FAST_LD=1 python3 scripts/invar test "\$\{PURE_ARGS\[@\]\}" --json\b'),
     "ws-test-full-json": re.compile(r"scripts/test-invar-cli\.sh --only-ws-test-json\b"),
+    "damage-parity-release": re.compile(r"\btest --release packages/damage/parity\b"),
     "mt-stress-macos": re.compile(r"examples/worker_app/scripts/verify-mt\.sh\b"),
     "jsx-build-macos": re.compile(r"\bbuild\b.* examples/jsx_app\b"),
     "embed-host-macos": re.compile(r"examples/embed_host/run_smoke\.sh\b"),
@@ -82,6 +83,7 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "ws-test-linux-run-pure": "ci.yml:linux-x86_64",
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
+    "damage-parity-release": "ci.yml:linux-x86_64",
     "mt-stress-macos": ("ci.yml:macos-smoke", "ci.yml:linux-x86_64"),
     "jsx-build-macos": "ci.yml:macos-smoke",
     "embed-host-macos": "ci.yml:macos-smoke",
@@ -295,6 +297,12 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     if pure_run < 0 or apt_wait < 0 or pure_run >= apt_wait:
         errors.append("ci.yml:linux-x86_64 must start ws-test-pure (with PION_NO_FAST_LD=1) before waiting on apt.rc")
 
+    producer = position('INVAR_MT_RELEASE_CAS_FILE="$CI_JSON_DIR/release_cas.ready"')
+    waiter = position('while [ ! -f "$CI_JSON_DIR/release_cas.ready" ] && [ "$SECONDS" -lt 160 ]; do')
+    parity = position('nice -n 10 "$PIONC" test --release packages/damage/parity')
+    if not 0 <= producer < waiter < parity:
+        errors.append("linux-x86_64 must wait for mt_stress release CAS before release parity")
+
     # T=0 early native_cas.ready release on CAS_EXACT_HIT=true
     t0_if = position('if [ "${CAS_EXACT_HIT:-}" = "true" ]; then')
     t0_fi = position("fi", start_at=t0_if + 1) if t0_if >= 0 else -1
@@ -501,6 +509,8 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("stage1 foreground", ") &\n              S1_PID=$!", ")\n              S1_PID=$!"),
             ("pure deprioritized", "PION_NO_FAST_LD=1 python3", "PION_NO_FAST_LD=1 nice -n 5 python3"),
             ("CAS_EXACT_HIT env removed", "CAS_EXACT_HIT:", "CAS_EXACT_DISABLED:"),
+            ("release CAS signal dropped", "INVAR_MT_RELEASE_CAS_FILE=", "UNUSED="),
+            ("release CAS wait dropped", 'while [ ! -f "$CI_JSON_DIR/release_cas.ready" ]', 'while false'),
             ("warmup condition inverted", 'if [ "${CAS_EXACT_HIT:-}" != "true" ]; then', "if false; then"),
             ("pure wait dropped", 'while [ ! -f "$CI_JSON_DIR/ws_test_pure.ready" ]; do', "while false; do"),
             ("stage1 build dropped", 'test --no-run "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
@@ -517,6 +527,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         problems.append("self-test: could not construct linux-x86_64 negative cases")
 
     misplace_specs = [
+        ("damage-parity-release", "test --release packages/damage/parity", "  macos-arm64:\n", "macos-arm64"),
         ("mt-stress-macos", "INVAR_MT_SKIP_RELEASE=1", "  macos-arm64:\n", "macos-arm64"),
         ("jsx-build-macos", " examples/jsx_app", "  macos-arm64:\n", "macos-arm64"),
         ("embed-host-macos", "examples/embed_host/run_smoke.sh", "  macos-arm64:\n", "macos-arm64"),
