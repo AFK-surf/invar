@@ -688,31 +688,25 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   ignore(t)
   // (its rest waited for and called off with its settling: stopped on its way, no frame drawn at that rest)
-  let hand_off = v.tree.hand_at_end_off(rest)
-  let settle_at = v.at_moment(rest, fn() {
-    self.settle_off.v = fn() { }
-    let flung = self.fling.untracked()
-    let notch = self.notch.untracked()
+  self.arm_settle(v, rest, fn(sc : Scroll) {
+    let flung = sc.fling.untracked()
+    let notch = sc.notch.untracked()
     if flung is Some(_) || notch is Some(_) {
-      self.scrolled_at(rest, by_user=flung is Some(_) || (match notch { Some(n) => n.by_user, None => false }))
+      sc.scrolled_at(rest, by_user=flung is Some(_) || (match notch { Some(n) => n.by_user, None => false }))
     }
-    self.fling.set(Option::None)
-    self.past.set(Option::None)
+    sc.fling.set(Option::None)
+    sc.past.set(Option::None)
     // (landed: a glide its page asked for (Notch's by_user), not the wheel's: what the list it is told to follows by)
-    self.set_notch_landed(match notch { Some(n) => !n.by_user, None => false })
-    self.notch.set(Option::None)
-    let top = signals::untracked(fn() { self.top_now() })
+    sc.set_notch_landed(match notch { Some(n) => !n.by_user, None => false })
+    sc.notch.set(Option::None)
+    let top = signals::untracked(fn() { sc.top_now() })
     match (flung, notch) {
-      (Some(f), _) => self.x.set(dclamp(f.end_x, top, self.most()))
-      (_, Some(n)) => self.x.set(dclamp(n.x0 + n.total, top, self.most()))
+      (Some(f), _) => sc.x.set(dclamp(f.end_x, top, sc.most()))
+      (_, Some(n)) => sc.x.set(dclamp(n.x0 + n.total, top, sc.most()))
       _ => ()
     }
-    self.tuck_met(self.x.untracked())
+    sc.tuck_met(sc.x.untracked())
   })
-  self.settle_off.v = fn() {
-    settle_at()
-    hand_off()
-  }
 }
 
 ///|

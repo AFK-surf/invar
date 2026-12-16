@@ -107,3 +107,549 @@ test "ui: a moment called off for a later one still wakes the app at the later o
   debug_assert(fired.v == 1, "the later moment came: \{fired.v}")
   t.dispose()
 }
+
+test "ui: touch scroll does not wake invisible scrollbars on diagonal drag or caught horizontal fling (60/120Hz, iOS/Android)" {
+  let check_case = fn(label : String, platform : Int, outer_bar : Bool, fps : Double, catch_horiz : Bool) {
+    let v_scroll = view::Scroll::new()
+    let h_scroll = view::Scroll::across()
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let bar_opt = if outer_bar { Some(tree_scroll_bar()) } else { Option::None }
+        root.box(fn(page : view::View) {
+          page.width(Some(393.0)).height(Some(852.0))
+          .scrolls(v_scroll, bar?=bar_opt, fn(col : view::View) {
+            for i = 0; i < 4; i = i + 1 {
+              col.box(fn(r : view::View) { r.height(Some(60.0)).words("head \{i}") |> ignore }) |> ignore
+            }
+            col.box(fn(strip : view::View) {
+              strip.width(Some(393.0)).height(Some(160.0))
+              .scrolls(h_scroll, bar=tree_scroll_bar(), fn(row : view::View) {
+                row.row(true) |> ignore
+                for i = 0; i < 12; i = i + 1 {
+                  row.box(fn(card : view::View) { card.width(Some(140.0)).height(Some(150.0)).words("img \{i}") |> ignore }) |> ignore
+                }
+              })
+              |> ignore
+            })
+            |> ignore
+            for i = 0; i < 20; i = i + 1 {
+              col.box(fn(r : view::View) { r.height(Some(60.0)).words("tail \{i}") |> ignore }) |> ignore
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=393.0,
+      h=852.0,
+      platform=platform,
+      pointing=Pointing::Finger,
+      native=Pointing::Finger,
+    )
+    t.set_frame_period(1000.0 / fps)
+    let _ = t.frame()
+    if catch_horiz {
+      t.drag(320.0, 300.0, 60.0, 300.0, steps=4)
+      for _i = 0; _i < 4; _i = _i + 1 {
+        let _ = t.frame()
+      }
+      t.button_down(200.0, 300.0, 1)
+      let _ = t.frame()
+      t.button_up(200.0, 300.0, 1)
+      let _ = t.frame()
+    } else {
+      t.button_down(200.0, 360.0, 1)
+      let _ = t.frame()
+      for k = 1; k <= 6; k = k + 1 {
+        t.move_to(200.0 - k.to_double() * 2.0, 360.0 - k.to_double() * 14.0)
+        let _ = t.frame()
+      }
+      for _p = 0; _p < 8; _p = _p + 1 {
+        let _ = t.frame()
+      }
+      t.button_up(188.0, 276.0, 1)
+    }
+    let up_t = t.time()
+    let mut drawn = 0
+    let end = up_t + 2000.0
+    while t.time() < end {
+      if t.frame_as_host() {
+        drawn = drawn + 1
+      }
+    }
+    debug_assert(drawn == 0, "\{label}: expected 0 idle frames in 2s after rest, got \{drawn}")
+    t.dispose()
+  }
+  check_case("iOS 60Hz bar=true diag", 1, true, 60.0, false)
+  check_case("iOS 120Hz bar=true diag", 1, true, 120.0, false)
+  check_case("Android 60Hz bar=true diag", 2, true, 60.0, false)
+  check_case("Android 120Hz bar=true diag", 2, true, 120.0, false)
+  check_case("iOS 60Hz bar=false catch_horiz", 1, false, 60.0, true)
+  check_case("Android 120Hz bar=false catch_horiz", 2, false, 120.0, true)
+}
+
+test "ui: catching a horizontal fling and holding does not arm an unwatched press_shown timer" {
+  let v_scroll = view::Scroll::new()
+  let h_scroll = view::Scroll::across()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(page : view::View) {
+        page.width(Some(393.0)).height(Some(852.0))
+        .scrolls(v_scroll, fn(col : view::View) {
+          col.box(fn(strip : view::View) {
+            strip.width(Some(393.0)).height(Some(160.0))
+            .scrolls(h_scroll, bar=tree_scroll_bar(), fn(row : view::View) {
+              row.row(true) |> ignore
+              for i = 0; i < 12; i = i + 1 {
+                row.box(fn(card : view::View) { card.width(Some(140.0)).height(Some(150.0)).words("img \{i}") |> ignore }) |> ignore
+              }
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=393.0,
+    h=852.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.set_frame_period(1000.0 / 60.0)
+  let _ = t.frame()
+  t.drag(320.0, 80.0, 60.0, 80.0, steps=4)
+  for _i = 0; _i < 4; _i = _i + 1 {
+    let _ = t.frame()
+  }
+  // Catch fling and keep finger down: h_scroll never reads press_shown(), so no 100ms delay wake should arm
+  t.press_at(200.0, 80.0)
+  let mut drawn = 0
+  let end = t.time() + 1000.0
+  while t.time() < end {
+    if t.frame_as_host() {
+      drawn = drawn + 1
+    }
+  }
+  debug_assert(drawn == 0, "expected 0 wakes while holding unwatched scroller, got \{drawn}")
+  t.dispose()
+}
+
+test "ui: switching mouse to finger mid-bar-fade cancels pending bar wakes" {
+  let s = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(page : view::View) {
+        page.width(Some(320.0)).height(Some(400.0))
+        .scrolls(s, bar=tree_scroll_bar(), fn(col : view::View) {
+          for i = 0; i < 30; i = i + 1 {
+            col.box(fn(r : view::View) { r.height(Some(40.0)).words("row \{i}") |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
+  )
+  let _ = t.frame()
+  // Scroll down with mouse so scrollbar wakes and arms hold/fade timers
+  t.wheel(160.0, 200.0, 120.0)
+  let _ = t.frame()
+  debug_assert(s.drawn_now() > 0.0, "wheel scrolled down")
+  // Switch pointing to Finger: pending bar timers must be cancelled immediately
+  set_pointing(Some(Pointing::Finger))
+  let _ = t.frame()
+  let mut late = 0
+  let end = t.time() + 2000.0
+  while t.time() < end {
+    if t.frame_as_host() {
+      late = late + 1
+    }
+  }
+  debug_assert(late == 0, "mouse->finger must cancel bar wakes, got \{late} frames")
+  set_pointing(Option::None)
+  t.dispose()
+}
+
+test "ui: scroll handed over to a new node mid-fling cancels old node's host wake" {
+  let s = view::Scroll::new()
+  let branch = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      // Mount B before A so when branch flips true -> false, B takes over s.host before A disposes
+      root.show(fn() { !branch.get() }, fn(b : view::View) {
+        b.width(Some(320.0)).height(Some(400.0))
+        .scrolls(s, bar=tree_scroll_bar(), fn(col : view::View) {
+          for i = 0; i < 40; i = i + 1 {
+            col.box(fn(r : view::View) { r.height(Some(40.0)).words("b \{i}") |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+      root.show(fn() { branch.get() }, fn(a : view::View) {
+        a.width(Some(320.0)).height(Some(400.0))
+        .scrolls(s, bar=tree_scroll_bar(), fn(col : view::View) {
+          for i = 0; i < 40; i = i + 1 {
+            col.box(fn(r : view::View) { r.height(Some(40.0)).words("a \{i}") |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  let _ = t.frame()
+  // Start a fling on node A
+  t.drag(160.0, 340.0, 160.0, 80.0, steps=4)
+  let _ = t.frame(ms=16.0)
+  let ways_end = fn() {
+    match view_app.v {
+      Some(tree) => tree.ways_end()
+      Option::None => -1.0
+    }
+  }
+  debug_assert(ways_end() > t.time(), "fling active before handover")
+  // Hand over the same Scroll to node B (new node mounts before old node disposes)
+  branch.set(false)
+  let _ = t.frame()
+  debug_assert(ways_end() < 0.0, "old node's hand_at_end must be cancelled on handover, got \{ways_end()}")
+  let mut late = 0
+  let end = t.time() + 3000.0
+  while t.time() < end {
+    if t.frame_as_host() {
+      late = late + 1
+    }
+  }
+  debug_assert(late == 0, "no frame drawn for old node's cancelled fling end, got \{late}")
+  t.dispose()
+}
+
+test "ui: Scroll::beside peer replace/unmount does not stop sibling fling, and owner unmount hands off to live peer" {
+  let run_beside = fn(mode : Int) {
+    // mode 0: B mounts new before old B disposes; mode 1: B disposes before B2 mounts;
+    // mode 2: B disposes only; mode 3: owner A disposes while B stays visible.
+    let s_a = view::Scroll::across()
+    let s_b = s_a.beside()
+    let show_a = signals::signal(true)
+    let b_slot = signals::signal(1)
+    let make_strip = fn(v : view::View, sc : view::Scroll, tag : String) {
+      v.width(Some(320.0)).height(Some(100.0))
+      .scrolls(sc, bar=tree_scroll_bar(), fn(row : view::View) {
+        row.row(true) |> ignore
+        for i = 0; i < 14; i = i + 1 {
+          row.box(fn(c : view::View) { c.width(Some(100.0)).height(Some(80.0)).words("\{tag}\{i}") |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+    }
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.show(fn() { show_a.get() }, fn(a : view::View) { make_strip(a, s_a, "a") }, at_once=true) |> ignore
+        if mode == 0 {
+          // B2 before B1 so flipping b_slot 1->2 mounts B2 before B1 disposes
+          root.show(fn() { b_slot.get() == 2 }, fn(b : view::View) { make_strip(b, s_b, "b2") }, at_once=true) |> ignore
+          root.show(fn() { b_slot.get() == 1 }, fn(b : view::View) { make_strip(b, s_b, "b1") }, at_once=true) |> ignore
+        } else {
+          root.show(fn() { b_slot.get() == 1 }, fn(b : view::View) { make_strip(b, s_b, "b1") }, at_once=true) |> ignore
+          root.show(fn() { b_slot.get() == 2 }, fn(b : view::View) { make_strip(b, s_b, "b2") }, at_once=true) |> ignore
+        }
+      },
+      w=320.0,
+      h=300.0,
+      platform=1,
+      pointing=Pointing::Finger,
+      native=Pointing::Finger,
+    )
+    let _ = t.frame()
+    // Fling strip A (y=50)
+    t.drag(280.0, 50.0, 40.0, 50.0, steps=4)
+    let _ = t.frame(ms=16.0)
+    let planned = match s_a.glides_till() {
+      Some(end_t) => end_t
+      Option::None => -1.0
+    }
+    debug_assert(planned > t.time(), "mode \{mode}: A fling active before peer change")
+    let x_before = s_a.drawn_now()
+    if mode == 0 {
+      b_slot.set(2)
+      let _ = t.frame()
+    } else if mode == 1 {
+      b_slot.set(0)
+      let _ = t.frame()
+      b_slot.set(2)
+      let _ = t.frame()
+    } else if mode == 2 {
+      b_slot.set(0)
+      let _ = t.frame()
+    } else {
+      show_a.set(false)
+      let _ = t.frame()
+    }
+    let live_s = if mode == 3 { s_b } else { s_a }
+    let after = match live_s.glides_till() {
+      Some(end_t) => end_t
+      Option::None => -1.0
+    }
+    debug_assert(
+      (after - planned).abs() < 1.0,
+      "mode \{mode}: shared fling end must stay intact (planned=\{planned}, after=\{after})",
+    )
+    // Run to planned end and verify scroll continued advancing and settles cleanly with 0 late wakes
+    while t.time() < planned + 50.0 {
+      let _ = t.frame_as_host()
+    }
+    debug_assert(live_s.drawn_now() > x_before + 10.0, "mode \{mode}: fling must advance after peer change")
+    debug_assert(live_s.glides_till() is Option::None, "mode \{mode}: fling settled at planned end")
+    let mut late = 0
+    let end = t.time() + 1500.0
+    while t.time() < end {
+      if t.frame_as_host() {
+        late = late + 1
+      }
+    }
+    debug_assert(late == 0, "mode \{mode}: expected 0 late wakes after settle, got \{late}")
+    t.dispose()
+  }
+  run_beside(0)
+  run_beside(1)
+  run_beside(2)
+  run_beside(3)
+}
+
+test "ui: Scroll::beside mounted at identical View.at slots across two windows does not collide on peer unmount" {
+  let s_a = view::Scroll::across()
+  let s_b = s_a.beside()
+  let make_strip = fn(root : view::View, sc : view::Scroll, tag : String) {
+    root.width(Some(320.0)).height(Some(100.0))
+    .scrolls(sc, bar=tree_scroll_bar(), fn(row : view::View) {
+      row.row(true) |> ignore
+      for i = 0; i < 14; i = i + 1 {
+        row.box(fn(c : view::View) { c.width(Some(100.0)).height(Some(80.0)).words("\{tag}\{i}") |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+  }
+  let t = Tester::tree(
+    fn(root : view::View) { make_strip(root, s_a, "a") },
+    w=320.0,
+    h=100.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { make_strip(root, s_b, "b") }
+  })
+  let _ = t.frame()
+  // Open and draw secondary window with identical tree structure (same View.at slot for s_a and s_b)
+  let w1 = window_open_here("peer")
+  debug_assert(w1 > 0, "peer window opened")
+  let _ = window_frame(w1, 320.0, 100.0, 2.0, t.time() + 1.0)
+  // Fling strip A on primary window
+  t.drag(280.0, 50.0, 40.0, 50.0, steps=4)
+  let _ = t.frame(ms=16.0)
+  let planned = match s_a.glides_till() {
+    Some(end_t) => end_t
+    Option::None => -1.0
+  }
+  debug_assert(planned > t.time(), "A fling active before closing peer window")
+  let x_before = s_a.drawn_now()
+  // Close secondary window (unmounts B at the same View.at slot as A): A must keep its fling intact
+  t.close_window_beside(w1)
+  let after = match s_a.glides_till() {
+    Some(end_t) => end_t
+    Option::None => -1.0
+  }
+  debug_assert(
+    (after - planned).abs() < 1.0,
+    "closing same-slot peer window must not stop A fling (planned=\{planned}, after=\{after})",
+  )
+  while t.time() < planned + 50.0 {
+    let _ = t.frame_as_host()
+  }
+  debug_assert(s_a.drawn_now() > x_before + 10.0, "A fling must advance after peer window close")
+  debug_assert(s_a.glides_till() is Option::None, "A fling settles at planned end")
+  let mut late = 0
+  let end = t.time() + 1500.0
+  while t.time() < end {
+    if t.frame_as_host() {
+      late = late + 1
+    }
+  }
+  debug_assert(late == 0, "expected 0 late wakes after settle, got \{late}")
+  t.dispose()
+}
+
+test "ui: parked edge_toward on non-shared Scroll clears on handover to longer host, while same-host growth resumes" {
+  // 1. Handover from A (max=100) to longer B (max=300): parked edge gesture must NOT restart on B.
+  let s = view::Scroll::new()
+  let branch = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      // Mount B before A so flipping branch true -> false hands s over to B before A disposes.
+      root.show(fn() { !branch.get() }, fn(b : view::View) {
+        b.width(Some(200.0)).height(Some(100.0))
+        .scrolls(s, fn(col : view::View) {
+          col.box(fn(c : view::View) { c.width(Some(200.0)).height(Some(400.0)) |> ignore }) |> ignore
+        })
+        |> ignore
+      }, at_once=true)
+      |> ignore
+      root.show(fn() { branch.get() }, fn(a : view::View) {
+        a.width(Some(200.0)).height(Some(100.0))
+        .scrolls(s, fn(col : view::View) {
+          col.box(fn(c : view::View) { c.width(Some(200.0)).height(Some(200.0)) |> ignore }) |> ignore
+        })
+        |> ignore
+      }, at_once=true)
+      |> ignore
+    },
+    w=200.0,
+    h=100.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  let _ = t.frame()
+  s.put(100.0)
+  let _ = t.frame()
+  // Start edge scroll while already at bottom (max=100): parks immediately with settle_owner=None.
+  s.edge_toward(1.0)
+  let _ = t.frame()
+  debug_assert(s.glides_till() is Option::None, "parked at A bottom has no active glide")
+  // Hand over to longer host B (max=300): old parked edge must be cleared, not resumed on B.
+  branch.set(false)
+  let _ = t.frame()
+  debug_assert(s.glides_till() is Option::None, "handover to longer B must not restart parked edge_toward")
+  t.run_for(500.0)
+  debug_assert((s.drawn_now() - 100.0).abs() < 0.5, "B must remain at 100.0 after handover, got \{s.drawn_now()}")
+  debug_assert(s.glides_till() is Option::None, "B still has no glide after 500ms")
+  t.dispose()
+
+  // 2. Contrast: same host A grows content from 200 (max=100) to 400 (max=300): parked edge_toward resumes.
+  let s2 = view::Scroll::new()
+  let h_sig = signals::signal(200.0)
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(a : view::View) {
+        a.width(Some(200.0)).height(Some(100.0))
+        .scrolls(s2, fn(col : view::View) {
+          col.box(fn(c : view::View) { c.width(Some(200.0)).height(view::Live::By(fn() { Some(h_sig.get()) })) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=100.0,
+    platform=1,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  let _ = t2.frame()
+  s2.put(100.0)
+  let _ = t2.frame()
+  s2.edge_toward(1.0)
+  let _ = t2.frame()
+  debug_assert(s2.glides_till() is Option::None, "parked at same-host bottom")
+  h_sig.set(400.0)
+  let _ = t2.frame()
+  debug_assert(s2.glides_till() is Some(_), "same-host content growth must resume parked edge_toward")
+  t2.run_for(300.0)
+  debug_assert(s2.drawn_now() > 120.0, "same-host edge_toward must advance past 120.0, got \{s2.drawn_now()}")
+  t2.dispose()
+}
+
+test "ui: lazy press_shown preserves original due on mid-delay read, lights immediately after due, and cancels on early release" {
+  // Use a fresh Tester + button node per case so press_shown_watched starts false on every path.
+  let make_case = fn() {
+    let watch = signals::signal(false)
+    let shown_seen = signals::ref_new(false)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let s = view::Scroll::new()
+        root.box(fn(page : view::View) {
+          page.width(Some(320.0)).height(Some(300.0))
+          .scrolls(s, fn(col : view::View) {
+            col.box(fn(btn : view::View) {
+              btn.width(Some(200.0)).height(Some(60.0)).words("btn").on_press(fn() { () })
+              .ground(view::Live::By(fn() {
+                if watch.get() {
+                  let on = btn.press_shown()
+                  shown_seen.v = on
+                  if on { 0xFF2222FFL } else { 0xFFFFFFFFL }
+                } else {
+                  0xFFFFFFFFL
+                }
+              }))
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=320.0,
+      h=300.0,
+      platform=1,
+      pointing=Pointing::Finger,
+      native=Pointing::Finger,
+    )
+    let _ = t.frame()
+    (t, watch, shown_seen)
+  }
+
+  // Case 1: mid-delay first read (+40ms of 100ms) preserves original due (+100ms, not +140ms)
+  let (t1, watch1, shown1) = make_case()
+  t1.press_at(100.0, 30.0)
+  t1.run_for(40.0)
+  watch1.set(true)
+  let _ = t1.frame()
+  debug_assert(!shown1.v, "mid-delay read at +40ms must still be false")
+  t1.run_for(70.0)
+  debug_assert(shown1.v, "original 100ms due must fire by +110ms (not pushed to +140ms)")
+  t1.release(100.0, 30.0)
+  t1.dispose()
+
+  // Case 2: first read after due (+120ms) on a brand-new unwatched node returns true immediately
+  let (t2, watch2, shown2) = make_case()
+  t2.press_at(100.0, 30.0)
+  t2.run_for(120.0)
+  watch2.set(true)
+  let _ = t2.frame()
+  debug_assert(shown2.v, "first read after due must return true immediately")
+  t2.release(100.0, 30.0)
+  t2.dispose()
+
+  // Case 3: release before due after mid-delay lazy read on a fresh node cancels timer with 0 late wakes
+  let (t3, watch3, shown3) = make_case()
+  t3.press_at(100.0, 30.0)
+  t3.run_for(30.0)
+  watch3.set(true)
+  let _ = t3.frame()
+  debug_assert(!shown3.v, "before due must be false")
+  t3.release(100.0, 30.0)
+  let mut late = 0
+  let end = t3.time() + 500.0
+  while t3.time() < end {
+    if t3.frame_as_host() {
+      late = late + 1
+    }
+  }
+  debug_assert(!shown3.v && late == 0, "early release cancels lazy press_shown timer: shown=\{shown3.v} late=\{late}")
+  t3.dispose()
+}

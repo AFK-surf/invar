@@ -102,6 +102,12 @@ fn BarState::woke(self : BarState, b : ScrollBar, v : View, now : Double, scroll
   let by_hand = by_hand.unwrap_or(false)
 
   signals::untracked(fn() {
+    if !(b.drawn)() {
+      if self.phase != 0 {
+        self.rested_at(b, v)
+      }
+      return
+    }
     // (coming in or out, and scrolled again by the hand before it goes: nothing told now, its coming in's end or its
     // going said for when it was and read anew as that comes, BarState::rested_at, so what scrolls it each moment the
     // hand moves it sets nothing that shows it; scrolled by what it is on by itself (a fling set going, come to its
@@ -129,6 +135,11 @@ fn BarState::rested_at(self : BarState, b : ScrollBar, v : View) -> Unit {
   (self.rest_off)()
   self.rest_off = fn() { }
   signals::untracked(fn() {
+    if !(b.drawn)() {
+      self.phase = 0
+      self.shown_on.set(false, loc="ui/src/view/scroll_bar.pion:141:5")
+      return
+    }
     let now = v.tree.logic_said()
     let come_end = self.in_at.get() + b.fade_ms
     let hide = self.hides_at(b)
@@ -464,9 +475,23 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     // (over what it holds, none of the column's own fading or stretching what it holds: its own showing alone, on its
     // own track; what holds the column drawing it as it draws the column)
     over.over(Live::Is(true)).drawn_clear_of(self)
-    // (the pointer along its right brings it out: the innermost column at the pointer's, View::bar_near)
-    over.reacts(fn() { (b.drawn)() && self.bar_near(if has_bar() { b.near } else { 0.0 }, across=across) }, fn(on) {
+    // (the pointer along its right brings it out: the innermost column at the pointer's, View::bar_near;
+    // also tracks `(b.drawn)()` so switching from mouse to finger cancels any pending hold/fade wake at once)
+    over.reacts(fn() {
+      let drawn = (b.drawn)()
+      (drawn, drawn && self.bar_near(if has_bar() { b.near } else { 0.0 }, across=across))
+    }, fn(st) {
+      let (drawn, on) = st
       let t = self.tree.logic_said()
+      if !drawn {
+        if bar.near.untracked() {
+          bar.near.set(false, loc="ui/src/view/scroll_bar.pion:313:9")
+        }
+        if bar.phase != 0 {
+          bar.rested_at(b, self)
+        }
+        return
+      }
       // (come out first, then along it: as ui's bar_near does, its coming in from how far it showed then)
       if on {
         bar.woke(b, self, t)

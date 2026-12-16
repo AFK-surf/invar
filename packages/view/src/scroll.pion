@@ -151,6 +151,7 @@ pub struct Scroll {
   priv mut fill_put : () -> Unit
   priv mut whole : Option[() -> Double]
   priv settle_off : signals::Ref[() -> Unit]
+  priv settle_owner : signals::Ref[Option[(View, Double, (Scroll) -> Unit)]]
   priv hand_fingers : Array[(Int, Double, Double)]
   priv mut hand_cum : Double
   priv hand_track : Tracker
@@ -169,6 +170,7 @@ pub struct Scroll {
   priv notch : signals::Signal[Option[Notch]]
   priv mut tall : () -> Double
   priv mut host : Option[View]
+  priv mut host_peer_key : Int
   priv mount_gen : signals::Signal[Int]
   priv across : Bool
   priv edge : signals::Signal[Option[ScrollEdge]]
@@ -314,6 +316,7 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     edge: self.edge,
     notch: self.notch,
     settle_off: self.settle_off,
+    settle_owner: self.settle_owner,
     settle_to: self.settle_to,
     put_rev: self.put_rev,
     past: self.past,
@@ -345,6 +348,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     fill_put: fn() { },
     whole: Option::None,
     settle_off: signals::ref_new(fn() { }),
+    settle_owner: signals::ref_new(Option::None),
     hand_fingers: [],
     hand_cum: 0.0,
     hand_track: Tracker::new(),
@@ -366,6 +370,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     notch: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tall: fn() { 0.0 },
     host: Option::None,
+    host_peer_key: 0,
     mount_gen: signals::signal_by(0, same=view_eq_same),
     edge: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tuck_at: signals::signal_by(Option::None, same=view_eq_same),
@@ -1183,6 +1188,97 @@ fn Scroll::sent(self : Scroll, t : Double, to : Double, by_user~ : Bool = false)
 }
 
 ///|
+/// Arm a settle moment `end_t` on `v` together with `hand_at_end_off(end_t)`, both owned by `v` so stopping the
+/// scroll, handing it over to another node/window, or disposing `v` cancels the host wake cleanly. `on_end` receives
+/// the owning `Scroll` at settle time so handing off a shared `Scroll::beside` timer reads the live peer's bounds.
+fn Scroll::arm_settle(self : Scroll, v : View, end_t : Double, on_end : (Scroll) -> Unit) -> Unit {
+  (self.settle_off.v)()
+  self.settle_off.v = fn() { }
+  self.settle_owner.v = Some((v, end_t, on_end))
+  let hand_off = v.tree.hand_at_end_off(end_t)
+  let unkeep_hand = v.owns_while(hand_off)
+  let settle_at = v.at_moment(end_t, fn() {
+    unkeep_hand()
+    self.settle_off.v = fn() { }
+    self.settle_owner.v = Option::None
+    on_end(self)
+  })
+  self.settle_off.v = fn() {
+    settle_at()
+    unkeep_hand()
+    hand_off()
+    self.settle_owner.v = Option::None
+  }
+}
+
+///|
+/// Pick a live peer host other than `skip` (preferring visible peers) for transferring a shared `Scroll::beside`
+/// settle timer when its owning peer is replaced or disposed. Ignores stale nodes whose `Scroll` has already been
+/// handed over to a newer host.
+fn Scroll::other_live_peer(self : Scroll, skip : View) -> Option[(View, Scroll)] {
+  for p in self.shown_peers() {
+    if !p.0.same(skip) && p.0.alive() && (p.1.host is Some(h) && h.same(p.0)) {
+      return Some(p)
+    }
+  }
+  let mut found : Option[(View, Scroll)] = Option::None
+  self.peers_hosts.each(fn(_, pair) {
+    if found is Option::None && !pair.0.same(skip) && pair.0.alive() && (pair.1.host is Some(h) && h.same(pair.0)) {
+      found = Some(pair)
+    }
+  })
+  found
+}
+
+///|
+/// Release `old` as a mounted host of `self` (on host handover in `View::scrolls` or disposal in `owns`).
+/// If another live peer remains (`Scroll::beside`), shared motion continues and any settle timer owned by `old`
+/// transfers to that peer; otherwise all shared motion (`edge` including parked bounds, `fling`, `past`, `notch`)
+/// and its settle wake are settled to rest at `t` and cancelled so a new host never inherits an old host's gesture.
+fn Scroll::release_host(self : Scroll, old : View, t : Double) -> Unit {
+  match self.other_live_peer(old) {
+    Some((peer_v, peer_s)) =>
+    match self.settle_owner.v {
+      Some((owner, end_t, on_end)) if owner.same(old) => {
+        (peer_v.tree.by_host.glides)(peer_s.serial, fn() { peer_s.glides_till() })
+        peer_s.arm_settle(peer_v, end_t, on_end)
+      }
+      _ => ()
+    }
+    Option::None => {
+      // (the hand past its edge: at rest where it had it then, including when parked at its bound)
+      match self.edge.untracked() {
+        Some(e) => {
+          self.edge.set(Option::None)
+          self.x.set(e.at(t))
+        }
+        Option::None => ()
+      }
+      // (a fling under way at rest where it was then: nothing reads the time for it after)
+      match self.fling.untracked() {
+        Some(f) => {
+          let at = if t >= f.end_t { f.end_x } else { fling_at(f, t) }
+          self.fling.set(Option::None)
+          self.x.set(at)
+        }
+        Option::None => ()
+      }
+      // (what shows past an end of a page's list gone with it, going back or not: nothing of it at rest after)
+      self.past.set(Option::None)
+      // (a page's list's notches easing in at rest where they had come to)
+      if self.notch.untracked() is Some(_) {
+        let at = signals::untracked(fn() { self.where_at(t) })
+        self.set_notch_landed(false)
+        self.notch.set(Option::None)
+        self.x.set(at)
+      }
+      (self.settle_off.v)()
+      self.settle_off.v = fn() { }
+    }
+  }
+}
+
+///|
 /// Let go of at `t` at the hand's speed: flung on (held by `v`, at rest at its end: then where it is, at rest), or at
 /// rest where it is.
 fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
@@ -1215,26 +1311,20 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   // (at rest at its end, said on the timeline: then nothing reads the time for it)
   // (its end waited for and called off with its settling: one stopped on its way has no frame drawn at that end)
-  let hand_off = v.tree.hand_at_end_off(end_t)
-  let settle_at = v.at_moment(end_t, fn() {
-    self.settle_off.v = fn() { }
+  self.arm_settle(v, end_t, fn(sc : Scroll) {
     // (scrolled till its end: told so while it still counts as under way, its bar's showing from there)
-    self.scrolled_at(end_t)
+    sc.scrolled_at(end_t)
     // (where it was to rest as of then: its end moved since too, Scroll::settle_to)
-    let end_x = match self.fling.untracked() {
+    let end_x = match sc.fling.untracked() {
       Some(f) => f.end_x
       Option::None => end_x
     }
-    self.fling.set(Option::None)
+    sc.fling.set(Option::None)
     // (within how far it can go as of then: what holds it may have come to be shorter meanwhile)
-    let x = dclamp(end_x, signals::untracked(fn() { self.top_now() }), self.most())
-    self.x.set(x)
-    self.tuck_met(x)
+    let x = dclamp(end_x, signals::untracked(fn() { sc.top_now() }), sc.most())
+    sc.x.set(x)
+    sc.tuck_met(x)
   })
-  self.settle_off.v = fn() {
-    settle_at()
-    hand_off()
-  }
 }
 
 ///|
@@ -1400,19 +1490,13 @@ fn Scroll::edge_planned(self : Scroll, v : View, e : ScrollEdge, x0 : Double, t 
   // (what hosts the tree told it goes on by itself, till when as it is asked: Tree::on_glides)
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   // (its end waited for and called off with its settling: one stopped on its way has no frame drawn at that end)
-  let hand_off = v.tree.hand_at_end_off(end_t)
-  let settle_at = v.at_moment(end_t, fn() {
-    self.settle_off.v = fn() { }
-    self.scrolled_at(end_t)
-    match self.edge.untracked() {
-      Some(g) => self.edge.set(Some(ScrollEdge::{ ..g, x0: g.bound, t0: end_t, end_t, parked: true }))
+  self.arm_settle(v, end_t, fn(sc : Scroll) {
+    sc.scrolled_at(end_t)
+    match sc.edge.untracked() {
+      Some(g) => sc.edge.set(Some(ScrollEdge::{ ..g, x0: g.bound, t0: end_t, end_t, parked: true }))
       Option::None => ()
     }
   })
-  self.settle_off.v = fn() {
-    settle_at()
-    hand_off()
-  }
 }
 
 ///|
@@ -1522,8 +1606,19 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       Option::None => if s.as_list { list_slop((self.tree.by_host.list_feel)().0) } else { 8.0 }
     }
   }
+  if s.host is Some(prev) && !prev.same(self) {
+    if s.host_peer_key != 0 {
+      peers_scrolled_remove(s.peers_scrolled, s.host_peer_key)
+      collections::ordered_map_let_go(s.peers_hosts, s.host_peer_key)
+    }
+    let t = if prev.alive() { prev.tree.logic_said() } else { self.tree.logic_said() }
+    s.release_host(prev, t)
+  }
+  scrolls_made.v += 1
+  let peer_key = scrolls_made.v
   s.host = Some(self)
-  s.peers_hosts.set(self.at, (self, s))
+  s.host_peer_key = peer_key
+  s.peers_hosts.set(peer_key, (self, s))
   // (at its foot, told only as that changes: a page's list says it by its blocks (View::scrolls_window); else by how
   // far it can go as last laid out, where it is drawn)
   if s.at_foot_said is Option::None && !s.across {
@@ -1994,7 +2089,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         self.scroll_bar(s, b, state, bar_in=bar_in, bar_clear=bar_clear, bar_extra?=bar_extra, bar_metric?=bar_metric)
         // (by the hand where it is on nothing by itself: Scroll::goes_on; where it shows only by hand (`bar_by_hand`),
         // nothing of what the app's code scrolls wakes it: shown already, it keeps its own time, its thumb following)
-        peers_scrolled_set(s.peers_scrolled, self.at, fn(t, by_user) {
+        peers_scrolled_set(s.peers_scrolled, peer_key, fn(t, by_user) {
           guard by_user || !bar_by_hand else { return }
           // (untracked: by the raw subscriber where tracking is off already, as a wheel's is, nothing made for it)
           let goes = if signals::untracked_depth() > 0 {
@@ -2079,11 +2174,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
     // (let go of, not only removed: what it was told by and the View it was hosted by hold the tree, and the scroll
     // may outlive it, held by what made it)
-    peers_scrolled_remove(s.peers_scrolled, self.at)
-    match collections::ordered_map_get_mapkey(s.peers_hosts, self.at) {
-      Some((h, _)) if h.same(self) => collections::ordered_map_let_go(s.peers_hosts, self.at)
-      _ => ()
-    }
+    peers_scrolled_remove(s.peers_scrolled, peer_key)
+    collections::ordered_map_let_go(s.peers_hosts, peer_key)
+    s.release_host(self, self.tree.logic_said())
     guard s.host is Some(h) && h.same(self) else { return }
     // (no finger on it after it)
     s.hand_fingers.clear()
@@ -2091,36 +2184,6 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.hand_track.reset()
     s.caught_v = 0.0
     s.caught_at = -1.0e9
-    // (the hand past its edge: at rest where it had it then, as far as it could go as it was said: how far it can go is
-    // gone with what it was laid out in, as a fling's below)
-    match s.edge.untracked() {
-      Some(e) if s.peers_hosts.is_empty() => {
-        s.edge.set(Option::None)
-        s.x.set(e.at(self.tree.logic_said()))
-      }
-      _ => ()
-    }
-    // (a fling under way at rest where it was then: nothing reads the time for it after)
-    match s.fling.untracked() {
-      Some(f) => {
-        let t = self.tree.logic_said()
-        let at = if t >= f.end_t { f.end_x } else { fling_at(f, t) }
-        s.fling.set(Option::None)
-        s.x.set(at)
-      }
-      Option::None => ()
-    }
-    // (what shows past an end of a page's list gone with it, going back or not: nothing of it at rest after)
-    s.past.set(Option::None)
-    // (a page's list's notches easing in at rest where they had come to)
-    if s.notch.untracked() is Some(_) {
-      let at = signals::untracked(fn() { s.where_at(self.tree.logic_said()) })
-      s.set_notch_landed(false)
-      s.notch.set(Option::None)
-      s.x.set(at)
-    }
-    (s.settle_off.v)()
-    s.settle_off.v = fn() { }
     s.room = fn() { Option::None }
     s.held = false
     s.held_said = fn() { }

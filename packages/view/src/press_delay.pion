@@ -16,6 +16,8 @@ struct PressDelayState {
   mut delay_ms : () -> Double
   mut cancel : () -> Unit
   mut pending : Option[NodeId]
+  mut pending_at : Double
+  mut armed : Bool
   mut shown : Option[NodeId]
   cells : collections::OrderedMap[Int, (Int, signals::Signal[Bool])]
 }
@@ -54,6 +56,8 @@ fn Tree::press_delay_state(self : Tree) -> PressDelayState {
         delay_ms: fn() { 0.0 },
         cancel: fn() { },
         pending: Option::None,
+        pending_at: -1.0,
+        armed: false,
         shown: Option::None,
         cells: collections::ordered_map_new(),
       }
@@ -96,6 +100,8 @@ fn Tree::press_delay_clear(self : Tree) -> Unit {
       let c = st.cancel
       st.cancel = fn() { }
       st.pending = Option::None
+      st.pending_at = -1.0
+      st.armed = false
       st.shown = Option::None
       st.cells.clear()
       c()
@@ -115,8 +121,28 @@ fn Tree::cancel_press_delay(self : Tree) -> Unit {
     let c = st.cancel
     st.cancel = fn() { }
     st.pending = Option::None
+    st.pending_at = -1.0
+    st.armed = false
     c()
   }
+}
+
+///|
+fn Tree::arm_press_delay(self : Tree, st : PressDelayState, id : NodeId, due : Double) -> Unit {
+  guard !st.armed else { return }
+  guard self.view_of(id) is Some(v) else { return }
+  st.armed = true
+  st.cancel = v.at_moment(due, fn() {
+    if st.pending == Some(id) {
+      st.pending = Option::None
+      st.pending_at = -1.0
+      st.armed = false
+      st.cancel = fn() { }
+      if self.held == Some(id) && self.alive_id(id) {
+        self.press_shown_to(st, Some(id))
+      }
+    }
+  })
 }
 
 ///|
@@ -164,18 +190,13 @@ fn Tree::press_shown_update(self : Tree, h : Option[NodeId], immediate : Bool) -
       let delay = if immediate { 0.0 } else { self.press_delay_for(id) }
       if delay > 0.0 {
         self.press_shown_to(st, Option::None)
-        guard self.view_of(id) is Some(v) else { return }
-        st.pending = Some(id)
         let due = self.cause_now() + delay
-        st.cancel = v.at_moment(due, fn() {
-          if st.pending == Some(id) {
-            st.pending = Option::None
-            st.cancel = fn() { }
-            if self.held == Some(id) && self.alive_id(id) {
-              self.press_shown_to(st, Some(id))
-            }
-          }
-        })
+        st.pending = Some(id)
+        st.pending_at = due
+        st.armed = false
+        if self.press_shown_watched(id) {
+          self.arm_press_delay(st, id, due)
+        }
       } else {
         self.press_shown_to(st, Some(id))
       }
@@ -241,6 +262,17 @@ pub fn View::press_shown(self : View) -> Bool {
       let s = match collections::ordered_map_get_mapkey(st.cells, self.at) {
         Some((gen, s)) if gen == self.gen => s
         _ => {
+          if st.pending == Some(id) && !st.armed {
+            if self.tree.cause_now() >= st.pending_at {
+              st.pending = Option::None
+              st.pending_at = -1.0
+              if self.tree.held == Some(id) {
+                st.shown = Some(id)
+              }
+            } else {
+              self.tree.arm_press_delay(st, id, st.pending_at)
+            }
+          }
           let s = signals::signal_by(self.tree.lit_every || st.shown == Some(id), same=view_eq_same)
           st.cells.set(self.at, (self.gen, s))
           s
