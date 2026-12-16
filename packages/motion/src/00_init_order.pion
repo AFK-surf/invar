@@ -257,4 +257,6 @@ pub let glyph_change_in_ms : Double = glyph_line_ms + glyph_reveal_ms * 1.2
 
 let ways_said_count : signals::Ref[Int] = signals::ref_new(0)
 
+let ways_id_next : signals::Ref[Int] = signals::ref_new(0)
+
 pub let zoom_pull_least : Double = 0.6

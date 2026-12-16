@@ -7882,6 +7882,7 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
   let holds_leaving = holds_leaving.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
+  self.cancel_hand_at_end(0)
   n.motion_mut().moved_by = Some(f)
   // (what is leaving that holds it kept till its move is over, its end said: Tree::leave_ends)
   n.set_moved_holds(if holds_leaving { Some(ends) } else { Option::None })
@@ -7896,9 +7897,11 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
     // yet, as nothing big. The clock followed only till its end, as that is drawn: View::drawn_past, told once then)
     By(fn() {
       let (w, h) = self.laid_size_told().unwrap_or((0.0, 0.0))
-      // (a move's end: what is under a still pointer worked out again then, not as it goes)
-      tree.hand_at_end(ends(w, h))
-      let t = if self.drawn_past(ends(w, h)) {
+      // (a move's end: what is under a still pointer worked out again then, not as it goes;
+      // owned by (node, 0) so replacing, resizing to a new end, settling, or unmounting cancels it)
+      let end_t = ends(w, h)
+      self.own_hand_at_end(0, end_t)
+      let t = if self.drawn_past(end_t) {
         tree.clock.untracked()
       } else {
         tree.clock_followed()
@@ -13373,7 +13376,10 @@ fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
   self.draw_flags = self.draw_flags & (node_held_flags | node_has_inputs_in).lnot()
   self.words = ""
   if !physical_equal(self.look, default_look) { self.look = default_look }
-  if !physical_equal(self.interact, no_node_interact) { self.interact = no_node_interact }
+  if !physical_equal(self.interact, no_node_interact) {
+    self.drop_hand_ends()
+    self.interact = no_node_interact
+  }
   // (its own, or one shared saying its properties bound: every life but no_node_life holds a meta not 0,
   // node_life_static_meta)
   if self.life.meta != 0L { self.life = no_node_life }
@@ -13389,8 +13395,24 @@ fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
 }
 
 ///|
+fn Node::drop_hand_ends(self : Node) -> Unit {
+  if !physical_equal(self.interact, no_node_interact) && self.interact.motion.is_owned() {
+    match self.interact.motion.hand_ends {
+      Some(he) => {
+        self.interact.motion.hand_ends = Option::None
+        he.entries.each(fn(_k, v) {
+          he.tree.hand_end_drop_owner(v.0, v.1)
+        })
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
 /// Detach the entire life before any stop can run user code. The caller runs drops after input cleanup.
 fn Node::let_go_props(self : Node, tree : Tree) -> NodeLife {
+  self.drop_hand_ends()
   let life = self.life
   if life.meta != 0L {
     self.life = no_node_life
@@ -18095,7 +18117,42 @@ pub fn timers_late_take() -> (Int, Double) {
 ///|
 /// How many things are due on its timeline (each held till it is done or called off).
 pub fn Tree::due_count(self : Tree) -> Int {
-  self.timeline.length()
+  match self.perf_aux_opt() {
+    Some(aux) if aux.timeline_dead > 0 => {
+      let mut n = 0
+      for d in self.timeline {
+        if self.due_at(d) >= 0.0 {
+          n = n + 1
+        }
+      }
+      n
+    }
+    _ => self.timeline.length()
+  }
+}
+
+///|
+fn Tree::compact_timeline(self : Tree, start : Int) -> Unit {
+  let mut write = start
+  let mut moved = 0
+  for read in start..<self.timeline.length() {
+    let d = self.timeline[read]
+    if self.due_at(d) >= 0.0 {
+      if write != read {
+        self.timeline[write] = d
+        moved += 1
+      }
+      write = write + 1
+    }
+  }
+  self.timeline.truncate(write)
+  match self.perf_aux_opt() {
+    Some(aux) => {
+      aux.timeline_dead = 0
+      aux.timeline_cleanup_moves += moved
+    }
+    Option::None => ()
+  }
 }
 
 ///|
@@ -18214,7 +18271,9 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
       }
       let at = self.due_at(d)
       if at < 0.0 {
-        collections::arr_remove(self.timeline, i)
+        // The prefix, including any candidate already selected, stays in place.
+        // Move the live suffix once even below the bulk cancellation threshold.
+        self.compact_timeline(i)
         continue
       }
       let seq = match d {
@@ -18240,6 +18299,10 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
       i = i + 1
     }
     if next < 0 {
+      match self.perf_aux_opt() {
+        Some(aux) if aux.timeline_dead > 0 => aux.timeline_dead = 0
+        _ => ()
+      }
       // (what came due taken out of it: let go of, not kept in its slots past its end)
       ()
       if owed >= 0.0 {
@@ -26551,25 +26614,69 @@ pub fn Tree::hand_at_end_off(self : Tree, at : Double) -> () -> Unit {
   if !(at > self.logic) || !(at > self.hand_ends_done) || at == Double::from_bits(0x7ff0000000000000L) {
     return fn() { }
   }
-  // (said already by another way ending then: waited for as long as any still says it, each calling off its own)
-  if collections::ordered_set_contains_mapkey(self.hand_ends, at) {
-    for e in self.perf_aux().hand_ends_said {
-      if e.0 == at {
-        e.1.v = e.1.v + 1
-        return self.hand_end_call_off(at, e.1, e.2)
+  let slot = self.hand_end_slot_acquire(at)
+  let mine = signals::ref_new(true)
+  fn() {
+    if mine.v && slot.live.v && !self.gone {
+      mine.v = false
+      slot.says = slot.says - 1
+      if slot.says <= 0 {
+        self.hand_end_slot_release(at, slot)
       }
     }
-    return fn() { }
+  }
+}
+
+///|
+fn Tree::hand_end_slot_acquire(self : Tree, at : Double) -> HandEndSlot {
+  let aux = self.perf_aux()
+  match aux.hand_ends_said.get(at) {
+    Some(slot) if slot.live.v => {
+      slot.says = slot.says + 1
+      return slot
+    }
+    _ => ()
   }
   self.hand_ends.insert(at)
   self.hand_ends_add(at)
   let live = signals::ref_new(true)
+  let slot : HandEndSlot = HandEndSlot::{
+    says: 1,
+    live: live,
+    owners: collections::ordered_map_new(),
+  }
+  aux.hand_ends_said.set(at, slot)
   self.timeline.push(.Once(Once::{
     at: at,
     f: fn() {
+      slot.live.v = false
       self.hand_ends.remove(at)
-      self.hand_ends_said_drop(at)
-      let rem_max = self.hand_ends_remove(at)
+      aux.hand_ends_said.remove(at)
+      self.hand_ends_remove_lazy(at)
+      slot.owners.each(fn(oid, owner) {
+        let nid = owner.0
+        let key = owner.1
+        if nid.at >= 0 && nid.at < self.nodes.length() {
+          let node = self.nodes[nid.at]
+          if node.is_live() && node.gen() == nid.gen {
+            match node.interact.motion.hand_ends {
+              Some(he) =>
+              match he.entries.get(key) {
+                Some(cur) if cur.1 == oid => {
+                  he.entries.remove(key)
+                  if he.entries.is_empty() {
+                    node.interact.motion.hand_ends = Option::None
+                  }
+                }
+                _ => ()
+              }
+              Option::None => ()
+            }
+          }
+        }
+      })
+      slot.owners.clear()
+      let rem_max = self.hand_ends_max()
       if at > self.hand_ends_done {
         self.hand_ends_done = at
       }
@@ -26591,44 +26698,53 @@ pub fn Tree::hand_at_end_off(self : Tree, at : Double) -> () -> Unit {
   }, self.told))
   self.told = self.told + 1
   self.marked()
-  let says = signals::ref_new(1)
-  self.perf_aux().hand_ends_said.push((at, says, live))
-  self.hand_end_call_off(at, says, live)
+  slot
 }
 
 ///|
-/// What calls off one saying of the end at `at` (Tree::hand_at_end_off's), once: the end let go as none says it.
-fn Tree::hand_end_call_off(self : Tree, at : Double, says : signals::Ref[Int], live : signals::Ref[Bool]) -> () -> Unit {
-  let mine = signals::ref_new(true)
-  fn() {
-    if mine.v && live.v && !self.gone {
-      mine.v = false
-      says.v = says.v - 1
-      if says.v <= 0 {
-        live.v = false
-        self.unschedule(live)
-        self.hand_ends.remove(at)
-        ignore(self.hand_ends_remove(at))
-        self.hand_ends_said_drop(at)
-      }
-    }
+fn Tree::hand_end_slot_release(self : Tree, at : Double, slot : HandEndSlot) -> Unit {
+  slot.live.v = false
+  self.hand_ends.remove(at)
+  let aux = self.perf_aux()
+  aux.hand_ends_said.remove(at)
+  self.hand_ends_remove_lazy(at)
+  slot.owners.clear()
+  aux.timeline_dead = aux.timeline_dead + 1
+  if aux.timeline_dead >= 64 && aux.timeline_dead * 2 >= self.timeline.length() {
+    self.compact_timeline(0)
   }
 }
 
 ///|
-/// The end at `at` no longer said (Tree::hand_at_end_off's): come or called off.
-fn Tree::hand_ends_said_drop(self : Tree, at : Double) -> Unit {
-  let said = self.perf_aux().hand_ends_said
-  if !said.is_empty() {
-    let mut write = 0
-    for read in 0..<said.length() {
-      let e = said[read]
-      if e.0 != at {
-        if write != read { said[write] = e }
-        write = write + 1
+fn Tree::hand_end_add_owner(self : Tree, at : Double, nid : NodeId, key : Int) -> Int {
+  let slot = self.hand_end_slot_acquire(at)
+  let aux = self.perf_aux()
+  let oid = aux.hand_end_next_owner
+  aux.hand_end_next_owner = oid + 1
+  slot.owners.set(oid, (nid, key))
+  oid
+}
+
+///|
+fn Tree::hand_end_drop_owner(self : Tree, at : Double, oid : Int) -> Unit {
+  guard !self.gone else { return }
+  match self.perf_aux_opt() {
+    Some(aux) =>
+    match aux.hand_ends_said.get(at) {
+      Some(slot) if slot.live.v =>
+      match slot.owners.get(oid) {
+        Some(_) => {
+          slot.owners.remove(oid)
+          slot.says = slot.says - 1
+          if slot.says <= 0 {
+            self.hand_end_slot_release(at, slot)
+          }
+        }
+        Option::None => ()
       }
+      _ => ()
     }
-    said.truncate(write)
+    Option::None => ()
   }
 }
 
@@ -26687,6 +26803,74 @@ pub fn View::hand_at_end(self : View, at : Double) -> Unit {
     return
   }
   self.tree.hand_at_end(at)
+}
+
+///|
+/// Register or update a node+action owned `hand_at_end` deadline for `key` on this view (key `0` is reserved for
+/// `View::moved_by`; positive keys identify individual `Way` instances). Re-calling with the same `at` is an O(1)
+/// no-op without re-arming; changing `at` cancels the previous handle; past/infinite `at` cancels any armed handle;
+/// node teardown (`Node::let_go_held`) cancels all owned handles automatically without affecting other owners sharing
+/// the same deadline (via `Tree::hand_at_end_off` refcounting).
+pub fn View::own_hand_at_end(self : View, key : Int, at : Double) -> Unit {
+  if self.tree.looks_reading || self.tree.gone {
+    return
+  }
+  guard self.live() is Some(n) else { return }
+  let valid = at > self.tree.logic && at > self.tree.hand_ends_done && at != Double::from_bits(0x7ff0000000000000L)
+  if !valid {
+    self.cancel_hand_at_end(key)
+    return
+  }
+  let nid = self.id()
+  match n.interact.motion.hand_ends {
+    Some(he) =>
+    match he.entries.get(key) {
+      Some(prev) => {
+        if prev.0 == at {
+          return
+        }
+        let new_oid = self.tree.hand_end_add_owner(at, nid, key)
+        he.entries.set(key, (at, new_oid))
+        self.tree.hand_end_drop_owner(prev.0, prev.1)
+      }
+      Option::None => {
+        let new_oid = self.tree.hand_end_add_owner(at, nid, key)
+        he.entries.set(key, (at, new_oid))
+      }
+    }
+    Option::None => {
+      let new_oid = self.tree.hand_end_add_owner(at, nid, key)
+      let entries : collections::OrderedMap[Int, (Double, Int)] = collections::ordered_map_new()
+      entries.set(key, (at, new_oid))
+      n.motion_mut().hand_ends = Some(NodeHandEnds::{ tree: self.tree, entries: entries })
+    }
+  }
+}
+
+///|
+/// Cancel the node+action owned `hand_at_end` deadline for `key` on this view, if armed.
+pub fn View::cancel_hand_at_end(self : View, key : Int) -> Unit {
+  if self.tree.looks_reading || self.tree.gone {
+    return
+  }
+  guard self.live() is Some(n) else { return }
+  if !n.interact.motion.is_owned() {
+    return
+  }
+  match n.interact.motion.hand_ends {
+    Some(he) =>
+    match he.entries.get(key) {
+      Some(prev) => {
+        he.entries.remove(key)
+        if he.entries.is_empty() {
+          n.interact.motion.hand_ends = Option::None
+        }
+        self.tree.hand_end_drop_owner(prev.0, prev.1)
+      }
+      Option::None => ()
+    }
+    Option::None => ()
+  }
 }
 
 ///|

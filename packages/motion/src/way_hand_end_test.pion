@@ -1,0 +1,66 @@
+// Regression tests for Way::motion_on owned cancellable hand_at_end deadlines:
+// unmount mid-open, reverse/interrupt to shorter deadline, snap to rest, and shared deadline across two Ways.
+
+test "motion: Way::motion_on unmount mid-open cancels pending hand_at_end wake" {
+  // Reproduces mid_open_120hz_light: open with 380ms Way, close at 50ms with 120ms leave ->
+  // once unmounted at 175ms, the stale 380ms open deadline is cancelled (zero wake at 380ms).
+  let shown = signals::signal(true)
+  let w = Way::new(0.0)
+  let t = view::Tree::new(fn(root : view::View) {
+    root.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { shown.get() }, fn(v : view::View) {
+      v.width(view::Live::By(fn() { Some(80.0 + w.motion_on(v).0 * 40.0) })).height(view::Live::Is(Some(40.0)))
+      |> ignore
+    }, leave=120.0)
+  })
+  t.frame(200.0, 200.0, now=0.0) |> ignore
+  w.go(1.0, tween(380.0, ease=.Out), at=0.0)
+  t.frame(200.0, 200.0, now=50.0) |> ignore
+  debug_assert(t.ways_end() == 380.0, "Way::motion_on armed 380.0, got \{t.ways_end()}")
+
+  // Close menu at 50ms (leave=120ms -> unmounts at 170ms): after unmount at 175ms, 380ms wake must be gone!
+  shown.set(false)
+  t.frame(200.0, 200.0, now=58.0) |> ignore
+  t.frame(200.0, 200.0, now=180.0) |> ignore
+  debug_assert(t.ways_end() < 0.0, "unmounting Way::motion_on node after leave must cancel 380ms deadline, got \{t.ways_end()}")
+  t.dispose()
+}
+
+test "motion: Way::motion_on reverse/interrupt and snap-to-rest cancel old deadline; shared deadline stays for live peer" {
+  let show_a = signals::signal(true)
+  let wa = Way::new(0.0)
+  let wb = Way::new(0.0)
+  let t = view::Tree::new(fn(root : view::View) {
+    root.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(200.0))) |> ignore
+    root.show(fn() { show_a.get() }, fn(v : view::View) {
+      v.width(view::Live::By(fn() { Some(80.0 + wa.motion_on(v).0 * 40.0) })).height(view::Live::Is(Some(40.0)))
+      |> ignore
+    }, at_once=true)
+    root.show(fn() { true }, fn(v : view::View) {
+      v.width(view::Live::By(fn() { Some(80.0 + wb.motion_on(v).0 * 40.0) })).height(view::Live::Is(Some(40.0)))
+      |> ignore
+    }, at_once=true)
+  })
+  t.frame(200.0, 200.0, now=0.0) |> ignore
+  // Both Ways end at exact same deadline 400.0
+  wa.go(1.0, tween(400.0, ease=.Out), at=0.0)
+  wb.go(1.0, tween(400.0, ease=.Out), at=0.0)
+  t.frame(200.0, 200.0, now=50.0) |> ignore
+  debug_assert(t.ways_end() == 400.0, "both Ways armed 400.0, got \{t.ways_end()}")
+
+  // Reverse wa to shorter end (50 + 100 = 150.0): wb still holds 400.0
+  wa.go(0.0, tween(100.0, ease=.Out), at=50.0)
+  t.frame(200.0, 200.0, now=60.0) |> ignore
+  debug_assert(t.ways_end() == 400.0, "wb still owns 400.0 after wa reversed, got \{t.ways_end()}")
+
+  // Snap wb to rest: 400.0 cancelled, only wa's 150.0 remains
+  wb.put(1.0)
+  t.frame(200.0, 200.0, now=70.0) |> ignore
+  debug_assert(t.ways_end() == 150.0, "wb snap cancelled 400.0 leaving wa's 150.0, got \{t.ways_end()}")
+
+  // Unmount wa's node: 150.0 cancelled too
+  show_a.set(false)
+  t.frame(200.0, 200.0, now=80.0) |> ignore
+  debug_assert(t.ways_end() < 0.0, "unmounting wa cancelled 150.0, got \{t.ways_end()}")
+  t.dispose()
+}

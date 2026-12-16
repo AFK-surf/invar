@@ -111,6 +111,7 @@ test "view node 128: Node is 13 words, NodeInteract 3, NodeLife 9 and NodeMotion
     going: Option::None,
     come_said: Option::None,
     come_off: come_off_none,
+    hand_ends: Option::None,
     come_wake: Option::None,
     clips_said: false,
     clips_down: false,
