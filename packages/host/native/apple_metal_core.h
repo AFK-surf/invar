@@ -5606,6 +5606,33 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   return px1 > (float)rx0 && px0 < (float)rx1 && py1 > (float)ry0 && py0 < (float)ry1;
 }
 
+// Only ordinary rects and shadows, with no texture lookup, adaptive ink, donor or veil.
+// Reject nested pushes and every other command, so the first pop must close this push.
+static int32_t plain_blur_layer_end(const float *f, int32_t start, int32_t count) {
+  if (f[(size_t)start * MB_INST + 5] != 14 || f[(size_t)start * MB_INST + 20] != 0) return -1;
+  for (int32_t i = start + 1; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    if (b[20] != 0) return -1;
+    if (b[5] == 15) {
+      // The composite replaces the rect and rotation. Keep extended clip/fade records conservative.
+      for (int j = 40; j < MB_INST; j++) if (b[j] != 0) return -1;
+      return i;
+    }
+    if ((b[5] != 0 && b[5] != 2) || b[23] != 0) return -1;
+  }
+  return -1;
+}
+
+// Also used for culled layers: the vertical pass normalizes UVs by ltmp's allocation.
+static int blur_layer_level(float sp, float *sg) {
+  int k = 0;
+  while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
+  float sk = sp / (float)(1 << k);
+  float pre = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
+  *sg = sqrtf(fmaxf(sk * sk - pre, 0.0f));
+  return k;
+}
+
 // `parts` (n_parts > 0): only those parts of `target` drawn again, over what it holds (the frame's ground first:
 // the instance after the frame's, ring_put's), all in one render pass (unless a glass miss/lens/blur-layer breaks it)
 // with runs that cannot reach the scissor left out on the CPU (inst_in_px_rect); NULL (or n_parts < 0): all of it,
@@ -5866,6 +5893,28 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         start++;
         continue;
       }
+      // Both rectangles are top-down device pixels. Only active layers isolate their children.
+      // A lens may still have a pyramid level bound for subsequent adaptive draws.
+      if (orig_part && !bdepth && !MB_ENC_PLAIN &&
+          (px1 + 2 <= rx0 || px0 >= rx1 + 2 || py1 + 2 <= ry0 || py0 >= ry1 + 2) &&
+          (!gtex || (gtex != lv[0] && gtex != lv[1] && gtex != lv[2] && gtex != lv[3]))) {
+        int32_t last = plain_blur_layer_end(f, start, count);
+        if (last >= 0) {
+          if (!passthrough) {
+            // size_levels_once only counts positive sigmas. Mirror the pop even for negative ones.
+            ensure_levels(bw, bh, tw, th);
+            float sg;
+            int k = blur_layer_level(sigma * sc_f, &sg);
+            if (!lv[0] || !lv[k]) encode_degraded = 1;
+            else if (sg > 0.3f) {
+              ensure_ltmp(((bw - 1) >> k) + 1, ((bh - 1) >> k) + 1);
+              if (!ltmp) encode_degraded = 1;
+            }
+          }
+          start = last + 1;
+          continue;
+        }
+      }
       [enc endEncoding];
       ensure_blur_layer(bdepth, tw, th);
       if (!bl_tex[bdepth]) {
@@ -5904,15 +5953,12 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       int k = 0;
       if (!passthrough) {
         ensure_levels(L.w, L.h, tw, th);
-        float sp = L.sigma * sc_f;
-        while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
+        float sg;
+        k = blur_layer_level(L.sigma * sc_f, &sg);
         if (!lv[0] || !lv[k]) {
           encode_degraded = 1;
           passthrough = 1;
         } else {
-          float sk = sp / (float)(1 << k);
-          float pre = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
-          float sg = sqrtf(fmaxf(sk * sk - pre, 0.0f));
           int lw[4], lh[4];
           lw[0] = L.w; lh[0] = L.h;
           for (int j = 1; j <= 3; j++) {
