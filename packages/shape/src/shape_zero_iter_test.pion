@@ -1,0 +1,66 @@
+import "font"
+
+test "Indic scripts select the Indic shaper only with a matching layout script" {
+  let dir = Direction::LeftToRight
+  for name in ["Beng", "Deva", "Gujr", "Guru", "Knda", "Mlym", "Orya", "Taml", "Telu"] {
+    debug_assert(categorize(tag(name), dir, tag(name)) == SHAPER_INDIC, name)
+    debug_assert(categorize(tag(name), dir, tag("DFLT")) == SHAPER_DEFAULT, name)
+    debug_assert(categorize(tag(name), dir, tag("latn")) == SHAPER_DEFAULT, name)
+  }
+  debug_assert(categorize(tag("Latn"), dir, tag("latn")) == SHAPER_DEFAULT, "Latin")
+  debug_assert(categorize(tag("Arab"), dir, tag("arab")) == SHAPER_ARABIC, "Arabic")
+}
+
+test "context rules keep input offsets, lookup pairs and truncated reads" {
+  let d = sp_bytes([0, 1, 0, 7, 0, 3, 0, 8, 0, 9, 0, 1, 0, 10, 0, 1, 0, 2, 0, 11])
+  let rule = read_rule(d, 0, true)
+  debug_assert(rule.backtrack == [7] && rule.input == [8, 9] && rule.lookahead == [10], "chained glyphs")
+  debug_assert(rule.records == [(2, 11)], "chained records")
+  debug_assert(read_records(d, 16, 2) == [(2, 11), (0, 0)], "past end")
+  debug_assert(read_records(d, 0, -1).is_empty(), "negative count")
+  let plain = read_rule(sp_bytes([0, 2, 0, 1, 0, 5, 0, 1, 0]), 0, false)
+  debug_assert(plain.input == [5] && plain.records == [(1, 0)], "partial lookup")
+  debug_assert(read_rule(d, d.length(), false).input.is_empty(), "no glyphs")
+  debug_assert(coverage_indices(0).is_empty() && coverage_indices(3) == [0, 1, 2], "coverage order")
+}
+
+test "Arabic masks end with the no-action sentinel" {
+  let data = sp_build_sfnt([
+    ("GSUB", sp_layout("arab", [("init", [0])], [sp_gsub_single(1, 2)])),
+    ("cmap", sp_cmap12([(0x0628, 1)])),
+    ("head", sp_head(1000)),
+    ("hhea", sp_hhea(3)),
+    ("hmtx", sp_hmtx([500, 500, 480])),
+    ("maxp", sp_maxp(3)),
+  ])
+  let face = match font::Face::parse(data, 0) {
+    Some(f) => f
+    None => abort("Arabic fixture")
+  }
+  let plan = ShapePlan::new(OtData::new(face, []), Direction::RightToLeft, tag("Arab"), [])
+  debug_assert(plan.arabic_masks.length() == arabic_features.length() + 1, "mask count")
+  debug_assert(plan.arabic_masks[6] != 0 && plan.arabic_masks[ARABIC_NONE] == 0, "init and sentinel")
+}
+
+test "Indic masks retain feature order and vowel rules are script-specific" {
+  let f = FeatureMap::{ tag: tag("rphf"), index: [0, -1], stage: [0, 0], shift: 3, mask: 8, one_mask: 8,
+    auto_zwnj: false, auto_zwj: false, random: false, per_syllable: true }
+  let plan = indic_plan_new(tag("Deva"), tag("dev2"), [f], [(1, 0)])
+  debug_assert(plan.mask_array.length() == indic_features.length(), "mask count")
+  for i in 0..<indic_features.length() {
+    let expected = if i == F_RPHF { 8 } else { 0 }
+    debug_assert(plan.mask_array[i] == expected, "feature mask")
+  }
+  for name in ["Beng", "Deva", "Latn"] {
+    let b = Buffer::new()
+    b.script = tag(name)
+    b.push(0x985, 0)
+    b.push(0x9BE, 1)
+    preprocess_vowel_constraints(b)
+    if name == "Beng" {
+      debug_assert(b.len == 3 && b.info[1].glyph_id == 0x25CC, "dotted circle")
+    } else {
+      debug_assert(b.len == 2 && b.info[1].glyph_id == 0x9BE, "unrelated script")
+    }
+  }
+}

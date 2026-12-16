@@ -1,0 +1,72 @@
+import "collections"
+
+test "JPEG default quantization tables have independent storage" {
+  let qt = jpeg_quant_tables()
+  qt[0][0] = 27
+  debug_assert(qt.length() == 4 && qt[0][0] == 27, "first table")
+  for i in 1..<4 {
+    debug_assert(qt[i].length() == 64 && qt[i][0] == 1, "other tables")
+  }
+}
+
+// 17x17, 4:2:0, one scan per component. Each Y block increments DC by one
+// (010), chroma has zero differences (100). Last rows exclude MCU padding.
+fn split_scan_jpeg() -> Bytes {
+  let data : Array[Byte] = []
+  let emit = fn(values : Array[Int]) {
+    for v in values { data.push(v.to_byte()) }
+  }
+  emit([255, 216, 255, 219, 0, 67, 0])
+  emit(Array::make(64, 8))
+  emit([255, 192, 0, 17, 8, 0, 17, 0, 17, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0])
+  emit([255, 196, 0, 39, 0, 1, 1])
+  emit(Array::make(14, 0))
+  emit([1, 0, 16, 1])
+  emit(Array::make(15, 0))
+  emit([0])
+  for id in 1..=3 {
+    emit([255, 218, 0, 8, 1, id, 0, 0, 63, 0])
+    if id == 1 {
+      emit([0x49, 0x24, 0x92, 0x5F])
+    } else {
+      emit([0x92, 0x4F])
+    }
+  }
+  emit([255, 217])
+  collections::bytes_from_array(data)
+}
+
+test "JPEG separate scans cover the last subsampled row and column" {
+  match decode_jpeg(split_scan_jpeg()) {
+    None => abort("split scan")
+    Some((w, h, pixels)) => {
+      debug_assert(w == 17 && h == 17, "frame")
+      for y in 0..<h {
+        for x in 0..<w {
+          let at = (y * w + x) * 4
+          let v = (129 + y / 8 * 3 + x / 8).to_byte()
+          debug_assert(pixels[at] == v && pixels[at + 1] == v && pixels[at + 2] == v && pixels[at + 3] == 255.to_byte(), "DC block")
+        }
+      }
+    }
+  }
+}
+
+test "scaled even-odd contours preserve their hole and closed outlines" {
+  let layer = VectorPath::{ d: "M0 0H3V3H0Z M1 1H2V2H1Z", fill: 0xFF0000FFL, stroke: 0L, width: 0.0,
+    even_odd: true, sx: 2.0, sy: 1.0, tx: 1.0, ty: 1.0 }
+  let paths = layer.outlines(2.0, 1.0)
+  debug_assert(paths.length() == 2 && paths[0].1 && paths[1].1, "closed contours")
+  debug_assert(paths[1].0[0] == 6.0 && paths[1].0[1] == 4.0, "transformed origin")
+  let picture = Vector::{ w: 8.0, h: 5.0, layers: [layer] }
+  let pixels = picture.rgba(8, 10)
+  for y in 0..<10 {
+    for x in 0..<8 {
+      let inside = x >= 1 && x < 7 && y >= 2 && y < 8
+      let hole = x >= 3 && x < 5 && y >= 4 && y < 6
+      let v = if inside && !hole { 255.to_byte() } else { 0.to_byte() }
+      let i = (y * 8 + x) * 4
+      debug_assert(pixels[i] == v && pixels[i + 1] == 0.to_byte() && pixels[i + 2] == 0.to_byte() && pixels[i + 3] == v, "red ring")
+    }
+  }
+}

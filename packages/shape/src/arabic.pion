@@ -1,6 +1,5 @@
 import "collections"
 
-
 // The Arabic shaper: each letter's joining form found by the joining state
 // machine and given its feature's mask (isol, fina, medi, init and Syriac's), the features in their stages, and
 // modifier combining marks moved first.
@@ -50,7 +49,7 @@ fn categorize(script : Int, direction : Direction, gsub_script : Int) -> Int {
     } else {
       SHAPER_DEFAULT
     }
-  } else if collections::arr_iter(["Beng", "Deva", "Gujr", "Guru", "Knda", "Mlym", "Orya", "Taml", "Telu"]).any(fn(t) { tag(t) == script }) {
+  } else if script == tag("Beng") || script == tag("Deva") || script == tag("Gujr") || script == tag("Guru") || script == tag("Knda") || script == tag("Mlym") || script == tag("Orya") || script == tag("Taml") || script == tag("Telu") {
     // the Universal Shaping Engine's (for a font with the '3' tags) is not ported: these get the Indic shaper
     if gsub_script == tag("DFLT") || gsub_script == tag("latn") {
       SHAPER_DEFAULT

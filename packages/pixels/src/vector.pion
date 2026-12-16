@@ -1,6 +1,3 @@
-import "collections"
-
-
 // A picture made of paths (an SVG's, an Android vector drawable's): its viewport and its paths in order, each filled
 // and stroked in its colours, where the groups it is in put it. Drawn by the GPU as shapes (@ui.vector_shapes), or
 // here on the CPU into straight RGBA (Vector::rgba: a picture to hand on, as an app's icon), every colour in a tint's
@@ -35,7 +32,9 @@ pub struct Vector {
 /// The outlines of `l` in the viewport's units times `k`, cut for drawing at `scale` pixels a unit of that.
 pub fn VectorPath::outlines(self : VectorPath, k : Double, scale : Double) -> Array[(Array[Double], Bool)] {
   let l = self
-  collections::arr_map(svg_path(l.d, cover_dmax(k * l.sx, k * l.sy) * scale), fn(sub) {
+  let paths = svg_path(l.d, cover_dmax(k * l.sx, k * l.sy) * scale)
+  let outlines : Array[(Array[Double], Bool)] = Array::with_capacity(paths.length())
+  for sub in paths {
     let (pts, closed) = sub
     let moved = Array::make(pts.length(), 0.0)
     let mut j = 0
@@ -44,8 +43,9 @@ pub fn VectorPath::outlines(self : VectorPath, k : Double, scale : Double) -> Ar
       moved[j + 1] = (pts[j + 1] * l.sy + l.ty) * k
       j += 2
     }
-    (moved, closed)
-  })
+    outlines.push((moved, closed))
+  }
+  outlines
 }
 
 ///|
@@ -92,7 +92,9 @@ pub fn Vector::rgba(self : Vector, pw : Int, ph : Int, tint? : Int64) -> FixedAr
   let ky = ph.to_double() / d.h
   for l in d.layers {
     let scale = cover_dmax(kx * l.sx, ky * l.sy)
-    let subs = collections::arr_map(svg_path(l.d, scale), fn(sub) {
+    let paths = svg_path(l.d, scale)
+    let subs : Array[(Array[Double], Bool)] = Array::with_capacity(paths.length())
+    for sub in paths {
       let (pts, closed) = sub
       let moved = Array::make(pts.length(), 0.0)
       let mut k = 0
@@ -101,10 +103,14 @@ pub fn Vector::rgba(self : Vector, pw : Int, ph : Int, tint? : Int64) -> FixedAr
         moved[k + 1] = (pts[k + 1] * l.sy + l.ty) * ky
         k += 2
       }
-      (moved, closed)
-    })
+      subs.push((moved, closed))
+    }
     if l.fill != 0L {
-      fill_cover(cover, pw, ph, collections::arr_map(subs, fn(s) { s.0 }), even_odd=l.even_odd)
+      let contours : Array[Array[Double]] = Array::with_capacity(subs.length())
+      for s in subs {
+        contours.push(s.0)
+      }
+      fill_cover(cover, pw, ph, contours, even_odd=l.even_odd)
       composite(out, cover, tinted(l.fill, tint))
     }
     if l.stroke != 0L && l.width > 0.0 {
