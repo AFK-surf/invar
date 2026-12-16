@@ -93,14 +93,18 @@ test "words that are never spaced never ask the host who spaces words, in any mo
   for mode in 0..<3 {
     let asked = signals::ref_new(0)
     lazy_tester(mode, asked)
-    for s in ["Overview", "$84,611", "Order #10217", "Hello, World", "line one\nline two", "a\tb 12:30"] {
+    for s in ["Overview", "$84,611", "Order #10217", "Hello, World", "line one\nline two", "a\tb 12:30", "…", "Sync streaks acro…", "Hello — world", "中", "中文"] {
       let shaped = shape(s, 16.0, 400)
       lazy_check(shaped.extra.trail.is_empty() && shaped.extra.lead.is_empty(), "\{s} has no spacing in mode \{mode}")
       shape(s, 16.0, 600, style=hostapi::style_tabular)
       layout_text(s, 16.0, 400, 40.0, true) |> ignore
     }
-    lazy_check(asked.v == 0, "ASCII shapes asked \{asked.v} times in mode \{mode}")
+    lazy_check(asked.v == 0, "non-spaced shapes (including ellipsis/single-char/pure-CJK) asked \{asked.v} times in mode \{mode}")
     lazy_check(spaced_said.v is Option::None, "nothing kept of who spaces words in mode \{mode}")
+    // Verify has_ambig flag is still preserved for U+2026 / U+2014 (composite font segmentation unchanged)
+    lazy_check((scan_shape_flags("…") & shape_flag_ambig) != 0, "U+2026 keeps shape_flag_ambig")
+    lazy_check((scan_shape_flags("Sync streaks acro…") & shape_flag_ambig) != 0, "ellipsized ASCII keeps shape_flag_ambig")
+    lazy_check((scan_shape_flags("Hello — world") & shape_flag_ambig) != 0, "em-dash keeps shape_flag_ambig")
     for r in lazy_latin_rich() {
       let plan : Array[RichPrewarmReq] = []
       prewarm_plan_rich(r, plan)
