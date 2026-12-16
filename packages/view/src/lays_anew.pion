@@ -19,7 +19,7 @@ pub fn View::lays_anew(self : View, into w : Live[Double], loc~ : String = "") -
   if !collections::ordered_map_contains_mapkey(tree.laid_said, at) {
     self.owns(fn() { tree.laid_said.remove(at) }) |> ignore
   }
-  self.bind(loc=loc, .LaysAnew, w, .Layout, fn(w) { tree.laid_said.set(at, w) })
+  self.bind(loc=loc, .LaysAnew, w, .Layout, fn(tree, at, w) { tree.laid_said.set(at, w) })
   self
 }
 

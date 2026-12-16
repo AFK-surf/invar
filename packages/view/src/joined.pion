@@ -86,9 +86,9 @@ fn Tree::holder_spec(self : Tree, at : Int) -> HolderSpec {
 /// over its ground, under what it holds, where what it holds is laid out as it stands; nothing it holds reads where it
 /// is. Paint's.
 pub fn View::between(self : View, into line : Live[Option[Between]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Between, line, .Layout, fn(b) {
-    self.tree.holder_spec(self.at).between = b
-    self.tree.holders_said = self.tree.holders_said + 1
+  self.bind(loc=loc, .Between, line, .Layout, fn(tree, at, b) {
+    tree.holder_spec(at).between = b
+    tree.holders_said = tree.holders_said + 1
   })
   self
 }
@@ -97,9 +97,9 @@ pub fn View::between(self : View, into line : Live[Option[Between]], loc~ : Stri
 /// What it lays out joined into one, as it changes (None: not): Joined. Each part draws its own ground and focus ring
 /// round the corners it is given (its own where it is given none), nothing it holds reading where it is. Paint's.
 pub fn View::joined(self : View, into j : Live[Option[Joined]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Joined, j, .Layout, fn(v) {
-    self.tree.holder_spec(self.at).joined = v
-    self.tree.holders_said = self.tree.holders_said + 1
+  self.bind(loc=loc, .Joined, j, .Layout, fn(tree, at, v) {
+    tree.holder_spec(at).joined = v
+    tree.holders_said = tree.holders_said + 1
   })
   self
 }
@@ -108,9 +108,9 @@ pub fn View::joined(self : View, into j : Live[Option[Joined]], loc~ : String = 
 /// Whether it is one of what its holder joins (View::joined), as it changes (true as made): one that is not keeps its
 /// own corners, the joined group's first and last found among the rest (a part of the group that is no button of it).
 pub fn View::joined_member(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .JoinedMember, on, .Layout, fn(v) {
-    self.tree.nodes[self.at].set_look_joined_out(!v)
-    self.tree.holders_said = self.tree.holders_said + 1
+  self.bind(loc=loc, .JoinedMember, on, .Layout, fn(tree, at, v) {
+    tree.nodes[at].set_look_joined_out(!v)
+    tree.holders_said = tree.holders_said + 1
   })
   self
 }
@@ -120,9 +120,9 @@ pub fn View::joined_member(self : View, into on : Live[Bool], loc~ : String = ""
 /// and ends across the line it is on, as it changes (None: as its holder's Between says): what it alone knows, its
 /// words starting past an icon. Said of the first of what is laid out, it is ignored: no line comes before the first.
 pub fn View::line_before_inset(self : View, into inset : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .LineBeforeInset, inset, .Layout, fn(v) {
-    self.tree.nodes[self.at].set_look_between_inset(v)
-    self.tree.holders_said = self.tree.holders_said + 1
+  self.bind(loc=loc, .LineBeforeInset, inset, .Layout, fn(tree, at, v) {
+    tree.nodes[at].set_look_between_inset(v)
+    tree.holders_said = tree.holders_said + 1
   })
   self
 }

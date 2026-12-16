@@ -502,12 +502,12 @@ fn said_over_all(source : Live[Option[Said]], overs : Array[(Said) -> Said]) -> 
 
 ///|
 fn View::says_bind(self : View, said : Live[Option[Said]], loc : String) -> Unit {
-  self.bind(loc=loc, .Says, said, Phase::Said, fn(s) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .Says, said, Phase::Said, fn(tree, at, s) {
+    let n = tree.nodes[at]
     let was = n.interact.input.said is Some(_)
     n.set_said(s)
     if was != (s is Some(_)) {
-      self.tree.kids_seek_invalidate()
+      tree.kids_seek_invalidate()
     }
   })
 }
@@ -591,7 +591,7 @@ pub fn Tree::said_order(self : Tree) -> Array[SaidNode] {
 /// shown and not there to be used), whatever it says; drawn and pressed as ever.
 
 pub fn View::hides(self : View, into hidden : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Hides, hidden, Phase::Said, fn(h) { self.tree.nodes[self.at].set_input_bit(input_said_hidden, h) })
+  self.bind(loc=loc, .Hides, hidden, Phase::Said, fn(tree, at, h) { tree.nodes[at].set_input_bit(input_said_hidden, h) })
   self
 }
 

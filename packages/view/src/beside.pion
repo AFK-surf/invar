@@ -351,7 +351,7 @@ pub fn View::beside_by(self : View, into anchor : Live[NodeId], side? : Side, al
   let along_offset = along_offset.unwrap_or(0.0)
   let holds_side = holds_side.unwrap_or(false)
 
-  self.bind(loc=loc, .BesideOf, anchor, .Place, fn(a) {
+  self.bind(loc=loc, .BesideOf, anchor, .Place, fn(_tree, _at, a) {
     self.beside(a, side=side, along=along, offset=offset, padding=padding, at_pointer=at_pointer, width=width, piece?=piece, along_offset=along_offset, holds_side=holds_side, host?=host, rtl?=rtl)
     |> ignore
   })
@@ -959,7 +959,7 @@ pub fn View::words_redone(self : View) -> Int {
 /// out as ever.
 
 pub fn View::drawn_as(self : View, into name : Live[String], loc~ : String = "") -> View {
-  self.bind(loc=loc, .DrawnAs, name, Phase::Said, fn(s) { self.tree.nodes[self.at].set_look_drawn_as(s) })
+  self.bind(loc=loc, .DrawnAs, name, Phase::Said, fn(tree, at, s) { tree.nodes[at].set_look_drawn_as(s) })
   self
 }
 

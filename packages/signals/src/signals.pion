@@ -280,14 +280,11 @@ pub struct Computed[T] {
   state : ComputedState[T]
 }
 
-// One word, a 32 B slab: its node and that node's gen (`pack_i32_pair(node_id, node_gen)`), its watch slot read off the
+// One inline word: its node and that node's gen (`pack_i32_pair(node_id, node_gen)`), its watch slot read off the
 // node while that lives (`watch_live_id`). `Watch::none()` (node -1) is a watch of nothing: every method a no-op on it.
-pub struct Watch {
+pub val struct Watch {
   priv id_gen : Int64
 }
-
-/// The one `Watch::none()`, shared: nothing made for it.
-let no_watch : Watch = Watch::{ id_gen: -1L }
 
 fn computed_extra_reading(node_id : Int) -> Bool {
   for entry in g.computed_extra_reads {
@@ -2830,10 +2827,10 @@ fn Watch::node_gen(self : Watch) -> Int {
 }
 
 ///|
-/// A watch of nothing (shared, nothing made): every method a no-op on it, as on one stopped. In place of an
+/// A watch of nothing (no allocation): every method a no-op on it, as on one stopped. In place of an
 /// `Option[Watch]` where one is held, no box made for it.
 pub fn Watch::none() -> Watch {
-  no_watch
+  Watch::{ id_gen: -1L }
 }
 
 ///|

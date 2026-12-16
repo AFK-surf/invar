@@ -5360,15 +5360,16 @@ fn View::bind_is_finish(self : View, prop : Prop, phase : Phase, mode : Int) -> 
 }
 
 ///|
+/// Pass the tree and slot to setters so they need not capture a view, even for a one-time read.
 /// Property `prop` of the node (its one binding: one bound before is let go), set by `apply`: once, or as what it
 /// reads changes (Tree::queued: as the frame takes it), set again only if it came out otherwise than it last did,
 /// marking what its phase does again. Said at `loc` (kept where the tree keeps that: source.pion).
-fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, apply : (T) -> Unit, loc~ : String = "") -> Unit {
+fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, apply : (Tree, Int, T) -> Unit, loc~ : String = "") -> Unit {
   match live {
     Live::Is(v) => {
       let mode = self.bind_is_begin(prop, loc)
       if mode != 0 {
-        apply(v)
+        apply(self.tree, self.at, v)
         self.bind_is_finish(prop, phase, mode)
       }
       return
@@ -5437,7 +5438,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         if set {
           let work = tree.work
           work.bound = work.bound + 1
-          apply(v)
+          apply(tree, at, v)
           if prop.affects_sel() {
             tree.sel_rev = tree.sel_rev + 1
           }
@@ -5478,7 +5479,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       // closures and indirect calls per property binding on mount, update, and teardown.
       let b : Bound = Bound::live_at(at, moves_hits, prop.may_draw())
       let w = tree.bound_commit_probe(b, pf)
-      let last : Array[T] = [v]
+      let last : collections::Cell[T] = collections::cell(v)
       // Keep stack save/restore order in sync with `Tree::queued`.
       b.run = fn() {
         if !tree.bound_run_preflight(b, w) {
@@ -5519,17 +5520,17 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         if b.live() && n.is_live() && n.gen() == gen {
           let work = tree.work
           work.bound = work.bound + 1
-          let changed = if last[0] == v {
+          let changed = if last.v == v {
             false
           } else {
-            last[0] = v
+            last.v = v
             true
           }
           if changed {
             let turn_fast = prop is Prop::Turn && tree.turn_fast_has(at, gen)
             let old_turn_r = if turn_fast { n.look.extra_part.xform.turn } else { 0.0 }
             let old_turn_drawn = if turn_fast { n.look.extra_part.xform.turn_drawn } else { false }
-            apply(v)
+            apply(tree, at, v)
             if prop.affects_sel() {
               tree.sel_rev = tree.sel_rev + 1
             }
@@ -5600,7 +5601,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       if b.live() && node.is_live() && node.gen() == gen {
         let work = tree.work
         work.bound = work.bound + 1
-        apply(v)
+        apply(tree, at, v)
         if prop.affects_sel() {
           tree.sel_rev = tree.sel_rev + 1
         }
@@ -5654,13 +5655,13 @@ pub fn Tree::repaint_node(self : Tree, id : NodeId) -> Unit {
   }
 }
 
-fn View::apply_width(self : View, w : Option[Double]) -> Unit {
+fn apply_width(tree : Tree, at : Int, w : Option[Double]) -> Unit {
   match w {
-    Some(x) => self.tree.nodes[self.at].flex.set_style_width_pt(x)
-    Option::None => self.tree.nodes[self.at].flex.set_style_width_auto()
+    Some(x) => tree.nodes[at].flex.set_style_width_pt(x)
+    Option::None => tree.nodes[at].flex.set_style_width_auto()
   }
   // (words as wide as said: not held to their column's width)
-  self.tree.capped_applied(self.at)
+  tree.capped_applied(at)
 }
 
 ///|
@@ -5671,19 +5672,19 @@ pub fn View::width(self : View, into w : Live[Option[Double]], loc~ : String = "
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Width, loc)
       if mode != 0 {
-        self.apply_width(v)
+        apply_width(self.tree, self.at, v)
         self.bind_is_finish(.Width, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Width, w, .Layout, fn(w) { self.apply_width(w) })
+    Live::By(_) => self.bind(loc=loc, .Width, w, .Layout, apply_width)
   }
   self
 }
 
-fn View::apply_height(self : View, h : Option[Double]) -> Unit {
+fn apply_height(tree : Tree, at : Int, h : Option[Double]) -> Unit {
   match h {
-    Some(x) => self.tree.nodes[self.at].flex.set_style_height_pt(x)
-    Option::None => self.tree.nodes[self.at].flex.set_style_height_auto()
+    Some(x) => tree.nodes[at].flex.set_style_height_pt(x)
+    Option::None => tree.nodes[at].flex.set_style_height_auto()
   }
 }
 
@@ -5695,35 +5696,35 @@ pub fn View::height(self : View, into h : Live[Option[Double]], loc~ : String = 
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Height, loc)
       if mode != 0 {
-        self.apply_height(v)
+        apply_height(self.tree, self.at, v)
         self.bind_is_finish(.Height, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Height, h, .Layout, fn(h) { self.apply_height(h) })
+    Live::By(_) => self.bind(loc=loc, .Height, h, .Layout, apply_height)
   }
   self
 }
 
-fn View::apply_width_edge(self : View, w : Edge) -> Unit {
+fn apply_width_edge(tree : Tree, at : Int, w : Edge) -> Unit {
   match w {
-    Edge::Auto => self.tree.nodes[self.at].flex.set_style_width_auto()
+    Edge::Auto => tree.nodes[at].flex.set_style_width_auto()
     Edge::Pt(p) =>
     if p.is_finite() {
-      self.tree.nodes[self.at].flex.set_style_width_pt(p)
+      tree.nodes[at].flex.set_style_width_pt(p)
     } else {
-      self.tree.nodes[self.at].flex.set_style_width_auto()
+      tree.nodes[at].flex.set_style_width_auto()
     }
     Edge::Share(s) => {
       let pct = s * 100.0
       if pct.is_finite() {
-        self.tree.nodes[self.at].flex.set_style_width(.Pct(pct))
+        tree.nodes[at].flex.set_style_width(.Pct(pct))
       } else {
-        self.tree.nodes[self.at].flex.set_style_width_auto()
+        tree.nodes[at].flex.set_style_width_auto()
       }
     }
   }
   // (words as wide as said: not held to their column's width)
-  self.tree.capped_applied(self.at)
+  tree.capped_applied(at)
 }
 
 ///|
@@ -5735,30 +5736,30 @@ pub fn View::width_edge(self : View, into w : Live[Edge], loc~ : String = "") ->
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Width, loc)
       if mode != 0 {
-        self.apply_width_edge(v)
+        apply_width_edge(self.tree, self.at, v)
         self.bind_is_finish(.Width, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Width, w, .Layout, fn(w) { self.apply_width_edge(w) })
+    Live::By(_) => self.bind(loc=loc, .Width, w, .Layout, apply_width_edge)
   }
   self
 }
 
-fn View::apply_height_edge(self : View, h : Edge) -> Unit {
+fn apply_height_edge(tree : Tree, at : Int, h : Edge) -> Unit {
   match h {
-    Edge::Auto => self.tree.nodes[self.at].flex.set_style_height_auto()
+    Edge::Auto => tree.nodes[at].flex.set_style_height_auto()
     Edge::Pt(p) =>
     if p.is_finite() {
-      self.tree.nodes[self.at].flex.set_style_height_pt(p)
+      tree.nodes[at].flex.set_style_height_pt(p)
     } else {
-      self.tree.nodes[self.at].flex.set_style_height_auto()
+      tree.nodes[at].flex.set_style_height_auto()
     }
     Edge::Share(s) => {
       let pct = s * 100.0
       if pct.is_finite() {
-        self.tree.nodes[self.at].flex.set_style_height(.Pct(pct))
+        tree.nodes[at].flex.set_style_height(.Pct(pct))
       } else {
-        self.tree.nodes[self.at].flex.set_style_height_auto()
+        tree.nodes[at].flex.set_style_height_auto()
       }
     }
   }
@@ -5773,17 +5774,17 @@ pub fn View::height_edge(self : View, into h : Live[Edge], loc~ : String = "") -
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Height, loc)
       if mode != 0 {
-        self.apply_height_edge(v)
+        apply_height_edge(self.tree, self.at, v)
         self.bind_is_finish(.Height, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Height, h, .Layout, fn(h) { self.apply_height_edge(h) })
+    Live::By(_) => self.bind(loc=loc, .Height, h, .Layout, apply_height_edge)
   }
   self
 }
 
-fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Double) -> Unit {
-  let n = self.tree.nodes[self.at]
+fn apply_padding(tree : Tree, at : Int, l : Double, t : Double, r : Double, b : Double) -> Unit {
+  let n = tree.nodes[at]
   // (read here, written below through the node: flex::Node::set_style_<name>)
   let st = n.flex.style
   let moved = st.padding_left_value() != l || st.padding_top_value() != t || st.padding_right_value() != r ||
@@ -5791,15 +5792,15 @@ fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Doub
   n.flex.set_style_padding_pt(l, t, r, b)
   // (whether its words are set in less than its box, Look::words_framed: the one way a node of the tree is padded)
   let inset = l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0
-  n.set_look_words_inset(self.tree, self.at, inset)
+  n.set_look_words_inset(tree, at, inset)
   if inset && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
-    self.tree.words_padded_track(self.at)
+    tree.words_padded_track(at)
   }
-  self.tree.soft_min_applied(self.at)
+  tree.soft_min_applied(at)
   // (its own words drawn where its padding now leaves them, though its box and its content's width stay as they were:
   // the left and right padding traded in a box of a fixed width)
   if moved && n.placed() && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
-    self.tree.look_marked_at(self.at)
+    tree.look_marked_at(at)
   }
 }
 
@@ -5812,11 +5813,11 @@ pub fn View::padding(self : View, into p : Live[(Double, Double, Double, Double)
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Padding, loc)
       if mode != 0 {
-        self.apply_padding(v.0, v.1, v.2, v.3)
+        apply_padding(self.tree, self.at, v.0, v.1, v.2, v.3)
         self.bind_is_finish(.Padding, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Padding, p, .Layout, fn(p) { self.apply_padding(p.0, p.1, p.2, p.3) })
+    Live::By(_) => self.bind(loc=loc, .Padding, p, .Layout, fn(tree, at, p) { apply_padding(tree, at, p.0, p.1, p.2, p.3) })
   }
   self
 }
@@ -5827,14 +5828,14 @@ pub fn View::padding(self : View, into p : Live[(Double, Double, Double, Double)
 /// were that much smaller (or bigger).
 
 pub fn View::margin(self : View, into m : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Margin, m, .Layout, fn(m) { self.apply_margin(m) })
+  self.bind(loc=loc, .Margin, m, .Layout, apply_margin)
   self
 }
 
 ///|
 /// Room outside it `m` (left, top, right, bottom: View::margin's).
-fn View::apply_margin(self : View, m : (Double, Double, Double, Double)) -> Unit {
-  let f = self.tree.nodes[self.at].flex
+fn apply_margin(tree : Tree, at : Int, m : (Double, Double, Double, Double)) -> Unit {
+  let f = tree.nodes[at].flex
   // (a side said to take the room left over keeps doing so: View::margin_auto)
   let auto = f.style.margin_auto()
   f.set_style_margin_left(.Pt(m.0))
@@ -5853,7 +5854,7 @@ fn View::apply_margin(self : View, m : (Double, Double, Double, Double)) -> Unit
 /// until it is no longer auto. On one laid out over the rest (View::over) an auto side is 0: it is not centred
 /// between its insets as CSS would.
 pub fn View::margin_auto(self : View, into sides : Live[(Bool, Bool, Bool, Bool)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .MarginAuto, sides, .Layout, fn(a) { self.tree.nodes[self.at].flex.set_style_margin_auto(a) })
+  self.bind(loc=loc, .MarginAuto, sides, .Layout, fn(tree, at, a) { tree.nodes[at].flex.set_style_margin_auto(a) })
   self
 }
 
@@ -5865,7 +5866,7 @@ pub fn View::pad(self : View, into p : Live[Double], loc~ : String = "") -> View
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Padding, loc)
       if mode != 0 {
-        self.apply_padding(v, v, v, v)
+        apply_padding(self.tree, self.at, v, v, v, v)
         self.bind_is_finish(.Padding, .Layout, mode)
       }
       self
@@ -5893,12 +5894,12 @@ pub fn View::sides(self : View, into lr : Live[(Double, Double)], loc~ : String 
   })
 }
 
-fn View::apply_row(self : View, a : Bool) -> Unit {
-  let n = self.tree.nodes[self.at]
+fn apply_row(tree : Tree, at : Int, a : Bool) -> Unit {
+  let n = tree.nodes[at]
   n.flex.set_style_direction(if a { flex::FlexDirection::Row } else { .Column })
   // (from its right at once where it follows a direction that runs right to left: View::dir_box)
-  if a && self.tree.dirs_touched {
-    self.dir_box_now()
+  if a && tree.dirs_touched {
+    tree.handle(at).dir_box_now()
   }
   // (what reads whether what it holds is in a row told: View::in_row)
   match n.interact.input.extra.row_cell {
@@ -5906,7 +5907,7 @@ fn View::apply_row(self : View, a : Bool) -> Unit {
     Option::None => ()
   }
   // (what it holds cut short gives way along it only where it is a row: View::cuts)
-  self.tree.cuts_under(self.at)
+  tree.cuts_under(at)
 }
 
 ///|
@@ -5917,11 +5918,11 @@ pub fn View::row(self : View, into across : Live[Bool], loc~ : String = "") -> V
     Live::Is(a) => {
       let mode = self.bind_is_begin(Prop::Row, loc)
       if mode != 0 {
-        self.apply_row(a)
+        apply_row(self.tree, self.at, a)
         self.bind_is_finish(Prop::Row, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, Prop::Row, across, .Layout, fn(a) { self.apply_row(a) })
+    Live::By(_) => self.bind(loc=loc, Prop::Row, across, .Layout, apply_row)
   }
   // (right to left a row runs from its right, followed: View::dir_box)
   if self.tree.dir_said_n > 0 {
@@ -6006,9 +6007,9 @@ fn Tree::slot_row(self : Tree, at : Int) -> signals::Computed[Bool] {
   }
 }
 
-fn View::apply_grow(self : View, g : Double) -> Unit {
-  self.tree.nodes[self.at].flex.set_style_grow(g)
-  self.tree.soft_min_applied(self.at)
+fn apply_grow(tree : Tree, at : Int, g : Double) -> Unit {
+  tree.nodes[at].flex.set_style_grow(g)
+  tree.soft_min_applied(at)
 }
 
 ///|
@@ -6022,11 +6023,11 @@ pub fn View::grow(self : View, into g : Live[Double], loc~ : String = "") -> Vie
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Grow, loc)
       if mode != 0 {
-        self.apply_grow(v)
+        apply_grow(self.tree, self.at, v)
         self.bind_is_finish(.Grow, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Grow, g, .Layout, fn(g) { self.apply_grow(g) })
+    Live::By(_) => self.bind(loc=loc, .Grow, g, .Layout, apply_grow)
   }
   self
 }
@@ -6037,17 +6038,17 @@ pub fn View::grow(self : View, into g : Live[Double], loc~ : String = "") -> Vie
 /// (its words, their face, its parts, their gaps) lays it out so again. Layout's.
 
 pub fn View::keeps_held(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .KeepsHeld, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.set_style_min_held(on)
-    self.tree.soft_min_applied(self.at)
+  self.bind(loc=loc, .KeepsHeld, on, .Layout, fn(tree, at, on) {
+    tree.nodes[at].flex.set_style_min_held(on)
+    tree.soft_min_applied(at)
   })
   self
 }
 
-fn View::apply_basis(self : View, b : Option[Double]) -> Unit {
+fn apply_basis(tree : Tree, at : Int, b : Option[Double]) -> Unit {
   match b {
-    Some(x) => self.tree.nodes[self.at].flex.set_style_basis_pt(x)
-    Option::None => self.tree.nodes[self.at].flex.set_style_basis_auto()
+    Some(x) => tree.nodes[at].flex.set_style_basis_pt(x)
+    Option::None => tree.nodes[at].flex.set_style_basis_auto()
   }
 }
 
@@ -6062,11 +6063,11 @@ pub fn View::basis(self : View, into b : Live[Option[Double]], loc~ : String = "
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Basis, loc)
       if mode != 0 {
-        self.apply_basis(v)
+        apply_basis(self.tree, self.at, v)
         self.bind_is_finish(.Basis, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Basis, b, .Layout, fn(b) { self.apply_basis(b) })
+    Live::By(_) => self.bind(loc=loc, .Basis, b, .Layout, apply_basis)
   }
   self
 }
@@ -6306,27 +6307,27 @@ pub fn Tree::kept_away_band(self : Tree) -> Bool {
 pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : (Option[Double], Option[Double], Option[Double], Option[Double]), loc~ : String = "") -> View {
   let from_top = from_top.unwrap_or(false)
 
-  self.bind(loc=loc, .Over, on, .Layout, fn(on) {
-    let f = self.tree.nodes[self.at].flex
+  self.bind(loc=loc, .Over, on, .Layout, fn(tree, at, on) {
+    let f = tree.nodes[at].flex
     let inset : flex::Dim = if on { .Pt(0.0) } else { .Auto }
-    let at = fn(d : Option[Double]) -> flex::Dim {
+    let dim = fn(d : Option[Double]) -> flex::Dim {
       match d {
         Some(p) if on => .Pt(p)
         _ => .Auto
       }
     }
     f.set_style_position(if on { .Absolute } else { .Relative })
-    if !self.tree.flow_held_whole {
-      self.tree.flow_held_moved(self.at)
+    if !tree.flow_held_whole {
+      tree.flow_held_moved(at)
     }
     // invalidate comes_end_flow cache on position change
-    self.tree.comes_invalidate()
+    tree.comes_invalidate()
     match edges {
       Some((l, t, r, b)) => {
-        f.set_style_inset_left(at(l))
-        f.set_style_inset_top(at(t))
-        f.set_style_inset_right(at(r))
-        f.set_style_inset_bottom(at(b))
+        f.set_style_inset_left(dim(l))
+        f.set_style_inset_top(dim(t))
+        f.set_style_inset_right(dim(r))
+        f.set_style_inset_bottom(dim(b))
       }
       Option::None => {
         f.set_style_inset_left(inset)
@@ -6335,8 +6336,8 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
         f.set_style_inset_bottom(if from_top { flex::Dim::Auto } else { inset })
       }
     }
-    self.tree.soft_min_applied(self.at)
-    self.tree.structure_over_held_moved(self.at)
+    tree.soft_min_applied(at)
+    tree.structure_over_held_moved(at)
   })
   self
 }
@@ -6389,7 +6390,7 @@ fn edge_to_dim(e : Edge) -> flex::Dim {
 /// others, laid out again where it comes out otherwise, nothing made again for it.
 
 pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Double], Option[Double], Option[Double])], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Over, edges, .Layout, fn(e) { self.apply_over_at(e) })
+  self.bind(loc=loc, .Over, edges, .Layout, apply_over_at)
   self
 }
 
@@ -6403,57 +6404,57 @@ pub fn View::over_edges(self : View, into edges : Live[(Edge, Edge, Edge, Edge)]
     Live::Is(e) => {
       let mode = self.bind_is_begin(.Over, loc)
       if mode != 0 {
-        self.apply_over_edges(e)
+        apply_over_edges(self.tree, self.at, e)
         self.bind_is_finish(.Over, .Layout, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Over, edges, .Layout, fn(e) { self.apply_over_edges(e) })
+    Live::By(_) => self.bind(loc=loc, .Over, edges, .Layout, apply_over_edges)
   }
   self
 }
 
-fn View::apply_over_dims(self : View, l : flex::Dim, t : flex::Dim, r : flex::Dim, b : flex::Dim) -> Unit {
-  let f = self.tree.nodes[self.at].flex
+fn apply_over_dims(tree : Tree, at : Int, l : flex::Dim, t : flex::Dim, r : flex::Dim, b : flex::Dim) -> Unit {
+  let f = tree.nodes[at].flex
   f.set_style_position(.Absolute)
-  if !self.tree.flow_held_whole {
-    self.tree.flow_held_moved(self.at)
+  if !tree.flow_held_whole {
+    tree.flow_held_moved(at)
   }
   // invalidate comes_end_flow cache on position change
-  self.tree.comes_invalidate()
+  tree.comes_invalidate()
   f.set_style_inset_left(l)
   f.set_style_inset_top(t)
   f.set_style_inset_right(r)
   f.set_style_inset_bottom(b)
-  self.tree.soft_min_applied(self.at)
-  self.tree.structure_over_held_moved(self.at)
+  tree.soft_min_applied(at)
+  tree.structure_over_held_moved(at)
 }
 
 ///|
 /// Laid over what holds it at `e` (left, top, right, bottom) in from its edges (View::over_at's).
-fn View::apply_over_at(self : View, e : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
-  let at = fn(d : Option[Double]) -> flex::Dim {
+fn apply_over_at(tree : Tree, at : Int, e : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
+  let dim = fn(d : Option[Double]) -> flex::Dim {
     match d {
       Some(p) => .Pt(p)
       Option::None => .Auto
     }
   }
   let (l, t, r, b) = e
-  self.apply_over_dims(at(l), at(t), at(r), at(b))
+  apply_over_dims(tree, at, dim(l), dim(t), dim(r), dim(b))
 }
 
 ///|
 /// Laid over what holds it at `e` (left, top, right, bottom) in points, shares, or auto (View::over_edges's).
-fn View::apply_over_edges(self : View, e : (Edge, Edge, Edge, Edge)) -> Unit {
+fn apply_over_edges(tree : Tree, at : Int, e : (Edge, Edge, Edge, Edge)) -> Unit {
   let (l, t, r, b) = e
-  self.apply_over_dims(edge_to_dim(l), edge_to_dim(t), edge_to_dim(r), edge_to_dim(b))
+  apply_over_dims(tree, at, edge_to_dim(l), edge_to_dim(t), edge_to_dim(r), edge_to_dim(b))
 }
 
-fn View::apply_clips(self : View, on : Bool, down : Bool) -> Unit {
-  let n = self.tree.nodes[self.at]
+fn apply_clips(tree : Tree, at : Int, on : Bool, down : Bool) -> Unit {
+  let n = tree.nodes[at]
   n.set_clips_said(on)
   n.set_clips_down(down)
-  n.set_look_clips(self.tree, self.at, on || (n.coming() && !n.interact.motion.come_uncut))
-  self.tree.soft_min_applied(self.at)
+  n.set_look_clips(tree, at, on || (n.coming() && !n.interact.motion.come_uncut))
+  tree.soft_min_applied(at)
 }
 
 ///|
@@ -6475,11 +6476,11 @@ pub fn View::clips(self : View, into on : Live[Bool], down? : Bool, loc~ : Strin
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Clips, loc)
       if mode != 0 {
-        self.apply_clips(v, down)
+        apply_clips(self.tree, self.at, v, down)
         self.bind_is_finish(.Clips, .Paint, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Clips, on, .Paint, fn(on) { self.apply_clips(on, down) })
+    Live::By(_) => self.bind(loc=loc, .Clips, on, .Paint, fn(tree, at, on) { apply_clips(tree, at, on, down) })
   }
   self
 }
@@ -6490,7 +6491,7 @@ pub fn View::clips(self : View, into on : Live[Bool], down? : Bool, loc~ : Strin
 /// drawn then, what it held fading in all the room it still takes, not cut short to where it comes to rest.
 
 pub fn View::clips_past(self : View, into past : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ClipsPast, past, .Paint, fn(past) { self.tree.nodes[self.at].set_look_clips_past(past) })
+  self.bind(loc=loc, .ClipsPast, past, .Paint, fn(tree, at, past) { tree.nodes[at].set_look_clips_past(past) })
   self
 }
 
@@ -6571,11 +6572,11 @@ pub fn View::holds_whole(self : View) -> View {
 /// so too, what it takes asked only there: Tree::input_bounds). Where they are found only: how it is drawn is View::clips'.
 
 pub fn View::bounds_input(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .BoundsInput, on, .Paint, fn(on) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .BoundsInput, on, .Paint, fn(tree, at, on) {
+    let n = tree.nodes[at]
     if n.interact.input.bit(input_bounds_input) != on {
       n.set_bounds_input(on)
-      self.tree.hits_bump()
+      tree.hits_bump()
     }
   })
   self
@@ -6587,7 +6588,7 @@ pub fn View::bounds_input(self : View, into on : Live[Bool], loc~ : String = "")
 /// (View::scrim_under), under what that layer holds; where no scrim is up, in its place. Cut as where it is; found by a press as ever (the scrim's layer takes what lands on it). Paint's.
 
 pub fn View::over_scrim(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .OverScrim, on, .Paint, fn(on) { self.tree.nodes[self.at].set_input_bit(input_over_scrim, on) })
+  self.bind(loc=loc, .OverScrim, on, .Paint, fn(tree, at, on) { tree.nodes[at].set_input_bit(input_over_scrim, on) })
   self
 }
 
@@ -7015,9 +7016,9 @@ fn Tree::tucked_bound(self : Tree, tucked : (Int, () -> Double), b : (Double, Do
 /// wrapped as ever, a change of it drawn again, nothing laid out again.
 
 pub fn View::words_centered(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WordsCentered, on, .Paint, fn(on) {
-    self.tree.nodes[self.at].set_look_words_center(self.tree, self.at, on)
-    self.words_told()
+  self.bind(loc=loc, .WordsCentered, on, .Paint, fn(tree, at, on) {
+    tree.nodes[at].set_look_words_center(tree, at, on)
+    tree.nodes[at].words_told()
   })
   self
 }
@@ -7031,17 +7032,17 @@ pub fn View::words_centered(self : View, into on : Live[Bool], loc~ : String = "
 /// View::words_centered across), but in a row lining it up by its first line, where that line is told moved with them
 /// (flex::first_line_moved).
 pub fn View::words_middle(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WordsMiddle, on, .Paint, fn(on) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .WordsMiddle, on, .Paint, fn(tree, at, on) {
+    let n = tree.nodes[at]
     let was = n.look.words_middle()
-    n.set_look_words_middle(self.tree, self.at, on)
+    n.set_look_words_middle(tree, at, on)
     if on && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
-      self.tree.words_padded_track(self.at)
+      tree.words_padded_track(at)
     }
-    self.words_told()
+    tree.nodes[at].words_told()
     // (where it tells its first line is moves with it, flex::first_line_moved: what lines it up by it laid out again)
-    if was != on && self.tree.lined_up_by_first_line(self.at) {
-      self.tree.layout_marked_at(self.at)
+    if was != on && tree.lined_up_by_first_line(at) {
+      tree.layout_marked_at(at)
     }
   })
   self
@@ -7096,7 +7097,7 @@ pub fn Tree::words_frame(self : Tree, id : NodeId) -> (Double, Double, Double, D
 /// again, nothing laid out again; not View::clips.
 
 pub fn View::ellipsis_past(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .EllipsisPast, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_ellipsis_past(self.tree, self.at, on) })
+  self.bind(loc=loc, .EllipsisPast, on, .Paint, fn(tree, at, on) { tree.nodes[at].set_look_ellipsis_past(tree, at, on) })
   self
 }
 
@@ -7108,8 +7109,13 @@ pub fn View::ellipsis_past(self : View, into on : Live[Bool], loc~ : String = ""
 /// in it, its curves not cut again. Paint's.
 
 pub fn View::picture(self : View, into picture : Live[Option[pixels::Vector]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Picture, picture, .Paint, fn(p) { self.tree.nodes[self.at].set_look_picture(self.tree, self.at, p) })
+  self.bind(loc=loc, .Picture, picture, .Paint, fn(tree, at, p) { tree.nodes[at].set_look_picture(tree, at, p) })
   self
+}
+
+///|
+fn apply_ground(tree : Tree, at : Int, value : Int64) -> Unit {
+  tree.nodes[at].set_look_ground(tree, at, value)
 }
 
 ///|
@@ -7126,7 +7132,7 @@ pub fn View::ground(self : View, into ink : Live[Int64], loc~ : String = "") -> 
       }
       let mode = self.bind_is_begin(.Ground, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_ground(self.tree, self.at, k)
+        apply_ground(self.tree, self.at, k)
         self.bind_is_finish(.Ground, .Paint, mode)
       }
       return self
@@ -7148,10 +7154,15 @@ pub fn View::ground(self : View, into ink : Live[Int64], loc~ : String = "") -> 
       } else {
         ink
       }
-      self.bind(loc=loc, .Ground, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ground(self.tree, self.at, k) })
+      self.bind(loc=loc, .Ground, ink, .Paint, apply_ground)
     }
   }
   self
+}
+
+///|
+fn apply_ground_over(tree : Tree, at : Int, value : Int64) -> Unit {
+  tree.nodes[at].set_look_ground_over(tree, at, value)
 }
 
 ///|
@@ -7186,7 +7197,7 @@ pub fn View::ground_over(self : View, into ink : Live[Int64], loc~ : String = ""
   } else {
     ink
   }
-  self.bind(loc=loc, .GroundOver, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ground_over(self.tree, self.at, k) })
+  self.bind(loc=loc, .GroundOver, ink, .Paint, apply_ground_over)
   self
 }
 
@@ -7275,7 +7286,7 @@ pub fn Tree::lit_row_state(self : Tree, id : NodeId) -> (Bool, Bool, Bool) {
 /// they are drawn in (View::tint).
 
 pub fn View::shapes(self : View, into shapes : Live[Array[paint::Shape]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Shapes, shapes, .Paint, fn(s) { self.tree.nodes[self.at].set_look_shapes(self.tree, self.at, s) })
+  self.bind(loc=loc, .Shapes, shapes, .Paint, fn(tree, at, s) { tree.nodes[at].set_look_shapes(tree, at, s) })
   self
 }
 
@@ -7284,8 +7295,13 @@ pub fn View::shapes(self : View, into shapes : Live[Array[paint::Shape]], loc~ :
 /// their outlines worked out again.
 
 pub fn View::tint(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Tint, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_tint(self.tree, self.at, k) })
+  self.bind(loc=loc, .Tint, ink, .Paint, fn(tree, at, k) { tree.nodes[at].set_look_tint(tree, at, k) })
   self
+}
+
+///|
+fn apply_radius(tree : Tree, at : Int, value : Double) -> Unit {
+  tree.nodes[at].set_look_radius(tree, at, value)
 }
 
 ///|
@@ -7296,11 +7312,11 @@ pub fn View::radius(self : View, into r : Live[Double], loc~ : String = "") -> V
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Radius, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_radius(self.tree, self.at, v)
+        apply_radius(self.tree, self.at, v)
         self.bind_is_finish(.Radius, .Paint, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Radius, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_radius(self.tree, self.at, r) })
+    Live::By(_) => self.bind(loc=loc, .Radius, r, .Paint, apply_radius)
   }
   self
 }
@@ -7336,7 +7352,7 @@ pub fn View::capsule(self : View, into on : Live[Bool], loc~ : String = "") -> V
 /// may be four (@ui.Radius::Corners): its ground's, its glass's, its edge's and its cut's (View::clips): paint's.
 
 pub fn View::corners(self : View, into corners : Live[Option[(Double, Double, Double, Double)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Corners, corners, .Paint, fn(k) { self.tree.nodes[self.at].set_look_corners(self.tree, self.at, k) })
+  self.bind(loc=loc, .Corners, corners, .Paint, fn(tree, at, k) { tree.nodes[at].set_look_corners(tree, at, k) })
   self
 }
 
@@ -7370,9 +7386,9 @@ pub fn View::corners_drawn(self : View) -> (Double, Double, Double, Double) {
 /// drawn with its ground (one rect, filled and edged), its corners its ground's: paint's.
 
 pub fn View::edge(self : View, into e : Live[(Double, Int64)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Edge, e, .Paint, fn(e) {
-    self.tree.nodes[self.at].set_look_edge(self.tree, self.at, e)
-    self.tree.soft_min_applied(self.at)
+  self.bind(loc=loc, .Edge, e, .Paint, fn(tree, at, e) {
+    tree.nodes[at].set_look_edge(tree, at, e)
+    tree.soft_min_applied(at)
   })
   self
 }
@@ -7390,13 +7406,13 @@ pub fn View::edge_dashed(self : View, into on : Live[Bool], loc~ : String = "") 
       tree.paint_map_clear(id.at, paint_map_edge_dashed)
     }
   })
-  self.bind(loc=loc, .EdgeDashed, on, .Paint, fn(on) {
+  self.bind(loc=loc, .EdgeDashed, on, .Paint, fn(tree, at, on) {
     if on {
       dashed_edges.set(id, true)
-      tree.paint_map_set(id.at, paint_map_edge_dashed)
+      tree.paint_map_set(at, paint_map_edge_dashed)
     } else {
       dashed_edges.remove(id)
-      tree.paint_map_clear(id.at, paint_map_edge_dashed)
+      tree.paint_map_clear(at, paint_map_edge_dashed)
     }
   })
   self
@@ -7437,13 +7453,13 @@ pub fn View::notch(self : View, into notch : Live[(Double, Double, Double)], loc
       tree.paint_map_clear(id.at, paint_map_notch)
     }
   })
-  self.bind(loc=loc, .Notch, notch, .Paint, fn(n) {
+  self.bind(loc=loc, .Notch, notch, .Paint, fn(tree, at, n) {
     if n.1 > 0.0 {
       notches.set(id, n)
-      tree.paint_map_set(id.at, paint_map_notch)
+      tree.paint_map_set(at, paint_map_notch)
     } else {
       notches.remove(id)
-      tree.paint_map_clear(id.at, paint_map_notch)
+      tree.paint_map_clear(at, paint_map_notch)
     }
   })
   self
@@ -7462,13 +7478,13 @@ pub fn View::shadow_outside(self : View, into out : Live[Bool], loc~ : String = 
       tree.paint_map_clear(id.at, paint_map_shadow_out)
     }
   })
-  self.bind(loc=loc, .ShadowOut, out, .Paint, fn(o) {
+  self.bind(loc=loc, .ShadowOut, out, .Paint, fn(tree, at, o) {
     if o {
       shadows_out.set(id, true)
-      tree.paint_map_set(id.at, paint_map_shadow_out)
+      tree.paint_map_set(at, paint_map_shadow_out)
     } else {
       shadows_out.remove(id)
-      tree.paint_map_clear(id.at, paint_map_shadow_out)
+      tree.paint_map_clear(at, paint_map_shadow_out)
     }
   })
   self
@@ -7487,15 +7503,15 @@ pub fn View::cut_across(self : View, into across : Live[Option[(Double, Double)]
       tree.paint_map_clear(id.at, paint_map_cut_across)
     }
   })
-  self.bind(loc=loc, .CutAcross, across, .Paint, fn(a) {
+  self.bind(loc=loc, .CutAcross, across, .Paint, fn(tree, at, a) {
     match a {
       Some(a) => {
         cuts_across.set(id, a)
-        tree.paint_map_set(id.at, paint_map_cut_across)
+        tree.paint_map_set(at, paint_map_cut_across)
       }
       Option::None => {
         cuts_across.remove(id)
-        tree.paint_map_clear(id.at, paint_map_cut_across)
+        tree.paint_map_clear(at, paint_map_cut_across)
       }
     }
   })
@@ -7517,15 +7533,15 @@ pub fn View::magnifies(self : View, into m : Live[Option[(Double, Double, Double
       tree.paint_map_clear(id.at, paint_map_magnifies)
     }
   })
-  self.bind(loc=loc, .Magnifies, m, .Paint, fn(m) {
+  self.bind(loc=loc, .Magnifies, m, .Paint, fn(tree, at, m) {
     match m {
       Some(m) => {
         magnifiers.set(id, m)
-        tree.paint_map_set(id.at, paint_map_magnifies)
+        tree.paint_map_set(at, paint_map_magnifies)
       }
       Option::None => {
         magnifiers.remove(id)
-        tree.paint_map_clear(id.at, paint_map_magnifies)
+        tree.paint_map_clear(at, paint_map_magnifies)
       }
     }
   })
@@ -7619,7 +7635,7 @@ pub fn Tree::magnifies_of(self : Tree, id : NodeId) -> Option[(Double, Double, D
 /// outside its clip, concentric with its own corners: paint's.
 
 pub fn View::ring(self : View, into r : Live[(Double, Double, Int64)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Ring, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_ring(self.tree, self.at, r) })
+  self.bind(loc=loc, .Ring, r, .Paint, fn(tree, at, r) { tree.nodes[at].set_look_ring(tree, at, r) })
   self
 }
 
@@ -7628,7 +7644,7 @@ pub fn View::ring(self : View, into r : Live[(Double, Double, Int64)], loc~ : St
 /// signal cell needed when said `Is(...)`; `width < 0` uses the host theme's `focus_w`, `focus_gap` and `focus`: paint's.
 
 pub fn View::focus_ring(self : View, into r : Live[Option[(Double, Double, Int64)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .FocusRing, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_focus_ring(self.tree, self.at, r) })
+  self.bind(loc=loc, .FocusRing, r, .Paint, fn(tree, at, r) { tree.nodes[at].set_look_focus_ring(tree, at, r) })
   self
 }
 
@@ -7643,7 +7659,7 @@ pub fn View::focus_ring_theme(self : View, loc~ : String = "") -> View {
 /// Optional solid fill colour (`0xRRGGBBAAL`, `0L` = transparent) for the concentric gap band between the node's
 /// edge and its `View::ring` / `View::focus_ring` stroke, giving WCAG dual-contrast focus rings over any surface.
 pub fn View::ring_gap_color(self : View, into color : Live[Int64], loc~ : String = "") -> View {
-  self.bind(loc=loc, .RingGapColor, color, .Paint, fn(c) { self.tree.nodes[self.at].set_look_ring_gap_color(self.tree, self.at, c) })
+  self.bind(loc=loc, .RingGapColor, color, .Paint, fn(tree, at, c) { tree.nodes[at].set_look_ring_gap_color(tree, at, c) })
   self
 }
 
@@ -7652,7 +7668,7 @@ pub fn View::ring_gap_color(self : View, into color : Live[Int64], loc~ : String
 /// own bounds instead of expanding outward, preventing tight parent clips (table rows, clipped lists) from cutting off
 /// focus rings.
 pub fn View::ring_inset(self : View, into inset : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .RingInset, inset, .Paint, fn(v) { self.tree.nodes[self.at].set_look_ring_inset(self.tree, self.at, v) })
+  self.bind(loc=loc, .RingInset, inset, .Paint, fn(tree, at, v) { tree.nodes[at].set_look_ring_inset(tree, at, v) })
   self
 }
 
@@ -7664,7 +7680,7 @@ pub fn View::ring_inset(self : View, into inset : Live[Bool], loc~ : String = ""
 /// done draws the frame again), which of the two decided then: paint's.
 
 pub fn View::image(self : View, into image : Live[Option[(String, String, Int)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, Prop::Image, image, .Paint, fn(i) { self.tree.nodes[self.at].image_mut(self.tree, self.at).image = i })
+  self.bind(loc=loc, Prop::Image, image, .Paint, fn(tree, at, i) { tree.nodes[at].image_mut(tree, at).image = i })
   self
 }
 
@@ -7673,7 +7689,7 @@ pub fn View::image(self : View, into image : Live[Option[(String, String, Int)]]
 /// for as tall (an old view's FitCover: a face, a mark put up); else, as said none, filling it; paint's.
 
 pub fn View::image_covers(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageCover, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut(self.tree, self.at).image_cover = on })
+  self.bind(loc=loc, .ImageCover, on, .Paint, fn(tree, at, on) { tree.nodes[at].image_mut(tree, at).image_cover = on })
   self
 }
 
@@ -7684,7 +7700,7 @@ pub fn View::image_covers(self : View, into on : Live[Bool], loc~ : String = "")
 /// what the box shows of it, its box the picture drawn; None, as View::image_covers says. Said, it covers it whatever else is said. Paint's.
 
 pub fn View::image_covers_at(self : View, into at : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageCoverAt, at, .Paint, fn(at) { self.tree.nodes[self.at].image_mut(self.tree, self.at).image_cover_at = at })
+  self.bind(loc=loc, .ImageCoverAt, at, .Paint, fn(tree, at, pos) { tree.nodes[at].image_mut(tree, at).image_cover_at = pos })
   self
 }
 
@@ -7694,7 +7710,7 @@ pub fn View::image_covers_at(self : View, into at : Live[Option[(Double, Double)
 /// filling it; covering it said too, covering it. Paint's.
 
 pub fn View::image_contains(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageContain, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut(self.tree, self.at).image_contain = on })
+  self.bind(loc=loc, .ImageContain, on, .Paint, fn(tree, at, on) { tree.nodes[at].image_mut(tree, at).image_contain = on })
   self
 }
 
@@ -7703,7 +7719,7 @@ pub fn View::image_contains(self : View, into on : Live[Bool], loc~ : String = "
 /// Ctx::image's `fade`), as it changes; else, as said none, there at once once it is; paint's.
 
 pub fn View::image_fades(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageFade, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut(self.tree, self.at).image_fade = on })
+  self.bind(loc=loc, .ImageFade, on, .Paint, fn(tree, at, on) { tree.nodes[at].image_mut(tree, at).image_fade = on })
   self
 }
 
@@ -7713,7 +7729,7 @@ pub fn View::image_fades(self : View, into on : Live[Bool], loc~ : String = "") 
 /// where it goes, its decode for that room asked for as it sets out; paint's.
 
 pub fn View::image_for(self : View, into room : Live[(Double, Double)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageFor, room, .Paint, fn(r) { self.tree.nodes[self.at].image_mut(self.tree, self.at).image_for = r })
+  self.bind(loc=loc, .ImageFor, room, .Paint, fn(tree, at, r) { tree.nodes[at].image_mut(tree, at).image_for = r })
   self
 }
 
@@ -7725,7 +7741,7 @@ pub fn View::image_for(self : View, into room : Live[(Double, Double)], loc~ : S
 /// View::image_covers_at says so (a still of other proportions than the rect cut, never stretched to it). Paint's.
 
 pub fn View::image_in(self : View, into at : Live[Option[((Double, Double, Double, Double), Int64)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageIn, at, .Paint, fn(i) { self.tree.nodes[self.at].image_mut(self.tree, self.at).image_in = i })
+  self.bind(loc=loc, .ImageIn, at, .Paint, fn(tree, at, i) { tree.nodes[at].image_mut(tree, at).image_in = i })
   self
 }
 
@@ -7734,7 +7750,7 @@ pub fn View::image_in(self : View, into at : Live[Option[((Double, Double, Doubl
 /// What it frosts is what the frame drew under it, wherever it is composed (its capture told as the frame is).
 
 pub fn View::glass(self : View, into g : Live[Option[paint::Glass]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Glass, g, .Paint, fn(g) { self.tree.nodes[self.at].set_look_glass(self.tree, self.at, g) })
+  self.bind(loc=loc, .Glass, g, .Paint, fn(tree, at, g) { tree.nodes[at].set_look_glass(tree, at, g) })
   self
 }
 
@@ -7747,8 +7763,13 @@ pub fn View::glass(self : View, into g : Live[Option[paint::Glass]], loc~ : Stri
 ///   fill) to inherit the enclosing capsule's adaptive state while shielding descendants beneath an opaque ground.
 
 pub fn View::adaptive_ink(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .AdaptiveInk, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_adaptive_ink(self.tree, self.at, on) })
+  self.bind(loc=loc, .AdaptiveInk, on, .Paint, fn(tree, at, on) { tree.nodes[at].set_look_adaptive_ink(tree, at, on) })
   self
+}
+
+///|
+fn apply_alpha(tree : Tree, at : Int, value : Double) -> Unit {
+  tree.nodes[at].set_look_alpha(tree, at, value)
 }
 
 ///|
@@ -7763,7 +7784,7 @@ pub fn View::alpha(self : View, into a : Live[Double], loc~ : String = "") -> Vi
       }
       let mode = self.bind_is_begin(Prop::Alpha, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].set_look_alpha(self.tree, self.at, v)
+        apply_alpha(self.tree, self.at, v)
         self.bind_is_finish(Prop::Alpha, Phase::Place, mode)
       }
     }
@@ -7785,7 +7806,7 @@ pub fn View::alpha(self : View, into a : Live[Double], loc~ : String = "") -> Vi
           }
         }
         v
-      }), Phase::Place, fn(a) { self.tree.nodes[self.at].set_look_alpha(self.tree, self.at, a) })
+      }), Phase::Place, apply_alpha)
     }
   }
   self
@@ -7800,8 +7821,8 @@ pub fn View::offset(self : View, into d : Live[(Double, Double)], loc~ : String 
     if (n.interact.input.bits & input_offset_snap) != 0L { n.set_input_bit(input_offset_snap, false) }
     self.tree.place_marked_at(self.at)
   }
-  self.bind(loc=loc, .Offset, d, .Place, fn(d) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .Offset, d, .Place, fn(tree, at, d) {
+    let n = tree.nodes[at]
     n.set_look_dx(d.0)
     n.set_look_dy(d.1)
   })
@@ -7818,8 +7839,8 @@ pub fn View::offset_snapped(self : View, into d : Live[(Double, Double)], loc~ :
     n.set_input_bit(input_offset_snap, true)
     self.tree.place_marked_at(self.at)
   }
-  self.bind(loc=loc, .Offset, d, .Place, fn(d) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .Offset, d, .Place, fn(tree, at, d) {
+    let n = tree.nodes[at]
     n.set_look_dx(d.0)
     n.set_look_dy(d.1)
   })
@@ -7876,7 +7897,7 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
         Option::None => ()
       }
       f(w, h, t)
-    }), .Place, fn(d) { tree.nodes[at].motion_mut().moved = d })
+    }), .Place, fn(tree, at, d) { tree.nodes[at].motion_mut().moved = d })
   self
 }
 
@@ -7923,8 +7944,8 @@ pub fn View::shift(self : View, into d : Live[(Double, Double)], ends? : () -> D
   if ends is Some(e) {
     self.carried_by(e)
   }
-  self.bind(loc=loc, .Shift, d, .Place, fn(d) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .Shift, d, .Place, fn(tree, at, d) {
+    let n = tree.nodes[at]
     n.set_look_sx(d.0)
     n.set_look_sy(d.1)
   })
@@ -7940,11 +7961,16 @@ pub fn View::carries_until(self : View, ends : () -> Double) -> View {
 }
 
 ///|
+fn apply_rects(tree : Tree, at : Int, value : Array[paint::Rect]) -> Unit {
+  tree.nodes[at].set_look_rects(tree, at, value)
+}
+
+///|
 /// The rounded rectangles it draws over its ground, under its shapes (@paint.Rect: native kind 0 rounded rectangles
 /// from its top left, each in its own colour and corner radii): paint's.
 
 pub fn View::rects(self : View, into rects : Live[Array[paint::Rect]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Rects, rects, .Paint, fn(r) { self.tree.nodes[self.at].set_look_rects(self.tree, self.at, r) })
+  self.bind(loc=loc, .Rects, rects, .Paint, apply_rects)
   self
 }
 
@@ -7953,7 +7979,7 @@ pub fn View::rects(self : View, into rects : Live[Array[paint::Rect]], loc~ : St
 /// own colour, as far along as it says), as an old view's box draws them (Ctx::lines): paint's.
 
 pub fn View::lines(self : View, into lines : Live[Array[paint::Line]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Lines, lines, .Paint, fn(l) { self.tree.nodes[self.at].set_look_lines(self.tree, self.at, l) })
+  self.bind(loc=loc, .Lines, lines, .Paint, fn(tree, at, l) { tree.nodes[at].set_look_lines(tree, at, l) })
   self
 }
 
@@ -7967,10 +7993,10 @@ pub fn View::lines(self : View, into lines : Live[Array[paint::Line]], loc~ : St
 pub fn View::turn(self : View, into r : Live[Double], drawn? : Bool, loc~ : String = "") -> View {
   let drawn = drawn.unwrap_or(false)
 
-  self.bind(loc=loc, .Turn, r, .Place, fn(r) {
-    let n = self.tree.nodes[self.at]
-    n.set_look_turn(self.tree, self.at, r)
-    n.set_look_turn_drawn(self.tree, self.at, drawn)
+  self.bind(loc=loc, .Turn, r, .Place, fn(tree, at, r) {
+    let n = tree.nodes[at]
+    n.set_look_turn(tree, at, r)
+    n.set_look_turn_drawn(tree, at, drawn)
   })
   self
 }
@@ -7994,7 +8020,7 @@ pub fn View::fades(self : View, into f : Live[(Double, Double, Double, Double)],
         self.bind_is_finish(.Fades, .Place, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Fades, f, .Place, fn(v) { self.tree.nodes[self.at].set_look_fades(v, smooth) })
+    Live::By(_) => self.bind(loc=loc, .Fades, f, .Place, fn(tree, at, v) { tree.nodes[at].set_look_fades(v, smooth) })
   }
   // (said by its maker: View::scrolls leaves it as said; View::fades_said)
   match self.live() {
@@ -8021,7 +8047,7 @@ pub fn View::fades_said(self : View) -> Bool {
 /// Scroll::list).
 
 pub fn View::stretches(self : View, into ov : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, Prop::Stretch, ov, .Place, fn(ov) { self.tree.nodes[self.at].set_look_stretch(ov) })
+  self.bind(loc=loc, Prop::Stretch, ov, .Place, fn(tree, at, ov) { tree.nodes[at].set_look_stretch(ov) })
   self
 }
 
@@ -8421,8 +8447,8 @@ fn Tree::drawn_box_of(self : Tree, at : Int, lines? : Bool, words? : signals::Re
 pub fn View::opens(self : View, into share : Live[Option[Double]], from_foot? : Bool, loc~ : String = "") -> View {
   let from_foot = from_foot.unwrap_or(false)
 
-  self.bind(loc=loc, .Opens, share, .Layout, fn(k) {
-    let f = self.tree.nodes[self.at].flex
+  self.bind(loc=loc, .Opens, share, .Layout, fn(tree, at, k) {
+    let f = tree.nodes[at].flex
     match k {
       Some(k) => {
         f.set_style_content_share(k)
@@ -8443,7 +8469,7 @@ pub fn View::opens(self : View, into share : Live[Option[Double]], from_foot? : 
 /// laid out as it is composed: a room opening on what it holds cut softly at both ends. Place's.
 
 pub fn View::cuts_softly(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .CutsSoftly, on, .Place, fn(on) { self.tree.nodes[self.at].set_look_cut_soft(on) })
+  self.bind(loc=loc, .CutsSoftly, on, .Place, fn(tree, at, on) { tree.nodes[at].set_look_cut_soft(on) })
   self
 }
 
@@ -8473,13 +8499,13 @@ pub fn View::drawn_off(self : View, into d : Live[(Double, Double)], exact? : Bo
   let exact = exact.unwrap_or(false)
   // (`exact` set with the offset, by the binding that has it: one refused, properties set together run again where
   // a later binding took the offset over, sets neither; one let in marks the node for both)
-  self.bind(loc=loc, .DrawnOff, d, .Place, fn(d) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .DrawnOff, d, .Place, fn(tree, at, d) {
+    let n = tree.nodes[at]
     if n.look.extra_part.xform.drawn_exact != exact {
       n.set_look_drawn_exact(exact)
     }
     n.set_look_drawn_off(d)
-    self.tree.places_rev = self.tree.places_rev + 1
+    tree.places_rev = tree.places_rev + 1
   })
   self
 }
@@ -8517,7 +8543,7 @@ pub fn GroundShape::reshaped(self : GroundShape) -> Bool {
 /// to 0), View::clips_past's added to it at the foot.
 
 pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String = "") -> View {
-  self.bind(loc=loc, .GroundDrawn, d, .Place, fn(d) { self.tree.nodes[self.at].set_look_ground_drawn(d) })
+  self.bind(loc=loc, .GroundDrawn, d, .Place, fn(tree, at, d) { tree.nodes[at].set_look_ground_drawn(d) })
   self
 }
 
@@ -8527,7 +8553,7 @@ pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String
 /// `refraction <= 0.05`). Place's: nothing of it made again.
 
 pub fn View::content_lens(self : View, into lens : Live[paint::ContentLens], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ContentLens, lens, .Place, fn(l) { self.tree.nodes[self.at].set_look_content_lens(l) })
+  self.bind(loc=loc, .ContentLens, lens, .Place, fn(tree, at, l) { tree.nodes[at].set_look_content_lens(l) })
   self
 }
 
@@ -9214,15 +9240,15 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
   // the scale by the binding that has it: one refused, properties set together run again where a later binding took
   // the scale over, sets none of them)
   let first = signals::ref_new(true)
-  self.bind(loc=loc, .Scale, s, .Place, fn(s) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .Scale, s, .Place, fn(tree, at, s) {
+    let n = tree.nodes[at]
     if first.v {
       first.v = false
       n.set_look_scale_peak(0.0)
     }
     if n.look.extra_part.xform.scale_for_beside != moves_besides {
       n.set_look_scale_for_beside(moves_besides)
-      self.tree.places_rev = self.tree.places_rev + 1
+      tree.places_rev = tree.places_rev + 1
     }
     n.set_look_scale(s)
     n.set_look_scale_shift(max_shift)
@@ -9236,7 +9262,7 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
       let was_drawn = n.look.pivot_drawn()
       let now_drawn = about.drawn()
       if was_drawn != now_drawn {
-        self.tree.drawn_pivots_add(if now_drawn { 1 } else { -1 })
+        tree.drawn_pivots_add(if now_drawn { 1 } else { -1 })
       }
     }
     n.set_look_pivot(about)
@@ -9422,14 +9448,14 @@ fn Tree::top_of(self : Tree, at : Int) -> Int {
 /// frame's, holding all under it. -1: in none.
 
 pub fn View::stacked(self : View, into stack : Live[Int], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Stacked, stack, .Layout, fn(k) {
-    self.tree.nodes[self.at].set_stack(k)
-    self.tree.top_last()
+  self.bind(loc=loc, .Stacked, stack, .Layout, fn(tree, at, k) {
+    tree.nodes[at].set_stack(k)
+    tree.top_last()
     // (read out among the root's at its place, over what a modal layer holds or not: Tree::said_pass)
-    self.tree.said_marked(self.at, words=false, state=true, kids=true)
-    self.tree.places_told()
-    self.tree.hits_bump()
-    self.tree.modals_told()
+    tree.said_marked(at, words=false, state=true, kids=true)
+    tree.places_told()
+    tree.hits_bump()
+    tree.modals_told()
   })
   self
 }
@@ -10073,16 +10099,14 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
   }
 }
 
-fn View::apply_words(self : View, s : String) -> Unit {
-  let tree = self.tree
-  let at = self.at
+fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   let nd = tree.nodes[at]
-  nd.set_look_words(self.tree, at, s)
+  nd.set_look_words(tree, at, s)
   if nd.words_framed() && s != "" {
     tree.words_padded_track(at)
   }
   if !nd.look.extra_part.runs.is_empty() {
-    nd.set_look_runs(self.tree, at, no_text_runs)
+    nd.set_look_runs(tree, at, no_text_runs)
   }
   // (on one line in a column: no wider than it, Tree::capped_applied)
   tree.capped_applied(at)
@@ -10091,7 +10115,7 @@ fn View::apply_words(self : View, s : String) -> Unit {
     tree.give_way_applied(at)
   }
   // (how its words are set said: what follows it told, once this is)
-  self.words_told()
+  nd.words_told()
 }
 
 ///|
@@ -10114,14 +10138,12 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
     Live::Is(s) => {
       let mode = self.bind_is_begin(.Words, loc)
       if mode != 0 {
-        self.apply_words(s)
+        apply_words(self.tree, self.at, s)
         self.bind_is_finish(.Words, .Both, mode)
       }
     }
     Live::By(_) =>
-    self.bind(loc=loc, .Words, words, .Both, fn(s) {
-      self.apply_words(s)
-    })
+    self.bind(loc=loc, .Words, words, .Both, apply_words)
   }
   // (in the face for words the nearest of what holds it says, where one does: View::words_face; nothing called where
   // nothing in its tree says one)
@@ -10204,7 +10226,7 @@ pub fn View::shorter(self : View, into alts : Live[Array[String]], loc~ : String
   if self.live() is Some(n) && !n.prop_has(Prop::Shorter.ord()) {
     self.reacts(fn() { self.words_redone() }, fn(_) { tree.give_way_applied(at) })
   }
-  self.bind(loc=loc, .Shorter, alts, .Layout, fn(a) {
+  self.bind(loc=loc, .Shorter, alts, .Layout, fn(tree, at, a) {
     tree.nodes[at].set_shorter(a)
     tree.give_way_applied(at)
   })
@@ -10217,9 +10239,9 @@ pub fn View::shorter(self : View, into alts : Live[Array[String]], loc~ : String
 /// Its row says it lets them go so (View::fits). Layout's.
 
 pub fn View::drops(self : View, into k : Live[Int], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Drop, k, .Layout, fn(k) {
-    self.tree.nodes[self.at].flex.set_style_drop(k)
-    self.tree.soft_min_applied(self.at)
+  self.bind(loc=loc, .Drop, k, .Layout, fn(tree, at, k) {
+    tree.nodes[at].flex.set_style_drop(k)
+    tree.soft_min_applied(at)
   })
   self
 }
@@ -10228,7 +10250,7 @@ pub fn View::drops(self : View, into k : Live[Int], loc~ : String = "") -> View 
 /// A row that leaves out of what it holds what has not the room (View::drops), as it changes. Layout's.
 
 pub fn View::fits(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Fits, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.set_style_fits(on) })
+  self.bind(loc=loc, .Fits, on, .Layout, fn(tree, at, on) { tree.nodes[at].flex.set_style_fits(on) })
   self
 }
 
@@ -10241,8 +10263,8 @@ pub fn View::fits(self : View, into on : Live[Bool], loc~ : String = "") -> View
 /// them (View::fits, which it says too, as the old views' does): drawn, pressed and read out nowhere. Layout's.
 
 pub fn View::one_of(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .OneOf, on, .Layout, fn(on) {
-    let n = self.tree.nodes[self.at]
+  self.bind(loc=loc, .OneOf, on, .Layout, fn(tree, at, on) {
+    let n = tree.nodes[at]
     n.flex.set_style_one_of(on)
     // (a row that fits as well, what it does not lay out left out; turned off, fits as View::fits says, none where it
     // says nothing)
@@ -10262,7 +10284,7 @@ pub fn View::one_of(self : View, into on : Live[Bool], loc~ : String = "") -> Vi
 /// never: View::keeps_held is never narrower than what it holds, whatever the room, so its words are never cut. Layout's.
 
 pub fn View::fit_whole(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .FitWhole, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.set_style_fit_whole(on) })
+  self.bind(loc=loc, .FitWhole, on, .Layout, fn(tree, at, on) { tree.nodes[at].flex.set_style_fit_whole(on) })
   self
 }
 
@@ -10274,8 +10296,8 @@ pub fn View::fit_whole(self : View, into on : Live[Bool], loc~ : String = "") ->
 /// unsaid. Layout's.
 
 pub fn View::fit_keeps(self : View, into w : Live[Option[Double]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .FitKeeps, w, .Layout, fn(w) {
-    self.tree.nodes[self.at].flex.set_style_fit_need(match w {
+  self.bind(loc=loc, .FitKeeps, w, .Layout, fn(tree, at, w) {
+    tree.nodes[at].flex.set_style_fit_need(match w {
       Some(w) => w
       Option::None => 0.0 / 0.0
     })
@@ -10329,7 +10351,7 @@ pub fn View::measured[K : Eq](self : View, into content : Live[K], size : (K, Op
       Option::None => (0.0, 0.0)
     }
   })
-  self.bind(loc=loc, .Measured, content, .Layout, fn(v) { k.v = Some(v) })
+  self.bind(loc=loc, .Measured, content, .Layout, fn(_tree, _at, v) { k.v = Some(v) })
   tree.soft_min_applied(self.at)
   self
 }
@@ -10353,11 +10375,11 @@ pub fn View::words_runs(self : View, into runs : Live[Array[text::Run]], ink? : 
     Live::Is(rs) => {
       let mode = self.bind_is_begin(.Words, loc)
       if mode != 0 {
-        self.apply_runs(rs)
+        apply_runs(self.tree, self.at, rs)
         self.bind_is_finish(.Words, .Both, mode)
       }
     }
-    Live::By(_) => self.bind(loc=loc, .Words, runs, .Both, fn(rs) { self.apply_runs(rs) })
+    Live::By(_) => self.bind(loc=loc, .Words, runs, .Both, apply_runs)
   }
   // (what of them is picked with the pointer, where what holds it says so: View::runs_picker's)
   self.runs_pick_ask(loc=loc)
@@ -10491,9 +10513,7 @@ fn Tree::runs_pick_owed_in(self : Tree, at : Int) -> Unit {
 
 ///|
 /// Its words in pieces `rs` set (View::words_runs): their words one after another, the pieces, and what follows them told.
-fn View::apply_runs(self : View, rs : Array[text::Run]) -> Unit {
-  let tree = self.tree
-  let at = self.at
+fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   let nd = tree.nodes[at]
   let words = match rs.length() {
     0 => ""
@@ -10506,8 +10526,8 @@ fn View::apply_runs(self : View, rs : Array[text::Run]) -> Unit {
       sb.to_string()
     }
   }
-  nd.set_look_words(self.tree, at, words)
-  nd.set_look_runs(self.tree, at, rs)
+  nd.set_look_words(tree, at, words)
+  nd.set_look_runs(tree, at, rs)
   if nd.words_framed() && !rs.is_empty() {
     tree.words_padded_track(at)
   }
@@ -10517,7 +10537,7 @@ fn View::apply_runs(self : View, rs : Array[text::Run]) -> Unit {
     tree.give_way_applied(at)
   }
   // (how its words are set said: what follows it told, once this is)
-  self.words_told()
+  nd.words_told()
 }
 
 ///|
@@ -26778,8 +26798,7 @@ fn Tree::holds_unlaid_hosted(self : Tree, at : Int) -> Bool {
 /// list's way goes: the list's (View::scrolls_window), bound once for the node, read as it is placed, nothing laid out.
 
 fn Tree::flip_in_by(self : Tree, at : Int, f : () -> ((Double, Double, Double, Double), (Double, Double), Option[(Double, Double, Double, Double)]), loc~ : String = "") -> Unit {
-  let tree = self
-  self.handle(at).bind(loc=loc, .FlipIn, By(f), .Place, fn(all) {
+  self.handle(at).bind(loc=loc, .FlipIn, By(f), .Place, fn(tree, at, all) {
     let (d, across, round) = all
     let n = tree.nodes[at]
     let was = n.interact.motion.flip_in
