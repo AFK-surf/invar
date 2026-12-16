@@ -19,6 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
+const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
 
 const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 16, 18, 20, 21];
 const POST_MODES = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -3967,6 +3968,7 @@ async function runCheck() {
   for (const kind of [0, 2, 7, 11, 20]) addCompact(kind, true);
   const html = buildHtmlPage(programs);
   const hostJsSrc = fs.readFileSync(HOST_JS_PATH, 'utf8');
+  const hostWebgpuJsSrc = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
 
   // One overall budget across attempts; a second attempt only for a browser that never asked for the page or died
   // before answering (headless Chromium's network service can crash at start and then never load the URL). A
@@ -3978,7 +3980,7 @@ async function runCheck() {
   for (let attempt = 1; ; attempt++) {
     const remaining = deadline - performance.now();
     try {
-      const report = await runCheckOnce({ chromeBin, html, hostJsSrc, timeoutMs: remaining, startupMs });
+      const report = await runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeoutMs: remaining, startupMs });
       report.chromeBin = chromeBin;
       report.browserAttempts = attempt;
       return report;
@@ -3997,7 +3999,7 @@ function browserFault(message) {
   return err;
 }
 
-async function runCheckOnce({ chromeBin, html, hostJsSrc, timeoutMs, startupMs }) {
+async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeoutMs, startupMs }) {
   let resolveResult;
   let rejectResult;
   const resultPromise = new Promise((res, rej) => {
@@ -4016,6 +4018,11 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, timeoutMs, startupMs }
     if (req.method === 'GET' && req.url === '/host.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
       res.end(hostJsSrc);
+      return;
+    }
+    if (req.method === 'GET' && (req.url === '/host_webgpu.js' || req.url.startsWith('/host_webgpu.js?'))) {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(hostWebgpuJsSrc);
       return;
     }
     if (req.method === 'POST' && req.url === '/result') {

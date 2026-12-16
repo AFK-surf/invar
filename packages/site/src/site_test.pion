@@ -31,6 +31,7 @@ test "index.html is a lean root WASM shell with streaming progress, boot lifecyc
   debug_assert(html.contains("window.__pionInstance"), "pion instance hook")
   debug_assert(!html.contains(".webp"), "zero legacy webp marketing screenshots")
   debug_assert(!html.contains("site.css"), "zero external site.css")
+  debug_assert(!html.contains("host_webgpu.js"), "webgpu companion must be lazy-loaded, never preloaded or scripted in index.html")
   debug_assert(html.contains("<noscript>Invar requires JavaScript and WebGL2.</noscript>"), "noscript fallback")
   debug_assert(html.contains("navToFirstFrameMs"), "navToFirstFrameMs perf metric")
   debug_assert(html.contains("content-length"), "streaming wasmBytes metric")

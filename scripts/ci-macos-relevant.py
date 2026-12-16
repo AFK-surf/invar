@@ -45,6 +45,7 @@ NEED = (
     "packages/film/**",
     "packages/shader_source/**",
     "web/host.js",
+    "web/host_webgpu.js",
     "examples/embed_host/**",
     "examples/jsx_app/**",
     "examples/worker_app/**",
@@ -125,6 +126,7 @@ APPLE_NATIVE_OTHER = (
 # it so a new import is never missed).
 WEB_SHADERS = (
     "web/**",
+    "web/host_webgpu.js",
     "scripts/check-web-shaders.mjs",
     "scripts/test-web-shaders-retry.mjs",
     "scripts/ci-macos-relevant.py",
@@ -235,6 +237,7 @@ def _rec(fn, prev=None):
 PR_FILES_SELF_TEST = {
     "pion only": (json.dumps([_rec("packages/ui/src/view_host.pion")]), False, False, False, False),
     "web shader edit": (json.dumps([_rec("web/host.js")]), True, False, True, False),
+    "web webgpu companion edit": (json.dumps([_rec("web/host_webgpu.js")]), True, False, True, False),
     "web host.js renamed out of web/": (json.dumps([_rec("old/host.js", "web/host.js")]), True, False, True, False),
     "film externs renamed away": (
         json.dumps([_rec("old/film.pion", "packages/film/src/film_native.pion")]), True, True, False, False),
@@ -280,6 +283,7 @@ SELF_TEST = {
     "packages/hostapi/src/host.pion": True,
     "packages/film/src/film.pion": True,
     "web/host.js": True,
+    "web/host_webgpu.js": True,
     "packages/shader_source/src/shader_source.pion": True,
     "packages/glass/src/liquid_lens.pion": False,
     "packages/paint/src/clip_depth.pion": False,
@@ -331,6 +335,7 @@ SCOPE_SELF_TEST = {
     "scripts/native-build-one.sh": (True, False),
     "scripts/test-ios-edit-menu.sh": (True, False),
     "web/host.js": (False, True),
+    "web/host_webgpu.js": (False, True),
     "web/pion_host_bridge.mjs": (False, True),
     "web/README.md": (False, False),
     "scripts/check-web-shaders.mjs": (False, True),

@@ -24,6 +24,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
+const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
 
 const JSON_MODE = process.argv.includes('--json');
 function argNum(prefix, def) {
@@ -914,6 +915,7 @@ async function main() {
   const chromeVerOut = spawnSync(chromeBin, ['--version'], { encoding: 'utf8' });
   const chromeVersion = (chromeVerOut.stdout || chromeVerOut.stderr || '').trim();
   const hostBuf = fs.readFileSync(HOST_JS_PATH);
+  const hostWebgpuJs = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
   const hostJs = hostBuf.toString('utf8');
   const hostSizes = {
     rawBytes: hostBuf.byteLength,
@@ -958,6 +960,11 @@ async function main() {
     if (u.pathname === '/host.js') {
       res.writeHead(200, { ...headers, 'content-type': 'application/javascript; charset=utf-8' });
       res.end(hostJs);
+      return;
+    }
+    if (u.pathname === '/host_webgpu.js') {
+      res.writeHead(200, { ...headers, 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(hostWebgpuJs);
       return;
     }
     if (req.method === 'GET' && u.pathname === '/ioreg-idle') {

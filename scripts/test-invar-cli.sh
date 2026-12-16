@@ -1566,7 +1566,7 @@ PID_STEP7_8B=$!
 import hashlib, json, os, shutil, stat, subprocess, sys, tempfile
 
 invar_cli, invar_root = sys.argv[1], sys.argv[2]
-orig_js_files = ("host.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs")
+orig_js_files = ("host.js", "host_webgpu.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs")
 orig_js_bytes = {f: open(os.path.join(invar_root, "web", f), "rb").read() for f in orig_js_files}
 orig_js_total = sum(len(v) for v in orig_js_bytes.values())
 
@@ -1744,10 +1744,10 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
     esb_log = os.path.join(td, "esb.log")
     esb_spy = os.path.join(td, "esbuild-spy")
     write_exec(esb_spy, f"""#!{sys.executable}
-import sys
+import os, sys
 args = sys.argv[1:]
 with open({esb_log!r}, 'a', encoding='utf-8') as f:
-    f.write(' '.join(args) + '\\n')
+    f.write(os.path.basename(args[0]) + '\\n')
 assert '--minify' in args and '--target=es2022' in args, f'bad esbuild args: {{args}}'
 src = args[0]
 out = [a.split('=', 1)[1] for a in args if a.startswith('--outfile=')][0]
@@ -1783,7 +1783,9 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
             assert dst_mode == src_mode, f"minified {f} mode regressed: got {oct(dst_mode)}, want {oct(src_mode)}"
             if src_mode & 0o044:
                 assert (dst_mode & 0o044) != 0, f"minified {f} mode unexpectedly private: {oct(dst_mode)}"
-    assert len(open(esb_log, encoding="utf-8").read().splitlines()) == 3
+    esb_lines = open(esb_log, encoding="utf-8").read().splitlines()
+    assert len(esb_lines) == len(orig_js_files), f"expected {len(orig_js_files)} esbuild runs, got {len(esb_lines)}"
+    assert set(esb_lines) == set(orig_js_files)
 
     # Atomic staging: mid-failure must NOT clobber existing js_out/host.js or leave .invar_jsmin_* temp files
     host_before = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()
@@ -1834,7 +1836,9 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
     rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--json"], e_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and open(esb_log, encoding="utf-8").read().splitlines() == []
     rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--minify-js", "--json"], e_esb)
-    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and len(open(esb_log, encoding="utf-8").read().splitlines()) == 3
+    esb_lines2 = open(esb_log, encoding="utf-8").read().splitlines()
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and len(esb_lines2) == len(orig_js_files)
+    assert set(esb_lines2) == set(orig_js_files)
 
     # invar web check --minify-js validates minified JS with node --check
     rc, d, _ = run_cli(["web", "check", "--pkg", tiny_pkg, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_esb)
