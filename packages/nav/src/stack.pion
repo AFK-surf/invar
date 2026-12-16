@@ -45,6 +45,17 @@ pub struct NavController[T] {
   pub transition : NavTransition
   mut items : Array[NavItem[T]]
   mut leaving : Option[NavItem[T]]
+  priv core : NavCore
+}
+
+let nav_noop : () -> Unit = fn() {}
+
+/// Route-independent state. Changes to both stacks precede any entries notification.
+struct NavCore {
+  transition : NavTransition
+  serials : Array[Int]
+  mut leaving_serial : Int
+  mut clear_leaving : () -> Unit
   mut mode : NavMode
   way : motion::Way
   entries_ver : signals::Signal[Int]
@@ -73,6 +84,16 @@ pub fn NavController::new[T](
     transition,
     items: [root_item],
     leaving: None,
+    core: NavCore::new(transition, root_item.serial),
+  }
+}
+
+fn NavCore::new(transition : NavTransition, root : Int) -> NavCore {
+  NavCore::{
+    transition,
+    serials: [root],
+    leaving_serial: -1,
+    clear_leaving: nav_noop,
     mode: NavMode::Idle,
     way: motion::Way::new(0.0),
     entries_ver: signals::signal(0),
@@ -86,31 +107,31 @@ pub fn NavController::new[T](
     last_width: 0.0,
     host_now: None,
     host_schedule: None,
-    stop_settle: fn() -> Unit {},
+    stop_settle: nav_noop,
   }
 }
 
-fn NavController::bump[T](self : NavController[T]) -> Unit {
+fn NavCore::bump(self : NavCore) -> Unit {
   self.ver.set(self.ver.untracked() + 1)
 }
 
-fn NavController::sync_entries[T](self : NavController[T]) -> Unit {
+fn NavCore::sync_entries(self : NavCore) -> Unit {
   self.entries_ver.set(self.entries_ver.untracked() + 1)
 }
 
-fn NavController::cancel_settle[T](self : NavController[T]) -> Unit {
+fn NavCore::cancel_settle(self : NavCore) -> Unit {
   (self.stop_settle)()
-  self.stop_settle = fn() -> Unit {}
+  self.stop_settle = nav_noop
 }
 
-fn NavController::now[T](self : NavController[T]) -> Double {
+fn NavCore::now(self : NavCore) -> Double {
   match self.host_now {
     Some(f) => f()
     None => 0.0
   }
 }
 
-fn NavController::schedule_settle[T](self : NavController[T], at : Double) -> Unit {
+fn NavCore::schedule_settle(self : NavCore, at : Double) -> Unit {
   self.cancel_settle()
   match self.host_schedule {
     Some(sched) => {
@@ -124,8 +145,7 @@ fn NavController::schedule_settle[T](self : NavController[T], at : Double) -> Un
 }
 
 /// Attach this controller to a mounted `nav_stack` container view.
-fn NavController::attach[T](self : NavController[T], host : view::View) -> Unit {
-  self.detach()
+fn NavCore::attach(self : NavCore, host : view::View) -> Unit {
   self.host_now = Some(fn() {
     let c = host.cause_at()
     let w = ui::work_clock_now()
@@ -141,17 +161,34 @@ fn NavController::attach[T](self : NavController[T], host : view::View) -> Unit 
 }
 
 /// Detach this controller from its host view and break all closures to keep RC cycles at zero.
-fn NavController::detach[T](self : NavController[T]) -> Unit {
+fn NavCore::detach(self : NavCore) -> Unit {
   self.cancel_settle()
+  // No timer can finish a detached transition. Reset before another mount reads it.
+  let interrupted = self.mode != NavMode::Idle || self.leaving_serial >= 0
+  self.release_page()
+  self.clear_leaving = nav_noop
   self.host_now = None
   self.host_schedule = None
   self.drag_active = false
+  if interrupted {
+    self.mode = NavMode::Idle
+    self.way.put(0.0)
+    self.drag_progress.set(0.0)
+    self.bump()
+  }
+}
+
+fn NavCore::release_page(self : NavCore) -> Unit {
+  if self.leaving_serial >= 0 {
+    self.leaving_serial = -1
+    (self.clear_leaving)()
+  }
 }
 
 /// Finalize any in-flight transition and return the stack to `NavMode::Idle`.
-fn NavController::settle[T](self : NavController[T]) -> Unit {
+fn NavCore::settle(self : NavCore) -> Unit {
   self.cancel_settle()
-  self.leaving = None
+  self.release_page()
   self.mode = NavMode::Idle
   self.drag_active = false
   self.way.put(0.0)
@@ -161,8 +198,8 @@ fn NavController::settle[T](self : NavController[T]) -> Unit {
 
 /// Reactive array of all logical entries currently on the stack (root first, top last).
 pub fn NavController::entries[T](self : NavController[T]) -> Array[NavEntry[T]] {
-  let _ = self.entries_ver.get()
-  let out : Array[NavEntry[T]] = []
+  let _ = self.core.entries_ver.get()
+  let out : Array[NavEntry[T]] = Array::with_capacity(self.items.length())
   for it in self.items {
     out.push(it.entry)
   }
@@ -171,19 +208,27 @@ pub fn NavController::entries[T](self : NavController[T]) -> Array[NavEntry[T]] 
 
 /// Reactive stack depth (always >= 1).
 pub fn NavController::depth[T](self : NavController[T]) -> Int {
+  self.core.depth()
+}
+
+fn NavCore::depth(self : NavCore) -> Int {
   let _ = self.entries_ver.get()
-  self.items.length()
+  self.serials.length()
 }
 
 /// Reactive flag indicating whether a pop is possible (`depth() > 1`).
 pub fn NavController::can_pop[T](self : NavController[T]) -> Bool {
+  self.core.can_pop()
+}
+
+fn NavCore::can_pop(self : NavCore) -> Bool {
   let _ = self.entries_ver.get()
-  self.items.length() > 1
+  self.serials.length() > 1
 }
 
 /// Reactive current top entry of the stack.
 pub fn NavController::current[T](self : NavController[T]) -> Option[NavEntry[T]] {
-  let _ = self.entries_ver.get()
+  let _ = self.core.entries_ver.get()
   let n = self.items.length()
   if n == 0 {
     None
@@ -194,18 +239,30 @@ pub fn NavController::current[T](self : NavController[T]) -> Option[NavEntry[T]]
 
 /// Reactive current transition mode.
 pub fn NavController::mode[T](self : NavController[T]) -> NavMode {
+  self.core.mode()
+}
+
+fn NavCore::mode(self : NavCore) -> NavMode {
   let _ = self.ver.get()
   self.mode
 }
 
 /// Reactive flag indicating whether a transition or interactive drag is currently active.
 pub fn NavController::is_transitioning[T](self : NavController[T]) -> Bool {
+  self.core.is_transitioning()
+}
+
+fn NavCore::is_transitioning(self : NavCore) -> Bool {
   let _ = self.ver.get()
   self.mode != NavMode::Idle
 }
 
 /// Sample the current transition progress `[0, 1]` at timestamp `now` (0 = settled, 1 = off-screen right).
 pub fn NavController::progress_at[T](self : NavController[T], now : Double) -> Double {
+  self.core.progress_at(now)
+}
+
+fn NavCore::progress_at(self : NavCore, now : Double) -> Double {
   let _ = self.ver.get()
   match self.mode {
     NavMode::Idle => 0.0
@@ -216,6 +273,10 @@ pub fn NavController::progress_at[T](self : NavController[T], now : Double) -> D
 
 /// Sample the current scrim alpha over the background page at timestamp `now`.
 pub fn NavController::scrim_alpha_at[T](self : NavController[T], now : Double) -> Double {
+  self.core.scrim_alpha_at(now)
+}
+
+fn NavCore::scrim_alpha_at(self : NavCore, now : Double) -> Double {
   let _ = self.ver.get()
   if self.mode == NavMode::Idle {
     0.0
@@ -226,6 +287,18 @@ pub fn NavController::scrim_alpha_at[T](self : NavController[T], now : Double) -
 
 /// Push a new page onto the stack with a parallax slide-in transition (instant if `reduced_motion()`).
 pub fn NavController::push[T](self : NavController[T], key : String, route : T) -> Unit {
+  let serial = next_nav_serial()
+  self.items.push(NavItem::{ serial, entry: NavEntry::{ key, route } })
+  self.core.push(serial)
+}
+
+fn NavCore::interrupt(self : NavCore) -> Unit {
+  self.cancel_settle()
+  self.release_page()
+  self.drag_active = false
+}
+
+fn NavCore::push(self : NavCore, serial : Int) -> Unit {
   let t = self.now()
   // (sent while a pop goes and has moved: the page it reveals goes back under from where it is drawn, the new page
   // coming in from where the one popped was, as fast; else (a pop not yet on its way: the page under still off the
@@ -238,14 +311,10 @@ pub fn NavController::push[T](self : NavController[T], key : String, route : T) 
     }
     _ => (1.0, 0.0)
   }
-  self.cancel_settle()
-  self.leaving = None
-  self.drag_active = false
-  let item = NavItem::{ serial: next_nav_serial(), entry: NavEntry::{ key, route } }
-  self.items.push(item)
+  self.interrupt()
+  self.serials.push(serial)
   self.sync_entries()
-  let can_animate = self.host_schedule.is_some() && !ui::reduced_motion()
-  if !can_animate {
+  if !self.can_animate() {
     self.mode = NavMode::Idle
     self.way.put(0.0)
     self.bump()
@@ -270,94 +339,106 @@ pub fn NavController::pop[T](self : NavController[T]) -> Bool {
   if self.items.length() <= 1 {
     return false
   }
+  let core = self.core
+  core.interrupt()
+  let popped = self.items.pop()
+  let animate = core.can_animate()
+  if animate { self.leaving = popped }
+  core.pop(animate)
+  true
+}
+
+fn NavCore::can_animate(self : NavCore) -> Bool {
+  self.host_schedule.is_some() && !ui::reduced_motion()
+}
+
+fn NavCore::finish_pop(self : NavCore) -> Unit {
+  self.release_page()
+  self.mode = NavMode::Idle
+  self.way.put(0.0)
+  self.bump()
+}
+
+fn NavCore::pop(self : NavCore, animate : Bool) -> Unit {
+  if !animate {
+    self.remove_top(false)
+    self.finish_pop()
+    return
+  }
   let t = self.now()
-  let (start_p, start_v) = match self.mode {
+  let (p, v) = match self.mode {
     NavMode::Pushing | NavMode::Cancelling => self.way.at(t)
     NavMode::Dragging => (clamp_unit(self.drag_progress.untracked()), 0.0)
     NavMode::Idle | NavMode::Popping => (0.0, 0.0)
   }
-  self.cancel_settle()
-  self.leaving = None
-  self.drag_active = false
-  let popped = match self.items.pop() {
-    Some(it) => it
-    None => return false
-  }
+  self.remove_top(true)
+  self.animate_pop(t, clamp_unit(p), v, false)
+}
+
+/// The typed pop and its serial change must both be visible to entries observers.
+fn NavCore::remove_top(self : NavCore, animate : Bool) -> Unit {
+  let serial = self.serials[self.serials.length() - 1]
+  self.serials.pop()
+  if animate { self.leaving_serial = serial }
   self.sync_entries()
-  let can_animate = self.host_schedule.is_some() && !ui::reduced_motion()
-  if !can_animate {
-    self.mode = NavMode::Idle
-    self.way.put(0.0)
-    self.bump()
-    return true
-  }
-  self.leaving = Some(popped)
+}
+
+fn NavCore::animate_pop(self : NavCore, at : Double, p : Double, v : Double, swipe : Bool) -> Unit {
   self.mode = NavMode::Popping
-  self.way.put(clamp_unit(start_p))
-  self.way.go(1.0, self.transition.spring, at=t, velocity=start_v)
-  if !self.way.goes_at(t) {
-    self.leaving = None
-    self.mode = NavMode::Idle
-    self.way.put(0.0)
+  self.way.put(p)
+  self.way.go(1.0, self.transition.spring, at=at, velocity=v)
+  if self.way.goes_at(at) {
+    self.schedule_settle(self.way.end())
     self.bump()
-    return true
+    return
   }
-  self.schedule_settle(self.way.end())
-  self.bump()
-  true
+  if swipe {
+    self.settle()
+  } else {
+    self.finish_pop()
+  }
 }
 
 /// Pop all pages above the root entry, animating the former top page out directly over root.
 pub fn NavController::pop_to_root[T](self : NavController[T]) -> Unit {
   let n = self.items.length()
   if n <= 1 {
-    if self.leaving.is_some() || self.mode != NavMode::Idle {
-      self.settle()
+    if self.core.leaving_serial >= 0 || self.core.mode != NavMode::Idle {
+      self.core.settle()
     }
     return
   }
-  self.cancel_settle()
-  self.leaving = None
-  self.drag_active = false
-  let root = self.items[0]
+  self.core.interrupt()
   let top = self.items[n - 1]
-  self.items = [root]
+  self.items = [self.items[0]]
+  let animate = self.core.can_animate()
+  if animate { self.leaving = Some(top) }
+  self.core.pop_to_root(animate)
+}
+
+fn NavCore::pop_to_root(self : NavCore, animate : Bool) -> Unit {
+  if animate { self.leaving_serial = self.serials[self.serials.length() - 1] }
+  while self.serials.length() > 1 {
+    self.serials.pop()
+  }
   self.sync_entries()
-  let can_animate = self.host_schedule.is_some() && !ui::reduced_motion()
-  if !can_animate {
-    self.mode = NavMode::Idle
-    self.way.put(0.0)
-    self.bump()
-    return
+  if animate {
+    self.animate_pop(self.now(), 0.0, 0.0, false)
+  } else {
+    self.finish_pop()
   }
-  let t = self.now()
-  self.leaving = Some(top)
-  self.mode = NavMode::Popping
-  self.way.put(0.0)
-  self.way.go(1.0, self.transition.spring, at=t)
-  if !self.way.goes_at(t) {
-    self.leaving = None
-    self.mode = NavMode::Idle
-    self.way.put(0.0)
-    self.bump()
-    return
-  }
-  self.schedule_settle(self.way.end())
-  self.bump()
 }
 
 /// Replace the current top entry cleanly in place without leaving dangling nodes.
 pub fn NavController::replace[T](self : NavController[T], key : String, route : T) -> Unit {
-  self.cancel_settle()
-  self.leaving = None
-  self.drag_active = false
-  let item = NavItem::{ serial: next_nav_serial(), entry: NavEntry::{ key, route } }
-  let n = self.items.length()
-  if n == 0 {
-    self.items = [item]
-  } else {
-    self.items[n - 1] = item
-  }
+  let serial = next_nav_serial()
+  self.items[self.items.length() - 1] = NavItem::{ serial, entry: NavEntry::{ key, route } }
+  self.core.replace(serial)
+}
+
+fn NavCore::replace(self : NavCore, serial : Int) -> Unit {
+  self.interrupt()
+  self.serials[self.serials.length() - 1] = serial
   self.mode = NavMode::Idle
   self.way.put(0.0)
   self.drag_progress.set(0.0)
@@ -367,12 +448,12 @@ pub fn NavController::replace[T](self : NavController[T], key : String, route : 
 
 // --- Interactive edge swipe-back hooks (called by nav_view) ---
 
-fn NavController::can_swipe_back[T](self : NavController[T]) -> Bool {
-  self.items.length() > 1 && self.leaving.is_none() && (self.mode == NavMode::Idle || self.mode == NavMode::Dragging)
+fn NavCore::can_swipe_back(self : NavCore) -> Bool {
+  self.serials.length() > 1 && self.leaving_serial < 0 && (self.mode == NavMode::Idle || self.mode == NavMode::Dragging)
 }
 
-fn NavController::begin_swipe[T](
-  self : NavController[T],
+fn NavCore::begin_swipe(
+  self : NavCore,
   x : Double,
   width : Double,
   at : Double,
@@ -395,8 +476,8 @@ fn NavController::begin_swipe[T](
   self.bump()
 }
 
-fn NavController::update_swipe[T](
-  self : NavController[T],
+fn NavCore::update_swipe(
+  self : NavCore,
   x : Double,
   width : Double,
   at : Double,
@@ -420,13 +501,14 @@ fn NavController::update_swipe[T](
   self.drag_progress.set(p)
 }
 
-fn NavController::end_swipe[T](
-  self : NavController[T],
+fn NavCore::end_swipe(
+  self : NavCore,
   x : Double,
   width : Double,
   vx_pt_ms : Double,
   cancelled : Bool,
   at : Double,
+  pop_swipe : (Bool) -> Unit,
 ) -> Unit {
   if !self.drag_active || self.mode != NavMode::Dragging {
     self.drag_active = false
@@ -448,7 +530,7 @@ fn NavController::end_swipe[T](
   let vx_pt_s = eff_vx_pt_ms * 1000.0
   let v_norm = vx_pt_s / w
   let commit = !cancelled &&
-  self.items.length() > 1 &&
+  self.serials.length() > 1 &&
   should_commit_pop(
     p,
     vx_pt_s,
@@ -456,36 +538,14 @@ fn NavController::end_swipe[T](
     velocity=self.transition.commit_velocity,
   )
   if commit {
-    let popped = match self.items.pop() {
-      Some(it) => it
-      None => {
-        self.settle()
-        return
-      }
+    let animate = self.can_animate() && p < 0.999
+    pop_swipe(animate)
+    self.remove_top(animate)
+    if animate {
+      self.animate_pop(at, p, v_norm, true)
+    } else {
+      self.settle()
     }
-    self.sync_entries()
-    if ui::reduced_motion() || p >= 0.999 {
-      self.leaving = None
-      self.mode = NavMode::Idle
-      self.way.put(0.0)
-      self.drag_progress.set(0.0)
-      self.bump()
-      return
-    }
-    self.leaving = Some(popped)
-    self.mode = NavMode::Popping
-    self.way.put(p)
-    self.way.go(1.0, self.transition.spring, at=at, velocity=v_norm)
-    if !self.way.goes_at(at) {
-      self.leaving = None
-      self.mode = NavMode::Idle
-      self.way.put(0.0)
-      self.drag_progress.set(0.0)
-      self.bump()
-      return
-    }
-    self.schedule_settle(self.way.end())
-    self.bump()
   } else {
     if ui::reduced_motion() || p <= 0.001 {
       self.settle()
@@ -518,179 +578,121 @@ fn NavController::find_entry[T](self : NavController[T], serial : Int) -> Option
   None
 }
 
-/// Top (foreground) and optional covered (background) serials during the current state.
-fn NavController::active_pair[T](self : NavController[T]) -> (Int, Option[Int]) {
-  let n = self.items.length()
-  match self.leaving {
-    Some(l) => (l.serial, if n > 0 { Some(self.items[n - 1].serial) } else { None })
-    None =>
-    if n == 0 {
-      (-1, None)
-    } else if self.mode != NavMode::Idle && n > 1 {
-      (self.items[n - 1].serial, Some(self.items[n - 2].serial))
-    } else {
-      (self.items[n - 1].serial, None)
-    }
+/// The stack always has a root. An outgoing page sits above the logical top.
+fn NavCore::foreground(self : NavCore) -> Int {
+  if self.leaving_serial >= 0 { self.leaving_serial } else { self.serials[self.serials.length() - 1] }
+}
+
+fn NavCore::background(self : NavCore) -> Int {
+  let n = self.serials.length()
+  if self.leaving_serial >= 0 {
+    self.serials[n - 1]
+  } else if self.mode != NavMode::Idle && n > 1 {
+    self.serials[n - 2]
+  } else {
+    -1
   }
 }
 
-/// The page kept laid out off the stage, under what is shown (None: none): at rest the one under the top, what a pop
-/// or a swipe back slides in, and while a pop goes the one under the page it reveals, what is under the top once it
-/// settles. Kept so its layout is there as it comes (none laid out as a pop begins or settles); drawn a whole width
-/// off the window (culled), taking no presses and hidden from what reads the window out. Deeper pages are parked.
-fn NavController::offstage[T](self : NavController[T]) -> Option[Int] {
-  let n = self.items.length()
-  match self.leaving {
-    Some(_) => if n > 1 { Some(self.items[n - 2].serial) } else { None }
-    None =>
-    if self.mode == NavMode::Idle && n > 1 {
-      Some(self.items[n - 2].serial)
-    } else {
-      None
-    }
-  }
-}
-
-/// Whether page `serial` is the one kept laid out off the stage (NavController::offstage).
-fn NavController::is_offstage[T](self : NavController[T], serial : Int) -> Bool {
+/// At rest and during a pop the page under the logical top stays laid out offstage.
+fn NavCore::is_offstage(self : NavCore, serial : Int) -> Bool {
   let _ = self.ver.get()
-  match self.offstage() {
-    Some(o) => o == serial
-    None => false
-  }
+  let n = self.serials.length()
+  n > 1 && (self.mode == NavMode::Idle || self.leaving_serial >= 0) && self.serials[n - 2] == serial
 }
 
-/// Whether page `serial` is drawn off where it is laid out (View::slides' `sliding`): while a push, a pop or a swipe goes,
-/// and while it is kept off the stage; the top at rest is drawn where it is, what it holds never inside one drawn whole.
-fn NavController::page_slides[T](self : NavController[T], serial : Int) -> Bool {
+fn NavCore::page_slides(self : NavCore, serial : Int) -> Bool {
   let _ = self.ver.get()
   self.mode != NavMode::Idle || self.is_offstage(serial)
 }
 
-/// Serials currently mounted in paint order (the one kept off the stage first, then background, then foreground).
-/// At rest the top page is shown and the one under it kept laid out off the stage; during transitions and drags the
-/// top two are shown (and while a pop goes, the one under them kept off the stage).
-fn NavController::visible_serials[T](self : NavController[T]) -> Array[Int] {
+/// Both at rest and during a transition, the top two entries are mounted.
+/// An outgoing page, if any, is drawn over them.
+fn NavCore::visible_serials(self : NavCore) -> Array[Int] {
   let _ = self.ver.get()
-  let (fg, bg) = self.active_pair()
-  let out : Array[Int] = []
-  match self.offstage() {
-    Some(o) if o != fg => out.push(o)
-    _ => ()
+  let n = self.serials.length()
+  let out : Array[Int] = Array::with_capacity(3)
+  if n > 1 {
+    out.push(self.serials[n - 2])
   }
-  match bg {
-    Some(b) if b >= 0 && b != fg => out.push(b)
-    _ => ()
-  }
-  if fg >= 0 {
-    out.push(fg)
+  out.push(self.serials[n - 1])
+  if self.leaving_serial >= 0 {
+    out.push(self.leaving_serial)
   }
   out
 }
 
-/// Serials kept parked (detached from layout/paint/input, preserving subtree state) while deeper in the stack.
-fn NavController::parked_serials[T](self : NavController[T]) -> Array[Int] {
-  let shown = self.visible_serials()
-  let out : Array[Int] = []
-  for it in self.items {
-    if !shown.contains(it.serial) {
-      out.push(it.serial)
-    }
+fn NavCore::parked_serials(self : NavCore) -> Array[Int] {
+  let _ = self.ver.get()
+  let count = self.serials.length() - 2
+  if count <= 0 { return [] }
+  let out : Array[Int] = Array::with_capacity(count)
+  for i in 0..<count {
+    out.push(self.serials[i])
   }
   out
 }
 
-fn NavController::is_background[T](self : NavController[T], serial : Int) -> Bool {
+fn NavCore::is_background(self : NavCore, serial : Int) -> Bool {
   let _ = self.ver.get()
-  if self.mode == NavMode::Idle {
-    return false
-  }
-  let (_, bg) = self.active_pair()
-  match bg {
-    Some(b) => b == serial
-    None => false
-  }
+  self.mode != NavMode::Idle && self.background() == serial
 }
 
-fn NavController::is_foreground_moving[T](self : NavController[T], serial : Int) -> Bool {
+fn NavCore::is_foreground_moving(self : NavCore, serial : Int) -> Bool {
   let _ = self.ver.get()
-  if self.mode == NavMode::Idle {
-    return false
-  }
-  let (fg, _) = self.active_pair()
-  fg == serial
+  self.mode != NavMode::Idle && self.foreground() == serial
 }
 
-fn NavController::page_takes_presses[T](self : NavController[T], serial : Int) -> Bool {
+fn NavCore::page_takes_presses(self : NavCore, serial : Int) -> Bool {
   let _ = self.ver.get()
-  if self.mode == NavMode::Dragging {
-    return false
-  }
-  match self.leaving {
-    Some(l) if l.serial == serial => return false
-    _ => ()
-  }
-  let n = self.items.length()
-  if n == 0 {
-    return false
-  }
-  self.items[n - 1].serial == serial
+  self.mode != NavMode::Dragging && self.serials[self.serials.length() - 1] == serial
 }
 
 /// How far page `serial` is moved across, in its own widths, at moment `t` (what slides it: View::slides' offset).
-fn NavController::page_shift_at[T](self : NavController[T], serial : Int, t : Double) -> Double {
+fn NavCore::page_shift_at(self : NavCore, serial : Int, t : Double) -> Double {
   let _ = self.ver.get()
   if self.mode == NavMode::Idle {
     return if self.is_offstage(serial) { -1.0 } else { 0.0 }
   }
-  let (fg, bg) = self.active_pair()
   let p = match self.mode {
     NavMode::Dragging => clamp_unit(self.drag_progress.get())
     _ => clamp_unit(self.way.value_at(t))
   }
-  if serial == fg {
+  if serial == self.foreground() {
     foreground_shift_x(p)
   } else {
-    match bg {
-      Some(b) if b == serial => background_shift_x(p, parallax=self.transition.parallax)
-      // (kept off the stage: a whole width off the window, drawn nowhere)
-      _ => if self.is_offstage(serial) { -1.0 } else { 0.0 }
-    }
+    if self.background() == serial { background_shift_x(p, parallax=self.transition.parallax) }
+    else if self.is_offstage(serial) { -1.0 } else { 0.0 }
   }
 }
 
 /// How far page `serial` is moved across at every moment while a push, a pop or a cancel goes, `w` its width, as a path
 /// a host works out alone (view::HeadPath, ui::head_path_at: its spring kept in 0 to 1, then the page's own share of it
 /// in points, as page_shift_at has it); none in the hand, at rest, or for a page that does not move.
-fn NavController::page_path[T](self : NavController[T], serial : Int, w : Double) -> Option[view::HeadPath] {
+fn NavCore::page_path(self : NavCore, serial : Int, w : Double) -> Option[view::HeadPath] {
   match self.mode {
     NavMode::Pushing | NavMode::Popping | NavMode::Cancelling => ()
     NavMode::Idle | NavMode::Dragging => return None
   }
   guard self.way.head_path() is Some(p) else { return None }
   let p = p.kept_in(0.0, 1.0)
-  let (fg, bg) = self.active_pair()
-  if serial == fg {
+  if serial == self.foreground() {
     Some(p.then(w, 0.0))
   } else {
-    match bg {
-      // (-parallax · (1 - p), in points)
-      Some(b) if b == serial => Some(p.then(self.transition.parallax, -self.transition.parallax).then(w, 0.0))
-      _ => None
-    }
+    if self.background() == serial { Some(p.then(self.transition.parallax, -self.transition.parallax).then(w, 0.0)) }
+    else { None }
   }
 }
 
 /// How opaque the scrim over page `serial` (scrim_max its whole), or the leading edge's hairline on it (`edge`), is at
 /// every moment while a push, a pop or a cancel goes, as a path a host works out alone (1 - its spring kept in 0 to 1,
 /// as scrim_look_at and edge_look_at have it); none in the hand or at rest.
-fn NavController::fade_path[T](self : NavController[T], serial : Int, edge : Bool) -> Option[view::HeadPath] {
+fn NavCore::fade_path(self : NavCore, serial : Int, edge : Bool) -> Option[view::HeadPath] {
   match self.mode {
     NavMode::Pushing | NavMode::Popping | NavMode::Cancelling => ()
     NavMode::Idle | NavMode::Dragging => return None
   }
-  let (fg, bg) = self.active_pair()
-  let mine = if edge { serial == fg } else { bg == Some(serial) }
+  let mine = if edge { serial == self.foreground() } else { self.background() == serial }
   guard mine else { return None }
   guard self.way.head_path() is Some(p) else { return None }
   Some(p.kept_in(0.0, 1.0).then(-1.0, 1.0))
@@ -698,7 +700,7 @@ fn NavController::fade_path[T](self : NavController[T], serial : Int, edge : Boo
 
 /// How opaque the scrim over page `serial` or the edge's hairline on it (`edge`) is drawn at `t`, its whole 1: by its
 /// path where it goes by one (fade_path, to the bit as the host draws it), else as its look has it.
-fn NavController::fade_at[T](self : NavController[T], serial : Int, edge : Bool, t : Double) -> Double {
+fn NavCore::fade_at(self : NavCore, serial : Int, edge : Bool, t : Double) -> Double {
   match self.fade_path(serial, edge) {
     Some(p) => ui::head_path_at(p, t)
     None => (if edge { self.edge_look_at(serial, t) } else { self.scrim_look_at(serial, t) }).0
@@ -707,7 +709,7 @@ fn NavController::fade_at[T](self : NavController[T], serial : Int, edge : Bool,
 
 /// The progress a look drawn at moment `t` reads (untracked: a look is asked each frame it is drawn), and whether it
 /// still moves then.
-fn NavController::look_progress_at[T](self : NavController[T], t : Double) -> (Double, Bool) {
+fn NavCore::look_progress_at(self : NavCore, t : Double) -> (Double, Bool) {
   match self.mode {
     NavMode::Idle => (0.0, false)
     NavMode::Dragging => (clamp_unit(self.drag_progress.untracked()), false)
@@ -717,8 +719,8 @@ fn NavController::look_progress_at[T](self : NavController[T], t : Double) -> (D
 }
 
 /// The scrim's look over page `serial` at moment `t` (View::visual_look's: its full ink scaled to the scrim's alpha).
-fn NavController::scrim_look_at[T](self : NavController[T], serial : Int, t : Double) -> (Double, Double, Double, Double) {
-  if !signals::untracked(fn() { self.is_background(serial) }) || self.transition.scrim_max <= 0.0 {
+fn NavCore::scrim_look_at(self : NavCore, serial : Int, t : Double) -> (Double, Double, Double, Double) {
+  if self.mode == NavMode::Idle || self.background() != serial || self.transition.scrim_max <= 0.0 {
     return (0.0, 0.0, 0.0, 1.0e300)
   }
   let (p, moving) = self.look_progress_at(t)
@@ -727,15 +729,15 @@ fn NavController::scrim_look_at[T](self : NavController[T], serial : Int, t : Do
 }
 
 /// The leading-edge hairline's look on page `serial` at moment `t` (its ink at rest scaled as it fades in).
-fn NavController::edge_look_at[T](self : NavController[T], serial : Int, t : Double) -> (Double, Double, Double, Double) {
-  if !signals::untracked(fn() { self.is_foreground_moving(serial) }) {
+fn NavCore::edge_look_at(self : NavCore, serial : Int, t : Double) -> (Double, Double, Double, Double) {
+  if self.mode == NavMode::Idle || self.foreground() != serial {
     return (0.0, 0.0, 0.0, 1.0e300)
   }
   let (p, moving) = self.look_progress_at(t)
   (1.0 - p, 0.0, 0.0, if moving { -1.0 } else { 1.0e300 })
 }
 
-fn NavController::motion_ends_at[T](self : NavController[T]) -> Double {
+fn NavCore::motion_ends_at(self : NavCore) -> Double {
   let _ = self.ver.get()
   match self.mode {
     NavMode::Pushing | NavMode::Popping | NavMode::Cancelling => self.way.ends_at()
