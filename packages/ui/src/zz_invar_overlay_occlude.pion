@@ -15,16 +15,17 @@ import "view"
 // its clip both over the whole window, no layer, lens or group open round it), and where this frame, before anything
 // is drawn, finds it still so (`occlude_begin`: the walk's own placing gone through on the way to it alone, each node
 // on that way and the cover itself as plain as the paint draws them flat; its opacity whole). Anything the walk could
-// draw apart from its order (raised blocks, flights, reveals, perspective, particles, the navigation's veils and clips,
-// a scrim, an old frame's layers, the window's own layers raised, a row or list kept as drawn, a magnifier anywhere:
-// what it shows is drawn from what is drawn before it) turns it off for the frame.
+// draw apart from its order (raised blocks, flights, reveals, perspective, particles, a veil or clip of the navigation's
+// drawing anything (at rest they draw none, occlude_nav_active), a scrim, an old frame's layers, the window's own layers
+// raised, a row or list kept as drawn, a magnifier anywhere: what it shows is drawn from what is drawn before it) turns
+// it off for the frame.
 // Only the paint's own walk passes over anything (`dr.mode == 0`): the hit walk, layout, what is read out and found,
 // and what a shot or a dry run draws are as ever, as is the Tester's whole frame drawn to compare (looks_ref_pass).
 // What holds the focus is never passed over (its touch handles are drawn over everything, `Ctx::paint_top`): a field's
 // path is gone through, the rest passed over; a focus in a document surface, an island hosted or an old view's turns
 // it off for the frame (what they draw over everything is drawn apart from the path to them). Nor is what holds a cycle
-// look or a node look: its look asks for the frames it is drawn in as ever. Nor where the window's size in pixels is
-// not whole (its last row or column of pixels drawn in part over what is under it).
+// look or a node look not still for good (a faded bar's is): its look asks for the frames it is drawn in as ever. Nor
+// where the window's size in pixels is not whole (its last row or column of pixels drawn in part over what is under it).
 
 ///|
 /// Whether the paint may pass over what a full-window opaque cover hides at all (the cull's own switch,
@@ -211,6 +212,66 @@ fn occlude_keep_cycles(tree : view::Tree, cycle : ByNode[Option[CycleLook]]) -> 
 }
 
 ///|
+/// The nodes of `tree` carrying a node look kept (occlude_keeps), but those whose look is still at `now` with no moment
+/// to wait for (its next moment past look_by_input, as node_look_fold has a still look): such a look asks for no frame,
+/// and what it is on, under a cover, is passed over as anything else. One not read (none): kept.
+fn occlude_keep_node_looks(tree : view::Tree, now : Double) -> Unit {
+  let start = occlude_keeps.length()
+  tree.node_look_ids_into(occlude_keeps)
+  let end = occlude_keeps.length()
+  let mut k = start
+  for i in start..<end {
+    let id = occlude_keeps[i]
+    if !(tree.node_look_at(id, now) is Some((_, _, _, next_at)) && next_at > look_by_input()) {
+      occlude_keeps[k] = id
+      k = k + 1
+    }
+  }
+  occlude_keeps.truncate(k)
+}
+
+///|
+/// Whether a page of the navigation's stack has a veil or a clip drawn this frame (`now`; the window `w` x `h` points):
+/// a veil or clip each page keeps for as long as it is in the stack draws nothing while the stack is at rest (each
+/// returning none), so only one drawing something turns the cover's cull off. Each is asked at the box it was last
+/// drawn in (the window's where none), untracked, as the paint asks it.
+fn occlude_nav_active(tree : view::Tree, now : Double, w : Double, h : Double) -> Bool {
+  for pi in 0..<nav_veils.page_of.length() {
+    let page = nav_veils.page_of[pi]
+    if page >= 0 {
+      let base = page << by_node_page_shift
+      for off in 0..<by_node_page_size {
+        let gen = nav_veils.gens[base + off]
+        if gen >= 0 && nav_veils.vals[base + off] is Some(f) {
+          let id = view::NodeId::{ at: (pi << by_node_page_shift) | off, gen }
+          let (x, y, bw, bh) = tree.drawn_bounds(id).unwrap_or((0.0, 0.0, w, h))
+          if signals::untracked(fn() { f(x, y, bw, bh, now) }) is Some(_) {
+            return true
+          }
+        }
+      }
+    }
+  }
+  for pi in 0..<nav_clips.page_of.length() {
+    let page = nav_clips.page_of[pi]
+    if page >= 0 {
+      let base = page << by_node_page_shift
+      for off in 0..<by_node_page_size {
+        let gen = nav_clips.gens[base + off]
+        if gen >= 0 && nav_clips.vals[base + off] is Some(f) {
+          let id = view::NodeId::{ at: (pi << by_node_page_shift) | off, gen }
+          let (x, _, bw, _) = tree.drawn_bounds(id).unwrap_or((0.0, 0.0, w, h))
+          if signals::untracked(fn() { f(x, bw, now) }) is Some(_) {
+            return true
+          }
+        }
+      }
+    }
+  }
+  false
+}
+
+///|
 /// Whether the paint drew a cover of the window from instance `from` on: an instance of its own a solid square fill over
 /// the whole window and its clip (damage's `inst_covers_window`), nothing grouping it or layered before that.
 fn Ctx::occlude_drew_cover(self : Ctx, from : Int) -> Bool {
@@ -328,13 +389,15 @@ fn occlude_begin(self : Ctx, tree : view::Tree, phys : Int, root : Int, paint : 
       _ => return
     }
   }
-  // (what is in a cycle look or a node look: drawn, its look asking for the frames it is drawn in; more of them than
-  // occlude_keeps_most: nothing passed over this frame, each node before the cover asked of each of them)
+  // (what is in a cycle look or a node look that moves, waits for a moment or follows the hand: drawn, its look asking
+  // for the frames it is drawn in; a node look still for good, a faded bar's, asks for none and is passed over as what
+  // it is on; more of them than occlude_keeps_most: nothing passed over this frame, each node before the cover asked of
+  // each of them)
   match cycle {
     Some(nodes) => occlude_keep_cycles(tree, nodes)
     None => ()
   }
-  tree.node_look_ids_into(occlude_keeps)
+  occlude_keep_node_looks(tree, self.clock)
   if occlude_keeps.length() > occlude_keeps_most {
     occlude_keeps.clear()
     return

@@ -3803,8 +3803,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     !has_perspectives &&
     !has_perspective_strips &&
     !has_particles &&
-    !has_nav_veils &&
-    !has_nav_clips &&
+    ((!has_nav_veils && !has_nav_clips) || !occlude_nav_active(tree, self.clock, self.width, self.height)) &&
     !has_raised &&
     !has_tree_scrims &&
     !tree.flights_now() &&
