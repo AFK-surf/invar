@@ -503,6 +503,30 @@ test "present_stats: the misses by reason summed over the window, in the JSON on
   t.dispose()
 }
 
+test "present_stats: surface diagnostics are sparse and the old sample is unchanged" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  let old = ps_part(1, 4, 4, [1, 0, 0, 3, 0, 0, 0, 0, 0, 0])
+  let diag = { ..old, pre_dirty_whole: 1, pre_dirty_n: 1, pre_parts_whole: 1, cur_area_shift: 0, cur_area_non_shift: 3, cur_area_45_70: 1, cur_area_gt_90: 2, ab_mask: 0 }
+  let check = fn(p : hostapi::SurfacePart, expected : String) {
+    t.push_present_sample({ ..ps_sample(5, 0, 0), surface_part: p })
+    ps_step(t, tick)
+    journal_said_shown(t.fake.time + 1.0)
+    match ps_json_part(said[said.length() - 1]) {
+      Some(j) => ps_check(j.stringify() == expected, "surface diagnostics: " + j.stringify())
+      None => ps_check(false, "surface_part missing")
+    }
+  }
+  check(old, "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3}}")
+  check(diag, "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3},\"precond_bits\":{\"dirty_whole\":1,\"dirty_n\":1,\"parts_whole\":1},\"cur_area_split\":{\"shift\":0,\"non_shift\":3,\"45_70\":1,\"gt_90\":2},\"ab_mask\":0}")
+  hang_summary_told(None)
+  t.dispose()
+}
+
 test "present_stats: what settled while away is let go of, what settled before the seal is the window's own" {
   let tick = signals::signal(0)
   let t = ps_tree(tick)
