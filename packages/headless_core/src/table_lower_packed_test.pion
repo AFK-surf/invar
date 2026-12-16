@@ -1,0 +1,71 @@
+test "Unicode case properties over every code point" {
+  let mut hash = 0xCBF29CE484222325UL
+  let mut changed = 0
+  let mut cased = 0
+  let mut ignorable = 0
+  let lower_ranges = table_cached_ranges(table_lower_once, table_lower_packed, 184, 4)
+  let cased_ranges = table_cached_ranges(table_cased_once, table_cased_packed, 158, 2)
+  let ignorable_ranges = table_cached_ranges(table_ignorable_once, table_ignorable_packed, 464, 2)
+  for cp = 0; cp <= 0x10FFFF; cp = cp + 1 {
+    let lower = table_lower_cp_in(lower_ranges, cp)
+    let c = if table_cased_in(cased_ranges, cp) { 1 } else { 0 }
+    let i = if table_ignorable_in(ignorable_ranges, cp) { 1 } else { 0 }
+    if lower != cp { changed = changed + 1 }
+    cased = cased + c
+    ignorable = ignorable + i
+    // FNV-1a over a little-endian u32 followed by the two one-byte properties.
+    for shift = 0; shift < 32; shift = shift + 8 {
+      hash = (hash ^ ((lower >> shift) & 255).to_int64().reinterpret_as_uint64()) * 1099511628211UL
+    }
+    hash = (hash ^ c.to_int64().reinterpret_as_uint64()) * 1099511628211UL
+    hash = (hash ^ i.to_int64().reinterpret_as_uint64()) * 1099511628211UL
+  }
+  debug_assert(hash == 0x9313EA41453D7FF8UL)
+  debug_assert(changed == 1461)
+  debug_assert(cased == 4632)
+  debug_assert(ignorable == 2794)
+}
+
+test "ASCII lowercase leaves all case tables cold" {
+  let saved_lower = table_test_swap(table_lower_once, None)
+  let saved_cased = table_test_swap(table_cased_once, None)
+  let saved_ignorable = table_test_swap(table_ignorable_once, None)
+  debug_assert(table_unicode_lower("A'Z.:^`az 019!") == "a'z.:^`az 019!")
+  debug_assert(!table_test_hot(table_lower_once))
+  debug_assert(!table_test_hot(table_cased_once))
+  debug_assert(!table_test_hot(table_ignorable_once))
+
+  debug_assert(table_unicode_lower("É") == "é")
+  debug_assert(table_test_hot(table_lower_once))
+  debug_assert(!table_test_hot(table_cased_once))
+  debug_assert(!table_test_hot(table_ignorable_once))
+  debug_assert(table_unicode_lower("AΣ") == "aς")
+  debug_assert(table_test_hot(table_cased_once))
+  debug_assert(table_test_hot(table_ignorable_once))
+  let _ = table_test_swap(table_lower_once, saved_lower)
+  let _ = table_test_swap(table_cased_once, saved_cased)
+  let _ = table_test_swap(table_ignorable_once, saved_ignorable)
+}
+
+test "Unicode lowercase context, supplementary planes and invalid UTF-8" {
+  debug_assert(table_unicode_lower("AΣΣ") == "aσς")
+  debug_assert(table_unicode_lower("AΣ!Σ") == "aς!σ")
+  debug_assert(table_unicode_lower("İ") == "i\u{0307}")
+  debug_assert(table_unicode_lower("A'\u{0301}Σ.\u{0301}!") == "a'\u{0301}ς.\u{0301}!")
+  debug_assert(table_unicode_lower("A'\u{0301}Σ.\u{0301}B") == "a'\u{0301}σ.\u{0301}b")
+  debug_assert(table_unicode_lower("\u{10400}\u{1E900}\u{E0100}") == "\u{10428}\u{1E922}\u{E0100}")
+  debug_assert(table_unicode_lower("A\xFFΣ\xC2B") == "a\xFFσ\xC2b")
+}
+
+fn table_test_swap(slot : Mutex[Option[ImmArray[Int]]], value : Option[ImmArray[Int]]) -> Option[ImmArray[Int]] {
+  let saved = slot.lock()
+  slot.set(value)
+  slot.unlock()
+  saved
+}
+
+fn table_test_hot(slot : Mutex[Option[ImmArray[Int]]]) -> Bool {
+  let hot = slot.lock() is Some(_)
+  slot.unlock()
+  hot
+}
