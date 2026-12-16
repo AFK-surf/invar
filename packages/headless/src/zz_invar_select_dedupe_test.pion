@@ -1,0 +1,199 @@
+import "headless_core"
+import "signals"
+import "view"
+
+#derive(Eq)
+enum SelectFruit {
+  AppleKey
+  ApricotKey
+}
+
+#derive(Eq)
+enum SelectShade {
+  AmberKey
+  AquaKey
+}
+
+test "Selector: keyboard navigation skips disabled keys and respects the open state" {
+  let handles : Array[Selector[Int]] = []
+  let keys = fn() { [1, 2, 3, 4] }
+  let tree = fms_tree(fn(root) {
+    selector(root, fn() { "Count" }, keys, keys, fn(k) { "\{k}" }, fn(_, s) {
+      handles.push(s)
+    }, initial_selected=[9, 3, 1], key_disabled=fn(k) { k == 2 })
+  })
+  let s = handles[0]
+  let press = fn(code : Int) { s.handle_key(fms_key(code), 10.0) }
+  fms_assert(press(headless_core::key_down) && s.active_key() == Some(3), "open on first valid selection")
+  fms_assert(press(headless_core::key_up) && s.active_key() == Some(1), "skip disabled")
+  fms_assert(press(headless_core::key_up) && s.active_key() == Some(4), "wrap")
+  fms_assert(press(headless_core::key_home) && s.active_key() == Some(1), "home")
+  fms_assert(press(headless_core::key_end) && s.active_key() == Some(4), "end")
+  fms_assert(press(headless_core::key_page_up) && s.active_key() == Some(1), "page up clamps")
+  fms_assert(press(headless_core::key_page_down) && s.active_key() == Some(4), "page down clamps")
+  fms_assert(press(headless_core::key_space) && s.selected_keys() == [4] && !s.is_open(), "space chooses")
+  fms_assert(press(headless_core::key_delete) && s.selected_keys().length() == 0, "delete clears")
+  fms_assert(press(headless_core::key_enter) && press(headless_core::key_enter) && s.selected_keys() == [1], "enter opens and chooses")
+  fms_assert(press(headless_core::key_backspace) && s.selected_keys().length() == 0, "backspace clears")
+  fms_assert(press(headless_core::key_space) && press(headless_core::key_escape) && !s.is_open(), "escape closes")
+  fms_assert(press(headless_core::key_up) && !press(headless_core::key_tab) && !s.is_open(), "tab passes through")
+  tree.dispose()
+  fms_assert(!press(headless_core::key_enter), "disposed root ignores keys")
+}
+
+test "Selector: enum typeahead and controlled multi-selection stay independent" {
+  let fruits : Array[Selector[SelectFruit]] = []
+  let shades : Array[Selector[SelectShade]] = []
+  let fruit_keys = fn() { [SelectFruit::AppleKey, SelectFruit::ApricotKey] }
+  let shade_keys = fn() { [SelectShade::AmberKey, SelectShade::AquaKey] }
+  let chosen = signals::signal([SelectShade::AmberKey])
+  let opened = signals::signal(false)
+  let filtered = signals::signal(false)
+  let tree = fms_tree(fn(root) {
+    selector(root, fn() { "Fruit" }, fruit_keys, fruit_keys,
+      fn(k) { if k == SelectFruit::AppleKey { "Apple" } else { "Apricot" } },
+      fn(_, s) { fruits.push(s) })
+    selector(root, fn() { "Shade" }, shade_keys,
+      fn() { if filtered.get() { [SelectShade::AquaKey] } else { shade_keys() } },
+      fn(_) { "Shade" }, fn(_, s) { shades.push(s) },
+      multiple=true, filterable=true,
+      selected_by=fn() { chosen.get() }, open_by=fn() { opened.get() },
+      on_open_change=fn(next) { opened.set(next) },
+      on_selection_change=fn(next) { chosen.set(next) },
+      on_query_change=fn(q) { filtered.set(q != "") })
+  })
+  let f = fruits[0]
+  let s = shades[0]
+  s.set_open(true)
+  fms_step(tree)
+  fms_assert(s.active_key() == Some(SelectShade::AmberKey), "controlled landing")
+  s.set_query("aq")
+  fms_assert(s.active_key() == Some(SelectShade::AquaKey), "reconciled after filtering")
+  fms_assert(!s.handle_key(fms_key(headless_core::key_space), 20.0), "space stays with input")
+  fms_assert(s.handle_key(fms_key(headless_core::key_enter), 30.0), "choose filtered item")
+  fms_assert(s.selected_keys() == shade_keys() && s.is_open(), "hidden selection preserved")
+  let a = fms_key(headless_core::key_char_base + 97)
+  fms_assert(f.handle_key(a, 100.0) && f.is_selected(SelectFruit::AppleKey), "prefix")
+  fms_assert(f.handle_key(a, 200.0) && f.is_selected(SelectFruit::ApricotKey), "repeat cycles")
+  fms_assert(f.handle_key(a, 800.0) && f.is_selected(SelectFruit::AppleKey), "expired buffer")
+  fms_assert(!f.is_open() && s.is_open(), "independent state")
+  fms_assert(!physical_equal(s.core.land_active, selector_noop), "controlled landing installed")
+  tree.dispose()
+  fms_assert(physical_equal(s.core.land_active, selector_noop), "controlled landing released")
+}
+
+test "Selector: popup focus, foreign nodes and external scope lifetime" {
+  let handles : Array[Selector[String]] = []
+  let views : Array[view::View] = []
+  let mounted = signals::signal(true)
+  let keys = fn() { ["a", "b"] }
+  let tree = fms_tree(fn(root) {
+    let external = root.box(fn(v) { v.focusable(true, keys=0) })
+    views.push(external)
+    views.push(root.box(fn(v) { v.focusable(true, keys=0) }))
+    root.show(fn() { mounted.get() }, fn(host) {
+      selector(host, fn() { "Letter" }, keys, keys, fn(k) { k }, fn(v, s) {
+        handles.push(s)
+        s.trigger(v, fn(_, _) { () })
+        s.add_scope(external)
+        s.add_scope(external)
+        s.popup(v, fn(p) {
+          views.push(s.listbox(p, fn(lb) {
+            for key in keys() {
+              s.option(lb, key, fn() { key }, fn(_, _, _) { () })
+            }
+          }))
+        })
+      }, filterable=true, initial_selected=["a"])
+    })
+  })
+  let s = handles[0]
+  s.set_open(true)
+  fms_step(tree)
+  fms_assert(s.controls_id() == Some(views[2].id()), "listbox registered")
+  fms_assert(tree.focused_now().0 is Option::None && tree.key_at(headless_core::key_down, 0, 20.0), "top popup takes keys without focus")
+  fms_assert(s.active_key() == Some("b"), "advanced without focus")
+  let foreign = fms_tree(fn(root) {
+    s.add_scope(root)
+    s.popup(root, fn(p) { s.listbox(p, fn(_) { () }) })
+    views.push(s.clear_button(root, fn(_, _) { () }))
+  })
+  views[3].press()
+  fms_assert(s.controls_id() == Some(views[2].id()) && s.selected_keys() == ["a"], "foreign listbox and clear ignored")
+  fms_assert(foreign.root().combobox_scope() is Option::None, "foreign scope ignored")
+  foreign.dispose()
+  views[0].ask_focus()
+  fms_step(tree, now=32.0)
+  fms_assert(s.owns_focus() && views[0].combobox_scope() is Some(_), "external scope lent")
+  fms_assert(tree.key_at(headless_core::key_up, 0, 40.0) && s.active_key() == Some("a"), "external scope forwards once")
+  views[1].ask_focus()
+  fms_step(tree, now=48.0)
+  fms_assert(!s.is_open(), "blur closes")
+  fms_assert(!physical_equal(s.core.dispatch_key, selector_no_key) &&
+    !physical_equal(s.core.active_descendant, selector_no_descendant), "scope callbacks installed")
+  mounted.set(false)
+  fms_step(tree, now=64.0)
+  fms_assert(physical_equal(s.core.dispatch_key, selector_no_key) &&
+    physical_equal(s.core.active_descendant, selector_no_descendant) &&
+    physical_equal(s.core.land_active, selector_noop), "root released typed callbacks")
+  fms_assert(!s.node().alive() && views[0].combobox_scope() is Option::None, "external scope released")
+  views[0].ask_focus()
+  fms_assert(!tree.key_at(headless_core::key_down, 0, 80.0), "external handler removed")
+  tree.dispose()
+}
+
+test "Selector: external trigger survives root removal" {
+  let handles : Array[Selector[String]] = []
+  let trigs : Array[view::View] = []
+  let opens : Array[Bool] = []
+  let mounted = signals::signal(true)
+  let keys = fn() { ["a", "b"] }
+  let tree = fms_tree(fn(root) {
+    let th = root.box(fn(_) { () })
+    root.show(fn() { mounted.get() }, fn(host) {
+      selector(host, fn() { "L" }, keys, keys, fn(k) { k }, fn(_, s) {
+        handles.push(s)
+        trigs.push(s.trigger(th, fn(_, _) { () }))
+      }, on_open_change=fn(n) { opens.push(n) })
+    })
+  })
+  let s = handles[0]
+  trigs[0].press()
+  fms_step(tree, now=20.0)
+  fms_assert(s.is_open() && opens == [true], "opened before unmount")
+  trigs[0].press()
+  mounted.set(false)
+  fms_step(tree, now=40.0)
+  fms_assert(trigs[0].alive() && !s.node().alive() && opens == [true, false], "only trigger remains")
+  trigs[0].press()
+  fms_step(tree, now=60.0)
+  fms_assert(s.is_open() && opens == [true, false, true], "live trigger reopens after unmount")
+  tree.dispose()
+}
+
+test "Selector: external trigger works with dead in_node root" {
+  let handles : Array[Selector[String]] = []
+  let trigs : Array[view::View] = []
+  let opens : Array[Bool] = []
+  let deads : Array[view::View] = []
+  let mounted = signals::signal(true)
+  let keys = fn() { ["a", "b"] }
+  let tree = fms_tree(fn(root) {
+    root.show(fn() { mounted.get() }, fn(host) { deads.push(host.box(fn(_) { () })) })
+  })
+  mounted.set(false)
+  fms_step(tree, now=20.0)
+  let dead = deads[0]
+  let live = tree.root()
+  selector(dead, fn() { "L" }, keys, keys, fn(k) { k }, fn(_, s) {
+    handles.push(s)
+    trigs.push(s.trigger(live, fn(_, _) { () }))
+  }, on_open_change=fn(n) { opens.push(n) }, in_node=true)
+  fms_step(tree, now=40.0)
+  let s = handles[0]
+  fms_assert(!dead.alive() && trigs[0].alive(), "live trigger with dead owner")
+  trigs[0].press()
+  fms_step(tree, now=60.0)
+  fms_assert(s.is_open() && opens == [true], "live trigger opens without mounted owner")
+  tree.dispose()
+}
