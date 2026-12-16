@@ -281,7 +281,72 @@ async function phoneScreen() {
   return `first frame ${phone.perf.navToFirstFrameMs} ms (375x812)`;
 }
 
+// Hold the first nonzero drop while the host compiles another shader. Like the
+// host, retain only the latest submission and replay it without a Wasm frame.
+async function openingAfterShaderWait() {
+  await size(1440, 900, false);
+  function install() {
+    Object.defineProperty(window, '__mbhost', { configurable: true, set(H) {
+      Object.defineProperty(window, '__mbhost', { configurable: true, writable: true, value: H });
+      const present = H.present, waiting = H.isShaderWaiting, post = H.post;
+      const trace = window.openingTrace = { visibility: [], deferred: 0, drift: 0 };
+      let cached;
+      H.isShaderWaiting = () => !!cached || waiting();
+      H.post = (channel, value, bytes) => {
+        if (channel === 'site:visible') {
+          trace.visibility.push({ visible: JSON.parse(value), during: !!cached, after: !!trace.elapsed });
+        }
+        return post(channel, value, bytes);
+      };
+      H.present = (buf, n, ...ground) => {
+        let width = 0;
+        for (let i = 0; i < n * 64; i += 64) {
+          if (buf[i + 5] === 6 && Math.abs(buf[i] + buf[i + 2] / 2 - 720) < 2 &&
+              Math.abs(buf[i + 1] + buf[i + 3] / 2 - 300) < 5) width = buf[i + 2];
+        }
+        if (!trace.start && width > 0 && width < 168) {
+          trace.start = performance.now();
+          trace.first = width;
+          setTimeout(() => {
+            trace.elapsed = performance.now() - trace.start;
+            trace.replay = trace.latest;
+            present(...cached);
+            cached = null;
+          }, 1300);
+        }
+        if (trace.start && !trace.elapsed) {
+          if (width !== trace.first) trace.drift++;
+          trace.latest = width;
+          trace.deferred++;
+          cached = [buf.slice(), n, ...ground];
+          return 'deferred';
+        }
+        const result = present(buf, n, ...ground);
+        if (trace.elapsed && result === 'presented') {
+          if (width > trace.first && width < 168) trace.middle ??= width;
+          trace.last = width;
+        }
+        return result;
+      };
+    } });
+  }
+  const hook = await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + install + ')()' });
+  await start('?lang=en');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: hook.identifier });
+  await until(() => evaluate('window.openingTrace.last === 168'), 20000);
+  const t = await evaluate('window.openingTrace');
+  const paused = t.visibility.filter(v => v.during);
+  const resumed = t.visibility.find(v => v.after);
+  const duplicate = t.visibility.some((v, i) => i && v.visible === t.visibility[i - 1].visible);
+  if (!(t.deferred && !t.drift && t.replay === t.first && t.middle > t.first && t.middle < 168 && t.last === 168 &&
+        paused.length === 1 && !paused[0].visible && resumed?.visible && !duplicate)) {
+    fail('drop skipped its shader wait: ' + JSON.stringify(t));
+  }
+  mark('drop resumed after shader wait ' + JSON.stringify(t));
+}
+
 const said = [];
+if (part !== 'a') await openingAfterShaderWait();
 if (part !== 'b') said.push(await desktopAndLanguage());
 if (part !== 'a') said.push(await playersAndFailures());
 if (part !== 'b') said.push(await phoneScreen());
