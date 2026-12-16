@@ -1016,6 +1016,72 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, 
   n
 }
 
+/// Whether instance `k` of `a` is a solid fill over all of a window `w` x `h` points, wholly square: the solid fill
+/// `Damage::cover_add` takes as a cover (its colour opaque, not turned, tagged, adaptive nor faded), with no corner of
+/// its own, of its clip's shape or of a core, nothing cut out of it, its box within its border and its square clip
+/// both over the whole window, as is its outer clip where it has one. What is drawn before such a fill, in no layer, is
+/// never seen.
+pub fn inst_covers_window(a : FixedArray[Float], k : Int, w : Double, h : Double) -> Bool {
+  if k < 0 || k >= a.length() / inst_size {
+    return false
+  }
+  let o = k * inst_size
+  if (a[o + 5] + f_half).to_int() != 0 {
+    return false
+  }
+  let solid = a[o + 11] == f1 &&
+  a[o + 7] == f0 &&
+  a[o + 32] == f0 &&
+  a[o + 21] == f0 &&
+  a[o + 22] == f0 &&
+  a[o + 23] == f0 &&
+  a[o + 53] == f0 &&
+  a[o + 55] == f0 &&
+  a[o + 57] == f0 &&
+  a[o + 59] == f0
+  if !solid {
+    return false
+  }
+  for j in 24..<28 {
+    if a[o + j] != f0 {
+      return false
+    }
+  }
+  for j in 36..<40 {
+    if a[o + j] != f0 {
+      return false
+    }
+  }
+  for j in 44..<48 {
+    if a[o + j] != f0 {
+      return false
+    }
+  }
+  let ax = a[o].to_double()
+  let ay = a[o + 1].to_double()
+  let aw = a[o + 2].to_double()
+  let ah = a[o + 3].to_double()
+  let border = if a[o + 6] > f0 && a[o + 15] != f1 { a[o + 6].to_double() } else { 0.0 }
+  ax + border <= 0.0 &&
+  ay + border <= 0.0 &&
+  ax + aw - border >= w &&
+  ay + ah - border >= h &&
+  a[o + 16].to_double() <= 0.0 &&
+  a[o + 17].to_double() <= 0.0 &&
+  a[o + 18].to_double() >= w &&
+  a[o + 19].to_double() >= h &&
+  // (its outer clip, where it has one, over the whole window too)
+  (
+    (a[o + 40] == f0 && a[o + 41] == f0 && a[o + 42] == f0 && a[o + 43] == f0) ||
+    (
+      a[o + 40].to_double() <= 0.0 &&
+      a[o + 41].to_double() <= 0.0 &&
+      a[o + 42].to_double() >= w &&
+      a[o + 43].to_double() >= h
+    )
+  )
+}
+
 fn Damage::cover_put_raw(self : Damage, j : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
   self.cover_logged_raw(j, x0, y0, x1, y1)
   self.covers[j * 4] = x0

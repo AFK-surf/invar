@@ -1,0 +1,145 @@
+// Paint-walk occlusion by a full-window opaque cover (zz_invar_overlay_occlude.pion; pionc bench, stripped from every
+// other build): a frame of a picture viewer over a page of 160 cards (about 1,000 nodes with words), something in the
+// viewer changed each frame, the page passed over or gone through.
+
+import "signals"
+import "view"
+
+///|
+fn occlude_bench_tree(caption : signals::Signal[Int]) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.scroll_box(fn(body : view::View) {
+      for i in 0..<160 {
+        let idx = i
+        body.box(fn(card : view::View) {
+          card.row(view::Live::Is(true)).height(view::Live::Is(Some(64.0))).pad_xy(12.0, 8.0).gap(8.0)
+          card.bg(0xFFFFFFFFL).r(12.0).edge(view::Live::Is((1.0, 0x0000001AL)))
+          card.box(fn(thumb : view::View) {
+            let _ = thumb.width(view::Live::Is(Some(48.0))).height(view::Live::Is(Some(48.0))).bg(0xD8E0ECFFL).r(8.0)
+          })
+          card.box(fn(text : view::View) {
+            text.box(fn(t : view::View) { let _ = t.words(view::Live::Is("Card \{idx}: a title that is long enough")) })
+            text.box(fn(t : view::View) { let _ = t.words(view::Live::Is("subtitle \{idx} with some more words")) })
+          })
+          let _ = card.box(fn(pill : view::View) {
+            let _ = pill.bg(0xE8EEF8FFL).r(6.0).pad_xy(6.0, 2.0).words(view::Live::Is("#\{idx}"))
+          })
+        })
+      }
+    })
+    root.box(fn(v : view::View) {
+      v.over(view::Live::Is(true)).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+      .bg(0x000000FFL)
+      v.box(fn(pic : view::View) {
+        let _ = pic.width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(520.0))).bg(0x334455FFL)
+      })
+      v.box(fn(w : view::View) {
+        let _ = w.words(view::Live::By(fn() { "photo \{caption.get()} of 160" }), ink=0xFFFFFFFFL)
+      })
+    })
+  }
+}
+
+///|
+fn occlude_bench_setup(on : Bool, caption : signals::Signal[Int], grid~ : Bool = false) -> Tester {
+  set_view_cull_enabled(true)
+  occlude_enabled.v = on
+  let t = Tester::tree(if grid { occlude_bench_grid(caption) } else { occlude_bench_tree(caption) }, w=390.0, h=844.0, scale=3.0)
+  // (each frame as a host has it: not painted again whole to be compared)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  t
+}
+
+///|
+/// A page of 120 tiles that all show at once (each a rounded, edged tile with words), under the same viewer.
+fn occlude_bench_grid(caption : signals::Signal[Int]) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      page.row(view::Live::Is(true)).wraps(view::Live::Is(Some(2.0))).width(view::Live::Is(Some(390.0)))
+      for i in 0..<120 {
+        let idx = i
+        page.box(fn(tile : view::View) {
+          tile.width(view::Live::Is(Some(94.0))).height(view::Live::Is(Some(26.0))).bg(0xFFFFFFFFL).r(6.0)
+          tile.edge(view::Live::Is((1.0, 0x0000001AL)))
+          tile.box(fn(t : view::View) { let _ = t.words(view::Live::Is("tile \{idx} text")) })
+        })
+      }
+    })
+    root.box(fn(v : view::View) {
+      v.over(view::Live::Is(true)).width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(844.0)))
+      .bg(0x000000FFL)
+      v.box(fn(pic : view::View) {
+        let _ = pic.width(view::Live::Is(Some(390.0))).height(view::Live::Is(Some(520.0))).bg(0x334455FFL)
+      })
+      v.box(fn(w : view::View) {
+        let _ = w.words(view::Live::By(fn() { "photo \{caption.get()} of 160" }), ink=0xFFFFFFFFL)
+      })
+    })
+  }
+}
+
+///|
+bench "overlay occlude: picture viewer over 160 cards, a caption changed each frame (occlusion off)" {
+  let caption = signals::signal(0)
+  let t = occlude_bench_setup(false, caption)
+  bench_loop {
+    caption.set(caption.untracked() + 1)
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+  occlude_enabled.v = true
+}
+
+///|
+bench "overlay occlude: picture viewer over 160 cards, a caption changed each frame (occlusion on)" {
+  let caption = signals::signal(0)
+  let t = occlude_bench_setup(true, caption)
+  bench_loop {
+    caption.set(caption.untracked() + 1)
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
+
+///|
+bench "overlay occlude: paint alone, viewer over a scrolled page of 160 cards (occlusion off)" {
+  let caption = signals::signal(0)
+  let t = occlude_bench_setup(false, caption)
+  bench_loop {
+    paint_frame(g(), t.time())
+  }
+  t.dispose()
+  occlude_enabled.v = true
+}
+
+///|
+bench "overlay occlude: paint alone, viewer over a scrolled page of 160 cards (occlusion on)" {
+  let caption = signals::signal(0)
+  let t = occlude_bench_setup(true, caption)
+  bench_loop {
+    paint_frame(g(), t.time())
+  }
+  t.dispose()
+}
+
+///|
+bench "overlay occlude: paint alone, viewer over 120 tiles all in sight (occlusion off)" {
+  let caption = signals::signal(0)
+  let t = occlude_bench_setup(false, caption, grid=true)
+  bench_loop {
+    paint_frame(g(), t.time())
+  }
+  t.dispose()
+  occlude_enabled.v = true
+}
+
+///|
+bench "overlay occlude: paint alone, viewer over 120 tiles all in sight (occlusion on)" {
+  let caption = signals::signal(0)
+  let t = occlude_bench_setup(true, caption, grid=true)
+  bench_loop {
+    paint_frame(g(), t.time())
+  }
+  t.dispose()
+}

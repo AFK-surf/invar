@@ -1,0 +1,499 @@
+import "damage"
+import "signals"
+import "view"
+
+// Paint-walk occlusion by a full-window opaque cover (`Ctx::view_paint`, `view_host.pion`).
+//
+// A node drawn over the whole window with a solid opaque ground (a full-screen picture viewer, an opaque page or modal
+// layer over the pages) hides everything drawn before it. The frame's instances already lose what it hides once they
+// are made (damage's `Damage::occlude`), but only after the paint has walked all of it: every node of the pages under
+// it gone through, its words laid out and its glyphs looked up, its pictures warmed, its instances made. Here the walk
+// passes over each node drawn before the cover whole, with all it holds, before going through any of it.
+//
+// What is a cover is never guessed. A node is taken as one only where the frame before drew it as one
+// (`occlude_verify`: an instance of its own, a solid fill with no rounded corner, turn, fade or cut-out, its box and
+// its clip both over the whole window, no layer, lens or group open round it), and where this frame, before anything
+// is drawn, finds it still so (`occlude_begin`: the walk's own placing gone through on the way to it alone, each node
+// on that way and the cover itself as plain as the paint draws them flat; its opacity whole). Anything the walk could
+// draw apart from its order (raised blocks, flights, reveals, perspective, particles, the navigation's veils and clips,
+// a scrim, an old frame's layers, the window's own layers raised, a row or list kept as drawn, a magnifier anywhere:
+// what it shows is drawn from what is drawn before it) turns it off for the frame.
+// Only the paint's own walk passes over anything (`dr.mode == 0`): the hit walk, layout, what is read out and found,
+// and what a shot or a dry run draws are as ever, as is the Tester's whole frame drawn to compare (looks_ref_pass).
+// What holds the focus is never passed over (its touch handles are drawn over everything, `Ctx::paint_top`): a field's
+// path is gone through, the rest passed over; a focus in a document surface, an island hosted or an old view's turns
+// it off for the frame (what they draw over everything is drawn apart from the path to them). Nor is what holds a cycle
+// look or a node look: its look asks for the frames it is drawn in as ever. Nor where the window's size in pixels is
+// not whole (its last row or column of pixels drawn in part over what is under it).
+
+///|
+/// Whether the paint may pass over what a full-window opaque cover hides at all (the cull's own switch,
+/// set_view_cull_enabled, turns it off too): off, every node is gone through as before (tests compare the two).
+// invar-process-global: switch shared by every tree's paint
+let occlude_enabled : signals::Ref[Bool] = signals::ref_new(true)
+
+///|
+/// Each window's tree's (by its physical identity, Tree::phys_id) cover as the frame before drew it (occlude_verify).
+// invar-process-global: process-wide occlusion cache keyed by tree phys_id
+let occlude_seen : Map[Int, view::NodeId] = Map::new()
+
+///|
+/// The place in the order of the cover the paint now going through the tree passes over what is before (-1: none).
+// invar-process-global: set as `Ctx::view_paint` begins its walk, cleared as it ends
+let occlude_ord : signals::Ref[Int] = signals::ref_new(-1)
+
+///|
+/// The cover the paint now going through the tree passes over what is before (occlude_ord's).
+// invar-process-global: set as `Ctx::view_paint` begins its walk
+let occlude_id : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+
+///|
+/// What is never passed over, nor what holds it: what holds the focus, and the nodes of the tree in a cycle look or a
+/// node look (none in any: empty). Cleared and filled again as each paint begins, kept to be filled again.
+// invar-process-global: set as `Ctx::view_paint` begins its walk
+let occlude_keeps : Array[view::NodeId] = []
+
+///|
+/// The most nodes kept (occlude_keeps) a frame passes over anything with: each node before the cover is asked whether it
+/// holds each of them.
+let occlude_keeps_most : Int = 32
+
+///|
+/// Whether the paint now going through the tree may find a cover (occlude_verify), as it may pass over what one hides.
+// invar-process-global: set as `Ctx::view_paint` begins its walk, cleared as it ends
+let occlude_live : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// The last cover the paint now going through the tree drew (at -1: none), kept for the next frame as it ends.
+// invar-process-global: set as `Ctx::view_paint` walks
+let occlude_found : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+
+///|
+/// How many nodes the walk passed over whole under a cover, with all they hold, since the trees were last let go
+/// (tests, benchmarks).
+// invar-process-global: counter
+let occlude_passed : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// The window's trees (by Tree::phys_id) whose last paint passed over anything under a cover: their next frame is
+/// painted, never one of the looks alone (frame_watch.pion's looks_frame: the last paint's instances, each look applied,
+/// would show a look of the cover itself, its opacity on its way down, over none of what it hid).
+// invar-process-global: process-wide occlusion cache keyed by tree phys_id
+let occlude_hid : Map[Int, Bool] = Map::new()
+
+///|
+/// How many nodes occlude_passed counted as the paint now going through the tree began.
+// invar-process-global: set as `Ctx::view_paint` begins its walk
+let occlude_passed_from : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// What is kept let go, with the trees it is of (view_forget).
+fn occlude_forget() -> Unit {
+  occlude_seen.clear()
+  occlude_hid.clear()
+  occlude_ord.v = -1
+  occlude_live.v = false
+  occlude_passed.v = 0
+  occlude_keeps.clear()
+}
+
+///|
+/// The cover kept for tree `phys` let go, with its window (window_close_inner, window_gone).
+fn occlude_let_go(phys : Int) -> Unit {
+  occlude_seen.remove(phys)
+  occlude_hid.remove(phys)
+}
+
+///|
+/// The paint flags of what is never a cover, nor on the way to one: grown and cut, flying, a lens, fading or cut softly,
+/// stretched, a section's slot, over a scrim (turned: where its turn is not none, occlude_plain).
+let occlude_way_flags : Int = view::PAINT_GROWN_CUT |
+view::PAINT_LIFT |
+view::PAINT_LENS |
+view::PAINT_FADES_OR_SOFT |
+view::PAINT_STRETCH |
+view::PAINT_SECTION_SLOT |
+view::PAINT_OVER_SCRIM
+
+///|
+/// And what is never a cover itself besides: its ground drawn in a box of its own, its corners round.
+let occlude_cover_flags : Int = occlude_way_flags | view::PAINT_GROUND_DRAWN | view::PAINT_CORNERS_ROUND
+
+///|
+/// Whether `p` draws what it holds as plainly as it is placed: no layer, lens, glass, blur, look or cut-out of its own,
+/// its group opacity whole, not turned, not slid (View::slides: what it holds faded as one, a header's way).
+fn occlude_plain(tree : view::Tree, p : view::PaintNode, pflags : Int, flags : Int, cycling : Bool) -> Bool {
+  (pflags & flags) == 0 &&
+  !cycling &&
+  !p.has_glass &&
+  !(p.blur > 0.0) &&
+  !p.hosted &&
+  p.bones == 0L &&
+  !p.adaptive_ink &&
+  !p.clips_self &&
+  ((pflags & view::PAINT_GROUP_ALPHA) == 0 || tree.group_alpha_of(p.id) >= 1.0) &&
+  ((pflags & view::PAINT_TURN) == 0 || tree.turn_angle_of(p.id) == 0.0) &&
+  !tree.has_node_look(p.at) &&
+  tree.scroll_off_by(p.id) < 0 &&
+  tree.clip_out_of(p.id) is None
+}
+
+///|
+/// Whether `p`'s box, drawn at (x, y) as big as `s`, holds all of the window (`w` x `h` points), square.
+fn occlude_over_window(p : view::PaintNode, x : Double, y : Double, s : Double, w : Double, h : Double) -> Bool {
+  s > 0.0 &&
+  x <= 0.0 &&
+  y <= 0.0 &&
+  x + p.w * s >= w &&
+  y + p.h * s >= h &&
+  !(p.radius > 0.0) &&
+  (
+    match p.corners {
+      Some((a, b, c, d)) => !(a > 0.0) && !(b > 0.0) && !(c > 0.0) && !(d > 0.0)
+      None => true
+    }
+  )
+}
+
+///|
+/// Whether `p` (with the walk's paint flags `pflags`, drawn at (x, y), as opaque as `a`, as big as `s`) would be drawn
+/// as a cover of the window (`w` x `h` points): over all of it, square, its ground solid and opaque, its opacity whole,
+/// no notch cut into its top and no border drawn round its ground (either drawn from the frame they are first set in,
+/// the ground under them not whole).
+fn occlude_cover_like(tree : view::Tree, p : view::PaintNode, pflags : Int, x : Double, y : Double, a : Double, s : Double, w : Double, h : Double, cycling : Bool) -> Bool {
+  a >= 1.0 &&
+  (p.ground & 0xFFL) == 0xFFL &&
+  !tree.has_notch_at(p.at) &&
+  !(p.edge_w > 0.0) &&
+  occlude_over_window(p, x, y, s, w, h) &&
+  occlude_plain(tree, p, pflags, occlude_cover_flags, cycling)
+}
+
+///|
+/// Whether `p` is in a cycle look of the frame's (`cycle`: by node, ui::cycle_look).
+fn occlude_cycling(cycle : Option[ByNode[Option[CycleLook]]], p : view::PaintNode) -> Bool {
+  match cycle {
+    Some(nodes) => nodes.get_at(p.id.at, p.id.gen) is Some(Some(_))
+    None => false
+  }
+}
+
+///|
+/// Whether a window `w` x `h` points drawn `scale` pixels to the point is a whole number of pixels each way: where not,
+/// its last row and column of pixels are drawn in part, a cover's edge blended with what is under it.
+fn occlude_exact_pixels(w : Double, h : Double, scale : Double) -> Bool {
+  scale > 0.0 && w * scale == (w * scale).floor() && h * scale == (h * scale).floor()
+}
+
+///|
+/// The nodes of `cycle` (a tree's, by node) in a cycle look now and living in `tree`, kept (occlude_keeps).
+fn occlude_keep_cycles(tree : view::Tree, cycle : ByNode[Option[CycleLook]]) -> Unit {
+  if cycle.count == 0 {
+    return
+  }
+  let pages = cycle.page_of.length()
+  for pi in 0..<pages {
+    for off in 0..<by_node_page_size {
+      let at = (pi << by_node_page_shift) | off
+      let i = cycle.slot_at(at)
+      if i < 0 {
+        break
+      }
+      let gen = cycle.gens[i]
+      if gen >= 0 && cycle.vals[i] is Some(Some(_)) {
+        let id = view::NodeId::{ at, gen }
+        if tree.lives(id) {
+          occlude_keeps.push(id)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Whether the paint drew a cover of the window from instance `from` on: an instance of its own a solid square fill over
+/// the whole window and its clip (damage's `inst_covers_window`), nothing grouping it or layered before that.
+fn Ctx::occlude_drew_cover(self : Ctx, from : Int) -> Bool {
+  let inst = self.inst
+  let mut k = from
+  while k < self.ninst {
+    let kind = (inst[k * inst_size + 5] + 0.5f).to_int()
+    if kind == 8 || kind == 13 || kind == 14 || kind == 15 {
+      return false
+    }
+    if kind == 0 && damage::inst_covers_window(inst, k, self.width, self.height) {
+      return true
+    }
+    k = k + 1
+  }
+  false
+}
+
+///|
+/// Whether the old frame painted round the tree has any layer of its own (its menus, sheets, scrims): what is drawn over
+/// it (View::over_scrim) apart from the tree's order.
+fn occlude_old_layers(self : Ctx, root : Int) -> Bool {
+  if root < 0 || root >= self.nodes.length() {
+    return true
+  }
+  let mut ch = self.nodes[root].first
+  while ch >= 0 {
+    let n = self.nodes[ch]
+    if n.layer || n.portal {
+      return true
+    }
+    ch = n.next
+  }
+  false
+}
+
+///|
+/// As a paint of tree `phys` begins its walk (`paint`: the paint's own, else nothing done): where the frame before drew a cover and nothing it draws this frame may be
+/// drawn apart from its order (`allowed`), the way to it gone through as the walk places it, the cover checked still one
+/// (occlude_cover_like); found so, what is before it is passed over (occlude_passes).
+fn occlude_begin(self : Ctx, tree : view::Tree, phys : Int, root : Int, paint : Bool, allowed : Bool, cycle : Option[ByNode[Option[CycleLook]]]) -> Unit {
+  occlude_ord.v = -1
+  if !paint {
+    // (a hit's walk, a shot's, a dry run's or the Tester's whole frame drawn to compare: nothing passed over, what the
+    // paint keeps left as it is)
+    occlude_live.v = false
+    return
+  }
+  occlude_passed_from.v = occlude_passed.v
+  occlude_found.v = view::NodeId::{ at: -1, gen: -1 }
+  occlude_keeps.clear()
+  occlude_live.v = allowed &&
+  occlude_enabled.v &&
+  view_cull_enabled.v &&
+  occlude_exact_pixels(self.width, self.height, self.scale) &&
+  !occlude_old_layers(self, root)
+  if !occlude_live.v {
+    return
+  }
+  let cid = match occlude_seen.get(phys) {
+    Some(id) => id
+    None => return
+  }
+  if !tree.lives(cid) {
+    return
+  }
+  let w = self.width
+  let h = self.height
+  let mut found = -1
+  let mut blocked = false
+  tree.each_drawn_paint_nodes_ord(fn(ord, pflags, p, x, y, a, s, _, _) {
+    if found >= 0 || blocked {
+      return true
+    }
+    let pid = p.id
+    if pid.at == cid.at && pid.gen == cid.gen {
+      if occlude_cover_like(tree, p, pflags, x, y, a, s, w, h, occlude_cycling(cycle, p)) {
+        found = ord
+      } else {
+        blocked = true
+      }
+      return true
+    }
+    if !tree.holds_in_order_at(pid.at, pid.gen, cid.at, cid.gen) {
+      // (not on the way to it: what it holds not looked at)
+      return true
+    }
+    // (on the way to it: drawn plainly, and cutting nothing of the window where it cuts what it holds: its clip square
+    // and over all of the window, cut across nowhere, past its foot by nothing, its ground drawn in its box, no border)
+    if !occlude_plain(tree, p, pflags, occlude_way_flags, occlude_cycling(cycle, p)) ||
+    (
+      p.clips &&
+      (
+        !occlude_over_window(p, x, y, s, w, h) ||
+        (pflags & (view::PAINT_CORNERS_ROUND | view::PAINT_GROUND_DRAWN)) != 0 ||
+        tree.cut_across_of(pid) is Some(_) ||
+        tree.clips_past_of(pid) != 0.0 ||
+        p.edge_w > 0.0
+      )
+    ) {
+      blocked = true
+      return true
+    }
+    false
+  })
+  if found <= 0 || blocked {
+    return
+  }
+  // (what has the focus, a node of the tree's: drawn, with what holds it, its touch handles over everything; one of an
+  // old view's, of a document surface (its blocks' handles drawn over everything from within it) or of an island
+  // hosted: nothing passed over this frame)
+  if self.focus != 0 {
+    match tree_said_ids.get(self.focus) {
+      Some(fid) if tree.lives(fid) && !tree_doc_surfaces.contains(fid) && !old_box_of.contains(fid) => occlude_keeps.push(fid)
+      _ => return
+    }
+  }
+  // (what is in a cycle look or a node look: drawn, its look asking for the frames it is drawn in; more of them than
+  // occlude_keeps_most: nothing passed over this frame, each node before the cover asked of each of them)
+  match cycle {
+    Some(nodes) => occlude_keep_cycles(tree, nodes)
+    None => ()
+  }
+  tree.node_look_ids_into(occlude_keeps)
+  if occlude_keeps.length() > occlude_keeps_most {
+    occlude_keeps.clear()
+    return
+  }
+  occlude_ord.v = found
+  occlude_id.v = cid
+}
+
+///|
+/// Called by the paint's walk at a node (its place in the order `ord`) before anything of it is drawn, nothing drawn
+/// apart from the order round it (`plain`: no row nor list being kept as drawn, nothing grouped): whether it and all it
+/// holds are drawn before this frame's cover, none of them holding it nor what is kept (occlude_keeps), and so passed
+/// over whole.
+fn occlude_passes(tree : view::Tree, ord : Int, at : Int, gen : Int, plain : Bool) -> Bool {
+  let c = occlude_ord.v
+  if c <= 0 || ord >= c || !plain {
+    return false
+  }
+  let cid = occlude_id.v
+  if tree.holds_in_order_at(at, gen, cid.at, cid.gen) {
+    return false
+  }
+  for keep in occlude_keeps {
+    if tree.holds_in_order_at(at, gen, keep.at, keep.gen) {
+      return false
+    }
+  }
+  occlude_passed.v = occlude_passed.v + 1
+  true
+}
+
+///|
+/// Whether each row being kept as drawn round the node `cid` now drawn (ridings: kept as they are drawn this frame, their
+/// instances where they are made) is it or holds it: what it draws drawn in the frame's order, as kept with them.
+fn occlude_ridings_hold(tree : view::Tree, cid : view::NodeId) -> Bool {
+  for r in ridings {
+    if !(r.id == cid || tree.holds_in_order_at(r.id.at, r.id.gen, cid.at, cid.gen)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Called by the paint's walk as it has drawn node `p` (its instances from `from`; with the walk's paint flags `pflags`,
+/// at (x, y), as opaque as `a`, as big as `s`), nothing open round it (`plain`: no layer, lens, glass, group, fade or
+/// row kept round it but its own): kept as the frame's cover where it drew one, an instance of its own a solid square fill over the
+/// whole window and its clip (damage's `inst_covers_window`), nothing grouping it before that.
+fn occlude_verify(self : Ctx, tree : view::Tree, p : view::PaintNode, pflags : Int, x : Double, y : Double, a : Double, s : Double, from : Int, plain : Bool, cycling : Bool) -> Unit {
+  if !occlude_live.v || !plain {
+    return
+  }
+  let w = self.width
+  let h = self.height
+  if occlude_cover_like(tree, p, pflags, x, y, a, s, w, h, cycling) && self.occlude_drew_cover(from) {
+    occlude_found.v = p.id
+  }
+}
+
+///|
+/// Called by the paint's walk as it draws node `p` again as kept (Ctx::ride_again: what it drew when nothing of it has
+/// changed since, its instances from `from` on, moved by (`dx`, `dy`) to where it is drawn now), nothing open round it
+/// (`plain`): where it is the cover this frame passes over what is before (found one as it was drawn, the frame before,
+/// and still placed as one, occlude_begin), or holds it, kept as the frame's cover again. What holds it drawn again
+/// where it was draws it as it was found; moved, only where a cover is among what it drew again, as a fill of its own.
+fn Ctx::occlude_kept_again(self : Ctx, tree : view::Tree, p : view::PaintNode, pflags : Int, x : Double, y : Double, a : Double, s : Double, from : Int, dx : Double, dy : Double, plain : Bool, cycling : Bool) -> Unit {
+  let cid = occlude_id.v
+  if !occlude_live.v || !plain || occlude_ord.v <= 0 {
+    return
+  }
+  if p.id.at == cid.at && p.id.gen == cid.gen {
+    if occlude_cover_like(tree, p, pflags, x, y, a, s, self.width, self.height, cycling) {
+      occlude_found.v = cid
+    }
+  } else if tree.holds_in_order_at(p.id.at, p.id.gen, cid.at, cid.gen) &&
+  ((dx == 0.0 && dy == 0.0) || self.occlude_drew_cover(from)) {
+    occlude_found.v = cid
+  }
+}
+
+///|
+/// As the walk ends: the cover the paint drew kept for the next frame (none drawn: none kept; `paint`: the walk was the
+/// paint's own, not a hit's, a shot's nor a dry run's).
+fn occlude_end(phys : Int, paint : Bool) -> Unit {
+  if !paint {
+    // (a hit's walk, a shot's or a dry run's: what the paint keeps left as it is)
+    ()
+  } else if occlude_live.v {
+    let f = occlude_found.v
+    if f.at >= 0 {
+      occlude_seen.set(phys, f)
+    } else {
+      occlude_seen.remove(phys)
+    }
+  } else {
+    occlude_seen.remove(phys)
+  }
+  // (this paint passing over anything: the window's next frame painted)
+  if !paint {
+    ()
+  } else if occlude_passed.v != occlude_passed_from.v {
+    occlude_hid.set(phys, true)
+  } else {
+    occlude_hid.remove(phys)
+  }
+  occlude_ord.v = -1
+  occlude_live.v = false
+}
+
+///|
+/// Where what is seen of frame `a` (`n` instances, a window `w` x `h` points drawn `scale` pixels to the point) begins:
+/// at its last solid square fill over the whole window drawn in no layer, group or lens (damage's
+/// `inst_covers_window`), all before it hidden; else 0 (and 0 where the window is not a whole number of pixels each
+/// way, occlude_exact_pixels). What a frame shows, compared with another (Tester): the same whether the paint passed
+/// over what such a cover hides or not.
+fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, scale : Double) -> Int {
+  if !occlude_exact_pixels(w, h, scale) {
+    return 0
+  }
+  let mut from = 0
+  let mut depth = 0
+  let mut inside_end = 0
+  for k in 0..<n {
+    let b = k * inst_size
+    let kind = (a[b + 5] + 0.5f).to_int()
+    if kind == 12 {
+      break
+    }
+    if kind == 14 {
+      depth = depth + 1
+    } else if kind == 15 {
+      depth = if depth > 0 { depth - 1 } else { 0 }
+    } else if kind == 13 {
+      // (a row kept, its group drawn again: taken as a layer, moved or not)
+      let end = k + (if a[b + 14] > 1.0f { a[b + 14].to_int() } else { 1 })
+      if end > inside_end {
+        inside_end = end
+      }
+    } else if kind == 8 {
+      let end = k + 1 + (if a[b + 12] > 0.0f { a[b + 12].to_int() } else { 0 })
+      if end > inside_end {
+        inside_end = end
+      }
+    } else if kind == 0 && depth == 0 && k >= inside_end && damage::inst_covers_window(a, k, w, h) {
+      from = k
+    }
+  }
+  from
+}
+
+///|
+/// Whether the last paint of the window's tree now passed over anything under a cover (occlude_hid): its next frame
+/// painted (frame_watch.pion).
+fn occlude_hid_now() -> Bool {
+  if occlude_hid.length() == 0 {
+    return false
+  }
+  match view_app.v {
+    Some(t) => occlude_hid.contains(t.phys_id())
+    None => false
+  }
+}

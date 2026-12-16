@@ -1158,6 +1158,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
         }
         t.dispose()
         view_skip_let_go(t.phys_id())
+        occlude_let_go(t.phys_id())
         alpha_zero_let_go(t.phys_id())
         view_app.v = None
         if ui_ctx_epoch.v == close_epoch {
@@ -1246,6 +1247,7 @@ fn windows_reset_checked() -> Bool {
           already_active=window_now.now == k && (k_gen == 0 || window_active_gen.v == k_gen),
         )
         view_skip_let_go(t.phys_id())
+        occlude_let_go(t.phys_id())
         alpha_zero_let_go(t.phys_id())
         if ui_ctx_epoch.v != pre_epoch {
           return false
