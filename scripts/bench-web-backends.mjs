@@ -27,6 +27,7 @@ const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
 
 const JSON_MODE = process.argv.includes('--json');
+const GPU_DRIVEN_OFF = process.env.INVAR_BENCH_GPU_DRIVEN === '0';
 function argNum(prefix, def) {
   const hit = process.argv.find((a) => a.startsWith(prefix + '='));
   if (!hit) return def;
@@ -114,6 +115,11 @@ function buildIframeHtml() {
   window.__bench = {
     drawCalls: 0,
     allDrawCalls: 0,
+    computeDispatches: 0,
+    allComputeDispatches: 0,
+    bundleExecs: 0,
+    allBundleExecs: 0,
+    bundleDrawCounts: new WeakMap(),
     adRafCount: 0,
     gpuDevice: null,
     glCtx: null,
@@ -260,6 +266,36 @@ function buildIframeHtml() {
               busy: false,
             }));
           }
+          if (typeof dev.createRenderBundleEncoder === 'function') {
+            const origRbe = dev.createRenderBundleEncoder.bind(dev);
+            dev.createRenderBundleEncoder = (...ra) => {
+              const rbe = origRbe(...ra);
+              let recordedDraws = 0;
+              if (typeof rbe.draw === 'function') {
+                const oD = rbe.draw.bind(rbe);
+                rbe.draw = (...pa) => { recordedDraws++; return oD(...pa); };
+              }
+              if (typeof rbe.drawIndexed === 'function') {
+                const oDI = rbe.drawIndexed.bind(rbe);
+                rbe.drawIndexed = (...pa) => { recordedDraws++; return oDI(...pa); };
+              }
+              if (typeof rbe.drawIndirect === 'function') {
+                const oDInd = rbe.drawIndirect.bind(rbe);
+                rbe.drawIndirect = (...pa) => { recordedDraws++; return oDInd(...pa); };
+              }
+              if (typeof rbe.drawIndexedIndirect === 'function') {
+                const oDIInd = rbe.drawIndexedIndirect.bind(rbe);
+                rbe.drawIndexedIndirect = (...pa) => { recordedDraws++; return oDIInd(...pa); };
+              }
+              const oFin = rbe.finish.bind(rbe);
+              rbe.finish = (...fa) => {
+                const bundle = oFin(...fa);
+                if (bundle && typeof bundle === 'object') B.bundleDrawCounts.set(bundle, recordedDraws);
+                return bundle;
+              };
+              return rbe;
+            };
+          }
           const origEnc = dev.createCommandEncoder.bind(dev);
           dev.createCommandEncoder = (...ea) => {
             const enc = origEnc(...ea);
@@ -298,6 +334,28 @@ function buildIframeHtml() {
               };
               const oDI = pass.drawIndexed.bind(pass);
               pass.drawIndexed = (...pa) => { B.allDrawCalls++; if (B.collecting) B.drawCalls++; return oDI(...pa); };
+              if (typeof pass.drawIndirect === 'function') {
+                const oDInd = pass.drawIndirect.bind(pass);
+                pass.drawIndirect = (...pa) => { B.allDrawCalls++; if (B.collecting) B.drawCalls++; return oDInd(...pa); };
+              }
+              if (typeof pass.executeBundles === 'function') {
+                const oExB = pass.executeBundles.bind(pass);
+                pass.executeBundles = (bundles) => {
+                  const nB = bundles ? bundles.length : 0;
+                  B.allBundleExecs += nB;
+                  if (B.collecting) B.bundleExecs += nB;
+                  let totalBundleDraws = 0;
+                  if (bundles) {
+                    for (let bi = 0; bi < bundles.length; bi++) {
+                      const dCnt = B.bundleDrawCounts.get(bundles[bi]);
+                      totalBundleDraws += (typeof dCnt === 'number' ? dCnt : 1);
+                    }
+                  }
+                  B.allDrawCalls += totalBundleDraws;
+                  if (B.collecting) B.drawCalls += totalBundleDraws;
+                  return oExB(bundles);
+                };
+              }
               return pass;
             };
             const origCP = enc.beginComputePass ? enc.beginComputePass.bind(enc) : null;
@@ -322,8 +380,8 @@ function buildIframeHtml() {
                 const pass = origCP(useDesc);
                 const oDisp = pass.dispatchWorkgroups.bind(pass);
                 pass.dispatchWorkgroups = (...pa) => {
-                  B.allDrawCalls++;
-                  if (B.collecting) B.drawCalls++;
+                  B.allComputeDispatches++;
+                  if (B.collecting) B.computeDispatches++;
                   return oDisp(...pa);
                 };
                 return pass;
@@ -600,6 +658,61 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
             items.push(gl);
           }
         }
+      } else if (sc.type === 'large_retained_20k' || sc.type === 'large_retained_50k') {
+        const totalNodes = sc.type === 'large_retained_50k' ? 50000 : 20000;
+        const visRatio = sc.type === 'large_retained_50k' ? 0.04 : 0.10;
+        const shadowCount = Math.floor(totalNodes * 0.10);
+        const mainCount = totalNodes - shadowCount;
+        const visShadows = Math.floor(shadowCount * visRatio);
+        const visMain = Math.floor(mainCount * visRatio);
+        items = [];
+        // Retained UI canvas/table/kanban:
+        //   Layer 1: drop shadows (kind=2, ~10% of total, 90%/96% offscreen)
+        //   Layer 2: interleaved rounded bordered cards (kind=0), glyphs (kind=1), and gradient badges (kind=16)
+        // Per-frame local hover/highlight updates only 2 visible nodes.
+        const cols = 20;
+        const cw = (W - 40) / cols;
+        const ch = 26;
+        const visRows = Math.max(1, Math.floor((Hh - 40) / ch));
+        for (let i = 0; i < shadowCount; i++) {
+          const isVis = i < visShadows;
+          const col = i % cols;
+          const row = (i / cols) | 0;
+          const x = 20 + col * cw;
+          const y = isVis ? (20 + (row % visRows) * ch) : (Hh + 200 + row * ch);
+          const sh = makeInst(x + 2, y + 4, cw - 6, ch - 4, 2);
+          sh[4] = 6; sh[7] = 3; sh[8] = 0; sh[9] = 0; sh[10] = 0; sh[11] = 0.16;
+          sh[36] = sh[37] = sh[38] = sh[39] = 6;
+          items.push(sh);
+        }
+        const hovA = (f * 7) % visMain;
+        const hovB = (f * 7 + 1) % visMain;
+        for (let i = 0; i < mainCount; i++) {
+          const isVis = i < visMain;
+          const col = i % cols;
+          const row = (i / cols) | 0;
+          const x = 20 + col * cw;
+          const y = isVis ? (20 + (row % visRows) * ch) : (Hh + 200 + row * ch);
+          const hovered = isVis && (i === hovA || i === hovB);
+          const m = i % 3;
+          if (m === 0) {
+            const card = makeRect(x + 2, y + 2, cw - 6, ch - 4, hovered ? 0.28 : 0.14, hovered ? 0.48 : 0.16, hovered ? 0.92 : 0.20, 1, 6);
+            card[6] = 1; card[12] = 0.30; card[13] = 0.34; card[14] = 0.42; card[15] = 0.9;
+            items.push(card);
+          } else if (m === 1) {
+            const gl = makeInst(x + 8, y + 6, 8, 12, 1);
+            gl[8] = hovered ? 1.0 : 0.90; gl[9] = hovered ? 0.98 : 0.92; gl[10] = hovered ? 0.45 : 0.96; gl[11] = 1;
+            gl[12] = 0; gl[13] = 0; gl[14] = 16; gl[15] = 16;
+            items.push(gl);
+          } else {
+            const badge = makeInst(x + 22, y + 6, Math.max(8, cw - 30), ch - 12, 16);
+            badge[4] = 4; badge[8] = hovered ? 0.95 : 0.22; badge[9] = hovered ? 0.45 : 0.42; badge[10] = hovered ? 0.22 : 0.85; badge[11] = 1;
+            badge[12] = 0.40; badge[13] = 0.28; badge[14] = 0.88; badge[15] = 1;
+            badge[21] = 1; badge[22] = 0;
+            badge[36] = badge[37] = badge[38] = badge[39] = 4;
+            items.push(badge);
+          }
+        }
       }
       frames.push(pack(items));
     }
@@ -622,6 +735,8 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
     { name: 'S13_liquid_scroll_4K_3840',        cssW: 1920, cssH: 1080, dpr: 2, type: 'liquid_4k',     idle: false, scrollShift: false },
     { name: 'S14_interleaved_solid_cards_2880', cssW: 1440, cssH: 900,  dpr: 2, type: 'interleaved_solid_cards', idle: false, scrollShift: false, needsAtlas: true },
     { name: 'S15_multi_glass_blur_4K',          cssW: 1920, cssH: 1080, dpr: 2, type: 'multi_glass_4k', idle: false, scrollShift: false },
+    { name: 'S16_large_retained_canvas_20k',    cssW: 1440, cssH: 900,  dpr: 2, type: 'large_retained_20k', idle: false, scrollShift: false, needsAtlas: true, largeRetained: true },
+    { name: 'S17_large_retained_canvas_50k',    cssW: 1440, cssH: 900,  dpr: 2, type: 'large_retained_50k', idle: false, scrollShift: false, needsAtlas: true, largeRetained: true },
   ].filter((sc) => !FILTER || sc.name.includes(FILTER));
 
   // Pre-build all scenario frame banks before any timing starts
@@ -720,7 +835,8 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
   }
 
   async function runScenarioWindow(backendKind, sc) {
-    const f = await loadIframe('/iframe?INVAR_WEB_BACKEND=' + backendKind, sc.cssW, sc.cssH);
+    const gpuExtra = (backendKind === 'webgpu' && ${JSON.stringify(GPU_DRIVEN_OFF)}) ? '&INVAR_WEB_GPU_DRIVEN=0' : '';
+    const f = await loadIframe('/iframe?INVAR_WEB_BACKEND=' + backendKind + gpuExtra, sc.cssW, sc.cssH);
     const w = f.contentWindow;
     const H = w.__mbhost;
     const B = w.__bench;
@@ -748,6 +864,13 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
           H.renderDirty(0, 0, sc.idle ? 0 : 16, sc.idle ? 0 : 16);
           H.present(fr.buf, fr.n, 0.08, 0.09, 0.11);
         }
+        if (isGpu && sc.largeRetained) {
+          for (let w = 0; w < 4; w++) {
+            await new Promise((r) => setTimeout(r, 25));
+            H.renderDirty(0, 0, -1, -1);
+            H.present(fr.buf, fr.n, 0.08, 0.09, 0.11);
+          }
+        }
         break;
       }
       await new Promise((r) => setTimeout(r, 15));
@@ -757,6 +880,8 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
 
     // Reset counters and run real rAF window (WINDOW_MS)
     B.drawCalls = 0;
+    B.computeDispatches = 0;
+    B.bundleExecs = 0;
     B.adRafCount = 0;
     B.gpuSamplesMs = [];
     B.gpuSpanSamplesMs = [];
@@ -930,6 +1055,8 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
       batchQuiet,
       adRafCount: B.adRafCount,
       drawsPerFrame: deliveredFrames > 0 ? B.drawCalls / deliveredFrames : 0,
+      computeDispatchesPerFrame: deliveredFrames > 0 ? B.computeDispatches / deliveredFrames : 0,
+      bundleExecsPerFrame: deliveredFrames > 0 ? B.bundleExecs / deliveredFrames : 0,
       cpuP50: valid ? pct(cpuSubmitMs, 0.50) : null,
       cpuP95: valid ? pct(cpuSubmitMs, 0.95) : null,
       batchMsPerFrame: valid ? rawBatchMsPerFrame : null,
@@ -1002,6 +1129,8 @@ function buildHarnessHtml(rounds, windowMs, filter = '') {
       quietFrames: med((r) => r.quietFrames),
       adRafCount: med((r) => r.adRafCount),
       drawsPerFrame: med((r) => r.drawsPerFrame),
+      computeDispatchesPerFrame: med((r) => r.computeDispatchesPerFrame),
+      bundleExecsPerFrame: med((r) => r.bundleExecsPerFrame),
       cpuP50: med((r) => r.cpuP50),
       cpuP95: med((r) => r.cpuP95),
       batchMsPerFrame: med((r) => r.batchMsPerFrame),
