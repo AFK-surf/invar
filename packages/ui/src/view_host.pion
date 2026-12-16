@@ -9086,9 +9086,9 @@ fn view_rephase_missing(b : ViewBlock, origin_x : Double, sc : Double, zoom : Do
     if key == k_key[i] {
       continue
     }
-    match text_cache.glyphs.get(key) {
-      Some(g) if !glyph_other_scale(g, gsc) => ()
-      _ => missing = missing + 1
+    let slot = text_cache.glyphs.find_slot(key)
+    if slot < 0 || glyph_other_scale(text_cache.glyphs.val_at(slot), gsc) {
+      missing = missing + 1
     }
   }
   missing
@@ -9105,7 +9105,7 @@ fn view_rephase_ask_ahead(b : ViewBlock, origin_x : Double, sc : Double) -> Unit
   for i in 0..<n {
     let vp = i * 7
     let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
-    if key != k_key[i] && !text_cache.glyphs.contains(key) {
+    if key != k_key[i] && text_cache.glyphs.find_slot(key) < 0 {
       view_slide_ahead.push(key)
     }
   }

@@ -730,6 +730,161 @@ struct Glyph {
 }
 
 ///|
+/// Glyph keys include signed shape IDs and all four text phases. Separate slot
+/// states leave every key available. Slots are valid only until the next write.
+struct GlyphMap {
+  mut states : FixedArray[Byte]
+  mut keys : FixedArray[Int]
+  mut vals : FixedArray[Glyph]
+  mut count : Int
+  mut used : Int
+}
+
+///|
+fn GlyphMap::new() -> GlyphMap {
+  // The global cache precedes no_glyph in the initialization order.
+  GlyphMap::{
+    states: FixedArray::make(0, b'\x00'),
+    keys: FixedArray::make(0, 0),
+    vals: FixedArray::make(0, Glyph::{ u: 0.0, v: 0.0, gw: 0.0, gh: 0.0, ox: 0.0, oy: 0.0, color: false, plot: -1, in_colour: false, sc: 0.0 }),
+    count: 0,
+    used: 0,
+  }
+}
+
+///|
+fn glyph_bucket(key : Int, mask : Int) -> Int {
+  let h = (key ^ (key >> 16)) * 0x45d9f3b
+  (h ^ (h >> 16)) & mask
+}
+
+///|
+fn GlyphMap::find_slot(self : GlyphMap, key : Int) -> Int {
+  let states = self.states
+  let mask = states.length() - 1
+  if mask < 0 {
+    return -1
+  }
+  let mut i = glyph_bucket(key, mask)
+  while states[i] != b'\x00' {
+    if states[i] == b'\x01' && self.keys[i] == key {
+      return i
+    }
+    i = (i + 1) & mask
+  }
+  -1
+}
+
+///|
+fn GlyphMap::val_at(self : GlyphMap, slot : Int) -> Glyph {
+  self.vals[slot]
+}
+
+///|
+fn GlyphMap::get(self : GlyphMap, key : Int) -> Option[Glyph] {
+  let i = self.find_slot(key)
+  if i < 0 { None } else { Some(self.vals[i]) }
+}
+
+///|
+fn GlyphMap::contains(self : GlyphMap, key : Int) -> Bool {
+  self.find_slot(key) >= 0
+}
+
+///|
+fn GlyphMap::length(self : GlyphMap) -> Int {
+  self.count
+}
+
+///|
+fn GlyphMap::each(self : GlyphMap, visit : (Int, Glyph) -> Unit) -> Unit {
+  for i in 0..<self.states.length() {
+    if self.states[i] == b'\x01' {
+      visit(self.keys[i], self.vals[i])
+    }
+  }
+}
+
+///|
+fn GlyphMap::reset(self : GlyphMap, cap : Int) -> Unit {
+  self.states = FixedArray::make(cap, b'\x00')
+  self.keys = FixedArray::make(cap, 0)
+  self.vals = FixedArray::make(cap, no_glyph)
+  self.count = 0
+  self.used = 0
+}
+
+///|
+fn GlyphMap::insert(self : GlyphMap, key : Int, value : Glyph) -> Unit {
+  let mask = self.states.length() - 1
+  let mut i = glyph_bucket(key, mask)
+  let mut free = -1
+  while self.states[i] != b'\x00' {
+    if self.states[i] == b'\x02' {
+      if free < 0 {
+        free = i
+      }
+    } else if self.keys[i] == key {
+      self.vals[i] = value
+      return
+    }
+    i = (i + 1) & mask
+  }
+  if free >= 0 {
+    i = free
+  } else {
+    self.used += 1
+  }
+  self.states[i] = b'\x01'
+  self.keys[i] = key
+  self.vals[i] = value
+  self.count += 1
+}
+
+///|
+fn GlyphMap::set(self : GlyphMap, key : Int, value : Glyph) -> Unit {
+  let cap = self.states.length()
+  if (self.used + 1) * 10 >= cap * 7 {
+    let states = self.states
+    let keys = self.keys
+    let vals = self.vals
+    self.reset(if cap == 0 { 64 } else if self.count * 2 < cap { cap } else { cap * 2 })
+    for i in 0..<cap {
+      if states[i] == b'\x01' {
+        self.insert(keys[i], vals[i])
+      }
+    }
+  }
+  self.insert(key, value)
+}
+
+///|
+fn GlyphMap::remove(self : GlyphMap, key : Int) -> Unit {
+  let i = self.find_slot(key)
+  if i >= 0 {
+    self.states[i] = b'\x02'
+    self.vals[i] = no_glyph
+    self.count -= 1
+  }
+}
+
+///|
+fn GlyphMap::clear(self : GlyphMap) -> Unit {
+  if self.states.length() > 1024 {
+    self.reset(0)
+    return
+  }
+  for i in 0..<self.states.length() {
+    if self.states[i] == b'\x01' {
+      self.vals[i] = no_glyph
+    }
+    self.states[i] = b'\x00'
+  }
+  self.count = 0
+  self.used = 0
+}
+
+///|
 /// The strings shaped in one font (size, weight, style) with one letter spacing and effective CJK companion config,
 /// read as paragraphs left to right or, `rtl`, right to left (View::dir): each its own shapes, kept, counted, thinned
 /// and let go alike.
@@ -814,7 +969,7 @@ struct TextCache {
   mut rich_thinned : Int
   mut seg_thinned : Int
   metrics : collections::OrderedMap[Int64, FontMetrics]
-  glyphs : collections::OrderedMap[Int, Glyph]
+  glyphs : GlyphMap
   mut atlas : Option[hostapi::PagedAtlas]
   mut colour_atlas : Option[hostapi::PagedAtlas]
   fresh : Array[Int]
@@ -1215,23 +1370,7 @@ fn glyph_kept(key : Int, g : Glyph) -> Unit {
 /// glyphs_still asks, none said drawn from in this frame (what is not drawn now: Atlas::drawn keeps a shelf through the
 /// frame, and one drawn from by nothing on the screen may be emptied).
 fn glyphs_there(kept : KeptGlyphs, sc : Double) -> Bool {
-  if kept.is_empty() {
-    return true
-  }
-  if kept.gen != text_cache.forget_gen {
-    return false
-  }
-  let keys = kept.key
-  let uv = kept.uv
-  let n = keys.length()
-  for i in 0..<n {
-    let p = i * 2
-    match text_cache.glyphs.get(keys[i]) {
-      Some(g) if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) => ()
-      _ => return false
-    }
-  }
-  true
+  check_kept_glyphs(kept, sc, false, false)
 }
 
 ///|
@@ -1239,24 +1378,7 @@ fn glyphs_there(kept : KeptGlyphs, sc : Double) -> Bool {
 /// frame as what draws from it is (Atlas::drawn); else (one moved or gone, or one there was no room for as it was made,
 /// told at -1, -1: never one in the atlas) what draws them is to be made again.
 fn glyphs_still(kept : KeptGlyphs, sc : Double) -> Bool {
-  if kept.is_empty() {
-    return true
-  }
-  if kept.gen != text_cache.forget_gen {
-    return false
-  }
-  let keys = kept.key
-  let uv = kept.uv
-  let n = keys.length()
-  for i in 0..<n {
-    let p = i * 2
-    match text_cache.glyphs.get(keys[i]) {
-      Some(g) if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) =>
-      if g.plot >= 0 { atlas_of(g.in_colour).drawn(g.plot) }
-      _ => return false
-    }
-  }
-  true
+  check_kept_glyphs(kept, sc, true, false)
 }
 
 ///|
@@ -1264,20 +1386,45 @@ fn glyphs_still(kept : KeptGlyphs, sc : Double) -> Bool {
 /// without stopping on an earlier missing glyph (used by glyphs_held_drawn so one already-missing glyph never leaves
 /// later live glyphs in the same block unprotected from eviction).
 fn glyphs_mark_drawn(kept : KeptGlyphs, sc : Double) -> Unit {
-  if kept.is_empty() || kept.gen != text_cache.forget_gen {
-    return
+  check_kept_glyphs(kept, sc, true, true) |> ignore
+}
+
+///|
+fn check_kept_glyphs(kept : KeptGlyphs, sc : Double, draw : Bool, scan_all : Bool) -> Bool {
+  if kept.is_empty() {
+    return true
   }
+  if kept.gen != text_cache.forget_gen {
+    return false
+  }
+  let glyphs = text_cache.glyphs
   let keys = kept.key
   let uv = kept.uv
-  let n = keys.length()
-  for i in 0..<n {
-    let p = i * 2
-    match text_cache.glyphs.get(keys[i]) {
-      Some(g) if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) =>
-      if g.plot >= 0 { atlas_of(g.in_colour).drawn(g.plot) }
-      _ => ()
+  let mut last_mono_plot = -1
+  let mut valid = true
+  for i in 0..<keys.length() {
+    let slot = glyphs.find_slot(keys[i])
+    if slot >= 0 {
+      let g = glyphs.val_at(slot)
+      let p = i * 2
+      if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) {
+        if draw && g.plot >= 0 {
+          if g.in_colour {
+            atlas_of(true).drawn(g.plot)
+          } else if g.plot != last_mono_plot {
+            atlas_of(false).drawn(g.plot)
+            last_mono_plot = g.plot
+          }
+        }
+        continue
+      }
     }
+    if !scan_all {
+      return false
+    }
+    valid = false
   }
+  valid
 }
 
 ///|
@@ -4381,7 +4528,12 @@ fn glyph_col_of(qf : Double) -> Double {
 ///|
 /// The quarter-pixel phase a glyph of quarter-pixel step `qf` (glyph_qf) is drawn at on its column (glyph_sub_dx).
 fn glyph_sub_of(qf : Double) -> Int {
-  match (qf - glyph_col_of(qf) * 4.0).to_int() {
+  glyph_sub_of_col(qf, glyph_col_of(qf))
+}
+
+///|
+fn glyph_sub_of_col(qf : Double, col : Double) -> Int {
+  match (qf - col * 4.0).to_int() {
     1 => 1
     -2 => 2
     -1 => 3
@@ -4615,41 +4767,40 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
 /// it is full (@hostapi.Atlas); with no room while this frame is drawn, it is not drawn in it (none_short, for the
 /// next). One put there at another scale is drawn and put again: its cell at this one would take in what lies beside it.
 fn glyph(key : Int, sc : Double) -> Glyph {
-  match text_cache.glyphs.get(key) {
-    Some(g) if glyph_other_scale(g, sc) => {
+  let glyphs = text_cache.glyphs
+  let slot = glyphs.find_slot(key)
+  if slot >= 0 {
+    let g = glyphs.val_at(slot)
+    if glyph_other_scale(g, sc) {
       if !glyph_scale_told.v {
         glyph_scale_told.v = true
         h_log("GLYPHSCALE placed at \{g.sc.to_string()}, drawn at \{sc.to_string()}, generation \{h_atlas_generation()}")
       }
-      text_cache.glyphs.remove(key)
+      glyphs.remove(key)
       glyph_moves.v += 1
-      glyph(key, sc)
+      return glyph(key, sc)
     }
-    Some(g) => {
-      if g.plot >= 0 {
-        atlas_of(g.in_colour).drawn(g.plot)
-        view::meter_add(view::WorkCount::GlyphReadyHit, 1)
-      } else {
-        view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
-      }
-      glyph_kept(key, g)
-      g
+    if g.plot >= 0 {
+      atlas_of(g.in_colour).drawn(g.plot)
+      view::meter_add(view::WorkCount::GlyphReadyHit, 1)
+    } else {
+      view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
     }
-    Option::None => {
-      let t0 = if paint_phase.v == 1 { hostapi::work_began() } else { -1.0 }
-      if paint_phase.v == 1 && !dry_run_glyphs.v {
-        paint_glyph_drawn.v = paint_glyph_drawn.v + 1
-      }
-      let res = glyph_miss(key, sc)
-      if t0 >= 0.0 {
-        let t1 = hostapi::work_began()
-        if t1 > t0 {
-          paint_glyph_ms.v += t1 - t0
-        }
-      }
-      res
+    glyph_kept(key, g)
+    return g
+  }
+  let t0 = if paint_phase.v == 1 { hostapi::work_began() } else { -1.0 }
+  if paint_phase.v == 1 && !dry_run_glyphs.v {
+    paint_glyph_drawn.v = paint_glyph_drawn.v + 1
+  }
+  let res = glyph_miss(key, sc)
+  if t0 >= 0.0 {
+    let t1 = hostapi::work_began()
+    if t1 > t0 {
+      paint_glyph_ms.v += t1 - t0
     }
   }
+  res
 }
 
 ///|
