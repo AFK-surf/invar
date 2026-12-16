@@ -594,11 +594,11 @@ fn str_key_eq(a : String, b : String) -> Bool {
 }
 
 fn fresh_str_set() -> collections::OrderedSet[String] {
-  collections::ordered_set_from_array([])
+  collections::ordered_set_new()
 }
 
 fn fresh_row_causes() -> RowCauses {
-  RowCauses::{ by: collections::ordered_map_new(), keys: [], said: signals::signal(0), n: 0, start: -1.0, end: -1.0, own: collections::ordered_set_from_array([]), by_room: collections::ordered_set_from_array([]), not_by_room: collections::ordered_set_from_array([]), opened: collections::ordered_map_new(), stood: collections::ordered_map_new(), carried: collections::ordered_map_new(), anew: collections::ordered_set_from_array([]), leads: collections::ordered_map_new(), laid: -10, way_at: -1.0, way_frame: -1, way_offs: collections::ordered_map_new(), way_speed: Option::None }
+  RowCauses::{ by: collections::ordered_map_new(), keys: [], said: signals::signal(0), n: 0, start: -1.0, end: -1.0, own: collections::ordered_set_new(), by_room: collections::ordered_set_new(), not_by_room: collections::ordered_set_new(), opened: collections::ordered_map_new(), stood: collections::ordered_map_new(), carried: collections::ordered_map_new(), anew: collections::ordered_set_new(), leads: collections::ordered_map_new(), laid: -10, way_at: -1.0, way_frame: -1, way_offs: collections::ordered_map_new(), way_speed: Option::None }
 }
 
 pub fn ListRows::new[T]() -> ListRows[T] {

@@ -17,9 +17,9 @@ let a11y_sep_char : Char = '\u{1F}'
 
 let agent_confirms : collections::OrderedMap[view::NodeId, String] = collections::ordered_map_new()
 
-let agent_secrets : collections::OrderedSet[view::NodeId] = collections::ordered_set_from_array([])
+let agent_secrets : collections::OrderedSet[view::NodeId] = collections::ordered_set_new()
 
-let agent_hiddens : collections::OrderedSet[view::NodeId] = collections::ordered_set_from_array([])
+let agent_hiddens : collections::OrderedSet[view::NodeId] = collections::ordered_set_new()
 
 let agent_writers : collections::OrderedMap[view::NodeId, (String) -> Unit] = collections::ordered_map_new()
 
@@ -198,7 +198,7 @@ let tell_run_gone : () -> Unit = fn() { }
 
 pub let bone_share : Double = 0.8
 
-let bone_insts : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let bone_insts : collections::OrderedSet[Int] = collections::ordered_set_new()
 
 let bone_icon_most : Double = 24.0
 
@@ -238,7 +238,7 @@ let inst_owners : InstOwners = InstOwners::{
   tree_painting_gen: 0,
   tree_words: collections::ordered_map_new(),
   mark: [],
-  own_colours: collections::ordered_set_from_array([]),
+  own_colours: collections::ordered_set_new(),
 }
 
 pub let contrast_mark_least : Double = 1.25
@@ -275,7 +275,7 @@ let corner_inner_or : Int = 2
 let corner_around : Int = 3
 
 // invar-process-global: process-wide shared runtime state
-let corner_names : Array[String] = ["top left", "top right", "bottom right", "bottom left"]
+let corner_names : ImmArray[String] = ["top left", "top right", "bottom right", "bottom left"]
 
 // Wrapped in Ref so pooled Nodes pushed here stay thread-local instead of being frozen into immortal atomic RC.
 // invar-process-global: process-wide shared runtime state
@@ -302,7 +302,7 @@ let hung_most : Double = 32.0
 
 let corner_line : Double = 6.0
 
-let tree_pictures : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_pictures : collections::OrderedSet[Int] = collections::ordered_set_new()
 
 let tree_frame_ids : collections::OrderedMap[Int, view::NodeId] = collections::ordered_map_new()
 
@@ -781,21 +781,6 @@ let key_cut : Int = 14
 
 let mod_shift : Int = 1
 
-// invar-process-global: process-wide shared runtime state
-let plain_keys : Array[(Int, Int, Edit)] = [(key_backspace, 0, .Erase(.Grapheme(-1))), (key_delete, 0, .Erase(.Grapheme(1))), (key_left, 0, Edit::Move(.Grapheme(-1))), (key_right, 0, Edit::Move(.Grapheme(1))), (key_up, 0, Edit::Move(Reach::Line(-1))), (key_down, 0, Edit::Move(Reach::Line(1)))]
-
-// invar-process-global: process-wide shared runtime state
-let apple_keys : Array[(Int, Int, Edit)] = [(key_home, 0, Edit::Move(Reach::All(-1))), (key_end, 0, Edit::Move(Reach::All(1))), (key_left, mod_alt, Edit::Move(.Word(-1))), (key_right, mod_alt, Edit::Move(.Word(1))), (key_up, mod_alt, Edit::Move(.ParaOver(-1))), (key_down, mod_alt, Edit::Move(.ParaOver(1))), (key_left, mod_cmd, Edit::Move(.LineEnd(-1))), (key_right, mod_cmd, Edit::Move(.LineEnd(1))), (key_up, mod_cmd, Edit::Move(Reach::All(-1))), (key_down, mod_cmd, Edit::Move(Reach::All(1))), (key_backspace, mod_alt, .Erase(.Word(-1))), (key_delete, mod_alt, .Erase(.Word(1))), (key_backspace, mod_cmd, .Erase(.LineEnd(-1)))]
-
-// invar-process-global: process-wide window registry and switcher state
-let windows_keys : Array[(Int, Int, Edit)] = [(key_home, 0, Edit::Move(.LineEnd(-1))), (key_end, 0, Edit::Move(.LineEnd(1))), (key_home, mod_ctrl, Edit::Move(Reach::All(-1))), (key_end, mod_ctrl, Edit::Move(Reach::All(1))), (key_left, mod_ctrl, Edit::Move(.Word(-1))), (key_right, mod_ctrl, Edit::Move(.NextWord)), (key_up, mod_ctrl, Edit::Move(.ParaOver(-1))), (key_down, mod_ctrl, Edit::Move(.ParaOver(1))), (key_backspace, mod_ctrl, .Erase(.Word(-1))), (key_delete, mod_ctrl, .Erase(.NextWord))]
-
-// invar-process-global: process-wide shared runtime state
-let android_keys : Array[(Int, Int, Edit)] = [(key_home, 0, Edit::Move(.LineEnd(-1))), (key_end, 0, Edit::Move(.LineEnd(1))), (key_home, mod_ctrl, Edit::Move(Reach::All(-1))), (key_end, mod_ctrl, Edit::Move(Reach::All(1))), (key_left, mod_ctrl, Edit::Move(.Word(-1))), (key_right, mod_ctrl, Edit::Move(.Word(1))), (key_left, mod_alt, Edit::Move(.LineEnd(-1))), (key_right, mod_alt, Edit::Move(.LineEnd(1))), (key_up, mod_ctrl, Edit::Move(.ParaOver(-1))), (key_down, mod_ctrl, Edit::Move(.ParaOver(1))), (key_backspace, mod_ctrl, .Erase(.Word(-1))), (key_delete, mod_ctrl, .Erase(.Word(1))), (key_backspace, mod_alt, .Erase(.LineEnd(-1)))]
-
-// invar-process-global: process-wide shared runtime state
-let edit_keys : Array[Edit] = [Edit::Move(.Word(-1)), Edit::Move(.Word(1)), Edit::Move(.LineEnd(-1)), Edit::Move(.LineEnd(1)), Edit::Move(Reach::Para(-1)), Edit::Move(Reach::Para(1)), Edit::Move(Reach::All(-1)), Edit::Move(Reach::All(1)), Edit::Move(.ParaOver(-1)), Edit::Move(.ParaOver(1)), .Erase(.Word(-1)), .Erase(.Word(1)), .Erase(.LineEnd(-1)), .Erase(.LineEnd(1)), .Erase(Reach::Para(-1)), .Erase(Reach::Para(1))]
-
 pub let caret_blink_ms : Double = 530.0
 
 pub let caret_blinks_for_ms : Double = 30000.0
@@ -1009,15 +994,18 @@ pub let key_space : Int = 1032
 let islands_built : Array[view::NodeId] = []
 
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
-let sp_sizes : Array[Double] = [8.0, 10.0, 12.0, 14.0, 18.0, 20.0, 24.0, 30.0, 100.0]
+let sp_sizes : ImmArray[Double] = [8.0, 10.0, 12.0, 14.0, 18.0, 20.0, 24.0, 30.0, 100.0]
 
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
-let sp_tables : Array[(Double, Array[Double])] = [(1.0, sp_sizes), (1.15, [9.2, 11.5, 13.8, 16.4, 19.8, 21.8, 25.2, 30.0, 100.0]), (1.3, [10.4, 13.0, 15.6, 18.8, 21.6, 23.6, 26.4, 30.0, 100.0]), (1.5, [12.0, 15.0, 18.0, 22.0, 24.0, 26.0, 28.0, 30.0, 100.0]), (1.8, [14.4, 18.0, 21.6, 24.4, 27.6, 30.8, 32.8, 34.8, 100.0]), (2.0, [16.0, 20.0, 24.0, 26.0, 30.0, 34.0, 36.0, 38.0, 100.0])]
+let sp_scales : ImmArray[Double] = [1.0, 1.15, 1.3, 1.5, 1.8, 2.0]
+
+// invar-process-global: process-wide shared font/glyph/shaping cache or table
+let sp_table_vals : ImmArray[Double] = [8.0, 10.0, 12.0, 14.0, 18.0, 20.0, 24.0, 30.0, 100.0, 9.2, 11.5, 13.8, 16.4, 19.8, 21.8, 25.2, 30.0, 100.0, 10.4, 13.0, 15.6, 18.8, 21.6, 23.6, 26.4, 30.0, 100.0, 12.0, 15.0, 18.0, 22.0, 24.0, 26.0, 28.0, 30.0, 100.0, 14.4, 18.0, 21.6, 24.4, 27.6, 30.8, 32.8, 34.8, 100.0, 16.0, 20.0, 24.0, 26.0, 30.0, 34.0, 36.0, 38.0, 100.0]
 
 let sp_curve_from : Double = 1.03
 
 // invar-process-global: process-wide shared runtime state
-let pace_rates : FixedArray[Double] = [60.0, 40.0, 30.0, 20.0, 15.0]
+let pace_rates : ImmArray[Double] = [60.0, 40.0, 30.0, 20.0, 15.0]
 
 ///|
 /// The most frames a second what moves on by the clock alone is drawn at while the device is slowed for its heat
@@ -1251,7 +1239,7 @@ let gaps_steady : GapsSteady = GapsSteady::{
   held: true,
   file: "",
   ways: collections::ordered_map_new(),
-  found: collections::ordered_set_from_array([]),
+  found: collections::ordered_set_new(),
   window: (-1.0, -1.0),
   words: -1.0,
 }
@@ -1627,10 +1615,10 @@ let press_moment : signals::Ref[Double] = signals::ref_new(-1.0)
 let inputs_taken : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: process-wide shared runtime state
-let frame_band_ms : FixedArray[Double] = [4.0, 8.0, 12.0, 16.0, 24.0]
+let frame_band_ms : ImmArray[Double] = [4.0, 8.0, 12.0, 16.0, 24.0]
 
 // invar-process-global: process-wide shared runtime state
-let late_band_ms : FixedArray[Double] = [4.0, 8.0, 16.0, 24.0]
+let late_band_ms : ImmArray[Double] = [4.0, 8.0, 16.0, 24.0]
 
 let journal_summary_roll_ms : Double = 600000.0
 
@@ -2345,7 +2333,7 @@ let layer_opened : signals::Ref[Int] = signals::ref_new(0)
 
 let layer_back_spent : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
-let layer_retired_ids : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let layer_retired_ids : collections::OrderedSet[Int] = collections::ordered_set_new()
 
 let particle_inst_mark : Int = -2
 
@@ -2489,7 +2477,7 @@ let rows_steady : RowsSteady = RowsSteady::{
   held: true,
   file: "",
   seen: collections::ordered_map_new(),
-  found: collections::ordered_set_from_array([]),
+  found: collections::ordered_set_new(),
   lists: collections::ordered_map_new(),
   window: (-1.0, -1.0),
   words: -1.0,
@@ -2765,8 +2753,8 @@ let sizes_steady : SizesSteady = SizesSteady::{
   held: true,
   file: "",
   seen: collections::ordered_map_new(),
-  found: collections::ordered_set_from_array([]),
-  found_across: collections::ordered_set_from_array([]),
+  found: collections::ordered_set_new(),
+  found_across: collections::ordered_set_new(),
   window: (-1.0, -1.0),
   bars: (-1.0, -1.0, -1.0, -1.0),
   words: -1.0,
@@ -2831,7 +2819,7 @@ let boxes_change_track : signals::Ref[Bool] = signals::ref_new(false)
 
 let stop_jerk : Double = 1.5
 
-let tree_scroll_held_at : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_scroll_held_at : collections::OrderedSet[Int] = collections::ordered_set_new()
 
 let squeeze_slack : Double = 1.0
 
@@ -2843,19 +2831,19 @@ let squeeze_wrap_ems : Double = 4.0
 
 let tree_field_boxes : collections::OrderedMap[Int, FieldBox] = collections::ordered_map_new()
 
-let tree_scaled_at : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_scaled_at : collections::OrderedSet[Int] = collections::ordered_set_new()
 
-let tree_drawn_scaled : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_drawn_scaled : collections::OrderedSet[Int] = collections::ordered_set_new()
 
 let tree_nodes_from : signals::Ref[Int] = signals::ref_new(-1)
 
-let tree_draws_at : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_draws_at : collections::OrderedSet[Int] = collections::ordered_set_new()
 
-let tree_marks_at : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_marks_at : collections::OrderedSet[Int] = collections::ordered_set_new()
 
-let tree_moved_at : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_moved_at : collections::OrderedSet[Int] = collections::ordered_set_new()
 
-let tree_fixed_h_at : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+let tree_fixed_h_at : collections::OrderedSet[Int] = collections::ordered_set_new()
 
 let fnv_offset : Int64 = -3750763034362895579L
 
@@ -2928,7 +2916,7 @@ let host_outside : signals::Ref[Option[hostapi::Host]] = signals::ref_new(None)
 let host_ext_outside : signals::Ref[Option[hostapi::HostExt]] = signals::ref_new(None)
 
 // invar-process-global: process-wide shared runtime state
-let motion_counted_files : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+let motion_counted_files : collections::OrderedSet[String] = collections::ordered_set_new()
 
 // kept across runs: the test program's own environment, asked once (-1 not yet)
 // invar-process-global: process-wide shared runtime state
@@ -3108,7 +3096,7 @@ let text_cache : TextCache = TextCache::{
   last_sig: 0L,
   sig_stable: false,
   lay0s: Lay0Table::{ lay0: [], tl: [], free: [] },
-  buf: FixedArray::make(4 * 8192, 0.0),
+  buf: Option::None,
   part_buf: Option::None,
   seg_buf: Option::None,
   gbuf: FixedArray::make(8, 0.0),
@@ -3841,7 +3829,7 @@ let words_over_seen_least : Double = 0.12
 
 let words_over_hides_least : Double = 0.9 - 1.0e-6
 
-let words_over : WordsOver = WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1, layer_ga_now: collections::ordered_map_new(), layer_ga_prev: collections::ordered_map_new(), layer_ga_frame: -1, layer_ga_time: 0.0 / 0.0, layer_ga_pending: [], layer_ga_confirmed: [], own_a_now: collections::ordered_map_new(), own_a_prev: collections::ordered_map_new() }
+let words_over : WordsOver = WordsOver::{ held: true, file: "", pairs: collections::ordered_set_new(), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1, layer_ga_now: collections::ordered_map_new(), layer_ga_prev: collections::ordered_map_new(), layer_ga_frame: -1, layer_ga_time: 0.0 / 0.0, layer_ga_pending: [], layer_ga_confirmed: [], own_a_now: collections::ordered_map_new(), own_a_prev: collections::ordered_map_new() }
 
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
 let words_over_bars : collections::OrderedMap[String, Int] = collections::ordered_map_new()

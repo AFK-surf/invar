@@ -1290,7 +1290,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
               of.set(id.at, i)
             }
           }
-          let roots : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+          let roots : collections::OrderedSet[Int] = collections::ordered_set_new()
           for a in marked {
             guard of.get(a) is Some(i) else { continue }
             // (up to what scrolls round it, else the outermost but one: the page it is on, never all of the window)
@@ -1737,7 +1737,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         placed.set((f.0, measure_across(f.2)), f.3)
       }
     }
-    let carried : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+    let carried : collections::OrderedSet[Int] = collections::ordered_set_new()
     for k, f in faults {
       if !measure_place(f.2) {
         continue

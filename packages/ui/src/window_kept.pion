@@ -53,6 +53,33 @@ fn kept_i64(r : signals::Ref[Int64], init : Int64) -> WindowKept {
 }
 
 ///|
+/// (a window's own signal of a plain kind, made anew at `init`: one closure for each kind, none at each signal)
+fn kept_sig_int(r : signals::Ref[signals::Signal[Int]], init : Int) -> WindowKept {
+  kept_ref(r, fn() { signals::signal(init) })
+}
+
+///|
+fn kept_sig_bool(r : signals::Ref[signals::Signal[Bool]], init : Bool) -> WindowKept {
+  kept_ref(r, fn() { signals::signal(init) })
+}
+
+///|
+fn kept_sig_str(r : signals::Ref[signals::Signal[String]], init : String) -> WindowKept {
+  kept_ref(r, fn() { signals::signal(init) })
+}
+
+///|
+/// (a Double's told apart by `==` alone, as said where it is made: NaN never the same as itself)
+fn kept_sig_double(r : signals::Ref[signals::Signal[Double]], init : Double) -> WindowKept {
+  kept_ref(r, fn() { signals::signal(init, same=kept_same_double) })
+}
+
+///|
+fn kept_same_double(a : Double, b : Double) -> Bool {
+  a == b
+}
+
+///|
 fn kept_map[K : Eq, V](m : collections::OrderedMap[K, V]) -> WindowKept {
   WindowKept::{
     take: fn() {
@@ -148,13 +175,13 @@ fn window_kept_ui() -> Array[WindowKept] {
 
 ///|
 fn window_kept_ui_0() -> Array[WindowKept] {
-  [kept_ref(the_ctx, fn() { Ctx::new() }), kept_ref(modifiers_said, fn() { signals::signal(0) }), kept_ref(g_view, fn() { fn(_c) { () } }), kept_ref(frame_afters, fn() { [] }), kept_ref(drawn_frame_afters, fn() { [] }), kept_str(window_title_said, ""), kept_bool(building, false), kept_int(wheel_went, 0), kept_int(wheel_old_target, 0), kept_ref(wheel_back, wheel_back_fresh), kept_set(bone_insts), kept_map(code_fields), kept_array(code_clears), kept_ref(code_clears_said, fn() { signals::signal(0) }), kept_ref(tree_window_corner, fn() { signals::signal(0.0, same=fn(a, b) { a == b }) }), kept_ref(tree_window_zoom, fn() { signals::signal(1.0, same=fn(a, b) { a == b }) }), kept_ref(tree_theme_said, fn() { signals::signal_by(Option::None, same=fn(a, b) {
+  [kept_ref(the_ctx, fn() { Ctx::new() }), kept_sig_int(modifiers_said, 0), kept_ref(g_view, fn() { fn(_c) { () } }), kept_ref(frame_afters, fn() { [] }), kept_ref(drawn_frame_afters, fn() { [] }), kept_str(window_title_said, ""), kept_bool(building, false), kept_int(wheel_went, 0), kept_int(wheel_old_target, 0), kept_ref(wheel_back, wheel_back_fresh), kept_set(bone_insts), kept_map(code_fields), kept_array(code_clears), kept_sig_int(code_clears_said, 0), kept_sig_double(tree_window_corner, 0.0), kept_sig_double(tree_window_zoom, 1.0), kept_ref(tree_theme_said, fn() { signals::signal_by(Option::None, same=fn(a, b) {
     match (a, b) {
       (Some(x), Some(y)) => physical_equal(x, y) || x == y
       (None, None) => true
       _ => false
     }
-  }) }), kept_ref(tree_theme_of, fn() { signals::signal_ref(Option::None) }), kept_ref(tree_inset_said, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_ref(glass_forced_said, fn() { signals::signal(-1, same=fn(a, b) { a == b }) }), kept_ref(glass_light_angle_said, fn() { signals::signal(0.0, same=fn(a, b) { a == b }) }), kept_ref(glass_material_said, fn() { signals::signal(GlassMaterial::Liquid, same=fn(a, b) { a == b }) }), kept_ref(glass_edge_blurs_said, fn() { signals::signal(false, same=fn(a, b) { a == b }) }), kept_ref(glass_frost_said, fn() { signals::signal(0.0, same=fn(a, b) { a == b }) }), kept_ref(inset_said, inset_said_new), kept_ref(zoomed_said, zoomed_said_new), kept_ref(snap_said, snap_said_new), kept_by_node(tree_links), kept_map(corner_scale_at), kept_set(tree_pictures), kept_map(tree_frame_ids), kept_struct(fn() { let held = IdentMap::{ ..known_nodes }; fn() { known_nodes.window_put(held) } }, fn() { known_nodes.window_put(IdentMap::new()) }), kept_int(known_made, 0), kept_int(known_pass, 0), kept_map(cycle_frame), kept_ref(cycle_pass, fn() { CyclePass::{ last: 0 } }), kept_ref(journal_tree_work, fn() { (0, 0, 0, 0) }), kept_int(journal_passes, 0), kept_int(journal_bindings, 0), kept_ref(journal_again, fn() { FixedArray::make(8, 0) }), kept_int(journal_blocks_made, 0), kept_double(journal_last_scale, 0.0)]
+  }) }), kept_ref(tree_theme_of, fn() { signals::signal_ref(Option::None) }), kept_ref(tree_inset_said, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_sig_int(glass_forced_said, -1), kept_sig_double(glass_light_angle_said, 0.0), kept_ref(glass_material_said, fn() { signals::signal(GlassMaterial::Liquid, same=fn(a, b) { a == b }) }), kept_sig_bool(glass_edge_blurs_said, false), kept_sig_double(glass_frost_said, 0.0), kept_ref(inset_said, inset_said_new), kept_ref(zoomed_said, zoomed_said_new), kept_ref(snap_said, snap_said_new), kept_by_node(tree_links), kept_map(corner_scale_at), kept_set(tree_pictures), kept_map(tree_frame_ids), kept_struct(fn() { let held = IdentMap::{ ..known_nodes }; fn() { known_nodes.window_put(held) } }, fn() { known_nodes.window_put(IdentMap::new()) }), kept_int(known_made, 0), kept_int(known_pass, 0), kept_map(cycle_frame), kept_ref(cycle_pass, fn() { CyclePass::{ last: 0 } }), kept_ref(journal_tree_work, fn() { (0, 0, 0, 0) }), kept_int(journal_passes, 0), kept_int(journal_bindings, 0), kept_ref(journal_again, fn() { FixedArray::make(8, 0) }), kept_int(journal_blocks_made, 0), kept_double(journal_last_scale, 0.0)]
 }
 
 ///|
@@ -245,7 +272,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
       held: true,
       file: "",
       ways: collections::ordered_map_new(),
-      found: collections::ordered_set_from_array([]),
+      found: collections::ordered_set_new(),
       window: (-1.0, -1.0),
       words: -1.0,
     })
@@ -334,7 +361,7 @@ fn window_kept_ui_4() -> Array[WindowKept] {
 
 ///|
 fn window_kept_ui_5() -> Array[WindowKept] {
-  [kept_int(frame_end_sets, -1), kept_bool(frame_quiet, false), kept_map(made_double_presses), kept_map(made_beside_presses), kept_map(keys_taken), kept_array(stacked_views), kept_map(native_nodes), kept_map(picture_at), kept_int(nav_serial, 0), kept_int(nav_stint, 0), kept_ref(stacks_said, fn() { signals::signal(0) }), kept_array(nav_views), kept_int(nav_views_made, 0), kept_by_node(nav_veils), kept_by_node(nav_veil_looks), kept_by_node(nav_clips), kept_array(nav_clips_now), kept_int(layer_opened, 0), kept_map(layer_back_spent), kept_set(layer_retired_ids), kept_array(row_keep), kept_ref(row_targets_again, fn() { Option::None }), // (when the hand last did something is the person's, one hand for every window: put back, a window keeps the later
+  [kept_int(frame_end_sets, -1), kept_bool(frame_quiet, false), kept_map(made_double_presses), kept_map(made_beside_presses), kept_map(keys_taken), kept_array(stacked_views), kept_map(native_nodes), kept_map(picture_at), kept_int(nav_serial, 0), kept_int(nav_stint, 0), kept_sig_int(stacks_said, 0), kept_array(nav_views), kept_int(nav_views_made, 0), kept_by_node(nav_veils), kept_by_node(nav_veil_looks), kept_by_node(nav_clips), kept_array(nav_clips_now), kept_int(layer_opened, 0), kept_map(layer_back_spent), kept_set(layer_retired_ids), kept_array(row_keep), kept_ref(row_targets_again, fn() { Option::None }), // (when the hand last did something is the person's, one hand for every window: put back, a window keeps the later
     // of its own and what was done in the one before it; made anew, it starts from it)
     kept_struct(fn() {
       let kept = RowsSteady::{ ..rows_steady }
@@ -351,7 +378,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         held: true,
         file: "",
         seen: collections::ordered_map_new(),
-        found: collections::ordered_set_from_array([]),
+        found: collections::ordered_set_new(),
         lists: collections::ordered_map_new(),
         window: (-1.0, -1.0),
         words: -1.0,
@@ -374,8 +401,8 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         held: true,
         file: "",
         seen: collections::ordered_map_new(),
-        found: collections::ordered_set_from_array([]),
-        found_across: collections::ordered_set_from_array([]),
+        found: collections::ordered_set_new(),
+        found_across: collections::ordered_set_new(),
         window: (-1.0, -1.0),
         bars: (-1.0, -1.0, -1.0, -1.0),
         words: -1.0,
@@ -440,12 +467,12 @@ fn window_kept_ui_6() -> Array[WindowKept] {
 
 ///|
 fn window_kept_ui_7() -> Array[WindowKept] {
-  [kept_map(picked_shown), kept_ref(picked_now_said, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_ref(tree_finger_read, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_map(picked_spans_said), kept_map(picked_row_said), kept_map(row_picked_memos), kept_ref(picked_finger_said, fn() { signals::signal(false) }), kept_int(tree_sels_made, 0), kept_ref(tree_sels_cache, fn() { Option::None }), kept_ref(tree_select_last, fn() { Option::None }), kept_int(view_offset_rev, 0), kept_ref(word_at_kept, fn() { ("", -1, -1, -1) }), kept_bool(sel_move_deferred, false), kept_ref(tree_field_pending_move, fn() { Option::None }), kept_ref(doc_surface_pending_move, fn() { Option::None }), kept_ref(tree_edge, fn() { Option::None }), kept_ref(tree_finger_hold, fn() { Option::None }), kept_map(cmd_pick_scopes), kept_map(select_all_scopes), kept_ref(select_all_pressed, fn() { SelectAllPress::NotYet }), kept_ref(select_all_owed, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_ref(select_all_failed, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_ref(cmd_hover, fn() { Option::None }), kept_ref(cmd_pick_down, fn() { Option::None }), kept_bool(cmd_pick_snapping, false), kept_bool(cmd_snap_sentences, false), kept_ref(cmd_sel_underline, fn() { Option::None }), kept_by_node(tree_streams), kept_int(tree_streams_rev, 0), kept_map(unbuilt_watch), kept_ref(view_app, fn() { Option::None }), kept_array(old_islands), kept_int(old_made, 0), kept_array(old_placed), kept_ref(old_placed_said, fn() { signals::signal(0) }), kept_by_node(old_placed_off), kept_bool(old_whole, true), kept_map(old_boxes), kept_by_node(old_box_of), kept_ref(view_held, fn() { Option::None }), kept_bool(view_slide_hand_owed, false), kept_ref(view_nothing_down, fn() { Option::None }), kept_int(pointer_buttons_down, 0), kept_int(pointer_touch_slots, 0), kept_array(pointer_extra_down), kept_bool(view_pointer_down, false), kept_ref(view_down, fn() { Option::None }), kept_bool(view_down_slot0, false), kept_ref(view_down2, fn() { Option::None }), kept_bool(view_touch_joined, false), kept_ref(view_press_origin, fn() { Option::None }), kept_bool(view_press_moved, false), kept_map(view_down_extra), kept_ref(view_handed, fn() { Option::None }), kept_int(downs_made, 0)]
+  [kept_map(picked_shown), kept_ref(picked_now_said, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_ref(tree_finger_read, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_map(picked_spans_said), kept_map(picked_row_said), kept_map(row_picked_memos), kept_sig_bool(picked_finger_said, false), kept_int(tree_sels_made, 0), kept_ref(tree_sels_cache, fn() { Option::None }), kept_ref(tree_select_last, fn() { Option::None }), kept_int(view_offset_rev, 0), kept_ref(word_at_kept, fn() { ("", -1, -1, -1) }), kept_bool(sel_move_deferred, false), kept_ref(tree_field_pending_move, fn() { Option::None }), kept_ref(doc_surface_pending_move, fn() { Option::None }), kept_ref(tree_edge, fn() { Option::None }), kept_ref(tree_finger_hold, fn() { Option::None }), kept_map(cmd_pick_scopes), kept_map(select_all_scopes), kept_ref(select_all_pressed, fn() { SelectAllPress::NotYet }), kept_ref(select_all_owed, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_ref(select_all_failed, fn() { signals::signal(Option::None, same=fn(a, b) { a == b }) }), kept_ref(cmd_hover, fn() { Option::None }), kept_ref(cmd_pick_down, fn() { Option::None }), kept_bool(cmd_pick_snapping, false), kept_bool(cmd_snap_sentences, false), kept_ref(cmd_sel_underline, fn() { Option::None }), kept_by_node(tree_streams), kept_int(tree_streams_rev, 0), kept_map(unbuilt_watch), kept_ref(view_app, fn() { Option::None }), kept_array(old_islands), kept_int(old_made, 0), kept_array(old_placed), kept_sig_int(old_placed_said, 0), kept_by_node(old_placed_off), kept_bool(old_whole, true), kept_map(old_boxes), kept_by_node(old_box_of), kept_ref(view_held, fn() { Option::None }), kept_bool(view_slide_hand_owed, false), kept_ref(view_nothing_down, fn() { Option::None }), kept_int(pointer_buttons_down, 0), kept_int(pointer_touch_slots, 0), kept_array(pointer_extra_down), kept_bool(view_pointer_down, false), kept_ref(view_down, fn() { Option::None }), kept_bool(view_down_slot0, false), kept_ref(view_down2, fn() { Option::None }), kept_bool(view_touch_joined, false), kept_ref(view_press_origin, fn() { Option::None }), kept_bool(view_press_moved, false), kept_map(view_down_extra), kept_ref(view_handed, fn() { Option::None }), kept_int(downs_made, 0)]
 }
 
 ///|
 fn window_kept_ui_8() -> Array[WindowKept] {
-  [kept_fixed(view_fingers, fn() { FixedArray::make(3, -1) }), kept_map(view_fingers_extra), kept_ref(view_due, fn() { signals::signal(0) }), kept_int(view_hits_seen, 0), kept_int(view_scroll_hits_seen, 0), kept_str(view_due_at, ""), kept_by_node(view_blocks), kept_struct(fn() { let held = ViewPaintWork::{ ..view_paint_work }; fn() { view_paint_work.window_put(held) } }, fn() { view_paint_work.window_put(ViewPaintWork::{ made: 0, copied: 0, handed: 0 }) }), kept_ref(view_logic_at, fn() { h_now() }), kept_ref(view_window, fn() { (0.0, 0.0) }), kept_ref(old_place_seen, fn() { Option::None }), kept_ref(old_laid, fn() { signals::signal("", same=fn(a, b) { a == b }) }), kept_ref(view_island_seen, fn() { (false, [], "false ") }), kept_array(tree_over_scrim), kept_double(glyphs_held_sc, 0.0), kept_ref(island_building, fn() { Option::None }), kept_map(old_box_owners), kept_int(view_input_to, -3), kept_bool(old_around, false), kept_array(old_hits), kept_array(next_old_hits), kept_array(old_hits_rects), kept_array(old_hits_clips), kept_map(old_cuts), kept_array(old_scrolls_rects), kept_array(old_bars)]
+  [kept_fixed(view_fingers, fn() { FixedArray::make(3, -1) }), kept_map(view_fingers_extra), kept_sig_int(view_due, 0), kept_int(view_hits_seen, 0), kept_int(view_scroll_hits_seen, 0), kept_str(view_due_at, ""), kept_by_node(view_blocks), kept_struct(fn() { let held = ViewPaintWork::{ ..view_paint_work }; fn() { view_paint_work.window_put(held) } }, fn() { view_paint_work.window_put(ViewPaintWork::{ made: 0, copied: 0, handed: 0 }) }), kept_ref(view_logic_at, fn() { h_now() }), kept_ref(view_window, fn() { (0.0, 0.0) }), kept_ref(old_place_seen, fn() { Option::None }), kept_sig_str(old_laid, ""), kept_ref(view_island_seen, fn() { (false, [], "false ") }), kept_array(tree_over_scrim), kept_double(glyphs_held_sc, 0.0), kept_ref(island_building, fn() { Option::None }), kept_map(old_box_owners), kept_int(view_input_to, -3), kept_bool(old_around, false), kept_array(old_hits), kept_array(next_old_hits), kept_array(old_hits_rects), kept_array(old_hits_clips), kept_map(old_cuts), kept_array(old_scrolls_rects), kept_array(old_bars)]
 }
 
 ///|
@@ -458,14 +485,14 @@ fn window_kept_ui_10() -> Array[WindowKept] {
   [kept_struct(fn() {
     list_heads_lent()
     fn() { () }
-  }, fn() { () }), kept_array(list_heads), kept_array(node_looks), kept_array(node_turns), kept_array(list_folded_node_looks), kept_array(offsets_flat), kept_map(stretch_painted), kept_ref(list_riding, fn() { Option::None }), kept_bool(list_riding_moving_gif, false), kept_by_node(ride_kept), kept_ref(ride_walked, RideWalks::new), kept_by_node(ride_unkept), kept_map(list_flat_notes), kept_map(ride_groups), kept_array(ride_groups_gone), kept_array(ride_spans), kept_array(ridings), kept_int(ridings_rows, 0), kept_int(ride_drawn, 0), kept_int(ride_glyphs_gone, 0), kept_map(ride_caps), kept_int(ride_heads, 0), kept_bool(old_lists_moved, false), kept_by_node(island_watches), kept_array(list_ride_at), kept_ref(window_zoom_wanted, fn() { signals::signal(1.0, same=fn(a, b) { a == b }) }), kept_double(window_zoom_drawn, 1.0), kept_bool(zoom_wheel_kept, false), kept_map(words_kept), kept_map(words_sel)]
+  }, fn() { () }), kept_array(list_heads), kept_array(node_looks), kept_array(node_turns), kept_array(list_folded_node_looks), kept_array(offsets_flat), kept_map(stretch_painted), kept_ref(list_riding, fn() { Option::None }), kept_bool(list_riding_moving_gif, false), kept_by_node(ride_kept), kept_ref(ride_walked, RideWalks::new), kept_by_node(ride_unkept), kept_map(list_flat_notes), kept_map(ride_groups), kept_array(ride_groups_gone), kept_array(ride_spans), kept_array(ridings), kept_int(ridings_rows, 0), kept_int(ride_drawn, 0), kept_int(ride_glyphs_gone, 0), kept_map(ride_caps), kept_int(ride_heads, 0), kept_bool(old_lists_moved, false), kept_by_node(island_watches), kept_array(list_ride_at), kept_sig_double(window_zoom_wanted, 1.0), kept_double(window_zoom_drawn, 1.0), kept_bool(zoom_wheel_kept, false), kept_map(words_kept), kept_map(words_sel)]
 }
 
 ///|
 fn window_kept_ui_11() -> Array[WindowKept] {
   [kept_struct(fn() { let kept = WordsOver::{ ..words_over }; fn() { words_over.window_put(kept) } }, fn() {
     let (held, file, allowed) = (words_over.held, words_over.file, words_over.list_motion_allowed)
-    words_over.window_put(WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1, layer_ga_now: collections::ordered_map_new(), layer_ga_prev: collections::ordered_map_new(), layer_ga_frame: -1, layer_ga_time: 0.0 / 0.0, layer_ga_pending: [], layer_ga_confirmed: [], own_a_now: collections::ordered_map_new(), own_a_prev: collections::ordered_map_new() })
+    words_over.window_put(WordsOver::{ held: true, file: "", pairs: collections::ordered_set_new(), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1, layer_ga_now: collections::ordered_map_new(), layer_ga_prev: collections::ordered_map_new(), layer_ga_frame: -1, layer_ga_time: 0.0 / 0.0, layer_ga_pending: [], layer_ga_confirmed: [], own_a_now: collections::ordered_map_new(), own_a_prev: collections::ordered_map_new() })
     words_over.held = held
     words_over.file = file
     words_over.list_motion_allowed = allowed
@@ -483,7 +510,7 @@ fn window_kept_ui_11() -> Array[WindowKept] {
       tree_painting_gen: 0,
       tree_words: collections::ordered_map_new(),
       mark: [],
-      own_colours: collections::ordered_set_from_array([]),
+      own_colours: collections::ordered_set_new(),
     })
   }), kept_array(words_over_closing_pairs), kept_by_node(tree_terminals), kept_int(tree_terminals_rev, 0), kept_bool(drive_acting, false), kept_array(over_scrim_stack), kept_ref(window_key_handler, fn() { None }), kept_ref(modal_parked_field, fn() { Option::None }), kept_bool(back_sync_pending, false), kept_ref(pending_focus_field, fn() { Option::None }), kept_bool(finger_ends_done, false), kept_int(back_gesture_gen, 0), kept_ref(view::tree_moment_waits_kept(), fn() { [] }), kept_ref(view::active_event_tree_kept(), fn() { Option::None }), kept_ref(view::last_key_taker_id_kept(), fn() { Option::None }), kept_struct(view::scroll_zooms_window_take, view::scroll_zooms_window_fresh), kept_map(view::scroll_notch_landed_kept())]
 }
