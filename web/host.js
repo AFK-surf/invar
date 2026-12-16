@@ -5221,6 +5221,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     return false;
   }
+  // A reversed clip excludes every fragment, even inside the blur margin.
+  // Leave projected markers and the all-zero clip on the normal path.
+  function clippedLayerMarker(b) {
+    if (!(f32[b + 18] < f32[b + 16] || f32[b + 19] < f32[b + 17])) return false;
+    for (let j = 16; j < 20; j++) if (!Number.isFinite(f32[b + j])) return false;
+    for (let j = 40; j < INST; j++) if (f32[b + j] !== 0) return false;
+    return true;
+  }
   // Only a short, self-contained run of shapes. A nested layer, texture or
   // capture may have work outside its composite, so leave those to drawFrame.
   function plainLayerEnd(start, n) {
@@ -10045,6 +10053,19 @@ void main() {
         const direct = depth === 0 && !passthrough && px0 === 0 && pb0 === 0 && simpleBlurLayer(start, n);
         if (direct) ensureBlurPy(bw, bh);
         else ensureBlurLayer(depth, tw, th);
+        // An empty pair cannot draw directly. Keep both allocations: later
+        // layers normalize their sample coordinates by the grown pyramid.
+        if (depth === 0 && start + 1 < n &&
+            f32[bi + 5] === 14 && f32[bi + INST + 5] === 15 &&
+            f32[bi + 7] > 0 && Number.isFinite(sigma) &&
+            clippedLayerMarker(bi) && clippedLayerMarker(bi + INST)) {
+          ensureBlurPy(bw, bh);
+          mainState();
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, standTex);
+          start += 2;
+          continue;
+        }
         bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true, direct });
         target = direct ? blPy[0].fb : blFb[depth];
         cutOn = true;

@@ -967,3 +967,102 @@ test('origin blur draws plain children into the first pyramid level, including o
   assert.equal(pass.copies.length, 0);
   assert.equal(pass.source, undefined);
 });
+
+test('only adjacent top-level blur markers with two reversed clips omit the layer work', () => {
+  // The album cover beyond the bottom and top edges, still inside the blur margin.
+  function pair(y, sigma = 36) {
+    return [14, 15].map(kind => {
+      const row = inst(20, y, 340, 340, kind);
+      row[7] = sigma;
+      row.fill(1, 8, 12);
+      row.set([0, 0, -1, -1], 16);
+      return row;
+    });
+  }
+  function draw(rows, partial = false) {
+    const { H, gl } = makeHost({ w: 380, h: 723, dpr: 3 });
+    const frame = { buf: new Float64Array(rows.length * INST), n: rows.length };
+    rows.forEach((row, i) => frame.buf.set(row, i * INST));
+    if (partial) presentDamaged(H, frame);
+    gl.recording(true);
+    presentDamaged(H, frame, partial ? [[0, 0, 380, 30]] : null);
+    return gl.ops.filter(([op, x, y, w, h]) =>
+      (op === 'blitFramebuffer' && !(x === 0 && y === 0 && w === 1140 && h === 2169)) ||
+      op === 'drawArrays' || op === 'drawArraysInstanced').map(([op]) => op);
+  }
+  const copy = 'blitFramebuffer', composite = 'drawArraysInstanced';
+  const work = [copy, ...Array(5).fill('drawArrays'), composite];
+  const top = -343.3333435058594;
+  const [open, close] = pair(top);
+  for (const clip of [[0, 0, 380, 723], [0, 0, 0, 0], [1, 2, 1, 5], [1, 2, 3, 2]]) {
+    const [a, b] = pair(top);
+    a.set(clip, 16);
+    b.set(clip, 16);
+    assert.deepEqual(draw([a, b]), work);
+    assert.deepEqual(draw([open, b]), work);
+    assert.deepEqual(draw([a, close]), work);
+  }
+  for (const side of [0, 1]) {
+    const projected = pair(top);
+    projected[side][44] = 1;
+    assert.deepEqual(draw(projected), work);
+    const rounded = pair(top);
+    rounded[side][5] += 0.25;
+    assert.deepEqual(draw(rounded), work);
+  }
+  const fill = inst(40, 12, 20, 20, 0);
+  assert.deepEqual(draw([open, open, close, close]), [...work, ...work]);
+  assert.deepEqual(draw([open, fill, close]), [composite, ...work]);
+  const opacity = pair(10, 0);
+  opacity[0][6] = 1;
+  assert.deepEqual(draw(opacity), [composite]);
+  for (const y of [829.6666870117188, 729.6666870117188, top, -444.6666564941406]) {
+    assert.deepEqual(draw(pair(y)), [], 'empty cover at y=' + y);
+  }
+  assert.deepEqual(draw([open, close], true), []);
+  const normal = inst(20, 10, 340, 340, 14);
+  normal[7] = 36;
+  const before = liquid(5, 5, 35, 20, -1), after = liquid(90, 5, 35, 20, -2);
+  const follow = [after, normal, fill, inst(0, 0, 0, 0, 15)];
+  for (const partial of [false, true]) {
+    // An inactive pair also resets the glass binding without changing the target.
+    assert.deepEqual(draw([before, open, close, ...follow], partial),
+      draw([before, ...pair(top, 0), ...follow], partial));
+  }
+});
+
+test('a clipped blur keeps the pyramid size sampled by later layers across 256 pixels', () => {
+  const { H, gl } = makeHost({ w: 380, h: 723, dpr: 3 });
+  function draw(rows) {
+    gl.recording(true);
+    presentDamaged(H, { buf: Float64Array.from(rows.flatMap(r => Array.from(r))), n: rows.length });
+    return gl.ops.filter(([op, , , format]) => op === 'texStorage2D' && format === gl.gl.RGBA8)
+      .map(([, , , , w, h]) => [w, h]);
+  }
+  const empty = [14, 15].map(kind => {
+    const row = inst(20, 100, 340, 340, kind);
+    row[7] = 36;
+    row.set([0, 0, -1, -1], 16);
+    return row;
+  });
+  assert.deepEqual(draw(empty), [[1140, 2169], [1140, 1792], [570, 896], [285, 448], [143, 224], [1140, 1792]]);
+  assert.equal(gl.ops.filter(([op]) => op === 'framebufferTexture2D').length, 6);
+  // At 3x with 14 points of margin on either side, the padded sizes are 255 and 258.
+  for (const size of [57, 58, 57]) {
+    const markers = [14, 15].map(kind => {
+      const row = inst(121, 231, size, size, kind);
+      row[7] = 4;
+      return row;
+    });
+    const left = inst(121, 231, size * 0.58, size, 0);
+    const right = inst(121 + size * 0.57, 232, size * 0.43, size - 2, 0);
+    assert.deepEqual(draw([markers[0], left, right, markers[1]]), []);
+    assert.ok(!gl.ops.some(([op]) => op === 'framebufferTexture2D'));
+    const step = gl.ops.find(([op, loc, , , mode]) => op === 'uniform4f' && loc.u === 'u_a' && mode === 1);
+    assert.deepEqual(step.slice(2, 4), [1 / 1140, 1 / 1792]);
+    const upload = gl.ops.find(([op, , , , , , data]) => op === 'texSubImage2D' && data.length === INST && data[5] === 4);
+    const px = (size + 28) * 3;
+    assert.deepEqual(Array.from(upload[6].slice(12, 16)),
+      [0, Math.fround(px / 1792), Math.fround(px / 1140), Math.fround(-px / 1792)]);
+  }
+});
