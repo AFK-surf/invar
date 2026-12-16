@@ -766,6 +766,7 @@ fn words_over_layer_ground_hides(a : FixedArray[Float], layers : InstLayers, l :
 fn Ctx::words_over_details(
   self : Ctx,
   skip_opaque_layer_fade? : Bool,
+  owner_count? : Array[Int],
   first_drawn? : Array[((String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double), Array[(view::NodeId, Double)])],
 ) -> Array[(String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double)] {
   let skip_opaque_layer_fade = skip_opaque_layer_fade.unwrap_or(false)
@@ -812,28 +813,12 @@ fn Ctx::words_over_details(
     if (kind != 1.0 && kind != 3.0 && kind != 7.0) || !(eff_alpha >= words_over_seen_least) {
       continue
     }
-    let by = inst_by(k)
-    if by == .Nobody {
+    // A retained list can include every row. Reject ink outside the window
+    // before looking up its owner or indexing its node for the pair checks.
+    let top = a[b + 1].to_double()
+    if top + 0.75 >= self.height || top + a[b + 3].to_double() <= 0.75 {
       continue
     }
-    match (view_app.v, by) {
-      (Some(tree), InstBy::Node(id)) if tree.in_particle_flight(id) => continue
-      _ => ()
-    }
-    let o = match by {
-      .Nobody => -1
-      InstBy::Old(i) => i
-      InstBy::Node(id) =>
-      match tree_nodes.get(id) {
-        Some(o) => o
-        Option::None => {
-          let o = -2 - tree_nodes.length()
-          tree_nodes.set(id, o)
-          o
-        }
-      }
-    }
-    who.set(o, by)
     // its ink, a little inside its picture and within its own cell across (a picture is made with room round its
     // ink: a full stop's spills well past its advance), cut by its clip and by the window: what lies past the window
     // is seen by no one, though its clip, the frame's base (0 to 1e9: Ctx::in_window), says none
@@ -868,6 +853,28 @@ fn Ctx::words_over_details(
       (x0, y0, x1, y1)
     }
     if x1 > x0 && y1 > y0 {
+      let by = inst_by(k)
+      if by == .Nobody {
+        continue
+      }
+      match (view_app.v, by) {
+        (Some(tree), InstBy::Node(id)) if tree.in_particle_flight(id) => continue
+        _ => ()
+      }
+      let o = match by {
+        .Nobody => -1
+        InstBy::Old(i) => i
+        InstBy::Node(id) =>
+        match tree_nodes.get(id) {
+          Some(o) => o
+          Option::None => {
+            let o = -2 - tree_nodes.length()
+            tree_nodes.set(id, o)
+            o
+          }
+        }
+      }
+      who.set(o, by)
       ks.push(k)
       rs.push((x0, y0, x1, y1))
       os.push(o)
@@ -876,13 +883,14 @@ fn Ctx::words_over_details(
     }
   }
   let out = []
+  if owner_count is Some(count) { count.push(who.length()) }
   if ks.length() < 2 {
     return out
   }
   // (glyphs met through a grid of cells, not each with each)
   let cell = 24.0
   let grid : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
-  let pairs : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  let pairs : collections::OrderedSet[Int64] = collections::ordered_set_from_array([])
   for q in 0..<ks.length() {
     let (x0, y0, x1, y1) = rs[q]
     for gx in (x0 / cell).to_int()..=(x1 / cell).to_int() {
@@ -897,7 +905,9 @@ fn Ctx::words_over_details(
           }
         }
         for p in here {
-          if os[p] == os[q] || pairs.contains(os[p] * 65536 + os[q]) {
+          // Visible tree owners are numbered densely. Keep both signed IDs in full.
+          let pair = (os[p].to_int64() << 32) | (os[q].to_int64() & 0xFFFFFFFFL)
+          if os[p] == os[q] || pairs.contains(pair) {
             continue
           }
           let (u0, v0, u1, v1) = rs[p]
@@ -953,7 +963,7 @@ fn Ctx::words_over_details(
             }
             _ => ()
           }
-          pairs.insert(os[p] * 65536 + os[q])
+          pairs.insert(pair)
           out.push(found)
         }
         here.push(q)

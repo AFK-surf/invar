@@ -1,0 +1,24 @@
+import "view"
+
+test "words_over: only visible rows of a retained list need owner entries" {
+  let t = Tester::new(fn(_) { () }, platform=1, w=300.0, h=100.0, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().scrolls(view::Scroll::list(), fn(col : view::View) {
+      col.as_col()
+      for i in 0..<100 {
+        col.box(fn(row : view::View) {
+          row.height(40.0).shrink(0.0).words("Row \{i}")
+        })
+      }
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  let counts : Array[Int] = []
+  let overlaps = g().words_over_details(owner_count=counts)
+  debug_assert(overlaps.is_empty(), "separate rows do not overlap")
+  debug_assert(counts[0] > 0 && counts[0] <= 3, "owners of visible rows: \{counts[0]}")
+  t.dispose()
+}
