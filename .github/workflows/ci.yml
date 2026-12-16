@@ -3148,6 +3148,7 @@ jobs:
     timeout-minutes: 3
     permissions:
       contents: read
+      pull-requests: read # The scope step reads a pull request's changed files
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -3173,7 +3174,47 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Decide which static checks PR files can reach
+        # On a pull request only (push:main always runs everything): independently gate wire codec
+        # (static_wire), WebGL2 shaders + Node JS bridge tests (static_web_js), and pure-JDK +
+        # Android static/JNI checks (static_android_java) via scripts/ci-linux-relevant.py. Any error fails open.
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/ci-linux-relevant.py --self-test
+          scopes() {
+            printf 'static_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\n' "$1" "$2" "$3" >> "$GITHUB_OUTPUT"
+            echo "static_wire=$1, static_web_js=$2, static_android_java=$3 ($4)"
+          }
+          if [ "$EVENT" != pull_request ]; then scopes true true true "$EVENT: everything runs"; exit 0; fi
+          if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
+            || ! res=$(printf '%s' "$raw" | python3 scripts/ci-linux-relevant.py --pr-files); then
+            scopes true true true "changed files unreadable"; exit 0
+          fi
+          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+          failopen=$(field failopen)
+          if [ -n "$failopen" ]; then scopes true true true "$failopen"; exit 0; fi
+          if ! now=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.changed_files)"'); then
+            scopes true true true "pull request unreadable"; exit 0
+          fi
+          if [ "${now% *}" != "$PR_HEAD" ]; then scopes true true true "pull request head moved"; exit 0; fi
+          if [ "${now#* }" != "$(field count)" ]; then
+            scopes true true true "changed_files=${now#* } but $(field count) records listed"; exit 0
+          fi
+          wire=$(field static_wire); web_js=$(field static_web_js); android_java=$(field static_android_java)
+          case "$wire:$web_js:$android_java" in
+            true:true:true|true:true:false|true:false:true|true:false:false|false:true:true|false:true:false|false:false:true|false:false:false) ;;
+            *) scopes true true true "invalid static scopes"; exit 0 ;;
+          esac
+          scopes "$wire" "$web_js" "$android_java" "$(field count) changed files"
+
       - name: Check the standalone frame codec under ASan and UBSan
+        if: steps.scope.outputs.static_wire == 'true'
         working-directory: packages/host/wire
         run: |
           cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -3181,6 +3222,7 @@ jobs:
           "$RUNNER_TEMP/iv_wire_test"
 
       - name: Restore Android compile jars cache (AndroidX Window + Media3)
+        if: steps.scope.outputs.static_android_java == 'true'
         id: android-jars-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -3188,50 +3230,69 @@ jobs:
           key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
 
       - name: Run WebGL2 shader, JS bridge, pure-JDK & Android static checks (parallel)
+        env:
+          STATIC_WEB_JS: ${{ steps.scope.outputs.static_web_js }}
+          STATIC_ANDROID_JAVA: ${{ steps.scope.outputs.static_android_java }}
         run: |
           set -euo pipefail
           exec 3>&1
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          progress "start parallel checks (linux-static-js-java)"
+          progress "start parallel checks (linux-static-js-java: web_js=$STATIC_WEB_JS android_java=$STATIC_ANDROID_JAVA)"
           # linux-x86_64's scope rules and ws-test stage split (no toolchain needed: checked here, off its critical path).
           python3 scripts/ci-linux-relevant.py --self-test
           python3 scripts/ci-linux-pkgs.py --self-test
 
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "web-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-java (${SECONDS}s, rc=$rc)"' EXIT
-            mkdir -p target/android_java
-            PIDS=()
-            WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-            node scripts/test-wasm-delta.mjs & PIDS+=($!)
-            node scripts/test-web-shaders-retry.mjs & PIDS+=($!)
-            node scripts/test-a11y-bridge.mjs & PIDS+=($!)
-            node scripts/test-host-ime.mjs & PIDS+=($!)
-            node scripts/test-host-shape.mjs & PIDS+=($!)
-            node scripts/test-host-web-perf.mjs & PIDS+=($!)
-            node scripts/test-host-raw-premul.mjs & PIDS+=($!)
-            node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
-            node scripts/test-host-circular-corners.mjs & PIDS+=($!)
-            node scripts/test-host-stream-error.mjs & PIDS+=($!)
-            node scripts/test-host-fonts.mjs & PIDS+=($!)
-            node scripts/test-host-bare-ink.mjs & PIDS+=($!)
-            node scripts/test-host-boot.mjs & PIDS+=($!)
-            node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
-            node scripts/test-host-present.mjs & PIDS+=($!)
-            node scripts/test-host-backend-boundary.mjs & PIDS+=($!)
-            node scripts/test-host-webgpu-fallback.mjs & PIDS+=($!)
-            node scripts/test-host-pdf.mjs & PIDS+=($!)
-            node scripts/test-http-bridge.mjs & PIDS+=($!)
-            node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
-            node scripts/test-share-bridge.mjs & PIDS+=($!)
-            node scripts/test-host-open-url.mjs & PIDS+=($!)
-            node scripts/test-pick-web.mjs & PIDS+=($!)
-            node scripts/test-host-drop.mjs & PIDS+=($!)
-            node scripts/test-web-rt-sync.mjs & PIDS+=($!)
+          PID_WEB_JS=""
+          PID_ANDROID_JAVA=""
+          PID_ANDROID_STATIC=""
+
+          if [ "$STATIC_WEB_JS" = "true" ]; then
             (
               set -euo pipefail
+              SECONDS=0; trap 'rc=$?; echo "web-js ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-js (${SECONDS}s, rc=$rc)"' EXIT
+              PIDS=()
+              WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+              node scripts/test-wasm-delta.mjs & PIDS+=($!)
+              node scripts/test-web-shaders-retry.mjs & PIDS+=($!)
+              node scripts/test-a11y-bridge.mjs & PIDS+=($!)
+              node scripts/test-host-ime.mjs & PIDS+=($!)
+              node scripts/test-host-shape.mjs & PIDS+=($!)
+              node scripts/test-host-web-perf.mjs & PIDS+=($!)
+              node scripts/test-host-raw-premul.mjs & PIDS+=($!)
+              node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+              node scripts/test-host-circular-corners.mjs & PIDS+=($!)
+              node scripts/test-host-stream-error.mjs & PIDS+=($!)
+              node scripts/test-host-fonts.mjs & PIDS+=($!)
+              node scripts/test-host-bare-ink.mjs & PIDS+=($!)
+              node scripts/test-host-boot.mjs & PIDS+=($!)
+              node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
+              node scripts/test-host-present.mjs & PIDS+=($!)
+              node scripts/test-host-backend-boundary.mjs & PIDS+=($!)
+              node scripts/test-host-webgpu-fallback.mjs & PIDS+=($!)
+              node scripts/test-host-pdf.mjs & PIDS+=($!)
+              node scripts/test-http-bridge.mjs & PIDS+=($!)
+              node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
+              node scripts/test-share-bridge.mjs & PIDS+=($!)
+              node scripts/test-host-open-url.mjs & PIDS+=($!)
+              node scripts/test-pick-web.mjs & PIDS+=($!)
+              node scripts/test-host-drop.mjs & PIDS+=($!)
+              node scripts/test-web-rt-sync.mjs & PIDS+=($!)
+              WJ_FAIL=0
+              for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
+              exit "$WJ_FAIL"
+            ) > "${{ runner.temp }}/ci-logs/web-js.log" 2>&1 &
+            PID_WEB_JS=$!
+          else
+            echo "web-js 0s skipped" >> "$RUNNER_TEMP/timings.txt"
+          fi
+
+          if [ "$STATIC_ANDROID_JAVA" = "true" ]; then
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'rc=$?; echo "android-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-java (${SECONDS}s, rc=$rc)"' EXIT
+              mkdir -p target/android_java target/android_api_java
               javac -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java android/app/src/main/java/dev/invar/ThermalState.java android/pacer/ThermalStateTest.java \
@@ -3246,7 +3307,6 @@ jobs:
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
                 android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java \
                 android/app/src/main/java/dev/invar/ShareStore.java android/app/src/main/java/dev/invar/WebFileChooser.java android/shares/ShareStoreTest.java
-              mkdir -p target/android_api_java
               javac -d target/android_api_java \
                 android/app/src/main/java/dev/invar/Natives.java \
                 android/app/src/main/java/dev/invar/Loopback.java \
@@ -3289,48 +3349,75 @@ jobs:
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
-            ) & PIDS+=($!)
-            WJ_FAIL=0
-            for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
-            exit "$WJ_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/web-java.log" 2>&1 &
-          PID_WEB_JAVA=$!
+            ) > "${{ runner.temp }}/ci-logs/android-java.log" 2>&1 &
+            PID_ANDROID_JAVA=$!
 
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "android-static ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-static (${SECONDS}s, rc=$rc)"' EXIT
-            AG_LOGS="${{ runner.temp }}/ci-logs/android-static"
-            mkdir -p "$AG_LOGS"
-            bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
-            PID_AG_APT=$!
             (
               set -euo pipefail
-              bash scripts/test-fetch-android-compile-jars.sh
-              python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
-              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" bash scripts/check-android-host.sh --ci --require-aars
-            ) > "$AG_LOGS/android-static.log" 2>&1 &
-            PID_AG_AND=$!
-            AG_FAIL=0
-            wait "$PID_AG_APT" || AG_FAIL=1
-            wait "$PID_AG_AND" || AG_FAIL=1
-            cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log"
-            exit "$AG_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/android-static.log" 2>&1 &
-          PID_ANDROID_STATIC=$!
+              SECONDS=0; trap 'rc=$?; echo "android-static ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-static (${SECONDS}s, rc=$rc)"' EXIT
+              AG_LOGS="${{ runner.temp }}/ci-logs/android-static"
+              mkdir -p "$AG_LOGS"
+              bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
+              PID_AG_APT=$!
+              (
+                set -euo pipefail
+                bash scripts/test-fetch-android-compile-jars.sh
+                python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
+                INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" bash scripts/check-android-host.sh --ci --require-aars
+              ) > "$AG_LOGS/android-static.log" 2>&1 &
+              PID_AG_AND=$!
+              AG_FAIL=0
+              wait "$PID_AG_APT" || AG_FAIL=1
+              wait "$PID_AG_AND" || AG_FAIL=1
+              cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log"
+              exit "$AG_FAIL"
+            ) > "${{ runner.temp }}/ci-logs/android-static.log" 2>&1 &
+            PID_ANDROID_STATIC=$!
+          else
+            echo "android-java 0s skipped" >> "$RUNNER_TEMP/timings.txt"
+            echo "android-static 0s skipped" >> "$RUNNER_TEMP/timings.txt"
+          fi
+
+          if [ -z "$PID_WEB_JS" ] && [ -z "$PID_ANDROID_JAVA" ] && [ -z "$PID_ANDROID_STATIC" ]; then
+            echo "Skipped web-js and android-static/java: no relevant PR files"
+            exec 3>&-
+            exit 0
+          fi
 
           FAIL=0
-          wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
-          wait "$PID_ANDROID_STATIC" || { echo "::error::Static/Android host checks failed"; FAIL=1; }
+          if [ -n "$PID_WEB_JS" ]; then
+            wait "$PID_WEB_JS" || { echo "::error::Web/JS checks failed"; FAIL=1; }
+          fi
+          if [ -n "$PID_ANDROID_JAVA" ]; then
+            wait "$PID_ANDROID_JAVA" || { echo "::error::Pure-JDK Android tests failed"; FAIL=1; }
+          fi
+          if [ -n "$PID_ANDROID_STATIC" ]; then
+            wait "$PID_ANDROID_STATIC" || { echo "::error::Static/Android host checks failed"; FAIL=1; }
+          fi
 
-          echo "=== Static & Android host checks ==="
-          cat "${{ runner.temp }}/ci-logs/android-static.log"
-          echo "=== Web & Java checks ==="
-          cat "${{ runner.temp }}/ci-logs/web-java.log"
+          if [ -n "$PID_ANDROID_STATIC" ]; then
+            echo "=== Static & Android host checks ==="
+            cat "${{ runner.temp }}/ci-logs/android-static.log"
+          fi
+          if [ -n "$PID_ANDROID_JAVA" ]; then
+            echo "=== Pure-JDK Android tests ==="
+            cat "${{ runner.temp }}/ci-logs/android-java.log"
+          fi
+          if [ -n "$PID_WEB_JS" ]; then
+            echo "=== Web & JS checks ==="
+            cat "${{ runner.temp }}/ci-logs/web-js.log"
+          fi
           exec 3>&-
           exit "$FAIL"
 
+      - name: Full Linux static coverage (wire, web-js, and android-static/java ran)
+        # scripts/ci-main-reuse.py lets a push to main reuse this job only when this step succeeded:
+        # a PR run that skipped any of wire, web-js, or android-static/java never stands in for main's.
+        if: success() && steps.scope.outputs.static_wire == 'true' && steps.scope.outputs.static_web_js == 'true' && steps.scope.outputs.static_android_java == 'true'
+        run: echo "wire, web-js, and android-static/java all ran and passed"
+
       - name: Save Android compile jars cache
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.android-jars-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.scope.outputs.static_android_java == 'true' && steps.android-jars-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/android-compile-jars
