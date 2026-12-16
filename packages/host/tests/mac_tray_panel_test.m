@@ -15,6 +15,7 @@
 //     packages/host/tests/mac_tray_panel_test.m -framework Cocoa -framework QuartzCore -framework Metal \
 //     -framework UserNotifications -framework Security -o target/mac_tray_panel_test && target/mac_tray_panel_test
 #import <Cocoa/Cocoa.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <execinfo.h>
@@ -113,7 +114,30 @@ static double test_wake_last_due = -1;
 static void *test_tick_view;
 static int test_ticks;
 #define MB_HOST_LINK_TICKED(v) ((void)((__bridge void *)(v) == test_tick_view ? test_ticks++ : 0))
+// A private port exercises the real run-loop attach/detach path without
+// installing a system-wide listener or depending on the runner's grants.
+static int test_tap_creations;
+static BOOL test_listen_allowed;
+static void test_port_callback(CFMachPortRef port, void *msg, CFIndex size, void *info) {}
+static CFMachPortRef test_tap_create(CGEventMask mask, CGEventTapCallBack callback) {
+  if (!NSThread.isMainThread || !mask || !callback) abort();
+  test_tap_creations++;
+  CFMachPortContext ctx = {0};
+  return CFMachPortCreate(NULL, test_port_callback, &ctx, NULL);
+}
+#define CGEventTapCreate(a, b, c, mask, cb, ctx) test_tap_create(mask, cb)
+#define CGEventTapEnable(port, enable) ((void)(port))
+static BOOL test_listen_access(void) {
+  if (NSThread.isMainThread) abort();
+  return test_listen_allowed;
+}
+#define CGPreflightListenEventAccess() test_listen_access()
+#define AXIsProcessTrusted() false
 #import "../native/mac_app.m"
+#undef AXIsProcessTrusted
+#undef CGPreflightListenEventAccess
+#undef CGEventTapEnable
+#undef CGEventTapCreate
 
 @interface MockFullScreenWindow : NSWindow
 @property(nonatomic) BOOL mockFullScreen;
@@ -2276,6 +2300,50 @@ static void test_double_tap_hotkeys(void) {
   CHECK(mac_dt_tap == NULL);
 }
 
+static void wait_for_status_reads(void) {
+  CHECK(wait_until(^BOOL {
+    for (int i = 0; i < 4; i++) if (mac_perm_inflight[i]) return NO;
+    return !mac_auto_launch_inflight && !mac_dt_perm_inflight;
+  }, MB_TEST_WAIT_MOST, "background status reads", nil));
+}
+
+static void test_deferred_double_tap(void) {
+  moonbit_string_t key = mb_string_from_ns(@"deferred");
+  moonbit_string_t accel = mb_string_from_ns(@"DoubleMeta");
+  CHECK(!mac_dt_perm_known && !mac_dt_perm_inflight);
+  test_listen_allowed = YES;
+  CHECK(mb_host_hotkey_set(key, accel) == 1);
+  CHECK(mac_dt_perm_inflight && !mac_dt_tap);
+  mb_host_hotkey_clear(key);
+  wait_for_status_reads();
+  CHECK(!mac_dt_tap && test_tap_creations == 0);
+  mac_dt_perm_known = NO;
+  CHECK(mb_host_hotkey_set(key, accel) == 1);
+  CHECK(!mac_dt_tap);
+  wait_for_status_reads();
+  CHECK(mac_dt_tap && test_tap_creations == 1);
+  mb_host_hotkey_clear(key);
+  CHECK(!mac_dt_tap);
+  test_listen_allowed = NO;
+  mac_dt_perm_refresh_async();
+  wait_for_status_reads();
+  CHECK(mac_dt_perm_known && !mac_dt_perm_val);
+  CHECK(mb_host_hotkey_set(key, accel) == 0 && !mac_dt_perm_inflight);
+  mac_dt_perm_ts -= 2000;
+  CHECK(mb_host_hotkey_set(key, accel) == 0 && mac_dt_perm_inflight);
+  wait_for_status_reads();
+  CHECK(!mac_dt_tap && test_tap_creations == 1);
+}
+
+static int permission_posts(void) {
+  int mask = 0;
+  for (NSDictionary *post in drain_system_posts()) {
+    NSNumber *kind = post[@"permission_changed"];
+    if (kind && kind.intValue >= 0 && kind.intValue < 4) mask |= 1 << kind.intValue;
+  }
+  return mask;
+}
+
 static void test_desktop_dock_and_permissions(void) {
   int saved_embed = embed_mode;
   int saved_pending = dock_visible_pending;
@@ -2316,10 +2384,34 @@ static void test_desktop_dock_and_permissions(void) {
   // 2. Permission status queries for all 5 kinds return valid wire codes (0..4) without blocking the main thread;
   //    Automation query for com.apple.Safari MUST return immediately (< 250 ms) via async background cache.
   moonbit_string_t empty = mb_string_from_ns(@"");
-  for (int32_t k = 0; k <= 4; k++) {
-    int32_t st = mb_host_permission_status(k, empty);
-    CHECK(st >= 0 && st <= 4);
+  test_deferred_double_tap();
+  (void)drain_system_posts();
+  CHECK(!mac_auto_launch_known && mb_host_auto_launch() == 0 && mac_auto_launch_inflight);
+  for (int k = 0; k < 4; k++) {
+    CHECK(mb_host_permission_status(k, empty) == 0 && mac_perm_inflight[k] == ProbeReading);
+    CHECK(mb_host_permission_status(k, empty) == 0 && mac_perm_inflight[k] == ProbeReading);
   }
+  wait_for_status_reads();
+  CHECK(permission_posts() == 15);
+  CHECK(mac_auto_launch_known && mb_host_auto_launch() == 0 && !mac_auto_launch_inflight);
+  CHECK(mac_av_status_code(AVAuthorizationStatusNotDetermined) == 1);
+  CHECK(mac_av_status_code(AVAuthorizationStatusDenied) == 2);
+  CHECK(mac_av_status_code(AVAuthorizationStatusRestricted) == 3);
+  CHECK(mac_av_status_code(AVAuthorizationStatusAuthorized) == 4);
+  for (int k = 0; k < 4; k++) {
+    int code = mb_host_permission_status(k, empty);
+    CHECK(code >= 1 && code <= 4 && !mac_perm_inflight[k]);
+    mac_perm_ts[k] -= 2000;
+    CHECK(mb_host_permission_status(k, empty) == code && mac_perm_inflight[k]);
+  }
+  mac_auto_launch_ts -= 2000;
+  CHECK(mb_host_auto_launch() == 0 && mac_auto_launch_inflight);
+  mac_refresh_active_permissions();
+  CHECK(mac_auto_launch_inflight == ProbeAgain && mac_dt_perm_inflight);
+  for (int k = 0; k < 4; k++) CHECK(mac_perm_inflight[k] == ProbeAgain);
+  wait_for_status_reads();
+  CHECK(permission_posts() == 0);
+  CHECK(mb_host_permission_status(4, empty) >= 0);
   double t0 = mb_now_ms();
   int32_t autoSt = mb_host_permission_status(4, mb_string_from_ns(@"com.apple.Safari"));
   double elapsedMs = mb_now_ms() - t0;
@@ -2334,17 +2426,19 @@ static void test_desktop_dock_and_permissions(void) {
   NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
   id savedSR = [ud objectForKey:@"invar.perm_asked.screen_recording"];
   id savedAX = [ud objectForKey:@"invar.perm_asked.accessibility"];
-  [ud removeObjectForKey:@"invar.perm_asked.screen_recording"];
-  if (!CGPreflightScreenCaptureAccess()) {
-    CHECK(mb_host_permission_status(2, empty) == 1);
-    [ud setBool:YES forKey:@"invar.perm_asked.screen_recording"];
-    CHECK(mb_host_permission_status(2, empty) == 2);
-  }
-  [ud removeObjectForKey:@"invar.perm_asked.accessibility"];
-  if (!AXIsProcessTrusted()) {
-    CHECK(mb_host_permission_status(3, empty) == 1);
-    [ud setBool:YES forKey:@"invar.perm_asked.accessibility"];
-    CHECK(mb_host_permission_status(3, empty) == 2);
+  for (int k = 2; k <= 3; k++) {
+    if (mac_perm_cache[k] == 4) continue;
+    [ud removeObjectForKey:mac_perm_asked_key(k)];
+    mac_perm_requested(k);
+    wait_for_status_reads();
+    CHECK(mb_host_permission_status(k, empty) == 1);
+    (void)drain_system_posts();
+    [ud setBool:YES forKey:mac_perm_asked_key(k)];
+    mac_perm_requested(k);
+    CHECK(mb_host_permission_status(k, empty) == 1);
+    wait_for_status_reads();
+    CHECK(mb_host_permission_status(k, empty) == 2);
+    CHECK(permission_posts() == (1 << k));
   }
   if (savedSR) [ud setObject:savedSR forKey:@"invar.perm_asked.screen_recording"];
   else [ud removeObjectForKey:@"invar.perm_asked.screen_recording"];
@@ -2582,6 +2676,23 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   CHECK(active_window_hidden() == 1);
 
   setenv("MBUI_LATENCY", "1", 1);
+  CHECK(!latency_driven_run() && mb_host_windows(0, 0, NULL));
+  for (NSString *key in @[@"MBUI_SCRIPT", @"MBUI_DRIVE", @"MBUI_DRIVE_B64"]) {
+    setenv(key.UTF8String, "1", 1);
+    CHECK(latency_driven_run() && !mb_host_windows(0, 0, NULL));
+    CHECK(!mac_dt_has_permission() && !mac_dt_perm_inflight);
+    CHECK(mb_host_permission_status(3, NULL) == 0);
+    unsetenv(key.UTF8String);
+  }
+  script = "latency";
+  CHECK(!mb_host_windows(0, 0, NULL));
+  script = NULL;
+  lat_running = 1;
+  CHECK(!mb_host_windows(0, 0, NULL));
+  lat_running = 0;
+  record_dir = "record";
+  CHECK(!mb_host_windows(0, 0, NULL));
+  record_dir = NULL;
   CHECK(looked_at_run() != 0);
   CHECK(sleep_holds_links() == NO);
   CHECK(active_window_hidden() == 0);

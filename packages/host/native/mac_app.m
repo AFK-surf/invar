@@ -5044,10 +5044,19 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
 // 2 with `wid` 0 brings the first back (put away or hidden: bring_back). 6 a frame of the window in place, 7 whether
 // its frame is hidden, 8 what window `wid` is now (8 | window_state_bits; 0: none such), 9 order front + panel keyboard
 // focus without activating the app.
+static BOOL mac_scripted_input(void) {
+  return getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64");
+}
+
+// A passive latency probe observes the same in-process windows as a normal run.
+static BOOL latency_driven_run(void) {
+  return latency_run() && (lat_running || script || mac_scripted_input());
+}
+
 static int32_t mac_relaunch(void);
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   switch (op) {
-    case 0: return !window_run() && !latency_run() && !record_dir;
+    case 0: return !window_run() && !latency_driven_run() && !record_dir;
     case 1: return win_open(mb_ns_from_string(what));
     case 2: {
       if (wid == 0) {
@@ -6329,11 +6338,10 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
 // Dynamically loads ServiceManagement.framework so apps require zero extra -framework link flags.
 static id sm_main_app_service(void) {
   if (!in_bundle()) return nil;
-  static int tried;
-  if (!tried) {
-    tried = 1;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
     dlopen("/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement", RTLD_LAZY);
-  }
+  });
   Class cls = NSClassFromString(@"SMAppService");
   if (!cls) return nil;
   SEL sel = sel_registerName("mainAppService");
@@ -6341,13 +6349,58 @@ static id sm_main_app_service(void) {
   return ((id (*)(id, SEL))objc_msgSend)(cls, sel);
 }
 
-int32_t mb_host_auto_launch(void) {
-  @autoreleasepool {
+// Only read() runs off the main queue. Invalidation during a read discards
+// that result and coalesces further invalidations into one fresh read.
+typedef enum { ProbeIdle, ProbeReading, ProbeAgain } MacProbeState;
+
+static BOOL mac_probe_due(BOOL known, double ts) {
+  return !known || ts == 0 || mb_now_ms() - ts >= 2000.0;
+}
+
+static void mac_probe_async(MacProbeState *state, int32_t (^read)(void), void (^publish)(int32_t)) {
+  if (*state != ProbeIdle) return;
+  *state = ProbeReading;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    @autoreleasepool {
+      int32_t value = read();
+      dispatch_async(dispatch_get_main_queue(), ^{
+        BOOL again = *state == ProbeAgain;
+        *state = ProbeIdle;
+        if (again) mac_probe_async(state, read, publish);
+        else publish(value);
+      });
+    }
+  });
+}
+
+static void mac_probe_invalidate(MacProbeState *state, double *ts) {
+  *ts = 0;
+  if (*state != ProbeIdle) *state = ProbeAgain;
+}
+
+static BOOL mac_auto_launch_known;
+static int32_t mac_auto_launch_val;
+static double mac_auto_launch_ts;
+static MacProbeState mac_auto_launch_inflight;
+
+static void mac_auto_launch_refresh_async(void) {
+  mac_probe_async(&mac_auto_launch_inflight, ^int32_t{
     id svc = sm_main_app_service();
     if (!svc) return 0;
     NSInteger st = ((NSInteger (*)(id, SEL))objc_msgSend)(svc, sel_registerName("status"));
     return st == 1 ? 1 : 0;  // SMAppServiceStatusEnabled == 1
-  }
+  }, ^(int32_t value) {
+    BOOL changed = mac_auto_launch_val != value;
+    mac_auto_launch_val = value;
+    mac_auto_launch_known = YES;
+    mac_auto_launch_ts = mb_now_ms();
+    if (changed) mb_host_request_frame();
+  });
+}
+
+int32_t mb_host_auto_launch(void) {
+  if (mac_probe_due(mac_auto_launch_known, mac_auto_launch_ts)) mac_auto_launch_refresh_async();
+  return mac_auto_launch_val;
 }
 
 int32_t mb_host_set_auto_launch(int32_t enabled) {
@@ -6357,7 +6410,13 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
     NSError *err = nil;
     SEL sel = enabled ? sel_registerName("registerAndReturnError:") : sel_registerName("unregisterAndReturnError:");
     BOOL ok = ((BOOL (*)(id, SEL, NSError *__autoreleasing *))objc_msgSend)(svc, sel, &err);
-    return ok ? 1 : 0;
+    if (!ok) return 0;
+    mac_probe_invalidate(&mac_auto_launch_inflight, &mac_auto_launch_ts);
+    mac_auto_launch_val = enabled ? 1 : 0;
+    mac_auto_launch_known = YES;
+    mac_auto_launch_ts = mb_now_ms();
+    mac_auto_launch_refresh_async();
+    return 1;
   }
 }
 
@@ -6491,14 +6550,43 @@ static CGEventRef mac_dt_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEvent
   return event;
 }
 
+static BOOL mac_dt_perm_known, mac_dt_perm_val;
+static double mac_dt_perm_ts;
+static MacProbeState mac_dt_perm_inflight;
+static int mac_dt_tap_ensure(void);
+
+static void mac_dt_perm_refresh_async(void) {
+  if (mac_scripted_input()) return;
+  mac_probe_async(&mac_dt_perm_inflight, ^int32_t{
+    return AXIsProcessTrusted() || CGPreflightListenEventAccess();
+  }, ^(int32_t granted) {
+    mac_dt_perm_known = YES;
+    mac_dt_perm_val = granted;
+    mac_dt_perm_ts = mb_now_ms();
+    if (!granted || mac_dt_tap) return;
+    // A registration may have been cleared or replaced while permission was unknown.
+    for (int i = 0; i < MB_HOTKEY_MAX; i++) {
+      mb_mac_hotkey *hk = &mac_hotkeys[i];
+      if (!hk->used || !hk->dt_mask) continue;
+      if (!mac_dt_tap_ensure()) break;
+      if (hk->ref) carbon_UnregisterEventHotKey(hk->ref);
+      hk->ref = NULL;
+      hk->is_double_tap = 1;
+      mb_dt_reset(&hk->dt);
+      hk->dt.prev_mods = mac_dt_mods_from_flags(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState));
+    }
+  });
+}
+
 static int mac_dt_has_permission(void) {
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
-  return (AXIsProcessTrusted() || CGPreflightListenEventAccess()) ? 1 : 0;
+  if (mac_scripted_input()) return 0;
+  if (mac_probe_due(mac_dt_perm_known, mac_dt_perm_ts)) mac_dt_perm_refresh_async();
+  return mac_dt_perm_known && mac_dt_perm_val;
 }
 
 static int mac_dt_tap_ensure(void) {
-  if (mac_dt_tap) return 1;
   if (!mac_dt_has_permission()) return 0;
+  if (mac_dt_tap) return 1;
   CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown) |
                      CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
                      CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventScrollWheel);
@@ -6604,7 +6692,15 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
 
     if (spec.key == MB_HK_KEY_DOUBLE_TAP) {
       uint32_t dt_mask = mb_hotkey_double_tap_mask(spec.mods);
-      if (dt_mask == 0 || !mac_dt_tap_ensure()) return 0;
+      if (!dt_mask || mac_scripted_input()) return 0;
+      if (!mac_dt_perm_known) {
+        mac_dt_perm_refresh_async();
+        // Keep a live Carbon binding until its replacement actually attaches.
+        if (existing >= 0) {
+          mac_hotkeys[slot].dt_mask = dt_mask;
+          return 1;
+        }
+      } else if (!mac_dt_tap_ensure()) return 0;
       char *dup = strdup(id_c);
       if (!dup) return 0;
       if (existing >= 0) {
@@ -6616,7 +6712,7 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
       mac_hotkeys[slot].is_double_tap = 1;
       mac_hotkeys[slot].dt_mask = dt_mask;
       mb_dt_reset(&mac_hotkeys[slot].dt);
-      mac_hotkeys[slot].dt.prev_mods =
+      if (mac_dt_tap) mac_hotkeys[slot].dt.prev_mods =
           mac_dt_mods_from_flags(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState));
       mac_hotkeys[slot].id = dup;
       return 1;
@@ -6630,6 +6726,7 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
     // only an identical chord is already registered and requires no OS re-registration.
     if (existing >= 0 && !mac_hotkeys[slot].is_double_tap && mac_hotkeys[slot].ref &&
         mac_hotkeys[slot].vk == vk && mac_hotkeys[slot].mods == mods) {
+      mac_hotkeys[slot].dt_mask = 0;
       return 1;
     }
     uint32_t num_id = mac_hotkey_next_id++;
@@ -7057,6 +7154,8 @@ void *mb_embed_container(int32_t wid) {
   return slot ? (__bridge void *)slot.box : NULL;
 }
 
+static void mac_refresh_active_permissions(void);
+
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                  mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
   // (input handed to the app as the window it came to: win_pointer and the rest)
@@ -7064,6 +7163,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
   shot_path = getenv("MBUI_SHOT_DIR");
   script = getenv("MBUI_SCRIPT");
+  mac_auto_launch_refresh_async();
+  mac_dt_perm_refresh_async();
   settle = settled_run();
   record_dir = getenv("MBUI_RECORD");
   if (getenv("MBUI_RECORD_FROM")) record_from = atoi(getenv("MBUI_RECORD_FROM"));
@@ -7308,7 +7409,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       }
                                                       if ([name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
                                                         mac_invalidate_system_settings_caches();
-                                                        if (mac_auto_perm_ts) [mac_auto_perm_ts removeAllObjects];
+                                                        mac_refresh_active_permissions();
                                                         clear_stale_sleep_if_active(nil);
                                                         if (system_powering_off && (mb_now_ms() - system_powering_off_at) >= 5000.0) {
                                                           system_powering_off = NO;
@@ -8223,6 +8324,64 @@ static NSString *mac_perm_asked_key(int32_t kind) {
   return nil;
 }
 
+static BOOL mac_perm_known[4];
+static int32_t mac_perm_cache[4];
+static double mac_perm_ts[4];
+static MacProbeState mac_perm_inflight[4];
+
+static int32_t mac_perm_read(int32_t kind) {
+  switch (kind) {
+    case 0:
+      return mac_av_status_code([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]);
+    case 1:
+      return mac_av_status_code([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]);
+    case 2:
+      if (CGPreflightScreenCaptureAccess()) return 4;
+      return [NSUserDefaults.standardUserDefaults boolForKey:mac_perm_asked_key(2)] ? 2 : 1;
+    case 3:
+      if (AXIsProcessTrusted()) return 4;
+      return [NSUserDefaults.standardUserDefaults boolForKey:mac_perm_asked_key(3)] ? 2 : 1;
+    default: return 0;
+  }
+}
+
+static void mac_perm_refresh_async(int32_t kind) {
+  if (mac_scripted_input()) return;
+  mac_probe_async(&mac_perm_inflight[kind], ^int32_t{
+    return mac_perm_read(kind);
+  }, ^(int32_t code) {
+    BOOL changed = !mac_perm_known[kind] || mac_perm_cache[kind] != code;
+    mac_perm_known[kind] = YES;
+    mac_perm_cache[kind] = code;
+    mac_perm_ts[kind] = mb_now_ms();
+    if (changed) mac_perm_notify_changed(kind);
+  });
+}
+
+static void mac_perm_requested(int32_t kind) {
+  mac_probe_invalidate(&mac_perm_inflight[kind], &mac_perm_ts[kind]);
+  mac_perm_refresh_async(kind);
+  if (kind == 3) {
+    mac_probe_invalidate(&mac_dt_perm_inflight, &mac_dt_perm_ts);
+    mac_dt_perm_refresh_async();
+  }
+}
+
+static void mac_refresh_active_permissions(void) {
+  [mac_auto_perm_ts removeAllObjects];
+  if (mac_auto_launch_known || mac_auto_launch_inflight) {
+    mac_probe_invalidate(&mac_auto_launch_inflight, &mac_auto_launch_ts);
+    mac_auto_launch_refresh_async();
+  }
+  mac_probe_invalidate(&mac_dt_perm_inflight, &mac_dt_perm_ts);
+  mac_dt_perm_refresh_async();
+  for (int k = 0; k < 4; k++) {
+    if (!mac_perm_known[k] && !mac_perm_inflight[k]) continue;
+    mac_probe_invalidate(&mac_perm_inflight[k], &mac_perm_ts[k]);
+    mac_perm_refresh_async(k);
+  }
+}
+
 static void mac_auto_perm_refresh_async(NSString *bundle) {
   if (!mac_auto_perm_cache) mac_auto_perm_cache = [NSMutableDictionary new];
   if (!mac_auto_perm_ts) mac_auto_perm_ts = [NSMutableDictionary new];
@@ -8261,15 +8420,11 @@ int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
   switch (kind) {
     case 0:
-      return mac_av_status_code([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]);
     case 1:
-      return mac_av_status_code([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]);
     case 2:
-      if (CGPreflightScreenCaptureAccess()) return 4;
-      return [NSUserDefaults.standardUserDefaults boolForKey:mac_perm_asked_key(2)] ? 2 : 1;
     case 3:
-      if (AXIsProcessTrusted()) return 4;
-      return [NSUserDefaults.standardUserDefaults boolForKey:mac_perm_asked_key(3)] ? 2 : 1;
+      if (mac_probe_due(mac_perm_known[kind], mac_perm_ts[kind])) mac_perm_refresh_async(kind);
+      return mac_perm_known[kind] ? mac_perm_cache[kind] : 0;
     case 4: {
       NSString *bundle = mac_automation_target_bundle(target);
       if (!bundle) return 0;
@@ -8295,7 +8450,10 @@ int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
     case 1: {
       AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
       AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:media];
-      if (st == AVAuthorizationStatusAuthorized) return 1;
+      if (st == AVAuthorizationStatusAuthorized) {
+        mac_perm_requested(kind);
+        return 1;
+      }
       NSString *usageKey = (kind == 0) ? @"NSMicrophoneUsageDescription" : @"NSCameraUsageDescription";
       id descVal = [NSBundle.mainBundle objectForInfoDictionaryKey:usageKey];
       BOOL hasUsage = [descVal isKindOfClass:NSString.class] && ((NSString *)descVal).length > 0;
@@ -8304,7 +8462,7 @@ int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
                                  completionHandler:^(BOOL granted) {
                                    (void)granted;
                                    dispatch_async(dispatch_get_main_queue(), ^{
-                                     mac_perm_notify_changed(kind);
+                                     mac_perm_requested(kind);
                                    });
                                  }];
         return 1;
@@ -8312,18 +8470,24 @@ int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
       return mb_host_permission_open_settings(kind);
     }
     case 2: {
-      if (CGPreflightScreenCaptureAccess()) return 1;
+      if (CGPreflightScreenCaptureAccess()) {
+        mac_perm_requested(kind);
+        return 1;
+      }
       NSString *k = mac_perm_asked_key(2);
       if ([NSUserDefaults.standardUserDefaults boolForKey:k]) {
         return mb_host_permission_open_settings(2);
       }
       [NSUserDefaults.standardUserDefaults setBool:YES forKey:k];
       (void)CGRequestScreenCaptureAccess();
-      mac_perm_notify_changed(2);
+      mac_perm_requested(2);
       return 1;
     }
     case 3: {
-      if (AXIsProcessTrusted()) return 1;
+      if (AXIsProcessTrusted()) {
+        mac_perm_requested(kind);
+        return 1;
+      }
       NSString *k = mac_perm_asked_key(3);
       if ([NSUserDefaults.standardUserDefaults boolForKey:k]) {
         return mb_host_permission_open_settings(3);
@@ -8331,7 +8495,7 @@ int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
       [NSUserDefaults.standardUserDefaults setBool:YES forKey:k];
       NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
       (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-      mac_perm_notify_changed(3);
+      mac_perm_requested(3);
       return 1;
     }
     case 4: {
