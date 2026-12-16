@@ -12,3 +12,22 @@ test "view: an end said by two ways is waited for till both call theirs off" {
   off_b()
   debug_assert(t.ways_end() < 0.0, "none says it: \{t.ways_end()}")
 }
+
+test "view: disposing a coming-in node cancels its hand_at_end wake" {
+  let shown = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0)))
+    .show(fn() { shown.get() }, fn(v : View) {
+      v.height(Live::Is(Some(40.0))) |> ignore
+    })
+    |> ignore
+  })
+  t.frame(200.0, 200.0, now=100.0) |> ignore
+  shown.set(true)
+  t.frame(200.0, 200.0, now=116.0) |> ignore
+  debug_assert(t.ways_end() > 116.0, "coming-in node armed hand_at_end: \{t.ways_end()}")
+  shown.set(false)
+  t.frame(200.0, 200.0, now=132.0) |> ignore
+  debug_assert(t.ways_end() < 0.0, "disposing coming-in node cancelled hand_at_end: \{t.ways_end()}")
+  t.dispose()
+}

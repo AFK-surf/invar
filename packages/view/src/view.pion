@@ -16107,14 +16107,11 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       }
       let ends = if st.come_ends() == st.come_ends() { st.come_ends() } else { at + flex::move_most_ms }
       // (one asked before, by this way said twice in its change or its group: let go, so no end of before is waited for)
-      (m.interact.motion.come_off)()
-      m.motion_mut().come_off = v.at_moment(ends, fn() { come_done(tree, v, m) })
-      tree.hand_at_end(ends)
+      come_schedule_end(tree, v, m, ends)
     })
   } else if stays {
     // (closing to nothing and staying, a pick's case that made nothing: at rest there as its way ends)
-    n.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(tree, v, n) })
-    tree.hand_at_end(st.come_ends())
+    come_schedule_end(tree, v, n, st.come_ends())
   }
   true
 }
@@ -16545,9 +16542,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     guard w.live() is Some(m) else { continue }
     let st = m.flex.style
     if st.come_to() >= 1.0 {
-      (m.interact.motion.come_off)()
-      m.motion_mut().come_off = w.at_moment(st.come_ends(), fn() { come_done(self, w, m) })
-      self.hand_at_end(st.come_ends())
+      come_schedule_end(self, w, m, st.come_ends())
     } else if m.left_at() >= 0.0 {
       // (leaving at least as long as its own leave span and the group's way: let go as both end)
       m.set_span(dmax(m.interact.motion.span, dmax(st.come_ends() - m.left_at(), 0.0)))
@@ -16563,15 +16558,31 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
 }
 
 ///|
+/// Schedule `come_done` and `hand_at_end_off` together on `v` so replacing or cancelling `come_off`, or disposing
+/// `v`, calls off the `hand_at_end` wake as well.
+fn come_schedule_end(tree : Tree, v : View, m : Node, ends : Double) -> Unit {
+  (m.interact.motion.come_off)()
+  let hand_off = tree.hand_at_end_off(ends)
+  let unkeep_hand = v.owns_while(hand_off)
+  let stop = v.at_moment(ends, fn() {
+    unkeep_hand()
+    come_done(tree, v, m)
+  })
+  m.motion_mut().come_off = fn() {
+    stop()
+    unkeep_hand()
+    hand_off()
+  }
+}
+
+///|
 /// The way of node `m` (of `v`) there: laid out as it is, cut as it says, and what followed the clock for it let go.
 fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   let st = m.flex.style_mut()
   // (its way made longer since this moment was asked for (a group it went on in set out later, on a way said: Tree's
   // come_group_settle, a list's send set-out): at rest at the end it has now, not before)
   if m.coming() && st.come_ends() == st.come_ends() && st.come_ends() > tree.cause_now() + 0.001 {
-    (m.interact.motion.come_off)()
-    m.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(tree, v, m) })
-    tree.hand_at_end(st.come_ends())
+    come_schedule_end(tree, v, m, st.come_ends())
     return
   }
   m.set_coming(false)

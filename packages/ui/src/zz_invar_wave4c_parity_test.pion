@@ -268,23 +268,15 @@ test "wave4c_parity 10a: view scroll_bar Signal::set attributes repaint to scrol
     },
     w=300.0,
     h=160.0,
-    platform=1,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
   )
   t.frame()
-  // Drag the scrollable list on touch (platform=1) so BarState::woke / BarState::rested_at
+  // Wheel-scroll with Mouse (pointer away from bar edge) so BarState::woke / BarState::rested_at
   // triggers scroll bar repaint without mouse hover signals masking view_due_at.
-  t.press_at(150.0, 120.0)
-  let mut saw_bar_loc = false
-  let mut last_why = ""
-  for i = 0; i < 8; i = i + 1 {
-    t.hold_move(150.0, 120.0 - 12.0 * (i + 1).to_double())
-    last_why = t.painted_why()
-    if last_why.contains("scroll_bar.pion") {
-      saw_bar_loc = true
-      break
-    }
-  }
-  t.release(150.0, 24.0)
+  t.wheel(150.0, 80.0, 48.0)
+  let last_why = t.painted_why()
+  let saw_bar_loc = last_why.contains("scroll_bar.pion")
   debug_assert(
     saw_bar_loc,
     "scroll_bar repaint must attribute loc to scroll_bar.pion, last why: " + last_why,
