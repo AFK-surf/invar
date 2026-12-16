@@ -101,9 +101,12 @@ fn laid_once(c : ui::Ctx, f : () -> Unit) -> Unit {
 fn Anim::tells_now(self : Anim, c : ui::Ctx) -> Bool {
   match laid_ways.v {
     Some(ways) => {
-      if !collections::arr_iter(ways).any(fn(w) { physical_equal(w.0, self) }) {
-        ways.push((self, self.way(c)))
+      for w in ways {
+        if physical_equal(w.0, self) {
+          return false
+        }
       }
+      ways.push((self, self.way(c)))
       false
     }
     Option::None => true

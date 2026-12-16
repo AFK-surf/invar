@@ -163,11 +163,13 @@ fn stage_prev_non_held(ks : Array[String], k : String, held : collections::Order
 
 ///|
 fn stage_has_linger_owner(held : collections::OrderedMap[String, StageHoldPlan], lk : String) -> Bool {
-  { let iter_1 = collections::ordered_map_iter_lazy(held); while true { match (iter_1.next)() { Some((_, p)) => {
+  for slot in 0..<held.slot_len() {
+    guard held.slot_live(slot) else { continue }
+    let p = held.slot_val(slot)
     if p.linger_key == Some(lk) {
       return true
     }
-  }, None => break } } }
+  }
   false
 }
 
@@ -182,20 +184,24 @@ fn ListStage::project_visible(self : ListStage, raw_keys : Array[String]) -> Arr
         out.push(k)
       }
     }
-    { let iter_2 = collections::ordered_map_iter_lazy(self.lingering); while true { match (iter_2.next)() { Some((lk, prev_opt)) => {
+    for slot in 0..<self.lingering.slot_len() {
+      guard self.lingering.slot_live(slot) else { continue }
+      let lk = self.lingering.slot_key(slot)
+      let prev_opt = self.lingering.slot_val(slot)
       if out.contains(lk) {
         continue
       }
-      let at = match prev_opt {
-        Some(b) =>
-        match collections::arr_search(out, b) {
-          Option::Some(i) => i + 1
-          Option::None => out.length()
+      let mut at = out.length()
+      if prev_opt is Some(b) {
+        for i in 0..<out.length() {
+          if out[i] == b {
+            at = i + 1
+            break
+          }
         }
-        Option::None => out.length()
       }
       collections::arr_insert(out, at, lk)
-    }, None => break } } }
+    }
     out
   }
   if self.rekey_tracked.is_empty() {
@@ -203,7 +209,11 @@ fn ListStage::project_visible(self : ListStage, raw_keys : Array[String]) -> Arr
     return base
   }
   let hits : Array[(Int, String)] = []
-  let tracked_keys = collections::ordered_map_keys_iter(self.rekey_tracked).collect()
+  let tracked_keys : Array[String] = Array::with_capacity(self.rekey_tracked.length())
+  for slot in 0..<self.rekey_tracked.slot_len() {
+    guard self.rekey_tracked.slot_live(slot) else { continue }
+    tracked_keys.push(self.rekey_tracked.slot_key(slot))
+  }
   for rk in tracked_keys {
     let mut found = -1
     let mut i = base.length() - 1
@@ -276,7 +286,14 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
     for k in raw_keys {
       present.set(k, true)
     }
-    let gone = collections::ordered_map_keys_iter(self.held).filter(fn(k) { !collections::ordered_map_contains_mapkey(present, k) }).collect()
+    let gone : Array[String] = Array::with_capacity(self.held.length())
+    for slot in 0..<self.held.slot_len() {
+      guard self.held.slot_live(slot) else { continue }
+      let k = self.held.slot_key(slot)
+      if !collections::ordered_map_contains_mapkey(present, k) {
+        gone.push(k)
+      }
+    }
     for k in gone {
       let plan_opt = collections::ordered_map_get_mapkey(self.held, k)
       self.held.remove(k)
@@ -337,11 +354,13 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
         }
         .DeferUntilBarriers => {
           let mut until = self.barrier_until
-          { let iter_3 = collections::ordered_map_iter_lazy(self.held); while true { match (iter_3.next)() { Some((_, p)) => {
+          for slot in 0..<self.held.slot_len() {
+            guard self.held.slot_live(slot) else { continue }
+            let p = self.held.slot_val(slot)
             if p.release_at > until {
               until = p.release_at
             }
-          }, None => break } } }
+          }
           if until > now {
             self.flushed.remove(k)
             self.held.set(k, StageHoldPlan::{ release_at: until, has_custom_plan: false, linger_key: Option::None })
@@ -361,12 +380,18 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
 /// Advance the stage to logical time `now`, releasing due held items or rescheduling them if an active barrier
 /// extends past `now`.
 pub fn ListStage::tick(self : ListStage, now : Double) -> StageReleaseResult {
+  if self.held.is_empty() {
+    return StageReleaseResult::{ visible: self.visible_cache, released: [], released_lingers: [], rescheduled: [], next_due: Option::None }
+  }
   let due : Array[String] = []
-  { let iter_4 = collections::ordered_map_iter_lazy(self.held); while true { match (iter_4.next)() { Some((k, p)) => {
+  for slot in 0..<self.held.slot_len() {
+    guard self.held.slot_live(slot) else { continue }
+    let k = self.held.slot_key(slot)
+    let p = self.held.slot_val(slot)
     if p.release_at <= now {
       due.push(k)
     }
-  }, None => break } } }
+  }
   if due.is_empty() {
     return StageReleaseResult::{
       visible: self.visible_cache,
@@ -416,8 +441,16 @@ pub fn ListStage::tick(self : ListStage, now : Double) -> StageReleaseResult {
 ///|
 /// Immediately release all held items and lingering anchors, marking flushed keys.
 pub fn ListStage::flush(self : ListStage) -> StageFlushResult {
-  let flushed = collections::ordered_map_keys_iter(self.held).collect()
-  let flushed_lingers = collections::ordered_map_keys_iter(self.lingering).collect()
+  let flushed : Array[String] = Array::with_capacity(self.held.length())
+  for slot in 0..<self.held.slot_len() {
+    guard self.held.slot_live(slot) else { continue }
+    flushed.push(self.held.slot_key(slot))
+  }
+  let flushed_lingers : Array[String] = Array::with_capacity(self.lingering.length())
+  for slot in 0..<self.lingering.slot_len() {
+    guard self.lingering.slot_live(slot) else { continue }
+    flushed_lingers.push(self.lingering.slot_key(slot))
+  }
   for k in flushed {
     self.flushed.set(k, true)
   }
@@ -466,12 +499,14 @@ pub fn ListStage::is_bridged(self : ListStage, k : String) -> Bool {
 /// Earliest `release_at` among currently held items, or `None` when none are held.
 pub fn ListStage::next_due_at(self : ListStage) -> Option[Double] {
   let mut best : Option[Double] = Option::None
-  { let iter_5 = collections::ordered_map_iter_lazy(self.held); while true { match (iter_5.next)() { Some((_, p)) => {
+  for slot in 0..<self.held.slot_len() {
+    guard self.held.slot_live(slot) else { continue }
+    let p = self.held.slot_val(slot)
     match best {
       Some(b) => if p.release_at < b { best = Some(p.release_at) }
       Option::None => best = Some(p.release_at)
     }
-  }, None => break } } }
+  }
   best
 }
 

@@ -1,0 +1,136 @@
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "an active first edge still tracks the end of every edge and corner" {
+  let shapes : Array[Shape] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { false })
+    m.reshapes(root)
+    shapes.push(m.shapes[0])
+  })
+  t.check_looks(false)
+  t.draw()
+  let s = shapes[0]
+  assert_ok(s.ways.length() == 4, "edge count")
+  s.ways[0].way.go(1.0, tween(500.0, ease=.Out), at=s.v.cause_at())
+  let reads = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    if s.goes() {
+      reads.v += 1
+    }
+  })
+  assert_ok(reads.v == 1, "first edge active")
+  for i, w in s.ways {
+    w.ended.set(i + 1)
+    assert_ok(reads.v == i + 2, "missed edge subscription")
+  }
+  s.round.ended.set(1)
+  assert_ok(reads.v == 6, "missed corner subscription")
+  stop()
+  t.dispose()
+}
+
+///|
+fn staged_item(k : String) -> StageIngestItem {
+  let policy = StagePolicy::{ lane: .Content, during_barrier: .DeferUntilBarriers, rekey_on_prev_change: false, hold_as_anchor: false, live_removable: false }
+  let hold : Option[StageHoldPlan] = if k == "tail" {
+    None
+  } else {
+    Some(StageHoldPlan::{ release_at: if k == "x" { 10.0 } else { 20.0 }, has_custom_plan: true, linger_key: Some(if k == "x" { "a" } else { "b" }) })
+  }
+  StageIngestItem::{ policy: policy, starts_barrier_until: None, custom_hold: hold }
+}
+
+///|
+test "stage keeps insertion order across release, removal, flush and predecessor rekeys" {
+  let stage = ListStage::new()
+  let empty = stage.tick(0.0)
+  assert_ok(empty.visible.is_empty() && empty.released.is_empty() && empty.released_lingers.is_empty() && empty.rescheduled.is_empty() && empty.next_due == None, "idle tick")
+  let initial = ["p", "a", "q", "b"]
+  let first = stage.ingest(initial, 0.0, true, staged_item)
+  assert_ok(physical_equal(first.visible, initial) && stage.flush().flushed.is_empty(), "identity")
+  let raw = ["p", "x", "q", "y", "tail"]
+  let step = stage.ingest(raw, 1.0, true, staged_item)
+  assert_ok(step.newly_held == ["x", "y", "tail"] && step.visible == initial && step.next_due == Some(10.0), "linger positions")
+  assert_ok(stage.tick(9.0).next_due == Some(10.0), "not due")
+  stage.extend_barrier(15.0)
+  let later = stage.tick(10.0)
+  assert_ok(later.rescheduled == [("x", 15.0)] && later.next_due == Some(15.0), "barrier")
+  let due = stage.tick(15.0)
+  assert_ok(due.released == ["x"] && due.released_lingers == ["a"] && due.visible == ["p", "x", "q", "b"] && due.next_due == Some(20.0), "release")
+  let dropped = stage.ingest(["p", "x", "q", "tail"], 16.0, true, staged_item)
+  assert_ok(dropped.dropped_held == ["y"] && dropped.dropped_lingers == ["b"], "drop")
+  assert_ok(stage.tick(20.0).released == ["tail"] && !stage.has_held(), "last release")
+  let other = ListStage::new()
+  other.ingest(initial, 0.0, true, staged_item)
+  other.ingest(raw, 1.0, true, staged_item)
+  let all = other.flush()
+  assert_ok(all.flushed == ["x", "y", "tail"] && all.flushed_lingers == ["a", "b"] && physical_equal(all.visible, raw), "flush")
+  assert_ok(other.is_flushed("x") && !other.is_lingering("a") && other.next_due_at() == None, "cleared")
+  let aliases = ListStage::new(is_rekey=fn(k) { k == "r" })
+  aliases.ingest(["p", "r"], 0.0, false, staged_item)
+  let keys = ["q", "r"]
+  let changed = aliases.ingest(keys, 1.0, false, staged_item)
+  assert_ok(changed.visible == ["q", "r:1"] && aliases.unalias("r:1") == "r" && keys[1] == "r", "alias")
+  assert_ok(physical_equal(changed.visible, aliases.tick(2.0).visible), "cached projection")
+  let origin = StageOriginTracker::new()
+  origin.classify(["q"], true, false, true, fn(_) { .ArrivalLive }, fn(_) { false })
+  assert_ok(origin.classify(["p", "q", "q"], true, false, true, fn(_) { .ArrivalLive }, fn(_) { false }) == .PageOlder, "prepend")
+}
+
+///|
+fn test_ripple(x : Double, lifted : Bool, leaving : Bool) -> Ripple {
+  Ripple::{ x: x, y: 0.0, progress: Anim::new(0.0), at: 0.0, lifted: lifted, lifted_at: 0.0, leaving: leaving }
+}
+
+///|
+test "ripple compaction preserves survivors and forgets the last faded press" {
+  let t = ui::Tester::new(fn(_) { () })
+  t.draw()
+  let a = test_ripple(1.0, true, false)
+  let b = test_ripple(2.0, false, false)
+  let list = [test_ripple(0.0, true, true), a, test_ripple(3.0, true, true), b]
+  ripples.set(42, list)
+  keep_ripples(t.ctx(), 42, list)
+  assert_ok(list.length() == 2 && physical_equal(list[0], a) && physical_equal(list[1], b) && ripple_down(list), "survivors")
+  b.lifted = true
+  assert_ok(!ripple_down(list), "all lifted")
+  a.leaving = true
+  b.leaving = true
+  keep_ripples(t.ctx(), 42, list)
+  assert_ok(list.is_empty() && !ripples.contains(42) && !ripple_down(list), "cleanup")
+  t.dispose()
+}
+
+///|
+test "shape ordering reuses plain entries and stably partitions mixed entries" {
+  let t = ui::Tester::new(fn(_) { () })
+  t.draw()
+  let c = t.ctx()
+  let entries = [moving_of(c, 1), moving_of(c, 2), moving_of(c, 3), moving_of(c, 4)]
+  assert_ok(physical_equal(layout_order(entries), entries), "plain entries")
+  entries[1].reshape = true
+  entries[3].reshape = true
+  let order = layout_order(entries)
+  assert_ok(order[0].node == 2 && order[1].node == 4 && order[2].node == 1 && order[3].node == 3 && entries[0].node == 1, "stable shapes first")
+  entries_anew()
+  t.dispose()
+}
+
+///|
+test "transition callback identity, distinct tracks, timing and rolling slot order" {
+  let a = fn(x : Double) { x }
+  let b = fn(x : Double) { x * x }
+  let one = keyframes_to([0.0, 0.5, 1.0], eases=[a, b])
+  assert_ok(one == keyframes_to([0.0, 0.5, 1.0], eases=[a, b]), "same functions")
+  assert_ok(one != keyframes_to([0.0, 0.5, 1.0], eases=[a, a]), "second function")
+  let track = TrackSpec::{ name: "x", forward: one, backward: one }
+  let scene = Choreography::new([track, TrackSpec::{ ..track, name: "y" }])
+  assert_ok(scene.ways.length() == 2 && !physical_equal(scene.ways[0], scene.ways[1]) && scene.value_at("y", 0.0) == 0.0, "tracks")
+  assert_ok(offsets_to_times([0.0, 0.25, 1.0], 80.0) == [0.0, 20.0, 80.0], "times")
+  let es = default_easing(3, easing=b)
+  assert_ok(default_easing(0).is_empty() && default_easing(1).is_empty() && es.length() == 2 && physical_equal(es[1], b), "pieces")
+  assert_ok(rolling_indices(0).is_empty() && rolling_indices(4) == [3, 2, 1, 0], "slots")
+}

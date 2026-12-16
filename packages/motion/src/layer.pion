@@ -944,6 +944,12 @@ fn carrier(c : ui::Ctx, i : Int) -> Option[(Moving, Rec)] {
 }
 
 ///|
+fn later_end(e : Double, a : Anim) -> Double {
+  let x = a.ended_at()
+  if x > e { x } else { e }
+}
+
+///|
 /// When the node keyed `key` (layout, entering) is at its place and in (whole ms, the frames' clock): the latest of
 /// its move's ends and its entrance's (Anim::ends_at); a row gone from its list, when its copy has left (its fade's
 /// and its move's ends); once at rest, the latest end each was given (Anim::ended_at, before now); -1 when the key is
@@ -952,18 +958,17 @@ fn carrier(c : ui::Ctx, i : Int) -> Option[(Moving, Rec)] {
 pub fn layout_rest(key : String) -> Double {
   let k = motion_key(key)
   let mut e = -1.0
-  let at = fn(a : Anim) {
-    let x = a.ended_at()
-    if x > e {
-      e = x
-    }
-  }
   match collections::ordered_map_get_mapkey(mo.recs, k) {
     Some(r) => {
-      collections::arr_each([r.ox, r.oy, r.ef, r.em, r.gp, r.hp], at)
+      e = later_end(e, r.ox)
+      e = later_end(e, r.oy)
+      e = later_end(e, r.ef)
+      e = later_end(e, r.em)
+      e = later_end(e, r.gp)
+      e = later_end(e, r.hp)
       // (carried on a shape's ground: until that is there)
       match collections::ordered_map_get_mapkey(mo.recs, r.on) {
-        Some(ar) if r.on != 0 => at(ar.gp)
+        Some(ar) if r.on != 0 => e = later_end(e, ar.gp)
         _ => ()
       }
     }
@@ -971,8 +976,8 @@ pub fn layout_rest(key : String) -> Double {
   }
   for gh in mo.ghosts {
     if gh.key == k {
-      at(gh.pf)
-      at(gh.pm)
+      e = later_end(e, gh.pf)
+      e = later_end(e, gh.pm)
     }
   }
   e
@@ -1019,8 +1024,12 @@ pub fn list_keys(c : ui::Ctx, list : String, keys : Array[String], liftable? : (
   let lm = match collections::ordered_map_get_mapkey(mo.lists, id) {
     Some(l) => l
     Option::None => {
+      let ids : Array[Int] = Array::with_capacity(keys.length())
+      for k in keys {
+        ids.push(motion_key(k))
+      }
       let l = ListMo::{
-        keys: collections::arr_map(keys, motion_key),
+        keys: ids,
         names: keys,
         changed_frame: -1,
         close_until: -1.0e9,
@@ -1448,6 +1457,27 @@ pub fn reveal(c : ui::Ctx, key : String, share : Double, from_top? : Bool, clip?
 // ── after layout ────────────────────────────────────────────────────────
 
 ///|
+fn layout_order(entries : Array[Moving]) -> Array[Moving] {
+  for entry in entries {
+    if entry.reshape {
+      let order : Array[Moving] = Array::with_capacity(entries.length())
+      for e in entries {
+        if e.reshape {
+          order.push(e)
+        }
+      }
+      for e in entries {
+        if !e.reshape {
+          order.push(e)
+        }
+      }
+      return order
+    }
+  }
+  entries
+}
+
+///|
 /// What moves this frame, worked out once its layout is done: each keyed node's place against the last frame's, its
 /// entrance, where it is flown to; their looks then are what painting draws (the app's own look first).
 fn after_layout(c : ui::Ctx) -> Unit {
@@ -1468,21 +1498,13 @@ fn after_layout(c : ui::Ctx) -> Unit {
   let still = c.still()
   let scrolled : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
   // (shapes first: what is carried on one's ground is placed by where that is this frame)
-  let order = collections::arr_filter(mo.entries, fn(e) { e.reshape })
-  if !order.is_empty() {
-    for e in mo.entries {
-      if !e.reshape {
-        order.push(e)
-      }
-    }
-  }
+  let entries_in_order = layout_order(mo.entries)
   together.clear()
   cause_at.clear()
   // (what reads where each goes told once all of it is worked out, and only where it came out otherwise: a build of
   // the frame again lays it out from where the frame began, as the first did)
   measures_told_once(c, fn() {
     laid_once(c, fn() {
-      let entries_in_order = if order.is_empty() { mo.entries } else { order }
       for e in entries_in_order {
         // (what its move reads, read for what draws its node: the part's or the row's kept, whoever told it: Ctx::reads_for)
         c.reads_for(e.node, fn() { layout_entry(c, e, still, frame, scrolled) })
@@ -2463,9 +2485,12 @@ fn measure_changed(said : collections::OrderedMap[Int, signals::Signal[Int]], ke
   // (as a layout's motions are worked out: told once it is done, if it came out otherwise: measures_told_once)
   match measures_held.v {
     Some(held) => {
-      if !collections::arr_iter(held).any(fn(h) { physical_equal(h.0, said) && h.1 == key }) {
-        held.push((said, key, why))
+      for h in held {
+        if physical_equal(h.0, said) && h.1 == key {
+          return
+        }
       }
+      held.push((said, key, why))
       return
     }
     Option::None => ()
