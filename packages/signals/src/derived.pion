@@ -278,6 +278,10 @@ pub fn keyed[K : Eq]() -> Keyed[K] {
 }
 
 pub fn Keyed::has[K : Eq](self : Keyed[K], k : K) -> Bool {
+  if !has_live_active_sub() {
+    signal_report_untracked_unallocated()
+    return self.members.contains(k)
+  }
   let s = match self.said.get(k) {
     Some(sig) => sig
     None => {
@@ -293,11 +297,13 @@ pub fn Keyed::has[K : Eq](self : Keyed[K], k : K) -> Bool {
 }
 
 fn Keyed::unread_gone[K : Eq](self : Keyed[K]) -> Unit {
+  // Pending probe reads have no subscriber links until promotion.
+  probe_note_write()
   let ks = self.said.keys()
   for k in ks {
     match self.said.get(k) {
       Some(s) => {
-        if !s.watched() && !self.members.contains(k) {
+        if !s.watched() {
           self.said.remove(k)
         }
       }
@@ -336,6 +342,7 @@ pub fn Keyed::set[K : Eq](self : Keyed[K], ks : Array[K]) -> Unit {
     self.members.remove(k)
     match self.said.get(k) {
       Some(s) => {
+        probe_note_write()
         if s.watched() {
           s.set(false)
         } else {
@@ -348,7 +355,14 @@ pub fn Keyed::set[K : Eq](self : Keyed[K], ks : Array[K]) -> Unit {
   for k in came {
     self.members.set(k, true)
     match self.said.get(k) {
-      Some(s) => s.set(true)
+      Some(s) => {
+        probe_note_write()
+        if s.watched() {
+          s.set(true)
+        } else {
+          self.said.remove(k)
+        }
+      }
       None => ()
     }
   }
@@ -356,7 +370,7 @@ pub fn Keyed::set[K : Eq](self : Keyed[K], ks : Array[K]) -> Unit {
     self.count_said.set(self.count_said.untracked() + 1)
   }
   end_batch()
-  if self.said.length() > 64 && self.said.length() > 4 * (self.members.length() + 1) {
+  if self.said.length() > 64 && (self.said.length() >= 2 * self.said_kept || (left.length() > 0 && self.said.length() > 4 * (self.members.length() + 1))) {
     self.unread_gone()
   }
 }
@@ -368,7 +382,14 @@ pub fn Keyed::add[K : Eq](self : Keyed[K], k : K) -> Unit {
   self.members.set(k, true)
   start_batch()
   match self.said.get(k) {
-    Some(s) => s.set(true)
+    Some(s) => {
+      probe_note_write()
+      if s.watched() {
+        s.set(true)
+      } else {
+        self.said.remove(k)
+      }
+    }
     None => ()
   }
   self.count_said.set(self.count_said.untracked() + 1)
@@ -382,7 +403,14 @@ pub fn Keyed::remove[K : Eq](self : Keyed[K], k : K) -> Unit {
   self.members.remove(k)
   start_batch()
   match self.said.get(k) {
-    Some(s) => s.set(false)
+    Some(s) => {
+      probe_note_write()
+      if s.watched() {
+        s.set(false)
+      } else {
+        self.said.remove(k)
+      }
+    }
     None => ()
   }
   self.count_said.set(self.count_said.untracked() + 1)
@@ -401,6 +429,7 @@ pub struct KeyedList[K, V] {
   vals : Map[K, V]
   order_said : Signal[Int]
   said : Map[K, Signal[Int]]
+  mut said_kept : Int
   same : (V, V) -> Bool
 }
 
@@ -414,6 +443,7 @@ pub fn keyed_list[K : Eq, V](same? : (V, V) -> Bool) -> KeyedList[K, V] {
     vals: Map::new(),
     order_said: signal(0),
     said: Map::new(),
+    said_kept: 0,
     same: cmp,
   }
 }
@@ -428,9 +458,16 @@ pub fn KeyedList::peek_keys[K, V](self : KeyedList[K, V]) -> Array[K] {
 }
 
 pub fn KeyedList::get[K : Eq, V](self : KeyedList[K, V], k : K) -> Option[V] {
+  if !has_live_active_sub() {
+    signal_report_untracked_unallocated()
+    return self.vals.get(k)
+  }
   let s = match self.said.get(k) {
     Some(sig) => sig
     None => {
+      if self.said.length() >= 64 && self.said.length() >= 2 * self.said_kept {
+        self.unread_gone()
+      }
       let sig = signal(0)
       self.said.set(k, sig)
       sig
@@ -438,6 +475,23 @@ pub fn KeyedList::get[K : Eq, V](self : KeyedList[K, V], k : K) -> Option[V] {
   }
   let _ = s.get()
   self.vals.get(k)
+}
+
+fn KeyedList::unread_gone[K : Eq, V](self : KeyedList[K, V]) -> Unit {
+  // Pending probe reads have no subscriber links until promotion.
+  probe_note_write()
+  let ks = self.said.keys()
+  for k in ks {
+    match self.said.get(k) {
+      Some(s) => {
+        if !s.watched() {
+          self.said.remove(k)
+        }
+      }
+      None => ()
+    }
+  }
+  self.said_kept = self.said.length()
 }
 
 pub fn KeyedList::peek[K : Eq, V](self : KeyedList[K, V], k : K) -> Option[V] {
@@ -451,7 +505,14 @@ pub fn KeyedList::count[K, V](self : KeyedList[K, V]) -> Int {
 
 fn KeyedList::tell[K : Eq, V](self : KeyedList[K, V], k : K) -> Unit {
   match self.said.get(k) {
-    Some(s) => s.set(s.untracked() + 1)
+    Some(s) => {
+      probe_note_write()
+      if s.watched() {
+        s.set(s.untracked() + 1)
+      } else {
+        self.said.remove(k)
+      }
+    }
     None => ()
   }
 }
@@ -596,16 +657,7 @@ pub fn KeyedList::drop[K : Eq, V](self : KeyedList[K, V], k : K) -> Unit {
     }
   }
   self.ordered(next_order)
-  match self.said.get(k) {
-    Some(s) => {
-      if s.watched() {
-        s.set(s.untracked() + 1)
-      } else {
-        self.said.remove(k)
-      }
-    }
-    None => ()
-  }
+  self.tell(k)
   end_batch()
 }
 
@@ -702,16 +754,7 @@ pub fn KeyedList::reset[K : Eq, V](
     for k in self.vals.keys() {
       if !seen.contains(k) {
         self.vals.remove(k)
-        match self.said.get(k) {
-          Some(s) => {
-            if s.watched() {
-              s.set(s.untracked() + 1)
-            } else {
-              self.said.remove(k)
-            }
-          }
-          None => ()
-        }
+        self.tell(k)
       }
     }
   }
@@ -719,17 +762,7 @@ pub fn KeyedList::reset[K : Eq, V](
     self.ordered(next_keys)
   }
   end_batch()
-  if self.said.length() > 64 && self.said.length() > 4 * (self.vals.length() + 1) {
-    let ks = self.said.keys()
-    for k in ks {
-      match self.said.get(k) {
-        Some(s) => {
-          if !s.watched() && !self.vals.contains(k) {
-            self.said.remove(k)
-          }
-        }
-        None => ()
-      }
-    }
+  if self.said.length() > 64 && (self.said.length() >= 2 * self.said_kept || (kept_old < old_len && self.said.length() > 4 * (self.vals.length() + 1))) {
+    self.unread_gone()
   }
 }
