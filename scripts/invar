@@ -5794,7 +5794,10 @@ def _web_dist_reconcile(out_dir, managed):
     return sorted(removed)
 
 
-def _web_managed_non_wasm_relpaths(pkg_dir, pkg_name, extra_rels=()):
+_WEB_PRECOMPRESS_EXTS = (".wasm", ".js", ".mjs", ".html", ".css", ".svg")
+
+
+def _web_managed_non_wasm_relpaths(pkg_dir, pkg_name, extra_rels=(), precompress=False):
     """Single source of truth for all non-wasm files/dirs packaged into a web dist dir."""
     rels = ["index.html"]
     rels.extend(WEB_DIST_RUNTIME_FILES)
@@ -5819,11 +5822,23 @@ def _web_managed_non_wasm_relpaths(pkg_dir, pkg_name, extra_rels=()):
     for rel in extra_rels:
         if rel and rel not in rels:
             rels.append(rel)
+    if precompress:
+        base_rels = list(rels)
+        for rel in base_rels:
+            if os.path.splitext(rel)[1].lower() in _WEB_PRECOMPRESS_EXTS:
+                for ext in (".gz", ".br"):
+                    sc = rel + ext
+                    if sc not in rels:
+                        rels.append(sc)
+        for ext in (".gz", ".br"):
+            wsc = f"{pkg_name}.wasm{ext}"
+            if wsc not in rels:
+                rels.append(wsc)
     return rels
 
 
-def _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=()):
-    return [os.path.join(out_dir, rel) for rel in _web_managed_non_wasm_relpaths(pkg_dir, pkg_name, extra_rels=extra_rels)]
+def _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=(), precompress=False):
+    return [os.path.join(out_dir, rel) for rel in _web_managed_non_wasm_relpaths(pkg_dir, pkg_name, extra_rels=extra_rels, precompress=precompress)]
 
 
 _WEB_BOOT_COLOR_RE = re.compile(
@@ -6328,6 +6343,20 @@ def _stage_minified_js_files(esbuild_bin, src_dst_pairs, out_dir):
                     pass
 
 
+def _validate_web_pkg_name(pkg_name):
+    if not pkg_name or pkg_name in (".", "..") or "/" in pkg_name or "\\" in pkg_name or ".." in pkg_name:
+        return False, f"Invalid package name for web output: {pkg_name!r} (must be a single safe filename segment)"
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", pkg_name):
+        return False, f"Invalid package name for web output: {pkg_name!r} (must match [A-Za-z0-9._-]+)"
+    return True, ""
+
+
+def _reject_symlink_dst(path, label="output file"):
+    if os.path.islink(path):
+        return False, f"Refusing to write {label} to existing symlink: {path}"
+    return True, ""
+
+
 def _web_build_impl(
     pkg_dir,
     out_dir,
@@ -6340,10 +6369,29 @@ def _web_build_impl(
     require_minify_js=False,
     js_minify_skip_reason=None,
     boot_cfg=None,
+    precompress=False,
 ):
     pkg_name = _pkg_name_from_toml(pkg_dir)
+    ok_pkg, err_pkg = _validate_web_pkg_name(pkg_name)
+    if not ok_pkg:
+        return {
+            "ok": False,
+            "error": err_pkg,
+            "wasm_opt_ran": False,
+            "wasm_opt_by": None,
+            "js_minify_ran": False,
+        }
     wasm_name = f"{pkg_name}.wasm"
     wasm_file = os.path.join(out_dir, wasm_name)
+    ok_sym, err_sym = _reject_symlink_dst(wasm_file, wasm_name)
+    if not ok_sym:
+        return {
+            "ok": False,
+            "error": err_sym,
+            "wasm_opt_ran": False,
+            "wasm_opt_by": None,
+            "js_minify_ran": False,
+        }
 
     wasm_opt_ran = False
     wasm_opt_by = None
@@ -6471,6 +6519,15 @@ def _web_build_impl(
                 "js_minify_ran": js_minify_ran,
             }
         dst = os.path.join(out_dir, wf)
+        ok_sym, err_sym = _reject_symlink_dst(dst, wf)
+        if not ok_sym:
+            return {
+                "ok": False,
+                "error": err_sym,
+                "wasm_opt_ran": wasm_opt_ran,
+                "wasm_opt_by": wasm_opt_by,
+                "js_minify_ran": js_minify_ran,
+            }
         if esbuild_bin and wf in js_runtime_set:
             js_min_pairs.append((src, dst))
         else:
@@ -6492,26 +6549,45 @@ def _web_build_impl(
         for cf in ("_headers", "_redirects"):
             custom_src = os.path.join(pkg_dir, cf)
             if os.path.isfile(custom_src):
-                shutil.copy2(custom_src, os.path.join(out_dir, cf))
+                cf_dst = os.path.join(out_dir, cf)
+                ok_sym, err_sym = _reject_symlink_dst(cf_dst, cf)
+                if not ok_sym:
+                    return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
+                shutil.copy2(custom_src, cf_dst)
                 managed.add(cf)
     vt_src = os.path.join(INVAR_ROOT, "web", "ghostty-vt.wasm")
     if os.path.isfile(vt_src):
-        shutil.copy2(vt_src, os.path.join(out_dir, "ghostty-vt.wasm"))
+        vt_dst = os.path.join(out_dir, "ghostty-vt.wasm")
+        ok_sym, err_sym = _reject_symlink_dst(vt_dst, "ghostty-vt.wasm")
+        if not ok_sym:
+            return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
+        shutil.copy2(vt_src, vt_dst)
         managed.add("ghostty-vt.wasm")
     # Bundle root license and third-party notice files alongside inter.woff2 and JS runtimes (OFL-1.1 / Apache-2.0 / MIT)
     for lf in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
         lsrc = os.path.join(INVAR_ROOT, lf)
         if os.path.isfile(lsrc):
-            shutil.copy2(lsrc, os.path.join(out_dir, lf))
+            ldst = os.path.join(out_dir, lf)
+            ok_sym, err_sym = _reject_symlink_dst(ldst, lf)
+            if not ok_sym:
+                return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
+            shutil.copy2(lsrc, ldst)
             managed.add(lf)
     lic_dir_src = os.path.join(INVAR_ROOT, "LICENSES")
     if os.path.isdir(lic_dir_src):
         lic_dir_dst = os.path.join(out_dir, "LICENSES")
+        ok_sym, err_sym = _reject_symlink_dst(lic_dir_dst, "LICENSES")
+        if not ok_sym:
+            return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
         os.makedirs(lic_dir_dst, exist_ok=True)
         for fn in sorted(os.listdir(lic_dir_src)):
             fsrc = os.path.join(lic_dir_src, fn)
             if os.path.isfile(fsrc):
-                shutil.copy2(fsrc, os.path.join(lic_dir_dst, fn))
+                fdst = os.path.join(lic_dir_dst, fn)
+                ok_sym, err_sym = _reject_symlink_dst(fdst, f"LICENSES/{fn}")
+                if not ok_sym:
+                    return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
+                shutil.copy2(fsrc, fdst)
 
     # Write clean index.html tailored to wasm_name & boot config (default or external custom template)
     if boot_cfg is None:
@@ -6526,16 +6602,20 @@ def _web_build_impl(
             }
     if boot_cfg["icon_src"] and boot_cfg["icon_rel"]:
         icon_dst = os.path.join(out_dir, boot_cfg["icon_rel"])
+        ok_sym, err_sym = _reject_symlink_dst(icon_dst, boot_cfg["icon_rel"])
+        if not ok_sym:
+            return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
         if os.path.realpath(boot_cfg["icon_src"]) != os.path.realpath(icon_dst):
             shutil.copy2(boot_cfg["icon_src"], icon_dst)
         managed.add(boot_cfg["icon_rel"])
+    index_dst = os.path.join(out_dir, "index.html")
+    ok_sym, err_sym = _reject_symlink_dst(index_dst, "index.html")
+    if not ok_sym:
+        return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
     tpl_html = open(boot_cfg["html_path"], "r", encoding="utf-8").read()
     tpl_html = _apply_web_boot_template(tpl_html, wasm_name, boot_cfg)
-    with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
+    with open(index_dst, "w", encoding="utf-8") as f:
         f.write(tpl_html)
-    # Files an earlier build here wrote and this one did not (another package's .wasm, its
-    # _headers/_redirects): gone; anything else in out_dir is the caller's and stays.
-    stale_removed = _web_dist_reconcile(out_dir, managed) if track_dist else []
 
     # Verify WASM imports
     imp_res = verify_wasm_imports(wasm_file)
@@ -6549,8 +6629,58 @@ def _web_build_impl(
     if brotli_bin and os.environ.get("INVAR_WEB_BROTLI", "") == "0":
         brotli_bin = None
         brotli_skipped = "INVAR_WEB_BROTLI=0"
+
+    if precompress:
+        for rel in sorted(managed):
+            if os.path.splitext(rel)[1].lower() in _WEB_PRECOMPRESS_EXTS:
+                for ext in (".gz", ".br"):
+                    ok_sym, err_sym = _reject_symlink_dst(os.path.join(out_dir, rel + ext), rel + ext)
+                    if not ok_sym:
+                        return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
+
+    def _atomic_write_bytes(src_path, dst_path, payload):
+        if os.path.islink(dst_path):
+            raise OSError(f"Refusing to write precompressed sidecar to existing symlink: {dst_path}")
+        fd, tmp_p = tempfile.mkstemp(prefix=".invar_pre_", dir=os.path.dirname(dst_path))
+        try:
+            with os.fdopen(fd, "wb") as tf:
+                tf.write(payload)
+            shutil.copymode(src_path, tmp_p)
+            os.replace(tmp_p, dst_path)
+            tmp_p = None
+        finally:
+            if tmp_p and os.path.exists(tmp_p):
+                try:
+                    os.unlink(tmp_p)
+                except OSError:
+                    pass
+
+    def _write_brotli(src_path, dst_path):
+        if os.path.islink(dst_path):
+            raise OSError(f"Refusing to write precompressed sidecar to existing symlink: {dst_path}")
+        fd, tmp_br = tempfile.mkstemp(prefix=".invar_br_", suffix=".br", dir=os.path.dirname(dst_path))
+        os.close(fd)
+        try:
+            rc_b, _, _, _ = run_cmd([brotli_bin, "-f", "-q", "11", src_path, "-o", tmp_br])
+            if rc_b == 0 and os.path.isfile(tmp_br):
+                sz = os.path.getsize(tmp_br)
+                shutil.copymode(src_path, tmp_br)
+                os.replace(tmp_br, dst_path)
+                tmp_br = None
+                return sz
+            return None
+        finally:
+            if tmp_br and os.path.exists(tmp_br):
+                try:
+                    os.unlink(tmp_br)
+                except OSError:
+                    pass
+
+    precompress_files = []
     if brotli_bin:
-        def _run_brotli():
+        def _run_wasm_brotli():
+            if precompress:
+                return _write_brotli(wasm_file, wasm_file + ".br")
             with tempfile.NamedTemporaryFile(prefix="invar_br_", suffix=".br", delete=False) as tf:
                 tmp_br = tf.name
             try:
@@ -6565,12 +6695,55 @@ def _web_build_impl(
                     pass
 
         with ThreadPoolExecutor(max_workers=2) as ex:
-            f_gz = ex.submit(lambda: len(gzip.compress(raw_data, compresslevel=9)))
-            f_br = ex.submit(_run_brotli)
-            gzip_bytes = f_gz.result()
+            f_gz = ex.submit(lambda: gzip.compress(raw_data, compresslevel=9))
+            f_br = ex.submit(_run_wasm_brotli)
+            gz_data = f_gz.result()
+            gzip_bytes = len(gz_data)
             brotli_bytes = f_br.result()
     else:
-        gzip_bytes = len(gzip.compress(raw_data, compresslevel=9))
+        gz_data = gzip.compress(raw_data, compresslevel=9)
+        gzip_bytes = len(gz_data)
+
+    if precompress:
+        _atomic_write_bytes(wasm_file, wasm_file + ".gz", gz_data)
+        managed.add(wasm_name + ".gz")
+        precompress_files.append(wasm_name + ".gz")
+        if brotli_bytes is not None and os.path.isfile(wasm_file + ".br"):
+            managed.add(wasm_name + ".br")
+            precompress_files.append(wasm_name + ".br")
+
+        other_targets = sorted(
+            rel
+            for rel in managed
+            if rel != wasm_name
+            and os.path.splitext(rel)[1].lower() in _WEB_PRECOMPRESS_EXTS
+            and os.path.isfile(os.path.join(out_dir, rel))
+        )
+
+        def _precompress_one(rel):
+            src_p = os.path.join(out_dir, rel)
+            emitted = []
+            with open(src_p, "rb") as sf:
+                data = sf.read()
+            _atomic_write_bytes(src_p, src_p + ".gz", gzip.compress(data, compresslevel=9))
+            emitted.append(rel + ".gz")
+            if brotli_bin:
+                sz_br = _write_brotli(src_p, src_p + ".br")
+                if sz_br is not None:
+                    emitted.append(rel + ".br")
+            return emitted
+
+        if other_targets:
+            with ThreadPoolExecutor(max_workers=min(4, len(other_targets))) as ex:
+                for emitted in ex.map(_precompress_one, other_targets):
+                    for rel_out in emitted:
+                        managed.add(rel_out)
+                        precompress_files.append(rel_out)
+        precompress_files.sort()
+
+    # Files an earlier build here wrote and this one did not (another package's .wasm, its
+    # _headers/_redirects, or stale .gz/.br sidecars): gone; anything else in out_dir is the caller's and stays.
+    stale_removed = _web_dist_reconcile(out_dir, managed) if track_dist else []
 
     result = {
         "ok": imp_res["ok"],
@@ -6588,6 +6761,8 @@ def _web_build_impl(
         "stale_removed": stale_removed,
         "elapsed_ms": build_ms,
     }
+    if precompress:
+        result["precompress_files"] = precompress_files
     if brotli_skipped:
         result["brotli_skipped"] = brotli_skipped
     if wasm_opt_skipped:
@@ -6606,6 +6781,11 @@ def _web_build_impl(
 def cmd_web(args):
     pkg_dir = resolve_pkg_dir(args.pkg) if args.pkg else os.path.join(INVAR_ROOT, "packages", "lg_web")
     pkg_name = _pkg_name_from_toml(pkg_dir)
+    ok_pkg, err_pkg = _validate_web_pkg_name(pkg_name)
+    if not ok_pkg:
+        res = {"ok": False, "error": err_pkg}
+        emit_json(res) if args.json else print(f"invar web {args.web_action} FAILED: {err_pkg}", file=sys.stderr)
+        return 1
     ok_boot, err_boot, boot_cfg = _resolve_web_boot(
         pkg_dir,
         pkg_name,
@@ -6630,10 +6810,11 @@ def cmd_web(args):
     release = True if args.release or not args.debug else False
     opt_minify_js = getattr(args, "minify_js", False)
     opt_no_minify_js = getattr(args, "no_minify_js", False)
+    opt_precompress = bool(getattr(args, "precompress", False))
 
     if args.web_action == "build":
         out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dist")
-        forbidden = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels)
+        forbidden = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels, precompress=opt_precompress)
         if out_wasm:
             exp_ok, exp_err = _validate_export_dst(out_wasm, forbidden_paths=forbidden)
             if not exp_ok:
@@ -6653,9 +6834,10 @@ def cmd_web(args):
             require_minify_js=bool(opt_minify_js),
             js_minify_skip_reason=js_skip_reason,
             boot_cfg=boot_cfg,
+            precompress=opt_precompress,
         )
         if res.get("ok") and out_wasm and os.path.isfile(res["wasm_file"]):
-            forbidden_post = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels)
+            forbidden_post = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels, precompress=opt_precompress)
             exp_ok, exp_err = _export_artifact_file(res["wasm_file"], out_wasm, forbidden_paths=forbidden_post)
             if not exp_ok:
                 res["ok"] = False
@@ -6722,8 +6904,8 @@ def cmd_web(args):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # dev server
-    if prebuilt_wasm or out_wasm:
-        err = {"ok": False, "error": "--prebuilt-wasm and --out-wasm are not supported with `invar web dev`"}
+    if prebuilt_wasm or out_wasm or opt_precompress:
+        err = {"ok": False, "error": "--prebuilt-wasm, --out-wasm, and --precompress are not supported with `invar web dev`"}
         emit_json(err) if args.json else print(err["error"], file=sys.stderr)
         return 1
     out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dev")
@@ -9933,6 +10115,11 @@ def build_parser():
         "--no-minify-js",
         action="store_true",
         help="Disable esbuild JS minification of copied JS glue",
+    )
+    sp.add_argument(
+        "--precompress",
+        action="store_true",
+        help="Emit .gz (level 9) and .br (brotli -q 11, when available) sidecars alongside compressible dist assets",
     )
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_web)

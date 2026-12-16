@@ -222,6 +222,7 @@
     expanded = new Float32Array(0);
     bootStageCb = null;
     if (typeof cancelWgpuPreprobe === 'function') cancelWgpuPreprobe();
+    stopPrewarmAndPending();
     // Teardown contract: H.stop() must NEVER re-enter WASM/JS outside callbacks
     // (clearLayerReadReqs(false)), unlike live-instance recovery in fallbackToWebGL2 /
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
@@ -4020,11 +4021,58 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
-  // a program started and never adopted, let go of (in `g`: a window's context, as it closes)
+  // a program started and never adopted, let go of (in `g`: a window's context, as it closes or stops)
   function dropPending(pend, g = gl) {
-    if (!pend || !g) return;
+    if (!pend || pend.done || !g) return;
+    pend.done = true;
     try { if (pend.p) g.deleteProgram(pend.p); } catch (e) { /* its context gone */ }
     try { if (pend.fs) g.deleteShader(pend.fs); } catch (e) { /* its context gone */ }
+    pend.p = null;
+    pend.fs = null;
+  }
+
+  function stopPrewarmAndPending() {
+    cancelPrewarm();
+    cancelShaderWait();
+    if (gl && !(gl.isContextLost && gl.isContextLost())) {
+      for (const pend of pendingProgs) dropPending(pend, gl);
+      for (const pend of pendingPostProgs) dropPending(pend, gl);
+      for (const pend of [pendingFlat, pendingRect, pendingAd, pendingAdPeak]) dropPending(pend, gl);
+      if (veil && veil.pending) { dropPending(veil.pending, gl); veil.pending = null; }
+      dropPendingFences(pendingFences, gl);
+    }
+    pendingProgs = new Array(PROGRAM_COUNT).fill(null);
+    pendingPostProgs = new Array(POST_MODES + 1).fill(null);
+    pendingFlat = null;
+    pendingRect = null;
+    pendingAd = null;
+    pendingAdPeak = null;
+    startNeededPending = [];
+    for (let i = 0; i < wins.length; i++) {
+      const s = wins[i];
+      if (!s || s.closed || s.wid === winActive) continue;
+      clearPrewarmTimer(s.prewarmTimer, s.prewarmIsIdle);
+      cancelShaderWaitSlot(s.shaderWaitRaf, s.win);
+      if (s.gl && !(s.gl.isContextLost && s.gl.isContextLost())) {
+        for (const pend of s.pendingProgs || []) dropPending(pend, s.gl);
+        for (const pend of s.pendingPostProgs || []) dropPending(pend, s.gl);
+        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingAd, s.pendingAdPeak]) dropPending(pend, s.gl);
+        if (s.veil && s.veil.pending) { dropPending(s.veil.pending, s.gl); s.veil.pending = null; }
+        dropPendingFences(s.pendingFences, s.gl);
+      }
+      s.prewarmTimer = 0;
+      s.prewarmIsIdle = false;
+      s.prewarmInFlight = null;
+      s.prewarmCursor = 0;
+      s.prewarmPolls = 0;
+      s.prewarmNeedIdle = false;
+      s.prewarmQueued = false;
+      s.shaderWaitRaf = 0;
+      s.pendingProgs = new Array(PROGRAM_COUNT).fill(null);
+      s.pendingPostProgs = new Array(POST_MODES + 1).fill(null);
+      s.pendingFlat = s.pendingRect = s.pendingAd = s.pendingAdPeak = null;
+      s.startNeededPending = [];
+    }
   }
 
   function clearPrewarmTimer(id, isIdle) {
@@ -4116,9 +4164,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (a <= 0.104) return MB_KIND_LIQUID_CLEAR;
     return MB_KIND_LIQUID_SINGLE;
   }
-  // Background idle prewarm order: lightweight UI kinds first, then basic blur passes (modes 1-2), then glass/lens.
-  // Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1) or rare modes (hole, bubble-tail liquid, contained,
-  // progressive, dual-scale, dark adaptive peak): those compile on demand in parallel if a frame ever draws them.
+  // Background idle prewarm order: lightweight UI kinds first, then blur passes (basic + dual-scale liquid glass),
+  // then glass/lens kinds and adaptive ink samplers. Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1)
+  // or rare modes (hole, bubble-tail liquid, contained, progressive): those compile on demand in parallel.
   const PREWARM_PLAN = [
     { type: 'kind', idx: 16 },
     { type: 'kind', idx: 1 },
@@ -4132,11 +4180,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     { type: 'post', mode: 1 },
     { type: 'post', mode: 2 },
     { type: 'post', mode: 8 },
+    { type: 'post', mode: 5 },
+    { type: 'post', mode: 6 },
     { type: 'kind', idx: 5 },
     { type: 'kind', idx: MB_KIND_LIQUID_REG },
     { type: 'kind', idx: MB_KIND_LIQUID_CLEAR },
     { type: 'kind', idx: 6 },
     { type: 'kind', idx: 8 },
+    { type: 'ad', peak: false },
+    { type: 'ad', peak: true },
   ];
   const PREWARM_DELAY_MS = 250;
   const PREWARM_GAP_MS = 180;
@@ -4905,15 +4957,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   function scheduleShaderWait(wid, gen) {
-    if (shaderWaitRaf) return;
+    if (stopped || shaderWaitRaf) return;
     const raf = wid === 0
       ? (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null)
       : (f) => (wins[wid] && !wins[wid].closed && typeof wins[wid].win.requestAnimationFrame === 'function' ? wins[wid].win.requestAnimationFrame(f) : 0);
     if (!raf) return;
     const id = raf(() => {
       inWin(wid, () => {
-        // A delayed callback must not resume a replacement context or a newer wait.
-        if (glGen !== gen || shaderWaitRaf !== id) return;
+        // A delayed callback must not resume a stopped host, replacement context, or newer wait.
+        if (stopped || glGen !== gen || shaderWaitRaf !== id) return;
         shaderWaitRaf = 0;
         if (!gl || !lastKept || (gl.isContextLost && gl.isContextLost())) {
           if (wid === 0) endColdTurn(coldDraws);
@@ -4956,7 +5008,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // frames, polling non-blocking completion (COMPLETION_STATUS_KHR or WebGL2 fenceSync) with backoff until completion,
   // then waiting a cooldown gap and an idle slice (requestIdleCallback when available) before starting the next shader.
   function stepPrewarm(wid, gen) {
-    if (!gl || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
+    if (stopped || !gl || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
       cancelPrewarm();
       return;
     }
@@ -4967,7 +5019,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (prewarmInFlight) {
       const pend = prewarmInFlight.type === 'kind'
         ? pendingProgs[prewarmInFlight.idx]
-        : pendingPostProgs[prewarmInFlight.mode];
+        : prewarmInFlight.type === 'post'
+        ? pendingPostProgs[prewarmInFlight.mode]
+        : (prewarmInFlight.peak ? pendingAdPeak : pendingAd);
       if (pend && pend === prewarmInFlight.pend && !pend.done) {
         let done = false;
         try {
@@ -5025,11 +5079,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         prewarmPolls = 0;
         armPrewarmStep(wid, gen, PREWARM_POLL_MS);
         return;
-      } else {
+      } else if (item.type === 'post') {
         if (postProgs[item.mode] || pendingPostProgs[item.mode]) continue;
         const pend = startPostMode(item.mode);
         pendingPostProgs[item.mode] = pend;
         prewarmInFlight = { type: 'post', mode: item.mode, pend };
+        prewarmPolls = 0;
+        armPrewarmStep(wid, gen, PREWARM_POLL_MS);
+        return;
+      } else {
+        if (item.peak ? (adPeakProg || pendingAdPeak) : (adProg || pendingAd)) continue;
+        const pend = item.peak
+          ? (pendingAdPeak = startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak'))
+          : (pendingAd = startLink(ensurePvs(), AD_FS, 'adaptive'));
+        prewarmInFlight = { type: 'ad', peak: item.peak, pend };
         prewarmPolls = 0;
         armPrewarmStep(wid, gen, PREWARM_POLL_MS);
         return;
@@ -5039,7 +5102,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   // (after a frame presented, once per context: deferred past first paint, then paced one program at a time)
   function schedulePrewarm() {
-    if (prewarmQueued || !canPrewarm()) return;
+    if (stopped || prewarmQueued || !canPrewarm()) return;
     prewarmQueued = true;
     armPrewarmStep(winActive, glGen, PREWARM_DELAY_MS);
   }
@@ -13911,21 +13974,24 @@ void main() {
   // (false where it did not reach `tex`: its context lost, no texture, or the upload threw. No getError after it: on
   // WebGL2 that is a synchronous round trip to the GPU process, CommandBufferHelper::Finish, and a put into the
   // immutable texStorage3D pages allocates nothing, so out of memory is read only where they are made, atlasMake)
-  const putGlyph = (g, tex, x, y, src) => {
+  const putGlyph = (g, tex, x, y, src, premul) => {
     if (!tex || g.isContextLost() === true) return false;
     const page = Math.floor(y / ATLAS);
     g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
-    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    // Monochrome text glyphs are rasterized in pure black (#000) and sampled only by alpha, so premultiply is a no-op.
+    // Only color glyphs (emoji) need UNPACK_PREMULTIPLY_ALPHA_WEBGL enabled during upload.
+    if (premul) g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     let ok = true;
     try {
       g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, held.pw, held.ph, 1, g.RGBA, g.UNSIGNED_BYTE,
         src);
     } catch (e) {
       ok = false;
+    } finally {
+      // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
+      // each times its four's last, and every icon after the first glyph drawn came out torn)
+      if (premul) g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     }
-    // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
-    // each times its four's last, and every icon after the first glyph drawn came out torn)
-    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     return ok;
   };
   // A glyph's put that did not reach every window's texture of the atlas (a context lost, no texture, or it threw):
@@ -14001,12 +14067,13 @@ void main() {
       return true;
     }
     // (every window put in, one refused or not: the rest hold it as the main one does, and all are put again)
-    let ok = putGlyph(gl, atlasTex, x, y, held.img);
+    const premul = !!held.color;
+    let ok = putGlyph(gl, atlasTex, x, y, held.img, premul);
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
         if (i !== winActive && s && !s.closed && s.gl) {
-          if (!putGlyph(s.gl, s.atlasTex, x, y, held.img)) ok = false;
+          if (!putGlyph(s.gl, s.atlasTex, x, y, held.img, premul)) ok = false;
         }
       }
     }

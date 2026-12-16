@@ -1142,3 +1142,57 @@ test('a glyph\'s picture trimmed to its ink with a pixel of room round it (glyph
   assert.equal(out[2], 0, 'no ink: no picture');
   assert.equal(H.glyphPut(kb, 0, 0), false);
 });
+
+test('H.glyphPut skips UNPACK_PREMULTIPLY_ALPHA_WEBGL for monochrome glyphs and toggles+restores it for color glyphs', () => {
+  const element = () => ({ style: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {} });
+  const premulCalls = [];
+  const gl = new Proxy({}, { get(_, name) {
+    if (name === 'UNPACK_PREMULTIPLY_ALPHA_WEBGL') return 0x9241;
+    if (name === 'pixelStorei') return (k, v) => { if (k === 0x9241) premulCalls.push(v); };
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (typeof name === 'string' && /^[A-Z0-9_]+$/.test(name)) return 1;
+    return () => ({});
+  } });
+  const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }) };
+  let colorMode = false;
+  const bounds = { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 };
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText() { return bounds; },
+    clearRect() {}, fillText() {},
+    getImageData(x, y, w, h) {
+      const data = new Uint8ClampedArray(w * h * 4);
+      const idx = (3 * w + 4) * 4;
+      if (colorMode) { data[idx] = 240; data[idx + 1] = 180; data[idx + 2] = 40; }
+      data[idx + 3] = 200;
+      return { data, width: w, height: h };
+    },
+  };
+  const document = { ...element(), fonts: new Set(), body: element(), title: '',
+    createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
+    getElementById: (id) => id === 'c' ? mainCanvas : element() };
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
+    Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {} };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  const out = new Float64Array(8);
+
+  // Monochrome glyph: zero UNPACK_PREMULTIPLY_ALPHA_WEBGL calls
+  colorMode = false;
+  const km = H.textKey('A', 16, 400, 0);
+  H.glyph(km, out);
+  assert.equal(out[6], 0, 'monochrome glyph color=0');
+  assert.equal(H.glyphPut(km, 0, 0), true);
+  assert.deepEqual(premulCalls, [], 'monochrome glyph skips UNPACK_PREMULTIPLY_ALPHA_WEBGL toggle');
+
+  // Color glyph (emoji): enables then restores UNPACK_PREMULTIPLY_ALPHA_WEBGL
+  colorMode = true;
+  const kc = H.textKey('😀', 16, 400, 0);
+  H.glyph(kc, out);
+  assert.equal(out[6], 1, 'emoji glyph color=1');
+  assert.equal(H.glyphPut(kc, 16, 0), true);
+  assert.deepEqual(premulCalls, [true, false], 'color glyph enables and restores UNPACK_PREMULTIPLY_ALPHA_WEBGL');
+});
