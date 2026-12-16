@@ -827,14 +827,15 @@ MB_TEXT_DOC_POSITIONS
 // The keyboard as Android's app asks for it (MBView.onCreateInputConnection: plain text, many lines, its suggestions,
 // no action of its own): no capitals put in by itself, no quotes or dashes made curly, its return key a new line the
 // field decides on; a search field's (hostapi ime_action, apple_device.h) its search key, an address's the keyboard
-// for addresses and its go key, a number's digits and its done key.
+// for addresses and its go key, a number's digits and its done key, a number with a fraction's the decimal pad.
 - (UIKeyboardType)keyboardType {
   if (key_catching) return UIKeyboardTypeDefault;
   return ime_action_kind == 2 ? UIKeyboardTypeURL : ime_action_kind == 3 ? UIKeyboardTypeNumbersAndPunctuation
-    : ime_action_kind == 5 ? UIKeyboardTypeEmailAddress : UIKeyboardTypeDefault;
+    : ime_action_kind == 5 ? UIKeyboardTypeEmailAddress : ime_action_kind == 7 ? UIKeyboardTypeDecimalPad
+    : UIKeyboardTypeDefault;
 }
-// (a secret's, hostapi ime_action 4, a token or a password; an email address's, 5; words taken as typed, 6: no
-// corrections nor spelling, nothing of it suggested)
+// (a secret's, hostapi ime_action 4, a token or a password; an email address's, 5; words taken as typed, 6; a number
+// with a fraction's, 7: no corrections nor spelling, nothing of it suggested)
 - (UITextAutocorrectionType)autocorrectionType {
   return key_catching || ime_action_kind >= 4 ? UITextAutocorrectionTypeNo : UITextAutocorrectionTypeDefault;
 }
@@ -846,7 +847,9 @@ MB_TEXT_DOC_POSITIONS
 - (UITextSmartDashesType)smartDashesType { return UITextSmartDashesTypeNo; }
 - (UITextSmartInsertDeleteType)smartInsertDeleteType { return UITextSmartInsertDeleteTypeNo; }
 - (UIReturnKeyType)returnKeyType {
-  return ime_action_kind == 1 ? UIReturnKeySearch : ime_action_kind == 2 ? UIReturnKeyGo : ime_action_kind == 3 ? UIReturnKeyDone : UIReturnKeyDefault;
+  // (the decimal pad shows none: Done, where a keyboard brought instead, a hardware one's, says one)
+  return ime_action_kind == 1 ? UIReturnKeySearch : ime_action_kind == 2 ? UIReturnKeyGo
+    : ime_action_kind == 3 || ime_action_kind == 7 ? UIReturnKeyDone : UIReturnKeyDefault;
 }
 
 @end

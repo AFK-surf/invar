@@ -13841,7 +13841,8 @@ void main() {
   };
 
   // The input method's keyboard for the field about to type (@hostapi.ime_action, said before setIme: 0 none, 1 a
-  // search's, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed), as the phones'
+  // search's, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a
+  // fraction's), as the phones'
   // hosts ask theirs (ios_app.m's keyboardType, MBView's EditorInfo): the textarea's inputmode, its Enter key's word,
   // whether the keyboard corrects, spells or capitalises. A keyboard up for another field takes them only as it comes up
   // again, so the textarea focused is let go and focused again by setIme after (the tap that moved the field still
@@ -13854,6 +13855,7 @@ void main() {
     { autocorrect: 'off' },
     { inputmode: 'email', autocorrect: 'off' },
     { autocorrect: 'off' },
+    { inputmode: 'decimal', enterkeyhint: 'done', autocorrect: 'off' },
   ];
   let imeKind = 0, imeRefocus = false;
   H.imeAction = (k) => {

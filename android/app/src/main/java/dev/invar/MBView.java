@@ -2148,35 +2148,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             input = null;
         }
         int action = Host.imeSession.mainImeAction;
-        // multi-line, with no action of the keyboard's own: its Enter is a key the field decides on
-        out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-        out.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION
-                | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        if (action == 1) {
-            // a search field's (hostapi ime_action): one line, its Enter the keyboard's search key
-            out.inputType = InputType.TYPE_CLASS_TEXT;
-            out.imeOptions = EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (action == 2) {
-            // an address's: the keyboard's for addresses, its Enter a go key
-            out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
-            out.imeOptions = EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (action == 3) {
-            // a number's: digits, its Enter a done key
-            out.inputType = InputType.TYPE_CLASS_NUMBER;
-            out.imeOptions = EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (action == 4) {
-            // a secret's (a token, a password): a password's keyboard, nothing of it learnt or suggested
-            out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
-            out.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION
-                    | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (action == 5) {
-            // an email address's: the keyboard's for addresses with @, nothing suggested
-            out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
-        } else if (action == 6) {
-            // words taken as typed (a server's id, a code): nothing corrected or suggested
-            out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-        }
+        // the keyboard for the kind of field (hostapi ime_action): a search's, an address's, a number's, a number
+        // with a fraction's, a secret's, an email address's, words taken as typed; none, many lines and the field's
+        // own Enter (ImeKinds)
+        out.inputType = ImeKinds.inputType(action);
+        out.imeOptions = ImeKinds.imeOptions(action);
         String initText = Host.imeSession.mainText;
         int initA = Math.max(0, Math.min(Host.imeSession.mainSelStart, initText.length()));
         int initB = Math.max(0, Math.min(Host.imeSession.mainSelEnd, initText.length()));

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -732,6 +732,15 @@ EOF
   else
     compile_pure_sdk_subset "$CP" "$JAVAC_TMP/gen" "$JAVAC_TMP/classes" "$JAVAC_TMP/ext-classes"
   fi
+
+  # The keyboard asked for each hostapi ime_action (ImeKinds), against android.jar's own constants: compiled with them,
+  # run on this JVM (constants alone, no Android class loaded).
+  mkdir -p "$JAVAC_TMP/ime-kinds"
+  "$JAVAC_BIN" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/ime-kinds" \
+    android/app/src/main/java/dev/invar/ImeKinds.java android/ime/ImeKindsTest.java
+  JAVA_RUN="${JAVA_BIN:-$(dirname "$JAVAC_BIN")/java}"
+  "$JAVA_RUN" -cp "$JAVAC_TMP/ime-kinds" dev.invar.ImeKindsTest
+  echo "  OK   ImeKinds: every ime_action's EditorInfo input type and action"
 
   if [ -x "$JAVAP_BIN" ]; then
     # C -> Java: every method android_host.c looks up (GetStaticMethodID / GetMethodID on a dev/invar class) exists
