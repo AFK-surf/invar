@@ -3333,7 +3333,11 @@ fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::
     glass_slots[idx].sub_end = self.ninst
   }
   paint_walk_close_down(self, st, tree, l.id, l.clips0, l.rings0)
-  self.list_ride_end()
+  // A lens enclosing the column needs every child. Layer fusion still
+  // addresses its glass and subtree by their original instance indices.
+  let layered = !st.lens_open.is_empty() ||
+  (!glass_slots.is_empty() && glass_slots[glass_slots.length() - 1].glass_idx >= l.k0)
+  self.list_ride_end(layered~)
 }
 
 ///|
@@ -3700,7 +3704,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (its clip wholly off the window (a page slid off before its push brings it in): nothing of it drawn as one, each
     // row culled where it is, as the cull leaves out what lies off the window; drawn whole once any of it shows)
     !((st.rare_open & rm_window_cull_block) == 0 && clip_off_window(k, self.width, self.height))
-    if whole {
+    if whole && (st.rare_open & (rm_perspectiving | rm_lifting)) == 0 && !list_draw_flat(tree, c.id, paint_rev) {
       st.grouping = Some(c.id)
       false
     } else {
@@ -3728,6 +3732,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         if c.bones != 0L {
           why.push("shows bones")
+        }
+        if (st.rare_open & (rm_perspectiving | rm_lifting)) != 0 {
+          why.push("under a perspective or lift")
         }
         if !clip_ok {
           why.push("clip not square (a second clip, one apart, or cut out of)")

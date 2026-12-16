@@ -277,7 +277,14 @@ fn Ctx::glass_frame(self : Ctx) -> Unit {
   let was = glass_paint.resolved
   glass_paint.resolved = false
   if was {
+    let solid = glass_paint.solid
+    let edge = glass_paint.edge_solid
     glass_paint_ensure()
+    // A retained solid group can turn back into a backdrop without a
+    // subtree edit. Reconsider the rows as well as their containing list.
+    if solid != glass_paint.solid || edge != glass_paint.edge_solid {
+      ride_let_go_kept()
+    }
   }
 }
 

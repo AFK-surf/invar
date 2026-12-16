@@ -672,9 +672,6 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
   let root = nodes[at]
   guard root.is_live() && root.gen() == id.gen else { return false }
   let node_has = fn(n : Node) -> Bool {
-    if !n.is_live() || n.out() {
-      return false
-    }
     let ext = n.look.extra_part
     !physical_equal(ext, default_look_extra) &&
     (ext.glass is Some(_) || ext.rare.content_lens.blur > 0.05 || ext.rare.content_lens.refraction > 0.05)
@@ -686,7 +683,14 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
       let lim = if end <= self.order.length() { end } else { self.order.length() }
       let mut i = o
       while i < lim {
-        if node_has(nodes[self.order[i]]) {
+        // Follow the paint walk through the order, skipping the entire
+        // subtree of a hidden spare, including its still-mounted glass.
+        let n = nodes[self.order[i]]
+        if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) {
+          i = self.order_end[i]
+          continue
+        }
+        if node_has(n) {
           return true
         }
         i += 1
@@ -699,10 +703,8 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
     let cur = collections::opt_unwrap(stack.pop())
     if cur >= 0 && cur < nodes.length() {
       let n = nodes[cur]
-      if node_has(n) {
-        return true
-      }
-      if n.is_live() && !n.out() {
+      if n.is_live() && !n.out() && !n.draw_flag(node_spare_hidden) {
+        if node_has(n) { return true }
         // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
         let kid0_46 = self.kid0(cur)
         let kids_46 = self.nodes[cur].kids_arr()

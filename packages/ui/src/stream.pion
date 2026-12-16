@@ -474,9 +474,9 @@ pub fn Stream::close(self : Stream) -> Unit {
   if self.id != 0 {
     h_stream_close(self.id)
     // drop any kind-4 stream instance on the next frame across the current window and any other open windows
-    paint_watch_of().touch()
+    list_source_closed()
     if window_now.now != 0 {
-      as_window(0, fn() { paint_watch_of().touch() })
+      as_window(0, fn() { list_source_closed() })
     }
     let beside : Array[Int] = []
     windows_beside.each(fn(wid, _what) {
@@ -485,7 +485,7 @@ pub fn Stream::close(self : Stream) -> Unit {
       }
     })
     for wid in beside {
-      as_window(wid, fn() { paint_watch_of().touch() })
+      as_window(wid, fn() { list_source_closed() })
     }
   }
   let mut kept = 0

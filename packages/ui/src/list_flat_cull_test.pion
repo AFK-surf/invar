@@ -1,0 +1,280 @@
+import "paint"
+import "signals"
+import "view"
+
+test "flat cull: glass list only presents visible rows and regroups after removal" {
+  let all : Array[String] = []
+  for config in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
+    let (groups, looks, solid) = config
+    let scroll = view::Scroll::list()
+    let ids : Array[view::NodeId] = []
+    let glass = signals::signal(true)
+    let t = Tester::new(fn(_) { () }, platform=1, w=380.0, h=723.0, scale=2.0, time=0.0)
+    t.set_groups(groups)
+    t.check_looks(looks)
+    set_view_app(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL).scrolls(scroll, fn(held : view::View) {
+        ids.push(held.id())
+        held.as_col()
+        held.box(fn(b : view::View) {
+          b.height(40.0).shrink(0.0).glass(fn() {
+            if glass.get() { Some(paint::Glass::liquid(blur=2.0, merge=0.0)) } else { None }
+          })
+        })
+        for i in 0..<60 {
+          held.box(fn(row : view::View) {
+            row.height(66.0).shrink(0.0).words("Row number \{i} of the page")
+          })
+        }
+      })
+    })
+    t.draw()
+    let rev = fn() {
+      if list_flat_notes.get(ids[0].at) is Some(note) { return note.rev }
+      -1
+    }
+    let first = rev()
+    let counts : Array[String] = []
+    let mut bounded = true
+    for i in 0..<5 {
+      if i > 1 { scroll.put(i.to_double() * 31.0) }
+      if i > 0 { t.frame_at(i.to_double() * 16.0) }
+      if groups { debug_assert(first >= 0 && rev() == first, "cached on frame \{i}: \{first} -> \{rev()}") }
+      let n = t.instances()
+      let glyphs = t.drawn_glyphs().length()
+      counts.push("\{n}/\{glyphs}")
+      if n > 400 || glyphs > 400 { bounded = false }
+    }
+    if solid { set_glass_solid(Some(true)) } else { glass.set(false) }
+    t.frame_at(80.0)
+    debug_assert(list_flat_notes.is_empty(), "removed glass invalidates flat decision")
+    if groups {
+      debug_assert(ride_kept.get(ids[0]) is Some(k) && k.group() >= 0 && ride_groups.get(k.group()) is Some(_), "list regrouped immediately")
+    }
+    t.frame_at(96.0)
+    let shifts = t.scroll_shift_count(fn() {
+      scroll.put(160.0)
+      t.frame_at(112.0)
+    })
+    if solid {
+      set_glass_solid(None)
+      scroll.put(0.0)
+      t.frame_at(128.0)
+      debug_assert(rev() >= 0, "restored glass invalidates a solid list group")
+    }
+    all.push(counts.join(", "))
+    t.dispose()
+    debug_assert(!groups || looks || shifts == 1, "shifts=\{shifts}")
+    debug_assert(bounded, "groups=\{groups} instances/glyphs " + counts.join(", "))
+  }
+  debug_assert(all[0] == all[1], all.join(" | "))
+}
+
+test "flat cull: stream and blur retry, perspective never opens a whole list" {
+  // Close a mounted stream, remove blur, end perspective, or unmount a stream.
+  for mode in [0, 1, 2, 3] {
+    let scroll = view::Scroll::list()
+    let active = signals::signal(true)
+    let t = Tester::new(fn(_) { () }, platform=1, w=380.0, h=723.0, scale=2.0, time=0.0)
+    t.set_groups(true)
+    let video = Stream::new(shown=fn(_) { () }, broken=fn() { () })
+    t.check_looks(false)
+    set_view_app(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      if mode == 2 {
+        perspective_3d(root, fn() { Perspective3D::of(rotate_y=if active.get() { 0.2 } else { 0.0 }) })
+      }
+      root.box(fn(page) {
+        page.fill().scrolls(scroll, fn(held) {
+          held.as_col()
+          if mode == 0 || mode == 3 {
+            held.show(fn() { active.get() }, fn(v) {
+              stream(v, video).size(32.0, 32.0)
+            }, at_once=true)
+          } else if mode == 1 {
+            held.box(fn(b) {
+              b.size(40.0, 40.0).ground(0x00FF00FFL).blur(fn() { if active.get() { 2.0 } else { 0.0 } })
+            })
+          }
+          for i in 0..<60 {
+            held.box(fn(row) { row.height(66.0).shrink(0.0).words("Row number \{i} of the page") })
+          }
+        })
+      })
+    })
+    if mode == 0 || mode == 3 {
+      video.jpeg("JPEG".to_bytes(), 100.0)
+      t.stream_shows(video.id(), 100.0, 32, 32)
+    }
+    t.draw()
+    let shifts = t.scroll_shift_count(fn() {
+      scroll.put(14.0)
+      t.frame_at(16.0)
+    })
+    let why = t.scroll_shift_blocks().join(", ")
+    debug_assert(why != "" && t.instances() < 400, "mode \{mode}: \{shifts} shifts, \{t.instances()} instances, " + why)
+    debug_assert(list_flat_notes.is_empty() == (mode == 2), "mode \{mode}: " + why)
+    if mode == 0 || mode == 3 { debug_assert(str_contains(why, "it holds a stream"), why) }
+    if mode == 1 { debug_assert(str_contains(why, "it holds an old view"), why) }
+    if mode == 2 { debug_assert(str_contains(why, "under a perspective"), why) }
+    if mode == 0 { video.close() } else { active.set(false) }
+    t.frame_at(32.0)
+    t.frame_at(48.0)
+    let back = t.scroll_shift_count(fn() {
+      scroll.put(72.0)
+      t.frame_at(64.0)
+    })
+    debug_assert(back == 1, "mode \{mode} recovery \{back} streams=\{tree_streams.keys().length()} notes=\{list_flat_notes.length()}: " + t.scroll_shift_blocks().join(", "))
+    t.dispose()
+  }
+}
+
+test "flat cull: lens and blur spans, rotation, tails, effects and owners survive compaction" {
+  let t = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  let c = t.ctx()
+  c.ninst = 0
+  let o = inst_owners
+  let was = o.track
+  o.track = true
+  o.clear_entries()
+  let kinds = [1, 8, 1, 14, 1, 15, 0, 0, 1, 1, 4, 9, 12, 17, 16, 1]
+  for i in 0..<kinds.length() {
+    let b = i * inst_size
+    if b + inst_size > c.inst.length() { c.grow() }
+    ride_head_blank.blit_to(c.inst, len=inst_size, dst_offset=b)
+    c.inst[b + 1] = 500.0f
+    c.inst[b + 5] = kinds[i].to_double().to_float()
+    c.inst[b + 18] = 100.0f
+    c.inst[b + 19] = 100.0f
+    if i == 1 { c.inst[b + 12] = 1.0f }
+    if i == 6 { c.inst[b + 32] = 0.5f }
+    if i == 7 { c.inst[b + 21] = 1.0f }
+    if i == 8 { c.inst[b + 53] = 1.0f }
+    if i == 9 { c.inst[b + 23] = 1.0f }
+    if i == 15 { c.inst[b + 1] = 42.0f }
+    o.push_entry(i, i.to_double(), i.to_double() + 1.0, i + 2, i + 3, i + 4)
+    c.ninst += 1
+  }
+  c.list_compact(0)
+  debug_assert(c.ninst == 14 && o.len() == 14, "only two plain leaves removed")
+  for k in 0..<c.ninst {
+    let i = if k == 13 { 15 } else { k + 1 }
+    debug_assert(c.inst[k * inst_size + 5].to_double().to_int() == kinds[i] &&
+      o.owner[k] == i && o.cell_x0[k] == i.to_double() && o.cell_x1[k] == i.to_double() + 1.0 &&
+      o.tree_at[k] == i + 2 && o.tree_gen[k] == i + 3 && o.mark[k] == i + 4, "owner at \{k}")
+  }
+  debug_assert(c.inst[15 * inst_size + 1] == 0.0f, "vacated tail cleared")
+  // An unmatched pop must not hide a later push. An out-of-range lens
+  // count must preserve the remainder without converting it to an Int.
+  for i in 0..<6 {
+    ride_head_blank.blit_to(c.inst, len=inst_size, dst_offset=i * inst_size)
+    c.inst[i * inst_size + 1] = 500.0f
+  }
+  c.inst[5] = 15.0f
+  c.inst[inst_size + 5] = 14.0f
+  c.inst[3 * inst_size + 5] = 15.0f
+  c.inst[4 * inst_size + 5] = 8.0f
+  c.inst[4 * inst_size + 12] = 1.0e30f
+  c.ninst = 6
+  o.truncate(6)
+  c.list_compact(0)
+  debug_assert(c.ninst == 6, "unbalanced layers preserve protected children")
+  o.track = was
+  t.dispose()
+}
+
+test "flat cull: same slot in two windows has independent notes" {
+  let (t, other) = ws_two_windows()
+  let put = fn(gen : Int) {
+    list_flat_notes.set(42, ListFlatNote::{ gen, rev: 2, places_rev: 3, solid: false, edge_solid: false, material: Liquid, sticky_spoil: false, why: "test" })
+  }
+  put(1)
+  as_window(other, fn() {
+    debug_assert(list_flat_notes.get(42) is None, "second window starts empty")
+    put(2)
+  })
+  debug_assert(list_flat_notes.get(42) is Some(a) && a.gen == 1, "first window retained")
+  as_window(other, fn() {
+    debug_assert(list_flat_notes.get(42) is Some(b) && b.gen == 2, "second window retained")
+  })
+  t.dispose()
+}
+
+test "flat cull: offscreen glass never takes the following bar's capture" {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, w=380.0, h=723.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(page) {
+      page.fill().scrolls(scroll, fn(held) {
+        held.as_col()
+        held.box(fn(row) { row.height(1800.0).shrink(0.0).ground(0xFFAAFFFFL) })
+        held.box(fn(card) { card.size(100.0, 40.0).shrink(0.0).glass(paint::Glass::liquid(blur=3.0)) })
+      })
+    })
+    root.box(fn(bar) { bar.over_xy(120.0, 12.0).size(90.0, 36.0).glass(paint::Glass::liquid(blur=2.0)) })
+  })
+  t.draw()
+  for frame in 0..<4 {
+    if frame > 0 {
+      scroll.put(20.0 * frame.to_double())
+      t.frame_at(frame.to_double() * 16.0)
+    }
+    let tags : Array[Double] = []
+    for inst in t.drawn_instances() {
+      if inst[5] == 6.0 { tags.push(inst[20]) }
+    }
+    debug_assert(tags.length() == 1 && tags[0] == -1.0, "frame \{frame}: expected just the bar")
+  }
+  t.dispose()
+}
+
+test "flat cull: removing a separator cannot join adjacent liquid captures" {
+  let t = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  let c = t.ctx()
+  c.ninst = 0
+  c.glass_frame()
+  let add = fn() {
+    let b = c.ninst * inst_size
+    ride_head_blank.blit_to(c.inst, len=inst_size, dst_offset=b)
+    c.inst[b + 5] = 6.0f
+    c.inst[b + 23] = 8.0f
+    c.glass_capture(c.ninst, true, false)
+    c.ninst += 1
+  }
+  add()
+  ride_head_blank.blit_to(c.inst, len=inst_size, dst_offset=inst_size)
+  c.inst[inst_size + 1] = 500.0f
+  c.ninst += 1
+  c.list_compact(0)
+  add()
+  debug_assert(c.ninst == 2 && c.inst[20] != c.inst[inst_size + 20], "fresh capture beyond removed leaf")
+  t.dispose()
+}
+
+test "flat cull: a sliding glass page samples ink in screen coordinates on its first draw" {
+  let t = Tester::new(fn(_) { () }, w=390.0, h=723.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().box(fn(page) {
+      page.fill().slides(fn(_) { 331.0 }, fn() { -1.0 })
+      page.box(fn(pill) {
+        pill.size(64.0, 44.0).glass(paint::Glass::liquid(adaptive=true))
+        pill.box(fn(mark) { mark.size(44.0, 44.0).words("A") })
+      })
+    })
+  })
+  t.draw()
+  let mut sampled = false
+  for inst in t.drawn_instances() {
+    if inst[5] == 7.0 {
+      debug_assert(inst[21] == 363.0, "sampled at \{inst[21]}")
+      sampled = true
+    }
+  }
+  debug_assert(sampled, "adaptive glyph present")
+  t.dispose()
+}
