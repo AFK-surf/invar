@@ -3310,7 +3310,7 @@ fn Damage::changed(
     }
     let spans : Array[(Int, Int)] = []
     let groups = glass_rects(glass, spans=spans)
-    let prefix = if seg == seg_old { seg_old } else { common_prefix }
+    let prefix = capture_prefix(seg, seg_old, spanned, span_first, common_prefix)
     if !old_changed.is_empty() {
       self.old_captures(prev, seg_old, old_changed, groups, spans, prefix=prefix, end=seg)
     }
@@ -3689,7 +3689,18 @@ fn Damage::glass_groups(self : Damage, a : FixedArray[Float], seg : Int, old : B
   glass_rects(glass)
 }
 
-// With insertions or removals only the common prefix has stable indices.
+// A scroll span can remap draws even when the frame length stays the same.
+fn capture_prefix(seg : Int, seg_old : Int, spanned : Bool, span_first : Int, common_prefix : Int) -> Int {
+  if seg == seg_old && !spanned {
+    seg_old
+  } else if spanned && span_first >= 0 {
+    span_first
+  } else {
+    common_prefix
+  }
+}
+
+// Only draws before the edit retain their indices.
 // All edits after it may affect a former capture spanning the edit.
 fn old_span(first : Int, last : Int, prefix : Int, end : Int) -> (Int, Int) {
   if prefix < 0 || last < prefix { return (first, last) }
@@ -3715,8 +3726,10 @@ fn layer_put(a : FixedArray[Float], k : Int, kind : Int, seg : Int, out : Array[
   let mut last = k
   if kind == 8 {
     // The lens samples its following child run (slot 12), not later siblings.
-    let more = dmax(a[k * inst_size + 12].to_double(), 0.0).to_int()
-    last = if more > seg - k - 1 { seg - 1 } else { k + more }
+    // Bound the count before integer conversion, including infinity and NaN.
+    let raw = a[k * inst_size + 12].to_double()
+    let lim = (seg - k - 1).to_double()
+    last = if raw >= lim { seg - 1 } else if raw > 0.0 { k + raw.to_int() } else { k }
   } else if kind == 14 {
     opens.push((k, if r.empty() { -1 } else { out.length() }))
     last = seg - 1
