@@ -295,7 +295,13 @@ fn ensure_windows_kept_init() -> Unit {
 fn take_all_window_slots() -> Array[() -> Unit] {
   ensure_windows_kept_init()
   glyph_moves_seen.v = glyph_moves.v
-  collections::arr_map(windows_kept, fn(k) { (k.take)() })
+  collect_window_slots()
+}
+
+fn collect_window_slots() -> Array[() -> Unit] {
+  let saved : Array[() -> Unit] = Array::with_capacity(windows_kept.length())
+  for k in windows_kept { saved.push((k.take)()) }
+  saved
 }
 
 fn fresh_all_window_slots() -> Unit {
@@ -308,7 +314,7 @@ fn fresh_all_window_slots() -> Unit {
 
 fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
   ensure_windows_kept_init()
-  let base = collections::arr_map(windows_kept, fn(k) { (k.take)() })
+  let base = collect_window_slots()
   let saved_win_size = make_window_size_sig(tree_window_size_sig.v.untracked())
   let saved_narrow_below = signals::signal(tree_narrow_below_sig.v.untracked(), same=fn(a, b) { a == b })
   let saved_narrow_enabled = signals::signal(tree_narrow_enabled_sig.v.untracked(), same=fn(a, b) { a == b })
@@ -1216,12 +1222,11 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
 
 fn windows_reset_checked() -> Bool {
   let pre_epoch = ui_ctx_epoch.v
-  while true {
-    let keys = collections::ordered_map_keys_iter(window_trees).collect()
-    if keys.length() == 0 {
-      break
-    }
-    let k = keys[0]
+  // Disposal can re-enter the registry. Snapshot just the first live key on each pass.
+  while !window_trees.is_empty() {
+    let mut first = 0
+    while !window_trees.slot_live(first) { first = first + 1 }
+    let k = window_trees.slot_key(first)
     let tree_opt = window_trees.get(k)
     let k_gen = match window_live_gen.get(k) {
       Some(g) => g
@@ -1294,9 +1299,10 @@ fn windows_reset_checked() -> Bool {
     }
   }
   // Stop any per-window watches/made/ctx left in secondary slots whose trees were never built or already cleared.
-  let leftover_sec_slots : Array[Array[() -> Unit]] = []
-  let rem_keys = collections::ordered_map_keys_iter(window_slots).collect()
-  for rk in rem_keys {
+  let leftover_sec_slots : Array[Array[() -> Unit]] = Array::with_capacity(window_slots.length())
+  for i in 0..<window_slots.slot_len() {
+    if !window_slots.slot_live(i) { continue }
+    let rk = window_slots.slot_key(i)
     if rk > 0 {
       let mut is_saved_open = false
       for ow in saved_opening_wids {
@@ -1306,10 +1312,7 @@ fn windows_reset_checked() -> Bool {
         }
       }
       if !is_saved_open {
-        match window_slots.get(rk) {
-          Some(slot) => leftover_sec_slots.push(slot)
-          None => ()
-        }
+        leftover_sec_slots.push(window_slots.slot_val(i))
       }
     }
   }

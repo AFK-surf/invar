@@ -119,24 +119,23 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
   self.reads_own()
   ignore(self)
   let c = g()
-  let out = []
+  let out : Array[Array[Double]] = Array::with_capacity(c.ninst)
   for k in 0..<c.ninst {
     if c.inst[k * inst_size + 5] == 12.0f {
       continue
     }
-    out.push(collections::arr_makei(inst_size, fn(j) {
-      if c.inst[k * inst_size + 5] == 11.0f {
-        if j == 12 {
-          shape_pieces_key(c, k)
-        } else if j == 13 {
-          0.0
-        } else {
-          c.inst[k * inst_size + j].to_double()
-        }
+    let row : Array[Double] = Array::with_capacity(inst_size)
+    let shape = c.inst[k * inst_size + 5] == 11.0f
+    for j in 0..<inst_size {
+      if shape && j == 12 {
+        row.push(shape_pieces_key(c, k))
+      } else if shape && j == 13 {
+        row.push(0.0)
       } else {
-        c.inst[k * inst_size + j].to_double()
+        row.push(c.inst[k * inst_size + j].to_double())
       }
-    }))
+    }
+    out.push(row)
   }
   out
 }
@@ -264,7 +263,7 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
 /// Non-record lines that happen to mention `DRAWHASH ` (such as debug logs) return `None`.
 fn drawhash_fields(line : String) -> Option[(Double, Double, Double, Double, Double, String, Option[String])] {
   guard utf16::find(line, "DRAWHASH ") is Some(i) else { return Option::None }
-  let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
+  let parts = utf16::exact_view(line, start=i + 9).split(" ")
   guard parts.length() >= 6 else { return Option::None }
   let num = fn(s : String) -> Option[Double] {
     match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
@@ -309,7 +308,7 @@ fn run_first_frame(run : String) -> Option[Double] {
   for line in run.split("\n") {
     match utf16::find(line, "DRAWHASH ") {
       Some(i) => {
-        let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
+        let parts = utf16::exact_view(line, start=i + 9).split(" ")
         if parts.length() >= 2 {
           match (match codec::parse_json(parts[1]) { Ok(v) => Some(v), Err(_) => None }) {
             Some(.Number(d, _)) => return Some(d)
@@ -446,16 +445,34 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     // the scripts sent by now: the run's and this one's, the same in the same order
     let ours = self.fake.scripts_sent
     let k = ours.length() - sent_before
-    if k != scripts.length() || collections::int_until((0), k).iter().any(fn(j) { ours[sent_before + j] != scripts[j] }) {
+    let mut differ = k != scripts.length()
+    if !differ {
+      for j in 0..<k {
+        if ours[sent_before + j] != scripts[j] {
+          differ = true
+          break
+        }
+      }
+    }
+    if differ {
       out.push((
         n.to_int(),
         "VIEWSCRIPT " + scripts.join(", "),
-        "VIEWSCRIPT " + ({ let src_1 = ours; collections::arr_iter(collections::array_slice_clamp(src_1, sent_before, src_1.length())) }).collect().join(", "),
+        "VIEWSCRIPT " + sent_scripts_text(ours, sent_before),
       ))
     }
   }
   replay_mode.v = prev_replay
   out
+}
+
+fn sent_scripts_text(ours : Array[String], start : Int) -> String {
+  let sb = StringBuilder()
+  for j in start..<ours.length() {
+    if j > start { sb.write_string(", ") }
+    sb.write_string(ours[j])
+  }
+  sb.to_string()
 }
 
 ///|

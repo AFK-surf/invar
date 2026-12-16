@@ -190,17 +190,12 @@ let midi_poll_cap : Int = 128
 let midi_poll_buf : FixedArray[Double] = FixedArray::make(4 + 3 * 128, 0.0)
 
 fn midi_live_list(running_only : Bool) -> Array[MidiAccess] {
-  let out : Array[MidiAccess] = []
-  let it = collections::ordered_map_iter_lazy(midi_accesses)
-  while true {
-    match (it.next)() {
-      Some((_, a)) => {
-        if !a.destroyed && (!running_only || a.running) {
-          out.push(a)
-        }
-      }
-      None => break
-    }
+  if midi_accesses.is_empty() { return [] }
+  let out : Array[MidiAccess] = Array::with_capacity(midi_accesses.length())
+  for i in 0..<midi_accesses.slot_len() {
+    if !midi_accesses.slot_live(i) { continue }
+    let a = midi_accesses.slot_val(i)
+    if !a.destroyed && (!running_only || a.running) { out.push(a) }
   }
   out
 }
@@ -270,23 +265,18 @@ fn midi_refresh_inputs() -> Unit {
   let devs = midi_parse_inputs(hostapi::midi_inputs())
   let changed = !midi_same_devices(devs, midi_devices.v)
   midi_devices.v = devs
-  let gone : Array[String] = []
-  let it = collections::ordered_map_iter_lazy(midi_shared)
-  while true {
-    match (it.next)() {
-      Some((id, _)) => {
-        let mut present = false
-        for d in devs {
-          if d.id == id {
-            present = true
-          }
-        }
-        if !present {
-          gone.push(id)
-        }
+  let gone : Array[String] = Array::with_capacity(midi_shared.length())
+  for i in 0..<midi_shared.slot_len() {
+    if !midi_shared.slot_live(i) { continue }
+    let id = midi_shared.slot_key(i)
+    let mut present = false
+    for d in devs {
+      if d.id == id {
+        present = true
+        break
       }
-      None => break
     }
+    if !present { gone.push(id) }
   }
   let touched : Array[MidiAccess] = []
   for a in midi_live_list(true) {
@@ -451,10 +441,13 @@ pub fn MidiAccess::stop(self : MidiAccess) -> Unit {
   if !self.running {
     return
   }
-  let ids : Array[String] = collections::ordered_map_keys_iter(self.opened).collect()
-  self.opened.clear()
-  for id in ids {
-    midi_release(id)
+  if !self.opened.is_empty() {
+    let ids : Array[String] = Array::with_capacity(self.opened.length())
+    for i in 0..<self.opened.slot_len() {
+      if self.opened.slot_live(i) { ids.push(self.opened.slot_key(i)) }
+    }
+    self.opened.clear()
+    for id in ids { midi_release(id) }
   }
   self.running = false
   midi_set_state(self, MidiState::Idle, [])
@@ -746,20 +739,14 @@ pub fn Tester::midi_enable(self : Tester) -> Unit {
 pub fn Tester::midi_set_inputs(self : Tester, devices : Array[MidiDevice]) -> Unit {
   fake_midi_install_hooks()
   fake_midi.devices = devices.copy()
-  let gone : Array[Int] = []
-  let it = collections::ordered_map_iter_lazy(fake_midi.opens)
-  while true {
-    match (it.next)() {
-      Some((h, id)) => {
-        if !fake_midi_has_device(id) {
-          gone.push(h)
-        }
+  if !fake_midi.opens.is_empty() {
+    let gone : Array[Int] = Array::with_capacity(fake_midi.opens.length())
+    for i in 0..<fake_midi.opens.slot_len() {
+      if fake_midi.opens.slot_live(i) && !fake_midi_has_device(fake_midi.opens.slot_val(i)) {
+        gone.push(fake_midi.opens.slot_key(i))
       }
-      None => break
     }
-  }
-  for h in gone {
-    fake_midi_drop_handle(h)
+    for h in gone { fake_midi_drop_handle(h) }
   }
   fake_midi.seq = fake_midi.seq + 1
   fake_midi_tell(self)
@@ -775,15 +762,9 @@ pub fn Tester::midi_push(self : Tester, input_id : String, data : Array[Int], ti
     let b1 = if len > 1 { data[1] } else { 0 }
     let b2 = if len > 2 { data[2] } else { 0 }
     let packed = (len << 24) | (data[0] << 16) | (b1 << 8) | b2
-    let it = collections::ordered_map_iter_lazy(fake_midi.opens)
-    while true {
-      match (it.next)() {
-        Some((h, id)) => {
-          if id == input_id {
-            fake_midi.queue.push((h, packed, time))
-          }
-        }
-        None => break
+    for i in 0..<fake_midi.opens.slot_len() {
+      if fake_midi.opens.slot_live(i) && fake_midi.opens.slot_val(i) == input_id {
+        fake_midi.queue.push((fake_midi.opens.slot_key(i), packed, time))
       }
     }
   }
