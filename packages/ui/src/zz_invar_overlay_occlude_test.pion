@@ -153,6 +153,33 @@ test "overlay occlude: a full-window opaque cover at rest passes over the page u
   t.dispose()
 }
 
+test "overlay occlude: the reference paint leaves a covered native view hidden" {
+  set_view_cull_enabled(true)
+  let t = Tester::tree(fn(root : view::View) {
+    native(root, NativeView::page("<p>covered</p>")).size(120.0, 80.0)
+    root.box(fn(cover : view::View) {
+      occ_full(cover)
+      cover.over(true).bg(0xFAFAFAFFL)
+    })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.check_looks(true)
+  occ_frame(t, false)
+  let initial = last_line(t, "place ")
+  debug_assert(initial != "" && !initial.contains("hidden"), "native view initially shown")
+  occ_frame(t, true)
+  let before = looks_ref_seq.v
+  let (_, _, passed) = occ_frame(t, true)
+  debug_assert(passed > 0 && looks_ref_seq.v > before, "covered paint followed by a reference rebuild")
+  debug_assert(last_line(t, "place ").contains("hidden"), "covered native view stays hidden: \{t.views().join(" | ")}")
+  let places = count_lines(t, "place ")
+  let raises = count_lines(t, "raise ")
+  for _ in 0..<3 {
+    occ_frame(t, true)
+  }
+  debug_assert(count_lines(t, "place ") == places && count_lines(t, "raise ") == raises, "no further placement while covered")
+  t.dispose()
+}
+
 /// A cover changed by `set` (from a cover at rest): the first frame after it, and every frame of it then, draws
 /// exactly what the walk through all of it draws, passing over nothing.
 fn occ_never_passed(label : String, cover : (view::View, signals::Signal[Int]) -> Unit) -> Unit {
