@@ -3737,10 +3737,19 @@ static int switched_off(const char *env, const char *prop) {
   return v && strcmp(v, "0") == 0;
 }
 
-// Sample once per process, before any GL thread starts. Set a switch to 0 to replay without it.
+static int switched_on(const char *env, const char *prop) {
+  const char *v = invar_getenv(env);
+  char p[PROP_VALUE_MAX];
+  if (!v && switch_prop(prop, p)) v = p;
+  return v && strcmp(v, "1") == 0;
+}
+
+// Sample once before GL threads start. Mask 6 limits damage to 25%. For paired replays,
+// INVAR_SP_AREA_45=1 or debug.invar.sp_area_45=1 raises it to 45%.
+// Set the adaptive shift or history switch to 0 to disable that feature.
 static void init_surface_part_ab(void) {
-  uint32_t mask = MB_SP_AB_ALL;
-  if (switched_off("INVAR_SP_AREA_45", "debug.invar.sp_area_45")) mask &= ~MB_SP_AB_AREA_45;
+  uint32_t mask = MB_SP_AB_DEFAULT;
+  if (switched_on("INVAR_SP_AREA_45", "debug.invar.sp_area_45")) mask |= MB_SP_AB_AREA_45;
   if (switched_off("INVAR_SP_ADAPTIVE_SHIFT", "debug.invar.sp_adaptive_shift")) mask &= ~MB_SP_AB_ADAPTIVE_SHIFT;
   if (switched_off("INVAR_SP_KEEP_HISTORY", "debug.invar.sp_keep_history")) mask &= ~MB_SP_AB_KEEP_HISTORY;
   gl_surface_part_set_ab(mask);

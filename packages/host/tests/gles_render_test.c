@@ -3341,7 +3341,7 @@ static void surface_part_gate_fixes_test(const GLuint *fb) {
 
 static void surface_part_diag_test(const GLuint *fb) {
   int saved_age = test_age;
-  CHECK(gl_surface_part_ab_mask() == MB_SP_AB_ALL);
+  CHECK(MB_SP_AB_DEFAULT == 6u && gl_surface_part_ab_mask() == MB_SP_AB_DEFAULT);
   glass_forget();
   canvas_invalidate();
   surface_forget();
@@ -3356,10 +3356,10 @@ static void surface_part_diag_test(const GLuint *fb) {
   CHECK(sp_diag.misses == 1 && sp_diag.last_reason == MB_SP_PRECOND);
   CHECK(sp_diag.pre_bits[1] == 1 && sp_diag.pre_bits[2] == 1);
   test_age = 1;
-  gl_dirty_add(0, 0, 52.5, 300);
+  // Exactly 25% still qualifies. Replay the same 35% damage with each limit.
+  gl_dirty_add(0, 0, 37.5, 300);
   tiler_present(sc, 1, 1, 1, 1);
   CHECK(sp_diag.hits == 1);
-  gl_surface_part_set_ab(MB_SP_AB_ALL & ~MB_SP_AB_AREA_45);
   const double widths[] = {52.5, 105, 135, 150};
   for (int i = 0; i < 4; i++) {
     if (i & 1) gl_shift_set(0, 0, widths[i], 300, 0, 16);
@@ -3368,11 +3368,15 @@ static void surface_part_diag_test(const GLuint *fb) {
     CHECK(sp_diag.last_reason == MB_SP_CUR_AREA && sp_diag.cur_area_buckets[i] == 1);
     CHECK(sp_diag.cur_area_shift == (uint32_t)(i + 1) / 2 && sp_diag.cur_area_non_shift == (uint32_t)(i + 2) / 2);
   }
-  gl_surface_part_set_ab(MB_SP_AB_ALL & ~MB_SP_AB_ADAPTIVE_SHIFT);
+  gl_surface_part_set_ab(MB_SP_AB_ALL);
+  gl_dirty_add(0, 0, widths[0], 300);
+  tiler_present(sc, 1, 1, 1, 1);
+  CHECK(sp_diag.hits == 2 && sp_diag.cur_area_buckets[0] == 1);
+  gl_surface_part_set_ab(MB_SP_AB_DEFAULT & ~MB_SP_AB_ADAPTIVE_SHIFT);
   gl_shift_set(0, 0, 45, 300, 0, 16);
   tiler_present(sc, 1, 1, 1, 1);
   CHECK(sp_diag.last_reason == MB_SP_PRECOND && sp_diag.pre_bits[1] == 2);
-  gl_surface_part_set_ab(MB_SP_AB_ALL);
+  gl_surface_part_set_ab(MB_SP_AB_DEFAULT);
   cur_w = 151;
   gl_present_surface(1, 1, 1, 1, NULL, NULL);
   CHECK(sp_diag.pre_bits[14] == 1 && sp_diag.pre_bits[15] == 1 && sp_diag.miss_by_reason[MB_SP_PRECOND] == 3);
@@ -3456,9 +3460,11 @@ static void tiler_damage_test(const GLuint *fb) {
         }
         gl_surface_part_diag_reset();
         int legacy = pass && mode == LEGACY_GLASS && i >= 2;
-        if (legacy) gl_surface_part_set_ab(MB_SP_AB_ALL & ~MB_SP_AB_ADAPTIVE_SHIFT);
+        int wide = mode == SCROLL || mode == LIMIT || mode == LARGE;
+        if (wide) gl_surface_part_set_ab(MB_SP_AB_ALL);
+        if (legacy) gl_surface_part_set_ab(MB_SP_AB_DEFAULT & ~MB_SP_AB_ADAPTIVE_SHIFT);
         tiler_present(sc, n, 1, 1, 1);
-        if (legacy) gl_surface_part_set_ab(MB_SP_AB_ALL);
+        if (legacy || wide) gl_surface_part_set_ab(MB_SP_AB_DEFAULT);
         unsigned char *pixels = pixels_of_fb(target_fb);
         if (!pass) {
           cold[i] = pixels;
@@ -3686,6 +3692,7 @@ static void surface_age_test(void) {
     tiler_redraw_test(fb);
   }
   SEG(age_large_change) {
+    gl_surface_part_set_ab(MB_SP_AB_ALL);
     // Four buffers while typing: a frame changing over a third of the view (within SURFACE_PART_MAX_AREA) drawn in part
     // at once, and the three after it too, what they repair (its change and theirs) still within it.
     age_sequence(fb, "012301230123012301230123", ".........H..............", "....++++++++++++++++++++", 1, 'c');
@@ -3703,6 +3710,7 @@ static void surface_age_test(void) {
           age_seq_misses[MB_SP_RUN_KEY] == 2);
     age_sequence(fb, "012301230123012301230123", ".........g..............", "....+++++....+++++++++++", 1, 'c');
     CHECK(!strcmp(age_range_at, "-RRR------RRR-----------") && age_seq_misses[MB_SP_CUR_AREA] == 1);
+    gl_surface_part_set_ab(MB_SP_AB_DEFAULT);
   }
   surface_forget();
   glass_forget();
