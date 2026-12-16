@@ -2287,9 +2287,13 @@ fn view_stood(id : Int, state : Int) -> Unit {
 fn views_arrive() -> Unit {
   // (a video's frames' times asked and not read yet: read as the host has them, what follows them told; the host says
   // nothing of its own as they come but a frame)
-  for v in open_views {
+  for v in open_views.copy() {
     if !v.closed && v.frames_asked && v.frame_times is Option::None && v.frames() is Some(_) {
       v.frames_told.set(true)
+    }
+    // An idle frame can service a player read without painting. Its callback may close a view.
+    if !v.closed && v.read is Some(_) {
+      v.take_reads()
     }
   }
   if views_stirred.is_empty() {
@@ -2404,8 +2408,8 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
 }
 
 ///|
-/// The reads its player waits on handed to its `read` (and those it let go of stopped): after a frame is painted, and
-/// as its host says it waits on the app (hostcall.pion's outside_view, 0), which it does with no frame coming too (the
+/// The reads its player waits on handed to its `read` (and those it let go of stopped): as a frame begins, after it is painted,
+/// and as its host says it waits on the app (hostcall.pion's outside_view, 0), which it does with no frame coming too (the
 /// app's window off the screen: a player still reading ahead, or playing a song, is not left waiting until it shows).
 fn NativeView::take_reads(self : NativeView) -> Unit {
   let v = self

@@ -108,7 +108,7 @@ test "views owe: a script sent to a page, once the page is there, owes the next 
   t.dispose()
 }
 
-test "views owe: a player's read not taken yet owes the next frame" {
+fn vof_player_read(check_looks : Bool) -> Unit {
   let asked : Array[(Double, Int)] = []
   let (t, v) = vof_open(fn() {
     NativeView::video("video/mp4", fn(offset, length, _give) {
@@ -116,14 +116,23 @@ test "views owe: a player's read not taken yet owes the next frame" {
       fn() { () }
     })
   })
+  t.check_looks(check_looks)
   vof_check(vof_rest(t, 120), "at rest: \{t.rest_why()}")
   t.view_reads(v.id(), 0.0, 4096) |> ignore
   t.fake.set_wanted(false)
   vof_check(t.frame_as_host(), "a frame drawn for the player's read")
-  vof_check(asked.length() == 1, "the read handed to the app: \{asked.length()}")
+  vof_check(asked == [(0.0, 4096)], "the read handed to the app: \{asked.length()}")
   v.close()
   t.frame()
   t.dispose()
+}
+
+test "views owe: a player's read not taken yet owes the next frame" {
+  vof_player_read(true)
+}
+
+test "views owe: a player's read wakes an idle frame without a reference rebuild" {
+  vof_player_read(false)
 }
 
 test "views owe: a video's frames' times asked and not read owe the frame that reads them" {

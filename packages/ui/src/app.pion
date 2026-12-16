@@ -854,6 +854,9 @@ fn pass_looked(c : Ctx, at : Int, kept0 : Int) -> Bool {
 
 ///|
 fn frame_said_told(c : Ctx, at : Int) -> Unit {
+  if looks_ref_pass.v {
+    return
+  }
   match frame_said.v {
     Some(f) => f(c, at)
     Option::None => ()
@@ -1349,16 +1352,18 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
     looks_apply(c) |> ignore
   })
   // the shots being taken, each into instances of its own (shot.pion)
-  hostapi::work_part(fn() { "paint/shots" }, fn() { c.paint_shots() })
+  if !looks_ref_pass.v {
+    hostapi::work_part(fn() { "paint/shots" }, fn() { c.paint_shots() })
+  }
   hostapi::work_part(fn() { "paint/sync" }, fn() {
     if !looks_ref_pass.v {
       text_frame_end(c)
+      native_view_hook_sync(c)
+      // what the paint said, where a Tester asks (said.pion)
+      frame_said_told(c, 1)
+      // the streams' frames taken in this frame said shown (stream.pion)
+      stream_hook_after_paint()
     }
-    native_view_hook_sync(c)
-    // what the paint said, where a Tester asks (said.pion)
-    frame_said_told(c, 1)
-    // the streams' frames taken in this frame said shown (stream.pion)
-    stream_hook_after_paint()
     // back goes where the stack drawn now says (Ctx::nav, while building)
     c.back = c.back_next
     c.back_node = c.back_node_next
@@ -1368,7 +1373,9 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
     // (a layer's that took back already, said again as it was kept: what it was said over, in its place)
     c.back_layer_spent()
     // (the host told whether the app takes back, as what the old views said now has it: Ctx::back_told_host)
-    c.back_told_host()
+    if !looks_ref_pass.v {
+      c.back_told_host()
+    }
     let hi = c.hit_ids
     // (the targets as this frame drew them: what a layer dismissed since the last drew is out of them as it was let go)
     layer_retired_ids.clear()
