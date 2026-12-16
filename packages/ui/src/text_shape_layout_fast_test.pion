@@ -214,7 +214,20 @@ test "scan_shape_info: the five flags, all-ASCII, a line break and the UTF-16 le
     }
     tslf_check(ascii == want_ascii, "all_ascii of \{utf16::debug_quote(s)}")
     tslf_check(((info & shape_flag_nl.to_int64()) != 0L) == has_nl(s), "line break in \{utf16::debug_quote(s)}")
-    tslf_check((info & 0x80L) == 0L, "bit 7 unused")
+    let n_u = utf16::len(s)
+    let mut want_space = (flags & shape_flag_simple) == 0 && n_u >= 2
+    if !want_space {
+      let mut prev_cu = -1
+      for i in 0..<n_u {
+        let cu = utf16::code_unit_at(s, i).to_int()
+        if spaced_mark(cu) != 0 || (prev_cu >= 0 && spaced_pair(prev_cu, cu)) {
+          want_space = true
+          break
+        }
+        prev_cu = cu
+      }
+    }
+    tslf_check(((info & shape_flag_space.to_int64()) != 0L) == want_space, "shape_flag_space of \{utf16::debug_quote(s)}")
   }
   for s in tslf_samples() {
     check(s)
