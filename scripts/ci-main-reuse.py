@@ -179,11 +179,13 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-linux-mesa-env.sh",
         "scripts/ci-bootstrap-pion-linux.sh",
         "scripts/ci-linux-pkgs.py",
+        "scripts/ci-linux-relevant.py",
         "packages/host/compat/**",
         "packages/host/pion.toml",
     ),
     "linux-web-android": (
         "scripts/ci-bootstrap-pion-linux.sh",
+        "scripts/ci-linux-relevant.py",
         "packages/host/compat/**",
         "packages/host/pion.toml",
     ),

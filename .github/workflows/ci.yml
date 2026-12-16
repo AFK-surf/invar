@@ -1777,9 +1777,135 @@ jobs:
             echo "::warning title=CI duration > 60s::main-gate took ${ELAPSED}s (target <= 60s, hard timeout 60s)"
           fi
 
+  linux-gate:
+    # Pull-request scope gate for linux-x86_64, linux-web-android, and linux-static-js-java.
+    # Runs fast repo-wide structural guards on every PR (even when downstream Linux jobs are skipped)
+    # and fails open to running everything on any API or parsing error.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run_x86_64: ${{ steps.decide.outputs.run_x86_64 }}
+      run_web_android: ${{ steps.decide.outputs.run_web_android }}
+      run_static: ${{ steps.decide.outputs.run_static }}
+      static_wire: ${{ steps.decide.outputs.static_wire }}
+      static_web_js: ${{ steps.decide.outputs.static_web_js }}
+      static_android_java: ${{ steps.decide.outputs.static_android_java }}
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run structural guards and decide Linux PR scope
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gate-logs"
+          python3 scripts/ci-linux-relevant.py --self-test > "$RUNNER_TEMP/gate-logs/relevant.log" 2>&1 &
+          PID_REL=$!
+          python3 scripts/ci-linux-pkgs.py --self-test > "$RUNNER_TEMP/gate-logs/pkgs.log" 2>&1 &
+          PID_PKGS=$!
+          python3 scripts/ci-check-placement.py --self-test > "$RUNNER_TEMP/gate-logs/placement.log" 2>&1 &
+          PID_PLACE=$!
+          (
+            python3 scripts/check-first-window-entries.py --self-test
+            python3 scripts/check-first-window-entries.py
+          ) > "$RUNNER_TEMP/gate-logs/first-win.log" 2>&1 &
+          PID_FWIN=$!
+
+          emit() {
+            printf 'run_x86_64=%s\nrun_web_android=%s\nrun_static=%s\nstatic_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\n' \
+              "$1" "$2" "$3" "$4" "$5" "$6" >> "$GITHUB_OUTPUT"
+            echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3 (wire=$4 web_js=$5 android_java=$6; $7)"
+          }
+          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+
+          # Query PR changed files while the four local self-tests run in parallel.
+          DECIDED=0
+          if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
+            || ! res=$(printf '%s' "$raw" | python3 scripts/ci-linux-relevant.py --pr-files); then
+            emit true true true true true true "changed files unreadable"
+            DECIDED=1
+          fi
+          if [ "$DECIDED" -eq 0 ]; then
+            failopen=$(field failopen)
+            if [ -n "$failopen" ]; then
+              emit true true true true true true "$failopen"
+              DECIDED=1
+            fi
+          fi
+          if [ "$DECIDED" -eq 0 ]; then
+            if ! now=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.changed_files)"'); then
+              emit true true true true true true "pull request unreadable"
+              DECIDED=1
+            elif [ "${now% *}" != "$PR_HEAD" ]; then
+              emit true true true true true true "pull request head moved"
+              DECIDED=1
+            elif [ "${now#* }" != "$(field count)" ]; then
+              emit true true true true true true "changed_files=${now#* } but $(field count) records listed"
+              DECIDED=1
+            fi
+          fi
+          if [ "$DECIDED" -eq 0 ]; then
+            x86=$(field linux_x86_64)
+            wa=$(field linux_web_android)
+            st=$(field linux_static_js_java)
+            wire=$(field static_wire)
+            web_js=$(field static_web_js)
+            android_java=$(field static_android_java)
+            valid=1
+            for v in "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java"; do
+              case "$v" in
+                true|false) ;;
+                *) valid=0 ;;
+              esac
+            done
+            if [ "$valid" -eq 1 ]; then
+              emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$(field count) changed files"
+            else
+              emit true true true true true true "invalid scope output"
+            fi
+          fi
+
+          GUARD_FAIL=0
+          wait "$PID_REL" || { echo "::error::ci-linux-relevant.py --self-test failed"; GUARD_FAIL=1; }
+          wait "$PID_PKGS" || { echo "::error::ci-linux-pkgs.py --self-test failed"; GUARD_FAIL=1; }
+          wait "$PID_PLACE" || { echo "::error::ci-check-placement.py --self-test failed"; GUARD_FAIL=1; }
+          wait "$PID_FWIN" || { echo "::error::check-first-window-entries.py failed"; GUARD_FAIL=1; }
+          cat "$RUNNER_TEMP/gate-logs/relevant.log"
+          cat "$RUNNER_TEMP/gate-logs/pkgs.log"
+          cat "$RUNNER_TEMP/gate-logs/first-win.log"
+          if [ "$GUARD_FAIL" -ne 0 ]; then
+            cat "$RUNNER_TEMP/gate-logs/placement.log"
+          else
+            tail -n 3 "$RUNNER_TEMP/gate-logs/placement.log"
+          fi
+          exit "$GUARD_FAIL"
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux-gate duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux-gate took ${ELAPSED}s (target <= 60s, hard timeout 60s)"
+          fi
+
   linux-x86_64:
-    needs: [main-gate]
-    if: ${{ !cancelled() && (needs.main-gate.result == 'skipped' || needs.main-gate.outputs.linux_x86_64 == 'true') }}
+    needs: [main-gate, linux-gate]
+    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_x86_64 == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_x86_64 == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -2776,8 +2902,8 @@ jobs:
           fi
 
   linux-web-android:
-    needs: [main-gate]
-    if: ${{ !cancelled() && (needs.main-gate.result == 'skipped' || needs.main-gate.outputs.linux_web_android == 'true') }}
+    needs: [main-gate, linux-gate]
+    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_web_android == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_web_android == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -2814,12 +2940,14 @@ jobs:
           persist-credentials: false
 
       - name: Check that every check moved between jobs runs in exactly one
+        if: github.event_name != 'pull_request'
         run: python3 scripts/ci-check-placement.py --self-test
 
       - name: Check that the incremental native build rebuilds on every input change
         run: bash scripts/test-native-incremental.sh
 
       - name: Check that every Windows host entry touching the first window is classed before it is made
+        if: github.event_name != 'pull_request'
         run: python3 scripts/check-first-window-entries.py --self-test && python3 scripts/check-first-window-entries.py
 
       # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c) and reactive audit run here, and not in
@@ -3142,13 +3270,12 @@ jobs:
           fi
 
   linux-static-js-java:
-    needs: [main-gate]
-    if: ${{ !cancelled() && (needs.main-gate.result == 'skipped' || needs.main-gate.outputs.linux_static_js_java == 'true') }}
+    needs: [main-gate, linux-gate]
+    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_static == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_static_js_java == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       contents: read
-      pull-requests: read # The scope step reads a pull request's changed files
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -3175,43 +3302,32 @@ jobs:
           persist-credentials: false
 
       - name: Decide which static checks PR files can reach
-        # On a pull request only (push:main always runs everything): independently gate wire codec
-        # (static_wire), WebGL2 shaders + Node JS bridge tests (static_web_js), and pure-JDK +
-        # Android static/JNI checks (static_android_java) via scripts/ci-linux-relevant.py. Any error fails open.
+        # On a pull request, reuse linux-gate's validated per-lane scope outputs without re-querying GitHub.
+        # On push:main or when linux-gate was skipped, run all three lanes. Any unexpected value fails open.
         id: scope
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GATE_RESULT: ${{ needs.linux-gate.result }}
+          GATE_WIRE: ${{ needs.linux-gate.outputs.static_wire }}
+          GATE_WEB_JS: ${{ needs.linux-gate.outputs.static_web_js }}
+          GATE_ANDROID_JAVA: ${{ needs.linux-gate.outputs.static_android_java }}
         run: |
-          python3 scripts/ci-linux-relevant.py --self-test
           scopes() {
             printf 'static_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\n' "$1" "$2" "$3" >> "$GITHUB_OUTPUT"
             echo "static_wire=$1, static_web_js=$2, static_android_java=$3 ($4)"
           }
-          if [ "$EVENT" != pull_request ]; then scopes true true true "$EVENT: everything runs"; exit 0; fi
-          if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
-            || ! res=$(printf '%s' "$raw" | python3 scripts/ci-linux-relevant.py --pr-files); then
-            scopes true true true "changed files unreadable"; exit 0
+          if [ "$EVENT" != pull_request ] || [ "$GATE_RESULT" != success ]; then
+            scopes true true true "$EVENT (linux-gate=$GATE_RESULT): everything runs"
+            exit 0
           fi
-          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
-          failopen=$(field failopen)
-          if [ -n "$failopen" ]; then scopes true true true "$failopen"; exit 0; fi
-          if ! now=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.changed_files)"'); then
-            scopes true true true "pull request unreadable"; exit 0
-          fi
-          if [ "${now% *}" != "$PR_HEAD" ]; then scopes true true true "pull request head moved"; exit 0; fi
-          if [ "${now#* }" != "$(field count)" ]; then
-            scopes true true true "changed_files=${now#* } but $(field count) records listed"; exit 0
-          fi
-          wire=$(field static_wire); web_js=$(field static_web_js); android_java=$(field static_android_java)
-          case "$wire:$web_js:$android_java" in
-            true:true:true|true:true:false|true:false:true|true:false:false|false:true:true|false:true:false|false:false:true|false:false:false) ;;
-            *) scopes true true true "invalid static scopes"; exit 0 ;;
+          case "$GATE_WIRE:$GATE_WEB_JS:$GATE_ANDROID_JAVA" in
+            true:true:true|true:true:false|true:false:true|true:false:false|false:true:true|false:true:false|false:false:true|false:false:false)
+              scopes "$GATE_WIRE" "$GATE_WEB_JS" "$GATE_ANDROID_JAVA" "from linux-gate"
+              ;;
+            *)
+              scopes true true true "invalid linux-gate static scopes"
+              ;;
           esac
-          scopes "$wire" "$web_js" "$android_java" "$(field count) changed files"
 
       - name: Check the standalone frame codec under ASan and UBSan
         if: steps.scope.outputs.static_wire == 'true'
@@ -3240,9 +3356,11 @@ jobs:
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
           progress "start parallel checks (linux-static-js-java: web_js=$STATIC_WEB_JS android_java=$STATIC_ANDROID_JAVA)"
-          # linux-x86_64's scope rules and ws-test stage split (no toolchain needed: checked here, off its critical path).
-          python3 scripts/ci-linux-relevant.py --self-test
-          python3 scripts/ci-linux-pkgs.py --self-test
+          # linux-x86_64's scope rules and ws-test stage split (on PRs linux-gate already ran them).
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            python3 scripts/ci-linux-relevant.py --self-test
+            python3 scripts/ci-linux-pkgs.py --self-test
+          fi
 
           PID_WEB_JS=""
           PID_ANDROID_JAVA=""
