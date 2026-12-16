@@ -4,7 +4,9 @@
 // keys, simultaneous scroll+pin batch, offscreen height growth anchor preservation, and slices).
 
 import "collections"
+import "hostapi"
 import "signals"
+import "text"
 import "view"
 
 fn lka_assert(ok : Bool, msg : String) -> Unit {
@@ -465,7 +467,7 @@ test "list_window keep_alive: 75 kept rows in list_reused trigger 0 FAN_OUT acro
     )
   })
   t.draw()
-  let fan_before = t.fanout_faults().length()
+  lka_assert(t.fanout_faults().length() == 0, "initial draw must trigger 0 FAN_OUT faults")
 
   // Grow keep_alive past default Tester fanout_limit (64): 40 -> 75 -> 76 rows.
   kept.set(lka_make_keys(40))
@@ -518,7 +520,7 @@ test "list_window keep_alive: 75 kept rows in list_reused trigger 0 FAN_OUT acro
   t.draw()
 
   let faults = t.fanout_faults()
-  lka_assert(faults.length() == fan_before, "75+ keep_alive rows in list_reused must trigger 0 FAN_OUT faults, got \{faults.length()}: \{faults.join(" | ")}")
+  lka_assert(faults.length() == 0, "75+ keep_alive rows in list_reused must trigger 0 FAN_OUT faults, got \{faults.length()}: \{faults.join(" | ")}")
   lka_assert(t.at_rest(), "list_reused at rest after releasing 77 kept rows")
   t.dispose()
 }
@@ -547,7 +549,7 @@ test "list_window keep_alive: 75 kept rows in scrolls_window trigger 0 FAN_OUT a
     )
   })
   t.draw()
-  let fan_before = t.fanout_faults().length()
+  lka_assert(t.fanout_faults().length() == 0, "initial 75-row keep_alive draw must trigger 0 FAN_OUT faults")
 
   scroll.put(1600.0)
   t.frame(ms=16.0)
@@ -564,11 +566,162 @@ test "list_window keep_alive: 75 kept rows in scrolls_window trigger 0 FAN_OUT a
     lka_assert(collections::ordered_map_get_mapkey(unmounts, i).unwrap_or(0) == 0, "kept row \{i} must never unmount")
   }
   let faults = t.fanout_faults()
-  lka_assert(faults.length() == fan_before, "75+ keep_alive rows in scrolls_window must trigger 0 FAN_OUT faults, got \{faults.length()}: \{faults.join(" | ")}")
+  lka_assert(faults.length() == 0, "75+ keep_alive rows in scrolls_window must trigger 0 FAN_OUT faults, got \{faults.length()}: \{faults.join(" | ")}")
   kept.set([])
   t.frame(ms=16.0)
   t.draw()
-  lka_assert(t.fanout_faults().length() == fan_before, "releasing 76 kept rows triggers 0 FAN_OUT faults")
+  lka_assert(t.fanout_faults().length() == 0, "releasing 76 kept rows triggers 0 FAN_OUT faults")
   lka_assert(t.at_rest(), "scrolls_window at rest after releasing 76 kept rows")
+  t.dispose()
+}
+
+test "list_window keep_alive: offscreen kept slots skip paint walk and words_ahead during flies_now() and unhide on first frame" {
+  let keys = signals::signal(lka_make_keys(75))
+  let kept : signals::Signal[Array[Int]] = signals::signal([])
+  let open = signals::signal(false)
+  let scroll = view::Scroll::list()
+  let ease = view::Flight::{
+    way: fn(_far : Double) -> (Double, (Double) -> Double) {
+      (
+        200.0,
+        fn(t : Double) -> Double {
+          let u = dclamp(t / 200.0, 0.0, 1.0)
+          let r = 1.0 - u
+          1.0 - r * r * r
+        },
+      )
+    },
+  }
+  let h = hostapi::host()
+  let orig_able = h.glyphs_ahead_able
+  let asked : Array[Int] = []
+  hidden_words_asked.clear()
+  fake_ahead.v = Some(asked)
+
+  let t = Tester::tree(w=400.0, h=220.0, scale=2.0, fn(root : view::View) {
+    let _ = root.list_reused(
+      fn() { keys.get() },
+      fn(v : view::View, key : () -> Int) {
+        let _ = v.height(view::Live::Is(Some(44.0))).row(view::Live::Is(true)).box(fn(inner : view::View) {
+          let _ = inner.row(view::Live::Is(true))
+          let _ = inner.box(fn(w : view::View) {
+            let _ = w.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(40.0))).words(
+              view::Live::By(fn() { "plain-\{key()}" }),
+              look=view::words_plain,
+            )
+          })
+          let _ = inner.box(fn(w : view::View) {
+            let _ = w.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(40.0))).words_runs(
+              view::Live::By(fn() { [text::plain("rich-\{key()}")] }),
+              ink=0x222222FFL,
+              look=view::WordsLook::of(14.0, line=20.0),
+            )
+          })
+          if signals::untracked(key) == 0 {
+            let _ = inner.box(fn(thumb : view::View) {
+              let _ = thumb
+              .width(view::Live::Is(Some(32.0)))
+              .height(view::Live::Is(Some(32.0)))
+              .bg(0x3366CCFFL)
+              .shared(view::Live::Is("detail-card"), ease, stays=true)
+            })
+          }
+        })
+      },
+      scroll=scroll,
+      est=44.0,
+      at_once=true,
+      keep_alive=fn() { kept.get() },
+    )
+    root.show(fn() { open.get() }, fn(v : view::View) {
+      let _ = v
+      .over(view::Live::Is(true))
+      .offset(view::Live::Is((40.0, 30.0)))
+      .width(view::Live::Is(Some(240.0)))
+      .height(view::Live::Is(Some(140.0)))
+      .bg(0x3366CCFFL)
+      .shared(view::Live::Is("detail-card"), ease, with_stays=true)
+    })
+  })
+  h.glyphs_ahead_able = fn() -> Bool { true }
+  t.draw()
+  let tree = match view_tree() {
+    Some(tr) => tr
+    Option::None => {
+      fake_ahead.v = Option::None
+      h.glyphs_ahead_able = orig_able
+      lka_assert(false, "expected active view_tree()")
+      return
+    }
+  }
+  let count_walked = fn() -> Int {
+    let n = [0]
+    tree.each_drawn_paint_nodes_ord(fn(_, _, _, _, _, _, _, _, _) {
+      n[0] = n[0] + 1
+      false
+    })
+    n[0]
+  }
+  let has_drawn = fn(label : String) -> Bool {
+    for d in t.drawn() {
+      if d.words == label && d.alpha > 0.99 {
+        return true
+      }
+    }
+    false
+  }
+
+  // Visible rows 0..5 are already painted & warmed above; now idle-prebuild all 75 rows in keep_alive
+  // and immediately trigger open shared-element flight (`flies_now() == true`, which disables `view_skip`).
+  asked.clear()
+  kept.set(lka_make_keys(75))
+  t.frame(ms=16.0)
+  open.set(true)
+  t.frame(ms=16.0)
+  lka_assert(tree.flies_now(), "open transition must have active flies_now()")
+  let open_walked = count_walked()
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let open_ahead = asked.length()
+  lka_assert(open_walked < 100, "offscreen keep_alive slots must be skipped during open flight (walked=\{open_walked})")
+  lka_assert(open_ahead == 0, "offscreen keep_alive rows must trigger 0 words_ahead during idle prebuild + open flight (asked=\{open_ahead})")
+
+  // Finish open flight and run close flight back to row 0.
+  let _ = t.frames(12, ms=16.0)
+  asked.clear()
+  open.set(false)
+  t.frame(ms=16.0)
+  lka_assert(tree.flies_now(), "close transition must have active flies_now()")
+  let close_walked = count_walked()
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let close_ahead = asked.length()
+  lka_assert(close_walked < 100, "offscreen keep_alive slots must be skipped during close flight (walked=\{close_walked})")
+  lka_assert(close_ahead == 0, "offscreen keep_alive rows must trigger 0 words_ahead during close flight (asked=\{close_ahead})")
+  let _ = t.frames(12, ms=16.0)
+  fake_ahead.v = Option::None
+  h.glyphs_ahead_able = orig_able
+
+  // First-frame re-entry visibility: jump straight to offscreen kept row 60 and verify it draws on frame 1.
+  scroll.put(60.0 * 44.0)
+  t.frame(ms=16.0)
+  lka_assert(has_drawn("plain-60"), "previously hidden keep_alive row 60 must draw on the very first frame entering view")
+  lka_assert(!has_drawn("plain-0"), "row 0 scrolled far offscreen must not draw while kept alive")
+  let jumped_walked = count_walked()
+  lka_assert(jumped_walked < 100, "after jumping to row 60, offscreen kept slots stay skipped (walked=\{jumped_walked})")
+
+  // Dynamic release of keep_alive while rows 6..15 are inside slot_keys must unhide slots cleanly on re-entry.
+  scroll.put(0.0)
+  t.frame(ms=16.0)
+  lka_assert(has_drawn("plain-0"), "row 0 must draw on the very first frame returning to top")
+  kept.set([])
+  t.frame(ms=16.0)
+  scroll.put(8.0 * 44.0)
+  t.frame(ms=16.0)
+  lka_assert(has_drawn("plain-8"), "row 8 released from keep_alive while inside slot_keys must draw on first frame entering view")
+  lka_assert(t.fanout_faults().length() == 0, "0 FAN_OUT faults across keep_alive flight + scroll")
+  lka_assert(t.at_rest(), "list_reused at rest after flight + keep_alive release")
   t.dispose()
 }

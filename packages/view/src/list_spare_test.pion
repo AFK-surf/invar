@@ -169,3 +169,326 @@ test "scrolls_reused spare returns after earlier work exhausted the frame" {
 test "scrolls_reused spare returns by one point while hydration is deferred" {
   check_spare_return(true, 39.0)
 }
+
+fn check_keep_alive_deferred_return(via_fill : Bool) -> Unit {
+  let s = Scroll::list()
+  let keys = collections::arr_makei(24, fn(i) { i })
+  let rows0 : Array[View] = []
+  let mounts0 = signals::ref_new(0)
+  let unmounts0 = signals::ref_new(0)
+  let mounts1 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0)
+        if k == 0 {
+          mounts0.v += 1
+          row.owns(fn() { unmounts0.v += 1 })
+          rows0.push(row)
+          row.words("Kept0").on_press(fn() { })
+        } else {
+          if k == 1 { mounts1.v += 1 }
+          row.words("Row \{k}")
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [0] },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let row0 = rows0[0]
+  let id0 = row0.id()
+  let check0 = fn(visible : Bool, y : Double) {
+    let mut seen = false
+    tree.each_drawn(fn(c, _, top, _) {
+      if c.id == id0 && top == y { seen = true }
+    })
+    let hit = tree.target_at(20.0, 20.0) == Target::Pressed(id0)
+    let one = tree.drawn_one(id0).is_some()
+    if seen != visible || hit != visible || one != visible {
+      abort("keep_alive row 0 at \{y} (via_fill=\{via_fill}): expected visible=\{visible}, drawn=\{seen}, drawn_one=\{one}, hit=\{hit}")
+    }
+  }
+  check0(true, 0.0)
+  if mounts0.v != 1 || mounts1.v != 1 {
+    abort("expected initial mounts0=1, mounts1=1, got \{mounts0.v}, \{mounts1.v}")
+  }
+
+  // Scroll past row 0 and row 1 so row 0 is spare-hidden (still mounted via keep_alive)
+  // while ordinary row 1 unmounts.
+  s.put(81.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  check0(false, -81.0)
+  if unmounts0.v != 0 {
+    abort("keep_alive row 0 must stay mounted offscreen")
+  }
+
+  if via_fill {
+    // Configure budget once so inter-frame `s.put(0.0)` routes through `laid_again()` into `s.fill`,
+    // exercising the `s.fill` `frame_hydration_blocked` early-break path.
+    tree.begin_frame_budget(10.0, fn() { 2.0 })
+    tree.end_frame_budget()
+    s.put(0.0)
+  }
+
+  // Deferred frames: row 1 requires a mount (blocked by frame_defer_hydration), so hydration is deferred,
+  // yet already-mounted keep_alive row 0 must be revealed (draw + drawn_one + hit) with zero new mounts.
+  for now in [32.0, 48.0] {
+    tree.begin_frame_budget(1.0, fn() { 2.0 })
+    tree.set_frame_defer_hydration(true)
+    if !via_fill {
+      s.put(0.0)
+    }
+    tree.frame(240.0, 160.0, now=now)
+    if !tree.has_deferred_fills() || mounts1.v != 1 {
+      abort("deferred frame must not mount ordinary row 1 (deferred=\{tree.has_deferred_fills()}, mounts1=\{mounts1.v})")
+    }
+    check0(true, 0.0)
+    tree.end_frame_budget()
+  }
+
+  // Budget restored: deferred fill runs, mounts row 1, keeps row 0 mounted once and visible.
+  tree.begin_frame_budget(10.0, fn() { 2.0 })
+  tree.frame(240.0, 160.0, now=64.0)
+  tree.end_frame_budget()
+  check0(true, 0.0)
+  if tree.has_deferred_fills() || mounts0.v != 1 || unmounts0.v != 0 || mounts1.v != 2 {
+    abort("budget restore must settle row 1 without remounting row 0 (deferred=\{tree.has_deferred_fills()}, m0=\{mounts0.v}, u0=\{unmounts0.v}, m1=\{mounts1.v})")
+  }
+
+  // Scroll back out: row 0 re-hides cleanly while staying mounted.
+  s.put(81.0)
+  tree.frame(240.0, 160.0, now=80.0)
+  check0(false, -81.0)
+  if unmounts0.v != 0 {
+    abort("keep_alive row 0 must remain mounted when scrolled back out")
+  }
+  tree.dispose()
+}
+
+test "keep_alive row returns visible and clickable while hydration is deferred (effect path)" {
+  check_keep_alive_deferred_return(false)
+}
+
+test "keep_alive row returns visible and clickable while hydration is deferred (fill path)" {
+  check_keep_alive_deferred_return(true)
+}
+
+test "keep_alive deferred reveal survives same-frame double scroll and same-frame keep_alive update" {
+  let s = Scroll::list()
+  let keys = collections::arr_makei(24, fn(i) { i })
+  let kept : signals::Signal[Array[Int]] = signals::signal([0])
+  let rows0 : Array[View] = []
+  let mounts1 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0)
+        if k == 0 {
+          rows0.push(row)
+          row.words("Kept0").on_press(fn() { })
+        } else {
+          if k == 1 { mounts1.v += 1 }
+          row.words("Row \{k}")
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { kept.get() },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let id0 = rows0[0].id()
+  let check0 = fn(visible : Bool, y : Double) {
+    let mut seen = false
+    tree.each_drawn(fn(c, _, top, _) {
+      if c.id == id0 && top == y { seen = true }
+    })
+    let hit = tree.target_at(20.0, 20.0) == Target::Pressed(id0)
+    let one = tree.drawn_one(id0).is_some()
+    if seen != visible || hit != visible || one != visible {
+      abort("double-scroll/kept-update row 0 at \{y}: expected visible=\{visible}, drawn=\{seen}, drawn_one=\{one}, hit=\{hit}")
+    }
+  }
+  s.put(81.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  check0(false, -81.0)
+
+  // Same constrained frame:
+  // 1) s.put(41.0) yields without row 0 in `now`, setting `yielded_frame`;
+  // 2) s.put(0.0) hits `yielded_this_frame()` and must reveal row 0;
+  // 3) kept.set([0, 2]) runs `sync_kept_hidden()` and must NOT re-hide revealed row 0.
+  tree.begin_frame_budget(1.0, fn() { 2.0 })
+  tree.set_frame_defer_hydration(true)
+  s.put(41.0)
+  s.put(0.0)
+  kept.set([0, 2])
+  tree.frame(240.0, 160.0, now=32.0)
+  if !tree.has_deferred_fills() || mounts1.v != 1 {
+    abort("deferred double-scroll must not mount ordinary row 1 (deferred=\{tree.has_deferred_fills()}, mounts1=\{mounts1.v})")
+  }
+  check0(true, 0.0)
+  tree.end_frame_budget()
+
+  // Budget restored at 0.0 -> settles; then scroll back to 81.0 -> re-hides row 0.
+  tree.begin_frame_budget(10.0, fn() { 2.0 })
+  tree.frame(240.0, 160.0, now=48.0)
+  tree.end_frame_budget()
+  check0(true, 0.0)
+  s.put(81.0)
+  tree.frame(240.0, 160.0, now=64.0)
+  check0(false, -81.0)
+  tree.dispose()
+}
+
+test "keep_alive deferred reveal re-hides when returning directly to unchanged shown_now with restored budget" {
+  let s = Scroll::list()
+  let keys = collections::arr_makei(24, fn(i) { i })
+  let rows0 : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0)
+        if k == 0 {
+          rows0.push(row)
+          row.words("Kept0").on_press(fn() { })
+        } else {
+          row.words("Row \{k}")
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [0] },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let id0 = rows0[0].id()
+  let check0 = fn(visible : Bool, y : Double) {
+    let mut seen = false
+    tree.each_drawn(fn(c, _, top, _) {
+      if c.id == id0 && top == y { seen = true }
+    })
+    let hit = tree.target_at(20.0, 20.0) == Target::Pressed(id0)
+    let one = tree.drawn_one(id0).is_some()
+    if seen != visible || hit != visible || one != visible {
+      abort("return-to-unchanged row 0 at \{y}: expected visible=\{visible}, drawn=\{seen}, drawn_one=\{one}, hit=\{hit}")
+    }
+  }
+  s.put(81.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  check0(false, -81.0)
+
+  // Deferred frame scrolls to 0.0 and temporarily reveals row 0 while shown_now stays at 81.0's window.
+  tree.begin_frame_budget(1.0, fn() { 2.0 })
+  tree.set_frame_defer_hydration(true)
+  s.put(0.0)
+  tree.frame(240.0, 160.0, now=32.0)
+  check0(true, 0.0)
+  tree.end_frame_budget()
+
+  // Next frame jumps straight back to 81.0 (now == shown_now) with restored budget:
+  // row 0 must immediately re-hide even though `now == shown_now`.
+  tree.begin_frame_budget(10.0, fn() { 2.0 })
+  s.put(81.0)
+  tree.frame(240.0, 160.0, now=48.0)
+  tree.end_frame_budget()
+  if tree.has_deferred_fills() {
+    abort("expected no deferred fills after budget restored at 81.0")
+  }
+  check0(false, -81.0)
+  tree.dispose()
+}
+
+test "keep_alive deferred reveal finds kept row behind an unmeasured ordinary row" {
+  let s = Scroll::list()
+  let keys = collections::arr_makei(24, fn(i) { i })
+  let rows11 : Array[View] = []
+  let mounts10 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0)
+        if k == 11 {
+          rows11.push(row)
+          row.words("Kept11").on_press(fn() { })
+        } else {
+          if k == 10 { mounts10.v += 1 }
+          row.words("Row \{k}")
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [11] },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let id11 = rows11[0].id()
+  let check11 = fn(visible : Bool, y : Double, hit_y : Double) {
+    let mut seen = false
+    tree.each_drawn(fn(c, _, top, _) {
+      if c.id == id11 && top == y { seen = true }
+    })
+    let hit = tree.target_at(20.0, hit_y) == Target::Pressed(id11)
+    let one = tree.drawn_one(id11).is_some()
+    if seen != visible || hit != visible || one != visible {
+      abort("unmeasured-before-kept row 11 at \{y}: expected visible=\{visible}, drawn=\{seen}, drawn_one=\{one}, hit=\{hit}")
+    }
+  }
+  // Row 10 has never mounted (`!known`), while row 11 is mounted offscreen (`spare_hidden=true`).
+  if mounts10.v != 0 {
+    abort("expected ordinary row 10 never mounted at top, got \{mounts10.v}")
+  }
+  check11(false, 440.0, 60.0)
+
+  // Constrained frame jumps straight to 400.0 (then 401.0 in the same frame):
+  // unmeasured row 10 sits at y=0..40 ahead of kept row 11 at y=39..79.
+  // Geometric intersection must reveal row 11 without being truncated by unmeasured row 10,
+  // and without mounting row 10.
+  tree.begin_frame_budget(1.0, fn() { 2.0 })
+  tree.set_frame_defer_hydration(true)
+  s.put(400.0)
+  s.put(401.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  if !tree.has_deferred_fills() || mounts10.v != 0 {
+    abort("deferred jump must not mount unmeasured row 10 (deferred=\{tree.has_deferred_fills()}, mounts10=\{mounts10.v})")
+  }
+  check11(true, 39.0, 59.0)
+  tree.end_frame_budget()
+
+  // Also test the `s.fill` `budget_yielded` path on a fresh deferred jump (402.0).
+  s.put(402.0)
+  tree.begin_frame_budget(1.0, fn() { 2.0 })
+  tree.set_frame_defer_hydration(true)
+  tree.frame(240.0, 160.0, now=32.0)
+  if !tree.has_deferred_fills() || mounts10.v != 0 {
+    abort("deferred fill path must not mount row 10 (deferred=\{tree.has_deferred_fills()}, mounts10=\{mounts10.v})")
+  }
+  check11(true, 38.0, 58.0)
+  tree.end_frame_budget()
+
+  // Restoring budget mounts row 10 and keeps row 11 visible; scrolling back to 0 re-hides row 11.
+  tree.begin_frame_budget(10.0, fn() { 2.0 })
+  tree.frame(240.0, 160.0, now=48.0)
+  tree.end_frame_budget()
+  if tree.has_deferred_fills() || mounts10.v != 1 {
+    abort("budget restore must settle row 10 (deferred=\{tree.has_deferred_fills()}, mounts10=\{mounts10.v})")
+  }
+  check11(true, 38.0, 58.0)
+  s.put(0.0)
+  tree.frame(240.0, 160.0, now=64.0)
+  check11(false, 440.0, 60.0)
+  tree.dispose()
+}
