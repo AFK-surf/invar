@@ -856,6 +856,202 @@ static void test_scan_random(void) {
   forget();
 }
 
+// Scalar expansion of valid, fully populated slices. Read the stored instances and masks
+// directly, without the group's bounds, flags or stationary shortcuts.
+static int ref_groups_floats(float *out, const float *h, int cull, int *lens, uint32_t *flags) {
+  const mb_group *g = mb_group_find((int)h[12]);
+  int cut = h[16] != 0 || h[17] != 0 || h[18] != 0 || h[19] != 0;
+  int first = (int)h[13], n = (int)h[14], written = 0;
+  float dx = h[0], dy = h[1];
+  for (int i = first, used = 0; used < n; i++) {
+    CHECK(g && i < g->n);
+    const float *e = g->inst + i * N;
+    float t[N];
+    memcpy(t, e, sizeof t);
+    t[0] += dx;
+    t[1] += dy;
+    if (e[5] == MB_GROUP_HEAD) {
+      if (cut && !t[16] && !t[17] && !t[18] && !t[19]) memcpy(t + 16, h + 16, 4 * sizeof(float));
+    } else {
+      int m = g->moves[i];
+      for (int j = 0; j < 4; j++) {
+        float by = j % 2 ? dy : dx;
+        if (m & (1 << j)) t[16 + j] += by;
+        if (m & (16 << j)) t[40 + j] += by;
+        if (m & (16384 << j)) t[60 + j] += by;
+      }
+      if (e[5] == 17) {
+        for (int j = 32; j < 40; j++) t[j] += j % 2 ? dy : dx;
+      } else {
+        if (m & 256) t[33] += dx, t[34] += dy;
+        for (int j = 0; j < 4; j++)
+          if (m & (512 << j)) t[52 + 2 * j] += j < 2 ? dy : dx;
+      }
+    }
+    if (cut) {
+      if (t[16] < h[16]) t[16] = h[16];
+      if (t[17] < h[17]) t[17] = h[17];
+      if (t[18] > h[18]) t[18] = h[18];
+      if (t[19] > h[19]) t[19] = h[19];
+    }
+    if (e[5] == MB_GROUP_HEAD) {
+      written += ref_groups_floats(out + written * N, t, cull, lens, flags);
+      used += (int)t[14];
+      continue;
+    }
+    used++;
+    double grow;
+    if (cull && !*lens && mb_inst_cull_grow(e, &grow)) {
+      if (cut) {
+        if (h[18] < h[16] || h[19] < h[17]) continue;
+        double x = e[0], y = e[1], w = e[2], height = e[3];
+        if (fmax(x, x + w) + dx + grow < h[16] - 2.0 || fmin(x, x + w) + dx - grow > h[18] + 2.0 ||
+            fmax(y, y + height) + dy + grow < h[17] - 2.0 || fmin(y, y + height) + dy - grow > h[19] + 2.0)
+          continue;
+      }
+      if (mb_inst_clipped_out(t, grow)) continue;
+    }
+    if (*lens) (*lens)--;
+    else if ((int)(t[5] + 0.5f) == 8) *lens = (int)(t[12] + 0.5f);
+    *flags |= mb_inst_scan_flags(t);
+    memcpy(out + written++ * N, t, sizeof t);
+  }
+  return written;
+}
+
+static void check_expansion(const float *h, int children) {
+  float frame[10 * N], expected[10 * N], actual[10 * N];
+  int start = children > 0;
+  int count = start + (int)h[14];
+  CHECK(count <= 10);
+  if (start) {
+    inst_at(frame, 0, 0, 8);
+    frame[12] = (float)children;
+    memcpy(expected, frame, N * sizeof(float));
+  }
+  memcpy(frame + start * N, h, N * sizeof(float));
+  for (int cull = 0; cull <= 1; cull++) {
+    uint32_t flags = 0, got = 0;
+    int lens = children;
+    int n = start + ref_groups_floats(expected + start * N, h, cull, &lens, &flags);
+    CHECK(mb_groups_floats_scan(actual, frame, count, cull, &got) == n);
+    CHECK(got == flags);
+    CHECK(memcmp(expected, actual, (size_t)n * N * sizeof(float)) == 0);
+  }
+}
+
+static void test_stationary(void) {
+  float e[6 * N], h[N];
+  double m[6] = {0x3c00f, 0xff, 15, 15, 15, 0};
+  const int kinds[] = {4, 1, 2, 17, 0, 8};
+  for (int i = 0; i < 6; i++) {
+    float *b = e + i * N;
+    inst_at(b, 5, 5, kinds[i]);
+    b[18] = b[19] = 50;
+    b[62] = b[63] = b[42] = b[43] = 50;
+  }
+  e[20] = 1;
+  e[N + 44] = e[4 * N + 24] = 3;
+  e[3 * N + 20] = -1;
+  mb_host_group_set(1, e, m, 5);
+  const mb_group *g = mb_group_find(1);
+  CHECK(g && g->zero_delta_exact && g->all_survive_unclipped && g->all_clips_finite);
+  CHECK(!g->has_lens && !g->all_unclipped);
+  head_at(h, 0, 0, 1, 0, 5);
+  check_expansion(h, 0);
+  h[18] = h[19] = 50;
+  check_expansion(h, 0);
+  h[13] = 1;
+  h[14] = 3;
+  check_expansion(h, 0);
+
+  // A lens protects an otherwise invisible child, inside or outside the group.
+  e[5 * N + 12] = 1;
+  memcpy(e, e + 5 * N, N * sizeof(float));
+  e[N] = 100;
+  mb_host_group_set(1, e, m, 5);
+  CHECK(mb_group_find(1)->has_lens);
+  head_at(h, 0, 0, 1, 0, 5);
+  check_expansion(h, 0);
+  mb_host_group_set(1, e + N, m + 1, 4);
+  h[14] = 4;
+  check_expansion(h, 1);
+  check_expansion(h, 0);
+
+  inst_at(e, 8, 8, 1);
+  e[18] = e[19] = 50;
+  m[0] = 15;
+  mb_host_group_set(1, e, m, 1);
+  CHECK(mb_group_find(1)->all_unclipped);
+  h[14] = 1;
+  h[18] = h[19] = 30;
+  check_expansion(h, 0);
+  h[16] = 31;
+  check_expansion(h, 0);
+  h[16] = 0;
+  h[17] = 31;
+  check_expansion(h, 0);
+  h[17] = 0;
+  h[16] = 10;
+  e[18] = 9;
+  mb_host_group_set(1, e, m, 1);
+  CHECK(mb_group_find(1)->all_survive_unclipped);
+  check_expansion(h, 0);
+
+  const int slots[] = {0, 1, 16, 32, 33, 34, 40, 52, 54, 56, 58, 60};
+  m[0] = 0x3ffff;
+  for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
+    inst_at(e, 1, 2, slots[i] == 32 ? 17 : 4);
+    e[slots[i]] = -0.0f;
+    mb_host_group_set(1, e, m, 1);
+    CHECK(!mb_group_find(1)->zero_delta_exact);
+    for (int signs = 0; signs < 4; signs++) {
+      head_at(h, signs & 1 ? -0.0f : 0.0f, signs & 2 ? -0.0f : 0.0f, 1, 0, 1);
+      check_expansion(h, 0);
+    }
+    e[slots[i]] = NAN;
+    mb_host_group_set(1, e, m, 1);
+    CHECK(!mb_group_find(1)->zero_delta_exact);
+    check_expansion(h, 0);
+  }
+  e[16] = NAN;
+  m[0] = 0;
+  mb_host_group_set(1, e, m, 1);
+  CHECK(mb_group_find(1)->zero_delta_exact && !mb_group_find(1)->all_clips_finite);
+  h[18] = h[19] = 50;
+  check_expansion(h, 0);
+  forget();
+}
+
+static void test_stationary_random(void) {
+  float e[8 * N], h[N];
+  double m[8];
+  for (int k = 0; k < 3000; k++) {
+    for (int i = 0; i < 8; i++) {
+      float *b = e + i * N;
+      rnd_inst(b, 0);
+      if (b[5] == MB_GROUP_HEAD) inst_at(b, 0, 0, 1);
+      if (rnd(20) == 0) b[rnd(2)] = -0.0f;
+      m[i] = rnd(2) ? 15 : rnd(1 << 18);
+    }
+    mb_host_group_set(1, e, m, 8);
+    for (int i = 0; i < 2; i++) {
+      head_at(e + i * N, i ? rndf(-5, 5) : 0, 0, 1, i * 4, 4);
+      if (rnd(2)) rnd_clip(e + i * N + 16);
+    }
+    mb_host_group_set(2, e, m, 2);
+    head_at(h, 0, 0, 2, 0, 8);
+    if (rnd(2)) {
+      mb_host_group_set(3, h, m, 1);
+      h[12] = 3;
+    }
+    if (rnd(2)) h[1] = rndf(-10, 10);
+    if (rnd(2)) rnd_clip(h + 16);
+    check_expansion(h, rnd(5) ? 0 : 3);
+  }
+  forget();
+}
+
 int main(void) {
   test_cull();
   test_round();
@@ -870,6 +1066,8 @@ int main(void) {
   test_nested();
   test_scan();
   test_scan_random();
+  test_stationary();
+  test_stationary_random();
   printf("groups_test: ok, %d checks\n", checks);
   return 0;
 }
