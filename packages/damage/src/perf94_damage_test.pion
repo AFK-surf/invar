@@ -313,10 +313,10 @@ fn d94_expand_ref(
   }
   let groups = d.glass_groups(inst, seg, false)
   for br in blur_layers(inst, seg) {
-    groups.push(br)
+    groups.push(br.0)
   }
   for br in blur_layers(prev, seg_old) {
-    groups.push(br)
+    groups.push(br.0)
   }
   for k in 0..<seg {
     d.group_layers(inst, k, groups, false)
