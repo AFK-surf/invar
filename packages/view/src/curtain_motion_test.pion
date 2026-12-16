@@ -86,3 +86,57 @@ test "drawer motion preserves an explicit four-sided clip while opening and clos
   }
   tree.dispose()
 }
+
+test "drawer motion retains live clips with uncut rows and overestimated heights" {
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal([0, 3, 4, 5, 6, 7, 8, 9])
+  let place : ListPlace[Int] = ListPlace::new()
+  let clip = signals::signal(false)
+  let pair : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(240.0).height(210.0)
+      p.scrolls_window(Scroll::list(), fn() { keys.get() }, fn(row : View, k : Int) {
+        if k == 1 {
+          guard row.parent() is Some(branch) && branch.parent() is Some(slot) else { panic("missing row slot") }
+          slot.clips(Live::By(fn() { clip.get() }))
+          pair.push(slot)
+          pair.push(row)
+        }
+        row.box(fn(b : View) { b.height(30.0) |> ignore }) |> ignore
+      }, est=60.0, place=place, uncut=fn(_) { true }, flips=false, at_once=false) |> ignore
+    }) |> ignore
+  }, time=fn() { clock.v })
+  tree.set_rows_grid(3.0)
+  place.set_curtain(fn(k) { k == 1 || k == 2 })
+  tree.frame(240.0, 210.0, now=clock.v)
+  transition(fn() { keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) })
+  let mut last = -10.0
+  let mut moving = false
+  for step in 0..<24 {
+    clock.v = step.to_double() * 16.0
+    let explicit = step == 3 || step == 4 || step == 22
+    clip.set(explicit)
+    tree.frame(240.0, 210.0, now=clock.v)
+    debug_assert(pair.length() == 2, "one mounted row")
+    let slot = tree.nodes[pair[0].at]
+    let motion = slot.interact.motion
+    debug_assert(motion.clips_said == explicit && !motion.clips_down, "live clip binding at step \{step}")
+    if slot.coming() && slot.flex.style.come_curtain() is Some((run, idx)) {
+      debug_assert(!motion.come_uncut && slot.look.clips(), "curtain always clips")
+      let way = ((slot.draw_flags >> content_clips_way_shift) & 3L).to_int()
+      debug_assert(way == (if explicit { 0 } else { 1 }), "four-sided when requested, otherwise vertical")
+      let dy = pair[1].rect().1 - pair[0].rect().1
+      let expected = run.content_dy_at(idx, clock.v)
+      debug_assert((dy - expected).abs() < 0.00001, "estimated slot at \{step}: \{dy} vs \{expected}")
+      debug_assert(dy >= last - 0.00001 && dy - last <= 3.00001, "smooth child placement")
+      if step >= 5 && dy < 0.0 { moving = true }
+      last = dy
+    } else {
+      debug_assert(slot.look.clips() == explicit, "caller controls settled clip")
+    }
+  }
+  debug_assert(moving && !tree.nodes[pair[0].at].coming(), "observed moving and settled slot")
+  tree.dispose()
+}

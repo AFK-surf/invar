@@ -7676,8 +7676,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // fading to invisible around 50% scale). Its way read where it is drawn
   // (View::drawn_while), how far it goes as its column's layout said it (`laid`, read so that it is worked out again once
   // the change's layout has measured it))
-  // The last field records the old down flag only when we supplied a missing clip.
-  let seen_on_way : collections::OrderedMap[Int, (View, Array[View], Bool, Bool, Option[Bool])] = collections::ordered_map_new()
+  let seen_on_way : collections::OrderedMap[Int, (View, Array[View], Bool, Bool)] = collections::ordered_map_new()
   // (how much of the block of row `v` on its way shows, 0 to 1, where it is drawn: one number, as the layout puts it,
   // its height then over its height at rest, each as its column lays it out (on the host's pixels where it sets a page's
   // list's rows on them: as flex lays a row on its way, flex's rows_on_way), so that what it holds drawn at it fills what
@@ -7732,12 +7731,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let seen_whole = fn(at : Int) {
     match collections::ordered_map_get_mapkey(seen_on_way, at) {
-      Some((v, held, is_curtain, _, restore_clip)) => {
+      Some((v, held, is_curtain, _)) => {
         seen_on_way.remove(at)
         if v.alive() {
           v.alpha(Live::Is(1.0))
           if is_curtain {
-            if restore_clip is Some(down) { v.clips(false, down=down) }
             v.bounds_input(Live::Is(false))
             v.hides(Live::Is(false))
             if v.live() is Some(m) {
@@ -7757,9 +7755,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let seen_from = fn(v : View) {
     let is_curtain = collections::opt_map_or(v.live(), false, fn(m) { m.flex.style.come_curtain() is Some(_) })
     let is_uncut = collections::opt_map_or(v.live(), false, fn(m) { m.interact.motion.come_uncut })
+    // A slot can be rebound mid-flight. Keep the automatic vertical clip without
+    // replacing the caller's live Clips property, even on a previously uncut row.
+    if is_curtain && is_uncut && v.live() is Some(m) {
+      m.motion_mut().come_uncut = false
+      m.set_look_clips(self.tree, v.at, true)
+      self.tree.look_marked_at(v.at)
+    }
     // (the same view already seen so: nothing to do; another made at its index since, or one let go, replaced)
     match collections::ordered_map_get_mapkey(seen_on_way, v.at) {
-      Some((o, _, was_c, was_u, _)) if o.alive() && o.id() == v.id() =>
+      Some((o, _, was_c, was_u)) if o.alive() && o.id() == v.id() =>
       if was_c == is_curtain && (is_curtain || was_u == is_uncut) {
         return
       } else {
@@ -7768,13 +7773,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       _ => ()
     }
     if is_curtain {
-      // Keep an existing clip (including all four sides) and its binding intact.
-      let restore_clip = match v.live() {
-        Some(m) if !m.look.clips() => Some(m.interact.motion.clips_down)
-        _ => Option::None
-      }
-      seen_on_way.set(v.at, (v, [], true, false, restore_clip))
-      if restore_clip is Some(_) { v.clips(true, down=true) }
+      seen_on_way.set(v.at, (v, [], true, false))
       v.bounds_input(Live::Is(true))
       v.hides(Live::By(fn() { curtain_frame(v).0 <= 0.5 }))
       v.alpha(Live::By(fn() {
@@ -7796,7 +7795,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if parent == v.at { held.push(b.0) }
       }
     }
-    seen_on_way.set(v.at, (v, held, false, is_uncut, Option::None))
+    seen_on_way.set(v.at, (v, held, false, is_uncut))
     // (one said to come whole: drawn as at rest all its way)
     for r in whole_rows {
       if r.at == v.at && r.alive() && r.id() == v.id() { return }
@@ -9509,6 +9508,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     if ok &&
     coming &&
+    !is_curtain_key &&
     signals::untracked(fn() { comes_whole(k) && s.at_foot() && follows() }) &&
     !signals::untracked(self.tree.by_host.motion_reduced) {
       list_raise_row(self, whole_rows, row)
@@ -9518,13 +9518,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if ok && coming {
       let row_at = row.at
       self.tree.carried_rows.set(row_at, fn(way) {
-        if signals::untracked(fn() { s.at_foot() && follows() }) && !signals::untracked(self.tree.by_host.motion_reduced) {
+        if !is_curtain_key && signals::untracked(fn() { s.at_foot() && follows() }) && !signals::untracked(self.tree.by_host.motion_reduced) {
           list_raise_row(self, whole_rows, row)
         }
         self.tree.lead_way(row_at, way)
       })
     }
     if ok &&
+    !is_curtain_key &&
     signals::untracked(fn() { uncut(k) }) &&
     !signals::untracked(self.tree.by_host.motion_reduced) {
       self.tree.nodes[row.at].motion_mut().come_uncut = true

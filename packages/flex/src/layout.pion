@@ -1679,7 +1679,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     }
     if natural > kh {
       let w = size_uncached_raw(node, s, fw, natural, aw, ah, cb_w, cb_h, perform)
-      if perform && s.come_curtain() is Some(_) { come_place_children(node, kh - natural) }
+      if s.come_curtain() is Some(_) { come_place_children(node, kh - natural) }
       out_h.v = kh
       return w
     }
@@ -1688,7 +1688,12 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     // again below, layout_flex)
     node.style_mut().come_mut().come_k = 1.0
   }
-  size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, perform)
+  let w = size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, perform)
+  // An estimated slot may already fit its measured contents before the slide ends.
+  if perform && known(s.extra_dims.come_style.come_now) && s.come_curtain() is Some(_) {
+    come_place_children(node, 0.0)
+  }
+  w
 }
 
 ///|

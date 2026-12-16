@@ -38,3 +38,93 @@ test "drawer motion conserves the aperture at 16 ms intervals and reverses at 80
     }
   }
 }
+
+test "drawer motion keeps shorter children sliding when the slot exceeds their measured height" {
+  let run = CurtainRun::new([60.0, 60.0], 0.0, 0.0, 120.0, 0.0, grid=3.0)
+  let slot = Node::new()
+  let child = Node::new()
+  child.style.set_height(Dim::Pt(30.0))
+  slot.add(child)
+  slot.style.set_come_curtain(Some((run, 0)))
+  let come = slot.style.come_mut()
+  come.come_at = 0.0
+  come.come_to = 1.0
+  let mut last = -10.0
+  let mut crossed = false
+  for i in 0..<21 {
+    let t = i.to_double() * 16.0
+    come.come_now = t
+    let h = run.slot_height_on(0, t)
+    come.come_whole = 30.0
+    come.come_k = h / 60.0
+    compute(slot, width=200.0, height=h, round=false)
+    let dy = run.content_dy_on(0, t)
+    if h >= 30.0 && dy < 0.0 { crossed = true }
+    debug_assert(child.top == dy, "measured child follows its slot at \{t}: \{child.top} vs \{dy}")
+    debug_assert(child.top >= last && child.top - last <= 3.0, "continuous slide across measured height")
+    last = child.top
+  }
+  debug_assert(crossed && last == 0.0, "crossed the shorter child and settled")
+}
+
+test "drawer motion handles empty and zero-height sections" {
+  let empty : Array[Double] = []
+  for heights in [empty, [0.0, 0.0]] {
+    let run = CurtainRun::new(heights, 0.0, 0.0, 0.0, 0.0, grid=3.0)
+    for t in [0.0, 16.0, 80.0, 300.0] {
+      debug_assert(run.state_on(t) == (0.0, 0.0) && run.total_on(t) == 0.0, "empty aperture")
+      debug_assert(run.group_alpha_at(t) == 1.0, "empty section has finite opacity")
+      for i in [0, 1] {
+        debug_assert(run.slot_height_on(i, t) == 0.0 && run.content_dy_on(i, t) == 0.0, "empty slot")
+      }
+    }
+  }
+}
+
+test "drawer motion slides a later row under the top edge when its predecessors are short" {
+  let run = CurtainRun::new([0.0, 2.1, 28.2], 0.0, 0.0, 100.0, 0.0, grid=3.0)
+  let mut last = run.content_dy_on(2, 0.0)
+  debug_assert(last < 0.0, "third row starts behind the header")
+  for i in 1..<20 {
+    let t = i.to_double() * 16.0
+    let dy = run.content_dy_on(2, t)
+    debug_assert(dy >= last && dy - last <= 3.0 && dy <= 0.0, "continuous third row")
+    let y = run.slot_height_on(0, t) + run.slot_height_on(1, t) + dy
+    debug_assert((y - run.offs[2] - run.content_dy_on(0, t)).abs() < 0.000001, "third row tracks the section")
+    last = dy
+  }
+  debug_assert(last == 0.0, "third row fully revealed")
+}
+
+fn drawer_join_group(run : CurtainRun) -> Unit {
+  let group = ComeGroup::new(run.at)
+  for i in 0..<run.wholes.length() {
+    let member = Style::new()
+    member.set_come_curtain(Some((run, i)))
+    group.members.push(member)
+  }
+  let sibling = Style::new()
+  let come = sibling.come_mut()
+  come.come_from = run.from_total
+  come.come_goal = run.goal_total
+  come.come_v = run.v_total
+  group.members.push(sibling)
+  come_group_set(group)
+  debug_assert(group.set && run.group is Some(_) && run.ends == come.come_ends, "shared motion clock")
+}
+
+test "drawer motion joins a group as one scalar and reverses with its sibling" {
+  let heights = [30.0, 30.0]
+  let open = CurtainRun::new(heights, 0.0, 0.0, 60.0, 0.0, grid=3.0)
+  drawer_join_group(open)
+  debug_assert(open.group is Some(g) && g.d == 120.0 && open.ends == move_ms(60.0), "count the section once and time by the longest member")
+  check_drawer_frames(open)
+  let (r, v) = open.state_at(80.0)
+  let back = CurtainRun::new(heights, r, v, 0.0, 80.0, grid=3.0)
+  drawer_join_group(back)
+  debug_assert(v > 0.0 && back.state_at(80.0) == (r, v), "group reversal preserves velocity")
+  debug_assert(open.group_alpha_at(80.0) == back.group_alpha_at(80.0), "group reversal preserves alpha")
+  debug_assert(open.content_dy_at(0, 80.0) == back.content_dy_at(0, 80.0), "group reversal preserves slide")
+  check_drawer_frames(back)
+  debug_assert(back.total_at(back.ends) == 0.0, "group settles closed")
+}
