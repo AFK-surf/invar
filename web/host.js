@@ -9942,7 +9942,28 @@ void main() {
     } else {
       gl.disable(gl.SCISSOR_TEST);
     }
-    gl.clearColor(r, g, b, clearA);
+    // An opaque viewport fill can be the clear itself. Restrict this to exact
+    // channel endpoints so even fractional coverage over that same colour is
+    // a no-op. Keep the original instance indices and capture keys.
+    let start = 0;
+    // Bound highp edge rounding to less than half an RGBA8 step.
+    if (n && clearA === 1 && fastRectOn && tw <= 4096 && th <= 4096 &&
+        Number.isInteger(sc) && sc >= 1 && sc <= 4 &&
+        f32[0] === 0 && f32[1] === 0 && f32[2] * sc === tw && f32[3] * sc === th &&
+        f32[11] === 1 && (f32[8] === 0 || f32[8] === 1) &&
+        (f32[9] === 0 || f32[9] === 1) && (f32[10] === 0 || f32[10] === 1) &&
+        isRedundantClearRect(0, tw / sc, th / sc, f32[8], f32[9], f32[10])) {
+      gl.clearColor(f32[8], f32[9], f32[10], 1);
+      start = 1;
+      while (start < n && isSimpleRect(start)) {
+        const a = start * INST;
+        if (f32[a + 8] !== f32[8] || f32[a + 9] !== f32[9] ||
+            f32[a + 10] !== f32[10] || f32[a + 11] !== 1) break;
+        start++;
+      }
+    } else {
+      gl.clearColor(r, g, b, clearA);
+    }
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (n === 0) {
       if (part) {
@@ -9972,8 +9993,8 @@ void main() {
     // one draw per run of instances showing the same image (slot 20) of one kind (its program: useProg), or sharing
     // one capture of glass (negative); WebGL has no base instance, so u_base_inst says where the run starts
     // (and per run of holes, kind 9: blended destination-out, their cover taken out where a native view shows)
-    let start = 0, bound = 0, shows = false, levelsSized = false;
-    if (clearA >= 1 && sc > 0) {
+    let bound = 0, shows = false, levelsSized = false;
+    if (!start && clearA >= 1 && sc > 0) {
       const cw = tw / sc, ch = th / sc;
       while (start < pieces && isRedundantClearRect(start, cw, ch, r, g, b)) start++;
     }

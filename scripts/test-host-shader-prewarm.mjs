@@ -98,6 +98,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
             ops.push(['deleteSync', sy?.id]);
           };
         }
+        if (name === 'clearColor') return (...a) => { ops.push(['clearColor', ...a]); };
         if (name === 'flush') return () => { ops.push(['flush']); };
         if (name === 'getExtension') {
           return (ext) => {
@@ -3499,4 +3500,32 @@ test('large rounded fills shade their interior flat only for substantial visible
   assert.equal(draws(excluded), 1);
   const sharp = item.slice(); sharp[4] = 0; sharp.fill(0, 36, 40);
   assert.equal(draws(sharp), 1);
+});
+
+test('an opaque viewport fill replaces the clear and only its matching prefix disappears', () => {
+  const b = makeBrowser({ webdriver: true });
+  b.canvas.width = 400; b.canvas.height = 300;
+  const floor = makeInst(0);
+  floor.set([0, 0, 200, 150, 0]);
+  floor.fill(1, 8, 12);
+  const page = floor.slice(); page.set([-15.25, 20, 200, 130]);
+  const ink = page.slice(); ink[8] = 0;
+  function draws(...items) {
+    const before = b.gl.ops.length;
+    b.H.present(frameOf(...items), items.length, 0, 0, 1);
+    return b.gl.ops.slice(before).filter(op => op[0] === 'drawArraysInstanced').map(op => op[4]);
+  }
+  assert.deepEqual(draws(floor, page), []);
+  const clear = () => b.gl.ops.filter(op => op[0] === 'clearColor').at(-1).slice(1);
+  assert.deepEqual(clear(), [1, 1, 1, 1]);
+  assert.deepEqual(draws(floor, page, ink, page), [2]);
+  for (const [slot, value] of [[0, 0.25], [2, 199.75], [11, 0.75], [16, 1], [8, 0.5]]) {
+    const changed = floor.slice(); changed[slot] = value;
+    assert.deepEqual(draws(changed, page), [2]);
+    assert.deepEqual(clear(), [0, 0, 1, 1]);
+  }
+  for (const slot of [32, 36, 44]) {
+    const changed = floor.slice(); changed[slot] = -1;
+    assert.ok(draws(changed).length > 0);
+  }
 });
