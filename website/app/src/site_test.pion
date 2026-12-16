@@ -122,6 +122,31 @@ test "a phone audits in every part in both languages, nothing wider than its col
   }
 }
 
+test "the hero and demos share one scrolling ground on a phone" {
+  let (w, h) = (380.0, 723.0)
+  let (t, site) = open_site(w, h, cfg())
+  site.scroll.put(514.0)
+  t.frame()
+  let (_, y, _, height) = node(site, "hero").laid_window_now()
+  let seam = y + height
+  let controls = top_of(site, "controls")
+  debug_assert(y < 0.0 && seam > 0.0 && seam <= controls && controls < h, "hero ends at \{seam}, controls start at \{controls}")
+  let mut grounds = 0
+  let mut covered = false
+  for r in t.drawn_rects() {
+    let (left, top, width, depth, color) = r
+    // The shell stays at the window origin while the page moves under the bar.
+    if color == ground && left <= 0.0 && left + width >= w && top < h && top + depth > 0.0 && !(top == 0.0 && depth == h) {
+      grounds += 1
+      if top <= 0.0 && top + depth >= h {
+        covered = true
+      }
+    }
+  }
+  debug_assert(grounds == 1 && covered, "expected one scrolling ground covering the window, found \{grounds}, covered=\{covered}")
+  t.dispose()
+}
+
 test "a laptop's first screen holds the whole way in" {
   for size in [(1280.0, 720.0), (1440.0, 800.0), (390.0, 664.0)] {
     let (w, h) = size

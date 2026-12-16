@@ -14,7 +14,7 @@ import "view"
 pub fn demos(site : Site, parent : view::View) -> Unit {
   let root = site.root
   parent.box(fn(sec : view::View) {
-    sec.width_share(1.0).ground(ground).clips(true).padding(fn() { (0.0, part_gap(root), 0.0, part_gap(root)) })
+    sec.width_share(1.0).clips(true).padding(fn() { (0.0, part_gap(root), 0.0, part_gap(root)) })
     lg::provide_dark_by(sec, fn() { Some(true) })
     controls(site, sec)
     space(sec, fn() { part_gap(root) })
