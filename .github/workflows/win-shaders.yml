@@ -525,6 +525,23 @@ jobs:
       - name: Setup MSVC Developer Environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
 
+      - name: Compute Windows cstub cache key
+        id: win-cstub-env
+        shell: pwsh
+        env:
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/embed_host/guest/pion.toml', 'packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/tools/fetch-webview2.sh', 'packages/hostapi/native/**', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c') }}
+        run: |
+          $ccVer = (& 'C:\Program Files\LLVM\bin\clang.exe' --version 2>&1 | Select-Object -First 1)
+          $ccFp = ($ccVer -replace '[^A-Za-z0-9._]+', '-').Trim('-')
+          if ($ccFp.Length -gt 36) { $ccFp = $ccFp.Substring(0, 36) }
+          $vcRaw = if ($env:VCToolsVersion) { $env:VCToolsVersion } else { 'unknown' }
+          $sdkRaw = if ($env:WindowsSDKVersion) { $env:WindowsSDKVersion } else { 'unknown' }
+          $vcFp = ($vcRaw -replace '[^A-Za-z0-9._]+', '-').Trim('-')
+          $sdkFp = ($sdkRaw -replace '[^A-Za-z0-9._]+', '-').Trim('-')
+          $prefix = "invar-win-cstub-v1-$ccFp-vc$vcFp-sdk$sdkFp"
+          "cstub_prefix=$prefix" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "cstub_key=$prefix-$($env:CSTUB_HASH)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Restore Windows Pion CAS cache
         id: embed-cas
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -536,6 +553,18 @@ jobs:
           restore-keys: |
             invar-win-embed-cas-v2-${{ env.PION_SHA }}-
             invar-win-embed-cas-v2-
+
+      - name: Restore Windows Pion cstub cache (reuse native C/C++ .o across PION_SHA bumps)
+        id: cstub-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.win-cstub-env.outputs.cstub_key }}
+          restore-keys: |
+            ${{ steps.win-cstub-env.outputs.cstub_prefix }}-
+          lookup-only: ${{ steps.embed-cas.outputs.cache-hit == 'true' }}
 
       - name: Build real embed_guest.dll with pinned Pion and run host_win.exe E2E
         shell: cmd
@@ -723,6 +752,7 @@ jobs:
 
       - name: Trim Windows Pion CAS
         id: trim-cas
+        if: ${{ github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true' }}
         shell: pwsh
         timeout-minutes: 1
         continue-on-error: true
@@ -737,18 +767,44 @@ jobs:
           PION_CACHE_DIR: ${{ runner.temp }}\pion-cas
         run: python scripts/ci-trim-cas.py
 
+      - name: Check Windows cstub save budget
+        id: cstub-save-budget
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          rem=$(( JOB_START_EPOCH + 170 - $(date +%s) ))
+          if [ "$rem" -ge 20 ] && compgen -G "$RUNNER_TEMP/pion-cas/obj/cstub_*.o" >/dev/null; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Windows Pion cstub save: ${rem}s left before the 170s mark (need 20s) or no cstub objects"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Windows Pion cstub cache
+        id: cstub-save
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' && steps.cstub-save-budget.outputs.ok == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.win-cstub-env.outputs.cstub_key }}
+
       - name: Check CAS save budget
-        # The save below is optional: a slow upload (88s on #49534955017) must not run a job whose tests all passed
-        # into the 180s cap. Save only with at least 65s left before the 170s mark (the save may take its full 60s).
+        # The save below is optional: a trimmed Windows CAS is ~39 MB (~5-10s upload), and timeout-minutes: 1 +
+        # continue-on-error: true bound any stall. Save whenever at least 30s remain before the 170s mark (elapsed <= 140s)
+        # so a cold/partial run (~111s) still refreshes main's cache instead of starving subsequent runs.
         id: embed-cas-budget
         if: github.ref == 'refs/heads/main' && steps.embed-cas.outputs.cache-hit != 'true'
         shell: bash
         run: |
           rem=$(( JOB_START_EPOCH + 170 - $(date +%s) ))
-          if [ "$rem" -ge 65 ] && [ -n "$(ls -A "$RUNNER_TEMP/pion-cas" 2>/dev/null)" ]; then
+          if [ "$rem" -ge 30 ] && [ -n "$(ls -A "$RUNNER_TEMP/pion-cas" 2>/dev/null)" ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping Windows Pion CAS save: ${rem}s left before the 170s mark (need 65s) or CAS empty"
+            echo "Skipping Windows Pion CAS save: ${rem}s left before the 170s mark (need 30s) or CAS empty"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -766,14 +822,20 @@ jobs:
         # Each main save above lands under a fresh key and nothing deleted the old ones, which helped fill the repo's
         # 10 GB Actions cache. Keep the newest 2 (restores read the newest). Pull requests only list (dry run) so the
         # script runs under Git Bash on every PR. Best effort, about a second, stopping 10s before the 180s cap.
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.embed-cas-save.outcome == 'success')) }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.embed-cas-save.outcome == 'success'))) }}
         continue-on-error: true
         timeout-minutes: 1
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
-        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 invar-win-embed-cas-v2-
+          CSTUB_SAVE: ${{ steps.cstub-save.outcome }}
+          CAS_SAVE: ${{ steps.embed-cas-save.outcome }}
+        run: |
+          PREFIXES=()
+          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CAS_SAVE" = success ]; then PREFIXES+=(invar-win-embed-cas-v2-); fi
+          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(invar-win-cstub-v1-); fi
+          bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 "${PREFIXES[@]}"
 
       - name: Check 60s duration target
         if: always()

@@ -298,6 +298,7 @@ def self_test():
         keys = re.findall(r"hashFiles\(([^)]*)\)", block)
         if not keys:
             errors.append(f"{name}: missing cache inputs")
+        embed_pion_keys = 0
         for key in keys:
             patterns = re.findall(r"'([^']+)'", key)
             for pattern in patterns:
@@ -307,6 +308,10 @@ def self_test():
                 pkg_patterns = sorted(
                     p for p in patterns if p.startswith("packages/") and p.endswith("/**/*.pion")
                 )
+                if not pkg_patterns:
+                    # Native-only cache keys (e.g. Windows cstub) intentionally exclude .pion sources.
+                    continue
+                embed_pion_keys += 1
                 expected_patterns = sorted(f"{pkg}/**/*.pion" for pkg in EMBED_PION_PACKAGES)
                 if pkg_patterns != expected_patterns:
                     missing = sorted(set(expected_patterns) - set(pkg_patterns))
@@ -322,6 +327,8 @@ def self_test():
                 ):
                     if req_excl not in patterns:
                         errors.append(f"{name}: hashFiles missing exclusion {req_excl}")
+        if job == "embed" and embed_pion_keys == 0:
+            errors.append(f"{name}: missing .pion CAS hashFiles key")
     for error in errors:
         print(f"FAIL: {error}", file=sys.stderr)
     if not errors:

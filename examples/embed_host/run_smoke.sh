@@ -5,7 +5,9 @@ PIONC="${PIONC:-pionc}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-bash "$ROOT/packages/host/remote/check_metal.sh"
+if [ "${INVAR_EMBED_SKIP_METAL_CHECK:-0}" != "1" ]; then
+  bash "$ROOT/packages/host/remote/check_metal.sh"
+fi
 
 # INVAR_PION_BUILD_JOBS caps pionc build's compile workers (CI on small runners); anything but a positive integer is ignored.
 JOBS_ARGS=()
