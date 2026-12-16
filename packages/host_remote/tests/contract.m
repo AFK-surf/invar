@@ -10,6 +10,56 @@ static int packet(void *ctx, const iv_gpu_lease *lease, const uint8_t *data, siz
   return 1;
 }
 
+static int calls, surface, hardware, modifiers;
+static void unhandled(int id, int key, int mods) {
+  ++calls;
+  surface = id;
+  hardware = key;
+  modifiers = mods;
+}
+
+static BOOL equivalent(NSView *v, NSString *text, unsigned short key, NSEventModifierFlags flags) {
+  NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
+      timestamp:0 windowNumber:v.window.windowNumber context:nil characters:text
+      charactersIgnoringModifiers:text isARepeat:NO keyCode:key];
+  return [v performKeyEquivalent:e];
+}
+
+static int shortcuts(NSView *parent) {
+  [NSApplication sharedApplication];
+  NSWindow *window = [[NSWindow alloc] initWithContentRect:parent.bounds styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered defer:YES];
+  window.contentView = parent;
+  void *p = (__bridge void *)parent;
+  if (iv_remote_attach(p, "Keys", 0) != 1 || iv_remote_attach(p, "Other", 0) != 2) return 0;
+  NSView *v = (__bridge NSView *)iv_remote_view(2);
+  NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+  iv_remote_set_unhandled_key(2, unhandled);
+  if (![window makeFirstResponder:(__bridge NSView *)iv_remote_view(1)] ||
+      equivalent(v, @"w", 13, cmd) || calls) return 0;
+  if (![window makeFirstResponder:v] || equivalent(v, @"w", 13, 0) || calls) return 0;
+  if (equivalent(v, @"w", 13, cmd) || calls != 1 || surface != 2 || hardware != 13 || modifiers != 8) return 0;
+  iv_mac_ime((__bridge void *)v, "", 0, 0, 0, 0, 0, 1, 1);
+  if (!equivalent(v, @"a", 0, cmd) || !equivalent(v, @"Z", 6, cmd | NSEventModifierFlagShift) ||
+      !equivalent(v, @"", 123, cmd) || calls != 1) return 0;
+  if (equivalent(v, @"O", 31, cmd | NSEventModifierFlagOption | NSEventModifierFlagControl |
+                 NSEventModifierFlagShift | NSEventModifierFlagCapsLock) ||
+      calls != 2 || hardware != 31 || modifiers != 15) return 0;
+  iv_remote_set_unhandled_key(2, NULL);
+  if (equivalent(v, @"w", 13, cmd) || calls != 2) return 0;
+  iv_remote_set_unhandled_key(2, unhandled);
+  iv_remote_detach(2);
+  if (iv_remote_attach(p, "Reused", 0) != 2) return 0;
+  NSView *next = (__bridge NSView *)iv_remote_view(2);
+  if (![window makeFirstResponder:next] || equivalent(next, @"w", 13, cmd) || calls != 2) return 0;
+  [parent addSubview:v];
+  if (![window makeFirstResponder:v] || equivalent(v, @"w", 13, cmd) || calls != 2) return 0;
+  [v removeFromSuperview];
+  iv_remote_detach(2);
+  iv_remote_detach(1);
+  return parent.subviews.count == 0;
+}
+
 int ivr_exercise(void) {
   @autoreleasepool {
     iv_remote_sink config = {sizeof(config), IV_WIRE_V1, NULL, wake, packet, NULL};
@@ -53,6 +103,6 @@ int ivr_exercise(void) {
     iv_remote_request(2);
     if (iv_remote_tick(t++) != IV_OK || leases[count - 1].surface != 2) return 0;
     iv_remote_detach(2);
-    return parent.subviews.count == 0;
+    return parent.subviews.count == 0 && shortcuts(parent);
   }
 }

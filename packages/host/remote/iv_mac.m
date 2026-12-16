@@ -19,6 +19,8 @@ void mb_host_request_frame(void) {
  @public
   iv_mac_input input;
   int flags;
+  int keyId;
+  iv_mac_unhandled_key_fn unhandledKey;
   NSTrackingArea *tracking;
   BOOL hovered;
   NSUInteger captured;
@@ -140,6 +142,29 @@ static NSUInteger button_mask(NSEvent *event) {
 - (void)magnifyWithEvent:(NSEvent *)event { [self forwardEvent:event]; }
 - (void)flagsChanged:(NSEvent *)event { [self forwardEvent:event]; }
 - (void)keyUp:(NSEvent *)event { if (![self forwardEvent:event]) [super keyUp:event]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+  if (!unhandledKey || event.type != NSEventTypeKeyDown ||
+      !(event.modifierFlags & NSEventModifierFlagCommand) || self.window.firstResponder != self)
+    return [super performKeyEquivalent:event];
+
+  NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+  NSEventModifierFlags m = event.modifierFlags & (cmd | NSEventModifierFlagShift |
+                                                  NSEventModifierFlagControl | NSEventModifierFlagOption);
+  NSString *c = event.charactersIgnoringModifiers.lowercaseString;
+  int key = event.keyCode;
+  if (self.imeActive &&
+      ((m == cmd && ([c isEqual:@"a"] || [c isEqual:@"c"] || [c isEqual:@"x"] ||
+                     [c isEqual:@"v"] || [c isEqual:@"z"])) ||
+       (m == (cmd | NSEventModifierFlagShift) && [c isEqual:@"z"]) ||
+       (key >= 123 && key <= 126) || key == 51 || key == 117)) {
+    [self keyDown:event];
+    return YES;
+  }
+  int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+             ((m & NSEventModifierFlagOption) ? 4 : 0) | 8;
+  unhandledKey(keyId, key, mods);
+  return NO;
+}
 - (void)keyDown:(NSEvent *)event {
   self.imeHandled = NO;
   if (self.imeActive) [self interpretKeyEvents:@[event]];
@@ -174,6 +199,13 @@ iv_result iv_mac_attach(void *parent, const iv_mac_input *input, int flags, void
   return IV_OK;
 }
 
+void iv_mac_set_unhandled_key(void *view, int id, iv_mac_unhandled_key_fn callback) {
+  IVInputView *v = (__bridge IVInputView *)view;
+  if (!v) return;
+  v->keyId = id;
+  v->unhandledKey = callback;
+}
+
 void iv_mac_flags(void *view, int flags) {
   IVInputView *v = (__bridge IVInputView *)view;
   if (!v) return;
@@ -197,6 +229,7 @@ void iv_mac_ime(void *view, const char *utf8, size_t length, size_t start, size_
 void iv_mac_detach(void *view) {
   IVInputView *v = (__bridge_transfer IVInputView *)view;
   if (!v) return;
+  v->unhandledKey = NULL;
   v->input = (iv_mac_input){0};
   [v removeFromSuperview];
 }
