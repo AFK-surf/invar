@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "wake_slots.h"  // each window's wake its own (@hostapi.wake_after)
 #include "role_size.h"
 #include "window_place.h"
 #include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
@@ -55,7 +56,9 @@ mb_callbacks mb_cb;
 static mb_back_fn back_cb;
 static int go_back(void);
 
-static double wake_at = -1;  // mb_now_ms() of the earliest wake_after, or -1
+// each window's wake (@hostapi.wake_after, mb_now_ms()'s clock), and the run's own where no window is in place
+static MBWakeSlots wakes;  // (none asked as made: zero, wake_slots.h)
+_Static_assert(MB_WINS <= MB_WAKE_SLOTS, "each window its own wake: MB_WAKE_SLOTS at least MB_WINS");
 static double building_for = -1.0;  // mb_now_ms() of the frame currently building, or -1
 
 // ---- the windows of one run (@hostapi.windows_in_process: mb_host_windows) ----
@@ -734,6 +737,8 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   GdkFrameClock *clock = gtk_widget_get_frame_clock(GTK_WIDGET(a));
   double now = clock ? gdk_frame_clock_get_frame_time(clock) / 1000.0 : mb_now_ms();
   ws->paced_at = -1.0;
+  // (its frame asks again for each moment it still waits on: the wake its frame before asked let go of, its alone)
+  mb_wake_slots_frame_begun(&wakes, win_active);
   double prev_building = building_for;
   building_for = mb_now_ms();
   building++;
@@ -832,6 +837,8 @@ static gboolean away_frame(gpointer data) {
     presenting = 0;
     double prev_building = building_for;
     building_for = mb_now_ms();
+    // (built out of sight, a frame as any: the wake its frame before asked let go of, asked again for what it waits on)
+    mb_wake_slots_frame_begun(&wakes, 0);
     mb_cb.frame(0, o->frame_w, o->frame_h, o->scale, building_for);
     building_for = prev_building;
     presenting = was_presenting;
@@ -2129,11 +2136,22 @@ static void run_script_step(int step) {
 // app's wake (@hostapi.wake_after) as the longest it waits for them, as Windows' loop waits (win_app.c): no timer.
 // The app's wake met: a frame of every window asked for, drawn as its frame clock next ticks (none while no window is on
 // the screen: drawn as one is shown again, not built out of sight, as away_frame builds only what comes from outside).
-static void wake_due(double now) {
-  if (wake_at >= 0.0 && now >= wake_at) {
-    wake_at = -1.0;
+static void wake_met(int k, void *ctx) {
+  (void)ctx;
+  if (k == MB_WAKE_LOOSE) {
     schedule_all();
+    return;
   }
+  // (a window gone meanwhile: its wake with it)
+  if (k >= MB_WINS || !win_slots[k].win) return;
+  int back = win_active;
+  win_use(k);
+  schedule();
+  win_put_back(back);
+}
+
+static void wake_due(double now) {
+  mb_wake_slots_due(&wakes, now, wake_met, NULL);
 }
 
 static void run_loop(void) {
@@ -2159,7 +2177,7 @@ static void run_loop(void) {
       alloc = n;
       fds = g_renew(GPollFD, fds, alloc);
     }
-    double next_wake = wake_at;
+    double next_wake = mb_wake_slots_next(&wakes);
     for (int k = 0; k < MB_WINS; k++) {
       if (win_slots[k].win && win_slots[k].paced_at >= 0.0 &&
           (next_wake < 0.0 || win_slots[k].paced_at < next_wake))
@@ -3431,6 +3449,7 @@ static void win_closed(GtkWidget *w, gpointer data) {
   o->gen = gen;  // (kept: what still comes keyed by this opening meets a closed slot, then the next opening's number)
   o->scale = 1;
   o->paced_at = -1.0;
+  mb_wake_slots_drop(&wakes, (int)(o - win_slots));
   if (mb_win_close_should_tell(was_app_closing)) {
     unsigned cgen = mb_win_gen_next(&win_close_gen_next);
     o->close_tell_pending = 1;
@@ -3491,6 +3510,7 @@ static int win_open(moonbit_string_t what) {
   o->gen = mb_win_gen_next(&win_gen_next);  // (this opening's: its handlers keyed by it, win_key)
   o->scale = first->scale;
   o->paced_at = -1.0;
+  mb_wake_slots_drop(&wakes, wid);
   o->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   o->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
   const jv *panel_v = jget(&spec, "panel");
@@ -3739,8 +3759,8 @@ void mb_host_wake_after(double ms) {
   if (!isfinite(ms)) return;
   if (ms < 0.0) ms = 0.0;
   double base = building_for >= 0.0 ? building_for : mb_now_ms();
-  double t = base + ms;
-  if (isfinite(t) && (wake_at < 0.0 || t < wake_at)) wake_at = t;
+  // (the window in place's, else the run's own)
+  mb_wake_slots_ask(&wakes, ws && ws->win ? win_active : MB_WAKE_LOOSE, base + ms);
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
