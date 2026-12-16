@@ -1,0 +1,246 @@
+// Regression tests for comparing `kind == 13` ride-group headers against equivalent flat instances in `Damage::next`.
+// Covers both header->flat (e.g. `when_idle` flattening a nested list group with off-screen glyphs culled) and
+// flat<->header alternation (e.g. a non-list ride group painting flat on changed frames and as a header on unchanged
+// frames), plus safety fallbacks for real changes, group fades, and non-frozen groups.
+
+fn gf_rect(x : Double, y : Double, w : Double, h : Double, r : Double, g : Double, b : Double, a : Double) -> Array[Float] {
+  let out = Array::make(inst_size, f0)
+  out[0] = x.to_float()
+  out[1] = y.to_float()
+  out[2] = w.to_float()
+  out[3] = h.to_float()
+  out[5] = f0
+  out[8] = r.to_float()
+  out[9] = g.to_float()
+  out[10] = b.to_float()
+  out[11] = a.to_float()
+  out[16] = (-1.0e9).to_float()
+  out[17] = (-1.0e9).to_float()
+  out[18] = (1.0e9).to_float()
+  out[19] = (1.0e9).to_float()
+  out
+}
+
+fn gf_glyph(x : Double, y : Double, w : Double, h : Double, cx0 : Double, cy0 : Double, cx1 : Double, cy1 : Double) -> Array[Float] {
+  let out = Array::make(inst_size, f0)
+  out[0] = x.to_float()
+  out[1] = y.to_float()
+  out[2] = w.to_float()
+  out[3] = h.to_float()
+  out[5] = f1
+  out[8] = f1
+  out[9] = f1
+  out[10] = f1
+  out[11] = f1
+  out[12] = (10.0).to_float()
+  out[13] = (20.0).to_float()
+  out[14] = (8.0).to_float()
+  out[15] = (12.0).to_float()
+  out[16] = cx0.to_float()
+  out[17] = cy0.to_float()
+  out[18] = cx1.to_float()
+  out[19] = cy1.to_float()
+  out
+}
+
+fn gf_head(id : Int, first : Int, span : Int, dx : Double, dy : Double, cx0 : Double, cy0 : Double, cx1 : Double, cy1 : Double, fade~ : Double = 0.0) -> Array[Float] {
+  let out = Array::make(inst_size, f0)
+  out[0] = dx.to_float()
+  out[1] = dy.to_float()
+  out[5] = f13
+  out[11] = fade.to_float()
+  out[12] = id.to_float()
+  out[13] = first.to_float()
+  out[14] = span.to_float()
+  out[16] = cx0.to_float()
+  out[17] = cy0.to_float()
+  out[18] = cx1.to_float()
+  out[19] = cy1.to_float()
+  out
+}
+
+fn gf_pack(items : Array[Array[Float]]) -> (FixedArray[Float], Int) {
+  let n = items.length()
+  let buf = make_floats(n * inst_size, f0)
+  for i in 0..<n {
+    let it = items[i]
+    let base = i * inst_size
+    for j in 0..<inst_size {
+      buf[base + j] = it[j]
+    }
+  }
+  (buf, n)
+}
+
+fn gf_pack_with_span(items : Array[(Array[Float], Int)]) -> (FixedArray[Float], Int) {
+  let mut total = 0
+  for p in items {
+    total += p.1
+  }
+  let buf = make_floats(total * inst_size, f0)
+  let mut at = 0
+  for p in items {
+    let it = p.0
+    let base = at * inst_size
+    for j in 0..<inst_size {
+      buf[base + j] = it[j]
+    }
+    at += p.1
+  }
+  (buf, total)
+}
+
+test "group_flat: nested list header -> flat with off-screen glyphs culled yields zero damage" {
+  let d = Damage::new()
+  // Build 2 child row groups (gid 1 on-screen, gid 2 partially off-screen below y=560)
+  let row1_items : Array[Array[Float]] = []
+  for i in 0..<10 {
+    row1_items.push(gf_glyph(20.0 + i.to_double() * 12.0, 100.0, 8.0, 12.0, -1.0e9, -1.0e9, 1.0e9, 1.0e9))
+  }
+  let (row1_buf, row1_n) = gf_pack(row1_items)
+  d.group_set(1, row1_buf, row1_n, moves=FixedArray::make(row1_n, 0), frozen=true)
+
+  let row2_items : Array[Array[Float]] = []
+  for i in 0..<6 {
+    // On-screen glyphs
+    row2_items.push(gf_glyph(20.0 + i.to_double() * 12.0, 480.0, 8.0, 12.0, -1.0e9, -1.0e9, 1.0e9, 1.0e9))
+  }
+  for i in 0..<6 {
+    // Off-screen glyphs (y=600 > h=560), culled by occlude when flat
+    row2_items.push(gf_glyph(20.0 + i.to_double() * 12.0, 600.0, 8.0, 12.0, -1.0e9, -1.0e9, 1.0e9, 1.0e9))
+  }
+  let (row2_buf, row2_n) = gf_pack(row2_items)
+  d.group_set(2, row2_buf, row2_n, moves=FixedArray::make(row2_n, 0), frozen=true)
+
+  // Parent list group gid 13 holds headers for gid 1 and gid 2
+  let parent_items : Array[Array[Float]] = [
+    gf_head(1, 0, row1_n, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    gf_head(2, 0, row2_n, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+  ]
+  let (parent_buf, parent_n) = gf_pack(parent_items)
+  d.group_set(13, parent_buf, parent_n, moves=FixedArray::make(parent_n, 0), frozen=true)
+
+  let bg = gf_rect(0.0, 0.0, 393.0, 560.0, 1.0, 1.0, 1.0, 1.0)
+  let top_bar = gf_rect(0.0, 0.0, 393.0, 44.0, 0.95, 0.95, 0.95, 1.0)
+  // Frame 1: bg + header(gid=13, span=22, clip=[0,0,393,560]) + top_bar
+  let (f1, f1_n) = gf_pack_with_span([
+    (bg, 1),
+    (gf_head(13, 0, row1_n + row2_n, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), row1_n + row2_n),
+    (top_bar, 1),
+  ])
+  let _ = d.next(f1, f1_n, 393.0, 560.0, 1.0, 1.0, 1.0, 3.0, groups=true)
+
+  // Frame 2: bg + flat visible instances (10 from row1 + 6 on-screen from row2, clipped to [0,0,393,560]) + top_bar
+  let f2_items : Array[Array[Float]] = [bg]
+  for i in 0..<10 {
+    f2_items.push(gf_glyph(20.0 + i.to_double() * 12.0, 100.0, 8.0, 12.0, 0.0, 0.0, 393.0, 560.0))
+  }
+  for i in 0..<6 {
+    f2_items.push(gf_glyph(20.0 + i.to_double() * 12.0, 480.0, 8.0, 12.0, 0.0, 0.0, 393.0, 560.0))
+  }
+  f2_items.push(top_bar)
+  let (f2, f2_n) = gf_pack(f2_items)
+  let rects = d.next(f2, f2_n, 393.0, 560.0, 1.0, 1.0, 1.0, 3.0)
+  debug_assert(rects.is_empty(), "header->flat with identical visible floats must yield 0 damage, got \{rects.length()} rects")
+}
+
+test "group_flat: flat <-> header alternation yields zero damage on identical floats and localized rect on single edit" {
+  let d = Damage::new()
+  let bg = gf_rect(0.0, 0.0, 400.0, 400.0, 1.0, 1.0, 1.0, 1.0)
+  // 20 instances spanning a large 300x200 area (37.5% of screen)
+  let items : Array[Array[Float]] = []
+  for i in 0..<20 {
+    items.push(gf_rect(20.0 + (i % 5).to_double() * 60.0, 40.0 + (i / 5).to_double() * 50.0, 20.0, 20.0, 0.2, 0.4, 0.8, 0.5))
+  }
+  let (gbuf, gn) = gf_pack(items)
+  d.group_set(7, gbuf, gn, moves=FixedArray::make(gn, 0), frozen=true)
+
+  // Frame 1: flat
+  let f1_items : Array[Array[Float]] = [bg]
+  for it in items {
+    f1_items.push(it)
+  }
+  let (f1, f1_n) = gf_pack(f1_items)
+  let _ = d.next(f1, f1_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0, groups=true)
+
+  // Frame 2: grouped header for identical floats -> 0 damage
+  let (f2, f2_n) = gf_pack_with_span([
+    (bg, 1),
+    (gf_head(7, 0, gn, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), gn),
+  ])
+  let r2 = d.next(f2, f2_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0, groups=true)
+  debug_assert(r2.is_empty(), "flat->header identical must yield 0 damage, got \{r2.length()} rects")
+
+  // Frame 3: flat with ONLY item 0 alpha changed by +1/255 -> localized small rect, NOT whole group bbox
+  let f3_items : Array[Array[Float]] = [bg]
+  for i in 0..<20 {
+    let a = if i == 0 { 0.5 + 1.0 / 255.0 } else { 0.5 }
+    f3_items.push(gf_rect(20.0 + (i % 5).to_double() * 60.0, 40.0 + (i / 5).to_double() * 50.0, 20.0, 20.0, 0.2, 0.4, 0.8, a))
+  }
+  let (f3, f3_n) = gf_pack(f3_items)
+  let r3 = d.next(f3, f3_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0)
+  debug_assert(r3.length() == 1, "expected 1 localized dirty rect, got \{r3.length()}")
+  let (_, _, rw, rh) = r3[0]
+  debug_assert(rw < 40.0 && rh < 40.0, "dirty rect must be localized around 20x20 item, got \{rw}x\{rh}")
+}
+
+test "group_flat: faded header and non-frozen group fall back conservatively without under-reporting" {
+  let d = Damage::new()
+  let bg = gf_rect(0.0, 0.0, 400.0, 400.0, 1.0, 1.0, 1.0, 1.0)
+  let items = [gf_rect(40.0, 40.0, 30.0, 30.0, 1.0, 0.0, 0.0, 1.0), gf_rect(90.0, 40.0, 30.0, 30.0, 0.0, 1.0, 0.0, 1.0)]
+  let (gbuf, gn) = gf_pack(items)
+  // Register with frozen=true, emit with fade=0.5 vs flat alpha=1.0 -> MUST report damage
+  d.group_set(9, gbuf, gn, moves=FixedArray::make(gn, 0), frozen=true)
+  let (f1, f1_n) = gf_pack_with_span([(bg, 1), (gf_head(9, 0, gn, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, fade=0.5), gn)])
+  let _ = d.next(f1, f1_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0, groups=true)
+  let (f2, f2_n) = gf_pack([bg, items[0], items[1]])
+  let r_fade = d.next(f2, f2_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0)
+  debug_assert(!r_fade.is_empty(), "faded header vs unfaded flat must report damage")
+
+  // Non-frozen group: raw_inst is None, falls back safely and still reports damage on real change
+  let d2 = Damage::new()
+  d2.group_set(10, gbuf, gn, moves=FixedArray::make(gn, 0), frozen=false)
+  let (f3, f3_n) = gf_pack_with_span([(bg, 1), (gf_head(10, 0, gn, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), gn)])
+  let _ = d2.next(f3, f3_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0, groups=true)
+  let changed = gf_rect(40.0, 40.0, 30.0, 30.0, 0.0, 0.0, 1.0, 1.0)
+  let (f4, f4_n) = gf_pack([bg, changed, items[1]])
+  let r_nf = d2.next(f4, f4_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0)
+  debug_assert(!r_nf.is_empty(), "non-frozen group vs changed flat must report damage")
+}
+
+test "group_flat: re-registered group id with identical expanded floats yields zero damage" {
+  let d = Damage::new()
+  let bg = gf_rect(0.0, 0.0, 400.0, 400.0, 1.0, 1.0, 1.0, 1.0)
+  let items = [gf_rect(40.0, 40.0, 80.0, 80.0, 0.2, 0.5, 0.8, 1.0), gf_rect(140.0, 40.0, 80.0, 80.0, 0.8, 0.5, 0.2, 1.0)]
+  let (gbuf, gn) = gf_pack(items)
+  d.group_set(21, gbuf, gn, moves=FixedArray::make(gn, 0), frozen=true)
+  let (f1, f1_n) = gf_pack_with_span([(bg, 1), (gf_head(21, 0, gn, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), gn)])
+  let _ = d.next(f1, f1_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0, groups=true)
+
+  // New group id 22 with identical frozen instances -> 0 damage
+  d.group_set(22, gbuf, gn, moves=FixedArray::make(gn, 0), frozen=true)
+  let (f2, f2_n) = gf_pack_with_span([(bg, 1), (gf_head(22, 0, gn, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), gn)])
+  let r = d.next(f2, f2_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0, groups=true)
+  debug_assert(r.is_empty(), "new group id with identical expanded floats must yield 0 damage, got \{r.length()} rects")
+}
+
+test "group_flat: flattening static group beside unchanged video stream still marks stream dirty" {
+  let d = Damage::new()
+  let a = gf_rect(20.0, 20.0, 60.0, 40.0, 0.2, 0.4, 0.8, 1.0)
+  let b = gf_rect(100.0, 20.0, 60.0, 40.0, 0.8, 0.4, 0.2, 1.0)
+  let (gbuf, gn) = gf_pack([a, b])
+  d.group_set(31, gbuf, gn, moves=FixedArray::make(gn, 0), frozen=true)
+
+  // Standalone video stream S (slot 20 = stream_tex_base = 4194304) non-overlapping with A, B
+  let s = gf_rect(260.0, 260.0, 80.0, 60.0, 1.0, 1.0, 1.0, 1.0)
+  s[20] = stream_tex_base.to_float()
+
+  let (f1, f1_n) = gf_pack_with_span([(gf_head(31, 0, gn, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), gn), (s, 1)])
+  let _ = d.next(f1, f1_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0, groups=true)
+
+  let (f2, f2_n) = gf_pack([a, b, s])
+  let r = d.next(f2, f2_n, 400.0, 400.0, 1.0, 1.0, 1.0, 2.0)
+  debug_assert(r.length() == 1, "expected 1 dirty rect covering only stream S, got \{r.length()}")
+  let (rx, ry, rw, rh) = r[0]
+  debug_assert(rx >= 250.0 && ry >= 250.0 && rx + rw <= 350.0 && ry + rh <= 330.0, "dirty rect must cover only S (260,260,80,60), got (\{rx},\{ry},\{rw},\{rh})")
+}
