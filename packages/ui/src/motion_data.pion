@@ -367,9 +367,7 @@ pub fn Ctx::cycle(self : Ctx, period : Double, resident? : Bool, loc~ : String =
 /// (Ctx::cycle).
 
 pub fn Ctx::loop_at(self : Ctx, length : Double, ends : Array[Double], loc~ : String = "") -> Double {
-  if !collections::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == loc.to_string() }) {
-    self.cycles.push((length, loc))
-  }
+  self.tick_add(true, length, loc)
   if length <= 0.0 {
     return 0.0
   }
@@ -390,21 +388,22 @@ pub fn Ctx::loop_at(self : Ctx, length : Double, ends : Array[Double], loc~ : St
 /// Whether something said to move is not at rest at this frame's end (the next frame is owed to it); what is, is
 /// forgotten.
 fn Ctx::motion_owed(self : Ctx) -> Bool {
-  let mut owed = false
+  let mut left = 0
   self.motion_unstarted = false
-  collections::arr_retain(self.movers, fn(e) {
+  let movers = self.movers
+  for i in 0..<movers.length() {
+    let e = movers[i]
     let r = e.m.rest_at(self.clock, self.frame_no)
     if r > self.clock {
-      owed = true
+      if left != i { movers[left] = e }
+      left += 1
       if r == Double::from_bits(0x7ff0000000000000L) {
         self.motion_unstarted = true
       }
-      true
-    } else {
-      false
     }
-  })
-  owed
+  }
+  movers.truncate(left)
+  left > 0
 }
 
 // ── a spring, solved ─────────────────────────────────────────────────────────
@@ -650,9 +649,10 @@ fn Ctx::tick_said(self : Ctx, cycle : Bool, period : Double, loc : String, node?
 ///|
 fn Ctx::tick_add(self : Ctx, cycle : Bool, period : Double, loc : String) -> Unit {
   let into = if cycle { self.cycles } else { self.periodic }
-  if !collections::arr_iter(into).any(fn(c) { c.1.to_string() == loc.to_string() }) {
-    into.push((period, loc))
+  for c in into {
+    if c.1 == loc { return }
   }
+  into.push((period, loc))
 }
 
 ///|

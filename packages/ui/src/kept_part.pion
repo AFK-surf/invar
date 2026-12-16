@@ -138,7 +138,11 @@ pub fn Ctx::kept_part(self : Ctx, id : Int, key : String, body : () -> Unit, rea
 pub fn Tester::parts_kept(self : Tester) -> Int {
   self.reads_own()
   ignore(self)
-  collections::arr_iter(nodes_run.kept_at).filter(fn(k) { k.1 < 0 }).count()
+  let mut count = 0
+  for k in nodes_run.kept_at {
+    if k.1 < 0 { count += 1 }
+  }
+  count
 }
 
 ///|
@@ -301,7 +305,15 @@ fn clock_frame_start(t : Double) -> Unit {
 /// drawn again asks none itself, its build not run); those nothing reads let go. Not the frame's own: what reads one
 /// is built again as it comes, by what read it (its watch, told by clock_frame_start), not the frame anew.
 fn clock_frame_end(c : Ctx) -> Unit {
-  collections::arr_retain(kept_clock.dues, fn(d) { d.come.watched() })
+  let dues = kept_clock.dues
+  let mut left = 0
+  for i in 0..<dues.length() {
+    if dues[i].come.watched() {
+      if left != i { dues[left] = dues[i] }
+      left += 1
+    }
+  }
+  dues.truncate(left)
   dues_wake(c)
 }
 
@@ -391,8 +403,10 @@ fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Float], floats : Int) -> Uni
 /// Every part and row kept built anew from the next build: what they show changed by what they do not read (the
 /// screen's corners as the host first says them).
 pub fn Ctx::forget_parts(self : Ctx) -> Unit {
-  { let iter_1 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_1.next)() { Some((_, rn)) => {
-    rn.watch.touch()
-  }, None => break } } }
+  for i in 0..<kept_nodes.slot_len() {
+    if kept_nodes.slot_live(i) {
+      kept_nodes.slot_val(i).watch.touch()
+    }
+  }
   ignore(self)
 }

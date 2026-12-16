@@ -86,21 +86,21 @@ fn pixels_forget(src : String) -> Unit {
 /// from `e` as it is asked again. Pixels read, a read back the host failed, and a size `e` does not serve kept.
 fn pixels_clear_decode_failed(src : String, e : ImageEntry) -> Unit {
   guard pixels_by_src.get(src) is Some(keys) else { return }
-  let gone : Array[String] = []
-  for key in keys {
+  let mut left = 0
+  for i in 0..<keys.length() {
+    let key = keys[i]
     match pixels_read.get(key) {
       Some(k) if k.decode_failed && image_entry_serves(src, e, k.want) => {
         pixels_read.remove(key)
         pixels_counted(k, -1)
-        gone.push(key)
       }
-      _ => ()
+      _ => {
+        if left != i { keys[left] = key }
+        left += 1
+      }
     }
   }
-  if gone.is_empty() {
-    return
-  }
-  collections::arr_retain(keys, fn(x) { !collections::arr_iter(gone).any(fn(g) { g == x }) })
+  keys.truncate(left)
   if keys.is_empty() {
     pixels_by_src.remove(src)
   }
@@ -121,11 +121,13 @@ fn pixels_counted(k : PixelsKept, sign : Int) -> Unit {
 fn pixels_trim(kept : String, used : Int) -> Unit {
   guard pixels_bytes.v > pixels_budget.v || pixels_failed.v > pixels_failed_most else { return }
   let all : Array[(String, PixelsKept)] = []
-  { let iter_1 = collections::ordered_map_iter_lazy(pixels_read); while true { match (iter_1.next)() { Some((key, k)) => {
-    if key != kept && k.used < used {
-      all.push((key, k))
+  for i in 0..<pixels_read.slot_len() {
+    if pixels_read.slot_live(i) {
+      let key = pixels_read.slot_key(i)
+      let k = pixels_read.slot_val(i)
+      if key != kept && k.used < used { all.push((key, k)) }
     }
-  }, None => break } } }
+  }
   collections::arr_sort_by(all, fn(a, b) { (if a.1.asked < b.1.asked { -1 } else if a.1.asked > b.1.asked { 1 } else { 0 }) })
   for item in all {
     let (key, k) = item
@@ -141,7 +143,14 @@ fn pixels_trim(kept : String, used : Int) -> Unit {
     pixels_counted(k, -1)
     match pixels_by_src.get(k.src) {
       Some(keys) => {
-        collections::arr_retain(keys, fn(x) { x != key })
+        let mut left = 0
+        for i in 0..<keys.length() {
+          if keys[i] != key {
+            if left != i { keys[left] = keys[i] }
+            left += 1
+          }
+        }
+        keys.truncate(left)
         if keys.is_empty() {
           pixels_by_src.remove(k.src)
         }
@@ -199,9 +208,14 @@ fn pixels_for(src : String, px : Int, used : Int, at : Double) -> ImagePixels {
     }
     _ =>
     match image_cache.get(src) {
-      Some(list) if arr_any(list, fn(e) { e.state == -1 && e.px >= want }) => {
-        decode_failed = true
-        PixelsFailed
+      Some(list) => {
+        for e in list {
+          if e.state == -1 && e.px >= want {
+            decode_failed = true
+            break
+          }
+        }
+        if decode_failed { PixelsFailed } else { PixelsComing }
       }
       _ => PixelsComing
     }

@@ -97,13 +97,15 @@ fn Ctx::height_faults(self : Ctx) -> Array[String] {
     if row.length() < 2 {
       continue
     }
+    let line : Array[Int] = Array::with_capacity(row.length())
     for x in 0..<row.length() {
       let a = self.nodes[row[x]]
       // (those of its line: their middles within half the shorter's height of each other)
-      let line = collections::arr_filter(row, fn(o) {
+      line.clear()
+      for o in row {
         let b = self.nodes[o]
-        (a.y + a.fh / 2.0 - (b.y + b.fh / 2.0)).abs() < dmin(a.fh, b.fh) / 2.0
-      })
+        if (a.y + a.fh / 2.0 - (b.y + b.fh / 2.0)).abs() < dmin(a.fh, b.fh) / 2.0 { line.push(o) }
+      }
       if line.length() < 2 {
         continue
       }
@@ -112,17 +114,22 @@ fn Ctx::height_faults(self : Ctx) -> Array[String] {
       let mut usual = a.fh
       for o in line {
         let h = self.nodes[o].fh
-        let here = collections::arr_filter(line, fn(q) { (self.nodes[q].fh - h).abs() <= height_slack }).length()
+        let mut here = 0
+        for q in line {
+          if (self.nodes[q].fh - h).abs() <= height_slack { here += 1 }
+        }
         if here > most || (here == most && h > usual) {
           most = here
           usual = h
         }
       }
       if (a.fh - usual).abs() > height_slack {
-        let other = collections::arr_iter(line).find_first(fn(q) { (self.nodes[q].fh - usual).abs() <= height_slack })
-        let beside = match other {
-          Some(q) => " beside " + self.named(q)
-          None => ""
+        let mut beside = ""
+        for q in line {
+          if (self.nodes[q].fh - usual).abs() <= height_slack {
+            beside = " beside " + self.named(q)
+            break
+          }
         }
         out.push("height: \{self.named(row[x])} \{a.fh.to_string()} tall, the others pressed in its row \{usual.to_string()}\{beside}, in \{self.named(i)}",)
       }

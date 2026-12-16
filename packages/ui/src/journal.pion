@@ -718,7 +718,11 @@ fn journal_listens() -> Unit {
 pub fn journal() -> Array[Entry] {
   let n = journal_at[0]
   let from = if n > journal_cap { n - journal_cap } else { 0 }
-  collections::arr_makei(n - from, fn(i) { journal_ring[((from + i) % journal_cap)] })
+  let entries : Array[Entry] = Array::with_capacity(n - from)
+  for i in from..<n {
+    entries.push(journal_ring[i % journal_cap])
+  }
+  entries
 }
 
 ///|
@@ -755,27 +759,32 @@ fn journal_take_notes() -> Array[(String, Double)] {
   if journal_notes.is_empty() {
     empty_journal_notes
   } else {
-    let all = collections::arr_filter(journal_notes.to_array(), fn(n) { n.1 >= journal_floor_ms })
+    let all : Array[(String, Double)] = Array::with_capacity(journal_notes.length())
+    for i in 0..<journal_notes.slot_len() {
+      if journal_notes.slot_live(i) {
+        let ms = journal_notes.slot_val(i)
+        if ms >= journal_floor_ms {
+          all.push((journal_notes.slot_key(i), ms))
+        }
+      }
+    }
     journal_notes.clear()
     if all.is_empty() {
       return empty_journal_notes
     }
     collections::arr_sort_by(all, fn(a, b) { b.1.compare(a.1) })
     if all.length() > journal_notes_kept {
-      let kept = collections::array_slice_clamp(all, 0, journal_notes_kept)
-      let mut i = journal_notes_kept
-      while i < all.length() {
-        let n = all[i]
-        if n.0 == "paint glyphs" {
-          kept.push(n)
-          break
+      for i in journal_notes_kept..<all.length() {
+        let pg = all[i]
+        if pg.0 == "paint glyphs" {
+          all.truncate(journal_notes_kept)
+          all.push(pg)
+          return all
         }
-        i += 1
       }
-      kept
-    } else {
-      all
+      all.truncate(journal_notes_kept)
     }
+    all
   }
 }
 
@@ -1409,19 +1418,27 @@ fn journal_dmg_whole_note(reason : Int) -> Unit {
 }
 
 ///|
+fn journal_band_counts(src : FixedArray[Int], from : Int, n : Int) -> Array[Int] {
+  let out : Array[Int] = Array::with_capacity(n)
+  for i in from..<(from + n) {
+    out.push(src[i])
+  }
+  out
+}
+
+///|
 /// The app hidden (or rolled after 10 minutes) at `at`: what it did while shown said (hang_summary_told), its counts
 /// begun again.
 fn journal_said_shown(at : Double) -> Unit {
   journal_sample_mem()
   let since = journal_counts[5]
   let n = frame_band_ms.length() + 1
-  let bands = fn(kind : Int) { collections::arr_makei(n, fn(i) { journal_bands[kind * n + i] }) }
   let gpu_by_page = gpu_by_page_take()
   let late_n = late_band_ms.length() + 1
   let gpu = gpu_frames_take()
   let present = present_window_take()
   let extra : SummaryExtra = SummaryExtra::{
-    late_counts: collections::arr_makei(late_n, fn(i) { journal_late_bands[i] }),
+    late_counts: journal_band_counts(journal_late_bands, 0, late_n),
     late_worst: journal_extra_ms[0],
     mem_peak_mb: journal_extra_ms[1],
     gpu_by_page: gpu_by_page,
@@ -1459,10 +1476,10 @@ fn journal_said_shown(at : Double) -> Unit {
     stalls: journal_counts[1].to_int(),
     late: journal_counts[2].to_int(),
     blocking: journal_counts[3].to_int(),
-    still: bands(0),
-    still_laid: bands(1),
-    moved: bands(2),
-    moved_laid: bands(3),
+    still: journal_band_counts(journal_bands, 0, n),
+    still_laid: journal_band_counts(journal_bands, n, n),
+    moved: journal_band_counts(journal_bands, 2 * n, n),
+    moved_laid: journal_band_counts(journal_bands, 3 * n, n),
     by_page: shown_by_page(),
     gpu,
   }
@@ -1516,7 +1533,12 @@ fn journal_places(why : String) -> String {
     }
   } }
   take(word.to_string())
-  collections::arr_map(out, fn(w) { " " + w }).join("")
+  word.reset()
+  for w in out {
+    word.write_string(" ")
+    word.write_string(w)
+  }
+  word.to_string()
 }
 
 ///|
@@ -1576,15 +1598,17 @@ fn Worked::notes_said(self : Worked) -> String {
   if self.notes.is_empty() {
     ""
   } else {
-    " on " +
-    collections::arr_map(self.notes, fn(n) {
+    let out = StringBuilder()
+    for i in 0..<self.notes.length() {
+      let n = self.notes[i]
+      out.write_string(if i == 0 { " on " } else { ", " })
       if n.0 == "gpu_dropped" {
-        "gpu_dropped=\{n.1.round().to_int()}"
+        out.write_string("gpu_dropped=\{n.1.round().to_int()}")
       } else {
-        "\{n.0} \{journal_ms(n.1).to_string()}ms"
+        out.write_string("\{n.0} \{journal_ms(n.1).to_string()}ms")
       }
-    })
-    .join(", ")
+    }
+    out.to_string()
   }
 }
 
@@ -1594,13 +1618,18 @@ fn Worked::notes_said(self : Worked) -> String {
 pub fn Hang::said(self : Hang) -> String {
   let active = self.end - self.start
   let busy = if active > 0.0 { (dmin(self.work_ms / active, 1.0) * 100.0).round() } else { 100.0 }
+  let by = StringBuilder()
+  for i in 0..<self.contributors.length() {
+    if i > 0 { by.write_string(" | ") }
+    by.write_string(self.contributors[i].said())
+  }
   "trigger=\{HangTrigger::name(self.trigger)} sealed=\{Seal::name(self.sealed_by)} phase=\{if self.startup { "startup" } else { "steady" }} " +
   (if self.page != "" { "page=\{self.page} " } else { "" }) +
   (if self.arranged != "" { "arranged=\{self.arranged} " } else { "" }) +
   (if self.window_w > 0.0 { "window=\{self.window_w.round().to_string()}x\{self.window_h.round().to_string()} " } else { "" }) +
   "active=\{journal_ms(active).to_string()}ms stall=\{journal_ms(self.stall_ms).to_string()}ms work=\{journal_ms(self.work_ms).to_string()}ms busy=\{busy.to_string()}% " +
   "pieces=\{self.pieces} small=\{self.small}/\{journal_ms(self.small_ms).to_string()}ms lost=\{self.lost} by: " +
-  collections::arr_map(self.contributors, fn(w) { w.said() }).join(" | ") +
+  by.to_string() +
   (if self.elided > 0 { " | +\{self.elided}" } else { "" })
 }
 
@@ -1611,7 +1640,8 @@ pub fn Hang::said(self : Hang) -> String {
 pub fn Hang::json(self : Hang) -> codec::Json {
   let active = self.end - self.start
   let mut has_gpu_slow = false
-  let contributors = collections::arr_map(self.contributors, fn(w) {
+  let contributors : Array[codec::Json] = Array::with_capacity(self.contributors.length())
+  for w in self.contributors {
     let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::string(Done::name(w.what))), ("start_ms", codec::Json::number(journal_ms(w.start - self.start))), ("ms", codec::Json::number(journal_ms(w.ms())))])
     if w.notes.length() > 0 {
       let parts : Array[codec::Json] = []
@@ -1659,8 +1689,8 @@ pub fn Hang::json(self : Hang) -> codec::Json {
       }
       o.set("why", codec::Json::string(f.why))
     }
-    codec::Json::object(o)
-  })
+    contributors.push(codec::Json::object(o))
+  }
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("trigger", codec::Json::string(HangTrigger::name(self.trigger))), ("sealed_by", codec::Json::string(Seal::name(self.sealed_by))), ("phase", codec::Json::string(if self.startup { "startup" } else { "steady" })), ("active_ms", codec::Json::number(journal_ms(active))), ("stall_ms", codec::Json::number(journal_ms(self.stall_ms))), ("work_ms", codec::Json::number(journal_ms(self.work_ms))), ("busy_fraction", codec::Json::number(
     if active > 0.0 { (dmin(self.work_ms / active, 1.0) * 100.0).round() / 100.0 } else { 1.0 },
   )), ("pieces", codec::Json::number(self.pieces.to_double())), ("small_count", codec::Json::number(self.small.to_double())), ("small_ms", codec::Json::number(journal_ms(self.small_ms))), ("lost", codec::Json::number(self.lost.to_double())), ("contributors", codec::Json::array(contributors)), ("contributors_elided", codec::Json::number(self.elided.to_double()))])
@@ -1848,12 +1878,12 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
   for p in self.by_page {
     by_page.set(p.0, journal_counts_json([p.1, p.2, p.3, p.4]))
   }
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("shown_ms", codec::Json::number(journal_ms(self.shown_ms))), ("work_ms", codec::Json::number(journal_ms(self.work_ms))), ("frames", codec::Json::number(self.frames.to_double())), ("stalls", codec::Json::number(self.stalls.to_double())), ("late_frames", codec::Json::number(self.late.to_double())), ("blocking", codec::Json::number(self.blocking.to_double())), ("frames_by_ms", codec::Json::Object(collections::ordered_map_from_array([("bounds", codec::Json::array(collections::arr_makei(frame_band_ms.length(), fn(i) { codec::Json::number(frame_band_ms[i]) }))), ("still", journal_counts_json(self.still)), ("still_laid", journal_counts_json(self.still_laid)), ("moved", journal_counts_json(self.moved)), ("moved_laid", journal_counts_json(self.moved_laid))]))), ("by_page", codec::Json::object(by_page))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("shown_ms", codec::Json::number(journal_ms(self.shown_ms))), ("work_ms", codec::Json::number(journal_ms(self.work_ms))), ("frames", codec::Json::number(self.frames.to_double())), ("stalls", codec::Json::number(self.stalls.to_double())), ("late_frames", codec::Json::number(self.late.to_double())), ("blocking", codec::Json::number(self.blocking.to_double())), ("frames_by_ms", codec::Json::Object(collections::ordered_map_from_array([("bounds", journal_bounds_json(frame_band_ms)), ("still", journal_counts_json(self.still)), ("still_laid", journal_counts_json(self.still_laid)), ("moved", journal_counts_json(self.moved)), ("moved_laid", journal_counts_json(self.moved_laid))]))), ("by_page", codec::Json::object(by_page))])
   let extra = summary_extra_of(self)
   match extra {
     Some(e) => {
       if e.late_worst > 0.0 {
-        o.set("late_to_screen", codec::Json::Object(collections::ordered_map_from_array([("bounds", codec::Json::array(collections::arr_makei(late_band_ms.length(), fn(i) { codec::Json::number(late_band_ms[i]) }))), ("counts", journal_counts_json(e.late_counts)), ("worst_ms", codec::Json::number(journal_ms(e.late_worst)))])))
+        o.set("late_to_screen", codec::Json::Object(collections::ordered_map_from_array([("bounds", journal_bounds_json(late_band_ms)), ("counts", journal_counts_json(e.late_counts)), ("worst_ms", codec::Json::number(journal_ms(e.late_worst)))])))
       }
       if e.mem_peak_mb > 0.0 {
         o.set("mem_peak_mb", codec::Json::number(journal_ms(e.mem_peak_mb)))
@@ -1946,6 +1976,19 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
 }
 
 ///|
+fn journal_bounds_json(bounds : FixedArray[Double]) -> codec::Json {
+  let out : Array[codec::Json] = Array::with_capacity(bounds.length())
+  for i in 0..<bounds.length() {
+    out.push(codec::Json::number(bounds[i]))
+  }
+  codec::Json::array(out)
+}
+
+///|
 fn journal_counts_json(counts : Array[Int]) -> codec::Json {
-  codec::Json::array(collections::arr_map(counts, fn(k) { codec::Json::number(k.to_double()) }))
+  let out : Array[codec::Json] = Array::with_capacity(counts.length())
+  for k in counts {
+    out.push(codec::Json::number(k.to_double()))
+  }
+  codec::Json::array(out)
 }
