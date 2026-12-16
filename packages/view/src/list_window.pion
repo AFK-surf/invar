@@ -4196,14 +4196,34 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           // (far from there, more than two of its heights: there at once, as an old view's list's glide far)
           // (far from there, more than two of its heights: there at once, as an old view's list's glide far)
           Some(to) if (to - signals::untracked(at)).abs() <= glide_most * vh => {
+            let to_end = ask is .ToEnd
+            let was_at_foot = s.at_foot()
+            let follows_now = signals::untracked(follows)
             s.held = false
             clear_pins()
+            // (the page asking its end: a field in a row holding it let go of, as the ask taken by its fill does)
+            if to_end {
+              row_let_go(true)
+            }
+            // (at its foot already, at rest there: kept there as it is, however far that comes to be; a glide to where
+            // its foot is now would put it there for good, off it as soon as what it holds grows)
+            if to_end && follows_now && was_at_foot && !s.in_hand() && signals::untracked(fn() { s.rest_now() }) is Option::None {
+              end_glide_set(Option::None)
+              bring_glide.v = Option::None
+              return true
+            }
             match (ask, end_glide.v, s.notch.untracked()) {
               // (back to its foot again while it glides there: on from where it is, as fast as it goes)
               // (back to its foot again while it glides there: on from where it is, as fast as it goes)
               (ToEnd, Some(g), Some(n)) if physical_equal(g, n) =>
               s.glide_on(self, self.cause_at(), dclamp(to, top, most), most)
               _ => s.glide_to(self, self.cause_at(), dclamp(to, top, most))
+            }
+            // (at its foot already or come to it at once, no glide set out: at its foot however far that comes to be,
+            // where it follows it)
+            if to_end && follows_now && s.notch.untracked() is Option::None && (was_at_foot || foot_room.untracked() <= 0.5) {
+              room_held.v = Option::None
+              s.to_foot()
             }
             end_glide_set(match ask {
               .ToEnd => s.notch.untracked()
@@ -5937,10 +5957,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     // (a limit said anew where the one before held it, not moved by the reader since: following its foot still, back at
     // it first, the new one holding it from there: ListPlace::follow_from)
+    // (not on its glide back to its foot: that glide ends where the new one holds it instead, glide_limit)
     let refollow = match place {
       Some(p) if p.from_new => {
         p.from_new = false
-        signals::untracked(capped_now)
+        !on_end_glide && signals::untracked(capped_now)
       }
       _ => false
     }
@@ -5963,7 +5984,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let put_by_caller = put_seen.v != s.put_rev.v
     put_seen.v = s.put_rev.v
     let mut held = (s.held || row_holds) && s.at_foot()
-    let mut follows_foot = signals::untracked(follows) && s.at_foot() && !held
+    // (its glide back to its foot landed in this fill, not taken by another way meanwhile: following its foot from
+    // here, as it was on its way, what came at its foot in the same frame followed too)
+    let lands_at_foot = glide_landed && !put_by_caller && !row_holds && !s.in_hand()
+    let mut follows_foot = signals::untracked(follows) && (s.at_foot() || lands_at_foot) && !held
     // (the anchor as the scroll moved it since; none yet, where the scroll is)
     let start = {
       let all = places(laid.untracked())
@@ -6281,6 +6305,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Option::None => None
     }
     let was_capped = signals::untracked(capped_now)
+    // (its foot asked where it follows it: a limit said with the ask holds it, as one said at its foot; one that follows
+    // no foot goes to it all the same. On its glide back to its foot, the limit is where the glide ends: glide_limit)
+    let to_end_follows = to_end && signals::untracked(follows)
     let mut binds = false
     // (where a limit that stands holds it as it glides back to its foot: that glide's end, fill_put)
     let mut glide_limit : Option[Double] = Option::None
@@ -6492,7 +6519,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         _ => ()
       }
       match from {
-        Some((i, margin)) if (follows_foot || was_capped || glide_landed) && !asked && i < all.length() && all.top(i) - from_edge(margin) < most => {
+        Some((i, margin)) if (follows_foot || to_end_follows || was_capped || glide_landed) && (!asked || to_end_follows) && !on_end_glide && i < all.length() && all.top(i) - from_edge(margin) < most => {
           let lim = dmax(0.0, all.top(i) - from_edge(margin))
           if !pressed_holds {
             top = lim
@@ -6511,7 +6538,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (what meets where it shows, made, going out from the one it is held by, or from its last at its foot: one
       // never measured as it is measured, those past it only once it is, where they start known then; none that was
       // made and still shows let go for one come in over it)
-      let foot = follows_foot || to_end
+      // (its foot asked, held short of it by a limit said with the ask (`binds`): made from where that holds it)
+      let foot = follows_foot || (to_end && !(to_end_follows && binds))
       let mut spans_unknown = false
       let si = if foot {
         // (at its foot, from the last measured that meets where it shows: those come under it, never measured, made
@@ -7212,7 +7240,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         _ => ()
       }
       match from {
-        Some((i, margin)) if (follows_foot || was_capped || glide_landed) && !asked && i < all.length() && all.top(i) - from_edge(margin) < most => {
+        Some((i, margin)) if (follows_foot || to_end_follows || was_capped || glide_landed) && (!asked || to_end_follows) && !on_end_glide && i < all.length() && all.top(i) - from_edge(margin) < most => {
           let lim = dmax(0.0, all.top(i) - from_edge(margin))
           if !pressed_holds {
             top = lim
@@ -7381,12 +7409,41 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if top < dmax(0.0, whole_now() - vh) - 0.5 {
           s.put_quiet(top)
         }
+      } else if follows_foot && !s.at_foot() {
+        // (its glide back to its foot landed here (lands_at_foot): at its foot however far that comes to be; at the
+        // foot of the room kept under its blocks, put there and held as below, followed again once that is taken)
+        if foot_room.untracked() <= 0.5 {
+          s.held = false
+          row_let_go(false)
+          room_held.v = Option::None
+          s.to_foot()
+        } else {
+          s.put_quiet(top)
+          if room_held.v is Option::None {
+            let ks = signals::untracked(keys)
+            room_held.v = Some((top, ks.length(), collections::arr_last(ks)))
+          }
+        }
       } else if !follows_foot && s.at_foot() {
         // (held by what was pressed, off its foot from where it was there)
         s.put_quiet(top)
       } else if !follows_foot && (top - x).abs() > 0.000001 {
         if s.as_list && !asked {
+          let was = s.notch.untracked()
           s.grew_above(top - x)
+          // (its glide moved with what it shows, the same glide still: on its way back to its foot, or to a key brought)
+          match (was, s.notch.untracked()) {
+            (Some(w), Some(n)) if !physical_equal(w, n) => {
+              if end_glide.v is Some(g) && physical_equal(g, w) {
+                end_glide_set(Some(n))
+              }
+              match bring_glide.v {
+                Some((g, bk, boff)) if physical_equal(g, w) => bring_glide.v = Some((n, bk, boff))
+                _ => ()
+              }
+            }
+            _ => ()
+          }
         } else {
           s.put_quiet(top)
         }
@@ -7456,6 +7513,19 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               s.glide_to(self, t, to)
             } else {
               s.glide_on(self, t, to, most)
+            }
+            // (come to its foot at once, its glide ended here: at its foot however far that comes to be, where it
+            // follows it and nothing holds it short of it)
+            if s.notch.untracked() is Option::None &&
+            glide_limit is Option::None &&
+            signals::untracked(follows) &&
+            foot_room.untracked() <= 0.5 &&
+            !held &&
+            !binds {
+              s.held = false
+              row_let_go(false)
+              room_held.v = Option::None
+              s.to_foot()
             }
             end_glide_set(s.notch.untracked())
           }

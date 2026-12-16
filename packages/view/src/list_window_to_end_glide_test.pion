@@ -1,0 +1,611 @@
+// A list at its foot told to glide there again (ListPlace::to_end, glide=true) keeps following its foot as rows come
+// after; one whose glide back to its foot lands in the frame rows come follows them from that frame on.
+
+import "collections"
+import "signals"
+
+///|
+/// A list 300 by 200 of `keys` (every row 40 tall, row 20 as tall as `tall20`, row 2 as tall as `tall2` says as it
+/// changes; every row focusable, `ids` its node as last made) that follows its foot where `follows` says, a row gone
+/// leaving its room where `leaves`, settled at its foot; `t` its clock.
+struct TgList {
+  tree : Tree
+  sc : Scroll
+  place : ListPlace[Int]
+  keys : signals::Signal[Array[Int]]
+  tall2 : signals::Signal[Double]
+  ids : collections::OrderedMap[Int, NodeId]
+  t : signals::Ref[Double]
+}
+
+///|
+fn tg_list(n : Int, follows : Bool, tall20? : Double, leaves? : Bool) -> TgList {
+  let tall20 = tall20.unwrap_or(40.0)
+  let leaves = leaves.unwrap_or(false)
+  let keys_sig = signals::signal_by(p4_keys(n), same=p4_arr_eq)
+  let tall2 = signals::signal(40.0)
+  let ids : collections::OrderedMap[Int, NodeId] = collections::ordered_map_new()
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    if leaves {
+      root.transitions_only()
+    }
+    root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        v.height(fn() { Some(if k == 20 { tall20 } else if k == 2 { tall2.get() } else { 40.0 }) }).ground(0x111111FFL)
+        v.focusable(true) |> ignore
+        ids.set(k, v.id())
+        v.words("row-" + k.to_string()) |> ignore
+      },
+      est=40.0,
+      follows=fn() { follows },
+      leaves_room=fn(_) { leaves },
+      flips=false,
+      at_once=!leaves,
+      place~,
+    ) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  place.to_end(glide=false)
+  tree.frame(300.0, 200.0, now=16.0) |> ignore
+  TgList::{ tree, sc, place, keys: keys_sig, tall2, ids, t: signals::ref_new(16.0) }
+}
+
+///|
+/// Row `k`'s node given the focus.
+fn tg_focus(l : TgList, k : Int) -> Unit {
+  let id = collections::ordered_map_get_mapkey(l.ids, k)
+  p4_assert(id is Some(_) && l.tree.focus_to(id), "row-\{k} takes the focus")
+  p4_assert(l.tree.focus_row_list is Some(_), "row-\{k}'s focus is in the list's row")
+}
+
+///|
+/// Frames till its glide back to its foot has landed and one more.
+fn tg_land(l : TgList) -> Unit {
+  let rest = l.sc.glides_till().unwrap_or(l.t.v)
+  while l.t.v < rest {
+    tg_frame(l, l.t.v + 16.0)
+  }
+}
+
+///|
+fn tg_frame(l : TgList, at : Double) -> Unit {
+  l.t.v = at
+  l.tree.frame(300.0, 200.0, now=at) |> ignore
+}
+
+///|
+fn tg_run(l : TgList, ms : Double) -> Unit {
+  let end = l.t.v + ms
+  while l.t.v < end {
+    tg_frame(l, l.t.v + 16.0)
+  }
+}
+
+///|
+fn tg_y(l : TgList, k : Int) -> Double {
+  match p4_row_screen_y(l.tree, "row-" + k.to_string()) {
+    Some(y) => y
+    None => -1000.0
+  }
+}
+
+///|
+/// Wheeled `dy` (less: toward its top), till it is at rest.
+fn tg_wheel(l : TgList, dy : Double) -> Unit {
+  l.t.v = l.t.v + 16.0
+  l.tree.wheel_at(150.0, 100.0, 0.0, dy, 0, l.t.v) |> ignore
+  tg_run(l, 1500.0)
+}
+
+///|
+/// Rows come after a list at its foot is told to glide there (`frame_between`: a frame between the two), then more
+/// rows a frame later: its last row at its foot each time.
+fn tg_glide_at_foot(n : Int, frame_between : Bool) -> Array[String] {
+  let bad : Array[String] = []
+  let l = tg_list(n, true)
+  l.place.to_end(glide=true)
+  if frame_between {
+    tg_run(l, 16.0)
+  }
+  l.keys.set(p4_keys(n + 6))
+  tg_run(l, 500.0)
+  let y1 = tg_y(l, n + 5)
+  let at1 = l.sc.at_foot_now()
+  l.keys.set(p4_keys(n + 8))
+  tg_run(l, 500.0)
+  let y2 = tg_y(l, n + 7)
+  let at2 = l.sc.at_foot_now()
+  l.tree.dispose()
+  let tag = "n=\{n} frame_between=\{frame_between}"
+  if (y1 - 160.0).abs() > 1.0 || !at1 {
+    bad.push(tag + ": first rows come, row-\{n + 5} at \{y1} (want 160), at_foot_now \{at1}")
+  }
+  if (y2 - 160.0).abs() > 1.0 || !at2 {
+    bad.push(tag + ": more rows come, row-\{n + 7} at \{y2} (want 160), at_foot_now \{at2}")
+  }
+  bad
+}
+
+///|
+test "list to_end glide: a short list at its foot (nothing to scroll) follows rows come after" {
+  let bad : Array[String] = []
+  for fb in [false, true] {
+    for line in tg_glide_at_foot(2, fb) {
+      bad.push(line)
+    }
+  }
+  p4_assert(bad.length() == 0, bad.join(" || "))
+}
+
+///|
+test "list to_end glide: a long list at its foot follows rows come after" {
+  let bad : Array[String] = []
+  for fb in [false, true] {
+    for line in tg_glide_at_foot(12, fb) {
+      bad.push(line)
+    }
+  }
+  p4_assert(bad.length() == 0, bad.join(" || "))
+}
+
+///|
+/// A list of 20 rows wheeled 200 up from its foot glides back to it (to_end, glide=true); rows `more` come (and
+/// `limit` is said) in the frame the glide lands in, at the moment it rests.
+fn tg_landing(more : Array[Int], tall20 : Double, limit : Option[(Int, Double)]) -> (TgList, Double) {
+  let l = tg_list(20, true, tall20~)
+  tg_wheel(l, -200.0)
+  l.place.to_end(glide=true)
+  tg_run(l, 16.0)
+  let rest = match l.sc.glides_till() {
+    Some(r) => r
+    None => {
+      p4_assert(false, "gliding back to its foot")
+      0.0
+    }
+  }
+  while l.t.v + 16.0 < rest {
+    tg_frame(l, l.t.v + 16.0)
+  }
+  let ks = p4_keys(20)
+  for k in more {
+    ks.push(k)
+  }
+  l.keys.set(ks)
+  match limit {
+    Some((k, margin)) => l.place.follow_from(Some(k), margin~)
+    None => ()
+  }
+  tg_frame(l, rest)
+  (l, rest)
+}
+
+///|
+test "list to_end glide: rows come in the frame the glide lands are followed from that frame on" {
+  let (l, _) = tg_landing([20, 21], 40.0, None)
+  let y_land = tg_y(l, 21)
+  let at_land = l.sc.at_foot_now()
+  tg_run(l, 16.0)
+  let y_next = tg_y(l, 21)
+  l.keys.set(p4_keys(24))
+  tg_run(l, 500.0)
+  let y_more = tg_y(l, 23)
+  let at_more = l.sc.at_foot_now()
+  l.tree.dispose()
+  p4_assert((y_land - 160.0).abs() <= 1.0 && at_land, "landing frame: row-21 at \{y_land} (want 160), at_foot_now \{at_land}")
+  p4_assert((y_next - 160.0).abs() <= 1.0, "frame after: row-21 at \{y_next} (want 160)")
+  p4_assert((y_more - 160.0).abs() <= 1.0 && at_more, "more rows: row-23 at \{y_more} (want 160), at_foot_now \{at_more}")
+}
+
+///|
+test "list to_end glide: a limit said in the frame the glide lands holds it there, no further" {
+  let (l, _) = tg_landing([20, 21], 400.0, Some((20, 24.0)))
+  let y_land = tg_y(l, 20)
+  p4_assert((y_land - 24.0).abs() <= 1.0, "held by row-20 at 24 in the frame it lands: at \{y_land}")
+  tg_run(l, 1500.0)
+  let y20 = tg_y(l, 20)
+  let at_foot = l.sc.at_foot_now()
+  let follows = l.sc.follows_now()
+  l.tree.dispose()
+  p4_assert((y20 - 24.0).abs() <= 1.0, "row-20 held at 24, at \{y20}")
+  p4_assert(!at_foot && follows, "held by its limit: at_foot_now \{at_foot}, follows_now \{follows}")
+}
+
+///|
+test "list to_end glide: a list that follows no foot is not kept at it by a glide there" {
+  for n in [2, 12] {
+    let l = tg_list(n, false)
+    tg_run(l, 100.0)
+    let before = tg_y(l, n - 1)
+    l.place.to_end(glide=true)
+    l.keys.set(p4_keys(n + 6))
+    tg_run(l, 500.0)
+    let after = tg_y(l, n - 1)
+    let at_foot = l.sc.at_foot_now()
+    l.tree.dispose()
+    p4_assert((after - before).abs() <= 1.0, "n=\{n}: row-\{n - 1} stays where it was, \{before} -> \{after}")
+    p4_assert(!at_foot, "n=\{n}: rows come under it, it is off its foot")
+  }
+}
+
+///|
+test "list to_end glide: its foot come up over where the glide has it ends the glide at its foot, followed from there" {
+  let l = tg_list(20, true)
+  tg_wheel(l, -200.0)
+  l.place.to_end(glide=true)
+  tg_run(l, 96.0)
+  let gliding = l.sc.glides_to_foot()
+  // (rows gone from its end: its foot above where the glide has it now)
+  l.keys.set(p4_keys(15))
+  tg_run(l, 16.0)
+  let y_cut = tg_y(l, 14)
+  l.keys.set(p4_keys(18))
+  tg_run(l, 1500.0)
+  let y_more = tg_y(l, 17)
+  let at_more = l.sc.at_foot_now()
+  l.tree.dispose()
+  p4_assert(gliding, "on its glide back to its foot")
+  p4_assert((y_cut - 160.0).abs() <= 1.0, "rows gone: at its foot, row-14 at \{y_cut} (want 160)")
+  p4_assert((y_more - 160.0).abs() <= 1.0 && at_more, "rows come: row-17 at \{y_more} (want 160), at_foot_now \{at_more}")
+}
+
+///|
+test "list to_end glide: a field in a row holding it at its foot is let go of by to_end, the next one holds it again" {
+  for n in [2, 12] {
+    let l = tg_list(n, true)
+    tg_focus(l, n - 1)
+    l.place.to_end(glide=true)
+    l.keys.set(p4_keys(n + 6))
+    tg_run(l, 500.0)
+    let y_come = tg_y(l, n + 5)
+    let at_come = l.sc.at_foot_now()
+    p4_assert((y_come - 160.0).abs() <= 1.0 && at_come, "n=\{n}: rows come followed, row-\{n + 5} at \{y_come} (want 160), at_foot_now \{at_come}")
+    // (the focus come into another row: held where it is from there, as before)
+    tg_focus(l, n + 5)
+    tg_run(l, 16.0)
+    let y_held = tg_y(l, n + 5)
+    l.keys.set(p4_keys(n + 8))
+    tg_run(l, 500.0)
+    let y_after = tg_y(l, n + 5)
+    l.tree.dispose()
+    p4_assert((y_after - y_held).abs() <= 1.0, "n=\{n}: held by the new row's field, row-\{n + 5} \{y_held} -> \{y_after}")
+  }
+}
+
+///|
+test "list to_end glide: the reader moving it off its foot as the glide lands is not taken back to it by rows come" {
+  for between in [false, true] {
+    let l = tg_list(20, true)
+    tg_wheel(l, -100.0)
+    l.place.to_end(glide=true)
+    tg_run(l, 16.0)
+    tg_land(l)
+    if between {
+      tg_run(l, 16.0)
+    }
+    let y17 = tg_y(l, 17)
+    // (a key's line up: Scroll::moved, as scroll_keys does)
+    l.sc.moved(l.t.v, -80.0) |> ignore
+    l.keys.set(p4_keys(22))
+    tg_run(l, 500.0)
+    let y_after = tg_y(l, 17)
+    let at_foot = l.sc.at_foot_now()
+    l.tree.dispose()
+    p4_assert((y17 - 80.0).abs() <= 1.0, "between=\{between}: landed at its foot, row-17 at \{y17} (want 80)")
+    p4_assert((y_after - 160.0).abs() <= 1.0 && !at_foot, "between=\{between}: moved up 80 and left there, row-17 at \{y_after} (want 160), at_foot_now \{at_foot}")
+  }
+}
+
+///|
+test "list to_end glide: a row over what shows growing as it glides back moves the glide with it, still landing at its foot" {
+  let l = tg_list(20, true)
+  tg_wheel(l, -360.0)
+  l.place.to_end(glide=true)
+  tg_run(l, 48.0)
+  let gliding = l.sc.glides_to_foot()
+  l.tall2.set(120.0)
+  tg_run(l, 1500.0)
+  let y19 = tg_y(l, 19)
+  let at_foot = l.sc.at_foot_now()
+  l.keys.set(p4_keys(22))
+  tg_run(l, 500.0)
+  let y21 = tg_y(l, 21)
+  l.tree.dispose()
+  p4_assert(gliding, "on its glide back to its foot")
+  p4_assert((y19 - 160.0).abs() <= 1.0 && at_foot, "landed at its foot: row-19 at \{y19} (want 160), at_foot_now \{at_foot}")
+  p4_assert((y21 - 160.0).abs() <= 1.0, "rows come followed: row-21 at \{y21} (want 160)")
+}
+
+///|
+test "list bring glide: a row over what shows growing as it glides moves the glide with it, the row brought where it was asked" {
+  let l = tg_list(20, true)
+  l.place.bring(8, glide=true)
+  tg_run(l, 48.0)
+  l.tall2.set(120.0)
+  tg_run(l, 1500.0)
+  let y8 = tg_y(l, 8)
+  l.tree.dispose()
+  p4_assert(y8.abs() <= 1.0, "row-8 brought to the top: at \{y8}")
+}
+
+///|
+test "list to_end glide: told to its foot over room kept under its rows, it follows its foot again once rows take that room" {
+  let l = tg_list(20, true, leaves=true)
+  // (its last row gone at its foot, leaving its room; wheeled up less than that room, part of it still showing)
+  transition(fn() { l.keys.set(p4_keys(19)) })
+  tg_run(l, 500.0)
+  let y18_room = tg_y(l, 18)
+  tg_wheel(l, -20.0)
+  l.place.to_end(glide=true)
+  tg_run(l, 16.0)
+  tg_land(l)
+  tg_run(l, 500.0)
+  let y18 = tg_y(l, 18)
+  // (rows come, followed over what is left of the room as it landed)
+  l.keys.set(p4_keys(20))
+  tg_run(l, 500.0)
+  l.keys.set(p4_keys(21))
+  tg_run(l, 500.0)
+  let y20 = tg_y(l, 20)
+  let at_foot = l.sc.at_foot_now()
+  l.tree.dispose()
+  p4_assert((y18_room - 120.0).abs() <= 1.0, "its room left: row-18 at \{y18_room} (want 120)")
+  p4_assert(y18 > 120.5 && y18 < 159.5, "landed over what is left of the room: row-18 at \{y18}")
+  p4_assert((y20 - y18).abs() <= 1.0 && at_foot, "rows come followed over what is left of the room: row-20 at \{y20} (want \{y18}), at_foot_now \{at_foot}")
+}
+
+///|
+test "list bring glide: its end come up over where the glide has it, a row over the one brought growing after still moves the glide" {
+  let l = tg_list(20, true)
+  l.place.bring(5, glide=true)
+  tg_run(l, 48.0)
+  // (rows gone from its end: its foot above where the glide has it now)
+  l.keys.set(p4_keys(12))
+  tg_run(l, 16.0)
+  l.tall2.set(120.0)
+  tg_run(l, 1500.0)
+  let y5 = tg_y(l, 5)
+  l.tree.dispose()
+  p4_assert(y5.abs() <= 1.0, "row-5 brought to the top: at \{y5}")
+}
+
+///|
+/// Rows 100 and 102 40 tall, 101 200, 103 280, the rest 40.
+fn tg_turn_tall(k : Int) -> Double {
+  if k == 101 {
+    200.0
+  } else if k == 103 {
+    280.0
+  } else {
+    40.0
+  }
+}
+
+///|
+test "list to_end glide: held by a limit, glided back with another limit said in the same turn, it glides on to that one" {
+  let bad : Array[String] = []
+  for late in [false, true] {
+    // (turn 1: held by row 100's top 24 under its top)
+    let l = lf_list(lf_keys([]), tg_turn_tall, 40.0, 0.0)
+    l.keys.set(lf_keys([100, 101]))
+    l.place.follow_from(Some(100), margin=24.0)
+    lf_run(l, 1500.0)
+    let y100 = lf_y(l, 100)
+    let x0 = l.sc.at(l.tree)
+    // (turn 2: its rows come (laid out a frame before, `late`), the page gliding to its foot and saying the new limit
+    // at once)
+    l.keys.set(lf_keys([100, 101, 102, 103]))
+    if late {
+      lf_run(l, 16.0)
+    }
+    let x1 = l.sc.at(l.tree)
+    // (said as an input at the moment of the frame that lays it out: the glide set out at that frame's moment, not
+    // moved yet as that frame's fill runs)
+    let at = l.t.v + 16.0
+    l.tree.event(at, fn() {
+      l.place.to_end(glide=true)
+      l.place.follow_from(Some(102), margin=24.0)
+    })
+    l.t.v = at
+    l.tree.frame(300.0, 200.0, now=at) |> ignore
+    let gliding = l.sc.glides_to_foot()
+    let mid_x = l.sc.at(l.tree)
+    lf_run(l, 1500.0)
+    let y102 = lf_y(l, 102)
+    let at_foot = l.sc.at_foot_now()
+    let follows = l.sc.follows_now()
+    l.tree.dispose()
+    let tag = "late=\{late}: turn 1 row-100 at \{y100} x \{x0} then \{x1}; "
+    if (y100 - 24.0).abs() > 1.0 || !gliding || mid_x < x1 - 1.0 || mid_x > 696.0 - 1.0 {
+      bad.push(tag + "first frame of the glide: gliding \{gliding}, at \{mid_x} (want from \{x1} on, short of 696)")
+    }
+    if (y102 - 24.0).abs() > 1.0 || at_foot || !follows {
+      bad.push(tag + "held by the new limit: row-102 at \{y102}, at_foot_now \{at_foot}, follows_now \{follows}")
+    }
+  }
+  p4_assert(bad.length() == 0, bad.join(" || "))
+}
+
+///|
+test "list to_end: a limit said with it, after it, holds the list from the frame it is laid out in" {
+  let bad : Array[String] = []
+  for est in [40.0, 96.0] {
+    for late in [false, true] {
+      for budget in [false, true] {
+        let room = 0.0
+        let l = lf_list(lf_keys([]), lf_tall, est, room)
+        lf_wheel(l, -200.0)
+        // (a long reply come while read up (laid out a frame before, `late`), the page bringing it to its foot at once
+        // and holding it by the reply's top)
+        l.keys.set(lf_keys([100, 101]))
+        if late {
+          lf_run(l, 16.0)
+        }
+        let at = l.t.v + 16.0
+        l.tree.event(at, fn() {
+          l.place.to_end(glide=false)
+          l.place.follow_from(Some(100), margin=24.0)
+        })
+        l.t.v = at
+        // (each frame under a budget of 1 ms where `budget`, a unit of its work spent before the first one's fill: that
+        // fill let go of after its first pass, for the next frame)
+        let frame = fn(spent : Bool) {
+          if budget {
+            l.tree.begin_frame_budget(l.now_ms.v + 1.0, fn() { l.now_ms.v })
+            if spent {
+              l.tree.note_frame_work_done()
+              l.now_ms.v = l.now_ms.v + 5.0
+            }
+          }
+          l.tree.frame(300.0, 200.0, now=l.t.v) |> ignore
+          if budget {
+            l.tree.end_frame_budget()
+            l.now_ms.v = l.now_ms.v + 16.0
+          }
+        }
+        // (never at its foot meanwhile, nor row-100 drawn over the limit: not put at its foot first, then held)
+        let jumps : Array[String] = []
+        // (counted at 40, the long reply under row-100 fits by what is counted, so the limit cannot bind till it is
+        // measured; the first frame's budget spent before its fill, no row is made or measured in it, the list put
+        // where its foot is counted, nothing drawn over the limit: that frame alone not judged by at_foot_now)
+        let look = fn(f : Int) {
+          let y = lf_y(l, 100)
+          let foot_judged = !(f == 0 && budget && est <= 40.0)
+          if (foot_judged && l.sc.at_foot_now()) || (y > -1000.0 && y < 24.0 - 1.0) {
+            jumps.push("frame \{f}: row-100 at \{y}, at_foot_now \{l.sc.at_foot_now()}")
+          }
+        }
+        frame(true)
+        look(0)
+        // (the frames it takes to lay it out whole: one without a budget)
+        let mut f = 0
+        while l.tree.has_deferred_fills() {
+          f = f + 1
+          l.t.v = l.t.v + 16.0
+          frame(false)
+          look(f)
+        }
+        if jumps.length() > 0 {
+          bad.push("est=\{est} late=\{late} budget=\{budget}: " + jumps.join(", "))
+        }
+        let first = lf_y(l, 100)
+        let first_follows = l.sc.follows_now()
+        let first_foot = l.sc.at_foot_now()
+        lf_run(l, 500.0)
+        let later = lf_y(l, 100)
+        l.tree.dispose()
+        if (first - 24.0).abs() > 1.0 || !first_follows || first_foot || (later - 24.0).abs() > 1.0 {
+          bad.push("est=\{est} late=\{late} budget=\{budget}: row-100 first \{first} later \{later} (want 24), follows_now \{first_follows}, at_foot_now \{first_foot}")
+        }
+      }
+    }
+  }
+  p4_assert(bad.length() == 0, bad.join(" || "))
+}
+
+///|
+/// Said as an input at the moment of the next frame, that frame drawn then.
+fn tg_said_at_frame(tree : Tree, t : signals::Ref[Double], f : () -> Unit) -> Unit {
+  let at = t.v + 16.0
+  tree.event(at, f)
+  t.v = at
+  tree.frame(300.0, 200.0, now=at) |> ignore
+}
+
+///|
+test "list to_end glide: held by a limit, all its rows measured, a new limit said with the glide is where it glides to, no step" {
+  // (rows 100 and 102 40 tall, 101 200, 103 280: held by 100 at 456, by 102 at 696, its foot at 840)
+  let l = lf_list(lf_keys([100, 101, 102, 103]), tg_turn_tall, 40.0, 0.0)
+  l.place.follow_from(Some(100), margin=24.0)
+  lf_run(l, 1500.0)
+  let x0 = l.sc.at(l.tree)
+  tg_said_at_frame(l.tree, l.t, fn() {
+    l.place.to_end(glide=true)
+    l.place.follow_from(Some(102), margin=24.0)
+  })
+  let gliding = l.sc.glides_to_foot()
+  let xs = [l.sc.at(l.tree)]
+  for _f in 0..<60 {
+    lf_run(l, 16.0)
+    xs.push(l.sc.at(l.tree))
+  }
+  let y102 = lf_y(l, 102)
+  let follows = l.sc.follows_now()
+  let at_foot = l.sc.at_foot_now()
+  l.tree.dispose()
+  let mut steps = ""
+  let mut prev = x0
+  for x in xs {
+    if x < prev - 0.5 || x - prev > 60.0 {
+      steps = steps + " \{prev}->\{x}"
+    }
+    prev = x
+  }
+  p4_assert((x0 - 456.0).abs() <= 1.0, "held by row-100 at 456 first: at \{x0}")
+  p4_assert(gliding && xs[0] < 696.0 - 1.0, "on its glide as the frame it is said in is drawn: gliding \{gliding}, at \{xs[0]}")
+  p4_assert(steps == "", "glided on without a step:" + steps)
+  p4_assert((y102 - 24.0).abs() <= 1.0 && follows && !at_foot, "held by row-102 at 24: at \{y102}, follows_now \{follows}, at_foot_now \{at_foot}")
+}
+
+///|
+test "list to_end glide: the wheel turned after the glide landed, its own glide landing too, leaves it where the reader put it" {
+  let bad : Array[String] = []
+  for dy in [-5.0, -10.0, -40.0] {
+    for between in [false, true] {
+      let l = tg_list(20, true)
+      tg_wheel(l, -100.0)
+      l.place.to_end(glide=true)
+      tg_run(l, 16.0)
+      tg_land(l)
+      if between {
+        tg_run(l, 16.0)
+      }
+      // (the wheel's notch turned after the glide landed: a glide of the reader's own, let land)
+      l.t.v = l.t.v + 16.0
+      l.tree.wheel_at(150.0, 100.0, 0.0, dy, wheel_notch, l.t.v) |> ignore
+      let notched = match l.sc.notch.untracked() {
+        Some(n) => n.by_user
+        None => false
+      }
+      tg_run(l, 500.0)
+      let landed = l.sc.is_notch_landed()
+      if !notched || landed {
+        bad.push("dy=\{dy} between=\{between}: the wheel's own glide by the reader \{notched}, landed as a page's \{landed}")
+      }
+      let y17 = tg_y(l, 17)
+      l.keys.set(p4_keys(22))
+      tg_run(l, 500.0)
+      let y_after = tg_y(l, 17)
+      let at_foot = l.sc.at_foot_now()
+      l.tree.dispose()
+      if y17 < 80.0 + 1.0 || (y_after - y17).abs() > 1.0 || at_foot {
+        bad.push("dy=\{dy} between=\{between}: row-17 \{y17} -> \{y_after}, at_foot_now \{at_foot}")
+      }
+    }
+  }
+  p4_assert(bad.length() == 0, bad.join(" || "))
+}
+
+///|
+test "list to_end: a list that follows no foot goes to it, a limit said with the ask not holding it there" {
+  let l = tg_list(20, false)
+  tg_wheel(l, -300.0)
+  tg_said_at_frame(l.tree, l.t, fn() {
+    l.place.to_end(glide=false)
+    l.place.follow_from(Some(15), margin=24.0)
+  })
+  tg_run(l, 500.0)
+  let y19 = tg_y(l, 19)
+  let asking = l.place.asking()
+  l.keys.set(p4_keys(22))
+  tg_run(l, 500.0)
+  let y_after = tg_y(l, 19)
+  l.tree.dispose()
+  p4_assert((y19 - 160.0).abs() <= 1.0, "at its foot: row-19 at \{y19} (want 160)")
+  p4_assert(!asking, "nothing left asked")
+  p4_assert((y_after - 160.0).abs() <= 1.0, "rows come, not followed: row-19 at \{y_after} (want 160)")
+}

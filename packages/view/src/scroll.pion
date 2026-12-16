@@ -840,11 +840,12 @@ fn Scroll::stopped(self : Scroll, t : Double) -> Double {
       self.scrolled_at(t)
     }
   }
-  // (a page's list's notches easing in: as far as they came)
+  // (a page's list's notches easing in: as far as they came; one landed already no longer landed, whatever stops it
+  // now is another way's)
+  self.set_notch_landed(false)
   if self.notch.untracked() is Some(_) {
     (self.settle_off.v)()
     self.settle_off.v = fn() { }
-    self.set_notch_landed(false)
     self.notch.set(Option::None)
   }
   if self.fling.untracked() is Some(f) {

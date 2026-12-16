@@ -665,7 +665,7 @@ fn Scroll::glide_on(self : Scroll, v : View, t : Double, to : Double, most : Dou
   (self.settle_off.v)()
   self.settle_off.v = fn() { }
   if total <= 0.0 {
-    self.set_notch_landed(true)
+    self.set_notch_landed(!n.by_user)
     self.notch.set(Option::None)
     self.x.set(to)
     self.list_settles(v, t)
@@ -698,7 +698,8 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
     }
     self.fling.set(Option::None)
     self.past.set(Option::None)
-    self.set_notch_landed(notch is Some(_))
+    // (landed: a glide its page asked for (Notch's by_user), not the wheel's: what the list it is told to follows by)
+    self.set_notch_landed(match notch { Some(n) => !n.by_user, None => false })
     self.notch.set(Option::None)
     let top = signals::untracked(fn() { self.top_now() })
     match (flung, notch) {
