@@ -226,6 +226,18 @@ pub fn NavController::scrim_alpha_at[T](self : NavController[T], now : Double) -
 
 /// Push a new page onto the stack with a parallax slide-in transition (instant if `reduced_motion()`).
 pub fn NavController::push[T](self : NavController[T], key : String, route : T) -> Unit {
+  let t = self.now()
+  // (sent while a pop goes and has moved: the page it reveals goes back under from where it is drawn, the new page
+  // coming in from where the one popped was, as fast; else (a pop not yet on its way: the page under still off the
+  // stage) from a whole width off)
+  let (start_p, start_v) = match self.mode {
+    NavMode::Popping => {
+      let (p, v) = self.way.at(t)
+      let p = clamp_unit(p)
+      if p > 0.001 { (p, v) } else { (1.0, 0.0) }
+    }
+    _ => (1.0, 0.0)
+  }
   self.cancel_settle()
   self.leaving = None
   self.drag_active = false
@@ -239,10 +251,9 @@ pub fn NavController::push[T](self : NavController[T], key : String, route : T) 
     self.bump()
     return
   }
-  let t = self.now()
   self.mode = NavMode::Pushing
-  self.way.put(1.0)
-  self.way.go(0.0, self.transition.spring, at=t)
+  self.way.put(start_p)
+  self.way.go(0.0, self.transition.spring, at=t, velocity=start_v)
   if !self.way.goes_at(t) {
     self.mode = NavMode::Idle
     self.way.put(0.0)
