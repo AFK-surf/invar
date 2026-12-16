@@ -246,7 +246,14 @@ static int mb_inst_zero_delta_exact(const float *e, int32_t m) {
   return 1;
 }
 
+#ifdef MB_DRIVE_HOST
+// (the host's frames drawn alone ended: the app draws again)
+static void mb_drive_group_said(void);
+#endif
 MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *moves, int32_t n) {
+#ifdef MB_DRIVE_HOST
+  mb_drive_group_said();
+#endif
   mb_host_group_drop(id);
   if (id <= 0 || n < 0) return;
   mb_group g = {id, n, (float *)malloc(sizeof(float) * MB_GROUP_INST * (size_t)(n > 0 ? n : 1)),
@@ -556,6 +563,36 @@ static int32_t mb_group_out(float *d, int32_t room, const float *h, int32_t *len
 
 // The frame `buf` (`count` float32 instances) into `f` as floats (at most count * MB_GROUP_INST of them), each header
 // drawn out in place; where `cull`, cullable off-clip instances compacted out. The instances written (always <= count).
+// What a header's group wrote (`n` instances at `s`) faded out as one by `fade` (its header's 11th), as the app's
+// ride_fade_out has it (ui/view_ride.pion): each instance's opacity, outside a layer's own (kinds 14..15) save its
+// closing one, times 1 - fade; a rect's border colour, a gradient's end, a horizontal-gradient glyph's right alpha
+// and a gradient shape's end alpha with it.
+static inline void mb_group_fade_out(float *s, int32_t n, float fade) {
+  double keep = 1.0 - (double)fade;
+  int depth = 0;
+  for (int32_t j = 0; j < n; j++) {
+    float *b = s + (size_t)j * MB_GROUP_INST;
+    float kind = b[5];
+    if (kind == 14.0f) {
+      depth++;
+      continue;
+    }
+    if (kind == 15.0f) {
+      depth = depth > 0 ? depth - 1 : 0;
+      if (depth == 0) b[11] = (float)((double)b[11] * keep);
+      continue;
+    }
+    if (depth != 0) continue;
+    b[11] = (float)((double)b[11] * keep);
+    if (kind == 0.0f || kind == 16.0f) {
+      b[15] = (float)((double)b[15] * keep);
+    } else if ((kind == 1.0f && b[4] > 0.5f) ||
+               (kind == 11.0f && b[23] == 0.0f && (b[21] != 0.0f || b[22] != 0.0f))) {
+      b[39] = (float)((double)b[39] * keep);
+    }
+  }
+}
+
 // Where `sf`, the MB_SCAN_* flags of the instances written added to it (mb_group_out).
 static inline int32_t mb_groups_floats_as(float *f, const float *buf, int32_t count, int cull, uint32_t *sf) {
   int32_t k = 0, out = 0, lens_rem = 0;
@@ -581,7 +618,10 @@ static inline int32_t mb_groups_floats_as(float *f, const float *buf, int32_t co
       continue;
     }
     int32_t used = 0;
-    out += mb_group_out(f + (size_t)out * MB_GROUP_INST, count - k, h, &lens_rem, &used, 0, cull, sf);
+    int32_t wrote = mb_group_out(f + (size_t)out * MB_GROUP_INST, count - k, h, &lens_rem, &used, 0, cull, sf);
+    // (how far what it holds fades out as one: its 11th, a slide's alpha where the host moves headers by paths)
+    if (h[11] != 0.0f) mb_group_fade_out(f + (size_t)out * MB_GROUP_INST, wrote, h[11]);
+    out += wrote;
     k += used;
   }
   return out;
@@ -649,10 +689,9 @@ static inline void mb_drive_stop(mb_drive *d) {
   d->lost = 0;
 }
 
-// The app presented a frame (`count` instances, its headers not drawn out): its own frames end, that frame kept as the
-// one the frames to come are drawn from.
-static inline void mb_drive_presented(mb_drive *d, const float *buf, int32_t count) {
-  mb_drive_stop(d);
+// The frame the frames to come are drawn from (`count` instances, its headers not drawn out: @hostapi.self_drive's),
+// kept; the paths said for it kept as they are. Not kept (no memory): none of the frames to come its own.
+static inline void mb_drive_keep(mb_drive *d, const float *buf, int32_t count) {
   d->n = 0;
   if (count <= 0 || !buf) return;
   if (d->cap < count) {
@@ -663,6 +702,13 @@ static inline void mb_drive_presented(mb_drive *d, const float *buf, int32_t cou
   }
   memcpy(d->inst, buf, sizeof(float) * (size_t)count * MB_GROUP_INST);
   d->n = count;
+}
+
+// The app presented a frame (`count` instances, its headers not drawn out): its own frames end, that frame kept as the
+// one the frames to come are drawn from.
+static inline void mb_drive_presented(mb_drive *d, const float *buf, int32_t count) {
+  mb_drive_stop(d);
+  mb_drive_keep(d, buf, count);
 }
 
 // Group `id`'s header moved by the path the numbers say (ui::head_way_numbers, `len` of them) as the host draws alone:
@@ -742,5 +788,21 @@ static inline void mb_drive_free(mb_drive *d) {
   free(d->ways);
   memset(d, 0, sizeof *d);
 }
+
+// A host that draws frames alone (MB_DRIVE_HOST: iOS, ios_app.m) says so and keeps an mb_drive for its window; every
+// other says it does not (@hostapi.ways_here false), so the app never hands it frames to draw (group_way, self_drive).
+#ifndef MB_DRIVE_HOST
+MB_GROUPS_C int32_t mb_host_ways_here(void) { return 0; }
+MB_GROUPS_C void mb_host_group_way(int32_t id, const double *way, int32_t n) {
+  (void)id;
+  (void)way;
+  (void)n;
+}
+MB_GROUPS_C void mb_host_self_drive(double until, const float *inst, int32_t n) {
+  (void)until;
+  (void)inst;
+  (void)n;
+}
+#endif
 
 #endif

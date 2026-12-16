@@ -6,6 +6,9 @@ static inline int32_t mb_host_groups_here(void);
 static inline void mb_host_group_drop(int32_t);
 static inline void mb_host_group_set(int32_t, const float *, const double *, int32_t);
 static inline int32_t mb_groups_floats(float *, const float *, int32_t);
+static inline int32_t mb_host_ways_here(void);
+static inline void mb_host_group_way(int32_t, const double *, int32_t);
+static inline void mb_host_self_drive(double, const float *, int32_t);
 #include "../native/groups.h"
 #import "../native/apple.h"
 

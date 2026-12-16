@@ -108,7 +108,7 @@ pub struct Host {
   pub mut group_drop : (Int) -> Unit
   pub mut ways_here : () -> Bool
   pub mut group_way : (Int, FixedArray[Double]) -> Unit
-  pub mut self_drive : (Double) -> Unit
+  pub mut self_drive : (Double, FixedArray[Float], Int) -> Unit
   pub mut set_ime : (Bool, Double, Double, Double, Double, String, Int, Int) -> Unit
   pub mut text_menu : (Bool, Double, Double, Double, Double, Int) -> Unit
   pub mut text_menu_own : (String) -> Unit
@@ -485,7 +485,7 @@ pub fn Host::noop() -> Host {
     group_drop: fn(_) { () },
     ways_here: fn() { false },
     group_way: fn(_, _) { () },
-    self_drive: fn(_) { () },
+    self_drive: fn(_, _, _) { () },
     set_ime: fn(_, _, _, _, _, _, _, _) { () },
     text_menu: fn(_, _, _, _, _, _) { () },
     text_menu_own: fn(_) { () },
@@ -2034,12 +2034,13 @@ pub fn group_way(id : Int, way : FixedArray[Double]) -> Unit {
 }
 
 ///|
-/// The frames from the next on drawn by the host alone till `until` (ms, the one clock): the frame just presented, its
-/// headers moved by their paths (group_way) at each frame's moment, the app not woken; at `until` it is woken for a
-/// frame of its own (as a wake). Ended at once, the app woken, by anything the app is told or asks (an input, a frame
-/// asked for, a wake of the worker's, a group set).
-pub fn self_drive(until : Double) -> Unit {
-  (current.v.self_drive)(until)
+/// The frames from the next on drawn by the host alone till `until` (ms, the one clock): `inst`'s first `n` instances
+/// (the frame just presented as the app drew it, its headers not drawn out and nothing of it left out as unseen: what
+/// a header moved away uncovers drawn), its headers moved by their paths (group_way) at each frame's moment, the app
+/// not woken; at `until` it is woken for a frame of its own (as a wake). Ended at once, the app woken, by anything the
+/// app is told or asks (an input, a frame asked for, a wake of the worker's, a group set).
+pub fn self_drive(until : Double, inst : FixedArray[Float], n : Int) -> Unit {
+  (current.v.self_drive)(until, inst, n)
 }
 
 ///|

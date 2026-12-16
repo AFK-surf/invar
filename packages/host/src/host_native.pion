@@ -194,6 +194,9 @@ extern "C" fn c_present(buf : Ptr, count : Int, r : Double, g : Double, b : Doub
 extern "C" fn c_groups_here() -> Int = "mb_host_groups_here"
 extern "C" fn c_group_set(id : Int, inst : Ptr, moves : Ptr, n : Int) -> Unit = "mb_host_group_set"
 extern "C" fn c_group_drop(id : Int) -> Unit = "mb_host_group_drop"
+extern "C" fn c_ways_here() -> Int = "mb_host_ways_here"
+extern "C" fn c_group_way(id : Int, way : Ptr, n : Int) -> Unit = "mb_host_group_way"
+extern "C" fn c_self_drive(until : Double, inst : Ptr, n : Int) -> Unit = "mb_host_self_drive"
 extern "C" fn c_layer_supported() -> Int = "mb_host_layer_supported"
 extern "C" fn c_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_host_layer_render"
 extern "C" fn c_spin_layers_able() -> Int = "pion_host_spin_layers_able"
@@ -917,6 +920,22 @@ fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Dou
 }
 
 fn groups_here() -> Bool { c_groups_here() != 0 }
+
+///|
+/// Whether it moves a header by a path alone, drawing frames while the app sleeps (@hostapi.ways_here): groups.h's
+/// mb_drive where a host draws them (iOS), else not.
+fn ways_here() -> Bool { c_ways_here() != 0 }
+
+///|
+fn group_way(id : Int, way : FixedArray[Double]) -> Unit {
+  c_group_way(id, array_data_ptr(way), way.length())
+}
+
+///|
+fn self_drive(until : Double, inst : FixedArray[Float], n : Int) -> Unit {
+  let n = if n * 64 > inst.length() { inst.length() / 64 } else { n }
+  c_self_drive(until, array_data_ptr(inst), n)
+}
 
 fn group_set(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
   c_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)

@@ -5178,9 +5178,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.groups_here = fn() { self.groups_here() }
   h.ways_here = fn() { self.ways_here() }
   h.group_way = fn(a0, a1) { self.group_way(a0, a1) }
-  h.self_drive = fn(a0) { self.self_drive(a0) }
-  // (it draws its own frames from the app's last as drawn: kept for it, head_drive)
-  head_drive.kept_for_host = true
+  h.self_drive = fn(a0, _, _) { self.self_drive(a0) }
   h.group_set = fn(_, _, _, _) { self.drive_stop() }
   h.rows_on_pixels = fn() { self.rows_on_pixels() }
   h.keeps_sources = fn() { self.keeps_sources() }

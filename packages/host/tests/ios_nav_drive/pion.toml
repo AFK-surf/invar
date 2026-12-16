@@ -1,0 +1,20 @@
+# A nav stack's pushes and pops drawn by the iOS host alone, end to end on a simulator (scripts/test-ios-nav-drive.sh):
+# the app (ui, nav) hands its frames over to the real host (libinvar_host_ios's MBView and display link), which draws
+# them; checked from the app's side, `NAVDRIVE PASS` or it fails.
+[package]
+name = "ios_nav_drive"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+host = { path = "../.." }
+hostapi = { path = "../../../hostapi" }
+nav = { path = "../../../nav" }
+signals = { path = "../../../signals" }
+ui = { path = "../../../ui" }
+view = { path = "../../../view" }
+
+[link.ios]
+c_sources = ["native/probe.m"]
+cc_flags = ["-fobjc-arc", "-O2", "-I../../compat", "-I../../native"]
+frameworks = ["Foundation", "UIKit"]

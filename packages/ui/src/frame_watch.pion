@@ -545,8 +545,6 @@ struct HeadDrive {
   mut inst : FixedArray[Float]
   mut n : Int
   mut spans : Array[Int]
-  // (whether the host is one that draws from it (a Tester's fake host): a native one keeps its own frame)
-  mut kept_for_host : Bool
 }
 
 ///|
@@ -1278,7 +1276,8 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
   // (as drawn, its headers not drawn out yet (a Tester's checks and the host draw them out): kept where a host may
   // draw the frames after it alone, from it)
   head_drive.n = 0
-  if head_drive.kept_for_host && !head_drive.ways.is_empty() && !head_drive.pathless && !head_drive.others {
+  // (only where a host may be handed it: one that moves headers by paths alone, a real one's or a test's)
+  if host_moves_heads() && !head_drive.ways.is_empty() && !head_drive.pathless && !head_drive.others {
     let len = c.ninst * inst_size
     if head_drive.inst.length() < len {
       head_drive.inst = FixedArray::make(len, 0.0f)
@@ -1906,6 +1905,9 @@ fn head_drive_admits(c : Ctx, t : Double) -> Bool {
     "a wake before its end"
   } else if !groups_on() || !hostapi::ways_here() {
     "a host that moves no header alone"
+  } else if head_drive.n <= 0 {
+    // (never a frame of none handed over: the host would draw nothing and the app sleep)
+    "no frame kept to hand over"
   } else {
     ""
   }
@@ -1920,7 +1922,10 @@ fn head_drive_hand_over() -> Unit {
   for w in head_drive.ways {
     hostapi::group_way(w.0, w.1)
   }
-  hostapi::self_drive(head_drive.until)
+  hostapi::self_drive(head_drive.until, head_drive.inst, head_drive.n)
+  // (what the host draws meanwhile is never told the app's damage: the frame it wakes for drawn whole, compared with
+  // nothing kept)
+  presented.forget()
 }
 
 ///|
