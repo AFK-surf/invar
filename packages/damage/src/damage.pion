@@ -273,6 +273,9 @@ pub struct Damage {
   scratch_in_b : Array[Int]
   scratch_ra : Array[Int64]
   scratch_rb : Array[Int64]
+  mut scratch_exp_a : FixedArray[Float]
+  mut scratch_exp_b : FixedArray[Float]
+  scratch_hv : FixedArray[Float]
   /// The units of the frame Damage::changed compared last (each with the kept frame's of its place, seg == seg_old)
   /// whose numbers, or bits, differ from the kept frame's. Where `diff_whole` it holds every one of them and the rest
   /// are the same to the bit: Damage::keep copies those alone. Where `diff_shapes` it holds every such shape (before
@@ -393,6 +396,9 @@ pub fn Damage::new() -> Damage {
     scratch_in_b: [],
     scratch_ra: [],
     scratch_rb: [],
+    scratch_exp_a: make_floats(0, f0),
+    scratch_exp_b: make_floats(0, f0),
+    scratch_hv: make_floats((group_depth + 1) * 20, f0),
     scratch_diff: [],
     scratch_lists: [],
     diff_whole: false,
@@ -2408,6 +2414,18 @@ fn is_kind11_band(inst : FixedArray[Float], o : Int) -> Bool {
 /// Compare unit `k_old` of `prev` against unit `k` of `inst`: `-2` when identical (including group/band
 /// pieces and non-dirty texture), `-1` when numbers match but referenced group/band pieces changed, or
 /// the 8-slot chunk offset (`0, 8, ..., 56`) of the first numeric difference.
+/// Single source of truth for whether an instance's texture slot (`slot 20`) forces a redraw even when all 64 floats
+/// are identical: video streams (`[stream_tex_base, view_tex_base)`) redraw every frame, and offscreen layers/textures
+/// in `dirty_tids` redraw when marked dirty. Shared by `Damage::unit_diff` and `Damage::try_expanded_diff`.
+fn inst_tex_dirty(buf : FixedArray[Float], k : Int, dirty_tids : Array[Double], has_dirty_tids : Bool) -> Bool {
+  let tf = buf[k * inst_size + 20]
+  if tf >= f_stream_tex_base {
+    tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double()))
+  } else {
+    false
+  }
+}
+
 fn Damage::unit_diff(
   self : Damage,
   prev : FixedArray[Float],
@@ -2422,11 +2440,8 @@ fn Damage::unit_diff(
   has_dirty_tids : Bool,
 ) -> Int {
   let o = k * inst_size
-  let tf = inst[o + 20]
-  if tf >= f_stream_tex_base {
-    if tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double())) {
-      return 0
-    }
+  if inst_tex_dirty(inst, k, dirty_tids, has_dirty_tids) {
+    return 0
   }
   let diff = pair_diff(prev, k_old, inst, k)
   if diff >= 0 {
@@ -2510,6 +2525,181 @@ fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, se
 }
 
 // (what binds glass to captures among the units that differ: Damage::note_rebind)
+/// Compare `[head, head + n_a)` of `prev` against `[head, head + n_b)` of `inst` after expanding any `kind == 13`
+/// ride-group headers to flat instances. Prevents spurious dirty rects (or whole-window dirty) when identical visible
+/// geometry switches between grouped and flat representation (e.g. `when_idle` flattening or flat<->header alternation).
+/// Returns `true` if handled; `false` falls back to the standard unit-hash path.
+fn Damage::try_expanded_diff(
+  self : Damage,
+  prev : FixedArray[Float],
+  inst : FixedArray[Float],
+  head : Int,
+  n_a : Int,
+  n_b : Int,
+  common_prefix : Int,
+  most_area : Double,
+  dirty_tids : Array[Double],
+  has_dirty_tids : Bool,
+) -> Bool {
+  let mut any_h = false
+  for i in 0..<n_a {
+    if prev[(head + i) * inst_size + 5] == f13 {
+      any_h = true
+      break
+    }
+  }
+  if !any_h {
+    for j in 0..<n_b {
+      if inst[(head + j) * inst_size + 5] == f13 {
+        any_h = true
+        break
+      }
+    }
+  }
+  if !any_h {
+    return false
+  }
+  guard self.expand_units(prev, head, n_a, true, 4096) is Some((ea, na)) else { return false }
+  guard self.expand_units(inst, head, n_b, false, 4096) is Some((eb, nb)) else { return false }
+  let least = if na < nb { na } else { nb }
+  let mut p = 0
+  while p < least && same_pair_diff(ea, p, eb, p) == -1 && !inst_tex_dirty(eb, p, dirty_tids, has_dirty_tids) {
+    p += 1
+  }
+  let mut s = 0
+  while s < least - p && same_pair_diff(ea, na - 1 - s, eb, nb - 1 - s) == -1 && !inst_tex_dirty(eb, nb - 1 - s, dirty_tids, has_dirty_tids) {
+    s += 1
+  }
+  let ra_n = na - p - s
+  let rb_n = nb - p - s
+  if ra_n == 0 && rb_n == 0 {
+    return true
+  }
+  let window = dmg_win
+  let parts = self.scratch_parts
+  let orders = self.scratch_orders
+  let r = dmg_was
+  let emit_one = fn(buf : FixedArray[Float], k : Int) -> Unit {
+    r.clear()
+    reach(buf, k, r)
+    r.cut_to(window)
+    if !r.empty() {
+      self.step_known = false
+      let grew = add_part(parts, r, orders=orders, order=common_prefix)
+      if grew && parts_area(parts) > most_area {
+        self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 4 }
+      }
+    }
+  }
+  if ra_n == 0 {
+    for j in 0..<rb_n {
+      if self.scratch_whole { break }
+      emit_one(eb, p + j)
+    }
+    return true
+  }
+  if rb_n == 0 {
+    for i in 0..<ra_n {
+      if self.scratch_whole { break }
+      emit_one(ea, p + i)
+    }
+    return true
+  }
+  let ha = self.scratch_ha
+  ha.clear()
+  for i in 0..<ra_n {
+    ha.push(inst_hash(ea, p + i))
+  }
+  let hb = self.scratch_hb
+  hb.clear()
+  for j in 0..<rb_n {
+    hb.push(inst_hash(eb, p + j))
+  }
+  let sa = self.scratch_sa
+  sa.clear()
+  for i in 0..<ra_n {
+    sa.push(ha[i])
+  }
+  let sb = self.scratch_sb
+  sb.clear()
+  for j in 0..<rb_n {
+    sb.push(hb[j])
+  }
+  sort_i64s(sa)
+  sort_i64s(sb)
+  let in_a = self.scratch_in_a
+  let in_b = self.scratch_in_b
+  having_into(ha, sb, in_a)
+  having_into(hb, sa, in_b)
+  let mut x = 0
+  for i in 0..<ra_n {
+    if self.scratch_whole { break }
+    if x < in_a.length() && in_a[x] == i {
+      x += 1
+    } else {
+      emit_one(ea, p + i)
+    }
+  }
+  let mut y = 0
+  for j in 0..<rb_n {
+    if self.scratch_whole { break }
+    if y < in_b.length() && in_b[y] == j {
+      y += 1
+    } else {
+      emit_one(eb, p + j)
+    }
+  }
+  if !self.scratch_whole {
+    let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
+    let matched = if min_edits > most_edits {
+      None
+    } else {
+      let ra = self.scratch_ra
+      ra.clear()
+      for i in 0..<in_a.length() {
+        ra.push(ha[in_a[i]])
+      }
+      let rb = self.scratch_rb
+      rb.clear()
+      for j in 0..<in_b.length() {
+        rb.push(hb[in_b[j]])
+      }
+      match_between_checked(ra, rb)
+    }
+    match matched {
+      Some(ps) => {
+        for pair in ps {
+          if self.scratch_whole { break }
+          let ko = if pair.0 < 0 { -1 } else { p + in_a[pair.0] }
+          let kn = if pair.1 < 0 { -1 } else { p + in_b[pair.1] }
+          if ko < 0 {
+            emit_one(eb, kn)
+          } else if kn < 0 {
+            emit_one(ea, ko)
+          } else if same_pair_diff(ea, ko, eb, kn) != -1 || inst_tex_dirty(eb, kn, dirty_tids, has_dirty_tids) {
+            emit_one(ea, ko)
+            if !self.scratch_whole {
+              emit_one(eb, kn)
+            }
+          }
+        }
+      }
+      None => {
+        for i in in_a {
+          if self.scratch_whole { break }
+          emit_one(ea, p + i)
+        }
+        for j in in_b {
+          if self.scratch_whole { break }
+          emit_one(eb, p + j)
+        }
+      }
+    }
+  }
+  true
+}
+
 fn Damage::next_changed_far(self : Damage, inst : FixedArray[Float], count : Int, seg_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
   let prev = self.prev
   if !self.rebind &&
@@ -2686,6 +2876,10 @@ fn Damage::changed(
           // (a list whose rows came, went or changed: its rows compared once all else is, Damage::list_diff_try; one only
           // moved whole, not the shift said, has none of them where they were nor a shift of its own)
           list_diffs.push((k, diff))
+        } else if (kv == f13 || prev[o + 5] == f13) &&
+        (prev[o + 5] != kv || prev[o + 12] != inst[o + 12]) &&
+        self.try_expanded_diff(prev, inst, k, 1, 1, k, most_area, dirty_tids, has_dirty_tids) {
+          ()
         } else {
           self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
         }
@@ -2738,7 +2932,7 @@ fn Damage::changed(
         }
         self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, -1, 0)
       }
-    } else {
+    } else if !self.try_expanded_diff(prev, inst, head, n_a, n_b, common_prefix, most_area, dirty_tids, has_dirty_tids) {
       let ha = self.scratch_ha
       self.hashes_into(true, prev, head, n_a, ha)
       let hb = self.scratch_hb
@@ -3363,6 +3557,9 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_in_b: [],
     scratch_ra: [],
     scratch_rb: [],
+    scratch_exp_a: make_floats(0, f0),
+    scratch_exp_b: make_floats(0, f0),
+    scratch_hv: make_floats((group_depth + 1) * 20, f0),
     scratch_diff: [],
     scratch_lists: [],
     diff_whole: false,
