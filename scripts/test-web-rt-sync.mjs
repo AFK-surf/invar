@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // The browser runtime (web/pion_wasm_rt_web.mjs, served as web/pion_wasm_rt_web.min.mjs) keeps up with the runtime
-// imports pionc emits for wasm32: a module importing `pion_rt_trim_thread`, `pion_rt_allocator_stats`,
+// imports pionc emits for wasm32: a module importing `pion_rt_trim_thread`, `pion_rt_allocator_stats`, `pion_rt_allocator_slab_classes`,
 // `pion_str_slice_to_double` or `pion_strbuf_push_double` links (no `WebAssembly.LinkError`) under both files, the two
-// files offer the same `pion_rt` keys, and those four behave as upstream's runtime does (shortest round-trip Double
-// text, strict decimal parse of a substring with `okOut`, a no-op trim, zeroed allocator counters). No pionc needed:
+// files offer the same `pion_rt` keys, and these imports behave as upstream's runtime does (shortest round-trip Double
+// text, strict decimal parse of a substring with `okOut`, a no-op trim, zeroed allocator counters, no slab classes). No pionc needed:
 // the module is assembled here, the strings and builders live in a real `WebAssembly.Memory`.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,9 +13,9 @@ import * as min from "../web/pion_wasm_rt_web.min.mjs";
 import { attachHostBridge } from "../web/pion_host_bridge.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const SYMS = ["pion_rt_trim_thread", "pion_rt_allocator_stats", "pion_str_slice_to_double", "pion_strbuf_push_double"];
+const SYMS = ["pion_rt_trim_thread", "pion_rt_allocator_stats", "pion_str_slice_to_double", "pion_strbuf_push_double", "pion_rt_allocator_slab_classes"];
 
-// --- the two files: same pion_rt keys, the four present ---
+// --- the two files: same pion_rt keys, all tested imports present ---
 const keysOf = (m) => Object.keys(m.createPionRuntime({}).imports.pion_rt).sort();
 const fullKeys = keysOf(full), minKeys = keysOf(min);
 assert.deepEqual(minKeys, fullKeys, "pion_wasm_rt_web.min.mjs and pion_wasm_rt_web.mjs offer different pion_rt imports");
@@ -24,22 +24,22 @@ assert.equal(min.PION_WASM_RT_ABI, full.PION_WASM_RT_ABI, "runtime ABI differs b
 // (the dist page imports the .min file: it must not lag the readable one)
 assert.equal(fs.readFileSync(path.join(root, "web/pion_wasm_rt_web.min.mjs"), "utf8").includes("pion_strbuf_push_double"), true);
 
-// --- a wasm32 module importing the four with pionc's signatures (pointers and slice bounds i64, the
-// allocator_stats count i32, Double f64) ---
+// --- a wasm32 module importing SYMS with pionc's signatures (pointers and slice bounds i64, the
+// allocator counts i32, Double f64) ---
 const I32 = 0x7f, I64 = 0x7e, F64 = 0x7c;
 const leb = (n) => { const o = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; o.push(b); } while (n); return o; };
 const vec = (items) => [...leb(items.length), ...items.flat()];
 const str = (s) => [...leb(s.length), ...Buffer.from(s)];
 const section = (id, body) => [id, ...leb(body.length), ...body];
-const types = [[], [I64, I32], [I64, I64, I64, I64], [I64, F64]];
-const results = [[], [], [F64], []];
+const types = [[], [I64, I32], [I64, I64, I64, I64], [I64, F64], [I64, I32]];
+const results = [[], [], [F64], [], [I32]];
 const typeSec = section(1, vec(types.map((p, i) => [0x60, ...vec(p.map((t) => [t])), ...vec(results[i].map((t) => [t]))])));
 const importSec = section(2, vec(SYMS.map((s, i) => [...str("pion_rt"), ...str(s), 0x00, i])));
-const funcSec = section(3, vec([0, 1, 2, 3].map((i) => [i])));
-const names = ["trim", "stats", "slice", "push"];
-const exportSec = section(7, vec(names.map((n, i) => [...str(n), 0x00, 4 + i])));
+const funcSec = section(3, vec(SYMS.map((_, i) => [i])));
+const names = ["trim", "stats", "slice", "push", "slabs"];
+const exportSec = section(7, vec(names.map((n, i) => [...str(n), 0x00, SYMS.length + i])));
 const body = (i) => { const b = [0x00, ...types[i].flatMap((_, k) => [0x20, k]), 0x10, i, 0x0b]; return [b.length, ...b]; };
-const codeSec = section(10, vec([0, 1, 2, 3].map(body)));
+const codeSec = section(10, vec(SYMS.map((_, i) => body(i))));
 const wasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...typeSec, ...importSec, ...funcSec, ...exportSec, ...codeSec]);
 const mod = await WebAssembly.compile(wasm);
 assert.deepEqual(WebAssembly.Module.imports(mod).map((i) => i.name), SYMS);
@@ -48,7 +48,7 @@ async function check(label, m) {
   const rt = m.createPionRuntime({});
   let inst;
   try { inst = await WebAssembly.instantiate(mod, rt.imports); }
-  catch (e) { assert.fail(`${label}: instantiating a module importing the four failed: ${e}`); }
+  catch (e) { assert.fail(`${label}: instantiating a module importing SYMS failed: ${e}`); }
   const memory = new WebAssembly.Memory({ initial: 4 }); // __heap_base defaults to 0x30000
   rt.bindExports({ memory });
   const x = inst.exports;
@@ -112,6 +112,7 @@ async function check(label, m) {
 
   // pion_rt_trim_thread: nothing to trim off-thread in the browser, returns
   assert.equal(x.trim(), undefined);
+  assert.equal(x.slabs(BigInt(scratch), 5), 0, `${label}: no browser slab classes`);
   // pion_rt_allocator_stats(out, count): every requested counter zeroed, nothing past count touched
   for (let i = 0; i < 6; i++) dv().setBigInt64(scratch + i * 8, -1n, true);
   x.stats(BigInt(scratch), 5);
