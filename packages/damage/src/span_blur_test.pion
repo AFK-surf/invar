@@ -1,0 +1,143 @@
+// Sequential frames include loose items on both sides of the layer. The last
+// item below the moving clip is a stationary sibling, outside the inner cut.
+fn sb_frame(mode : String, off : Double) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let win = (0.0, 0.0, 380.0, 844.0)
+  let clip = if mode == "inner" { (0.0, 0.0, 380.0, 723.0 + off) } else { win }
+  for r in 0..<12 {
+    let _ = f.put(0, 10.0, r.to_double() * 65.0 + off, 42.0, 37.0, 0.25, clip)
+  }
+  if mode != "inner" && mode != "nonrigid" && !(mode == "removed" && off < 0.0) {
+    let y = if mode == "empty" { 1100.0 } else if mode == "top" { 13.0 } else if mode == "rigid" { 650.0 } else if mode == "bottom" { 838.0 } else { 320.0 }
+    let sigma = if mode == "sigma" && off < 0.0 { 28.0 } else { 36.0 }
+    let size = if mode == "rigid" { 56.0 } else if mode == "clipped" { 340.0 } else { 100.0 }
+    let layer_clip = if mode == "clipped" { (20.0, y + off, 360.0, y + off + 340.0) } else { win }
+    let marker = fn(kind : Int) {
+      let k = f.put(kind, if mode == "clipped" { 20.0 } else { 130.0 }, y + off, size, size, 1.0, layer_clip)
+      f.set(k, 7, sigma)
+      if kind == 15 && mode == "opacity" && off < 0.0 { f.set(k, 11, 0.5) }
+    }
+    marker(14)
+    if mode == "nested" { marker(14) }
+    if mode != "empty" {
+      for i in 0..<4 {
+        let tone = if mode == "content" && off < 0.0 { 0.1 } else { 0.95 }
+        let side = size / 2.0
+        let k = f.put(0, (if mode == "clipped" { 20.0 } else { 130.0 }) + (i % 2).to_double() * side, y + off + (i / 2).to_double() * side, side, side, tone, layer_clip)
+        f.set(k, 4, side / 2.0)
+      }
+      if mode == "glass" || mode == "turned" {
+        let g = f.put(6, 135.0, y + off, 60.0, 30.0, 0.4, win)
+        f.set(g, 20, -1.0)
+        if mode == "turned" { f.set(g, 32, 0.1) }
+      }
+      if mode == "projected" { let _ = f.put(17, 130.0, y + off, 24.0, 24.0, 0.5, win) }
+    }
+    if mode == "nested" { marker(15) }
+    if mode != "unbalanced" { marker(15) }
+  }
+  if mode == "nonrigid" {
+    let _ = f.put(0, 200.0, 600.0 + off, 50.0, 80.0, 0.8, (0.0, 0.0, 380.0, 630.0 + off / 2.0))
+  }
+  let _ = f.put(0, 60.0, 714.0 + off, 50.0, 40.0, 0.6, clip)
+  if mode == "inner" { let _ = f.put(0, 0.0, 701.0, 380.0, 62.0, 0.7, win) }
+  f.done()
+}
+
+test "span shift: blur runs and a translating inner clip at all three scales" {
+  for scale in [1.0, 2.0, 3.0] {
+    for mode in ["empty", "precision", "top", "rigid", "bottom", "inner", "content", "sigma", "nested", "glass", "unbalanced", "removed", "turned", "projected", "clipped", "opacity", "nonrigid"] {
+      for reverse in [false, true] {
+        let d = Damage::new()
+        let delta = if mode == "inner" && scale == 3.0 { -89.0 / scale } else { -24.0 }
+        let a = sb_frame(mode, if reverse { delta } else { 0.0 })
+        let b = sb_frame(mode, if reverse { 0.0 } else { delta })
+        let _ = d.next(a, a.length() / 64, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+        let parts = d.next(b, b.length() / 64, 380.0, 844.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
+        if mode == "nested" && sp_whole(parts) { continue }
+        if mode == "unbalanced" || mode == "turned" || mode == "projected" {
+          debug_assert(d.shift() is None, "unsafe layer")
+          continue
+        }
+        guard d.shift() is Some(sh) else { panic("missing shift \{mode} \{scale} \{reverse}") }
+        debug_assert(sh.dy_px == (if reverse { -delta } else { delta } * scale).round().to_int(), "whole pixels")
+        if mode == "empty" || mode == "rigid" || (mode == "precision" && scale < 3.0) {
+          debug_assert(parts.length() == 1 && parts[0].3 < 30.0 && parts[0].2 > 0.0, "only the exposed strip")
+        } else if mode == "inner" {
+          debug_assert(sh.clip_h == 723.0, "both extents")
+        } else if mode == "top" || mode == "bottom" {
+          let y = if mode == "top" { 0.0 } else { 800.0 }
+          debug_assert(sp_covers(parts, 130.0, y, 230.0, y + 44.0), "edge repaired")
+        } else if mode == "nonrigid" {
+          debug_assert(sp_covers(parts, 200.0, 600.0, 250.0, 618.0), "non-rigid edge repaired")
+        } else {
+          debug_assert(sp_covers(parts, 130.0, 320.0, 230.0, 390.0), "composite repaired")
+        }
+      }
+    }
+  }
+}
+
+test "span shift: a stream, dirty layer texture or turned leaf invalidates the composite" {
+  for mode in ["stream", "dirty", "turned"] {
+    let d = Damage::new()
+    let a = sb_frame("rigid", 0.0)
+    let b = sb_frame("rigid", -24.0)
+    for frame in [a, b] {
+      // First child after the twelve loose boxes and the push.
+      let o = 13 * inst_size
+      if mode == "turned" {
+        frame[o + 32] = Float::from_double(0.1)
+        frame[o + 33] = frame[o]
+        frame[o + 34] = frame[o + 1]
+      } else {
+        frame[o + 5] = Float::from_int(4)
+        frame[o + 20] = (if mode == "dirty" { layer_tex_base } else { stream_tex_base }).to_float()
+      }
+    }
+    let _ = d.next(a, a.length() / 64, 380.0, 844.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
+    if mode == "dirty" { d.mark_tex_dirty(layer_tex_base.to_int()) }
+    let parts = d.next(b, b.length() / 64, 380.0, 844.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
+    debug_assert(d.shift() is Some(_) && sp_covers(parts, 130.0, 626.0, 186.0, 682.0), "repaint the layer with \{mode}")
+  }
+}
+
+test "span shift: fractional scale can move every centre exactly but round the composite origin differently" {
+  // The padded y interval rounds out to [319, 369) and moves by 15 pixels.
+  let win = (0.0, 0.0, sp_w, sp_h)
+  let frame = fn(off : Double) {
+    let f = SpFrame::new()
+    let _ = f.put(0, 40.0, 80.0 + off, 24.0, 24.0, 0.3, win)
+    for kind in [14, 0, 15] {
+      let k = f.put(kind, 80.0, 263.5 + off, 23.0, 23.0, 0.7, win)
+      if kind != 0 { f.set(k, 7, 2.0) }
+    }
+    let _ = f.put(0, 40.0, 480.0 + off, 24.0, 24.0, 0.3, win)
+    f.done()
+  }
+  for reverse in [false, true] {
+    let d = Damage::new()
+    let a = frame(if reverse { 12.0 } else { 0.0 })
+    let b = frame(if reverse { 0.0 } else { 12.0 })
+    let _ = sp_next(d, a, 1.25)
+    let parts = sp_next(d, b, 1.25)
+    debug_assert(d.shift() is Some(_) && sp_covers(parts, 80.0, 276.0, 103.0, 286.0), "repair the composite in both directions")
+    let lo = if reverse { 334.0 } else { 319.0 }
+    let delta = if reverse { -12.0 } else { 12.0 }
+    debug_assert(!span_centres_fit(lo, lo + 50.0, delta * 1.25, delta, 1.25), "integer origin drift")
+  }
+}
+
+test "span shift: overflowing ink accumulates both nested blur margins" {
+  let f = SpFrame::new()
+  let win = (0.0, 0.0, sp_w, sp_h)
+  for kind in [14, 14, 0, 15, 15] {
+    let k = f.put(kind, if kind == 0 { 200.0 } else { 100.0 }, 100.0, 20.0, 20.0, 1.0, win)
+    if kind != 0 { f.set(k, 7, 3.0) }
+  }
+  let d = Damage::new()
+  let layer = SpanBlur::{ start: 0, end: 4, first: 0, after: 0, carry: false }
+  let window = Rect::{ x0: 0.0, y0: 0.0, x1: sp_w, y1: sp_h }
+  debug_assert(d.span_blur_left(f.done(), layer, false, window, 0.0, 12.0, window, 0), "bounded layer")
+  debug_assert(d.scratch_shift_more[0].x1 >= 220.0 + reach_pad + 22.0, "both 11 point margins")
+}

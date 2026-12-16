@@ -198,6 +198,7 @@ fn span_loose_fits(
   scale : Double,
   exact : Bool,
   keep : ShiftKeep,
+  clip_checked~ : Bool = false,
 ) -> Bool {
   keep.reset()
   let oa = ka * inst_size
@@ -228,7 +229,7 @@ fn span_loose_fits(
   ) {
     return false
   }
-  if !span_clip_moved(prev, oa, inst, ob, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact) {
+  if !clip_checked && !span_clip_moved(prev, oa, inst, ob, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact) {
     return false
   }
   // (a rounded shape moves whole or not at all, as ride_moves moves it)
@@ -484,7 +485,7 @@ fn Damage::span_find(
   let dy = dy_px / scale
   let run_old = list_scratch.run_old
   let run_new = list_scratch.run_new
-  let pair_key = list_scratch.pair_key
+  let carried = list_scratch.pair_key
   let keys_x = list_scratch.keys_x
   let votes = list_scratch.votes
   let n_run = run_old.length()
@@ -494,7 +495,11 @@ fn Damage::span_find(
   // (the clip most of them are cut to, as many instances as they draw: the list's)
   keys_x.clear()
   votes.clear()
+  // Cache each pair's clip vote until its verdict replaces it. Identical
+  // clip pairs share the winner's containment and square-edge checks.
+  carried.clear()
   for p in 0..<n_run {
+    carried.push(8)
     let j = run_new[p]
     let o = j * inst_size
     if inst[o + 16] == f0 && inst[o + 17] == f0 && inst[o + 18] == f0 && inst[o + 19] == f0 {
@@ -502,16 +507,20 @@ fn Damage::span_find(
     }
     let w = if inst[o + 5] == f13 { span_of(inst, j) } else { 1 }
     let mut c = 0
-    while c < keys_x.length() && !quads_same(inst, keys_x[c] * inst_size, inst, o, 16, 20) {
+    while c < keys_x.length() {
+      let q = keys_x[c]
+      if quads_same(inst, run_new[q] * inst_size, inst, o, 16, 20) &&
+      quads_same(prev, run_old[q] * inst_size, prev, run_old[p] * inst_size, 16, 20) { break }
       c += 1
     }
     if c == keys_x.length() {
       if c >= 8 {
         continue
       }
-      keys_x.push(j)
+      keys_x.push(p)
       votes.push(0)
     }
+    carried[p] = c
     votes[c] += w
   }
   if keys_x.is_empty() {
@@ -523,8 +532,16 @@ fn Damage::span_find(
       best = c
     }
   }
-  let oc = keys_x[best] * inst_size
+  // A fixed outer edge stays put. A translating inner edge needs the
+  // envelope of its two positions. The exposed strip and the ground and
+  // overlay checks apply to that whole envelope. Every carried unit still
+  // has to prove its own clip motion inside the resulting clean rectangle.
+  let oc = run_new[keys_x[best]] * inst_size
+  let op = run_old[keys_x[best]] * inst_size
   let cut = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
+  if span_clip_moved(prev, op, inst, oc, 16, false, cut, dx, dy, dx_px, dy_px, scale, exact) {
+    cut.add(prev[op + 16].to_double(), prev[op + 17].to_double(), prev[op + 18].to_double(), prev[op + 19].to_double())
+  }
   let clip = cut.within(window)
   if clip.empty() {
     return false
@@ -573,16 +590,40 @@ fn Damage::span_find(
   let keep = self.scratch_shift_keep
   keep.reset()
   let unit_keep = span_unit_keep
-  let carried = pair_key
-  carried.clear()
+  let winner_fits = span_cut_within(prev, op, cut) && span_cut_within(inst, oc, cut) &&
+  span_clip_moved(prev, op, inst, oc, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact)
+  let old_layers : Array[SpanBlur] = []
+  let new_layers : Array[SpanBlur] = []
+  if !span_blurs(prev, lo_old, hi_old, run_old, old_layers) || !span_blurs(inst, lo_new, hi_new, run_new, new_layers) {
+    return false
+  }
+  // Block both sides of a pair if either belongs to a layer. Only matching
+  // intervals in the ordered run can carry a layer without changing z order.
   let mut n_carried = 0
+  let mut b = 0
+  for layer in new_layers {
+    for p in layer.first..<layer.after { carried[p] = -1 }
+  }
+  for layer in old_layers {
+    for p in layer.first..<layer.after { carried[p] = -1 }
+    if layer.first == layer.after { continue }
+    while b < new_layers.length() && new_layers[b].after <= layer.first { b += 1 }
+    if b < new_layers.length() && new_layers[b].first == layer.first &&
+    span_blur_fits(prev, layer, inst, new_layers[b], clean, dx, dy, dx_px, dy_px, scale, exact) {
+      layer.carry = true
+      new_layers[b].carry = true
+      n_carried += layer.after - layer.first
+    }
+  }
   for p in 0..<n_run {
+    if carried[p] < 0 { continue }
     let i = run_old[p]
     let j = run_new[p]
     let oi = i * inst_size
     let oj = j * inst_size
     // (one cut to more than the clip draws where nothing is moved: drawn again)
-    let verdict = if !span_cut_within(prev, oi, cut) || !span_cut_within(inst, oj, cut) {
+    let shared = winner_fits && carried[p] == best
+    let verdict = if !shared && (!span_cut_within(prev, oi, cut) || !span_cut_within(inst, oj, cut)) {
       1
     } else if inst[oj + 5] == f13 {
       if !self.head_same(prev, i, inst, j, seg_old, n_old, seg, count) {
@@ -603,7 +644,7 @@ fn Damage::span_find(
           unit_keep,
         )
       }
-    } else if span_loose_fits(prev, i, inst, j, clean, dx, dy, dx_px, dy_px, scale, exact, unit_keep) {
+    } else if span_loose_fits(prev, i, inst, j, clean, dx, dy, dx_px, dy_px, scale, exact, unit_keep, clip_checked=shared) {
       0
     } else {
       1
@@ -611,7 +652,7 @@ fn Damage::span_find(
     if verdict == 2 {
       return false
     }
-    carried.push(if verdict == 0 { 1 } else { 0 })
+    carried[p] = if verdict == 0 { 1 } else { 0 }
     if verdict == 0 {
       n_carried += 1
       keep.take(unit_keep)
@@ -629,29 +670,28 @@ fn Damage::span_find(
   self.span_changes(prev, seg_old, n_old, head, lo_old, inst, seg, count, head, lo_new, true, clean, dx, dy, window)
   self.span_changes(prev, seg_old, n_old, hi_old, end_old, inst, seg, count, hi_new, end_new, false, clean, dx, dy, window)
   // (between them, those not carried: where the shift moved them to and where they are)
-  let glass = list_scratch.glass
-  let mut p = 0
-  for i in lo_old..<hi_old {
-    while p < n_run && run_old[p] < i {
-      p += 1
-    }
-    if p < n_run && run_old[p] == i && carried[p] == 1 {
-      continue
-    }
-    if !self.span_left(prev, i, true, clean, dx, dy, window, glass, more, more_at, if same_n { i } else { lo_new }) {
-      return false
-    }
-  }
-  p = 0
-  for j in lo_new..<hi_new {
-    while p < n_run && run_new[p] < j {
-      p += 1
-    }
-    if p < n_run && run_new[p] == j && carried[p] == 1 {
-      continue
-    }
-    if !self.span_left(inst, j, false, clean, dx, dy, window, glass, more, more_at, j) {
-      return false
+  for old in [true, false] {
+    let a = if old { prev } else { inst }
+    let layers = if old { old_layers } else { new_layers }
+    let run = if old { run_old } else { run_new }
+    let mut i = if old { lo_old } else { lo_new }
+    let hi = if old { hi_old } else { hi_new }
+    let mut p = 0
+    let mut l = 0
+    while i < hi {
+      let order = if old && !same_n { lo_new } else { i }
+      if l < layers.length() && layers[l].start == i {
+        if !self.span_blur_left(a, layers[l], old, clean, dx, dy, window, order) { return false }
+        i = layers[l].end + 1
+        l += 1
+        continue
+      }
+      while p < n_run && run[p] < i { p += 1 }
+      if !(p < n_run && run[p] == i && carried[p] == 1) &&
+      !self.span_left(a, i, old, clean, dx, dy, window, list_scratch.glass, more, more_at, order) {
+        return false
+      }
+      i += 1
     }
   }
   // (the strips the move bares, the bands its corners and fades ask, and what is drawn over it, as over a list's header)
@@ -666,7 +706,7 @@ fn Damage::span_find(
   orders.clear()
   let old_changed = self.scratch_old_changed
   old_changed.clear()
-  for g in glass {
+  for g in list_scratch.glass {
     old_changed.push(g)
   }
   self.scratch_whole = false

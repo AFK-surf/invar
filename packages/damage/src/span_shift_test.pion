@@ -434,13 +434,12 @@ test "span shift: a list laid across, scrolled across, is one shift" {
   debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, groups) == 0, "drawn as whole")
 }
 
-test "span shift: none where a layer, a quad or turned glass is among what it moves, or the ground under it is recoloured" {
+test "span shift: none where an unbalanced layer, a quad or turned glass is among what it moves, or the ground under it is recoloured" {
   let l = sp_list()
   let cases : Array[(String, (SpFrame, Double) -> Unit)] = [
-    ("a blur layer among the rows", fn(f : SpFrame, y : Double) {
+    ("an unbalanced blur layer among the rows", fn(f : SpFrame, y : Double) {
       let _ = f.put(14, 20.0, y, 100.0, 40.0, 0.0, l.clip)
       let _ = f.put(1, 30.0, y + 10.0, 10.0, 14.0, 0.2, l.clip)
-      let _ = f.put(15, 20.0, y, 100.0, 40.0, 0.0, l.clip)
     }),
     ("a projected quad", fn(f : SpFrame, y : Double) {
       let _ = f.put(17, 20.0, y, 40.0, 40.0, 0.3, l.clip)
