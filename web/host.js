@@ -13502,9 +13502,20 @@ void main() {
     const iw = rgt - lft + 1, ih = bot - top + 1, nw = iw + 2, nh = ih + 2;
     if (nw === w && nh === h && lft === 1 && top === 1) return { img, dx: 0, dy: 0 };
     const out = new ImageData(nw, nh);
-    for (let y = 0; y < ih; y++) {
-      const from = ((y + top) * w + lft) * 4;
-      out.data.set(d.subarray(from, from + iw * 4), ((y + 1) * nw + 1) * 4);
+    // For short rows a fresh view per scanline costs more than the copy.
+    // Copy whole RGBA pixels unchanged, regardless of byte order.
+    if (iw <= 64 && ih > 2 && d.byteOffset % 4 === 0) {
+      const src = new Uint32Array(d.buffer, d.byteOffset, w * h);
+      const dst = new Uint32Array(out.data.buffer, out.data.byteOffset, nw * nh);
+      for (let y = 0; y < ih; y++) {
+        let i = (y + top) * w + lft, j = (y + 1) * nw + 1;
+        for (let x = 0; x < iw; x++) dst[j++] = src[i++];
+      }
+    } else {
+      for (let y = 0; y < ih; y++) {
+        const from = ((y + top) * w + lft) * 4;
+        out.data.set(d.subarray(from, from + iw * 4), ((y + 1) * nw + 1) * 4);
+      }
     }
     return { img: out, dx: lft - 1, dy: top - 1 };
   }

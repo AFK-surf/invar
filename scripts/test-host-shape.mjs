@@ -191,7 +191,7 @@ test('style & 8 (no ligatures) and style & 32 (tabular digits) stay isolated acr
 
 test('glyphs read back once each (trimmed to their ink), cache bounds across 4 subpixel phases, and color glyphs still scan pixels', async () => {
   const element = () => ({ style: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {} });
-  let measureCalls = 0, getImageDataCalls = 0;
+  let measureCalls = 0, getImageDataCalls = 0, rowViews = 0;
   const uploadedCalls = [];
   const gl = new Proxy({}, { get(_, name) {
     if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
@@ -215,6 +215,11 @@ test('glyphs read back once each (trimmed to their ink), cache bounds across 4 s
     getImageData(x, y, w, h) {
       getImageDataCalls++;
       const data = new Uint8ClampedArray(w * h * 4);
+      data.subarray = function (...args) {
+        rowViews++;
+        return Uint8ClampedArray.prototype.subarray.apply(this, args);
+      };
+      data.set([4, 8, 12, 16], (w * 9 + 3) * 4);
       // Mark one bright orange pixel to verify color detection
       data[0] = 255; data[1] = 128; data[2] = 0; data[3] = 255;
       return { data, width: w, height: h };
@@ -277,6 +282,15 @@ test('glyphs read back once each (trimmed to their ink), cache bounds across 4 s
     assert.equal(call.w, Math.round(out[2] * 2));
     assert.equal(call.h, Math.round(out[3] * 2));
   }
+
+  // Ink at the top left and nine rows below it, with a transparent rim.
+  const pixels = uploadedCalls.at(-1).src;
+  assert.deepEqual([pixels.width, pixels.height], [6, 12]);
+  const expected = new Uint8ClampedArray(6 * 12 * 4);
+  expected.set([255, 128, 0, 255], 7 * 4);
+  expected.set([4, 8, 12, 16], (6 * 10 + 4) * 4);
+  assert.deepEqual(pixels.data, expected);
+  assert.equal(rowViews, 0, 'small glyphs do not allocate a subarray for every row');
 
   // Face change invalidates cached bounds (boundsGen++)
   H.faceAddBytes(1, new Uint8Array(4), 400);
