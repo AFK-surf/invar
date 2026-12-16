@@ -55,9 +55,15 @@ pub struct SpinLayer {
 
 /// Default no-op extension callbacks.
 pub fn HostExt::noop() -> HostExt {
+  // As in Host::noop, share static callbacks within this constructor.
+  let local_false : () -> Bool = fn() { false }
+  let local_one_bool : (Bool) -> Int = fn(_) { 1 }
+  let local_unit : () -> Unit = fn() { () }
+  let local_unit_int : (Int) -> Unit = fn(_) { () }
+  let local_unit_int_bool : (Int, Bool) -> Unit = fn(_, _) { () }
   HostExt::{
-    back_enabled_for: fn(_wid : Int, _on : Bool) -> Unit { () },
-    layer_supported: fn() -> Bool { false },
+    back_enabled_for: local_unit_int_bool,
+    layer_supported: local_false,
     layer_render: fn(
       _id : Int,
       _phys_w : Int,
@@ -68,23 +74,23 @@ pub fn HostExt::noop() -> HostExt {
     ) -> Bool {
       false
     },
-    layer_destroy: fn(_id : Int) -> Unit { () },
+    layer_destroy: local_unit_int,
     set_window_close: fn(_f : () -> Bool) -> Unit { () },
-    window_center: fn() -> Unit { () },
-    window_hide: fn() -> Unit { () },
-    atlas_pages_most: fn(_colour : Bool) -> Int { 1 },
-    atlas_pages_now: fn(_colour : Bool) -> Int { 1 },
+    window_center: local_unit,
+    window_hide: local_unit,
+    atlas_pages_most: local_one_bool,
+    atlas_pages_now: local_one_bool,
     atlas_pages: fn(_colour : Bool, n : Int) -> Bool { n == 1 },
-    atlas_initial_size: fn(_colour : Bool) -> Int { 0 },
-    ime_field_session: fn(_session : Int) -> Unit { () },
-    update_mark_ready: fn() -> Unit { () },
+    atlas_initial_size: fn(_) { 0 },
+    ime_field_session: local_unit_int,
+    update_mark_ready: local_unit,
     window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
-    window_set_visible: fn(_wid : Int, _visible : Bool) -> Unit { () },
-    browser_drop_partition: fn(_partition : String) -> Unit { () },
-    spin_layers_able: fn() -> Bool { false },
-    spin_layers_begin: fn() -> Unit { () },
+    window_set_visible: local_unit_int_bool,
+    browser_drop_partition: fn(_) { () },
+    spin_layers_able: local_false,
+    spin_layers_begin: local_unit,
     spin_layers_put: fn(_l : SpinLayer, _inst : FixedArray[Float], _count : Int) -> Bool { false },
-    spin_layers_end: fn() -> Unit { () },
+    spin_layers_end: local_unit,
   }
 }
 
@@ -254,98 +260,102 @@ struct NativeBridgeHooks {
 }
 
 fn render_log_hook_noop() -> RenderLogHook {
-  RenderLogHook::{ log: fn(_s : String) -> Unit { () }, custom: false }
+  RenderLogHook::{ log: noop_unit_string, custom: false }
 }
 
 fn native_bridge_hooks_noop() -> NativeBridgeHooks {
   NativeBridgeHooks::{
     active: false,
-    save_bridges: fn() -> Unit { () },
-    restore_bridges: fn() -> Unit { () },
-    clear_bridges: fn() -> Unit { () },
+    save_bridges: noop_unit,
+    restore_bridges: noop_unit,
+    clear_bridges: noop_unit,
   }
 }
 
 fn tilt_hooks_noop() -> TiltHooks {
   TiltHooks::{
-    start: fn() -> Bool { false },
-    stop: fn() -> Unit { () },
-    poll: fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+    start: noop_false,
+    stop: noop_unit,
+    poll: noop_zero_fixedarray_double_int,
   }
 }
 
 fn midi_hooks_noop() -> MidiHooks {
   MidiHooks::{
-    start: fn() -> Bool { false },
-    stop: fn() -> Unit { () },
-    inputs: fn() -> String { "[]" },
-    open: fn(_id : String) -> Int { 0 },
-    close: fn(_handle : Int) -> Unit { () },
-    poll: fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+    start: noop_false,
+    stop: noop_unit,
+    inputs: noop_midi_inputs,
+    open: noop_zero_string,
+    close: noop_unit_int,
+    poll: noop_zero_fixedarray_double_int,
   }
 }
 
 fn layer_read_hooks_noop() -> LayerReadHooks {
-  LayerReadHooks::{ read_rgba: fn(_layer_id : Int, _out : FixedArray[Byte], _max_len : Int) -> Int { 0 } }
+  LayerReadHooks::{ read_rgba: noop_zero_int_fixedarray_byte_int }
 }
 
 fn layer_read_async_hooks_noop() -> LayerReadAsyncHooks {
   LayerReadAsyncHooks::{
-    request: fn(_layer_id : Int) -> Int { 0 },
-    take: fn(_req_id : Int, _out : FixedArray[Byte], _max_len : Int) -> Int { 0 },
-    cancel: fn(_req_id : Int) -> Unit { () },
+    request: noop_zero_int,
+    take: noop_zero_int_fixedarray_byte_int,
+    cancel: noop_unit_int,
   }
 }
 
 fn mic_hooks_noop() -> MicHooks {
   MicHooks::{
-    start: fn(_bands : Int) -> Bool { false },
-    stop: fn() -> Unit { () },
-    poll: fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+    start: noop_false_int,
+    stop: noop_unit,
+    poll: noop_zero_fixedarray_double_int,
   }
 }
 
 fn mic_pcm_hook_noop() -> MicPcmHook {
-  MicPcmHook::{ read_pcm: fn(_out : FixedArray[Byte], _max_len : Int) -> Int { 0 } }
+  MicPcmHook::{ read_pcm: noop_read_pcm }
 }
 
 fn shader_hooks_noop() -> ShaderHooks {
   ShaderHooks::{
-    create: fn(_id : Int, _msl : String, _glsl : String, _hlsl : String) -> Bool { false },
-    destroy: fn(_id : Int) -> Unit { () },
-    run: fn(
-      _sid : Int,
-      _lid : Int,
-      _pw : Int,
-      _ph : Int,
-      _u : FixedArray[Double],
-      _nu : Int,
-      _tex : FixedArray[Int],
-      _nt : Int,
-      _flags : Int,
-    ) -> Bool {
-      false
-    },
+    create: noop_shader_create,
+    destroy: noop_unit_int,
+    run: noop_shader_run,
   }
 }
 
 fn mesh_hooks_noop() -> MeshHooks {
   MeshHooks::{
-    draw_batch: fn(
-      _lid : Int,
-      _pw : Int,
-      _ph : Int,
-      _clear : Bool,
-      _verts : FixedArray[Float],
-      _nv : Int,
-      _indices : FixedArray[Int],
-      _ni : Int,
-      _cmds : FixedArray[Float],
-      _nc : Int,
-    ) -> Bool {
-      false
-    },
+    draw_batch: noop_draw_batch,
   }
+}
+
+// Snapshot live fields only on save. A restore consumes the snapshot and releases its callbacks.
+struct SavedExtHooks {
+  mut mic_hooks : Option[(MicHooks, MicPcmHook)]
+  mut shader_hooks : Option[ShaderHooks]
+  mut mesh_hook : Option[MeshHooks]
+  mut layer_read_hook : Option[(LayerReadHooks, LayerReadAsyncHooks)]
+  mut window_overlay_hooks : Option[WindowOverlayHooks]
+  mut desktop_system_hooks : Option[DesktopSystemHooks]
+  mut browser_cookie_hooks : Option[BrowserCookieHooks]
+  mut display_capture_hook : Option[DisplayCaptureHooks]
+  mut midi_hooks : Option[MidiHooks]
+  mut tilt_hooks : Option[TiltHooks]
+  mut render_log_hook : Option[RenderLogHook]
+}
+
+let saved_ext : SavedExtHooks = SavedExtHooks::{
+  mic_hooks: None,
+  shader_hooks: None,
+  mesh_hook: None,
+  layer_read_hook: None,
+  window_overlay_hooks: None,
+  desktop_system_hooks: None,
+  browser_cookie_hooks: None,
+  display_capture_hook: None,
+  midi_hooks: None,
+  tilt_hooks: None,
+  render_log_hook: None,
 }
 
 let current_host_ext : HostExtBox = HostExtBox::{ ext: HostExt::noop() }
@@ -367,8 +377,6 @@ let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
 }
 let native_bridge_hooks : NativeBridgeHooks = native_bridge_hooks_noop()
 let render_log_hook : RenderLogHook = render_log_hook_noop()
-let saved_render_log_hook : RenderLogHook = render_log_hook_noop()
-let has_saved_render_log_hook : Array[Bool] = [false]
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
@@ -475,35 +483,25 @@ pub fn set_mic_pcm_hook(read_pcm : (FixedArray[Byte], Int) -> Int) -> Unit {
 
 /// Resets microphone hooks to no-ops (also called automatically by `set_host_ext`).
 pub fn reset_mic_hooks() -> Unit {
-  let d = mic_hooks_noop()
-  mic_hooks.start = d.start
-  mic_hooks.stop = d.stop
-  mic_hooks.poll = d.poll
-  mic_pcm_hook.read_pcm = mic_pcm_hook_noop().read_pcm
+  mic_hooks.start = noop_false_int
+  mic_hooks.stop = noop_unit
+  mic_hooks.poll = noop_zero_fixedarray_double_int
+  mic_pcm_hook.read_pcm = noop_read_pcm
 }
-
-let saved_mic_hooks : MicHooks = mic_hooks_noop()
-let saved_mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
-let has_saved_mic_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed microphone hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_mic_hooks() -> Unit {
-  saved_mic_hooks.start = mic_hooks.start
-  saved_mic_hooks.stop = mic_hooks.stop
-  saved_mic_hooks.poll = mic_hooks.poll
-  saved_mic_pcm_hook.read_pcm = mic_pcm_hook.read_pcm
-  has_saved_mic_hooks[0] = true
+  saved_ext.mic_hooks = Some((MicHooks::{ start: mic_hooks.start, stop: mic_hooks.stop, poll: mic_hooks.poll }, MicPcmHook::{ read_pcm: mic_pcm_hook.read_pcm }))
 }
 
 /// Restores microphone hooks previously captured by `save_mic_hooks` (if any).
 pub fn restore_mic_hooks() -> Unit {
-  if has_saved_mic_hooks[0] {
-    has_saved_mic_hooks[0] = false
-    mic_hooks.start = saved_mic_hooks.start
-    mic_hooks.stop = saved_mic_hooks.stop
-    mic_hooks.poll = saved_mic_hooks.poll
-    mic_pcm_hook.read_pcm = saved_mic_pcm_hook.read_pcm
-  }
+  guard saved_ext.mic_hooks is Some((saved_mic_hooks, saved_mic_pcm_hook)) else { return }
+  saved_ext.mic_hooks = None
+  mic_hooks.start = saved_mic_hooks.start
+  mic_hooks.stop = saved_mic_hooks.stop
+  mic_hooks.poll = saved_mic_hooks.poll
+  mic_pcm_hook.read_pcm = saved_mic_pcm_hook.read_pcm
 }
 
 /// Installs the active custom fragment shader hooks alongside `HostExt`.
@@ -519,31 +517,27 @@ pub fn set_shader_hooks(
 
 /// Resets custom fragment shader hooks to no-ops (also called automatically by `set_host_ext`).
 pub fn reset_shader_hooks() -> Unit {
-  let d = shader_hooks_noop()
-  shader_hooks.create = d.create
-  shader_hooks.destroy = d.destroy
-  shader_hooks.run = d.run
+  shader_hooks.create = noop_shader_create
+  shader_hooks.destroy = noop_unit_int
+  shader_hooks.run = noop_shader_run
 }
-
-let saved_shader_hooks : ShaderHooks = shader_hooks_noop()
-let has_saved_shader_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed shader hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_shader_hooks() -> Unit {
-  saved_shader_hooks.create = shader_hooks.create
-  saved_shader_hooks.destroy = shader_hooks.destroy
-  saved_shader_hooks.run = shader_hooks.run
-  has_saved_shader_hooks[0] = true
+  saved_ext.shader_hooks = Some(ShaderHooks::{
+    create: shader_hooks.create,
+    destroy: shader_hooks.destroy,
+    run: shader_hooks.run,
+  })
 }
 
 /// Restores shader hooks previously captured by `save_shader_hooks` (if any).
 pub fn restore_shader_hooks() -> Unit {
-  if has_saved_shader_hooks[0] {
-    has_saved_shader_hooks[0] = false
-    shader_hooks.create = saved_shader_hooks.create
-    shader_hooks.destroy = saved_shader_hooks.destroy
-    shader_hooks.run = saved_shader_hooks.run
-  }
+  guard saved_ext.shader_hooks is Some(saved_shader_hooks) else { return }
+  saved_ext.shader_hooks = None
+  shader_hooks.create = saved_shader_hooks.create
+  shader_hooks.destroy = saved_shader_hooks.destroy
+  shader_hooks.run = saved_shader_hooks.run
 }
 
 /// Installs the active 2D indexed textured mesh batch renderer hook alongside `HostExt`.
@@ -555,24 +549,19 @@ pub fn set_mesh_hook(
 
 /// Resets the 2D mesh batch hook to a no-op (also called automatically by `set_host_ext`).
 pub fn reset_mesh_hook() -> Unit {
-  mesh_hooks.draw_batch = mesh_hooks_noop().draw_batch
+  mesh_hooks.draw_batch = noop_draw_batch
 }
-
-let saved_mesh_hooks : MeshHooks = mesh_hooks_noop()
-let has_saved_mesh_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed 2D mesh batch hook so a test harness can restore it after `set_host_ext`.
 pub fn save_mesh_hook() -> Unit {
-  saved_mesh_hooks.draw_batch = mesh_hooks.draw_batch
-  has_saved_mesh_hooks[0] = true
+  saved_ext.mesh_hook = Some(MeshHooks::{ draw_batch: mesh_hooks.draw_batch })
 }
 
 /// Restores the 2D mesh batch hook previously captured by `save_mesh_hook` (if any).
 pub fn restore_mesh_hook() -> Unit {
-  if has_saved_mesh_hooks[0] {
-    has_saved_mesh_hooks[0] = false
-    mesh_hooks.draw_batch = saved_mesh_hooks.draw_batch
-  }
+  guard saved_ext.mesh_hook is Some(saved_mesh_hooks) else { return }
+  saved_ext.mesh_hook = None
+  mesh_hooks.draw_batch = saved_mesh_hooks.draw_batch
 }
 
 /// Installs the active on-demand GPU layer RGBA readback hook alongside `HostExt`.
@@ -593,49 +582,43 @@ pub fn set_layer_read_async_hooks(
 
 /// Resets the GPU layer readback hook to a no-op (also called automatically by `set_host_ext`).
 pub fn reset_layer_read_hook() -> Unit {
-  layer_read_hooks.read_rgba = layer_read_hooks_noop().read_rgba
-  let d = layer_read_async_hooks_noop()
-  layer_read_async_hooks.request = d.request
-  layer_read_async_hooks.take = d.take
-  layer_read_async_hooks.cancel = d.cancel
+  layer_read_hooks.read_rgba = noop_zero_int_fixedarray_byte_int
+  layer_read_async_hooks.request = noop_zero_int
+  layer_read_async_hooks.take = noop_zero_int_fixedarray_byte_int
+  layer_read_async_hooks.cancel = noop_unit_int
 }
-
-let saved_layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
-let saved_layer_read_async_hooks : LayerReadAsyncHooks = layer_read_async_hooks_noop()
-let has_saved_layer_read_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed layer readback hook so a test harness can restore it after `set_host_ext`.
 pub fn save_layer_read_hook() -> Unit {
-  saved_layer_read_hooks.read_rgba = layer_read_hooks.read_rgba
-  saved_layer_read_async_hooks.request = layer_read_async_hooks.request
-  saved_layer_read_async_hooks.take = layer_read_async_hooks.take
-  saved_layer_read_async_hooks.cancel = layer_read_async_hooks.cancel
-  has_saved_layer_read_hooks[0] = true
+  saved_ext.layer_read_hook = Some((LayerReadHooks::{ read_rgba: layer_read_hooks.read_rgba }, LayerReadAsyncHooks::{
+    request: layer_read_async_hooks.request,
+    take: layer_read_async_hooks.take,
+    cancel: layer_read_async_hooks.cancel,
+  }))
 }
 
 /// Restores the layer readback hook previously captured by `save_layer_read_hook` (if any).
 pub fn restore_layer_read_hook() -> Unit {
-  if has_saved_layer_read_hooks[0] {
-    has_saved_layer_read_hooks[0] = false
-    layer_read_hooks.read_rgba = saved_layer_read_hooks.read_rgba
-    layer_read_async_hooks.request = saved_layer_read_async_hooks.request
-    layer_read_async_hooks.take = saved_layer_read_async_hooks.take
-    layer_read_async_hooks.cancel = saved_layer_read_async_hooks.cancel
-  }
+  guard saved_ext.layer_read_hook is Some((saved_layer_read_hooks, saved_layer_read_async_hooks)) else { return }
+  saved_ext.layer_read_hook = None
+  layer_read_hooks.read_rgba = saved_layer_read_hooks.read_rgba
+  layer_read_async_hooks.request = saved_layer_read_async_hooks.request
+  layer_read_async_hooks.take = saved_layer_read_async_hooks.take
+  layer_read_async_hooks.cancel = saved_layer_read_async_hooks.cancel
 }
 
 fn window_overlay_hooks_noop() -> WindowOverlayHooks {
   WindowOverlayHooks::{
-    screen_work_area: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
-    window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
-    window_level_supported: fn() { false },
-    screen_full_bounds: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
-    window_set_ignores_mouse: fn(_wid : Int, _ignores : Bool) -> Unit { () },
-    window_set_hit_rects: fn(_wid : Int, _rects : Array[(Double, Double, Double, Double)]) -> Unit { () },
-    screen_work_area_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
-    screen_full_bounds_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
-    window_focus_no_activate: fn(_wid : Int) -> Bool { false },
-    window_move_to_cursor_screen: fn(_wid : Int) -> Bool { false },
+    screen_work_area: noop_bounds_int,
+    window_set_level: noop_unit_int_int,
+    window_level_supported: noop_false,
+    screen_full_bounds: noop_bounds_int,
+    window_set_ignores_mouse: noop_unit_int_bool,
+    window_set_hit_rects: noop_window_set_hit_rects,
+    screen_work_area_at_cursor: noop_bounds,
+    screen_full_bounds_at_cursor: noop_bounds,
+    window_focus_no_activate: noop_false_int,
+    window_move_to_cursor_screen: noop_false_int,
   }
 }
 
@@ -686,61 +669,57 @@ pub fn set_window_overlay_cursor_hooks(
 
 /// Resets desktop overlay window hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_window_overlay_hooks() -> Unit {
-  let d = window_overlay_hooks_noop()
-  window_overlay_hooks.screen_work_area = d.screen_work_area
-  window_overlay_hooks.window_set_level = d.window_set_level
-  window_overlay_hooks.window_level_supported = d.window_level_supported
-  window_overlay_hooks.screen_full_bounds = d.screen_full_bounds
-  window_overlay_hooks.window_set_ignores_mouse = d.window_set_ignores_mouse
-  window_overlay_hooks.window_set_hit_rects = d.window_set_hit_rects
-  window_overlay_hooks.screen_work_area_at_cursor = d.screen_work_area_at_cursor
-  window_overlay_hooks.screen_full_bounds_at_cursor = d.screen_full_bounds_at_cursor
-  window_overlay_hooks.window_focus_no_activate = d.window_focus_no_activate
-  window_overlay_hooks.window_move_to_cursor_screen = d.window_move_to_cursor_screen
+  window_overlay_hooks.screen_work_area = noop_bounds_int
+  window_overlay_hooks.window_set_level = noop_unit_int_int
+  window_overlay_hooks.window_level_supported = noop_false
+  window_overlay_hooks.screen_full_bounds = noop_bounds_int
+  window_overlay_hooks.window_set_ignores_mouse = noop_unit_int_bool
+  window_overlay_hooks.window_set_hit_rects = noop_window_set_hit_rects
+  window_overlay_hooks.screen_work_area_at_cursor = noop_bounds
+  window_overlay_hooks.screen_full_bounds_at_cursor = noop_bounds
+  window_overlay_hooks.window_focus_no_activate = noop_false_int
+  window_overlay_hooks.window_move_to_cursor_screen = noop_false_int
 }
-
-let saved_window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
-let has_saved_window_overlay_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed desktop overlay window hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_window_overlay_hooks() -> Unit {
-  saved_window_overlay_hooks.screen_work_area = window_overlay_hooks.screen_work_area
-  saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
-  saved_window_overlay_hooks.window_level_supported = window_overlay_hooks.window_level_supported
-  saved_window_overlay_hooks.screen_full_bounds = window_overlay_hooks.screen_full_bounds
-  saved_window_overlay_hooks.window_set_ignores_mouse = window_overlay_hooks.window_set_ignores_mouse
-  saved_window_overlay_hooks.window_set_hit_rects = window_overlay_hooks.window_set_hit_rects
-  saved_window_overlay_hooks.screen_work_area_at_cursor = window_overlay_hooks.screen_work_area_at_cursor
-  saved_window_overlay_hooks.screen_full_bounds_at_cursor = window_overlay_hooks.screen_full_bounds_at_cursor
-  saved_window_overlay_hooks.window_focus_no_activate = window_overlay_hooks.window_focus_no_activate
-  saved_window_overlay_hooks.window_move_to_cursor_screen = window_overlay_hooks.window_move_to_cursor_screen
-  has_saved_window_overlay_hooks[0] = true
+  saved_ext.window_overlay_hooks = Some(WindowOverlayHooks::{
+    screen_work_area: window_overlay_hooks.screen_work_area,
+    window_set_level: window_overlay_hooks.window_set_level,
+    window_level_supported: window_overlay_hooks.window_level_supported,
+    screen_full_bounds: window_overlay_hooks.screen_full_bounds,
+    window_set_ignores_mouse: window_overlay_hooks.window_set_ignores_mouse,
+    window_set_hit_rects: window_overlay_hooks.window_set_hit_rects,
+    screen_work_area_at_cursor: window_overlay_hooks.screen_work_area_at_cursor,
+    screen_full_bounds_at_cursor: window_overlay_hooks.screen_full_bounds_at_cursor,
+    window_focus_no_activate: window_overlay_hooks.window_focus_no_activate,
+    window_move_to_cursor_screen: window_overlay_hooks.window_move_to_cursor_screen,
+  })
 }
 
 /// Restores desktop overlay window hooks previously captured by `save_window_overlay_hooks` (if any).
 pub fn restore_window_overlay_hooks() -> Unit {
-  if has_saved_window_overlay_hooks[0] {
-    has_saved_window_overlay_hooks[0] = false
-    window_overlay_hooks.screen_work_area = saved_window_overlay_hooks.screen_work_area
-    window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
-    window_overlay_hooks.window_level_supported = saved_window_overlay_hooks.window_level_supported
-    window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
-    window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
-    window_overlay_hooks.window_set_hit_rects = saved_window_overlay_hooks.window_set_hit_rects
-    window_overlay_hooks.screen_work_area_at_cursor = saved_window_overlay_hooks.screen_work_area_at_cursor
-    window_overlay_hooks.screen_full_bounds_at_cursor = saved_window_overlay_hooks.screen_full_bounds_at_cursor
-    window_overlay_hooks.window_focus_no_activate = saved_window_overlay_hooks.window_focus_no_activate
-    window_overlay_hooks.window_move_to_cursor_screen = saved_window_overlay_hooks.window_move_to_cursor_screen
-  }
+  guard saved_ext.window_overlay_hooks is Some(saved_window_overlay_hooks) else { return }
+  saved_ext.window_overlay_hooks = None
+  window_overlay_hooks.screen_work_area = saved_window_overlay_hooks.screen_work_area
+  window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
+  window_overlay_hooks.window_level_supported = saved_window_overlay_hooks.window_level_supported
+  window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
+  window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
+  window_overlay_hooks.window_set_hit_rects = saved_window_overlay_hooks.window_set_hit_rects
+  window_overlay_hooks.screen_work_area_at_cursor = saved_window_overlay_hooks.screen_work_area_at_cursor
+  window_overlay_hooks.screen_full_bounds_at_cursor = saved_window_overlay_hooks.screen_full_bounds_at_cursor
+  window_overlay_hooks.window_focus_no_activate = saved_window_overlay_hooks.window_focus_no_activate
+  window_overlay_hooks.window_move_to_cursor_screen = saved_window_overlay_hooks.window_move_to_cursor_screen
 }
 
 fn desktop_system_hooks_noop() -> DesktopSystemHooks {
   DesktopSystemHooks::{
-    set_dock_visible: fn(_visible : Bool) -> Unit { () },
-    permission_status: fn(_kind : Int, _target : String) -> Int { 0 },
-    permission_request: fn(_kind : Int, _target : String) -> Bool { false },
-    permission_open_settings: fn(_kind : Int) -> Bool { false },
-    set_hide_to_tray: fn(_enabled : Bool) -> Unit { () },
+    set_dock_visible: noop_unit_bool,
+    permission_status: noop_zero_int_string,
+    permission_request: noop_false_int_string,
+    permission_open_settings: noop_false_int,
+    set_hide_to_tray: noop_unit_bool,
   }
 }
 
@@ -766,44 +745,40 @@ pub fn set_hide_to_tray_hook(set_hide_to_tray : (Bool) -> Unit) -> Unit {
 
 /// Resets desktop OS presence and permission hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_desktop_system_hooks() -> Unit {
-  let d = desktop_system_hooks_noop()
-  desktop_system_hooks.set_dock_visible = d.set_dock_visible
-  desktop_system_hooks.permission_status = d.permission_status
-  desktop_system_hooks.permission_request = d.permission_request
-  desktop_system_hooks.permission_open_settings = d.permission_open_settings
-  desktop_system_hooks.set_hide_to_tray = d.set_hide_to_tray
+  desktop_system_hooks.set_dock_visible = noop_unit_bool
+  desktop_system_hooks.permission_status = noop_zero_int_string
+  desktop_system_hooks.permission_request = noop_false_int_string
+  desktop_system_hooks.permission_open_settings = noop_false_int
+  desktop_system_hooks.set_hide_to_tray = noop_unit_bool
 }
-
-let saved_desktop_system_hooks : DesktopSystemHooks = desktop_system_hooks_noop()
-let has_saved_desktop_system_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed desktop system hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_desktop_system_hooks() -> Unit {
-  saved_desktop_system_hooks.set_dock_visible = desktop_system_hooks.set_dock_visible
-  saved_desktop_system_hooks.permission_status = desktop_system_hooks.permission_status
-  saved_desktop_system_hooks.permission_request = desktop_system_hooks.permission_request
-  saved_desktop_system_hooks.permission_open_settings = desktop_system_hooks.permission_open_settings
-  saved_desktop_system_hooks.set_hide_to_tray = desktop_system_hooks.set_hide_to_tray
-  has_saved_desktop_system_hooks[0] = true
+  saved_ext.desktop_system_hooks = Some(DesktopSystemHooks::{
+    set_dock_visible: desktop_system_hooks.set_dock_visible,
+    permission_status: desktop_system_hooks.permission_status,
+    permission_request: desktop_system_hooks.permission_request,
+    permission_open_settings: desktop_system_hooks.permission_open_settings,
+    set_hide_to_tray: desktop_system_hooks.set_hide_to_tray,
+  })
 }
 
 /// Restores desktop system hooks previously captured by `save_desktop_system_hooks` (if any).
 pub fn restore_desktop_system_hooks() -> Unit {
-  if has_saved_desktop_system_hooks[0] {
-    has_saved_desktop_system_hooks[0] = false
-    desktop_system_hooks.set_dock_visible = saved_desktop_system_hooks.set_dock_visible
-    desktop_system_hooks.permission_status = saved_desktop_system_hooks.permission_status
-    desktop_system_hooks.permission_request = saved_desktop_system_hooks.permission_request
-    desktop_system_hooks.permission_open_settings = saved_desktop_system_hooks.permission_open_settings
-    desktop_system_hooks.set_hide_to_tray = saved_desktop_system_hooks.set_hide_to_tray
-  }
+  guard saved_ext.desktop_system_hooks is Some(saved_desktop_system_hooks) else { return }
+  saved_ext.desktop_system_hooks = None
+  desktop_system_hooks.set_dock_visible = saved_desktop_system_hooks.set_dock_visible
+  desktop_system_hooks.permission_status = saved_desktop_system_hooks.permission_status
+  desktop_system_hooks.permission_request = saved_desktop_system_hooks.permission_request
+  desktop_system_hooks.permission_open_settings = saved_desktop_system_hooks.permission_open_settings
+  desktop_system_hooks.set_hide_to_tray = saved_desktop_system_hooks.set_hide_to_tray
 }
 
 fn browser_cookie_hooks_noop() -> BrowserCookieHooks {
   BrowserCookieHooks::{
-    set_cookies: fn(_partition : String, _persistent : Bool, _json : String) -> Bool { false },
-    get_cookies: fn(_partition : String, _persistent : Bool) -> Int { 0 },
-    set_cookies_async: fn(_partition : String, _persistent : Bool, _skip_existing : Bool, _json : String) -> Int { 0 },
+    set_cookies: noop_set_cookies,
+    get_cookies: noop_get_cookies,
+    set_cookies_async: noop_set_cookies_async,
   }
 }
 
@@ -826,39 +801,35 @@ pub fn set_browser_cookie_async_hooks(
 
 /// Resets browser cookie hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_browser_cookie_hooks() -> Unit {
-  let noop = browser_cookie_hooks_noop()
-  browser_cookie_hooks.set_cookies = noop.set_cookies
-  browser_cookie_hooks.get_cookies = noop.get_cookies
-  browser_cookie_hooks.set_cookies_async = noop.set_cookies_async
+  browser_cookie_hooks.set_cookies = noop_set_cookies
+  browser_cookie_hooks.get_cookies = noop_get_cookies
+  browser_cookie_hooks.set_cookies_async = noop_set_cookies_async
 }
-
-let saved_browser_cookie_hooks : BrowserCookieHooks = browser_cookie_hooks_noop()
-let has_saved_browser_cookie_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed browser cookie hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_browser_cookie_hooks() -> Unit {
-  saved_browser_cookie_hooks.set_cookies = browser_cookie_hooks.set_cookies
-  saved_browser_cookie_hooks.get_cookies = browser_cookie_hooks.get_cookies
-  saved_browser_cookie_hooks.set_cookies_async = browser_cookie_hooks.set_cookies_async
-  has_saved_browser_cookie_hooks[0] = true
+  saved_ext.browser_cookie_hooks = Some(BrowserCookieHooks::{
+    set_cookies: browser_cookie_hooks.set_cookies,
+    get_cookies: browser_cookie_hooks.get_cookies,
+    set_cookies_async: browser_cookie_hooks.set_cookies_async,
+  })
 }
 
 /// Restores browser cookie hooks previously captured by `save_browser_cookie_hooks` (if any).
 pub fn restore_browser_cookie_hooks() -> Unit {
-  if has_saved_browser_cookie_hooks[0] {
-    has_saved_browser_cookie_hooks[0] = false
-    browser_cookie_hooks.set_cookies = saved_browser_cookie_hooks.set_cookies
-    browser_cookie_hooks.get_cookies = saved_browser_cookie_hooks.get_cookies
-    browser_cookie_hooks.set_cookies_async = saved_browser_cookie_hooks.set_cookies_async
-  }
+  guard saved_ext.browser_cookie_hooks is Some(saved_browser_cookie_hooks) else { return }
+  saved_ext.browser_cookie_hooks = None
+  browser_cookie_hooks.set_cookies = saved_browser_cookie_hooks.set_cookies
+  browser_cookie_hooks.get_cookies = saved_browser_cookie_hooks.get_cookies
+  browser_cookie_hooks.set_cookies_async = saved_browser_cookie_hooks.set_cookies_async
 }
 
 fn display_capture_hooks_noop() -> DisplayCaptureHooks {
   DisplayCaptureHooks::{
-    start: fn(_, _, _, _, _) { 0 },
-    stop: fn(_) { () },
-    capture: fn(_wid : Int, _layer_id : Int, _max_dim : Int) -> Int { 0 },
-    capture_at_cursor: fn(_layer_id : Int, _max_dim : Int) -> Int { 0 },
+    start: noop_capture_start,
+    stop: noop_unit_int,
+    capture: noop_zero_int_int_int,
+    capture_at_cursor: noop_zero_int_int,
   }
 }
 
@@ -882,34 +853,30 @@ pub fn set_display_capture_cursor_hook(capture_at_cursor : (Int, Int) -> Int) ->
 
 /// Resets display capture hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_display_capture_hook() -> Unit {
-  let d = display_capture_hooks_noop()
-  display_capture_hooks.capture = d.capture
-  display_capture_hooks.start = d.start
-  display_capture_hooks.stop = d.stop
-  display_capture_hooks.capture_at_cursor = d.capture_at_cursor
+  display_capture_hooks.start = noop_capture_start
+  display_capture_hooks.stop = noop_unit_int
+  display_capture_hooks.capture = noop_zero_int_int_int
+  display_capture_hooks.capture_at_cursor = noop_zero_int_int
 }
-
-let saved_display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
-let has_saved_display_capture_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed display capture hook so a test harness can restore it after `set_host_ext`.
 pub fn save_display_capture_hook() -> Unit {
-  saved_display_capture_hooks.capture = display_capture_hooks.capture
-  saved_display_capture_hooks.start = display_capture_hooks.start
-  saved_display_capture_hooks.stop = display_capture_hooks.stop
-  saved_display_capture_hooks.capture_at_cursor = display_capture_hooks.capture_at_cursor
-  has_saved_display_capture_hooks[0] = true
+  saved_ext.display_capture_hook = Some(DisplayCaptureHooks::{
+    start: display_capture_hooks.start,
+    stop: display_capture_hooks.stop,
+    capture: display_capture_hooks.capture,
+    capture_at_cursor: display_capture_hooks.capture_at_cursor,
+  })
 }
 
 /// Restores the display capture hook previously captured by `save_display_capture_hook` (if any).
 pub fn restore_display_capture_hook() -> Unit {
-  if has_saved_display_capture_hooks[0] {
-    has_saved_display_capture_hooks[0] = false
-    display_capture_hooks.capture = saved_display_capture_hooks.capture
-    display_capture_hooks.start = saved_display_capture_hooks.start
-    display_capture_hooks.stop = saved_display_capture_hooks.stop
-    display_capture_hooks.capture_at_cursor = saved_display_capture_hooks.capture_at_cursor
-  }
+  guard saved_ext.display_capture_hook is Some(saved_display_capture_hooks) else { return }
+  saved_ext.display_capture_hook = None
+  display_capture_hooks.start = saved_display_capture_hooks.start
+  display_capture_hooks.stop = saved_display_capture_hooks.stop
+  display_capture_hooks.capture = saved_display_capture_hooks.capture
+  display_capture_hooks.capture_at_cursor = saved_display_capture_hooks.capture_at_cursor
 }
 
 /// Installs the active device tilt/orientation hooks alongside `HostExt`.
@@ -925,14 +892,10 @@ pub fn set_tilt_hooks(
 
 /// Resets device tilt/orientation hooks to no-ops (also called automatically by `set_host_ext`).
 pub fn reset_tilt_hooks() -> Unit {
-  let d = tilt_hooks_noop()
-  tilt_hooks.start = d.start
-  tilt_hooks.stop = d.stop
-  tilt_hooks.poll = d.poll
+  tilt_hooks.start = noop_false
+  tilt_hooks.stop = noop_unit
+  tilt_hooks.poll = noop_zero_fixedarray_double_int
 }
-
-let saved_tilt_hooks : TiltHooks = tilt_hooks_noop()
-let has_saved_tilt_hooks : Array[Bool] = [false]
 
 /// Installs the active MIDI 1.0 input hooks (`sysex: false`) alongside `HostExt`.
 pub fn set_midi_hooks(
@@ -953,58 +916,50 @@ pub fn set_midi_hooks(
 
 /// Resets MIDI input hooks to no-ops (also called automatically by `set_host_ext`).
 pub fn reset_midi_hooks() -> Unit {
-  let d = midi_hooks_noop()
-  midi_hooks.start = d.start
-  midi_hooks.stop = d.stop
-  midi_hooks.inputs = d.inputs
-  midi_hooks.open = d.open
-  midi_hooks.close = d.close
-  midi_hooks.poll = d.poll
+  midi_hooks.start = noop_false
+  midi_hooks.stop = noop_unit
+  midi_hooks.inputs = noop_midi_inputs
+  midi_hooks.open = noop_zero_string
+  midi_hooks.close = noop_unit_int
+  midi_hooks.poll = noop_zero_fixedarray_double_int
 }
-
-let saved_midi_hooks : MidiHooks = midi_hooks_noop()
-let has_saved_midi_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed MIDI hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_midi_hooks() -> Unit {
-  saved_midi_hooks.start = midi_hooks.start
-  saved_midi_hooks.stop = midi_hooks.stop
-  saved_midi_hooks.inputs = midi_hooks.inputs
-  saved_midi_hooks.open = midi_hooks.open
-  saved_midi_hooks.close = midi_hooks.close
-  saved_midi_hooks.poll = midi_hooks.poll
-  has_saved_midi_hooks[0] = true
+  saved_ext.midi_hooks = Some(MidiHooks::{
+    start: midi_hooks.start,
+    stop: midi_hooks.stop,
+    inputs: midi_hooks.inputs,
+    open: midi_hooks.open,
+    close: midi_hooks.close,
+    poll: midi_hooks.poll,
+  })
 }
 
 /// Restores MIDI hooks previously captured by `save_midi_hooks` (if any).
 pub fn restore_midi_hooks() -> Unit {
-  if has_saved_midi_hooks[0] {
-    has_saved_midi_hooks[0] = false
-    midi_hooks.start = saved_midi_hooks.start
-    midi_hooks.stop = saved_midi_hooks.stop
-    midi_hooks.inputs = saved_midi_hooks.inputs
-    midi_hooks.open = saved_midi_hooks.open
-    midi_hooks.close = saved_midi_hooks.close
-    midi_hooks.poll = saved_midi_hooks.poll
-  }
+  guard saved_ext.midi_hooks is Some(saved_midi_hooks) else { return }
+  saved_ext.midi_hooks = None
+  midi_hooks.start = saved_midi_hooks.start
+  midi_hooks.stop = saved_midi_hooks.stop
+  midi_hooks.inputs = saved_midi_hooks.inputs
+  midi_hooks.open = saved_midi_hooks.open
+  midi_hooks.close = saved_midi_hooks.close
+  midi_hooks.poll = saved_midi_hooks.poll
 }
 
 /// Saves the currently installed tilt hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_tilt_hooks() -> Unit {
-  saved_tilt_hooks.start = tilt_hooks.start
-  saved_tilt_hooks.stop = tilt_hooks.stop
-  saved_tilt_hooks.poll = tilt_hooks.poll
-  has_saved_tilt_hooks[0] = true
+  saved_ext.tilt_hooks = Some(TiltHooks::{ start: tilt_hooks.start, stop: tilt_hooks.stop, poll: tilt_hooks.poll })
 }
 
 /// Restores tilt hooks previously captured by `save_tilt_hooks` (if any).
 pub fn restore_tilt_hooks() -> Unit {
-  if has_saved_tilt_hooks[0] {
-    has_saved_tilt_hooks[0] = false
-    tilt_hooks.start = saved_tilt_hooks.start
-    tilt_hooks.stop = saved_tilt_hooks.stop
-    tilt_hooks.poll = saved_tilt_hooks.poll
-  }
+  guard saved_ext.tilt_hooks is Some(saved_tilt_hooks) else { return }
+  saved_ext.tilt_hooks = None
+  tilt_hooks.start = saved_tilt_hooks.start
+  tilt_hooks.stop = saved_tilt_hooks.stop
+  tilt_hooks.poll = saved_tilt_hooks.poll
 }
 
 /// Installs the main-thread render-path log sink (pure Pion, zero FFI).
@@ -1017,27 +972,22 @@ pub fn set_render_log_hook(f : (String) -> Unit) -> Unit {
 
 /// Resets the render-path log hook to a no-op (also called automatically by `set_host_ext`).
 pub fn reset_render_log_hook() -> Unit {
-  render_log_hook.log = render_log_hook_noop().log
+  render_log_hook.log = noop_unit_string
   render_log_hook.custom = false
 }
 
 /// Saves the currently installed render-path log hook so a test harness can restore it after `set_host_ext`.
 pub fn save_render_log_hook() -> Unit {
-  saved_render_log_hook.log = render_log_hook.log
-  saved_render_log_hook.custom = render_log_hook.custom
-  has_saved_render_log_hook[0] = true
+  saved_ext.render_log_hook = Some(RenderLogHook::{ log: render_log_hook.log, custom: render_log_hook.custom })
 }
 
 /// Restores the render-path log hook previously captured by `save_render_log_hook` (if any)
 /// and clears the saved slot so prior closures are not retained.
 pub fn restore_render_log_hook() -> Unit {
-  if has_saved_render_log_hook[0] {
-    has_saved_render_log_hook[0] = false
-    render_log_hook.log = saved_render_log_hook.log
-    render_log_hook.custom = saved_render_log_hook.custom
-    saved_render_log_hook.log = render_log_hook_noop().log
-    saved_render_log_hook.custom = false
-  }
+  guard saved_ext.render_log_hook is Some(saved_render_log_hook) else { return }
+  saved_ext.render_log_hook = None
+  render_log_hook.log = saved_render_log_hook.log
+  render_log_hook.custom = saved_render_log_hook.custom
 }
 
 /// Main-thread-only log sink for render-thread framework code (`!Send`, zero FFI).
@@ -1064,9 +1014,9 @@ fn enable_native_bridge_hooks() -> Unit {
     c_set_native_log(saved_native_bridges.log)
     if !render_log_hook.custom {
       if saved_native_bridges.log != ptr_null() {
-        render_log_hook.log = fn(s : String) -> Unit { log(s) }
+        render_log_hook.log = forward_log
       } else {
-        render_log_hook.log = render_log_hook_noop().log
+        render_log_hook.log = noop_unit_string
       }
     }
     c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
@@ -1101,9 +1051,9 @@ pub fn set_native_log(fn_ptr : Ptr) -> Unit {
   c_set_native_log(fn_ptr)
   if !render_log_hook.custom {
     if fn_ptr != ptr_null() {
-      render_log_hook.log = fn(s : String) -> Unit { log(s) }
+      render_log_hook.log = forward_log
     } else {
-      render_log_hook.log = render_log_hook_noop().log
+      render_log_hook.log = noop_unit_string
     }
   }
 }
@@ -3094,22 +3044,27 @@ fn process_env_one(name : String) -> String {
   ""
 }
 
-let gallery_dims : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
-
 /// Records the oriented natural pixel dimensions `(w, h)` reported by the host gallery for `src`.
 fn gallery_dims_put(src : String, w : Int, h : Int) -> Unit {
   if w > 0 && h > 0 {
-    gallery_dims.set(src, (w, h))
+    match host_caches.gallery_dims {
+      Some(m) => m.set(src, (w, h))
+      None => {
+        let m : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
+        m.set(src, (w, h))
+        host_caches.gallery_dims = Some(m)
+      }
+    }
   }
 }
 
 /// Clears host-reported gallery photo dimensions (called on each fresh gallery read and test reset).
 pub fn gallery_dims_clear() -> Unit {
-  gallery_dims.clear()
+  if host_caches.gallery_dims is Some(m) { m.clear() }
 }
 
 /// Returns the oriented natural pixel dimensions `(w, h)` reported by the host gallery for `src`,
 /// when available before the first thumbnail decode runs.
 pub fn gallery_photo_dims(src : String) -> Option[(Int, Int)] {
-  gallery_dims.get(src)
+  match host_caches.gallery_dims { Some(m) => m.get(src), None => None }
 }

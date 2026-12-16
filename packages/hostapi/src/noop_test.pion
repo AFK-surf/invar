@@ -1,0 +1,151 @@
+test "noop hosts share defaults but own independent fields and clipboard IDs" {
+  let a = Host::noop()
+  let b = Host::noop()
+  debug_assert(b.clipboard_id == a.clipboard_id + 1, "distinct clipboard")
+  a.window_inset = fn() { true }
+  debug_assert((a.window_inset)() && !(b.window_inset)(), "independent hosts")
+  debug_assert((b.event_time)() == -1.0 && (b.clipboard_gen)() == -1L, "sentinels")
+  debug_assert((b.font_scale)() == 1.0 && (b.gpu_timing_flags)() == 2, "nonzero defaults")
+  debug_assert((b.window_current)() == 0 && (b.env)("test") == "", "empty defaults")
+  debug_assert((b.perf_read)().length() == 0 && (b.cl_png)(0).length() == 0, "empty bytes")
+  debug_assert((b.script_step)("tap", "") == "tap: this host takes no such step of a script", "script error")
+  let completions = [0]
+  (b.clipboard_set_files_then)([], fn(ok) {
+    debug_assert(!ok, "unsupported")
+    completions[0] += 1
+  }, -1L)
+  debug_assert(completions[0] == 1, "one completion")
+  let x = HostExt::noop()
+  let y = HostExt::noop()
+  x.layer_supported = fn() { true }
+  debug_assert((x.layer_supported)() && !(y.layer_supported)(), "independent extensions")
+  debug_assert((y.atlas_pages_most)(true) == 1 && (y.atlas_pages_now)(false) == 1, "atlas defaults")
+  debug_assert((y.atlas_pages)(true, 1) && !(y.atlas_pages)(true, 2), "one page only")
+}
+
+fn check_saved_callbacks(installed : Bool) -> Unit {
+  let bytes = FixedArray::make(0, 0.to_byte())
+  let floats = FixedArray::make(0, Float::from_double(0.0))
+  let ints = FixedArray::make(0, 0)
+  let code = if installed { 7 } else { 0 }
+  debug_assert((mic_hooks.start)(1) == installed, "mic")
+  debug_assert((mic_pcm_hook.read_pcm)(bytes, 0) == code, "PCM")
+  debug_assert((shader_hooks.create)(1, "", "", "") == installed, "shader")
+  debug_assert((mesh_hooks.draw_batch)(1, 0, 0, false, floats, 0, ints, 0, floats, 0) == installed, "mesh")
+  debug_assert((layer_read_hooks.read_rgba)(1, bytes, 0) == code, "layer")
+  debug_assert((layer_read_async_hooks.request)(1) == code, "async layer")
+  debug_assert((window_overlay_hooks.window_level_supported)() == installed, "overlay")
+  debug_assert((desktop_system_hooks.permission_status)(0, "") == code, "desktop")
+  debug_assert((browser_cookie_hooks.get_cookies)("", false) == code, "cookie")
+  debug_assert((display_capture_hooks.start)(0, 0, 0, 0, 0) == code, "capture")
+  debug_assert((tilt_hooks.start)() == installed, "tilt")
+  debug_assert((midi_hooks.start)() == installed, "MIDI")
+  debug_assert(render_log_hook.custom == installed, "custom log")
+}
+
+test "all hook snapshots survive reset and can only be restored once" {
+  let calls = [0]
+  set_render_log_hook(fn(_) { calls[0] += 1 })
+  mic_hooks.start = fn(_) { true }
+  mic_pcm_hook.read_pcm = fn(_, _) { 7 }
+  shader_hooks.create = fn(_, _, _, _) { true }
+  mesh_hooks.draw_batch = fn(_, _, _, _, _, _, _, _, _, _) { true }
+  layer_read_hooks.read_rgba = fn(_, _, _) { 7 }
+  layer_read_async_hooks.request = fn(_) { 7 }
+  window_overlay_hooks.window_level_supported = fn() { true }
+  desktop_system_hooks.permission_status = fn(_, _) { 7 }
+  browser_cookie_hooks.get_cookies = fn(_, _) { 7 }
+  display_capture_hooks.start = fn(_, _, _, _, _) { 7 }
+  tilt_hooks.start = fn() { true }
+  midi_hooks.start = fn() { true }
+  save_render_log_hook()
+  save_mic_hooks()
+  save_shader_hooks()
+  save_mesh_hook()
+  save_layer_read_hook()
+  save_window_overlay_hooks()
+  save_desktop_system_hooks()
+  save_browser_cookie_hooks()
+  save_display_capture_hook()
+  save_tilt_hooks()
+  save_midi_hooks()
+  for i in 0..<2 {
+    reset_render_log_hook()
+    reset_mic_hooks()
+    reset_shader_hooks()
+    reset_mesh_hook()
+    reset_layer_read_hook()
+    reset_window_overlay_hooks()
+    reset_desktop_system_hooks()
+    reset_browser_cookie_hooks()
+    reset_display_capture_hook()
+    reset_tilt_hooks()
+    reset_midi_hooks()
+    check_saved_callbacks(false)
+    log_render("reset")
+    restore_render_log_hook()
+    restore_mic_hooks()
+    restore_shader_hooks()
+    restore_mesh_hook()
+    restore_layer_read_hook()
+    restore_window_overlay_hooks()
+    restore_desktop_system_hooks()
+    restore_browser_cookie_hooks()
+    restore_display_capture_hook()
+    restore_tilt_hooks()
+    restore_midi_hooks()
+    check_saved_callbacks(i == 0)
+    log_render("restored")
+    debug_assert(calls[0] == 1, "restored only once")
+  }
+}
+
+test "cold window and gallery reads leave maps absent until a valid write" {
+  let old = host()
+  let h = Host::noop()
+  h.set_window_backdrop = Some(fn(_) { true })
+  host_caches.window_backdrop_by_id = None
+  host_caches.gallery_dims = None
+  set_host(h)
+  window_backdrop_forget(0)
+  debug_assert(!window_backdrop_active(0) && host_caches.window_backdrop_by_id is None, "empty backdrop")
+  debug_assert(set_window_backdrop(WindowBackdrop::Mica) && window_backdrop_active(0), "active")
+  window_backdrop_forget(0)
+  debug_assert(!window_backdrop_active(0), "forgotten")
+  set_host(old)
+  gallery_dims_clear()
+  gallery_dims_put("a", 0, 2)
+  debug_assert(gallery_photo_dims("a") is None && host_caches.gallery_dims is None, "invalid dimensions")
+  gallery_dims_put("a", 3, 2)
+  debug_assert(gallery_photo_dims("a") is Some((3, 2)), "stored dimensions")
+  gallery_dims_clear()
+  debug_assert(gallery_photo_dims("a") is None, "cleared")
+}
+
+test "HTTP and WebSocket wires release IDs on cancel and close" {
+  let old_http = http_host()
+  let old_credentials = http_open_with_credentials_hook()
+  let old_ws = current_ws_host.host
+  let h = HttpHost::none()
+  h.open = fn(_, _, _, _, _) { 1 }
+  let w = WsHost::none()
+  w.open = fn(_, _, _) { 1 }
+  set_http_host(h)
+  set_ws_host(w)
+  let id = 8731
+  let count = http_open_count()
+  debug_assert(!http_is_open(id) && !http_cancel(id), "no HTTP wire")
+  debug_assert(ws_send_text(id, "") == -1, "no socket")
+  for _ in 0..<2 {
+    debug_assert(http_open(id, "GET", "https://example.com/", "", Bytes::new(0)) == http_started, "HTTP open")
+    debug_assert(http_is_open(id) && http_open_count() == count + 1, "registered")
+    debug_assert(http_cancel(id) && http_open_count() == count, "cancelled")
+    debug_assert(ws_open(id, "wss://example.com/") == 1, "socket open")
+    debug_assert(ws_open(id, "wss://example.com/") == -1, "duplicate")
+    ws_close(id)
+    debug_assert(ws_send_text(id, "") == -1, "closed")
+  }
+  set_http_host(old_http)
+  set_http_open_with_credentials(old_credentials)
+  set_ws_host(old_ws)
+}

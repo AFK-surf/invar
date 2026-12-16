@@ -4,6 +4,39 @@ import "signals"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
+// Keep shared callbacks before the cells and startup host that consume them.
+// The callbacks are shared, but each host has its own mutable fields.
+let eq_bool : (Bool, Bool) -> Bool = fn(a, b) { a == b }
+let forward_log : (String) -> Unit = fn(s) { log(s) }
+let noop_bounds : () -> (Double, Double, Double, Double) = fn() { (0.0, 0.0, 0.0, 0.0) }
+let noop_bounds_int : (Int) -> (Double, Double, Double, Double) = fn(_) { (0.0, 0.0, 0.0, 0.0) }
+let noop_shader_create : (Int, String, String, String) -> Bool = fn(_, _, _, _) { false }
+let noop_draw_batch : (Int, Int, Int, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int) -> Bool = fn(_, _, _, _, _, _, _, _, _, _) { false }
+let noop_false : () -> Bool = fn() { false }
+let noop_false_int : (Int) -> Bool = fn(_) { false }
+let noop_false_int_string : (Int, String) -> Bool = fn(_, _) { false }
+let noop_get_cookies : (String, Bool) -> Int = fn(_, _) { 0 }
+let noop_midi_inputs : () -> String = fn() { "[]" }
+let noop_read_pcm : (FixedArray[Byte], Int) -> Int = fn(_, _) { 0 }
+let noop_shader_run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool = fn(_, _, _, _, _, _, _, _, _) { false }
+let noop_set_cookies : (String, Bool, String) -> Bool = fn(_, _, _) { false }
+let noop_set_cookies_async : (String, Bool, Bool, String) -> Int = fn(_, _, _, _) { 0 }
+let noop_capture_start : (Int, Int, Int, Int, Int) -> Int = fn(_, _, _, _, _) { 0 }
+let noop_unit : () -> Unit = fn() { () }
+let noop_unit_bool : (Bool) -> Unit = fn(_) { () }
+let noop_unit_int : (Int) -> Unit = fn(_) { () }
+let noop_unit_int_bool : (Int, Bool) -> Unit = fn(_, _) { () }
+let noop_unit_int_int : (Int, Int) -> Unit = fn(_, _) { () }
+let noop_unit_string : (String) -> Unit = fn(_) { () }
+let noop_window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit = fn(_, _) { () }
+let noop_zero_fixedarray_double_int : (FixedArray[Double], Int) -> Int = fn(_, _) { 0 }
+let noop_zero_int : (Int) -> Int = fn(_) { 0 }
+let noop_zero_int_fixedarray_byte_int : (Int, FixedArray[Byte], Int) -> Int = fn(_, _, _) { 0 }
+let noop_zero_int_int : (Int, Int) -> Int = fn(_, _) { 0 }
+let noop_zero_int_int_int : (Int, Int, Int) -> Int = fn(_, _, _) { 0 }
+let noop_zero_int_string : (Int, String) -> Int = fn(_, _) { 0 }
+let noop_zero_string : (String) -> Int = fn(_) { 0 }
+
 pub let atlas_plot : Int = 512
 
 let atlas_open_most : Int = 16
@@ -12,11 +45,11 @@ let autofill_told : Int = 16
 
 let autofill_said : signals::Signal[Option[(String, String, String)]] = signals::signal(Option::None)
 
-let polled : collections::Cell[() -> Unit] = collections::cell(fn() { })
+let polled : collections::Cell[() -> Unit] = collections::cell(noop_unit)
 
 let outside_waits : collections::Cell[(Int, Int, () -> Bool) -> Unit] = collections::cell(fn(_, _, f) { f() |> ignore })
 
-let outside_lets_go : collections::Cell[(Int, Int) -> Unit] = collections::cell(fn(_, _) { })
+let outside_lets_go : collections::Cell[(Int, Int) -> Unit] = collections::cell(noop_unit_int_int)
 
 pub let clip_none : Int = 0
 
@@ -100,18 +133,24 @@ pub let text_menu_select : Int = 15
 
 pub let a11y_channel : String = "a11y"
 
-let sideways_now : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+let sideways_now : signals::Signal[Bool] = signals::signal(false, same=eq_bool)
 
-let turnable_now : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+let turnable_now : signals::Signal[Bool] = signals::signal(false, same=eq_bool)
 
 pub let view_tex_base : Int = 8388608
 
 let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
 
-///|
-/// The windows the host took a translucent backdrop for (set_window_backdrop, said of the window the host has in place:
-/// window_current), by id: their ground not opaque. None said by a new host (set_host).
-let window_backdrop_by_id : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+// Keep the optional tables together. Reads and clears before the first write
+// need neither an ordered map nor its key storage.
+struct HostCaches {
+  // Windows with a translucent backdrop accepted by the active host, cleared on set_host.
+  mut window_backdrop_by_id : Option[collections::OrderedMap[Int, Bool]]
+  // Oriented pixel dimensions reported by the current gallery.
+  mut gallery_dims : Option[collections::OrderedMap[String, (Int, Int)]]
+}
+
+let host_caches : HostCaches = HostCaches::{ window_backdrop_by_id: None, gallery_dims: None }
 
 let b64url_chars : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
