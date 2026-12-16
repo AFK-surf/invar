@@ -966,6 +966,7 @@ static double now_ms(void) {
   X(scroll_shift_review, 99) \
   X(glass_topdown_height, 218) \
   X(shift_trim, 363) \
+  X(fractional_floor, 100) \
   X(scroll_density_1_0, 203) \
   X(scroll_density_2_0, 500) \
   X(scroll_density_3_0, 1244) \
@@ -2560,6 +2561,57 @@ static void scroll_overlay_test(GLuint fb, float *sc, int base, double scale) {
       }
     }
   }
+}
+
+// Android passes the view dimensions as floats. Use a blue clear under the full white
+// page in the reference to draw the prefix too. A short page never skips the prefix
+// and needs the original white clear for the last row's partial coverage.
+static void fractional_floor_test(void) {
+  offscreen = 0;
+  mb_render_trim();
+  fb_w = 1080;
+  fb_h = 2477;
+  cur_scale = 3.077f;
+  cur_w = fb_w / (float)cur_scale;
+  cur_h = fb_h / (float)cur_scale;
+  CHECK(cur_h > 805 && gl_view_height() == fb_h);
+  GLuint tex, fb;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  target_fb = fb;
+  float a[3 * MB_INST];
+  for (int short_page = 0; short_page <= 1; short_page++) {
+    double h = short_page ? 805 : cur_h;
+    rect_at(a, 0, 0, cur_w, h, 0, 1, 1, 1, 0, cur_w, h);
+    rect_at(a + MB_INST, 8, 8, 20, 20, 0, 1, 0, 0, 0, cur_w, h);
+    rect_at(a + 2 * MB_INST, 0, 0, cur_w, h, 0, 0, 0, 0, 0, cur_w, h);
+    mf_stats off, on;
+    gl_surface_part_diag_reset();
+    unsigned char *ref = mf_frame(a, 3, NULL, 0, NULL, 0, short_page, short_page, 1, 1, &off);
+    CHECK(off.draws > 0 && !sp_diag.red_start && !sp_diag.main_floor_skipped);
+    unsigned char *got = mf_frame(a, 3, NULL, 0, NULL, 0, 1, 1, 1, 0, &on);
+    CHECK(surface_as_fresh(fb));  // a readback draws the list again but does not present it
+    MBGlSurfacePartDiag d;
+    gl_surface_part_diag_take(&d);
+    int diff = max_pixel_diff(ref, got, (size_t)fb_w * fb_h * 4);
+    printf("gles_render: fractional_floor h=%.9f red_start=%u main_floor_skipped=%u max_diff=%d\n",
+           h, d.red_start, d.main_floor_skipped, diff);
+    CHECK(diff == 0);
+    CHECK(d.red_start == (short_page ? 0u : 1u));
+    CHECK(d.main_floor_skipped == (short_page ? 0u : 2u));
+    CHECK(short_page ? (ref[0] > 0 && on.draws > 0) : (ref[0] == 0 && !on.draws));
+    free(ref);
+    free(got);
+  }
+  mb_render_trim();
+  glDeleteFramebuffers(1, &fb);
+  glDeleteTextures(1, &tex);
+  CHECK(glGetError() == GL_NO_ERROR);
 }
 
 // A list header containing row headers, with fixed glass above both ends.
@@ -13058,6 +13110,7 @@ int main(int argc, char **argv) {
   cur_h = 1.0e30;
   cur_scale = 3;
   CHECK(gl_view_height() == fb_h && shift_stretched());
+  SEG(fractional_floor) fractional_floor_test();
   SEG(scroll_density_1_0) scroll_density_test(1, 0);
   SEG(scroll_density_2_0) scroll_density_test(2, 0);
   SEG(scroll_density_3_0) scroll_density_test(3, 0);

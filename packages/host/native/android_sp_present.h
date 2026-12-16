@@ -126,18 +126,24 @@ typedef struct {
   MBSpPresent span;
   int64_t last_ns;
   int hit_said;
+  uint32_t last_floor, last_red;
 } MBSpLog;
 
 #define MB_SP_LOG_EVERY_NS 5000000000LL
 
 // whether the log's span is due at `now_ns` (anything in it, and its first hit since reset, nothing said yet, or 5 s
-// since the last said): taken into `out` (6), 1; else 0, the span kept
-static inline int mb_sp_log_due(MBSpLog *l, int64_t now_ns, double out[6]) {
+// since the last said): taken into `out` (6 surface fields and two instance counts), 1; else 0, the span kept
+static inline int mb_sp_log_due(MBSpLog *l, int64_t now_ns, uint32_t floor_skipped, uint32_t red_start,
+                                double out[8]) {
   if (!l->span.has) return 0;
   int first_hit = !l->hit_said && l->span.acc[0] > 0.0;
   if (!first_hit && l->last_ns && now_ns - l->last_ns < MB_SP_LOG_EVERY_NS) return 0;
   if (first_hit) l->hit_said = 1;
   l->last_ns = now_ns;
+  out[6] = floor_skipped - l->last_floor;
+  out[7] = red_start - l->last_red;
+  l->last_floor = floor_skipped;
+  l->last_red = red_start;
   return mb_sp_present_take(&l->span, out);
 }
 

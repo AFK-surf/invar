@@ -953,7 +953,7 @@ static MBSpPresent sp_present;
 static MBSpLog sp_log;
 
 // (the GL thread, after a frame drawn) what sp_diag gained since added to present_sample's span and the log's; the
-// log's span into `log_out` (6) where it is due at `now_ns`: 1, else 0
+// log's span into `log_out` (8) where it is due at `now_ns`: 1, else 0
 static int sp_present_note(int64_t now_ns, double *log_out) {
   pthread_mutex_lock(&sp_present_mu);
   MBGlSurfacePartDiag sp;
@@ -966,7 +966,7 @@ static int sp_present_note(int64_t now_ns, double *log_out) {
                         hit.sub, hit.age, hit.shown, sp.miss_by_reason, sp.pre_bits, area, gl_surface_part_ab_mask());
   mb_sp_present_note(&sp_log.span, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
                      hit.sub, hit.age, hit.shown, sp.miss_by_reason);
-  int due = mb_sp_log_due(&sp_log, now_ns, log_out);
+  int due = mb_sp_log_due(&sp_log, now_ns, sp.main_floor_skipped, sp.red_start, log_out);
   pthread_mutex_unlock(&sp_present_mu);
   return due;
 }
@@ -996,11 +996,12 @@ static int window_can_age(void) {
 
 static void window_present_note(int can_age) {
   // (the log's own span: its hits and misses and its kept frame, the span's last miss, else its last hit)
-  double lg[6];
+  double lg[8];
   if (sp_present_note(android_monotonic_ns(), lg))
-    LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d ab=0x%x",
+    LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d ab=0x%x"
+        " main_floor_skipped=%u red_start=%u",
         (uint32_t)lg[0], (uint32_t)lg[1], (int)lg[2], (uint32_t)lg[3], (int)lg[4], (int)lg[5], can_age,
-        window_egl.has_partial_update, gl_surface_part_ab_mask());
+        window_egl.has_partial_update, gl_surface_part_ab_mask(), (uint32_t)lg[6], (uint32_t)lg[7]);
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
