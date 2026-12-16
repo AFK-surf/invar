@@ -1578,6 +1578,39 @@ test('safeNavigatorGpu: throwing navigator.gpu getter falls back cleanly to WebG
   env.H.stop();
 });
 
+test('default WebGL2 unavailable: invar:fatal (none, webgl2-failed), ready settles as none, host stopped, input not bound', async () => {
+  for (const [search, reason] of [['', 'webgl2-failed'], ['?MBUI_WEB_BACKEND=webgpu', 'wgpu-unsupported+webgl2-failed']]) {
+    const env = createEnv({ search, mockGpu: null, nullWebgl2: true });
+    let frameCalls = 0;
+    assert.doesNotThrow(() => env.H.run('no-gl', () => { frameCalls++; }, () => {}, () => {}, () => {}, () => {}));
+    const ready = await env.H.ready;
+    await flushMicrotasks();
+    assert.deepEqual({ ...ready }, { backend: 'none', fallbackReason: reason }, `search="${search}"`);
+    assert.equal(env.H.backendKind(), 'none');
+    assert.equal(env.H.stopped(), true, 'H.stop() ran');
+    const fatal = env.events.filter((e) => e.type === 'invar:fatal');
+    assert.equal(fatal.length, 1, 'told once');
+    assert.equal(fatal[0].detail.backend, 'none');
+    assert.equal(fatal[0].detail.reason, reason);
+    assert.match(String(fatal[0].detail.error && fatal[0].detail.error.message), /WebGL2/);
+    assert.equal(env.events.some((e) => e.type === 'invar:backend'), false, 'no backend switch told');
+    assert.equal(env.initialCanvas.listeners.size, 0, 'setupInput() not run: no canvas listeners');
+    assert.equal(env.rafs.length, 0, 'no frame asked for');
+    env.H.requestFrame();
+    assert.equal(env.rafs.length, 0, 'a stopped host asks for none');
+    assert.equal(frameCalls, 0);
+  }
+  // control: WebGL2 there, the same page runs
+  const env = createEnv({ search: '', mockGpu: null });
+  env.H.run('gl', () => {}, () => {}, () => {}, () => {}, () => {});
+  const ready = await env.H.ready;
+  assert.equal(ready.backend, 'webgl2');
+  assert.equal(env.H.stopped(), false);
+  assert.equal(env.events.some((e) => e.type === 'invar:fatal'), false);
+  assert.ok(env.initialCanvas.listeners.size > 0, 'input bound');
+  env.H.stop();
+});
+
 test('PR6 companion split: default WebGL2 makes 0 host_webgpu.js requests and 0 navigator.gpu accesses', async () => {
   for (const search of ['', '?MBUI_WEB_BACKEND=webgl2']) {
     const gpu = makeMockGpu();
