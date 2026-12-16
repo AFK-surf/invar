@@ -20,7 +20,7 @@ This file holds rules only and stays under 16 KB, because every rules file a ses
 - Always isolate IO/compute in a background OS thread using `ui::Worker::pair()` + `ui::WorkerCtx::run_loop()` + `worker.bind()` + `ui::wake_now()` (and mark render-thread view code with `#render_thread`).
 - For `wasm32` and deterministic `ui::Tester` unit tests, use `ui::Worker::inline(handle_cmd)` so view and command logic are 100% shared without OS threads.
 
-The dual-thread template is [`examples/worker_app/`](examples/worker_app/) (a complete runnable app): start from it.
+Start from [the dual-thread template](examples/worker_app/).
 
 ### 1.2 Never hand-roll `Glass::liquid` in downstream app code
 - Downstream application and business packages **MUST NEVER** call `paint::Glass::liquid(...)` directly.
@@ -32,7 +32,7 @@ The dual-thread template is [`examples/worker_app/`](examples/worker_app/) (a co
 - Start a new screen from the closest reference recipe in [`packages/lg_pages/src/recipes.pion`](packages/lg_pages/src/recipes.pion): they use only `lg` defaults (no `radius=`, `pad=` or literal control heights) and are held to `lg::assert_apple_ui` in light and dark.
 
 ### 1.3 Upstream missing primitives to `AFK-surf/invar` first
-- If `packages/lg` lacks a desktop size, variant, or reusable glass primitive, **add it to `AFK-surf/invar` (`packages/lg`) first** with full unit tests and offscreen verification. Never degrade or hand-roll a one-off glass surface in downstream business code.
+- Add missing desktop sizes, variants or reusable glass primitives to Invar's `packages/lg` first with full unit tests and offscreen verification. Never degrade or hand-roll one-off glass downstream.
 - **Multi-style libraries & tree-scoped context (`ui::Context[T]`)**: external style libraries should propagate their own design tokens along subtrees with `ui::Context::new(default_fn, same?=...)` + `provide` / `provide_is` / `provide_by` + `get` / `try_get` (or `untracked` / `try_untracked` for intentional creation-time snapshots) rather than global theme singletons. Call `provide` on a container node before mounting its children or reading the context on that node (re-calling `provide` on the same live node updates in place; use `provide_by` or `View::show`/`pick` for conditional overrides). `packages/ui` and `ui::Tester::assert_ui_craft()` are 100% style-agnostic (zero `glass`/`lg` dependency; design-language rules such as concentric corners are opt-in `ui::AuditPolicy` switches, e.g. `with_concentric_corners()`); `packages/kit` stays a minimal default fallback layer.
 - **Multi-window reactive isolation (`ui::WindowSlot[T]` / `ui::reactive_window_id()`)**: `ui::window_kept_ref` only swaps a module-level `Ref` on `as_window` frame/event switches — it is **NOT** swapped when a shared signal write in Window 0 re-evaluates a reactive closure belonging to Window 1. Never read a `window_kept_ref` inside reactive closures (`Live::By`, `show`, `pick`, `computed`, `effect`); for state scoped to a single window tree/builder allocate and capture a plain `signals::signal(...)`, and for module-level per-window reactive state use `ui::WindowSlot[T]` (`ui::WindowSlot::new(fn() { ... }, same?=...)`, backed by a per-window-instance `signals::Signal[T]`, synchronously evicted on window close/reset, with `slot.dispose()` for dynamically created slots) or tree-scoped `ui::Context[T]`.
 
@@ -49,15 +49,16 @@ The dual-thread template is [`examples/worker_app/`](examples/worker_app/) (a co
   4. **Using `clips(true)` alone or raw `View::scrolls` without `bar` / `slop`**: clipping does not scroll, and raw `View::scrolls` without `bar=ui::tree_scroll_bar(), slop=ui::touch_slop()` drops scrollbars and touch-slop ergonomics; prefer `<lg::PageShell>` or `ui::scroll_box`.
 - **Mandatory test gate**: every test suite of a UI built on `lg` must run `lg::assert_apple_ui(t, label="...")` (zero nested glass, content-layer glass limits, `t.scroll_faults().length() == 0`, and `t.assert_audit_with(lg::apple_audit_policy())`: `t.assert_ui_craft()` plus concentric corners). UIs of other style libraries run `t.assert_ui_craft()` or their own `ui::AuditPolicy`.
 
-### 1.5 Keep all 4 GPU renderers in lockstep
-- Any shader, optical transfer model (including 15-tap trimmed-mean temporal adaptive liquid glass and 9-tap small-sigma progressive blur), or instance-layout change in the GPU renderer **MUST** be updated simultaneously across all 4 backends:
+### 1.5 Keep all 5 GPU renderers in lockstep
+- Any shader, optical transfer model (including 15-tap trimmed-mean temporal adaptive liquid glass and 9-tap small-sigma progressive blur), or instance-layout change in the GPU renderer **MUST** be updated simultaneously across all 5 backends:
   - `packages/host/native/apple_render.m` (macOS / iOS Metal)
   - `packages/host/native/gles_render.h` (Linux / Android EGL / GLES3)
   - `packages/host/native/win_render.cpp` (Windows D3D11)
   - `web/host.js` (Web WebGL2)
+  - `web/host_webgpu.js` (Web WebGPU)
 
 ### 1.6 Offscreen GPU evidence for every UI change
-- Any visible UI, optical, or motion change must be verified with same-size, same-data **before/after** offscreen renders via Invar's native Metal (`film::picture` / `film::film` on macOS) or Linux GLES3 offscreen pipeline.
+- Verify every visible UI, optical, or motion change with same-size, same-data **before/after** offscreen renders via `film::picture` / `film::film` (macOS Metal or Linux GLES3).
 - Never use browser or simulator screenshots/screen-recordings as UI verification evidence.
 
 ### 1.7 Clean branches & merge discipline
@@ -113,7 +114,7 @@ PIONC=$PIONC bash scripts/check-linux-host.sh      # Linux: compiles all 11 EGL/
 PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] [--cpu-only] [--filter <substr>]
 ```
 
-> **Offscreen rendering (`packages/film`)**: `film::picture` and `film::film` support both **macOS Apple Metal** and **Linux EGL/GLES3** (including headless Mesa `llvmpipe`). Offscreen mode does not mount OS `NativeView` (`site` / `page` / `video`, e.g. `WKWebView` / `WebKitGTK` / `WebView2`) views; pages with embedded WebViews or OS video layers require real-window recording.
+> **Offscreen rendering (`packages/film`)**: `film::picture` and `film::film` support both **macOS Apple Metal** and **Linux EGL/GLES3** (including headless Mesa `llvmpipe`). Offscreen mode omits OS `NativeView` (`site`/`page`/`video`, e.g. `WKWebView`/`WebKitGTK`/`WebView2`); pages with embedded WebViews or OS video require real-window recording.
 
 ---
 
