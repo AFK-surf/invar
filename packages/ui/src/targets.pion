@@ -241,7 +241,7 @@ fn Ctx::targets_found(self : Ctx, root : Int, tree : view::Tree) -> Int {
   let mut ch = self.nodes[root].first
   while ch >= 0 {
     let n = self.nodes[ch]
-    if (n.layer || n.portal) && !collections::arr_any(old_boxes.values(), fn(i) { i == ch }) {
+    if (n.layer || n.portal) && !old_box_contains_node(ch) {
       let from = self.next_hit_ids.length()
       self.paint(ch, 1.0)
       // (where it is in the window's stack of layers, each target of it: old_layer_stack)
@@ -370,10 +370,20 @@ fn Ctx::targets_again(self : Ctx) -> Unit {
     self.next_hit_clips.extend(old_hits_clips)
   }
   if !self.points.is_empty() {
-    self.points.each(fn(k, v) { self.next_points.set(k, v) })
+    for i in 0..<self.points.slot_len() {
+      guard self.points.slot_live(i) else { continue }
+      let k = self.points.slot_key(i)
+      let v = self.points.slot_val(i)
+      self.next_points.set(k, v)
+    }
   }
   if !self.passes.is_empty() {
-    self.passes.each(fn(k, v) { self.next_passes.set(k, v) })
+    for i in 0..<self.passes.slot_len() {
+      guard self.passes.slot_live(i) else { continue }
+      let k = self.passes.slot_key(i)
+      let v = self.passes.slot_val(i)
+      self.next_passes.set(k, v)
+    }
   }
   if !self.scroll_ids.is_empty() {
     self.next_scroll_ids.extend(self.scroll_ids)
@@ -395,3 +405,10 @@ fn Ctx::targets_again(self : Ctx) -> Unit {
 ///|
 /// The node of the window's tree hosting the old view whose targets are being found (none: none, or no tree).
 // moved to 00_init_order.pion: targets_island
+
+fn old_box_contains_node(ch : Int) -> Bool {
+  for i in 0..<old_boxes.slot_len() {
+    if old_boxes.slot_live(i) && old_boxes.slot_val(i) == ch { return true }
+  }
+  false
+}

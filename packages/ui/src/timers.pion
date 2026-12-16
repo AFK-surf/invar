@@ -216,7 +216,12 @@ fn Ctx::sweep_helds(self : Ctx) -> Unit {
     return
   }
   let old : Array[Int] = []
-  helds.each(fn(id, w) { if frame - w.used > 120 { old.push(id) } })
+  for i in 0..<helds.slot_len() {
+    guard helds.slot_live(i) else { continue }
+    let id = helds.slot_key(i)
+    let w = helds.slot_val(i)
+    if frame - w.used > 120 { old.push(id) }
+  }
   for id in old {
     helds.remove(id)
   }
@@ -302,7 +307,12 @@ fn Ctx::dues_frame_start(self : Ctx) -> Unit {
   }
   let now = self.clock
   let due : Array[(Int, Due)] = []
-  dues.each(fn(id, d) { if d.at <= now { due.push((id, d)) } })
+  for i in 0..<dues.slot_len() {
+    guard dues.slot_live(i) else { continue }
+    let id = dues.slot_key(i)
+    let d = dues.slot_val(i)
+    if d.at <= now { due.push((id, d)) }
+  }
   collections::arr_sort_by(due, fn(a, b) { a.1.at.compare(b.1.at) })
   for p in due {
     let (id, d) = p
@@ -315,5 +325,9 @@ fn Ctx::dues_frame_start(self : Ctx) -> Unit {
       _ => ()
     }
   }
-  dues.each(fn(_, d) { self.wake_at_time(d.at, later=d.later, loc=d.loc) })
+  for i in 0..<dues.slot_len() {
+    guard dues.slot_live(i) else { continue }
+    let d = dues.slot_val(i)
+    self.wake_at_time(d.at, later=d.later, loc=d.loc)
+  }
 }

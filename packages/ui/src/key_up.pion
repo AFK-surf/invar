@@ -279,7 +279,10 @@ fn key_up_record_down_exact(tree : view::Tree, code : Int, target : Option[view:
   }
   // If the exact taker itself has no `on_key_up`, pair with its nearest ancestor that does.
   let mut best : Option[(Int, view::NodeId)] = None
-  slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
+  for i in 0..<slots.slot_len() {
+    guard slots.slot_live(i) else { continue }
+    let nid = slots.slot_key(i)
+    let slot = slots.slot_val(i)
     if slot.node.alive() && tree.takes_presses(nid) && tree.holds(nid, taker) {
       let depth = ancestor_views(slot.node).length()
       match best {
@@ -287,7 +290,7 @@ fn key_up_record_down_exact(tree : view::Tree, code : Int, target : Option[view:
         _ => best = Some((depth, nid))
       }
     }
-  })
+  }
   match best {
     Some((_, nid)) => record_down_slot(tid, code, nid)
     None => ()
@@ -398,7 +401,10 @@ pub fn view_key_up(code : Int, mods : Int) -> Bool {
               }
               let focus_chain : Array[KeyUpCand] = []
               let others : Array[KeyUpCand] = []
-              slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
+              for i in 0..<slots.slot_len() {
+                guard slots.slot_live(i) else { continue }
+                let nid = slots.slot_key(i)
+                let slot = slots.slot_val(i)
                 let already = match skip_paired {
                   Some(p) => p == nid
                   None => false
@@ -416,7 +422,7 @@ pub fn view_key_up(code : Int, mods : Int) -> Bool {
                     others.push(cand)
                   }
                 }
-              })
+              }
               if focus_chain.length() > 1 {
                 sort_key_up_cands(focus_chain)
               }
@@ -511,12 +517,16 @@ pub fn Tester::key_release(self : Tester, code : Int, mods? : Int) -> Unit {
 /// Internal test helper: returns `(active_tree_count, total_node_handlers, active_window_listeners)`.
 fn key_up_debug_counts() -> (Int, Int, Int) {
   let mut nodes = 0
-  key_up_by_tree.each(fn(_tid, slots) {
+  for i in 0..<key_up_by_tree.slot_len() {
+    guard key_up_by_tree.slot_live(i) else { continue }
+    let slots = key_up_by_tree.slot_val(i)
     nodes = nodes + slots.length()
-  })
+  }
   let mut wins = 0
-  window_key_up_by_win.each(fn(_wid, list) {
+  for i in 0..<window_key_up_by_win.slot_len() {
+    guard window_key_up_by_win.slot_live(i) else { continue }
+    let list = window_key_up_by_win.slot_val(i)
     wins = wins + list.length()
-  })
+  }
   (key_up_by_tree.length(), nodes, wins)
 }
