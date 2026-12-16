@@ -9,23 +9,25 @@
 //   4. with reduced motion the bento shows its posters and asks for no clip at all;
 //   5. a runtime module that does not load fails into the page (its error shown, a Reload), not a stuck bar;
 //   6. a browser without WebAssembly says so (its error shown, a Reload), not a stuck bar.
-// The steps fall in two halves that share nothing but the dist, each run in a browser of its own: `a` (1-2 and the
-// phone's first screen) and `b` (3-6). `website/run_e2e.sh` runs the two as two processes at once; with neither named,
-// one browser runs both, one after the other.
-//   node website/e2e/check_site.mjs <dist dir> [a|b]
+// The steps can be split into independent processes that share nothing but the dist:
+//   - 2-way: `a` (desktop/language + phone) and `b` (shader wait + players/failures);
+//   - 3-way: `p1` (desktop/language), `p2` (shader wait + phone), and `p3` (players/failures);
+//   - `all` (default): one browser runs every step in sequence.
+//   node website/e2e/check_site.mjs <dist dir> [a|b|p1|p2|p3|all]
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { openBrowser, sleep } from './cdp.mjs';
 
+const VALID_PARTS = ['a', 'b', 'p1', 'p2', 'p3', 'all'];
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : '';
 if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
-  console.error('usage: node website/e2e/check_site.mjs <site dist> [a|b]');
+  console.error(`usage: node website/e2e/check_site.mjs <site dist> [${VALID_PARTS.join('|')}]`);
   process.exit(2);
 }
 const part = process.argv[3] || 'all';
-if (!['a', 'b', 'all'].includes(part)) {
-  console.error(`usage: node website/e2e/check_site.mjs <site dist> [a|b] (not ${part})`);
+if (!VALID_PARTS.includes(part)) {
+  console.error(`usage: node website/e2e/check_site.mjs <site dist> [${VALID_PARTS.join('|')}] (not ${part})`);
   process.exit(2);
 }
 // (each step's time since the start, in the log: what a slow run spent where)
@@ -346,8 +348,8 @@ async function openingAfterShaderWait() {
 }
 
 const said = [];
-if (part !== 'a') await openingAfterShaderWait();
-if (part !== 'b') said.push(await desktopAndLanguage());
-if (part !== 'a') said.push(await playersAndFailures());
-if (part !== 'b') said.push(await phoneScreen());
+if (part === 'all' || part === 'b' || part === 'p2') await openingAfterShaderWait();
+if (part === 'all' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
+if (part === 'all' || part === 'b' || part === 'p3') said.push(await playersAndFailures());
+if (part === 'all' || part === 'a' || part === 'p2') said.push(await phoneScreen());
 pass(`site in a browser${part === 'all' ? '' : ` (part ${part})`}: ${said.join('; ')}`);
