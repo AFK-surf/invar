@@ -135,17 +135,56 @@ static CGImageRef mb_spin_picture(int64_t hash, uint64_t epoch, int32_t pw, int3
   return img;
 }
 
+// A frame may re-enter the host (even for the same window). Save the caller's state on
+// its stack. Open the transaction lazily, before the first mutation, and keep it open
+// through Metal presentation. A frame with no present still balances it on return.
+typedef struct {
+  int wid;
+  BOOL active, txChanged;
+} MBSpinFrame;
+static MBSpinFrame mb_spin_frame;
+
+static MBSpinFrame mb_spin_frame_begin(int wid) {
+  MBSpinFrame outer = mb_spin_frame;
+  mb_spin_frame = (MBSpinFrame){.wid = wid, .active = YES};
+  return outer;
+}
+
+static BOOL mb_spin_tx_dirty(int wid) {
+  return mb_spin_frame.txChanged && mb_spin_frame.wid == wid;
+}
+
+static void mb_spin_frame_end(MBSpinFrame outer) {
+  BOOL commit = mb_spin_frame.txChanged;
+  mb_spin_frame = outer;
+  if (commit) [CATransaction commit];
+}
+
+static void mb_spin_change(void) {
+  if (mb_spin_frame.txChanged) return;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  mb_spin_frame.txChanged = mb_spin_frame.active;
+}
+
+// Standalone layer operations outside the host frame have no drawable to wait for.
+static void mb_spin_changed(void) {
+  if (!mb_spin_frame.active) [CATransaction commit];
+}
+
 // Window `wid`'s marks, over `parent` (its view's layer), made where it had none (NULL where neither).
 static MBSpinSet *mb_spin_set(int wid, CALayer *parent) {
   if (!mb_spin_sets) mb_spin_sets = [NSMutableDictionary new];
   MBSpinSet *set = mb_spin_sets[@(wid)];
   if (set && parent && set.root.superlayer != parent) {
+    mb_spin_change();
     [set.root removeFromSuperlayer];
     set.root.geometryFlipped = NO;
     [parent addSublayer:set.root];
 #if TARGET_OS_OSX
     if (!set.root.contentsAreFlipped) set.root.geometryFlipped = YES;
 #endif
+    mb_spin_changed();
   }
   if (set || !parent) return set;
   set = [MBSpinSet new];
@@ -157,11 +196,13 @@ static MBSpinSet *mb_spin_set(int wid, CALayer *parent) {
   // (over everything of the view's own)
   root.zPosition = 10000.0;
   root.actions = @{@"sublayers" : [NSNull null], @"position" : [NSNull null], @"bounds" : [NSNull null]};
+  mb_spin_change();
   [parent addSublayer:root];
 #if TARGET_OS_OSX
   // (y down, as a flipped view's layer has it: AppKit flips a flipped view's own; a layer not flipped flipped here)
   if (!root.contentsAreFlipped) root.geometryFlipped = YES;
 #endif
+  mb_spin_changed();
   set.root = root;
   mb_spin_sets[@(wid)] = set;
   return set;
@@ -193,10 +234,9 @@ static void mb_spin_begin(MBSpinSet *set) {
 static int mb_spin_fallback(MBSpinSet *set, NSNumber *key) {
   MBSpinMark *m = set.marks[key];
   if (m) {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
+    mb_spin_change();
     [m.clip removeFromSuperlayer];
-    [CATransaction commit];
+    mb_spin_changed();
     [set.order removeObject:m.clip];
     [set.marks removeObjectForKey:key];
   }
@@ -252,8 +292,7 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
   if (!fresh && !img && !rootChanged && !scaleChanged && !clipResized && !clipMoved && !turnResized &&
       !pivotChanged && !turnMoved && !needsAnim) return 1;
 
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
+  mb_spin_change();
   if (rootChanged) set.root.frame = whole;
   if (fresh) {
     m.clip.masksToBounds = YES;
@@ -282,7 +321,7 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
     m.clockwise = clockwise != 0;
     mb_spin_animate(m.turn, period, m.clockwise);
   }
-  [CATransaction commit];
+  mb_spin_changed();
   return 1;
 }
 
@@ -290,15 +329,14 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
 static void mb_spin_end(MBSpinSet *set) {
   if (!set) return;
   if (set.marks.count != set.order.count) {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
+    mb_spin_change();
     for (NSNumber *k in set.marks.allKeys) {
       CALayer *clip = set.marks[k].clip;
       if ([set.order containsObject:clip]) continue;
       [clip removeFromSuperlayer];
       [set.marks removeObjectForKey:k];
     }
-    [CATransaction commit];
+    mb_spin_changed();
   }
   NSArray<CALayer *> *actual = set.root.sublayers;
   NSArray<CALayer *> *wanted = set.order.array;
@@ -307,14 +345,13 @@ static void mb_spin_end(MBSpinSet *set) {
   // Keep the longest common subsequence attached. Place each moved layer just before its
   // already ordered successor, working back from the top of the stack.
   NSOrderedCollectionDifference *diff = [wanted differenceFromArray:actual];
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
+  mb_spin_change();
   for (NSOrderedCollectionChange *move in diff.insertions.reverseObjectEnumerator) {
     NSUInteger next = move.index + 1;
     NSUInteger index = next == wanted.count ? wanted.count : [set.root.sublayers indexOfObjectIdenticalTo:wanted[next]];
     [set.root insertSublayer:wanted[move.index] atIndex:(unsigned)index];
   }
-  [CATransaction commit];
+  mb_spin_changed();
 }
 
 // All window `wid` showed let go of (it closed, was detached or cleared).

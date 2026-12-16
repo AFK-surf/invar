@@ -2295,6 +2295,11 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
 }
 
 int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+  return mb_render_present_frame(inst, count, r, g, b, receipt, 0);
+}
+
+int mb_render_present_frame(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt,
+                            int spin_changed) {
   if (atomic_load(&render_bg)) {
     mb_render_skip_hidden();
     return 0;
@@ -2345,13 +2350,13 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   }
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
-  int with_views = (mb_views_take_moved() || opaque_changed) && !tx_now;
+  int with_views = (mb_views_take_moved() || opaque_changed || spin_changed) && !tx_now;
   // (the last frame handed over had no drawable: not the one shown)
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
   uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
   // (a receipt's frame is presented even if it is the one shown: what it tells is a present of its own)
-  if (!opaque_changed && !receipt && same_as_shown_tx(f, count, r, g, b, tx_now)) {
+  if (!spin_changed && !opaque_changed && !receipt && same_as_shown_tx(f, count, r, g, b, tx_now)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
     through_n = 0;

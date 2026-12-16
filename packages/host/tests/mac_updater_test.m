@@ -206,7 +206,9 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   (void)inst, (void)count, (void)r, (void)g, (void)b;
 }
 void mb_render_skip_hidden(void) {}
-int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+int mb_render_present_frame(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt,
+                            int spin_changed) {
+  (void)spin_changed;
   (void)inst, (void)count, (void)r, (void)g, (void)b, (void)receipt;
   return 1;
 }
