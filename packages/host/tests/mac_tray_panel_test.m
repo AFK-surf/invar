@@ -340,7 +340,9 @@ void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
 static uint64_t render_last_receipt;
 // (nonzero: the renderer fails the next presents, none counted as presented)
 static int render_present_fail;
-int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+int mb_render_present_frame(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt,
+                            int spin_changed) {
+  (void)spin_changed;
   render_last_receipt = receipt;
   mb_render_present(inst, count, r, g, b);
   return render_present_fail ? 0 : 1;
@@ -8233,7 +8235,13 @@ int main(int argc, char **argv) {
 
     // Invoking trayClicked: posts {"tray_activate":{...}} on system_channel with valid top-left coords and scale > 0.
     drain_system_posts();
-    [app_delegate trayClicked:tray_item.button];
+    // Dispatch through the actual target/action. The first activation after setup
+    // and its immediate repeat must each produce exactly one event.
+    NSStatusBarButton *button = tray_item.button;
+    CHECK([button sendAction:button.action to:button.target]);
+    NSArray<NSDictionary *> *firstActivation = drain_system_posts();
+    CHECK(firstActivation.count == 1 && [firstActivation[0][@"tray_activate"][@"kind"] isEqual:@"primary"]);
+    CHECK([button sendAction:button.action to:button.target]);
     NSArray<NSDictionary *> *posts = drain_system_posts();
     CHECK(posts.count == 1);
     NSDictionary *ta = posts.count ? posts[0][@"tray_activate"] : nil;

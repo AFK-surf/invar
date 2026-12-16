@@ -1656,6 +1656,7 @@ static double record_t0 = -1;
   // presented in it where a view moved (apple_render.m), committed together as the frame ends. Only where something
   // goes in it: native views, a drawable presented with the transaction (a held window's first frame, presentNow), or
   // the run's first frame; else the drawable is presented by itself and the implicit transaction is the frame's.
+  // Spinner changes open their own transaction lazily inside the callback, through its present.
   BOOL wrap_tx = (mb_views_count() > 0 || ml.presentsWithTransaction || frames_drawn == 0);
   if (wrap_tx) [CATransaction begin];
   // (what it waits for said again by the frame, if it still does: this window's own wake, the others' kept, so a
@@ -1670,7 +1671,9 @@ static double record_t0 = -1;
   // on, as a paced cycle ends) has its link stopped as it ends, never left ticking at the cycle's rate till then)
   self.pacedHz = 0;
   building_for = settle ? -1 : mb_now_ms();
+  MBSpinFrame outer_spin = mb_spin_frame_begin(self.wid);
   mb_cb.frame(self.wid, s.width, s.height, scale, settle ? settle_clock : building_for);
+  mb_spin_frame_end(outer_spin);
   building_for = -1;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet; none left,
   // the timer stopped now rather than coming for nothing; a paced window's wake kept a backstop: wake_rearm)
@@ -7880,7 +7883,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   uint64_t receipt = embed_mode && win_active > 0 && slot && in_app_frame && !v.hiddenOrHasHiddenAncestor
                          ? mb_receipt_frame_ticket(&slot->receipt)
                          : 0;
-  int presented = mb_render_present_receipt(buf, count, r, g, b, receipt);
+  int presented = mb_render_present_frame(buf, count, r, g, b, receipt, mb_spin_tx_dirty(win_active));
   if (slot && slot.presentNow) slot.presentNowOk = (presented != 0);
   // (a canvas cleared (mb_embed_clear_visual) shown again with the frame that replaces what it showed: in the frame's
   // transaction (drawFrame presents it with its transaction); one not presented leaves it hidden)

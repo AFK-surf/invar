@@ -63,6 +63,9 @@ void mb_render_set_presented_hook(mb_render_presented_fn fn);
 // thread, beside mb_host_gpu_failed
 void mb_render_set_retry_hook(void (*fn)(int wid));
 int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt);
+// A spinner layer changed inside the current frame transaction, even if the Metal pixels stayed the same.
+int mb_render_present_frame(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt,
+                            int spin_changed);
 // Marks the active window's retained canvas/damage dirty without submitting to `present_q` (used when a hidden,
 // miniaturized, or occluded window skips presenting so the next visible frame redraws whole without blocking `present_q`).
 void mb_render_skip_hidden(void);

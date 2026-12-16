@@ -473,7 +473,9 @@ static int windows_said;
     // (what it waits for and its pace said again by the frame, if it still does)
     mb_ios_wake_frame_begin(&wk, target);
     in_frame = YES;
+    MBSpinFrame outer_spin = mb_spin_frame_begin(0);
     mb_cb.frame(0, s.width, h, scale, target);
+    mb_spin_frame_end(outer_spin);
     in_frame = NO;
     // (the wake's timer armed for what the frame asked: a backstop after it where the frame is paced and its link runs
     // on, ahead of it otherwise; none, stopped)
@@ -2347,7 +2349,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   present_rgb[0] = r;
   present_rgb[1] = g;
   present_rgb[2] = b;
-  mb_render_present(buf, count, r, g, b);
+  mb_render_present_frame(buf, count, r, g, b, 0, mb_spin_tx_dirty(0));
 }
 
 // It draws a slide's frames alone (@hostapi.ways_here): not in a scripted run, whose frames are its steps.

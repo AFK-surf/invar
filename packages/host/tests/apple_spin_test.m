@@ -16,7 +16,7 @@
 #import "apple_render.m"
 #pragma clang diagnostic pop
 // Instrument only the layer factories and explicit transactions in the header under test.
-static int added, inserted, removed, transactions;
+static int added, inserted, removed, transactions, commits;
 static BOOL removedWithActions;
 @interface SpinTestLayer : CALayer
 @end
@@ -51,7 +51,7 @@ static BOOL removedWithActions;
 @implementation SpinTestTransaction
 + (void)begin { transactions++; [CATransaction begin]; }
 + (void)setDisableActions:(BOOL)disable { [CATransaction setDisableActions:disable]; }
-+ (void)commit { [CATransaction commit]; }
++ (void)commit { commits++; [CATransaction commit]; }
 @end
 
 #define layer spinTestLayer
@@ -236,7 +236,7 @@ static void turns_on_screen(id<MTLDevice> d, int flipped, const float *inst, int
 }
 
 static void reset_counts(void) {
-  added = inserted = removed = transactions = 0;
+  added = inserted = removed = transactions = commits = 0;
   removedWithActions = NO;
 }
 
@@ -326,6 +326,53 @@ static void layer_order(const float *inst) {
   mb_spin_drop(10);
 }
 
+// Observe the real Metal path without a window. The drawable must be acquired in
+// the still-open transaction that changed the layers, even with identical pixels.
+@interface SpinMetalLayer : CAMetalLayer
+@property(nonatomic) int synchronizedDraws;
+@end
+@implementation SpinMetalLayer
+- (id<CAMetalDrawable>)nextDrawable {
+  if (self.presentsWithTransaction && [NSThread isMainThread] && [CATransaction disableActions] &&
+      transactions == 1 && commits == 0) self.synchronizedDraws++;
+  return [super nextDrawable];
+}
+@end
+
+static void handoff(SpinMetalLayer *host, const float *inst) {
+  double geo[] = {0, 0, 20, 20, 10, 10, 0, 0, 100, 100, 800, 2};
+  for (int step = 0; step < 8; step++) {
+    @autoreleasepool {
+      reset_counts();
+      MBSpinFrame outer = mb_spin_frame_begin(9);
+      MBSpinSet *set = mb_spin_set(9, host);
+      mb_spin_begin(set);
+      if (step == 2) geo[0] = 2;
+      if (step == 4) {
+        CHECK(!mb_spin_fallback(set, @1));
+      } else if (step < 6) {
+        CHECK(mb_spin_put(set, 1, step < 3 ? 71 : 72, geo, 1, inst, 1, NULL));
+      }
+      mb_spin_end(set);
+      // Mount, steady, move, replace image, fall back, mount, omit, steady.
+      BOOL txChanged = step != 1 && step != 7;
+      CHECK(mb_spin_tx_dirty(9) == txChanged && !mb_spin_tx_dirty(0));
+      CHECK(transactions == txChanged && commits == 0);
+      MBSpinFrame nested = mb_spin_frame_begin(0);
+      CHECK(!mb_spin_tx_dirty(0) && !mb_spin_tx_dirty(9));
+      mb_spin_frame_end(nested);
+      int before = host.synchronizedDraws;
+      CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, mb_spin_tx_dirty(9)) == txChanged);
+      CHECK(host.synchronizedDraws == before + txChanged && commits == 0);
+      CHECK(!host.presentsWithTransaction);
+      mb_spin_frame_end(outer);
+      CHECK(!mb_spin_tx_dirty(9) && commits == txChanged);
+      [CATransaction flush];
+    }
+  }
+  mb_spin_drop(9);
+}
+
 int main(void) {
   @autoreleasepool {
     id<MTLDevice> d = MTLCreateSystemDefaultDevice();
@@ -333,7 +380,7 @@ int main(void) {
       printf("apple_spin_test: skipped (no Metal device)\n");
       return 0;
     }
-    CAMetalLayer *layer = [CAMetalLayer layer];
+    SpinMetalLayer *layer = [SpinMetalLayer layer];
     mb_render_init(layer);
     layer.allowsNextDrawableTimeout = NO;
     mb_render_set_size(100, 100, 2);
@@ -341,6 +388,7 @@ int main(void) {
     // The renderer draws the picture: the marker red, premultiplied, all else clear.
     float inst[MB_INST];
     marker(inst);
+    handoff(layer, inst);
     layer_order(inst);
     uint8_t bgra[40 * 40 * 4];
     memset(bgra, 0x55, sizeof bgra);
