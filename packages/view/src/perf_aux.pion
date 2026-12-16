@@ -596,16 +596,18 @@ fn Tree::ox_invalidate(self : Tree) -> Unit {
 /// Run `@flex.measured_height` and let go of the layout marks (Tree::layout_marks_wipe) because `size_node -> touch`
 /// clears `dirty = false` outside `@flex.compute` without advancing `@flex.computes()`.
 fn Tree::measured_height_of(self : Tree, node : flex::Node, width : Double, outside? : Bool) -> Double {
+  self.room_depth += 1
   let h = flex::measured_height(outside?=outside, node, width)
-  self.layout_marks_invalidate()
+  self.rooms_after_measure()
   h
 }
 
 ///|
 /// Run `@flex.measured_width` and let go of the layout marks for the same reason as `measured_height_of`.
 fn Tree::measured_width_of(self : Tree, node : flex::Node, height : Double, outside? : Bool) -> Double {
+  self.room_depth += 1
   let w = flex::measured_width(outside?=outside, node, height)
-  self.layout_marks_invalidate()
+  self.rooms_after_measure()
   w
 }
 

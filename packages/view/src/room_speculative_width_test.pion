@@ -1,0 +1,233 @@
+import "signals"
+import "paint"
+
+fn speculative_room_case(wrapped : Bool, branches : Bool, outside : Bool, alone~ : Bool = false) -> Unit {
+  let rooms : Array[Room] = []
+  let boxes : Array[View] = []
+  let ink : Array[View] = []
+  let choices : Array[View] = []
+  let widths : Array[Double] = []
+  let side = signals::signal(40.0)
+  let make = fn(parent : View) -> Unit {
+    boxes.push(parent.by_room(fn(held, room) {
+      rooms.push(room)
+      ink.push(held.box(fn(b) {
+        b.height(8.0).rects(fn() {
+          let w = room.width()
+          widths.push(w)
+          [paint::rect(0.0, 0.0, w, 8.0, color=0xFF0000FFL)]
+        })
+      }))
+      if branches {
+        held.switch_by(fn() { room.width() >= 440.0 }, fn(slot, wide) {
+          choices.push(slot.box(fn(b) {
+            b.height(if wide { 30.0 } else { 10.0 })
+          }))
+        })
+      }
+    }))
+  }
+  let row = fn(root : View) -> Unit {
+    root.row(true)
+    root.box(fn(col) {
+      col.grow(1.0)
+      col.box(fn(b) {
+        b.width(120.0).height(fn() { Some(side.get()) })
+      })
+      if wrapped {
+        col.box(make)
+      } else {
+        make(col)
+      }
+    })
+    // The overlap keeps the grown column wider than the row used for the intrinsic probe.
+    root.box(fn(b) {
+      b.margin((-100.0, 0.0, 0.0, 0.0)).width(fn() { Some(side.get()) })
+    })
+  }
+  let tree = Tree::new(fn(root) {
+    if alone {
+      root.box(row).height(200.0).width(fn() { Some(360.0 + side.get()) }).lays_out_alone()
+      ()
+    } else {
+      row(root)
+    }
+  })
+  tree.frame(400.0, 200.0, now=0.0)
+  let (_, _, first, _) = boxes[0].rect()
+  debug_assert(first == 460.0 && rooms[0].wide.untracked() == first, "first frame: \{first} vs \{rooms[0].wide.untracked()}")
+  widths.clear()
+  if outside {
+    tree.measured_height_of(tree.nodes[boxes[0].at].flex, 110.0)
+    ()
+  } else {
+    side.set(60.0)
+    tree.frame(420.0, 200.0, now=16.0)
+    ()
+  }
+  let (_, _, w, _) = boxes[0].rect()
+  let painted = tree.nodes[ink[0].at].look.extra_part.rects[0].w
+  let actual = signals::untracked(fn() { rooms[0].width() })
+  let narrow = if outside { 110.0 } else { 420.0 }
+  debug_assert(widths.length() >= 1 && widths[0] == narrow, "expected narrow probe at \{narrow}")
+  debug_assert(w == first && actual == w && painted == w, "laid \{w}, room \{actual}, paint \{painted}, probes \{widths.length()}")
+  if branches {
+    let (_, _, bw, bh) = choices[choices.length() - 1].rect()
+    debug_assert(bw == w && bh == 30.0, "wide branch geometry \{bw} x \{bh}")
+    debug_assert(tree.alone_due.is_empty(), "no independent layout left queued")
+    debug_assert(!tree.layout_due && !tree.due, "retry left work pending after frame")
+    debug_assert(tree.room_depth == 0, "unbalanced room depth")
+  }
+  tree.dispose()
+}
+
+test "speculative room direct paint" {
+  speculative_room_case(false, false, false)
+}
+
+test "speculative room wrapped paint" {
+  speculative_room_case(true, false, false)
+}
+
+test "speculative room wrapped switch" {
+  speculative_room_case(true, true, false)
+}
+
+test "speculative room outside height" {
+  speculative_room_case(false, false, true)
+}
+
+test "speculative room nested tall keeps the probe until measurement returns" {
+  let rooms : Array[Room] = []
+  let boxes : Array[View] = []
+  let tall = signals::ref_new(0.0)
+  let tree = Tree::new(fn(root) {
+    boxes.push(root.by_room(fn(outer, room) {
+      let child = outer.by_room(fn(inner, nested) {
+        rooms.push(nested)
+        inner.box(fn(b) {
+          b.height(fn() { Some(if nested.width() >= 250.0 { 30.0 } else { 10.0 }) })
+        })
+      })
+      outer.box(fn(b) {
+        b.height(fn() {
+          tall.v = room.tall(child)
+          Some(tall.v)
+        })
+      })
+    }))
+  })
+  tree.frame(360.0, 200.0, now=0.0)
+  debug_assert(tall.v == 30.0, "initial tall \{tall.v}")
+  let h = tree.measured_height_of(tree.nodes[boxes[0].at].flex, 110.0)
+  debug_assert(h == 20.0, "narrow measurement \{h}")
+  debug_assert(tall.v == 30.0 && rooms[0].wide.untracked() == 360.0, "restored tall \{tall.v}, inner \{rooms[0].wide.untracked()}")
+  tree.dispose()
+}
+
+test "speculative room outside width restores exact height" {
+  let rooms : Array[Room] = []
+  let heights : Array[Double] = []
+  let tree = Tree::new(fn(root) {
+    root.row(true)
+    root.by_room(fn(held, room) {
+      rooms.push(room)
+      held.rects(fn() {
+        let h = match room.height() {
+          Some(v) => v
+          None => 0.0
+        }
+        heights.push(h)
+        [paint::rect(0.0, 0.0, room.width(), h, color=0xFF0000FFL)]
+      })
+    }).width(240.0)
+  })
+  tree.frame(360.0, 200.0, now=0.0)
+  let initial = rooms[0].high.untracked()
+  debug_assert(initial == Some(200.0), "initial stretched height")
+  heights.clear()
+  tree.measured_width_of(tree.nodes[rooms[0].at].flex, 90.0)
+  debug_assert(heights.length() > 0 && heights[0] == 90.0, "expected height probe")
+  debug_assert(rooms[0].high.untracked() == initial, "restore stretched height, probes \{heights.length()}")
+  tree.dispose()
+}
+
+test "speculative room first stretched placement and outside path" {
+  let rooms : Array[Room] = []
+  let targets : Array[View] = []
+  let boxes : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    boxes.push(root.by_room(fn(held, room) {
+      rooms.push(room)
+      targets.push(held.box(fn(b) {
+        b.height(20.0)
+      }))
+    }).pad(10.0))
+  })
+  tree.frame(360.0, 200.0, now=0.0)
+  let initial = rooms[0].wide.untracked()
+  debug_assert(initial == 340.0, "first stretched content width \{initial}")
+  let y = tree.y_in_held(boxes[0].at, targets[0].at, 135.0)
+  debug_assert(y == Some(10.0), "path through padded room")
+  let actual = rooms[0].wide.untracked()
+  debug_assert(actual == initial, "path left width \{actual}")
+  tree.dispose()
+}
+
+test "speculative room retries through an independent layout boundary" {
+  speculative_room_case(true, true, false, alone=true)
+}
+
+test "speculative room grows_now restores width without scheduling layout" {
+  let widths : Array[Double] = []
+  let columns : Array[View] = []
+  let sides : Array[View] = []
+  let rows : Array[View] = []
+  let tree = Tree::new(fn(host) {
+    rows.push(host.box(fn(root) {
+      root.row(true)
+      columns.push(root.box(fn(col) {
+        col.grow(1.0)
+        col.box(fn(b) {
+          b.width(120.0).height(40.0)
+        })
+        col.box(fn(wrapper) {
+          wrapper.by_room(fn(held, room) {
+            held.box(fn(b) {
+              b.height(fn() {
+                let w = room.width()
+                widths.push(w)
+                Some(if w >= 440.0 { 30.0 } else { 10.0 })
+              })
+            })
+          })
+        })
+      }))
+      sides.push(root.box(fn(b) {
+        b.margin((-100.0, 0.0, 0.0, 0.0)).width(40.0).height(20.0)
+      }))
+    }).width(400.0).height(200.0))
+  })
+  // Keep the clock observed without scheduling a layout when grows_now samples it.
+  let stop = signals::effect(fn() {
+    tree.clock.get()
+    ()
+  })
+  tree.frame(500.0, 200.0, now=0.0)
+  widths.clear()
+  // Stage the same change as a layout sampled at a different moment, with no pending frame.
+  tree.nodes[rows[0].at].flex.set_style_width_pt(420.0)
+  tree.nodes[rows[0].at].flex.set_dirty(true)
+  tree.nodes[sides[0].at].flex.set_style_width_pt(60.0)
+  tree.nodes[sides[0].at].flex.set_dirty(true)
+  tree.nodes[columns[0].at].flex.set_dirty(true)
+  tree.nodes[0].flex.set_dirty(true)
+  tree.root().grows_now()
+  stop()
+  debug_assert(widths.length() >= 2 && widths[0] == 420.0 && widths[widths.length() - 1] == 460.0, "sampled and restored width, count \{widths.length()}")
+  // Tree::bound_on_changed marks due when it queues the room binding. The in-place retry
+  // must not additionally schedule another layout for a read-only sample.
+  debug_assert(!tree.layout_due, "grows_now left layout_due set")
+  debug_assert(tree.room_depth == 0, "unbalanced room depth after sampling")
+  tree.dispose()
+}

@@ -806,6 +806,8 @@ pub struct Tree {
   mut rooming : Int
   mut room_marks : Int
   room_spill : Array[Int]
+  room_probes : Array[(NodeId, () -> Bool)]
+  mut room_depth : Int
   mut pixel_grid : Double
   stickies : collections::OrderedMap[Int, (Int, Double)]
   sticky_extra : collections::OrderedMap[Int, (Int, Double)]
@@ -1444,6 +1446,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     rooming: -1,
     room_marks: 0,
     room_spill: [],
+    room_probes: [],
+    room_depth: 0,
     pixel_grid: 0.0,
     stickies: collections::ordered_map_new(),
     sticky_extra: collections::ordered_map_new(),
@@ -2877,6 +2881,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.pointer_still = Option::None
   self.pointer_again = false
   self.bindings_due.clear()
+  self.room_probes.clear()
   self.after_bindings.clear()
   self.bindings = 0
   self.pulls_marked.clear()
@@ -3285,8 +3290,9 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within~ : Bool = false) -> Unit
 fn Tree::laid_over_alone(self : Tree, at : Int, holder : Int) -> Int {
   self.work.computes = self.work.computes + 1
   self.laids = self.laids + 1
+  self.room_depth += 1
   let g = flex::absolute_relaid(self.nodes[holder].flex, self.nodes[at].flex)
-  self.layout_marks_invalidate()
+  self.rooms_after_layout(at, holder)
   g
 }
 
@@ -3336,6 +3342,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
       if !anc_dirty && n.flex.laid_given() {
         if !n.flex.has_kids() && !n.flex.has_measure() {
           n.flex.set_dirty(false)
+          self.layout_marks_invalidate()
         } else {
           self.work.computes = self.work.computes + 1
           self.laids = self.laids + 1
@@ -3343,11 +3350,13 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           self.boxes_snapshot_prev()
           // (a list's row laid out alone, as it comes or changes: timed, ListMountPerf's flex_ms)
           let row_mark = if n.draw_flag(node_each_row) { self.list_mount_opened() } else { (-2.0, 0, 0) }
+          self.room_depth += 1
           flex::relayout(n.flex)
+          let first = flex::computes()
+          self.rooms_after_layout(at, -1)
           self.list_mount_closed(row_mark, 0, true)
-          self.alone_laid.push((at, flex::computes()))
+          self.alone_laid.push((at, first))
         }
-        self.layout_marks_invalidate()
         // (what it holds came out another size than it is counted: what holds it laid out again, from the nearest that
         // lays out alone above it as a change in it is (Tree::layout_marked_at), which measures it there)
         match collections::ordered_map_get_mapkey(self.alone_asks, at) {
@@ -9063,8 +9072,9 @@ fn Tree::measured_now(self : Tree) -> Unit {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
+        self.room_depth += 1
         flex::compute(root, width=self.last_w, height=self.last_h, round=false, reuse=true)
-        self.layout_marks_invalidate()
+        self.rooms_after_layout(0, -1)
       }
       // (what goes beside another as wide as it, as wide as that is laid out now, laid out so: Tree::besides_widened_now)
       self.besides_widened_now()
@@ -16263,8 +16273,9 @@ fn Tree::y_in_held(self : Tree, held_at : Int, target_at : Int, width : Double) 
     path.push(rev[k])
     k = k - 1
   }
+  self.room_depth += 1
   let res = flex::measured_y_path(path, width)
-  self.layout_marks_invalidate()
+  self.rooms_after_measure()
   res
 }
 
@@ -18751,8 +18762,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
+        self.room_depth += 1
         flex::compute(root, width=w, height=h, round=false, reuse=true)
-        self.layout_marks_invalidate()
+        self.rooms_after_layout(0, -1)
       }
       if self.walk_from >= 0 && self.walk_from < g {
         self.walk_from

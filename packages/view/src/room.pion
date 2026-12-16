@@ -7,8 +7,8 @@ import "signals"
 // holds it has given it its width; what it holds is made and said by that width there, and laid out in the same layout,
 // after it. The room goes one way, down: nothing made in it changes the room it is given or anything outside it (what
 // it would change there is a fault, told at once), and what it comes to is laid out by what holds it as any box's is.
-// Nothing laid out is told afterwards as a change to make things by: no size read back once all is laid out, no layout
-// done again for it.
+// A speculative measure may run under a box whose final layout is reused. Keep the last room given for real so
+// that the speculative bindings can be restored even when that layout skips the whole subtree.
 
 ///|
 /// The room a node made by it is given (View::by_room): how wide, as the layout comes to it, and how tall what is
@@ -19,6 +19,14 @@ pub struct Room {
   priv wide : signals::Signal[Double]
   priv high : signals::Signal[Option[Double]]
   priv measured : Array[(View, signals::Signal[Double])]
+}
+
+///|
+struct RoomPlacement {
+  mut made : Bool
+  mut width : Double
+  mut height : Option[Double]
+  mut probed : Bool
 }
 
 ///|
@@ -44,11 +52,25 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       high: signals::signal_by(Option::None, same=view_eq_same),
       measured: [],
     }
-    let made = signals::ref_new(false)
+    let placed = RoomPlacement::{ made: false, width: -1.0, height: None, probed: false }
     let ctx_enter : signals::Ref[Option[() -> (() -> Unit)]] = signals::ref_new(
       signals::capture_reactive_context(),
     )
     let held = x.box(loc=loc, fn(_) { })
+    // A measure can reach this room through a clean ancestor whose placement is then reused.
+    // Queue it once, and only after it has a real placement to return to.
+    let restore = fn() -> Bool {
+      placed.probed = false
+      if !held.alive() || (room.wide.untracked() == placed.width && room.high.untracked() == placed.height) {
+        return false
+      }
+      tree.in_room(x.at, fn() {
+        room.high.set(placed.height)
+        room.wide.set(placed.width)
+        tree.room_bindings_run()
+        room.measure(placed.width)
+      })
+    }
     n.flex.set_room(true)
     if !tree.flow_held_whole {
       tree.flow_held_changed(x.at)
@@ -57,14 +79,27 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       if wm is .Undefined || !held.alive() {
         return (0.0, 0.0)
       }
+      let performing = flex::performing()
+      if performing {
+        placed.width = w
+        if hm is .Exactly {
+          placed.height = Some(h)
+        }
+      } else if placed.width >= 0.0 && !placed.probed &&
+      (w != placed.width || (hm is .Exactly && placed.height != Some(h))) {
+        placed.probed = true
+        tree.room_probes.push((x.id(), restore))
+      }
       let changed = tree.in_room(x.at, fn() {
         // (its height where it is given one; a measure that asks without one, as a column works out how tall what
         // it holds would be, leaves the one given last as it was)
         if hm is .Exactly {
           room.high.set(Some(h))
+        } else if performing {
+          room.high.set(placed.height)
         }
-        if !made.v {
-          made.v = true
+        if !placed.made {
+          placed.made = true
           room.wide.set(w)
           let enter_opt = ctx_enter.v
           ctx_enter.v = None
@@ -374,4 +409,98 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
   // of it is laid out, a change of its own then)
   flex::note_room_spill()
   self.room_spill.push(at)
+}
+
+///|
+/// Finish the outermost flex call. A scroll measure or Room::tall can measure more rooms inside it.
+/// Restoring a parent can itself measure a child, so drain by index and check liveness in each callback.
+fn Tree::rooms_reconcile(self : Tree) -> Option[Array[NodeId]] {
+  self.room_depth -= 1
+  self.layout_marks_invalidate()
+  if self.room_depth > 0 || self.rooming >= 0 || self.room_probes.is_empty() {
+    return None
+  }
+  let changed : Array[NodeId] = []
+  let mut i = 0
+  while i < self.room_probes.length() {
+    let (id, restore) = self.room_probes[i]
+    i += 1
+    if restore() {
+      changed.push(id)
+    }
+  }
+  self.room_probes.clear()
+  if changed.is_empty() { None } else { Some(changed) }
+}
+
+///|
+/// Outside measurements return their own result. If restoring a branch invalidated layout, use the normal
+/// measurement path to keep the first generation for placement. Never drain bindings recursively.
+fn Tree::rooms_after_measure(self : Tree) -> Unit {
+  guard self.rooms_reconcile() is Some(changed) else { return }
+  for id in changed {
+    if self.alive_id(id) {
+      self.layout_marked_at(id.at)
+    }
+  }
+  if !self.laying && !self.measuring && self.draining == 0 {
+    self.measured_now()
+  }
+}
+
+///|
+/// A retry belongs to this layout. Mark the entire path to its root, even across a lays_out_alone
+/// boundary, without scheduling a frame or leaving work queued for a later pass.
+fn Tree::room_retry_path(self : Tree, at : Int, top : Int) -> Unit {
+  let mut i = at
+  while true {
+    let n = self.nodes[i]
+    n.flex.set_dirty(true)
+    n.flex.set_pre_gen(-1)
+    n.flex.set_m_out_gen(-1)
+    if i == top {
+      break
+    }
+    i = n.parent()
+  }
+  self.ox_invalidate()
+}
+
+///|
+/// A restored paint binding needs no layout. If a branch changed, retry the same layout before walking,
+/// keeping the first generation for placement. Leave further marks to the normal pass budget.
+fn Tree::rooms_after_layout(self : Tree, at : Int, holder : Int) -> Unit {
+  let mut retries = 0
+  while true {
+    guard self.rooms_reconcile() is Some(changed) else { return }
+    let can_retry = retries < 2 && self.nodes[at].is_live() && (holder < 0 || self.nodes[holder].is_live())
+    let mut retry = false
+    for id in changed {
+      if !self.alive_id(id) {
+        continue
+      }
+      if can_retry && self.under_node(id.at, at) {
+        self.room_retry_path(id.at, at)
+        retry = true
+      } else {
+        self.layout_marked_at(id.at)
+      }
+    }
+    if !retry {
+      return
+    }
+    retries += 1
+    self.work.computes += 1
+    self.laids += 1
+    self.room_depth += 1
+    let node = self.nodes[at].flex
+    if holder >= 0 {
+      flex::absolute_relaid(self.nodes[holder].flex, node)
+      ()
+    } else if at == 0 {
+      flex::compute(node, width=self.last_w, height=self.last_h, round=false, reuse=true)
+    } else {
+      flex::relayout(node)
+    }
+  }
 }
