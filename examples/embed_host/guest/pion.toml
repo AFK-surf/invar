@@ -49,5 +49,6 @@ flags = [
   "-Wl,/EXPORT:mb_embed_set_root_cloaked",
   "-Wl,/EXPORT:mb_embed_inject_vk",
   "-Wl,/EXPORT:mb_embed_get_ime_action",
+  "-Wl,/EXPORT:mb_embed_set_texture_visible",
   "-Wl,/EXPORT:mb_host_non_mod_keys_held",
 ]

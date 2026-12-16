@@ -1793,13 +1793,17 @@ static int32_t win_held_take_code(int32_t code) {
   return 0;
 }
 
+static int win_held_drain(WinSlot *w, int32_t codes[32]) {
+  int n = w->held_key_count;
+  for (int i = 0; i < n; i++) codes[i] = w->held_keys[i].code;
+  w->held_key_count = 0;
+  mb_non_mod_keys_clear(&w->phys_non_mod_keys);
+  return n;
+}
+
 static void win_held_release_all(void) {
-  mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
-  if (!ws->held_key_count) return;
   int32_t codes[32];
-  int n = ws->held_key_count;
-  for (int i = 0; i < n; i++) codes[i] = ws->held_keys[i].code;
-  ws->held_key_count = 0;
+  int n = win_held_drain(ws, codes);
   if (outside_cb) {
     for (int i = 0; i < n; i++) {
       if (codes[i]) outside_cb(MB_OUTSIDE_KEY_UP, codes[i], 0);
@@ -4291,13 +4295,51 @@ void mb_embed_resize_texture(int32_t wid, int32_t pw, int32_t ph, double scale) 
   }
 }
 
+static int win_input_target_current(const WinSlot *w, uint64_t gen) {
+  return ws == w && w->live_gen == gen && win_slot_live(w);
+}
+
+static void win_embed_release_input(int wid, int lost_focus) {
+  WinSlot *w = &win_slots[wid];
+  uint64_t gen = w->live_gen;
+  int32_t codes[32];
+  int reset_space = lost_focus || w->held_key_count || mb_non_mod_keys_count(&w->phys_non_mod_keys);
+  int had_preedit = w->marked_len > 0;
+  int n = win_held_drain(w, codes);
+
+  // A guest callback can detach the target and reuse its slot.
+  if (had_preedit) {
+    w->marked_len = 0;
+    send_text(1, L"", 0, 0, 0);
+    if (!win_input_target_current(w, gen)) return;
+  }
+  if (reset_space && outside_cb) {
+    outside_cb(MB_OUTSIDE_SPACE, 0, 0);
+    if (!win_input_target_current(w, gen)) return;
+  }
+  for (int i = 0; i < n && outside_cb; i++) {
+    outside_cb(MB_OUTSIDE_KEY_UP, codes[i], 0);
+    if (!win_input_target_current(w, gen)) return;
+  }
+  if (lost_focus) mb_cb.key(wid, 0, 0);
+}
+
 void mb_embed_set_texture_visible(int32_t wid, int32_t visible) {
   if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots[wid].is_embedded_texture) return;
   WinSlot *w = &win_slots[wid];
   int next = visible != 0;
   if (w->ext_visible == next) return;
   w->ext_visible = next;
-  if (!next) w->ext_focused = 0;
+  if (!next) {
+    int lost_focus = w->ext_focused;
+    w->ext_focused = 0;
+    if (render_ready) {
+      int back = win_active;
+      win_use(wid);
+      win_embed_release_input(wid, lost_focus);
+      win_put_back(back);
+    }
+  }
   tell_state();
   if (next && w->ext_pw > 0 && w->ext_ph > 0) {
     w->want_frame = 1;
@@ -4423,6 +4465,7 @@ void mb_embed_inject_key(int32_t wid, int32_t code, int32_t mods, int32_t is_up)
 }
 
 MB_EMBED_RECEIPT_API int32_t mb_embed_inject_vk(int32_t wid, uint32_t vk, uint32_t lparam, int32_t is_up) {
+  if (!mb_win_embed_vk_valid(vk)) return 0;
   if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
   int back = win_active;
   win_use(wid);
@@ -4462,14 +4505,7 @@ void mb_embed_inject_focus(int32_t wid, int32_t focused) {
   if (focused) {
     mb_cb.key(wid, 0, mods_now());
   } else {
-    if (ws->marked_len > 0) {
-      // Cancel uncommitted composition without committing preedit (matches HWND focus loss).
-      ws->marked_len = 0;
-      send_text(1, L"", 0, 0, 0);
-    }
-    if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
-    win_held_release_all();
-    mb_cb.key(wid, 0, 0);
+    win_embed_release_input(wid, 1);
   }
   if (focus_changed) tell_state();
   win_put_back(back);
