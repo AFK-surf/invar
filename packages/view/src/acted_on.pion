@@ -60,11 +60,12 @@ pub fn Tree::from_person(self : Tree, f : () -> Unit) -> Unit {
 /// itself in and out: Tree::from_person, Tree::event_said): the one place it is.
 fn Tree::acted_done(self : Tree) -> Unit {
   if self.person_inputs == 0 && self.events_open == 0 {
-    if self.acts is Some(_) || self.acted_layers.length() > 0 || self.handed_in_act.length() > 0 {
+    if self.acts is Some(_) || self.acted_activators.length() > 0 || self.acted_layers.length() > 0 || self.handed_in_act.length() > 0 {
       signals::after_flush(fn() {
         if self.person_inputs == 0 && self.events_open == 0 {
           self.acts = Option::None
           self.acted_layers.clear()
+          self.acted_activators.clear()
           self.handed_in_act.clear()
         }
       })
@@ -131,6 +132,20 @@ fn Tree::acted_drop_cause(self : Tree, cause : Int) -> Unit {
         self.acts = Option::None
       } else {
         self.acts = Some(kept_acts)
+      }
+    }
+  }
+  if self.acted_activators.length() > 0 {
+    let pending = self.acted_activators.copy()
+    self.acted_activators.clear()
+    for pair in pending {
+      if pair.0 != cause {
+        self.acted_activators.push(pair)
+      }
+    }
+    for pair in pending {
+      if pair.0 == cause {
+        (pair.1)()
       }
     }
   }

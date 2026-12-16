@@ -273,7 +273,7 @@ pub fn liquid_drawer_node(
                       .radius(view::Live::Is(hit / 2.0))
                       .lines_up(view::Live::Is(Some(view::Along::Middle)))
                       .lies_along(view::Live::Is(view::Lies::Middle))
-                      let hover_t = motion::hover_fade(btn_v, fn() { btn.hovered() })
+                      let hover_t = motion::hover_fade(btn_v, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
                       let press_t = motion::hover_fade(btn_v, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
                       let _ = btn_v.box(fn(pill : view::View) -> Unit {
                         pill

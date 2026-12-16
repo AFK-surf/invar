@@ -116,6 +116,11 @@ pub fn Button::hovered(self : Button) -> Bool {
   self.node.pointed()
 }
 
+/// Whether a layer currently activates this control as its opener.
+pub fn Button::open(self : Button) -> Bool {
+  self.node.opener_active()
+}
+
 ///|
 /// Whether it has the keyboard's focus and that shows (it came by the keyboard: where a focus ring is drawn,
 /// View::focus_shown).

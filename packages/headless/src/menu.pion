@@ -393,9 +393,9 @@ pub struct MenuItem {
 }
 
 ///|
-/// Whether the submenu it opens is open (a submenu's trigger's, as its caller says); any other item's never.
+/// Whether the submenu or another layer opened by this item is active.
 pub fn MenuItem::open(self : MenuItem) -> Bool {
-  (self.open)()
+  (self.open)() || self.node.opener_active()
 }
 
 ///|
@@ -478,7 +478,7 @@ fn focus_in(v : view::View, or_none : Bool) -> Bool {
 /// one of its items (the last that had the focus, else the first); `typeahead`: letters typed go to the next item whose
 /// label begins with them, `typeahead_ms` how long after a letter the next is typed with it. Its node.
 
-pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, close_key_by? : () -> Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, pointer_focus? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, close_key_by? : () -> Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, pointer_focus? : Bool, activates_opener? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let wraps = wraps.unwrap_or(true)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let takes_focus = takes_focus.unwrap_or(false)
@@ -509,6 +509,9 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
       pointer_focus: pointer_focus,
     }
     look(v, m)
+    if activates_opener.unwrap_or(true) {
+      v.activates_opener(active=fn() { !disabled() })
+    }
     if takes_focus {
       v.focusable(.Is(true), keys=0) |> ignore
     }

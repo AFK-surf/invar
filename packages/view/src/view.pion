@@ -599,6 +599,9 @@ pub struct Tree {
   // (the menus the person's act under way hands on, each what a layer gone in that act gave the focus back to, written
   // in it as it is given back: View::menu_behind; read by no act but through the layers its hand-on opens: Acted)
   handed_in_act : Array[signals::Ref[Option[NodeId]]]
+  active_openers : collections::OrderedMap[NodeId, Int]
+  active_openers_in : collections::OrderedMap[NodeId, Int]
+  acted_activators : Array[(Int, () -> Unit)]
   // (the layers given what is acted on now as they opened, paired with their cause ID: retracted if that cause is dropped)
   acted_layers : Array[(Int, NodeId)]
   mut events_open : Int
@@ -1287,6 +1290,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     press_by: Option::None,
     person_inputs: 0,
     handed_in_act: [],
+    active_openers: collections::ordered_map_new(),
+    active_openers_in: collections::ordered_map_new(),
+    acted_activators: [],
     acted_layers: [],
     events_open: 0,
     layer_acted: collections::ordered_map_new(),
@@ -2880,6 +2886,9 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.focus_within_chain.clear()
   self.has_focus_within_readers = false
   self.acts = Option::None
+  self.active_openers.clear()
+  self.active_openers_in.clear()
+  self.acted_activators.clear()
   self.acted_layers.clear()
   self.layer_acted.clear()
   self.handed_in_act.clear()
@@ -10639,7 +10648,12 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
             let (nx, ny, ns) = self.placed(i)
             let lx = if ns > 0.0 { (wx - nx) / ns } else { 0.0 }
             let ly = if ns > 0.0 { (wy - ny) / ns } else { 0.0 }
-            f(Menu::{ x: lx, y: ly, wx: wx, wy: wy, at: t, by })
+            let menu = Menu::{ x: lx, y: ly, wx: wx, wy: wy, at: t, by }
+            if by == MenuBy::Asked {
+              f(menu)
+            } else {
+              self.with_acted(NodeId::{ at: i, gen: n.gen() }, Option::None, fn() { f(menu) })
+            }
             break
           }
           Option::None => ()
@@ -12231,7 +12245,9 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
                         Option::None => ()
                       }
                     }
-                    word(f, Drag::{ ..o, at: due }, o)
+                    self.tree.from_person(fn() {
+                      self.tree.with_acted(id, Option::None, fn() { word(f, Drag::{ ..o, at: due }, o) })
+                    })
                   }
                   // (handed through: its own hold ended by it, Off, the finger what lies under it's; nothing there to take
                   // it then, a hold still, no tap)
@@ -13416,6 +13432,9 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // tip of a row held beside it in one layer), which is then let go already, its handle on nothing)
   if n.life.extra.kids_removing is Some(_) { n.finish_kids_removal() }
   let kids = n.kids_raw
+  if self.active_openers_in.length() > 0 {
+    self.drop_openers(NodeId::{ at, gen }, parent)
+  }
   let k0 = self.kid0s[at]
   if k0 >= 0 || kids.length() == 1 {
     let kid_at = if k0 >= 0 { k0 } else { kids[0] }
@@ -13592,6 +13611,9 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.inputs_in() != 0 {
     n.set_inputs_in(0)
     self.perf.inputs_rev = self.perf.inputs_rev + 1
+  }
+  if self.active_openers_in.length() > 0 {
+    self.drop_openers(NodeId::{ at, gen }, parent)
   }
   let k0 = self.kid0s[at]
   if k0 >= 0 || n.kids_arr().length() == 1 {
@@ -14195,6 +14217,9 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
     _ => self.boxes_again()
   }
   self.tree.modals_told(within=v.at)
+  if self.tree.active_openers_in.length() > 0 {
+    self.tree.move_openers(v.id(), self.at, -1)
+  }
   // (woken, what changed meanwhile told as an answer: at once, answering.pion)
   fn() { answering(fn() { wake() }) }
 }
@@ -14689,6 +14714,9 @@ fn View::take_in(self : View, v : View) -> Unit {
   // (what in it was owed its picking asked again, held again where it is asked for: Tree::runs_pickers_again)
   if self.tree.runs_pickers_on {
     self.tree.runs_pick_owed_in(v.at)
+  }
+  if self.tree.active_openers_in.length() > 0 {
+    self.tree.move_openers(v.id(), self.at, 1)
   }
 }
 

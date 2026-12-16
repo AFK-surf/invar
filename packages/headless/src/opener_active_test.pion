@@ -1,0 +1,100 @@
+import "signals"
+import "view"
+
+test "menu opt out, overlay opt in, disabled layers and popover trigger" {
+  let t = view::Tree::new(fn(_) { })
+  let root = t.root()
+  let trigger = root.box(fn(_) { })
+  let host = root.box(fn(v) { v.opened_by(.ByNode(trigger.id())) })
+  let off = signals::signal(true)
+  menu(host, fn(_, _) { }, activates_opener=false)
+  menu(host, fn(_, _) { }, disabled=fn() { off.get() })
+  overlay(root, fn(_) { }, fn(_, _) { }, anchor=trigger)
+  debug_assert(!trigger.opener_active(), "inactive by default")
+  off.set(false)
+  debug_assert(trigger.opener_active(), "enabled menu")
+  off.set(true)
+  debug_assert(!trigger.opener_active(), "disabled menu")
+  overlay(root, fn(_) { }, fn(_, _) { }, anchor=trigger, activates_opener=true)
+  debug_assert(trigger.opener_active(), "opted in")
+  let shown = signals::signal(false)
+  let pop = Popover::new(fn() { shown.get() }, fn(on) { shown.set(on) })
+  let button = pop.trigger(root, fn() { "More" }, fn(_, _) { })
+  pop.content(root, fn() { "Actions" }, fn(_) { })
+  shown.set(true)
+  debug_assert(button.opener_active(), "popover open")
+  shown.set(false)
+  debug_assert(!button.opener_active(), "popover closed")
+  t.dispose()
+}
+
+test "open state and style resolution follow a control's active layer" {
+  let t = view::Tree::new(fn(_) { })
+  let root = t.root()
+  let states : Array[() -> (Bool, ControlState)] = []
+  let label = fn() { "Action" }
+  let off = fn() { false }
+  let nodes = [
+    button(root, label, fn(_) { }, fn(_, b) { states.push(fn() { (b.open(), b.state()) }) }),
+    toggle(root, .Button, label, off, fn(_) { }, fn(_, b) { states.push(fn() { (b.open(), b.state()) }) }),
+    choice(root, .Radio, label, off, fn(_) { }, fn(_, b) { states.push(fn() { (b.open(), b.state()) }) }),
+    disclosure(root, label, off, fn(_) { }, fn(_, b) { states.push(fn() { (b.open(), b.state()) }) }),
+  ]
+  radio_group(root, label, fn() { 0 }, fn(_) { }, fn(v, group) {
+    nodes.push(group.item(v, fn() { 1 }, label, fn(_, b) { states.push(fn() { (b.open(), b.state()) }) }))
+  })
+  let enabled = signals::signal(false)
+  let style = StateStyle::new(base=0, open=1)
+  for node in nodes {
+    root.box(fn(v) { v.activates_opener(target=node.id(), active=fn() { enabled.get() }) })
+  }
+  for on in [true, false] {
+    enabled.set(on)
+    for read in states {
+      let (open, state) = read()
+      debug_assert(open == on && state.open == on && style.resolve(state) == (if on { 1 } else { 0 }), "resolved")
+    }
+  }
+  t.dispose()
+}
+
+test "menu and overlay honor openers declared by the look including menu items" {
+  let t = view::Tree::new(fn(_) { })
+  let root = t.root()
+  let first = root.box(fn(_) { })
+  let items : Array[MenuItem] = []
+  let nodes : Array[view::View] = []
+  menu(root, fn(v, m) {
+    v.opened_by(.ByNode(first.id()))
+    nodes.push(m.item(v, fn() { "Next" }, fn(_) { }, fn(_, item) { items.push(item) }))
+  })
+  debug_assert(first.opener_active(), "menu look")
+  let inert = signals::signal(false)
+  overlay(root, fn(_) { }, fn(v, _) { v.opened_by(.ByNode(nodes[0].id())) }, activates_opener=true, inert=fn() { inert.get() })
+  debug_assert(items[0].open() && items[0].state().open, "overlay look targets item")
+  inert.set(true)
+  debug_assert(!items[0].open() && first.opener_active(), "only outer menu remains")
+  t.dispose()
+}
+
+test "popover content and scoped layer follow a later trigger while already open" {
+  for scoped in [true, false] {
+    let t = view::Tree::new(fn(_) { })
+    let root = t.root()
+    let shown = signals::signal(true)
+    let pop = Popover::new(fn() { shown.get() }, fn(on) { shown.set(on) })
+    let label = fn() { "Actions" }
+    let layers : Array[view::View] = []
+    if scoped {
+      pop.layer(root, label, fn(v, _) { layers.push(v) }, at_once=true)
+    } else {
+      pop.content(root, label, fn(v) { layers.push(v) })
+    }
+    debug_assert(layers.length() == 1, "content first")
+    let trigger = pop.trigger(root, label, fn(_, _) { })
+    debug_assert(trigger.opener_active(), "trigger mounted later")
+    shown.set(false)
+    debug_assert(!trigger.opener_active(), "closing releases late trigger")
+    t.dispose()
+  }
+}

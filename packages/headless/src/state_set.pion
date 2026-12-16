@@ -33,7 +33,7 @@ pub fn Button::state(self : Button, selected? : Bool, busy? : Bool) -> ControlSt
     focus_shown: self.focus_shown(),
     disabled: self.disabled(),
     selected: selected,
-    open: false,
+    open: self.open(),
     busy: busy,
   }
 }
@@ -50,7 +50,7 @@ pub fn Toggle::state(self : Toggle, busy? : Bool) -> ControlState {
     focus_shown: self.focus_shown(),
     disabled: self.disabled(),
     selected: self.on() || self.mixed(),
-    open: false,
+    open: self.open(),
     busy: busy,
   }
 }
@@ -67,7 +67,7 @@ pub fn Choice::state(self : Choice, busy? : Bool) -> ControlState {
     focus_shown: self.focus_shown(),
     disabled: self.disabled(),
     selected: self.chosen(),
-    open: false,
+    open: self.open(),
     busy: busy,
   }
 }
@@ -114,7 +114,7 @@ pub fn RadioItem::state(self : RadioItem) -> ControlState {
     focus_shown: self.focus_shown(),
     disabled: self.disabled(),
     selected: self.chosen(),
-    open: false,
+    open: self.open(),
     busy: false,
   }
 }

@@ -1,0 +1,52 @@
+import "ui"
+import "headless"
+import "signals"
+import "view"
+
+test "context menu keeps the button lit after the pointer moves into it" {
+  let shown = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let menus : Array[view::View] = []
+  let tree = view::Tree::new(fn(root) {
+    let trigger = button(root, "More", fn() { })
+    trigger.width(120.0).on_menu(fn(_) { shown.set(true) })
+    buttons.push(trigger)
+    root.show(fn() { shown.get() }, fn(slot) {
+      menus.push(headless::menu(slot, fn(v, _) { v.width(120.0).height(60.0) }))
+    }, at_once=true)
+  })
+  tree.frame(240.0, 240.0, now=0.0)
+  let ground = fn() { tree.styled()[1].ground }
+  let idle = ground()
+  let trigger = buttons[0]
+  tree.pointed_to(Some(trigger.id()))
+  tree.frame(240.0, 240.0, now=200.0)
+  tree.from_person(fn() { tree.menu_for(trigger.id(), 210.0) |> ignore })
+  tree.frame(240.0, 240.0, now=410.0)
+  let lit = ground()
+  tree.pointed_to(Some(menus[0].id()))
+  tree.frame(240.0, 240.0, now=620.0)
+  debug_assert(trigger.has_opener_active() && lit != idle && ground() == lit, "menu keeps trigger lit")
+  shown.set(false)
+  tree.frame(240.0, 240.0, now=830.0)
+  debug_assert(!trigger.has_opener_active() && ground() == idle, "restores idle fill")
+  tree.dispose()
+}
+
+test "open primary button keeps readable text on the dark theme" {
+  let dark = ui::Theme::dark()
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(fn() { dark })
+    let b = button(root, "Actions", fn() { }, primary=true)
+    root.box(fn(v) { v.activates_opener(target=b.id()) })
+  }, dark=true)
+  match t.drawn_by_name("Actions") {
+    Some(d) => {
+      debug_assert(d.ground == dark.primary && d.ink == dark.on_primary, "paired primary tokens")
+      debug_assert(ui::contrast_ratio(d.ground, d.ink) >= 4.5, "readable foreground")
+    }
+    None => panic("missing button")
+  }
+  ui::clear_tree_theme()
+  t.dispose()
+}

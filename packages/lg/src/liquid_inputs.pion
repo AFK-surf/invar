@@ -27,7 +27,7 @@ fn ctrl_clear_button(
     fn(b : view::View, btn : headless::Button) -> Unit {
       let hover_way = motion::NodeWay::new(0.0)
       let press_way = motion::NodeWay::new(0.0)
-      b.reacts(at_start=false, fn() { btn.hovered() || btn.pressed() }, fn(on : Bool) -> Unit {
+      b.reacts(at_start=false, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) || btn.pressed() }, fn(on : Bool) -> Unit {
         hover_way.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
       })
       b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
