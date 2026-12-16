@@ -335,8 +335,20 @@ async function openingAfterShaderWait() {
   const hook = await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + install + ')()' });
   await start('?lang=en');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: hook.identifier });
-  await until(() => evaluate('window.openingTrace.last === 168'), 20000);
-  const t = await evaluate('window.openingTrace');
+  // The held frame and its replay can take most of the wait on software GL.
+  // Give the spring its own wait once a real intermediate frame was presented.
+  let t;
+  const seen = async (match) => {
+    t = await evaluate('window.openingTrace');
+    return match(t);
+  };
+  if (!await until(() => seen(v => v.middle !== undefined), 20000)) {
+    fail('no intermediate drop after shader wait: ' + JSON.stringify(t));
+  }
+  // Keep the exact snapshot that matched. Another CDP read can see the bounce.
+  if (t.last !== 168 && !await until(() => seen(v => v.last === 168), 20000)) {
+    fail('drop did not reach its final width: ' + JSON.stringify(t));
+  }
   const paused = t.visibility.filter(v => v.during);
   const resumed = t.visibility.find(v => v.after);
   const duplicate = t.visibility.some((v, i) => i && v.visible === t.visibility[i - 1].visible);
