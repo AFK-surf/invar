@@ -1,0 +1,94 @@
+fn check_whole_reason(d : Damage, parts : Array[(Double, Double, Double, Double)], reason : Int) -> Unit {
+  if parts.length() != 1 || parts[0] != (0.0, 0.0, -1.0, -1.0) || d.whole_reason() != reason {
+    panic("expected whole \{reason}, got \{d.whole_reason()} " + cr_say(parts))
+  }
+}
+
+test "whole reason follows the last result and survives a window snapshot" {
+  let d = Damage::new()
+  let a = mk_frame([(10.0, 10.0, 5.0, 5.0, 0)])
+  check_whole_reason(d, next_frame(d, a), 1)
+  let snapshot = d.clone_state()
+  debug_assert(next_frame(d, a).is_empty() && d.whole_reason() == 0, "unchanged")
+  debug_assert(snapshot.whole_reason() == 1, "independent snapshot")
+  check_whole_reason(d, d.next(a, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0), 2)
+  check_whole_reason(d, d.next(a, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0, known=[(0.0, 0.0, 400.0, 300.0)]), 3)
+  a[0] = 11.0
+  let local = d.next(a, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0)
+  debug_assert(!local.is_empty() && !cr_whole(local) && d.whole_reason() == 0, "local")
+  a[2] = 370.0
+  a[3] = 270.0
+  check_whole_reason(d, d.next(a, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0), 4)
+  debug_assert(d.moved(a, 1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, []) is None && d.whole_reason() == 0, "declined move")
+  check_whole_reason(d, next_frame(d, a), 2)
+  d.forget()
+  debug_assert(d.whole_reason() == 0, "forgotten")
+  check_whole_reason(d, next_frame(d, a), 1)
+}
+
+test "whole reason distinguishes list rows from ordinary edits" {
+  let d = lr_eight()
+  lr_rows(d, lr_ids(20, 7))
+  let n = lr_list(d, 101, lr_at([10, 20, 21, 22, 23, 24, 25, 26]))
+  check_whole_reason(d, lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok=false), 5)
+}
+
+test "whole reason separates glass binding, lighting and capture expansion" {
+  let a = cr_frame([0])
+  let b = cr_frame([8])
+  for f in [a, b] {
+    f[4 * 64 + 3] = 220.0
+  }
+  let d = seen_frame(a)
+  check_whole_reason(d, next_frame(d, b), 6)
+  check_whole_reason(d, d.next(b, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, light_angle=1.0), 7)
+  let e = seen_frame(a)
+  a[2 * 64 + 8] = 0.25
+  check_whole_reason(e, next_frame(e, a), 8)
+  a[8] = 0.5
+  check_whole_reason(e, e.next(a, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, light_angle=1.0), 4)
+}
+
+test "whole reason on a moved header before and after capture expansion" {
+  for glass in [false, true] {
+    let d = Damage::new()
+    msx_set_rows(d, 1)
+    let a = msx_list_frame(0.0, 0.0, extra=1)
+    if glass {
+      msx_box(a, 9, 0.0, 0.0, msx_w, msx_h, kind=6)
+      a[9 * inst_size + 20] = -5.0
+    }
+    check_whole_reason(d, d.next(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true), 1)
+    let parts = d.moved(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1], known=[(0.0, 0.0, msx_w, msx_h)])
+    check_whole_reason(d, parts.unwrap_or([]), 3)
+    let tiny = d.moved(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1], known=[(10.0, 10.0, 15.0, 15.0)])
+    if glass {
+      check_whole_reason(d, tiny.unwrap_or([]), 8)
+    } else {
+      debug_assert(!tiny.unwrap_or([]).is_empty() && d.whole_reason() == 0, "small move")
+    }
+    a[inst_size + 1] = -10.0
+    let moved = d.moved(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1])
+    check_whole_reason(d, moved.unwrap_or([]), 4)
+  }
+}
+
+test "whole reason on a moved header when the shift exposes more than half the window" {
+  let d = Damage::new()
+  msx_set_rows(d, 1)
+  let a = msx_list_frame(0.0, 0.0)
+  check_whole_reason(d, d.next(a, 9, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true), 1)
+  let b = msx_list_frame(0.0, -320.0)
+  let parts = d.moved(b, 9, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1], shift_ok=true)
+  check_whole_reason(d, parts.unwrap_or([]), 5)
+}
+
+test "whole reason on a moved header when a distant layer rebinds a large glass bar" {
+  let d = Damage::new()
+  cr_headed_groups(d, false)
+  d.group_set(13, cr_glass_group(40.0, 76.0, 300.0, 220.0), 1)
+  check_whole_reason(d, gd_next(d, cr_headed()), 1)
+  cr_far_set(d, true)
+  let parts = gd_moved(d, cr_headed(), [2, 3])
+  check_whole_reason(d, parts.unwrap_or([]), 6)
+}
