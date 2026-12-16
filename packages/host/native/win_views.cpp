@@ -418,7 +418,7 @@ static void sync_hover_view(View *v) {
   if (!v || hovered != v->vid) return;
   HWND hw = (HWND)mb_app_hwnd_of(v->wid);
   POINT pt;
-  double s = v->raster > 0 ? v->raster : scale_now();
+  double s = v->raster > 0 ? v->raster : mb_app_scale_for(v->wid);
   if (s <= 0) s = 1.0;
   if (!hw || !GetCursorPos(&pt)) {
     clear_hover_view(v);
@@ -975,12 +975,15 @@ static void apply_visibility(View *v) {
 // Placed as it was last told: its box at the clip, the web view (and its backing) at its rect within it, hidden by an
 // empty clip. A web view's backing placed before its web view is made, committed with the frame that cuts its hole.
 static void apply_place(View *v) {
-  // A device rebuild replaces every window's clip, even if layout never
-  // changes again. Restore other media views at their own last physical scale.
+  if (v->wid < 0) return;
+  // A device rebuild or async WebView2 creation can place a view belonging to
+  // another window while another window is current: resolve that window's own
+  // scale instead of skipping non-media views.
   bool here = v->wid == mb_app_wid();
+  double s = here ? scale_now() : mb_app_scale_for(v->wid);
+  if (!(s > 0)) s = v->raster;
+  if (!(s > 0)) return;
   bool media = v->kind == 1 || v->kind == 4;
-  if (!here && (!media || v->raster <= 0)) return;
-  double s = here ? scale_now() : v->raster;
   if (media) {
     v->raster = s;
     if (!v->box) return apply_visibility(v);
@@ -1811,13 +1814,17 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   cc->put_RootVisualTarget(v->content.Get());
   // (made with the first window as its own: its window the one it is in, if another)
   if (v->wid > 0) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_of(v->wid));
+  // Sync cached visibility with the controller's actual initial state (FALSE if the initial parent HWND was hidden).
+  BOOL init_vis = TRUE;
+  if (SUCCEEDED(v->ctl->get_IsVisible(&init_vis))) v->is_visible = init_vis != FALSE;
   // (its background before its page is drawn: a browser's the app's where it gave one, else white)
   set_web_background(v, v->kind == 5 && v->opts.has_bg ? v->opts.bg : 0xFFFFFFFFul);
   ComPtr<ICoreWebView2Controller3> c3;
   if (SUCCEEDED(v->ctl.As(&c3))) {
     c3->put_ShouldDetectMonitorScaleChanges(FALSE);
-    // (its window's: the first's, or the one in place as it was opened; placed in another, that one's then)
-    if (v->wid == mb_app_wid()) c3->put_RasterizationScale(v->raster = scale_now());
+    // (its window's scale, even when the async callback runs while another window is current)
+    double s = v->wid >= 0 ? (v->wid == mb_app_wid() ? scale_now() : mb_app_scale_for(v->wid)) : 0;
+    if (s > 0) c3->put_RasterizationScale(v->raster = s);
   }
   if (v->zoom != 1) v->ctl->put_ZoomFactor(v->zoom);
   int vid = v->vid;
@@ -2115,8 +2122,13 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                               return S_OK;
                             }).Get(),
                         &tok);
-  if (v->placed && v->wid == mb_app_wid()) apply_place(v);
-  else {
+  if (v->placed && v->wid >= 0) {
+    apply_place(v);
+    if (v->wid != mb_app_wid()) {
+      sync_hover_for_window(v->wid);
+      mb_render_commit();
+    }
+  } else {
     apply_visibility(v);
     mb_render_commit();
   }
