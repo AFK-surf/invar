@@ -46,6 +46,19 @@ public final class Native {
     static native void dropPending();
     /** The frame taken drawn (GL thread). Pass zero when it must also service a redraw. */
     static native void draw(int viewGen);
+    /** Whether the host is currently drawing a slide's frames alone on the GL thread (@hostapi.self_drive). */
+    static native boolean driveActive();
+    /** Ends host self-drive immediately (unconditional lifecycle/input stop; safe from any thread). */
+    static native void driveStop();
+    /** Generation-scoped stop: only stops native self-drive if {@code expectedGen} is still active. */
+    static native void driveStopGen(long expectedGen);
+    /** Count of frames drawn alone by the host since start (diagnostics/tests). */
+    static native long driveFrames();
+    /**
+     * Draws one self-driven frame on the GL thread for {@code expectedGen} at {@code atMs}.
+     * Returns 1 if drawn, 0 if ended/OOM (wake app), or -1 if {@code expectedGen} is stale (ignored).
+     */
+    static native int drawDrive(long expectedGen, double atMs, int viewGen);
     /** Right after the surface's swap (GL thread, the context current): a frame timed by stage has its swap stage ended. */
     static native void gpuStagesSwapped();
 

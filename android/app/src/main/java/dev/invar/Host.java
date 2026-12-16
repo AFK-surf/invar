@@ -545,6 +545,12 @@ public final class Host {
         return v != null && v.framesPaced(hz);
     }
 
+    /** Begins host-driven slide frames on the GL thread for native generation {@code gen}; false rejects and wakes app. */
+    static boolean startDrive(long gen) {
+        MBView v = view;
+        return v != null && v.startDrive(gen);
+    }
+
     /** The display's refresh rate in Hz (@hostapi.display_hz; 0: unknown). */
     static double displayHz() {
         MBView v = view;

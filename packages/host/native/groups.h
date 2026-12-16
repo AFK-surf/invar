@@ -139,9 +139,17 @@ static void mb_groups_room(void) {
   free(old);
 }
 
+#ifdef MB_DRIVE_HOST
+// (the host's frames drawn alone ended: the app draws or changes groups again)
+static void mb_drive_group_said(void);
+#endif
+
 MB_GROUPS_C int32_t mb_host_groups_here(void) { return 1; }
 
 MB_GROUPS_C void mb_host_group_drop(int32_t id) {
+#ifdef MB_DRIVE_HOST
+  mb_drive_group_said();
+#endif
   mb_group *g = mb_group_find(id);
   if (!g) return;
   free(g->inst);
@@ -246,10 +254,6 @@ static int mb_inst_zero_delta_exact(const float *e, int32_t m) {
   return 1;
 }
 
-#ifdef MB_DRIVE_HOST
-// (the host's frames drawn alone ended: the app draws again)
-static void mb_drive_group_said(void);
-#endif
 MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *moves, int32_t n) {
 #ifdef MB_DRIVE_HOST
   mb_drive_group_said();

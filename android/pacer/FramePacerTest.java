@@ -2831,6 +2831,18 @@ public final class FramePacerTest {
                         + ", sc4b=" + sc4b + " " + log4b);
     }
 
+    /** Host self-drive advances the telemetry clock so the next app frame never steps backward. */
+    private static void drivenAtMonotonicCase() {
+        FrameTelemetry t = new FrameTelemetry();
+        FramePacer.Begun f0 = t.begin(new long[] {100_000_000L, 116_666_667L}, 100_000_000L, true, 0L, 16_666_667L, null);
+        t.noteDrivenAt(250.5);
+        FramePacer.Begun f1 = t.begin(new long[] {200_000_000L, 216_666_667L}, 200_000_000L, true, 0L, 16_666_667L, null);
+        FramePacer.Begun f2 = t.begin(new long[] {266_666_667L, 283_333_333L}, 266_666_667L, true, 0L, 16_666_667L, null);
+        check("drivenAtMonotonicCase",
+                f0.now == 100.0 && f1.now == 250.5 && f2.now > 266.0,
+                "f0=" + f0.now + " f1=" + f1.now + " f2=" + f2.now);
+    }
+
     public static void main(String[] args) throws IOException {
         solidGlassWake();
         asyncAdpfSessionCase();
@@ -2888,6 +2900,7 @@ public final class FramePacerTest {
         dispatchTokenMonotonicAndBackwardVsyncFailOpenCase();
         wantImmediateFramePreservesFrameNowWallClockDedupCase();
         pacedExitAndStaleLtpoTimingCase();
+        drivenAtMonotonicCase();
         if (args.length > 0) {
             replay(args[0], 1);
             replay(args[0], 7);

@@ -155,6 +155,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public void surfaceDestroyed(android.view.SurfaceHolder holder) {
         glAlive = false;
         glSettling = false;
+        stopDrive(false);
         // Wake any GL thread blocked in mail.awaitFresh() and any logic thread blocked in glSync() BEFORE
         // super.surfaceDestroyed(holder) synchronously waits for GLThread, preventing main-thread pause stalls.
         // Queue trim() ahead of super.surfaceDestroyed(holder): GLSurfaceView's GLThread drains its event queue
@@ -176,6 +177,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         paused = true;
         glSettling = false;
         lastSettleNs = 0L;
+        stopDrive(false);
         mail.cancelWait();
         abortGlSync();
         if (settleScheduled.getAndSet(false)) {
@@ -532,6 +534,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             presentReset();
         }
         Native.resize(w, h);
+        long stoppedGen = driveScheduler.stop();
+        cancelDriveVsync(stoppedGen);
         // (a new surface, told after it is made, or the same at another size: whatever was said of the rate, nothing said)
         if (ONE) {
             systemFrameNeeded = true;
@@ -773,6 +777,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             pacer.clearWake();
             buildingFor = b.now;
             pacedRate = 0;
+            driveScheduler.stop();
             more = Native.frame(w, h, density, b.now, b.late);
             buildingFor = -1;
             gpuErrors();
@@ -830,22 +835,26 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             pacer.clearWake();
             buildingFor = b.now;
             pacedRate = 0;
+            driveScheduler.stop();
             more = Native.frame(w, h, density, b.now, b.late);
             buildingFor = -1;
+            boolean driving = Native.driveActive();
             // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
             StreamLayer.frameEnded();
             boolean pacedBefore = pacer.isPacedActive();
-            boolean pacedNow = pacer.applyRate(more, later, b.following, pacedRate, b.externalDemand);
+            boolean pacedNow = pacer.applyRate(more || driving, later, b.following, pacedRate, b.externalDemand);
             thermalFrame();
             boolean pacedExit = pacer.consumePacedExit();
             // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
             // nothing asks for the next vsync, its moves late by their own shows)
-            FrameMail.Motion motion = new FrameMail.Motion(more || later || b.following || pacer.touching, more || later,
-                    b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
+            FrameMail.Motion motion = new FrameMail.Motion(more || later || driving || b.following || pacer.touching,
+                    more || later || driving, b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
             // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
             // only as a frame is drawn, NativeViews.latch)
             handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
                     FrameMail.mayQuiet(pictured, mine, setUp, drawnBy));
+            long postGen = driveScheduler.afterHandOver(Native.driveActive() && !paused && glAlive);
+            if (postGen > 0L) postDriveVsync(postGen);
         } finally {
             buildingFor = -1;
             MBText.flushAhead();
@@ -867,6 +876,71 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      */
     private void handOver(long shows, boolean paced, FrameMail.Motion motion, boolean mayQuiet) {
         if (mail.handOver(shows, MBText.placed, paced, motion, mayQuiet)) requestRender();
+    }
+
+    /** Host self-drive (@hostapi.self_drive): generation-owned Choreographer -> GL thread drawDrive, app thread asleep. */
+    private final DriveScheduler driveScheduler = new DriveScheduler();
+    // Main-thread only: tracks the currently installed pre-API-33 FrameCallback and its owning generation.
+    private Choreographer.FrameCallback driveVsyncCb;
+    private long driveVsyncCbGen;
+
+    boolean startDrive(long nativeGen) {
+        if (paused || !glAlive || Host.view != this || ONE || shotTaken) return false;
+        long postGen = driveScheduler.start(buildingFor >= 0, nativeGen);
+        if (postGen > 0L) postDriveVsync(postGen);
+        return true;
+    }
+
+    private void postDriveVsync(final long gen) {
+        Runnable post = () -> {
+            if (paused || !glAlive || Host.view != this || gen != driveScheduler.currentGen() || !Native.driveActive()) {
+                driveScheduler.abortPost(gen);
+                return;
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                Timelines.postDrive(this, gen);
+            } else {
+                Choreographer.FrameCallback cb = t -> onDriveVsync(t, 0L, gen);
+                driveVsyncCb = cb;
+                driveVsyncCbGen = gen;
+                Choreographer.getInstance().postFrameCallback(cb);
+            }
+        };
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) post.run();
+        else Host.main.post(post);
+    }
+
+    private void cancelDriveVsync(final long stoppedGen) {
+        Host.main.post(() -> {
+            if (driveVsyncCb != null && driveVsyncCbGen == stoppedGen) {
+                Choreographer.getInstance().removeFrameCallback(driveVsyncCb);
+                driveVsyncCb = null;
+                driveVsyncCbGen = 0L;
+            }
+        });
+    }
+
+    private void stopDrive(boolean wakeApp) {
+        long stoppedGen = driveScheduler.stop();
+        cancelDriveVsync(stoppedGen);
+        if (Native.driveActive()) {
+            Native.driveStop();
+            if (wakeApp) wantFrame();
+        }
+    }
+
+    private void onDriveVsync(long frameTimeNs, long showsNs, long gen) {
+        if (driveVsyncCbGen == gen) {
+            driveVsyncCb = null;
+            driveVsyncCbGen = 0L;
+        }
+        boolean active = !paused && glAlive && Host.view == this && Native.driveActive();
+        int act = driveScheduler.onVsync(gen, frameTimeNs, showsNs, active, pacer.appWanted.get());
+        if (act == 1) {
+            requestRender();
+        } else if (act == 2) {
+            Native.driveStopGen(gen);
+        }
     }
 
     /** VSync-paced settle wakeup for adaptive glass (main thread Choreographer -> GLThread non-blocking poll -> requestRender only if still settling, capped <= 60 Hz). */
@@ -1096,16 +1170,44 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (t.took) mail.runTasks(t.seq);
         // the native views' pictures come since the last frame, for this one to draw where it shows them
         boolean nativeLatched = NativeViews.latch();
+        long driveShows = 0L;
         if (t.took) {
             MBText.upload(t.glyphs);
             Native.draw(t.redraw ? 0 : viewGen);
+            long rearm = driveScheduler.onAppFrameDrawn(!paused && glAlive && Native.driveActive(), pacer.appWanted.get());
+            if (rearm > 0L) postDriveVsync(rearm);
         } else {
-            // (glyphs handed over alone: an atlas's pages given back, the frame kept drawing none of them)
-            java.util.ArrayList<MBText.Placed> glyphs = mail.takeGlyphs();
-            // Upload consumes the list and can replace an entire atlas.
-            boolean onlySettling = !t.redraw && !nativeLatched && glyphs.isEmpty();
-            MBText.upload(glyphs);
-            Native.redraw(onlySettling ? viewGen : 0);
+            DriveScheduler.Pending dp = driveScheduler.takePending();
+            if (dp != null) {
+                double atMs = dp.vsyncNs / 1e6;
+                java.util.ArrayList<MBText.Placed> glyphs = mail.takeGlyphs();
+                MBText.upload(glyphs);
+                int res = Native.drawDrive(dp.gen, atMs, viewGen);
+                if (res == 1) {
+                    pacer.telemetry.noteDrivenAt(atMs);
+                    driveShows = dp.showsNs;
+                    long nextGen = driveScheduler.afterDriveDrawn(dp.gen, !paused && glAlive && Native.driveActive(), pacer.appWanted.get());
+                    if (nextGen > 0L) postDriveVsync(nextGen);
+                } else if (res == 0) {
+                    Native.redraw(0);
+                    final long endedGen = dp.gen;
+                    if (driveScheduler.requestEndWake(endedGen)) {
+                        postToApp(() -> {
+                            if (driveScheduler.consumeEndWake(endedGen)) wantFrame();
+                        });
+                    }
+                } else {
+                    // Stale generation (-1): handover B is active; keep swap valid without disturbing B or waking app.
+                    Native.redraw(0);
+                }
+            } else {
+                // (glyphs handed over alone: an atlas's pages given back, the frame kept drawing none of them)
+                java.util.ArrayList<MBText.Placed> glyphs = mail.takeGlyphs();
+                // Upload consumes the list and can replace an entire atlas.
+                boolean onlySettling = !t.redraw && !nativeLatched && glyphs.isEmpty();
+                MBText.upload(glyphs);
+                Native.redraw(onlySettling ? viewGen : 0);
+            }
         }
         drawnBy = mine;
         glDrawGen++;
@@ -1125,7 +1227,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         // what the frames it took the place of on the screen used, and this one does not: let go now
         mail.runAll(t.retire);
-        showAt(t.shows);
+        showAt(t.shows != 0L ? t.shows : driveShows);
         if (t.ref != null) MBText.frameDrawn(t.ref);
         // (the swap's id asked once, for both what the screen does with it and a latency run's frame)
         long frameId = presentFrameId(t);
@@ -1492,6 +1594,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override
     protected void onDetachedFromWindow() {
+        stopDrive(false);
         if (settleScheduled.getAndSet(false)) {
             Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(settleVsync));
         }
@@ -1526,6 +1629,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * jumped two. A finger's touches come in the vsync's input phase, before its frame is asked for, and do not race.
      */
     void back(int kind, float x, float progress, int edge) {
+        stopDrive(true);
         synchronized (backs) {
             backs.add(new double[] {System.nanoTime(), kind, x, progress, edge});
         }
@@ -1568,6 +1672,17 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                         ? tl[1].getExpectedPresentationTimeNanos() - tl[0].getExpectedPresentationTimeNanos() : 0;
                 if (period > 0 && Math.abs(period - v.pacer.framePeriod) * 16 > v.pacer.framePeriod) v.pacer.framePeriod = period;
                 v.pacer.vsyncCame(d.getFrameTimeNanos(), shows, gen);
+            });
+        }
+
+        static void postDrive(MBView v, long gen) {
+            Choreographer.getInstance().postVsyncCallback(d -> {
+                long shows = d.getPreferredFrameTimeline().getExpectedPresentationTimeNanos();
+                Choreographer.FrameTimeline[] tl = d.getFrameTimelines();
+                long period = tl.length > 1
+                        ? tl[1].getExpectedPresentationTimeNanos() - tl[0].getExpectedPresentationTimeNanos() : 0;
+                if (period > 0 && Math.abs(period - v.pacer.framePeriod) * 16 > v.pacer.framePeriod) v.pacer.framePeriod = period;
+                v.onDriveVsync(d.getFrameTimeNanos(), shows, gen);
             });
         }
 
@@ -1697,6 +1812,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         final double t = e.getEventTime();
         switch (a) {
             case MotionEvent.ACTION_DOWN: {
+                stopDrive(true);
                 // (the display's highest from a finger going down: what it moves moves at it from its first frame)
                 final boolean wasPaced = pacer.isPacedActive();
                 pacer.touching = true;

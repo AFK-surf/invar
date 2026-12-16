@@ -199,7 +199,7 @@ c_sources = [
   "native/android_host.c",
   "native/film_none.c",
 ]
-cc_flags = ["-O2", "-fPIC", "-Icompat", "-Inative"]
+cc_flags = ["-O2", "-fPIC", "-ffp-contract=off", "-Icompat", "-Inative"]
 libs = [
   "EGL",
   "GLESv3",
