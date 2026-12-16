@@ -2782,7 +2782,9 @@ pub struct DisplayCaptureResult {
 ///   missing OS permission (macOS checks `CGPreflightScreenCaptureAccess` without prompting),
 ///   scripted runs, or unsupported platforms (macOS < 14, Linux, iOS, Android, Web).
 /// - Captures the entire display (wallpaper and on-screen windows), excluding only app windows
-///   opened with `"excludeFromCapture": true`. On completion, the host uploads the texture on the
+///   marked `"excludeFromCapture": true` or, on macOS, `"excludeFromOwnCapture": true`. The latter
+///   also excludes the window from this app's SCStream captures while preserving external recording.
+///   On completion, the host uploads the texture on the
 ///   render thread (unless `layer_destroy(layer_id)` cancelled it) and posts
 ///   `{"display_capture":{"id":<req_id>,"layer":<layer_id>,"ok":<bool>,"w":<pw>,"h":<ph>}}` on `system_channel`.
 pub fn display_capture_to_layer(wid : Int, layer_id : Int, max_dim~ : Int = 0) -> Int {
@@ -2794,7 +2796,7 @@ pub fn display_capture_to_layer(wid : Int, layer_id : Int, max_dim~ : Int = 0) -
 }
 
 /// Starts an asynchronous single-frame capture of the display currently containing the OS mouse cursor
-/// into retained GPU offscreen layer `layer_id` (same semantics, permission guard, `"excludeFromCapture"`
+/// into retained GPU offscreen layer `layer_id` (same semantics, permission guard, window
 /// filtering, and `system_channel` completion payload as `display_capture_to_layer`).
 pub fn display_capture_at_cursor_to_layer(layer_id : Int, max_dim~ : Int = 0) -> Int {
   if layer_id <= 0 || max_dim < 0 {

@@ -363,6 +363,9 @@ pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
 /// screenshots and `display_capture_*`, or lets it be captured again: `window_open_id`'s
 /// `"excludeFromCapture"` at runtime (`hostapi::window_set_exclude_from_capture`). Whether it was done (macOS and
 /// Windows 10 2004+; `false` on iOS, Linux, Android, the Web and for an embedded or unknown window).
+/// On macOS, opening a window with `"excludeFromOwnCapture": true` keeps it out of this app's
+/// `display_capture_*` and SCStream captures even when external recording is allowed. That option
+/// leaves the window's sharing type unchanged.
 pub fn window_set_exclude_from_capture(wid : Int, exclude : Bool) -> Bool {
   hostapi::window_set_exclude_from_capture(wid, exclude)
 }

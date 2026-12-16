@@ -7902,6 +7902,7 @@ static void test_mac_stream_kept_windows(void) {
   MBWinSlot *ns = win_slots[@(n)], *xs = win_slots[@(x)], *os = win_slots[@(o)];
   CHECK(ns && xs && os && ns.win.windowNumber > 0 && xs.win.windowNumber > 0 && os.win.windowNumber > 0);
   NSNumber *nn = @(ns.win.windowNumber), *xn = @(xs.win.windowNumber), *on = @(os.win.windowNumber);
+  CHECK(xs.win.sharingType == NSWindowSharingNone);
   NSSet *kept = mac_stream_kept_windows(o);
   CHECK([kept containsObject:nn] && ![kept containsObject:xn] && ![kept containsObject:on]);
   CHECK([kept containsObject:@(win_slot_of(0).win.windowNumber)]);
@@ -7925,6 +7926,23 @@ static void test_mac_stream_kept_windows(void) {
     mac_streams[at] = s;
     __block NSSet *seen = nil;
     void (^now)(void) = ^{ dispatch_sync(s.samples, ^{ seen = s.kept; }); };
+    int own = mb_host_windows(1, 0, mb_string_from_ns(
+        @"{\"excludeFromOwnCapture\":true,\"visible\":false,\"w\":100,\"h\":80}"));
+    MBWinSlot *own_slot = win_slots[@(own)];
+    CHECK(own > 0 && own_slot.win.windowNumber > 0);
+    NSNumber *own_number = @(own_slot.win.windowNumber);
+    CHECK(own_slot.excludeFromOwnCapture && !own_slot.excludeFromCapture);
+    CHECK(own_slot.win.sharingType == NSWindowSharingReadOnly);
+    now();
+    CHECK([seen containsObject:nn] && ![seen containsObject:own_number]);
+    NSSet *other_kept = mac_stream_kept_windows(n);
+    CHECK([other_kept containsObject:on] && ![other_kept containsObject:own_number]);
+    CHECK(mb_host_window_set_exclude_from_capture(own, 1) == 1);
+    now();
+    CHECK(own_slot.win.sharingType == NSWindowSharingNone && ![seen containsObject:own_number]);
+    CHECK(mb_host_window_set_exclude_from_capture(own, 0) == 1);
+    now();
+    CHECK(own_slot.win.sharingType == NSWindowSharingReadOnly && ![seen containsObject:own_number]);
     CHECK(mb_host_window_set_exclude_from_capture(n, 1) == 1);
     now();
     CHECK(![seen containsObject:nn] && ![seen containsObject:xn] && ![seen containsObject:on]);
@@ -7938,6 +7956,11 @@ static void test_mac_stream_kept_windows(void) {
     now();
     CHECK(m > 0 && [seen containsObject:mn] && ![seen containsObject:xn]);
     setenv("MBUI_WINDOW", "1", 1);
+    mb_host_windows(3, own, mb_string_from_ns(@""));
+    CHECK(wait_until(^BOOL { return win_slots[@(own)] == nil; }, MB_TEST_WAIT_MOST, "own-excluded window closed",
+                     ^NSString * { return slots_left(@[ @(own) ]); }));
+    now();
+    CHECK([seen containsObject:nn] && ![seen containsObject:own_number]);
     mb_host_windows(3, n, mb_string_from_ns(@""));
     CHECK(wait_until(^BOOL { return win_slots[@(n)] == nil; }, MB_TEST_WAIT_MOST, "kept window closed",
                      ^NSString * { return slots_left(@[ @(n) ]); }));
