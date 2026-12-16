@@ -3012,3 +3012,432 @@ test "p4 journal: words drawn anew count their glyphs; an app's reset_glyph_atla
   hang_summary_told(None)
   t.dispose()
 }
+
+///|
+test "p4 messages: stopped host (!app_awake) drains ordinary and subsequent said messages in strict FIFO without frames" {
+  let seen : Array[String] = []
+  on_message("p4_stop_ord", fn(j, _) { seen.push("ord:" + j) })
+  on_message("p4_stop_said", fn(j, _) { seen.push("said_hand:" + j) })
+  on_message_said("p4_stop_said", fn(j, _) {
+    seen.push("said:" + j)
+    true
+  })
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("stop") |> ignore }) |> ignore })
+  on_app_state(0)
+
+  // 1. Separate batches while stopped: ordinary message first, then said message in a later wakeup.
+  t.post("p4_stop_ord", "o1")
+  t.deliver_posted()
+  t.post("p4_stop_said", "s1")
+  t.deliver_posted()
+  let got1 = seen.join(",")
+  p4_assert(t.posted() == 0, "separate stopped batches must leave posted == 0, got \{t.posted()}")
+  p4_assert(
+    seen.length() == 2 && seen[0] == "ord:o1" && seen[1] == "said:s1",
+    "separate stopped batches must deliver ord:o1 then said:s1 in FIFO without frames, got \{got1}",
+  )
+
+  // 2. Combined batch while stopped: ordinary message followed by said message in one wakeup.
+  seen.clear()
+  t.post("p4_stop_ord", "o2")
+  t.post("p4_stop_said", "s2")
+  t.deliver_posted()
+  let got2 = seen.join(",")
+  p4_assert(t.posted() == 0, "combined stopped batch must leave posted == 0, got \{t.posted()}")
+  p4_assert(
+    seen.length() == 2 && seen[0] == "ord:o2" && seen[1] == "said:s2",
+    "combined stopped batch must deliver ord:o2 then said:s2 in FIFO without frames, got \{got2}",
+  )
+
+  // 3. If a handler wakes `app_awake()` mid-drain, remaining queued items defer to the next frame.
+  seen.clear()
+  on_message("p4_stop_wake", fn(j, _) {
+    seen.push("wake:" + j)
+    on_app_state(3)
+  })
+  t.post("p4_stop_wake", "w1")
+  t.post("p4_stop_ord", "o3")
+  t.post("p4_stop_said", "s3")
+  t.deliver_posted()
+  let got3a = seen.join(",")
+  p4_assert(seen.length() == 1 && seen[0] == "wake:w1", "handler waking app_awake() must defer remainder to next frame, got \{got3a}")
+  t.frame()
+  let got3b = seen.join(",")
+  p4_assert(
+    seen.length() == 3 && seen[1] == "ord:o3" && seen[2] == "said_hand:s3",
+    "deferred remainder must deliver on next frame in FIFO, got \{got3b}",
+  )
+
+  on_app_state(3)
+  t.dispose()
+}
+
+///|
+test "p4 messages: stopped host (!app_awake) under frame budget drains declined said and budgeted ordinary tail in strict FIFO" {
+  let seen : Array[String] = []
+  on_message("p4_stop_b_ctrl", fn(j, _) { seen.push("ctrl_hand:" + j) })
+  on_message_said("p4_stop_b_ctrl", fn(j, _) {
+    if j == "auth" {
+      false
+    } else {
+      seen.push("ctrl_said:" + j)
+      true
+    }
+  })
+  on_message("p4_stop_b_tail", fn(j, _) { seen.push("tail:" + j) })
+  let t = Tester::tree(
+    fn(root : view::View) { root.box(fn(b) { b.words("stop-budget") |> ignore }) |> ignore },
+    begun=fn() { set_frame_work_budget(4.0, max_msgs=1) },
+  )
+
+  // 1. Declined said (`false`, e.g. auth/reset/call) followed by `said=true` while stopped.
+  on_app_state(0)
+  t.post("p4_stop_b_ctrl", "auth")
+  t.post("p4_stop_b_ctrl", "done")
+  t.deliver_posted()
+  let got1 = seen.join(",")
+  p4_assert(t.posted() == 0, "budgeted stopped batch must leave posted == 0, got \{t.posted()}")
+  p4_assert(
+    seen.length() == 2 && seen[0] == "ctrl_hand:auth" && seen[1] == "ctrl_said:done",
+    "declined said must execute via on_message before following said in FIFO, got \{got1}",
+  )
+
+  // 2. Budgeted ordinary tail left in `messages_in` before stopping must drain before new snapshot while stopped.
+  seen.clear()
+  on_app_state(3)
+  t.post("p4_stop_b_tail", "t1")
+  t.post("p4_stop_b_tail", "t2")
+  t.frame()
+  let got_f1 = seen.join(",")
+  p4_assert(seen.length() == 1 && seen[0] == "tail:t1", "visible budgeted frame should deliver only t1, got \{got_f1}")
+  on_app_state(0)
+  t.post("p4_stop_b_ctrl", "after_tail")
+  t.deliver_posted()
+  let got2 = seen.join(",")
+  p4_assert(t.posted() == 0, "stopped host with budgeted tail must leave posted == 0, got \{t.posted()}")
+  p4_assert(
+    seen.length() == 3 && seen[1] == "tail:t2" && seen[2] == "ctrl_said:after_tail",
+    "stopped host must drain budgeted tail t2 before new said message, got \{got2}",
+  )
+
+  on_app_state(3)
+  t.dispose()
+}
+
+///|
+test "p4 messages: stopped host (!app_awake) preserves said-only channels, trailing ordinary items, and standalone declined said" {
+  let seen : Array[String] = []
+  on_message("p4_stop_edge_ord", fn(j, _) { seen.push("ord:" + j) })
+  // Registered ONLY via `on_message_said` (no `on_message` handler).
+  on_message_said("p4_stop_said_only", fn(j, _) {
+    seen.push("said_only:" + j)
+    true
+  })
+  on_message("p4_stop_edge_ctrl", fn(j, _) { seen.push("ctrl_hand:" + j) })
+  on_message_said("p4_stop_edge_ctrl", fn(j, _) {
+    if j == "auth" {
+      false
+    } else {
+      seen.push("ctrl_said:" + j)
+      true
+    }
+  })
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("stop-edge") |> ignore }) |> ignore })
+  on_app_state(0)
+
+  // 1. Said-only channel (no `on_message`) behind ordinary message in the same batch must deliver without drop.
+  t.post("p4_stop_edge_ord", "o0")
+  t.post("p4_stop_said_only", "s0")
+  t.deliver_posted()
+  let got1 = seen.join(",")
+  p4_assert(t.posted() == 0, "said-only batch must leave posted == 0, got \{t.posted()}")
+  p4_assert(
+    seen.length() == 2 && seen[0] == "ord:o0" && seen[1] == "said_only:s0",
+    "said-only channel after ordinary message must deliver via on_message_said in FIFO, got \{got1}",
+  )
+
+  // 2. `[ord("o1"), said("s1"), ord("o2")]` drains only `o1 -> s1`, keeping trailing `o2` queued until next frame.
+  seen.clear()
+  t.post("p4_stop_edge_ord", "o1")
+  t.post("p4_stop_said_only", "s1")
+  t.post("p4_stop_edge_ord", "o2")
+  t.deliver_posted()
+  let got2a = seen.join(",")
+  p4_assert(
+    seen.length() == 2 && seen[0] == "ord:o1" && seen[1] == "said_only:s1",
+    "trailing ordinary o2 after last said must stay queued while stopped, got \{got2a}",
+  )
+  on_app_state(3)
+  t.frame()
+  let got2b = seen.join(",")
+  p4_assert(
+    seen.length() == 3 && seen[2] == "ord:o2",
+    "trailing ordinary o2 must deliver on next frame, got \{got2b}",
+  )
+
+  // 3. Standalone declined `said=false` (no following `said`) stays queued until a later `said=true` arrives.
+  seen.clear()
+  on_app_state(0)
+  t.post("p4_stop_edge_ctrl", "auth")
+  t.deliver_posted()
+  let got3a = seen.join(",")
+  p4_assert(seen.length() == 0, "standalone declined said without following said must stay queued, got \{got3a}")
+  t.post("p4_stop_edge_ctrl", "done")
+  t.deliver_posted()
+  let got3b = seen.join(",")
+  p4_assert(
+    seen.length() == 2 && seen[0] == "ctrl_hand:auth" && seen[1] == "ctrl_said:done",
+    "subsequent said must drain queued auth via on_message then done via on_message_said in FIFO, got \{got3b}",
+  )
+
+  on_app_state(3)
+  t.dispose()
+}
+
+///|
+test "p4 messages: awake hosts (visible=3 and hidden-running=4) keep ordinary messages queued until next frame" {
+  let seen : Array[String] = []
+  on_message("p4_awake_ord", fn(j, _) { seen.push(j) })
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("awake") |> ignore }) |> ignore })
+
+  // 1. Visible host (`on_app_state(3)` -> `app_awake() == true`): ordinary message waits for frame().
+  on_app_state(3)
+  t.post("p4_awake_ord", "vis")
+  t.deliver_posted()
+  let got_vis0 = seen.join(",")
+  p4_assert(seen.length() == 0, "visible host must keep ordinary message queued until frame(), got \{got_vis0}")
+  t.frame()
+  let got_vis1 = seen.join(",")
+  p4_assert(seen.length() == 1 && seen[0] == "vis", "visible host must deliver ordinary message on frame(), got \{got_vis1}")
+
+  // 2. Desktop hidden-but-running host (`on_app_state(4)` -> `!app_visible() && app_awake()`): ordinary message still waits for frame().
+  seen.clear()
+  on_app_state(4)
+  t.post("p4_awake_ord", "desk_hidden")
+  t.deliver_posted()
+  let got_hid0 = seen.join(",")
+  p4_assert(seen.length() == 0, "desktop hidden awake host must keep ordinary message queued until frame(), got \{got_hid0}")
+  t.frame()
+  let got_hid1 = seen.join(",")
+  p4_assert(
+    seen.length() == 1 && seen[0] == "desk_hidden",
+    "desktop hidden awake host must deliver ordinary message on frame(), got \{got_hid1}",
+  )
+
+  on_app_state(3)
+  t.dispose()
+}
+
+///|
+test "p4 messages: stopped drain handles invalidate_channel inside said (self true/false and cross-channel) without dropping B" {
+  let seen : Array[String] = []
+  let mode = signals::ref_new(0) // 0: self-inv + false, 1: self-inv + true, 2: cross-inv B + false
+  on_message("p4_inv_o", fn(j, _) { seen.push("O:" + j) })
+  on_message("p4_inv_a", fn(j, _) { seen.push("A_hand:" + j) })
+  on_message_said("p4_inv_a", fn(j, _) {
+    seen.push("A_said:" + j)
+    if mode.v == 0 {
+      invalidate_channel("p4_inv_a")
+      false
+    } else if mode.v == 1 {
+      invalidate_channel("p4_inv_a")
+      true
+    } else {
+      invalidate_channel("p4_inv_b")
+      false
+    }
+  })
+  on_message_said("p4_inv_b", fn(j, _) {
+    seen.push("B_said:" + j)
+    true
+  })
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("stop-inv") |> ignore }) |> ignore })
+  on_app_state(0)
+
+  // 1. Self-invalidate returning `false`: O runs, A_said runs & invalidates A (no A_hand), B_said must NOT be swallowed.
+  mode.v = 0
+  seen.clear()
+  t.post("p4_inv_o", "o1")
+  t.post("p4_inv_a", "a1")
+  t.post("p4_inv_b", "b1")
+  t.deliver_posted()
+  let got1 = seen.join(",")
+  p4_assert(
+    seen.length() == 3 && seen[0] == "O:o1" && seen[1] == "A_said:a1" && seen[2] == "B_said:b1",
+    "self-inv returning false must deliver O -> A_said -> B_said without swallowing B, got \{got1}",
+  )
+
+  // 2. Self-invalidate returning `true`: O runs, A_said runs & invalidates A, B_said must NOT be swallowed.
+  mode.v = 1
+  seen.clear()
+  t.post("p4_inv_o", "o2")
+  t.post("p4_inv_a", "a2")
+  t.post("p4_inv_b", "b2")
+  t.deliver_posted()
+  let got2 = seen.join(",")
+  p4_assert(
+    seen.length() == 3 && seen[0] == "O:o2" && seen[1] == "A_said:a2" && seen[2] == "B_said:b2",
+    "self-inv returning true must deliver O -> A_said -> B_said without swallowing B, got \{got2}",
+  )
+
+  // 3. Cross-channel invalidate B returning `false`: B is dropped, no blocked said remains -> A pushed back to front (no A_hand yet), frame() runs A_hand.
+  mode.v = 2
+  seen.clear()
+  t.post("p4_inv_o", "o3")
+  t.post("p4_inv_a", "a3")
+  t.post("p4_inv_b", "b3")
+  t.deliver_posted()
+  let got3a = seen.join(",")
+  p4_assert(
+    seen.length() == 2 && seen[0] == "O:o3" && seen[1] == "A_said:a3",
+    "cross-inv B returning false must leave A queued without calling A_hand or B, got \{got3a}",
+  )
+  on_app_state(3)
+  t.frame()
+  let got3b = seen.join(",")
+  p4_assert(
+    seen.length() == 3 && seen[2] == "A_hand:a3",
+    "resumed frame must deliver pushed-back A via on_message, got \{got3b}",
+  )
+
+  t.dispose()
+}
+
+///|
+test "p4 messages: awake-to-stopped transition flushes queued blocked said and pulls budgeted host queue without extra wakeup" {
+  // 1. Unbudgeted: state 3 queues [O, S] via deliver_posted() (not yet executed), then on_app_state(0) alone drains O -> S immediately.
+  let seen1 : Array[String] = []
+  on_message("p4_trans_o1", fn(j, _) { seen1.push("O:" + j) })
+  on_message_said("p4_trans_s1", fn(j, _) {
+    seen1.push("S:" + j)
+    true
+  })
+  let t1 = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("trans1") |> ignore }) |> ignore })
+  on_app_state(3)
+  t1.post("p4_trans_o1", "o1")
+  t1.post("p4_trans_s1", "s1")
+  t1.deliver_posted()
+  let pre1 = seen1.join(",")
+  p4_assert(seen1.length() == 0, "awake unbudgeted [O, S] must stay queued before frame, got \{pre1}")
+  on_app_state(0)
+  let post1 = seen1.join(",")
+  p4_assert(
+    seen1.length() == 2 && seen1[0] == "O:o1" && seen1[1] == "S:s1",
+    "awake-to-stopped transition must immediately drain queued [O, S] in FIFO, got \{post1}",
+  )
+  on_app_state(3)
+  t1.dispose()
+
+  // 2. Budgeted (`max_msgs=1`): state 3 defers O in host queue (`t.posted() > 0`), on_app_state(0) pulls it out (`t.posted() == 0`)
+  // without prematurely executing pure ordinary O, so a later S wakeup delivers O -> S in FIFO.
+  let seen2 : Array[String] = []
+  on_message("p4_trans_o2", fn(j, _) { seen2.push("O:" + j) })
+  on_message_said("p4_trans_s2", fn(j, _) {
+    seen2.push("S:" + j)
+    true
+  })
+  let t2 = Tester::tree(
+    fn(root : view::View) { root.box(fn(b) { b.words("trans2") |> ignore }) |> ignore },
+    begun=fn() { set_frame_work_budget(4.0, max_msgs=1) },
+  )
+  on_app_state(3)
+  t2.post("p4_trans_o2", "o2")
+  t2.deliver_posted()
+  p4_assert(t2.posted() > 0, "visible budgeted deliver_posted must leave O in host queue, got posted=\{t2.posted()}")
+  on_app_state(0)
+  let mid2 = seen2.join(",")
+  p4_assert(t2.posted() == 0, "on_app_state(0) must pull deferred host queue to empty, got posted=\{t2.posted()}")
+  p4_assert(seen2.length() == 0, "pure ordinary O pulled on stop must not execute prematurely, got \{mid2}")
+  t2.post("p4_trans_s2", "s2")
+  t2.deliver_posted()
+  let end2 = seen2.join(",")
+  p4_assert(
+    seen2.length() == 2 && seen2[0] == "O:o2" && seen2[1] == "S:s2",
+    "later S while stopped must drain O -> S in FIFO, got \{end2}",
+  )
+
+  // 3. Budgeted (`max_msgs=1`): state 3 defers [O, S] in host queue, then on_app_state(0) alone immediately delivers O -> S.
+  seen2.clear()
+  on_app_state(3)
+  t2.post("p4_trans_o2", "o3")
+  t2.post("p4_trans_s2", "s3")
+  t2.deliver_posted()
+  p4_assert(seen2.length() == 0, "visible budgeted [O, S] must stay deferred before stop")
+  on_app_state(0)
+  let end3 = seen2.join(",")
+  p4_assert(t2.posted() == 0, "on_app_state(0) must empty host queue for [O, S], got posted=\{t2.posted()}")
+  p4_assert(
+    seen2.length() == 2 && seen2[0] == "O:o3" && seen2[1] == "S:s3",
+    "on_app_state(0) with deferred [O, S] must immediately deliver O -> S in FIFO, got \{end3}",
+  )
+  on_app_state(3)
+  t2.dispose()
+}
+
+///|
+test "p4 messages: stopped drain respects mid-said wakeup (returning false) and preserves strict FIFO on nested re-entrancy" {
+  // 1. A.said wakes `app_awake()` via `on_app_state(3)` and returns `false` with B behind it:
+  // must stop immediately (no A_hand, no B), then next frame() delivers A_hand -> B_hand in FIFO.
+  let seen1 : Array[String] = []
+  on_message("p4_re_o", fn(j, _) { seen1.push("O:" + j) })
+  on_message("p4_re_a", fn(j, _) { seen1.push("A_hand:" + j) })
+  on_message_said("p4_re_a", fn(j, _) {
+    seen1.push("A_said:" + j)
+    on_app_state(3)
+    false
+  })
+  on_message("p4_re_b", fn(j, _) { seen1.push("B_hand:" + j) })
+  on_message_said("p4_re_b", fn(j, _) {
+    seen1.push("B_said:" + j)
+    true
+  })
+  let t1 = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("re1") |> ignore }) |> ignore })
+  on_app_state(0)
+  t1.post("p4_re_o", "o1")
+  t1.post("p4_re_a", "a1")
+  t1.post("p4_re_b", "b1")
+  t1.deliver_posted()
+  let mid1 = seen1.join(",")
+  p4_assert(
+    seen1.length() == 2 && seen1[0] == "O:o1" && seen1[1] == "A_said:a1",
+    "waking app_awake() inside said returning false must stop immediately without A_hand or B, got \{mid1}",
+  )
+  t1.frame()
+  let end1 = seen1.join(",")
+  p4_assert(
+    seen1.length() == 4 && seen1[2] == "A_hand:a1" && seen1[3] == "B_hand:b1",
+    "next frame must deliver pushed-back A then B in FIFO, got \{end1}",
+  )
+  t1.dispose()
+
+  // 2. Nested re-entrancy: stopped `[A, B]` where A.said posts C and calls deliver_posted():
+  // must deliver strictly A -> B -> C (never A -> C -> B, and C must not be lost).
+  let seen2 : Array[String] = []
+  let t2 = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("re2") |> ignore }) |> ignore })
+  on_message_said("p4_nest_a", fn(j, _) {
+    seen2.push("A:" + j)
+    t2.post("p4_nest_c", "c1")
+    t2.deliver_posted()
+    true
+  })
+  on_message_said("p4_nest_b", fn(j, _) {
+    seen2.push("B:" + j)
+    true
+  })
+  on_message_said("p4_nest_c", fn(j, _) {
+    seen2.push("C:" + j)
+    true
+  })
+  on_app_state(0)
+  t2.post("p4_nest_a", "a1")
+  t2.post("p4_nest_b", "b1")
+  t2.deliver_posted()
+  let end2 = seen2.join(",")
+  p4_assert(t2.posted() == 0, "nested re-entrant post while stopped must leave posted == 0, got \{t2.posted()}")
+  p4_assert(
+    seen2.length() == 3 && seen2[0] == "A:a1" && seen2[1] == "B:b1" && seen2[2] == "C:c1",
+    "nested post+deliver_posted inside A.said must deliver strictly A -> B -> C, got \{end2}",
+  )
+  on_app_state(3)
+  t2.dispose()
+}

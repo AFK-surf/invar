@@ -341,15 +341,20 @@ pub fn invalidate_channel(channel : String) -> Unit {
   }
   if !messages_in_empty() {
     let kept : Array[PendingMessage] = []
+    let mut blocked = 0
     for i in messages_in_head.v..<messages_in.length() {
       let m = messages_in[i]
       if m.channel != channel || m.epoch == ep {
         kept.push(m)
+        if m.said_blocked {
+          blocked += 1
+        }
       }
     }
     messages_in.clear()
     messages_in_head.v = 0
     messages_in.extend(kept)
+    messages_in_blocked_said_count.v = blocked
   }
   if !messages_next_staged.is_empty() {
     let kept_next : Array[(String, String, Option[Bytes], Int, Int, Int)] = []
@@ -405,13 +410,20 @@ struct PendingMessage {
   json : String
   bytes : Option[Bytes]
   epoch : Int
-  taped : Bool
+  mut taped : Bool
   ahead_group : Int
   order : Int
   billed_seq : Int
   mut deferred : Bool
+  mut said_blocked : Bool
 }
 
+///|
+/// Number of queued `messages_in` items with `said_blocked == true` (O(1) check when host stops frames).
+// invar-process-global: process-wide host event and message pump state
+let messages_in_blocked_said_count : signals::Ref[Int] = signals::ref_new(0)
+
+///|
 fn messages_in_empty() -> Bool {
   messages_in_head.v >= messages_in.length()
 }
@@ -420,7 +432,45 @@ fn messages_in_empty() -> Bool {
 fn messages_in_clear() -> Unit {
   messages_in.clear()
   messages_in_head.v = 0
+  messages_in_blocked_said_count.v = 0
   messages_budgeted_ord_tail.v = false
+}
+
+///|
+fn messages_in_push(m : PendingMessage) -> Unit {
+  messages_in.push(m)
+  if m.said_blocked {
+    messages_in_blocked_said_count.v += 1
+  }
+}
+
+///|
+fn messages_in_pop_head() -> PendingMessage {
+  let m = messages_in[messages_in_head.v]
+  messages_in_head.v += 1
+  if m.said_blocked && messages_in_blocked_said_count.v > 0 {
+    messages_in_blocked_said_count.v -= 1
+  }
+  m
+}
+
+///|
+fn messages_in_push_front(m : PendingMessage) -> Unit {
+  if messages_in_head.v > 0 {
+    messages_in_head.v -= 1
+    messages_in[messages_in_head.v] = m
+  } else {
+    let rebuilt : Array[PendingMessage] = [m]
+    for i in messages_in_head.v..<messages_in.length() {
+      rebuilt.push(messages_in[i])
+    }
+    messages_in.clear()
+    messages_in_head.v = 0
+    messages_in.extend(rebuilt)
+  }
+  if m.said_blocked {
+    messages_in_blocked_said_count.v += 1
+  }
 }
 
 ///|
@@ -711,6 +761,8 @@ fn messages_reset() -> Unit {
   frame_said_declined_overrun.v = false
   messages_slow_copy_deferred.v = false
   messages_budgeted_ord_tail.v = false
+  messages_between_busy.v = false
+  messages_between_again.v = false
   messages_planned_clear()
   frame_work_budget_now.v = frame_work_budget_off
   prefetch_budget_now.v = view::prefetch_budget_default_ms
@@ -948,11 +1000,11 @@ fn try_said_in_frame(
       if frame_budget_exceeded_now() {
         frame_said_declined_overrun.v = true
       }
-      messages_in.push(PendingMessage::{ channel, json, bytes, epoch: ep, taped, ahead_group, order, billed_seq: billed, deferred: false })
+      messages_in_push(PendingMessage::{ channel, json, bytes, epoch: ep, taped, ahead_group, order, billed_seq: billed, deferred: false, said_blocked: false })
       false
     }
     Option::None => {
-      messages_in.push(PendingMessage::{ channel, json, bytes, epoch: ep, taped: false, ahead_group, order, billed_seq: billed, deferred: false })
+      messages_in_push(PendingMessage::{ channel, json, bytes, epoch: ep, taped: false, ahead_group, order, billed_seq: billed, deferred: false, said_blocked: false })
       false
     }
   }
@@ -972,7 +1024,7 @@ fn drain_ordinary_snapshot_tail(drop_channel~ : String = "") -> Bool {
     for i in messages_staged_head.v..<messages_staged.length() {
       let m = messages_staged[i]
       if (drop_channel == "" || m.0 != drop_channel) && channel_epoch(m.0) == m.3 {
-        messages_in.push(PendingMessage::{ channel: m.0, json: m.1, bytes: m.2, epoch: m.3, taped: false, ahead_group: 0, order: m.6, billed_seq: 0, deferred: false })
+        messages_in_push(PendingMessage::{ channel: m.0, json: m.1, bytes: m.2, epoch: m.3, taped: false, ahead_group: 0, order: m.6, billed_seq: 0, deferred: false, said_blocked: false })
       }
     }
     messages_staged_clear()
@@ -983,7 +1035,7 @@ fn drain_ordinary_snapshot_tail(drop_channel~ : String = "") -> Bool {
     }
     let bytes = if b.length() > 0 { Some(b) } else { Option::None }
     let ep = channel_epoch(channel)
-    messages_in.push(PendingMessage::{ channel, json, bytes, epoch: ep, taped: false, ahead_group: 0, order: 0, billed_seq: 0, deferred: false })
+    messages_in_push(PendingMessage::{ channel, json, bytes, epoch: ep, taped: false, ahead_group: 0, order: 0, billed_seq: 0, deferred: false, said_blocked: false })
   }
   messages_snap_ordinary.v = false
   if !messages_in_empty() {
@@ -1218,7 +1270,7 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
         }
       }
       let item_ahead = if j <= ahead_last { ahead_group } else { 0 }
-      messages_in.push(PendingMessage::{ channel: mj.0, json: mj.1, bytes: mj.2, epoch: mj.3, taped: false, ahead_group: item_ahead, order: mj.6, billed_seq: mj.5, deferred: false })
+      messages_in_push(PendingMessage::{ channel: mj.0, json: mj.1, bytes: mj.2, epoch: mj.3, taped: false, ahead_group: item_ahead, order: mj.6, billed_seq: mj.5, deferred: false, said_blocked: false })
       j += 1
     }
     messages_planned_clear()
@@ -1486,8 +1538,29 @@ fn messages_between() -> Unit {
 }
 
 ///|
+/// Re-entrancy guard and follow-up flag covering `messages_between_now()` (both `messages_take`
+/// and `drain_blocked_said_while_stopped`), preventing nested posts from jumping ahead of queued
+/// items while iteratively picking up follow-up posts while the host is stopped.
+// invar-process-global: process-wide host event and message pump state
+let messages_between_busy : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+// invar-process-global: process-wide host event and message pump state
+let messages_between_again : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// Called when the host transitions from awake (`app_awake()`) to stopped (`!app_awake()`):
+/// drains any already-queued blocked `said` messages and pulls any deferred host snapshot so the
+/// native queue returns to empty and future posts re-arm empty-to-non-empty wakeups.
+fn messages_on_host_stopped() -> Unit {
+  if messages_unseen_posted.v || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || (!messages_in_empty() && messages_in_blocked_said_count.v > 0) {
+    messages_between()
+  }
+}
+
+///|
 fn messages_between_now() -> Unit {
-  // (while a frame runs: the frame takes it, as it begins)
+  // (while a frame runs or a between-frame pass is active: defer without jumping ahead of FIFO)
   if in_frame.v || frame_running.v {
     if frame_budget_enabled() || messages_snap_ordinary.v {
       messages_unseen_posted.v = true
@@ -1495,6 +1568,25 @@ fn messages_between_now() -> Unit {
     outside_counted()
     return
   }
+  if messages_between_busy.v {
+    messages_between_again.v = true
+    messages_unseen_posted.v = true
+    outside_counted()
+    return
+  }
+  messages_between_busy.v = true
+  while true {
+    messages_between_again.v = false
+    messages_between_step()
+    if !messages_between_again.v || app_awake() || in_frame.v || frame_running.v {
+      break
+    }
+  }
+  messages_between_busy.v = false
+}
+
+///|
+fn messages_between_step() -> Unit {
   // When frame budgeting is enabled and a visible window is presenting frames, defer sealing and
   // draining to the next frame's `messages_arrive` without calling `post_take()` or dirtying
   // `outside_said`, so multiple wakeups before vsync coalesce into one snapshot and inert `said`
@@ -1507,8 +1599,9 @@ fn messages_between_now() -> Unit {
   }
   drain_ordinary_snapshot_tail() |> ignore
   // Only defer sealing a new snapshot when an old budgeted ordinary tail is still waiting in
-  // `messages_in`; default unbudgeted runs keep exact pre-vsync coalescing and ordinary suffix order.
-  if messages_budgeted_ord_tail.v && !messages_in_empty() {
+  // `messages_in` while the host is still awake; default unbudgeted runs keep exact pre-vsync
+  // coalescing and ordinary suffix order.
+  if app_awake() && messages_budgeted_ord_tail.v && !messages_in_empty() {
     messages_unseen_posted.v = true
     messages_tail_left.v = true
     outside_left()
@@ -1540,10 +1633,115 @@ fn messages_between_now() -> Unit {
     messages_take(came)
     messages_handed_between.v = messages_handed_between.v + (messages_handed.v - before)
   }
+  if !messages_in_empty() && !app_awake() {
+    drain_blocked_said_while_stopped()
+  }
   // (what is left: a frame, which hands it on)
   if !messages_in_empty() {
     outside_left()
   }
+}
+
+///|
+/// When the host has stopped presenting frames (`!app_awake()`), drains `messages_in` in strict FIFO
+/// order ONLY while at least one `said_blocked` item remains queued, so ordinary/declined-`said`
+/// messages never stall `on_message_said` deliveries behind them, while leaving pure ordinary
+/// backlogs queued for budgeted frame delivery on resume. Pops each item before invoking callbacks
+/// so `invalidate_channel` inside a callback never drops the next live message. Stops if a handler
+/// wakes `app_awake()`.
+fn drain_blocked_said_while_stopped() -> Unit {
+  if messages_in_empty() || messages_in_blocked_said_count.v <= 0 {
+    return
+  }
+  let before = messages_handed.v
+  let was_taking = messages_taking.v
+  let was = signals::push_untracked()
+  let owner_depth = signals::push_owner(Option::None)
+  view_event(fn() {
+    while !messages_in_empty() && !app_awake() && messages_in_blocked_said_count.v > 0 {
+      let m = messages_in_pop_head()
+      if channel_epoch(m.channel) != m.epoch {
+        continue
+      }
+      if m.said_blocked {
+        m.said_blocked = false
+        match message_said.get(m.channel) {
+          Some(said) => {
+            if !m.taped && taping() {
+              tape_line("MSG " + message_line(m.channel, m.json, m.bytes))
+              m.taped = true
+            }
+            messages_taking.v = false
+            if said(m.json, m.bytes) {
+              messages_handed.v += 1
+              meter_message(m.channel, m.json, m.bytes)
+              if m.order > 0 {
+                if m.order > frame_last_exec_order.v {
+                  frame_last_exec_order.v = m.order
+                }
+                prune_active_skip_target(m.order)
+              }
+              continue
+            }
+            if channel_epoch(m.channel) != m.epoch {
+              if m.order > 0 {
+                if m.order > frame_last_exec_order.v {
+                  frame_last_exec_order.v = m.order
+                }
+                prune_active_skip_target(m.order)
+              }
+              continue
+            }
+            if app_awake() || messages_in_blocked_said_count.v <= 0 {
+              messages_in_push_front(m)
+              break
+            }
+            if m.order > 0 {
+              if m.order > frame_last_exec_order.v {
+                frame_last_exec_order.v = m.order
+              }
+              prune_active_skip_target(m.order)
+            }
+            messages_taking.v = true
+            hand_on(m.channel, m.json, m.bytes, taped=m.taped)
+          }
+          Option::None => {
+            if messages_in_blocked_said_count.v <= 0 {
+              messages_in_push_front(m)
+              break
+            }
+            if m.order > 0 {
+              if m.order > frame_last_exec_order.v {
+                frame_last_exec_order.v = m.order
+              }
+              prune_active_skip_target(m.order)
+            }
+            messages_taking.v = true
+            hand_on(m.channel, m.json, m.bytes, taped=m.taped)
+          }
+        }
+      } else {
+        if m.order > 0 {
+          if m.order > frame_last_exec_order.v {
+            frame_last_exec_order.v = m.order
+          }
+          prune_active_skip_target(m.order)
+        }
+        messages_taking.v = true
+        hand_on(m.channel, m.json, m.bytes, taped=m.taped)
+      }
+    }
+  }, what="messages")
+  messages_taking.v = was_taking
+  signals::pop_owner(owner_depth)
+  signals::pop_untracked(was)
+  if messages_in_empty() {
+    messages_in_clear()
+  } else {
+    messages_in_compact()
+  }
+  messages_handed_between.v = messages_handed_between.v + (messages_handed.v - before)
+  messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
 }
 
 ///|
@@ -1623,6 +1821,7 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
     }
     probe_message(m.0, m.1, m.2)
     let mut taped = false
+    let mut said_blocked = false
     if messages_in_empty() {
       match message_said.get(m.0) {
         Some(said) => {
@@ -1638,9 +1837,11 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
         }
         Option::None => ()
       }
+    } else if message_said.contains(m.0) {
+      said_blocked = true
     }
     if channel_epoch(m.0) == m.3 {
-      messages_in.push(PendingMessage::{ channel: m.0, json: m.1, bytes: m.2, epoch: m.3, taped, ahead_group: 0, order: 0, billed_seq: 0, deferred: false })
+      messages_in_push(PendingMessage::{ channel: m.0, json: m.1, bytes: m.2, epoch: m.3, taped, ahead_group: 0, order: 0, billed_seq: 0, deferred: false, said_blocked })
     }
   }
 }
@@ -1718,7 +1919,7 @@ fn take_messages_now() -> Unit {
     }
     let m = messages_in[messages_in_head.v]
     if channel_epoch(m.channel) != m.epoch {
-      messages_in_head.v += 1
+      messages_in_pop_head() |> ignore
       if messages_in_empty() {
         messages_in_clear()
       }
@@ -1736,8 +1937,7 @@ fn take_messages_now() -> Unit {
       }
       let batch : Array[PendingMessage] = []
       while !messages_in_empty() && messages_in[messages_in_head.v].ahead_group == grp {
-        let item = messages_in[messages_in_head.v]
-        messages_in_head.v += 1
+        let item = messages_in_pop_head()
         if item.billed_seq != seq {
           bill_frame_item(message_byte_len(item.channel, item.json, item.bytes))
         }
@@ -1778,7 +1978,7 @@ fn take_messages_now() -> Unit {
       messages_in_mark_head_deferred()
       break
     }
-    messages_in_head.v += 1
+    messages_in_pop_head() |> ignore
     messages_in_compact()
     dispatched += 1
     view_event(fn() {
@@ -1909,6 +2109,15 @@ pub fn Tester::posted(self : Tester) -> Int {
   self.reads_own()
   ignore(self)
   fake_posted.length() + fake_posted_taken_len()
+}
+
+///|
+/// Delivers currently posted host messages between frames (same path as native `outside_posted` / `messages_between`)
+/// without building or presenting a frame.
+pub fn Tester::deliver_posted(self : Tester) -> Unit {
+  self.reads_own()
+  ignore(self)
+  posted_tell()
 }
 
 ///|
