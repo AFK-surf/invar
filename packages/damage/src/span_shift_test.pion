@@ -812,3 +812,65 @@ test "span shift: a glyph or tile with an edge on a pixel's middle is drawn agai
     }
   }
 }
+
+test "span shift: cached and placed hashes match the field-by-field reference" {
+  let a = make_floats(2 * inst_size, f0)
+  for kind in [0, 1, 2, 3, 4, 13] {
+    for j in 0..<inst_size {
+      let v = j.to_double() + 0.375
+      a[inst_size + j] = (if j % 2 == 0 { v } else { -v }).to_float()
+    }
+    a[inst_size + 5] = Float::from_int(kind)
+    let mut h = fnv_offset_val
+    for j in 2..<64 {
+      if kind == 13 || j < 16 || (j >= 20 && j < 40) || (j >= 44 && j < 60 && (j < 52 || (j & 1) == 1)) {
+        h = (h ^ a[inst_size + j].reinterpret_as_int().to_int64()) * fnv_prime_val
+      }
+    }
+    let bh = span_base_hash(a, 1)
+    debug_assert(bh == h && span_hash_mix(bh) == (h ^ (h >> 31)).to_int(), "base hash")
+    for pos in [(-37, 51), (0, 0), (22, -15)] {
+      let (px, py) = pos
+      let x = (h ^ px.to_int64()) * fnv_prime_val
+      let y = (x ^ py.to_int64()) * fnv_prime_val
+      debug_assert(span_placed_key(bh, px, py) == (y ^ (y >> 31)).to_int(), "placed hash")
+    }
+  }
+}
+
+test "span shift: a changing count at 3x skips glass, turns and streams between matching units" {
+  let l = sp_list()
+  let frame = fn(off : Double, rows : Int) {
+    sp_frame(SpList::{ ..l, rows: rows }, off, turn=0.5, more=fn(f : SpFrame) {
+      f.put(0, 20.0, 110.0 + off, 18.0, 6.0, 0.31, l.clip)
+      let stream = f.put(4, 60.0, 200.0 + off, 30.0, 20.0, 0.25, l.clip)
+      f.set(stream, 20, 4194400.0)
+      f.put(0, 48.0, 140.0 + off, 18.0, 6.0, 0.32, l.clip)
+    })
+  }
+  let a = frame(0.0, 12)
+  let b = frame(-9.0, 13)
+  let na = a.length() / inst_size
+  let nb = b.length() / inst_size
+  let d = Damage::new()
+  sp_groups(d, 13)
+  list_scratch.reset()
+  let win = d.span_pairs(a, b, 1, na, nb, 3.0, false, true)
+  let run = list_scratch.run_new
+  debug_assert(win == Some((0, -27)), "scroll by nine points")
+  debug_assert(run.contains(nb - 6) && run.contains(nb - 4), "both neighbours match")
+  debug_assert(!run.contains(nb - 5) && !span_can_pair(b, nb - 1), "stream and glass excluded")
+  for j in run {
+    debug_assert(b[j * inst_size + 32] == f0, "no turned mark")
+  }
+  list_scratch.reset()
+  let (shifts, differ) = sp_run([a, b], 3.0, -27)
+  debug_assert(shifts == 1 && differ == 0, "same pixels as a full redraw")
+}
+
+test "span shift: reset clears both hash buffers" {
+  list_scratch.prev_hash.push(0L)
+  list_scratch.new_hash.push(1L)
+  list_scratch.reset()
+  debug_assert(list_scratch.prev_hash.is_empty() && list_scratch.new_hash.is_empty(), "empty hash buffers")
+}

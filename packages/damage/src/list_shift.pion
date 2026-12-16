@@ -759,6 +759,8 @@ struct ListScratch {
   mut dup_rows : Array[Array[Int]]
   mut pair_old : Array[Int]
   mut pair_new : Array[Int]
+  mut prev_hash : Array[Int64]
+  mut new_hash : Array[Int64]
   mut pair_key : Array[Int]
   mut keys_x : Array[Int]
   mut keys_y : Array[Int]
@@ -783,6 +785,8 @@ let list_scratch : ListScratch = ListScratch::{
   dup_rows: [],
   pair_old: [],
   pair_new: [],
+  prev_hash: [],
+  new_hash: [],
   pair_key: [],
   keys_x: [],
   keys_y: [],
@@ -805,6 +809,8 @@ fn ListScratch::reset(self : ListScratch) -> Unit {
   if self.dup_rows.length() > 1024 { self.dup_rows = [] } else { self.dup_rows.clear() }
   if self.pair_old.length() > 1024 { self.pair_old = [] } else { self.pair_old.clear() }
   if self.pair_new.length() > 1024 { self.pair_new = [] } else { self.pair_new.clear() }
+  if self.prev_hash.length() > 1024 { self.prev_hash = [] } else { self.prev_hash.clear() }
+  if self.new_hash.length() > 1024 { self.new_hash = [] } else { self.new_hash.clear() }
   if self.pair_key.length() > 1024 { self.pair_key = [] } else { self.pair_key.clear() }
   if self.keys_x.length() > 1024 { self.keys_x = [] } else { self.keys_x.clear() }
   if self.keys_y.length() > 1024 { self.keys_y = [] } else { self.keys_y.clear() }
