@@ -1,0 +1,133 @@
+// What a page's list shows moved past its top, iOS's rubber band, read as the frame being drawn has it and followed
+// (Scroll::past_drawn_now): a large title in a bar over the list moved by it goes down with what the list holds as
+// the list is pulled past its top, and back with it as it lets go, nothing laid out or made for it on the way back.
+
+import "signals"
+
+test "past_drawn_now: a title moved by it goes with a list pulled past its top and back, nothing laid out on the way" {
+  let scroll = Scroll::list()
+  let host_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let row_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let title_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.box(fn(frame : View) {
+      host_id.v = Some(frame.id())
+      frame.width(300.0).height(400.0).scrolls(scroll, fn(held : View) {
+        for i in 0..<40 {
+          held.box(fn(r : View) {
+            if i == 0 {
+              row_id.v = Some(r.id())
+            }
+            r.width(300.0).height(40.0) |> ignore
+          }) |> ignore
+        }
+      })
+    })
+    // (a title over the list, as a bar's large title: moved down by what the list shows past its top)
+    root.box(fn(title : View) {
+      title_id.v = Some(title.id())
+      title.over(Live::Is(true)).width(200.0).height(40.0).offset(Live::By(fn() { (0.0, scroll.past_drawn_now()) })) |> ignore
+    })
+  })
+  tree.lists_feel(fn() { (ListFeel::Ios, 3.0) })
+  let id = match host_id.v {
+    Some(x) => x
+    None => abort("the list's frame")
+  }
+  let y_of = fn(r : signals::Ref[Option[NodeId]]) -> Double {
+    match r.v {
+      Some(n) =>
+      match tree.drawn_of(n) {
+        Some(d) => d.y
+        None => -1.0
+      }
+      None => -1.0
+    }
+  }
+  let mut now = 1000.0
+  tree.at(now)
+  let _ = tree.frame(300.0, 400.0, now=now)
+  let row0 = y_of(row_id)
+  let title0 = y_of(title_id)
+  // (pulled down past its top, 12 points a frame)
+  let mut y = 100.0
+  tree.drag_at(id, Down, 150.0, y, now, finger=0)
+  for _ in 0..<10 {
+    y = y + 12.0
+    now = now + 16.0
+    tree.drag_at(id, Moved, 150.0, y, now, finger=0)
+    tree.at(now)
+    let _ = tree.frame(300.0, 400.0, now=now)
+  }
+  let pulled = y_of(row_id) - row0
+  debug_assert(pulled > 20.0, "pulled past its top: \{pulled}")
+  debug_assert(((y_of(title_id) - title0) - pulled).abs() < 0.01, "the title with it: \{y_of(title_id) - title0}, \{pulled}")
+  // (let go: back to its top, the title with it each frame, nothing laid out or made for it)
+  tree.drag_at(id, Up, 150.0, y, now, finger=0)
+  let laid0 = tree.work.laid
+  let made0 = tree.work.made
+  let mut checked = 0
+  for _ in 0..<60 {
+    now = now + 16.0
+    tree.at(now)
+    let _ = tree.frame(300.0, 400.0, now=now)
+    let moved = y_of(row_id) - row0
+    debug_assert(((y_of(title_id) - title0) - moved).abs() < 0.01, "the title with it going back: \{y_of(title_id) - title0}, \{moved}")
+    if moved > 0.5 {
+      checked = checked + 1
+    }
+  }
+  debug_assert(checked >= 5, "went back over frames: \{checked}")
+  debug_assert((y_of(row_id) - row0).abs() < 0.01 && (y_of(title_id) - title0).abs() < 0.01, "back at its top")
+  debug_assert(tree.work.laid - laid0 == 0 && tree.work.made - made0 == 0, "nothing laid out or made going back: \{tree.work.laid - laid0} laid, \{tree.work.made - made0} made")
+}
+
+test "past_drawn_now: a binding reading it is not run again each frame of a fling that shows nothing past an end" {
+  let scroll = Scroll::list()
+  let host_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let runs : signals::Ref[Int] = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.box(fn(frame : View) {
+      host_id.v = Some(frame.id())
+      frame.width(300.0).height(400.0).scrolls(scroll, fn(held : View) {
+        held.width(300.0).height(60000.0) |> ignore
+      })
+    })
+    root.box(fn(title : View) {
+      title.over(Live::Is(true)).width(200.0).height(40.0).offset(Live::By(fn() {
+        runs.v = runs.v + 1
+        (0.0, scroll.past_drawn_now())
+      })) |> ignore
+    })
+  })
+  tree.lists_feel(fn() { (ListFeel::Ios, 3.0) })
+  let id = match host_id.v {
+    Some(x) => x
+    None => abort("the list's frame")
+  }
+  let mut now = 1000.0
+  tree.at(now)
+  let _ = tree.frame(300.0, 400.0, now=now)
+  // (flung up, far from either end)
+  let mut y = 380.0
+  tree.drag_at(id, Down, 150.0, y, now, finger=0)
+  for _ in 0..<4 {
+    y = y - 30.0
+    now = now + 16.0
+    tree.drag_at(id, Moved, 150.0, y, now, finger=0)
+    tree.at(now)
+    let _ = tree.frame(300.0, 400.0, now=now)
+  }
+  tree.drag_at(id, Up, 150.0, y, now, finger=0)
+  let before = runs.v
+  let x0 = scroll.at(tree)
+  for _ in 0..<20 {
+    now = now + 16.0
+    tree.at(now)
+    let _ = tree.frame(300.0, 400.0, now=now)
+  }
+  debug_assert(scroll.at(tree) - x0 > 20.0, "flung on: \{scroll.at(tree) - x0}")
+  debug_assert(runs.v - before <= 1, "run again \{runs.v - before} times over 20 frames of the fling")
+}

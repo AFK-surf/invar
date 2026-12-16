@@ -593,6 +593,49 @@ pub fn Scroll::drawn_now(self : Scroll) -> Double {
 }
 
 ///|
+/// How far what it holds is drawn moved past an end as the frame being drawn has it, followed as Scroll::drawn_now is:
+/// from its top positive, from its foot negative (iOS's rubber band: pulled down past its top, what it holds drawn that
+/// much lower; going back, less each frame); 0 where nothing shows past an end, or where what shows is stretched rather
+/// than moved (Android's EdgeEffect) or it is not hosted. What is drawn beside what it holds and is to go with it past
+/// its end (a page's large title in a bar over it) is moved by this: Scroll::drawn_now leaves it out.
+pub fn Scroll::past_drawn_now(self : Scroll) -> Double {
+  self.mount_gen.get()
+  match self.host {
+    // (the clock followed only while the band goes back by itself: held by the hand it is what it is told to be)
+    Some(v) => self.past_moved(if self.past_goes_on() { v.tree.drawn_said() } else { 0.0 })
+    Option::None => 0.0
+  }
+}
+
+///|
+/// Whether iOS's rubber band goes on by itself now (a fling met its end and goes past it, or what shows past an end
+/// goes back), followed: what moves by it moves by the clock till then.
+fn Scroll::past_goes_on(self : Scroll) -> Bool {
+  match self.fling.get() {
+    Some(f) =>
+    match f.way {
+      Some(w) => w.feel == ListFeel::Ios && w.hit is Some(_)
+      Option::None => false
+    }
+    Option::None =>
+    match self.past.get() {
+      Some(p) => p.feel == ListFeel::Ios && p.back is Some(_)
+      Option::None => false
+    }
+  }
+}
+
+///|
+/// How far what it holds is drawn moved past an end at `t` (Scroll::past_drawn_now's, at a moment of its own), nothing
+/// followed: what slides with it by its offset alone (View::slides' `by`, its `till` Scroll::glides_till) is drawn with
+/// it frame by frame as it goes back, of its looks alone, nothing built for it, where it is drawn as one moved by its
+/// header (a node drawn flat beside the list, apart from it, is painted anew only as the list's own changes are: read
+/// Scroll::past_drawn_now in a binding for it instead).
+pub fn Scroll::past_moved_by(self : Scroll, t : Double) -> Double {
+  signals::untracked(fn() { self.past_moved(t) })
+}
+
+///|
 /// What it holds above where it is grew by `d` (less, where less than 0: rows above those in sight measured anew, come
 /// or gone), as of the logic's moment, a page's list's alone (Scroll::list): where it is and what it is on by itself
 /// moved by as much, so what is in sight stays where it is drawn; a wheel's notches easing in go on as they were; a
