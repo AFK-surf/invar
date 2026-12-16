@@ -67,9 +67,17 @@ fn Ctx::list_hand_follow(self : Ctx, id : Int, st : ListState, at : Double) -> U
 
 ///|
 fn list_hand_forget() -> Unit {
-  { let iter_1 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (iter_1.next)() { Some((_, w)) => {
-    w.stop()
-  }, None => break } } }
+  if !list_hand_watches.is_empty() {
+    // Stopping a watch can run cleanup. Look up each saved id when its turn comes.
+    let ids : Array[Int] = Array::with_capacity(list_hand_watches.length())
+    for slot_index in 0..<list_hand_watches.slot_len() {
+      guard list_hand_watches.slot_live(slot_index) else { continue }
+      ids.push(list_hand_watches.slot_key(slot_index))
+    }
+    for id in ids {
+      if list_hand_watches.get(id) is Some(w) { w.stop() }
+    }
+  }
   list_hand_watches.clear()
   list_hand_dirty.clear()
   list_fast_info_reads.clear()
@@ -80,13 +88,16 @@ fn list_hand_forget() -> Unit {
 
 ///|
 fn Ctx::list_hand_end(self : Ctx) -> Unit {
-  let gone : Array[Int] = []
-  { let iter_2 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (iter_2.next)() { Some((id, _)) => {
+  if list_hand_watches.is_empty() { return }
+  let gone : Array[Int] = Array::with_capacity(list_hand_watches.length())
+  for slot_index in 0..<list_hand_watches.slot_len() {
+    guard list_hand_watches.slot_live(slot_index) else { continue }
+    let id = list_hand_watches.slot_key(slot_index)
     match self.lists.get(id) {
       Some(st) if st.laid == self.frame_no => ()
       _ => gone.push(id)
     }
-  }, None => break } } }
+  }
   for id in gone {
     match list_hand_watches.get(id) {
       Some(w) => w.stop()
@@ -124,9 +135,11 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
     return blocked
   }
   let mut id = 0
-  { let iter_3 = collections::ordered_map_iter_lazy(list_hand_dirty); while true { match (iter_3.next)() { Some((k, _)) => {
-    id = k
-  }, None => break } } }
+  for slot_index in 0..<list_hand_dirty.slot_len() {
+    guard list_hand_dirty.slot_live(slot_index) else { continue }
+    id = list_hand_dirty.slot_key(slot_index)
+    break
+  }
   let st = match self.lists.get(id) {
     Some(s) => s
     Option::None => return "gate 2"
@@ -193,10 +206,11 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
     r = row.next
   }
   if !stops.is_empty() {
-    let said : Array[String] = []
-    { let iter_4 = collections::ordered_map_iter_lazy(stops); while true { match (iter_4.next)() { Some((k, _)) => {
-      said.push(k)
-    }, None => break } } }
+    let said : Array[String] = Array::with_capacity(stops.length())
+    for slot_index in 0..<stops.slot_len() {
+      guard stops.slot_live(slot_index) else { continue }
+      said.push(stops.slot_key(slot_index))
+    }
     return said.join(",")
   }
   let top = list.y + list.pad_t
@@ -252,9 +266,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
   st.on_pixels_by = y - want
   st.left = (st.anchor, st.anchor_off, st.pending, st.at_end, st.glide)
   // (its rows kept as they are, moved: what the frame kept, Tester::rows_kept)
-  let parts = collections::arr_filter(nodes_run.kept_at, fn(k) { k.1 < 0 })
-  nodes_run.kept_at.clear()
-  nodes_run.kept_at.extend(parts)
+  list_keep_parts()
   r = list.first
   while r >= 0 {
     let next = self.nodes[r].next
@@ -271,4 +283,15 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
   scroll_paint_uncompared.v = true
   lists_scrolled.push(id)
   ""
+}
+
+/// Keep the non-row entries before recording the visible rows again.
+fn list_keep_parts() -> Unit {
+  if nodes_run.kept_at.is_empty() { return }
+  let parts : Array[(Int, Int)] = Array::with_capacity(nodes_run.kept_at.length())
+  for k in nodes_run.kept_at {
+    if k.1 < 0 { parts.push(k) }
+  }
+  nodes_run.kept_at.clear()
+  nodes_run.kept_at.extend(parts)
 }

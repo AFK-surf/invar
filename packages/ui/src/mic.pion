@@ -166,15 +166,13 @@ fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i :
 }
 
 fn mic_has_running_stream() -> Bool {
-  let it = collections::ordered_map_iter_lazy(mic_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.running && !s.destroyed {
-          return true
-        }
+  if !mic_streams.is_empty() {
+    for slot_index in 0..<mic_streams.slot_len() {
+      guard mic_streams.slot_live(slot_index) else { continue }
+      let s = mic_streams.slot_val(slot_index)
+      if s.running && !s.destroyed {
+        return true
       }
-      None => break
     }
   }
   false
@@ -413,16 +411,12 @@ pub fn MicStream::read_pcm(self : MicStream, out : FixedArray[Byte], max_len : I
 /// Dispatches a host `outside_mic` (20) notification to all running `MicStream` instances.
 pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
   let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
-  let running_list : Array[MicStream] = []
-  let it = collections::ordered_map_iter_lazy(mic_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.running && !s.destroyed {
-          running_list.push(s)
-        }
-      }
-      None => break
+  let running_list : Array[MicStream] = Array::with_capacity(mic_streams.length())
+  for slot_index in 0..<mic_streams.slot_len() {
+    guard mic_streams.slot_live(slot_index) else { continue }
+    let s = mic_streams.slot_val(slot_index)
+    if s.running && !s.destroyed {
+      running_list.push(s)
     }
   }
   let eff_code = if n >= 4 { mic_poll_buf[0].to_int() } else { state_code }
@@ -446,15 +440,13 @@ pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
 /// Number of currently running `MicStream` instances.
 pub fn mic_active_count() -> Int {
   let mut cnt = 0
-  let it = collections::ordered_map_iter_lazy(mic_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.running && !s.destroyed {
-          cnt = cnt + 1
-        }
+  if !mic_streams.is_empty() {
+    for slot_index in 0..<mic_streams.slot_len() {
+      guard mic_streams.slot_live(slot_index) else { continue }
+      let s = mic_streams.slot_val(slot_index)
+      if s.running && !s.destroyed {
+        cnt = cnt + 1
       }
-      None => break
     }
   }
   cnt
@@ -467,16 +459,12 @@ pub fn mic_stream_live_count() -> Int {
 
 /// Destroys all `MicStream` instances owned by secondary window `wid`.
 fn mic_clear_window(wid : Int) -> Unit {
-  let to_drop : Array[MicStream] = []
-  let it = collections::ordered_map_iter_lazy(mic_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => {
-        if s.wid == wid {
-          to_drop.push(s)
-        }
-      }
-      None => break
+  let to_drop : Array[MicStream] = Array::with_capacity(mic_streams.length())
+  for slot_index in 0..<mic_streams.slot_len() {
+    guard mic_streams.slot_live(slot_index) else { continue }
+    let s = mic_streams.slot_val(slot_index)
+    if s.wid == wid {
+      to_drop.push(s)
     }
   }
   for s in to_drop {
@@ -486,15 +474,9 @@ fn mic_clear_window(wid : Int) -> Unit {
 
 /// Stops and destroys all live `MicStream` instances and resets fake test mic state.
 pub fn mic_clear_all() -> Unit {
-  let all : Array[MicStream] = []
-  let it = collections::ordered_map_iter_lazy(mic_streams)
-  while true {
-    match (it.next)() {
-      Some((_, s)) => all.push(s)
-      None => break
-    }
-  }
-  for s in all {
+  for slot_index in 0..<mic_streams.slot_len() {
+    guard mic_streams.slot_live(slot_index) else { continue }
+    let s = mic_streams.slot_val(slot_index)
     s.running = false
     s.destroyed = true
   }

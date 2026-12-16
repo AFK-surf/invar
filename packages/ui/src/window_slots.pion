@@ -73,9 +73,12 @@ pub fn window_kept(take : () -> (() -> Unit), fresh : () -> Unit) -> Unit {
   }
   let k = WindowKept::{ take: take, fresh: fresh }
   windows_kept.push(k)
-  { let iter_1 = collections::ordered_map_iter_lazy(window_slots); while true { match (iter_1.next)() { Some((_, slot)) => {
-    slot.push(fresh)
-  }, None => break } } }
+  if !window_slots.is_empty() {
+    for slot_index in 0..<window_slots.slot_len() {
+      guard window_slots.slot_live(slot_index) else { continue }
+      window_slots.slot_val(slot_index).push(fresh)
+    }
+  }
 }
 
 ///|
@@ -96,7 +99,12 @@ pub fn when_window_closed(f : (Int) -> Unit) -> Unit {
 ///|
 /// The windows open beside the first, by their ids, oldest first, and what each shows.
 pub fn windows_open_here() -> Array[(Int, String)] {
-  let out = collections::ordered_map_iter_lazy(windows_beside).collect()
+  if windows_beside.is_empty() { return [] }
+  let out : Array[(Int, String)] = Array::with_capacity(windows_beside.length())
+  for slot_index in 0..<windows_beside.slot_len() {
+    guard windows_beside.slot_live(slot_index) else { continue }
+    out.push((windows_beside.slot_key(slot_index), windows_beside.slot_val(slot_index)))
+  }
   collections::arr_sort_by_key(out, fn(w) { w.0 })
   out
 }
@@ -576,7 +584,11 @@ fn window_put_in(wid : Int) -> Bool {
     windows_kept.extend(theirs)
   }
   glyph_moves_seen.v = glyph_moves.v
-  window_slots.set(from, collections::arr_map(windows_kept, fn(k) { (k.take)() }))
+  let saved : Array[() -> Unit] = Array::with_capacity(windows_kept.length())
+  for k in windows_kept {
+    saved.push((k.take)())
+  }
+  window_slots.set(from, saved)
   window_now.now = wid
   match window_slots.get(wid) {
     Some(put) => {

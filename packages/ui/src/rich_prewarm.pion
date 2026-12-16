@@ -44,11 +44,13 @@ let prewarm_text_most : Int = 32768
 fn prewarm_shape_put(key : String, p : PrewarmShape) -> Unit {
   if !prewarm_shapes.contains(key) {
     while prewarm_shapes.length() >= prewarm_shapes_most {
-      let it = collections::ordered_map_iter_lazy(prewarm_shapes)
-      match (it.next)() {
-        Some((oldest, _)) => prewarm_shapes.remove(oldest)
-        None => break
+      let mut first = 0
+      while first < prewarm_shapes.slot_len() && !prewarm_shapes.slot_live(first) {
+        first += 1
       }
+      if first == prewarm_shapes.slot_len() { break }
+      let oldest = prewarm_shapes.slot_key(first)
+      prewarm_shapes.remove(oldest)
     }
   }
   prewarm_shapes.set(key, p)
@@ -567,7 +569,12 @@ pub fn RichPrewarmer::stats(self : RichPrewarmer) -> RichPrewarmStats {
 /// Paragraphs given and not yet laid out (their batch asked of the worker, or answered and waiting for drain).
 pub fn RichPrewarmer::pending(self : RichPrewarmer) -> Int {
   let mut left = 0
-  { let it = collections::ordered_map_iter_lazy(self.pending); while true { match (it.next)() { Some((_, b)) => left = left + b.specs.length(), None => break } } }
+  if !self.pending.is_empty() {
+    for slot_index in 0..<self.pending.slot_len() {
+      guard self.pending.slot_live(slot_index) else { continue }
+      left = left + self.pending.slot_val(slot_index).specs.length()
+    }
+  }
   for i in self.ready_at..<self.ready.length() {
     let w = self.ready[i]
     left = left + (w.specs.length() - w.spec_at)
@@ -768,12 +775,15 @@ fn prewarm_cut(r : Rich, lay : RichLayout, w : Double, force : Bool) -> Array[Ri
 /// What was shaped ahead for the ellipses of cuts and not taken (no cut asked it) let go, once nothing waits for drain:
 /// the ellipsis is shared by every paragraph of a size, weight and style, cut or not.
 fn RichPrewarmer::let_go_dots(self : RichPrewarmer) -> Unit {
-  { let it = collections::ordered_map_iter_lazy(self.dots); while true { match (it.next)() { Some((key, _)) => {
+  if self.dots.is_empty() { return }
+  for slot_index in 0..<self.dots.slot_len() {
+    guard self.dots.slot_live(slot_index) else { continue }
+    let key = self.dots.slot_key(slot_index)
     match prewarm_shapes.get(key) {
       Some(p) if p.owner == self.id => prewarm_shapes.remove(key)
       _ => ()
     }
-  }, None => break } } }
+  }
   self.dots.clear()
 }
 
@@ -852,7 +862,11 @@ fn prewarm_add_reqs(mine : Array[RichPrewarmReq], asked : collections::OrderedMa
 /// How many times each shape asked (`asked`, prewarm_add_reqs's) is taken, where more than once.
 fn prewarm_takes(asked : collections::OrderedMap[String, Array[Int64]]) -> collections::OrderedMap[String, Int] {
   let out : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-  { let it = collections::ordered_map_iter_lazy(asked); while true { match (it.next)() { Some((key, ways)) => if ways.length() > 1 { out.set(key, ways.length()) }, None => break } } }
+  for slot_index in 0..<asked.slot_len() {
+    guard asked.slot_live(slot_index) else { continue }
+    let ways = asked.slot_val(slot_index)
+    if ways.length() > 1 { out.set(asked.slot_key(slot_index), ways.length()) }
+  }
   out
 }
 
@@ -914,14 +928,18 @@ pub fn RichPrewarmer::cancel_pending(self : RichPrewarmer) -> Unit {
   self.ready.clear()
   self.ready_at = 0
   let floor = self.floor.load()
-  let gone : Array[String] = []
-  { let it = collections::ordered_map_iter_lazy(prewarm_shapes); while true { match (it.next)() { Some((key, p)) => {
-    if p.owner == self.id && p.seq < floor {
-      gone.push(key)
+  if !prewarm_shapes.is_empty() {
+    let gone : Array[String] = Array::with_capacity(prewarm_shapes.length())
+    for slot_index in 0..<prewarm_shapes.slot_len() {
+      guard prewarm_shapes.slot_live(slot_index) else { continue }
+      let p = prewarm_shapes.slot_val(slot_index)
+      if p.owner == self.id && p.seq < floor {
+        gone.push(prewarm_shapes.slot_key(slot_index))
+      }
     }
-  }, None => break } } }
-  for key in gone {
-    prewarm_shapes.remove(key)
+    for key in gone {
+      prewarm_shapes.remove(key)
+    }
   }
   self.let_go_dots()
 }
