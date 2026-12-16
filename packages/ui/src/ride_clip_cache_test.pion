@@ -1,0 +1,84 @@
+import "collections"
+
+test "kept clips share only identical snapshots and compare numerically" {
+  push_unclipped()
+  let k = clip_top()
+  clip_stack[k] = 0.0
+  clip_changed()
+  let e = ride_clip_kept_at(k)
+  u89_check(physical_equal(e, ride_clip_kept_at(k)), "snapshot reuse")
+  u89_check(ride_clip_matches(k, e) && ride_clip_matches(k, e), "repeat match")
+  clip_stack[k] = -0.0
+  let neg = ride_clip_kept_at(k)
+  u89_check(!physical_equal(e, neg) && ride_clip_matches(k, e), "signed zero")
+  clip_stack[k] = 1.0
+  u89_check(!ride_clip_matches(k, e), "direct change")
+  clip_stack[k + 16] = 4.0
+  clip_say_apart(false)
+  let together = ride_clip_kept_at(k)
+  u89_check(ride_clip_matches(k, together), "outer together")
+  clip_say_apart(true)
+  let apart = ride_clip_kept_at(k)
+  u89_check(!physical_equal(together, apart) && !ride_clip_matches(k, together) && ride_clip_matches(k, apart), "outer apart")
+  clip_stack[k + 10] = Double::from_bits(0x7ff8000000000001L)
+  clip_changed()
+  let nan = ride_clip_kept_at(k)
+  u89_check(physical_equal(nan, ride_clip_kept_at(k)) && !ride_clip_matches(k, nan) && !ride_clip_matches(k, nan), "NaN snapshot")
+  pop_clip()
+}
+
+test "kept rows revalidate nested clips at a reused stack depth" {
+  let sc = rcr_scene(true, 7, true)
+  sc.t.frame_at(16.0)
+  let tree = collections::opt_unwrap(view_tree())
+  let c = g()
+  let mut tested = false
+  for id in ride_kept.keys() {
+    let k = collections::opt_unwrap(ride_kept.get(id))
+    let matches = fn() -> Bool {
+      c.ride_kept_for_at(tree, id, false, k.x, k.y, 1.0, 1.0, k.ux, k.uy) is Some(_)
+    }
+    ride_push_moved_clip(k.clip, k.clip, 0.0, 0.0, ride_clip_apart(k.clip), false)
+    if matches() {
+      u89_check(matches(), "same row")
+      push_clip(1.0, 2.0, 3.0, 4.0)
+      u89_check(!matches(), "nested")
+      pop_clip()
+      u89_check(matches(), "restored")
+      pop_clip()
+      ride_push_moved_clip(k.clip, k.clip, 0.0, 0.0, ride_clip_apart(k.clip), false)
+      let at = clip_top()
+      clip_stack[at + 8] = clip_stack[at + 8] + 1.0
+      u89_check(!matches(), "same depth, different curve")
+      tested = true
+    }
+    pop_clip()
+    if tested { break }
+  }
+  sc.t.dispose()
+  u89_check(tested, "no kept row")
+}
+
+test "scan matches scalar moves for every slot, nonfinite values and projected quads" {
+  let e = FixedArray::make(clip_n, 0.0)
+  e[2] = 100.0000001
+  e[3] = 200.0
+  for value in [0.0f, -0.0f, 1.0f, -1.0f, 17.0f, Float::from_bits(0x7fc00000), Float::from_bits(0x7f800000)] {
+    let a = FixedArray::make(inst_size * inst_size, 0.0f)
+    let moves = FixedArray::make(inst_size, 0)
+    let mut expected = 0
+    for i in 0..<inst_size {
+      let b = i * inst_size
+      a[b + 18] = e[2].to_float()
+      a[b + 19] = e[3].to_float()
+      a[b + i] = value
+    }
+    let (_, _, _, union, _) = ride_scan_range(a, moves, 0, inst_size, e, empty_ride_ints, empty_ride_ints, false, 0, true)
+    for i in 0..<inst_size {
+      let mv = ride_moves_fast(a, i * inst_size, e)
+      u89_check(moves[i] == mv, "move bits")
+      expected = expected | mv
+    }
+    u89_check(union == expected, "union")
+  }
+}

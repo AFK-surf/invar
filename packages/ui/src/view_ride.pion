@@ -1303,19 +1303,60 @@ fn ride_clip_at(k : Int) -> FixedArray[Double] {
   c
 }
 
+struct RideClips {
+  slots : Array[FixedArray[Double]]
+  mut next : Int
+  mut ver : Int
+  mut top : Int
+  mut matched : FixedArray[Double]
+}
+
+// invar-process-global: immutable snapshots shared by value across windows.
+// Only the last successful comparison depends on the current clip stack.
+let ride_clips : RideClips = RideClips::{ slots: [], next: 0, ver: -1, top: -1, matched: FixedArray::make(0, 0.0) }
+
+fn ride_clip_bits_match(at : Int, e : FixedArray[Double]) -> Bool {
+  for j in 0..<clip_n {
+    if clip_stack[at + j].reinterpret_as_int64() != e[j].reinterpret_as_int64() { return false }
+  }
+  true
+}
+
+fn ride_clip_matches(at : Int, e : FixedArray[Double]) -> Bool {
+  if ride_clips.ver == clip_stack_ver.v && ride_clips.top == at &&
+  physical_equal(e, ride_clips.matched) &&
+  clip_stack[at] == e[0] && clip_stack[at + 1] == e[1] &&
+  clip_stack[at + 2] == e[2] && clip_stack[at + 3] == e[3] { return true }
+  // Equality here is numeric. Never seed the shortcut from a NaN snapshot.
+  for j in 0..<clip_n {
+    if clip_stack[at + j] != e[j] { return false }
+  }
+  if clip_has_outer(at) && clip_is_apart(at) != ride_clip_apart(e) { return false }
+  ride_clips.ver = clip_stack_ver.v
+  ride_clips.top = at
+  ride_clips.matched = e
+  true
+}
+
 ///|
 /// As `ride_clip_at`, for a row kept in it (RideKept's `clip`): a 29th number, 1, where its second shape is apart
 /// (clip_apart: a list's card's corners, push_unclipped_with_round), so the row is drawn again only in a clip whose
 /// second is apart as well (Ctx::ride_kept_for_at); none where it has no second shape or that one is not apart.
 fn ride_clip_kept_at(k : Int) -> FixedArray[Double] {
-  if !(clip_is_apart(k) && clip_has_outer(k)) {
-    return ride_clip_at(k)
+  let apart = clip_is_apart(k) && clip_has_outer(k)
+  let slots = ride_clips.slots
+  for e in slots {
+    if ride_clip_apart(e) == apart && ride_clip_bits_match(k, e) { return e }
   }
-  let c = FixedArray::make(clip_n + 1, 0.0)
-  for j in 0..<clip_n {
-    c[j] = clip_stack[k + j]
+  let c = FixedArray::make(if apart { clip_n + 1 } else { clip_n }, 0.0)
+  for j in 0..<clip_n { c[j] = clip_stack[k + j] }
+  if apart { c[clip_n] = 1.0 }
+  if slots.length() < 4 {
+    slots.push(c)
+  } else {
+    slots[ride_clips.next] = c
+    ride_clips.next = (ride_clips.next + 1) & 3
   }
-  c[clip_n] = 1.0
   c
 }
 
@@ -1463,15 +1504,25 @@ fn ride_scan_range(
   let mut has_outer_clip = has_outer_in
   let mut moves_union = moves_union_in
   let mut groupable = groupable_in
+  let e0 = e[0].to_float()
+  let e1 = e[1].to_float()
+  let e2 = e[2].to_float()
+  let e3 = e[3].to_float()
   let mut b = i0 * inst_size
   for i in i0..<i1 {
-    let mv = ride_moves_fast(inst, b, e)
-    if !(inst[b + 40] == 0.0f && inst[b + 41] == 0.0f && inst[b + 42] == 0.0f && inst[b + 43] == 0.0f) {
-      has_outer_clip = true
-    }
     let kind = inst[b + 5]
-    moves[i] = mv
-    moves_union = moves_union | mv
+    let outer = !(inst[b + 40] == 0.0f && inst[b + 41] == 0.0f && inst[b + 42] == 0.0f && inst[b + 43] == 0.0f)
+    if outer { has_outer_clip = true }
+    // Each range is scanned once into freshly zeroed storage.
+    if !(kind != 17.0f && !outer &&
+      inst[b + 16] == e0 && inst[b + 17] == e1 && inst[b + 18] == e2 && inst[b + 19] == e3 &&
+      inst[b + 24] == 0.0f && inst[b + 25] == 0.0f && inst[b + 26] == 0.0f && inst[b + 27] == 0.0f &&
+      inst[b + 32] == 0.0f && inst[b + 53] == 0.0f && inst[b + 55] == 0.0f &&
+      inst[b + 57] == 0.0f && inst[b + 59] == 0.0f) {
+      let mv = ride_moves_fast(inst, b, e)
+      moves[i] = mv
+      moves_union = moves_union | mv
+    }
     let t = inst[b + 20]
     if t < 0.0f {
       groupable = false
@@ -1926,16 +1977,7 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   let y1 = k.reach_y1
   guard dx == 0.0 || ((kb & rk_inside_x) != 0L && ride_side(x0 + dx, x1 + dx, e[0], e[2]) == 0) else { return Option::None }
   guard dy == 0.0 || ((kb & rk_inside_y) != 0L && ride_side(y0 + dy, y1 + dy, e[1], e[3]) == 0) else { return Option::None }
-  let at = clip_top()
-  for j in 0..<clip_n {
-    if clip_stack[at + j] != e[j] {
-      return Option::None
-    }
-  }
-  // (its second shape apart as it was kept, or not: what it holds clipped round settles that shape otherwise, clip_settle)
-  if clip_has_outer(at) && clip_is_apart(at) != ride_clip_apart(e) {
-    return Option::None
-  }
+  guard ride_clip_matches(clip_top(), e) else { return Option::None }
   Some(k)
 }
 

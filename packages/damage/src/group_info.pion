@@ -231,6 +231,8 @@ let empty_group_items : Array[GroupItem] = []
 let empty_group_ats : Array[GroupAt] = []
 let empty_group_covers : Array[GroupCover] = []
 
+let empty_group_moves : FixedArray[Int] = FixedArray::make(0, 0)
+
 fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], frozen~ : Bool = false) -> GroupInfo {
   guard n >= 0 && n * inst_size <= inst.length() else {
     halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
@@ -257,16 +259,74 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   let mut bands = empty_group_bands
   let mut items = empty_group_items
   let mut heads = empty_group_ats
+  let ms = match moves {
+    Some(bits) => bits
+    None => empty_group_moves
+  }
+  let ms_len = ms.length()
+  let mut last_valid = false
+  let mut last_x0 = 0
+  let mut last_y0 = 0
+  let mut last_x1 = 0
+  let mut last_y1 = 0
+  let mut px_max = f0
+  let mut px_strict_asc = true
   let mut o = 0
   for k in 0..<n {
     let kind = inst[o + 5].to_int()
-    // (what moves with the header drawing it, by its bits; none known: nothing but where it is)
-    let m = match moves {
-      Some(ms) => if k < ms.length() { ms[k] } else { 0 }
-      None => 0
+    let m = if k < ms_len { ms[k] } else { 0 }
+    let rotated = inst[o + 32] != f0
+    if m == 0 && (kind == 1 || kind == 0) && !rotated &&
+    inst[o + 20] < f_stream_tex_base && inst[o + 21] == f0 && inst[o + 22] == f0 &&
+    inst[o + 24] == f0 && inst[o + 25] == f0 && inst[o + 26] == f0 && inst[o + 27] == f0 &&
+    inst[o + 40] == f0 && inst[o + 41] == f0 && inst[o + 42] == f0 && inst[o + 43] == f0 &&
+    inst[o + 44] == f0 && inst[o + 45] == f0 && inst[o + 46] == f0 && inst[o + 47] == f0 &&
+    inst[o + 53] == f0 && inst[o + 55] == f0 && inst[o + 57] == f0 && inst[o + 59] == f0 {
+      let x = inst[o]
+      let y = inst[o + 1]
+      if fixed.px.is_empty() {
+        fixed.px = [x]
+        fixed.py = [y]
+        px_max = x
+        px_strict_asc = x == x
+      } else {
+        if x > px_max {
+          fixed.px.push(x)
+          px_max = x
+        } else {
+          px_strict_asc = false
+          shift_append_coord(fixed.px, x)
+        }
+        if fixed.py[fixed.py.length() - 1] != y { shift_append_coord(fixed.py, y) }
+      }
+      // Min/max take the second operand on ties, including opposite signed zeros.
+      let c0 = inst[o + 16]
+      let c1 = inst[o + 17]
+      let c2 = inst[o + 18]
+      let c3 = inst[o + 19]
+      if !last_valid || c0.reinterpret_as_int() != last_x0 || c1.reinterpret_as_int() != last_y0 ||
+      c2.reinterpret_as_int() != last_x1 || c3.reinterpret_as_int() != last_y1 {
+        fixed.edges(inst, o + 16, 0)
+        last_valid = c0 == c0 && c1 == c1 && c2 == c2 && c3 == c3
+        last_x0 = c0.reinterpret_as_int()
+        last_y0 = c1.reinterpret_as_int()
+        last_x1 = c2.reinterpret_as_int()
+        last_y1 = c3.reinterpret_as_int()
+      }
+    } else {
+      // Outer clips can replace extrema and moving fades can append more x coordinates.
+      last_valid = false
+      px_strict_asc = false
+      // Keep an upper bound even after duplicate or unordered positions.
+      // A horizontal fade can introduce an arbitrary second coordinate.
+      if (m & 6144) != 0 {
+        px_max = Float::from_bits(0x7f800000)
+      } else if inst[o] > px_max {
+        px_max = inst[o]
+      }
+      fixed.note(inst, o, kind, m)
     }
-    fixed.note(inst, o, kind, m)
-    if !inked_here && inst_inked(inst, o, kind) {
+    if !inked_here && (kind != 1 || inst[o + 23] != f0) && inst_inked(inst, o, kind) {
       inked_here = true
     }
     if !bare_here && (kind == 2 || kind == 10 || kind == 11 || kind == 18) && inst[o + 23] < f0 {
@@ -283,7 +343,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       let uy0 = y0
       let ux1 = x1
       let uy1 = y1
-      if inst[o + 32] != f0 {
+      if rotated {
         if inst[o + 35] <= f_half { local_rot_here = true }
         let px = inst[o + 33].to_double()
         let py = inst[o + 34].to_double()
@@ -304,7 +364,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         if y0 < ry0 { ry0 = y0 }
         if x1 > rx1 { rx1 = x1 }
         if y1 > ry1 { ry1 = y1 }
-        if inst[o + 32] != f0 && (m & 256) != 0 && inst[o + 35] <= f_half {
+        if rotated && (m & 256) != 0 && inst[o + 35] <= f_half {
           if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
           local_rot.add(x0, y0, x1, y1)
         }
@@ -370,7 +430,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       let uy0 = y0
       let ux1 = x1
       let uy1 = y1
-      if inst[o + 32] != f0 {
+      if rotated {
         if inst[o + 35] <= f_half { local_rot_here = true }
         let px = inst[o + 33].to_double()
         let py = inst[o + 34].to_double()
@@ -391,7 +451,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         if y0 < ry0 { ry0 = y0 }
         if x1 > rx1 { rx1 = x1 }
         if y1 > ry1 { ry1 = y1 }
-        if inst[o + 32] != f0 && (m & 256) != 0 && inst[o + 35] <= f_half {
+        if rotated && (m & 256) != 0 && inst[o + 35] <= f_half {
           if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
           local_rot.add(x0, y0, x1, y1)
         }
@@ -427,7 +487,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     ry0 = own.y0
     rx1 = own.x1
     ry1 = own.y1
-    if kind != 17 && inst[o + 32] != f0 {
+    if kind != 17 && rotated {
       if inst[o + 35] <= f_half { local_rot_here = true }
       if (m & 256) != 0 {
         if inst[o + 35] <= f_half {
@@ -470,7 +530,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     } else if kind == 11 && is_kind11_band(inst, o) {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
-      let turned = inst[o + 32] != f0
+      let turned = rotated
       let pivot_moves = (m & 256) != 0
       if physical_equal(bands, empty_group_bands) { bands = [] }
       bands.push(GroupBand::{
@@ -488,7 +548,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   own.y0 = ry0
   own.x1 = rx1
   own.y1 = ry1
-  shift_dedup_sorted(fixed.px)
+  if !px_strict_asc { shift_dedup_sorted(fixed.px) }
   shift_dedup_sorted(fixed.py)
   shift_dedup_sorted(fixed.mx)
   shift_dedup_sorted(fixed.my)

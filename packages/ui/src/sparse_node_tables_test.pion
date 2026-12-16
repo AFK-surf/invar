@@ -144,6 +144,7 @@ test "sparse node tables: ViewSkipKept takes a slot only for what is measured" {
   sparse_measure(sparse_id(41000, 1), far, far, 2.0, 1.0)
   // (pass over: a clip far from it)
   let saved = [clip_stack[0], clip_stack[1], clip_stack[2], clip_stack[3]]
+  clip_changed()
   clip_stack[0] = 0.0
   clip_stack[1] = 0.0
   clip_stack[2] = 100.0
@@ -172,6 +173,7 @@ test "sparse node tables: ViewSkipKept takes a slot only for what is measured" {
   debug_assert(kept.gen[0] == view_skip_spoiled(5) && kept.slot_at(40000) == 0 && kept.gen.length() == 3, "let go in place")
   debug_assert(!view_skip_try_at(tree, 40000, 5, far, far, 2.0, 0), "no longer passed over")
   debug_assert(view_skip_try_at(tree, 5, 1, far, far, 3.0, 0), "the other slot untouched")
+  clip_changed()
   clip_stack[0] = saved[0]
   clip_stack[1] = saved[1]
   clip_stack[2] = saved[2]

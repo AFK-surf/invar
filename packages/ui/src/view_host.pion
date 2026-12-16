@@ -3295,6 +3295,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let tree = match view_app.v {
     Some(t) => t
     Option::None => {
+      clip_changed()
       self.paint(root, 1.0)
       return
     }
