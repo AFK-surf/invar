@@ -1001,25 +1001,13 @@ fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_gr
 pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool, keep_alive? : () -> Array[K]) -> View {
   let est = est.unwrap_or(80.0)
   let gap = gap.unwrap_or(0.0)
-  let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
-  let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
-  let holds = match holds { Some(v) => v, None => fn(_) { true } }
-  let follows = match follows { Some(v) => v, None => fn() { false } }
+  // (what is not said is one of the list_* constants, made once for every key type, its key never looked up: only what
+  // is said is read through its key)
   let from_end = from_end.unwrap_or(false)
-  let comes = match comes { Some(v) => v, None => fn(_) { true } }
-  let goes = match goes { Some(v) => v, None => fn(_) { true } }
-  let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
-  let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
-  let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
-  let goes_way = match goes_way { Some(v) => v, None => fn(_) { Option::None } }
-  let uncut = match uncut { Some(v) => v, None => fn(_) { false } }
   // (no `reorders` said: none of its keys reorders, so no move among them is worked out at all)
   let has_reorders = reorders is Some(_)
-  let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
   let at_once = at_once.unwrap_or(false)
   let flips = flips.unwrap_or(false)
-  let foot_clear = match foot_clear { Some(v) => v, None => fn() { 0.0 } }
-  let end_room = match end_room { Some(v) => v, None => fn() { 0.0 } }
 
   guard self.live() is Some(_) else { return self }
   // (what asks it to show a block or its foot: the page's, else its own, which End asks its foot of at once,
@@ -1049,10 +1037,46 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
     _ => fn(v, i) { make(v, k(i)) }
-  }, est=est, est_by?=est_by, est_of?=collections::opt_map(est_of, fn(f) { fn(i : Int) { f(k(i)) } }), gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) {
+  }, est=est, est_by?=est_by, est_of?=collections::opt_map(est_of, fn(f) { fn(i : Int) { f(k(i)) } }), gap=gap, gap_by?=gap_by, heights_version=match heights_version {
+    Some(f) => f
+    Option::None => list_zero_int
+  }, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) {
     // (a key drawn in several blocks counted once, at its last)
     fn(i : Int) { (b.counts)(k(i)) && (!sliced || sl.slice_of(i) == sl.count_of(sl.kid_of(i)) - 1) }
-  }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, follows_top?=follows_top, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, goes_way=fn(i) { goes_way(k(i)) }, uncut=fn(i) { uncut(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
+  }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=match top_covered {
+    Some(f) => f
+    Option::None => list_zero_double
+  }, bar_clear?=bar_clear, holds=match holds {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_true
+  }, follows=match follows {
+    Some(f) => f
+    Option::None => list_false
+  }, follows_top?=follows_top, from_end=from_end, comes=match comes {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_true
+  }, goes=match goes {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_true
+  }, leaves_room=match leaves_room {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_false
+  }, comes_whole=match comes_whole {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_false
+  }, comes_way=match comes_way {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_no_way
+  }, goes_way=match goes_way {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_no_way
+  }, uncut=match uncut {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_false
+  }, reorders=match reorders {
+    Some(f) => fn(i) { f(k(i)) }
+    Option::None => list_id_false
+  }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
     (true, Some(rs)) => Some(fn(i) { rs(k(i), sl.slice_of(i)) })
     _ => collections::opt_map(reused, fn(f) { fn(i) { f(k(i)) } })
   }, make_reused?=match (sliced, make_reused_slice, make_reused) {
@@ -1060,7 +1084,13 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     Some(fn(v, i : () -> Int) { mr(sl.lent_to(v, place.at, i, taken=true), fn() { k(i()) }, fn() { sl.slice_of(i()) }) })
     (true, None, Some(f)) => Some(fn(v, i : () -> Int) { f(sl.lent_to(v, place.at, i, taken=true), fn() { k(i()) }) })
     _ => collections::opt_map(make_reused, fn(f) { fn(v, i : () -> Int) { f(v, fn() { k(i()) }) } })
-  }, head?=head, foot?=foot, foot_clear=foot_clear, end_room=end_room, bands?=collections::opt_map(bands, fn(b) {
+  }, head?=head, foot?=foot, foot_clear=match foot_clear {
+    Some(f) => f
+    Option::None => list_zero_double
+  }, end_room=match end_room {
+    Some(f) => f
+    Option::None => list_zero_double
+  }, bands?=collections::opt_map(bands, fn(b) {
     let (all, look) = b
     (fn() { collections::arr_map(all(), band_ids) }, fn(v, band : () -> ListBand[Int]) { look(v, fn() { band_keys(band()) }) })
   }), keep_first?=match (sliced, keep_first_slice) {
@@ -1121,29 +1151,15 @@ pub fn View::reused_kind(self : View) -> Option[Int] {
 /// a page writes no second make for it. The rest is View::scrolls_window's. Over View::scrolls_window_ids as that is,
 /// so compiled once whatever its keys. `est_of`: as View::scrolls_window's, by key.
 pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), keep_alive? : () -> Array[K]) -> View {
-  let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
-  let reuses = match reuses { Some(v) => v, None => fn(_) { true } }
   let est = est.unwrap_or(80.0)
   let gap = gap.unwrap_or(0.0)
-  let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
-  let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
-  let holds = match holds { Some(v) => v, None => fn(_) { true } }
-  let follows = match follows { Some(v) => v, None => fn() { false } }
+  // (what is not said is one of the list_* constants, made once for every key type, its key never looked up: only what
+  // is said is read through its key)
   let from_end = from_end.unwrap_or(false)
-  let comes = match comes { Some(v) => v, None => fn(_) { true } }
-  let goes = match goes { Some(v) => v, None => fn(_) { true } }
-  let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
-  let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
-  let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
-  let goes_way = match goes_way { Some(v) => v, None => fn(_) { Option::None } }
-  let uncut = match uncut { Some(v) => v, None => fn(_) { false } }
   // (no `reorders` said: none of its keys reorders, so no move among them is worked out at all)
   let has_reorders = reorders is Some(_)
-  let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
   let at_once = at_once.unwrap_or(false)
   let flips = flips.unwrap_or(false)
-  let foot_clear = match foot_clear { Some(v) => v, None => fn() { 0.0 } }
-  let end_room = match end_room { Some(v) => v, None => fn() { 0.0 } }
 
   guard self.live() is Some(_) else { return self }
   let place = place.unwrap_or(ListPlace::new())
@@ -1159,14 +1175,70 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
-    }, est=est, est_by?=est_by, est_of?=collections::opt_map(est_of, fn(f) { fn(i : Int) { f(k(i)) } }), gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) { fn(i : Int) { (b.counts)(k(i)) } }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, follows_top?=follows_top, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, goes_way=fn(i) { goes_way(k(i)) }, uncut=fn(i) { uncut(k(i)) }, reorders=fn(i) { reorders(k(i)) }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
-      let key = k(i)
-      if reuses(key) {
-        Some(shape(key))
-      } else {
-        None
+    }, est=est, est_by?=est_by, est_of?=collections::opt_map(est_of, fn(f) { fn(i : Int) { f(k(i)) } }), gap=gap, gap_by?=gap_by, heights_version=match heights_version {
+      Some(f) => f
+      Option::None => list_zero_int
+    }, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=collections::opt_map(bar_items, fn(b) { fn(i : Int) { (b.counts)(k(i)) } }), bar_items_total?=collections::opt_map(bar_items, fn(b) { b.total }), top_covered=match top_covered {
+      Some(f) => f
+      Option::None => list_zero_double
+    }, bar_clear?=bar_clear, holds=match holds {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_true
+    }, follows=match follows {
+      Some(f) => f
+      Option::None => list_false
+    }, follows_top?=follows_top, from_end=from_end, comes=match comes {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_true
+    }, goes=match goes {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_true
+    }, leaves_room=match leaves_room {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_false
+    }, comes_whole=match comes_whole {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_false
+    }, comes_way=match comes_way {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_no_way
+    }, goes_way=match goes_way {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_no_way
+    }, uncut=match uncut {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_false
+    }, reorders=match reorders {
+      Some(f) => fn(i) { f(k(i)) }
+      Option::None => list_id_false
+    }, has_reorders=has_reorders, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=match (reuses, shape) {
+      // (every key taken again, all of one kind: its key never looked up)
+      (Option::None, Option::None) => list_id_kind_zero
+      _ =>
+      fn(i) {
+        let key = k(i)
+        let takes = match reuses {
+          Some(f) => f(key)
+          Option::None => true
+        }
+        if takes {
+          Some(
+            match shape {
+              Some(f) => f(key)
+              Option::None => 0
+            },
+          )
+        } else {
+          None
+        }
       }
-    }, make_reused=fn(v, i) { make(v, fn() { k(i()) }) }, head?=head, foot?=foot, foot_clear=foot_clear, end_room=end_room, bands?=collections::opt_map(bands, fn(b) {
+    }, make_reused=fn(v, i) { make(v, fn() { k(i()) }) }, head?=head, foot?=foot, foot_clear=match foot_clear {
+      Some(f) => f
+      Option::None => list_zero_double
+    }, end_room=match end_room {
+      Some(f) => f
+      Option::None => list_zero_double
+    }, bands?=collections::opt_map(bands, fn(b) {
       let (all, look) = b
       (fn() { collections::arr_map(all(), band_ids) }, fn(v, band : () -> ListBand[Int]) { look(v, fn() { band_keys(band()) }) })
     }), keep_alive?=collections::opt_map(keep_alive, fn(f) {
@@ -1181,6 +1253,37 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
         out
       }
   }))
+}
+
+///|
+/// What View::scrolls_window and View::scrolls_reused hand on where nothing was said, made once for every key type
+/// (no default made, nor a key looked up, at each mount or each read).
+fn list_zero_int() -> Int {
+  0
+}
+
+fn list_zero_double() -> Double {
+  0.0
+}
+
+fn list_false() -> Bool {
+  false
+}
+
+fn list_id_true(_i : Int) -> Bool {
+  true
+}
+
+fn list_id_false(_i : Int) -> Bool {
+  false
+}
+
+fn list_id_no_way(_i : Int) -> Option[(Double, (Double) -> Double)] {
+  Option::None
+}
+
+fn list_id_kind_zero(_i : Int) -> Option[Int] {
+  Some(0)
 }
 
 ///|

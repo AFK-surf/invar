@@ -1,0 +1,189 @@
+import "signals"
+
+// View::scrolls_window / View::scrolls_reused with their optional callbacks not said (constants made once for every
+// key type, no key looked up) and said (read through the key of the block asked of): the same list either way.
+
+///|
+fn lwu_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("unsaid callbacks: " + what)
+  }
+}
+
+///|
+fn lwu_rows(tree : Tree) -> Array[String] {
+  let out : Array[String] = []
+  for d in tree.drawn() {
+    if d.words.length() > 4 && d.words.slice(0, 4) == "row " && d.h > 0.001 {
+      out.push(d.words.slice(4, d.words.length()))
+    }
+  }
+  out.sort()
+  out
+}
+
+///|
+fn lwu_run(said : Bool, reused : Bool) -> (Array[Array[String]], Array[String], Array[String], Array[String]) {
+  let s = Scroll::list()
+  let keys = signals::signal(["a", "b", "c"])
+  let came : Array[String] = []
+  let went : Array[String] = []
+  let held : Array[String] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(300.0)
+    if reused {
+      if said {
+        root.scrolls_reused(
+          s,
+          fn() { keys.get() },
+          fn(row : View, key : () -> String) { row.height(40.0).words(fn() { "row " + key() }) |> ignore },
+          shape=fn(_k) { 0 },
+          reuses=fn(_k) { true },
+          est=40.0,
+          holds=fn(k) {
+            held.push(k)
+            true
+          },
+          comes=fn(k) {
+            came.push(k)
+            true
+          },
+          goes=fn(k) {
+            went.push(k)
+            true
+          },
+          leaves_room=fn(_k) { false },
+          comes_whole=fn(_k) { false },
+          uncut=fn(_k) { false },
+          reorders=fn(_k) { false },
+          heights_version=fn() { 0 },
+          top_covered=fn() { 0.0 },
+          foot_clear=fn() { 0.0 },
+          end_room=fn() { 0.0 },
+        )
+        |> ignore
+      } else {
+        root.scrolls_reused(s, fn() { keys.get() }, fn(row : View, key : () -> String) {
+          row.height(40.0).words(fn() { "row " + key() }) |> ignore
+        }, est=40.0)
+        |> ignore
+      }
+    } else if said {
+      root.scrolls_window(
+        s,
+        fn() { keys.get() },
+        fn(row : View, key : String) { row.height(40.0).words("row " + key) |> ignore },
+        est=40.0,
+        holds=fn(k) {
+          held.push(k)
+          true
+        },
+        comes=fn(k) {
+          came.push(k)
+          true
+        },
+        goes=fn(k) {
+          went.push(k)
+          true
+        },
+        leaves_room=fn(_k) { false },
+        comes_whole=fn(_k) { false },
+        comes_way=fn(_k) { Option::None },
+        goes_way=fn(_k) { Option::None },
+        uncut=fn(_k) { false },
+        reorders=fn(_k) { false },
+        follows=fn() { false },
+        heights_version=fn() { 0 },
+        top_covered=fn() { 0.0 },
+        foot_clear=fn() { 0.0 },
+        end_room=fn() { 0.0 },
+      )
+      |> ignore
+    } else {
+      root.scrolls_window(s, fn() { keys.get() }, fn(row : View, key : String) {
+        row.height(40.0).words("row " + key) |> ignore
+      }, est=40.0)
+      |> ignore
+    }
+  })
+  let seen : Array[Array[String]] = []
+  tree.frame(200.0, 300.0, now=0.0)
+  seen.push(lwu_rows(tree))
+  keys.set(["a", "b", "c", "d"])
+  for i in 1..=40 {
+    tree.frame(200.0, 300.0, now=i.to_double() * 16.0)
+  }
+  seen.push(lwu_rows(tree))
+  keys.set(["b", "c", "d"])
+  for i in 41..=80 {
+    tree.frame(200.0, 300.0, now=i.to_double() * 16.0)
+  }
+  seen.push(lwu_rows(tree))
+  tree.dispose()
+  (seen, came, went, held)
+}
+
+///|
+test "scrolls_window: callbacks not said and said give the same list, those said read by the key asked of" {
+  let (plain, came0, went0, held0) = lwu_run(false, false)
+  let (said, came, went, held) = lwu_run(true, false)
+  lwu_check(plain == [["a", "b", "c"], ["a", "b", "c", "d"], ["b", "c", "d"]], "rows unsaid")
+  lwu_check(said == plain, "rows said")
+  lwu_check(came0.is_empty() && went0.is_empty() && held0.is_empty(), "nothing said, nothing called")
+  lwu_check(came.contains("d") && !came.contains("a"), "comes asked of the key that came")
+  lwu_check(went.contains("a") && !went.contains("d"), "goes asked of the key that went")
+  for k in held {
+    lwu_check(k == "a" || k == "b" || k == "c" || k == "d", "holds asked of a key of the list \{k}")
+  }
+}
+
+///|
+test "scrolls_reused: callbacks not said and said give the same list, one kind, every block taken again" {
+  let (plain, _, _, _) = lwu_run(false, true)
+  let (said, came, went, _) = lwu_run(true, true)
+  lwu_check(plain == [["a", "b", "c"], ["a", "b", "c", "d"], ["b", "c", "d"]], "rows unsaid")
+  lwu_check(said == plain, "rows said")
+  lwu_check(came.contains("d") && went.contains("a"), "said: read by key")
+}
+
+///|
+test "scrolls_reused: unsaid shape and reuses are kind 0 for all, said ones by key" {
+  let kinds : Array[(String, Option[Int])] = []
+  let make = fn(row : View, key : () -> String) {
+    row.height(40.0).words(fn() { "row " + key() })
+    kinds.push((signals::untracked(key), row.reused_kind()))
+  }
+  let t1 = Tree::new(fn(root : View) {
+    root.width(200.0).height(300.0)
+    root.scrolls_reused(Scroll::list(), fn() { ["x", "y"] }, make, est=40.0) |> ignore
+  })
+  t1.frame(200.0, 300.0, now=0.0)
+  lwu_check(kinds.length() == 2 && kinds[0].1 == Some(0) && kinds[1].1 == Some(0), "unsaid: kind 0")
+  t1.dispose()
+  kinds.clear()
+  let t2 = Tree::new(fn(root : View) {
+    root.width(200.0).height(300.0)
+    root.scrolls_reused(Scroll::list(), fn() { ["x", "y", "z"] }, make, est=40.0, shape=fn(k) {
+      if k == "y" {
+        3
+      } else {
+        1
+      }
+    }, reuses=fn(k) { k != "z" })
+    |> ignore
+  })
+  t2.frame(200.0, 300.0, now=0.0)
+  for item in kinds {
+    let (k, kind) = item
+    let want = if k == "y" {
+      Some(3)
+    } else if k == "z" {
+      Option::None
+    } else {
+      Some(1)
+    }
+    lwu_check(kind == want, "said: " + k)
+  }
+  lwu_check(kinds.length() == 3, "said: all made")
+  t2.dispose()
+}
