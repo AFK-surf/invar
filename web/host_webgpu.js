@@ -98,7 +98,9 @@
   const WGPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
   const WGPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
   const WGPU_TEX_BINDING = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+  const WGPU_TEX_STORAGE = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
   const WGPU_TEX_RENDER = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+  const WGPU_CS_BLUR_MAX_R = 32;
   const WGPU_BUF_MAP_READ = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
   const WGPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
   const WGPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
@@ -576,6 +578,344 @@ fn fs_post(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     wsum = wsum + 2.0 * w;
   }
   return s / wsum;
+}
+`;
+
+  const WGPU_BLUR_COMPUTE_WGSL = `
+struct BlurCsUniforms {
+  dims: vec4<u32>,
+  crop: vec4<f32>,
+  params: vec4<f32>,
+  lv3map: vec4<f32>,
+  lv3lim: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> cu: BlurCsUniforms;
+@group(0) @binding(1) var u_src: texture_2d<f32>;
+@group(0) @binding(2) var u_lv3: texture_2d<f32>;
+@group(0) @binding(3) var s_lin: sampler;
+@group(0) @binding(4) var u_dst: texture_storage_2d<rgba8unorm, write>;
+
+var<workgroup> cs_tile: array<u32, 512>;
+var<workgroup> cs_w: array<f32, 33>;
+var<workgroup> cs_hw: array<f32, 16>;
+var<workgroup> cs_hoff: array<f32, 16>;
+
+@compute @workgroup_size(16, 16, 1)
+fn cs_down2_crop(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let gx = gid.x;
+  let gy = gid.y;
+  let dw = cu.dims.z;
+  let dh = cu.dims.w;
+  if (gx >= dw || gy >= dh) {
+    if (cu.params.w > 0.5 && gx <= dw + 1u && gy <= dh + 1u) {
+      let td = textureDimensions(u_dst);
+      if (gx < td.x && gy < td.y) {
+        textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), vec4<f32>(0.0));
+      }
+    }
+    return;
+  }
+  let inv = cu.crop.zw;
+  let lo = (cu.crop.xy + vec2<f32>(0.5)) * inv;
+  let hi = (cu.crop.xy + vec2<f32>(f32(cu.dims.x), f32(cu.dims.y)) - vec2<f32>(0.5)) * inv;
+  let uv = (cu.crop.xy + vec2<f32>(f32(gx) * 2.0 + 1.0, f32(gy) * 2.0 + 1.0)) * inv;
+  var s = textureSampleLevel(u_src, s_lin, clamp(uv, lo, hi), 0.0) * 4.0;
+  s = s + textureSampleLevel(u_src, s_lin, clamp(uv - inv, lo, hi), 0.0);
+  s = s + textureSampleLevel(u_src, s_lin, clamp(uv + inv, lo, hi), 0.0);
+  s = s + textureSampleLevel(u_src, s_lin, clamp(uv + vec2<f32>(inv.x, -inv.y), lo, hi), 0.0);
+  s = s + textureSampleLevel(u_src, s_lin, clamp(uv + vec2<f32>(-inv.x, inv.y), lo, hi), 0.0);
+  textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), s * 0.125);
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn cs_down4_crop(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let gx = gid.x;
+  let gy = gid.y;
+  let dw = cu.dims.z;
+  let dh = cu.dims.w;
+  if (gx >= dw || gy >= dh) {
+    if (cu.params.w > 0.5 && gx <= dw + 1u && gy <= dh + 1u) {
+      let td = textureDimensions(u_dst);
+      if (gx < td.x && gy < td.y) {
+        textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), vec4<f32>(0.0));
+      }
+    }
+    return;
+  }
+  let inv = cu.crop.zw;
+  let lo = (cu.crop.xy + vec2<f32>(0.5)) * inv;
+  let hi = (cu.crop.xy + vec2<f32>(f32(cu.dims.x), f32(cu.dims.y)) - vec2<f32>(0.5)) * inv;
+  let c = cu.crop.xy + vec2<f32>(f32(gx) * 4.0 + 2.0, f32(gy) * 4.0 + 2.0);
+  let o4 = vec4<f32>(-3.0333333, -0.9545454, 0.9545454, 3.0333333);
+  let w4 = vec4<f32>(0.15625, 0.34375, 0.34375, 0.15625);
+  var acc = vec4<f32>(0.0);
+  for (var iy = 0; iy < 4; iy = iy + 1) {
+    let uy = clamp((c.y + o4[iy]) * inv.y, lo.y, hi.y);
+    let row = textureSampleLevel(u_src, s_lin, vec2<f32>(clamp((c.x + o4.x) * inv.x, lo.x, hi.x), uy), 0.0) * w4.x +
+              textureSampleLevel(u_src, s_lin, vec2<f32>(clamp((c.x + o4.y) * inv.x, lo.x, hi.x), uy), 0.0) * w4.y +
+              textureSampleLevel(u_src, s_lin, vec2<f32>(clamp((c.x + o4.z) * inv.x, lo.x, hi.x), uy), 0.0) * w4.z +
+              textureSampleLevel(u_src, s_lin, vec2<f32>(clamp((c.x + o4.w) * inv.x, lo.x, hi.x), uy), 0.0) * w4.w;
+    acc = acc + row * w4[iy];
+  }
+  textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), acc);
+}
+
+@compute @workgroup_size(4, 64, 1)
+fn cs_blur_hv(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let sw = i32(cu.dims.x);
+  let sh = i32(cu.dims.y);
+  let dw = cu.dims.z;
+  let dh = cu.dims.w;
+  let sg = cu.params.x;
+  let k = -0.5 / (sg * sg);
+  let n = i32(ceil(sg * 3.0));
+  let r = min(n + (n & 1), 32);
+  let pairs = min((n + 1) >> 1, 16);
+  let totalRows = 64 + 2 * r;
+  if (lid.x == 0u && lid.y <= 32u) {
+    let fi = f32(lid.y);
+    cs_w[lid.y] = exp((fi * fi) * k);
+  } else if (lid.x == 1u && lid.y < 16u) {
+    let fi = f32(lid.y * 2u + 1u);
+    let fi1 = fi + 1.0;
+    let w1 = exp((fi * fi) * k);
+    let w2 = exp((fi1 * fi1) * k);
+    let w = w1 + w2;
+    cs_hw[lid.y] = w;
+    cs_hoff[lid.y] = (fi * w1 + fi1 * w2) / max(w, 1e-20);
+  }
+  workgroupBarrier();
+
+  let inv = cu.crop.zw;
+  let lo = (cu.crop.xy + vec2<f32>(0.5)) * inv;
+  let hi = (cu.crop.xy + vec2<f32>(f32(sw), f32(sh)) - vec2<f32>(0.5)) * inv;
+  let cx = clamp(i32(wgid.x) * 4 + i32(lid.x), 0, sw - 1);
+  let ux = (cu.crop.x + f32(cx) + 0.5) * inv.x;
+  let baseY = i32(wgid.y) * 64 - r;
+
+  for (var row = i32(lid.y); row < totalRows; row = row + 64) {
+    let cy = clamp(baseY + row, 0, sh - 1);
+    let uy = (cu.crop.y + f32(cy) + 0.5) * inv.y;
+    var s = textureSampleLevel(u_src, s_lin, clamp(vec2<f32>(ux, uy), lo, hi), 0.0);
+    var wsum: f32 = 1.0;
+    for (var pi = 0; pi < pairs; pi = pi + 1) {
+      let w = cs_hw[u32(pi)];
+      let off = cs_hoff[u32(pi)];
+      s = s + (textureSampleLevel(u_src, s_lin, vec2<f32>(clamp(ux + inv.x * off, lo.x, hi.x), uy), 0.0) +
+               textureSampleLevel(u_src, s_lin, vec2<f32>(clamp(ux - inv.x * off, lo.x, hi.x), uy), 0.0)) * w;
+      wsum = wsum + 2.0 * w;
+    }
+    cs_tile[u32(row) * 4u + lid.x] = pack4x8unorm(s / wsum);
+  }
+  workgroupBarrier();
+
+  let gx = gid.x;
+  let gy = gid.y;
+  if (gx >= dw || gy >= dh) {
+    if (cu.params.w > 0.5 && gx <= dw + 1u && gy <= dh + 1u) {
+      let td = textureDimensions(u_dst);
+      if (gx < td.x && gy < td.y) {
+        textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), vec4<f32>(0.0));
+      }
+    }
+    return;
+  }
+  let centerRow = i32(lid.y) + r;
+  var vs = unpack4x8unorm(cs_tile[u32(centerRow) * 4u + lid.x]);
+  var vwsum: f32 = 1.0;
+  for (var i = 1; i <= r; i = i + 1) {
+    let w = cs_w[u32(i)];
+    let cp = unpack4x8unorm(cs_tile[u32(centerRow + i) * 4u + lid.x]);
+    let cm = unpack4x8unorm(cs_tile[u32(centerRow - i) * 4u + lid.x]);
+    vs = vs + (cp + cm) * w;
+    vwsum = vwsum + 2.0 * w;
+  }
+  textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), vs / vwsum);
+}
+
+@compute @workgroup_size(4, 64, 1)
+fn cs_blur_hv_wide(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let sw = i32(cu.dims.x);
+  let sh = i32(cu.dims.y);
+  let dw = cu.dims.z;
+  let dh = cu.dims.w;
+  let sg = cu.params.x;
+  let k = -0.5 / (sg * sg);
+  let n = i32(ceil(sg * 3.0));
+  let r = min(n + (n & 1), 32);
+  let pairs = min((n + 1) >> 1, 16);
+  let totalRows = 64 + 2 * r;
+  if (lid.x == 0u && lid.y < 16u) {
+    let fi = f32(lid.y * 2u + 1u);
+    let fi1 = fi + 1.0;
+    let w1 = exp((fi * fi) * k);
+    let w2 = exp((fi1 * fi1) * k);
+    let w = w1 + w2;
+    cs_hw[lid.y] = w;
+    cs_hoff[lid.y] = (fi * w1 + fi1 * w2) / max(w, 1e-20);
+  }
+  workgroupBarrier();
+
+  let inv = cu.crop.zw;
+  let lo = (cu.crop.xy + vec2<f32>(0.5)) * inv;
+  let hi = (cu.crop.xy + vec2<f32>(f32(sw), f32(sh)) - vec2<f32>(0.5)) * inv;
+  let cx = clamp(i32(wgid.x) * 4 + i32(lid.x), 0, sw - 1);
+  let ux = (cu.crop.x + f32(cx) + 0.5) * inv.x;
+  let baseY = i32(wgid.y) * 64 - r;
+
+  for (var row = i32(lid.y); row < totalRows; row = row + 64) {
+    let cy = clamp(baseY + row, 0, sh - 1);
+    let uy = (cu.crop.y + f32(cy) + 0.5) * inv.y;
+    let c0 = textureSampleLevel(u_src, s_lin, clamp(vec2<f32>(ux, uy), lo, hi), 0.0);
+    var oS = c0;
+    var oL = pow(max(c0.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+    var wsum: f32 = 1.0;
+    for (var pi = 0; pi < pairs; pi = pi + 1) {
+      let w = cs_hw[u32(pi)];
+      let off = cs_hoff[u32(pi)];
+      let cp = textureSampleLevel(u_src, s_lin, vec2<f32>(clamp(ux + inv.x * off, lo.x, hi.x), uy), 0.0);
+      let cm = textureSampleLevel(u_src, s_lin, vec2<f32>(clamp(ux - inv.x * off, lo.x, hi.x), uy), 0.0);
+      oS = oS + (cp + cm) * w;
+      oL = oL + (pow(max(cp.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) + pow(max(cm.rgb, vec3<f32>(0.0)), vec3<f32>(2.2))) * w;
+      wsum = wsum + 2.0 * w;
+    }
+    let outS = oS / wsum;
+    let outL = pow(max(oL / wsum, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let bw = smoothstep(0.55, 0.82, 0.2126 * outS.r + 0.7152 * outS.g + 0.0722 * outS.b);
+    cs_tile[u32(row) * 4u + lid.x] = pack4x8unorm(vec4<f32>(mix(outS.rgb, outL, bw), outS.a));
+  }
+  workgroupBarrier();
+
+  let gx = gid.x;
+  let gy = gid.y;
+  if (gx >= dw || gy >= dh) { return; }
+  let centerRow = i32(lid.y) + r;
+  let c0 = unpack4x8unorm(cs_tile[u32(centerRow) * 4u + lid.x]);
+  var oS = c0;
+  var oL = pow(max(c0.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+  var vwsum: f32 = 1.0;
+  for (var pi = 0; pi < pairs; pi = pi + 1) {
+    let w = cs_hw[u32(pi)];
+    let off = cs_hoff[u32(pi)];
+    let lo_i = pi * 2 + 1;
+    let f = off - f32(lo_i);
+    let cp = mix(
+      unpack4x8unorm(cs_tile[u32(centerRow + lo_i) * 4u + lid.x]),
+      unpack4x8unorm(cs_tile[u32(centerRow + lo_i + 1) * 4u + lid.x]),
+      f
+    );
+    let cm = mix(
+      unpack4x8unorm(cs_tile[u32(centerRow - lo_i) * 4u + lid.x]),
+      unpack4x8unorm(cs_tile[u32(centerRow - lo_i - 1) * 4u + lid.x]),
+      f
+    );
+    oS = oS + (cp + cm) * w;
+    oL = oL + (pow(max(cp.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) + pow(max(cm.rgb, vec3<f32>(0.0)), vec3<f32>(2.2))) * w;
+    vwsum = vwsum + 2.0 * w;
+  }
+  let outS = oS / vwsum;
+  let outL = pow(max(oL / vwsum, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+  let bw = smoothstep(0.55, 0.82, 0.2126 * outS.r + 0.7152 * outS.g + 0.0722 * outS.b);
+  textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), vec4<f32>(mix(outS.rgb, outL, bw), outS.a));
+}
+
+@compute @workgroup_size(4, 64, 1)
+fn cs_blur_hv_dual(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wgid: vec3<u32>
+) {
+  let sw = i32(cu.dims.x);
+  let sh = i32(cu.dims.y);
+  let dw = cu.dims.z;
+  let dh = cu.dims.w;
+  let sg = cu.params.x;
+  let inv = cu.crop.zw;
+  let lo = (cu.crop.xy + vec2<f32>(0.5)) * inv;
+  let hi = (cu.crop.xy + vec2<f32>(f32(sw), f32(sh)) - vec2<f32>(0.5)) * inv;
+  let gx = gid.x;
+  let gy = gid.y;
+  var cSharp: vec4<f32> = vec4<f32>(0.0);
+
+  if (sg > 0.3) {
+    let k = -0.5 / (sg * sg);
+    let n = i32(ceil(sg * 3.0));
+    let r = min(n + (n & 1), 32);
+    let pairs = min((n + 1) >> 1, 16);
+    let totalRows = 64 + 2 * r;
+    if (lid.x == 0u && lid.y <= 32u) {
+      let fi = f32(lid.y);
+      cs_w[lid.y] = exp((fi * fi) * k);
+    } else if (lid.x == 1u && lid.y < 16u) {
+      let fi = f32(lid.y * 2u + 1u);
+      let fi1 = fi + 1.0;
+      let w1 = exp((fi * fi) * k);
+      let w2 = exp((fi1 * fi1) * k);
+      let w = w1 + w2;
+      cs_hw[lid.y] = w;
+      cs_hoff[lid.y] = (fi * w1 + fi1 * w2) / max(w, 1e-20);
+    }
+    workgroupBarrier();
+
+    let cx = clamp(i32(wgid.x) * 4 + i32(lid.x), 0, sw - 1);
+    let ux = (cu.crop.x + f32(cx) + 0.5) * inv.x;
+    let baseY = i32(wgid.y) * 64 - r;
+
+    for (var row = i32(lid.y); row < totalRows; row = row + 64) {
+      let cy = clamp(baseY + row, 0, sh - 1);
+      let uy = (cu.crop.y + f32(cy) + 0.5) * inv.y;
+      var s = textureSampleLevel(u_src, s_lin, clamp(vec2<f32>(ux, uy), lo, hi), 0.0);
+      var wsum: f32 = 1.0;
+      for (var pi = 0; pi < pairs; pi = pi + 1) {
+        let w = cs_hw[u32(pi)];
+        let off = cs_hoff[u32(pi)];
+        s = s + (textureSampleLevel(u_src, s_lin, vec2<f32>(clamp(ux + inv.x * off, lo.x, hi.x), uy), 0.0) +
+                 textureSampleLevel(u_src, s_lin, vec2<f32>(clamp(ux - inv.x * off, lo.x, hi.x), uy), 0.0)) * w;
+        wsum = wsum + 2.0 * w;
+      }
+      cs_tile[u32(row) * 4u + lid.x] = pack4x8unorm(s / wsum);
+    }
+    workgroupBarrier();
+
+    if (gx >= dw || gy >= dh) { return; }
+    let centerRow = i32(lid.y) + r;
+    var vs = unpack4x8unorm(cs_tile[u32(centerRow) * 4u + lid.x]);
+    var vwsum: f32 = 1.0;
+    for (var i = 1; i <= r; i = i + 1) {
+      let w = cs_w[u32(i)];
+      let cp = unpack4x8unorm(cs_tile[u32(centerRow + i) * 4u + lid.x]);
+      let cm = unpack4x8unorm(cs_tile[u32(centerRow - i) * 4u + lid.x]);
+      vs = vs + (cp + cm) * w;
+      vwsum = vwsum + 2.0 * w;
+    }
+    cSharp = vs / vwsum;
+  } else {
+    if (gx >= dw || gy >= dh) { return; }
+    let fc = vec2<f32>(f32(gx) + 0.5, f32(gy) + 0.5);
+    let uv = (cu.crop.xy + fc) * inv;
+    if (cu.params.z > 0.001) {
+      let ox = vec2<f32>(cu.params.z, 0.0) * inv;
+      let oy = vec2<f32>(0.0, cu.params.z) * inv;
+      cSharp = (textureSampleLevel(u_src, s_lin, clamp(uv - ox - oy, lo, hi), 0.0) +
+                textureSampleLevel(u_src, s_lin, clamp(uv + ox - oy, lo, hi), 0.0) +
+                textureSampleLevel(u_src, s_lin, clamp(uv - ox + oy, lo, hi), 0.0) +
+                textureSampleLevel(u_src, s_lin, clamp(uv + ox + oy, lo, hi), 0.0)) * 0.25;
+    } else {
+      cSharp = textureSampleLevel(u_src, s_lin, clamp(uv, lo, hi), 0.0);
+    }
+  }
+  let fc = vec2<f32>(f32(gx) + 0.5, f32(gy) + 0.5);
+  let cWide = textureSampleLevel(u_lv3, s_lin, clamp(fc * cu.lv3map.xy, cu.lv3map.zw * 0.5, cu.lv3lim.xy), 0.0);
+  textureStore(u_dst, vec2<i32>(i32(gx), i32(gy)), mix(cWide, cSharp, cu.params.y));
 }
 `;
 
@@ -3864,8 +4204,20 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     const dropTex = (o) => { if (o && o.tex) { try { o.tex.destroy(); } catch {} } };
     dropTex(ww.cv);
     dropTex(ww.cv2);
-    if (ww.lv) { for (const x of ww.lv) dropTex(x); ww.lv = null; }
-    if (ww.lvTmp) { for (const x of ww.lvTmp) dropTex(x); ww.lvTmp = null; }
+    if (ww.lvSets) {
+      for (const s of ww.lvSets.values()) {
+        if (s.lv) { for (const x of s.lv) dropTex(x); }
+        if (s.lvTmp) { for (const x of s.lvTmp) dropTex(x); }
+      }
+      ww.lvSets.clear();
+    } else {
+      if (ww.lv) { for (const x of ww.lv) dropTex(x); }
+      if (ww.lvTmp) { for (const x of ww.lvTmp) dropTex(x); }
+    }
+    ww.lv = null;
+    ww.lvTmp = null;
+    ww.lvW = 0;
+    ww.lvH = 0;
     if (ww.lensLv) { for (const x of ww.lensLv) dropTex(x); ww.lensLv = null; }
     if (ww.blTex) { for (const x of ww.blTex) dropTex(x); ww.blTex = null; }
     if (ww.blPy) { for (const x of ww.blPy) dropTex(x); ww.blPy = null; }
@@ -3959,6 +4311,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     try { if (st.adUboBuf) st.adUboBuf.destroy(); } catch {}
     try { if (st.meshUboBuf) st.meshUboBuf.destroy(); } catch {}
     try { if (st.blitUboBuf) st.blitUboBuf.destroy(); } catch {}
+    try { if (st.blurCsUboBuf) st.blurCsUboBuf.destroy(); } catch {}
     try { if (st.meshVbo) st.meshVbo.destroy(); } catch {}
     try { if (st.meshIbo) st.meshIbo.destroy(); } catch {}
     if (st.pendingMipmaps) st.pendingMipmaps.length = 0;
@@ -4402,6 +4755,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     const meshUboFloats = meshUboStride / 4;
     const blitUboStride = Math.ceil(16 / uboAlign) * uboAlign;
     const blitUboFloats = blitUboStride / 4;
+    const blurCsUboStride = Math.ceil(80 / uboAlign) * uboAlign;
+    const blurCsUboFloats = blurCsUboStride / 4;
     const maxStorageBytes = Math.min(lim.maxStorageBufferBindingSize || (128 * 1024 * 1024), lim.maxBufferSize || (256 * 1024 * 1024));
 
     const linearClamp = device.createSampler({
@@ -4556,6 +4911,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       adUboStride, adUboFloats, adUboCap, adUboBuf, adUboCpu,
       meshUboStride, meshUboFloats, meshUboCap, meshUboBuf, meshUboCpu,
       blitUboStride, blitUboFloats, blitUboCap, blitUboBuf, blitUboI32,
+      blurCsUboStride, blurCsUboFloats, blurCsUboCap: 0, blurCsUboBuf: null, blurCsUboCpu: null, blurCsUboU32: null,
+      blurCsMod: null, bglBlurCs: null, blurCsLayout: null,
+      blurCsPipes: null, blurCsReady: false, blurCsCompiling: false, blurCsFailed: false,
       meshVbo: null, meshVboBytes: 0, meshIbo: null, meshIboBytes: 0,
       frameBg: null,
       pipelines: new Map(),
@@ -4610,6 +4968,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     const postBgCache = new WeakMap();
     const adBgCache = new WeakMap();
     const blitBgCache = new WeakMap();
+    const blurCsBgCache = new WeakMap();
 
     function wmGetOrCreate(root, keys, factory) {
       let cur = root;
@@ -5572,6 +5931,171 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 2;
     }
 
+    function ensureBlurCsUboCapacity(slotsNeeded) {
+      if (slotsNeeded <= st.blurCsUboCap && st.blurCsUboBuf) return 1;
+      const needBytes = slotsNeeded * st.blurCsUboStride;
+      if (needBytes > st.maxUboBufBytes) return 0;
+      let nextSlots = Math.max(64, st.blurCsUboCap || 64);
+      while (nextSlots < slotsNeeded) nextSlots *= 2;
+      if (nextSlots * st.blurCsUboStride > st.maxUboBufBytes) nextSlots = Math.floor(st.maxUboBufBytes / st.blurCsUboStride);
+      if (nextSlots < slotsNeeded) return 0;
+      const hadBuf = !!st.blurCsUboBuf;
+      try { if (st.blurCsUboBuf) st.blurCsUboBuf.destroy(); } catch {}
+      st.blurCsUboCap = nextSlots;
+      st.blurCsUboBuf = device.createBuffer({ size: nextSlots * st.blurCsUboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+      const nextCpu = new Float32Array(nextSlots * st.blurCsUboFloats);
+      if (st.blurCsUboCpu) nextCpu.set(st.blurCsUboCpu);
+      st.blurCsUboCpu = nextCpu;
+      st.blurCsUboU32 = new Uint32Array(nextCpu.buffer);
+      return hadBuf ? 2 : 1;
+    }
+
+    function ensureBlurCsResources() {
+      if (st.blurCsFailed || st.lost || B.stopped) return false;
+      if (st.bglBlurCs && st.blurCsLayout && st.blurCsMod) return true;
+      if (typeof device.createComputePipelineAsync !== 'function') {
+        st.blurCsFailed = true;
+        return false;
+      }
+      const hasScopes = typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
+      const gen = st.gen;
+      if (hasScopes) {
+        device.pushErrorScope('validation');
+        device.pushErrorScope('internal');
+      }
+      try {
+        const WGPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
+        st.bglBlurCs = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: WGPU_STAGE_COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } },
+            { binding: 1, visibility: WGPU_STAGE_COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+            { binding: 2, visibility: WGPU_STAGE_COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+            { binding: 3, visibility: WGPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+            { binding: 4, visibility: WGPU_STAGE_COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d' } },
+          ],
+        });
+        st.blurCsLayout = device.createPipelineLayout({ bindGroupLayouts: [st.bglBlurCs] });
+        st.blurCsMod = device.createShaderModule({ label: 'invar-blur-cs', code: WGPU_BLUR_COMPUTE_WGSL });
+      } catch (err) {
+        if (hasScopes) {
+          Promise.all([device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+        }
+        st.blurCsFailed = true;
+        st.blurCsReady = false;
+        H.log('invar webgpu blur compute setup failed (staying on render pass): ' + err);
+        return false;
+      }
+      if (hasScopes) {
+        Promise.all([device.popErrorScope(), device.popErrorScope()]).then((errs) => {
+          if (st.lost || B.stopped || st.gen !== gen || B.deviceGen !== gen) return;
+          const hit = errs && errs.find(Boolean);
+          if (hit) {
+            st.blurCsFailed = true;
+            st.blurCsReady = false;
+            H.log('invar webgpu blur compute setup scope error (staying on render pass): ' + (hit.message || hit));
+          }
+        }, () => {});
+      }
+      return true;
+    }
+
+    function ensureBlurCsPipelinesAsync() {
+      if (st.blurCsReady || st.blurCsCompiling || st.blurCsFailed || st.lost || B.stopped) return;
+      if (!ensureBlurCsResources()) return;
+      st.blurCsCompiling = true;
+      const gen = st.gen;
+      const entries = ['cs_down2_crop', 'cs_down4_crop', 'cs_blur_hv', 'cs_blur_hv_wide', 'cs_blur_hv_dual'];
+      Promise.all(entries.map((entryPoint) =>
+        device.createComputePipelineAsync({
+          layout: st.blurCsLayout,
+          compute: { module: st.blurCsMod, entryPoint },
+        })
+      )).then((pipes) => {
+        st.blurCsCompiling = false;
+        if (st.lost || B.stopped || st.gen !== gen || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+        if (!pipes || pipes.some((p) => !p)) {
+          st.blurCsFailed = true;
+          return;
+        }
+        st.blurCsPipes = {
+          down2: pipes[0],
+          down4: pipes[1],
+          blurHv: pipes[2],
+          blurHvWide: pipes[3],
+          blurHvDual: pipes[4],
+        };
+        st.blurCsReady = true;
+      }, (err) => {
+        st.blurCsCompiling = false;
+        st.blurCsFailed = true;
+        H.log('invar webgpu blur compute compile failed (staying on render pass): ' + err);
+      });
+    }
+
+    function canComputeBlurSg(sg) {
+      if (!(sg > 0.3)) return true;
+      const n = Math.ceil(sg * 3.0);
+      return (n + (n & 1)) <= WGPU_CS_BLUR_MAX_R;
+    }
+
+    function isComputeBlurReady(syncCompile = false) {
+      if (H.env('MBUI_WEB_COMPUTE_BLUR') === '0') return false;
+      if (st.blurCsFailed || st.lost || B.stopped) return false;
+      if (st.blurCsReady && st.blurCsPipes) return true;
+      if (!syncCompile) ensureBlurCsPipelinesAsync();
+      return false;
+    }
+
+    function wgpuBlurCsDispatch(cpass, state, pipe, srcView, srcTexW, srcTexH, ox, oy, sw, sh, dstView, dw, dh, sg = 0, lv3View = null, dualMix = 0, dualBoxOff = 0, lv3MapX = 0, lv3MapY = 0, lv3InvW = 0, lv3InvH = 0, lv3MaxU = 0, lv3MaxV = 0, clearBorder = 0) {
+      const slot = state.blurCsCursor++;
+      const capRes = ensureBlurCsUboCapacity(state.blurCsCursor);
+      if (capRes === 0) return -1;
+      if (capRes === 2) state.grew = true;
+      const off = slot * st.blurCsUboFloats;
+      const cpu = st.blurCsUboCpu;
+      const u32 = st.blurCsUboU32;
+      u32[off + 0] = sw >>> 0;
+      u32[off + 1] = sh >>> 0;
+      u32[off + 2] = dw >>> 0;
+      u32[off + 3] = dh >>> 0;
+      cpu[off + 4] = ox;
+      cpu[off + 5] = oy;
+      cpu[off + 6] = 1 / srcTexW;
+      cpu[off + 7] = 1 / srcTexH;
+      cpu[off + 8] = sg;
+      cpu[off + 9] = dualMix;
+      cpu[off + 10] = dualBoxOff;
+      cpu[off + 11] = clearBorder;
+      cpu[off + 12] = lv3MapX;
+      cpu[off + 13] = lv3MapY;
+      cpu[off + 14] = lv3InvW;
+      cpu[off + 15] = lv3InvH;
+      cpu[off + 16] = lv3MaxU;
+      cpu[off + 17] = lv3MaxV;
+      cpu[off + 18] = 0;
+      cpu[off + 19] = 0;
+      const v3 = lv3View || st.standView;
+      const bg = wmGetOrCreate(blurCsBgCache, [st.blurCsUboBuf, srcView, v3, dstView], () => device.createBindGroup({
+        layout: st.bglBlurCs,
+        entries: [
+          { binding: 0, resource: { buffer: st.blurCsUboBuf, offset: 0, size: 80 } },
+          { binding: 1, resource: srcView },
+          { binding: 2, resource: v3 },
+          { binding: 3, resource: linearClamp },
+          { binding: 4, resource: dstView },
+        ],
+      }));
+      cpass.setPipeline(pipe);
+      cpass.setBindGroup(0, bg, [slot * st.blurCsUboStride]);
+      const isStrip = pipe === st.blurCsPipes.blurHv || pipe === st.blurCsPipes.blurHvWide || pipe === st.blurCsPipes.blurHvDual;
+      const effW = clearBorder ? (dw + 2) : dw;
+      const effH = clearBorder ? (dh + 2) : dh;
+      const wgW = isStrip ? ((effW + 3) >> 2) : ((effW + 15) >> 4);
+      const wgH = isStrip ? ((effH + 63) >> 6) : ((effH + 15) >> 4);
+      cpass.dispatchWorkgroups(Math.max(1, wgW), Math.max(1, wgH), 1);
+      return 1;
+    }
+
     function ensureAdUboCapacity(slotsNeeded) {
       if (slotsNeeded <= st.adUboCap) return 1;
       const needBytes = slotsNeeded * st.adUboStride;
@@ -5806,31 +6330,46 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
     }
 
-    function ensureWgpuLevels(ww, w, h, lv0Fmt, state = null) {
-      const needW = Math.max(ww.lvW || 0, w);
-      const needH = Math.max(ww.lvH || 0, h);
-      if (ww.lv && ww.lvTmp && ww.lvW >= w && ww.lvH >= h && ww.lv[0].fmt === lv0Fmt) return;
-      if (ww.lv) { for (const x of ww.lv) if (x && x.tex) deferTexDestroy(state, x.tex); }
-      if (ww.lvTmp) { for (const x of ww.lvTmp) if (x && x.tex) deferTexDestroy(state, x.tex); }
-      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
-      const w1 = (needW + 1) >> 1, h1 = (needH + 1) >> 1;
-      const w2 = (w1 + 1) >> 1, h2 = (h1 + 1) >> 1;
-      const w3 = (w2 + 1) >> 1, h3 = (h2 + 1) >> 1;
-      ww.lv = [
-        makeWgpuTexEntry(needW, needH, lv0Fmt, usage),
-        makeWgpuTexEntry(w1, h1, 'rgb10a2unorm', usage),
-        makeWgpuTexEntry(w2, h2, 'rgb10a2unorm', usage),
-        makeWgpuTexEntry(w3, h3, 'rgb10a2unorm', usage),
-        makeWgpuTexEntry(needW, needH, 'rgb10a2unorm', usage),
-      ];
-      ww.lvTmp = [
-        null,
-        makeWgpuTexEntry(w1, h1, 'rgb10a2unorm', usage),
-        makeWgpuTexEntry(w2, h2, 'rgb10a2unorm', usage),
-        makeWgpuTexEntry(w3, h3, 'rgb10a2unorm', usage),
-      ];
-      ww.lvW = needW;
-      ww.lvH = needH;
+    function ensureWgpuLevels(ww, w, h, lv0Fmt, pyFmt, state = null) {
+      if (!ww.lvSets) ww.lvSets = new Map();
+      const key = lv0Fmt + ':' + pyFmt;
+      let entry = ww.lvSets.get(key);
+      if (!entry || entry.w < w || entry.h < h) {
+        const needW = Math.max(entry ? entry.w : 0, w);
+        const needH = Math.max(entry ? entry.h : 0, h);
+        if (entry) {
+          if (entry.lv) { for (const x of entry.lv) if (x && x.tex) deferTexDestroy(state, x.tex); }
+          if (entry.lvTmp) { for (const x of entry.lvTmp) if (x && x.tex) deferTexDestroy(state, x.tex); }
+        }
+        const usageFor = (fmt) => WGPU_TEX_RENDER | WGPU_TEX_BINDING | (fmt === 'rgba8unorm' ? WGPU_TEX_STORAGE : 0) | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+        const u0 = usageFor(lv0Fmt);
+        const uPy = usageFor(pyFmt);
+        const w1 = (needW + 1) >> 1, h1 = (needH + 1) >> 1;
+        const w2 = (w1 + 1) >> 1, h2 = (h1 + 1) >> 1;
+        const w3 = (w2 + 1) >> 1, h3 = (h2 + 1) >> 1;
+        entry = {
+          lv: [
+            makeWgpuTexEntry(needW, needH, lv0Fmt, u0),
+            makeWgpuTexEntry(w1, h1, pyFmt, uPy),
+            makeWgpuTexEntry(w2, h2, pyFmt, uPy),
+            makeWgpuTexEntry(w3, h3, pyFmt, uPy),
+            makeWgpuTexEntry(needW, needH, pyFmt, uPy),
+          ],
+          lvTmp: [
+            null,
+            makeWgpuTexEntry(w1, h1, pyFmt, uPy),
+            makeWgpuTexEntry(w2, h2, pyFmt, uPy),
+            makeWgpuTexEntry(w3, h3, pyFmt, uPy),
+          ],
+          w: needW,
+          h: needH,
+        };
+        ww.lvSets.set(key, entry);
+      }
+      ww.lv = entry.lv;
+      ww.lvTmp = entry.lvTmp;
+      ww.lvW = entry.w;
+      ww.lvH = entry.h;
     }
 
     function ensureWgpuLensLevels(ww, w, h, state = null) {
@@ -5838,7 +6377,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const needW = Math.max(ww.lensW || 0, w);
       const needH = Math.max(ww.lensH || 0, h);
       if (ww.lensLv) { for (const x of ww.lensLv) if (x && x.tex) deferTexDestroy(state, x.tex); }
-      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC;
+      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_STORAGE | WGPU_TEX_COPY_SRC;
       const w1 = (needW + 1) >> 1, h1 = (needH + 1) >> 1;
       const w2 = (w1 + 1) >> 1, h2 = (h1 + 1) >> 1;
       ww.lensLv = [
@@ -5866,7 +6405,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const needW = Math.max(ww.blPyW || 0, w);
       const needH = Math.max(ww.blPyH || 0, h);
       if (ww.blPy) { for (const x of ww.blPy) if (x && x.tex) deferTexDestroy(state, x.tex); }
-      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_STORAGE | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
       const w1 = (needW + 1) >> 1, h1 = (needH + 1) >> 1;
       const w2 = (w1 + 1) >> 1, h2 = (h1 + 1) >> 1;
       const w3 = (w2 + 1) >> 1, h3 = (h2 + 1) >> 1;
@@ -5961,12 +6500,18 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const slots = ensureWgpuGlassSlots(ww);
       const src = wgpuGrabBlurred(ww, m);
       let best = -1, bestClock = Infinity;
+      let matchBest = -1, matchClock = Infinity;
       for (let i = 0; i < GLASS_SLOTS; i++) {
         if (pinnedSet && pinnedSet.has(i)) continue;
         const s = slots[i];
         if (!s.valid) { best = i; break; }
         if (s.lastFrame < bestClock) { bestClock = s.lastFrame; best = i; }
+        if (s.tex && s.bw === src.w && s.bh === src.h && s.fmt === src.fmt && s.lastFrame < matchClock) {
+          matchClock = s.lastFrame;
+          matchBest = i;
+        }
       }
+      if (best >= 0 && slots[best].valid && matchBest >= 0 && (matchClock === bestClock || matchClock < frameClock - 1)) best = matchBest;
       if (best < 0) best = 0;
       const s = slots[best];
       // Zero-copy O(1) texture pointer swap (matching WebGL2 slotFill):
@@ -5986,7 +6531,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         src.view = prevView;
       } else {
         if (prevTex) deferTexDestroy(state, prevTex);
-        const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+        const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | (src.fmt === 'rgba8unorm' ? WGPU_TEX_STORAGE : 0) | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
         const fresh = device.createTexture({ size: [src.w, src.h, 1], format: src.fmt, usage });
         src.tex = fresh;
         src.view = fresh.createView();
@@ -6078,49 +6623,123 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 1;
     }
 
-    function wgpuBlurGlass(enc, state, ww, targetView, targetFmt, m) {
+    function wgpuBlurGlass(enc, state, ww, targetView, targetFmt, targetW, targetH, m, syncCompile = false) {
       const w = m.w, h = m.h, k = m.k, contained = m.contained;
       const py0 = m.top - (m.pb0 + h);
       const fusedOn = H.env('MBUI_WEB_BLUR_FUSED') !== '0' && H.env('MBUI_BLUR_FUSED') !== '0';
-      ensureWgpuLevels(ww, w, h, targetFmt, state);
-      if (wgpuBlitPass(enc, state, targetView, ww.lv[0].view, targetFmt, w, h, m.px0, py0) < 0) return -1;
+      const csReady = !m.through && isComputeBlurReady(syncCompile);
+      const csP = csReady ? st.blurCsPipes : null;
+      const canSkipBlit = csReady && !contained && !m.progressive && (k >= 1 || ((m.dualScale || m.sg > 0.3) && canComputeBlurSg(m.sg)));
+      const lv0Fmt = m.through ? targetFmt : 'rgba8unorm';
+      const pyFmt = m.through ? 'rgb10a2unorm' : 'rgba8unorm';
+      ensureWgpuLevels(ww, w, h, lv0Fmt, pyFmt, state);
+      if (!canSkipBlit) {
+        if (wgpuBlitPass(enc, state, targetView, ww.lv[0].view, ww.lv[0].fmt, w, h, m.px0, py0) < 0) return -1;
+      }
       const [lw, lh] = grabLevels(m);
       const lv = ww.lv;
       const lvTmp = ww.lvTmp;
+      let cpass = null;
+      const ensureCpass = () => { if (!cpass) cpass = enc.beginComputePass(); return cpass; };
+      const endCpass = () => { if (cpass) { cpass.end(); cpass = null; } };
+
       if (m.dualScale) {
-        if (wgpuPostPass(enc, state, lv[0], lw[0], lh[0], lv[1], lw[1], lh[1], 1, 0, 0, 0) < 0) return -1;
         const wsp = (m.dualWsp > 0 ? m.dualWsp : 14.0) * rtScale();
         const wsk = wsp / 8.0;
         const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
         const wsg = Math.sqrt(Math.max(wsk * wsk - wpre, 0.0));
-        if (k === 1 && wsg >= MB_X4_SG && fusedOn) {
-          if (wgpuPostPass(enc, state, lv[1], lw[1], lh[1], lv[3], lw[3], lh[3], 8, 0, 0, 0) < 0) return -1;
+        const useCsWide = csReady && canComputeBlurSg(wsg);
+        if (csReady) {
+          const cp = ensureCpass();
+          if (canSkipBlit) {
+            if (wgpuBlurCsDispatch(cp, state, csP.down2, targetView, targetW, targetH, m.px0, py0, w, h, lv[1].view, lw[1], lh[1]) < 0) { endCpass(); return -1; }
+          } else {
+            if (wgpuBlurCsDispatch(cp, state, csP.down2, lv[0].view, lv[0].w, lv[0].h, 0, 0, lw[0], lh[0], lv[1].view, lw[1], lh[1]) < 0) { endCpass(); return -1; }
+          }
+          const dst3 = (wsg > 0.3 && useCsWide) ? lvTmp[3] : lv[3];
+          if (k === 1 && wsg >= MB_X4_SG && fusedOn) {
+            if (wgpuBlurCsDispatch(cp, state, csP.down4, lv[1].view, lv[1].w, lv[1].h, 0, 0, lw[1], lh[1], dst3.view, lw[3], lh[3]) < 0) { endCpass(); return -1; }
+          } else {
+            if (wgpuBlurCsDispatch(cp, state, csP.down2, lv[1].view, lv[1].w, lv[1].h, 0, 0, lw[1], lh[1], lv[2].view, lw[2], lh[2]) < 0) { endCpass(); return -1; }
+            if (wgpuBlurCsDispatch(cp, state, csP.down2, lv[2].view, lv[2].w, lv[2].h, 0, 0, lw[2], lh[2], dst3.view, lw[3], lh[3]) < 0) { endCpass(); return -1; }
+          }
+          if (wsg > 0.3) {
+            if (useCsWide) {
+              if (wgpuBlurCsDispatch(cp, state, csP.blurHvWide, lvTmp[3].view, lvTmp[3].w, lvTmp[3].h, 0, 0, lw[3], lh[3], lv[3].view, lw[3], lh[3], wsg) < 0) { endCpass(); return -1; }
+            } else {
+              endCpass();
+              if (wgpuPostPass(enc, state, lv[3], lw[3], lh[3], lvTmp[3], lw[3], lh[3], 6, wsg, 1, 0) < 0) return -1;
+              if (wgpuPostPass(enc, state, lvTmp[3], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1) < 0) return -1;
+            }
+          }
         } else {
-          for (let j = 2; j <= 3; j++) {
-            if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+          if (wgpuPostPass(enc, state, lv[0], lw[0], lh[0], lv[1], lw[1], lh[1], 1, 0, 0, 0) < 0) return -1;
+          if (k === 1 && wsg >= MB_X4_SG && fusedOn) {
+            if (wgpuPostPass(enc, state, lv[1], lw[1], lh[1], lv[3], lw[3], lh[3], 8, 0, 0, 0) < 0) return -1;
+          } else {
+            for (let j = 2; j <= 3; j++) {
+              if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+            }
+          }
+          if (wsg > 0.3) {
+            if (wgpuPostPass(enc, state, lv[3], lw[3], lh[3], lvTmp[3], lw[3], lh[3], 6, wsg, 1, 0) < 0) return -1;
+            if (wgpuPostPass(enc, state, lvTmp[3], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1) < 0) return -1;
           }
         }
-        if (wsg > 0.3) {
-          if (wgpuPostPass(enc, state, lv[3], lw[3], lh[3], lvTmp[3], lw[3], lh[3], 6, wsg, 1, 0) < 0) return -1;
-          if (wgpuPostPass(enc, state, lvTmp[3], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1) < 0) return -1;
-        }
-        const dual = blurParams;
-        dual.fill(0);
         const d3 = 1 << (3 - k);
         const tw3 = lv[3].w, th3 = lv[3].h;
-        dual[16] = (lw[3] - 0.5) / tw3;
-        dual[17] = (lh[3] - 0.5) / th3;
-        dual[18] = 1.0 - m.dualW;
-        dual[19] = k > 0 ? 0.277 : 0.0;
-        dual[20] = 1.0 / (d3 * tw3); dual[21] = 1.0 / (d3 * th3);
-        dual[22] = 1.0 / tw3;        dual[23] = 1.0 / th3;
+        const lv3MaxU = (lw[3] - 0.5) / tw3;
+        const lv3MaxV = (lh[3] - 0.5) / th3;
+        const dualMix = 1.0 - m.dualW;
+        const dualBoxOff = k > 0 ? 0.277 : 0.0;
+        const lv3MapX = 1.0 / (d3 * tw3);
+        const lv3MapY = 1.0 / (d3 * th3);
+        const lv3InvW = 1.0 / tw3;
+        const lv3InvH = 1.0 / th3;
         const dualCut = k > 0 ? 0.55 : 0.3;
         const tmpK = k > 0 ? lvTmp[k] : lv[4];
         if (m.sg > dualCut) {
-          if (wgpuPostPass(enc, state, lv[k], lw[k], lh[k], tmpK, lw[k], lh[k], 2, m.sg, 1, 0) < 0) return -1;
-          if (wgpuPostPass(enc, state, tmpK, lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1, false, dual, null, null, lv[3]) < 0) return -1;
+          if (csReady && canComputeBlurSg(m.sg)) {
+            const cp = ensureCpass();
+            if (canSkipBlit && k === 0) {
+              if (wgpuBlurCsDispatch(cp, state, csP.blurHvDual, targetView, targetW, targetH, m.px0, py0, w, h, lv[0].view, lw[0], lh[0], m.sg, lv[3].view, dualMix, dualBoxOff, lv3MapX, lv3MapY, lv3InvW, lv3InvH, lv3MaxU, lv3MaxV) < 0) { endCpass(); return -1; }
+            } else {
+              if (wgpuBlurCsDispatch(cp, state, csP.blurHvDual, lv[k].view, lv[k].w, lv[k].h, 0, 0, lw[k], lh[k], tmpK.view, lw[k], lh[k], m.sg, lv[3].view, dualMix, dualBoxOff, lv3MapX, lv3MapY, lv3InvW, lv3InvH, lv3MaxU, lv3MaxV) < 0) { endCpass(); return -1; }
+              if (k > 0) { const swp = lv[k]; lv[k] = lvTmp[k]; lvTmp[k] = swp; }
+              else { const swp = lv[0]; lv[0] = lv[4]; lv[4] = swp; }
+            }
+            endCpass();
+          } else {
+            endCpass();
+            const dual = blurParams;
+            dual.fill(0);
+            dual[16] = lv3MaxU; dual[17] = lv3MaxV;
+            dual[18] = dualMix; dual[19] = dualBoxOff;
+            dual[20] = lv3MapX; dual[21] = lv3MapY;
+            dual[22] = lv3InvW; dual[23] = lv3InvH;
+            if (wgpuPostPass(enc, state, lv[k], lw[k], lh[k], tmpK, lw[k], lh[k], 2, m.sg, 1, 0) < 0) return -1;
+            if (wgpuPostPass(enc, state, tmpK, lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1, false, dual, null, null, lv[3]) < 0) return -1;
+          }
         } else {
-          if (wgpuPostPass(enc, state, lv[k], lw[k], lh[k], tmpK, lw[k], lh[k], 5, 0.0, 0, 0, false, dual, null, null, lv[3]) < 0) return -1;
+          if (csReady) {
+            const cp = ensureCpass();
+            const sView = (canSkipBlit && k === 0) ? targetView : lv[k].view;
+            const sW = (canSkipBlit && k === 0) ? targetW : lv[k].w;
+            const sH = (canSkipBlit && k === 0) ? targetH : lv[k].h;
+            const sOx = (canSkipBlit && k === 0) ? m.px0 : 0;
+            const sOy = (canSkipBlit && k === 0) ? py0 : 0;
+            if (wgpuBlurCsDispatch(cp, state, csP.blurHvDual, sView, sW, sH, sOx, sOy, lw[k], lh[k], tmpK.view, lw[k], lh[k], 0.0, lv[3].view, dualMix, dualBoxOff, lv3MapX, lv3MapY, lv3InvW, lv3InvH, lv3MaxU, lv3MaxV) < 0) { endCpass(); return -1; }
+            endCpass();
+          } else {
+            endCpass();
+            const dual = blurParams;
+            dual.fill(0);
+            dual[16] = lv3MaxU; dual[17] = lv3MaxV;
+            dual[18] = dualMix; dual[19] = dualBoxOff;
+            dual[20] = lv3MapX; dual[21] = lv3MapY;
+            dual[22] = lv3InvW; dual[23] = lv3InvH;
+            if (wgpuPostPass(enc, state, lv[k], lw[k], lh[k], tmpK, lw[k], lh[k], 5, 0.0, 0, 0, false, dual, null, null, lv[3]) < 0) return -1;
+          }
         }
         return 1;
       }
@@ -6131,22 +6750,34 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
           const needVar = Math.max(targetPx * targetPx - haveVar, 0);
           const sgJ = Math.sqrt(needVar) / (1 << j);
-          const small = lw[j] * lh[j] <= MB_BLUR_2D_PX;
-          const onePass = fusedOn && sgJ > 0.3 && (small ? sgJ <= MB_BLUR_2D_SG : sgJ <= MB_BLUR_7X7_SG);
           const tmpJ = lvTmp[j];
-          if (onePass) {
-            if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], tmpJ, lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
-            blur2dLooks(sgJ, !small, blurParams);
-            if (wgpuPostPass(enc, state, tmpJ, lw[j], lh[j], lv[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams) < 0) return -1;
-          } else {
-            if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+          if (csReady && (sgJ <= 0.3 || canComputeBlurSg(sgJ))) {
+            const cp = ensureCpass();
             if (sgJ > 0.3) {
-              if (wgpuPostPass(enc, state, lv[j], lw[j], lh[j], tmpJ, lw[j], lh[j], 2, sgJ, 1, 0) < 0) return -1;
-              if (wgpuPostPass(enc, state, tmpJ, lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1) < 0) return -1;
+              if (wgpuBlurCsDispatch(cp, state, csP.down2, lv[j - 1].view, lv[j - 1].w, lv[j - 1].h, 0, 0, lw[j - 1], lh[j - 1], tmpJ.view, lw[j], lh[j]) < 0) { endCpass(); return -1; }
+              if (wgpuBlurCsDispatch(cp, state, csP.blurHv, tmpJ.view, tmpJ.w, tmpJ.h, 0, 0, lw[j], lh[j], lv[j].view, lw[j], lh[j], sgJ) < 0) { endCpass(); return -1; }
+            } else {
+              if (wgpuBlurCsDispatch(cp, state, csP.down2, lv[j - 1].view, lv[j - 1].w, lv[j - 1].h, 0, 0, lw[j - 1], lh[j - 1], lv[j].view, lw[j], lh[j]) < 0) { endCpass(); return -1; }
+            }
+          } else {
+            endCpass();
+            const small = lw[j] * lh[j] <= MB_BLUR_2D_PX;
+            const onePass = fusedOn && sgJ > 0.3 && (small ? sgJ <= MB_BLUR_2D_SG : sgJ <= MB_BLUR_7X7_SG);
+            if (onePass) {
+              if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], tmpJ, lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+              blur2dLooks(sgJ, !small, blurParams);
+              if (wgpuPostPass(enc, state, tmpJ, lw[j], lh[j], lv[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams) < 0) return -1;
+            } else {
+              if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+              if (sgJ > 0.3) {
+                if (wgpuPostPass(enc, state, lv[j], lw[j], lh[j], tmpJ, lw[j], lh[j], 2, sgJ, 1, 0) < 0) return -1;
+                if (wgpuPostPass(enc, state, tmpJ, lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1) < 0) return -1;
+              }
             }
           }
           prevVar = Math.max(haveVar, targetPx * targetPx);
         }
+        endCpass();
         const sc = rtScale();
         const prog = blurParams;
         prog.fill(0);
@@ -6173,17 +6804,60 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         edgeCopy[2] = 1 / sc; edgeCopy[3] = 1 / sc;
         if (wgpuPostPass(enc, state, lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, edgeCopy) < 0) return -1;
       }
-      if (k >= 2 && !contained && m.sg > 0.3 && (k >= 3 || m.sg >= MB_X4_SG) && fusedOn) {
-        if (wgpuPostPass(enc, state, lv[0], lw[0], lh[0], lv[2], lw[2], lh[2], 8, 0, 0, 0) < 0) return -1;
-        for (let j = 3; j <= k; j++) {
-          if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+      const needFinalBlur = m.sg > 0.3;
+      const useCsFinalBlur = needFinalBlur && csReady && canComputeBlurSg(m.sg);
+      if (csReady && (k >= 1 || useCsFinalBlur)) {
+        const cp = ensureCpass();
+        if (k >= 2 && !contained && needFinalBlur && (k >= 3 || m.sg >= MB_X4_SG) && fusedOn) {
+          const dst2 = (k === 2 && useCsFinalBlur) ? lvTmp[2] : lv[2];
+          if (canSkipBlit) {
+            if (wgpuBlurCsDispatch(cp, state, csP.down4, targetView, targetW, targetH, m.px0, py0, w, h, dst2.view, lw[2], lh[2]) < 0) { endCpass(); return -1; }
+          } else {
+            if (wgpuBlurCsDispatch(cp, state, csP.down4, lv[0].view, lv[0].w, lv[0].h, 0, 0, lw[0], lh[0], dst2.view, lw[2], lh[2]) < 0) { endCpass(); return -1; }
+          }
+          for (let j = 3; j <= k; j++) {
+            const dstJ = (j === k && useCsFinalBlur) ? lvTmp[j] : lv[j];
+            if (wgpuBlurCsDispatch(cp, state, csP.down2, lv[j - 1].view, lv[j - 1].w, lv[j - 1].h, 0, 0, lw[j - 1], lh[j - 1], dstJ.view, lw[j], lh[j]) < 0) { endCpass(); return -1; }
+          }
+        } else {
+          for (let j = 1; j <= k; j++) {
+            const dstJ = (j === k && useCsFinalBlur) ? lvTmp[j] : lv[j];
+            if (j === 1 && canSkipBlit) {
+              if (wgpuBlurCsDispatch(cp, state, csP.down2, targetView, targetW, targetH, m.px0, py0, w, h, dstJ.view, lw[1], lh[1]) < 0) { endCpass(); return -1; }
+            } else {
+              const srcJ = (j === 1 && contained) ? lv[4] : lv[j - 1];
+              if (wgpuBlurCsDispatch(cp, state, csP.down2, srcJ.view, srcJ.w, srcJ.h, 0, 0, lw[j - 1], lh[j - 1], dstJ.view, lw[j], lh[j]) < 0) { endCpass(); return -1; }
+            }
+          }
         }
+        if (useCsFinalBlur) {
+          if (k === 0) {
+            if (canSkipBlit) {
+              if (wgpuBlurCsDispatch(cp, state, csP.blurHv, targetView, targetW, targetH, m.px0, py0, w, h, lv[0].view, lw[0], lh[0], m.sg) < 0) { endCpass(); return -1; }
+            } else {
+              if (wgpuBlurCsDispatch(cp, state, csP.blurHv, lv[4].view, lv[4].w, lv[4].h, 0, 0, lw[0], lh[0], lv[0].view, lw[0], lh[0], m.sg) < 0) { endCpass(); return -1; }
+              const swp = lv[4]; lv[4] = lv[0]; lv[0] = swp;
+            }
+          } else {
+            if (wgpuBlurCsDispatch(cp, state, csP.blurHv, lvTmp[k].view, lvTmp[k].w, lvTmp[k].h, 0, 0, lw[k], lh[k], lv[k].view, lw[k], lh[k], m.sg) < 0) { endCpass(); return -1; }
+          }
+          endCpass();
+          return 1;
+        }
+        endCpass();
       } else {
-        for (let j = 1; j <= k; j++) {
-          if (wgpuPostPass(enc, state, j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+        if (k >= 2 && !contained && needFinalBlur && (k >= 3 || m.sg >= MB_X4_SG) && fusedOn) {
+          if (wgpuPostPass(enc, state, lv[0], lw[0], lh[0], lv[2], lw[2], lh[2], 8, 0, 0, 0) < 0) return -1;
+          for (let j = 3; j <= k; j++) {
+            if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+          }
+        } else {
+          for (let j = 1; j <= k; j++) {
+            if (wgpuPostPass(enc, state, j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+          }
         }
       }
-      if (m.sg > 0.3) {
+      if (needFinalBlur) {
         const from = wgpuGrabBlurred(ww, m), tmp = contained && k === 0 ? lv[0] : (k > 0 ? lvTmp[k] : lv[4]);
         if (wgpuPostPass(enc, state, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m.sg, 1, 0) < 0) return -1;
         if (wgpuPostPass(enc, state, tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m.sg, 0, 1) < 0) return -1;
@@ -6498,6 +7172,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return 1;
       };
 
+      const frameGlassClock = ++B.glassSlotsClock;
       const renderRegion = (clipRect, drawBg) => {
         curTargetTex = origTargetTex;
         curTargetView = origTargetView;
@@ -6545,7 +7220,6 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         const donorOf = (hasGlass && n > 0) ? B.donorOfBuf : null;
         const donors = new Map();
         const pinnedSlots = new Set();
-        const frameGlassClock = ++B.glassSlotsClock;
         const bstack = [];
         let bover = 0;
         let bound = 0, shows = false;
@@ -6612,14 +7286,49 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 lw[j] = (lw[j - 1] + 1) >> 1;
                 lh[j] = (lh[j - 1] + 1) >> 1;
               }
-              // Blit L.w x L.h into blPy[0] with loadOp:'clear' so padding outside L.w x L.h is transparent black.
-              if (wgpuBlitPass(enc, state, ww.blTex[depth].view, ww.blPy[0].view, 'rgba8unorm', L.w, L.h, L.px0, L.py0) < 0) return -1;
-              for (let j = 1; j <= k; j++) {
-                if (wgpuPostPass(enc, state, ww.blPy[j - 1], lw[j - 1], lh[j - 1], ww.blPy[j], lw[j], lh[j], 1, 0, 0, 0, true) < 0) return -1;
-              }
-              if (sg > 0.3) {
-                if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
-                if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
+              const csReady = isComputeBlurReady(syncCompile);
+              const useCsBlur = csReady && canComputeBlurSg(sg);
+              const canSkipBlit = csReady && (k >= 1 || (sg > 0.3 && useCsBlur));
+              if (canSkipBlit) {
+                const csP = st.blurCsPipes;
+                const cp = enc.beginComputePass();
+                if (k === 0) {
+                  if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.blTex[depth].view, tw, th, L.px0, L.py0, L.w, L.h, ww.blPy[0].view, L.w, L.h, sg, null, 0, 0, 0, 0, 0, 0, 0, 0, 1) < 0) { cp.end(); return -1; }
+                  cp.end();
+                } else {
+                  for (let j = 1; j <= k; j++) {
+                    const sView = j === 1 ? ww.blTex[depth].view : ww.blPy[j - 1].view;
+                    const sW = j === 1 ? tw : ww.blPy[j - 1].w;
+                    const sH = j === 1 ? th : ww.blPy[j - 1].h;
+                    const sOx = j === 1 ? L.px0 : 0;
+                    const sOy = j === 1 ? L.py0 : 0;
+                    const dstE = (j === k && sg > 0.3 && useCsBlur) ? ww.blPy[4] : ww.blPy[j];
+                    const cb = (j === k && !(sg > 0.3)) ? 1 : 0;
+                    if (wgpuBlurCsDispatch(cp, state, csP.down2, sView, sW, sH, sOx, sOy, lw[j - 1], lh[j - 1], dstE.view, lw[j], lh[j], 0, null, 0, 0, 0, 0, 0, 0, 0, 0, cb) < 0) { cp.end(); return -1; }
+                  }
+                  if (sg > 0.3) {
+                    if (useCsBlur) {
+                      if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.blPy[4].view, ww.blPy[4].w, ww.blPy[4].h, 0, 0, lw[k], lh[k], ww.blPy[k].view, lw[k], lh[k], sg, null, 0, 0, 0, 0, 0, 0, 0, 0, 1) < 0) { cp.end(); return -1; }
+                      cp.end();
+                    } else {
+                      cp.end();
+                      if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
+                      if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
+                    }
+                  } else {
+                    cp.end();
+                  }
+                }
+              } else {
+                // Blit L.w x L.h into blPy[0] with loadOp:'clear' so padding outside L.w x L.h is transparent black.
+                if (wgpuBlitPass(enc, state, ww.blTex[depth].view, ww.blPy[0].view, 'rgba8unorm', L.w, L.h, L.px0, L.py0) < 0) return -1;
+                for (let j = 1; j <= k; j++) {
+                  if (wgpuPostPass(enc, state, ww.blPy[j - 1], lw[j - 1], lh[j - 1], ww.blPy[j], lw[j], lh[j], 1, 0, 0, 0, true) < 0) return -1;
+                }
+                if (sg > 0.3) {
+                  if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
+                  if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
+                }
               }
             }
             let parent = bstack.length - 1;
@@ -6787,23 +7496,57 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             const lh = [ph, (ph + 1) >> 1, (((ph + 1) >> 1) + 1) >> 1];
             const sp = blurPt * scF;
             let { k: lk, sg } = blurDownsamplePlan(sp, 2, true);
+            let lensOut = ww.lensLv[0];
             if (sp > 0.25) {
-              for (let j = 1; j <= lk; j++) {
-                if (wgpuPostPass(enc, state, ww.lensLv[j - 1], lw[j - 1], lh[j - 1], ww.lensLv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
-              }
-              if (sg > 0.3) {
-                if (wgpuPostPass(enc, state, ww.lensLv[lk], lw[lk], lh[lk], ww.lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0) < 0) return -1;
-                if (wgpuPostPass(enc, state, ww.lensLv[3], lw[lk], lh[lk], ww.lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1) < 0) return -1;
+              const csReady = isComputeBlurReady(syncCompile);
+              const useCsBlur = csReady && canComputeBlurSg(sg);
+              if (csReady && (lk > 0 || sg > 0.3)) {
+                const csP = st.blurCsPipes;
+                const cp = enc.beginComputePass();
+                for (let j = 1; j <= lk; j++) {
+                  const dstE = (j === lk && sg > 0.3 && useCsBlur) ? ww.lensLv[3] : ww.lensLv[j];
+                  if (wgpuBlurCsDispatch(cp, state, csP.down2, ww.lensLv[j - 1].view, ww.lensLv[j - 1].w, ww.lensLv[j - 1].h, 0, 0, lw[j - 1], lh[j - 1], dstE.view, lw[j], lh[j]) < 0) { cp.end(); return -1; }
+                }
+                if (sg > 0.3) {
+                  if (useCsBlur) {
+                    if (lk === 0) {
+                      if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.lensLv[0].view, ww.lensLv[0].w, ww.lensLv[0].h, 0, 0, lw[0], lh[0], ww.lensLv[3].view, lw[0], lh[0], sg) < 0) { cp.end(); return -1; }
+                      lensOut = ww.lensLv[3];
+                    } else {
+                      if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.lensLv[3].view, ww.lensLv[3].w, ww.lensLv[3].h, 0, 0, lw[lk], lh[lk], ww.lensLv[lk].view, lw[lk], lh[lk], sg) < 0) { cp.end(); return -1; }
+                      lensOut = ww.lensLv[lk];
+                    }
+                    cp.end();
+                  } else {
+                    cp.end();
+                    if (wgpuPostPass(enc, state, ww.lensLv[lk], lw[lk], lh[lk], ww.lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0) < 0) return -1;
+                    if (wgpuPostPass(enc, state, ww.lensLv[3], lw[lk], lh[lk], ww.lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1) < 0) return -1;
+                    lensOut = ww.lensLv[lk];
+                  }
+                } else {
+                  cp.end();
+                  lensOut = ww.lensLv[lk];
+                }
+              } else {
+                for (let j = 1; j <= lk; j++) {
+                  if (wgpuPostPass(enc, state, ww.lensLv[j - 1], lw[j - 1], lh[j - 1], ww.lensLv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+                }
+                if (sg > 0.3) {
+                  if (wgpuPostPass(enc, state, ww.lensLv[lk], lw[lk], lh[lk], ww.lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0) < 0) return -1;
+                  if (wgpuPostPass(enc, state, ww.lensLv[3], lw[lk], lh[lk], ww.lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1) < 0) return -1;
+                }
+                lensOut = ww.lensLv[lk];
               }
             } else {
               lk = 0;
+              lensOut = ww.lensLv[0];
             }
             // Pass 3: composite refracted & SDF-clipped foreground lens onto target
             const prevBd = bdView;
             const prevMap = Float32Array.from(gmap);
             const prevUvc = Float32Array.from(guvc);
-            bdView = ww.lensLv[lk].view;
-            const lwTex = ww.lensLv[lk].w, lhTex = ww.lensLv[lk].h, dLv = 1 << lk;
+            bdView = lensOut.view;
+            const lwTex = lensOut.w, lhTex = lensOut.h, dLv = 1 << lk;
             gmap[0] = scF / dLv / lwTex; gmap[1] = scF / dLv / lhTex;
             gmap[2] = -(ox * scF) / dLv / lwTex; gmap[3] = -(oy * scF) / dLv / lhTex;
             guvc[0] = 0.5 / lwTex; guvc[1] = 0.5 / lhTex;
@@ -6843,13 +7586,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 if (!s) {
                   reblurred = true;
                   endPass();
-                  if (wgpuBlurGlass(enc, state, ww, curTargetView, curFormat, m) < 0) return -1;
+                  if (wgpuBlurGlass(enc, state, ww, curTargetView, curFormat, tw, th, m, syncCompile) < 0) return -1;
                   const filled = wgpuSlotFill(enc, ww, m, frameGlassClock, pinnedSlots, state);
                   s = filled.slot;
                   slotIdx = filled.idx;
                   const canKeep = !B.cutOn || (m.px0 >= cut[0] && m.px0 + m.w <= cut[0] + cut[2] && m.pb0 >= cut[1] && m.pb0 + m.h <= cut[1] + cut[3]);
                   if (known && !B.drewMissing && canKeep) wgpuSlotKeep(s, m, key);
                 } else {
+                  s.lastFrame = frameGlassClock;
                   slotIdx = ww.glassSlots.indexOf(s);
                 }
                 bdView = wgpuShowBlur(m, s.view, s.bw, s.bh);
@@ -7357,9 +8101,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           const postNeed = (scan.glassCaptures * 14 + scan.blurPops * 8 + scan.lensCount * 6 + 16) * pc;
           const adNeed = ((AD_MAX * 2 + VEIL_MAX) * Math.max(1, scan.glassCaptures) + 16) * pc;
           const blitNeed = (scan.glassCaptures + scan.blurPops + 8) * pc;
+          const blurCsNeed = st.blurCsReady ? (scan.glassCaptures * 8 + scan.blurPops * 6 + scan.lensCount * 4 + 8) * pc : 0;
           return ensureInstCapacity(instNeed) && ensureUboCapacity(uboNeed) &&
             ensurePostUboCapacity(postNeed) && ensureAdUboCapacity(adNeed) &&
-            ensureBlitUboCapacity(blitNeed) > 0;
+            ensureBlitUboCapacity(blitNeed) > 0 &&
+            (blurCsNeed === 0 || ensureBlurCsUboCapacity(blurCsNeed) > 0);
         };
         if (!tryAllocCapacities(partsCount)) {
           if (partsCount > 1) {
@@ -7393,7 +8139,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             }
           }
           state = {
-            uboCursor: 0, postCursor: 0, adCursor: 0, blitCursor: 0,
+            uboCursor: 0, postCursor: 0, adCursor: 0, blitCursor: 0, blurCsCursor: 0,
             grew: false, compInsts: [], deferDestroy: [],
           };
           shifted = false;
@@ -7472,6 +8218,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         if (state.blitCursor > 0) {
           queue.writeBuffer(st.blitUboBuf, 0, st.blitUboI32.subarray(0, state.blitCursor * st.blitUboFloats));
+        }
+        if (state.blurCsCursor > 0 && st.blurCsUboBuf) {
+          queue.writeBuffer(st.blurCsUboBuf, 0, st.blurCsUboCpu.subarray(0, state.blurCsCursor * st.blurCsUboFloats));
         }
         queue.submit([enc.finish()]);
         mipBatch = null;
@@ -7607,7 +8356,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const maxPostSlots = glassCaptures * 14 + blurPops * 8 + lensCount * 6 + 16;
       const maxAdSlots = (AD_MAX * 2 + VEIL_MAX) * Math.max(1, glassCaptures) + 16;
       const maxBlitSlots = glassCaptures + blurPops + 8;
-      if (!ensureUboCapacity(maxUboSlots) || !ensurePostUboCapacity(maxPostSlots) || !ensureAdUboCapacity(maxAdSlots) || ensureBlitUboCapacity(maxBlitSlots) === 0) return 0;
+      const maxBlurCsSlots = st.blurCsReady ? (glassCaptures * 8 + blurPops * 6 + lensCount * 4 + 8) : 0;
+      if (!ensureUboCapacity(maxUboSlots) || !ensurePostUboCapacity(maxPostSlots) || !ensureAdUboCapacity(maxAdSlots) || ensureBlitUboCapacity(maxBlitSlots) === 0 || (maxBlurCsSlots > 0 && ensureBlurCsUboCapacity(maxBlurCsSlots) === 0)) return 0;
 
       const prevL = layers.get(id);
       let L = prevL;
@@ -7669,7 +8419,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             }
           }
           state = {
-            uboCursor: 0, postCursor: 0, adCursor: 0, blitCursor: 0,
+            uboCursor: 0, postCursor: 0, adCursor: 0, blitCursor: 0, blurCsCursor: 0,
             grew: false, compInsts: [], deferDestroy: [],
           };
           encRes = encodeFramePasses(
@@ -7725,6 +8475,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         if (state.blitCursor > 0) {
           queue.writeBuffer(st.blitUboBuf, 0, st.blitUboI32.subarray(0, state.blitCursor * st.blitUboFloats));
+        }
+        if (state.blurCsCursor > 0 && st.blurCsUboBuf) {
+          queue.writeBuffer(st.blurCsUboBuf, 0, st.blurCsUboCpu.subarray(0, state.blurCsCursor * st.blurCsUboFloats));
         }
         queue.submit([enc.finish()]);
       } catch (err) {

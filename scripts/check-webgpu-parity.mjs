@@ -211,20 +211,23 @@ function buildHarnessHtml() {
 
   function diffPixels(a, b) {
     if (!a || !b || !a.px || !b.px || a.w !== b.w || a.h !== b.h || a.px.length !== b.px.length) {
-      return { diffPixels: -1, maxDiff: 255, totalPixels: a ? a.w * a.h : 0 };
+      return { diffPixels: -1, maxDiff: 255, maxRgbDiff: 255, maxADiff: 255, totalPixels: a ? a.w * a.h : 0 };
     }
-    let diff = 0, maxD = 0;
+    let diff = 0, maxD = 0, maxRgb = 0, maxA = 0;
     const total = a.w * a.h;
     for (let i = 0; i < a.px.length; i += 4) {
       const dr = Math.abs(a.px[i] - b.px[i]);
       const dg = Math.abs(a.px[i + 1] - b.px[i + 1]);
       const db = Math.abs(a.px[i + 2] - b.px[i + 2]);
       const da = Math.abs(a.px[i + 3] - b.px[i + 3]);
-      const m = Math.max(dr, dg, db, da);
+      const rgb = Math.max(dr, dg, db);
+      const m = Math.max(rgb, da);
       if (m > 0) diff++;
       if (m > maxD) maxD = m;
+      if (rgb > maxRgb) maxRgb = rgb;
+      if (da > maxA) maxA = da;
     }
-    return { diffPixels: diff, maxDiff: maxD, totalPixels: total };
+    return { diffPixels: diff, maxDiff: maxD, maxRgbDiff: maxRgb, maxADiff: maxA, totalPixels: total };
   }
 
   function pxAt(px, w, x, y) {
@@ -688,6 +691,25 @@ function buildHarnessHtml() {
       return { gpu: s, gl: s };
     });
 
+    // V25: PR9 P1-1 — kind=9 hole edge + through liquid glass (must stay on rgb10a2unorm RenderPass, maxDiff <= 1)
+    await runParityCase(report.vectors, 'V25_kind9_hole_edge_liquid_through', () => {
+      const hole = makeInst(30, 30, 68, 68, 9); hole[4] = 8; hole[36] = hole[37] = hole[38] = hole[39] = 8;
+      const glass = makeLiquid(16, 16, 96, 96, 10, { blur: 2, a: 0.35, sat: -1, adapt: -1 });
+      const s = pack(makeRect(0, 0, W, Hh, 0.2, 0.6, 0.9, 1), hole, glass);
+      return { gpu: s, gl: s };
+    });
+
+    // V26: PR9 P1-2 — dual-scale wide blur over high-contrast horizontal stripes (cs_blur_hv_wide bilinear mix before pow, maxDiff <= 1)
+    await runParityCase(report.vectors, 'V26_dual_scale_wide_high_contrast_stripes', () => {
+      const items = [makeRect(0, 0, W, Hh, 1.0, 1.0, 1.0, 1)];
+      for (let y = 0; y < Hh; y += 36) {
+        items.push(makeRect(0, y, W, 12, 0.0, 0.0, 0.0, 1));
+      }
+      items.push(makeLiquid(4, 4, 120, 120, 10, { blur: 3, a: 0.12, chroma: 0 }));
+      const s = pack(...items);
+      return { gpu: s, gl: s };
+    });
+
     // ==================== 17 HOST E2E CHECKS (H1..H17) ====================
     // H1: layerRender + async layerReadStart/Take + WebGL2 layerReadRgba 0-diff
     {
@@ -761,7 +783,8 @@ function buildHarnessHtml() {
       const glPx = new Uint8Array(64 * 64 * 4);
       Hgl.layerReadRgba(4, glPx);
       const d = diffPixels(resGpu, { w: 64, h: 64, px: glPx });
-      const pass = rcGpu === 1 && rcGl === 1 && d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      // RGB maxDiff<=2 (WebGPU rgba8unorm 8-bit RGB vs WebGL2 RGB10_A2 10-bit RGB quantization), alpha maxDiff<=1
+      const pass = rcGpu === 1 && rcGl === 1 && d.maxRgbDiff <= 2 && d.maxADiff <= 1 && Hgpu.backendKind() === 'webgpu';
       report.hostE2E.push({ name: 'H5_layerRender_liquid_glass_donor', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
       if (!pass) { report.ok = false; report.errors.push('H5 failed: ' + JSON.stringify(d)); }
     }
@@ -1796,6 +1819,33 @@ function buildHarnessHtml() {
       const pass = directSwapFrames === 2 && f0Direct && f1Direct && d.maxDiff <= 1 && d.diffPixels === 0 && liveBackend === 'webgpu';
       report.extras.push({ name: 'E17_pr7_rounded_card_directswap_partial_shift', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: liveBackend });
       if (!pass) { report.ok = false; report.errors.push('E17 failed: ' + JSON.stringify({ directSwapFrames, frameTargets, ...d })); }
+    }
+
+    // E18: PR9 P1-3 — POP_BLUR_LAYER (kind=14/15) shrinking from large to smaller near right/bottom edge
+    //      verifies 2-texel clearBorder prevents stale blPy bleed in Catmull-Rom 4x4 bicubic upsampling.
+    {
+      await Hgl.renderInitAsync(W, Hh, 2);
+      const pushBig = makeInst(4, 4, 118, 118, 14); pushBig[7] = 6.0;
+      const popBig = makeInst(4, 4, 118, 118, 15); popBig[11] = 1.0;
+      const bigScene = pack(
+        makeRect(0, 0, W, Hh, 0.05, 0.06, 0.08, 1),
+        pushBig, makeRect(8, 8, 110, 110, 1.0, 0.95, 0.1, 1, 0), popBig
+      );
+      await presentGpu(Hgpu, bigScene.buf, bigScene.n, 0.05, 0.06, 0.08);
+      presentGl(Hgl, bigScene.buf, bigScene.n, 0.05, 0.06, 0.08);
+
+      const pushSmall = makeInst(58, 58, 42, 42, 14); pushSmall[7] = 6.0;
+      const popSmall = makeInst(58, 58, 42, 42, 15); popSmall[11] = 1.0;
+      const smallScene = pack(
+        makeRect(0, 0, W, Hh, 0.05, 0.06, 0.08, 1),
+        pushSmall, makeRect(62, 62, 34, 34, 0.1, 0.3, 0.95, 1, 6), popSmall
+      );
+      const pxG = await presentGpu(Hgpu, smallScene.buf, smallScene.n, 0.05, 0.06, 0.08);
+      const pxL = presentGl(Hgl, smallScene.buf, smallScene.n, 0.05, 0.06, 0.08);
+      const d = diffPixels(pxG, pxL);
+      const pass = d.maxDiff <= 1 && Hgpu.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E18_blur_layer_shrink_right_bottom_border', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: Hgpu.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('E18 failed: ' + JSON.stringify(d)); }
     }
 
     report.uncapturedErrors.push(...wGpu.__uncaptured);
