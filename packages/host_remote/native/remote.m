@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #include "iv_remote.h"
+#include "../../host/remote/iv_layout.h"
 #include "raw_premul.h"
 
 extern void ivr_frame(int, double, double, double, double);
@@ -16,7 +17,8 @@ extern void ivr_state(int);
  @public
   int wid, clear, focused, pending, full;
   iv_host *host;
-  iv_bounds bounds;
+  double layout_w, layout_h;
+  iv_bounds target_bounds;
   iv_gpu_lease slots[IV_SLOTS];
   BOOL discarded[IV_SLOTS];
   void *view;
@@ -113,6 +115,10 @@ iv_result iv_remote_restart(uint64_t next) {
 }
 
 iv_result iv_remote_resize(int id, double w, double h, double scale) {
+  return iv_remote_resize_with_target(id, w, h, scale, NULL);
+}
+
+iv_result iv_remote_resize_with_target(int id, double w, double h, double scale, const iv_bounds *target) {
   IVSurface *s = surfaces[@(id)];
   if (!s) return IV_STALE;
   if (ticking) return IV_NO_SPACE;
@@ -120,9 +126,19 @@ iv_result iv_remote_resize(int id, double w, double h, double scale) {
   if (!(b.width > 0 && b.height > 0 && b.scale > 0 && b.scale <= 16 &&
         (double)b.width * b.scale <= IV_MAX_SIDE && (double)b.height * b.scale <= IV_MAX_SIDE &&
         b.width <= 0x1p24 && b.height <= 0x1p24)) return IV_INVALID;
-  iv_result rc = rebind(s, epoch);
+  if (target) {
+    if (target->scale && target->scale != b.scale) return IV_INVALID;
+    b = *target;
+    b.scale = scale;
+  }
+  iv_extent e;
+  iv_result rc = iv_layout_extent(&b, &e);
   if (rc != IV_OK) return rc;
-  s->bounds = b;
+  rc = rebind(s, epoch);
+  if (rc != IV_OK) return rc;
+  s->target_bounds = b;
+  s->layout_w = target ? w : e.width;
+  s->layout_h = target ? h : e.height;
   [(__bridge NSView *)s->view setFrameSize:NSMakeSize(w, h)];
   return IV_OK;
 }
@@ -143,8 +159,13 @@ int ivr_attach(void *parent, int clear, int flags) {
     return -1;
   }
   NSView *v = (__bridge NSView *)s->view;
-  s->bounds = (iv_bounds){.width = v.bounds.size.width, .height = v.bounds.size.height,
-                         .scale = v.window.backingScaleFactor ?: 1};
+  s->target_bounds = (iv_bounds){.width = v.bounds.size.width, .height = v.bounds.size.height,
+                                 .scale = v.window.backingScaleFactor ?: 1};
+  iv_extent e;
+  if (iv_layout_extent(&s->target_bounds, &e) == IV_OK) {
+    s->layout_w = e.width;
+    s->layout_h = e.height;
+  }
   surfaces[@(wid)] = s;
   schedule(s);
   return wid;
@@ -224,6 +245,8 @@ void ivr_dirty(double x, double y, double w, double h) {
     frame.damage_count = 0;
     return;
   }
+  x -= frame.origin_x;
+  y -= frame.origin_y;
   double x0 = fmax(0, floor(x * frame.scale)), y0 = fmax(0, floor(y * frame.scale));
   double x1 = fmin(frame.width, ceil((x + w) * frame.scale)), y1 = fmin(frame.height, ceil((y + h) * frame.scale));
   if (x1 > x0 && y1 > y0)
@@ -243,8 +266,11 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     frame.clear[2] = b;
     frame.clear[3] = 1;
   }
-  result = iv_host_encode(s->host, &frame, data, (size_t)count * IV_INSTANCE_FLOATS,
-                          packet, sizeof(packet), &length, &lease);
+  size_t floats = (size_t)count * IV_INSTANCE_FLOATS;
+  if (frame.origin_x || frame.origin_y)
+    result = iv_layout_encode(s->host, &frame, data, floats, packet, sizeof(packet), &length, &lease);
+  else
+    result = iv_host_encode(s->host, &frame, data, floats, packet, sizeof(packet), &length, &lease);
   if (result != IV_OK) return;
   drawing = nil;
   s->slots[lease.slot] = lease;
@@ -266,11 +292,11 @@ iv_result iv_remote_tick(double ms) {
     unsigned slot = 0;
     while (slot < IV_SLOTS && s->slots[slot].serial) ++slot;
     if (slot == IV_SLOTS) continue;
-    result = iv_host_begin(s->host, slot, &s->bounds, &frame);
+    result = iv_host_begin(s->host, slot, &s->target_bounds, &frame);
     if (result == IV_OK) {
       current = drawing = s;
       s->full = s->pending = 0;
-      ivr_frame(s->wid, frame.logical_width, frame.logical_height, frame.scale, ms);
+      ivr_frame(s->wid, s->layout_w, s->layout_h, frame.scale, ms);
       iv_remote_abort(s->wid);
       current = nil;
     }

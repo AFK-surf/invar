@@ -24,6 +24,11 @@ int iv_remote_attach(void *parent, const char *label, int clear);
 void iv_remote_detach(int id);
 iv_result iv_remote_restart(uint64_t epoch);
 iv_result iv_remote_resize(int id, double width, double height, double scale);
+// Layout and input stay in window points. A null target selects the whole
+// view. Target outsets expand before pixel alignment. Its scale may be zero
+// (inherit) or must match scale. Position the result at the packet origin.
+iv_result iv_remote_resize_with_target(int id, double layout_w, double layout_h, double scale,
+                                       const iv_bounds *target);
 void *iv_remote_view(int id);
 // Opt in per surface. The first responder handles editing shortcuts during
 // text input. Other Command equivalents report the hardware key and modifier

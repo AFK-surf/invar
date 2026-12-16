@@ -1,4 +1,4 @@
-#include "iv_host.h"
+#include "iv_layout.h"
 #include "../native/embed_receipt.h"
 #include "../native/groups.h"
 #include <limits.h>
@@ -198,27 +198,23 @@ iv_result iv_host_image(iv_host *h, const iv_update *u) {
 
 iv_result iv_host_begin(iv_host *h, uint32_t slot, const iv_bounds *b, iv_frame *f) {
   if (!live(h)) return IV_STALE;
-  if (!b || !f || slot >= IV_SLOTS || !(b->scale > 0 && b->scale <= 16) ||
-      !(b->width > 0 && b->height > 0 && b->left >= 0 && b->right >= 0 && b->top >= 0 && b->bottom >= 0))
-    return IV_INVALID;
+  if (!b || !f || slot >= IV_SLOTS) return IV_INVALID;
+  iv_extent e;
+  iv_result rc = iv_layout_extent(b, &e);
+  if (rc != IV_OK) return rc;
   if (drawing || h->slots[slot].serial) return IV_NO_SPACE;
-  double s = b->scale, x = floor(((double)b->x - b->left) * s), y = floor(((double)b->y - b->top) * s);
-  double w = ceil(((double)b->x + b->width + b->right) * s) - x;
-  double height = ceil(((double)b->y + b->height + b->bottom) * s) - y;
-  if (!(w > 0 && w <= IV_MAX_SIDE && height > 0 && height <= IV_MAX_SIDE &&
-        fabs(x / s) <= 0x1p24 && fabs(y / s) <= 0x1p24 && w / s <= 0x1p24 && height / s <= 0x1p24) ||
-      h->serial == UINT64_MAX) return IV_LIMIT;
+  if (h->serial == UINT64_MAX) return IV_LIMIT;
   drawing = h;
   refused = 0;
   mb_receipt_arm(&h->receipt);
-  mb_text_set_scale(s);
+  mb_text_set_scale(b->scale);
   uint32_t atlas = mb_host_atlas_generation();
   int full = h->replay || atlas != h->atlas;
   begun = (iv_frame){.struct_size = sizeof(*f), .abi_version = IV_WIRE_V1, .surface = h->surface,
     .epoch = h->epoch, .generation = h->generation, .serial = h->serial + 1, .slot = slot,
     .atlas_generation = atlas, .flags = full ? FULL : 0, .base_serial = full ? 0 : h->serial,
-    .ticket = mb_receipt_frame_ticket(&h->receipt), .width = w, .height = height, .scale = s,
-    .origin_x = x / s, .origin_y = y / s, .logical_width = w / s, .logical_height = height / s};
+    .ticket = mb_receipt_frame_ticket(&h->receipt), .width = e.pixels_w, .height = e.pixels_h, .scale = b->scale,
+    .origin_x = e.x, .origin_y = e.y, .logical_width = e.width, .logical_height = e.height};
   *f = begun;
   return IV_OK;
 }
@@ -246,8 +242,37 @@ static iv_result collect(iv_host *h, iv_frame *f) {
   return IV_OK;
 }
 
-iv_result iv_host_encode(iv_host *h, const iv_frame *in, const float *data, size_t floats,
-                         uint8_t *dst, size_t capacity, size_t *written, iv_gpu_lease *out) {
+static int clip_moves(const float *box) {
+  if (!box[0] && !box[1] && !box[2] && !box[3]) return 0;
+  int mask = 0;
+  for (int j = 0; j < 4; j++)
+    if (fabsf(box[j]) < 1e8f) mask |= 1 << j;
+  return mask;
+}
+
+// After expansion the header cut and each retained clip share layout coordinates.
+static void localize(float *v, float x, float y) {
+  float kind = v[5];
+  if (kind == 12) return;  // segment payload, not a drawable rect
+  int moves = clip_moves(v + 16) | (clip_moves(v + 40) << 4) | (clip_moves(v + 60) << 14);
+  if (kind != 17) {
+    if (v[32]) moves |= 256;
+    for (int j = 0; j < 4; j++)
+      if (v[53 + 2 * j]) moves |= 512 << j;
+  }
+  mb_group_inst_moved(v, moves, -x, -y, 0, 0, 0, 0, 0, 0);
+  // Only adaptive ink stores an absolute sample point here. A bubble tail
+  // shares the negative ink range but requires both coordinates to stay zero.
+  int tail = v[23] < -0.5f && v[23] > -2.5f && !v[21] && !v[22];
+  if (kind == 7 || (kind == 2 && v[23] < 0) || (kind == 0 && v[23] < 0 && !tail) ||
+      ((kind == 10 || kind == 11 || kind == 18) && v[23] > 0)) {
+    v[21] -= x;
+    v[22] -= y;
+  }
+}
+
+static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_t floats,
+                        uint8_t *dst, size_t capacity, size_t *written, iv_gpu_lease *out, int layout) {
   if (!written) return IV_INVALID;
   *written = 0;
   if (!live(h) || drawing != h) return IV_STALE;
@@ -286,10 +311,15 @@ iv_result iv_host_encode(iv_host *h, const iv_frame *in, const float *data, size
   }
   f.instance_count = in->instance_count;
   float *expanded = NULL;
-  if (groups) {
+  int move = layout && n && (f.origin_x || f.origin_y);
+  if (groups || move) {
     expanded = malloc(n * sizeof(float));
     if (!expanded) return IV_NO_SPACE;
-    f.instance_count = mb_groups_floats(expanded, data, in->instance_count);
+    if (groups) f.instance_count = mb_groups_floats(expanded, data, in->instance_count);
+    else memcpy(expanded, data, n * sizeof(float));
+    if (move)
+      for (unsigned i = 0; i < f.instance_count; ++i)
+        localize(expanded + i * IV_INSTANCE_FLOATS, f.origin_x, f.origin_y);
     data = expanded;
   }
   iv_result rc;
@@ -317,6 +347,16 @@ iv_result iv_host_encode(iv_host *h, const iv_frame *in, const float *data, size
   *out = (iv_gpu_lease){h->epoch, h->generation, f.serial, h->surface, f.slot};
   drawing = NULL;
   return IV_OK;
+}
+
+iv_result iv_host_encode(iv_host *h, const iv_frame *in, const float *data, size_t floats,
+                         uint8_t *dst, size_t capacity, size_t *written, iv_gpu_lease *out) {
+  return encode(h, in, data, floats, dst, capacity, written, out, 0);
+}
+
+iv_result iv_layout_encode(iv_host *h, const iv_frame *in, const float *data, size_t floats,
+                           uint8_t *dst, size_t capacity, size_t *written, iv_gpu_lease *out) {
+  return encode(h, in, data, floats, dst, capacity, written, out, 1);
 }
 
 static int matches(iv_host *h, const iv_gpu_lease *l) {
