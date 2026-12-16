@@ -196,9 +196,10 @@ struct IndicPlan {
 ///|
 fn indic_plan_new(script : Int, chosen_gsub_script : Int, features : Array[FeatureMap], stages : Array[(Int, Int)]) -> IndicPlan {
   let mut config = ("", false, 0, POS_BEFORE_POST, REPH_IMPLICIT, true)
-  for c in indic_configs {
-    if tag(c.0) == script {
-      config = c
+  for k in 0..<indic_scripts.length() {
+    if tag(indic_scripts[k]) == script {
+      config = (indic_scripts[k], indic_old_spec[k], indic_viramas[k], indic_reph_positions[k], indic_reph_modes[k], indic_blwf_pre_and_post[k])
+      break
     }
   }
   let is_old_spec = config.1 && (chosen_gsub_script == 0 || (chosen_gsub_script & 0xFF) != 0x32)
@@ -225,11 +226,11 @@ fn indic_plan_new(script : Int, chosen_gsub_script : Int, features : Array[Featu
     }
   }
   let mask_array : Array[Int] = Array::with_capacity(indic_features.length())
-  for f in indic_features {
-    let mask = if (f.1 & F_GLOBAL) != 0 {
+  for k in 0..<indic_features.length() {
+    let mask = if (indic_feature_flags[k] & F_GLOBAL) != 0 {
       0
     } else {
-      match feature(f.0) {
+      match feature(indic_features[k]) {
         Some(m) => m.one_mask
         None => 0
       }
@@ -267,22 +268,22 @@ fn ShapePlan::would_substitute(self : ShapePlan, lookups : (Int, Int), zero_cont
 }
 
 ///|
-fn indic_decompose(ab : Int) -> Option[(Int, Int)] {
+fn indic_decompose(tables : ShapeUnicode, ab : Int) -> Option[(Int, Int)] {
   match ab {
     0x0931 | 0x09DC | 0x09DD | 0x0B94 => Option::None
-    _ => decompose(ab)
+    _ => tables.decompose(ab)
   }
 }
 
 ///|
-fn indic_compose(a : Int, b : Int) -> Option[Int] {
-  if gc_is_mark(general_category(a)) {
+fn indic_compose(tables : ShapeUnicode, a : Int, b : Int) -> Option[Int] {
+  if gc_is_mark(ucd_gc_in(tables.properties(), a)) {
     return Option::None
   }
   if a == 0x09AF && b == 0x09BC {
     return Option::Some(0x09DF)
   }
-  compose(a, b)
+  tables.compose(a, b)
 }
 
 ///|
@@ -299,16 +300,12 @@ fn indic_setup_masks(buffer : Buffer) -> Unit {
 /// The vowel constraints: a dotted circle between vowels that would look like another.
 fn preprocess_vowel_constraints(buffer : Buffer) -> Unit {
   let script = buffer.script
-  let rules : Array[(String, Int, Array[Int])] = Array::with_capacity(vowel_constraints.length())
-  for r in vowel_constraints {
-    if tag(r.0) == script {
-      rules.push(r)
-    }
-  }
+  let mut group = 0
+  while group < vowel_scripts.length() && vowel_scripts[group] != script { group += 1 }
+  if group == vowel_scripts.length() { return }
+  let start = vowel_script_offsets[group]
+  let end = vowel_script_offsets[group + 1]
   let deva = script == tag("Deva")
-  if rules.length() == 0 && !deva {
-    return
-  }
   let cur = fn(i : Int) { if buffer.idx + i < buffer.len { buffer.info[buffer.idx + i].glyph_id } else { 0 } }
   let dotted = fn() {
     buffer.output_glyph(0x25CC)
@@ -320,9 +317,12 @@ fn preprocess_vowel_constraints(buffer : Buffer) -> Unit {
     let mut matched = false
     let c0 = cur(0)
     let c1 = cur(1)
-    for r in rules {
-      if r.1 == c0 && r.2.contains(c1) {
-        matched = true
+    for k in start..<end {
+      if vowel_first[k] == c0 {
+        for j in vowel_second_offsets[k]..<vowel_second_offsets[k+1] {
+          if vowel_second[j] == c1 { matched = true; break }
+        }
+        if matched { break }
       }
     }
     if deva && c0 == 0x0930 && c1 == 0x094D && buffer.idx + 2 < buffer.len && cur(2) == 0x0907 {

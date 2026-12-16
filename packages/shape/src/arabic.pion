@@ -73,7 +73,10 @@ fn arabic_joining(buffer : Buffer) -> Unit {
       info.set_shaper_auxiliary(ARABIC_NONE)
       continue
     }
-    let (prev_action, this_action, next_state) = arabic_state_table[state][this_type]
+    let offset = (state * 6 + this_type) * 3
+    let prev_action = arabic_state_table[offset]
+    let this_action = arabic_state_table[offset + 1]
+    let next_state = arabic_state_table[offset + 2]
     if prev_action != ARABIC_NONE && prev >= 0 {
       buffer.info[prev].set_shaper_auxiliary(prev_action)
     }
@@ -120,7 +123,7 @@ fn arabic_reorder_marks(buffer : Buffer, start : Int, end : Int) -> Unit {
     let mut j = i
     while j < end {
       let info = buffer.info[j]
-      if info.modified_combining_class() != cc || !modifier_combining_marks.contains(info.glyph_id) {
+      if info.modified_combining_class() != cc || !is_modifier_combining_mark(info.glyph_id) {
         break
       }
       j += 1
@@ -143,4 +146,11 @@ fn arabic_reorder_marks(buffer : Buffer, start : Int, end : Int) -> Unit {
     start = new_start
     i = j
   }
+}
+
+fn is_modifier_combining_mark(c : Int) -> Bool {
+  for i in 0..<modifier_combining_marks.length() {
+    if modifier_combining_marks[i] == c { return true }
+  }
+  false
 }

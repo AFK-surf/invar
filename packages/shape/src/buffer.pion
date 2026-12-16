@@ -1,6 +1,5 @@
 import "collections"
 
-
 // harfrust's buffer: glyph infos and positions, the output side substitutions write into, cluster
 // merging. Glyph flags (unsafe-to-break and the like) are not kept: they only mark the result for line breaking,
 // in mask bits no feature uses.
@@ -213,9 +212,11 @@ fn GlyphInfo::general_category(self : GlyphInfo) -> Int {
 }
 
 ///|
-fn GlyphInfo::init_unicode_props(self : GlyphInfo, buffer : Buffer) -> Unit {
+fn GlyphInfo::init_unicode_props(self : GlyphInfo, buffer : Buffer, tables : ShapeUnicode) -> Unit {
   let u = self.glyph_id
-  let gc = general_category(u)
+  if u >= 0 && u < 128 { self.set_unicode_props(ascii_categories[u].to_int()); return }
+  let t = tables.properties()
+  let gc = ucd_gc_in(t, u)
   let mut props = gc
   if u >= 0x80 {
     if is_default_ignorable(u) {
@@ -237,7 +238,7 @@ fn GlyphInfo::init_unicode_props(self : GlyphInfo, buffer : Buffer) -> Unit {
     if gc_is_mark(gc) {
       buffer.scratch_flags = buffer.scratch_flags | SCRATCH_HAS_CONTINUATIONS
       props = props | UPROPS_CONTINUATION
-      props = props | (modified_combining_class(u) << 8)
+      props = props | (modified_combining_class_in(t, u) << 8)
     }
   }
   self.set_unicode_props(props)
@@ -353,8 +354,13 @@ pub fn Buffer::guess_script(self : Buffer) -> Unit {
   if self.script != 0 {
     return
   }
-  for i in self.info {
-    let s = script_of(i.glyph_id)
+  if self.info.length() > 0 { self.guess_script_in(ShapeUnicode::{ core: None, maps: None }) }
+}
+
+fn Buffer::guess_script_in(self : Buffer, tables : ShapeUnicode) -> Unit {
+  for k in 0..<self.info.length() {
+    let c = self.info[k].glyph_id
+    let s = if c >= 0 && c < 128 { ascii_script(c) } else { script_of_in(tables.properties(), c) }
     if s != script_common && s != script_inherited && s != script_unknown {
       self.script = s
       return

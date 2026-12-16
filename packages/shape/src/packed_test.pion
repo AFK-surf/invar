@@ -1,21 +1,11 @@
 // The tables packed.pion reads, against what the reader before it (a character at a time, through utf16::, into
-// a growing Array) made of the same texts: each table's length and FNV-1a sum. The Arabic and Indic ones are now
-// decoded the first time they are asked for; the UCD's still as the program starts.
+// a growing Array) made of the same texts: each table's length and FNV-1a sum. The packed tables decode on first use.
 
 ///|
-fn packed_table_sum(t : FixedArray[Int]) -> String {
+fn packed_table_sum64(t : ImmArray[Int64]) -> String {
   let mut h = 0xcbf29ce484222325L
-  for v in t {
-    h = (h ^ v.to_int64()) * 0x100000001b3L
-  }
-  "\{t.length()}:\{h}"
-}
-
-///|
-fn packed_table_sum64(t : FixedArray[Int64]) -> String {
-  let mut h = 0xcbf29ce484222325L
-  for v in t {
-    h = (h ^ v) * 0x100000001b3L
+  for i in 0..<t.length() {
+    h = (h ^ t[i]) * 0x100000001b3L
   }
   "\{t.length()}:\{h}"
 }
@@ -68,15 +58,15 @@ test "Arabic and Indic tables decode on first use to the same numbers, once" {
 
 ///|
 test "UCD tables read byte by byte to the same numbers" {
-  debug_assert(packed_table_sum(ucd_sc_map) == "179:4636653417301561108", "ucd_sc_map")
-  debug_assert(packed_table_sum(ucd_dm1_p0_map) == "825:5966927444365280793", "ucd_dm1_p0_map")
-  debug_assert(packed_table_sum(ucd_dm1_p2_map) == "110:-394931308837900039", "ucd_dm1_p2_map")
-  debug_assert(packed_table_sum(ucd_u8) == "19991:3110490694574532727", "ucd_u8")
-  debug_assert(packed_table_sum(ucd_u16) == "11240:-7875677459558839594", "ucd_u16")
-  debug_assert(packed_table_sum(ucd_palette) == "39:-1075408635491157541", "ucd_palette")
-  debug_assert(packed_table_sum(emoji_u8) == "624:4547222623985210366", "emoji_u8")
-  debug_assert(packed_table_sum64(ucd_dm2_u32_map) == "638:-1215452071331462086", "ucd_dm2_u32_map")
-  debug_assert(packed_table_sum64(ucd_dm2_u64_map) == "408:1427514489989348727", "ucd_dm2_u64_map")
+  debug_assert(packed_imm_table_sum(ucd_core().sc_map) == "179:4636653417301561108", "ucd_sc_map")
+  debug_assert(packed_imm_table_sum(ucd_decomp().dm1_p0_map) == "825:5966927444365280793", "ucd_dm1_p0_map")
+  debug_assert(packed_imm_table_sum(ucd_decomp().dm1_p2_map) == "110:-394931308837900039", "ucd_dm1_p2_map")
+  debug_assert(packed_imm_table_sum(ucd_core().u8) == "19991:3110490694574532727", "ucd_u8")
+  debug_assert(packed_imm_table_sum(ucd_core().u16) == "11240:-7875677459558839594", "ucd_u16")
+  debug_assert(packed_imm_table_sum(ucd_core().palette) == "39:-1075408635491157541", "ucd_palette")
+  debug_assert(packed_imm_table_sum(emoji_u8) == "624:4547222623985210366", "emoji_u8")
+  debug_assert(packed_table_sum64(ucd_decomp().dm2_u32_map) == "638:-1215452071331462086", "ucd_dm2_u32_map")
+  debug_assert(packed_table_sum64(ucd_decomp().dm2_u64_map) == "408:1427514489989348727", "ucd_dm2_u64_map")
 }
 
 ///|
@@ -90,4 +80,68 @@ test "packed text: groups, signs, and what is skipped" {
   debug_assert(packed_ints("").length() == 0 && packed_ints("PPP").length() == 0, "no group ended")
   let c = packed_int64s("oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo0")
   debug_assert(c.length() == 1, "a group past 64 bits still ends")
+}
+
+test "UCD properties and decomposition initialize independently" {
+  let core = ucd_core_once.lock()
+  ucd_core_once.set(None)
+  ucd_core_once.unlock()
+  let maps = ucd_decomp_once.lock()
+  ucd_decomp_once.set(None)
+  ucd_decomp_once.unlock()
+  let cold_properties = ucd_core_once.lock()
+  debug_assert(cold_properties is None, "cold properties")
+  ucd_core_once.unlock()
+  ignore(general_category(0x0628))
+  let warm_properties = ucd_core_once.lock()
+  debug_assert(warm_properties is Some(_), "warm properties")
+  ucd_core_once.unlock()
+  let cold_decomposition = ucd_decomp_once.lock()
+  debug_assert(cold_decomposition is None, "cold decomposition")
+  ucd_decomp_once.unlock()
+  ignore(decompose(0xE9))
+  let warm_decomposition = ucd_decomp_once.lock()
+  debug_assert(warm_decomposition is Some(_), "warm decomposition")
+  ucd_decomp_once.set(maps)
+  ucd_decomp_once.unlock()
+  ignore(ucd_core_once.lock())
+  ucd_core_once.set(core)
+  ucd_core_once.unlock()
+}
+
+test "Arabic and Indic shaping table contents" {
+  debug_assert(packed_imm_table_sum(arabic_state_table) == "126:-8532762659831336729", "arabic_state_table")
+  debug_assert(packed_imm_table_sum(modifier_combining_marks) == "14:-3944477331148112605", "modifier_combining_marks")
+  debug_assert(packed_imm_table_sum(indic_feature_flags) == "17:7018403858402869149", "indic_feature_flags")
+  debug_assert(packed_imm_table_sum(indic_viramas) == "10:-7222245324813828754", "indic_viramas")
+  let positions = [POS_BEFORE_POST, POS_AFTER_SUB, POS_BEFORE_SUB, POS_BEFORE_POST, POS_AFTER_MAIN, POS_AFTER_POST, POS_AFTER_POST, POS_AFTER_POST, POS_AFTER_MAIN, POS_AFTER_POST]
+  for i in 0..<positions.length() { debug_assert(indic_reph_positions[i] == positions[i], "Indic reph position") }
+  debug_assert(packed_imm_table_sum(indic_reph_modes) == "10:-3900353930893788415", "indic_reph_modes")
+  debug_assert(packed_imm_table_sum(modified_ccc) == "256:5025687293779642796", "modified_ccc")
+  debug_assert(packed_imm_table_sum(vowel_scripts) == "15:6394954612121007611", "vowel_scripts")
+  debug_assert(packed_imm_table_sum(vowel_script_offsets) == "16:-4151874298224200882", "vowel_script_offsets")
+  debug_assert(packed_imm_table_sum(vowel_first) == "48:7595682390738895866", "vowel_first")
+  debug_assert(packed_imm_table_sum(vowel_second_offsets) == "49:1131709502058594191", "vowel_second_offsets")
+  debug_assert(packed_imm_table_sum(vowel_second) == "98:-1813327598613421053", "vowel_second")
+  let expected_arabic_features = ["isol", "fina", "fin2", "fin3", "medi", "med2", "init"]
+  for i in 0..<expected_arabic_features.length() { debug_assert(arabic_features[i] == expected_arabic_features[i], "arabic_features") }
+  let expected_indic_features = ["nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct", "init", "pres", "abvs", "blws", "psts", "haln"]
+  for i in 0..<expected_indic_features.length() { debug_assert(indic_features[i] == expected_indic_features[i], "indic_features") }
+  let expected_indic_scripts = ["Deva", "Beng", "Guru", "Gujr", "Orya", "Taml", "Telu", "Knda", "Mlym", "Sinh"]
+  for i in 0..<expected_indic_scripts.length() { debug_assert(indic_scripts[i] == expected_indic_scripts[i], "indic_scripts") }
+  let expected_indic_old_spec = [true, true, true, true, true, true, true, true, true, false]
+  for i in 0..<expected_indic_old_spec.length() { debug_assert(indic_old_spec[i] == expected_indic_old_spec[i], "indic_old_spec") }
+  let expected_indic_blwf_pre_and_post = [true, true, true, true, true, true, false, false, true, true]
+  for i in 0..<expected_indic_blwf_pre_and_post.length() { debug_assert(indic_blwf_pre_and_post[i] == expected_indic_blwf_pre_and_post[i], "indic_blwf_pre_and_post") }
+}
+
+test "ASCII properties and normalization lower bounds agree with the Unicode tables" {
+  let t = ucd_core()
+  for c in 0..<128 {
+    debug_assert(general_category(c) == ucd_gc_in(t, c), "ASCII category")
+    debug_assert(script_of(c) == script_of_in(t, c), "ASCII script")
+    debug_assert(mirroring(c) == mirroring_in(t, c), "ASCII mirror")
+  }
+  debug_assert(combining_class(0x2FF) == 0 && combining_class(0x300) == 230, "first combining class")
+  debug_assert(decompose(0xBF) is None && decompose(0xC0) is Some((65, 768)), "first canonical decomposition")
 }
