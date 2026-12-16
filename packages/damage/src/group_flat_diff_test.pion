@@ -244,3 +244,182 @@ test "group_flat: flattening static group beside unchanged video stream still ma
   let (rx, ry, rw, rh) = r[0]
   debug_assert(rx >= 250.0 && ry >= 250.0 && rx + rw <= 350.0 && ry + rh <= 330.0, "dirty rect must cover only S (260,260,80,60), got (\{rx},\{ry},\{rw},\{rh})")
 }
+
+// A 209-draw page becomes 98 draws. The first 185 draws still paint the
+// same page, but four runs of leaves now take only four draw indices.
+fn gf_page(d : Damage, grouped : Bool) -> FixedArray[Float] {
+  let items : Array[(Array[Float], Int)] = []
+  for k in 0..<74 {
+    let n = if k == 3 { 51 } else if k == 41 || k == 42 { 21 } else if k == 44 { 22 } else { 1 }
+    if n > 1 {
+      let leaves : Array[Array[Float]] = []
+      let first = if k == 3 { 1 } else { 0 }
+      if first > 0 { leaves.push(gf_rect(0.0, 0.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)) }
+      for j in 0..<n {
+        let leaf = gf_rect(24.0 + j.to_double() * 5.0, 80.0 + k.to_double(), 5.0, 12.0, 0.3, 0.2, 0.1, 1.0)
+        leaves.push(leaf)
+        if !grouped { items.push((leaf, 1)) }
+      }
+      if grouped {
+        let id = if k == 3 { 6 } else if k == 41 { 9 } else if k == 42 { 10 } else { 11 }
+        let (buf, count) = gf_pack(leaves)
+        d.group_set(id, buf, count, moves=FixedArray::make(count, 0), frozen=true)
+        items.push((gf_head(id, first, n, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), n))
+      }
+    } else if k == 6 || k == 12 {
+      let layer = gf_rect(20.0, 172.33, 340.0, 340.0, 1.0, 1.0, 1.0, 1.0)
+      layer[5] = (if k == 6 { 14 } else { 15 }).to_float()
+      layer[7] = (36.0).to_float()
+      layer[16] = (20.0).to_float()
+      layer[17] = (172.33).to_float()
+      layer[18] = (360.0).to_float()
+      layer[19] = (512.33).to_float()
+      items.push((layer, 1))
+    } else {
+      let row = gf_rect(60.0, 240.0, 120.0, 36.0, 0.2, 0.3, 0.4, 1.0)
+      if k == 13 || k == 46 || k == 58 || k == 65 {
+        row[5] = (6.0).to_float()
+        row[20] = (-1.0).to_float()
+      }
+      items.push((row, 1))
+    }
+  }
+  for j in 0..<24 {
+    let menu = gf_rect(140.0, 516.39, 190.0, 196.2, 0.2, 0.3, 0.4, if grouped { 1.0 } else { 0.2 })
+    if j == 0 {
+      menu[5] = (6.0).to_float()
+      menu[20] = (-3.0).to_float()
+    } else if j == 2 || j == 23 {
+      menu[5] = (if j == 2 { 14 } else { 15 }).to_float()
+    }
+    items.push((menu, 1))
+  }
+  gf_pack_with_span(items).0
+}
+
+test "group_flat: menu shadow overlaps an earlier blur after four groups collapse" {
+  let d = Damage::new()
+  let a = gf_page(d, false)
+  let b = gf_page(d, true)
+  d.next(a, 209, 380.0, 723.0, 2.0, 1.0, 1.0, 1.0)
+  let parts = d.next(b, 209, 380.0, 723.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  debug_assert(d.seg_now == 98 && parts.length() == 1 && parts[0].1 >= 512.0 &&
+    parts[0].2 * parts[0].3 < 380.0 * 723.0 * 0.25 &&
+    gd_holds(parts, 140.0, 516.39, 330.0, 712.58), cr_say(parts))
+}
+
+fn gf_run(d : Damage, leaves : Array[Array[Float]]) -> Array[Float] {
+  let (buf, n) = gf_pack(leaves)
+  d.group_set(1, buf, n, moves=FixedArray::make(n, 0), frozen=true)
+  gf_head(1, 0, n, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+fn gf_draw(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / inst_size, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+}
+
+fn gf_glass(y : Double, id : Int) -> Array[Float] {
+  let g = gf_rect(40.0, y, 260.0, 40.0, 1.0, 1.0, 1.0, 1.0)
+  g[5] = 6.0
+  g[20] = id.to_float()
+  g
+}
+
+test "group_flat: a changed leaf or dirty texture under glass redraws its capture" {
+  for texture in [false, true] {
+    let d = Damage::new()
+    let a = gf_rect(10.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+    let b = gf_rect(80.0, 80.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+    let tex = gf_rect(100.0, 80.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+    // Live textures stay outside raw-expandable groups.
+    tex[20] = layer_tex_base.to_float()
+    let glass = gf_glass(60.0, -5)
+    gf_draw(d, gf_pack([a, b, tex, glass]).0)
+    if texture { d.mark_tex_dirty(layer_tex_base.to_int()) } else { b[8] = f0 }
+    let h = gf_run(d, [a, b])
+    let parts = gf_draw(d, gf_pack_with_span([(h, 2), (tex, 1), (glass, 1)]).0)
+    debug_assert(!cr_whole(parts) && gd_holds(parts, 40.0, 60.0, 300.0, 100.0), cr_say(parts))
+  }
+}
+
+test "group_flat: a distant inserted capture rebinds later glass in both directions" {
+  let d = Damage::new()
+  let a = gf_rect(12.0, 12.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let h = gf_run(d, [a, a, a])
+  let first = gf_glass(40.0, -5)
+  let last = gf_glass(100.0, -5)
+  let far = gf_glass(250.0, -9)
+  let flat = gf_pack([a, a, a, first, last]).0
+  let grouped = gf_pack_with_span([(h, 3), (first, 1), (far, 1), (last, 1)]).0
+  gf_draw(d, flat)
+  for frame in [grouped, flat] {
+    let parts = gf_draw(d, frame)
+    debug_assert(!cr_whole(parts) && gd_holds(parts, 40.0, 100.0, 300.0, 140.0), cr_say(parts))
+  }
+}
+
+test "group_flat: same opaque header with replaced glass and a separate flat edit" {
+  let d = Damage::new()
+  let a = gf_rect(10.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let h = gf_run(d, [a, a])
+  let glass = gf_head(2, 0, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  d.group_set(2, cr_glass_group(40.0, 50.0, 60.0, 20.0), 1, frozen=true)
+  gf_draw(d, gf_pack([a, a, glass, a]).0)
+  d.group_set(2, cr_glass_group(40.0, 100.0, 60.0, 20.0), 1, frozen=true)
+  let edit = gf_rect(300.0, 220.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let parts = gf_draw(d, gf_pack_with_span([(h, 2), (glass, 1), (edit, 1)]).0)
+  debug_assert(!cr_whole(parts) && gd_holds(parts, 40.0, 50.0, 100.0, 70.0) &&
+    gd_holds(parts, 40.0, 100.0, 100.0, 120.0) && gd_holds(parts, 300.0, 220.0, 304.0, 224.0), cr_say(parts))
+}
+
+test "group_flat: an old blur crossing the edit still closes over earlier draws" {
+  debug_assert(old_span(56, 62, 185, 98, mapped=74) == (0, 73), "regrouped prefix")
+  debug_assert(old_span(56, 62, 60, 98, mapped=10) == (0, 98), "crossing blur")
+  debug_assert(old_span(185, 208, 185, 98, mapped=74) == (74, 208), "old menu")
+  let d = Damage::new()
+  let a = gf_rect(10.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let h = gf_run(d, [a, a])
+  let push = gf_rect(40.0, 60.0, 120.0, 80.0, 1.0, 1.0, 1.0, 1.0)
+  push[5] = 14.0
+  let pop = gf_rect(40.0, 60.0, 120.0, 80.0, 1.0, 1.0, 1.0, 1.0)
+  pop[5] = 15.0
+  let mark = gf_rect(80.0, 90.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  gf_draw(d, gf_pack([a, a, push, mark, pop]).0)
+  mark[8] = f0
+  let parts = gf_draw(d, gf_pack_with_span([(h, 2), (push, 1), (mark, 1), (pop, 1)]).0)
+  debug_assert(!cr_whole(parts) && gd_holds(parts, 40.0, 60.0, 160.0, 140.0) && d.scratch_orders[0] == 0, cr_say(parts))
+}
+
+test "group_flat: deleting a flat draw opposite a single header keeps its order" {
+  let d = Damage::new()
+  let a = gf_rect(10.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let b = gf_rect(210.0, 210.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let h = gf_run(d, [b])
+  gf_draw(d, gf_pack([a, a]).0)
+  let parts = gf_draw(d, gf_pack([a, h]).0)
+  debug_assert(parts.length() == 2 && d.scratch_orders[0] == 1 && d.scratch_orders[1] == 1, cr_say(parts))
+}
+
+test "group_flat: unchanged band token still compares its referenced pieces" {
+  let d = Damage::new()
+  let a = gf_rect(10.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let h = gf_run(d, [a, a])
+  let band = gf_rect(40.0, 60.0, 120.0, 20.0, 1.0, 1.0, 1.0, 1.0)
+  band[5] = 11.0
+  band[13] = f1
+  let piece = Array::make(inst_size, f0)
+  piece[5] = 12.0
+  gf_draw(d, gf_pack([a, a, band, piece]).0)
+  piece[0] = f1
+  let parts = gf_draw(d, gf_pack_with_span([(h, 2), (band, 1), (piece, 1)]).0)
+  debug_assert(!cr_whole(parts) && gd_holds(parts, 40.0, 60.0, 160.0, 80.0), cr_say(parts))
+}
+
+test "group_flat: mixed slots share one expansion budget" {
+  let d = Damage::new()
+  let a = gf_rect(10.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
+  let h = gf_run(d, [a, a])
+  let frame = gf_pack([gf_glass(40.0, -1), h]).0
+  debug_assert(d.expand_units(frame, 0, 2, false, 2) is None, "over budget")
+  debug_assert(d.expand_units(frame, 0, 2, false, 3) is Some((_, 3, true)), "exact fit")
+}
