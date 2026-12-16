@@ -2406,6 +2406,184 @@ function buildHarnessHtml() {
       }
     }
 
+    // E25: WebGL2 overdraw/damage optimizations parity + active-trigger proof:
+    //      05d2ca47 (disjoint opacity layer skip), 2c483f6f (fastRect alpha=0 edge trim),
+    //      4f4e7521 (opaque viewport endpoint clear + prefix skip), 498e81ba (large rounded flat interior).
+    {
+      const f25 = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu&INVAR_STRIPS=pieces');
+      const w25 = f25.contentWindow;
+      const H25 = w25.__mbhost;
+      const pipeEp = new WeakMap();
+      let texAllocs = 0;
+      const passes25 = [];
+      const draws25 = [];
+      let tracking25 = false;
+      const origCp = w25.GPUDevice.prototype.createRenderPipeline;
+      const origCpa = w25.GPUDevice.prototype.createRenderPipelineAsync;
+      const origCt = w25.GPUDevice.prototype.createTexture;
+      const origBrp = w25.GPUCommandEncoder.prototype.beginRenderPass;
+      const origSp = w25.GPURenderPassEncoder.prototype.setPipeline;
+      const origDr = w25.GPURenderPassEncoder.prototype.draw;
+      const passCurEp = new WeakMap();
+      const passRec25 = new WeakMap();
+      w25.GPUDevice.prototype.createRenderPipeline = function(desc) {
+        const p = origCp.call(this, desc);
+        if (p) pipeEp.set(p, desc && desc.fragment ? desc.fragment.entryPoint : 'unknown');
+        return p;
+      };
+      w25.GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
+        return origCpa.call(this, desc).then((p) => {
+          if (p) pipeEp.set(p, desc && desc.fragment ? desc.fragment.entryPoint : 'unknown');
+          return p;
+        });
+      };
+      w25.GPUDevice.prototype.createTexture = function(desc) {
+        if (tracking25) texAllocs++;
+        return origCt.call(this, desc);
+      };
+      w25.GPUCommandEncoder.prototype.beginRenderPass = function(desc) {
+        const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+        const pass = origBrp.call(this, desc);
+        if (tracking25 && att) {
+          const rec = { loadOp: att.loadOp, isBlit: false, clearValue: att.clearValue ? { r: att.clearValue.r, g: att.clearValue.g, b: att.clearValue.b, a: att.clearValue.a } : null };
+          passes25.push(rec);
+          passRec25.set(pass, rec);
+        }
+        return pass;
+      };
+      w25.GPURenderPassEncoder.prototype.setPipeline = function(p) {
+        passCurEp.set(this, pipeEp.get(p) || 'unknown');
+        return origSp.call(this, p);
+      };
+      w25.GPURenderPassEncoder.prototype.draw = function(vc, ic, fv, fi) {
+        if (tracking25) {
+          const rec = passRec25.get(this);
+          if (rec && vc === 3) rec.isBlit = true;
+          draws25.push({ ep: passCurEp.get(this) || 'unknown', vc, ic, fi });
+        }
+        return origDr.call(this, vc, ic, fv, fi);
+      };
+
+      const W25 = 320, H25h = 256, SC25 = 2;
+      await H25.renderInitAsync(W25, H25h, SC25);
+      await Hgl.renderInitAsync(W25, H25h, SC25);
+
+      const floorWhite = makeRect(0, 0, W25, H25h, 1, 1, 1, 1, 0);
+      const prefixWhite = makeRect(-10, 12, 240, 180, 1, 1, 1, 1, 0);
+      const transLead = makeRect(0, 0, W25, H25h, 0, 0, 0, 0, 0);
+      // 288x224 CSS @ 2x = 576x448 physical (~240k flat px >= 11*16384 under INVAR_STRIPS=pieces)
+      const bigRounded = makeRect(16, 16, 288, 224, 0.18, 0.42, 0.86, 1, 24);
+      const accentCard = makeRect(48, 48, 80, 48, 0.92, 0.35, 0.22, 1, 8);
+      const transTrail = makeRect(0, 0, W25, H25h, 0, 0, 0, 0, 0);
+      const sceneA = pack(floorWhite, prefixWhite, transLead, bigRounded, accentCard, transTrail);
+
+      // Phase A: whole frame verifying Opt #2 (alpha=0 edge trim), Opt #3 (white clear + prefix skip), Opt #4 (fs_flat interior)
+      passes25.length = 0; draws25.length = 0; texAllocs = 0;
+      H25.renderDirty(0, 0, -1, -1);
+      tracking25 = true;
+      H25.present(sceneA.buf, sceneA.n, 0, 0, 1);
+      tracking25 = false;
+      const pxA_gpu = await H25.renderPixelsAsync();
+      const pxA_gl = presentGl(Hgl, sceneA.buf, sceneA.n, 0, 0, 1);
+      const dA = diffPixels(pxA_gpu, pxA_gl);
+
+      const clearPassA = passes25.find((p) => p.loadOp === 'clear' && !p.isBlit);
+      const opt3ClearOk = !!(clearPassA && clearPassA.clearValue &&
+        clearPassA.clearValue.r === 1 && clearPassA.clearValue.g === 1 &&
+        clearPassA.clearValue.b === 1 && clearPassA.clearValue.a === 1);
+      const sceneDrawsA = draws25.filter((dr) => dr.vc === 6);
+      const opt23TrimOk = sceneDrawsA.length > 0 &&
+        sceneDrawsA.every((dr) => dr.fi >= 3 && dr.fi + dr.ic <= 5);
+      const opt4FlatOk = sceneDrawsA.some((dr) => dr.ep === 'fs_flat' && dr.fi === 3) &&
+        sceneDrawsA.some((dr) => dr.ep === 'fs_rect' && dr.fi === 3);
+
+      // Phase B: prime partial cv on both backends with sceneA (0 blur layer tex yet), then partial dirty
+      //          disjoint from isolated opacity layer (Opt #1) -> 0 offscreen tex, 0 offscreen clear passes, 0-diff
+      H25.renderDirty(0, 0, 16, 16);
+      Hgl.renderDirty(0, 0, 16, 16);
+      H25.present(sceneA.buf, sceneA.n, 0, 0, 1);
+      Hgl.present(sceneA.buf, sceneA.n, 0, 0, 1);
+
+      const openLayer = makeInst(220, 170, 60, 48, 14);
+      openLayer[6] = 1;
+      const layerChild = makeRect(224, 174, 52, 40, 0.12, 0.78, 0.34, 1, 6);
+      const layerShadow = makeInst(224, 174, 52, 40, 2);
+      layerShadow[7] = 3; layerShadow[11] = 0.22;
+      const closeLayer = makeInst(220, 170, 60, 48, 15);
+      closeLayer[11] = 0.6;
+      closeLayer.fill(0, 40, INST);
+      const transLead2 = makeRect(0, 0, W25, H25h, 0, 0, 0, 0, 0);
+      const accentDot = makeRect(30, 30, 12, 12, 0.95, 0.78, 0.12, 1, 2);
+      const transTrail2 = makeRect(0, 0, W25, H25h, 0, 0, 0, 0, 0);
+      const sceneB = pack(floorWhite, prefixWhite, transLead, bigRounded, accentCard, transTrail,
+        openLayer, layerChild, layerShadow, closeLayer, transLead2, accentDot, transTrail2);
+
+      passes25.length = 0; draws25.length = 0; texAllocs = 0;
+      H25.renderDirty(20, 20, 40, 40);
+      Hgl.renderDirty(20, 20, 40, 40);
+      tracking25 = true;
+      H25.present(sceneB.buf, sceneB.n, 0, 0, 1);
+      tracking25 = false;
+      Hgl.present(sceneB.buf, sceneB.n, 0, 0, 1);
+      const pxBDisjoint_gl = Hgl.renderPixels();
+      const pxBDisjoint_gpu = await H25.renderPixelsAsync();
+      const dBDisjoint = diffPixels(pxBDisjoint_gpu, pxBDisjoint_gl);
+      const opt1DisjointOk = texAllocs === 0 && passes25.filter((p) => p.loadOp === 'clear' && !p.isBlit).length === 0;
+      const regionDrawsB = draws25.filter((dr) => dr.vc === 6 && dr.fi < sceneB.n);
+      const opt2RegionTrimOk = regionDrawsB.some((dr) => dr.fi === 11 && dr.ic === 1) &&
+        !regionDrawsB.some((dr) => dr.fi <= 5 && dr.fi + dr.ic > 5) &&
+        !regionDrawsB.some((dr) => dr.fi === 10 || dr.fi + dr.ic > 12);
+
+      // Phase C: partial dirty intersecting isolated opacity layer -> allocates blTex, renders+composites, 0-diff
+      passes25.length = 0; draws25.length = 0; texAllocs = 0;
+      H25.renderDirty(220, 170, 60, 48);
+      Hgl.renderDirty(220, 170, 60, 48);
+      tracking25 = true;
+      H25.present(sceneB.buf, sceneB.n, 0, 0, 1);
+      tracking25 = false;
+      Hgl.present(sceneB.buf, sceneB.n, 0, 0, 1);
+      const pxBHit_gl = Hgl.renderPixels();
+      const pxBHit_gpu = await H25.renderPixelsAsync();
+      const dBHit = diffPixels(pxBHit_gpu, pxBHit_gl);
+      const opt1HitOk = texAllocs >= 1 && passes25.filter((p) => p.loadOp === 'clear' && !p.isBlit).length === 1;
+
+      w25.GPUDevice.prototype.createRenderPipeline = origCp;
+      w25.GPUDevice.prototype.createRenderPipelineAsync = origCpa;
+      w25.GPUDevice.prototype.createTexture = origCt;
+      w25.GPUCommandEncoder.prototype.beginRenderPass = origBrp;
+      w25.GPURenderPassEncoder.prototype.setPipeline = origSp;
+      w25.GPURenderPassEncoder.prototype.draw = origDr;
+      const b25Backend = H25.backendKind();
+      const b25Uncap = w25.__uncaptured.length;
+      H25.stop();
+      f25.remove();
+      await Hgl.renderInitAsync(W, Hh, SC);
+
+      const totalDiffPx = Math.max(0, dA.diffPixels) + Math.max(0, dBDisjoint.diffPixels) + Math.max(0, dBHit.diffPixels);
+      const totalPx25 = dA.totalPixels + dBDisjoint.totalPixels + dBHit.totalPixels;
+      const maxDiff25 = Math.max(dA.maxDiff, dBDisjoint.maxDiff, dBHit.maxDiff);
+      const pass = opt3ClearOk && opt23TrimOk && opt2RegionTrimOk && opt4FlatOk && opt1DisjointOk && opt1HitOk &&
+        dA.diffPixels === 0 && dBDisjoint.diffPixels === 0 && dBHit.diffPixels === 0 &&
+        b25Backend === 'webgpu' && b25Uncap === 0;
+      report.extras.push({
+        name: 'E25_webgl2_overdraw_opts_parity',
+        pass,
+        diffPixels: totalDiffPx,
+        totalPixels: totalPx25,
+        maxDiff: maxDiff25,
+        backend: b25Backend,
+        opt1DisjointOk, opt1HitOk, opt23TrimOk, opt2RegionTrimOk, opt3ClearOk, opt4FlatOk,
+        diffs: { whole: dA, disjoint: dBDisjoint, hit: dBHit },
+      });
+      if (!pass) {
+        report.ok = false;
+        report.errors.push('E25 failed: ' + JSON.stringify({
+          opt1DisjointOk, opt1HitOk, opt23TrimOk, opt2RegionTrimOk, opt3ClearOk, opt4FlatOk,
+          dA, dBDisjoint, dBHit, b25Backend, b25Uncap, sceneDrawsA, regionDrawsB,
+        }));
+      }
+    }
+
     report.uncapturedErrors.push(...wGpu.__uncaptured);
     report.hostLogs = wGpu.__hostLogs.slice();
     report.fallbackReason = Hgpu.backendInfo().fallbackReason;

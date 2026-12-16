@@ -215,7 +215,14 @@ function createEnv({
   hostScriptSrc = 'https://example.test/host.js',
   inlineWebgpuUrl = null,
   trackGpuAccess = false,
+  probeScan = false,
 } = {}) {
+  const scanCounts = { prescan: 0, scanRun: 0 };
+  const activeWgpuSource = probeScan
+    ? wgpuSource
+      .replace(/function\s+prescanFrame\s*\([^)]*\)\s*\{/, '$& if (typeof window !== "undefined" && window.__scanCounts) window.__scanCounts.prescan++;')
+      .replace(/function\s+scanBatchRun\s*\([^)]*\)\s*\{/, '$& if (typeof window !== "undefined" && window.__scanCounts) window.__scanCounts.scanRun++;')
+    : wgpuSource;
   const rafs = [];
   const events = [];
   const resizeObservers = [];
@@ -389,7 +396,7 @@ function createEnv({
         } else if (companionMode === 'hang') {
           // Never settles; exercises timeout path
         } else if (companionMode === 'ok') {
-          if (vmCtx) vm.runInContext(wgpuSource, vmCtx, { filename: 'web/host_webgpu.js' });
+          if (vmCtx) vm.runInContext(activeWgpuSource, vmCtx, { filename: 'web/host_webgpu.js' });
           if (typeof el.onload === 'function') el.onload();
         }
       });
@@ -460,13 +467,14 @@ function createEnv({
     });
   }
   win.window = win;
+  if (probeScan) win.__scanCounts = scanCounts;
   if (inlineWebgpuUrl !== null) {
     win.__invarWebgpuUrl = inlineWebgpuUrl;
   }
 
   vmCtx = vm.createContext(win);
   if (companionMode === 'preload') {
-    vm.runInContext(wgpuSource, vmCtx, { filename: 'web/host_webgpu.js' });
+    vm.runInContext(activeWgpuSource, vmCtx, { filename: 'web/host_webgpu.js' });
   }
   vm.runInContext(hostSource, vmCtx, { filename: 'web/host.js' });
   document.currentScript = null;
@@ -478,6 +486,7 @@ function createEnv({
     document,
     rafs,
     events,
+    scanCounts,
     resizeObservers,
     scriptRequests,
     getGpuAccessCount: () => gpuAccessCount,
@@ -5137,11 +5146,13 @@ test('Stage 3b zero-rescan: all 9 structural invalidation negative controls exit
     s.env.H.stop();
   }
 
-  // (6) stroke + transparent fill (bandable flip under stripsOn) exits solidBundle
+  // (6) stroke + transparent fill (genuinely bandable hollow border under stripsOn) exits solidBundle
   {
     const s = await setupSteady();
     const b0 = s.getBundles();
     const ex0 = s.getExecs();
+    s.buf[10 * 64 + 0] = 20; s.buf[10 * 64 + 1] = 20;
+    s.buf[10 * 64 + 2] = 200; s.buf[10 * 64 + 3] = 120;
     s.buf[10 * 64 + 6] = 2;    // stroke > 0
     s.buf[10 * 64 + 11] = 0;   // fill alpha == 0 -> bandable!
     s.env.H.present(s.buf, s.n, 0.1, 0.1, 0.1);
@@ -5902,6 +5913,770 @@ test('Stage 3b zero-rescan: solidBundle metadata refresh on cull boundary shift,
       instWrites[0].off <= sentinelRByte && instWrites[0].off + instWrites[0].bytes >= sentinelBEndByte,
       `sentinel preDiff upload [${instWrites[0].off}, ${instWrites[0].off + instWrites[0].bytes}) must cover all r/g/b floats [${sentinelRByte}, ${sentinelBEndByte})`
     );
+    env.H.stop();
+  }
+});
+
+test('WebGPU mirror 05d2ca47: partial renderDirty omits disjoint opacity layer (0 offscreen tex/pass) and retains intersecting/nested/transformed/blurred', async () => {
+  const mkRect = (x, y, w, h, r = 0.3, g = 0.5, b = 0.8, a = 1) => {
+    const o = inst(x, y, w, h, 0, 0);
+    o[8] = r; o[9] = g; o[10] = b; o[11] = a;
+    return o;
+  };
+  const mkLayer = (x, y, w, h, sigma = 0) => {
+    const open = inst(x, y, w, h, 14, 0);
+    open[6] = sigma > 0 ? 0 : 1;
+    open[7] = sigma;
+    const close = inst(x, y, w, h, 15, 0);
+    close[11] = 0.6;
+    return { open, close };
+  };
+  const packF32 = (items) => {
+    const f = new Float32Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+  async function makeTrackedEnv() {
+    const mock = makeMockGpu();
+    const texCreates = [];
+    const renderPasses = [];
+    const draws = [];
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origTex = dev.createTexture.bind(dev);
+        dev.createTexture = (desc) => {
+          texCreates.push(desc);
+          return origTex(desc);
+        };
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBrp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+            const rec = { loadOp: att && att.loadOp, clearValue: att && att.clearValue, isBlit: false };
+            renderPasses.push(rec);
+            const pass = origBrp(desc);
+            const origDraw = pass.draw.bind(pass);
+            pass.draw = (vc, ic, fv, fi) => {
+              if (vc === 3) rec.isBlit = true;
+              draws.push({ vc, ic, fv, fi });
+              return origDraw(vc, ic, fv, fi);
+            };
+            return pass;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    await env.H.renderInitAsync(200, 150, 1);
+    return { env, texCreates, renderPasses, draws };
+  }
+
+  const { open, close } = mkLayer(20, 20, 48, 28, 0);
+  const child = mkRect(24, 24, 40, 20, 0.9, 0.2, 0.2, 1);
+  const shadow = inst(24, 24, 40, 20, 2, 0);
+  shadow[7] = 3; shadow[11] = 0.25;
+  const layer = [open, child, shadow, child, close];
+
+  // (a) Fresh env: populate cv with plain background first (0 blur layer tex created),
+  //     then partial renderDirty completely outside [20..68, 20..48] must create 0 blur layer tex
+  //     and emit 0 offscreen passes / 0 layer draws.
+  {
+    const { env, texCreates, renderPasses, draws } = await makeTrackedEnv();
+    const base = packF32([mkRect(0, 0, 200, 150, 1, 1, 1, 1)]);
+    env.H.renderDirty(0, 0, 200, 150);
+    const st0 = env.H.present(base, 1, 1, 1, 1);
+    assert.ok(st0 === 'presented' || st0 === 'pending-scope');
+    await flushMicrotasks(16);
+
+    const nonBlitClearPasses = () => renderPasses.filter((p) => p.loadOp === 'clear' && !p.isBlit).length;
+    texCreates.length = 0; renderPasses.length = 0; draws.length = 0;
+    const frame = packF32(layer);
+    env.H.renderDirty(90, 20, 4, 4);
+    assert.equal(env.H.present(frame, layer.length, 1, 1, 1), 'presented');
+    assert.equal(texCreates.length, 0, 'disjoint opacity layer must allocate 0 offscreen layer textures');
+    assert.equal(nonBlitClearPasses(), 0, 'disjoint opacity layer must open 0 offscreen clear passes');
+    // Only the bg sentinel draw (fi === layer.length) + blit to swap (vc === 3) should occur, 0 draws for layer children/composite.
+    assert.equal(draws.filter((d) => d.vc === 6 && d.fi < layer.length).length, 0, 'disjoint opacity layer must draw 0 layer instances');
+
+    // Disjoint Y (py1=48, 48+2 <= 90) -> still skipped with 0 offscreen tex
+    texCreates.length = 0; renderPasses.length = 0; draws.length = 0;
+    env.H.renderDirty(20, 90, 4, 4);
+    assert.equal(env.H.present(frame, layer.length, 1, 1, 1), 'presented');
+    assert.equal(texCreates.length, 0, 'disjoint-Y opacity layer must allocate 0 offscreen layer textures');
+    assert.equal(nonBlitClearPasses(), 0, 'disjoint-Y opacity layer must open 0 offscreen clear passes');
+    assert.equal(draws.filter((d) => d.vc === 6 && d.fi < layer.length).length, 0, 'disjoint-Y opacity layer must draw 0 layer instances');
+
+    // Intersecting X within 2px slack (px1=68, 68+2 > 69) -> MUST allocate blTex and render+composite
+    texCreates.length = 0; renderPasses.length = 0; draws.length = 0;
+    env.H.renderDirty(69, 20, 4, 4);
+    assert.equal(env.H.present(frame, layer.length, 1, 1, 1), 'presented');
+    assert.ok(texCreates.some((d) => d.format === 'rgba8unorm'), 'intersecting opacity layer must allocate blTex');
+    assert.equal(nonBlitClearPasses(), 1, 'intersecting opacity layer must open 1 offscreen clear pass');
+    assert.ok(draws.filter((d) => d.vc === 6 && d.fi < layer.length).length >= 3, 'intersecting opacity layer must draw its children');
+
+    // Intersecting Y within 2px slack (py1=48, 48+2 > 49) -> MUST render
+    renderPasses.length = 0; draws.length = 0;
+    env.H.renderDirty(20, 49, 4, 4);
+    assert.equal(env.H.present(frame, layer.length, 1, 1, 1), 'presented');
+    assert.equal(nonBlitClearPasses(), 1, 'intersecting-Y opacity layer must open offscreen pass');
+
+    // Negative controls at disjoint (90, 20, 4, 4): nested, perspective-transformed close, blurred open -> ALL must render
+    const nested = [open, ...layer, close];
+    renderPasses.length = 0;
+    env.H.renderDirty(90, 20, 4, 4);
+    assert.equal(env.H.present(packF32(nested), nested.length, 1, 1, 1), 'presented');
+    assert.ok(nonBlitClearPasses() >= 2, 'nested opacity layer must not be skipped');
+
+    const transformedClose = close.slice();
+    transformedClose[44] = 1;
+    renderPasses.length = 0;
+    env.H.renderDirty(90, 20, 4, 4);
+    assert.equal(env.H.present(packF32([open, child, transformedClose]), 3, 1, 1, 1), 'presented');
+    assert.equal(nonBlitClearPasses(), 1, 'perspective-transformed close must not be skipped');
+
+    const blurred = mkLayer(20, 20, 48, 28, 1.5);
+    renderPasses.length = 0;
+    env.H.renderDirty(90, 20, 4, 4);
+    assert.equal(env.H.present(packF32([blurred.open, child, blurred.close]), 3, 1, 1, 1), 'presented');
+    assert.ok(nonBlitClearPasses() >= 1, 'blurred layer (sigma > 0) must not be skipped');
+
+    env.H.stop();
+  }
+});
+
+test('WebGPU mirror 2c483f6f: fastRect trims transparent leading/trailing edges and Stage 3b invalidates on alpha 0 <-> non-zero flip', async () => {
+  const mkRect = (x, y, w, h, a = 1) => {
+    const o = inst(x, y, w, h, 0, 0);
+    o[8] = 0.2; o[9] = 0.4; o[10] = 0.8; o[11] = a;
+    return o;
+  };
+  const packF32 = (items) => {
+    const f = new Float32Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+  const mock = makeMockGpu();
+  const draws = [];
+  let bundleCreates = 0;
+  let executeBundlesCalls = 0;
+  const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const ad = await origReq(...a);
+    const origDev = ad.requestDevice.bind(ad);
+    ad.requestDevice = async (...da) => {
+      const dev = await origDev(...da);
+      const origRbe = dev.createRenderBundleEncoder.bind(dev);
+      dev.createRenderBundleEncoder = (desc) => {
+        bundleCreates++;
+        const rbe = origRbe(desc);
+        const origDraw = rbe.draw.bind(rbe);
+        rbe.draw = (vc, ic, fv, fi) => { draws.push({ vc, ic, fv, fi, via: 'bundle' }); return origDraw(vc, ic, fv, fi); };
+        return rbe;
+      };
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origBrp = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const pass = origBrp(desc);
+          const origEx = pass.executeBundles.bind(pass);
+          pass.executeBundles = (bundles) => { executeBundlesCalls += bundles ? bundles.length : 0; return origEx(bundles); };
+          const origDraw = pass.draw.bind(pass);
+          pass.draw = (vc, ic, fv, fi) => { draws.push({ vc, ic, fv, fi, via: 'pass' }); return origDraw(vc, ic, fv, fi); };
+          return pass;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return ad;
+  };
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock, probeScan: true });
+  env.H.run('mirror-2c483f6f', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const clear = mkRect(0, 0, 320, 200, 0);
+  const ink = mkRect(10, 10, 40, 40, 0.5);
+  const warm = packF32([ink]);
+  for (let w = 0; w < 3; w++) { env.H.present(warm, 1, 0.1, 0.1, 0.1); await flushMicrotasks(24); }
+
+  // 1) All-transparent fastRect run -> 0 draws
+  draws.length = 0;
+  assert.equal(env.H.present(packF32([clear, clear]), 2, 0.1, 0.1, 0.1), 'presented');
+  assert.equal(draws.length, 0, 'all-transparent fastRect batch must emit 0 draws');
+
+  // 2) Interior transparent rect kept in single draw while leading/trailing transparent edges trimmed
+  draws.length = 0;
+  assert.equal(env.H.present(packF32([clear, ink, clear, ink, clear, clear]), 6, 0.1, 0.1, 0.1), 'presented');
+  const trimmedDraws = draws.filter((d) => d.via === 'pass');
+  assert.equal(trimmedDraws.length, 1, 'leading/trailing transparent edges trimmed without splitting interior gap');
+  assert.equal(trimmedDraws[0].fi, 1);
+  assert.equal(trimmedDraws[0].ic, 3);
+
+  // 3) Stage 3b steady-state interaction: alpha=0 -> alpha=1 flip on leading item MUST invalidate solidBundle
+  const buf = packF32([clear, ink, mkRect(60, 10, 40, 40, 1), clear]);
+  for (let w = 0; w < 4; w++) { env.H.present(buf, 4, 0.1, 0.1, 0.1); await flushMicrotasks(24); }
+  assert.ok(env.scanCounts.prescan > 0 && env.scanCounts.scanRun > 0, 'scan probe must be active');
+  const bundlesBefore = bundleCreates;
+  const exBefore = executeBundlesCalls;
+  const psBefore = env.scanCounts.prescan;
+  const srBefore = env.scanCounts.scanRun;
+  // Color tweak on visible inst 1 -> MUST hit zero-rescan (0 prescan, 0 scanBatchRun, 1 executeBundles)
+  buf[1 * 64 + 8] = 0.7;
+  assert.equal(env.H.present(buf, 4, 0.1, 0.1, 0.1), 'presented');
+  assert.equal(bundleCreates, bundlesBefore, 'color mutation on visible fastRect must hit zero-rescan');
+  assert.equal(env.scanCounts.prescan, psBefore, 'zero-rescan hit must execute 0 prescanFrame');
+  assert.equal(env.scanCounts.scanRun, srBefore, 'zero-rescan hit must execute 0 scanBatchRun');
+  assert.equal(executeBundlesCalls, exBefore + 1, 'zero-rescan hit must execute cached bundle');
+
+  // Flip inst 0 from alpha=0 -> alpha=1 -> MUST exit zero-rescan & re-record bundle covering [0..3)
+  draws.length = 0;
+  const psFlip1 = env.scanCounts.prescan;
+  const srFlip1 = env.scanCounts.scanRun;
+  buf[0 * 64 + 11] = 1;
+  assert.equal(env.H.present(buf, 4, 0.1, 0.1, 0.1), 'presented');
+  assert.equal(bundleCreates, bundlesBefore + 1, 'alpha 0 -> 1 flip on leading fastRect must invalidate solidBundle');
+  assert.ok(env.scanCounts.prescan > psFlip1 && env.scanCounts.scanRun > srFlip1, 'alpha 0 -> 1 flip must exit zero-rescan');
+  const reRecorded = draws.filter((d) => d.via === 'bundle');
+  assert.equal(reRecorded.length, 1);
+  assert.equal(reRecorded[0].fi, 0);
+  assert.equal(reRecorded[0].ic, 3);
+
+  // Flip inst 0 back from alpha=1 -> alpha=0 -> MUST exit zero-rescan & re-record bundle back to [1..3)
+  draws.length = 0;
+  const psFlip2 = env.scanCounts.prescan;
+  const srFlip2 = env.scanCounts.scanRun;
+  buf[0 * 64 + 11] = 0;
+  assert.equal(env.H.present(buf, 4, 0.1, 0.1, 0.1), 'presented');
+  assert.equal(bundleCreates, bundlesBefore + 2, 'alpha 1 -> 0 flip on leading fastRect must invalidate solidBundle');
+  assert.ok(env.scanCounts.prescan > psFlip2 && env.scanCounts.scanRun > srFlip2, 'alpha 1 -> 0 flip must exit zero-rescan');
+  const reRecorded2 = draws.filter((d) => d.via === 'bundle');
+  assert.equal(reRecorded2.length, 1);
+  assert.equal(reRecorded2[0].fi, 1);
+  assert.equal(reRecorded2[0].ic, 2);
+
+  env.H.stop();
+});
+
+test('WebGPU mirror 4f4e7521: opaque viewport endpoint fill replaces RenderPass clearValue, skips matching prefix, and enforces Stage 3b invariants', async () => {
+  const mkRect = (x, y, w, h, r, g, b, a = 1) => {
+    const o = inst(x, y, w, h, 0, 0);
+    o[8] = r; o[9] = g; o[10] = b; o[11] = a;
+    return o;
+  };
+  const packF32 = (items) => {
+    const f = new Float32Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+  const mock = makeMockGpu();
+  const clearValues = [];
+  const draws = [];
+  let bundleCreates = 0;
+  let executeBundlesCalls = 0;
+  const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const ad = await origReq(...a);
+    const origDev = ad.requestDevice.bind(ad);
+    ad.requestDevice = async (...da) => {
+      const dev = await origDev(...da);
+      const origRbe = dev.createRenderBundleEncoder.bind(dev);
+      dev.createRenderBundleEncoder = (desc) => {
+        bundleCreates++;
+        const rbe = origRbe(desc);
+        const origDraw = rbe.draw.bind(rbe);
+        rbe.draw = (vc, ic, fv, fi) => { draws.push({ vc, ic, fv, fi, via: 'bundle' }); return origDraw(vc, ic, fv, fi); };
+        return rbe;
+      };
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origBrp = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+          if (att && att.loadOp === 'clear' && att.clearValue) {
+            clearValues.push({ r: att.clearValue.r, g: att.clearValue.g, b: att.clearValue.b, a: att.clearValue.a });
+          }
+          const pass = origBrp(desc);
+          const origEx = pass.executeBundles.bind(pass);
+          pass.executeBundles = (bundles) => { executeBundlesCalls += bundles ? bundles.length : 0; return origEx(bundles); };
+          const origDraw = pass.draw.bind(pass);
+          pass.draw = (vc, ic, fv, fi) => { draws.push({ vc, ic, fv, fi, via: 'pass' }); return origDraw(vc, ic, fv, fi); };
+          return pass;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return ad;
+  };
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock, probeScan: true });
+  env.H.run('mirror-4f4e7521', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  // createEnv default viewport: 320x200 CSS at dpr=2 (640x400 physical)
+  const floor = mkRect(0, 0, 320, 200, 1, 1, 1, 1);
+  const page = mkRect(-15.25, 20, 200, 130, 1, 1, 1, 1);
+  const ink = mkRect(10, 10, 50, 40, 0, 0, 0, 1);
+
+  // Warm pipelines
+  for (let w = 0; w < 3; w++) { env.H.present(packF32([ink]), 1, 0, 0, 1); await flushMicrotasks(24); }
+
+  // 1) Pure-white viewport fill + matching white simple rect -> 0 draws, clearValue = (1,1,1,1)
+  draws.length = 0; clearValues.length = 0;
+  assert.equal(env.H.present(packF32([floor, page]), 2, 0, 0, 1), 'presented');
+  assert.equal(draws.length, 0, 'floor + matching simple white prefix must emit 0 draws');
+  assert.deepEqual(clearValues.at(-1), { r: 1, g: 1, b: 1, a: 1 });
+
+  // 2) Prefix stops at first non-matching rect, keeping trailing matching rect
+  draws.length = 0; clearValues.length = 0;
+  assert.equal(env.H.present(packF32([floor, page, ink, page]), 4, 0, 0, 1), 'presented');
+  assert.deepEqual(clearValues.at(-1), { r: 1, g: 1, b: 1, a: 1 });
+  const passDraws = draws.filter((d) => d.via === 'pass');
+  assert.equal(passDraws.length, 1);
+  assert.equal(passDraws[0].fi, 2);
+  assert.equal(passDraws[0].ic, 2);
+
+  // 3) Negative controls: fractional origin/width, alpha<1, clip, non-endpoint color, rot/radius/oclip
+  for (const [slot, val] of [[0, 0.25], [2, 319.75], [11, 0.75], [16, 1], [8, 0.5], [32, -1], [36, -1], [44, -1]]) {
+    const bad = floor.slice();
+    bad[slot] = val;
+    draws.length = 0; clearValues.length = 0;
+    assert.equal(env.H.present(packF32([bad, page]), 2, 0, 0, 1), 'presented');
+    assert.deepEqual(clearValues.at(-1), { r: 0, g: 0, b: 1, a: 1 }, `slot ${slot}=${val} must keep host clear`);
+    assert.ok(draws.filter((d) => d.via === 'pass').length > 0, `slot ${slot}=${val} must draw`);
+  }
+
+  // 4) Stage 3b steady-state interaction:
+  //    (a) zero-rescan preserves effective clearValue (1,1,1,1) with 0 prescan/scanRun even when host clear is (0,0,1)
+  //    (b) changing inst 0 color white -> black exits zero-rescan & switches clearValue -> (0,0,0,1)
+  //    (c) changing inst 0 black -> gray (0.5) exits zero-rescan & reverts clearValue -> host clear
+  //    (d) changing inst 0 gray -> white re-triggers opaque fill clear & exits zero-rescan
+  const buf = packF32([floor, page, ink]);
+  for (let w = 0; w < 4; w++) { env.H.present(buf, 3, 0, 0, 1); await flushMicrotasks(24); }
+  assert.ok(env.scanCounts.prescan > 0 && env.scanCounts.scanRun > 0, 'scan probe must be active');
+  const b0 = bundleCreates;
+  const ex0 = executeBundlesCalls;
+  const ps0 = env.scanCounts.prescan;
+  const sr0 = env.scanCounts.scanRun;
+
+  // (a) Mutate inst 2 (ink) -> zero-rescan HIT (0 prescan, 0 scanRun, 1 executeBundles) with clearValue=(1,1,1,1)
+  clearValues.length = 0;
+  buf[2 * 64 + 9] = 0.5;
+  assert.equal(env.H.present(buf, 3, 0, 0, 1), 'presented');
+  assert.equal(bundleCreates, b0, 'mutating ink must hit zero-rescan');
+  assert.equal(env.scanCounts.prescan, ps0, 'zero-rescan hit must run 0 prescanFrame');
+  assert.equal(env.scanCounts.scanRun, sr0, 'zero-rescan hit must run 0 scanBatchRun');
+  assert.equal(executeBundlesCalls, ex0 + 1, 'zero-rescan hit must execute cached bundle');
+  assert.deepEqual(clearValues.at(-1), { r: 1, g: 1, b: 1, a: 1 }, 'zero-rescan must preserve opaque-fill clearValue');
+
+  // (a2) Host clear changes to (0.2,0.3,0.4) while inst 0 stays white -> still zero-rescan with clearValue=(1,1,1,1)
+  clearValues.length = 0;
+  assert.equal(env.H.present(buf, 3, 0.2, 0.3, 0.4), 'presented');
+  assert.equal(bundleCreates, b0, 'ignored host clear change under opaque fill must stay in zero-rescan');
+  assert.equal(env.scanCounts.prescan, ps0, 'ignored host clear change must run 0 prescanFrame');
+  assert.equal(env.scanCounts.scanRun, sr0, 'ignored host clear change must run 0 scanBatchRun');
+  assert.equal(executeBundlesCalls, ex0 + 2);
+  assert.deepEqual(clearValues.at(-1), { r: 1, g: 1, b: 1, a: 1 });
+
+  // (b) Inst 0 white -> black -> MUST exit zero-rescan & invalidate solidBundle, clearValue=(0,0,0,1), inst 1 (white) now drawn!
+  draws.length = 0; clearValues.length = 0;
+  const psB = env.scanCounts.prescan, srB = env.scanCounts.scanRun;
+  buf[0 * 64 + 8] = 0; buf[0 * 64 + 9] = 0; buf[0 * 64 + 10] = 0;
+  assert.equal(env.H.present(buf, 3, 0.2, 0.3, 0.4), 'presented');
+  assert.equal(bundleCreates, b0 + 1, 'changing opaque fill clear color must invalidate solidBundle');
+  assert.ok(env.scanCounts.prescan > psB && env.scanCounts.scanRun > srB, 'clear color invalidation must exit zero-rescan');
+  assert.deepEqual(clearValues.at(-1), { r: 0, g: 0, b: 0, a: 1 });
+  const bDraws = draws.filter((d) => d.via === 'bundle');
+  assert.equal(bDraws.length, 1);
+  assert.equal(bDraws[0].fi, 1);
+  assert.equal(bDraws[0].ic, 2);
+
+  // (c) Inst 0 black -> mid-gray (0.5) -> MUST exit zero-rescan & invalidate solidBundle, clearValue=(0.2,0.3,0.4,1), draws [0..3)
+  draws.length = 0; clearValues.length = 0;
+  const psC = env.scanCounts.prescan, srC = env.scanCounts.scanRun;
+  buf[0 * 64 + 8] = 0.5; buf[0 * 64 + 9] = 0.5; buf[0 * 64 + 10] = 0.5;
+  assert.equal(env.H.present(buf, 3, 0.2, 0.3, 0.4), 'presented');
+  assert.equal(bundleCreates, b0 + 2, 'disabling opaque fill clear must invalidate solidBundle');
+  assert.ok(env.scanCounts.prescan > psC && env.scanCounts.scanRun > srC);
+  assert.deepEqual(clearValues.at(-1), { r: 0.2, g: 0.3, b: 0.4, a: 1 });
+  const cDraws = draws.filter((d) => d.via === 'bundle');
+  assert.equal(cDraws.length, 1);
+  assert.equal(cDraws[0].fi, 0);
+  assert.equal(cDraws[0].ic, 3);
+
+  // (d) Inst 0 mid-gray -> pure white -> MUST exit zero-rescan & invalidate solidBundle, clearValue=(1,1,1,1), skips [0..2)
+  draws.length = 0; clearValues.length = 0;
+  const psD = env.scanCounts.prescan, srD = env.scanCounts.scanRun;
+  buf[0 * 64 + 8] = 1; buf[0 * 64 + 9] = 1; buf[0 * 64 + 10] = 1;
+  assert.equal(env.H.present(buf, 3, 0.2, 0.3, 0.4), 'presented');
+  assert.equal(bundleCreates, b0 + 3, 're-enabling opaque fill clear must invalidate solidBundle');
+  assert.ok(env.scanCounts.prescan > psD && env.scanCounts.scanRun > srD);
+  assert.deepEqual(clearValues.at(-1), { r: 1, g: 1, b: 1, a: 1 });
+  const dDraws = draws.filter((d) => d.via === 'bundle');
+  assert.equal(dDraws.length, 1);
+  assert.equal(dDraws[0].fi, 2);
+  assert.equal(dDraws[0].ic, 1);
+
+  env.H.stop();
+});
+
+test('WebGPU mirror 498e81ba: large rounded solid fills enter drawBandedWgpu and switch interior pieces to fs_flat', async () => {
+  const mkRounded = (x, y, w, h, rad = 40) => {
+    const o = inst(x, y, w, h, 0, 0);
+    o[4] = rad;
+    o[8] = 0.2; o[9] = 0.5; o[10] = 0.9; o[11] = 1;
+    o[36] = o[37] = o[38] = o[39] = rad;
+    return o;
+  };
+  const packF32 = (items) => {
+    const f = new Float32Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+  async function makePipeTrackedEnv(search, w, h, interactive = false) {
+    const mock = makeMockGpu();
+    const pipeEp = new WeakMap();
+    const passDraws = [];
+    let executeBundlesCalls = 0;
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const tag = (desc, p) => {
+          pipeEp.set(p, desc && desc.fragment ? desc.fragment.entryPoint : 'unknown');
+          return p;
+        };
+        const origCp = dev.createRenderPipeline.bind(dev);
+        dev.createRenderPipeline = (desc) => tag(desc, origCp(desc));
+        const origCpa = dev.createRenderPipelineAsync.bind(dev);
+        dev.createRenderPipelineAsync = async (desc) => tag(desc, await origCpa(desc));
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBrp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const pass = origBrp(desc);
+            let curEp = null;
+            const origEx = pass.executeBundles.bind(pass);
+            pass.executeBundles = (bundles) => { executeBundlesCalls += bundles ? bundles.length : 0; return origEx(bundles); };
+            const origSp = pass.setPipeline.bind(pass);
+            pass.setPipeline = (p) => { curEp = pipeEp.get(p) || 'unknown'; return origSp(p); };
+            const origDraw = pass.draw.bind(pass);
+            pass.draw = (vc, ic, fv, fi) => { passDraws.push({ ep: curEp, vc, ic, fi }); return origDraw(vc, ic, fv, fi); };
+            return pass;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search, mockGpu: mock, probeScan: true });
+    if (interactive) {
+      env.win.devicePixelRatio = 1;
+      env.initialCanvas.width = w;
+      env.initialCanvas.height = h;
+      env.initialCanvas.getBoundingClientRect = () => ({ width: w, height: h, left: 0, top: 0 });
+      env.H.run('mirror-498e81ba', () => {}, () => {}, () => {}, () => {}, () => {});
+      await env.H.ready;
+      await flushMicrotasks(24);
+    } else {
+      await env.H.renderInitAsync(w, h, 1);
+    }
+    return { env, passDraws, getExecuteBundles: () => executeBundlesCalls };
+  }
+
+  // (a) Default hardware minFlat = 1024*1024 on 1600x1200 canvas
+  {
+    const { env, passDraws } = await makePipeTrackedEnv('?INVAR_WEB_BACKEND=webgpu', 1600, 1200);
+    const big = mkRounded(20, 20, 1400, 1000, 40); // 1,400,000 px >= 1,048,576
+    passDraws.length = 0;
+    const st0 = env.H.present(packF32([big]), 1, 0.1, 0.1, 0.1);
+    assert.ok(st0 === 'presented' || st0 === 'pending-scope');
+    await flushMicrotasks(16);
+    const shapeDraws = passDraws.filter((d) => d.vc === 6 && d.fi === 0);
+    const flatDraws = shapeDraws.filter((d) => d.ep === 'fs_flat');
+    const edgeDraws = shapeDraws.filter((d) => d.ep === 'fs_rect');
+    assert.ok(shapeDraws.length > 1, 'large rounded fill must enter drawBandedWgpu with multiple scissored pieces');
+    assert.ok(flatDraws.length >= 1, 'interior pieces must switch to fs_flat pipeline');
+    assert.ok(edgeDraws.length >= 1, 'corner/edge pieces must use fs_rect pipeline');
+
+    // Negative controls: small, sharp, rotated, faded, rounded-clipped, excluded-clipped -> 1 draw, 0 fs_flat
+    const small = mkRounded(20, 20, 400, 400, 40);
+    const sharp = mkRounded(20, 20, 1400, 1000, 0);
+    const turned = big.slice(); turned[32] = Math.PI / 2;
+    const faded = big.slice(); faded[53] = -1;
+    const rclipped = big.slice(); rclipped.fill(24, 24, 28);
+    const excluded = big.slice(); excluded.set([450, 200, 650, 400], 40); excluded.fill(-24, 44, 48);
+    for (const [label, item] of [['small', small], ['sharp', sharp], ['turned', turned], ['faded', faded], ['rclipped', rclipped], ['excluded', excluded]]) {
+      passDraws.length = 0;
+      assert.equal(env.H.present(packF32([item]), 1, 0.1, 0.1, 0.1), 'presented');
+      const sd = passDraws.filter((d) => d.vc === 6 && d.fi === 0);
+      assert.equal(sd.length, 1, `${label} must stay a single unbanded draw`);
+      assert.equal(sd.filter((d) => d.ep === 'fs_flat').length, 0, `${label} must not use fs_flat`);
+    }
+    env.H.stop();
+  }
+
+  // (a2) Interactive Stage 3b resize transition: small rounded rect hits zero-rescan (0 prescan/scanRun),
+  //      then resizing past minFlat MUST exit zero-rescan (prescan>0, scanRun>0) and switch to banded fs_flat
+  {
+    const { env, passDraws, getExecuteBundles } = await makePipeTrackedEnv('?INVAR_WEB_BACKEND=webgpu', 1600, 1200, true);
+    const small = mkRounded(20, 20, 400, 400, 40);
+    const resBuf = packF32([small]);
+    // Warm up and let scheduleWgpuPrewarm compile fs_flat
+    for (let w = 0; w < 4; w++) { env.H.present(resBuf, 1, 0.1, 0.1, 0.1); await flushMicrotasks(24); }
+    await new Promise((r) => setTimeout(r, 140));
+    await flushMicrotasks(24);
+    env.H.present(resBuf, 1, 0.1, 0.1, 0.1);
+    await flushMicrotasks(16);
+
+    const ps0 = env.scanCounts.prescan, sr0 = env.scanCounts.scanRun, ex0 = getExecuteBundles();
+    resBuf[8] = 0.7;
+    assert.equal(env.H.present(resBuf, 1, 0.1, 0.1, 0.1), 'presented');
+    assert.equal(env.scanCounts.prescan, ps0, 'small rounded fill color change must hit zero-rescan');
+    assert.equal(env.scanCounts.scanRun, sr0, 'small rounded fill color change must run 0 scanBatchRun');
+    assert.equal(getExecuteBundles(), ex0 + 1);
+
+    passDraws.length = 0;
+    const ps1 = env.scanCounts.prescan, sr1 = env.scanCounts.scanRun;
+    resBuf[2] = 1400; resBuf[3] = 1000;
+    assert.equal(env.H.present(resBuf, 1, 0.1, 0.1, 0.1), 'presented');
+    assert.ok(env.scanCounts.prescan > ps1 && env.scanCounts.scanRun > sr1, 'resizing past minFlat must exit zero-rescan');
+    const resizedDraws = passDraws.filter((d) => d.vc === 6 && d.fi === 0);
+    assert.ok(resizedDraws.length > 1, 'resizing rounded fill past minFlat must band');
+    assert.ok(resizedDraws.some((d) => d.ep === 'fs_flat'), 'resized large rounded fill must use fs_flat');
+    env.H.stop();
+  }
+
+  // (b) INVAR_STRIPS=pieces lowers minFlat to 0 so medium rounded rect (> 11*16384 flat px, < 1M px) enters drawBandedWgpu with fs_flat
+  {
+    const { env, passDraws } = await makePipeTrackedEnv('?INVAR_WEB_BACKEND=webgpu&INVAR_STRIPS=pieces', 640, 520);
+    const med = mkRounded(20, 20, 560, 460, 24); // ~240,000 flat px (< 1M, >= 11*16384)
+    passDraws.length = 0;
+    const st0 = env.H.present(packF32([med]), 1, 0.1, 0.1, 0.1);
+    assert.ok(st0 === 'presented' || st0 === 'pending-scope');
+    await flushMicrotasks(16);
+    const sd = passDraws.filter((d) => d.vc === 6 && d.fi === 0);
+    assert.ok(sd.length > 1, 'INVAR_STRIPS=pieces must band medium rounded fill');
+    assert.ok(sd.some((d) => d.ep === 'fs_flat'), 'INVAR_STRIPS=pieces interior pieces must use fs_flat');
+    env.H.stop();
+  }
+});
+
+test('WebGPU mirror 498e81ba: unbandable large rounded rects preserve solidBundle and zero-rescan (prescan=0, scanRun=0, executeBundles=5) and upgrade to fs_flat when clip widens', async () => {
+  const mkRounded = (x, y, w, h, rad = 40) => {
+    const o = inst(x, y, w, h, 0, 0);
+    o[4] = rad;
+    o[8] = 0.2; o[9] = 0.5; o[10] = 0.9; o[11] = 1;
+    o[36] = o[37] = o[38] = o[39] = rad;
+    return o;
+  };
+  const packF32 = (items) => {
+    const f = new Float32Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+
+  const variants = [
+    ['clipped-100x100', (r) => { r[16] = 20; r[17] = 20; r[18] = 120; r[19] = 120; }],
+    ['rclip', (r) => { r[24] = r[25] = r[26] = r[27] = 24; r[60] = 20; r[61] = 20; r[62] = 1420; r[63] = 1020; }],
+    ['oclip', (r) => { r[40] = 450; r[41] = 200; r[42] = 650; r[43] = 400; r[44] = r[45] = r[46] = r[47] = -24; }],
+    ['fade', (r) => { r[53] = -1; }],
+    ['capsule-radius', (r) => { r[4] = 480; r[36] = r[37] = r[38] = r[39] = 480; }],
+  ];
+
+  for (const [label, mutateFirst] of variants) {
+    const mock = makeMockGpu();
+    const pipeEp = new WeakMap();
+    const passDraws = [];
+    let executeBundlesCalls = 0;
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const tag = (desc, p) => {
+          pipeEp.set(p, desc && desc.fragment ? desc.fragment.entryPoint : 'unknown');
+          return p;
+        };
+        const origCp = dev.createRenderPipeline.bind(dev);
+        dev.createRenderPipeline = (desc) => tag(desc, origCp(desc));
+        const origCpa = dev.createRenderPipelineAsync.bind(dev);
+        dev.createRenderPipelineAsync = async (desc) => tag(desc, await origCpa(desc));
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBrp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const pass = origBrp(desc);
+            let curEp = null;
+            const origEx = pass.executeBundles.bind(pass);
+            pass.executeBundles = (bundles) => { executeBundlesCalls += bundles ? bundles.length : 0; return origEx(bundles); };
+            const origSp = pass.setPipeline.bind(pass);
+            pass.setPipeline = (p) => { curEp = pipeEp.get(p) || 'unknown'; return origSp(p); };
+            const origDraw = pass.draw.bind(pass);
+            pass.draw = (vc, ic, fv, fi) => { passDraws.push({ ep: curEp, vc, ic, fi }); return origDraw(vc, ic, fv, fi); };
+            return pass;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock, probeScan: true });
+    env.win.devicePixelRatio = 1;
+    env.initialCanvas.width = 1600;
+    env.initialCanvas.height = 1200;
+    env.initialCanvas.getBoundingClientRect = () => ({ width: 1600, height: 1200, left: 0, top: 0 });
+    env.H.run('mirror-unbandable-' + label, () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+
+    const first = mkRounded(20, 20, 1400, 1000, 40);
+    mutateFirst(first);
+    const items = [first];
+    for (let i = 1; i < 513; i++) {
+      items.push(mkRounded((i % 32) * 40, Math.floor(i / 32) * 30, 32, 24, 6));
+    }
+    const buf = packF32(items);
+
+    // Warm up and let scheduleWgpuPrewarm finish compiling all fast pipelines (incl. fs_flat)
+    for (let w = 0; w < 4; w++) { env.H.present(buf, 513, 0.1, 0.1, 0.1); await flushMicrotasks(24); }
+    await new Promise((r) => setTimeout(r, 140));
+    await flushMicrotasks(24);
+    for (let w = 0; w < 2; w++) { env.H.present(buf, 513, 0.1, 0.1, 0.1); await flushMicrotasks(16); }
+
+    const ps0 = env.scanCounts.prescan;
+    const sr0 = env.scanCounts.scanRun;
+    const ex0 = executeBundlesCalls;
+    for (let f = 0; f < 5; f++) {
+      buf[4 * 64 + 8] = 0.2 + f * 0.15;
+      assert.equal(env.H.present(buf, 513, 0.1, 0.1, 0.1), 'presented');
+    }
+    assert.equal(env.scanCounts.prescan - ps0, 0, `${label}: 5 mutated frames must run 0 prescanFrame`);
+    assert.equal(env.scanCounts.scanRun - sr0, 0, `${label}: 5 mutated frames must run 0 scanBatchRun`);
+    assert.equal(executeBundlesCalls - ex0, 5, `${label}: 5 mutated frames must execute cached bundle 5 times`);
+
+    if (label === 'clipped-100x100') {
+      // Widening inst 0 clip from 100x100 -> 1500x1100 MUST exit zero-rescan and switch interior to fs_flat
+      passDraws.length = 0;
+      const psW = env.scanCounts.prescan;
+      const srW = env.scanCounts.scanRun;
+      buf[0 * 64 + 16] = 0; buf[0 * 64 + 17] = 0; buf[0 * 64 + 18] = 1500; buf[0 * 64 + 19] = 1100;
+      assert.equal(env.H.present(buf, 513, 0.1, 0.1, 0.1), 'presented');
+      assert.ok(env.scanCounts.prescan > psW && env.scanCounts.scanRun > srW, 'widening clip past minFlat must exit zero-rescan');
+      const firstDraws = passDraws.filter((d) => d.vc === 6 && d.fi === 0);
+      assert.ok(firstDraws.some((d) => d.ep === 'fs_flat'), 'widened clip large rounded fill must switch interior to fs_flat');
+      assert.ok(firstDraws.some((d) => d.ep === 'fs_rect'), 'widened clip large rounded fill must keep edge pieces on fs_rect');
+    }
+    env.H.stop();
+  }
+});
+
+test('WebGPU mirror: INVAR_STRIPS=0 and INVAR_FAST_RECT=0 env flags disable WebGPU fast paths', async () => {
+  const mkRect = (x, y, w, h, r, g, b, a = 1, rad = 0) => {
+    const o = inst(x, y, w, h, 0, 0);
+    o[4] = rad;
+    o[8] = r; o[9] = g; o[10] = b; o[11] = a;
+    o[36] = o[37] = o[38] = o[39] = rad;
+    return o;
+  };
+  const packF32 = (items) => {
+    const f = new Float32Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+  async function makeTracked(search, w, h) {
+    const mock = makeMockGpu();
+    const pipeEp = new WeakMap();
+    const clearValues = [];
+    const passDraws = [];
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const tag = (desc, p) => {
+          pipeEp.set(p, desc && desc.fragment ? desc.fragment.entryPoint : 'unknown');
+          return p;
+        };
+        const origCp = dev.createRenderPipeline.bind(dev);
+        dev.createRenderPipeline = (desc) => tag(desc, origCp(desc));
+        const origCpa = dev.createRenderPipelineAsync.bind(dev);
+        dev.createRenderPipelineAsync = async (desc) => tag(desc, await origCpa(desc));
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBrp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+            if (att && att.loadOp === 'clear' && att.clearValue) {
+              clearValues.push({ r: att.clearValue.r, g: att.clearValue.g, b: att.clearValue.b, a: att.clearValue.a });
+            }
+            const pass = origBrp(desc);
+            let curEp = null;
+            const origSp = pass.setPipeline.bind(pass);
+            pass.setPipeline = (p) => { curEp = pipeEp.get(p) || 'unknown'; return origSp(p); };
+            const origDraw = pass.draw.bind(pass);
+            pass.draw = (vc, ic, fv, fi) => { passDraws.push({ ep: curEp, vc, ic, fi }); return origDraw(vc, ic, fv, fi); };
+            return pass;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search, mockGpu: mock });
+    await env.H.renderInitAsync(w, h, 1);
+    return { env, clearValues, passDraws };
+  }
+
+  // 1) INVAR_STRIPS=0 disables banding & fs_flat even for 1400x1000 rounded solid fill
+  {
+    const { env, passDraws } = await makeTracked('?INVAR_WEB_BACKEND=webgpu&INVAR_STRIPS=0', 1600, 1200);
+    const big = mkRect(20, 20, 1400, 1000, 0.2, 0.5, 0.9, 1, 40);
+    passDraws.length = 0;
+    const st0 = env.H.present(packF32([big]), 1, 0.1, 0.1, 0.1);
+    assert.ok(st0 === 'presented' || st0 === 'pending-scope');
+    await flushMicrotasks(16);
+    const sd = passDraws.filter((d) => d.vc === 6 && d.fi === 0);
+    assert.equal(sd.length, 1, 'INVAR_STRIPS=0 must draw large rounded fill in 1 unbanded draw');
+    assert.equal(sd.filter((d) => d.ep === 'fs_flat').length, 0, 'INVAR_STRIPS=0 must never use fs_flat');
+    env.H.stop();
+  }
+
+  // 2) INVAR_FAST_RECT=0 disables fs_rect pipeline AND disables opaque endpoint clear folding
+  {
+    const { env, clearValues, passDraws } = await makeTracked('?INVAR_WEB_BACKEND=webgpu&INVAR_FAST_RECT=0', 320, 200);
+    const floor = mkRect(0, 0, 320, 200, 1, 1, 1, 1, 0);
+    const page = mkRect(10, 10, 120, 80, 1, 1, 1, 1, 0);
+    clearValues.length = 0; passDraws.length = 0;
+    const st0 = env.H.present(packF32([floor, page]), 2, 0, 0, 1);
+    assert.ok(st0 === 'presented' || st0 === 'pending-scope');
+    await flushMicrotasks(16);
+    assert.deepEqual(clearValues[0], { r: 0, g: 0, b: 1, a: 1 }, 'INVAR_FAST_RECT=0 must keep host clear (0,0,1,1)');
+    const sd = passDraws.filter((d) => d.vc === 6);
+    assert.ok(sd.length >= 1 && sd[0].fi === 0, 'INVAR_FAST_RECT=0 must draw from index 0');
+    assert.equal(sd.filter((d) => d.ep === 'fs_rect').length, 0, 'INVAR_FAST_RECT=0 must never bind fs_rect');
     env.H.stop();
   }
 });
