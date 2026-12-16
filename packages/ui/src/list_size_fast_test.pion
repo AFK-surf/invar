@@ -1,0 +1,438 @@
+import "collections"
+import "signals"
+
+// ListRows' answers as rows are given frame by frame: the same arrays again, new arrays with the same keys, rows new,
+// gone, changed, moved ahead of others and given back elsewhere, their changes timed anew (`from`, `ms`), a list not
+// watched, a row's room opening and closing (enter, leave, opening, came, went), alike for rows of any item type.
+
+///|
+fn lsf_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("list_size_fast: " + what)
+  }
+}
+
+///|
+/// Frame `n` being made at `t`.
+fn lsf_frame(c : Ctx, n : Int, t : Double) -> Unit {
+  in_frame.v = true
+  c.frame_no = n
+  c.clock = t
+}
+
+///|
+/// What these tests' frames ask of the window's clock (Ctx::shows_until: looks_base's wake), as it was before them.
+fn lsf_saved() -> (Double, String, String) {
+  (looks_base.wake, looks_base.wake_by, wake_at_loc.v)
+}
+
+///|
+/// Out of the frame, the window's clock asked of as it was before (lsf_saved): nothing kept for the tests after.
+fn lsf_done(saved : (Double, String, String)) -> Unit {
+  in_frame.v = false
+  looks_base.wake = saved.0
+  looks_base.wake_by = saved.1
+  wake_at_loc.v = saved.2
+}
+
+///|
+fn lsf_join(keys : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i, k in keys {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(k)
+  }
+  sb.to_string()
+}
+
+///|
+/// Why each row goes, in the map's order, and the way's start and end.
+fn lsf_causes(c : RowCauses) -> String {
+  let sb = StringBuilder::new()
+  for k in c.by.keys() {
+    let (cause, dur) = match c.by.get(k) {
+      Some(cd) => cd
+      None => (RowSize::Comes(-1.0), -1.0)
+    }
+    let what = match cause {
+      RowSize::Comes(t) => "comes@" + t.to_string()
+      RowSize::Goes(t) => "goes@" + t.to_string()
+      RowSize::Changed(t) => "changed@" + t.to_string()
+    }
+    sb.write_string(k + ":" + what + "/" + dur.to_string() + ";")
+  }
+  sb.write_string("start=" + c.start.to_string() + ",end=" + c.end.to_string())
+  sb.to_string()
+}
+
+///|
+/// The look node `i` is drawn by, read as it is painted.
+fn lsf_look(c : Ctx, i : Int) -> () -> Look {
+  match c.drawn_of(i).look_by {
+    Some(f) => f
+    None => fn() { look(alpha=-1.0) }
+  }
+}
+
+///|
+fn lsf_int_version(x : Int) -> String {
+  x.to_string()
+}
+
+///|
+fn lsf_str_version(x : String) -> String {
+  x
+}
+
+test "list rows: the same arrays again: the same arrays back, nothing said" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  let keys = ["a", "b", "c"]
+  let items = [1, 2, 3]
+  lsf_frame(c, 1, 1000.0)
+  let (i1, k1) = rows.rows(c, keys, items, lsf_int_version)
+  rows.causes.laid = 1
+  lsf_check(physical_equal(i1, items) && physical_equal(k1, keys), "first rows as given")
+  lsf_check(rows.causes.by.is_empty() && rows.causes.end == -1.0, "nothing comes the first time")
+  let n0 = rows.causes.n
+  for f in 2..<20 {
+    lsf_frame(c, f, 1000.0 + f.to_double() * 16.0)
+    let (i2, k2) = rows.rows(c, keys, items, lsf_int_version)
+    rows.causes.laid = f
+    lsf_check(physical_equal(i2, items) && physical_equal(k2, keys), "same arrays back")
+  }
+  lsf_check(rows.causes.n == n0, "nothing told")
+  lsf_check(rows.causes.by.is_empty() && rows.causes.start == -1.0, "no way")
+  lsf_check(rows.came("a") is None && rows.went("a") is None && !rows.opening(c), "nothing coming or going")
+  lsf_done(saved)
+}
+
+test "list rows: new arrays of the same keys: versions read, nothing moves or goes" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[String] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a", "b", "c"], ["1", "2", "3"], lsf_str_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 16.0)
+  let keys = ["a", "b", "c"]
+  let (items, k2) = rows.rows(c, keys, ["1", "2", "3"], lsf_str_version, moves=fn(_) { true })
+  rows.causes.laid = 2
+  lsf_check(physical_equal(k2, keys) && lsf_join(items) == "1,2,3", "as given")
+  lsf_check(rows.causes.by.is_empty(), "same versions: nothing changes")
+  // (another version of b with the same keys: b changes, nothing comes or goes)
+  lsf_frame(c, 3, 32.0)
+  let (items3, keys3) = rows.rows(c, ["a", "b", "c"], ["1", "2x", "3"], lsf_str_version, moves=fn(_) { true })
+  rows.causes.laid = 3
+  lsf_check(lsf_join(keys3) == "a,b,c" && lsf_join(items3) == "1,2x,3", "rows as given")
+  lsf_check(lsf_causes(rows.causes) == "b:changed@32/300;start=32,end=332", "b changes: " + lsf_causes(rows.causes))
+  lsf_check(rows.came("b") is None, "a change is no coming")
+  // (its way over: forgotten)
+  lsf_frame(c, 4, 400.0)
+  rows.rows(c, ["a", "b", "c"], ["1", "2x", "3"], lsf_str_version) |> ignore
+  rows.causes.laid = 4
+  lsf_check(rows.causes.by.is_empty() && rows.causes.end == -1.0 && rows.causes.start == -1.0, "over")
+  lsf_done(saved)
+}
+
+test "list rows: a row new, one gone, one changed as it comes: came, went, opening, the way's end" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a", "b", "c"], [1, 2, 3], lsf_int_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 100.0)
+  let (items, keys) = rows.rows(c, ["a", "c", "d"], [1, 3, 4], lsf_int_version)
+  rows.causes.laid = 2
+  // (b, gone, still among them after a while its room closes)
+  lsf_check(lsf_join(keys) == "a,b,c,d", "b kept where it was: " + lsf_join(keys))
+  lsf_check(items == [1, 2, 3, 4], "its item with it")
+  lsf_check(rows.came("d") == Some(100.0), "d came")
+  lsf_check(rows.went("b") == Some(100.0), "b went")
+  lsf_check(rows.went("a") is None && rows.came("a") is None, "a stays")
+  lsf_check(rows.opening(c), "d opens its room")
+  lsf_check(lsf_causes(rows.causes) == "d:comes@100/300;b:goes@100/300;start=100,end=400", lsf_causes(rows.causes))
+  // (d changed as it comes: still coming)
+  lsf_frame(c, 3, 116.0)
+  let (_, keys3) = rows.rows(c, ["a", "c", "d"], [1, 3, 5], lsf_int_version)
+  rows.causes.laid = 3
+  lsf_check(lsf_join(keys3) == "a,b,c,d", "b still going")
+  lsf_check(rows.came("d") == Some(100.0), "d still coming from when it came")
+  // (the way over: b out of the list, nothing said)
+  lsf_frame(c, 4, 400.0)
+  let given_keys = ["a", "c", "d"]
+  let (_, keys4) = rows.rows(c, given_keys, [1, 3, 5], lsf_int_version)
+  rows.causes.laid = 4
+  lsf_check(physical_equal(keys4, given_keys), "nothing going: the keys as given")
+  lsf_check(rows.went("b") is None && rows.came("d") is None && !rows.opening(c), "over")
+  lsf_check(!rows.going_said.peek("b"), "b no longer said going")
+  lsf_done(saved)
+}
+
+test "list rows: a row gone ahead of others leaves a copy where it was and comes where it is" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[String] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a", "b", "c", "d"], ["a1", "b1", "c1", "d1"], lsf_str_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 50.0)
+  let (items, keys) = rows.rows(c, ["d", "a", "b", "c"], ["d2", "a1", "b1", "c1"], lsf_str_version, moves=fn(_) { true })
+  rows.causes.laid = 2
+  let copy = "d" + row_moved_mark
+  lsf_check(lsf_join(keys) == "d,a,b,c," + copy, "d ahead, its copy where it was: " + lsf_join(keys))
+  lsf_check(lsf_join(items) == "d2,a1,b1,c1,d1", "the copy as it was")
+  lsf_check(rows.came("d") == Some(50.0) && rows.went(copy) == Some(50.0), "d comes, its copy goes")
+  // (not moves: the same order change is no coming)
+  let rows2 : ListRows[String] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows2.rows(c, ["a", "b", "c", "d"], ["a1", "b1", "c1", "d1"], lsf_str_version) |> ignore
+  rows2.causes.laid = 1
+  lsf_frame(c, 2, 50.0)
+  let (_, keys2) = rows2.rows(c, ["d", "a", "b", "c"], ["d1", "a1", "b1", "c1"], lsf_str_version)
+  rows2.causes.laid = 2
+  lsf_check(lsf_join(keys2) == "d,a,b,c" && rows2.causes.by.is_empty(), "reordered alone")
+  lsf_done(saved)
+}
+
+test "list rows: a row gone and given back elsewhere: a copy goes where it stood, it comes anew" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a", "b", "c"], [1, 2, 3], lsf_int_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 20.0)
+  rows.rows(c, ["a", "c"], [1, 3], lsf_int_version) |> ignore
+  rows.causes.laid = 2
+  rows.causes.stood.set("b", 44.0)
+  lsf_frame(c, 3, 40.0)
+  let (_, keys) = rows.rows(c, ["a", "c", "e", "b"], [1, 3, 5, 2], lsf_int_version)
+  rows.causes.laid = 3
+  let copy = "b" + row_moved_mark
+  lsf_check(lsf_join(keys) == "a," + copy + ",c,e,b", "b's copy where b stood: " + lsf_join(keys))
+  lsf_check(rows.went(copy) == Some(20.0) && rows.went("b") is None, "its copy goes as b went")
+  lsf_check(rows.causes.carried.get(copy) == Some(44.0) && rows.causes.anew.contains("b"), "as tall as it stood, b anew")
+  lsf_check(rows.came("b") == Some(40.0) && rows.came("e") == Some(40.0), "b and e come")
+  // (back where it stood: it turns back, no copy)
+  let rows2 : ListRows[Int] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows2.rows(c, ["a", "b", "c"], [1, 2, 3], lsf_int_version) |> ignore
+  rows2.causes.laid = 1
+  lsf_frame(c, 2, 20.0)
+  rows2.rows(c, ["a", "c"], [1, 3], lsf_int_version) |> ignore
+  rows2.causes.laid = 2
+  lsf_frame(c, 3, 40.0)
+  let (_, keys2) = rows2.rows(c, ["a", "b", "c"], [1, 2, 3], lsf_int_version)
+  rows2.causes.laid = 3
+  lsf_check(lsf_join(keys2) == "a,b,c" && rows2.went("b") is None, "back where it stood")
+  lsf_done(saved)
+}
+
+test "list rows: changes timed anew by from and ms before they set out; one under way goes on" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  let when : collections::Cell[Double] = collections::Cell::{ v: 150.0 }
+  let long : collections::Cell[Double] = collections::Cell::{ v: 500.0 }
+  let from = fn(k : String) -> Option[Double] { if k == "n" { Some(when.v) } else { None } }
+  let ms = fn(k : String) -> Option[Double] { if k == "n" { Some(long.v) } else { None } }
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a"], [1], lsf_int_version, from=from, ms=ms) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 100.0)
+  rows.rows(c, ["a", "n"], [1, 2], lsf_int_version, from=from, ms=ms) |> ignore
+  rows.causes.laid = 2
+  lsf_check(lsf_causes(rows.causes) == "n:comes@150/500;start=150,end=650", lsf_causes(rows.causes))
+  // (told later and longer before it set out: timed anew, the way with it)
+  when.v = 180.0
+  long.v = 400.0
+  lsf_frame(c, 3, 116.0)
+  let n3 = rows.causes.n
+  rows.rows(c, ["a", "n"], [1, 2], lsf_int_version, from=from, ms=ms) |> ignore
+  rows.causes.laid = 3
+  lsf_check(lsf_causes(rows.causes) == "n:comes@180/400;start=180,end=580", lsf_causes(rows.causes))
+  lsf_check(rows.causes.n == n3 + 1, "told")
+  // (told sooner: the way from the latest of its causes now)
+  when.v = 130.0
+  lsf_frame(c, 4, 120.0)
+  rows.rows(c, ["a", "n"], [1, 2], lsf_int_version, from=from, ms=ms) |> ignore
+  rows.causes.laid = 4
+  lsf_check(lsf_causes(rows.causes) == "n:comes@130/400;start=130,end=530", lsf_causes(rows.causes))
+  // (under way: its moment kept, only how long it takes told anew)
+  when.v = 300.0
+  long.v = 450.0
+  lsf_frame(c, 5, 200.0)
+  rows.rows(c, ["a", "n"], [1, 2], lsf_int_version, from=from, ms=ms) |> ignore
+  rows.causes.laid = 5
+  lsf_check(lsf_causes(rows.causes) == "n:comes@130/450;start=130,end=580", lsf_causes(rows.causes))
+  // (the same again: nothing told)
+  let n6 = rows.causes.n
+  lsf_frame(c, 6, 216.0)
+  rows.rows(c, ["a", "n"], [1, 2], lsf_int_version, from=from, ms=ms) |> ignore
+  rows.causes.laid = 6
+  lsf_check(rows.causes.n == n6, "nothing new")
+  lsf_done(saved)
+}
+
+test "list rows: not watched, or not laid the frame before: what changed is so at once" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a", "b"], [1, 2], lsf_int_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 16.0)
+  let (_, keys) = rows.rows(c, ["a", "c"], [1, 3], lsf_int_version, watched=false)
+  rows.causes.laid = 2
+  lsf_check(lsf_join(keys) == "a,c" && rows.causes.by.is_empty(), "at once")
+  // (its way under way, then not watched: forgotten)
+  lsf_frame(c, 3, 32.0)
+  rows.rows(c, ["a", "c", "d"], [1, 3, 4], lsf_int_version) |> ignore
+  rows.causes.laid = 3
+  lsf_check(rows.came("d") == Some(32.0), "d came")
+  lsf_frame(c, 10, 48.0)
+  let (_, keys2) = rows.rows(c, ["a", "d"], [1, 4], lsf_int_version)
+  lsf_check(lsf_join(keys2) == "a,d" && rows.causes.by.is_empty() && rows.came("d") is None, "not laid since: at once")
+  lsf_done(saved)
+}
+
+test "list rows: comes false: a row only brought is there at once" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a"], [1], lsf_int_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 16.0)
+  rows.rows(c, ["a", "b", "c"], [1, 2, 3], lsf_int_version, comes=fn(x) { x != 2 }) |> ignore
+  lsf_check(rows.came("b") is None && rows.came("c") == Some(16.0), "only c comes")
+  lsf_done(saved)
+}
+
+test "list rows: enter, leave: their rooms held, drawn as they open and close, still once over" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a", "b"], [1, 2], lsf_int_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 100.0)
+  rows.rows(c, ["a", "n"], [1, 3], lsf_int_version) |> ignore
+  rows.causes.laid = 2
+  let i_n = c.alloc(kind_box)
+  let i_b = c.alloc(kind_box)
+  let i_a = c.alloc(kind_box)
+  rows.enter(c, i_n, "n", lead=6.0)
+  rows.leave(c, i_b, "b", lead=4.0)
+  rows.leave(c, i_a, "a")
+  lsf_check(c.nodes[i_n].room_held && c.nodes[i_b].room_held, "rooms held")
+  lsf_check(!c.nodes[i_a].room_held && c.drawn_of(i_a).look_by is None, "a, not going: nothing")
+  lsf_check(c.drawn_of(i_b).only, "b drawn only")
+  lsf_check(rows.causes.leads.get("n") == Some(6.0) && rows.causes.leads.get("b") == Some(4.0), "leads")
+  lsf_check(rows.causes.by_room.contains("n") && rows.causes.by_room.contains("b"), "by their rooms")
+  // (not laid out on the way yet: still)
+  let look_n = lsf_look(c, i_n)
+  let look_b = lsf_look(c, i_b)
+  lsf_check(look_n() == still_look && look_b() == still_look, "still before laid out")
+  // (laid out half open: drawn so)
+  rows.causes.opened.set("n", (10.0, 20.0))
+  rows.causes.opened.set("b", (10.0, 20.0))
+  c.nodes[i_n].fw = 0.0
+  c.nodes[i_b].fw = 0.0
+  lsf_check(look_n() == c.row_look(i_n, 10.0, 20.0) && look_n() != still_look, "n half open")
+  lsf_check(look_b() == c.row_look(i_b, 10.0, 20.0), "b half closed")
+  // (not grown: held, no look)
+  let i_m = c.alloc(kind_box)
+  rows.enter(c, i_m, "m", grown=false)
+  lsf_check(c.nodes[i_m].room_held && c.drawn_of(i_m).look_by is None && rows.causes.leads.get("m") == Some(0.0), "m held alone")
+  // (over: still)
+  c.clock = 500.0
+  lsf_check(look_n() == still_look && look_b() == still_look, "still once over")
+  lsf_done(saved)
+}
+
+///|
+/// The same rows given as Ints and as Strings, frame after frame: the same keys and causes back.
+fn lsf_script() -> Array[(Array[String], Bool)] {
+  [
+    (["a", "b", "c", "d"], true),
+    (["a", "b", "c", "d"], true),
+    (["a", "c", "d"], true),
+    (["d", "a", "c", "e"], true),
+    (["d", "a", "c", "e", "b"], true),
+    (["b", "d", "a", "c", "e"], false),
+    (["b", "d", "c", "e"], true),
+    (["b", "d", "c", "e"], true),
+  ]
+}
+
+test "list rows: rows of Ints and of Strings: the same answers" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let ri : ListRows[Int] = ListRows::new()
+  let rs : ListRows[String] = ListRows::new()
+  let script = lsf_script()
+  for f, step in script {
+    let (keys, watched) = step
+    let t = f.to_double() * 90.0
+    let ints : Array[Int] = []
+    let strs : Array[String] = []
+    for k in keys {
+      let x = k.length() * 100 + k[0].to_int() + f / 4
+      ints.push(x)
+      strs.push(x.to_string())
+    }
+    lsf_frame(c, f + 1, t)
+    let (ii, ki) = ri.rows(c, keys, ints, lsf_int_version, watched=watched, moves=fn(x) { x % 2 == 0 })
+    let (sitems, ks) = rs.rows(c, keys, strs, lsf_str_version, watched=watched, moves=fn(x) { x.length() > 0 && x[x.length() - 1].to_int() % 2 == 0 })
+    ri.causes.laid = f + 1
+    rs.causes.laid = f + 1
+    lsf_check(lsf_join(ki) == lsf_join(ks), "keys at " + f.to_string() + ": " + lsf_join(ki) + " / " + lsf_join(ks))
+    lsf_check(ii.length() == sitems.length(), "items at " + f.to_string())
+    for j, x in ii {
+      lsf_check(x.to_string() == sitems[j], "item " + j.to_string() + " at " + f.to_string())
+    }
+    lsf_check(lsf_causes(ri.causes) == lsf_causes(rs.causes), "causes at " + f.to_string())
+    for k in ki {
+      lsf_check(ri.came(k) == rs.came(k) && ri.went(k) == rs.went(k), "came, went " + k)
+    }
+    lsf_check(ri.opening(c) == rs.opening(c), "opening at " + f.to_string())
+  }
+  lsf_done(saved)
+}
+
+test "list rows: what reads the rows follows ms and from as read for a row going alone" {
+  let saved = lsf_saved()
+  let c = Ctx::new()
+  let rows : ListRows[Int] = ListRows::new()
+  lsf_frame(c, 1, 0.0)
+  rows.rows(c, ["a", "b"], [1, 2], lsf_int_version) |> ignore
+  rows.causes.laid = 1
+  lsf_frame(c, 2, 16.0)
+  let keys = ["a"]
+  let items = [1]
+  // (b set to go later than now: its `from` read as long as it has not set out)
+  rows.rows(c, keys, items, lsf_int_version, from=fn(_) { Some(100.0) }) |> ignore
+  rows.causes.laid = 2
+  lsf_check(rows.went("b") == Some(100.0), "b goes alone")
+  lsf_frame(c, 3, 32.0)
+  let dur = signals::signal(300.0)
+  let when : signals::Signal[Option[Double]] = signals::signal(Some(100.0))
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() {
+    rows.rows(c, keys, items, lsf_int_version, ms=fn(_) { Some(dur.get()) }, from=fn(_) { when.get() }) |> ignore
+    seen.push(true)
+  })
+  lsf_check(seen.length() == 1, "run once")
+  dur.set(400.0)
+  lsf_check(seen.length() == 2, "ms read for the row going")
+  when.set(Some(40.0))
+  lsf_check(seen.length() == 3, "from read for the row going")
+  stop()
+  lsf_done(saved)
+}
