@@ -7,6 +7,8 @@ extern void guest_start(const void *, int);
 extern void guest_change(int);
 extern int guest_status(int);
 
+extern void guest_ax(NSView *);
+static NSView *testTree;
 static NSData *packet;
 static iv_gpu_lease lease;
 static NSTask *task;
@@ -27,6 +29,7 @@ static void graphics(void) {
 }
 
 static int enqueue(void *ctx, const iv_gpu_lease *l, const uint8_t *bytes, size_t size) {
+  guest_ax(testTree);
   if (reject) return 0;
   assert(!packet);
   graphics();
@@ -145,6 +148,14 @@ static void input(NSView<NSTextInputClient> *v) {
   assert(v.hasMarkedText && v.selectedRange.location == 2);
   [v unmarkText];
   assert(!v.hasMarkedText && guest_status(5));
+  id field = v.accessibilityFocusedUIElement;
+  assert([field isAccessibilityFocused] && ![action isAccessibilityFocused]);
+  [field setAccessibilityValue:@"\"\\文\n字"];
+  draw();
+  packet = nil;
+  iv_remote_retire(&lease, IV_HIDDEN);
+  assert(guest_status(7));
+  assert([[field accessibilityValue] isEqual:@"\"\\文 字"]);
   assert([v resignFirstResponder] && guest_status(6) == 1);
   puts("custom hit, click-through, hover, press, focus, key down/up, AX press, Chinese IME ok");
 }
@@ -262,6 +273,7 @@ int main(int argc, char **argv) {
     assert(guest_status(4) > 0);
     region(v);
     input((NSView<NSTextInputClient> *)v);
+    testTree = v;
     assert(iv_remote_resize_with_target(1, 192, 128, 2, NULL) == IV_OK);
     draw();
     assert(!frame.origin_x && !frame.origin_y && frame.width == 384 && frame.height == 256 && frame.flags == 3);

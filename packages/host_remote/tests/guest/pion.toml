@@ -10,3 +10,7 @@ signals = { path = "../../../signals" }
 ui = { path = "../../../ui" }
 view = { path = "../../../view" }
 paint = { path = "../../../paint" }
+
+[link.macos]
+c_sources = ["ax.m"]
+cc_flags = ["-fobjc-arc"]
