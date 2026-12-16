@@ -2849,9 +2849,13 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.holders_due.clear()
   self.parked_slots.clear()
   self.context_origins.clear()
-  self.words_faces.each(fn(_, e) { e.1.memo.dispose() })
+  for i in 0..<self.words_faces.slot_len() {
+    if self.words_faces.slot_live(i) { self.words_faces.slot_val(i).1.memo.dispose() }
+  }
   self.words_faces.clear()
-  self.words_face_memos.each(fn(_, e) { e.1.dispose() })
+  for i in 0..<self.words_face_memos.slot_len() {
+    if self.words_face_memos.slot_live(i) { self.words_face_memos.slot_val(i).1.dispose() }
+  }
   self.words_face_memos.clear()
   self.root_words_face_rev = Option::None
   self.takes_unsaid_ver = Option::None
@@ -2861,9 +2865,13 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.dir_said_n = 0
   self.dirs_touched = false
   self.dir_intents.clear()
-  self.dir_memos.each(fn(_, e) { e.1.dispose() })
+  for i in 0..<self.dir_memos.slot_len() {
+    if self.dir_memos.slot_live(i) { self.dir_memos.slot_val(i).1.dispose() }
+  }
   self.dir_memos.clear()
-  self.slot_rows.each(fn(_, e) { e.1.dispose() })
+  for i in 0..<self.slot_rows.slot_len() {
+    if self.slot_rows.slot_live(i) { self.slot_rows.slot_val(i).1.dispose() }
+  }
   self.slot_rows.clear()
   self.combobox_scope_lenders = 0
   self.combobox_scope_reparented = false
@@ -6650,6 +6658,22 @@ pub fn Tree::yields(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
+fn Tree::trim_near(self : Tree, near : Array[Near], cid : NodeId) -> Unit {
+  let mut write = 0
+  for read in 0..<near.length() {
+    let k = near[read]
+    if (match k.target {
+      Target::Pressed(id) | Target::Dragged(id) => !self.covers_over(id, cid)
+      _ => false
+    }) {
+      if write != read { near[write] = k }
+      write = write + 1
+    }
+  }
+  near.truncate(write)
+}
+
+///|
 pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, there? : (NodeId) -> Bool) -> Array[(NodeId, Int)] {
   let there = match there { Some(v) => v, None => fn(_) { true } }
 
@@ -6686,12 +6710,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
               Some((prev, _, _)) if !self.nodes[prev.at].hosted() && self.covers_over(prev, cid) => found.v = Option::None
               _ => ()
             }
-            collections::arr_retain(near, fn(k) {
-              match k.target {
-                Target::Pressed(id) | Target::Dragged(id) => !self.covers_over(id, cid)
-                _ => false
-              }
-            })
+            self.trim_near(near, cid)
           }
         } else {
           self.near_said_at(n, cid, cw, ch, cx, cy, s, x, y, least, o, near)
@@ -11898,6 +11917,19 @@ fn Tree::laid_now(self : Tree, via? : Int) -> Bool {
 }
 
 ///|
+fn Tree::release_finger(self : Tree, finger : Int) -> Unit {
+  let mut write = 0
+  for read in 0..<self.downs.length() {
+    let g = self.downs[read]
+    if g != finger {
+      if write != read { self.downs[write] = g }
+      write = write + 1
+    }
+  }
+  self.downs.truncate(write)
+}
+
+///|
 /// Node `id` held: `kind` at (x, y) in the window, at `at` (in an event already: that one's moment), as one event of that
 /// moment (Tree::event: what had ended by then settled first, where things are brought to then), handed to its on_drag
 /// where it is in its own terms then. A down takes the hold; anything else goes only to the node holding it. Where that
@@ -12016,7 +12048,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
           DragIs::Up => {
             let v = self.tracked(finger, false, track, t, x, y, up=true)
             self.held_tracks.remove(finger)
-            collections::arr_retain(self.downs, fn(g) { g != finger })
+            self.release_finger(finger)
             if self.downs.is_empty() {
               self.held_to(Option::None)
             }
@@ -15454,12 +15486,10 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
   // (those whose leaving ended, let go: forgotten)
   if !gone_rows.is_empty() {
     let ended : Array[(K, Int)] = []
-    let gks = gone_rows.keys()
-    for k in gks {
-      match gone_rows.get(k) {
-        Some((v, id)) => if !v.alive() { ended.push((k, id)) }
-        Option::None => ()
-      }
+    for i in 0..<gone_rows.slot_len() {
+      guard gone_rows.slot_live(i) else { continue }
+      let (v, id) = gone_rows.slot_val(i)
+      if !v.alive() { ended.push((gone_rows.slot_key(i), id)) }
     }
     for e in ended {
       gone_rows.remove(e.0)
@@ -16737,7 +16767,15 @@ fn Tree::column_of(self : Tree, at : Int) -> Int {
 /// swaps; those of another moment forgotten.
 fn Tree::swapped(self : Tree, v : View, going : Bool) -> Option[Swap] {
   let now = self.cause_now()
-  collections::arr_retain(self.swaps, fn(w) { w.at == now && w.node.alive() })
+  let mut write = 0
+  for read in 0..<self.swaps.length() {
+    let w = self.swaps[read]
+    if w.at == now && w.node.alive() {
+      if write != read { self.swaps[write] = w }
+      write = write + 1
+    }
+  }
+  self.swaps.truncate(write)
   let col = self.column_of(v.at)
   // (only one next to it: one with something laid out between them is in no place of its, each making its own way)
   let mut found_i = -1
@@ -17082,7 +17120,15 @@ fn Tree::leave_ends(self : Tree, at : Int) -> Double {
   if n.left_at() >= 0.0 {
     let mut end = n.left_at() + n.interact.motion.span
     if self.leave_holders.length() > 0 {
-      collections::arr_retain(self.leave_holders, fn(id) { self.alive_id(id) && self.nodes[id.at].interact.motion.moved_holds is Some(_) })
+      let mut write = 0
+      for read in 0..<self.leave_holders.length() {
+        let id = self.leave_holders[read]
+        if self.alive_id(id) && self.nodes[id.at].interact.motion.moved_holds is Some(_) {
+          if write != read { self.leave_holders[write] = id }
+          write = write + 1
+        }
+      }
+      self.leave_holders.truncate(write)
       for id in self.leave_holders {
         let m = self.nodes[id.at]
         guard m.interact.motion.moved_holds is Some(ends) && self.holds_at(at, id.at) else { continue }
@@ -17158,7 +17204,15 @@ fn Tree::timeline_owner_set(self : Tree, live : signals::Ref[Bool], owner : Node
   guard self.sources else { return }
   let book = self.rest_book()
   if book.timeline_owners.length() >= book.timeline_retain_at {
-    collections::arr_retain(book.timeline_owners, fn(e) { e.0.v })
+    let mut write = 0
+    for read in 0..<book.timeline_owners.length() {
+      let e = book.timeline_owners[read]
+      if e.0.v {
+        if write != read { book.timeline_owners[write] = e }
+        write = write + 1
+      }
+    }
+    book.timeline_owners.truncate(write)
     let doubled = book.timeline_owners.length() * 2
     book.timeline_retain_at = if doubled > 32 { doubled } else { 32 }
   }
@@ -17853,14 +17907,20 @@ fn Tree::due_at(self : Tree, d : Due) -> Double {
 /// What was due by `live` (View::at_moment, View::steps), called off or run out: taken off the timeline at once, what
 /// it would have done let go with it (nothing of it held till the clock next comes by).
 fn Tree::unschedule(self : Tree, live : signals::Ref[Bool]) -> Unit {
-  collections::arr_retain(self.timeline, fn(d) {
-    match d {
+  let mut write = 0
+  for read in 0..<self.timeline.length() {
+    let d = self.timeline[read]
+    if (match d {
       Steps(s, _) => !physical_equal(s.live, live)
       Once(o, _) => !physical_equal(o.live, live)
       Holds(h, _) => !physical_equal(h.live, live)
       Leaves(_, _) => true
+    }) {
+      if write != read { self.timeline[write] = d }
+      write = write + 1
     }
-  })
+  }
+  self.timeline.truncate(write)
 }
 
 ///|
@@ -19047,8 +19107,11 @@ fn Tree::collect_scroll_dependents(self : Tree, at : Int, found : Array[NodeId])
     }
   }
   guard self.has_margin_items() && self.perf_aux_opt() is Some(aux) else { return }
-  aux.margin_items.each(fn(id, item) {
-    guard self.alive_id(id) else { return }
+  for slot_index in 0..<aux.margin_items.slot_len() {
+    guard aux.margin_items.slot_live(slot_index) else { continue }
+    let id = aux.margin_items.slot_key(slot_index)
+    let item = aux.margin_items.slot_val(slot_index)
+    guard self.alive_id(id) else { continue }
     let with_it = self.moves_with_scroll(at, held, id.at) ||
     (self.alive_id(item.group) && self.moves_with_scroll(at, held, item.group.at)) ||
     signals::untracked(fn() {
@@ -19060,7 +19123,7 @@ fn Tree::collect_scroll_dependents(self : Tree, at : Int, found : Array[NodeId])
     if with_it {
       found.push(id)
     }
-  })
+  }
 }
 
 ///|
@@ -23819,12 +23882,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
           bx1.truncate(w)
           by1.truncate(w)
           if !near.is_empty() {
-            collections::arr_retain(near, fn(k) {
-              match k.target {
-                Target::Pressed(id) | Target::Dragged(id) => !self.covers_over(id, cid)
-                _ => false
-              }
-            })
+            self.trim_near(near, cid)
           }
         }
         return false
@@ -26406,7 +26464,15 @@ fn Tree::hand_end_call_off(self : Tree, at : Double, says : signals::Ref[Int], l
 fn Tree::hand_ends_said_drop(self : Tree, at : Double) -> Unit {
   let said = self.perf_aux().hand_ends_said
   if !said.is_empty() {
-    collections::arr_retain(said, fn(e) { e.0 != at })
+    let mut write = 0
+    for read in 0..<said.length() {
+      let e = said[read]
+      if e.0 != at {
+        if write != read { said[write] = e }
+        write = write + 1
+      }
+    }
+    said.truncate(write)
   }
 }
 
@@ -26520,7 +26586,10 @@ pub fn Tree::raised_blocks(self : Tree) -> Array[(NodeId, NodeId)] {
     return []
   }
   let out = []
-  self.list_raised.each(fn(list, bs) {
+  for slot_index in 0..<self.list_raised.slot_len() {
+    guard self.list_raised.slot_live(slot_index) else { continue }
+    let list = self.list_raised.slot_key(slot_index)
+    let bs = self.list_raised.slot_val(slot_index)
     if list >= 0 && list < self.nodes.length() && self.nodes[list].is_live() {
       for b in bs {
         if self.alive_id(b) {
@@ -26528,7 +26597,7 @@ pub fn Tree::raised_blocks(self : Tree) -> Array[(NodeId, NodeId)] {
         }
       }
     }
-  })
+  }
   out
 }
 
