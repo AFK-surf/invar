@@ -201,7 +201,7 @@ test "damage: band pieces, stream vs native view, glass capture" {
   debug_assert(rects_eq(next_frame(dg, gb), [(84.0, 4.0, 122.0, 52.0)]), "glass expands")
 }
 
-test "damage: parts merging up to 4 and known rects" {
+test "damage: nearby edits merge while five distant parts stay separate" {
   let a = mk_frame([
     (0.0, 0.0, 400.0, 300.0, 0),
     (10.0, 10.0, 4.0, 4.0, 0),
@@ -217,8 +217,8 @@ test "damage: parts merging up to 4 and known rects" {
     b[k * 64 + 8] = 0.0
   }
   debug_assert(
-    rects_eq(next_frame(d, b), [(8.0, 8.0, 18.0, 198.0), (298.0, 8.0, 8.0, 8.0), (298.0, 198.0, 8.0, 8.0), (198.0, 98.0, 8.0, 8.0)]),
-    "4 parts merged",
+    rects_eq(next_frame(d, b), [(8.0, 8.0, 18.0, 8.0), (298.0, 8.0, 8.0, 8.0), (8.0, 198.0, 8.0, 8.0), (298.0, 198.0, 8.0, 8.0), (198.0, 98.0, 8.0, 8.0)]),
+    "only the two nearby edits merge",
   )
 
   let ka = mk_frame([(10.0, 10.0, 20.0, 20.0, 0), (300.0, 200.0, 20.0, 20.0, 0)])

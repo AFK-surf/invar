@@ -692,9 +692,7 @@ fn Damage::span_find(
   for j in lo_new..<hi_new {
     self.note_rebind(prev, -1, inst, j)
   }
-  for m in 0..<more.length() {
-    let _ = add_part(parts, more[m], orders~, order=more_at[m])
-  }
+  add_parts_batch(parts, more, orders, more_at)
   if !self.scratch_whole && parts_area(parts) > most_area {
     self.scratch_whole = true
     self.whole_sub = 5

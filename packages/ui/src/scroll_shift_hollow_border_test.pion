@@ -1,0 +1,65 @@
+import "collections"
+import "paint"
+import "view"
+
+test "rounded bordered scroll window keeps its shift under fixed controls" {
+  let scroll = view::Scroll::list()
+  let keys = collections::arr_makei(240, fn(i) { i })
+  let t = Tester::new(fn(_) { () }, platform=2, w=692.0, h=763.0, scale=2.625, time=0.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(card : view::View) {
+      card.width(622.0).height(751.0).clips(true).ground(0xF5F5F7FFL).edge((1.0, 0x909090FFL)).radius(18.0)
+      card.box(fn(list : view::View) {
+        list.fill().scrolls_window(scroll, fn() { keys }, fn(row : view::View, key : Int) {
+          row.height(48.0).shrink(0.0).ground(if key % 2 == 0 { 0xECECEEFFL } else { 0xFFFFFFFFL })
+        }, est=48.0, at_once=true, bar=tree_scroll_bar())
+      })
+      for y in [0.0, 715.0] {
+        card.box(fn(bar : view::View) {
+          bar.over(true).offset((0.0, y)).width(622.0).height(36.0)
+          .glass(paint::Glass::frosted(blur=4.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL))
+        })
+      }
+      card.box(fn(button : view::View) {
+        button.over(true).offset((550.0, 612.0)).width(44.0).height(44.0).radius(22.0).ground(0x2277FFFFL)
+      })
+    })
+  })
+  scroll.put(240.0)
+  t.frame_at(16.0)
+  let mut hits = 0
+  let mut whole_list = 0
+  let mut peak = 0.0
+  for i in 1..<61 {
+    scroll.put(240.0 + i.to_double() * 8.0)
+    t.frame_at(16.0 + i.to_double() * 16.0)
+    if presented.shift() is Some(_) { hits += 1 }
+    if presented.whole_reason() == 5 { whole_list += 1 }
+    if presented_share.v > peak { peak = presented_share.v }
+  }
+  t.dispose()
+  debug_assert(hits == 60 && whole_list == 0 && peak < 0.5, "hits=\{hits} list=\{whole_list} peak=\{peak}")
+}
+
+test "consecutive frosted panels share captures according to the sampling reach" {
+  for sample in [(16.0, 64.0, 65.0), (60.0, 180.0, 185.0)] {
+    let (blur, near, far) = sample
+    let t = Tester::tree(fn(root : view::View) {
+      for y in [0.0, 36.0 + near, 72.0 + near + far] {
+        root.box(fn(bar : view::View) {
+          bar.over(true).offset((0.0, y)).width(180.0).height(36.0)
+          .glass(paint::Glass::frosted(blur=blur, tint=0xFFFFFF88L, solid=0xFFFFFFFFL))
+        })
+      }
+    }, w=200.0, h=540.0)
+    t.draw()
+    let ids : Array[Double] = []
+    for a in t.drawn_instances() {
+      if a[5] == 5.0 { ids.push(a[20]) }
+    }
+    t.dispose()
+    debug_assert(ids.length() == 3 && ids[0] < 0.0 && ids[0] == ids[1] && ids[1] != ids[2], "near shares and far splits at blur \{blur}")
+  }
+}

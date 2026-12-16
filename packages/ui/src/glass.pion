@@ -791,11 +791,19 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
     (!is_single_liquid && !prev_is_single && glass_paint.run_len < 8))
   if same && (!liquid || is_single_liquid) {
     let pad = if is_single_liquid { 2.0 } else { 0.0 }
-    if is_single_liquid && glass_paint.liquid_run == glass_paint.run && glass_paint.liquid_first >= 0 {
+    let tracks_span = if liquid {
+      glass_paint.liquid_run == glass_paint.run && glass_paint.liquid_first >= 0
+    } else {
+      glass_paint.frost_run == glass_paint.run && glass_paint.frost_first >= 0
+    }
+    if tracks_span {
+      let y0 = if liquid { glass_paint.liquid_y0 } else { glass_paint.frost_y0 }
+      let y1 = if liquid { glass_paint.liquid_y1 } else { glass_paint.frost_y1 }
       let ky0 = a[b + 1].to_double()
       let ky1 = ky0 + a[b + 3].to_double()
-      let dy_gap = dmax(0.0, dmax(ky0 - glass_paint.liquid_y1, glass_paint.liquid_y0 - ky1))
-      if dy_gap > 64.0 {
+      let dy_gap = dmax(0.0, dmax(ky0 - y1, y0 - ky1))
+      let min_gap = if liquid { 64.0 } else { dmax(64.0, 3.0 * eff_blur + 4.0) }
+      if dy_gap > min_gap {
         same = false
       }
     }
