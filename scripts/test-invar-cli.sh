@@ -1070,6 +1070,7 @@ if "$INVAR" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
   exit 1
 fi
 echo "OK: new refuses overwrite"
+[ ! -f "$ROOT/pion.lock" ] || cp "$ROOT/pion.lock" "$JSX_DIR/pion.lock"
 
 (
   set -euo pipefail
@@ -1154,6 +1155,7 @@ LG_WASM_OUT="$TMP/lg_web_step8.wasm"
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step7 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 7. invar new web-app + invar web build ==="
   "$INVAR" new --template web-app --json "$WEB_DIR" >/dev/null
+  [ ! -f "$ROOT/pion.lock" ] || cp "$ROOT/pion.lock" "$WEB_DIR/pion.lock"
   WEB_BLD="$("$INVAR" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
   assert_py "
 import json, os, shutil, sys

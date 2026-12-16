@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,12 +33,30 @@ INVAR_MOD = _load_invar_module()
 UNIT_ONLY = False
 
 
+def _write_external_manifest(pkg_dir, manifest):
+    with open(os.path.join(pkg_dir, "pion.toml"), "w", encoding="utf-8") as f:
+        f.write(manifest)
+    lock = os.path.join(INVAR_ROOT, "pion.lock")
+    if os.path.isfile(lock):
+        shutil.copy2(lock, pkg_dir)
+
+
 def _make_solid_png(path, w, h, rgba_pixel):
     buf = bytearray(rgba_pixel * (w * h))
     INVAR_MOD.encode_png_rgba(path, w, h, buf)
 
 
 class TestInvarShotPreviewUnit(unittest.TestCase):
+    def test_external_manifest_copies_workspace_lock(self):
+        with tempfile.TemporaryDirectory() as pkg_dir:
+            manifest = '[package]\nname = "preview"\n'
+            _write_external_manifest(pkg_dir, manifest)
+            with open(os.path.join(pkg_dir, "pion.toml"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), manifest)
+            with open(os.path.join(INVAR_ROOT, "pion.lock"), "rb") as source:
+                with open(os.path.join(pkg_dir, "pion.lock"), "rb") as copied:
+                    self.assertEqual(copied.read(), source.read())
+
     def test_detect_shot_backend(self):
         with mock.patch.object(INVAR_MOD.platform, "system", return_value="Darwin"):
             self.assertEqual(INVAR_MOD._detect_shot_backend({}), "metal")
@@ -336,8 +355,7 @@ class TestInvarShotPreviewE2E(unittest.TestCase):
                 f'ui = {{ path = "{os.path.join(INVAR_ROOT, "packages", "ui")}" }}\n'
                 f'view = {{ path = "{os.path.join(INVAR_ROOT, "packages", "view")}" }}\n'
             )
-            with open(os.path.join(pkg_dir, "pion.toml"), "w", encoding="utf-8") as f:
-                f.write(pion_toml)
+            _write_external_manifest(pkg_dir, pion_toml)
 
             main_pion = """import "film"
 import "hostapi"
@@ -396,8 +414,7 @@ pub fn main() -> Int {
             # overlap concurrently while sharing only the atomic PION_CACHE_DIR.
             sem_pkg = os.path.join(td, "sem_mix_app")
             os.makedirs(os.path.join(sem_pkg, "src"), exist_ok=True)
-            with open(os.path.join(sem_pkg, "pion.toml"), "w", encoding="utf-8") as f:
-                f.write(pion_toml.replace('name = "ext_preview_app"', 'name = "sem_mix_app"'))
+            _write_external_manifest(sem_pkg, pion_toml.replace('name = "ext_preview_app"', 'name = "sem_mix_app"'))
             with open(os.path.join(sem_pkg, "src", "main.pion"), "w", encoding="utf-8") as f:
                 f.write(
                     'import "film"\n'
