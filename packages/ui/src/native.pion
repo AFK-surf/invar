@@ -1838,9 +1838,9 @@ pub fn NativeView::close(self : NativeView) -> Unit {
     // a grab it was asked and had not answered is answered no more (a host tells a closed view's nothing)
     outside_end(outside_grab, self.id)
     // drop the closed view's native instance on the next frame instead of keeping it across looks-only frames
-    paint_watch_of().touch()
+    list_source_closed()
     if self.wid >= 0 && self.wid != window_now.now && (self.wid == 0 || windows_beside.contains(self.wid)) {
-      as_window(self.wid, fn() { paint_watch_of().touch() })
+      as_window(self.wid, fn() { list_source_closed() })
     }
   }
 }

@@ -974,6 +974,7 @@ fn ride_keep(id : view::NodeId, k : RideKept) -> Unit {
 /// as well (RideKept's `held_by`): what holds a header holds the group it names, here as in the host's table (groups.h),
 /// so no list is drawn again by its header, nor drawn out (ride_put_out), with a row's group gone from it.
 fn ride_let_go(id : view::NodeId) -> Unit {
+  if !list_flat_notes.is_empty() { list_flat_notes.remove(id.at) }
   match ride_kept.get(id) {
     Option::Some(k) => {
       ride_kept.remove(id)
@@ -1084,6 +1085,7 @@ fn ride_let_go_all() -> Unit {
   { let iter_1 = collections::ordered_map_iter_lazy(ride_groups); while true { match (iter_1.next)() { Some((g, _)) => {
     ride_groups_gone.push(g)
   }, None => break } } }
+  list_flat_notes.clear()
   ride_groups.clear()
   ride_kept.clear()
   list_folded_node_looks.clear()
@@ -3307,10 +3309,162 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
 }
 
 ///|
+struct ListFlatNote {
+  gen : Int
+  rev : Int
+  places_rev : Int
+  solid : Bool
+  edge_solid : Bool
+  material : GlassMaterial
+  sticky_spoil : Bool
+  why : String
+}
+
+///|
+/// A host resource can disappear without a tree mutation.
+fn list_source_closed() -> Unit {
+  list_flat_notes.clear()
+  paint_watch_of().touch()
+}
+
+///|
+/// The same revision fence as list_kept_for_at: drawn_rev_taken advances
+/// every walk, but scrolling alone leaves the subtree revision unchanged.
+fn list_stays_flat(tree : view::Tree, id : view::NodeId) -> Bool {
+  if list_flat_notes.is_empty() { return false }
+  guard list_flat_notes.get(id.at) is Some(note) else { return false }
+  if note.gen != id.gen || tree.drawn_rev(id) > note.rev || tree.places_rev() != note.places_rev ||
+  note.solid != paint_glass_solid() || note.edge_solid != paint_glass_edge_solid() || note.material != paint_glass_material() ||
+  tree.flies_now() || (note.sticky_spoil && tree.reveals_any()) {
+    list_flat_notes.remove(id.at)
+    return false
+  }
+  if flat_why_on.v { list_flat_why(id, note.why) }
+  true
+}
+
+///|
+/// A glass capture advances the frame's tag sequence even if it will
+/// later be clipped. Adaptive ink also needs the final screen coordinates.
+/// Decide before opening the list clip, including on the very first draw.
+/// A retained group already checked its subtree when it was built.
+fn list_draw_flat(tree : view::Tree, id : view::NodeId, rev : Int) -> Bool {
+  if list_stays_flat(tree, id) { return true }
+  if ride_kept.get(id) is Some(k) && k.group() >= 0 && tree.drawn_rev(id) <= k.rev() { return false }
+  if !tree.subtree_has_backdrop(id) || (paint_glass_solid() && paint_glass_edge_solid()) { return false }
+  let why = "it holds a backdrop or content lens"
+  if flat_why_on.v { list_flat_why(id, why) }
+  ride_let_go(id)
+  list_record_flat(tree, id, rev, false, why)
+  true
+}
+
+///|
+fn list_record_flat(tree : view::Tree, id : view::NodeId, rev : Int, spoiled : Bool, why : String) -> Unit {
+  if tree.flies_now() || (spoiled && tree.reveals_any()) { return }
+  list_flat_notes.set(id.at, ListFlatNote::{
+    gen: id.gen, rev, places_rev: tree.places_rev(), sticky_spoil: spoiled, why,
+    solid: paint_glass_solid(), edge_solid: paint_glass_edge_solid(), material: paint_glass_material(),
+  })
+}
+
+///|
+fn list_note_flat(l : ListRiding, why : String) -> Unit {
+  guard view_app.v is Some(tree) else { return }
+  // A focused editor may need a caret wake even while outside the
+  // viewport. Raised selections and scrim ranges also need list coordinates.
+  if !dr.tops.is_empty() || !tree_over_scrim.is_empty() { return }
+  if !tree_fields.is_empty() {
+    for id in tree_fields.keys() {
+      if tree.holds(l.id, id) { return }
+    }
+  }
+  if !tree_doc_surfaces.is_empty() {
+    for id in tree_doc_surfaces.keys() {
+      if tree.holds(l.id, id) { return }
+    }
+  }
+  list_record_flat(tree, l.id, l.rev, l.spoiled, why)
+}
+
+///|
+/// Only independent quads. Match the host's groupGrow padding and allow
+/// two points beyond the hard cut for edge coverage.
+fn list_leaf_outside(s : FixedArray[Float], b : Int, kind : Float, w : Double, h : Double) -> Bool {
+  guard s[b + 20] == 0.0f && s[b + 32] == 0.0f && s[b + 23] == 0.0f &&
+  s[b + 53] == 0.0f && s[b + 55] == 0.0f && s[b + 57] == 0.0f && s[b + 59] == 0.0f else { return false }
+  let grow = if kind == 16.0f || (kind == 0.0f && s[b + 21] == 0.0f && s[b + 22] == 0.0f) {
+    1.0
+  } else if kind == 2.0f {
+    s[b + 7].to_double().abs() * 3.0 + 2.0
+  } else if kind == 1.0f || kind == 3.0f || kind == 10.0f || kind == 11.0f {
+    0.0
+  } else {
+    return false
+  }
+  let x = s[b].to_double()
+  let y = s[b + 1].to_double()
+  let x1 = x + s[b + 2].to_double()
+  let y1 = y + s[b + 3].to_double()
+  let pad = grow + 2.0
+  s[b + 18] < s[b + 16] || s[b + 19] < s[b + 17] ||
+  dmax(y, y1) + pad < dmax(0.0, s[b + 17].to_double()) ||
+  dmin(y, y1) - pad > dmin(h, s[b + 19].to_double()) ||
+  dmax(x, x1) + pad < dmax(0.0, s[b + 16].to_double()) ||
+  dmin(x, x1) - pad > dmin(w, s[b + 18].to_double())
+}
+
+///|
+/// Keep spans and their contents intact. No later paint has appended
+/// instances yet, so the output replaces only the tail of the frame.
+fn Ctx::list_compact(self : Ctx, start : Int) -> Unit {
+  let s = self.inst
+  let mut out = start
+  let mut lens_end = start
+  let mut blur = 0
+  let o = inst_owners
+  let owned = inst_owners_kept()
+  if owned { o.pad_to(self.ninst) }
+  for i in start..<self.ninst {
+    let b = i * inst_size
+    let kind = s[b + 5]
+    if kind == 8.0f {
+      let raw = s[b + 12].to_double()
+      if !(raw >= 0.0) || raw > (self.ninst - i - 1).to_double() {
+        lens_end = self.ninst
+      } else {
+        let end = i + 1 + raw.to_int()
+        if end > lens_end { lens_end = end }
+      }
+    } else if kind == 14.0f {
+      blur += 1
+    } else if kind == 15.0f {
+      if blur > 0 { blur -= 1 }
+    } else if blur == 0 && i >= lens_end && list_leaf_outside(s, b, kind, self.width, self.height) {
+      continue
+    }
+    if i != out {
+      s.blit_to(s, len=inst_size, src_offset=b, dst_offset=out * inst_size)
+      if owned { o.set_entry(out, o.owner[i], o.cell_x0[i], o.cell_x1[i], o.tree_at[i], o.tree_gen[i], o.mark[i]) }
+      if glass_paint.run_start == i { glass_paint.run_start = out }
+      if glass_paint.frost_first == i { glass_paint.frost_first = out }
+      if glass_paint.liquid_first == i { glass_paint.liquid_first = out }
+    }
+    out += 1
+  }
+  for i in out..<self.ninst {
+    ride_head_blank.blit_to(s, len=inst_size, dst_offset=i * inst_size)
+  }
+  if out < self.ninst { glass_run_break() }
+  if owned { o.truncate(out) }
+  self.ninst = out
+}
+
+///|
 /// The list being drawn whole as one (`l`, its `n` instances, its clip `e`, its column's clip (h0, h1, h2, h3)) drawn
 /// out moved and cut in its place, never kept as one: its rows' headers drawn out first, each instance then moved and
 /// cut in its place (Ctx::list_ride_end).
-fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, n : Int, e : FixedArray[Double], h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
+fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : FixedArray[Double], h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   ride_let_go(l.id)
   let (h0, h2) = nav_flat_strip(l.id, self.clock, h0, h2)
   self.flat_from(l.k0)
@@ -3318,6 +3472,13 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, n : Int, e : FixedArray[Doubl
   for i in 0..<n {
     let b = (l.k0 + i) * inst_size
     list_put(s, b, ride_moves(s, b, e), l.dx, l.dy, h0, h1, h2, h3)
+  }
+  // Deferred edits address the instances by their original index.
+  let spans = self.shape_tile_spans
+  if !layered && bone_insts.is_empty() && (spans.is_empty() || spans[spans.length() - 1].1 <= l.k0) &&
+  dr.tops.is_empty() && tree_over_scrim.is_empty() && node_looks.is_empty() && node_turns.is_empty() &&
+  view_cull_enabled.v && dr.mode == 0 && !shooting.v {
+    self.list_compact(l.k0)
   }
   offsets_flat.push(l.by)
   // (its column going on by itself (a fling, a wheel's notches easing in, what shows past an end going back): painted
@@ -3333,11 +3494,11 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, n : Int, e : FixedArray[Doubl
 }
 
 ///|
-/// While Tester::scroll_shift_count asks (flat_why_on): why list `l` is painted anew as its column scrolls rather than
+/// While Tester::scroll_shift_count asks (flat_why_on): why list `id` is painted anew as its column scrolls rather than
 /// kept as one, said once.
-fn list_flat_why(l : ListRiding, why : String) -> Unit {
+fn list_flat_why(id : view::NodeId, why : String) -> Unit {
   if dr.mode == 0 && !shooting.v {
-    let line = "column \{l.id.at} flattened at list_ride_end: " + why
+    let line = "column \{id.at} flattened at list_ride_end: " + why
     if !flat_why.contains(line) {
       flat_why.push(line)
     }
@@ -3350,7 +3511,7 @@ fn list_flat_why(l : ListRiding, why : String) -> Unit {
 /// before where it drew the same); where the host keeps none, or one of its instances is worked on as the frame ends (a
 /// look's tag, a native view's hole, a stream's picture: ride_groupable), or it holds an old view or bones, drawn out
 /// moved and cut so in its place, its column's offset moving it painted anew (offsets_flat).
-fn Ctx::list_ride_end(self : Ctx) -> Unit {
+fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   guard list_riding.v is Some(l) else { return }
   let moving_gif = list_riding_moving_gif.v
   list_riding_moving_gif.v = false
@@ -3365,10 +3526,10 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // (what is never kept as one group, known before its instances are gathered for it: drawn out at once, none of them
   // copied nor their moves worked out for a group it is not, each frame a list holds an old view)
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
-    if flat_why_on.v {
-      list_flat_why(l, if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" })
-    }
-    self.list_ride_flat(l, n, e, h0, h1, h2, h3)
+    let why = if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" }
+    if flat_why_on.v { list_flat_why(l.id, why) }
+    self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
+    if l.spoiled && groups_on() && dr.mode == 0 && !shooting.v { list_note_flat(l, why) }
     return
   }
   // A list containing a live animated GIF keeps each cached row's own `kind 13` header in place rather than
@@ -3429,7 +3590,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       return
     }
     if flat_why_on.v {
-      list_flat_why(l, if moving_gif { "it holds a moving picture" } else { "it holds a cycle mark and is laid out anew" })
+      list_flat_why(l.id, if moving_gif { "it holds a moving picture" } else { "it holds a cycle mark and is laid out anew" })
     }
     offsets_flat.push(l.by)
     match view_app.v {
@@ -3531,10 +3692,10 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         }
       }
       if !groupable {
-        if flat_why_on.v {
-          list_flat_why(l, "it holds a stream, a native view or a texture not kept")
-        }
-        self.list_ride_flat(l, n, e, h0, h1, h2, h3)
+        let why = "it holds a stream, a native view or a texture not kept"
+        if flat_why_on.v { list_flat_why(l.id, why) }
+        self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
+        list_note_flat(l, why)
         return
       }
       (inst, moves, band_ats, glass_ats, has_outer_clip, moves_union, !heads)
@@ -3583,9 +3744,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   }
   if group < 0 {
     if flat_why_on.v {
-      list_flat_why(l, "the host keeps no group for it")
+      list_flat_why(l.id, "the host keeps no group for it")
     }
-    self.list_ride_flat(l, n, e, h0, h1, h2, h3)
+    self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
     return
   }
   let kept : RideKept = ride_kept_new(
@@ -3627,6 +3788,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     moves_union~,
     clips_match_e~,
   )
+  list_flat_notes.remove(l.id.at)
   if was is Some(_) {
     ride_kept.put(l.id, kept)
   } else {

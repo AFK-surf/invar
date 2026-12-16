@@ -3704,6 +3704,8 @@ let ride_walked : signals::Ref[RideWalks] = signals::ref_new(RideWalks::new())
 
 let ride_unkept : ByNode[Bool] = ByNode::new()
 
+let list_flat_notes : collections::OrderedMap[Int, ListFlatNote] = collections::ordered_map_new()
+
 let ride_groups : collections::OrderedMap[Int, RideKept] = collections::ordered_map_new()
 
 // invar-process-global: process-wide shared runtime state
