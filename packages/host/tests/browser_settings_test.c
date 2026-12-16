@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include "mini_json.h"
 #include "url_parts.h"
+#include "browser_dialog.h"
 #include "browser_settings.h"
 #include "download_guard.h"
 #include "download_target.h"
@@ -196,6 +197,9 @@ int main(void) {
     CHECK(!mb_browser_settings_opts("{\"download_ask\":1}", &pp, &zz, &nn, &o));
     CHECK(mb_browser_settings_opts("{\"download\":true}", &pp, &zz, &nn, &o) && o.download == 1 && !o.open_tab && !o.media_ask);
     mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"dialog_ask\":true}", &pp, &zz, &nn, &o) && o.dialog_ask);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(!mb_browser_settings_opts("{\"dialog_ask\":1}", &pp, &zz, &nn, &o));
     CHECK(mb_browser_settings_opts("{\"media_ask\":true}", &pp, &zz, &nn, &o) && o.media_ask == 1 && !o.download);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"media_ask\":false}", &pp, &zz, &nn, &o) && o.media_ask == 0);
@@ -242,6 +246,21 @@ int main(void) {
       // (and refused by the reader that wants none of them too)
       CHECK(!reads(bad_opts[i]));
     }
+    int id, accept;
+    char *value;
+    CHECK(mb_browser_dialog_answer_parse("{\"ask\":2147483647,\"accept\":true,\"text\":\"雪:\\\"\\n\\uD83D\\uDE80\"}",
+                                         &id, &accept, &value));
+    CHECK(id == 2147483647 && accept && value && !strcmp(value, "雪:\"\n🚀"));
+    free(value);
+    CHECK(mb_browser_dialog_answer_parse("{\"ask\":1,\"accept\":false,\"text\":\"\"}", &id, &accept, &value));
+    CHECK(id == 1 && !accept && value && !*value);
+    free(value);
+    const char *invalid[] = {"{\"ask\":0,\"accept\":true,\"text\":\"\"}", "{\"ask\":01,\"accept\":true,\"text\":\"\"}",
+                             "{\"ask\":2147483648,\"accept\":true,\"text\":\"\"}", "{\"ask\":1,\"accept\":1,\"text\":\"\"}",
+                             "{\"ask\":1,\"accept\":true,\"text\":\"\\u0000\"}", "{\"ask\":1,\"accept\":true,\"text\":\"\\ud800\"}",
+                             "{\"ask\":1,\"accept\":true,\"text\":\"\"}x", "{\"ask\":1,\"ask\":2,\"accept\":true,\"text\":\"\"}", NULL};
+    for (int k = 0; invalid[k]; ++k)
+      CHECK(!mb_browser_dialog_answer_parse(invalid[k], &id, &accept, &value) && !value);
     // media permission answers (view_tell 10): strict "<positive-int32>:0|1"
     int ask = 0, grant = 0;
     CHECK(mb_browser_media_answer_parse("1:0", &ask, &grant) && ask == 1 && grant == 0);

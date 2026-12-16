@@ -52,6 +52,7 @@
 #include "invar_env.h"
 #include "mini_json.h"  // a browser's settings (view_open kind 5)
 #include "url_parts.h"  // a browser's zones (leave_zones)
+#include "browser_dialog.h"
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
 #include "win_cookie_buf.h"    // pre-open/ephemeral cookie buffer & flush policy
 #include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
@@ -280,6 +281,15 @@ struct View {
   EventRegistrationToken dl_tok = {};
   bool dl_watched = false;
   // its site media capture permission requests (WebView2's PermissionRequested, deferred until view_tell 10 or closed)
+  struct Dialog {
+    ComPtr<ICoreWebView2ScriptDialogOpeningEventArgs> args;
+    ComPtr<ICoreWebView2Deferral> deferral;
+    bool prompt = false;
+  };
+  std::map<int, Dialog> dialogs;
+  int dialog_seq = 0;
+  EventRegistrationToken dialog_tok = {};
+  bool dialog_watched = false;
   struct MediaAsk {
     ComPtr<ICoreWebView2PermissionRequestedEventArgs> args;
     ComPtr<ICoreWebView2Deferral> deferral;
@@ -480,6 +490,52 @@ static void stood(View *v) {
   memcpy(v->stood_said, now, sizeof now);
   if (!waiting) stoods.push_back(v->vid);
   mb_host_request_frame();
+}
+
+static void dismiss_dialogs(View *v, bool notify) {
+  if (v->dialogs.empty()) return;
+  std::map<int, View::Dialog> pending;
+  pending.swap(v->dialogs);
+  if (notify && !v->closed) {
+    said_push(v, L"{\"dialog_gone\":0}");
+    mb_host_request_frame();
+  }
+  for (auto &entry : pending) entry.second.deferral->Complete();
+}
+
+static HRESULT script_dialog(View *v, ICoreWebView2ScriptDialogOpeningEventArgs *a) {
+  if (!v || v->closed || !a || v->dialogs.size() >= 64 || v->dialog_seq == INT_MAX) return S_OK;
+  COREWEBVIEW2_SCRIPT_DIALOG_KIND kind;
+  if (FAILED(a->get_Kind(&kind))) return S_OK;
+  bool prompt = kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT;
+  if (!prompt && kind != COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT && kind != COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM)
+    return S_OK;  // including beforeunload, never accepted
+  LPWSTR url = nullptr, message = nullptr, initial = nullptr;
+  std::wstring e;
+  if (SUCCEEDED(a->get_Uri(&url)) && url && wcslen(url) <= 16384 &&
+      SUCCEEDED(a->get_Message(&message)) && message && wcslen(message) <= 16384 &&
+      (!prompt || (SUCCEEDED(a->get_DefaultText(&initial)) && (!initial || wcslen(initial) <= 16384)))) {
+    e = L"{\"dialog_ask\":" + std::to_wstring(v->dialog_seq + 1) + L",\"kind\":";
+    jstr(e, prompt ? L"prompt" : kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT ? L"alert" : L"confirm");
+    e += L",\"main_frame\":false,\"url\":";
+    jstr(e, url);
+    e += L",\"message\":";
+    jstr(e, message);
+    e += L",\"default\":";
+    jstr(e, initial);
+    e += L"}";
+  }
+  CoTaskMemFree(url);
+  CoTaskMemFree(message);
+  CoTaskMemFree(initial);
+  View::Dialog dialog;
+  if (e.empty() || FAILED(a->GetDeferral(&dialog.deferral)) || !dialog.deferral) return S_OK;
+  dialog.args = a;
+  dialog.prompt = prompt;
+  v->dialogs[++v->dialog_seq] = dialog;
+  said_push(v, e);
+  mb_host_request_frame();
+  return S_OK;
 }
 
 static void deny_pending_media(View *v, bool notify) {
@@ -1631,6 +1687,26 @@ static void configure_webview_core(View *v) {
   }
   int vid = v->vid;
   EventRegistrationToken tok;
+  if (v->kind == 5 && v->opts.dialog_ask) {
+    HRESULT hr = s ? s->put_AreDefaultScriptDialogsEnabled(FALSE) : E_FAIL;
+    if (SUCCEEDED(hr))
+      hr = v->web->add_ScriptDialogOpening(
+          Callback<ICoreWebView2ScriptDialogOpeningEventHandler>(
+              [vid](ICoreWebView2 *, ICoreWebView2ScriptDialogOpeningEventArgs *a) -> HRESULT {
+                return script_dialog(find(vid), a);
+              }).Get(), &v->dialog_tok);
+    if (FAILED(hr)) {
+      if (v->ctl) v->ctl->Close();
+      v->ctl.Reset();
+      v->comp.Reset();
+      v->web.Reset();
+      release_view_visuals(v);
+      mb_render_commit();
+      fail(v, "its web view could not intercept script dialogs", hr);
+      return;
+    }
+    v->dialog_watched = true;
+  }
   // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no bridge, no audio hook,
   // no WebMessageReceived handler)
   if (want_bridge) {
@@ -1774,6 +1850,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
           }).Get(),
       &tok);
   configure_webview_core(v);
+  if (!v->web) return;  // script dialog interception failed before navigation
   v->web->add_WebResourceRequested(
       Callback<ICoreWebView2WebResourceRequestedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
@@ -1925,6 +2002,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                                    [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
                                      View *v = find(vid);
                                      if (v && !v->closed) {
+                                       dismiss_dialogs(v, true);
                                        deny_pending_media(v, true);
                                        if (!v->icon.empty()) {
                                          v->icon.clear();
@@ -2006,6 +2084,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             if (bv && bv->kind == 3 && !bv->closed) deny_pending_media(bv, true);
             if (bv && bv->kind == 5 && !bv->closed) {
               // Cancel pending media prompts on any process failure (including subframe render process exit).
+              dismiss_dialogs(bv, true);
               deny_pending_media(bv, true);
               if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
                   kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
@@ -2802,6 +2881,11 @@ extern "C" void mb_host_view_close(int32_t vid) {
     if (SUCCEEDED(v->web.As(&w4))) w4->remove_DownloadStarting(v->dl_tok);
     v->dl_watched = false;
   }
+  if (v->dialog_watched && v->web) {
+    v->web->remove_ScriptDialogOpening(v->dialog_tok);
+    v->dialog_watched = false;
+  }
+  dismiss_dialogs(v, false);
   if (v->perm_watched && v->web) {
     v->web->remove_PermissionRequested(v->perm_tok);
     v->perm_watched = false;
@@ -4457,6 +4541,22 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
       set_web_background(v, (unsigned long)c);
       // (its backing too, its web view made or not)
       if (sync_view_bg_visual(v)) mb_render_commit();
+    }
+    return;
+  }
+  if (what == 12) {
+    int ask, accept;
+    char *value;
+    if (v->kind == 5 && !v->closed && mb_browser_dialog_answer_parse(utf8(t.c_str()).c_str(), &ask, &accept, &value)) {
+      auto it = v->dialogs.find(ask);
+      if (it != v->dialogs.end()) {
+        View::Dialog dialog = it->second;
+        v->dialogs.erase(it);
+        if (accept && (!dialog.prompt || SUCCEEDED(dialog.args->put_ResultText(uri_wide(value).c_str()))))
+          dialog.args->Accept();
+        dialog.deferral->Complete();
+      }
+      free(value);
     }
     return;
   }

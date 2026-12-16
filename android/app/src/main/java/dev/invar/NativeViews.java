@@ -1640,6 +1640,10 @@ public final class NativeViews {
         } else if (what == 6 && v instanceof Video) {
             // its reads from now on read by the host's own reader, where the app has one (Direct)
             if (direct != null && !text.isEmpty()) ((Video) v).direct = text;
+        } else if (what == 12 && v instanceof Browser) {
+            Browser browser = (Browser) v;
+            BrowserSettings.DialogAnswer answer = BrowserSettings.parseDialogAnswer(text);
+            if (answer != null) Host.main.post(() -> browser.answerDialog(answer));
         } else if (what == 10 && (v instanceof Browser || v instanceof Site)) {
             int[] ans = BrowserSettings.parseMediaAnswer(text);
             if (ans != null) {
@@ -3554,6 +3558,51 @@ public final class NativeViews {
         volatile boolean back, forward, loading = true;
         float scale = 1;
 
+        // WebChromeClient gives us a URL but no reliable frame identity.
+        final java.util.HashMap<Integer, android.webkit.JsResult> dialogs = new java.util.HashMap<>();
+        int dialogSeq;
+
+        boolean askDialog(String kind, String url, String message, String initial, android.webkit.JsResult result) {
+            // Browser previously inherited WebChromeClient's default. Site has
+            // its own unconditional cancellation handlers and stays separate.
+            if (!settings.dialogAsk && !closed && web != null) return false;
+            if (closed || web == null || dialogs.size() >= 64 || dialogSeq == Integer.MAX_VALUE
+                    || (url != null && url.length() > 16384) || (message != null && message.length() > 16384)
+                    || (initial != null && initial.length() > 16384)) {
+                result.cancel();
+                return true;
+            }
+            int ask = ++dialogSeq;
+            try {
+                String event = new org.json.JSONObject().put("dialog_ask", ask).put("kind", kind)
+                        .put("url", url == null ? "" : url).put("main_frame", false)
+                        .put("message", message == null ? "" : message)
+                        .put("default", initial == null ? "" : initial).toString();
+                dialogs.put(ask, result);
+                say(event);
+            } catch (org.json.JSONException e) {
+                result.cancel();
+            }
+            return true;
+        }
+
+        void answerDialog(BrowserSettings.DialogAnswer answer) {
+            android.webkit.JsResult result = dialogs.remove(answer.ask);
+            if (result == null) return;
+            if (closed || !answer.accept) result.cancel();
+            else if (result instanceof android.webkit.JsPromptResult)
+                ((android.webkit.JsPromptResult) result).confirm(answer.text);
+            else result.confirm();
+        }
+
+        void dismissDialogs(boolean notify) {
+            if (dialogs.isEmpty()) return;
+            java.util.ArrayList<android.webkit.JsResult> pending = new java.util.ArrayList<>(dialogs.values());
+            dialogs.clear();
+            if (notify && !closed) say("{\"dialog_gone\":0}");
+            for (android.webkit.JsResult result : pending) result.cancel();
+        }
+
         Browser(int id, String url, BrowserSettings settings) {
             super(id, 5);
             this.start = url;
@@ -3856,6 +3905,21 @@ public final class NativeViews {
             }
             web.setWebChromeClient(new android.webkit.WebChromeClient() {
                 @Override
+                public boolean onJsAlert(WebView view, String url, String message, android.webkit.JsResult result) {
+                    return askDialog("alert", url, message, "", result);
+                }
+
+                @Override
+                public boolean onJsConfirm(WebView view, String url, String message, android.webkit.JsResult result) {
+                    return askDialog("confirm", url, message, "", result);
+                }
+
+                @Override
+                public boolean onJsPrompt(WebView view, String url, String message, String initial, android.webkit.JsPromptResult result) {
+                    return askDialog("prompt", url, message, initial, result);
+                }
+
+                @Override
                 public void onReceivedTitle(WebView view, String t) {
                     moved(view, null);
                 }
@@ -3951,6 +4015,7 @@ public final class NativeViews {
                         leave(u, false);
                         return;
                     }
+                    dismissDialogs(true);
                     denyPendingMedia(true);
                     icon = "";
                     pageStarted();
@@ -3989,6 +4054,7 @@ public final class NativeViews {
                 @Override
                 public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                     // (its page's process gone: said, not a blank page; this WebView is done for, the app closes it)
+                    dismissDialogs(true);
                     denyPendingMedia(true);
                     // (its own WebView's, for good: a reload or an address asked of it after says this again,
                     // never a load that cannot come)
@@ -4109,6 +4175,7 @@ public final class NativeViews {
         @Override
         void destroy() {
             fileChoosers.cancelOwner(id);
+            dismissDialogs(false);
             denyPendingMedia(false);
             grab.close();
             windows.close();

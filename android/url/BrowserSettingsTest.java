@@ -25,6 +25,17 @@ public final class BrowserSettingsTest {
         expect("bg 0", o != null && o.hasBg && o.bg == 0 && !o.persistent, true);
         o = BrowserSettings.parse("{\"leave_zones\":[\"a.example\"]}");
         expect("no opts", o != null && !o.hasBg && !o.openTab && !o.hover && !o.download, true);
+        expect("dialog opt in", BrowserSettings.parse("{\"dialog_ask\":true}").dialogAsk, true);
+        expect("dialog default", BrowserSettings.parse("{}").dialogAsk, false);
+        expect("dialog type", BrowserSettings.parse("{\"dialog_ask\":1}") == null, true);
+        BrowserSettings.DialogAnswer answer = BrowserSettings.parseDialogAnswer(
+                "{\"ask\":2147483647,\"accept\":true,\"text\":\"雪:\\\"\\n🚀\"}");
+        expect("dialog reply", answer != null && answer.ask == Integer.MAX_VALUE && answer.accept
+                && "雪:\"\n🚀".equals(answer.text), true);
+        for (String bad : new String[] {"{\"ask\":0,\"accept\":true,\"text\":\"\"}",
+                "{\"ask\":1,\"accept\":1,\"text\":\"\"}", "{\"ask\":1,\"accept\":true,\"text\":\"\\u0000\"}",
+                "{\"ask\":1,\"ask\":2,\"accept\":true,\"text\":\"\"}", "{\"ask\":1,\"accept\":true,\"text\":\"\"}x"})
+            expect("bad dialog reply", BrowserSettings.parseDialogAnswer(bad) == null, true);
         o = BrowserSettings.parse("{\"media_ask\":true,\"open_tab\":true}");
         expect("media_ask with the rest", o != null && o.mediaAsk && o.openTab && !o.download && o.userAgentApp.isEmpty(), true);
         o = BrowserSettings.parse("{\"user_agent_app\":\"Version/18.4 Safari/605.1.15\"}");

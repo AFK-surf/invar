@@ -95,6 +95,9 @@ pub struct NativeView {
   priv download_ask : Option[(Int, String, String) -> Unit]
   priv download_event : Option[(hostapi::DownloadEvent) -> Unit]
   priv downloads : collections::OrderedMap[Int, (String, Bool)]
+  priv dialog_ask : Option[(Int, String, String, String, String, Bool) -> Unit]
+  priv dialog_gone : Option[(Int) -> Unit]
+  priv dialog_asks : collections::OrderedMap[Int, Bool]
   // (who is told of a site media capture permission request (`media_ask`), host cancellation (`media_gone`), and
   // pending ask ids awaiting `media_answer`)
   priv media_ask : Option[(Int, String, Option[Bool], Array[String]) -> Unit]
@@ -254,7 +257,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -280,6 +283,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     download_ask: download_ask.unwrap_or(None),
     download_event: download_event.unwrap_or(None),
     downloads: collections::ordered_map_new(),
+    dialog_ask: match dialog_ask { Some(v) => v, None => Option::None },
+    dialog_gone: match dialog_gone { Some(v) => v, None => Option::None },
+    dialog_asks: collections::ordered_map_new(),
     media_ask: media_ask,
     media_gone: media_gone,
     media_asks: collections::ordered_map_new(),
@@ -605,6 +611,11 @@ fn site_start_ok(start : String) -> Bool {
 /// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no
 /// such view (the browser's, whose frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0)
 /// opens none: `here` is false. An address not allowed opens none either: `here` false, `page_error` says why.
+/// `dialog_ask(ask, kind, url, message, default_text, main_frame)` delegates JavaScript
+/// alert, confirm and prompt dialogs. The page waits until `dialog_answer`. URL is empty
+/// when unavailable and main_frame is false when unknown. Treat all page text as untrusted.
+/// `dialog_gone(ask)` withdraws each pending dialog on navigation or process loss.
+///
 /// `media_ask`, where given, delegates site camera/microphone permission requests (`getUserMedia`) to the app instead
 /// of denying them immediately (fail-closed: without `media_ask`, hosts deny every media capture request without
 /// showing a system prompt). Its arguments are `(ask, origin, main_frame, kinds)`: a positive request id `ask` answered
@@ -662,7 +673,7 @@ fn site_start_ok(start : String) -> Bool {
 /// With either given, `script` runs in its main frame as in a page's (`script`, its order, waiting for the page
 /// there): where neither is, `script` still runs nothing. Nothing else of the app's is added: no audio hook, no other
 /// handler.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -688,8 +699,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, media_gone=media_gone, background=background, bridged=bridged)
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, background=background, bridged=bridged)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -708,6 +719,7 @@ struct BrowserOpts {
   hover : Bool
   download : Bool
   download_ask : Bool
+  dialog_ask : Bool
   media_ask : Bool
   background : Int64
   user_agent_app : String
@@ -841,7 +853,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, media_ask: false, background: -1L, user_agent_app: "", bridge: false, preload: "" } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background: -1L, user_agent_app: "", bridge: false, preload: "" } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -849,7 +861,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.media_ask || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != ""
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != ""
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -874,6 +886,9 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.download_ask {
     fields.push(("download_ask", codec::Json::boolean(true)))
+  }
+  if opts.dialog_ask {
+    fields.push(("dialog_ask", codec::Json::boolean(true)))
   }
   if opts.media_ask {
     fields.push(("media_ask", codec::Json::boolean(true)))
@@ -1628,6 +1643,27 @@ pub fn NativeView::clear_find(self : NativeView) -> Unit {
 }
 
 ///|
+fn browser_dialog_reply(id : Int, ask : Int, accept : Bool, text : String) -> Unit {
+  // Pion strings store bytes. Check before UTF-16 indexing can replace invalid
+  // bytes. Strict UTF-8 rejects encoded lone surrogates and preserves pairs.
+  let ok = accept && text.length() <= 3 * 16384 && utf16::decode_utf8_strict(text.to_bytes()) is Ok(_) &&
+  utf16::len(text) <= 16384 && utf16::find(text, "\x00") is None
+  let fields = [("ask", codec::Json::number(ask.to_double())), ("accept", codec::Json::boolean(ok)), ("text", codec::Json::string(if ok { text } else { "" }))]
+  h_view_tell(id, 12, codec::Json::object(collections::ordered_map_from_array(fields)).stringify())
+}
+
+///|
+/// Resolve once, including from the callback. Dismiss with false. Prompt text
+/// with invalid Unicode, NUL or more than 16384 UTF-16 units also dismisses.
+pub fn NativeView::dialog_answer(self : NativeView, ask : Int, accept : Bool, text~ : String = "") -> Unit {
+  if self.kind != 5 || self.id == 0 || self.closed || ask <= 0 || !self.dialog_asks.contains(ask) {
+    return
+  }
+  self.dialog_asks.remove(ask)
+  browser_dialog_reply(self.id, ask, accept, text)
+}
+
+///|
 /// Answers a pending site media capture permission request (`ask`, from `NativeView::browser`'s or
 /// `NativeView::site`'s `media_ask` callback) via `view_tell 10` (`"<ask>:1"` to grant, `"<ask>:0"` to deny).
 /// Duplicate, unknown, or post-close answers are safely ignored.
@@ -1766,6 +1802,7 @@ pub fn NativeView::close(self : NativeView) -> Unit {
     return
   }
   self.closed = true
+  self.dialog_asks.clear()
   self.media_asks.clear()
   self.downloads.clear()
   // its reads under way stopped: nothing more of them is wanted
@@ -2843,6 +2880,59 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         let u = str("download")
         match v.download {
           Some(f) if browser_url_allowed(u) => f(u, browser_download_name(str("name")))
+          _ => ()
+        }
+        continue
+      }
+      .Object(m) if v.kind == 5 && m.contains("dialog_ask") => {
+        guard m.get("dialog_ask") is Some(.Number(n, _)) else { continue }
+        if n.floor() != n || n < 1.0 || n > 2147483647.0 || v.closed { continue }
+        let ask = n.to_int()
+        if v.dialog_asks.contains(ask) { continue }
+        let kind = str("kind")
+        let url = str("url")
+        let message = str("message")
+        let initial = str("default")
+        let valid = (kind == "alert" || kind == "confirm" || kind == "prompt") &&
+        m.get("message") is Some(.String(_)) && m.get("url") is Some(.String(_)) &&
+        (m.get("default") is Some(.String(_)) || (kind != "prompt" && !m.contains("default"))) &&
+        (m.get("main_frame") is Some(.True) || m.get("main_frame") is Some(.False)) &&
+        (url == "" || browser_url_allowed(url)) && utf16::len(url) <= 16384 &&
+        utf16::len(message) <= 16384 && utf16::len(initial) <= 16384 && v.dialog_asks.length() < 64
+        match v.dialog_ask {
+          Some(f) if valid => {
+            v.dialog_asks.set(ask, true)
+            f(ask, kind, url, message, initial, m.get("main_frame") is Some(.True))
+          }
+          _ => browser_dialog_reply(v.id, ask, false, "")
+        }
+        continue
+      }
+      .Object(m) if v.kind == 5 && m.contains("dialog_gone") => {
+        match m.get("dialog_gone") {
+          Option::Some(.Number(n, _)) if n.floor() == n && n >= 0.0 && n <= 2147483647.0 => {
+            let ask = n.to_int()
+            if ask == 0 {
+              let gone = v.dialog_asks.keys()
+              v.dialog_asks.clear()
+              match v.dialog_gone {
+                Some(f) => {
+                  for id in gone {
+                    if !v.closed {
+                      f(id)
+                    }
+                  }
+                }
+                Option::None => ()
+              }
+            } else if v.dialog_asks.contains(ask) {
+              v.dialog_asks.remove(ask)
+              match v.dialog_gone {
+                Some(f) => if !v.closed { f(ask) }
+                Option::None => ()
+              }
+            }
+          }
           _ => ()
         }
         continue
