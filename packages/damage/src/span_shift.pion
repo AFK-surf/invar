@@ -13,6 +13,13 @@
 
 let f3 : Float = Float::from_double(3.0)
 
+/// Only headers and unturned loose units with stable contents can vote.
+fn span_can_pair(a : FixedArray[Float], k : Int) -> Bool {
+  let o = k * inst_size
+  let kind = a[o + 5]
+  kind == f13 || (kind >= f0 && kind < f4_5 && a[o + 20] < f_stream_tex_base && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 32] == f0)
+}
+
 /// Whether unit `kb` of `inst` is unit `ka` of the kept frame `prev` but for where it is: a header only moved
 /// (offset_only), or a box, glyph, line, path or picture the same in number in all but its place and its clips' and
 /// fades' places (span_loose_fits asks those), unturned (a turn's pivot may stay where it is), drawn from no picture
@@ -27,8 +34,7 @@ fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb :
   if kind == f13 {
     return offset_only(prev, ka, inst, kb)
   }
-  if !(kind >= f0 && kind < f4_5) || inst[ob + 20] >= f_stream_tex_base || inst[ob + 21] != f0 || inst[ob + 22] != f0 ||
-  inst[ob + 32] != f0 {
+  if prev[oa + 2] != inst[ob + 2] || prev[oa + 3] != inst[ob + 3] || !span_can_pair(inst, kb) {
     return false
   }
   // (its numbers 4 to 51 but its clips' places (16 to 19, 40 to 43), four at a time as pair_diff compares them)
@@ -52,8 +58,6 @@ fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb :
     }
     j += if j == 12 || j == 36 { 8 } else { 4 }
   }
-  prev[oa + 2] == inst[ob + 2] &&
-  prev[oa + 3] == inst[ob + 3] &&
   prev[oa + 53] == inst[ob + 53] &&
   prev[oa + 55] == inst[ob + 55] &&
   prev[oa + 57] == inst[ob + 57] &&
@@ -77,24 +81,39 @@ fn quads_same(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, 
   true
 }
 
-/// What unit `k` of `a` is but for where it is (the numbers span_alike compares), with where it is at `scale` once moved
-/// back `bx`, `by` pixels where `placed` (to find it among the kept frame's units by where it was).
-fn span_key(a : FixedArray[Float], k : Int, placed : Bool, scale : Double, bx : Int, by : Int) -> Int {
+/// Hash the fields compared by span_alike, omitting the position and, for loose units, clip and fade positions.
+fn span_base_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let o = k * inst_size
-  let head = a[o + 5] == f13
   let mut h = fnv_offset_val
-  for j in 2..<inst_size {
-    if head || j < 16 || (j >= 20 && j < 40) || (j >= 44 && j < 60 && (j < 52 || (j & 1) == 1)) {
+  if a[o + 5] == f13 {
+    for j in 2..<inst_size {
       h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
     }
+    return h
   }
-  if placed {
-    let px = (a[o].to_double() * scale + 0.5).floor().to_int() - bx
-    let py = (a[o + 1].to_double() * scale + 0.5).floor().to_int() - by
-    h = (h ^ px.to_int64()) * fnv_prime_val
-    h = (h ^ py.to_int64()) * fnv_prime_val
+  for j in 2..<16 {
+    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
   }
+  for j in 20..<40 {
+    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
+  }
+  for j in 44..<52 {
+    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
+  }
+  h = (h ^ a[o + 53].reinterpret_as_int().to_int64()) * fnv_prime_val
+  h = (h ^ a[o + 55].reinterpret_as_int().to_int64()) * fnv_prime_val
+  h = (h ^ a[o + 57].reinterpret_as_int().to_int64()) * fnv_prime_val
+  h = (h ^ a[o + 59].reinterpret_as_int().to_int64()) * fnv_prime_val
+  h
+}
+
+fn span_hash_mix(h : Int64) -> Int {
   (h ^ (h >> 31)).to_int()
+}
+
+fn span_placed_key(base_h : Int64, px : Int, py : Int) -> Int {
+  let h = (base_h ^ px.to_int64()) * fnv_prime_val
+  span_hash_mix((h ^ py.to_int64()) * fnv_prime_val)
 }
 
 /// Edge `at` of loose unit `ka` of `prev` (at `oa`) and of unit `kb` of `inst` (at `ob`) along a way moved `d` points
@@ -718,6 +737,8 @@ fn Damage::span_pairs(
   let keys_y = list_scratch.keys_y
   let votes = list_scratch.votes
   let by_key = list_scratch.by_id
+  let prev_hash = list_scratch.prev_hash
+  let new_hash = list_scratch.new_hash
   if !by_place {
     for k in head..<end_new {
       self.span_vote(prev, k, inst, k, scale, exact)
@@ -725,8 +746,17 @@ fn Damage::span_pairs(
   } else {
     // (the kept frame's units by what they are, those alike in more than one place left out: those of this frame
     // that are one of them voting by how far it moved)
+    // Preserve offsets even for skipped units. Every hash value is valid, so recheck eligibility on lookup.
+    prev_hash.clear()
+    new_hash.clear()
     for i in head..<end_old {
-      let key = span_key(prev, i, false, scale, 0, 0)
+      if !span_can_pair(prev, i) {
+        prev_hash.push(0L)
+        continue
+      }
+      let bh = span_base_hash(prev, i)
+      prev_hash.push(bh)
+      let key = span_hash_mix(bh)
       if by_key.contains(key) {
         by_key.set(key, -1)
       } else {
@@ -734,7 +764,13 @@ fn Damage::span_pairs(
       }
     }
     for j in head..<end_new {
-      match by_key.get(span_key(inst, j, false, scale, 0, 0)) {
+      if !span_can_pair(inst, j) {
+        new_hash.push(0L)
+        continue
+      }
+      let bh = span_base_hash(inst, j)
+      new_hash.push(bh)
+      match by_key.get(span_hash_mix(bh)) {
         Some(i) => if i >= 0 { self.span_vote(prev, i, inst, j, scale, exact) }
         None => ()
       }
@@ -768,7 +804,13 @@ fn Damage::span_pairs(
     pair_key.clear()
     by_key.clear()
     for i in head..<end_old {
-      let key = span_key(prev, i, true, scale, 0, 0)
+      if !span_can_pair(prev, i) {
+        continue
+      }
+      let o = i * inst_size
+      let px = (prev[o].to_double() * scale + 0.5).floor().to_int()
+      let py = (prev[o + 1].to_double() * scale + 0.5).floor().to_int()
+      let key = span_placed_key(prev_hash[i - head], px, py)
       if by_key.contains(key) {
         by_key.set(key, -1)
       } else {
@@ -778,13 +820,20 @@ fn Damage::span_pairs(
     // (at a scale not a power of two a place on a pixel's middle rounds either way: the pixels either side asked too)
     let probes = if exact { 1 } else { 5 }
     for j in head..<end_new {
+      if !span_can_pair(inst, j) {
+        continue
+      }
+      let bh = new_hash[j - head]
+      let o = j * inst_size
+      let px0 = (inst[o].to_double() * scale + 0.5).floor().to_int()
+      let py0 = (inst[o + 1].to_double() * scale + 0.5).floor().to_int()
       for q in 0..<probes {
         let ex = if q == 3 { -1 } else if q == 4 { 1 } else { 0 }
         let ey = if q == 1 { -1 } else if q == 2 { 1 } else { 0 }
         if (ex != 0 && win_x == 0) || (ey != 0 && win_y == 0) {
           continue
         }
-        match by_key.get(span_key(inst, j, true, scale, win_x + ex, win_y + ey)) {
+        match by_key.get(span_placed_key(bh, px0 - (win_x + ex), py0 - (win_y + ey))) {
           Some(i) =>
           if i >= 0 && span_alike(prev, i, inst, j) && self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) {
             pair_old.push(i)
