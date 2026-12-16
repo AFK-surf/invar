@@ -260,7 +260,7 @@ pub struct Damage {
   mut kept_read : Bool
   mut kept_streams : Bool
   mut kept_glass : Array[GlassBox]
-  mut kept_layers : Array[Rect]
+  mut kept_layers : Array[(Rect, Int, Int)]
   mut kept_seg : Int
   mut seg_now : Int
   mut step_far : Double
@@ -320,6 +320,7 @@ pub struct Damage {
   scratch_parts : Array[Rect]
   scratch_orders : Array[Int]
   scratch_layers_were : Array[Rect]
+  scratch_spans_were : Array[(Int, Int)]
   scratch_old_changed : Array[GlassBox]
   scratch_skip_mapped : Array[Int]
   mut scratch_whole : Bool
@@ -432,6 +433,7 @@ pub fn Damage::new() -> Damage {
     scratch_parts: [],
     scratch_orders: [],
     scratch_layers_were: [],
+    scratch_spans_were: [],
     scratch_old_changed: [],
     scratch_skip_mapped: [],
     scratch_whole: false,
@@ -909,6 +911,8 @@ pub fn Damage::moved(
   // (the layers of the moved headers' groups where they were)
   let layers_were = self.scratch_layers_were
   layers_were.clear()
+  let spans_were = self.scratch_spans_were
+  spans_were.clear()
   let old_changed = self.scratch_old_changed
   old_changed.clear()
   // (each changed, in the order Damage::changed takes them: the header only moved last, none of it where it is shifted)
@@ -927,7 +931,7 @@ pub fn Damage::moved(
   }
   let layers_old = self.has_group_layers(true)
   if !old_changed.is_empty() {
-    self.old_captures(prev, self.kept_seg, old_changed, layers_were)
+    self.old_captures(prev, self.kept_seg, old_changed, layers_were, spans_were)
   }
   for t in 0..<n_changed {
     let i = moved_slot_at(t, n_changed, shift_slot)
@@ -954,7 +958,7 @@ pub fn Damage::moved(
     self.reach_of(prev, u, was, old=true)
     was.cut_to(window)
     if layers_old && kind_at(prev, u) == 13 {
-      self.group_layers(prev, u, layers_were, true)
+      self.header_layers(prev, u, layers_were, spans_were, true)
     }
     blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
     if u < self.prev_at.length() {
@@ -1012,14 +1016,17 @@ pub fn Damage::moved(
   }
   let spans : Array[(Int, Int)] = []
   let groups = glass_rects(glass, spans=spans)
-  for br in self.kept_layers {
+  for layer in self.kept_layers {
+    let (br, first, last) = layer
     groups.push(br)
+    spans.push((first, last))
   }
   for p in self.heads_at {
-    self.group_layers(prev, p.1, groups, false)
+    self.header_layers(prev, p.1, groups, spans, false)
   }
-  for br in layers_were {
+  for i, br in layers_were {
     groups.push(br)
+    spans.push(spans_were[i])
   }
   let whole_before_capture = parts_area(parts) > most_area
   self.close_captures(parts, orders, groups, spans, window)
@@ -3271,7 +3278,8 @@ fn Damage::changed(
   let need_head_layer_old = has_old_layer_groups && (!flags_known || any_head_old)
   if !old_changed.is_empty() || need_glass_now || need_layer_now || need_head_layer_now || need_layer_old || need_head_layer_old {
     let glass : Array[GlassBox] = []
-    let blur_now : Array[Rect] = []
+    let layers : Array[(Rect, Int, Int)] = []
+    let opens : Array[(Int, Int)] = []
     let head_ks_now : Array[Int] = []
     if need_glass_now || need_layer_now || need_head_layer_now {
       let want_heads_now = need_head_glass_now || need_head_layer_now
@@ -3286,11 +3294,7 @@ fn Damage::changed(
             }
           } else if ki == 8 || ki == 14 || ki == 15 {
             if need_layer_now {
-              let r = Rect::none()
-              reach(inst, k, r)
-              if !r.empty() {
-                blur_now.push(r)
-              }
+              layer_put(inst, k, ki, seg, layers, opens)
             }
           } else if ki == 13 && want_heads_now {
             head_ks_now.push(k)
@@ -3306,12 +3310,17 @@ fn Damage::changed(
     }
     let spans : Array[(Int, Int)] = []
     let groups = glass_rects(glass, spans=spans)
+    let prefix = if seg == seg_old { seg_old } else { common_prefix }
     if !old_changed.is_empty() {
-      self.old_captures(prev, seg_old, old_changed, groups)
+      self.old_captures(prev, seg_old, old_changed, groups, spans, prefix=prefix, end=seg)
     }
-    for br in blur_now {
+    for layer in layers {
+      let (br, first, last) = layer
       groups.push(br)
+      spans.push((first, last))
     }
+    layers.clear()
+    opens.clear()
     let head_ks_old : Array[Int] = []
     if need_layer_old || need_head_layer_old {
       let mut o = 0
@@ -3321,11 +3330,7 @@ fn Damage::changed(
           let ki = (kv + f_half).to_int()
           if ki == 8 || ki == 14 || ki == 15 {
             if need_layer_old {
-              let r = Rect::none()
-              reach(prev, k, r)
-              if !r.empty() {
-                groups.push(r)
-              }
+              layer_put(prev, k, ki, seg_old, layers, opens)
             }
           } else if ki == 13 && need_head_layer_old {
             head_ks_old.push(k)
@@ -3334,14 +3339,19 @@ fn Damage::changed(
         o += inst_size
       }
     }
+    for layer in layers {
+      let (br, first, last) = layer
+      groups.push(br)
+      spans.push(old_span(first, last, prefix, seg))
+    }
     if need_head_layer_now {
       for k in head_ks_now {
-        self.group_layers(inst, k, groups, false)
+        self.header_layers(inst, k, groups, spans, false)
       }
     }
     if need_head_layer_old {
       for k in head_ks_old {
-        self.group_layers(prev, k, groups, true)
+        self.header_layers(prev, k, groups, spans, true, prefix=prefix, end=seg)
       }
     }
     if groups.length() > 0 {
@@ -3371,13 +3381,15 @@ fn Damage::note_capture(self : Damage, gr : Rect) -> Unit {
 // A capture shared by several shapes can change the pixels of its first member.
 // Carry that earliest draw order through the closure and through rectangle merges.
 fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int], groups : Array[Rect], spans : Array[(Int, Int)], window : Rect) -> Unit {
+  // Every capture has a draw interval, including old and retained layers.
+  debug_assert(groups.length() == spans.length(), "missing capture span")
   let mut grew = true
   while grew {
     grew = false
     for gi, gr in groups {
       for pi, p in parts {
-        if !p.meets(gr) || (gi < spans.length() && orders[pi] > spans[gi].1) { continue }
-        let first = if gi < spans.length() { spans[gi].0 } else { 0 }
+        if !p.meets(gr) || orders[pi] > spans[gi].1 { continue }
+        let first = spans[gi].0
         let g = gr.within(window)
         // A narrow edge can meet the same capture as a full-width bar.
         // Cover the capture once, carrying its first draw through later passes.
@@ -3627,14 +3639,18 @@ fn glass_put(out : Array[GlassBox], a : FixedArray[Float], k : Int, cut~ : Bool 
 }
 
 /// What each capture copies.
+fn GlassBox::capture_rect(self : GlassBox) -> Rect {
+  let b = self.box
+  let m = self.margin
+  Rect::{ x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m }
+}
+
 fn glass_rects(glass : Array[GlassBox], spans~ : Array[(Int, Int)] = []) -> Array[Rect] {
   let out : Array[Rect] = []
   for g in glass {
-    let b = g.box
-    let m = g.margin
-    if !b.empty() {
+    if !g.box.empty() {
       spans.push((g.first, g.last))
-      out.push(Rect::{ x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m })
+      out.push(g.capture_rect())
     }
   }
   out
@@ -3642,7 +3658,7 @@ fn glass_rects(glass : Array[GlassBox], spans~ : Array[(Int, Int)] = []) -> Arra
 
 // A former member can be far from another shape sharing its capture. Restore
 // their old union when that member changes or disappears.
-fn Damage::old_captures(self : Damage, prev : FixedArray[Float], seg : Int, changed : Array[GlassBox], out : Array[Rect]) -> Unit {
+fn Damage::old_captures(self : Damage, prev : FixedArray[Float], seg : Int, changed : Array[GlassBox], out : Array[Rect], spans : Array[(Int, Int)], prefix~ : Int = -1, end~ : Int = 0) -> Unit {
   let old : Array[GlassBox] = []
   for k in 0..<seg {
     glass_put(old, prev, k)
@@ -3651,7 +3667,10 @@ fn Damage::old_captures(self : Damage, prev : FixedArray[Float], seg : Int, chan
   for g in old {
     for c in changed {
       if c.id == g.id {
-        for r in glass_rects([g]) { out.push(r) }
+        if !g.box.empty() {
+          out.push(g.capture_rect())
+          spans.push(old_span(g.first, g.last, prefix, end))
+        }
         break
       }
     }
@@ -3670,16 +3689,58 @@ fn Damage::glass_groups(self : Damage, a : FixedArray[Float], seg : Int, old : B
   glass_rects(glass)
 }
 
-fn blur_layers(a : FixedArray[Float], seg : Int) -> Array[Rect] {
-  let out : Array[Rect] = []
+// With insertions or removals only the common prefix has stable indices.
+// All edits after it may affect a former capture spanning the edit.
+fn old_span(first : Int, last : Int, prefix : Int, end : Int) -> (Int, Int) {
+  if prefix < 0 || last < prefix { return (first, last) }
+  (if first < prefix { first } else { prefix }, if last > end { last } else { end })
+}
+
+// All layers inside a retained header draw at its one frame unit.
+fn Damage::header_layers(self : Damage, a : FixedArray[Float], k : Int, groups : Array[Rect], spans : Array[(Int, Int)], old : Bool, prefix~ : Int = -1, end~ : Int = 0) -> Unit {
+  let start = groups.length()
+  self.group_layers(a, k, groups, old)
+  for i in start..<groups.length() {
+    spans.push(old_span(k, k, prefix, end))
+  }
+}
+
+// Keep both endpoint reaches in draw order. Stack entries hold the opening
+// unit and its output slot (-1 if clipped). An unmatched push stays open
+// through the frame, an unmatched pop may depend on anything before it.
+fn layer_put(a : FixedArray[Float], k : Int, kind : Int, seg : Int, out : Array[(Rect, Int, Int)], opens : Array[(Int, Int)]) -> Unit {
+  let r = Rect::none()
+  reach(a, k, r)
+  let mut first = k
+  let mut last = k
+  if kind == 8 {
+    // The lens samples its following child run (slot 12), not later siblings.
+    let more = dmax(a[k * inst_size + 12].to_double(), 0.0).to_int()
+    last = if more > seg - k - 1 { seg - 1 } else { k + more }
+  } else if kind == 14 {
+    opens.push((k, if r.empty() { -1 } else { out.length() }))
+    last = seg - 1
+  } else if kind == 15 {
+    first = 0
+    if !opens.is_empty() {
+      let (start, slot) = opens[opens.length() - 1]
+      let _ = opens.pop()
+      first = start
+      if slot >= 0 {
+        out[slot] = (out[slot].0, start, k)
+      }
+    }
+  }
+  if !r.empty() { out.push((r, first, last)) }
+}
+
+fn blur_layers(a : FixedArray[Float], seg : Int) -> Array[(Rect, Int, Int)] {
+  let out : Array[(Rect, Int, Int)] = []
+  let opens : Array[(Int, Int)] = []
   for k in 0..<seg {
     let kind = kind_at(a, k)
     if is_layer(kind) {
-      let r = Rect::none()
-      reach(a, k, r)
-      if !r.empty() {
-        out.push(r)
-      }
+      layer_put(a, k, kind, seg, out, opens)
     }
   }
   out
@@ -3802,6 +3863,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_parts: [],
     scratch_orders: [],
     scratch_layers_were: [],
+    scratch_spans_were: [],
     scratch_old_changed: [],
     scratch_skip_mapped: [],
     scratch_whole: false,
