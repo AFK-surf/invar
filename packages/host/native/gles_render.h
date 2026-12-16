@@ -10807,7 +10807,7 @@ typedef struct {
   uint32_t miss_by_reason[11];
   uint32_t pre_bits[17]; // One miss may fail several preconditions.
   uint32_t cur_area_shift, cur_area_non_shift;
-  uint32_t cur_area_buckets[4]; // Upper bounds 45%, 70%, 90%, then the rest.
+  uint32_t cur_area_buckets[4]; // Misses up to 45%, 70%, 90%, then the rest. Bucket 0 is (25%, 45%] by default.
 } MBGlSurfacePartDiag;
 
 // Set once when Android loads the host, before drawing. Tests switch between frames.
@@ -10816,8 +10816,9 @@ enum {
   MB_SP_AB_ADAPTIVE_SHIFT = 1u << 1,
   MB_SP_AB_KEEP_HISTORY = 1u << 2,
   MB_SP_AB_ALL = 7u,
+  MB_SP_AB_DEFAULT = MB_SP_AB_ADAPTIVE_SHIFT | MB_SP_AB_KEEP_HISTORY,
 };
-static uint32_t gl_sp_ab_mask = MB_SP_AB_ALL;
+static uint32_t gl_sp_ab_mask = MB_SP_AB_DEFAULT;
 static inline void gl_surface_part_set_ab(uint32_t mask) { gl_sp_ab_mask = mask & MB_SP_AB_ALL; }
 static inline uint32_t gl_surface_part_ab_mask(void) { return gl_sp_ab_mask; }
 
@@ -10965,8 +10966,8 @@ static int gl_add_adaptive_settling_dirty(uint64_t previous, uint64_t seen) {
 // known) is what this frame changes against the frame swapped last, recorded once it is swapped (gl_present_surface),
 // whether or not it is drawn in part. All it checks without the run (the glass's captures too) before the age is asked.
 // An age below 0 (`*age_failed`): the surface could not say, or is not the one the run was drawn on: nothing recorded.
-// The share of the view drawn in part at most (what this frame changed, and all it repairs): on a tiler a part's passes
-// load and store only the tiles they touch, still well under a whole frame's traffic at nearly half the view.
+// Both current damage and total repairs are limited to 25% of the view by default.
+// MB_SP_AB_AREA_45 opts into the higher limit for paired replays.
 #define SURFACE_PART_MAX_AREA 0.45
 static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, const double state[9],
                         double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed, int unsafe_settling,
