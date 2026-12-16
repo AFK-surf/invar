@@ -1,0 +1,17 @@
+test "paint scope ends reject stale orders and recycled slots" {
+  let t = parts_tree(fn(root) {
+    root.box(fn(child) { child.words(Is("child")) |> ignore }) |> ignore
+  })
+  let root = t.root()
+  let gone = root.box(fn(leaf) { leaf.words(Is("gone")) |> ignore })
+  let dead = gone.id()
+  root.drop(gone)
+  let live = root.box(fn(leaf) { leaf.words(Is("new")) |> ignore }).id()
+  debug_assert(t.order_due && t.order_end_at(0) == -1 && t.order_end_of_id(live) == -1, "stale order")
+  t.frame(400.0, 300.0, now=16.0)
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  debug_assert(t.order_end_at(-1) == -1 && t.order_end_at(t.order_end.length()) == -1, "outside order")
+  debug_assert(t.order_end_of_id(dead) == -1 && t.order_end_of_id(live) > 0, "generation check")
+  debug_assert(t.order_end_of_id(live) == t.order_end_at(t.order_of[live.at]), "same exclusive end")
+  t.dispose()
+}

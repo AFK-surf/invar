@@ -1144,7 +1144,8 @@ test "shape_ride_atlas_keepalive_and_eviction" {
   let mut registered_in_ride = false
   ride_kept.each(fn(_, r) {
     for kg in r.kept {
-      for k in kg.key {
+      for gi in 0..<kg.length() {
+        let k = kg.key[gi]
         if k == shape_key {
           registered_in_ride = true
         }
