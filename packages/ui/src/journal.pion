@@ -1976,7 +1976,7 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
 }
 
 ///|
-fn journal_bounds_json(bounds : FixedArray[Double]) -> codec::Json {
+fn journal_bounds_json(bounds : ImmArray[Double]) -> codec::Json {
   let out : Array[codec::Json] = Array::with_capacity(bounds.length())
   for i in 0..<bounds.length() {
     out.push(codec::Json::number(bounds[i]))

@@ -100,7 +100,7 @@ pub fn Tester::hover_only_faults(self : Tester) -> Array[String] {
     return []
   }
   let c = g()
-  let rest : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  let rest : collections::OrderedSet[Int] = collections::ordered_set_new()
   for i in c.press_targets() {
     rest.insert(c.nodes[i].id)
   }

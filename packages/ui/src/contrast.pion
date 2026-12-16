@@ -1170,7 +1170,7 @@ pub fn icon_group(node : view::View) -> Unit {
   let roots = match icon_groups.get(tid) {
     Some(roots) => roots
     None => {
-      let roots : collections::OrderedSet[view::NodeId] = collections::ordered_set_from_array([])
+      let roots : collections::OrderedSet[view::NodeId] = collections::ordered_set_new()
       icon_groups.set(tid, roots)
       roots
     }
@@ -1207,7 +1207,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   { let set_iter = (inst_owners.own_colours).iter(); while true { match (set_iter.next)() { Some(n) => {
     pictures.insert(n)
   }, None => break } } }
-  let disabled : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  let disabled : collections::OrderedSet[Int] = collections::ordered_set_new()
   for s in self.sems {
     if s.disabled {
       disabled.insert(s.node)
@@ -1219,7 +1219,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   let lines : collections::OrderedMap[Int, (Double, String)] = collections::ordered_map_new()
   let order : Array[Int] = []
   let out : Array[String] = []
-  let seen : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  let seen : collections::OrderedSet[String] = collections::ordered_set_new()
   let say = fn(s : String) {
     if !seen.contains(s) {
       seen.insert(s)

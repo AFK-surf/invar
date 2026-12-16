@@ -994,7 +994,7 @@ struct TextCache {
   mut sig_stable : Bool
   // each shape's most recently used layout (Shaped::lay0_id: its slot)
   lay0s : Lay0Table
-  buf : FixedArray[Double]
+  mut buf : Option[FixedArray[Double]]
   mut part_buf : Option[FixedArray[Double]]
   mut seg_buf : Option[FixedArray[Double]]
   gbuf : FixedArray[Double]
@@ -3454,6 +3454,19 @@ fn shape_segment_into(sub : String, size : Double, weight : Int, style : Int, bu
 }
 
 ///|
+/// The shaping scratch, made on the first shape that misses the cache (none at start) and kept after.
+fn text_cache_buf() -> FixedArray[Double] {
+  match text_cache.buf {
+    Some(b) => b
+    None => {
+      let b = FixedArray::make(4 * 8192, 0.0)
+      text_cache.buf = Some(b)
+      b
+    }
+  }
+}
+
+///|
 /// shape()'s where `text` is not shaped yet in `shapes` (its font's): shaped, and kept there.
 fn shape_made(
   text : String,
@@ -3471,7 +3484,7 @@ fn shape_made(
   if text_cache.shaped > shapes_most {
     shapes_thin()
   }
-  let out = text_cache.buf
+  let out = text_cache_buf()
   let cjk_size = size * cjk_scale
   let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
   let cjk_style = if cjk_slot > 0 {

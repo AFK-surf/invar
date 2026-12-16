@@ -127,7 +127,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     count.set(w.0, count.get(w.0).unwrap_or(0) + 1)
   }
   let lines = collections::arr_filter(said, fn(w) { count.get(w.0) == Some(1) && self.gaps_in_window(w) })
-  let here : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  let here : collections::OrderedSet[String] = collections::ordered_set_new()
   let tree = view_tree()
   // Sort line indices by (y, original_index) so binary search + first qualifying match yields the exact same
   // nearest-below (minimum y, earliest original index on tie) without O(L^2) same_scroll_foot_split scans.

@@ -545,7 +545,7 @@ fn FakeHost::tm_open(_ : FakeHost, cols : Int, rows : Int) -> Int {
     sel: Option::None,
     drag_anchor: Option::None,
     dirty_all: true,
-    dirty_rows: collections::ordered_set_from_array([]),
+    dirty_rows: collections::ordered_set_new(),
     last_mouse_col: -1,
     last_mouse_row: -1,
     buttons_down: 0,

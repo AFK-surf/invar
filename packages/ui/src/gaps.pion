@@ -1258,8 +1258,8 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       (b.x, b.y, b.x + b.fw, b.y + b.fh)
     }
     let lit : Array[Int] = []
-    let chooses_set : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
-    let hand_set : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+    let chooses_set : collections::OrderedSet[Int] = collections::ordered_set_new()
+    let hand_set : collections::OrderedSet[Int] = collections::ordered_set_new()
     for i in start..<n {
       let b = self.nodes[i]
       if !whole[i] || b.kind != kind_box || b.fw <= 0.0 || b.fh <= 0.0 || !(b.grounded() || b.radius > 0.0) {

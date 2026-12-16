@@ -475,55 +475,161 @@ enum Edit {
 }
 
 ///|
-/// The keys that move and delete in every system's fields, with nothing held but Shift.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: plain_keys
+/// The keys that move and delete in every system's fields, with nothing held but Shift: Backspace and Delete a
+/// grapheme, ← → by graphemes, ↑ ↓ by lines. Then each system's own (edit_of_apple, edit_of_windows, edit_of_android).
+fn edit_of_plain(code : Int, d : Int) -> Option[Edit] {
+  if code == key_backspace || code == key_delete {
+    Some(.Erase(.Grapheme(d)))
+  } else if code == key_left || code == key_right {
+    Some(Edit::Move(.Grapheme(d)))
+  } else if code == key_up || code == key_down {
+    Some(Edit::Move(Reach::Line(d)))
+  } else {
+    Option::None
+  }
+}
 
 ///|
 /// A Mac's (an iPad's, an iPhone's with a keyboard), as Cocoa's key bindings have them (StandardKeyBinding.dict). A
-/// Mac's host sends what its text system makes of a key instead (edit_keys); these are for a key that came as it was.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: apple_keys
+/// Mac's host sends what its text system makes of a key instead (edit_key); these are for a key that came as it was.
+fn edit_of_apple(code : Int, held : Int, d : Int) -> Option[Edit] {
+  let ends = code == key_home || code == key_end
+  let across = code == key_left || code == key_right
+  let up_down = code == key_up || code == key_down
+  let erase = code == key_backspace || code == key_delete
+  if held == 0 {
+    if ends {
+      return Some(Edit::Move(Reach::All(d)))
+    }
+  } else if held == mod_alt {
+    if across {
+      return Some(Edit::Move(.Word(d)))
+    }
+    if up_down {
+      return Some(Edit::Move(.ParaOver(d)))
+    }
+    if erase {
+      return Some(.Erase(.Word(d)))
+    }
+  } else if held == mod_cmd {
+    if across {
+      return Some(Edit::Move(.LineEnd(d)))
+    }
+    if up_down {
+      return Some(Edit::Move(Reach::All(d)))
+    }
+    if code == key_backspace {
+      return Some(.Erase(.LineEnd(-1)))
+    }
+  }
+  Option::None
+}
 
 ///|
 /// Windows' (and a browser's), as Blink's EditingBehavior table has them: Ctrl+→ to the next word's start
 /// (ShouldSkipSpaceWhenMovingRight).
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: windows_keys
+fn edit_of_windows(code : Int, held : Int, d : Int) -> Option[Edit] {
+  let ends = code == key_home || code == key_end
+  if held == 0 {
+    if ends {
+      return Some(Edit::Move(.LineEnd(d)))
+    }
+  } else if held == mod_ctrl {
+    if ends {
+      return Some(Edit::Move(Reach::All(d)))
+    }
+    if code == key_left {
+      return Some(Edit::Move(.Word(-1)))
+    }
+    if code == key_right {
+      return Some(Edit::Move(.NextWord))
+    }
+    if code == key_up || code == key_down {
+      return Some(Edit::Move(.ParaOver(d)))
+    }
+    if code == key_backspace {
+      return Some(.Erase(.Word(-1)))
+    }
+    if code == key_delete {
+      return Some(.Erase(.NextWord))
+    }
+  }
+  Option::None
+}
 
 ///|
 /// Android's, as Blink's EditingBehavior table has them there: Alt+← Alt+→ to the line's ends, Alt+Backspace deleting
 /// to its start.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: android_keys
+fn edit_of_android(code : Int, held : Int, d : Int) -> Option[Edit] {
+  let ends = code == key_home || code == key_end
+  let across = code == key_left || code == key_right
+  if held == 0 {
+    if ends {
+      return Some(Edit::Move(.LineEnd(d)))
+    }
+  } else if held == mod_ctrl {
+    if ends {
+      return Some(Edit::Move(Reach::All(d)))
+    }
+    if across {
+      return Some(Edit::Move(.Word(d)))
+    }
+    if code == key_up || code == key_down {
+      return Some(Edit::Move(.ParaOver(d)))
+    }
+    if code == key_backspace || code == key_delete {
+      return Some(.Erase(.Word(d)))
+    }
+  } else if held == mod_alt {
+    if across {
+      return Some(Edit::Move(.LineEnd(d)))
+    }
+    if code == key_backspace {
+      return Some(.Erase(.LineEnd(-1)))
+    }
+  }
+  Option::None
+}
 
 ///|
-/// The edit keys (key_code_word_back… key_code_delete_paragraph_on), in their order: what a Mac's text system makes of
+/// The edit key `i` places past key_code_word_back (… key_code_delete_paragraph_on): what a Mac's text system makes of
 /// a key (NSResponder's moveWordLeft:, moveToLeftEndOfLine:, deleteToBeginningOfLine:…), the same on every system.
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: edit_keys
+/// Back then on in pairs: moves by words, to the line's ends, by paragraphs, to the ends, over paragraphs; then deletes
+/// by words, to the line's ends, by paragraphs.
+fn edit_key(i : Int) -> Edit {
+  let d = if i % 2 == 0 { -1 } else { 1 }
+  let reach : Reach = match (i % 10) / 2 {
+    0 => .Word(d)
+    1 => .LineEnd(d)
+    2 => Reach::Para(d)
+    3 => Reach::All(d)
+    _ => .ParaOver(d)
+  }
+  if i < 10 {
+    Edit::Move(reach)
+  } else {
+    .Erase(reach)
+  }
+}
 
 ///|
 /// What key `code` with `mods` held does in a field on system `platform` (@ui.platform), as that system's own fields
 /// do; Shift aside (it widens a move). None: nothing of these (Enter, ⌘C…, or a key with other keys held).
 fn edit_of(code : Int, mods : Int, platform : Int) -> Option[Edit] {
   if code >= key_code_word_back && code <= key_code_delete_paragraph_on {
-    return Some(edit_keys[code - key_code_word_back])
+    return Some(edit_key(code - key_code_word_back))
   }
   let held = mods & (mod_ctrl | mod_alt | mod_cmd)
-  let own = match platform {
-    0 | 1 => apple_keys
-    2 => android_keys
-    _ => windows_keys
+  // (the backward key of each pair: Backspace, ←, ↑, Home)
+  let d = if code == key_backspace || code == key_left || code == key_up || code == key_home { -1 } else { 1 }
+  if held == 0 && edit_of_plain(code, d) is Some(e) {
+    return Some(e)
   }
-  for keys in [plain_keys, own] {
-    for k in keys {
-      if k.0 == code && k.1 == held {
-        return Some(k.2)
-      }
-    }
+  match platform {
+    0 | 1 => edit_of_apple(code, held, d)
+    2 => edit_of_android(code, held, d)
+    _ => edit_of_windows(code, held, d)
   }
-  Option::None
 }
 
 ///|

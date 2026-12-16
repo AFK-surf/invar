@@ -31,7 +31,7 @@ ALLOWED_TYPE_RE = re.compile(r"\b(?:WindowSlot|HostSaid)\s*\[")
 MUTABLE_INIT_RE = re.compile(
     r"\b(?:signals::ref_new|signals::signal|signals::signal_by|signals::signal_ref"
     r"|signals::computed|signals::keyed|collections::ordered_map_new"
-    r"|collections::ordered_set_from_array|Map::new|ByNode::new|FixedArray::make)\s*\("
+    r"|collections::ordered_set_from_array|collections::ordered_set_new|Map::new|ByNode::new|FixedArray::make)\s*\("
 )
 
 TOP_STRUCT_RE = re.compile(r"^(?:pub\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -40,6 +40,7 @@ PROCESS_GLOBAL_RE = re.compile(r"//\s*invar-process-global:\s*(\S.+)")
 
 KEPT_CALL_RE = re.compile(
     r"\b(?:kept_ref|kept_int|kept_bool|kept_str|kept_double|kept_i64|kept_map|kept_set|kept_array|kept_fixed|kept_by_node"
+    r"|kept_sig_int|kept_sig_bool|kept_sig_str|kept_sig_double"
     r"|window_kept_ref|window_kept_sref|window_kept_array|window_kept_map"
     r"|window_kept_set|window_kept_std_map)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\b"
 )
@@ -221,7 +222,7 @@ def run_self_test() -> int:
             f.write(
                 """
 fn window_kept_ui() -> Array[WindowKept] {
-  [kept_ref(good_ref, fn() { 0 }), kept_int(good_int, 0), kept_str(good_str, ""), kept_struct(fn() { let h = MutBox::{ ..good_struct }; fn() { good_struct.window_put(h) } }, fn() { () })]
+  [kept_ref(good_ref, fn() { 0 }), kept_sig_int(good_sig, 0), kept_sig_double(good_sig_d, 1.0), kept_int(good_int, 0), kept_str(good_str, ""), kept_struct(fn() { let h = MutBox::{ ..good_struct }; fn() { good_struct.window_put(h) } }, fn() { () })]
 }
 """
             )
@@ -237,6 +238,8 @@ struct PureBox {
 }
 
 let good_ref : signals::Ref[Int] = signals::ref_new(0)
+let good_sig : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
+let good_sig_d : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0))
 let good_int : signals::Ref[Int] = signals::ref_new(0)
 let good_str : signals::Ref[String] = signals::ref_new("")
 let good_struct : MutBox = MutBox::{ n: 0 }
@@ -250,6 +253,7 @@ let shared_cache : Map[Int, Int] = Map::new()
 let bad_ref : signals::Ref[Int] = signals::ref_new(0)
 let bad_map : Map[Int, Int] = Map::new()
 let bad_arr : Array[Int] = []
+let bad_set = collections::ordered_set_new()
 let bad_struct : MutBox = MutBox::{ n: 1 }
 // invar-process-global:
 let bad_empty_reason : signals::Ref[Int] = signals::ref_new(0)
@@ -265,7 +269,7 @@ fn helper() -> Unit {
 
         got = check_ui_dir(src, tmp)
         got_names = sorted(v.name for v in got)
-        want_names = ["bad_arr", "bad_empty_reason", "bad_map", "bad_ref", "bad_struct"]
+        want_names = ["bad_arr", "bad_empty_reason", "bad_map", "bad_ref", "bad_set", "bad_struct"]
         if got_names != want_names:
             sys.stderr.write(f"self-test failed: got {got_names}, want {want_names}\n")
             return 1

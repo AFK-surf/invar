@@ -1,0 +1,254 @@
+// What the runtime holds from its start and reads only: the edit keys found by matching on the key (edit_of), the
+// system's text scale curves read from flat tables (sp_at, sp_from), the shaping scratch made on the first shape that
+// misses (text_cache.buf), and a window's own signals made anew at a constant (kept_sig_*). Each held to what the
+// arrays they were read from before say, entry by entry and bit by bit.
+
+import "signals"
+import "view"
+
+fn st_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("startup_tables_test: " + msg)
+  }
+}
+
+///|
+fn st_reach(r : Reach) -> String {
+  match r {
+    .Grapheme(d) => "grapheme \{d}"
+    Reach::Line(d) => "line \{d}"
+    .Word(d) => "word \{d}"
+    .NextWord => "next word"
+    .LineEnd(d) => "line end \{d}"
+    Reach::Para(d) => "para \{d}"
+    .ParaOver(d) => "para over \{d}"
+    Reach::All(d) => "all \{d}"
+  }
+}
+
+///|
+fn st_edit(e : Option[Edit]) -> String {
+  match e {
+    Some(Edit::Move(r)) => "move " + st_reach(r)
+    Some(.Erase(r)) => "erase " + st_reach(r)
+    Option::None => "none"
+  }
+}
+
+///|
+/// edit_of as it was: the tables of each system's keys, the plain ones before the system's own.
+fn st_edit_of_tables(code : Int, mods : Int, platform : Int) -> Option[Edit] {
+  let plain : Array[(Int, Int, Edit)] = [(key_backspace, 0, .Erase(.Grapheme(-1))), (key_delete, 0, .Erase(.Grapheme(1))), (key_left, 0, Edit::Move(.Grapheme(-1))), (key_right, 0, Edit::Move(.Grapheme(1))), (key_up, 0, Edit::Move(Reach::Line(-1))), (key_down, 0, Edit::Move(Reach::Line(1)))]
+  let apple : Array[(Int, Int, Edit)] = [(key_home, 0, Edit::Move(Reach::All(-1))), (key_end, 0, Edit::Move(Reach::All(1))), (key_left, mod_alt, Edit::Move(.Word(-1))), (key_right, mod_alt, Edit::Move(.Word(1))), (key_up, mod_alt, Edit::Move(.ParaOver(-1))), (key_down, mod_alt, Edit::Move(.ParaOver(1))), (key_left, mod_cmd, Edit::Move(.LineEnd(-1))), (key_right, mod_cmd, Edit::Move(.LineEnd(1))), (key_up, mod_cmd, Edit::Move(Reach::All(-1))), (key_down, mod_cmd, Edit::Move(Reach::All(1))), (key_backspace, mod_alt, .Erase(.Word(-1))), (key_delete, mod_alt, .Erase(.Word(1))), (key_backspace, mod_cmd, .Erase(.LineEnd(-1)))]
+  let windows : Array[(Int, Int, Edit)] = [(key_home, 0, Edit::Move(.LineEnd(-1))), (key_end, 0, Edit::Move(.LineEnd(1))), (key_home, mod_ctrl, Edit::Move(Reach::All(-1))), (key_end, mod_ctrl, Edit::Move(Reach::All(1))), (key_left, mod_ctrl, Edit::Move(.Word(-1))), (key_right, mod_ctrl, Edit::Move(.NextWord)), (key_up, mod_ctrl, Edit::Move(.ParaOver(-1))), (key_down, mod_ctrl, Edit::Move(.ParaOver(1))), (key_backspace, mod_ctrl, .Erase(.Word(-1))), (key_delete, mod_ctrl, .Erase(.NextWord))]
+  let android : Array[(Int, Int, Edit)] = [(key_home, 0, Edit::Move(.LineEnd(-1))), (key_end, 0, Edit::Move(.LineEnd(1))), (key_home, mod_ctrl, Edit::Move(Reach::All(-1))), (key_end, mod_ctrl, Edit::Move(Reach::All(1))), (key_left, mod_ctrl, Edit::Move(.Word(-1))), (key_right, mod_ctrl, Edit::Move(.Word(1))), (key_left, mod_alt, Edit::Move(.LineEnd(-1))), (key_right, mod_alt, Edit::Move(.LineEnd(1))), (key_up, mod_ctrl, Edit::Move(.ParaOver(-1))), (key_down, mod_ctrl, Edit::Move(.ParaOver(1))), (key_backspace, mod_ctrl, .Erase(.Word(-1))), (key_delete, mod_ctrl, .Erase(.Word(1))), (key_backspace, mod_alt, .Erase(.LineEnd(-1)))]
+  let edits : Array[Edit] = [Edit::Move(.Word(-1)), Edit::Move(.Word(1)), Edit::Move(.LineEnd(-1)), Edit::Move(.LineEnd(1)), Edit::Move(Reach::Para(-1)), Edit::Move(Reach::Para(1)), Edit::Move(Reach::All(-1)), Edit::Move(Reach::All(1)), Edit::Move(.ParaOver(-1)), Edit::Move(.ParaOver(1)), .Erase(.Word(-1)), .Erase(.Word(1)), .Erase(.LineEnd(-1)), .Erase(.LineEnd(1)), .Erase(Reach::Para(-1)), .Erase(Reach::Para(1))]
+  if code >= key_code_word_back && code <= key_code_delete_paragraph_on {
+    return Some(edits[code - key_code_word_back])
+  }
+  let held = mods & (mod_ctrl | mod_alt | mod_cmd)
+  let own = match platform {
+    0 | 1 => apple
+    2 => android
+    _ => windows
+  }
+  for keys in [plain, own] {
+    for k in keys {
+      if k.0 == code && k.1 == held {
+        return Some(k.2)
+      }
+    }
+  }
+  Option::None
+}
+
+test "startup tables: edit_of on every system, key and keys held is what the key tables said" {
+  let mut found = 0
+  for platform in -1..=4 {
+    for code in -2..=48 {
+      for mods in 0..=31 {
+        let want = st_edit(st_edit_of_tables(code, mods, platform))
+        let got = st_edit(edit_of(code, mods, platform))
+        st_check(got == want, "edit_of(\{code}, \{mods}, \{platform}): \{got}, the tables \{want}")
+        if want != "none" {
+          found = found + 1
+        }
+      }
+    }
+  }
+  // (16 edit keys on every system and keys held, the plain and each system's own with Shift or not)
+  st_check(found > 6 * 16 * 32, "keys found: \{found}")
+}
+
+///|
+/// sp_at as it was: the scale's tables as arrays of (scale, sizes).
+fn st_sp_at_tables(scale : Double, v : Double) -> Double {
+  let sizes : Array[Double] = [8.0, 10.0, 12.0, 14.0, 18.0, 20.0, 24.0, 30.0, 100.0]
+  let tables : Array[(Double, Array[Double])] = [(1.0, sizes), (1.15, [9.2, 11.5, 13.8, 16.4, 19.8, 21.8, 25.2, 30.0, 100.0]), (1.3, [10.4, 13.0, 15.6, 18.8, 21.6, 23.6, 26.4, 30.0, 100.0]), (1.5, [12.0, 15.0, 18.0, 22.0, 24.0, 26.0, 28.0, 30.0, 100.0]), (1.8, [14.4, 18.0, 21.6, 24.4, 27.6, 30.8, 32.8, 34.8, 100.0]), (2.0, [16.0, 20.0, 24.0, 26.0, 30.0, 34.0, 36.0, 38.0, 100.0])]
+  if scale < 1.03 || scale > 2.0 {
+    return v * scale
+  }
+  let sign = if v < 0.0 { -1.0 } else { 1.0 }
+  let a = v.abs()
+  let mut k = 1
+  while k < tables.length() - 1 && tables[k].0 < scale {
+    k = k + 1
+  }
+  let (s0, t0) = tables[k - 1]
+  let (s1, t1) = tables[k]
+  let f = dclamp((scale - s0) / (s1 - s0), 0.0, 1.0)
+  let at = fn(i : Int) { t0[i] + (t1[i] - t0[i]) * f }
+  let last = sizes.length() - 1
+  if a >= sizes[last] {
+    return sign * a * (at(last) / sizes[last])
+  }
+  let mut i = 0
+  while sizes[i] < a {
+    i = i + 1
+  }
+  if sizes[i] == a {
+    return sign * at(i)
+  }
+  let (x0, y0) = if i == 0 { (0.0, 0.0) } else { (sizes[i - 1], at(i - 1)) }
+  sign * (y0 + (at(i) - y0) * (a - x0) / (sizes[i] - x0))
+}
+
+///|
+/// sp_from as it was, over st_sp_at_tables.
+fn st_sp_from_tables(scale : Double, px : Double) -> Double {
+  let sizes : Array[Double] = [8.0, 10.0, 12.0, 14.0, 18.0, 20.0, 24.0, 30.0, 100.0]
+  if scale < 1.03 || scale > 2.0 {
+    return px / scale
+  }
+  let sign = if px < 0.0 { -1.0 } else { 1.0 }
+  let a = px.abs()
+  let mut lo = 0.0
+  let mut lo_at = 0.0
+  for v in sizes {
+    let at = st_sp_at_tables(scale, v)
+    if at >= a {
+      return sign * (lo + (v - lo) * (if at > lo_at { (a - lo_at) / (at - lo_at) } else { 0.0 }))
+    }
+    lo = v
+    lo_at = at
+  }
+  sign * a * lo / lo_at
+}
+
+test "startup tables: sp_at and sp_from on every scale's points and between them are the tables' bit for bit" {
+  st_check(sp_curve_from == 1.03, "the curve from 1.03")
+  let scales = [0.85, 1.0, 1.02, 1.03, 1.1, 1.15, 1.2, 1.3, 1.31, 1.4, 1.5, 1.65, 1.8, 1.9, 1.99, 2.0, 2.01, 3.0]
+  let sizes = [8.0, 10.0, 12.0, 14.0, 18.0, 20.0, 24.0, 30.0, 100.0]
+  let vs : Array[Double] = [0.0, 0.5, 1.0, 4.0, 7.99, 150.0, 1000.0]
+  for i in 0..<sizes.length() {
+    vs.push(sizes[i])
+    vs.push(sizes[i] + 0.25)
+    if i > 0 {
+      vs.push((sizes[i - 1] + sizes[i]) / 2.0)
+    }
+  }
+  let mut n = 0
+  for scale in scales {
+    for v0 in vs {
+      for v in [v0, -v0] {
+        let got = sp_at(scale, v)
+        let want = st_sp_at_tables(scale, v)
+        st_check(got.to_bits() == want.to_bits(), "sp_at(\{scale}, \{v}): \{got}, the tables \{want}")
+        let back = sp_from(scale, v)
+        let back_want = st_sp_from_tables(scale, v)
+        st_check(back.to_bits() == back_want.to_bits(), "sp_from(\{scale}, \{v}): \{back}, the tables \{back_want}")
+        n = n + 2
+      }
+    }
+  }
+  st_check(n == scales.length() * vs.length() * 4, "every point: \{n}")
+}
+
+test "startup tables: the shaping scratch is made on the first shape that misses, and shapes as it does after" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=300.0)
+  clear_shapes()
+  text_cache.buf = Option::None
+  let words = "Shaped once, then again: the same 123"
+  let first = shape(words, 15.0, 400)
+  let made = match text_cache.buf {
+    Some(b) => b
+    Option::None => {
+      st_check(false, "no scratch made by a shape that missed")
+      FixedArray::make(0, 0.0)
+    }
+  }
+  st_check(made.length() == 4 * 8192, "the scratch as long as before: \{made.length()}")
+  clear_shapes()
+  let again = shape(words, 15.0, 400)
+  st_check(text_cache.buf is Some(b) && physical_equal(b, made), "the scratch kept, not made again")
+  st_check(first.adv.length() == again.adv.length() && first.adv.length() > 0, "as many clusters: \{first.adv.length()} \{again.adv.length()}")
+  for i in 0..<first.adv.length() {
+    st_check(first.adv[i].to_bits() == again.adv[i].to_bits(), "advance \{i}")
+  }
+  st_check(first.keys == again.keys && first.len_flags == again.len_flags, "the same glyphs and flags")
+  // (one shaped from the cache misses nothing: no scratch read)
+  text_cache.buf = Option::None
+  let cached = shape(words, 15.0, 400)
+  st_check(physical_equal(cached, again) && text_cache.buf is None, "a cached shape makes no scratch")
+  clear_shapes()
+  t.dispose()
+}
+
+test "startup tables: kept_sig_* start a window anew with a signal of its own at their first and put back what was" {
+  let si : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(5))
+  let was_i = si.v
+  let ki = kept_sig_int(si, -1)
+  let put_i = (ki.take)()
+  (ki.fresh)()
+  st_check(!physical_equal(si.v, was_i) && si.v.untracked() == -1, "kept_sig_int: a signal of its own at its first")
+  put_i()
+  st_check(physical_equal(si.v, was_i) && si.v.untracked() == 5, "kept_sig_int: put back")
+  let sb : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(true))
+  (kept_sig_bool(sb, false).fresh)()
+  st_check(!sb.v.untracked(), "kept_sig_bool")
+  let ss : signals::Ref[signals::Signal[String]] = signals::ref_new(signals::signal("x"))
+  (kept_sig_str(ss, "").fresh)()
+  st_check(ss.v.untracked() == "", "kept_sig_str")
+  let sd : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(2.0))
+  (kept_sig_double(sd, 1.0).fresh)()
+  st_check(sd.v.untracked() == 1.0, "kept_sig_double")
+  let nan = 0.0 / 0.0
+  st_check(!kept_same_double(nan, nan) && kept_same_double(0.0, -0.0), "a Double told apart by == alone")
+}
+
+test "startup tables: the window's own signals made anew start each window at their first and come back whole" {
+  let t = Tester::tree(fn(root : view::View) { let _ = root.words(view::Live::Is("first"), look=view::words_plain) })
+  ensure_windows_kept_init()
+  let was_mods = modifiers_said.v
+  let was_zoom = tree_window_zoom.v
+  let was_blurs = glass_edge_blurs_said.v
+  let was_laid = old_laid.v
+  let was_work = journal_tree_work.v
+  let was_sel = sel_moved.v
+  let was_pressed = select_all_pressed.v
+  journal_tree_work.v = (9, 8, 7, 6)
+  sel_moved.v = (3.0, 4.0)
+  window_switching.v = true
+  let saved = collect_window_slots()
+  fresh_all_window_slots()
+  window_switching.v = false
+  st_check(!physical_equal(modifiers_said.v, was_mods) && modifiers_said.v.untracked() == 0, "modifiers: its own at 0")
+  st_check(!physical_equal(tree_window_zoom.v, was_zoom) && tree_window_zoom.v.untracked() == 1.0, "zoom: its own at 1")
+  st_check(!physical_equal(glass_edge_blurs_said.v, was_blurs) && !glass_edge_blurs_said.v.untracked(), "edge blurs")
+  st_check(!physical_equal(old_laid.v, was_laid) && old_laid.v.untracked() == "", "laid")
+  st_check(journal_tree_work.v == (0, 0, 0, 0) && sel_moved.v == (0.0, 0.0), "the tuples at their first")
+  st_check(select_all_pressed.v is SelectAllPress::NotYet, "an enum at its first")
+  // (a second window's own: what one sets is not the other's)
+  modifiers_said.v.set(4)
+  window_switching.v = true
+  run_window_restores(saved)
+  window_switching.v = false
+  st_check(physical_equal(modifiers_said.v, was_mods) && physical_equal(tree_window_zoom.v, was_zoom), "signals back")
+  st_check(physical_equal(glass_edge_blurs_said.v, was_blurs) && physical_equal(old_laid.v, was_laid), "the rest back")
+  st_check(journal_tree_work.v == (9, 8, 7, 6) && sel_moved.v == (3.0, 4.0), "the tuples back")
+  st_check(physical_equal(select_all_pressed.v, was_pressed), "enum back")
+  st_check(modifiers_said.v.untracked() != 4 || was_mods.untracked() == 4, "the other window's set kept apart")
+  journal_tree_work.v = was_work
+  sel_moved.v = was_sel
+  t.dispose()
+}

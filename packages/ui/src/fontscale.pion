@@ -11,9 +11,10 @@
 // moved to 00_init_order.pion: sp_sizes
 
 ///|
-/// (scale, what sp_sizes become at it): Compose's tables.
-// kept across runs: a table of constants, never written
-// moved to 00_init_order.pion: sp_tables
+/// Compose's tables: the scale of each (sp_scales), and what sp_sizes become at it, one table after another
+/// (sp_table_vals, table `k`'s size `i` at `k * 9 + i`; the first, at 1, sp_sizes themselves).
+// kept across runs: tables of constants, never written
+// moved to 00_init_order.pion: sp_scales, sp_table_vals
 
 ///|
 /// Below it the scale is a factor (Compose's MinScaleForNonLinear).
@@ -29,26 +30,34 @@ pub fn sp_at(scale : Double, v : Double) -> Double {
   let a = v.abs()
   // the table at this scale: between the two it lies between, as far along as it is
   let mut k = 1
-  while k < sp_tables.length() - 1 && sp_tables[k].0 < scale {
+  while k < sp_scales.length() - 1 && sp_scales[k] < scale {
     k = k + 1
   }
-  let (s0, t0) = sp_tables[k - 1]
-  let (s1, t1) = sp_tables[k]
+  let s0 = sp_scales[k - 1]
+  let s1 = sp_scales[k]
   let f = dclamp((scale - s0) / (s1 - s0), 0.0, 1.0)
-  let at = fn(i : Int) { t0[i] + (t1[i] - t0[i]) * f }
   let last = sp_sizes.length() - 1
   if a >= sp_sizes[last] {
-    return sign * a * (at(last) / sp_sizes[last])
+    return sign * a * (sp_table_at(k, f, last) / sp_sizes[last])
   }
   let mut i = 0
   while sp_sizes[i] < a {
     i = i + 1
   }
   if sp_sizes[i] == a {
-    return sign * at(i)
+    return sign * sp_table_at(k, f, i)
   }
-  let (x0, y0) = if i == 0 { (0.0, 0.0) } else { (sp_sizes[i - 1], at(i - 1)) }
-  sign * (y0 + (at(i) - y0) * (a - x0) / (sp_sizes[i] - x0))
+  let x0 = if i == 0 { 0.0 } else { sp_sizes[i - 1] }
+  let y0 = if i == 0 { 0.0 } else { sp_table_at(k, f, i - 1) }
+  sign * (y0 + (sp_table_at(k, f, i) - y0) * (a - x0) / (sp_sizes[i] - x0))
+}
+
+///|
+/// What sp_sizes' `i` becomes `f` of the way from table `k - 1` to table `k`.
+fn sp_table_at(k : Int, f : Double, i : Int) -> Double {
+  let n = sp_sizes.length()
+  let v0 = sp_table_vals[(k - 1) * n + i]
+  v0 + (sp_table_vals[k * n + i] - v0) * f
 }
 
 ///|
@@ -64,7 +73,8 @@ pub fn sp_from(scale : Double, px : Double) -> Double {
   // (sp_at grows with v: the size it draws `a` at found between two of its sizes, then straight between them)
   let mut lo = 0.0
   let mut lo_at = 0.0
-  for v in sp_sizes {
+  for j in 0..<sp_sizes.length() {
+    let v = sp_sizes[j]
     let at = sp_at(scale, v)
     if at >= a {
       return sign * (lo + (v - lo) * (if at > lo_at { (a - lo_at) / (at - lo_at) } else { 0.0 }))

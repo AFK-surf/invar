@@ -125,7 +125,7 @@ fn rows_steady_begin(loc : String, held : Bool) -> Unit {
 /// said once: by whose row, how, when.
 fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[String] {
   let out : Array[String] = []
-  let here : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  let here : collections::OrderedSet[String] = collections::ordered_set_new()
   // (the window made another size, or words by the system's setting, since the last frame: what each list's rows are
   // laid out at for it is there at once, none of it a row's move; from this frame on anew, what was found kept)
   let words = signals::untracked(font_scale)

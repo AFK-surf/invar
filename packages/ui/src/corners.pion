@@ -869,7 +869,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
   let pictures = c.pictures()
   let ladder = c.corner_ladder
   let runs = ladder_runs(ladder)
-  let off_ladder : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  let off_ladder : collections::OrderedSet[Int] = collections::ordered_set_new()
   let holds = c.round_held(grounds, pictures)
   for i in 0..<c.count {
     let b = c.nodes[i]
@@ -1522,8 +1522,8 @@ fn unhung(n : Node, near : Array[(String, Double)], hung : Array[(Double, Double
       _ => ()
     }
   }
-  let live : collections::OrderedSet[String] = collections::ordered_set_from_array([])
-  let gone : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  let live : collections::OrderedSet[String] = collections::ordered_set_new()
+  let gone : collections::OrderedSet[String] = collections::ordered_set_new()
   for k in 0..<4 {
     let sx = if corner_left(k) { "left" } else { "right" }
     let sy = if k < 2 { "top" } else { "bottom" }
@@ -1675,7 +1675,7 @@ fn Ctx::scroll_still(self : Ctx, q : Int, st : Sideways) -> Bool {
 ///|
 /// The nodes said to be pictures (Role Image) this frame, the old views' and the tree's (in_picture).
 fn Ctx::pictures(self : Ctx) -> collections::OrderedSet[Int] {
-  let out : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  let out : collections::OrderedSet[Int] = collections::ordered_set_new()
   { let set_iter = (tree_pictures).iter(); while true { match (set_iter.next)() { Some(i) => {
     out.insert(i)
   }, None => break } } }
@@ -2112,11 +2112,11 @@ fn alike(rs : FixedArray[Double]) -> Bool {
 /// (its distance and its half), which corner_faults checks; so is one too small for the corner it would have
 /// there, and one at different distances from the two edges: each keeps its own.
 fn Ctx::corners_in_corners(self : Ctx, grounds : collections::OrderedMap[Int, Int]) -> Unit {
-  let inner : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  let inner : collections::OrderedSet[Int] = collections::ordered_set_new()
   for i in self.inners {
     inner.insert(i)
   }
-  let said : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+  let said : collections::OrderedSet[Int] = collections::ordered_set_new()
   for i in self.arounds {
     said.insert(i)
   }
