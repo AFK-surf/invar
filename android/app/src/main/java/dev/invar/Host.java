@@ -993,7 +993,7 @@ public final class Host {
         }
     });
 
-    /** Reports an async external URL / Custom Tab launch failure back to MoonBit without putting URLs in system events. */
+    /** Reports an async external URL / Custom Tab launch failure back to the app without putting URLs in system events. */
     static void notifyUrlOpenFailed() {
         Native.post("system", "{\"url_failed\":true}");
         requestFrame();

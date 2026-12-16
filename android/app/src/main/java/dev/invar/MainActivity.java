@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
         Notices.init(this);
         // a phone upright only (Host.upright), but while the app turns it for a film
         Host.holdUpright(this);
-        // `--es env K=V;K2=V2`: environment variables for the app's MoonBit (as a desktop run has them: the core
+        // `--es env K=V;K2=V2`: environment variables for the app (as a desktop run has them: the core
         // demo's INVAR_AUTH_BEGIN, INVAR_CORE_DUMP…), set before it starts.
         // The test hooks (env, script, bench, shot_at) come in an intent any app on the device may send this exported
         // activity: taken on an emulator (made-up accounts; e2e/run.sh with E2E_APK), on a phone only by a debug build
@@ -645,7 +645,7 @@ public class MainActivity extends Activity {
 
     // Back: while the app has a page to go back to (Host.backEnabled), the system's back is the app's, its
     // predictive back gesture followed as it goes (Android 14 on: OnBackAnimationCallback; 13: back only once
-    // done); otherwise the system's own (leaving the app). Told to MoonBit on its thread by the next frame (MBView.back).
+    // done); otherwise the system's own (leaving the app). Told to the app on its thread by the next frame (MBView.back).
     private boolean backOn;
     private Object backCallback;
     private boolean backActive;

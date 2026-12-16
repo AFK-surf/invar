@@ -1987,7 +1987,7 @@ static void mp4_choose_decoder(MBNative *v, AVAsset *asset) {
 #endif
 
 // ---------------------------------------------------------------------------
-// The host API MoonBit calls
+// The host API the app calls
 
 static NSString *uti_for(NSString *mime, NSString **ext) {
   NSString *m = [[mime componentsSeparatedByString:@";"].firstObject

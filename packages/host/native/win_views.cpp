@@ -2605,7 +2605,7 @@ static bool runtime_here(void) {
 extern "C" int32_t mb_host_web_view_available(void) { return runtime_here() ? 1 : 0; }
 
 // ---------------------------------------------------------------------------
-// The host API MoonBit calls
+// The host API the app calls
 
 // A stream's picture (kind 4): its box and the visual its layer goes in, ready at once (told as the app has its ticket:
 // at the next frame).

@@ -1,6 +1,6 @@
 // Text with Core Text: shaping into grapheme clusters with their advances,
 // and rasterizing each cluster as it is asked for (drawn ahead, off the
-// frames' thread, where it was shaped a frame before), put where MoonBit says
+// frames' thread, where it was shaped a frame before), put where the app says
 // (hostapi's atlas.pion) in an atlas: the words' (their cover, a byte a texel)
 // or colour glyphs' (RGBA).
 #import "apple.h"
@@ -244,7 +244,7 @@ static CTFontRef face_font(int face, double size, int weight, bool tabular, bool
 // what is asked to be drawn ahead (below), let go
 static void ahead_forget(void);
 
-// What was shaped and drawn before a face changed: forgotten (MoonBit drops its glyphs as the generation moves on).
+// What was shaped and drawn before a face changed: forgotten (the app drops its glyphs as the generation moves on).
 #define MB_FACE_TRY 7
 static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
@@ -407,7 +407,7 @@ static void frame_begins(void) {
 }
 
 // Drawn at this many pixels a point (the screen the window is on): a change draws every glyph again, as a face's does
-// (MoonBit places a glyph by its pixels at the scale it was drawn at).
+// (the app places a glyph by its pixels at the scale it was drawn at).
 void mb_text_set_scale(double scale) {
   frame_begins();
   if (scale == text_scale) return;
@@ -2195,7 +2195,7 @@ static int held_key = -1;
 static MBDrawn *held;
 
 // The glyph of `full_key` from its picture (drawn at text_scale): its box (in its cluster's entry), and the picture
-// held for mb_host_glyph_put (where it goes in its atlas is MoonBit's: hostapi's atlas.pion). Its left is the bitmap's,
+// held for mb_host_glyph_put (where it goes in its atlas is the app's: hostapi's atlas.pion). Its left is the bitmap's,
 // a whole pixel: where the shaper set it and its phase are in the picture (draw_cluster).
 static void place(int full_key, MBDrawn *d) {
   glyph_entry *e = entry_at(key_base(full_key));
@@ -2345,7 +2345,7 @@ static void ahead_forget(void) {
 
 // The glyphs' keys and what each is of forgotten (the faces changed, or more than KEYS_MOST of them: each a cluster of a
 // size, weight and style ever shaped, a run left open on changing text growing them without end), the generation moved
-// on. Only where MoonBit reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
+// on. Only where the app reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
 // sees it moved; faces.pion words_forgotten, what it shaped dropped just before), never where it may still draw by a key
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph).
 #define KEYS_MOST 65536
@@ -2692,7 +2692,7 @@ int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
 // (apple_render.m) the pages the words' atlas has for what is put from now on
 int32_t mb_host_atlas_pages_now(int32_t colour);
 
-// Cover made by MoonBit (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
+// Cover made by the app (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
 // a page's side each, as a glyph's), in order with the glyphs put before it. 1 when put; 0, nothing put, where it is
 // outside the pages the atlas has, its bytes are short, or there is no memory to queue it (worth asking again).
 int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {

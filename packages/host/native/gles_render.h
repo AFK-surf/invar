@@ -42,10 +42,10 @@ static void gs_lost(void);
 #ifndef MB_LAYER_TEX
 #define MB_LAYER_TEX 12582912
 #endif
-// the glyphs' atlases, square, what goes where in them MoonBit's (hostapi's atlas.pion): the words' (a byte a texel,
+// the glyphs' atlases, square, what goes where in them the app's (hostapi's atlas.pion): the words' (a byte a texel,
 // how much of it the glyph covers: drawn in the text's colour; as many bytes as one RGBA atlas half as wide) and colour
 // glyphs' (RGBA: an emoji's own). A colour glyph's place across is MB_ATLAS_COLOR_U past its place in its atlas (what
-// MoonBit says of it, @hostapi.colour_atlas_u): the shader takes the atlas by it, as Apple's does.
+// the app says of it, @hostapi.colour_atlas_u): the shader takes the atlas by it, as Apple's does.
 #define MB_ATLAS 4096
 #define MB_ATLAS_COLOR 1024
 #define MB_ATLAS_COLOR_U 16384
@@ -11595,7 +11595,7 @@ void mb_render_trim(void) {
 }
 
 // That frame's pixels in the rectangle x, y, w × h (from the top left) into `out` as RGBA, premultiplied, rows from
-// the top (host_native.pion drawn_pixels; on the thread MoonBit runs on, its context current): 1 when read, 0 where the
+// the top (host_native.pion drawn_pixels; on the thread the app runs on, its context current): 1 when read, 0 where the
 // rectangle is not all in the frame.
 static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
   if (kept_count <= 0 || fb_w <= 0 || fb_h <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > fb_w || y + h > fb_h)

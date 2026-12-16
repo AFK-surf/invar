@@ -1,4 +1,4 @@
-// Shared by the Windows host files: the callbacks into MoonBit, the
+// Shared by the Windows host files: the callbacks into the app, the
 // Direct3D 11 renderer and the DirectWrite glyph atlas.
 #pragma once
 #include <stdint.h>

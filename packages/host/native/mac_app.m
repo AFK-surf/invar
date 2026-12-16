@@ -1992,7 +1992,7 @@ int32_t mb_host_gamepads(double *out) {
   return n;
 }
 
-// the event's own time (seconds since startup, CACurrentMediaTime's clock) while MoonBit handles it
+// the event's own time (seconds since startup, CACurrentMediaTime's clock) while the app handles it
 static double event_time = -1;
 static void mouse(int wid, int kind, NSPoint p, NSEvent *e) {
   event_time = e.timestamp * 1000.0;
@@ -3110,7 +3110,7 @@ static void full_screen_going(NSWindow *w, bool on) {
 static MBWinSlot *slot_now(void) { return win_slot_of(win_active); }
 
 // ---------------------------------------------------------------------------
-// The host API MoonBit calls
+// The host API the app calls
 
 // The window as the app wants it, asked before `run` (@hostapi.window_setup).
 void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_t inset) {

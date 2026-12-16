@@ -1,7 +1,7 @@
 package dev.invar;
 
 /**
- * libinvar_android.so: the MoonBit app, its runtime and the C side of the host. What calls into MoonBit (start, frame, the
+ * libinvar_android.so: the app (built from Pion), its runtime and the C side of the host. What calls into the app (start, frame, the
  * input, what it is told) runs on the app's thread (MBView's: the GL thread's with MBView.ONE); what draws, on the GL
  * thread.
  */
@@ -13,7 +13,7 @@ public final class Native {
     }
 
     static native void start();
-    /** MoonBit on a thread of its own, the frames handed over to the GL thread (MBView, before start). */
+    /** The app on a thread of its own, the frames handed over to the GL thread (MBView, before start). */
     static native void twoThreads();
     /** Directory for cached GLES program binaries (GL thread, before surfaceCreated). */
     static native void setShaderCacheDir(String path);

@@ -488,7 +488,7 @@ static int windows_said;
 
 // ---- touch ----
 
-// Each touch at its own time (UITouch.timestamp: seconds since startup, CACurrentMediaTime's clock), which MoonBit
+// Each touch at its own time (UITouch.timestamp: seconds since startup, CACurrentMediaTime's clock), which the app
 // asks for while handling it; a move with the samples coalesced into it (120 Hz digitizers), each at its time.
 static double event_time = -1;
 // What the pointer's event being handled came from (@hostapi.event_finger): 0 an iPad's pointer (a mouse's or a
@@ -2204,7 +2204,7 @@ static void run_script_step(int step) {
 }
 
 // ---------------------------------------------------------------------------
-// The host API MoonBit calls
+// The host API the app calls
 
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                  mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
