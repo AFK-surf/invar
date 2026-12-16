@@ -108,7 +108,7 @@ test "list_window keep_alive: focused Field survives scrolling far offscreen abo
   // Row 1 top = 30 + 48 = 78.0 -> words center inside [78, 118].
   match t.find("row-1") {
     Some(r1) =>
-      lka_assert(r1.1 >= 78.0 && r1.1 <= 118.0, "row-1 viewport y must remain in [78, 118] after row 0 rejoins flow, got \{r1.1}")
+    lka_assert(r1.1 >= 78.0 && r1.1 <= 118.0, "row-1 viewport y must remain in [78, 118] after row 0 rejoins flow, got \{r1.1}")
     Option::None => lka_assert(false, "row-1 must be visible at scroll=0")
   }
 
@@ -188,7 +188,7 @@ test "list_window keep_alive: focused Field below viewport survives scrolling up
   // Visible row 2 at scroll=0 must sit at exact y in [80, 120] (zero interference from `after` oob slot).
   match t.find("b-2") {
     Some(r2) =>
-      lka_assert(r2.1 >= 80.0 && r2.1 <= 120.0, "b-2 must remain at [80, 120] while row 90 is kept below, got \{r2.1}")
+    lka_assert(r2.1 >= 80.0 && r2.1 <= 120.0, "b-2 must remain at [80, 120] while row 90 is kept below, got \{r2.1}")
     Option::None => lka_assert(false, "b-2 must be visible at scroll=0")
   }
 
@@ -359,7 +359,7 @@ test "list_window keep_alive: dynamic offscreen pin/unpin, unknown/deleted keys,
   t.draw()
   match t.find("item-52") {
     Some(r) =>
-      lka_assert((r.1 - y52_before).abs() < 1.5, "offscreen row 0 growth keeps visible item-52 steady: before=\{y52_before} after=\{r.1}")
+    lka_assert((r.1 - y52_before).abs() < 1.5, "offscreen row 0 growth keeps visible item-52 steady: before=\{y52_before} after=\{r.1}")
     Option::None => lka_assert(false, "item-52 must remain visible after offscreen row 0 growth")
   }
 
@@ -371,7 +371,7 @@ test "list_window keep_alive: dynamic offscreen pin/unpin, unknown/deleted keys,
   lka_assert(collections::ordered_map_get_mapkey(mounts, 75) == Some(1), "already-offscreen row 75 mounted on demand when added to keep_alive")
   match t.find("item-52") {
     Some(r) =>
-      lka_assert((r.1 - y52_before).abs() < 1.5, "pinning offscreen row 75 does not shift visible item-52")
+    lka_assert((r.1 - y52_before).abs() < 1.5, "pinning offscreen row 75 does not shift visible item-52")
     Option::None => lka_assert(false, "item-52 still visible after pinning row 75")
   }
 
@@ -438,5 +438,137 @@ test "list_window keep_alive: multi-slice key keeps all slices mounted offscreen
   t.draw()
   lka_assert(slice_unmounts == [1, 1, 1], "all 3 slices unmount cleanly when released")
   lka_assert(t.at_rest(), "sliced list_window at rest after releasing keep_alive")
+  t.dispose()
+}
+
+test "list_window keep_alive: 75 kept rows in list_reused trigger 0 FAN_OUT across kept updates, scroll, and height growth" {
+  let keys = signals::signal(lka_make_keys(90))
+  let kept : signals::Signal[Array[Int]] = signals::signal([])
+  let row0_h = signals::signal(40.0)
+  let scroll = view::Scroll::list()
+
+  let t = Tester::tree(w=320.0, h=200.0, fn(root : view::View) {
+    let _ = root.list_reused(
+      fn() { keys.get() },
+      fn(v : view::View, key : () -> Int) {
+        let init_k = signals::untracked(key)
+        if init_k == 0 {
+          let _ = v.height(view::Live::By(fn() { Some(row0_h.get()) })).words(view::Live::By(fn() { "lr-\{key()}" }), look=view::words_plain)
+        } else {
+          let _ = v.height(view::Live::Is(Some(40.0))).words(view::Live::By(fn() { "lr-\{key()}" }), look=view::words_plain)
+        }
+      },
+      scroll=scroll,
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { kept.get() },
+    )
+  })
+  t.draw()
+  let fan_before = t.fanout_faults().length()
+
+  // Grow keep_alive past default Tester fanout_limit (64): 40 -> 75 -> 76 rows.
+  kept.set(lka_make_keys(40))
+  t.frame(ms=16.0)
+  kept.set(lka_make_keys(75))
+  t.frame(ms=16.0)
+  kept.set(lka_make_keys(76))
+  t.frame(ms=16.0)
+  t.draw()
+
+  // Scroll deep so 60+ kept rows are simultaneously out-of-band, then update keep_alive again.
+  scroll.put(2800.0)
+  t.frame(ms=16.0)
+  t.draw()
+  let y72_before = match t.find("lr-72") {
+    Some(r) => r.1
+    Option::None => {
+      lka_assert(false, "lr-72 must be visible at scroll=2800")
+      0.0
+    }
+  }
+  lka_assert(y72_before >= 80.0 && y72_before <= 120.0, "lr-72 viewport y must sit inside [80, 120], got \{y72_before}")
+
+  // Update pinned_kept while 65+ kept rows are already bound oob.
+  kept.set(lka_make_keys(77))
+  t.frame(ms=16.0)
+  t.draw()
+
+  // Grow offscreen kept row 0 while 65+ kept rows are oob (recomputes `laid` for every row below).
+  row0_h.set(100.0)
+  t.frame(ms=16.0)
+  t.draw()
+  match t.find("lr-72") {
+    Some(r) =>
+    lka_assert((r.1 - y72_before).abs() < 1.5, "offscreen row 0 growth keeps visible lr-72 anchored: before=\{y72_before} after=\{r.1}")
+    Option::None => lka_assert(false, "lr-72 must remain visible after row 0 growth")
+  }
+
+  // Scroll back to top and verify row 1 reflects row 0's grown height (100pt), then release all kept keys.
+  scroll.put(0.0)
+  t.frame(ms=16.0)
+  t.draw()
+  match t.find("lr-1") {
+    Some(r) =>
+    lka_assert(r.1 >= 100.0 && r.1 <= 140.0, "lr-1 must sit in [100, 140] after row 0 grew to 100pt, got \{r.1}")
+    Option::None => lka_assert(false, "lr-1 must be visible at scroll=0")
+  }
+  kept.set([])
+  t.frame(ms=16.0)
+  t.draw()
+
+  let faults = t.fanout_faults()
+  lka_assert(faults.length() == fan_before, "75+ keep_alive rows in list_reused must trigger 0 FAN_OUT faults, got \{faults.length()}: \{faults.join(" | ")}")
+  lka_assert(t.at_rest(), "list_reused at rest after releasing 77 kept rows")
+  t.dispose()
+}
+
+test "list_window keep_alive: 75 kept rows in scrolls_window trigger 0 FAN_OUT and never remount across deep scroll" {
+  let keys = signals::signal(lka_make_keys(90))
+  let kept : signals::Signal[Array[Int]] = signals::signal(lka_make_keys(75))
+  let mounts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let unmounts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let scroll = view::Scroll::list()
+
+  let t = Tester::tree(w=320.0, h=200.0, fn(root : view::View) {
+    let _ = root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(v : view::View, id : Int) {
+        mounts.set(id, collections::ordered_map_get_mapkey(mounts, id).unwrap_or(0) + 1)
+        v.owns(fn() {
+          unmounts.set(id, collections::ordered_map_get_mapkey(unmounts, id).unwrap_or(0) + 1)
+        })
+        let _ = v.height(view::Live::Is(Some(40.0))).words(view::Live::Is("sw-\{id}"), look=view::words_plain)
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { kept.get() },
+    )
+  })
+  t.draw()
+  let fan_before = t.fanout_faults().length()
+
+  scroll.put(1600.0)
+  t.frame(ms=16.0)
+  scroll.put(3000.0)
+  t.frame(ms=16.0)
+  kept.set(lka_make_keys(76))
+  t.frame(ms=16.0)
+  scroll.put(0.0)
+  t.frame(ms=16.0)
+  t.draw()
+
+  for i in 0..<75 {
+    lka_assert(collections::ordered_map_get_mapkey(mounts, i) == Some(1), "kept row \{i} must mount exactly once")
+    lka_assert(collections::ordered_map_get_mapkey(unmounts, i).unwrap_or(0) == 0, "kept row \{i} must never unmount")
+  }
+  let faults = t.fanout_faults()
+  lka_assert(faults.length() == fan_before, "75+ keep_alive rows in scrolls_window must trigger 0 FAN_OUT faults, got \{faults.length()}: \{faults.join(" | ")}")
+  kept.set([])
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(t.fanout_faults().length() == fan_before, "releasing 76 kept rows triggers 0 FAN_OUT faults")
+  lka_assert(t.at_rest(), "scrolls_window at rest after releasing 76 kept rows")
   t.dispose()
 }
