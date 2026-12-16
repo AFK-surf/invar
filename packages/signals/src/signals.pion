@@ -846,7 +846,7 @@ fn queue_at(i : Int, e : (Int, Int)) -> Unit {
 pub fn signal[T : Eq](initial : T, same? : (T, T) -> Bool) -> Signal[T] {
   let cmp = match same {
     Some(f) => f
-    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+    None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   signal_by(initial, same=cmp)
 }
@@ -907,7 +907,7 @@ pub fn signal_by[T](initial : T, same~ : (T, T) -> Bool) -> Signal[T] {
 pub fn broadcast_signal[T : Eq](initial : T, same? : (T, T) -> Bool) -> Signal[T] {
   let cmp = match same {
     Some(f) => f
-    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+    None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   let s = signal_by(initial, same=cmp)
   s.state.meta = signal_meta_set_flag(s.state.meta, signal_broadcast, true)
@@ -922,7 +922,7 @@ pub fn broadcast_computed[T : Eq](
 ) -> Computed[T] {
   let cmp = match same {
     Some(f) => f
-    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+    None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   let c = computed_by(getter, same=cmp, loc=loc)
   c.state.broadcast = true
@@ -932,7 +932,7 @@ pub fn broadcast_computed[T : Eq](
 pub fn computed[T : Eq](getter : (Option[T]) -> T, same? : (T, T) -> Bool, loc~ : String = "") -> Computed[T] {
   let cmp = match same {
     Some(f) => f
-    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+    None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   computed_by(getter, same=cmp, loc=loc)
 }
@@ -1012,11 +1012,11 @@ pub fn memo[K : Eq, V : Eq](
 ) -> Computed[V] {
   let cmp_in = match same_in {
     Some(f) => f
-    None => fn(a : K, b : K) -> Bool { same_value(a, b) }
+    None => fn(a : K, b : K) -> Bool { physical_equal(a, b) || a == b }
   }
   let cmp_out = match same {
     Some(f) => f
-    None => fn(a : V, b : V) -> Bool { same_value(a, b) }
+    None => fn(a : V, b : V) -> Bool { physical_equal(a, b) || a == b }
   }
   memo_by(input, compute, cmp_in, cmp_out, loc=loc)
 }
@@ -1063,7 +1063,7 @@ pub fn computed_scoped[T : Eq](
 ) -> Computed[T] {
   let cmp = match same {
     Some(f) => f
-    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+    None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   let ur = match untracked_read {
     Some(v) => v
@@ -1114,7 +1114,7 @@ pub fn computed_following[T : Eq](
 ) -> Computed[T] {
   let cmp = match same {
     Some(f) => f
-    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+    None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   computed_following_by(getter, dependency, same=cmp, loc=loc)
 }
