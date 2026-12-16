@@ -1,0 +1,97 @@
+import "signals"
+import "view"
+
+fn gaps_zoom_trace(change_room : Bool) -> Int {
+  let zoom = signals::signal(1.0)
+  let lower = signals::signal(300.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(group : view::View) {
+      group.width(320.0).height(400.0).scale(zoom)
+      gsc_line(group, "Top", signals::signal(100.0), signals::signal(1.0))
+      gsc_line(group, "Bottom", lower, signals::signal(1.0))
+    })
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  let mut faults = 0
+  for s in [1.0, 0.96, 0.92, 0.96, 1.0] {
+    zoom.set(s)
+    if change_room {
+      lower.set(120.0 + 180.0 / s)
+    }
+    faults += gsc_step(t).length()
+  }
+  t.dispose()
+  faults
+}
+
+test "gaps_steady: uniform group scale does not change the layout gap" {
+  if test_at_a_rate() { return }
+  gsc_check(gaps_zoom_trace(false) == 0, "a shared scale changed a fixed gap")
+}
+
+test "gaps_steady: a real gap reversal under a shared scale is still reported" {
+  if test_at_a_rate() { return }
+  gsc_check(gaps_zoom_trace(true) == 1, "real reversal missed")
+}
+
+fn gaps_separate_zoom(step : Double) -> Int {
+  let zoom = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    for i in 0..<2 {
+      root.box(fn(group : view::View) {
+        group.width(320.0).height(300.0).scale(zoom)
+        gsc_line(group, "Line \{i}", signals::signal(50.0), signals::signal(1.0))
+      })
+    }
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  let mut faults = 0
+  for s in [1.0, 1.0 + step, 1.0 + 2.0 * step, 1.0 + step, 1.0] {
+    zoom.set(s)
+    faults += gsc_step(t).length()
+  }
+  t.dispose()
+  faults
+}
+
+test "gaps_steady: independent pivots keep the window gap at equal scales" {
+  if test_at_a_rate() { return }
+  // The two tops translate equally. Only the first line's 20pt height changes.
+  gsc_check(gaps_separate_zoom(0.04) == 0, "1.6pt is below the reversal threshold")
+  gsc_check(gaps_separate_zoom(0.08) == 1, "3.2pt exceeds the reversal threshold")
+}
+
+fn gaps_nested_zoom(change : Double) -> Int {
+  let zoom = signals::signal(1.0)
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(group : view::View) {
+      group.width(320.0).height(400.0).scale(0.8).offset(fn() { (0.0, shift.get()) })
+      gsc_line(group, "Top", signals::signal(100.0), signals::signal(1.0))
+      group.box(fn(line : view::View) {
+        line.over(true, from_top=true)
+        .offset(fn() { (20.0, 300.0 + (zoom.get() - 1.0) * change) })
+        .width(200.0).height(20.0)
+        .scale(zoom, about=view::Pivot::At(0.0, 0.0))
+        .words("Bottom", ink=0x111111FFL, look=view::words_plain)
+      })
+    })
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  let mut faults = 0
+  let mut y = 0.0
+  for s in [1.0, 1.01, 1.0] {
+    y += 4.0
+    shift.set(y)
+    zoom.set(s)
+    faults += gsc_step(t).length()
+  }
+  t.dispose()
+  faults
+}
+
+test "gaps_steady: a child zoom keeps the shared coordinates across frames" {
+  if test_at_a_rate() { return }
+  gsc_check(gaps_nested_zoom(0.0) == 0, "a fixed 144pt window gap changed units")
+  gsc_check(gaps_nested_zoom(250.0) == 1, "a 2.5pt local reversal was lost")
+}

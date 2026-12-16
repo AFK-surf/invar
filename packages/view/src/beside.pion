@@ -1277,3 +1277,31 @@ fn Tree::beside_rtl(self : Tree, at : Int, b : Beside) -> Bool {
     }
   })
 }
+
+///|
+/// The nearest common holder of two live nodes and its cumulative scale.
+/// Return window units when no shared space can be measured.
+pub fn Tree::shared_drawn_scale(self : Tree, a : NodeId, b : NodeId) -> (Option[NodeId], Double) {
+  guard self.alive_id(a) && self.alive_id(b) else { return (None, 1.0) }
+  let mut at = a.at
+  while at >= 0 {
+    let n = self.nodes[at]
+    if self.holds_in_order_at(at, n.gen(), b.at, b.gen) {
+      let id = NodeId::{ at, gen: n.gen() }
+      // A chain of unit scales needs no position projection. A flight can
+      // replace the accumulated scale, even when every local scale is one.
+      let mut i = at
+      while i >= 0 {
+        let m = self.nodes[i]
+        if m.ls() != 1.0 || m.interact.motion.lift is Some(_) {
+          let scale = self.drawn_scale(id)
+          return if scale > 0.0 { (Some(id), scale) } else { (None, 1.0) }
+        }
+        i = m.parent()
+      }
+      return (Some(id), 1.0)
+    }
+    at = n.parent()
+  }
+  (None, 1.0)
+}
