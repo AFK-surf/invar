@@ -106,7 +106,7 @@ pub fn hashed_name(name : String, hash : String) -> String {
 ///|
 /// The app's JS runtime, as `invar web build` leaves it in its out dir (minified where esbuild was found).
 pub fn app_js_files() -> Array[String] {
-  ["host.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs"]
+  ["host.js", "host_webgpu.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs"]
 }
 
 ///|
@@ -144,7 +144,7 @@ pub fn site_media_files() -> Array[String] {
 }
 
 pub fn studio_bundle_files() -> Array[String] {
-  ["index.html", "host.js", "inter.woff2", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs", "lg_web.wasm"]
+  ["index.html", "host.js", "host_webgpu.js", "inter.woff2", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs", "lg_web.wasm"]
 }
 
 ///|
@@ -352,7 +352,7 @@ pub fn build_site(world : World, a : SiteArgs) -> Result[Unit, String] {
   let names : Array[(String, String)] = []
   // the app and its runtime (shell-only: their plain names, nothing written)
   let js_dir = if a.app_dir.length() > 0 { a.app_dir } else { repo_root + "/web" }
-  let placeholders = [("__HOST_JS__", "host.js"), ("__BRIDGE_JS__", "pion_host_bridge.mjs"), ("__RT_JS__", "pion_wasm_rt_web.min.mjs")]
+  let placeholders = [("__HOST_JS__", "host.js"), ("__HOST_WEBGPU_JS__", "host_webgpu.js"), ("__BRIDGE_JS__", "pion_host_bridge.mjs"), ("__RT_JS__", "pion_wasm_rt_web.min.mjs")]
   if a.shell_only {
     names.push(("__WASM_FILE__", app_wasm_name()))
     for p in placeholders {

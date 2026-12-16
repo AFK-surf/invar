@@ -23,6 +23,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
+const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
 const JSON_MODE = process.argv.includes('--json');
 
 function isExecutable(p) {
@@ -1636,6 +1637,7 @@ async function main() {
     process.exit(1);
   }
   const hostJs = fs.readFileSync(HOST_JS_PATH, 'utf8');
+  const hostWebgpuJs = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
   let resolveResult, rejectResult;
   const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
 
@@ -1654,6 +1656,11 @@ async function main() {
     if (u.pathname === '/host.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
       res.end(hostJs);
+      return;
+    }
+    if (u.pathname === '/host_webgpu.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(hostWebgpuJs);
       return;
     }
     if (req.method === 'POST' && u.pathname === '/result') {

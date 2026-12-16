@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync, accessSync, constants as fsConstants, statSync, mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
 import vm from 'node:vm';
 import { makeGl, inst } from './test-host-present-lib.mjs';
 import { attachHostBridge } from '../web/pion_host_bridge.mjs';
 
 const hostPath = new URL('../web/host.js', import.meta.url);
 const hostSource = readFileSync(hostPath, 'utf8');
+const wgpuPath = new URL('../web/host_webgpu.js', import.meta.url);
+const wgpuSource = readFileSync(wgpuPath, 'utf8');
 const bridgePath = new URL('../web/pion_host_bridge.mjs', import.meta.url);
 const bridgeSource = readFileSync(bridgePath, 'utf8');
 
@@ -22,12 +28,17 @@ function makeMockGpu({
   deviceResult = 'ok',
   deviceLimits = null,
   shaderCompileError = false,
+  hangCompilationInfo = false,
+  hangAdapter = false,
+  hangPopErrorScope = false,
   configureThrows = false,
   scopeValidationError = null,
   loseBeforeFrame = false,
   delayDevicePromise = null,
 } = {}) {
   let requestAdapterCalls = 0;
+  let createShaderModuleCalls = 0;
+  let totalDestroyCalls = 0;
   const destroyedDevices = [];
   const createdDevices = [];
   let triggerLost = null;
@@ -50,7 +61,10 @@ function makeMockGpu({
       limits: { ...defaultLimits, ...(deviceLimits || {}) },
       lost,
       destroyed: false,
+      destroyCalls: 0,
       destroy() {
+        this.destroyCalls++;
+        totalDestroyCalls++;
         if (!this.destroyed) {
           this.destroyed = true;
           destroyedDevices.push(this);
@@ -61,17 +75,20 @@ function makeMockGpu({
       pushErrorScope(filter) { scopes.push(filter); },
       async popErrorScope() {
         const filter = scopes.pop();
+        if (hangPopErrorScope) return new Promise(() => {});
         if (filter === 'validation' && scopeValidationError) {
           return { message: scopeValidationError };
         }
         return null;
       },
       createShaderModule() {
+        createShaderModuleCalls++;
         return {
-          async getCompilationInfo() {
-            return {
+          getCompilationInfo() {
+            if (hangCompilationInfo) return new Promise(() => {});
+            return Promise.resolve({
               messages: shaderCompileError ? [{ type: 'error', message: 'mock WGSL error' }] : [],
-            };
+            });
           },
         };
       },
@@ -123,6 +140,7 @@ function makeMockGpu({
     getPreferredCanvasFormat: () => 'bgra8unorm',
     async requestAdapter() {
       requestAdapterCalls++;
+      if (hangAdapter) return new Promise(() => {});
       if (adapterResult === 'null') return null;
       if (adapterResult === 'reject') throw new Error('adapter rejected');
       return {
@@ -145,6 +163,8 @@ function makeMockGpu({
     gpu,
     configureThrows,
     get requestAdapterCalls() { return requestAdapterCalls; },
+    get createShaderModuleCalls() { return createShaderModuleCalls; },
+    get totalDestroyCalls() { return totalDestroyCalls; },
     get destroyedDevices() { return destroyedDevices; },
     get createdDevices() { return createdDevices; },
     triggerLost: (reason = 'unknown') => { if (triggerLost) triggerLost(reason); },
@@ -157,10 +177,16 @@ function createEnv({
   nullWebgpuContext = false,
   nullWebgl2 = false,
   gpuGetterThrows = false,
+  companionMode = 'ok',
+  hostScriptSrc = 'https://example.test/host.js',
+  inlineWebgpuUrl = null,
+  trackGpuAccess = false,
 } = {}) {
   const rafs = [];
   const events = [];
   const resizeObservers = [];
+  const scriptRequests = [];
+  let gpuAccessCount = 0;
   let now = 100;
 
   const makeEl = (tag = 'div', id = '') => {
@@ -299,11 +325,50 @@ function createEnv({
   const ime = makeEl('textarea', 'ime');
   body.appendChild(ime);
 
+  const head = makeEl('head');
+  const origHeadAppend = head.appendChild.bind(head);
+  let vmCtx = null;
+  head.appendChild = (el) => {
+    const res = origHeadAppend(el);
+    if (el && el.tag === 'script') {
+      scriptRequests.push(el.src || '');
+      queueMicrotask(() => {
+        if (companionMode === '404') {
+          if (typeof el.onerror === 'function') el.onerror(new Error('404'));
+        } else if (companionMode === 'abi-mismatch') {
+          if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
+            vmCtx.__mbhost._registerWebGPUFactory(999, () => ({}));
+          }
+          if (typeof el.onload === 'function') el.onload();
+        } else if (companionMode === 'no-register') {
+          if (typeof el.onload === 'function') el.onload();
+        } else if (companionMode === 'factory-throws') {
+          if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
+            vmCtx.__mbhost._registerWebGPUFactory(1, () => { throw new Error('factory boom'); });
+          }
+          if (typeof el.onload === 'function') el.onload();
+        } else if (companionMode === 'incomplete-factory') {
+          if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
+            vmCtx.__mbhost._registerWebGPUFactory(1, () => ({}));
+          }
+          if (typeof el.onload === 'function') el.onload();
+        } else if (companionMode === 'hang') {
+          // Never settles; exercises timeout path
+        } else if (companionMode === 'ok') {
+          if (vmCtx) vm.runInContext(wgpuSource, vmCtx, { filename: 'web/host_webgpu.js' });
+          if (typeof el.onload === 'function') el.onload();
+        }
+      });
+    }
+    return res;
+  };
+
   const document = {
     title: 'test',
     body,
-    head: makeEl('head'),
+    head,
     documentElement: makeEl('html'),
+    currentScript: hostScriptSrc ? { src: hostScriptSrc } : null,
     createElement: (tag) => (tag === 'canvas' ? makeCanvas() : makeEl(tag)),
     getElementById: (id) => body.children.find((el) => el.id === id) || null,
     addEventListener() {},
@@ -329,6 +394,7 @@ function createEnv({
       ...(mockGpu ? { gpu: mockGpu.gpu } : {}),
     },
     location: { search, href: `https://example.test/${search}` },
+    URL,
     URLSearchParams,
     Intl,
     Blob,
@@ -349,13 +415,27 @@ function createEnv({
   };
   if (gpuGetterThrows) {
     Object.defineProperty(win.navigator, 'gpu', {
-      get() { throw new Error('blocked'); },
+      get() { gpuAccessCount++; throw new Error('blocked'); },
+      configurable: true,
+    });
+  } else if (trackGpuAccess) {
+    const gpuVal = mockGpu ? mockGpu.gpu : undefined;
+    Object.defineProperty(win.navigator, 'gpu', {
+      get() { gpuAccessCount++; return gpuVal; },
       configurable: true,
     });
   }
   win.window = win;
+  if (inlineWebgpuUrl !== null) {
+    win.__invarWebgpuUrl = inlineWebgpuUrl;
+  }
 
-  vm.runInNewContext(hostSource, win, { filename: 'web/host.js' });
+  vmCtx = vm.createContext(win);
+  if (companionMode === 'preload') {
+    vm.runInContext(wgpuSource, vmCtx, { filename: 'web/host_webgpu.js' });
+  }
+  vm.runInContext(hostSource, vmCtx, { filename: 'web/host.js' });
+  document.currentScript = null;
   return {
     H: win.__mbhost,
     win,
@@ -365,6 +445,8 @@ function createEnv({
     rafs,
     events,
     resizeObservers,
+    scriptRequests,
+    getGpuAccessCount: () => gpuAccessCount,
     currentCanvas: () => document.getElementById('c'),
     countCanvasesById: (id) => body.children.filter((el) => el.id === id).length,
     canvasIndex: () => body.children.indexOf(document.getElementById('c')),
@@ -1491,4 +1573,527 @@ test('safeNavigatorGpu: throwing navigator.gpu getter falls back cleanly to WebG
   assert.equal(env.H.backendKind(), 'webgl2');
   assert.equal(env.currentCanvas(), env.initialCanvas, 'must reuse original #c');
   env.H.stop();
+});
+
+test('PR6 companion split: default WebGL2 makes 0 host_webgpu.js requests and 0 navigator.gpu accesses', async () => {
+  for (const search of ['', '?MBUI_WEB_BACKEND=webgl2']) {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search, mockGpu: gpu, trackGpuAccess: true });
+    let frameCalls = 0;
+    env.H.run('default-gl', () => { frameCalls++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks();
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, null);
+    assert.equal(env.scriptRequests.length, 0, `expected 0 companion script requests for search="${search}"`);
+    assert.equal(env.getGpuAccessCount(), 0, `expected 0 navigator.gpu accesses for search="${search}"`);
+    assert.equal(gpu.requestAdapterCalls, 0);
+    env.rafs.shift()(16);
+    assert.equal(frameCalls, 1);
+    env.H.stop();
+  }
+});
+
+test('PR6 F6: companion 404, no-register, factory-throws, incomplete-factory, and timeout fall back losslessly to WebGL2 with single destroy()', async () => {
+  for (const mode of ['404', 'no-register', 'factory-throws', 'incomplete-factory']) {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, companionMode: mode });
+    let frameCalls = 0;
+    env.H.run(`f6-${mode}`, () => { frameCalls++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks();
+    assert.equal(ready.backend, 'webgl2', `mode=${mode} must fall back to webgl2`);
+    assert.equal(ready.fallbackReason, 'wgpu-module-load-error', `mode=${mode} fallbackReason`);
+    assert.equal(env.H.backendKind(), 'webgl2');
+    assert.equal(env.currentCanvas(), env.initialCanvas, 'F6 must reuse original #c');
+    if (gpu.createdDevices.length > 0) {
+      assert.equal(gpu.totalDestroyCalls, 1, `mode=${mode} must call device.destroy() exactly once`);
+    }
+    assert.equal(env.rafs.length, 1);
+    env.rafs.shift()(16);
+    assert.equal(frameCalls, 1, `mode=${mode} must still render frame on WebGL2`);
+    assert.doesNotThrow(() => env.H.stop(), `mode=${mode} H.stop() must not throw`);
+  }
+  // Timeout path (hanging companion script)
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=40',
+      mockGpu: gpu,
+      companionMode: 'hang',
+    });
+    let frameCalls = 0;
+    env.H.run('f6-timeout', () => { frameCalls++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks();
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-timeout');
+    assert.equal(gpu.totalDestroyCalls, 1, 'companion timeout must call device.destroy() exactly once');
+    env.rafs.shift()(16);
+    assert.equal(frameCalls, 1);
+    env.H.stop();
+  }
+});
+
+test('PR6 F7: companion ABI mismatch falls back losslessly to WebGL2 and destroys early device once', async () => {
+  const gpu = makeMockGpu();
+  const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, companionMode: 'abi-mismatch' });
+  let frameCalls = 0;
+  env.H.run('f7-abi', () => { frameCalls++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+  const ready = await env.H.ready;
+  await flushMicrotasks();
+  assert.equal(ready.backend, 'webgl2');
+  assert.equal(ready.fallbackReason, 'wgpu-module-abi-mismatch');
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.currentCanvas(), env.initialCanvas);
+  if (gpu.createdDevices.length > 0) {
+    assert.equal(gpu.totalDestroyCalls, 1, 'ABI mismatch must call device.destroy() exactly once');
+  }
+  assert.equal(env.rafs.length, 1);
+  env.rafs.shift()(16);
+  assert.equal(frameCalls, 1);
+  env.H.stop();
+});
+
+test('PR6 eager compile timeout, fail-fast vs hanging adapter, and late registration ignore', async () => {
+  // 1. Hanging getCompilationInfo(): starts BEFORE H.run(), times out cleanly with wgpu-timeout and 1 destroy()
+  {
+    const gpu = makeMockGpu({ hangCompilationInfo: true });
+    const env = createEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=30',
+      mockGpu: gpu,
+      companionMode: 'ok',
+    });
+    await flushMicrotasks(12);
+    assert.ok(gpu.createShaderModuleCalls >= 1, 'core WGSL compile must start eagerly before H.run()');
+    env.H.run('compile-hang', () => { drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-timeout');
+    assert.equal(gpu.totalDestroyCalls, 1, 'hanging compile timeout must call device.destroy() exactly once');
+    env.H.stop();
+  }
+  // 2. Companion 404 / ABI mismatch / throwing or incomplete factory vs hanging requestAdapter: fail-fast preserves module error (not wgpu-timeout), late reg ignored
+  for (const [mode, wantReason] of [
+    ['404', 'wgpu-module-load-error'],
+    ['abi-mismatch', 'wgpu-module-abi-mismatch'],
+    ['factory-throws', 'wgpu-module-load-error'],
+    ['incomplete-factory', 'wgpu-module-load-error'],
+  ]) {
+    const gpu = makeMockGpu({ hangAdapter: true });
+    const env = createEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_TIMEOUT_MS=80',
+      mockGpu: gpu,
+      companionMode: mode,
+    });
+    env.H.run(`failfast-${mode}`, () => { drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, wantReason, `mode=${mode} must fail-fast with ${wantReason}, not timeout`);
+    // Late registration after settle/fallback must be completely ignored
+    env.H._registerWebGPUFactory(1, () => { throw new Error('late factory must never be called'); });
+    assert.equal(env.H.backendKind(), 'webgl2');
+    env.H.stop();
+  }
+});
+
+test('PR6 R2 P1 & P2-1: hanging popErrorScope wakes on H.stop / H.renderInit / H.shaderCreate with 1 destroy(), and renderInitAsync GL branch cancels preprobe', async () => {
+  // 1a/1b/1c: hanging popErrorScope interrupted by H.stop(), H.renderInit(), H.shaderCreate()
+  for (const kind of ['stop', 'renderInit', 'shaderCreate']) {
+    const gpu = makeMockGpu({ hangPopErrorScope: true });
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, companionMode: 'ok' });
+    const initP = env.H.renderInitAsync(128, 128, 1);
+    await flushMicrotasks(16);
+    assert.equal(gpu.createdDevices.length, 1, `${kind}: device must be created before popErrorScope`);
+    if (kind === 'stop') {
+      env.H.stop();
+    } else if (kind === 'renderInit') {
+      env.H.renderInit(128, 128, 1);
+    } else {
+      env.H.shaderCreate(1, 'void main() {}');
+    }
+    let settled = false;
+    let tId = 0;
+    const res = await Promise.race([
+      initP.then((r) => { settled = true; clearTimeout(tId); return r; }),
+      new Promise((_, rej) => { tId = setTimeout(() => rej(new Error(`${kind}: renderInitAsync hung on popErrorScope`)), 200); }),
+    ]);
+    assert.equal(settled, true, `${kind}: renderInitAsync must resolve immediately`);
+    assert.equal(gpu.totalDestroyCalls, 1, `${kind}: device.destroy() must be called exactly once`);
+    if (kind === 'stop') {
+      assert.equal(res.backend, 'none');
+    } else {
+      assert.equal(res.backend, 'webgl2');
+    }
+    env.H.stop();
+  }
+  // 2. renderInitAsync GL branch cancels an already-started preprobe and destroys its device once
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, companionMode: 'ok' });
+    await flushMicrotasks(16);
+    assert.equal(gpu.createdDevices.length, 1, 'preprobe should have created early device');
+    env.win.location.search = '?MBUI_WEB_BACKEND=webgl2';
+    const res = await env.H.renderInitAsync(128, 128, 1);
+    assert.equal(res.backend, 'webgl2');
+    assert.equal(gpu.totalDestroyCalls, 1, 'renderInitAsync GL branch must cancel preprobe and destroy device once');
+    env.H.stop();
+  }
+});
+
+test('PR6 preload & URL security: preloaded companion, query forwarding, same-origin __invarWebgpuUrl, cross-origin & query-param rejection', async () => {
+  // Preloaded before host.js with working GPU
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: gpu, companionMode: 'preload' });
+    assert.equal(env.win.__invarPendingWebGPU, undefined, 'host.js must consume and delete __invarPendingWebGPU');
+    assert.equal(env.scriptRequests.length, 0, 'preloaded companion must not trigger a second <script> request');
+    env.H.run('preload-ok', () => { drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgpu');
+    assert.equal(ready.fallbackReason, null);
+    assert.equal(env.scriptRequests.length, 0);
+    env.H.stop();
+  }
+  // Preloaded before host.js without GPU -> clean fallback
+  {
+    const env = createEnv({ search: '?MBUI_WEB_BACKEND=webgpu', mockGpu: null, companionMode: 'preload' });
+    assert.equal(env.scriptRequests.length, 0);
+    env.H.run('preload-nogpu', () => { drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-unsupported');
+    env.H.stop();
+  }
+  // Query forwarding from hostScriptSrc, and MBUI_WEBGPU_SCRIPT_URL query param is IGNORED (XSS protection)
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu&MBUI_WEBGPU_SCRIPT_URL=https%3A%2F%2Fevil.test%2Fsteal.js',
+      mockGpu: gpu,
+      hostScriptSrc: 'https://cdn.example.test/assets/host.js?v=42',
+    });
+    assert.deepEqual(env.scriptRequests, ['https://cdn.example.test/assets/host_webgpu.js?v=42']);
+    env.H.stop();
+  }
+  // Same-origin globalThis.__invarWebgpuUrl override works
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+      hostScriptSrc: 'https://example.test/assets/host.12345678.js',
+      inlineWebgpuUrl: './assets/host_webgpu.deadbeef.js',
+    });
+    assert.deepEqual(env.scriptRequests, ['https://example.test/assets/host_webgpu.deadbeef.js']);
+    env.H.stop();
+  }
+  // Cross-origin globalThis.__invarWebgpuUrl is rejected (0 script requests, fallback wgpu-module-load-error)
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+      inlineWebgpuUrl: 'https://evil.example/host_webgpu.js',
+    });
+    assert.equal(env.scriptRequests.length, 0, 'cross-origin __invarWebgpuUrl must never inject <script>');
+    env.H.run('xorigin', () => { drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-module-load-error');
+    env.H.stop();
+  }
+  // Fallback relative path when document.currentScript.src is empty
+  {
+    const gpu = makeMockGpu();
+    const env = createEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+      hostScriptSrc: '',
+    });
+    assert.deepEqual(env.scriptRequests, ['./host_webgpu.js']);
+    env.H.stop();
+  }
+});
+
+function findChromeForRealHttpTest() {
+  const candidates = [
+    process.env.INVAR_CHROME,
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try {
+      accessSync(c, fsConstants.X_OK);
+      if (statSync(c).isFile()) return c;
+    } catch {}
+  }
+  return null;
+}
+
+test('PR6 real-HTTP Chrome E2E: default WebGL2 0 requests, F6 404, F7 ABI mismatch, and preload', async (t) => {
+  const chrome = findChromeForRealHttpTest();
+  if (!chrome) {
+    t.skip('No Chrome/Chromium binary available for real-HTTP E2E check');
+    return;
+  }
+  const counts = { default: 0, f6: 0, f7: 0, preload: 0, lazy: 0 };
+  let resolveResult, rejectResult;
+  const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
+
+  const buildPage = (mode) => `<!doctype html><html><body>
+<canvas id="c" width="128" height="128"></canvas><textarea id="ime"></textarea>
+${mode === 'preload' ? '<script src="/host_webgpu.js?m=preload"></script>' : ''}
+<script>
+window.__errors = [];
+window.addEventListener('error', (e) => window.__errors.push(String(e.message || e)));
+window.addEventListener('unhandledrejection', (e) => window.__errors.push(String(e.reason || e)));
+window.__gpuTouches = 0;
+if (${JSON.stringify(mode)} === 'default') {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'gpu') || Object.getOwnPropertyDescriptor(navigator, 'gpu');
+    const origGet = desc && desc.get ? desc.get.bind(navigator) : () => (desc ? desc.value : undefined);
+    Object.defineProperty(navigator, 'gpu', { configurable: true, get() { window.__gpuTouches++; return origGet(); } });
+  } catch {}
+}
+</script>
+<script src="/host.js?m=${mode}"></script>
+<script>
+(async () => {
+  const H = window.__mbhost;
+  let frames = 0;
+  let firstPresentedCount = 0;
+  let resolveFirstPresented = null;
+  const firstPresentedP = new Promise((r) => { resolveFirstPresented = r; });
+  H.addOnFirstPresented(() => {
+    firstPresentedCount++;
+    if (resolveFirstPresented) {
+      const fn = resolveFirstPresented;
+      resolveFirstPresented = null;
+      fn();
+    }
+  });
+  H.run('pr6-${mode}', () => {
+    frames++;
+    const b = new Float32Array(64);
+    b[0] = 8; b[1] = 8; b[2] = 40; b[3] = 40; b[5] = 0;
+    b[8] = 0.2; b[9] = 0.6; b[10] = 0.9; b[11] = 1;
+    b[16] = 0; b[17] = 0; b[18] = 128; b[19] = 128;
+    H.present(b, 1, 1, 1, 1);
+  }, () => {}, () => {}, () => {}, () => {});
+  await H.ready;
+  let fpTimer = 0;
+  const fpTimedOut = await Promise.race([
+    firstPresentedP.then(() => false),
+    new Promise((r) => { fpTimer = setTimeout(() => r(true), 15000); }),
+  ]);
+  clearTimeout(fpTimer);
+  const live = H.backendInfo();
+  const out = {
+    mode: ${JSON.stringify(mode)},
+    backend: live.backend,
+    fallbackReason: live.fallbackReason,
+    firstPresentedCount,
+    fpTimedOut,
+    frames,
+    gpuTouches: window.__gpuTouches,
+    pendingLeft: typeof window.__invarPendingWebGPU !== 'undefined',
+    errors: window.__errors,
+  };
+  H.stop();
+  parent.postMessage({ pr6Case: out }, '*');
+})();
+</script></body></html>`;
+
+  const harnessHtml = `<!doctype html><html><body><script>
+(async () => {
+  let hasRealWebGpu = false;
+  try {
+    if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+      const ad = (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null))
+        || (await navigator.gpu.requestAdapter({}).catch(() => null));
+      const info = ad && ad.info ? [ad.info.vendor, ad.info.architecture, ad.info.device, ad.info.description].filter(Boolean).join(' ') : '';
+      const isSoftware = !!(ad && (ad.isFallbackAdapter || /llvmpipe|swiftshader|lavapipe|microsoft basic render/i.test(info)));
+      hasRealWebGpu = !!(ad && !isSoftware);
+    }
+  } catch {}
+  const cases = [
+    ['default', '/page?mode=default'],
+    ['f6', '/page?mode=f6&MBUI_WEB_BACKEND=webgpu'],
+    ['f7', '/page?mode=f7&MBUI_WEB_BACKEND=webgpu'],
+    ['preload', '/page?mode=preload&MBUI_WEB_BACKEND=webgpu'],
+    ['lazy', '/page?mode=lazy&MBUI_WEB_BACKEND=webgpu'],
+  ];
+  const results = { hasRealWebGpu };
+  for (const [name, url] of cases) {
+    const res = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout on ' + name)), 20000);
+      const fr = document.createElement('iframe');
+      const onMsg = (ev) => {
+        if (ev.data && ev.data.pr6Case && ev.data.pr6Case.mode === name) {
+          clearTimeout(timer);
+          window.removeEventListener('message', onMsg);
+          fr.remove();
+          resolve(ev.data.pr6Case);
+        }
+      };
+      window.addEventListener('message', onMsg);
+      fr.src = url;
+      document.body.appendChild(fr);
+    });
+    results[name] = res;
+  }
+  await fetch('/result', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(results) });
+})();
+</script></body></html>`;
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(harnessHtml);
+      return;
+    }
+    if (u.pathname === '/page') {
+      const mode = u.searchParams.get('mode') || 'default';
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(buildPage(mode));
+      return;
+    }
+    if (u.pathname === '/host.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(hostSource);
+      return;
+    }
+    if (u.pathname === '/host_webgpu.js') {
+      const m = u.searchParams.get('m') || 'default';
+      if (m in counts) counts[m]++;
+      if (m === 'f6') {
+        res.writeHead(404, { 'content-type': 'text/plain' });
+        res.end('not found');
+        return;
+      }
+      if (m === 'f7') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+        res.end('window.__mbhost?._registerWebGPUFactory?.(999, () => ({}));');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(wgpuSource);
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/result') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok');
+        try { resolveResult(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch (e) { rejectResult(e); }
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'invar-pr6-chrome-'));
+  const args = [
+    '--headless=new',
+    '--use-gl=angle',
+    ...(process.platform === 'darwin'
+      ? ['--use-angle=metal', '--enable-unsafe-webgpu']
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']),
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    `--user-data-dir=${userDataDir}`,
+    `http://127.0.0.1:${port}/`,
+  ];
+  if (process.platform === 'linux') args.unshift('--no-sandbox');
+  const child = spawn(chrome, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let chromeTimer = 0;
+  try {
+    const results = await Promise.race([
+      resultPromise,
+      new Promise((_, rej) => { chromeTimer = setTimeout(() => rej(new Error('PR6 Chrome E2E timed out after 60s')), 60000); }),
+    ]);
+    // 1. Default WebGL2: 0 requests to /host_webgpu.js, 0 navigator.gpu touches
+    assert.equal(counts.default, 0, 'default WebGL2 must make 0 HTTP requests to /host_webgpu.js');
+    assert.equal(results.default.fpTimedOut, false, 'default WebGL2 firstPresented timed out');
+    assert.ok(results.default.firstPresentedCount >= 1);
+    assert.equal(results.default.backend, 'webgl2');
+    assert.equal(results.default.gpuTouches, 0, 'default WebGL2 must not access navigator.gpu');
+    assert.ok(results.default.frames >= 1);
+    assert.deepEqual(results.default.errors, []);
+
+    // 2. F6 (404): lossless fallback to WebGL2 (when navigator.gpu exists, companion was requested once)
+    assert.equal(results.f6.fpTimedOut, false, 'F6 firstPresented timed out');
+    assert.ok(results.f6.firstPresentedCount >= 1);
+    assert.equal(results.f6.backend, 'webgl2');
+    assert.ok(
+      results.f6.fallbackReason === 'wgpu-module-load-error' || results.f6.fallbackReason === 'wgpu-unsupported' || results.f6.fallbackReason === 'wgpu-no-adapter',
+      `unexpected F6 fallbackReason: ${results.f6.fallbackReason}`
+    );
+    if (results.f6.fallbackReason !== 'wgpu-unsupported') {
+      assert.equal(counts.f6, 1, 'F6 must request /host_webgpu.js exactly once');
+    }
+    assert.ok(results.f6.frames >= 1);
+    assert.deepEqual(results.f6.errors, []);
+
+    // 3. F7 (ABI mismatch): lossless fallback to WebGL2
+    assert.equal(results.f7.fpTimedOut, false, 'F7 firstPresented timed out');
+    assert.ok(results.f7.firstPresentedCount >= 1);
+    assert.equal(results.f7.backend, 'webgl2');
+    assert.ok(
+      results.f7.fallbackReason === 'wgpu-module-abi-mismatch' || results.f7.fallbackReason === 'wgpu-unsupported' || results.f7.fallbackReason === 'wgpu-no-adapter',
+      `unexpected F7 fallbackReason: ${results.f7.fallbackReason}`
+    );
+    if (results.f7.fallbackReason !== 'wgpu-unsupported') {
+      assert.equal(counts.f7, 1, 'F7 must request /host_webgpu.js exactly once');
+    }
+    assert.ok(results.f7.frames >= 1);
+    assert.deepEqual(results.f7.errors, []);
+
+    // 4. Preload: exactly 1 HTTP request (from initial <script>, 0 duplicate from host.js)
+    assert.equal(counts.preload, 1, 'preloaded companion must only be fetched once');
+    assert.equal(results.preload.pendingLeft, false, '__invarPendingWebGPU must be consumed');
+    assert.equal(results.preload.fpTimedOut, false, 'preload firstPresented timed out');
+    assert.ok(results.preload.firstPresentedCount >= 1);
+    if (results.hasRealWebGpu) {
+      assert.equal(results.preload.backend, 'webgpu', `preloaded path must stay webgpu after first present (fallbackReason=${results.preload.fallbackReason})`);
+      assert.equal(results.preload.fallbackReason, null);
+    } else {
+      assert.ok(results.preload.backend === 'webgpu' || results.preload.backend === 'webgl2');
+    }
+    assert.ok(results.preload.frames >= 1);
+    assert.deepEqual(results.preload.errors, []);
+
+    // 5. Lazy WebGPU: normal lazy load path (independently verified against hasRealWebGpu after first present)
+    if (results.lazy.fallbackReason !== 'wgpu-unsupported') {
+      assert.equal(counts.lazy, 1, 'lazy WebGPU must request /host_webgpu.js exactly once');
+    }
+    assert.equal(results.lazy.fpTimedOut, false, 'lazy firstPresented timed out');
+    assert.ok(results.lazy.firstPresentedCount >= 1);
+    if (results.hasRealWebGpu) {
+      assert.equal(results.lazy.backend, 'webgpu', `lazy load must stay webgpu after first present (fallbackReason=${results.lazy.fallbackReason})`);
+      assert.equal(results.lazy.fallbackReason, null);
+    }
+    assert.ok(results.lazy.frames >= 1);
+    assert.deepEqual(results.lazy.errors, []);
+  } finally {
+    if (chromeTimer) clearTimeout(chromeTimer);
+    try { child.kill('SIGKILL'); } catch {}
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    server.close();
+    try { rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  }
 });

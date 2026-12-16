@@ -127,6 +127,7 @@ def discover_workspace_pkgs(mode):
 
 WEB_RUNTIME_FILES = [
     "host.js",
+    "host_webgpu.js",
     "pion_host_bridge.mjs",
     "pion_wasm_rt_web.mjs",
     "pion_wasm_rt_web.min.mjs",
@@ -135,6 +136,7 @@ WEB_RUNTIME_FILES = [
 # Runtime JS files copied into dist output (index.html imports pion_wasm_rt_web.min.mjs).
 WEB_DIST_RUNTIME_FILES = [
     "host.js",
+    "host_webgpu.js",
     "pion_host_bridge.mjs",
     "pion_wasm_rt_web.min.mjs",
 ]

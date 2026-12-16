@@ -123,6 +123,7 @@ pub fn main(world : World) -> Int {
 
   let web_files : Array[String] = [
     "host.js",
+    "host_webgpu.js",
     "inter.woff2",
     "pion_wasm_rt_web.min.mjs",
     "pion_host_bridge.mjs",

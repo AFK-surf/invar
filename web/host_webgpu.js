@@ -1,0 +1,6745 @@
+// Lazy-loaded WebGPU backend companion module for web/host.js.
+// Loaded only when ?MBUI_WEB_BACKEND=webgpu is explicitly requested.
+(() => {
+  'use strict';
+  const WGPU_MODULE_ABI = 1;
+
+  function createWebGPUModule(B) {
+    const {
+      AD_MAX,
+      AD_PEAK_W,
+      ATLAS,
+      BLUR_LAYERS,
+      FRAME_SNAP_ID_MAX,
+      FRAME_SNAP_ID_MIN,
+      GLASS_SLOTS,
+      H,
+      INST,
+      LAYER_TEX,
+      MB_BLUR_2D_PX,
+      MB_BLUR_2D_SG,
+      MB_BLUR_7X7_SG,
+      MB_WINS,
+      MB_X4_SG,
+      STREAM_TEX,
+      VEIL_MAX,
+      VEIL_SETTLE_SEC,
+      VEIL_TAU,
+      adAdvanceCurMask,
+      adCollectAndMatch,
+      adFillUniforms,
+      adFinalizeFrame,
+      adNextDt,
+      bandOut,
+      bareTextBox,
+      blur2dLooks,
+      blurDownsamplePlan,
+      blurParams,
+      boxHits,
+      closeGlassParts,
+      computeDonorPlan,
+      cut,
+      destroyDeviceOnce,
+      donorEligTids,
+      fallbackToWebGL2,
+      finishPresent,
+      frameBoxes,
+      frameIndex,
+      freeVideoPicture,
+      gadBox,
+      ggb,
+      glassIdleTick,
+      gmap,
+      grabLevels,
+      grabOf,
+      grabSame,
+      grad,
+      gshape,
+      guvc,
+      images,
+      inWin,
+      invalidateWgpuSurfaces,
+      isRedundantClearRect,
+      isSimpleRect,
+      isWgpuActive,
+      layers,
+      liquidKindFor,
+      mbBands,
+      meshExactInt,
+      mipCount,
+      plainClip,
+      resetsGlassBinding,
+      rtH,
+      rtScale,
+      rtW,
+      shiftStretched,
+      shotAt,
+      slotGone,
+      slotsForget,
+      slotsInvalidate,
+      slotsInvalidateLayer,
+      streams,
+      takeParts,
+      texSourceOf,
+      underSame,
+      underTake,
+      veilAssign,
+      views,
+      webglBackend,
+      webglGlassLightAngle,
+      webglRenderDirty,
+      webglRenderScrollShift,
+      wins,
+      withVideoPictures,
+      writeRefFrameDataUrl
+    } = B;
+
+  // ---- WebGPU core renderer & 4-class fallback state machine ----
+  const WGPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+  const WGPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+  const WGPU_TEX_BINDING = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+  const WGPU_TEX_RENDER = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+  const WGPU_BUF_MAP_READ = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+  const WGPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+  const WGPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+  const WGPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+  const WGPU_MAP_READ = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
+  const WGPU_CORE_KINDS = [0, 1, 2, 3, 4, 7, 9, 10, 11, 16, 17, 18];
+  const WGPU_FAST_START_KINDS = [0, 1, 2, 4, 7, 11, 20];
+  const WGPU_ALL_INST_KIND_SET = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18]);
+  const WGPU_PIPELINE_CONCURRENCY = 8;
+
+  const WGPU_CORNERS_WGSL = `
+fn mb_smoothness(r: f32, room: f32) -> f32 {
+  if (r <= 0.0) { return 0.0; }
+  return clamp((room - r) / (0.25 * r), 0.0, 1.0);
+}
+fn mb_capsule_room(ha: f32, rr: f32) -> f32 {
+  return min((ha - rr) / (0.4 * rr), 1.0);
+}
+fn mb_capsule_ease(u_in: f32, k: f32) -> f32 {
+  let u0 = 1.0 - 0.675 * k;
+  let u1 = 1.0 + 0.4 * k;
+  if (k <= 0.0 || u_in <= u0 || u_in >= u1) { return 0.0; }
+  let h = u1 - u0;
+  let t = (u_in - u0) / h;
+  let t2 = t * t;
+  let t3 = t2 * t;
+  let t4 = t3 * t;
+  let m = 1.0 - t;
+  let m2 = m * m;
+  let s = sqrt(u0 * (2.0 - u0));
+  let v = 1.0 - u0;
+  let s3 = s * s * s;
+  let c0 = 1.0 - s;
+  let c1 = -v / s * h;
+  let c2 = h * h / s3;
+  let c3 = -3.0 * v * h * h * h / (s3 * s * s);
+  let w0 = 1.0 - t4 * (35.0 - 84.0 * t + 70.0 * t2 - 20.0 * t3);
+  let w1 = t - t4 * (20.0 - 45.0 * t + 36.0 * t2 - 10.0 * t3);
+  let w2 = (t2 - t4 * (10.0 - 20.0 * t + 15.0 * t2 - 4.0 * t3)) / 2.0;
+  let w3 = (t3 - t4 * (4.0 - 6.0 * t + 4.0 * t2 - t3)) / 6.0;
+  let eased = c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + k * k * sqrt(k) * t4 * m2 * m2;
+  let circ = select(0.0, 1.0 - sqrt(u_in * (2.0 - u_in)), u_in < 1.0);
+  return eased - circ;
+}
+fn mb_corner_shape(p: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  let R = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
+  let q = abs(p) - hs + vec2<f32>(R);
+  let m = max(q, vec2<f32>(0.0));
+  let l = length(m);
+  if (s <= 0.0 || min(m.x, m.y) <= 0.0 || l <= R - band || l >= 1.107 * R + band) {
+    return l + min(max(q.x, q.y), 0.0) - R;
+  }
+  let hi = max(m.x, m.y);
+  let t = min(m.x, m.y) / hi;
+  if (s >= 1.0) {
+    let A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));
+    let B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));
+    return hi * A - R * B;
+  }
+  let n = 2.0 + 0.8284271247461903 * s;
+  let tn1 = pow(t, n - 1.0);
+  let tn = tn1 * t;
+  let uu = pow(1.0 + tn, 1.0 / n);
+  return (hi * uu - R) * (1.0 + tn) / (uu * sqrt(1.0 + tn1 * tn1));
+}
+fn mb_capsule_tail(along: f32, across: f32, ha: f32, hc: f32, rr: f32) -> f32 {
+  let k = mb_capsule_room(ha, rr);
+  let tight = 1.0 - mb_smoothness(rr, hc);
+  if (k <= 0.0 || tight <= 0.0) { return 0.0; }
+  let e = mb_capsule_ease((ha - along) / rr, k);
+  if (e == 0.0) { return 0.0; }
+  let qa = along - ha + rr;
+  let qc = across - hc + rr;
+  let ma = max(qa, 0.0);
+  let mc = max(qc, 0.0);
+  let l = sqrt(ma * ma + mc * mc);
+  let n = select(select(0.0, 1.0, qc >= qa), mc / l, l > 0.0);
+  return tight * e * rr * n;
+}
+fn mb_sd_corner(p: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  if (s < 0.0) { return mb_corner_shape(p, hs, r, 0.0, band); }
+  let d = mb_corner_shape(p, hs, r, s, band);
+  let rr = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
+  if (s >= 1.0 || rr <= 0.0) { return d; }
+  let a = abs(p);
+  return d + (1.0 - s) * (mb_capsule_tail(a.x, a.y, hs.x, hs.y, rr) + mb_capsule_tail(a.y, a.x, hs.y, hs.x, rr));
+}
+fn mb_corner_of(p: vec2<f32>, r: vec4<f32>) -> f32 {
+  return select(select(r.z, r.y, p.y < 0.0), select(r.w, r.x, p.y < 0.0), p.x < 0.0);
+}
+fn mb_clip_corner(p: vec2<f32>, k: vec2<f32>, inward: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  let R = r * (1.0 + 0.25 * max(s, 0.0));
+  let hv = max(hs, vec2<f32>(R, R));
+  return mb_sd_corner(max(hv - (p - k) * inward, vec2<f32>(0.0, 0.0)), hv, r, s, band);
+}
+fn mb_sd_clip(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>, band: f32) -> f32 {
+  let hs = max((c.zw - c.xy) * 0.5, vec2<f32>(0.0, 0.0));
+  let q = abs(p - (c.xy + hs)) - hs;
+  var d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
+  let tl = p - c.xy;
+  let br = c.zw - p;
+  if (r.x > 0.0) {
+    let lx = r.x * select(select(1.75, 1.25, s.x >= 1.0), 1.0, s.x < 0.0);
+    if (tl.x < lx && tl.y < lx) { d = max(d, mb_clip_corner(p, c.xy, vec2<f32>(1.0, 1.0), hs, r.x, s.x, band)); }
+  }
+  if (r.y > 0.0) {
+    let ly = r.y * select(select(1.75, 1.25, s.y >= 1.0), 1.0, s.y < 0.0);
+    if (br.x < ly && tl.y < ly) { d = max(d, mb_clip_corner(p, c.zy, vec2<f32>(-1.0, 1.0), hs, r.y, s.y, band)); }
+  }
+  if (r.z > 0.0) {
+    let lz = r.z * select(select(1.75, 1.25, s.z >= 1.0), 1.0, s.z < 0.0);
+    if (br.x < lz && br.y < lz) { d = max(d, mb_clip_corner(p, c.zw, vec2<f32>(-1.0, -1.0), hs, r.z, s.z, band)); }
+  }
+  if (r.w > 0.0) {
+    let lw = r.w * select(select(1.75, 1.25, s.w >= 1.0), 1.0, s.w < 0.0);
+    if (tl.x < lw && br.y < lw) { d = max(d, mb_clip_corner(p, c.xw, vec2<f32>(1.0, -1.0), hs, r.w, s.w, band)); }
+  }
+  return d;
+}
+fn mb_sd_box(p: vec2<f32>, hs: vec2<f32>, r: f32, band: f32) -> f32 {
+  let room = min(hs.x, hs.y);
+  if (r < 0.0) { return mb_sd_corner(p, hs, min(-r, room), -1.0, band); }
+  let rr = min(r, room);
+  return mb_sd_corner(p, hs, rr, mb_smoothness(rr, room), band);
+}
+`;
+
+  const WGPU_POST_WGSL = `
+override POST_MODE: i32 = 0;
+
+struct PostUniforms {
+  u_a: vec4<f32>,
+  u_b: vec4<f32>,
+  u_c: array<vec4<f32>, 9>,
+};
+
+@group(0) @binding(0) var<uniform> pu: PostUniforms;
+@group(0) @binding(1) var u_src: texture_2d<f32>;
+@group(0) @binding(2) var u_lv1: texture_2d<f32>;
+@group(0) @binding(3) var u_lv2: texture_2d<f32>;
+@group(0) @binding(4) var u_lv3: texture_2d<f32>;
+@group(0) @binding(5) var s_post: sampler;
+
+${WGPU_CORNERS_WGSL}
+
+fn mb_max4(v: vec4<f32>) -> f32 { return max(max(v.x, v.y), max(v.z, v.w)); }
+fn mb_contained_rect_dist(p: vec2<f32>, c: vec4<f32>) -> f32 {
+  let hs = (c.zw - c.xy) * 0.5;
+  let q = abs(p - c.xy - hs) - hs;
+  return length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
+}
+fn mb_contained_clip_dist(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>) -> f32 {
+  let hs = max((c.zw - c.xy) * 0.5, vec2<f32>(0.0, 0.0));
+  let q = abs(p - (c.xy + hs)) - hs;
+  var d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
+  if (r.x > 0.0) { d = max(d, mb_clip_corner(p, vec2<f32>(c.x, c.y), vec2<f32>( 1.0,  1.0), hs, r.x, s.x, 1e9)); }
+  if (r.y > 0.0) { d = max(d, mb_clip_corner(p, vec2<f32>(c.z, c.y), vec2<f32>(-1.0,  1.0), hs, r.y, s.y, 1e9)); }
+  if (r.z > 0.0) { d = max(d, mb_clip_corner(p, vec2<f32>(c.z, c.w), vec2<f32>(-1.0, -1.0), hs, r.z, s.z, 1e9)); }
+  if (r.w > 0.0) { d = max(d, mb_clip_corner(p, vec2<f32>(c.x, c.w), vec2<f32>( 1.0, -1.0), hs, r.w, s.w, 1e9)); }
+  return d;
+}
+fn mb_contained_dist(p: vec2<f32>, box: vec4<f32>, rr: vec4<f32>, clip: vec4<f32>, rc: vec4<f32>, rs: vec4<f32>,
+                     outer: vec4<f32>, orc: vec4<f32>, ors: vec4<f32>) -> f32 {
+  let hs = (box.zw - box.xy) * 0.5;
+  let q = p - box.xy - hs;
+  var d = max(mb_sd_box(q, hs, mb_corner_of(q, rr), 1e9), mb_contained_clip_dist(p, clip, rc, rs));
+  if (mb_max4(orc) > 0.0) { d = max(d, mb_contained_clip_dist(p, outer, orc, ors)); }
+  return d;
+}
+fn mb_contained_corner(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, pad: f32) -> bool {
+  let ar = abs(r);
+  let R = ar * 2.5 + vec4<f32>(pad, pad, pad, pad);
+  return (ar.x > 0.0 && p.x < c.x + R.x && p.y < c.y + R.x) ||
+         (ar.y > 0.0 && p.x > c.z - R.y && p.y < c.y + R.y) ||
+         (ar.z > 0.0 && p.x > c.z - R.z && p.y > c.w - R.z) ||
+         (ar.w > 0.0 && p.x < c.x + R.w && p.y > c.w - R.w);
+}
+fn mb_contained_point(p: vec2<f32>, box: vec4<f32>, rr: vec4<f32>, clip: vec4<f32>, rc: vec4<f32>, rs: vec4<f32>,
+                      outer: vec4<f32>, orc: vec4<f32>, ors: vec4<f32>, pixel: f32) -> vec2<f32> {
+  let pad = 1.5 * pixel;
+  if (!mb_contained_corner(p, box, rr, pad) && !mb_contained_corner(p, clip, rc, pad) &&
+      !mb_contained_corner(p, outer, orc, pad)) { return p; }
+  var lo = max(box.xy, clip.xy);
+  var hi = min(box.zw, clip.zw);
+  if (mb_max4(orc) > 0.0) { lo = max(lo, outer.xy); hi = min(hi, outer.zw); }
+  var inside = (lo + hi) * 0.5;
+  var outside = p;
+  var id: f32 = 0.0;
+  var inset: f32 = 0.0;
+  for (var i = 0; i < 17; i = i + 1) {
+    var probe = p;
+    if (i == 1) { probe = (lo + hi) * 0.5; }
+    else if (i == 2) { probe = clamp((clip.xy + clip.zw) * 0.5, lo, hi); }
+    else if (i == 3) { probe = clamp((box.xy + box.zw) * 0.5, lo, hi); }
+    else if (i == 4) { probe = select(inside, clamp((outer.xy + outer.zw) * 0.5, lo, hi), mb_max4(orc) > 0.0); }
+    else if (i > 4) { probe = (outside + inside) * 0.5; }
+    let d = mb_contained_dist(probe, box, rr, clip, rc, rs, outer, orc, ors);
+    if (i == 0) {
+      if (d <= -pad) { return p; }
+      var straight = max(mb_contained_rect_dist(p, box), mb_contained_rect_dist(p, clip));
+      if (mb_max4(orc) > 0.0) { straight = max(straight, mb_contained_rect_dist(p, outer)); }
+      if (d <= straight + 0.001 * pixel) { return p; }
+    } else if (i <= 4) {
+      if (i == 1 || d < id) { inside = probe; id = d; }
+      if (i == 4) {
+        if (id >= 0.0) { return p; }
+        inset = min(pad, -id * 0.5);
+      }
+    } else if (d > -inset) {
+      outside = probe;
+    } else {
+      inside = probe;
+    }
+  }
+  return inside;
+}
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  return vec4<f32>(pts[vid], 0.0, 1.0);
+}
+
+@fragment
+fn fs_post(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+  let ts = pu.u_a.xy;
+  let lo = ts * 0.5;
+  let hi = pu.u_b.xy;
+  if (POST_MODE == 8) {
+    let c = floor(fc.xy) * 4.0 + vec2<f32>(2.0);
+    let o4 = vec4<f32>(-3.0333333, -0.9545454, 0.9545454, 3.0333333);
+    let w4 = vec4<f32>(0.15625, 0.34375, 0.34375, 0.15625);
+    var acc = vec4<f32>(0.0);
+    for (var iy = 0; iy < 4; iy = iy + 1) {
+      let uy = clamp((c.y + o4[iy]) * ts.y, lo.y, hi.y);
+      let row = textureSampleLevel(u_src, s_post, vec2<f32>(clamp((c.x + o4.x) * ts.x, lo.x, hi.x), uy), 0.0) * w4.x +
+                textureSampleLevel(u_src, s_post, vec2<f32>(clamp((c.x + o4.y) * ts.x, lo.x, hi.x), uy), 0.0) * w4.y +
+                textureSampleLevel(u_src, s_post, vec2<f32>(clamp((c.x + o4.z) * ts.x, lo.x, hi.x), uy), 0.0) * w4.z +
+                textureSampleLevel(u_src, s_post, vec2<f32>(clamp((c.x + o4.w) * ts.x, lo.x, hi.x), uy), 0.0) * w4.w;
+      acc = acc + row * w4[iy];
+    }
+    return acc;
+  }
+  if (POST_MODE == 7) {
+    let uv = fc.xy * ts;
+    let m = i32(pu.u_c[4].x + 0.5);
+    let flat4 = pu.u_c[4].y > 0.5;
+    let taps = select(2 * m - 1, 4, flat4);
+    var acc = vec4<f32>(0.0);
+    var wsum: f32 = 0.0;
+    for (var b = 0; b < 13; b = b + 1) {
+      if (b >= taps) { break; }
+      let bi = select((b + 1) / 2, b, flat4);
+      let pb = pu.u_c[bi / 2];
+      var oy = select(select(pb.z, pb.x, (bi & 1) == 0), pu.u_c[0][b], flat4);
+      let wy = select(select(pb.w, pb.y, (bi & 1) == 0), pu.u_c[1][b], flat4);
+      if (!flat4 && (b & 1) == 0 && b > 0) { oy = -oy; }
+      var row = vec4<f32>(0.0);
+      var rs: f32 = 0.0;
+      for (var a = 0; a < 13; a = a + 1) {
+        if (a >= taps) { break; }
+        let ai = select((a + 1) / 2, a, flat4);
+        let pa = pu.u_c[ai / 2];
+        var ox = select(select(pa.z, pa.x, (ai & 1) == 0), pu.u_c[0][a], flat4);
+        let wx = select(select(pa.w, pa.y, (ai & 1) == 0), pu.u_c[1][a], flat4);
+        if (!flat4 && (a & 1) == 0 && a > 0) { ox = -ox; }
+        row = row + textureSampleLevel(u_src, s_post, clamp(uv + vec2<f32>(ox, oy) * ts, lo, hi), 0.0) * wx;
+        rs = rs + wx;
+      }
+      acc = acc + (row / rs) * wy;
+      wsum = wsum + wy;
+    }
+    return acc / wsum;
+  }
+  if (POST_MODE == 6) {
+    let uv = fc.xy * ts;
+    let dir = pu.u_b.zw * ts;
+    let sg = pu.u_a.w;
+    let k = -0.5 / (sg * sg);
+    let c0 = textureSampleLevel(u_src, s_post, clamp(uv, lo, hi), 0.0);
+    var oS = c0;
+    var oL = pow(max(c0.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+    var wsum: f32 = 1.0;
+    let n = i32(ceil(sg * 3.0));
+    for (var i = 1; i <= 64; i = i + 2) {
+      if (i > n) { break; }
+      let fi = f32(i);
+      let fi1 = f32(i + 1);
+      let w1 = exp((fi * fi) * k);
+      let w2 = exp((fi1 * fi1) * k);
+      let w = w1 + w2;
+      let off = (fi * w1 + fi1 * w2) / w;
+      let cp = textureSampleLevel(u_src, s_post, clamp(uv + dir * off, lo, hi), 0.0);
+      let cm = textureSampleLevel(u_src, s_post, clamp(uv - dir * off, lo, hi), 0.0);
+      oS = oS + (cp + cm) * w;
+      oL = oL + (pow(max(cp.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) + pow(max(cm.rgb, vec3<f32>(0.0)), vec3<f32>(2.2))) * w;
+      wsum = wsum + 2.0 * w;
+    }
+    let outS = oS / wsum;
+    let outL = pow(max(oL / wsum, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let bw = smoothstep(0.55, 0.82, 0.2126 * outS.r + 0.7152 * outS.g + 0.0722 * outS.b);
+    return vec4<f32>(mix(outS.rgb, outL, bw), outS.a);
+  }
+  if (POST_MODE == 5) {
+    var cSharp: vec4<f32>;
+    let sg = pu.u_a.w;
+    if (sg > 0.3) {
+      let uv = fc.xy * ts;
+      let dir = pu.u_b.zw * ts;
+      let k = -0.5 / (sg * sg);
+      var o_sum = textureSampleLevel(u_src, s_post, clamp(uv, lo, hi), 0.0);
+      var wsum: f32 = 1.0;
+      let n = i32(ceil(sg * 3.0));
+      for (var i = 1; i <= 64; i = i + 2) {
+        if (i > n) { break; }
+        let fi = f32(i);
+        let fi1 = f32(i + 1);
+        let w1 = exp((fi * fi) * k);
+        let w2 = exp((fi1 * fi1) * k);
+        let w = w1 + w2;
+        let off = (fi * w1 + fi1 * w2) / w;
+        o_sum = o_sum + (textureSampleLevel(u_src, s_post, clamp(uv + dir * off, lo, hi), 0.0) +
+                         textureSampleLevel(u_src, s_post, clamp(uv - dir * off, lo, hi), 0.0)) * w;
+        wsum = wsum + 2.0 * w;
+      }
+      cSharp = o_sum / wsum;
+    } else if (pu.u_c[4].w > 0.001) {
+      let uv = fc.xy * ts;
+      let ox = vec2<f32>(pu.u_c[4].w, 0.0) * ts;
+      let oy = vec2<f32>(0.0, pu.u_c[4].w) * ts;
+      cSharp = (textureSampleLevel(u_src, s_post, clamp(uv - ox - oy, lo, hi), 0.0) +
+                textureSampleLevel(u_src, s_post, clamp(uv + ox - oy, lo, hi), 0.0) +
+                textureSampleLevel(u_src, s_post, clamp(uv - ox + oy, lo, hi), 0.0) +
+                textureSampleLevel(u_src, s_post, clamp(uv + ox + oy, lo, hi), 0.0)) * 0.25;
+    } else {
+      cSharp = textureSampleLevel(u_src, s_post, clamp(fc.xy * ts, lo, hi), 0.0);
+    }
+    let cWide = textureSampleLevel(u_lv3, s_post, clamp(fc.xy * pu.u_c[5].xy, pu.u_c[5].zw * 0.5, pu.u_c[4].xy), 0.0);
+    return mix(cWide, cSharp, pu.u_c[4].z);
+  }
+  if (POST_MODE == 4) {
+    let p = pu.u_c[0].xy + fc.xy * pu.u_c[0].zw;
+    var ramp: f32 = 1.0;
+    if (pu.u_c[1].y != 0.0) { ramp = ramp * clamp((p.y - pu.u_c[1].x) / abs(pu.u_c[1].y), 0.0, 1.0); }
+    if (pu.u_c[1].w != 0.0) { ramp = ramp * clamp((pu.u_c[1].z - p.y) / abs(pu.u_c[1].w), 0.0, 1.0); }
+    if (pu.u_c[2].y != 0.0) { ramp = ramp * clamp((p.x - pu.u_c[2].x) / abs(pu.u_c[2].y), 0.0, 1.0); }
+    if (pu.u_c[2].w != 0.0) { ramp = ramp * clamp((pu.u_c[2].z - p.x) / abs(pu.u_c[2].w), 0.0, 1.0); }
+    let sp = max(pu.u_c[3].x, 1.0);
+    let kf = pu.u_c[3].y;
+    let m0 = pu.u_c[4];
+    let m1 = pu.u_c[5];
+    let m2 = pu.u_c[6];
+    let m3 = pu.u_c[7];
+    if (kf < 0.5) { return textureSampleLevel(u_src, s_post, clamp(fc.xy * m0.xy, m0.xy * 0.5, m0.zw), 0.0); }
+    let r = clamp(ramp, 0.0, 1.0);
+    if (r <= 0.0) { return textureSampleLevel(u_src, s_post, clamp(fc.xy * m0.xy, m0.xy * 0.5, m0.zw), 0.0); }
+    if (r >= 1.0) {
+      let ki = i32(kf + 0.5);
+      if (ki <= 1) { return textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0); }
+      if (ki == 2) { return textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0); }
+      return textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0);
+    }
+    let sig1 = pow(sp, 1.0 / kf);
+    let u_b = smoothstep(0.06, 1.0, r);
+    let rs = u_b * u_b;
+    let target_px = sp * rs;
+    if (target_px <= sig1 || kf <= 1.05) {
+      let uv0_min = m0.xy * 0.5;
+      let uv0_max = m0.zw;
+      let c_uv = fc.xy * m0.xy;
+      var g_small: vec4<f32>;
+      if (target_px <= 0.01) {
+        g_small = textureSampleLevel(u_src, s_post, clamp(c_uv, uv0_min, uv0_max), 0.0);
+      } else if (target_px <= 0.55) {
+        let inv2 = -0.5 / (target_px * target_px);
+        let w1 = exp(inv2);
+        let o1 = w1 / (0.5 + w1);
+        let ox = vec2<f32>(o1, 0.0) * m0.xy;
+        let oy = vec2<f32>(0.0, o1) * m0.xy;
+        g_small = (textureSampleLevel(u_src, s_post, clamp(c_uv - ox - oy, uv0_min, uv0_max), 0.0) +
+                   textureSampleLevel(u_src, s_post, clamp(c_uv + ox - oy, uv0_min, uv0_max), 0.0) +
+                   textureSampleLevel(u_src, s_post, clamp(c_uv - ox + oy, uv0_min, uv0_max), 0.0) +
+                   textureSampleLevel(u_src, s_post, clamp(c_uv + ox + oy, uv0_min, uv0_max), 0.0)) * 0.25;
+      } else {
+        let inv2 = -0.5 / (target_px * target_px);
+        let w1 = exp(inv2);
+        let w2 = exp(4.0 * inv2);
+        let w3 = exp(9.0 * inv2);
+        let W1 = 0.5 + w1;
+        let W2 = w2 + w3;
+        let o1 = w1 / W1;
+        let o2 = (2.0 * w2 + 3.0 * w3) / max(W2, 1e-6);
+        let inv_sum = 0.5 / (W1 + W2);
+        let p1 = W1 * inv_sum;
+        let p2 = W2 * inv_sum;
+        var ox = array<f32, 4>(-o2, -o1, o1, o2);
+        var pw = array<f32, 4>(p2, p1, p1, p2);
+        g_small = vec4<f32>(0.0);
+        for (var iy = 0; iy < 4; iy = iy + 1) {
+          var row = vec4<f32>(0.0);
+          let uy = clamp(c_uv.y + ox[iy] * m0.y, uv0_min.y, uv0_max.y);
+          for (var ix = 0; ix < 4; ix = ix + 1) {
+            let ux = clamp(c_uv.x + ox[ix] * m0.x, uv0_min.x, uv0_max.x);
+            row = row + textureSampleLevel(u_src, s_post, vec2<f32>(ux, uy), 0.0) * pw[ix];
+          }
+          g_small = g_small + row * pw[iy];
+        }
+      }
+      let blend_lo = min(1.1, sig1 * 0.45);
+      let bt = clamp((target_px - blend_lo) / max(sig1 - blend_lo, 1e-4), 0.0, 1.0);
+      let blend1 = select(0.0, pow(bt, 1.8), bt > 0.0);
+      if (blend1 > 0.0) {
+        let c_lv1 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
+        return mix(g_small, c_lv1, blend1);
+      }
+      return g_small;
+    }
+    let lv_u = clamp(1.0 + (kf - 1.0) * log(target_px / sig1) / max(log(sp / sig1), 1e-4), 1.0, kf);
+    var idx = min(i32(floor(lv_u)), i32(kf + 0.5) - 1);
+    if (idx < 0) { idx = 0; }
+    let f = lv_u - f32(idx);
+    var c0: vec4<f32>;
+    var c1: vec4<f32>;
+    if (idx == 0) {
+      c0 = textureSampleLevel(u_src, s_post, clamp(fc.xy * m0.xy, m0.xy * 0.5, m0.zw), 0.0);
+      c1 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
+    } else if (idx == 1) {
+      c0 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
+      c1 = textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0);
+    } else {
+      c0 = textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0);
+      c1 = textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0);
+    }
+    return mix(c0, c1, f);
+  }
+  if (POST_MODE == 3) {
+    var p = pu.u_c[0].xy + fc.xy * pu.u_c[0].zw;
+    p = mb_contained_point(p, pu.u_c[1], pu.u_c[2], pu.u_c[3], pu.u_c[4], pu.u_c[5], pu.u_c[6], pu.u_c[7], pu.u_c[8], pu.u_c[0].z);
+    return textureSampleLevel(u_src, s_post, clamp((p - pu.u_c[0].xy) / pu.u_c[0].zw * ts, lo, hi), 0.0);
+  }
+  if (POST_MODE == 1) {
+    let uv = fc.xy * 2.0 * ts;
+    var s = textureSampleLevel(u_src, s_post, clamp(uv, lo, hi), 0.0) * 4.0;
+    s = s + textureSampleLevel(u_src, s_post, clamp(uv - ts, lo, hi), 0.0);
+    s = s + textureSampleLevel(u_src, s_post, clamp(uv + ts, lo, hi), 0.0);
+    s = s + textureSampleLevel(u_src, s_post, clamp(uv + vec2<f32>(ts.x, -ts.y), lo, hi), 0.0);
+    s = s + textureSampleLevel(u_src, s_post, clamp(uv + vec2<f32>(-ts.x, ts.y), lo, hi), 0.0);
+    return s / 8.0;
+  }
+  let uv = fc.xy * ts;
+  let dir = pu.u_b.zw * ts;
+  let sg = pu.u_a.w;
+  let k = -0.5 / (sg * sg);
+  var s = textureSampleLevel(u_src, s_post, clamp(uv, lo, hi), 0.0);
+  var wsum: f32 = 1.0;
+  let n = i32(ceil(sg * 3.0));
+  for (var i = 1; i <= 64; i = i + 2) {
+    if (i > n) { break; }
+    let fi = f32(i);
+    let fi1 = f32(i + 1);
+    let w1 = exp((fi * fi) * k);
+    let w2 = exp((fi1 * fi1) * k);
+    let w = w1 + w2;
+    let off = (fi * w1 + fi1 * w2) / w;
+    s = s + (textureSampleLevel(u_src, s_post, clamp(uv + dir * off, lo, hi), 0.0) +
+             textureSampleLevel(u_src, s_post, clamp(uv - dir * off, lo, hi), 0.0)) * w;
+    wsum = wsum + 2.0 * w;
+  }
+  return s / wsum;
+}
+`;
+
+  const WGPU_AD_WGSL = `
+struct AdUniforms {
+  u_map: vec4<f32>,
+  u_uvc: vec4<f32>,
+  u_box: vec4<f32>,
+  u_param: vec4<f32>,
+  u_ink: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> au: AdUniforms;
+@group(0) @binding(1) var u_bd: texture_2d<f32>;
+@group(0) @binding(2) var u_prev: texture_2d<f32>;
+@group(0) @binding(3) var u_peak: texture_2d<f32>;
+@group(0) @binding(4) var s_ad: sampler;
+
+@vertex
+fn vs_ad_quad(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  return vec4<f32>(pts[vid], 0.0, 1.0);
+}
+
+fn ad_luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn ad_ink_luma(c: vec3<f32>) -> f32 { return dot(c * c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn ad_unpack16(rg: vec2<f32>) -> f32 {
+  let hi = floor(clamp(rg.x, 0.0, 1.0) * 255.0 + 0.5);
+  let lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);
+  return (hi * 256.0 + lo) / 65535.0;
+}
+fn ad_pack16(v: f32) -> vec2<f32> {
+  let q = floor(clamp(v, 0.0, 1.0) * 65535.0 + 0.5);
+  let hi = floor(q / 256.0);
+  let lo = q - hi * 256.0;
+  return vec2<f32>(hi / 255.0, lo / 255.0);
+}
+fn ad_srgb_to_lin(c: f32) -> f32 {
+  return select(pow(max((c + 0.055) / 1.055, 0.0), 2.4), c / 12.92, c <= 0.04045);
+}
+fn ad_wcag_luma(c: vec3<f32>) -> f32 {
+  return 0.2126 * ad_srgb_to_lin(c.r) + 0.7152 * ad_srgb_to_lin(c.g) + 0.0722 * ad_srgb_to_lin(c.b);
+}
+fn ad_lin_to_srgb(y_in: f32) -> f32 {
+  let y = clamp(y_in, 0.0, 1.0);
+  return select(1.055 * pow(max(y, 0.0), 1.0 / 2.4) - 0.055, 12.92 * y, y <= 0.0031308);
+}
+fn ad_bare_ink_for(rgb: vec3<f32>, Lbg: f32) -> vec3<f32> {
+  let ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
+  if (ch > 0.08) { return rgb; }
+  let origL = ad_luma(rgb);
+  let origY = ad_wcag_luma(rgb);
+  let tgt = 4.65;
+  var out_c: f32 = 0.0;
+  if (Lbg >= 0.1792) {
+    let pref = select(clamp(1.0 - origL, 0.02, 0.45), origL, origL < 0.5);
+    let y_pref = select(ad_srgb_to_lin(pref), origY, origL < 0.5);
+    let y_max = max(0.0, (Lbg + 0.05) / tgt - 0.05);
+    if (origL < 0.5 && origY <= y_max) { return rgb; }
+    out_c = ad_lin_to_srgb(min(y_pref, y_max));
+  } else {
+    let pref = select(clamp(1.06 - origL, 0.55, 0.98), origL, origL >= 0.5);
+    let y_pref = select(ad_srgb_to_lin(pref), origY, origL >= 0.5);
+    let y_min = min(1.0, tgt * (Lbg + 0.05) - 0.05);
+    if (origL >= 0.5 && origY >= y_min) { return rgb; }
+    out_c = ad_lin_to_srgb(max(y_pref, y_min));
+  }
+  return vec3<f32>(out_c);
+}
+
+@fragment
+fn fs_ad_peak(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+  let lx = i32(fc.x);
+  let c = au.u_box.xy;
+  let h = au.u_box.zw;
+  var peak: f32 = 0.0;
+  if (au.u_uvc.z > au.u_uvc.x && au.u_uvc.w > au.u_uvc.y) {
+    let rx = max(h.x - 4.0, 0.0);
+    let ry = max(h.y - 4.0, 0.0);
+    let nx = select(0, i32(clamp(ceil(rx / 8.0), 1.0, 64.0)), rx > 0.0);
+    let ny = select(0, i32(clamp(ceil(ry / 8.0), 1.0, 8.0)), ry > 0.0);
+    let sx = select(0.0, rx / f32(nx), nx > 0);
+    let sy = select(0.0, ry / f32(ny), ny > 0);
+    for (var iy = 0; iy <= 16; iy = iy + 1) {
+      if (iy > ny * 2) { break; }
+      let py = c.y + f32(iy - ny) * sy;
+      for (var ix = lx; ix <= 128; ix = ix + 32) {
+        if (ix > nx * 2) { break; }
+        let px = c.x + f32(ix - nx) * sx;
+        let guv = vec2<f32>(px, py) * au.u_map.xy + au.u_map.zw;
+        if (guv.x >= au.u_uvc.x && guv.x <= au.u_uvc.z && guv.y >= au.u_uvc.y && guv.y <= au.u_uvc.w) {
+          let y = ad_ink_luma(clamp(textureSampleLevel(u_bd, s_ad, guv, 0.0).rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+          if (y > peak) {
+            peak = y;
+            if (peak >= 0.08) { break; }
+          }
+        }
+      }
+      if (peak >= 0.08) { break; }
+    }
+  }
+  return vec4<f32>(clamp(peak, 0.0, 1.0), 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_ad(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+  let is_dark = au.u_param.x;
+  let is_inverting = au.u_param.y > 3.5;
+  let p1 = au.u_param.y - select(0.0, 4.0, is_inverting);
+  let is_through = p1 > 1.5;
+  let is_new = p1 - select(0.0, 2.0, is_through);
+  let dt = au.u_param.z;
+  let hole_y = select(1.0, 0.0, is_dark > 0.5);
+  let c = au.u_box.xy;
+  let h = au.u_box.zw;
+  var sum: f32 = 0.0;
+  var mx1: f32 = -1.0;
+  var mx2: f32 = -1.0;
+  var mn1: f32 = 2.0;
+  var mn2: f32 = 2.0;
+  for (var iy = -1; iy <= 1; iy = iy + 1) {
+    let py = c.y + f32(iy) * (h.y * 0.60);
+    for (var ix = -2; ix <= 2; ix = ix + 1) {
+      let px = c.x + f32(ix) * (h.x * 0.38);
+      let uv = clamp(vec2<f32>(px, py) * au.u_map.xy + au.u_map.zw, au.u_uvc.xy, au.u_uvc.zw);
+      let smp = textureSampleLevel(u_bd, s_ad, uv, 0.0);
+      let a = select(1.0, clamp(smp.a, 0.0, 1.0), is_through);
+      let y = ad_ink_luma(clamp(smp.rgb + vec3<f32>((1.0 - a) * hole_y), vec3<f32>(0.0), vec3<f32>(1.0)));
+      sum = sum + y;
+      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }
+      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }
+    }
+  }
+  let bgL = (sum - mx1 - mx2 - mn1 - mn2) / 11.0;
+  let sid = i32(au.u_param.w + 0.5);
+  let prev = textureLoad(u_prev, vec2<i32>(sid, 0), 0);
+  let prevT = ad_unpack16(prev.rg);
+  var latch: f32 = 0.0;
+  var tgt: f32 = 0.0;
+  let slot_tint_a = select(max(-is_dark, 0.0), max(is_dark - select(1.0, 2.0, is_dark > 1.5), 0.0), is_dark > 0.5);
+  if (is_dark > 0.5) {
+    let baseDens = mix(0.404, slot_tint_a, smoothstep(0.405, 0.46, slot_tint_a));
+    let extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+    tgt = smoothstep(0.08, 0.42, bgL) * (1.0 - extra);
+    latch = 64.0 / 255.0;
+  } else {
+    let baseDens = mix(0.404, slot_tint_a, smoothstep(0.405, 0.46, slot_tint_a));
+    let extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+    let c_eq = mix(sqrt(max(bgL, 0.0)), 0.992, pow(extra, 1.35));
+    let effBgL = c_eq * c_eq;
+    let q = floor(extra * 46.0 + 0.5);
+    if (is_inverting) {
+      let pcode = i32(floor(clamp(prev.b, 0.0, 1.0) * 255.0 + 0.5));
+      let prev_dark = (is_new <= 0.5) && (pcode > 208);
+      let on = select(effBgL < 0.14, effBgL <= 0.21, prev_dark);
+      tgt = select(0.0, 1.0, on);
+      latch = select((160.0 + q) / 255.0, (255.0 - q) / 255.0, on);
+    } else {
+      tgt = (1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra);
+      latch = q / 255.0;
+    }
+  }
+  var nextT: f32 = prevT;
+  if (is_new > 0.5 || dt >= 1.0 || slot_tint_a >= 0.88) {
+    nextT = tgt;
+  } else if (dt > 0.0) {
+    nextT = mix(prevT, tgt, 1.0 - exp(-dt / 0.070));
+    if (abs(nextT - tgt) < 0.003) { nextT = tgt; }
+  }
+  var outBgL = bgL;
+  if (is_dark > 0.5) {
+    outBgL = max(bgL, mx1);
+    if (outBgL < 0.08 && au.u_uvc.z > au.u_uvc.x && au.u_uvc.w > au.u_uvc.y) {
+      let psz = vec2<i32>(textureDimensions(u_peak, 0));
+      if (psz.x >= 32 && sid < psz.y) {
+        for (var lx = 0; lx < 32; lx = lx + 1) {
+          let y = textureLoad(u_peak, vec2<i32>(lx, sid), 0).r;
+          if (y > outBgL) {
+            outBgL = y;
+            if (outBgL >= 0.08) { break; }
+          }
+        }
+      }
+    }
+  }
+  return vec4<f32>(ad_pack16(nextT), latch, clamp(outBgL, 0.0, 1.0));
+}
+
+@fragment
+fn fs_veil(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+  let c = au.u_box.xy;
+  let h = max(au.u_box.zw, vec2<f32>(1.0));
+  var sum: f32 = 0.0;
+  var mx1: f32 = -1.0;
+  var mx2: f32 = -1.0;
+  var mn1: f32 = 2.0;
+  var mn2: f32 = 2.0;
+  for (var iy = -1; iy <= 1; iy = iy + 1) {
+    let py = c.y + f32(iy) * (h.y * 0.60);
+    for (var ix = -2; ix <= 2; ix = ix + 1) {
+      let px = c.x + f32(ix) * (h.x * 0.38);
+      let uv = clamp(vec2<f32>(px, py) * au.u_map.xy + au.u_map.zw, au.u_uvc.xy, au.u_uvc.zw);
+      let y = ad_wcag_luma(textureSampleLevel(u_bd, s_ad, uv, 0.0).rgb);
+      sum = sum + y;
+      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }
+      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }
+    }
+  }
+  let r = vec3<f32>((sum - mx1 - mx2 - mn1 - mn2) / 11.0, mn2, mx2);
+  let ink = ad_bare_ink_for(au.u_ink.rgb, r.x);
+  let yi = ad_wcag_luma(ink);
+  let cr = select((yi + 0.05) / (r.z + 0.05), (r.y + 0.05) / (yi + 0.05), yi < r.x);
+  let want = vec2<f32>(1.0 - smoothstep(2.0, 4.5, cr), select(0.0, 1.0, ad_luma(ink) < 0.5));
+  let prev = textureLoad(u_prev, vec2<i32>(i32(au.u_param.z + 0.5), 0), 0);
+  let k = select(select(1.0 - exp(-au.u_param.y / au.u_param.w), 0.0, au.u_param.y <= 0.0), 1.0, au.u_param.x > 0.5 || prev.a < 0.5);
+  var now = mix(prev.rg, want, k);
+  if (abs(now.x - want.x) < 0.013) { now.x = want.x; }
+  if (abs(now.y - want.y) < 0.013) { now.y = want.y; }
+  return vec4<f32>(now, select(0.0, 1.0, now.x == want.x && now.y == want.y), 1.0);
+}
+`;
+
+  const WGPU_MESH_WGSL = `
+struct MeshUniforms {
+  u_view: vec4<f32>,
+  u_sel1: vec4<f32>,
+  u_sel2: vec4<f32>,
+  u_tint: vec4<f32>,
+  u_params: vec4<f32>,
+  u_flip: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> mu: MeshUniforms;
+@group(0) @binding(1) var u_t0: texture_2d<f32>;
+@group(0) @binding(2) var u_t1: texture_2d<f32>;
+@group(0) @binding(3) var s_mesh: sampler;
+
+struct MeshIn {
+  @location(0) a_pos: vec2<f32>,
+  @location(1) a_uv: vec2<f32>,
+};
+
+struct MeshOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) v_uv: vec2<f32>,
+  @location(1) v_ndc: vec2<f32>,
+};
+
+@vertex
+fn vs_mesh(in: MeshIn) -> MeshOut {
+  let p = vec2<f32>((in.a_pos.x - mu.u_view.x) * mu.u_view.z, -(in.a_pos.y - mu.u_view.y) * mu.u_view.w);
+  var out: MeshOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.v_uv = in.a_uv;
+  out.v_ndc = p;
+  return out;
+}
+
+@fragment
+fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
+  let uv0 = vec2<f32>(in.v_uv.x, select(in.v_uv.y, 1.0 - in.v_uv.y, mu.u_flip.x > 0.5));
+  var c = select(vec4<f32>(1.0), textureSampleLevel(u_t0, s_mesh, uv0, 0.0), mu.u_params.y > 0.5);
+  c = vec4<f32>(c.rgb * mu.u_tint.rgb, c.a);
+  let mode = mu.u_params.x;
+  let alpha = mu.u_tint.a;
+  if (mode > 1.5) {
+    let a = c.a * alpha;
+    return vec4<f32>(a, a, a, a);
+  }
+  var f: f32 = 1.0;
+  let s1 = dot(mu.u_sel1, vec4<f32>(1.0));
+  let s2 = dot(mu.u_sel2, vec4<f32>(1.0));
+  if (s1 > 0.5 || s2 > 0.5) {
+    let scr = vec2<f32>(in.v_ndc.x * 0.5 + 0.5, select(0.5 - in.v_ndc.y * 0.5, in.v_ndc.y * 0.5 + 0.5, mu.u_flip.y > 0.5));
+    let m = textureSampleLevel(u_t1, s_mesh, clamp(scr, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+    if (s1 > 0.5) { f = f * dot(m, mu.u_sel1); }
+    if (s2 > 0.5) { f = f * dot(m, mu.u_sel2); }
+  }
+  c = c * (alpha * f);
+  if (mode > 0.5) {
+    return vec4<f32>(vec3<f32>(1.0 - c.a) + c.rgb, 1.0);
+  }
+  return c;
+}
+`;
+
+  const WGPU_MIP_WGSL = `
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_smp: sampler;
+
+struct MipOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_mip(@builtin(vertex_index) vid: u32) -> MipOut {
+  var p = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let xy = p[vid];
+  var out: MipOut;
+  out.pos = vec4<f32>(xy, 0.0, 1.0);
+  out.uv = vec2<f32>(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_mip(in: MipOut) -> @location(0) vec4<f32> {
+  return textureSample(src_tex, src_smp, in.uv);
+}
+`;
+
+  const WGPU_CORE_WGSL = `
+override ONE_KIND: i32 = -1;
+override SHORT_CLIP: bool = false;
+
+struct FrameUniforms {
+  vp: vec2<f32>,
+  scale: f32,
+  img_mips: i32,
+  origin: vec2<f32>,
+  glight: vec2<f32>,
+  gb: vec4<f32>,
+  map: vec4<f32>,
+  uvc: vec4<f32>,
+  opt_f: vec4<f32>,
+  opt_i: vec4<i32>,
+  shape: array<vec4<f32>, 8>,
+  rad: array<vec4<f32>, 8>,
+  ad_box: array<vec4<f32>, 16>,
+};
+
+struct Inst {
+  rect: vec4<f32>,
+  p: vec4<f32>,
+  color: vec4<f32>,
+  c2: vec4<f32>,
+  clip: vec4<f32>,
+  pad: vec4<f32>,
+  rc: vec4<f32>,
+  rs: vec4<f32>,
+  rot: vec4<f32>,
+  rr: vec4<f32>,
+  oclip: vec4<f32>,
+  orc: vec4<f32>,
+  ors: vec4<f32>,
+  fade: vec4<f32>,
+  fadex: vec4<f32>,
+  rclip: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: FrameUniforms;
+@group(0) @binding(1) var<storage, read> insts: array<Inst>;
+@group(0) @binding(2) var u_atlas: texture_2d_array<f32>;
+@group(0) @binding(3) var s_atlas: sampler;
+
+@group(1) @binding(0) var u_img: texture_2d<f32>;
+@group(1) @binding(1) var s_img: sampler;
+
+@group(2) @binding(0) var u_bd: texture_2d<f32>;
+@group(2) @binding(1) var u_ad: texture_2d<f32>;
+@group(2) @binding(2) var u_veil: texture_2d<f32>;
+@group(2) @binding(3) var s_bd: sampler;
+
+fn backdrop4(p: vec2<f32>) -> vec4<f32> {
+  return textureSampleLevel(u_bd, s_bd, clamp(p * u.map.xy + u.map.zw, u.uvc.xy, u.uvc.zw), 0.0);
+}
+fn backdrop(p: vec2<f32>) -> vec3<f32> { return backdrop4(p).rgb; }
+fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn mb_ink_luma(c: vec3<f32>) -> f32 { return dot(c * c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn mb_srgb_to_lin(c: f32) -> f32 {
+  return select(pow(max((c + 0.055) / 1.055, 0.0), 2.4), c / 12.92, c <= 0.04045);
+}
+fn mb_wcag_luma(c: vec3<f32>) -> f32 {
+  return 0.2126 * mb_srgb_to_lin(c.r) + 0.7152 * mb_srgb_to_lin(c.g) + 0.0722 * mb_srgb_to_lin(c.b);
+}
+fn mb_lin_to_srgb(y_in: f32) -> f32 {
+  let y = clamp(y_in, 0.0, 1.0);
+  return select(1.055 * pow(max(y, 0.0), 1.0 / 2.4) - 0.055, 12.92 * y, y <= 0.0031308);
+}
+fn mb_bare_half(v: f32) -> vec2<f32> {
+  let w = floor(v / 4096.0);
+  return vec2<f32>(w, v - w * 4096.0);
+}
+fn mb_backdrop_wcag_range(c: vec2<f32>, h: vec2<f32>) -> vec3<f32> {
+  var sum: f32 = 0.0;
+  var mx1: f32 = -1.0; var mx2: f32 = -1.0;
+  var mn1: f32 = 2.0; var mn2: f32 = 2.0;
+  for (var iy = -1; iy <= 1; iy = iy + 1) {
+    let py = c.y + f32(iy) * (h.y * 0.60);
+    for (var ix = -2; ix <= 2; ix = ix + 1) {
+      let px = c.x + f32(ix) * (h.x * 0.38);
+      let y = mb_wcag_luma(backdrop(vec2<f32>(px, py)));
+      sum = sum + y;
+      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }
+      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }
+    }
+  }
+  return vec3<f32>((sum - mx1 - mx2 - mn1 - mn2) / 11.0, mn2, mx2);
+}
+fn mb_bare_ink_for(rgb: vec3<f32>, Lbg: f32) -> vec3<f32> {
+  let ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
+  if (ch > 0.08) { return rgb; }
+  let origL = luma(rgb);
+  let origY = mb_wcag_luma(rgb);
+  let tgt = 4.65;
+  var out_c: f32 = 0.0;
+  if (Lbg >= 0.1792) {
+    let pref = select(clamp(1.0 - origL, 0.02, 0.45), origL, origL < 0.5);
+    let y_pref = select(mb_srgb_to_lin(pref), origY, origL < 0.5);
+    let y_max = max(0.0, (Lbg + 0.05) / tgt - 0.05);
+    if (origL < 0.5 && origY <= y_max) { return rgb; }
+    out_c = mb_lin_to_srgb(min(y_pref, y_max));
+  } else {
+    let pref = select(clamp(1.06 - origL, 0.55, 0.98), origL, origL >= 0.5);
+    let y_pref = select(mb_srgb_to_lin(pref), origY, origL >= 0.5);
+    let y_min = min(1.0, tgt * (Lbg + 0.05) - 0.05);
+    if (origL >= 0.5 && origY >= y_min) { return rgb; }
+    out_c = mb_lin_to_srgb(max(y_pref, y_min));
+  }
+  return vec3<f32>(out_c);
+}
+fn mb_bare_adaptive_ink_at(rgb: vec3<f32>, ac: vec2<f32>, h: vec2<f32>) -> vec3<f32> {
+  return mb_bare_ink_for(rgb, mb_backdrop_wcag_range(ac, max(h, vec2<f32>(1.0))).x);
+}
+fn mb_bare_ink_held(rgb: vec3<f32>, ac: vec2<f32>, h: vec2<f32>, st: vec4<f32>) -> vec3<f32> {
+  if (st.a < 0.5) { return mb_bare_adaptive_ink_at(rgb, ac, h); }
+  let bg = mb_backdrop_wcag_range(ac, max(h, vec2<f32>(1.0))).x;
+  return mix(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);
+}
+fn mb_bare_state(pz: f32) -> vec4<f32> {
+  if (pz < 0.0) { return textureLoad(u_veil, vec2<i32>(i32(-pz + 0.5) - 1, 0), 0); }
+  return vec4<f32>(0.0);
+}
+fn mb_backdrop_luma_rect(c: vec2<f32>, h: vec2<f32>, hole_y: f32) -> f32 {
+  var sum: f32 = 0.0;
+  var mx1: f32 = -1.0; var mx2: f32 = -1.0;
+  var mn1: f32 = 2.0; var mn2: f32 = 2.0;
+  for (var iy = -1; iy <= 1; iy = iy + 1) {
+    let py = c.y + f32(iy) * (h.y * 0.60);
+    for (var ix = -2; ix <= 2; ix = ix + 1) {
+      let px = c.x + f32(ix) * (h.x * 0.38);
+      let smp = backdrop4(vec2<f32>(px, py));
+      let a = select(1.0, clamp(smp.a, 0.0, 1.0), u.opt_f.x > 0.5);
+      let y = mb_ink_luma(clamp(smp.rgb + vec3<f32>((1.0 - a) * hole_y), vec3<f32>(0.0), vec3<f32>(1.0)));
+      sum = sum + y;
+      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }
+      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }
+    }
+  }
+  return (sum - mx1 - mx2 - mn1 - mn2) / 11.0;
+}
+fn mb_unpack16(rg: vec2<f32>) -> f32 {
+  let hi = floor(clamp(rg.x, 0.0, 1.0) * 255.0 + 0.5);
+  let lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);
+  return (hi * 256.0 + lo) / 65535.0;
+}
+fn ad_sample_ink(ac: vec2<f32>, self_c: vec2<f32>, fallback_r: f32, prefer_dark: bool) -> vec4<f32> {
+  let ad_n = u.opt_i.y;
+  let ad_cur = u.opt_i.z;
+  if (ad_n > 0) {
+    var best: i32 = -1;
+    var best_score: i32 = -1;
+    var best_d: f32 = 1e9;
+    var best_px = vec4<f32>(0.0);
+    for (var i = 0; i < 16; i = i + 1) {
+      if (i >= ad_n) { break; }
+      let box = u.ad_box[i];
+      let d = length(ac - box.xy);
+      if (d <= 2.0) {
+        let px = textureLoad(u_ad, vec2<i32>(i, 0), 0);
+        let code = i32(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+        let slot_dark = (code >= 48 && code <= 95);
+        let in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);
+        let in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);
+        let in_cur = ((ad_cur & (1 << u32(i))) != 0);
+        let score = select(select(0, 4, in_box), 8, in_strict) + select(0, 2, in_cur) + select(0, 1, slot_dark == prefer_dark);
+        if (score > best_score || (score == best_score && d < best_d)) {
+          best = i; best_score = score; best_d = d; best_px = px;
+        }
+      }
+    }
+    if (best < 0) {
+      best_score = -1;
+      best_d = 1e9;
+      for (var i = 0; i < 16; i = i + 1) {
+        if (i >= ad_n) { break; }
+        let box = u.ad_box[i];
+        let diff = abs(ac - box.xy);
+        if (diff.x <= box.z + 2.0 && diff.y <= box.w + 2.0) {
+          let d = length(diff);
+          let px = textureLoad(u_ad, vec2<i32>(i, 0), 0);
+          let code = i32(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+          let slot_dark = (code >= 48 && code <= 95);
+          let in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);
+          let in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);
+          let in_cur = ((ad_cur & (1 << u32(i))) != 0);
+          let score = select(select(0, 4, in_box), 8, in_strict) + select(0, 2, in_cur) + select(0, 1, slot_dark == prefer_dark);
+          if (score > best_score || (score == best_score && d < best_d)) {
+            best = i; best_score = score; best_d = d; best_px = px;
+          }
+        }
+      }
+    }
+    if (best >= 0) {
+      return vec4<f32>(mb_unpack16(best_px.rg), best_px.a, best_px.b, 1.0);
+    }
+  }
+  let bgL = mb_backdrop_luma_rect(ac, vec2<f32>(max(fallback_r, 1.0)), select(1.0, 0.0, prefer_dark));
+  let fbLatch = select(0.0, 64.0 / 255.0, prefer_dark);
+  return vec4<f32>(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch, 0.0);
+}
+fn mb_adaptive_ink_at(rgb: vec3<f32>, ac: vec2<f32>, fallback_r: f32, rect: vec4<f32>) -> vec3<f32> {
+  let ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
+  let origL = luma(rgb);
+  if (ch > 0.08) { return rgb; }
+  let cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5);
+  let capsuleDarkT = cap.x;
+  let capsuleBgL = cap.y;
+  let capsuleLatch = cap.z;
+  let code = i32(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));
+  if (origL >= 0.5) {
+    if (cap.w < 0.5) { return rgb; }
+    if (code < 48 || code > 95) { return rgb; }
+    let liftW = smoothstep(0.03, 0.08, capsuleBgL);
+    return mix(rgb, max(rgb, vec3<f32>(0.95)), liftW);
+  }
+  if (code >= 160) {
+    let inkT = smoothstep(0.0, 1.0, capsuleDarkT);
+    let lightL = clamp(1.06 - origL, 0.68, 0.98);
+    return mix(rgb, vec3<f32>(lightL), inkT);
+  }
+  if (origL > 0.16) {
+    let darkT = smoothstep(0.0, 1.0, capsuleDarkT);
+    return mix(rgb, min(rgb, vec3<f32>(0.20)), darkT);
+  }
+  return rgb;
+}
+fn ad_sample(ac: vec2<f32>, fallback_r: f32, is_dark_glass: bool, tint_a: f32) -> vec2<f32> {
+  let ad_n = u.opt_i.y;
+  if (ad_n > 0) {
+    var best: i32 = -1;
+    var best_d: f32 = 1e9;
+    var best_px = vec4<f32>(0.0);
+    for (var i = 0; i < 16; i = i + 1) {
+      if (i >= ad_n) { break; }
+      let d = length(ac - u.ad_box[i].xy);
+      if (d <= 2.0 && d < best_d) {
+        let px = textureLoad(u_ad, vec2<i32>(i, 0), 0);
+        let code = i32(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+        let slot_dark = (code >= 48 && code <= 95);
+        if (slot_dark != is_dark_glass) { continue; }
+        best = i; best_d = d; best_px = px;
+      }
+    }
+    if (best < 0) {
+      best_d = 1e9;
+      for (var i = 0; i < 16; i = i + 1) {
+        if (i >= ad_n) { break; }
+        let diff = abs(ac - u.ad_box[i].xy);
+        if (diff.x <= u.ad_box[i].z + 2.0 && diff.y <= u.ad_box[i].w + 2.0) {
+          let d = length(diff);
+          if (d < best_d) {
+            let px = textureLoad(u_ad, vec2<i32>(i, 0), 0);
+            let code = i32(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+            let slot_dark = (code >= 48 && code <= 95);
+            if (slot_dark != is_dark_glass) { continue; }
+            best = i; best_d = d; best_px = px;
+          }
+        }
+      }
+    }
+    if (best >= 0) {
+      return vec2<f32>(mb_unpack16(best_px.rg), 1.0);
+    }
+  }
+  let bgL = mb_backdrop_luma_rect(ac, vec2<f32>(max(fallback_r, 1.0)), select(1.0, 0.0, is_dark_glass));
+  let baseDens = mix(0.404, tint_a, smoothstep(0.405, 0.46, tint_a));
+  let extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+  if (is_dark_glass) { return vec2<f32>(smoothstep(0.08, 0.42, bgL) * (1.0 - extra), 0.0); }
+  let c_eq = mix(sqrt(max(bgL, 0.0)), 0.992, pow(extra, 1.35));
+  let effBgL = c_eq * c_eq;
+  return vec2<f32>((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);
+}
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) @interpolate(flat) v_rot: vec4<f32>,
+  @location(1) @interpolate(flat) v_rect: vec4<f32>,
+  @location(2) @interpolate(flat) v_packed: vec4<f32>,
+  @location(3) @interpolate(flat) v_color: vec4<f32>,
+  @location(4) @interpolate(flat) v_c2: vec4<f32>,
+  @location(5) @interpolate(flat) v_clip: vec4<f32>,
+  @location(6) @interpolate(flat) v_pad: vec4<f32>,
+  @location(7) @interpolate(flat) v_rc: vec4<f32>,
+  @location(8) @interpolate(flat) v_rr: vec4<f32>,
+  @location(9) @interpolate(flat) v_oclip: vec4<f32>,
+  @location(10) @interpolate(flat) v_orc: vec4<f32>,
+  @location(11) @interpolate(flat) v_rs_ors: vec4<u32>,
+  @location(12) @interpolate(flat) v_rclip: vec4<f32>,
+  @location(13) v_ramp: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+    vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0)
+  );
+  let corner = corners[vid];
+  let inst = insts[inst_i];
+  let a_rect = inst.rect;
+  let a_p = inst.p;
+  let a_color = inst.color;
+  let a_c2 = inst.c2;
+  let a_clip = inst.clip;
+  let a_pad = inst.pad;
+  let a_rc = inst.rc;
+  let a_rs = inst.rs;
+  let a_rot = inst.rot;
+  let a_rr = inst.rr;
+  let a_oclip = inst.oclip;
+  let a_orc = inst.orc;
+  let a_ors = inst.ors;
+  let a_fade = inst.fade;
+  let a_fadex = inst.fadex;
+  let a_rclip = inst.rclip;
+
+  let kind = i32(floor(a_p.y + 0.5));
+  let merged_liquid = (kind == 6) && (a_pad.w > 0.0);
+  let tail_05 = (kind == 0 || kind == 5) && (a_pad.w < -0.5) && (a_pad.w > -2.5) && (a_pad.y == 0.0) && (a_pad.z == 0.0);
+  var grow: f32 = 0.0;
+  if (kind == 2) {
+    grow = a_p.w * 3.0 + 2.0;
+  } else if (kind == 6 && a_pad.w <= 0.0) {
+    grow = select(2.0, 9.0, a_pad.w < -0.5);
+  } else if (tail_05) {
+    grow = 9.0;
+  } else if (kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) {
+    grow = 1.0;
+  }
+  var pos = a_rect.xy - vec2<f32>(grow) + corner * (a_rect.zw + vec2<f32>(2.0 * grow));
+  if (merged_liquid) {
+    pos = mix(u.gb.xy, u.gb.zw, corner);
+  }
+  var at = pos;
+  var vrot = vec4<f32>(0.0);
+  var pw: f32 = 1.0;
+  var pq = vec2<f32>(0.0);
+  if (kind == 17) {
+    if (vid == 0u) {
+      at = a_rot.xy;
+      pw = max(a_fade.x, 1e-4);
+    } else if (vid == 1u || vid == 4u) {
+      at = a_rot.zw;
+      pw = max(a_fade.y, 1e-4);
+    } else if (vid == 2u || vid == 3u) {
+      at = a_rr.xy;
+      pw = max(a_fade.z, 1e-4);
+    } else {
+      at = a_rr.zw;
+      pw = max(a_fade.w, 1e-4);
+    }
+    let lpad = max(a_pad.y, 0.0);
+    pq = vec2<f32>(-lpad, -lpad) + corner * (a_p.zw + vec2<f32>(2.0 * lpad));
+  } else if (a_rot.x != 0.0) {
+    let cs = cos(a_rot.x);
+    let sn = sin(a_rot.x);
+    let d = pos - a_rot.yz;
+    at = a_rot.yz + vec2<f32>(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
+    let k = select(1.0, 2.0, a_rot.w > 0.5);
+    vrot = vec4<f32>(cs * k, sn * k, a_rot.y, a_rot.z);
+  }
+  let rel = at - u.origin;
+  let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
+  var rc = a_rc;
+  var orc = a_orc;
+  var off_clip = false;
+  if (a_rot.x == 0.0 && kind != 17 && !merged_liquid) {
+    let p0 = a_rect.xy - vec2<f32>(grow);
+    let p1 = a_rect.xy + a_rect.zw + vec2<f32>(grow);
+    let qlo = min(p0, p1);
+    let qhi = max(p0, p1);
+    let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+    let rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
+    let r_hi = max(a_rclip.zw, a_rclip.xy);
+    if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
+        qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||
+        qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep ||
+        (rc_pos && (qhi.x < a_rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < a_rclip.y - ep || qlo.y > r_hi.y + ep))) {
+      off_clip = true;
+    } else {
+      if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&
+          qlo.x >= a_rclip.x + ep && qlo.y >= a_rclip.y + ep &&
+          qhi.x <= a_rclip.z - ep && qhi.y <= a_rclip.w - ep) {
+        let lim = rc * mix(vec4<f32>(1.75), vec4<f32>(1.25), step(vec4<f32>(1.0), a_rs)) + vec4<f32>(1.0);
+        if (!(qlo.x < a_rclip.x + lim.x && qlo.y < a_rclip.y + lim.x)) { rc.x = 0.0; }
+        if (!(qhi.x > a_rclip.z - lim.y && qlo.y < a_rclip.y + lim.y)) { rc.y = 0.0; }
+        if (!(qhi.x > a_rclip.z - lim.z && qhi.y > a_rclip.w - lim.z)) { rc.z = 0.0; }
+        if (!(qlo.x < a_rclip.x + lim.w && qhi.y > a_rclip.w - lim.w)) { rc.w = 0.0; }
+      }
+      if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&
+          max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&
+          qlo.x >= a_oclip.x + ep && qlo.y >= a_oclip.y + ep &&
+          qhi.x <= a_oclip.z - ep && qhi.y <= a_oclip.w - ep) {
+        let olim = orc * mix(vec4<f32>(1.75), vec4<f32>(1.25), step(vec4<f32>(1.0), a_ors)) + vec4<f32>(1.0);
+        if (!(qlo.x < a_oclip.x + olim.x && qlo.y < a_oclip.y + olim.x)) { orc.x = 0.0; }
+        if (!(qhi.x > a_oclip.z - olim.y && qlo.y < a_oclip.y + olim.y)) { orc.y = 0.0; }
+        if (!(qhi.x > a_oclip.z - olim.z && qhi.y > a_oclip.w - olim.z)) { orc.z = 0.0; }
+        if (!(qlo.x < a_oclip.x + olim.w && qhi.y > a_oclip.w - olim.w)) { orc.w = 0.0; }
+      }
+    }
+  }
+
+  var out: VsOut;
+  out.pos = select(vec4<f32>(ndc * pw, 0.0, pw), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
+  out.v_rot = vrot;
+  var vp = a_p;
+  var vpad = a_pad;
+  var vrr = a_rr;
+  var vcol = a_color;
+  if (kind == 1) { vp.w = a_p.x; }
+  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) { vp.x = a_rot.x; }
+  if (kind == 4 && a_pad.z > 0.5) { vpad.x = a_rot.w; }
+  if (vid == 0u || vid == 3u) {
+    if ((ONE_KIND < 0 || ONE_KIND == 7) && kind == 7) {
+      let rgb7 = select(
+        mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect),
+        mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z)),
+        a_pad.w < 0.0
+      );
+      vcol = vec4<f32>(rgb7, a_color.a);
+    } else if ((ONE_KIND < 0 || ONE_KIND == 10 || ONE_KIND == 11 || ONE_KIND == 18) && (kind == 10 || kind == 11 || kind == 18)) {
+      if (a_pad.w > 0.0) {
+        vcol = vec4<f32>(mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect), a_color.a);
+      } else if (a_pad.w < 0.0) {
+        let off = select(vec2<f32>(0.0), a_p.zw, kind == 11 || kind == 18);
+        vcol = vec4<f32>(mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + off, vec2<f32>(max(-a_pad.w * 0.5, 1.0))), a_color.a);
+      }
+    } else if ((ONE_KIND < 0 || ONE_KIND == 0) && kind == 0 && a_pad.w < 0.0 && !tail_05) {
+      var col0 = a_color;
+      let ch = max(max(col0.r, col0.g), col0.b) - min(min(col0.r, col0.g), col0.b);
+      let cap = ad_sample_ink(a_pad.yz, a_rect.xy + a_rect.zw * 0.5, -a_pad.w * 0.5, false);
+      let code = i32(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));
+      let darkT = select(0.0, cap.x, code >= 160);
+      if (ch <= 0.08 && luma(col0.rgb) < 0.5) {
+        col0 = vec4<f32>(mix(col0.rgb, vec3<f32>(1.0), darkT), mix(col0.a, select(min(col0.a * 1.45, 0.28), col0.a, col0.a >= 0.75), darkT));
+      } else if (ch > 0.08 && luma(col0.rgb) < 0.35) {
+        col0 = vec4<f32>(mix(col0.rgb, min(col0.rgb * 1.65 + vec3<f32>(0.28, 0.20, 0.18), vec3<f32>(1.0)), darkT), mix(col0.a, select(min(col0.a * 1.45, 0.36), col0.a, col0.a >= 0.75), darkT));
+      }
+      vcol = col0;
+    } else if ((ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 20) && kind == 6 && a_c2.z < -0.5) {
+      if (smoothstep(0.105, 0.305, a_color.a) > 0.0) {
+        let is_dark_v = (luma(a_color.rgb) < 0.35);
+        let merged_v = (ONE_KIND < 0 || ONE_KIND == 6) && (a_pad.w > 0.0);
+        let ac = select(a_rect.xy + a_rect.zw * 0.5, (u.gb.xy + u.gb.zw) * 0.5, merged_v);
+        let ar = select(max(min(a_rect.z, a_rect.w) * 0.5, 1.0), max(min(u.gb.z - u.gb.x, u.gb.w - u.gb.y) * 0.5, 1.0), merged_v) * 0.5;
+        let ad = ad_sample(ac, ar, is_dark_v, a_color.a);
+        vpad.x = ad.x;
+        vp.y = 6.0 + ad.y * 0.25;
+      }
+    }
+  }
+  let fade_mask = select(0.0, 1.0, a_fadex.y < 0.0) + select(0.0, 2.0, a_fade.y < 0.0)
+                + select(0.0, 4.0, a_fadex.w < 0.0) + select(0.0, 8.0, a_fade.w < 0.0);
+  vp.y = vp.y + fade_mask * 32.0;
+
+  out.v_rect = a_rect;
+  out.v_packed = vp;
+  out.v_color = vcol;
+  out.v_c2 = a_c2;
+  out.v_clip = a_clip;
+  out.v_pad = vpad;
+  out.v_rc = rc;
+  out.v_oclip = a_oclip;
+  out.v_orc = orc;
+  out.v_rs_ors = vec4<u32>(
+    pack2x16snorm(vec2<f32>(a_rs.x, a_ors.x)),
+    pack2x16snorm(vec2<f32>(a_rs.y, a_ors.y)),
+    pack2x16snorm(vec2<f32>(a_rs.z, a_ors.z)),
+    pack2x16snorm(vec2<f32>(a_rs.w, a_ors.w))
+  );
+  out.v_rclip = a_rclip;
+  if (kind == 17) {
+    out.v_rr = a_fadex;
+    out.v_ramp = vec4<f32>(pq, 0.0, 0.0);
+  } else {
+    out.v_rr = vrr;
+    let cq = select(pos, at, a_rot.w > 0.5);
+    out.v_ramp = vec4<f32>(
+      select(2.0, (cq.x - a_fadex.x) / abs(a_fadex.y), a_fadex.y != 0.0),
+      select(2.0, (cq.y - a_fade.x) / abs(a_fade.y), a_fade.y != 0.0),
+      select(2.0, (a_fadex.z - cq.x) / abs(a_fadex.w), a_fadex.w != 0.0),
+      select(2.0, (a_fade.z - cq.y) / abs(a_fade.w), a_fade.w != 0.0)
+    );
+  }
+  return out;
+}
+
+fn mb_smoothness(r: f32, room: f32) -> f32 {
+  if (r <= 0.0) { return 0.0; }
+  return clamp((room - r) / (0.25 * r), 0.0, 1.0);
+}
+
+fn mb_capsule_room(ha: f32, rr: f32) -> f32 {
+  return min((ha - rr) / (0.4 * rr), 1.0);
+}
+
+fn mb_capsule_ease(u_in: f32, k: f32) -> f32 {
+  let u0 = 1.0 - 0.675 * k;
+  let u1 = 1.0 + 0.4 * k;
+  if (k <= 0.0 || u_in <= u0 || u_in >= u1) { return 0.0; }
+  let h = u1 - u0;
+  let t = (u_in - u0) / h;
+  let t2 = t * t;
+  let t3 = t2 * t;
+  let t4 = t3 * t;
+  let m = 1.0 - t;
+  let m2 = m * m;
+  let s = sqrt(u0 * (2.0 - u0));
+  let v = 1.0 - u0;
+  let s3 = s * s * s;
+  let c0 = 1.0 - s;
+  let c1 = -v / s * h;
+  let c2 = h * h / s3;
+  let c3 = -3.0 * v * h * h * h / (s3 * s * s);
+  let w0 = 1.0 - t4 * (35.0 - 84.0 * t + 70.0 * t2 - 20.0 * t3);
+  let w1 = t - t4 * (20.0 - 45.0 * t + 36.0 * t2 - 10.0 * t3);
+  let w2 = (t2 - t4 * (10.0 - 20.0 * t + 15.0 * t2 - 4.0 * t3)) / 2.0;
+  let w3 = (t3 - t4 * (4.0 - 6.0 * t + 4.0 * t2 - t3)) / 6.0;
+  let eased = c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + k * k * sqrt(k) * t4 * m2 * m2;
+  let circ = select(0.0, 1.0 - sqrt(u_in * (2.0 - u_in)), u_in < 1.0);
+  return eased - circ;
+}
+
+fn mb_corner_shape(p: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  let R = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
+  let q = abs(p) - hs + vec2<f32>(R);
+  let m = max(q, vec2<f32>(0.0));
+  let l = length(m);
+  if (s <= 0.0 || min(m.x, m.y) <= 0.0 || l <= R - band || l >= 1.107 * R + band) {
+    return l + min(max(q.x, q.y), 0.0) - R;
+  }
+  let hi = max(m.x, m.y);
+  let t = min(m.x, m.y) / hi;
+  if (s >= 1.0) {
+    let A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));
+    let B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));
+    return hi * A - R * B;
+  }
+  let n = 2.0 + 0.8284271247461903 * s;
+  let tn1 = pow(t, n - 1.0);
+  let tn = tn1 * t;
+  let uu = pow(1.0 + tn, 1.0 / n);
+  return (hi * uu - R) * (1.0 + tn) / (uu * sqrt(1.0 + tn1 * tn1));
+}
+
+fn mb_capsule_tail(along: f32, across: f32, ha: f32, hc: f32, rr: f32) -> f32 {
+  let k = mb_capsule_room(ha, rr);
+  let tight = 1.0 - mb_smoothness(rr, hc);
+  if (k <= 0.0 || tight <= 0.0) { return 0.0; }
+  let e = mb_capsule_ease((ha - along) / rr, k);
+  if (e == 0.0) { return 0.0; }
+  let qa = along - ha + rr;
+  let qc = across - hc + rr;
+  let ma = max(qa, 0.0);
+  let mc = max(qc, 0.0);
+  let l = sqrt(ma * ma + mc * mc);
+  let n = select(select(0.0, 1.0, qc >= qa), mc / l, l > 0.0);
+  return tight * e * rr * n;
+}
+
+fn mb_sd_corner(p: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  if (s < 0.0) { return mb_corner_shape(p, hs, r, 0.0, band); }
+  let d = mb_corner_shape(p, hs, r, s, band);
+  let rr = min(r * (1.0 + 0.25 * s), min(hs.x, hs.y));
+  if (s >= 1.0 || rr <= 0.0) { return d; }
+  let a = abs(p);
+  return d + (1.0 - s) * (mb_capsule_tail(a.x, a.y, hs.x, hs.y, rr) + mb_capsule_tail(a.y, a.x, hs.y, hs.x, rr));
+}
+
+fn mb_corner_of(p: vec2<f32>, r: vec4<f32>) -> f32 {
+  return select(select(r.z, r.y, p.y < 0.0), select(r.w, r.x, p.y < 0.0), p.x < 0.0);
+}
+
+fn mb_clip_corner(p: vec2<f32>, k: vec2<f32>, inward: vec2<f32>, hs: vec2<f32>, r: f32, s: f32, band: f32) -> f32 {
+  let R = r * (1.0 + 0.25 * max(s, 0.0));
+  let hv = max(hs, vec2<f32>(R, R));
+  return mb_sd_corner(max(hv - (p - k) * inward, vec2<f32>(0.0, 0.0)), hv, r, s, band);
+}
+
+fn mb_sd_clip(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>, band: f32) -> f32 {
+  let hs = max((c.zw - c.xy) * 0.5, vec2<f32>(0.0, 0.0));
+  let q = abs(p - (c.xy + hs)) - hs;
+  var d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
+  let tl = p - c.xy;
+  let br = c.zw - p;
+  if (r.x > 0.0) {
+    let lx = r.x * select(select(1.75, 1.25, s.x >= 1.0), 1.0, s.x < 0.0);
+    if (tl.x < lx && tl.y < lx) { d = max(d, mb_clip_corner(p, c.xy, vec2<f32>(1.0, 1.0), hs, r.x, s.x, band)); }
+  }
+  if (r.y > 0.0) {
+    let ly = r.y * select(select(1.75, 1.25, s.y >= 1.0), 1.0, s.y < 0.0);
+    if (br.x < ly && tl.y < ly) { d = max(d, mb_clip_corner(p, c.zy, vec2<f32>(-1.0, 1.0), hs, r.y, s.y, band)); }
+  }
+  if (r.z > 0.0) {
+    let lz = r.z * select(select(1.75, 1.25, s.z >= 1.0), 1.0, s.z < 0.0);
+    if (br.x < lz && br.y < lz) { d = max(d, mb_clip_corner(p, c.zw, vec2<f32>(-1.0, -1.0), hs, r.z, s.z, band)); }
+  }
+  if (r.w > 0.0) {
+    let lw = r.w * select(select(1.75, 1.25, s.w >= 1.0), 1.0, s.w < 0.0);
+    if (tl.x < lw && br.y < lw) { d = max(d, mb_clip_corner(p, c.xw, vec2<f32>(1.0, -1.0), hs, r.w, s.w, band)); }
+  }
+  return d;
+}
+
+fn mb_sd_box(p: vec2<f32>, hs: vec2<f32>, r: f32, band: f32) -> f32 {
+  let room = min(hs.x, hs.y);
+  if (r < 0.0) { return mb_sd_corner(p, hs, min(-r, room), -1.0, band); }
+  let rr = min(r, room);
+  return mb_sd_corner(p, hs, rr, mb_smoothness(rr, room), band);
+}
+
+fn clip_cover(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>, sc: f32) -> f32 {
+  let d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / sc);
+  return clamp(0.5 - d * sc, 0.0, 1.0);
+}
+
+fn mb_dither(px: vec2<f32>) -> f32 {
+  let x = u32(i32(floor(px.x)) & 7);
+  let y = u32(i32(floor(px.y)) & 7) ^ x;
+  let m = ((y & 1u) << 5u) | ((x & 1u) << 4u) | ((y & 2u) << 2u) | ((x & 2u) << 1u) | ((y & 4u) >> 1u) | ((x & 4u) >> 2u);
+  return f32(m) / 64.0 - 63.0 / 128.0;
+}
+
+fn mb_erf(x: f32) -> f32 {
+  let s = sign(x);
+  let a = abs(x);
+  var t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+  t = t * t;
+  return s - s / (t * t);
+}
+
+fn mb_shadow_row(x: f32, y: f32, sigma: f32, r: f32, hs: vec2<f32>) -> f32 {
+  let delta = min(hs.y - r - abs(y), 0.0);
+  let curved = hs.x - r + sqrt(max(0.0, r * r - delta * delta));
+  let k = 0.7071067811865476 / sigma;
+  return 0.5 * (mb_erf((x + curved) * k) - mb_erf((x - curved) * k));
+}
+
+fn mb_shadow(p: vec2<f32>, hs: vec2<f32>, r: f32, sigma: f32) -> f32 {
+  let rr = min(abs(r), min(hs.x, hs.y));
+  let lo = clamp(-3.0 * sigma, p.y - hs.y, p.y + hs.y);
+  let hi = clamp(3.0 * sigma, p.y - hs.y, p.y + hs.y);
+  let st = (hi - lo) / 4.0;
+  var y = lo + st * 0.5;
+  var v: f32 = 0.0;
+  for (var i = 0; i < 4; i = i + 1) {
+    let g = exp(-(y * y) / (2.0 * sigma * sigma)) / (2.5066282746310002 * sigma);
+    v = v + mb_shadow_row(p.x, p.y - y, sigma, rr, hs) * g * st;
+    y = y + st;
+  }
+  return v;
+}
+
+fn mb_quad_edge(lp: vec2<f32>, a: vec2<f32>, b: vec2<f32>, aa: i32, sc: f32) -> f32 {
+  let e = b - a;
+  let len = length(e);
+  if (len < 1e-6) { return 1.0; }
+  let d = dot(lp - a, vec2<f32>(e.y, -e.x)) / len;
+  if (aa != 0) { return clamp(0.5 - d * sc, 0.0, 1.0); }
+  return select(0.0, 1.0, d <= 0.0);
+}
+
+fn mb_quad_cover(lp: vec2<f32>, v0: vec2<f32>, v1: vec2<f32>, v2: vec2<f32>, v3: vec2<f32>, mask: i32, sc: f32) -> f32 {
+  var c = mb_quad_edge(lp, v0, v1, mask & 1, sc);
+  c = min(c, mb_quad_edge(lp, v1, v2, mask & 2, sc));
+  c = min(c, mb_quad_edge(lp, v2, v3, mask & 4, sc));
+  c = min(c, mb_quad_edge(lp, v3, v0, mask & 8, sc));
+  return c;
+}
+
+fn notch_cut(d: f32, p: vec2<f32>, r: vec4<f32>, pad: vec4<f32>) -> f32 {
+  if (pad.z <= 0.0) { return d; }
+  let b = pad.z - length(p - vec2<f32>(r.x + r.z * 0.5, r.y + pad.y));
+  let f = max(pad.w, 0.0);
+  let uu = max(vec2<f32>(f + d, f + b), vec2<f32>(0.0));
+  return min(-f, max(d, b)) + length(uu);
+}
+
+fn mb_cbez_dw(q: vec2<f32>, p0: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p3: vec2<f32>, n: i32) -> vec2<f32> {
+  var a = p0;
+  var d2: f32 = 1e20;
+  var w: f32 = 0.0;
+  let inv_n = 1.0 / f32(n);
+  for (var i = 1; i <= 12; i = i + 1) {
+    if (i > n) { break; }
+    let t = f32(i) * inv_n;
+    let m = 1.0 - t;
+    let m2 = m * m;
+    let t2 = t * t;
+    let b = (m2 * m) * p0 + (3.0 * m2 * t) * p1 + (3.0 * m * t2) * p2 + (t2 * t) * p3;
+    let pa = q - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+    let diff = pa - ba * h;
+    d2 = min(d2, dot(diff, diff));
+    if ((a.y > q.y) != (b.y > q.y)) {
+      if (q.x < a.x + (q.y - a.y) * (b.x - a.x) / (b.y - a.y)) { w = 1.0 - w; }
+    }
+    a = b;
+  }
+  return vec2<f32>(d2, w);
+}
+
+fn sd_bubble_shape(p: vec2<f32>, r: vec4<f32>, rad: vec4<f32>, pad_w: f32) -> f32 {
+  if (r.z <= 0.0 || r.w <= 0.0) { return 1e6; }
+  if (pad_w > -0.5) {
+    let hs0 = r.zw * 0.5;
+    return mb_sd_box(p - r.xy - hs0, hs0, mb_corner_of(p - r.xy - hs0, rad), 1e9);
+  }
+  let tail_side = select(-1.0, 1.0, pad_w > -1.5);
+  let w = r.z;
+  let h = r.w;
+  let lp = vec2<f32>(select(r.x + w - p.x, p.x - r.x, tail_side > 0.0), p.y - r.y);
+  let tl = select(rad.y, rad.x, tail_side > 0.0);
+  let tr = select(rad.x, rad.y, tail_side > 0.0);
+  let bl = select(rad.z, rad.w, tail_side > 0.0);
+  let hs = vec2<f32>(w * 0.5, h * 0.5);
+  let c = lp - hs;
+  var r_quad: f32 = 0.0;
+  if (c.x < 0.0 && c.y < 0.0) { r_quad = tl; }
+  else if (c.x >= 0.0 && c.y < 0.0) { r_quad = tr; }
+  else if (c.x < 0.0 && c.y >= 0.0) { r_quad = bl; }
+  let d_smooth = mb_sd_box(c, hs, r_quad, 1e9);
+  let ts = clamp(min(w, h) / 36.0, 0.55, 1.0);
+  let q = (lp - vec2<f32>(w, h)) / ts;
+  if (q.x <= -18.0 && d_smooth > 0.0) { return d_smooth; }
+  if (q.x <= -36.0 || q.y <= -30.0) { return d_smooth; }
+  if (d_smooth <= 0.0 && max(-18.0 - q.x, -11.5 - q.y) * ts >= -d_smooth) { return d_smooth; }
+  let r0 = mb_cbez_dw(q, vec2<f32>(0.0, -11.5), vec2<f32>(0.0, -5.6), vec2<f32>(1.7, -2.2), vec2<f32>(4.45, -1.65), 12);
+  let r1 = mb_cbez_dw(q, vec2<f32>(4.45, -1.65), vec2<f32>(5.48, -1.48), vec2<f32>(5.45, -0.15), vec2<f32>(4.05, 0.0), 6);
+  let r2 = mb_cbez_dw(q, vec2<f32>(4.05, 0.0), vec2<f32>(0.8, 0.0), vec2<f32>(-4.2, -0.8), vec2<f32>(-7.5, -3.5), 10);
+  let r3 = mb_cbez_dw(q, vec2<f32>(-7.5, -3.5), vec2<f32>(-10.5, -1.2), vec2<f32>(-13.8, 0.0), vec2<f32>(-18.0, 0.0), 10);
+  let ud_t = sqrt(min(min(r0.x, r1.x), min(r2.x, r3.x)));
+  if (q.x > -18.0 && q.y > -11.5) {
+    let wsum = i32(r0.y + r1.y + r2.y + r3.y + 0.5);
+    let in_core = (wsum == 1 || wsum == 3);
+    let d_tail = select(ud_t, -ud_t, in_core) * ts;
+    return max(d_tail, max(-lp.y, -lp.x));
+  }
+  if (d_smooth <= 0.0) { return max(d_smooth, -ud_t * ts); }
+  if (q.x > 0.0) { return min(d_smooth, ud_t * ts); }
+  return d_smooth;
+}
+
+fn mb_sd_quad_bezier(pos: vec2<f32>, A: vec2<f32>, B: vec2<f32>, C: vec2<f32>) -> f32 {
+  let a = B - A;
+  let b = A - 2.0 * B + C;
+  let c = a * 2.0;
+  let d = A - pos;
+  let ac = C - A;
+  let bb = dot(b, b);
+  let t_lin = clamp(dot(pos - A, ac) / max(dot(ac, ac), 1e-12), 0.0, 1.0);
+  if (bb <= 1e-10 * max(dot(a, a), 1e-8)) {
+    return length(pos - A - ac * t_lin);
+  }
+  let vl = d + (c + b * t_lin) * t_lin;
+  var bestT = t_lin;
+  var res = dot(vl, vl);
+  let kk = 1.0 / bb;
+  let kx = kk * dot(a, b);
+  let ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
+  let kz = kk * dot(d, a);
+  let p = ky - kx * kx;
+  let p3 = p * p * p;
+  let q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+  let h = q * q + 4.0 * p3;
+  if (h >= 0.0) {
+    let sh = sqrt(h);
+    let x = (vec2<f32>(sh, -sh) - vec2<f32>(q)) * 0.5;
+    let uv = sign(x) * pow(max(abs(x), vec2<f32>(1e-20)), vec2<f32>(1.0 / 3.0));
+    let t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+    let v = d + (c + b * t) * t;
+    let dd = dot(v, v);
+    if (dd < res) { res = dd; bestT = t; }
+  } else {
+    let z = sqrt(-p);
+    let denom = min(p * z * 2.0, -1e-12);
+    let ang = acos(clamp(q / denom, -1.0, 1.0)) / 3.0;
+    let m = cos(ang);
+    let n = sin(ang) * 1.732050808;
+    let t0 = clamp((m + m) * z - kx, 0.0, 1.0);
+    let t1 = clamp((-n - m) * z - kx, 0.0, 1.0);
+    let t2 = clamp((n - m) * z - kx, 0.0, 1.0);
+    let v0 = d + (c + b * t0) * t0;
+    let v1 = d + (c + b * t1) * t1;
+    let v2 = d + (c + b * t2) * t2;
+    let d0 = dot(v0, v0);
+    let d1 = dot(v1, v1);
+    let d2 = dot(v2, v2);
+    if (d0 < res) { res = d0; bestT = t0; }
+    if (d1 < res) { res = d1; bestT = t1; }
+    if (d2 < res) { res = d2; bestT = t2; }
+  }
+  for (var ni = 0; ni < 2; ni = ni + 1) {
+    let vn = d + (c + b * bestT) * bestT;
+    let dp = c + 2.0 * b * bestT;
+    let fp = dot(dp, dp) + 2.0 * dot(vn, b);
+    if (fp > 1e-12) {
+      let nt = clamp(bestT - dot(vn, dp) / fp, 0.0, 1.0);
+      let nv = d + (c + b * nt) * nt;
+      let nd = dot(nv, nv);
+      if (nd < res) { res = nd; bestT = nt; } else { break; }
+    } else { break; }
+  }
+  return sqrt(res);
+}
+
+fn sd_rr(p: vec2<f32>, r: vec4<f32>, rad: vec4<f32>) -> f32 {
+  let hs = r.zw * 0.5;
+  let q = p - r.xy - hs;
+  return mb_sd_box(q, hs, mb_corner_of(q, rad), 1e9);
+}
+fn smin_k(a: f32, b: f32, k: f32) -> f32 {
+  if (k <= 0.0) { return min(a, b); }
+  let h = max(k - abs(a - b), 0.0) / k;
+  return min(a, b) - h * h * k * 0.25;
+}
+fn sd_group(p: vec2<f32>, k: f32) -> f32 {
+  var d: f32 = 1e9;
+  let un = u.opt_i.x;
+  for (var i = 0; i < 8; i = i + 1) {
+    if (i >= un) { break; }
+    d = smin_k(d, sd_rr(p, u.shape[i], u.rad[i]), k);
+  }
+  return d;
+}
+fn mb_contour_int(t: f32, w: f32) -> f32 {
+  let uu = clamp(t, 0.0, w);
+  return uu - uu * uu / (2.0 * w);
+}
+fn mb_bevel_F(t: f32, w0: f32, L: f32) -> f32 {
+  if (t <= w0) { return t; }
+  return w0 + L * (1.0 - exp(-(t - w0) / max(L, 0.0001)));
+}
+fn mb_bevel_cov(sd_px: f32, sc: f32, w0_pt: f32, L_pt: f32) -> f32 {
+  let invS = 1.0 / max(sc, 1.0);
+  let s0 = max(sd_px - 0.5, 0.0) * invS;
+  let s1 = max(sd_px + 0.5, 0.0) * invS;
+  if (s1 <= s0) { return 0.0; }
+  return max(sc * (mb_bevel_F(s1, w0_pt, L_pt) - mb_bevel_F(s0, w0_pt, L_pt)), 0.0);
+}
+fn mb_snell_intersect(s: f32, ior: f32, H_opt: f32) -> f32 {
+  let invLen = inverseSqrt(1.0 + s * s);
+  let cosI = invLen;
+  let sinI = abs(s) * invLen;
+  let eta = 1.0 / ior;
+  let sinT = sinI * eta;
+  let cosT = sqrt(max(1.0 - sinT * sinT, 0.0001));
+  let k = eta * cosI - cosT;
+  let Tr = k * (s * invLen);
+  let Tz = -eta + k * invLen;
+  return H_opt * (Tr / max(-Tz, 0.0001));
+}
+fn mb_droplet_snell(d: f32, rawAmount: f32, halfMinor: f32, role: i32, ior: f32) -> vec2<f32> {
+  let hs = clamp(halfMinor / 19.2, 0.72, 1.25);
+  let refScale = clamp(rawAmount / 9.0, 0.0, 2.0);
+  let medialTaper = 1.0 - smoothstep(0.68 * halfMinor, 0.96 * halfMinor, d);
+  var s_lip: f32 = 0.0;
+  var s_cap: f32 = 0.0;
+  var H_opt: f32 = 0.0;
+  if (role == 1) {
+    let r_lip = 5.0 * hs;
+    let L_lip = 1.15 * hs;
+    s_lip = 10.5 * exp(-d / L_lip) * (1.0 - smoothstep(0.55 * r_lip, r_lip, d)) * medialTaper;
+    H_opt = 9.4 * hs * refScale;
+  } else if (role == 2) {
+    let r_lip = 3.8 * hs;
+    let L_lip = 0.52 * hs;
+    s_lip = 6.3 * exp(-d / L_lip) * (1.0 - smoothstep(0.55 * r_lip, r_lip, d)) * medialTaper;
+    let uu = max(d - 1.20 * hs, 0.0) / (2.80 * hs);
+    s_cap = 1.28 * 1.847264 * uu * uu * exp(-uu) * medialTaper;
+    H_opt = 10.6 * hs * refScale;
+  } else if (role == 3) {
+    let r_lip = 2.15 * hs;
+    let L_lip = 0.42 * hs;
+    s_lip = 14.5 * exp(-d / L_lip) * (1.0 - smoothstep(0.45 * r_lip, r_lip, d)) * medialTaper;
+    let uu = max(d - 1.95 * hs, 0.0) / (1.80 * hs);
+    let capCut = 1.0 - smoothstep(7.5 * hs, 10.5 * hs, d);
+    s_cap = 1.16 * 1.847264 * uu * uu * exp(-uu) * capCut * medialTaper;
+    H_opt = 10.6 * hs * refScale;
+  } else if (role == 5) {
+    let r_lip = 12.0 * hs;
+    let L_lip = 4.6 * hs;
+    s_lip = 2.6 * exp(-d / L_lip) * (1.0 - smoothstep(0.45 * r_lip, r_lip, d)) * medialTaper;
+    H_opt = 5.4 * hs * min(refScale, 1.5);
+  } else {
+    let r_lip = 4.4 * hs;
+    let L_lip = 1.75 * hs;
+    s_lip = 1.45 * exp(-d / L_lip) * (1.0 - smoothstep(0.45 * r_lip, r_lip, d)) * medialTaper;
+    let uu = max(d - 2.6 * hs, 0.0) / (2.4 * hs);
+    let capCut = 1.0 - smoothstep(8.5 * hs, 12.0 * hs, d);
+    s_cap = 0.55 * 1.847264 * uu * uu * exp(-uu) * capCut * medialTaper;
+    H_opt = 3.2 * hs * min(refScale, 1.5);
+  }
+  return vec2<f32>(mb_snell_intersect(s_lip - s_cap, ior, H_opt), s_lip);
+}
+
+fn mb_cr(x_in: f32) -> f32 {
+  let x = abs(x_in);
+  if (x >= 2.0) { return 0.0; }
+  if (x < 1.0) { return (1.5 * x - 2.5) * x * x + 1.0; }
+  return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+}
+
+struct Cr5 {
+  u: array<f32, 5>,
+  w: array<f32, 5>,
+};
+
+fn mb_cr5(tc: f32, inv_sz: f32, s: f32) -> Cr5 {
+  let c = floor(tc);
+  let f = tc - c;
+  let inv_s = 1.0 / s;
+  let k0 = mb_cr((-3.0 - f) * inv_s);
+  let k1 = mb_cr((-2.0 - f) * inv_s);
+  let k2 = mb_cr((-1.0 - f) * inv_s);
+  let k3 = mb_cr(( 0.0 - f) * inv_s);
+  let k4 = mb_cr(( 1.0 - f) * inv_s);
+  let k5 = mb_cr(( 2.0 - f) * inv_s);
+  let k6 = mb_cr(( 3.0 - f) * inv_s);
+  let k7 = mb_cr(( 4.0 - f) * inv_s);
+  let wA = k0 + k1;
+  let wC = k3 + k4;
+  let wE = k6 + k7;
+  let sum = wA + k2 + wC + k5 + wE;
+  let norm = select(1.0, 1.0 / sum, sum > 1e-6);
+  var out: Cr5;
+  out.u[0] = (c - 2.5 + select(0.0, k1 / wA, wA < -1e-6)) * inv_sz;
+  out.u[1] = (c - 0.5) * inv_sz;
+  out.u[2] = (c + 0.5 + select(0.0, k4 / wC, wC >  1e-6)) * inv_sz;
+  out.u[3] = (c + 2.5) * inv_sz;
+  out.u[4] = (c + 3.5 + select(0.0, k7 / wE, wE < -1e-6)) * inv_sz;
+  out.w[0] = wA * norm;
+  out.w[1] = k2 * norm;
+  out.w[2] = wC * norm;
+  out.w[3] = k5 * norm;
+  out.w[4] = wE * norm;
+  return out;
+}
+
+fn mb_sample_pic(uv: vec2<f32>, dudx: vec2<f32>, dudy: vec2<f32>) -> vec4<f32> {
+  let sz = vec2<f32>(textureDimensions(u_img, 0));
+  let rate = vec2<f32>(length(dudx * sz), length(dudy * sz));
+  if (max(abs(rate.x - 1.0), abs(rate.y - 1.0)) < 0.005) {
+    return textureSampleLevel(u_img, s_img, uv, 0.0);
+  }
+  if (max(rate.x, rate.y) <= 1.005) {
+    let pos = uv * sz - vec2<f32>(0.5);
+    let tc = floor(pos);
+    let f = pos - tc;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = -0.5 * f3 + f2 - 0.5 * f;
+    let w1 =  1.5 * f3 - 2.5 * f2 + vec2<f32>(1.0);
+    let w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
+    let w3 =  0.5 * f3 - 0.5 * f2;
+    let w12 = w1 + w2;
+    let t0 = (tc - vec2<f32>(0.5)) / sz;
+    let t12 = (tc + vec2<f32>(0.5) + w2 / w12) / sz;
+    let t3 = (tc + vec2<f32>(2.5)) / sz;
+    var c =
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t0.y),  0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t0.y),  0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t0.y),  0.0) * w3.x)  * w0.y +
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t12.y), 0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t12.y), 0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t12.y), 0.0) * w3.x)  * w12.y +
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t3.y),  0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t3.y),  0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t3.y),  0.0) * w3.x)  * w3.y;
+    let ca = clamp(c.a, 0.0, 1.0);
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(ca)), ca);
+  }
+  let rmin = min(rate.x, rate.y);
+  let mips = max(u.img_mips, 1);
+  let L = select(0, min(i32(max(0.0, ceil(log2(rmin)) - 1.0)), mips - 1), mips > 1 && rmin > 2.0);
+  let msz = vec2<f32>(textureDimensions(u_img, L));
+  let s = vec2<f32>(length(dudx * msz), length(dudy * msz));
+  if (max(s.x, s.y) > 2.05) {
+    return textureSampleGrad(u_img, s_img, uv, dudx, dudy);
+  }
+  let cx = mb_cr5(uv.x * msz.x - 0.5, 1.0 / msz.x, max(s.x, 1.0));
+  let cy = mb_cr5(uv.y * msz.y - 0.5, 1.0 / msz.y, max(s.y, 1.0));
+  var c = vec4<f32>(0.0);
+  let lv = f32(L);
+  for (var j = 0; j < 5; j = j + 1) {
+    var row = vec4<f32>(0.0);
+    for (var i = 0; i < 5; i = i + 1) {
+      row = row + textureSampleLevel(u_img, s_img, vec2<f32>(cx.u[i], cy.u[j]), lv) * cx.w[i];
+    }
+    c = c + row * cy.w[j];
+  }
+  let ca = clamp(c.a, 0.0, 1.0);
+  return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(ca)), ca);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  // Compute derivatives in uniform control flow before any discard.
+  let d_lp_dx = dpdx(in.v_ramp.xy);
+  let d_lp_dy = dpdy(in.v_ramp.xy);
+  var ld17: f32 = 0.0;
+  var fw17: f32 = 1e-4;
+  if (ONE_KIND == 17) {
+    let lp17 = in.v_ramp.xy;
+    let sz17 = max(in.v_packed.zw, vec2<f32>(1e-6));
+    let lhs17 = sz17 * 0.5;
+    let lq17 = lp17 - lhs17;
+    let r4_17 = select(vec4<f32>(in.v_packed.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
+    let kband17 = select(1e9, in.v_pad.z, in.v_pad.z > 0.0);
+    ld17 = mb_sd_box(lq17, lhs17, mb_corner_of(lq17, r4_17), kband17);
+    fw17 = max(length(vec2<f32>(dpdx(ld17), dpdy(ld17))), 1e-4);
+  }
+
+  var v_p = in.v_packed;
+  let fade_mask = select(floor(in.v_packed.y / 32.0), 0.0, SHORT_CLIP);
+  if (!SHORT_CLIP) {
+    v_p.y = v_p.y - fade_mask * 32.0;
+  }
+
+  let at_p = in.pos.xy / u.scale + u.origin;
+  var p = at_p;
+  var cp = at_p;
+  var dpdx_p = vec2<f32>(1.0 / u.scale, 0.0);
+  var dpdy_p = vec2<f32>(0.0, 1.0 / u.scale);
+  if (!SHORT_CLIP) {
+    let rl = dot(in.v_rot.xy, in.v_rot.xy);
+    if (rl > 0.5) {
+      let cs = select(in.v_rot.xy, in.v_rot.xy * 0.5, rl > 2.0);
+      let d = at_p - in.v_rot.zw;
+      p = in.v_rot.zw + vec2<f32>(cs.x * d.x + cs.y * d.y, -cs.y * d.x + cs.x * d.y);
+      cp = select(p, at_p, rl > 2.0);
+      dpdx_p = vec2<f32>(cs.x, -cs.y) / u.scale;
+      dpdy_p = vec2<f32>(cs.y, cs.x) / u.scale;
+    }
+  }
+
+  if (cp.x < in.v_clip.x || cp.y < in.v_clip.y || cp.x > in.v_clip.z || cp.y > in.v_clip.w) {
+    discard;
+  }
+  var cover: f32 = 1.0;
+  if (!SHORT_CLIP) {
+    let sm0 = unpack2x16snorm(in.v_rs_ors.x);
+    let sm1 = unpack2x16snorm(in.v_rs_ors.y);
+    let sm2 = unpack2x16snorm(in.v_rs_ors.z);
+    let sm3 = unpack2x16snorm(in.v_rs_ors.w);
+    let v_rs = vec4<f32>(sm0.x, sm1.x, sm2.x, sm3.x);
+    let v_ors = vec4<f32>(sm0.y, sm1.y, sm2.y, sm3.y);
+    if (max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0) {
+      cover = clip_cover(cp, in.v_rclip, in.v_rc, v_rs, u.scale);
+      if (cover <= 0.0) { discard; }
+    }
+    let orc_pos = max(max(in.v_orc.x, in.v_orc.y), max(in.v_orc.z, in.v_orc.w)) > 0.0;
+    let orc_neg = !orc_pos && (min(min(in.v_orc.x, in.v_orc.y), min(in.v_orc.z, in.v_orc.w)) < 0.0);
+    if (orc_pos || orc_neg) {
+      let oc = clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale);
+      cover = cover * select(1.0 - oc, oc, orc_pos);
+      if (cover <= 0.0) { discard; }
+    }
+  }
+
+  let is_single_liquid = (ONE_KIND == 13 || ONE_KIND == 20 || ONE_KIND == 21);
+  let kind = select(select(i32(floor(v_p.y + 0.5)), ONE_KIND, ONE_KIND >= 0), 6, is_single_liquid);
+  let prog_glass = (!SHORT_CLIP && kind == 5 && in.v_pad.z < -0.5);
+  var fade_r: f32 = 1.0;
+  if (!SHORT_CLIP && kind != 17) {
+    var ramp = clamp(in.v_ramp, vec4<f32>(0.0), vec4<f32>(1.0));
+    let fm = i32(fade_mask);
+    let eased = vec4<bool>((fm & 1) != 0, (fm & 2) != 0, (fm & 4) != 0, (fm & 8) != 0);
+    var in_smooth = false;
+    if (!prog_glass && any(eased)) {
+      in_smooth = any(select(vec4<f32>(1.0), ramp, eased) < vec4<f32>(1.0));
+      let rq = vec4<f32>(1.0) - ramp;
+      ramp = select(ramp, vec4<f32>(1.0) - rq * rq * rq * (vec4<f32>(4.0) - 3.0 * rq), eased);
+    }
+    fade_r = ramp.x * ramp.y * ramp.z * ramp.w;
+    if (fade_r <= 0.0) { discard; }
+    let dk = i32(floor(v_p.y + 0.5));
+    if (in_smooth && (dk == 0 || dk == 4)) {
+      let px = at_p * u.scale;
+      let guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);
+      fade_r = fade_r + mb_dither(px + floor(px.yx * 0.5)) * guard;
+    }
+    if (!prog_glass) {
+      cover = cover * fade_r;
+      if (cover <= 0.0) { discard; }
+    }
+  }
+
+  let col = in.v_color;
+  var o = vec4<f32>(0.0);
+
+  if (kind == 9) {
+    let hh = in.v_rect.zw * 0.5;
+    let hq = p - in.v_rect.xy - hh;
+    let a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, in.v_rr), 1.0 + 2.0 / u.scale) * u.scale, 0.0, 1.0);
+    if (a <= 0.0) { discard; }
+    o = vec4<f32>(0.0, 0.0, 0.0, a);
+    return o * cover;
+  }
+
+  if (kind == 18) {
+    let lp = p - in.v_rect.xy;
+    let a = mb_quad_cover(lp, in.v_c2.xy * in.v_rect.zw, in.v_c2.zw * in.v_rect.zw, in.v_rr.xy * in.v_rect.zw, in.v_rr.zw * in.v_rect.zw, i32(floor(v_p.x + 0.5)), u.scale);
+    o = vec4<f32>(col.rgb, 1.0) * (col.a * a);
+    return o * cover;
+  }
+
+  if (kind == 10) {
+    let lp = p - in.v_rect.xy;
+    var d: f32 = 0.0;
+    if (v_p.z > 0.5) {
+      let s = max(max(in.v_rect.z, in.v_rect.w), 1.0);
+      let sz = in.v_rect.zw / s;
+      d = mb_sd_quad_bezier(lp / s, in.v_c2.xy * sz, in.v_rr.xy * sz, in.v_c2.zw * sz) * s - v_p.x;
+    } else {
+      let a = in.v_c2.xy * in.v_rect.zw;
+      let c = in.v_c2.zw * in.v_rect.zw;
+      let ab = c - a;
+      let h = clamp(dot(lp - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
+      d = length(lp - a - ab * h) - v_p.x;
+    }
+    o = vec4<f32>(col.rgb, 1.0) * (col.a * clamp(0.5 - d * u.scale, 0.0, 1.0));
+    return o * cover;
+  }
+
+  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
+    let off = abs(in.v_rect.zw * u.scale - in.v_c2.zw);
+    let r0 = in.v_rect.xy * u.scale;
+    let r0i = floor(r0 + vec2<f32>(0.5));
+    let exact = (v_p.x == 0.0) && (max(off.x, off.y) <= 0.05) && (max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05);
+    let tex = select((p - in.v_rect.xy) / in.v_rect.zw * in.v_c2.zw, floor(p * u.scale - r0i) + vec2<f32>(0.5), exact);
+    let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
+    let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
+    let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
+    let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
+    if (kind == 1 && i32(floor(v_p.y + 0.5)) == 1 && v_p.w > 0.5) {
+      let gt = clamp((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), 0.0, 1.0);
+      let c0 = vec4<f32>(col.rgb * col.a, col.a);
+      let c1 = vec4<f32>(in.v_rr.rgb * in.v_rr.a, in.v_rr.a);
+      o = mix(c0, c1, gt) * t.a;
+      return o * cover;
+    }
+    if ((kind == 11 || i32(floor(v_p.y + 0.5)) == 11) && in.v_pad.w == 0.0 && (in.v_pad.y != 0.0 || in.v_pad.z != 0.0)) {
+      let guv = (p - in.v_rect.xy) / max(in.v_rect.zw, vec2<f32>(1e-6));
+      let gt = clamp(in.v_pad.x + guv.x * in.v_pad.y + guv.y * in.v_pad.z, 0.0, 1.0);
+      let c0 = vec4<f32>(col.rgb * col.a, col.a);
+      let c1 = vec4<f32>(in.v_rr.rgb * in.v_rr.a, in.v_rr.a);
+      var gf = mix(c0, c1, gt);
+      let gfrgb = clamp(gf.rgb + vec3<f32>(mb_dither(p * u.scale) * gf.a / 255.0), vec3<f32>(0.0), vec3<f32>(gf.a));
+      o = vec4<f32>(gfrgb, gf.a) * t.a;
+      return o * cover;
+    }
+    o = select(t * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 7 || kind == 11);
+    return o * cover;
+  }
+
+  if (kind == 6) {
+    let has_single_liquid = (ONE_KIND == 13 || ONE_KIND == 20 || ONE_KIND == 21);
+    let has_merged_liquid = (ONE_KIND < 0 || ONE_KIND == 6);
+    let has_droplet = (ONE_KIND < 0 || ONE_KIND == 13 || ONE_KIND == 21);
+    let has_bubble = (ONE_KIND < 0 || ONE_KIND == 13);
+    let has_reg_liquid = (ONE_KIND != 21);
+    let has_clear_liquid = (ONE_KIND != 20);
+    let k = in.v_pad.w;
+    let s_rr = select(vec4<f32>(v_p.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
+    var d6: f32 = 0.0;
+    var halfMinor: f32 = 1e9;
+    var extSpineVec = vec2<f32>(0.0, 0.0);
+    var analytic_grad = false;
+    var a_normal = vec2<f32>(0.0, 0.0);
+    if (has_single_liquid || !has_merged_liquid || k <= 0.0) {
+      let hs6 = in.v_rect.zw * 0.5;
+      halfMinor = min(hs6.x, hs6.y);
+      let ct = in.v_rect.xy + hs6;
+      let ch = max(hs6 - vec2<f32>(halfMinor, halfMinor), vec2<f32>(0.0, 0.0));
+      extSpineVec = p - clamp(p, ct - ch, ct + ch);
+      if ((!has_bubble || in.v_pad.w >= -0.5) && in.v_rect.z > 0.0 && in.v_rect.w > 0.0) {
+        let rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);
+        let reach = select(min(rmax * 1.75, halfMinor * 1.4), rmax * 1.25, rmax <= 0.8 * halfMinor) + 0.51;
+        let rel = p - ct;
+        let ap = abs(rel);
+        let dx = ap.x - hs6.x;
+        let dy = ap.y - hs6.y;
+        if (ap.x <= hs6.x - reach && dy >= dx + 0.51 && ap.y >= 0.51) {
+          d6 = dy;
+          a_normal = vec2<f32>(0.0, select(-1.0, 1.0, rel.y >= 0.0));
+          analytic_grad = true;
+        } else if (ap.y <= hs6.y - reach && dx >= dy + 0.51 && ap.x >= 0.51) {
+          d6 = dx;
+          a_normal = vec2<f32>(select(-1.0, 1.0, rel.x >= 0.0), 0.0);
+          analytic_grad = true;
+        } else if (ap.x <= hs6.x - reach && ap.y <= hs6.y - reach) {
+          d6 = max(dx, dy);
+        } else if (has_bubble) {
+          d6 = sd_bubble_shape(p, in.v_rect, s_rr, in.v_pad.w);
+        } else {
+          d6 = sd_rr(p, in.v_rect, s_rr);
+        }
+      } else if (has_bubble) {
+        d6 = sd_bubble_shape(p, in.v_rect, s_rr, in.v_pad.w);
+      } else {
+        d6 = sd_rr(p, in.v_rect, s_rr);
+      }
+    } else {
+      d6 = 1e9;
+      let un = u.opt_i.x;
+      for (var i = 0; i < 8; i = i + 1) {
+        if (i >= un) { break; }
+        let di = sd_rr(p, u.shape[i], u.rad[i]);
+        let hsi = u.shape[i].zw * 0.5;
+        let hi = min(hsi.x, hsi.y);
+        let cti = u.shape[i].xy + hsi;
+        let chi = max(hsi - vec2<f32>(hi, hi), vec2<f32>(0.0, 0.0));
+        let vi = p - clamp(p, cti - chi, cti + chi);
+        if (i == 0) {
+          d6 = di; halfMinor = hi; extSpineVec = vi;
+        } else {
+          let hh = max(k - abs(d6 - di), 0.0) / k;
+          let w = select(1.0 - 0.5 * hh, 0.5 * hh, d6 < di);
+          d6 = min(d6, di) - hh * hh * k * 0.25;
+          halfMinor = mix(halfMinor, hi, w);
+          extSpineVec = mix(extSpineVec, vi, w);
+        }
+      }
+    }
+    halfMinor = max(halfMinor, 1.0);
+    let sd_px = -d6 * u.scale;
+    let materialAlpha = clamp(sd_px + 0.5, 0.0, 1.0);
+    let edgeW = max(0.90 * u.scale, 2.6);
+    let outward = -sd_px;
+    let ext_cov = select(0.0, mb_contour_int(max(outward + 0.5, 0.0), edgeW) - mb_contour_int(max(outward - 0.5, 0.0), edgeW), outward > -0.5);
+    if (materialAlpha < 0.01 && ext_cov < 0.01) { discard; }
+    let regMix = select(smoothstep(0.105, 0.305, col.a), 0.0, !has_reg_liquid);
+    let is_clear = has_clear_liquid && (regMix <= 0.0);
+    let is_adaptive = has_reg_liquid && (!is_clear && in.v_c2.z < -0.5);
+    let spot_raw = select(in.v_c2.z, -in.v_c2.z - 1.0, in.v_c2.z < -0.5);
+    let is_dark = has_reg_liquid && (!is_clear && luma(col.rgb) < 0.35);
+    let clearVeil = select(0.0, smoothstep(0.005, 0.102, col.a), is_clear);
+    let droplet = select(0.0, 1.0 - clearVeil, has_droplet && is_clear);
+    let is_drop = has_droplet && (droplet > 0.001) && (has_single_liquid || !has_merged_liquid || k <= 0.0);
+    let inward = max(-d6, 0.0);
+    let convexDome = (in.v_c2.y < 0.0);
+    let rawBevel = abs(in.v_c2.y);
+    let rawAmount = max(in.v_pad.y, 0.0);
+    let colChroma = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
+    let solidFade = 1.0 - smoothstep(0.88, 0.99, col.a);
+    let lensScale = min(1.0, halfMinor / max(rawBevel, 0.001));
+    let clearBevel = min(rawBevel * lensScale, halfMinor * 0.72);
+    let clearAmount = min(rawAmount * lensScale, halfMinor * 0.58);
+    let regBevel = min(rawBevel * 0.90, 0.58 * halfMinor);
+    let regAmount = min(rawAmount * 0.96, 0.88 * halfMinor);
+    let bevel = mix(clearBevel, regBevel, regMix);
+    let amount = mix(clearAmount, regAmount, regMix);
+    var surfaceNormal = vec2<f32>(0.0, 0.0);
+    var shortening: f32 = 0.0;
+    var disp = vec2<f32>(0.0, 0.0);
+    let need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0) || is_drop;
+    if (need_grad) {
+      if (analytic_grad) {
+        surfaceNormal = a_normal;
+        shortening = 1.0;
+      } else {
+        let e = 0.5;
+        var grad: vec2<f32>;
+        if (has_single_liquid || !has_merged_liquid || k <= 0.0) {
+          if (has_bubble) {
+            grad = vec2<f32>(
+              sd_bubble_shape(p + vec2<f32>(e, 0.0), in.v_rect, s_rr, in.v_pad.w) - sd_bubble_shape(p - vec2<f32>(e, 0.0), in.v_rect, s_rr, in.v_pad.w),
+              sd_bubble_shape(p + vec2<f32>(0.0, e), in.v_rect, s_rr, in.v_pad.w) - sd_bubble_shape(p - vec2<f32>(0.0, e), in.v_rect, s_rr, in.v_pad.w)
+            ) / (2.0 * e);
+          } else {
+            grad = vec2<f32>(
+              sd_rr(p + vec2<f32>(e, 0.0), in.v_rect, s_rr) - sd_rr(p - vec2<f32>(e, 0.0), in.v_rect, s_rr),
+              sd_rr(p + vec2<f32>(0.0, e), in.v_rect, s_rr) - sd_rr(p - vec2<f32>(0.0, e), in.v_rect, s_rr)
+            ) / (2.0 * e);
+          }
+        } else {
+          grad = vec2<f32>(
+            sd_group(p + vec2<f32>(e, 0.0), k) - sd_group(p - vec2<f32>(e, 0.0), k),
+            sd_group(p + vec2<f32>(0.0, e), k) - sd_group(p - vec2<f32>(0.0, e), k)
+          ) / (2.0 * e);
+        }
+        let gradLen = length(grad);
+        surfaceNormal = select(vec2<f32>(0.0, 0.0), grad / gradLen, gradLen > 0.0001);
+        shortening = sqrt(clamp(gradLen, 0.0, 1.0));
+      }
+      if (!convexDome && inward < bevel && bevel > 0.001 && amount > 0.0) {
+        let bevelX = 1.0 - clamp(inward / bevel, 0.0, 1.0);
+        let clearVeilR = smoothstep(0.005, 0.102, col.a) * (1.0 - smoothstep(0.001, 0.008, abs(v_p.w))) * (1.0 - regMix);
+        let clearBevelX = pow(bevelX, mix(1.0, 0.78, clearVeilR));
+        let clearAmt = amount * mix(1.0, 2.20, clearVeilR);
+        let clearMag = clearAmt * (1.0 - sqrt(max(1.0 - clearBevelX * clearBevelX, 0.0))) * shortening;
+        let regMag = amount * (1.0 - sqrt(max(1.0 - bevelX * bevelX, 0.0))) * shortening;
+        let mag = mix(clearMag, regMag, regMix);
+        disp = surfaceNormal * (-mag);
+      }
+    }
+    if (convexDome && rawAmount > 0.0) {
+      let domeR = max(halfMinor, 1.0);
+      let sl = length(extSpineVec);
+      let rFrac = clamp(sl / domeR, 0.0, 1.0);
+      let domeDir = select(vec2<f32>(0.0, 0.0), extSpineVec / sl, sl > 0.0001);
+      disp = domeDir * min(rawAmount, domeR * 0.70) * (0.35 * rFrac + 0.65 * rFrac * rFrac);
+    }
+    let dropRole = select(0, i32(floor((-v_p.w + 4.0) / 16.0)), v_p.w <= -8.0);
+    let rawZoomDelta = select(select(0.0, -v_p.w, v_p.w < 0.0), (-v_p.w) - f32(dropRole) * 16.0, v_p.w <= -8.0);
+    let lensZoom = clamp(1.0 + rawZoomDelta, 1.0, 3.0);
+    var sampleBase = p;
+    if (lensZoom > 1.0001) {
+      let zoomC = select((u.gb.xy + u.gb.zw) * 0.5, in.v_rect.xy + in.v_rect.zw * 0.5, is_single_liquid || k <= 0.0);
+      let zoomMask = select(1.0, smoothstep(0.22, 0.52, inward / halfMinor), dropRole == 4);
+      let invZoom = mix(1.0, 1.0 / lensZoom, zoomMask);
+      sampleBase = zoomC + (p - zoomC) * invZoom;
+    }
+    let isRoleSlid = (dropRole == 1);
+    let isRoleSw = (dropRole == 2);
+    let isRoleSeg = (dropRole == 3);
+    let isRoleTab = (dropRole == 4);
+    let isRoleLoupe = (dropRole == 5);
+    let isModernDrop = is_drop && (dropRole >= 1) && (dropRole <= 5);
+    var snellSLip: f32 = 0.0;
+    var snellDmag: f32 = 0.0;
+    var dropHairline: f32 = 0.0;
+    var pressAmt: f32 = 0.0;
+    var menAA: f32 = 0.0;
+    var tabRimS: f32 = 0.0;
+    if (is_drop) {
+      pressAmt = clamp(in.v_c2.x, 0.0, 1.0);
+      dropHairline = (1.0 - smoothstep(0.18, 0.62, inward)) * pressAmt;
+      if (isModernDrop) {
+        let sn = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, 1.52);
+        snellSLip = sn.y;
+        snellDmag = clamp(sn.x * shortening, -halfMinor, halfMinor);
+        let dropDisp = surfaceNormal * snellDmag;
+        if (isRoleSlid && snellSLip > 0.6 && pressAmt > 0.001) {
+          menAA = 0.35 * smoothstep(0.6, 2.0, snellSLip) * pressAmt * droplet;
+        }
+        disp = mix(disp, dropDisp, droplet);
+      } else {
+        let bevelX = select(0.0, 1.0 - clamp(inward / bevel, 0.0, 1.0), bevel > 0.001);
+        let paraxialDisp = -surfaceNormal * (bevelX * bevelX * 3.6 * pressAmt);
+        var dropDisp = mix(paraxialDisp, surfaceNormal * 0.85, dropHairline);
+        let dLen = length(dropDisp);
+        if (dLen > halfMinor) { dropDisp = dropDisp * (halfMinor / dLen); }
+        disp = mix(disp, dropDisp, droplet);
+      }
+    }
+    var refractColor: vec3<f32>;
+    if (isModernDrop) {
+      let rimS = select(0.0, clamp((abs(in.v_pad.z) - 0.04) / 0.12, 0.0, 1.0) * droplet, isRoleTab);
+      tabRimS = rimS;
+      let rimW = select(0.0, 1.0 - smoothstep(-0.25, 0.25, d6), rimS > 0.0 && pressAmt > 0.001 && d6 < 0.25);
+      if (rimW > 0.0) {
+        let rimHs = halfMinor / 36.6;
+        let rimD = inward / max(rimHs, 0.001);
+        let rimLo = select(u.gb.xy, in.v_rect.xy, is_single_liquid || k <= 0.0);
+        let rimHi = select(u.gb.zw, in.v_rect.xy + in.v_rect.zw, is_single_liquid || k <= 0.0);
+        let rimOut = p - (rimLo + rimHi) * 0.5;
+        let rimOutL = length(rimOut);
+        let rimNv = select(surfaceNormal, normalize(mix(surfaceNormal, rimOut / rimOutL, 0.3)), rimOutL > 0.001);
+        let rimT = vec2<f32>(rimNv.y, -rimNv.x);
+        let uRim = clamp(rimD / 17.5, 0.0, 1.0);
+        let magBell = select(0.0, 39.0 * pow(uRim, 1.30) * pow(1.0 - uRim, 1.60), uRim > 0.0 && uRim < 1.0);
+        let rimDisp = rimNv * (magBell * rimHs * pressAmt);
+        let rimM = clamp(0.115 * rimD - 0.08, 0.0, 1.0);
+        let rimQ0 = p + rimDisp;
+        let rimMid = backdrop(mix(sampleBase + disp, rimQ0, rimS));
+        refractColor = rimMid;
+        if (rimM < 1.0) {
+          let sideScale = 0.20 + 0.80 * rimNv.y * rimNv.y;
+          let wR0 = 0.085; let wG0 = 0.380; let wB0 = 0.085;
+          var rimAcc = rimMid * vec3<f32>(wR0, wG0, wB0);
+          var sumR = wR0; var sumG = wG0; var sumB = wB0;
+          for (var rk = 1; rk <= 6; rk = rk + 1) {
+            let uu = f32(rk) / 6.0;
+            let wO = 0.05 + 0.36 * uu;
+            let wG = max(0.0, 0.24 * (1.0 - uu / 0.72));
+            let tOff = uu * 4.9 * sideScale * rimHs * pressAmt;
+            let nOff = uu * 0.42 * sideScale * rimHs * pressAmt;
+            let qA = p + rimDisp + rimNv * nOff + rimT * tOff;
+            let qB = p + rimDisp - rimNv * nOff - rimT * tOff;
+            let cA = backdrop(mix(sampleBase + disp, qA, rimS));
+            let cB = backdrop(mix(sampleBase + disp, qB, rimS));
+            rimAcc = rimAcc + vec3<f32>(cA.r * wO, (cA.g + cB.g) * wG, cB.b * wO);
+            sumR = sumR + wO; sumG = sumG + 2.0 * wG; sumB = sumB + wO;
+          }
+          rimAcc = rimAcc / vec3<f32>(sumR, sumG, sumB);
+          refractColor = mix(rimAcc, rimMid, rimM);
+        }
+        if (rimW < 1.0) { refractColor = mix(backdrop(sampleBase + disp), refractColor, rimW); }
+      } else if (abs(in.v_pad.z) > 0.001 && snellSLip > select(0.15, 0.05, isRoleLoupe) && pressAmt > 0.001) {
+        let iorR = select(1.47, 1.38, isRoleLoupe);
+        let iorB = select(1.58, 1.70, isRoleLoupe);
+        let dispR = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, iorR).x * shortening;
+        let dispB = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, iorB).x * shortening;
+        let caW = select(smoothstep(0.15, 1.20, snellSLip), smoothstep(0.05, 0.40, snellSLip), isRoleLoupe) * clamp(abs(in.v_pad.z) / 0.04, 0.0, 1.0) * droplet;
+        let dR = clamp(mix(snellDmag, dispR, caW), -halfMinor, halfMinor);
+        let dB = clamp(mix(snellDmag, dispB, caW), -halfMinor, halfMinor);
+        let dispR2 = mix(disp, surfaceNormal * dR, droplet);
+        let dispB2 = mix(disp, surfaceNormal * dB, droplet);
+        refractColor = vec3<f32>(backdrop(sampleBase + dispR2).r, backdrop(sampleBase + disp).g, backdrop(sampleBase + dispB2).b);
+      } else {
+        refractColor = backdrop(sampleBase + disp);
+      }
+    } else if (inward >= bevel || abs(in.v_pad.z) * (1.0 - regMix) * amount * u.scale <= 0.25) {
+      refractColor = backdrop(sampleBase + disp);
+    } else {
+      let ds = in.v_pad.z * 0.5 * (1.0 - regMix);
+      refractColor = vec3<f32>(backdrop(sampleBase + disp * (1.0 + ds)).r, backdrop(sampleBase + disp).g, backdrop(sampleBase + disp * (1.0 - ds)).b);
+    }
+    if (menAA > 0.01) {
+      let aaOff = select(0.35, 0.25, isModernDrop);
+      let nOff = surfaceNormal * aaOff;
+      let tOff = vec2<f32>(-surfaceNormal.y, surfaceNormal.x) * aaOff;
+      let mc = sampleBase + disp;
+      let menAvg = (backdrop(mc + nOff + tOff) + backdrop(mc + nOff - tOff) + backdrop(mc - nOff + tOff) + backdrop(mc - nOff - tOff)) * 0.25;
+      refractColor = mix(refractColor, menAvg, menAA);
+    }
+    let bgA = select(1.0, clamp(backdrop4(sampleBase + disp).a, 0.0, 1.0), u.opt_f.x > 0.5);
+    var emission = vec3<f32>(0.0);
+    var transmittance: f32 = 1.0;
+    var lift: f32 = 0.0;
+    var chromaGain: f32 = 1.0;
+    var contourStr: f32 = 0.0;
+    var contourDirAmt: f32 = 0.77;
+    var bevelShadowStr: f32 = 0.0;
+    var glintLum: f32 = 1.35;
+    var glintFaceGain: f32 = 0.25;
+    var glintVib: f32 = 1.5;
+    var fogT: f32 = 0.0;
+    var darkAdGlareW: f32 = 0.0;
+    var darkMixSaved: f32 = 0.0;
+    var brightTSaved: f32 = 0.0;
+    var regExtra: f32 = 0.0;
+    if (is_clear) {
+      emission = vec3<f32>(1.0, 1.0, 1.0) * (0.1255 * clearVeil);
+      transmittance = mix(1.0, 0.95, clearVeil);
+      lift = 0.0;
+      chromaGain = mix(1.08, 1.06, clearVeil);
+      contourStr = 0.0;
+      contourDirAmt = mix(0.32, 0.77, clearVeil);
+      bevelShadowStr = 0.0;
+      glintLum = mix(1.85, 1.35, clearVeil);
+      glintFaceGain = mix(0.14, 0.25, clearVeil);
+      glintVib = mix(2.4, 1.5, clearVeil);
+    } else if (is_adaptive) {
+      let is_inverting = (v_p.z < 0.0);
+      var val = in.v_pad.x;
+      let ad_slotted = (v_p.y > 6.1);
+      if (u.opt_f.x > 0.5) { val = val * bgA; }
+      let baseDens = mix(0.404, col.a, smoothstep(0.405, 0.46, col.a));
+      if (is_dark) {
+        let extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+        let denseT = val * solidFade;
+        fogT = denseT * 0.65;
+        brightTSaved = 0.0;
+        regExtra = extra;
+        let darkPow = pow(extra, 1.00);
+        let darkCPow = pow(extra, 1.05);
+        let darkBump = 3.5 * smoothstep(0.0, 0.16, extra) * (1.0 - smoothstep(0.22, 0.38, extra));
+        let darkEm = mix(vec3<f32>((34.0 + darkBump) / 255.0), col.rgb, pow(extra, 1.5));
+        let darkTrans = mix(0.59, 0.0, darkPow);
+        let darkLift = mix(0.55, 0.0, extra);
+        let darkChroma = mix(1.05, 0.0, darkCPow);
+        emission = darkEm;
+        transmittance = mix(darkTrans, min(darkTrans, 0.24), denseT);
+        lift = mix(darkLift, 0.10, denseT);
+        chromaGain = mix(darkChroma, 0.55, denseT);
+        darkAdGlareW = (1.0 - extra);
+        contourStr = 0.88; contourDirAmt = 1.0; bevelShadowStr = 0.036;
+        glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;
+      } else if (is_inverting && ad_slotted) {
+        let darkMix = val * solidFade;
+        fogT = 0.0;
+        darkMixSaved = darkMix;
+        let extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+        let lightPow = pow(extra, 1.35);
+        let lightBaseDens = mix(0.525, 1.0, lightPow);
+        let darkExtra = extra;
+        regExtra = mix(extra, darkExtra, darkMix);
+        let darkPow = pow(darkExtra, 1.00);
+        let darkCPow = pow(darkExtra, 1.05);
+        let darkBump = 3.5 * smoothstep(0.0, 0.16, darkExtra) * (1.0 - smoothstep(0.22, 0.38, darkExtra));
+        let lightEm = mix(vec3<f32>(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), col.rgb, extra) * lightBaseDens;
+        let darkEm = mix(vec3<f32>((34.0 + darkBump) / 255.0), vec3<f32>(32.0 / 255.0), pow(darkExtra, 1.5));
+        let lightLift = mix(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));
+        emission = mix(lightEm, darkEm, darkMix);
+        transmittance = mix(1.0 - lightBaseDens, mix(0.59, 0.0, darkPow), darkMix);
+        lift = mix(lightLift, mix(0.55, 0.0, darkExtra), darkMix);
+        chromaGain = mix(mix(1.00, 0.0, lightPow), mix(1.05, 0.0, darkCPow), darkMix);
+        contourStr = mix(0.43, 0.88, darkMix);
+        contourDirAmt = mix(0.77, 1.0, darkMix);
+        bevelShadowStr = 0.036;
+        glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;
+      } else {
+        let denseT = val * solidFade;
+        fogT = denseT * 0.60;
+        darkMixSaved = 0.0;
+        let extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+        regExtra = extra;
+        let lightPow = pow(extra, 1.35);
+        let lightBaseDens = mix(0.525, 1.0, lightPow);
+        let lightDens = mix(lightBaseDens, max(lightBaseDens, 0.74), denseT);
+        let lightLift = mix(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));
+        emission = mix(vec3<f32>(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), col.rgb, extra) * lightDens;
+        transmittance = 1.0 - lightDens;
+        lift = lightLift * (1.0 - 0.5 * denseT);
+        chromaGain = mix(mix(1.00, 0.0, lightPow), 0.55, denseT);
+        contourStr = 0.43; contourDirAmt = 0.77; bevelShadowStr = 0.036;
+        glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;
+      }
+    } else if (is_dark) {
+      let darkDens = mix(0.404, col.a, smoothstep(0.405, 0.46, col.a));
+      let extra = clamp((darkDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+      regExtra = extra;
+      let darkPow = pow(extra, 1.00);
+      let darkCPow = pow(extra, 1.05);
+      let darkBump = 3.5 * smoothstep(0.0, 0.16, extra) * (1.0 - smoothstep(0.22, 0.38, extra));
+      emission = mix(vec3<f32>((34.0 + darkBump) / 255.0), col.rgb, pow(extra, 1.5));
+      transmittance = mix(0.59, 0.0, darkPow);
+      lift = mix(0.55, 0.0, extra);
+      chromaGain = mix(1.05, 0.0, darkCPow);
+      contourStr = 0.88; contourDirAmt = 1.0; bevelShadowStr = 0.036;
+      glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;
+    } else {
+      let baseDens = mix(0.404, col.a, smoothstep(0.405, 0.46, col.a));
+      let extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+      regExtra = extra;
+      let lightPow = pow(extra, 1.35);
+      let lightDens = mix(0.525, 1.0, lightPow);
+      emission = mix(vec3<f32>(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), col.rgb, extra) * lightDens;
+      transmittance = 1.0 - lightDens;
+      lift = mix(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));
+      chromaGain = mix(1.00, 0.0, lightPow);
+      contourStr = 0.43; contourDirAmt = 0.77; bevelShadowStr = 0.036;
+      glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;
+    }
+    if (regMix > 0.001 && fogT > 0.001) {
+      let fc = sampleBase + disp;
+      let rD = mix(3.2, 4.2, fogT);
+      let s1 = backdrop(fc + vec2<f32>( rD,  rD));
+      let s2 = backdrop(fc + vec2<f32>(-rD,  rD));
+      let s3 = backdrop(fc + vec2<f32>( rD, -rD));
+      let s4 = backdrop(fc + vec2<f32>(-rD, -rD));
+      let lowC = (refractColor * 2.0 + s1 + s2 + s3 + s4) * (1.0 / 6.0);
+      let interior = select(1.0, smoothstep(0.30 * bevel, 0.85 * bevel, inward), bevel > 0.001);
+      let dampW = interior * (fogT * 0.72) * regMix;
+      refractColor = mix(refractColor, lowC, dampW);
+    }
+    if (regMix > 0.0 && regMix < 1.0) {
+      emission = mix(vec3<f32>(0.1255, 0.1255, 0.1255), emission, regMix);
+      transmittance = mix(0.95, transmittance, regMix);
+      lift = mix(0.0, lift, regMix);
+      chromaGain = mix(1.06, chromaGain, regMix);
+      contourStr = mix(0.0, contourStr, regMix);
+      contourDirAmt = mix(0.77, contourDirAmt, regMix);
+      bevelShadowStr = mix(0.0, bevelShadowStr, regMix);
+      glintLum = mix(1.35, glintLum, regMix);
+      glintFaceGain = mix(0.25, glintFaceGain, regMix);
+      glintVib = mix(1.5, glintVib, regMix);
+    }
+    let rawRefractColor = refractColor;
+    var extRimEnv = refractColor;
+    var extRimValid: f32 = 0.0;
+    var extBlurT: f32 = 0.0;
+    let extDensFade = 1.0 - smoothstep(0.35, 0.85, regExtra);
+    let extRadLen = length(extSpineVec);
+    let extRadDir = select(vec2<f32>(0.0, 1.0), extSpineVec / extRadLen, extRadLen > 0.001);
+    if (regMix > 0.001 && solidFade > 0.001 && extDensFade > 0.001 && colChroma < 0.16 && inward < 76.0) {
+      let extBlur = max(v_p.w, 0.0);
+      let extRefrSigned = min(in.v_pad.y, in.v_pad.y * (1.0 + abs(in.v_pad.z)));
+      let extRefrGate = smoothstep(-1.0, 0.0, in.v_pad.y);
+      let extMaxReach = max(3.0 * extBlur + extRefrSigned - 2.0, 0.0) * extRefrGate;
+      if (extMaxReach > 1.0) {
+        extBlurT = smoothstep(2.0, 10.0, extBlur);
+        let extBaseValid = smoothstep(1.0, 4.0, extMaxReach) * extDensFade * extRefrGate;
+        let extTintGate = 1.0 - smoothstep(0.08, 0.16, colChroma);
+        let diffTail = exp(-max(inward - 2.0, 0.0) / 30.0) * (1.0 - smoothstep(52.0, 76.0, inward));
+        let radCenterGate = smoothstep(0.18, 0.55, extRadLen / max(halfMinor, 1.0));
+        let wideGate = smoothstep(4.0, 10.0, extBlur) * smoothstep(24.0, 48.0, halfMinor) * diffTail * radCenterGate;
+        if (wideGate > 0.001) {
+          let rDir = extRadDir;
+          let tDir = vec2<f32>(-rDir.y, rDir.x);
+          let dOutNear = inward + min(mix(10.0, 22.0, extBlurT), extMaxReach * 0.60);
+          let dOutFar  = inward + min(mix(18.0, 40.0, extBlurT), extMaxReach * 0.88);
+          let spread   = min(14.0 + 0.36 * inward, extMaxReach * 0.45);
+          let dBack    = min(mix(10.0, 22.0, extBlurT), extMaxReach * 0.45);
+          let wNear = backdrop(p + rDir * dOutNear);
+          let wFarL = backdrop(p + rDir * dOutFar - tDir * spread);
+          let wFarR = backdrop(p + rDir * dOutFar + tDir * spread);
+          let wBack = backdrop(p - rDir * dBack);
+          let wideAmb = wNear * 0.24 + (wFarL + wFarR) * 0.32 + wBack * 0.12;
+          let ambDelta = smoothstep(0.008, 0.052, length(wideAmb - refractColor));
+          let ambY = luma(wideAmb);
+          let ambCh = wideAmb - vec3<f32>(ambY);
+          let ambChLen = length(ambCh);
+          let refY = luma(refractColor);
+          let refChLen = length(refractColor - vec3<f32>(refY));
+          let neutralRefGate = 1.0 - smoothstep(0.06, 0.16, refChLen);
+          let regDarkAmb = select(darkMixSaved, 1.0 - brightTSaved, is_dark);
+          let lightHeadroom = min(refY + 0.036 * diffTail * smoothstep(0.01, 0.08, ambChLen) * neutralRefGate, mix(0.995, 0.945, smoothstep(0.015, 0.08, ambChLen)));
+          let lightAmbY = clamp(lightHeadroom, 0.0, 0.995);
+          let lightAmbD = ambCh * mix(1.00, 1.48, diffTail * neutralRefGate);
+          var sLA: f32 = 1.0;
+          if (lightAmbD.r > 0.0001) { sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.r); } else if (lightAmbD.r < -0.0001) { sLA = min(sLA, lightAmbY / (-lightAmbD.r)); }
+          if (lightAmbD.g > 0.0001) { sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.g); } else if (lightAmbD.g < -0.0001) { sLA = min(sLA, lightAmbY / (-lightAmbD.g)); }
+          if (lightAmbD.b > 0.0001) { sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.b); } else if (lightAmbD.b < -0.0001) { sLA = min(sLA, lightAmbY / (-lightAmbD.b)); }
+          let lightAmbTarget = clamp(vec3<f32>(lightAmbY) + lightAmbD * clamp(sLA, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+          let darkAmbY = clamp(mix(refY, ambY, 0.65) + 0.024 * diffTail * smoothstep(0.01, 0.08, ambChLen), 0.0, 0.995);
+          let darkAmbD = ambCh * mix(0.90, 1.12, diffTail);
+          var sDA: f32 = 1.0;
+          if (darkAmbD.r > 0.0001) { sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.r); } else if (darkAmbD.r < -0.0001) { sDA = min(sDA, darkAmbY / (-darkAmbD.r)); }
+          if (darkAmbD.g > 0.0001) { sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.g); } else if (darkAmbD.g < -0.0001) { sDA = min(sDA, darkAmbY / (-darkAmbD.g)); }
+          if (darkAmbD.b > 0.0001) { sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.b); } else if (darkAmbD.b < -0.0001) { sDA = min(sDA, darkAmbY / (-darkAmbD.b)); }
+          let darkAmbTarget = clamp(vec3<f32>(darkAmbY) + darkAmbD * clamp(sDA, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+          let ambTarget = mix(lightAmbTarget, darkAmbTarget, regDarkAmb);
+          let ambStr = mix(0.48, 0.30, regDarkAmb) * neutralRefGate;
+          let ambW = ambStr * wideGate * extBaseValid * extTintGate * solidFade * regMix * ambDelta * bgA;
+          refractColor = mix(refractColor, ambTarget, ambW);
+        }
+        if (need_grad && inward < 1.3) {
+          let rimDirRaw = mix(surfaceNormal, extRadDir, 0.36 * extBlurT);
+          let rimDirLen = length(rimDirRaw);
+          let rimDir = select(surfaceNormal, rimDirRaw / rimDirLen, rimDirLen > 0.001);
+          let pEdge = p + surfaceNormal * inward;
+          let dRimNear = min(mix(6.5, 18.0, extBlurT), extMaxReach);
+          let dRimFar  = min(mix(10.0, 38.0, extBlurT), extMaxReach);
+          let rNear = backdrop(pEdge + rimDir * dRimNear);
+          let rFar  = backdrop(pEdge + rimDir * dRimFar);
+          extRimEnv = mix(rNear, rFar, mix(0.42, 0.72, extBlurT));
+          extRimValid = extBaseValid * shortening * bgA;
+        }
+      }
+    }
+    let tintDarkEnv = (1.0 - smoothstep(0.18, 0.55, luma(refractColor))) * bgA;
+    let regDarkContour = tintDarkEnv * max(select(darkMixSaved, 1.0, is_dark), smoothstep(0.08, 0.16, colChroma));
+    let regExtContour = mix(0.34, 0.85, regDarkContour) * solidFade;
+    contourStr = mix(contourStr, regExtContour, regMix);
+    let Y = luma(refractColor);
+    let regDarkOpt = select(darkMixSaved, 1.0, is_dark);
+    let transLum = clamp(Y * (1.0 + lift * (1.0 - Y)), 0.0, 1.0);
+    let Lt = clamp(transLum * transmittance, 0.0, 1.0);
+    var baseLum = Lt;
+    var kneeScale: f32 = 1.0;
+    var darkKneeW: f32 = 0.0;
+    let overlayKnee = smoothstep(0.09, 0.16, regExtra) * regMix * select(1.0, 0.0, is_adaptive);
+    darkKneeW = overlayKnee * regDarkOpt;
+    if (overlayKnee > 0.0) {
+      let lightKneeW = overlayKnee * (1.0 - regDarkOpt) * bgA;
+      let kt = transLum * 2.0;
+      let kt2 = kt * kt;
+      let kDenom = 1.0 + kt2 * kt2;
+      let kInv = pow(kDenom, -0.25);
+      let Lc = Lt * kInv;
+      let D = max(transmittance - Lt, 0.0);
+      let dt = D / 0.205;
+      let dt2 = dt * dt;
+      let dInv = pow(1.0 + dt2 * dt2, -0.25);
+      let Dc = D * dInv;
+      baseLum = Lt + (Lc - Lt) * darkKneeW + (max(transmittance - Dc, 0.0) - Lt) * lightKneeW;
+      let darkKS = pow(kDenom, -0.075);
+      kneeScale = 1.0 + (darkKS - 1.0) * darkKneeW + (dInv - 1.0) * lightKneeW;
+    }
+    var chromaVec = (refractColor - vec3<f32>(Y)) * (chromaGain * abs(v_p.z) * kneeScale);
+    if (darkAdGlareW > 0.001) {
+      if (baseLum > 0.18) {
+        let over = baseLum - 0.18;
+        let capped = 0.18 + 0.115 * (over / (over + 0.115));
+        let newLum = mix(baseLum, capped, darkAdGlareW);
+        chromaVec = chromaVec * (newLum / max(baseLum, 0.0001));
+        baseLum = newLum;
+      }
+      let testRaw = emission + vec3<f32>(baseLum) + chromaVec;
+      let peak = max(testRaw.r, max(testRaw.g, testRaw.b));
+      if (peak > 0.44) {
+        let lum0 = luma(emission) + baseLum;
+        let s = clamp((0.44 - lum0) / max(peak - lum0, 0.0001), 0.0, 1.0);
+        chromaVec = chromaVec * mix(1.0, s, darkAdGlareW);
+      }
+    }
+    let transmittedColor = vec3<f32>(baseLum) + chromaVec;
+    let rawBase = emission + transmittedColor;
+    let maxC = max(rawBase.r, max(rawBase.g, rawBase.b));
+    var legacyBase = rawBase;
+    if (maxC > 1.0) {
+      let lumL = clamp(luma(emission) + baseLum, 0.0, 0.999);
+      let sL = clamp((1.0 - lumL) / max(maxC - lumL, 0.0001), 0.0, 1.0);
+      legacyBase = vec3<f32>(lumL) + (rawBase - vec3<f32>(lumL)) * sL;
+    }
+    legacyBase = clamp(legacyBase, vec3<f32>(0.0), vec3<f32>(1.0));
+    let clearClampW = smoothstep(0.005, 0.102, col.a);
+    var baseColor = mix(legacyBase, clamp(rawBase, vec3<f32>(0.0), vec3<f32>(1.0)), clearClampW);
+    if (regMix > 0.001 && (maxC > 1.0 || min(rawBase.r, min(rawBase.g, rawBase.b)) < 0.0)) {
+      let lumR = clamp(luma(emission) + baseLum, 0.001, 0.999);
+      let dC = rawBase - vec3<f32>(lumR);
+      var s: f32 = 1.0;
+      if (dC.r > 0.0001) { s = min(s, (1.0 - lumR) / dC.r); } else if (dC.r < -0.0001) { s = min(s, lumR / (-dC.r)); }
+      if (dC.g > 0.0001) { s = min(s, (1.0 - lumR) / dC.g); } else if (dC.g < -0.0001) { s = min(s, lumR / (-dC.g)); }
+      if (dC.b > 0.0001) { s = min(s, (1.0 - lumR) / dC.b); } else if (dC.b < -0.0001) { s = min(s, lumR / (-dC.b)); }
+      let regProjected = clamp(vec3<f32>(lumR) + dC * clamp(s, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+      let projMix = mix(0.25, mix(0.08, 0.35, regDarkOpt), smoothstep(0.08, 0.16, regExtra));
+      let regMapped = mix(clamp(rawBase, vec3<f32>(0.0), vec3<f32>(1.0)), regProjected, projMix);
+      baseColor = mix(baseColor, regMapped, regMix);
+    }
+    let holeTrans = select(transmittance, min(transmittance, mix(0.295, 0.247, darkKneeW)), is_dark);
+    var ga = select(1.0, 1.0 - (1.0 - bgA) * clamp(holeTrans, 0.0, 1.0), u.opt_f.x > 0.5);
+    let isTailBubble = has_bubble && (in.v_pad.w < -0.5);
+    let prominentT = smoothstep(0.81, 0.85, col.a);
+    if (colChroma > 0.08 && col.a > 0.001) {
+      let tintW = select(mix(0.46, 0.98, smoothstep(0.40, 0.58, col.a)), col.a * 1.15, col.a <= 0.40);
+      let prominentBase = mix(baseColor, col.rgb, tintW);
+      let prominentGa = mix(ga, 1.0, tintW);
+      if (isTailBubble && prominentT < 0.999) {
+        let tClear = 1.0 - smoothstep(0.54, 0.60, col.a);
+        let refChroma = refractColor - vec3<f32>(Y);
+        let clearGlass = clamp(col.rgb * (0.635 + 0.375 * clamp(Y, 0.0, 1.0)) + refChroma * 0.24, vec3<f32>(0.0), vec3<f32>(1.0));
+        let regTintW = select(mix(0.67, 0.99, clamp((col.a - 0.65) / 0.15, 0.0, 1.0)), clamp(col.a * (0.67 / 0.65), 0.0, 0.67), col.a <= 0.65);
+        let darkFrost = vec3<f32>(34.0 / 255.0) + refractColor * 0.59;
+        let lightFrost = vec3<f32>(253.0 / 255.0) * 0.525 + refractColor * 0.475;
+        let frostedBase = mix(darkFrost, lightFrost, smoothstep(0.20, 0.65, Y));
+        let regGlass = clamp(mix(frostedBase, col.rgb, regTintW) + refChroma * mix(0.14, 0.06, clamp((col.a - 0.65) / 0.15, 0.0, 1.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+        let glassColor = mix(regGlass, clearGlass, tClear);
+        let glassGa = mix(ga, 1.0, clamp(mix(regTintW, col.a * 1.40, tClear), 0.0, 1.0));
+        baseColor = mix(glassColor, prominentBase, prominentT);
+        ga = mix(glassGa, prominentGa, prominentT);
+      } else {
+        baseColor = prominentBase;
+        ga = prominentGa;
+      }
+    }
+    var spot: f32 = 0.0;
+    if (spot_raw > 0.5) {
+      let q = spot_raw - 1.0;
+      let qx = floor(q * 0.000244140625);
+      let qy = q - qx * 4096.0;
+      let gp = in.v_rect.xy + vec2<f32>(qx * 0.5 - 256.0, qy * 0.5 - 256.0);
+      let gr = max(min(in.v_rect.z, in.v_rect.w) * 1.5, 64.0);
+      spot = 1.0 - smoothstep(gr * 0.1, gr, length(p - gp));
+      let spotGain = select(0.08, 0.16, isTailBubble && colChroma > 0.08 && prominentT < 0.999);
+      baseColor = clamp(baseColor + vec3<f32>(spotGain * spot), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    var rn = vec2<f32>(0.0, 0.0);
+    var tangency: f32 = 0.0;
+    if (need_grad) {
+      let la = u.glight;
+      rn = vec2<f32>(surfaceNormal.x * la.x + surfaceNormal.y * la.y, -surfaceNormal.x * la.y + surfaceNormal.y * la.x);
+      tangency = abs(rn.x);
+    }
+    var result = baseColor;
+    if (bevelShadowStr >= 0.001 && inward < 23.0) {
+      let lightFacing = -rn.y;
+      let shadowShift = 6.0 * lightFacing;
+      let penumbra = 2.0 * shadowShift;
+      let bevelLeading = select(1.0, smoothstep(0.0, penumbra, inward), penumbra > 0.001);
+      let bevelFalloff = 1.0 - smoothstep(0.0, 16.0, inward - shadowShift);
+      let wrappedFacing = smoothstep(0.0, 1.0, lightFacing * 0.5 + 0.5);
+      let bevelDir = mix(1.0, wrappedFacing, 0.5);
+      let bevelShadow = clamp(bevelLeading * bevelFalloff * bevelDir * bevelShadowStr, 0.0, 1.0);
+      result = max(result - transmittedColor * bevelShadow, vec3<f32>(0.0));
+    }
+    let clearVeilC = smoothstep(0.005, 0.102, col.a);
+    if (in.v_c2.x > 0.01 && inward < 6.0 && regMix < 0.999) {
+      let glintProfile = mix(
+        clamp(1.0 - inward / 1.2, 0.0, 1.0) + 0.21 * clamp(1.0 - inward / 4.8, 0.0, 1.0),
+        clamp(1.0 - inward / 1.35, 0.0, 1.0) + 0.24 * clamp(1.0 - inward / 5.5, 0.0, 1.0),
+        clearVeilC
+      );
+      let dirLobe = pow(max(1.0 - tangency, 0.0), mix(0.85, 1.35, clearVeilC));
+      let lobe = mix(mix(0.30, 0.08, clearVeilC), 1.0, dirLobe);
+      let tabRimAmt = droplet * select(0.0, clamp((abs(in.v_pad.z) - 0.04) / 0.12, 0.0, 1.0), isRoleTab);
+      let glintGain = max(0.58 * clearVeilC, 0.44 * tabRimAmt);
+      let glint = clamp(in.v_c2.x * glintGain * lobe * glintProfile + spot * 0.08 * glintProfile, 0.0, 1.0) * (1.0 - regMix);
+      let resLum = luma(result);
+      let glintTarget = vec3<f32>(glintLum) + result * glintFaceGain + (result - vec3<f32>(resLum)) * glintVib;
+      result = clamp(mix(result, glintTarget, glint), vec3<f32>(0.0), vec3<f32>(1.0));
+      ga = mix(ga, 1.0, glint);
+    }
+    let clrWallW = clearVeilC * (1.0 - regMix);
+    if (clrWallW > 0.001 && inward < 4.0) {
+      let clrAcross = pow(max(1.0 - rn.y * rn.y, 0.0), 1.8);
+      let clrInvS = 1.0 / max(u.scale, 1.0);
+      let clrW0 = mix(max(0.20, 0.50 * clrInvS), max(0.28, 0.75 * clrInvS), clrAcross);
+      let clrL  = mix(0.06, 0.12, clrAcross);
+      let clrCov = mb_bevel_cov(sd_px, u.scale, clrW0, clrL);
+      let clrHair = clamp(clrCov / max(materialAlpha, 0.001), 0.0, 1.0) * clrAcross * clrWallW;
+      if (clrHair > 0.001) {
+        let clrEnv = backdrop(p + surfaceNormal * 1.2);
+        let clrBrightGate = smoothstep(0.55, 0.90, luma(clrEnv)) * 0.55;
+        let clrWall = pow(max(clrEnv, vec3<f32>(1e-6)), vec3<f32>(1.75)) * 0.695;
+        result = mix(result, clrWall, clrHair * clrBrightGate);
+      }
+    }
+    if (regMix > 0.001) {
+      let regDark = select(darkMixSaved, 1.0, is_dark);
+      let regDarkRim = regDark * tintDarkEnv;
+      let tintChroma = smoothstep(0.08, 0.16, colChroma);
+      if (in.v_c2.x > 0.01 && inward < 12.0 && solidFade > 0.001) {
+        let along = -rn.y;
+        let lit = max(along, 0.0);
+        let opp = max(-along, 0.0);
+        let lit2 = lit * lit;
+        let opp2 = opp * opp;
+        let diagPos = max(rn.x * rn.y, 0.0) * 2.0;
+        let diagNeg = max(-rn.x * rn.y, 0.0) * 2.0;
+        let regLobe = 1.0 * (lit2 * lit2) + mix(0.96, 0.94, regDark) * (opp2 * opp2) + mix(0.22, 0.30, regDark) * (diagPos * diagPos) + mix(0.18, 0.24, regDark) * (diagNeg * diagNeg) + 0.06 * regDark;
+        let regCore = exp(-max(0.0, inward - 0.15) / 0.55);
+        let regTailLight = exp(-inward / 2.2);
+        let regTailDark  = exp(-inward / 3.8);
+        let regTail = mix(regTailLight, regTailDark, regDark);
+        let resY = luma(result);
+        let regEaseLight = 1.0 / max(1.0 - 0.75 * resY, 0.25);
+        let regEase = mix(regEaseLight, pow(max(1.0 - resY, 0.0), 0.25), regDarkRim);
+        let regRimGain = 1.0 * clamp(in.v_c2.x / 0.6, 0.0, 1.5);
+        let regCoreW = mix(0.21, 0.24, regDark) * (1.0 - tintChroma);
+        let regTailW = mix(0.030, 0.055, regDark) * (1.0 - tintChroma);
+        var lipY = resY;
+        if (inward < 3.0 && regDarkRim < 0.999 && tintChroma < 0.999) {
+          let tang = vec2<f32>(-surfaceNormal.y, surfaceNormal.x) * 3.0;
+          let lt1 = backdrop(sampleBase + disp + tang);
+          let lt2 = backdrop(sampleBase + disp - tang);
+          let avgBgY = (Y + luma(lt1) + luma(lt2)) * (1.0 / 3.0);
+          lipY = clamp(luma(emission) + clamp(avgBgY * (1.0 + lift * (1.0 - avgBgY)) * transmittance, 0.0, 1.0), 0.0, 1.0);
+        }
+        let brightLip = smoothstep(0.77, 0.92, lipY) * (1.0 - regDarkRim) * (1.0 - tintChroma);
+        let lipProfile = exp(-max(0.0, inward - 0.70) / 0.55);
+        let tailShort = select(1.0, shortening, in.v_pad.w < -0.5);
+        let regRim = (regRimGain * regLobe * (regEase * (regCoreW * regCore + regTailW * regTail) + 0.72 * brightLip * lipProfile) + spot * 0.10 * regCore) * solidFade * regMix * tailShort;
+        let regDarkEff = select(darkMixSaved, 1.0 - brightTSaved, is_dark);
+        let extRimCoreMask = 1.0 - smoothstep(0.55, 0.95, inward);
+        let rimSrc = mix(refractColor, extRimEnv, extRimValid * extRimCoreMask * (1.0 - tintChroma));
+        let rimSrcY = luma(rimSrc);
+        let rimSrcChroma = rimSrc - vec3<f32>(rimSrcY);
+        let rimPeak = max(0.0, max(rimSrcChroma.r, max(rimSrcChroma.g, rimSrcChroma.b)));
+        let extRimW = extRimValid * extRimCoreMask * (1.0 - tintChroma);
+        let rimTarget = clamp(vec3<f32>(1.0 - rimPeak * 0.25 * extRimW) + rimSrcChroma * mix(1.0, mix(1.12, 1.40, regDarkEff), extRimW), vec3<f32>(0.0), vec3<f32>(1.0));
+        var neutralRimRes = mix(result, rimTarget, clamp(regRim, 0.0, 1.0));
+        var gaRim = mix(ga, 1.0, clamp(regRim, 0.0, 1.0));
+        if (extRimValid > 0.001 && inward < 1.2 && tintChroma < 0.999) {
+          let extRimGate = smoothstep(0.0, 0.6, in.v_c2.x);
+          let extDiff = smoothstep(0.02, 0.18, length(extRimEnv - rawRefractColor));
+          let extLip = exp(-inward / 0.28) * (1.0 - smoothstep(0.65, 1.05, inward));
+          let extDir = mix(0.62, 1.0, min(abs(rn.y) * 1.15, 1.0));
+          let extY = luma(extRimEnv);
+          let extCh = extRimEnv - vec3<f32>(extY);
+          let lightLum = clamp(mix(0.985, extY, mix(0.24, 0.14, extBlurT)), 0.84, 0.985);
+          let lightD = extCh * mix(0.95, 0.55, extBlurT);
+          var sL: f32 = 1.0;
+          if (lightD.r > 0.0001) { sL = min(sL, (1.0 - lightLum) / lightD.r); } else if (lightD.r < -0.0001) { sL = min(sL, lightLum / (-lightD.r)); }
+          if (lightD.g > 0.0001) { sL = min(sL, (1.0 - lightLum) / lightD.g); } else if (lightD.g < -0.0001) { sL = min(sL, lightLum / (-lightD.g)); }
+          if (lightD.b > 0.0001) { sL = min(sL, (1.0 - lightLum) / lightD.b); } else if (lightD.b < -0.0001) { sL = min(sL, lightLum / (-lightD.b)); }
+          let extReflLight = clamp(vec3<f32>(lightLum) + lightD * clamp(sL, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+          let darkLum = clamp(extY * 1.28 + 0.16, 0.0, 0.90);
+          let darkD = extCh * mix(2.15, 2.75, extBlurT);
+          var sD: f32 = 1.0;
+          if (darkD.r > 0.0001) { sD = min(sD, (1.0 - darkLum) / darkD.r); } else if (darkD.r < -0.0001) { sD = min(sD, darkLum / (-darkD.r)); }
+          if (darkD.g > 0.0001) { sD = min(sD, (1.0 - darkLum) / darkD.g); } else if (darkD.g < -0.0001) { sD = min(sD, darkLum / (-darkD.g)); }
+          if (darkD.b > 0.0001) { sD = min(sD, (1.0 - darkLum) / darkD.b); } else if (darkD.b < -0.0001) { sD = min(sD, darkLum / (-darkD.b)); }
+          let extReflDark = clamp(vec3<f32>(darkLum) + darkD * clamp(sD, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+          let extRefl = mix(extReflLight, extReflDark, regDarkEff);
+          let extMixW = clamp(mix(mix(0.65, 0.52, extBlurT), mix(0.88, 0.86, extBlurT), regDarkEff) * extRimGate * extDir * extLip * extDiff * extRimValid * solidFade * regMix * (1.0 - tintChroma), 0.0, 0.90);
+          neutralRimRes = mix(neutralRimRes, extRefl, extMixW);
+          gaRim = mix(gaRim, 1.0, extMixW);
+        }
+        if (tintChroma > 0.001) {
+          let stainedT = select(0.0, 1.0 - smoothstep(0.81, 0.85, col.a), isTailBubble);
+          let lightEnv = smoothstep(0.45, 0.85, Y) * stainedT;
+          let tintCore = exp(-inward / 0.80);
+          let tintTail = exp(-inward / 3.2);
+          let lightRimMask = mix(1.0, smoothstep(0.38, 0.65, inward) * 0.40, lightEnv);
+          let tintRimAmt = clamp(regRimGain * regLobe * (0.95 * tintCore + 0.12 * tintTail) * solidFade * regMix * tailShort * lightRimMask, 0.0, 1.0);
+          let rLin = pow(max(result, vec3<f32>(0.0)), vec3<f32>(2.2));
+          let brightTint = smoothstep(0.40, 0.70, resY);
+          var tintLit = pow(clamp(rLin * (1.0 + mix(1.05, 0.65, brightTint) * tintRimAmt) + vec3<f32>(mix(0.007, 0.002, brightTint) * tintRimAmt), vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+          if (stainedT > 0.001) {
+            let tReg = smoothstep(0.54, 0.62, col.a);
+            let outerDarkW = (1.0 - smoothstep(0.28, 0.58, inward)) * lightEnv * solidFade * regMix;
+            tintLit = tintLit * mix(1.0, 0.86, outerDarkW);
+            let tintPeak = smoothstep(0.38, 0.62, inward) * exp(-max(0.0, inward - 0.65) / 0.55);
+            let tintEdge = exp(-inward / 0.55);
+            let rimProfile = mix(tintEdge, tintPeak, lightEnv);
+            let rimStrength = mix(1.0, 0.82, lightEnv);
+            let rimAmt = clamp(regRimGain * (regLobe * 0.68 + 0.10) * rimProfile * rimStrength * solidFade * regMix * stainedT * tailShort, 0.0, 0.68);
+            let specCol = clamp(col.rgb * mix(1.65, 1.45, tReg) + vec3<f32>(mix(0.24, 0.12, tReg)), vec3<f32>(0.0), vec3<f32>(1.0));
+            tintLit = mix(tintLit, specCol, rimAmt);
+          }
+          result = mix(neutralRimRes, tintLit, tintChroma);
+          ga = mix(gaRim, mix(ga, 1.0, tintRimAmt), tintChroma);
+        } else {
+          result = neutralRimRes;
+          ga = gaRim;
+        }
+      }
+    }
+    if (isModernDrop) {
+      let backdropLuma = clamp(Y, 0.0, 1.0);
+      let brightBg = smoothstep(0.35, 0.75, backdropLuma);
+      let liftGain = select(select(select(0.098, 0.014, isRoleSeg), 0.025, isRoleTab), 0.020, isRoleLoupe);
+      var dropRes = clamp(refractColor + vec3<f32>(liftGain * pressAmt * (1.0 - backdropLuma)), vec3<f32>(0.0), vec3<f32>(1.0));
+      let domeScale = clamp(in.v_rect.w / 38.4, 0.80, 1.35);
+      let sizeGate = smoothstep(28.0, 36.0, in.v_rect.w);
+      let roleVol = select(select(select(1.0, mix(0.32, 0.30, brightBg), isRoleTab), 0.65, isRoleSeg), 0.0, isRoleLoupe);
+      let upperFace = smoothstep(-0.15, 0.85, -surfaceNormal.y);
+      let qTop = (inward - 8.5 * domeScale) / (6.2 * domeScale);
+      let topEnv = exp(-qTop * qTop) * upperFace * smoothstep(0.55, 1.80, inward);
+      dropRes = dropRes * (1.0 - mix(0.20, 0.082, brightBg) * roleVol * sizeGate * pressAmt * topEnv);
+      let sideArc = pow(max(abs(surfaceNormal.x), 0.0), 1.6);
+      let sideEnv = exp(-max(inward - 1.5, 0.0) / 4.2) * smoothstep(0.25, 1.20, inward);
+      let sideVol = select(select(select(1.0, mix(0.25, 0.28, brightBg), isRoleTab), 0.55, isRoleSeg), 0.0, isRoleLoupe);
+      dropRes = dropRes * (1.0 - mix(0.16, 0.065, brightBg) * sideVol * sizeGate * pressAmt * sideArc * sideEnv);
+      let lowerFace = smoothstep(0.10, 0.85, surfaceNormal.y);
+      let lowEnv = exp(-max(inward - 2.0, 0.0) / 5.5) * smoothstep(0.50, 1.60, inward);
+      let lowVol = select(select(select(1.0, mix(0.30, 0.60, brightBg), isRoleTab), 0.45, isRoleSeg), mix(0.65, 0.45, brightBg), isRoleLoupe);
+      dropRes = clamp(dropRes + vec3<f32>(mix(0.032, 0.025, brightBg) * lowerFace * lowEnv * lowVol * sizeGate * pressAmt), vec3<f32>(0.0), vec3<f32>(1.0));
+      if (isRoleTab && tabRimS > 0.001 && pressAmt > 0.001 && inward < 14.0) {
+        let wallBand = smoothstep(1.4, 4.2, inward) * (1.0 - smoothstep(8.2, 13.5, inward));
+        let dirShade = mix(0.38, 1.0, smoothstep(-0.55, 0.75, -surfaceNormal.y) * 0.62 + 0.38 * abs(surfaceNormal.x));
+        dropRes = dropRes * (1.0 - mix(0.14, 0.036, brightBg) * wallBand * dirShade * pressAmt * tabRimS);
+        let botGlow = smoothstep(0.15, 0.90, surfaceNormal.y) * smoothstep(0.8, 2.6, inward) * (1.0 - smoothstep(5.0, 11.0, inward));
+        dropRes = clamp(dropRes + vec3<f32>(mix(0.044, 0.026, brightBg) * botGlow * pressAmt * tabRimS), vec3<f32>(0.0), vec3<f32>(1.0));
+      }
+      let isThinLens = isRoleTab || isRoleLoupe;
+      if (pressAmt > 0.001 && inward < 12.0) {
+        let litTop = max(-surfaceNormal.y, 0.0);
+        let litBot = max(surfaceNormal.y, 0.0);
+        let lobeFloor = select(select(0.05, 0.14, isRoleLoupe), mix(0.10, 0.28, tabRimS), isRoleTab);
+        let dirLobe = 0.96 * (litTop * litTop * litTop) + 1.00 * (litBot * litBot * litBot) + lobeFloor;
+        let rimStart = select(0.45, 0.60, isRoleSw);
+        let rimPeak  = select(0.75, 0.95, isRoleSw);
+        let rimRise = smoothstep(rimStart, rimPeak, inward);
+        let rimInset = max(inward - rimPeak, 0.0);
+        let rimEnv = rimRise * (0.90 * exp(-rimInset / 0.36) + 0.12 * exp(-rimInset / 1.15));
+        let tabRimBoost = select(select(0.24, 0.34, isRoleLoupe), mix(0.28, 0.52, tabRimS), isRoleTab);
+        let tabRimBright = select(select(0.14, 0.34, isRoleLoupe), mix(0.34, 0.58, tabRimS), isRoleTab);
+        let rimStr = mix(tabRimBoost, tabRimBright, brightBg) * dirLobe * rimEnv * pressAmt;
+        dropRes = mix(dropRes, vec3<f32>(1.0), clamp(rimStr, 0.0, 1.0));
+      }
+      let across = pow(max(1.0 - surfaceNormal.y * surfaceNormal.y, 0.0), 1.35);
+      let invS = 1.0 / max(u.scale, 1.0);
+      let hsWall = clamp(halfMinor / 19.2, 0.72, 1.25);
+      let w0_top = select(select(0.24, mix(0.18, 0.20, brightBg), isThinLens), 0.30, isRoleSw) * hsWall;
+      let w0_side = select(max(0.52 * hsWall, 1.55 * invS), max(0.24 * hsWall, 0.95 * invS), isThinLens);
+      let w0_eff = mix(w0_top, w0_side, across);
+      let L_eff  = select(mix(0.12, 0.42, across), mix(mix(0.08, 0.13, across), mix(0.10, 0.13, across), brightBg), isThinLens) * hsWall;
+      let wallCov = mb_bevel_cov(sd_px, u.scale, w0_eff, L_eff);
+      let wallRaw = clamp(wallCov / max(materialAlpha, 0.001), 0.0, 1.0);
+      let wallBlend = wallRaw * select(0.94, 0.82, isThinLens) * pressAmt;
+      if (wallBlend > 0.001) {
+        let envBg = backdrop(p + surfaceNormal * 1.2);
+        let envY = luma(envBg);
+        let envChroma = max(envBg.r, max(envBg.g, envBg.b)) - min(envBg.r, min(envBg.g, envBg.b));
+        let brightEnv = smoothstep(0.35, 0.75, envY);
+        let satEnv = smoothstep(0.10, 0.35, envChroma);
+        let wallMix = select(wallBlend, wallRaw * mix(mix(0.62, 0.56, tabRimS), mix(0.92, 0.76, tabRimS), brightEnv) * pressAmt, isThinLens);
+        let tabMulDark = mix(0.50, 0.62, tabRimS);
+        let tabMulBright = mix(mix(0.79, 0.72, across), mix(0.84, 0.79, across), tabRimS);
+        let neutralMul = select(mix(0.26, mix(0.80, 0.72, across), brightEnv), mix(tabMulDark, tabMulBright, brightEnv), isThinLens);
+        let neutralTint = envBg * neutralMul;
+        let satTint = pow(max(envBg, vec3<f32>(0.0001)), vec3<f32>(1.25)) * mix(0.72, 0.84, select(0.0, tabRimS, isRoleTab));
+        dropRes = mix(dropRes, mix(neutralTint, satTint, satEnv), wallMix);
+      }
+      if (!isRoleLoupe && pressAmt > 0.001 && inward < 12.0 && abs(in.v_pad.z) > 0.005) {
+        let chromaGate = smoothstep(0.005, 0.04, abs(in.v_pad.z));
+        let pBand = smoothstep(0.45, 0.75, inward) * (1.0 - smoothstep(1.35, 2.20, inward)) * pressAmt * chromaGate * (1.0 - tabRimS);
+        let hw = smoothstep(0.35, 0.85, abs(surfaceNormal.x));
+        let pDark = mix(vec3<f32>(-0.025, 0.015, 0.045), vec3<f32>(0.048, 0.012, -0.032), hw);
+        let pLight = mix(vec3<f32>(-0.085, 0.0, 0.0), vec3<f32>(-0.015, -0.075, -0.135), hw);
+        let pAdd = mix(pDark, pLight, brightBg);
+        dropRes = clamp(dropRes + pAdd * pBand, vec3<f32>(0.0), vec3<f32>(1.0));
+      }
+      result = mix(result, dropRes, droplet);
+    } else if (is_drop) {
+      let backdropLuma = clamp(Y, 0.0, 1.0);
+      let brightBg = smoothstep(0.35, 0.75, backdropLuma);
+      let liftGain = select(select(0.101, 0.008, isRoleSeg), 0.025, isRoleTab);
+      let lensLift = liftGain * pressAmt * (1.0 - backdropLuma) * (1.0 - dropHairline);
+      result = clamp(result + vec3<f32>(lensLift), vec3<f32>(0.0), vec3<f32>(1.0));
+      let domeScale = clamp(in.v_rect.w / 38.0, 0.85, 1.35);
+      let sizeGate = smoothstep(28.0, 36.0, in.v_rect.w);
+      let upperFace = smoothstep(0.0, 0.75, -surfaceNormal.y);
+      let qDome = (inward - 9.2 * domeScale) / (5.6 * domeScale);
+      let domeEnv = exp(-qDome * qDome) * upperFace * smoothstep(0.65, 1.85, inward);
+      let domeStr = mix(0.196, 0.086, brightBg) * sizeGate;
+      result = result * (1.0 - domeStr * domeEnv * pressAmt);
+      let lightSh = smoothstep(0.75, 1.80, inward) * (1.0 - smoothstep(4.5, 8.5, inward)) * upperFace * brightBg * sizeGate;
+      result = result * (1.0 - 0.032 * lightSh * pressAmt);
+      if (pressAmt > 0.001 && inward < 12.0) {
+        let along = surfaceNormal.y;
+        let lit = max(along, 0.0);
+        let opp = max(-along, 0.0);
+        let lobe = 1.0 * (lit * lit * lit) + 1.0 * (opp * opp * opp) + 0.14;
+        let insetPt = max(0.0, inward - 0.60);
+        let core = exp(-insetPt / 0.48);
+        let shoulder = exp(-insetPt / 1.8);
+        let ease = pow(max(1.0 - clamp(luma(result), 0.0, 1.0), 0.0), 0.30);
+        let rimGain = select(select(1.0, 0.75, isRoleTab), 0.85, isRoleSeg);
+        let rimLight = pressAmt * rimGain * lobe * ease * (0.205 * core + 0.025 * shoulder) * (1.0 - dropHairline);
+        result = mix(result, vec3<f32>(1.0), clamp(rimLight, 0.0, 1.0));
+      }
+      if (isRoleSeg && pressAmt > 0.01) {
+        let prismBand = smoothstep(0.40, 0.80, inward) * (1.0 - smoothstep(1.15, 1.85, inward)) * (1.0 - dropHairline) * pressAmt;
+        if (prismBand > 0.001) {
+          let hW = smoothstep(0.35, 0.85, abs(surfaceNormal.x));
+          let rawD = mix(vec3<f32>(-0.045, 0.015, 0.030), vec3<f32>(0.075, -0.015, -0.060), hW);
+          let darkPrism = (rawD - vec3<f32>(luma(rawD))) * 0.60 * prismBand;
+          let lightPrism = mix(vec3<f32>(-0.068, 0.0, 0.0), vec3<f32>(-0.055, -0.148, -0.188), hW) * prismBand;
+          let pD = mix(darkPrism, lightPrism, brightBg);
+          var sP: f32 = 1.0;
+          if (pD.r > 0.0001) { sP = min(sP, (1.0 - result.r) / pD.r); } else if (pD.r < -0.0001) { sP = min(sP, result.r / (-pD.r)); }
+          if (pD.g > 0.0001) { sP = min(sP, (1.0 - result.g) / pD.g); } else if (pD.g < -0.0001) { sP = min(sP, result.g / (-pD.g)); }
+          if (pD.b > 0.0001) { sP = min(sP, (1.0 - result.b) / pD.b); } else if (pD.b < -0.0001) { sP = min(sP, result.b / (-pD.b)); }
+          result = clamp(result + pD * clamp(sP, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+      }
+      if (dropHairline > 0.001) {
+        let across = pow(max(1.0 - surfaceNormal.y * surfaceNormal.y, 0.0), 1.75);
+        let shadeTB = mix(0.047, 0.161, brightBg);
+        let shadeEnds = mix(0.063, 0.239, brightBg);
+        let shade = mix(shadeTB, shadeEnds, across) * pressAmt;
+        result = max(result - vec3<f32>(shade * dropHairline), vec3<f32>(0.0));
+      }
+    }
+    result = clamp(result + vec3<f32>(mb_dither(p * u.scale) / 255.0), vec3<f32>(0.0), vec3<f32>(1.0));
+    var extUseCov = ext_cov;
+    var contourDir = mix(1.0, tangency, contourDirAmt);
+    if (outward > -0.5 && regMix > 0.001 && solidFade > 0.001) {
+      let extAcross = pow(max(1.0 - rn.y * rn.y, 0.0), mix(1.6, 2.2, regDarkContour));
+      let extRegDir = mix(mix(0.30, 1.0, extAcross), extAcross, regDarkContour);
+      let extW0 = mix(0.28, 0.36, extAcross);
+      let extL  = mix(0.08, 0.14, extAcross);
+      let regExtCov = mb_bevel_cov(outward, u.scale, extW0, extL);
+      extUseCov = mix(ext_cov, regExtCov, regMix);
+      contourDir = mix(contourDir, extRegDir, regMix);
+    }
+    let extTintSuppress = select(1.0, mix(1.0 - smoothstep(0.08, 0.16, colChroma), 1.0, prominentT), isTailBubble);
+    let extA = extUseCov * contourStr * contourDir * extTintSuppress * in.v_c2.w;
+    let visA = materialAlpha * in.v_c2.w;
+    if (u.opt_f.x > 0.5) { ga = max(ga, max(result.r, max(result.g, result.b))); }
+    o = vec4<f32>(result * visA, clamp(visA * ga + extA, 0.0, 1.0));
+    return o * cover;
+  }
+
+  if (kind == 8) {
+    let s_rr = select(vec4<f32>(v_p.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
+    let d8 = sd_rr(p, in.v_rect, s_rr);
+    let materialAlpha = clamp(0.5 - d8 * u.scale, 0.0, 1.0);
+    if (materialAlpha < 0.005) { discard; }
+    let halfMinor = max(min(in.v_rect.z, in.v_rect.w) * 0.5, 1.0);
+    let inward = max(-d8, 0.0);
+    let rawBevel = max(in.v_c2.y, 0.0);
+    let rawAmount = max(in.v_c2.z, 0.0);
+    let lensScale = min(1.0, halfMinor / max(rawBevel, 0.001));
+    let bevel = rawBevel * lensScale;
+    let amount = rawAmount * lensScale;
+    var disp = vec2<f32>(0.0, 0.0);
+    if (inward < bevel && bevel > 0.001 && amount > 0.001) {
+      let e = 0.5;
+      let grad = vec2<f32>(
+        sd_rr(p + vec2<f32>(e, 0.0), in.v_rect, s_rr) - sd_rr(p - vec2<f32>(e, 0.0), in.v_rect, s_rr),
+        sd_rr(p + vec2<f32>(0.0, e), in.v_rect, s_rr) - sd_rr(p - vec2<f32>(0.0, e), in.v_rect, s_rr)
+      ) / (2.0 * e);
+      let gradLen = length(grad);
+      let surfaceNormal = select(vec2<f32>(0.0, 0.0), grad / gradLen, gradLen > 0.0001);
+      let shortening = sqrt(clamp(gradLen, 0.0, 1.0));
+      let bevelX = 1.0 - clamp(inward / bevel, 0.0, 1.0);
+      let curve = select(1.0 - sqrt(max(1.0 - bevelX * bevelX, 0.0)), bevelX * bevelX, v_p.w <= 0.05);
+      let mag = amount * curve * shortening;
+      disp = surfaceNormal * (-mag);
+    }
+    let uv = (p + disp) * u.map.xy + u.map.zw;
+    var fg = vec4<f32>(0.0);
+    if (uv.x >= u.uvc.x && uv.x <= u.uvc.z && uv.y >= u.uvc.y && uv.y <= u.uvc.w) {
+      fg = textureSampleLevel(u_bd, s_bd, uv, 0.0);
+    }
+    o = fg * (materialAlpha * col.a);
+    return o * cover;
+  }
+
+  if (kind == 17) {
+    let lp = in.v_ramp.xy;
+    let sz = max(v_p.zw, vec2<f32>(1e-6));
+    let edge = clamp(0.5 - ld17 / fw17, 0.0, 1.0);
+    let uv = in.v_c2.xy + clamp(lp / sz, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
+    let dudx = (d_lp_dx / sz) * in.v_c2.zw;
+    let dudy = (d_lp_dy / sz) * in.v_c2.zw;
+    var pic = textureSampleGrad(u_img, s_img, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
+    pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
+    o = pic * (col.a * edge);
+    return o * cover;
+  }
+
+  let hs = in.v_rect.zw * 0.5;
+  let c = in.v_rect.xy + hs;
+  let band = 1.0 + 2.0 / u.scale + select(max(v_p.z, 0.0), max(v_p.w, 0.5), kind == 2);
+  let rad = mb_corner_of(p - c, in.v_rr);
+  var d = mb_sd_box(p - c, hs, rad, band);
+
+  let tail_05 = (!SHORT_CLIP) && (kind == 0 || kind == 5) && (in.v_pad.w < -0.5) && (in.v_pad.w > -2.5) && (in.v_pad.y == 0.0) && (in.v_pad.z == 0.0);
+  let s_rr0 = select(vec4<f32>(v_p.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
+  if (!SHORT_CLIP) {
+    if (tail_05) {
+      d = sd_bubble_shape(p, in.v_rect, s_rr0, in.v_pad.w);
+    } else if ((kind == 0 && in.v_pad.w >= 0.0) || kind == 5) {
+      d = notch_cut(d, p, in.v_rect, in.v_pad);
+    }
+  }
+
+  if (kind == 4) {
+    let uv = in.v_c2.xy + clamp((p - in.v_rect.xy) / in.v_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0)) * in.v_c2.zw;
+    let inv_rect = vec2<f32>(1.0) / max(in.v_rect.zw, vec2<f32>(1e-6));
+    let dudx = dpdx_p * inv_rect * in.v_c2.zw;
+    let dudy = dpdy_p * inv_rect * in.v_c2.zw;
+    var pic = mb_sample_pic(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
+    var edge = clamp(0.5 - d * u.scale, 0.0, 1.0);
+    if (in.v_pad.z > 0.5) {
+      let size = in.v_rect.zw / in.v_c2.zw;
+      let lo = in.v_rect.xy - in.v_c2.xy * size;
+      let hi = lo + size;
+      var a = lo - p;
+      var b = p - hi;
+      if (in.v_c2.x >= 0.0) { a.x = -1e9; }
+      if (in.v_c2.y >= 0.0) { a.y = -1e9; }
+      if (in.v_c2.x + in.v_c2.z <= 1.0) { b.x = -1e9; }
+      if (in.v_c2.y + in.v_c2.w <= 1.0) { b.y = -1e9; }
+      let q = max(a, b);
+      let pd = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+      pic = pic * (in.v_pad.w * clamp(0.5 - pd * u.scale, 0.0, 1.0));
+      pic = pic + vec4<f32>(col.rgb * in.v_pad.y, in.v_pad.y) * (1.0 - pic.a);
+      if (in.v_pad.x < 0.5 && max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) <= 0.0 &&
+          max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0 &&
+          all(in.v_clip.xy >= in.v_rect.xy) && all(in.v_clip.zw <= in.v_rect.xy + in.v_rect.zw)) {
+        edge = 1.0;
+      }
+    } else if (in.v_pad.z < -0.5) {
+      pic = vec4<f32>(col.rgb * pic.a, pic.a);
+    } else if (v_p.z > 0.0) {
+      let inner = clamp(0.5 - (d + v_p.z) * u.scale, 0.0, 1.0);
+      let bc = vec4<f32>(col.rgb, 1.0) * in.v_pad.y;
+      pic = mix(bc + pic * (1.0 - bc.a), pic, inner);
+    } else {
+      pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
+    }
+    o = pic * (col.a * edge);
+    return o * cover;
+  }
+
+  if (kind == 2) {
+    if (in.v_c2.x < -0.5) {
+      let q = p - c - in.v_c2.yz;
+      let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
+      let r0 = mb_corner_of(q, in.v_rr);
+      let hr_abs = max(abs(r0) - in.v_c2.w, 0.0);
+      let hr = select(hr_abs, -hr_abs, r0 < 0.0);
+      let inb = clamp(0.5 - d * u.scale, 0.0, 1.0);
+      let sa = select(
+        max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0),
+        inb * (1.0 - mb_shadow(q, hh, hr, v_p.w)),
+        v_p.w > 0.0
+      );
+      o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
+      return o * cover;
+    }
+    var a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));
+    if (in.v_c2.x > 0.5) {
+      let q = p - c + vec2<f32>(0.0, in.v_c2.y);
+      let db = mb_sd_box(q, hs, mb_corner_of(q, in.v_rr), band);
+      a = a * clamp(0.5 + db * u.scale, 0.0, 1.0);
+    }
+    o = vec4<f32>(col.rgb, 1.0) * (col.a * a);
+    return o * cover;
+  }
+
+  let a = clamp(0.5 - d * u.scale, 0.0, 1.0);
+  if (kind == 5) {
+    var g3 = backdrop(p);
+    let u_soft = smoothstep(0.0, 1.0, fade_r);
+    let soft_w = pow(u_soft, 1.75);
+    let ps = select(1.0, soft_w, prog_glass);
+    let sat = select(v_p.z, mix(1.0, v_p.z, ps), prog_glass);
+    g3 = max(mix(vec3<f32>(luma(g3)), g3, sat), vec3<f32>(0.0));
+    let ta = select(col.a, col.a * soft_w, prog_glass);
+    g3 = g3 * (1.0 - ta) + col.rgb * ta;
+    if (in.v_c2.x + in.v_c2.y + in.v_c2.z > 0.0) {
+      let edge = clamp(0.5 + (d + 0.5) * u.scale, 0.0, 1.0);
+      var dLit: f32 = sd_rr(p - vec2<f32>(0.5), in.v_rect, in.v_rr);
+      var dBack: f32 = sd_rr(p + vec2<f32>(0.5), in.v_rect, in.v_rr);
+      if (!SHORT_CLIP) {
+        dLit = select(notch_cut(dLit, p - vec2<f32>(0.5), in.v_rect, in.v_pad), sd_bubble_shape(p - vec2<f32>(0.5), in.v_rect, s_rr0, in.v_pad.w), tail_05);
+        dBack = select(notch_cut(dBack, p + vec2<f32>(0.5), in.v_rect, in.v_pad), sd_bubble_shape(p + vec2<f32>(0.5), in.v_rect, s_rr0, in.v_pad.w), tail_05);
+      }
+      let lit = clamp(0.5 + dLit * u.scale, 0.0, 1.0);
+      let back = clamp(0.5 + dBack * u.scale, 0.0, 1.0);
+      g3 = mix(g3, vec3<f32>(1.0), in.v_c2.x * edge);
+      g3 = mix(g3, vec3<f32>(1.0), in.v_c2.y * lit);
+      g3 = mix(g3, vec3<f32>(1.0), in.v_c2.z * back);
+    }
+    g3 = g3 + vec3<f32>(mb_dither(p * u.scale) * ps / 255.0);
+    let edge_a = select(1.0, smoothstep(0.0, 0.04, fade_r), prog_glass);
+    o = vec4<f32>(g3, 1.0) * (a * in.v_c2.w * edge_a);
+    return o * cover;
+  }
+  if (kind == 16 && i32(floor(v_p.y + 0.5)) == 16) {
+    let gd = in.v_pad.yz / max(length(in.v_pad.yz), 1e-6);
+    let gt = clamp(dot(p - c, gd) / max(abs(in.v_rect.z * gd.x) + abs(in.v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+    let gf = mix(vec4<f32>(col.rgb, 1.0) * col.a, vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a, gt);
+    let gfrgb = clamp(gf.rgb + vec3<f32>(mb_dither(p * u.scale) * gf.a / 255.0), vec3<f32>(0.0), vec3<f32>(gf.a));
+    o = vec4<f32>(gfrgb, gf.a) * a;
+    return o * cover;
+  }
+
+  var fill = vec4<f32>(col.rgb, 1.0) * col.a;
+  if (v_p.z > 0.0) {
+    let inner = clamp(0.5 - (d + v_p.z) * u.scale, 0.0, 1.0);
+    if (in.v_c2.a < 0.0) {
+      let ra = min(-in.v_c2.a, 1.0);
+      let denom = 1.0 - a * (1.0 - inner) * cover * ra;
+      if (col.a > 0.0 && denom > 1e-4 && cover > 1e-4) {
+        o = fill * min((a * inner) / denom, 1.0 / cover);
+      } else {
+        o = vec4<f32>(0.0);
+      }
+      return o * cover;
+    }
+    let bc = vec4<f32>(in.v_c2.rgb, 1.0) * in.v_c2.a;
+    fill = mix(bc, fill, inner);
+  }
+  o = fill * a;
+  return o * cover;
+}
+`;
+
+  const WGPU_RECT_WGSL = `
+struct FastUniforms {
+  vp: vec2<f32>,
+  scale: f32,
+  img_mips: i32,
+  origin: vec2<f32>,
+  _pad: vec2<f32>,
+};
+struct FastInst {
+  rect: vec4<f32>,
+  p: vec4<f32>,
+  color: vec4<f32>,
+  c2: vec4<f32>,
+  clip: vec4<f32>,
+  _r0: vec4<f32>, _r1: vec4<f32>, _r2: vec4<f32>,
+  _r3: vec4<f32>, _r4: vec4<f32>, _r5: vec4<f32>, _r6: vec4<f32>,
+  _r7: vec4<f32>, _r8: vec4<f32>, _r9: vec4<f32>, _r10: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: FastUniforms;
+@group(0) @binding(1) var<storage, read> insts: array<FastInst>;
+
+struct RectOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) @interpolate(flat) v_rect: vec4<f32>,
+  @location(1) @interpolate(flat) v_color: vec4<f32>,
+  @location(2) @interpolate(flat) v_clip: vec4<f32>,
+};
+
+@vertex
+fn vs_rect(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32) -> RectOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+    vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0)
+  );
+  let inst = insts[inst_i];
+  let a_rect = inst.rect;
+  let a_clip = inst.clip;
+  let p0 = a_rect.xy - vec2<f32>(1.0);
+  let p1 = a_rect.xy + a_rect.zw + vec2<f32>(1.0);
+  let qlo = min(p0, p1);
+  let qhi = max(p0, p1);
+  let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+  let off_clip = (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
+      qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||
+      qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep);
+  let pos = p0 + corners[vid] * (a_rect.zw + vec2<f32>(2.0));
+  let rel = pos - u.origin;
+  let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
+  var out: RectOut;
+  out.pos = select(vec4<f32>(ndc, 0.0, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
+  out.v_rect = a_rect;
+  out.v_color = inst.color;
+  out.v_clip = a_clip;
+  return out;
+}
+
+@fragment
+fn fs_rect(in: RectOut) -> @location(0) vec4<f32> {
+  let p = in.pos.xy / u.scale + u.origin;
+  if (p.x < in.v_clip.x || p.y < in.v_clip.y || p.x > in.v_clip.z || p.y > in.v_clip.w) {
+    discard;
+  }
+  let hs = in.v_rect.zw * 0.5;
+  let q = abs(p - (in.v_rect.xy + hs)) - hs;
+  let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+  return vec4<f32>(in.v_color.rgb, 1.0) * (in.v_color.a * clamp(0.5 - d * u.scale, 0.0, 1.0));
+}
+`;
+
+  const WGPU_GLYPH_WGSL = `
+struct FastUniforms {
+  vp: vec2<f32>,
+  scale: f32,
+  img_mips: i32,
+  origin: vec2<f32>,
+  _pad: vec2<f32>,
+};
+struct FastInst {
+  rect: vec4<f32>,
+  p: vec4<f32>,
+  color: vec4<f32>,
+  c2: vec4<f32>,
+  clip: vec4<f32>,
+  _r0: vec4<f32>, _r1: vec4<f32>, _r2: vec4<f32>,
+  _r3: vec4<f32>, _r4: vec4<f32>, _r5: vec4<f32>, _r6: vec4<f32>,
+  _r7: vec4<f32>, _r8: vec4<f32>, _r9: vec4<f32>, _r10: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: FastUniforms;
+@group(0) @binding(1) var<storage, read> insts: array<FastInst>;
+@group(0) @binding(2) var u_atlas: texture_2d_array<f32>;
+@group(0) @binding(3) var s_atlas: sampler;
+
+struct GlyphOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) @interpolate(flat) v_rect: vec4<f32>,
+  @location(1) @interpolate(flat) v_color: vec4<f32>,
+  @location(2) @interpolate(flat) v_c2: vec4<f32>,
+  @location(3) @interpolate(flat) v_clip: vec4<f32>,
+};
+
+@vertex
+fn vs_glyph(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32) -> GlyphOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+    vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0)
+  );
+  let inst = insts[inst_i];
+  let a_rect = inst.rect;
+  let a_clip = inst.clip;
+  let qlo = min(a_rect.xy, a_rect.xy + a_rect.zw);
+  let qhi = max(a_rect.xy, a_rect.xy + a_rect.zw);
+  let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+  let off_clip = (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
+      qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||
+      qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep);
+  let pos = a_rect.xy + corners[vid] * a_rect.zw;
+  let rel = pos - u.origin;
+  let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
+  var out: GlyphOut;
+  out.pos = select(vec4<f32>(ndc, 0.0, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
+  out.v_rect = a_rect;
+  out.v_color = inst.color;
+  out.v_c2 = inst.c2;
+  out.v_clip = a_clip;
+  return out;
+}
+
+@fragment
+fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
+  let p = in.pos.xy / u.scale + u.origin;
+  if (p.x < in.v_clip.x || p.y < in.v_clip.y || p.x > in.v_clip.z || p.y > in.v_clip.w) {
+    discard;
+  }
+  let off = abs(in.v_rect.zw * u.scale - in.v_c2.zw);
+  let r0 = in.v_rect.xy * u.scale;
+  let r0i = floor(r0 + vec2<f32>(0.5));
+  let exact = (max(off.x, off.y) <= 0.05) && (max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05);
+  let tex = select((p - in.v_rect.xy) / in.v_rect.zw * in.v_c2.zw, floor(p * u.scale - r0i) + vec2<f32>(0.5), exact);
+  let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
+  let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
+  let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
+  let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
+  return vec4<f32>(in.v_color.rgb, 1.0) * (t.a * in.v_color.a);
+}
+`;
+
+  function destroyWgpuWin(ww) {
+    if (!ww) return;
+    ww.destroyed = true;
+    const dropTex = (o) => { if (o && o.tex) { try { o.tex.destroy(); } catch {} } };
+    dropTex(ww.cv);
+    dropTex(ww.cv2);
+    if (ww.lv) { for (const x of ww.lv) dropTex(x); ww.lv = null; }
+    if (ww.lvTmp) { for (const x of ww.lvTmp) dropTex(x); ww.lvTmp = null; }
+    if (ww.lensLv) { for (const x of ww.lensLv) dropTex(x); ww.lensLv = null; }
+    if (ww.blTex) { for (const x of ww.blTex) dropTex(x); ww.blTex = null; }
+    if (ww.blPy) { for (const x of ww.blPy) dropTex(x); ww.blPy = null; }
+    if (ww.glassSlots) {
+      for (const s of ww.glassSlots) { dropTex(s); s.tex = null; s.view = null; s.valid = false; }
+      ww.glassSlots = null;
+    }
+    if (ww.adTex) { for (const x of ww.adTex) dropTex(x); ww.adTex = null; }
+    dropTex(ww.adPeakTex); ww.adPeakTex = null;
+    if (ww.veilTex) { for (const x of ww.veilTex) dropTex(x); ww.veilTex = null; }
+    if (ww.ctx && typeof ww.ctx.unconfigure === 'function') {
+      try { ww.ctx.unconfigure(); } catch {}
+    }
+    ww.cv = null;
+    ww.cv2 = null;
+    ww.cvOk = false;
+    ww.swapOk = false;
+    ww.ctx = null;
+  }
+
+  function drainWgpuPipelineQueue(st) {
+    if (!st) return;
+    if (st.prewarmTimer) { clearTimeout(st.prewarmTimer); st.prewarmTimer = 0; }
+    if (st.pipelineJobs) {
+      for (const job of st.pipelineJobs.values()) {
+        job.finished = true;
+        if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+      }
+      st.pipelineJobs.clear();
+    }
+    while (st.pipelineQueue && st.pipelineQueue.length > 0) {
+      const job = st.pipelineQueue.shift();
+      job.finished = true;
+      if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+      try { job.resolve(null); } catch {}
+    }
+    if (st.pipelineWaiters) {
+      for (const fn of [...st.pipelineWaiters]) {
+        try { fn(null); } catch {}
+      }
+      st.pipelineWaiters.clear();
+    }
+    if (st.pipelinePromises) st.pipelinePromises.clear();
+    st.pipelineInFlight = 0;
+    B.wgpuPipelinesPending = 0;
+    B.wgpuFramePipelinesPending = 0;
+  }
+
+  function destroyWgpuDevice() {
+    const st = B.wgpuState;
+    B.wgpuState = null;
+    if (st) {
+      st.lost = true;
+      drainWgpuPipelineQueue(st);
+    } else {
+      B.wgpuPipelinesPending = 0;
+      B.wgpuFramePipelinesPending = 0;
+    }
+    destroyWgpuWin(B.wgpuWin);
+    B.wgpuWin = null;
+    for (let i = 0; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (s && s.wgpuWin) {
+        destroyWgpuWin(s.wgpuWin);
+        s.wgpuWin = null;
+      }
+    }
+    for (const L of layers.values()) {
+      if (L && L.wgpuTex) { try { L.wgpuTex.destroy(); } catch {} L.wgpuTex = null; L.wgpuView = null; }
+    }
+    for (const im of images.values()) {
+      if (im && im.wgpuTex) { try { im.wgpuTex.destroy(); } catch {} im.wgpuTex = null; im.wgpuView = null; }
+    }
+    for (const v of views.values()) if (v.wgpuTex) freeVideoPicture(v);
+    for (const s of streams.values()) {
+      if (s && s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} s.wgpuTex = null; s.wgpuView = null; }
+    }
+    if (!st) return;
+    st.lost = true;
+    try { if (st.atlasTex) st.atlasTex.destroy(); } catch {}
+    try { if (st.standTex) st.standTex.destroy(); } catch {}
+    try { if (st.instBuf) st.instBuf.destroy(); } catch {}
+    try { if (st.uboBuf) st.uboBuf.destroy(); } catch {}
+    try { if (st.postUboBuf) st.postUboBuf.destroy(); } catch {}
+    try { if (st.adUboBuf) st.adUboBuf.destroy(); } catch {}
+    try { if (st.meshUboBuf) st.meshUboBuf.destroy(); } catch {}
+    try { if (st.meshVbo) st.meshVbo.destroy(); } catch {}
+    try { if (st.meshIbo) st.meshIbo.destroy(); } catch {}
+    if (st.device) {
+      destroyDeviceOnce(st.device);
+    }
+  }
+
+  function wgpuGenerateMipmaps(tex, w, h, mips, format = 'rgba8unorm') {
+    const st = B.wgpuState;
+    if (!st || st.lost || mips <= 1) return;
+    const pipe = st.getMipPipeline ? st.getMipPipeline(format) : null;
+    if (!pipe) return;
+    const enc = st.device.createCommandEncoder();
+    for (let level = 1; level < mips; level++) {
+      const srcView = tex.createView({ baseMipLevel: level - 1, mipLevelCount: 1 });
+      const dstView = tex.createView({ baseMipLevel: level, mipLevelCount: 1 });
+      const bg = st.device.createBindGroup({
+        layout: st.mipBgl,
+        entries: [
+          { binding: 0, resource: srcView },
+          { binding: 1, resource: st.linearClamp },
+        ],
+      });
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: dstView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+      });
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, bg);
+      pass.draw(3, 1, 0, 0);
+      pass.end();
+    }
+    st.queue.submit([enc.finish()]);
+  }
+
+  function wgpuUploadRgbaTexture(w, h, px) {
+    const st = B.wgpuState;
+    if (!st || st.lost || !(w > 0 && h > 0)) return null;
+    const mips = mipCount(w, h);
+    try {
+      const tex = st.device.createTexture({
+        size: [w, h, 1],
+        mipLevelCount: mips,
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
+      });
+      st.queue.writeTexture(
+        { texture: tex, mipLevel: 0 },
+        px,
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        [w, h, 1]
+      );
+      if (mips > 1) wgpuGenerateMipmaps(tex, w, h, mips);
+      invalidateWgpuSurfaces(true);
+      return { tex, view: tex.createView(), w, h, mips };
+    } catch {
+      return null;
+    }
+  }
+
+  function wgpuUploadBitmapTexture(bmp) {
+    const st = B.wgpuState;
+    if (!st || st.lost || !bmp) return null;
+    const w = bmp.width | 0, h = bmp.height | 0;
+    if (!(w > 0 && h > 0)) return null;
+    const mips = mipCount(w, h);
+    try {
+      const tex = st.device.createTexture({
+        size: [w, h, 1],
+        mipLevelCount: mips,
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
+      });
+      st.queue.copyExternalImageToTexture(
+        { source: bmp },
+        { texture: tex, premultipliedAlpha: true },
+        [w, h]
+      );
+      if (mips > 1) wgpuGenerateMipmaps(tex, w, h, mips);
+      invalidateWgpuSurfaces(true);
+      return { tex, view: tex.createView(), w, h, mips };
+    } catch {
+      return null;
+    }
+  }
+
+  function wgpuUploadStream(s, video = null) {
+    const st = B.wgpuState;
+    if (!st || st.lost || !s) return false;
+    const src = video || s.shown;
+    if (!src) return false;
+    const w = (src.videoWidth || src.displayWidth || src.codedWidth || src.width || 0) | 0;
+    const h = (src.videoHeight || src.displayHeight || src.codedHeight || src.height || 0) | 0;
+    if (!(w > 0 && h > 0)) return;
+    if (video && Math.max(w, h) > st.device.limits.maxTextureDimension2D) return false;
+    if (!s.wgpuTex || s.wgpuW !== w || s.wgpuH !== h) {
+      if (s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} }
+      s.wgpuTex = st.device.createTexture({
+        size: [w, h, 1],
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
+      });
+      s.wgpuView = s.wgpuTex.createView();
+      s.wgpuW = w;
+      s.wgpuH = h;
+    }
+    try {
+      st.queue.copyExternalImageToTexture(
+        { source: src },
+        { texture: s.wgpuTex, premultipliedAlpha: true },
+        [w, h]
+      );
+      if (!video) invalidateWgpuSurfaces(true);
+      return true;
+    } catch (err) {
+      if (video) throw err;
+      return false;
+    }
+  }
+
+  function wgpuPutGlyph(x, y, img) {
+    const st = B.wgpuState;
+    if (!st || st.lost || !st.atlasTex || !img) return false;
+    const page = Math.floor(y / ATLAS);
+    const pw = img.width | 0, ph = img.height | 0;
+    if (page < 0 || page >= B.atlasPagesN || !(pw > 0 && ph > 0)) return false;
+    const src = img.data;
+    const buf = new Uint8Array(pw * ph * 4);
+    for (let i = 0; i < buf.length; i += 4) {
+      const a = src[i + 3];
+      if (a === 255) {
+        buf[i] = src[i]; buf[i + 1] = src[i + 1]; buf[i + 2] = src[i + 2]; buf[i + 3] = 255;
+      } else if (a > 0) {
+        buf[i] = ((src[i] * a + 127) / 255) | 0;
+        buf[i + 1] = ((src[i + 1] * a + 127) / 255) | 0;
+        buf[i + 2] = ((src[i + 2] * a + 127) / 255) | 0;
+        buf[i + 3] = a;
+      }
+    }
+    try {
+      st.queue.writeTexture(
+        { texture: st.atlasTex, origin: [x, y - page * ATLAS, page] },
+        buf,
+        { bytesPerRow: pw * 4, rowsPerImage: ph },
+        [pw, ph, 1]
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function wgpuAtlasPut(x, y, w, h, rgba) {
+    const st = B.wgpuState;
+    if (!st || st.lost || !st.atlasTex) return false;
+    const page = Math.floor(y / ATLAS);
+    try {
+      st.queue.writeTexture(
+        { texture: st.atlasTex, origin: [x, y - page * ATLAS, page] },
+        rgba,
+        { bytesPerRow: w * 4, rowsPerImage: h },
+        [w, h, 1]
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function wgpuAtlasResizePages(n) {
+    const st = B.wgpuState;
+    if (!st || st.lost) return false;
+    const keep = Math.min(n, B.atlasPagesN);
+    try {
+      const next = st.device.createTexture({
+        size: [ATLAS, ATLAS, Math.max(1, n)],
+        format: 'rgba8unorm',
+        usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
+      });
+      if (st.atlasTex && keep > 0) {
+        const enc = st.device.createCommandEncoder();
+        for (let i = 0; i < keep; i++) {
+          enc.copyTextureToTexture(
+            { texture: st.atlasTex, origin: [0, 0, i] },
+            { texture: next, origin: [0, 0, i] },
+            [ATLAS, ATLAS, 1]
+          );
+        }
+        st.queue.submit([enc.finish()]);
+      }
+      if (st.atlasTex) { try { st.atlasTex.destroy(); } catch {} }
+      st.atlasTex = next;
+      st.atlasView = next.createView({ dimension: '2d-array', arrayLayerCount: Math.max(1, n) });
+      st.frameBg = null;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function wgpuHalfToFloat(h) {
+    const s = (h & 0x8000) ? -1 : 1;
+    const e = (h >> 10) & 0x1f;
+    const m = h & 0x03ff;
+    if (e === 0) return s * Math.pow(2, -14) * (m / 1024);
+    if (e === 31) return m ? NaN : s * Infinity;
+    return s * Math.pow(2, e - 15) * (1 + m / 1024);
+  }
+
+  async function wgpuReadTextureRgbaAsync(tex, w, h, swapRB, isF16) {
+    const st = B.wgpuState;
+    if (!st || st.lost || !tex || !(w > 0 && h > 0)) return null;
+    const gen = B.deviceGen;
+    const bpp = isF16 ? 8 : 4;
+    const srcRowBytes = w * bpp;
+    const dstRowBytes = w * 4;
+    const bytesPerRow = Math.ceil(srcRowBytes / 256) * 256;
+    const total = bytesPerRow * h;
+    const staging = st.device.createBuffer({
+      size: total,
+      usage: WGPU_BUF_MAP_READ | WGPU_BUF_COPY_DST,
+    });
+    try {
+      const enc = st.device.createCommandEncoder();
+      enc.copyTextureToBuffer(
+        { texture: tex },
+        { buffer: staging, bytesPerRow, rowsPerImage: h },
+        [w, h, 1]
+      );
+      st.queue.submit([enc.finish()]);
+      await staging.mapAsync(WGPU_MAP_READ);
+      if (B.deviceGen !== gen || !B.wgpuState || B.wgpuState.lost) {
+        try { staging.unmap(); } catch {}
+        return null;
+      }
+      const rawBuf = staging.getMappedRange();
+      const out = new Uint8Array(dstRowBytes * h);
+      if (isF16) {
+        const u16 = new Uint16Array(rawBuf);
+        const rowU16 = bytesPerRow >> 1;
+        for (let y = 0; y < h; y++) {
+          const srcOff = y * rowU16;
+          const dstOff = y * dstRowBytes;
+          for (let i = 0; i < dstRowBytes; i++) {
+            const v = wgpuHalfToFloat(u16[srcOff + i]);
+            out[dstOff + i] = !(v > 0) ? 0 : (v >= 1 ? 255 : Math.round(v * 255));
+          }
+        }
+      } else {
+        const mapped = new Uint8Array(rawBuf);
+        for (let y = 0; y < h; y++) {
+          const srcOff = y * bytesPerRow;
+          const dstOff = y * dstRowBytes;
+          if (swapRB) {
+            for (let x = 0; x < dstRowBytes; x += 4) {
+              out[dstOff + x] = mapped[srcOff + x + 2];
+              out[dstOff + x + 1] = mapped[srcOff + x + 1];
+              out[dstOff + x + 2] = mapped[srcOff + x];
+              out[dstOff + x + 3] = mapped[srcOff + x + 3];
+            }
+          } else {
+            out.set(mapped.subarray(srcOff, srcOff + dstRowBytes), dstOff);
+          }
+        }
+      }
+      staging.unmap();
+      return { w, h, px: out };
+    } catch {
+      return null;
+    } finally {
+      try { staging.destroy(); } catch {}
+    }
+  }
+
+  function createWebGPUBackend(probe) {
+    const { adapter, device, coreMod, surfFmt } = probe;
+    let mipMod = null, postMod = null, adMod = null, meshMod = null, rectMod = null, glyphMod = null;
+    const ensureMipMod = () => {
+      if (!mipMod) mipMod = device.createShaderModule({ label: 'invar-mip', code: WGPU_MIP_WGSL });
+      return mipMod;
+    };
+    const ensurePostMod = () => {
+      if (!postMod) postMod = device.createShaderModule({ label: 'invar-post', code: WGPU_POST_WGSL });
+      return postMod;
+    };
+    const ensureAdMod = () => {
+      if (!adMod) adMod = device.createShaderModule({ label: 'invar-ad', code: WGPU_AD_WGSL });
+      return adMod;
+    };
+    const ensureMeshMod = () => {
+      if (!meshMod) meshMod = device.createShaderModule({ label: 'invar-mesh', code: WGPU_MESH_WGSL });
+      return meshMod;
+    };
+    const ensureRectMod = () => {
+      if (!rectMod) rectMod = device.createShaderModule({ label: 'invar-rect', code: WGPU_RECT_WGSL });
+      return rectMod;
+    };
+    const ensureGlyphMod = () => {
+      if (!glyphMod) glyphMod = device.createShaderModule({ label: 'invar-glyph', code: WGPU_GLYPH_WGSL });
+      return glyphMod;
+    };
+    const queue = device.queue;
+    const lim = device.limits || {};
+    const uboAlign = Math.max(256, lim.minUniformBufferOffsetAlignment || 256);
+    const uboStride = Math.ceil(624 / uboAlign) * uboAlign;
+    const uboFloats = uboStride / 4;
+    const postUboStride = Math.ceil(176 / uboAlign) * uboAlign;
+    const postUboFloats = postUboStride / 4;
+    const adUboStride = Math.ceil(80 / uboAlign) * uboAlign;
+    const adUboFloats = adUboStride / 4;
+    const meshUboStride = Math.ceil(96 / uboAlign) * uboAlign;
+    const meshUboFloats = meshUboStride / 4;
+    const maxStorageBytes = Math.min(lim.maxStorageBufferBindingSize || (128 * 1024 * 1024), lim.maxBufferSize || (256 * 1024 * 1024));
+
+    const linearClamp = device.createSampler({
+      magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
+      addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
+    });
+    const bglFrame = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x3 /* VERTEX | FRAGMENT */, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 624 } },
+        { binding: 1, visibility: 0x1 /* VERTEX */, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: 0x2 /* FRAGMENT */, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: 3, visibility: 0x2 /* FRAGMENT */, sampler: { type: 'filtering' } },
+      ],
+    });
+    const bglImg = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2 /* FRAGMENT */, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 1, visibility: 0x2 /* FRAGMENT */, sampler: { type: 'filtering' } },
+      ],
+    });
+    const bglOpt = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x3 /* VERTEX | FRAGMENT */, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 1, visibility: 0x3 /* VERTEX | FRAGMENT */, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 2, visibility: 0x3 /* VERTEX | FRAGMENT */, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 3, visibility: 0x3 /* VERTEX | FRAGMENT */, sampler: { type: 'filtering' } },
+      ],
+    });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bglFrame, bglImg, bglOpt] });
+
+    const bglPost = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 176 } },
+        { binding: 1, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 2, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 3, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 4, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 5, visibility: 0x2, sampler: { type: 'filtering' } },
+      ],
+    });
+    const postLayout = device.createPipelineLayout({ bindGroupLayouts: [bglPost] });
+
+    const bglAd = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } },
+        { binding: 1, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 2, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 3, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 4, visibility: 0x2, sampler: { type: 'filtering' } },
+      ],
+    });
+    const adLayout = device.createPipelineLayout({ bindGroupLayouts: [bglAd] });
+
+    const bglMesh = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x3, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 96 } },
+        { binding: 1, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 2, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 3, visibility: 0x2, sampler: { type: 'filtering' } },
+      ],
+    });
+    const meshLayout = device.createPipelineLayout({ bindGroupLayouts: [bglMesh] });
+
+    const mipBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 1, visibility: 0x2, sampler: { type: 'filtering' } },
+      ],
+    });
+    const mipLayout = device.createPipelineLayout({ bindGroupLayouts: [mipBgl] });
+    const mipPipelines = new Map();
+
+    const standTex = device.createTexture({
+      size: [1, 1, 1],
+      format: 'rgba8unorm',
+      usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST,
+    });
+    queue.writeTexture({ texture: standTex }, new Uint8Array(4), { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 1]);
+    const standView = standTex.createView();
+    const standImgBg = device.createBindGroup({
+      layout: bglImg,
+      entries: [
+        { binding: 0, resource: standView },
+        { binding: 1, resource: linearClamp },
+      ],
+    });
+    const standOptBg = device.createBindGroup({
+      layout: bglOpt,
+      entries: [
+        { binding: 0, resource: standView },
+        { binding: 1, resource: standView },
+        { binding: 2, resource: standView },
+        { binding: 3, resource: linearClamp },
+      ],
+    });
+
+    const atlasTex = device.createTexture({
+      size: [ATLAS, ATLAS, Math.max(1, B.atlasPagesN)],
+      format: 'rgba8unorm',
+      usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
+    });
+    const atlasView = atlasTex.createView({ dimension: '2d-array', arrayLayerCount: Math.max(1, B.atlasPagesN) });
+
+    let instBufBytes = 4096 * INST * 4;
+    if (instBufBytes > maxStorageBytes) instBufBytes = Math.floor(maxStorageBytes / (INST * 4)) * (INST * 4);
+    let instBuf = device.createBuffer({ size: Math.max(INST * 4 * 16, instBufBytes), usage: WGPU_BUF_STORAGE | WGPU_BUF_COPY_DST });
+
+    const maxUboBufBytes = lim.maxBufferSize || (256 * 1024 * 1024);
+    let uboCapSlots = Math.min(512, Math.max(16, Math.floor(maxUboBufBytes / uboStride)));
+    let uboBuf = device.createBuffer({ size: uboCapSlots * uboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+    let uboCpu = new Float32Array(uboCapSlots * uboFloats);
+    let uboI32 = new Int32Array(uboCpu.buffer);
+
+    let postUboCap = 256;
+    let postUboBuf = device.createBuffer({ size: postUboCap * postUboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+    let postUboCpu = new Float32Array(postUboCap * postUboFloats);
+
+    let adUboCap = 128;
+    let adUboBuf = device.createBuffer({ size: adUboCap * adUboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+    let adUboCpu = new Float32Array(adUboCap * adUboFloats);
+
+    let meshUboCap = 128;
+    let meshUboBuf = device.createBuffer({ size: meshUboCap * meshUboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+    let meshUboCpu = new Float32Array(meshUboCap * meshUboFloats);
+
+    const imgBgCache = new WeakMap();
+
+    const st = {
+      adapter, device, queue, surfFmt, coreMod,
+      linearClamp, bglFrame, bglImg, bglOpt, pipelineLayout,
+      bglPost, postLayout, bglAd, adLayout, bglMesh, meshLayout,
+      mipBgl, mipPipelines, getMipPipeline: null,
+      standTex, standView, standImgBg, standOptBg,
+      atlasTex, atlasView,
+      instBuf, instBufBytes, maxStorageBytes,
+      uboAlign, uboStride, uboFloats, uboCapSlots, maxUboBufBytes, uboBuf, uboCpu, uboI32,
+      postUboStride, postUboFloats, postUboCap, postUboBuf, postUboCpu,
+      adUboStride, adUboFloats, adUboCap, adUboBuf, adUboCpu,
+      meshUboStride, meshUboFloats, meshUboCap, meshUboBuf, meshUboCpu,
+      meshVbo: null, meshVboBytes: 0, meshIbo: null, meshIboBytes: 0,
+      frameBg: null,
+      pipelines: new Map(),
+      pipeArr: new Array(256),
+      fastPipes: new Map(),
+      postPipes: new Map(),
+      adPipes: new Map(),
+      meshPipes: new Map(),
+      pipelinePromises: new Map(),
+      pipelineJobs: new Map(),
+      pipelineQueue: [],
+      pipelineWaiters: new Set(),
+      pipelineInFlight: 0,
+      prewarmStarted: false,
+      prewarmTimer: 0,
+      lost: false,
+      gen: B.deviceGen,
+    };
+
+    function getImgBg(view) {
+      if (!view) return st.standImgBg;
+      let bg = imgBgCache.get(view);
+      if (!bg) {
+        bg = device.createBindGroup({
+          layout: bglImg,
+          entries: [
+            { binding: 0, resource: view },
+            { binding: 1, resource: linearClamp },
+          ],
+        });
+        imgBgCache.set(view, bg);
+      }
+      return bg;
+    }
+
+    const optBgCache = new WeakMap();
+    const postBgCache = new WeakMap();
+    const adBgCache = new WeakMap();
+
+    function wmGetOrCreate(root, keys, factory) {
+      let cur = root;
+      for (let i = 0; i < keys.length - 1; i++) {
+        let nxt = cur.get(keys[i]);
+        if (!nxt) { nxt = new WeakMap(); cur.set(keys[i], nxt); }
+        cur = nxt;
+      }
+      const last = keys[keys.length - 1];
+      let val = cur.get(last);
+      if (!val) {
+        val = factory();
+        cur.set(last, val);
+      }
+      return val;
+    }
+
+    function makeOptBg(bdView, adView, veilView) {
+      const b = bdView || st.standView;
+      const a = adView || st.standView;
+      const v = veilView || st.standView;
+      if (b === st.standView && a === st.standView && v === st.standView) return st.standOptBg;
+      return wmGetOrCreate(optBgCache, [b, a, v], () => device.createBindGroup({
+        layout: bglOpt,
+        entries: [
+          { binding: 0, resource: b },
+          { binding: 1, resource: a },
+          { binding: 2, resource: v },
+          { binding: 3, resource: linearClamp },
+        ],
+      }));
+    }
+
+    function ensureFrameBg() {
+      if (!st.frameBg) {
+        st.frameBg = device.createBindGroup({
+          layout: bglFrame,
+          entries: [
+            { binding: 0, resource: { buffer: st.uboBuf, offset: 0, size: 624 } },
+            { binding: 1, resource: { buffer: st.instBuf } },
+            { binding: 2, resource: st.atlasView },
+            { binding: 3, resource: st.linearClamp },
+          ],
+        });
+      }
+      return st.frameBg;
+    }
+
+    function ensureInstCapacity(countPlusOne) {
+      const need = countPlusOne * INST * 4;
+      if (need > st.maxStorageBytes) return false;
+      if (need <= st.instBufBytes) return true;
+      let nextBytes = st.instBufBytes;
+      while (nextBytes < need) nextBytes = Math.min(st.maxStorageBytes, nextBytes * 2);
+      if (nextBytes < need) return false;
+      try { st.instBuf.destroy(); } catch {}
+      st.instBufBytes = nextBytes;
+      st.instBuf = device.createBuffer({ size: nextBytes, usage: WGPU_BUF_STORAGE | WGPU_BUF_COPY_DST });
+      st.frameBg = null;
+      return true;
+    }
+
+    function ensureUboCapacity(slotsNeeded) {
+      if (slotsNeeded <= st.uboCapSlots) return true;
+      const needBytes = slotsNeeded * st.uboStride;
+      if (needBytes > st.maxUboBufBytes) return false;
+      let nextSlots = st.uboCapSlots;
+      while (nextSlots < slotsNeeded) nextSlots *= 2;
+      if (nextSlots * st.uboStride > st.maxUboBufBytes) {
+        nextSlots = Math.floor(st.maxUboBufBytes / st.uboStride);
+      }
+      if (nextSlots < slotsNeeded) return false;
+      try { st.uboBuf.destroy(); } catch {}
+      st.uboCapSlots = nextSlots;
+      st.uboBuf = device.createBuffer({ size: nextSlots * st.uboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+      const nextCpu = new Float32Array(nextSlots * st.uboFloats);
+      nextCpu.set(st.uboCpu);
+      st.uboCpu = nextCpu;
+      st.uboI32 = new Int32Array(nextCpu.buffer);
+      st.frameBg = null;
+      return true;
+    }
+
+    const WGPU_SHORT_CLIP_MASK = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 11) | (1 << 13) | (1 << 16) | (1 << 20) | (1 << 21);
+
+    function isInsidePlainClip(arr, b, sc) {
+      if (arr[b + 44] !== 0 || arr[b + 45] !== 0 || arr[b + 46] !== 0 || arr[b + 47] !== 0) return false;
+      if (arr[b + 24] <= 0 && arr[b + 25] <= 0 && arr[b + 26] <= 0 && arr[b + 27] <= 0) return true;
+      if (!(sc > 0 && plainClip(b, sc))) return false;
+      const k = Math.round(arr[b + 5]);
+      const pad = (k === 0 || k === 16 ? 1 : 0) + 1.0 / sc + 0.25;
+      const x = arr[b], y = arr[b + 1], w = arr[b + 2], h = arr[b + 3];
+      return x - pad >= arr[b + 60] && y - pad >= arr[b + 61] &&
+        x + w + pad <= arr[b + 62] && y + h + pad <= arr[b + 63];
+    }
+
+    function isSimpleGlyph(arr, b, sc) {
+      return Math.round(arr[b + 5]) === 1 && (arr[b + 20] | 0) === 0 &&
+        arr[b + 4] <= 0.5 && arr[b + 6] === 0 && arr[b + 23] >= 0 &&
+        arr[b + 32] === 0 &&
+        arr[b + 53] === 0 && arr[b + 55] === 0 && arr[b + 57] === 0 && arr[b + 59] === 0 &&
+        isInsidePlainClip(arr, b, sc);
+    }
+
+    function fastPipelineDescriptor(tag, format) {
+      const mod = tag === 'rect' ? ensureRectMod() : ensureGlyphMod();
+      const vsEp = tag === 'rect' ? 'vs_rect' : 'vs_glyph';
+      const fsEp = tag === 'rect' ? 'fs_rect' : 'fs_glyph';
+      const blend = {
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      };
+      return {
+        layout: pipelineLayout,
+        vertex: { module: mod, entryPoint: vsEp },
+        fragment: { module: mod, entryPoint: fsEp, targets: [{ format, blend }] },
+        primitive: { topology: 'triangle-list' },
+      };
+    }
+
+    function pipeIndex(kind, format, blendMode, shortClip) {
+      if (kind < 0 || kind > 31) return -1;
+      const fb = format === surfFmt ? 0 : (format === 'rgba8unorm' ? 4 : -1);
+      if (fb < 0) return -1;
+      return (kind << 3) | fb | (blendMode === 'destout' ? 2 : 0) | (shortClip ? 1 : 0);
+    }
+
+    function isShortClipInst(arr, b, kind, sc = 0) {
+      if ((WGPU_SHORT_CLIP_MASK & (1 << kind)) === 0) return false;
+      if (arr[b + 32] !== 0) return false;
+      if (!isInsidePlainClip(arr, b, sc)) return false;
+      if (arr[b + 53] !== 0 || arr[b + 55] !== 0 || arr[b + 57] !== 0 || arr[b + 59] !== 0) return false;
+      if ((kind === 0 || kind === 5) && (arr[b + 21] !== 0 || arr[b + 22] !== 0 || arr[b + 23] !== 0)) return false;
+      return true;
+    }
+
+    function pipelineDescriptor(kind, format, blendMode, shortClip = false) {
+      const blend = blendMode === 'destout'
+        ? {
+            color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          }
+        : {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          };
+      return {
+        layout: pipelineLayout,
+        vertex: { module: coreMod, entryPoint: 'vs_main' },
+        fragment: {
+          module: coreMod,
+          entryPoint: 'fs_main',
+          constants: shortClip ? { ONE_KIND: kind, SHORT_CLIP: true } : { ONE_KIND: kind },
+          targets: [{ format, blend }],
+        },
+        primitive: { topology: 'triangle-list' },
+      };
+    }
+
+    function wgpuPipelineTimeoutMs() {
+      const rawTo = Number(H.env('MBUI_WEBGPU_TIMEOUT_MS'));
+      return Number.isFinite(rawTo) && rawTo > 0 ? rawTo : 5000;
+    }
+
+    function armJobTimer(job) {
+      if (job.timer || job.finished || st.lost || B.stopped) return;
+      const gen = st.gen;
+      job.timer = setTimeout(() => {
+        job.timer = 0;
+        if (job.finished || st.lost || B.stopped || st.gen !== gen || B.deviceGen !== gen) return;
+        job.timedOut = true;
+        job.finished = true;
+        if (job.inFlight) {
+          job.inFlight = false;
+          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+        } else {
+          const idx = st.pipelineQueue.indexOf(job);
+          if (idx >= 0) st.pipelineQueue.splice(idx, 1);
+        }
+        if (B.wgpuPipelinesPending > 0) B.wgpuPipelinesPending--;
+        if (job.urgent && B.wgpuFramePipelinesPending > 0) B.wgpuFramePipelinesPending--;
+        st.pipelineJobs.delete(job.key);
+        st.pipelinePromises.delete(job.key);
+        job.settle(null);
+        if (job.urgent) {
+          drainWgpuPipelineQueue(st);
+          if (!st.lost && !B.stopped && st.gen === gen && B.deviceGen === gen && B.activeBackendKind === 'webgpu') {
+            inWin(0, () => fallbackToWebGL2('wgpu-pipeline-timeout:' + job.key, true));
+          }
+        } else {
+          pumpPipelineQueue();
+        }
+      }, wgpuPipelineTimeoutMs());
+    }
+
+    function pumpPipelineQueue() {
+      if (st.lost || B.stopped || st.gen !== B.deviceGen) {
+        drainWgpuPipelineQueue(st);
+        return;
+      }
+      while (st.pipelineInFlight < WGPU_PIPELINE_CONCURRENCY && st.pipelineQueue.length > 0) {
+        const job = st.pipelineQueue.shift();
+        if (job.finished) continue;
+        if (st.lost || B.stopped || st.gen !== B.deviceGen) {
+          if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+          job.finished = true;
+          job.settle(null);
+          drainWgpuPipelineQueue(st);
+          return;
+        }
+        job.inFlight = true;
+        st.pipelineInFlight++;
+        const gen = st.gen;
+        const desc = job.fastTag
+          ? fastPipelineDescriptor(job.fastTag, job.format)
+          : pipelineDescriptor(job.kind, job.format, job.blendMode, job.shortClip);
+        let prom;
+        try {
+          prom = typeof device.createRenderPipelineAsync === 'function'
+            ? device.createRenderPipelineAsync(desc)
+            : Promise.resolve(device.createRenderPipeline(desc));
+        } catch (err) {
+          prom = Promise.reject(err);
+        }
+        prom.then((pipe) => {
+          if (job.finished || job.timedOut) return;
+          job.finished = true;
+          job.inFlight = false;
+          if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+          if (B.wgpuPipelinesPending > 0) B.wgpuPipelinesPending--;
+          if (job.urgent && B.wgpuFramePipelinesPending > 0) B.wgpuFramePipelinesPending--;
+          st.pipelineJobs.delete(job.key);
+          if (st.lost || B.stopped || st.gen !== gen || B.deviceGen !== gen) {
+            job.settle(null);
+            drainWgpuPipelineQueue(st);
+            return;
+          }
+          if (!pipe) {
+            st.pipelinePromises.delete(job.key);
+            job.settle(null);
+            if (job.urgent) {
+              drainWgpuPipelineQueue(st);
+              inWin(0, () => fallbackToWebGL2('wgpu-pipeline-null:' + job.key, true));
+            } else {
+              pumpPipelineQueue();
+            }
+            return;
+          }
+          if (job.fastTag) {
+            st.fastPipes.set(job.fastTag + ':' + job.format, pipe);
+          } else {
+            st.pipelines.set(job.key, pipe);
+            if (job.idx >= 0) st.pipeArr[job.idx] = pipe;
+          }
+          st.pipelinePromises.delete(job.key);
+          job.settle(pipe);
+          pumpPipelineQueue();
+          if (B.wgpuFramePipelinesPending === 0) H.requestFrame();
+        }, (err) => {
+          if (job.finished || job.timedOut) return;
+          job.finished = true;
+          job.inFlight = false;
+          if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
+          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+          if (B.wgpuPipelinesPending > 0) B.wgpuPipelinesPending--;
+          if (job.urgent && B.wgpuFramePipelinesPending > 0) B.wgpuFramePipelinesPending--;
+          st.pipelineJobs.delete(job.key);
+          st.pipelinePromises.delete(job.key);
+          H.log('invar webgpu pipeline error (' + job.key + '): ' + err);
+          job.settle(null);
+          if (job.urgent) {
+            drainWgpuPipelineQueue(st);
+            if (!st.lost && !B.stopped && st.gen === gen && B.deviceGen === gen && B.activeBackendKind === 'webgpu') {
+              inWin(0, () => fallbackToWebGL2('wgpu-pipeline-error:' + job.key, true));
+            }
+          } else {
+            pumpPipelineQueue();
+          }
+        });
+      }
+    }
+
+    function ensurePipelineAsync(kind, format, blendMode, urgent = false, shortClip = false) {
+      const idx = pipeIndex(kind, format, blendMode, shortClip);
+      if (idx >= 0) {
+        const fast = st.pipeArr[idx];
+        if (fast) return Promise.resolve(fast);
+      }
+      const key = `${kind}:${format}:${blendMode}:${shortClip ? 1 : 0}`;
+      const hit = st.pipelines.get(key);
+      if (hit) {
+        if (idx >= 0) st.pipeArr[idx] = hit;
+        return Promise.resolve(hit);
+      }
+      if (st.lost || B.stopped) return Promise.resolve(null);
+      const inFlight = st.pipelinePromises.get(key);
+      if (inFlight) {
+        if (urgent) {
+          const job = st.pipelineJobs.get(key);
+          if (job && !job.finished) {
+            if (!job.urgent) {
+              job.urgent = true;
+              B.wgpuFramePipelinesPending++;
+            }
+            armJobTimer(job);
+          }
+          const qIdx = st.pipelineQueue.findIndex((j) => j.key === key);
+          if (qIdx > 0) {
+            const [item] = st.pipelineQueue.splice(qIdx, 1);
+            st.pipelineQueue.unshift(item);
+          }
+        }
+        return inFlight;
+      }
+      B.wgpuPipelinesPending++;
+      if (urgent) B.wgpuFramePipelinesPending++;
+      const p = new Promise((resolve) => {
+        let settled = false;
+        const settle = (v) => {
+          if (settled) return;
+          settled = true;
+          st.pipelineWaiters.delete(settle);
+          resolve(v);
+        };
+        st.pipelineWaiters.add(settle);
+        const job = {
+          key, idx, kind, format, blendMode, shortClip, urgent,
+          resolve: settle, settle,
+          timer: 0, inFlight: false, finished: false, timedOut: false,
+        };
+        st.pipelineJobs.set(key, job);
+        armJobTimer(job);
+        if (urgent) st.pipelineQueue.unshift(job);
+        else st.pipelineQueue.push(job);
+        pumpPipelineQueue();
+      });
+      st.pipelinePromises.set(key, p);
+      return p;
+    }
+
+    function getPipelineSync(kind, format, blendMode, shortClip = false) {
+      const idx = pipeIndex(kind, format, blendMode, shortClip);
+      if (idx >= 0) {
+        const fast = st.pipeArr[idx];
+        if (fast) return fast;
+      }
+      const key = `${kind}:${format}:${blendMode}:${shortClip ? 1 : 0}`;
+      const hit = st.pipelines.get(key);
+      if (hit) {
+        if (idx >= 0) st.pipeArr[idx] = hit;
+        return hit;
+      }
+      ensurePipelineAsync(kind, format, blendMode, true, shortClip);
+      return null;
+    }
+
+    function ensureFastPipelineAsync(tag, format) {
+      const fk = tag + ':' + format;
+      const hit = st.fastPipes.get(fk);
+      if (hit) return Promise.resolve(hit);
+      if (st.lost || B.stopped) return Promise.resolve(null);
+      const key = 'fast:' + fk;
+      const inFlight = st.pipelinePromises.get(key);
+      if (inFlight) return inFlight;
+      B.wgpuPipelinesPending++;
+      const p = new Promise((resolve) => {
+        let settled = false;
+        const settle = (v) => {
+          if (settled) return;
+          settled = true;
+          st.pipelineWaiters.delete(settle);
+          resolve(v);
+        };
+        st.pipelineWaiters.add(settle);
+        const job = {
+          key, idx: -1, kind: -1, fastTag: tag, format, blendMode: 'premul', shortClip: false, urgent: false,
+          resolve: settle, settle,
+          timer: 0, inFlight: false, finished: false, timedOut: false,
+        };
+        st.pipelineJobs.set(key, job);
+        armJobTimer(job);
+        st.pipelineQueue.push(job);
+        pumpPipelineQueue();
+      });
+      st.pipelinePromises.set(key, p);
+      return p;
+    }
+
+    function getFastPipeline(tag, format, syncCompile = false) {
+      const fk = tag + ':' + format;
+      const hit = st.fastPipes.get(fk);
+      if (hit) return hit;
+      if (syncCompile) {
+        try {
+          const pipe = device.createRenderPipeline(fastPipelineDescriptor(tag, format));
+          st.fastPipes.set(fk, pipe);
+          return pipe;
+        } catch {
+          return null;
+        }
+      }
+      if (B.firstFrameSubmitted) ensureFastPipelineAsync(tag, format);
+      return null;
+    }
+
+    function hasPipelineReady(kind, format, blendMode, shortClip = false) {
+      const idx = pipeIndex(kind, format, blendMode, shortClip);
+      if (idx >= 0 && st.pipeArr[idx]) return true;
+      const key = `${kind}:${format}:${blendMode}:${shortClip ? 1 : 0}`;
+      const hit = st.pipelines.get(key);
+      if (hit) {
+        if (idx >= 0) st.pipeArr[idx] = hit;
+        return true;
+      }
+      return false;
+    }
+
+    function scheduleWgpuPrewarm() {
+      if (st.prewarmStarted || st.lost || B.stopped || st.gen !== B.deviceGen) return;
+      st.prewarmStarted = true;
+      const gen = st.gen;
+      const tasks = [
+        () => ensureFastPipelineAsync('rect', surfFmt),
+        () => ensureFastPipelineAsync('glyph', surfFmt),
+      ];
+      for (const k of WGPU_CORE_KINDS) {
+        tasks.push(() => ensurePipelineAsync(k, surfFmt, k === 9 ? 'destout' : 'premul', false, false));
+      }
+      for (const k of [0, 1, 2, 7, 11, 16]) {
+        tasks.push(() => ensurePipelineAsync(k, surfFmt, 'premul', false, true));
+      }
+      if (surfFmt !== 'rgba8unorm') {
+        for (const k of WGPU_CORE_KINDS) {
+          tasks.push(() => ensurePipelineAsync(k, 'rgba8unorm', k === 9 ? 'destout' : 'premul', false, false));
+        }
+      }
+      let cursor = 0;
+      const step = () => {
+        st.prewarmTimer = 0;
+        if (st.lost || B.stopped || st.gen !== gen || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+        let launched = 0;
+        while (cursor < tasks.length && launched < 2 && st.pipelineQueue.length < WGPU_PIPELINE_CONCURRENCY) {
+          tasks[cursor++]();
+          launched++;
+        }
+        if (cursor < tasks.length) {
+          st.prewarmTimer = setTimeout(step, 32);
+        }
+      };
+      st.prewarmTimer = setTimeout(step, 120);
+    }
+
+    async function warmCorePipelines({ requireKind0 = false, minimal = false } = {}) {
+      const proms = [];
+      if (minimal && !requireKind0) {
+        for (const k of WGPU_FAST_START_KINDS) {
+          proms.push(ensurePipelineAsync(k, surfFmt, 'premul', false, false));
+        }
+      } else {
+        const formats = surfFmt === 'rgba8unorm' ? ['rgba8unorm'] : [surfFmt, 'rgba8unorm'];
+        for (const fmt of formats) {
+          for (const k of WGPU_CORE_KINDS) {
+            const isReq0 = requireKind0 && fmt === surfFmt && k === 0;
+            proms.push(ensurePipelineAsync(k, fmt, k === 9 ? 'destout' : 'premul', isReq0, false));
+            if (fmt === surfFmt && (k === 0 || k === 1 || k === 2 || k === 7 || k === 11 || k === 16)) {
+              proms.push(ensurePipelineAsync(k, fmt, 'premul', false, true));
+            }
+          }
+        }
+      }
+      const gen = st.gen;
+      const lostP = device.lost && typeof device.lost.then === 'function'
+        ? device.lost.then(() => 'lost')
+        : new Promise(() => {});
+      await Promise.race([Promise.all(proms).then(() => 'done'), lostP]);
+      if (requireKind0 && !B.stopped && !st.lost && B.deviceGen === gen && B.activeBackendKind === 'webgpu') {
+        if (!st.pipelines.has('0:' + surfFmt + ':premul:0')) {
+          inWin(0, () => fallbackToWebGL2('wgpu-pipeline-error:0:' + surfFmt, true));
+        }
+      }
+    }
+
+    function ensureWgpuCanvasTex(ww, W, Hh, wantCv2) {
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (!(W > 0 && Hh > 0) || W > maxDim || Hh > maxDim) return false;
+      if (!ww.cv || ww.cv.w !== W || ww.cv.h !== Hh) {
+        if (ww.cv && ww.cv.tex) { try { ww.cv.tex.destroy(); } catch {} }
+        if (ww.cv2 && ww.cv2.tex) { try { ww.cv2.tex.destroy(); } catch {} ww.cv2 = null; }
+        const tex = device.createTexture({
+          size: [W, Hh, 1],
+          format: surfFmt,
+          usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST | WGPU_TEX_BINDING,
+        });
+        ww.cv = { tex, view: tex.createView(), w: W, h: Hh };
+        ww.cvOk = false;
+      }
+      if (wantCv2 && (!ww.cv2 || ww.cv2.w !== W || ww.cv2.h !== Hh)) {
+        if (ww.cv2 && ww.cv2.tex) { try { ww.cv2.tex.destroy(); } catch {} }
+        const tex2 = device.createTexture({
+          size: [W, Hh, 1],
+          format: surfFmt,
+          usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST | WGPU_TEX_BINDING,
+        });
+        ww.cv2 = { tex: tex2, view: tex2.createView(), w: W, h: Hh };
+      }
+      return true;
+    }
+
+    function wgpuShiftCopyTrimmed(enc, srcTex, dstTex, dx0, dy0, dx1, dy1, ox, oy, cov) {
+      let changed = true;
+      while (changed && dx1 > dx0 && dy1 > dy0) {
+        changed = false;
+        for (let j = 0; j < cov.length && dx1 > dx0 && dy1 > dy0; j++) {
+          const c = cov[j];
+          if (c[0] <= dx0 && c[2] >= dx1) {
+            if (c[1] <= dy0 && c[3] > dy0) { dy0 = c[3]; changed = true; }
+            if (c[3] >= dy1 && c[1] < dy1) { dy1 = c[1]; changed = true; }
+          }
+          if (dy1 > dy0 && c[1] <= dy0 && c[3] >= dy1) {
+            if (c[0] <= dx0 && c[2] > dx0) { dx0 = c[2]; changed = true; }
+            if (c[2] >= dx1 && c[0] < dx1) { dx1 = c[0]; changed = true; }
+          }
+        }
+      }
+      if (dx1 > dx0 && dy1 > dy0) {
+        enc.copyTextureToTexture(
+          { texture: srcTex, origin: [dx0 + ox, dy0 + oy, 0] },
+          { texture: dstTex, origin: [dx0, dy0, 0] },
+          [dx1 - dx0, dy1 - dy0, 1]
+        );
+      }
+    }
+
+    function wgpuCanvasShiftCopy(enc, srcTex, dstTex, W, Hh, partsTopLeft) {
+      if (!(W > 0 && Hh > 0) || shiftStretched()) return false;
+      const bx0 = Math.max(0, Math.ceil(B.shiftCx * B.dpr - 1e-6));
+      const by0 = Math.max(0, Math.ceil(B.shiftCy * B.dpr - 1e-6));
+      const bx1 = Math.min(W, Math.floor((B.shiftCx + B.shiftCw) * B.dpr + 1e-6));
+      const by1 = Math.min(Hh, Math.floor((B.shiftCy + B.shiftCh) * B.dpr + 1e-6));
+      const bw = bx1 - bx0, bh = by1 - by0;
+      const adx = Math.abs(B.shiftDxPx), ady = Math.abs(B.shiftDyPx);
+      if (bw <= 0 || bh <= 0 || (adx === 0 && ady === 0) || adx >= bw || ady >= bh) return false;
+      const cov = [];
+      for (let j = 0; j < partsTopLeft.length; j++) {
+        const p = partsTopLeft[j];
+        const rx0 = Math.max(0, p[0]), ry0 = Math.max(0, p[1]);
+        const rx1 = Math.min(W, p[0] + p[2]), ry1 = Math.min(Hh, p[1] + p[3]);
+        if (rx1 > rx0 && ry1 > ry0) cov.push([rx0, ry0, rx1, ry1]);
+      }
+      if (by0 > 0) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, 0, 0, W, by0, 0, 0, cov);
+      if (by1 < Hh) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, 0, by1, W, Hh, 0, 0, cov);
+      if (bx0 > 0) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, 0, by0, bx0, by1, 0, 0, cov);
+      if (bx1 < W) wgpuShiftCopyTrimmed(enc, srcTex, dstTex, bx1, by0, W, by1, 0, 0, cov);
+      const dx0 = Math.max(bx0, bx0 + B.shiftDxPx), dx1 = Math.min(bx1, bx1 + B.shiftDxPx);
+      const dy0 = Math.max(by0, by0 + B.shiftDyPx), dy1 = Math.min(by1, by1 + B.shiftDyPx);
+      if (dx1 > dx0 && dy1 > dy0) {
+        wgpuShiftCopyTrimmed(enc, srcTex, dstTex, dx0, dy0, dx1, dy1, -B.shiftDxPx, -B.shiftDyPx, cov);
+      }
+      return true;
+    }
+
+    function ensurePostUboCapacity(slotsNeeded) {
+      if (slotsNeeded <= st.postUboCap) return 1;
+      const needBytes = slotsNeeded * st.postUboStride;
+      if (needBytes > st.maxUboBufBytes) return 0;
+      let nextSlots = st.postUboCap;
+      while (nextSlots < slotsNeeded) nextSlots *= 2;
+      if (nextSlots * st.postUboStride > st.maxUboBufBytes) nextSlots = Math.floor(st.maxUboBufBytes / st.postUboStride);
+      if (nextSlots < slotsNeeded) return 0;
+      try { st.postUboBuf.destroy(); } catch {}
+      st.postUboCap = nextSlots;
+      st.postUboBuf = device.createBuffer({ size: nextSlots * st.postUboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+      const nextCpu = new Float32Array(nextSlots * st.postUboFloats);
+      nextCpu.set(st.postUboCpu);
+      st.postUboCpu = nextCpu;
+      return 2;
+    }
+
+    function ensureAdUboCapacity(slotsNeeded) {
+      if (slotsNeeded <= st.adUboCap) return 1;
+      const needBytes = slotsNeeded * st.adUboStride;
+      if (needBytes > st.maxUboBufBytes) return 0;
+      let nextSlots = st.adUboCap;
+      while (nextSlots < slotsNeeded) nextSlots *= 2;
+      if (nextSlots * st.adUboStride > st.maxUboBufBytes) nextSlots = Math.floor(st.maxUboBufBytes / st.adUboStride);
+      if (nextSlots < slotsNeeded) return 0;
+      try { st.adUboBuf.destroy(); } catch {}
+      st.adUboCap = nextSlots;
+      st.adUboBuf = device.createBuffer({ size: nextSlots * st.adUboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+      const nextCpu = new Float32Array(nextSlots * st.adUboFloats);
+      nextCpu.set(st.adUboCpu);
+      st.adUboCpu = nextCpu;
+      return 2;
+    }
+
+    function ensureMeshUboCapacity(slotsNeeded) {
+      if (slotsNeeded <= st.meshUboCap) return true;
+      const needBytes = slotsNeeded * st.meshUboStride;
+      if (needBytes > st.maxUboBufBytes) return false;
+      let nextSlots = st.meshUboCap;
+      while (nextSlots < slotsNeeded) nextSlots *= 2;
+      if (nextSlots * st.meshUboStride > st.maxUboBufBytes) nextSlots = Math.floor(st.maxUboBufBytes / st.meshUboStride);
+      if (nextSlots < slotsNeeded) return false;
+      try { st.meshUboBuf.destroy(); } catch {}
+      st.meshUboCap = nextSlots;
+      st.meshUboBuf = device.createBuffer({ size: nextSlots * st.meshUboStride, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+      const nextCpu = new Float32Array(nextSlots * st.meshUboFloats);
+      nextCpu.set(st.meshUboCpu);
+      st.meshUboCpu = nextCpu;
+      return true;
+    }
+
+    function getPipelineFor(kind, format, blendMode, syncCompile = false, shortClip = false) {
+      const idx = pipeIndex(kind, format, blendMode, shortClip);
+      if (idx >= 0) {
+        const fast = st.pipeArr[idx];
+        if (fast) return fast;
+      }
+      const key = `${kind}:${format}:${blendMode}:${shortClip ? 1 : 0}`;
+      const hit = st.pipelines.get(key);
+      if (hit) {
+        if (idx >= 0) st.pipeArr[idx] = hit;
+        return hit;
+      }
+      if (syncCompile) {
+        try {
+          const pipe = device.createRenderPipeline(pipelineDescriptor(kind, format, blendMode, shortClip));
+          st.pipelines.set(key, pipe);
+          if (idx >= 0) st.pipeArr[idx] = pipe;
+          return pipe;
+        } catch {
+          return null;
+        }
+      }
+      if (shortClip) {
+        // SHORT_CLIP is a pixel-identical specialization: compile non-urgently only after
+        // firstFrameSubmitted so cold-start Metal compilation never competes with base pipelines.
+        if (B.firstFrameSubmitted) ensurePipelineAsync(kind, format, blendMode, false, true);
+        return getPipelineFor(kind, format, blendMode, false, false);
+      }
+      ensurePipelineAsync(kind, format, blendMode, true, false);
+      return null;
+    }
+
+    function createSyncPipelineChecked(label, desc) {
+      const hasScopes = typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
+      const gen = st.gen;
+      if (hasScopes) {
+        device.pushErrorScope('validation');
+        device.pushErrorScope('internal');
+      }
+      let pipe;
+      try {
+        pipe = device.createRenderPipeline(desc);
+      } catch (err) {
+        if (hasScopes) {
+          Promise.all([device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+        }
+        throw err;
+      }
+      if (hasScopes) {
+        Promise.all([device.popErrorScope(), device.popErrorScope()]).then((errs) => {
+          if (B.stopped || st.lost || st.gen !== gen || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+          const hit = errs.find(Boolean);
+          if (hit) {
+            H.log('invar webgpu sync pipeline scope error (' + label + '): ' + (hit.message || hit));
+            inWin(0, () => fallbackToWebGL2('wgpu-sync-pipeline-error:' + label, true));
+          }
+        }, () => {});
+      }
+      return pipe;
+    }
+
+    function getMipPipeline(format = 'rgba8unorm') {
+      let pipe = mipPipelines.get(format);
+      if (!pipe) {
+        try {
+          const mod = ensureMipMod();
+          pipe = createSyncPipelineChecked('mip:' + format, {
+            layout: mipLayout,
+            vertex: { module: mod, entryPoint: 'vs_mip' },
+            fragment: { module: mod, entryPoint: 'fs_mip', targets: [{ format }] },
+            primitive: { topology: 'triangle-list' },
+          });
+          mipPipelines.set(format, pipe);
+        } catch {
+          if (format !== 'rgba8unorm') return getMipPipeline('rgba8unorm');
+          return null;
+        }
+      }
+      return pipe;
+    }
+    st.getMipPipeline = getMipPipeline;
+
+    function getPostPipeline(mode, format) {
+      const key = `${mode}:${format}`;
+      let pipe = st.postPipes.get(key);
+      if (!pipe) {
+        const mod = ensurePostMod();
+        pipe = createSyncPipelineChecked('post:' + key, {
+          layout: postLayout,
+          vertex: { module: mod, entryPoint: 'vs_post' },
+          fragment: {
+            module: mod,
+            entryPoint: 'fs_post',
+            constants: { POST_MODE: mode },
+            targets: [{ format }],
+          },
+          primitive: { topology: 'triangle-list' },
+        });
+        st.postPipes.set(key, pipe);
+      }
+      return pipe;
+    }
+
+    function getAdPipeline(entryPoint) {
+      let pipe = st.adPipes.get(entryPoint);
+      if (!pipe) {
+        const mod = ensureAdMod();
+        pipe = createSyncPipelineChecked('ad:' + entryPoint, {
+          layout: adLayout,
+          vertex: { module: mod, entryPoint: 'vs_ad_quad' },
+          fragment: {
+            module: mod,
+            entryPoint,
+            targets: [{ format: 'rgba8unorm' }],
+          },
+          primitive: { topology: 'triangle-list' },
+        });
+        st.adPipes.set(entryPoint, pipe);
+      }
+      return pipe;
+    }
+
+    function getMeshPipeline(bm) {
+      let pipe = st.meshPipes.get(bm);
+      if (!pipe) {
+        const mod = ensureMeshMod();
+        let blend;
+        let writeMask = 0xF;
+        if (bm === 0) {
+          blend = {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          };
+        } else if (bm === 1) {
+          blend = {
+            color: { srcFactor: 'dst', dstFactor: 'zero', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          };
+        } else if (bm === 2) {
+          blend = {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          };
+        } else {
+          writeMask = 1 << (bm - 3);
+          blend = {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+            alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+          };
+        }
+        pipe = createSyncPipelineChecked('mesh:' + bm, {
+          layout: meshLayout,
+          vertex: {
+            module: mod,
+            entryPoint: 'vs_mesh',
+            buffers: [{
+              arrayStride: 16,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x2' },
+                { shaderLocation: 1, offset: 8, format: 'float32x2' },
+              ],
+            }],
+          },
+          fragment: {
+            module: mod,
+            entryPoint: 'fs_mesh',
+            targets: [{ format: 'rgba8unorm', blend, writeMask }],
+          },
+          primitive: { topology: 'triangle-list' },
+        });
+        st.meshPipes.set(bm, pipe);
+      }
+      return pipe;
+    }
+
+    function makeWgpuTexEntry(w, h, fmt, usage) {
+      const tex = device.createTexture({ size: [w, h, 1], format: fmt, usage });
+      return { tex, view: tex.createView(), w, h, fmt };
+    }
+
+    function deferTexDestroy(state, tex) {
+      if (!tex) return;
+      if (state && state.deferDestroy) state.deferDestroy.push(tex);
+      else { try { tex.destroy(); } catch {} }
+    }
+
+    function flushDeferDestroy(state, submitted) {
+      if (!state || !state.deferDestroy || !state.deferDestroy.length) return;
+      const toDrop = state.deferDestroy;
+      state.deferDestroy = [];
+      if (submitted && typeof queue.onSubmittedWorkDone === 'function') {
+        queue.onSubmittedWorkDone().then(() => { for (const t of toDrop) { try { t.destroy(); } catch {} } }, () => {});
+      } else {
+        for (const t of toDrop) { try { t.destroy(); } catch {} }
+      }
+    }
+
+    function ensureWgpuLevels(ww, w, h, lv0Fmt, state = null) {
+      const needW = Math.max(ww.lvW || 0, w);
+      const needH = Math.max(ww.lvH || 0, h);
+      if (ww.lv && ww.lvTmp && ww.lvW >= w && ww.lvH >= h && ww.lv[0].fmt === lv0Fmt) return;
+      if (ww.lv) { for (const x of ww.lv) if (x && x.tex) deferTexDestroy(state, x.tex); }
+      if (ww.lvTmp) { for (const x of ww.lvTmp) if (x && x.tex) deferTexDestroy(state, x.tex); }
+      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+      const w1 = (needW + 1) >> 1, h1 = (needH + 1) >> 1;
+      const w2 = (w1 + 1) >> 1, h2 = (h1 + 1) >> 1;
+      const w3 = (w2 + 1) >> 1, h3 = (h2 + 1) >> 1;
+      ww.lv = [
+        makeWgpuTexEntry(needW, needH, lv0Fmt, usage),
+        makeWgpuTexEntry(w1, h1, 'rgb10a2unorm', usage),
+        makeWgpuTexEntry(w2, h2, 'rgb10a2unorm', usage),
+        makeWgpuTexEntry(w3, h3, 'rgb10a2unorm', usage),
+        makeWgpuTexEntry(needW, needH, 'rgb10a2unorm', usage),
+      ];
+      ww.lvTmp = [
+        null,
+        makeWgpuTexEntry(w1, h1, 'rgb10a2unorm', usage),
+        makeWgpuTexEntry(w2, h2, 'rgb10a2unorm', usage),
+        makeWgpuTexEntry(w3, h3, 'rgb10a2unorm', usage),
+      ];
+      ww.lvW = needW;
+      ww.lvH = needH;
+    }
+
+    function ensureWgpuLensLevels(ww, w, h, state = null) {
+      if (ww.lensLv && ww.lensW >= w && ww.lensH >= h) return;
+      const needW = Math.max(ww.lensW || 0, w);
+      const needH = Math.max(ww.lensH || 0, h);
+      if (ww.lensLv) { for (const x of ww.lensLv) if (x && x.tex) deferTexDestroy(state, x.tex); }
+      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC;
+      const w1 = (needW + 1) >> 1, h1 = (needH + 1) >> 1;
+      const w2 = (w1 + 1) >> 1, h2 = (h1 + 1) >> 1;
+      ww.lensLv = [
+        makeWgpuTexEntry(needW, needH, 'rgba8unorm', usage),
+        makeWgpuTexEntry(w1, h1, 'rgba8unorm', usage),
+        makeWgpuTexEntry(w2, h2, 'rgba8unorm', usage),
+        makeWgpuTexEntry(needW, needH, 'rgba8unorm', usage),
+      ];
+      ww.lensW = needW;
+      ww.lensH = needH;
+    }
+
+    function ensureWgpuBlurLayer(ww, depth, tw, th, state = null) {
+      if (!ww.blTex) ww.blTex = [null, null, null, null];
+      const cur = ww.blTex[depth];
+      if (cur && cur.w === tw && cur.h === th) return cur;
+      if (cur && cur.tex) deferTexDestroy(state, cur.tex);
+      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+      ww.blTex[depth] = makeWgpuTexEntry(tw, th, 'rgba8unorm', usage);
+      return ww.blTex[depth];
+    }
+
+    function ensureWgpuBlurPy(ww, w, h, state = null) {
+      if (ww.blPy && ww.blPyW >= w && ww.blPyH >= h) return;
+      const needW = Math.max(ww.blPyW || 0, w);
+      const needH = Math.max(ww.blPyH || 0, h);
+      if (ww.blPy) { for (const x of ww.blPy) if (x && x.tex) deferTexDestroy(state, x.tex); }
+      const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+      const w1 = (needW + 1) >> 1, h1 = (needH + 1) >> 1;
+      const w2 = (w1 + 1) >> 1, h2 = (h1 + 1) >> 1;
+      const w3 = (w2 + 1) >> 1, h3 = (h2 + 1) >> 1;
+      ww.blPy = [
+        makeWgpuTexEntry(needW, needH, 'rgba8unorm', usage),
+        makeWgpuTexEntry(w1, h1, 'rgba8unorm', usage),
+        makeWgpuTexEntry(w2, h2, 'rgba8unorm', usage),
+        makeWgpuTexEntry(w3, h3, 'rgba8unorm', usage),
+        makeWgpuTexEntry(needW, needH, 'rgba8unorm', usage),
+      ];
+      ww.blPyW = needW;
+      ww.blPyH = needH;
+    }
+
+    function ensureWgpuGlassSlots(ww) {
+      if (!ww.glassSlots) {
+        ww.glassSlots = Array.from({ length: GLASS_SLOTS }, () => ({
+          tex: null, view: null, fmt: '', bw: 0, bh: 0,
+          valid: false, lastFrame: 0,
+          px0: 0, pb0: 0, w: 0, h: 0, k: 0, sg: 0, sp: 0,
+          contained: false, progressive: false, dualScale: false, dualW: 0, dualWsp: 0,
+          through: false, key: null, under: null, picked: 0,
+          edge: null, fade: null, fadex: null, visX: 0, visY: 0, visW: 0, visH: 0,
+        }));
+      }
+      return ww.glassSlots;
+    }
+
+    function ensureWgpuAdTex(ww) {
+      if (!ww.adTex) {
+        const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+        ww.adTex = [
+          makeWgpuTexEntry(AD_MAX, 1, 'rgba8unorm', usage),
+          makeWgpuTexEntry(AD_MAX, 1, 'rgba8unorm', usage),
+        ];
+        ww.adCur = 0;
+      }
+      if (!ww.adPeakTex) {
+        ww.adPeakTex = makeWgpuTexEntry(AD_PEAK_W, AD_MAX, 'rgba8unorm', WGPU_TEX_RENDER | WGPU_TEX_BINDING);
+      }
+      if (!ww.veilTex) {
+        const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+        ww.veilTex = [
+          makeWgpuTexEntry(VEIL_MAX, 1, 'rgba8unorm', usage),
+          makeWgpuTexEntry(VEIL_MAX, 1, 'rgba8unorm', usage),
+        ];
+        ww.veilCur = 0;
+      }
+    }
+
+    function wgpuGrabBlurred(ww, m) {
+      const dualCut = m.k > 0 ? 0.55 : 0.3;
+      if (m.dualScale && m.sg <= dualCut) return m.k > 0 ? ww.lvTmp[m.k] : ww.lv[4];
+      return (m.progressive || (m.contained && m.k === 0)) ? ww.lv[4] : ww.lv[m.k];
+    }
+
+    function wgpuShowBlur(m, btView, bw, bh) {
+      const [lw, lh] = grabLevels(m);
+      const sk = m.progressive ? 0 : m.k, d = 1 << sk, sc = rtScale();
+      const py0 = m.top - (m.pb0 + m.h);
+      for (let i = 0; i < 4; i++) ggb[i] = m.gb[i];
+      gshape.set(m.shape);
+      grad.set(m.rad);
+      B.gn = m.n;
+      B.gthrough = m.through ? 1 : 0;
+      gmap[0] = sc / d / bw; gmap[1] = sc / d / bh;
+      gmap[2] = -m.px0 / d / bw; gmap[3] = -py0 / d / bh;
+      if (m.progressive) {
+        const visYTop = m.h - (m.visY + m.visH);
+        guvc[0] = (m.visX + 0.5) / bw; guvc[1] = (visYTop + 0.5) / bh;
+        guvc[2] = (m.visX + m.visW - 0.5) / bw; guvc[3] = (visYTop + m.visH - 0.5) / bh;
+      } else {
+        guvc[0] = 0.5 / bw; guvc[1] = 0.5 / bh; guvc[2] = (lw[sk] - 0.5) / bw; guvc[3] = (lh[sk] - 0.5) / bh;
+      }
+      return btView;
+    }
+
+    function wgpuSlotSame(ww, m, key) {
+      const slots = ensureWgpuGlassSlots(ww);
+      for (let i = 0; i < GLASS_SLOTS; i++) {
+        const s = slots[i];
+        if (!s.valid || !s.tex || s.underN !== B.underNowN || s.picked !== B.underPicked) continue;
+        let eq = true;
+        for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
+        if (!eq || !grabSame(s.grab, m)) continue;
+        if (underSame(s.under)) return s;
+      }
+      return null;
+    }
+
+    function wgpuSlotFill(enc, ww, m, frameClock, pinnedSet, state = null) {
+      const slots = ensureWgpuGlassSlots(ww);
+      const src = wgpuGrabBlurred(ww, m);
+      let best = -1, bestClock = Infinity;
+      for (let i = 0; i < GLASS_SLOTS; i++) {
+        if (pinnedSet && pinnedSet.has(i)) continue;
+        const s = slots[i];
+        if (!s.valid) { best = i; break; }
+        if (s.lastFrame < bestClock) { bestClock = s.lastFrame; best = i; }
+      }
+      if (best < 0) best = 0;
+      const s = slots[best];
+      // Zero-copy O(1) texture pointer swap (matching WebGL2 slotFill):
+      // slot receives src's blurred texture; src receives slot's reusable texture or a fresh matching one.
+      const prevTex = s.tex;
+      const prevView = s.view;
+      const prevW = s.bw, prevH = s.bh, prevFmt = s.fmt;
+      s.tex = src.tex;
+      s.view = src.view;
+      s.bw = src.w;
+      s.bh = src.h;
+      s.fmt = src.fmt;
+      s.valid = false;
+      s.lastFrame = frameClock;
+      if (prevTex && prevW === src.w && prevH === src.h && prevFmt === src.fmt) {
+        src.tex = prevTex;
+        src.view = prevView;
+      } else {
+        if (prevTex) deferTexDestroy(state, prevTex);
+        const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+        const fresh = device.createTexture({ size: [src.w, src.h, 1], format: src.fmt, usage });
+        src.tex = fresh;
+        src.view = fresh.createView();
+      }
+      return { slot: s, idx: best };
+    }
+
+    function wgpuSlotKeep(s, m, key) {
+      if (!s.under || s.under.length < B.underNowN || s.under.length > Math.max(B.underNowN * 4, INST * 64)) {
+        s.under = new Float32Array(Math.max(B.underNowN, INST));
+      }
+      const kept = s.under;
+      let off = 0;
+      for (let p = 0; p < B.underPicked; p++) {
+        const b = B.underIdx[p] * INST;
+        for (let j = 0; j < INST; j++) kept[off + j] = B.f32[b + j];
+        off += INST;
+      }
+      for (let r = 0; r < B.underRowsN; r += 2) {
+        const b0 = B.underRows[r] * INST, b1 = B.underRows[r + 1] * INST;
+        kept.set(B.f32.subarray(b0, b1), off);
+        off += b1 - b0;
+      }
+      s.underN = B.underNowN;
+      s.picked = B.underPicked;
+      s.key = key.slice();
+      s.grab = {
+        ...m,
+        shape: m.shape.slice(0, m.n * 4),
+        rad: m.rad.slice(0, m.n * 4),
+        edge: m.edge ? m.edge.slice() : null,
+      };
+      s.valid = true;
+    }
+
+    function wgpuPostPass(enc, state, src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null, lv1 = null, lv2 = null, lv3 = null, scissor = null) {
+      const slot = state.postCursor++;
+      const capRes = ensurePostUboCapacity(state.postCursor);
+      if (capRes === 0) return -1;
+      if (capRes === 2) state.grew = true;
+      const off = slot * st.postUboFloats;
+      const cpu = st.postUboCpu;
+      cpu[off + 0] = 1 / src.w;
+      cpu[off + 1] = 1 / src.h;
+      cpu[off + 2] = mode;
+      cpu[off + 3] = sg;
+      cpu[off + 4] = (sw - 0.5) / src.w;
+      cpu[off + 5] = (sh - 0.5) / src.h;
+      cpu[off + 6] = dx;
+      cpu[off + 7] = dy;
+      if (cArr) {
+        const len = Math.min(36, cArr.length);
+        for (let i = 0; i < len; i++) cpu[off + 8 + i] = cArr[i];
+        for (let i = len; i < 36; i++) cpu[off + 8 + i] = 0;
+      } else {
+        cpu.fill(0, off + 8, off + 44);
+      }
+      const v1 = lv1 ? lv1.view : st.standView;
+      const v2 = lv2 ? lv2.view : st.standView;
+      const v3 = lv3 ? lv3.view : st.standView;
+      const bg = wmGetOrCreate(postBgCache, [st.postUboBuf, src.view, v1, v2, v3], () => device.createBindGroup({
+        layout: bglPost,
+        entries: [
+          { binding: 0, resource: { buffer: st.postUboBuf, offset: 0, size: 176 } },
+          { binding: 1, resource: src.view },
+          { binding: 2, resource: v1 },
+          { binding: 3, resource: v2 },
+          { binding: 4, resource: v3 },
+          { binding: 5, resource: linearClamp },
+        ],
+      }));
+      // Always use loadOp: 'clear' so Apple TBDR GPUs skip loading old tile DRAM on scratch pyramids;
+      // downstream guvc clamps strictly to the written sub-rect.
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: dst.view,
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+        }],
+      });
+      pass.setViewport(0, 0, w, h, 0, 1);
+      if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
+      else pass.setScissorRect(0, 0, w, h);
+      pass.setPipeline(getPostPipeline(mode, dst.fmt));
+      pass.setBindGroup(0, bg, [slot * st.postUboStride]);
+      pass.draw(3, 1, 0, 0);
+      pass.end();
+      return 1;
+    }
+
+    function wgpuBlurGlass(enc, state, ww, targetTex, targetFmt, m) {
+      const w = m.w, h = m.h, k = m.k, contained = m.contained;
+      const py0 = m.top - (m.pb0 + h);
+      const fusedOn = H.env('MBUI_WEB_BLUR_FUSED') !== '0' && H.env('MBUI_BLUR_FUSED') !== '0';
+      ensureWgpuLevels(ww, w, h, targetFmt, state);
+      enc.copyTextureToTexture(
+        { texture: targetTex, origin: [m.px0, py0, 0] },
+        { texture: ww.lv[0].tex, origin: [0, 0, 0] },
+        [w, h, 1]
+      );
+      const [lw, lh] = grabLevels(m);
+      const lv = ww.lv;
+      const lvTmp = ww.lvTmp;
+      if (m.dualScale) {
+        if (wgpuPostPass(enc, state, lv[0], lw[0], lh[0], lv[1], lw[1], lh[1], 1, 0, 0, 0) < 0) return -1;
+        const wsp = (m.dualWsp > 0 ? m.dualWsp : 14.0) * rtScale();
+        const wsk = wsp / 8.0;
+        const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
+        const wsg = Math.sqrt(Math.max(wsk * wsk - wpre, 0.0));
+        if (k === 1 && wsg >= MB_X4_SG && fusedOn) {
+          if (wgpuPostPass(enc, state, lv[1], lw[1], lh[1], lv[3], lw[3], lh[3], 8, 0, 0, 0) < 0) return -1;
+        } else {
+          for (let j = 2; j <= 3; j++) {
+            if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+          }
+        }
+        if (wsg > 0.3) {
+          if (wgpuPostPass(enc, state, lv[3], lw[3], lh[3], lvTmp[3], lw[3], lh[3], 6, wsg, 1, 0) < 0) return -1;
+          if (wgpuPostPass(enc, state, lvTmp[3], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1) < 0) return -1;
+        }
+        const dual = blurParams;
+        dual.fill(0);
+        const d3 = 1 << (3 - k);
+        const tw3 = lv[3].w, th3 = lv[3].h;
+        dual[16] = (lw[3] - 0.5) / tw3;
+        dual[17] = (lh[3] - 0.5) / th3;
+        dual[18] = 1.0 - m.dualW;
+        dual[19] = k > 0 ? 0.277 : 0.0;
+        dual[20] = 1.0 / (d3 * tw3); dual[21] = 1.0 / (d3 * th3);
+        dual[22] = 1.0 / tw3;        dual[23] = 1.0 / th3;
+        const dualCut = k > 0 ? 0.55 : 0.3;
+        const tmpK = k > 0 ? lvTmp[k] : lv[4];
+        if (m.sg > dualCut) {
+          if (wgpuPostPass(enc, state, lv[k], lw[k], lh[k], tmpK, lw[k], lh[k], 2, m.sg, 1, 0) < 0) return -1;
+          if (wgpuPostPass(enc, state, tmpK, lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1, false, dual, null, null, lv[3]) < 0) return -1;
+        } else {
+          if (wgpuPostPass(enc, state, lv[k], lw[k], lh[k], tmpK, lw[k], lh[k], 5, 0.0, 0, 0, false, dual, null, null, lv[3]) < 0) return -1;
+        }
+        return 1;
+      }
+      if (m.progressive) {
+        let prevVar = 0;
+        for (let j = 1; j <= k; j++) {
+          const targetPx = Math.pow(Math.max(m.sp, 1), j / k);
+          const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
+          const needVar = Math.max(targetPx * targetPx - haveVar, 0);
+          const sgJ = Math.sqrt(needVar) / (1 << j);
+          const small = lw[j] * lh[j] <= MB_BLUR_2D_PX;
+          const onePass = fusedOn && sgJ > 0.3 && (small ? sgJ <= MB_BLUR_2D_SG : sgJ <= MB_BLUR_7X7_SG);
+          const tmpJ = lvTmp[j];
+          if (onePass) {
+            if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], tmpJ, lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+            blur2dLooks(sgJ, !small, blurParams);
+            if (wgpuPostPass(enc, state, tmpJ, lw[j], lh[j], lv[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams) < 0) return -1;
+          } else {
+            if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+            if (sgJ > 0.3) {
+              if (wgpuPostPass(enc, state, lv[j], lw[j], lh[j], tmpJ, lw[j], lh[j], 2, sgJ, 1, 0) < 0) return -1;
+              if (wgpuPostPass(enc, state, tmpJ, lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1) < 0) return -1;
+            }
+          }
+          prevVar = Math.max(haveVar, targetPx * targetPx);
+        }
+        const sc = rtScale();
+        const prog = blurParams;
+        prog.fill(0);
+        prog[0] = m.px0 / sc; prog[1] = py0 / sc;
+        prog[2] = 1 / sc; prog[3] = 1 / sc;
+        for (let i = 0; i < 4; i++) { prog[4 + i] = m.fade[i]; prog[8 + i] = m.fadex[i]; }
+        prog[12] = m.sp; prog[13] = k;
+        for (let j = 0; j < 4; j++) {
+          const dj = 1 << j, tw = lv[j].w, th = lv[j].h;
+          prog[16 + j * 4 + 0] = 1 / (dj * tw);
+          prog[16 + j * 4 + 1] = 1 / (dj * th);
+          prog[16 + j * 4 + 2] = (lw[j] - 0.5) / tw;
+          prog[16 + j * 4 + 3] = (lh[j] - 0.5) / th;
+        }
+        const visYTop = m.h - (m.visY + m.visH);
+        if (wgpuPostPass(enc, state, lv[0], w, h, lv[4], w, h, 4, 0, 0, 0, false, prog, lv[1], lv[2], lv[3], [m.visX, visYTop, m.visW, m.visH]) < 0) return -1;
+        return 1;
+      }
+      if (contained) {
+        const sc = rtScale();
+        const edgeCopy = blurParams;
+        edgeCopy.set(m.edge);
+        edgeCopy[0] = m.px0 / sc; edgeCopy[1] = py0 / sc;
+        edgeCopy[2] = 1 / sc; edgeCopy[3] = 1 / sc;
+        if (wgpuPostPass(enc, state, lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, edgeCopy) < 0) return -1;
+      }
+      if (k >= 2 && !contained && m.sg > 0.3 && (k >= 3 || m.sg >= MB_X4_SG) && fusedOn) {
+        if (wgpuPostPass(enc, state, lv[0], lw[0], lh[0], lv[2], lw[2], lh[2], 8, 0, 0, 0) < 0) return -1;
+        for (let j = 3; j <= k; j++) {
+          if (wgpuPostPass(enc, state, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+        }
+      } else {
+        for (let j = 1; j <= k; j++) {
+          if (wgpuPostPass(enc, state, j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+        }
+      }
+      if (m.sg > 0.3) {
+        const from = wgpuGrabBlurred(ww, m), tmp = contained && k === 0 ? lv[0] : (k > 0 ? lvTmp[k] : lv[4]);
+        if (wgpuPostPass(enc, state, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m.sg, 1, 0) < 0) return -1;
+        if (wgpuPostPass(enc, state, tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m.sg, 0, 1) < 0) return -1;
+      }
+      return 1;
+    }
+
+    function wgpuAdDrawInPass(pass, state, entryPoint, scissor, bdView, prevView, peakView, box, param, ink) {
+      const slot = state.adCursor++;
+      const capRes = ensureAdUboCapacity(state.adCursor);
+      if (capRes === 0) return -1;
+      if (capRes === 2) state.grew = true;
+      const off = slot * st.adUboFloats;
+      const cpu = st.adUboCpu;
+      cpu[off + 0] = gmap[0]; cpu[off + 1] = gmap[1]; cpu[off + 2] = gmap[2]; cpu[off + 3] = gmap[3];
+      cpu[off + 4] = guvc[0]; cpu[off + 5] = guvc[1]; cpu[off + 6] = guvc[2]; cpu[off + 7] = guvc[3];
+      cpu[off + 8] = box[0]; cpu[off + 9] = box[1]; cpu[off + 10] = box[2]; cpu[off + 11] = box[3];
+      cpu[off + 12] = param[0]; cpu[off + 13] = param[1]; cpu[off + 14] = param[2]; cpu[off + 15] = param[3];
+      cpu[off + 16] = ink[0]; cpu[off + 17] = ink[1]; cpu[off + 18] = ink[2]; cpu[off + 19] = ink[3];
+      const bv = bdView || st.standView;
+      const pv = prevView || st.standView;
+      const kv = peakView || st.standView;
+      const bg = wmGetOrCreate(adBgCache, [st.adUboBuf, bv, pv, kv], () => device.createBindGroup({
+        layout: bglAd,
+        entries: [
+          { binding: 0, resource: { buffer: st.adUboBuf, offset: 0, size: 80 } },
+          { binding: 1, resource: bv },
+          { binding: 2, resource: pv },
+          { binding: 3, resource: kv },
+          { binding: 4, resource: linearClamp },
+        ],
+      }));
+      pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
+      pass.setBindGroup(0, bg, [slot * st.adUboStride]);
+      pass.draw(3, 1, 0, 0);
+      return 1;
+    }
+
+    function wgpuAdRunUpdates(enc, state, ww, bdView, pend, dt) {
+      if (!pend.length || !bdView) return 1;
+      ensureWgpuAdTex(ww);
+      const cur = ww.adCur, nxt = 1 - cur;
+      const hasDark = pend.some((p) => p.isDark > 0);
+      if (hasDark) {
+        const peakPass = enc.beginRenderPass({
+          colorAttachments: [{ view: ww.adPeakTex.view, loadOp: 'load', storeOp: 'store' }],
+        });
+        peakPass.setViewport(0, 0, AD_PEAK_W, AD_MAX, 0, 1);
+        peakPass.setPipeline(getAdPipeline('fs_ad_peak'));
+        for (const p of pend) {
+          if (p.isDark <= 0) continue;
+          if (wgpuAdDrawInPass(peakPass, state, 'fs_ad_peak',
+            [0, p.sid, AD_PEAK_W, 1], bdView, null, null,
+            [p.cx, p.cy, p.hx, p.hy], [0, 0, 0, 0], [0, 0, 0, 0]) < 0) { peakPass.end(); return -1; }
+        }
+        peakPass.end();
+      }
+      enc.copyTextureToTexture({ texture: ww.adTex[cur].tex }, { texture: ww.adTex[nxt].tex }, [AD_MAX, 1, 1]);
+      const adPass = enc.beginRenderPass({
+        colorAttachments: [{ view: ww.adTex[nxt].view, loadOp: 'load', storeOp: 'store' }],
+      });
+      adPass.setViewport(0, 0, AD_MAX, 1, 0, 1);
+      adPass.setPipeline(getAdPipeline('fs_ad'));
+      for (const p of pend) {
+        if (wgpuAdDrawInPass(adPass, state, 'fs_ad',
+          [p.sid, 0, 1, 1], bdView, ww.adTex[cur].view, hasDark ? ww.adPeakTex.view : null,
+          [p.cx, p.cy, p.hx, p.hy],
+          [p.isDark > 0 ? (p.isDark + p.tintA) : -p.tintA, p.isNew + (p.through ? 2.0 : 0.0) + (p.isInverting ? 4.0 : 0.0), dt, p.sid],
+          [0, 0, 0, 0]) < 0) { adPass.end(); return -1; }
+      }
+      adPass.end();
+      ww.adCur = nxt;
+      return 1;
+    }
+
+    function wgpuVeilRunUpdates(enc, state, ww, bdView, start, end, count, backdropChanged, dt, serial, donorOf = null, onBeforeFirstPass = null) {
+      if (B.adMode <= 0 || !bdView) return 1;
+      const tid = B.f32[start * INST + 20];
+      let veilPass = null, cur = 0, nxt = 0, past = false;
+      for (let i = end; i < count; i++) {
+        const b = i * INST;
+        const bk = Math.round(B.f32[b + 5]);
+        if ((bk === 5 || bk === 6) && B.f32[b + 20] < 0 && B.f32[b + 20] !== tid) {
+          if (!donorOf) break;
+          past = true;
+          continue;
+        }
+        if (bk !== 7 || B.f32[b + 23] >= 0 || B.f32[b + 6] >= 0) continue;
+        const served = donorOf ? donorOf[i] : 0;
+        if (past ? served !== (tid | 0) : served < 0) continue;
+        const sl = Math.round(-B.f32[b + 6]) - 1;
+        if (sl < 0 || sl >= VEIL_MAX) continue;
+        const v = B.veil.slots[sl];
+        if (v.updated === serial) continue;
+        if (!veilPass) {
+          if (onBeforeFirstPass) onBeforeFirstPass();
+          ensureWgpuAdTex(ww);
+          cur = ww.veilCur; nxt = 1 - cur;
+          enc.copyTextureToTexture({ texture: ww.veilTex[cur].tex }, { texture: ww.veilTex[nxt].tex }, [VEIL_MAX, 1, 1]);
+          veilPass = enc.beginRenderPass({
+            colorAttachments: [{ view: ww.veilTex[nxt].view, loadOp: 'load', storeOp: 'store' }],
+          });
+          veilPass.setViewport(0, 0, VEIL_MAX, 1, 0, 1);
+          veilPass.setPipeline(getAdPipeline('fs_veil'));
+        }
+        const [cx, cy, hx, hy] = bareTextBox(B.f32, b);
+        if (wgpuAdDrawInPass(veilPass, state, 'fs_veil',
+          [sl, 0, 1, 1], bdView, ww.veilTex[cur].view, null,
+          [cx, cy, hx, hy],
+          [v.isNew ? 1 : 0, dt, sl, VEIL_TAU],
+          [B.f32[b + 8], B.f32[b + 9], B.f32[b + 10], 1]) < 0) { veilPass.end(); return -1; }
+        if (v.isNew) v.settleLeft = 0;
+        else if (backdropChanged) v.settleLeft = VEIL_SETTLE_SEC;
+        else v.settleLeft = Math.max(v.settleLeft - dt, 0);
+        v.isNew = false;
+        v.updated = serial;
+        v.cx = cx; v.cy = cy; v.hx = hx; v.hy = hy;
+      }
+      if (veilPass) {
+        veilPass.end();
+        ww.veilCur = nxt;
+      }
+      return 1;
+    }
+
+    function encodeFramePasses(enc, state, ww, origTargetTex, origTargetView, origFormat, tw, th, sc, arr, n, r, g, b, partsTopLeft, clearAlpha = 1, syncCompile = false, hasGlass = true) {
+      const bgPipe = (B.fastRectOn ? getFastPipeline('rect', origFormat, syncCompile) : null) ||
+        getPipelineFor(0, origFormat, 'premul', syncCompile);
+      if (!bgPipe) return 0;
+
+      const writeUbo = (vpW, vpH, scaleV, mips, ox, oy) => {
+        const slot = state.uboCursor++;
+        const prevBuf = st.uboBuf;
+        if (!ensureUboCapacity(state.uboCursor)) return -1;
+        if (st.uboBuf !== prevBuf) state.grew = true;
+        const off = slot * st.uboFloats;
+        const cpu = st.uboCpu;
+        const i32 = st.uboI32;
+        cpu[off + 0] = vpW;
+        cpu[off + 1] = vpH;
+        cpu[off + 2] = scaleV;
+        i32[off + 3] = mips | 0;
+        cpu[off + 4] = ox;
+        cpu[off + 5] = oy;
+        cpu[off + 6] = Math.cos(B.glassLightAngle);
+        cpu[off + 7] = Math.sin(B.glassLightAngle);
+        cpu[off + 8] = ggb[0]; cpu[off + 9] = ggb[1]; cpu[off + 10] = ggb[2]; cpu[off + 11] = ggb[3];
+        cpu[off + 12] = gmap[0]; cpu[off + 13] = gmap[1]; cpu[off + 14] = gmap[2]; cpu[off + 15] = gmap[3];
+        cpu[off + 16] = guvc[0]; cpu[off + 17] = guvc[1]; cpu[off + 18] = guvc[2]; cpu[off + 19] = guvc[3];
+        cpu[off + 20] = B.gthrough; cpu[off + 21] = 0; cpu[off + 22] = 0; cpu[off + 23] = 0;
+        i32[off + 24] = B.gn | 0;
+        i32[off + 25] = B.gadN | 0;
+        i32[off + 26] = B.adCurMask | 0;
+        i32[off + 27] = 0;
+        if (B.gn > 0) {
+          const n4 = Math.min(B.gn, 8) * 4;
+          for (let i = 0; i < n4; i++) { cpu[off + 28 + i] = gshape[i]; cpu[off + 60 + i] = grad[i]; }
+        }
+        if (B.gadN > 0) {
+          const a4 = Math.min(B.gadN, 16) * 4;
+          for (let i = 0; i < a4; i++) cpu[off + 92 + i] = gadBox[i];
+        }
+        return slot;
+      };
+
+      // Hoist pass state and per-frame bounding boxes across dirty regions so consecutive
+      // regions on origTargetView share one GPURenderPassEncoder (avoiding full-target TBDR
+      // load/store per dirty rect) and compute frameBoxes at most once per frame.
+      let cutBox = null;
+      let curTargetTex = origTargetTex;
+      let curTargetView = origTargetView;
+      let curFormat = origFormat;
+      let curScissor = [0, 0, tw, th];
+      let bdView = null;
+      let activePass = null;
+      let passPipe = null;
+      let passImgView = null;
+      let passOptBg = null;
+      let passFrameBg = null;
+      let passUboSlot = -1;
+      let passUboMips = -1;
+      let uboDirty = true;
+
+      const endPass = () => {
+        if (activePass) {
+          activePass.end();
+          activePass = null;
+          passPipe = null;
+          passImgView = null;
+          passOptBg = null;
+          passFrameBg = null;
+          passUboSlot = -1;
+          passUboMips = -1;
+          uboDirty = true;
+        }
+      };
+
+      const beginPass = (loadOp, clearCol = null) => {
+        endPass();
+        const att = { view: curTargetView, loadOp, storeOp: 'store' };
+        if (loadOp === 'clear') att.clearValue = clearCol || { r: 0, g: 0, b: 0, a: 0 };
+        activePass = enc.beginRenderPass({ colorAttachments: [att] });
+        activePass.setViewport(0, 0, tw, th, 0, 1);
+        activePass.setScissorRect(curScissor[0], curScissor[1], curScissor[2], curScissor[3]);
+        passFrameBg = ensureFrameBg();
+      };
+
+      const ensurePass = () => {
+        if (!activePass) beginPass('load');
+      };
+
+      const getOptBg = () => {
+        const adV = ww.adTex ? ww.adTex[ww.adCur].view : st.standView;
+        const veilV = ww.veilTex ? ww.veilTex[ww.veilCur].view : st.standView;
+        const bV = bdView || st.standView;
+        return makeOptBg(bV, adV, veilV);
+      };
+
+      const prepareDraw = (pipe, imgView, mips, optBgOverride = null) => {
+        ensurePass();
+        let uboSlot = passUboSlot;
+        let needBind0 = false;
+        if (uboDirty || uboSlot < 0 || mips !== passUboMips) {
+          uboSlot = writeUbo(tw / sc, th / sc, sc, mips, 0, 0);
+          if (uboSlot < 0) return -1;
+          passUboSlot = uboSlot;
+          passUboMips = mips;
+          uboDirty = false;
+          needBind0 = true;
+        }
+        const fbg = ensureFrameBg();
+        if (fbg !== passFrameBg) {
+          // Frame bind group was rebuilt (buffer grew); flag for clean retry.
+          state.grew = true;
+          passFrameBg = fbg;
+          needBind0 = true;
+        }
+        if (pipe !== passPipe) {
+          activePass.setPipeline(pipe);
+          passPipe = pipe;
+        }
+        if (needBind0) {
+          activePass.setBindGroup(0, passFrameBg, [uboSlot * st.uboStride]);
+        }
+        const iv = imgView || st.standView;
+        if (iv !== passImgView) {
+          activePass.setBindGroup(1, getImgBg(iv));
+          passImgView = iv;
+        }
+        const obg = optBgOverride || getOptBg();
+        if (obg !== passOptBg) {
+          activePass.setBindGroup(2, obg);
+          passOptBg = obg;
+        }
+        return 1;
+      };
+
+      const drawInstRange = (pipe, imgView, mips, firstInst, countInst, optBgOverride = null) => {
+        if (prepareDraw(pipe, imgView, mips, optBgOverride) < 0) return -1;
+        activePass.draw(6, countInst, 0, firstInst);
+        return 1;
+      };
+
+      const drawBandedWgpu = (pipe, imgView, mips, startIdx, endIdx) => {
+        const toX0 = curScissor[0];
+        const toY0 = curScissor[1];
+        const toX1 = curScissor[0] + curScissor[2];
+        const toY1 = curScissor[1] + curScissor[3];
+        let s = startIdx;
+        for (let i = startIdx; i < endIdx; i++) {
+          const a = i * INST;
+          const k0 = Math.round(arr[a + 5]);
+          if (k0 === 0 && arr[a + 11] > 0 && arr[a + 6] <= 0) continue;
+          const nb = mbBands(i, n, sc, toX0, toY0, toX1, toY1, bandOut);
+          if (nb < 0) continue;
+          if (i > s) {
+            if (drawInstRange(pipe, imgView, mips, s, i - s) < 0) return -1;
+          }
+          if (nb > 0) {
+            if (prepareDraw(pipe, imgView, mips) < 0) return -1;
+            for (let k = 0; k < nb; k++) {
+              const o = k * 5;
+              const bx = bandOut[o];
+              const by = bandOut[o + 1];
+              const bw = bandOut[o + 2] - bx;
+              const bh = bandOut[o + 3] - by;
+              if (bw > 0 && bh > 0) {
+                activePass.setScissorRect(bx, by, bw, bh);
+                activePass.draw(6, 1, 0, i);
+              }
+            }
+            activePass.setScissorRect(curScissor[0], curScissor[1], curScissor[2], curScissor[3]);
+          }
+          s = i + 1;
+        }
+        if (endIdx > s) {
+          if (drawInstRange(pipe, imgView, mips, s, endIdx - s) < 0) return -1;
+        }
+        return 1;
+      };
+
+      const renderRegion = (clipRect, drawBg) => {
+        curTargetTex = origTargetTex;
+        curTargetView = origTargetView;
+        curFormat = origFormat;
+        curScissor = clipRect ? [clipRect[0], clipRect[1], clipRect[2], clipRect[3]] : [0, 0, tw, th];
+        B.cutOn = !!clipRect;
+        if (clipRect) {
+          cut[0] = clipRect[0];
+          cut[1] = th - (clipRect[1] + clipRect[3]);
+          cut[2] = clipRect[2];
+          cut[3] = clipRect[3];
+        }
+        const cutPad = 2 / (sc > 0 ? sc : 1);
+        const cutPt = clipRect ? [
+          clipRect[0] / sc - cutPad,
+          clipRect[1] / sc - cutPad,
+          (clipRect[0] + clipRect[2]) / sc + cutPad,
+          (clipRect[1] + clipRect[3]) / sc + cutPad,
+        ] : null;
+
+        bdView = null;
+        gmap.fill(0); guvc.fill(0); ggb.fill(0); B.gn = 0; B.gthrough = 0;
+        B.adCurMask = 0;
+        adFillUniforms();
+        uboDirty = true;
+
+        if (drawBg) {
+          if (activePass) {
+            activePass.setScissorRect(curScissor[0], curScissor[1], curScissor[2], curScissor[3]);
+          } else {
+            beginPass('load');
+          }
+          if (drawInstRange(bgPipe, st.standView, 1, n, 1, st.standOptBg) < 0) { endPass(); return -1; }
+        } else {
+          beginPass('clear', { r, g, b, a: clearAlpha });
+        }
+
+        if (n === 0) {
+          return 1;
+        }
+
+        let pieces = n;
+        while (pieces > 0 && Math.round(arr[(pieces - 1) * INST + 5]) === 12) pieces--;
+        if (hasGlass && !B.donorPlanReady) computeDonorPlan(n, tw / sc, th / sc, sc);
+        const donorOf = (hasGlass && n > 0) ? B.donorOfBuf : null;
+        const donors = new Map();
+        const pinnedSlots = new Set();
+        const frameGlassClock = ++B.glassSlotsClock;
+        const bstack = [];
+        let bover = 0;
+        let bound = 0, shows = false;
+        let start = 0;
+        if (clearAlpha >= 1 && sc > 0 && !drawBg) {
+          const cw = tw / sc, ch = th / sc;
+          while (start < pieces && isRedundantClearRect(start, cw, ch, r, g, b)) start++;
+        }
+
+        while (start < n) {
+          const tid = arr[start * INST + 20] | 0;
+          const kind = Math.round(arr[start * INST + 5]);
+          if (kind === 12) { start++; continue; }
+          if (resetsGlassBinding(kind)) bound = 0;
+
+          if (kind === 14) {
+            if (bstack.length >= BLUR_LAYERS) { bover++; start++; continue; }
+            const bi = start * INST;
+            const sigma = Math.abs(arr[bi + 7]);
+            const passthrough = (sigma <= 0 && arr[bi + 6] > 0.5);
+            const margin = sigma > 0 ? Math.ceil(3 * sigma) + 2 : 0;
+            const px0 = Math.max(0, Math.floor((arr[bi] - margin) * sc));
+            const py0 = Math.max(0, Math.floor((arr[bi + 1] - margin) * sc));
+            const px1 = Math.min(tw, Math.ceil((arr[bi] + arr[bi + 2] + margin) * sc));
+            const py1 = Math.min(th, Math.ceil((arr[bi + 1] + arr[bi + 3] + margin) * sc));
+            const bw = px1 - px0, bh = py1 - py0;
+            const pb0 = th - (py0 + bh);
+            if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0)) {
+              bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: false });
+              start++;
+              continue;
+            }
+            const depth = bstack.length;
+            const bl = ensureWgpuBlurLayer(ww, depth, tw, th, state);
+            bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true });
+            endPass();
+            curTargetTex = bl.tex;
+            curTargetView = bl.view;
+            curFormat = 'rgba8unorm';
+            curScissor = [px0, py0, bw, bh];
+            B.cutOn = true;
+            cut[0] = px0; cut[1] = pb0; cut[2] = bw; cut[3] = bh;
+            beginPass('clear', { r: 0, g: 0, b: 0, a: 0 });
+            start++;
+            continue;
+          }
+
+          if (kind === 15) {
+            if (bover > 0) { bover--; start++; continue; }
+            if (bstack.length === 0) { start++; continue; }
+            const L = bstack.pop();
+            if (!L.active) { start++; continue; }
+            const depth = bstack.length;
+            const passthrough = L.sigma < 0;
+            endPass();
+            let k = 0;
+            if (!passthrough) {
+              ensureWgpuBlurPy(ww, L.w, L.h, state);
+              const bp = blurDownsamplePlan(L.sigma * sc, 3, false);
+              k = bp.k;
+              const sg = bp.sg;
+              const lw = [L.w, 0, 0, 0], lh = [L.h, 0, 0, 0];
+              for (let j = 1; j <= 3; j++) {
+                lw[j] = (lw[j - 1] + 1) >> 1;
+                lh[j] = (lh[j - 1] + 1) >> 1;
+              }
+              // Clear blPy[0] so padding outside L.w x L.h is transparent black.
+              const clrPass = enc.beginRenderPass({
+                colorAttachments: [{ view: ww.blPy[0].view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+              });
+              clrPass.end();
+              enc.copyTextureToTexture(
+                { texture: ww.blTex[depth].tex, origin: [L.px0, L.py0, 0] },
+                { texture: ww.blPy[0].tex, origin: [0, 0, 0] },
+                [L.w, L.h, 1]
+              );
+              for (let j = 1; j <= k; j++) {
+                if (wgpuPostPass(enc, state, ww.blPy[j - 1], lw[j - 1], lh[j - 1], ww.blPy[j], lw[j], lh[j], 1, 0, 0, 0, true) < 0) return -1;
+              }
+              if (sg > 0.3) {
+                if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
+                if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
+              }
+            }
+            let parent = bstack.length - 1;
+            while (parent >= 0 && !bstack[parent].active) parent--;
+            if (parent >= 0) {
+              const P = bstack[parent];
+              curTargetTex = ww.blTex[parent].tex;
+              curTargetView = ww.blTex[parent].view;
+              curFormat = 'rgba8unorm';
+              curScissor = [P.px0, P.py0, P.w, P.h];
+              B.cutOn = true;
+              cut[0] = P.px0; cut[1] = P.pb0; cut[2] = P.w; cut[3] = P.h;
+            } else {
+              curTargetTex = origTargetTex;
+              curTargetView = origTargetView;
+              curFormat = origFormat;
+              curScissor = clipRect ? [clipRect[0], clipRect[1], clipRect[2], clipRect[3]] : [0, 0, tw, th];
+              B.cutOn = !!clipRect;
+              if (clipRect) {
+                cut[0] = clipRect[0]; cut[1] = th - (clipRect[1] + clipRect[3]); cut[2] = clipRect[2]; cut[3] = clipRect[3];
+              }
+            }
+            const compPipe = getPipelineFor(4, curFormat, 'premul', syncCompile);
+            if (!compPipe) return 0;
+            const comp = new Float32Array(INST);
+            comp.set(arr.subarray(start * INST, (start + 1) * INST));
+            comp[0] = L.px0 / sc;
+            comp[1] = L.py0 / sc;
+            comp[2] = L.w / sc;
+            comp[3] = L.h / sc;
+            comp[4] = 0; comp[5] = 4; comp[6] = 0; comp[7] = 0;
+            comp[8] = 1; comp[9] = 1; comp[10] = 1;
+            if (passthrough) {
+              comp[12] = L.px0 / tw;
+              comp[13] = L.py0 / th;
+              comp[14] = L.w / tw;
+              comp[15] = L.h / th;
+            } else {
+              const d = 1 << k, bw2 = ww.blPy[k].w, bh2 = ww.blPy[k].h;
+              comp[12] = 0;
+              comp[13] = 0;
+              comp[14] = L.w / (d * bw2);
+              comp[15] = L.h / (d * bh2);
+            }
+            comp[20] = comp[21] = comp[22] = comp[23] = 0;
+            comp.fill(0, 32, 40);
+            const compSlot = n + 1 + state.compInsts.length;
+            state.compInsts.push(comp);
+            const srcView = passthrough ? ww.blTex[depth].view : ww.blPy[k].view;
+            if (drawInstRange(compPipe, srcView, 1, compSlot, 1) < 0) { endPass(); return -1; }
+            start++;
+            continue;
+          }
+
+          if (kind === 8) {
+            let childN = Math.round(arr[start * INST + 12]);
+            if (childN < 0) childN = 0;
+            if (start + 1 + childN > n) childN = n - start - 1;
+            const hb = start * INST;
+            if (childN <= 0 || arr[hb + 11] <= 0.001 || arr[hb + 2] <= 0 || arr[hb + 3] <= 0) {
+              start += 1 + childN;
+              continue;
+            }
+            const lensPipe = getPipelineFor(8, curFormat, 'premul', syncCompile);
+            if (!lensPipe) { endPass(); return 0; }
+            B.glassDrawn = true;
+            const scF = rtScale();
+            const blurPt = Math.max(arr[hb + 7], 0);
+            const refrPt = Math.max(arr[hb + 14], 0);
+            const margin = blurPt * 3 + refrPt + 4;
+            let x0 = arr[hb], y0 = arr[hb + 1], x1 = arr[hb] + arr[hb + 2], y1 = arr[hb + 1] + arr[hb + 3];
+            let cx0 = 1e9, cy0 = 1e9, cx1 = -1e9, cy1 = -1e9, cHasRot = false, cAny = false;
+            for (let ci = start + 1; ci < start + 1 + childN; ci++) {
+              const cb = ci * INST;
+              const ck = Math.round(arr[cb + 5]);
+              if (ck === 12 || arr[cb + 2] <= 0 || arr[cb + 3] <= 0) continue;
+              if (ck !== 17 && arr[cb + 32] !== 0) cHasRot = true;
+              const hasTail = ck === 0 && arr[cb + 23] < -0.5 && arr[cb + 23] > -2.5 && arr[cb + 21] === 0 && arr[cb + 22] === 0;
+              const grow = ck === 2 ? Math.abs(arr[cb + 7]) * 3 + 2 : (hasTail ? 9 : 1);
+              const bx0 = arr[cb] - grow, by0 = arr[cb + 1] - grow;
+              const bx1 = arr[cb] + arr[cb + 2] + grow, by1 = arr[cb + 1] + arr[cb + 3] + grow;
+              if (bx0 < x0) x0 = bx0; if (by0 < y0) y0 = by0;
+              if (bx1 > x1) x1 = bx1; if (by1 > y1) y1 = by1;
+              if (bx0 < cx0) cx0 = bx0; if (by0 < cy0) cy0 = by0;
+              if (bx1 > cx1) cx1 = bx1; if (by1 > cy1) cy1 = by1;
+              cAny = true;
+            }
+            if (!cAny) { start += 1 + childN; continue; }
+            let bx0Lim = arr[hb] - margin, by0Lim = arr[hb + 1] - margin;
+            let bx1Lim = arr[hb] + arr[hb + 2] + margin, by1Lim = arr[hb + 1] + arr[hb + 3] + margin;
+            if (!cHasRot && arr[hb + 32] === 0) {
+              const bpad = blurPt * 3 + 2;
+              bx0Lim = Math.max(bx0Lim, cx0 - bpad);
+              by0Lim = Math.max(by0Lim, cy0 - bpad);
+              bx1Lim = Math.min(bx1Lim, cx1 + bpad);
+              by1Lim = Math.min(by1Lim, cy1 + bpad);
+              if (bx1Lim <= bx0Lim || by1Lim <= by0Lim) { start += 1 + childN; continue; }
+            } else {
+              bx0Lim = x0 - margin; by0Lim = y0 - margin;
+              bx1Lim = x1 + margin; by1Lim = y1 + margin;
+            }
+            const ox = Math.floor(bx0Lim * scF) / scF;
+            const oy = Math.floor(by0Lim * scF) / scF;
+            const pw = Math.min(Math.max(1, Math.ceil((bx1Lim - ox) * scF)), Math.max(rtW(), 2048));
+            const ph = Math.min(Math.max(1, Math.ceil((by1Lim - oy) * scF)), Math.max(rtH(), 2048));
+            ensureWgpuLensLevels(ww, pw, ph, state);
+            endPass();
+            // Pass 1: render children into lensLv[0]
+            const lensPass = enc.beginRenderPass({
+              colorAttachments: [{ view: ww.lensLv[0].view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+            });
+            lensPass.setViewport(0, 0, pw, ph, 0, 1);
+            lensPass.setScissorRect(0, 0, pw, ph);
+            const lFbg = ensureFrameBg();
+            let cs = start + 1, cendAll = start + 1 + childN;
+            let lReady = true;
+            while (cs < cendAll) {
+              const ctid = arr[cs * INST + 20] | 0;
+              const ck = Math.round(arr[cs * INST + 5]);
+              if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || ctid < 0) {
+                cs++;
+                continue;
+              }
+              let ce = cs + 1;
+              while (ce < cendAll && (arr[ce * INST + 20] | 0) === ctid && Math.round(arr[ce * INST + 5]) === ck) ce++;
+              let cShort = (WGPU_SHORT_CLIP_MASK & (1 << ck)) !== 0;
+              if (cShort) {
+                for (let ci = cs; ci < ce; ci++) {
+                  if (!isShortClipInst(arr, ci * INST, ck)) { cShort = false; break; }
+                }
+              }
+              const cPipe = getPipelineFor(ck, 'rgba8unorm', 'premul', syncCompile, cShort);
+              if (!cPipe) { lReady = false; cs = ce; continue; }
+              let cView = st.standView, cmips = 1, cSkip = false;
+              if (ctid > 0) {
+                const src = texSourceOf(ctid);
+                if (src && src.wgpuView) {
+                  cView = src.wgpuView;
+                  if (ctid <= STREAM_TEX && src.mips) cmips = src.mips;
+                } else if (ctid > STREAM_TEX) {
+                  if (ctid > LAYER_TEX) B.drewMissing = true;
+                  cSkip = true;
+                } else {
+                  B.drewMissing = true;
+                }
+              }
+              if (!cSkip) {
+                const cSlot = writeUbo(pw / scF, ph / scF, scF, cmips, ox, oy);
+                if (cSlot < 0) { lensPass.end(); return -1; }
+                lensPass.setPipeline(cPipe);
+                lensPass.setBindGroup(0, lFbg, [cSlot * st.uboStride]);
+                lensPass.setBindGroup(1, getImgBg(cView));
+                lensPass.setBindGroup(2, st.standOptBg);
+                lensPass.draw(6, ce - cs, 0, cs);
+              }
+              cs = ce;
+            }
+            lensPass.end();
+            if (!lReady) return 0;
+            // Pass 2: optional downsample + separable Gaussian blur in rgba8unorm
+            const lw = [pw, (pw + 1) >> 1, (((pw + 1) >> 1) + 1) >> 1];
+            const lh = [ph, (ph + 1) >> 1, (((ph + 1) >> 1) + 1) >> 1];
+            const sp = blurPt * scF;
+            let { k: lk, sg } = blurDownsamplePlan(sp, 2, true);
+            if (sp > 0.25) {
+              for (let j = 1; j <= lk; j++) {
+                if (wgpuPostPass(enc, state, ww.lensLv[j - 1], lw[j - 1], lh[j - 1], ww.lensLv[j], lw[j], lh[j], 1, 0, 0, 0) < 0) return -1;
+              }
+              if (sg > 0.3) {
+                if (wgpuPostPass(enc, state, ww.lensLv[lk], lw[lk], lh[lk], ww.lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0) < 0) return -1;
+                if (wgpuPostPass(enc, state, ww.lensLv[3], lw[lk], lh[lk], ww.lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1) < 0) return -1;
+              }
+            } else {
+              lk = 0;
+            }
+            // Pass 3: composite refracted & SDF-clipped foreground lens onto target
+            const prevBd = bdView;
+            const prevMap = Float32Array.from(gmap);
+            const prevUvc = Float32Array.from(guvc);
+            bdView = ww.lensLv[lk].view;
+            const lwTex = ww.lensLv[lk].w, lhTex = ww.lensLv[lk].h, dLv = 1 << lk;
+            gmap[0] = scF / dLv / lwTex; gmap[1] = scF / dLv / lhTex;
+            gmap[2] = -(ox * scF) / dLv / lwTex; gmap[3] = -(oy * scF) / dLv / lhTex;
+            guvc[0] = 0.5 / lwTex; guvc[1] = 0.5 / lhTex;
+            guvc[2] = (lw[lk] - 0.5) / lwTex; guvc[3] = (lh[lk] - 0.5) / lhTex;
+            uboDirty = true;
+            if (drawInstRange(lensPipe, st.standView, 1, start, 1) < 0) { endPass(); return -1; }
+            bdView = prevBd;
+            gmap.set(prevMap);
+            guvc.set(prevUvc);
+            uboDirty = true;
+            start += 1 + childN;
+            continue;
+          }
+
+          const h = kind === 9;
+          const fastRectPipe = (tid === 0 && kind === 0 && B.fastRectOn)
+            ? getFastPipeline('rect', curFormat, syncCompile)
+            : null;
+          const fastGlyphPipe = (tid === 0 && kind === 1)
+            ? getFastPipeline('glyph', curFormat, syncCompile)
+            : null;
+          const simpleRect = !!(fastRectPipe && isSimpleRect(start));
+          const simpleGlyph = !!(fastGlyphPipe && isSimpleGlyph(arr, start * INST, sc));
+          const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
+          let end = start + 1;
+          while (end < n && (arr[end * INST + 20] | 0) === tid) {
+            const ek = Math.round(arr[end * INST + 5]);
+            if (ek === 8 || ek === 14 || ek === 15) break;
+            if (ek !== kind) break;
+            if (fastRectPipe && isSimpleRect(end) !== simpleRect) break;
+            if (fastGlyphPipe && isSimpleGlyph(arr, end * INST, sc) !== simpleGlyph) break;
+            if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
+            end++;
+          }
+
+          if (tid < 0) {
+            const newCapture = tid !== bound;
+            B.glassDrawn = true;
+            if (newCapture) {
+              const m = grabOf(start, end, n, donorOf);
+              if (!m) {
+                shows = false;
+                bound = tid;
+              } else {
+                const key = [rtW(), rtH(), rtScale(), r, g, b];
+                const known = underTake(start, n, pieces, m, donorOf);
+                let s = known ? wgpuSlotSame(ww, m, key) : null;
+                let reblurred = false;
+                let slotIdx = -1;
+                if (!s) {
+                  reblurred = true;
+                  endPass();
+                  if (wgpuBlurGlass(enc, state, ww, curTargetTex, curFormat, m) < 0) return -1;
+                  const filled = wgpuSlotFill(enc, ww, m, frameGlassClock, pinnedSlots, state);
+                  s = filled.slot;
+                  slotIdx = filled.idx;
+                  const canKeep = !B.cutOn || (m.px0 >= cut[0] && m.px0 + m.w <= cut[0] + cut[2] && m.pb0 >= cut[1] && m.pb0 + m.h <= cut[1] + cut[3]);
+                  if (known && !B.drewMissing && canKeep) wgpuSlotKeep(s, m, key);
+                } else {
+                  slotIdx = ww.glassSlots.indexOf(s);
+                }
+                bdView = wgpuShowBlur(m, s.view, s.bw, s.bh);
+                const backdropChanged = reblurred && (known || !B.adSameAgain);
+                const adPend = adCollectAndMatch(start, n, m, backdropChanged, s.tex, B.adCurDt, B.adFrameSerial, reblurred && !backdropChanged);
+                if (adPend.length) {
+                  endPass();
+                  if (wgpuAdRunUpdates(enc, state, ww, bdView, adPend, B.adCurDt) < 0) return -1;
+                }
+                // Check veil updates lazily — only endPass() if a veil slot actually needs updating
+                if (B.adMode > 0) {
+                  if (wgpuVeilRunUpdates(enc, state, ww, bdView, start, end, n, backdropChanged, B.adCurDt, B.adFrameSerial, donorOf, endPass) < 0) return -1;
+                }
+                adFillUniforms();
+                uboDirty = true;
+                shows = true;
+                bound = tid;
+                if (bstack.length === 0 && slotIdx >= 0 && donorEligTids.has(tid)) {
+                  pinnedSlots.add(slotIdx);
+                  donors.set(tid, { btView: bdView, map: Float32Array.from(gmap), uvc: Float32Array.from(guvc) });
+                }
+              }
+            }
+            if (shows) {
+              if (bstack.length === 0) {
+                const prevAdMask = B.adCurMask;
+                adAdvanceCurMask(start, end, ggb, B.adFrameSerial, newCapture);
+                if (B.adCurMask !== prevAdMask) uboDirty = true;
+              }
+              const mergedLiquid = kind === 6 && arr[start * INST + 23] > 0;
+              if (kind === 6 && !mergedLiquid) {
+                let rs = start;
+                while (rs < end) {
+                  const gk = liquidKindFor(rs * INST);
+                  let re = rs + 1;
+                  while (re < end && liquidKindFor(re * INST) === gk) re++;
+                  let gShort = (WGPU_SHORT_CLIP_MASK & (1 << gk)) !== 0;
+                  if (gShort) {
+                    for (let gi = rs; gi < re; gi++) {
+                      if (!isShortClipInst(arr, gi * INST, gk)) { gShort = false; break; }
+                    }
+                  }
+                  const gPipe = getPipelineFor(gk, curFormat, 'premul', syncCompile, gShort);
+                  if (!gPipe) { endPass(); return 0; }
+                  if (drawInstRange(gPipe, st.standView, 1, rs, re - rs) < 0) { endPass(); return -1; }
+                  rs = re;
+                }
+              } else {
+                const drawCount = mergedLiquid ? 1 : end - start;
+                let gShort = (WGPU_SHORT_CLIP_MASK & (1 << kind)) !== 0;
+                if (gShort) {
+                  for (let gi = start; gi < start + drawCount; gi++) {
+                    if (!isShortClipInst(arr, gi * INST, kind)) { gShort = false; break; }
+                  }
+                }
+                const gPipe = getPipelineFor(kind, curFormat, 'premul', syncCompile, gShort);
+                if (!gPipe) { endPass(); return 0; }
+                if (drawInstRange(gPipe, st.standView, 1, start, drawCount) < 0) { endPass(); return -1; }
+              }
+            }
+            start = end;
+            continue;
+          }
+
+          if (cutPt && bstack.length === 0 && !h && kind !== 17 &&
+              (tid === 0 || (tid > STREAM_TEX && tid <= LAYER_TEX) || !!(texSourceOf(tid)?.wgpuView))) {
+            const cbox = cutBox || (cutBox = frameBoxes(frameIndex(n)));
+            let hitCut = false;
+            for (let ci = start; ci < end; ci++) {
+              if (boxHits(cbox, ci, cutPt)) { hitCut = true; break; }
+            }
+            if (!hitCut) {
+              start = end;
+              continue;
+            }
+          }
+
+          let swappedDonor = false;
+          let prevBdD = null, prevMapD = null, prevUvcD = null;
+          if (runDonor < 0) {
+            const d = donors.get(runDonor);
+            if (d) {
+              prevBdD = bdView;
+              prevMapD = Float32Array.from(gmap);
+              prevUvcD = Float32Array.from(guvc);
+              bdView = d.btView;
+              gmap.set(d.map);
+              guvc.set(d.uvc);
+              uboDirty = true;
+              swappedDonor = true;
+            }
+          }
+          const unswapDonor = () => {
+            if (!swappedDonor) return;
+            bdView = prevBdD; gmap.set(prevMapD); guvc.set(prevUvcD);
+            uboDirty = true;
+          };
+
+          const blendMode = h ? 'destout' : 'premul';
+          let pipe = null;
+          if (simpleRect) {
+            pipe = fastRectPipe;
+          } else if (simpleGlyph) {
+            pipe = fastGlyphPipe;
+          } else {
+            let useShort = !h && (WGPU_SHORT_CLIP_MASK & (1 << kind)) !== 0;
+            if (useShort) {
+              for (let ri = start; ri < end; ri++) {
+                if (!isShortClipInst(arr, ri * INST, kind, sc)) { useShort = false; break; }
+              }
+            }
+            pipe = getPipelineFor(kind, curFormat, blendMode, syncCompile, useShort);
+          }
+          if (!pipe) { unswapDonor(); endPass(); return 0; }
+
+          let view = st.standView;
+          let mips = 1;
+          let skip = false;
+          if (!h && tid > 0) {
+            const src = texSourceOf(tid);
+            const v = src ? src.wgpuView : null;
+            if (!v) {
+              if (tid > STREAM_TEX) {
+                if (tid > LAYER_TEX) B.drewMissing = true;
+                skip = true;
+              } else {
+                B.drewMissing = true;
+              }
+            } else {
+              view = v;
+              if (tid <= STREAM_TEX && src.mips) mips = src.mips;
+            }
+          }
+          if (!skip) {
+            const useBanded = B.stripsOn && tid === 0 && !h && (kind === 2 || (kind === 0 && !simpleRect));
+            const drawOk = useBanded
+              ? drawBandedWgpu(pipe, view, mips, start, end)
+              : drawInstRange(pipe, view, mips, start, end - start);
+            if (drawOk < 0) { unswapDonor(); endPass(); return -1; }
+          }
+          unswapDonor();
+          start = end;
+        }
+        if (curTargetView !== origTargetView) endPass();
+        return 1;
+      };
+
+      if (!partsTopLeft) {
+        const res = renderRegion(null, false);
+        endPass();
+        return res;
+      }
+      if (partsTopLeft.length > 0) {
+        for (const p of partsTopLeft) {
+          const res = renderRegion(p, true);
+          if (res !== 1) { endPass(); return res; }
+        }
+      }
+      endPass();
+      return 1;
+    }
+
+    function wgpuFallbackAndMaybeReplay(reason, buf, n, r, g, b) {
+      const ok = inWin(0, () => fallbackToWebGL2(reason, true));
+      if (ok && B.rendering && !B.cb && B.activeBackendKind === 'webgl2') {
+        return webglBackend.present(buf, n, r, g, b);
+      }
+      return 'fallback';
+    }
+
+    function prescanFrame(arr, n, origFormat) {
+      let unsupKind = -1;
+      let ready = !!getPipelineFor(0, origFormat, 'premul', false, false);
+      let blurPops = 0;
+      let glassCaptures = 0;
+      let lensCount = 0;
+      let runCount = 0;
+      let bandable = 0;
+      let adaptiveNonGlass = 0;
+      let hasGlass = false;
+      let hasVeil = false;
+      let blurDepth = 0;
+      let prevGlassTid = 0;
+      let prevRunKind = -1;
+      let prevRunTid = 0;
+      let prevRunSub = 0;
+      let checkedSurf = 1;
+      let checkedSurfShort = 0;
+      let checkedRgba8 = 0;
+      let checkedRgba8Short = 0;
+      const checkPipe = (k, isRgba8, blendMode, sc) => {
+        const bit = 1 << k;
+        const fmt = isRgba8 ? 'rgba8unorm' : origFormat;
+        if (sc) {
+          if (isRgba8) {
+            if ((checkedRgba8Short & bit) !== 0) return;
+            checkedRgba8Short |= bit;
+          } else {
+            if ((checkedSurfShort & bit) !== 0) return;
+            checkedSurfShort |= bit;
+          }
+          if (hasPipelineReady(k, fmt, blendMode, true)) return;
+          if (B.firstFrameSubmitted) ensurePipelineAsync(k, fmt, blendMode, false, true);
+          // Non-blocking SHORT_CLIP fallback: only defer if the base pipeline is also not ready.
+          checkPipe(k, isRgba8, blendMode, false);
+          return;
+        }
+        if (isRgba8) {
+          if ((checkedRgba8 & bit) !== 0) return;
+          checkedRgba8 |= bit;
+        } else {
+          if ((checkedSurf & bit) !== 0) return;
+          checkedSurf |= bit;
+        }
+        if (!getPipelineFor(k, fmt, blendMode, false, false)) ready = false;
+      };
+
+      for (let i = 0; i < n; ) {
+        const b = i * INST;
+        const kind = Math.round(arr[b + 5]);
+        if (kind === 12) { i++; continue; }
+        if (kind < 0 || kind > 21 || !WGPU_ALL_INST_KIND_SET.has(kind)) {
+          unsupKind = kind;
+          break;
+        }
+        const tid = arr[b + 20] | 0;
+        if (tid < 0) {
+          hasGlass = true;
+          if (tid !== prevGlassTid) {
+            glassCaptures++;
+            prevGlassTid = tid;
+          }
+        } else if (resetsGlassBinding(kind)) {
+          prevGlassTid = 0;
+        }
+        const isRgba8 = blurDepth > 0;
+        if (kind === 14) {
+          hasGlass = true;
+          prevRunKind = -1;
+          const sigma = Math.abs(arr[b + 7]);
+          const passthrough = (sigma <= 0 && arr[b + 6] > 0.5);
+          if (blurDepth < BLUR_LAYERS && (passthrough || sigma > 0)) blurDepth++;
+          i++;
+          continue;
+        }
+        if (kind === 15) {
+          hasGlass = true;
+          prevRunKind = -1;
+          blurPops++;
+          if (blurDepth > 0) blurDepth--;
+          checkPipe(4, blurDepth > 0, 'premul', false);
+          i++;
+          continue;
+        }
+        if (kind === 8) {
+          hasGlass = true;
+          prevRunKind = -1;
+          lensCount++;
+          runCount++;
+          checkPipe(8, isRgba8, 'premul', false);
+          let childN = Math.round(arr[b + 12]);
+          if (childN < 0) childN = 0;
+          if (i + 1 + childN > n) childN = n - i - 1;
+          let prevCk = -1, prevCtid = 0;
+          for (let ci = i + 1; ci < i + 1 + childN; ci++) {
+            const cb = ci * INST;
+            const ck = Math.round(arr[cb + 5]);
+            if (ck === 12) continue;
+            if (ck < 0 || ck > 21 || !WGPU_ALL_INST_KIND_SET.has(ck)) {
+              unsupKind = ck;
+              break;
+            }
+            if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 14 || ck === 15) continue;
+            const ctid = arr[cb + 20] | 0;
+            if (ck !== prevCk || ctid !== prevCtid) { runCount++; prevCk = ck; prevCtid = ctid; }
+            if ((ck === 7 || ck === 2) && arr[cb + 23] < 0 && arr[cb + 6] !== 0) hasVeil = true;
+            checkPipe(ck, true, 'premul', isShortClipInst(arr, cb, ck, B.dpr));
+          }
+          if (unsupKind >= 0) break;
+          i += 1 + childN;
+          continue;
+        }
+        if (kind === 5 || kind === 6) hasGlass = true;
+        if ((kind === 7 || kind === 2) && arr[b + 23] < 0 && arr[b + 6] !== 0) hasVeil = true;
+        if (kind === 6 && tid < 0 && arr[b + 23] <= 0) {
+          const gk = liquidKindFor(b);
+          if (gk !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = gk; prevRunTid = tid; prevRunSub = 0; }
+          checkPipe(gk, isRgba8, 'premul', isShortClipInst(arr, b, gk, B.dpr));
+        } else {
+          const sub = tid === 0
+            ? (kind === 0 ? (isSimpleRect(i) ? 1 : 0) : (kind === 1 ? (isSimpleGlyph(arr, b, B.dpr) ? 1 : 0) : 0))
+            : 0;
+          if (tid === 0 && (kind === 2 || (kind === 0 && arr[b + 11] === 0 && arr[b + 6] > 0))) bandable++;
+          if (tid >= 0 && arr[b + 23] < 0) adaptiveNonGlass++;
+          if (kind !== prevRunKind || tid !== prevRunTid || sub !== prevRunSub || (hasGlass && kind === 7)) {
+            runCount++;
+            prevRunKind = kind;
+            prevRunTid = tid;
+            prevRunSub = sub;
+          }
+          const blendMode = kind === 9 ? 'destout' : 'premul';
+          checkPipe(kind, isRgba8, blendMode, kind !== 9 && isShortClipInst(arr, b, kind, B.dpr));
+        }
+        i++;
+      }
+      return { unsupKind, ready, blurPops, glassCaptures, lensCount, runCount, bandable, adaptiveNonGlass, hasGlass, hasVeil };
+    }
+
+    function wgpuPresentInternal(fromCache, buf, n, r, g, b, forceCv = false) {
+      if (st.lost || !B.wgpuWin || !B.wgpuWin.ctx) return 'deferred';
+      const W = B.canvas.width | 0, Hh = B.canvas.height | 0;
+      if (!(W > 0 && Hh > 0)) return 'deferred';
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (W > maxDim || Hh > maxDim) {
+        return wgpuFallbackAndMaybeReplay('wgpu-canvas-oversized:' + W + 'x' + Hh, buf, n, r, g, b);
+      }
+      const haveSurface = (B.wgpuWin.cv && B.wgpuWin.cvOk && B.wgpuWin.cv.w === W && B.wgpuWin.cv.h === Hh) ||
+        (B.wgpuWin.swapOk && B.wgpuWin.swapW === W && B.wgpuWin.swapH === Hh);
+      if (!fromCache) {
+        B.adToldSame = B.dirtyTold && !B.dirtyWhole && !B.shiftHas && B.dirty.length === 0 && !B.missing && haveSurface;
+        const quiet = B.adToldSame && !B.adSettling && !B.videoPending() && shotAt < 0 && !B.rendering && B.refFrameName === null;
+        if (quiet) {
+          B.adToldSame = false;
+          B.dirtyTold = false;
+          adNextDt();
+          glassIdleTick();
+          return 'quiet';
+        }
+        const len = n * INST;
+        if (B.f32.length < len + INST) B.f32 = new Float32Array(len * 2 + INST);
+        if (typeof buf.subarray === 'function') B.f32.set(buf.subarray(0, len), 0);
+        else for (let i = 0; i < len; i++) B.f32[i] = buf[i];
+        B.f32Gen++;
+        B.f32.fill(0, len, len + INST);
+        B.f32[len] = -16; B.f32[len + 1] = -16; B.f32[len + 2] = B.cssW + 32; B.f32[len + 3] = B.cssH + 32;
+        B.f32[len + 8] = r; B.f32[len + 9] = g; B.f32[len + 10] = b; B.f32[len + 11] = 1;
+        B.f32[len + 16] = -1e9; B.f32[len + 17] = -1e9; B.f32[len + 18] = 1e9; B.f32[len + 19] = 1e9;
+        B.lastN = n; B.lastR = r; B.lastG = g; B.lastB = b; B.lastKept = true;
+      } else {
+        if (!B.lastKept) return 'deferred';
+        n = B.lastN; r = B.lastR; g = B.lastG; b = B.lastB;
+      }
+      return withVideoPictures(n, () => drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface));
+    }
+
+    function drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface) {
+      const scan = prescanFrame(B.f32, n, surfFmt);
+      if (scan.unsupKind >= 0) {
+        return wgpuFallbackAndMaybeReplay('wgpu-unsupported-kind:' + scan.unsupKind, buf, n, r, g, b);
+      }
+      if (!scan.ready) {
+        B.dirtyWhole = true;
+        B.wgpuWin.cvOk = false;
+        B.wgpuWin.swapOk = false;
+        return 'deferred';
+      }
+
+      B.adMode = 1;
+      B.adCurDt = adNextDt();
+      B.adFrameSerial++;
+      B.adSameAgain = (fromCache || B.adToldSame) && B.adStreamsSeen === B.streamShows;
+      B.adToldSame = false;
+      B.adStreamsSeen = B.streamShows;
+      if (scan.hasVeil) veilAssign(n, B.adFrameSerial);
+
+      let doShift = B.shiftHas;
+      B.shiftHas = false;
+      const whole = !B.dirtyTold || B.dirtyWhole || B.missing || !haveSurface || (forceCv && !B.wgpuWin.cvOk);
+      if (whole) doShift = false;
+      if (doShift && (!B.wgpuWin.cvOk || !B.wgpuWin.cv || B.wgpuWin.cv.w !== W || B.wgpuWin.cv.h !== Hh || shiftStretched())) {
+        doShift = false;
+        B.dirtyWhole = true;
+      }
+      const adaptiveDamage = !whole && !B.dirtyWhole && B.adSettling;
+      if (adaptiveDamage) {
+        for (let i = 0; i < AD_MAX; i++) {
+          const s = B.adSlots[i];
+          if (s.active && s.settleLeft > 0) B.dirty.push([s.cx - s.hx - 4, s.cy - s.hy - 4, s.hx * 2 + 8, s.hy * 2 + 8]);
+        }
+        for (const v of B.veil.slots) {
+          if (v.who !== 0 && v.settleLeft > 0) B.dirty.push([v.cx - v.hx - 2, v.cy - v.hy - 2, v.hx * 2 + 4, v.hy * 2 + 4]);
+        }
+      }
+      const wholeNow = whole || B.dirtyWhole;
+      const needValidate = !B.wgpuWin.firstValidated || B.wgpuWin.validatedW !== W || B.wgpuWin.validatedH !== Hh;
+      const hasScopes = needValidate && typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
+      let scopesPushed = false;
+      const gen = st.gen;
+      const curWin = B.wgpuWin;
+      const curWid = B.winActive;
+      const directSwap = !forceCv && wholeNow && !doShift && !B.rendering && B.refFrameName === null && curWin.swapCopySrc && !curWin.cv;
+
+      try {
+        if (hasScopes) {
+          device.pushErrorScope('validation');
+          device.pushErrorScope('out-of-memory');
+          device.pushErrorScope('internal');
+          scopesPushed = true;
+        }
+        let swapTex = null;
+        let swapView = null;
+        if (directSwap) {
+          swapTex = curWin.ctx.getCurrentTexture();
+          swapView = swapTex.createView();
+        } else {
+          if (!ensureWgpuCanvasTex(curWin, W, Hh, doShift)) {
+            throw new Error('canvas texture allocation failed');
+          }
+        }
+        B.curW = W; B.curH = Hh; B.curScale = B.dpr;
+        B.donorPlanReady = false;
+        if (scan.hasGlass) computeDonorPlan(n, W / B.dpr, Hh / B.dpr, B.dpr);
+        else B.donorPlanReady = true;
+        const partsGl = directSwap ? null : takeParts(!wholeNow && curWin.cvOk);
+        if (partsGl && partsGl.length > 0 && scan.hasGlass) {
+          closeGlassParts(partsGl, n, n > 0 ? B.donorOfBuf : null,
+            adaptiveDamage ? null : [B.curW, B.curH, B.dpr, r, g, b]);
+        }
+        if (directSwap) { B.dirty = []; B.dirtyWhole = false; B.dirtyTold = false; }
+        let partsTopLeft = partsGl
+          ? partsGl.map(([x, yGl, pw, ph]) => [x, Hh - (yGl + ph), pw, ph])
+          : null;
+
+        // Pre-allocate instance & UBO capacities after dirty regions are finalized so multi-region
+        // compInsts never overflow instBuf and batched runs don't over-reserve UBO slots.
+        // If multi-region exceeds hard buffer limits, degrade to whole-frame encoding before giving up.
+        let partsCount = Math.max(1, partsTopLeft ? partsTopLeft.length : 1);
+        const tryAllocCapacities = (pc) => {
+          const instNeed = n + 1 + scan.blurPops * pc;
+          const uboNeed = (scan.runCount + scan.bandable * 2 + scan.blurPops + (scan.hasGlass ? scan.adaptiveNonGlass * 2 + scan.glassCaptures * 4 : 0) + 16) * pc;
+          const postNeed = (scan.glassCaptures * 14 + scan.blurPops * 8 + scan.lensCount * 6 + 16) * pc;
+          const adNeed = ((AD_MAX * 2 + VEIL_MAX) * Math.max(1, scan.glassCaptures) + 16) * pc;
+          return ensureInstCapacity(instNeed) && ensureUboCapacity(uboNeed) &&
+            ensurePostUboCapacity(postNeed) && ensureAdUboCapacity(adNeed);
+        };
+        if (!tryAllocCapacities(partsCount)) {
+          if (partsCount > 1) {
+            partsTopLeft = null;
+            partsCount = 1;
+            doShift = false;
+          }
+          if (!tryAllocCapacities(partsCount)) {
+            throw new Error('UBO buffer limit exceeded');
+          }
+        }
+
+        B.drewMissing = false;
+        B.glassDrawn = false;
+        const enc = device.createCommandEncoder();
+        let shifted = false;
+        if (!directSwap && doShift && curWin.cvOk && partsTopLeft && curWin.cv2) {
+          if (wgpuCanvasShiftCopy(enc, curWin.cv.tex, curWin.cv2.tex, W, Hh, partsTopLeft)) {
+            shifted = true;
+          }
+        }
+        const targetTex = directSwap ? swapTex : (shifted ? curWin.cv2.tex : curWin.cv.tex);
+        const targetView = directSwap ? swapView : (shifted ? curWin.cv2.view : curWin.cv.view);
+        const state = {
+          uboCursor: 0, postCursor: 0, adCursor: 0,
+          grew: false, compInsts: [], deferDestroy: [],
+        };
+        const encRes = encodeFramePasses(
+          enc, state, curWin, targetTex, targetView, surfFmt,
+          W, Hh, B.dpr, B.f32, n, r, g, b,
+          (!partsTopLeft || (doShift && !shifted)) ? null : partsTopLeft,
+          1, false, scan.hasGlass
+        );
+        if (encRes !== 1) {
+          slotsInvalidate();
+        }
+        if (encRes === 0) {
+          if (scopesPushed) {
+            scopesPushed = false;
+            Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+          }
+          B.dirtyWhole = true;
+          curWin.cvOk = false;
+          curWin.swapOk = false;
+          return 'deferred';
+        }
+        if (encRes === -1) {
+          throw new Error('UBO buffer limit exceeded');
+        }
+        if (shifted) {
+          const tmp = curWin.cv;
+          curWin.cv = curWin.cv2;
+          curWin.cv2 = tmp;
+        }
+        queue.writeBuffer(st.instBuf, 0, B.f32.subarray(0, (n + 1) * INST));
+        for (let ci = 0; ci < state.compInsts.length; ci++) {
+          queue.writeBuffer(st.instBuf, (n + 1 + ci) * INST * 4, state.compInsts[ci]);
+        }
+        if (state.uboCursor > 0) {
+          queue.writeBuffer(st.uboBuf, 0, st.uboCpu.subarray(0, state.uboCursor * st.uboFloats));
+        }
+        if (state.postCursor > 0) {
+          queue.writeBuffer(st.postUboBuf, 0, st.postUboCpu.subarray(0, state.postCursor * st.postUboFloats));
+        }
+        if (state.adCursor > 0) {
+          queue.writeBuffer(st.adUboBuf, 0, st.adUboCpu.subarray(0, state.adCursor * st.adUboFloats));
+        }
+        if (!directSwap) {
+          swapTex = curWin.ctx.getCurrentTexture();
+          enc.copyTextureToTexture(
+            { texture: curWin.cv.tex },
+            { texture: swapTex },
+            [W, Hh, 1]
+          );
+        }
+        queue.submit([enc.finish()]);
+        flushDeferDestroy(state, true);
+      } catch (e) {
+        if (scopesPushed) {
+          scopesPushed = false;
+          Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+        }
+        H.log('invar webgpu present error: ' + e);
+        return wgpuFallbackAndMaybeReplay('wgpu-present-error', buf || B.f32, n, r, g, b);
+      }
+
+      if (adaptiveDamage && !wholeNow) {
+        // Every settling slot's damage box was included in this frame's dirty regions; retire any
+        // settling slot that disappeared from the scene so scheduleAdRaf cannot loop forever.
+        for (let i = 0; i < AD_MAX; i++) {
+          const s = B.adSlots[i];
+          if (s.active && s.settleLeft > 0 && s.seenSerial !== B.adFrameSerial) {
+            s.active = false; s.settleLeft = 0; s.lastBd = null;
+          }
+        }
+        for (const v of B.veil.slots) {
+          if (v.who !== 0 && v.settleLeft > 0 && v.updated !== B.adFrameSerial) {
+            v.who = 0; v.settleLeft = 0;
+          }
+        }
+      }
+      adFinalizeFrame(wholeNow, B.adFrameSerial);
+      B.missing = B.drewMissing;
+      if (directSwap) {
+        curWin.swapOk = !B.missing;
+        curWin.swapW = W;
+        curWin.swapH = Hh;
+        curWin.cvOk = false;
+      } else {
+        curWin.cvOk = !B.missing;
+        curWin.swapOk = false;
+      }
+      if (curWid === 0) B.firstFrameSubmitted = true;
+
+      if (scopesPushed) {
+        scopesPushed = false;
+        const pendingRef = B.refFrameName;
+        if (pendingRef !== null) B.refFrameName = null;
+        const scopePromise = Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+        const refCopyPromise = pendingRef !== null
+          ? wgpuReadTextureRgbaAsync(curWin.cv.tex, W, Hh, surfFmt === 'bgra8unorm')
+          : null;
+        const onScopeFail = (reason) => {
+          if (refCopyPromise) refCopyPromise.catch(() => {});
+          if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+          if (pendingRef !== null && B.refFrameName === null) B.refFrameName = pendingRef;
+          inWin(0, () => fallbackToWebGL2(reason, true));
+        };
+        scopePromise.then((errs) => {
+          if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') {
+            if (refCopyPromise) refCopyPromise.catch(() => {});
+            return;
+          }
+          const hit = errs.find(Boolean);
+          if (hit) {
+            H.log('invar webgpu frame scope error: ' + (hit.message || hit));
+            onScopeFail('wgpu-canvas-error');
+            return;
+          }
+          curWin.validatedW = W;
+          curWin.validatedH = Hh;
+          curWin.firstValidated = true;
+          if (B.firstFrameSubmitted) scheduleWgpuPrewarm();
+          inWin(curWid, () => {
+            if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+            finishPresent();
+            if (refCopyPromise) {
+              refCopyPromise.then((res) => {
+                if (!res || B.deviceGen !== gen || B.stopped) return;
+                if (curWid !== 0 && (!wins[curWid] || wins[curWid].closed)) return;
+                writeRefFrameDataUrl(pendingRef, res);
+              }).catch(() => {});
+            }
+            if (curWid === 0 && shotAt >= 0) H.requestFrame();
+          });
+        }, (err) => {
+          H.log('invar webgpu frame scope rejected: ' + err);
+          onScopeFail('wgpu-scope-rejected');
+        });
+        return 'pending-scope';
+      }
+
+      curWin.validatedW = W;
+      curWin.validatedH = Hh;
+      curWin.firstValidated = true;
+      if (B.firstFrameSubmitted) scheduleWgpuPrewarm();
+      finishPresent();
+      return 'presented';
+    }
+
+    function wgpuPresent(buf, n, r, g, b) {
+      return wgpuPresentInternal(false, buf, n, r, g, b);
+    }
+
+    function wgpuPresentFromCache() {
+      return wgpuPresentInternal(true, null, B.lastN, B.lastR, B.lastG, B.lastB);
+    }
+
+    function wgpuLayerRenderImpl(id, physW, physH, scale, f64, count) {
+      if (st.lost || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (physW > maxDim || physH > maxDim) return 0;
+      const targetTid = LAYER_TEX + id;
+      let blurPops = 0, glassCaptures = 0, lensCount = 0, prevGlassTid = 0;
+      for (let i = 0; i < count; i++) {
+        const b = i * INST;
+        const k = Math.round(f64[b + 5]);
+        if (k !== 12 && !WGPU_ALL_INST_KIND_SET.has(k)) return 0;
+        const tid = f64[b + 20] | 0;
+        if (tid === targetTid) return 0;
+        if (tid < 0 && tid !== prevGlassTid) { glassCaptures++; prevGlassTid = tid; }
+        else if (tid >= 0 && resetsGlassBinding(k)) prevGlassTid = 0;
+        if (k === 15) blurPops++;
+        if (k === 8) lensCount++;
+      }
+      if (!ensureInstCapacity(count + 1 + blurPops)) return 0;
+      const maxUboSlots = count * 2 + blurPops + 16;
+      const maxPostSlots = glassCaptures * 14 + blurPops * 8 + lensCount * 6 + 16;
+      const maxAdSlots = (AD_MAX * 2 + VEIL_MAX) * Math.max(1, glassCaptures) + 16;
+      if (!ensureUboCapacity(maxUboSlots) || !ensurePostUboCapacity(maxPostSlots) || !ensureAdUboCapacity(maxAdSlots)) return 0;
+
+      const prevL = layers.get(id);
+      let L = prevL;
+      let createdTex = null;
+      if (!L || L.w !== physW || L.h !== physH || !L.wgpuTex || L.isF16 || L.mipmaps) {
+        try {
+          createdTex = device.createTexture({
+            size: [physW, physH, 1],
+            format: 'rgba8unorm',
+            usage: WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST,
+          });
+          const view = createdTex.createView();
+          L = { tex: null, fb: null, wgpuTex: createdTex, wgpuView: view, wgpuRenderView: view, w: physW, h: physH, isF16: false, mipmaps: false, mips: 1, layerGen: ++B.wgpuLayerGen };
+        } catch {
+          if (createdTex) { try { createdTex.destroy(); } catch {} }
+          return 0;
+        }
+      }
+      const len = count * INST;
+      const copyBuf = new Float32Array(len + INST);
+      if (len > 0) {
+        if (typeof f64.subarray === 'function') copyBuf.set(f64.subarray(0, len), 0);
+        else for (let i = 0; i < len; i++) copyBuf[i] = f64[i];
+      }
+      const ww = B.wgpuWin || { cv: null, cv2: null };
+      const savedF32 = B.f32, savedF32Gen = B.f32Gen;
+      const savedW = B.curW, savedH = B.curH, savedScale = B.curScale;
+      const savedCutOn = B.cutOn, savedCut = cut.slice();
+      const savedAdMode = B.adMode, savedDonorReady = B.donorPlanReady;
+      const savedGmap = Float32Array.from(gmap), savedGuvc = Float32Array.from(guvc), savedGgb = Float32Array.from(ggb);
+      const savedGn = B.gn, savedGthrough = B.gthrough, savedAdCurMask = B.adCurMask, savedGadN = B.gadN;
+      const isSnap = id >= FRAME_SNAP_ID_MIN && id <= FRAME_SNAP_ID_MAX && physW === B.canvas.width && physH === B.canvas.height && scale === B.dpr;
+      let encRes = 0;
+      let enc = null;
+      let state = null;
+      try {
+        B.f32 = copyBuf;
+        B.f32Gen++;
+        B.curW = physW; B.curH = physH; B.curScale = scale;
+        B.cutOn = false;
+        B.adMode = isSnap ? 0 : -1;
+        if (isSnap) veilAssign(count, B.adFrameSerial);
+        B.donorPlanReady = false;
+        computeDonorPlan(count, physW / scale, physH / scale, scale);
+        enc = device.createCommandEncoder();
+        state = {
+          uboCursor: 0, postCursor: 0, adCursor: 0,
+          grew: false, compInsts: [], deferDestroy: [],
+        };
+        encRes = encodeFramePasses(
+          enc, state, ww, L.wgpuTex, L.wgpuRenderView || L.wgpuView, 'rgba8unorm',
+          physW, physH, scale, copyBuf, count, 0, 0, 0, null, 0, true
+        );
+      } finally {
+        B.f32 = savedF32; B.f32Gen = savedF32Gen;
+        B.curW = savedW; B.curH = savedH; B.curScale = savedScale;
+        B.cutOn = savedCutOn; for (let i = 0; i < 4; i++) cut[i] = savedCut[i];
+        B.adMode = savedAdMode; B.donorPlanReady = savedDonorReady;
+        gmap.set(savedGmap); guvc.set(savedGuvc); ggb.set(savedGgb);
+        B.gn = savedGn; B.gthrough = savedGthrough; B.adCurMask = savedAdCurMask; B.gadN = savedGadN;
+      }
+      if (encRes !== 1) {
+        slotsInvalidate();
+        flushDeferDestroy(state, false);
+        if (createdTex) { try { createdTex.destroy(); } catch {} }
+        return 0;
+      }
+      queue.writeBuffer(st.instBuf, 0, copyBuf.subarray(0, (count + 1) * INST));
+      for (let ci = 0; ci < state.compInsts.length; ci++) {
+        queue.writeBuffer(st.instBuf, (count + 1 + ci) * INST * 4, state.compInsts[ci]);
+      }
+      if (state.uboCursor > 0) {
+        queue.writeBuffer(st.uboBuf, 0, st.uboCpu.subarray(0, state.uboCursor * st.uboFloats));
+      }
+      if (state.postCursor > 0) {
+        queue.writeBuffer(st.postUboBuf, 0, st.postUboCpu.subarray(0, state.postCursor * st.postUboFloats));
+      }
+      if (state.adCursor > 0) {
+        queue.writeBuffer(st.adUboBuf, 0, st.adUboCpu.subarray(0, state.adCursor * st.adUboFloats));
+      }
+      queue.submit([enc.finish()]);
+      flushDeferDestroy(state, true);
+      if (createdTex) {
+        if (prevL && prevL.wgpuTex) { try { prevL.wgpuTex.destroy(); } catch {} }
+        layers.set(id, L);
+      }
+      slotsForget(LAYER_TEX + id);
+      slotsInvalidateLayer(LAYER_TEX + id);
+      invalidateWgpuSurfaces(true);
+      return 1;
+    }
+
+    function wgpuMeshDrawBatch(targetLayerId, physW, physH, clear, verts, nVerts, indices, nIndices, cmds, nCmds) {
+      if (st.lost || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (physW > maxDim || physH > maxDim) return 0;
+      if (nVerts < 0 || nIndices < 0 || nCmds < 0) return 0;
+      if (nVerts > 0 && (!verts || verts.length < nVerts * 4)) return 0;
+      if (nIndices > 0 && (!indices || indices.length < nIndices)) return 0;
+      if (nCmds > 0 && (!cmds || cmds.length < nCmds * 24)) return 0;
+      const targetTid = LAYER_TEX + targetLayerId;
+      for (let i = 0; i < nCmds; i++) {
+        const b = i * 24;
+        const io = meshExactInt(cmds[b]);
+        const ic = meshExactInt(cmds[b + 1]);
+        const bv = meshExactInt(cmds[b + 2]);
+        const t0 = meshExactInt(cmds[b + 3]);
+        const t1 = meshExactInt(cmds[b + 4]);
+        const bm = meshExactInt(cmds[b + 5]);
+        const sm = meshExactInt(cmds[b + 6]);
+        if (io === null || ic === null || bv === null || t0 === null || t1 === null || bm === null || sm === null) return 0;
+        if (t0 === targetTid || t1 === targetTid) return 0;
+        if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
+        if (ic < 3 || io < 0 || ic > nIndices - io || bv < 0 || bv >= nVerts) return 0;
+        const maxRel = nVerts - bv;
+        for (let k = 0; k < ic; k++) {
+          const idx = indices[io + k];
+          if (idx < 0 || idx >= maxRel) return 0;
+        }
+      }
+      let prevL = layers.get(targetLayerId);
+      let L = prevL;
+      if (L && L.isF16) return 0;
+      if (nCmds > 0 && !ensureMeshUboCapacity(nCmds)) return 0;
+      let fresh = false;
+      if (!L || L.w !== physW || L.h !== physH || !L.wgpuTex) {
+        fresh = true;
+        let created = null;
+        try {
+          created = device.createTexture({
+            size: [physW, physH, 1],
+            format: 'rgba8unorm',
+            usage: WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST,
+          });
+        } catch {
+          if (created) { try { created.destroy(); } catch {} }
+          return 0;
+        }
+        if (prevL && prevL.wgpuTex) { try { prevL.wgpuTex.destroy(); } catch {} }
+        const view = created.createView();
+        L = {
+          tex: null, fb: null,
+          wgpuTex: created,
+          wgpuView: view,
+          wgpuRenderView: view,
+          w: physW, h: physH,
+          isF16: false, mipmaps: false, mips: 1,
+          layerGen: ++B.wgpuLayerGen,
+        };
+        layers.set(targetLayerId, L);
+      }
+
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: L.wgpuRenderView || L.wgpuView,
+          loadOp: (clear || fresh) ? 'clear' : 'load',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+        }],
+      });
+      pass.setViewport(0, 0, physW, physH, 0, 1);
+      pass.setScissorRect(0, 0, physW, physH);
+
+      if (nCmds > 0 && nVerts > 0 && nIndices > 0 && verts && indices) {
+        const vBytes = Math.max(16, Math.ceil((nVerts * 16) / 4) * 4);
+        if (!st.meshVbo || st.meshVboBytes < vBytes) {
+          if (st.meshVbo) { try { st.meshVbo.destroy(); } catch {} }
+          st.meshVboBytes = Math.max(vBytes, 4096);
+          st.meshVbo = device.createBuffer({ size: st.meshVboBytes, usage: 0x0020 | WGPU_BUF_COPY_DST });
+        }
+        const iBytes = Math.max(4, Math.ceil((nIndices * 4) / 4) * 4);
+        if (!st.meshIbo || st.meshIboBytes < iBytes) {
+          if (st.meshIbo) { try { st.meshIbo.destroy(); } catch {} }
+          st.meshIboBytes = Math.max(iBytes, 4096);
+          st.meshIbo = device.createBuffer({ size: st.meshIboBytes, usage: 0x0010 | WGPU_BUF_COPY_DST });
+        }
+        const vArr = verts instanceof Float32Array ? verts.subarray(0, nVerts * 4) : Float32Array.from(verts.slice(0, nVerts * 4));
+        const iArr = indices instanceof Uint32Array ? indices.subarray(0, nIndices) : Uint32Array.from(indices.slice(0, nIndices));
+        queue.writeBuffer(st.meshVbo, 0, vArr);
+        queue.writeBuffer(st.meshIbo, 0, iArr);
+        pass.setVertexBuffer(0, st.meshVbo);
+        pass.setIndexBuffer(st.meshIbo, 'uint32');
+
+        let curBm = -1;
+        for (let i = 0; i < nCmds; i++) {
+          const b = i * 24;
+          const io = cmds[b] | 0;
+          const ic = cmds[b + 1] | 0;
+          const bv = cmds[b + 2] | 0;
+          const t0 = cmds[b + 3] | 0;
+          const t1 = cmds[b + 4] | 0;
+          const bm = cmds[b + 5] | 0;
+          const off = i * st.meshUboFloats;
+          const cpu = st.meshUboCpu;
+          cpu[off + 0] = cmds[b + 8];  cpu[off + 1] = cmds[b + 9];  cpu[off + 2] = cmds[b + 10]; cpu[off + 3] = cmds[b + 11];
+          cpu[off + 4] = cmds[b + 12]; cpu[off + 5] = cmds[b + 13]; cpu[off + 6] = cmds[b + 14]; cpu[off + 7] = cmds[b + 15];
+          cpu[off + 8] = cmds[b + 16]; cpu[off + 9] = cmds[b + 17]; cpu[off + 10] = cmds[b + 18]; cpu[off + 11] = cmds[b + 19];
+          cpu[off + 12] = cmds[b + 20]; cpu[off + 13] = cmds[b + 21]; cpu[off + 14] = cmds[b + 22]; cpu[off + 15] = cmds[b + 7];
+          cpu[off + 16] = cmds[b + 6]; cpu[off + 17] = t0 > 0 ? 1.0 : 0.0; cpu[off + 18] = 0; cpu[off + 19] = 0;
+          // WebGPU canonical top-left: u_flip = (0, 0)
+          cpu[off + 20] = 0; cpu[off + 21] = 0; cpu[off + 22] = 0; cpu[off + 23] = 0;
+
+          if (bm !== curBm) {
+            pass.setPipeline(getMeshPipeline(bm));
+            curBm = bm;
+          }
+          const s0 = t0 > 0 ? texSourceOf(t0) : null;
+          const s1 = t1 > 0 ? texSourceOf(t1) : null;
+          const bg = device.createBindGroup({
+            layout: bglMesh,
+            entries: [
+              { binding: 0, resource: { buffer: st.meshUboBuf, offset: 0, size: 96 } },
+              { binding: 1, resource: (s0 && s0.wgpuView) ? s0.wgpuView : st.standView },
+              { binding: 2, resource: (s1 && s1.wgpuView) ? s1.wgpuView : st.standView },
+              { binding: 3, resource: linearClamp },
+            ],
+          });
+          pass.setBindGroup(0, bg, [i * st.meshUboStride]);
+          pass.drawIndexed(ic, 1, io, bv, 0);
+        }
+        queue.writeBuffer(st.meshUboBuf, 0, st.meshUboCpu.subarray(0, nCmds * st.meshUboFloats));
+      }
+      pass.end();
+      queue.submit([enc.finish()]);
+      if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, 'rgba8unorm');
+      slotsForget(LAYER_TEX + targetLayerId);
+      slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+      invalidateWgpuSurfaces(true);
+      return 1;
+    }
+
+    function wgpuRenderInfo() {
+      const info = adapter && adapter.info;
+      if (info) {
+        const parts = [info.vendor, info.architecture, info.device, info.description].filter(Boolean);
+        if (parts.length) return 'WebGPU (' + parts.join(' / ') + ')';
+      }
+      return 'WebGPU';
+    }
+
+    const backend = {
+      kind: 'webgpu',
+      state: st,
+      info: wgpuRenderInfo,
+      readCanvasRgba: () => {
+        throw new Error('H.renderPixels() is synchronous WebGL2-only; use await H.renderPixelsAsync() for WebGPU.');
+      },
+      readCanvasRgbaAsync: async () => {
+        const ww = B.wgpuWin;
+        const wid = B.winActive;
+        if (!ww) return null;
+        if (!ww.cv && B.lastKept) {
+          wgpuPresentInternal(true, null, B.lastN, B.lastR, B.lastG, B.lastB, true);
+        }
+        if (!ww.cv) return null;
+        const res = await wgpuReadTextureRgbaAsync(ww.cv.tex, ww.cv.w, ww.cv.h, surfFmt === 'bgra8unorm');
+        if (!res) return null;
+        if (wid !== 0 && (!wins[wid] || wins[wid].closed || wins[wid].wgpuWin !== ww)) return null;
+        if (wid === 0 && (wins[0] ? wins[0].wgpuWin !== ww && B.wgpuWin !== ww : B.wgpuWin !== ww)) return null;
+        return res;
+      },
+      drive: (kind) => {
+        if (kind === 11) return B.contextAnew;
+        return false;
+      },
+      present: wgpuPresent,
+      presentFromCache: wgpuPresentFromCache,
+      renderDirty: webglRenderDirty,
+      renderScrollShift: webglRenderScrollShift,
+      glassLightAngle: webglGlassLightAngle,
+      isLost: () => st.lost,
+      warmCorePipelines,
+      layerRender: wgpuLayerRenderImpl,
+      meshDrawBatch: wgpuMeshDrawBatch,
+    };
+    st.backend = backend;
+    return backend;
+  }
+
+  function wgpuLayerRender(id, physW, physH, scale, f64, count) {
+    return B.wgpuState && B.wgpuState.backend ? B.wgpuState.backend.layerRender(id, physW, physH, scale, f64, count) : 0;
+  }
+
+  async function wgpuLayerReadRgbaAsync(id) {
+    const lid = id | 0;
+    const L = layers.get(lid);
+    if (!L || !L.wgpuTex || !(L.w > 0 && L.h > 0)) return null;
+    const expectedGen = L.layerGen;
+    const res = await wgpuReadTextureRgbaAsync(L.wgpuTex, L.w, L.h, false, !!L.isF16);
+    if (!res) return null;
+    const cur = layers.get(lid);
+    if (!cur || cur !== L || cur.layerGen !== expectedGen) return null;
+    return res;
+  }
+
+  function wgpuSetupPopupWindow(s) {
+    if (!isWgpuActive()) return false;
+    const dev = B.wgpuState.device;
+    const gen = B.deviceGen;
+    const hasScopes = typeof dev.pushErrorScope === 'function' && typeof dev.popErrorScope === 'function';
+    let pushed = false;
+    try {
+      const ctx = s.canvas.getContext('webgpu');
+      if (!ctx) return false;
+      if (hasScopes) {
+        dev.pushErrorScope('validation');
+        dev.pushErrorScope('out-of-memory');
+        dev.pushErrorScope('internal');
+        pushed = true;
+      }
+      let swapCopySrc = true;
+      try {
+        ctx.configure({
+          device: dev,
+          format: B.wgpuState.surfFmt,
+          alphaMode: 'premultiplied',
+          usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST,
+        });
+      } catch {
+        swapCopySrc = false;
+        ctx.configure({
+          device: dev,
+          format: B.wgpuState.surfFmt,
+          alphaMode: 'premultiplied',
+          usage: WGPU_TEX_RENDER | WGPU_TEX_COPY_DST,
+        });
+      }
+      B.wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapCopySrc, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false };
+      s.wgpuWin = B.wgpuWin;
+      if (pushed) {
+        pushed = false;
+        Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]).then((errs) => {
+          if (B.stopped || B.deviceGen !== gen || s.closed || s.closing) return;
+          const hit = errs.find(Boolean);
+          if (hit) {
+            H.log('invar webgpu popup configure scope error: ' + (hit.message || hit));
+            slotGone(s, true);
+            try { s.win.close(); } catch {}
+          }
+        }, () => {});
+      }
+      return true;
+    } catch {
+      if (pushed) {
+        Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]).catch(() => {});
+      }
+      return false;
+    }
+  }
+
+    async function compileCoreShader(device) {
+      try {
+        const mod = device.createShaderModule({ label: 'invar-core', code: WGPU_CORE_WGSL });
+        if (mod && typeof mod.getCompilationInfo === 'function') {
+          const info = await mod.getCompilationInfo();
+          if (info && Array.isArray(info.messages) && info.messages.some((m) => m && m.type === 'error')) {
+            const detail = info.messages
+              .filter((m) => m && m.type === 'error')
+              .map((m) => `${m.lineNum}:${m.linePos} ${m.message}`)
+              .join('; ');
+            H.log('invar webgpu invar-core compile error: ' + detail);
+            return { ok: false, reason: 'wgpu-shader-compile-error' };
+          }
+        }
+        return { ok: true, mod };
+      } catch (e) {
+        return { ok: false, reason: 'wgpu-shader-compile-error' };
+      }
+    }
+
+    return {
+      compileCoreShader,
+      createWebGPUBackend,
+      destroyWgpuWin,
+      destroyWgpuDevice,
+      wgpuUploadRgbaTexture,
+      wgpuUploadBitmapTexture,
+      wgpuUploadStream,
+      wgpuPutGlyph,
+      wgpuAtlasPut,
+      wgpuAtlasResizePages,
+      wgpuLayerRender,
+      wgpuLayerReadRgbaAsync,
+      wgpuSetupPopupWindow,
+    };
+  }
+
+  if (typeof globalThis !== 'undefined') {
+    if (globalThis.__mbhost && typeof globalThis.__mbhost._registerWebGPUFactory === 'function') {
+      globalThis.__mbhost._registerWebGPUFactory(WGPU_MODULE_ABI, createWebGPUModule);
+    } else {
+      globalThis.__invarPendingWebGPU = { abi: WGPU_MODULE_ABI, factory: createWebGPUModule };
+    }
+  }
+})();
