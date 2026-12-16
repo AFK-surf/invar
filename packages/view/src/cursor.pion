@@ -82,7 +82,7 @@ pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : Strin
     Some(s) => s.said.set(Prop::Cursor.ord(), (Prop::Cursor, loc))
     Option::None => ()
   }
-  n.prop_stop(Prop::Cursor.ord())
+  n.prop_stop(self.tree, Prop::Cursor.ord())
   let set = fn(c : Option[Cursor]) {
     guard self.live() is Some(n) else { return }
     if n.interact.input.cursor() != c {

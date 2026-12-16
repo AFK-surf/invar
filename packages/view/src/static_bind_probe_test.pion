@@ -102,7 +102,7 @@ test "static bind probe: its mark stopped clears it, a live binding said in its 
   t.frame(400.0, 300.0, now=64.0)
   debug_assert(n.look.ground == 0x0A0B0CFFL, "the stopped one no more")
   // (its mark stopped)
-  n.prop_stop(ord)
+  n.prop_stop(t, ord)
   debug_assert(!n.prop_has(ord) && n.life.prop_mask_lo == 0L && n.life.prop_mask_hi == 0L, "mark cleared")
   t.dispose()
 }
@@ -122,9 +122,9 @@ test "static bind probe: Node::prop_mark_once marks within the mask, past it kee
   let ran = signals::ref_new(0)
   n.prop_set(3, fn() { ran.v = ran.v + 1 })
   debug_assert(n.prop_has(3) && n.life.props.length() == 1, "a stop said over the mark kept")
-  n.prop_stop(3)
-  n.prop_stop(70)
-  n.prop_stop(200)
+  n.prop_stop(t, 3)
+  n.prop_stop(t, 70)
+  n.prop_stop(t, 200)
   debug_assert(ran.v == 1 && !n.prop_has(3) && !n.prop_has(70) && !n.prop_has(200), "each stopped")
   t.dispose()
 }
@@ -143,7 +143,7 @@ test "static bind probe: glyphs_hold over a mark keeps what it holds, stopped wi
   v.glyphs_hold(fn() { order.push("held") })
   debug_assert(glyphs_hold_seq.v == seq + 1 && order.length() == 0, "held, nothing run")
   debug_assert(n.prop_stop_of(ord) is Some(_), "kept as its stop")
-  n.prop_stop(ord)
+  n.prop_stop(t, ord)
   debug_assert(order == ["held"] && !n.prop_has(ord), "run once as it is stopped")
   t.dispose()
 }

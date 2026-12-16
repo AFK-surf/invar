@@ -136,14 +136,14 @@ test "static nodelife intern: a bound property stopped shares the life of what i
   let n = t.nodes[held[0].at]
   let m = t.nodes[held[1].at]
   let shared = n.life
-  n.prop_stop(Prop::Width.ord())
+  n.prop_stop(t, Prop::Width.ord())
   debug_assert(snl_shared(n) && !physical_equal(n.life, shared), "another shared life, none made")
   debug_assert(!n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Height.ord()) && n.prop_has(Prop::Ground.ord()), "one off")
   debug_assert(physical_equal(m.life, shared) && m.prop_has(Prop::Width.ord()), "the sibling still bound")
-  n.prop_stop(Prop::Width.ord())
+  n.prop_stop(t, Prop::Width.ord())
   debug_assert(!n.prop_has(Prop::Width.ord()), "stopped again: nothing")
-  n.prop_stop(Prop::Height.ord())
-  n.prop_stop(Prop::Ground.ord())
+  n.prop_stop(t, Prop::Height.ord())
+  n.prop_stop(t, Prop::Ground.ord())
   debug_assert(physical_equal(n.life, no_node_life), "none left: the default life")
   debug_assert(!n.prop_has(Prop::Height.ord()) && !n.prop_has(Prop::Ground.ord()), "none said bound")
   n.prop_mark_once(Prop::Ground.ord())
@@ -246,7 +246,7 @@ test "static nodelife intern: a property past the masks makes its own life, the 
   debug_assert(n.life.owned() && n.prop_has(past), "its own made, bound past the masks")
   debug_assert(n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Ground.ord()), "the masks kept")
   debug_assert(shared.holds_static(), "the shared one unwritten")
-  n.prop_stop(past)
+  n.prop_stop(t, past)
   debug_assert(!n.prop_has(past) && n.prop_has(Prop::Height.ord()), "stopped, the rest kept")
   t.dispose()
   debug_assert(shared_defaults_untouched(), "nothing shared written")

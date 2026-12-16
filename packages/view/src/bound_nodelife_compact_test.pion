@@ -1,5 +1,5 @@
-// A binding (Bound) and a node's life (NodeLife) are seven words each (an 80 B slab): a binding's node index and
-// pointer pass share a word and its seven yes/no states another; a life's owned bit, drop key and first property share
+// A binding (Bound) and a node's life (NodeLife) take seven and nine words (80 and 96 B slabs): a binding's node index and
+// pointer pass share a word and its eight yes/no states another; a life's owned bit, drop key and first property share
 // a word, its first binding is kept in the life itself (prop0: no list, no pair for a node of one binding) and what few
 // lives hold sits in a shared extra part (no_node_life_extra) till written.
 
@@ -27,7 +27,7 @@ fn bnc_box(held : Array[View]) -> Tree {
   })
 }
 
-test "bound nodelife compact: Bound and NodeLife are seven fields each (a literal naming every one)" {
+test "bound nodelife compact: Bound and NodeLife have seven and nine fields (a literal naming every one)" {
   // (a field added to either fails to build here: a literal must name every field)
   let b : Bound = Bound::{
     at_pass: -1L,
@@ -43,7 +43,7 @@ test "bound nodelife compact: Bound and NodeLife are seven fields each (a litera
     meta: node_life_meta_new,
     prop0_stop: bound_once_stop,
     drop0_fn: come_off_none,
-    drops: no_life_callbacks,
+    prop0_bound: Option::None,
     props: no_life_callbacks,
     prop_mask_lo: 0L,
     prop_mask_hi: 0L,
@@ -56,7 +56,7 @@ test "bound nodelife compact: Bound and NodeLife are seven fields each (a litera
   )
 }
 
-test "bound nodelife compact: a binding's at and pointer pass round-trip apart, its seven flags too" {
+test "bound nodelife compact: a binding's at and pointer pass round-trip apart, its eight flags too" {
   let ats = [-1, 0, 1, 42, 65535, bnc_int_max]
   let passes = [-1, 0, 42, bnc_int_max, bnc_int_min]
   for at in ats {
@@ -73,7 +73,7 @@ test "bound nodelife compact: a binding's at and pointer pass round-trip apart, 
   debug_assert(fresh.live() && !fresh.moves_hits() && fresh.may_draw(), "made live, may draw")
   debug_assert(!fresh.queued() && !fresh.marked() && !fresh.by_clock() && !fresh.answered(), "nothing else on")
   let all = [
-    bound_moves_hits, bound_may_draw, bound_queued, bound_marked, bound_live, bound_by_clock, bound_answered,
+    bound_moves_hits, bound_may_draw, bound_queued, bound_marked, bound_live, bound_by_clock, bound_answered, bound_unowned,
   ]
   for i, f in all {
     debug_assert(f == 1 << i, "flag \{i} its own bit")
@@ -84,7 +84,7 @@ test "bound nodelife compact: a binding's at and pointer pass round-trip apart, 
       debug_assert(b.flag(g) == (i == j), "only flag \{i} on (\{j})")
     }
     debug_assert(b.at() == 3 && b.pointer_pass() == -1, "flags leave at/pass alone")
-    b.flags = 127
+    b.flags = 255
     b.set_flag(f, false)
     for j, g in all {
       debug_assert(b.flag(g) == (i != j), "only flag \{i} off (\{j})")
@@ -193,18 +193,18 @@ test "bound nodelife compact: prop0 overwritten in place, a second property make
   debug_assert(physical_equal(n.life.props, props_before), "no list made for one")
   n.prop_set(b, fn() { stops.push("b") })
   debug_assert(n.life.props.length() == 1 && n.life.props[0].0 == b && n.prop_has(b), "second in props")
-  n.prop_stop(a)
+  n.prop_stop(t, a)
   debug_assert(stops == ["a2"] && !n.prop_has(a) && n.life.prop0_ord() == -1, "prop0 stopped once, freed")
   debug_assert(physical_equal(n.life.prop0_stop, bound_once_stop), "freed slot holds no stop")
   debug_assert(n.prop_has(b), "props left")
   n.prop_set(c, fn() { stops.push("c") })
   debug_assert(n.life.prop0_ord() == c && n.life.props.length() == 1, "freed prop0 reused")
-  n.prop_stop(b)
-  n.prop_stop(c)
+  n.prop_stop(t, b)
+  n.prop_stop(t, c)
   debug_assert(stops == ["a2", "b", "c"], "each once (\{stops.join(",")})")
   debug_assert(!n.prop_has(a) && !n.prop_has(b) && !n.prop_has(c), "none bound")
   debug_assert(n.life.prop_mask_lo == 0L && n.life.prop_mask_hi == 0L, "mask empty")
-  n.prop_stop(c)
+  n.prop_stop(t, c)
   debug_assert(stops.length() == 3, "stopping again runs nothing")
   t.dispose()
 }
@@ -218,9 +218,9 @@ test "bound nodelife compact: an ordinal past the mask kept as prop0 is found an
   debug_assert(n.prop_has(200) && n.life.prop0_ord() == 200 && n.life.prop_mask_hi == 0L, "found without the mask")
   n.prop_set(300, fn() { ran.v = ran.v + 10 })
   debug_assert(n.prop_has(300) && n.life.props.length() == 1, "the next in props")
-  n.prop_stop(200)
+  n.prop_stop(t, 200)
   debug_assert(ran.v == 1 && !n.prop_has(200) && n.prop_has(300), "prop0 stopped")
-  n.prop_stop(300)
+  n.prop_stop(t, 300)
   debug_assert(ran.v == 11 && !n.prop_has(300), "props stopped")
   t.dispose()
 }
@@ -235,9 +235,9 @@ test "bound nodelife compact: a stop that stops its own property again runs once
   n.prop_set(a, fn() {
     ran.v = ran.v + 1
     saw_bound.v = n.prop_has(a) || n.life.prop0_ord() == a
-    n.prop_stop(a)
+    n.prop_stop(t, a)
   })
-  n.prop_stop(a)
+  n.prop_stop(t, a)
   debug_assert(ran.v == 1, "run once (\{ran.v})")
   debug_assert(!saw_bound.v, "taken out before it ran")
   t.dispose()
@@ -256,7 +256,7 @@ test "bound nodelife compact: glyphs_hold holds a binding kept as prop0" {
   v.glyphs_hold(fn() { order.push("held") })
   debug_assert(glyphs_hold_seq.v == seq + 1 && order.length() == 0, "held, nothing run")
   debug_assert(n.life.prop0_ord() == ord && physical_equal(n.life.props, no_life_callbacks), "still prop0")
-  n.prop_stop(ord)
+  n.prop_stop(t, ord)
   debug_assert(order == ["bound", "held"], "both run once in order (\{order.join(",")})")
   t.dispose()
 }
@@ -279,7 +279,7 @@ test "bound nodelife compact: let go runs prop0 and props once each, the slot ma
   n.prop_set(Prop::Grow.ord(), fn() {
     ran.push("p2")
     // (stopping prop0 again from inside a stop runs nothing: the life is let go of first)
-    n.prop_stop(Prop::Ground.ord())
+    n.prop_stop(t, Prop::Ground.ord())
   })
   v.owns(fn() { ran.push("drop") })
   v.let_go()

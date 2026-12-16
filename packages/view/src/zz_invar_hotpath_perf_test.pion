@@ -20,17 +20,17 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
       page.box(fn(b : View) {
         root_btn.v = b.id()
         let _ = b.width(Live::Is(Some(80.0))).height(Live::Is(Some(30.0)))
-          .drawn_off(Live::Is((5.0, -3.0)))
-          .says(Live::Is(Some(said(Role::Button, label="Under"))))
-          .on_press(fn() { () })
+        .drawn_off((5.0, -3.0))
+        .says(Some(said(Role::Button, label="Under")))
+        .on_press(fn() { () })
       })
       page.box(fn(hwrap : View) {
         hwrap.hides(Live::Is(true))
         let _ = hwrap.box(fn(b : View) {
           hidden_btn.v = b.id()
           let _ = b.width(Live::Is(Some(60.0))).height(Live::Is(Some(24.0)))
-            .says(Live::Is(Some(said(Role::Button, label="Hidden"))))
-            .on_press(fn() { () })
+          .says(Some(said(Role::Button, label="Hidden")))
+          .on_press(fn() { () })
         })
       })
       let _ = page.box(fn(iwrap : View) {
@@ -38,33 +38,33 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
         let _ = iwrap.box(fn(b : View) {
           inert_btn.v = b.id()
           let _ = b.width(Live::Is(Some(60.0))).height(Live::Is(Some(24.0)))
-            .says(Live::Is(Some(said(Role::Button, label="Inert"))))
-            .on_press(fn() { () })
+          .says(Some(said(Role::Button, label="Inert")))
+          .on_press(fn() { () })
         })
       })
     })
     root.box(fn(dlg : View) {
       dlg.over_at(Live::Is((Some(40.0), Some(50.0), None, None)))
-        .width(Live::Is(Some(200.0))).height(Live::Is(Some(120.0)))
-        .stacked(Live::Is(10))
-        .modal(Live::By(fn() { modal_on.get() }))
-        .says(Live::Is(Some(said(Role::Dialog, label="Dlg"))))
+      .width(Some(200.0)).height(Some(120.0))
+      .stacked(10)
+      .modal(Live::By(fn() { modal_on.get() }))
+      .says(Some(said(Role::Dialog, label="Dlg")))
       let _ = dlg.box(fn(b : View) {
         modal_btn.v = b.id()
         let _ = b.width(Live::Is(Some(90.0))).height(Live::Is(Some(36.0)))
-          .says(Live::Is(Some(said(Role::Button, label="OK"))))
-          .on_press(fn() { () })
+        .says(Some(said(Role::Button, label="OK")))
+        .on_press(fn() { () })
       })
     })
     let _ = root.box(fn(toast : View) {
       toast.over_at(Live::Is((Some(20.0), Some(10.0), None, None)))
-        .width(Live::Is(Some(120.0))).height(Live::Is(Some(32.0)))
-        .stacked(Live::Is(20))
+      .width(Some(120.0)).height(Some(32.0))
+      .stacked(20)
       let _ = toast.box(fn(b : View) {
         above_btn.v = b.id()
         let _ = b.width(Live::Is(Some(100.0))).height(Live::Is(Some(32.0)))
-          .says(Live::Is(Some(said(Role::Button, label="Toast"))))
-          .on_press(fn() { () })
+        .says(Some(said(Role::Button, label="Toast")))
+        .on_press(fn() { () })
       })
     })
   })
@@ -110,8 +110,8 @@ test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_s
     root.box(fn(b : View) {
       nid.v = b.id()
       let _ = b.width(Live::Is(Some(100.0))).height(Live::Is(Some(40.0)))
-        .offset(Live::By(fn() { off_sig.get() }))
-        .words_optical(Live::By(fn() { true }))
+      .offset(Live::By(fn() { off_sig.get() }))
+      .words_optical(Live::By(fn() { true }))
     })
     let _ = root.box(fn(p : View) {
       plain_id.v = p.id()
@@ -134,7 +134,7 @@ test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_s
   debug_assert(f1, "laid_facts moves_own true for offset-bound node")
   debug_assert(!f2, "laid_facts moves_own false for static node")
 
-  n.prop_stop(Prop::Offset.ord())
+  n.prop_stop(tree, Prop::Offset.ord())
   debug_assert(!n.prop_has(Prop::Offset.ord()), "Offset prop cleared after prop_stop")
   debug_assert(n.prop_has(Prop::WordsOptical.ord()), "WordsOptical unaffected by stopping Offset")
   let f3 = match tree.laid_facts(nid.v) {
@@ -142,7 +142,7 @@ test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_s
     Option::None => true
   }
   debug_assert(!f3, "laid_facts moves_own false after stopping Offset")
-  n.prop_stop(Prop::WordsOptical.ord())
+  n.prop_stop(tree, Prop::WordsOptical.ord())
   debug_assert(!n.prop_has(Prop::WordsOptical.ord()), "WordsOptical cleared after prop_stop")
 
   tree.dispose()
@@ -161,7 +161,7 @@ test "view hotpaths: words_within matches content words, labels, hides, and host
       })
       let _ = b.box(fn(lbl : View) {
         let _ = lbl.says(Live::Is(Some(said(Role::Button, label="World"))))
-          .words(Live::Is("Ignored"), look=words_plain)
+        .words("Ignored", look=words_plain)
       })
     })
   })

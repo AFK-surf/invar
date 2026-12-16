@@ -159,6 +159,15 @@ pub fn probe_cancel(pf : Int) -> Unit {
 /// with it would have ended (`Watch::read`): made now, in the current reactive context, hung on the current owner,
 /// following what it read; told at once (`on_event(false)`) where something it read changed as it read.
 pub fn probe_commit_watch(pf : Int, on_event : (Bool) -> Unit) -> Watch {
+  probe_commit_watch_inner(pf, on_event, true)
+}
+
+/// Commit a watch whose caller manages both stopping and resting it.
+pub fn probe_commit_watch_unowned(pf : Int, on_event : (Bool) -> Unit) -> Watch {
+  probe_commit_watch_inner(pf, on_event, false)
+}
+
+fn probe_commit_watch_inner(pf : Int, on_event : (Bool) -> Unit, attach_owner : Bool) -> Watch {
   let ndata = g.node_data
   let wdata = g.watches
   let base = g.probe_base[pf]
@@ -182,7 +191,7 @@ pub fn probe_commit_watch(pf : Int, on_event : (Bool) -> Unit) -> Watch {
   }
   g.probe_deps.truncate(base)
   let e_gen = nd_gen(ndata, e)
-  let owner = current_owner_id()
+  let owner = if attach_owner { current_owner_id() } else { -1 }
   if owner >= 0 {
     link_nodes(e, owner, 0)
     nd_add_flags(ndata, owner, flag_has_child_effect)

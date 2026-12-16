@@ -1,0 +1,175 @@
+import "signals"
+
+fn direct_first(n : Node) -> Bound {
+  match n.life.prop0_bound {
+    Some(b) => b
+    Option::None => {
+      debug_assert(false, "missing inline binding")
+      bound_gone
+    }
+  }
+}
+
+test "direct property: single and overflow watches stop on replacement, removal and disposal" {
+  let held : Array[View] = []
+  let src = signals::signal(0.25)
+  let t = bnc_tree(fn(root : View) {
+    root.box(fn(v : View) {
+      held.push(v)
+      v.alpha(src)
+    })
+  })
+  let v = held[0]
+  let n = t.nodes[v.at]
+  let first = direct_first(n)
+  let w = first.watch
+  debug_assert(first.unowned() && n.owner() is None && physical_equal(n.life.extra, no_node_life_extra), "only the inline watch")
+  v.owning(fn() {
+    v.alpha(src)
+    v.group_alpha(src)
+  })
+  let a = direct_first(n).watch
+  let g = n.life.extra.bounds[0].1.watch
+  debug_assert(w.gone() && !a.gone() && !g.gone() && n.owner() is None, "only first watch replaced")
+  let ids : Array[NodeId] = []
+  t.alpha_bound_each(fn(id, _value) { ids.push(id) })
+  debug_assert(ids.length() == 1 && ids[0] == v.id() && t.group_alpha_bound(v.id()), "both live alpha properties found")
+  v.owning(fn() { v.group_alpha(src) })
+  let next = n.life.extra.bounds[0].1.watch
+  debug_assert(g.gone() && !next.gone() && n.life.extra.bounds.length() == 1, "overflow replaced")
+  n.prop_stop(t, Prop::GroupAlpha.ord())
+  debug_assert(next.gone() && !a.gone() && !t.group_alpha_bound(v.id()), "only overflow stopped")
+  v.owning(fn() { v.group_alpha(src) })
+  let last = n.life.extra.bounds[0].1.watch
+  v.let_go()
+  debug_assert(a.gone() && last.gone() && !n.life.owned(), "both slots stopped")
+  t.dispose()
+}
+
+test "direct property: explicit scope, detached, other view and absent owners retain their lifetimes" {
+  let src = signals::signal(0.25)
+  let held : Array[View] = []
+  let stops : Array[() -> Unit] = []
+  let t = bnc_tree(fn(root : View) {
+    root.box(fn(v : View) {
+      held.push(v)
+      stops.push(signals::effect_scope(fn() { v.alpha(src) }))
+      signals::detached(fn() { v.group_alpha(src); () })
+    })
+    root.box(fn(v : View) {
+      held.push(v)
+      held[0].width(fn() { Some(src.get()) })
+    })
+  })
+  let v = held[0]
+  let n = t.nodes[v.at]
+  v.height(fn() { Some(src.get()) })
+  let scoped = direct_first(n)
+  let detached = n.life.extra.bounds[0].1
+  let other = n.life.extra.bounds[1].1
+  let absent = n.life.extra.bounds[2].1
+  debug_assert(!scoped.unowned() && !detached.unowned() && !other.unowned() && !absent.unowned(), "no self owner")
+  (stops[0])()
+  debug_assert(scoped.watch.gone() && !other.watch.gone() && !detached.watch.gone(), "explicit scope stopped")
+  held[1].let_go()
+  debug_assert(other.watch.gone() && !detached.watch.gone() && !absent.watch.gone(), "other view stopped")
+  v.let_go()
+  debug_assert(detached.watch.gone() && absent.watch.gone(), "node stops remaining watches")
+  t.dispose()
+}
+
+test "direct property: covered and deep rest freeze single, multiple and mixed watches together" {
+  for deep in [false, true] {
+    for count in [1, 2, 3] {
+      let held : Array[View] = []
+      let src = signals::signal(0.25)
+      let runs = signals::ref_new(0)
+      let t = bnc_tree(fn(root : View) {
+        root.box(fn(v : View) {
+          held.push(v)
+          v.alpha(src)
+          if count == 3 {
+            signals::on_cleanup(fn() { })
+            v.points(fn() { runs.v += 1; src.get() > 0.0 })
+          }
+          if count >= 2 { v.group_alpha(src) }
+        })
+      })
+      let v = held[0]
+      let n = t.nodes[v.at]
+      let a = direct_first(n)
+      debug_assert(a.unowned() && (n.owner() is Some(_)) == (count == 3), "scope only for mixed node")
+      let wake = if deep { v.rests() } else { t.rest_begin(v.at, drop_holds=false) }
+      debug_assert(a.watch.resting(), "inline resting")
+      for p in n.life.extra.bounds {
+        debug_assert(p.1.unowned() && p.1.watch.resting(), "overflow resting")
+      }
+      src.set(0.5)
+      t.frame(400.0, 300.0, now=16.0)
+      debug_assert(n.look.alpha == 0.25 && (count != 3 || runs.v == 1), "no reads during sleep")
+      wake()
+      t.frame(400.0, 300.0, now=32.0)
+      debug_assert(!a.watch.resting() && n.look.alpha == 0.5 && (count != 3 || runs.v == 2), "wake once")
+      src.set(0.75)
+      t.frame(400.0, 300.0, now=48.0)
+      debug_assert(n.look.alpha == 0.75 && (count == 1 || n.look.extra_part.group_alpha == 0.75), "live again")
+      t.dispose()
+    }
+  }
+}
+
+test "direct property: cleanup sees dead watches and cannot attach new properties or drops" {
+  let held : Array[View] = []
+  let events : Array[String] = []
+  let src = signals::signal(0.25)
+  let t = bnc_tree(fn(root : View) {
+    root.box(fn(v : View) {
+      held.push(v)
+      v.alpha(src)
+      let w = direct_first(v.tree.nodes[v.at]).watch
+      signals::on_cleanup(fn() {
+        debug_assert(w.gone(), "stopped before cleanup")
+        events.push("cleanup")
+        src.set(0.5)
+        v.alpha(src)
+        v.owns(fn() { events.push("late") })
+      })
+      v.owns(fn() { events.push("first") })
+      v.owns(fn() { events.push("second") })
+    })
+  })
+  let n = t.nodes[held[0].at]
+  held[0].let_go()
+  debug_assert(events.join(",") == "cleanup,first,second" && !n.life.owned() && n.owner() is None, "ordered cleanup")
+  t.dispose()
+}
+
+test "direct property: glyph resources survive initial commit and run after the watch stops" {
+  for overflow in [false, true] {
+    let held : Array[View] = []
+    let events : Array[String] = []
+    let src = signals::signal(0.25)
+    let t = bnc_tree(fn(root : View) {
+      root.box(fn(v : View) {
+        held.push(v)
+        if overflow { v.alpha(src) }
+        v.glyphs_by(fn() {
+          v.glyphs_hold(fn() { events.push("initial") })
+          src.get()
+        }, fn(_value, _at) { GlyphLook::still() })
+      })
+    })
+    let v = held[0]
+    let n = t.nodes[v.at]
+    let b = if overflow { n.life.extra.bounds[0].1 } else { direct_first(n) }
+    let w = b.watch
+    v.glyphs_hold(fn() {
+      debug_assert(w.gone(), "watch stopped first")
+      events.push("later")
+    })
+    debug_assert(events.is_empty() && b.unowned(), "both resources held")
+    v.glyphs_clear()
+    debug_assert(w.gone() && events.join(",") == "initial,later", "both released in order")
+    t.dispose()
+  }
+}

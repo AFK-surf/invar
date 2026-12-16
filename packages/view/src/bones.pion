@@ -14,7 +14,7 @@
 /// pointer found again; out of them again, it answers as before. Its colour alone changed, it is drawn again, no more.
 pub fn View::bones(self : View, into color : Live[Int64]) -> View {
   guard self.live() is Some(n) else { return self }
-  n.prop_stop(Prop::Bones.ord())
+  n.prop_stop(self.tree, Prop::Bones.ord())
   let set = fn(k : Int64) {
     guard self.live() is Some(n) else { return }
     if n.interact.input.extra.bones == k {

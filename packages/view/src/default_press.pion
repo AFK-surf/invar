@@ -17,7 +17,7 @@ import "signals"
 /// the change saying it is committed.
 pub fn View::default_press(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
-  n.prop_stop(Prop::DefaultPress.ord())
+  n.prop_stop(self.tree, Prop::DefaultPress.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     guard n.interact.input.bit(input_default_press) != on else { return }

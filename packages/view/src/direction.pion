@@ -136,7 +136,7 @@ fn View::dir_intent_lined(self : View, a : Option[Along]) -> Unit {
 /// Its box's binding let go where it has one, to be bound again following what it now says (View::dir_box_follow).
 fn View::dir_box_refollow(self : View) -> Unit {
   guard self.live() is Some(n) && n.prop_has(Prop::BoxDir.ord()) else { return }
-  n.prop_stop(Prop::BoxDir.ord())
+  n.prop_stop(self.tree, Prop::BoxDir.ord())
 }
 
 ///|

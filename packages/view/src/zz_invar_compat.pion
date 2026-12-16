@@ -634,11 +634,8 @@ pub fn Tree::group_alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -
   let ord = Prop::GroupAlpha.ord()
   for at in 0..<self.nodes.length() {
     let n = self.nodes[at]
-    if n.is_live() && n.prop_has(ord) {
-      let id = NodeId::{ at: at, gen: n.gen() }
-      if self.group_alpha_bound(id) {
-        f(id, n.look.extra_part.group_alpha)
-      }
+    if n.is_live() && n.prop_is_live_bound(ord) {
+      f(NodeId::{ at: at, gen: n.gen() }, n.look.extra_part.group_alpha)
     }
   }
 }
@@ -650,11 +647,8 @@ pub fn Tree::alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -> Unit
   let ord = Prop::Alpha.ord()
   for at in 0..<self.nodes.length() {
     let n = self.nodes[at]
-    if n.is_live() && n.prop_has(ord) {
-      match n.prop_stop_of(ord) {
-        Some(stop) if !physical_equal(stop, bound_once_stop) => f(NodeId::{ at: at, gen: n.gen() }, n.look.alpha)
-        _ => ()
-      }
+    if n.is_live() && n.prop_is_live_bound(ord) {
+      f(NodeId::{ at: at, gen: n.gen() }, n.look.alpha)
     }
   }
 }
@@ -666,14 +660,7 @@ pub fn Tree::group_alpha_bound(self : Tree, id : NodeId) -> Bool {
   guard id.at >= 0 && id.at < self.nodes.length() else { return false }
   let n = self.nodes[id.at]
   guard n.is_live() && n.gen() == id.gen else { return false }
-  let ord = Prop::GroupAlpha.ord()
-  if !n.prop_has(ord) {
-    return false
-  }
-  match n.prop_stop_of(ord) {
-    Some(stop) => !physical_equal(stop, bound_once_stop)
-    Option::None => false
-  }
+  n.prop_is_live_bound(Prop::GroupAlpha.ord())
 }
 
 ///|
@@ -2768,7 +2755,7 @@ fn Tree::cycle_extra_clear(self : Tree) -> Unit {
 /// host while it remains drawn (e.g. a peeking panel covered behind the active panel on a medium-screen tape).
 pub fn View::quiet_cycles(self : View, into quiet : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
-  n.prop_stop(Prop::QuietCycles.ord())
+  n.prop_stop(self.tree, Prop::QuietCycles.ord())
   self.tree.quiet_cycles_ensure()
   let set = fn(q : Bool) {
     guard self.live() is Some(_) else { return }

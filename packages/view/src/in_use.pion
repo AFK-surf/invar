@@ -15,7 +15,7 @@
 /// head). Said as the change saying it is committed: what it holds with the focus let go of then.
 pub fn View::in_use(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
-  n.prop_stop(Prop::InUse.ord())
+  n.prop_stop(self.tree, Prop::InUse.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     guard n.interact.input.bit(input_behind) == on else { return }
