@@ -2,7 +2,7 @@
 # Verify the Android 6th-platform host layer:
 #   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
-#      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
+#      aarch64-linux-android26-clang and syntax-check android_host.c for API 24 when available
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
 #      and complete coverage of all host_native.pion / pion_mb_compat.c mb_* symbols
 #   4. Compile all android/app/src/main/java/dev/invar/*.java + jzlib sources with javac
@@ -203,12 +203,15 @@ if [ -n "$JAVAC_BIN" ]; then
 else
   echo "  SKIP: javac/java not found on this machine"
 fi
+fi
 
+if [ "$STATIC_ONLY" -eq 0 ]; then
 echo "==> [2/5] Verifying android_host.c C/JNI compilation"
 NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [ -z "$NDK_DIR" ]; then
   for cand in \
     "$HOME/Library/Android/sdk/ndk"/* \
+    "${ANDROID_HOME:-/nonexistent}/ndk"/* \
     "$HOME/Android/Sdk/ndk"/* \
     /opt/android-sdk/ndk/*; do
     if [ -d "$cand/toolchains/llvm/prebuilt" ]; then
@@ -229,7 +232,18 @@ if [ -n "$NDK_DIR" ]; then
   fi
 fi
 
+HOST_FLAGS=(-Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native)
 if [ -n "$NDK_CC" ]; then
+  NDK_CC24="$PREBUILT/bin/aarch64-linux-android24-clang"
+  if [ -x "$NDK_CC24" ]; then
+    echo "  Checking android_host.c for API 24"
+    "$NDK_CC24" "${HOST_FLAGS[@]}" -fsyntax-only -Werror=implicit-function-declaration packages/host/native/android_host.c
+  fi
+fi
+
+if [ -z "$NDK_CC" ]; then
+  echo "  NDK not found; skipping NDK checks"
+elif [ "$CI_FAST" -eq 0 ]; then
   OUT_DIR="${INVAR_ANDROID_OUT:-$ROOT/target/android-host}"
   OBJ_DIR="$OUT_DIR/obj"
   LIB="$OUT_DIR/libinvar_host_android.a"
@@ -243,7 +257,7 @@ if [ -n "$NDK_CC" ]; then
     -c packages/host/compat/pion_mb_compat.c -o "$OBJ_DIR/pion_mb_compat.o"
   "$NDK_CC" -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -Ipackages/host/compat -Ipackages/host/native \
     -c packages/host/native/film_none.c -o "$OBJ_DIR/film_none.o"
-  "$NDK_CC" -O2 -fPIC -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
+  "$NDK_CC" -O2 -fPIC -ffp-contract=off "${HOST_FLAGS[@]}" \
     -c packages/host/native/android_host.c -o "$OBJ_DIR/android_host.o"
 
   "$NDK_AR" rcs "$LIB" \
@@ -434,8 +448,6 @@ if missing_host:
 
 print(f"  OK   Android film_bridge.o (-fPIC) exports all {len(want_film)} pion_film_* symbols, resolves {len(host_refs)} host/compat refs, and links android_film_bridge_test")
 PY
-else
-  echo "  NDK not found; skipping NDK archive build"
 fi
 fi
 
