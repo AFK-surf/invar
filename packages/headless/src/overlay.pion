@@ -396,7 +396,7 @@ pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look 
         Some(target) => v.focus_opens(target).focusable(.By(live), keys=0, tab=false) |> ignore
         Option::None => v.focus_opens_first(takes?=first_takes).focusable(.By(live), keys=0, tab=false) |> ignore
       }
-    } else {
+    } else if return_focus {
       v.focus_returns() |> ignore
     }
     if return_focus && anchor is Some(a) {

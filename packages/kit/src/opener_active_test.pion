@@ -91,3 +91,59 @@ test "a button with a hold owns its layer through pointer exit and regains focus
   debug_assert(trigger.focused(), "focus returned to the button")
   t.dispose()
 }
+
+fn check_modal_return(keyboard : Bool, restore : Bool) -> Unit {
+  let shown = signals::signal(false)
+  let scroll = view::Scroll::new()
+  let nodes : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    ui::scroll_box(root, fn(body) {
+      nodes.push(headless::button(body, fn() { "Thumbnail" }, fn(_) { shown.set(true) }, fn(v, _) {
+        v.width(100.0).height(50.0)
+      }))
+      body.box(fn(v) { v.height(600.0) })
+    }, scroll=scroll)
+    root.show(fn() { shown.get() }, fn(slot) {
+      headless::overlay(slot, fn(_) { shown.set(false) }, fn(v, _) {
+        v.width(180.0).height(100.0)
+      }, modal=true, auto_focus=false, return_focus=restore)
+    })
+  }, w=320.0, h=240.0)
+  let trigger = nodes[0]
+  if keyboard {
+    t.press("Tab")
+    debug_assert(trigger.focus_shown(), "Tab shows focus on the thumbnail")
+    t.press("Enter")
+  } else {
+    t.tap(10.0, 10.0)
+  }
+  t.frame()
+  debug_assert(shown.get() && !trigger.focused(), "modal keeps focus off the thumbnail")
+  let offset = if keyboard { 120.0 } else { 25.0 }
+  scroll.put(offset)
+  t.frame()
+  debug_assert(scroll.drawn_now() == offset, "list moved under the modal")
+  shown.set(false)
+  t.frame()
+  t.frame()
+  debug_assert(trigger.focused() == restore, "return_focus controls logical focus")
+  debug_assert(trigger.focus_shown() == (keyboard && restore), "focus visibility follows input")
+  if keyboard && restore {
+    debug_assert(scroll.drawn_now() == 0.0, "keyboard focus reveals the entire thumbnail")
+  } else {
+    debug_assert(scroll.drawn_now() == offset, "closing preserves the list offset")
+  }
+  t.dispose()
+}
+
+test "modal return preserves the pointer scroll position" {
+  check_modal_return(false, true)
+}
+
+test "modal return reveals keyboard focus" {
+  check_modal_return(true, true)
+}
+
+test "modal return can be disabled without auto focus" {
+  check_modal_return(false, false)
+}
