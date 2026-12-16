@@ -75,7 +75,7 @@ test "reactive ctx cache: a Watch, Computed and effect keep the hook's enter bar
   let wid = watch_live_id(w)
   debug_assert(physical_equal(g.watches[wid].ctx_enter, e0), "watch: the hook's enter itself")
   let c = computed(fn(_) { s.get() + 1 })
-  debug_assert(physical_equal(c.state.ctx_enter, e0), "computed: the hook's enter itself")
+  debug_assert(physical_equal(c.ctx_enter, e0), "computed: the hook's enter itself")
   let before = entered.v
   debug_assert(w.in_context(fn() { 7 }) == 7 && entered.v == before + 1, "watch context entered")
   let ran = ref_new(0)
@@ -88,7 +88,7 @@ test "reactive ctx cache: a Watch, Computed and effect keep the hook's enter bar
   w.stop()
   debug_assert(physical_equal(g.watches[wid].ctx_enter, ctx_no_enter), "stopped watch: sentinel again")
   c.dispose()
-  debug_assert(physical_equal(c.state.ctx_enter, ctx_no_enter), "disposed computed: sentinel again")
+  debug_assert(physical_equal(c.ctx_enter, ctx_no_enter), "disposed computed: sentinel again")
   stop_effect()
   reactive_context_hooks.clear()
   for h in saved_hooks {

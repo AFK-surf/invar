@@ -376,11 +376,11 @@ test "mid-update: a computed let go by its same and its slot reused tells no rea
   }, same=fn(a, b) {
     match holder.v {
       Some(t) => {
-        old_id.v = t.state.node_id
+        old_id.v = t.meta.to_int()
         t.dispose()
         let other = computed(fn(_p : Option[Int]) { 42 })
         let _ = w.read(fn() { other.get() })
-        new_id.v = other.state.node_id
+        new_id.v = other.meta.to_int()
       }
       None => ()
     }

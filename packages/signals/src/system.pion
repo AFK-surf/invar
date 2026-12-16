@@ -50,7 +50,7 @@ pub struct ReactiveNode {
 // once: they are never replaced, only grown.
 
 /// The "none" of a slot's `() -> Unit` callbacks (a node's `cleanup` / `on_dispose`, a watch's `changed` / `marked`,
-/// `SignalState::on_unwatched_cb`): never called as a callback, told apart by `physical_equal`.
+/// `Signal::on_unwatched_cb`): never called as a callback, told apart by `physical_equal`.
 let no_node_cb : () -> Unit = fn() -> Unit { () }
 
 /// The "none" of a node's `update_fn` (a scope, a watch, a trigger): told apart by `physical_equal`.

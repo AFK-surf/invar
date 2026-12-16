@@ -2249,7 +2249,7 @@ test "Computed::get_detached reads through a node a reader took as the old one w
   a.set(4)
   debug_assert(c.get_detached() == 5, "read through the node taken again, up to date")
   debug_assert(came[0] && follower_runs[0] >= 1, "the reader came")
-  debug_assert(!c.watched() && !a.watched(), "what the read made is stopped as it ends, nothing followed: cw=\{c.watched()} aw=\{a.watched()} nid=\{c.state.node_id} runs=\{follower_runs[0]}")
+  debug_assert(!c.watched() && !a.watched(), "what the read made is stopped as it ends, nothing followed: cw=\{c.watched()} aw=\{a.watched()} nid=\{c.meta.to_int()} runs=\{follower_runs[0]}")
   a.set(6)
   debug_assert(c.get_detached() == 7 && !a.watched(), "fresh, nothing followed")
   debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "back to the baseline")

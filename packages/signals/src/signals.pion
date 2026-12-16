@@ -12,45 +12,42 @@ pub fn never_same[T](_a : T, _b : T) -> Bool {
   false
 }
 
-// `SignalState::meta`: the node id in the low 32 bits (sign-safe for `-1`, no node), then holds and broadcast.
+// `Signal::meta`: the node id in the low 32 bits (sign-safe for `-1`, no node), then holds and broadcast.
 let signal_holds : Int64 = 0x100000000L
 let signal_broadcast : Int64 = 0x200000000L
 
 /// A signal's own state: 5 fields (64 B slab).
-struct SignalState[T] {
-  mut current : T
-  mut pending : T
-  same : (T, T) -> Bool
-  mut meta : Int64
+pub struct Signal[T] {
+  priv mut current : T
+  priv mut pending : T
+  priv same : (T, T) -> Bool
+  priv mut meta : Int64
   // (`no_node_cb` where none)
-  mut on_unwatched_cb : () -> Unit
+  priv mut on_unwatched_cb : () -> Unit
 }
 
-/// Set or clear `bit` of a `SignalState::meta` (a plain `Int64` helper: no method per `T` of `SignalState[T]`).
+/// Set or clear one flag without changing the signed node id.
 fn signal_meta_set_flag(meta : Int64, bit : Int64, v : Bool) -> Int64 {
   if v { meta | bit } else { meta & bit_not64(bit) }
 }
 
-pub struct Signal[T] {
-  state : SignalState[T]
-}
+// Low word: signed node id (-1 absent, -2 evaluating detached). Flags survive slot reuse.
+let computed_holds : Int64 = signal_holds
+let computed_broadcast : Int64 = signal_broadcast
+let computed_cached_clean : Int64 = 0x400000000L
+let computed_untracked_dispose : Int64 = 0x800000000L
+let computed_retired : Int64 = 0x1000000000L
 
-struct ComputedState[T] {
-  mut value : Option[T]
-  getter : (Option[T]) -> T
-  same : (T, T) -> Bool
-  mut node_id : Int
-  mut holds : Bool
-  mut broadcast : Bool
-  mut cached_clean : Bool
-  mut untracked_dispose : Bool
-  mut read_dependency : Option[Computed[Unit]]
-  mut untracked_read : Option[() -> Option[T]]
-  made_at : String
+pub struct Computed[T] {
+  priv mut value : Option[T]
+  priv getter : (Option[T]) -> T
+  priv same : (T, T) -> Bool
+  priv mut meta : Int64
+  priv mut read_dependency : Option[Computed[Unit]]
+  priv mut untracked_read : Option[() -> Option[T]]
+  priv made_at : String
   // (`ctx_no_enter` where none was captured: a bare closure, no Option boxed per Computed)
-  mut ctx_enter : () -> (() -> Unit)
-  // (let go by its owner, Computed::retire: what it read let go of once nothing reads it)
-  mut retired : Bool
+  priv mut ctx_enter : () -> (() -> Unit)
 }
 
 let reactive_context_hooks : Array[() -> (() -> (() -> Unit))] = []
@@ -274,10 +271,6 @@ fn capture_reactive_enter() -> () -> (() -> Unit) {
     cached_ctx_many.push((fixed, combined))
   }
   combined
-}
-
-pub struct Computed[T] {
-  state : ComputedState[T]
 }
 
 // One inline word: its node and that node's gen (`pack_i32_pair(node_id, node_gen)`), its watch slot read off the
@@ -867,7 +860,7 @@ pub fn signal_ref[T](initial : T) -> Signal[T] {
   signal_by(initial, same=fn(a : T, b : T) -> Bool { same_ref(a, b) })
 }
 
-fn ensure_signal_slot[T](state : SignalState[T]) -> Int {
+fn ensure_signal_slot[T](state : Signal[T]) -> Int {
   // (its node id, the low 32 bits of `meta`)
   let nid = state.meta.to_int()
   if nid >= 0 {
@@ -894,24 +887,29 @@ fn signal_node_make(upd : (Int) -> Bool, meta : Int64, on_unwatched : () -> Unit
   if !physical_equal(on_unwatched, no_node_cb) {
     nd_set_cleanup(id, on_unwatched)
   }
-  let held = (meta & (signal_holds | signal_broadcast)) != 0L
-  if held {
-    let ndata = g.node_data
-    nd_set_holds(ndata, id, (meta & signal_holds) != 0L)
-    nd_set_broadcast(ndata, id, (meta & signal_broadcast) != 0L)
-  }
+  init_node_flags(id, meta)
   id
 }
 
+// Both handles use the same bits. Set both flags in one write on the fresh, cleared node.
+fn init_node_flags(id : Int, meta : Int64) -> Unit {
+  let holds = if (meta & signal_holds) != 0L { meta_holds } else { 0L }
+  let flags = if (meta & signal_broadcast) != 0L { holds | meta_broadcast } else { holds }
+  if flags != 0L {
+    let ndata = g.node_data
+    let n = ndata[id]
+    ndata[id] = NodeVal::{ ..n, meta: n.meta | flags }
+  }
+}
+
 pub fn signal_by[T](initial : T, same~ : (T, T) -> Bool) -> Signal[T] {
-  let state = SignalState::{
+  Signal::{
     current: initial,
     pending: initial,
     same,
     meta: 0xFFFFFFFFL,
     on_unwatched_cb: no_node_cb,
   }
-  Signal::{ state }
 }
 
 /// A signal marked as a broadcast (`Signal::set_broadcast(true)`): a low-frequency global or subtree source (theme,
@@ -922,7 +920,7 @@ pub fn broadcast_signal[T : Eq](initial : T, same? : (T, T) -> Bool) -> Signal[T
     None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   let s = signal_by(initial, same=cmp)
-  s.state.meta = signal_meta_set_flag(s.state.meta, signal_broadcast, true)
+  s.meta = signal_meta_set_flag(s.meta, signal_broadcast, true)
   s
 }
 
@@ -937,7 +935,7 @@ pub fn broadcast_computed[T : Eq](
     None => fn(a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
   }
   let c = computed_by(getter, same=cmp, loc=loc)
-  c.state.broadcast = true
+  c.meta = signal_meta_set_flag(c.meta, computed_broadcast, true)
   c
 }
 
@@ -957,11 +955,12 @@ pub fn computed_by[T](getter : (Option[T]) -> T, same~ : (T, T) -> Bool, loc~ : 
   computed_by_at(getter, same, loc)
 }
 
-fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
-  if state.node_id >= 0 {
-    return state.node_id
+fn ensure_computed_slot[T](state : Computed[T]) -> Int {
+  let own = state.meta.to_int()
+  if own >= 0 {
+    return own
   }
-  let init_flags = if state.cached_clean {
+  let init_flags = if (state.meta & computed_cached_clean) != 0L {
     flag_mutable
   } else {
     match state.value {
@@ -972,42 +971,44 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
   // (one closure: `upd(id)` brings it up to date, `upd(-1 - id)` forgets its node as `release_node_slot` lets it go)
   let upd : (Int) -> Bool = fn(nid : Int) -> Bool {
     if nid < 0 {
-      if state.retired {
-        state.cached_clean = false
+      if (state.meta & computed_retired) != 0L {
         state.ctx_enter = ctx_no_enter
-      } else {
-        state.cached_clean = nd_deps(g.node_data, (-1 - nid)) < 0 && (nd_flags(g.node_data, (-1 - nid)) & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
       }
-      state.node_id = -1
+      state.meta = computed_release_meta(state.meta, -1 - nid, state.value.is_some())
       return false
     }
     update_computed(nid, state)
   }
+  let id = computed_node_make(init_flags, upd, state.meta)
+  state.meta = pack_set_lo(state.meta, id)
+  id
+}
+
+fn computed_release_meta(meta : Int64, id : Int, has_value : Bool) -> Int64 {
+  let ndata = g.node_data
+  let clean = (meta & computed_retired) == 0L && has_value && nd_deps(ndata, id) < 0 &&
+  (nd_flags(ndata, id) & (flag_dirty | flag_pending)) == 0
+  signal_meta_set_flag(pack_set_lo(meta, -1), computed_cached_clean, clean)
+}
+
+fn computed_node_make(init_flags : Int, upd : (Int) -> Bool, meta : Int64) -> Int {
   let id = alloc_node(init_flags, kind_computed, -1, upd)
-  nd_set_holds(g.node_data, id, state.holds)
-  nd_set_broadcast(g.node_data, id, state.broadcast)
-  state.node_id = id
+  init_node_flags(id, meta)
   id
 }
 
 pub fn computed_by_at[T](getter : (Option[T]) -> T, same : (T, T) -> Bool, loc : String) -> Computed[T] {
   let ctx_enter = capture_reactive_enter()
-  let state = ComputedState::{
+  let c = Computed::{
     value: None,
     getter,
     same,
-    node_id: -1,
-    holds: false,
-    broadcast: false,
-    cached_clean: false,
-    untracked_dispose: false,
+    meta: 0xFFFFFFFFL,
     read_dependency: None,
     untracked_read: None,
     made_at: loc,
     ctx_enter,
-    retired: false,
   }
-  let c = Computed::{ state }
   let owner = lexical_owner_id()
   if owner >= 0 {
     hang_cleanup(owner, fn() -> Unit { c.retire() })
@@ -1112,9 +1113,9 @@ pub fn computed_scoped_by[T](
     None => None
   }
   let c = computed_by(getter, same=same, loc=loc)
-  c.state.holds = true
-  c.state.untracked_dispose = true
-  c.state.untracked_read = ur
+  c.meta = signal_meta_set_flag(c.meta, computed_holds, true)
+  c.meta = signal_meta_set_flag(c.meta, computed_untracked_dispose, true)
+  c.untracked_read = ur
   c
 }
 
@@ -1138,7 +1139,7 @@ pub fn computed_following_by[T](
   loc~ : String = "",
 ) -> Computed[T] {
   let c = computed_scoped_by(getter, same=same, untracked_read=None, loc=loc)
-  c.state.read_dependency = Some(dependency)
+  c.read_dependency = Some(dependency)
   c
 }
 
@@ -1447,7 +1448,7 @@ fn computed_mid_read_differs(c : Int, c_gen : Int, state_node_id : Int) -> Unit 
   }
 }
 
-fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
+fn update_computed[T](c : Int, state : Computed[T]) -> Bool {
   let prev_sub = computed_begin_update(c)
   if prev_sub == -2 {
     return false
@@ -1480,7 +1481,7 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
     None => true
   }
   if mid >= 0 && computed_held_differs(held, old_value, value, changed, state.same) {
-    computed_mid_read_differs(c, mid, state.node_id)
+    computed_mid_read_differs(c, mid, state.meta.to_int())
   }
   changed
 }
@@ -1491,7 +1492,7 @@ fn record_batch_read_dirty(s : Int) -> Unit {
   g.has_batch_read_dirty = true
 }
 
-fn update_signal[T](s : Int, state : SignalState[T]) -> Bool {
+fn update_signal[T](s : Int, state : Signal[T]) -> Bool {
   nd_set_flags(g.node_data, s, flag_mutable)
   if g.batch_depth > 0 {
     record_batch_read_dirty(s)
@@ -1969,7 +1970,6 @@ fn computed_missing_value_halt(made_at : String) -> Unit {
 }
 
 pub fn Computed::get[T](self : Computed[T]) -> T {
-  let state = self.state
   // (`1`: read detached, from `get_detached`; `2`: a detached read reading through a node a reader took meanwhile,
   // straight to that node; taken once)
   let mode = g.detached_mode
@@ -1977,49 +1977,49 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     g.detached_mode = 0
   }
   let has_sub = has_live_active_sub()
-  if mode == 1 || (!has_sub && mode == 0 && computed_get_detours(state.node_id)) {
-    if state.node_id == detached_running {
+  if mode == 1 || (!has_sub && mode == 0 && computed_get_detours(self.meta.to_int())) {
+    if self.meta.to_int() == detached_running {
       // (read again from its own detached getter: what it held, as a read mid-update gets)
-      match state.value {
+      match self.value {
         Some(v) => return v
         None => {
-          computed_cyclic_detached_halt(state.made_at)
+          computed_cyclic_detached_halt(self.made_at)
           halt::saying("unreachable", loc="signals.pion")
         }
       }
     }
-    let depth = computed_detached_begin(state.node_id)
-    let enter = state.ctx_enter
+    let depth = computed_detached_begin(self.meta.to_int())
+    let enter = self.ctx_enter
     let leave = if physical_equal(enter, ctx_no_enter) { reactive_context_noop_leave } else { enter() }
-    let read = match state.untracked_read {
+    let read = match self.untracked_read {
       Some(r) => r()
       None => None
     }
-    if read is None && state.node_id >= 0 && computed_detached_free(state.node_id) {
+    if read is None {
       // (a node made meanwhile that nothing follows, as by a `reading` in untracked_read: let go)
-      unwatched_node(state.node_id)
+      computed_release_detached(self.meta.to_int())
     }
-    let value = match (read, state.value) {
+    let value = match (read, self.value) {
       (Some(v), _) => v
       // (a reader came to follow it as its node was let go or its context entered: read through that node, before what
       // the read made, that reader too maybe, is stopped; never routed here again)
-      (None, _) if state.node_id >= 0 => {
+      (None, _) if self.meta.to_int() >= 0 => {
         g.detached_mode = 2
         let v = self.get()
         g.detached_mode = 0
         v
       }
       // (a computed reading nothing, let go clean: its value stands till invalidated)
-      (None, Some(v)) if state.cached_clean => v
+      (None, Some(v)) if (self.meta & computed_cached_clean) != 0L => v
       (None, held) => {
-        state.node_id = detached_running
-        let v = (state.getter)(held)
+        self.meta = pack_set_lo(self.meta, detached_running)
+        let v = (self.getter)(held)
         // (handed what it last held, as an update is, and kept: a getter that remembers its last input, as memo's does,
         // stays in step with the value it is handed next; unless a reader came to follow it meanwhile, as a write the
         // getter made flushed, even one let go again since, whose update holds what it worked out after)
-        if state.node_id == detached_running {
-          state.node_id = -1
-          state.value = Some(v)
+        if self.meta.to_int() == detached_running {
+          self.meta = pack_set_lo(self.meta, -1)
+          self.value = Some(v)
         }
         v
       }
@@ -2028,19 +2028,17 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       leave()
     }
     // (a node made meanwhile that nothing follows, by whatever way it was read: let go while the read's owner stands)
-    if state.node_id >= 0 && computed_detached_free(state.node_id) {
-      unwatched_node(state.node_id)
-    }
+    computed_release_detached(self.meta.to_int())
     computed_detached_end(depth)
     return value
   }
   if !has_sub && mode == 0 {
-    match state.untracked_read {
+    match self.untracked_read {
       Some(read) => {
-        let r = if physical_equal(state.ctx_enter, ctx_no_enter) {
+        let r = if physical_equal(self.ctx_enter, ctx_no_enter) {
           read()
         } else {
-          let enter = state.ctx_enter
+          let enter = self.ctx_enter
           let leave = enter()
           let v = read()
           if !physical_equal(leave, reactive_context_noop_leave) {
@@ -2056,35 +2054,36 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       None => ()
     }
   } else if has_sub {
-    match state.read_dependency {
+    match self.read_dependency {
       Some(dep) => { let _ = dep.get() }
       None => ()
     }
   }
-  let node_id = ensure_computed_slot(state)
+  let own = self.meta.to_int()
+  let node_id = if own >= 0 { own } else { ensure_computed_slot(self) }
   let ndata = g.node_data
   let cn = ndata[node_id]
   let node_gen = unpack_lo(cn.gen_watch)
-  let is_untracked = state.untracked_dispose && !has_sub
+  let is_untracked = (self.meta & computed_untracked_dispose) != 0L && !has_sub
   let flags = meta_flags(cn.meta)
   let stale = if (flags & flag_dirty) != 0 {
     true
   } else if (flags & flag_pending) != 0 {
-    computed_check_pending(node_id, node_gen, state.node_id)
+    computed_check_pending(node_id, node_gen, self.meta.to_int())
   } else {
     false
   }
   if stale {
-    let nid = if state.node_id == node_id && nd_alive(ndata, node_id) && nd_gen(ndata, node_id) == node_gen {
+    let nid = if self.meta.to_int() == node_id && nd_alive(ndata, node_id) && nd_gen(ndata, node_id) == node_gen {
       node_id
     } else {
-      ensure_computed_slot(state)
+      ensure_computed_slot(self)
     }
     // (what after_computing put off held till its same is asked and its readers are told: a computed a same or a
     // reader reads meanwhile runs none of it, afters_held)
     g.afters_held += 1
-    if update_computed(nid, state) {
-      computed_after_update(nid, state.node_id)
+    if update_computed(nid, self) {
+      computed_after_update(nid, self.meta.to_int())
     }
     g.afters_held -= 1
   } else if flags == 0 {
@@ -2092,12 +2091,12 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     // let go makes)
     g.afters_held += 1
     let prev_sub = computed_init_begin(node_id)
-    let init_val = if physical_equal(state.ctx_enter, ctx_no_enter) {
-      (state.getter)(None)
+    let init_val = if physical_equal(self.ctx_enter, ctx_no_enter) {
+      (self.getter)(None)
     } else {
-      let enter = state.ctx_enter
+      let enter = self.ctx_enter
       let leave = enter()
-      let v = (state.getter)(None)
+      let v = (self.getter)(None)
       if !physical_equal(leave, reactive_context_noop_leave) {
         leave()
       }
@@ -2105,16 +2104,16 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     }
     let mid = computed_init_take_mid(node_id, prev_sub)
     // (stored before any callback runs, as update_computed does: its same, or one a let go runs, may work it out again)
-    let held = if mid < 0 { None } else { state.value }
-    state.value = Some(init_val)
+    let held = if mid < 0 { None } else { self.value }
+    self.value = Some(init_val)
     finish_computed_read(node_id)
     if mid >= 0 {
       let differs = match held {
-        Some(h) => !(state.same)(h, init_val)
+        Some(h) => !(self.same)(h, init_val)
         None => true
       }
       if differs {
-        computed_mid_read_differs(node_id, mid, state.node_id)
+        computed_mid_read_differs(node_id, mid, self.meta.to_int())
       }
     }
     g.afters_held -= 1
@@ -2123,21 +2122,21 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     // the update changes it)
     nd_add_flags(ndata, node_id, flag_read_mid_update)
   }
-  if state.node_id >= 0 {
-    track(state.node_id)
+  if self.meta.to_int() >= 0 {
+    track(self.meta.to_int())
   }
-  let value = match state.value {
+  let value = match self.value {
     Some(v) => v
     None => {
-      computed_missing_value_halt(state.made_at)
+      computed_missing_value_halt(self.made_at)
       halt::saying("unreachable", loc="signals.pion")
     }
   }
   if is_untracked {
-    computed_unwatch_if_unused(state.node_id)
+    computed_unwatch_if_unused(self.meta.to_int())
   }
-  if state.retired && state.node_id >= 0 {
-    computed_retire_node(state.node_id)
+  if (self.meta & computed_retired) != 0L && self.meta.to_int() >= 0 {
+    computed_retire_node(self.meta.to_int())
   }
   // (what after_computing put off runs once this computed is up to date and has told its readers, never between)
   computed_afters_due()
@@ -2162,31 +2161,30 @@ fn signal_propagate_subs(node_id : Int) -> Unit {
 }
 
 pub fn Signal::get[T](self : Signal[T]) -> T {
-  let state = self.state
   let has_sub = has_live_active_sub()
-  // (`state.meta.to_int()`: its node id, the low 32 bits of `meta`)
-  let own = state.meta.to_int()
+  // (`self.meta.to_int()`: its node id, the low 32 bits of `meta`)
+  let own = self.meta.to_int()
   if !has_sub && own < 0 {
     signal_report_untracked_unallocated()
-    return state.current
+    return self.current
   }
-  let node_id = if has_sub { ensure_signal_slot(state) } else { own }
-  if (nd_flags(g.node_data, node_id) & flag_dirty) != 0 && update_signal(node_id, state) {
+  let node_id = if has_sub { ensure_signal_slot(self) } else { own }
+  if (nd_flags(g.node_data, node_id) & flag_dirty) != 0 && update_signal(node_id, self) {
     signal_propagate_subs(node_id)
   }
   track(node_id)
-  state.current
+  self.current
 }
 
 pub fn Computed::made_at[T](self : Computed[T]) -> String {
-  self.state.made_at
+  self.made_at
 }
 
 /// Mark this signal as an intentional subtree/theme broadcast source whose downstream notifications
 /// are exempt from `fanout_limit` checks (unrelated non-broadcast subscribers of other signals remain checked).
 pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
-  self.state.meta = signal_meta_set_flag(self.state.meta, signal_broadcast, on)
-  let id = self.state.meta.to_int()
+  self.meta = signal_meta_set_flag(self.meta, signal_broadcast, on)
+  let id = self.meta.to_int()
   if id >= 0 && nd_alive(g.node_data, id) {
     nd_set_broadcast(g.node_data, id, on)
   }
@@ -2196,8 +2194,8 @@ pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
 /// whose downstream notifications are exempt from `fanout_limit` checks while non-broadcast subscribers of
 /// upstream signals remain strictly audited.
 pub fn Computed::set_broadcast[T](self : Computed[T], on : Bool) -> Unit {
-  self.state.broadcast = on
-  let id = self.state.node_id
+  self.meta = signal_meta_set_flag(self.meta, computed_broadcast, on)
+  let id = self.meta.to_int()
   if id >= 0 && nd_alive(g.node_data, id) {
     nd_set_broadcast(g.node_data, id, on)
   }
@@ -2228,19 +2226,18 @@ fn signal_set_same_cause(node_id : Int) -> Unit {
 }
 
 pub fn Signal::set_at[T](self : Signal[T], value : T, loc : String) -> Unit {
-  let state = self.state
-  let changed = !(state.same)(state.pending, value)
+  let changed = !(self.same)(self.pending, value)
   // (its node id, the low 32 bits of `meta`)
-  let node_id = state.meta.to_int()
+  let node_id = self.meta.to_int()
   if node_id < 0 {
-    state.pending = value
-    state.current = value
+    self.pending = value
+    self.current = value
     if changed {
       record_set(loc)
     }
     return
   }
-  state.pending = value
+  self.pending = value
   if changed {
     tell_changed(node_id, loc)
   } else if g.active_cause != 0 {
@@ -2473,24 +2470,24 @@ fn purge_deps(sub : Int) -> Unit {
 }
 
 pub fn Computed::peek[T](self : Computed[T]) -> Option[T] {
-  self.state.value
+  self.value
 }
 
 pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
-  self.state.cached_clean = false
-  let node_id = self.state.node_id
+  self.meta = signal_meta_set_flag(self.meta, computed_cached_clean, false)
+  let node_id = self.meta.to_int()
   if node_id < 0 {
-    self.state.ctx_enter = ctx_no_enter
+    self.ctx_enter = ctx_no_enter
     return
   }
   if (nd_flags(g.node_data, node_id) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
     nd_add_flags(g.node_data, node_id, flag_dispose_after_update)
     nd_set_on_dispose(node_id, fn() -> Unit {
-      self.state.cached_clean = false
-      self.state.ctx_enter = ctx_no_enter
+      self.meta = signal_meta_set_flag(self.meta, computed_cached_clean, false)
+      self.ctx_enter = ctx_no_enter
     })
   } else {
-    self.state.ctx_enter = ctx_no_enter
+    self.ctx_enter = ctx_no_enter
     nd_set_on_dispose(node_id, no_node_cb)
     nd_add_flags(g.node_data, node_id, flag_dirty)
     unwatched_node(node_id)
@@ -2503,18 +2500,14 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
 /// it is followed. Run for a computed made under an owner when that owner stops. Idempotent; it stays readable (a
 /// later read works it out again, with no reactive context).
 pub fn Computed::retire[T](self : Computed[T]) -> Unit {
-  let state = self.state
-  state.retired = true
-  let node_id = state.node_id
-  if node_id < 0 {
-    state.cached_clean = false
-    state.ctx_enter = ctx_no_enter
-    return
+  self.meta = signal_meta_set_flag(self.meta, computed_retired, true)
+  let node_id = self.meta.to_int()
+  if node_id >= 0 {
+    computed_retire_node(node_id)
   }
-  computed_retire_node(node_id)
-  if state.node_id < 0 {
-    state.cached_clean = false
-    state.ctx_enter = ctx_no_enter
+  if self.meta.to_int() < 0 {
+    self.meta = signal_meta_set_flag(self.meta, computed_cached_clean, false)
+    self.ctx_enter = ctx_no_enter
   }
 }
 
@@ -2531,7 +2524,7 @@ fn computed_retire_node(node_id : Int) -> Unit {
 }
 
 pub fn Signal::watched[T](self : Signal[T]) -> Bool {
-  let node_id = self.state.meta.to_int()
+  let node_id = self.meta.to_int()
   node_id >= 0 && nd_subs(g.node_data, node_id) >= 0
 }
 
@@ -2540,7 +2533,7 @@ pub fn Signal::read[T](self : Signal[T]) -> ReadSignal[T] {
 }
 
 pub fn Signal::watched_awake[T](self : Signal[T]) -> Bool {
-  let node_id = self.state.meta.to_int()
+  let node_id = self.meta.to_int()
   node_id >= 0 && has_awake_sub(node_id, [])
 }
 
@@ -2580,9 +2573,9 @@ fn has_awake_sub(node_id : Int, seen : Array[Int]) -> Bool {
 }
 
 pub fn Signal::on_unwatched[T](self : Signal[T], f : () -> Unit) -> Unit {
-  self.state.on_unwatched_cb = f
-  self.state.meta = signal_meta_set_flag(self.state.meta, signal_holds, true)
-  let nid = self.state.meta.to_int()
+  self.on_unwatched_cb = f
+  self.meta = signal_meta_set_flag(self.meta, signal_holds, true)
+  let nid = self.meta.to_int()
   if nid >= 0 {
     nd_set_cleanup(nid, f)
     holds_up(nid)
@@ -2590,7 +2583,7 @@ pub fn Signal::on_unwatched[T](self : Signal[T], f : () -> Unit) -> Unit {
 }
 
 pub fn Computed::watched[T](self : Computed[T]) -> Bool {
-  let node_id = self.state.node_id
+  let node_id = self.meta.to_int()
   node_id >= 0 && nd_subs(g.node_data, node_id) >= 0
 }
 
@@ -2648,6 +2641,12 @@ fn computed_detached_free(node_id : Int) -> Bool {
   nd_subs(ndata, node_id) < 0 && (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading(node_id)
 }
 
+fn computed_release_detached(id : Int) -> Unit {
+  if id >= 0 && computed_detached_free(id) {
+    unwatched_node(id)
+  }
+}
+
 /// Whether `Computed::get` with no reader is to be read detached: under a detached read (a getter it works out reading
 /// another computed), what nothing follows is worked out with no node too, so nothing down the chain is followed.
 fn computed_get_detours(node_id : Int) -> Bool {
@@ -2694,7 +2693,7 @@ fn computed_detached_end(depth : Int) -> Unit {
   computed_afters_due()
 }
 
-// (`ComputedState::node_id` while its getter runs detached: no node, as `-1`, but under way)
+// (the low word of `Computed::meta` while its getter runs detached: no node, as `-1`, but under way)
 let detached_running : Int = -2
 
 fn computed_cyclic_detached_halt(made_at : String) -> Unit {
@@ -2713,7 +2712,7 @@ fn computed_cyclic_detached_halt(made_at : String) -> Unit {
 pub fn Computed::get_detached[T](self : Computed[T]) -> T {
   if has_live_active_sub() {
     return self.get()
-  } else if !computed_detached_free(self.state.node_id) {
+  } else if !computed_detached_free(self.meta.to_int()) {
     return self.untracked()
   }
   // (worked out in `get`, told by `detached_mode`: `get` never calls this, so a computed only ever read by `get` has
@@ -2737,7 +2736,7 @@ fn release_unwatched_resource(node_id : Int) -> Unit {
 fn Computed::get_releasing[T](self : Computed[T]) -> T {
   let value = self.get()
   if !has_live_active_sub() {
-    let nid = self.state.node_id
+    let nid = self.meta.to_int()
     if nid >= 0 {
       release_unwatched_resource(nid)
     }
@@ -2753,8 +2752,8 @@ fn Computed::untracked_releasing[T](self : Computed[T]) -> T {
 }
 
 pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
-  self.state.cached_clean = false
-  let node_id = self.state.node_id
+  self.meta = signal_meta_set_flag(self.meta, computed_cached_clean, false)
+  let node_id = self.meta.to_int()
   if node_id < 0 {
     return
   }
@@ -2770,14 +2769,14 @@ pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
 }
 
 pub fn Computed::reading[T, U](self : Computed[T], f : () -> U) -> U {
-  if self.state.node_id == detached_running {
+  if self.meta.to_int() == detached_running {
     // (worked out detached, with no node and nothing followed: `f` reads as its getter does)
     let was_blocked = owner_block()
     let v = untracked(f)
     owner_unblock(was_blocked)
     return v
   }
-  let node_id = ensure_computed_slot(self.state)
+  let node_id = ensure_computed_slot(self)
   g.computed_extra_reads.push(node_id)
   let prev = g.active_sub
   g.active_sub = node_id
@@ -2787,18 +2786,18 @@ pub fn Computed::reading[T, U](self : Computed[T], f : () -> U) -> U {
   g.active_sub = prev
   let _ = g.computed_extra_reads.pop()
   finish_computed_read(node_id)
-  if self.state.retired && self.state.node_id >= 0 {
-    computed_retire_node(self.state.node_id)
+  if (self.meta & computed_retired) != 0L && self.meta.to_int() >= 0 {
+    computed_retire_node(self.meta.to_int())
   }
   v
 }
 
 pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
   // (worked out detached, with no node: nothing to lend to)
-  if to.state.node_id == detached_running {
+  if to.meta.to_int() == detached_running {
     return
   }
-  let from_id = self.state.node_id
+  let from_id = self.meta.to_int()
   if from_id < 0 {
     return
   }
@@ -2806,7 +2805,7 @@ pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
   if l < 0 {
     return
   }
-  let to_id = ensure_computed_slot(to.state)
+  let to_id = ensure_computed_slot(to)
   while l >= 0 {
     link_nodes(lk_dep(g.link_data, l), to_id, g.cycle)
     l = lk_next_dep(g.link_data, l)

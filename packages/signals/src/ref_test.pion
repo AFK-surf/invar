@@ -66,7 +66,7 @@ test "computed: deferred disposal releases captured reactive context" {
   let c = computed(fn(_ : Option[Int]) { 1 })
   let _ = c.get()
   c.reading(fn() { c.dispose() })
-  debug_assert(physical_equal(c.state.ctx_enter, ctx_no_enter), "context must be released after deferred disposal")
+  debug_assert(physical_equal(c.ctx_enter, ctx_no_enter), "context must be released after deferred disposal")
 }
 
 test "computed: temporarily unwatched computed retains reactive context for subsequent reads" {
@@ -93,7 +93,7 @@ test "computed: temporarily unwatched computed retains reactive context for subs
   stop()
   active_tag.v = 99
   tick.set(1)
-  debug_assert(!physical_equal(c.state.ctx_enter, ctx_no_enter), "unwatched computed must retain captured context")
+  debug_assert(!physical_equal(c.ctx_enter, ctx_no_enter), "unwatched computed must retain captured context")
   debug_assert(c.get() == 7, "re-reading unwatched computed still restores captured tag 7")
   c.dispose()
 }

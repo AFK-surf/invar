@@ -1,4 +1,4 @@
-// A yes-or-no cell held inline in its graph node (`NodeVal::meta`): no `Signal[Bool]`, no `SignalState`, no update
+// A yes-or-no cell held inline in its graph node (`NodeVal::meta`): no `Signal[Bool]`, no update
 // closure, nothing made but the node itself, and that only while something follows it. Its holder keeps one `Int64`
 // handle: `pack_i32_pair(node_id, node_gen)` while it has a node, `bool_slot_unasked` (-1) never read, or
 // `bool_slot_asked` (-2) read with nothing following it. Its node is a `kind_signal` node with `no_update_fn`, so it is
