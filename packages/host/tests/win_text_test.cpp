@@ -329,7 +329,7 @@ static void check_fine_grow_pair(const uint8_t *src, UINT stride, int pw, int ph
   fine_downsample_grow(src, stride, pw, ph, grow, got);
   ref_fine_downsample_grow(src, stride, pw, ph, grow, want);
   CHECK(memcmp(got, want, out_bytes) == 0);
-  // DirectWrite's own cover (draw_fine_solo), worked out only round where any is: the same bytes
+  // DirectWrite's own cover (solo_canvas), worked out only round where any is: the same bytes
   int box[4];
   uint8_t *a8 = a8_of_green(src, stride, pw * FINE, ph * FINE, box);
   memset(got_a8, 0xAB, out_bytes);
@@ -549,7 +549,7 @@ static void bench_fine_downsample_grow(void) {
   double us_new = (t2.QuadPart - t1.QuadPart) * 1e6 / f.QuadPart / N;
   printf("win_text: fine_downsample_grow 48x40 px: old %.1f us (float buffer %zu KB), new %.1f us (no buffer), x%.2f\n",
          us_old, cap * sizeof(float) / 1024, us_new, us_old / us_new);
-  // from DirectWrite's own cover (draw_fine_solo: a byte a fine pixel, only round where any is)
+  // from DirectWrite's own cover (solo_canvas: a byte a fine pixel, only round where any is)
   int box[4];
   uint8_t *a8 = a8_of_green(src, stride, fw, fh, box);
   uint8_t *out_a8 = (uint8_t *)malloc((size_t)pw * ph * 4);
@@ -1530,10 +1530,8 @@ static void ref_measure_bounds_old(IDWriteTextLayout *l, int weight, ClusterBoun
   RefColorProbe probe;
   l->Draw(NULL, &probe, 0, 0);
   DWRITE_TEXT_METRICS tm;
-  DWRITE_LINE_METRICS lm;
-  UINT32 nl = 0;
   l->GetMetrics(&tm);
-  l->GetLineMetrics(&lm, 1, &nl);
+  CHECK(first_line_baseline(l, &cb->base));
   l->SetMaxWidth(tm.widthIncludingTrailingWhitespace);
   l->SetMaxHeight(tm.height);
   DWRITE_OVERHANG_METRICS om;
@@ -1550,11 +1548,11 @@ static void ref_measure_bounds_old(IDWriteTextLayout *l, int weight, ClusterBoun
   cb->y0 = y0;
   cb->x1 = x1;
   cb->y1 = y1;
-  cb->base = nl ? lm.baseline : 0;
   cb->box_w = tm.widthIncludingTrailingWhitespace;
   cb->box_h = tm.height;
   cb->color = probe.color;
   cb->static_weight = (weight > 400 && weight < 700) ? probe.static_weight : 0;
+  cb->ink_bounds = true;
   cb->valid = true;
 }
 
@@ -2274,28 +2272,19 @@ static void legacy_fine_steps(IDWriteTextLayout *l, const ClusterBounds *cb, dou
   *us_down = qpc_us(c, d, f);
 }
 
-// draw_fine_solo's steps apart, timed: DirectWrite's analysis and alpha texture into the cover, the cover averaged back.
+// Time the production analysis and canvas, then its actual downsampler.
 static void solo_fine_steps(const SoloRun *r, const ClusterBounds *cb, double sc, double dx, double grow, Target *t,
                             double *us_cover, double *us_down, LARGE_INTEGER f) {
   *us_cover = *us_down = 0;
-  double x0, y0;
-  int pw, ph;
-  if (!cluster_box(cb, sc, dx, &x0, &y0, &pw, &ph)) return;
-  int fw = pw * FINE, fh = ph * FINE;
-  if (!scratch_room(&t->a8, &t->a8_cap, (size_t)fw * fh)) return;
   LARGE_INTEGER a, b, c;
-  RECT box;
+  RECT box = {};
+  Drawn d = {};
   QueryPerformanceCounter(&a);
-  bool ok = solo_cover(r, sc * FINE, -x0 + dx, -y0, false, t->a8, fw, fh, t, &box);
+  bool ok = solo_canvas(r, cb, sc, dx, false, t, &d, &box);
   QueryPerformanceCounter(&b);
-  if (!ok) return;
-  uint8_t *px = (uint8_t *)malloc((size_t)pw * ph * 4);
-  if (px) {
-    if (grow <= 0.0)
-      fine_downsample_nogrow_a8(t->a8, pw, ph, px);
-    else
-      fine_downsample_grow_a8(t->a8, pw, ph, grow, px, box.left, box.right, box.top, box.bottom);
-  }
+  if (!ok || !d.pw) return;
+  uint8_t *px = (uint8_t *)malloc((size_t)d.pw * d.ph * 4);
+  if (px) solo_pixels(t, box, false, grow, d.pw, d.ph, px);
   QueryPerformanceCounter(&c);
   free(px);
   *us_cover = qpc_us(a, b, f);
@@ -2571,7 +2560,8 @@ static void cold_report(const char *kind, int n, LARGE_INTEGER f, double wall, c
     part("downsample", &ColdTimes::downsample, raster);
   }
   printf("\n");
-  const char *path = text_legacy ? "legacy" : test_scalar_grow ? "scalar" : test_copy_texture ? "copy" : "direct";
+  const char *path = text_legacy ? "legacy" : test_scalar_grow ? "scalar" :
+                     test_use_overhang ? "overhang" : "texture-bounds";
   printf("    %s %s workers=%d wall %.3f ms, total thread CPU %.3f ms\n", kind, path, n, wall, cpu);
 }
 
@@ -2806,7 +2796,7 @@ static DWORD WINAPI wait_finisher(void *p) {
 }
 
 static bool same_bounds(const ClusterBounds &a, const ClusterBounds &b) {
-  return a.valid == b.valid && a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1 &&
+  return a.valid == b.valid && a.ink_bounds == b.ink_bounds && a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1 &&
          a.base == b.base && a.box_w == b.box_w && a.box_h == b.box_h && a.color == b.color &&
          a.static_weight == b.static_weight;
 }
@@ -2855,7 +2845,7 @@ static void test_memo_and_wait(void) {
   mb_host_glyph_put(k, 0, 0);
   RunMemo m;
   CHECK(memo_get(k, memo_epoch, &m));
-  CHECK(m.cb.valid && m.solo.face != NULL && !m.cb.color);
+  CHECK(m.cb.valid && !m.cb.ink_bounds && m.solo.face != NULL && !m.cb.color);
 
   // 2. Another phase with its layout let go of: drawn from the kept glyph, no layout made again, the same picture as
   //    its layout gives (the way before, within a level).
@@ -2873,12 +2863,10 @@ static void test_memo_and_wait(void) {
   kept_d.h = out[3];
   kept_d.color = (int)out[6];
   kept_d.bounds = entry_at(k)->bounds;
-  // Replay the memo through the old copy path. A texture failure with no layout must request a retry.
+  // A memo hit must use the same baseline even when no layout is available.
   Target replay = {};
   Drawn copied = {}, retry = {};
-  test_copy_texture = true;
   CHECK(draw_cluster(NULL, &m.cb, 2.0, sub_dx(1) / 2.0, 15.0, 400, &replay, &copied, &m.solo));
-  test_copy_texture = false;
   CHECK(same_picture(kept_d, copied));
   free(copied.px);
   test_fail_texture = true;
@@ -2902,9 +2890,44 @@ static void test_memo_and_wait(void) {
     // With a layout the failed texture must fall back to the same D2D picture.
     text_legacy = false;
     test_fail_texture = true;
-    CHECK(draw_cluster(l, &cb, 2.0, sub_dx(1) / 2.0, 15.0, 400, &t, &retry, &m.solo));
+    CHECK(draw_cluster(l, &m.cb, 2.0, sub_dx(1) / 2.0, 15.0, 400, &t, &retry, &m.solo));
     test_fail_texture = false;
-    CHECK(retry.px && same_picture(before, retry));
+    CHECK(!m.cb.ink_bounds && retry.bounds.ink_bounds && retry.px && same_picture(before, retry));
+    // Rebuilding after a failed memo hit also completes the deferred box on a valid cache entry.
+    ClusterBounds rebuilt = m.cb;
+    CHECK(measure_bounds(l, 400, &rebuilt) && same_bounds(rebuilt, cb));
+    // A cached ink box does not imply that a fresh layout has already been fitted.
+    IDWriteTextLayout *fresh = make_layout(han, 1, 15.0, 400, 0);
+    CHECK(fresh != NULL);
+    if (fresh) {
+      SoloRun cached = {};
+      CHECK(measure_bounds(fresh, 400, &rebuilt, &cached) && cached.face);
+      CHECK(fresh->GetMaxWidth() == 1e6f && fresh->GetMaxHeight() == 1e6f);
+      Drawn fallback_draw = {};
+      test_fail_texture = true;
+      CHECK(draw_cluster(fresh, &rebuilt, 2.0, sub_dx(1) / 2.0, 15.0, 400, &t, &fallback_draw, &cached));
+      test_fail_texture = false;
+      CHECK(fresh->GetMaxWidth() == (FLOAT)cb.box_w && fresh->GetMaxHeight() == (FLOAT)cb.box_h);
+      CHECK(same_picture(before, fallback_draw));
+      free(fallback_draw.px);
+      solo_release(&cached);
+      fresh->Release();
+    }
+    Drawn from_full = {};
+    CHECK(draw_cluster(NULL, &rebuilt, 2.0, sub_dx(1) / 2.0, 15.0, 400, &t, &from_full, &m.solo));
+    CHECK(from_full.px && from_full.pw == kept_d.pw && from_full.ph == kept_d.ph && kept_d.px &&
+          from_full.ox == kept_d.ox && from_full.oy == kept_d.oy &&
+          memcmp(from_full.px, kept_d.px, (size_t)kept_d.pw * kept_d.ph * 4) == 0);
+    free(from_full.px);
+    // Compare the memo hit with the former fixed origin and copied texture, too.
+    Drawn old = {};
+    test_use_overhang = test_copy_texture = true;
+    CHECK(draw_cluster(NULL, &rebuilt, 2.0, sub_dx(1) / 2.0, 15.0, 400, &t, &old, &m.solo));
+    test_use_overhang = test_copy_texture = false;
+    Drawn expected = kept_d;
+    expected.bounds = rebuilt;
+    CHECK(same_picture(expected, old));
+    free(old.px);
     free(retry.px);
     target_release_test(&t);
     l->Release();
@@ -3109,14 +3132,14 @@ static void test_memo_and_wait(void) {
 
 
 // Alternate independent layouts. Draw first is diagnostic only: it may pay for deferred shaping.
-// Neither that run nor its coordinates feed the strict copy vs direct comparison below.
+// Neither that run nor its coordinates feed the strict overhang vs texture-bounds comparison below.
 static void bench_first_draw(double size, int weight, int n, LARGE_INTEGER f) {
   ColdTimes times = {};
   LONGLONG first = 0;
   int different = 0;
   for (int i = 0; i < n; i++) {
     WCHAR ch[] = {cold_char(cold_pick(i, n)), 0};
-    SoloRun raw = {}, fitted = {};
+    SoloRun raw = {}, measured = {};
     ClusterBounds cb = {};
     ColorProbe probe;
     probe.want_solo = true;
@@ -3135,25 +3158,26 @@ static void bench_first_draw(double size, int weight, int n, LARGE_INTEGER f) {
         probe.take_solo(&raw);
       } else {
         cold_times = &times;
-        CHECK(measure_bounds(l, weight, &cb, &fitted));
+        CHECK(measure_bounds(l, weight, &cb, &measured));
         cold_times = NULL;
       }
       l->Release();
     }
-    if (!raw.face || !same_run(raw, fitted) || raw.by != cb.base || probe.color != cb.color ||
+    if (!raw.face || !same_run(raw, measured) || raw.by != cb.base || probe.color != cb.color ||
         probe.static_weight != cb.static_weight) different++;
     solo_release(&raw);
-    solo_release(&fitted);
+    solo_release(&measured);
   }
   double ms = 1000.0 / (double)f.QuadPart;
-  printf("  fresh layouts w%d n=%d ms: Draw-first %.3f, GetMetrics-first %.3f, fitted Draw %.3f, "
+  CHECK(times.set_max == 0 && times.overhang == 0);
+  printf("  fresh layouts w%d n=%d ms: Draw-first %.3f, GetMetrics-first %.3f, Draw after metrics (no SetMax) %.3f, "
          "full measure %.3f, run/base differences %d\n", weight, n, first * ms, times.metrics * ms,
          times.probe_draw * ms, times.measure * ms, different);
 }
 
-// Reuse the measured run for both paths at the same phases as cold_config. Keep the ABBA timing free of nested QPC calls.
-// The extra strings exercise the typographic box and the layout fallback as well as empty cover.
-static void check_direct_cover(double size, int weight, double sc, bool all_phases, bool timed, LARGE_INTEGER f) {
+// Independent fresh layouts for the previous overhang path and the texture-bounds path.
+// The internal canvas may differ. Compare every output byte and the external geometry after trim.
+static void check_solo_bounds(double size, int weight, double sc, bool all_phases) {
   const int n = 96;  // 64 Han and 32 ASCII
   int np = all_phases ? SUB_COUNT : 2;
   const WCHAR *extra[] = {L"A\nB", L" ", L"\xD83D\xDE00", L"\x05D0", L"\nA", L"A\x6C38"};
@@ -3162,69 +3186,90 @@ static void check_direct_cover(double size, int weight, double sc, bool all_phas
     t.d2d = d2d;
     t.wic = wic;
   }
-  double us[2] = {};
-  int pairs = 0, mismatches = 0;
-  bool hinted = !text_tuned() && sc >= 1.25 && size * sc < 15.0;
-  int factor = hinted ? 1 : FINE;
+  // Equivalent integer pixel translations can round differently in double after trim.
+  // Count even those residuals separately. No tolerance on bytes or dimensions.
+  const double offset_limit_px = 1e-10;
+  int pairs = 0, pixels = 0, geometry = 0, rounding = 0, maxdiff = 0;
+  double max_offset = 0;
   for (int i = 0; i < n + (int)(sizeof extra / sizeof extra[0]); i++) {
     WCHAR ch[] = {i < n ? cold_char(cold_pick(i, n)) : (WCHAR)0, 0};
     const WCHAR *s = i < n ? ch : extra[i - n];
-    IDWriteTextLayout *l = make_layout(s, (int)wcslen(s), size, weight, 0);
-    ClusterBounds cb = {};
-    SoloRun run = {};
-    bool ready = l && measure_bounds(l, weight, &cb, &run);
-    CHECK(ready && cb.valid && (i >= n || run.face));
+    IDWriteTextLayout *l[2] = {};
+    ClusterBounds cb[2] = {};
+    SoloRun run[2] = {};
+    bool ready = true;
+    for (int j = 0; j < 2; j++) {
+      test_use_overhang = j == 0;
+      l[j] = make_layout(s, (int)wcslen(s), size, weight, 0);
+      if (!l[j] || !measure_bounds(l[j], weight, &cb[j], &run[j])) ready = false;
+    }
+    CHECK(ready && cb[0].valid && cb[1].valid && cb[0].ink_bounds && same_run(run[0], run[1]));
+    if (run[1].face) CHECK(!cb[1].ink_bounds && cb[1].x0 == 0 && cb[1].y0 == 0 &&
+                           cb[1].x1 == cb[1].box_w && cb[1].y1 == cb[1].box_h);
+    CHECK(cb[0].base == cb[1].base && cb[0].box_w == cb[1].box_w && cb[0].box_h == cb[1].box_h &&
+          cb[0].color == cb[1].color && cb[0].static_weight == cb[1].static_weight);
+    if (i < n) CHECK(run[1].face && !cb[1].ink_bounds);
+    if (ready && run[1].face) {
+      CHECK(l[1]->GetMaxWidth() == 1e6f && l[1]->GetMaxHeight() == 1e6f);
+      CHECK(l[0]->GetMaxWidth() == (FLOAT)cb[0].box_w && l[0]->GetMaxHeight() == (FLOAT)cb[0].box_h);
+    }
+    if (ready && wcschr(s, L'\n')) {
+      DWRITE_LINE_METRICS lines[2] = {};
+      UINT32 count = 0;
+      CHECK(SUCCEEDED(l[1]->GetLineMetrics(lines, 2, &count)) && count == 2);
+      CHECK(cb[0].base > 0 && cb[0].base == lines[0].baseline && cb[1].base == lines[0].baseline);
+      ClusterBounds refused = {};
+      SoloRun missing = {};
+      test_text_oom = 1;
+      CHECK(!measure_bounds(l[1], weight, &refused, &missing));
+      test_text_oom = 0;
+      CHECK(!refused.valid && !missing.face);
+      solo_release(&missing);
+    }
+    if (!run[1].face) CHECK(same_bounds(cb[0], cb[1]));
     for (int p = 0; ready && p < np; p++) {
       int phase = (i + p) & 3;
       double dx = sub_dx(phase) / sc;
       Drawn d[2] = {};
       for (int j = 0; j < 2; j++) {
-        test_copy_texture = j == 0;
-        CHECK(draw_cluster(run.face ? NULL : l, &cb, sc, dx, size, weight, &targets[j], &d[j], &run));
+        test_use_overhang = j == 0;
+        CHECK(draw_cluster(run[j].face ? NULL : l[j], &cb[j], sc, dx, size, weight, &targets[j], &d[j], &run[j]));
         if (i < n) CHECK(d[j].px != NULL);
       }
-      test_copy_texture = false;
-      bool equal = same_picture(d[0], d[1]);
-      free(d[0].px);
-      free(d[1].px);
-      double x0, y0;
-      int pw, ph;
-      if (i < n && run.face && cluster_box(&cb, sc, dx, &x0, &y0, &pw, &ph)) {
-        pairs++;
-        int w = pw * factor, h = ph * factor;
-        // Both renderers leave their actual A8 input to downsampling in the target.
-        size_t bytes = (size_t)w * h;
-        equal = equal && targets[0].a8_cap >= bytes && targets[1].a8_cap >= bytes &&
-                memcmp(targets[0].a8, targets[1].a8, bytes) == 0;
-        if (timed && equal) {
-          RECT box[2] = {};
-          for (int pass = 0; pass < 4; pass++) {
-            int j = pass == 0 || pass == 3 ? 0 : 1;
-            Target &t = targets[j];
-            test_copy_texture = j == 0;
-            LARGE_INTEGER start, end;
-            QueryPerformanceCounter(&start);
-            bool ok = solo_cover(&run, sc * factor, -x0 + dx, -y0, hinted, t.a8, w, h, &t, &box[j]);
-            QueryPerformanceCounter(&end);
-            CHECK(ok);
-            us[j] += qpc_us(start, end, f);
-          }
-          test_copy_texture = false;
-          equal = equal && EqualRect(&box[0], &box[1]) &&
-                  memcmp(targets[0].a8, targets[1].a8, (size_t)w * h) == 0;
+      const Drawn &a = d[0], &b = d[1];
+      double offset = fmax(fabs(a.ox - b.ox), fabs(a.oy - b.oy)) * sc;
+      if (offset > max_offset) max_offset = offset;
+      if (offset > 0) rounding++;
+      bool shape = a.pw == b.pw && a.ph == b.ph && a.w == b.w && a.h == b.h &&
+                   floor(a.ox * sc + 0.5) == floor(b.ox * sc + 0.5) &&
+                   floor(a.oy * sc + 0.5) == floor(b.oy * sc + 0.5) &&
+                   a.color == b.color && (a.px != NULL) == (b.px != NULL);
+      if (!shape || offset > offset_limit_px) geometry++;
+      int diff = 0;
+      if (shape && a.px) {
+        for (size_t k = 0; k < (size_t)a.pw * a.ph * 4; k++) {
+          int delta = abs((int)a.px[k] - b.px[k]);
+          if (delta > diff) diff = delta;
         }
       }
-      if (!equal && ++mismatches == 1) printf("  first cover mismatch: sample %d phase %d\n", i, phase);
+      if (diff) pixels++;
+      if (diff > maxdiff) maxdiff = diff;
+      if ((!shape || offset > offset_limit_px || diff) && geometry + pixels <= 3)
+        printf("  U+%04X phase %d old %dx%d at %.17g %.17g new %dx%d at %.17g %.17g maxdiff %d\n",
+               (unsigned)s[0], phase, a.pw, a.ph, a.ox, a.oy, b.pw, b.ph, b.ox, b.oy, diff);
+      if (i < n) pairs++;
+      free(d[0].px);
+      free(d[1].px);
     }
-    solo_release(&run);
-    if (l) l->Release();
+    for (int j = 0; j < 2; j++) {
+      solo_release(&run[j]);
+      if (l[j]) l[j]->Release();
+    }
   }
-  CHECK(pairs == n * np && mismatches == 0);
-  printf("  solo_cover w%d %.1f@%.2f tuned=%d %d phase pairs + extras, mismatches %d\n",
-         weight, size, sc, (int)text_tuned(), pairs, mismatches);
-  if (timed)
-    printf("    ABBA copy %.3f ms direct %.3f ms saved %.3f ms (%.2f%%)\n", us[0] / 2000, us[1] / 2000,
-           (us[0] - us[1]) / 2000, us[0] ? 100 * (1 - us[1] / us[0]) : 0);
+  printf("  overhang vs texture-bounds w%d %.1f@%.2f tuned=%d %d phase pairs + extras, "
+         "RGBA mismatches %d maxdiff %d geometry mismatches %d nonidentical offsets %d peak %.12g px\n",
+         weight, size, sc, (int)text_tuned(), pairs, pixels, maxdiff, geometry, rounding, max_offset);
+  CHECK(pairs == n * np && pixels == 0 && geometry == 0);
   for (Target &t : targets) target_release_test(&t);
 }
 
@@ -3318,8 +3363,7 @@ static void bench_cold_cjk_buckets(void) {
     for (size_t k = 0; k < c; k++)
       if (cfgs[k].steps && cfgs[k].size == cfgs[c].size && cfgs[k].weight == cfgs[c].weight) first = false;
     if (first) bench_first_draw(cfgs[c].size, cfgs[c].weight, cfgs[c].n, f);
-    check_direct_cover(cfgs[c].size, cfgs[c].weight, cfgs[c].sc, cfgs[c].all_phases,
-                       cfgs[c].steps && cfgs[c].sc == 1.5, f);
+    check_solo_bounds(cfgs[c].size, cfgs[c].weight, cfgs[c].sc, cfgs[c].all_phases);
   }
   mb_host_set_win_text_tuning(0);
   // threads at once (layout, measure and raster each), the way before and after at the same size: a run first thrown
@@ -3357,12 +3401,12 @@ static void bench_cold_cjk_buckets(void) {
     e2e_run(4, false, 14.0, f, 500);
   }
   test_scalar_grow = false;
-  // One balanced sequence: copy/direct at 400, direct/copy at 500. Each run joins before the switch.
+  // Overhang/texture bounds at 400, texture bounds/overhang at 500. Each run joins before the switch.
   for (int i = 0; i < 4; i++) {
-    test_copy_texture = i == 0 || i == 3;
+    test_use_overhang = i == 0 || i == 3;
     e2e_run(4, false, 14.0, f, i < 2 ? 400 : 500);
   }
-  test_copy_texture = false;
+  test_use_overhang = false;
   fflush(stdout);
 }
 

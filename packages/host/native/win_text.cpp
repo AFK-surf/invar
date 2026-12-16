@@ -59,6 +59,7 @@ struct ClusterBounds {
   // with none (Microsoft YaHei UI: 290, 400, 700), drawn in its Regular
   int static_weight;
   bool valid;
+  bool ink_bounds;  // false: typographic placeholder only, a solo glyph supplies its own pixel bounds
 };
 
 typedef struct {
@@ -215,7 +216,7 @@ struct RunMemo {
 // (tests alone, MB_WIN_TEXT_TEST: Direct2D's drawing alone, no glyph kept, nothing waited for: the way before, for its
 // timing beside this one; never so in the program)
 #ifdef MB_WIN_TEXT_TEST
-static bool text_legacy, test_scalar_grow, test_copy_texture, test_fail_texture;
+static bool text_legacy, test_scalar_grow, test_copy_texture, test_fail_texture, test_use_overhang;
 // (tests: the probe's drawing of a layout fails at this run, counted across every probe while it is set; 0 never)
 static int test_probe_fail_run, test_probe_runs;
 #else
@@ -2655,42 +2656,89 @@ static bool solo_of(IDWriteTextLayout *l, SoloRun *out) {
   return true;
 }
 
-// `l` measured into `cb` (as measured before where it is valid: the layout set to it), and with `solo` its one glyph
+// On an insufficient buffer only the required count is reliable. Keep a single line
+// allocation-free and read the first baseline only from a successful call.
+static bool first_line_baseline(IDWriteTextLayout *l, double *base) {
+  DWRITE_LINE_METRICS lm = {};
+  UINT32 count = 0;
+  HRESULT hr = l->GetLineMetrics(&lm, 1, &count);
+  if (hr == E_NOT_SUFFICIENT_BUFFER && count > 1) {
+    UINT32 capacity = count;
+    DWRITE_LINE_METRICS *lines = (DWRITE_LINE_METRICS *)MB_TEXT_CALLOC(capacity, sizeof *lines);
+    if (!lines) return false;
+    hr = l->GetLineMetrics(lines, capacity, &count);
+    if (SUCCEEDED(hr) && count) lm = lines[0];
+    free(lines);
+  }
+  if (FAILED(hr)) return false;
+  *base = count ? lm.baseline : 0;
+  return true;
+}
+
+// A layout drawn by Direct2D needs its ink box. A blank or color run keeps the typographic box.
+// Keep the original FLOAT additions before widening to the cached doubles.
+static bool complete_ink_bounds(IDWriteTextLayout *l, ClusterBounds *cb) {
+  // The box can be cached while this particular layout is still at its initial size.
+  {
+    MB_TEXT_STAGE(set_max);
+    if (l->GetMaxWidth() != (FLOAT)cb->box_w && FAILED(l->SetMaxWidth((FLOAT)cb->box_w))) return false;
+    if (l->GetMaxHeight() != (FLOAT)cb->box_h && FAILED(l->SetMaxHeight((FLOAT)cb->box_h))) return false;
+  }
+  if (cb->ink_bounds) return true;
+  DWRITE_OVERHANG_METRICS om;
+  {
+    MB_TEXT_STAGE(overhang);
+    if (FAILED(l->GetOverhangMetrics(&om))) return false;
+  }
+  double x1 = (FLOAT)cb->box_w + om.right, y1 = (FLOAT)cb->box_h + om.bottom;
+  if (!cb->color && x1 > -om.left && y1 > -om.top) {
+    cb->x0 = -om.left;
+    cb->y0 = -om.top;
+    cb->x1 = x1;
+    cb->y1 = y1;
+  }
+  cb->ink_bounds = true;
+  return true;
+}
+
+static bool solo_available(const SoloRun *solo) {
+  return solo && solo->face && params_gray && !text_legacy;
+}
+
+// `l` measured into `cb`, keeping its initial layout size for a solo glyph. With `solo`, return its one glyph
 // in no colour where it draws one (solo->face NULL where not: solo_of). False where DirectWrite failed any step of it
 // (`cb` then not made valid, `solo` empty: nothing to draw or keep of it, measured again as it is next asked for).
 static bool measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb, SoloRun *solo = NULL) {
   MB_TEXT_STAGE(measure);
   if (solo) *solo = {};
   if (cb->valid) {
-    if (l->GetMaxWidth() != (FLOAT)cb->box_w && FAILED(l->SetMaxWidth((FLOAT)cb->box_w))) return false;
-    if (l->GetMaxHeight() != (FLOAT)cb->box_h && FAILED(l->SetMaxHeight((FLOAT)cb->box_h))) return false;
+#ifdef MB_WIN_TEXT_TEST
+    if (test_use_overhang && !complete_ink_bounds(l, cb)) return false;
+#endif
     if (solo && !cb->color && !solo_of(l, solo)) return false;
-    return true;
+    if (solo_available(solo)) return true;
+    if (complete_ink_bounds(l, cb)) return true;
+    if (solo) solo_release(solo);
+    return false;
   }
   DWRITE_TEXT_METRICS tm;
-  DWRITE_LINE_METRICS lm;
-  UINT32 nl = 0;
+  ClusterBounds measured = {};
   // (a measure DirectWrite could not give, or a drawing that failed part way: nothing measured, `cb` left not valid
   // and no glyph, so nothing is kept of it and it is measured again as it is next drawn)
   {
     MB_TEXT_STAGE(metrics);
     if (FAILED(l->GetMetrics(&tm))) return false;
   }
-  // (E_NOT_SUFFICIENT_BUFFER: lines past the first, its first given)
   {
     MB_TEXT_STAGE(lines);
-    HRESULT hr = l->GetLineMetrics(&lm, 1, &nl);
-    if (FAILED(hr) && hr != E_NOT_SUFFICIENT_BUFFER) return false;
+    if (!first_line_baseline(l, &measured.base)) return false;
   }
-  {
-    MB_TEXT_STAGE(set_max);
-    if (FAILED(l->SetMaxWidth(tm.widthIncludingTrailingWhitespace)) || FAILED(l->SetMaxHeight(tm.height))) return false;
-  }
-  DWRITE_OVERHANG_METRICS om;
-  {
-    MB_TEXT_STAGE(overhang);
-    if (FAILED(l->GetOverhangMetrics(&om))) return false;
-  }
+  measured.x1 = measured.box_w = tm.widthIncludingTrailingWhitespace;
+  measured.y1 = measured.box_h = tm.height;
+#ifdef MB_WIN_TEXT_TEST
+  // The reference measures overhang before probing the layout.
+  if (test_use_overhang && !complete_ink_bounds(l, &measured)) return false;
+#endif
   bool check_weight = (weight > 400 && weight < 700);
   ColorProbe probe;
   probe.check_weight = check_weight;
@@ -2700,26 +2748,21 @@ static bool measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb, 
     if (FAILED(l->Draw(NULL, &probe, 0, 0)) || probe.failed) return false;
   }
   if (solo) probe.take_solo(solo);
-  // the ink box in layout coordinates (y down, the baseline at lm.baseline);
-  // color glyphs and blanks use the typographic box
-  double x0 = -om.left, y0 = -om.top;
-  double x1 = tm.widthIncludingTrailingWhitespace + om.right, y1 = tm.height + om.bottom;
-  if (probe.color || x1 - x0 <= 0 || y1 - y0 <= 0) {
-    x0 = 0;
-    y0 = 0;
-    x1 = tm.widthIncludingTrailingWhitespace;
-    y1 = tm.height;
+  measured.color = probe.color;
+  measured.static_weight = probe.static_weight;
+#ifdef MB_WIN_TEXT_TEST
+  if (test_use_overhang && probe.color) {
+    measured.x0 = measured.y0 = 0;
+    measured.x1 = measured.box_w;
+    measured.y1 = measured.box_h;
   }
-  cb->x0 = x0;
-  cb->y0 = y0;
-  cb->x1 = x1;
-  cb->y1 = y1;
-  cb->base = nl ? lm.baseline : 0;
-  cb->box_w = tm.widthIncludingTrailingWhitespace;
-  cb->box_h = tm.height;
-  cb->color = probe.color;
-  cb->static_weight = probe.static_weight;
-  cb->valid = true;
+#endif
+  if (!measured.ink_bounds && !solo_available(solo) && !complete_ink_bounds(l, &measured)) {
+    if (solo) solo_release(solo);
+    return false;
+  }
+  measured.valid = true;
+  *cb = measured;
   return true;
 }
 
@@ -3010,24 +3053,19 @@ static void target_scratch_free(Target *t) {
 static bool copy_solo_cover(const SoloRun *, double, double, double, bool, uint8_t *, int, int, Target *, RECT *);
 #endif
 
-// Glyph `r` drawn by DirectWrite as Direct2D's software target draws it black on white with params_gray or
-// params_gray_small: its cover at `k` pixels a DIP, the layout's origin at (`ox`, `oy`) DIPs of the picture, into `a8`
-// (`w` × `h` bytes, a byte a pixel, emptied first). Where any cover is: `*cover` (pixels, end exclusive; empty where
-// none). False where DirectWrite would not draw it so (no analysis or texture: memory out). `hinted`: grid fitting as
-// the font says (params_gray_small's DEFAULT), else none (params_gray's DISABLED).
-static bool solo_cover(const SoloRun *r, double k, double ox, double oy, bool hinted, uint8_t *a8, int w, int h,
-                       Target *t, RECT *cover) {
-  if (w <= 0 || h <= 0 || (size_t)w * (size_t)h > UINT32_MAX) return false;
-#ifdef MB_WIN_TEXT_TEST
-  if (test_copy_texture) return copy_solo_cover(r, k, ox, oy, hinted, a8, w, h, t, cover);
-#else
-  (void)t;
-#endif
-  {
-    MB_TEXT_STAGE(clear_copy);
-    memset(a8, 0, (size_t)w * h);
+// One analysis owns both the pixel bounds and the texture for a single phase.
+struct SoloAnalysis {
+  IDWriteGlyphRunAnalysis *ga = NULL;
+  RECT bounds = {};
+  SoloAnalysis() = default;
+  SoloAnalysis(const SoloAnalysis &) = delete;
+  SoloAnalysis &operator=(const SoloAnalysis &) = delete;
+  ~SoloAnalysis() {
+    if (ga) ga->Release();
   }
-  *cover = {0, 0, 0, 0};
+};
+
+static bool analyze_solo(const SoloRun *r, double k, double ox, double oy, bool hinted, SoloAnalysis *a) {
   DWRITE_GLYPH_RUN run = {};
   run.fontFace = r->face;
   run.fontEmSize = r->em;
@@ -3040,81 +3078,100 @@ static bool solo_cover(const SoloRun *r, double k, double ox, double oy, bool hi
   DWRITE_MATRIX m = {(FLOAT)k, 0.0f, 0.0f, (FLOAT)k, 0.0f, 0.0f};
   // (the baseline origin as Direct2D's DrawTextLayout gives it: the layout's origin plus the run's, in floats)
   FLOAT bx = (FLOAT)ox + r->bx, by = (FLOAT)oy + r->by;
-  IDWriteGlyphRunAnalysis *ga = NULL;
   {
     MB_TEXT_STAGE(analysis);
     if (FAILED(dw->CreateGlyphRunAnalysis(&run, &m, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, r->mode,
                                           hinted ? DWRITE_GRID_FIT_MODE_DEFAULT : DWRITE_GRID_FIT_MODE_DISABLED,
-                                          DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, bx, by, &ga)) ||
-        !ga)
+                                          DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, bx, by, &a->ga)) ||
+        !a->ga)
       return false;
   }
-  RECT b = {};
-  bool ok;
+  MB_TEXT_STAGE(texture_bounds);
+  return SUCCEEDED(a->ga->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &a->bounds));
+}
+
+// Texture coordinates are relative to the baseline. The downsampler expects local canvas coordinates.
+static bool write_cover(const SoloAnalysis &a, const RECT &canvas, uint8_t *a8, RECT *cover) {
+  int64_t w = (int64_t)canvas.right - canvas.left, h = (int64_t)canvas.bottom - canvas.top;
+  if (w <= 0 || h <= 0 || (uint64_t)w * (uint64_t)h > UINT32_MAX) return false;
+  UINT32 bytes = (UINT32)((uint64_t)w * (uint64_t)h);
   {
-    MB_TEXT_STAGE(texture_bounds);
-    ok = SUCCEEDED(ga->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &b));
+    MB_TEXT_STAGE(clear_copy);
+    memset(a8, 0, bytes);
+    if (!IntersectRect(cover, &canvas, &a.bounds)) {
+      *cover = {};
+      return true;
+    }
+    cover->left -= canvas.left;
+    cover->right -= canvas.left;
+    cover->top -= canvas.top;
+    cover->bottom -= canvas.top;
   }
-  if (ok && b.right > b.left && b.bottom > b.top) {
-    int tw = b.right - b.left, th = b.bottom - b.top;
-    size_t n = (size_t)tw * (size_t)th;
-    // (a texture no picture here could hold: not drawn so, Direct2D's way taken)
-    if (tw > RT_SIZE * FINE * 2 || th > RT_SIZE * FINE * 2 || n > UINT32_MAX) {
-      ga->Release();
-      return false;
-    }
-    // Request the canvas rectangle so DirectWrite writes at the downsampler's stride and clips
-    // the texture itself. Keep the intersection for the grow kernel.
-    RECT canvas = {0, 0, w, h};
-    {
-      MB_TEXT_STAGE(clear_copy);
-      if (!IntersectRect(cover, &canvas, &b)) {
-        *cover = {0, 0, 0, 0};
-        ga->Release();
-        return true;
-      }
-    }
-    {
-      MB_TEXT_STAGE(texture);
-      ok = SUCCEEDED(ga->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &canvas, a8,
-                                            (UINT32)((size_t)w * (size_t)h)));
+  MB_TEXT_STAGE(texture);
+  bool ok = SUCCEEDED(a.ga->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &canvas, a8, bytes));
 #ifdef MB_WIN_TEXT_TEST
-      if (test_fail_texture) ok = false;
+  if (test_fail_texture) ok = false;
 #endif
-    }
-    if (!ok) *cover = {0, 0, 0, 0};
-  }
-  ga->Release();
+  if (!ok) *cover = {};
   return ok;
 }
 
-// draw_fine from glyph `r` (draw_solo): no Direct2D, no WIC.
-static bool draw_fine_solo(const SoloRun *r, double sc, double x0, double y0, double dx, int pw, int ph, double grow,
-                           Target *t, uint8_t *px) {
-  int fw = pw * FINE, fh = ph * FINE;
-  RECT c;
-  if (!scratch_room(&t->a8, &t->a8_cap, (size_t)fw * fh) ||
-      !solo_cover(r, sc * FINE, -x0 + dx, -y0, false, t->a8, fw, fh, t, &c))
+#ifdef MB_WIN_TEXT_TEST
+// The previous origin and fixed canvas, also used by the clipping and row-copy comparisons.
+static bool solo_cover(const SoloRun *r, double k, double ox, double oy, bool hinted, uint8_t *a8, int w, int h,
+                       Target *t, RECT *cover) {
+  if (w <= 0 || h <= 0 || (uint64_t)w * (uint64_t)h > UINT32_MAX) return false;
+  if (test_copy_texture) return copy_solo_cover(r, k, ox, oy, hinted, a8, w, h, t, cover);
+  SoloAnalysis a;
+  RECT canvas = {0, 0, w, h};
+  return analyze_solo(r, k, ox, oy, hinted, &a) && write_cover(a, canvas, a8, cover);
+}
+#endif
+
+// Integer output pixels from the baseline, including one pixel of padding. Rounding outwards
+// before scaling back to fine pixels keeps each 4x4 sample group on the same grid, even left
+// of or above the origin. The grow kernel reads just one fine pixel beyond the ink.
+static bool solo_canvas(const SoloRun *r, const ClusterBounds *cb, double sc, double dx, bool hinted,
+                        Target *t, Drawn *d, RECT *cover) {
+  int f = hinted ? 1 : FINE;
+  SoloAnalysis a;
+  if (!analyze_solo(r, sc * f, dx, -cb->base, hinted, &a)) return false;
+  const RECT &b = a.bounds;
+  if (b.left >= b.right || b.top >= b.bottom) {
+    // No pixels to trim. Preserve the public offsets of the blank typographic box.
+    d->ox = (floor(dx * sc) - 1) / sc;
+    d->oy = (cb->base + (floor(-cb->base * sc) - 1) / sc) - cb->base;
+    d->bounds = *cb;
+    return true;
+  }
+  double left = floor((double)b.left / f) - 1, top = floor((double)b.top / f) - 1;
+  double right = ceil((double)b.right / f) + 1, bottom = ceil((double)b.bottom / f) + 1;
+  if (left * f < LONG_MIN || top * f < LONG_MIN || right * f > LONG_MAX || bottom * f > LONG_MAX ||
+      right <= left || bottom <= top || right - left > RT_SIZE || bottom - top > RT_SIZE)
     return false;
-  MB_TEXT_STAGE(downsample);
-  if (grow <= 0.0)
-    fine_downsample_nogrow_a8(t->a8, pw, ph, px);
-  else
-    fine_downsample_grow_a8(t->a8, pw, ph, grow, px, c.left, c.right, c.top, c.bottom);
+  RECT canvas = {(LONG)(left * f), (LONG)(top * f), (LONG)(right * f), (LONG)(bottom * f)};
+  int pw = (int)(right - left), ph = (int)(bottom - top);
+  if (!scratch_room(&t->a8, &t->a8_cap, (size_t)pw * ph * f * f) ||
+      !write_cover(a, canvas, t->a8, cover))
+    return false;
+  d->pw = pw;
+  d->ph = ph;
+  d->ox = left / sc;
+  d->oy = top / sc;
+  d->bounds = *cb;
   return true;
 }
 
-// A small glyph at 125%+ (params_gray_small: hinted, drawn at its size, not FINE times it) from glyph `r`.
-static bool draw_small_solo(const SoloRun *r, double sc, double x0, double y0, double dx, int pw, int ph, Target *t,
-                            uint8_t *px) {
-  RECT c;
-  if (!scratch_room(&t->a8, &t->a8_cap, (size_t)pw * ph) ||
-      !solo_cover(r, sc, -x0 + dx, -y0, true, t->a8, pw, ph, t, &c))
-    return false;
+static void solo_pixels(Target *t, const RECT &c, bool hinted, double grow, int pw, int ph, uint8_t *px) {
   MB_TEXT_STAGE(downsample);
-  size_t n = (size_t)pw * ph;
-  for (size_t i = 0; i < n; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = px[i * 4 + 3] = t->a8[i];
-  return true;
+  if (hinted) {
+    size_t n = (size_t)pw * ph;
+    for (size_t i = 0; i < n; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = px[i * 4 + 3] = t->a8[i];
+  } else if (grow <= 0.0) {
+    fine_downsample_nogrow_a8(t->a8, pw, ph, px);
+  } else {
+    fine_downsample_grow_a8(t->a8, pw, ph, grow, px, c.left, c.right, c.top, c.bottom);
+  }
 }
 
 // `d`'s picture (drawn at `sc` pixels a point) trimmed to its ink, a pixel of room round it (glyph_trim.h): none where
@@ -3134,16 +3191,43 @@ static void trim_drawn(Drawn *d, double sc) {
   d->h = d->ph / sc;
 }
 
-// A cluster's layout drawn in white at `sc` pixels a point (shifted horizontally by `dx` points for its
-// quarter-pixel subpixel phase), a pixel round its cached bounds `cb`, on `t`; `size` and `weight` as it was asked.
-// A gray one that is one glyph (`solo`, from measure_bounds or memo_get) drawn from it straight, DirectWrite's own
-// cover (draw_fine_solo, draw_small_solo); any other from its layout `l` through Direct2D. False only where there is no
-// layout (`l` NULL) and the glyph could not be drawn alone: the caller makes the layout and asks again.
+// The common monochrome case needs no layout or layout ink box. On failure without a layout,
+// return false so the caller can recreate one. Direct2D always gets complete ink bounds.
 static bool draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double sc, double dx, double size, int weight,
                          Target *t, Drawn *d, const SoloRun *solo = NULL) {
   MB_TEXT_STAGE(raster);
   *d = {};
   int color = cb->color;
+  bool mono = !color && params_gray != NULL;
+  // Monochrome text: 4x fine unhinted grayscale for all sizes under 125% DPI and for >= 15 px/em at 125%+ DPI; at every
+  // scale and size with text tuning on. Small (< 15 px/em) glyphs at 125%+ DPI otherwise keep the direct
+  // params_gray_small path.
+  bool small_hinted = !text_tuned() && sc >= 1.25 && size * sc < 15.0;
+  bool single = mono && solo_available(solo);
+#ifdef MB_WIN_TEXT_TEST
+  if (test_use_overhang) single = false;
+#endif
+  if (single) {
+    RECT cover = {};
+    if (solo_canvas(solo, cb, sc, dx, small_hinted, t, d, &cover)) {
+      if (!d->pw) return true;
+      d->px = (uint8_t *)MB_TEXT_MALLOC((size_t)d->pw * d->ph * 4);
+      if (d->px) {
+        solo_pixels(t, cover, small_hinted, grown_fine(cb, size, weight, sc), d->pw, d->ph, d->px);
+        trim_drawn(d, sc);
+        return true;
+      }
+      *d = {};
+    }
+  }
+  ClusterBounds full;
+  // A failed solo draw can leave even a fully measured cache entry with an unfitted layout.
+  if (!cb->ink_bounds || (single && l)) {
+    if (!l) return false;
+    full = *cb;
+    if (!complete_ink_bounds(l, &full)) return false;
+    cb = &full;
+  }
   // The bitmap's edges on whole pixels from the baseline, a pixel of room
   // around: the baseline then falls on a pixel row of every glyph's bitmap,
   // so glyphs placed on the same rounded baseline line up.
@@ -3155,19 +3239,18 @@ static bool draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   double y0 = base + py0 / sc;
   int pw = px1 - px0, ph = py1 - py0;
   if (pw <= 0 || ph <= 0 || pw > RT_SIZE || ph > RT_SIZE) return true;
-  bool mono = !color && params_gray != NULL;
   d->w = pw / sc;
   d->h = ph / sc;
   d->ox = x0;
   d->oy = y0 - base;
-  // Monochrome text: 4x fine unhinted grayscale for all sizes under 125% DPI and for >= 15 px/em at 125%+ DPI; at every
-  // scale and size with text tuning on. Small (< 15 px/em) glyphs at 125%+ DPI otherwise keep the direct
-  // params_gray_small path.
-  bool small_hinted = !text_tuned() && sc >= 1.25 && size * sc < 15.0;
-  if (mono && solo && solo->face && !text_legacy) {
+#ifdef MB_WIN_TEXT_TEST
+  if (test_use_overhang && mono && solo_available(solo)) {
+    int f = small_hinted ? 1 : FINE;
+    RECT c;
     uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
-    if (px && (small_hinted ? draw_small_solo(solo, sc, x0, y0, dx, pw, ph, t, px)
-                            : draw_fine_solo(solo, sc, x0, y0, dx, pw, ph, grown_fine(cb, size, weight, sc), t, px))) {
+    if (px && scratch_room(&t->a8, &t->a8_cap, (size_t)pw * ph * f * f) &&
+        solo_cover(solo, sc * f, -x0 + dx, -y0, small_hinted, t->a8, pw * f, ph * f, t, &c)) {
+      solo_pixels(t, c, small_hinted, grown_fine(cb, size, weight, sc), pw, ph, px);
       d->pw = pw;
       d->ph = ph;
       d->px = px;
@@ -3177,6 +3260,7 @@ static bool draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
     }
     free(px);
   }
+#endif
   if (!l) {
     *d = {};
     return false;
@@ -3602,7 +3686,7 @@ static void ahead_draw_claimed(Ahead *a, uint8_t claim, Target *t) {
     bool built = measured && (l != NULL || solo.face != NULL);
     if (built && !draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, t, &d, &solo)) {
       // (drawn alone it could not be: from its layout after all)
-      l = layout_with(a->text, a->len, a->format, a->typography);
+      if (!l) l = layout_with(a->text, a->len, a->format, a->typography);
       measured = l != NULL && measure_bounds(l, a->weight, &cb);
       solo_release(&solo);
       built = measured && draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, t, &d);
@@ -4073,8 +4157,9 @@ static void rasterize(int full_key) {
         SoloRun solo = {};
         if (measure_bounds(l, e->weight, &e->bounds, kept ? NULL : &solo)) {
           if (!kept) memo_put(key, memo_epoch, &e->bounds, &solo);
-          draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d,
-                       &solo);
+          if (!draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target,
+                            &d, &solo))
+            put_refused();
         } else {
           // (not measured: nothing drawn, and the glyph not left empty where the app keeps it, but drawn again with
           // every other as the next frame begins, as a glyph the atlas refused is: put_refused)
@@ -4226,13 +4311,14 @@ extern "C" void mb_host_ref_text(moonbit_string_t text, double size, int32_t wei
   }
   set_style_features(l, len, style);
   emoji_sequences(l, (const WCHAR *)text, len);
-  DWRITE_LINE_METRICS lm;
-  UINT32 nl = 0;
-  l->GetLineMetrics(&lm, 1, &nl);
-  DWRITE_TEXT_METRICS tm;
-  l->GetMetrics(&tm);
+  double baseline = 0;
+  DWRITE_TEXT_METRICS tm = {};
+  if (!first_line_baseline(l, &baseline) || FAILED(l->GetMetrics(&tm))) {
+    l->Release();
+    return;
+  }
   ref_brush->SetColor(rgb(color));
-  ref_rt->DrawTextLayout(D2D1::Point2F((FLOAT)x, (FLOAT)(base - (nl ? lm.baseline : 0))), l, ref_brush,
+  ref_rt->DrawTextLayout(D2D1::Point2F((FLOAT)x, (FLOAT)(base - baseline)), l, ref_brush,
                          D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
   out[0] = tm.widthIncludingTrailingWhitespace;
   l->Release();
