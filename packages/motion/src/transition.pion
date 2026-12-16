@@ -1,6 +1,5 @@
 import "collections"
 
-
 // Motion's transitions for animate and Anim (Motion's `transition` and its `type`): spring (by physics, or by duration
 // or visual duration and bounce), tween (two keyframes eased), keyframes (through values at times), inertia (a decay
 // from the value's velocity, caught at min or max) — each a generator of Motion's (generators.pion) made from where the
@@ -25,12 +24,17 @@ pub struct Transition {
 pub impl Eq for Transition {
   fn equal(self : Transition, other : Transition) -> Bool {
     match (self.said, other.said) {
-      (Some((nums, fns)), Some((others, other_fns))) =>
-      self.kind == other.kind &&
-      self.delay == other.delay &&
-      nums == others &&
-      fns.length() == other_fns.length() &&
-      collections::arr_iter(fns).zip(collections::arr_iter(other_fns)).all(fn(p) { physical_equal(p.0, p.1) })
+      (Some((nums, fns)), Some((others, other_fns))) => {
+        if self.kind != other.kind || self.delay != other.delay || nums != others || fns.length() != other_fns.length() {
+          return false
+        }
+        for i in 0..<fns.length() {
+          if !physical_equal(fns[i], other_fns[i]) {
+            return false
+          }
+        }
+        true
+      }
       _ => physical_equal(self, other)
     }
   }

@@ -1,4 +1,3 @@
-import "collections"
 import "utf16"
 import "signals"
 import "ui"
@@ -19,6 +18,15 @@ pub fn rolling_chars(words : String) -> Array[Char] {
 }
 
 ///|
+fn rolling_indices(n : Int) -> Array[Int] {
+  let slots : Array[Int] = Array::with_capacity(n)
+  for i in 0..<n {
+    slots.push(n - 1 - i)
+  }
+  slots
+}
+
+///|
 /// Build a horizontal row of right-aligned rolling character slots in `parent`.
 /// Unchanged slots remain still; a slot whose character changes rolls the incoming character in and the outgoing
 /// character out on `spec` (default `digit_spring`) using `View::moved_by` (zero Flex relayout), with soft top/bottom
@@ -35,7 +43,7 @@ pub fn rolling_slots_node(parent : view::View, words : () -> String, dir : () ->
     // Key each slot by distance from the right end so prefix insertions/removals preserve right-aligned slot identity.
     v.each(fn() {
       let n = rolling_chars(words()).length()
-      collections::arr_makei(n, fn(i) { n - 1 - i })
+      rolling_indices(n)
     }, fn(k) { k }, fn(slot, place) {
       let char_now = fn() {
         let cs = rolling_chars(words())

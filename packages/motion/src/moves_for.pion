@@ -128,7 +128,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
     v: v,
     carry: carry,
     foot: foot,
-    ways: collections::arr_makei(4, fn(_) { NodeWay::new(0.0) }),
+    ways: [NodeWay::new(0.0), NodeWay::new(0.0), NodeWay::new(0.0), NodeWay::new(0.0)],
     to: (0.0, 0.0, 0.0, 0.0),
     round: NodeWay::new(1.0),
     from_r: (0.0, 0.0, 0.0, 0.0),
@@ -142,16 +142,25 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
       w.stop()
     }
     s.round.stop()
-    match collections::arr_search_by(self.shapes, fn(o) { physical_equal(o, s) }) {
-      Some(i) => collections::arr_remove(self.shapes, i) |> ignore
-      None => ()
+    for i in 0..<self.shapes.length() {
+      if physical_equal(self.shapes[i], s) {
+        collections::arr_remove(self.shapes, i)
+        break
+      }
     }
   })
   |> ignore
   v.ground_drawn(.By(fn() { s.drawn() })) |> ignore
   // (what it holds carried with its shape while that goes: said for what judges a step inside it, Tree::on_way_at)
   v.carries_until(fn() {
-    collections::arr_fold(s.ways, s.round.ends_at(), fn(m, w) { if w.ends_at() > m { w.ends_at() } else { m } })
+    let mut m = s.round.ends_at()
+    for w in s.ways {
+      let end = w.ends_at()
+      if end > m {
+        m = end
+      }
+    }
+    m
   })
   |> ignore
 }
@@ -192,9 +201,11 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
   v.owns(fn() {
     p.x.stop()
     p.y.stop()
-    match collections::arr_search_by(self.parts, fn(o) { physical_equal(o, p) }) {
-      Some(i) => collections::arr_remove(self.parts, i) |> ignore
-      None => ()
+    for i in 0..<self.parts.length() {
+      if physical_equal(self.parts[i], p) {
+        collections::arr_remove(self.parts, i)
+        break
+      }
     }
   })
   |> ignore
@@ -262,8 +273,14 @@ fn Shape::drawn(self : Shape) -> view::GroundShape {
 /// Whether its ground is on its way (its edges or its corners), followed: told as it sets off and at each way's end.
 fn Shape::goes(self : Shape) -> Bool {
   // (each read: what reads it told at whichever ends last)
-  let edges = collections::arr_map(self.ways, fn(w) { w.goes(self.v) })
-  self.round.goes(self.v) || collections::arr_iter(edges).any(fn(g) { g })
+  let mut any_edge = false
+  for w in self.ways {
+    if w.goes(self.v) {
+      any_edge = true
+    }
+  }
+  let round_goes = self.round.goes(self.v)
+  round_goes || any_edge
 }
 
 ///|
@@ -367,24 +384,39 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
     }
     _ => ()
   }
-  let shapes = collections::arr_filter(self.shapes, fn(s) {
-    s.v.alive() && !s.v.leaving_now() && s.v.was_placed()
-  })
-  let parts = collections::arr_filter(self.parts, fn(p) { p.v.alive() && !p.v.leaving_now() })
+  let shapes : Array[Shape] = Array::with_capacity(self.shapes.length())
+  for s in self.shapes {
+    if s.v.alive() && !s.v.leaving_now() && s.v.was_placed() {
+      shapes.push(s)
+    }
+  }
+  let parts : Array[Part] = Array::with_capacity(self.parts.length())
+  for p in self.parts {
+    if p.v.alive() && !p.v.leaving_now() {
+      parts.push(p)
+    }
+  }
   // (where each stood in the window as the change came, and where the change lays it out, as of this moment: laid out
   // once for all of them)
-  let shapes_at = collections::arr_map(shapes, fn(s) { (s.v.placed_window_now(), s.v.laid_window_now()) })
-  let parts_at = collections::arr_map(parts, fn(p) {
+  let shapes_at : Array[((Double, Double, Double, Double), (Double, Double, Double, Double))] = Array::with_capacity(shapes.length())
+  for s in shapes {
+    shapes_at.push((s.v.placed_window_now(), s.v.laid_window_now()))
+  }
+  let parts_at : Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]] = Array::with_capacity(parts.length())
+  for p in parts {
     if p.v.was_placed() {
-      Some((p.v.placed_window_now(), p.v.laid_window_now()))
+      parts_at.push(Some((p.v.placed_window_now(), p.v.laid_window_now())))
     } else {
-      None
+      parts_at.push(None)
     }
-  })
+  }
   let mut most = 0.0
   // shapes first: what moved a foot for nothing it changes for, which the parts take at once (reshape's `foot`)
   let mut foot = 0.0
-  let was_carrying = collections::arr_map(self.shapes, fn(s) { (s, s.carrying) })
+  let was_carrying : Array[(Shape, Bool)] = Array::with_capacity(self.shapes.length())
+  for s in self.shapes {
+    was_carrying.push((s, s.carrying))
+  }
   let set : Array[(Shape, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
   for i, s in shapes {
     let (placed, laid) = shapes_at[i]

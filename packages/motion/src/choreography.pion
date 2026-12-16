@@ -27,7 +27,10 @@ pub struct Choreography {
 ///|
 /// Create a choreography at rest (all tracks at 0.0).
 pub fn Choreography::new(tracks : Array[TrackSpec]) -> Choreography {
-  let ways = collections::arr_map(tracks, fn(_) { Way::new(0.0) })
+  let ways : Array[Way] = Array::with_capacity(tracks.length())
+  for _ in 0..<tracks.length() {
+    ways.push(Way::new(0.0))
+  }
   Choreography::{ specs: tracks.copy(), ways: ways, ended: signals::signal(0), due: [] }
 }
 

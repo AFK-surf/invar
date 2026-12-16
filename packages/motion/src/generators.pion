@@ -500,7 +500,11 @@ pub fn fill_offset(offset : Array[Double], remaining : Int) -> Unit {
 ///|
 /// Offsets (0 … 1) as times in a `duration` (Motion's convertOffsetToTimes).
 pub fn offsets_to_times(offset : Array[Double], duration : Double) -> Array[Double] {
-  collections::arr_map(offset, fn(o) { o * duration })
+  let times : Array[Double] = Array::with_capacity(offset.length())
+  for o in offset {
+    times.push(o * duration)
+  }
+  times
 }
 
 ///|
@@ -508,7 +512,14 @@ pub fn offsets_to_times(offset : Array[Double], duration : Double) -> Array[Doub
 /// defaultEasing).
 pub fn default_easing(count : Int, easing? : (Double) -> Double) -> Array[(Double) -> Double] {
   let e = easing.unwrap_or(ease_in_out)
-  collections::arr_makei(if count > 1 { count - 1 } else { 0 }, fn(_) { e })
+  if count <= 1 {
+    return []
+  }
+  let eases : Array[(Double) -> Double] = Array::with_capacity(count - 1)
+  for _ in 1..<count {
+    eases.push(e)
+  }
+  eases
 }
 
 ///|
@@ -636,7 +647,10 @@ pub fn linear_easing(easing : (Double) -> Double, duration : Double, resolution?
   let resolution = resolution.unwrap_or(10.0)
 
   let n = dmax(js_round(duration / resolution), 2.0).to_int()
-  let points = collections::arr_makei(n, fn(i) { js_number(js_round(easing(i.to_double() / (n - 1).to_double()) * 10000.0) / 10000.0) })
+  let points : Array[String] = Array::with_capacity(n)
+  for i in 0..<n {
+    points.push(js_number(js_round(easing(i.to_double() / (n - 1).to_double()) * 10000.0) / 10000.0))
+  }
   "linear(" + points.join(", ") + ")"
 }
 
