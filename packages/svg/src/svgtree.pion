@@ -13,26 +13,62 @@ import "skia"
 // moved to 00_init_order.pion: xlink_ns
 
 ///|
-// moved to 00_init_order.pion: known_elements
+/// The index of `key` in `table`, a table sorted by bytes, or -1 where it is absent.
+fn sorted_index(table : ImmArray[String], key : String) -> Int {
+  if key.length() == 0 {
+    return -1
+  }
+  let k0 = key.code_unit_at(0)
+  let mut lo = 0
+  let mut hi = table.length()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let e = table[mid]
+    let e0 = e.code_unit_at(0)
+    if e0 < k0 || (e0 == k0 && e < key) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  if lo < table.length() && table[lo] == key {
+    lo
+  } else {
+    -1
+  }
+}
 
 ///|
-// moved to 00_init_order.pion: known_attributes
+/// The `attr_*` flags of a known attribute, or -1 where the tree builder does not know it.
+fn attr_flags(aid : String) -> Int {
+  let i = sorted_index(known_attribute_names, aid)
+  if i < 0 {
+    -1
+  } else {
+    known_attribute_flags[i].to_int()
+  }
+}
 
 ///|
-// moved to 00_init_order.pion: presentation_attributes
+fn is_known_attribute(aid : String) -> Bool {
+  sorted_index(known_attribute_names, aid) >= 0
+}
 
 ///|
-// moved to 00_init_order.pion: non_inheritable_attributes
+fn attr_has(aid : String, flag : Int) -> Bool {
+  let f = attr_flags(aid)
+  f >= 0 && (f & flag) != 0
+}
 
 ///|
-// moved to 00_init_order.pion: inherit_value_attributes
-
-///|
-// moved to 00_init_order.pion: possibly_none_attributes
+fn is_known_element(name : String) -> Bool {
+  sorted_index(known_element_names, name) >= 0
+}
 
 ///|
 fn is_inheritable(aid : String) -> Bool {
-  collections::ordered_set_contains_mapkey(presentation_attributes, aid) && !collections::ordered_set_contains_mapkey(non_inheritable_attributes, aid)
+  let f = attr_flags(aid)
+  f >= 0 && (f & attr_presentation) != 0 && (f & attr_non_inheritable) == 0
 }
 
 ///|
@@ -222,7 +258,7 @@ fn SDoc::raw_attr(self : SDoc, id : Int, aid : String) -> Option[String] {
 /// (attribute::<&str>).
 fn SDoc::attr(self : SDoc, id : Int, aid : String) -> Option[String] {
   match self.raw_attr(id, aid) {
-    Some(v) => if collections::ordered_set_contains_mapkey(possibly_none_attributes, aid) && v == "none" { Option::None } else { Some(v) }
+    Some(v) => if v == "none" && attr_has(aid, attr_possibly_none) { Option::None } else { Some(v) }
     Option::None => Option::None
   }
 }
@@ -569,7 +605,7 @@ fn svg_tag_name(xml : XDoc, id : Int) -> Option[String] {
   if n.ns != "" && n.ns != svg_ns {
     return Option::None
   }
-  if collections::ordered_set_contains_mapkey(known_elements, n.name) {
+  if is_known_element(n.name) {
     Some(n.name)
   } else {
     Option::None
@@ -708,7 +744,7 @@ fn TreeBuilder::parse_element(self : TreeBuilder, xml_node : Int, parent_id : In
       continue
     }
     let aid = a.name
-    if !collections::ordered_set_contains_mapkey(known_attributes, aid) {
+    if !is_known_attribute(aid) {
       continue
     }
     if ignore_ids && aid == "id" {
@@ -826,7 +862,7 @@ fn write_declaration(d : Declaration, insert : (String, String, Bool) -> Unit) -
       }
       Option::None => ()
     }
-  } else if collections::ordered_set_contains_mapkey(known_attributes, d.name) && collections::ordered_set_contains_mapkey(presentation_attributes, d.name) {
+  } else if attr_has(d.name, attr_presentation) {
     insert(d.name, v, imp)
   }
 }
@@ -839,7 +875,7 @@ fn TreeBuilder::append_attribute(self : TreeBuilder, parent_id : Int, tag : Stri
   if tag == "tspan" && aid == "href" {
     return false
   }
-  if collections::ordered_set_contains_mapkey(inherit_value_attributes, aid) && value == "inherit" {
+  if value == "inherit" && attr_has(aid, attr_inherit_value) {
     return self.resolve_inherit(parent_id, aid)
   }
   self.doc.attrs.push({ name: aid, value: value, important: important })

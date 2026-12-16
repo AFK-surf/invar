@@ -494,7 +494,7 @@ fn ref_demultiply_alpha(d : FixedArray[Byte]) -> Unit {
   }
 }
 
-fn ref_map_rgb(d : FixedArray[Byte], table : FixedArray[Byte]) -> Unit {
+fn ref_map_rgb(d : FixedArray[Byte], table : ImmArray[Byte]) -> Unit {
   let n = d.length() / 4
   for i in 0..<n {
     for k in 0..<3 {
