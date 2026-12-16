@@ -99,9 +99,10 @@
   function dispatchHostEvent(name, detail) {
     try {
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        const cancelable = name === 'invar:fatal';
         const ev = typeof CustomEvent === 'function'
-          ? new CustomEvent(name, { detail })
-          : { type: name, detail };
+          ? new CustomEvent(name, { detail, cancelable })
+          : { type: name, detail, cancelable };
         window.dispatchEvent(ev);
       }
     } catch {}
@@ -600,6 +601,7 @@
   H.setAppState = (f) => {
     let was = -1, wasEach = '';
     const tellState = () => {
+      if (stopped) return;
       // (the app's: any window of the run's, the page or a popup beside it, as the desktops' hosts have it)
       const now = H.windowsNow ? H.windowsNow()
         : (document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0);
@@ -753,13 +755,13 @@
   H.setOutside = (f) => { outside = f; return true; };
   H.frameAwaiting = (n, what) => { awaiting = n; why = what; };
   function tell(kind, id, state) {
-    if (!outside) return;
+    if (stopped || !outside) return;
     if (state !== 0) {
       const k = kind + ':' + id;
       if (told.has(k)) return;
       told.add(k);
     }
-    queueMicrotask(() => outside(kind, id, state));
+    queueMicrotask(() => { if (!stopped && outside) outside(kind, id, state); });
   }
   function resize() {
     resizeOnly();
@@ -6134,14 +6136,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   };
   let renderBackend = webglBackend;
   H.backendKind = () => activeBackendKind;
-  H.backendInfo = () => ({
-    backend: activeBackendKind,
-    requested: requestedBackend(),
-    fallbackReason: backendFallbackReason,
-    renderer: activeBackendKind === 'webgpu'
-      ? String(renderBackend.info() ?? '')
-      : (gl ? String(renderBackend.info() ?? '') : ''),
-  });
+  H.backendInfo = () => {
+    let renderer = '';
+    if (activeBackendKind === 'webgpu' || (activeBackendKind === 'webgl2' && gl)) {
+      try { renderer = String(renderBackend.info() ?? ''); } catch { renderer = ''; }
+    }
+    return {
+      backend: activeBackendKind,
+      requested: requestedBackend(),
+      fallbackReason: backendFallbackReason,
+      renderer,
+    };
+  };
   H.glassLightAngle = (rad) => renderBackend.glassLightAngle(rad);
   H.renderDirty = (x, y, w, h) => renderBackend.renderDirty(x, y, w, h);
   H.renderScrollShift = (cx, cy, cw, ch, dxPx, dyPx) => renderBackend.renderScrollShift(cx, cy, cw, ch, dxPx, dyPx);
@@ -12474,7 +12480,7 @@ void main() {
   };
   const faceFile = (face, src, weight) => {
     if (!faceFiles.has(face)) faceFiles.set(face, []);
-    const entry = { src, weight, reg: null, regLigGen: -1, narrow: null, narrowLigGen: -1 };
+    const entry = { src, weight, reg: null, regLigGen: -1, narrow: null, narrowLigGen: -1, settled: false, settle: null };
     faceFiles.get(face).push(entry);
     return entry;
   };
@@ -12586,59 +12592,78 @@ void main() {
       ...(feats.length ? { featureSettings: feats.join(', ') } : {}),
     };
   };
-  // a face's file (a URL), for a weight (0: variable, all of them): drawn in once the page has loaded it
-  H.faceAdd = (face, url, weight) => {
-    if (!(face > 0 && face < 32) || typeof FontFace !== 'function') return false;
+  // a face's file (`src`: a CSS url() or the file's bytes), for a weight (0: variable, all of them): drawn in once the
+  // page has loaded it; answers whether it was put in place. The page is told as it settles (`invar:face` on `window`:
+  // { face, weight, ok }, and the load's error when not ok), unless the face was let go of (faceClear) or superseded.
+  const faceLoad = (face, src, weight) => {
     const gen = faceCancelGen.get(face) || 0;
     const ligGen = faceLigGen.get(face) || 0;
-    const src = `url(${JSON.stringify(url)})`;
-    const ff = new FontFace(`mbface${face}`, src, faceDescriptors(face, weight));
+    let ff;
+    try {
+      ff = new FontFace(`mbface${face}`, src, faceDescriptors(face, weight));
+    } catch (error) {
+      if ((faceCancelGen.get(face) || 0) === gen) {
+        dispatchHostEvent('invar:face', { face, weight, ok: false, error });
+      }
+      return Promise.resolve(false);
+    }
+    let resolveLoad;
+    const done = new Promise((r) => { resolveLoad = r; });
     const entry = faceFile(face, src, weight);
+    entry.settle = (ok, error) => {
+      if (entry.settled) return;
+      entry.settled = true;
+      if ((faceCancelGen.get(face) || 0) === gen) {
+        dispatchHostEvent('invar:face', ok ? { face, weight, ok: true } : { face, weight, ok: false, error });
+        resolveLoad(!!ok);
+      } else {
+        resolveLoad(false);
+      }
+    };
     ff.load().then(() => {
-      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return;
+      if ((faceCancelGen.get(face) || 0) !== gen) {
+        entry.settle(false);
+        return;
+      }
+      if ((faceLigGen.get(face) || 0) !== ligGen) return;
+      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) {
+        entry.settle(false);
+        return;
+      }
       repinOrder(face);
       faces.add(face);
       nextFaceKeyGen(face);
       textChanged();
       H.requestFrame();
-    }, () => {});
+      entry.settle(true);
+    }, (error) => {
+      if ((faceCancelGen.get(face) || 0) !== gen) {
+        entry.settle(false);
+        return;
+      }
+      if ((faceLigGen.get(face) || 0) !== ligGen) return;
+      entry.settle(false, error);
+    });
+    return done;
+  };
+  const faceTaken = (face) => face > 0 && face < 32 && typeof FontFace === 'function';
+  // a face's file (a URL)
+  H.faceAdd = (face, url, weight) => {
+    if (!faceTaken(face)) return false;
+    faceLoad(face, `url(${JSON.stringify(url)})`, weight);
     return true;
   };
   // the same, the file's bytes given
   H.faceAddBytes = (face, data, weight) => {
-    if (!(face > 0 && face < 32) || typeof FontFace !== 'function') return false;
-    const gen = faceCancelGen.get(face) || 0;
-    const ligGen = faceLigGen.get(face) || 0;
-    const ff = new FontFace(`mbface${face}`, data, faceDescriptors(face, weight));
-    const entry = faceFile(face, data, weight);
-    ff.load().then(() => {
-      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return;
-      repinOrder(face);
-      faces.add(face);
-      nextFaceKeyGen(face);
-      textChanged();
-      H.requestFrame();
-    }, () => {});
+    if (!faceTaken(face)) return false;
+    faceLoad(face, data, weight);
     return true;
   };
   // the same, awaitable (a URL or the file's bytes): a page loads its faces before the program's first frame, none of
   // its words first drawn in another face
   H.faceAddAsync = (face, srcOrData, weight) => {
-    if (!(face > 0 && face < 32) || typeof FontFace !== 'function') return Promise.resolve(false);
-    const gen = faceCancelGen.get(face) || 0;
-    const ligGen = faceLigGen.get(face) || 0;
-    const src = typeof srcOrData === 'string' ? `url(${JSON.stringify(srcOrData)})` : srcOrData;
-    const ff = new FontFace(`mbface${face}`, src, faceDescriptors(face, weight));
-    const entry = faceFile(face, src, weight);
-    return ff.load().then(() => {
-      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return false;
-      repinOrder(face);
-      faces.add(face);
-      nextFaceKeyGen(face);
-      textChanged();
-      H.requestFrame();
-      return true;
-    }, () => false);
+    if (!faceTaken(face)) return Promise.resolve(false);
+    return faceLoad(face, typeof srcOrData === 'string' ? `url(${JSON.stringify(srcOrData)})` : srcOrData, weight);
   };
   // Per-face ligature toggle via FontFace featureSettings ("calt" 0, "liga" 0, "clig" 0): preloads replacement primary
   // FontFaces per registered entry (regular + narrow if active) and installs monotonically via installEntryFace
@@ -12656,20 +12681,51 @@ void main() {
     const hasNarrow = narrowFaces.has(face);
     const snap = [...files];
     const ready = [];
-    const loads = snap.map((entry) => {
-      const ff = new FontFace(`mbface${face}`, entry.src, faceDescriptors(face, entry.weight));
-      return ff.load().then(() => { ready.push({ entry, narrow: false, ff }); }, () => {});
-    });
+    const loads = [];
+    const liveLig = () => (faceCancelGen.get(face) || 0) === gen && (faceLigGen.get(face) || 0) === ligGen;
+    for (const entry of snap) {
+      const pending = !entry.settled;
+      let ff;
+      try {
+        ff = new FontFace(`mbface${face}`, entry.src, faceDescriptors(face, entry.weight));
+      } catch (error) {
+        if (pending && entry.settle && liveLig()) entry.settle(false, error);
+        continue;
+      }
+      if (pending) {
+        ff.load().then(() => {
+          if (!liveLig()) return;
+          if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return;
+          faces.add(face);
+          repinOrder(face);
+          nextFaceKeyGen(face);
+          textChanged();
+          H.requestFrame();
+          if (!entry.settled && entry.settle) entry.settle(true);
+        }, (error) => {
+          if (!liveLig()) return;
+          if (!entry.settled && entry.settle) entry.settle(false, error);
+        });
+      } else {
+        loads.push(ff.load().then(() => { ready.push({ entry, narrow: false, ff }); }, () => {}));
+      }
+    }
     if (hasNarrow) {
       for (const entry of snap) {
         const d = faceDescriptors(face, entry.weight);
         d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
-        const ff = new FontFace(`mbface${face}n`, entry.src, d);
+        let ff;
+        try {
+          ff = new FontFace(`mbface${face}n`, entry.src, d);
+        } catch {
+          continue;
+        }
         loads.push(ff.load().then(() => { ready.push({ entry, narrow: true, ff }); }, () => {}));
       }
     }
+    if (!loads.length) return;
     Promise.all(loads).then(() => {
-      if ((faceCancelGen.get(face) || 0) !== gen || (faceLigGen.get(face) || 0) !== ligGen) return;
+      if (!liveLig()) return;
       let swapped = 0;
       for (const { entry, narrow, ff } of ready) {
         if (installEntryFace(face, entry, narrow, ff, gen, ligGen)) swapped++;
@@ -12759,8 +12815,14 @@ void main() {
     nextFaceCancelGen(face);
     nextFaceLigGen(face);
     nextFaceKeyGen(face);
+    const prevFiles = faceFiles.get(face);
     faceNoLig.delete(face);
     faceFiles.delete(face);
+    if (prevFiles) {
+      for (const entry of prevFiles) {
+        if (!entry.settled && entry.settle) entry.settle(false);
+      }
+    }
     cjkForget(face);
     narrowFaces.delete(face);
     if (!faces.delete(face)) return;
@@ -16303,11 +16365,12 @@ void main() {
     try {
       setupGL();
     } catch (e) {
+      gl = null;
       activeBackendKind = 'none';
       backendFallbackReason = reason + '+webgl2-failed';
       markBackendReady('none', backendFallbackReason);
-      dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: e });
       H.stop();
+      dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: e });
       return false;
     }
 
@@ -16636,19 +16699,17 @@ void main() {
     let gpuInitPromise = null;
     if (!wantWgpu) {
       cancelWgpuPreprobe();
-      if (syncNoGpuFallback) {
-        try {
-          setupGL();
-        } catch (e) {
-          activeBackendKind = 'none';
-          backendFallbackReason = 'wgpu-unsupported+webgl2-failed';
-          markBackendReady('none', backendFallbackReason);
-          dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: e });
-          H.stop();
-          return;
-        }
-      } else {
+      // (no WebGL2 either: the page told, ready settled as 'none', the host stopped, nothing more set up)
+      try {
         setupGL();
+      } catch (e) {
+        gl = null;
+        activeBackendKind = 'none';
+        backendFallbackReason = syncNoGpuFallback ? 'wgpu-unsupported+webgl2-failed' : 'webgl2-failed';
+        markBackendReady('none', backendFallbackReason);
+        H.stop();
+        dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: e });
+        return;
       }
       markBackendReady(renderBackend.kind, backendFallbackReason);
       if (backendFallbackReason) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { INST, inst, liquid, makeGl } from './test-host-present-lib.mjs';
+import { attachHostBridge } from '../web/pion_host_bridge.mjs';
 
 const hostPath = new URL('../web/host.js', import.meta.url);
 const hostSource = readFileSync(hostPath, 'utf8');
@@ -116,6 +117,7 @@ function createHostEnv({
 } = {}) {
   const rafs = [];
   const popups = [];
+  const events = [];
   const mainGl = nullMainGl ? null : glFactory('main');
   let now = 100;
   let lastRefImage = null;
@@ -158,6 +160,8 @@ function createHostEnv({
   const ime = makeEl('textarea');
   const document = {
     title: 'main',
+    visibilityState: 'visible',
+    hasFocus: () => true,
     body: makeEl('body'),
     head: makeEl('head'),
     documentElement: makeEl('html'),
@@ -177,8 +181,15 @@ function createHostEnv({
     devicePixelRatio: dpr,
     performance: { now: () => now },
     queueMicrotask,
+    setTimeout,
+    clearTimeout,
     requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
     cancelAnimationFrame() {},
+    dispatchEvent(ev) {
+      events.push(ev);
+      for (const fn of this.listeners.get(ev.type) || []) fn(ev);
+      return !ev.defaultPrevented;
+    },
     getComputedStyle: () => ({ backgroundColor: '#ffffff' }),
     open(_url, _target, _features) {
       const popupGl = glFactory(`popup-${popups.length + 1}`);
@@ -227,6 +238,7 @@ function createHostEnv({
     mainGl,
     rafs,
     popups,
+    events,
     setNow(t) { now = t; },
     get lastRefImage() { return lastRefImage; },
   };
@@ -300,14 +312,23 @@ test('H.backendKind, H.backendInfo, and H.ready track lifecycle across script lo
   });
   assert.deepEqual({ ...(await H2.ready) }, { backend: 'webgl2', fallbackReason: null });
 
-  // 3. Failed WebGL2 init keeps backendKind pending and H.ready unsettled
+  // 3. Failed WebGL2 init settles H.ready as none, emits invar:fatal, stops the host, and skips setupInput/setupPage
   const env3 = createHostEnv({ nullMainGl: true });
-  assert.throws(() => env3.H.run('fail', () => {}, () => {}, () => {}, () => {}, () => {}), /WebGL2 is required/);
-  assert.equal(env3.H.backendKind(), 'pending');
-  let settledOnFail = false;
-  env3.H.ready.then(() => { settledOnFail = true; });
-  await Promise.resolve();
-  assert.equal(settledOnFail, false);
+  const winListenersBefore = env3.win.listeners.size;
+  const pagehideBefore = (env3.win.listeners.get('pagehide') || []).length;
+  assert.doesNotThrow(() => env3.H.run('fail', () => {}, () => {}, () => {}, () => {}, () => {}));
+  assert.equal(env3.H.backendKind(), 'none');
+  assert.equal(env3.H.stopped(), true);
+  assert.deepEqual({ ...(await env3.H.ready) }, { backend: 'none', fallbackReason: 'webgl2-failed' });
+  const fatal = env3.events.filter((e) => e.type === 'invar:fatal');
+  assert.equal(fatal.length, 1);
+  assert.equal(fatal[0].detail.backend, 'none');
+  assert.equal(fatal[0].detail.reason, 'webgl2-failed');
+  assert.match(String(fatal[0].detail.error?.message), /WebGL2 is required/);
+  assert.equal(env3.mainCanvas.listeners.size, 0, 'setupInput skipped');
+  assert.equal(env3.win.listeners.size, winListenersBefore, 'setupPage skipped');
+  assert.equal(env3.win.listeners.has('keydown'), false, 'setupPage keydown listener skipped');
+  assert.equal((env3.win.listeners.get('pagehide') || []).length, pagehideBefore, 'run pagehide listener skipped');
 });
 
 test('H.addOnFirstPresented supports multi-subscribers, unsubscribe, late calls, legacy setOnFirstPresented coexistence, and ignores popups & deferred frames', async () => {
@@ -627,4 +648,184 @@ test('?MBUI_WEB_BACKEND=webgl2 keeps synchronous setupGL and makes 0 navigator.g
   assert.equal(H.backendInfo().requested, 'webgl2');
   assert.equal(H.backendInfo().fallbackReason, null);
   assert.equal(gpuProbeCalls, 0);
+});
+
+test('pion_host_bridge startup failure: 0 WASM re-entry, 0 desktop listeners, 1 cancelable invar:fatal with H.stopped() === true', async () => {
+  const env = createHostEnv({ nullMainGl: true });
+  const { H, win } = env;
+  const fatalSnapshots = [];
+  win.addEventListener('invar:fatal', (ev) => {
+    fatalSnapshots.push({
+      cancelable: ev.cancelable,
+      backend: ev.detail?.backend,
+      reason: ev.detail?.reason,
+      stopped: H.stopped(),
+      backendKind: H.backendKind(),
+    });
+  });
+
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    __mbhost: globalThis.__mbhost,
+  };
+  let wasmCalls = 0;
+  try {
+    globalThis.window = win;
+    globalThis.document = win.document;
+    globalThis.__mbhost = H;
+
+    const rt = {
+      imports: { pion_rt: {} },
+      readUtf8: () => 'fail',
+      getMemory: () => null,
+      getExports: () => ({
+        web_frame: () => { wasmCalls++; },
+        web_app_state: () => { wasmCalls++; },
+        web_outside: () => { wasmCalls++; },
+        web_key: () => { wasmCalls++; },
+        web_key_up: () => { wasmCalls++; },
+      }),
+    };
+    attachHostBridge(rt);
+    const b = rt.imports.pion_rt;
+
+    // Register appState + outside before mb_web_run, mirroring ui::run()
+    b.mb_web_set_app_state();
+    b.mb_web_set_outside();
+    const keydownBefore = (win.listeners.get('keydown') || []).length;
+    const keyupBefore = (win.listeners.get('keyup') || []).length;
+
+    assert.doesNotThrow(() => b.mb_web_run(0, 4));
+    assert.equal(H.stopped(), true);
+    assert.equal(H.backendKind(), 'none');
+    assert.equal(fatalSnapshots.length, 1, 'invar:fatal dispatched exactly once');
+    assert.equal(fatalSnapshots[0].cancelable, true, 'invar:fatal must be cancelable');
+    assert.equal(fatalSnapshots[0].stopped, true, 'H.stopped() must already be true inside invar:fatal');
+    assert.equal(fatalSnapshots[0].backend, 'none');
+    assert.equal(fatalSnapshots[0].reason, 'webgl2-failed');
+
+    // Desktop listeners must not be attached after failed startup
+    assert.equal((win.listeners.get('keydown') || []).length, keydownBefore, 'no desktop keydown listener attached');
+    assert.equal((win.listeners.get('keyup') || []).length, keyupBefore, 'no desktop keyup listener attached');
+
+    // Trigger focus/blur/keyup/tellState + drain microtasks: 0 WASM re-entry
+    win.dispatch('focus', {});
+    win.dispatch('blur', {});
+    win.dispatch('keyup', { key: 'a', code: 'KeyA' });
+    if (typeof H.tellState === 'function') H.tellState();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wasmCalls, 0, 'no WASM export may be re-entered after startup failure');
+    assert.equal(fatalSnapshots.length, 1, 'no duplicate invar:fatal after subsequent events');
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+    globalThis.__mbhost = saved.__mbhost;
+  }
+});
+
+test('partial WebGL2 setupGL throw clears gl and keeps H.backendInfo().renderer === "" without throwing', async () => {
+  const env = createHostEnv({
+    glFactory: () => {
+      const tracked = createTrackedGl();
+      let failed = false;
+      const origGetParam = tracked.gl.getParameter;
+      tracked.gl.createBuffer = () => { failed = true; throw new Error('WebGL2 createBuffer OOM'); };
+      tracked.gl.getParameter = (p) => {
+        if (failed) throw new Error('broken gl getParameter after OOM');
+        return origGetParam(p);
+      };
+      return tracked;
+    },
+  });
+  const { H, win } = env;
+  let stoppedInFatal = null;
+  let infoInFatal = null;
+  win.addEventListener('invar:fatal', () => {
+    stoppedInFatal = H.stopped();
+    infoInFatal = H.backendInfo();
+  });
+
+  assert.doesNotThrow(() => H.run('partial-gl', () => {}, () => {}, () => {}, () => {}, () => {}));
+  assert.equal(H.backendKind(), 'none');
+  assert.equal(H.stopped(), true);
+  assert.equal(stoppedInFatal, true, 'H.stopped() is true inside invar:fatal');
+  assert.deepEqual({ ...(await H.ready) }, { backend: 'none', fallbackReason: 'webgl2-failed' });
+  assert.deepEqual({ ...infoInFatal }, {
+    backend: 'none',
+    requested: 'webgl2',
+    fallbackReason: 'webgl2-failed',
+    renderer: '',
+  });
+  assert.deepEqual({ ...H.backendInfo() }, {
+    backend: 'none',
+    requested: 'webgl2',
+    fallbackReason: 'webgl2-failed',
+    renderer: '',
+  });
+  const fatal = env.events.filter((e) => e.type === 'invar:fatal');
+  assert.equal(fatal.length, 1);
+  assert.equal(fatal[0].cancelable, true);
+  assert.match(String(fatal[0].detail.error?.message), /createBuffer OOM/);
+});
+
+test('hb.enter() blocks WASM re-entry inside invar:fatal listener and after async fallbackToWebGL2 failure', async () => {
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    __mbhost: globalThis.__mbhost,
+  };
+  try {
+    // 1. Inside synchronous invar:fatal listener (before H.run returns to mb_web_run)
+    const env1 = createHostEnv({ nullMainGl: true });
+    let calls1 = 0;
+    let fatalCount1 = 0;
+    const raw1 = {
+      web_key_up: () => { calls1++; throw new Error('must not enter wasm'); },
+    };
+    globalThis.window = env1.win;
+    globalThis.document = env1.win.document;
+    globalThis.__mbhost = env1.H;
+    const rt1 = { imports: { pion_rt: {} }, readUtf8: () => 'fail', getMemory: () => null, getExports: () => raw1 };
+    const hb1 = attachHostBridge(rt1);
+    env1.win.addEventListener('invar:fatal', () => {
+      fatalCount1++;
+      hb1.enter(raw1.web_key_up, 0, 0);
+    });
+    assert.doesNotThrow(() => rt1.imports.pion_rt.mb_web_run(0, 4));
+    assert.equal(calls1, 0, 'hb.enter() inside invar:fatal must not enter WASM');
+    assert.equal(fatalCount1, 1, 'hb.enter() inside invar:fatal must not emit duplicate invar:fatal');
+    assert.ok(hb1.dead(), 'hb.dead() must be set');
+
+    // 2. After async WebGPU -> WebGL2 fallback failure (requestAdapter returns null, WebGL2 null)
+    const env2 = createHostEnv({
+      search: '?MBUI_WEB_BACKEND=webgpu',
+      nullMainGl: true,
+      navigatorExtra: { gpu: { requestAdapter: () => Promise.resolve(null) } },
+    });
+    let calls2 = 0;
+    let fatalCount2 = 0;
+    const raw2 = {
+      web_key_up: () => { calls2++; throw new Error('must not enter wasm after async fatal'); },
+    };
+    globalThis.window = env2.win;
+    globalThis.document = env2.win.document;
+    globalThis.__mbhost = env2.H;
+    const rt2 = { imports: { pion_rt: {} }, readUtf8: () => 'async-fail', getMemory: () => null, getExports: () => raw2 };
+    const hb2 = attachHostBridge(rt2);
+    env2.win.addEventListener('invar:fatal', () => { fatalCount2++; });
+    assert.doesNotThrow(() => rt2.imports.pion_rt.mb_web_run(0, 10));
+    const ready2 = await env2.H.ready;
+    assert.equal(ready2.backend, 'none');
+    assert.equal(env2.H.stopped(), true);
+    assert.equal(fatalCount2, 1);
+    hb2.enter(raw2.web_key_up, 0, 0);
+    assert.equal(calls2, 0, 'hb.enter() after async fallbackToWebGL2 failure must not enter WASM');
+    assert.equal(fatalCount2, 1, 'no duplicate invar:fatal after async failure');
+    assert.ok(hb2.dead(), 'hb.dead() must be set after hb.enter() sees H.stopped()');
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+    globalThis.__mbhost = saved.__mbhost;
+  }
 });

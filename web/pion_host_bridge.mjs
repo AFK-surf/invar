@@ -116,11 +116,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
   let dead = null;
   let depth = 0;
   const guarded = new WeakMap();
+  const markStopped = (error) => {
+    if (!dead) dead = { error: error || new Error("host stopped") };
+    try { clearClipImagePending(); } catch {}
+  };
   const die = (error) => {
     if (dead) return;
-    dead = { error };
+    markStopped(error);
     try { console.error("invar: the app stopped: its Wasm instance threw, and nothing runs in it again", error); } catch {}
-    try { clearClipImagePending(); } catch {}
     try { const H = host(); if (H && H.stop) H.stop(); } catch {}
     try {
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
@@ -132,7 +135,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
   // made while another is under way (an import calling back in) is thrown on, out through the instance's frames
   // below it, and the outermost call returns undefined.
   const enter = (fn, self, args) => {
-    if (dead) return undefined;
+    const H = host();
+    if (dead || (H && typeof H.stopped === "function" && H.stopped())) {
+      if (!dead) markStopped(new Error("host stopped"));
+      return undefined;
+    }
     depth++;
     try {
       return fn.apply(self, args);
@@ -146,7 +153,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
   };
   // The instance's exports, each function a call through `enter`; null once it is dead.
   const wasm = () => {
-    if (dead) return null;
+    const H = host();
+    if (dead || (H && typeof H.stopped === "function" && H.stopped())) return null;
     const raw = rt.getExports();
     if (!raw || typeof raw !== "object") return raw;
     let g = guarded.get(raw);
@@ -1228,7 +1236,6 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       const title = rt.readUtf8(titlePtr, titleLen);
       state.lastTitle = title;
-      attachDesktopListeners();
       const curWid = () => (H && typeof H.windows === "function" ? (H.windows(4) | 0) : 0);
       H.run(
         title,
@@ -1288,6 +1295,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
           if (!dead) H.requestFrame();
         },
       );
+      if (H && typeof H.stopped === "function" && H.stopped()) {
+        markStopped(new Error("host stopped during startup"));
+      } else {
+        attachDesktopListeners();
+      }
     },
 
     mb_web_now() {
