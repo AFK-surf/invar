@@ -1764,6 +1764,34 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
         if (0o666 & ~cur_umask) & 0o044:
             assert (opt_mode & 0o044) != 0, f"debug --opt wasm mode unexpectedly private: {oct(opt_mode)}"
 
+    # A SIMD input can require explicit validation features even without a target_features section.
+    import runpy
+    optimize = runpy.run_path(invar_cli)["_run_wasm_opt"]
+    simd = os.path.join(td, "simd.wasm")
+    # () -> v128, returning i32x4.splat(0)
+    module = bytes.fromhex("0061736d01000000 0105016000017b 03020100 0a080106004100fd110b")
+    open(simd, "wb").write(module)
+    simd_opt = os.path.join(td, "wasm-opt-simd")
+    write_exec(simd_opt, f"""#!{sys.executable}
+import sys, shutil
+if '--enable-simd' not in sys.argv:
+    sys.exit('[wasm-validator error in function 0] all used features should be allowed')
+i = sys.argv.index('-o')
+shutil.copyfile(sys.argv[i - 1], sys.argv[i + 1])
+""")
+    ok, err = optimize(simd_opt, simd)
+    assert ok and open(simd, "rb").read() == module, err
+    write_exec(simd_opt, f"""#!{sys.executable}
+import sys
+sys.exit('[wasm-validator error in function 0] invalid module')
+""")
+    ok, err = optimize(simd_opt, simd)
+    assert not ok and "invalid module" in err and open(simd, "rb").read() == module
+    real_opt = shutil.which("wasm-opt") or shutil.which("moon-wasm-opt")
+    if real_opt:
+        ok, err = optimize(real_opt, simd)
+        assert ok, err
+
     # 6. Binaryen mid-era (<v112) & legacy (<v98) per-flag fallback on --debug --opt
     e6m = base_env.copy()
     e6m["PION_WASM_OPT"] = wopt_mid

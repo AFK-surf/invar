@@ -6086,8 +6086,13 @@ def _run_wasm_opt(wasm_opt_bin, wasm_file):
                     if skip_mp and "skip-pass" not in help_txt:
                         skip_mp = False
             if not use_ocimfs or not skip_mp:
-                fb_args = _build_wasm_opt_args(wasm_opt_bin, use_ocimfs, skip_mp, wasm_file, tmp_out)
-                rc, out, err, _ = run_cmd(fb_args)
+                args = _build_wasm_opt_args(wasm_opt_bin, use_ocimfs, skip_mp, wasm_file, tmp_out)
+                rc, out, err, _ = run_cmd(args)
+        # Debug modules may use SIMD without a target_features section. Binaryen
+        # sometimes reports only a generic validation error (e.g. i32x4.splat).
+        # Let it validate again with just SIMD added, keeping legacy flag choices.
+        if rc != 0 and "[wasm-validator error" in out + err:
+            rc, out, err, _ = run_cmd([args[0], "--enable-simd", *args[1:]])
         if rc != 0:
             return False, f"wasm-opt failed: {(out + err).strip()}"
         shutil.copymode(wasm_file, tmp_out)
