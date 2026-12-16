@@ -6680,3 +6680,500 @@ test('WebGPU mirror: INVAR_STRIPS=0 and INVAR_FAST_RECT=0 env flags disable WebG
     env.H.stop();
   }
 });
+
+test('WebGPU: idempotent glassLightAngle preserves cvOk, partial renderDirty, renderScrollShift, and solidBundle; angle change invalidates them', async () => {
+  const mkRect = (x, y, w, h, r, g, b, a = 1, kind = 0) => {
+    const o = inst(x, y, w, h, kind, 0);
+    o[8] = r; o[9] = g; o[10] = b; o[11] = a;
+    if (kind === 16) o[21] = 1;
+    if (kind === 10) { o[4] = 2; o[12] = 0; o[13] = 0; o[14] = 1; o[15] = 1; }
+    return o;
+  };
+  const packF32 = (items) => {
+    const f = new Float32Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+
+  // Part 1: partial renderDirty + renderScrollShift under repeated identical glassLightAngle (0, -0, NaN, Infinity, non-zero const)
+  {
+    const mock = makeMockGpu();
+    const passLog = [];
+    const texDestroyCalls = [];
+    const uboF32Writes = [];
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origCreateTex = dev.createTexture.bind(dev);
+        dev.createTexture = (desc) => {
+          const tex = origCreateTex(desc);
+          const origDestroy = tex.destroy.bind(tex);
+          tex.destroy = () => {
+            texDestroyCalls.push(desc && desc.size ? desc.size.slice() : null);
+            return origDestroy();
+          };
+          return tex;
+        };
+        const origWriteBuf = dev.queue.writeBuffer.bind(dev.queue);
+        dev.queue.writeBuffer = (buf, off, data, dataOff, sz) => {
+          if (data && data.buffer) {
+            const byteOff = (data.byteOffset || 0) + (dataOff ? dataOff * (data.BYTES_PER_ELEMENT || 1) : 0);
+            const byteLen = sz != null ? sz * (data.BYTES_PER_ELEMENT || 1) : (data.byteLength - (dataOff ? dataOff * (data.BYTES_PER_ELEMENT || 1) : 0));
+            if (byteLen >= 32 && byteLen % 4 === 0) {
+              uboF32Writes.push(new Float32Array(data.buffer.slice(byteOff, byteOff + byteLen)));
+            }
+          }
+          return origWriteBuf(buf, off, data, dataOff, sz);
+        };
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBrp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+            const rec = { loadOp: att ? att.loadOp : null, scissors: [], draws: [] };
+            passLog.push(rec);
+            const pass = origBrp(desc);
+            const origSc = pass.setScissorRect.bind(pass);
+            pass.setScissorRect = (x, y, w, h) => { rec.scissors.push([x, y, w, h]); return origSc(x, y, w, h); };
+            const origDraw = pass.draw.bind(pass);
+            pass.draw = (vc, ic, fv, fi) => { rec.draws.push({ vc, ic, fv, fi }); return origDraw(vc, ic, fv, fi); };
+            return pass;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    await env.H.renderInitAsync(300, 200, 2);
+    await flushMicrotasks(8);
+
+    const frameBuf = packF32([
+      mkRect(10, 10, 40, 40, 0.2, 0.4, 0.6, 1, 0),
+      mkRect(240, 140, 40, 40, 0.4, 0.4, 0.6, 1, 16),
+      mkRect(120, 80, 40, 40, 0.6, 0.4, 0.6, 1, 10),
+    ]);
+
+    // Frame 1: initial full present materializes cv (loadOp=clear)
+    passLog.length = 0;
+    texDestroyCalls.length = 0;
+    env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+    await flushMicrotasks(8);
+    assert.equal(passLog.length, 2, 'initial full present must open 1 scene pass + 1 blit pass');
+    assert.equal(passLog[0].loadOp, 'clear', 'initial full present must clear cv');
+
+    // Frame 2: repeated no-op glassLightAngle(0 / -0 / NaN / Infinity) must preserve cvOk and partial damage
+    passLog.length = 0;
+    texDestroyCalls.length = 0;
+    env.H.glassLightAngle(0);
+    env.H.glassLightAngle(-0);
+    env.H.glassLightAngle(NaN);
+    env.H.glassLightAngle(Infinity);
+    env.H.renderDirty(10, 10, 40, 40);
+    env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+    await flushMicrotasks(8);
+    assert.equal(passLog.length, 2, 'no-op glassLightAngle(0/NaN) must keep partial scene pass + blit pass');
+    assert.equal(passLog[0].loadOp, 'load', 'no-op glassLightAngle must preserve cvOk (loadOp=load, not clear)');
+    assert.ok(
+      passLog[0].scissors.some(([x, y, w, h]) => x <= 20 && y <= 20 && x + w >= 100 && y + h >= 100 && w < 600 && h < 400),
+      'partial scissor covering [20,20,80,80] and strictly smaller than full 600x400 canvas must be used',
+    );
+    assert.equal(texDestroyCalls.length, 0, 'no-op glassLightAngle must not destroy cv');
+    const drawnIdx2 = (idx) => passLog[0].draws.some((d) => idx >= d.fi && idx < d.fi + d.ic);
+    assert.ok(drawnIdx2(0), 'dirty top-left inst 0 must be drawn');
+    assert.ok(!drawnIdx2(2), 'non-intersecting middle inst 2 must stay culled');
+
+    // Frame 3: no-op glassLightAngle(0) before renderScrollShift must preserve shift copy path
+    passLog.length = 0;
+    env.H.glassLightAngle(0);
+    env.H.renderScrollShift(0, 0, 300, 200, 0, 20);
+    env.H.renderDirty(0, 0, 300, 12);
+    env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+    await flushMicrotasks(8);
+    assert.equal(passLog.length, 3, 'no-op glassLightAngle before renderScrollShift must run shift copy + partial scene + blit (3 passes)');
+    assert.equal(passLog[1].loadOp, 'load', 'scroll-shift scene pass must use loadOp=load');
+
+    // Frame 4: genuinely changing glassLightAngle(1.25) MUST invalidate cvOk and write new cos/sin to UBO
+    passLog.length = 0;
+    uboF32Writes.length = 0;
+    env.H.glassLightAngle(1.25);
+    env.H.renderDirty(10, 10, 40, 40);
+    env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+    await flushMicrotasks(8);
+    assert.equal(passLog[0].loadOp, 'clear', 'changed glassLightAngle must invalidate cvOk and force full clear redraw');
+    const wantCos = Math.fround(Math.cos(1.25));
+    const wantSin = Math.fround(Math.sin(1.25));
+    const foundNewAngle = uboF32Writes.some((arr) => {
+      for (let i = 0; i + 7 < arr.length; i += 64) {
+        if (Math.abs(arr[i + 6] - wantCos) < 1e-5 && Math.abs(arr[i + 7] - wantSin) < 1e-5) return true;
+      }
+      return false;
+    });
+    assert.ok(foundNewAngle, 'changed glassLightAngle(1.25) must upload new (cos, sin) to WebGPU UBO');
+
+    // Frame 5: repeating the same non-zero constant 1.25 must again preserve cvOk and partial damage
+    passLog.length = 0;
+    env.H.glassLightAngle(1.25);
+    env.H.renderDirty(10, 10, 40, 40);
+    env.H.present(frameBuf, 3, 0.1, 0.1, 0.1);
+    await flushMicrotasks(8);
+    assert.equal(passLog[0].loadOp, 'load', 'repeated non-zero glassLightAngle(1.25) must preserve partial damage');
+    env.H.stop();
+  }
+
+  // Part 2: solidBundle zero-rescan preserved on no-op glassLightAngle and exited with updated UBO on genuine angle change
+  {
+    let executeBundlesCalls = 0;
+    const uboF32Writes = [];
+    const mock = makeMockGpu();
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origWriteBuf = dev.queue.writeBuffer.bind(dev.queue);
+        dev.queue.writeBuffer = (buf, off, data, dataOff, sz) => {
+          if (data && data.buffer) {
+            const byteOff = (data.byteOffset || 0) + (dataOff ? dataOff * (data.BYTES_PER_ELEMENT || 1) : 0);
+            const byteLen = sz != null ? sz * (data.BYTES_PER_ELEMENT || 1) : (data.byteLength - (dataOff ? dataOff * (data.BYTES_PER_ELEMENT || 1) : 0));
+            if (byteLen >= 32 && byteLen % 4 === 0) {
+              uboF32Writes.push(new Float32Array(data.buffer.slice(byteOff, byteOff + byteLen)));
+            }
+          }
+          return origWriteBuf(buf, off, data, dataOff, sz);
+        };
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBrp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const pass = origBrp(desc);
+            const origEx = pass.executeBundles.bind(pass);
+            pass.executeBundles = (bs) => { executeBundlesCalls++; return origEx(bs); };
+            return pass;
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock, probeScan: true });
+    // Deterministic timer queue so scheduleWgpuPrewarm drains without wall-clock races.
+    const timers = new Map();
+    let nextTid = 1;
+    env.win.setTimeout = (fn) => { const id = nextTid++; timers.set(id, fn); return id; };
+    env.win.clearTimeout = (id) => { timers.delete(id); };
+    const drainPrewarmTimers = async () => {
+      for (let step = 0; step < 32 && timers.size > 0; step++) {
+        const batch = [...timers.entries()];
+        timers.clear();
+        for (const [, fn] of batch) fn();
+        await flushMicrotasks(24);
+      }
+      assert.equal(timers.size, 0, 'all prewarm timers must drain deterministically');
+    };
+    env.win.devicePixelRatio = 1;
+    env.initialCanvas.width = 1600;
+    env.initialCanvas.height = 1200;
+    env.initialCanvas.getBoundingClientRect = () => ({ width: 1600, height: 1200, left: 0, top: 0 });
+    env.H.run('glass-angle-solid-bundle', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+
+    const items = [];
+    for (let i = 0; i < 513; i++) {
+      items.push(mkRect((i % 32) * 40, Math.floor(i / 32) * 30, 32, 24, 0.2, 0.5, 0.8, 1, 0));
+    }
+    const buf = packF32(items);
+    env.H.glassLightAngle(0.75);
+    for (let w = 0; w < 4; w++) { env.H.present(buf, 513, 0.1, 0.1, 0.1); await flushMicrotasks(16); }
+    await drainPrewarmTimers();
+    for (let w = 0; w < 2; w++) { env.H.present(buf, 513, 0.1, 0.1, 0.1); await flushMicrotasks(16); }
+
+    const exBefore = executeBundlesCalls;
+    const psBefore = env.scanCounts.prescan;
+    env.H.glassLightAngle(0.75);
+    buf[4 * 64 + 8] = 0.7;
+    assert.equal(env.H.present(buf, 513, 0.1, 0.1, 0.1), 'presented');
+    assert.equal(executeBundlesCalls, exBefore + 1, 'no-op glassLightAngle must preserve solidBundle reuse');
+    assert.equal(env.scanCounts.prescan, psBefore, 'no-op glassLightAngle must stay on zero-rescan fast path');
+
+    // Genuine angle change must exit zero-rescan fast path and upload updated cos/sin UBO
+    const psBeforeChange = env.scanCounts.prescan;
+    uboF32Writes.length = 0;
+    env.H.glassLightAngle(2.0);
+    buf[4 * 64 + 8] = 0.85;
+    assert.equal(env.H.present(buf, 513, 0.1, 0.1, 0.1), 'presented');
+    assert.ok(env.scanCounts.prescan > psBeforeChange, 'changed glassLightAngle must exit zero-rescan solidBundle fast path');
+    const wantCos2 = Math.fround(Math.cos(2.0));
+    const wantSin2 = Math.fround(Math.sin(2.0));
+    const foundNewAngle2 = uboF32Writes.some((arr) => {
+      for (let i = 0; i + 7 < arr.length; i += 64) {
+        if (Math.abs(arr[i + 6] - wantCos2) < 1e-5 && Math.abs(arr[i + 7] - wantSin2) < 1e-5) return true;
+      }
+      return false;
+    });
+    assert.ok(foundNewAngle2, 'changed glassLightAngle(2.0) must upload new (cos, sin) to WebGPU UBO');
+    env.H.stop();
+  }
+
+  // Part 3: Multi-window isolation — Win0 (0.75) and Win1 (0.0) preserve independent angles & cvOk without cross-window invalidation
+  {
+    const mock = makeMockGpu();
+    const passLog = [];
+    const uboF32Writes = [];
+    const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+    mock.gpu.requestAdapter = async (...a) => {
+      const ad = await origReq(...a);
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...da) => {
+        const dev = await origDev(...da);
+        const origWriteBuf = dev.queue.writeBuffer.bind(dev.queue);
+        dev.queue.writeBuffer = (buf, off, data, dataOff, sz) => {
+          if (data && data.buffer) {
+            const byteOff = (data.byteOffset || 0) + (dataOff ? dataOff * (data.BYTES_PER_ELEMENT || 1) : 0);
+            const byteLen = sz != null ? sz * (data.BYTES_PER_ELEMENT || 1) : (data.byteLength - (dataOff ? dataOff * (data.BYTES_PER_ELEMENT || 1) : 0));
+            if (byteLen >= 32 && byteLen % 4 === 0) {
+              uboF32Writes.push(new Float32Array(data.buffer.slice(byteOff, byteOff + byteLen)));
+            }
+          }
+          return origWriteBuf(buf, off, data, dataOff, sz);
+        };
+        const origEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => {
+          const enc = origEnc();
+          const origBrp = enc.beginRenderPass.bind(enc);
+          enc.beginRenderPass = (desc) => {
+            const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+            passLog.push({ loadOp: att ? att.loadOp : null });
+            return origBrp(desc);
+          };
+          return enc;
+        };
+        return dev;
+      };
+      return ad;
+    };
+
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock });
+    env.win.open = () => {
+      const pBody = {
+        children: [], style: {},
+        appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+        insertBefore(ch, ref) {
+          const i = ref ? this.children.indexOf(ref) : -1;
+          if (i >= 0) this.children.splice(i, 0, ch); else this.children.push(ch);
+          ch.parentNode = this;
+          return ch;
+        },
+        removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+        replaceChild(next, old) {
+          const i = this.children.indexOf(old);
+          if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+          return old;
+        },
+      };
+      const pDoc = {
+        title: '', body: pBody, head: { appendChild() {}, style: {} },
+        documentElement: { style: {} }, hidden: false,
+        createElement: (tag) => env.document.createElement(tag),
+        getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+        addEventListener() {},
+      };
+      return {
+        document: pDoc, closed: false, devicePixelRatio: 2,
+        innerWidth: 320, innerHeight: 200,
+        addEventListener() {}, removeEventListener() {},
+        requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
+        cancelAnimationFrame() {},
+        focus() {},
+        close() { this.closed = true; },
+      };
+    };
+
+    const win0Buf = packF32([mkRect(10, 10, 40, 40, 0.2, 0.5, 0.8, 1, 0), mkRect(120, 80, 40, 40, 0.4, 0.4, 0.6, 1, 16)]);
+    const win1Buf = packF32([mkRect(10, 10, 40, 40, 0.9, 0.3, 0.2, 1, 0), mkRect(120, 80, 40, 40, 0.3, 0.7, 0.5, 1, 16)]);
+    let popWid = 0;
+    let phase = 'init';
+    const win0Loads = [];
+    const win1Loads = [];
+    const hasUboAngle = (writes, rad) => {
+      const wc = Math.fround(Math.cos(rad));
+      const ws = Math.fround(Math.sin(rad));
+      return writes.some((arr) => {
+        for (let i = 0; i + 7 < arr.length; i += 64) {
+          if (Math.abs(arr[i + 6] - wc) < 1e-5 && Math.abs(arr[i + 7] - ws) < 1e-5) return true;
+        }
+        return false;
+      });
+    };
+
+    let win1LayerChecked = false;
+    let win0PostLayerChecked = false;
+    env.H.run('glass-angle-multiwin', () => {
+      const wid = env.H.windows(4, 0, '');
+      if (wid === popWid && popWid > 0) {
+        passLog.length = 0;
+        uboF32Writes.length = 0;
+        env.H.glassLightAngle(0.0);
+        if (phase === 'partial') env.H.renderDirty(10, 10, 40, 40);
+        else env.H.renderDirty(0, 0, 320, 200);
+        env.H.present(win1Buf, 2, 0.2, 0.2, 0.2);
+        if (phase === 'partial') {
+          win1Loads.push(passLog[0] ? passLog[0].loadOp : null);
+          assert.ok(hasUboAngle(uboF32Writes, 0.0), 'Win1 partial frame must upload angle 0.0');
+        } else if (phase === 'layer' && !win1LayerChecked) {
+          // layerRender called from Win1 must use Win1 angle (0.0) without clobbering Win0 angle (0.75)
+          uboF32Writes.length = 0;
+          assert.equal(env.H.layerRender(42, 64, 64, 1, win1Buf, 1), 1);
+          assert.ok(hasUboAngle(uboF32Writes, 0.0), 'Win1 layerRender must use caller angle 0.0');
+          win1LayerChecked = true;
+        }
+      } else {
+        passLog.length = 0;
+        uboF32Writes.length = 0;
+        env.H.glassLightAngle(0.75);
+        if (phase === 'partial') env.H.renderDirty(10, 10, 40, 40);
+        else env.H.renderDirty(0, 0, 320, 200);
+        env.H.present(win0Buf, 2, 0.1, 0.1, 0.1);
+        if (phase === 'partial') {
+          win0Loads.push(passLog[0] ? passLog[0].loadOp : null);
+          assert.ok(hasUboAngle(uboF32Writes, 0.75), 'Win0 partial frame must preserve angle 0.75 after Win1 frames');
+        } else if (phase === 'layer' && win1LayerChecked && !win0PostLayerChecked) {
+          assert.ok(hasUboAngle(uboF32Writes, 0.75), 'Win0 must keep angle 0.75 after Win1 layerRender');
+          win0PostLayerChecked = true;
+        }
+      }
+    }, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(16);
+
+    const pumpRafs = async () => {
+      let guard = 0;
+      while (env.rafs.length > 0 && guard++ < 16) {
+        const cb = env.rafs.shift();
+        cb(performance.now());
+        await flushMicrotasks(12);
+      }
+    };
+
+    // Materialize cv on Win0 (0.75), open Win1 (0.0), materialize cv on Win1
+    env.H.requestFrame();
+    await pumpRafs();
+    popWid = env.H.windows(1, 0, JSON.stringify({ w: 320, h: 200 }));
+    assert.ok(popWid > 0, 'popup window must open on WebGPU');
+    await pumpRafs();
+
+    // Now alternate partial frames across Win0 (0.75) and Win1 (0.0)
+    phase = 'partial';
+    for (let r = 0; r < 3; r++) {
+      env.H.requestFrame();
+      await pumpRafs();
+    }
+    assert.ok(win0Loads.length >= 2 && win0Loads.every((op) => op === 'load'), 'Win0 must keep loadOp=load across Win1 angle=0.0 frames');
+    assert.ok(win1Loads.length >= 2 && win1Loads.every((op) => op === 'load'), 'Win1 must keep loadOp=load across Win0 angle=0.75 frames');
+
+    // Verify layerRender called from Win1 uses Win1 angle without clobbering Win0 angle
+    phase = 'layer';
+    for (let r = 0; r < 2; r++) {
+      env.H.requestFrame();
+      await pumpRafs();
+    }
+    assert.ok(win1LayerChecked && win0PostLayerChecked, 'Win1 layerRender and Win0 post-layer angle check must both run');
+    env.H.stop();
+  }
+
+  // Part 4: WebGL2 cvOk invalidation — changing glassLightAngle invalidates cvOk so empty dirty is not 'quiet' and disjoint dirty redraws full canvas with new u_glight
+  {
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgl2' });
+    const glightCalls = [];
+    let glDraws = 0;
+    const origGetCtx = env.initialCanvas.getContext.bind(env.initialCanvas);
+    env.initialCanvas.getContext = (type, attrs) => {
+      const gl = origGetCtx(type, attrs);
+      if (gl && (type === 'webgl2' || type === 'webgl') && !gl.__glightWrapped) {
+        gl.__glightWrapped = true;
+        const origGetUniformLoc = gl.getUniformLocation.bind(gl);
+        gl.getUniformLocation = (p, name) => {
+          const loc = origGetUniformLoc(p, name);
+          if (name === 'u_glight') return { __name: 'u_glight', loc };
+          return loc;
+        };
+        const origUniform2f = gl.uniform2f.bind(gl);
+        gl.uniform2f = (loc, x, y) => {
+          if (loc && loc.__name === 'u_glight') glightCalls.push([x, y]);
+          return origUniform2f(loc, x, y);
+        };
+        const origDrawInst = gl.drawArraysInstanced.bind(gl);
+        gl.drawArraysInstanced = (...a) => { glDraws++; return origDrawInst(...a); };
+        const origDrawArr = gl.drawArrays.bind(gl);
+        gl.drawArrays = (...a) => { glDraws++; return origDrawArr(...a); };
+      }
+      return gl;
+    };
+
+    env.win.devicePixelRatio = 1;
+    env.initialCanvas.width = 320;
+    env.initialCanvas.height = 200;
+    env.initialCanvas.getBoundingClientRect = () => ({ width: 320, height: 200, left: 0, top: 0 });
+    env.H.run('glass-angle-webgl2-cvok', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(12);
+
+    const glGlass = inst(100, 80, 120, 80, 6, 0);
+    glGlass[4] = 16; glGlass[6] = 1.0; glGlass[7] = 2.0;
+    glGlass[8] = 1; glGlass[9] = 1; glGlass[10] = 1; glGlass[11] = 0.14;
+    glGlass[12] = 0.8; glGlass[13] = 8; glGlass[15] = 1; glGlass[20] = -1; glGlass[21] = 10;
+    glGlass[36] = glGlass[37] = glGlass[38] = glGlass[39] = 16;
+    const glBuf = packF32([
+      mkRect(0, 0, 320, 200, 0.1, 0.1, 0.15, 1, 0),
+      glGlass,
+    ]);
+    // Prime cvOk=true at angle 0.4
+    env.H.glassLightAngle(0.4);
+    env.H.renderDirty(0, 0, 320, 200);
+    env.H.present(glBuf, 2, 0.1, 0.1, 0.15);
+
+    // Same angle + empty dirty -> must hit quiet (0 draws)
+    glDraws = 0;
+    env.H.glassLightAngle(0.4);
+    env.H.renderDirty(0, 0, 0, 0);
+    env.H.present(glBuf, 2, 0.1, 0.1, 0.15);
+    assert.equal(glDraws, 0, 'WebGL2 no-op glassLightAngle + empty dirty must stay quiet');
+
+    // Change angle 0.4 -> 2.2 + empty dirty -> MUST NOT be quiet (cvOk invalidated) and must upload new u_glight
+    glDraws = 0;
+    glightCalls.length = 0;
+    env.H.glassLightAngle(2.2);
+    env.H.renderDirty(0, 0, 0, 0);
+    env.H.present(glBuf, 2, 0.1, 0.1, 0.15);
+    assert.ok(glDraws > 0, 'WebGL2 changed glassLightAngle + empty dirty must redraw (not quiet)');
+    assert.ok(
+      glightCalls.some(([cx, sy]) => Math.abs(cx - Math.cos(2.2)) < 1e-5 && Math.abs(sy - Math.sin(2.2)) < 1e-5),
+      'WebGL2 changed glassLightAngle(2.2) must upload new u_glight',
+    );
+
+    // Re-prime cvOk=true at 2.2, then change to 1.1 + disjoint small dirty (0,0,8,8) -> must invalidate cvOk and redraw full canvas
+    env.H.renderDirty(0, 0, 8, 8);
+    env.H.present(glBuf, 2, 0.1, 0.1, 0.15);
+    glDraws = 0;
+    glightCalls.length = 0;
+    env.H.glassLightAngle(1.1);
+    env.H.renderDirty(0, 0, 8, 8);
+    env.H.present(glBuf, 2, 0.1, 0.1, 0.15);
+    assert.ok(glDraws > 0, 'WebGL2 changed glassLightAngle + disjoint dirty must redraw');
+    assert.ok(
+      glightCalls.some(([cx, sy]) => Math.abs(cx - Math.cos(1.1)) < 1e-5 && Math.abs(sy - Math.sin(1.1)) < 1e-5),
+      'WebGL2 changed glassLightAngle(1.1) must upload new u_glight',
+    );
+    env.H.stop();
+  }
+});

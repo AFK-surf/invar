@@ -6112,9 +6112,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
   function webglGlassLightAngle(rad) {
-    glassLightAngle = Number.isFinite(rad) ? rad : 0;
+    const next = (Number.isFinite(rad) && rad !== 0) ? rad : 0;
+    if (next === glassLightAngle) return;
+    glassLightAngle = next;
     progGen++;
-    invalidateWgpuSurfaces(true);
+    cvOk = false;
+    invalidateWgpuSurfaces(false);
   }
   function webglRenderDirty(x, y, w, h) {
     dirtyTold = true;
@@ -7799,88 +7802,104 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   H.layerSupported = () => (activeBackendKind === 'webgpu' ? (isWgpuActive() ? 1 : 0) : (mainGl() ? 1 : 0));
-  H.layerRender = (id, physW, physH, scale, f64, count) => inWin(0, () => {
-    if (isWgpuActive()) return wgpuLayerRender(id, physW, physH, scale, f64, count);
-    if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
-    let L = layers.get(id);
-    if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
-      if (L) {
-        if (L.fb) gl.deleteFramebuffer(L.fb);
-        if (L.tex) gl.deleteTexture(L.tex);
+  H.layerRender = (id, physW, physH, scale, f64, count) => {
+    const callerAngle = glassLightAngle;
+    return inWin(0, () => {
+      const prevAngle = glassLightAngle;
+      const angleChanged = callerAngle !== prevAngle;
+      if (angleChanged) {
+        glassLightAngle = callerAngle;
+        if (!isWgpuActive()) progGen++;
       }
-      const tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, physW, physH);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      const fb = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      // (a layer the context could not make: none kept under its id, the caller told it failed)
-      if (!tex || !fb || gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-        if (fb) gl.deleteFramebuffer(fb);
-        if (tex) gl.deleteTexture(tex);
-        layers.delete(id);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        return 0;
-      }
-      L = { tex, fb, w: physW, h: physH, isF16: false };
-      layers.set(id, L);
-    }
-    const len = count * INST;
-    if (layerF32.length < len + INST) layerF32 = new Float32Array(len * 2 + INST);
-    if (len > 0) {
-      if (typeof f64.subarray === 'function') layerF32.set(f64.subarray(0, len), 0);
-      else for (let i = 0; i < len; i++) layerF32[i] = f64[i];
-      flipLayerUVs(layerF32, count);
-    }
-    layerF32.fill(0, len, len + INST);
-    f32Gen++;
+      try {
+        if (isWgpuActive()) return wgpuLayerRender(id, physW, physH, scale, f64, count);
+        if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
+        let L = layers.get(id);
+        if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
+          if (L) {
+            if (L.fb) gl.deleteFramebuffer(L.fb);
+            if (L.tex) gl.deleteTexture(L.tex);
+          }
+          const tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, physW, physH);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          const fb = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+          // (a layer the context could not make: none kept under its id, the caller told it failed)
+          if (!tex || !fb || gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            if (fb) gl.deleteFramebuffer(fb);
+            if (tex) gl.deleteTexture(tex);
+            layers.delete(id);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            return 0;
+          }
+          L = { tex, fb, w: physW, h: physH, isF16: false };
+          layers.set(id, L);
+        }
+        const len = count * INST;
+        if (layerF32.length < len + INST) layerF32 = new Float32Array(len * 2 + INST);
+        if (len > 0) {
+          if (typeof f64.subarray === 'function') layerF32.set(f64.subarray(0, len), 0);
+          else for (let i = 0; i < len; i++) layerF32[i] = f64[i];
+          flipLayerUVs(layerF32, count);
+        }
+        layerF32.fill(0, len, len + INST);
+        f32Gen++;
 
-    const savedF32 = f32;
-    const savedTarget = target;
-    const savedCurW = curW, savedCurH = curH, savedCurScale = curScale;
-    const savedCutOn = cutOn;
-    const savedCut0 = cut[0], savedCut1 = cut[1], savedCut2 = cut[2], savedCut3 = cut[3];
-    const savedDrewMissing = drewMissing;
-    const savedAdMode = adMode;
-    try {
-      f32 = layerF32;
-      target = L.fb;
-      // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the
-      // window's state has them now, read only; any other layer stateless, a subtree's of the same size too)
-      const wholeWindow = savedAdMode >= 0 && id >= FRAME_SNAP_ID_MIN && id <= FRAME_SNAP_ID_MAX &&
-        Math.abs(scale - savedCurScale) < 1e-3 &&
-        physW === savedCurW && physH === savedCurH;
-      adMode = wholeWindow ? 0 : -1;
-      if (wholeWindow) veilAssign(count, adFrameSerial);
-      uploadedFor = -1;
-      frameUpload(count);
-      drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale);
-    } finally {
-      if (coldDraws?.turn?.pend.done && !coldDraws.fence) endColdTurn(coldDraws);
-      f32 = savedF32;
-      startNeededGen = -1;
-      startNeededScale = 0;
-      target = savedTarget;
-      adMode = savedAdMode;
-      uploadedFor = -1;
-      curW = savedCurW;
-      curH = savedCurH;
-      curScale = savedCurScale;
-      cutOn = savedCutOn;
-      cut[0] = savedCut0; cut[1] = savedCut1; cut[2] = savedCut2; cut[3] = savedCut3;
-      drewMissing = savedDrewMissing;
-      progGen++;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    }
-    slotsForget(LAYER_TEX + id);
-    slotsInvalidateLayer(LAYER_TEX + id);
-    cvOk = false;
-    return 1;
-  }) || 0;
+        const savedF32 = f32;
+        const savedTarget = target;
+        const savedCurW = curW, savedCurH = curH, savedCurScale = curScale;
+        const savedCutOn = cutOn;
+        const savedCut0 = cut[0], savedCut1 = cut[1], savedCut2 = cut[2], savedCut3 = cut[3];
+        const savedDrewMissing = drewMissing;
+        const savedAdMode = adMode;
+        try {
+          f32 = layerF32;
+          target = L.fb;
+          // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the
+          // window's state has them now, read only; any other layer stateless, a subtree's of the same size too)
+          const wholeWindow = savedAdMode >= 0 && id >= FRAME_SNAP_ID_MIN && id <= FRAME_SNAP_ID_MAX &&
+            Math.abs(scale - savedCurScale) < 1e-3 &&
+            physW === savedCurW && physH === savedCurH;
+          adMode = wholeWindow ? 0 : -1;
+          if (wholeWindow) veilAssign(count, adFrameSerial);
+          uploadedFor = -1;
+          frameUpload(count);
+          drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale);
+        } finally {
+          if (coldDraws?.turn?.pend.done && !coldDraws.fence) endColdTurn(coldDraws);
+          f32 = savedF32;
+          startNeededGen = -1;
+          startNeededScale = 0;
+          target = savedTarget;
+          adMode = savedAdMode;
+          uploadedFor = -1;
+          curW = savedCurW;
+          curH = savedCurH;
+          curScale = savedCurScale;
+          cutOn = savedCutOn;
+          cut[0] = savedCut0; cut[1] = savedCut1; cut[2] = savedCut2; cut[3] = savedCut3;
+          drewMissing = savedDrewMissing;
+          progGen++;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
+        slotsForget(LAYER_TEX + id);
+        slotsInvalidateLayer(LAYER_TEX + id);
+        cvOk = false;
+        return 1;
+      } finally {
+        if (angleChanged) {
+          glassLightAngle = prevAngle;
+          if (!isWgpuActive()) progGen++;
+        }
+      }
+    }) || 0;
+  };
   H.layerDestroy = (id) => {
     inWin(0, () => {
       const L = layers.get(id);
@@ -16880,7 +16899,7 @@ void main() {
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
-      cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
+      cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
     });
@@ -16891,7 +16910,7 @@ void main() {
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
-      cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
+      cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
     } = s);
@@ -17156,7 +17175,7 @@ void main() {
       lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
-      f32: new Float32Array(INST), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0,
+      f32: new Float32Array(INST), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, glassLightAngle: 0,
     });
     // (the views it showed, the app's still where it keeps them: out of its document, placed again where it next shows
     // one, H.viewPlace)
@@ -17284,7 +17303,7 @@ void main() {
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],
-      dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false,
+      dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false, glassLightAngle: 0,
       uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0, wgpuWin: null, canvasAbort: null, rebindCanvasEl: null, activePointers: new Map(),
