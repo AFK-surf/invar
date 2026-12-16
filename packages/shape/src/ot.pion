@@ -1,4 +1,3 @@
-import "collections"
 import "font"
 
 // The OpenType layout tables as harfrust reads them (ot/mod.rs, ot/lookup/build.rs): GDEF's
@@ -386,7 +385,17 @@ fn LayoutTable::feature_lookups(self : LayoutTable, d : Bytes, index : Int) -> A
     return []
   }
   let count = rd16(d, f + 2)
-  collections::arr_makei(count, fn(i) { rd16(d, f + 4 + i * 2) })
+  read_words(d, f + 4, count)
+}
+
+///|
+fn read_words(d : Bytes, at : Int, count : Int) -> Array[Int] {
+  if count <= 0 { return [] }
+  let words : Array[Int] = Array::with_capacity(count)
+  for i in 0..<count {
+    words.push(rd16(d, at + i * 2))
+  }
+  words
 }
 
 ///|

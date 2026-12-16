@@ -536,6 +536,11 @@ fn ShapePlan::new(ot : OtData, direction : Direction, script : Int, user_feature
   let script_fallback = shaper != SHAPER_INDIC
   let apply_kern = apply_kern && script_fallback
   let adjust = !apply_gpos
+  let masks : Array[Int] = Array::with_capacity(arabic_features.length() + 1)
+  for f in arabic_features {
+    masks.push(ot_get_1(f))
+  }
+  masks.push(0)
   ShapePlan::{
     direction: direction,
     script: script,
@@ -559,7 +564,7 @@ fn ShapePlan::new(ot : OtData, direction : Direction, script : Int, user_feature
     apply_kern: apply_kern,
     user_features: user_features,
     shaper: shaper,
-    arabic_masks: collections::arr_concat(collections::arr_map(arabic_features, fn(f) { ot_get_1(f) }), [0]),
+    arabic_masks: masks,
     indic: if shaper == SHAPER_INDIC {
       Some(indic_plan_new(script, chosen_script[0], features, stages[0]))
     } else {
