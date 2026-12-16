@@ -1,0 +1,190 @@
+import "view"
+import "signals"
+
+///| Compare the old placement path with the same slide on the pixel grid. Keep the
+///| window-space strip as well as the ink: a missing cut may be hidden by an opaque page.
+#derive(Eq)
+struct LayeredFrame {
+  rects : Array[(Double, Double, Double, Double, Int64)]
+  words : Array[TextRun]
+  cuts : Array[(Double, Double)]
+}
+
+fn layered_frame(t : Tester) -> LayeredFrame {
+  let rects = []
+  for rect in t.drawn_rects() {
+    if rect.4 != 0L && rect.3 > 800.0 && rect.0 < 390.0 && rect.0 + rect.2 > 0.0 { rects.push(rect) }
+  }
+  let cuts = []
+  // Check a window clip on actual paint, independently of the text bookkeeping.
+  for d in t.drawn_cut() {
+    if d.0 == 0 && d.3 == 390.0 && d.4 == 844.0 && d.1 < 390.0 && d.1 + d.3 > 0.0 {
+      cuts.push((dmax(d.1, d.5.0), dmin(d.1 + 390.0, d.5.2)))
+      break
+    }
+  }
+  for cut in nav_clips_now { cuts.push((cut.1, cut.2)) }
+  LayeredFrame::{ rects, words: t.text_runs(), cuts }
+}
+
+///| Count only frames asked for by the stack, including its mount and settle.
+fn layered_frames(t : Tester, nav : Nav[String], label : String, samples : Array[LayeredFrame], fast : Bool) -> Unit {
+  t.tree_frames_from_now()
+  let before = t.looks_alone()
+  let mut n = 0
+  for i = 0; i < 200 && nav.mode != 0; i = i + 1 {
+    if t.frame_as_host() {
+      n += 1
+      samples.push(layered_frame(t))
+    }
+  }
+  let work = t.tree_frames()
+  let looks = t.looks_alone() - before
+  debug_assert(nav.mode == 0 && n > 2, "\{label} did not settle in motion: \{n}")
+  let mut laid = 0
+  let mut made = 0
+  for i = 1; i < work.length() - 1; i = i + 1 {
+    laid += work[i].laid
+    made += work[i].made
+  }
+  let last = work[work.length() - 1]
+  debug_assert(!fast || (looks >= n - 2 && laid == 0 && made == 0), "\{label}: \{looks}/\{n} looks, middle \{made} made \{laid} laid, settle \{last.made} made \{last.laid} laid")
+}
+
+test "layered slides keep both pages moving by their looks" {
+  set_reduced_motion(Some(false))
+  for left in [false, true] {
+    let baseline : Array[LayeredFrame] = []
+    for fast in [false, true] {
+      let samples : Array[LayeredFrame] = if fast { [] } else { baseline }
+      // A custom preset stays on shift. Its tab duration does not affect push/pop.
+      let preset = NavTransition::layered()
+      let tr = if fast { preset } else { NavTransition::{ ..preset, tab_ms: 261.0 } }
+      let nav = Nav::new("root", from_left=fn(_, _) { left })
+      let ready = signals::signal(true)
+      let pressed = signals::ref_new("")
+      let t = Tester::tree(fn(root : view::View) {
+        nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, ready=fn(_) { ready.get() }, most=120.0, transition=tr, keeps_made=true, tab_moves_slot=true, made=fn(p) {
+          Some(("page", fn(m, _, _, _, _) {
+            m.on_press(fn() { pressed.v = p })
+            for i = 0; i < 8; i = i + 1 {
+              m.box(fn(row) { row.height(44.0).words(p + " row \{i}") })
+            }
+          }))
+        })
+      }, w=390.0, h=844.0, platform=2)
+      t.set_frame_period(1000.0 / (if left { 120.0 } else { 60.0 }))
+      t.frames(5, ms=16.0)
+      nav.push("detail")
+      layered_frames(t, nav, "push", samples, fast)
+      debug_assert(!nav.root_shows(), "covered root must rest")
+      t.tap(180.0, 120.0)
+      debug_assert(pressed.v == "detail", "visible page takes the press")
+      nav.pop()
+      layered_frames(t, nav, "pop", samples, fast)
+      debug_assert(nav.root_shows(), "uncovered root must return")
+      t.tap(180.0, 120.0)
+      debug_assert(pressed.v == "root", "restored page takes the press")
+      ready.set(false)
+      nav.push("wait")
+      t.frame(ms=16.0)
+      debug_assert(nav.top_waits(), "ready gate")
+      ready.set(true)
+      t.run_for(move_most_ms + 150.0)
+      debug_assert(nav.top() == "wait" && !nav.root_shows(), "ready settles")
+      for cancel in [true, false] {
+        t.back_raw(0, 0.0, t.time())
+        // The gesture begins by bringing the covered page back. Each later finger
+        // update must move the same drawing without evicting a folded look.
+        debug_assert(t.frame_as_host(), "begin gesture")
+        debug_assert(!t.frame_as_host(), "a stationary finger asks for no frame")
+        for x in [45.0, 126.0, 224.0] {
+          let before = t.looks_alone()
+          let gone = ride_groups_gone.length()
+          t.tree_frames_from_now()
+          t.back_raw(1, x, t.time())
+          if fast { debug_assert(ride_groups_gone.length() == gone, "no group evicted before present") }
+          debug_assert(t.frame_as_host(), "a finger move asks for a frame")
+          if fast {
+            let work = t.tree_frames()
+            debug_assert(t.looks_alone() == before + 1, "finger at \{x} repainted: \{t.built_why()} / \{t.painted_why()}")
+            debug_assert(work.length() == 1 && work[0].made == 0 && work[0].laid == 0, "no tree work while dragging")
+            debug_assert(ride_groups_gone.length() == gone && list_folded_node_looks.is_empty(), "no baked veil or evicted group")
+            debug_assert(head_drive.pathless, "the host cannot drive the changing strip")
+          }
+          samples.push(layered_frame(t))
+          debug_assert(nav.mode == 3 && nav.root_shows(), "held pages")
+        }
+        // Hold at nonzero progress. No timed wake or cycling while input is still.
+        if cancel {
+          for i in 0..<32 { debug_assert(!t.frame_as_host(), "held still at tick \{i}") }
+          debug_assert(t.wanted_after() >= 1.0e299, "no timed wake for a held gesture")
+        }
+        t.back_raw(if cancel { 3 } else { 2 }, 224.0, t.time())
+        layered_frames(t, nav, if cancel { "cancel" } else { "commit" }, samples, fast)
+        debug_assert(nav.root_shows() != cancel, "gesture outcome")
+        debug_assert(t.idle_said().is_none(), "idle after release")
+      }
+      if fast {
+        debug_assert(samples.length() == baseline.length(), "same frames as shift")
+        for i, got in samples {
+          let old = baseline[i]
+          debug_assert(old.rects == got.rects, "veil and page rectangles at \{i}: \{old.rects.length()} vs \{got.rects.length()}")
+          debug_assert(old.cuts == got.cuts, "window clip at \{i}")
+          debug_assert(old.words == got.words, "visible words at \{i}")
+        }
+      }
+      nav.rise("modal")
+      t.run_for(move_most_ms)
+      debug_assert(nav.risen(), "sheet rose")
+      nav.pop()
+      t.run_for(move_most_ms)
+      nav.replace_tab("other")
+      t.frame(ms=20.0)
+      nav.replace_tab("root")
+      t.run_for(move_most_ms)
+      debug_assert(nav.top() == "root" && nav.swap_out is None, "interrupted tab")
+      t.dispose()
+    }
+  }
+
+  set_reduced_motion(None)
+}
+
+test "layered slides expose a nested list and restore the parked page" {
+  set_reduced_motion(Some(false))
+  for groups in [true, false] {
+    let nav = Nav::new("home")
+    let builds = signals::ref_new(0)
+    let sc = view::Scroll::list()
+    let t = Tester::tree(fn(root : view::View) {
+      nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, transition=NavTransition::layered(), keeps_made=true, tab_moves_slot=false, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) {
+          if p == "home" {
+            builds.v += 1
+            m.box(fn(panel) {
+              panel.width(320.0).height(480.0).shrink(0.0).clips(true)
+              panel.scrolls(sc, fn(body) {
+                for i in 0..<30 {
+                  body.box(fn(row) { row.height(40.0).shrink(0.0).words("row \{i}") })
+                }
+              })
+            })
+          } else {
+            m.words("detail")
+          }
+        }))
+      })
+    }, w=320.0, h=480.0, platform=2)
+    t.set_groups(groups)
+    t.frames(5, ms=16.0)
+    nav.push("detail")
+    layered_frames(t, nav, "over a list", [], groups)
+    debug_assert(!nav.root_shows() && t.rect_of("row 0") is None, "covered list parked")
+    nav.pop()
+    layered_frames(t, nav, "onto a list", [], groups)
+    debug_assert(builds.v == 1 && t.rect_of("row 0") is Some(_), "the same list returns: \{builds.v} builds, \{t.words().length()} words, \{groups}")
+    t.dispose()
+  }
+  set_reduced_motion(None)
+}

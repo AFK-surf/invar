@@ -4329,9 +4329,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         if nav_clipping.length() >= 1024 { st.oversized = true }
         nav_clipping.push((cid, cut_l, cut_r, text_runs.runs.length()))
         st.rare_open = st.rare_open | rm_nav_clip
-        push_clip_intersect(cx0, y, cx1, y + ch * s)
-        if clipping.length() >= 1024 { st.oversized = true }
-        clipping.push(cid)
+        // Keep all of a sliding page in its group, including the strip a pop will uncover.
+        if !(list_riding.v is Some(l) && l.id == cid) {
+          push_clip_intersect(cx0, y, cx1, y + ch * s)
+          if clipping.length() >= 1024 { st.oversized = true }
+          clipping.push(cid)
+        }
       }
       None => ()
     }
@@ -4482,6 +4485,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             } else {
               let island_a = a_eff
               self.island_painted(c, fn() { self.in_window(fn() { self.paint(i, island_a) }) })
+            }
+            // Old islands record text in window coordinates. Repaint those inside a
+            // sliding page so a strip opening up again can recover the trimmed runs.
+            if text_runs.on && has_nav_clips && list_riding.v is Some(l) && nav_clips.get(l.id) is Some(_) {
+              l.spoiled = true
             }
             self.island_in_list(k0)
           }

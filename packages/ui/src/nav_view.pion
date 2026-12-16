@@ -279,11 +279,35 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
       fn(pv, serial) {
         let k = serial.untracked()
         let entry = nav.entry(k)
-        pv
-        .over(view::Live::Is(true))
-        .shift(view::Live::By(fn() { nav.shift_of(k, fn() { pv.drawn_at() }, under_parallax=transition.under_parallax) }), ends=fn() { nav.shift_ends_of(k) })
-        // (going back off the stack, or covered as a page comes in over it: drawn only, from that moment)
+        // A page made as nodes can move as one. Old pages, sheets, waits and tab swaps keep
+        // their placement and paint bindings. Never let both transforms move the same page.
+        let layered = transition == NavTransition::layered() && signals::untracked(fn() { entry is Some(e) && made(e.page) is Some(_) })
+        let sliding = fn() {
+          if !layered { return false }
+          nav.said.get()
+          nav.shown.get()
+          nav.swap_said.get()
+          if nav.mode == 0 || (nav.mode != 3 && nav.t0 < 0.0) || nav.swap_out is Some(_) { return false }
+          let (top, beside) = nav.top_beside()
+          !top.rise && beside is Some(b) && (top.serial == k || b.serial == k)
+        }
+        // View::shift rounds half up on the host pixel grid before applying the parent scale.
+        let slide_x = fn(t : Double) {
+          let w = match pv.laid_size_told() { Some((w, _)) => w; None => 0.0 }
+          let dx = w * nav.shift_of(k, fn() { t }, under_parallax=transition.under_parallax).0
+          let sc = g().scale
+          if sc > 0.0 { (dx * sc + 0.5).floor() / sc } else { dx }
+        }
+        pv.over(true)
+        .shift(view::Live::By(fn() {
+          if sliding() { (0.0, 0.0) } else { nav.shift_of(k, fn() { pv.drawn_at() }, under_parallax=transition.under_parallax) }
+        }), ends=fn() { nav.shift_ends_of(k) })
         .presses(view::Live::By(fn() { nav.takes(k) }))
+        if layered {
+          signals::untracked(fn() { pv.laid_size_told() })
+          pv.slides(slide_x, fn() { nav.shift_ends_of(k) }, sliding=sliding)
+          pv.reacts(fn() { if sliding() && nav.mode == 3 { nav.finger.get() } else { -1.0 } }, fn(_) { pv.look_woke() })
+        }
         if transition.rise_under_scale != 1.0 {
           pv
           .scale(
@@ -307,10 +331,22 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         // (let go as it leaves the stack: what it made forgotten, the app told; let go with the stack's node, kept)
         let pv_id = pv.id()
         if transition.under_dim > 0.0 || transition.rise_dim > 0.0 || transition.edge_shadow {
-          nav_veils.put(pv_id, fn(x, y, w, h, now) { nav.veil_of(k, transition, x, y, w, h, now) })
+          nav_veils.put(pv_id, fn(x, y, w, h, now) { if sliding() { None } else { nav.veil_of(k, transition, x, y, w, h, now) } })
         }
         if transition.under_parallax < 1.0 {
-          nav_clips.put(pv_id, fn(x, w, now) { nav.clip_of(k, transition, x, w, now) })
+          nav_clips.put(pv_id, fn(x, w, now) {
+            if sliding() {
+              // A reused group has no paint walk to supply x and w. Recover the same
+              // snapped position from the stack, including its origin and scale.
+              guard nav.top_beside().1 is Some(b) && b.serial == k &&
+              s.tree.drawn_bounds(s.id()) is Some((sx, _, sw, _)) else { return None }
+              // Only the input binding subscribes to finger. A paint watch here would
+              // request another paint for every move, even with an independent veil.
+              nav.clip_of(k, transition, sx + signals::untracked(fn() { slide_x(now) }) * s.tree.drawn_scale(s.id()), sw, now)
+            } else {
+              nav.clip_of(k, transition, x, w, now)
+            }
+          })
         }
         pv.owns(fn() {
           nav_veils.remove(pv_id)
@@ -382,6 +418,9 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
             })
           }
         })
+        if layered {
+          nav.slide_veils(pv, k, transition, sliding)
+        }
       },
       // (covered made pages on the stack, those on the shelf (Nav::replace_kept), and those on the kept left
       // (Nav::try_park_left): put by at rest so layout cache is kept and bindings rest while not shown)

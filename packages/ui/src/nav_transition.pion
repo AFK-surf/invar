@@ -341,3 +341,52 @@ pub fn Nav::swap_state[P](self : Nav[P], serial : Int, now : () -> Double) -> (B
     (true, is_out, dclamp(dmax(0.0, gone) / self.swap_dur, 0.0, 1.0))
   }
 }
+
+///| The three possible overlays have fixed geometry. Only the active one has ink.
+///| Quantize after applying the cover, just as veil_of does.
+fn Nav::slide_veils[P](self : Nav[P], pv : view::View, k : Int, transition : NavTransition, sliding : () -> Bool) -> Unit {
+  for side in [0, 1, -1] {
+    pv.box(fn(v) {
+      if side == 0 {
+        v.over(true)
+      } else {
+        let edge = Some(0.0)
+        let free : Option[Double] = None
+        v.over(true, edges=if side == 1 { (edge, edge, free, edge) } else { (free, edge, edge, edge) }).width(1.0)
+      }
+      v.presses(false).ground(.By(fn() {
+        if !sliding() { return 0L }
+        let (top, _) = self.top_beside()
+        let role = if top.serial != k { 0 } else if (self.from_left)(top.page, top.under) { -1 } else { 1 }
+        if role == side { 0xFFL } else { 0L }
+      })).visual_look(alpha_only=true, fn(t) {
+        let max_alpha = if side == 0 { transition.under_dim } else { 0.08 }
+        let ink = nav_scrim_ink(max_alpha * (1.0 - dclamp(self.p_at(t), 0.0, 1.0)))
+        let next = if self.mode == 3 { look_by_input() } else if self.slide_clock_at(t) { -1.0 } else { 1.0e300 }
+        (ink.to_double() / 255.0, 0.0, 0.0, next)
+      })
+    })
+  }
+}
+
+///| The strip belongs to the window, outside the moving group. Restore it from the
+///| original stack on every look, including a reused group's first frame.
+fn nav_group_strip(id : view::NodeId, now : Double) -> Option[(Double, Double)] {
+  guard nav_clips.get(id) is Some(clip) && clip(0.0, 0.0, now) is Some((l, r, right)) else { return None }
+  let cut = (id, if right { -1.0e9 } else { l }, if right { r } else { 1.0e9 })
+  for i, e in nav_clips_now {
+    if e.0 == id {
+      nav_clips_now[i] = cut
+      return Some((l, r))
+    }
+  }
+  nav_clips_now.push(cut)
+  Some((l, r))
+}
+
+///| A flattened list has no header for list_looks to cut.
+fn nav_flat_strip(id : view::NodeId, now : Double, x0 : Double, x1 : Double) -> (Double, Double) {
+  if !nav_clips.is_empty() && nav_group_strip(id, now) is Some((l, r)) {
+    (dmax(x0, l), dmin(x1, r))
+  } else { (x0, x1) }
+}
