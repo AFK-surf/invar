@@ -779,6 +779,12 @@ int main(void) {
     CHECK(mb_screen_index_for_point(100.0, 0.0, stacked, 3, 1) == 2);
   }
 
+  CHECK(mb_win_embed_sys_key(0x79, 0, 0));  // F10 without Alt
+  CHECK(mb_win_embed_sys_key(0x27, 1u << 29, 0));  // Alt+Right
+  CHECK(!mb_win_embed_sys_key(0x27, 1u << 29, 1));  // Ctrl+Alt+Right
+  CHECK(!mb_win_embed_sys_key(0x51, 0x20100001u, 1));  // AltGr+Q
+  CHECK(!mb_win_embed_sys_key(0x27, 0xC14D0001u, 0));  // extended Right key-up
+
   // Physical non-modifier held-key tracking (packages/host/native/non_mod_keys.h).
   {
     MBNonModKeys ks = {0};

@@ -1772,7 +1772,7 @@ static int win_key_event_is_modifier(HWND h, WPARAM wp, LPARAM lp) {
   uint16_t vk = (uint16_t)wp;
   uint16_t resolved = 0;
   if (vk == VK_PROCESSKEY) {
-    UINT r = ImmGetVirtualKey(h);
+    UINT r = h ? ImmGetVirtualKey(h) : 0;
     if (!r || r == VK_PROCESSKEY) {
       UINT sc = (UINT)((lp >> 16) & 0xFF);
       if (sc) r = MapVirtualKeyW(((lp & (1L << 24)) ? 0xE000u : 0u) | sc, MAPVK_VSC_TO_VK_EX);
@@ -1930,6 +1930,68 @@ static void key_down(WPARAM vk) {
   }
   ws->cur_down_vk = prev_vk;
   ws->cur_down_active = prev_active;
+}
+
+// Return whether the window procedure should consume the message.
+static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
+  if (!is_sys) {
+    // (MBUI_FG_TRACE: a key at this window's procedure, its virtual key only where it is on a short list of keys
+    // that type nothing, win_key_trace.h; any other only as a key that came, no scan code ever: what the person
+    // types, an input method's keys too, stays out of the log)
+    if (win_fg_trace()) {
+      if (mb_win_trace_vk_named((unsigned)wp)) fprintf(stderr, "mbui-fg keydown wid=%d vk=%u\n", win_active, (unsigned)wp);
+      else fprintf(stderr, "mbui-fg keydown wid=%d vk=char\n", win_active);
+      fflush(stderr);
+    }
+    frame_before_key();
+  }
+  if (!win_key_event_is_modifier(h, wp, lp)) {
+    mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
+    (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
+  }
+  if (!is_sys && outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
+    outside_cb(MB_OUTSIDE_SPACE, 0, 1);
+  if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_now());
+  if (!is_sys) {
+    key_down(wp);
+    return 1;
+  }
+  // Alt with a key: a key catcher's shortcut (win_device.h)
+  if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
+    int cmods = 0;
+    int caught = catch_vk_code(wp, &cmods);
+    if (caught) {
+      win_held_record((uint16_t)wp, caught);
+      mb_cb.key(win_active, caught, cmods);
+      return 1;
+    }
+  }
+  if (wp == VK_LEFT && go_back()) return 1;
+  // Alt+Right: forward, the app's key (key_forward)
+  if (wp == VK_RIGHT) {
+    win_held_record((uint16_t)wp, 40);
+    mb_cb.key(win_active, 40, 0);
+    return 1;
+  }
+  // Shift+F10 arrives as WM_SYSKEYDOWN on Win32; dispatch canonical key_code_f10 (51) and suppress system menu bar.
+  if (wp == VK_F10 && mods_now() == 1 && ws->marked_len == 0) {
+    win_held_record((uint16_t)wp, 51);
+    mb_cb.key(win_active, 51, 1);
+    return 1;
+  }
+  return 0;
+}
+
+static int win_dispatch_vk_up(WPARAM wp, LPARAM lp, int is_sys) {
+  mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
+  if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
+  if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) {
+    mb_cb.key(win_active, 0, mods_now());
+    return !is_sys;
+  }
+  int32_t code = win_held_take((uint16_t)wp);
+  if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
+  return 0;
 }
 
 static void char_in(WCHAR c) {
@@ -3124,78 +3186,19 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
-      // (MBUI_FG_TRACE: a key at this window's procedure, its virtual key only where it is on a short list of keys
-      // that type nothing, win_key_trace.h; any other only as a key that came, no scan code ever: what the person
-      // types, an input method's keys too, stays out of the log)
-      if (win_fg_trace()) {
-        if (mb_win_trace_vk_named((unsigned)wp)) fprintf(stderr, "mbui-fg keydown wid=%d vk=%u\n", win_active, (unsigned)wp);
-        else fprintf(stderr, "mbui-fg keydown wid=%d vk=char\n", win_active);
-        fflush(stderr);
-      }
-      frame_before_key();
-      if (!win_key_event_is_modifier(h, wp, lp)) {
-        mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
-        (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
-      }
-      if (outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
-        outside_cb(MB_OUTSIDE_SPACE, 0, 1);
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_now());
-      key_down(wp); return 0;
-    case WM_KEYUP: {
-      mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
-      if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) { mb_cb.key(win_active, 0, mods_now()); return 0; }
-      int32_t code = win_held_take((uint16_t)wp);
-      if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
+    case WM_SYSKEYDOWN:
+      if (win_dispatch_vk_down(h, wp, lp, msg == WM_SYSKEYDOWN)) return 0;
       break;
-    }
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+      if (win_dispatch_vk_up(wp, lp, msg == WM_SYSKEYUP)) return 0;
+      break;
     case WM_MB_CAUGHT_KEY:
       if (catch_canvas()) mb_cb.key(win_active, (int32_t)wp, (int32_t)lp);
       return 0;
     case WM_MB_CAUGHT_KEY_UP:
       if (outside_cb && wp) outside_cb(MB_OUTSIDE_KEY_UP, (int32_t)wp, (int32_t)lp);
       return 0;
-    case WM_SYSKEYDOWN:
-      if (!win_key_event_is_modifier(h, wp, lp)) {
-        mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
-        (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
-      }
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_now());
-      // Alt with a key: a key catcher's shortcut (win_device.h)
-      if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
-        int cmods = 0;
-        int caught = catch_vk_code(wp, &cmods);
-        if (caught) {
-          win_held_record((uint16_t)wp, caught);
-          mb_cb.key(win_active, caught, cmods);
-          return 0;
-        }
-      }
-      if (wp == VK_LEFT && go_back()) return 0;
-      // Alt+Right: forward, the app's key (key_forward)
-      if (wp == VK_RIGHT) {
-        win_held_record((uint16_t)wp, 40);
-        mb_cb.key(win_active, 40, 0);
-        return 0;
-      }
-      // Shift+F10 arrives as WM_SYSKEYDOWN on Win32; dispatch canonical key_code_f10 (51) and suppress system menu bar.
-      if (wp == VK_F10 && mods_now() == 1 && ws->marked_len == 0) {
-        win_held_record((uint16_t)wp, 51);
-        mb_cb.key(win_active, 51, 1);
-        return 0;
-      }
-      break;
-    case WM_SYSKEYUP: {
-      mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
-      if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) {
-        mb_cb.key(win_active, 0, mods_now());
-      } else {
-        int32_t code = win_held_take((uint16_t)wp);
-        if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
-      }
-      break;
-    }
     case WM_XBUTTONUP:
       if (GET_XBUTTON_WPARAM(wp) == XBUTTON1) {
         if (go_back()) return TRUE;
@@ -4419,6 +4422,17 @@ void mb_embed_inject_key(int32_t wid, int32_t code, int32_t mods, int32_t is_up)
   win_put_back(back);
 }
 
+MB_EMBED_RECEIPT_API int32_t mb_embed_inject_vk(int32_t wid, uint32_t vk, uint32_t lparam, int32_t is_up) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
+  int back = win_active;
+  win_use(wid);
+  int is_sys = mb_win_embed_sys_key(vk, lparam, GetKeyState(VK_CONTROL) < 0);
+  int consumed = is_up ? win_dispatch_vk_up(vk, (LPARAM)lparam, is_sys)
+                       : win_dispatch_vk_down(ws->h, vk, (LPARAM)lparam, is_sys);
+  win_put_back(back);
+  return consumed;
+}
+
 void mb_embed_inject_text(int32_t wid,
                           int32_t kind,
                           const uint16_t *utf16,
@@ -4478,6 +4492,11 @@ int32_t mb_embed_get_ime_state(int32_t wid,
   if (out_w) *out_w = w->caret[2];
   if (out_h) *out_h = w->caret[3];
   return 1;
+}
+
+MB_EMBED_RECEIPT_API int32_t mb_embed_get_ime_action(int32_t wid) {
+  if (wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
+  return win_slots[wid].ime_action;
 }
 
 int32_t mb_embed_get_cursor(int32_t wid) {
@@ -7066,7 +7085,7 @@ int32_t mb_host_mods_held(void) { return mods_now(); }
 int32_t mb_host_non_mod_keys_held(void) {
   int32_t total = 0;
   for (int k = 0; k < MB_WINS; k++) {
-    if (win_slots[k].h) total += mb_non_mod_keys_count(&win_slots[k].phys_non_mod_keys);
+    if (win_slot_live(&win_slots[k])) total += mb_non_mod_keys_count(&win_slots[k].phys_non_mod_keys);
   }
   return total;
 }

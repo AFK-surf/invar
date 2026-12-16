@@ -184,6 +184,10 @@ int32_t mb_embed_release_texture_slot(int32_t wid, int32_t slot_idx, uint64_t ge
 void mb_embed_inject_pointer(int32_t wid, int32_t kind, double x, double y, int32_t button);
 void mb_embed_inject_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t mods);
 void mb_embed_inject_key(int32_t wid, int32_t code, int32_t mods, int32_t is_up);
+// Forward a focused host's Win32 virtual key and original key-message lParam on its UI thread.
+// F10 or Alt without Ctrl selects system-key handling. Forward committed text separately.
+// Returns 1 if consumed, or 0 for default window processing or an invalid slot.
+int32_t mb_embed_inject_vk(int32_t wid, uint32_t vk, uint32_t lparam, int32_t is_up);
 void mb_embed_inject_text(int32_t wid,
                           int32_t kind,
                           const uint16_t *utf16,
@@ -197,6 +201,8 @@ int32_t mb_embed_get_ime_state(int32_t wid,
                                double *out_y,
                                double *out_w,
                                double *out_h);
+// The slot's hostapi IME action (0 default, 3 number, 4 secret, 7 decimal). Invalid or closed slots return 0.
+int32_t mb_embed_get_ime_action(int32_t wid);
 int32_t mb_embed_get_cursor(int32_t wid);
 // Renderer-level headless DXGI shared-texture API (win_render.cpp)
 int mb_render_open_texture(int wid, int pw, int ph, int clear_bg);

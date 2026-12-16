@@ -137,6 +137,12 @@ static inline int mb_win_event_is_modifier(uint16_t vk, uint32_t lparam, uint16_
   return 0;
 }
 
+// System-key routing for input forwarded by a focused embedder. F10 is a system
+// key even without Alt. Ctrl+Alt (including AltGr) takes the ordinary key path.
+static inline int mb_win_embed_sys_key(uint32_t vk, uint32_t lparam, int ctrl_down) {
+  return vk == 0x79u || ((lparam & (1u << 29)) != 0u && !ctrl_down);
+}
+
 // Physical key identity from Win32 WM_KEYDOWN/WM_KEYUP (wParam, lParam).
 // Uses the 9-bit hardware scancode (bits 16..23 + bit 24 extended flag) when
 // present so WM_KEYDOWN(VK_PROCESSKEY) during IME composition pairs cleanly
