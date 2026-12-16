@@ -104,11 +104,16 @@ test "reset respects forced updates and prunes unwatched missing keys above thre
   let stop = effect(fn() -> Unit { list.get(0); runs[0] += 1 })
   let missing = effect(fn() -> Unit { list.get(1); () })
   for k in 2..<64 {
-    list.get(k)
+    let dispose = effect(fn() -> Unit { list.get(k); () })
+    dispose()
   }
   list.reset([0, 0], vals)
   bulk_check(list.said.length() == 64 && runs[0] == 2, "threshold preserves cached signals")
-  list.get(64)
+  let last = effect(fn() -> Unit { list.get(64); () })
+  bulk_check(list.said.length() == 3 && list.said_kept == 2, "miss sweeps before insertion")
+  last()
+  list.put(64, 1)
+  bulk_check(!list.said.contains(64), "put drops an unwatched signal")
   list.reset([0], vals)
   bulk_check(list.said.length() == 2 && list.said.contains(1) && runs[0] == 3, "keep watched keys")
   stop()
@@ -129,4 +134,152 @@ test "single key order edits handle the head and empty list" {
   bulk_check(list.keys() == [2], "drop head once")
   list.drop(2)
   bulk_check(list.keys().is_empty(), "drop last")
+}
+
+test "scrolling through missing and present keys bounds per-key signals without reset" {
+  let list : KeyedList[Int, Int] = keyed_list()
+  let members : Keyed[Int] = keyed()
+  let rows : Array[(Int, Int)] = []
+  for k in 0..<500 {
+    rows.push((k, k))
+    members.add(k)
+  }
+  list.put_many(rows)
+  let runs = [0, 0]
+  let missing = effect(fn() -> Unit { list.get(1000); runs[0] += 1 })
+  let present = effect(fn() -> Unit { list.get(0); runs[1] += 1 })
+  for i in 0..<1000 {
+    let k = 999 - i
+    let stop = effect(fn() -> Unit { list.get(k); members.has(k); () })
+    stop()
+  }
+  let n = list.said.length()
+  let m = members.said.length()
+  bulk_check(n <= 64 && m <= 64, "retained list=\{n}, members=\{m}")
+  list.put(1000, 1)
+  list.put_many([(0, 2), (1000, 2)])
+  list.drop(0)
+  let vals : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  vals.set(0, 3)
+  list.reset([0], vals)
+  bulk_check(runs == [4, 4], "both readers survive repeated sweeps")
+  missing()
+  present()
+}
+
+test "untracked keyed reads report only outside untracked and see batched edits" {
+  let list : KeyedList[Int, Int] = keyed_list()
+  let members : Keyed[Int] = keyed()
+  let hits = [0]
+  set_on_untracked_read(Some(fn(_n : ReactiveNode) -> Unit { hits[0] += 1 }))
+  let missing = list.get(1).is_none() && !members.has(1)
+  let hidden = untracked(fn() -> Bool { list.get(2).is_none() && !members.has(2) })
+  set_on_untracked_read(None)
+  bulk_check(missing && hidden && hits[0] == 2, "only top-level reads report")
+  batch(fn() -> Unit {
+    list.put(1, 42)
+    members.add(1)
+    bulk_check(list.get(1) == Some(42) && members.has(1), "batch sees additions")
+    list.drop(1)
+    members.remove(1)
+    bulk_check(list.get(1).is_none() && !members.has(1), "batch sees removals")
+  })
+  bulk_check(list.said.length() == 0 && members.said.length() == 0, "no signals cached")
+}
+
+test "membership edits discard unwatched signals and new readers see current membership" {
+  let members : Keyed[Int] = keyed()
+  let seen : Array[Bool] = []
+  let read = fn() -> Unit { seen.push(members.has(1)) }
+  let first = effect(read)
+  first()
+  members.add(1)
+  bulk_check(!members.said.contains(1), "add")
+  let second = effect(read)
+  second()
+  members.remove(1)
+  bulk_check(!members.said.contains(1), "remove")
+  let third = effect(read)
+  third()
+  members.set([1])
+  bulk_check(!members.said.contains(1) && seen == [false, true, false], "set")
+}
+
+test "pending probe reads survive keyed sweeps and writes" {
+  let list : KeyedList[Int, Int] = keyed_list()
+  let members : Keyed[Int] = keyed()
+  let pf = probe_enter()
+  for k in 0..<65 {
+    list.get(k)
+  }
+  let w = probe_commit_watch(pf, fn(_marked) { () })
+  list.put(0, 1)
+  bulk_check(w.is_stale(), "first list read survives sweep")
+  w.stop()
+  let pm = probe_enter()
+  for k in 0..<65 {
+    members.has(k)
+  }
+  let wm = probe_commit_watch(pm, fn(_marked) { () })
+  members.add(0)
+  bulk_check(wm.is_stale(), "first membership read survives sweep")
+  wm.stop()
+  let hits = [0]
+  let p = probe_enter()
+  list.get(0)
+  list.put(0, 2)
+  let a = probe_commit_watch(p, fn(marked) { if !marked { hits[0] += 1 } })
+  a.stop()
+  let q = probe_enter()
+  members.has(0)
+  members.remove(0)
+  let b = probe_commit_watch(q, fn(marked) { if !marked { hits[0] += 1 } })
+  b.stop()
+  bulk_check(hits[0] == 2, "writes during reads notify at commit")
+}
+
+test "bulk edits retain a hundred missing readers until disposal and shrink" {
+  let list : KeyedList[Int, Int] = keyed_list()
+  let members : Keyed[Int] = keyed()
+  let vals : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let keys : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  let runs : Array[Int] = []
+  let membership : Array[Int] = []
+  for i in 0..<100 {
+    let k = i
+    keys.push(k)
+    vals.set(k, k)
+    runs.push(0)
+    membership.push(0)
+    stops.push(effect(fn() -> Unit { list.get(k); runs[k] += 1 }))
+    stops.push(effect(fn() -> Unit { members.has(k); membership[k] += 1 }))
+  }
+  let others : Array[Int] = []
+  for i in 100..<104 {
+    vals.set(i, i)
+    others.push(i)
+    list.reset(others, vals)
+    members.set(others)
+    list.get(0)
+    members.has(0)
+  }
+  bulk_check(list.said_kept == 64 && members.said_kept == 64, "growth alone did not rescan")
+  keys.push(100)
+  list.reset(keys, vals)
+  members.set(keys)
+  for k in 0..<100 {
+    bulk_check(runs[k] == 2 && membership[k] == 2, "each key saw both insertions")
+  }
+  list.reset([100], vals)
+  members.set([100])
+  for k in 0..<100 {
+    bulk_check(runs[k] == 3 && membership[k] == 3, "each key saw both removals")
+  }
+  for stop in stops {
+    stop()
+  }
+  list.reset([], vals)
+  members.set([])
+  bulk_check(list.said.length() == 0 && members.said.length() == 0, "shrink sweeps missing keys")
 }
