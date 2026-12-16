@@ -3,7 +3,7 @@ import "collections"
 import "signals"
 import "view"
 
-// A list's rows' heights as they change (2026-10-30 the user: 
+// A list's rows' heights as they change (2026-10-30 the user:
 // ). The page gives its list its rows
 // each build, each by its key and its version (ListRows): from one build to the next the list itself works out what
 // came (a key new to it: its room opening from nothing), what went (a key gone: kept in the list as it last was while
@@ -43,8 +43,8 @@ fn RowSize::at(self : RowSize) -> Double {
 /// A row on the list's way, as it stood as the way last set out (another cause come, the way given another end): what
 /// was off of its height `to` then (`a`: as tall as it was then, less `to`), closing by the way's end as every row on
 /// it does, by the same share of it at every moment (way_share): so what is over and under them, the sum of theirs,
-/// goes one way to where it all comes to stand, the rows' heights shared out in it (2026-11-03 the user: 
-/// 
+/// goes one way to where it all comes to stand, the rows' heights shared out in it (2026-11-03 the user:
+///
 /// ). `before`: the way it was on till the way set out again later than now (a row's cause timed on: words sent
 /// leaving the composer), `a`, `to`, `start`, `end` and its speed's share as there. `k`: the share's speed as the way
 /// set out, as last known (RowCauses::way_k).
@@ -115,7 +115,7 @@ pub fn row_held_look(p : Double, ox? : Double, oy? : Double) -> Look {
 ///|
 /// What node `i` holds, coming or going where it is as far as `p` of it is open (row_held_look), as it is painted:
 /// grown and shrunk about the middle of what of it is drawn (its words, pictures, grounds), not of the box it is in,
-/// a page's width as it may be (2026-10-31 the user: 
+/// a page's width as it may be (2026-10-31 the user:
 /// ): a bubble to its side, a card under a post where it is. `top`: about the top of what it draws, not its middle
 /// down (what comes into a room opening below what was there, growing down into it with it as it opens).
 pub fn Ctx::held_look(self : Ctx, i : Int, p : Double, top? : Bool) -> Look {
@@ -523,10 +523,12 @@ fn RowCauses::way_k(self : RowCauses, frame : Int) -> Option[Double] {
   }
   let mut d = 0.0
   let mut v = 0.0
-  self.way_offs.each(fn(_, o) {
+  for i in 0..<self.way_offs.slot_len() {
+    guard self.way_offs.slot_live(i) else { continue }
+    let o = self.way_offs.slot_val(i)
     d = d + o.0
     v = v + o.1
-  })
+  }
   let len = self.end - self.start
   // (from rest where a row's content goes on the way itself (Ctx::row_way: a Move from its start, from rest), so that
   // its share and every other's are the same at every moment)
@@ -732,8 +734,8 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
       }
     }
     // the rows gone ahead of others (`moves`: a chat with news to its list's top): each leaves where it was, a copy of
- // it as it was, and comes where it is, as a row gone and a row new do (2026-10-31 the user: 
- // , not across the rows between, which it would cover)
+    // it as it was, and comes where it is, as a row gone and a row new do (2026-10-31 the user:
+    // , not across the rows between, which it would cover)
     // Those that moved are the fewest whose order changed: all but the most rows kept in the order they had (one gone
     // down past others moved, not each it passed, which only kept their order among themselves)
     if !same_keys {
@@ -792,16 +794,19 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
   // (coming or changing with another motion of its cause, told anew when and how long: words sent, timed once they
   // know their way)
   let retimed : Array[(String, RowSize, Double)] = []
-  self.causes.by.each(fn(k, cm) {
+  for i in 0..<self.causes.by.slot_len() {
+    guard self.causes.by.slot_live(i) else { continue }
+    let k = self.causes.by.slot_key(i)
+    let cm = self.causes.by.slot_val(i)
     let (cause, was) = cm
     // (when, only while it has not set out: one on its way goes on as it goes)
     let at = if cause.at() >= now { from(k).unwrap_or(cause.at()) } else { cause.at() }
     let now_ms = ms(k).unwrap_or(was)
     if cause is Goes(_) || (at == cause.at() && now_ms == was) {
-      return
+      continue
     }
     retimed.push((k, match cause { RowSize::Comes(_) => RowSize::Comes(at); _ => RowSize::Changed(at) }, now_ms))
-  })
+  }
   for r in retimed {
     self.causes.by.set(r.0, (r.1, r.2))
     moved = true
@@ -815,7 +820,11 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
   // usual way's share had it)
   if !retimed.is_empty() && self.causes.start > now {
     let mut start = now
-    self.causes.by.each(fn(_, cm) { start = dmax(start, cm.0.at()) })
+    for i in 0..<self.causes.by.slot_len() {
+      guard self.causes.by.slot_live(i) else { continue }
+      let cm = self.causes.by.slot_val(i)
+      start = dmax(start, cm.0.at())
+    }
     self.causes.start = start
   }
   self.given = true
@@ -823,12 +832,20 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
   if began {
     // (from the latest moment one sets out: now, or later where one's cause has it so: `from`)
     let mut start = now
-    self.causes.by.each(fn(_, cm) { start = dmax(start, cm.0.at()) })
+    for i in 0..<self.causes.by.slot_len() {
+      guard self.causes.by.slot_live(i) else { continue }
+      let cm = self.causes.by.slot_val(i)
+      start = dmax(start, cm.0.at())
+    }
     self.causes.start = start
     moved = true
   }
   let mut end = -1.0
-  self.causes.by.each(fn(_, cm) { end = dmax(end, cm.0.at() + cm.1) })
+  for i in 0..<self.causes.by.slot_len() {
+    guard self.causes.by.slot_live(i) else { continue }
+    let cm = self.causes.by.slot_val(i)
+    end = dmax(end, cm.0.at() + cm.1)
+  }
   if self.causes.by.is_empty() {
     self.causes.start = -1.0
     self.causes.own.clear()
@@ -1064,12 +1081,14 @@ pub fn ListRows::opening[T](self : ListRows[T], c : Ctx) -> Bool {
   // (by the end it was given: where another changed after it came, the rows' way it goes on is longer, the last of
   // its opening, most of it in view by then)
   let mut last = -1.0
-  self.causes.by.each(fn(_, cm) {
+  for i in 0..<self.causes.by.slot_len() {
+    guard self.causes.by.slot_live(i) else { continue }
+    let cm = self.causes.by.slot_val(i)
     match cm {
       (Comes(at), ms) if at + ms > now => last = dmax(last, at + ms)
       _ => ()
     }
-  })
+  }
   if last > now {
     c.shows_until(last)
     true

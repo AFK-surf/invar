@@ -300,16 +300,18 @@ fn picked_span_of_in(k : SelKey, of : view::NodeId) -> (Int, Int) {
 ///|
 /// Whether `picked.spans` currently has any non-empty span in `(tree_id, list, row_num)`.
 fn picked_row_has_any(tree_id : Int, list : view::NodeId, row_num : Int) -> Bool {
-  let found = signals::ref_new(false)
-  picked.spans.each(fn(k, s) {
-    if !found.v && s.a < s.b {
+  for i in 0..<picked.spans.slot_len() {
+    guard picked.spans.slot_live(i) else { continue }
+    let k = picked.spans.slot_key(i)
+    let s = picked.spans.slot_val(i)
+    if s.a < s.b {
       match k {
-        SelKey::Words(t, r_at, r_gen, Some(first_row), _) if t == tree_id && r_at == list.at && r_gen == list.gen && first_row == row_num => found.v = true
+        SelKey::Words(t, r_at, r_gen, Some(first_row), _) if t == tree_id && r_at == list.at && r_gen == list.gen && first_row == row_num => return true
         _ => ()
       }
     }
-  })
-  found.v
+  }
+  false
 }
 
 ///|
@@ -333,13 +335,16 @@ fn row_picked_reader(row_v : view::View, list : view::NodeId, number : () -> Int
           Option::None => {
             if picked_row_said.length() >= 64 {
               let gone : Array[(Int, view::NodeId, Int)] = []
-              picked_row_said.each(fn(k, entry) {
+              for i in 0..<picked_row_said.slot_len() {
+                guard picked_row_said.slot_live(i) else { continue }
+                let k = picked_row_said.slot_key(i)
+                let entry = picked_row_said.slot_val(i)
                 let (rs, sc) = entry
                 ignore(sc)
                 if !rs.watched() && !picked_row_has_any(k.0, k.1, k.2) {
                   gone.push(k)
                 }
-              })
+              }
               for k in gone {
                 picked_row_said.remove(k)
               }
@@ -366,40 +371,49 @@ fn row_picked_reader(row_v : view::View, list : view::NodeId, number : () -> Int
 /// is picked, words_picked_span), each paragraph whose span changed alone, at once.
 fn picked_told() -> Unit {
   let active_rows : collections::OrderedSet[(Int, view::NodeId, Int)] = collections::ordered_set_from_array_triple([])
-  let any = signals::ref_new(picked.all is Some(_))
-  picked.spans.each(fn(k, s) {
+  let mut any = picked.all is Some(_)
+  for i in 0..<picked.spans.slot_len() {
+    guard picked.spans.slot_live(i) else { continue }
+    let k = picked.spans.slot_key(i)
+    let s = picked.spans.slot_val(i)
     if s.a < s.b {
-      any.v = true
+      any = true
       match k {
         SelKey::Words(t, r_at, r_gen, Some(first_row), _) =>
         active_rows.insert((t, view::NodeId::{ at: r_at, gen: r_gen }, first_row))
         _ => ()
       }
     }
-  })
+  }
   // (something picked now where nothing was: each paragraph that was made while nothing was, and so follows nothing,
   // asked what of it is picked, and each held again while something is (words_picked_span); nothing picked, none asked)
   match view_app.v {
-    Some(tree) if any.v && !tree.runs_pickers_asked() => tree.runs_pickers_again(true)
+    Some(tree) if any && !tree.runs_pickers_asked() => tree.runs_pickers_again(true)
     _ => ()
   }
   signals::start_batch()
   let unread : Array[SelKey] = []
-  picked_spans_said.each(fn(k, entry) {
+  for i in 0..<picked_spans_said.slot_len() {
+    guard picked_spans_said.slot_live(i) else { continue }
+    let k = picked_spans_said.slot_key(i)
+    let entry = picked_spans_said.slot_val(i)
     let (s, sc) = entry
     s.set(picked_span_of_in(k, sc))
     if !s.watched() {
       unread.push(k)
     }
-  })
+  }
   let unread_rows : Array[(Int, view::NodeId, Int)] = []
-  picked_row_said.each(fn(rk, entry) {
+  for i in 0..<picked_row_said.slot_len() {
+    guard picked_row_said.slot_live(i) else { continue }
+    let rk = picked_row_said.slot_key(i)
+    let entry = picked_row_said.slot_val(i)
     let (s, sc) = entry
     s.set(active_rows.contains(rk) || picked_all_in(sc))
     if !s.watched() {
       unread_rows.push(rk)
     }
-  })
+  }
   picked_finger_said.v.set(picked.finger)
   picked_now_tell()
   cmd_sel_underline_update()
@@ -407,7 +421,7 @@ fn picked_told() -> Unit {
   // (nothing picked now where something was: what each paragraph's picker bound let go, each owed its picking again,
   // and every span and row said that none reads any more with it, each (0, 0) now: words_picked_span)
   let let_go = match view_app.v {
-    Some(tree) if !any.v && tree.runs_pickers_asked() => {
+    Some(tree) if !any && tree.runs_pickers_asked() => {
       tree.runs_pickers_again(false)
       true
     }
@@ -415,9 +429,19 @@ fn picked_told() -> Unit {
   }
   if let_go {
     unread.clear()
-    picked_spans_said.each(fn(k, entry) { if !entry.0.watched() { unread.push(k) } })
+    for i in 0..<picked_spans_said.slot_len() {
+      guard picked_spans_said.slot_live(i) else { continue }
+      let k = picked_spans_said.slot_key(i)
+      let entry = picked_spans_said.slot_val(i)
+      if !entry.0.watched() { unread.push(k) }
+    }
     unread_rows.clear()
-    picked_row_said.each(fn(rk, entry) { if !entry.0.watched() { unread_rows.push(rk) } })
+    for i in 0..<picked_row_said.slot_len() {
+      guard picked_row_said.slot_live(i) else { continue }
+      let rk = picked_row_said.slot_key(i)
+      let entry = picked_row_said.slot_val(i)
+      if !entry.0.watched() { unread_rows.push(rk) }
+    }
   }
   // (what no node reads any more let go)
   if picked_spans_said.length() > 64 || let_go {
@@ -475,11 +499,14 @@ fn words_picked_span(v : view::View) -> view::Live[(Int, Int)] {
         // make one each, picked_told lets go of none while what is picked holds)
         if picked_spans_said.length() >= 64 {
           let gone : Array[SelKey] = []
-          picked_spans_said.each(fn(gk, entry) {
+          for i in 0..<picked_spans_said.slot_len() {
+            guard picked_spans_said.slot_live(i) else { continue }
+            let gk = picked_spans_said.slot_key(i)
+            let entry = picked_spans_said.slot_val(i)
             if !entry.0.watched() {
               gone.push(gk)
             }
-          })
+          }
           for gk in gone {
             picked_spans_said.remove(gk)
           }
@@ -532,14 +559,17 @@ fn select_all_press_at(tree : view::Tree, x : Double, y : Double) -> Unit {
 /// order found only where two are left to choose between.
 fn tree_front_document(tree : view::Tree, at? : (Double, Double)) -> Option[view::NodeId] {
   let found : Array[(view::NodeId, Int, view::View)] = []
-  select_all_scopes.each(fn(sid, d) {
-    guard tree.view_of(d.owner) is Some(v) && !v.shown_nowhere() && tree.allows(d.owner) else { return }
+  for i in 0..<select_all_scopes.slot_len() {
+    guard select_all_scopes.slot_live(i) else { continue }
+    let sid = select_all_scopes.slot_key(i)
+    let d = select_all_scopes.slot_val(i)
+    guard tree.view_of(d.owner) is Some(v) && !v.shown_nowhere() && tree.allows(d.owner) else { continue }
     match at {
-      Some((x, y)) => if !tree_seen_holds(tree, v, x, y) { return }
+      Some((x, y)) => if !tree_seen_holds(tree, v, x, y) { continue }
       Option::None => ()
     }
     found.push((sid, tree.stack_of(d.owner), v))
-  })
+  }
   guard found.length() > 1 else {
     return if found.length() == 1 { Some(found[0].0) } else { Option::None }
   }

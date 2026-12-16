@@ -325,29 +325,33 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
   // (what the words picked now are of, where what showed them said them whole of it: tree_sels has said each found)
   let ofs : Array[String] = []
   match view_app.v {
-    Some(tree) =>
-    picked.spans.each(fn(k, s) {
-      if s.a >= s.b {
-        return
-      }
-      match picked_shown.get(k) {
-        Some((id, shown_of, _)) => {
-          let owner = match s.of {
-            Some(o) => Some(o)
-            None => shown_of
-          }
-          match owner {
-            Some(o) if !ofs.contains(o) =>
-            match tree.view_of(id) {
-              Some(v) if v.lent(picked_wholes) == Some(true) => ofs.push(o)
+    Some(tree) => {
+      for i in 0..<picked.spans.slot_len() {
+        guard picked.spans.slot_live(i) else { continue }
+        let k = picked.spans.slot_key(i)
+        let s = picked.spans.slot_val(i)
+        if s.a >= s.b {
+          continue
+        }
+        match picked_shown.get(k) {
+          Some((id, shown_of, _)) => {
+            let owner = match s.of {
+              Some(o) => Some(o)
+              None => shown_of
+            }
+            match owner {
+              Some(o) if !ofs.contains(o) =>
+              match tree.view_of(id) {
+                Some(v) if v.lent(picked_wholes) == Some(true) => ofs.push(o)
+                _ => ()
+              }
               _ => ()
             }
-            _ => ()
           }
+          _ => ()
         }
-        _ => ()
       }
-    })
+    }
     Option::None => ()
   }
   let laid = collections::arr_filter(sels, fn(t) {
@@ -364,10 +368,13 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
   }
   let new_spans : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
   // Retain off-screen spans only when confirmed to belong to the target `ofs` (or the same scope when `ofs` is empty).
-  picked.spans.each(fn(k, s) {
+  for i in 0..<picked.spans.slot_len() {
+    guard picked.spans.slot_live(i) else { continue }
+    let k = picked.spans.slot_key(i)
+    let s = picked.spans.slot_val(i)
     // (an empty paragraph scrolled away between those picked kept: a blank line as it is copied)
     if s.a >= s.b && s.text != "" {
-      return
+      continue
     }
     let keep = if !ofs.is_empty() {
       match s.of {
@@ -391,7 +398,7 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
     if keep {
       new_spans.set(k, { let base_1 : SelSpan = s; SelSpan::{ a: 0, b: utf16::len(s.text), text: base_1.text, at: refresh_at(k, s.at, s.row_depth), row_depth: base_1.row_depth, of: base_1.of, shape: base_1.shape, runs: base_1.runs } })
     }
-  })
+  }
   // (its ends on the first and the last paragraph with words, where their handles stand: an empty one at either end
   // has none to show; empty ones between kept, blank lines as it is copied)
   let mut first = laid[0]
@@ -593,11 +600,12 @@ pub fn Ctx::selection_by_finger(self : Ctx) -> Bool {
 ///|
 /// Whether (x, y) is on a handle of what a finger picked, as the last frame painted them.
 fn finger_end_at(x : Double, y : Double) -> Bool {
-  picked.finger &&
-  collections::arr_iter(finger_ends).any(fn(e) {
+  guard picked.finger else { return false }
+  for e in finger_ends {
     match e {
-      Some(h) => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h
-      None => false
+      Some(h) if x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h => return true
+      _ => ()
     }
-  })
+  }
+  false
 }

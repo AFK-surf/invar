@@ -1,0 +1,113 @@
+import "collections"
+import "view"
+
+fn hot_maps_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    halt::saying(what, loc="ui_hot_maps_zero_iter_test.pion")
+  }
+}
+
+test "readback retires old watches and target replay preserves live insertion order" {
+  let c = Ctx::new()
+  c.frame_no = 2
+  for id in [7, 3, 9] {
+    c.laid_watch.set(id, 1)
+    c.laid_rects.set(id, (0.0, 0.0, 3.0, 4.0))
+    c.points.set(id, true)
+    c.passes.set(id, false)
+  }
+  c.laid_watch.remove(3)
+  c.laid_watch.set(9, 2)
+  c.reads_after_layout()
+  hot_maps_check(!c.laid_rects.contains(7) && c.laid_rects.contains(3) && c.laid_rects.contains(9), "watch expiry")
+  c.points.remove(3)
+  c.points.set(3, false)
+  c.passes.remove(3)
+  hot_maps_check(c.points.slot_len() > c.points.length(), "missing hole")
+  c.targets_again()
+  hot_maps_check(c.next_points.keys() == [7, 9, 3] && c.next_points.get(3) == Some(false), "reinserted target")
+  hot_maps_check(c.next_passes.keys() == [7, 9], "removed target")
+}
+
+test "a due callback can cancel a later callback already collected" {
+  let c = Ctx::new()
+  let ran : Array[Int] = []
+  c.clock = 2.0
+  dues.set(-7301, Due::{ at: 2.0, later: false, loc: "", f: fn() { ran.push(2) } })
+  dues.set(-7302, Due::{ at: 1.0, later: false, loc: "", f: fn() { ran.push(1); dues.remove(-7301) } })
+  c.dues_frame_start()
+  hot_maps_check(ran == [1] && !dues.contains(-7302), "timer cancellation")
+}
+
+test "row speed and departure diagnostics skip removed causes" {
+  let c = fresh_row_causes()
+  c.start = 0.0
+  c.end = 10.0
+  c.way_offs.set("gone", (10.0, -1.0))
+  c.way_offs.set("still", (1.0, 0.0))
+  c.way_offs.remove("gone")
+  hot_maps_check(c.way_k(0) == Some(0.0), "removed speed")
+  c.by.set("a", (RowSize::Goes(0.0), 5.0))
+  c.by.set("b", (RowSize::Comes(1.0), 5.0))
+  hot_maps_check(!rows_only_leaving(c), "arrival after departure")
+  c.by.remove("b")
+  hot_maps_check(rows_only_leaving(c), "departure alone")
+  c.by.remove("a")
+  hot_maps_check(!rows_only_leaving(c) && rows_seen_text([]) == "", "empty diagnostics")
+}
+
+test "message planners keep positions and defer newly registered channels" {
+  let a = "hot-maps-a"
+  let b = "hot-maps-b"
+  let ran : Array[Int] = []
+  let before = messages_in.length()
+  message_supersede.set(a, fn(items) {
+    ran.push(items.length())
+    message_supersede.set(b, fn(_) { ran.push(-1); [] })
+    [2, -1, -1, -1]
+  })
+  message_ahead.set(a, fn(items) { ran.push(items.length()) })
+  messages_take_now([(a, "first", None, 0), (a, "stale", None, -1), (a, "last", None, 0), (b, "other", None, 0)])
+  message_supersede.remove(a)
+  message_supersede.remove(b)
+  message_ahead.remove(a)
+  let added = messages_in.length() - before
+  while messages_in.length() > before {
+    messages_in.pop()
+  }
+  hot_maps_check(ran == [4, 2] && added == 2, "supersession, epoch and registration order")
+}
+
+test "key-up counts ignore deleted windows and selection respects row and handle edges" {
+  let before = key_up_debug_counts()
+  let listener = WindowKeyUpSlot::{ id: 1, handler: fn(_, _) { false } }
+  window_key_up_by_win.set(-7201, [listener])
+  window_key_up_by_win.set(-7202, [listener, listener])
+  window_key_up_by_win.remove(-7201)
+  let after = key_up_debug_counts()
+  window_key_up_by_win.remove(-7202)
+  hot_maps_check(after.2 == before.2 + 2 && key_up_debug_counts() == before, "window listeners")
+  let spans = picked.spans
+  let finger = picked.finger
+  let first = finger_ends[0]
+  let last = finger_ends[1]
+  picked.spans = collections::ordered_map_new()
+  let list = view::NodeId::{ at: 4, gen: 2 }
+  let span = SelSpan::{ a: 0, b: 1, text: "a", at: [], row_depth: 0, of: None, shape: None, runs: [] }
+  let gone = SelKey::Words(1, 4, 2, Some(2), "gone")
+  picked.spans.set(gone, span)
+  picked.spans.set(SelKey::Words(1, 4, 2, Some(3), "here"), span)
+  picked.spans.remove(gone)
+  let rows = !picked_row_has_any(1, list, 2) && picked_row_has_any(1, list, 3)
+  finger_ends[0] = None
+  finger_ends[1] = Some(FingerEnd::{ x: 1.0, y: 2.0, w: 3.0, h: 4.0, ex: 0.0, ey: 0.0 })
+  picked.finger = true
+  let edges = finger_end_at(1.0, 2.0) && !finger_end_at(4.0, 2.0) && !finger_end_at(1.0, 6.0)
+  picked.finger = false
+  let hidden = !finger_end_at(1.0, 2.0)
+  picked.spans = spans
+  picked.finger = finger
+  finger_ends[0] = first
+  finger_ends[1] = last
+  hot_maps_check(rows && edges && hidden, "row identity and half-open finger bounds")
+}

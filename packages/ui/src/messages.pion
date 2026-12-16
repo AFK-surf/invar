@@ -485,7 +485,7 @@ fn messages_in_blocks_take() -> Bool {
     // (`m.deferred`) or a consumer actually executed inside a live supersession interval covering
     // `m.order`, or an already-started legacy `ahead` atomic group.
     let must_finish_here = must_commit_at(m.order) ||
-      (m.ahead_group > 0 && frame_said_atomic_group.v == m.ahead_group)
+    (m.ahead_group > 0 && frame_said_atomic_group.v == m.ahead_group)
     return m.deferred || must_finish_here
   }
   false
@@ -1022,7 +1022,7 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
   let cached_len = messages_planned_len()
   let used_cached_plan = cached_len > 0 && base + cached_len <= messages_staged.length()
   let mut skip_target : Array[Int] = []
-  let ran_supersede = signals::ref_new(false)
+  let mut ran_supersede = false
   if used_cached_plan {
     messages_slow_copy_deferred.v = false
     // Keep the full already-planned staged prefix intact so tighter next-frame count caps never
@@ -1116,11 +1116,16 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
   // 1. Unified per-channel supersession plan: skip channels already planned for this staged window,
   //    and stop between channels once the shared frame deadline is exceeded so two independent
   //    costly planners never stack inside the same frame.
-  let planners_yielded = signals::ref_new(false)
+  // As in OrderedMap::each, bound the scan before callbacks. Registrations may
+  // replace later handlers, but newly appended channels wait for the next pass.
+  let mut planners_yielded = false
   if !taping() && !message_supersede.is_empty() {
-    message_supersede.each(fn(ch, f) {
-      if planners_yielded.v || messages_planned_channels.contains(ch) {
-        return
+    for i in 0..<message_supersede.slot_len() {
+      guard message_supersede.slot_live(i) else { continue }
+      let ch = message_supersede.slot_key(i)
+      let f = message_supersede.slot_val(i)
+      if planners_yielded || messages_planned_channels.contains(ch) {
+        continue
       }
       let mut present = false
       for k in 0..<win_len {
@@ -1131,11 +1136,11 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
         }
       }
       if !present {
-        return
+        continue
       }
-      if (ran_supersede.v || tree_frame_work_units() > 0) && frame_budget_exceeded_now() {
-        planners_yielded.v = true
-        return
+      if (ran_supersede || tree_frame_work_units() > 0) && frame_budget_exceeded_now() {
+        planners_yielded = true
+        continue
       }
       let view_arr : Array[Option[(String, Option[Bytes])]] = []
       for k in 0..<win_len {
@@ -1146,7 +1151,7 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
           view_arr.push(Option::None)
         }
       }
-      ran_supersede.v = true
+      ran_supersede = true
       match view_app.v {
         Some(tree) => tree.note_frame_work_done()
         Option::None => ()
@@ -1166,13 +1171,13 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
         }
       }
       if frame_budget_exceeded_now() {
-        planners_yielded.v = true
+        planners_yielded = true
       }
-    })
+    }
   }
   // If planning `on_messages_supersede` exhausted the shared frame deadline (or deferred remaining
   // channels), persist the computed offsets + planned channel set and yield BEFORE running callbacks.
-  if planners_yielded.v || (ran_supersede.v && frame_budget_exceeded_now()) {
+  if planners_yielded || (ran_supersede && frame_budget_exceeded_now()) {
     messages_planned_skip.clear()
     messages_planned_head.v = 0
     for k in 0..<win_len {
@@ -1234,7 +1239,10 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
           let t = skip_target[k]
           t > k && channel_epoch(messages_staged[base + t].0) == messages_staged[base + t].3
         }
-        message_ahead.each(fn(ch, ahead) {
+        for i in 0..<message_ahead.slot_len() {
+          guard message_ahead.slot_live(i) else { continue }
+          let ch = message_ahead.slot_key(i)
+          let ahead = message_ahead.slot_val(i)
           let mut present = false
           for k in 0..<(ahead_last + 1) {
             let m = messages_staged[base + k]
@@ -1258,7 +1266,7 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
             }
             ahead(arr)
           }
-        })
+        }
       }
       let mut k = 0
       while k <= ahead_last {
@@ -1347,7 +1355,7 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
     if stopped_on_budget && stopped_at < win_len {
       if used_cached_plan && messages_planned_len() >= win_len {
         messages_planned_head.v += stopped_at
-      } else if ran_supersede.v {
+      } else if ran_supersede {
         messages_planned_skip.clear()
         messages_planned_head.v = 0
         for j in stopped_at..<win_len {
@@ -1551,9 +1559,23 @@ fn messages_take(came : Array[(String, String, Option[Bytes], Int)], more~ : Boo
 fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit {
   let skip = Array::make(came.length(), false)
   if messages_in_empty() && message_supersede.length() > 0 && !taping() {
-    message_supersede.each(fn(channel, supersede) {
-      if collections::arr_iter(came).any(fn(m) { m.0 == channel && channel_epoch(m.0) == m.3 }) {
-        let sup = supersede(collections::arr_map(came, fn(m) { if m.0 == channel && channel_epoch(m.0) == m.3 { Some((m.1, m.2)) } else { None } }))
+    for i in 0..<message_supersede.slot_len() {
+      guard message_supersede.slot_live(i) else { continue }
+      let channel = message_supersede.slot_key(i)
+      let supersede = message_supersede.slot_val(i)
+      let mut present = false
+      for m in came {
+        if m.0 == channel && channel_epoch(m.0) == m.3 {
+          present = true
+          break
+        }
+      }
+      if present {
+        let arr : Array[Option[(String, Option[Bytes])]] = Array::with_capacity(came.length())
+        for m in came {
+          arr.push(if m.0 == channel && channel_epoch(m.0) == m.3 { Some((m.1, m.2)) } else { None })
+        }
+        let sup = supersede(arr)
         for k in 0..<came.length() {
           if came[k].0 == channel && channel_epoch(channel) == came[k].3 && k < sup.length() {
             let target = sup[k]
@@ -1563,11 +1585,14 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
           }
         }
       }
-    })
+    }
   }
   // (what comes after each, shown first to a channel that asks, as it sees it: on_messages_ahead)
   if messages_in_empty() && message_ahead.length() > 0 && !taping() {
-    message_ahead.each(fn(channel, ahead) {
+    for i in 0..<message_ahead.slot_len() {
+      guard message_ahead.slot_live(i) else { continue }
+      let channel = message_ahead.slot_key(i)
+      let ahead = message_ahead.slot_val(i)
       let mut present = false
       for k, m in came {
         if !skip[k] && m.0 == channel && channel_epoch(m.0) == m.3 {
@@ -1589,7 +1614,7 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
         }
         ahead(arr)
       }
-    })
+    }
   }
   // (what changes only signals taken now, in the order they came, till one is left for its handler: messages_in)
   for k, m in came {

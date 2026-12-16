@@ -233,7 +233,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
         // (a row of it gone on the list's way, none come: what was at its end left with nothing in its place)
         let left = match st.causes {
           Some(c) =>
-          collections::ordered_map_iter_lazy(c.by).any(fn(kc) { kc.1 .0 is Goes(_) }) && !collections::ordered_map_iter_lazy(c.by).any(fn(kc) { kc.1 .0 is Comes(_) })
+          rows_only_leaving(c)
           Option::None => false
         }
         rows_steady_return(key, now, y - seen[seen.length() - 1].2, period, left=left, faint=faint)
@@ -273,12 +273,17 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
             let why = match st.causes {
               Some(c) => {
                 let a : Array[String] = []
-                c.by.each(fn(k, cm) { a.push(k + "=" + (match cm.0 { RowSize::Comes(t) => "comes@\{t.to_string()}"; RowSize::Goes(t) => "goes@\{t.to_string()}"; RowSize::Changed(t) => "changed@\{t.to_string()}" }) + "/\{cm.1.to_string()}") })
+                for i in 0..<c.by.slot_len() {
+                  guard c.by.slot_live(i) else { continue }
+                  let k = c.by.slot_key(i)
+                  let cm = c.by.slot_val(i)
+                  a.push(k + "=" + (match cm.0 { RowSize::Comes(t) => "comes@\{t.to_string()}"; RowSize::Goes(t) => "goes@\{t.to_string()}"; RowSize::Changed(t) => "changed@\{t.to_string()}" }) + "/\{cm.1.to_string()}")
+                }
                 " causes[" + a.join(" ") + "] way \{c.start.to_string()}-\{c.end.to_string()}"
               }
               Option::None => ""
             }
-            out.push("row " + key + " (list " + st.named + ") " + f + " seen=[\{collections::arr_map(seen, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]" + why)
+            out.push("row " + key + " (list " + st.named + ") " + f + " seen=[\{rows_seen_text(seen)}]" + why)
             said = true
           }
           Option::None => ()
@@ -409,7 +414,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
             match fault {
               Some(f) => {
                 out.push("row " + key + " (list " + tl.named + ") " + f +
-                  " seen=[\{collections::arr_map(seen, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]",)
+                  " seen=[\{rows_seen_text(seen)}]",)
                 said = true
               }
               Option::None => ()
@@ -417,14 +422,23 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
           }
         }
       }
-      laids_now.each(fn(k, w) { rows_steady.laids.set(k, w) })
+      for i in 0..<laids_now.slot_len() {
+        guard laids_now.slot_live(i) else { continue }
+        let k = laids_now.slot_key(i)
+        let w = laids_now.slot_val(i)
+        rows_steady.laids.set(k, w)
+      }
     }
     Option::None => ()
   }
   rows_steady.judged = now
   // (rows gone: forgotten)
   let gone : Array[String] = []
-  rows_steady.seen.each(fn(k, _) { if !here.contains(k) { gone.push(k) } })
+  for i in 0..<rows_steady.seen.slot_len() {
+    guard rows_steady.seen.slot_live(i) else { continue }
+    let k = rows_steady.seen.slot_key(i)
+    if !here.contains(k) { gone.push(k) }
+  }
   for k in gone {
     rows_steady.seen.remove(k)
   }
@@ -633,4 +647,25 @@ fn Tester::hold_rows_steady(self : Tester) -> Unit {
       halt::saying(said, loc="rows_steady.pion:646:7")
     }
   }
+}
+
+fn rows_only_leaving(c : RowCauses) -> Bool {
+  let mut leaving = false
+  for i in 0..<c.by.slot_len() {
+    guard c.by.slot_live(i) else { continue }
+    match c.by.slot_val(i).0 {
+      RowSize::Comes(_) => return false
+      RowSize::Goes(_) => leaving = true
+      _ => ()
+    }
+  }
+  leaving
+}
+
+fn rows_seen_text(seen : Array[(Double, Double, Double)]) -> String {
+  let parts : Array[String] = Array::with_capacity(seen.length())
+  for s in seen {
+    parts.push("(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})")
+  }
+  parts.join(", ")
 }

@@ -71,11 +71,14 @@ pub fn Tester::drawlist_images(self : Tester) -> Array[(Int, String, Bytes)] {
 /// The images drawn in the last frame, in the order the instances first draw them: (id, source, px).
 fn drawn_images(c : Ctx) -> Array[(Int, String, Int)] {
   let by_id : collections::OrderedMap[Int, (String, Int)] = collections::ordered_map_new()
-  image_cache.each(fn(src, es) {
+  for i in 0..<image_cache.slot_len() {
+    guard image_cache.slot_live(i) else { continue }
+    let src = image_cache.slot_key(i)
+    let es = image_cache.slot_val(i)
     for e in es {
       by_id.set(e.id, (src, e.px))
     }
-  })
+  }
   let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let out : Array[(Int, String, Int)] = []
   for k in 0..<c.ninst {
@@ -138,47 +141,35 @@ fn font_and_text(sk : String) -> Option[((Double, Int, Int), String)] {
 /// What glyph `key` is, by the kept text: (font, cluster, words), by the rule the format says.
 fn glyph_names() -> collections::OrderedMap[Int, ((Double, Int, Int), Int, String)] {
   let named : collections::OrderedMap[Int, ((Double, Int, Int), Int, String)] = collections::ordered_map_new()
-  // shorter words, then words before in UTF-16 order, then a lower cluster; by themselves (-1) before any
-  let better = fn(a : ((Double, Int, Int), Int, String), b : ((Double, Int, Int), Int, String)) -> Bool {
-    if (a.1 < 0) != (b.1 < 0) {
-      a.1 < 0
-    } else if utf16::len(a.2) != utf16::len(b.2) {
-      utf16::len(a.2) < utf16::len(b.2)
-    } else if a.2 != b.2 {
-      a.2 < b.2
-    } else {
-      a.1 < b.1
-    }
-  }
-  let put = fn(key : Int, name : ((Double, Int, Int), Int, String)) {
-    match named.get(key) {
-      Some(was) if !better(name, was) => ()
-      _ => named.set(key, name)
-    }
-  }
   match text_table.v {
     Some(t) => {
-      t.keys.each(fn(sk, key) {
+      for i in 0..<t.keys.slot_len() {
+        guard t.keys.slot_live(i) else { continue }
+        let sk = t.keys.slot_key(i)
+        let key = t.keys.slot_val(i)
         match font_and_text(sk) {
-          Some((font, text)) => put(key, (font, -1, text))
+          Some((font, text)) => put_glyph_name(named, key, (font, -1, text))
           Option::None => ()
         }
-      })
-      t.shapes.each(fn(sk, r) {
+      }
+      for i in 0..<t.shapes.slot_len() {
+        guard t.shapes.slot_live(i) else { continue }
+        let sk = t.shapes.slot_key(i)
+        let r = t.shapes.slot_val(i)
         match font_and_text(sk) {
           Some((font, text)) => {
             let mut k = 0
             while k * 4 + 3 < r.length() {
               let key = r[k * 4 + 3].to_int()
               if key >= 0 {
-                put(key, (font, k, text))
+                put_glyph_name(named, key, (font, k, text))
               }
               k = k + 1
             }
           }
           Option::None => ()
         }
-      })
+      }
     }
     Option::None => ()
   }
@@ -455,5 +446,24 @@ fn dl_number(w : String) -> Option[Double] {
   match (match codec::parse_json(w) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Number(d, _)) => Some(d)
     _ => Option::None
+  }
+}
+
+// shorter words, then words before in UTF-16 order, then a lower cluster; by themselves (-1) before any
+fn glyph_name_better(a : ((Double, Int, Int), Int, String), b : ((Double, Int, Int), Int, String)) -> Bool {
+  if (a.1 < 0) != (b.1 < 0) {
+    a.1 < 0
+  } else if utf16::len(a.2) != utf16::len(b.2) {
+    utf16::len(a.2) < utf16::len(b.2)
+  } else if a.2 != b.2 {
+    a.2 < b.2
+  } else {
+    a.1 < b.1
+  }
+}
+fn put_glyph_name(named : collections::OrderedMap[Int, ((Double, Int, Int), Int, String)], key : Int, name : ((Double, Int, Int), Int, String)) -> Unit {
+  match named.get(key) {
+    Some(was) if !glyph_name_better(name, was) => ()
+    _ => named.set(key, name)
   }
 }

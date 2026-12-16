@@ -82,11 +82,14 @@ fn Ctx::left_out_after_layout(self : Ctx) -> Unit {
     }
   }
   let moved : Array[String] = []
-  self.left_reads.each(fn(id, r) {
+  for i in 0..<self.left_reads.slot_len() {
+    guard self.left_reads.slot_live(i) else { continue }
+    let id = self.left_reads.slot_key(i)
+    let r = self.left_reads.slot_val(i)
     if self.left_ids.contains(id) != r.0 {
       moved.push("left_out of box \{id}, read at \{r.1}")
     }
-  })
+  }
   self.left_reads.clear()
   for m in moved {
     self.read_changed(m)
@@ -185,7 +188,12 @@ fn Ctx::reads_after_layout(self : Ctx) -> Unit {
   }
   if !self.laid_watch.is_empty() {
     let gone = []
-    self.laid_watch.each(fn(id, at) { if at < self.frame_no { gone.push(id) } })
+    for i in 0..<self.laid_watch.slot_len() {
+      guard self.laid_watch.slot_live(i) else { continue }
+      let id = self.laid_watch.slot_key(i)
+      let at = self.laid_watch.slot_val(i)
+      if at < self.frame_no { gone.push(id) }
+    }
     for id in gone {
       self.laid_watch.remove(id)
       self.laid_rects.remove(id)
@@ -200,7 +208,12 @@ fn Ctx::reads_after_layout(self : Ctx) -> Unit {
   // what the boxes asked show across (Ctx::shown_across), those no frame before this asked let go
   if !self.shown_watch.is_empty() {
     let gone = []
-    self.shown_watch.each(fn(id, at) { if at.0 < self.frame_no { gone.push(id) } })
+    for i in 0..<self.shown_watch.slot_len() {
+      guard self.shown_watch.slot_live(i) else { continue }
+      let id = self.shown_watch.slot_key(i)
+      let at = self.shown_watch.slot_val(i)
+      if at.0 < self.frame_no { gone.push(id) }
+    }
     for id in gone {
       self.shown_watch.remove(id)
       self.shown_spans.remove(id)
@@ -231,12 +244,18 @@ fn Ctx::reads_after_layout(self : Ctx) -> Unit {
     }
     Option::None => ()
   }
-  self.laid_reads.each(fn(id, r) {
+  for i in 0..<self.laid_reads.slot_len() {
+    guard self.laid_reads.slot_live(i) else { continue }
+    let id = self.laid_reads.slot_key(i)
+    let r = self.laid_reads.slot_val(i)
     if self.laid_rects.get(id) != r.0 {
       moved.push("laid_rect of box \{id}, read at \{r.1}")
     }
-  })
-  self.size_reads.each(fn(id, r) {
+  }
+  for i in 0..<self.size_reads.slot_len() {
+    guard self.size_reads.slot_live(i) else { continue }
+    let id = self.size_reads.slot_key(i)
+    let r = self.size_reads.slot_val(i)
     let now = match self.laid_rects.get(id) {
       Some((_, _, w, h)) => Some((w, h))
       Option::None => None
@@ -244,32 +263,44 @@ fn Ctx::reads_after_layout(self : Ctx) -> Unit {
     if now != r.0 {
       moved.push("laid_size of box \{id}, read at \{r.1}")
     }
-  })
-  self.place_reads.each(fn(id, r) {
+  }
+  for i in 0..<self.place_reads.slot_len() {
+    guard self.place_reads.slot_live(i) else { continue }
+    let id = self.place_reads.slot_key(i)
+    let r = self.place_reads.slot_val(i)
     if self.list_place_of(id) != r.1 {
       moved.push("list_place \"\{r.0}\"")
     }
-  })
+  }
   for r in self.info_reads {
     if (r.1)() {
       moved.push("list_info \"\{r.0}\"")
     }
   }
-  self.row_reads.each(fn(k, r) {
+  for i in 0..<self.row_reads.slot_len() {
+    guard self.row_reads.slot_live(i) else { continue }
+    let k = self.row_reads.slot_key(i)
+    let r = self.row_reads.slot_val(i)
     if self.list_row_height_of(k.0, k.1) != r.1 {
       moved.push("list_row_height \"\{r.0}\" \{k.1}")
     }
-  })
-  self.words_reads.each(fn(key, was) {
+  }
+  for i in 0..<self.words_reads.slot_len() {
+    guard self.words_reads.slot_live(i) else { continue }
+    let key = self.words_reads.slot_key(i)
+    let was = self.words_reads.slot_val(i)
     if words_kept.contains(key) != was {
       moved.push("words_of \"\{key}\" (laid out or gone)")
     }
-  })
-  self.words_shape_reads.each(fn(key, was) {
+  }
+  for i in 0..<self.words_shape_reads.slot_len() {
+    guard self.words_shape_reads.slot_live(i) else { continue }
+    let key = self.words_shape_reads.slot_key(i)
+    let was = self.words_shape_reads.slot_val(i)
     if words_kept.contains(key) != was {
       moved.push("words_shape_of \"\{key}\" (laid out or gone)")
     }
-  })
+  }
   // Preserve the converged build's list reads for a possible scroll-only frame. The ordinary readback arrays are
   // cleared below for the next build, including when the last build read nothing of any list.
   self.list_fast_reads()
