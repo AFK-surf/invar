@@ -1,0 +1,77 @@
+import "hostapi"
+
+///|
+test "web zoom skips measuring printable ASCII again to get its raster keys" {
+  for platform in [4, 0] {
+    let t = Tester::new(fn(_) { () }, w=300.0, h=200.0, platform=platform)
+    let was = words_zoom.v
+    words_zoom.v = 1.189207115002721
+    for value in ["AV 12 ffi!", "a\u{301}b", "AB汉字", "a\tb"] {
+      let s = shape(value, 17.0, 400)
+      fake_shape_calls.v = Some(0)
+      let keys = zoomed_keys(value, s, 17.0, 400, 0, 0.0).unwrap_or([])
+      let measured = fake_shape_calls.v.unwrap_or(-1)
+      fake_shape_calls.v = None
+      let expected = shape(value, 17.0 * words_zoom.v, 400)
+      debug_assert(keys.length() == expected.count(), "zoom cluster count")
+      for i in 0..<keys.length() {
+        debug_assert(keys[i] == expected.keys[i], "zoom key at \{i}")
+      }
+      if platform == 4 && value == "AV 12 ffi!" {
+        debug_assert(measured == 0, "web zoom remeasured ASCII \{measured} times")
+      } else {
+        debug_assert(measured > 0, "preserve shaping for other hosts and complex text")
+      }
+    }
+    words_zoom.v = was
+    t.dispose()
+  }
+}
+
+///|
+test "web zoom shares keys only within a raster font and drops them with its shapes" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=200.0, platform=4)
+  let s = shape("AA 1", 16.0, 400)
+  let h = hostapi::host()
+  let key = h.text_key
+  let seen : Array[(String, Double, Int, Int)] = []
+  h.text_key = fn(c, size, weight, style) {
+    seen.push((c, size, weight, style))
+    seen.length()
+  }
+  let was = words_zoom.v
+  words_zoom.v = 2.0
+  let keys = fn() { zoomed_keys("AA 1", s, 16.0, 400, hostapi::style_tabular, 0.5).unwrap_or([]) }
+  let a = keys()
+  debug_assert(a[0] == 1 && a[1] == 1 && a[2] == -1 && a[3] == 2, "two distinct keys and no ink for a space")
+  debug_assert(seen[0] == ("A", 32.0, 400, hostapi::style_tabular | hostapi::style_no_ligatures), "raster style")
+  debug_assert(keys()[0] == 1 && seen.length() == 2, "same font hits")
+  words_zoom.v = 1.5
+  debug_assert(keys()[0] == 3 && seen[2].1 == 24.0, "another zoom has its own keys")
+  clear_shapes()
+  debug_assert(keys()[0] == 5, "no stale key after invalidation")
+  h.text_key = key
+  words_zoom.v = was
+  t.dispose()
+}
+
+///|
+test "web zoom reuses a long run across frames and releases it with its face" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=200.0, platform=4)
+  let mut label = "A"
+  for _ in 0..<10 { label = label + label }
+  let s = shape(label, 16.0, 400)
+  let was = words_zoom.v
+  words_zoom.v = 1.5
+  let read = fn() { zoomed_keys(label, s, 16.0, 400, 0, 0.0).unwrap_or([]) }
+  let first = read()
+  debug_assert(first.length() == 1024, "full label")
+  for _ in 0..<120 {
+    debug_assert(physical_equal(first, read()), "reallocated the same zoomed run")
+  }
+  forget_words_for_face(0)
+  let next = read()
+  debug_assert(!physical_equal(first, next) && physical_equal(next, read()), "refresh on face change")
+  words_zoom.v = was
+  t.dispose()
+}

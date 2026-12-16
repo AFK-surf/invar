@@ -3147,19 +3147,6 @@ let seg_font_shapes_gone : SegFontShapes = SegFontShapes::{ size: 0.0, weight: 0
 
 let shapes_most : Int = 6000
 
-let font_shapes_gone : FontShapes = FontShapes::{
-  size: 0.0,
-  weight: 0,
-  style: 0,
-  spacing: 0.0,
-  cjk_slot: 0,
-  cjk_scale_pct: 100,
-  cjk_weight_off: 0,
-  rtl: false,
-  map: collections::ordered_map_new(),
-  line_memo: line_set_memo_new(),
-}
-
 // invar-process-global: process-wide shared runtime state
 let marks_narrow : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
