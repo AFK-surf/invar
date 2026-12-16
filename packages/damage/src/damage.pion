@@ -2802,6 +2802,13 @@ fn Damage::changed(
   let mut any_head_old = false
   let list_diffs = self.scratch_lists
   list_diffs.clear()
+  // (units moved, where a shift may be said: the first unit that differs, and how many moved (their first numbers
+  // differing: a header's place or a box's, glyph's or picture's), two or more asking whether they move as one,
+  // Damage::span_shift_try)
+  let span_ok = shift_ok && scale > 0.0
+  let mut span_first = -1
+  let mut span_moves = 0
+  let mut spanned = false
   if seg == seg_old {
     let mut o = 0
     for k in 0..<seg {
@@ -2869,6 +2876,12 @@ fn Damage::changed(
         diffs.push(k)
       }
       if diff != -2 {
+        if span_first < 0 {
+          span_first = k
+        }
+        if span_ok && diff >= 0 && diff < 8 && (kv < f4_5 || kv == f13) {
+          span_moves += 1
+        }
         let pk = prev[o + 5]
         if pk >= f4_5 {
           let pki = (pk + f_half).to_int()
@@ -2945,7 +2958,14 @@ fn Damage::changed(
     }
     let n_a = seg_old - tail - head
     let n_b = seg - tail - head
-    if n_a == 0 {
+    // (the units from the first that differs, none said by their list nor a shift of their own yet, moved as one:
+    // said as one shift before they are matched one by one)
+    spanned = span_ok &&
+    (head == common_prefix || shift_k == common_prefix) &&
+    self.span_shift_try(prev, seg_old, n_old, inst, seg, count, common_prefix, tail, scale, window, most_area, step_skip)
+    if spanned {
+      shift_k = -1
+    } else if n_a == 0 {
       for j in 0..<n_b {
         if self.scratch_whole {
           break
@@ -3097,6 +3117,13 @@ fn Damage::changed(
       self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
     }
   }
+  // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one)
+  if seg == seg_old &&
+  span_moves >= 2 &&
+  (self.scratch_whole || self.shift_now is None) &&
+  self.span_shift_try(prev, seg_old, n_old, inst, seg, count, span_first, -1, scale, window, most_area, step_skip) {
+    spanned = true
+  }
   if self.rebind && !self.scratch_whole {
     // (a unit that binds glass to captures changed: the glass that so draws with another capture drawn again)
     self.rebind = false
@@ -3114,8 +3141,11 @@ fn Damage::changed(
     flags_known = !self.scratch_whole
     // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ; not compared:
     // those shapes that differ and the pieces whole)
-    self.diff_whole = !self.scratch_whole && self.tail_known == 1 && count == n_old
-    self.diff_shapes = !self.scratch_whole && count == n_old
+    self.diff_whole = !self.scratch_whole && !spanned && self.tail_known == 1 && count == n_old
+    self.diff_shapes = !self.scratch_whole && !spanned && count == n_old
+  }
+  if spanned {
+    flags_known = false
   }
   if !self.scratch_whole && light_changed {
     // (the light turned: all glass drawn again, of this frame and of the last)

@@ -768,6 +768,11 @@ struct ListScratch {
   mut run_new : Array[Int]
   mut tails : Array[Int]
   mut back : Array[Int]
+  /// What a span's shift draws again as any change is (Damage::span_shift_try): the kept frame's unit, this one's (-1:
+  /// none) and how they differ.
+  mut chg_old : Array[Int]
+  mut chg_new : Array[Int]
+  mut chg_diff : Array[Int]
 }
 
 let list_scratch : ListScratch = ListScratch::{
@@ -787,6 +792,9 @@ let list_scratch : ListScratch = ListScratch::{
   run_new: [],
   tails: [],
   back: [],
+  chg_old: [],
+  chg_new: [],
+  chg_diff: [],
 }
 
 fn ListScratch::reset(self : ListScratch) -> Unit {
@@ -806,6 +814,9 @@ fn ListScratch::reset(self : ListScratch) -> Unit {
   if self.run_new.length() > 1024 { self.run_new = [] } else { self.run_new.clear() }
   if self.tails.length() > 1024 { self.tails = [] } else { self.tails.clear() }
   if self.back.length() > 1024 { self.back = [] } else { self.back.clear() }
+  if self.chg_old.length() > 1024 { self.chg_old = [] } else { self.chg_old.clear() }
+  if self.chg_new.length() > 1024 { self.chg_new = [] } else { self.chg_new.clear() }
+  if self.chg_diff.length() > 1024 { self.chg_diff = [] } else { self.chg_diff.clear() }
 }
 
 /// The kept frame's header unit `k` (of `prev`, shapes up to `seg_old`) and this frame's unit `k` (of `inst`, shapes up
@@ -836,35 +847,19 @@ fn Damage::list_diff_try(
   result
 }
 
-// what the shift moved that is not so now: where it went, and outside the clip where it was
+// what the shift moved that is not so now: where it went, and outside the clip where it was (each made only where it is
+// not empty)
 fn list_moved_from(r : Rect, clean : Rect, dx : Double, dy : Double, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
-  let m = r.within(clean)
-  if !m.empty() {
-    m.x0 += dx
-    m.y0 += dy
-    m.x1 += dx
-    m.y1 += dy
-    m.cut_to(clean)
-    if !m.empty() {
-      more.push(m)
-      more_at.push(order)
-    }
+  if band_open(dmax(r.x0, clean.x0), dmax(r.y0, clean.y0), dmin(r.x1, clean.x1), dmin(r.y1, clean.y1)) {
+    put_shift_part(clean, more, more_at, dmax(r.x0, clean.x0) + dx, dmax(r.y0, clean.y0) + dy, dmin(r.x1, clean.x1) + dx, dmin(r.y1, clean.y1) + dy, order)
   }
   if !clean.holds(r) {
-    let w = r.within(window)
-    if !w.empty() {
-      more.push(w)
-      more_at.push(order)
-    }
+    put_shift_part(window, more, more_at, r.x0, r.y0, r.x1, r.y1, order)
   }
 }
 
 fn list_now_at(r : Rect, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
-  let w = r.within(window)
-  if !w.empty() {
-    more.push(w)
-    more_at.push(order)
-  }
+  put_shift_part(window, more, more_at, r.x0, r.y0, r.x1, r.y1, order)
 }
 
 fn Damage::list_diff_rows(
@@ -1025,25 +1020,7 @@ fn Damage::list_diff_rows(
   }
   let tails = list_scratch.tails
   let back = list_scratch.back
-  for p in 0..<run_old.length() {
-    let v = run_old[p]
-    let mut lo = 0
-    let mut hi = tails.length()
-    while lo < hi {
-      let mid = (lo + hi) / 2
-      if run_old[tails[mid]] < v {
-        lo = mid + 1
-      } else {
-        hi = mid
-      }
-    }
-    back.push(if lo > 0 { tails[lo - 1] } else { -1 })
-    if lo == tails.length() {
-      tails.push(p)
-    } else {
-      tails[lo] = p
-    }
-  }
+  longest_run(run_old, tails, back)
   if tails.length() == 0 {
     return false
   }
@@ -1181,11 +1158,7 @@ fn Damage::list_diff_rows(
       continue
     }
     kept += 1
-    keep.round = dmax(keep.round, row_keep.round)
-    keep.clean.x0 = dmax(keep.clean.x0, row_keep.clean.x0)
-    keep.clean.y0 = dmax(keep.clean.y0, row_keep.clean.y0)
-    keep.clean.x1 = dmin(keep.clean.x1, row_keep.clean.x1)
-    keep.clean.y1 = dmin(keep.clean.y1, row_keep.clean.y1)
+    keep.take(row_keep)
   }
   if kept == 0 {
     return false
@@ -1254,6 +1227,29 @@ fn Damage::list_diff_rows(
     dy_px: win_y,
   })
   true
+}
+
+/// The longest run of `run` rising (patience sort): its last at the end of `tails`, each before it by `back` (-1: none).
+fn longest_run(run : Array[Int], tails : Array[Int], back : Array[Int]) -> Unit {
+  for p in 0..<run.length() {
+    let v = run[p]
+    let mut lo = 0
+    let mut hi = tails.length()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if run[tails[mid]] < v {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    back.push(if lo > 0 { tails[lo - 1] } else { -1 })
+    if lo == tails.length() {
+      tails.push(p)
+    } else {
+      tails[lo] = p
+    }
+  }
 }
 
 /// Whether row `b` of the frame (list `list` holding it), drawn at `ax`, `ay` in the kept frame and moved `dx`, `dy`

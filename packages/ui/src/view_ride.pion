@@ -3265,6 +3265,18 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, n : Int, e : FixedArray[Doubl
 }
 
 ///|
+/// While Tester::scroll_shift_count asks (flat_why_on): why list `l` is painted anew as its column scrolls rather than
+/// kept as one, said once.
+fn list_flat_why(l : ListRiding, why : String) -> Unit {
+  if dr.mode == 0 && !shooting.v {
+    let line = "column \{l.id.at} flattened at list_ride_end: " + why
+    if !flat_why.contains(line) {
+      flat_why.push(line)
+    }
+  }
+}
+
+///|
 /// The list being drawn whole as one ended (ListRiding), all of it drawn and what it opened closed: kept as one group of
 /// the host's, a header in its place moved as far as the column has it and cut to its clip (the group it was kept as
 /// before where it drew the same); where the host keeps none, or one of its instances is worked on as the frame ends (a
@@ -3285,6 +3297,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // (what is never kept as one group, known before its instances are gathered for it: drawn out at once, none of them
   // copied nor their moves worked out for a group it is not, each frame a list holds an old view)
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
+    if flat_why_on.v {
+      list_flat_why(l, if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" })
+    }
     self.list_ride_flat(l, n, e, h0, h1, h2, h3)
     return
   }
@@ -3348,6 +3363,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     }
     if scroll_looks {
       return
+    }
+    if flat_why_on.v {
+      list_flat_why(l, if moving_gif { "it holds a moving picture" } else { "it holds a cycle mark and is laid out anew" })
     }
     offsets_flat.push(l.by)
     match view_app.v {
@@ -3449,6 +3467,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         }
       }
       if !groupable {
+        if flat_why_on.v {
+          list_flat_why(l, "it holds a stream, a native view or a texture not kept")
+        }
         self.list_ride_flat(l, n, e, h0, h1, h2, h3)
         return
       }
@@ -3497,6 +3518,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     None => next_ride_group_id()
   }
   if group < 0 {
+    if flat_why_on.v {
+      list_flat_why(l, "the host keeps no group for it")
+    }
     self.list_ride_flat(l, n, e, h0, h1, h2, h3)
     return
   }
