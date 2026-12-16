@@ -1,14 +1,8 @@
-import "signals"
-
-test "critical spring brackets the last sample without a millisecond-by-millisecond sweep" {
-  let calls = signals::ref_new(0)
-  let at = fn(t : Double) {
-    calls.v += 1
-    spring_at(1.0, 324.0, 100.0, -10.0, t)
-  }
-  let last = spring_critical_last(fn(t) { at(t).0 })
+test "critical spring brackets the last sample on the millisecond grid" {
+  let at = fn(t : Double) { spring_at(1.0, 324.0, 100.0, -10.0, t) }
+  let last = spring_critical_last(324.0, 100.0, -10.0)
+  debug_assert(last == grid_reference(at, 18.0), "same as the sweep")
   debug_assert(at(last).0 >= 1.0 && at(last + 0.001).0 < 1.0, "last sample")
-  debug_assert(calls.v < 60, "bounded sampling")
 }
 
 test "critical spring keeps the exact last grid sample before bisection" {
@@ -17,7 +11,7 @@ test "critical spring keeps the exact last grid sample before bisection" {
       for v in [-w * d, -0.5 * w * d, 0.0, w * d] {
         let at = fn(t : Double) { spring_at(1.0, w * w, d, v, t) }
         let reference = grid_reference(at, w)
-        debug_assert(spring_critical_last(fn(t) { at(t).0 }) == reference, "grid changed")
+        debug_assert(spring_critical_last(w * w, d, v) == reference, "grid changed")
       }
     }
   }

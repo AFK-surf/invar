@@ -11,27 +11,27 @@ let anims : collections::OrderedMap[Int, Anim] = collections::ordered_map_new()
 
 let anims_moving : Array[Int] = []
 
-pub let snappy_damped : Spec = spring(ratio=1.0, stiffness=420.0, threshold=0.001)
+pub let snappy_damped : Spec = Spec::Spring(1.0, 420.0, 0.001, 0.0)
 
-pub let popover_bloom_spring : Spec = spring(ratio=1.0, stiffness=540.0, threshold=0.001)
+pub let popover_bloom_spring : Spec = Spec::Spring(1.0, 540.0, 0.001, 0.0)
 
-pub let popover_neck_spring : Spec = spring(ratio=1.0, stiffness=540.0, threshold=0.001)
+pub let popover_neck_spring : Spec = Spec::Spring(1.0, 540.0, 0.001, 0.0)
 
-pub let ease_in : (Double) -> Double = cubic_bezier(0.42, 0.0, 1.0, 1.0)
+pub let ease_in : (Double) -> Double = fn(x) { cubic_bezier_at(x, 0.42, 0.0, 1.0, 1.0) }
 
-pub let ease_out : (Double) -> Double = cubic_bezier(0.0, 0.0, 0.58, 1.0)
+pub let ease_out : (Double) -> Double = fn(x) { cubic_bezier_at(x, 0.0, 0.0, 0.58, 1.0) }
 
-pub let ease_in_out : (Double) -> Double = cubic_bezier(0.42, 0.0, 0.58, 1.0)
+pub let ease_in_out : (Double) -> Double = fn(x) { cubic_bezier_at(x, 0.42, 0.0, 0.58, 1.0) }
 
-pub let circ_out : (Double) -> Double = reverse_easing(circ_in)
+pub let circ_out : (Double) -> Double = fn(p) { 1.0 - circ_in(1.0 - p) }
 
-pub let circ_in_out : (Double) -> Double = mirror_easing(circ_in)
+pub let circ_in_out : (Double) -> Double = fn(p) { if p <= 0.5 { circ_in(2.0 * p) / 2.0 } else { (2.0 - circ_in(2.0 * (1.0 - p))) / 2.0 } }
 
-pub let back_out : (Double) -> Double = cubic_bezier(0.33, 1.53, 0.69, 0.99)
+pub let back_out : (Double) -> Double = fn(x) { cubic_bezier_at(x, 0.33, 1.53, 0.69, 0.99) }
 
-pub let back_in : (Double) -> Double = reverse_easing(back_out)
+pub let back_in : (Double) -> Double = back_in_at
 
-pub let back_in_out : (Double) -> Double = mirror_easing(back_in)
+pub let back_in_out : (Double) -> Double = fn(p) { if p <= 0.5 { back_in_at(2.0 * p) / 2.0 } else { (2.0 - back_in_at(2.0 * (1.0 - p))) / 2.0 } }
 
 let spring_default_stiffness : Double = 100.0
 
@@ -69,14 +69,6 @@ let measures_laid_in : signals::Ref[Int] = signals::ref_new(-1)
 
 pub let lift_ms : Double = 480.0
 
-let reveal_heights : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
-
-let together : collections::OrderedMap[String, (Double, Array[(Anim, Double, Spec, Option[Double])])] = collections::ordered_map_new()
-
-let cause_at : collections::OrderedMap[String, Double] = collections::ordered_map_new()
-
-let foot_moved : collections::OrderedMap[String, (Int, Double)] = collections::ordered_map_new()
-
 let reshape_moving : Double = 0.05
 
 let carry_stop_s : Double = 0.2
@@ -85,55 +77,49 @@ let part_moving : Double = 30.0
 
 let room_soft : Double = ui::cut_soft_most
 
-let measure_at : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
+let measure_maps : signals::Ref[Option[MeasureMaps]] = signals::ref_new(Option::None)
 
-let measure_size : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
+let cause_maps : signals::Ref[Option[CauseMaps]] = signals::ref_new(Option::None)
 
-let measure_tall : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
-
-let measure_radii : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
+let press_maps : signals::Ref[Option[PressMaps]] = signals::ref_new(Option::None)
 
 let measures_held : signals::Ref[Option[Array[(collections::OrderedMap[Int, signals::Signal[Int]], Int, String)]]] = signals::ref_new(Option::None)
 
-let measure_names : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+pub let liquid_merge_spring : Spec = Spec::Spring(0.78, 520.0, 0.01, 0.0)
 
-let measure_told : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+pub let liquid_split_spring : Spec = Spec::Spring(1.0, 1200.0, 0.01, 0.0)
 
-pub let liquid_merge_spring : Spec = spring(ratio=0.78, stiffness=520.0, threshold=0.01)
+pub let liquid_recoil_spring : Spec = Spec::Spring(0.42, 560.0, 0.001, 0.0)
 
-pub let liquid_split_spring : Spec = spring(ratio=1.0, stiffness=1200.0, threshold=0.01)
+pub let liquid_auto_split_spring : Spec = Spec::Spring(0.82, 380.0, 0.05, 0.0)
 
-pub let liquid_recoil_spring : Spec = spring(ratio=0.42, stiffness=560.0, threshold=0.001)
+pub let liquid_auto_fuse_spring : Spec = Spec::Spring(0.76, 420.0, 0.05, 0.0)
 
-pub let liquid_auto_split_spring : Spec = spring(ratio=0.82, stiffness=380.0, threshold=0.05)
+pub let liquid_snap_back_spring : Spec = Spec::Spring(0.72, 460.0, 0.05, 0.0)
 
-pub let liquid_auto_fuse_spring : Spec = spring(ratio=0.76, stiffness=420.0, threshold=0.05)
+pub let liquid_toggle_spring : Spec = Spec::Spring(0.85, 260.0, 0.05, 0.0)
 
-pub let liquid_snap_back_spring : Spec = spring(ratio=0.72, stiffness=460.0, threshold=0.05)
+pub let liquid_lens_lift_spring : Spec = Spec::Spring(1.0, 631.654682, 0.001, 0.0)
 
-pub let liquid_toggle_spring : Spec = spring(ratio=0.85, stiffness=260.0, threshold=0.05)
+pub let liquid_flex_spring : Spec = Spec::Spring(0.65, 125.0, 0.001, 0.0)
 
-pub let liquid_lens_lift_spring : Spec = spring(ratio=1.0, stiffness=631.654682, threshold=0.001)
+pub let liquid_wall_flex_in_spring : Spec = Spec::Spring(0.70, 180.0, 0.001, 0.0)
 
-pub let liquid_flex_spring : Spec = spring(ratio=0.65, stiffness=125.0, threshold=0.001)
+pub let liquid_wall_flex_out_spring : Spec = Spec::Spring(0.62, 180.0, 0.001, 0.0)
 
-pub let liquid_wall_flex_in_spring : Spec = spring(ratio=0.70, stiffness=180.0, threshold=0.001)
+pub let tab_menu_open_spring : Spec = Spec::Spring(0.72, 322.272797, 0.03, 0.0)
 
-pub let liquid_wall_flex_out_spring : Spec = spring(ratio=0.62, stiffness=180.0, threshold=0.001)
+pub let tab_menu_close_spring : Spec = Spec::Spring(0.94, 503.551245, 0.03, 0.0)
 
-pub let tab_menu_open_spring : Spec = spring(ratio=0.72, stiffness=322.272797, threshold=0.03)
+pub let tab_menu_pinch_open_spring : Spec = Spec::Spring(1.0, 157.913670, 0.0001, 0.0)
 
-pub let tab_menu_close_spring : Spec = spring(ratio=0.94, stiffness=503.551245, threshold=0.03)
+pub let tab_menu_pinch_close_spring : Spec = Spec::Spring(1.0, 304.617420, 0.0001, 0.0)
 
-pub let tab_menu_pinch_open_spring : Spec = spring(ratio=1.0, stiffness=157.913670, threshold=0.0001)
+pub let tab_menu_row_spring : Spec = Spec::Spring(0.58, 273.396244, 0.01, 0.0)
 
-pub let tab_menu_pinch_close_spring : Spec = spring(ratio=1.0, stiffness=304.617420, threshold=0.0001)
+pub let tab_press_down_spring : Spec = Spec::Spring(0.9, 520.0, 0.002, 0.0)
 
-pub let tab_menu_row_spring : Spec = spring(ratio=0.58, stiffness=273.396244, threshold=0.01)
-
-pub let tab_press_down_spring : Spec = spring(ratio=0.9, stiffness=520.0, threshold=0.002)
-
-pub let tab_pill_in_spring : Spec = spring(ratio=1.0, stiffness=246.740110, threshold=0.001)
+pub let tab_pill_in_spring : Spec = Spec::Spring(1.0, 246.740110, 0.001, 0.0)
 
 pub let presence_in_ms : Double = 150.0
 
@@ -141,33 +127,146 @@ pub let presence_out_ms : Double = 100.0
 
 pub let pop_ms : Double = 140.0
 
-pub let pop_in : Trans = trans(fade=0.0, scale=0.97, spec=tween(pop_ms, ease=.Out), ground_first=true)
+// the tweens the named transitions go by, one of each, shared (a Spec is never changed)
+let pop_spec : Spec = Spec::Tween(140.0, .Out, 0.0)
+
+let pop_out_spec : Spec = Spec::Tween(100.0, .Leave, 0.0)
+
+let glass_pop_out_spec : Spec = Spec::Tween(100.0, .InOut, 0.0)
+
+let tip_in_spec : Spec = Spec::Tween(120.0, .Out, 0.0)
+
+let dialog_spec : Spec = Spec::Tween(200.0, .Out, 0.0)
+
+let ground_in_spec : Spec = Spec::Tween(180.0, .Out, 0.0)
+
+pub let pop_in : Trans = Trans::{
+  fade: 0.0,
+  scale: 0.97,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: pop_spec,
+  spec: pop_spec,
+  ground_first: true,
+}
 
 pub let pop_out_ms : Double = 100.0
 
 pub let dialog_out_ms : Double = pop_out_ms
 
-pub let dialog_out : Trans = trans(fade=0.0, scale=0.98, dy=6.0, spec=tween(dialog_out_ms, ease=.Leave), ground_first=true)
+pub let dialog_out : Trans = Trans::{
+  fade: 0.0,
+  scale: 0.98,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 6.0,
+  fade_spec: pop_out_spec,
+  spec: pop_out_spec,
+  ground_first: true,
+}
 
 pub let tip_out_ms : Double = pop_out_ms
 
-pub let tip_out : Trans = trans(fade=0.0, spec=tween(tip_out_ms, ease=.Leave), ground_first=true)
+pub let tip_out : Trans = Trans::{
+  fade: 0.0,
+  scale: 1.0,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: pop_out_spec,
+  spec: pop_out_spec,
+  ground_first: true,
+}
 
-pub let pop_out : Trans = trans(fade=0.0, scale=0.97, spec=tween(pop_out_ms, ease=.Leave), ground_first=true)
+pub let pop_out : Trans = Trans::{
+  fade: 0.0,
+  scale: 0.97,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: pop_out_spec,
+  spec: pop_out_spec,
+  ground_first: true,
+}
 
-pub let glass_pop_in : Trans = trans(fade=0.0, scale=0.97, spec=tween(pop_ms, ease=.Out))
+pub let glass_pop_in : Trans = Trans::{
+  fade: 0.0,
+  scale: 0.97,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: pop_spec,
+  spec: pop_spec,
+  ground_first: false,
+}
 
-pub let glass_pop_out : Trans = trans(fade=0.0, scale=0.97, spec=tween(pop_out_ms, ease=.InOut))
+pub let glass_pop_out : Trans = Trans::{
+  fade: 0.0,
+  scale: 0.97,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: glass_pop_out_spec,
+  spec: glass_pop_out_spec,
+  ground_first: false,
+}
 
-pub let tip_in : Trans = trans(fade=0.0, spec=tween(120.0, ease=.Out), ground_first=true)
+pub let tip_in : Trans = Trans::{
+  fade: 0.0,
+  scale: 1.0,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: tip_in_spec,
+  spec: tip_in_spec,
+  ground_first: true,
+}
 
 pub let dialog_ms : Double = 200.0
 
-pub let dialog_in : Trans = trans(fade=0.0, scale=0.98, dy=6.0, spec=tween(dialog_ms, ease=.Out), ground_first=true)
+pub let dialog_in : Trans = Trans::{
+  fade: 0.0,
+  scale: 0.98,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 6.0,
+  fade_spec: dialog_spec,
+  spec: dialog_spec,
+  ground_first: true,
+}
 
-pub let ground_in : Trans = trans(fade=0.0, spec=tween(180.0, ease=.Out))
+pub let ground_in : Trans = Trans::{
+  fade: 0.0,
+  scale: 1.0,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: ground_in_spec,
+  spec: ground_in_spec,
+  ground_first: false,
+}
 
-pub let ground_out : Trans = trans(fade=0.0, scale=0.97, spec=tween(pop_out_ms, ease=.Leave))
+pub let ground_out : Trans = Trans::{
+  fade: 0.0,
+  scale: 0.97,
+  ox: 0.5,
+  oy: 0.5,
+  dx: 0.0,
+  dy: 0.0,
+  fade_spec: pop_out_spec,
+  spec: pop_out_spec,
+  ground_first: false,
+}
 
 pub let sheet_scrim_ms : Double = 300.0
 
@@ -189,15 +288,11 @@ pub let zoom_fling_ms : Double = 325.0
 
 let press_in : Spec = Spec::Tween(70.0, .Out, 0.0)
 
-let ripples : collections::OrderedMap[Int, Array[Ripple]] = collections::ordered_map_new()
-
 pub let ripple_enter_ms : Double = 200.0
 
 pub let ripple_exit_ms : Double = 150.0
 
 pub let ripple_tap_ms : Double = ripple_enter_ms + ripple_exit_ms
-
-let pointer_presses : collections::OrderedMap[Int, PointerPress] = collections::ordered_map_new()
 
 pub let pointer_enter_ms : Double = 70.0
 
@@ -221,29 +316,35 @@ pub let press_sink : Double = 4.0
 
 let press_sink_most : Double = 0.04
 
-pub let animate_spring : Spec = spring()
+pub let animate_spring : Spec = Spec::Spring(1.0, 1500.0, 0.01, 0.0)
 
-pub let backdrop_press_spring : Spec = spring(ratio=1.0, stiffness=1000.0, threshold=0.001)
+pub let backdrop_press_spring : Spec = Spec::Spring(1.0, 1000.0, 0.001, 0.0)
 
-pub let backdrop_scale_x_spring : Spec = spring(ratio=0.6, stiffness=250.0, threshold=0.001)
+pub let backdrop_scale_x_spring : Spec = Spec::Spring(0.6, 250.0, 0.001, 0.0)
 
-pub let backdrop_scale_y_spring : Spec = spring(ratio=0.7, stiffness=250.0, threshold=0.001)
+pub let backdrop_scale_y_spring : Spec = Spec::Spring(0.7, 250.0, 0.001, 0.0)
 
 let pi : Double = 3.141592653589793
 
-pub let move_damped : Spec = motion_spring(0.28, threshold=0.5)
+// motion_spring(0.28, threshold=0.5), its numbers worked out (bit for bit: motion_test.pion)
+pub let move_damped : Spec = Spec::Spring(1.0, 349.68836455106845, 0.5, 0.0)
 
-pub let carousel_spring : Spec = motion_spring(0.32, threshold=0.5)
+// motion_spring(0.32, threshold=0.5), its numbers worked out (bit for bit: motion_test.pion)
+pub let carousel_spring : Spec = Spec::Spring(1.0, 267.73015410941184, 0.5, 0.0)
 
-pub let tactile_bounce : Spec = motion_spring(0.25, bounce=0.35)
+// motion_spring(0.25, bounce=0.35), its numbers worked out (bit for bit: motion_test.pion)
+pub let tactile_bounce : Spec = Spec::Spring(0.65, 438.6490844928604, 0.01, 0.0)
 
-pub let hand_spring : Spec = motion_spring(0.09, threshold=0.5)
+// motion_spring(0.09, threshold=0.5), its numbers worked out (bit for bit: motion_test.pion)
+pub let hand_spring : Spec = Spec::Spring(1.0, 3384.6379976300955, 0.5, 0.0)
 
-let sink_spring : Spec = tactile_bounce
+let sink_spring : Spec = Spec::Spring(0.65, 438.6490844928604, 0.01, 0.0)
 
-pub let knob_spring : Spec = motion_spring(0.2, bounce=0.12)
+// motion_spring(0.2, bounce=0.12), its numbers worked out (bit for bit: motion_test.pion)
+pub let knob_spring : Spec = Spec::Spring(0.88, 685.3891945200944, 0.01, 0.0)
 
-pub let digit_spring : Spec = motion_spring(0.2)
+// motion_spring(0.2), its numbers worked out (bit for bit: motion_test.pion)
+pub let digit_spring : Spec = Spec::Spring(1.0, 685.3891945200944, 0.01, 0.0)
 
 pub let glyph_line_ms : Double = 120.0
 

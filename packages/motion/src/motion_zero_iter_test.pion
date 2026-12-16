@@ -92,7 +92,7 @@ test "ripple compaction preserves survivors and forgets the last faded press" {
   let a = test_ripple(1.0, true, false)
   let b = test_ripple(2.0, false, false)
   let list = [test_ripple(0.0, true, true), a, test_ripple(3.0, true, true), b]
-  ripples.set(42, list)
+  presses().ripples.set(42, list)
   keep_ripples(t.ctx(), 42, list)
   assert_ok(list.length() == 2 && physical_equal(list[0], a) && physical_equal(list[1], b) && ripple_down(list), "survivors")
   b.lifted = true
@@ -100,7 +100,7 @@ test "ripple compaction preserves survivors and forgets the last faded press" {
   a.leaving = true
   b.leaving = true
   keep_ripples(t.ctx(), 42, list)
-  assert_ok(list.is_empty() && !ripples.contains(42) && !ripple_down(list), "cleanup")
+  assert_ok(list.is_empty() && !presses().ripples.contains(42) && !ripple_down(list), "cleanup")
   t.dispose()
 }
 
