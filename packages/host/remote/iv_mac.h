@@ -34,6 +34,8 @@ typedef struct {
 // the callback context. The host positions the input view independently of
 // the cropped output, and owns its accessibility tree.
 iv_result iv_mac_attach(void *parent, const iv_mac_input *input, int flags, void **view);
+typedef void (*iv_mac_unhandled_key_fn)(int id, int keycode, int mods);
+void iv_mac_set_unhandled_key(void *view, int id, iv_mac_unhandled_key_fn callback);
 void iv_mac_flags(void *view, int flags);
 void iv_mac_ime(void *view, const char *utf8, size_t length, size_t start, size_t count,
                 double x, double y, double width, double height);
