@@ -569,6 +569,15 @@ jobs:
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "damage-parity ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
+            # groups.h and head_way.h against the app's numbers on arm64 (linux-x86_64 runs it on x86_64): a header's path
+            # worked out by a host alone the same bits as the app's.
+            nice -n 5 "$PIONC" test packages/damage/parity
+          ) > "${{ runner.temp }}/ci-logs/damage-parity.log" 2>&1 &
+          PID_DAMAGE=$!; track_pid "$PID_DAMAGE"
+
           FAIL=0
           WS_TEST_OK=1
           wait "$PID_WS_TEST" || { echo "::error::macOS targeted unit tests failed"; FAIL=1; WS_TEST_OK=0; }
@@ -591,9 +600,12 @@ jobs:
           fi
 
           wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
+          wait "$PID_DAMAGE" || { echo "::error::packages/damage/parity tests failed"; FAIL=1; }
 
           echo "=== invar doctor ==="
           cat "${{ runner.temp }}/ci-logs/doctor.log"
+          echo "=== damage/parity ==="
+          cat "${{ runner.temp }}/ci-logs/damage-parity.log"
           exec 3>&-
           exit "$FAIL"
 

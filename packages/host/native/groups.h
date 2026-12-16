@@ -27,6 +27,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "head_way.h"
+
 #define MB_GROUP_INST 64
 #define MB_GROUP_HEAD 13.0f
 // Headers are drawn out in headers no deeper than this (a group that comes round to itself ends there).
@@ -604,6 +606,141 @@ static inline int32_t mb_groups_floats_scan(float *f, const float *buf, int32_t 
 // damage::Groups draws it out (packages/damage/parity: the two the same to the bit).
 static inline int32_t mb_groups_floats_all(float *f, const float *buf, int32_t count) {
   return mb_groups_floats_as(f, buf, count, 0, NULL);
+}
+
+
+// ---- The frames a host draws alone (@hostapi.self_drive): the app's last frame, each header with a path moved ----
+//
+// As the app hands it the frames to come (ui/frame_watch.pion's head_drive_hand_over): the frame it presented last,
+// its headers not drawn out (mb_drive_presented), the paths of the headers that move (mb_drive_way, one per header
+// number moved: 0 across, 1 down, 2 how far what it holds fades out as one), then till when (mb_drive_start). At each
+// display frame before then the host draws mb_drive_frame's frame out as any (mb_groups_floats), the app asleep; the
+// app drawing again (a frame presented, a group set), being woken or asked for a frame ends them (mb_drive_stop). One
+// for each window: a window's frames are its own. The same as the fake host's (ui/fake_host.pion: FakeHost::drive_frame).
+
+typedef struct {
+  int32_t id;
+  int32_t slot;
+  double n[MB_WAY_NUMBERS];
+} mb_way;
+
+typedef struct {
+  // the frame the app presented last, as it was handed (headers not drawn out), `n` instances, room for `cap`
+  float *inst;
+  int32_t n, cap;
+  mb_way *ways;
+  int32_t nways, ways_cap;
+  // drawing its own frames till then, where `on`; a drive all zeros draws none
+  double until;
+  int32_t on;
+  // a path it was told it could not keep (no memory): none of the frames to come are its own, the app draws them all
+  // (never half the headers moved and half held)
+  int32_t lost;
+} mb_drive;
+
+// (a moment taken as the same as another this near: ui's due_hair)
+#define MB_DRIVE_HAIR 1.0e-6
+
+// Its own frames ended, the paths let go: the app draws from here on.
+static inline void mb_drive_stop(mb_drive *d) {
+  d->on = 0;
+  d->until = -1.0;
+  d->nways = 0;
+  d->lost = 0;
+}
+
+// The app presented a frame (`count` instances, its headers not drawn out): its own frames end, that frame kept as the
+// one the frames to come are drawn from.
+static inline void mb_drive_presented(mb_drive *d, const float *buf, int32_t count) {
+  mb_drive_stop(d);
+  d->n = 0;
+  if (count <= 0 || !buf) return;
+  if (d->cap < count) {
+    float *grown = (float *)realloc(d->inst, sizeof(float) * (size_t)count * MB_GROUP_INST);
+    if (!grown) return;
+    d->inst = grown;
+    d->cap = count;
+  }
+  memcpy(d->inst, buf, sizeof(float) * (size_t)count * MB_GROUP_INST);
+  d->n = count;
+}
+
+// Group `id`'s header moved by the path the numbers say (ui::head_way_numbers, `len` of them) as the host draws alone:
+// the number of it [0] says moved by it (one path a number, the last said kept).
+static inline void mb_drive_way(mb_drive *d, int32_t id, const double *n, int32_t len) {
+  // (a number it does not move, NaN among them, said for none)
+  if (len < MB_WAY_NUMBERS || !n || !(n[0] >= 0.0 && n[0] <= 2.0)) return;
+  int32_t slot = (int32_t)n[0];
+  for (int32_t i = 0; i < d->nways; i++) {
+    if (d->ways[i].id == id && d->ways[i].slot == slot) {
+      memcpy(d->ways[i].n, n, sizeof(double) * MB_WAY_NUMBERS);
+      return;
+    }
+  }
+  if (d->nways >= d->ways_cap) {
+    int32_t cap = d->ways_cap ? d->ways_cap * 2 : 8;
+    mb_way *grown = (mb_way *)realloc(d->ways, sizeof(mb_way) * (size_t)cap);
+    if (!grown) {
+      d->lost = 1;
+      return;
+    }
+    d->ways = grown;
+    d->ways_cap = cap;
+  }
+  mb_way *w = &d->ways[d->nways++];
+  w->id = id;
+  w->slot = slot;
+  memcpy(w->n, n, sizeof(double) * MB_WAY_NUMBERS);
+}
+
+// The frames to come drawn by it alone till `until` (the app's clock, ms): only where it has a frame and a path and
+// kept every path it was told, else none (the app draws them, as it does where nothing was handed: the host asks the
+// app for its frames as it would without mb_drive).
+static inline void mb_drive_start(mb_drive *d, double until) {
+  if (d->n > 0 && d->nways > 0 && !d->lost && until == until) {
+    d->until = until;
+    d->on = 1;
+  }
+}
+
+// Whether the frame at `at` is its own to draw: before the end it was handed (the app woken for that one).
+static inline int mb_drive_due(const mb_drive *d, double at) {
+  return d->on && d->n > 0 && d->nways > 0 && at < d->until - MB_DRIVE_HAIR;
+}
+
+// The frame at `at` it draws alone into `out` (room for `d->n` instances): the app's last, each header with a path its
+// numbers moved to where the path has them at `at`, the rest as they were. The instances written (`d->n`); drawn out
+// as any frame after (mb_groups_floats).
+static inline int32_t mb_drive_frame(const mb_drive *d, float *out, double at) {
+  int32_t count = d->n;
+  if (count <= 0 || !d->inst) return 0;
+  memcpy(out, d->inst, sizeof(float) * (size_t)count * MB_GROUP_INST);
+  int32_t k = 0;
+  while (k < count) {
+    float *h = out + (size_t)k * MB_GROUP_INST;
+    if (h[5] != MB_GROUP_HEAD) {
+      k++;
+      continue;
+    }
+    int32_t id = (int32_t)h[12];
+    for (int32_t i = 0; i < d->nways; i++) {
+      const mb_way *w = &d->ways[i];
+      if (w->id != id) continue;
+      h[w->slot == 0 ? 0 : w->slot == 1 ? 1 : 11] = mb_way_at(w->n, at);
+    }
+    // (a header holds its group's place in the frame: `n` instances, as mb_groups_floats_as reads it)
+    int32_t n = (int32_t)h[14];
+    if (n < 1) n = 1;
+    k += n;
+  }
+  return count;
+}
+
+// What it holds let go (a window closed).
+static inline void mb_drive_free(mb_drive *d) {
+  free(d->inst);
+  free(d->ways);
+  memset(d, 0, sizeof *d);
 }
 
 #endif

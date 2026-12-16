@@ -1,0 +1,222 @@
+// A header's path worked out by the app (ui::head_way_at, dmath) and by a host alone (head_way.h): the same bits at
+// every moment, for springs under-, critically and over-damped, every curve, moments at 120 and 60 Hz, on the 1e-6 ms
+// grid's edges and past the path's ends; and a frame a host draws alone (mb_drive_frame) the app's with each header
+// moved so.
+
+import "dmath"
+import "ui"
+import "view"
+
+extern "C" fn c_way_at(n : Ptr, t : Double) -> Int64 = "head_way_parity_at"
+extern "C" fn c_path_at(n : Ptr, t : Double) -> Int64 = "head_way_parity_path"
+extern "C" fn c_math(which : Int, x : Double) -> Int64 = "head_way_parity_math"
+extern "C" fn c_ease(e : Int, t : Double) -> Int64 = "head_way_parity_ease"
+extern "C" fn c_drive(out : Ptr, frame : Ptr, count : Int, ways : Ptr, nways : Int, until : Double, at : Double) -> Int = "head_way_parity_drive"
+
+fn hw_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("head_way_parity: " + msg)
+  }
+}
+
+/// The numbers, said.
+fn hw_said(n : FixedArray[Double]) -> String {
+  let mut s = "["
+  for v in n {
+    s = s + v.to_string() + " "
+  }
+  s + "]"
+}
+
+///|
+/// A random path, its numbers as a host is told them (ui::head_way_numbers).
+fn hw_path(r : Rnd) -> FixedArray[Double] {
+  let kind = if r.below(2) == 0 {
+    // (damping ratios under, at and over 1; stiffness as nav's, a sheet's and far past)
+    let ratio = match r.below(4) {
+      0 => 1.0
+      1 => 0.3 + r.below(70).to_double() * 0.01
+      2 => 1.0 + r.below(300).to_double() * 0.01
+      _ => 0.86 + r.below(100).to_double() * 0.0001
+    }
+    view::HeadPathKind::Spring(ratio, 50.0 + r.below(4000).to_double() * 0.37)
+  } else {
+    view::HeadPathKind::Tween(r.below(800).to_double() + r.below(1000).to_double() * 0.001, r.below(6))
+  }
+  let from = r.num() * 3.0
+  let to = if r.below(4) == 0 { 0.0 } else { r.num() * 3.0 }
+  let start = r.below(100000).to_double() * 0.37 + r.below(1000).to_double() * 1.0e-7
+  let dur = if r.below(20) == 0 { 0.0 } else { r.below(900).to_double() + r.below(1000).to_double() * 0.001 }
+  let delay = if r.below(3) == 0 { r.below(60).to_double() * 0.5 } else { 0.0 }
+  let p = view::HeadPath::new(kind, delay~, from~, to~, v0=r.num() * 20.0, start~, dur~)
+  let p = if r.below(3) == 0 {
+    let lo = r.num()
+    p.kept_in(lo, lo + r.below(400).to_double())
+  } else {
+    p
+  }
+  let p = if r.below(2) == 0 { p.then(r.num() * 0.01, r.num()) } else { p }
+  ui::head_way_numbers(r.below(3), r.num(), 1.0 + r.below(3).to_double() * 0.5, p)
+}
+
+/// The moments a path is looked at: frames at 120 and 60 Hz from a moment before it sets out to past its end, the
+/// 1e-6 ms grid's edges about each, and moments summed one way and another (1316.9999999999998 for 1317).
+fn hw_moments(r : Rnd, n : FixedArray[Double]) -> Array[Double] {
+  let start = n[10]
+  let end = start + n[11].ceil()
+  let out : Array[Double] = []
+  let first = start - 20.0 - r.below(100).to_double() * 0.01
+  for hz in [120.0, 60.0, 90.0] {
+    let step = 1000.0 / hz
+    let mut i = 0
+    while i < 200 {
+      let t = first + i.to_double() * step
+      out.push(t)
+      if t > end + 40.0 {
+        break
+      }
+      i += 1
+    }
+  }
+  for t in [start, end, start + 1317.0, end - 1.0e-6, end + 1.0e-6, start + 0.5e-6, start + 1.5e-6] {
+    out.push(t)
+  }
+  out.push(1316.9999999999998)
+  out.push(1317.0)
+  out.push(start + (0.1 + 0.2) * 1000.0)
+  out.push(start + 0.0000005)
+  out
+}
+
+test "head way: a header's path worked out by head_way.h, every moment the app's to the bit" {
+  let r = Rnd::{ s: 1307 }
+  let mut compared = 0
+  for _ in 0..<1500 {
+    let n = hw_path(r)
+    for t in hw_moments(r, n) {
+      let mine = ui::head_way_at(n, t).to_bits()
+      let host = c_way_at(array_data_ptr(n), t)
+      if mine.to_int64() != host {
+        panic(
+          "header number at " + t.to_string() + " of " + hw_said(n) + ": app " + mine.to_string() + ", host " +
+          host.to_string(),
+        )
+      }
+      // (the path's own double too: the float is not all that may differ)
+      let (_, _, _, p) = ui::head_way_of_numbers(n)
+      let pd = ui::head_path_at(p, t)
+      hw_check(pd.reinterpret_as_int64() == c_path_at(array_data_ptr(n), t), "path at " + t.to_string() + " of " + hw_said(n))
+      compared += 1
+    }
+  }
+  hw_check(compared > 200000, "many compared: \{compared}")
+}
+
+test "head way: every curve at every moment, the app's to the bit" {
+  for e in 0..<6 {
+    for i in 0..<20001 {
+      let t = i.to_double() / 20000.0
+      let mine = ui::Ease::at(ui::ease_of_number(e), t)
+      hw_check(mine.reinterpret_as_int64() == c_ease(e, t), "curve \{e} at " + t.to_string())
+    }
+  }
+}
+
+test "head way: dmath's exp, sin and cos, as head_way.h has them, the same bits" {
+  let r = Rnd::{ s: 99 }
+  let xs : Array[Double] = [
+    0.0, -0.0, 1.0, -1.0, 0.5, 1.0e-300, -1.0e-300, 709.0, 709.8, -745.0, -746.0, 3.0e-9, 0.34657359, 1.03972077,
+    0.7853981633974483, 0.7853981633974484, 1.5707963267948966, -1.5707963267948966, 2.356194490192345, 3.141592653589793,
+    1.0e6, -1.0e6, 1.0e9, 4.0e15, 1.0e300, -7.4, 823549.6, 1.0e22, 6.0e-8, 1.4901161193847656e-8, 1.65e6, 2.0e6,
+    -2.0e6, 5.0e6, 8.0e6, 8.39e6, -720.0, -740.0, Double::from_bits(0x7ff8000000000000L),
+    Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000L),
+  ]
+  for _ in 0..<20000 {
+    xs.push(r.num() * 0.1)
+    xs.push(r.num())
+    xs.push(r.num() * 10.0)
+    xs.push(r.num() * 1.0e5)
+    xs.push(r.num() * 1.0e12)
+  }
+  for x in xs {
+    hw_check(dmath::exp(x).reinterpret_as_int64() == c_math(0, x), "exp " + x.to_string())
+    hw_check(dmath::sin(x).reinterpret_as_int64() == c_math(1, x), "sin " + x.to_string())
+    hw_check(dmath::cos(x).reinterpret_as_int64() == c_math(2, x), "cos " + x.to_string())
+  }
+}
+
+test "head way: a frame a host draws alone, the app's last with each header moved by its path" {
+  let r = Rnd::{ s: 5 }
+  for _ in 0..<300 {
+    let count = 1 + r.below(40)
+    let a = zeros_f(count * 64)
+    let heads : Array[Int] = []
+    let mut k = 0
+    while k < count {
+      if r.below(3) == 0 {
+        let room = 1 + r.below(6)
+        head_put(r, a, k, 1 + r.below(8), r.below(5) - 1, room)
+        heads.push(k)
+        let end = if k + room < count { k + room } else { count }
+        for j in ((k + 1) * 64)..<(end * 64) {
+          // (what a header's room holds past it: a kind 13 among it is no header)
+          a[j] = 13.0f
+        }
+        k += room
+      } else {
+        inst_put(r, a, k)
+        k += 1
+      }
+    }
+    // (paths of some groups, some numbers of each; a group none of the frame's headers say, too)
+    let ways : Array[Double] = []
+    let said : Array[(Int, FixedArray[Double])] = []
+    for _ in 0..<r.below(6) {
+      let id = 1 + r.below(9)
+      let n = hw_path(r)
+      ways.push(id.to_double())
+      for v in n {
+        ways.push(v)
+      }
+      said.push((id, n))
+    }
+    let wa = FixedArray::make(ways.length() + 1, 0.0)
+    for i in 0..<ways.length() {
+      wa[i] = ways[i]
+    }
+    let at = r.below(100000).to_double() * 0.37
+    let out = zeros_f(count * 64)
+    let wrote = c_drive(array_data_ptr(out), array_data_ptr(a), count, array_data_ptr(wa), said.length(), at + 50.0, at)
+    if said.is_empty() {
+      hw_check(wrote == -1, "no path: none of its own")
+      continue
+    }
+    hw_check(wrote == count, "the frame's instances: \{wrote}")
+    // (the app's: the frame as it was, each header with a path moved to where it has it, the last said for a number)
+    let want = a.copy()
+    for h in heads {
+      let b = h * 64
+      let id = want[b + 12].to_double().to_int()
+      let last : Array[Option[FixedArray[Double]]] = [None, None, None]
+      for s in said {
+        if s.0 == id {
+          last[s.1[0].to_int()] = Some(s.1)
+        }
+      }
+      for slot in 0..<3 {
+        match last[slot] {
+          Some(n) => want[b + (if slot == 0 { 0 } else if slot == 1 { 1 } else { 11 })] = ui::head_way_at(n, at)
+          None => ()
+        }
+      }
+    }
+    for j in 0..<(count * 64) {
+      hw_check(want[j].to_bits() == out[j].to_bits(), "float " + (j % 64).to_string() + " of instance " + (j / 64).to_string())
+    }
+    // (past its end: the app's to draw)
+    hw_check(
+      c_drive(array_data_ptr(out), array_data_ptr(a), count, array_data_ptr(wa), said.length(), at + 50.0, at + 50.0) == -1,
+      "its end the app's",
+    )
+  }
+}
