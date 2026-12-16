@@ -14,7 +14,7 @@ permissions:
 
 env:
   CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
-  PION_SHA: 9948d1889252ca99fde79e61055c0e39ee8c4258
+  PION_SHA: 434a5cd2cbf869db4a8adb6650392c8dd62009dc
 
 jobs:
   macos-gate:

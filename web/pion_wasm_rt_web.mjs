@@ -1,6 +1,6 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@9948d18892 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
-export const PION_WASM_RT_ABI = 5;
+// Synced from AFK-surf/pion@434a5cd2cbf8 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+export const PION_WASM_RT_ABI = 6;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
 const SMALL_CLASSES = [32, 48, 64, 96, 128, 192, 256, 384, 512];
@@ -388,7 +388,7 @@ export function createPionRuntime(opts = {}) {
     if (dropIdx) {
       s64(h + 16, 0);
       if ((dropIdx & 0x80000000) !== 0) {
-        let m = dropIdx & 0x7fffffff;
+        let m = (~dropIdx) >>> 0; // tagged slot masks are stored as `-1 - mask`
         for (let b = 0; m !== 0; b++, m >>>= 1) {
           if (m & 1) { const ev = g64(p + b * 8); if (ev) { pion_rc_dec(ev); sync(); } }
         }
@@ -1218,7 +1218,7 @@ export function createPionRuntime(opts = {}) {
 
   const imports = {
     pion_rt: {
-      __pion_rt_abi_v5: () => {},
+      __pion_rt_abi_v6: () => {},
       pion_cur_tid: () => 1n, pion_alloc, pion_alloc_uninit,
       pion_rc_inc, pion_rc_dec, pion_rc_dec_slow, pion_rc_freeze, pion_rc_immortalize,
       pion_rt_trim: () => {},
