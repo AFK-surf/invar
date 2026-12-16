@@ -621,6 +621,16 @@ static inline int32_t mb_groups_floats_as(float *f, const float *buf, int32_t co
       k++;
       continue;
     }
+    if (cull && lens_rem == 0 && h[11] >= 1.0f) {
+      mb_group *fg = mb_group_find((int32_t)h[12]);
+      if (fg && !fg->heads && fg->all_cullable) {
+        int32_t fn = (int32_t)h[14];
+        if (fn < 1) fn = 1;
+        if (fn > count - k) fn = count - k;
+        k += fn;
+        continue;
+      }
+    }
     int32_t used = 0;
     int32_t wrote = mb_group_out(f + (size_t)out * MB_GROUP_INST, count - k, h, &lens_rem, &used, 0, cull, sf);
     // (how far what it holds fades out as one: its 11th, a slide's alpha where the host moves headers by paths)
