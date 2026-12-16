@@ -4202,13 +4202,15 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
   // done with all of them. One object with its watch: a node's bindings are made and let go with it, each object more
   // an allocation and a free of every node)
   let b : Bound = Bound::live_at(at, moves_hits, may_draw)
-  let w = self.bound_init(b)
+  self.bound_init(b) |> ignore
   match bound {
     Some(f) => f(b)
     Option::None => ()
   }
-  // Keep stack save/restore order in sync with fused `View::bind`.
+  // Keep stack save/restore order in sync with fused `View::bind`. (Its node and watch read off `b`, not held: two
+  // words less in every binding's run.)
   b.run = fn() {
+    let w = b.watch
     if !self.bound_run_preflight(b, w) {
       return
     }
@@ -4218,7 +4220,7 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
     let prev_room = current_tree_room_ref.v
     current_tree_room_ref.v = self.room_some()
     let reading_was = self.binding_reading
-    self.binding_reading = at
+    self.binding_reading = b.at()
     let v = w.read(read)
     self.binding_reading = reading_was
     let was = self.cause_at

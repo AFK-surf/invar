@@ -1,0 +1,97 @@
+import "signals"
+
+// Tree::queued's run, its node and watch read off its binding: what it reads and hands on as before, the tree's state
+// given back as it was after each run (a run inside another's `then` too), counted once, stopped once.
+
+///|
+fn qr_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("queued run: " + what)
+  }
+}
+
+///|
+test "queued: reads as its node's, hands on untracked, gives the tree back as it was, a run inside another's too" {
+  let t = Tree::new(fn(root : View) { root.width(100.0).height(100.0) |> ignore }, time=fn() { 0.0 })
+  t.frame(100.0, 100.0, now=0.0)
+  let reading0 = t.binding_reading
+  let running0 = t.binding_running
+  let cause0 = t.cause_at
+  let clock0 = t.bound_by_clock
+  let answered0 = t.binding_answered
+  let room0 = current_tree_room_ref.v
+  let bindings0 = t.bindings
+  let s = signals::signal(1)
+  let inner_s = signals::signal("a")
+  let read_at : Array[Int] = []
+  let inner_read_at : Array[Int] = []
+  let got : Array[Int] = []
+  let inner_got : Array[String] = []
+  let running_in_then : Array[Int] = []
+  let after_inner : Array[Int] = []
+  let inner_held : signals::Ref[Option[Bound]] = signals::ref_new(None)
+  let stop_inner = t.queued(fn() {
+    inner_read_at.push(t.binding_reading)
+    inner_s.get()
+  }, fn(v) { inner_got.push(v) }, bound=fn(b) { inner_held.v = Some(b) })
+  guard inner_held.v is Some(inner) else { abort("inner bound") }
+  let outer_held : signals::Ref[Option[Bound]] = signals::ref_new(None)
+  let stop = t.queued(fn() {
+    read_at.push(t.binding_reading)
+    s.get()
+  }, fn(v) {
+    got.push(v)
+    running_in_then.push(t.binding_running)
+    qr_check(signals::active_sub() is Option::None, "then untracked")
+    qr_check(
+      match current_tree_room_ref.v {
+        Some(r) => physical_equal(r, t.room)
+        Option::None => false
+      },
+      "then in the tree's room",
+    )
+    // (a run inside: its own state, the outer's given back after it)
+    if v == 2 {
+      (inner.run)()
+      after_inner.push(t.binding_running)
+    }
+  }, at=0, bound=fn(b) { outer_held.v = Some(b) })
+  guard outer_held.v is Some(outer) else { abort("outer bound") }
+  qr_check(outer.at() == 0, "its node kept on the bound")
+  qr_check(t.bindings == bindings0 + 2, "each counted once (\{t.bindings - bindings0})")
+  qr_check(got == [1] && read_at == [0] && inner_got == ["a"] && inner_read_at == [-1], "first runs at once")
+  qr_check(running_in_then == [running0 + 1], "running while then runs")
+  let back = fn(what : String) {
+    qr_check(t.binding_reading == reading0, what + ": reading")
+    qr_check(t.binding_running == running0, what + ": running")
+    qr_check(t.cause_at == cause0, what + ": cause")
+    qr_check(t.bound_by_clock == clock0, what + ": by clock")
+    qr_check(t.binding_answered == answered0, what + ": answered")
+    qr_check(physical_equal(current_tree_room_ref.v, room0), what + ": room")
+    qr_check(physical_equal(outer.moved, empty_transition_scopes), what + ": scopes let go")
+    qr_check(outer.told_at == -1.0, what + ": told")
+  }
+  back("first")
+  s.set(2)
+  t.frame(100.0, 100.0, now=16.0)
+  qr_check(got == [1, 2] && read_at == [0, 0], "run again by a frame")
+  qr_check(inner_got == ["a", "a"] && inner_read_at == [-1, -1], "the inner run inside the outer's then")
+  qr_check(after_inner == [running0 + 1], "the outer's running given back after the inner run")
+  back("nested")
+  inner_s.set("b")
+  t.frame(100.0, 100.0, now=32.0)
+  qr_check(inner_got == ["a", "a", "b"] && got == [1, 2], "each told of its own reads alone")
+  stop()
+  qr_check(t.bindings == bindings0 + 1, "stopped: no more counted")
+  stop()
+  qr_check(t.bindings == bindings0 + 1, "stopped twice: once")
+  s.set(3)
+  t.frame(100.0, 100.0, now=48.0)
+  qr_check(got == [1, 2], "stopped: never run again")
+  (outer.run)()
+  qr_check(got == [1, 2], "stopped: its run nothing")
+  stop_inner()
+  qr_check(t.bindings == bindings0, "all let go")
+  back("stopped")
+  t.dispose()
+}
