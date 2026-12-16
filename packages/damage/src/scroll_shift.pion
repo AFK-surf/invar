@@ -696,17 +696,34 @@ fn shift_delta_fits(old_off : Float, new_off : Float, delta : Double, pixels : D
 // Match the host's Float32 addition, including the rounding of every
 // intermediate header. Hard clip edges must also stay clear of pixel centers.
 fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool) -> Bool {
-  let old_c = (c + old_off).to_double()
-  let new_c = (c + new_off).to_double()
+  let old_f = c + old_off
+  let new_f = c + new_off
+  let old_c = old_f.to_double()
+  let new_c = new_f.to_double()
   if exact_scale {
     if new_c != old_c + delta { return false }
-  } else if ((new_c - (old_c + delta)) * scale).abs() >= 2.0e-3 {
+  } else if !(((new_c - (old_c + delta)) * scale).abs() < 2.0e-3) {
     return false
   }
   let a = old_c * scale
   let b = new_c * scale
-  if (b + 0.5).floor() - (a + 0.5).floor() != pixels { return false }
-  !hard || ((a - a.floor() - 0.5).abs() > 0.05 && (b - b.floor() - 0.5).abs() > 0.05)
+  if hard {
+    return (b + 0.5).floor() - (a + 0.5).floor() == pixels &&
+    (a - a.floor() - 0.5).abs() > 0.05 && (b - b.floor() - 0.5).abs() > 0.05
+  }
+  // Coverage is continuous at half pixels. Glyph sampling can still switch
+  // to exact texels near an integer. Check both host and shader products.
+  let sf = scale.to_float()
+  shift_sample_fits(a, b, pixels) && shift_sample_fits((old_f * sf).to_double(), (new_f * sf).to_double(), pixels)
+}
+
+fn shift_sample_fits(a : Double, b : Double, pixels : Double) -> Bool {
+  // Reject NaN and infinities, including overflow in the shader product.
+  if !(a - a == 0.0 && b - b == 0.0) { return false }
+  let ia = (a + 0.5).floor()
+  let ib = (b + 0.5).floor()
+  let exact = (a - ia).abs() <= 0.05
+  exact == ((b - ib).abs() <= 0.05) && (!exact || ib - ia == pixels)
 }
 
 /// The whole pixels of the window `clip` (points) holds at `scale`: x0, y0, x1, y1; None where it holds none, or a move
