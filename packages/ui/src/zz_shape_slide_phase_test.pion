@@ -1,0 +1,150 @@
+import "paint"
+import "signals"
+import "view"
+
+/// The same 100 distinct masks over all sixteen quarter-pixel phases, with
+/// ordinary stationary placement as the reference for the drag.
+fn shape_slide_run(drag : Bool) -> (Int, Int64) {
+  let pos = signals::signal((0.0, 0.0))
+  let t = Tester::tree(fn(root) {
+    root.box(fn(list) {
+      list.offset(fn() { pos.get() }).width(24.0)
+      for i in 0..<100 {
+        let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 5.0 + i.to_double() * 0.1, 22.0], true)], fill=0x228844FFL)
+        list.box(fn(row) {
+          row.size(24.0, 24.0).shapes([icon])
+        })
+      }
+    })
+  }, w=64.0, h=2460.0, scale=1.0)
+  t.check_looks(false)
+  let c = g()
+  c.down = drag
+  for f in 0..<20 {
+    let dx = (f % 4).to_double() * 0.25
+    let dy = f.to_double() + ((f / 4) % 4).to_double() * 0.25
+    pos.set((dx, dy))
+    t.frame(ms=1000.0 / 120.0)
+    if drag {
+      let mut seen = 0
+      for k in 0..<c.ninst {
+        let b = k * inst_size
+        if c.inst[b + 5] == 11.0f {
+          debug_assert(c.inst[b].to_double() == 1.0 + dx && c.inst[b + 1].to_double() == 1.0 + dy + seen.to_double() * 24.0, "continuous icon placement")
+          seen += 1
+        }
+      }
+      debug_assert(seen == 100 && shapes_cache.rasterized == 100, "one mask per icon")
+    }
+  }
+  let count = shapes_cache.rasterized
+  let owed = frame_owed_count.v
+  debug_assert(view_slide_hand_owed.v == drag, "only the drag owes a paint")
+  c.down = false
+  view_slide_hand_settle()
+  if drag {
+    view_slide_hand_settle()
+    debug_assert(frame_owed_count.v == owed + 1, "one release frame")
+    t.clock_frame(ms=8.0)
+    debug_assert(!view_slide_moving.v && shapes_cache.rasterized == 200, "all icons rephased on release")
+    let mut seen = 0
+    for k in 0..<c.ninst {
+      let b = k * inst_size
+      if c.inst[b + 5] == 11.0f {
+        debug_assert(c.inst[b] == 1.0f && c.inst[b + 1].to_double() == 20.0 + seen.to_double() * 24.0, "resting device grid")
+        seen += 1
+      }
+    }
+    debug_assert(seen == 100, "all icons at rest")
+    t.clock_frame(ms=8.0)
+    debug_assert(t.at_rest() && !t.frame_requested() && paint_base.wake < 0.0, "quiet after release")
+  }
+  let hash = t.frame_hash()
+  t.dispose()
+  (count, hash)
+}
+
+test "shape slide: drag shares a single mask per icon" {
+  let (still, reference) = shape_slide_run(false)
+  let (drag, settled) = shape_slide_run(true)
+  debug_assert(reference == settled, "same settled image as stationary placement")
+  debug_assert(still == 1600 && drag == 100, "reference \{still}, drag \{drag}")
+}
+
+test "shape slide: clock settles on the last animation frame" {
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.size(24.0, 24.0).shapes([icon]).offset(fn() {
+        let now = v.drawn_while(fn(at) { at < 1040.0 })
+        (if now < 1040.0 { (now - 1000.0) / 64.0 } else { 0.75 }, 0.0)
+      })
+    })
+  }, time=1000.0, scale=1.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  debug_assert(view_slide_clock.v && !view_slide_hand_owed.v, "motion follows the clock")
+  t.frame(ms=48.0)
+  debug_assert(!view_slide_moving.v && shapes_cache.rasterized == 2, "clock ended at the resting phase")
+  t.dispose()
+}
+
+test "shape slide: snapped and captured placements keep quarter-pixel masks" {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.size(24.0, 24.0).shapes([paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)])
+    })
+  }, scale=1.0)
+  t.draw()
+  let c = g()
+  let content = shape_content_intern([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], true, 0.0, false)
+  let (_, _, tiles, _) = shape_resolve_tiles(content, 0.25, 0.5, 1.0)
+  let (_, _, _, _, glyph) = tiles[0]
+  let moving = view_slide_moving.v
+  view_slide_moving.v = true
+  for i in 0..<4 {
+    shooting.v = i == 0
+    rec_whole.v = i == 1
+    dry_run_glyphs.v = i == 2
+    let us = UnplacedShape::{inst_idx: 0, ox: 0.0, oy: 0.0, scale_mult: 1.0, content, hw: 0.0, has_ink_center: false, ink_cx: 0.0, ink_cy: 0.0, mark: 0, snap_phase: i == 3, fill_gradient: Option::None}
+    let block = view_block_new(inst=c.inst, shapes=[us], scale=1.0, zoom=1.0, ux=0.0, w=24.0, h=24.0, glyphs=empty_unplaced_glyphs, kept=KeptGlyphs::new())
+    c.view_blit_shapes(view::NodeId::{at: 1, gen: 0}, 0, block, 0.25, 0.5, 1.0)
+    debug_assert(c.inst[0] == 1.0f && c.inst[1] == 1.0f && c.inst[12] == glyph.u.to_float() && c.inst[13] == glyph.v.to_float(), "same origin and atlas tile as at rest")
+    debug_assert(!view_slide_hand_owed.v, "no deferred phase")
+  }
+  view_slide_moving.v = moving
+  t.dispose()
+}
+
+test "shape slide: an unrelated clock leaves stationary fractional icons sharp" {
+  let run = signals::signal(false)
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.size(24.0, 24.0).shapes([icon]).offset((0.25, 0.5))
+    })
+    root.box(fn(other) {
+      other.width(fn() {
+        if run.get() {
+          Some(other.drawn_while(fn(_) { true }) - 900.0)
+        } else {
+          Some(100.0)
+        }
+      }).height(1.0)
+    })
+  }, scale=1.0, time=1000.0)
+  t.check_looks(true)
+  t.draw()
+  let before = t.drawn_instances_text()
+  run.set(true)
+  for _ in 0..<6 {
+    t.frame(ms=16.0)
+    debug_assert(view_slide_clock.v && shapes_cache.rasterized == 1, "the stationary mask stays sharp")
+    debug_assert(t.drawn_instances_text() == before, "no change to the icon's position or phase")
+  }
+  run.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest() && !t.frame_requested() && paint_base.wake < 0.0, "no pending work")
+  t.dispose()
+}
