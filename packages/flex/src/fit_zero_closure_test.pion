@@ -77,7 +77,8 @@ test "layout_flex pre placement equals full placement in the same generation" {
   row.set_dirty(false)
   let box = box_for(row, undef, undef)
   layout_flex(row, box, 100.0, undef, 100.0, undef, false)
-  debug_assert(row.pre_gen() == generation.v && row.extra.pre.length() >= 14, "measured positions cached")
+  debug_assert(row.pre_gen() == generation.v && row.pre().length() >= 14, "measured positions cached")
+  debug_assert(!row.has_own_extra() && row.pre_slab_slot() >= 0, "transient placement")
   layout_flex(row, box, 100.0, 12.0, 100.0, 12.0, true)
   let cached = (a.width, b.left, b.width, b.height)
   pre_enabled.v = false

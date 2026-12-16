@@ -433,8 +433,10 @@ fn touch_first(node : Node) -> Unit {
     // (p_ok, p_content_sized and dirty cleared; its cache_used too, unless measured from outside in this compute)
     node.cache_meta = if (cg >> 32).to_int() != generation.v { meta & TOUCH_KEEP_EMPTIED } else { meta & TOUCH_KEEP }
     // (its `pre` forgotten, and where its first line is, as its measure tells it again: first_line_at.
-    // Node::clear_pre_gen and Node::clear_first_line_metrics, written out; the shared one never written, reading -1
-    // and NaN)
+    // The shared extra is never written, reading -1 and NaN)
+    if (meta >> 32) < -1L {
+      node.release_pre_slot()
+    }
     let e = node.extra
     if !physical_equal(e, no_node_extra) {
       e.pre_gen_line = e.pre_gen_line | LO32
@@ -453,7 +455,9 @@ fn touch_outside(node : Node) -> Unit {
     let meta = node.cache_meta
     if (meta & CACHE_DIRTY) != 0L {
       node.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
-      node.clear_pre_gen()
+      if !probe_active.v {
+        node.clear_extra_pre_gen()
+      }
     } else if !reusing.v && (cg & LO32).to_int() != generation.v {
       node.cache_meta = meta & CACHE_KEEP_UNUSED
     }
@@ -610,6 +614,59 @@ struct LayoutFrame {
   told_mid : Double
 }
 
+// Once a long list has actually filled the small cache, estimate the remaining
+// placements from the rows already seen. Bound speculation to 16 times that
+// sample. A warm slab already has room and a sparse relayout never gets here.
+fn reserve_pre_values(d : Int) -> Unit {
+  let slab = pre_slab
+  if d == 0 || slab.reserved {
+    return
+  }
+  let siblings = pools[d - 1].flow.length()
+  let used = slab.used
+  if siblings > POOL_KEEP_CAP && used <= 16384 {
+    let rows = if siblings > PRE_KEEP_NODES * 16 { PRE_KEEP_NODES * 16 } else { siblings }
+    let vals = Array::make((used * rows + PRE_KEEP_NODES - 1) / PRE_KEEP_NODES, 0.0)
+    let old = slab.vals
+    for i in 0..<used {
+      vals[i] = old[i]
+    }
+    slab.vals = vals
+    slab.reserved = true
+  }
+}
+
+fn reset_pre_slab() -> Unit {
+  let slab = pre_slab
+  slab.active = false
+  let nodes = slab.nodes
+  for i in 0..<nodes.length() {
+    let n = nodes[i]
+    if slab.gens[i] != -1 && (n.cache_meta >> 32).to_int() == -2 - i {
+      n.cache_meta = n.cache_meta | CACHE_TAG
+    }
+  }
+  // Like trim_pools, keep large buffers only across consecutive large layouts.
+  pre_big_now.v = nodes.length() > PRE_KEEP_NODES || slab.used > PRE_KEEP_VALS
+  nodes.clear()
+  if pre_big_now.v != pre_big_before.v {
+    slab.nodes = []
+    slab.offs = []
+    slab.lens = []
+    slab.gens = []
+    slab.vals = []
+    slab.reserved = false
+  } else {
+    slab.offs.clear()
+    slab.lens.clear()
+    slab.gens.clear()
+    slab.vals.clear()
+  }
+  slab.used = 0
+  pre_big_before.v = pre_big_now.v
+  pre_big_now.v = false
+}
+
 fn start_layout() -> Option[LayoutFrame] {
   let outer = if box_depth.v == 0 {
     None
@@ -631,6 +688,9 @@ fn start_layout() -> Option[LayoutFrame] {
     first_told_mid.v = undef
     Some(frame)
   }
+  if outer is None && !probe_active.v {
+    pre_slab.active = true
+  }
   layout_ticket.v = layout_ticket.v + 1
   generation.v = layout_ticket.v
   outer
@@ -638,8 +698,13 @@ fn start_layout() -> Option[LayoutFrame] {
 
 fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
   // (the outermost layout done, no container's pool in use: one made larger than a common container needs let go)
-  if outer is None && depth.v == 0 && pool_oversized.v {
-    trim_pools()
+  if outer is None && depth.v == 0 {
+    if !probe_active.v {
+      reset_pre_slab()
+    }
+    if pool_oversized.v {
+      trim_pools()
+    }
   }
   if outer is Some(frame) {
     generation.v = frame.generation
@@ -2297,8 +2362,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     performing_now.v = perform
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     performing_now.v = was_performing
-    if changed > 0.0 {
-      node.clear_pre_gen()
+    if changed > 0.0 && !probe_active.v {
+      if measuring_outside.v {
+        node.clear_extra_pre_gen()
+      } else {
+        node.clear_pre_gen()
+      }
       node.set_cache_used(0)
       // (what it holds changed as it was measured: its place worked out before no longer to be kept)
       node.set_p_ok(false)
@@ -2337,17 +2406,28 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // was known (in this compute, at this width), nothing in it depending on
   // it: its items where that measure put them
   let mut fast = false
-  if perform && pre_enabled.v && (node.cache_meta & CACHE_DIRTY) == 0L && !physical_equal(node.extra, no_node_extra) {
-    let extra = node.extra
-    let pre = extra.pre
-    fast = (extra.pre_gen_line & LO32).to_int() == generation.v &&
-    pre.length() >= 6 &&
+  let mut pre = no_pre
+  let mut off = 0
+  let mut len = 0
+  if perform && pre_enabled.v && !measuring_outside.v && (node.cache_meta & CACHE_DIRTY) == 0L {
+    let slot = node.pre_slab_slot()
+    if slot >= 0 {
+      if pre_slab.gens[slot] == generation.v {
+        pre = pre_slab.vals
+        off = pre_slab.offs[slot]
+        len = pre_slab.lens[slot]
+      }
+    } else if !physical_equal(node.extra, no_node_extra) && node.extra.pre_gen() == generation.v {
+      pre = node.extra.pre
+      len = pre.length()
+    }
+    fast = len >= 6 &&
     known(w0) &&
-    w0 == pre[0] &&
+    w0 == pre[off + 0] &&
     known(h0) &&
-    h0 == pre[2] &&
-    init_flow_len.to_double() == pre[4] &&
-    init_spill_gen.to_double() == pre[5]
+    h0 == pre[off + 2] &&
+    init_flow_len.to_double() == pre[off + 4] &&
+    init_spill_gen.to_double() == pre[off + 5]
     if fast {
       let mut flow_count = 0
       for c in flow {
@@ -2355,7 +2435,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           flow_count = flow_count + 1
         }
       }
-      if flow_count.to_double() != pre[3] || pre.length() < 6 + flow_count * 4 {
+      if flow_count.to_double() != pre[off + 3] || len < 6 + flow_count * 4 {
         fast = false
       }
     }
@@ -2365,7 +2445,6 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // there, Style's gone_empty)
   let mut gone_cut = 0.0
   let fw = if fast {
-    let pre = node.extra.pre
     // (room for all of them first, as below: its arrays read once)
     pool.reserve(flow.length())
     let f = pool.f
@@ -2382,7 +2461,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       c.cache_meta = c.cache_meta & CACHE_LINE_CLEAR
       { at[k] = j }
       let i = k * ITEM
-      let p = 6 + k * 4
+      let p = off + 6 + k * 4
       { f[i + MAIN] = pre[p] }
       { f[i + CROSS] = pre[p + 1] }
       { f[i + MAIN_POS] = pre[p + 2] }
@@ -2395,8 +2474,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       k = k + 1
     }
     pool.count = k
-    fh = pre[2]
-    pre[1]
+    fh = pre[off + 2]
+    pre[off + 1]
   } else {
     // what some item has, for the passes below that only it needs
     let mut any_auto = false
@@ -2440,7 +2519,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           let meta = c.cache_meta
           if (meta & CACHE_DIRTY) != 0L {
             c.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
-            c.clear_pre_gen()
+            if !probe_active.v {
+              c.clear_extra_pre_gen()
+            }
           } else if !reusing_now && (cg & LO32).to_int() != gen_now {
             c.cache_meta = meta & CACHE_KEEP_UNUSED
           }
@@ -2456,7 +2537,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           } else {
             meta & TOUCH_KEEP
           }
-          c.clear_pre_gen()
+          // Most items have neither a borrowed tag nor an extra.
+          if (meta >> 32) < -1L {
+            c.release_pre_slot()
+          }
+          let extra = c.extra
+          if !physical_equal(extra, no_node_extra) {
+            extra.pre_gen_line = extra.pre_gen_line | LO32
+          }
         }
       }
       // use this depth's item scratch for each sibling.
@@ -3245,9 +3333,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         node.style_mut().come_mut().come_k = 1.0 - gone_cut
       }
     }
+    // A standalone measured_height(outside=false) has no finish_layout.
     let can_pre = pre_enabled.v &&
     !perform &&
     !measuring_outside.v &&
+    pre_slab.active &&
     flow.length() == init_flow_len &&
     spill_gen.v == init_spill_gen &&
     (s.layout_flags & LFM_WRAP) == 0L &&
@@ -3285,33 +3375,85 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // where they are now (lines, sizes and positions alike: its one line's
       // size is that height's content box, as here), so they are kept
       // for that layout (the fast path above)
-      // (its unsafe_get / unsafe_set within the 6 + 4 × count it has)
       let need = 6 + count * 4
-      let pre = node.extra.pre
-      let pre = if pre.length() >= need {
-        pre
+      let tag = (node.cache_meta >> 32).to_int()
+      let slot = if tag < -1 { node.pre_slab_slot() } else { -1 }
+      let mut base = 0
+      let mut append = false
+      let pre = if node.measure_hook.kind == 0 && (slot >= 0 || tag == -1) {
+        let slab = pre_slab
+        if slot < 0 {
+          let index = slab.nodes.length()
+          if index == PRE_KEEP_NODES {
+            reserve_pre_values(d)
+          }
+          slab.nodes.push(node)
+          base = slab.used
+          slab.offs.push(base)
+          slab.lens.push(need)
+          slab.gens.push(generation.v)
+          node.cache_meta = (node.cache_meta & LO32) | ((-2 - index).to_int64() << 32)
+          append = true
+        } else {
+          slab.gens[slot] = generation.v
+          if need > slab.lens[slot] {
+            base = slab.used
+            slab.offs[slot] = base
+            slab.lens[slot] = need
+            append = true
+          } else {
+            base = slab.offs[slot]
+          }
+        }
+        // A long list may already have a writable tail. If a record
+        // straddles its end, discard only the unused part before pushing.
+        if append {
+          slab.used = base + need
+          append = slab.used > slab.vals.length()
+          if append && base < slab.vals.length() {
+            slab.vals.truncate(base)
+          }
+        }
+        slab.vals
       } else {
-        let a = Array::make(need, 0.0)
-        node.extra_mut().pre = a
-        a
+        let extra = node.extra_mut()
+        if extra.pre.length() < need {
+          extra.pre = Array::make(need, 0.0)
+        }
+        extra.set_pre_gen(generation.v)
+        extra.pre
       }
-      { pre[0] = w0 }
-      { pre[1] = fw }
-      { pre[2] = fh }
-      { pre[3] = count.to_double() }
-      { pre[4] = init_flow_len.to_double() }
-      { pre[5] = init_spill_gen.to_double() }
-      for k in 0..<count {
-        let i = k * ITEM
-        let j = 6 + k * 4
-        { pre[j] = f[i + MAIN] }
-        { pre[j + 1] = f[i + CROSS] }
-        { pre[j + 2] = f[i + MAIN_POS] }
-        { pre[j + 3] = f[i + CROSS_POS] }
+      if append {
+        pre.push(w0)
+        pre.push(fw)
+        pre.push(fh)
+        pre.push(count.to_double())
+        pre.push(init_flow_len.to_double())
+        pre.push(init_spill_gen.to_double())
+        for k in 0..<count {
+          let i = k * ITEM
+          pre.push(f[i + MAIN])
+          pre.push(f[i + CROSS])
+          pre.push(f[i + MAIN_POS])
+          pre.push(f[i + CROSS_POS])
+        }
+      } else {
+        { pre[base + 0] = w0 }
+        { pre[base + 1] = fw }
+        { pre[base + 2] = fh }
+        { pre[base + 3] = count.to_double() }
+        { pre[base + 4] = init_flow_len.to_double() }
+        { pre[base + 5] = init_spill_gen.to_double() }
+        for k in 0..<count {
+          let i = k * ITEM
+          let j = base + 6 + k * 4
+          { pre[j] = f[i + MAIN] }
+          { pre[j + 1] = f[i + CROSS] }
+          { pre[j + 2] = f[i + MAIN_POS] }
+          { pre[j + 3] = f[i + CROSS_POS] }
+        }
       }
-      // (its own NodeExtra, made as `pre` was written)
-      node.extra.set_pre_gen(generation.v)
-    } else if !perform && !probe_active.v {
+    } else if !perform && !measuring_outside.v && !probe_active.v {
       node.clear_pre_gen()
     }
     fw
