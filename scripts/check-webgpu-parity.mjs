@@ -2584,6 +2584,159 @@ function buildHarnessHtml() {
       }
     }
 
+    // E26: Idempotent glassLightAngle preserves WebGPU partial damage & scroll-shift (Steps 1 & 2: 0 px diff vs WebGL2),
+    //      while changing glassLightAngle invalidates cvOk on both backends and redraws liquid glass at the new angle
+    //      (Step 3: maxDiff <= 1, maxADiff === 0 vs WebGL2).
+    {
+      const f26 = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
+      const w26 = f26.contentWindow;
+      const H26 = w26.__mbhost;
+      const dpr26 = 2;
+      const origBrp26 = w26.GPUCommandEncoder.prototype.beginRenderPass;
+      let framePasses, d1, d2, d3, angleChangedDiff, b26Backend, b26Uncap;
+      try {
+        await H26.renderInitAsync(W, Hh, dpr26);
+        await Hgl.renderInitAsync(W, Hh, dpr26);
+
+        framePasses = [];
+        let curPasses = null;
+        w26.GPUCommandEncoder.prototype.beginRenderPass = function(desc) {
+          const pass = origBrp26.call(this, desc);
+          if (curPasses) {
+            const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+            const rec = { loadOp: att ? att.loadOp : null, scissors: [] };
+            curPasses.push(rec);
+            const origSc = pass.setScissorRect.bind(pass);
+            pass.setScissorRect = (x, y, w, h) => { rec.scissors.push([x, y, w, h]); return origSc(x, y, w, h); };
+          }
+          return pass;
+        };
+
+        const makeBaseScene = (topColor) => pack(
+          makeRect(0, 0, W, Hh, 0.94, 0.95, 0.97, 1, 0),
+          makeRect(10, 10, 44, 34, topColor[0], topColor[1], topColor[2], 1, 6),
+          makeRect(24, 60, 180, 28, 0.20, 0.45, 0.85, 1, 6),
+          makeRect(24, 96, 180, 28, 0.85, 0.35, 0.25, 1, 6),
+          makeRect(24, 132, 180, 28, 0.22, 0.68, 0.42, 1, 6),
+        );
+        const makeShiftedScene = (dyPt) => pack(
+          makeRect(0, 0, W, Hh, 0.94, 0.95, 0.97, 1, 0),
+          makeRect(10, 10, 44, 34, 0.92, 0.55, 0.12, 1, 6),
+          makeRect(24, 60 + dyPt, 180, 28, 0.20, 0.45, 0.85, 1, 6),
+          makeRect(24, 96 + dyPt, 180, 28, 0.85, 0.35, 0.25, 1, 6),
+          makeRect(24, 132 + dyPt, 180, 28, 0.22, 0.68, 0.42, 1, 6),
+        );
+        const makeGlassScene = () => pack(
+          makeRect(0, 0, W, Hh, 0.12, 0.16, 0.24, 1, 0),
+          makeRect(8, 8, 52, 52, 0.92, 0.32, 0.24, 1, 8),
+          makeRect(68, 8, 52, 52, 0.18, 0.72, 0.88, 1, 8),
+          makeRect(8, 68, 112, 52, 0.28, 0.76, 0.42, 1, 8),
+          makeLiquid(24, 24, 80, 80, 18, { rim: 0.9, bevel: 12.0, refract: 12.0, blur: 6.0, a: 0.14 }),
+        );
+
+        // Step 0: full base frame at angle 0.4 -> materializes cv
+        const s0 = makeBaseScene([0.18, 0.32, 0.78]);
+        H26.glassLightAngle(0.4); Hgl.glassLightAngle(0.4);
+        curPasses = [];
+        H26.present(s0.buf, s0.n, 0.94, 0.95, 0.97);
+        framePasses.push(curPasses); curPasses = null;
+        Hgl.present(s0.buf, s0.n, 0.94, 0.95, 0.97);
+
+        // Step 1: no-op glassLightAngle(0.4) + partial renderDirty -> must use loadOp='load' + partial scissor & 0 px diff
+        const s1 = makeBaseScene([0.92, 0.55, 0.12]);
+        H26.glassLightAngle(0.4); Hgl.glassLightAngle(0.4);
+        H26.renderDirty(8, 8, 52, 40); Hgl.renderDirty(8, 8, 52, 40);
+        curPasses = [];
+        H26.present(s1.buf, s1.n, 0.94, 0.95, 0.97);
+        framePasses.push(curPasses); curPasses = null;
+        Hgl.present(s1.buf, s1.n, 0.94, 0.95, 0.97);
+        const pxL1 = Hgl.renderPixels();
+        const pxG1 = await H26.renderPixelsAsync();
+        d1 = diffPixels(pxG1, pxL1);
+
+        // Step 2: no-op glassLightAngle(0.4) + renderScrollShift + partial renderDirty -> must shift-copy + loadOp='load' & 0 px diff
+        const dyPt = 16;
+        const s2 = makeShiftedScene(dyPt);
+        H26.glassLightAngle(0.4); Hgl.glassLightAngle(0.4);
+        H26.renderScrollShift(0, 56, W, Hh - 56, 0, dyPt * dpr26);
+        Hgl.renderScrollShift(0, 56, W, Hh - 56, 0, dyPt * dpr26);
+        H26.renderDirty(0, 56, W, dyPt + 4); Hgl.renderDirty(0, 56, W, dyPt + 4);
+        curPasses = [];
+        H26.present(s2.buf, s2.n, 0.94, 0.95, 0.97);
+        framePasses.push(curPasses); curPasses = null;
+        Hgl.present(s2.buf, s2.n, 0.94, 0.95, 0.97);
+        const pxL2 = Hgl.renderPixels();
+        const pxG2 = await H26.renderPixelsAsync();
+        d2 = diffPixels(pxG2, pxL2);
+
+        // Step 3: glass scene at angle 0.4, prime partial cvOk=true on BOTH backends, then change angle to 2.2
+        //         with a disjoint 8x8 partial renderDirty -> both backends must invalidate cvOk and redraw the full glass
+        const sg = makeGlassScene();
+        await presentGpu(H26, sg.buf, sg.n, 0.12, 0.16, 0.24);
+        presentGl(Hgl, sg.buf, sg.n, 0.12, 0.16, 0.24);
+        // Prime cvOk=true on both backends via partial renderDirty at unchanged angle 0.4
+        H26.renderDirty(0, 0, 8, 8); Hgl.renderDirty(0, 0, 8, 8);
+        H26.present(sg.buf, sg.n, 0.12, 0.16, 0.24);
+        Hgl.present(sg.buf, sg.n, 0.12, 0.16, 0.24);
+        const pxG3Before = await H26.renderPixelsAsync();
+
+        H26.glassLightAngle(2.2); Hgl.glassLightAngle(2.2);
+        H26.renderDirty(0, 0, 8, 8); Hgl.renderDirty(0, 0, 8, 8);
+        curPasses = [];
+        H26.present(sg.buf, sg.n, 0.12, 0.16, 0.24);
+        framePasses.push(curPasses); curPasses = null;
+        Hgl.present(sg.buf, sg.n, 0.12, 0.16, 0.24);
+        const pxL3After = Hgl.renderPixels();
+        const pxG3After = await H26.renderPixelsAsync();
+        d3 = diffPixels(pxG3After, pxL3After);
+        angleChangedDiff = diffPixels(pxG3Before, pxG3After);
+
+        b26Backend = H26.backendKind();
+        b26Uncap = w26.__uncaptured.length;
+        report.uncapturedErrors.push(...w26.__uncaptured);
+      } finally {
+        w26.GPUCommandEncoder.prototype.beginRenderPass = origBrp26;
+        try { H26.stop(); } catch {}
+        f26.remove();
+        Hgl.glassLightAngle(0);
+        await Hgl.renderInitAsync(W, Hh, SC);
+      }
+
+      const partialOk = framePasses[1] && framePasses[1].length === 2 &&
+        framePasses[1][0].loadOp === 'load' &&
+        framePasses[1][0].scissors.some(([, , sw, sh]) => sw < W * dpr26 || sh < Hh * dpr26);
+      const shiftOk = framePasses[2] && framePasses[2].length === 3 &&
+        framePasses[2][1].loadOp === 'load';
+      const changeInvalidatedOk = framePasses[3] && framePasses[3].length >= 2 &&
+        framePasses[3][0].loadOp === 'clear' && angleChangedDiff.diffPixels > 0;
+      const totalDiff26 = d1.diffPixels + d2.diffPixels + d3.diffPixels;
+      const totalPx26 = d1.totalPixels + d2.totalPixels + d3.totalPixels;
+      const maxDiff26 = Math.max(d1.maxDiff, d2.maxDiff, d3.maxDiff);
+      const pass = partialOk && shiftOk && changeInvalidatedOk &&
+        d1.diffPixels === 0 && d2.diffPixels === 0 &&
+        d3.maxDiff <= 1 && d3.maxADiff === 0 &&
+        b26Backend === 'webgpu' && b26Uncap === 0;
+      report.extras.push({
+        name: 'E26_noop_glass_light_angle_preserves_partial_damage',
+        pass,
+        diffPixels: totalDiff26,
+        totalPixels: totalPx26,
+        maxDiff: maxDiff26,
+        backend: b26Backend,
+        partialOk, shiftOk, changeInvalidatedOk,
+        angleChangedPixels: angleChangedDiff.diffPixels,
+        diffs: { partial: d1, shift: d2, angleChange: d3 },
+      });
+      if (!pass) {
+        report.ok = false;
+        report.errors.push('E26 failed: ' + JSON.stringify({
+          partialOk, shiftOk, changeInvalidatedOk,
+          angleChangedPixels: angleChangedDiff.diffPixels,
+          d1, d2, d3, b26Backend, b26Uncap, framePasses,
+        }));
+      }
+    }
+
     report.uncapturedErrors.push(...wGpu.__uncaptured);
     report.hostLogs = wGpu.__hostLogs.slice();
     report.fallbackReason = Hgpu.backendInfo().fallbackReason;
