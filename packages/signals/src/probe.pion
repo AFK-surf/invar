@@ -197,9 +197,9 @@ fn probe_commit_watch_inner(pf : Int, on_event : (Bool) -> Unit, attach_owner : 
     nd_add_flags(ndata, owner, flag_has_child_effect)
   }
   let w = Watch::{ id_gen: pack_i32_pair(e, e_gen) }
-  // (as `watch_read_enter` leaves it: read, not stale)
+  // (as `watch_read_begin` leaves it: read, not stale)
   wt_set_stale(wdata[wid], false)
-  // (as `watch_read_finish` ends it)
+  // (as `watch_read_end` ends it)
   nd_clear_flags(ndata, e, flag_recursed_check)
   if promoted >= 0 {
     purge_deps(e)
