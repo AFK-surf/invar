@@ -902,6 +902,107 @@ test('a permanently denied video stays a hole across subsequent decoded frames',
   assert.equal(gl.held.inst[5], 9);
 });
 
+test('unchanged plain blur reuses only the last intact pyramid, with a fresh composite', () => {
+  const { H, win, gl, canvas } = makeHost({ w: 800, h: 600, dpr: 1, instrument: source => source
+    .replace('function winSave(s) {', 'window.state = { winSave, winLoad, resizeOnly }; function winSave(s) {')
+    .replace(/function postPass\([^)]*\) {/, '$& if (window.failPost) return false;') });
+  const open = inst(150, 150, 30, 30, 14), close = inst(0, 0, 0, 0, 15);
+  open[7] = 36;
+  const fill = inst(150, 150, 30, 30, 0), shadow = inst(150, 150, 30, 30, 2);
+  shadow[7] = 4;
+  const rows = [open, shadow, fill, fill, fill, fill, close];
+  const button = inst(160, 160, 24, 12, 0);
+  button[11] = 0.6;
+  const damage = [[158, 158, 28, 16]];
+  function draw(layer = rows, dirty = null) {
+    button[8] = 1 - button[8];
+    const buf = Float64Array.from([...layer, button].flatMap(r => Array.from(r)));
+    gl.recording(true);
+    presentDamaged(H, { buf, n: layer.length + 1 }, dirty);
+    const count = name => gl.ops.filter(([op]) => op === name).length;
+    return [count('drawArrays'), captureBlits(gl, canvas.width, canvas.height), count('clear')];
+  }
+  const save = () => { const s = {}; win.state.winSave(s); return s; };
+  const empty = save();
+  // Both frames clear the canvas and screen. Only the cold one clears the layer and pyramid.
+  assert.deepEqual(draw(rows, damage), [5, 1, 9]);
+  const first = save();
+  assert.deepEqual(draw(rows, damage), [0, 0, 2]);
+  assert.equal(gl.ops.filter(([op]) => op === 'drawArraysInstanced').length, 2); // composite, button
+  let unit, img;
+  const composites = [];
+  close[11] = 0.5;
+  close[16] = 155;
+  close[42] = 200;
+  assert.equal(draw()[0], 0);
+  for (const [op, a, b, , , , data] of gl.ops) {
+    if (op === 'activeTexture') unit = a;
+    if (op === 'bindTexture' && unit === gl.gl.TEXTURE1) img = b;
+    if (op === 'texSubImage2D' && data.length === INST && data[5] === 4)
+      composites.push([img, data[11], data[16], data[42]]);
+  }
+  assert.deepEqual(composites, [[first.blPy[3].t, 0.5, 155, 200]]);
+  close[42] = 0;
+  for (const [row, slot, v] of [[fill, 8, 0.6], [fill, 0, 151], [fill, 16, 152], [fill, 4, 4],
+    [fill, 12, -0], [open, 7, 35], [open, 0, 151], [open, 2, 32]]) {
+    const old = row[slot];
+    row[slot] = v;
+    assert.equal(draw()[0], 5, 'changed slot ' + slot);
+    row[slot] = old;
+    assert.equal(draw()[0], 5);
+  }
+  for (const child of [inst(150, 150, 10, 10, 4, 1), inst(150, 150, 10, 10, 1),
+    liquid(150, 150, 10, 10, -2), inst(150, 150, 10, 10, 8),
+    Object.assign(fill.slice(), { 23: -3 }), Object.assign(fill.slice(), { 32: 1 })]) {
+    const other = [open, child, close];
+    draw(other);
+    assert.ok(draw(other)[0] >= 5);
+  }
+  const nested = [open, ...rows, close];
+  draw(nested);
+  assert.equal(draw(nested)[0], 10);
+  const pair = [...rows, open, fill, close];
+  draw(pair);
+  assert.equal(draw(pair)[0], 10);
+  const long = [open, ...Array(9).fill(fill), close];
+  draw(long);
+  assert.equal(draw(long)[0], 5);
+  draw(rows, damage);
+  const far = inst(430, 20, 340, 40, 14);
+  far[7] = 4;
+  assert.equal(draw([far, fill, close, ...rows], damage)[0], 5, 'off-cut growth');
+  canvas.width++;
+  assert.equal(draw()[0], 5);
+  canvas.height++;
+  assert.equal(draw()[0], 5);
+  // Keep the framebuffer and expanded bounds identical while changing only scale.
+  const full = inst(0, 0, 800, 600, 14);
+  full[7] = 36;
+  const scaled = [full, fill, close];
+  draw(scaled);
+  const w = canvas.width, h = canvas.height;
+  win.devicePixelRatio = 2;
+  win.state.resizeOnly();
+  canvas.width = w; canvas.height = h;
+  assert.equal(draw(scaled)[0], 5);
+  win.failPost = true;
+  draw([open, fill, close]);
+  win.failPost = false;
+  assert.equal(draw([open, fill, close])[0], 5);
+  const second = save();
+  win.state.winLoad(empty);
+  assert.equal(draw([open, fill, close])[0], 5, 'a fresh window cannot reuse another pyramid');
+  assert.notEqual(save().blPy[3].t, second.blPy[3].t);
+  draw(rows);
+  win.state.winLoad(second);
+  assert.equal(draw([open, fill, close])[0], 0);
+  for (const f of canvas.listeners.get('webglcontextlost')) f({ preventDefault() {} });
+  assert.equal(save().blPyCache, null);
+  win.state.winLoad(first);
+  H.stop();
+  assert.equal(save().blPyCache, null);
+});
+
 test('origin blur draws plain children into the first pyramid level, including on partial redraw', () => {
   const { H, gl } = makeHost({ w: 380, h: 723, dpr: 3 });
   const g = gl.gl, attachments = new Map();
@@ -947,13 +1048,17 @@ test('origin blur draws plain children into the first pyramid level, including o
   assert.ok(gl.ops.some(([op, x, y, w, h]) => op === 'scissor' && x === 0 && y === 0 && w === 1140 && h === 1224));
   assert.equal(direct(layer).child, large.child, 'reuse the larger pyramid when the layer shrinks');
   const damage = [[30, 600, 60, 40]];
+  // Keep testing the direct write path on misses.
+  fill[8] = 0.3;
   direct(layer, damage);
+  fill[8] = 0.4;
   const part = direct(layer, damage);
   assert.equal(part.screen.length, 1);
   assert.ok(part.screen[0].read && part.screen[0].read !== part.child);
   assert.deepEqual(part.screen[0].rect, [0, 0, 1140, 2169, 0, 0, 1140, 2169]);
   assert.ok(gl.ops.some(([op, x, y, w, h]) => op === 'scissor' && w < 1140 && h < 849));
 
+  assert.equal(draw(layer, damage).source, undefined, 'unchanged direct blur skips downsampling');
   for (const [rows, x, y] of [
     [[begin(111), fill, end], 3, 0],
     [[begin(19, 425), fill, end], 0, 45],
