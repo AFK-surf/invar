@@ -132,11 +132,28 @@ fn View::said_now(self : View, what : SaidNow, x : Double, loc : String) -> Unit
       .Basis => tree.nodes[at].flex.set_style_basis_pt(x)
       .MinWidth => apply_min_width(tree, at, Some(x))
       .MinHeight => tree.nodes[at].flex.set_style_min_height_pt(x)
-      .Width => {
+      .Width =>
+      if tree.row_flip_leaving_n != 0 {
+        match tree.row_flip_leaving_for(at) {
+          Some(saved) => saved.w = .Pt(x)
+          Option::None => {
+            tree.nodes[at].flex.set_style_width_pt(x)
+            tree.capped_applied(at)
+          }
+        }
+      } else {
         tree.nodes[at].flex.set_style_width_pt(x)
         tree.capped_applied(at)
       }
-      .Height => tree.nodes[at].flex.set_style_height_pt(x)
+      .Height =>
+      if tree.row_flip_leaving_n != 0 {
+        match tree.row_flip_leaving_for(at) {
+          Some(saved) => saved.h = .Pt(x)
+          Option::None => tree.nodes[at].flex.set_style_height_pt(x)
+        }
+      } else {
+        tree.nodes[at].flex.set_style_height_pt(x)
+      }
       .LiesMiddle => apply_lies_along(tree, at, Lies::Middle)
       .LinesUpMiddle => apply_lines_up(tree, at, Some(Along::Middle))
       .Row => apply_row(tree, at, true)

@@ -4465,13 +4465,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let round = (pflags & view::PAINT_CORNERS_ROUND) != 0
     if clips_self || grown_cut > 0.0 {
       let r = p.radius * s
-      // (cut along its way alone, open across: Content::clips_way)
+      // (cut along its way alone, open across: Content::clips_way; horizontal shrink via flip_across sets clips_way to
+      // 0 or 2 in made_again_inner so plain clips(true, down=true) stays open across)
       let way = if clips_self { p.clips_way } else { 1 }
-      let clip_w = cw * s
-      let clip_h = dmax(0.0, ch - grown_cut) * s
-      match p.corners {
-        Some((tl, tr, br, bl)) => push_clip_way(way, x, y, clip_w, clip_h, tl * s, tr * s, br * s, bl * s, circular=round)
-        None => push_clip_way(way, x, y, clip_w, clip_h, r, r, r, r, circular=round)
+      let g = ground_drawn
+      let reshaped = clips_self && way == 0 && g.reshaped()
+      let bx = if reshaped { x + g.dx * s } else { x }
+      let by = if reshaped { y + g.dy * s } else { y }
+      let clip_w = if clips_self && (way == 0 || way == 2) && g.dw != 0.0 { dmax(0.0, cw + g.dw) * s } else { cw * s }
+      let clip_h = if reshaped { dmax(0.0, ch - grown_cut + g.dh) * s } else { dmax(0.0, ch - grown_cut) * s }
+      let corners = if reshaped && g.corners is Some(_) { g.corners } else { p.corners }
+      match corners {
+        Some((tl, tr, br, bl)) => push_clip_way(way, bx, by, clip_w, clip_h, tl * s, tr * s, br * s, bl * s, circular=round)
+        None => push_clip_way(way, bx, by, clip_w, clip_h, r, r, r, r, circular=round)
       }
       if clipping.length() >= 1024 { st.oversized = true }
       clipping.push(cid)
@@ -5759,10 +5765,13 @@ fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Doubl
 fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : Double, y : Double, h : Double, s : Double, circular~ : Bool = false, edge_w~ : Double = 0.0, edge_scale~ : Double = 1.0) -> Double {
   let r = p.radius * s
   let way = p.clips_way
-  let reshaped = way == 0 && ground_drawn.reshaped()
   let g = ground_drawn
+  let reshaped = way == 0 && g.reshaped()
+  let across_cut = way == 2 && g.dw != 0.0
   let (bx, by, bw, bh) = if reshaped {
     (x + g.dx * s, y + g.dy * s, dmax(0.0, p.w * s + g.dw * s), dmax(0.0, h + g.dh * s))
+  } else if across_cut {
+    (x, y, dmax(0.0, p.w * s + g.dw * s), h)
   } else {
     (x, y, p.w * s, h)
   }
@@ -8975,14 +8984,18 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
     if clips_flag || clips_self || grown_cut > 0.0 {
       let clips_way = p.clips_way
       let way = if clips_self { clips_way } else if grown_cut > 0.0 { 1 } else { clips_way }
-      let ch = if clips_self || grown_cut > 0.0 {
-        dmax(0.0, ch_node - grown_cut) * s
+      let gd = if way == 0 || way == 2 { tree.ground_drawn_of(cid) } else { view::ground_as_laid }
+      let reshaped = way == 0 && gd.reshaped()
+      let w_clip = if (way == 0 || way == 2) && gd.dw != 0.0 { dmax(0.0, cw + gd.dw) * s } else { w_drawn }
+      let ch_base = if clips_self || grown_cut > 0.0 {
+        dmax(0.0, ch_node - grown_cut)
       } else {
-        dmax(0.0, ch_node + tree.clips_past_of(cid)) * s
+        dmax(0.0, ch_node + tree.clips_past_of(cid))
       }
-      let cbx = if way == 1 || way == 3 { x - clip_way_open } else { x }
-      let cby = if way == 2 || way == 3 { y - clip_way_open } else { y }
-      let cbw = if way == 1 || way == 3 { w_drawn + 2.0 * clip_way_open } else { w_drawn }
+      let ch = if reshaped { dmax(0.0, ch_base + gd.dh) * s } else { ch_base * s }
+      let cbx = if way == 1 || way == 3 { x - clip_way_open } else if reshaped { x + gd.dx * s } else { x }
+      let cby = if way == 2 || way == 3 { y - clip_way_open } else if reshaped { y + gd.dy * s } else { y }
+      let cbw = if way == 1 || way == 3 { w_clip + 2.0 * clip_way_open } else { w_clip }
       let cbh = if way == 2 { ch + 2.0 * clip_way_open } else if way == 3 { ch + clip_way_open } else { ch }
       let mut nx0 = dmax(cx0, cbx)
       let ny0 = dmax(cy0, cby)

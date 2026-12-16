@@ -1594,41 +1594,54 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       }
     }
     if idx != at && m.look.clips() {
-      let clips_self = m.look.clips() && m.coming() && !m.interact.motion.come_uncut
+      let id_m = NodeId::{ at: idx, gen: m.gen() }
+      let less_w = m.interact.motion.flip_across.1
+      let flip_cut_w = less_w > 0.0 && !m.interact.motion.come_uncut
+      let clips_self = m.look.clips() && (m.coming() || less_w > 0.0) && !m.interact.motion.come_uncut
       let way = if m.interact.motion.clips_said {
-        if m.interact.motion.clips_down {
+        if m.interact.motion.clips_down && !flip_cut_w {
           1
         } else {
           0
         }
-        // clip horizontally (way=2) for any active come_across resize as well as along_row slots
-      } else if (m.coming() && m.flex.style.come_across()) || self.along_row_at(idx) {
+        // clip horizontally (way=2) for any active come_across resize, compositor flip_across shrink, or along_row slots
+      } else if (m.coming() && m.flex.style.come_across()) || flip_cut_w || self.along_row_at(idx) {
         2
       } else if m.interact.motion.come_open_top {
         3
       } else {
         1
       }
-      let grown_cut = self.grown_cut_of(NodeId::{ at: idx, gen: m.gen() })
-      let ch0 = if clips_self {
+      let grown_cut = self.grown_cut_of(id_m)
+      let gd = if way == 0 || way == 2 { self.ground_drawn_of(id_m) } else { ground_as_laid }
+      let reshaped = way == 0 && gd.reshaped()
+      let ch_base = if clips_self {
         dmax(0.0, m.flex.height - grown_cut)
       } else {
         dmax(0.0, m.flex.height + m.look.extra_part.rare.clips_past)
       }
-      let w = m.flex.width * s
+      let ch0 = if reshaped { dmax(0.0, ch_base + gd.dh) } else { ch_base }
+      let cw0 = if (way == 0 || way == 2) && gd.dw != 0.0 {
+        dmax(0.0, m.flex.width + gd.dw)
+      } else {
+        m.flex.width
+      }
+      let cx = if reshaped { x + gd.dx * s } else { x }
+      let cy = if reshaped { y + gd.dy * s } else { y }
+      let w = cw0 * s
       let h = ch0 * s
       let (ox0, oy0, ox1, oy1) = match way {
-        1 => (-1.0e9, y, 1.0e9, y + h)
-        2 => (x, -1.0e9, x + w, 1.0e9)
-        3 => (-1.0e9, -1.0e9, 1.0e9, y + h)
-        _ => (x, y, x + w, y + h)
+        1 => (-1.0e9, cy, 1.0e9, cy + h)
+        2 => (cx, -1.0e9, cx + w, 1.0e9)
+        3 => (-1.0e9, -1.0e9, 1.0e9, cy + h)
+        _ => (cx, cy, cx + w, cy + h)
       }
       let nx0 = dmax(b.0, ox0)
       let ny0 = dmax(b.1, oy0)
       let nx1 = dmin(b.2, ox1)
       let ny1 = dmin(b.3, oy1)
       let room = dmax(0.0, dmin(ox1 - ox0, oy1 - oy0) / 2.0)
-      let (c0, c1, c2, c3) = corners_of(m.look)
+      let (c0, c1, c2, c3) = if reshaped && gd.corners is Some(cs) { cs } else { corners_of(m.look) }
       let r0 = dmax(dmin(c0 * s, room), 0.0)
       let r1 = dmax(dmin(c1 * s, room), 0.0)
       let r2 = dmax(dmin(c2 * s, room), 0.0)

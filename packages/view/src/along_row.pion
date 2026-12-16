@@ -1,3 +1,4 @@
+import "collections"
 import "flex"
 import "signals"
 
@@ -144,5 +145,1151 @@ fn Tree::along_now(self : Tree, at : Int, at_ms : Double) -> Double {
   match (n.coming(), flex::come_state(n.flex.style, at_ms)) {
     (true, Some((h, _))) => h
     _ => if self.along_row_at(at) { n.flex.width } else { n.flex.height }
+  }
+}
+
+///|
+/// Whether node `at` lies inside a block of a page's list said `flips` (read-only check; does not trigger the list).
+fn Tree::in_flip_list(self : Tree, at : Int) -> Bool {
+  guard !self.flip_lists.is_empty() else { return false }
+  let mut p = at
+  while p >= 0 {
+    if collections::ordered_map_contains_mapkey(self.flip_lists, p) {
+      return true
+    }
+    p = self.nodes[p].parent()
+  }
+  false
+}
+
+///|
+/// Direct flow items of container `par`, walking through transparent `.slot()` wrappers and skipping out-of-flow
+/// (`Absolute`) or leaving (`left_at >= 0`) nodes.
+fn row_flip_collect_items(tree : Tree, par : Int, out : Array[Int]) -> Unit {
+  let kid0 = tree.kid0(par)
+  let kids = tree.nodes[par].kids_arr()
+  let kn = if kid0 >= 0 { 1 } else { kids.length() }
+  for ki in 0..<kn {
+    let k = if kid0 >= 0 { kid0 } else { kids[ki] }
+    let c = tree.nodes[k]
+    if !c.is_live() {
+      continue
+    }
+    if c.slot() {
+      row_flip_collect_items(tree, k, out)
+    } else if c.flex.style.position() != flex::PositionType::Absolute && c.left_at() < 0.0 && !c.flex.left_out() {
+      out.push(k)
+    }
+  }
+}
+
+struct RowFlipBefore {
+  gen : Int
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+  drawn_x : Double
+  vx : Double
+  drawn_y : Double
+  vy : Double
+  drawn_w : Double
+  vlw : Double
+  drawn_h : Double
+  vlh : Double
+  uncut : Bool
+}
+
+struct RowFlipSavedStyle {
+  gen : Int
+  owner_row_at : Int
+  owner_row_gen : Int
+  slot : View
+  uncut : Bool
+  mut pos : flex::PositionType
+  mut w : flex::Dim
+  mut h : flex::Dim
+  mut il : flex::Dim
+  mut it : flex::Dim
+  mut ir : flex::Dim
+  mut ib : flex::Dim
+}
+
+struct RowFlipItem {
+  gen : Int
+  dx : Double
+  dy : Double
+  dx_end : Double
+  dy_end : Double
+  lw : Double
+  lh : Double
+  was_w : Double
+  from_w : Double
+  enter_pad : Double
+  leaving : Bool
+  is_row : Bool
+  uncut : Bool
+}
+
+struct RowFlipLeaveWork {
+  at : Int
+  saved : RowFlipSavedStyle
+  from_w : Double
+  vlw : Double
+  drawn_x : Double
+  drawn_y : Double
+  old_target_x : Double
+  old_target_y : Double
+  vx : Double
+  vy : Double
+}
+
+///|
+/// Zero-layout compositor FLIP controller shared per physical row container for `View::each(..., along_row=true)`:
+/// lays out the row once at its final arrangement on each structural change inside a transition, keeps leaving rows
+/// out of flow while clipping them horizontally to zero on the compositor (revivable mid-way if their key returns,
+/// preserving any reactive width/height/position updates applied while leaving), and glides surviving siblings and
+/// entering rows via `flex::FlipWay` + `Tree::flip_in_by` (`flip_across`) with zero per-frame layout.
+struct RowFlip {
+  tree : Tree
+  row_at : Int
+  row_gen : Int
+  way : signals::Signal[Option[flex::FlipWay]]
+  items : collections::OrderedMap[Int, RowFlipItem]
+  bound : collections::OrderedMap[Int, Int]
+  leaving : collections::OrderedMap[Int, Int]
+  clipped : collections::OrderedMap[Int, Int]
+  mut active : Bool
+  mut ineligible : Bool
+  mut rm_cancel_queued : Bool
+  mut change_at : Double
+  mut any_way : Bool
+  mut suppressed_way : Bool
+  mut has_enter : Bool
+  mut has_leave : Bool
+  mut come_way : Option[(Double, (Double) -> Double)]
+  mut go_way : Option[(Double, (Double) -> Double)]
+  mut before_flow_count : Int
+  mut before_row_w : Double
+  mut before_row_vlw : Double
+  mut before_row_h : Double
+  mut before_row_vlh : Double
+  before : collections::OrderedMap[Int, RowFlipBefore]
+  entered_now : Array[(Int, Int, Double, Bool)]
+  mut seq : Int
+}
+
+fn RowFlip::new(tree : Tree, row_at : Int, row_gen : Int) -> RowFlip {
+  RowFlip::{
+    tree,
+    row_at,
+    row_gen,
+    way: signals::signal_by(Option::None, same=fn(_, _) { false }),
+    items: collections::ordered_map_new(),
+    bound: collections::ordered_map_new(),
+    leaving: collections::ordered_map_new(),
+    clipped: collections::ordered_map_new(),
+    active: false,
+    ineligible: false,
+    rm_cancel_queued: false,
+    change_at: 0.0,
+    any_way: false,
+    suppressed_way: false,
+    has_enter: false,
+    has_leave: false,
+    come_way: Option::None,
+    go_way: Option::None,
+    before_flow_count: 0,
+    before_row_w: 0.0,
+    before_row_vlw: 0.0,
+    before_row_h: 0.0,
+    before_row_vlh: 0.0,
+    before: collections::ordered_map_new(),
+    entered_now: [],
+    seq: 0,
+  }
+}
+
+fn row_flip_row_style_ok(rs : flex::Style) -> Bool {
+  rs.direction() == flex::FlexDirection::Row &&
+  rs.wrap() == flex::FlexWrap::NoWrap &&
+  !rs.fits() &&
+  (rs.justify() == flex::Align::FlexStart || rs.justify() == flex::Align::Auto)
+}
+
+///|
+/// Whether `row_at` is decoupled from any enclosing horizontal row siblings or nested `RowFlip` controllers:
+/// - If `row_at` (or any auto-width ancestor wrapping it) sits inside an enclosing horizontal row that has another
+///   room-taking sibling, changing `row_at`'s width shifts outer siblings outside this controller's scope, so fall back
+///   to layout-driven `View::comes`.
+/// - If any strict ancestor or descendant already holds a live `RowFlip`, fall back so each node has at most one
+///   `.FlipIn` writer.
+fn row_flip_outer_safe(tree : Tree, row_at : Int) -> Bool {
+  guard row_at >= 0 && row_at < tree.nodes.length() && tree.nodes[row_at].is_live() else { return false }
+  let row_id = NodeId::{ at: row_at, gen: tree.nodes[row_at].gen() }
+  if !tree.row_flips.is_empty() {
+    let rks = tree.row_flips.keys()
+    for other_at in rks {
+      if other_at == row_at {
+        continue
+      }
+      match collections::ordered_map_get_mapkey(tree.row_flips, other_at) {
+        Some(other_rf) if other_at >= 0 && other_at < tree.nodes.length() && tree.nodes[other_at].is_live() && tree.nodes[other_at].gen() == other_rf.row_gen => {
+          let other_id = NodeId::{ at: other_at, gen: other_rf.row_gen }
+          if tree.holds(row_id, other_id) || tree.holds(other_id, row_id) {
+            return false
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  let mut cur = row_at
+  let mut steps = 0
+  while steps < 16 {
+    steps = steps + 1
+    let cs = tree.nodes[cur].flex.style
+    if cs.position() == flex::PositionType::Absolute || cs.width_kind() != flex::LEN_AUTO {
+      return true
+    }
+    let mut p = tree.nodes[cur].parent()
+    while p >= 0 && tree.nodes[p].slot() {
+      p = tree.nodes[p].parent()
+    }
+    guard p >= 0 else { return true }
+    let ps = tree.nodes[p].flex.style
+    if ps.direction() == flex::FlexDirection::Row || ps.direction() == flex::FlexDirection::RowReverse {
+      let mut item = cur
+      while item >= 0 && tree.nodes[item].parent() != p {
+        item = tree.nodes[item].parent()
+      }
+      let kid0 = tree.kid0(p)
+      let kids = tree.nodes[p].kids_arr()
+      let kn = if kid0 >= 0 { 1 } else { kids.length() }
+      for ki in 0..<kn {
+        let k = if kid0 >= 0 { kid0 } else { kids[ki] }
+        if k != item && tree.takes_room(k) {
+          return false
+        }
+      }
+    }
+    cur = p
+  }
+  true
+}
+
+fn Tree::row_flip_for(self : Tree, row_at : Int) -> Option[RowFlip] {
+  guard row_at >= 0 && row_at < self.nodes.length() && self.nodes[row_at].is_live() else { return Option::None }
+  let rgen = self.nodes[row_at].gen()
+  match collections::ordered_map_get_mapkey(self.row_flips, row_at) {
+    Some(rf) if rf.row_gen == rgen => Some(rf)
+    old => {
+      match old {
+        Some(prev) => {
+          self.row_flips.remove(row_at)
+          prev.cancel()
+        }
+        Option::None => ()
+      }
+      guard row_flip_outer_safe(self, row_at) else { return Option::None }
+      let rf = RowFlip::new(self, row_at, rgen)
+      self.row_flips.set(row_at, rf)
+      self.handle(row_at).owns(fn() {
+        match collections::ordered_map_get_mapkey(self.row_flips, row_at) {
+          Some(cur) if cur.row_gen == rgen => {
+            self.row_flips.remove(row_at)
+            cur.cancel()
+          }
+          _ => ()
+        }
+      })
+      |> ignore
+      Some(rf)
+    }
+  }
+}
+
+fn Tree::row_flip_leaving_set(self : Tree, at : Int, saved : RowFlipSavedStyle) -> Unit {
+  self.row_flip_leaving.set(at, saved)
+  self.row_flip_leaving_n = self.row_flip_leaving.length()
+}
+
+fn Tree::row_flip_leaving_remove(self : Tree, at : Int) -> Unit {
+  self.row_flip_leaving.remove(at)
+  self.row_flip_leaving_n = self.row_flip_leaving.length()
+}
+
+fn Tree::row_flip_leaving_remove_gen(self : Tree, at : Int, gen : Int) -> Unit {
+  guard self.row_flip_leaving_n != 0 else { return }
+  match collections::ordered_map_get_mapkey(self.row_flip_leaving, at) {
+    Some(saved) if saved.gen == gen => self.row_flip_leaving_remove(at)
+    _ => ()
+  }
+}
+
+fn Tree::row_flip_leaving_remove_if(self : Tree, at : Int, gen : Int, owner_row_at : Int, owner_row_gen : Int) -> Unit {
+  guard self.row_flip_leaving_n != 0 else { return }
+  match collections::ordered_map_get_mapkey(self.row_flip_leaving, at) {
+    Some(saved) if saved.gen == gen && saved.owner_row_at == owner_row_at && saved.owner_row_gen == owner_row_gen =>
+    self.row_flip_leaving_remove(at)
+    _ => ()
+  }
+}
+
+fn Tree::row_flip_leaving_for(self : Tree, at : Int) -> Option[RowFlipSavedStyle] {
+  guard self.row_flip_leaving_n != 0 else { return Option::None }
+  match collections::ordered_map_get_mapkey(self.row_flip_leaving, at) {
+    Some(saved) if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == saved.gen => Some(saved)
+    Some(_) => {
+      self.row_flip_leaving_remove(at)
+      Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+fn Tree::row_flip_restore_saved(self : Tree, at : Int, saved : RowFlipSavedStyle) -> Bool {
+  self.row_flip_leaving_remove(at)
+  if at >= 0 && at < self.nodes.length() {
+    let n = self.nodes[at]
+    if n.is_live() && n.gen() == saved.gen {
+      let st = n.flex.style_mut()
+      st.set_position(saved.pos)
+      st.set_width(saved.w)
+      st.set_height(saved.h)
+      st.set_inset_left(saved.il)
+      st.set_inset_top(saved.it)
+      st.set_inset_right(saved.ir)
+      st.set_inset_bottom(saved.ib)
+      if !self.flow_held_whole {
+        self.flow_held_moved(at)
+      }
+      self.comes_invalidate()
+      self.capped_applied(at)
+      self.soft_min_applied(at)
+      self.structure_over_held_moved(at)
+      self.layout_marked_at(at)
+      return true
+    }
+  }
+  false
+}
+
+fn Tree::row_flip_restore_style(self : Tree, at : Int, expected_gen : Int, owner_row_at : Int, owner_row_gen : Int) -> Bool {
+  guard self.row_flip_leaving_n != 0 else { return false }
+  match collections::ordered_map_get_mapkey(self.row_flip_leaving, at) {
+    Some(saved) if saved.gen == expected_gen && saved.owner_row_at == owner_row_at && saved.owner_row_gen == owner_row_gen =>
+    self.row_flip_restore_saved(at, saved)
+    _ => false
+  }
+}
+
+fn Tree::row_flip_restore_style_for_slot(self : Tree, at : Int, expected_gen : Int, slot : View) -> Bool {
+  guard self.row_flip_leaving_n != 0 else { return false }
+  match collections::ordered_map_get_mapkey(self.row_flip_leaving, at) {
+    Some(saved) if saved.gen == expected_gen && saved.slot.at == slot.at && saved.slot.gen == slot.gen =>
+    self.row_flip_restore_saved(at, saved)
+    _ => false
+  }
+}
+
+fn Tree::row_flip_cancel_slot(self : Tree, slot : View) -> Unit {
+  guard !self.row_flips.is_empty() else { return }
+  let row_at = self.column_of(slot.at)
+  guard row_at >= 0 else { return }
+  match collections::ordered_map_get_mapkey(self.row_flips, row_at) {
+    Some(rf) => rf.cancel_slot(slot)
+    Option::None => ()
+  }
+}
+
+fn RowFlip::owned_leaving(self : RowFlip, at : Int, local_gen : Int) -> Option[RowFlipSavedStyle] {
+  let tree = self.tree
+  guard tree.row_flip_leaving_n != 0 else { return Option::None }
+  match collections::ordered_map_get_mapkey(tree.row_flip_leaving, at) {
+    Some(saved) if saved.gen == local_gen &&
+    saved.owner_row_at == self.row_at &&
+    saved.owner_row_gen == self.row_gen &&
+    at >= 0 &&
+    at < tree.nodes.length() &&
+    tree.nodes[at].is_live() &&
+    tree.nodes[at].gen() == local_gen &&
+    tree.nodes[at].left_at() >= 0.0 => Some(saved)
+    _ => Option::None
+  }
+}
+
+fn RowFlip::ensure_clipped(self : RowFlip, at : Int, n : Node, uncut : Bool) -> Unit {
+  if uncut {
+    if !n.interact.motion.come_uncut {
+      n.motion_mut().come_uncut = true
+    }
+    return
+  }
+  let tree = self.tree
+  self.clipped.set(at, n.gen())
+  if !n.look.clips() {
+    n.set_look_clips(tree, at, true)
+    tree.look_marked_at(at)
+  }
+}
+
+fn RowFlip::clear_uncut(self : RowFlip, at : Int, gen : Int) -> Unit {
+  let tree = self.tree
+  if at >= 0 && at < tree.nodes.length() {
+    let n = tree.nodes[at]
+    if n.is_live() && n.gen() == gen && n.interact.motion.come_uncut {
+      n.motion_mut().come_uncut = false
+    }
+  }
+}
+
+fn RowFlip::restore_clip(self : RowFlip, at : Int) -> Unit {
+  let tree = self.tree
+  match collections::ordered_map_get_mapkey(self.clipped, at) {
+    Some(gen) => {
+      self.clipped.remove(at)
+      if at >= 0 && at < tree.nodes.length() {
+        let n = tree.nodes[at]
+        if n.is_live() && n.gen() == gen {
+          let want = n.interact.motion.clips_said
+          if n.look.clips() != want {
+            n.set_look_clips(tree, at, want)
+            tree.look_marked_at(at)
+          }
+        }
+      }
+    }
+    Option::None => ()
+  }
+}
+
+fn RowFlip::restore_all_clips(self : RowFlip) -> Unit {
+  if self.clipped.is_empty() {
+    return
+  }
+  let ks = self.clipped.keys()
+  for at in ks {
+    self.restore_clip(at)
+  }
+}
+
+fn RowFlip::cancel_slot(self : RowFlip, slot : View) -> Unit {
+  let tree = self.tree
+  if self.leaving.is_empty() {
+    return
+  }
+  let ks = self.leaving.keys()
+  for at in ks {
+    let local_gen = match collections::ordered_map_get_mapkey(self.leaving, at) {
+      Some(g) => g
+      Option::None => continue
+    }
+    match self.owned_leaving(at, local_gen) {
+      Some(saved) if saved.slot.at == slot.at && saved.slot.gen == slot.gen => {
+        self.leaving.remove(at)
+        tree.row_flip_leaving_remove_if(at, local_gen, self.row_at, self.row_gen)
+        self.items.remove(at)
+        self.restore_clip(at)
+        if saved.uncut {
+          self.clear_uncut(at, local_gen)
+        }
+        saved.slot.leave(tree.handle(at), 0.0)
+      }
+      Some(_) => ()
+      Option::None => self.leaving.remove(at)
+    }
+  }
+}
+
+fn RowFlip::cancel(self : RowFlip) -> Unit {
+  self.seq = self.seq + 1
+  self.active = false
+  self.ineligible = false
+  self.any_way = false
+  self.suppressed_way = false
+  self.has_enter = false
+  self.has_leave = false
+  self.come_way = Option::None
+  self.go_way = Option::None
+  self.before_flow_count = 0
+  self.before.clear()
+  for e in self.entered_now {
+    if e.3 {
+      self.clear_uncut(e.0, e.1)
+    }
+  }
+  self.entered_now.clear()
+  if !self.items.is_empty() {
+    let iks = self.items.keys()
+    for at in iks {
+      match collections::ordered_map_get_mapkey(self.items, at) {
+        Some(item) if item.uncut => self.clear_uncut(at, item.gen)
+        _ => ()
+      }
+    }
+  }
+  self.items.clear()
+  if self.way.untracked() is Some(_) {
+    self.way.set(Option::None)
+  }
+  self.restore_all_clips()
+  if !self.leaving.is_empty() {
+    let tree = self.tree
+    let ks = self.leaving.keys()
+    for at in ks {
+      let local_gen = match collections::ordered_map_get_mapkey(self.leaving, at) {
+        Some(g) => g
+        Option::None => continue
+      }
+      self.leaving.remove(at)
+      match self.owned_leaving(at, local_gen) {
+        Some(saved) => {
+          tree.row_flip_leaving_remove_if(at, local_gen, self.row_at, self.row_gen)
+          if saved.uncut {
+            self.clear_uncut(at, local_gen)
+          }
+          saved.slot.leave(tree.handle(at), 0.0)
+        }
+        Option::None => ()
+      }
+    }
+  }
+}
+
+fn RowFlip::schedule_reduce_motion_cancel(self : RowFlip) -> Unit {
+  if self.rm_cancel_queued {
+    return
+  }
+  self.rm_cancel_queued = true
+  signals::after_flush(fn() {
+    self.rm_cancel_queued = false
+    if signals::untracked(self.tree.by_host.motion_reduced) {
+      self.cancel()
+    }
+  })
+}
+
+fn RowFlip::snapshot_node(self : RowFlip, at : Int, now : Double) -> RowFlipBefore {
+  let tree = self.tree
+  let n = tree.nodes[at]
+  let mut target_x = n.flex.left
+  let mut target_y = n.flex.top
+  let mut drawn_x = n.flex.left
+  let mut vx = 0.0
+  let mut drawn_y = n.flex.top
+  let mut vy = 0.0
+  let mut drawn_w = n.flex.width
+  let mut vlw = 0.0
+  let mut drawn_h = n.flex.height
+  let mut vlh = 0.0
+  let mut uncut = n.interact.motion.come_uncut
+  match (self.way.untracked(), collections::ordered_map_get_mapkey(self.items, at)) {
+    (Some(w), Some(item)) if item.gen == n.gen() => {
+      uncut = item.uncut
+      let (k, kv) = w.left(now)
+      let over = dmax(0.0, k - 1.0)
+      let over_v = if k > 1.0 { kv } else { 0.0 }
+      if item.leaving {
+        target_x = n.flex.left + item.dx_end
+        target_y = n.flex.top + item.dy_end
+        drawn_x = target_x + item.dx * k + item.enter_pad * over
+        vx = item.dx * kv + item.enter_pad * over_v
+        drawn_y = target_y + item.dy * k
+        vy = item.dy * kv
+        drawn_w = dmax(0.0, item.from_w * k)
+        vlw = -item.from_w * kv
+        drawn_h = n.flex.height
+        vlh = 0.0
+      } else if item.is_row {
+        drawn_x = n.flex.left + item.dx * k
+        vx = item.dx * kv
+        drawn_y = n.flex.top + item.dy * k
+        vy = item.dy * kv
+        drawn_w = dmax(0.0, n.flex.width - (item.lw * k - item.enter_pad * over))
+        vlw = item.lw * kv - item.enter_pad * over_v
+        drawn_h = dmax(0.0, n.flex.height - item.lh * k)
+        vlh = item.lh * kv
+      } else {
+        drawn_x = n.flex.left + item.dx * k + item.enter_pad * over
+        vx = item.dx * kv + item.enter_pad * over_v
+        drawn_y = n.flex.top + item.dy * k
+        vy = item.dy * kv
+        drawn_w = dmax(0.0, n.flex.width - item.lw * k)
+        vlw = item.lw * kv
+        drawn_h = dmax(0.0, n.flex.height - item.lh * k)
+        vlh = item.lh * kv
+      }
+    }
+    _ => ()
+  }
+  RowFlipBefore::{ gen: n.gen(), x: target_x, y: target_y, w: n.flex.width, h: n.flex.height, drawn_x, vx, drawn_y, vy, drawn_w, vlw, drawn_h, vlh, uncut }
+}
+
+fn RowFlip::begin(self : RowFlip, slot : View, come_way : Option[(Double, (Double) -> Double)], go_way : Option[(Double, (Double) -> Double)]) -> Bool {
+  let tree = self.tree
+  guard slot.alive() && self.row_at >= 0 && self.row_at < tree.nodes.length() && tree.nodes[self.row_at].is_live() && tree.nodes[self.row_at].gen() == self.row_gen else {
+    self.cancel()
+    return false
+  }
+  if tree.last_w < 0.0 ||
+  signals::untracked(tree.by_host.motion_reduced) ||
+  tree.nowhere_at(slot.at) ||
+  tree.in_flip_list(slot.at) ||
+  answered.v ||
+  tree.answer_holds(slot.at) ||
+  !tree.transition_gate(slot.at) {
+    self.cancel()
+    return false
+  }
+  let row_n = tree.nodes[self.row_at]
+  if !row_flip_row_style_ok(row_n.flex.style) || !row_flip_outer_safe(tree, self.row_at) {
+    self.cancel()
+    match collections::ordered_map_get_mapkey(tree.row_flips, self.row_at) {
+      Some(cur) if cur.row_gen == self.row_gen => tree.row_flips.remove(self.row_at)
+      _ => ()
+    }
+    return false
+  }
+  let flow : Array[Int] = []
+  row_flip_collect_items(tree, self.row_at, flow)
+  for k in flow {
+    if tree.nodes[k].flex.style.grow > 0.0 {
+      self.cancel()
+      return false
+    }
+  }
+  if self.active {
+    if self.come_way is Option::None && come_way is Some(_) {
+      self.come_way = come_way
+    }
+    if self.go_way is Option::None && go_way is Some(_) {
+      self.go_way = go_way
+    }
+    return true
+  }
+  let now = tree.cause_now()
+  self.active = true
+  self.ineligible = false
+  self.change_at = now
+  self.any_way = false
+  self.suppressed_way = false
+  self.has_enter = false
+  self.has_leave = false
+  self.come_way = come_way
+  self.go_way = go_way
+  self.before_flow_count = flow.length()
+  self.before.clear()
+  for e in self.entered_now {
+    if e.3 {
+      self.clear_uncut(e.0, e.1)
+    }
+  }
+  self.entered_now.clear()
+  for k in flow {
+    let n = tree.nodes[k]
+    if n.placed() {
+      self.before.set(k, self.snapshot_node(k, now))
+    }
+  }
+  if !self.leaving.is_empty() {
+    let ks = self.leaving.keys()
+    for at in ks {
+      let local_gen = match collections::ordered_map_get_mapkey(self.leaving, at) {
+        Some(g) => g
+        Option::None => continue
+      }
+      match self.owned_leaving(at, local_gen) {
+        Some(_) => self.before.set(at, self.snapshot_node(at, now))
+        Option::None => self.leaving.remove(at)
+      }
+    }
+  }
+  let row_snap = self.snapshot_node(self.row_at, now)
+  self.before_row_w = row_snap.drawn_w
+  self.before_row_vlw = row_snap.vlw
+  self.before_row_h = row_snap.drawn_h
+  self.before_row_vlh = row_snap.vlh
+  true
+}
+
+fn RowFlip::enter_row(self : RowFlip, v : View, from : Double, uncut : Bool) -> Unit {
+  let tree = self.tree
+  guard v.live() is Some(n) else { return }
+  if n.flex.style.position() == flex::PositionType::Absolute {
+    return
+  }
+  if n.flex.style.grow > 0.0 {
+    self.ineligible = true
+    return
+  }
+  if tree.holds_shared(v.at, stays_ok=uncut) {
+    return
+  }
+  v.mark_structure_own() |> ignore
+  self.ensure_clipped(v.at, n, uncut)
+  self.entered_now.push((v.at, n.gen(), from, uncut))
+  self.any_way = true
+  self.has_enter = true
+}
+
+fn RowFlip::revive_row(self : RowFlip, slot : View, v : View) -> Unit {
+  guard v.live() is Some(n) else { return }
+  let gen = n.gen()
+  if collections::ordered_map_get_mapkey(self.leaving, v.at) == Some(gen) {
+    self.leaving.remove(v.at)
+  }
+  self.tree.row_flip_restore_style(v.at, gen, self.row_at, self.row_gen) |> ignore
+  slot.come_back(v)
+  self.any_way = true
+  self.has_enter = true
+}
+
+fn RowFlip::leave_row(self : RowFlip, slot : View, v : View, no_way : Bool, uncut : Bool) -> Bool {
+  let tree = self.tree
+  guard v.live() is Some(n) else { return false }
+  if no_way || !v.was_placed() || n.flex.style.position() == flex::PositionType::Absolute || tree.holds_shared(v.at, stays_ok=uncut) {
+    if no_way {
+      self.suppressed_way = true
+    }
+    slot.leave(v, 0.0)
+    return false
+  }
+  let b = match collections::ordered_map_get_mapkey(self.before, v.at) {
+    Some(bf) if bf.gen == n.gen() => bf
+    _ => {
+      slot.leave(v, 0.0)
+      return false
+    }
+  }
+  match collections::ordered_map_get_mapkey(tree.row_flips, v.at) {
+    Some(inner) if inner.row_gen == n.gen() => inner.cancel()
+    _ => ()
+  }
+  let st = n.flex.style_mut()
+  tree.row_flip_leaving_set(v.at, RowFlipSavedStyle::{
+    gen: n.gen(),
+    owner_row_at: self.row_at,
+    owner_row_gen: self.row_gen,
+    slot,
+    uncut,
+    pos: st.position(),
+    w: st.get_width(),
+    h: st.get_height(),
+    il: st.get_inset_left(),
+    it: st.get_inset_top(),
+    ir: st.get_inset_right(),
+    ib: st.get_inset_bottom(),
+  })
+  self.leaving.set(v.at, n.gen())
+  v.mark_structure_own() |> ignore
+  st.set_position(flex::PositionType::Absolute)
+  st.set_width(.Pt(b.w))
+  st.set_height(.Pt(b.h))
+  st.set_inset_left(.Pt(b.drawn_x))
+  st.set_inset_top(.Pt(b.drawn_y))
+  st.set_inset_right(.Auto)
+  st.set_inset_bottom(.Auto)
+  if !tree.flow_held_whole {
+    tree.flow_held_moved(v.at)
+  }
+  tree.comes_invalidate()
+  tree.layout_marked_at(v.at)
+  self.ensure_clipped(v.at, n, uncut)
+  slot.leave(v, flex::move_most_ms)
+  self.any_way = true
+  self.has_leave = true
+  true
+}
+
+fn RowFlip::eval_node(self : RowFlip, at : Int, hv : View) -> (Double, Double, Double, Double) {
+  let tree = self.tree
+  match self.way.get() {
+    Option::Some(w) =>
+    match collections::ordered_map_get_mapkey(self.items, at) {
+      Some(item) if at >= 0 && at < tree.nodes.length() && tree.nodes[at].is_live() && item.gen == tree.nodes[at].gen() =>
+      if (tree.by_host.motion_reduced)() {
+        self.schedule_reduce_motion_cancel()
+        if item.leaving {
+          (item.dy_end, 0.0, item.dx_end, item.was_w)
+        } else {
+          self.restore_clip(at)
+          if item.uncut {
+            self.clear_uncut(at, item.gen)
+          }
+          (0.0, 0.0, 0.0, 0.0)
+        }
+      } else {
+        let ends = w.ends()
+        let t = hv.drawn_while(fn(t) { t < ends })
+        let left = w.left(t).0
+        if t >= ends || left <= 0.0 {
+          if item.leaving {
+            (item.dy_end, 0.0, item.dx_end, item.was_w)
+          } else {
+            self.restore_clip(at)
+            if item.uncut {
+              self.clear_uncut(at, item.gen)
+            }
+            (0.0, 0.0, 0.0, 0.0)
+          }
+        } else if item.leaving {
+          let over = dmax(0.0, left - 1.0)
+          let less_w = dmax(0.0, item.was_w - item.from_w * left)
+          (item.dy_end + item.dy * left, 0.0, item.dx_end + item.dx * left + item.enter_pad * over, less_w)
+        } else if item.is_row {
+          let over = dmax(0.0, left - 1.0)
+          (item.dy * left, item.lh * left, item.dx * left, item.lw * left - item.enter_pad * over)
+        } else {
+          let over = dmax(0.0, left - 1.0)
+          (item.dy * left, item.lh * left, item.dx * left + item.enter_pad * over, item.lw * left)
+        }
+      }
+      _ => (0.0, 0.0, 0.0, 0.0)
+    }
+    Option::None => (0.0, 0.0, 0.0, 0.0)
+  }
+}
+
+fn RowFlip::bind_node(self : RowFlip, at : Int, gen : Int) -> Unit {
+  let tree = self.tree
+  guard at >= 0 && at < tree.nodes.length() && tree.nodes[at].is_live() && tree.nodes[at].gen() == gen else { return }
+  guard collections::ordered_map_get_mapkey(self.bound, at) != Some(gen) || !tree.nodes[at].prop_has(Prop::FlipIn.ord()) else { return }
+  self.bound.set(at, gen)
+  let hv = tree.handle(at)
+  tree.flip_in_by(at, fn() {
+    let (dy, lh, dx, lw) = self.eval_node(at, hv)
+    ((dy, lh, 1.0, 1.0), (dx, lw), Option::None)
+  })
+}
+
+fn RowFlip::end(self : RowFlip) -> Unit {
+  guard self.active else { return }
+  self.seq = self.seq + 1
+  let expected = self.seq
+  signals::after_flush(fn() { self.commit(expected) })
+}
+
+fn RowFlip::commit(self : RowFlip, expected : Int) -> Unit {
+  guard self.seq == expected && self.active else { return }
+  let tree = self.tree
+  let row_at = self.row_at
+  let now = self.change_at
+  self.active = false
+  guard row_at >= 0 && row_at < tree.nodes.length() && tree.nodes[row_at].is_live() && tree.nodes[row_at].gen() == self.row_gen else {
+    self.cancel()
+    return
+  }
+  if self.ineligible || signals::untracked(tree.by_host.motion_reduced) {
+    self.cancel()
+    return
+  }
+  let row_n = tree.nodes[row_at]
+  if !row_flip_row_style_ok(row_n.flex.style) || !row_flip_outer_safe(tree, row_at) {
+    self.cancel()
+    return
+  }
+  tree.measured_now()
+  let flow : Array[Int] = []
+  row_flip_collect_items(tree, row_at, flow)
+  for k in flow {
+    if tree.nodes[k].flex.style.grow > 0.0 {
+      self.cancel()
+      return
+    }
+  }
+  // (alone in its row: no other item takes room before or after — drop/settle at once, matching Tree::along_row_at)
+  let alone_empty = flow.is_empty() && self.before_flow_count <= 1
+  let alone_first = self.before_flow_count == 0 && flow.length() <= 1 && self.leaving.is_empty()
+  if alone_empty || alone_first || (self.suppressed_way && !self.any_way) {
+    self.cancel()
+    return
+  }
+  let entered_map : collections::OrderedMap[Int, (Int, Double, Bool)] = collections::ordered_map_new()
+  for e in self.entered_now {
+    let (at, gen, from, uncut) = e
+    if at >= 0 && at < tree.nodes.length() {
+      let n = tree.nodes[at]
+      if n.is_live() && n.gen() == gen && n.flex.style.position() != flex::PositionType::Absolute && n.flex.style.grow <= 0.0 {
+        entered_map.set(at, (gen, from, uncut))
+      } else {
+        self.restore_clip(at)
+        if uncut {
+          self.clear_uncut(at, gen)
+        }
+      }
+    }
+  }
+  let enter_pad_at : Array[Double] = []
+  let mut cum_enter_pad = 0.0
+  for idx in 0..<flow.length() {
+    enter_pad_at.push(cum_enter_pad)
+    let at = flow[idx]
+    match collections::ordered_map_get_mapkey(entered_map, at) {
+      Some((_, from, _)) => {
+        let n = tree.nodes[at]
+        let lw = dmax(0.0, n.flex.width - from)
+        let gap_after = if idx + 1 < flow.length() {
+          dmax(0.0, tree.nodes[flow[idx + 1]].flex.left - (n.flex.left + n.flex.width))
+        } else if idx > 0 {
+          dmax(0.0, n.flex.left - (tree.nodes[flow[idx - 1]].flex.left + tree.nodes[flow[idx - 1]].flex.width))
+        } else {
+          0.0
+        }
+        cum_enter_pad = cum_enter_pad + lw + gap_after
+      }
+      Option::None => ()
+    }
+  }
+  let next_items : Array[(Int, RowFlipItem)] = []
+  let flip_items : Array[flex::FlipItem] = []
+  // (at, drawn_x, drawn_right, new_x, new_right) for survivors in flow order
+  let surv_list : Array[(Int, Double, Double, Double, Double)] = []
+  let surv_enter_pad : Array[Double] = []
+  let mut prev_surv_x = -1.0e9
+  let mut has_near_zero_revive = false
+  for idx in 0..<flow.length() {
+    let at = flow[idx]
+    if collections::ordered_map_contains_mapkey(entered_map, at) {
+      continue
+    }
+    let n = tree.nodes[at]
+    match collections::ordered_map_get_mapkey(self.before, at) {
+      Some(b) if b.gen == n.gen() => {
+        if b.drawn_x < prev_surv_x - 0.01 {
+          // Survivor reorder breaks monotonic order-preserving FLIP invariants: fall back cleanly.
+          self.cancel()
+          return
+        }
+        prev_surv_x = b.drawn_x
+        let ep = enter_pad_at[idx]
+        surv_list.push((at, b.drawn_x, b.drawn_x + b.drawn_w, n.flex.left, n.flex.left + n.flex.width))
+        surv_enter_pad.push(ep)
+        let dx = b.drawn_x - n.flex.left
+        let dy = b.drawn_y - n.flex.top
+        let lw = n.flex.width - b.drawn_w
+        if dx.abs() > 0.01 || dy.abs() > 0.01 || lw.abs() > 0.01 {
+          if lw > 0.01 {
+            self.ensure_clipped(at, n, b.uncut)
+            if b.drawn_w < n.flex.width * 0.25 {
+              has_near_zero_revive = true
+            }
+          }
+          next_items.push((at, RowFlipItem::{ gen: n.gen(), dx, dy, dx_end: 0.0, dy_end: 0.0, lw, lh: 0.0, was_w: n.flex.width, from_w: 0.0, enter_pad: ep, leaving: false, is_row: false, uncut: b.uncut }))
+          flip_items.push(flex::FlipItem::{ off: (dx, dy, lw, 0.0), v: (b.vx, b.vy, b.vlw, 0.0) })
+        } else if b.uncut {
+          self.clear_uncut(at, n.gen())
+        }
+      }
+      _ => ()
+    }
+  }
+  let live_leaving : Array[(Int, Int, View)] = []
+  let leaving_work : Array[RowFlipLeaveWork] = []
+  if !self.leaving.is_empty() {
+    let ks = self.leaving.keys()
+    for at in ks {
+      let local_gen = match collections::ordered_map_get_mapkey(self.leaving, at) {
+        Some(g) => g
+        Option::None => continue
+      }
+      match self.owned_leaving(at, local_gen) {
+        Some(saved) => {
+          let n = tree.nodes[at]
+          let (from_w, vlw, drawn_x, drawn_y, old_target_x, old_target_y, vx, vy) = match collections::ordered_map_get_mapkey(self.before, at) {
+            Some(bf) if bf.gen == saved.gen => (dmax(0.0, bf.drawn_w), bf.vlw, bf.drawn_x, bf.drawn_y, bf.x, bf.y, bf.vx, bf.vy)
+            _ => (n.flex.width, 0.0, n.flex.left, n.flex.top, n.flex.left, n.flex.top, 0.0, 0.0)
+          }
+          if from_w > 0.01 {
+            leaving_work.push(RowFlipLeaveWork::{ at, saved, from_w, vlw, drawn_x, drawn_y, old_target_x, old_target_y, vx, vy })
+          } else {
+            self.leaving.remove(at)
+            tree.row_flip_leaving_remove_if(at, local_gen, self.row_at, self.row_gen)
+            if saved.uncut {
+              self.clear_uncut(at, local_gen)
+            }
+            saved.slot.leave(tree.handle(at), 0.0)
+          }
+        }
+        Option::None => self.leaving.remove(at)
+      }
+    }
+  }
+  if leaving_work.length() > 1 {
+    collections::arr_sort_by(leaving_work, fn(a, b) {
+      if a.drawn_x < b.drawn_x {
+        -1
+      } else if a.drawn_x > b.drawn_x {
+        1
+      } else {
+        0
+      }
+    })
+  }
+  let base_x = if !flow.is_empty() {
+    tree.nodes[flow[0]].flex.left
+  } else if !leaving_work.is_empty() {
+    leaving_work[0].drawn_x
+  } else {
+    0.0
+  }
+  let bucket_max_leave_right : Array[Double] = []
+  for _ in 0..<(surv_list.length() + 1) {
+    bucket_max_leave_right.push(-1.0e9)
+  }
+  let mut has_near_full_leave = false
+  if !leaving_work.is_empty() {
+    let mut si = 0
+    for lwk in leaving_work {
+      while si < surv_list.length() && surv_list[si].2 <= lwk.drawn_x + 0.01 {
+        si = si + 1
+      }
+      let target_x = if si > 0 { surv_list[si - 1].4 } else { base_x }
+      let ep = if si > 0 { surv_enter_pad[si - 1] } else { 0.0 }
+      let drawn_right = lwk.drawn_x + lwk.from_w
+      if drawn_right > bucket_max_leave_right[si] {
+        bucket_max_leave_right[si] = drawn_right
+      }
+      let n = tree.nodes[lwk.at]
+      if lwk.from_w > n.flex.width * 0.85 {
+        has_near_full_leave = true
+      }
+      let dx_end = target_x - n.flex.left
+      let dx_glide = lwk.drawn_x - target_x
+      let dy_end = lwk.old_target_y - n.flex.top
+      let dy_glide = lwk.drawn_y - lwk.old_target_y
+      live_leaving.push((lwk.at, lwk.saved.gen, lwk.saved.slot))
+      next_items.push((lwk.at, RowFlipItem::{ gen: lwk.saved.gen, dx: dx_glide, dy: dy_glide, dx_end, dy_end, lw: 0.0, lh: 0.0, was_w: n.flex.width, from_w: lwk.from_w, enter_pad: ep, leaving: true, is_row: false, uncut: lwk.saved.uncut }))
+      flip_items.push(flex::FlipItem::{ off: (dx_glide, dy_glide, lwk.from_w, 0.0), v: (lwk.vx, lwk.vy, -lwk.vlw, 0.0) })
+    }
+  }
+  let mut si = 0
+  for idx in 0..<flow.length() {
+    let at = flow[idx]
+    match collections::ordered_map_get_mapkey(entered_map, at) {
+      Some((gen, from, uncut)) => {
+        let n = tree.nodes[at]
+        let new_w = n.flex.width
+        let lw = dmax(0.0, new_w - from)
+        let mut sx = if si > 0 {
+          surv_list[si - 1].2
+        } else if !surv_list.is_empty() {
+          dmin(base_x, surv_list[0].1)
+        } else {
+          base_x
+        }
+        if bucket_max_leave_right[si] > sx {
+          sx = bucket_max_leave_right[si]
+        }
+        let enter_dx = sx - n.flex.left
+        let ep = enter_pad_at[idx]
+        if lw > 0.01 || enter_dx.abs() > 0.01 {
+          next_items.push((at, RowFlipItem::{ gen, dx: enter_dx, dy: 0.0, dx_end: 0.0, dy_end: 0.0, lw, lh: 0.0, was_w: new_w, from_w: 0.0, enter_pad: ep, leaving: false, is_row: false, uncut }))
+          flip_items.push(flex::FlipItem::{ off: (enter_dx, 0.0, lw, 0.0), v: (0.0, 0.0, 0.0, 0.0) })
+        } else {
+          self.restore_clip(at)
+          if uncut {
+            self.clear_uncut(at, gen)
+          }
+        }
+      }
+      Option::None =>
+      if si < surv_list.length() && surv_list[si].0 == at {
+        si = si + 1
+      }
+    }
+  }
+  if !row_n.look.clips() && draws_of(row_n) {
+    let row_lw = if row_n.flex.style.width_kind() == flex::LEN_AUTO { row_n.flex.width - self.before_row_w } else { 0.0 }
+    let row_lh = if row_n.flex.style.height_kind() == flex::LEN_AUTO { row_n.flex.height - self.before_row_h } else { 0.0 }
+    if row_lw.abs() > 0.01 || row_lh.abs() > 0.01 {
+      next_items.push((row_at, RowFlipItem::{ gen: row_n.gen(), dx: 0.0, dy: 0.0, dx_end: 0.0, dy_end: 0.0, lw: row_lw, lh: row_lh, was_w: row_n.flex.width, from_w: 0.0, enter_pad: cum_enter_pad, leaving: false, is_row: true, uncut: false }))
+      flip_items.push(flex::FlipItem::{ off: (0.0, 0.0, row_lw, row_lh), v: (0.0, 0.0, self.before_row_vlw, self.before_row_vlh) })
+    }
+  }
+  self.before.clear()
+  if flip_items.is_empty() {
+    for e in self.entered_now {
+      if e.3 {
+        self.clear_uncut(e.0, e.1)
+      }
+    }
+    self.entered_now.clear()
+    self.items.clear()
+    if self.way.untracked() is Some(_) {
+      self.way.set(Option::None)
+    }
+    self.restore_all_clips()
+    return
+  }
+  self.entered_now.clear()
+  let said = if self.has_enter && !self.has_leave {
+    self.come_way
+  } else if self.has_leave && !self.has_enter {
+    self.go_way
+  } else {
+    match self.come_way {
+      Some(s) => Some(s)
+      Option::None => self.go_way
+    }
+  }
+  // Entering items are compensated cleanly for k > 1 via `enter_pad * max(0, k - 1)` so reversal momentum stays smooth
+  // under `sizes_steady`; only clamp initial velocity when near-zero revivals or near-full leaves could clamp on k > 1.
+  if has_near_zero_revive || has_near_full_leave {
+    let mut dot = 0.0
+    for fi in flip_items {
+      dot = dot + fi.off.0 * fi.v.0 + fi.off.1 * fi.v.1 + fi.off.2 * fi.v.2 + fi.off.3 * fi.v.3
+    }
+    if dot > 0.0 {
+      for i in 0..<flip_items.length() {
+        flip_items[i] = flex::FlipItem::{ off: flip_items[i].off, v: (0.0, 0.0, 0.0, 0.0) }
+      }
+    }
+  }
+  let fw = flex::FlipWay::new(now, flip_items, said?=said)
+  let way_ms = dmax(0.0, fw.ends() - now)
+  if way_ms <= 0.0 {
+    for lv in live_leaving {
+      let (at, gen, slot) = lv
+      if self.owned_leaving(at, gen) is Some(saved) {
+        self.leaving.remove(at)
+        tree.row_flip_leaving_remove_if(at, gen, self.row_at, self.row_gen)
+        if saved.uncut {
+          self.clear_uncut(at, gen)
+        }
+        slot.leave(tree.handle(at), 0.0)
+      }
+    }
+    self.items.clear()
+    if self.way.untracked() is Some(_) {
+      self.way.set(Option::None)
+    }
+    self.restore_all_clips()
+    return
+  }
+  for lv in live_leaving {
+    let (at, gen, _) = lv
+    if self.owned_leaving(at, gen) is Some(_) {
+      let n = tree.nodes[at]
+      tree.left_at_set(n, now)
+      n.set_span(way_ms)
+      tree.due_leaving(tree.handle(at).id())
+    }
+  }
+  self.items.clear()
+  for entry in next_items {
+    self.items.set(entry.0, entry.1)
+  }
+  if !self.clipped.is_empty() {
+    let cks = self.clipped.keys()
+    for cat in cks {
+      if !collections::ordered_map_contains_mapkey(self.items, cat) {
+        self.restore_clip(cat)
+      }
+    }
+  }
+  self.way.set(Some(fw))
+  for entry in next_items {
+    self.bind_node(entry.0, entry.1.gen)
   }
 }

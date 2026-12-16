@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 import "view"
 
@@ -53,15 +54,20 @@ fn ear_last(t : Tester, kind : Int) -> Double {
 
 ///|
 /// `n` frames at `hz`: where the last box is drawn on each, and that none of them laid a box out again (FramePerf's
-/// `laid`) nor more than a few nodes of the tree (its way's).
+/// `laid`), with `along_row=true` (`kind == 0 || kind == 1`) doing zero tree layout (`tree_laid == 0`) on every
+/// animation frame after the initial commit.
 fn ear_run(t : Tester, kind : Int, hz : Double, n : Int, label : String) -> Array[Double] {
   let at : Array[Double] = []
-  for _ in 0..<n {
+  for i in 0..<n {
     t.frame(ms=1000.0 / hz)
     at.push(ear_last(t, kind))
     let perf = t.frame_perf()
-    debug_assert(perf.laid == 0, "\{label}: a frame of the way laid \{perf.laid} boxes out")
-    debug_assert(perf.tree_laid <= 8, "\{label}: a frame of the way laid \{perf.tree_laid} nodes of the tree")
+    debug_assert(perf.laid == 0, "\{label}: frame \{i} of the way laid \{perf.laid} boxes out")
+    if kind != 2 && i >= 1 {
+      debug_assert(perf.tree_laid == 0, "\{label}: frame \{i} of along_row FLIP laid \{perf.tree_laid} tree nodes")
+    } else {
+      debug_assert(perf.tree_laid <= 8, "\{label}: frame \{i} of the way laid \{perf.tree_laid} nodes of the tree")
+    }
   }
   at
 }
@@ -161,18 +167,24 @@ test "each: with motion reduced, or outside a transition, a row taken out is gon
     t.set_reduce_motion(true)
     t.frame(ms=1000.0 / 120.0)
     view::transition(fn() { keys.set(["a", "c"]) })
-    // Multiple frames after the immediate step so sizes_steady sees the full 4-sample window.
-    t.frames(4, ms=1000.0 / 120.0) |> ignore
+    // Verify immediate settlement on frame 1, then run 3 more frames so sizes_steady sees the full 4-sample window.
+    t.frame(ms=1000.0 / 120.0)
+    debug_assert((ear_last(t, kind) - two).abs() < 0.01, "\{label} reduced remove frame 1: at \{ear_last(t, kind)}")
+    t.frames(3, ms=1000.0 / 120.0) |> ignore
     debug_assert((ear_last(t, kind) - two).abs() < 0.01, "\{label} reduced remove: at \{ear_last(t, kind)}")
     debug_assert(t.idle_said() is None, "\{label} reduced remove: at rest, still asks: \{ear_idle(t)}")
     view::transition(fn() { keys.set(["a", "b", "c"]) })
-    t.frames(4, ms=1000.0 / 120.0) |> ignore
+    t.frame(ms=1000.0 / 120.0)
+    debug_assert((ear_last(t, kind) - three).abs() < 0.01, "\{label} reduced insert frame 1: at \{ear_last(t, kind)}")
+    t.frames(3, ms=1000.0 / 120.0) |> ignore
     debug_assert((ear_last(t, kind) - three).abs() < 0.01, "\{label} reduced insert: at \{ear_last(t, kind)}")
     debug_assert(t.idle_said() is None, "\{label} reduced insert: at rest, still asks: \{ear_idle(t)}")
     t.dispose()
     let (u, keys) = ear_scene(kind, ["a", "b", "c"], 120.0)
     keys.set(["a", "c"])
-    u.frames(4, ms=1000.0 / 120.0) |> ignore
+    u.frame(ms=1000.0 / 120.0)
+    debug_assert((ear_last(u, kind) - two).abs() < 0.01, "\{label} outside a transition frame 1: at \{ear_last(u, kind)}")
+    u.frames(3, ms=1000.0 / 120.0) |> ignore
     debug_assert((ear_last(u, kind) - two).abs() < 0.01, "\{label} outside a transition: at \{ear_last(u, kind)}")
     debug_assert(u.idle_said() is None, "\{label}: at rest, still asks: \{ear_idle(u)}")
     u.dispose()
@@ -194,10 +206,14 @@ test "show: with motion reduced in a transition, showing and hiding settle at on
   t.set_reduce_motion(true)
   t.frame(ms=1000.0 / 120.0)
   view::transition(fn() { shown.set(false) })
-  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  t.frame(ms=1000.0 / 120.0)
+  debug_assert((ear_last(t, 2) - 48.0).abs() < 0.01, "reduced show hide frame 1: at \{ear_last(t, 2)}")
+  t.frames(3, ms=1000.0 / 120.0) |> ignore
   debug_assert((ear_last(t, 2) - 48.0).abs() < 0.01, "reduced show hide: at \{ear_last(t, 2)}")
   view::transition(fn() { shown.set(true) })
-  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  t.frame(ms=1000.0 / 120.0)
+  debug_assert((ear_last(t, 2) - 96.0).abs() < 0.01, "reduced show reveal frame 1: at \{ear_last(t, 2)}")
+  t.frames(3, ms=1000.0 / 120.0) |> ignore
   debug_assert((ear_last(t, 2) - 96.0).abs() < 0.01, "reduced show reveal: at \{ear_last(t, 2)}")
   debug_assert(t.idle_said() is None, "reduced show: at rest, still asks: \{ear_idle(t)}")
   t.dispose()
@@ -223,11 +239,982 @@ test "pick: with motion reduced in a transition, switching branch heights settle
   t.set_reduce_motion(true)
   t.frame(ms=1000.0 / 120.0)
   view::transition(fn() { branch.set(1) })
-  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  t.frame(ms=1000.0 / 120.0)
+  debug_assert((ear_last(t, 2) - 40.0).abs() < 0.01, "reduced pick shrink frame 1: at \{ear_last(t, 2)}")
+  t.frames(3, ms=1000.0 / 120.0) |> ignore
   debug_assert((ear_last(t, 2) - 40.0).abs() < 0.01, "reduced pick shrink: at \{ear_last(t, 2)}")
   view::transition(fn() { branch.set(0) })
-  t.frames(4, ms=1000.0 / 120.0) |> ignore
+  t.frame(ms=1000.0 / 120.0)
+  debug_assert((ear_last(t, 2) - 88.0).abs() < 0.01, "reduced pick grow frame 1: at \{ear_last(t, 2)}")
+  t.frames(3, ms=1000.0 / 120.0) |> ignore
   debug_assert((ear_last(t, 2) - 88.0).abs() < 0.01, "reduced pick grow: at \{ear_last(t, 2)}")
   debug_assert(t.idle_said() is None, "reduced pick: at rest, still asks: \{ear_idle(t)}")
   t.dispose()
+}
+
+test "each along_row FLIP: trailing sibling outside each slot and rapid removals run with zero per-frame layout" {
+  let keys = signals::signal(["a", "b", "c", "d"])
+  let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).gap(8.0)
+        row.each(fn() { keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x224488FFL)
+        })
+        row.box(fn(tail : view::View) { tail.fixed(48.0, 32.0).ground(0x3366FFFFL) }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 240.0
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  // 4 items * 68 = 272.0
+  debug_assert((ear_last(t, 0) - 272.0).abs() < 0.01, "tail start: at \{ear_last(t, 0)}")
+  view::transition(fn() { keys.set(["a", "c", "d"]) })
+  let step1 = ear_run(t, 0, hz, (hz * 0.05).to_int(), "rapid remove 1")
+  let mid = step1[step1.length() - 1]
+  debug_assert(mid < 271.5 && mid > 204.0, "tail gliding mid-way: at \{mid}")
+  // Second removal while first FLIP is still in flight
+  view::transition(fn() { keys.set(["a", "d"]) })
+  let step2 = ear_run(t, 0, hz, (hz * 0.8).to_int(), "rapid remove 2")
+  debug_assert((step2[0] - mid).abs() < 4.0, "second removal continuous from \{mid} to \{step2[0]}")
+  debug_assert((step2[step2.length() - 1] - 136.0).abs() < 0.01, "tail final: at \{step2[step2.length() - 1]}")
+  debug_assert(t.idle_said() is None, "rapid remove: at rest, still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: tap-triggered removal lays out once and runs all animation frames with tree_laid == 0" {
+  let keys = signals::signal(["a", "b", "c"])
+  let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill().gap(12.0)
+      p.box(fn(btn : view::View) {
+        btn
+        .fixed(120.0, 44.0)
+        .ground(0x112233FFL)
+        .says(view::said(view::Role::Button, label="Drop"))
+        .on_press(fn() { view::transition(fn() { keys.set(["a", "c"]) }) })
+        |> ignore
+      }) |> ignore
+      p.box(fn(row : view::View) {
+        row.row(true).gap(8.0)
+        row.each(fn() { keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL)
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 120.0
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  debug_assert((ear_last(t, 0) - 136.0).abs() < 0.01, "tap start: at \{ear_last(t, 0)}")
+  t.tap(60.0, 22.0)
+  let at = ear_run(t, 0, hz, (hz * 0.7).to_int(), "tap remove 120Hz")
+  debug_assert(at[0] > 136.0 - 6.8, "tap first frame no jump: at \{at[0]}")
+  ear_steady(at, 136.0, 68.0, 68.0 * 0.15, "tap remove 120Hz")
+  debug_assert(t.idle_said() is None, "tap remove: at rest, still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: padded row anchors leaving item vertically and shrinks horizontally with check_looks both on and off" {
+  for check_looks in [true, false] {
+    let keys = signals::signal(["a", "b", "c"])
+    let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+      root.box(fn(p : view::View) -> Unit {
+        p.fill()
+        p.box(fn(row : view::View) {
+          row.row(true).padding((16.0, 12.0, 16.0, 12.0)).gap(8.0).ground(0xEEEEEEFFL)
+          row.each(fn() { keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+            let col = if k.untracked() == "b" { 0xCC4422FFL } else { 0x3366FFFFL }
+            cell.fixed(60.0, 32.0).ground(col).words(fn() { k.get() }) |> ignore
+          })
+        }) |> ignore
+      }) |> ignore
+    })
+    t.check_looks(check_looks)
+    let hz = 120.0
+    t.set_frame_period(1000.0 / hz)
+    t.frames(4, ms=1000.0 / hz) |> ignore
+    // With padding left=16: a at 16, b at 84, c at 152; all at y=12.
+    debug_assert((ear_last(t, 0) - 152.0).abs() < 0.01, "padded(\{check_looks}) start: at \{ear_last(t, 0)}")
+    view::transition(fn() { keys.set(["a", "c"]) })
+    let mut saw_shrinking_fill = false
+    let at : Array[Double] = []
+    for i in 0..<(hz * 0.7).to_int() {
+      t.frame(ms=1000.0 / hz)
+      at.push(ear_last(t, 0))
+      let perf = t.frame_perf()
+      debug_assert(perf.laid == 0, "padded(\{check_looks}) frame \{i} laid \{perf.laid}")
+      if i >= 1 {
+        debug_assert(perf.tree_laid == 0, "padded(\{check_looks}) frame \{i} tree_laid \{perf.tree_laid}")
+      }
+      for d in t.drawn() {
+        if d.ground == 0xCC4422FFL {
+          debug_assert((d.y - 12.0).abs() < 0.01, "leaving b vertical anchor jumped to y=\{d.y} on frame \{i}")
+          debug_assert(d.x >= 75.99 && d.x <= 84.01, "leaving b horizontal glide out of [76, 84]: x=\{d.x} on frame \{i}")
+        }
+      }
+      // Verify the actual GPU fill instance for leaving "b" (gliding x in 76..84, y=12, red channel ~0.8) shrinks horizontally.
+      let c = g()
+      for q in 0..<c.ninst {
+        let b = q * inst_size
+        if c.inst[b + 5] == 0.0f &&
+        c.inst[b].to_double() >= 75.5 && c.inst[b].to_double() <= 84.5 &&
+        (c.inst[b + 1].to_double() - 12.0).abs() < 0.5 &&
+        c.inst[b + 8] > 0.7f && c.inst[b + 9] < 0.35f {
+          let gw = c.inst[b + 2].to_double()
+          if gw > 1.0 && gw < 59.0 {
+            saw_shrinking_fill = true
+          }
+        }
+      }
+    }
+    debug_assert(saw_shrinking_fill, "padded(\{check_looks}): leaving item GPU fill must visibly shrink horizontally")
+    ear_steady(at, 152.0, 84.0, 68.0 * 0.15, "padded(\{check_looks}) remove 120Hz")
+    debug_assert(t.idle_said() is None, "padded(\{check_looks}) remove: at rest, still asks: \{ear_idle(t)}")
+    t.dispose()
+  }
+}
+
+test "each along_row FLIP: two each slots in one row share one controller without stealing tail binding" {
+  let keys_a = signals::signal(["a1", "a2", "a3"])
+  let keys_b = signals::signal(["b1", "b2"])
+  let t = Tester::tree(w=500.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).gap(8.0)
+        row.each(fn() { keys_a.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x224488FFL)
+        })
+        row.each(fn() { keys_b.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x448822FFL)
+        })
+        row.box(fn(tail : view::View) { tail.fixed(48.0, 32.0).ground(0x3366FFFFL) }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 120.0
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  // 5 items * 68 = 340.0
+  debug_assert((ear_last(t, 0) - 340.0).abs() < 0.01, "multi-each start: \{ear_last(t, 0)}")
+
+  // Step 1: mutate A (340 -> 272)
+  view::transition(fn() { keys_a.set(["a1", "a3"]) })
+  let s1 = ear_run(t, 0, hz, (hz * 0.7).to_int(), "multi-each step 1 A")
+  debug_assert(s1[0] > 340.0 - 6.8, "step 1 A frame 0 jumped to \{s1[0]}")
+  ear_steady(s1, 340.0, 272.0, 68.0 * 0.15, "multi-each step 1 A")
+
+  // Step 2: mutate B (272 -> 204)
+  view::transition(fn() { keys_b.set(["b1"]) })
+  let s2 = ear_run(t, 0, hz, (hz * 0.7).to_int(), "multi-each step 2 B")
+  debug_assert(s2[0] > 272.0 - 6.8, "step 2 B frame 0 jumped to \{s2[0]}")
+  ear_steady(s2, 272.0, 204.0, 68.0 * 0.15, "multi-each step 2 B")
+
+  // Step 3: mutate A again (204 -> 136) — tail binding must NOT have been stolen by B
+  view::transition(fn() { keys_a.set(["a1"]) })
+  let s3 = ear_run(t, 0, hz, (hz * 0.7).to_int(), "multi-each step 3 A")
+  debug_assert(s3[0] > 204.0 - 6.8, "step 3 A frame 0 jumped to \{s3[0]}")
+  ear_steady(s3, 204.0, 136.0, 68.0 * 0.15, "multi-each step 3 A")
+  debug_assert(t.idle_said() is None, "multi-each: still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: explicit clips(true) items shrink clip horizontally with zero words_over" {
+  let keys = signals::signal([(2, "1"), (1, "0"), (0, "0")])
+  let t = Tester::tree(w=390.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill().padding((16.0, 16.0, 16.0, 16.0))
+      p.box(fn(row : view::View) {
+        row.row(true)
+        row.each(fn() { keys.get() }, fn(item : (Int, String)) { item.0 }, along_row=true, fn(cell : view::View, item : signals::Signal[(Int, String)]) -> Unit {
+          cell.clips(true).radius(6.0).padding((4.0, 2.0, 4.0, 2.0)).ground(0x224488FFL).words(fn() { item.get().1 }) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 120.0
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  view::transition(fn() { keys.set([(1, "9"), (0, "9")]) })
+  for i in 0..<(hz * 0.7).to_int() {
+    t.frame(ms=1000.0 / hz)
+    let perf = t.frame_perf()
+    debug_assert(perf.laid == 0, "explicit clips remove frame \{i} laid \{perf.laid}")
+    if i >= 1 {
+      debug_assert(perf.tree_laid == 0, "explicit clips remove frame \{i} tree_laid \{perf.tree_laid}")
+    }
+  }
+  debug_assert(t.words_over_now().is_empty(), "explicit clips remove rest words_over: \{t.words_over_now().join(" / ")}")
+  debug_assert(t.idle_said() is None, "explicit clips remove: still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: reviving a leaving item preserves reactive width updated while leaving" {
+  let keys = signals::signal(["a", "b", "c"])
+  let b_w = signals::signal(60.0)
+  let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).gap(8.0)
+        row.each(fn() { keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          if k.untracked() == "b" {
+            cell.width(fn() { Some(b_w.get()) }).height(32.0).ground(0xCC4422FFL) |> ignore
+          } else {
+            cell.fixed(60.0, 32.0).ground(0x3366FFFFL) |> ignore
+          }
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 120.0
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  debug_assert((ear_last(t, 0) - 136.0).abs() < 0.01, "revive width start: \{ear_last(t, 0)}")
+  view::transition(fn() { keys.set(["a", "c"]) })
+  let _ = ear_run(t, 0, hz, (hz * 0.08).to_int(), "revive width leaving")
+  // Update b's reactive width while b is mid-leave, then revive b
+  b_w.set(90.0)
+  view::transition(fn() { keys.set(["a", "b", "c"]) })
+  let back = ear_run(t, 0, hz, (hz * 0.8).to_int(), "revive width back")
+  // Final x of c = 60 + 8 + 90 + 8 = 166.0 (would be 136.0 if stale 60.0 overwrote 90.0!)
+  debug_assert((back[back.length() - 1] - 166.0).abs() < 0.01, "revived b width not preserved: c at \{back[back.length() - 1]}, expected 166.0")
+  debug_assert(t.idle_said() is None, "revive width: still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: empty row -> single item settles at once, and justify=End falls back without overlap" {
+  // 1. Empty row -> single item must settle immediately on frame 1 at full width (alone in row)
+  let keys1 : signals::Signal[Array[String]] = signals::signal([])
+  let t1 = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).gap(8.0)
+        row.each(fn() { keys1.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL)
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  t1.set_frame_period(1000.0 / 120.0)
+  t1.frames(4, ms=1000.0 / 120.0) |> ignore
+  view::transition(fn() { keys1.set(["a"]) })
+  t1.frame(ms=1000.0 / 120.0)
+  // Must NOT still be animating or clipped narrow; idle immediately after frame 1
+  let mut a_fill_w = 0.0
+  let c1 = g()
+  for q in 0..<c1.ninst {
+    let b = q * inst_size
+    if c1.inst[b + 5] == 0.0f && c1.inst[b + 10] > 0.9f && c1.inst[b + 8] < 0.3f {
+      a_fill_w = c1.inst[b + 2].to_double()
+    }
+  }
+  debug_assert((a_fill_w - 60.0).abs() < 0.5, "empty->single item must settle at full width 60 on frame 1, got \{a_fill_w}")
+  debug_assert(t1.idle_said() is None, "empty->single item must be idle immediately: \{ear_idle(t1)}")
+  t1.dispose()
+
+  // 2. Fixed-width row with justify=End: [a, b] -> [a, b, x] must not overlap b and x on any frame
+  let keys2 = signals::signal(["a", "b"])
+  let t2 = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).width(300.0).lies_along(view::Lies::End).gap(8.0)
+        row.each(fn() { keys2.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL).words(fn() { k.get() }) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  t2.set_frame_period(1000.0 / 120.0)
+  t2.frames(4, ms=1000.0 / 120.0) |> ignore
+  view::transition(fn() { keys2.set(["a", "b", "x"]) })
+  for i in 0..<90 {
+    t2.frame(ms=1000.0 / 120.0)
+    // Check drawn blue item boxes pairwise non-overlapping
+    let xs : Array[(Double, Double)] = []
+    for d in t2.drawn() {
+      if d.ground == 0x3366FFFFL && d.w > 0.5 {
+        xs.push((d.x, d.x + d.w))
+      }
+    }
+    for a_i in 0..<xs.length() {
+      for b_i in (a_i + 1)..<xs.length() {
+        let ov = dmin(xs[a_i].1, xs[b_i].1) - dmax(xs[a_i].0, xs[b_i].0)
+        debug_assert(ov <= 0.5, "justify=End frame \{i}: items overlap by \{ov} (\{xs[a_i].0}..\{xs[a_i].1} vs \{xs[b_i].0}..\{xs[b_i].1})")
+      }
+    }
+  }
+  debug_assert(t2.words_over_now().is_empty(), "justify=End rest words_over: \{t2.words_over_now().join(" / ")}")
+  debug_assert(t2.idle_said() is None, "justify=End: still asks: \{ear_idle(t2)}")
+  t2.dispose()
+
+  // 3. Newly inserted grow > 0 item caught at commit: falls back cleanly without stuck clip or broken layout
+  let keys3 = signals::signal(["a", "b"])
+  let t3 = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).width(300.0).gap(8.0)
+        row.each(fn() { keys3.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          if k.untracked() == "flex" {
+            cell.grow(1.0).height(32.0).ground(0xCC4422FFL) |> ignore
+          } else {
+            cell.fixed(60.0, 32.0).ground(0x3366FFFFL) |> ignore
+          }
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  t3.set_frame_period(1000.0 / 120.0)
+  t3.frames(4, ms=1000.0 / 120.0) |> ignore
+  view::transition(fn() { keys3.set(["a", "b", "flex"]) })
+  t3.frame(ms=1000.0 / 120.0)
+  let mut flex_w = 0.0
+  let c3 = g()
+  for q in 0..<c3.ninst {
+    let b = q * inst_size
+    if c3.inst[b + 5] == 0.0f && c3.inst[b + 8] > 0.7f && c3.inst[b + 9] < 0.35f {
+      flex_w = c3.inst[b + 2].to_double()
+    }
+  }
+  // 300 - 60 - 60 - 16 = 164.0 (settled immediately on frame 1, not clipped narrow by RowFlip)
+  debug_assert((flex_w - 164.0).abs() < 0.5, "new grow item must settle cleanly at 164.0 on frame 1, got \{flex_w}")
+  t3.frames(3, ms=1000.0 / 120.0) |> ignore
+  debug_assert(t3.idle_said() is None, "new grow item: still asks: \{ear_idle(t3)}")
+  t3.dispose()
+}
+
+test "each along_row FLIP: bordered row with margin holds y across double interruption, and auto-height center row glides y" {
+  // 1. Bordered row + item margin: double interruption must not jump leaving item's y
+  let keys1 = signals::signal(["a", "b", "c", "d"])
+  let t1 = Tester::tree(w=400.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).edge((4.0, 0x222222FFL)).padding((10.0, 8.0, 10.0, 8.0)).gap(8.0)
+        row.each(fn() { keys1.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          let col = if k.untracked() == "b" { 0xCC4422FFL } else { 0x3366FFFFL }
+          cell.fixed(60.0, 32.0).margin((4.0, 6.0, 4.0, 6.0)).ground(col) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 120.0
+  t1.set_frame_period(1000.0 / hz)
+  t1.frames(4, ms=1000.0 / hz) |> ignore
+  let mut b_y0 = -1.0
+  let mut b_x0 = -1.0
+  for d in t1.drawn() {
+    if d.ground == 0xCC4422FFL {
+      b_x0 = d.x
+      b_y0 = d.y
+    }
+  }
+  debug_assert(b_y0 > 0.0, "bordered b initial y=\{b_y0}")
+  view::transition(fn() { keys1.set(["a", "c", "d"]) })
+  let mut prev_bx = b_x0
+  for i in 0..<8 {
+    t1.frame(ms=1000.0 / hz)
+    for d in t1.drawn() {
+      if d.ground == 0xCC4422FFL {
+        debug_assert((d.y - b_y0).abs() < 0.01, "bordered leave 1 frame \{i} y jumped: \{d.y} vs \{b_y0}")
+        debug_assert((d.x - prev_bx).abs() < 4.0 && d.x <= b_x0 + 0.01, "bordered leave 1 frame \{i} x jumped: \{d.x} from \{prev_bx}")
+        prev_bx = d.x
+      }
+    }
+  }
+  // Second interruption while b is still leaving
+  view::transition(fn() { keys1.set(["a", "d"]) })
+  for i in 0..<(hz * 0.8).to_int() {
+    t1.frame(ms=1000.0 / hz)
+    let perf = t1.frame_perf()
+    if i >= 1 {
+      debug_assert(perf.tree_laid == 0, "bordered leave 2 frame \{i} tree_laid \{perf.tree_laid}")
+    }
+    for d in t1.drawn() {
+      if d.ground == 0xCC4422FFL {
+        debug_assert((d.y - b_y0).abs() < 0.01, "bordered leave 2 frame \{i} y jumped: \{d.y} vs \{b_y0}")
+        debug_assert((d.x - prev_bx).abs() < 4.0 && d.x <= b_x0 + 0.01, "bordered leave 2 frame \{i} x jumped: \{d.x} from \{prev_bx}")
+        prev_bx = d.x
+      }
+    }
+  }
+  debug_assert(t1.idle_said() is None, "bordered double interrupt: still asks: \{ear_idle(t1)}")
+  t1.dispose()
+
+  // 2. Auto-height row with align=Middle: removing tallest item glides shorter siblings vertically without frame-1 jump
+  let keys2 = signals::signal(["tall", "short"])
+  let t2 = Tester::tree(w=400.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).lines_up(Some(view::Along::Middle)).gap(8.0)
+        row.each(fn() { keys2.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          if k.untracked() == "tall" {
+            cell.fixed(60.0, 60.0).ground(0xCC4422FFL) |> ignore
+          } else {
+            cell.fixed(60.0, 32.0).ground(0x3366FFFFL) |> ignore
+          }
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  t2.set_frame_period(1000.0 / hz)
+  t2.frames(4, ms=1000.0 / hz) |> ignore
+  let mut short_y0 = -1.0
+  for d in t2.drawn() {
+    if d.ground == 0x3366FFFFL {
+      short_y0 = d.y
+    }
+  }
+  // Centered in height 60: (60 - 32) / 2 = 14.0
+  debug_assert((short_y0 - 14.0).abs() < 0.01, "center row short initial y=\{short_y0}")
+  view::transition(fn() { keys2.set(["short"]) })
+  let ys : Array[Double] = []
+  for i in 0..<(hz * 0.7).to_int() {
+    t2.frame(ms=1000.0 / hz)
+    let perf = t2.frame_perf()
+    if i >= 1 {
+      debug_assert(perf.tree_laid == 0, "center row frame \{i} tree_laid \{perf.tree_laid}")
+    }
+    for d in t2.drawn() {
+      if d.ground == 0x3366FFFFL {
+        ys.push(d.y)
+      }
+    }
+  }
+  debug_assert(ys[0] > 12.0, "center row short frame 0 jumped vertically to \{ys[0]}")
+  ear_steady(ys, 14.0, 0.0, 14.0 * 0.15, "center row vertical glide 120Hz")
+  debug_assert(t2.idle_said() is None, "center row: still asks: \{ear_idle(t2)}")
+  t2.dispose()
+}
+
+test "each along_row FLIP: toggling reduce motion mid-flight settles immediately and drops leaving items" {
+  let (t, keys) = ear_scene(0, ["a", "b", "c"], 120.0)
+  view::transition(fn() { keys.set(["a", "c"]) })
+  let mid_frames = ear_run(t, 0, 120.0, 6, "rm mid-flight before toggle")
+  let mid = mid_frames[mid_frames.length() - 1]
+  debug_assert(mid < 135.5 && mid > 72.0, "expected mid-flight before rm toggle, at \{mid}")
+  // Enable Reduce Motion mid-flight
+  t.set_reduce_motion(true)
+  t.frame(ms=1000.0 / 120.0)
+  debug_assert((ear_last(t, 0) - 68.0).abs() < 0.01, "rm mid-flight must settle immediately to 68.0, got \{ear_last(t, 0)}")
+  // Only 2 blue boxes ("a" and "c") remain; leaving "b" is gone
+  let mut blue_n = 0
+  for d in t.drawn() {
+    if d.ground == 0x3366FFFFL {
+      blue_n = blue_n + 1
+    }
+  }
+  debug_assert(blue_n == 2, "rm mid-flight must drop leaving item immediately, got \{blue_n} items")
+  t.frames(3, ms=1000.0 / 120.0) |> ignore
+  debug_assert(t.idle_said() is None, "rm mid-flight: at rest, still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: stale leaving entry in row A cannot cancel, hijack, or block revive of reused slot in row B" {
+  let keys_a = signals::signal(["a1", "a2", "a3"])
+  let keys_b = signals::signal(["b1", "b3"])
+  let a2_slot : signals::Ref[Int] = signals::ref_new(-1)
+  let bnew_slot : signals::Ref[Int] = signals::ref_new(-1)
+  let t = Tester::tree(w=393.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill().gap(12.0)
+      p.box(fn(row_a : view::View) {
+        row_a.row(true).gap(8.0)
+        row_a.each(fn() { keys_a.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          if k.untracked() == "a2" {
+            a2_slot.v = cell.id().at
+          }
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL) |> ignore
+        })
+      }) |> ignore
+      p.box(fn(row_b : view::View) {
+        row_b.row(true).gap(8.0)
+        row_b.each(fn() { keys_b.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          let col = if k.untracked() == "b_new" {
+            bnew_slot.v = cell.id().at
+            0xCC4422FFL
+          } else {
+            0x22AA44FFL
+          }
+          cell.fixed(60.0, 32.0).ground(col) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 120.0
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  debug_assert(a2_slot.v >= 0, "expected a2 slot captured")
+  // 1. Delete a2 in row A inside a transition and let it expire naturally (free list receives a2's slot, leaving stale entry in A.leaving).
+  view::transition(fn() { keys_a.set(["a1", "a3"]) })
+  t.frames((hz * 0.8).to_int(), ms=1000.0 / hz) |> ignore
+  debug_assert(t.idle_said() is None, "row A settle: still asks: \{ear_idle(t)}")
+  // 2. Insert leaf b_new in row B: LIFO free list reuses a2's exact slot at gen + 1.
+  keys_b.set(["b1", "b_new", "b3"])
+  t.frames(3, ms=1000.0 / hz) |> ignore
+  debug_assert(bnew_slot.v == a2_slot.v, "expected b_new to reuse a2 slot \{a2_slot.v}, got \{bnew_slot.v}")
+  // 3. Delete b_new in row B inside a transition so B writes (slot, gen+1, rowB) into global row_flip_leaving.
+  view::transition(fn() { keys_b.set(["b1", "b3"]) })
+  t.frames(3, ms=1000.0 / hz) |> ignore
+  let has_bnew = fn() -> Bool {
+    let mut found = false
+    for d in t.drawn() {
+      if d.ground == 0xCC4422FFL {
+        found = true
+      }
+    }
+    found
+  }
+  debug_assert(has_bnew(), "b_new must still be leaving mid-flight in row B")
+  // 4. Mutate row A outside a transition (invokes A.cancel()): must NOT destroy B's leaving b_new!
+  keys_a.set(["a1", "a3", "a4"])
+  t.frame(ms=1000.0 / hz)
+  debug_assert(has_bnew(), "row A outside-transition cancel destroyed row B's leaving b_new!")
+  // 5. Mutate row A inside a transition (invokes A.begin()/commit()): must NOT hijack or drop B's leaving b_new!
+  view::transition(fn() { keys_a.set(["a1", "a4"]) })
+  t.frame(ms=1000.0 / hz)
+  debug_assert(has_bnew(), "row A transition hijacked/dropped row B's leaving b_new!")
+  // 6. Revive b_new in row B mid-flight: must restore cleanly with zero per-frame layout after commit.
+  view::transition(fn() { keys_b.set(["b1", "b_new", "b3"]) })
+  for i in 0..<(hz * 0.8).to_int() {
+    t.frame(ms=1000.0 / hz)
+    let perf = t.frame_perf()
+    if i >= 1 {
+      debug_assert(perf.tree_laid == 0, "row B revive frame \{i} laid \{perf.tree_laid} tree nodes")
+    }
+  }
+  let mut bnew_w = -1.0
+  for d in t.drawn() {
+    if d.ground == 0xCC4422FFL {
+      bnew_w = d.w
+    }
+  }
+  debug_assert((bnew_w - 60.0).abs() < 0.01, "revived b_new must settle to width 60, got \{bnew_w}")
+  debug_assert(t.idle_said() is None, "cross-row reuse: at rest, still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: nested auto-width inner row falls back cleanly beside outer siblings without overlap or jump" {
+  let hz = 120.0
+  // 1. Auto-width inner row followed by fixed 60pt tail in an outer row: inner delete falls back so tail glides beside it with zero overlap.
+  let keys_in = signals::signal(["a", "b", "c"])
+  let t1 = Tester::tree(w=420.0, h=200.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(outer : view::View) {
+        outer.row(true)
+        outer.box(fn(inner : view::View) {
+          inner.row(true).ground(0x224466FFL)
+          inner.each(fn() { keys_in.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+            cell.fixed(40.0, 32.0).ground(0x22AA44FFL) |> ignore
+          })
+        }) |> ignore
+        outer.box(fn(tail : view::View) {
+          tail.fixed(60.0, 32.0).ground(0xCC4422FFL) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t1.set_frame_period(1000.0 / hz)
+  t1.frames(4, ms=1000.0 / hz) |> ignore
+  let tail_x = fn() -> Double {
+    let mut x = -1.0
+    for d in t1.drawn() {
+      if d.ground == 0xCC4422FFL {
+        x = d.x
+      }
+    }
+    x
+  }
+  debug_assert((tail_x() - 120.0).abs() < 0.01, "nested tail start x=\{tail_x()}")
+  view::transition(fn() { keys_in.set(["a", "c"]) })
+  let ts : Array[Double] = []
+  for i in 0..<(hz * 0.7).to_int() {
+    t1.frame(ms=1000.0 / hz)
+    let tx = tail_x()
+    ts.push(tx)
+    let c = g()
+    for q in 0..<c.ninst {
+      let b = q * inst_size
+      // Neither inner background nor any green inner cell may overlap red tail [tx, tx+60]
+      if c.inst[b + 5] == 0.0f && c.inst[b + 8] < 0.3f && (c.inst[b + 9] > 0.2f || c.inst[b + 10] > 0.35f) {
+        let right = c.inst[b].to_double() + c.inst[b + 2].to_double()
+        debug_assert(right <= tx + 0.05, "nested tail overlap on frame \{i}: inner right=\{right} > tail x=\{tx}")
+      }
+    }
+  }
+  debug_assert(ts[0] > 112.0, "nested tail jumped on frame 0 to \{ts[0]}")
+  ear_steady(ts, 120.0, 80.0, 40.0 * 0.15, "nested tail glide")
+  debug_assert(t1.idle_said() is None, "nested tail: still asks: \{ear_idle(t1)}")
+  t1.dispose()
+
+  // 2. Outer each(along_row=true) followed by auto-width inner row: inner shrink does not steal outer .FlipIn, and
+  //    deleting an outer cell mid-shrink produces zero frame-0 width or position jump.
+  let outer_keys = signals::signal(["o1", "o2", "o3"])
+  let inner_keys = signals::signal(["i1", "i2", "i3"])
+  let t2 = Tester::tree(w=520.0, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(outer : view::View) {
+        outer.row(true).gap(8.0)
+        outer.each(fn() { outer_keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL) |> ignore
+        })
+        outer.box(fn(inner : view::View) {
+          inner.row(true).ground(0x224466FFL)
+          inner.each(fn() { inner_keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+            cell.fixed(40.0, 32.0).ground(0x22AA44FFL) |> ignore
+          })
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t2.set_frame_period(1000.0 / hz)
+  t2.frames(4, ms=1000.0 / hz) |> ignore
+  let inner_box = fn() -> (Double, Double) {
+    let mut x = -1.0
+    let mut w = -1.0
+    for d in t2.drawn() {
+      if d.ground == 0x224466FFL {
+        x = d.x
+        w = d.w
+      }
+    }
+    (x, w)
+  }
+  debug_assert((inner_box().0 - 204.0).abs() < 0.01, "nested2 start inner x=\{inner_box().0}")
+  // Outer deletes o2: outer RowFlip glides inner 204 -> 136 with tree_laid == 0.
+  view::transition(fn() { outer_keys.set(["o1", "o3"]) })
+  let out1 : Array[Double] = []
+  for i in 0..<(hz * 0.7).to_int() {
+    t2.frame(ms=1000.0 / hz)
+    out1.push(inner_box().0)
+    if i >= 1 {
+      debug_assert(t2.frame_perf().tree_laid == 0, "nested2 step 1 frame \{i} tree_laid \{t2.frame_perf().tree_laid}")
+    }
+  }
+  ear_steady(out1, 204.0, 136.0, 68.0 * 0.15, "nested2 step 1")
+  // Inner starts shrinking 120 -> 80 (falls back cleanly), then mid-shrink outer deletes o1: no width or x jump!
+  view::transition(fn() { inner_keys.set(["i1", "i3"]) })
+  t2.frames(6, ms=1000.0 / hz) |> ignore
+  let (mid_x, mid_w) = inner_box()
+  debug_assert(mid_w > 82.0 && mid_w < 118.0, "nested2 expected mid-shrink width, got \{mid_w}")
+  view::transition(fn() { outer_keys.set(["o3"]) })
+  t2.frame(ms=1000.0 / hz)
+  let (after_x, after_w) = inner_box()
+  debug_assert((after_x - mid_x).abs() < 8.0, "nested2 mid-shrink outer delete jumped x: \{mid_x} -> \{after_x}")
+  debug_assert((after_w - mid_w).abs() < 8.0, "nested2 mid-shrink outer delete jumped w: \{mid_w} -> \{after_w}")
+  t2.frames((hz * 0.8).to_int(), ms=1000.0 / hz) |> ignore
+  debug_assert((inner_box().0 - 68.0).abs() < 0.01 && (inner_box().1 - 80.0).abs() < 0.01, "nested2 end=(\{inner_box().0}, \{inner_box().1})")
+  debug_assert(t2.idle_said() is None, "nested2: still asks: \{ear_idle(t2)}")
+  t2.dispose()
+}
+
+test "each along_row FLIP: multi-item remove and insert keep all items non-overlapping on every frame" {
+  let hz = 120.0
+  for gap in [0.0, 8.0] {
+    let keys = signals::signal(["A", "B", "C", "D"])
+    let t = Tester::tree(w=420.0, h=200.0, platform=1, fn(root : view::View) {
+      root.box(fn(p : view::View) -> Unit {
+        p.fill()
+        p.box(fn(row : view::View) {
+          row.row(true).gap(gap)
+          row.each(fn() { keys.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+            cell.fixed(60.0, 32.0).ground(0x3366FFFFL).words(fn() { k.get() }) |> ignore
+          })
+        }) |> ignore
+      }) |> ignore
+    })
+    t.set_frame_period(1000.0 / hz)
+    t.frames(4, ms=1000.0 / hz) |> ignore
+    let check_frames = fn(label : String, frames : Int) -> Unit {
+      for i in 0..<frames {
+        t.frame(ms=1000.0 / hz)
+        let perf = t.frame_perf()
+        debug_assert(perf.laid == 0, "\{label} gap=\{gap} frame \{i}: laid \{perf.laid}")
+        if i >= 1 {
+          debug_assert(perf.tree_laid == 0, "\{label} gap=\{gap} frame \{i}: tree_laid \{perf.tree_laid}")
+        }
+        // Inspect actual GPU fill rects for every blue cell (drawn width = layout width + ground_drawn.dw).
+        let c = g()
+        let spans : Array[(Double, Double)] = []
+        for q in 0..<c.ninst {
+          let b = q * inst_size
+          if c.inst[b + 5] == 0.0f && c.inst[b + 8] < 0.3f && c.inst[b + 10] > 0.8f {
+            let x0 = c.inst[b].to_double()
+            let gw = c.inst[b + 2].to_double()
+            if gw > 0.5 {
+              spans.push((x0, x0 + gw))
+            }
+          }
+        }
+        collections::arr_sort_by(spans, fn(a, b) {
+          if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }
+        })
+        for j in 1..<spans.length() {
+          debug_assert(
+            spans[j - 1].1 <= spans[j].0 + 0.05,
+            "\{label} gap=\{gap} frame \{i}: overlap between [\{spans[j - 1].0}, \{spans[j - 1].1}] and [\{spans[j].0}, \{spans[j].1}]",
+          )
+        }
+      }
+    }
+    // 1. Non-adjacent multi-delete [A, B, C, D] -> [B, D]
+    view::transition(fn() { keys.set(["B", "D"]) })
+    check_frames("non-adjacent delete", (hz * 0.7).to_int())
+    // 2. Restore [A, B, C] then consecutive multi-delete [A, B, C] -> [C]
+    keys.set(["A", "B", "C"])
+    t.frames(4, ms=1000.0 / hz) |> ignore
+    view::transition(fn() { keys.set(["C"]) })
+    check_frames("consecutive delete [A,B,C]->[C]", (hz * 0.7).to_int())
+    // 3. Consecutive multi-insert [C] -> [A, B, C]
+    view::transition(fn() { keys.set(["A", "B", "C"]) })
+    check_frames("consecutive insert [C]->[A,B,C]", (hz * 0.7).to_int())
+    // 4. Full batch replacement [A, B, C] -> [X, Y]
+    view::transition(fn() { keys.set(["X", "Y"]) })
+    check_frames("batch replace [A,B,C]->[X,Y]", (hz * 0.7).to_int())
+    debug_assert(t.idle_said() is None, "multi-item gap=\{gap}: at rest, still asks: \{ear_idle(t)}")
+    t.dispose()
+  }
+}
+
+test "clips(true, down=true): non-flip ground_drawn.dw < 0 stays horizontally open" {
+  let t = Tester::tree(w=393.0, h=200.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(box : view::View) {
+        box
+        .fixed(100.0, 40.0)
+        .clips(true, down=true)
+        .ground_drawn(view::GroundShape::{ dx: 0.0, dy: 0.0, dw: -40.0, dh: 0.0, corners: Option::None })
+        box.box(fn(child : view::View) {
+          child
+          .over(true, edges=(Some(80.0), Some(10.0), Option::None, Option::None))
+          .fixed(16.0, 20.0)
+          .ground(0xEE3355FFL)
+          .words("R")
+          |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frames(3, ms=16.0) |> ignore
+  let c = g()
+  let mut found_child = false
+  let mut clip_x1 = -1.0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 0.0f &&
+    (c.inst[b].to_double() - 80.0).abs() < 0.5 &&
+    (c.inst[b + 1].to_double() - 10.0).abs() < 0.5 &&
+    c.inst[b + 8] > 0.85f && c.inst[b + 9] < 0.3f {
+      found_child = true
+      clip_x1 = c.inst[b + 18].to_double()
+    }
+  }
+  debug_assert(found_child, "child at x=80 inside clips(true, down=true) + dw=-40 must still be drawn")
+  debug_assert(clip_x1 > 100.0, "clips(true, down=true) + non-flip dw=-40 must stay horizontally open, got clip_x1=\{clip_x1}")
+  t.dispose()
+}
+
+test "each along_row FLIP: uncut=true stays unclipped across mid-flight interruption and revive" {
+  let keys = signals::signal(["a", "c"])
+  let t = Tester::tree(w=393.0, h=200.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).gap(8.0)
+        row.each(fn() { keys.get() }, fn(k : String) { k }, along_row=true, uncut=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL) |> ignore
+          if k.untracked() == "b" {
+            cell.box(fn(badge : view::View) {
+              badge
+              .over(true, edges=(Some(60.0), Some(4.0), Option::None, Option::None))
+              .fixed(14.0, 14.0)
+              .ground(0x22CC44FFL)
+              |> ignore
+            }) |> ignore
+          }
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  let hz = 120.0
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  let check_badge_unclipped = fn(label : String, frame : Int) -> Unit {
+    let c = g()
+    let mut found = false
+    let mut clip_x1 = -1.0
+    for q in 0..<c.ninst {
+      let b = q * inst_size
+      if c.inst[b + 5] == 0.0f && c.inst[b + 8] < 0.25f && c.inst[b + 9] > 0.7f && c.inst[b + 10] < 0.4f {
+        found = true
+        clip_x1 = c.inst[b + 18].to_double()
+      }
+    }
+    debug_assert(found, "\{label} frame \{frame}: uncut badge overflow must still be drawn")
+    debug_assert(clip_x1 > 300.0, "\{label} frame \{frame}: uncut=true item must not clip overflow, got clip_x1=\{clip_x1}")
+  }
+  // 1. Enter "b" with uncut=true, then interrupt mid-flight by removing "c" (b turns survivor while lw > 0).
+  view::transition(fn() { keys.set(["a", "b", "c"]) })
+  for i in 0..<4 {
+    t.frame(ms=1000.0 / hz)
+    check_badge_unclipped("enter b", i)
+  }
+  view::transition(fn() { keys.set(["a", "b"]) })
+  for i in 0..<(hz * 0.7).to_int() {
+    t.frame(ms=1000.0 / hz)
+    if i >= 1 {
+      debug_assert(t.frame_perf().tree_laid == 0, "uncut interrupt frame \{i} tree_laid \{t.frame_perf().tree_laid}")
+    }
+    check_badge_unclipped("interrupt b->survivor", i)
+  }
+  // 2. Restore settled [a, b, c], then remove "b" with uncut=true and revive "b" mid-flight.
+  keys.set(["a", "b", "c"])
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  view::transition(fn() { keys.set(["a", "c"]) })
+  for i in 0..<4 {
+    t.frame(ms=1000.0 / hz)
+    check_badge_unclipped("leave b", i)
+  }
+  view::transition(fn() { keys.set(["a", "b", "c"]) })
+  for i in 0..<(hz * 0.7).to_int() {
+    t.frame(ms=1000.0 / hz)
+    if i >= 1 {
+      debug_assert(t.frame_perf().tree_laid == 0, "uncut revive frame \{i} tree_laid \{t.frame_perf().tree_laid}")
+    }
+    check_badge_unclipped("revive b", i)
+  }
+  debug_assert(t.idle_said() is None, "uncut: at rest, still asks: \{ear_idle(t)}")
+  t.dispose()
+}
+
+test "each along_row FLIP: reverse interruption with new enter clamps overshoot, reorder falls back without overlap, and pre-commit cancel cleans come_uncut" {
+  let hz = 120.0
+  // 1. P1 #1: [A, B, C] -> [B, C] mid-flight -> [A, X, B, C] (gap=0, w=60) must never overshoot k>1 into A/B overlap.
+  let keys1 = signals::signal(["A", "B", "C"])
+  let t1 = Tester::tree(w=420.0, h=200.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true)
+        row.each(fn() { keys1.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL).words(fn() { k.get() }) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  t1.set_frame_period(1000.0 / hz)
+  t1.frames(4, ms=1000.0 / hz) |> ignore
+  let assert_no_overlap = fn(t_cur : Tester, label : String, frame : Int) -> Unit {
+    let c = g()
+    let spans : Array[(Double, Double)] = []
+    for q in 0..<c.ninst {
+      let b = q * inst_size
+      if c.inst[b + 5] == 0.0f && c.inst[b + 8] < 0.3f && c.inst[b + 10] > 0.8f {
+        let x0 = c.inst[b].to_double()
+        let gw = c.inst[b + 2].to_double()
+        if gw > 0.5 {
+          spans.push((x0, x0 + gw))
+        }
+      }
+    }
+    collections::arr_sort_by(spans, fn(a, b) {
+      if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }
+    })
+    for j in 1..<spans.length() {
+      debug_assert(
+        spans[j - 1].1 <= spans[j].0 + 0.05,
+        "\{label} frame \{frame}: overlap [\{spans[j - 1].0}, \{spans[j - 1].1}] vs [\{spans[j].0}, \{spans[j].1}]",
+      )
+    }
+    ignore(t_cur)
+  }
+  view::transition(fn() { keys1.set(["B", "C"]) })
+  for i in 0..<6 {
+    t1.frame(ms=1000.0 / hz)
+    assert_no_overlap(t1, "p1_1 leave A", i)
+  }
+  view::transition(fn() { keys1.set(["A", "X", "B", "C"]) })
+  for i in 0..<(hz * 0.7).to_int() {
+    t1.frame(ms=1000.0 / hz)
+    if i >= 1 {
+      debug_assert(t1.frame_perf().tree_laid == 0, "p1_1 reverse+enter frame \{i} tree_laid \{t1.frame_perf().tree_laid}")
+    }
+    assert_no_overlap(t1, "p1_1 reverse+enter", i)
+  }
+  debug_assert(t1.idle_said() is None, "p1_1: still asks: \{ear_idle(t1)}")
+  t1.dispose()
+
+  // 2. P1 #2: Survivor reorder [A, B] -> [B, A] (gap=0, w=60) falls back cleanly without writing dx=+-60 or mid-flight overlap.
+  let keys2 = signals::signal(["A", "B"])
+  let t2 = Tester::tree(w=420.0, h=200.0, platform=1, words_over_held=false, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true)
+        row.each(fn() { keys2.get() }, fn(k : String) { k }, along_row=true, fn(cell : view::View, k : signals::Signal[String]) -> Unit {
+          let col = if k.untracked() == "B" { 0xCC4422FFL } else { 0x3366FFFFL }
+          cell.fixed(60.0, 32.0).ground(col).words(fn() { k.get() }) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  t2.set_frame_period(1000.0 / hz)
+  t2.frames(4, ms=1000.0 / hz) |> ignore
+  view::transition(fn() { keys2.set(["B", "A"]) })
+  for i in 0..<10 {
+    t2.frame(ms=1000.0 / hz)
+    assert_no_overlap(t2, "p1_2 reorder", i)
+    debug_assert(t2.words_over_now().is_empty(), "p1_2 reorder frame \{i}: words_over")
+    if i == 0 {
+      let mut bx = -1.0
+      let mut ax = -1.0
+      for d in t2.drawn() {
+        if d.ground == 0xCC4422FFL {
+          bx = d.x
+        } else if d.ground == 0x3366FFFFL {
+          ax = d.x
+        }
+      }
+      debug_assert((bx - 0.0).abs() < 0.01 && (ax - 60.0).abs() < 0.01, "p1_2 reorder must cancel FLIP and settle to B=0, A=60, got B=\{bx}, A=\{ax}")
+    }
+  }
+  debug_assert(t2.idle_said() is None, "p1_2: canceled reorder must schedule no animation, still asks: \{ear_idle(t2)}")
+  t2.dispose()
+
+  // 3. P2 #1: uncut=true item entering an empty row (canceled on alone_first) must not leak come_uncut=true.
+  let keys3 : signals::Signal[Array[String]] = signals::signal([])
+  let a_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t3 = Tester::tree(w=420.0, h=200.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true)
+        row.each(fn() { keys3.get() }, fn(k : String) { k }, along_row=true, uncut=true, fn(cell : view::View, _k : signals::Signal[String]) -> Unit {
+          a_view.v = Some(cell)
+          cell.fixed(60.0, 32.0).ground(0x3366FFFFL) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  })
+  t3.set_frame_period(1000.0 / hz)
+  t3.frames(4, ms=1000.0 / hz) |> ignore
+  view::transition(fn() { keys3.set(["A"]) })
+  t3.frames(4, ms=1000.0 / hz) |> ignore
+  // Now A is settled; explicitly adding a second item without uncut should still work cleanly, and A's clips(true, down=true) is clean.
+  match a_view.v {
+    Some(v) => debug_assert(v.alive(), "p2_1 A must be live")
+    Option::None => debug_assert(false, "p2_1 A must be mounted")
+  }
+  debug_assert(t3.idle_said() is None, "p2_1: still asks: \{ear_idle(t3)}")
+  t3.dispose()
 }

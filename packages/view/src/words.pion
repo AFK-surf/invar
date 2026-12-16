@@ -1732,6 +1732,15 @@ pub fn View::lies_along(self : View, into along : Live[Lies], loc~ : String = ""
 
 pub fn View::width_share(self : View, into share : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .Width, share, .Layout, fn(tree, at, s) {
+    if tree.row_flip_leaving_n != 0 {
+      match tree.row_flip_leaving_for(at) {
+        Some(saved) => {
+          saved.w = .Pct(s * 100.0)
+          return
+        }
+        Option::None => ()
+      }
+    }
     tree.nodes[at].flex.set_style_width(.Pct(s * 100.0))
     tree.capped_applied(at)
   })
@@ -1743,7 +1752,18 @@ pub fn View::width_share(self : View, into share : Live[Double], loc~ : String =
 /// it changes: layout's.
 
 pub fn View::height_share(self : View, into share : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Height, share, .Layout, fn(tree, at, s) { tree.nodes[at].flex.set_style_height(.Pct(s * 100.0)) })
+  self.bind(loc=loc, .Height, share, .Layout, fn(tree, at, s) {
+    if tree.row_flip_leaving_n != 0 {
+      match tree.row_flip_leaving_for(at) {
+        Some(saved) => {
+          saved.h = .Pct(s * 100.0)
+          return
+        }
+        Option::None => ()
+      }
+    }
+    tree.nodes[at].flex.set_style_height(.Pct(s * 100.0))
+  })
   self
 }
 

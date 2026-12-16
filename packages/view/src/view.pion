@@ -426,6 +426,9 @@ pub struct Tree {
   priv flip_rows : collections::OrderedMap[Int, ((Double, (Double) -> Double)) -> Unit]
   priv flip_gone : collections::OrderedMap[Int, (View) -> Double]
   priv flip_lists : collections::OrderedMap[Int, (Int) -> Unit]
+  priv row_flips : collections::OrderedMap[Int, RowFlip]
+  priv row_flip_leaving : collections::OrderedMap[Int, RowFlipSavedStyle]
+  priv mut row_flip_leaving_n : Int
   priv list_feet : collections::OrderedMap[Int, Int]
   priv list_raised : collections::OrderedMap[Int, Array[NodeId]]
   mut old_builds_begun : Int
@@ -1225,6 +1228,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     flip_rows: collections::ordered_map_new(),
     flip_gone: collections::ordered_map_new(),
     flip_lists: collections::ordered_map_new(),
+    row_flips: collections::ordered_map_new(),
+    row_flip_leaving: collections::ordered_map_new(),
+    row_flip_leaving_n: 0,
     list_feet: collections::ordered_map_new(),
     list_raised: collections::ordered_map_new(),
     old_builds_begun: 0,
@@ -3000,6 +3006,9 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.by_host = TreeSaid::none()
   self.flip_gone.clear()
   self.flip_lists.clear()
+  self.row_flips.clear()
+  self.row_flip_leaving.clear()
+  self.row_flip_leaving_n = 0
   self.old_built_waits.clear()
   self.shown_bys.clear()
   self.focus_first_takes.clear()
@@ -5837,6 +5846,18 @@ pub fn Tree::repaint_node(self : Tree, id : NodeId) -> Unit {
 }
 
 fn apply_width(tree : Tree, at : Int, w : Option[Double]) -> Unit {
+  if tree.row_flip_leaving_n != 0 {
+    match tree.row_flip_leaving_for(at) {
+      Some(saved) => {
+        saved.w = match w {
+          Some(x) => .Pt(x)
+          Option::None => .Auto
+        }
+        return
+      }
+      Option::None => ()
+    }
+  }
   match w {
     Some(x) => tree.nodes[at].flex.set_style_width_pt(x)
     Option::None => tree.nodes[at].flex.set_style_width_auto()
@@ -5863,6 +5884,18 @@ pub fn View::width(self : View, into w : Live[Option[Double]], loc~ : String = "
 }
 
 fn apply_height(tree : Tree, at : Int, h : Option[Double]) -> Unit {
+  if tree.row_flip_leaving_n != 0 {
+    match tree.row_flip_leaving_for(at) {
+      Some(saved) => {
+        saved.h = match h {
+          Some(x) => .Pt(x)
+          Option::None => .Auto
+        }
+        return
+      }
+      Option::None => ()
+    }
+  }
   match h {
     Some(x) => tree.nodes[at].flex.set_style_height_pt(x)
     Option::None => tree.nodes[at].flex.set_style_height_auto()
@@ -5887,6 +5920,15 @@ pub fn View::height(self : View, into h : Live[Option[Double]], loc~ : String = 
 }
 
 fn apply_width_edge(tree : Tree, at : Int, w : Edge) -> Unit {
+  if tree.row_flip_leaving_n != 0 {
+    match tree.row_flip_leaving_for(at) {
+      Some(saved) => {
+        saved.w = edge_to_dim(w)
+        return
+      }
+      Option::None => ()
+    }
+  }
   match w {
     Edge::Auto => tree.nodes[at].flex.set_style_width_auto()
     Edge::Pt(p) =>
@@ -5927,6 +5969,15 @@ pub fn View::width_edge(self : View, into w : Live[Edge], loc~ : String = "") ->
 }
 
 fn apply_height_edge(tree : Tree, at : Int, h : Edge) -> Unit {
+  if tree.row_flip_leaving_n != 0 {
+    match tree.row_flip_leaving_for(at) {
+      Some(saved) => {
+        saved.h = edge_to_dim(h)
+        return
+      }
+      Option::None => ()
+    }
+  }
   match h {
     Edge::Auto => tree.nodes[at].flex.set_style_height_auto()
     Edge::Pt(p) =>
@@ -6489,7 +6540,6 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
   let from_top = from_top.unwrap_or(false)
 
   self.bind(loc=loc, .Over, on, .Layout, fn(tree, at, on) {
-    let f = tree.nodes[at].flex
     let inset : flex::Dim = if on { .Pt(0.0) } else { .Auto }
     let dim = fn(d : Option[Double]) -> flex::Dim {
       match d {
@@ -6497,6 +6547,30 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
         _ => .Auto
       }
     }
+    if tree.row_flip_leaving_n != 0 {
+      match tree.row_flip_leaving_for(at) {
+        Some(saved) => {
+          saved.pos = if on { .Absolute } else { .Relative }
+          match edges {
+            Some((l, t, r, b)) => {
+              saved.il = dim(l)
+              saved.it = dim(t)
+              saved.ir = dim(r)
+              saved.ib = dim(b)
+            }
+            Option::None => {
+              saved.il = inset
+              saved.it = inset
+              saved.ir = inset
+              saved.ib = if from_top { flex::Dim::Auto } else { inset }
+            }
+          }
+          return
+        }
+        Option::None => ()
+      }
+    }
+    let f = tree.nodes[at].flex
     f.set_style_position(if on { .Absolute } else { .Relative })
     if !tree.flow_held_whole {
       tree.flow_held_moved(at)
@@ -6595,6 +6669,19 @@ pub fn View::over_edges(self : View, into edges : Live[(Edge, Edge, Edge, Edge)]
 }
 
 fn apply_over_dims(tree : Tree, at : Int, l : flex::Dim, t : flex::Dim, r : flex::Dim, b : flex::Dim) -> Unit {
+  if tree.row_flip_leaving_n != 0 {
+    match tree.row_flip_leaving_for(at) {
+      Some(saved) => {
+        saved.pos = .Absolute
+        saved.il = l
+        saved.it = t
+        saved.ir = r
+        saved.ib = b
+        return
+      }
+      Option::None => ()
+    }
+  }
   let f = tree.nodes[at].flex
   f.set_style_position(.Absolute)
   if !tree.flow_held_whole {
@@ -6634,7 +6721,7 @@ fn apply_clips(tree : Tree, at : Int, on : Bool, down : Bool) -> Unit {
   let n = tree.nodes[at]
   n.set_clips_said(on)
   n.set_clips_down(down)
-  n.set_look_clips(tree, at, on || (n.coming() && !n.interact.motion.come_uncut))
+  n.set_look_clips(tree, at, on || ((n.coming() || n.interact.motion.flip_across.1 > 0.0) && !n.interact.motion.come_uncut))
   tree.soft_min_applied(at)
 }
 
@@ -13650,6 +13737,9 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(at, n)
   n.set_live(false)
+  if self.row_flip_leaving_n != 0 {
+    self.row_flip_leaving_remove_gen(at, gen)
+  }
   // clear making_box/making_view if the node under construction is disposed mid-make
   if making_box.active && making_box.tree_id == self.phys_id && making_box.at == at && making_box.gen == gen {
     making_box.active = false
@@ -13842,6 +13932,9 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(at, n)
   n.set_live(false)
+  if self.row_flip_leaving_n != 0 {
+    self.row_flip_leaving_remove_gen(at, gen)
+  }
   // (let go as it is parked, not when its garbage is drained: a look at its tree's flow finds it gone from now on)
   if !self.flow_held_whole {
     self.flow_held_changed(at)
@@ -15526,6 +15619,7 @@ struct EachWayState {
   contents : Bool
   come_way : Option[(Double, (Double) -> Double)]
   go_way : Option[(Double, (Double) -> Double)]
+  along_row_flip : Bool
   mut way : Bool
   // (once made with what holds it, what comes or goes at once with no way in a change told where only a transition
   // moves it outside one, or as an answer, kept as its box's change: boxes_changed.pion)
@@ -15534,8 +15628,9 @@ struct EachWayState {
 
 ///|
 /// How an each's rows come and go as said, none made with what holds them yet.
-fn EachWayState::new(slot : View, leave : Double, at_once : Bool, uncut : Bool, contents : Bool, come_way : Option[(Double, (Double) -> Double)], go_way : Option[(Double, (Double) -> Double)]) -> EachWayState {
-  EachWayState::{ slot, leave, at_once, uncut, contents, come_way, go_way, way: false, marks: false }
+fn EachWayState::new(slot : View, leave : Double, at_once : Bool, uncut : Bool, contents : Bool, come_way : Option[(Double, (Double) -> Double)], go_way : Option[(Double, (Double) -> Double)], along_row? : Bool) -> EachWayState {
+  let along_row_flip = along_row.unwrap_or(false) && !at_once && !contents && leave <= 0.0
+  EachWayState::{ slot, leave, at_once, uncut, contents, come_way, go_way, along_row_flip, way: false, marks: false }
 }
 
 ///|
@@ -15655,8 +15750,9 @@ fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
 ) -> (View, Option[(() -> Array[K], (Array[K]) -> Unit)], (Int) -> Unit, (() -> Unit) -> Unit) {
   let pop_leave = pop_leave.unwrap_or(false)
   let slot = self.slot(loc)
-  let st = EachWayState::new(slot, leave.unwrap_or(0.0), at_once.unwrap_or(false), uncut.unwrap_or(false), false, come_way, go_way)
-  slot.along_row_said(along_row.unwrap_or(false), st.at_once, "each", loc)
+  let along_row_on = along_row.unwrap_or(false)
+  let st = EachWayState::new(slot, leave.unwrap_or(0.0), at_once.unwrap_or(false), uncut.unwrap_or(false), false, come_way, go_way, along_row=along_row_on)
+  slot.along_row_said(along_row_on, st.at_once, "each", loc)
   let rows : collections::OrderedMap[K, (View, Int)] = collections::ordered_map_new()
   // (the rows leaving, by key: one whose key comes back as it leaves is the same row, come back)
   let gone_rows : collections::OrderedMap[K, (View, Int)] = collections::ordered_map_new()
@@ -15683,6 +15779,9 @@ fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
   let finish = fn(stop : () -> Unit) {
     st.settled()
     slot.owns(stop)
+    if st.along_row_flip {
+      slot.owns(fn() { slot.tree.row_flip_cancel_slot(slot) }) |> ignore
+    }
     // (what it put by let go with it: held by nothing, let go by nothing else)
     match kept {
       Some(e) => slot.owns(fn() { e.let_go_all(drop_row) }) |> ignore
@@ -15773,6 +15872,22 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
   let order : Array[Int] = []
   // (the rows made by this change, each its own box put in where it goes: each_place)
   let made_now : Array[Int] = []
+  let rf : Option[RowFlip] = if st.along_row_flip {
+    let row_at = slot.tree.column_of(slot.at)
+    match slot.tree.row_flip_for(row_at) {
+      Some(r) if st.way && !pop_leave && kept is Option::None && splits is Option::None =>
+      if r.begin(slot, st.come_way, st.go_way) { Some(r) } else { Option::None }
+      Some(r) => {
+        if st.marks {
+          r.cancel()
+        }
+        Option::None
+      }
+      Option::None => Option::None
+    }
+  } else {
+    Option::None
+  }
   signals::start_batch()
   let mut idx = 0
   while idx < len {
@@ -15809,7 +15924,15 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
       match gone_rows.get(k) {
         Some((v, id)) if each_can_come_back(slot, v) => {
           gone_rows.remove(k)
-          st.row_back(v)
+          match rf {
+            Some(r) => r.revive_row(slot, v)
+            Option::None => {
+              if st.along_row_flip {
+                slot.tree.row_flip_restore_style_for_slot(v.at, v.gen, slot) |> ignore
+              }
+              st.row_back(v)
+            }
+          }
           set_row(id, idx)
           rows.set(k, (v, id))
           order.push(v.at)
@@ -15838,7 +15961,15 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
           Some(f) => f(k, v)
           Option::None => 0.0
         }
-        st.row_came(v, from)
+        match rf {
+          Some(r) => r.enter_row(v, from, st.uncut)
+          Option::None => st.row_came(v, from)
+        }
+      } else if has_content && st.way_ok(true) {
+        match rf {
+          Some(r) => r.suppressed_way = true
+          Option::None => ()
+        }
       }
       rows.set(k, (v, id))
       made_now.push(v.at)
@@ -15869,7 +16000,11 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
               // (its way asked once, as ever (a page's list's `goes` is asked once of a key): none, said `at_once` or not
               // (a page's list's key said simply gone), it is gone at once, marked so before it goes)
               let no_way = !st.way_ok(false) || (way_of is Some(f) && !f(k, r.0, false))
-              if st.row_goes(r.0, no_way) {
+              let kept_leaving = match rf {
+                Some(flip) => flip.leave_row(slot, r.0, no_way, st.uncut)
+                Option::None => st.row_goes(r.0, no_way)
+              }
+              if kept_leaving {
                 gone_rows.set(k, r)
               } else {
                 drop_row(r.1)
@@ -15899,6 +16034,10 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
     }
   }
   each_place(slot, sn, order, made=made_now)
+  match rf {
+    Some(r) => r.end()
+    Option::None => ()
+  }
   each_kept_settle(slot, kept, drop_row)
 }
 
@@ -20837,10 +20976,12 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   // a gradient or inset shadows over a box draw even where it has no ground of its own
   let draws = look_draws_any(n.look, n.words, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
   let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
+  let less_w = n.interact.motion.flip_across.1
+  let flip_cut_w = less_w > 0.0 && !n.interact.motion.come_uncut
   let clips_way = if n.interact.motion.clips_said {
-    if n.interact.motion.clips_down { 1 } else { 0 }
-    // clip horizontally (way=2) for any active come_across resize as well as along_row slots
-  } else if (n.coming() && n.flex.style.come_across()) || self.along_row_at(at) {
+    if n.interact.motion.clips_down && !flip_cut_w { 1 } else { 0 }
+    // clip horizontally (way=2) for any active come_across resize, compositor flip_across shrink, or along_row slots
+  } else if (n.coming() && n.flex.style.come_across()) || flip_cut_w || self.along_row_at(at) {
     2
   } else if n.interact.motion.come_open_top {
     3
@@ -20851,7 +20992,7 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   n.draw_flags = n.draw_flags | content_ready | (clips_way.to_int64() << content_clips_way_shift)
   n.set_draw_flag(content_draws_any, draws)
   n.set_draw_flag(content_focused, focused)
-  n.set_draw_flag(content_clips_self, n.look.clips() && n.coming() && !n.interact.motion.come_uncut)
+  n.set_draw_flag(content_clips_self, n.look.clips() && (n.coming() || n.interact.motion.flip_across.1 > 0.0) && !n.interact.motion.come_uncut)
 
   // Flight geometry and inherited bones depend on other nodes. Capture them while committing this content.
   let bones = self.bones_of_at(at)
@@ -27318,6 +27459,9 @@ fn Tree::flip_in_by(self : Tree, at : Int, f : () -> ((Double, Double, Double, D
       tree.places_rev = tree.places_rev + 1
       tree.touched(at, words=false, said=false)
       tree.composed.push(NodeId::{ at: at, gen: tree.nodes[at].gen() })
+      if (across.1 > 0.0) != (across_was.1 > 0.0) {
+        tree.look_marked_at(at)
+      }
     }
   })
 }

@@ -1,0 +1,65 @@
+import "signals"
+import "ui"
+import "view"
+
+// Regression test for `rolling_slots_node` (which uses `View::each(..., along_row=true)` with explicit `.clips(true)`
+// on each digit slot): digit count changes (`100 <-> 99`) must clip the leaving digit horizontally to zero so it never
+// overlaps the adjacent digit (`words_over`), with zero per-frame layout during the FLIP glide.
+
+test "rolling_slots_node: 100 <-> 99 transition clips leaving digit with zero words_over and zero per-frame layout" {
+  for hz in [120.0, 240.0] {
+    let words = signals::signal("100")
+    let dir = signals::signal(1.0)
+    let t = ui::Tester::tree(w=390.0, h=300.0, platform=1, fn(root : view::View) {
+      root.box(fn(p : view::View) -> Unit {
+        p.fill().padding((24.0, 24.0, 24.0, 24.0))
+        rolling_slots_node(
+          p,
+          fn() { words.get() },
+          fn() { dir.get() },
+          fn() { ui::text_style(tabular=true) },
+          fn() { 0x111111FFL },
+        )
+        |> ignore
+      })
+      |> ignore
+    })
+    t.set_frame_period(1000.0 / hz)
+    t.frames(4, ms=1000.0 / hz) |> ignore
+    debug_assert(t.words_over_now().is_empty(), "rolling \{hz}Hz initial rest: \{t.words_over_now().join(" / ")}")
+
+    // 100 -> 99: drops leading "1" slot while "0"->"9" slots shift left and roll
+    view::transition(fn() {
+      dir.set(-1.0)
+      words.set("99")
+    })
+    let n = (hz * 0.8).to_int()
+    for i in 0..<n {
+      t.frame(ms=1000.0 / hz)
+      let perf = t.frame_perf()
+      debug_assert(perf.laid == 0, "rolling 100->99 \{hz}Hz frame \{i} laid \{perf.laid}")
+      if i >= 1 {
+        debug_assert(perf.tree_laid == 0, "rolling 100->99 \{hz}Hz frame \{i} tree_laid \{perf.tree_laid}")
+      }
+    }
+    debug_assert(t.words_over_now().is_empty(), "rolling 100->99 \{hz}Hz rest: \{t.words_over_now().join(" / ")}")
+    debug_assert(t.idle_said() is None, "rolling 100->99 \{hz}Hz not idle: \{t.idle_said().unwrap_or("")}")
+
+    // 99 -> 100: inserts leading "1" slot while remaining slots shift right and roll
+    view::transition(fn() {
+      dir.set(1.0)
+      words.set("100")
+    })
+    for i in 0..<n {
+      t.frame(ms=1000.0 / hz)
+      let perf = t.frame_perf()
+      debug_assert(perf.laid == 0, "rolling 99->100 \{hz}Hz frame \{i} laid \{perf.laid}")
+      if i >= 1 {
+        debug_assert(perf.tree_laid == 0, "rolling 99->100 \{hz}Hz frame \{i} tree_laid \{perf.tree_laid}")
+      }
+    }
+    debug_assert(t.words_over_now().is_empty(), "rolling 99->100 \{hz}Hz rest: \{t.words_over_now().join(" / ")}")
+    debug_assert(t.idle_said() is None, "rolling 99->100 \{hz}Hz not idle: \{t.idle_said().unwrap_or("")}")
+    t.dispose()
+  }
+}
