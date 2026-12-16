@@ -270,11 +270,40 @@ final class FrameTelemetry {
      * resume, session creation, and per-frame work reporting.
      */
     static class AdpfController {
+        // GL publishes its tid even when EGL preserved the context. Session membership
+        // and all boost state below are owned by the app thread.
+        private volatile int glTid;
+        private int[] hintTids;
+        private boolean resuming;
+        private boolean resumeHintSent;
         boolean boostActive;
         long hintTarget;
         long lastFrameWorkedNs;
 
+        boolean surfaceReady(int tid, boolean wasAlive) {
+            boolean changed = glTid != tid;
+            glTid = tid;
+            return !wasAlive || changed;
+        }
+
+        int[] changedThreads(boolean one, int logicTid, boolean glAlive) {
+            int gl = glTid;
+            if (one ? gl <= 0 : logicTid <= 0) return null;
+            int[] tids = one ? new int[] {gl}
+                    : glAlive && gl > 0 ? new int[] {logicTid, gl} : new int[] {logicTid};
+            if (java.util.Arrays.equals(tids, hintTids)) return null;
+            hintTids = tids;
+            return tids;
+        }
+
+        void beginResumeBoost() {
+            resuming = true;
+            resumeHintSent = false;
+        }
+
         void reset() {
+            hintTids = null;
+            resuming = false;
             boostActive = false;
             hintTarget = 0L;
         }
@@ -289,13 +318,23 @@ final class FrameTelemetry {
 
         long targetNanos(long framePeriodNs, float topRate, boolean pacedActive, boolean touching, float rateSaid) {
             refreshBoost(framePeriodNs, topRate, pacedActive, touching, rateSaid);
-            return adpfTargetNanos(framePeriodNs, topRate, boostActive);
+            return adpfTargetNanos(framePeriodNs, topRate,
+                    boostActive || (resuming && isStalePacedPeriod(framePeriodNs, topRate)));
+        }
+
+        private void reportWake(AdpfSession session) {
+            // One bounded wake hint per resumed session, including a replacement
+            // if GL joins before the first frame. Never inflate measured work.
+            boolean boost = resuming && !resumeHintSent;
+            session.reportActualWorkDuration(boost ? hintTarget + hintTarget / 4 : hintTarget);
+            if (boost) resumeHintSent = true;
         }
 
         boolean onSessionCreated(long target, AdpfSession session) {
             hintTarget = target;
             if (session != null && target > 0L) {
-                session.reportActualWorkDuration(target);
+                resumeHintSent = false;
+                reportWake(session);
                 return true;
             }
             return false;
@@ -321,13 +360,14 @@ final class FrameTelemetry {
                 session.updateTargetWorkDuration(target);
             }
             if (!created && hintTarget > 0L) {
-                session.reportActualWorkDuration(hintTarget);
+                reportWake(session);
             }
         }
 
         void frameWorked(long nanos, long gl, long nowNs, long framePeriodNs, float topRate,
                          boolean pacedActive, boolean touching, float rateSaid, AdpfSession session) {
             lastFrameWorkedNs = nowNs;
+            resuming = false;
             long target = targetNanos(framePeriodNs, topRate, pacedActive, touching, rateSaid);
             if (session == null) return;
             if (target > 0L && target != hintTarget) {
