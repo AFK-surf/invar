@@ -60,6 +60,19 @@ elif [ -x /usr/libexec/java_home ]; then
     JAVA_BIN="$JH/bin/java"
   fi
 fi
+
+if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
+  DENSITY_TEST_OUT="$(mktemp -d /tmp/invar-android-density.XXXXXX)"
+  TMP_DIRS+=("$DENSITY_TEST_OUT")
+  "$JAVAC_BIN" -d "$DENSITY_TEST_OUT" \
+    android/app/src/main/java/dev/invar/DisplayDensity.java \
+    android/app/src/main/java/dev/invar/WindowCorners.java \
+    android/density/DisplayDensityTest.java \
+    android/corners/WindowCornersTest.java
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.DisplayDensityTest
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCornersTest
+fi
+
 if [ "$STATIC_ONLY" -eq 0 ] && [ "$CI_FAST" -eq 0 ]; then
 echo "==> [1/5] Checking JDK & running pure-JDK Android host unit tests"
 
@@ -98,7 +111,6 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/DexMetadata.java \
     android/app/src/main/java/dev/invar/NoticesQueue.java \
     android/app/src/main/java/dev/invar/ThemePrefs.java \
-    android/app/src/main/java/dev/invar/WindowCorners.java \
     android/app/src/main/java/dev/invar/BackEventSanitizer.java \
     android/app/src/main/java/dev/invar/GalleryTopN.java \
     android/app/src/main/java/dev/invar/ImageUploadQueue.java \
@@ -134,7 +146,6 @@ if [ -n "$JAVAC_BIN" ]; then
     android/updates/DexMetadataTest.java \
     android/notices/NoticesQueueTest.java \
     android/theme/ThemePrefsTest.java \
-    android/corners/WindowCornersTest.java \
     android/back/BackEventSanitizerTest.java \
     android/gallery/GalleryTopNTest.java \
     android/grab/GrabStateTest.java \
@@ -168,7 +179,6 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DexMetadataTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThemePrefsTest
-  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.WindowCornersTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BackEventSanitizerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GalleryTopNTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GrabStateTest
@@ -709,6 +719,7 @@ final class NativeViews {
     static void textureMostReset() {}
     static void textureMostRead() {}
     static void framed(boolean more) {}
+    static void rescale(float density) {}
     static boolean latch() { return false; }
     static void clearCookies() {}
     static void behind() {}

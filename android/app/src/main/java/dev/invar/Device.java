@@ -45,8 +45,7 @@ final class Device {
 
     /** The soft keyboard over the view's foot, in points (MainActivity's keyboardAt). */
     static double imeInset() {
-        MBView v = Host.view;
-        return v == null ? 0 : Host.imeBottom / v.density;
+        return Host.view == null ? 0 : Host.imeBottom / MBView.appDensity;
     }
 
     /** Android 13 and later show what was put on the clipboard themselves, with a preview. */

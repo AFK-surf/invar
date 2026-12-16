@@ -93,6 +93,12 @@ final class WindowCorners {
         return again(active, told);
     }
 
+    /** The same pixel geometry expressed at the new density, before insets have been dispatched again. */
+    double[] rescale(float density, boolean active, Told told) {
+        this.density = density;
+        return again(active, told);
+    }
+
     /**
      * This activity's keyboard now {@code over} px over its view's foot (its own insets: another activity's keyboard is
      * not this one's); where it came up or went (over the foot or not), the corners again, told as {@link #measured}.

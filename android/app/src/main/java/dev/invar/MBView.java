@@ -58,7 +58,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile int mine;
     /** The drawing (its view's {@code mine}) that last drew on a surface (GL threads): FrameMail.mayQuiet. */
     private static volatile int drawnBy;
-    final float density;
+    /** Latest display density (main thread writes it). */
+    volatile float density;
+    /** Height in pixels, published by the main thread for native page placement. */
+    volatile int layoutHeight;
+    /** Screen density sampled by the app thread for the frame it is building. */
+    static volatile float appDensity = 1f;
     /** View generation assigned by Host.attachView (guards queued input across view switches). */
     volatile int viewGen;
 
@@ -77,7 +82,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     public MBView(Context c) {
         super(c);
-        density = c.getResources().getDisplayMetrics().density;
+        density = DisplayDensity.updated(1f, c.getResources().getDisplayMetrics().density);
         if (!decided) {
             decided = true;
             ONE = Host.shotAt >= 0 || System.getenv("MBUI_DL") != null;
@@ -99,6 +104,22 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         setRenderMode(RENDERMODE_WHEN_DIRTY);
         setFocusable(true);
         setFocusableInTouchMode(true);
+    }
+
+    /** Refresh the view's density on the main thread. The next app frame applies it to text and native views. */
+    boolean updateDensity(float next) {
+        float d = DisplayDensity.updated(density, next);
+        if (d == density) return false;
+        density = d;
+        fresh.accumulateAndGet(100, Math::max);
+        wantFrame();
+        return true;
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        layoutHeight = h;
     }
 
     /** The app's widgets for Android's accessibility (A11y): made as the app first tells them. */
@@ -480,6 +501,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 started = true;
                 // (a run to a declared moment: the app's clock is its frames' from the start, shotFrame below)
                 if (Host.shotAt >= 0) Native.ownClock();
+                appDensity = density;
                 Native.start();
             }
             return;
@@ -488,10 +510,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (!started) {
             started = true;
             Native.twoThreads();
-            logic.post(Native::start);
+            logic.post(() -> {
+                MBView active = Host.view;
+                appDensity = active != null ? active.density : density;
+                Native.start();
+            });
         }
         // (the first frame the app makes, waited for a while before the surface is shown without one: frameFirst)
-        fresh = 1000;
+        fresh.set(1000);
     }
 
     /**
@@ -544,7 +570,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         postToApp(() -> pacer.sayRate(false));
         // (the frame of the new size waited for a while: the one the surface shows next is the app's at that size)
-        fresh = Math.max(fresh, 100);
+        fresh.accumulateAndGet(100, Math::max);
         wantFrame();
     }
 
@@ -553,7 +579,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * new size, are the app's made for it, not the frame kept (none yet, or at the old size) drawn again. A while at
      * most: the app's thread may be busy (a long first frame), or wait on this thread itself (glSync).
      */
-    private int fresh;
+    private final java.util.concurrent.atomic.AtomicInteger fresh = new java.util.concurrent.atomic.AtomicInteger();
 
     /** GL adaptive glass settling state (written on GL thread, read on drawing thread via nonPacedActive). */
     private volatile boolean glSettling;
@@ -634,12 +660,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int shotFrames;
     private volatile boolean shotTaken;
 
-    private void shotFrame(float w, float h) {
+    private void shotFrame(float w, float h, float d) {
         double t = shotClock;
-        MBText.beginFrame();
+        boolean rescaled = beginFrame(d);
         try {
             takeBacks(Long.MAX_VALUE);
-            Native.frame(w, h, density, t, 0);
+            frame(w, h, d, t, 0, rescaled);
             gpuErrors();
         } finally {
             MBText.flushAhead();
@@ -746,15 +772,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         NativeViews.latch();
         // the soft keyboard's height off the bottom (Host.imeBottom, as it moves): the app lays out above it, the
         // surface keeps its size (resizing it with each step of the keyboard's motion would be far too slow)
-        float w = getWidth() / density, h = Math.max(1, getHeight() - Host.imeBottom) / density;
+        final float d = density;
+        float w = getWidth() / d, h = Math.max(1, getHeight() - Host.imeBottom) / d;
         if (Host.shotAt >= 0) {
-            shotFrame(w, h);
+            shotFrame(w, h, d);
             return;
         }
         // no app frame or system rebuild needed (picture-only redraw, expose, or already-consumed pacer request):
         // redraw the kept frame so GLSurfaceView's unconditional eglSwapBuffers always presents valid content
         long[] at = tk.vsyncAt;
-        if (!app && !sys) {
+        if (!app && !sys && d == appDensity) {
             Native.redraw(0);
             gpuErrors();
             glSettling = Native.adaptiveSettling();
@@ -769,7 +796,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         FramePacer.Begun b = pacer.begin(at, began, tk.external, tk.continuityGen);
         boolean later;
         boolean more;
-        MBText.beginFrame();
+        boolean rescaled = beginFrame(d);
         try {
             // the system's back said before this frame's vsync (back(), below); what was said after it, the next frame's
             later = takeBacks(b.vsync != 0 ? b.vsync : began);
@@ -778,7 +805,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             buildingFor = b.now;
             pacedRate = 0;
             driveScheduler.stop();
-            more = Native.frame(w, h, density, b.now, b.late);
+            more = frame(w, h, d, b.now, b.late, rescaled);
             buildingFor = -1;
             gpuErrors();
         } finally {
@@ -813,7 +840,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (!app && !pictured) return;
         Latency.frameBegins();
         final int imeUsed = Host.imeBottom;
-        float w = getWidth() / density, h = Math.max(1, getHeight() - imeUsed) / density;
+        final float d = density;
+        float w = getWidth() / d, h = Math.max(1, getHeight() - imeUsed) / d;
         long[] at = tk.vsyncAt;
         if (pictured && !app) {
             boolean pacedBefore = pacer.isPacedActive();
@@ -829,14 +857,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         FramePacer.Begun b = pacer.begin(at, began, tk.external, tk.continuityGen);
         boolean later;
         boolean more;
-        MBText.beginFrame();
+        boolean rescaled = beginFrame(d);
         try {
             later = takeBacks(b.vsync != 0 ? b.vsync : began);
             pacer.clearWake();
             buildingFor = b.now;
             pacedRate = 0;
             driveScheduler.stop();
-            more = Native.frame(w, h, density, b.now, b.late);
+            more = frame(w, h, d, b.now, b.late, rescaled);
             buildingFor = -1;
             boolean driving = Native.driveActive();
             // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
@@ -867,6 +895,26 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             pacer.wantImmediateFrame();
             makeFrame();
         }
+    }
+
+    /** Apply the frame's density before the glyph workers are paused for foreground text. */
+    private static boolean beginFrame(float d) {
+        boolean rescaled = d != appDensity;
+        if (rescaled) {
+            appDensity = d;
+            MBText.densityChanged();
+        }
+        MBText.beginFrame();
+        return rescaled;
+    }
+
+    private static boolean frame(float w, float h, float d, double now, double late, boolean rescaled) {
+        boolean more = Native.frame(w, h, d, now, late);
+        if (rescaled) {
+            NativeViews.rescale(d);
+            StreamLayer.rescale(d);
+        }
+        return more;
     }
 
     /**
@@ -1152,14 +1200,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             mine = ++setUp;
             contextMade(true);
             presentReset();
-            fresh = Math.max(fresh, 100);
+            fresh.accumulateAndGet(100, Math::max);
         } else if (glAlive && trimPending) {
             trimPending = false;
             Native.trim();
         }
         presentPoll();
-        mail.awaitFresh(fresh);
-        fresh = 0;
+        mail.awaitFresh(fresh.getAndSet(0));
         long d0 = System.nanoTime();
         long cpu0 = android.os.Debug.threadCpuTimeNanos();
         boolean pacedAtStart = pacer.isPacedActive();

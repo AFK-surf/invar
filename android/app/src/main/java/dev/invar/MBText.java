@@ -548,9 +548,7 @@ final class MBText {
         lastPaint = null;
         lastClusters = null;
         faces++;
-        fgPending.clear();
-        aheadPaintActive = false;
-        ahead.forget(entries);
+        forgetAhead();
         reset();
         keysStale = true;
         facesChanged_();
@@ -649,7 +647,8 @@ final class MBText {
 
     /** Pixels a point: text is measured at the size it is drawn in on the screen. */
     static float density() {
-        return scale > 0 ? scale : Host.view != null ? Host.view.density : 1;
+        float offscreen = scale;
+        return offscreen > 0 ? offscreen : MBView.appDensity;
     }
 
     /** Offscreen renderer's: the text at a draw list's scale, not the screen's (android_host.c mb_render_init_offscreen). */
@@ -657,10 +656,24 @@ final class MBText {
 
     static void setScale(float s) {
         scale = s;
+        forgetAhead();
+        reset();
+    }
+
+    private static void forgetAhead() {
         fgPending.clear();
         aheadPaintActive = false;
         ahead.forget(entries);
-        reset();
+    }
+
+    /** App thread, before the first frame at the new density (the GL thread in ONE mode). */
+    static void densityChanged() {
+        // The generation makes UI remeasure words and place glyphs afresh. Advances already key on scale,
+        // paints on pixel size, and cluster keys on font and text. Keep atlas pages and queued uploads so
+        // the GL thread can still draw an older frame before taking the new frame with its new glyphs.
+        generation++;
+        forgetAhead();
+        dropHeld();
     }
 
     /** A Han ideograph: what the font Chinese words fall back to is measured by. */
