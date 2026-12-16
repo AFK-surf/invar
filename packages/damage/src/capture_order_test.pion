@@ -170,3 +170,35 @@ test "capture order: clipped and unmatched blur endpoints remain conservative" {
   debug_assert(layers[1].1 == 1 && layers[1].2 == 4, "unmatched push")
   debug_assert(layers[2].1 == 2 && layers[2].2 == 3, "matching pop")
 }
+
+test "capture order: lens child counts are bounded before conversion" {
+  let a = mk_frame([(0.0, 0.0, 1.0, 1.0, 0), (10.0, 10.0, 40.0, 40.0, 8), (15.0, 15.0, 1.0, 1.0, 0), (20.0, 20.0, 1.0, 1.0, 0)])
+  for pair in [(0.0 / 0.0, 1), (-5.0, 1), (1.75, 2), (2.0, 3), (1.0e20, 3), (1.0 / 0.0, 3)] {
+    let (raw, last) = pair
+    a[64 + 12] = raw.to_float()
+    let layers = blur_layers(a, 4)
+    debug_assert(layers.length() == 1 && layers[0].1 == 1 && layers[0].2 == last, "lens child count \{raw}")
+  }
+}
+
+test "capture order: equal-length scroll preserves only the prefix before the span" {
+  let d = Damage::new()
+  let l = sp_list()
+  sp_groups(d, l.rows)
+  let pre = fn(f : SpFrame) {
+    for kind in [14, 15] {
+      let _ = f.put(kind, 10.0, 10.0, 80.0, 40.0, 0.0, l.clip)
+    }
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, l.clip)
+  }
+  let a = sp_frame(l, 0.0, pre=pre)
+  let b = sp_frame(l, -8.0, turn=0.3, pre=pre)
+  let n = a.length() / 64
+  debug_assert(b.length() == a.length(), "same frame length")
+  sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  debug_assert(d.shift() is Some(_) && !d.diff_shapes && !sp_whole(parts), "span shift")
+  let prefix = capture_prefix(n, n, true, 4, 0)
+  debug_assert(old_span(1, 2, prefix, n) == (1, 2), "unchanged blur")
+  debug_assert(old_span(4, 4, prefix, n) == (4, n), "first moving row")
+}
