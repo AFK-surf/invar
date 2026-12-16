@@ -46,12 +46,12 @@ COMMANDS = {
     "linux-host-build": re.compile(r"bash scripts/check-linux-host\.sh\b.*--build-only"),
     "web-shaders": re.compile(r"scripts/check-web-shaders\.mjs\b"),
     "android-static": re.compile(r"scripts/check-android-host\.sh\b"),
-    # linux-x86_64's workspace unit tests: two stages (scripts/ci-linux-pkgs.py) and the check of their union.
+    # linux-x86_64's workspace unit tests: three stages (scripts/ci-linux-pkgs.py) and the check of their union.
+    "ws-test-linux-pure": re.compile(r"scripts/ci-linux-pkgs\.py --pure\b"),
     "ws-test-linux-stage1": re.compile(r"scripts/ci-linux-pkgs\.py --stage1\b"),
     "ws-test-linux-stage2": re.compile(r"scripts/ci-linux-pkgs\.py --rest\b"),
     "ws-test-linux-verify": re.compile(r"scripts/ci-linux-pkgs\.py --verify-json\b"),
-    "ws-test-linux-run-stage1": re.compile(r'scripts/invar test "\$\{STAGE1_ARGS\[@\]\}" --json\b'),
-    "ws-test-linux-run-stage2": re.compile(r'scripts/invar test "\$\{REST_ARGS\[@\]\}" --json\b'),
+    "ws-test-linux-run-pure": re.compile(r'PION_NO_FAST_LD=1 nice -n 5 python3 scripts/invar test "\$\{PURE_ARGS\[@\]\}" --json\b'),
     "ws-test-full-json": re.compile(r"scripts/test-invar-cli\.sh --only-ws-test-json\b"),
     "mt-stress-macos": re.compile(r"examples/worker_app/scripts/verify-mt\.sh\b"),
     "jsx-build-macos": re.compile(r"\bbuild\b.* examples/jsx_app\b"),
@@ -75,11 +75,11 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "linux-host": "ci.yml:linux-native",
     "linux-host-build": "ci.yml:linux-native",
     "android-static": "ci.yml:linux-static-js-java",
+    "ws-test-linux-pure": "ci.yml:linux-x86_64",
     "ws-test-linux-stage1": "ci.yml:linux-x86_64",
     "ws-test-linux-stage2": "ci.yml:linux-x86_64",
     "ws-test-linux-verify": "ci.yml:linux-x86_64",
-    "ws-test-linux-run-stage1": "ci.yml:linux-x86_64",
-    "ws-test-linux-run-stage2": "ci.yml:linux-x86_64",
+    "ws-test-linux-run-pure": "ci.yml:linux-x86_64",
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
     "mt-stress-macos": ("ci.yml:macos-smoke", "ci.yml:linux-x86_64"),
@@ -269,6 +269,89 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     return errors
 
 
+def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
+    """Require linux-x86_64 to run three-stage workspace tests with apt overlap and CAS_EXACT_HIT dual path."""
+    errors: list[str] = []
+    ci_jobs = jobs_of(workflows.get("ci.yml", ""))
+    raw_lines = ci_jobs.get("linux-x86_64", [])
+    job_text = "\n".join(raw_lines)
+    lines = [line.strip() for line in raw_lines]
+
+    def position(prefix: str, seq: list[str] = lines, start_at: int = 0) -> int:
+        return next((i for i in range(start_at, len(seq)) if seq[i].startswith(prefix)), -1)
+
+    if not re.search(r"^\s*CAS_EXACT_HIT:\s*\$\{\{", job_text, re.M) or "steps.cas-cache.outputs.cache-matched-key" not in job_text:
+        errors.append("ci.yml:linux-x86_64 must pass CAS_EXACT_HIT from steps.cas-cache.outputs.cache-matched-key")
+
+    for stage in ("pure", "stage1", "rest"):
+        for flag in (f"--{stage}", f"--exclude-for-{stage}"):
+            if not re.search(rf"scripts/ci-linux-pkgs\.py {flag}\b", job_text):
+                errors.append(f"ci.yml:linux-x86_64 does not invoke `scripts/ci-linux-pkgs.py {flag}`")
+        if f'{stage.upper()}_ARGS+=(--exclude "$pkg")' not in job_text:
+            errors.append(f"ci.yml:linux-x86_64 must pass --exclude for {stage}")
+
+    pure_run = position('PION_NO_FAST_LD=1 nice -n 5 python3 scripts/invar test "${PURE_ARGS[@]}" --json >')
+    apt_wait = position('while [ ! -f "${{ runner.temp }}/apt.rc" ]; do')
+    if pure_run < 0 or apt_wait < 0 or pure_run >= apt_wait:
+        errors.append("ci.yml:linux-x86_64 must start ws-test-pure (with PION_NO_FAST_LD=1) before waiting on apt.rc")
+
+    # T=0 early native_cas.ready release on CAS_EXACT_HIT=true
+    t0_if = position('if [ "${CAS_EXACT_HIT:-}" = "true" ]; then')
+    t0_fi = position("fi", start_at=t0_if + 1) if t0_if >= 0 else -1
+    if t0_if < 0 or t0_fi <= t0_if or apt_wait < 0 or t0_if >= apt_wait:
+        errors.append("ci.yml:linux-x86_64 must release native_cas.ready at T=0 when CAS_EXACT_HIT=true")
+    elif 'touch "$CI_JSON_DIR/native_cas.ready"' not in lines[t0_if + 1:t0_fi]:
+        errors.append("ci.yml:linux-x86_64 T=0 CAS_EXACT_HIT branch must touch native_cas.ready")
+
+    # ws-test dual path after apt.rc
+    ws_if = position('if [ "${CAS_EXACT_HIT:-}" = "true" ]; then', start_at=max(0, apt_wait))
+    ws_else = -1
+    ws_fi = -1
+    if ws_if >= 0:
+        depth = 0
+        for idx in range(ws_if, len(lines)):
+            ln = lines[idx]
+            if ln.startswith("if ") and ln.endswith("; then"):
+                depth += 1
+            elif ln == "else" and depth == 1 and ws_else < 0:
+                ws_else = idx
+            elif ln == "fi":
+                depth -= 1
+                if depth == 0:
+                    ws_fi = idx
+                    break
+    if ws_if < 0 or ws_else <= ws_if or ws_fi <= ws_else:
+        errors.append("ci.yml:linux-x86_64 ws-test must branch on CAS_EXACT_HIT for exact vs partial/cold CAS")
+    else:
+        exact_lines = lines[ws_if + 1:ws_else]
+        cold_lines = lines[ws_else + 1:ws_fi]
+        s1_exact = position('python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json >', exact_lines)
+        s2_exact = position('python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json >', exact_lines)
+        s1_pid = position("S1_PID=$!", exact_lines)
+        s2_pid = position("S2_PID=$!", exact_lines)
+        s1_wait = position('wait "$S1_PID" || RC=$?', exact_lines)
+        s2_wait = position('wait "$S2_PID" || RC=$?', exact_lines)
+        if min(s1_exact, s2_exact, s1_pid, s2_pid, s1_wait, s2_wait) < 0 or not (
+            s1_exact < s1_pid < s2_exact < s2_pid < min(s1_wait, s2_wait)
+        ):
+            errors.append("ci.yml:linux-x86_64 exact-CAS branch must launch stage1 and rest in parallel with --jobs 2")
+        elif any(line.startswith("wait ") for line in exact_lines[s1_exact:s2_pid]):
+            errors.append("ci.yml:linux-x86_64 exact-CAS branch must not wait between stage1 and rest launches")
+
+        pure_wait = position('while [ ! -f "$CI_JSON_DIR/ws_test_pure.ready" ]; do', cold_lines)
+        s1_cold = position('python3 scripts/invar test "${STAGE1_ARGS[@]}" --json >', cold_lines)
+        cas_touch = position('touch "$CI_JSON_DIR/native_cas.ready"', cold_lines)
+        s2_cold = position('python3 scripts/invar test "${REST_ARGS[@]}" --json >', cold_lines)
+        if min(pure_wait, s1_cold, cas_touch, s2_cold) < 0 or not (pure_wait < s1_cold < cas_touch < s2_cold):
+            errors.append("ci.yml:linux-x86_64 cold-CAS branch must wait for ws_test_pure.ready, run stage1, touch native_cas.ready, then run rest")
+
+    verify = next((line for line in raw_lines if "ci-linux-pkgs.py --verify-json" in line), "")
+    for part in ("pure", "stage1", "rest"):
+        if f'"$CI_JSON_DIR/ws_test_{part}.json"' not in verify:
+            errors.append(f"ci.yml:linux-x86_64 must verify ws_test_{part}.json")
+    return errors
+
+
 def macos_pkgs_self_test_errors(root: Path) -> list[str]:
     """Run scripts/ci-macos-pkgs.py --self-test once (kept out of workflow mutation loops)."""
     p = subprocess.run([sys.executable, str(root / "scripts" / "ci-macos-pkgs.py"), "--self-test"],
@@ -276,6 +359,16 @@ def macos_pkgs_self_test_errors(root: Path) -> list[str]:
     if p.returncode != 0:
         detail = (p.stderr or p.stdout).strip()
         return [f"scripts/ci-macos-pkgs.py --self-test failed (rc={p.returncode}): {detail}"]
+    return []
+
+
+def linux_pkgs_self_test_errors(root: Path) -> list[str]:
+    """Run scripts/ci-linux-pkgs.py --self-test once (kept out of workflow mutation loops)."""
+    p = subprocess.run([sys.executable, str(root / "scripts" / "ci-linux-pkgs.py"), "--self-test"],
+                       capture_output=True, text=True, cwd=root)
+    if p.returncode != 0:
+        detail = (p.stderr or p.stdout).strip()
+        return [f"scripts/ci-linux-pkgs.py --self-test failed (rc={p.returncode}): {detail}"]
     return []
 
 
@@ -300,7 +393,7 @@ def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str]
                 )
             elif want is not None and at != [want]:
                 errors.append(f"{check_name}: runs in {at}, must run in [{want!r}]")
-    return errors + script_gate_errors(script) + macos_pkgs_errors(workflows), where
+    return errors + script_gate_errors(script) + macos_pkgs_errors(workflows) + linux_pkgs_errors(workflows), where
 
 
 def load(root: Path) -> tuple[dict[str, str], str]:
@@ -390,6 +483,28 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     else:
         problems.append("self-test: could not construct EXPECTED_JOB misplacement case for ws-test-macos-verify")
 
+    linux_verify_lines = [l for l in ci_text.splitlines() if "scripts/ci-linux-pkgs.py --verify-json" in l and not l.lstrip().startswith("#")]
+    linux_start = ci_text.find(linux_marker)
+    if len(linux_verify_lines) == 1 and linux_start >= 0:
+        for part in ("pure", "stage1", "rest"):
+            missing = linux_verify_lines[0].replace(f' "$CI_JSON_DIR/ws_test_{part}.json"', "")
+            broken = ci_text.replace(linux_verify_lines[0], missing, 1)
+            cases.append((f"Linux {part} JSON unchecked", {**workflows, "ci.yml": broken}))
+        for stage in ("pure", "stage1", "rest"):
+            call = f"scripts/ci-linux-pkgs.py --exclude-for-{stage}"
+            broken = ci_text[:linux_start] + ci_text[linux_start:].replace(call, "", 1)
+            cases.append((f"linux-x86_64 --exclude-for-{stage} removed", {**workflows, "ci.yml": broken}))
+        broken = ci_text[:linux_start] + ci_text[linux_start:].replace("S1_PID=$!", 'S1_PID=$!\n                  wait "$S1_PID"', 1)
+        cases.append(("linux-x86_64 exact-CAS stage1 serialized", {**workflows, "ci.yml": broken}))
+        broken = ci_text[:linux_start] + ci_text[linux_start:].replace('test --jobs 2 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"', 1)
+        cases.append(("linux-x86_64 exact-CAS stage1 --jobs 2 dropped", {**workflows, "ci.yml": broken}))
+        broken = ci_text[:linux_start] + ci_text[linux_start:].replace('while [ ! -f "$CI_JSON_DIR/ws_test_pure.ready" ]; do', "while false; do", 1)
+        cases.append(("linux-x86_64 cold-CAS ws_test_pure.ready wait dropped", {**workflows, "ci.yml": broken}))
+        broken = ci_text[:linux_start] + ci_text[linux_start:].replace("CAS_EXACT_HIT:", "CAS_EXACT_DISABLED:", 1)
+        cases.append(("linux-x86_64 CAS_EXACT_HIT env removed", {**workflows, "ci.yml": broken}))
+    else:
+        problems.append("self-test: could not construct linux-x86_64 negative cases")
+
     misplace_specs = [
         ("mt-stress-macos", "INVAR_MT_SKIP_RELEASE=1", "  macos-arm64:\n", "macos-arm64"),
         ("jsx-build-macos", " examples/jsx_app", "  macos-arm64:\n", "macos-arm64"),
@@ -425,6 +540,7 @@ def main() -> int:
     workflows, script = load(ROOT)
     errors, where = check(workflows, script, ROOT)
     errors += macos_pkgs_self_test_errors(ROOT)
+    errors += linux_pkgs_self_test_errors(ROOT)
     print("Where each moved check runs:")
     report(errors, where)
     if "--self-test" in sys.argv[1:]:
