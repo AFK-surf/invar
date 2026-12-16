@@ -1773,3 +1773,777 @@ test "reactive context: 4 hooks survive a hook registering another hook mid-capt
   }
   reset_reactive_context_cache()
 }
+
+test "Computed::get_detached with no reader: no node, nothing followed, always fresh" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let s = signal(1)
+  let runs = [0]
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    runs[0] += 1
+    s.get() * 2
+  })
+  debug_assert(c.get_detached() == 2 && runs[0] == 1, "worked out once")
+  debug_assert(!c.watched() && !s.watched(), "nothing followed")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no node or link made")
+  debug_assert(c.peek() == Some(2), "the value is kept")
+  s.set(3)
+  debug_assert(c.get_detached() == 6 && runs[0] == 2, "a write is seen at once")
+  debug_assert(c.get_detached() == 6 && runs[0] == 3, "each read works it out again")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "still no node or link")
+  // (what `untracked` does instead: it leaves `c` following `s` with nothing reading `c`)
+  debug_assert(c.untracked() == 6 && s.watched(), "untracked leaves what it read followed")
+  s.set(4)
+  debug_assert(c.get_detached() == 8 && !c.watched(), "a node left over still reads fresh, adding nothing")
+  c.dispose()
+  debug_assert(!s.watched() && live_node_count() == base_nodes && live_link_count() == base_links, "back to none")
+}
+
+test "Computed::get_detached with a live reader is get: followed and cached" {
+  let base_nodes = live_node_count()
+  let s = signal(1)
+  let runs = [0]
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    runs[0] += 1
+    s.get() + 100
+  })
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(c.get_detached()) })
+  debug_assert(seen == [101] && c.watched() && s.watched(), "the effect follows it")
+  s.set(2)
+  debug_assert(seen == [101, 102] && runs[0] == 2, "rerun on a write, worked out once")
+  // (followed by the effect, read with no reader: its cached value, no work, nothing new)
+  let nodes = live_node_count()
+  debug_assert(c.get_detached() == 102 && runs[0] == 2 && live_node_count() == nodes, "clean: cached")
+  batch(fn() {
+    s.set(5)
+    debug_assert(c.get_detached() == 105 && runs[0] == 3, "dirty: brought up to date")
+  })
+  debug_assert(seen == [101, 102, 105] && runs[0] == 3, "the effect sees it, not worked out again")
+  stop()
+  debug_assert(!c.watched() && !s.watched(), "let go with the effect")
+  s.set(9)
+  debug_assert(c.get_detached() == 109, "the latest value after the reader left")
+  debug_assert(!c.watched() && !s.watched(), "and still nothing followed")
+  debug_assert(live_node_count() == base_nodes, "no node left")
+}
+
+test "Computed::get_detached in an untracked scope follows nothing" {
+  let s = signal(1)
+  let c = computed(fn(_p : Option[Int]) -> Int { s.get() * 3 })
+  let runs = [0]
+  let got = [0]
+  let stop = effect(fn() -> Unit {
+    runs[0] += 1
+    got[0] = untracked(fn() -> Int {
+      debug_assert(!has_active_sub(), "no reader in the scope")
+      c.get_detached()
+    })
+  })
+  debug_assert(runs[0] == 1 && got[0] == 3, "read once")
+  debug_assert(!c.watched() && !s.watched(), "nothing followed from the scope")
+  s.set(2)
+  debug_assert(runs[0] == 1 && c.get_detached() == 6, "the effect not rerun, the value fresh")
+  stop()
+}
+
+test "Computed::get_detached reports no untracked read, inside or out" {
+  let s = signal(1)
+  let c = computed(fn(_p : Option[Int]) -> Int { s.get() + 1 })
+  let hits = [0]
+  set_on_untracked_read(Some(fn(_n : ReactiveNode) -> Unit { hits[0] += 1 }))
+  debug_assert(c.get_detached() == 2 && hits[0] == 0, "a detached read is an intended one")
+  let w = watch(fn() { () })
+  debug_assert(w.read(fn() -> Int { c.get_detached() }) == 2 && hits[0] == 0, "in a watch's read: followed")
+  debug_assert(c.watched(), "the watch follows it")
+  debug_assert(c.get_detached() == 2 && hits[0] == 0, "followed by the watch, read untracked")
+  w.stop()
+  c.get()
+  debug_assert(hits[0] >= 1, "a bare get is still reported")
+  set_on_untracked_read(None)
+  c.dispose()
+}
+
+test "Computed::get_detached takes untracked_read first" {
+  let s = signal(1)
+  let runs = [0]
+  let given : Array[Option[Int]] = [Some(7)]
+  let c = computed_scoped(
+    fn(_p : Option[Int]) -> Int {
+      runs[0] += 1
+      s.get() * 10
+    },
+    untracked_read=Some(fn() -> Option[Int] { given[0] }),
+  )
+  debug_assert(c.get_detached() == 7 && runs[0] == 0 && !s.watched(), "untracked_read answers, no work")
+  given[0] = None
+  debug_assert(c.get_detached() == 10 && runs[0] == 1 && !s.watched(), "no answer: worked out, nothing followed")
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(c.get_detached()) })
+  debug_assert(seen == [10] && c.watched(), "a reader follows it as get")
+  stop()
+  debug_assert(!s.watched(), "let go")
+}
+
+test "Computed::get_detached works it out in its reactive context, untracked and owners blocked" {
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let depth = ref_new(0)
+  let log : Array[String] = []
+  register_reactive_context(fn() {
+    fn() {
+      depth.v = depth.v + 1
+      log.push("in")
+      fn() {
+        log.push("out")
+        depth.v = depth.v - 1
+      }
+    }
+  })
+  let s = signal(1)
+  let inner_effects = [0]
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    after_computing(fn() { log.push("after") })
+    // (made with no owner: nothing hung on the reader's scope)
+    on_cleanup(fn() { inner_effects[0] += 1 })
+    log.push("get")
+    s.get() * 10 + depth.v
+  })
+  log.clear()
+  let mut v = 0
+  // (a scope is a reader of what it reads as it is built: read untracked there, under its owner)
+  let stop = effect_scope(fn() { v = untracked(fn() -> Int { c.get_detached() }) })
+  debug_assert(v == 11, "worked out inside the captured context")
+  debug_assert(depth.v == 0, "the context left")
+  debug_assert(log == ["in", "get", "out", "after"], "entered around the getter, after_computing put off to the end")
+  stop()
+  debug_assert(inner_effects[0] == 0, "nothing hung on the reader's scope")
+  debug_assert(!s.watched(), "nothing followed")
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}
+
+test "Computed::get_detached on a retired computed" {
+  let base_nodes = live_node_count()
+  let s = signal(1)
+  let mut made : Option[Computed[Int]] = None
+  let stop = effect_scope(fn() { made = Some(computed(fn(_p : Option[Int]) -> Int { s.get() + 1 })) })
+  let c = match made {
+    Some(c) => c
+    None => panic()
+  }
+  let seen : Array[Int] = []
+  let stop_e = effect(fn() -> Unit { seen.push(c.get()) })
+  stop()
+  debug_assert(c.watched() && c.get_detached() == 2, "retired, still followed: cached")
+  stop_e()
+  debug_assert(!c.watched() && !s.watched(), "let go once its last reader left")
+  s.set(5)
+  debug_assert(c.get_detached() == 6 && !s.watched(), "read fresh, nothing followed")
+  debug_assert(live_node_count() == base_nodes, "no node left")
+}
+
+test "Computed::get_detached inside its own update gives the held value" {
+  let s = signal(1)
+  let inner : Array[Int] = []
+  let mut c_ref : Option[Computed[Int]] = None
+  let c = computed(fn(p : Option[Int]) -> Int {
+    match (p, c_ref) {
+      (Some(_), Some(me)) => inner.push(untracked(fn() -> Int { me.get_detached() }))
+      _ => ()
+    }
+    s.get() * 2
+  })
+  c_ref = Some(c)
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(c.get()) })
+  s.set(2)
+  debug_assert(inner == [2], "read mid-update: the value it held")
+  debug_assert(seen == [2, 4], "the reader sees the new value")
+  stop()
+}
+
+test "Computed::get_detached keeps a memo's getter in step with its value" {
+  let s = signal(1)
+  let computes = [0]
+  let m = memo(fn() -> Int { s.get() }, fn(k : Int) -> Int {
+    computes[0] += 1
+    k * 10
+  })
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(m.get()) })
+  stop()
+  s.set(2)
+  debug_assert(m.get_detached() == 20, "fresh with no reader")
+  let stop2 = effect(fn() -> Unit { seen.push(m.get()) })
+  debug_assert(seen == [10, 20], "a new reader gets the fresh value, not the one held before")
+  s.set(3)
+  debug_assert(seen == [10, 20, 30], "and follows on")
+  stop2()
+  debug_assert(!s.watched(), "let go")
+}
+
+test "Computed::get_detached keeps a zero-dep computed's cached value until invalidated" {
+  let runs = [0]
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    runs[0] += 1
+    42
+  })
+  let stop = effect(fn() -> Unit { c.get() |> ignore })
+  stop()
+  debug_assert(!c.watched() && runs[0] == 1, "let go, worked out once")
+  let nodes = live_node_count()
+  debug_assert(c.get_detached() == 42 && runs[0] == 1 && live_node_count() == nodes, "cached: no work, no node")
+  c.invalidate()
+  debug_assert(c.get_detached() == 42 && runs[0] == 2 && live_node_count() == nodes, "invalidated: worked out again")
+}
+
+test "Computed::get_detached lets go of a node left over, so a switched dependency is followed later" {
+  let a = signal(1)
+  let b = signal(10)
+  let c = computed(fn(p : Option[Int]) -> Int {
+    match p {
+      None => a.get()
+      Some(_) => b.get()
+    }
+  })
+  debug_assert(c.untracked() == 1 && a.watched(), "left following a")
+  debug_assert(c.get_detached() == 10, "the second run reads b")
+  debug_assert(!a.watched() && !b.watched() && !c.watched(), "the node left over let go")
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(c.get()) })
+  debug_assert(seen == [10] && b.watched() && !a.watched(), "a reader follows what it reads now")
+  b.set(20)
+  debug_assert(seen == [10, 20], "a write to b reaches the reader")
+  stop()
+}
+
+test "Computed::get_detached keeps what a reader that came meanwhile worked out" {
+  let s = signal(0)
+  let trig = signal(0)
+  let wrote = [false]
+  let seen : Array[Int] = []
+  let mut c_ref : Option[Computed[Int]] = None
+  let stop = effect(fn() -> Unit {
+    if trig.get() == 1 {
+      match c_ref {
+        Some(c) => seen.push(c.get())
+        None => ()
+      }
+    }
+  })
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    let v = s.get()
+    if !wrote[0] {
+      wrote[0] = true
+      // (flushes now: the effect comes to follow `c` and works it out, reading the write)
+      s.set(1)
+      trig.set(1)
+    }
+    v
+  })
+  c_ref = Some(c)
+  debug_assert(c.get_detached() == 0, "the detached read gives what it read")
+  debug_assert(seen == [1] && c.watched(), "the effect followed it meanwhile and read 1")
+  debug_assert(c.peek() == Some(1), "what the reader worked out is not overwritten")
+  s.set(2)
+  debug_assert(seen == [1, 2], "the reader is told of writes on")
+  stop()
+}
+
+test "Computed::get_detached reads a chain of computeds with nothing followed down it" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let s = signal(1)
+  let inner_runs = [0]
+  let inner = computed(fn(_p : Option[Int]) -> Int {
+    inner_runs[0] += 1
+    s.get() + 1
+  })
+  let mid = computed(fn(_p : Option[Int]) -> Int { inner.get() * 10 })
+  let outer = computed(fn(_p : Option[Int]) -> Int { untracked(fn() -> Int { mid.get() }) + 1 })
+  debug_assert(outer.get_detached() == 21, "worked out down the chain")
+  debug_assert(!s.watched() && !inner.watched() && !mid.watched() && !outer.watched(), "nothing followed down it")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no node or link made")
+  s.set(2)
+  debug_assert(outer.get_detached() == 31, "fresh")
+  // (one down it followed elsewhere: its cached value, no work)
+  let stop = effect(fn() -> Unit { inner.get() |> ignore })
+  let runs = inner_runs[0]
+  debug_assert(outer.get_detached() == 31 && inner_runs[0] == runs, "a followed one read cached")
+  debug_assert(!mid.watched() && !outer.watched(), "and nothing above it followed")
+  stop()
+  debug_assert(!s.watched(), "let go")
+  let plain = inner.get()
+  debug_assert(plain == 3 && s.watched(), "outside a detached read, get is as before")
+  inner.dispose()
+}
+
+test "Computed::get_detached stops what its getter makes and reaches no outer owner" {
+  let s = signal(0)
+  let runs = [0]
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    let stop_inner = effect(fn() -> Unit {
+      runs[0] += 1
+      s.get() |> ignore
+    })
+    let _ = stop_inner
+    7
+  })
+  let made = [0]
+  let depth = push_lazy_owner(
+    fn(_arg : Int) -> Option[ReactiveNode] {
+      made[0] += 1
+      Some(scope_new())
+    },
+    0,
+  )
+  debug_assert(c.get_detached() == 7 && runs[0] == 1, "the getter's effect ran")
+  pop_owner(depth)
+  debug_assert(made[0] == 0, "the outer lazy owner never made")
+  debug_assert(!s.watched(), "the getter's effect stopped as the read ended")
+  s.set(1)
+  debug_assert(runs[0] == 1, "and is not run again")
+  let mut v = 0
+  let stop = effect_scope(fn() { v = untracked(fn() -> Int { c.get_detached() }) })
+  debug_assert(v == 7 && runs[0] == 2 && !s.watched(), "under a scope: stopped as well")
+  stop()
+}
+
+test "Computed::get_detached asks untracked_read before a cached zero-dep value" {
+  let runs = [0]
+  let given : Array[Option[Int]] = [None]
+  let c = computed_scoped(
+    fn(_p : Option[Int]) -> Int {
+      runs[0] += 1
+      42
+    },
+    untracked_read=Some(fn() -> Option[Int] { given[0] }),
+  )
+  debug_assert(c.untracked() == 42 && runs[0] == 1, "worked out, let go clean")
+  given[0] = Some(7)
+  debug_assert(c.get_detached() == 7 && runs[0] == 1, "untracked_read first")
+  given[0] = None
+  debug_assert(c.get_detached() == 42 && runs[0] == 1, "then the cached value")
+}
+
+test "Computed::get_detached does not overwrite what a reader came and went with meanwhile (memo)" {
+  let s = signal(0)
+  let trig = signal(0)
+  let wrote = [false]
+  let seen : Array[Int] = []
+  let mut m_ref : Option[Computed[Int]] = None
+  let stop = effect(fn() -> Unit {
+    if trig.get() == 1 {
+      match m_ref {
+        Some(m) => seen.push(m.get())
+        None => ()
+      }
+    }
+  })
+  let m = memo(
+    fn() -> Int {
+      let k = s.get()
+      if !wrote[0] {
+        wrote[0] = true
+        // (flushes now: the effect follows `m`, works it out from 1, then lets go of it again)
+        s.set(1)
+        trig.set(1)
+        trig.set(0)
+      }
+      k
+    },
+    fn(k : Int) -> Int { k * 10 },
+  )
+  m_ref = Some(m)
+  debug_assert(m.get_detached() == 0, "the detached read gives what it read")
+  debug_assert(seen == [10] && !m.watched() && !s.watched(), "the reader came and went")
+  debug_assert(m.peek() == Some(10), "what the reader worked out is kept")
+  trig.set(1)
+  debug_assert(seen == [10, 10], "the next reader reads 10, not the detached 0")
+  trig.set(0)
+  s.set(0)
+  trig.set(1)
+  debug_assert(seen == [10, 10, 0], "back on key 0, a reader reads 0")
+  stop()
+}
+
+test "Computed::get_detached read from its own detached getter gives what it held" {
+  let s = signal(1)
+  let inner : Array[Int] = []
+  let mut c_ref : Option[Computed[Int]] = None
+  let c = computed(fn(p : Option[Int]) -> Int {
+    match (p, c_ref) {
+      (Some(_), Some(me)) => {
+        inner.push(me.get_detached())
+        inner.push(me.get())
+      }
+      _ => ()
+    }
+    s.get() * 2
+  })
+  c_ref = Some(c)
+  debug_assert(c.get_detached() == 2 && inner.length() == 0, "first read: no value yet, not read back")
+  s.set(5)
+  debug_assert(c.get_detached() == 10, "worked out again")
+  debug_assert(inner == [2, 2], "read back from its getter, by get_detached or get: what it held, no recursion")
+  debug_assert(!s.watched() && !c.watched(), "nothing followed")
+}
+
+test "Computed::get_detached stops what cleanups make as its owner stops" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let s = signal(0)
+  let late_runs = [0]
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    effect(fn() -> Unit {
+      on_cleanup(fn() {
+        effect(fn() -> Unit {
+          late_runs[0] += 1
+          s.get() |> ignore
+        })
+      })
+    })
+    3
+  })
+  let made = [0]
+  let depth = push_lazy_owner(
+    fn(_arg : Int) -> Option[ReactiveNode] {
+      made[0] += 1
+      Some(scope_new())
+    },
+    0,
+  )
+  debug_assert(c.get_detached() == 3, "worked out")
+  pop_owner(depth)
+  debug_assert(late_runs[0] == 1, "the cleanup's effect ran once")
+  debug_assert(made[0] == 0, "the outer lazy owner never made")
+  debug_assert(!s.watched(), "and was stopped too")
+  s.set(1)
+  debug_assert(late_runs[0] == 1, "not run again")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "back to the baseline")
+}
+
+test "Computed::get_detached reads through a node a reader took as the old one was let go" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let a = signal(1)
+  let c = computed(fn(_p : Option[Int]) -> Int { a.get() + 1 })
+  let follower_runs = [0]
+  let came = [false]
+  a.on_unwatched(fn() {
+    // (once, as `c`'s left-over node lets go of `a`: a reader comes to follow `c` again)
+    if !came[0] {
+      came[0] = true
+      let _ = effect(fn() -> Unit {
+        follower_runs[0] += 1
+        c.get() |> ignore
+      })
+    }
+  })
+  debug_assert(c.untracked() == 2 && a.watched(), "a node left over, following a")
+  a.set(4)
+  debug_assert(c.get_detached() == 5, "read through the node taken again, up to date")
+  debug_assert(came[0] && follower_runs[0] >= 1, "the reader came")
+  debug_assert(!c.watched() && !a.watched(), "what the read made is stopped as it ends, nothing followed: cw=\{c.watched()} aw=\{a.watched()} nid=\{c.state.node_id} runs=\{follower_runs[0]}")
+  a.set(6)
+  debug_assert(c.get_detached() == 7 && !a.watched(), "fresh, nothing followed")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "back to the baseline")
+}
+
+test "a computed followed again as what it read lets go of it is not left clean with nothing read" {
+  let a = signal(1)
+  let c = computed(fn(_p : Option[Int]) -> Int { a.get() + 1 })
+  let came = [false]
+  let stops : Array[() -> Unit] = []
+  a.on_unwatched(fn() {
+    if !came[0] {
+      came[0] = true
+      stops.push(effect(fn() -> Unit { c.get() |> ignore }))
+    }
+  })
+  let stop = effect(fn() -> Unit { c.get() |> ignore })
+  stop()
+  debug_assert(came[0] && c.watched(), "followed again as it let go of a")
+  a.set(9)
+  debug_assert(c.untracked() == 10, "worked out again, not its value from before")
+  for s in stops {
+    s()
+  }
+}
+
+test "memo: a reader that comes and goes inside compute leaves key and value in step" {
+  let s = signal(0)
+  let trig = signal(0)
+  let wrote = [false]
+  let seen : Array[Int] = []
+  let mut m_ref : Option[Computed[Int]] = None
+  let stop = effect(fn() -> Unit {
+    if trig.get() == 1 {
+      match m_ref {
+        Some(m) => seen.push(m.get())
+        None => ()
+      }
+    }
+  })
+  let m = memo(fn() -> Int { s.get() }, fn(k : Int) -> Int {
+    if !wrote[0] {
+      wrote[0] = true
+      s.set(1)
+      trig.set(1)
+      trig.set(0)
+    }
+    k * 10
+  })
+  m_ref = Some(m)
+  m.get_detached()
+  debug_assert(seen == [10], "the reader came and read 10")
+  s.set(0)
+  trig.set(1)
+  debug_assert(seen == [10, 0], "back on key 0: its own value, not 10")
+  stop()
+}
+
+test "memo: input reading its own computed through reading keeps key and value in step" {
+  let s = signal(1)
+  let mut m_ref : Option[Computed[Int]] = None
+  let m = memo(
+    fn() -> Int {
+      match m_ref {
+        Some(m) => m.reading(fn() { () })
+        None => ()
+      }
+      s.get()
+    },
+    fn(k : Int) -> Int { k * 10 },
+  )
+  m_ref = Some(m)
+  debug_assert(m.get_detached() == 10, "first")
+  s.set(2)
+  debug_assert(m.get_detached() == 20, "second")
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(m.get()) })
+  s.set(3)
+  s.set(1)
+  debug_assert(seen == [20, 30, 10], "followed, each key with its value")
+  stop()
+}
+
+test "a computed followed again as what it read lets go of it keeps its new links and tells its reader" {
+  let a = signal(1)
+  let c = computed(fn(_p : Option[Int]) -> Int { a.get() + 1 })
+  let came = [false]
+  let seen : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  a.on_unwatched(fn() {
+    if !came[0] {
+      came[0] = true
+      stops.push(effect(fn() -> Unit { seen.push(c.get()) }))
+    }
+  })
+  let stop = effect(fn() -> Unit { c.get() |> ignore })
+  stop()
+  debug_assert(came[0] && a.watched() && c.watched(), "followed again, its link to a kept")
+  a.set(9)
+  debug_assert(seen == [2, 10], "the new reader told at once")
+  for s in stops {
+    s()
+  }
+  debug_assert(!a.watched() && !c.watched(), "let go")
+}
+
+test "a computed of two followed again as one of them lets go of it: same deps, then switched deps" {
+  let a = signal(1)
+  let b = signal(10)
+  let d = signal(100)
+  let switched = [false]
+  let c = computed(fn(_p : Option[Int]) -> Int { a.get() + (if switched[0] { d.get() } else { b.get() }) })
+  let came = [0]
+  let seen : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  b.on_unwatched(fn() {
+    if came[0] == 0 {
+      came[0] = 1
+      stops.push(effect(fn() -> Unit { seen.push(c.get()) }))
+    } else if came[0] == 2 {
+      came[0] = 3
+      switched[0] = true
+      stops.push(effect(fn() -> Unit { seen.push(c.get()) }))
+    }
+  })
+  let stop = effect(fn() -> Unit { c.get() |> ignore })
+  stop()
+  debug_assert(came[0] == 1 && a.watched() && b.watched() && c.watched(), "same deps kept")
+  a.set(2)
+  b.set(20)
+  debug_assert(seen == [11, 12, 22], "told of both")
+  for s in stops {
+    s()
+  }
+  stops.clear()
+  debug_assert(!a.watched() && !c.watched(), "let go")
+  came[0] = 2
+  let stop2 = effect(fn() -> Unit { c.get() |> ignore })
+  stop2()
+  debug_assert(came[0] == 3 && a.watched() && d.watched() && !b.watched() && c.watched(), "switched to d, b let go")
+  seen.clear()
+  d.set(200)
+  debug_assert(seen == [202], "told of d")
+  b.set(30)
+  debug_assert(seen == [202], "not of b")
+  for s in stops {
+    s()
+  }
+  debug_assert(!a.watched() && !d.watched() && !c.watched(), "let go")
+}
+
+test "Computed::get_detached: untracked_read making a node through reading and answering None" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let s = signal(1)
+  let reads = [0]
+  let runs = [0]
+  let mut c_ref : Option[Computed[Int]] = None
+  let c = computed_scoped(
+    fn(_p : Option[Int]) -> Int {
+      runs[0] += 1
+      s.get() * 3
+    },
+    untracked_read=Some(fn() -> Option[Int] {
+      reads[0] += 1
+      match c_ref {
+        Some(me) => me.reading(fn() { () })
+        None => ()
+      }
+      None
+    }),
+  )
+  c_ref = Some(c)
+  debug_assert(c.get_detached() == 3, "worked out")
+  debug_assert(reads[0] == 1 && runs[0] == 1, "untracked_read asked once, the getter run once")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no node or link left")
+}
+
+test "memo: compute taking a node through reading during a detached read keeps key and value in step" {
+  let s = signal(1)
+  let take = [false]
+  let mut m_ref : Option[Computed[Int]] = None
+  let m = memo(fn() -> Int { s.get() }, fn(k : Int) -> Int {
+    if take[0] {
+      take[0] = false
+      match m_ref {
+        Some(m) => m.reading(fn() { () })
+        None => ()
+      }
+    }
+    k * 10
+  })
+  m_ref = Some(m)
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(m.get()) })
+  stop()
+  s.set(0)
+  take[0] = true
+  debug_assert(m.get_detached() == 0, "the detached read gives 0")
+  let stop2 = effect(fn() -> Unit { seen.push(m.get()) })
+  debug_assert(seen == [10, 0], "a reader then reads key 0's value, not 10")
+  stop2()
+}
+
+test "Computed::get_detached: untracked_read reading through its computed and answering leaves nothing" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let s = signal(1)
+  let reads = [0]
+  let runs = [0]
+  let mut c_ref : Option[Computed[Int]] = None
+  let c = computed_scoped(
+    fn(_p : Option[Int]) -> Int {
+      runs[0] += 1
+      s.get()
+    },
+    untracked_read=Some(fn() -> Option[Int] {
+      reads[0] += 1
+      match c_ref {
+        Some(me) => me.reading(fn() { s.get() |> ignore })
+        None => ()
+      }
+      Some(7)
+    }),
+  )
+  c_ref = Some(c)
+  debug_assert(c.get_detached() == 7, "untracked_read answers")
+  debug_assert(reads[0] == 1 && runs[0] == 0, "asked once, no getter run")
+  debug_assert(!s.watched(), "nothing followed")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no node or link left")
+}
+
+test "Computed::get_detached: a getter reading through its own computed leaves nothing" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let s = signal(1)
+  let runs = [0]
+  let mut c_ref : Option[Computed[Int]] = None
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    match c_ref {
+      Some(me) => {
+        me.reading(fn() { s.get() |> ignore })
+        me.reading(fn() {
+          effect(fn() -> Unit {
+            runs[0] += 1
+            s.get() |> ignore
+          })
+          |> ignore
+        })
+      }
+      None => ()
+    }
+    7
+  })
+  c_ref = Some(c)
+  debug_assert(c.get_detached() == 7 && c.peek() == Some(7), "worked out and kept")
+  debug_assert(runs[0] == 1 && !s.watched(), "the effect ran and was stopped, nothing followed")
+  s.set(2)
+  debug_assert(runs[0] == 1, "not run again")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no node or link left")
+}
+
+test "Computed::get_detached: memo taken and let go in input, then back on key 0 at once" {
+  let s = signal(0)
+  let trig = signal(0)
+  let wrote = [false]
+  let seen : Array[Int] = []
+  let mut m_ref : Option[Computed[Int]] = None
+  let stop = effect(fn() -> Unit {
+    if trig.get() == 1 {
+      match m_ref {
+        Some(m) => seen.push(m.get())
+        None => ()
+      }
+    }
+  })
+  let m = memo(
+    fn() -> Int {
+      let k = s.get()
+      if !wrote[0] {
+        wrote[0] = true
+        s.set(1)
+        trig.set(1)
+        trig.set(0)
+      }
+      k
+    },
+    fn(k : Int) -> Int { k * 10 },
+  )
+  m_ref = Some(m)
+  debug_assert(m.get_detached() == 0, "the detached read gives what it read")
+  debug_assert(seen == [10], "the reader came and went")
+  s.set(0)
+  trig.set(1)
+  debug_assert(seen == [10, 0], "back on key 0 with no read of key 1 between: 0")
+  stop()
+}
