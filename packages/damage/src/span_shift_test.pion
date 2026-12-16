@@ -873,3 +873,21 @@ test "span shift: reset clears both hash buffers" {
   list_scratch.reset()
   debug_assert(list_scratch.prev_hash.is_empty() && list_scratch.new_hash.is_empty(), "empty hash buffers")
 }
+
+test "span shift: the scroll cut contains a majority moving inner cut but excludes the fixed header" {
+  let frame = fn(off : Double) {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, 60.0, 0.7, (0.0, 0.0, sp_w, 60.0))
+    for i in 0..<10 {
+      let clip = if i < 8 { (0.0, 60.0, sp_w, 500.0 + off) } else { (0.0, 60.0, sp_w, sp_h) }
+      let _ = f.put(0, 12.0, 110.0 + i.to_double() * 50.0 + off, 90.0, 22.0, 0.4, clip)
+    }
+    f.done()
+  }
+  let d = Damage::new()
+  let _ = sp_next(d, frame(0.0), 2.0)
+  let parts = sp_next(d, frame(-12.0), 2.0)
+  guard d.shift() is Some(sh) else { panic("missing outer shift") }
+  debug_assert(sh.clip_y == 60.0 && sh.clip_h == sp_h - 60.0, "only the scroll viewport")
+  debug_assert(parts.length() == 1 && parts[0].1 > 620.0, "only the exposed strip")
+}

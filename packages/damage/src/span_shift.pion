@@ -492,12 +492,13 @@ fn Damage::span_find(
   if n_run < 2 {
     return false
   }
-  // (the clip most of them are cut to, as many instances as they draw: the list's)
+  // Group equal pairs of cuts so each candidate can count a nested cut once.
   keys_x.clear()
   votes.clear()
   // Cache each pair's clip vote until its verdict replaces it. Identical
   // clip pairs share the winner's containment and square-edge checks.
   carried.clear()
+  let mut overflow = false
   for p in 0..<n_run {
     carried.push(8)
     let j = run_new[p]
@@ -515,6 +516,7 @@ fn Damage::span_find(
     }
     if c == keys_x.length() {
       if c >= 8 {
+        overflow = true
         continue
       }
       keys_x.push(p)
@@ -526,22 +528,42 @@ fn Damage::span_find(
   if keys_x.is_empty() {
     return false
   }
+  // Only an observed cut can win. A union across siblings could move
+  // stationary pixels in the gap. Include both positions of a moving cut.
   let mut best = 0
-  for c in 1..<votes.length() {
-    if votes[c] > votes[best] {
+  let mut score = -1
+  let mut cut = Rect::none()
+  for c in 0..<keys_x.length() {
+    let oc = run_new[keys_x[c]] * inst_size
+    let op = run_old[keys_x[c]] * inst_size
+    let box = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
+    if span_clip_moved(prev, op, inst, oc, 16, false, box, dx, dy, dx_px, dy_px, scale, exact) {
+      box.add(prev[op + 16].to_double(), prev[op + 17].to_double(), prev[op + 18].to_double(), prev[op + 19].to_double())
+    }
+    let mut weight = 0
+    for k in 0..<keys_x.length() {
+      let q = keys_x[k]
+      if span_cut_within(prev, run_old[q] * inst_size, box) && span_cut_within(inst, run_new[q] * inst_size, box) {
+        weight += votes[k]
+      }
+    }
+    if overflow {
+      for p in 0..<n_run {
+        if carried[p] != 8 { continue }
+        let j = run_new[p]
+        if span_cut_within(prev, run_old[p] * inst_size, box) && span_cut_within(inst, j * inst_size, box) {
+          weight += if inst[j * inst_size + 5] == f13 { span_of(inst, j) } else { 1 }
+        }
+      }
+    }
+    if weight > score {
+      score = weight
       best = c
+      cut = box
     }
   }
-  // A fixed outer edge stays put. A translating inner edge needs the
-  // envelope of its two positions. The exposed strip and the ground and
-  // overlay checks apply to that whole envelope. Every carried unit still
-  // has to prove its own clip motion inside the resulting clean rectangle.
   let oc = run_new[keys_x[best]] * inst_size
   let op = run_old[keys_x[best]] * inst_size
-  let cut = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
-  if span_clip_moved(prev, op, inst, oc, 16, false, cut, dx, dy, dx_px, dy_px, scale, exact) {
-    cut.add(prev[op + 16].to_double(), prev[op + 17].to_double(), prev[op + 18].to_double(), prev[op + 19].to_double())
-  }
   let clip = cut.within(window)
   if clip.empty() {
     return false
@@ -609,7 +631,7 @@ fn Damage::span_find(
     if layer.first == layer.after { continue }
     while b < new_layers.length() && new_layers[b].after <= layer.first { b += 1 }
     if b < new_layers.length() && new_layers[b].first == layer.first &&
-    span_blur_fits(prev, layer, inst, new_layers[b], clean, dx, dy, dx_px, dy_px, scale, exact) {
+    span_blur_fits(prev, layer, inst, new_layers[b], window, clean, dx, dy, dx_px, dy_px, scale, exact) {
       layer.carry = true
       new_layers[b].carry = true
       n_carried += layer.after - layer.first
