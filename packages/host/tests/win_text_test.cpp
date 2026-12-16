@@ -95,6 +95,27 @@ static int test_text_oom = 0;
 static int test_dwrite_fail = 0;
 #define MB_TEXT_CREATE_DWRITE(type, iid, out) \
   (test_dwrite_fail > 0 ? (test_dwrite_fail--, E_FAIL) : DWriteCreateFactory((type), (iid), (out)))
+// QPC intervals are elapsed time on each thread, including preemption. Measure actual CPU separately
+// over the thread's whole run (GetThreadTimes has coarse resolution on short runs).
+struct ColdTimes {
+  LONGLONG layout, measure, raster, take, queue, grow;
+  ULONGLONG cpu;
+};
+static thread_local ColdTimes *cold_times;
+struct ColdStage {
+  LONGLONG *ticks;
+  LARGE_INTEGER start;
+  explicit ColdStage(LONGLONG *dst) : ticks(dst) {
+    if (ticks) QueryPerformanceCounter(&start);
+  }
+  ~ColdStage() {
+    if (!ticks) return;
+    LARGE_INTEGER end;
+    QueryPerformanceCounter(&end);
+    *ticks += end.QuadPart - start.QuadPart;
+  }
+};
+#define MB_TEXT_STAGE(field) ColdStage stage_##field(cold_times ? &cold_times->field : NULL)
 #include "win_text.cpp"
 
 static int failed = 0;
@@ -294,6 +315,21 @@ static void test_fine_downsample_grow_bit_exact(void) {
     }
     check_fine_grow_pair(src, stride, pw, ph, 0.45);
     free(src);
+  }
+
+  // Arbitrary A8 coverage, partial boxes and single-row/column glyphs. An isolated dot also
+  // exercises the one-sample halo at both sides of a four-sample boundary.
+  uint32_t seed = 73;
+  for (int i = 0; i < 256; i++) {
+    int w = 1 + i % 17, h = 1 + i / 17;
+    UINT stride = (UINT)(w * FINE * 4);
+    uint8_t src[17 * 16 * FINE * FINE * 4];
+    memset(src, 255, sizeof src);
+    for (int j = 0; j < w * h * FINE * FINE; j++) {
+      seed = seed * 1664525u + 1013904223u;
+      if (i % 3 || j == i % (w * FINE)) src[j * 4 + 1] = (uint8_t)(seed >> 24);
+    }
+    check_fine_grow_pair(src, stride, w, h, i == 0 ? 0.63 : i * 0.0075);
   }
 
   // 4. Real DirectWrite Medium (weight=500) CJK, Latin, and punctuation at 1.5x and 2.0x.
@@ -2326,6 +2362,17 @@ static Parity cold_config(double size, int weight, double sc, int n, bool steps,
           floor(d_new[p].oy * sc + 0.5) != floor(d_old[p].oy * sc + 0.5))
         (*geom_off)++;
       parity_add(&par, &d_old[p], &d_new[p], sc);
+      // Compare actual DirectWrite A8 output with the scalar kernel outside the timed buckets.
+      if (!small_path && grown_fine(&cb2, size, weight, sc) > 0.0) {
+        Drawn ref = {};
+        test_scalar_grow = true;
+        bool ok = draw_cluster(NULL, &cb2, sc, sub_dx(phases[p]) / sc, size, weight, &tn, &ref, &solo);
+        test_scalar_grow = false;
+        CHECK(ok && ref.px && d_new[p].px && ref.pw == d_new[p].pw && ref.ph == d_new[p].ph &&
+              ref.ox == d_new[p].ox && ref.oy == d_new[p].oy &&
+              memcmp(ref.px, d_new[p].px, (size_t)ref.pw * ref.ph * 4) == 0);
+        free(ref.px);
+      }
     }
     solo_release(&solo);
     for (int p = 0; p < SUB_COUNT; p++) {
@@ -2398,7 +2445,45 @@ static void thread_target_free(Target *t) {
   if (w) w->Release();
 }
 
-static DWORD WINAPI scale_thread(void *) {
+static ColdTimes cold_workers[4];
+
+static ULONGLONG cold_cpu(void) {
+  FILETIME created, ended, kernel, user;
+  if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) abort();
+  return ((ULONGLONG)kernel.dwHighDateTime << 32) + kernel.dwLowDateTime +
+         ((ULONGLONG)user.dwHighDateTime << 32) + user.dwLowDateTime;
+}
+
+struct ColdThread {
+  ULONGLONG start;
+  explicit ColdThread(void *arg) : start(cold_cpu()) {
+    cold_times = (ColdTimes *)arg;
+    *cold_times = {};
+  }
+  ~ColdThread() {
+    cold_times->cpu = cold_cpu() - start;
+    cold_times = NULL;
+  }
+};
+
+// Only read after join. Queue includes idle sleep, take includes the frame's bounded wait.
+// Neither the sum of workers' elapsed intervals nor their CPU times is the wall time.
+static void cold_report(const char *kind, int n, LARGE_INTEGER f, double wall, const ColdTimes *frame = NULL) {
+  double ms = 1000.0 / (double)f.QuadPart;
+  double cpu = 0;
+  for (int i = frame ? -1 : 0; i < n; i++) {
+    const ColdTimes &v = i < 0 ? *frame : cold_workers[i];
+    cpu += (double)v.cpu / 10000.0;
+    printf("    %s %s%d ms: layout %.3f measure %.3f raster %.3f queue %.3f take %.3f cpu %.3f A8-grow(in raster) %.3f\n",
+           kind, i < 0 ? "frame" : "worker", i < 0 ? 0 : i, v.layout * ms, v.measure * ms, v.raster * ms,
+           v.queue * ms, v.take * ms, (double)v.cpu / 10000.0, v.grow * ms);
+  }
+  printf("    %s %s workers=%d wall %.3f ms, total thread CPU %.3f ms\n", kind,
+         text_legacy ? "legacy" : test_scalar_grow ? "scalar" : "current", n, wall, cpu);
+}
+
+static DWORD WINAPI scale_thread(void *arg) {
+  ColdThread profile(arg);
   CoInitializeEx(NULL, COINIT_MULTITHREADED);
   Target t;
   thread_target_make(&t);
@@ -2433,7 +2518,7 @@ static DWORD WINAPI scale_thread(void *) {
 static bool threads_run(LPTHREAD_START_ROUTINE fn, int threads, HANDLE *th, int *made) {
   *made = 0;
   for (int i = 0; i < threads; i++) {
-    th[i] = CreateThread(NULL, 0, fn, NULL, 0, NULL);
+    th[i] = CreateThread(NULL, 0, fn, &cold_workers[i], 0, NULL);
     if (!th[i]) break;
     (*made)++;
   }
@@ -2452,15 +2537,15 @@ static void threads_join(HANDLE *th, int made) {
 }
 
 // (-1: the threads could not all be made)
-static double scale_run(int threads, bool legacy, double size, LARGE_INTEGER f) {
+static double scale_run(int threads, bool legacy, double size, LARGE_INTEGER f, int weight = 400) {
   text_legacy = legacy;
   g_scale.next = 0;
   g_scale.n = COLD_N;
   g_scale.size = size;
   g_scale.sc = 1.5;
-  g_scale.weight = 400;
+  g_scale.weight = weight;
   g_scale.legacy = legacy;
-  g_scale.format = format_for(size, 400, 0);
+  g_scale.format = format_for(size, weight, 0);
   g_scale.typography = typography_for(0);
   g_scale.failed = 0;
   CHECK(g_scale.format != NULL);
@@ -2473,18 +2558,22 @@ static double scale_run(int threads, bool legacy, double size, LARGE_INTEGER f) 
   QueryPerformanceCounter(&t1);
   CHECK(all);
   CHECK(g_scale.failed == 0);
+  cold_report(weight == 500 ? "scale-w500" : "scale-w400", made, f, qpc_us(t0, t1, f) / 1000.0);
   text_legacy = false;
   return all ? qpc_us(t0, t1, f) / 1000.0 : -1.0;
 }
 
 // The threads ahead as they run (ahead_try_claim_locked, ahead_draw_claimed), here started and stopped.
 static volatile LONG e2e_stop, e2e_failed;
-static DWORD WINAPI e2e_thread(void *) {
+static DWORD WINAPI e2e_thread(void *arg) {
+  ColdThread profile(arg);
   CoInitializeEx(NULL, COINIT_MULTITHREADED);
   Target t;
   thread_target_make(&t);
   if (!t.d2d || !t.wic) InterlockedIncrement(&e2e_failed);
   for (;;) {
+    LARGE_INTEGER queued, claimed;
+    QueryPerformanceCounter(&queued);
     EnterCriticalSection(&ahead_lock);
     Ahead *a = NULL;
     uint8_t claim = 0;
@@ -2506,6 +2595,8 @@ static DWORD WINAPI e2e_thread(void *) {
       SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
     }
     LeaveCriticalSection(&ahead_lock);
+    QueryPerformanceCounter(&claimed);
+    cold_times->queue += claimed.QuadPart - queued.QuadPart;
     if (stop) break;
     ahead_draw_claimed(a, claim, &t);
   }
@@ -2517,7 +2608,7 @@ static DWORD WINAPI e2e_thread(void *) {
 // A page's first frame: 1000 cold Han asked ahead bottom first with paint priority (as the frame's pre-scan asks
 // them), then each asked of mb_host_glyph top first on this thread, `workers` threads ahead: the ms this thread took,
 // and what its glyphs came of.
-static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f) {
+static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f, int weight = 400) {
   ahead_forget();
   drain_ahead_queues_test();
   // (every key, glyph, layout and kept measure let go of: cold as a page never drawn)
@@ -2531,7 +2622,7 @@ static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f) {
   if (!keys || !rev) abort();
   for (int i = 0; i < COLD_HAN; i++) {
     WCHAR ch[2] = {cold_char(i), 0};
-    int k = text_key(ch, size, 400, 0);
+    int k = text_key(ch, size, weight, 0);
     CHECK(k >= 0);
     if (k < 0) {
       text_legacy = false;
@@ -2554,16 +2645,21 @@ static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f) {
   ahead_threads = made;
   text_stats = {};
   ahead_waited_ms = 0;
-  LARGE_INTEGER t0, t1;
-  QueryPerformanceCounter(&t0);
-  mb_host_glyphs_ahead(rev, COLD_HAN);
+  LARGE_INTEGER t0, t1, dispatched;
   int up0 = up_n;
-  double out[7];
-  for (int i = 0; i < COLD_HAN; i++) {
-    mb_host_glyph(keys[i], out);
-    mb_host_glyph_put(keys[i], 0, 0);
+  ColdTimes frame = {};
+  {
+    ColdThread profile(&frame);
+    QueryPerformanceCounter(&t0);
+    mb_host_glyphs_ahead(rev, COLD_HAN);
+    QueryPerformanceCounter(&dispatched);
+    double out[7];
+    for (int i = 0; i < COLD_HAN; i++) {
+      mb_host_glyph(keys[i], out);
+      mb_host_glyph_put(keys[i], 0, 0);
+    }
+    QueryPerformanceCounter(&t1);
   }
-  QueryPerformanceCounter(&t1);
   mb_text_flush_ahead();
   EnterCriticalSection(&ahead_lock);
   e2e_stop = 1;
@@ -2575,6 +2671,9 @@ static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f) {
          "%.2f ms), drawn again though begun %ld\n",
          legacy ? "before" : "after ", workers, made, qpc_us(t0, t1, f) / 1000.0, COLD_HAN, text_stats.taken,
          text_stats.drawn, text_stats.waited, text_stats.waited_found, text_stats.wait_ms, text_stats.skipped);
+  printf("    w%d dispatch %.3f ms, consume %.3f ms\n", weight, qpc_us(t0, dispatched, f) / 1000.0,
+         qpc_us(dispatched, t1, f) / 1000.0);
+  cold_report("e2e", made, f, qpc_us(t0, t1, f) / 1000.0, &frame);
   CHECK(text_stats.taken + text_stats.drawn == COLD_HAN);
   // (each glyph drawn with ink, put in the atlas)
   CHECK(up_n - up0 == COLD_HAN);
@@ -2943,6 +3042,13 @@ static void bench_cold_cjk_buckets(void) {
     e2e_run(counts[ci], false, 13.0, f);
     e2e_run(counts[ci], true, 13.0, f);
   }
+  // Same DirectWrite path on both sides. Only the Medium A8 grow kernel changes.
+  for (int i = 0; i < 4; i++) {
+    test_scalar_grow = i == 0 || i == 3;
+    scale_run(4, false, 14.0, f, 500);
+    e2e_run(4, false, 14.0, f, 500);
+  }
+  test_scalar_grow = false;
   fflush(stdout);
 }
 

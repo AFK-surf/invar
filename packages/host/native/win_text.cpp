@@ -7,6 +7,9 @@
 // Text is shaped on the frames' thread (mb_host_shape) and, for paragraphs laid out ahead (ui::RichPrewarmer), on any
 // other (mb_host_shape_detached): the same steps in a text format and cluster scratch of the thread's own, keyed in the
 // one table of glyph keys every thread shares, to the bit the same clusters, advances and keys.
+#ifndef MB_TEXT_STAGE
+#define MB_TEXT_STAGE(field) ((void)0)
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -20,6 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <atomic>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 #include "win.h"
 
 #pragma comment(lib, "dwrite.lib")
@@ -208,7 +214,7 @@ struct RunMemo {
 // (tests alone, MB_WIN_TEXT_TEST: Direct2D's drawing alone, no glyph kept, nothing waited for: the way before, for its
 // timing beside this one; never so in the program)
 #ifdef MB_WIN_TEXT_TEST
-static bool text_legacy;
+static bool text_legacy, test_scalar_grow;
 // (tests: the probe's drawing of a layout fails at this run, counted across every probe while it is set; 0 never)
 static int test_probe_fail_run, test_probe_runs;
 #else
@@ -1020,6 +1026,7 @@ static void layout_cache_clear(void) {
 }
 
 static IDWriteTextLayout *main_layout_for(int key) {
+  MB_TEXT_STAGE(layout);
   if (!layout_cache_inited) layout_cache_clear();
   int slot = key & (LAYOUT_CACHE_CAP - 1);
   if (layout_cache[slot].key == key && layout_cache[slot].l) return layout_cache[slot].l;
@@ -2651,6 +2658,7 @@ static bool solo_of(IDWriteTextLayout *l, SoloRun *out) {
 // in no colour where it draws one (solo->face NULL where not: solo_of). False where DirectWrite failed any step of it
 // (`cb` then not made valid, `solo` empty: nothing to draw or keep of it, measured again as it is next asked for).
 static bool measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb, SoloRun *solo = NULL) {
+  MB_TEXT_STAGE(measure);
   if (solo) *solo = {};
   if (cb->valid) {
     if (l->GetMaxWidth() != (FLOAT)cb->box_w && FAILED(l->SetMaxWidth((FLOAT)cb->box_w))) return false;
@@ -2793,13 +2801,49 @@ struct FineCover {
 };
 static const FineCover fine_cover;
 
+#if defined(_M_X64) || defined(__x86_64__)
+// Four adjacent samples of a DirectWrite row. Reuse the same rounded floats as the scalar bitmap path.
+static inline __m128 fine_row(const uint8_t *p) {
+  const float *cv = fine_cover.c;
+  return _mm_setr_ps(cv[255 - p[0]], cv[255 - p[1]], cv[255 - p[2]], cv[255 - p[3]]);
+}
+
+// Grow four samples together, but add them to the pixel in the original row-major order. Reassociating
+// the 16 adds (even summing each row first) can change the final rounded byte.
+static inline float fine_grow_pixel(const uint8_t *src, int fw, int fh, int x, int y, float delta) {
+  static_assert(FINE == 4, "one vector per row");
+  const uint8_t *p = src + (size_t)y * fw + x;
+  __m128 up = y ? fine_row(p - fw) : _mm_setzero_ps();
+  __m128 mid = fine_row(p);
+  float sum = 0;
+  for (int j = 0; j < FINE; j++) {
+    __m128 down = y + j + 1 < fh ? fine_row(p + fw) : _mm_setzero_ps();
+    float left = x ? fine_cover.c[255 - p[-1]] : 0.0f;
+    float right = x + FINE < fw ? fine_cover.c[255 - p[FINE]] : 0.0f;
+    __m128 l = _mm_move_ss(_mm_shuffle_ps(mid, mid, _MM_SHUFFLE(2, 1, 0, 0)), _mm_set_ss(left));
+    __m128 r = _mm_or_ps(_mm_castsi128_ps(_mm_srli_si128(_mm_castps_si128(mid), 4)),
+                         _mm_setr_ps(0, 0, 0, right));
+    __m128 gx = _mm_mul_ps(_mm_sub_ps(r, l), _mm_set1_ps(0.5f));
+    __m128 gy = _mm_mul_ps(_mm_sub_ps(down, up), _mm_set1_ps(0.5f));
+    __m128 mag = _mm_sqrt_ps(_mm_add_ps(_mm_mul_ps(gx, gx), _mm_mul_ps(gy, gy)));
+    float row[4];
+    _mm_storeu_ps(row, _mm_min_ps(_mm_add_ps(mid, _mm_mul_ps(_mm_set1_ps(delta), mag)), _mm_set1_ps(1.0f)));
+    for (int k = 0; k < FINE; k++) sum += row[k];
+    up = mid;
+    mid = down;
+    if (j + 1 < FINE) p += fw;
+  }
+  return sum;
+}
+#endif
+
 // The cover read straight from the drawing, no copy of it made: no memory taken. A fine pixel past the cluster's
 // fw × fh (the bitmap's row or column beyond, or before its first) counts as no cover. `STEP` bytes a fine pixel, its
 // gray at byte `OFF`: the locked bitmap's green black on white (STEP 4, OFF 1, INV: the cover 255 less it), or
 // DirectWrite's own cover (STEP 1, OFF 0). Only the output pixels whose fine pixels, or a neighbour of one, fall in
 // fine columns ix0..ix1 and rows iy0..iy1 (end exclusive: where any cover is) are worked out; every other is no cover,
 // as it would come out (each of its terms nothing, a sum of +0 that adds nothing), so the bytes are the same.
-template <int STEP, int OFF, bool INV>
+template <int STEP, int OFF, bool INV, bool A8_VECTOR = false>
 static void fine_grow_t(const uint8_t *src, size_t stride, int pw, int ph, double grow, uint8_t *px, int ix0, int ix1,
                         int iy0, int iy1) {
   const float *cv = fine_cover.c;
@@ -2820,6 +2864,12 @@ static void fine_grow_t(const uint8_t *src, size_t stride, int pw, int ph, doubl
     for (int x = ox0; x < ox1; x++, o += 4) {
       float sum = 0.0f;
       int fx0 = x * FINE;
+#if defined(_M_X64) || defined(__x86_64__)
+      if (A8_VECTOR) {
+        static_assert(!A8_VECTOR || (STEP == 1 && OFF == 0 && !INV), "packed A8 only");
+        sum = fine_grow_pixel(src, fw, fh, fx0, y * FINE, delta);
+      } else
+#endif
       for (int j = 0; j < FINE; j++) {
         int fy = y * FINE + j;
         const uint8_t *row = src + (size_t)fy * stride;
@@ -2861,7 +2911,14 @@ static void fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph
 // columns ix0..ix1, rows iy0..iy1.
 static void fine_downsample_grow_a8(const uint8_t *src, int pw, int ph, double grow, uint8_t *px, int ix0, int ix1,
                                     int iy0, int iy1) {
-  fine_grow_t<1, 0, false>(src, (size_t)pw * FINE, pw, ph, grow, px, ix0, ix1, iy0, iy1);
+#ifdef MB_WIN_TEXT_TEST
+  MB_TEXT_STAGE(grow);
+  if (test_scalar_grow) {
+    fine_grow_t<1, 0, false>(src, (size_t)pw * FINE, pw, ph, grow, px, ix0, ix1, iy0, iy1);
+    return;
+  }
+#endif
+  fine_grow_t<1, 0, false, true>(src, (size_t)pw * FINE, pw, ph, grow, px, ix0, ix1, iy0, iy1);
 }
 
 // fine_downsample_nogrow from DirectWrite's own cover (a byte a fine pixel): the same sums, so the same bytes.
@@ -3040,6 +3097,7 @@ static void trim_drawn(Drawn *d, double sc) {
 // layout (`l` NULL) and the glyph could not be drawn alone: the caller makes the layout and asks again.
 static bool draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double sc, double dx, double size, int weight,
                          Target *t, Drawn *d, const SoloRun *solo = NULL) {
+  MB_TEXT_STAGE(raster);
   *d = {};
   int color = cb->color;
   // The bitmap's edges on whole pixels from the baseline, a pixel of room
@@ -3347,6 +3405,7 @@ static bool ahead_unref(Ahead *a) {
 }
 
 static IDWriteTextLayout *layout_with(const WCHAR *s, int len, IDWriteTextFormat *f, IDWriteTypography *typo) {
+  MB_TEXT_STAGE(layout);
   IDWriteTextLayout *l = NULL;
   if (FAILED(dw->CreateTextLayout(s, (UINT32)len, f, 1e6f, 1e6f, &l))) return NULL;
   IDWriteTextLayout2 *l2 = NULL;
@@ -3634,6 +3693,7 @@ static bool drop_oldest_drawn(void) {
 // drawn again; else, or past it, marked skipped via skip_mask so the worker discards it and the frames' thread draws
 // it at once).
 static bool drawn_ahead(int key, int sub, Drawn *d) {
+  MB_TEXT_STAGE(take);
   if (sub < 0 || sub >= SUB_COUNT) return false;
   Ahead *a = key < ahead_of_cap ? ahead_of[key] : NULL;
   if (!a) return false;
