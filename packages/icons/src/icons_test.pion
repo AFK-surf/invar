@@ -104,3 +104,162 @@ test "icon_node uses View::tint reactively and skips draw for transparent 0L" {
   debug_assert(t0.scene().ninst == 0, "0L transparent icon emits 0 scene instances")
   t0.dispose()
 }
+
+fn hash_word(hash : Int64, word : Int64) -> Int64 {
+  let mut h = hash
+  for i in 0..<8 {
+    h = (h ^ ((word >> (8 * i)) & 255L)) * 1099511628211L
+  }
+  h
+}
+
+test "catalog geometry matches the reference bit patterns at every weight" {
+  let names = icon_names()
+  let expected : Array[Int64] = [
+    0x45408d1367469180L,
+    0x4ce3f9c55cbe2fd8L,
+    0x1d36361193d4b580L,
+    0x9160cb75e223a8bcL,
+    0x513d02d255607ad0L,
+    0x6476d89ce4e50ad4L,
+    0xe6c5797782a23040L,
+    0x2f864d24800801b0L,
+    0x52a21ef7cde7731cL,
+    0xbb76324e345b0a10L,
+    0x4a0169593cbe54dcL,
+    0x12de42c0893894a0L,
+    0xe92652de2b3cc61cL,
+    0xa43d2194241157b5L,
+    0x538301982d673d84L,
+    0x8cbd0aba2d0940bcL,
+    0xfb015df441f5ce80L,
+    0x9c590d9614e30c40L,
+    0xdb6542b0eb05677cL,
+    0x8b7aaeb2181b75dcL,
+    0x0dc70d2bce298234L,
+    0xd7882627f2ece8acL,
+    0x190e638367c9b8dcL,
+    0x69317a233b3ec9c4L,
+    0x23c74857bdb2b89cL,
+    0xdac4df21bf5017dcL,
+    0x43e1f92e0dd23664L,
+    0xeb379d3644d2fcf4L,
+    0x4e33818e5d7c2940L,
+    0x7c80eb26fd62d5a8L,
+    0x59aa8ae8490066c8L,
+    0x68cd9a7056c9b078L,
+    0x4f2c8088b5dc5498L,
+    0x2a006ceca25f3e74L,
+    0x6eb2808725076844L,
+    0x2b1630588492d0c4L,
+    0xf3dba4bc5393ea7cL,
+    0xa6a78867b0213a70L,
+    0xb3482f0051a97858L,
+    0x54bf91492a8e45e4L,
+    0x17d041caf377acc0L,
+    0x871c2443259de144L,
+    0xfcb0bc48d8e0b34cL,
+    0x53cebc07638a26bcL,
+    0x4c87c8c65397348cL,
+    0xbd3f120ff196bf08L,
+    0x18e4dbc644891e54L,
+    0x40828094a082fc4cL,
+    0x9fc11b105b5c0f78L,
+    0x999141439a8362c0L,
+    0x3cdaf950fba38c7dL,
+    0x43f629c8f0ea5088L,
+    0xf5d7bcba0fbe31ccL,
+    0xeec06dca9aca0ab4L,
+    0xcd105cfb311aad5cL,
+    0xf7a95867c1428c00L,
+    0x13481977c3607e9cL,
+    0x856eb120871fdd90L,
+    0x71f8ddb43d60a604L,
+    0x2572c43519124774L,
+    0xd1ffc21e6b623054L,
+    0x5cc3721777aed9fcL,
+    0x54ca59426568361cL,
+    0xb250183c101106a4L,
+    0xf12495da038debc0L,
+    0xa9a5c3bd6d8c96a4L,
+    0x18b40087fdfe6cb8L,
+    0xf26ce21923b96900L,
+    0xfcf1ffb398ef6fe5L,
+    0x0500c5e8f984587cL,
+    0xdb19d85dad184185L,
+    0x1d83f4d9a1045b35L,
+    0x694cc69ef41e6360L,
+    0xba0c591e60ca4e48L,
+    0xc1f53477794dd470L,
+    0x225b20656e3ecf58L,
+    0x22a5728848030395L,
+    0xbbe47bd80d6f21bcL,
+    0x53bf2ee36edcdcdcL,
+    0xb7f20a32d20ba5e0L,
+    0x8f5a8ebb79563eacL,
+    0x9b685367a35ce600L,
+    0x07506bc60b055f94L,
+    0x7f6d370f43fa0460L,
+    0x2967dd92e85c3890L,
+    0x2abce0eba9794c84L,
+    0xffccf0065c21fd28L,
+    0x9237f7ceefaec744L,
+    0x6fa330364dd00aadL,
+    0x1c1f9d1b72857abcL,
+    0xb58c5b013ab69c94L,
+    0x0931d4a5248ceadcL,
+    0xfa832e3e0330ea84L,
+    0x8c1d30298f9505f8L,
+    0x43945bc803fda594L,
+    0x3939c516dd045d4dL,
+    0x96fa2b5a5586af2cL,
+    0x8dbdcafe783719e4L,
+    0xb6f20009edd5f89dL,
+    0x75ac7004559b0300L,
+    0x9711bebb89f2ac25L,
+    0x3c4106a3c4f90458L,
+    0x3edada063265aa44L,
+    0xa7b61f489ab4468cL,
+    0x6994cd63cc5253bcL,
+    0xde69c6cb953dc52cL,
+    0xcaca69128bea3da0L,
+    0x11d9db75f3644a7cL,
+    0xdb3a8e47d9d602f4L,
+    0x2822bf188a9a3434L,
+    0xb41b033a259af000L,
+    0x4fe2b43a4a709640L,
+    0xc85b7eb8bc96bdb0L,
+    0x01111066718c8210L,
+    0x5eddbe6f119daa24L,
+    0x3d58c4f39c654474L,
+    0x13bb7d8df379b5f0L,
+  ]
+  debug_assert(names.length() == expected.length(), "catalog length")
+  for i in 0..<names.length() {
+    let mut h = 0xcbf29ce484222325L
+    for size in [16.0, 24.0, 48.0] {
+      for weight in [IconWeight::Thin, IconWeight::Regular, IconWeight::Medium, IconWeight::Semibold] {
+        let shapes = icon_shapes(names[i], size, 0x345678ffL, weight=weight)
+        h = hash_word(h, shapes.length().to_int64())
+        for shape in shapes {
+          h = hash_word(h, shape.fill)
+          h = hash_word(h, shape.stroke)
+          h = hash_word(h, shape.width.to_bits())
+          h = hash_word(h, if shape.even_odd { 1L } else { 0L })
+          h = hash_word(h, shape.outlines.length().to_int64())
+          for contour in shape.outlines {
+            let (points, closed) = contour
+            h = hash_word(h, if closed { 1L } else { 0L })
+            h = hash_word(h, points.length().to_int64())
+            for v in points {
+              h = hash_word(h, v.to_bits())
+            }
+          }
+        }
+      }
+    }
+    debug_assert(h == expected[i], names[i])
+  }
+  names[0] = "unknown"
+  debug_assert(icon_names()[0] == "airdrop", "catalog copies are independent")
+}
