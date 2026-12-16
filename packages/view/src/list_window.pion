@@ -45,6 +45,7 @@ struct Column[K] {
   mut gap_bias : Int
   // Signed length change when the entire suffix was retained, zero otherwise.
   mut shift : Int
+  mut shift_prefix : Int
   mut grid : Double
   mut from : Int
   mut upto : Int
@@ -106,22 +107,57 @@ fn LaidIndex::shift_all(self : LaidIndex, delta : Int) -> Unit {
 }
 
 ///|
+let max_shift_prefix : Int = 8
+
+///|
 fn LaidIndex::can_shift(self : LaidIndex, was : Array[Int], ks : Array[Int]) -> Bool {
-  let delta = ks.length() - was.length()
+  let n = ks.length()
+  let m = collections::int_min(n, was.length())
+  let delta = n - was.length()
   if delta == 0 || was.is_empty() || self.map.length() != was.length() {
     return false
   }
+  let mut p = 0
+  while p < m && p <= max_shift_prefix && ks[p] == was[p] {
+    p = p + 1
+  }
+  if p >= m || p > max_shift_prefix {
+    return false
+  }
   if delta > 0 {
-    if ks[0] == was[0] {
-      return false
-    }
-    for i in 0..<delta {
+    // Fresh IDs normally arrive in increasing order. Only an out-of-order
+    // page needs a set to check for duplicates within the insertion.
+    let mut increasing = true
+    for i in p..<(p + delta) {
       if self.contains(ks[i]) {
         return false
       }
+      if i > p && ks[i] <= ks[i - 1] {
+        increasing = false
+      }
+    }
+    if !increasing {
+      let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+      for i in p..<(p + delta) {
+        seen.set(ks[i], true)
+      }
+      return seen.length() == delta
     }
   }
   true
+}
+
+///|
+fn LaidIndex::shift_suffix(self : LaidIndex, was : Array[Int], p : Int, delta : Int) -> Unit {
+  if delta < 0 {
+    for i in p..<(p - delta) {
+      self.remove(was[i])
+    }
+  }
+  self.shift_all(delta)
+  for i in 0..<p {
+    self.set(was[i], i)
+  }
 }
 
 ///|
@@ -138,6 +174,7 @@ fn Column::new[K]() -> Column[K] {
     head: 0,
     gap_bias: 0,
     shift: 0,
+    shift_prefix: 0,
     grid: 0.0,
     from: 0,
     upto: 0,
@@ -205,8 +242,8 @@ fn Column::update_gap_pre[K](self : Column[K], from : Int, is_key_start : (K) ->
     return
   }
   if cached && self.shift != 0 {
-    // Count backwards from the old first block. Trimming only moves the origin.
-    let mut i = self.shift
+    // Count backwards from the first retained suffix block.
+    let mut i = self.shift_prefix + (if self.shift > 0 { self.shift } else { 0 })
     while i > 0 {
       self.gap_pre[head + i - 1] = self.gap_pre[head + i] - (if is_key_start(self.keys[i]) { 1 } else { 0 })
       i = i - 1
@@ -229,54 +266,66 @@ fn Column::length[K](self : Column[K]) -> Int {
 }
 
 ///|
-/// Return the common prefix to keep. A nonzero shift instead keeps the entire
+/// Return the common prefix to keep. A nonzero shift also keeps the
 /// overlapping suffix. The dirty interval [from, upto) always uses physical slots.
 fn Column::refill[K : Eq](self : Column[K], keys : Array[K], g : Double, whole? : Bool, reuse_head? : Bool) -> Int {
   let n = keys.length()
-  let was = self.keys.length()
+  let previous = self.keys
+  let was = previous.length()
   let delta = n - was
   let same = !whole.unwrap_or(false) && g == self.grid && self.sums.length() == 2 * self.cap
   self.shift = 0
+  self.shift_prefix = 0
   self.refills = self.refills + 1
   self.told = self.told + 1
   self.grid = g
   let mut p = 0
   let m = collections::int_min(n, was)
   if same {
-    while p < m && keys[p] == self.keys[p] {
+    while p < m && keys[p] == previous[p] {
       p = p + 1
     }
-    if delta != 0 && m > 0 && p < m && reuse_head.unwrap_or(true) {
+    if delta != 0 && m > 0 && p < m && p <= max_shift_prefix && reuse_head.unwrap_or(true) {
+      let need = m - p
       let mut j = 0
-      while j < m && keys[n - 1 - j] == self.keys[was - 1 - j] {
+      while j < need && keys[n - 1 - j] == previous[was - 1 - j] {
         j = j + 1
       }
-      if j == m {
+      if j == need {
         self.shift = delta
+        self.shift_prefix = p
       }
     }
   }
   self.keys = keys
-  if self.shift < 0 {
-    self.from = self.head
-    self.head = self.head - delta
-    self.upto = self.head
-    for i in self.from..<self.upto {
-      self.sums[self.cap + i] = 0.0
-    }
-    return 0
-  }
-  if self.shift > 0 && self.head >= delta {
-    self.head = self.head - delta
-    self.from = self.head
-    self.upto = self.head + delta
-    return 0
-  }
   let old_head = self.head
   let moving = self.shift > 0
+  if self.shift != 0 && old_head >= delta {
+    // The suffix stays in place. Move the prefix towards lower slots on
+    // insertion, higher slots on removal, reading overlapping slots first.
+    self.head = old_head - delta
+    for offset in 0..<p {
+      let i = if moving { offset } else { p - 1 - offset }
+      let src = old_head + i
+      let dst = self.head + i
+      self.hs[dst] = self.hs[src]
+      self.knowns[dst] = self.knowns[src]
+      self.sums[self.cap + dst] = self.hs[src]
+      if !self.gap_pre.is_empty() {
+        self.gap_pre[dst] = self.gap_pre[src]
+      }
+    }
+    self.from = collections::int_min(old_head, self.head)
+    self.upto = collections::int_max(old_head, self.head) + p
+    if !moving {
+      for i in old_head..<self.head {
+        self.sums[self.cap + i] = 0.0
+      }
+    }
+    return p
+  }
   if moving {
     self.head = collections::int_max(256, delta * 2)
-    p = 0
   } else if !same || self.head + n > self.cap || n == 0 {
     self.head = 0
     p = 0
@@ -310,8 +359,9 @@ fn Column::refill[K : Eq](self : Column[K], keys : Array[K], g : Double, whole? 
         }
       }
       for offset in 0..<was {
-        let src = old_head + was - 1 - offset
-        let dst = end - 1 - offset
+        let i = was - 1 - offset
+        let src = old_head + i
+        let dst = self.head + i + (if i < p { 0 } else { delta })
         self.hs[dst] = self.hs[src]
         self.knowns[dst] = self.knowns[src]
         self.sums[cap + dst] = self.hs[src]
@@ -2035,8 +2085,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let reuse = !est_redo && heights_changed.is_empty() && laid_at.can_shift(was, ks)
       let p = column.refill(ks, g, reuse_head=reuse)
       let prepend = column.shift > 0
-      if prepend {
-        laid_at.shift_all(column.shift)
+      let shift_trim = column.shift < 0
+      if prepend || shift_trim {
+        laid_at.shift_suffix(was, p, column.shift)
       }
       if slice_ends is Some(ends) {
         column.update_gap_pre(p, fn(k) { ends(k).0 == k })
@@ -2064,7 +2115,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       gate &&
       !quiet_answer &&
       !signals::untracked(self.tree.by_host.motion_reduced)
-      let fill_end = if prepend { column.shift } else { ks.length() }
+      let fill_end = if prepend { p + column.shift } else if shift_trim { p } else { ks.length() }
       for i in p..<fill_end {
         let k = ks[i]
         // (come by this change: not among them before (one moved among them still is, at where it was); its page asked
@@ -2088,13 +2139,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
         laid_at.set(k, i)
-        if column.shift >= 0 {
-          let (h, known) = height_of(k)
-          column.put(i, rows_slot_on(h, g), known)
-        }
+        let (h, known) = height_of(k)
+        column.put(i, rows_slot_on(h, g), known)
       }
       // (those that were from there on and are no more where they were: gone, unless put again elsewhere just now)
-      for i in p..<(if prepend { p } else { was.length() }) {
+      for i in p..<(if prepend || shift_trim { p } else { was.length() }) {
         let k = was[i]
         if laid_at.get(k) == Some(i) && !(i < ks.length() && ks[i] == k) {
           laid_at.remove(k)
@@ -2117,7 +2166,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if run.ends <= now_tail {
             continue
           }
-          if prepend && old_sa >= 0 && old_sa <= old_sb && old_sb < was.length() {
+          if prepend && old_sa >= p && old_sa <= old_sb && old_sb < was.length() {
             // Only new keys can enter the curtain, so no old member conflicts.
             remapped.push((old_sa + column.shift, old_sb + column.shift, run))
           } else if !keys_diff || old_sb < p {
@@ -2165,7 +2214,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         moved_now.v = collections::ordered_map_new()
       }
       let mut step_moved : Option[collections::OrderedMap[Int, Bool]] = Option::None
-      if !prepend && laid_once && p < was.length() && p < ks.length() {
+      if !prepend && !shift_trim && laid_once && p < was.length() && p < ks.length() {
         match list_moved_among(was, ks, laid_at, p) {
           Some((stay, kept)) => {
             let moved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()

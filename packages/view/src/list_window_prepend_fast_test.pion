@@ -278,6 +278,20 @@ test "prepend shifts an opening curtain including its offscreen tail" {
   keys.set(front)
   t.frame(300.0, 200.0, now=clock.v)
   lwg_assert_close(sc.most(), 400.0, "retained tail")
+  // Split the offscreen tail. The foreign row must keep its full height.
+  let split : Array[Int] = []
+  for i, k in front {
+    if i == 8 {
+      split.push(56)
+    }
+    split.push(k)
+  }
+  keys.set(split)
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 456.0, "split tail")
+  keys.set(front)
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 400.0, "trimmed tail")
   clock.v = 3016.0
   t.frame(300.0, 200.0, now=clock.v)
   lwg_assert_close(sc.most(), 1520.0, "settled")
@@ -309,6 +323,114 @@ test "duplicate prepends keep the last occurrence in the window index" {
   t.frame(300.0, 200.0, now=48.0)
   if place.span_between(101, 0) != Some(80.0) || place.span_between(0, 1) != Some(40.0) {
     panic("duplicate position")
+  }
+  t.dispose()
+}
+
+test "short fixed prefixes retain sliced suffixes across growth and overlapping moves" {
+  for prefix in [0, 1, 2, 8, 9] {
+    let col : Column[Int] = Column::new()
+    let index = LaidIndex::new()
+    let check = fn(first : Int) {
+      let keys = prepend_range(1000, 1000 + prefix)
+      keys.extend(prepend_range(first, 500))
+      let was = col.keys
+      let delta = keys.length() - was.length()
+      let expected = if was.is_empty() || prefix > 8 { 0 } else { delta }
+      let reuse = index.can_shift(was, keys)
+      let p = col.refill(keys, 1.0, reuse_head=reuse)
+      if col.shift != expected || (expected != 0 && (col.shift_prefix != prefix || p != prefix)) {
+        panic("wrong prefix or shift")
+      }
+      if expected != 0 {
+        index.shift_suffix(was, p, expected)
+      } else {
+        for k in was {
+          index.remove(k)
+        }
+      }
+      let fresh : Column[Int] = Column::new()
+      fresh.refill(keys, 1.0, whole=true)
+      let rebuilt = LaidIndex::new()
+      for c in [col, fresh] {
+        c.set_gap(5.0)
+        c.update_gap_pre(if physical_equal(c, col) { p } else { 0 }, fn(k) { k % 3 == 0 })
+      }
+      for i, k in keys {
+        let h = (k % 17 + 1).to_double()
+        let known = k % 2 == 0
+        fresh.put(i, h, known)
+        rebuilt.set(k, i)
+        if expected == 0 || (i >= p && i < p + expected) {
+          index.set(k, i)
+          if i >= p {
+            col.put(i, h, known)
+          }
+        }
+      }
+      col.summed()
+      fresh.summed()
+      for i, k in keys {
+        if col.top(i) != fresh.top(i) || col.h(i) != fresh.h(i) || col.known(i) != fresh.known(i) || col.gaps_before(i) != fresh.gaps_before(i) || col.has_gap_before(i) != fresh.has_gap_before(i) || index.get(k) != rebuilt.get(k) {
+          panic("shift differs from rebuild")
+        }
+      }
+      for k in was {
+        if index.get(k) != rebuilt.get(k) {
+          panic("trimmed key retained")
+        }
+      }
+    }
+    for i in 0..=10 {
+      check(400 - i * 40)
+    }
+    check(1)
+    check(0)
+    check(41)
+  }
+  let idx = LaidIndex::new()
+  idx.set(0, 0)
+  idx.set(1, 1)
+  if idx.can_shift([0, 1], [0, 2, 2, 1]) || idx.can_shift([0, 1], [0, 0, 1]) {
+    panic("duplicate inserted key")
+  }
+}
+
+test "older sentinel keeps a sliced message anchored through paging and trim" {
+  let page = fn(first : Int) {
+    let ks = ["older"]
+    for i in first..<320 {
+      ks.push("m\{i}")
+    }
+    ks
+  }
+  let keys = signals::signal(page(160))
+  let sc = Scroll::list()
+  let place : ListPlace[String] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(300.0).height(200.0)
+      p.scrolls_window(sc, fn() { keys.get() }, fn(_, _) { () },
+        slices=fn(k) { if k == "older" { 1 } else { 2 } },
+        make_slice=fn(slot, _, _) {
+          slot.box(fn(b : View) { b.height(40.0) })
+        },
+        est=40.0, gap=4.0, place=place, at_once=true,
+      )
+    })
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  sc.put(6300.0)
+  t.frame(300.0, 200.0, now=16.0)
+  t.frame(300.0, 200.0, now=32.0)
+  let anchor = sc.drawn_now()
+  for i, first in [120, 80, 40, 0, 40, 160] {
+    keys.set(page(first))
+    t.frame(300.0, 200.0, now=48.0 + i.to_double() * 16.0)
+    let added = ((160 - first) * 84).to_double()
+    if place.span_between("older", "m160") != Some(44.0 + added) || sc.drawn_now() != anchor + added {
+      panic("sentinel or message anchor moved")
+    }
   }
   t.dispose()
 }
