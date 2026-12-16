@@ -214,20 +214,33 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
             if launches and any(line.startswith("wait ") for line in lines[min(launches):max(launches)]):
                 errors.append(f"ci.yml:{job_name} must launch all test slices in parallel")
         else:
-            if "--no-run" in job_text:
-                errors.append("ci.yml:macos-arm64 must not run a duplicate --no-run warmup")
             if "native_cas.ready" in job_text:
                 errors.append("ci.yml:macos-arm64 must not touch native_cas.ready")
             if "CAS_EXACT_HIT:" not in job_text or "steps.cas-cache.outputs.cache-matched-key" not in job_text:
                 errors.append("ci.yml:macos-arm64 must pass CAS_EXACT_HIT from steps.cas-cache.outputs.cache-matched-key")
             if_idx = position('if [ "${CAS_EXACT_HIT:-}" = "true" ]; then')
-            else_idx = position("else", start_at=if_idx + 1) if if_idx >= 0 else -1
-            fi_idx = position("fi", start_at=else_idx + 1) if else_idx >= 0 else -1
+            else_idx = -1
+            fi_idx = -1
+            if if_idx >= 0:
+                depth = 0
+                for idx in range(if_idx, len(lines)):
+                    ln = lines[idx]
+                    if ln.startswith("if ") and ln.endswith("; then"):
+                        depth += 1
+                    elif ln == "else" and depth == 1 and else_idx < 0:
+                        else_idx = idx
+                    elif ln == "fi":
+                        depth -= 1
+                        if depth == 0:
+                            fi_idx = idx
+                            break
             if if_idx < 0 or else_idx <= if_idx or fi_idx <= else_idx:
                 errors.append("ci.yml:macos-arm64 must branch on CAS_EXACT_HIT for exact vs partial/cold CAS")
             else:
                 exact_lines = lines[if_idx + 1:else_idx]
                 cold_lines = lines[else_idx + 1:fi_idx]
+                if any("--no-run" in line for line in exact_lines):
+                    errors.append("ci.yml:macos-arm64 exact-CAS branch must not run --no-run")
                 exact_launches = []
                 for part, args in (("stage1", '"${STAGE1_ARGS[@]}"'), ("film", "--pkg film"), ("rest", '"${REST_ARGS[@]}"')):
                     index = position(f"timed_test {part} python3 scripts/invar test --jobs 1 {args} --json >", exact_lines)
@@ -240,23 +253,23 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
                 if exact_launches and any(line.startswith("wait ") for line in exact_lines[min(exact_launches):max(exact_launches)]):
                     errors.append("ci.yml:macos-arm64 exact-CAS branch must launch all three slices in parallel")
 
-                s1_idx = position('timed_test stage1 python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json >', cold_lines)
-                s1_wait = position('wait "$STAGE1_PID" || RC=$?', cold_lines)
-                if (s1_idx < 0 or not cold_lines[s1_idx].endswith(" &")
-                        or cold_lines[s1_idx + 1:s1_idx + 2] != ["STAGE1_PID=$!"]
-                        or s1_wait <= s1_idx):
-                    errors.append("ci.yml:macos-arm64 cold-CAS branch must run stage1 with --jobs 2 and wait before film/rest")
+                s1_build_idx = position('timed_test stage1-build python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" >', cold_lines)
+                s1_build_wait = position('wait "$STAGE1_PID" || RC=$?', cold_lines, start_at=max(0, s1_build_idx + 1)) if s1_build_idx >= 0 else -1
+                if (s1_build_idx < 0 or not cold_lines[s1_build_idx].endswith(" &")
+                        or cold_lines[s1_build_idx + 1:s1_build_idx + 2] != ["STAGE1_PID=$!"]
+                        or s1_build_wait <= s1_build_idx):
+                    errors.append("ci.yml:macos-arm64 cold-CAS branch must prebuild stage1 with --no-run --jobs 2 and wait before test slices")
                 cold_launches = []
-                for part, jobs, args in (("film", "1", "--pkg film"), ("rest", "2", '"${REST_ARGS[@]}"')):
-                    index = position(f"timed_test {part} python3 scripts/invar test --jobs {jobs} {args} --json >", cold_lines)
+                for part, args in (("stage1", '"${STAGE1_ARGS[@]}"'), ("film", "--pkg film"), ("rest", '"${REST_ARGS[@]}"')):
+                    index = position(f"timed_test {part} python3 scripts/invar test --jobs 1 {args} --json >", cold_lines, start_at=max(0, s1_build_wait + 1))
                     pid = f"{part.upper()}_PID"
-                    if (index <= s1_wait or index < 0 or not cold_lines[index].endswith(" &")
+                    if (index <= s1_build_wait or index < 0 or not cold_lines[index].endswith(" &")
                             or cold_lines[index + 1:index + 2] != [f"{pid}=$!"]
-                            or position(f'wait "${pid}" || RC=$?', cold_lines) <= index):
-                        errors.append(f"ci.yml:macos-arm64 cold-CAS branch must launch and wait for {part} with --jobs {jobs} after stage1")
+                            or position(f'wait "${pid}" || RC=$?', cold_lines, start_at=index + 1) <= index):
+                        errors.append(f"ci.yml:macos-arm64 cold-CAS branch must launch and wait for {part} with --jobs 1 after stage1-build")
                     cold_launches.append(index)
                 if cold_launches and any(line.startswith("wait ") for line in cold_lines[min(cold_launches):max(cold_launches)]):
-                    errors.append("ci.yml:macos-arm64 cold-CAS branch must launch film and rest in parallel")
+                    errors.append("ci.yml:macos-arm64 cold-CAS branch must launch stage1, film and rest in parallel after stage1-build")
 
             verify = next((line for line in ci_jobs.get(job_name, []) if "ci-macos-pkgs.py --verify-json" in line), "")
             for part in ("stage1", "film", "rest"):
@@ -459,16 +472,22 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
                 broken = ci_text[:start] + ci_text[start:].replace(f"--no-run --jobs {jobs}", f"--jobs {jobs}", 1)
                 cases.append((f"{job_name} --no-run --jobs {jobs} removed", {**workflows, "ci.yml": broken}))
         else:
-            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 1)
-            cases.append(("macos-arm64 duplicate --no-run reintroduced", {**workflows, "ci.yml": broken}))
+            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
+            cases.append(("macos-arm64 exact-CAS branch --no-run reintroduced", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace("STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"', 1)
             cases.append(("macOS Stage 1 serialized in exact-CAS branch", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace('ws-test-stage1.err" &', 'ws-test-stage1.err"', 1)
             cases.append(("macOS Stage 1 in foreground in exact-CAS branch", {**workflows, "ci.yml": broken}))
-            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 2 "${STAGE1_ARGS[@]}"', 'test --jobs 1 "${STAGE1_ARGS[@]}"', 1)
-            cases.append(("macOS cold-CAS stage1 --jobs 2 downgraded", {**workflows, "ci.yml": broken}))
-            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 2 "${REST_ARGS[@]}"', 'test --jobs 1 "${REST_ARGS[@]}"', 1)
-            cases.append(("macOS cold-CAS rest --jobs 2 downgraded", {**workflows, "ci.yml": broken}))
+            broken = ci_text[:start] + ci_text[start:].replace('test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --jobs 2 "${STAGE1_ARGS[@]}"', 1)
+            cases.append(("macOS cold-CAS stage1-build --no-run dropped", {**workflows, "ci.yml": broken}))
+            broken = ci_text[:start] + ci_text[start:].replace('test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
+            cases.append(("macOS cold-CAS stage1-build --jobs 2 downgraded", {**workflows, "ci.yml": broken}))
+            else_pos = ci_text.find("            else\n", start)
+            if else_pos >= 0:
+                broken = ci_text[:else_pos] + ci_text[else_pos:].replace('ws-test-stage1.err" &\n              STAGE1_PID=$!', 'ws-test-stage1.err" &\n              STAGE1_PID=$!\n              wait "$STAGE1_PID"', 1)
+                cases.append(("macOS cold-CAS stage1 serialized before film/rest", {**workflows, "ci.yml": broken}))
+                broken = ci_text[:else_pos] + ci_text[else_pos:].replace('test --jobs 1 "${REST_ARGS[@]}"', 'test --jobs 2 "${REST_ARGS[@]}"', 1)
+                cases.append(("macOS cold-CAS rest --jobs 1 changed", {**workflows, "ci.yml": broken}))
         broken = ci_text[:start] + ci_text[start:].replace("--pkg film", "", 1)
         cases.append((f"{job_name} film removed", {**workflows, "ci.yml": broken}))
         for stage in ("stage1", "rest"):
