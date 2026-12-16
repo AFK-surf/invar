@@ -42,3 +42,47 @@ test "drawer motion keeps the section clip fixed and moves only its contents" {
   }
   tree.dispose()
 }
+
+test "drawer motion preserves an explicit four-sided clip while opening and closing" {
+  let clock = signals::ref_new(0.0)
+  let closed = [0, 3, 4, 5, 6, 7, 8, 9]
+  let keys = signals::signal(closed)
+  let place : ListPlace[Int] = ListPlace::new()
+  let clipped : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(240.0).height(180.0)
+      p.scrolls_window(Scroll::list(), fn() { keys.get() }, fn(row : View, k : Int) {
+        if k == 1 {
+          row.clips(true)
+          clipped.push(row)
+          // The slot owns the curtain, the caller's row supplies its contents.
+          guard row.parent() is Some(branch) && branch.parent() is Some(slot) else { panic("missing row slot") }
+          slot.clips(true)
+          clipped.push(slot)
+        }
+        row.box(fn(b : View) { b.height(30.0) |> ignore }) |> ignore
+      }, est=30.0, place=place, flips=false, at_once=false) |> ignore
+    }) |> ignore
+  }, time=fn() { clock.v })
+  place.set_curtain(fn(k) { k == 1 || k == 2 })
+  tree.frame(240.0, 180.0, now=clock.v)
+  for opening in [true, false] {
+    transition(fn() { keys.set(if opening { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] } else { closed }) })
+    let mut moving = false
+    for step in 0..<22 {
+      if step > 0 { clock.v = clock.v + 16.0 }
+      tree.frame(240.0, 180.0, now=clock.v)
+      for v in clipped {
+        if v.live() is Some(n) {
+          if n.coming() && n.flex.style.come_curtain() is Some(_) { moving = true }
+          debug_assert(n.look.clips() && n.interact.motion.clips_said && !n.interact.motion.clips_down, "four-sided clip retained, opening=\{opening}, step=\{step}")
+        }
+      }
+    }
+    debug_assert(moving, "checked the active slot")
+    if opening { debug_assert(clipped[1].alive(), "slot survives opening") }
+  }
+  tree.dispose()
+}

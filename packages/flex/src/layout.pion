@@ -1679,7 +1679,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     }
     if natural > kh {
       let w = size_uncached_raw(node, s, fw, natural, aw, ah, cb_w, cb_h, perform)
-      if s.come_curtain() is Some(_) { come_place_children(node, kh - natural) }
+      if perform && s.come_curtain() is Some(_) { come_place_children(node, kh - natural) }
       out_h.v = kh
       return w
     }
