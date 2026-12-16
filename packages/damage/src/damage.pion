@@ -26,7 +26,7 @@ let whole_share : Double = 0.5
 let most_edits : Int = 512
 
 /// The most parts a frame is drawn again in: more are merged, the pair that grows least first.
-let most_parts : Int = 4
+let most_parts : Int = 8
 
 /// Parts within this gap (points) may merge if their bounds stay compact.
 let part_gap : Double = 16.0
@@ -939,9 +939,7 @@ pub fn Damage::moved(
         self.prev_at[u] = -1
       }
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
-      for m in 0..<more.length() {
-        let _ = add_part(parts, more[m], orders=orders, order=more_at[m])
-      }
+      add_parts_batch(parts, more, orders, more_at)
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 5 }
       self.shift_now = shift_val
       continue
@@ -3333,15 +3331,64 @@ fn Damage::close_captures(self : Damage, parts : Array[Rect], orders : Array[Int
   }
 }
 
+// The render thread computes one settled union at a time. Sort its x edges
+// and the rectangles by their lower y edge once, then sweep each x slab.
+let area_edges : FixedArray[Double] = FixedArray::make(2 * most_parts, 0.0)
+let area_by_y : FixedArray[Int] = FixedArray::make(most_parts, 0)
+
 fn parts_area(parts : Array[Rect]) -> Double {
+  let n = parts.length()
+  if n == 0 { return 0.0 }
+  if n == 1 { return parts[0].area() }
+  if n == 2 {
+    let a = parts[0]
+    let b = parts[1]
+    return a.area() + b.area() - band_area(dmax(a.x0, b.x0), dmax(a.y0, b.y0), dmin(a.x1, b.x1), dmin(a.y1, b.y1))
+  }
+  let xs = if n <= most_parts { area_edges } else { FixedArray::make(2 * n, 0.0) }
+  let ys = if n <= most_parts { area_by_y } else { FixedArray::make(n, 0) }
+  for i, p in parts {
+    xs[2 * i] = p.x0
+    xs[2 * i + 1] = p.x1
+    let mut j = i
+    while j > 0 && parts[ys[j - 1]].y0 > p.y0 {
+      ys[j] = ys[j - 1]
+      j -= 1
+    }
+    ys[j] = i
+  }
+  for i in 1..<(2 * n) {
+    let x = xs[i]
+    let mut j = i
+    while j > 0 && xs[j - 1] > x {
+      xs[j] = xs[j - 1]
+      j -= 1
+    }
+    xs[j] = x
+  }
   let mut area = 0.0
-  for p in parts {
-    area += (p.x1 - p.x0) * (p.y1 - p.y0)
+  for i in 1..<(2 * n) {
+    let left = xs[i - 1]
+    let right = xs[i]
+    if right <= left { continue }
+    let mut length = 0.0
+    let mut end_y = -1.0e300
+    for j in 0..<n {
+      let p = parts[ys[j]]
+      if p.x0 <= left && p.x1 >= right {
+        let y0 = dmax(p.y0, end_y)
+        if p.y1 > y0 {
+          length += p.y1 - y0
+          end_y = p.y1
+        }
+      }
+    }
+    area += (right - left) * length
   }
   area
 }
 
-fn add_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
+fn append_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
   if r.empty() {
     return false
   }
@@ -3353,8 +3400,28 @@ fn add_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : I
   }
   orders.push(order)
   parts.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-  settle(parts, orders=orders)
   true
+}
+
+fn add_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {
+  if !append_part(parts, r, orders~, order~) { return false }
+  settle(parts, orders~)
+  true
+}
+
+fn add_parts_batch(parts : Array[Rect], more : Array[Rect], orders : Array[Int], more_at : Array[Int]) -> Unit {
+  let mut grew = false
+  let compact_at = 2 * most_parts
+  for i, r in more {
+    if append_part(parts, r, orders~, order=more_at[i]) {
+      grew = true
+      if parts.length() >= compact_at {
+        merge_near(parts, orders~)
+        if parts.length() >= compact_at { fewer(parts, orders~) }
+      }
+    }
+  }
+  if grew { settle(parts, orders~) }
 }
 
 fn settle(parts : Array[Rect], orders~ : Array[Int] = []) -> Unit {

@@ -1111,9 +1111,7 @@ fn Damage::list_diff_rows(
       old_changed.push(g)
     }
     self.list_told(inst, k, more.length())
-    for i in 0..<more.length() {
-      let _ = add_part(parts, more[i], orders=orders, order=more_at[i])
-    }
+    add_parts_batch(parts, more, orders, more_at)
     return true
   }
   // (a shift of the list's clip by whole pixels, less than the clip, as a list moved whole is said)
@@ -1221,9 +1219,7 @@ fn Damage::list_diff_rows(
     old_changed.push(g)
   }
   self.list_told(inst, k, more.length())
-  for i in 0..<more.length() {
-    let _ = add_part(parts, more[i], orders=orders, order=more_at[i])
-  }
+  add_parts_batch(parts, more, orders, more_at)
   self.shift_now = Some(ScrollShift::{
     clip_x: clean.x0,
     clip_y: clean.y0,
