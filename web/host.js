@@ -216,6 +216,8 @@
   let stopped = false;
   H.stop = () => {
     stopped = true;
+    blPyCache = null;
+    for (const s of wins) if (s) s.blPyCache = null;
     groups.clear();
     expanded = new Float32Array(0);
     bootStageCb = null;
@@ -4073,6 +4075,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   // (the context made again or lost: what was started in it is nothing now, and any scheduled prewarm/wait never runs)
   function resetPendingState() {
+    blPyCache = null;
     glGen++;
     if (winActive === 0) {
       endColdTurn(coldDraws);
@@ -5233,13 +5236,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   // Only a short, self-contained run of shapes. A nested layer, texture or
   // capture may have work outside its composite, so leave those to drawFrame.
-  function plainLayerEnd(start, n) {
+  function plainLayerEnd(start, n, cull = false) {
     const last = Math.min(n - 1, start + DIRECT_BLUR_CHILDREN + 1);
     for (let i = start + 1; i <= last; i++) {
       const b = i * INST, kind = Math.round(f32[b + 5]);
       if (kind === 15) {
-        // The composite uses the opening bounds, but may carry a perspective quad.
-        for (let j = 40; j < INST; j++) if (f32[b + j] !== 0) return -1;
+        // Only culling skips the composite itself. Reuse still applies all
+        // current clips and fades, even when they extend beyond the opening.
+        if (cull) {
+          for (let j = 40; j < INST; j++) if (f32[b + j] !== 0) return -1;
+        }
         return i;
       }
       if ((kind !== 0 && kind !== 2) || f32[b + 20] !== 0) return -1;
@@ -5248,6 +5254,27 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   let blTex = [null, null, null, null], blFb = [null, null, null, null], blW = 0, blH = 0;
   let blPy = null, blPyW = 0, blPyH = 0;
+  // Only the last writer owns the shared pyramid. Keep a bounded snapshot of
+  // the inputs, never a second texture. The closing marker is applied live.
+  let blPyCache = null;
+  function plainBlurBits(start, last) {
+    if (last <= start + 1) return null;
+    for (let i = start + 1; i < last; i++) {
+      const b = i * INST;
+      // Kinds 0 and 2 use only instance data without adaptive ink or rotation.
+      if ((f32[b + 5] !== 0 && f32[b + 5] !== 2) || f32[b + 23] !== 0 || f32[b + 32] !== 0 || f32[b + 35] !== 0) return null;
+    }
+    return new Uint32Array(f32.buffer, f32.byteOffset + (start + 1) * INST * 4, (last - start - 1) * INST);
+  }
+  function matchesBlur(L, tw, th, sc) {
+    const c = blPyCache;
+    if (!c || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
+        c.px0 !== L.px0 || c.py0 !== L.py0 || c.pb0 !== L.pb0 || c.w !== L.w || c.h !== L.h ||
+        c.blPyW !== blPyW || c.blPyH !== blPyH || !blPy?.[c.k]?.t ||
+        c.k !== blurDownsamplePlan(L.sigma * sc, 3, false).k || c.bits.length !== L.bits.length) return false;
+    for (let i = 0; i < c.bits.length; i++) if (c.bits[i] !== L.bits[i]) return false;
+    return !webglIsLost();
+  }
   let maxTex2d = 2048;
   // A texture of RGBA32F texels w x h fetched exactly (NEAREST, one level), made on unit 6 and left bound there.
   function instTexMake(w, h) {
@@ -5295,6 +5322,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const blComp = new Float32Array(INST);
   function ensureBlurPy(w, h) {
     if (blPy && blPyW >= w && blPyH >= h) return;
+    blPyCache = null;
     if (blPy && gl) for (const l of blPy) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
     blPyW = Math.min(Math.max(rtW(), w), Math.ceil(Math.max(w, blPyW) / 256) * 256);
     blPyH = Math.min(Math.max(rtH(), h), Math.ceil(Math.max(h, blPyH) / 256) * 256);
@@ -5902,7 +5930,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     lv = null; lvW = 0; lvH = 0; bdTex = null;
     lensLv = null; lensW = 0; lensH = 0; lensOx = 0; lensOy = 0; lensVpW = 0; lensVpH = 0; lensPh = 0;
     blTex = [null, null, null, null]; blFb = [null, null, null, null]; blW = 0; blH = 0;
-    blPy = null; blPyW = 0; blPyH = 0;
+    blPy = null; blPyW = 0; blPyH = 0; blPyCache = null;
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
       s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.lastFrame = 0;
@@ -5919,6 +5947,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function glassFree(keepFrame = false) {
     if (lv && gl) for (const l of lv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
     if (lensLv && gl) for (const l of lensLv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
+    blPyCache = null;
     if (blPy && gl) for (const l of blPy) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
     if (gl) {
       for (let j = 0; j < BLUR_LAYERS; j++) {
@@ -10272,7 +10301,7 @@ void main() {
         if (part && bstack.length === 0 &&
             (px1 + 2 <= cut[0] || px0 >= cut[0] + cut[2] + 2 ||
              pb0 + bh + 2 <= cut[1] || pb0 >= cut[1] + cut[3] + 2)) {
-          const last = plainLayerEnd(start, n);
+          const last = plainLayerEnd(start, n, true);
           if (last >= 0) {
             // Later post passes normalize UVs by the largest allocation so far.
             // Growing a pyramid also changes the framebuffer and texture binding.
@@ -10286,6 +10315,18 @@ void main() {
           }
         }
         const depth = bstack.length;
+        const layer = { px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true };
+        if (!depth && !passthrough && sigma > 0 && Number.isFinite(sigma) && bw > 0 && bh > 0) {
+          const last = plainLayerEnd(start, n);
+          layer.bits = plainBlurBits(start, last);
+          if (layer.bits && matchesBlur(layer, tw, th, sc)) {
+            // Rejoin the normal pop for the current opacity, clips and GL bindings.
+            layer.cachedLevel = blPyCache.k;
+            bstack.push(layer);
+            start = last;
+            continue;
+          }
+        }
         // At the GL origin the scissored pixels already line up with level zero.
         // Keep the full viewport for drawing and the pyramid's own texture size
         // for postPass: normalizing by the canvas size can round differently.
@@ -10311,7 +10352,9 @@ void main() {
           sizeLevelsOnce(firstGlass, n);
           levelsSized = true;
         }
-        bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true, direct });
+        layer.direct = direct;
+        bstack.push(layer);
+        if (direct) blPyCache = null;
         target = direct ? blPy[0].fb : blFb[depth];
         cutOn = true;
         cut[0] = px0; cut[1] = pb0; cut[2] = bw; cut[3] = bh;
@@ -10340,8 +10383,9 @@ void main() {
         }
         const depth = bstack.length;
         const passthrough = L.sigma < 0;
-        let k = 0;
-        if (!passthrough) {
+        let k = L.cachedLevel ?? 0;
+        if (!passthrough && L.cachedLevel === undefined) {
+          blPyCache = null;
           if (!L.direct) ensureBlurPy(L.w, L.h);
           const bp = blurDownsamplePlan(L.sigma * sc, 3, false);
           k = bp.k;
@@ -10371,6 +10415,9 @@ void main() {
               postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
           }
           if (!postOk) k = 0;
+          else if (L.bits && blPy[k]?.t && !webglIsLost()) {
+            blPyCache = { ...L, tw, th, sc, blPyW, blPyH, k, bits: L.bits.slice() };
+          }
         }
         let parent = bstack.length - 1;
         while (parent >= 0 && !bstack[parent].active) parent--;
@@ -17153,7 +17200,7 @@ void main() {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
@@ -17164,7 +17211,7 @@ void main() {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
@@ -17375,6 +17422,7 @@ void main() {
     for (const e of s.texs.values()) { if (e.tex) { try { s.gl.deleteTexture(e.tex); } catch (err) { /* its context gone */ } } }
     s.texs.clear();
     // (all else its context holds, then the context itself: a closed popup's is not let go of while the page holds it)
+    s.blPyCache = null;
     const sg = s.gl;
     if (sg) {
       try {
@@ -17428,7 +17476,7 @@ void main() {
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null,
-      lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
+      lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, blPyCache: null, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, glassLightAngle: 0,
@@ -17555,7 +17603,7 @@ void main() {
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
-      lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
+      lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, blPyCache: null, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],

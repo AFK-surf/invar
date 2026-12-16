@@ -3921,13 +3921,82 @@ function buildHtmlPage(programs) {
             else globalThis.__mbrender = prevMbRender;
           }
         }
+
+        // Compare overlapping partial repaints against a forced cold full draw.
+        // Changing the shadow first overwrites the one shared pyramid.
+        for (const scale of [1, 2]) {
+          const prevMbRender = globalThis.__mbrender;
+          const oldDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+          const draw = hgl.drawArrays, scissor = hgl.scissor;
+          let passes = 0, partial = false;
+          try {
+            // readPixels below needs a synchronous present even on software WebGL.
+            globalThis.__mbrender = true;
+            Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: scale });
+            H.requestFrame();
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            const w = hostCanvas.width, h = hostCanvas.height;
+            const buf = new Float64Array(5 * INST);
+            setRect(buf, 0, 12, 12, 40, 40, 0, 0, 0, 1);
+            buf[5] = 14; buf[7] = 18;
+            setRect(buf, 1, 12, 12, 40, 40, 0, 0, 1, 0.8);
+            buf[INST + 5] = 2; buf[INST + 7] = 4;
+            setRect(buf, 2, 16, 16, 32, 32, 1, 0, 0, 1);
+            buf[3 * INST + 5] = 15; buf[3 * INST + 11] = 1;
+            buf[3 * INST + 18] = buf[3 * INST + 19] = 64;
+            setRect(buf, 4, 24, 24, 16, 16, 0, 1, 0, 0.5);
+            hgl.drawArrays = function(...args) { passes++; return draw.apply(this, args); };
+            hgl.scissor = function(x, y, sw, sh) {
+              if (sw > 0 && sh > 0 && sw < w && sh < h) partial = true;
+              return scissor.call(this, x, y, sw, sh);
+            };
+            function paint(part) {
+              passes = 0; partial = false;
+              if (part) H.renderDirty(22, 22, 20, 20);
+              else H.renderDirty(0, 0, -1, -1);
+              H.present(buf, 5, 0, 0, 0);
+              const pixels = new Uint8Array(w * h * 4);
+              hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+              hgl.readPixels(0, 0, w, h, hgl.RGBA, hgl.UNSIGNED_BYTE, pixels);
+              return pixels;
+            }
+            paint(false); // replace the previous scene outside the button too
+            const first = paint(true);
+            const frames = [];
+            for (const green of [0.2, 0.6]) {
+              buf[4 * INST + 9] = green;
+              const hot = paint(true), hotPasses = passes, cut = partial;
+              buf[INST + 10] = 0;
+              paint(false);
+              buf[INST + 10] = 1;
+              const cold = paint(false);
+              let diff = 0;
+              for (let i = 0; i < hot.length; i += 4)
+                if (hot[i] !== cold[i] || hot[i + 1] !== cold[i + 1] || hot[i + 2] !== cold[i + 2] || hot[i + 3] !== cold[i + 3]) diff++;
+              const center = (h / 2 * w + w / 2) * 4;
+              frames.push({ diff, hotPasses, coldPasses: passes, cut,
+                painted: hot[center] > 0 && hot[center + 1] !== first[center + 1] });
+            }
+            const glErrors = drainHostErr();
+            const ok = w === 64 * scale && h === w && !glErrors.length &&
+              frames.every(f => f.cut && f.painted && !f.diff && !f.hotPasses && f.coldPasses === 5);
+            if (ok) hostPassed++;
+            hostChecks.push({ name: 'host:plain_blur_reuse_' + scale + 'x', ok, w, h, frames, glErrors });
+          } finally {
+            if (prevMbRender === undefined) delete globalThis.__mbrender;
+            else globalThis.__mbrender = prevMbRender;
+            hgl.drawArrays = draw; hgl.scissor = scissor;
+            if (oldDpr) Object.defineProperty(window, 'devicePixelRatio', oldDpr);
+            else delete window.devicePixelRatio;
+          }
+        }
       }
     } catch (err) {
       hostChecks.push({ name: 'host:exception', ok: false, error: String(err && err.stack || err) });
     }
 
     report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 18,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 20,
       passed,
       total: programs.length,
       attribPassed,
@@ -4181,7 +4250,7 @@ runCheck()
       }
       for (const hc of report.hostChecks || []) {
         const tag = hc.ok ? 'PASS' : 'FAIL';
-        const detail = hc.scissor ? ` ${JSON.stringify(hc)}` : hc.error
+        const detail = !hc.ok || hc.scissor || hc.frames ? ` ${JSON.stringify(hc)}` : hc.error
           ? ` error=${hc.error}`
           : hc.pxLeft
             ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`

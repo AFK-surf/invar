@@ -3448,8 +3448,8 @@ test('partial draws omit a disjoint opacity layer but retain intersecting and ne
   assert.equal(draw([open, child, transformed], 90), 2);
   const blurred = open.slice(); blurred[7] = 1.5;
   assert.equal(draw([blurred, child, close], 90), 0);
-  assert.equal(draw([blurred, child, close], 74), 2); // blur margin
-  assert.equal(draw([blurred, child, transformed], 90), 2);
+  assert.equal(draw([blurred, child, close], 74), 1); // blur margin still needs the composite
+  assert.equal(draw([blurred, child, transformed], 90), 1); // current clip applied on reuse
   assert.equal(draw([blurred, ...layer, close], 90), 5);
 });
 
