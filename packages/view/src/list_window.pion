@@ -4112,6 +4112,92 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (first-slice slots made while not yet pinned: bound to `.over`/`.offset` lazily when pinned_key first names them)
   let pin_unbound : collections::OrderedMap[Int, () -> Unit] = collections::ordered_map_new()
   let slot_oob_bind : collections::OrderedMap[Int, () -> Unit] = collections::ordered_map_new()
+  // (per-key out-of-band state `(is_oob, y_offset)` for bound oob slots: updated from one shared coordinator so
+  // keeping 64+ rows alive never fans out `pinned_kept`/`slot_keys`/`pinned_sections`/`pinned_key`/`laid` writes
+  // across O(N) slot closures)
+  let oob_cells : collections::OrderedMap[Int, (signals::Signal[Bool], signals::Signal[Double])] = collections::ordered_map_new()
+  let oob_sync_started = signals::ref_new(false)
+  let sync_oob_all = fn() {
+    guard !oob_cells.is_empty() else { return }
+    let pk = pinned_key.untracked()
+    let secs = pinned_sections.untracked()
+    let kept = pinned_kept.untracked()
+    let sks = slot_keys.untracked()
+    let sk_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(sks)
+    let sec_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(secs)
+    let kept_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(kept)
+    let mut all_opt : Option[Places[Int]] = Option::None
+    let mut extra_sec_opt : Option[Double] = Option::None
+    signals::start_batch()
+    oob_cells.each(fn(k, pair) {
+      let (on_sig, y_sig) = pair
+      let is_sec = sec_set.contains(k)
+      let is_oob = (pk == Some(k) || is_sec || kept_set.contains(k)) && !sk_set.contains(k)
+      if is_oob {
+        let all = match all_opt {
+          Some(a) => a
+          Option::None => {
+            let a = counted(laid.untracked())
+            all_opt = Some(a)
+            a
+          }
+        }
+        let extra_off = if is_sec {
+          match extra_sec_opt {
+            Some(e) => e
+            Option::None => {
+              let vh = match s.seen.untracked() {
+                Some((_, h)) => h
+                Option::None => 0.0
+              }
+              let e = sec_off(all, vh)
+              extra_sec_opt = Some(e)
+              e
+            }
+          }
+        } else {
+          0.0
+        }
+        let next_y = match laid_at.get(k) {
+          Some(i) if i < all.length() => all.top(i) + extra_off
+          _ => 0.0
+        }
+        if y_sig.untracked() != next_y {
+          y_sig.set(next_y, loc="ui/src/view/list_window.pion:oob_y")
+        }
+        if !on_sig.untracked() {
+          on_sig.set(true, loc="ui/src/view/list_window.pion:oob_on")
+        }
+      } else {
+        if on_sig.untracked() {
+          on_sig.set(false, loc="ui/src/view/list_window.pion:oob_on")
+        }
+        if y_sig.untracked() != 0.0 {
+          y_sig.set(0.0, loc="ui/src/view/list_window.pion:oob_y")
+        }
+      }
+    })
+    signals::end_batch()
+  }
+  let ensure_oob_sync = fn() {
+    guard !oob_sync_started.v else { return }
+    oob_sync_started.v = true
+    let ver = signals::ref_new(0)
+    self.reacts(fn() {
+      let _ = pinned_key.get()
+      let secs = pinned_sections.get()
+      let _ = pinned_kept.get()
+      let _ = slot_keys.get()
+      let _ = laid.get()
+      if from_end && !secs.is_empty() {
+        let _ = s.seen.get()
+      }
+      ver.v = ver.v + 1
+      ver.v
+    }, fn(_) {
+      sync_oob_all()
+    }, at_start=false)
+  }
   // (a block's own as it is made in what shows it (`v`), `key` its key as it is now: as tall as what it holds,
   // whatever its slot is counted as till that is told; how tall it is told as it is laid out, kept by its key, told
   // again as it is another's)
@@ -5155,8 +5241,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         laid.get() |> ignore
         let raw = get_kept()
         let out : Array[Int] = []
+        let seen_k : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
         for k in raw {
-          if laid_at.contains(k) && !out.contains(k) {
+          if laid_at.contains(k) && !seen_k.contains(k) {
+            seen_k.insert(k)
             out.push(k)
           }
         }
@@ -5167,8 +5255,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let apply_pinned_kept = fn(next_kept : Array[Int]) {
     let prev_kept = pinned_kept.untracked()
     guard next_kept != prev_kept else { return }
+    let prev_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(prev_kept)
     for k in next_kept {
-      if !prev_kept.contains(k) {
+      if !prev_set.contains(k) {
         if collections::ordered_map_get_mapkey(slot_oob_bind, k) is Some(bind) {
           bind()
         }
@@ -5179,8 +5268,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let pk = pinned_key.untracked()
     let secs = pinned_sections.untracked()
+    let next_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(next_kept)
     for old in prev_kept {
-      if !next_kept.contains(old) && !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
+      if !next_set.contains(old) && !shown_now.contains(old) && !prefetch_keys.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
         if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
           c.set(false, loc="ui/src/view/list_window.pion:kept_off")
         }
@@ -9934,17 +10024,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let bind_oob = fn() {
         guard !oob_bound.v && slot.alive() else { return }
         oob_bound.v = true
-        let oob_now = fn() {
-          (pinned_key.get() == Some(k) || pinned_sections.get().contains(k) || pinned_kept.get().contains(k)) && !slot_keys.get().contains(k)
-        }
-        slot
-        .over(Live::By(oob_now), from_top=true)
-        .offset(Live::By(fn() {
-          guard oob_now() else { return (0.0, 0.0) }
-          let is_sec_oob = pinned_sections.get().contains(k)
-          let all = counted(laid.get())
-          let extra_off = if is_sec_oob {
-            let vh = match s.seen.get() {
+        ensure_oob_sync()
+        let is_sec = pinned_sections.untracked().contains(k)
+        let init_on = (pinned_key.untracked() == Some(k) || is_sec || pinned_kept.untracked().contains(k)) && !slot_keys.untracked().contains(k)
+        let init_y = if init_on {
+          let all = counted(laid.untracked())
+          let extra_off = if is_sec {
+            let vh = match s.seen.untracked() {
               Some((_, h)) => h
               Option::None => 0.0
             }
@@ -9953,9 +10039,25 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             0.0
           }
           match laid_at.get(k) {
-            Some(i) if i < all.length() => (0.0, all.top(i) + extra_off)
-            _ => (0.0, 0.0)
+            Some(i) if i < all.length() => all.top(i) + extra_off
+            _ => 0.0
           }
+        } else {
+          0.0
+        }
+        let on_sig = signals::signal_by(init_on, same=view_eq_same)
+        let y_sig = signals::signal_by(init_y, same=view_eq_same)
+        oob_cells.set(k, (on_sig, y_sig))
+        slot.owns(fn() {
+          if collections::ordered_map_get_mapkey(oob_cells, k) is Some(c) && physical_equal(c.0, on_sig) {
+            oob_cells.remove(k)
+          }
+        })
+        slot
+        .over(Live::By(fn() { on_sig.get() }), from_top=true)
+        .offset(Live::By(fn() {
+          guard on_sig.get() else { return (0.0, 0.0) }
+          (0.0, y_sig.get())
         }))
         |> ignore
       }
@@ -10602,6 +10704,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     superseded.clear()
     parked_blocks.clear()
     slot_oob_bind.clear()
+    oob_cells.clear()
     clear_pins()
     sec_off_cache_clear()
   })
