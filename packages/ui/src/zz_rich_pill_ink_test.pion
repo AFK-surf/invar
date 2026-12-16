@@ -300,7 +300,7 @@ test "a capsule's ground on its glyphs' drawn ink middle: single run, @ and name
 test "a struck status in its capsule: its line raised as far as its glyphs are" {
   let href = rpi_href()
   let t = rpi_view([
-    text::span("Panel", link=href, bg=0x224488FFL, ground=rpi_pill()),
+    text::span("group", link=href, bg=0x224488FFL, ground=rpi_pill()),
     text::span(":80", scale=0.8, strike=true, underline=true, color=0x0A0B0CFFL, link=href, bg=0x224488FFL, ground=rpi_pill()),
     text::plain(" "),
     text::span(":80", scale=0.8, strike=true, underline=true, color=0x0D0E0FFFL),
@@ -401,7 +401,11 @@ test "ink_middle_y_each: a glyph made larger beside one that is not, each by its
   let area = fn(h : Double, w : Double, sc : Double) { (w - 2.0 / sc) * (h - 2.0 / sc) }
   let wa = area(7.4, 6.0, 3.0)
   let wb = area(7.2, 6.0, 1.5)
-  let want = (wa * (-5.3 + 3.7) + wb * (-7.2 + 3.6)) / (wa + wb)
+  // Both glyphs clear the height threshold. The second reaches higher.
+  let upper = -7.2 + 1.0 / 1.5
+  let average_top = (wa * (-5.3 + 1.0 / 3.0) + wb * upper) / (wa + wb)
+  let average_bottom = (wa * (2.1 - 1.0 / 3.0) - wb / 1.5) / (wa + wb)
+  let want = (0.75 * upper + 0.25 * average_top + average_bottom) * 0.5
   rpi_check(rpi_near(a, want, 1.0e-9), "each by its own room: \{a}, want \{want}")
   // (one room for all, the last's: not the same either way)
   rpi_check(ink_middle_y([(-5.3, 7.4, 6.0), (-7.2, 7.2, 6.0)], 1.5) != ink_middle_y([(-5.3, 7.4, 6.0), (-7.2, 7.2, 6.0)], 3.0), "one room for all differs by the last")

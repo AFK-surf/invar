@@ -182,7 +182,7 @@ test "words_optical_ink: left- and right-set words keep their start across, cent
   t.dispose()
 }
 
-test "ink_middle_y: weighed by ink areas, lower-case and descenders pull it down, high marks and a small dot hardly move it" {
+test "ink_middle_y: capitals anchor the top, descenders gently lower the middle, high marks and a small dot hardly move it" {
   // (at 3 px a point, 15 pt, its baseline at 0, down positive: a picture's room a pixel a side, 0.33 pt)
   let pad = 1.0 / 3.0
   let glyph = fn(top : Double, bottom : Double, w : Double) { (top - pad, bottom - top + 2.0 * pad, w + 2.0 * pad) }
@@ -203,10 +203,23 @@ test "ink_middle_y: weighed by ink areas, lower-case and descenders pull it down
   let open_plain = ink_middle_y([round_cap, x, round_x, x], 3.0)
   let cancel = ink_middle_y([round_cap, round_x, x, round_x, round_x, ascender], 3.0)
   let sign_in = ink_middle_y([round_cap, x, desc, x, hyphen, x, x], 3.0)
-  // (a word's lower-case letters and descenders pull it below its capitals' middle, and below where its box has it)
-  wti_check(open > cap_mid + 0.8 && open > open_plain, "Open: \{open}, its capitals' middle \{cap_mid}, without p \{open_plain}")
-  wti_check(cancel > cap_mid + 0.5, "Cancel: \{cancel}")
-  wti_check(sign_in > cap_mid + 0.8, "Sign-in: \{sign_in}")
+  let narrow = glyph(-10.5, 0.0, 2.0)
+  let ivory = ink_middle_y([narrow, x, round_x, x, desc], 3.0)
+  let camera = ink_middle_y([round_cap, round_x, x, round_x, x, round_x], 3.0)
+  let forward = ink_middle_y([cap, round_x, x, x, round_x, x, ascender], 3.0)
+  let sundial = ink_middle_y([cap, x, x, cap, ascender, round_x, ascender], 3.0)
+  let rocket = ink_middle_y([cap, x, round_x, ascender, round_x, ascender], 3.0)
+  for mid in [ivory, camera, forward, cancel, sundial, rocket] {
+    wti_check(near(mid, cap_mid, 0.8) && near(mid, rocket, 0.85) && near(mid, sundial, 0.85), "Ivory, Camera, Forward, Cancel, SunDial, Rocket: \{mid}")
+  }
+  let plain = ink_middle_y([narrow, x, x, round_x, x], 3.0)
+  wti_check(near(plain, cap_mid, 0.35), "narrow capital: \{plain}")
+  let arc = ink_middle_y([x, x, x], 3.0)
+  let group = ink_middle_y([desc, x, round_x, x, desc], 3.0)
+  wti_check(near(arc, -3.95, 1.0e-9) && group > arc + 0.5, "arc \{arc}, group \{group}")
+  let sign_plain = ink_middle_y([round_cap, x, x, x, hyphen, x, x], 3.0)
+  wti_check(open > open_plain && open < cap_mid + 0.9, "Open: \{open} vs \{open_plain}")
+  wti_check(sign_in > sign_plain && sign_in < cap_mid + 0.9, "Sign-in: \{sign_in} vs \{sign_plain}")
   // (a mark standing high, a small dot, a degree sign: hardly moved by them)
   let dont = ink_middle_y([round_cap, round_x, x, apostrophe, ascender], 3.0)
   let dont_bare = ink_middle_y([round_cap, round_x, x, ascender], 3.0)
@@ -225,6 +238,13 @@ test "ink_middle_y: weighed by ink areas, lower-case and descenders pull it down
   let han = glyph(-12.4, 1.6, 14.0)
   wti_check(near(ink_middle_y([han, han], 3.0), (-12.4 + 1.6) / 2.0, 1.0e-9), "通知")
   wti_check(ink_middle_y([], 3.0) == 0.0, "nothing")
+}
+
+test "ink_middle_y_each: same ink with uniform and mixed raster scales" {
+  let expected = ink_middle_y([(-10.5, 11.0, 3.0), (-7.5, 8.0, 7.0)], 2.0)
+  let uniform = ink_middle_y_each([(-10.5, 11.0, 3.0, 2.0), (-7.5, 8.0, 7.0, 2.0)])
+  let mixed = ink_middle_y_each([(-7.25, 7.5, 6.5, 4.0), (-11.0, 12.0, 4.0, 1.0)])
+  wti_check(wti_near(uniform, expected, 1.0e-9) && wti_near(mixed, expected, 1.0e-9), "per-picture padding")
 }
 
 test "words_optical_ink: drawn larger than the host makes glyphs (View::scale over 1), still centred by its ink" {
