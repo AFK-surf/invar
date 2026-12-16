@@ -113,6 +113,9 @@ pub fn cycle_spin(node : view::View, period : Double, clockwise~ : Bool = true, 
 
 let spin_pi : Double = 3.141592653589793
 
+// A small mark moves few points per frame even when its turn visibly steps at lower rates.
+let spin_min_pace_hz : Double = 60.0
+
 fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool, held~ : Bool, same_box~ : Bool, pure_turn~ : Bool, wake_from~ : Double, loc~ : String, spin_dir~ : Int = 0) -> Unit {
   guard node.alive() else { return }
   if period <= 0.0 {
@@ -410,13 +413,13 @@ fn Ctx::cycle_looks(self : Ctx, spin~ : Bool = false) -> Unit {
     spin_frame.begun = false
     spin_frame.keys.clear()
   }
-  self.cycle_looks_on(spin && cycle_pass.v.last != 0 && spin_looks_able())
+  self.cycle_looks_on(spin && cycle_pass.v.last != 0 && spin_looks_able(), apply_wakes=spin)
   if spin {
     spin_looks_end()
   }
 }
 
-fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
+fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> Unit {
   if cycle_pass.v.last == 0 {
     return
   }
@@ -518,6 +521,10 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
         let (f, next) = cy.at(self.clock)
         let l = (cy.look)(f)
         looks.set(tag, l)
+        // Shots and snapshots draw the current phase without registering a cycle or scheduling window frames.
+        if !apply_wakes {
+          continue
+        }
         // (a blink ends: not said as a cycle, which never ends while shown, Tester::cycles)
         if cy.blink_half <= 0.0 && !collections::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == cy.loc.to_string() }) {
           self.cycles.push((cy.period, cy.loc))
@@ -535,7 +542,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
           }
           _ => ()
         }
-        self.cycle_wake(next)
+        self.cycle_wake(next, min_hz=if cy.spin_dir != 0 { spin_min_pace_hz } else { 0.0 })
       }
       // (a drawing kept without its cycle: a row's copy as it leaves, drawn as it was)
       Option::None => ()
@@ -548,7 +555,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
     if self.spin_look(tag, cy, bounds, l, qs, cand_reach) {
       turned.set(tag, true)
     } else {
-      self.cycle_wake(-1.0)
+      self.cycle_wake(-1.0, min_hz=spin_min_pace_hz)
     }
   }
   if !cands.is_empty() {
@@ -558,11 +565,14 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
 
 ///|
 /// A cycle drawn here asks its next frame: each frame (`next` below 0), else its next step's moment.
-fn Ctx::cycle_wake(self : Ctx, next : Double) -> Unit {
+fn Ctx::cycle_wake(self : Ctx, next : Double, min_hz~ : Double = 0.0) -> Unit {
   if next < 0.0 {
     self.cycling = true
     looks_own.cycling = true
     looks_own.cycle_paced = true
+    if min_hz > looks_own.node_pace_hz {
+      looks_own.node_pace_hz = min_hz
+    }
   } else if next < Double::from_bits(0x7ff0000000000000L) && app_visible() {
     // (a step nobody can see waits: the window shown again asks a frame, which draws the step it is at)
     self.wake_at_time(next, later=true)

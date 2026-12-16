@@ -441,6 +441,7 @@ test "node_look_offscreen_shot_and_snapshot_do_not_pollute_main_window" {
 
   let snap = capture_subtree_snapshot(120.0, 80.0, fn(r : view::View) {
     r.width(120.0).height(80.0)
+    r.box(spin_slow_mark)
     r.box(fn(child : view::View) {
       child
       .width(40.0)
@@ -462,6 +463,7 @@ test "node_look_offscreen_shot_and_snapshot_do_not_pollute_main_window" {
   })
   nl_check(snap is Some(_), "capture_subtree_snapshot must succeed")
   nl_check((snap_rendered_alpha - 0.5).abs() < 0.02, "offscreen snapshot must still apply NodeLook alpha (got \{snap_rendered_alpha})")
+  nl_check(c.cycles.is_empty() && !looks_own.cycle_paced, "snapshot cycles stay off the window")
   nl_check(!looks_own.cycling, "capture_subtree_snapshot must not pollute looks_own.cycling")
   nl_check(looks_own.node_pace_hz == 0.0 && !looks_own.node_full, "capture_subtree_snapshot must not pollute looks_own pace flags")
   nl_check(!c.cycling, "capture_subtree_snapshot must not pollute c.cycling")
@@ -475,6 +477,7 @@ test "node_look_offscreen_shot_and_snapshot_do_not_pollute_main_window" {
   let shot_done = signals::ref_new(false)
   take_picture("nl-shot", 120.0, fn(r : view::View) {
     r.width(120.0).height(80.0)
+    r.box(spin_slow_mark)
     r.box(fn(child : view::View) {
       child
       .width(40.0)
@@ -496,6 +499,7 @@ test "node_look_offscreen_shot_and_snapshot_do_not_pollute_main_window" {
   }, fn(_) { shot_done.v = true })
   t.frame_at(48.0)
   nl_check(shot_done.v, "take_picture must complete on frame")
+  nl_check(c.cycles.is_empty() && !looks_own.cycle_paced, "shot cycles stay off the window")
   nl_check(!looks_own.cycling, "take_picture must not pollute looks_own.cycling")
   nl_check(looks_own.node_pace_hz == 0.0 && !looks_own.node_full, "take_picture must not pollute looks_own pace flags")
   nl_check(!c.cycling, "take_picture must not pollute c.cycling")
