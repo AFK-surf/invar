@@ -149,6 +149,39 @@ static void input(NSView<NSTextInputClient> *v) {
   puts("custom hit, click-through, hover, press, focus, key down/up, AX press, Chinese IME ok");
 }
 
+static void region(NSView *v) {
+  uint64_t gen = lease.generation;
+  iv_bounds target = {.x = 34.25f, .y = 17.25f, .width = 90, .height = 60,
+                      .left = 2, .top = 1, .right = 3.5f, .bottom = 2.5f};
+  uint64_t ticket = iv_remote_request(1);
+  assert(iv_remote_resize_with_target(1, 192, 128, 2, &target) == IV_OK);
+  target.x = NAN;
+  assert(iv_remote_resize_with_target(1, 64, 64, 2, &target) != IV_OK);
+  target.x = 0;
+  target.scale = 1;
+  assert(iv_remote_resize_with_target(1, 64, 64, 2, &target) == IV_INVALID);
+  assert(NSEqualSizes(v.frame.size, NSMakeSize(192, 128)));
+  iv_remote_presented(&lease);
+  assert(!iv_remote_take(1));
+  draw();
+  assert(frame.generation == gen + 1 && frame.flags == 3 && frame.ticket == ticket);
+  assert(frame.origin_x == 32 && frame.origin_y == 16 && frame.width == 192 && frame.height == 128);
+  assert(records[0] == -32 && records[1] == -16 && records[2] == 192 && records[3] == 128);
+  packet = nil;
+  iv_remote_retire(&lease, IV_RELEASED);
+  guest_change(5);
+  iv_remote_request(1);
+  draw();
+  assert(!frame.flags && frame.damage_count == 2);
+  iv_rect a = frame.damage[0], b = frame.damage[1];
+  assert(!a.x && !a.y && a.width == 3 && a.height == 7);
+  assert(b.x == 189 && b.y == 126 && b.width == 3 && b.height == 2);
+  packet = nil;
+  iv_remote_retire(&lease, IV_RELEASED);
+  guest_change(0);
+  puts("atomic target, full layout and clipped damage ok");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 3);
@@ -227,7 +260,13 @@ int main(int argc, char **argv) {
     puts("clipped list scroll and glass pixels ok");
     stop();
     assert(guest_status(4) > 0);
+    region(v);
     input((NSView<NSTextInputClient> *)v);
+    assert(iv_remote_resize_with_target(1, 192, 128, 2, NULL) == IV_OK);
+    draw();
+    assert(!frame.origin_x && !frame.origin_y && frame.width == 384 && frame.height == 256 && frame.flags == 3);
+    packet = nil;
+    iv_remote_retire(&lease, IV_RELEASED);
     iv_remote_detach(1);
     assert(!v.superview && !iv_remote_view(1));
     graphics();

@@ -5,6 +5,7 @@ import "ui"
 import "view"
 import "paint"
 
+let probe : signals::Ref[Bool] = signals::ref_new(false)
 let presses : signals::Ref[Int] = signals::ref_new(0)
 let pointed : signals::Ref[Bool] = signals::ref_new(false)
 let keys : signals::Ref[Int] = signals::ref_new(0)
@@ -18,6 +19,17 @@ let picture : signals::Signal[Bool] = signals::signal(true)
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
   let h = hostapi::host()
+  let dirty = h.rn_dirty
+  let present = h.present
+  h.rn_dirty = fn(x, y, w, h) { if !probe.v { dirty(x, y, w, h) } }
+  h.present = fn(buf, n, r, g, b) {
+    if probe.v {
+      dirty(0.0, 0.0, 1.0, 1.0)
+      dirty(31.25, 16.25, 2.0, 3.0)
+      dirty(126.75, 79.25, 20.0, 7.0)
+    }
+    present(buf, n, r, g, b)
+  }
   let put = h.group_set
   h.group_set = fn(id, inst, moves, count) {
     groups.v += 1
@@ -79,6 +91,7 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
   ui::as_window(1, fn() {
     if which == 1 { title.set("Remote 文") }
     if which == 2 { field.focus() }
+    probe.v = which == 5
     if which == 4 { scroll.put(18.0) }
     if which == 3 {
       picture.set(false)

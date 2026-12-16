@@ -29,6 +29,7 @@ for binary in "$out"/{remote.dylib,guest.dylib,producer}; do
   otool -v -s __TEXT __objc_methname "$binary" >>"$out/objc"
   strings -a "$binary" >"$out/strings"
   grep -q '_iv_remote_attach' "$out/names"
+  grep -q '_iv_remote_resize_with_target' "$out/names"
   grep -q 'AppKit.framework' "$out/links"
   grep -q '__text' "$out/sections"
   grep -q 'hitTest:' "$out/objc"
@@ -60,3 +61,8 @@ for binary in "$out"/{remote.dylib,guest.dylib,producer}; do
 done
 echo iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII= | base64 -D >"$out/red.png"
 "$out/producer" "$out/consumer" "$out/red.png"
+"$CC" "${flags[@]}" -Wl,-dead_strip -Wno-unused-function target.m "$host"/remote/{iv_host.c,iv_mac.m,iv_metal.m} \
+    "$host"/{wire/iv_wire.c,native/apple_text.m} -framework AppKit \
+    -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics \
+    -framework ImageIO -framework CoreText -framework CoreFoundation -lz -o "$out/target"
+"$out/target"

@@ -18,6 +18,12 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    The borrowed input view has no drawing layer. Set input policy with
    `iv_remote_flags` and update layout with `iv_remote_resize` (points and
    backing scale) when the parent's size or backing scale changes.
+   To render a region, call `iv_remote_resize_with_target` instead. Pass the
+   full layout size and a target in the same coordinates, including any
+   sampling outsets needed by shadows, glass or blur. The view, hit tests
+   and accessibility keep their full layout coordinates. Composite the
+   packet at its pixel-aligned origin. Its damage is already target-local.
+   A null target restores full-view rendering in one generation change.
 3. On wake, schedule a later `iv_remote_tick(monotonic_ms)` on the host's
    next display tick, using the system uptime clock. Wakes coalesce.
    A saturated surface keeps demand until a slot retires. Use
