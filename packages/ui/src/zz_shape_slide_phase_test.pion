@@ -82,10 +82,16 @@ test "shape slide: clock settles on the last animation frame" {
     })
   }, time=1000.0, scale=1.0)
   t.check_looks(false)
+  // The first paint records a fractional placement. The next can reuse
+  // the block and slide with a phase-zero mask until the clock stops.
+  debug_assert(shapes_cache.rasterized == 1, "initial fractional mask")
   t.frame(ms=16.0)
   debug_assert(view_slide_clock.v && !view_slide_hand_owed.v, "motion follows the clock")
+  debug_assert(shapes_cache.rasterized == 2 && g().inst[0] > 1.0f && g().inst[0] < 2.0f, "cached icon slides between pixels")
   t.frame(ms=48.0)
-  debug_assert(!view_slide_moving.v && shapes_cache.rasterized == 2, "clock ended at the resting phase")
+  debug_assert(!view_slide_moving.v && shapes_cache.rasterized == 3 && g().inst[0] == 1.0f, "clock ended at the resting phase")
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest() && !t.frame_requested() && paint_base.wake < 0.0, "quiet after the clock stops")
   t.dispose()
 }
 
@@ -146,5 +152,42 @@ test "shape slide: an unrelated clock leaves stationary fractional icons sharp" 
   t.frame(ms=16.0)
   t.frame(ms=16.0)
   debug_assert(t.at_rest() && !t.frame_requested() && paint_base.wake < 0.0, "no pending work")
+  t.dispose()
+}
+
+test "shape slide: uncached shapes agree with the whole frame during motion" {
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.size(180.0, 180.0).offset((0.25, 0.5)).shapes(view::Live::By(fn() {
+        // Consecutive geometry changes move the large shape to the GPU,
+        // so neither paint can reuse the block containing the small icon.
+        let now = v.drawn_while(fn(at) { at < 1096.0 })
+        let x = if now < 1096.0 { (now - 1000.0) / 8.0 } else { 12.0 }
+        let large = paint::shape_of([([x, 0.0, 180.0, 0.0, 90.0, 180.0], true)], fill=0x334455FFL)
+        [large, icon]
+      }))
+    })
+  }, time=1000.0, scale=1.0)
+  t.check_looks(true)
+  t.draw()
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+    debug_assert(view_slide_moving.v, "clock is moving")
+  }
+  let mut gpu = false
+  let mut mask = false
+  for row in t.drawn_instances_keyed() {
+    if row[5] == 18.0 {
+      gpu = true
+    }
+    if row[5] == 11.0 {
+      mask = true
+    }
+  }
+  debug_assert(gpu && mask, "dynamic triangle and icon mask painted together")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest() && !t.frame_requested() && paint_base.wake < 0.0, "quiet after motion")
   t.dispose()
 }
